@@ -114,6 +114,21 @@ def _assert_same(module, x, pending):
         )
 
 
+def _served_here() -> bool:
+    """The read's device route on the GPU running the tests."""
+
+    from mtplx.nax_detect import gpu_architecture
+
+    return bool(hc_verify_read.device_route(gpu_architecture())[0])
+
+
+needs_the_read = pytest.mark.skipif(
+    not _served_here(),
+    reason="this GPU's route keeps the stock chain (M1, M2, an M3 Ultra): nothing to engage",
+)
+
+
+@needs_the_read
 @pytest.mark.parametrize("dtype", [mx.bfloat16, mx.float16], ids=["bf16", "fp16"])
 @pytest.mark.parametrize("rows", range(2, 9))
 def test_every_width_matches_the_compiled_stock_chain_bit_for_bit(dtype, rows):
@@ -129,6 +144,7 @@ def test_every_width_matches_the_compiled_stock_chain_bit_for_bit(dtype, rows):
 WIDE = SimpleNamespace(hc_count=4, hidden_size=5120, hc_lowrank=640, rms_norm_eps=1e-6)
 
 
+@needs_the_read
 @pytest.mark.parametrize("dtype", [mx.bfloat16, mx.float16], ids=["bf16", "fp16"])
 @pytest.mark.parametrize("rows", [2, 4, 8])
 def test_a_stream_wider_than_one_norm_row_matches_the_compiled_stock_chain_bit_for_bit(dtype, rows):
@@ -279,20 +295,6 @@ def _graph_primitives(outputs, tmp_path) -> list[str]:
         if "shape=rectangle" in line and 'label ="' in line:
             names.append(line.split('label ="', 1)[1].split('"', 1)[0])
     return names
-
-
-def _served_here() -> bool:
-    """The read's device route on the GPU running the tests."""
-
-    from mtplx.nax_detect import gpu_architecture
-
-    return bool(hc_verify_read.device_route(gpu_architecture())[0])
-
-
-needs_the_read = pytest.mark.skipif(
-    not _served_here(),
-    reason="this GPU's route keeps the stock chain (M1, M2, an M3 Ultra): nothing to engage",
-)
 
 
 def _model(module_seed=7):
@@ -747,6 +749,7 @@ def test_the_rehearsal_architecture_is_what_mlx_reports_when_set():
     assert hc_verify_read.device_route(forced)[0]
 
 
+@needs_the_read
 @pytest.mark.parametrize("dtype", [mx.bfloat16, mx.float16], ids=["bf16", "fp16"])
 def test_probe_case_tests_real_full_width_parent_and_extend_declines_above_15(dtype):
     """Item 4: _probe_case always compares against the real full-width stock parent
