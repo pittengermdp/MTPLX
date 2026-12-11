@@ -19,9 +19,11 @@ mod safetensors;
 pub use linear::{DenseLinear, QuantizedLinear, QuantizedSwitch};
 pub use safetensors::{SafetensorsHeader, TensorEntry};
 
+use std::cell::RefCell;
+
 use mlx_rs::error::Exception;
 use mlx_rs::transforms::compile::compile;
-use mlx_rs::{Array, Dtype};
+use mlx_rs::{Array, Dtype, Stream};
 
 /// Errors from the helpers in this crate.
 #[derive(Debug, thiserror::Error)]
@@ -85,6 +87,33 @@ pub fn scalar_of(value: f64, dtype: Dtype) -> std::result::Result<Array, Excepti
     }
 }
 
+type Unary = dyn FnMut(&Array) -> std::result::Result<Array, Exception>;
+type Binary = dyn for<'a> FnMut((&'a Array, &'a Array)) -> std::result::Result<Array, Exception>;
+type Ternary =
+    dyn for<'a> FnMut((&'a Array, &'a Array, &'a Array)) -> std::result::Result<Array, Exception>;
+
+/// Call `$f` compiled shapeless, reusing one compiled closure per thread and
+/// stream. A new `compile` per call would retrace the graph on every call,
+/// because dropping a compiled closure erases its trace.
+macro_rules! cached_compile {
+    ($signature:ty, $f:expr, $args:expr) => {{
+        thread_local! {
+            static CACHE: RefCell<Option<(Stream, Box<$signature>)>> = const { RefCell::new(None) };
+        }
+        let stream = Stream::thread_local_or_default();
+        CACHE.with_borrow_mut(|cached| {
+            if cached
+                .as_ref()
+                .is_some_and(|(previous, _)| *previous != stream)
+            {
+                *cached = None;
+            }
+            let (_, compiled) = cached.get_or_insert_with(|| (stream, Box::new(compile($f, true))));
+            compiled($args)
+        })
+    }};
+}
+
 /// `mlx.nn.silu`: `x * sigmoid(x)`, compiled shapeless as `mlx.nn` compiles it.
 ///
 /// # Errors
@@ -92,8 +121,7 @@ pub fn scalar_of(value: f64, dtype: Dtype) -> std::result::Result<Array, Excepti
 /// Fails when MLX fails to build or run the compiled graph.
 pub fn silu(x: &Array) -> std::result::Result<Array, Exception> {
     let f = |x: &Array| x.multiply(mlx_rs::ops::sigmoid(x)?);
-    let mut compiled = compile(f, true);
-    compiled(x)
+    cached_compile!(Unary, f, x)
 }
 
 /// `mlx_lm.models.activations.swiglu(gate, x)`: `silu(gate) * x`, compiled
@@ -104,8 +132,7 @@ pub fn silu(x: &Array) -> std::result::Result<Array, Exception> {
 /// Fails when MLX fails to build or run the compiled graph.
 pub fn swiglu(gate: &Array, x: &Array) -> std::result::Result<Array, Exception> {
     let f = |(gate, x): (&Array, &Array)| gate.multiply(mlx_rs::ops::sigmoid(gate)?)?.multiply(x);
-    let mut compiled = compile(f, true);
-    compiled((gate, x))
+    cached_compile!(Binary, f, (gate, x))
 }
 
 /// `mlx.nn.softplus`: `logaddexp(x, 0)`, compiled shapeless.
@@ -115,8 +142,7 @@ pub fn swiglu(gate: &Array, x: &Array) -> std::result::Result<Array, Exception> 
 /// Fails when MLX fails to build or run the compiled graph.
 pub fn softplus(x: &Array) -> std::result::Result<Array, Exception> {
     let f = |x: &Array| mlx_rs::ops::logaddexp(x, scalar_like(0.0, x)?);
-    let mut compiled = compile(f, true);
-    compiled(x)
+    cached_compile!(Unary, f, x)
 }
 
 /// `mlx_lm.models.gated_delta.compute_g`:
@@ -137,8 +163,7 @@ pub fn gated_delta_g(
         let soft = mlx_rs::ops::logaddexp(&shifted, scalar_like(0.0, &shifted)?)?;
         decay.multiply(soft)?.exp()
     };
-    let mut compiled = compile(f, true);
-    compiled((a_log, a, dt_bias))
+    cached_compile!(Ternary, f, (a_log, a, dt_bias))
 }
 
 #[cfg(test)]
