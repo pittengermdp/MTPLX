@@ -15,6 +15,7 @@ does and compare the Rust port with it.
 | `slice_pack.py` | Cuts a pack to its first N decoder layers, for runs that fit beside a production engine. |
 | `compare_dumps.py` | Compares per-forward layer dumps of the two runtimes, array by array. |
 | `compare_rounds.py` | Lines up the verify rounds of two traced speculative runs and measures each against the one-token rows. |
+| `compare_verify_rows.py` | Compares each row of one verify forward's dump with the one-token forward of the same token, probe by probe. |
 
 The Rust side is `mtplx-rs parity` (run the cases, write results) and
 `mtplx-rs compare` (report identical tokens, the first divergence and its logit
@@ -96,11 +97,14 @@ changes every f32 matmul, quantized matmul and SDPA result on M5.
 Both drafters emit only trunk argmaxes, but of rows from a multi-row verify
 forward, which MLX computes with other kernels than a one-row decode step; a
 near-tie can flip (Python's own speculative runs leave its AR output that way).
-Both sides compute greedy verify rows row-stable, one `quantized_matmul` per
-row, to keep them close to the decode rows. The Rust runs read the stock arm's
-AR file for prompts and stop ids, so `compare` against it shows where a run
-leaves the one-token output, and against the Python speculative file it also
-reports acceptance and tokens per second side by side.
+The Rust port computes greedy verify rows row-stable (`mtplx_mlx::RowStable`):
+every projection one row at a time, attention one query row at a time and the
+experts unsorted, so each verify row is bit-identical to the one-token row and
+the output is the one-token output. `MTPLX_ROW_STABLE_GREEDY_VERIFY=0` turns it
+off, as it turns off Python's row-stable quantized projections. The Rust runs
+read the stock arm's AR file for prompts and stop ids, so `compare` against it
+shows where a run leaves the one-token output, and against the Python
+speculative file it also reports acceptance and tokens per second side by side.
 
 ```bash
 # Python: the MTP head (depth 3) and the block drafter (width 8 on M5-class Macs, 4 on others)
@@ -138,6 +142,35 @@ the recorder does not wrap yet, so its traced run has no forwards.
 drafter; sampled requests keep the one-token path. `/health` reports the drafter
 and the last request's acceptance.
 
+### Verify rows against one-token rows
+
+Dumps work on the MTP path too (`--dump-dir` with `--mtp-depth`, on both sides):
+the trunk's forwards are dumped, prefill and verify, not the head's. A verify
+forward's dump also holds every row's logits as `logits_rows`. Compare its rows
+with the one-token forwards of the same tokens, from a one-token run dumped far
+enough (the forward after the prompt's last token picks the first token; each
+later one consumes the token before):
+
+```bash
+"$B" parity ... --mtp-depth 3 --case single-user --max-tokens 8 \
+    --dump-dir "$O/rs-mtp" --dump-case single-user --dump-forwards 4
+"$B" parity ... --case single-user --max-tokens 8 \
+    --dump-dir "$O/rs-ar" --dump-case single-user --dump-forwards 6
+# forward_002 is the first verify: [first token, 3 drafts]; the one-token run
+# fed those tokens in forwards 2 to 5 (while the drafts held)
+python rust/tools/parity/compare_verify_rows.py "$O/rs-mtp/forward_002.safetensors" \
+    "$O/rs-ar"/forward_00{2,3,4,5}.safetensors
+```
+
+Python's stock-arm verify is not row-stable past its quantized projections:
+its hyper-connection reads run one multi-row GEMM, and its eager verify
+computes their inject and mix gates as the compiled verifier does (MLX's fused
+sigmoid, fast exp), not as its one-token forward does (the standalone sigmoid).
+`reference.py --eager-verify-gates` puts those gates in the one-token form. With
+it, the only difference left between the two verify forwards is that GEMM: on
+the single-user case's first verify, `compare_dumps.py` finds everything exact
+up to row 2's `layer_33.mixer_in`, a hyper-connection read.
+
 ## Finding where two runs part
 
 Record per-layer dumps of the first forwards of one case on both sides, then
@@ -152,8 +185,13 @@ python rust/tools/parity/compare_dumps.py "$O/py-dump" "$O/rs-dump"
 ```
 
 Each `forward_NNN.safetensors` holds `input_ids`, `layer_in_0`, every
-`layer_NN` output (`[B, S, hc * hidden]`) and the last row of the logits. The
-first array that is not `exact` is the layer to read.
+`layer_NN` output (`[B, S, hc * hidden]`) and the last row of the logits, and
+inside each layer its probes: the token mixer's input and output
+(`layer_NN.mixer_in`, `.mixer`), the expert block's (`.moe_in`, `.moe`), and in
+it the router logits (`.router`), the chosen experts (`.inds`), every expert's
+output before weighting (`.routed`), the shared expert's output (`.shared_mlp`)
+and its gate logit (`.shared_gate`). The first array that is not `exact` is the
+layer, and the probe, to read.
 
 A full-model dump needs the full model loaded twice over the session. To dump
 layer by layer on less memory, slice the pack and run the same steps on the slice:
