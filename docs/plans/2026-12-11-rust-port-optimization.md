@@ -115,6 +115,10 @@ spelling that is bit-identical here is bit-identical from Rust. The one exceptio
       Python's `mx.async_eval(logits)`, and starts step N+1 before it streams token N.
       Neither runtime can build step N+1 before token N reaches the host, because the PLE
       hashes token ids on the CPU (section 4.9).
+   With fixes 3 and 4 (and mlx-lm's `trim` for phase 2), the port still matches Python's
+   stock arm bit for bit on MP-M5. The full model gave 3 of 3 cases identical with a
+   0.0000 top-1 logit gap at every step. The 4-layer slice gave the same, and all 27 dumped
+   arrays of the first 4 forwards were exact.
    5. **Python's custom kernels**: `gdn_recurrence_wide`, the WY-NAX recurrence, the PLE
       prefetch and the fused QSA lanes. These are planned as phase 5 items in
       `docs/plans/2026-12-11-rust-dioxus-port.md` (sections 4.5–4.7 here).
@@ -699,7 +703,10 @@ The phase 1 forward already skips logits for cache-only prefill (`logits_keep`).
   - The parity branch makes one `async_eval` of logits and cache per step, and starts
     step N+1 before it calls `on_token` for token N.
   - A cancel then costs one extra step.
-  - Not yet timed on the model.
+  - Tokens stay identical to Python's stock arm (full-model parity, 3 of 3).
+  - On the model, the three parity cases took 9.9, 1.6 and 3.9 s, against phase 1's 12.4,
+    2.1 and 5.9 s. The machine load differed between the runs, so that is a hint, not a
+    measurement.
 - The build itself stays serial with the GPU in both runtimes. Overlapping it would need
   the PLE hashing and gather on the GPU, so the 12.8 GB table would have to be resident
   (section 4.7). That is a phase 5 item.
@@ -723,7 +730,7 @@ sweeps and PLE are v1 (section 7). Effort: S = hours, M = days, L = a kernel lan
 |---|---|---|---|---|---|---|
 | 1 | `Causal` SDPA mask, plus pad16 for 5–15 verify rows on NAX: an option for both runtimes | prefill SDPA 1.5–2.6× faster (−13 ms per 2,048 chunk at offset 0, −35 ms at 8,192); 8-row verify −0.3 to −0.9 ms | exact; faster at 3 rows only (187 → 130 µs per layer) | C on M5 (rms 4e-3); A on M2 | S | `ScaledDotProductAttentionMask::Causal` in `mtplx-qwen4::attention` |
 | 2 | Compile each fused function once (thread-local per stream), including `silu`/`swiglu`/`softplus`/`gated_delta_g` | ~1 ms per step (≈150 calls × 7 µs, from the mlx-rs audit) | same | A | S | **done** in the port (581177b0) |
-| 3 | One `async_eval` per decode step, as Python does; next step started before streaming | removes two of three synchronous waits per step; not timed on the model | same | A | S | **done** on `feat/rust-port-python-parity` (`mtplx-engine`, `Cache::async_eval_with`) |
+| 3 | One `async_eval` per decode step, as Python does; next step started before streaming | removes two of three synchronous waits per step; parity 3 of 3, not yet benchmarked | same | A | S | **done** on `feat/rust-port-python-parity` (`mtplx-engine`, `Cache::async_eval_with`) |
 | 4 | Step-grown KV cache (mlx-lm `KVCache`, as Python uses it) | ctx 1K 14.21 → 14.11 ms; 8K 15.62 → 14.55 ms; ~5 ms at 64K | 8K 24.29 → 23.45 ms; ~7.8 ms at 64K | A | S | **done** on `feat/rust-port-python-parity` (`KvCache::update_and_fetch`) |
 | 5 | HC: concat (+fold4 in bf16) + compiled read; compiled write | 14.21 → 13.83 ms alone | 22.69 → 21.77 ms alone | A bf16 (B if sigmoid fused); fp16: no fold4 | S | `transforms::compile`; fold and concat at load in `mtplx-qwen4::hyper` |
 | 6 | GDN glue: in_proj concat, compiled prep, gated norm with an AOT sigmoid | 14.21 → 13.70 ms alone | 22.69 → 21.48 ms alone | A/B; concat only at rows ≤ 5 on M2 | S | `compile`; concat at load |
