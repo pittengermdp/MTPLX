@@ -30,9 +30,10 @@ pub const KV_STEP: i32 = 256;
 /// own rows instead of copying the whole history.
 #[derive(Default)]
 pub struct KvCache {
-    /// Key buffer; the rows from `offset` on are zeros.
+    /// Key buffer; the rows from `offset` on are unused (zeros, or rows that
+    /// [`KvCache::trim`] gave back, which the next write replaces).
     pub keys: Option<Array>,
-    /// Value buffer; the rows from `offset` on are zeros.
+    /// Value buffer, laid out like `keys`.
     pub values: Option<Array>,
     /// Tokens cached.
     pub offset: i32,
@@ -81,6 +82,15 @@ impl KvCache {
         self.values = Some(value_buffer);
         self.offset = end;
         Ok(fetched)
+    }
+
+    /// `KVCache.trim(n)`: forget the last `n` cached tokens, at most `offset`,
+    /// and return how many were forgotten. The buffers keep their size; the next
+    /// write replaces the forgotten rows.
+    pub fn trim(&mut self, n: i32) -> i32 {
+        let n = n.clamp(0, self.offset);
+        self.offset -= n;
+        n
     }
 }
 
@@ -248,6 +258,7 @@ mod tests {
     use super::KvCache;
     use crate::Result;
     use mtplx_mlx::mlx_rs::Array;
+    use mtplx_mlx::mlx_rs::ops::indexing::IndexOp;
     use mtplx_mlx::mlx_rs::ops::{arange, concatenate};
 
     /// `[1, 2, rows, 4]` holding the values `8 * start ..` in order.
@@ -282,6 +293,24 @@ mod tests {
             assert_eq!(buffer_rows, Some(capacity));
             expected_keys = Some(expected);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn trim_forgets_rows_that_the_next_write_replaces() -> Result<()> {
+        let mut cache = KvCache::default();
+        let first = block(0, 5)?;
+        cache.update_and_fetch(&first, &first)?;
+        assert_eq!(cache.trim(2), 2);
+        assert_eq!(cache.offset, 3);
+        let next = block(10, 1)?;
+        let (keys, values) = cache.update_and_fetch(&next, &next)?;
+        let expected = concatenate(&[&first.index((.., .., ..3, ..)), &next], 2)?;
+        assert_eq!(keys.shape(), expected.shape());
+        assert!(keys.eq_values(&expected)?);
+        assert!(values.eq_values(&expected)?);
+        assert_eq!(cache.trim(10), 4);
+        assert_eq!(cache.offset, 0);
         Ok(())
     }
 }
