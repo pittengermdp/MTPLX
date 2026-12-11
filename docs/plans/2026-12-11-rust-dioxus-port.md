@@ -220,6 +220,14 @@ own switch.
    - On M2 `causal` is bit-identical. It was faster at 3 rows, and slower at 8 rows and
      at prefill widths.
 
+7. **Row-stable affine `qmv` for greedy verify** (Python's `mtplx_row_stable_affine_qmv`,
+   `mtplx/row_stable_verify.py`). It computes every verify row with the one-row `qmv`
+   arithmetic in a single dispatch. That replaces phase 2's `RowStable` mode, which calls
+   `quantized_matmul` once per row. One interleaved pair, at a load average of about 22,
+   gave 67 against 34 ms per MTP verify round with and without the per-row calls, and 68
+   against 52 ms per block-drafter round. Gate: bit-identical to one-row
+   `quantized_matmul`, as Python proves at first use and the `RowStable` test checks.
+
 Items 5 and 6 have no Python kernel to match. Their gate is the KL and greedy check
 against the stock arm on the parity cases.
 
