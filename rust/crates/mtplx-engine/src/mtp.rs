@@ -124,6 +124,24 @@ impl Engine {
         depth: usize,
         on_token: &mut dyn FnMut(i64) -> bool,
     ) -> Result<Generation> {
+        self.generate_mtp_observed(prompt, options, depth, on_token, &mut |_, _| {})
+    }
+
+    /// [`Engine::generate_mtp`], handing `observe` what
+    /// `Model::forward_observed` hands out, trunk forward after trunk forward
+    /// (prefill and verify; the head's forwards are not observed).
+    ///
+    /// # Errors
+    ///
+    /// As [`Engine::generate_mtp`].
+    pub fn generate_mtp_observed(
+        &self,
+        prompt: &[i64],
+        options: &GenerateOptions<'_>,
+        depth: usize,
+        on_token: &mut dyn FnMut(i64) -> bool,
+        observe: &mut dyn FnMut(&str, &Array),
+    ) -> Result<Generation> {
         let GenerateOptions {
             max_tokens,
             stop_ids,
@@ -152,7 +170,7 @@ impl Engine {
             mtp_cache: MtpCache::default(),
             hidden: Array::from_int(0),
         };
-        let (mut primary, first_logits) = self.mtp_prefill(prompt, &mut round)?;
+        let (mut primary, first_logits) = self.mtp_prefill(prompt, &mut round, observe)?;
         let mut tokens = vec![primary];
         let mut tops = Vec::new();
         if trace {
@@ -179,7 +197,7 @@ impl Engine {
             let drafts = self.draft(primary, k, &mut round)?;
             let verifying = Instant::now();
             let (targets, accepted, logits) =
-                self.verify(primary, &drafts, stop_ids, &mut round)?;
+                self.verify(primary, &drafts, stop_ids, &mut round, observe)?;
             stats.draft_seconds += verifying.duration_since(drafting).as_secs_f64();
             stats.verify_seconds += verifying.elapsed().as_secs_f64();
             if k > 0 {
@@ -224,21 +242,32 @@ impl Engine {
     /// the one-token path does) and the head's history rows `(hidden_t,
     /// prompt[t + 1])` of the body's positions; return the first token and
     /// the logits it came from.
-    fn mtp_prefill(&self, prompt: &[i64], state: &mut RoundState) -> Result<(i64, Array)> {
+    fn mtp_prefill(
+        &self,
+        prompt: &[i64],
+        state: &mut RoundState,
+        observe: &mut dyn FnMut(&str, &Array),
+    ) -> Result<(i64, Array)> {
         let (&last, body) = prompt
             .split_last()
             .ok_or_else(|| Error::Request("the prompt is empty".into()))?;
         let mut body_hidden = Vec::new();
         for chunk in body.chunks(PREFILL_CHUNK_ROWS) {
-            let (_, hidden) =
-                self.model
-                    .forward_hidden(&[chunk.to_vec()], &mut state.cache, None)?;
+            let (_, hidden) = self.model.forward_hidden_observed(
+                &[chunk.to_vec()],
+                &mut state.cache,
+                None,
+                observe,
+            )?;
             state.cache.async_eval_with([&hidden])?;
             body_hidden.push(hidden);
         }
-        let (logits, hidden) =
-            self.model
-                .forward_hidden(&[vec![last]], &mut state.cache, Some(1))?;
+        let (logits, hidden) = self.model.forward_hidden_observed(
+            &[vec![last]],
+            &mut state.cache,
+            Some(1),
+            observe,
+        )?;
         let logits = logits.ok_or_else(|| Error::Request("the model returned no logits".into()))?;
         if !body_hidden.is_empty() {
             let history = concatenate(&body_hidden.iter().collect::<Vec<_>>(), 1)?;
@@ -299,6 +328,7 @@ impl Engine {
         drafts: &[i64],
         stop_ids: &std::collections::BTreeSet<i64>,
         state: &mut RoundState,
+        observe: &mut dyn FnMut(&str, &Array),
     ) -> Result<(Vec<i64>, usize, Array)> {
         let mut ids = Vec::with_capacity(drafts.len() + 1);
         ids.push(primary);
@@ -308,7 +338,7 @@ impl Engine {
         let (logits, hidden) = {
             let _row_stable = row_stable_verify();
             self.model
-                .forward_hidden(&[ids], &mut state.cache, Some(rows))?
+                .forward_hidden_observed(&[ids], &mut state.cache, Some(rows), observe)?
         };
         let logits = logits.ok_or_else(|| Error::Request("the model returned no logits".into()))?;
         let targets = argmax_axis(&logits, -1, None)?;

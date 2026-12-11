@@ -48,8 +48,9 @@ pub struct ParityArgs {
     cases: Vec<String>,
     /// Decode with MTP drafts of up to this many tokens a round (0: one
     /// token at a time). With `--trace`, each token's top 5 come from the
-    /// verify row that produced it. Not with dumps.
-    #[arg(long, default_value_t = 0, conflicts_with = "dump_dir")]
+    /// verify row that produced it. With dumps, the trunk's forwards (prefill
+    /// and verify) are dumped; the head's are not.
+    #[arg(long, default_value_t = 0)]
     mtp_depth: usize,
     /// Decode with block-drafter rounds that verify this many rows (0: off).
     /// Traces as `--mtp-depth` does. Not with `--mtp-depth` or dumps.
@@ -127,11 +128,15 @@ impl Dumper {
         }
         if let Some(current) = &mut self.current {
             let array = if name == "logits" {
-                // The reference keeps the last row only: `[vocab]`.
+                // The reference keeps the last row as `logits`, `[vocab]`, and
+                // every row of a multi-row forward (a verify) as `logits_rows`.
                 let vocab = array.shape()[array.ndim() - 1];
                 match array.reshape(&[-1, vocab]).and_then(|rows| {
-                    let last = rows.shape()[0] - 1;
-                    rows.take_axis(Array::from_int(last), 0)
+                    let count = rows.shape()[0];
+                    if count > 1 {
+                        current.push(("logits_rows".to_owned(), rows.clone()));
+                    }
+                    rows.take_axis(Array::from_int(count - 1), 0)
                 }) {
                     Ok(row) => row,
                     Err(error) => {
@@ -268,10 +273,21 @@ pub fn run(args: &ParityArgs) -> Result<()> {
             stop_ids: &stop_ids,
             trace: args.trace,
         };
+        let mut observe = |name: &str, array: &Array| {
+            if let Some(dumper) = &mut dumper {
+                dumper.observe(name, array);
+            }
+        };
         let generation = if args.block_width > 0 {
             engine.generate_block(&case.prompt_ids, &options, args.block_width, &mut |_| true)?
         } else if args.mtp_depth > 0 {
-            engine.generate_mtp(&case.prompt_ids, &options, args.mtp_depth, &mut |_| true)?
+            engine.generate_mtp_observed(
+                &case.prompt_ids,
+                &options,
+                args.mtp_depth,
+                &mut |_| true,
+                &mut observe,
+            )?
         } else {
             engine.generate_greedy_observed(
                 &case.prompt_ids,
@@ -279,11 +295,7 @@ pub fn run(args: &ParityArgs) -> Result<()> {
                 &stop_ids,
                 args.trace,
                 &mut |_| true,
-                &mut |name, array| {
-                    if let Some(dumper) = &mut dumper {
-                        dumper.observe(name, array);
-                    }
-                },
+                &mut observe,
             )?
         };
         let seconds = t0.elapsed().as_secs_f64();

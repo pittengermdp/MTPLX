@@ -380,7 +380,8 @@ impl Model {
             .ok_or_else(|| Error::Config("the MTP head is not loaded".into()))?;
         let embedded = self.embed.forward(tokens)?;
         let fused = head.fuse(widened, &embedded)?;
-        let (stream, _) = self.layer_forward(&head.layer, fused, &[], &mut cache.layer)?;
+        let (stream, _) =
+            self.layer_forward(&head.layer, fused, &[], &mut cache.layer, &mut |_, _| {})?;
         let logits = if logits {
             Some(self.lm_head.forward(&head.mixer.mix_only(&stream)?)?)
         } else {
@@ -481,7 +482,23 @@ impl Model {
         cache: &mut Cache,
         logits_keep: Option<i32>,
     ) -> Result<(Option<Array>, Array)> {
-        let pass = self.run(ids, cache, logits_keep, &mut |_, _| {}, &[])?;
+        self.forward_hidden_observed(ids, cache, logits_keep, &mut |_, _| {})
+    }
+
+    /// [`Model::forward_hidden`], handing `observe` what
+    /// [`Model::forward_observed`] hands it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Model::forward`].
+    pub fn forward_hidden_observed(
+        &self,
+        ids: &[Vec<i64>],
+        cache: &mut Cache,
+        logits_keep: Option<i32>,
+        observe: &mut dyn FnMut(&str, &Array),
+    ) -> Result<(Option<Array>, Array)> {
+        let pass = self.run(ids, cache, logits_keep, observe, &[])?;
         Ok((pass.logits, pass.hidden))
     }
 
@@ -546,7 +563,10 @@ impl Model {
         for (index, (layer, layer_cache)) in
             self.layers.iter().zip(cache.layers.iter_mut()).enumerate()
         {
-            let (next, mixed) = self.layer_forward(layer, hidden, ids, layer_cache)?;
+            let (next, mixed) =
+                self.layer_forward(layer, hidden, ids, layer_cache, &mut |name, array| {
+                    observe(&format!("layer_{index:02}.{name}"), array);
+                })?;
             if let Some(tap) = index.checked_sub(1).filter(|tap| tap_layers.contains(tap)) {
                 tapped.push((tap, mixed));
             }
@@ -583,27 +603,35 @@ impl Model {
     }
 
     /// One decoder layer; returns its output streams and the mixed input of
-    /// its token mixer (the drafter's tap of the layer before).
+    /// its token mixer (the drafter's tap of the layer before). `observe` gets
+    /// the token mixer's input and output (`mixer_in`, `mixer`), the expert
+    /// block's (`moe_in`, `moe`) and what [`SparseMoe::forward_observed`]
+    /// hands out.
     fn layer_forward(
         &self,
         layer: &Layer,
         hidden: Array,
         ids: &[Vec<i64>],
         cache: &mut LayerCache,
+        observe: &mut dyn FnMut(&str, &Array),
     ) -> Result<(Array, Array)> {
         let hidden = match (&layer.ple, &self.table) {
             (Some(ple), Some(table)) => ple.forward(&hidden, ids, table, &mut cache.ple)?,
             _ => hidden,
         };
         let read = layer.attn_hc.read(hidden)?;
+        observe("mixer_in", &read.mixed);
         let block = match &layer.mixer {
             Mixer::Linear(gdn) => gdn.forward(&read.mixed, &mut cache.gdn)?,
             Mixer::Full(attn) => attn.forward(&read.mixed, &self.rope, &mut cache.kv)?,
         };
+        observe("mixer", &block);
         let mixed = read.mixed.clone();
         let streams = residual_write(&read.streams, &block, &read.inject)?;
         let read = layer.mlp_hc.read(streams)?;
-        let block = layer.moe.forward(&read.mixed)?;
+        observe("moe_in", &read.mixed);
+        let block = layer.moe.forward_observed(&read.mixed, observe)?;
+        observe("moe", &block);
         Ok((residual_write(&read.streams, &block, &read.inject)?, mixed))
     }
 }
