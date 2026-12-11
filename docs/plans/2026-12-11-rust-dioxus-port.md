@@ -104,7 +104,7 @@ rust/
     mtplx-mlx/               mlx-rs re-export, QuantLinear, shard loader, metal_kernel wrapper (+ C++ shim later)
     mtplx-pack/              typed pack config (config.json, mtplx_runtime.json, quantization map), tokenizer, Qwen4 encoder, reasoning split
     mtplx-qwen4/             Qwen4 text model: embeddings + n-gram PLE, hyper-connections, GDN, attention + QSA indexer, MoE, head; caches
-    mtplx-engine/            engine thread, prefill/decode loop, sampler, stops (later: MTP, block draft, V3 scheduler, session bank)
+    mtplx-engine/            engine thread and V3 scheduler, lanes (one token, MTP, block draft), sampler, stops (later: session bank)
     mtplx-server/            axum OpenAI-compatible API, SSE
     mtplx-app/               Dioxus desktop UI
     mtplx-cli/               `mtplx-rs` binary: serve, generate, app
@@ -171,6 +171,10 @@ request's generation for its end-of-turn save (`MTPLX_STREAM_COMMIT_WAIT_BUSY_S`
 0.5 s). Parity: each request's greedy tokens under concurrency equal its solo run;
 latency of a small request during a long prefill and during decode, at contexts up to
 2,048 tokens, measured against the fixed Python on the same machine and prompts.
+
+Stage 1 (interleaved lanes, the policy, priorities, cancel) is built; the real-pack
+checks are pending. Stage 2 runs the decoding lanes as one batched forward. Design and
+status in §5c.
 
 ### Phase 3b — QSA: prompts past 2,048 tokens
 
@@ -547,6 +551,59 @@ measured next.
   verify row and each round's verify input.
 - Row-stable verify trades speed for exactness until phase 5: every projection,
   attention and expert call of a verify runs once per row (see the speed table).
+
+## 5c. Phase 3a design
+
+### Stage 1 as built: interleaved lanes
+
+The engine thread serves up to 16 requests at once. Each request is a lane
+(`mtplx-engine/src/lane.rs`) that runs in steps: one 2,048-row prefill chunk of the
+prompt but its last token, then the last token with the first emitted token, then one
+decode step (a token, or one MTP or block round). A lane runs the forwards its path runs
+alone, in the same order, on its own caches; `generate`, `generate_mtp` and
+`generate_block` now drive one lane to its end. So a request's tokens do not depend on
+which other lanes run between its steps, and with row-stable verify its greedy tokens
+under concurrency are its solo tokens. `mtplx-rs concurrency` serves a results file's
+prompts alone and then together and fails if any request's tokens differ.
+
+Between steps the thread takes new requests, drops cancelled ones and asks the policy
+(`mtplx-engine/src/scheduler.rs`, Python V3's `_choose_next_action` and prefill
+selection, no MLX) what runs next:
+
+- a decode round over every decoding lane when one has waited 120 ms for its turn;
+- else a prefill step when a prefill has at most 1,024 tokens left or is foreground;
+- else a decode round right after a prefill step;
+- else a prefill step while prefill time stays within half the decode time;
+- else whichever phase did not run last.
+
+The prefill to run is a starving one first (a deficit of four 2,048-token quanta), then
+the higher priority, the fewest tokens left, the earlier request; the pick's deficit
+drops a quantum and every other prefill's grows one. A decode round steps its lanes in
+priority, then arrival, order. Admission is first come, up to 16 lanes.
+
+Priorities come from `X-MTPLX-Priority` or `metadata.priority`, with Python's words
+(`high`/`urgent`/`interactive`/`1`, `normal`/`default`/`standard`/`0`,
+`low`/`background`/`batch`/`-1`). High is foreground: Python maps it to
+`RequestPriority.INTERACTIVE`, which its enum does not have. A client that disconnects
+cancels its request, also while the request waits or prefills and has no token to send.
+`/health` reports the requests holding lanes and the scheduler's counts.
+
+The first head-of-line fix has no separate knob here: there is no solo path for a long
+prefill to hold, since every request is a lane and the policy decides after every chunk.
+Python's V3 serves the block drafter only to a lone request; here block lanes
+interleave like the others.
+
+### Not in stage 1
+
+- Batched forwards. Lanes step one at a time with batch 1. Under row-stable greedy
+  verify a batch of B rows runs B per-row projections, so batching would save launches
+  but not weight reads; the gain waits for phase 5's row-stable kernels. Stage 2 runs the
+  decoding lanes as one forward over merged caches (per-lane offsets, GDN state
+  concatenated, as Python's `BatchedQSACache`), and must still give solo tokens.
+- The second head-of-line fix (a stream's end-of-turn save not waiting behind another
+  request) needs the session bank: phase 4.
+- Memory-priced admission, prefix coalescing, `TOOL_TURN` priority and the post-commit
+  queue: nothing in the port feeds them yet.
 
 ## 6. Operating rules for the port
 
