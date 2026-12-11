@@ -4,7 +4,6 @@
 use std::cell::Cell;
 
 use mlx_rs::Array;
-use mlx_rs::error::Exception;
 use mlx_rs::ops::indexing::IndexOp;
 use mlx_rs::ops::{
     GatherQmmOptions, QuantizedMatmulOptions, concatenate, gather_qmm, matmul, quantized_matmul,
@@ -16,16 +15,19 @@ thread_local! {
     static ROW_STABLE: Cell<bool> = const { Cell::new(false) };
 }
 
-/// While a guard is alive on this thread, [`QuantizedLinear::forward`] computes
-/// an input of more than one row one row at a time, as `mtplx.row_stable_verify`
-/// does for greedy verify forwards (`row_stable_verify(temperature <= 0)`).
+/// While a guard is alive on this thread, [`QuantizedLinear::forward`] and
+/// [`DenseLinear::forward`] compute an input of more than one row one row at a
+/// time, as `mtplx.row_stable_verify` does for the quantized projections of
+/// greedy verify forwards (`row_stable_verify(temperature <= 0)`).
 ///
 /// On MLX 0.32.2 `quantized_matmul` runs `qmv` for one row and `qmv_wide` for 2
-/// to 24 rows, which accumulates in another order and drifts from the one-row
-/// result; one-row calls keep every verify row equal to the one-token decode's.
-/// Only graph building reads the mode, so a guard must cover the forward call;
-/// evaluation may happen after it drops. `gather_qmm` (the experts) is not
-/// affected, as Python's hook does not touch it.
+/// to 24 rows, and a dense `matmul` runs a GEMV for one row and a GEMM for
+/// more; both accumulate in another order and, at rare inputs, round to
+/// another result than the one-row call. One-row calls keep every verify row
+/// equal to the one-token decode's. Only graph building reads the mode, so a
+/// guard must cover the forward call; evaluation may happen after it drops.
+/// `gather_qmm` (the experts) is not affected: it already computes every
+/// (row, expert) pair on its own, as at one row.
 #[derive(Debug)]
 #[must_use = "the mode ends when the guard drops"]
 pub struct RowStable {
@@ -77,22 +79,7 @@ impl QuantizedLinear {
     ///
     /// Fails when MLX rejects the shapes or the quantization options.
     pub fn forward(&self, x: &Array) -> Result<Array> {
-        let shape = x.shape();
-        let (&features, lead) = shape.split_last().ok_or_else(|| {
-            crate::Error::Format("a projection input needs a feature axis".into())
-        })?;
-        let rows: i32 = lead.iter().product();
-        if rows <= 1 || !RowStable::active() {
-            return self.matmul(x);
-        }
-        let flat = x.reshape(&[rows, features])?;
-        let outputs = (0..rows)
-            .map(|row| self.matmul(&flat.index(row..row + 1)))
-            .collect::<Result<Vec<_>>>()?;
-        let joined = concatenate(&outputs.iter().collect::<Vec<_>>(), 0)?;
-        let mut out_shape = lead.to_vec();
-        out_shape.push(self.out_features());
-        Ok(joined.reshape(&out_shape)?)
+        project_rows(x, self.out_features(), |rows| self.matmul(rows))
     }
 
     fn matmul(&self, x: &Array) -> Result<Array> {
@@ -125,14 +112,43 @@ pub struct DenseLinear {
 }
 
 impl DenseLinear {
-    /// `x @ W.T` as `nn.Linear.__call__` spells it.
+    /// `x @ W.T` as `nn.Linear.__call__` spells it; under [`RowStable`], one
+    /// call per row, concatenated.
     ///
     /// # Errors
     ///
     /// Fails when the shapes do not match.
-    pub fn forward(&self, x: &Array) -> std::result::Result<Array, Exception> {
-        matmul(x, self.weight.t())
+    pub fn forward(&self, x: &Array) -> Result<Array> {
+        project_rows(x, self.weight.shape()[0], |rows| {
+            Ok(matmul(rows, self.weight.t())?)
+        })
     }
+}
+
+/// `project(x)`, or under [`RowStable`] and for more than one row, `project`
+/// of each row on its own, the results joined in `x`'s leading shape with
+/// `out_features` last.
+fn project_rows(
+    x: &Array,
+    out_features: i32,
+    project: impl Fn(&Array) -> Result<Array>,
+) -> Result<Array> {
+    let shape = x.shape();
+    let (&features, lead) = shape
+        .split_last()
+        .ok_or_else(|| crate::Error::Format("a projection input needs a feature axis".into()))?;
+    let rows: i32 = lead.iter().product();
+    if rows <= 1 || !RowStable::active() {
+        return project(x);
+    }
+    let flat = x.reshape(&[rows, features])?;
+    let outputs = (0..rows)
+        .map(|row| project(&flat.index(row..row + 1)))
+        .collect::<Result<Vec<_>>>()?;
+    let joined = concatenate(&outputs.iter().collect::<Vec<_>>(), 0)?;
+    let mut out_shape = lead.to_vec();
+    out_shape.push(out_features);
+    Ok(joined.reshape(&out_shape)?)
 }
 
 /// An affine-quantized `SwitchLinear` (one matrix per expert) without bias.
@@ -178,7 +194,7 @@ impl QuantizedSwitch {
 
 #[cfg(test)]
 mod tests {
-    use super::{QuantizedLinear, RowStable};
+    use super::{DenseLinear, QuantizedLinear, RowStable};
     use crate::{Error, Result};
     use mlx_rs::ops::indexing::IndexOp;
     use mlx_rs::ops::{QuantizationMode, QuantizeOptions, concatenate, quantize};
@@ -224,6 +240,27 @@ mod tests {
             projection.forward(&x)?
         };
         assert!(!RowStable::active(), "the mode ends with its guard");
+        assert_eq!(stable.shape(), &[1, 4, 256]);
+        assert!(stable.eq_values(&expected)?);
+        Ok(())
+    }
+
+    /// A hyper-connection read's down projection, `[256, 8192]` in bf16: at
+    /// four rows MLX's GEMM rounds a few outputs unlike its one-row GEMV.
+    #[test]
+    fn row_stable_dense_rows_equal_one_row_calls() -> Result<()> {
+        let projection = DenseLinear {
+            weight: bf16_normal(&[256, 8192], 9)?,
+        };
+        let x = bf16_normal(&[1, 4, 8192], 10)?;
+        let one_row = (0..4)
+            .map(|row| projection.forward(&x.index((.., row..row + 1))))
+            .collect::<Result<Vec<_>>>()?;
+        let expected = concatenate(&one_row.iter().collect::<Vec<_>>(), 1)?;
+        let stable = {
+            let _guard = RowStable::enter();
+            projection.forward(&x)?
+        };
         assert_eq!(stable.shape(), &[1, 4, 256]);
         assert!(stable.eq_values(&expected)?);
         Ok(())
