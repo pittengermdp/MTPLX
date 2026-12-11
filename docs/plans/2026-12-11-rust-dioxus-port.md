@@ -77,7 +77,7 @@ and linked into the same static libmlx. Phase 1 needs none.
 
 axum (the user's dashboard already uses 0.8.9) with `axum::response::sse`. The model
 lives on one dedicated engine thread, mirroring the Python owner thread; HTTP handlers
-send it typed work items over a channel and receive tokens over a bounded channel. Phase 3
+send it typed work items over a channel and receive tokens over a bounded channel. Phase 3a
 grows that thread's loop into the V3 scheduler.
 
 ### UI: Dioxus 0.8.0-alpha.4
@@ -159,17 +159,28 @@ each sublayer, over taps from target layers 19, 23, 27, 31 and 35 concatenated t
 acceptance rate within 2 points of Python on the same prompts; tok/s reported next to
 Python's. Phase 2a is MTP; phase 2b, the block drafter, reuses 2a's verify and commit.
 
-### Phase 3 — V3 scheduler and concurrency
+### Phase 3a — V3 scheduler and concurrency
 
 Continuous batching up to 16 lanes, chunked prefill with SRPT + DRR fairness, short
-prefill fast track, decode micro-batches, cancel, priorities. Includes both head-of-line
-fixes now on `fix/qwen4-concurrent-head-of-line`: a long prefill yields to the
-scheduler after every chunk (`MTPLX_PREFILL_V3_YIELD_STEPS`, default 8), and a stream
-whose session the client did not name closes without waiting behind another request's
-generation for its end-of-turn save (`MTPLX_STREAM_COMMIT_WAIT_BUSY_S`, 0.5 s). Parity:
-each request's greedy tokens under concurrency equal its solo run; the latency tests
-from that branch (small request during a 22K prefill and during decode) meet the
-fixed Python numbers on the same machine.
+prefill fast track, decode micro-batches, cancel, priorities, at contexts up to the
+2,048-token dense limit. Includes both head-of-line fixes from
+`fix/qwen4-concurrent-head-of-line` (already in this branch): a long prefill yields to
+the scheduler after every chunk (`MTPLX_PREFILL_V3_YIELD_STEPS`, default 8), and a
+stream whose session the client did not name closes without waiting behind another
+request's generation for its end-of-turn save (`MTPLX_STREAM_COMMIT_WAIT_BUSY_S`,
+0.5 s). Parity: each request's greedy tokens under concurrency equal its solo run;
+latency of a small request during a long prefill and during decode, at contexts up to
+2,048 tokens, measured against the fixed Python on the same machine and prompts.
+
+### Phase 3b — QSA: prompts past 2,048 tokens
+
+The QSA indexer and its cache, under the phase 3a scheduler: past `T // 4 > 512`, the
+eager oracle (`_select_eager`: relu-scored mean-pooled 4-token key blocks, the top 512
+blocks plus the tail) masks the SDPA, as section 5 describes. The oracle comes first;
+Python's fast paths (gather, flash, fused and compiled indexers, the sparse GQA
+primitive) are phase 5's QSA lanes. Parity: greedy tokens equal Python's on long
+prompts (4K, 8K, 22K); then the head-of-line test of a small request during a 22K
+prefill meets the fixed Python numbers on the same machine.
 
 ### Phase 4 — session bank and SSD session cache
 
@@ -208,8 +219,8 @@ own switch.
    - A resident 12.8 GB table is the alternative. It would also let the PLE gather run on
      the GPU, so the decode loop could build step N+1 from a lazy token, which Python
      cannot do either.
-4. **QSA lanes**: the indexer and sparse attention past 2,048 tokens, with phase 3's QSA
-   cache.
+4. **QSA lanes**: the fast indexer and sparse attention past 2,048 tokens, over phase 3b's
+   QSA cache and oracle.
 5. **GQA-sharing decode SDPA for verify rows**: load each K/V block once for all query
    rows of its KV group. Estimated −1 ms per 8-row verify at the 2K budget on M5, and
    −2.5 ms on M2. Python has no such kernel; it changes the reduction order.
@@ -317,7 +328,7 @@ case exercises the eager indexer and is reported, not gated.
 - **Context is capped at 2,048 tokens**, the dense-attention limit. A longer prompt is
   refused with a 400, and generation stops at the cap with `finish_reason: "length"`.
   The QSA indexer and its cache, and with them prompts past 2,048 tokens, move to
-  phase 3 with the scheduler.
+  phase 3b, after the scheduler.
 - **No tool calls and no media.** A request with `tools`, or with image, audio or
   video parts, is refused with a 400. The encoder already renders tool schemas,
   assistant tool calls and tool results like Python's (the parity cases cover them);
@@ -328,7 +339,7 @@ case exercises the eager indexer and is reported, not gated.
   the Rust port, but sampled tokens do not match Python's MLX generator; only
   temperature 0 is checked for parity.
 - **The engine serves one request at a time**; others wait in its queue
-  (`queued_requests` in `/health`). Concurrency is phase 3.
+  (`queued_requests` in `/health`). Concurrency is phase 3a.
 - **Weights are read at load**, so `/health` says `ready` only once the trunk is
   resident and `load_seconds` is the real load time.
 
