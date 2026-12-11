@@ -190,13 +190,16 @@ rules above apply.
 ```
 
 A decode round runs its one-token lanes as one batched forward (phase 3a stage
-2a), built under row-stable so that each request's tokens stay its solo tokens.
+2a) and its MTP lanes' drafts and verify as shared forwards (stage 2b), built
+under row-stable so that each request's tokens stay its solo tokens; block
+lanes step alone.
 `--batching interleave` steps them one at a time as stage 1 did, and
 `--batching stock` runs the batch on MLX's multi-row kernels, which read each
 weight once for every lane but can round a row otherwise than alone; that run
 is expected to report mismatches. `serve` reads the same choice from
 `MTPLX_BATCHED_DECODE=0` (interleave) and `MTPLX_ROW_STABLE_BATCHED_DECODE=0`
-(stock). The run prints how many batched forwards ran and the largest batch.
+(stock). The run prints how many batched forwards and batched MTP rounds ran
+and the largest batch; pass `--mtp-depth 3` to check the MTP rounds.
 
 ```bash
 for mode in interleave row-stable stock; do

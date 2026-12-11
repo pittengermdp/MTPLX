@@ -632,8 +632,8 @@ measurements.
 A round with fewer than two one-token lanes that go on runs them alone. Each lane
 samples its own logits row with its own sampler before the forward, and a lane that
 stops or fills its budget joins no forward. A failed batched forward fails every request
-in it. MTP and block lanes still step alone; batching their verify rows (ragged rows,
-captured GDN state for each lane's commit) is stage 2b.
+in it (a lane whose own sampling fails, such as on non-finite logits, fails alone). MTP
+lanes batch in stage 2b, below; block lanes still step alone.
 
 `MTPLX_BATCHED_DECODE=0` interleaves as stage 1 did; `MTPLX_ROW_STABLE_BATCHED_DECODE=0`
 runs the batch on MLX's multi-row kernels (each weight read once for every lane; a row
@@ -643,6 +643,42 @@ run, and `/health` reports `batched_forwards` and `largest_batch`.
 
 Exactness and speed on the pack: not yet measured. MP-M5 was held for another
 benchmark when this was built.
+
+### Stage 2b as built: batched MTP rounds
+
+The MTP lanes of a decode round (past their first token) run their rounds together,
+`Engine::mtp_round`. Each lane plans its round as its solo round does: k drafts, the
+depth cut to the budget left and the context's room. The drafts go depth by depth, the
+lanes that draft at a depth sharing one head forward (`Model::mtp_forward_lanes`, the
+lanes layer path over the head's attention caches), with one wait for every lane's
+drafts. Then one trunk forward verifies every lane (`Model::verify_lanes`): each lane's
+first token and drafts, padded to the longest lane's rows with its first token, every
+lane's cache capturing for its commit. The stacked GDN and PLE caches carry the capture,
+and the split gives each lane its rows of it. Each lane then accepts over its own drafts
+and commits its accepted rows: the KV trim drops the padded rows with the rejected ones,
+and the GDN and PLE states are rebuilt from the captured prefix, the same rebuild a solo
+round makes after a rejection. The head's history and the stream follow per lane, as
+solo. Under row-stable batching the draft and verify forwards are built under
+`RowStable` (`MTPLX_ROW_STABLE_GREEDY_VERIFY=0` turns it off, as for a solo verify), so
+that each lane's tokens are its solo tokens. One projection keeps several rows
+together: the head's `fc_hidden` reads a position's `hc` rows, which a solo draft
+(outside the mode) projects in one GEMM, so under the mode each position still goes in
+one call, the very call of the lane's solo draft. Under stock batching the shared
+verify is not row-stable, unlike a solo verify, so stock is a baseline to measure, not a
+mode that keeps greedy tokens. A lane whose solo round or commit fails fails alone; a
+failed shared forward fails the lanes in it. Unit tests check, bit for bit, the
+depthwise convs over 2, 5 and 16 lanes padded from 1 to 4 rows and the recurrence over 4
+lanes padded from 1 to 4 rows at the model's head sizes, and `fc_hidden` over 1 to 16
+lanes under the mode, each against the lane alone.
+
+Python's `_decode_batched_mtp` drafts one K for every lane and verifies `[B, 1 + K]`,
+cutting each lane's emitted tokens to its budget afterwards. The port keeps each lane's
+own k, so a lane's caches after the round are its solo caches; the price is the padded
+rows, none when every lane drafts the full depth. A lane whose context has no room for
+the padded rows (within a round of the 2,048 limit) runs its solo round, as do the
+lanes of a round with fewer than two MTP lanes. The commit's head history stays per
+lane: it waits on nothing. `/health` and the concurrency report count
+`batched_mtp_rounds`.
 ## 6. Operating rules for the port
 
 - Parity runs load one extra copy of a model on MP-M5 at a time, only with the user's
