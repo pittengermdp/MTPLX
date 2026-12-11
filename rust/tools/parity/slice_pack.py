@@ -6,7 +6,7 @@ and layers ``0..N-1`` in one new shard, and links every other file of the pack
 (the n-gram table, the tokenizer, the vision and MTP shards) back to the
 original. ``config.json`` gets ``num_hidden_layers = N`` and the first N
 ``layer_types``. A 4-layer slice of Qwen4-35B-A3B holds every layer kind
-(GDN, the PLE layer, full attention) in about 3.5 GB.
+(GDN, the PLE layer, full attention) in a 4.8 GB shard.
 
     python slice_pack.py --pack <pack> --layers 4 --out <dir>
 """

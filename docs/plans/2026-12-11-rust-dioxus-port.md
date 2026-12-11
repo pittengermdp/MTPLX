@@ -49,14 +49,25 @@ Subsystem notes that shape the plan:
 
 ## 2. Technology choices
 
-### ML layer: mlx-rs 0.34.0 on MLX 0.32.2
+### ML layer: mlx-rs 0.34.0 (MTPLX fork) on MLX 0.32.2
 
 | Option | Verdict |
 |---|---|
-| **mlx-rs 0.34.0** (mlx-sys 0.7.0 → mlx-c → MLX **v0.32.2**) | **Chosen.** Same MLX release as the Python runtime (`mlx 0.32.2` in the runtime venv), so the same Metal kernels run the same ops: greedy parity is reachable. Covers what Qwen4 needs: `quantized_matmul`, `gather_qmm` (MoE), `fast::rms_norm/rope/sdpa`, `conv1d`, `argpartition`, `fast::metal_kernel`, `compile`, `async_eval`, safetensors I/O. Builds MLX statically from source with the Metal toolchain (installed on both Macs). |
+| **mlx-rs 0.34.0** (mlx-sys 0.7.0 → mlx-c → MLX **v0.32.2**), from the fork below | **Chosen.** Same MLX release as the Python runtime (`mlx 0.32.2` in the runtime venv), so the same Metal kernels run the same ops: greedy parity is reachable. Covers what Qwen4 needs: `quantized_matmul`, `gather_qmm` (MoE), `fast::rms_norm/rope/sdpa`, `conv1d`, `argpartition`, `fast::metal_kernel`, `compile`, `async_eval`, safetensors I/O. Builds MLX statically from source with the Metal toolchain (installed on both Macs). |
 | mlx-c directly (own bindgen) | Kept as the escape hatch: mlx-sys already is this; we add our own `extern "C"` only where mlx-rs has no wrapper. |
 | candle 0.11 (Metal backend) | Rejected. Different kernels (no parity possible), no MLX affine 8-bit group-64 format, no `gather_qmm`, no `metal_kernel` equivalent for 187K lines of MTPLX Metal. |
-| Linking the wheel's `libmlx.dylib` | Not needed: mlx-sys builds the same tag. Revisit only if a parity gap traces to build flags. |
+| Linking the wheel's `libmlx.dylib` | Not needed for parity: mlx-sys builds the same tag. The fork can do it (`MLX_SYS_PREBUILT`, 16 s builds instead of about 3 min, the identical dylib and metallib Python runs), at the cost of bundling the dylib and metallib with the app. Kept as an option. |
+
+The workspace pins `pittengermdp/mlx-rs` at `341da145` (branch `mtplx/0.34-fixes`):
+tag `v0.34.0` plus five audited changes. Compiled closures retrace per scoped stream
+(0.34.0 replays the first stream's graph under `with_stream`), compiled activations
+are reused instead of retraced per call, `save_numpy` reports MLX errors,
+`Device::info` is wrapped, and MLX can be linked prebuilt. The crate versions stay
+0.34.0 / 0.7.0. The audit also found two defaults that differ from Python's and must
+be set at every call site: `QuantizedMatmulOptions { transpose: true }` and
+`MetalKernelOptions { ensure_row_contiguous: true }` (unless the Python site passes
+False). `MLX_ENABLE_TF32` changes f32 matmul results on M5, so both runtimes must see
+the same value in a parity run.
 
 C++ primitives and anything else mlx-c cannot express go in a small C++ shim
 (`crates/mtplx-mlx/shim/`) compiled with `cc` against the MLX headers mlx-sys builds,
@@ -253,6 +264,40 @@ panel. Phase 1 is plain MLX ops plus mlx-lm's stock GDN kernel, so it is gated o
 
 Prompts in the phase 1 gate stay under 2,048 tokens (dense attention); one long-context
 case exercises the eager indexer and is reported, not gated.
+
+### Phase 1 as built: limits carried into later phases
+
+- **Context is capped at 2,048 tokens**, the dense-attention limit. A longer prompt is
+  refused with a 400, and generation stops at the cap with `finish_reason: "length"`.
+  The QSA indexer and its cache, and with them prompts past 2,048 tokens, move to
+  phase 3 with the scheduler.
+- **No tool calls and no media.** A request with `tools`, or with image, audio or
+  video parts, is refused with a 400. The encoder already renders tool schemas,
+  assistant tool calls and tool results like Python's (the parity cases cover them);
+  parsing tool calls out of the output is phase 6.
+- **`n` must be 1**; `logprobs` is not returned.
+- **Sampling runs on the host**: top-k, then top-p, over the last row's logits, with
+  a splitmix64 generator seeded by `seed`. A seeded request repeats exactly within
+  the Rust port, but sampled tokens do not match Python's MLX generator; only
+  temperature 0 is checked for parity.
+- **The engine serves one request at a time**; others wait in its queue
+  (`queued_requests` in `/health`). Concurrency is phase 3.
+- **Weights are read at load**, so `/health` says `ready` only once the trunk is
+  resident and `load_seconds` is the real load time.
+
+### Phase 1 results (2026-12-11, MP-M5, Optimized-Quality pack)
+
+| Check | Result |
+|---|---|
+| Encoder: Rust vs `encode_qwen4_chat`, 10 cases | 10 of 10 identical prompt ids |
+| 4-layer slice: per-layer dumps, forwards 0 to 3 | every array bit-identical to the stock arm |
+| Full model, Rust vs Python **stock arm**, 3 cases × up to 128 greedy tokens | 3 of 3 identical (128, 49 and 128 tokens; same text and finish reasons); top-1 logit gap 0.0000 at every step |
+| Full model, Rust vs Python **default arm** | first divergence at tokens 55, 8 and 24 |
+| Python default arm vs Python stock arm | the same three divergences, with the same picks and margins: the default arm's kernel lanes change the numerics, not the port |
+| `openai` 3.66.0 client against `mtplx-rs serve` | model list, a streamed completion (reasoning and content split, usage on the last chunk) and a non-streamed one |
+
+The Rust port runs on the mlx-rs fork. The Python runs used the runtime venv's MLX 0.32.2, with
+`MLX_ENABLE_TF32` unset in both processes.
 
 ## 6. Operating rules for the port
 
