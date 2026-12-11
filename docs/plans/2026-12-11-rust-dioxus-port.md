@@ -151,10 +151,13 @@ Proves:
 ### Phase 2 — speculation: native MTP and DFlash2 block drafting
 
 MTP head (`mtp.safetensors`, depth ≤ 3) with batched verify; the DFlash2 block drafter
-(`block_drafter/`: 5-layer drafter over taps from target layers 19–35, block 8, pairwise
-selector) with multi-width verify and adaptive depth. Parity: greedy output identical
-to phase 1 AR (speculation is lossless at temperature 0); acceptance rate within 2
-points of Python on the same prompts; tok/s reported next to Python's.
+(`block_drafter/`: 5 Qwen3-style bf16 layers with gated causal convs before and after
+each sublayer, over taps from target layers 19, 23, 27, 31 and 35 concatenated to
+10240 wide; a block of the anchor and 7 mask tokens; a pairwise selector over the top
+16 candidates) with multi-width verify. Parity: greedy output identical to phase 1 AR
+(speculation is lossless at temperature 0, see "Phase 2 design" for the condition);
+acceptance rate within 2 points of Python on the same prompts; tok/s reported next to
+Python's. Phase 2a is MTP; phase 2b, the block drafter, reuses 2a's verify and commit.
 
 ### Phase 3 — V3 scheduler and concurrency
 
@@ -330,6 +333,176 @@ case exercises the eager indexer and is reported, not gated.
 
 The Rust port runs on the mlx-rs fork. The Python runs used the runtime venv's MLX 0.32.2, with
 `MLX_ENABLE_TF32` unset in both processes.
+
+## 5b. Phase 2 design
+
+### Python's MTP path, as the Rust port follows it
+
+The server reaches `generate_mtpk` (`mtplx/generation.py`), depth 3, verify strategy
+`batched` for Qwen4, MTP history policy `committed`. On the stock arm with context copy
+and the lookup chain off (`rust/tools/parity/stock-mtp.env`) every round is:
+
+1. **Draft.** The head reads the trunk's widened stream after its last layer (before
+   the final mixer) at the round's last committed position and the embedding of the
+   round's first token: `x = fc_hidden(rms(h)).per-substream + fc_embedding(rms(emb))`
+   (the two `pre_fc_norm` weights shifted by one at load). One full-attention decoder
+   layer with the head's own weights (trunk layer code, no PLE, 8-bit gs64 quantized
+   modules), then the head's own mixer and the trunk's `lm_head`. Depth `i + 1` reads
+   the head's own pre-mixer output of depth `i` and its argmax token. The head's
+   attention cache keeps one row per position `t`: (trunk hidden at `t`, token at
+   `t + 1`), roped at `t`; prefill seeds the prompt's rows.
+2. **Verify.** One trunk forward over the first token and the `k` drafts, logits for
+   every row. Draft `j + 1` is accepted when it equals the argmax of row `j`; the
+   count stops at the first mismatch or an accepted stop id.
+3. **Commit.** Keep `1 + accepted` rows: attention caches are trimmed
+   (`KvCache::trim`); GDN layers rebuild their conv tail from the cached rows and the
+   kept ones and run the delta-rule kernel again from the pre-verify state over the
+   kept rows (the verify captured its inputs); PLE layers rebuild their conv tail and
+   n-gram history. No repair forward. The head's cache is cut back to the round's
+   authoritative row and gains the trunk hidden of each accepted draft's position.
+4. The argmax of the last kept row (the correction, or the bonus when every draft
+   held) is the next round's first token.
+
+### Python's block-drafter path, as the Rust port follows it
+
+`generate_mtpk` hands greedy Qwen4 requests to `generate_block_draft`
+(`mtplx/block_draft/serve_loop.py`) when the pack has `block_drafter/`. The default
+server round is one compiled program (`MTPLX_FUSED_GDN_INPROJ=1`); the Rust port
+follows the non-fused round on plain ops, which the stock arm runs
+(`rust/tools/parity/stock-block.env`):
+
+1. **Taps.** Every trunk forward also returns, per position, the mixed attention input
+   of layers 20, 24, 28, 32 and 36 (the taps of layers 19, 23, 27, 31 and 35;
+   `attn_hyper_connection(h)[0]`, none of them behind a PLE block), concatenated to
+   10240 columns.
+2. **Observe.** For committed positions the drafter computes
+   `context = hidden_norm(fc(taps))` and, per drafter layer, roped `k_norm(k_proj)` keys
+   and `v_proj` values into its ring (no input norm and no convolution on this path).
+3. **Propose.** The block is the anchor (the token emitted last, at the ring's end) and
+   seven `<|MASK|>` tokens, embedded with the trunk's embedding. Five layers of
+   attention over the ring and the block (causal in the block, window 2048) and a
+   SwiGLU MLP, each sublayer wrapped in a gated causal convolution (kernel 2, groups of
+   16 channels; one side before the sublayer and one after, kernels predicted from the
+   sublayer's input). The trunk's `lm_head` scores the seven mask rows; the top 16 of
+   each row and a pairwise selector (rank 256) give a `[7, 16, 16]` transition table;
+   a greedy walk over it gives the drafts.
+4. **Verify and commit** as MTP does, over the anchor and `width - 1` drafts (width 8 on
+   M5-class Macs, 4 on others: Python's fixed greedy widths). The drafter then observes
+   the taps of the kept rows; its ring needs no rollback.
+
+The drafter is quantized at load (affine, 4 bits, groups of 64) except its
+convolutions and selector, as `load_or_cached_block_drafter` does. Its numerics
+change only which drafts are proposed, never the output.
+
+### Lossless only if verify rows equal decode rows
+
+Every emitted token is a trunk argmax, but of a row from a `1 + k`-row forward, while
+phase 1 AR computes every row in a one-row forward. MLX picks other kernels for more
+rows (`quantized_matmul` with M > 1 accumulates in another order: Python's issue #700,
+`mtplx/row_stable_verify.py`; dense `matmul` moves from gemv to gemm), so a verify row
+can differ in the last bits from the decode row and flip a near-tie. Python hooks
+quantized matmuls and the attention gate during greedy verify; bf16 matmuls, MoE
+gathers, the GDN conv and SDPA with several query rows are not hooked, and no Qwen4
+MTP-versus-AR measurement exists. The Rust port measures it first: Rust MTP against
+Rust AR on the parity cases; any divergence is traced with layer dumps of the verify
+rows against the one-row rows, and closed per op (row-by-row matmuls where they are
+cheap, a port of Python's row-stable quantized-matmul kernel where they are not).
+Splitting the whole verify into one-row forwards would be exact but would remove the
+speedup.
+
+Measured on the three parity cases (traces of every emitted row on both sides):
+
+- **Python does not reach identity either.** Its MTP run leaves its own AR output at
+  tokens 19, 8 and 41, its block-drafter run at 19, 8 and 24, each at a near-tie (the
+  AR row's top two 0.125 to 0.25 apart). `exact_verify_required` in
+  `mtplx/attention_context.py` records the same: the guard "never delivered MTP==AR
+  greedy identity (cross-M frame flips survive stock kernels)". No Python verify row
+  of these runs is bit-equal to its one-row row past the first token.
+- **The Rust port now holds Python's row-stable contract.** `mtplx_mlx::RowStable`,
+  held around both verify forwards (greedy only; never prefill), makes
+  `QuantizedLinear::forward` run one `quantized_matmul` per row and concatenate them:
+  Python's `_row_by_row_fallback`, which Python's single-launch kernel is proven equal
+  to. Without it Rust MTP left the AR output at tokens 19, 8 and 24; with it at 66, 9
+  and 99. The MoE `gather_qmm`, SDPA over several query rows and the GDN kernel still
+  see the whole verify, as in Python.
+- **Rust and Python verify rows still differ.** On the same history and the same
+  four-row verify input, the emitted rows differ by up to about one logit (0.375 to
+  1.06 on the first rounds; the prefill's last row is bit-equal). The attention mask
+  is not the cause: MLX's vector kernel treats `mask="causal"` and Rust's bool mask
+  alike. Python's verify runs under `_decode_trunk_scope` and
+  `model_forward_kind("target_verify")`, which prefill does not; a layer dump of one
+  verify forward on both sides is the next step. `compare_rounds.py` lines the
+  rounds up.
+
+### Checks
+
+| Check | How |
+|---|---|
+| Rust MTP vs Rust AR | `mtplx-rs parity --mtp-depth 3` against the AR results file, `compare` |
+| Rust MTP vs Python AR (stock arm) | the same file against `py-stock-128.json` |
+| Acceptance and tok/s vs Python MTP | `reference.py --mtp-depth 3` with `stock.env` and `stock-mtp.env`, then `compare` (prints acceptance per case and overall, and wall tok/s) |
+| Rust block drafter vs Rust AR and Python | `mtplx-rs parity --block-width 8` against the AR file; `reference.py --block-width 8` with `stock.env` and `stock-block.env` for acceptance and tok/s |
+
+### Phase 2 results (2026-12-11, MP-M5, Optimized-Quality pack, stock arm)
+
+The three parity cases, up to 128 greedy tokens each (single-user, system-and-user,
+code-question). Rust and Python one-token decoding stay identical (3 of 3, top-1
+logit gap 0 at every step). Where each speculative run leaves that output:
+
+| Run | Leaves the one-token output at token |
+|---|---|
+| Python MTP, depth 3 | 19, 8, 41 |
+| Python block drafter, width 8 | 19, 8, 24 |
+| Rust MTP, depth 3, row-stable verify off | 19, 8, 24 |
+| Rust MTP, depth 3, row-stable verify (default) | 66, 9, 99 |
+| Rust block drafter, width 8, row-stable off | 19, 8, 24 |
+| Rust block drafter, width 8, row-stable (default) | 19, 8, 99 |
+
+Every one of these is a near-tie: the one-token row's top two are 0 to 0.25 apart,
+and the verify row ranks the same two within 0.75. Every emitted token is the top-1
+of the verify row that produced it (traced on all three cases).
+
+Acceptance, over all three cases. The texts part after the first near-tie, so the
+runs draft over different text and this is not a like-for-like comparison; a
+teacher-forced measurement (both drafters over the same token sequence) would be.
+
+| Drafter | Rust, row-stable | Rust, row-stable off | Python |
+|---|---|---|---|
+| MTP, depth 3 | 36.0% (160/445); depth 1: 65.1% | 40.9% (170/416); 75.7% | 38.2% (160/419); 73.8% |
+| Block drafter, width 8 | 24.3% (196/805); 66.1% | 23.6% (191/811); 62.8% | 22.4% (187/833); 68.9% |
+
+Speed, from a back-to-back sweep on a quiet machine (production idle) before
+row-stable verify went in: tokens per second over cases 2 and 3 (the first case
+carries the warm-up), wall time with prefill.
+
+| Decode | Rust | Python |
+|---|---|---|
+| One token at a time | 51.0 | 39.9 |
+| MTP, depth 3 | 57.0 (6.3 ms drafting + 31.1 ms verify per round) | 32.7 |
+| Block drafter, width 8 | 73.5 (4.2 + 29.4 ms per round) | 45.9 |
+
+Row-stable verify runs every dense projection of a verify once per row, so it costs
+launches. It was not measured on a quiet machine (later runs shared MP-M5 with other
+work at load averages of 20 to 50); one interleaved pair at a load of about 22 gave
+67 against 34 ms per MTP verify round and 68 against 52 ms per block round.
+Python gets the same numerics from one launch with its row-stable `qmv` Metal
+kernel (`mtplx/row_stable_verify.py`); porting that kernel removes the cost.
+
+Against the phase 2 gate: identity with one-token decoding is not met, and Python
+does not meet it either; acceptance is within 2 points for the block drafter
+(+1.9) and 2.2 points under Python for MTP, over different texts; tok/s is
+reported above.
+
+### Phase 2 limits
+
+- Speculation serves greedy requests (`mtplx-rs serve --mtp-depth N` or
+  `--block-width N`, one drafter at a time); sampled requests
+  keep the one-token path (Python's sampled MTP with rejection sampling comes later).
+- No adaptive depth or width and no context-copy or lookup-chain rounds yet; the
+  block drafter runs the plain-op round, not the fused program or its Metal kernels,
+  and holds one window of context (the trunk's dense attention limit).
+- Layer dumps need the one-token path. A trace (`--trace`) works on all three paths: the
+  speculative ones record each emitted token's verify row and each round's verify input.
 
 ## 6. Operating rules for the port
 
