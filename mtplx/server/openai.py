@@ -561,6 +561,37 @@ def set_stream_stall_deadline_s(value: float | None) -> float:
 STREAM_COMMIT_WAIT_MAX_S = float(
     os.environ.get("MTPLX_STREAM_COMMIT_WAIT_MAX_S") or 30.0
 )
+# The same deferral, early: when the model owner is running another request's
+# generation, the postcommit is queued behind that whole generation, so waiting
+# out the 30 s bound above only holds a finished stream open (measured on M5:
+# a 45-token answer closed 5.6 s after its last token while a long request
+# decoded; on M2, 12.6 s). Past this many seconds with the owner on another
+# request's ``chat.*`` work, the stream closes as above and its snapshot lands
+# when the owner reaches it. The cost is the one the 30 s bound already
+# accepts, only sooner: a session found by prompt inference whose next turn
+# arrives before the snapshot lands matches the previous frontier and
+# prefills one turn more. Streams of client-named sessions never wait here
+# (their frame goes out before the commit). 0 disables.
+STREAM_COMMIT_WAIT_BUSY_S = float(
+    os.environ.get("MTPLX_STREAM_COMMIT_WAIT_BUSY_S") or 0.5
+)
+
+
+def _owner_running_other_generation(state: Any) -> bool:
+    """True while the model owner runs a request's generation item.
+
+    The caller's own generation has returned by the time it waits for its
+    postcommit, so a ``chat.*`` item on the owner belongs to another request.
+    """
+
+    scheduler = getattr(state, "model_scheduler", None)
+    if scheduler is None:
+        return False
+    try:
+        active = scheduler.stats().get("active_batch_key")
+    except Exception:
+        return False
+    return isinstance(active, str) and active.startswith("chat.")
 # Runaway-hidden-generation backstop. Native-tool agent workloads stream
 # multi-thousand-token arguments (whole files) as legitimate hidden text, so
 # the ceilings are env-tunable; the defaults keep the original chat-UX guard.
@@ -34010,6 +34041,22 @@ def _serial_v3_yield_steps_per_round() -> int:
         return 1
 
 
+def _prefill_v3_yield_steps() -> int:
+    """V3 steps a serial request's prefill gives other requests at each chunk boundary.
+
+    At one step per chunk, a short request queued behind a long prompt would
+    get a single decode round per prefill chunk. A few steps let it prefill and
+    decode several rounds while the long prompt pauses; the loop still stops at
+    once when no V3 work is pending (``MTPLX_PREFILL_V3_YIELD_STEPS``, 0-32).
+    """
+
+    raw = os.environ.get("MTPLX_PREFILL_V3_YIELD_STEPS", "8")
+    try:
+        return max(0, min(32, int(raw)))
+    except (TypeError, ValueError):
+        return 8
+
+
 _SERIAL_V3_YIELD_TLS = threading.local()
 _MISSING_ATTR = object()
 
@@ -37541,6 +37588,7 @@ def _log_stream_commit_wait_deferred(
     session_id: str | None,
     waited_s: float,
     streamed_tokens: int,
+    reason: str = "stream_commit_wait_deadline",
 ) -> None:
     """One structured line when a stream closes ahead of its postcommit (#425)."""
 
@@ -37554,6 +37602,7 @@ def _log_stream_commit_wait_deferred(
                     "waited_s": round(float(waited_s), 3),
                     "completion_tokens": int(streamed_tokens),
                     "deadline_s": STREAM_COMMIT_WAIT_MAX_S,
+                    "reason": reason,
                 }
             ),
             flush=True,
@@ -47699,6 +47748,11 @@ def _run_generation_steps(
                         state,
                         live_decode_sink=_active_yield_sinks["live"],
                         route_tape_sink=_active_yield_sinks["tape"],
+                        max_steps=(
+                            _prefill_v3_yield_steps()
+                            if payload.get("phase") == "chunk"
+                            else None
+                        ),
                     )
             # Install the per-request live decode sink (flight recorder) so
             # _DecodeTrace publishes by-depth acceptance at 1 Hz mid-request.
@@ -60506,18 +60560,32 @@ def create_app(state: ServerState) -> FastAPI:
                                         )
                                     except Empty:
                                         now_s = time.perf_counter()
+                                        waited_s = now_s - commit_wait_started_s
+                                        deferred_reason: str | None = None
                                         if (
                                             STREAM_COMMIT_WAIT_MAX_S > 0
-                                            and now_s - commit_wait_started_s
-                                            >= STREAM_COMMIT_WAIT_MAX_S
+                                            and waited_s >= STREAM_COMMIT_WAIT_MAX_S
                                         ):
+                                            deferred_reason = (
+                                                "stream_commit_wait_deadline"
+                                            )
+                                        elif (
+                                            STREAM_COMMIT_WAIT_BUSY_S > 0
+                                            and waited_s >= STREAM_COMMIT_WAIT_BUSY_S
+                                            and _owner_running_other_generation(
+                                                state
+                                            )
+                                        ):
+                                            deferred_reason = (
+                                                "stream_commit_wait_owner_busy"
+                                            )
+                                        if deferred_reason is not None:
                                             # #425: the owner is alive but busy
-                                            # with someone else's prefill and
-                                            # our postcommit is queued behind
-                                            # it. Close the stream now; the
+                                            # with someone else's work and our
+                                            # postcommit is queued behind it.
+                                            # Close the stream now; the
                                             # snapshot lands when the owner
                                             # reaches it.
-                                            waited_s = now_s - commit_wait_started_s
                                             _log_stream_commit_wait_deferred(
                                                 state,
                                                 response_id=response_id,
@@ -60526,15 +60594,14 @@ def create_app(state: ServerState) -> FastAPI:
                                                 streamed_tokens=(
                                                     streamed_progress_tokens
                                                 ),
+                                                reason=deferred_reason,
                                             )
                                             commit_kind = "released"
                                             commit_item = {
                                                 "generated": generated,
                                                 "postcommit": {
                                                     "stored": False,
-                                                    "deferred": (
-                                                        "stream_commit_wait_deadline"
-                                                    ),
+                                                    "deferred": deferred_reason,
                                                     "waited_s": round(waited_s, 3),
                                                 },
                                             }

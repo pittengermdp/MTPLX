@@ -3355,6 +3355,7 @@ class BlockDraftTargetAdapter(_BlockDraftAdapterReasonMixin):
         on_prompt_prefilled: Callable[[list[Any], mx.array], None] | None = None,
         gdn_boundary_sink: list[Any] | None = None,
         gdn_boundary_edges: tuple[int, ...] = (),
+        chunk_callback: Callable[[int, int], None] | None = None,
     ) -> tuple[mx.array, mx.array]:
         """Prefill ``prompt_ids`` capturing ``tail`` tap rows and promoting verify caches.
 
@@ -3418,6 +3419,17 @@ class BlockDraftTargetAdapter(_BlockDraftAdapterReasonMixin):
                     )
                 except Exception:
                     lookahead_ctx = contextlib.nullcontext()
+
+            # Between two chunks the server may run other requests' scheduler
+            # steps from ``chunk_callback``, so a short request queued behind
+            # this prefill starts after one chunk instead of after the whole
+            # prompt. Those steps run in a fresh context, so this prefill's
+            # context-scoped state (the PLE lookahead, the QSA row target, the
+            # attention phase) stays its own. Not under S-Mode: its W4A8
+            # prefill sets MTPLX_SMODE_PREFILL_W4A8_FORCE_NAX in the process
+            # environment for the length of this prefill, which a forward of
+            # another request would read.
+            yield_between_chunks = chunk_callback is not None and self.smode_session is None
 
             smode_moe_ctx: Any = contextlib.nullcontext()
             smode_rot8_ctx: Any = contextlib.nullcontext()
@@ -3580,6 +3592,14 @@ class BlockDraftTargetAdapter(_BlockDraftAdapterReasonMixin):
                         self.prefill_tap_rows_skipped += chunk_rows_skipped
                         self.prefill_tap_rows_captured += chunk_rows_captured
                         self.prefill_tokens_completed = int(end)
+                        if not last and yield_between_chunks and chunk_callback is not None:
+                            # Progress reporting must never break the prefill;
+                            # a cancelled client is caught by ``abort_check``
+                            # at the top of the next chunk.
+                            try:
+                                chunk_callback(int(end), int(total))
+                            except Exception:
+                                pass
                         if (chunk_idx % 4) == 0:
                             from ..generation import _effective_prefill_ram_bytes
                             from ..memory_plan import usable_engine_bytes
@@ -7547,6 +7567,7 @@ def generate_block_draft(
     restored_logits: mx.array | None = None,
     restored_ring: Any | None = None,
     abort_check: Callable[[], bool] | None = None,
+    prefill_chunk_callback: Callable[[int, int], None] | None = None,
     capture_final_state: bool = False,
     final_state_out: dict[str, Any] | None = None,
     on_prompt_prefilled: Callable[[list[Any], mx.array], None] | None = None,
@@ -7851,6 +7872,12 @@ def generate_block_draft(
             on_prompt_prefilled=on_prompt_prefilled,
             gdn_boundary_sink=gdn_boundary_sink,
             gdn_boundary_edges=gdn_boundary_edges,
+            # Only when asked: an adapter that predates the keyword keeps working.
+            **(
+                {"chunk_callback": prefill_chunk_callback}
+                if prefill_chunk_callback is not None
+                else {}
+            ),
         )
     except _BlockDraftAborted:
         total_s = time.perf_counter() - started_all

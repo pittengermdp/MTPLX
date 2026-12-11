@@ -527,3 +527,103 @@ def test_a_wedged_commit_after_an_early_frame_refuses_the_next_turn(monkeypatch)
     assert elapsed < 20.0
     # Refused before it read the session.
     assert reads == []
+
+
+@pytest.mark.parametrize("owner_busy", [True, False])
+def test_a_stream_closes_early_while_the_owner_runs_another_generation(
+    monkeypatch, capsys, owner_busy
+):
+    """A finished stream whose session was not named by the client waits for
+    its postcommit before its terminal frame. While the model owner runs
+    another request's generation, that postcommit is queued behind the whole
+    generation, so the stream closes after ``STREAM_COMMIT_WAIT_BUSY_S`` with
+    the snapshot deferred instead of waiting out ``STREAM_COMMIT_WAIT_MAX_S``.
+    With the owner on anything else it still waits for the full bound."""
+
+    monkeypatch.delenv("MTPLX_STREAM_TERMINAL_FRAME_BEFORE_COMMIT", raising=False)
+    state = _fake_streaming_session_state()
+    monkeypatch.setattr(openai, "STREAM_STALL_DEADLINE_S", 30.0)
+    monkeypatch.setattr(openai, "STREAM_COMMIT_WAIT_MAX_S", 1.5)
+    monkeypatch.setattr(openai, "STREAM_COMMIT_WAIT_BUSY_S", 0.1)
+    monkeypatch.setattr(
+        openai, "_owner_running_other_generation", lambda _state: owner_busy
+    )
+
+    def fake_run_generation(_state, prompt_ids, **kwargs):
+        token_callback = kwargs.get("token_callback")
+        if token_callback is not None:
+            token_callback([ord("O")])
+            token_callback([ord("K")])
+        return {
+            "text": "OK",
+            "tokens": [ord("O"), ord("K")],
+            "stats": {
+                "generation_mode": kwargs["generation_mode"],
+                "mtp_depth": kwargs["depth"],
+                "completion_tokens": 2,
+            },
+            "prompt_tokens": len(prompt_ids),
+            "completion_tokens": 2,
+            "finish_reason": "stop",
+        }
+
+    release_postcommit = Event()
+
+    def queued_store(*_args, **_kwargs):
+        release_postcommit.wait(30.0)
+        return {"stored": False, "reason": "queued_test_postcommit"}
+
+    monkeypatch.setattr(openai, "_run_generation", fake_run_generation)
+    monkeypatch.setattr(
+        openai, "_store_generation_final_history_snapshot", queued_store
+    )
+    try:
+        with TestClient(create_app(state)) as client:
+            started = time.monotonic()
+            response = client.post(
+                "/v1/chat/completions",
+                json={
+                    "messages": [{"role": "user", "content": "Say OK"}],
+                    "enable_thinking": False,
+                    "stream": True,
+                    "max_tokens": 4,
+                },
+            )
+            elapsed = time.monotonic() - started
+    finally:
+        release_postcommit.set()
+
+    assert response.status_code == 200
+    assert "data: [DONE]" in response.text
+    deferred = [
+        json.loads(line)
+        for line in capsys.readouterr().out.splitlines()
+        if '"mtplx_stream_commit_wait_deferred"' in line
+    ]
+    assert len(deferred) == 1
+    if owner_busy:
+        assert elapsed < 1.2
+        assert deferred[0]["reason"] == "stream_commit_wait_owner_busy"
+    else:
+        assert elapsed >= 1.5
+        assert deferred[0]["reason"] == "stream_commit_wait_deadline"
+
+
+def test_owner_running_other_generation_reads_the_active_batch_key():
+    class _Scheduler:
+        def __init__(self, key):
+            self.key = key
+
+        def stats(self):
+            return {"active_batch_key": self.key}
+
+    def busy(key):
+        return openai._owner_running_other_generation(
+            type("S", (), {"model_scheduler": _Scheduler(key)})()
+        )
+
+    assert busy("chat.stream")
+    assert busy("chat.nonstream")
+    assert not busy("postcommit.stream.final:abc")
+    assert not busy(None)
+    assert not openai._owner_running_other_generation(object())
