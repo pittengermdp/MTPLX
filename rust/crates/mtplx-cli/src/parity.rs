@@ -109,6 +109,37 @@ fn read_document(path: &Path) -> Result<Document> {
     serde_json::from_str(&text).with_context(|| format!("parsing {}", path.display()))
 }
 
+/// A case's name and prompt ids.
+pub(crate) struct Prompt {
+    pub(crate) name: String,
+    pub(crate) ids: Vec<i64>,
+}
+
+/// The prompts of a results file (only the cases named in `only`, unless it
+/// is empty) and the stop ids the file decoded with, if it says.
+pub(crate) fn read_prompts(
+    path: &Path,
+    only: &[String],
+) -> Result<(Vec<Prompt>, Option<Vec<i64>>)> {
+    let document = read_document(path)?;
+    let prompts: Vec<Prompt> = document
+        .results
+        .into_iter()
+        .filter(|case| only.is_empty() || only.contains(&case.name))
+        .map(|case| Prompt {
+            name: case.name,
+            ids: case.prompt_ids,
+        })
+        .collect();
+    if let Some(missing) = only
+        .iter()
+        .find(|name| !prompts.iter().any(|prompt| &prompt.name == *name))
+    {
+        bail!("{} has no case {missing}", path.display());
+    }
+    Ok((prompts, document.stop_token_ids))
+}
+
 /// Saves the observed arrays of each forward, as the Python recorder does.
 struct Dumper {
     dir: PathBuf,

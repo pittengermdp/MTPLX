@@ -1,5 +1,6 @@
 //! `mtplx-rs`: greedy generation and parity checks against the Python runtime.
 
+mod concurrency;
 mod parity;
 
 use std::collections::BTreeSet;
@@ -71,6 +72,9 @@ enum Command {
     Parity(parity::ParityArgs),
     /// Compare a Rust results file with a Python reference file.
     Compare(parity::CompareArgs),
+    /// Serve a results file's prompts alone, then together, and check each
+    /// request gets its solo tokens.
+    Concurrency(concurrency::ConcurrencyArgs),
 }
 
 fn main() -> Result<()> {
@@ -109,6 +113,7 @@ fn main() -> Result<()> {
         ),
         Command::Parity(args) => parity::run(&args),
         Command::Compare(args) => parity::compare(&args),
+        Command::Concurrency(args) => concurrency::run(&args),
     }
 }
 

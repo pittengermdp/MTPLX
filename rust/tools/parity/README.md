@@ -171,6 +171,37 @@ it, the only difference left between the two verify forwards is that GEMM: on
 the single-user case's first verify, `compare_dumps.py` finds everything exact
 up to row 2's `layer_33.mixer_in`, a hyper-connection read.
 
+## Concurrency (phase 3a)
+
+`mtplx-rs concurrency` loads the pack once, serves a results file's prompts
+through the engine thread one at a time, then all together, and fails if any
+request's tokens under concurrency differ from its solo tokens. It prints both
+runs' time to first token, total time and decode rate per request, and the
+scheduler's counts. `--copies N` serves each prompt N times in the concurrent
+run; `--stagger-ms M` submits the concurrent requests M ms apart, so later ones
+arrive while earlier ones prefill or decode. It loads one model, so the memory
+rules above apply.
+
+```bash
+"$B" concurrency --pack "$P" --prompts "$O/py-stock.json" --max-tokens 128 \
+    --copies 2 --json-out "$O/rs-concurrency.json"
+"$B" concurrency --pack "$P" --prompts "$O/py-stock.json" --max-tokens 128 \
+    --mtp-depth 3 --stagger-ms 50
+```
+
+`latency.py` times a short request that arrives while another runs, over HTTP,
+so the Rust and Python servers are measured the same way on the same prompts:
+alone, during a long prompt's prefill (about 1,500 tokens, under the dense
+limit), and during another request's decode, where it also reports the longest
+gap in the running request's stream. Greedy throughout; medians of
+`--repeats` runs.
+
+```bash
+"$B" serve --pack "$P" --port 8091 &                  # or Python: mtplx serve ... --port 8092
+python rust/tools/parity/latency.py --url http://127.0.0.1:8091 --label rust \
+    --out "$O/latency-rust.json"
+```
+
 ## Finding where two runs part
 
 Record per-layer dumps of the first forwards of one case on both sides, then
