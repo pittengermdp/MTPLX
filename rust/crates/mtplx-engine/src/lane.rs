@@ -23,7 +23,8 @@ use crate::{
 };
 
 /// How a decode round runs the forwards of its one-token lanes.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum DecodeBatching {
     /// Each lane runs its own forward, one lane after another (phase 3a
     /// stage 1).
@@ -530,6 +531,18 @@ impl Engine {
     }
 }
 
+/// What [`Engine::one_token_round`] did.
+#[derive(Debug, Default)]
+pub struct RoundOutcome {
+    /// The most lanes one of the round's forwards ran: 0 when no lane went
+    /// on, 1 when they ran alone.
+    pub batch: usize,
+    /// Lanes (indices into the round's lanes) whose own sampling failed,
+    /// with the error. They got no token and no forward; the other lanes
+    /// went on.
+    pub failed: Vec<(usize, Error)>,
+}
+
 impl Engine {
     /// One decode step of each of `lanes` (each [`Lane::batchable`]), as the
     /// one-token loop runs it: sample every lane's logits in flight, start
@@ -537,63 +550,55 @@ impl Engine {
     /// (`on_token` gets the lane's index in `lanes`; `false` cancels it).
     /// With two or more lanes going on and `batching` other than
     /// [`DecodeBatching::Interleave`], those forwards are one
-    /// [`mtplx_qwen4::Model::forward_lanes`]. Returns the most lanes one of
-    /// the round's forwards ran: 0 when no lane goes on, 1 when they ran
-    /// alone.
+    /// [`mtplx_qwen4::Model::forward_lanes`]. A lane whose own sampling
+    /// fails (non-finite logits, say) is left out and reported in the
+    /// outcome, as it would fail alone.
     ///
     /// # Errors
     ///
-    /// Fails for a lane that is not batchable, or when MLX fails; the lanes'
-    /// state is then undefined and their requests should fail.
+    /// Fails for a lane that is not batchable, or when a forward fails; the
+    /// lanes' state is then undefined and their requests should fail.
     pub fn one_token_round(
         &self,
         lanes: &mut [&mut Lane],
         batching: DecodeBatching,
         on_token: &mut dyn FnMut(usize, i64) -> bool,
-    ) -> Result<usize> {
+    ) -> Result<RoundOutcome> {
         if let Some(lane) = lanes.iter().find(|lane| !lane.batchable()) {
             return Err(Error::Request(format!(
                 "a lane at token {} cannot join a one-token round",
                 lane.tokens.len()
             )));
         }
-        // (token, stop, full) of each lane.
+        let mut outcome = RoundOutcome::default();
+        // (token, stop, full) of each lane, `None` for one whose sampling
+        // failed.
         let mut sampled = Vec::with_capacity(lanes.len());
-        for lane in lanes.iter_mut() {
-            let Path::OneToken {
-                sampler, logits, ..
-            } = &mut lane.path
-            else {
-                return Err(Error::Request("not a one-token lane".into()));
-            };
-            let current = logits
-                .take()
-                .ok_or_else(|| Error::Request("no forward in flight".into()))?;
-            if lane.trace {
-                lane.tops.push(top_logits(&current)?);
+        for (index, lane) in lanes.iter_mut().enumerate() {
+            match sample_lane(lane) {
+                Ok(next) => sampled.push(Some(next)),
+                Err(error) => {
+                    outcome.failed.push((index, error));
+                    sampled.push(None);
+                }
             }
-            let token = sampler.sample(&current)?;
-            lane.tokens.push(token);
-            lane.first_token_at.get_or_insert_with(Instant::now);
-            let stop = lane.stop_ids.contains(&token);
-            let full = lane.tokens.len() >= lane.budget;
-            sampled.push((token, stop, full));
         }
         let going: Vec<usize> = sampled
             .iter()
             .enumerate()
-            .filter(|(_, (_, stop, full))| !stop && !full)
+            .filter(|(_, next)| next.is_some_and(|(_, stop, full)| !stop && !full))
             .map(|(index, _)| index)
             .collect();
+        let token_of = |index: usize| sampled[index].map_or(0, |(token, _, _)| token);
         if going.len() < 2 || batching == DecodeBatching::Interleave {
             for &index in &going {
                 let Path::OneToken { cache, logits, .. } = &mut lanes[index].path else {
                     return Err(Error::Request("not a one-token lane".into()));
                 };
-                *logits = Some(self.step(sampled[index].0, cache, &mut |_, _| {})?);
+                *logits = Some(self.step(token_of(index), cache, &mut |_, _| {})?);
             }
         } else {
-            let ids: Vec<i64> = going.iter().map(|&index| sampled[index].0).collect();
+            let ids: Vec<i64> = going.iter().map(|&index| token_of(index)).collect();
             let batched = {
                 let mut caches: Vec<&mut Cache> = lanes
                     .iter_mut()
@@ -620,7 +625,10 @@ impl Engine {
                 }
             }
         }
-        for ((index, lane), &(token, stop, full)) in lanes.iter_mut().enumerate().zip(&sampled) {
+        for ((index, lane), next) in lanes.iter_mut().enumerate().zip(&sampled) {
+            let Some((token, stop, full)) = *next else {
+                continue;
+            };
             if !on_token(index, token) {
                 lane.finish = Some(FinishReason::Cancelled);
             } else if stop {
@@ -629,14 +637,36 @@ impl Engine {
                 lane.finish = Some(FinishReason::Length);
             }
         }
-        Ok(
-            if going.len() < 2 || batching == DecodeBatching::Interleave {
-                usize::from(!going.is_empty())
-            } else {
-                going.len()
-            },
-        )
+        outcome.batch = if going.len() < 2 || batching == DecodeBatching::Interleave {
+            usize::from(!going.is_empty())
+        } else {
+            going.len()
+        };
+        Ok(outcome)
     }
+}
+
+/// Take a one-token lane's logits in flight and sample its next token, as
+/// [`Engine::one_token_round`] does for each lane: `(token, stop, full)`.
+fn sample_lane(lane: &mut Lane) -> Result<(i64, bool, bool)> {
+    let Path::OneToken {
+        sampler, logits, ..
+    } = &mut lane.path
+    else {
+        return Err(Error::Request("not a one-token lane".into()));
+    };
+    let current = logits
+        .take()
+        .ok_or_else(|| Error::Request("no forward in flight".into()))?;
+    if lane.trace {
+        lane.tops.push(top_logits(&current)?);
+    }
+    let token = sampler.sample(&current)?;
+    lane.tokens.push(token);
+    lane.first_token_at.get_or_insert_with(Instant::now);
+    let stop = lane.stop_ids.contains(&token);
+    let full = lane.tokens.len() >= lane.budget;
+    Ok((token, stop, full))
 }
 
 /// The end of a speculative round, as the round loops ran it: stream the

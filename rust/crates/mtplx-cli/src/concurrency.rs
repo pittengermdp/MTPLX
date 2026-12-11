@@ -90,6 +90,11 @@ struct Report {
     mtp_depth: usize,
     block_width: usize,
     stagger_ms: u64,
+    batching: DecodeBatching,
+    /// Decode forwards that ran two or more one-token lanes; 0 when every
+    /// request ran speculative lanes, which are not batched.
+    batched_forwards: u64,
+    largest_batch: usize,
     solo: Run,
     concurrent: Run,
     /// Concurrent requests whose tokens differ from their case's solo tokens.
@@ -345,12 +350,13 @@ pub fn run(args: &ConcurrencyArgs) -> Result<()> {
         bail!("{} has no prompts", args.prompts.display());
     }
     let stop_ids: Option<BTreeSet<i64>> = stop_ids.map(|ids| ids.into_iter().collect());
+    let batching = args.batching.unwrap_or_else(DecodeBatching::from_env);
     let handle = EngineHandle::spawn_with(
         args.pack.clone(),
         EngineConfig {
             mtp_depth: args.mtp_depth,
             block_width: args.block_width,
-            batching: args.batching.unwrap_or_else(DecodeBatching::from_env),
+            batching,
         },
     )
     .with_context(|| format!("starting the engine for {}", args.pack.display()))?;
@@ -387,6 +393,9 @@ pub fn run(args: &ConcurrencyArgs) -> Result<()> {
         mtp_depth: args.mtp_depth,
         block_width: args.block_width,
         stagger_ms: args.stagger_ms,
+        batching,
+        batched_forwards: status.batched_forwards,
+        largest_batch: status.largest_batch,
         solo,
         concurrent,
         mismatches,

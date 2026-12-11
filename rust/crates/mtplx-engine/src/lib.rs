@@ -17,7 +17,7 @@ mod sampling;
 pub mod scheduler;
 
 pub use handle::{EngineConfig, EngineHandle, EngineState, EngineStatus, Event, Request};
-pub use lane::{DecodeBatching, Lane, LaneMode};
+pub use lane::{DecodeBatching, Lane, LaneMode, RoundOutcome};
 pub use mtp::SpecStats;
 pub use sampling::{Sampler, SamplingParams};
 pub use scheduler::Priority;

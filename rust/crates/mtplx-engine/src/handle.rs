@@ -175,7 +175,13 @@ impl EngineHandle {
     ///
     /// Fails when the tokenizer cannot be loaded or the thread cannot start.
     pub fn spawn(pack: PathBuf) -> Result<Self> {
-        Self::spawn_with(pack, EngineConfig::default())
+        Self::spawn_with(
+            pack,
+            EngineConfig {
+                batching: DecodeBatching::from_env(),
+                ..EngineConfig::default()
+            },
+        )
     }
 
     /// [`EngineHandle::spawn`] with `config`.
@@ -556,7 +562,8 @@ impl<'a> Serving<'a> {
     }
 
     /// One decode step of the one-token lanes `ids` together, with one
-    /// forward for those that go on. A failure fails every request in it.
+    /// forward for those that go on. A lane whose sampling fails fails
+    /// alone; a failed forward fails every request in it.
     fn step_batch(&mut self, ids: &[LaneId]) {
         let engine = self.engine;
         let batching = self.config.batching;
@@ -578,11 +585,20 @@ impl<'a> Serving<'a> {
         });
         drop(lanes);
         match stepped {
-            Ok(rows) => {
-                if rows >= 2 {
+            Ok(outcome) => {
+                if outcome.batch >= 2 {
                     self.batched_forwards += 1;
                 }
-                self.largest_batch = self.largest_batch.max(rows);
+                self.largest_batch = self.largest_batch.max(outcome.batch);
+                for (index, error) in outcome.failed {
+                    let Some(&id) = order.get(index) else {
+                        continue;
+                    };
+                    if let Some(mut running) = self.running.remove(&id) {
+                        self.policy.remove(id, true);
+                        (running.sink)(Event::Failed(error.to_string()));
+                    }
+                }
                 for id in order {
                     if self
                         .running
