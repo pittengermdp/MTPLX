@@ -192,9 +192,9 @@ The Qwen4-35B-A3B items, in the order the measurements in
 `docs/plans/2026-12-11-rust-port-optimization.md` (sections 4–5) put them. Each gets its
 own switch.
 
-1. **GDN `wide` recurrence** (Python's `gdn_recurrence_wide`). Decode −0.45 ms per step
-   on M5 and −0.9 ms on M2 (bf16); prefill +3–7% per chunk. rms_rel 2e-5 against the
-   stock recurrence.
+1. **GDN `wide` recurrence** (Python's `gdn_recurrence_wide`). Prefill +3–7% per chunk,
+   and −0.15 ms per 8-row verify on M5, −0.45 ms on M2 fp16. No gain at 1-row decode on
+   either Mac. rms_rel 2e-5 against the stock recurrence.
 2. **Chunked-WY GDN recurrence on NAX**, for prefill chunks of 512 rows or more, M5 only.
    +7–10% per chunk, and it makes a 4,096-row chunk worth it. rms_rel 1.2e-3. It needs
    NAX intrinsics, so it goes in the C++ shim rather than `fast::MetalKernel`.
