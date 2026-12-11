@@ -276,16 +276,22 @@ impl Engine {
             if first_token_at.is_none() {
                 first_token_at = Some(Instant::now());
             }
+            let stop = stop_ids.contains(&token);
+            let full = tokens.len() >= budget;
+            // Start the next forward before streaming this token, so the
+            // callback runs while the GPU works. A cancel costs that one step.
+            if !stop && !full {
+                logits = self.step(token, &mut cache, observe)?;
+            }
             if !on_token(token) {
                 break FinishReason::Cancelled;
             }
-            if stop_ids.contains(&token) {
+            if stop {
                 break FinishReason::Stop;
             }
-            if tokens.len() >= budget {
+            if full {
                 break FinishReason::Length;
             }
-            logits = self.step(token, &mut cache, observe)?;
         };
         let first = first_token_at.unwrap_or_else(Instant::now);
         Ok(Generation {
@@ -312,7 +318,9 @@ impl Engine {
         Ok(())
     }
 
-    /// Run one token and return its logits `[1, 1, vocab]`, evaluated with the cache.
+    /// Build one token's forward and start it on the GPU with the cache, as
+    /// Python's decode loop does (`mx.async_eval`); return its logits
+    /// `[1, 1, vocab]`, which the sampler waits for when it reads them.
     fn step(
         &self,
         token: i64,
@@ -323,8 +331,7 @@ impl Engine {
             .model
             .forward_observed(&[vec![token]], cache, Some(1), observe)?
             .ok_or_else(|| Error::Request("the model returned no logits".into()))?;
-        logits.eval()?;
-        cache.eval()?;
+        cache.async_eval_with([&logits])?;
         Ok(logits)
     }
 }

@@ -7,7 +7,7 @@ use mtplx_mlx::QuantizedLinear;
 use mtplx_mlx::mlx_rs::Array;
 use mtplx_mlx::mlx_rs::ops::indexing::{IndexOp, take_axis};
 use mtplx_mlx::mlx_rs::ops::{DequantizeOptions, dequantize, tile};
-use mtplx_mlx::mlx_rs::transforms::eval;
+use mtplx_mlx::mlx_rs::transforms::{async_eval, eval};
 
 use crate::attention::{Attention, KvCache, Rope};
 use crate::config::{Config, LayerType};
@@ -73,6 +73,25 @@ impl Cache {
     /// Fails when MLX fails to evaluate.
     pub fn eval(&self) -> Result<()> {
         eval(self.layers.iter().flat_map(LayerCache::arrays))?;
+        Ok(())
+    }
+
+    /// Start evaluating `outputs` and every array the cache holds in one
+    /// command stream, without waiting: Python's `mx.async_eval(logits)` after
+    /// each decode forward. Reading an output's value waits for it.
+    ///
+    /// # Errors
+    ///
+    /// Fails when MLX fails to schedule the work.
+    pub fn async_eval_with<'a>(
+        &'a self,
+        outputs: impl IntoIterator<Item = &'a Array>,
+    ) -> Result<()> {
+        async_eval(
+            outputs
+                .into_iter()
+                .chain(self.layers.iter().flat_map(LayerCache::arrays)),
+        )?;
         Ok(())
     }
 }
