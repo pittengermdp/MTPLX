@@ -118,10 +118,13 @@ spelling that is bit-identical here is bit-identical from Rust. The one exceptio
    With fixes 3 and 4 (and mlx-lm's `trim` for phase 2), the port still matches Python's
    stock arm bit for bit on MP-M5. The full model gave 3 of 3 cases identical with a
    0.0000 top-1 logit gap at every step. The 4-layer slice gave the same, and all 27 dumped
-   arrays of the first 4 forwards were exact.
+   arrays of the first 4 forwards were exact. The binary was built from `fb89255d` in its
+   own target dir during the run. This Mac's cargo builds to a shared `~/.cargo-target`, so
+   `rust/target/release/mtplx-rs` can be a stale binary from another commit.
    5. **Python's custom kernels**: `gdn_recurrence_wide`, the WY-NAX recurrence, the PLE
-      prefetch and the fused QSA lanes. These are planned as phase 5 items in
-      `docs/plans/2026-12-11-rust-dioxus-port.md` (sections 4.5–4.7 here).
+      prefetch, the fused QSA lanes and the row-stable verify `quantized_matmul`. These are
+      planned as phase 5 items in `docs/plans/2026-12-11-rust-dioxus-port.md` (sections
+      4.5–4.7 and row 20 here).
 
    Not measured here: the Rust binary against the Python engine on the real model. That
    needs the model loaded on one Mac, and it belongs in the port's phase 1 parity and speed
@@ -704,9 +707,9 @@ The phase 1 forward already skips logits for cache-only prefill (`logits_keep`).
     step N+1 before it calls `on_token` for token N.
   - A cancel then costs one extra step.
   - Tokens stay identical to Python's stock arm (full-model parity, 3 of 3).
-  - On the model, the three parity cases took 9.9, 1.6 and 3.9 s, against phase 1's 12.4,
-    2.1 and 5.9 s. The machine load differed between the runs, so that is a hint, not a
-    measurement.
+  - Not benchmarked yet. The parity run's per-case times (3.4, 1.2 and 2.9 s, against 12.4,
+    2.1 and 5.9 s in phase 1) came with the pack already in the page cache (it loaded in
+    3.1 s) and MP-M5 at load 17–27. They do not measure the fix.
 - The build itself stays serial with the GPU in both runtimes. Overlapping it would need
   the PLE hashing and gather on the GPU, so the 12.8 GB table would have to be resident
   (section 4.7). That is a phase 5 item.
@@ -747,10 +750,22 @@ sweeps and PLE are v1 (section 7). Effort: S = hours, M = days, L = a kernel lan
 | 17 | MoE prefill on dequantized experts | loses at every width | loses except bf16 at 4,096 (−9%) | A | M | rejected |
 | 18 | SDPA verify rows folded into heads | rows 3: MLX already does it; rows 8: up to 2× slower | rows 3: same; rows 8: no gain | — | S | rejected |
 | 19 | 8-bit HC weights (`hyper_connection_v3`) | slower (12.9 vs 5.0 ms per token) | slower | C (rms 1.4e-2) | L | rejected |
+| 20 | Row-stable greedy verify `quantized_matmul` in one launch (Python's `mtplx_row_stable_affine_qmv`, `mtplx/row_stable_verify.py`) | phase 2's per-row loop: 67 vs 34 ms per MTP verify round, one interleaved pair at load ~22 | not measured | A against 1-row `qmv` | M | `fast::MetalKernel` |
 
 Rows 4–7 overlap; row 8 is their measured total. Rows 2 and 3 come on top of row 8 and
 were not measured together with it. Rows 2–4 bring the port to Python's level. Row 1 and
 rows 12–15 change numerics, so they wait for the phase 5 gate.
+
+Row 20 comes from phase 2. MLX 0.32.2 runs `quantized_matmul` at 2–24 rows on
+`qmv_wide`, which sums K in a different order from the 1-row `qmv` and drifts by
+0.01–0.06 in bf16 per projection (Python's issue #700). Greedy MTP verify therefore has
+to compute each row as a 1-row `qmv` would, to follow the AR output. Phase 2's `RowStable`
+does that with one `quantized_matmul` per row, which doubled the verify round in its one
+measured pair. Python's kernel replays the 1-row `qmv` and `qmv_fast` lane arithmetic for
+every row in one dispatch. It covers 4- and 8-bit affine, groups 32/64/128 and
+bf16/fp16/f32 scales, falls back to row-by-row for anything else, and checks bit
+exactness on first use. The pair was timed with MP-M5 at load 20–50, so the cost needs a
+quiet rerun.
 
 ## 6. Recommended configurations
 
