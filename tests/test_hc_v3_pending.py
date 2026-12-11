@@ -25,8 +25,10 @@ def _fresh(monkeypatch):
     monkeypatch.setenv("MTPLX_FUSED_HC_V3", "1")
     monkeypatch.setenv(launch_cuts.ENV, f"a,+{v3.PENDING_CUT}")
     launch_cuts.reset_for_tests()
+    v3.device_supports_hyper_v3.cache_clear()
     yield
     launch_cuts.reset_for_tests()
+    v3.device_supports_hyper_v3.cache_clear()
 
 
 def _module(dtype=mx.bfloat16) -> GatedResidual:
@@ -56,6 +58,95 @@ def _read(module, hyper, block, gates, *, compiled: bool):
         out = mx.compile(call)(hyper, block, gates) if compiled else module(hyper, pending=(block, gates))
         mx.eval(*out)
     return out
+
+
+@pytest.mark.parametrize("cap", [512, 1024])
+def test_row_read_threadgroup_stays_under_the_g14_pipeline_ceiling(monkeypatch, cap):
+    """M1/M2 report a 512-thread cap, but on an M2 Max the first kernel's
+    pipeline allows 448 threads in float16 and the pending form's 384
+    (register pressure), so a 512-thread launch raised. The size must divide
+    1,024 so R1 keeps the 1,024-thread reduction order."""
+
+    monkeypatch.setattr(v3, "device_threadgroup_cap", lambda: cap)
+    tg = v3.row_read_threadgroup()
+    assert 1024 % tg == 0 and tg % 32 == 0
+    if cap < 1024:
+        assert tg <= 384
+    else:
+        assert tg == 1024
+
+
+def _pack_and_row(dtype, seed: int):
+    module = _module(dtype)
+    hyper, block, gates = _inputs(seed, dtype)
+    pack = v3.prepare_v3_pack(module)
+    return module, pack, hyper.reshape(-1), block.reshape(-1), gates.reshape(-1)
+
+
+def _at_every_group_size(monkeypatch, read):
+    """Run ``read()`` with the first kernel at each size this GPU launches."""
+
+    results = {}
+    for tg in (1024, 512, 256, 128):
+        monkeypatch.setattr(v3, "row_read_threadgroup", lambda tg=tg: tg)
+        try:
+            out = read()
+            mx.eval(*out)
+        except ValueError:
+            continue
+        results[tg] = out
+    return results
+
+
+@pytest.mark.parametrize("dtype", [mx.bfloat16, mx.float16], ids=["bf16", "fp16"])
+def test_pending_read_is_the_same_bits_at_every_group_size(monkeypatch, dtype):
+    """R1 reduces in the order of a 1,024-thread group whatever its own size,
+    so the pending read at 256 threads (the M1/M2 size) gives the bits of
+    every larger size this GPU can launch."""
+
+    module, pack, row, block, gates = _pack_and_row(dtype, 31)
+    width = int(row.shape[0])
+    lowrank = int(module.input_mix_weight_down.weight.shape[0])
+    results = _at_every_group_size(
+        monkeypatch,
+        lambda: v3.fused_hyper_read_v3_pending(
+            row, module.hc_norm.weight, pack, block, gates, hc=4, hidden=width // 4, lowrank=lowrank
+        ),
+    )
+    assert 256 in results and 128 in results
+    for tg, got in results.items():
+        for left, right in zip(results[256], got):
+            assert launch_cuts.bits_equal(left, right), tg
+
+
+@pytest.mark.parametrize("dtype", [mx.bfloat16, mx.float16], ids=["bf16", "fp16"])
+def test_plain_read_is_the_same_bits_at_every_group_size(monkeypatch, dtype):
+    """The plain one-row read (no pending write) launches the same first
+    kernel at ``row_read_threadgroup()``; every size this GPU can launch
+    gives the bits of the 1,024-thread order."""
+
+    module, pack, row, _block, _gates = _pack_and_row(dtype, 37)
+    width = int(row.shape[0])
+    lowrank = int(module.input_mix_weight_down.weight.shape[0])
+    results = _at_every_group_size(
+        monkeypatch,
+        lambda: v3.fused_hyper_read_v3(
+            row, module.hc_norm.weight, pack, hc=4, hidden=width // 4, lowrank=lowrank
+        ),
+    )
+    assert 256 in results and 128 in results
+    for tg, got in results.items():
+        for left, right in zip(results[256], got):
+            assert launch_cuts.bits_equal(left, right), tg
+
+
+def test_the_device_probe_proves_the_element_type_it_is_asked_for():
+    """An FP16 pack runs the float16 pipelines, whose ceiling differs from
+    the bfloat16 ones; the probe must dispatch the type the model streams."""
+
+    for dtype in (mx.bfloat16, mx.float16):
+        assert v3.device_supports_hyper_v3(4, 2048, 256, dtype)
+        assert v3.device_supports_hyper_v3(4, 2560, 320, dtype)
 
 
 def test_the_cut_is_proven_on_this_gpu():

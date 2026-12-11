@@ -279,9 +279,10 @@ def fused_hyper_read_v3(x_row, wn, pack, *, hc=None, hidden=None, lowrank=None):
     hc_i, hidden_i, lowrank_i = _resolve_v3_geometry(x_row, pack, hc, hidden, lowrank, qgs=qgs)
     tg = 1024 if device_threadgroup_cap() >= 1024 else 512
     num_sg = tg // 32
+    tg_r1 = row_read_threadgroup()
     r1 = _kernel_r1()
     n_total = lowrank_i + hc_i
-    n_tgs = (n_total + num_sg - 1) // num_sg
+    n_tgs = (n_total + tg_r1 // 32 - 1) // (tg_r1 // 32)
     mix, inject, rms = r1(
         inputs=[x_row, wn, w1_q, w1_s, w1_b],
         template=[
@@ -290,10 +291,10 @@ def fused_hyper_read_v3(x_row, wn, pack, *, hc=None, hidden=None, lowrank=None):
             ("GROUP", hidden_i),
             ("N_DOWN", lowrank_i),
             ("QGS", qgs),
-            ("TG", tg),
+            ("TG", tg_r1),
         ],
-        grid=(n_tgs * tg, 1, 1),
-        threadgroup=(tg, 1, 1),
+        grid=(n_tgs * tg_r1, 1, 1),
+        threadgroup=(tg_r1, 1, 1),
         output_shapes=[(lowrank_i,), (hc_i,), (hc_i,)],
         output_dtypes=[x_row.dtype, x_row.dtype, mx.float32],
     )
@@ -360,6 +361,26 @@ _PENDING_EDITS = (
 )
 
 PENDING_CUT = "hc_v3_pending"
+
+
+def row_read_threadgroup() -> int:
+    """Threadgroup size of the one-row read's first kernel, plain or pending.
+
+    The first kernel's pipeline ceiling depends on its element type, and on
+    G14 GPUs (M2) it sits below the 512 threads the read launched there:
+    measured on an M2 Max, the plain read allows 896 threads in bfloat16 but
+    448 in float16, and the pending form 384 in float16.  Launching 512
+    raised at dispatch ("Thread group size (512) is greater than the maximum
+    allowed threads per threadgroup (448)"), so the FP16 pack meant for M1/M2
+    could not run the one-row read at all.
+    R1's reduction keeps the order of a 1,024-thread group for any size that
+    divides 1,024 (``NORM_PASSES = 1024 / TG`` virtual passes, 32 partials),
+    and each output row is one simdgroup's dot product whatever the group
+    size, so 256 threads gives the same bits as 512 or 1,024.  The second
+    kernel keeps its 512 threads, which every measured pipeline allows.
+    """
+
+    return 1024 if device_threadgroup_cap() >= 1024 else 256
 _PROBE_GEOMETRIES: tuple[tuple[int, int, int], ...] = (
     (4, 2048, 256),  # Qwen4-35B-A3B
     (4, 2560, 320),  # Flash-Next
@@ -401,9 +422,10 @@ def fused_hyper_read_v3_pending(
     qgs = 64
     hc_i, hidden_i, lowrank_i = _resolve_v3_geometry(x_row, pack, hc, hidden, lowrank, qgs=qgs)
     tg = 1024 if device_threadgroup_cap() >= 1024 else 512
-    num_sg = tg // 32
+    tg_r1 = row_read_threadgroup()
+    r1_sg = tg_r1 // 32
     total_width = hc_i * hidden_i
-    n_tgs = (lowrank_i + hc_i + num_sg - 1) // num_sg
+    n_tgs = (lowrank_i + hc_i + r1_sg - 1) // r1_sg
     mix, inject, rms, written_all = _kernel_r1_pending()(
         inputs=[x_row, wn, w1_q, w1_s, w1_b, block_out, inject_in],
         template=[
@@ -412,15 +434,16 @@ def fused_hyper_read_v3_pending(
             ("GROUP", hidden_i),
             ("N_DOWN", lowrank_i),
             ("QGS", qgs),
-            ("TG", tg),
+            ("TG", tg_r1),
         ],
-        grid=(n_tgs * tg, 1, 1),
-        threadgroup=(tg, 1, 1),
+        grid=(n_tgs * tg_r1, 1, 1),
+        threadgroup=(tg_r1, 1, 1),
         output_shapes=[(lowrank_i,), (hc_i,), (hc_i,), (n_tgs, total_width)],
         output_dtypes=[dtype, dtype, mx.float32, dtype],
     )
     # Threadgroup 0's copy, as a view (an integer index would be a gather launch).
     written = written_all[:1].reshape(total_width)
+    num_sg = tg // 32
     d_tgs = (hidden_i + num_sg - 1) // num_sg
     (mixed,) = _kernel_r2()(
         inputs=[written, wn, mix, rms, w2_q, w2_s, w2_b],
@@ -462,11 +485,14 @@ def _pending_probe(
     for hc_i, hidden_i, lowrank_i in geometries:
         if not hyper_v3_supported(hc_i, hidden_i, lowrank_i, group_size=64):
             return f"unsupported geometry ({hc_i}, {hidden_i}, {lowrank_i})"
-        if not device_supports_hyper_v3(hc=hc_i, hidden=hidden_i, lowrank=lowrank_i):
-            return f"the one-row read itself is off on this GPU for ({hc_i}, {hidden_i}, {lowrank_i})"
         width = hc_i * hidden_i
         n_total = lowrank_i + hc_i
         for dtype in (mx.bfloat16, mx.float16):
+            if not device_supports_hyper_v3(hc=hc_i, hidden=hidden_i, lowrank=lowrank_i, dtype=dtype):
+                return (
+                    f"the one-row read itself is off on this GPU for "
+                    f"({hc_i}, {hidden_i}, {lowrank_i}) in {dtype}"
+                )
             for seed in (1, 2, 3):
                 keys = mx.random.split(mx.random.key(4400 + seed), 6)
                 x = (mx.random.normal((1, 1, width), key=keys[0]) * (3.0 if seed != 3 else 40.0)).astype(dtype)
@@ -545,27 +571,32 @@ _register_cuts()
 
 
 @lru_cache(maxsize=16)
-def device_supports_hyper_v3(hc: int = 4, hidden: int = 2560, lowrank: int = 320) -> bool:
+def device_supports_hyper_v3(
+    hc: int = 4, hidden: int = 2560, lowrank: int = 320, dtype: mx.Dtype = mx.bfloat16
+) -> bool:
     """Device-capability probe (issue #400): on G14-family GPUs register
-    pressure caps these 1024-thread pipelines below 1024 and the dispatch
-    raises at encode time — serve could not boot with the family env set
-    armed. Dispatch both real kernels once on dummy inputs of the requested
-    ``(hc, hidden, lowrank)`` geometry (the limit is per-pipeline, so nothing
-    cheaper proves it) and cache the verdict; unsupported devices keep the
-    eager hyper read."""
+    pressure caps these pipelines below the threads they launch and the
+    dispatch raises at encode time — serve could not boot with the family env
+    set armed. Dispatch both real kernels once on dummy inputs of the requested
+    ``(hc, hidden, lowrank)`` geometry and element type (the limit is
+    per-pipeline, and a pipeline is one geometry in one element type, so
+    nothing cheaper proves it) and cache the verdict; unsupported devices keep
+    the eager hyper read.  The model passes its own geometry and stream type:
+    a bfloat16 proof says nothing about the float16 pipeline an FP16 pack
+    runs."""
     hc_i, hidden_i, lowrank_i = int(hc), int(hidden), int(lowrank)
     if not hyper_v3_supported(hc_i, hidden_i, lowrank_i, group_size=64):
         return False
     width = hc_i * hidden_i
     n_total = lowrank_i + hc_i
     try:
-        x = mx.zeros((width,), dtype=mx.bfloat16)
-        wn = mx.ones((width,), dtype=mx.bfloat16)
+        x = mx.zeros((width,), dtype=dtype)
+        wn = mx.ones((width,), dtype=dtype)
         w1_q, w1_s, w1_b = mx.quantize(
-            mx.zeros((n_total, width), dtype=mx.bfloat16), group_size=64, bits=8
+            mx.zeros((n_total, width), dtype=dtype), group_size=64, bits=8
         )
         w2_q, w2_s, w2_b = mx.quantize(
-            mx.zeros((width, lowrank_i), dtype=mx.bfloat16), group_size=64, bits=8
+            mx.zeros((width, lowrank_i), dtype=dtype), group_size=64, bits=8
         )
         pack = (w1_q, w1_s, w1_b, w2_q, w2_s, w2_b)
         mx.eval(*fused_hyper_read_v3(x, wn, pack, hc=hc_i, hidden=hidden_i, lowrank=lowrank_i))
@@ -573,7 +604,7 @@ def device_supports_hyper_v3(hc: int = 4, hidden: int = 2560, lowrank: int = 320
     except Exception as exc:
         print(
             "[mtplx] fused hyper read v3 disabled: this GPU cannot dispatch "
-            f"its {device_threadgroup_cap()}-thread pipelines for ({hc_i}, {hidden_i}, {lowrank_i}); "
+            f"its pipelines for ({hc_i}, {hidden_i}, {lowrank_i}) in {dtype}; "
             f"using the eager chain ({exc})",
             flush=True,
         )
