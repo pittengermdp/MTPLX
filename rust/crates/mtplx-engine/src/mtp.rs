@@ -38,11 +38,13 @@ pub struct SpecStats {
     /// Drafts accepted at each depth.
     pub accepted_by_depth: Vec<u64>,
     /// Seconds spent drafting, waiting for the drafts (`propose_ms` over all
-    /// rounds).
+    /// rounds). In a batched round, the shared drafts' whole time, which
+    /// each lane of the round waited: a sum over lanes counts it per lane.
     #[serde(default)]
     pub draft_seconds: f64,
     /// Seconds from the drafts to the verify's argmaxes on the host, with the
-    /// previous round's lazy commit evaluated inside it.
+    /// previous round's lazy commit evaluated inside it; in a batched round,
+    /// the shared verify's whole time, as for the drafts.
     #[serde(default)]
     pub verify_seconds: f64,
     /// With a trace: each round's verify input (the round's first token, then

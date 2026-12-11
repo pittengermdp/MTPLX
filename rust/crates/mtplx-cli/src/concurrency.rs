@@ -91,9 +91,11 @@ struct Report {
     block_width: usize,
     stagger_ms: u64,
     batching: DecodeBatching,
-    /// Decode forwards that ran two or more one-token lanes; 0 when every
-    /// request ran speculative lanes, which are not batched.
+    /// Decode forwards that ran two or more one-token lanes.
     batched_forwards: u64,
+    /// MTP rounds that ran two or more lanes together; block lanes are
+    /// never batched.
+    batched_mtp_rounds: u64,
     largest_batch: usize,
     solo: Run,
     concurrent: Run,
@@ -381,12 +383,13 @@ pub fn run(args: &ConcurrencyArgs) -> Result<()> {
     let status = handle.status();
     println!(
         "scheduler: {} admitted, {} prefill chunks, {} decode rounds, {} prefill preemptions, \
-         {} batched forwards (largest {})",
+         {} batched forwards, {} batched MTP rounds (largest {})",
         status.scheduler.admitted,
         status.scheduler.prefill_chunks,
         status.scheduler.decode_rounds,
         status.scheduler.prefill_preemptions,
         status.batched_forwards,
+        status.batched_mtp_rounds,
         status.largest_batch
     );
     let report = Report {
@@ -395,6 +398,7 @@ pub fn run(args: &ConcurrencyArgs) -> Result<()> {
         stagger_ms: args.stagger_ms,
         batching,
         batched_forwards: status.batched_forwards,
+        batched_mtp_rounds: status.batched_mtp_rounds,
         largest_batch: status.largest_batch,
         solo,
         concurrent,

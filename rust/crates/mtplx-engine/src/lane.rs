@@ -12,17 +12,19 @@ use std::time::Instant;
 
 use mtplx_mlx::RowStable;
 use mtplx_mlx::mlx_rs::Array;
-use mtplx_mlx::mlx_rs::ops::indexing::IndexOp;
-use mtplx_mlx::mlx_rs::transforms::async_eval;
+use mtplx_mlx::mlx_rs::ops::concatenate;
+use mtplx_mlx::mlx_rs::ops::indexing::{IndexOp, argmax_axis};
+use mtplx_mlx::mlx_rs::transforms::{async_eval, eval};
 use mtplx_qwen4::{Cache, DraftRing, MtpCache};
 
-use crate::mtp::RoundState;
+use crate::mtp::{RoundState, accept, host_ids, id_array, row_stable_verify};
 use crate::{
     Engine, Error, FinishReason, Generation, PREFILL_CHUNK_ROWS, Result, Sampler, SpecStats,
     TopLogits, row_top_logits, top_logits,
 };
 
-/// How a decode round runs the forwards of its one-token lanes.
+/// How a decode round runs the forwards of its one-token lanes and its MTP
+/// lanes' draft and verify forwards (block lanes always step alone).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum DecodeBatching {
@@ -31,12 +33,15 @@ pub enum DecodeBatching {
     Interleave,
     /// One forward over every lane that goes on, built under [`RowStable`]:
     /// every projection one row at a time, so that each lane's logits equal
-    /// its own forward's, bit for bit.
+    /// its own forward's, bit for bit. MTP lanes share each depth's draft
+    /// forward and one verify forward, built the same way.
     #[default]
     RowStable,
-    /// One forward over every lane that goes on, with MLX's multi-row
-    /// kernels: each weight is read once for all lanes, but a row can round
-    /// otherwise than alone and flip a near-tie.
+    /// The same shared forwards on MLX's multi-row kernels: each weight is
+    /// read once for all lanes, but a row can round otherwise than alone and
+    /// flip a near-tie. That holds for an MTP round's shared verify too,
+    /// which then is not row-stable as a solo verify is, so an MTP lane's
+    /// tokens can leave greedy decoding's; a baseline to measure against.
     Stock,
 }
 
@@ -184,6 +189,13 @@ impl Lane {
                     ..
                 }
             )
+    }
+
+    /// Whether the lane can join [`Engine::mtp_round`]: an MTP lane past its
+    /// first token.
+    #[must_use]
+    pub fn mtp_batchable(&self) -> bool {
+        self.finish.is_none() && self.prefill_done() && matches!(&self.path, Path::Mtp { .. })
     }
 
     /// Whether the last prompt token has run: the lane decodes from now on.
@@ -643,6 +655,397 @@ impl Engine {
             going.len()
         };
         Ok(outcome)
+    }
+}
+
+/// One MTP lane's round, as its solo round plans it.
+struct MtpPlan {
+    /// Drafts: the depth, cut to the budget left and the context's room.
+    k: usize,
+    /// The head cache's rows before the round's drafts.
+    cycle_offset: i32,
+    /// The round's first token, which the drafts follow.
+    primary: i64,
+    /// The trunk cache's rows before the round.
+    cached: usize,
+}
+
+impl Engine {
+    /// One MTP round of each of `lanes` (each [`Lane::mtp_batchable`]),
+    /// as its solo round runs it, with the forwards shared: each depth's
+    /// drafts of the lanes that draft that deep in one head forward, one wait
+    /// for every lane's drafts, then one trunk forward verifying every lane,
+    /// each lane's rows padded to the longest with its first token. Each lane
+    /// then accepts over its own drafts, commits its accepted rows (the
+    /// padded ones are dropped) and streams its tokens; `on_token` gets the
+    /// lane's index in `lanes`, and `false` cancels it. Under
+    /// [`DecodeBatching::RowStable`] the shared forwards are built under
+    /// [`RowStable`] (unless `MTPLX_ROW_STABLE_GREEDY_VERIFY` turns greedy
+    /// verify row-stable off), so that each lane's tokens are its solo
+    /// tokens. With [`DecodeBatching::Interleave`], fewer than two lanes, or
+    /// for a lane whose context has no room for the padded rows, the lanes
+    /// run their solo rounds.
+    ///
+    /// A lane whose solo round or commit fails, and every lane of a shared
+    /// forward that fails, is in [`RoundOutcome::failed`]: its state is
+    /// undefined and its request should fail. The other lanes go on.
+    ///
+    /// # Errors
+    ///
+    /// Fails, before any lane runs, for a lane that is not batchable.
+    pub fn mtp_round(
+        &self,
+        lanes: &mut [&mut Lane],
+        batching: DecodeBatching,
+        on_token: &mut dyn FnMut(usize, i64) -> bool,
+    ) -> Result<RoundOutcome> {
+        if let Some(lane) = lanes.iter().find(|lane| !lane.mtp_batchable()) {
+            return Err(Error::Request(format!(
+                "a lane at token {} cannot join an MTP round",
+                lane.tokens.len()
+            )));
+        }
+        let limit = self.context_limit();
+        let plans = lanes
+            .iter()
+            .map(|lane| mtp_plan(lane, limit))
+            .collect::<Result<Vec<_>>>()?;
+        let rows = plans.iter().map(|plan| plan.k + 1).max().unwrap_or(1);
+        let together: Vec<usize> = if batching == DecodeBatching::Interleave {
+            Vec::new()
+        } else {
+            (0..lanes.len())
+                .filter(|&index| plans[index].cached + rows <= limit)
+                .collect()
+        };
+        let together = if together.len() >= 2 {
+            together
+        } else {
+            Vec::new()
+        };
+        let mut failed = Vec::new();
+        for (index, lane) in lanes.iter_mut().enumerate() {
+            if !together.contains(&index)
+                && let Err(error) = self.mtp_step(
+                    lane,
+                    false,
+                    &mut |token| on_token(index, token),
+                    &mut |_, _| {},
+                )
+            {
+                failed.push((index, error));
+            }
+        }
+        if together.is_empty() {
+            return Ok(RoundOutcome {
+                batch: usize::from(!lanes.is_empty()),
+                failed,
+            });
+        }
+        let mut members: Vec<&mut Lane> = lanes
+            .iter_mut()
+            .enumerate()
+            .filter(|(index, _)| together.contains(index))
+            .map(|(_, lane)| &mut **lane)
+            .collect();
+        let member_plans: Vec<&MtpPlan> = together.iter().map(|&index| &plans[index]).collect();
+        match self.mtp_batch(
+            &mut members,
+            &member_plans,
+            batching,
+            &mut |member, token| on_token(together[member], token),
+        ) {
+            Ok(settled) => failed.extend(
+                settled
+                    .into_iter()
+                    .map(|(member, error)| (together[member], error)),
+            ),
+            Err(error) => {
+                let message = error.to_string();
+                failed.extend(
+                    together
+                        .iter()
+                        .map(|&index| (index, Error::Request(message.clone()))),
+                );
+            }
+        }
+        Ok(RoundOutcome {
+            batch: together.len(),
+            failed,
+        })
+    }
+
+    /// The shared part of [`Engine::mtp_round`]: `lanes` with their `plans`,
+    /// two or more, every lane with room for the padded rows. Return the
+    /// lanes (by index in `lanes`) whose own commit failed.
+    ///
+    /// # Errors
+    ///
+    /// Fails when a shared forward fails, before any lane commits.
+    fn mtp_batch(
+        &self,
+        lanes: &mut [&mut Lane],
+        plans: &[&MtpPlan],
+        batching: DecodeBatching,
+        on_token: &mut dyn FnMut(usize, i64) -> bool,
+    ) -> Result<Vec<(usize, Error)>> {
+        let drafting = Instant::now();
+        let drafts = self.batched_drafts(lanes, plans, batching)?;
+        let verifying = Instant::now();
+        let mut verified = self.batched_verify(lanes, plans, &drafts, batching)?;
+        verified.draft_seconds = verifying.duration_since(drafting).as_secs_f64();
+        verified.verify_seconds = verifying.elapsed().as_secs_f64();
+        let mut failed = Vec::new();
+        for (member, (lane, plan)) in lanes.iter_mut().zip(plans).enumerate() {
+            if let Err(error) = self.settle(
+                lane,
+                plan,
+                &drafts[member],
+                member,
+                &verified,
+                &mut |token| on_token(member, token),
+            ) {
+                failed.push((member, error));
+            }
+        }
+        Ok(failed)
+    }
+
+    /// The rest of lane `member`'s round after the shared verify, as its
+    /// solo round runs it: accept over its drafts, record, commit its
+    /// accepted rows, stream.
+    fn settle(
+        &self,
+        lane: &mut Lane,
+        plan: &MtpPlan,
+        drafts: &[i64],
+        member: usize,
+        verified: &Verified,
+        on_token: &mut dyn FnMut(i64) -> bool,
+    ) -> Result<()> {
+        let start = member * verified.rows;
+        let targets = verified
+            .targets
+            .get(start..=start + plan.k)
+            .ok_or_else(|| Error::Request("the verify returned too few rows".into()))?;
+        let accepted = accept(drafts, targets, &lane.stop_ids);
+        let row = i32::try_from(member).map_err(|_| Error::Request("lane index".into()))?;
+        let Path::Mtp {
+            stats,
+            round,
+            primary,
+            ..
+        } = &mut lane.path
+        else {
+            return Err(Error::Request("not an MTP lane".into()));
+        };
+        stats.draft_seconds += verified.draft_seconds;
+        stats.verify_seconds += verified.verify_seconds;
+        if plan.k > 0 {
+            stats.record(plan.k, accepted);
+        }
+        if lane.trace {
+            lane.tops.extend(row_top_logits(
+                &verified.logits.index(row..row + 1),
+                accepted,
+            )?);
+            stats.verify_inputs.push(
+                std::iter::once(plan.primary)
+                    .chain(drafts.iter().copied())
+                    .collect(),
+            );
+        }
+        round.hidden = verified.hidden.index(row..row + 1);
+        self.commit_round(&drafts[..accepted], plan.cycle_offset, plan.k > 0, round)?;
+        let next = targets[accepted];
+        *primary = next;
+        finish_round(lane, &drafts[..accepted], next, on_token);
+        Ok(())
+    }
+
+    /// Each lane's `k` drafts, depth by depth: the lanes that draft at a
+    /// depth share one head forward (a lone one runs its head alone), and
+    /// one wait covers every lane's drafts.
+    fn batched_drafts(
+        &self,
+        lanes: &mut [&mut Lane],
+        plans: &[&MtpPlan],
+        batching: DecodeBatching,
+    ) -> Result<Vec<Vec<i64>>> {
+        let count = lanes.len();
+        // The head's input row and token of each lane, and (the lanes, their
+        // drafts `[lanes, 1]`) of each depth.
+        let mut chain_hidden = lanes
+            .iter()
+            .map(|lane| round_of(lane).map(|round| round.hidden.clone()))
+            .collect::<Result<Vec<_>>>()?;
+        let mut chain_token = plans
+            .iter()
+            .map(|plan| id_array(&[plan.primary]))
+            .collect::<Result<Vec<_>>>()?;
+        let mut depths: Vec<(Vec<usize>, Array)> = Vec::new();
+        let deepest = plans.iter().map(|plan| plan.k).max().unwrap_or(0);
+        for depth in 0..deepest {
+            let active: Vec<usize> = (0..count).filter(|&index| plans[index].k > depth).collect();
+            let (logits, stream) = if let [only] = active[..] {
+                let round = round_of_mut(lanes[only])?;
+                let (logits, stream) = self.model.mtp_forward(
+                    &chain_hidden[only],
+                    &chain_token[only],
+                    &mut round.mtp_cache,
+                    true,
+                )?;
+                let logits =
+                    logits.ok_or_else(|| Error::Request("the head returned no logits".into()))?;
+                (logits, stream)
+            } else {
+                let pick = |arrays: &[Array]| {
+                    concatenate(
+                        &active
+                            .iter()
+                            .map(|&index| &arrays[index])
+                            .collect::<Vec<_>>(),
+                        0,
+                    )
+                };
+                let (widened, tokens) = (pick(&chain_hidden)?, pick(&chain_token)?);
+                let mut caches = lanes
+                    .iter_mut()
+                    .enumerate()
+                    .filter(|(index, _)| active.contains(index))
+                    .map(|(_, lane)| round_of_mut(lane).map(|round| &mut round.mtp_cache))
+                    .collect::<Result<Vec<_>>>()?;
+                let _row_stable = batched_row_stable(batching);
+                self.model
+                    .mtp_forward_lanes(&widened, &tokens, &mut caches)?
+            };
+            let drafted = argmax_axis(&logits, -1, None)?;
+            for (row, &index) in (0i32..).zip(&active) {
+                chain_token[index] = drafted.index(row..row + 1);
+                chain_hidden[index] = stream.index(row..row + 1);
+            }
+            depths.push((active, drafted));
+        }
+        let mut arrays: Vec<&Array> = depths.iter().map(|(_, drafted)| drafted).collect();
+        for lane in lanes.iter() {
+            arrays.extend(round_of(lane)?.mtp_cache.arrays());
+        }
+        eval(arrays)?;
+        let mut drafts: Vec<Vec<i64>> = vec![Vec::new(); count];
+        for (active, drafted) in &depths {
+            for (&index, token) in active.iter().zip(host_ids(drafted)) {
+                drafts[index].push(token);
+            }
+        }
+        Ok(drafts)
+    }
+
+    /// One trunk forward verifying every lane's first token and drafts,
+    /// each lane's rows padded to the longest with its first token and
+    /// captured for its commit.
+    fn batched_verify(
+        &self,
+        lanes: &mut [&mut Lane],
+        plans: &[&MtpPlan],
+        drafts: &[Vec<i64>],
+        batching: DecodeBatching,
+    ) -> Result<Verified> {
+        let rows = plans.iter().map(|plan| plan.k + 1).max().unwrap_or(1);
+        let verify_rows: Vec<Vec<i64>> = plans
+            .iter()
+            .zip(drafts)
+            .map(|(plan, lane_drafts)| {
+                let mut ids = Vec::with_capacity(rows);
+                ids.push(plan.primary);
+                ids.extend_from_slice(lane_drafts);
+                ids.resize(rows, plan.primary);
+                ids
+            })
+            .collect();
+        let (logits, hidden) = {
+            let mut caches = lanes
+                .iter_mut()
+                .map(|lane| round_of_mut(lane).map(|round| &mut round.cache))
+                .collect::<Result<Vec<_>>>()?;
+            for cache in &mut caches {
+                cache.set_capture(true);
+            }
+            let _row_stable = batched_row_stable(batching);
+            self.model.verify_lanes(&verify_rows, &mut caches)?
+        };
+        let targets = argmax_axis(&logits, -1, None)?;
+        let mut arrays: Vec<&Array> = vec![&targets, &hidden];
+        for lane in lanes.iter() {
+            arrays.extend(round_of(lane)?.cache.arrays());
+        }
+        async_eval(arrays)?;
+        targets.eval()?;
+        Ok(Verified {
+            targets: host_ids(&targets),
+            logits,
+            hidden,
+            rows,
+            draft_seconds: 0.0,
+            verify_seconds: 0.0,
+        })
+    }
+}
+
+/// The row-stable mode for an MTP round's shared forwards: on under
+/// [`DecodeBatching::RowStable`] unless `MTPLX_ROW_STABLE_GREEDY_VERIFY`
+/// turns greedy verify row-stable off, as it does for a solo verify.
+fn batched_row_stable(batching: DecodeBatching) -> Option<RowStable> {
+    if batching == DecodeBatching::RowStable {
+        row_stable_verify()
+    } else {
+        None
+    }
+}
+
+/// A batched MTP round's shared verify.
+struct Verified {
+    /// The argmax of every row: `rows` per lane, lane after lane.
+    targets: Vec<i64>,
+    /// `[lanes, rows, vocab]`.
+    logits: Array,
+    /// The trunk's stream `[lanes, rows, ..]`, the head's next input.
+    hidden: Array,
+    /// Each lane's rows, padded: the longest lane's first token and drafts.
+    rows: usize,
+    /// The shared drafts' and verify's seconds, which every lane waited.
+    draft_seconds: f64,
+    verify_seconds: f64,
+}
+
+/// The round `lane`'s solo round would run now.
+fn mtp_plan(lane: &Lane, limit: usize) -> Result<MtpPlan> {
+    let round = round_of(lane)?;
+    let Path::Mtp { depth, primary, .. } = &lane.path else {
+        return Err(Error::Request("not an MTP lane".into()));
+    };
+    let cached = usize::try_from(round.cache.offset()).unwrap_or(limit);
+    let room = limit.saturating_sub(cached).saturating_sub(1);
+    Ok(MtpPlan {
+        k: (*depth)
+            .min(lane.budget.saturating_sub(lane.tokens.len()))
+            .min(room),
+        cycle_offset: round.mtp_cache.offset(),
+        primary: *primary,
+        cached,
+    })
+}
+
+fn round_of(lane: &Lane) -> Result<&RoundState> {
+    match &lane.path {
+        Path::Mtp { round, .. } => Ok(round),
+        _ => Err(Error::Request("not an MTP lane".into())),
+    }
+}
+
+fn round_of_mut(lane: &mut Lane) -> Result<&mut RoundState> {
+    match &mut lane.path {
+        Path::Mtp { round, .. } => Ok(round),
+        _ => Err(Error::Request("not an MTP lane".into())),
     }
 }
 
