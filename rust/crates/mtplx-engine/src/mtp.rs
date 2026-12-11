@@ -11,8 +11,6 @@
 //! is a trunk argmax, so the output is the greedy output, provided the
 //! trunk's multi-row verify rows match its one-row decode rows.
 
-use std::time::Instant;
-
 use mtplx_mlx::RowStable;
 use mtplx_mlx::mlx_rs::Array;
 use mtplx_mlx::mlx_rs::ops::concatenate;
@@ -22,10 +20,7 @@ use serde::{Deserialize, Serialize};
 
 use mtplx_qwen4::{Cache, MtpCache};
 
-use crate::{
-    Engine, Error, FinishReason, GenerateOptions, Generation, PREFILL_CHUNK_ROWS, Result,
-    row_top_logits, top_logits,
-};
+use crate::{Engine, Error, GenerateOptions, Generation, LaneMode, Result};
 
 /// What the speculation of one generation did (`GenerationStats` fields).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -142,126 +137,48 @@ impl Engine {
         on_token: &mut dyn FnMut(i64) -> bool,
         observe: &mut dyn FnMut(&str, &Array),
     ) -> Result<Generation> {
-        let GenerateOptions {
-            max_tokens,
-            stop_ids,
-            trace,
-        } = *options;
-        if !self.model.has_mtp() {
-            return Err(Error::Request("the MTP head is not loaded".into()));
-        }
-        let started = Instant::now();
-        let limit = self.context_limit();
-        if prompt.is_empty() || prompt.len() > limit {
-            return Err(Error::Request(format!(
-                "the prompt has {} tokens; this build serves 1 to {limit}",
-                prompt.len()
-            )));
-        }
-        let budget = max_tokens.min(limit + 1 - prompt.len());
-        let mut stats = SpecStats {
-            depth,
-            drafted_by_depth: vec![0; depth],
-            accepted_by_depth: vec![0; depth],
-            ..SpecStats::default()
-        };
-        let mut round = RoundState {
-            cache: self.model.new_cache(),
-            mtp_cache: MtpCache::default(),
-            hidden: Array::from_int(0),
-        };
-        let (mut primary, first_logits) = self.mtp_prefill(prompt, &mut round, observe)?;
-        let mut tokens = vec![primary];
-        let mut tops = Vec::new();
-        if trace {
-            tops.push(top_logits(&first_logits)?);
-        }
-        let first_token_at = Instant::now();
-        let finish_reason = 'rounds: loop {
-            if !on_token(primary) {
-                break FinishReason::Cancelled;
-            }
-            if stop_ids.contains(&primary) {
-                break FinishReason::Stop;
-            }
-            if tokens.len() >= budget {
-                break FinishReason::Length;
-            }
-            // As many drafts as the budget can still emit and the context can
-            // verify (a round writes `1 + k` rows).
-            let cached = usize::try_from(round.cache.offset()).unwrap_or(limit);
-            let room = limit.saturating_sub(cached).saturating_sub(1);
-            let k = depth.min(budget - tokens.len()).min(room);
-            let cycle_offset = round.mtp_cache.offset();
-            let drafting = Instant::now();
-            let drafts = self.draft(primary, k, &mut round)?;
-            let verifying = Instant::now();
-            let (targets, accepted, logits) =
-                self.verify(primary, &drafts, stop_ids, &mut round, observe)?;
-            stats.draft_seconds += verifying.duration_since(drafting).as_secs_f64();
-            stats.verify_seconds += verifying.elapsed().as_secs_f64();
-            if k > 0 {
-                stats.record(k, accepted);
-            }
-            if trace {
-                tops.extend(row_top_logits(&logits, accepted)?);
-                stats.verify_inputs.push(
-                    std::iter::once(primary)
-                        .chain(drafts.iter().copied())
-                        .collect(),
-                );
-            }
-            self.commit_round(&drafts[..accepted], cycle_offset, k > 0, &mut round)?;
-            for &draft in &drafts[..accepted] {
-                tokens.push(draft);
-                if !on_token(draft) {
-                    break 'rounds FinishReason::Cancelled;
-                }
-                if stop_ids.contains(&draft) {
-                    break 'rounds FinishReason::Stop;
-                }
-            }
-            if tokens.len() >= budget {
-                break FinishReason::Length;
-            }
-            primary = targets[accepted];
-            tokens.push(primary);
-        };
-        tops.truncate(tokens.len());
-        Ok(Generation {
-            tokens,
-            finish_reason,
-            prefill_seconds: first_token_at.duration_since(started).as_secs_f64(),
-            decode_seconds: first_token_at.elapsed().as_secs_f64(),
-            trace: tops,
-            speculation: Some(stats),
-        })
+        let mut lane = self.start_lane(
+            prompt,
+            options.max_tokens,
+            options.stop_ids.clone(),
+            options.trace,
+            LaneMode::Mtp(depth),
+        )?;
+        self.run_lane(&mut lane, on_token, observe)?;
+        Ok(lane.into_generation())
     }
 
-    /// Prefill the trunk (the body in chunks, then the last token alone, as
-    /// the one-token path does) and the head's history rows `(hidden_t,
-    /// prompt[t + 1])` of the body's positions; return the first token and
-    /// the logits it came from.
-    fn mtp_prefill(
+    /// One chunk of the prompt but its last token through the trunk, keeping
+    /// its hidden rows for the head's history.
+    pub(crate) fn mtp_prefill_chunk(
+        &self,
+        chunk: Vec<i64>,
+        state: &mut RoundState,
+        body_hidden: &mut Vec<Array>,
+        observe: &mut dyn FnMut(&str, &Array),
+    ) -> Result<()> {
+        let (_, hidden) =
+            self.model
+                .forward_hidden_observed(&[chunk], &mut state.cache, None, observe)?;
+        state.cache.async_eval_with([&hidden])?;
+        body_hidden.push(hidden);
+        Ok(())
+    }
+
+    /// After the prompt but its last token is in the trunk (the body, in
+    /// chunks, as the one-token path prefills it): run the last token alone,
+    /// give the head its history rows `(hidden_t, prompt[t + 1])` of the
+    /// body's positions, and return the first token and its logits.
+    pub(crate) fn mtp_prefill_finish(
         &self,
         prompt: &[i64],
         state: &mut RoundState,
+        body_hidden: &[Array],
         observe: &mut dyn FnMut(&str, &Array),
     ) -> Result<(i64, Array)> {
-        let (&last, body) = prompt
-            .split_last()
+        let last = *prompt
+            .last()
             .ok_or_else(|| Error::Request("the prompt is empty".into()))?;
-        let mut body_hidden = Vec::new();
-        for chunk in body.chunks(PREFILL_CHUNK_ROWS) {
-            let (_, hidden) = self.model.forward_hidden_observed(
-                &[chunk.to_vec()],
-                &mut state.cache,
-                None,
-                observe,
-            )?;
-            state.cache.async_eval_with([&hidden])?;
-            body_hidden.push(hidden);
-        }
         let (logits, hidden) = self.model.forward_hidden_observed(
             &[vec![last]],
             &mut state.cache,
@@ -295,7 +212,7 @@ impl Engine {
 
     /// Draft `k` tokens after `primary` with the head, each depth reading
     /// the head's own output of the depth before, and wait for them.
-    fn draft(&self, primary: i64, k: usize, state: &mut RoundState) -> Result<Vec<i64>> {
+    pub(crate) fn draft(&self, primary: i64, k: usize, state: &mut RoundState) -> Result<Vec<i64>> {
         if k == 0 {
             return Ok(Vec::new());
         }
@@ -322,7 +239,7 @@ impl Engine {
     /// (each equal to the argmax of the row before it, an accepted stop id
     /// ending the count) and the rows' logits. Leaves the verify rows' hidden
     /// in `state.hidden` until the round's commit picks the kept one.
-    fn verify(
+    pub(crate) fn verify(
         &self,
         primary: i64,
         drafts: &[i64],
@@ -354,7 +271,7 @@ impl Engine {
     /// drafts, and give the head its history: its authoritative row of the
     /// round (when it drafted) and the trunk hidden of each accepted draft's
     /// position. `state.hidden` becomes the last kept row's.
-    fn commit_round(
+    pub(crate) fn commit_round(
         &self,
         accepted: &[i64],
         cycle_offset: i32,
@@ -413,10 +330,10 @@ pub(crate) fn accept(
 
 /// The trunk and head caches of a generation, and the trunk hidden the next
 /// draft reads.
-struct RoundState {
-    cache: Cache,
-    mtp_cache: MtpCache,
-    hidden: Array,
+pub(crate) struct RoundState {
+    pub(crate) cache: Cache,
+    pub(crate) mtp_cache: MtpCache,
+    pub(crate) hidden: Array,
 }
 
 impl SpecStats {

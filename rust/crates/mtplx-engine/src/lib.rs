@@ -11,17 +11,20 @@
 
 mod block;
 mod handle;
+mod lane;
 mod mtp;
 mod sampling;
+pub mod scheduler;
 
 pub use handle::{EngineConfig, EngineHandle, EngineState, EngineStatus, Event, Request};
+pub use lane::{Lane, LaneMode};
 pub use mtp::SpecStats;
 pub use sampling::{Sampler, SamplingParams};
+pub use scheduler::Priority;
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Instant;
 
 use mtplx_mlx::mlx_rs::Array;
 use mtplx_mlx::mlx_rs::ops::indexing::IndexOp;
@@ -220,13 +223,13 @@ impl Engine {
         on_token: &mut dyn FnMut(i64) -> bool,
         observe: &mut dyn FnMut(&str, &Array),
     ) -> Result<Generation> {
-        let mut sampler = Sampler::new(SamplingParams::greedy());
         let options = GenerateOptions {
             max_tokens,
             stop_ids,
             trace,
         };
-        self.generate(prompt, &options, &mut sampler, on_token, observe)
+        let sampler = Sampler::new(SamplingParams::greedy());
+        self.generate(prompt, &options, sampler, on_token, observe)
     }
 
     /// The most tokens a context may hold: the dense attention limit.
@@ -247,90 +250,39 @@ impl Engine {
         &self,
         prompt: &[i64],
         options: &GenerateOptions<'_>,
-        sampler: &mut Sampler,
+        sampler: Sampler,
         on_token: &mut dyn FnMut(i64) -> bool,
         observe: &mut dyn FnMut(&str, &Array),
     ) -> Result<Generation> {
-        let GenerateOptions {
-            max_tokens,
-            stop_ids,
-            trace,
-        } = *options;
-        let started = Instant::now();
-        let Some((&last, head)) = prompt.split_last() else {
-            return Err(Error::Request("the prompt is empty".into()));
-        };
-        let limit = self.context_limit();
-        if prompt.len() > limit {
-            return Err(Error::Request(format!(
-                "the prompt has {} tokens; this build serves contexts up to {limit}",
-                prompt.len()
-            )));
-        }
-        // The last token is never fed back, so the context holds one more.
-        let budget = max_tokens.min(limit + 1 - prompt.len());
-        let mut cache = self.model.new_cache();
-        self.prefill(head, &mut cache, observe)?;
-        let mut logits = self.step(last, &mut cache, observe)?;
-        let mut tokens = Vec::new();
-        let mut tops = Vec::new();
-        let mut first_token_at = None;
-        let finish_reason = loop {
-            if trace {
-                tops.push(top_logits(&logits)?);
-            }
-            let token = sampler.sample(&logits)?;
-            tokens.push(token);
-            if first_token_at.is_none() {
-                first_token_at = Some(Instant::now());
-            }
-            let stop = stop_ids.contains(&token);
-            let full = tokens.len() >= budget;
-            // Start the next forward before streaming this token, so the
-            // callback runs while the GPU works. A cancel costs that one step.
-            if !stop && !full {
-                logits = self.step(token, &mut cache, observe)?;
-            }
-            if !on_token(token) {
-                break FinishReason::Cancelled;
-            }
-            if stop {
-                break FinishReason::Stop;
-            }
-            if full {
-                break FinishReason::Length;
-            }
-        };
-        let first = first_token_at.unwrap_or_else(Instant::now);
-        Ok(Generation {
-            tokens,
-            finish_reason,
-            prefill_seconds: first.duration_since(started).as_secs_f64(),
-            decode_seconds: first.elapsed().as_secs_f64(),
-            trace: tops,
-            speculation: None,
-        })
+        let mut lane = self.start_lane(
+            prompt,
+            options.max_tokens,
+            options.stop_ids.clone(),
+            options.trace,
+            LaneMode::OneToken(sampler),
+        )?;
+        self.run_lane(&mut lane, on_token, observe)?;
+        Ok(lane.into_generation())
     }
 
-    /// The cache-only prefill of `ids` in [`PREFILL_CHUNK_ROWS`] chunks.
-    fn prefill(
+    /// One cache-only prefill forward over `chunk` (at most
+    /// [`PREFILL_CHUNK_ROWS`] rows), evaluated before it returns.
+    pub(crate) fn prefill_chunk(
         &self,
-        ids: &[i64],
+        chunk: Vec<i64>,
         cache: &mut Cache,
         observe: &mut dyn FnMut(&str, &Array),
     ) -> Result<()> {
-        for chunk in ids.chunks(PREFILL_CHUNK_ROWS) {
-            self.model
-                .forward_observed(&[chunk.to_vec()], cache, None, observe)?;
-            cache.eval()?;
-        }
+        self.model
+            .forward_observed(&[chunk], cache, None, observe)?;
+        cache.eval()?;
         Ok(())
     }
 
     /// Build one token's forward and start it on the GPU with the cache, as
     /// Python's decode loop does (`mx.async_eval`); return its logits
     /// `[1, 1, vocab]`, which the sampler waits for when it reads them.
-    fn step(
+    pub(crate) fn step(
         &self,
         token: i64,
         cache: &mut Cache,

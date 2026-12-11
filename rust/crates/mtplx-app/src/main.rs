@@ -138,10 +138,12 @@ fn status_view(health: &Value, engine: &Value) -> Element {
     let context = fixed(number(engine, "context_limit"), 0, " tokens");
     let load = fixed(number(engine, "load_seconds"), 1, " s");
     let active = match (
-        number(engine, "last_prompt_tokens"),
+        number(engine, "active_requests"),
         number(engine, "active_generated_tokens"),
     ) {
-        (Some(prompt), Some(generated)) => format!("{prompt:.0} prompt + {generated:.0} generated"),
+        (Some(requests), Some(generated)) if requests > 0.0 => {
+            format!("{requests:.0} requests, {generated:.0} tokens generated")
+        }
         _ => "none".to_owned(),
     };
     let queued = fixed(number(engine, "queued_requests"), 0, "");

@@ -2,8 +2,9 @@
 //!
 //! `GET /health`, `GET /v1/models` and `POST /v1/chat/completions`
 //! (streaming server-sent events, or one JSON body). Requests are encoded
-//! with the pack's Qwen4 chat encoder and served one at a time by the
-//! engine thread, in arrival order.
+//! with the pack's Qwen4 chat encoder and served concurrently by the engine
+//! thread's scheduler, at the priority `X-MTPLX-Priority` or
+//! `metadata.priority` names. A client that goes away cancels its request.
 
 mod decode;
 
@@ -16,13 +17,13 @@ use std::sync::Arc;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use axum::extract::State;
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use mtplx_engine::{
-    EngineConfig, EngineHandle, EngineState, Event, FinishReason, Request, SamplingParams,
+    EngineConfig, EngineHandle, EngineState, Event, FinishReason, Priority, Request, SamplingParams,
 };
 use mtplx_pack::{ChatEncoder, ChatOptions};
 use serde::Deserialize;
@@ -219,6 +220,8 @@ struct ChatRequest {
     tools: Option<Vec<Value>>,
     #[serde(default)]
     n: Option<u32>,
+    #[serde(default)]
+    metadata: Option<Value>,
 }
 
 fn bad_request(message: impl Into<String>) -> Response {
@@ -328,11 +331,34 @@ fn finish_name(reason: FinishReason) -> &'static str {
     }
 }
 
+/// The request's priority, read as Python reads it: the `X-MTPLX-Priority`
+/// header when it is set, else `metadata.priority`; a value neither names
+/// is normal priority.
+fn request_priority(headers: &HeaderMap, metadata: Option<&Value>) -> Priority {
+    let header = headers
+        .get("x-mtplx-priority")
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned);
+    let named = header.or_else(|| match metadata?.get("priority")? {
+        Value::String(word) if !word.trim().is_empty() => Some(word.clone()),
+        Value::Number(number) => Some(number.to_string()),
+        _ => None,
+    });
+    named
+        .as_deref()
+        .and_then(Priority::parse)
+        .unwrap_or_default()
+}
+
 async fn chat_completions(
     State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
     Json(request): Json<ChatRequest>,
 ) -> Response {
     let stream = request.stream;
+    let priority = request_priority(&headers, request.metadata.as_ref());
     let prepared = match prepare(&state, request) {
         Ok(prepared) => prepared,
         Err(response) => return response,
@@ -345,12 +371,17 @@ async fn chat_completions(
         prepared.stop_strings,
     );
     let prompt_tokens = prepared.prompt.len();
+    // The relay drops its receiver when the client goes away, which the
+    // engine sees here before its next step.
+    let probe = events.clone();
     let submitted = state.engine.submit(Request {
         prompt: prepared.prompt,
         max_tokens: prepared.max_tokens,
         stop_ids: None,
         sampling: prepared.sampling,
+        priority,
         sink: Box::new(move |event| events.send(event).is_ok()),
+        cancelled: Box::new(move || probe.is_closed()),
     });
     if let Err(error) = submitted {
         let body =
@@ -455,7 +486,14 @@ impl Relay {
                 return;
             }
             loop {
-                let (deltas, finish, error) = match self.next().await {
+                // A client that goes away ends the relay, and with it the
+                // receiver, at once: during a prefill no event would come
+                // to find out with.
+                let step = tokio::select! {
+                    () = frames.closed() => return,
+                    step = self.next() => step,
+                };
+                let (deltas, finish, error) = match step {
                     Step::Deltas(deltas) => (deltas, None, None),
                     Step::Finished(deltas, reason) => (deltas, Some(reason), None),
                     Step::Failed(message) => (Vec::new(), None, Some(message)),
@@ -516,5 +554,62 @@ impl Relay {
             "usage": self.usage(),
         }))
         .into_response()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use axum::http::{HeaderMap, HeaderValue};
+    use mtplx_engine::Priority;
+    use serde_json::json;
+
+    use super::request_priority;
+
+    fn header(value: &str) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        headers.insert("x-mtplx-priority", HeaderValue::from_str(value).unwrap());
+        headers
+    }
+
+    #[test]
+    fn the_header_names_the_priority_and_wins_over_metadata() {
+        let metadata = json!({"priority": "low"});
+        assert_eq!(
+            request_priority(&header("High"), Some(&metadata)),
+            Priority::Foreground
+        );
+        assert_eq!(
+            request_priority(&header(" batch "), None),
+            Priority::Background
+        );
+    }
+
+    #[test]
+    fn metadata_names_it_without_the_header() {
+        let empty = HeaderMap::new();
+        assert_eq!(
+            request_priority(&empty, Some(&json!({"priority": "interactive"}))),
+            Priority::Foreground
+        );
+        assert_eq!(
+            request_priority(&empty, Some(&json!({"priority": -1}))),
+            Priority::Background
+        );
+        // An empty header is no header.
+        assert_eq!(
+            request_priority(&header(""), Some(&json!({"priority": 1}))),
+            Priority::Foreground
+        );
+    }
+
+    #[test]
+    fn anything_else_is_normal() {
+        let empty = HeaderMap::new();
+        assert_eq!(request_priority(&empty, None), Priority::Normal);
+        assert_eq!(request_priority(&header("asap"), None), Priority::Normal);
+        assert_eq!(
+            request_priority(&empty, Some(&json!({"priority": true}))),
+            Priority::Normal
+        );
     }
 }
