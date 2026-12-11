@@ -12,7 +12,11 @@
 //   * the accepted (key_tile, dimension_tile) set is narrowed to the single
 //     shipped specialization (64, 64) so this check matches both the
 //     packaged .metal instantiations and the Python support check exactly;
-//   * a WM threadgroup static_assert for the M2/M3 896-thread ceiling.
+//   * a WM threadgroup static_assert for the M2/M3 896-thread ceiling;
+//   * two query-head layouts over the same two KV heads: 24 query heads
+//     (GQA 12, Flash-Next) and 16 query heads (GQA 8, Qwen4-35B-A3B). The
+//     GQA factor is read from the tensors and names the Metal
+//     specialization; both are instantiated in qwen4_qsa_sparse_gqa.metal.
 
 #include "qwen4_qsa_sparse_gqa.h"
 
@@ -49,6 +53,20 @@ std::string current_binary_dir() {
 }
 
 bool last_dim_contiguous(const array &arr) { return arr.strides(-1) == 1; }
+
+// The KV head count every packaged specialization is built for.
+constexpr int kKVHeads = 2;
+
+// Query heads per KV head that have a packaged Metal specialization:
+// 12 (24 query heads, Flash-Next) and 8 (16 query heads, Qwen4-35B-A3B).
+// Must match the instantiations in qwen4_qsa_sparse_gqa.metal and
+// _SUPPORTED_GEOMETRIES in mtplx/kernels/qsa_prefill_direct.py.
+bool packaged_gqa(int q_heads, int kv_heads) {
+  if (kv_heads != kKVHeads) {
+    return false;
+  }
+  return q_heads == 24 || q_heads == 16;
+}
 
 struct Qwen4QSASparseGQAParams {
   int B;
@@ -95,8 +113,8 @@ public:
       return true;
     }
     if (q.shape(0) != 1 || k.shape(0) != 1 || v.shape(0) != 1 ||
-        selected.shape(0) != 1 || q.shape(1) != 24 || k.shape(1) != 2 ||
-        v.shape(1) != 2 || q.shape(3) != 256 || k.shape(3) != 256 ||
+        selected.shape(0) != 1 || !packaged_gqa(q.shape(1), k.shape(1)) ||
+        v.shape(1) != k.shape(1) || q.shape(3) != 256 || k.shape(3) != 256 ||
         v.shape(3) != 256 || k.shape(2) != v.shape(2) || q.shape(2) <= 0 ||
         selected.shape(1) != 1 || selected.shape(2) != q.shape(2) ||
         selected.shape(3) != 512) {
@@ -140,7 +158,11 @@ public:
     const auto &selected = inputs[3];
     auto &out = outputs[0];
 
-    constexpr int gqa = 12;
+    // unsupported() admitted only packaged (query heads, KV heads) pairs, so
+    // the quotient is exact and names an instantiated specialization.
+    const int q_heads = q.shape(1);
+    const int kv_heads = k.shape(1);
+    const int gqa = q_heads / kv_heads;
     constexpr int dim = 256;
     constexpr int wm = 2;
     constexpr int hpad = 16;
@@ -151,8 +173,8 @@ public:
     out.set_data(allocator::malloc(out.nbytes()));
     Qwen4QSASparseGQAParams params{
         /* int B = */ 1,
-        /* int q_heads = */ 24,
-        /* int kv_heads = */ 2,
+        /* int q_heads = */ q_heads,
+        /* int kv_heads = */ kv_heads,
         /* int qL = */ q.shape(2),
         /* int kL = */ k.shape(2),
         /* int topk = */ selected.shape(3),
@@ -218,7 +240,8 @@ array qwen4_qsa_sparse_gqa_attention(const array &queries, const array &keys,
           dimension_tile, stream)) {
     std::ostringstream msg;
     msg << "[mtplx_qsa_kernels.qwen4_qsa_sparse_gqa_attention] expected "
-        << "q=[1,24,M,256], k/v=[1,2,K,256], uint32 selected blocks="
+        << "q=[1,24,M,256] or [1,16,M,256], k/v=[1,2,K,256], uint32 "
+        << "selected blocks="
         << "[1,1,M,512], q_offset>=0 with q_offset+M==K (the logical cache "
         << "prefix, so Q is the suffix ending at the frontier), "
         << "scale==0.0625, (BK,DC)==(64,64); got " << queries.shape() << ", "

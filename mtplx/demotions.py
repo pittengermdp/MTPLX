@@ -29,8 +29,8 @@ KINDS: dict[str, str] = {
         "dense path because the sparse prefill lane is off on this Mac."
     ),
     "qsa_prefill_dense_mask": (
-        "A Flash-Next sparse prefill chunk selected its blocks but no sparse "
-        "consumer took them, so the dense mask was rebuilt."
+        "A Qwen4 or Flash-Next sparse prefill chunk selected its blocks but no "
+        "sparse consumer took them, so the dense mask was rebuilt."
     ),
     "qsa_prefill_direct_retired": (
         "The Steel sparse prefill kernel (the M1 to M4 lane) was retired for "

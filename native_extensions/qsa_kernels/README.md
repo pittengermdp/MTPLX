@@ -1,9 +1,9 @@
 # mtplx_qsa_kernels — Qwen4 QSA sparse-GQA Metal kernel
 
 Optional native extension behind `mtplx/kernels/qsa_prefill_direct.py`. It is
-the only fast QSA prefill consumer an M3-class GPU can reach: the existing
-`qsa_prefill_flash` kernel needs Metal 4 TensorOps (G17 / NAX), which M3 does
-not have.
+the only fast QSA prefill consumer an M1-M4 GPU can reach: the existing
+`qsa_prefill_flash` kernel needs Metal 4 TensorOps (G17 / NAX), which those
+GPUs do not have.
 
 Vendored from oMLX PR #3244 at revision
 `dc312e6e905e03d21ef0c4a86289cbfa2cf857cc`. See
@@ -20,6 +20,9 @@ Build it in the same interpreter that serves.
 
 ```sh
 # 1. Requirements: full Xcode (working `xcrun -sdk macosx metal`), CMake >= 3.27.
+#    Recent Xcode releases ship the Metal compiler as a separate component;
+#    "cannot execute tool 'metal' due to missing Metal Toolchain" means it
+#    is not installed yet:  xcodebuild -downloadComponent MetalToolchain
 xcrun -sdk macosx metal --version
 
 # 2. Exact ABI pins. nanobind MUST match the version the mlx wheel was built
@@ -108,3 +111,18 @@ Only `(BK, DC) = (64, 64)` is instantiated, for fp16 and bf16 — the
 specialization oMLX's production glue uses and the one that was measured on
 M3. The C++ `unsupported()` was narrowed to match, so the Python support
 check, the C++ check, and the packaged metallib all describe the same set.
+
+Two query-head layouts are packaged, both over two KV heads:
+
+| Query heads | GQA | Model | Kernel name suffix |
+|---|---|---|---|
+| 24 | 12 | Flash-Next | `_gqa12_hp16_d256_wm2` |
+| 16 | 8 | Qwen4-35B-A3B | `_gqa8_hp16_d256_wm2` |
+
+Both use the same 16-row padded MMA tile (`H_PAD` must stay 16 with `WM=2`);
+at GQA 8 rows 8-15 are zero padding that is never stored. Without the GQA-8
+specialization every Qwen4-35B-A3B prefill chunk past the sparse crossover on
+an M1-M4 GPU selected its blocks and then rebuilt the dense mask (demotion
+`qsa_prefill_dense_mask` in `/health`). A metallib built before the GQA-8
+specialization fails its readiness proof for 16 heads, which retires the
+whole lane for the process: rebuild the extension.

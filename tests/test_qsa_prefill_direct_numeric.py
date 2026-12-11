@@ -6,11 +6,15 @@ Bounds are the upstream oMLX ones (Codex §6 / oMLX tests):
 normal long-prefix ``max_error <= 5e-3``; early-prefix ``<= 2e-2`` with the
 one-visible-token row bit-identical. Do not tighten without repeated M3
 results.
+
+Every parity case runs for both packaged head layouts: 24 query heads (GQA 12,
+Flash-Next) and 16 (GQA 8, Qwen4-35B-A3B).
 """
 
 from __future__ import annotations
 
 import os
+import random
 import shutil
 import subprocess
 import sys
@@ -33,6 +37,8 @@ _RATIO = 4
 _TOPK = 512
 _NORMAL_BOUND = 5e-3
 _EARLY_BOUND = 2e-2
+_HEAD_LAYOUTS = [24, 16]
+_HEAD_IDS = ["gqa12", "gqa8"]
 
 
 def _selection(pos_start: int, rows: int):
@@ -50,9 +56,26 @@ def _selection(pos_start: int, rows: int):
     return mx.array(ids, dtype=mx.int32), mx.array(valid, dtype=mx.bool_)
 
 
-def _random_qkv(dtype, *, rows: int, total: int, seed: int):
+def _scattered_selection(pos_start: int, rows: int, *, seed: int):
+    """512 ascending block ids per row drawn from the whole visible prefix:
+    the kernel's random K/V addressing across a long cache, not just the
+    newest blocks."""
+
+    rng = random.Random(seed)
+    ids = []
+    valid = []
+    for r in range(rows):
+        complete = (pos_start + r + 1) // _RATIO
+        take = min(_TOPK, complete)
+        row = sorted(rng.sample(range(complete), take)) + [0] * (_TOPK - take)
+        ids.append(row)
+        valid.append([True] * take + [False] * (_TOPK - take))
+    return mx.array(ids, dtype=mx.int32), mx.array(valid, dtype=mx.bool_)
+
+
+def _random_qkv(dtype, *, rows: int, total: int, seed: int, q_heads: int = 24):
     mx.random.seed(seed)
-    q = mx.random.normal((1, 24, rows, 256)).astype(dtype)
+    q = mx.random.normal((1, q_heads, rows, 256)).astype(dtype)
     k = mx.random.normal((1, 2, total, 256)).astype(dtype)
     v = mx.random.normal((1, 2, total, 256)).astype(dtype)
     return q, k, v
@@ -68,10 +91,22 @@ def native_lane():
     return info
 
 
-def _parity(dtype, *, total: int, rows: int, seed: int, bound: float):
+def _parity(
+    dtype,
+    *,
+    total: int,
+    rows: int,
+    seed: int,
+    bound: float,
+    q_heads: int = 24,
+    scattered: bool = False,
+):
     pos_start = total - rows
-    q, k, v = _random_qkv(dtype, rows=rows, total=total, seed=seed)
-    ids, valid = _selection(pos_start, rows)
+    q, k, v = _random_qkv(dtype, rows=rows, total=total, seed=seed, q_heads=q_heads)
+    if scattered:
+        ids, valid = _scattered_selection(pos_start, rows, seed=seed)
+    else:
+        ids, valid = _selection(pos_start, rows)
     got = direct.qsa_prefill_direct(
         q,
         k,
@@ -113,26 +148,59 @@ def test_build_receipt_matches_runtime_mlx(native_lane):
     assert native_lane["imported_mlx"] == mx.__version__
 
 
+@pytest.mark.parametrize("q_heads", _HEAD_LAYOUTS, ids=_HEAD_IDS)
 @pytest.mark.parametrize("dtype", [mx.bfloat16, mx.float16], ids=["bf16", "fp16"])
-def test_long_prefix_parity_vs_gather(native_lane, dtype):
+def test_long_prefix_parity_vs_gather(native_lane, dtype, q_heads):
     """Production suffix just past the dense/sparse boundary."""
 
     max_err, argmax_match, *_ = _parity(
-        dtype, total=2056, rows=8, seed=121, bound=_NORMAL_BOUND
+        dtype, total=2056, rows=8, seed=121, bound=_NORMAL_BOUND, q_heads=q_heads
     )
-    print(f"long_prefix {dtype} max_err={max_err:.6g} argmax_match={argmax_match:.4f}")
+    print(
+        f"long_prefix {dtype} heads={q_heads} max_err={max_err:.6g} "
+        f"argmax_match={argmax_match:.4f}"
+    )
     assert max_err <= _NORMAL_BOUND, (max_err, argmax_match)
 
 
+@pytest.mark.parametrize("q_heads", _HEAD_LAYOUTS, ids=_HEAD_IDS)
+@pytest.mark.parametrize("dtype", [mx.bfloat16, mx.float16], ids=["bf16", "fp16"])
+def test_scattered_blocks_over_a_long_cache_parity_vs_gather(native_lane, dtype, q_heads):
+    """A 40K-token cache with each row's 512 blocks drawn from the whole
+    visible prefix: the shape of a real long-context prefill chunk, where
+    the selector's picks are far apart and far from the frontier."""
+
+    max_err, argmax_match, *_ = _parity(
+        dtype,
+        total=40_000,
+        rows=16,
+        seed=909,
+        bound=_NORMAL_BOUND,
+        q_heads=q_heads,
+        scattered=True,
+    )
+    print(
+        f"scattered {dtype} heads={q_heads} max_err={max_err:.6g} "
+        f"argmax_match={argmax_match:.4f}"
+    )
+    assert max_err <= _NORMAL_BOUND, (max_err, argmax_match)
+
+
+@pytest.mark.parametrize("q_heads", _HEAD_LAYOUTS, ids=_HEAD_IDS)
 @pytest.mark.parametrize("remainder", [0, 1, 2, 3])
-def test_causal_tail_mod4_parity_vs_gather(native_lane, remainder):
+def test_causal_tail_mod4_parity_vs_gather(native_lane, remainder, q_heads):
     """Last visible token ``T-1 ≡ remainder (mod 4)``."""
 
     # 2053 % 4 == 1 → T-1 ≡ 0; then 2054, 2055, 2056 cover 1,2,3.
     total = 2053 + remainder
     assert (total - 1) % 4 == remainder
     max_err, argmax_match, *_ = _parity(
-        mx.bfloat16, total=total, rows=8, seed=400 + remainder, bound=_NORMAL_BOUND
+        mx.bfloat16,
+        total=total,
+        rows=8,
+        seed=400 + remainder,
+        bound=_NORMAL_BOUND,
+        q_heads=q_heads,
     )
     assert max_err <= _NORMAL_BOUND, (remainder, max_err, argmax_match)
 
@@ -186,14 +254,15 @@ def test_capacity_backing_is_rejected_by_the_wrapper(native_lane):
     )
 
 
-def test_future_tokens_in_the_logical_cache_cannot_leak(native_lane):
+@pytest.mark.parametrize("q_heads", _HEAD_LAYOUTS, ids=_HEAD_IDS)
+def test_future_tokens_in_the_logical_cache_cannot_leak(native_lane, q_heads):
     """Row 0 of a first chunk sees one token. Poisoning the rest must not
     change that row. Uses the native symbol because the Python wrapper
     refuses T below the dense/sparse boundary."""
 
     mx.random.seed(313)
     rows = 33
-    q = mx.random.normal((1, 24, rows, 256)).astype(mx.bfloat16)
+    q = mx.random.normal((1, q_heads, rows, 256)).astype(mx.bfloat16)
     k = mx.random.normal((1, 2, rows, 256)).astype(mx.bfloat16)
     v = mx.random.normal((1, 2, rows, 256)).astype(mx.bfloat16)
     selected = mx.broadcast_to(
@@ -216,7 +285,8 @@ def test_future_tokens_in_the_logical_cache_cannot_leak(native_lane):
     assert mx.array_equal(clean[:, :, :1, :], poisoned[:, :, :1, :]).item()
 
 
-def test_early_prefix_matches_gather_with_upstream_bound(native_lane):
+@pytest.mark.parametrize("q_heads", _HEAD_LAYOUTS, ids=_HEAD_IDS)
+def test_early_prefix_matches_gather_with_upstream_bound(native_lane, q_heads):
     """complete < 512 on every row. Native symbol + gather oracle.
 
     First row is one visible token → bit-identical. Rest: max_error <= 2e-2.
@@ -224,7 +294,7 @@ def test_early_prefix_matches_gather_with_upstream_bound(native_lane):
 
     mx.random.seed(313)
     rows = 33
-    q = mx.random.normal((1, 24, rows, 256)).astype(mx.bfloat16)
+    q = mx.random.normal((1, q_heads, rows, 256)).astype(mx.bfloat16)
     k = mx.random.normal((1, 2, rows, 256)).astype(mx.bfloat16)
     v = mx.random.normal((1, 2, rows, 256)).astype(mx.bfloat16)
     ids, valid = _selection(0, rows)

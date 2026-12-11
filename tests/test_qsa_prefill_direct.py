@@ -48,6 +48,7 @@ class _FakeExt:
         self.calls.append(
             dict(
                 q_dtype=q.dtype,
+                q_heads=int(q.shape[1]),
                 selected_shape=tuple(selected.shape),
                 selected_dtype=selected.dtype,
                 scale=scale,
@@ -69,8 +70,8 @@ class _FakeExt:
         ).astype(q.dtype)
 
 
-def _inputs(dtype=mx.bfloat16, *, rows=_ROWS, total=_TOTAL):
-    q = mx.zeros((1, 24, rows, 256), dtype=dtype)
+def _inputs(dtype=mx.bfloat16, *, rows=_ROWS, total=_TOTAL, q_heads=24):
+    q = mx.zeros((1, q_heads, rows, 256), dtype=dtype)
     k = mx.zeros((1, 2, total, 256), dtype=dtype)
     v = mx.zeros((1, 2, total, 256), dtype=dtype)
     ids, valid = _selection(total - rows, rows)
@@ -118,7 +119,7 @@ def ext(monkeypatch):
     monkeypatch.setattr(direct, "_EXT", fake)
     monkeypatch.setattr(direct, "_on_metal_device", lambda: True)
     monkeypatch.setattr(direct, "_PIPELINE_STATE", direct._PIPELINE_UNPROVEN)
-    monkeypatch.setattr(direct, "_PIPELINE_PROVEN_DTYPES", frozenset())
+    monkeypatch.setattr(direct, "_PIPELINE_PROVEN_SPECS", frozenset())
     monkeypatch.delenv("MTPLX_QSA_PREFILL_DIRECT", raising=False)
     monkeypatch.delenv("MTPLX_QSA_PREFILL_DIRECT_VALIDATE", raising=False)
     return fake
@@ -231,6 +232,23 @@ def test_baseline_geometry_dispatches_once(ext):
     assert call["k_len"] == _TOTAL
 
 
+def test_qwen4_35b_a3b_head_layout_dispatches(ext):
+    """Qwen4-35B-A3B has 16 query heads over 2 KV heads (GQA 8). Before the
+    GQA-8 specialization this layout was refused, so on M1-M4 every sparse
+    prefill chunk of that model selected its blocks and then rebuilt the
+    dense mask."""
+
+    for dtype in direct._SUPPORTED_DTYPES:
+        q, k, v, ids, valid = _inputs(dtype=dtype, q_heads=16)
+        assert direct.qsa_prefill_direct_unsupported_reason(
+            q, k, v, ids, valid, **_kwargs()
+        ) is None
+        out = direct.qsa_prefill_direct(q, k, v, ids, valid, **_kwargs())
+        assert tuple(out.shape) == (1, 16, _ROWS, 256)
+        assert out.dtype == dtype
+    assert [call["q_heads"] for call in ext.calls] == [16, 16]
+
+
 def _violations():
     """One malformed argument per case; everything else stays production."""
 
@@ -238,7 +256,9 @@ def _violations():
     fp16_q = mx.zeros((1, 24, _ROWS, 256), dtype=mx.float16)
     cases = {
         "batch": dict(queries=mx.zeros((2, 24, _ROWS, 256), dtype=mx.bfloat16)),
-        "query_heads": dict(queries=mx.zeros((1, 16, _ROWS, 256), dtype=mx.bfloat16)),
+        # 24 (GQA 12) and 16 (GQA 8) are packaged; 20 heads over 2 KV heads
+        # (GQA 10) has no Metal specialization.
+        "query_heads": dict(queries=mx.zeros((1, 20, _ROWS, 256), dtype=mx.bfloat16)),
         "head_dim": dict(queries=mx.zeros((1, 24, _ROWS, 128), dtype=mx.bfloat16)),
         "rank": dict(queries=mx.zeros((24, _ROWS, 256), dtype=mx.bfloat16)),
         "kv_heads": dict(keys=mx.zeros((1, 4, _TOTAL, 256), dtype=mx.bfloat16)),
@@ -587,11 +607,16 @@ def test_a_proven_pipeline_is_only_proved_once(ext):
     embeds the query dtype. Afterwards it is a pure state read, not a
     dispatch per request."""
 
+    specs = len(direct._SUPPORTED_DTYPES) * len(direct._SUPPORTED_GEOMETRIES)
     assert direct.qsa_prefill_direct_ready() is True
-    assert len(ext.calls) == len(direct._SUPPORTED_DTYPES)
-    assert {call["q_dtype"] for call in ext.calls} == set(direct._SUPPORTED_DTYPES)
+    assert len(ext.calls) == specs
+    assert {(call["q_dtype"], call["q_heads"]) for call in ext.calls} == {
+        (dtype, q_heads)
+        for dtype in direct._SUPPORTED_DTYPES
+        for q_heads, _ in direct._SUPPORTED_GEOMETRIES
+    }
     assert direct.qsa_prefill_direct_ready() is True
-    assert len(ext.calls) == len(direct._SUPPORTED_DTYPES)
+    assert len(ext.calls) == specs
 
 
 def _dtype_gated_ext(ext, monkeypatch, *, broken):
@@ -650,6 +675,86 @@ def test_a_proved_bfloat16_pipeline_does_not_prove_float16(ext, monkeypatch):
             direct.qsa_prefill_direct(q, k, v, ids, valid, **_kwargs())
 
 
+def _layout_gated_ext(ext, monkeypatch, *, broken_q_heads):
+    """Let every head layout through except ``broken_q_heads``, which fails
+    pipeline creation the way a metallib built before that layout existed
+    does."""
+
+    healthy = ext.qwen4_qsa_sparse_gqa_attention
+
+    def _gated(q, k, v, selected, scale, q_offset, key_tile=64, dimension_tile=64):
+        if int(q.shape[1]) == broken_q_heads:
+            gqa = broken_q_heads // int(k.shape[1])
+            raise RuntimeError(
+                "failed to create Metal pipeline state object for "
+                f"qwen4_qsa_sparse_gqa_{q.dtype}_bk64_dc64_gqa{gqa}_hp16_d256_wm2"
+            )
+        return healthy(
+            q,
+            k,
+            v,
+            selected,
+            scale,
+            q_offset,
+            key_tile=key_tile,
+            dimension_tile=dimension_tile,
+        )
+
+    monkeypatch.setattr(ext, "qwen4_qsa_sparse_gqa_attention", _gated)
+
+
+def test_a_proved_gqa12_pipeline_does_not_prove_gqa8(ext, monkeypatch):
+    """The kernel name carries the GQA factor, so a metallib from before the
+    GQA-8 specialization proves cleanly for 24 query heads and fails for 16.
+    That build must not report ready: the lane fails closed for the process,
+    and the demotion names the missing specialization."""
+
+    _layout_gated_ext(ext, monkeypatch, broken_q_heads=16)
+
+    assert direct._prove_pipeline(dtype=mx.bfloat16, q_heads=24) is True
+    assert direct._spec_proven(mx.bfloat16, 24) is True
+    assert direct._dtype_proven(mx.bfloat16) is False
+    assert direct._prove_pipeline(dtype=mx.bfloat16, q_heads=16) is False
+
+    assert direct.qsa_prefill_direct_ready() is False
+    assert direct._PIPELINE_STATE == direct._PIPELINE_FAILED
+    reasons = demotions.snapshot()["reasons"].get(direct._DEMOTION_KIND, "")
+    assert "gqa8" in str(reasons)
+    for q_heads in (24, 16):
+        q, k, v, ids, valid = _inputs(q_heads=q_heads)
+        assert (
+            direct.qsa_prefill_direct_supported(q, k, v, ids, valid, **_kwargs())
+            is False
+        ), q_heads
+
+
+def test_first_gqa8_dispatch_proves_its_own_pipeline(ext, monkeypatch):
+    """A proved 24-head pipeline must not let the first 16-head dispatch
+    skip its own evaluation: that is where a missing GQA-8 specialization
+    surfaces, and it has to retire the lane there, attributably."""
+
+    q24, k, v, ids, valid = _inputs(q_heads=24)
+    direct.qsa_prefill_direct(q24, k, v, ids, valid, **_kwargs())
+    assert direct._spec_proven(mx.bfloat16, 24) is True
+    assert direct._spec_proven(mx.bfloat16, 16) is False
+
+    # A missing specialization fails where MLX resolves the kernel: at
+    # evaluation, not at the lazy call.
+    def _boom_eval(*args, **kwargs):
+        raise RuntimeError(
+            "failed to create Metal pipeline state object for "
+            "qwen4_qsa_sparse_gqa_bfloat16_bk64_dc64_gqa8_hp16_d256_wm2"
+        )
+
+    monkeypatch.setattr(mx, "eval", _boom_eval)
+    # The proved 24-head specialization is trusted: no evaluation, no error.
+    direct.qsa_prefill_direct(q24, k, v, ids, valid, **_kwargs())
+    q16, k, v, ids, valid = _inputs(q_heads=16)
+    with pytest.raises(RuntimeError, match="gqa8"):
+        direct.qsa_prefill_direct(q16, k, v, ids, valid, **_kwargs())
+    assert direct._PIPELINE_STATE == direct._PIPELINE_FAILED
+
+
 def test_ready_refuses_when_only_one_packaged_dtype_can_load(ext, monkeypatch):
     """ready() is the M3 producer auto-gate. It must prove every packaged
     specialization itself, not just the bfloat16 default."""
@@ -666,7 +771,7 @@ def test_failed_stays_terminal_when_a_later_proof_succeeds(ext, monkeypatch):
     and reopen readiness."""
 
     monkeypatch.setattr(direct, "_PIPELINE_STATE", direct._PIPELINE_FAILED)
-    monkeypatch.setattr(direct, "_PIPELINE_PROVEN_DTYPES", frozenset())
+    monkeypatch.setattr(direct, "_PIPELINE_PROVEN_SPECS", frozenset())
 
     # The extension is perfectly healthy; the lane is retired anyway.
     assert direct.qsa_prefill_direct_preflight() is False
@@ -675,11 +780,12 @@ def test_failed_stays_terminal_when_a_later_proof_succeeds(ext, monkeypatch):
 
     # The racing writer: a proof that had already started before the failure
     # and only now reports success.
-    direct._record_pipeline_success(mx.bfloat16)
-    direct._record_pipeline_success(mx.float16)
+    for q_heads, _ in direct._SUPPORTED_GEOMETRIES:
+        direct._record_pipeline_success(mx.bfloat16, q_heads)
+        direct._record_pipeline_success(mx.float16, q_heads)
 
     assert direct._PIPELINE_STATE == direct._PIPELINE_FAILED
-    assert direct._PIPELINE_PROVEN_DTYPES == frozenset()
+    assert direct._PIPELINE_PROVEN_SPECS == frozenset()
     assert direct.qsa_prefill_direct_ready() is False
 
 
