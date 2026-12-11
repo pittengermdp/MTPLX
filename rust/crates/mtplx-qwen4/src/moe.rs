@@ -1,0 +1,106 @@
+//! Sparse mixture of experts: mlx-lm's `Qwen3NextSparseMoeBlock`, the stock
+//! path of `qwen4_exp.SparseMoeBlock`, with `SwitchGLU` over `gather_qmm`.
+
+use mtplx_mlx::mlx_rs::Array;
+use mtplx_mlx::mlx_rs::ops::indexing::{IndexOp, take_along_axis, take_axis};
+use mtplx_mlx::mlx_rs::ops::{argpartition_axis, argsort_axis, sigmoid, softmax_axis, sum_axis};
+use mtplx_mlx::{QuantizedLinear, QuantizedSwitch, swiglu};
+
+use crate::weights::Weights;
+use crate::{Error, Result};
+
+/// `SwitchGLU` sorts token rows by expert once a call routes this many rows.
+const SORT_MIN_ROUTES: usize = 64;
+
+/// One mixture-of-experts block: a router, 256 routed experts and a gated
+/// shared expert.
+pub struct SparseMoe {
+    gate: QuantizedLinear,
+    gate_proj: QuantizedSwitch,
+    up_proj: QuantizedSwitch,
+    down_proj: QuantizedSwitch,
+    shared_gate_proj: QuantizedLinear,
+    shared_up_proj: QuantizedLinear,
+    shared_down_proj: QuantizedLinear,
+    shared_expert_gate: QuantizedLinear,
+    top_k: i32,
+}
+
+impl SparseMoe {
+    /// Take the weights of the expert block at `module` (`model.layers.N.mlp`).
+    ///
+    /// # Errors
+    ///
+    /// Fails when a tensor is missing.
+    pub fn load(weights: &mut Weights, module: &str) -> Result<Self> {
+        let top_k = weights.config().text.num_experts_per_tok;
+        Ok(Self {
+            gate: weights.quantized(&format!("{module}.gate"))?,
+            gate_proj: weights.quantized_switch(&format!("{module}.switch_mlp.gate_proj"))?,
+            up_proj: weights.quantized_switch(&format!("{module}.switch_mlp.up_proj"))?,
+            down_proj: weights.quantized_switch(&format!("{module}.switch_mlp.down_proj"))?,
+            shared_gate_proj: weights.quantized(&format!("{module}.shared_expert.gate_proj"))?,
+            shared_up_proj: weights.quantized(&format!("{module}.shared_expert.up_proj"))?,
+            shared_down_proj: weights.quantized(&format!("{module}.shared_expert.down_proj"))?,
+            shared_expert_gate: weights.quantized(&format!("{module}.shared_expert_gate"))?,
+            top_k,
+        })
+    }
+
+    /// `Qwen3NextSparseMoeBlock.__call__` with `norm_topk_prob=True`.
+    ///
+    /// # Errors
+    ///
+    /// Fails when MLX rejects a shape.
+    pub fn forward(&self, x: &Array) -> Result<Array> {
+        let gates = softmax_axis(self.gate.forward(x)?, -1, true)?;
+        let k = self.top_k;
+        let inds = argpartition_axis(&gates, -k, -1)?.index((.., .., -k..));
+        let scores = take_along_axis(&gates, &inds, -1)?;
+        let scores = scores.divide(sum_axis(&scores, -1, true)?)?;
+        let routed = self.switch_glu(x, &inds)?;
+        let routed = sum_axis(routed.multiply(scores.expand_dims(-1)?)?, -2, false)?;
+        let shared = self.shared_down_proj.forward(&swiglu(
+            &self.shared_gate_proj.forward(x)?,
+            &self.shared_up_proj.forward(x)?,
+        )?)?;
+        let shared = sigmoid(self.shared_expert_gate.forward(x)?)?.multiply(&shared)?;
+        Ok(routed.add(&shared)?)
+    }
+
+    /// `SwitchGLU.__call__(x, indices)`: `[B, S, D]` and `[B, S, k]` to `[B, S, k, D]`.
+    fn switch_glu(&self, x: &Array, indices: &Array) -> Result<Array> {
+        let x = x.expand_dims(-2)?.expand_dims(-3)?;
+        let routes = indices.size();
+        if routes < SORT_MIN_ROUTES {
+            let up = self.up_proj.forward(&x, indices, false)?;
+            let gate = self.gate_proj.forward(&x, indices, false)?;
+            let out = self
+                .down_proj
+                .forward(&swiglu(&gate, &up)?, indices, false)?;
+            return Ok(out.squeeze_axes(&[-2])?);
+        }
+        // `_gather_sort`: rows ordered by expert, then `_scatter_unsort`.
+        let shape = indices.shape().to_vec();
+        let per_row = *shape
+            .last()
+            .ok_or_else(|| Error::Config("router indices without axes".into()))?;
+        let flat = indices.flatten(None, None)?;
+        let order = argsort_axis(&flat, 0)?;
+        let inv_order = argsort_axis(&order, 0)?;
+        let width = x.shape()[x.ndim() - 1];
+        let rows = x.reshape(&[-1, 1, width])?;
+        let per_row = Array::from_int(per_row).as_dtype(order.dtype())?;
+        let sorted_x = take_axis(&rows, order.floor_divide(&per_row)?, 0)?;
+        let sorted_idx = take_axis(&flat, &order, 0)?;
+        let up = self.up_proj.forward(&sorted_x, &sorted_idx, true)?;
+        let gate = self.gate_proj.forward(&sorted_x, &sorted_idx, true)?;
+        let out = self
+            .down_proj
+            .forward(&swiglu(&gate, &up)?, &sorted_idx, true)?;
+        let out = take_axis(&out, &inv_order, 0)?;
+        let mut unflat = shape;
+        unflat.extend_from_slice(&out.shape()[1..]);
+        Ok(out.reshape(&unflat)?.squeeze_axes(&[-2])?)
+    }
+}

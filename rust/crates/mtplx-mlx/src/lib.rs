@@ -1,0 +1,163 @@
+//! Helpers over mlx-rs shared by the MTPLX Rust crates.
+//!
+//! The port is checked token for token against the Python runtime, which runs
+//! on the same MLX release. Two habits of MLX's Python front end change results
+//! and are reproduced here instead of being left to each call site:
+//!
+//! * A Python scalar in an arithmetic expression takes the dtype of the array
+//!   it meets (`x / 4` on a bf16 `x` divides by a bf16 4). [`scalar_like`] makes
+//!   that operand; a plain `Array::from_f32` would promote the result to f32.
+//! * `mlx.nn` activations are `mx.compile(shapeless=True)` functions, and on
+//!   this MLX build a compiled `silu` is not bit-identical to `x * sigmoid(x)`
+//!   run as two kernels. [`silu`] and [`swiglu`] compile the same graphs.
+
+pub use mlx_rs;
+
+mod linear;
+mod safetensors;
+
+pub use linear::{DenseLinear, QuantizedLinear, QuantizedSwitch};
+pub use safetensors::{SafetensorsHeader, TensorEntry};
+
+use mlx_rs::error::Exception;
+use mlx_rs::transforms::compile::compile;
+use mlx_rs::{Array, Dtype};
+
+/// Errors from the helpers in this crate.
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    /// An MLX operation failed.
+    #[error(transparent)]
+    Mlx(#[from] Exception),
+    /// A quantized operation was given options MLX rejects.
+    #[error(transparent)]
+    Quantization(#[from] mlx_rs::ops::QuantizationError),
+    /// A file could not be read.
+    #[error("{path}: {source}")]
+    Io {
+        /// The file.
+        path: String,
+        /// What went wrong.
+        source: std::io::Error,
+    },
+    /// A file was read but its contents are not what was expected.
+    #[error("{0}")]
+    Format(String),
+}
+
+/// Result alias for this crate.
+pub type Result<T> = std::result::Result<T, Error>;
+
+/// A Python float as MLX's C++ side receives it: the double rounded to the
+/// nearest float32 (`nb::cast<float>`).
+///
+/// The rounding is done by parsing the double's shortest round-trip decimal,
+/// which lands on the same float32 as rounding the double itself unless the
+/// double is exactly halfway between two float32 values; no constant of the
+/// model is.
+#[must_use]
+pub fn narrow(value: f64) -> f32 {
+    value.to_string().parse().unwrap_or(f32::NAN)
+}
+
+/// A 0-d array holding the Python float `value` in `like`'s dtype, as MLX's
+/// Python front end builds the operand for a Python scalar: narrowed to a
+/// float32 first, then cast.
+///
+/// # Errors
+///
+/// Fails when MLX cannot cast to `like`'s dtype.
+pub fn scalar_like(value: f64, like: &Array) -> std::result::Result<Array, Exception> {
+    scalar_of(value, like.dtype())
+}
+
+/// A 0-d array holding the Python float `value` cast to `dtype`.
+///
+/// # Errors
+///
+/// Fails when MLX cannot cast to `dtype`.
+pub fn scalar_of(value: f64, dtype: Dtype) -> std::result::Result<Array, Exception> {
+    let scalar = Array::from_f32(narrow(value));
+    if dtype == Dtype::Float32 {
+        Ok(scalar)
+    } else {
+        scalar.as_dtype(dtype)
+    }
+}
+
+/// `mlx.nn.silu`: `x * sigmoid(x)`, compiled shapeless as `mlx.nn` compiles it.
+///
+/// # Errors
+///
+/// Fails when MLX fails to build or run the compiled graph.
+pub fn silu(x: &Array) -> std::result::Result<Array, Exception> {
+    let f = |x: &Array| x.multiply(mlx_rs::ops::sigmoid(x)?);
+    let mut compiled = compile(f, true);
+    compiled(x)
+}
+
+/// `mlx_lm.models.activations.swiglu(gate, x)`: `silu(gate) * x`, compiled
+/// shapeless with the inner `silu` inlined, as Python traces it.
+///
+/// # Errors
+///
+/// Fails when MLX fails to build or run the compiled graph.
+pub fn swiglu(gate: &Array, x: &Array) -> std::result::Result<Array, Exception> {
+    let f = |(gate, x): (&Array, &Array)| gate.multiply(mlx_rs::ops::sigmoid(gate)?)?.multiply(x);
+    let mut compiled = compile(f, true);
+    compiled((gate, x))
+}
+
+/// `mlx.nn.softplus`: `logaddexp(x, 0)`, compiled shapeless.
+///
+/// # Errors
+///
+/// Fails when MLX fails to build or run the compiled graph.
+pub fn softplus(x: &Array) -> std::result::Result<Array, Exception> {
+    let f = |x: &Array| mlx_rs::ops::logaddexp(x, scalar_like(0.0, x)?);
+    let mut compiled = compile(f, true);
+    compiled(x)
+}
+
+/// `mlx_lm.models.gated_delta.compute_g`:
+/// `exp(-exp(A_log.f32) * softplus(a + dt_bias))`, compiled shapeless with the
+/// inner `softplus` inlined.
+///
+/// # Errors
+///
+/// Fails when MLX fails to build or run the compiled graph.
+pub fn gated_delta_g(
+    a_log: &Array,
+    a: &Array,
+    dt_bias: &Array,
+) -> std::result::Result<Array, Exception> {
+    let f = |(a_log, a, dt_bias): (&Array, &Array, &Array)| {
+        let decay = a_log.as_dtype(Dtype::Float32)?.exp()?.negative()?;
+        let shifted = a.add(dt_bias)?;
+        let soft = mlx_rs::ops::logaddexp(&shifted, scalar_like(0.0, &shifted)?)?;
+        decay.multiply(soft)?.exp()
+    };
+    let mut compiled = compile(f, true);
+    compiled((a_log, a, dt_bias))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::narrow;
+
+    #[test]
+    fn narrow_matches_numpy_float32() {
+        // numpy.float32(x).view(uint32) for the constants the model uses.
+        let cases: [(f64, u32); 6] = [
+            (1e-6, 0x3586_37bd),
+            (128_f64.powf(-0.5), 0x3db5_04f3),
+            (0.0625, 0x3d80_0000),
+            (2048_f64.sqrt(), 0x4235_04f3),
+            (0.1, 0x3dcc_cccd),
+            (1e7, 0x4b18_9680),
+        ];
+        for (value, bits) in cases {
+            assert_eq!(narrow(value).to_bits(), bits, "{value}");
+        }
+    }
+}

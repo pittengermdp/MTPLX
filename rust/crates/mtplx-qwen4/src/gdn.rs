@@ -1,0 +1,325 @@
+//! Gated delta-rule (GDN) layer: `qwen4_exp.GatedDeltaNet` on its stock path, with
+//! mlx-lm's `gated_delta_step` Metal kernel for the recurrence.
+
+use std::cell::OnceCell;
+
+use mtplx_mlx::mlx_rs::fast::{
+    MetalKernel, MetalKernelApplyOptions, MetalKernelOptions, MetalKernelOutput, TemplateArg,
+    rms_norm,
+};
+use mtplx_mlx::mlx_rs::ops::{concatenate, conv1d, sigmoid, split_at_indices, sum_axis, zeros};
+use mtplx_mlx::mlx_rs::{Array, Dtype};
+use mtplx_mlx::{QuantizedLinear, gated_delta_g, scalar_like, silu};
+
+use crate::weights::Weights;
+use crate::{Error, Result};
+
+/// The recurrent state a GDN layer carries between forwards.
+#[derive(Default)]
+pub struct GdnCache {
+    /// The last `kernel - 1` rows of the conv input `[B, kernel - 1, conv_dim]`.
+    pub conv: Option<Array>,
+    /// The delta-rule state `[B, Hv, Dv, Dk]`, float32.
+    pub state: Option<Array>,
+}
+
+/// One gated delta-rule block.
+pub struct GatedDeltaNet {
+    in_proj_qkv: QuantizedLinear,
+    in_proj_z: QuantizedLinear,
+    in_proj_b: QuantizedLinear,
+    in_proj_a: QuantizedLinear,
+    out_proj: QuantizedLinear,
+    conv_weight: Array,
+    a_log: Array,
+    dt_bias: Array,
+    norm_weight: Array,
+    eps: f64,
+    key_heads: i32,
+    value_heads: i32,
+    key_dim: i32,
+    value_dim: i32,
+    conv_kernel: i32,
+}
+
+impl GatedDeltaNet {
+    /// Take the weights of the GDN block at `module` (`model.layers.N.linear_attn`).
+    ///
+    /// # Errors
+    ///
+    /// Fails when a tensor is missing.
+    pub fn load(weights: &mut Weights, module: &str) -> Result<Self> {
+        let text = weights.config().text.clone();
+        Ok(Self {
+            in_proj_qkv: weights.quantized(&format!("{module}.in_proj_qkv"))?,
+            in_proj_z: weights.quantized(&format!("{module}.in_proj_z"))?,
+            in_proj_b: weights.quantized(&format!("{module}.in_proj_b"))?,
+            in_proj_a: weights.quantized(&format!("{module}.in_proj_a"))?,
+            out_proj: weights.quantized(&format!("{module}.out_proj"))?,
+            conv_weight: weights.take(&format!("{module}.conv1d.weight"))?,
+            a_log: weights.take(&format!("{module}.A_log"))?,
+            dt_bias: weights.take(&format!("{module}.dt_bias"))?,
+            norm_weight: weights.take(&format!("{module}.norm.weight"))?,
+            eps: text.rms_norm_eps,
+            key_heads: text.linear_num_key_heads,
+            value_heads: text.linear_num_value_heads,
+            key_dim: text.linear_key_head_dim,
+            value_dim: text.linear_value_head_dim,
+            conv_kernel: text.linear_conv_kernel_dim,
+        })
+    }
+
+    fn conv_dim(&self) -> i32 {
+        2 * self.key_heads * self.key_dim + self.value_heads * self.value_dim
+    }
+
+    /// `GatedDeltaNet.__call__(inputs, mask=None, cache)` on the stock path.
+    ///
+    /// # Errors
+    ///
+    /// Fails when MLX rejects a shape or the kernel cannot be built.
+    pub fn forward(&self, input: &Array, cache: &mut GdnCache) -> Result<Array> {
+        let (batch, rows) = (input.shape()[0], input.shape()[1]);
+        let qkv = self.in_proj_qkv.forward(input)?;
+        let z_gate = self.in_proj_z.forward(input)?.reshape(&[
+            batch,
+            rows,
+            self.value_heads,
+            self.value_dim,
+        ])?;
+        let beta_logits = self.in_proj_b.forward(input)?;
+        let decay_logits = self.in_proj_a.forward(input)?;
+
+        let conv_state = match cache.conv.take() {
+            Some(state) => state,
+            None => zeros_of(
+                &[batch, self.conv_kernel - 1, self.conv_dim()],
+                input.dtype(),
+            )?,
+        };
+        let conv_input = concatenate(&[&conv_state, &qkv], 1)?;
+        let total = conv_input.shape()[1];
+        let keep = self.conv_kernel - 1;
+        cache.conv = Some(contiguous(&slice_rows(&conv_input, total - keep, total))?);
+        let conv_out = silu(&conv1d(
+            &conv_input,
+            &self.conv_weight,
+            1,
+            0,
+            1,
+            self.conv_dim(),
+        )?)?;
+
+        let key_width = self.key_heads * self.key_dim;
+        let parts = split_at_indices(&conv_out, &[key_width, 2 * key_width], -1)?;
+        let queries = parts[0].reshape(&[batch, rows, self.key_heads, self.key_dim])?;
+        let keys = parts[1].reshape(&[batch, rows, self.key_heads, self.key_dim])?;
+        let values = parts[2].reshape(&[batch, rows, self.value_heads, self.value_dim])?;
+        let inv_scale = scalar_like(inv_sqrt(self.key_dim), &queries)?;
+        let queries = inv_scale.multiply(l2norm(&queries)?)?;
+        let keys = l2norm(&keys)?;
+
+        let state = match cache.state.take() {
+            Some(state) => state,
+            None => zeros::<f32>(&[batch, self.value_heads, self.value_dim, self.key_dim])?,
+        };
+        let beta = sigmoid(&beta_logits)?;
+        let decay = gated_delta_g(&self.a_log, &decay_logits, &self.dt_bias)?;
+        let (out, state) = gated_delta_kernel(&queries, &keys, &values, &decay, &beta, &state)?;
+        cache.state = Some(state);
+
+        let normed = rms_norm(&out, Some(&self.norm_weight), mtplx_mlx::narrow(self.eps))?;
+        let gate = sigmoid(z_gate.as_dtype(Dtype::Float32)?)?;
+        let gated = gate
+            .multiply(normed.as_dtype(Dtype::Float32)?)?
+            .as_dtype(out.dtype())?;
+        Ok(self.out_proj.forward(&gated.reshape(&[batch, rows, -1])?)?)
+    }
+}
+
+/// `x.astype(f32) * rsqrt(sum(x.f32 ** 2, -1, keepdims) + 1e-6)`, cast back:
+/// the exact FLA l2norm `GatedDeltaNet` uses for q and k.
+fn l2norm(x: &Array) -> Result<Array> {
+    let xf = x.as_dtype(Dtype::Float32)?;
+    let sum = sum_axis(xf.multiply(&xf)?, -1, true)?;
+    let eps = scalar_like(1e-6, &sum)?;
+    let inv = mtplx_mlx::mlx_rs::ops::rsqrt(sum.add(&eps)?)?;
+    Ok(xf.multiply(&inv)?.as_dtype(x.dtype())?)
+}
+
+/// `dim ** -0.5` as Python computes it, in double.
+pub(crate) fn inv_sqrt(dim: i32) -> f64 {
+    f64::from(dim).powf(-0.5)
+}
+
+pub(crate) fn zeros_of(shape: &[i32], dtype: Dtype) -> Result<Array> {
+    Ok(zeros::<f32>(shape)?.as_dtype(dtype)?)
+}
+
+pub(crate) fn slice_rows(x: &Array, start: i32, stop: i32) -> Array {
+    use mtplx_mlx::mlx_rs::ops::indexing::IndexOp;
+    x.index((.., start..stop))
+}
+
+pub(crate) fn contiguous(x: &Array) -> Result<Array> {
+    Ok(x.contiguous()?)
+}
+
+const GATED_DELTA_SOURCE: &str = r"
+        auto n = thread_position_in_grid.z;
+        auto b_idx = n / Hv;
+        auto hv_idx = n % Hv;
+        auto hk_idx = hv_idx / (Hv / Hk);
+        constexpr int n_per_t = Dk / 32;
+
+        // q, k: [B, T, Hk, Dk]
+        auto q_ = q + b_idx * T * Hk * Dk + hk_idx * Dk;
+        auto k_ = k + b_idx * T * Hk * Dk + hk_idx * Dk;
+
+        // v, y: [B, T, Hv, Dv]
+        auto v_ = v + b_idx * T * Hv * Dv + hv_idx * Dv;
+        y += b_idx * T * Hv * Dv + hv_idx * Dv;
+
+        auto dk_idx = thread_position_in_threadgroup.x;
+        auto dv_idx = thread_position_in_grid.y;
+
+        // state_in, state_out: [B, Hv, Dv, Dk]
+        auto i_state = state_in + (n * Dv + dv_idx) * Dk;
+        auto o_state = state_out + (n * Dv + dv_idx) * Dk;
+
+        float state[n_per_t];
+        for (int i = 0; i < n_per_t; ++i) {
+          auto s_idx = n_per_t * dk_idx + i;
+          state[i] = static_cast<float>(i_state[s_idx]);
+        }
+
+        // g: [B, T, Hv]
+        auto g_ = g + b_idx * T * Hv;
+        auto beta_ = beta + b_idx * T * Hv;
+
+        for (int t = 0; t < T; ++t) {
+          if (true) {
+            float kv_mem = 0.0f;
+            for (int i = 0; i < n_per_t; ++i) {
+              auto s_idx = n_per_t * dk_idx + i;
+              state[i] = state[i] * g_[hv_idx];
+              kv_mem += state[i] * k_[s_idx];
+            }
+            kv_mem = simd_sum(kv_mem);
+
+            auto delta = (v_[dv_idx] - kv_mem) * beta_[hv_idx];
+
+            float out = 0.0f;
+            for (int i = 0; i < n_per_t; ++i) {
+              auto s_idx = n_per_t * dk_idx + i;
+              state[i] = state[i] + k_[s_idx] * delta;
+              out += state[i] * q_[s_idx];
+            }
+            out = simd_sum(out);
+            if (thread_index_in_simdgroup == 0) {
+              y[dv_idx] = static_cast<InT>(out);
+            }
+          } else {
+            y[dv_idx] = static_cast<InT>(0);
+          }
+          // Increment data pointers to next time step
+          q_ += Hk * Dk;
+          k_ += Hk * Dk;
+          v_ += Hv * Dv;
+          y += Hv * Dv;
+          g_ += Hv;
+          beta_ += Hv;
+        }
+        for (int i = 0; i < n_per_t; ++i) {
+          auto s_idx = n_per_t * dk_idx + i;
+          o_state[s_idx] = static_cast<StT>(state[i]);
+        }
+    ";
+
+fn build_kernel() -> std::result::Result<MetalKernel, String> {
+    MetalKernel::new(
+        "gated_delta_step",
+        &["q", "k", "v", "g", "beta", "state_in", "T"],
+        &["y", "state_out"],
+        GATED_DELTA_SOURCE,
+        MetalKernelOptions {
+            ensure_row_contiguous: true,
+            ..Default::default()
+        },
+    )
+    .map_err(|e| e.to_string())
+}
+
+thread_local! {
+    /// The kernel handle is not `Send`; the engine runs every forward on one
+    /// owner thread, which builds it once.
+    static KERNEL: OnceCell<std::result::Result<MetalKernel, String>> = const { OnceCell::new() };
+}
+
+/// `mlx_lm.models.gated_delta.gated_delta_kernel` without a mask.
+fn gated_delta_kernel(
+    queries: &Array,
+    keys: &Array,
+    values: &Array,
+    decay: &Array,
+    beta: &Array,
+    state: &Array,
+) -> Result<(Array, Array)> {
+    let [batch, rows, key_heads, key_dim] = dims4(keys)?;
+    let [_, _, value_heads, value_dim] = dims4(values)?;
+    let steps = Array::from_int(rows);
+    let outputs = [
+        MetalKernelOutput {
+            shape: vec![batch, rows, value_heads, value_dim],
+            dtype: queries.dtype(),
+        },
+        MetalKernelOutput {
+            shape: state.shape().to_vec(),
+            dtype: state.dtype(),
+        },
+    ];
+    let options = MetalKernelApplyOptions {
+        template_args: vec![
+            ("InT".to_owned(), TemplateArg::Dtype(queries.dtype())),
+            ("StT".to_owned(), TemplateArg::Dtype(state.dtype())),
+            ("Dk".to_owned(), TemplateArg::Int(key_dim)),
+            ("Dv".to_owned(), TemplateArg::Int(value_dim)),
+            ("Hk".to_owned(), TemplateArg::Int(key_heads)),
+            ("Hv".to_owned(), TemplateArg::Int(value_heads)),
+        ],
+        ..Default::default()
+    };
+    let inputs = [queries, keys, values, decay, beta, state, &steps];
+    // SAFETY: the source reads `queries`, `keys`, `values`, `decay`, `beta` and `state_in` only
+    // inside the shapes given here and writes `y` and `state_out` only inside
+    // the output shapes declared above, as the Python launch does.
+    let mut out = KERNEL.with(|cell| {
+        let kernel = cell
+            .get_or_init(build_kernel)
+            .as_ref()
+            .map_err(|e| Error::Config(format!("gated_delta_step: {e}")))?;
+        // SAFETY: see above.
+        let out = unsafe {
+            kernel.apply(
+                &inputs,
+                &outputs,
+                (32, value_dim, batch * value_heads),
+                (32, 4, 1),
+                options,
+            )
+        };
+        out.map_err(Error::from)
+    })?;
+    let state_out = out
+        .pop()
+        .ok_or_else(|| Error::Config("kernel output".into()))?;
+    let y = out
+        .pop()
+        .ok_or_else(|| Error::Config("kernel output".into()))?;
+    Ok((y, state_out))
+}
+
+fn dims4(x: &Array) -> Result<[i32; 4]> {
+    <[i32; 4]>::try_from(x.shape())
+        .map_err(|_| Error::Config(format!("expected a 4-d array, got {:?}", x.shape())))
+}
