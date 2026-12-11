@@ -188,6 +188,38 @@ only). Parity: each kernel bit-identical to the Python kernel on recorded fixtur
 to end tokens identical with every lane on; tok/s at or above Python on M5 (BF16 pack)
 and M2 (FP16 pack).
 
+The Qwen4-35B-A3B items, in the order the measurements in
+`docs/plans/2026-12-11-rust-port-optimization.md` (sections 4–5) put them. Each gets its
+own switch.
+
+1. **GDN `wide` recurrence** (Python's `gdn_recurrence_wide`). Decode −0.45 ms per step
+   on M5 and −0.9 ms on M2 (bf16); prefill +3–7% per chunk. rms_rel 2e-5 against the
+   stock recurrence.
+2. **Chunked-WY GDN recurrence on NAX**, for prefill chunks of 512 rows or more, M5 only.
+   +7–10% per chunk, and it makes a 4,096-row chunk worth it. rms_rel 1.2e-3. It needs
+   NAX intrinsics, so it goes in the C++ shim rather than `fast::MetalKernel`.
+3. **PLE prefetch.** One `madvise(MADV_WILLNEED)` per prefill chunk, issued a chunk
+   ahead, plus a one-step-ahead prefetch at decode. Cold rows go from 0.33 to 0.06 ms per
+   token on M5, and from 4.0 to 0.18 ms on M2.
+   - It changes no math, so it can land before this phase.
+   - A resident 12.8 GB table is the alternative. It would also let the PLE gather run on
+     the GPU, so the decode loop could build step N+1 from a lazy token, which Python
+     cannot do either.
+4. **QSA lanes**: the indexer and sparse attention past 2,048 tokens, with phase 3's QSA
+   cache.
+5. **GQA-sharing decode SDPA for verify rows**: load each K/V block once for all query
+   rows of its KV group. Estimated −1 ms per 8-row verify at the 2K budget on M5, and
+   −2.5 ms on M2. Python has no such kernel; it changes the reduction order.
+6. **`mask="causal"` SDPA**, plus Python's pad16 rule for 5–15 verify rows on NAX. This is
+   MLX's NAX attention kernel: prefill attention 1.5–2.6× faster on M5, rms_rel 4e-3.
+   - Python's Qwen4 path also uses a mask array, so this changes both runtimes.
+   - It is a switch in `attention.rs`, not a kernel to port.
+   - On M2 `causal` is bit-identical. It was faster at 3 rows, and slower at 8 rows and
+     at prefill widths.
+
+Items 5 and 6 have no Python kernel to match. Their gate is the KL and greedy check
+against the stock arm on the parity cases.
+
 ### Phase 6 — full UI and API breadth
 
 The Dioxus app replaces `apps/MTPLXApp` and `dashboard/`: model catalog and pull,
