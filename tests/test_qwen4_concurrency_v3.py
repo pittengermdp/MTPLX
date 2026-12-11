@@ -1496,14 +1496,22 @@ def test_gpu_mixed_ar_tick_keeps_mtp_ready_slot_aligned_with_trunk() -> None:
         contexts=(),
     )
 
-    # Trunk advanced to offset 5; slot 10's private MTP cache MUST advance to offset 4!
+    # batched_decode_fn partitions a mixed cohort before merging: the trunk-only
+    # slot steps alone and the MTP-ready slot becomes the active cohort, so slot
+    # 10's MTP cache now lives in the cohort's merged MTP cache rather than in its
+    # private one. It must still have advanced with the trunk: trunk at offset 5,
+    # MTP at offset 4.
+    assert driver._active_slot_ids == (10,)
     assert driver._cache_offset(driver._active_cache) == 5
-    mtp_after = driver._slot_single_mtp_caches.get(10)
+    mtp_after = driver._active_mtp_cache
     assert mtp_after is not None
     assert driver._cache_offset(mtp_after) == 4
     assert driver._mtp_cache_aligned_with_trunk(
         driver._active_cache, mtp_after, committed_len=5
     )
+    # Slot 11 stepped on its own and never had an MTP cache to keep.
+    assert driver._cache_offset(driver._slot_single_caches[11]) == 5
+    assert 11 not in driver._slot_single_mtp_caches
 
     # Also verify _commit_slot_cache_to_bank refuses to stamp a bogus epoch on a misaligned MTP cache.
     stale_mtp = model.make_mtp_cache()
