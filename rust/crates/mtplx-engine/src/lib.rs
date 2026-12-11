@@ -9,10 +9,13 @@
 //! [`EngineHandle`] owns that thread (as the Python `ModelWorkScheduler` owns
 //! its worker) and takes requests over a channel.
 
+mod block;
 mod handle;
+mod mtp;
 mod sampling;
 
-pub use handle::{EngineHandle, EngineState, EngineStatus, Event, Request};
+pub use handle::{EngineConfig, EngineHandle, EngineState, EngineStatus, Event, Request};
+pub use mtp::SpecStats;
 pub use sampling::{Sampler, SamplingParams};
 
 use std::collections::BTreeSet;
@@ -21,6 +24,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use mtplx_mlx::mlx_rs::Array;
+use mtplx_mlx::mlx_rs::ops::indexing::IndexOp;
 use mtplx_qwen4::{Cache, Model};
 use serde::{Deserialize, Serialize};
 use tokenizers::Tokenizer;
@@ -77,6 +81,9 @@ pub struct Generation {
     /// For each generated token, the five best ids and their logits, when asked for.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub trace: Vec<TopLogits>,
+    /// What the speculation did, for a speculative generation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speculation: Option<SpecStats>,
 }
 
 /// The five highest logits of one step.
@@ -95,7 +102,8 @@ pub struct GenerateOptions<'a> {
     pub max_tokens: usize,
     /// Token ids that end the generation (the stop id is kept).
     pub stop_ids: &'a BTreeSet<i64>,
-    /// Record the top-5 logits of each step.
+    /// Record the top-5 logits of each emitted token's row (the speculative
+    /// paths record the verify row that produced it).
     pub trace: bool,
 }
 
@@ -300,6 +308,7 @@ impl Engine {
             prefill_seconds: first.duration_since(started).as_secs_f64(),
             decode_seconds: first.elapsed().as_secs_f64(),
             trace: tops,
+            speculation: None,
         })
     }
 
@@ -336,8 +345,19 @@ impl Engine {
     }
 }
 
+/// The top-5 trace entries of rows `0..=last` of a verify's `[1, rows, vocab]`
+/// logits, in row order.
+pub(crate) fn row_top_logits(logits: &Array, last: usize) -> Result<Vec<TopLogits>> {
+    (0..=last)
+        .map(|row| {
+            let row = i32::try_from(row).map_err(|_| Error::Request("row index".into()))?;
+            top_logits(&logits.index((.., row..row + 1)))
+        })
+        .collect()
+}
+
 /// The five best ids and logits of the last row, as the reference trace has them.
-fn top_logits(logits: &Array) -> Result<TopLogits> {
+pub(crate) fn top_logits(logits: &Array) -> Result<TopLogits> {
     use mtplx_mlx::mlx_rs::Dtype;
     use mtplx_mlx::mlx_rs::ops::argsort_axis;
     let vocab = logits.shape()[logits.ndim() - 1];

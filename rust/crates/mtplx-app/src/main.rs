@@ -153,6 +153,18 @@ fn status_view(health: &Value, engine: &Value) -> Element {
         " tok/s",
     );
     let decode = fixed(number(engine, "last_decode_tokens_per_second"), 1, " tok/s");
+    let speculation = match (number(engine, "mtp_depth"), number(engine, "block_width")) {
+        (Some(depth), _) => format!("MTP, up to {depth:.0} drafts a round (greedy requests)"),
+        (None, Some(width)) => {
+            format!("block drafter, {width:.0} rows a round (greedy requests)")
+        }
+        (None, None) => "off (one token at a time)".to_owned(),
+    };
+    let acceptance = fixed(
+        number(engine, "last_acceptance_rate").map(|rate| rate * 100.0),
+        1,
+        "% of drafts",
+    );
     let active_mem = gib(number(engine, "mlx_active_bytes"));
     let peak_mem = gib(number(engine, "mlx_peak_bytes"));
     let version = health
@@ -170,6 +182,7 @@ fn status_view(health: &Value, engine: &Value) -> Element {
             dt { "Loaded in" } dd { "{load}" }
             dt { "Uptime" } dd { "{uptime}" }
             dt { "Server" } dd { "mtplx-rs {version}" }
+            dt { "Speculation" } dd { "{speculation}" }
         }
         section {
             h2 { "Requests" }
@@ -185,6 +198,7 @@ fn status_view(health: &Value, engine: &Value) -> Element {
             dl {
                 dt { "Prefill" } dd { "{prefill}" }
                 dt { "Decode" } dd { "{decode}" }
+                dt { "Accepted" } dd { "{acceptance}" }
             }
         }
         section {

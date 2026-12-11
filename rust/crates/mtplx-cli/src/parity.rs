@@ -11,7 +11,7 @@ use std::time::Instant;
 
 use anyhow::{Context as _, Result, bail};
 use clap::Args;
-use mtplx_engine::{Engine, FinishReason, TopLogits};
+use mtplx_engine::{Engine, FinishReason, GenerateOptions, SpecStats, TopLogits};
 use mtplx_mlx::mlx_rs::Array;
 use serde::{Deserialize, Serialize};
 
@@ -46,6 +46,15 @@ pub struct ParityArgs {
     /// Only these cases (repeatable); default every case the reference decoded.
     #[arg(long = "case")]
     cases: Vec<String>,
+    /// Decode with MTP drafts of up to this many tokens a round (0: one
+    /// token at a time). With `--trace`, each token's top 5 come from the
+    /// verify row that produced it. Not with dumps.
+    #[arg(long, default_value_t = 0, conflicts_with = "dump_dir")]
+    mtp_depth: usize,
+    /// Decode with block-drafter rounds that verify this many rows (0: off).
+    /// Traces as `--mtp-depth` does. Not with `--mtp-depth` or dumps.
+    #[arg(long, default_value_t = 0, conflicts_with_all = ["dump_dir", "mtp_depth"])]
+    block_width: usize,
 }
 
 #[derive(Args)]
@@ -76,6 +85,9 @@ struct CaseResult {
     seconds: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     trace: Option<Vec<TopLogits>>,
+    /// The speculation statistics of a speculative decode.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    speculation: Option<serde_json::Value>,
 }
 
 /// A results file.
@@ -151,14 +163,27 @@ impl Dumper {
     }
 }
 
-pub fn run(args: &ParityArgs) -> Result<()> {
-    let reference = read_document(&args.reference)?;
+/// Load the pack, with the drafter `args` asks for.
+fn load_engine(args: &ParityArgs) -> Result<Engine> {
     let started = Instant::now();
-    let engine =
+    let mut engine =
         Engine::load(&args.pack).with_context(|| format!("loading {}", args.pack.display()))?;
+    if args.mtp_depth > 0 {
+        engine.enable_mtp().context("loading the MTP head")?;
+    }
+    if args.block_width > 0 {
+        engine
+            .enable_block_drafter()
+            .context("loading the block drafter")?;
+    }
     eprintln!("loaded in {:.1}s", started.elapsed().as_secs_f64());
+    Ok(engine)
+}
+
+/// The stop ids the reference decoded with, or the pack's defaults.
+fn reference_stop_ids(reference: &Document, engine: &Engine) -> BTreeSet<i64> {
     let defaults: Vec<i64> = engine.stop_ids().iter().copied().collect();
-    let stop_ids: BTreeSet<i64> = match &reference.stop_token_ids {
+    match &reference.stop_token_ids {
         Some(ids) => {
             if *ids != defaults {
                 eprintln!(
@@ -168,7 +193,56 @@ pub fn run(args: &ParityArgs) -> Result<()> {
             ids.iter().copied().collect()
         }
         None => engine.stop_ids().clone(),
-    };
+    }
+}
+
+/// One case's result, as the reference file lays it out.
+fn case_result(
+    engine: &Engine,
+    case: &CaseResult,
+    generation: mtplx_engine::Generation,
+    seconds: f64,
+    stop_ids: &BTreeSet<i64>,
+    trace: bool,
+) -> Result<CaseResult> {
+    let kept = strip_terminal_stop(&generation.tokens, stop_ids);
+    let acceptance = generation
+        .speculation
+        .as_ref()
+        .and_then(SpecStats::acceptance_rate)
+        .map(|rate| format!(", acceptance {:.1}%", rate * 100.0))
+        .unwrap_or_default();
+    eprintln!(
+        "{}: {} tokens in {seconds:.1}s{acceptance}",
+        case.name,
+        generation.tokens.len()
+    );
+    Ok(CaseResult {
+        name: case.name.clone(),
+        prompt_ids: case.prompt_ids.clone(),
+        text: Some(engine.decode(&kept)?),
+        finish_reason: Some(
+            match generation.finish_reason {
+                FinishReason::Stop => "stop",
+                FinishReason::Length => "length",
+                FinishReason::Cancelled => "cancelled",
+            }
+            .to_owned(),
+        ),
+        output_ids: Some(generation.tokens),
+        seconds: Some((seconds * 1000.0).round() / 1000.0),
+        trace: trace.then_some(generation.trace),
+        speculation: generation
+            .speculation
+            .map(serde_json::to_value)
+            .transpose()?,
+    })
+}
+
+pub fn run(args: &ParityArgs) -> Result<()> {
+    let reference = read_document(&args.reference)?;
+    let engine = load_engine(args)?;
+    let stop_ids = reference_stop_ids(&reference, &engine);
     if let Some(dir) = &args.dump_dir {
         std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
     }
@@ -189,18 +263,29 @@ pub fn run(args: &ParityArgs) -> Result<()> {
             _ => None,
         };
         let t0 = Instant::now();
-        let generation = engine.generate_greedy_observed(
-            &case.prompt_ids,
-            args.max_tokens,
-            &stop_ids,
-            args.trace,
-            &mut |_| true,
-            &mut |name, array| {
-                if let Some(dumper) = &mut dumper {
-                    dumper.observe(name, array);
-                }
-            },
-        )?;
+        let options = GenerateOptions {
+            max_tokens: args.max_tokens,
+            stop_ids: &stop_ids,
+            trace: args.trace,
+        };
+        let generation = if args.block_width > 0 {
+            engine.generate_block(&case.prompt_ids, &options, args.block_width, &mut |_| true)?
+        } else if args.mtp_depth > 0 {
+            engine.generate_mtp(&case.prompt_ids, &options, args.mtp_depth, &mut |_| true)?
+        } else {
+            engine.generate_greedy_observed(
+                &case.prompt_ids,
+                args.max_tokens,
+                &stop_ids,
+                args.trace,
+                &mut |_| true,
+                &mut |name, array| {
+                    if let Some(dumper) = &mut dumper {
+                        dumper.observe(name, array);
+                    }
+                },
+            )?
+        };
         let seconds = t0.elapsed().as_secs_f64();
         if let Some(mut dumper) = dumper {
             dumper.flush();
@@ -208,28 +293,9 @@ pub fn run(args: &ParityArgs) -> Result<()> {
                 return Err(error.context("writing layer dumps"));
             }
         }
-        let kept = strip_terminal_stop(&generation.tokens, &stop_ids);
-        eprintln!(
-            "{}: {} tokens in {seconds:.1}s",
-            case.name,
-            generation.tokens.len()
-        );
-        results.push(CaseResult {
-            name: case.name.clone(),
-            prompt_ids: case.prompt_ids.clone(),
-            text: Some(engine.decode(&kept)?),
-            finish_reason: Some(
-                match generation.finish_reason {
-                    FinishReason::Stop => "stop",
-                    FinishReason::Length => "length",
-                    FinishReason::Cancelled => "cancelled",
-                }
-                .to_owned(),
-            ),
-            output_ids: Some(generation.tokens),
-            seconds: Some((seconds * 1000.0).round() / 1000.0),
-            trace: args.trace.then_some(generation.trace),
-        });
+        results.push(case_result(
+            &engine, case, generation, seconds, &stop_ids, args.trace,
+        )?);
     }
     if results.is_empty() {
         bail!("the reference has no decoded case to run");
@@ -265,6 +331,50 @@ struct CaseReport {
     #[serde(skip_serializing_if = "Option::is_none")]
     max_top1_logit_gap: Option<f32>,
     traced_steps: usize,
+    /// Each side's accepted and drafted counts, for speculative decodes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reference_drafts: Option<(u64, u64)>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    candidate_drafts: Option<(u64, u64)>,
+    /// Each side's generated tokens over its wall seconds (prefill included).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reference_tokens_per_second: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    candidate_tokens_per_second: Option<f64>,
+}
+
+/// A count as a float, saturating far past any real count.
+fn float(n: u64) -> f64 {
+    u32::try_from(n).map_or(f64::from(u32::MAX), f64::from)
+}
+
+/// The accepted and drafted counts of a speculative decode.
+fn draft_counts(case: &CaseResult) -> Option<(u64, u64)> {
+    let stats = case.speculation.as_ref()?;
+    Some((
+        stats.get("accepted_drafts")?.as_u64()?,
+        stats.get("drafted_tokens")?.as_u64()?,
+    ))
+}
+
+fn tokens_per_second(case: &CaseResult) -> Option<f64> {
+    let tokens = u64::try_from(case.output_ids.as_ref()?.len()).ok()?;
+    let seconds = case.seconds.filter(|s| *s > 0.0)?;
+    Some(float(tokens) / seconds)
+}
+
+fn percent(counts: Option<(u64, u64)>) -> String {
+    match counts {
+        Some((accepted, drafted)) if drafted > 0 => format!(
+            "{:.1}% ({accepted}/{drafted})",
+            100.0 * float(accepted) / float(drafted)
+        ),
+        _ => "n/a".to_owned(),
+    }
+}
+
+fn rate(value: Option<f64>) -> String {
+    value.map_or_else(|| "n/a".to_owned(), |v| format!("{v:.1}"))
 }
 
 #[derive(Debug, Serialize)]
@@ -323,6 +433,10 @@ fn compare_case(reference: &CaseResult, candidate: &CaseResult) -> CaseReport {
         divergence,
         max_top1_logit_gap,
         traced_steps,
+        reference_drafts: draft_counts(reference),
+        candidate_drafts: draft_counts(candidate),
+        reference_tokens_per_second: tokens_per_second(reference),
+        candidate_tokens_per_second: tokens_per_second(candidate),
     }
 }
 
@@ -370,6 +484,18 @@ pub fn compare(args: &CompareArgs) -> Result<()> {
                 }
             }
         }
+        if report.reference_drafts.is_some() || report.candidate_drafts.is_some() {
+            println!(
+                "  acceptance: reference {}, candidate {}",
+                percent(report.reference_drafts),
+                percent(report.candidate_drafts)
+            );
+        }
+        println!(
+            "  tok/s (wall, prefill included): reference {}, candidate {}",
+            rate(report.reference_tokens_per_second),
+            rate(report.candidate_tokens_per_second)
+        );
         if !report.same_prompt {
             println!("  warning: the prompt ids differ");
         }
@@ -381,5 +507,20 @@ pub fn compare(args: &CompareArgs) -> Result<()> {
     }
     let identical = reports.iter().filter(|r| r.identical).count();
     println!("{identical} of {} cases identical", reports.len());
+    let total = |pick: fn(&CaseReport) -> Option<(u64, u64)>| {
+        reports
+            .iter()
+            .filter_map(pick)
+            .reduce(|a, b| (a.0 + b.0, a.1 + b.1))
+    };
+    let reference_total = total(|r| r.reference_drafts);
+    let candidate_total = total(|r| r.candidate_drafts);
+    if reference_total.is_some() || candidate_total.is_some() {
+        println!(
+            "acceptance over all cases: reference {}, candidate {}",
+            percent(reference_total),
+            percent(candidate_total)
+        );
+    }
     Ok(())
 }

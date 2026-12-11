@@ -55,6 +55,16 @@ enum Command {
         /// Model id to report; defaults to the pack directory's name.
         #[arg(long)]
         model_id: Option<String>,
+        /// Load the pack's MTP head and draft up to this many tokens a round
+        /// for greedy requests (the pack's `mtp_depth_max` is 3); 0 decodes
+        /// one token at a time.
+        #[arg(long, default_value_t = 0)]
+        mtp_depth: usize,
+        /// Load the pack's block drafter and verify this many rows a round
+        /// (the last token and `N - 1` drafts) for greedy requests: 8 is the
+        /// Python server's width on M5-class Macs, 4 on others; 0 leaves it off.
+        #[arg(long, default_value_t = 0, conflicts_with = "mtp_depth")]
+        block_width: usize,
     },
     /// Decode the prompts of a Python reference file and write the results
     /// in the same layout.
@@ -85,19 +95,36 @@ fn main() -> Result<()> {
             host,
             port,
             model_id,
-        } => serve(&pack, &host, port, model_id),
+            mtp_depth,
+            block_width,
+        } => serve(
+            &pack,
+            &host,
+            port,
+            model_id,
+            mtplx_engine::EngineConfig {
+                mtp_depth,
+                block_width,
+            },
+        ),
         Command::Parity(args) => parity::run(&args),
         Command::Compare(args) => parity::compare(&args),
     }
 }
 
-fn serve(pack: &std::path::Path, host: &str, port: u16, model_id: Option<String>) -> Result<()> {
+fn serve(
+    pack: &std::path::Path,
+    host: &str,
+    port: u16,
+    model_id: Option<String>,
+    config: mtplx_engine::EngineConfig,
+) -> Result<()> {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
         .context("starting the async runtime")?;
     runtime.block_on(async {
-        let state = mtplx_server::AppState::start(pack, model_id)
+        let state = mtplx_server::AppState::start(pack, model_id, config)
             .with_context(|| format!("starting the engine for {}", pack.display()))?;
         let listener = tokio::net::TcpListener::bind((host, port))
             .await

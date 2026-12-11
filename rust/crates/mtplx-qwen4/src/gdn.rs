@@ -21,6 +21,24 @@ pub struct GdnCache {
     pub conv: Option<Array>,
     /// The delta-rule state `[B, Hv, Dv, Dk]`, float32.
     pub state: Option<Array>,
+    /// Keep what [`GatedDeltaNet::commit`] needs from each forward.
+    pub(crate) capture: bool,
+    /// The last forward's recurrence inputs, while `capture` is set.
+    captured: Option<GdnCapture>,
+}
+
+/// What a verify forward fed the recurrence, so that a commit can keep any
+/// prefix of its rows: the captured rows of `commit_verified_window`.
+struct GdnCapture {
+    /// The conv input: the `kernel - 1` cached rows, then the forward's rows.
+    conv_input: Array,
+    queries: Array,
+    keys: Array,
+    values: Array,
+    decay: Array,
+    beta: Array,
+    /// The state before the forward.
+    state: Array,
 }
 
 /// One gated delta-rule block.
@@ -125,8 +143,18 @@ impl GatedDeltaNet {
         };
         let beta = sigmoid(&beta_logits)?;
         let decay = gated_delta_g(&self.a_log, &decay_logits, &self.dt_bias)?;
-        let (out, state) = gated_delta_kernel(&queries, &keys, &values, &decay, &beta, &state)?;
-        cache.state = Some(state);
+        let (out, next_state) =
+            gated_delta_kernel(&queries, &keys, &values, &decay, &beta, &state)?;
+        cache.captured = cache.capture.then(|| GdnCapture {
+            conv_input,
+            queries,
+            keys,
+            values,
+            decay,
+            beta,
+            state,
+        });
+        cache.state = Some(next_state);
 
         let normed = rms_norm(&out, Some(&self.norm_weight), mtplx_mlx::narrow(self.eps))?;
         let gate = sigmoid(z_gate.as_dtype(Dtype::Float32)?)?;
@@ -134,6 +162,44 @@ impl GatedDeltaNet {
             .multiply(normed.as_dtype(Dtype::Float32)?)?
             .as_dtype(out.dtype())?;
         Ok(self.out_proj.forward(&gated.reshape(&[batch, rows, -1])?)?)
+    }
+}
+
+impl GatedDeltaNet {
+    /// Keep the first `keep` rows of the last captured forward and forget the
+    /// rest: the conv tail becomes the last `kernel - 1` rows of the cached
+    /// rows and the kept ones, and the delta-rule state is run again from the
+    /// state before the forward over the kept rows only (`replay_gdn` of
+    /// `commit_verified_window`). The kernel steps one row at a time, so the
+    /// state after `keep` rows is the one the forward passed through.
+    ///
+    /// # Errors
+    ///
+    /// Fails when MLX rejects a shape.
+    pub fn commit(&self, cache: &mut GdnCache, keep: i32) -> Result<()> {
+        let Some(captured) = cache.captured.take() else {
+            return Ok(());
+        };
+        let rows = captured.queries.shape()[1];
+        if keep >= rows {
+            return Ok(());
+        }
+        let tail = self.conv_kernel - 1;
+        cache.conv = Some(contiguous(&slice_rows(
+            &captured.conv_input,
+            keep,
+            keep + tail,
+        ))?);
+        let (_, state) = gated_delta_kernel(
+            &slice_rows(&captured.queries, 0, keep),
+            &slice_rows(&captured.keys, 0, keep),
+            &slice_rows(&captured.values, 0, keep),
+            &slice_rows(&captured.decay, 0, keep),
+            &slice_rows(&captured.beta, 0, keep),
+            &captured.state,
+        )?;
+        cache.state = Some(state);
+        Ok(())
     }
 }
 

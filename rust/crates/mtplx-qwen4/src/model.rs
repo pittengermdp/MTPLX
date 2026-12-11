@@ -6,30 +6,33 @@ use std::path::Path;
 use mtplx_mlx::QuantizedLinear;
 use mtplx_mlx::mlx_rs::Array;
 use mtplx_mlx::mlx_rs::ops::indexing::{IndexOp, take_axis};
-use mtplx_mlx::mlx_rs::ops::{DequantizeOptions, dequantize, tile};
+use mtplx_mlx::mlx_rs::ops::{DequantizeOptions, concatenate, dequantize, tile};
 use mtplx_mlx::mlx_rs::transforms::{async_eval, eval};
 
 use crate::attention::{Attention, KvCache, Rope};
+use crate::block::{BlockDrafter, DraftRing};
 use crate::config::{Config, LayerType};
 use crate::gdn::{GatedDeltaNet, GdnCache};
 use crate::hyper::{GatedResidual, residual_write};
 use crate::moe::SparseMoe;
+use crate::mtp::{MtpCache, MtpHead};
 use crate::ple::{NgramTable, Ple, PleCache};
 use crate::weights::Weights;
 use crate::{Error, Result};
 
 /// The token mixer of a layer.
-enum Mixer {
+pub(crate) enum Mixer {
     Linear(GatedDeltaNet),
     Full(Attention),
 }
 
-struct Layer {
-    ple: Option<Ple>,
-    attn_hc: GatedResidual,
-    mixer: Mixer,
-    mlp_hc: GatedResidual,
-    moe: SparseMoe,
+/// One decoder layer (also the MTP head's).
+pub(crate) struct Layer {
+    pub(crate) ple: Option<Ple>,
+    pub(crate) attn_hc: GatedResidual,
+    pub(crate) mixer: Mixer,
+    pub(crate) mlp_hc: GatedResidual,
+    pub(crate) moe: SparseMoe,
 }
 
 /// Everything a layer carries between forwards.
@@ -41,7 +44,22 @@ pub struct LayerCache {
 }
 
 impl LayerCache {
-    fn arrays(&self) -> impl Iterator<Item = &Array> {
+    /// The attention cache.
+    pub(crate) fn kv(&self) -> &KvCache {
+        &self.kv
+    }
+
+    /// The attention cache, to trim.
+    pub(crate) fn kv_mut(&mut self) -> &mut KvCache {
+        &mut self.kv
+    }
+
+    fn set_capture(&mut self, on: bool) {
+        self.gdn.capture = on;
+        self.ple.capture = on;
+    }
+
+    pub(crate) fn arrays(&self) -> impl Iterator<Item = &Array> {
         [
             self.gdn.conv.as_ref(),
             self.gdn.state.as_ref(),
@@ -64,6 +82,14 @@ impl Cache {
     #[must_use]
     pub fn offset(&self) -> i32 {
         self.layers.iter().map(|l| l.kv.offset).max().unwrap_or(0)
+    }
+
+    /// Have the next forwards keep what [`Model::commit`] needs to keep only
+    /// a prefix of their rows (a verify); `false` stops it.
+    pub fn set_capture(&mut self, on: bool) {
+        for layer in &mut self.layers {
+            layer.set_capture(on);
+        }
     }
 
     /// Evaluate every array the cache holds.
@@ -125,6 +151,8 @@ pub struct Model {
     lm_head: QuantizedLinear,
     rope: Rope,
     table: Option<NgramTable>,
+    mtp: Option<MtpHead>,
+    drafter: Option<BlockDrafter>,
 }
 
 /// What [`Model::load`] left out of the pack, for a load report.
@@ -210,9 +238,184 @@ impl Model {
                 lm_head,
                 rope,
                 table,
+                mtp: None,
+                drafter: None,
             },
             report,
         ))
+    }
+
+    /// Load the pack's MTP head (`mtp.safetensors`) next to the model, as
+    /// `Model.attach_mtp` does; return the names of the head's tensors it
+    /// does not read.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the pack has no head or its contract is one this port
+    /// does not serve.
+    pub fn attach_mtp(&mut self, pack: &Path) -> Result<Vec<String>> {
+        let (head, unused) = MtpHead::load(pack, self.config.clone())?;
+        self.mtp = Some(head);
+        Ok(unused)
+    }
+
+    /// Whether the MTP head is loaded.
+    #[must_use]
+    pub fn has_mtp(&self) -> bool {
+        self.mtp.is_some()
+    }
+
+    /// Load the pack's `DFlash2` block drafter (`block_drafter/`), quantized as
+    /// the Python server loads it.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the pack has no drafter, or one whose shape does not fit
+    /// this trunk.
+    pub fn attach_block_drafter(&mut self, pack: &Path) -> Result<()> {
+        let drafter = BlockDrafter::load(&pack.join("block_drafter"))?;
+        let text = &self.config.text;
+        if drafter.spec.hidden != text.hidden_size {
+            return Err(Error::Config(format!(
+                "the drafter is {} wide; the trunk is {}",
+                drafter.spec.hidden, text.hidden_size
+            )));
+        }
+        if let Some(layer) = drafter
+            .spec
+            .tap_layers
+            .iter()
+            .find(|&&layer| layer >= text.num_hidden_layers)
+        {
+            return Err(Error::Config(format!(
+                "the drafter taps layer {layer} of {}",
+                text.num_hidden_layers
+            )));
+        }
+        self.drafter = Some(drafter);
+        Ok(())
+    }
+
+    /// The block drafter's block size, when it is loaded.
+    #[must_use]
+    pub fn block_size(&self) -> Option<usize> {
+        self.drafter.as_ref().map(|d| d.spec.block_size)
+    }
+
+    fn drafter(&self) -> Result<&BlockDrafter> {
+        self.drafter
+            .as_ref()
+            .ok_or_else(|| Error::Config("the block drafter is not loaded".into()))
+    }
+
+    /// An empty drafter context for one generation.
+    ///
+    /// # Errors
+    ///
+    /// Fails without a loaded drafter.
+    pub fn new_draft_ring(&self) -> Result<DraftRing> {
+        Ok(self.drafter()?.new_ring())
+    }
+
+    /// Give the drafter the taps (from [`Model::forward_tapped`]) of the
+    /// committed positions `position ..`.
+    ///
+    /// # Errors
+    ///
+    /// Fails without a loaded drafter, when `position` is not where the ring
+    /// ends, or when MLX fails.
+    pub fn block_observe(&self, ring: &mut DraftRing, taps: &Array, position: i32) -> Result<()> {
+        self.drafter()?.observe(ring, taps, position)
+    }
+
+    /// Propose the `block_size - 1` tokens after `anchor`, which sits at
+    /// `ring.end()`, and wait for them.
+    ///
+    /// # Errors
+    ///
+    /// Fails without a loaded drafter, or when MLX fails.
+    pub fn block_propose(&self, ring: &DraftRing, anchor: i64) -> Result<Vec<i64>> {
+        let drafter = self.drafter()?;
+        let size = drafter.spec.block_size;
+        let mut ids = vec![drafter.spec.mask_token; size];
+        ids[0] = anchor;
+        let flat: Vec<i32> = ids
+            .iter()
+            .map(|&id| i32::try_from(id).map_err(|_| Error::Config(format!("token id {id}"))))
+            .collect::<Result<_>>()?;
+        let len = i32::try_from(size).map_err(|_| Error::Config(format!("block {size}")))?;
+        let embedded = self.embed.forward(&Array::from_slice(&flat, &[1, len]))?;
+        let rows = drafter.rows(ring, &embedded)?;
+        // `TargetHead.logits`: the rows in the head's dtype.
+        let head_dtype = self.lm_head.scales.dtype();
+        let head_rows = if rows.dtype() == head_dtype {
+            rows.clone()
+        } else {
+            rows.as_dtype(head_dtype)?
+        };
+        let logits = self.lm_head.forward(&head_rows)?;
+        drafter.select(&rows, &logits, anchor)
+    }
+
+    /// `TextModel.mtp_forward`: run the head over `widened` (`[1, S, hc *
+    /// hidden]`, the trunk's stream after its last layer at positions `t`)
+    /// and `tokens` (`[1, S]` int32, the tokens at `t + 1`), appending `S`
+    /// rows to `cache` (a fresh one is `MtpCache::default()`). Return the head's logits `[1, S, vocab]` when
+    /// `logits` is set, and its stream before the mixer `[1, S, hc *
+    /// hidden]`, which the next depth reads.
+    ///
+    /// # Errors
+    ///
+    /// Fails without a loaded head, or when MLX rejects a shape.
+    pub fn mtp_forward(
+        &self,
+        widened: &Array,
+        tokens: &Array,
+        cache: &mut MtpCache,
+        logits: bool,
+    ) -> Result<(Option<Array>, Array)> {
+        let head = self
+            .mtp
+            .as_ref()
+            .ok_or_else(|| Error::Config("the MTP head is not loaded".into()))?;
+        let embedded = self.embed.forward(tokens)?;
+        let fused = head.fuse(widened, &embedded)?;
+        let (stream, _) = self.layer_forward(&head.layer, fused, &[], &mut cache.layer)?;
+        let logits = if logits {
+            Some(self.lm_head.forward(&head.mixer.mix_only(&stream)?)?)
+        } else {
+            None
+        };
+        Ok((logits, stream))
+    }
+
+    /// Keep the first `keep` of the `verified` rows the last forward added to
+    /// `cache` and forget the others (`commit_verified_window`): attention
+    /// rows are trimmed, and the GDN and PLE states are rebuilt from what
+    /// the forward captured (see [`Cache::set_capture`]). Capturing stops.
+    ///
+    /// # Errors
+    ///
+    /// Fails when `keep` is not in `1..=verified`, or when MLX fails.
+    pub fn commit(&self, cache: &mut Cache, keep: i32, verified: i32) -> Result<()> {
+        if keep < 1 || keep > verified {
+            return Err(Error::Config(format!(
+                "commit {keep} of {verified} verified rows"
+            )));
+        }
+        for (layer, layer_cache) in self.layers.iter().zip(cache.layers.iter_mut()) {
+            match &layer.mixer {
+                Mixer::Linear(gdn) => gdn.commit(&mut layer_cache.gdn, keep)?,
+                Mixer::Full(_) => {
+                    layer_cache.kv.trim(verified - keep);
+                }
+            }
+            if let Some(ple) = &layer.ple {
+                ple.commit(&mut layer_cache.ple, keep)?;
+            }
+            layer_cache.set_capture(false);
+        }
+        Ok(())
     }
 
     /// The pack's config.
@@ -262,6 +465,62 @@ impl Model {
         logits_keep: Option<i32>,
         observe: &mut dyn FnMut(&str, &Array),
     ) -> Result<Option<Array>> {
+        Ok(self.run(ids, cache, logits_keep, observe, &[])?.logits)
+    }
+
+    /// [`Model::forward`] that also returns the widened stream after the last
+    /// layer, `[B, S, hc * hidden]` before the final mixer: the hidden the
+    /// MTP head reads (`return_hidden=True`).
+    ///
+    /// # Errors
+    ///
+    /// As [`Model::forward`].
+    pub fn forward_hidden(
+        &self,
+        ids: &[Vec<i64>],
+        cache: &mut Cache,
+        logits_keep: Option<i32>,
+    ) -> Result<(Option<Array>, Array)> {
+        let pass = self.run(ids, cache, logits_keep, &mut |_, _| {}, &[])?;
+        Ok((pass.logits, pass.hidden))
+    }
+
+    /// [`Model::forward`] that also returns the block drafter's taps of
+    /// every row, `[B, S, taps * hidden]`: for each tap layer, in the
+    /// drafter's order, the mixed attention input of the layer after it (the
+    /// final mixer's read after the last layer), as `taps["_reduced"]` asks.
+    ///
+    /// # Errors
+    ///
+    /// Fails without a loaded drafter, or as [`Model::forward`].
+    pub fn forward_tapped(
+        &self,
+        ids: &[Vec<i64>],
+        cache: &mut Cache,
+        logits_keep: Option<i32>,
+    ) -> Result<(Option<Array>, Array)> {
+        let drafter = self.drafter()?;
+        let pass = self.run(
+            ids,
+            cache,
+            logits_keep,
+            &mut |_, _| {},
+            &drafter.spec.tap_layers,
+        )?;
+        let taps = pass
+            .taps
+            .ok_or_else(|| Error::Config("the drafter has no tap layers".into()))?;
+        Ok((pass.logits, taps))
+    }
+
+    fn run(
+        &self,
+        ids: &[Vec<i64>],
+        cache: &mut Cache,
+        logits_keep: Option<i32>,
+        observe: &mut dyn FnMut(&str, &Array),
+        tap_layers: &[usize],
+    ) -> Result<Pass> {
         let batch = ids.len();
         let rows = ids.first().map_or(0, Vec::len);
         if rows == 0 || ids.iter().any(|r| r.len() != rows) {
@@ -283,30 +542,55 @@ impl Model {
         let embedded = self.embed.forward(&token_array)?;
         let mut hidden = tile(&embedded, &[1, 1, self.config.text.hc_count])?;
         observe("layer_in_0", &hidden);
+        let mut tapped: Vec<(usize, Array)> = Vec::new();
         for (index, (layer, layer_cache)) in
             self.layers.iter().zip(cache.layers.iter_mut()).enumerate()
         {
-            hidden = self.layer_forward(layer, hidden, ids, layer_cache)?;
+            let (next, mixed) = self.layer_forward(layer, hidden, ids, layer_cache)?;
+            if let Some(tap) = index.checked_sub(1).filter(|tap| tap_layers.contains(tap)) {
+                tapped.push((tap, mixed));
+            }
+            hidden = next;
             observe(&format!("layer_{index:02}"), &hidden);
         }
-        let Some(keep) = logits_keep else {
-            return Ok(None);
+        let last = self.layers.len().saturating_sub(1);
+        let tap_last = tap_layers.contains(&last);
+        let mixed = if logits_keep.is_some() || tap_last {
+            Some(self.final_mixer.mix_only(&hidden)?)
+        } else {
+            None
         };
-        let mixed = self.final_mixer.mix_only(&hidden)?;
+        if let (true, Some(mixed)) = (tap_last, &mixed) {
+            tapped.push((last, mixed.clone()));
+        }
+        let taps = gather_taps(tap_layers, &tapped)?;
+        let (Some(keep), Some(mixed)) = (logits_keep, mixed) else {
+            return Ok(Pass {
+                logits: None,
+                hidden,
+                taps,
+            });
+        };
         let total = mixed.shape()[1];
         let kept = mixed.index((.., (total - keep.max(1))..));
         let logits = self.lm_head.forward(&kept)?;
         observe("logits", &logits);
-        Ok(Some(logits))
+        Ok(Pass {
+            logits: Some(logits),
+            hidden,
+            taps,
+        })
     }
 
+    /// One decoder layer; returns its output streams and the mixed input of
+    /// its token mixer (the drafter's tap of the layer before).
     fn layer_forward(
         &self,
         layer: &Layer,
         hidden: Array,
         ids: &[Vec<i64>],
         cache: &mut LayerCache,
-    ) -> Result<Array> {
+    ) -> Result<(Array, Array)> {
         let hidden = match (&layer.ple, &self.table) {
             (Some(ple), Some(table)) => ple.forward(&hidden, ids, table, &mut cache.ple)?,
             _ => hidden,
@@ -316,9 +600,37 @@ impl Model {
             Mixer::Linear(gdn) => gdn.forward(&read.mixed, &mut cache.gdn)?,
             Mixer::Full(attn) => attn.forward(&read.mixed, &self.rope, &mut cache.kv)?,
         };
+        let mixed = read.mixed.clone();
         let streams = residual_write(&read.streams, &block, &read.inject)?;
         let read = layer.mlp_hc.read(streams)?;
         let block = layer.moe.forward(&read.mixed)?;
-        residual_write(&read.streams, &block, &read.inject)
+        Ok((residual_write(&read.streams, &block, &read.inject)?, mixed))
     }
+}
+
+/// What one trunk forward returns.
+struct Pass {
+    logits: Option<Array>,
+    /// The widened stream after the last layer.
+    hidden: Array,
+    /// The taps asked for, concatenated in the asked order.
+    taps: Option<Array>,
+}
+
+/// Concatenate the captured `tapped` rows in the order of `tap_layers`.
+fn gather_taps(tap_layers: &[usize], tapped: &[(usize, Array)]) -> Result<Option<Array>> {
+    if tap_layers.is_empty() {
+        return Ok(None);
+    }
+    let ordered = tap_layers
+        .iter()
+        .map(|layer| {
+            tapped
+                .iter()
+                .find(|(tap, _)| tap == layer)
+                .map(|(_, array)| array)
+                .ok_or_else(|| Error::Config(format!("the trunk has no tap after layer {layer}")))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok(Some(concatenate(&ordered, -1)?))
 }

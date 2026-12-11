@@ -99,6 +99,28 @@ pub struct EngineStatus {
     /// The most bytes MLX has held since start.
     #[serde(default)]
     pub mlx_peak_bytes: Option<usize>,
+    /// Most MTP drafts per round of a greedy request, when the head is loaded.
+    #[serde(default)]
+    pub mtp_depth: Option<usize>,
+    /// Rows a greedy request's block-drafter round verifies, when the drafter
+    /// is loaded.
+    #[serde(default)]
+    pub block_width: Option<usize>,
+    /// Drafts accepted over drafts made in the last speculative request.
+    #[serde(default)]
+    pub last_acceptance_rate: Option<f64>,
+}
+
+/// How the engine thread sets up the model.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct EngineConfig {
+    /// Load the pack's MTP head and draft up to this many tokens a round for
+    /// greedy requests; 0 decodes one token at a time.
+    pub mtp_depth: usize,
+    /// Load the pack's block drafter and verify this many rows a round (the
+    /// anchor and `block_width - 1` drafts) for greedy requests; 0 leaves it
+    /// off. Only one of the two drafters can be on.
+    pub block_width: usize,
 }
 
 enum Job {
@@ -123,6 +145,15 @@ impl EngineHandle {
     ///
     /// Fails when the tokenizer cannot be loaded or the thread cannot start.
     pub fn spawn(pack: PathBuf) -> Result<Self> {
+        Self::spawn_with(pack, EngineConfig::default())
+    }
+
+    /// [`EngineHandle::spawn`] with `config`.
+    ///
+    /// # Errors
+    ///
+    /// As [`EngineHandle::spawn`].
+    pub fn spawn_with(pack: PathBuf, config: EngineConfig) -> Result<Self> {
         let tokenizer = Arc::new(load_tokenizer(&pack)?);
         let status = Arc::new(RwLock::new(EngineStatus {
             state: EngineState::Loading,
@@ -138,6 +169,9 @@ impl EngineHandle {
             context_limit: None,
             mlx_active_bytes: None,
             mlx_peak_bytes: None,
+            mtp_depth: None,
+            block_width: None,
+            last_acceptance_rate: None,
         }));
         let (jobs, receiver) = mpsc::channel();
         let thread = std::thread::Builder::new()
@@ -145,7 +179,7 @@ impl EngineHandle {
             .spawn({
                 let status = Arc::clone(&status);
                 let tokenizer = Arc::clone(&tokenizer);
-                move || run(&pack, tokenizer, &status, &receiver)
+                move || run(&pack, tokenizer, config, &status, &receiver)
             })
             .map_err(|e| Error::Request(format!("starting the engine thread: {e}")))?;
         Ok(Self {
@@ -209,11 +243,26 @@ fn update(status: &RwLock<EngineStatus>, change: impl FnOnce(&mut EngineStatus))
 fn run(
     pack: &std::path::Path,
     tokenizer: Arc<Tokenizer>,
+    config: EngineConfig,
     status: &RwLock<EngineStatus>,
     jobs: &Receiver<Job>,
 ) {
     let started = Instant::now();
-    let engine = match Engine::load_with(pack, tokenizer) {
+    let loaded = Engine::load_with(pack, tokenizer).and_then(|mut engine| {
+        if config.mtp_depth > 0 && config.block_width > 0 {
+            return Err(crate::Error::Request(
+                "the MTP head and the block drafter cannot both be on".into(),
+            ));
+        }
+        if config.mtp_depth > 0 {
+            engine.enable_mtp()?;
+        }
+        if config.block_width > 0 {
+            engine.enable_block_drafter()?;
+        }
+        Ok(engine)
+    });
+    let engine = match loaded {
         Ok(engine) => engine,
         Err(error) => {
             let message = error.to_string();
@@ -234,15 +283,22 @@ fn run(
         s.state = EngineState::Ready;
         s.load_seconds = Some(started.elapsed().as_secs_f64());
         s.context_limit = Some(engine.context_limit());
+        s.mtp_depth = (config.mtp_depth > 0).then_some(config.mtp_depth);
+        s.block_width = (config.block_width > 0).then_some(config.block_width);
     });
     for job in jobs {
         let Job::Generate(request) = job;
-        serve(&engine, status, request);
+        serve(&engine, config, status, request);
     }
     update(status, |s| s.state = EngineState::Stopped);
 }
 
-fn serve(engine: &Engine, status: &RwLock<EngineStatus>, mut request: Request) {
+fn serve(
+    engine: &Engine,
+    config: EngineConfig,
+    status: &RwLock<EngineStatus>,
+    mut request: Request,
+) {
     update(status, |s| {
         s.state = EngineState::Busy;
         s.queued_requests = s.queued_requests.saturating_sub(1);
@@ -261,17 +317,27 @@ fn serve(engine: &Engine, status: &RwLock<EngineStatus>, mut request: Request) {
     let mut sampler = Sampler::new(request.sampling);
     let sink = &mut request.sink;
     let mut generated = 0usize;
-    let result = engine.generate(
-        &request.prompt,
-        &options,
-        &mut sampler,
-        &mut |token| {
-            generated += 1;
-            update(status, |s| s.active_generated_tokens = Some(generated));
-            sink(Event::Token(token))
-        },
-        &mut |_, _| {},
-    );
+    let mut on_token = |token| {
+        generated += 1;
+        update(status, |s| s.active_generated_tokens = Some(generated));
+        sink(Event::Token(token))
+    };
+    // Greedy requests draft with the loaded drafter; sampled ones keep the
+    // one-token path.
+    let greedy = sampler.is_greedy();
+    let result = if greedy && config.block_width > 0 && engine.block_size().is_some() {
+        engine.generate_block(&request.prompt, &options, config.block_width, &mut on_token)
+    } else if greedy && config.mtp_depth > 0 && engine.mtp_enabled() {
+        engine.generate_mtp(&request.prompt, &options, config.mtp_depth, &mut on_token)
+    } else {
+        engine.generate(
+            &request.prompt,
+            &options,
+            &mut sampler,
+            &mut on_token,
+            &mut |_, _| {},
+        )
+    };
     match result {
         Ok(generation) => {
             let count = generation.tokens.len();
@@ -281,9 +347,16 @@ fn serve(engine: &Engine, status: &RwLock<EngineStatus>, mut request: Request) {
             };
             let decode = per_second(count.saturating_sub(1), generation.decode_seconds);
             let prefill = per_second(request.prompt.len(), generation.prefill_seconds);
+            let acceptance = generation
+                .speculation
+                .as_ref()
+                .and_then(crate::SpecStats::acceptance_rate);
             update(status, |s| {
                 s.state = EngineState::Ready;
                 s.requests_served += 1;
+                if acceptance.is_some() {
+                    s.last_acceptance_rate = acceptance;
+                }
                 s.tokens_generated += u64::try_from(count).unwrap_or(u64::MAX);
                 s.last_decode_tokens_per_second = decode;
                 s.last_prefill_tokens_per_second = prefill;

@@ -31,6 +31,21 @@ pub struct PleCache {
     pub conv: Option<Array>,
     /// The last `ngram_size - 1` token ids of each batch row.
     pub history: Option<Vec<Vec<i64>>>,
+    /// Keep what [`Ple::commit`] needs from each forward.
+    pub(crate) capture: bool,
+    /// The last forward's ids and conv window, while `capture` is set.
+    captured: Option<PleCapture>,
+}
+
+/// What a verify forward read and wrote, so that a commit can keep any
+/// prefix of its rows.
+struct PleCapture {
+    /// The id history before the forward.
+    history: Option<Vec<Vec<i64>>>,
+    /// The forward's ids.
+    ids: Vec<Vec<i64>>,
+    /// The short-conv window: the cached rows, then the forward's rows.
+    window: Option<Array>,
 }
 
 /// One table of the sidecar file: a tensor's bytes in the memory map.
@@ -343,6 +358,11 @@ impl Ple {
         table: &NgramTable,
         cache: &mut PleCache,
     ) -> Result<Array> {
+        cache.captured = cache.capture.then(|| PleCapture {
+            history: cache.history.clone(),
+            ids: ids.to_vec(),
+            window: None,
+        });
         let emb = self.embed(table, ids, cache)?.as_dtype(hidden.dtype())?;
         let lead = hidden.shape()[..hidden.ndim() - 1].to_vec();
         let mut split = lead.clone();
@@ -368,6 +388,44 @@ impl Ple {
         Ok(hidden.add(gated.add(&conv)?)?)
     }
 
+    /// Keep the first `keep` rows of the last captured forward and forget the
+    /// rest: the conv tail becomes the last cached-length rows of the cached
+    /// rows and the kept ones, and the id history ends with the kept ids (the
+    /// PLE part of `commit_verified_window`).
+    ///
+    /// # Errors
+    ///
+    /// Fails when `keep` is negative.
+    pub fn commit(&self, cache: &mut PleCache, keep: i32) -> Result<()> {
+        let Some(captured) = cache.captured.take() else {
+            return Ok(());
+        };
+        let kept = usize::try_from(keep).map_err(|_| Error::Config(format!("keep {keep}")))?;
+        let rows = captured.ids.first().map_or(0, Vec::len);
+        if kept >= rows {
+            return Ok(());
+        }
+        if let Some(window) = captured.window {
+            cache.conv = Some(window.index((.., keep..keep + self.conv_state_len)));
+        }
+        let context = self.hash.ngram_size - 1;
+        let previous = captured
+            .history
+            .unwrap_or_else(|| vec![vec![self.hash.eos; context]; captured.ids.len()]);
+        cache.history = Some(
+            previous
+                .iter()
+                .zip(&captured.ids)
+                .map(|(prev, row)| {
+                    let mut history = prev.clone();
+                    history.extend_from_slice(&row[..kept]);
+                    history[history.len() - context..].to_vec()
+                })
+                .collect(),
+        );
+        Ok(())
+    }
+
     /// `PLELayer._short_conv`: a dilated depthwise causal conv, then silu.
     fn short_conv(&self, x: &Array, cache: &mut PleCache) -> Result<Array> {
         let (batch, rows, channels) = (x.shape()[0], x.shape()[1], x.shape()[2]);
@@ -378,6 +436,9 @@ impl Ple {
         let window = concatenate(&[&state, x], 1)?;
         let total = window.shape()[1];
         cache.conv = Some(window.index((.., total - self.conv_state_len..)));
+        if let Some(captured) = cache.captured.as_mut() {
+            captured.window = Some(window.clone());
+        }
         let out = conv1d(
             &window,
             &self.conv_weight,

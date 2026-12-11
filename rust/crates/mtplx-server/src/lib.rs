@@ -21,7 +21,9 @@ use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use mtplx_engine::{EngineHandle, EngineState, Event, FinishReason, Request, SamplingParams};
+use mtplx_engine::{
+    EngineConfig, EngineHandle, EngineState, Event, FinishReason, Request, SamplingParams,
+};
 use mtplx_pack::{ChatEncoder, ChatOptions};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -59,8 +61,12 @@ impl AppState {
     /// # Errors
     ///
     /// Fails when the tokenizer or the encoder cannot be loaded.
-    pub fn start(pack: &Path, model_id: Option<String>) -> Result<Arc<Self>, Error> {
-        let engine = EngineHandle::spawn(pack.to_path_buf())?;
+    pub fn start(
+        pack: &Path,
+        model_id: Option<String>,
+        config: EngineConfig,
+    ) -> Result<Arc<Self>, Error> {
+        let engine = EngineHandle::spawn_with(pack.to_path_buf(), config)?;
         let tokenizer = Arc::clone(engine.tokenizer());
         let stop_ids = mtplx_engine::default_stop_ids(pack, &tokenizer)?;
         let encoder = ChatEncoder::new(pack, tokenizer)?;
