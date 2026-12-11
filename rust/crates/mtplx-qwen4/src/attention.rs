@@ -11,7 +11,7 @@ use mtplx_mlx::mlx_rs::fast::{
 use mtplx_mlx::mlx_rs::ops::indexing::{IndexOp, TryIndexUpdateOp, UpdateMode};
 use mtplx_mlx::mlx_rs::ops::{arange, concatenate, le, sigmoid, split_equal, zeros_dtype};
 use mtplx_mlx::mlx_rs::{Array, Dtype};
-use mtplx_mlx::{QuantizedLinear, narrow, scalar_of};
+use mtplx_mlx::{QuantizedLinear, RowStable, narrow, scalar_of};
 
 use crate::gdn::inv_sqrt;
 use crate::weights::Weights;
@@ -230,7 +230,26 @@ impl Attention {
         let total = keys.shape()[2];
 
         let scale = narrow(inv_sqrt(self.head_dim));
-        let out = if rows > 1 {
+        let out = if rows > 1 && RowStable::active() {
+            // One query row at a time over the keys a one-token decode at its
+            // position attends to. MLX's vector kernel serves `rows * gqa <= 32`
+            // only; a wider verify (the block drafter's 8 rows at GQA 8) takes
+            // its composed fallback, which computes the rows another way.
+            let per_row = (0..rows)
+                .map(|row| {
+                    let seen = start + row + 1;
+                    scaled_dot_product_attention(
+                        q.index((.., .., row..row + 1)),
+                        keys.index((.., .., ..seen)),
+                        values.index((.., .., ..seen)),
+                        scale,
+                        None,
+                        None,
+                    )
+                })
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            concatenate(&per_row.iter().collect::<Vec<_>>(), 2)?
+        } else if rows > 1 {
             let qpos = arange::<_, i32>(start, start + rows, 1)?.expand_dims(-1)?;
             let tpos = arange::<_, i32>(0, total, 1)?.expand_dims(0)?;
             let mask = le(&tpos, &qpos)?.expand_dims(0)?.expand_dims(0)?;

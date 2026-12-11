@@ -4,7 +4,7 @@
 use mtplx_mlx::mlx_rs::Array;
 use mtplx_mlx::mlx_rs::ops::indexing::{IndexOp, take_along_axis, take_axis};
 use mtplx_mlx::mlx_rs::ops::{argpartition_axis, argsort_axis, sigmoid, softmax_axis, sum_axis};
-use mtplx_mlx::{QuantizedLinear, QuantizedSwitch, swiglu};
+use mtplx_mlx::{QuantizedLinear, QuantizedSwitch, RowStable, swiglu};
 
 use crate::weights::Weights;
 use crate::{Error, Result};
@@ -69,10 +69,15 @@ impl SparseMoe {
     }
 
     /// `SwitchGLU.__call__(x, indices)`: `[B, S, D]` and `[B, S, k]` to `[B, S, k, D]`.
+    ///
+    /// Under [`RowStable`] it keeps the unsorted call at any width: that
+    /// computes every (row, expert) pair on its own, as a one-row decode does,
+    /// where the expert-sorted call (from 64 routes, the block drafter's 8-row
+    /// verify) multiplies the rows of an expert together.
     fn switch_glu(&self, x: &Array, indices: &Array) -> Result<Array> {
         let x = x.expand_dims(-2)?.expand_dims(-3)?;
         let routes = indices.size();
-        if routes < SORT_MIN_ROUTES {
+        if routes < SORT_MIN_ROUTES || RowStable::active() {
             let up = self.up_proj.forward(&x, indices, false)?;
             let gate = self.gate_proj.forward(&x, indices, false)?;
             let out = self
