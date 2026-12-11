@@ -17,7 +17,7 @@ mod sampling;
 pub mod scheduler;
 
 pub use handle::{EngineConfig, EngineHandle, EngineState, EngineStatus, Event, Request};
-pub use lane::{Lane, LaneMode};
+pub use lane::{DecodeBatching, Lane, LaneMode};
 pub use mtp::SpecStats;
 pub use sampling::{Sampler, SamplingParams};
 pub use scheduler::Priority;
@@ -295,6 +295,15 @@ impl Engine {
         cache.async_eval_with([&logits])?;
         Ok(logits)
     }
+}
+
+/// Whether the switch `name` is on: unset, empty or anything but `0`,
+/// `false`, `no` or `off` (any case) is on, as Python reads its switches.
+pub(crate) fn switch_on(name: &str) -> bool {
+    std::env::var(name).map_or(true, |raw| {
+        let raw = raw.trim().to_lowercase();
+        raw.is_empty() || !["0", "false", "no", "off"].contains(&raw.as_str())
+    })
 }
 
 /// The top-5 trace entries of rows `0..=last` of a verify's `[1, rows, vocab]`

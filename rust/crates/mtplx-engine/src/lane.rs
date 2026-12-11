@@ -10,7 +10,10 @@
 use std::collections::BTreeSet;
 use std::time::Instant;
 
+use mtplx_mlx::RowStable;
 use mtplx_mlx::mlx_rs::Array;
+use mtplx_mlx::mlx_rs::ops::indexing::IndexOp;
+use mtplx_mlx::mlx_rs::transforms::async_eval;
 use mtplx_qwen4::{Cache, DraftRing, MtpCache};
 
 use crate::mtp::RoundState;
@@ -18,6 +21,50 @@ use crate::{
     Engine, Error, FinishReason, Generation, PREFILL_CHUNK_ROWS, Result, Sampler, SpecStats,
     TopLogits, row_top_logits, top_logits,
 };
+
+/// How a decode round runs the forwards of its one-token lanes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum DecodeBatching {
+    /// Each lane runs its own forward, one lane after another (phase 3a
+    /// stage 1).
+    Interleave,
+    /// One forward over every lane that goes on, built under [`RowStable`]:
+    /// every projection one row at a time, so that each lane's logits equal
+    /// its own forward's, bit for bit.
+    #[default]
+    RowStable,
+    /// One forward over every lane that goes on, with MLX's multi-row
+    /// kernels: each weight is read once for all lanes, but a row can round
+    /// otherwise than alone and flip a near-tie.
+    Stock,
+}
+
+impl DecodeBatching {
+    /// The batching the switches ask for: `MTPLX_BATCHED_DECODE=0`
+    /// interleaves, else `MTPLX_ROW_STABLE_BATCHED_DECODE=0` runs the stock
+    /// kernels, else row-stable.
+    #[must_use]
+    pub fn from_env() -> Self {
+        if !crate::switch_on("MTPLX_BATCHED_DECODE") {
+            Self::Interleave
+        } else if !crate::switch_on("MTPLX_ROW_STABLE_BATCHED_DECODE") {
+            Self::Stock
+        } else {
+            Self::RowStable
+        }
+    }
+
+    /// `interleave`, `row-stable` or `stock`.
+    #[must_use]
+    pub fn parse(word: &str) -> Option<Self> {
+        match word.trim().to_ascii_lowercase().as_str() {
+            "interleave" => Some(Self::Interleave),
+            "row-stable" | "row_stable" => Some(Self::RowStable),
+            "stock" => Some(Self::Stock),
+            _ => None,
+        }
+    }
+}
 
 /// How a lane chooses its tokens.
 pub enum LaneMode {
@@ -121,6 +168,21 @@ impl Lane {
             trace: tops,
             speculation,
         }
+    }
+
+    /// Whether the lane can join [`Engine::one_token_round`]: a one-token
+    /// lane past its first token with its next forward in flight.
+    #[must_use]
+    pub fn batchable(&self) -> bool {
+        self.finish.is_none()
+            && self.prefill_done()
+            && matches!(
+                &self.path,
+                Path::OneToken {
+                    logits: Some(_),
+                    ..
+                }
+            )
     }
 
     /// Whether the last prompt token has run: the lane decodes from now on.
@@ -465,6 +527,115 @@ impl Engine {
         *anchor = next;
         finish_round(lane, &drafts[..accepted], next, on_token);
         Ok(())
+    }
+}
+
+impl Engine {
+    /// One decode step of each of `lanes` (each [`Lane::batchable`]), as the
+    /// one-token loop runs it: sample every lane's logits in flight, start
+    /// the next forward of each lane that goes on, then stream the tokens
+    /// (`on_token` gets the lane's index in `lanes`; `false` cancels it).
+    /// With two or more lanes going on and `batching` other than
+    /// [`DecodeBatching::Interleave`], those forwards are one
+    /// [`mtplx_qwen4::Model::forward_lanes`]. Returns the most lanes one of
+    /// the round's forwards ran: 0 when no lane goes on, 1 when they ran
+    /// alone.
+    ///
+    /// # Errors
+    ///
+    /// Fails for a lane that is not batchable, or when MLX fails; the lanes'
+    /// state is then undefined and their requests should fail.
+    pub fn one_token_round(
+        &self,
+        lanes: &mut [&mut Lane],
+        batching: DecodeBatching,
+        on_token: &mut dyn FnMut(usize, i64) -> bool,
+    ) -> Result<usize> {
+        if let Some(lane) = lanes.iter().find(|lane| !lane.batchable()) {
+            return Err(Error::Request(format!(
+                "a lane at token {} cannot join a one-token round",
+                lane.tokens.len()
+            )));
+        }
+        // (token, stop, full) of each lane.
+        let mut sampled = Vec::with_capacity(lanes.len());
+        for lane in lanes.iter_mut() {
+            let Path::OneToken {
+                sampler, logits, ..
+            } = &mut lane.path
+            else {
+                return Err(Error::Request("not a one-token lane".into()));
+            };
+            let current = logits
+                .take()
+                .ok_or_else(|| Error::Request("no forward in flight".into()))?;
+            if lane.trace {
+                lane.tops.push(top_logits(&current)?);
+            }
+            let token = sampler.sample(&current)?;
+            lane.tokens.push(token);
+            lane.first_token_at.get_or_insert_with(Instant::now);
+            let stop = lane.stop_ids.contains(&token);
+            let full = lane.tokens.len() >= lane.budget;
+            sampled.push((token, stop, full));
+        }
+        let going: Vec<usize> = sampled
+            .iter()
+            .enumerate()
+            .filter(|(_, (_, stop, full))| !stop && !full)
+            .map(|(index, _)| index)
+            .collect();
+        if going.len() < 2 || batching == DecodeBatching::Interleave {
+            for &index in &going {
+                let Path::OneToken { cache, logits, .. } = &mut lanes[index].path else {
+                    return Err(Error::Request("not a one-token lane".into()));
+                };
+                *logits = Some(self.step(sampled[index].0, cache, &mut |_, _| {})?);
+            }
+        } else {
+            let ids: Vec<i64> = going.iter().map(|&index| sampled[index].0).collect();
+            let batched = {
+                let mut caches: Vec<&mut Cache> = lanes
+                    .iter_mut()
+                    .enumerate()
+                    .filter(|(index, _)| going.contains(index))
+                    .filter_map(|(_, lane)| match &mut lane.path {
+                        Path::OneToken { cache, .. } => Some(cache),
+                        _ => None,
+                    })
+                    .collect();
+                let batched = {
+                    let _row_stable =
+                        (batching == DecodeBatching::RowStable).then(RowStable::enter);
+                    self.model.forward_lanes(&ids, &mut caches)?
+                };
+                async_eval(
+                    std::iter::once(&batched).chain(caches.iter().flat_map(|cache| cache.arrays())),
+                )?;
+                batched
+            };
+            for (row, &index) in (0i32..).zip(&going) {
+                if let Path::OneToken { logits, .. } = &mut lanes[index].path {
+                    *logits = Some(batched.index(row..row + 1));
+                }
+            }
+        }
+        for ((index, lane), &(token, stop, full)) in lanes.iter_mut().enumerate().zip(&sampled) {
+            if !on_token(index, token) {
+                lane.finish = Some(FinishReason::Cancelled);
+            } else if stop {
+                lane.finish = Some(FinishReason::Stop);
+            } else if full {
+                lane.finish = Some(FinishReason::Length);
+            }
+        }
+        Ok(
+            if going.len() < 2 || batching == DecodeBatching::Interleave {
+                usize::from(!going.is_empty())
+            } else {
+                going.len()
+            },
+        )
     }
 }
 

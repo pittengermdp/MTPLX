@@ -10,7 +10,8 @@ use std::time::{Duration, Instant};
 use anyhow::{Context as _, Result, bail};
 use clap::Args;
 use mtplx_engine::{
-    EngineConfig, EngineHandle, EngineState, Event, Priority, Request, SamplingParams,
+    DecodeBatching, EngineConfig, EngineHandle, EngineState, Event, Priority, Request,
+    SamplingParams,
 };
 use serde::Serialize;
 
@@ -44,9 +45,20 @@ pub struct ConcurrencyArgs {
     /// Serve greedy requests with block-drafter rounds this many rows wide.
     #[arg(long, default_value_t = 0, conflicts_with = "mtp_depth")]
     block_width: usize,
+    /// How decode rounds run one-token lanes: `interleave` (one forward per
+    /// lane), `row-stable` (one forward, solo numerics) or `stock` (one
+    /// forward, MLX's multi-row kernels). Default: the
+    /// `MTPLX_BATCHED_DECODE` and `MTPLX_ROW_STABLE_BATCHED_DECODE` switches.
+    #[arg(long, value_parser = parse_batching)]
+    batching: Option<DecodeBatching>,
     /// Write every request's tokens and timings here as JSON.
     #[arg(long)]
     json_out: Option<PathBuf>,
+}
+
+fn parse_batching(word: &str) -> std::result::Result<DecodeBatching, String> {
+    DecodeBatching::parse(word)
+        .ok_or_else(|| format!("{word:?}: expected interleave, row-stable or stock"))
 }
 
 /// One request of a run.
@@ -338,6 +350,7 @@ pub fn run(args: &ConcurrencyArgs) -> Result<()> {
         EngineConfig {
             mtp_depth: args.mtp_depth,
             block_width: args.block_width,
+            batching: args.batching.unwrap_or_else(DecodeBatching::from_env),
         },
     )
     .with_context(|| format!("starting the engine for {}", args.pack.display()))?;
@@ -361,11 +374,14 @@ pub fn run(args: &ConcurrencyArgs) -> Result<()> {
     print_run("concurrent", &concurrent);
     let status = handle.status();
     println!(
-        "scheduler: {} admitted, {} prefill chunks, {} decode rounds, {} prefill preemptions",
+        "scheduler: {} admitted, {} prefill chunks, {} decode rounds, {} prefill preemptions, \
+         {} batched forwards (largest {})",
         status.scheduler.admitted,
         status.scheduler.prefill_chunks,
         status.scheduler.decode_rounds,
-        status.scheduler.prefill_preemptions
+        status.scheduler.prefill_preemptions,
+        status.batched_forwards,
+        status.largest_batch
     );
     let report = Report {
         mtp_depth: args.mtp_depth,

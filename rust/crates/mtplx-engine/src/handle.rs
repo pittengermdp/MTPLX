@@ -21,8 +21,8 @@ use mtplx_mlx::mlx_rs;
 
 use crate::scheduler::{Action, LaneId, Policy, SchedulerConfig, SchedulerStats};
 use crate::{
-    Engine, Error, FinishReason, Generation, Lane, LaneMode, Priority, Result, Sampler,
-    SamplingParams, load_tokenizer,
+    DecodeBatching, Engine, Error, FinishReason, Generation, Lane, LaneMode, Priority, Result,
+    Sampler, SamplingParams, load_tokenizer,
 };
 
 /// What the engine reports while it serves a request.
@@ -112,6 +112,12 @@ pub struct EngineStatus {
     /// What the scheduler has done since start.
     #[serde(default)]
     pub scheduler: SchedulerStats,
+    /// Decode forwards that ran two or more one-token lanes at once.
+    #[serde(default)]
+    pub batched_forwards: u64,
+    /// The most lanes one decode forward has run.
+    #[serde(default)]
+    pub largest_batch: usize,
     /// The most tokens a context may hold.
     #[serde(default)]
     pub context_limit: Option<usize>,
@@ -143,6 +149,8 @@ pub struct EngineConfig {
     /// anchor and `block_width - 1` drafts) for greedy requests; 0 leaves it
     /// off. Only one of the two drafters can be on.
     pub block_width: usize,
+    /// How a decode round runs its one-token lanes' forwards.
+    pub batching: DecodeBatching,
 }
 
 enum Job {
@@ -190,6 +198,8 @@ impl EngineHandle {
             queued_requests: 0,
             active_requests: 0,
             scheduler: SchedulerStats::default(),
+            batched_forwards: 0,
+            largest_batch: 0,
             context_limit: None,
             mlx_active_bytes: None,
             mlx_peak_bytes: None,
@@ -354,6 +364,8 @@ struct Serving<'a> {
     next_id: u64,
     waiting: BTreeMap<LaneId, Request>,
     running: BTreeMap<LaneId, Running>,
+    batched_forwards: u64,
+    largest_batch: usize,
 }
 
 impl<'a> Serving<'a> {
@@ -367,6 +379,8 @@ impl<'a> Serving<'a> {
             next_id: 0,
             waiting: BTreeMap::new(),
             running: BTreeMap::new(),
+            batched_forwards: 0,
+            largest_batch: 0,
         }
     }
 
@@ -403,7 +417,19 @@ impl<'a> Serving<'a> {
             }
             Action::Decode(ids) => {
                 let started = Instant::now();
-                for &id in &ids {
+                let batch: Vec<LaneId> = if self.config.batching == DecodeBatching::Interleave {
+                    Vec::new()
+                } else {
+                    ids.iter()
+                        .copied()
+                        .filter(|id| self.running.get(id).is_some_and(|r| r.lane.batchable()))
+                        .collect()
+                };
+                let batch = if batch.len() >= 2 { batch } else { Vec::new() };
+                if !batch.is_empty() {
+                    self.step_batch(&batch);
+                }
+                for &id in ids.iter().filter(|id| !batch.contains(id)) {
                     self.step_lane(id);
                 }
                 self.policy.decode_ran(&ids, started.elapsed(), self.now());
@@ -529,6 +555,56 @@ impl<'a> Serving<'a> {
         }
     }
 
+    /// One decode step of the one-token lanes `ids` together, with one
+    /// forward for those that go on. A failure fails every request in it.
+    fn step_batch(&mut self, ids: &[LaneId]) {
+        let engine = self.engine;
+        let batching = self.config.batching;
+        let mut order = Vec::with_capacity(ids.len());
+        let mut lanes = Vec::with_capacity(ids.len());
+        let mut sinks = Vec::with_capacity(ids.len());
+        for (id, running) in &mut self.running {
+            if ids.contains(id) {
+                let Running { lane, sink, .. } = running;
+                order.push(*id);
+                lanes.push(lane);
+                sinks.push(sink);
+            }
+        }
+        let stepped = engine.one_token_round(&mut lanes, batching, &mut |index, token| {
+            sinks
+                .get_mut(index)
+                .is_some_and(|sink| sink(Event::Token(token)))
+        });
+        drop(lanes);
+        match stepped {
+            Ok(rows) => {
+                if rows >= 2 {
+                    self.batched_forwards += 1;
+                }
+                self.largest_batch = self.largest_batch.max(rows);
+                for id in order {
+                    if self
+                        .running
+                        .get(&id)
+                        .is_some_and(|running| running.lane.finished().is_some())
+                    {
+                        self.finish(id);
+                    }
+                }
+            }
+            Err(error) => {
+                let message = error.to_string();
+                for id in order {
+                    if let Some(mut running) = self.running.remove(&id) {
+                        self.policy.remove(id, true);
+                        (running.sink)(Event::Failed(message.clone()));
+                    }
+                }
+            }
+        }
+    }
+
     /// Hand a finished or cancelled lane's generation to its listener.
     fn finish(&mut self, id: LaneId) {
         let Some(running) = self.running.remove(&id) else {
@@ -575,6 +651,8 @@ impl<'a> Serving<'a> {
             s.active_requests = self.running.len();
             s.active_generated_tokens = busy.then_some(active);
             s.scheduler = self.policy.stats();
+            s.batched_forwards = self.batched_forwards;
+            s.largest_batch = self.largest_batch;
         });
     }
 }

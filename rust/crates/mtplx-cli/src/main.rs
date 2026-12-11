@@ -109,6 +109,7 @@ fn main() -> Result<()> {
             mtplx_engine::EngineConfig {
                 mtp_depth,
                 block_width,
+                batching: mtplx_engine::DecodeBatching::from_env(),
             },
         ),
         Command::Parity(args) => parity::run(&args),

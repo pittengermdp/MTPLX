@@ -299,12 +299,8 @@ impl Engine {
 /// `MTPLX_ROW_STABLE_GREEDY_VERIFY` is `0`, `false`, `no` or `off` (Python's
 /// switch for diagnostics).
 pub(crate) fn row_stable_verify() -> Option<RowStable> {
-    static ENABLED: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
-        std::env::var("MTPLX_ROW_STABLE_GREEDY_VERIFY").map_or(true, |raw| {
-            let raw = raw.trim().to_lowercase();
-            raw.is_empty() || !["0", "false", "no", "off"].contains(&raw.as_str())
-        })
-    });
+    static ENABLED: std::sync::LazyLock<bool> =
+        std::sync::LazyLock::new(|| crate::switch_on("MTPLX_ROW_STABLE_GREEDY_VERIFY"));
     ENABLED.then(RowStable::enter)
 }
 
