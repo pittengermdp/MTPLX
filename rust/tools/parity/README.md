@@ -66,13 +66,22 @@ From the repository root, with the runtime venv's Python. `P` is the pack and
    and stop ids):
 
    ```bash
-   cd rust
-   cargo build --release -p mtplx-cli
-   ./target/release/mtplx-rs parity --pack "$P" --reference "$O/py-stock.json" \
+   # Build from rust/: cargo reads rust/.cargo/config.toml (the prebuilt MLX) from
+   # the working directory. Take the binary from cargo's own target directory: a
+   # global or CARGO_TARGET_DIR setting moves it, and a binary left in
+   # rust/target/release would then be a stale build. In a target directory that
+   # several worktrees share, release/mtplx-rs is whichever built last, so build
+   # right before a run, as this line does.
+   B="$(cd rust && cargo build --release -p mtplx-cli >&2 &&
+       cargo metadata --format-version 1 --no-deps |
+       python3 -c 'import json, sys; print(json.load(sys.stdin)["target_directory"])')/release/mtplx-rs"
+   "$B" parity --pack "$P" --reference "$O/py-stock.json" \
        --out "$O/rs.json" --max-tokens 128 --trace
-   ./target/release/mtplx-rs compare --reference "$O/py-stock.json" --candidate "$O/rs.json"
-   ./target/release/mtplx-rs compare --reference "$O/py-default.json" --candidate "$O/rs.json"
+   "$B" compare --reference "$O/py-stock.json" --candidate "$O/rs.json"
+   "$B" compare --reference "$O/py-default.json" --candidate "$O/rs.json"
    ```
+
+   The later sections use the same `$B`.
 
 `compare` prints, per case, whether the token ids are identical and, if not, the
 first divergent step, both runtimes' picks and the reference's top-1/top-2 margin
@@ -100,12 +109,12 @@ set -a; . rust/tools/parity/stock.env; . rust/tools/parity/stock-mtp.env; set +a
 set -a; . rust/tools/parity/stock.env; . rust/tools/parity/stock-block.env; set +a   # a fresh shell
 ... reference.py ... --out "$O/py-block8.json" --max-tokens 128 --only-model-cases --block-width 8
 # Rust
-./target/release/mtplx-rs parity --pack "$P" --reference "$O/py-stock.json" \
+"$B" parity --pack "$P" --reference "$O/py-stock.json" \
     --out "$O/rs-mtp3.json" --max-tokens 128 --mtp-depth 3
-./target/release/mtplx-rs parity --pack "$P" --reference "$O/py-stock.json" \
+"$B" parity --pack "$P" --reference "$O/py-stock.json" \
     --out "$O/rs-block8.json" --max-tokens 128 --block-width 8
-./target/release/mtplx-rs compare --reference "$O/py-stock.json" --candidate "$O/rs-mtp3.json"
-./target/release/mtplx-rs compare --reference "$O/py-mtp3.json" --candidate "$O/rs-mtp3.json"
+"$B" compare --reference "$O/py-stock.json" --candidate "$O/rs-mtp3.json"
+"$B" compare --reference "$O/py-mtp3.json" --candidate "$O/rs-mtp3.json"
 ```
 
 To see why two runs part, trace both: `--trace` on `reference.py` records every
@@ -116,7 +125,7 @@ the one-token rows (the traced stock AR file):
 
 ```bash
 ... reference.py ... --out "$O/py-mtp3-trace.json" --only-model-cases --mtp-depth 3 --trace
-./target/release/mtplx-rs parity --pack "$P" --reference "$O/py-stock.json" \
+"$B" parity --pack "$P" --reference "$O/py-stock.json" \
     --out "$O/rs-mtp3-trace.json" --mtp-depth 3 --trace
 python rust/tools/parity/compare_rounds.py --ar "$O/py-stock.json" \
     --python "$O/py-mtp3-trace.json" --rust "$O/rs-mtp3-trace.json"
@@ -138,7 +147,7 @@ compare them:
 # Python (stock arm)
 ... reference.py ... --dump-dir "$O/py-dump" --dump-case single-user --dump-forwards 4
 # Rust
-./target/release/mtplx-rs parity ... --dump-dir "$O/rs-dump" --dump-case single-user --dump-forwards 4
+"$B" parity ... --dump-dir "$O/rs-dump" --dump-case single-user --dump-forwards 4
 python rust/tools/parity/compare_dumps.py "$O/py-dump" "$O/rs-dump"
 ```
 
