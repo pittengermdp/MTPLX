@@ -120,9 +120,22 @@ impl Rope {
         Ok(Self { inv_freq })
     }
 
-    /// `_rope_cos_sin(positions, inv_freq, 1.0)` for `start..start + rows`.
+    /// `_rope_cos_sin(positions, inv_freq, 1.0)` for `start..start + rows`:
+    /// `[rows, rotary_dim]` each.
     fn cos_sin(&self, start: i32, rows: i32) -> Result<(Array, Array)> {
-        let positions = arange::<_, i32>(start, start + rows, 1)?;
+        self.cos_sin_of(&arange::<_, i32>(start, start + rows, 1)?)
+    }
+
+    /// [`Rope::cos_sin`] at each of `positions`, one row each: the same
+    /// elementwise ops on the same values, so row `i` equals
+    /// `cos_sin(positions[i], 1)` bit for bit.
+    fn cos_sin_at(&self, positions: &[i32]) -> Result<(Array, Array)> {
+        let count = i32::try_from(positions.len())
+            .map_err(|_| Error::Config(format!("{} positions", positions.len())))?;
+        self.cos_sin_of(&Array::from_slice(positions, &[count]))
+    }
+
+    fn cos_sin_of(&self, positions: &Array) -> Result<(Array, Array)> {
         let angles = positions
             .as_dtype(Dtype::Float32)?
             .expand_dims(-1)?
@@ -132,21 +145,21 @@ impl Rope {
     }
 }
 
-/// `_apply_partial_rope(x, cos, sin)` for `x` of `[B, S, heads, head_dim]`.
+/// `_apply_partial_rope(x, cos, sin)` for `x` of `[B, S, heads, head_dim]`,
+/// with `cos` and `sin` shaped to broadcast over it (`[S, 1, rot]` for one
+/// sequence, `[B, 1, 1, rot]` for one row of each lane).
 fn apply_partial_rope(x: &Array, cos: &Array, sin: &Array) -> Result<Array> {
-    let rot = cos.shape()[1];
+    let rot = cos.shape()[cos.ndim() - 1];
     let half = rot / 2;
     let x_rope = x.index((.., .., .., ..rot));
     let x_pass = x.index((.., .., .., rot..));
     let x1 = x_rope.index((.., .., .., ..half));
     let x2 = x_rope.index((.., .., .., half..));
     let rotated = concatenate(&[&x2.negative()?, &x1], -1)?;
-    let cos = cos.expand_dims(1)?;
-    let sin = sin.expand_dims(1)?;
     let turned = x_rope
         .as_dtype(Dtype::Float32)?
-        .multiply(&cos)?
-        .add(rotated.as_dtype(Dtype::Float32)?.multiply(&sin)?)?
+        .multiply(cos)?
+        .add(rotated.as_dtype(Dtype::Float32)?.multiply(sin)?)?
         .as_dtype(x.dtype())?;
     Ok(concatenate(&[&turned, &x_pass], -1)?)
 }
@@ -196,32 +209,10 @@ impl Attention {
     pub fn forward(&self, x: &Array, rope: &Rope, cache: &mut KvCache) -> Result<Array> {
         let (batch, rows) = (x.shape()[0], x.shape()[1]);
         let start = cache.offset;
-        if start + rows > DENSE_CONTEXT_LIMIT {
-            return Err(Error::Unsupported(format!(
-                "a context of {} tokens: the dense attention path serves up to {DENSE_CONTEXT_LIMIT} \
-                 (sparse QSA attention comes in a later phase)",
-                start + rows
-            )));
-        }
-        let q = self
-            .q_proj
-            .forward(x)?
-            .reshape(&[batch, rows, self.heads, -1])?;
-        let halves = split_equal(&q, 2, -1)?;
-        let (q, gate_heads) = (&halves[0], &halves[1]);
-        let gate = gate_heads.reshape(&[batch, rows, -1])?;
-        let k = self
-            .k_proj
-            .forward(x)?
-            .reshape(&[batch, rows, self.kv_heads, -1])?;
-        let v = self
-            .v_proj
-            .forward(x)?
-            .reshape(&[batch, rows, self.kv_heads, -1])?;
-        let eps = narrow(self.eps);
-        let q = rms_norm(q, Some(&self.q_norm), eps)?;
-        let k = rms_norm(&k, Some(&self.k_norm), eps)?;
+        check_context(start + rows)?;
+        let (q, gate, k, v) = self.project(x)?;
         let (cos, sin) = rope.cos_sin(start, rows)?;
+        let (cos, sin) = (cos.expand_dims(1)?, sin.expand_dims(1)?);
         let q = apply_partial_rope(&q, &cos, &sin)?.transpose_axes(&[0, 2, 1, 3])?;
         let k = apply_partial_rope(&k, &cos, &sin)?.transpose_axes(&[0, 2, 1, 3])?;
         let v = v.transpose_axes(&[0, 2, 1, 3])?;
@@ -264,21 +255,147 @@ impl Attention {
         } else {
             scaled_dot_product_attention(&q, &keys, &values, scale, None, None)?
         };
+        self.output(&out, &gate, batch, rows)
+    }
+
+    /// One new row of each lane: `x` is `[lanes, 1, hidden]`, batch row `b`
+    /// lane `b`, whose cache is `caches[b]`. The projections and norms run
+    /// over every lane at once, the rotary embedding at each lane's own position; each lane's
+    /// keys and values go to its own cache, and it attends over its own keys
+    /// only, with the one-row kernel its own decode would use.
+    ///
+    /// # Errors
+    ///
+    /// Fails for other than one row per lane, past [`DENSE_CONTEXT_LIMIT`],
+    /// or when MLX rejects a shape.
+    pub fn forward_lanes(
+        &self,
+        x: &Array,
+        rope: &Rope,
+        caches: &mut [&mut KvCache],
+    ) -> Result<Array> {
+        let (batch, rows) = (x.shape()[0], x.shape()[1]);
+        if rows != 1 || usize::try_from(batch).ok() != Some(caches.len()) {
+            return Err(Error::Config(format!(
+                "a lanes forward takes one row per lane: {batch} x {rows} rows for {} lanes",
+                caches.len()
+            )));
+        }
+        let offsets: Vec<i32> = caches.iter().map(|cache| cache.offset).collect();
+        check_context(offsets.iter().max().map_or(0, |&longest| longest + 1))?;
+        let (q, gate, k, v) = self.project(x)?;
+        let (cos, sin) = rope.cos_sin_at(&offsets)?;
+        let (cos, sin) = (
+            cos.reshape(&[batch, 1, 1, -1])?,
+            sin.reshape(&[batch, 1, 1, -1])?,
+        );
+        let q = apply_partial_rope(&q, &cos, &sin)?.transpose_axes(&[0, 2, 1, 3])?;
+        let k = apply_partial_rope(&k, &cos, &sin)?.transpose_axes(&[0, 2, 1, 3])?;
+        let v = v.transpose_axes(&[0, 2, 1, 3])?;
+        let scale = narrow(inv_sqrt(self.head_dim));
+        let per_lane = caches
+            .iter_mut()
+            .zip(0i32..)
+            .map(|(cache, lane)| {
+                let (keys, values) =
+                    cache.update_and_fetch(&k.index(lane..lane + 1), &v.index(lane..lane + 1))?;
+                Ok(scaled_dot_product_attention(
+                    q.index(lane..lane + 1),
+                    &keys,
+                    &values,
+                    scale,
+                    None,
+                    None,
+                )?)
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let out = concatenate(&per_lane.iter().collect::<Vec<_>>(), 0)?;
+        self.output(&out, &gate, batch, rows)
+    }
+
+    /// The projections and norms of `x` (`[B, S, hidden]`): the queries,
+    /// the output gate `[B, S, heads * head_dim]`, the keys and the values,
+    /// the heads on axis 2.
+    fn project(&self, x: &Array) -> Result<(Array, Array, Array, Array)> {
+        let (batch, rows) = (x.shape()[0], x.shape()[1]);
+        let q = self
+            .q_proj
+            .forward(x)?
+            .reshape(&[batch, rows, self.heads, -1])?;
+        let halves = split_equal(&q, 2, -1)?;
+        let (q, gate_heads) = (&halves[0], &halves[1]);
+        let gate = gate_heads.reshape(&[batch, rows, -1])?;
+        let k = self
+            .k_proj
+            .forward(x)?
+            .reshape(&[batch, rows, self.kv_heads, -1])?;
+        let v = self
+            .v_proj
+            .forward(x)?
+            .reshape(&[batch, rows, self.kv_heads, -1])?;
+        let eps = narrow(self.eps);
+        let q = rms_norm(q, Some(&self.q_norm), eps)?;
+        let k = rms_norm(&k, Some(&self.k_norm), eps)?;
+        Ok((q, gate, k, v))
+    }
+
+    /// The attention output `[B, heads, S, head_dim]`, gated and projected.
+    fn output(&self, out: &Array, gate: &Array, batch: i32, rows: i32) -> Result<Array> {
         let out = out
             .transpose_axes(&[0, 2, 1, 3])?
             .reshape(&[batch, rows, -1])?;
-        let out = out.multiply(sigmoid(&gate)?)?;
+        let out = out.multiply(sigmoid(gate)?)?;
         self.o_proj.forward(&out).map_err(Into::into)
     }
 }
 
+/// Refuse a context past [`DENSE_CONTEXT_LIMIT`].
+fn check_context(tokens: i32) -> Result<()> {
+    if tokens > DENSE_CONTEXT_LIMIT {
+        return Err(Error::Unsupported(format!(
+            "a context of {tokens} tokens: the dense attention path serves up to \
+             {DENSE_CONTEXT_LIMIT} (sparse QSA attention comes in a later phase)"
+        )));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
-    use super::KvCache;
+    use super::{KvCache, Rope, apply_partial_rope};
     use crate::Result;
     use mtplx_mlx::mlx_rs::Array;
     use mtplx_mlx::mlx_rs::ops::indexing::IndexOp;
     use mtplx_mlx::mlx_rs::ops::{arange, concatenate};
+
+    #[test]
+    fn rope_at_lane_positions_equals_each_lanes_own_rope() -> Result<()> {
+        let rope = Rope::new(10_000_000.0, "default", 64)?;
+        let positions = [0, 3, 511, 2047];
+        let x = arange::<_, f32>(0, 4 * 2 * 256, 1)?
+            .divide(Array::from_f32(997.0))?
+            .sin()?
+            .as_dtype(mtplx_mlx::mlx_rs::Dtype::Bfloat16)?
+            .reshape(&[4, 1, 2, 256])?;
+        let (cos, sin) = rope.cos_sin_at(&positions)?;
+        let lanes = apply_partial_rope(
+            &x,
+            &cos.reshape(&[4, 1, 1, -1])?,
+            &sin.reshape(&[4, 1, 1, -1])?,
+        )?;
+        for (lane, &start) in (0i32..).zip(&positions) {
+            let (cos, sin) = rope.cos_sin(start, 1)?;
+            let own = apply_partial_rope(
+                &x.index(lane..lane + 1),
+                &cos.expand_dims(1)?,
+                &sin.expand_dims(1)?,
+            )?;
+            let got = lanes.index(lane..lane + 1);
+            assert_eq!(got.shape(), own.shape());
+            assert!(got.eq_exact(&own)?, "lane at {start}");
+        }
+        Ok(())
+    }
 
     /// `[1, 2, rows, 4]` holding the values `8 * start ..` in order.
     fn block(start: i32, rows: i32) -> Result<Array> {

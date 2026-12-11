@@ -37,6 +37,78 @@ pub struct PleCache {
     captured: Option<PleCapture>,
 }
 
+impl PleCache {
+    /// One cache holding the lanes' caches, batch = lanes in order: their
+    /// short-conv tails stacked along batch and their id histories as the
+    /// batch's rows, for one forward over a new row of each.
+    ///
+    /// # Errors
+    ///
+    /// Fails for no lanes, for a lane that has not run a forward yet, or for
+    /// one capturing for a commit.
+    pub(crate) fn stack<'a>(caches: impl IntoIterator<Item = &'a PleCache>) -> Result<Self> {
+        let mut conv = Vec::new();
+        let mut history = Vec::new();
+        for cache in caches {
+            if cache.capture {
+                return Err(Error::Config(
+                    "a lane forward cannot capture for a commit".into(),
+                ));
+            }
+            let (Some(lane_conv), Some(lane_history)) =
+                (cache.conv.as_ref(), cache.history.as_ref())
+            else {
+                return Err(Error::Config(
+                    "a lane has no PLE state: it has not prefilled".into(),
+                ));
+            };
+            conv.push(lane_conv);
+            history.extend(lane_history.iter().cloned());
+        }
+        if conv.is_empty() {
+            return Err(Error::Config("no lanes to stack".into()));
+        }
+        if history.len() != conv.len() {
+            return Err(Error::Config(
+                "a lane's PLE history holds other than one row".into(),
+            ));
+        }
+        Ok(Self {
+            conv: Some(concatenate(&conv, 0)?),
+            history: Some(history),
+            capture: false,
+            captured: None,
+        })
+    }
+
+    /// Give each lane its batch row of this stacked cache, in the order
+    /// [`PleCache::stack`] took them.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the lanes do not match the stacked batch.
+    pub(crate) fn split_into<'a>(
+        self,
+        caches: impl ExactSizeIterator<Item = &'a mut PleCache>,
+    ) -> Result<()> {
+        let (Some(conv), Some(history)) = (self.conv, self.history) else {
+            return Err(Error::Config("the stacked PLE cache is empty".into()));
+        };
+        if history.len() != caches.len() {
+            return Err(Error::Config(format!(
+                "{} lanes for a batch of {}",
+                caches.len(),
+                history.len()
+            )));
+        }
+        for ((row, cache), lane_history) in (0i32..).zip(caches).zip(history) {
+            cache.conv = Some(crate::gdn::batch_row(&conv, row));
+            cache.history = Some(vec![lane_history]);
+        }
+        Ok(())
+    }
+}
+
 /// What a verify forward read and wrote, so that a commit can keep any
 /// prefix of its rows.
 struct PleCapture {
@@ -454,7 +526,35 @@ impl Ple {
 
 #[cfg(test)]
 mod tests {
-    use super::NgramHash;
+    use super::{NgramHash, PleCache};
+    use mtplx_mlx::mlx_rs::ops::arange;
+
+    fn lane(seed: i32) -> crate::Result<PleCache> {
+        Ok(PleCache {
+            conv: Some(arange::<_, f32>(seed, seed + 12, 1)?.reshape(&[1, 2, 6])?),
+            history: Some(vec![vec![i64::from(seed), i64::from(seed) + 1]]),
+            ..PleCache::default()
+        })
+    }
+
+    #[test]
+    fn stacking_then_splitting_gives_each_lane_its_conv_and_history() -> crate::Result<()> {
+        let originals = [lane(0)?, lane(50)?];
+        let stacked = PleCache::stack(&originals)?;
+        assert_eq!(stacked.history.as_ref().map(Vec::len), Some(2));
+        let mut lanes = [PleCache::default(), PleCache::default()];
+        stacked.split_into(lanes.iter_mut())?;
+        for (lane, original) in lanes.iter().zip(&originals) {
+            assert_eq!(lane.history, original.history);
+            let (Some(got), Some(want)) = (&lane.conv, &original.conv) else {
+                panic!("a split lane lost its conv tail");
+            };
+            assert_eq!(got.shape(), want.shape());
+            assert!(got.eq_exact(want)?);
+        }
+        assert!(PleCache::stack(&[lane(0)?, PleCache::default()]).is_err());
+        Ok(())
+    }
 
     fn hash() -> NgramHash {
         NgramHash {

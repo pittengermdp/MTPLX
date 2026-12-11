@@ -92,6 +92,11 @@ impl Cache {
         }
     }
 
+    /// Every array the cache holds, to evaluate with others.
+    pub fn arrays(&self) -> impl Iterator<Item = &Array> {
+        self.layers.iter().flat_map(LayerCache::arrays)
+    }
+
     /// Evaluate every array the cache holds.
     ///
     /// # Errors
@@ -153,6 +158,19 @@ pub struct Model {
     table: Option<NgramTable>,
     mtp: Option<MtpHead>,
     drafter: Option<BlockDrafter>,
+}
+
+/// The caches one forward reads and writes: one sequence's, or one new row
+/// of each of several lanes (batch = lanes, in order).
+enum Caches<'a, 'b> {
+    One(&'a mut Cache),
+    Lanes(&'a mut [&'b mut Cache]),
+}
+
+/// [`Caches`] at one layer.
+enum LayerCaches<'a, 'b> {
+    One(&'a mut LayerCache),
+    Lanes(&'a mut [&'b mut LayerCache]),
 }
 
 /// What [`Model::load`] left out of the pack, for a load report.
@@ -380,8 +398,13 @@ impl Model {
             .ok_or_else(|| Error::Config("the MTP head is not loaded".into()))?;
         let embedded = self.embed.forward(tokens)?;
         let fused = head.fuse(widened, &embedded)?;
-        let (stream, _) =
-            self.layer_forward(&head.layer, fused, &[], &mut cache.layer, &mut |_, _| {})?;
+        let (stream, _) = self.layer_forward(
+            &head.layer,
+            fused,
+            &[],
+            LayerCaches::One(&mut cache.layer),
+            &mut |_, _| {},
+        )?;
         let logits = if logits {
             Some(self.lm_head.forward(&head.mixer.mix_only(&stream)?)?)
         } else {
@@ -466,7 +489,46 @@ impl Model {
         logits_keep: Option<i32>,
         observe: &mut dyn FnMut(&str, &Array),
     ) -> Result<Option<Array>> {
-        Ok(self.run(ids, cache, logits_keep, observe, &[])?.logits)
+        Ok(self
+            .run(ids, &mut Caches::One(cache), logits_keep, observe, &[])?
+            .logits)
+    }
+
+    /// One forward over one new token of each lane: `ids[b]` follows what
+    /// `caches[b]` holds. Return the logits `[lanes, 1, vocab]`, row `b` lane
+    /// `b`'s.
+    ///
+    /// Row-wise work (embedding, hyper-connections, projections, experts,
+    /// head) runs over every lane at once. Each lane's GDN and PLE states are
+    /// stacked along the batch axis for the layer's forward and split back
+    /// after it; each lane's attention writes and reads only its own keys.
+    /// Under [`mtplx_mlx::RowStable`] it is built so that every row's logits
+    /// equal its lane's own [`Model::forward`] of that token, bit for bit
+    /// (`mtplx-rs concurrency` checks the tokens on a pack).
+    ///
+    /// # Errors
+    ///
+    /// Fails for no lanes, `ids` and `caches` of other lengths, a lane that
+    /// has not prefilled or is capturing for a commit, a context past the
+    /// dense attention limit, or when MLX fails.
+    pub fn forward_lanes(&self, ids: &[i64], caches: &mut [&mut Cache]) -> Result<Array> {
+        if ids.is_empty() || ids.len() != caches.len() {
+            return Err(Error::Config(format!(
+                "{} tokens for {} lanes",
+                ids.len(),
+                caches.len()
+            )));
+        }
+        let rows: Vec<Vec<i64>> = ids.iter().map(|&id| vec![id]).collect();
+        self.run(
+            &rows,
+            &mut Caches::Lanes(caches),
+            Some(1),
+            &mut |_, _| {},
+            &[],
+        )?
+        .logits
+        .ok_or_else(|| Error::Config("the lanes forward returned no logits".into()))
     }
 
     /// [`Model::forward`] that also returns the widened stream after the last
@@ -498,7 +560,7 @@ impl Model {
         logits_keep: Option<i32>,
         observe: &mut dyn FnMut(&str, &Array),
     ) -> Result<(Option<Array>, Array)> {
-        let pass = self.run(ids, cache, logits_keep, observe, &[])?;
+        let pass = self.run(ids, &mut Caches::One(cache), logits_keep, observe, &[])?;
         Ok((pass.logits, pass.hidden))
     }
 
@@ -519,7 +581,7 @@ impl Model {
         let drafter = self.drafter()?;
         let pass = self.run(
             ids,
-            cache,
+            &mut Caches::One(cache),
             logits_keep,
             &mut |_, _| {},
             &drafter.spec.tap_layers,
@@ -533,7 +595,7 @@ impl Model {
     fn run(
         &self,
         ids: &[Vec<i64>],
-        cache: &mut Cache,
+        caches: &mut Caches<'_, '_>,
         logits_keep: Option<i32>,
         observe: &mut dyn FnMut(&str, &Array),
         tap_layers: &[usize],
@@ -560,11 +622,23 @@ impl Model {
         let mut hidden = tile(&embedded, &[1, 1, self.config.text.hc_count])?;
         observe("layer_in_0", &hidden);
         let mut tapped: Vec<(usize, Array)> = Vec::new();
-        for (index, (layer, layer_cache)) in
-            self.layers.iter().zip(cache.layers.iter_mut()).enumerate()
-        {
+        for (index, layer) in self.layers.iter().enumerate() {
+            let missing = || Error::Config(format!("a cache has no layer {index}"));
+            let mut lane_layers: Vec<&mut LayerCache>;
+            let layer_caches = match caches {
+                Caches::One(cache) => {
+                    LayerCaches::One(cache.layers.get_mut(index).ok_or_else(missing)?)
+                }
+                Caches::Lanes(lanes) => {
+                    lane_layers = lanes
+                        .iter_mut()
+                        .map(|cache| cache.layers.get_mut(index).ok_or_else(missing))
+                        .collect::<Result<_>>()?;
+                    LayerCaches::Lanes(&mut lane_layers)
+                }
+            };
             let (next, mixed) =
-                self.layer_forward(layer, hidden, ids, layer_cache, &mut |name, array| {
+                self.layer_forward(layer, hidden, ids, layer_caches, &mut |name, array| {
                     observe(&format!("layer_{index:02}.{name}"), array);
                 })?;
             if let Some(tap) = index.checked_sub(1).filter(|tap| tap_layers.contains(tap)) {
@@ -612,18 +686,41 @@ impl Model {
         layer: &Layer,
         hidden: Array,
         ids: &[Vec<i64>],
-        cache: &mut LayerCache,
+        mut caches: LayerCaches<'_, '_>,
         observe: &mut dyn FnMut(&str, &Array),
     ) -> Result<(Array, Array)> {
-        let hidden = match (&layer.ple, &self.table) {
-            (Some(ple), Some(table)) => ple.forward(&hidden, ids, table, &mut cache.ple)?,
+        let hidden = match (&layer.ple, &self.table, &mut caches) {
+            (Some(ple), Some(table), LayerCaches::One(cache)) => {
+                ple.forward(&hidden, ids, table, &mut cache.ple)?
+            }
+            (Some(ple), Some(table), LayerCaches::Lanes(lanes)) => {
+                let mut stacked = PleCache::stack(lanes.iter().map(|lane| &lane.ple))?;
+                let out = ple.forward(&hidden, ids, table, &mut stacked)?;
+                stacked.split_into(lanes.iter_mut().map(|lane| &mut lane.ple))?;
+                out
+            }
             _ => hidden,
         };
         let read = layer.attn_hc.read(hidden)?;
         observe("mixer_in", &read.mixed);
-        let block = match &layer.mixer {
-            Mixer::Linear(gdn) => gdn.forward(&read.mixed, &mut cache.gdn)?,
-            Mixer::Full(attn) => attn.forward(&read.mixed, &self.rope, &mut cache.kv)?,
+        let block = match (&layer.mixer, &mut caches) {
+            (Mixer::Linear(gdn), LayerCaches::One(cache)) => {
+                gdn.forward(&read.mixed, &mut cache.gdn)?
+            }
+            (Mixer::Linear(gdn), LayerCaches::Lanes(lanes)) => {
+                let mut stacked = GdnCache::stack(lanes.iter().map(|lane| &lane.gdn))?;
+                let out = gdn.forward(&read.mixed, &mut stacked)?;
+                stacked.split_into(lanes.iter_mut().map(|lane| &mut lane.gdn))?;
+                out
+            }
+            (Mixer::Full(attn), LayerCaches::One(cache)) => {
+                attn.forward(&read.mixed, &self.rope, &mut cache.kv)?
+            }
+            (Mixer::Full(attn), LayerCaches::Lanes(lanes)) => {
+                let mut kvs: Vec<&mut KvCache> =
+                    lanes.iter_mut().map(|lane| &mut lane.kv).collect();
+                attn.forward_lanes(&read.mixed, &self.rope, &mut kvs)?
+            }
         };
         observe("mixer", &block);
         let mixed = read.mixed.clone();
