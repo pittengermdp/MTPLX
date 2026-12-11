@@ -4,6 +4,14 @@ All notable user-facing changes to MTPLX. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+
+- **Qwen4-35B-A3B long prompts use the sparse prefill kernel on M1 to M4.** The vendored sparse-GQA kernel was built only for Flash-Next's attention layout (24 query heads, 12 per KV head), so every Qwen4-35B-A3B chunk (16 query heads, 8 per KV head) whose history passed 32,768 tokens fell back to the dense mask (`qsa_prefill_dense_mask`). The extension now carries both layouts, and the readiness proof runs per element type and layout, so a proven Flash-Next pipeline no longer stands in for a Qwen4 one. On an M2 Max (96 GB) with the FP16 pack, three fresh prompts of 41,000 to 47,000 tokens prefilled at 930, 930 and 917 tok/s instead of 788, 796 and 830, with the first token 9.1, 8.5 and 4.7 s sooner; 190 chunks ran on the kernel and none on the dense mask, where 3.0.0 sent all 190 to the dense mask. M5 GPUs use their own sparse lane and were not affected. Rebuilding the extension needs Xcode's Metal Toolchain (`xcodebuild -downloadComponent MetalToolchain`).
+- **The FP16 Qwen4 pack saves each turn's final state on M1 and M2.** The one-row hyper-connection read launched 512 threads, but on an M2 Max its float16 pipeline allows 448 (and the pending form 384). The device check dispatched the bfloat16 pipelines of Flash-Next's geometry, which allow 896, so it passed, and the end-of-turn capture then failed on 20 of 21 turns (`block-drafter final-state capture failed ... (448)`), skipping the session-bank commit: the next turn resumed from the prompt saved before the answer and read the answer again. The read's first kernel now launches 256 threads below a 1,024-thread cap, which gives the same bits because its reduction keeps the 1,024-thread order, and the check dispatches the model's own geometry in its own element type. On the M2 Max, no capture failed, and a follow-up to a 22,500-token turn resumed after the answer (22,466 of 22,486 tokens cached; first token in 0.25 to 0.64 s), where 3.0.0 resumed before it. The launch cut `hc_v3_pending` now proves itself on M2 instead of being declined.
+- Tests that assumed an M3 or later GPU no longer fail on M1/M2: the verify-width read's direct kernel tests are skipped where the route keeps the stock chain, as their neighbours already were, and the norm thread-count test states its 1,024-thread cap.
+
 ## [2.13.3] - 2026-11-24
 
 120 Hz streaming, 30 Hz Performance mode, faster Inkling 2 Mini copy-heavy code turns, M2 Max cold long-prompt stability (#422; M1 hardware confirmation pending), M5 Ultra Flash-Next speedup (#682), stepped Smart cooling, smaller-Mac memory headroom, app/settings fixes, Qwen 3.5 embeddings (#712), and local cache reuse. The full notes: [docs/releases/v2.13.3.md](docs/releases/v2.13.3.md).
