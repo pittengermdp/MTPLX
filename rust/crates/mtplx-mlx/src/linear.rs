@@ -1,10 +1,57 @@
-//! The three projection kinds a quantized MLX pack holds.
+//! The three projection kinds a quantized MLX pack holds, and the row-stable
+//! mode greedy verify forwards run [`QuantizedLinear`] in.
+
+use std::cell::Cell;
 
 use mlx_rs::Array;
 use mlx_rs::error::Exception;
-use mlx_rs::ops::{GatherQmmOptions, QuantizedMatmulOptions, gather_qmm, matmul, quantized_matmul};
+use mlx_rs::ops::indexing::IndexOp;
+use mlx_rs::ops::{
+    GatherQmmOptions, QuantizedMatmulOptions, concatenate, gather_qmm, matmul, quantized_matmul,
+};
 
 use crate::Result;
+
+thread_local! {
+    static ROW_STABLE: Cell<bool> = const { Cell::new(false) };
+}
+
+/// While a guard is alive on this thread, [`QuantizedLinear::forward`] computes
+/// an input of more than one row one row at a time, as `mtplx.row_stable_verify`
+/// does for greedy verify forwards (`row_stable_verify(temperature <= 0)`).
+///
+/// On MLX 0.32.2 `quantized_matmul` runs `qmv` for one row and `qmv_wide` for 2
+/// to 24 rows, which accumulates in another order and drifts from the one-row
+/// result; one-row calls keep every verify row equal to the one-token decode's.
+/// Only graph building reads the mode, so a guard must cover the forward call;
+/// evaluation may happen after it drops. `gather_qmm` (the experts) is not
+/// affected, as Python's hook does not touch it.
+#[derive(Debug)]
+#[must_use = "the mode ends when the guard drops"]
+pub struct RowStable {
+    previous: bool,
+}
+
+impl RowStable {
+    /// Turn the mode on until the guard drops.
+    pub fn enter() -> Self {
+        Self {
+            previous: ROW_STABLE.replace(true),
+        }
+    }
+
+    /// Whether the mode is on for this thread.
+    #[must_use]
+    pub fn active() -> bool {
+        ROW_STABLE.get()
+    }
+}
+
+impl Drop for RowStable {
+    fn drop(&mut self) {
+        ROW_STABLE.set(self.previous);
+    }
+}
 
 /// An affine-quantized `nn.QuantizedLinear` without bias: `x @ W.T`.
 #[derive(Debug, Clone)]
@@ -23,12 +70,32 @@ pub struct QuantizedLinear {
 
 impl QuantizedLinear {
     /// `mx.quantized_matmul(x, w, scales, biases, transpose=True, ...)`, the
-    /// stock call of `QuantizedLinear.__call__`.
+    /// stock call of `QuantizedLinear.__call__`; under [`RowStable`], one call
+    /// per row (`_row_by_row_fallback`), concatenated.
     ///
     /// # Errors
     ///
     /// Fails when MLX rejects the shapes or the quantization options.
     pub fn forward(&self, x: &Array) -> Result<Array> {
+        let shape = x.shape();
+        let (&features, lead) = shape.split_last().ok_or_else(|| {
+            crate::Error::Format("a projection input needs a feature axis".into())
+        })?;
+        let rows: i32 = lead.iter().product();
+        if rows <= 1 || !RowStable::active() {
+            return self.matmul(x);
+        }
+        let flat = x.reshape(&[rows, features])?;
+        let outputs = (0..rows)
+            .map(|row| self.matmul(&flat.index(row..row + 1)))
+            .collect::<Result<Vec<_>>>()?;
+        let joined = concatenate(&outputs.iter().collect::<Vec<_>>(), 0)?;
+        let mut out_shape = lead.to_vec();
+        out_shape.push(self.out_features());
+        Ok(joined.reshape(&out_shape)?)
+    }
+
+    fn matmul(&self, x: &Array) -> Result<Array> {
         Ok(quantized_matmul(
             x,
             &self.weight,
@@ -106,5 +173,59 @@ impl QuantizedSwitch {
                 ..Default::default()
             },
         )?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{QuantizedLinear, RowStable};
+    use crate::{Error, Result};
+    use mlx_rs::ops::indexing::IndexOp;
+    use mlx_rs::ops::{QuantizationMode, QuantizeOptions, concatenate, quantize};
+    use mlx_rs::{Array, Dtype, random};
+
+    fn bf16_normal(shape: &[i32], seed: u64) -> Result<Array> {
+        let key = random::key(seed)?;
+        Ok(random::normal::<f32>(shape, None, None, &key)?.as_dtype(Dtype::Bfloat16)?)
+    }
+
+    fn projection() -> Result<QuantizedLinear> {
+        let (weight, scales, biases) = quantize(
+            bf16_normal(&[256, 512], 7)?,
+            QuantizeOptions {
+                mode: QuantizationMode::Affine,
+                group_size: Some(64),
+                bits: Some(4),
+            },
+        )?;
+        Ok(QuantizedLinear {
+            weight,
+            scales,
+            biases: biases.ok_or_else(|| Error::Format("affine biases".into()))?,
+            group_size: 64,
+            bits: 4,
+        })
+    }
+
+    #[test]
+    fn row_stable_rows_equal_one_row_calls() -> Result<()> {
+        let projection = projection()?;
+        let x = bf16_normal(&[1, 4, 512], 8)?;
+        let one_row = (0..4)
+            .map(|row| projection.forward(&x.index((.., row..row + 1))))
+            .collect::<Result<Vec<_>>>()?;
+        let expected = concatenate(&one_row.iter().collect::<Vec<_>>(), 1)?;
+        let stable = {
+            let _outer = RowStable::enter();
+            {
+                let _inner = RowStable::enter();
+            }
+            assert!(RowStable::active(), "an inner guard restores the outer one");
+            projection.forward(&x)?
+        };
+        assert!(!RowStable::active(), "the mode ends with its guard");
+        assert_eq!(stable.shape(), &[1, 4, 256]);
+        assert!(stable.eq_values(&expected)?);
+        Ok(())
     }
 }
