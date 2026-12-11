@@ -227,6 +227,10 @@ own switch.
    gave 67 against 34 ms per MTP verify round with and without the per-row calls, and 68
    against 52 ms per block-drafter round. Gate: bit-identical to one-row
    `quantized_matmul`, as Python proves at first use and the `RowStable` test checks.
+   `RowStable` also runs the hyper-connection read's dense bf16 projections, attention
+   (one query row at a time) and, at 64 routes and more, the unsorted expert call per
+   row; each needs a single-launch form with one-row numerics too, gated by
+   `compare_verify_rows.py` (every verify row bit-identical to its one-token row).
 
 Items 5 and 6 have no Python kernel to match. Their gate is the KL and greedy check
 against the stock arm on the parity cases.
@@ -426,21 +430,37 @@ Measured on the three parity cases (traces of every emitted row on both sides):
   `mtplx/attention_context.py` records the same: the guard "never delivered MTP==AR
   greedy identity (cross-M frame flips survive stock kernels)". No Python verify row
   of these runs is bit-equal to its one-row row past the first token.
-- **The Rust port now holds Python's row-stable contract.** `mtplx_mlx::RowStable`,
-  held around both verify forwards (greedy only; never prefill), makes
-  `QuantizedLinear::forward` run one `quantized_matmul` per row and concatenate them:
-  Python's `_row_by_row_fallback`, which Python's single-launch kernel is proven equal
-  to. Without it Rust MTP left the AR output at tokens 19, 8 and 24; with it at 66, 9
-  and 99. The MoE `gather_qmm`, SDPA over several query rows and the GDN kernel still
-  see the whole verify, as in Python.
-- **Rust and Python verify rows still differ.** On the same history and the same
-  four-row verify input, the emitted rows differ by up to about one logit (0.375 to
-  1.06 on the first rounds; the prefill's last row is bit-equal). The attention mask
-  is not the cause: MLX's vector kernel treats `mask="causal"` and Rust's bool mask
-  alike. Python's verify runs under `_decode_trunk_scope` and
-  `model_forward_kind("target_verify")`, which prefill does not; a layer dump of one
-  verify forward on both sides is the next step. `compare_rounds.py` lines the
-  rounds up.
+- **Rust's verify rows now equal its one-token rows, bit for bit.** Layer dumps of the
+  first MTP verify (`--dump-dir` with `--mtp-depth`, with probes inside every layer)
+  against the one-token forwards of the same tokens (`compare_verify_rows.py`) found,
+  past the quantized projections that Python's `row_stable_verify` already covers:
+  - the hyper-connection read's three dense bf16 projections (`input_mix_weight_down`,
+    `input_mix_weight_up`, `block_inject_weight`), which MLX computes with a GEMM at
+    several rows and a GEMV at one; a few outputs round otherwise (the single-user
+    case's first verify: row 2 at layer 33);
+  - in the block drafter's 8-row verify, the experts: 8 rows of 8 routes reach
+    `SwitchGLU`'s 64-route threshold and take the expert-sorted `gather_qmm`;
+  - and attention: 8 query rows at GQA 8 pass MLX's vector-kernel bound
+    (`rows * gqa <= 32`) and take its composed fallback.
+
+  `mtplx_mlx::RowStable`, held around both verify forwards (greedy only; never
+  prefill), now covers all of them: quantized and dense projections one row at a
+  time, attention one query row at a time over the keys a one-token decode at its
+  position sees, and the unsorted expert call at any width. Every verify row is then
+  bit-identical to its one-token row, and both drafters' output is the one-token
+  output (results below). `MTPLX_ROW_STABLE_GREEDY_VERIFY=0` turns it off, as it
+  turns off Python's row-stable quantized projections.
+- **Why Rust and Python verify rows differed.** Besides the GEMM above (Python's
+  stock arm turns its verify-width read, `hc_verify_read`, off), Python's eager
+  verify computes the hyper-connection inject and mix gates with
+  `qwen4_exp._verify_inject` and `_verify_silu_div`. Both are `@mx.compile`d to match
+  the compiled verifier, where MLX's fused sigmoid uses a fast exp that rounds some
+  bf16 inputs unlike the standalone sigmoid both one-token forwards use. With them run
+  eagerly (`reference.py --eager-verify-gates`), Python's verify forward was
+  bit-identical to the Rust port's (then row-stable in its quantized projections
+  only): 1,611 of 1,614 dumped arrays, the other three dump artifacts. The
+  attention output gate is not a cause: Python's `precise_attention_gate` equals the
+  standalone `output * sigmoid(gate)` on every bf16 gate value.
 
 ### Checks
 
@@ -462,22 +482,23 @@ logit gap 0 at every step). Where each speculative run leaves that output:
 | Python MTP, depth 3 | 19, 8, 41 |
 | Python block drafter, width 8 | 19, 8, 24 |
 | Rust MTP, depth 3, row-stable verify off | 19, 8, 24 |
-| Rust MTP, depth 3, row-stable verify (default) | 66, 9, 99 |
 | Rust block drafter, width 8, row-stable off | 19, 8, 24 |
-| Rust block drafter, width 8, row-stable (default) | 19, 8, 99 |
+| Rust MTP, depth 3, row-stable verify (default) | never: 3 of 3 identical, top-1 gap 0.0000 at every step |
+| Rust block drafter, width 8, row-stable (default) | never: 3 of 3 identical, top-1 gap 0.0000 at every step |
 
-Every one of these is a near-tie: the one-token row's top two are 0 to 0.25 apart,
-and the verify row ranks the same two within 0.75. Every emitted token is the top-1
-of the verify row that produced it (traced on all three cases).
+Every part is a near-tie: the one-token row's top two are 0 to 0.25 apart. With
+row-stable verify every verify row is bit-identical to its one-token row
+(`compare_verify_rows.py` on the single-user case's first MTP verify: every probe of
+every layer and the logits), so no near-tie can flip.
 
-Acceptance, over all three cases. The texts part after the first near-tie, so the
-runs draft over different text and this is not a like-for-like comparison; a
-teacher-forced measurement (both drafters over the same token sequence) would be.
+Acceptance, over all three cases. Python's runs part from the one-token text at the
+tokens above and draft over their own text after that, so this is not like-for-like;
+a teacher-forced measurement (both drafters over the same token sequence) would be.
 
-| Drafter | Rust, row-stable | Rust, row-stable off | Python |
-|---|---|---|---|
-| MTP, depth 3 | 36.0% (160/445); depth 1: 65.1% | 40.9% (170/416); 75.7% | 38.2% (160/419); 73.8% |
-| Block drafter, width 8 | 24.3% (196/805); 66.1% | 23.6% (191/811); 62.8% | 22.4% (187/833); 68.9% |
+| Drafter | Rust (row-stable, the one-token text) | Python |
+|---|---|---|
+| MTP, depth 3 | 40.0% (164/410); depth 1: 69.6% | 38.2% (160/419); 73.8% |
+| Block drafter, width 8 | 24.7% (192/776); depth 1: 67.3% | 22.4% (187/833); 68.9% |
 
 Speed, from a back-to-back sweep on a quiet machine (production idle) before
 row-stable verify went in: tokens per second over cases 2 and 3 (the first case
@@ -489,17 +510,18 @@ carries the warm-up), wall time with prefill.
 | MTP, depth 3 | 57.0 (6.3 ms drafting + 31.1 ms verify per round) | 32.7 |
 | Block drafter, width 8 | 73.5 (4.2 + 29.4 ms per round) | 45.9 |
 
-Row-stable verify runs every dense projection of a verify once per row, so it costs
-launches. It was not measured on a quiet machine (later runs shared MP-M5 with other
-work at load averages of 20 to 50); one interleaved pair at a load of about 22 gave
-67 against 34 ms per MTP verify round and 68 against 52 ms per block round.
-Python gets the same numerics from one launch with its row-stable `qmv` Metal
-kernel (`mtplx/row_stable_verify.py`); porting that kernel removes the cost.
+Row-stable verify runs every projection, attention and expert call of a verify once
+per row, so it costs launches; on a shared machine the 128-token identity runs took
+3.4 s (MTP) and 4.7 s (block drafter) for the single-user case with traces on, slower
+than one-token decoding. Its cost on a quiet machine is measured next. Python gets
+the quantized projections' numerics from one launch with its row-stable `qmv` Metal
+kernel (`mtplx/row_stable_verify.py`); that kernel, and single-launch equivalents for
+the dense hyper-connection read, attention and the experts, are phase 5 work.
 
-Against the phase 2 gate: identity with one-token decoding is not met, and Python
-does not meet it either; acceptance is within 2 points for the block drafter
-(+1.9) and 2.2 points under Python for MTP, over different texts; tok/s is
-reported above.
+Against the phase 2 gate: identity with one-token decoding is met for both drafters
+(Python meets it for neither); acceptance is 1.8 points above Python for MTP and 2.3
+above for the block drafter, over different texts; tok/s with row-stable verify is
+measured next.
 
 ### Phase 2 limits
 
@@ -509,8 +531,11 @@ reported above.
 - No adaptive depth or width and no context-copy or lookup-chain rounds yet; the
   block drafter runs the plain-op round, not the fused program or its Metal kernels,
   and holds one window of context (the trunk's dense attention limit).
-- Layer dumps need the one-token path. A trace (`--trace`) works on all three paths: the
-  speculative ones record each emitted token's verify row and each round's verify input.
+- Layer dumps work on the one-token and MTP paths, not yet the block drafter's. A trace
+  (`--trace`) works on all three: the speculative ones record each emitted token's
+  verify row and each round's verify input.
+- Row-stable verify trades speed for exactness until phase 5: every projection,
+  attention and expert call of a verify runs once per row (see the speed table).
 
 ## 6. Operating rules for the port
 
