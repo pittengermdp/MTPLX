@@ -10,8 +10,11 @@ does and compare the Rust port with it.
 | `encode-ref.json` | Prompt ids from Python's `encode_qwen4_chat` for every case, used by `cargo test -p mtplx-pack`. |
 | `reference.py` | Runs the Python runtime on the cases: prompt ids, greedy tokens, and optionally a top-5 logit trace and per-layer dumps. |
 | `stock.env` | Turns off the Python runtime's kernel lanes, so it runs the plain MLX graph the Rust port mirrors (the *stock arm*). |
+| `stock-mtp.env` | Sourced after `stock.env` for `reference.py --mtp-depth`: every round drafts with the MTP head, plain verify and capture-commit rollback. |
+| `stock-block.env` | Sourced after `stock.env` for `reference.py --block-width`: the block drafter's non-fused round on plain ops, one fixed width. |
 | `slice_pack.py` | Cuts a pack to its first N decoder layers, for runs that fit beside a production engine. |
 | `compare_dumps.py` | Compares per-forward layer dumps of the two runtimes, array by array. |
+| `compare_rounds.py` | Lines up the verify rounds of two traced speculative runs and measures each against the one-token rows. |
 
 The Rust side is `mtplx-rs parity` (run the cases, write results) and
 `mtplx-rs compare` (report identical tokens, the first divergence and its logit
@@ -78,6 +81,53 @@ rounding; one at a wide margin points at a defect.
 
 Both processes must see the same `MLX_ENABLE_TF32` (unset in both is fine): it
 changes every f32 matmul, quantized matmul and SDPA result on M5.
+
+## Speculative decoding (phase 2)
+
+Both drafters emit only trunk argmaxes, but of rows from a multi-row verify
+forward, which MLX computes with other kernels than a one-row decode step; a
+near-tie can flip (Python's own speculative runs leave its AR output that way).
+Both sides compute greedy verify rows row-stable, one `quantized_matmul` per
+row, to keep them close to the decode rows. The Rust runs read the stock arm's
+AR file for prompts and stop ids, so `compare` against it shows where a run
+leaves the one-token output, and against the Python speculative file it also
+reports acceptance and tokens per second side by side.
+
+```bash
+# Python: the MTP head (depth 3) and the block drafter (width 8 on M5-class Macs, 4 on others)
+set -a; . rust/tools/parity/stock.env; . rust/tools/parity/stock-mtp.env; set +a
+... reference.py ... --out "$O/py-mtp3.json" --max-tokens 128 --only-model-cases --mtp-depth 3
+set -a; . rust/tools/parity/stock.env; . rust/tools/parity/stock-block.env; set +a   # a fresh shell
+... reference.py ... --out "$O/py-block8.json" --max-tokens 128 --only-model-cases --block-width 8
+# Rust
+./target/release/mtplx-rs parity --pack "$P" --reference "$O/py-stock.json" \
+    --out "$O/rs-mtp3.json" --max-tokens 128 --mtp-depth 3
+./target/release/mtplx-rs parity --pack "$P" --reference "$O/py-stock.json" \
+    --out "$O/rs-block8.json" --max-tokens 128 --block-width 8
+./target/release/mtplx-rs compare --reference "$O/py-stock.json" --candidate "$O/rs-mtp3.json"
+./target/release/mtplx-rs compare --reference "$O/py-mtp3.json" --candidate "$O/rs-mtp3.json"
+```
+
+To see why two runs part, trace both: `--trace` on `reference.py` records every
+trunk forward of a speculative run (its input ids and the top 5 of every row),
+and on `mtplx-rs parity` each emitted token's verify row and each round's verify
+input. `compare_rounds.py` lines the rounds up and measures each run against
+the one-token rows (the traced stock AR file):
+
+```bash
+... reference.py ... --out "$O/py-mtp3-trace.json" --only-model-cases --mtp-depth 3 --trace
+./target/release/mtplx-rs parity --pack "$P" --reference "$O/py-stock.json" \
+    --out "$O/rs-mtp3-trace.json" --mtp-depth 3 --trace
+python rust/tools/parity/compare_rounds.py --ar "$O/py-stock.json" \
+    --python "$O/py-mtp3-trace.json" --rust "$O/rs-mtp3-trace.json"
+```
+
+The Python block-drafter lane verifies through the text model directly, which
+the recorder does not wrap yet, so its traced run has no forwards.
+
+`mtplx-rs serve --mtp-depth 3` or `--block-width 8` puts greedy requests on the
+drafter; sampled requests keep the one-token path. `/health` reports the drafter
+and the last request's acceptance.
 
 ## Finding where two runs part
 

@@ -9,6 +9,15 @@ Two modes:
 
 * ``--encode-only``: tokenizer parity only, no model load (cheap, any machine).
 * default: also loads the model and decodes ``--max-tokens`` greedy tokens per case.
+* ``--mtp-depth N``: decode with the pack's MTP head instead, through
+  ``generate_mtpk`` as the server calls it (batched verify, committed MTP history,
+  ``speculation_mode="mtp"`` so ``auto`` does not route to the block drafter), and
+  record its speculation counts. Source ``stock-mtp.env`` after ``stock.env`` for
+  the stock arm's MTP lane.
+* ``--block-width N``: decode with the pack's block drafter instead, through
+  ``generate_mtpk`` with ``speculation_mode="block-drafter"`` and a fixed verify
+  width of ``N`` rows (``MTPLX_BLOCK_DRAFT_WIDTH``), and record the same counts.
+  Source ``stock-block.env`` after ``stock.env`` for the plain-op drafter lane.
 
 Two optional recordings, both off by default:
 
@@ -16,6 +25,11 @@ Two optional recordings, both off by default:
   their logits (as float32) of the last row. A token mismatch against the Rust
   port can then be read as a near-tie between two candidates or as a real defect.
   The extra host reads add a sync per step, so ``seconds`` is not a timing then.
+  With ``--mtp-depth`` or ``--block-width`` it records every trunk forward
+  instead (``forwards``: its input ids and the top 5 of every row), through
+  ``runtime.forward_ar`` (prefill and the MTP lane's plain verify) and the block
+  drafter's ``forward_with_gdn_capture``, so verify rounds can be lined up with
+  ``mtplx-rs parity --trace``'s ``verify_inputs``.
 * ``--dump-dir DIR --dump-case NAME``: for that case, every decoder layer's output
   hidden state ``[B, S, hc * hidden]`` of the first ``--dump-forwards`` forwards,
   plus the layer-0 input and the logits, one safetensors file per forward. Layer
@@ -35,6 +49,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -71,6 +86,26 @@ class _Recorder:
         self.current: dict[str, Any] | None = None
         self.layer_index: dict[int, int] = {}
         self.trace: list[dict[str, Any]] | None = None
+        self.forwards: list[dict[str, Any]] | None = None
+
+    def record_rows(self, input_ids: Any, logits: Any) -> None:
+        """Append one forward's input ids and the top 5 of each of its rows."""
+        import mlx.core as mx
+
+        assert self.forwards is not None
+        rows = logits.reshape(-1, logits.shape[-1]).astype(mx.float32)
+        top = mx.argsort(-rows, axis=-1)[:, :5]
+        values = mx.take_along_axis(rows, top, axis=-1)
+        mx.eval(top, values)
+        self.forwards.append(
+            {
+                "input_ids": mx.array(input_ids).reshape(-1).tolist(),
+                "rows": [
+                    {"top_ids": ids, "top_logits": vals}
+                    for ids, vals in zip(top.tolist(), values.tolist(), strict=True)
+                ],
+            }
+        )
 
     def start_forward(self) -> None:
         self.flush()
@@ -128,7 +163,9 @@ def _install_recorder(runtime: Any, recorder: _Recorder) -> None:
     def forward_ar(*args: Any, **kwargs: Any) -> Any:
         out = original_forward_ar(*args, **kwargs)
         logits = out[0] if isinstance(out, tuple) else out
-        if logits is not None:
+        if logits is not None and recorder.forwards is not None:
+            recorder.record_rows(args[0] if args else kwargs["input_ids"], logits)
+        elif logits is not None:
             last = logits.reshape(-1, logits.shape[-1])[-1]
             if recorder.current is not None:
                 recorder.current["logits"] = last
@@ -142,6 +179,18 @@ def _install_recorder(runtime: Any, recorder: _Recorder) -> None:
         return out
 
     runtime.forward_ar = forward_ar
+
+    from mtplx.block_draft import serve_loop
+
+    original_capture = serve_loop.forward_with_gdn_capture
+
+    def forward_with_gdn_capture(model: Any, input_ids: Any, **kwargs: Any) -> Any:
+        out = original_capture(model, input_ids, **kwargs)
+        if recorder.forwards is not None and out[0] is not None:
+            recorder.record_rows(input_ids, out[0])
+        return out
+
+    serve_loop.forward_with_gdn_capture = forward_with_gdn_capture
 
 
 def _installed_reports(runtime: Any) -> dict[str, Any]:
@@ -168,6 +217,18 @@ def main() -> int:
     parser.add_argument("--dump-case")
     parser.add_argument("--dump-forwards", type=int, default=4)
     parser.add_argument(
+        "--mtp-depth",
+        type=int,
+        default=0,
+        help="decode with MTP drafts of up to this many tokens a round (0: generate_ar)",
+    )
+    parser.add_argument(
+        "--block-width",
+        type=int,
+        default=0,
+        help="decode with block-drafter rounds that verify this many rows (0: off)",
+    )
+    parser.add_argument(
         "--only-model-cases",
         action="store_true",
         help="decode only the cases marked \"model\": true (all cases are still encoded)",
@@ -177,6 +238,14 @@ def main() -> int:
         parser.error("--dump-dir and --dump-case go together")
     if args.dump_dir is not None:
         args.dump_dir.mkdir(parents=True, exist_ok=True)
+    if args.mtp_depth and args.dump_dir is not None:
+        parser.error("--mtp-depth decodes without dumps")
+    if args.block_width and (args.dump_dir is not None or args.mtp_depth):
+        parser.error("--block-width decodes without dumps or --mtp-depth")
+    if args.block_width:
+        # Read when the round loop picks its width; one fixed width, no probing.
+        os.environ["MTPLX_BLOCK_DRAFT_WIDTH"] = str(args.block_width)
+    speculative = bool(args.mtp_depth or args.block_width)
 
     cases = json.loads(args.cases.read_text())["cases"]
     results: list[dict[str, Any]] = []
@@ -190,7 +259,8 @@ def main() -> int:
         from mtplx.runtime import load
 
         t0 = time.perf_counter()
-        runtime = load(args.pack, mtp=False)
+        # The block drafter runs inside generate_mtpk, which needs MTP enabled.
+        runtime = load(args.pack, mtp=speculative)
         print(f"loaded in {time.perf_counter() - t0:.1f}s", file=sys.stderr)
         tokenizer = runtime.tokenizer
         reports = _installed_reports(runtime)
@@ -207,24 +277,54 @@ def main() -> int:
 
             sampler = SamplerConfig(temperature=0.0, top_p=1.0, top_k=0)
             recorder.dumping = case["name"] == args.dump_case
-            recorder.trace = [] if args.trace else None
+            recorder.trace = [] if args.trace and not speculative else None
+            recorder.forwards = [] if args.trace and speculative else None
+            # None stops on the tokenizer's default stop ids, as the server
+            # does; an empty set would decode past EOS.
+            stop_token_ids = set(case["stop_token_ids"]) if "stop_token_ids" in case else None
             t0 = time.perf_counter()
-            out = generate_ar(
-                runtime,
-                prompt_ids,
-                max_tokens=args.max_tokens,
-                sampler=sampler,
-                seed=0,
-                # None lets generate_ar stop on the tokenizer's default stop ids,
-                # as the server does; an empty set would decode past EOS.
-                stop_token_ids=(
-                    set(case["stop_token_ids"]) if "stop_token_ids" in case else None
-                ),
-            )
+            if speculative:
+                from mtplx.generation import generate_mtpk
+
+                out = generate_mtpk(
+                    runtime,
+                    prompt_ids,
+                    max_tokens=args.max_tokens,
+                    sampler=sampler,
+                    speculative_depth=args.mtp_depth or 3,
+                    seed=0,
+                    stop_token_ids=stop_token_ids,
+                    mtp_hidden_variant="post_norm",
+                    mtp_cache_policy="persistent",
+                    mtp_history_policy="committed",
+                    verify_strategy="batched",
+                    speculation_mode="block-drafter" if args.block_width else "mtp",
+                )
+            else:
+                out = generate_ar(
+                    runtime,
+                    prompt_ids,
+                    max_tokens=args.max_tokens,
+                    sampler=sampler,
+                    seed=0,
+                    stop_token_ids=stop_token_ids,
+                )
             entry["output_ids"] = list(out.tokens)
             entry["text"] = out.text
             entry["finish_reason"] = out.finish_reason
             entry["seconds"] = round(time.perf_counter() - t0, 3)
+            if speculative:
+                stats = out.stats
+                entry["speculation"] = {
+                    "depth": args.mtp_depth or args.block_width - 1,
+                    "executed_speculation_mode": stats.executed_speculation_mode,
+                    "drafted_tokens": stats.drafted_tokens,
+                    "accepted_drafts": stats.accepted_drafts,
+                    "verify_calls": stats.verify_calls,
+                    "drafted_by_depth": list(stats.drafted_by_depth),
+                    "accepted_by_depth": list(stats.accepted_by_depth),
+                    "context_copy_drafted_tokens": stats.context_copy_drafted_tokens,
+                }
             recorder.flush()
             recorder.dumping = False
             if recorder.trace is not None:
@@ -233,10 +333,10 @@ def main() -> int:
                 picked = recorder.trace[len(recorder.trace) - len(out.tokens) :]
                 entry["prefill_logit_forwards"] = len(recorder.trace) - len(picked)
                 entry["trace"] = picked
+            if recorder.forwards is not None:
+                entry["forwards"] = recorder.forwards
             print(f"{case['name']}: {len(out.tokens)} tokens", file=sys.stderr)
         results.append(entry)
-
-    import os
 
     environment = {
         key: value for key, value in sorted(os.environ.items()) if key.startswith("MTPLX_")
