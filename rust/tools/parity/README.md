@@ -189,6 +189,22 @@ rules above apply.
     --mtp-depth 3 --stagger-ms 50
 ```
 
+A decode round runs its one-token lanes as one batched forward (phase 3a stage
+2a), built under row-stable so that each request's tokens stay its solo tokens.
+`--batching interleave` steps them one at a time as stage 1 did, and
+`--batching stock` runs the batch on MLX's multi-row kernels, which read each
+weight once for every lane but can round a row otherwise than alone; that run
+is expected to report mismatches. `serve` reads the same choice from
+`MTPLX_BATCHED_DECODE=0` (interleave) and `MTPLX_ROW_STABLE_BATCHED_DECODE=0`
+(stock). The run prints how many batched forwards ran and the largest batch.
+
+```bash
+for mode in interleave row-stable stock; do
+    "$B" concurrency --pack "$P" --prompts "$O/py-stock.json" --max-tokens 128 \
+        --copies 4 --batching "$mode" --json-out "$O/rs-batch-$mode.json"
+done
+```
+
 `latency.py` times a short request that arrives while another runs, over HTTP,
 so the Rust and Python servers are measured the same way on the same prompts:
 alone, during a long prompt's prefill (about 1,500 tokens, under the dense

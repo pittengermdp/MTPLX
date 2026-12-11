@@ -599,12 +599,50 @@ interleave like the others.
   verify a batch of B rows runs B per-row projections, so batching would save launches
   but not weight reads; the gain waits for phase 5's row-stable kernels. Stage 2 runs the
   decoding lanes as one forward over merged caches (per-lane offsets, GDN state
-  concatenated, as Python's `BatchedQSACache`), and must still give solo tokens.
+  concatenated, as Python's `BatchedQSACache`), and must still give solo tokens. Stage
+  2a, below, does this for one-token lanes.
 - The second head-of-line fix (a stream's end-of-turn save not waiting behind another
   request) needs the session bank: phase 4.
 - Memory-priced admission, prefix coalescing, `TOOL_TURN` priority and the post-commit
   queue: nothing in the port feeds them yet.
 
+### Stage 2a as built: batched one-token decode
+
+A decode round runs the next forwards of its one-token lanes as one forward,
+`Model::forward_lanes`: batch = lanes, one new row each. Row-wise work (embedding,
+hyper-connections, projections, experts, head) runs over the batch. Each layer stacks the
+lanes' GDN conv tails and recurrent states, and their PLE conv tails and n-gram
+histories, along the batch axis, runs the unchanged layer code, and splits them back; the
+recurrence kernel and the depthwise convs compute each batch element on its own (a unit
+test checks both convs bit for bit at the model's shapes, 16 lanes against one).
+Attention projects and normalizes every lane at once and rotates each at its own
+position; then each lane writes its keys into its own KV cache and attends over only
+those keys with the one-query-row kernel its solo decode uses, so there is no padding
+and no mask. The forward runs under `RowStable` (every projection one row at a time, the
+experts on the unsorted call), built so that each lane's tokens are its solo tokens.
+
+Python keeps a merged cache across rounds and changes it only when lanes join or leave
+(`merge_qwen4_caches`, `append_qwen4_slot_caches`, `drop_qwen4_batch_slots`), and its
+batched AR forward runs MLX's multi-row kernels. This stage stacks and splits the GDN
+and PLE states every forward instead, so lanes join and leave freely; the price is one
+copy of the states per round, about 61 MiB of GDN state per lane (30 layers of
+32 × 128 × 128 f32). A merged cache is worth building if the copy shows up in the
+measurements.
+
+A round with fewer than two one-token lanes that go on runs them alone. Each lane
+samples its own logits row with its own sampler before the forward, and a lane that
+stops or fills its budget joins no forward. A failed batched forward fails every request
+in it. MTP and block lanes still step alone; batching their verify rows (ragged rows,
+captured GDN state for each lane's commit) is stage 2b.
+
+`MTPLX_BATCHED_DECODE=0` interleaves as stage 1 did; `MTPLX_ROW_STABLE_BATCHED_DECODE=0`
+runs the batch on MLX's multi-row kernels (each weight read once for every lane; a row
+can round otherwise than alone), which measures what phase 5's row-stable kernels could
+recover. `mtplx-rs concurrency --batching interleave|row-stable|stock` picks one per
+run, and `/health` reports `batched_forwards` and `largest_batch`.
+
+Exactness and speed on the pack: not yet measured. MP-M5 was held for another
+benchmark when this was built.
 ## 6. Operating rules for the port
 
 - Parity runs load one extra copy of a model on MP-M5 at a time, only with the user's
