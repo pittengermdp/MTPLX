@@ -41,6 +41,21 @@ enum Command {
         #[arg(long)]
         trace: bool,
     },
+    /// Serve the OpenAI-compatible API.
+    Serve {
+        /// The model pack directory.
+        #[arg(long)]
+        pack: PathBuf,
+        /// Address to listen on.
+        #[arg(long, default_value = "127.0.0.1")]
+        host: String,
+        /// Port to listen on.
+        #[arg(long, default_value_t = 8091)]
+        port: u16,
+        /// Model id to report; defaults to the pack directory's name.
+        #[arg(long)]
+        model_id: Option<String>,
+    },
     /// Decode the prompts of a Python reference file and write the results
     /// in the same layout.
     Parity(parity::ParityArgs),
@@ -65,9 +80,39 @@ fn main() -> Result<()> {
             json,
             trace,
         ),
+        Command::Serve {
+            pack,
+            host,
+            port,
+            model_id,
+        } => serve(&pack, &host, port, model_id),
         Command::Parity(args) => parity::run(&args),
         Command::Compare(args) => parity::compare(&args),
     }
+}
+
+fn serve(pack: &std::path::Path, host: &str, port: u16, model_id: Option<String>) -> Result<()> {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .context("starting the async runtime")?;
+    runtime.block_on(async {
+        let state = mtplx_server::AppState::start(pack, model_id)
+            .with_context(|| format!("starting the engine for {}", pack.display()))?;
+        let listener = tokio::net::TcpListener::bind((host, port))
+            .await
+            .with_context(|| format!("listening on {host}:{port}"))?;
+        eprintln!(
+            "mtplx-rs: serving {} on http://{} (the model loads in the background)",
+            pack.display(),
+            listener.local_addr()?
+        );
+        let shutdown = async {
+            let _ = tokio::signal::ctrl_c().await;
+        };
+        mtplx_server::serve(listener, state, shutdown).await?;
+        Ok(())
+    })
 }
 
 fn generate(

@@ -1,0 +1,90 @@
+//! The Rust encoder against the Python one: `tools/parity/encode-ref.json`
+//! holds the ids `encode_qwen4_chat` gave for `tools/parity/cases.json`.
+//!
+//! The test needs a Qwen4 pack's tokenizer: `MTPLX_PARITY_PACK`, or the
+//! Optimized-Quality pack under `~/.mtplx/models`. Without one it says so and
+//! passes.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use mtplx_pack::{ChatEncoder, ChatOptions, tokenizer_json_path};
+use serde_json::Value;
+
+fn pack() -> Option<PathBuf> {
+    let path = std::env::var_os("MTPLX_PARITY_PACK")
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME").map(|home| {
+                Path::new(&home)
+                    .join(".mtplx/models/Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality")
+            })
+        })?;
+    tokenizer_json_path(&path).is_ok().then_some(path)
+}
+
+fn read(path: &Path) -> Value {
+    let text = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    serde_json::from_str(&text).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+}
+
+#[test]
+fn encoder_matches_python_on_every_case() {
+    let Some(pack) = pack() else {
+        eprintln!("skipped: no Qwen4 pack (set MTPLX_PARITY_PACK)");
+        return;
+    };
+    let tools = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/parity");
+    let cases = read(&tools.join("cases.json"));
+    let reference = read(&tools.join("encode-ref.json"));
+    let tokenizer =
+        tokenizers::Tokenizer::from_file(tokenizer_json_path(&pack).unwrap_or_default())
+            .unwrap_or_else(|e| panic!("tokenizer: {e}"));
+    let encoder =
+        ChatEncoder::new(&pack, Arc::new(tokenizer)).unwrap_or_else(|e| panic!("encoder: {e}"));
+
+    let expected: Vec<(String, Vec<u32>)> = reference["results"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|r| {
+            let ids = r["prompt_ids"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_u64)
+                .filter_map(|id| u32::try_from(id).ok())
+                .collect();
+            (r["name"].as_str().unwrap_or_default().to_owned(), ids)
+        })
+        .collect();
+    let mut failures = Vec::new();
+    let all_cases = cases["cases"].as_array().cloned().unwrap_or_default();
+    assert_eq!(all_cases.len(), expected.len(), "case count");
+    for (case, (name, want)) in all_cases.iter().zip(&expected) {
+        assert_eq!(case["name"].as_str(), Some(name.as_str()));
+        let options = ChatOptions {
+            reasoning_effort: case["reasoning_effort"].as_str().map(str::to_owned),
+            enable_thinking: case["enable_thinking"].as_bool(),
+            ..ChatOptions::default()
+        };
+        let messages = case["messages"].as_array().cloned().unwrap_or_default();
+        let got = encoder
+            .encode(&messages, &options)
+            .unwrap_or_else(|e| panic!("{name}: {e}"))
+            .token_ids;
+        if got != *want {
+            let at = got
+                .iter()
+                .zip(want)
+                .position(|(a, b)| a != b)
+                .unwrap_or(got.len().min(want.len()));
+            failures.push(format!(
+                "{name}: first difference at {at} ({} vs {} ids)",
+                got.len(),
+                want.len()
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}

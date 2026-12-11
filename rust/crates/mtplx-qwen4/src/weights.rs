@@ -51,11 +51,17 @@ impl Weights {
             let path = pack.join(shard);
             let loaded = Array::load_safetensors(&path)
                 .map_err(|e| Error::Config(format!("{}: {e}", path.display())))?;
-            for (name, array) in loaded {
-                if let Some(rest) = name.strip_prefix(TEXT_PREFIX) {
-                    tensors.insert(rest.to_owned(), array);
-                }
-            }
+            let kept: Vec<(String, Array)> = loaded
+                .into_iter()
+                .filter_map(|(name, array)| {
+                    name.strip_prefix(TEXT_PREFIX)
+                        .map(|rest| (rest.to_owned(), array))
+                })
+                .collect();
+            // Read the shard now, as the Python loader does, so a loaded model
+            // is resident and the first request does not pay for the reads.
+            mtplx_mlx::mlx_rs::transforms::eval(kept.iter().map(|(_, a)| a))?;
+            tensors.extend(kept);
         }
         Ok(Self { tensors, config })
     }

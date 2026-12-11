@@ -10,8 +10,10 @@
 //! its worker) and takes requests over a channel.
 
 mod handle;
+mod sampling;
 
 pub use handle::{EngineHandle, EngineState, EngineStatus, Event, Request};
+pub use sampling::{Sampler, SamplingParams};
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -19,7 +21,6 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use mtplx_mlx::mlx_rs::Array;
-use mtplx_mlx::mlx_rs::ops::indexing::argmax_axis;
 use mtplx_qwen4::{Cache, Model};
 use serde::{Deserialize, Serialize};
 use tokenizers::Tokenizer;
@@ -85,6 +86,17 @@ pub struct TopLogits {
     pub top_ids: Vec<i64>,
     /// Their logits as float32.
     pub top_logits: Vec<f32>,
+}
+
+/// The limits of one generation.
+#[derive(Debug, Clone, Copy)]
+pub struct GenerateOptions<'a> {
+    /// Most tokens to generate.
+    pub max_tokens: usize,
+    /// Token ids that end the generation (the stop id is kept).
+    pub stop_ids: &'a BTreeSet<i64>,
+    /// Record the top-5 logits of each step.
+    pub trace: bool,
 }
 
 /// A loaded model and tokenizer.
@@ -200,10 +212,55 @@ impl Engine {
         on_token: &mut dyn FnMut(i64) -> bool,
         observe: &mut dyn FnMut(&str, &Array),
     ) -> Result<Generation> {
+        let mut sampler = Sampler::new(SamplingParams::greedy());
+        let options = GenerateOptions {
+            max_tokens,
+            stop_ids,
+            trace,
+        };
+        self.generate(prompt, &options, &mut sampler, on_token, observe)
+    }
+
+    /// The most tokens a context may hold: the dense attention limit.
+    #[must_use]
+    pub fn context_limit(&self) -> usize {
+        usize::try_from(mtplx_qwen4::attention::DENSE_CONTEXT_LIMIT).unwrap_or(0)
+    }
+
+    /// Generate from `prompt` with `sampler`, calling `on_token` with each new
+    /// id; `on_token` returning `false` stops it. At most `max_tokens` come,
+    /// and never more than the context has room for.
+    ///
+    /// # Errors
+    ///
+    /// Fails for an empty prompt, a prompt longer than the context, or when
+    /// MLX fails.
+    pub fn generate(
+        &self,
+        prompt: &[i64],
+        options: &GenerateOptions<'_>,
+        sampler: &mut Sampler,
+        on_token: &mut dyn FnMut(i64) -> bool,
+        observe: &mut dyn FnMut(&str, &Array),
+    ) -> Result<Generation> {
+        let GenerateOptions {
+            max_tokens,
+            stop_ids,
+            trace,
+        } = *options;
         let started = Instant::now();
         let Some((&last, head)) = prompt.split_last() else {
             return Err(Error::Request("the prompt is empty".into()));
         };
+        let limit = self.context_limit();
+        if prompt.len() > limit {
+            return Err(Error::Request(format!(
+                "the prompt has {} tokens; this build serves contexts up to {limit}",
+                prompt.len()
+            )));
+        }
+        // The last token is never fed back, so the context holds one more.
+        let budget = max_tokens.min(limit + 1 - prompt.len());
         let mut cache = self.model.new_cache();
         self.prefill(head, &mut cache, observe)?;
         let mut logits = self.step(last, &mut cache, observe)?;
@@ -214,7 +271,7 @@ impl Engine {
             if trace {
                 tops.push(top_logits(&logits)?);
             }
-            let token = greedy(&logits)?;
+            let token = sampler.sample(&logits)?;
             tokens.push(token);
             if first_token_at.is_none() {
                 first_token_at = Some(Instant::now());
@@ -225,7 +282,7 @@ impl Engine {
             if stop_ids.contains(&token) {
                 break FinishReason::Stop;
             }
-            if tokens.len() >= max_tokens {
+            if tokens.len() >= budget {
                 break FinishReason::Length;
             }
             logits = self.step(token, &mut cache, observe)?;
@@ -270,22 +327,6 @@ impl Engine {
         cache.eval()?;
         Ok(logits)
     }
-}
-
-/// `mx.argmax(logits, axis=-1)` of a `[1, 1, vocab]` row.
-fn greedy(logits: &Array) -> Result<i64> {
-    let chosen = argmax_axis(logits, -1, None)?;
-    if chosen.size() != 1 {
-        return Err(Error::Request(format!(
-            "greedy over {} rows",
-            chosen.size()
-        )));
-    }
-    chosen.eval()?;
-    let id = chosen
-        .try_item_exact::<u32>()
-        .map_err(|e| Error::Request(format!("argmax: {e}")))?;
-    Ok(i64::from(id))
 }
 
 /// The five best ids and logits of the last row, as the reference trace has them.
