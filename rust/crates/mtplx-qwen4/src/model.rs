@@ -413,6 +413,49 @@ impl Model {
         Ok((logits, stream))
     }
 
+    /// [`Model::mtp_forward`] over one row of each lane: `widened` is
+    /// `[lanes, 1, hc * hidden]` and `tokens` `[lanes, 1]`, batch row `b`
+    /// lane `b`, whose head cache is `caches[b]`. Each lane's row goes to its
+    /// own head cache and attends over its own rows only. Return the logits
+    /// `[lanes, 1, vocab]` and the head's stream `[lanes, 1, hc * hidden]`.
+    ///
+    /// # Errors
+    ///
+    /// Fails without a loaded head, for other than one row per lane, or when
+    /// MLX rejects a shape.
+    pub fn mtp_forward_lanes(
+        &self,
+        widened: &Array,
+        tokens: &Array,
+        caches: &mut [&mut MtpCache],
+    ) -> Result<(Array, Array)> {
+        let head = self
+            .mtp
+            .as_ref()
+            .ok_or_else(|| Error::Config("the MTP head is not loaded".into()))?;
+        let lanes = usize::try_from(widened.shape()[0]).ok();
+        if lanes != Some(caches.len()) || widened.shape()[1] != 1 {
+            return Err(Error::Config(format!(
+                "a lanes head forward takes one row per lane: {:?} for {} lanes",
+                widened.shape(),
+                caches.len()
+            )));
+        }
+        let embedded = self.embed.forward(tokens)?;
+        let fused = head.fuse(widened, &embedded)?;
+        let mut layers: Vec<&mut LayerCache> =
+            caches.iter_mut().map(|cache| &mut cache.layer).collect();
+        let (stream, _) = self.layer_forward(
+            &head.layer,
+            fused,
+            &[],
+            LayerCaches::Lanes(&mut layers),
+            &mut |_, _| {},
+        )?;
+        let logits = self.lm_head.forward(&head.mixer.mix_only(&stream)?)?;
+        Ok((logits, stream))
+    }
+
     /// Keep the first `keep` of the `verified` rows the last forward added to
     /// `cache` and forget the others (`commit_verified_window`): attention
     /// rows are trimmed, and the GDN and PLE states are rebuilt from what
@@ -509,26 +552,54 @@ impl Model {
     /// # Errors
     ///
     /// Fails for no lanes, `ids` and `caches` of other lengths, a lane that
-    /// has not prefilled or is capturing for a commit, a context past the
-    /// dense attention limit, or when MLX fails.
+    /// has not prefilled, a mix of lanes capturing for a commit and lanes
+    /// not, a context past the dense attention limit, or when MLX fails.
     pub fn forward_lanes(&self, ids: &[i64], caches: &mut [&mut Cache]) -> Result<Array> {
-        if ids.is_empty() || ids.len() != caches.len() {
+        let rows: Vec<Vec<i64>> = ids.iter().map(|&id| vec![id]).collect();
+        Ok(self.verify_lanes(&rows, caches)?.0)
+    }
+
+    /// One forward over `rows[b]`, new rows of lane `b` after what
+    /// `caches[b]` holds, every lane the same number of rows (pad a shorter
+    /// lane after its real rows and commit only those). Return the logits
+    /// `[lanes, rows, vocab]` and the trunk's stream `[lanes, rows, hc *
+    /// hidden]` the MTP head reads, lane `b`'s at batch row `b`. The lanes
+    /// run as in [`Model::forward_lanes`]; a lane whose cache captures (see
+    /// [`Cache::set_capture`]) keeps what [`Model::commit`] needs, and every
+    /// lane must capture or none.
+    ///
+    /// # Errors
+    ///
+    /// As [`Model::forward_lanes`], and for rows of different lengths.
+    pub fn verify_lanes(
+        &self,
+        rows: &[Vec<i64>],
+        caches: &mut [&mut Cache],
+    ) -> Result<(Array, Array)> {
+        let width = rows.first().map_or(0, Vec::len);
+        if rows.is_empty()
+            || rows.len() != caches.len()
+            || width == 0
+            || rows.iter().any(|lane| lane.len() != width)
+        {
             return Err(Error::Config(format!(
-                "{} tokens for {} lanes",
-                ids.len(),
-                caches.len()
+                "a lanes forward takes as many rows for each of {} lanes: got {:?}",
+                caches.len(),
+                rows.iter().map(Vec::len).collect::<Vec<_>>()
             )));
         }
-        let rows: Vec<Vec<i64>> = ids.iter().map(|&id| vec![id]).collect();
-        self.run(
-            &rows,
+        let keep = i32::try_from(width).map_err(|_| Error::Config(format!("{width} rows")))?;
+        let pass = self.run(
+            rows,
             &mut Caches::Lanes(caches),
-            Some(1),
+            Some(keep),
             &mut |_, _| {},
             &[],
-        )?
-        .logits
-        .ok_or_else(|| Error::Config("the lanes forward returned no logits".into()))
+        )?;
+        let logits = pass
+            .logits
+            .ok_or_else(|| Error::Config("the lanes forward returned no logits".into()))?;
+        Ok((logits, pass.hidden))
     }
 
     /// [`Model::forward`] that also returns the widened stream after the last

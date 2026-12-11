@@ -40,19 +40,21 @@ pub struct PleCache {
 impl PleCache {
     /// One cache holding the lanes' caches, batch = lanes in order: their
     /// short-conv tails stacked along batch and their id histories as the
-    /// batch's rows, for one forward over a new row of each.
+    /// batch's rows, for one forward over new rows of each. When every lane
+    /// captures for a commit, so does the stacked cache.
     ///
     /// # Errors
     ///
     /// Fails for no lanes, for a lane that has not run a forward yet, or for
-    /// one capturing for a commit.
+    /// a mix of capturing and plain lanes.
     pub(crate) fn stack<'a>(caches: impl IntoIterator<Item = &'a PleCache>) -> Result<Self> {
         let mut conv = Vec::new();
         let mut history = Vec::new();
+        let mut capture = None;
         for cache in caches {
-            if cache.capture {
+            if *capture.get_or_insert(cache.capture) != cache.capture {
                 return Err(Error::Config(
-                    "a lane forward cannot capture for a commit".into(),
+                    "a lanes forward cannot mix capturing and plain lanes".into(),
                 ));
             }
             let (Some(lane_conv), Some(lane_history)) =
@@ -65,9 +67,9 @@ impl PleCache {
             conv.push(lane_conv);
             history.extend(lane_history.iter().cloned());
         }
-        if conv.is_empty() {
+        let Some(capture) = capture else {
             return Err(Error::Config("no lanes to stack".into()));
-        }
+        };
         if history.len() != conv.len() {
             return Err(Error::Config(
                 "a lane's PLE history holds other than one row".into(),
@@ -76,13 +78,13 @@ impl PleCache {
         Ok(Self {
             conv: Some(concatenate(&conv, 0)?),
             history: Some(history),
-            capture: false,
+            capture,
             captured: None,
         })
     }
 
-    /// Give each lane its batch row of this stacked cache, in the order
-    /// [`PleCache::stack`] took them.
+    /// Give each lane its batch row of this stacked cache, capture included,
+    /// in the order [`PleCache::stack`] took them.
     ///
     /// # Errors
     ///
@@ -101,11 +103,34 @@ impl PleCache {
                 history.len()
             )));
         }
-        for ((row, cache), lane_history) in (0i32..).zip(caches).zip(history) {
+        for (((row, index), cache), lane_history) in (0i32..).zip(0usize..).zip(caches).zip(history)
+        {
             cache.conv = Some(crate::gdn::batch_row(&conv, row));
             cache.history = Some(vec![lane_history]);
+            cache.captured = self
+                .captured
+                .as_ref()
+                .map(|captured| captured.batch_row(row, index));
         }
         Ok(())
+    }
+}
+
+impl PleCapture {
+    /// The capture of batch row `row` (`index` as a `usize`) alone.
+    fn batch_row(&self, row: i32, index: usize) -> Self {
+        Self {
+            history: self
+                .history
+                .as_ref()
+                .and_then(|rows| rows.get(index))
+                .map(|history| vec![history.clone()]),
+            ids: self.ids.get(index).cloned().into_iter().collect(),
+            window: self
+                .window
+                .as_ref()
+                .map(|window| crate::gdn::batch_row(window, row)),
+        }
     }
 }
 
@@ -553,6 +578,40 @@ mod tests {
             assert!(got.eq_exact(want)?);
         }
         assert!(PleCache::stack(&[lane(0)?, PleCache::default()]).is_err());
+        Ok(())
+    }
+
+    /// A capture made over stacked lanes splits into each lane's history,
+    /// ids and window rows.
+    #[test]
+    fn a_stacked_capture_splits_into_each_lanes_history_ids_and_window() -> crate::Result<()> {
+        use mtplx_mlx::mlx_rs::ops::indexing::IndexOp;
+        let mut originals = [lane(0)?, lane(50)?];
+        for original in &mut originals {
+            original.capture = true;
+        }
+        let mut mixed = [lane(0)?, lane(50)?];
+        mixed[1].capture = true;
+        assert!(PleCache::stack(&mixed).is_err());
+        let mut stacked = PleCache::stack(&originals)?;
+        assert!(stacked.capture);
+        let window = arange::<_, f32>(0, 2 * 5 * 6, 1)?.reshape(&[2, 5, 6])?;
+        stacked.captured = Some(super::PleCapture {
+            history: Some(vec![vec![1, 2], vec![3, 4]]),
+            ids: vec![vec![5, 6, 7], vec![8, 9, 10]],
+            window: Some(window.clone()),
+        });
+        let mut lanes = [PleCache::default(), PleCache::default()];
+        stacked.split_into(lanes.iter_mut())?;
+        let Some(second) = lanes[1].captured.as_ref() else {
+            panic!("the second lane lost its capture");
+        };
+        assert_eq!(second.history, Some(vec![vec![3, 4]]));
+        assert_eq!(second.ids, vec![vec![8, 9, 10]]);
+        let Some(got) = second.window.as_ref() else {
+            panic!("the second lane lost its window");
+        };
+        assert!(got.eq_exact(window.index(1..2))?);
         Ok(())
     }
 

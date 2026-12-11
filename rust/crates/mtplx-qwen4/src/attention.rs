@@ -218,10 +218,78 @@ impl Attention {
         let v = v.transpose_axes(&[0, 2, 1, 3])?;
 
         let (keys, values) = cache.update_and_fetch(&k, &v)?;
-        let total = keys.shape()[2];
+        let out = self.attend(&q, &keys, &values, start, rows)?;
+        self.output(&out, &gate, batch, rows)
+    }
 
+    /// `rows` new rows of each lane: `x` is `[lanes, rows, hidden]`, batch
+    /// row `b` lane `b`, whose cache is `caches[b]`. The projections and
+    /// norms run over every lane at once, and the rotary embedding gives row
+    /// `r` of lane `b` the position `offset_b + r`. Each lane's keys and
+    /// values go to its own cache, and its queries attend over its own keys
+    /// only, as [`Attention::forward`] attends one sequence's.
+    ///
+    /// # Errors
+    ///
+    /// Fails for other than one batch row per lane, past
+    /// [`DENSE_CONTEXT_LIMIT`], or when MLX rejects a shape.
+    pub fn forward_lanes(
+        &self,
+        x: &Array,
+        rope: &Rope,
+        caches: &mut [&mut KvCache],
+    ) -> Result<Array> {
+        let (batch, rows) = (x.shape()[0], x.shape()[1]);
+        if usize::try_from(batch).ok() != Some(caches.len()) {
+            return Err(Error::Config(format!(
+                "a lanes forward takes one batch row per lane: {batch} rows for {} lanes",
+                caches.len()
+            )));
+        }
+        let offsets: Vec<i32> = caches.iter().map(|cache| cache.offset).collect();
+        check_context(offsets.iter().max().map_or(0, |&longest| longest + rows))?;
+        let (q, gate, k, v) = self.project(x)?;
+        let positions: Vec<i32> = offsets
+            .iter()
+            .flat_map(|&offset| offset..offset + rows)
+            .collect();
+        let (cos, sin) = rope.cos_sin_at(&positions)?;
+        let (cos, sin) = (
+            cos.reshape(&[batch, rows, 1, -1])?,
+            sin.reshape(&[batch, rows, 1, -1])?,
+        );
+        let q = apply_partial_rope(&q, &cos, &sin)?.transpose_axes(&[0, 2, 1, 3])?;
+        let k = apply_partial_rope(&k, &cos, &sin)?.transpose_axes(&[0, 2, 1, 3])?;
+        let v = v.transpose_axes(&[0, 2, 1, 3])?;
+        let per_lane = caches
+            .iter_mut()
+            .zip(0i32..)
+            .zip(&offsets)
+            .map(|((cache, lane), &start)| {
+                let (keys, values) =
+                    cache.update_and_fetch(&k.index(lane..lane + 1), &v.index(lane..lane + 1))?;
+                self.attend(&q.index(lane..lane + 1), &keys, &values, start, rows)
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let out = concatenate(&per_lane.iter().collect::<Vec<_>>(), 0)?;
+        self.output(&out, &gate, batch, rows)
+    }
+
+    /// The attention of `q` (`[B, heads, rows, head_dim]`, the positions
+    /// `start..start + rows`) over `keys` and `values` (the positions up to
+    /// `start + rows`): causal for several rows, one query row at a time
+    /// under [`RowStable`].
+    fn attend(
+        &self,
+        q: &Array,
+        keys: &Array,
+        values: &Array,
+        start: i32,
+        rows: i32,
+    ) -> Result<Array> {
+        let total = keys.shape()[2];
         let scale = narrow(inv_sqrt(self.head_dim));
-        let out = if rows > 1 && RowStable::active() {
+        Ok(if rows > 1 && RowStable::active() {
             // One query row at a time over the keys a one-token decode at its
             // position attends to. MLX's vector kernel serves `rows * gqa <= 32`
             // only; a wider verify (the block drafter's 8 rows at GQA 8) takes
@@ -245,72 +313,16 @@ impl Attention {
             let tpos = arange::<_, i32>(0, total, 1)?.expand_dims(0)?;
             let mask = le(&tpos, &qpos)?.expand_dims(0)?.expand_dims(0)?;
             scaled_dot_product_attention(
-                &q,
-                &keys,
-                &values,
+                q,
+                keys,
+                values,
                 scale,
                 ScaledDotProductAttentionMask::Array(&mask),
                 None,
             )?
         } else {
-            scaled_dot_product_attention(&q, &keys, &values, scale, None, None)?
-        };
-        self.output(&out, &gate, batch, rows)
-    }
-
-    /// One new row of each lane: `x` is `[lanes, 1, hidden]`, batch row `b`
-    /// lane `b`, whose cache is `caches[b]`. The projections and norms run
-    /// over every lane at once, the rotary embedding at each lane's own position; each lane's
-    /// keys and values go to its own cache, and it attends over its own keys
-    /// only, with the one-row kernel its own decode would use.
-    ///
-    /// # Errors
-    ///
-    /// Fails for other than one row per lane, past [`DENSE_CONTEXT_LIMIT`],
-    /// or when MLX rejects a shape.
-    pub fn forward_lanes(
-        &self,
-        x: &Array,
-        rope: &Rope,
-        caches: &mut [&mut KvCache],
-    ) -> Result<Array> {
-        let (batch, rows) = (x.shape()[0], x.shape()[1]);
-        if rows != 1 || usize::try_from(batch).ok() != Some(caches.len()) {
-            return Err(Error::Config(format!(
-                "a lanes forward takes one row per lane: {batch} x {rows} rows for {} lanes",
-                caches.len()
-            )));
-        }
-        let offsets: Vec<i32> = caches.iter().map(|cache| cache.offset).collect();
-        check_context(offsets.iter().max().map_or(0, |&longest| longest + 1))?;
-        let (q, gate, k, v) = self.project(x)?;
-        let (cos, sin) = rope.cos_sin_at(&offsets)?;
-        let (cos, sin) = (
-            cos.reshape(&[batch, 1, 1, -1])?,
-            sin.reshape(&[batch, 1, 1, -1])?,
-        );
-        let q = apply_partial_rope(&q, &cos, &sin)?.transpose_axes(&[0, 2, 1, 3])?;
-        let k = apply_partial_rope(&k, &cos, &sin)?.transpose_axes(&[0, 2, 1, 3])?;
-        let v = v.transpose_axes(&[0, 2, 1, 3])?;
-        let scale = narrow(inv_sqrt(self.head_dim));
-        let per_lane = caches
-            .iter_mut()
-            .zip(0i32..)
-            .map(|(cache, lane)| {
-                let (keys, values) =
-                    cache.update_and_fetch(&k.index(lane..lane + 1), &v.index(lane..lane + 1))?;
-                Ok(scaled_dot_product_attention(
-                    q.index(lane..lane + 1),
-                    &keys,
-                    &values,
-                    scale,
-                    None,
-                    None,
-                )?)
-            })
-            .collect::<Result<Vec<_>>>()?;
-        let out = concatenate(&per_lane.iter().collect::<Vec<_>>(), 0)?;
-        self.output(&out, &gate, batch, rows)
+            scaled_dot_product_attention(q, keys, values, scale, None, None)?
+        })
     }
 
     /// The projections and norms of `x` (`[B, S, hidden]`): the queries,
@@ -368,31 +380,40 @@ mod tests {
     use mtplx_mlx::mlx_rs::ops::indexing::IndexOp;
     use mtplx_mlx::mlx_rs::ops::{arange, concatenate};
 
+    /// Rows of several lanes rotated at `offset_b + r` equal each lane's
+    /// own rows rotated as one sequence, bit for bit: one row per lane (a
+    /// decode round) and three (a verify round).
     #[test]
     fn rope_at_lane_positions_equals_each_lanes_own_rope() -> Result<()> {
         let rope = Rope::new(10_000_000.0, "default", 64)?;
-        let positions = [0, 3, 511, 2047];
-        let x = arange::<_, f32>(0, 4 * 2 * 256, 1)?
-            .divide(Array::from_f32(997.0))?
-            .sin()?
-            .as_dtype(mtplx_mlx::mlx_rs::Dtype::Bfloat16)?
-            .reshape(&[4, 1, 2, 256])?;
-        let (cos, sin) = rope.cos_sin_at(&positions)?;
-        let lanes = apply_partial_rope(
-            &x,
-            &cos.reshape(&[4, 1, 1, -1])?,
-            &sin.reshape(&[4, 1, 1, -1])?,
-        )?;
-        for (lane, &start) in (0i32..).zip(&positions) {
-            let (cos, sin) = rope.cos_sin(start, 1)?;
-            let own = apply_partial_rope(
-                &x.index(lane..lane + 1),
-                &cos.expand_dims(1)?,
-                &sin.expand_dims(1)?,
+        let offsets = [0, 3, 511, 2040];
+        for rows in [1, 3] {
+            let x = arange::<_, f32>(0, 4 * rows * 2 * 256, 1)?
+                .divide(Array::from_f32(997.0))?
+                .sin()?
+                .as_dtype(mtplx_mlx::mlx_rs::Dtype::Bfloat16)?
+                .reshape(&[4, rows, 2, 256])?;
+            let positions: Vec<i32> = offsets
+                .iter()
+                .flat_map(|&offset| offset..offset + rows)
+                .collect();
+            let (cos, sin) = rope.cos_sin_at(&positions)?;
+            let lanes = apply_partial_rope(
+                &x,
+                &cos.reshape(&[4, rows, 1, -1])?,
+                &sin.reshape(&[4, rows, 1, -1])?,
             )?;
-            let got = lanes.index(lane..lane + 1);
-            assert_eq!(got.shape(), own.shape());
-            assert!(got.eq_exact(&own)?, "lane at {start}");
+            for (lane, &start) in (0i32..).zip(&offsets) {
+                let (cos, sin) = rope.cos_sin(start, rows)?;
+                let own = apply_partial_rope(
+                    &x.index(lane..lane + 1),
+                    &cos.expand_dims(1)?,
+                    &sin.expand_dims(1)?,
+                )?;
+                let got = lanes.index(lane..lane + 1);
+                assert_eq!(got.shape(), own.shape());
+                assert!(got.eq_exact(&own)?, "lane at {start}, {rows} rows");
+            }
         }
         Ok(())
     }

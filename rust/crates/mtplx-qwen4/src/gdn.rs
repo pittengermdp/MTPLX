@@ -29,21 +29,25 @@ pub struct GdnCache {
 
 impl GdnCache {
     /// One cache holding the lanes' caches, batch = lanes in order: their conv
-    /// tails and states stacked along batch, for one forward over a new row of
+    /// tails and states stacked along batch, for one forward over new rows of
     /// each. The recurrence kernel and the conv compute every batch element on
-    /// its own, so each lane's rows come out as its own forward's would.
+    /// its own, so each lane's rows come out as its own forward's would. When
+    /// every lane captures for a commit, so does the stacked cache, and
+    /// [`GdnCache::split_into`] gives each lane its part of the capture.
     ///
     /// # Errors
     ///
     /// Fails for no lanes, for a lane that has not run a forward yet (its
-    /// state would be zeros, not its own), or for one capturing for a commit.
+    /// state would be zeros, not its own), or for a mix of capturing and
+    /// plain lanes.
     pub(crate) fn stack<'a>(caches: impl IntoIterator<Item = &'a GdnCache>) -> Result<Self> {
         let mut conv = Vec::new();
         let mut state = Vec::new();
+        let mut capture = None;
         for cache in caches {
-            if cache.capture {
+            if *capture.get_or_insert(cache.capture) != cache.capture {
                 return Err(Error::Config(
-                    "a lane forward cannot capture for a commit".into(),
+                    "a lanes forward cannot mix capturing and plain lanes".into(),
                 ));
             }
             let (Some(lane_conv), Some(lane_state)) = (cache.conv.as_ref(), cache.state.as_ref())
@@ -55,19 +59,19 @@ impl GdnCache {
             conv.push(lane_conv);
             state.push(lane_state);
         }
-        if conv.is_empty() {
+        let Some(capture) = capture else {
             return Err(Error::Config("no lanes to stack".into()));
-        }
+        };
         Ok(Self {
             conv: Some(concatenate(&conv, 0)?),
             state: Some(concatenate(&state, 0)?),
-            capture: false,
+            capture,
             captured: None,
         })
     }
 
-    /// Give each lane its batch row of this stacked cache's conv tail and
-    /// state, in the order [`GdnCache::stack`] took them.
+    /// Give each lane its batch row of this stacked cache's conv tail, state
+    /// and capture, in the order [`GdnCache::stack`] took them.
     ///
     /// # Errors
     ///
@@ -89,8 +93,27 @@ impl GdnCache {
         for (row, cache) in (0i32..).zip(caches) {
             cache.conv = Some(batch_row(&conv, row));
             cache.state = Some(batch_row(&state, row));
+            cache.captured = self
+                .captured
+                .as_ref()
+                .map(|captured| captured.batch_row(row));
         }
         Ok(())
+    }
+}
+
+impl GdnCapture {
+    /// The capture of batch row `row` alone.
+    fn batch_row(&self, row: i32) -> Self {
+        Self {
+            conv_input: batch_row(&self.conv_input, row),
+            queries: batch_row(&self.queries, row),
+            keys: batch_row(&self.keys, row),
+            values: batch_row(&self.values, row),
+            decay: batch_row(&self.decay, row),
+            beta: batch_row(&self.beta, row),
+            state: batch_row(&self.state, row),
+        }
     }
 }
 
@@ -469,6 +492,7 @@ mod tests {
     use crate::Result;
     use mtplx_mlx::mlx_rs::Array;
     use mtplx_mlx::mlx_rs::ops::arange;
+    use mtplx_mlx::mlx_rs::ops::indexing::IndexOp;
 
     fn lane(seed: i32) -> Result<GdnCache> {
         Ok(GdnCache {
@@ -519,32 +543,91 @@ mod tests {
             .reshape(shape)?)
     }
 
-    /// A depthwise conv over a stack of lanes gives each lane, bit for bit,
-    /// what it gives that lane alone: GDN's (kernel 4 over 8192 channels, one
-    /// new row) and PLE's (kernel 4 dilated by 3 over 2048 channels).
+    /// A depthwise conv over a stack of lanes, each padded to the longest,
+    /// gives each lane's real rows, bit for bit, what the lane gives alone:
+    /// GDN's conv (kernel 4 over 8192 channels) and PLE's (kernel 4 dilated
+    /// by 3 over 2048 channels), at 2, 5 and 16 lanes of 1 to 4 rows (a
+    /// decode round has 1, an MTP verify `1 + k`).
     #[test]
-    fn a_depthwise_conv_over_stacked_lanes_equals_each_lanes_own() -> Result<()> {
+    fn a_depthwise_conv_over_padded_stacked_lanes_equals_each_lanes_own() -> Result<()> {
         use mtplx_mlx::mlx_rs::ops::conv1d;
-        use mtplx_mlx::mlx_rs::ops::indexing::IndexOp;
-        for (rows, channels, dilation) in [(4, 8192, 1), (10, 2048, 3)] {
-            let lanes = 16;
-            let input = wave(&[lanes, rows, channels], 0.25)?;
+        let longest = 4;
+        for (channels, dilation) in [(8192, 1), (2048, 3)] {
+            let tail = 3 * dilation;
             let weight = wave(&[channels, 4, 1], 1.5)?;
-            let stacked = conv1d(&input, &weight, 1, 0, dilation, channels)?;
-            for lane in 0..lanes {
-                let own = conv1d(
-                    input.index(lane..lane + 1),
-                    &weight,
-                    1,
-                    0,
-                    dilation,
-                    channels,
-                )?;
-                let got = stacked.index(lane..lane + 1);
-                assert_eq!(got.shape(), own.shape());
+            for lanes in [2, 5, 16] {
+                let input = wave(&[lanes, tail + longest, channels], 0.25)?;
+                let stacked = conv1d(&input, &weight, 1, 0, dilation, channels)?;
+                for lane in 0..lanes {
+                    let rows = 1 + lane % longest;
+                    let own = conv1d(
+                        input.index((lane..lane + 1, ..tail + rows)),
+                        &weight,
+                        1,
+                        0,
+                        dilation,
+                        channels,
+                    )?;
+                    let got = stacked.index((lane..lane + 1, ..rows));
+                    assert_eq!(got.shape(), own.shape());
+                    assert!(
+                        got.eq_exact(&own)?,
+                        "lane {lane} of {lanes}, {rows} rows, {channels} channels"
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// `[shape]` of smooth f32 values `scale * (offset + sin(..))`.
+    fn wave_f32(shape: &[i32], phase: f32, scale: f32, offset: f32) -> Result<Array> {
+        let count: i32 = shape.iter().product();
+        Ok(arange::<_, f32>(0, count, 1)?
+            .multiply(Array::from_f32(0.618_034))?
+            .add(Array::from_f32(phase))?
+            .sin()?
+            .add(Array::from_f32(offset))?
+            .multiply(Array::from_f32(scale))?
+            .reshape(shape)?)
+    }
+
+    /// The recurrence over lanes stacked and padded to the longest gives
+    /// each lane's real rows what the lane gives alone, bit for bit, and a
+    /// lane with no padding its final state; a padded lane's commit rebuilds
+    /// its state with the very call the lane alone makes. Real head counts
+    /// and sizes (16 key and 32 value heads of 128), lanes of 1 to 4 rows.
+    #[test]
+    fn the_recurrence_over_padded_stacked_lanes_equals_each_lanes_own() -> Result<()> {
+        use mtplx_mlx::mlx_rs::Dtype;
+        let (lanes, longest) = (4, 4);
+        let bf16 = |x: Array| x.as_dtype(Dtype::Bfloat16);
+        let queries = bf16(wave_f32(&[lanes, longest, 16, 128], 0.1, 0.088, 0.0)?)?;
+        let keys = bf16(wave_f32(&[lanes, longest, 16, 128], 0.7, 0.088, 0.0)?)?;
+        let values = bf16(wave_f32(&[lanes, longest, 32, 128], 1.3, 1.0, 0.0)?)?;
+        let decay = wave_f32(&[lanes, longest, 32], 1.9, 0.45, 1.1)?;
+        let beta = bf16(wave_f32(&[lanes, longest, 32], 2.3, 0.45, 1.1)?)?;
+        let state = wave_f32(&[lanes, 32, 128, 128], 2.9, 0.01, 0.0)?;
+        let (out, last) =
+            super::gated_delta_kernel(&queries, &keys, &values, &decay, &beta, &state)?;
+        for lane in 0..lanes {
+            let rows = 1 + lane % longest;
+            let own = |x: &Array| x.index((lane..lane + 1, ..rows));
+            let (own_out, own_state) = super::gated_delta_kernel(
+                &own(&queries),
+                &own(&keys),
+                &own(&values),
+                &own(&decay),
+                &own(&beta),
+                &state.index(lane..lane + 1),
+            )?;
+            let got = out.index((lane..lane + 1, ..rows));
+            assert_eq!(got.shape(), own_out.shape());
+            assert!(got.eq_exact(&own_out)?, "lane {lane}, {rows} rows");
+            if rows == longest {
                 assert!(
-                    got.eq_exact(&own)?,
-                    "lane {lane} of {channels} channels, dilation {dilation}"
+                    last.index(lane..lane + 1).eq_exact(&own_state)?,
+                    "lane {lane}'s final state"
                 );
             }
         }
@@ -552,11 +635,11 @@ mod tests {
     }
 
     #[test]
-    fn a_lane_without_state_or_capturing_is_refused() -> Result<()> {
+    fn a_lane_without_state_or_a_mix_of_capturing_lanes_is_refused() -> Result<()> {
         assert!(GdnCache::stack(&[lane(0)?, GdnCache::default()]).is_err());
         let mut capturing = lane(0)?;
         capturing.capture = true;
-        assert!(GdnCache::stack(&[capturing]).is_err());
+        assert!(GdnCache::stack(&[capturing, lane(1)?]).is_err());
         assert!(GdnCache::stack(&[]).is_err());
         let mut wrong = [GdnCache::default()];
         assert!(
@@ -564,6 +647,44 @@ mod tests {
                 .split_into(wrong.iter_mut())
                 .is_err()
         );
+        Ok(())
+    }
+
+    /// Capturing lanes stack into a capturing cache, and its capture splits
+    /// back into each lane's own rows.
+    #[test]
+    fn a_stacked_capture_splits_into_each_lanes_rows() -> Result<()> {
+        let mut originals = [lane(0)?, lane(100)?];
+        for original in &mut originals {
+            original.capture = true;
+        }
+        let mut stacked = GdnCache::stack(&originals)?;
+        assert!(stacked.capture);
+        let rows = |phase: f32, shape: &[i32]| wave(shape, phase);
+        stacked.captured = Some(super::GdnCapture {
+            conv_input: rows(1.0, &[2, 7, 8])?,
+            queries: rows(2.0, &[2, 4, 2, 4])?,
+            keys: rows(3.0, &[2, 4, 2, 4])?,
+            values: rows(4.0, &[2, 4, 2, 4])?,
+            decay: rows(5.0, &[2, 4, 2])?,
+            beta: rows(6.0, &[2, 4, 2])?,
+            state: rows(7.0, &[2, 2, 4, 4])?,
+        });
+        let whole = stacked
+            .captured
+            .as_ref()
+            .map(|c| c.queries.clone())
+            .ok_or_else(|| crate::Error::Config("no capture".into()))?;
+        let mut lanes = [GdnCache::default(), GdnCache::default()];
+        stacked.split_into(lanes.iter_mut())?;
+        for (row, lane) in (0i32..).zip(&lanes) {
+            let Some(captured) = lane.captured.as_ref() else {
+                panic!("lane {row} lost its capture");
+            };
+            assert_eq!(captured.queries.shape(), &[1, 4, 2, 4]);
+            assert!(captured.queries.eq_exact(whole.index(row..row + 1))?);
+            assert_eq!(captured.state.shape(), &[1, 2, 4, 4]);
+        }
         Ok(())
     }
 }

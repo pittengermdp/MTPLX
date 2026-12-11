@@ -11,9 +11,11 @@
 
 use std::path::Path;
 
-use mtplx_mlx::DenseLinear;
 use mtplx_mlx::mlx_rs::fast::rms_norm;
+use mtplx_mlx::mlx_rs::ops::concatenate;
+use mtplx_mlx::mlx_rs::ops::indexing::IndexOp;
 use mtplx_mlx::mlx_rs::{Array, Dtype};
+use mtplx_mlx::{DenseLinear, RowStable};
 
 use crate::attention::{Attention, KvCache};
 use crate::hyper::GatedResidual;
@@ -156,10 +158,79 @@ impl MtpHead {
             Some(&self.norm_embedding),
             self.eps,
         )?)?;
-        let fused = self
-            .fc_hidden
-            .forward(&hidden)?
-            .add(embedding.expand_dims(2)?)?;
+        let fused = project_positions(&self.fc_hidden, &hidden)?.add(embedding.expand_dims(2)?)?;
         Ok(fused.reshape(&shape)?)
+    }
+}
+
+/// `linear` over `x` `[batch, rows, hc, in]`, each position's `hc` rows in
+/// one call. Outside [`RowStable`] that is [`DenseLinear::forward`]; under it
+/// the positions go one call each with the mode suspended, where the mode
+/// alone would split a position's rows into one-row calls. A solo draft
+/// runs outside the mode, so a lane's rows of a batched head forward (built
+/// under the mode for its other projections, one row per lane) are the rows
+/// of its solo draft: one GEMM over the position's rows, not a GEMV each.
+fn project_positions(linear: &DenseLinear, x: &Array) -> Result<Array> {
+    if !RowStable::active() {
+        return Ok(linear.forward(x)?);
+    }
+    let shape = x.shape().to_vec();
+    let (batch, rows, hc) = (shape[0], shape[1], shape[2]);
+    let _whole = RowStable::suspend();
+    let positions = (0..batch)
+        .flat_map(|lane| (0..rows).map(move |row| (lane, row)))
+        .map(|(lane, row)| Ok(linear.forward(&x.index((lane..lane + 1, row..row + 1)))?))
+        .collect::<Result<Vec<_>>>()?;
+    let joined = concatenate(&positions.iter().collect::<Vec<_>>(), 0)?;
+    Ok(joined.reshape(&[batch, rows, hc, -1])?)
+}
+
+#[cfg(test)]
+mod tests {
+    use mtplx_mlx::mlx_rs::ops::arange;
+    use mtplx_mlx::mlx_rs::ops::indexing::IndexOp;
+    use mtplx_mlx::mlx_rs::{Array, Dtype};
+    use mtplx_mlx::{DenseLinear, RowStable};
+
+    use crate::Result;
+
+    /// `[shape]` bf16 values `scale * sin(0.618 * i + phase)`.
+    fn wave(shape: &[i32], phase: f32, scale: f32) -> Result<Array> {
+        let count: i32 = shape.iter().product();
+        Ok(arange::<_, f32>(0, count, 1)?
+            .multiply(Array::from_f32(0.618_034))?
+            .add(Array::from_f32(phase))?
+            .sin()?
+            .multiply(Array::from_f32(scale))?
+            .reshape(shape)?
+            .as_dtype(Dtype::Bfloat16)?)
+    }
+
+    /// The head's `fc_hidden` over lanes under row-stable mode gives each
+    /// lane, bit for bit, what the lane's solo draft (outside the mode, one
+    /// position) gives: real sizes, 4 rows of 2,048 per position, 1 to 16
+    /// lanes.
+    #[test]
+    fn fc_hidden_over_lanes_under_row_stable_equals_each_lanes_solo_draft() -> Result<()> {
+        let linear = DenseLinear {
+            weight: wave(&[2048, 2048], 0.3, 0.03)?,
+        };
+        for lanes in [1, 2, 5, 16] {
+            let x = wave(&[lanes, 1, 4, 2048], 1.7, 1.0)?;
+            let batched = {
+                let _row_stable = RowStable::enter();
+                super::project_positions(&linear, &x)?
+            };
+            assert!(!RowStable::active());
+            assert_eq!(batched.shape(), &[lanes, 1, 4, 2048]);
+            for lane in 0..lanes {
+                let solo = super::project_positions(&linear, &x.index(lane..lane + 1))?;
+                assert!(
+                    batched.index(lane..lane + 1).eq_exact(&solo)?,
+                    "lane {lane} of {lanes}"
+                );
+            }
+        }
+        Ok(())
     }
 }

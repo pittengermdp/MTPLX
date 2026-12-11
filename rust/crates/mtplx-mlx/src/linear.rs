@@ -42,6 +42,14 @@ impl RowStable {
         }
     }
 
+    /// Turn the mode off until the guard drops: for a projection whose
+    /// rows a forward outside the mode runs in one call, as one call.
+    pub fn suspend() -> Self {
+        Self {
+            previous: ROW_STABLE.replace(false),
+        }
+    }
+
     /// Whether the mode is on for this thread.
     #[must_use]
     pub fn active() -> bool {
