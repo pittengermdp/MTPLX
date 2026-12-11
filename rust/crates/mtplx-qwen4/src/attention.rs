@@ -8,8 +8,8 @@
 use mtplx_mlx::mlx_rs::fast::{
     ScaledDotProductAttentionMask, rms_norm, scaled_dot_product_attention,
 };
-use mtplx_mlx::mlx_rs::ops::indexing::IndexOp;
-use mtplx_mlx::mlx_rs::ops::{arange, concatenate, le, sigmoid, split_equal};
+use mtplx_mlx::mlx_rs::ops::indexing::{IndexOp, TryIndexUpdateOp, UpdateMode};
+use mtplx_mlx::mlx_rs::ops::{arange, concatenate, le, sigmoid, split_equal, zeros_dtype};
 use mtplx_mlx::mlx_rs::{Array, Dtype};
 use mtplx_mlx::{QuantizedLinear, narrow, scalar_of};
 
@@ -21,15 +21,67 @@ use crate::{Error, Result};
 /// `T // 4 <= 512`.
 pub const DENSE_CONTEXT_LIMIT: i32 = 2048;
 
-/// Keys and values seen so far, `[B, kv_heads, T, head_dim]`.
+/// Rows a KV buffer grows by: mlx-lm's `KVCache.step`.
+pub const KV_STEP: i32 = 256;
+
+/// Keys and values seen so far, as mlx-lm's `KVCache` keeps them (Python's
+/// `QSAKVCache` extends it): `[B, kv_heads, capacity, head_dim]` buffers that
+/// grow by [`KV_STEP`] rows, written with a slice update, so a token writes its
+/// own rows instead of copying the whole history.
 #[derive(Default)]
 pub struct KvCache {
-    /// Keys.
+    /// Key buffer; the rows from `offset` on are zeros.
     pub keys: Option<Array>,
-    /// Values.
+    /// Value buffer; the rows from `offset` on are zeros.
     pub values: Option<Array>,
     /// Tokens cached.
     pub offset: i32,
+}
+
+impl KvCache {
+    /// `KVCache.update_and_fetch(keys, values)`: write `keys` and `values`
+    /// (`[B, kv_heads, rows, head_dim]`) after the cached rows, growing the
+    /// buffers as mlx-lm does, and return the first `offset` rows of each.
+    ///
+    /// # Errors
+    ///
+    /// Fails when MLX rejects a shape.
+    pub fn update_and_fetch(&mut self, keys: &Array, values: &Array) -> Result<(Array, Array)> {
+        let prev = self.offset;
+        let rows = keys.shape()[2];
+        let end = prev + rows;
+        let capacity = self.keys.as_ref().map_or(0, |buffer| buffer.shape()[2]);
+        if self.keys.is_none() || end > capacity {
+            let grown = ((KV_STEP + rows - 1) / KV_STEP) * KV_STEP;
+            let grow = |buffer: Option<Array>, new: &Array| -> Result<Array> {
+                let shape = new.shape();
+                let tail = zeros_dtype(&[shape[0], shape[1], grown, shape[3]], new.dtype())?;
+                Ok(match buffer {
+                    Some(old) if prev % KV_STEP != 0 => {
+                        concatenate(&[&old.index((.., .., ..prev, ..)), &tail], 2)?
+                    }
+                    Some(old) => concatenate(&[&old, &tail], 2)?,
+                    None => tail,
+                })
+            };
+            self.keys = Some(grow(self.keys.take(), keys)?);
+            self.values = Some(grow(self.values.take(), values)?);
+        }
+        let write = |buffer: Option<Array>, new: &Array| -> Result<Array> {
+            let buffer = buffer.ok_or_else(|| Error::Config("KV buffer missing".into()))?;
+            Ok(buffer.try_index_update((.., .., prev..end, ..), new, UpdateMode::Replace)?)
+        };
+        let key_buffer = write(self.keys.take(), keys)?;
+        let value_buffer = write(self.values.take(), values)?;
+        let fetched = (
+            key_buffer.index((.., .., ..end, ..)),
+            value_buffer.index((.., .., ..end, ..)),
+        );
+        self.keys = Some(key_buffer);
+        self.values = Some(value_buffer);
+        self.offset = end;
+        Ok(fetched)
+    }
 }
 
 /// Rotary embedding frequencies of the rotated part of a head.
@@ -164,15 +216,7 @@ impl Attention {
         let k = apply_partial_rope(&k, &cos, &sin)?.transpose_axes(&[0, 2, 1, 3])?;
         let v = v.transpose_axes(&[0, 2, 1, 3])?;
 
-        let keys = match cache.keys.take() {
-            Some(prev) => concatenate(&[&prev, &k], 2)?,
-            None => k,
-        };
-        let values = match cache.values.take() {
-            Some(prev) => concatenate(&[&prev, &v], 2)?,
-            None => v,
-        };
-        cache.offset = start + rows;
+        let (keys, values) = cache.update_and_fetch(&k, &v)?;
         let total = keys.shape()[2];
 
         let scale = narrow(inv_sqrt(self.head_dim));
@@ -191,12 +235,53 @@ impl Attention {
         } else {
             scaled_dot_product_attention(&q, &keys, &values, scale, None, None)?
         };
-        cache.keys = Some(keys);
-        cache.values = Some(values);
         let out = out
             .transpose_axes(&[0, 2, 1, 3])?
             .reshape(&[batch, rows, -1])?;
         let out = out.multiply(sigmoid(&gate)?)?;
         self.o_proj.forward(&out).map_err(Into::into)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::KvCache;
+    use crate::Result;
+    use mtplx_mlx::mlx_rs::Array;
+    use mtplx_mlx::mlx_rs::ops::{arange, concatenate};
+
+    /// `[1, 2, rows, 4]` holding the values `8 * start ..` in order.
+    fn block(start: i32, rows: i32) -> Result<Array> {
+        Ok(arange::<_, f32>(8 * start, 8 * (start + rows), 1)?
+            .reshape(&[1, rows, 2, 4])?
+            .transpose_axes(&[0, 2, 1, 3])?)
+    }
+
+    #[test]
+    fn step_cache_matches_concatenation_and_mlx_lm_growth() -> Result<()> {
+        let mut cache = KvCache::default();
+        let mut expected_keys: Option<Array> = None;
+        let mut start = 0;
+        // Buffer rows after each write, by mlx-lm's `KVCache` rule: 300 rows
+        // after 4 cut the buffer to 4 and add 512; 212 after 305 cut it to 305 and
+        // add 256.
+        for (rows, capacity) in [(3, 256), (1, 256), (300, 516), (1, 516), (212, 561)] {
+            let keys = block(start, rows)?;
+            let values = keys.negative()?;
+            let (fetched_keys, fetched_values) = cache.update_and_fetch(&keys, &values)?;
+            let expected = match expected_keys.take() {
+                Some(previous) => concatenate(&[&previous, &keys], 2)?,
+                None => keys,
+            };
+            start += rows;
+            assert_eq!(cache.offset, start);
+            assert_eq!(fetched_keys.shape(), expected.shape());
+            assert!(fetched_keys.eq_values(&expected)?);
+            assert!(fetched_values.eq_values(&expected.negative()?)?);
+            let buffer_rows = cache.keys.as_ref().map(|buffer| buffer.shape()[2]);
+            assert_eq!(buffer_rows, Some(capacity));
+            expected_keys = Some(expected);
+        }
+        Ok(())
     }
 }

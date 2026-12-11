@@ -47,6 +47,18 @@ pub enum Error {
     Unsupported(String),
 }
 
+impl From<mtplx_mlx::mlx_rs::ops::indexing::IndexUpdateError> for Error {
+    fn from(value: mtplx_mlx::mlx_rs::ops::indexing::IndexUpdateError) -> Self {
+        use mtplx_mlx::mlx_rs::ops::indexing::IndexUpdateError;
+        match value {
+            IndexUpdateError::Exception(source) => Self::Mlx(source),
+            IndexUpdateError::ZeroStride { axis } => {
+                Self::Config(format!("a zero-stride slice update on axis {axis}"))
+            }
+        }
+    }
+}
+
 impl From<mtplx_mlx::mlx_rs::ops::QuantizationError> for Error {
     fn from(value: mtplx_mlx::mlx_rs::ops::QuantizationError) -> Self {
         Self::Helper(mtplx_mlx::Error::Quantization(value))
