@@ -148,6 +148,14 @@ impl Embedding {
     }
 }
 
+/// The most positions (batch rows times rows each) a forward may have for it
+/// to advise its n-gram table rows at its start: decode steps, verify rows,
+/// batched decode and MTP rounds, and a short prompt's only prefill chunk.
+/// A longer forward is a prefill chunk, whose rows the lane prefetched a chunk
+/// ahead on a worker thread ([`Model::prefetch_ple`]); advising them again on
+/// the engine thread would cost about 0.3 µs a page.
+const DECODE_PREFETCH_MAX_POSITIONS: usize = 64;
+
 /// The Qwen4-35B-A3B text model.
 pub struct Model {
     config: Config,
@@ -159,6 +167,9 @@ pub struct Model {
     table: Option<NgramTable>,
     mtp: Option<MtpHead>,
     drafter: Option<BlockDrafter>,
+    /// Whether a short forward advises its table rows first
+    /// ([`Model::set_decode_prefetch`]).
+    decode_prefetch: bool,
 }
 
 /// The caches one forward reads and writes: one sequence's, or one new row
@@ -259,6 +270,7 @@ impl Model {
                 table,
                 mtp: None,
                 drafter: None,
+                decode_prefetch: true,
             },
             report,
         ))
@@ -301,6 +313,49 @@ impl Model {
             .flat_map(|ple| ple.prefetch_ids(before, chunk))
             .collect();
         table.prefetch(&ids);
+    }
+
+    /// Whether a forward of at most 64 positions (a decode step, a verify, a
+    /// batched round) first asks the kernel for every n-gram table row its
+    /// PLE layers will gather, all at once. On from load; the advice is a
+    /// hint that changes no output.
+    pub fn set_decode_prefetch(&mut self, on: bool) {
+        self.decode_prefetch = on;
+    }
+
+    /// Ask the kernel, now, for every n-gram table row this forward's PLE
+    /// layers will gather: for each batch row, its cache's last
+    /// `ngram_size - 1` ids (`eos` for a fresh cache, as the gather pads)
+    /// and the new ids, through each PLE layer's hash. A decode step on the
+    /// Qwen4 packs (one PLE layer, 8 heads, bigrams and trigrams) gathers 16
+    /// rows, each in three tensors: asked for at once, their pages are read
+    /// side by side, where the gather alone faults them in one at a time.
+    fn advise_ple(&self, ids: &[Vec<i64>], caches: &Caches<'_, '_>) {
+        let Some(table) = self.table.as_ref() else {
+            return;
+        };
+        let mut rows = Vec::new();
+        for (index, layer) in self.layers.iter().enumerate() {
+            let Some(ple) = layer.ple.as_ref() else {
+                continue;
+            };
+            for (batch_row, new) in ids.iter().enumerate() {
+                let history = match caches {
+                    Caches::One(cache) => cache
+                        .layers
+                        .get(index)
+                        .and_then(|layer| layer.ple.history.as_ref())
+                        .and_then(|history| history.get(batch_row)),
+                    Caches::Lanes(lanes) => lanes
+                        .get(batch_row)
+                        .and_then(|cache| cache.layers.get(index))
+                        .and_then(|layer| layer.ple.history.as_ref())
+                        .and_then(|history| history.first()),
+                };
+                rows.extend(ple.prefetch_ids(history.map_or(&[][..], Vec::as_slice), new));
+            }
+        }
+        table.advise(&rows);
     }
 
     /// The QSA indexers loaded: how many full-attention layers of the trunk
@@ -718,6 +773,9 @@ impl Model {
             return Err(Error::Config(
                 "forward needs a rectangular, non-empty batch".into(),
             ));
+        }
+        if self.decode_prefetch && batch * rows <= DECODE_PREFETCH_MAX_POSITIONS {
+            self.advise_ple(ids, caches);
         }
         let flat: Vec<i32> = ids
             .iter()

@@ -170,7 +170,10 @@ impl Engine {
     ///
     /// Fails when the model cannot be loaded.
     pub fn load_with(pack: &Path, tokenizer: Arc<Tokenizer>) -> Result<Self> {
-        let (model, report) = Model::load(pack)?;
+        let (mut model, report) = Model::load(pack)?;
+        // Decode steps and verifies ask for their table rows before the
+        // forward gathers them; `MTPLX_QWEN4_PLE_DECODE_PREFETCH=0` turns it off.
+        model.set_decode_prefetch(switch_on("MTPLX_QWEN4_PLE_DECODE_PREFETCH"));
         let stop_ids = default_stop_ids(pack, &tokenizer)?;
         let model_max = usize::try_from(model.config().text.max_position_embeddings).unwrap_or(0);
         let context_limit = context_limit_from(
