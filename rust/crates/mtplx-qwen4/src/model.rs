@@ -69,6 +69,7 @@ impl LayerCache {
         ]
         .into_iter()
         .flatten()
+        .chain(self.kv.qsa.arrays())
     }
 }
 
@@ -506,8 +507,8 @@ impl Model {
     ///
     /// # Errors
     ///
-    /// Fails for ragged batches, contexts past the dense attention limit, or
-    /// when MLX fails.
+    /// Fails for ragged batches, a batch of more than one sequence (the QSA
+    /// indexers keep one sequence per cache), or when MLX fails.
     pub fn forward(
         &self,
         ids: &[Vec<i64>],
@@ -553,7 +554,7 @@ impl Model {
     ///
     /// Fails for no lanes, `ids` and `caches` of other lengths, a lane that
     /// has not prefilled, a mix of lanes capturing for a commit and lanes
-    /// not, a context past the dense attention limit, or when MLX fails.
+    /// not, or when MLX fails.
     pub fn forward_lanes(&self, ids: &[i64], caches: &mut [&mut Cache]) -> Result<Array> {
         let rows: Vec<Vec<i64>> = ids.iter().map(|&id| vec![id]).collect();
         Ok(self.verify_lanes(&rows, caches)?.0)

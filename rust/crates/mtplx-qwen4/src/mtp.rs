@@ -111,9 +111,9 @@ fn shifted(weight: &Array) -> Result<Array> {
 }
 
 impl MtpHead {
-    /// Load the head from the pack's `mtp.safetensors`; return it with the
-    /// names of the tensors it does not read (its QSA indexer, unused on the
-    /// dense path).
+    /// Load the head from the pack's `mtp.safetensors`, its attention's QSA
+    /// indexer included; return it with the names of the tensors it does not
+    /// read.
     pub(crate) fn load(
         pack: &Path,
         weights_config: crate::config::Config,

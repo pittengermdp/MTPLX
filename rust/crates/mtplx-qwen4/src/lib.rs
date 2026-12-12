@@ -15,6 +15,7 @@ pub mod model;
 pub mod moe;
 pub mod mtp;
 pub mod ple;
+pub mod qsa;
 pub mod weights;
 
 pub use block::{BlockSpec, DraftRing};

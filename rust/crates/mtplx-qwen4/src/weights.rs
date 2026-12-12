@@ -135,6 +135,12 @@ impl Weights {
         })
     }
 
+    /// Whether the set still holds the tensor `name`.
+    #[must_use]
+    pub fn contains(&self, name: &str) -> bool {
+        self.tensors.contains_key(name)
+    }
+
     /// Take the tensor `name` out of the set.
     ///
     /// # Errors

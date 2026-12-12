@@ -116,6 +116,41 @@ pub struct Engine {
     tokenizer: Arc<Tokenizer>,
     stop_ids: BTreeSet<i64>,
     pack: PathBuf,
+    context_limit: usize,
+}
+
+/// The context limit when `MTPLX_CONTEXT_LIMIT` does not set one: room for the
+/// long-prompt parity cases (22K) while the port has no memory-priced
+/// admission to keep a longer context from crowding the machine.
+pub const DEFAULT_CONTEXT_LIMIT: usize = 32_768;
+
+/// The context limit `MTPLX_CONTEXT_LIMIT` asks for, else
+/// [`DEFAULT_CONTEXT_LIMIT`], never past the pack's `model_max` (when known)
+/// nor past the positions the caches count in (`i32`).
+///
+/// # Errors
+///
+/// Fails for a value that is not a positive whole number.
+pub fn context_limit_from(setting: Option<&str>, model_max: usize) -> Result<usize> {
+    let asked = match setting.map(str::trim).filter(|value| !value.is_empty()) {
+        Some(value) => value
+            .parse::<usize>()
+            .ok()
+            .filter(|&tokens| tokens > 0)
+            .ok_or_else(|| {
+                Error::Request(format!(
+                    "MTPLX_CONTEXT_LIMIT={value:?} is not a positive token count"
+                ))
+            })?,
+        None => DEFAULT_CONTEXT_LIMIT,
+    };
+    let positions = usize::try_from(i32::MAX).unwrap_or(usize::MAX);
+    let capped = if model_max > 0 {
+        asked.min(model_max)
+    } else {
+        asked
+    };
+    Ok(capped.min(positions))
 }
 
 impl Engine {
@@ -136,11 +171,17 @@ impl Engine {
     pub fn load_with(pack: &Path, tokenizer: Arc<Tokenizer>) -> Result<Self> {
         let (model, _report) = Model::load(pack)?;
         let stop_ids = default_stop_ids(pack, &tokenizer)?;
+        let model_max = usize::try_from(model.config().text.max_position_embeddings).unwrap_or(0);
+        let context_limit = context_limit_from(
+            std::env::var("MTPLX_CONTEXT_LIMIT").ok().as_deref(),
+            model_max,
+        )?;
         Ok(Self {
             model,
             tokenizer,
             stop_ids,
             pack: pack.to_path_buf(),
+            context_limit,
         })
     }
 
@@ -232,10 +273,11 @@ impl Engine {
         self.generate(prompt, &options, sampler, on_token, observe)
     }
 
-    /// The most tokens a context may hold: the dense attention limit.
+    /// The most tokens a context may hold: `MTPLX_CONTEXT_LIMIT`, else
+    /// [`DEFAULT_CONTEXT_LIMIT`], at most the pack's own maximum.
     #[must_use]
     pub fn context_limit(&self) -> usize {
-        usize::try_from(mtplx_qwen4::attention::DENSE_CONTEXT_LIMIT).unwrap_or(0)
+        self.context_limit
     }
 
     /// Generate from `prompt` with `sampler`, calling `on_token` with each new
@@ -391,4 +433,38 @@ pub fn default_stop_ids(pack: &Path, tokenizer: &Tokenizer) -> Result<BTreeSet<i
         }
     }
     Ok(ids)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{DEFAULT_CONTEXT_LIMIT, context_limit_from};
+
+    /// No setting gives the default, a setting replaces it, and the pack's
+    /// maximum caps both; a pack that gives none caps nothing.
+    #[test]
+    fn the_context_limit_follows_the_setting_under_the_packs_maximum() -> super::Result<()> {
+        assert_eq!(context_limit_from(None, 1_048_576)?, DEFAULT_CONTEXT_LIMIT);
+        assert_eq!(
+            context_limit_from(Some(" "), 1_048_576)?,
+            DEFAULT_CONTEXT_LIMIT
+        );
+        assert_eq!(context_limit_from(Some("131072"), 1_048_576)?, 131_072);
+        assert_eq!(context_limit_from(Some("2000000"), 1_048_576)?, 1_048_576);
+        assert_eq!(context_limit_from(None, 4096)?, 4096);
+        assert_eq!(context_limit_from(Some("65536"), 0)?, 65_536);
+        let positions = usize::try_from(i32::MAX).unwrap_or(usize::MAX);
+        assert_eq!(
+            context_limit_from(Some(&usize::MAX.to_string()), 0)?,
+            positions
+        );
+        Ok(())
+    }
+
+    /// A setting that is not a positive whole number is refused, not ignored.
+    #[test]
+    fn a_malformed_context_limit_is_refused() {
+        for bad in ["0", "-5", "32k", "1.5"] {
+            assert!(context_limit_from(Some(bad), 1_048_576).is_err(), "{bad}");
+        }
+    }
 }
