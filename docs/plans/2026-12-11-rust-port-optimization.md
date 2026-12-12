@@ -142,9 +142,10 @@ spelling that is bit-identical here is bit-identical from Rust. The one exceptio
        depth 3 and 4.5 ms at block width 8 on the long prompt (15.3 vs 11.8 and 13.2 vs
        8.6 ms). Without it the text drifts from AR. Doing it in one launch per op (row 20)
        is the largest exact lever this benchmark found.
-     - Prefill is the largest gap left: 3.5–3.8 s to the first token on 1,543 prompt
-       tokens, against 0.43–0.72 s in Python, steady across rounds. It was not profiled
-       here.
+     - The first token on the 1,543-token prompt took 3.5–3.8 s in every Rust build
+       tested (phase 1 to `ca452205`), against 0.43–0.72 s in Python. The port session
+       measures about 3,100 prompt tokens per second at 22.5K on its later head, which
+       does not fit, so the cause is open (section 9.1).
    - MP-M2: the port cannot load an FP16 pack. `ple.rs` accepts only BF16 n-gram scales,
      and both MP-M2 packs store F16 (section 9.2). Python's stock arm decodes MP-M2's
      5-bit production pack at 26.2 ms per token (short) and 26.5 ms (long).
@@ -979,11 +980,23 @@ Within a variant the five rounds spread by 1–2%, except one `p2_ar` long run a
   4.5 ms at block width 8. With it off, the text drifts from AR on both prompts, and the
   short prompt's acceptance falls (0.50 → 0.38 at MTP depth 3, 0.39 → 0.32 at block width 8).
   Row 20 of section 5 is the exact way to recover that time.
-- **Prefill.** Rust needs 3.5–3.8 s to the first token on the long prompt, about 420
-  prompt tokens per second, in every round. Python needs 0.43 s with its defaults and
-  0.72 s with the stock arm (3,109 and 2,154 prompt tokens per second, from its own stats).
-  The synthetic trunk prefills a 2,048 chunk at 3,204 tokens per second (section 4.6), so
-  the gap is in the port's prefill path, not in MLX. It was not profiled here.
+- **First token on the long prompt: open.**
+  - Measured: every Rust build here (`48b8cc75` to `ca452205`) took 3.5–3.8 s, in every
+    round, against 0.43 s for Python's defaults and 0.72 s for its stock arm (3,109 and
+    2,154 prompt tokens per second, from Python's own stats).
+  - The Rust time grows linearly with the prompt: 0.095 s at 56 tokens, so about 2.4 ms
+    per extra prompt token, which looks like a per-token step rather than chunked
+    throughput.
+  - The port session measures a 22.5K prompt's first token at 7.2 s over HTTP (about
+    3,100 tokens per second) on its later head, `46346464`. At 2.4 ms per token that
+    prompt would take 53 s, so the head does not show this cost.
+  - That leaves three explanations, none checked: something `ca452205` does at or under
+    2,048 tokens that the head no longer does, a path the head takes only past 2,051
+    tokens (the QSA selection), or a cost in how this benchmark reaches the first token.
+  - The check is this driver with the head's binary on the same prompt (section 8).
+  - The synthetic trunk prefills a 2,048-row chunk at 3,204 tokens per second
+    (section 4.6), and the head is still slower than Python at 22.5K (7.2 vs 3.9 s); the
+    port's stage 2 plan lists the reasons it knows of.
 - **Decode against the synthetic step.** The full model decodes in 18.5–18.9 ms on the
   short prompt. The synthetic stock step takes 14.2 ms with the graph built outside the
   timed region (section 2), and Python builds a stock graph in 2.3–3.8 ms (section 4.9),
