@@ -931,7 +931,7 @@ by `EngineHandle`. The contract tests swap in a fake that replays token ids.
 | `POST /v1/messages` | `:61740` | `_anthropic_to_chat_request`, thinking, text and `tool_use` blocks, `signature: "mtplx-reasoning"`, the keep-alive thinking deltas, stop-reason order |
 | `POST /v1/messages/count_tokens` | `:61788` | `{"input_tokens": n}` from the chat encoder |
 | `POST /v1/embeddings`, `POST /v1/rerank` | `:56030`, `:56111` | Python serves these from separate retrieval models (`--embedding-model`, `--reranker-model`), never the chat model. With none configured Python answers 404, and the port answers the same 404 bodies. Retrieval model forwards are a model family of their own (phase 7) |
-| `GET`/`POST /v1/mtplx/settings` (and `/mtplx/settings`) | `:54639` | the mutable, read-only, restart-required and unknown key classes and `_coerce_setting`'s rules. Values live in memory, as in Python, and become the defaults of later requests |
+| `GET`/`POST /v1/mtplx/settings` (and `/mtplx/settings`) | `:54639` | `mtplx_api::settings`: pydantic's lax types (422), the read-only, restart-required and unknown key classes (400 with Python's `detail`), and `_coerce_setting`'s rules. The record lives in memory, as in Python. Later requests take `temperature`, `top_p`, `top_k`, `reasoning_effort` and a `false` `enable_thinking` as defaults (the request still wins), and `max_response_tokens` caps every request. The other keys are stored and echoed. The engine keeps the draft mode and depth `serve` started with: `generation_mode: "mtp"` without MTP is Python's 400, any other mode or depth change a 409 like Python's fixed-depth refusal, and `adaptive_policy` other than `none` a 400 |
 | `GET /v1/mtplx/snapshot`, `GET /v1/mtplx/metrics/stream`, `GET /metrics`, `GET /v1/mtplx/prefill_history`, `GET /v1/mtplx/flight` | `:54656` to `:55839` | from a dashboard state the server keeps: in-flight registry, rolling decode rates, lifetime counters, recent request rows, a broadcast bus for `progress`, `prefill`, `completed`, `cancelled`, `request_error` and `new_max_tps`. `/metrics` is JSON in Python too |
 | `POST /v1/mtplx/cancel/{id}` | `:54684` | trips the request's cancel flag, which the engine polls before every step. An unknown id is 200 with `ok: false`, as in Python |
 | `GET /v1/mtplx/app/capabilities` | `:54726` | Python's keys, with the port's mutable-settings list |
@@ -967,30 +967,41 @@ Errors use Python's body, `{"error": {"message", "type", "code", "param"}}`, wit
 
 ### CLI
 
-`mtplx-rs` keeps its name, so it never shadows Python's `mtplx` on `PATH`.
+`mtplx-rs` keeps its name, so it never shadows Python's `mtplx` on `PATH`. As built:
 
-| Command | Matches |
+| Command | What it does, and how it differs from Python |
 |---|---|
-| `mtplx-rs pull [model] [--cache-dir] [--revision] [--json] [--progress-json] [--no-drafter]` | `cmd_pull_public`. It resolves the name through the catalog, its aliases, `owner/repo` or a Hugging Face URL, and lands in `<root>/<owner>--<repo>`. Each file streams to `<name>.incomplete` with HTTP `Range` resume, then its size and sha256 are checked before the rename. It writes `.mtplx-source.json`. `--progress-json` emits the NDJSON events the Swift downloader reads (`resolving`, `start`/`resume`, `progress`, `retrying`, `verifying`, `complete`, `result`, `failed`) |
-| `mtplx-rs list [--cache-dir] [--model-search-dir] [-a] [--json]` | `cmd_list_public`: local packs only, catalog names, hidden and order from the app's `settings.json` |
-| `mtplx-rs settings [get\|set\|key=value…] [--host] [--port] [--api-key] [--json]` | `cmd_settings_public`: an HTTP client of `/v1/mtplx/settings`, finding the port by probing |
-| `mtplx-rs doctor [--json] [--summary] [--port]` | `build_diagnostic_checks`: macOS version, arm64, memory and disk against the default model, model cache, port, low-power mode, thermal pressure, thermal helper, the last failed start, and the port's own MLX dylib and metallib. `--json` returns 0 whatever the checks find, as in Python |
-| `mtplx-rs serve --model <pack, catalog id or repo>` | `--pack` stays. Also `--api-key`/`--api-key-file`, the localhost rule, and `MTPLX_APP_PARENT_PID`: the server exits when the app that started it is gone |
-| `mtplx-rs encode --pack P --request R` | prints a chat request's prompt ids. The contract recorder uses it |
+| `mtplx-rs pull <model> [--model-dir] [--revision] [--endpoint]` | Resolves a catalog name or alias, `Owner/Repo` or a Hub URL (`mtplx_models::resolve::repo_id_from_ref`), lists the repository tree and downloads every missing file into `<root>/<Owner>--<Repo>` behind `.mtplx-transfer.json`. Each file streams to `<name>.part` with HTTP `Range` resume, its length and LFS `sha256` are checked before the rename, and a failed request or body retries from the `.part` up to three attempts. Ends by writing `.mtplx-source.json`. Progress goes to stderr, the pack's path to stdout. Not yet: `--json`, `--progress-json` (the Swift downloader's NDJSON) and `--no-drafter`. A pull of a pack already present re-hashes its LFS files to prove them |
+| `mtplx-rs list [--model-dir] [--json]` | The packs under the model root (`MTPLX_MODEL_DIR`, else `~/.mtplx/models`): name, size, complete or partial, catalog name. Not yet: `--model-search-dir`, `-a`, the app's hidden list and order |
+| `mtplx-rs settings [get\|set\|key=value…] [--url \| --host --port] [--json]` | An HTTP client of `/v1/mtplx/settings` with Python's `key=value` parsing (JSON, else text), its output lines and its `restart_required` and `unknown_settings` messages. The port defaults to 8091 instead of probing for a server, and there is no `--api-key` until the server has keys. For a 422 it prints the server's message and exits 2, where Python prints a generic failure and exits 1 |
+| `mtplx-rs doctor [--url \| --host --port] [--json]` | A subset of `build_diagnostic_checks`: the chip (arm64), macOS (14 or later), memory (total and reclaimable), free disk at the model root (a warning under 50 GiB), the server's `/health`, `powermetrics` and `smc`. Exits 1 on a failed check; `--json` exits 0 as in Python. Not yet: the model-cache, port, low-power, thermal-pressure and last-failed-start checks |
+| `mtplx-rs serve --pack <dir, catalog name, repo or URL> [--model-dir]` | `--pack` resolves through `mtplx_models::resolve::resolve_pack`, so a pulled model serves by name. With `MTPLX_APP_PARENT_PID` set (the app sets it to its own pid), the server stops within a second or two of that process going away, as Python's watchdog does (`ps -o stat=`, a zombie counts as gone). Not yet: `--api-key`/`--api-key-file` and the localhost rule |
+| `mtplx-rs encode --pack P --request R` | Prints a chat request's prompt ids. The contract recorder uses it |
 
 ### App
 
-One window with a sidebar of views. It covers the Swift app's daily surface (the inventory ranks it: server lifecycle, live gauge, models and pull, chat, inference parameters, settings, activity, system) and everything the dashboard shows.
+`rust/crates/mtplx-app`, one window with a sidebar (Dioxus 0.8.0-alpha.4, desktop; reqwest on the
+desktop launcher's tokio runtime). `rust/tools/app/bundle.sh` wraps the binary, and `mtplx-rs`
+beside it, in a minimal `MTPLX.app` so the window has a bundle id.
 
-- **Live:** decode and prefill tok/s, first token, context used, and a prefill progress bar, from `/v1/mtplx/metrics/stream`.
-- **Chat:** streaming `/v1/chat/completions`, with reasoning shown apart from the answer, and parameter controls.
-- **Models:** the catalog with fit badges, local packs, and pull with progress, in process through `mtplx-models`.
-- **Server:** starts and stops `mtplx-rs serve` as a child process, and adopts a server already answering.
-- **Settings:** live settings through `POST /v1/mtplx/settings`, and launch settings kept in the app's own file.
-- **Activity:** in-flight requests with cancel, and recent requests.
-- **System:** memory, thermal pressure and fan status.
+- **Server:** starts `mtplx-rs serve` as a child process (pack or model name, MTP drafts), logs to
+  `~/.mtplx/logs/mtplx-app-serve.log`, stops it with SIGINT then a kill after five seconds, and
+  shows the engine's state, pack, context window, load time, uptime, speculation, totals and MLX
+  memory from `/health`. It reads whatever server answers at its URL, so it adopts one already
+  running.
+- **Models:** the packs on this Mac with Serve buttons, and the catalog with a filter and Pull,
+  which runs `mtplx_models::pull` on a runtime worker and shows a progress bar.
+- **Chat:** streams `/v1/chat/completions`, with the reasoning folded above each answer, and a
+  Stop button that calls `/v1/mtplx/cancel/{id}`.
+- **Metrics:** decode and prefill rates, first token, lifetime totals and MLX memory, a five-minute
+  decode sparkline, the requests in flight with Cancel, the last requests, and thermal pressure and
+  fan state, from `/v1/mtplx/snapshot` and `/health` polled every second.
+- **Settings:** temperature, top p, top k, the response cap, thinking and effort (the route's auto, low, medium, high, xhigh),
+  sent as only the changed keys to `POST /v1/mtplx/settings`.
 
-Not in phase 6: Forge, the AIME benchmark, Hermes, client integrations, onboarding, fan control.
+Not yet: the metrics SSE stream (the window polls), parameter controls in Chat, launch settings
+kept in the app's own file, and a fit badge per catalog model. Not in phase 6: Forge, the AIME
+benchmark, Hermes, client integrations, onboarding, fan control.
 
 ### Contract tests
 
@@ -1003,6 +1014,73 @@ Not in phase 6: Forge, the AIME benchmark, Hermes, client integrations, onboardi
   - A listed set of Python-only extension keys is allowed to be missing.
   - The Responses and Messages encoders are also fed the recorded chat events directly, and their output is compared with Python's recorded Responses and Messages streams.
 - **With a model**, in a lock window, `rust/tools/contract/check_live.py` sends the same requests to a live `mtplx-rs serve` (AR, greedy) and compares the texts too.
+
+### Results (2026-12-12)
+
+**Contract tests.** `rust/crates/mtplx-server/tests/contract.rs` sends each of the 85 recorded
+Python cases to the Rust server on the fake backend. 82 pass. The three known gaps are the
+logprob cases, which wait on the engine's logprob output (the interface is with the lead). The gap
+list may only shrink: a listed case that passes fails the test.
+
+**Route cost, without a model (§7).** Two benches in `rust/crates/mtplx-server/benches/` drive the
+real router over the fake backend, which answers with one token repeated, so the figures are the
+server's own: HTTP, the prompt's encoding, the relay, detokenizing and the SSE frames. A raw TCP
+client with a preallocated buffer adds no allocations of its own.
+
+- `route_heap` (dhat) counts allocations per streamed token as `(stream of 257 − stream of 1) / 256`.
+- `routes` (Criterion) times the first token frame and whole streams of 1 and 256 tokens.
+
+The baseline found the stream detokenizer quadratic: `Detokenizer::push` decoded every id so far on
+every token, on every route. It now decodes a short window and appends what the window adds, which
+is exact for Qwen's byte-level decoder (a test compares it with the full decode token by token).
+
+| Route | Allocations per token, before → after | Bytes per token, before → after |
+|---|---|---|
+| chat | 306.9 → 48.2 | 17,533 → 3,897 |
+| completions | 302.9 → 44.2 | 17,084 → 3,448 |
+| responses | 304.9 → 46.2 | 18,287 → 4,651 |
+| messages | 295.9 → 37.2 | 15,534 → 1,898 |
+
+Before is cdb8433c with the benches added (3ff8cfc2); after is 1cf0f145. These are dhat counts at
+256 tokens; before grows with the answer's length, after does not. MP-M5 (M5 Max, 128 GB), Quality
+pack's tokenizer.
+
+| Route | First token frame, before → after | Per streamed token, before → after | Stream of 256 tokens, before → after |
+|---|---|---|---|
+| chat | 125 → 134 µs | 9.64 → 1.69 µs | 2.61 → 0.54 ms |
+| completions | 107 → 123 µs | 8.71 → 1.54 µs | 2.34 → 0.49 ms |
+| responses | 166 → 174 µs | 9.20 → 1.63 µs | 2.49 → 0.59 ms |
+| messages | 137 → 158 µs | 8.60 → 1.45 µs | 2.31 → 0.48 ms |
+
+Medians of five Criterion runs of each binary, before and after interleaved (30 samples per bench).
+Per streamed token is `(stream of 256 − stream of 1) / 255`. The Mac was busy with other sessions
+(load average 8 to 16), so the first-token figures move by ±20 µs between runs, and before and
+after do not differ beyond that. The dhat counts are exact and come from one run each.
+
+What is left per token, about 45 allocations and 1.9 to 4.7 KB, was not broken down by call site.
+Per token the server builds the chunk as a `serde_json::Value`, writes it out, frames it as SSE
+and sends it over a channel. At about 1.5 µs against a decode step of milliseconds, it was left
+as it is.
+
+To run them: `cargo bench -p mtplx-server --bench routes` and
+`cargo bench -p mtplx-server --bench route_heap` from `rust/`. Neither loads a model; both need the
+Quality pack's tokenizer (`MTPLX_PARITY_PACK` names another pack).
+
+### Where the build differs from this design
+
+- **Not routed yet:** `/admin/cache/ssd` and `/admin/cache/ssd/archive` (they wait on phase 4's
+  bank), and `GET /`, which falls through to the 404 body.
+- **Settings body:** the GET answers 34 top-level keys, the ones the clients read (Python answers 63), with
+  `depth_max` the depth the engine runs at, `support_level` `rust_port` and no `model_controls`,
+  `draft_control`, `kv_quant_policy`, `tune_policy` or `context_window_policy`, all optional in
+  the Swift app. `managed_client_controls` is stored but does not yet override a client's own
+  values. Authentication (`Bearer`/`X-API-Key`, the non-localhost rule) is not built: the
+  server binds 127.0.0.1 and has no key.
+- **Model store:** a partial download is `<name>.part`, not Python's `.incomplete`, and the root
+  flag is `--model-dir` (Python's `--cache-dir` and `--model-search-dir` are not ported).
+- **Streaming detokenizer:** rewritten for cost (see the results below). It still emits text only
+  once it no longer ends in a replacement character, as before.
+- **CLI:** see the table above for each command's gaps.
 
 ### Not in phase 6
 
