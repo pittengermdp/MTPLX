@@ -36,8 +36,9 @@ prompt, `long-<n>`, opened by a line naming its length, so no two prompts share 
 past the chat template and no cache can carry prefill from one to the next.
 `--warm-repeat` sends each long prompt twice in a row, the second time as `<name>-warm`:
 the first send is the server's first prompt of that length and pays any one-time cost
-per shape (kernel builds, graph traces); the second shows the steady prefill. Neither
-side keeps a prefix cache, so the repeat recomputes the whole prompt.
+per shape (kernel builds, graph traces); the second shows the steady prefill. Every
+server request opens with its own line (below), so the repeat recomputes the whole prompt
+even on a server with a session cache: it is page-cache warm, not prefix warm.
 
 `--python-server label=env_file[::args]` adds Python's server as a variant, for
 server-to-server numbers past 2K tokens, where in-process `generate_ar` is no stand-in
@@ -45,9 +46,10 @@ server-to-server numbers past 2K tokens, where in-process `generate_ar` is no st
 this checkout on `--port`, with the pack, `--no-auth` and `--ssd-session-cache off`; after
 `::`, `KEY=VALUE` tokens join the environment file's variables and the rest are server
 arguments (`--generation-mode ar`, `--ngram-prewarm off`). The same HTTP client measures it.
-The server keeps a session cache in memory, so each of its requests opens with its own
-line (`Request <k>.`), and no request can restore another's prefix: its prompts are a few
-tokens longer than the Rust variants'. Its texts are not compared with theirs. The
+Python's server keeps a session cache in memory, and the Rust server gains one in phase 4,
+so every server request, Rust and Python alike, opens with its own line (`Request <k>.`,
+the same `k` for the same prompt in every round and variant), and no request can restore
+another's prefix. Python's texts are not compared with the Rust variants'. The
 production ports, 8000 and 8003, are refused for every variant, as is any port something
 already listens on.
 """
@@ -313,10 +315,10 @@ def run_rust(spec: str, pack: Path, port: int, prompts: list[dict], log: Path) -
                 pass
             time.sleep(0.5)
         load_s = time.time() - started
-        request(port, prompts[0]["messages"], 32)  # warm-up: compiles and first-touch pages
-        for prompt in prompts:
+        request(port, unshared(prompts[0]["messages"], 0), 32)  # warm-up: compiles and first-touch pages
+        for k, prompt in enumerate(prompts, start=1):
             try:
-                run = request(port, prompt["messages"], prompt["max_tokens"])
+                run = request(port, unshared(prompt["messages"], k), prompt["max_tokens"])
             except RuntimeError as error:  # a prompt this build refuses, such as one past its context
                 results.append({"prompt": prompt["name"], "error": str(error)[:300]})
                 continue

@@ -990,8 +990,9 @@ gated on free memory, and nothing on MP-M2 without the user's yes to pause produ
   `--python-server label=<env file>[::args]` starts `python -m mtplx.server.openai` on
   `--port` with the same pack and measures it with the same HTTP client. It runs with
   `--no-auth` and `--ssd-session-cache off`, and the rest after `::` are server arguments
-  (`--generation-mode ar`). Each request opens with its own first line, so the server's
-  prefix reuse does not serve one prompt from another. The harness refuses ports 8000 and
+  (`--generation-mode ar`). Every server request, the Rust variants' included, opens with
+  its own first line, so a session cache does not serve one prompt from another and the
+  `-warm` rows are page-cache warm, not prefix warm. The harness refuses ports 8000 and
   8003, where production runs.
 - **Model loads:** a session that loads a model on MP-M5 tells the others first and
   messages "done" once its copy is gone. On MP-M2, every production pause needs the
