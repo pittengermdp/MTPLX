@@ -294,21 +294,31 @@ own switch.
      token. Reading rows with `F_NOCACHE` would keep even
      touched rows out of the cache, at the cost of re-reading repeated rows; it is
      untried.
-4. **QSA lanes**: the fast indexer and sparse attention past 2,048 tokens, over phase 3b's
-   QSA cache and oracle.
-5. **GQA-sharing decode SDPA for verify rows**: load each K/V block once for all query
-   rows of its KV group. Estimated −1 ms per 8-row verify at the 2K budget on M5, and
-   −2.5 ms on M2. Python has no such kernel; it changes the reduction order.
-6. **`mask="causal"` SDPA**, plus Python's pad16 rule for 5–15 verify rows on NAX. This is
-   MLX's NAX attention kernel: prefill attention 1.5–2.6× faster on M5, rms_rel 4e-3.
-   - Python's Qwen4 path also uses a mask array, so this changes both runtimes.
-   - It is a switch in `attention.rs`, not a kernel to port.
-   - On M2 `causal` is bit-identical. It was faster at 3 rows, and slower at 8 rows and
-     at prefill widths.
-
-7. **Row-stable affine `qmv` for greedy verify** (Python's `mtplx_row_stable_affine_qmv`,
-   `mtplx/row_stable_verify.py`). It computes every verify row with the one-row `qmv`
-   arithmetic in a single dispatch. That replaces phase 2's `RowStable` mode, which calls
+4. **Load warm-up**: one real prefill at model load, before the server reports ready.
+   §7's first-use trace of `c8be05aa` split a fresh process's first 2,543-token request
+   (2.98 s, against 1.06 s for its repeat). About 1.2 s is the driver wiring the weights
+   and paging them in for the first time; 0.25–0.5 s is cold n-gram rows; shader
+   compilation is 0, since the pipelines came from Metal's shader cache. A warm-up
+   prefill pays the wiring and fills MLX's buffer cache before the first user arrives.
+   Experts the warm-up prompt does not route to still page in on first use, so its
+   length is set by measurement. It changes no math.
+5. **Wired limit and GPU keepalive.** The same trace found every request re-wiring about
+   38 GiB. Wired memory rose from about 1 to 39 GiB inside each request's time to first
+   token and fell back in the 3 s before the next: 0.52–0.56 s of driver time a request,
+   up to about 0.23 s of it before the first token. macOS drops an idle process's Metal
+   residency about 2.5 s after its last command buffer, and a chat turn nearly always
+   follows more than 2.5 s of quiet. Python sets `mx.set_wired_limit` and, while a
+   request finished in the last 600 s, runs a tiny kernel every second
+   (`MTPLX_GPU_KEEPALIVE`; the beat holds the set only when a wired limit applies). The
+   port does neither yet. The wired size comes from a memory plan, as Python's
+   `mtplx.memory_plan` derives it, so a wired copy beside a wired production server
+   cannot starve it. It changes no math.
+6. **Row-stable affine `qmv` for greedy verify** (Python's `mtplx_row_stable_affine_qmv`,
+   `mtplx/row_stable_verify.py`). It decides whether speculation pays. At ea7e34f0 the
+   port's MTP depth 3 decoded at 21.4 ms a token and block width 8 at 22.3, both slower
+   than its AR at 20.0, while Python's server drafted at 9.1 (its AR 14.0; §7). It
+   computes every verify row with the one-row `qmv` arithmetic in a single dispatch.
+   That replaces phase 2's `RowStable` mode, which calls
    `quantized_matmul` once per row. One interleaved pair, at a load average of about 22,
    gave 67 against 34 ms per MTP verify round with and without the per-row calls, and 68
    against 52 ms per block-drafter round. Gate: bit-identical to one-row
@@ -317,9 +327,33 @@ own switch.
    (one query row at a time) and, at 64 routes and more, the unsorted expert call per
    row; each needs a single-launch form with one-row numerics too, gated by
    `compare_verify_rows.py` (every verify row bit-identical to its one-token row).
+7. **QSA lanes**: the fast indexer and sparse attention past 2,048 tokens, over phase 3b's
+   QSA cache and oracle.
+8. **GQA-sharing decode SDPA for verify rows**: load each K/V block once for all query
+   rows of its KV group. Estimated −1 ms per 8-row verify at the 2K budget on M5, and
+   −2.5 ms on M2. Python has no such kernel; it changes the reduction order.
+9. **`mask="causal"` SDPA**, plus Python's pad16 rule for 5–15 verify rows on NAX. This is
+   MLX's NAX attention kernel: prefill attention 1.5–2.6× faster on M5, rms_rel 4e-3.
+   - Python's Qwen4 path also uses a mask array, so this changes both runtimes.
+   - It is a switch in `attention.rs`, not a kernel to port.
+   - On M2 `causal` is bit-identical. It was faster at 3 rows, and slower at 8 rows and
+     at prefill widths.
 
-Items 5 and 6 have no Python kernel to match. Their gate is the KL and greedy check
+Items 8 and 9 have no Python kernel to match. Their gate is the KL and greedy check
 against the stock arm on the parity cases.
+
+Item 3 is built in both halves, prefill (`c8a38ea7`) and decode (`c8be05aa`), each
+behind its own switch and on by default. §7's cold-gather bench puts the decode hint at
+about 10× on a cold gather: 3.68 against 0.37 ms for one step's 16 rows. The work goes on
+with items 4 and 5, which take away fixed costs that a fresh process and an idle server
+pay, then item 6, then items 1, 2 and 7–9. After the merges of phase 4's session bank,
+phase 6's routes and the profiling toolkit into `feat/rust-dioxus-port`, parity holds.
+On phase 6's merge (`e1994796`), tokens equal the references on the long and short cases
+in one-token, MTP3 and block-8 decoding. Under concurrency (one-token, MTP3, and with the
+session bank on) every request got its solo tokens (2026-12-12). The profiling merge on
+top (`52e43d59`) changes only the PLE bench. Phase 6's live run left two open questions
+for the session bank: the engine has no clear-session, clear-all or SSD-archive command
+for the admin routes, and two chat turns in one named session both missed the bank.
 
 ### Phase 6 — full UI and API breadth
 
@@ -1725,7 +1759,7 @@ variant's start had a median of 5.1 (range 3.9 to 9.5), and 66 to 68% of memory 
   first-request rows are table-warm: `--ngram-prewarm` defaults to `auto`, which reads
   the table during the model load, so its first and repeat rows match. On repeats, Rust's
   prefill is 1.6× slower at 2K (0.69 against 0.44 s), 1.7× at 8K (2.59 against 1.48 s)
-  and 1.9× at 22.5K (8.01 against 4.24 s). That gap is phase 5's QSA lanes (item 4).
+  and 1.9× at 22.5K (8.01 against 4.24 s). That gap is phase 5's QSA lanes (item 7).
 - **Raw results** are in `scripts/bench/qwen4_port/results/`, as
   `MP-M5-baseline-ea7e34f0-rust.json`, `-rust-block8-rerun.json`, `-python-server.json`
   and `-first-touch-probe.json`. Round 0 of `head_block8` in `-rust.json` is the dropped
