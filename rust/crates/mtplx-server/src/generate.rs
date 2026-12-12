@@ -7,7 +7,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use mtplx_api::ApiError;
 use mtplx_api::chat::{Timings, Usage};
 use mtplx_api::encode::Totals;
-use mtplx_engine::{Event, FinishReason, Generation, Priority, Request, SamplingParams};
+use mtplx_engine::{
+    Event, FinishReason, FirstLogprobs, Generation, Priority, Request, SamplingParams,
+};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
@@ -23,6 +25,9 @@ pub struct Job {
     pub sampling: SamplingParams,
     /// The scheduler priority.
     pub priority: Priority,
+    /// The alternatives to report with the first token's logprob, for a
+    /// request that asked for logprobs.
+    pub logprobs_top_k: Option<usize>,
 }
 
 /// A submitted generation's events. Dropping it, or [`Run::cancel`],
@@ -62,6 +67,7 @@ pub fn submit_with(state: &AppState, job: Job, cancel: Arc<AtomicBool>) -> Resul
             stop_ids: None,
             sampling: job.sampling,
             priority: job.priority,
+            logprobs_top_k: job.logprobs_top_k,
             sink: Box::new(move |event| events.send(event).is_ok()),
             cancelled: Box::new(move || probe.is_closed() || cancel.load(Ordering::Relaxed)),
         })
@@ -85,6 +91,8 @@ pub struct Ended {
     pub accepted: usize,
     /// `mtplx_stats`.
     pub stats: Value,
+    /// The first token's logprobs, for a request that asked for them.
+    pub first_logprobs: Option<FirstLogprobs>,
 }
 
 impl Ended {
@@ -97,6 +105,7 @@ impl Ended {
             drafted: 0,
             accepted: 0,
             stats: json!({"server": "mtplx-rs", "finish_reason": "stop", "stop_string": true}),
+            first_logprobs: None,
         }
     }
 
@@ -121,6 +130,7 @@ impl Ended {
                 "finish_reason": reason,
                 "speculation": generation.speculation,
             }),
+            first_logprobs: generation.first_token_logprobs.as_deref().cloned(),
         }
     }
 }
@@ -155,16 +165,6 @@ pub fn totals(
         stats: ended.stats.clone(),
         timings: timings.to_json(),
     }
-}
-
-/// The 501 for a logprobs request: the engine does not return logprobs
-/// yet, and a missing `logprobs` field must never pass for an answer.
-#[must_use]
-pub fn logprobs_unserved() -> ApiError {
-    ApiError::http(
-        501,
-        "logprobs are not served by the MTPLX Rust port yet; omit logprobs and top_logprobs",
-    )
 }
 
 /// What one engine event turned into.

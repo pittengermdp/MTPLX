@@ -22,14 +22,14 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use mtplx_engine::FinishReason;
+use mtplx_engine::{FinishReason, FirstLogprobs};
 use mtplx_server::{AppState, FakeBackend, Script};
 use serde_json::{Map, Value, json};
 use tokenizers::Tokenizer;
 
 /// Cases the Rust server does not answer as Python does yet. The test fails
 /// when one of them passes, so the list only shrinks.
-const KNOWN_GAPS: &[&str] = &["chat-logprobs", "cmpl-logprobs", "cmpl-logprobs-zero"];
+const KNOWN_GAPS: &[&str] = &[];
 
 /// The settings keys clients read (`MutableSettings` in the Swift app, the
 /// dashboard's controls, the CLI and the Pi extension), plus `extra`.
@@ -388,7 +388,66 @@ fn script(
         }
         FinishReason::Stop
     };
-    Some((prompt, Script::new(tokens, finish)))
+    let mut script = Script::new(tokens, finish);
+    script.first_logprobs = first_logprobs(case, tokenizer);
+    Some((prompt, script))
+}
+
+/// GPT-2's `bytes_to_unicode`: the character a byte-level vocabulary
+/// writes `byte` as.
+fn gpt2_char(byte: u8) -> char {
+    let printable =
+        |b: u32| (33..=126).contains(&b) || (161..=172).contains(&b) || (174..=255).contains(&b);
+    let code = u32::from(byte);
+    if printable(code) {
+        return char::from(byte);
+    }
+    let index = (0..code).filter(|&b| !printable(b)).count();
+    char::from_u32(256 + u32::try_from(index).expect("under 68")).expect("a character")
+}
+
+/// The id of the token whose bytes are `bytes`.
+fn id_of(tokenizer: &Tokenizer, bytes: &[u8]) -> i64 {
+    let piece: String = bytes.iter().map(|&byte| gpt2_char(byte)).collect();
+    let id = tokenizer
+        .token_to_id(&piece)
+        .unwrap_or_else(|| panic!("no single token is {piece:?}"));
+    i64::from(id)
+}
+
+/// The first-token logprobs behind a logprobs case's recorded answer, as
+/// the engine reports them for the request's K. The answer names tokens by
+/// their bytes (chat) or text (completions), which give back their ids.
+fn first_logprobs(case: &Case, tokenizer: &Tokenizer) -> Option<FirstLogprobs> {
+    let logprobs = &case.fixture["response"]["body"]["choices"][0]["logprobs"];
+    let logprob = |value: &Value| serde_json::from_value::<f32>(value.clone()).expect("a number");
+    if let Some(sampled) = logprobs.get("content").and_then(|content| content.get(0)) {
+        let bytes = |entry: &Value| -> Vec<u8> {
+            serde_json::from_value(entry["bytes"].clone()).expect("the token's bytes")
+        };
+        let top = sampled["top_logprobs"].as_array()?;
+        return Some(FirstLogprobs {
+            id: id_of(tokenizer, &bytes(sampled)),
+            logprob: logprob(&sampled["logprob"]),
+            top_ids: top
+                .iter()
+                .map(|entry| id_of(tokenizer, &bytes(entry)))
+                .collect(),
+            top_logprobs: top.iter().map(|entry| logprob(&entry["logprob"])).collect(),
+        });
+    }
+    let k = usize::try_from(case.fixture["request"]["body"].get("logprobs")?.as_i64()?).ok()?;
+    let top = logprobs["top_logprobs"][0].as_object()?;
+    Some(FirstLogprobs {
+        id: logprobs["token_ids"][0].as_i64()?,
+        logprob: logprob(&logprobs["token_logprobs"][0]),
+        top_ids: top
+            .keys()
+            .take(k)
+            .map(|text| id_of(tokenizer, text.as_bytes()))
+            .collect(),
+        top_logprobs: top.values().take(k).map(logprob).collect(),
+    })
 }
 
 /// What the Rust server answered.

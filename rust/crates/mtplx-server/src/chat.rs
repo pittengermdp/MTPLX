@@ -29,7 +29,7 @@ use mtplx_pack::{ChatOptions, resolve_effort, split_reasoning};
 use serde_json::Value;
 use tracing::Instrument as _;
 
-use crate::generate::{self, Job, Relay, Step, logprobs_unserved, totals};
+use crate::generate::{self, Job, Relay, Step, totals};
 use crate::http::{self, error_response, event_stream, json_body};
 use crate::info::{Ticket, chat_preview};
 use crate::{AppState, Delta, DeltaDecoder, Part, request_priority};
@@ -113,9 +113,6 @@ fn prepare(
     deferred: &[String],
 ) -> Result<Prepared, ApiError> {
     let params = ChatParams::parse(body)?;
-    if params.logprobs_top_k.is_some() {
-        return Err(logprobs_unserved());
-    }
     let encoded = encode(state, &params, deferred)?;
     let prompt: Vec<i64> = encoded.token_ids.iter().map(|&id| i64::from(id)).collect();
     let max_tokens = generate::token_budget(state, prompt.len(), params.max_tokens)?;
@@ -132,6 +129,7 @@ fn prepare(
             max_tokens,
             sampling,
             priority: request_priority(headers, params.metadata.as_ref()),
+            logprobs_top_k: params.logprobs_top_k,
         },
         stream: params.stream,
         stop: params.stop,
@@ -171,6 +169,7 @@ pub(crate) fn start(
         model: state.model_id.clone(),
     };
     let prompt_tokens = prepared.job.prompt.len();
+    let logprobs = prepared.job.logprobs_top_k.is_some();
     let ticket = Ticket::open(
         state,
         &meta.id,
@@ -198,6 +197,7 @@ pub(crate) fn start(
             prompt_tokens,
             thinking_open: prepared.thinking_open,
             thinking: prepared.thinking,
+            logprobs,
             tools: prepared.tools,
             ticket,
         },
@@ -359,6 +359,8 @@ pub(crate) struct Answer {
     thinking_open: bool,
     thinking: bool,
     tools: ToolSpecs,
+    /// Write the first token's logprobs into the answer.
+    logprobs: bool,
     ticket: Ticket,
 }
 
@@ -451,25 +453,38 @@ impl Answer {
                     break ended;
                 }
             };
-            let reasoning_tokens = Some(relay.decoder().reasoning_tokens());
-            let totals = totals(
-                self.prompt_tokens,
-                &ended,
-                relay.completion_tokens(),
-                reasoning_tokens,
-            );
-            let reason = if calls > 0 && ended.reason != "length" {
-                "tool_calls"
-            } else {
-                ended.reason
-            };
-            self.ticket
-                .finish(&ended, relay.completion_tokens(), reason);
-            writer.finish(reason, totals, &mut out);
+            self.end(&relay, &ended, calls, &mut writer, &mut out);
             flush(&frames, &mut out).await;
         };
         tokio::spawn(task.instrument(span));
         response
+    }
+
+    /// The closing frames of a streamed answer, after `calls` tool calls;
+    /// the request leaves the activity list here.
+    fn end<W: Writer>(
+        &self,
+        relay: &Relay,
+        ended: &generate::Ended,
+        calls: usize,
+        writer: &mut W,
+        out: &mut Vec<SseFrame>,
+    ) {
+        let completion_tokens = relay.completion_tokens();
+        let reasoning_tokens = Some(relay.decoder().reasoning_tokens());
+        let totals = totals(
+            self.prompt_tokens,
+            ended,
+            completion_tokens,
+            reasoning_tokens,
+        );
+        let reason = if calls > 0 && ended.reason != "length" {
+            "tool_calls"
+        } else {
+            ended.reason
+        };
+        self.ticket.finish(ended, completion_tokens, reason);
+        writer.finish(reason, totals, out);
     }
 
     #[tracing::instrument(
@@ -526,13 +541,19 @@ impl Answer {
             relay.completion_tokens(),
             reasoning_tokens,
         );
+        let logprobs = if self.logprobs {
+            let first = crate::logprobs::first_token(ended.first_logprobs.as_ref())?;
+            Some(crate::logprobs::chat(tokenizer, &first))
+        } else {
+            None
+        };
         self.ticket
             .finish(&ended, relay.completion_tokens(), reason);
         Ok(chat_completion(
             &self.meta,
             message.to_openai(),
             reason,
-            None,
+            logprobs,
             totals,
         ))
     }

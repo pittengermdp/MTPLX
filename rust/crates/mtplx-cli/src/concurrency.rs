@@ -157,6 +157,7 @@ fn serve(
                     stop_ids: stop_ids.cloned(),
                     sampling: SamplingParams::greedy(),
                     priority: Priority::Normal,
+                    logprobs_top_k: None,
                     sink: Box::new(move |event| sender.send((index, event)).is_ok()),
                     cancelled: Box::new(|| false),
                 })

@@ -14,6 +14,7 @@ mod decode;
 mod generate;
 mod http;
 mod info;
+mod logprobs;
 mod messages;
 mod responses;
 mod retrieval;

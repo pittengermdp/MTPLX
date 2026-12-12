@@ -19,8 +19,8 @@ use mtplx_qwen4::{Cache, DraftRing, MtpCache};
 
 use crate::mtp::{RoundState, accept, host_ids, id_array, row_stable_verify};
 use crate::{
-    Engine, Error, FinishReason, Generation, PREFILL_CHUNK_ROWS, Result, Sampler, SpecStats,
-    TopLogits, row_top_logits, top_logits,
+    Engine, Error, FinishReason, FirstLogprobs, Generation, PREFILL_CHUNK_ROWS, Result, Sampler,
+    SpecStats, TopLogits, first_logprobs, row_top_logits, top_logits,
 };
 
 /// How a decode round runs the forwards of its one-token lanes and its MTP
@@ -94,6 +94,9 @@ pub struct Lane {
     prefilled: usize,
     tokens: Vec<i64>,
     tops: Vec<TopLogits>,
+    /// The top-K of the first token's logprobs, for a request that asked.
+    logprobs: Option<usize>,
+    first_logprobs: Option<FirstLogprobs>,
     finish: Option<FinishReason>,
     path: Path,
 }
@@ -151,6 +154,15 @@ impl Lane {
         self.tokens.len()
     }
 
+    /// Record the first token's logprobs and their `top_k` best alternatives
+    /// (0: the sampled token alone). Only a one-token lane samples its first
+    /// token from its own solo row, so only one records them.
+    #[must_use]
+    pub fn with_first_logprobs(mut self, top_k: Option<usize>) -> Self {
+        self.logprobs = top_k;
+        self
+    }
+
     /// End the lane now, unless it has ended.
     pub fn cancel(&mut self) {
         self.finish.get_or_insert(FinishReason::Cancelled);
@@ -173,6 +185,7 @@ impl Lane {
             decode_seconds: first.elapsed().as_secs_f64(),
             trace: tops,
             speculation,
+            first_token_logprobs: self.first_logprobs.map(Box::new),
         }
     }
 
@@ -300,6 +313,8 @@ impl Engine {
             prefilled: 0,
             tokens: Vec::new(),
             tops: Vec::new(),
+            logprobs: None,
+            first_logprobs: None,
             finish: None,
             path,
         })
@@ -400,6 +415,9 @@ impl Engine {
             lane.tops.push(top_logits(&current)?);
         }
         let token = sampler.sample(&current)?;
+        if let Some(first) = first_logprobs_at(lane.logprobs, &lane.tokens, &current, token)? {
+            lane.first_logprobs = Some(first);
+        }
         lane.tokens.push(token);
         lane.first_token_at.get_or_insert_with(Instant::now);
         let stop = lane.stop_ids.contains(&token);
@@ -1083,11 +1101,30 @@ fn sample_lane(lane: &mut Lane) -> Result<(i64, bool, bool)> {
         lane.tops.push(top_logits(&current)?);
     }
     let token = sampler.sample(&current)?;
+    if let Some(first) = first_logprobs_at(lane.logprobs, &lane.tokens, &current, token)? {
+        lane.first_logprobs = Some(first);
+    }
     lane.tokens.push(token);
     lane.first_token_at.get_or_insert_with(Instant::now);
     let stop = lane.stop_ids.contains(&token);
     let full = lane.tokens.len() >= lane.budget;
     Ok((token, stop, full))
+}
+
+/// At a lane's first sample (`tokens` still empty), the logprobs of `token`
+/// in the row it came from, when the request asked for them (`top_k`); only
+/// then is the row read back. It takes the lane's fields, not the lane, so a
+/// caller can hold its path's cache meanwhile.
+fn first_logprobs_at(
+    top_k: Option<usize>,
+    tokens: &[i64],
+    row: &Array,
+    token: i64,
+) -> Result<Option<FirstLogprobs>> {
+    match top_k {
+        Some(top_k) if tokens.is_empty() => first_logprobs(row, top_k, token).map(Some),
+        _ => Ok(None),
+    }
 }
 
 /// The end of a speculative round, as the round loops ran it: stream the

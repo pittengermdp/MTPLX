@@ -16,8 +16,9 @@ use mtplx_api::encode::{completion, completion_chunk, completion_final_chunk};
 use mtplx_api::request::{CompletionKind, CompletionParams, Prompt};
 use mtplx_api::sse::SseFrame;
 use mtplx_api::{ApiError, ids};
+use tokenizers::Tokenizer;
 
-use crate::generate::{self, Job, Relay, Step, logprobs_unserved, totals};
+use crate::generate::{self, Job, Relay, Step, totals};
 use crate::http::{self, error_response, event_stream, json_body};
 use crate::info::Ticket;
 use crate::{AppState, DeltaDecoder, request_priority};
@@ -26,6 +27,8 @@ struct Prepared {
     job: Job,
     stream: bool,
     stop: Vec<String>,
+    /// The request asked for the first token's logprobs.
+    logprobs: bool,
 }
 
 fn prepare(state: &AppState, headers: &HeaderMap, bytes: &[u8]) -> Result<Prepared, ApiError> {
@@ -43,16 +46,17 @@ fn prepare(state: &AppState, headers: &HeaderMap, bytes: &[u8]) -> Result<Prepar
             .map(|&id| i64::from(id))
             .collect(),
     };
-    match params.check(prompt.len())? {
-        CompletionKind::Generate => {}
-        CompletionKind::FirstTokenLogprobs(_) => return Err(logprobs_unserved()),
+    let logprobs_top_k = match params.check(prompt.len())? {
+        CompletionKind::Generate => None,
+        CompletionKind::FirstTokenLogprobs(top_k) => Some(top_k),
+        // Scoring every prompt row needs each row's logits, a design of its
+        // own (plan section 5f); until then the request is refused.
         CompletionKind::PromptScoring(_) => {
-            return Err(ApiError::http(
-                501,
+            return Err(ApiError::bad_request(
                 "prompt scoring (echo with logprobs) is not served by the MTPLX Rust port yet",
             ));
         }
-    }
+    };
     let max_tokens = generate::token_budget(state, prompt.len(), params.max_tokens)?;
     let sampling = generate::sampling(
         state,
@@ -67,9 +71,11 @@ fn prepare(state: &AppState, headers: &HeaderMap, bytes: &[u8]) -> Result<Prepar
             max_tokens,
             sampling,
             priority: request_priority(headers, params.metadata.as_ref()),
+            logprobs_top_k,
         },
         stream: params.stream,
         stop: params.stop,
+        logprobs: logprobs_top_k.is_some(),
     })
 }
 
@@ -104,7 +110,10 @@ pub async fn completions(
     if prepared.stream {
         stream(meta, prompt_tokens, relay, ticket)
     } else {
-        collect(meta, prompt_tokens, relay, ticket).await
+        let tokenizer = prepared
+            .logprobs
+            .then(|| Arc::clone(state.encoder.tokenizer()));
+        collect(meta, prompt_tokens, relay, ticket, tokenizer).await
     }
 }
 
@@ -148,11 +157,14 @@ fn stream(meta: ChatMeta, prompt_tokens: usize, mut relay: Relay, ticket: Ticket
     response
 }
 
+/// The non-stream answer; `logprobs` holds the tokenizer that names the
+/// first token's alternatives, for a request that asked for them.
 async fn collect(
     meta: ChatMeta,
     prompt_tokens: usize,
     mut relay: Relay,
     ticket: Ticket,
+    logprobs: Option<Arc<Tokenizer>>,
 ) -> Response {
     let mut text = String::new();
     let ended = loop {
@@ -171,7 +183,14 @@ async fn collect(
             break ended;
         }
     };
+    let logprobs = match logprobs {
+        Some(tokenizer) => match crate::logprobs::first_token(ended.first_logprobs.as_ref()) {
+            Ok(first) => Some(crate::logprobs::completion(&tokenizer, &first)),
+            Err(error) => return error_response(&error),
+        },
+        None => None,
+    };
     ticket.finish(&ended, relay.completion_tokens(), ended.reason);
     let totals = totals(prompt_tokens, &ended, relay.completion_tokens(), None);
-    Json(completion(&meta, &text, ended.reason, None, totals)).into_response()
+    Json(completion(&meta, &text, ended.reason, logprobs, totals)).into_response()
 }

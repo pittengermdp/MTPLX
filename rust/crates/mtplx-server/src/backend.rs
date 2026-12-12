@@ -10,7 +10,9 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use mtplx_engine::{EngineHandle, EngineStatus, Event, FinishReason, Generation, Request};
+use mtplx_engine::{
+    EngineHandle, EngineStatus, Event, FinishReason, FirstLogprobs, Generation, Request,
+};
 use serde_json::json;
 use tokenizers::Tokenizer;
 
@@ -56,6 +58,8 @@ pub struct Script {
     pub prefill_seconds: f64,
     /// Reported decode seconds.
     pub decode_seconds: f64,
+    /// The first token's logprobs, reported to a request that asks for them.
+    pub first_logprobs: Option<FirstLogprobs>,
 }
 
 impl Script {
@@ -68,6 +72,7 @@ impl Script {
             finish,
             prefill_seconds: 0.1,
             decode_seconds: 0.2,
+            first_logprobs: None,
         }
     }
 }
@@ -178,5 +183,9 @@ fn play(mut request: Request, script: Option<Script>) {
         decode_seconds: script.decode_seconds,
         trace: Vec::new(),
         speculation: None,
+        first_token_logprobs: request
+            .logprobs_top_k
+            .and(script.first_logprobs)
+            .map(Box::new),
     }));
 }
