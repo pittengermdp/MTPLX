@@ -8,6 +8,7 @@ rust-version.workspace = true
 
 [dependencies]
 axum.workspace = true
+mtplx-api.workspace = true
 mtplx-engine.workspace = true
 mtplx-pack.workspace = true
 serde.workspace = true
@@ -16,6 +17,9 @@ thiserror.workspace = true
 tokenizers.workspace = true
 tokio.workspace = true
 tokio-stream.workspace = true
+
+[dev-dependencies]
+reqwest.workspace = true
 
 [lints]
 workspace = true

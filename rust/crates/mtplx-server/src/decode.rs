@@ -146,6 +146,24 @@ impl DeltaDecoder {
         (deltas, end)
     }
 
+    /// Whether `id` is one of the stop ids.
+    #[must_use]
+    pub fn is_stop_id(&self, id: i64) -> bool {
+        self.stop_ids.contains(&id)
+    }
+
+    /// The tokenizer.
+    #[must_use]
+    pub fn tokenizer(&self) -> &Tokenizer {
+        &self.tokenizer
+    }
+
+    /// How many generated ids were reasoning (the close tag not counted).
+    #[must_use]
+    pub fn reasoning_tokens(&self) -> usize {
+        self.reasoning.ids.len()
+    }
+
     /// Release whatever is held back, at the end of the generation.
     pub fn finish(&mut self) -> Vec<Delta> {
         let mut deltas = Vec::new();

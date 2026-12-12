@@ -249,13 +249,19 @@ impl Message {
         }
     }
 
-    /// The chat `message` object: `role`, `content`, and `reasoning_content`
-    /// and `tool_calls` when present.
+    /// The chat `message` object: `role`, `content` (`null` when empty beside
+    /// tool calls: `assistant_content or None`), and `reasoning_content` and
+    /// `tool_calls` when present.
     #[must_use]
     pub fn to_openai(&self) -> Value {
         let mut message = Map::new();
         message.insert("role".into(), json!("assistant"));
-        message.insert("content".into(), json!(self.content));
+        let content = if self.tool_calls.is_empty() || !self.content.is_empty() {
+            json!(self.content)
+        } else {
+            Value::Null
+        };
+        message.insert("content".into(), content);
         if !self.reasoning.is_empty() {
             message.insert("reasoning_content".into(), json!(self.reasoning));
         }

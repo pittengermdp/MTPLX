@@ -1,8 +1,525 @@
-//! What the chat route does to a request before it encodes the prompt.
+//! What the chat route does to a request before it encodes the prompt:
+//! reading its fields as `ChatCompletionRequest` declares them
+//! (`openai.py:2510`), the early 400s of the route (`:56163-56176`), and the
+//! tool-spec normalization.
+
+use std::fmt::Write as _;
 
 use serde_json::{Map, Value};
 
 use crate::ApiError;
+
+/// The most alternatives a logprobs request may ask for
+/// (`MTPLX_PROMPT_LOGPROBS_MAX`'s default).
+pub const LOGPROBS_TOP_K_LIMIT: i64 = 128;
+
+/// Python's `repr()` of a string: single quotes, or double quotes when the
+/// text holds a single quote and no double quote; backslashes, the quote and
+/// control characters escaped.
+#[must_use]
+pub fn py_repr(text: &str) -> String {
+    let quote = if text.contains('\'') && !text.contains('"') {
+        '"'
+    } else {
+        '\''
+    };
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push(quote);
+    for c in text.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if c == quote => {
+                out.push('\\');
+                out.push(c);
+            }
+            c if c.is_control() => {
+                let code = u32::from(c);
+                let _ = if code < 0x100 {
+                    write!(out, "\\x{code:02x}")
+                } else if code < 0x1_0000 {
+                    write!(out, "\\u{code:04x}")
+                } else {
+                    write!(out, "\\U{code:08x}")
+                };
+            }
+            c => out.push(c),
+        }
+    }
+    out.push(quote);
+    out
+}
+
+/// Python's truth value of a JSON value: `false`, `null`, `0`, `""`, `[]`
+/// and `{}` are false.
+#[must_use]
+pub fn truthy(value: &Value) -> bool {
+    match value {
+        Value::Null => false,
+        Value::Bool(b) => *b,
+        Value::Number(n) => n.as_f64().is_some_and(|f| f != 0.0),
+        Value::String(s) => !s.is_empty(),
+        Value::Array(a) => !a.is_empty(),
+        Value::Object(o) => !o.is_empty(),
+    }
+}
+
+/// `_normalize_stop_sequences`: a string or a list; non-strings and empty
+/// strings dropped, duplicates dropped, at most four; anything else is no
+/// stop at all.
+#[must_use]
+pub fn stop_sequences(stop: Option<&Value>) -> Vec<String> {
+    let values: Vec<&Value> = match stop {
+        Some(Value::String(_)) => stop.into_iter().collect(),
+        Some(Value::Array(items)) => items.iter().collect(),
+        _ => return Vec::new(),
+    };
+    let mut out: Vec<String> = Vec::new();
+    for value in values {
+        if let Some(text) = value.as_str().filter(|t| !t.is_empty())
+            && !out.iter().any(|seen| seen == text)
+        {
+            out.push(text.to_owned());
+        }
+        if out.len() >= 4 {
+            break;
+        }
+    }
+    out
+}
+
+/// A body field that must be an integer, as pydantic reads `int | None`:
+/// an integer, a boolean, or a float with no fractional part.
+///
+/// # Errors
+///
+/// The 422 pydantic reports for anything else.
+pub fn int_field(body: &Map<String, Value>, key: &str) -> Result<Option<i64>, ApiError> {
+    let invalid = |message: &str| ApiError::validation(message, Some(format!("body.{key}")));
+    match body.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Bool(b)) => Ok(Some(i64::from(*b))),
+        Some(Value::Number(n)) => {
+            if let Some(i) = n.as_i64() {
+                return Ok(Some(i));
+            }
+            let f = n.as_f64().unwrap_or(f64::NAN);
+            if f.fract() == 0.0 && f.abs() < 9.0e15 {
+                // Integral and well inside i64.
+                Ok(Some(format!("{f:.0}").parse().unwrap_or_default()))
+            } else {
+                Err(invalid(
+                    "Input should be a valid integer, got a number with a fractional part",
+                ))
+            }
+        }
+        Some(Value::String(text)) => text.trim().parse().map(Some).map_err(|_| {
+            invalid("Input should be a valid integer, unable to parse string as an integer")
+        }),
+        Some(_) => Err(invalid("Input should be a valid integer")),
+    }
+}
+
+/// A body field read as pydantic reads `float | None`.
+///
+/// # Errors
+///
+/// The 422 pydantic reports for a value that is not a number.
+pub fn float_field(body: &Map<String, Value>, key: &str) -> Result<Option<f64>, ApiError> {
+    let invalid = |message: &str| ApiError::validation(message, Some(format!("body.{key}")));
+    match body.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Bool(b)) => Ok(Some(f64::from(u8::from(*b)))),
+        Some(Value::Number(n)) => Ok(n.as_f64()),
+        Some(Value::String(text)) => text.trim().parse().map(Some).map_err(|_| {
+            invalid("Input should be a valid number, unable to parse string as a number")
+        }),
+        Some(_) => Err(invalid("Input should be a valid number")),
+    }
+}
+
+/// A body field read as pydantic reads `bool`.
+///
+/// # Errors
+///
+/// The 422 pydantic reports for a value that is not a boolean.
+pub fn bool_field(body: &Map<String, Value>, key: &str) -> Result<Option<bool>, ApiError> {
+    let invalid = || {
+        ApiError::validation(
+            "Input should be a valid boolean, unable to interpret input",
+            Some(format!("body.{key}")),
+        )
+    };
+    match body.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Bool(b)) => Ok(Some(*b)),
+        Some(Value::Number(n)) => match n.as_f64() {
+            Some(0.0) => Ok(Some(false)),
+            Some(1.0) => Ok(Some(true)),
+            _ => Err(invalid()),
+        },
+        Some(Value::String(text)) => match text.trim().to_lowercase().as_str() {
+            "0" | "off" | "f" | "false" | "n" | "no" => Ok(Some(false)),
+            "1" | "on" | "t" | "true" | "y" | "yes" => Ok(Some(true)),
+            _ => Err(invalid()),
+        },
+        Some(_) => Err(invalid()),
+    }
+}
+
+/// A body field read as pydantic reads `str | None`.
+///
+/// # Errors
+///
+/// The 422 pydantic reports for a value that is not a string.
+pub fn str_field<'a>(body: &'a Map<String, Value>, key: &str) -> Result<Option<&'a str>, ApiError> {
+    match body.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(text)) => Ok(Some(text)),
+        Some(_) => Err(ApiError::validation(
+            "Input should be a valid string",
+            Some(format!("body.{key}")),
+        )),
+    }
+}
+
+/// A chat request's fields, read as the chat route reads them.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ChatParams {
+    /// `messages` (never empty).
+    pub messages: Vec<Value>,
+    /// `stream`.
+    pub stream: bool,
+    /// `max_tokens`, else `max_completion_tokens` (`_request_max_tokens`).
+    pub max_tokens: Option<i64>,
+    /// `temperature`.
+    pub temperature: Option<f64>,
+    /// `top_p` (or `topP`).
+    pub top_p: Option<f64>,
+    /// `top_k` (or `topK`).
+    pub top_k: Option<i64>,
+    /// `seed`.
+    pub seed: Option<i64>,
+    /// `presence_penalty`.
+    pub presence_penalty: Option<f64>,
+    /// `frequency_penalty`.
+    pub frequency_penalty: Option<f64>,
+    /// The normalized stop strings.
+    pub stop: Vec<String>,
+    /// `reasoning_effort`, else `chat_template_kwargs.reasoning_effort`, as
+    /// sent (`_request_raw_reasoning_effort`).
+    pub reasoning_effort: Option<Value>,
+    /// `enable_thinking`, else a boolean `chat_template_kwargs.enable_thinking`.
+    pub enable_thinking: Option<bool>,
+    /// The request's tools as `_normalize_tool_specs` returns them.
+    pub tools: Vec<Value>,
+    /// `tool_choice`.
+    pub tool_choice: Option<Value>,
+    /// The `top_logprobs` K of a request that asked for logprobs.
+    pub logprobs_top_k: Option<usize>,
+    /// `metadata`.
+    pub metadata: Option<Value>,
+}
+
+/// `body[key]`, else `body[alias]`.
+fn aliased<'a>(body: &'a Map<String, Value>, key: &str, alias: &str) -> &'a str {
+    if body.get(key).is_some_and(|v| !v.is_null()) || !body.contains_key(alias) {
+        // `key`'s own entry (or neither): pydantic reads the field name first.
+        key_of(body, key)
+    } else {
+        key_of(body, alias)
+    }
+}
+
+fn key_of<'a>(body: &'a Map<String, Value>, key: &str) -> &'a str {
+    body.get_key_value(key).map_or("", |(k, _)| k.as_str())
+}
+
+impl ChatParams {
+    /// Read a chat request body: pydantic's types (422s), then the route's
+    /// early checks in Python's order: empty `messages`, then the logprobs
+    /// rules (`_chat_first_token_logprobs_top_k`,
+    /// `_reject_unservable_first_token_logprobs`), then the tool specs.
+    ///
+    /// # Errors
+    ///
+    /// The 422 or 400 Python answers.
+    pub fn parse(body: &Value) -> Result<Self, ApiError> {
+        let Value::Object(body) = body else {
+            return Err(ApiError::validation(
+                "Input should be a valid dictionary or object to extract fields from",
+                Some("body".into()),
+            ));
+        };
+        let messages = match body.get("messages") {
+            None | Some(Value::Null) => Vec::new(),
+            Some(Value::Array(items)) => items.clone(),
+            Some(_) => {
+                return Err(ApiError::validation(
+                    "Input should be a valid list",
+                    Some("body.messages".into()),
+                ));
+            }
+        };
+        let max_tokens = int_field(body, "max_tokens")?;
+        let max_completion_tokens = int_field(body, "max_completion_tokens")?;
+        let temperature = float_field(body, "temperature")?;
+        let top_p = float_field(body, aliased(body, "top_p", "topP"))?;
+        let top_k = int_field(body, aliased(body, "top_k", "topK"))?;
+        let presence_penalty = float_field(body, "presence_penalty")?;
+        let frequency_penalty = float_field(body, "frequency_penalty")?;
+        let seed = int_field(body, "seed")?;
+        let enable_thinking = bool_field(body, "enable_thinking")?;
+        str_field(body, "reasoning_effort")?;
+        let stream = bool_field(body, "stream")?.unwrap_or(false);
+        let top_logprobs = int_field(body, "top_logprobs")?;
+        let tools = match body.get("tools") {
+            None | Some(Value::Null) => Vec::new(),
+            Some(Value::Array(items)) => items.clone(),
+            Some(_) => {
+                return Err(ApiError::validation(
+                    "Input should be a valid list",
+                    Some("body.tools".into()),
+                ));
+            }
+        };
+        if messages.is_empty() {
+            return Err(ApiError::bad_request("messages must not be empty"));
+        }
+        let max_tokens = max_tokens.or(max_completion_tokens);
+        let stop = stop_sequences(body.get("stop"));
+        let logprobs_top_k = if body.get("logprobs").is_some_and(truthy) {
+            let k = top_logprobs.unwrap_or(0);
+            reject_unservable_logprobs(k, max_tokens, stream, &stop, "top_logprobs")?;
+            Some(usize::try_from(k).unwrap_or_default())
+        } else {
+            if top_logprobs.is_some_and(|k| k > 0) {
+                return Err(ApiError::bad_request("top_logprobs requires logprobs=true"));
+            }
+            None
+        };
+        let kwargs = body.get("chat_template_kwargs").and_then(Value::as_object);
+        let reasoning_effort = body
+            .get("reasoning_effort")
+            .filter(|v| !v.is_null())
+            .or_else(|| {
+                kwargs
+                    .and_then(|k| k.get("reasoning_effort"))
+                    .filter(|v| !v.is_null())
+            })
+            .cloned();
+        let enable_thinking = enable_thinking.or_else(|| {
+            kwargs
+                .and_then(|k| k.get("enable_thinking"))
+                .and_then(Value::as_bool)
+        });
+        Ok(Self {
+            messages,
+            stream,
+            max_tokens,
+            temperature,
+            top_p,
+            top_k,
+            seed,
+            presence_penalty,
+            frequency_penalty,
+            stop,
+            reasoning_effort,
+            enable_thinking,
+            tools: normalize_tool_specs(&tools)?,
+            tool_choice: body.get("tool_choice").filter(|v| !v.is_null()).cloned(),
+            logprobs_top_k,
+            metadata: body.get("metadata").filter(|v| v.is_object()).cloned(),
+        })
+    }
+}
+
+/// A `/v1/completions` prompt, as `CompletionRequest.prompt` reads it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Prompt {
+    /// Text to encode with the tokenizer's special tokens
+    /// (`_encode_plain_text`); a list of strings is joined by newlines.
+    Text(String),
+    /// Token ids, sent as they are.
+    Ids(Vec<i64>),
+}
+
+/// A completions request's fields, read as the completions route reads
+/// them (`CompletionRequest`, `openai.py:2828`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct CompletionParams {
+    /// `prompt` (absent is empty text).
+    pub prompt: Prompt,
+    /// `stream`.
+    pub stream: bool,
+    /// `max_tokens`.
+    pub max_tokens: Option<i64>,
+    /// `temperature`.
+    pub temperature: Option<f64>,
+    /// `top_p`.
+    pub top_p: Option<f64>,
+    /// `top_k`.
+    pub top_k: Option<i64>,
+    /// `seed`.
+    pub seed: Option<i64>,
+    /// The normalized stop strings.
+    pub stop: Vec<String>,
+    /// `echo`.
+    pub echo: bool,
+    /// `logprobs`: the alternatives per token (0 is the sampled token only).
+    pub logprobs: Option<i64>,
+    /// `metadata`.
+    pub metadata: Option<Value>,
+}
+
+/// What a completions request asks to be done.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CompletionKind {
+    /// Generate text.
+    Generate,
+    /// Generate one token and return its top-`k` logprobs.
+    FirstTokenLogprobs(usize),
+    /// Score the prompt (`echo` with `logprobs` and `max_tokens` 0).
+    PromptScoring(usize),
+}
+
+impl CompletionParams {
+    /// Read a completions body with pydantic's types.
+    ///
+    /// # Errors
+    ///
+    /// The 422 Python answers for a field of the wrong type.
+    pub fn parse(body: &Value) -> Result<Self, ApiError> {
+        let Value::Object(body) = body else {
+            return Err(ApiError::validation(
+                "Input should be a valid dictionary or object to extract fields from",
+                Some("body".into()),
+            ));
+        };
+        let prompt = match body.get("prompt") {
+            None | Some(Value::Null) => Prompt::Text(String::new()),
+            Some(Value::String(text)) => Prompt::Text(text.clone()),
+            Some(Value::Array(items)) if items.iter().all(|i| i.is_i64() || i.is_u64()) => {
+                Prompt::Ids(items.iter().filter_map(Value::as_i64).collect())
+            }
+            Some(Value::Array(items)) if items.iter().all(Value::is_string) => Prompt::Text(
+                items
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            ),
+            Some(_) => {
+                return Err(ApiError::validation(
+                    "Input should be a valid string",
+                    Some("body.prompt.str".into()),
+                ));
+            }
+        };
+        Ok(Self {
+            prompt,
+            max_tokens: int_field(body, "max_tokens")?,
+            temperature: float_field(body, "temperature")?,
+            top_p: float_field(body, "top_p")?,
+            top_k: int_field(body, "top_k")?,
+            seed: int_field(body, "seed")?,
+            stream: bool_field(body, "stream")?.unwrap_or(false),
+            echo: bool_field(body, "echo")?.unwrap_or(false),
+            logprobs: int_field(body, "logprobs")?,
+            stop: stop_sequences(body.get("stop")),
+            metadata: body.get("metadata").filter(|v| v.is_object()).cloned(),
+        })
+    }
+
+    /// The route's checks once the prompt is encoded, in Python's order:
+    /// an empty prompt, then the logprobs rules.
+    ///
+    /// # Errors
+    ///
+    /// The 400 Python answers.
+    pub fn check(&self, prompt_tokens: usize) -> Result<CompletionKind, ApiError> {
+        if prompt_tokens == 0 {
+            return Err(ApiError::bad_request("prompt must not be empty"));
+        }
+        let Some(k) = self.logprobs else {
+            return Ok(CompletionKind::Generate);
+        };
+        if k < 0 {
+            return Err(ApiError::bad_request(format!(
+                "logprobs must be >= 0, got {k}"
+            )));
+        }
+        let top_k = usize::try_from(k).unwrap_or(usize::MAX);
+        if self.echo {
+            if self.max_tokens.unwrap_or(0) != 0 {
+                return Err(ApiError::bad_request(
+                    "echo+logprobs is supported as prompt scoring only: set max_tokens to 0 \
+                     (decode-time logprobs are not supported yet)",
+                ));
+            }
+            return Ok(CompletionKind::PromptScoring(top_k));
+        }
+        reject_unservable_logprobs(k, self.max_tokens, self.stream, &self.stop, "logprobs")?;
+        Ok(CompletionKind::FirstTokenLogprobs(top_k))
+    }
+}
+
+/// The 400 for a `reasoning_effort` outside Qwen4's ladder and its aliases,
+/// worded as `resolve_qwen4_reasoning_effort` words it: the value as the
+/// client sent it, in Python's `repr`.
+#[must_use]
+pub fn effort_error(raw: &str) -> ApiError {
+    ApiError::bad_request(format!(
+        "Unsupported Qwen4 reasoning_effort {}; expected one of off, low, high, xhigh \
+         (or 'auto'/'medium').",
+        py_repr(raw)
+    ))
+}
+
+/// `_reject_unservable_first_token_logprobs`: logprobs cover the first
+/// generated token of a non-stream request with no stop strings.
+///
+/// # Errors
+///
+/// A 400 for the first rule `top_k` and the request break.
+pub fn reject_unservable_logprobs(
+    top_k: i64,
+    max_tokens: Option<i64>,
+    stream: bool,
+    stop: &[String],
+    field: &str,
+) -> Result<(), ApiError> {
+    if top_k < 0 {
+        return Err(ApiError::bad_request(format!(
+            "{field} must be >= 0, got {top_k}"
+        )));
+    }
+    if top_k > LOGPROBS_TOP_K_LIMIT {
+        return Err(ApiError::bad_request(format!(
+            "{field}={top_k} exceeds the logprobs limit of {LOGPROBS_TOP_K_LIMIT} \
+             (MTPLX_PROMPT_LOGPROBS_MAX)"
+        )));
+    }
+    if max_tokens != Some(1) {
+        return Err(ApiError::bad_request(
+            "logprobs for generated tokens cover the first token only: set max_tokens to 1 \
+             (on /v1/completions, echo=true with max_tokens=0 scores the prompt instead)",
+        ));
+    }
+    if stream {
+        return Err(ApiError::bad_request(
+            "logprobs are not supported with stream=true; omit stream",
+        ));
+    }
+    if !stop.is_empty() {
+        return Err(ApiError::bad_request(
+            "logprobs cannot be combined with stop sequences; omit stop",
+        ));
+    }
+    Ok(())
+}
 
 /// A copy of `value` with every object's keys in sorted order, at any depth;
 /// arrays keep their order. Python's `json.loads(json.dumps(v, sort_keys=True))`:
@@ -71,7 +588,10 @@ pub fn normalize_tool_specs(tools: &[Value]) -> Result<Vec<Value>, ApiError> {
 mod tests {
     use serde_json::json;
 
-    use super::{normalize_tool_specs, sort_keys};
+    use super::{
+        ChatParams, CompletionKind, CompletionParams, Prompt, normalize_tool_specs, py_repr,
+        sort_keys, stop_sequences,
+    };
 
     #[test]
     fn keys_sort_at_every_depth_and_arrays_keep_their_order() {
@@ -102,5 +622,114 @@ mod tests {
             normalize_tool_specs(&[json!({"name": "g", "type": "custom"})]).unwrap(),
             vec![json!({"name": "g", "type": "custom"})]
         );
+    }
+
+    #[test]
+    fn python_repr_of_strings() {
+        assert_eq!(py_repr("huge"), "'huge'");
+        assert_eq!(py_repr(" HUGE "), "' HUGE '");
+        assert_eq!(py_repr("it's"), "\"it's\"");
+        assert_eq!(py_repr("a'b\"c"), "'a\\'b\"c'");
+        assert_eq!(py_repr("x\ny\u{1}\\"), "'x\\ny\\x01\\\\'");
+    }
+
+    #[test]
+    fn stop_sequences_follow_normalize_stop_sequences() {
+        assert_eq!(stop_sequences(Some(&json!("x"))), vec!["x"]);
+        assert_eq!(
+            stop_sequences(Some(&json!(["a", "", 3, "a", "b", "c", "d", "e"]))),
+            vec!["a", "b", "c", "d"]
+        );
+        assert!(stop_sequences(Some(&json!({"a": 1}))).is_empty());
+    }
+
+    #[test]
+    fn chat_params_check_in_python_order() {
+        let err = |body: serde_json::Value| ChatParams::parse(&body).unwrap_err().message;
+        assert_eq!(err(json!({"max_tokens": 8})), "messages must not be empty");
+        let hi = json!([{"role": "user", "content": "Hi"}]);
+        assert_eq!(
+            err(json!({"messages": hi, "max_tokens": 1, "top_logprobs": 3})),
+            "top_logprobs requires logprobs=true"
+        );
+        assert_eq!(
+            err(json!({"messages": hi, "max_tokens": 1, "logprobs": true, "top_logprobs": 500})),
+            "top_logprobs=500 exceeds the logprobs limit of 128 (MTPLX_PROMPT_LOGPROBS_MAX)"
+        );
+        assert!(
+            err(json!({"messages": hi, "max_tokens": 5, "logprobs": true}))
+                .starts_with("logprobs for generated tokens")
+        );
+        assert_eq!(
+            err(json!({"messages": hi, "max_tokens": 1, "logprobs": true, "stream": true})),
+            "logprobs are not supported with stream=true; omit stream"
+        );
+        assert_eq!(
+            err(json!({"messages": hi, "max_tokens": 1, "logprobs": true, "stop": ["x"]})),
+            "logprobs cannot be combined with stop sequences; omit stop"
+        );
+        let bad = ChatParams::parse(&json!({"messages": hi, "max_tokens": "x"})).unwrap_err();
+        assert_eq!(
+            (bad.status, bad.param.as_deref()),
+            (422, Some("body.max_tokens"))
+        );
+        let ok = ChatParams::parse(&json!({
+            "messages": hi, "max_completion_tokens": 9, "topK": 20, "n": 2,
+            "chat_template_kwargs": {"reasoning_effort": "low", "enable_thinking": false},
+            "logprobs": true, "top_logprobs": 2, "max_tokens": 1,
+        }))
+        .unwrap();
+        assert_eq!(ok.max_tokens, Some(1));
+        assert_eq!(ok.top_k, Some(20));
+        assert_eq!(ok.reasoning_effort, Some(json!("low")));
+        assert_eq!(ok.enable_thinking, Some(false));
+        assert_eq!(ok.logprobs_top_k, Some(2));
+    }
+
+    #[test]
+    fn completion_params_follow_the_completions_route() {
+        let parse = |body: serde_json::Value| CompletionParams::parse(&body).unwrap();
+        assert_eq!(
+            parse(json!({"prompt": ["Roses are red,", "violets are"]})).prompt,
+            Prompt::Text("Roses are red,\nviolets are".into())
+        );
+        assert_eq!(
+            parse(json!({"prompt": [1, 2]})).prompt,
+            Prompt::Ids(vec![1, 2])
+        );
+        assert_eq!(parse(json!({})).prompt, Prompt::Text(String::new()));
+        let err = |body: serde_json::Value, n: usize| {
+            CompletionParams::parse(&body)
+                .unwrap()
+                .check(n)
+                .unwrap_err()
+                .message
+        };
+        assert_eq!(err(json!({"prompt": ""}), 0), "prompt must not be empty");
+        assert_eq!(
+            err(
+                json!({"prompt": "Hello", "max_tokens": 1, "logprobs": -1}),
+                1
+            ),
+            "logprobs must be >= 0, got -1"
+        );
+        assert!(
+            err(
+                json!({"prompt": "Hello", "max_tokens": 4, "echo": true, "logprobs": 1}),
+                1
+            )
+            .starts_with("echo+logprobs is supported as prompt scoring only")
+        );
+        let kind =
+            |body: serde_json::Value| CompletionParams::parse(&body).unwrap().check(1).unwrap();
+        assert_eq!(
+            kind(json!({"max_tokens": 1, "logprobs": 0})),
+            CompletionKind::FirstTokenLogprobs(0)
+        );
+        assert_eq!(
+            kind(json!({"max_tokens": 0, "echo": true, "logprobs": 3})),
+            CompletionKind::PromptScoring(3)
+        );
+        assert_eq!(kind(json!({"max_tokens": 9})), CompletionKind::Generate);
     }
 }
