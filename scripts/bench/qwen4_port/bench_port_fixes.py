@@ -30,6 +30,14 @@ the GPU to settle. Free memory under 5% while a variant runs stops the run.
         --bin "mtp3_rs_off=<path>::MTPLX_ROW_STABLE_GREEDY_VERIFY=0 --mtp-depth 3" \
         --python python_stock=<stock.env> --python python_default=<empty file> \
         --rounds 5 --out <results.json>
+
+`--long-prompt-tokens 512,1536,4096` sweeps the long prompt: each length becomes its own
+prompt, `long-<n>`, opened by a line naming its length, so no two prompts share a prefix
+past the chat template and no cache can carry prefill from one to the next.
+`--warm-repeat` sends each long prompt twice in a row, the second time as `<name>-warm`:
+the first send is the server's first prompt of that length and pays any one-time cost
+per shape (kernel builds, graph traces); the second shows the steady prefill. Neither
+side keeps a prefix cache, so the repeat recomputes the whole prompt.
 """
 
 from __future__ import annotations
@@ -267,7 +275,11 @@ def run_rust(spec: str, pack: Path, port: int, prompts: list[dict], log: Path) -
         load_s = time.time() - started
         request(port, prompts[0]["messages"], 32)  # warm-up: compiles and first-touch pages
         for prompt in prompts:
-            run = request(port, prompt["messages"], prompt["max_tokens"])
+            try:
+                run = request(port, prompt["messages"], prompt["max_tokens"])
+            except RuntimeError as error:  # a prompt this build refuses, such as one past its context
+                results.append({"prompt": prompt["name"], "error": str(error)[:300]})
+                continue
             run.update(prompt=prompt["name"], load_s=round(load_s, 1),
                        acceptance=health(port).get("engine", {}).get("last_acceptance_rate"))
             results.append(run)
@@ -306,7 +318,10 @@ def main() -> int:
     parser.add_argument("--port", type=int, default=8095)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--short-tokens", type=int, default=512)
-    parser.add_argument("--long-prompt-tokens", type=int, default=1500)
+    parser.add_argument("--long-prompt-tokens", default="1500",
+                        help="long prompt length in tokens, or a comma-separated sweep")
+    parser.add_argument("--warm-repeat", action="store_true",
+                        help="send each long prompt a second time, as <name>-warm")
     parser.add_argument("--long-tokens", type=int, default=384)
     parser.add_argument("--quiet-load", type=float, default=4.0)
     parser.add_argument("--quiet-gpu", type=int, default=10)
@@ -319,12 +334,15 @@ def main() -> int:
     variants = [("rust", *item.split("=", 1)) for item in args.bin]
     variants += [("python", *item.split("=", 1)) for item in args.python]
     labels = [label for _, label, _ in variants]
-    prompts = [
-        {"name": "short", "messages": [{"role": "user", "content": SHORT_PROMPT}],
-         "max_tokens": args.short_tokens},
-        {"name": "long", "messages": [{"role": "user", "content": long_prompt(args.pack, args.long_prompt_tokens)}],
-         "max_tokens": args.long_tokens},
-    ]
+    lengths = [int(n) for n in args.long_prompt_tokens.split(",")]
+    prompts = [{"name": "short", "messages": [{"role": "user", "content": SHORT_PROMPT}],
+                "max_tokens": args.short_tokens}]
+    for n in lengths:
+        name, lead = ("long", "") if len(lengths) == 1 else (f"long-{n}", f"Excerpt {n}.\n\n")
+        messages = [{"role": "user", "content": lead + long_prompt(args.pack, n)}]
+        prompts.append({"name": name, "messages": messages, "max_tokens": args.long_tokens})
+        if args.warm_repeat:
+            prompts.append({"name": name + "-warm", "messages": messages, "max_tokens": args.long_tokens})
     logs = args.out.with_suffix(".logs")
     logs.mkdir(parents=True, exist_ok=True)
     prompts_file = logs / "prompts.json"
@@ -358,6 +376,10 @@ def main() -> int:
                 print(f"ERROR {label} round {rnd}: {error!r}", flush=True)
                 runs, low_memory = [], False
             for run in runs:
+                if "error" in run:
+                    result.setdefault("errors", []).append({"round": rnd, "variant": label, **run})
+                    print(f"ERROR {label} round {rnd} {run['prompt']}: {run['error']}", flush=True)
+                    continue
                 run.update(round=rnd, variant=label, before=seen, load1_after=round(load1(), 2))
                 result["runs"].append(run)
                 print(json.dumps(run), flush=True)
