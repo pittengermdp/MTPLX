@@ -665,6 +665,11 @@ pub(crate) async fn root(State(state): State<Arc<AppState>>, headers: HeaderMap)
 
 /// `GET /v1/mtplx/app/capabilities`.
 pub(crate) async fn capabilities(State(state): State<Arc<AppState>>) -> Json<Value> {
+    let ssd = state
+        .backend
+        .status()
+        .session_bank
+        .is_some_and(|bank| bank.ssd.is_some());
     Json(json!({
         "ok": true,
         "name": "MTPLX App Backend",
@@ -675,6 +680,8 @@ pub(crate) async fn capabilities(State(state): State<Arc<AppState>>) -> Json<Val
             "sessions": "/admin/sessions",
             "session_clear": "/admin/sessions/{session_id}/clear",
             "cache_clear": "/admin/cache/clear",
+            "ssd_cache": "/admin/cache/ssd",
+            "ssd_cache_archive": "/admin/cache/ssd/archive",
             "snapshot": "/v1/mtplx/snapshot",
             "metrics_stream": "/v1/mtplx/metrics/stream",
             "prefill_history": "/v1/mtplx/prefill_history",
@@ -701,7 +708,8 @@ pub(crate) async fn capabilities(State(state): State<Arc<AppState>>) -> Json<Val
             "prefill_history": true,
             "settings_mutation": true,
             "thermal_polling": false,
-            "ssd_session_cache": false,
+            "ssd_session_cache": ssd,
+            "ssd_cache_archive": ssd,
             "structured_tool_parser": true,
         },
         "scheduler": state.backend.status().scheduler,
@@ -740,9 +748,11 @@ fn rolling(inner: &Inner) -> Value {
 
 /// The dashboard snapshot (`/v1/mtplx/snapshot` and the stream's
 /// `snapshot` event). Its `sessions` is the admin route's answer without
-/// `last_prefix_diagnostic`, and `session_bank` that answer's bank.
+/// `last_prefix_diagnostic`, and `session_bank` that answer's bank, both
+/// built from the report the bank last published (the stream polls this
+/// several times a second, so it never waits on the engine thread).
 async fn snapshot(state: &AppState) -> Value {
-    let mut sessions = state.session_admin().sessions().await;
+    let mut sessions = state.session_admin().snapshot_sessions().await;
     let session_bank = sessions["session_bank"].clone();
     if let Some(object) = sessions.as_object_mut() {
         object.remove("last_prefix_diagnostic");
