@@ -1077,8 +1077,9 @@ impl<'a> Serving<'a> {
     }
 }
 
-/// Clear the MLX cache, unless a lane is decoding: its arrays are live, and
-/// freeing the cache under it would corrupt the generation.
+/// Clear the MLX cache, unless a lane is decoding: the cache holds only
+/// buffers no array uses, but a running lane would have to allocate them
+/// again on its next forward (the Python server skips it then too).
 fn clear_mlx_cache(live: usize) -> MlxCacheCleanup {
     let (cleared, reason) = if live > 0 {
         (false, "live_decoders_active".to_owned())
