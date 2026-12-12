@@ -379,8 +379,10 @@ On phase 6's merge (`e1994796`), tokens equal the references on the long and sho
 in one-token, MTP3 and block-8 decoding. Under concurrency (one-token, MTP3, and with the
 session bank on) every request got its solo tokens (2026-12-12). The profiling merge on
 top (`52e43d59`) changes only the PLE bench. Phase 6's live run left two open questions
-for the session bank: the engine has no clear-session, clear-all or SSD-archive command
-for the admin routes, and two chat turns in one named session both missed the bank.
+for the session bank. The first is answered: the engine runs report, clear-session,
+clear-all and SSD-archive commands between lanes, and the five admin routes answer from
+the bank (`feat/rust-port-bank-admin`, §5f). The second, two chat turns in one named
+session both missing the bank, is the inexact-restore work on `feat/rust-port-session-bank`.
 
 ### Phase 6 — full UI and API breadth
 
@@ -1377,7 +1379,7 @@ by `EngineHandle`. The contract tests swap in a fake that replays token ids.
 | `POST /v1/mtplx/cancel/{id}` | `:54684` | trips the request's cancel flag, which the engine polls before every step. An unknown id is 200 with `ok: false`, as in Python |
 | `GET /v1/mtplx/app/capabilities` | `:54726` | Python's keys, with the port's mutable-settings list |
 | `GET /v1/mtplx/thermal/status` | `:55109` | read-only, from `thermalforge status` when the helper is installed, else Python's `ok: false` body. `POST /v1/mtplx/thermal/fan_mode` validates as Python does and answers `verified: false` with an error naming phase 7 |
-| `/admin/sessions`, `/admin/sessions/{id}/clear`, `/admin/cache/clear`, `/admin/cache/ssd`, `/admin/cache/ssd/archive` | `:55841` | over a `SessionAdmin` trait whose default returns Python's no-bank bodies. Phase 4's bank implements it |
+| `/admin/sessions`, `/admin/sessions/{id}/clear`, `/admin/cache/clear`, `/admin/cache/ssd`, `/admin/cache/ssd/archive` | `:55841` | over a `SessionAdmin` trait: `BankAdmin` answers from the engine's bank in Python's shapes, and `NoSessionBank`, for a server without one, returns Python's no-bank bodies |
 | `GET /health` | `:54281` | the Rust keys stay (`status`, `engine`, ...), and Python's core keys are added (`ok`, `model`, `context_window`, `generation_mode`, `active_requests`, `requests_completed`, `api_key_required`, `chip`, ...) |
 | `GET /v1/models` | `:55925` | Python's chat entry and the `capability` filter |
 | `GET /v1`, `GET /` | `:54252`, `:54219` | the landing JSON. `/` serves a short HTML page linking the API, not Python's chat page |
@@ -1469,8 +1471,17 @@ live window. The gap list is empty and may only stay so: a listed case that pass
 - **Reporting.** `Relay` settles the engine's `SessionOutcome` into `Ended`. Its fields join `mtplx_stats`, and its restored tokens become `usage.prompt_tokens_details.cached_tokens`. A turn that ended at a stop or its budget commits.
 - **Stop strings.** On a stop string, a banked relay sets the run's stop flag and waits for the engine's last event, which carries the outcome. An unbanked relay still drops its receiver, as before.
 - **`/v1/completions` stays unbanked**, as phase 4 left it.
-- **Startup.** `AppState::start_banked` builds through the same constructor as `with_backend` and registers a `BankAdmin` through `set_session_admin`. The admin reads the engine's `BankStats` and SSD stats, and lists the sessions the server remembers committing.
-- **Not yet possible.** The engine has no operation to clear entries or archive its SSD tier, so the clear and archive routes say so (`reason`) instead of reporting a clear.
+- **Startup.** `AppState::start_banked` (and `with_banked_backend`, which the tests use) installs a `BankAdmin` through `set_session_admin`. Each admin answer runs a `BankCommand` on the engine thread through `EngineHandle::bank`, off the async runtime (`spawn_blocking`, 30 s limit), and builds Python's JSON from the `BankAnswer`.
+- **Bank commands** (`Job::Bank`) run between lanes, never inside a forward. The store's own file work runs on the caller's thread, not the engine's.
+  - `Report`: the bank's limits, stats and entries (session, tokens, bytes, checkpoints, times), the last lookup's diagnosis, and the SSD tier's description.
+  - `ClearSession(id)`: drops the session's RAM entries, cancels its queued SSD writes, and removes its rows and orphan blobs from the store.
+  - `ClearAll`: drops every RAM entry and queued SSD write, then clears the MLX cache unless a lane is decoding (`live_decoders_active`). The store's rows stay, as Python's cache clear keeps the cold tier.
+  - `ArchiveSsd`: writes the manifest, moves the store to `archive-<unix_s>` and starts an empty one. Without an SSD tier it is refused with `ssd_cache_disabled`.
+  - After a commit or a command changes the bank, the engine republishes its report in `EngineStatus.bank_report`, so the snapshot, which the stream polls several times a second, reads it without a round trip.
+- **The server's side.** `banking::Sessions` keeps what Python's rows carry beside the bank's entries: created and last access, last commit, revision, turn prompt lengths, hits, last miss reason and restore mode. A clear forgets the session. Capabilities list the SSD routes and say whether the SSD tier is on.
+- **Shapes.** `rust/tools/contract/admin-shapes.json` lists the keys and JSON types clients read in each answer. The server's unit tests, `tests/contract.rs`'s banked test (`FakeBackend::banked`) and `check_live.py --admin` all check against it.
+- **Kept simpler than Python:** `in_flight` is always false, per-prefix hits are 0, `eviction_log` is empty and `lease_nbytes` is 0. `cold_tier_flushed` is false: a clear cancels queued SSD writes but does not wait for the one in flight, as Python's 10 s flush does.
+- **Live check:** not run yet. `check_live.py --admin` and bank-parity and concurrency with the bank on were held at 16:04 on 2026-12-12, because production on 8003 logged `pressure_trim` with one test copy loading and swap nearly full.
 - **Live check at dedf5542** (13:44–13:45, bank on, RAM only): `check_live.py` passes 30 of 30, as before the merge.
   - Two chat turns in one named session reported the bank's outcome in `mtplx_stats` and committed: `/admin/sessions` listed 73 tokens, and the bank held 3 entries.
   - Both turns missed, as expected.
@@ -1568,9 +1579,9 @@ Quality pack's tokenizer (`MTPLX_PARITY_PACK` names another pack).
 - **Not routed yet:** `GET /`, which falls through to the 404 body.
 - **Session admin:** the `/admin/sessions*` and `/admin/cache/*` routes, and the snapshot's
   `sessions` and `session_bank`, read a `SessionAdmin` trait object. Its methods return boxed
-  futures, because phase 4's bank answers from the engine thread. `AppState::set_session_admin`
-  installs the bank's implementation. Until then `NoSessionBank` gives Python's no-bank bodies,
-  including `{enabled: false}` and `ssd_cache_disabled` for the SSD tier.
+  futures, because the bank answers from the engine thread. With the bank on, `BankAdmin` gives
+  Python's shapes with the simplifications listed under Results above. Without it, `NoSessionBank` gives
+  Python's no-bank bodies, including `{enabled: false}` and `ssd_cache_disabled` for the SSD tier.
 - **Settings body:** the GET answers 34 top-level keys, the ones the clients read (Python answers 63), with
   `depth_max` the depth the engine runs at, `support_level` `rust_port` and no `model_controls`,
   `draft_control`, `kv_quant_policy`, `tune_policy` or `context_window_policy`, all optional in
