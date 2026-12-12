@@ -602,7 +602,10 @@ struct Serving<'a> {
     batched_forwards: u64,
     batched_mtp_rounds: u64,
     largest_batch: usize,
-    /// When a request last finished, for the GPU residency keepalive.
+    /// When a request last finished, or when the engine became ready if none
+    /// has yet, for the GPU residency keepalive: its attentive window starts
+    /// at arming, as Python's `arm_idle_keepalive` does, so the weights the
+    /// warm-up wired stay resident until the first request.
     last_done: Option<Instant>,
     bank: Option<Bank>,
 }
@@ -621,7 +624,7 @@ impl<'a> Serving<'a> {
             batched_forwards: 0,
             batched_mtp_rounds: 0,
             largest_batch: 0,
-            last_done: None,
+            last_done: Some(Instant::now()),
             bank: None,
         }
     }
