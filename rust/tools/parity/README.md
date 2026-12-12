@@ -7,6 +7,7 @@ does and compare the Rust port with it.
 | File | What it is |
 |---|---|
 | `cases.json` | The chat cases. All ten are encoded; the three marked `"model": true` are also decoded. |
+| `long_cases.py` | Writes long-prompt cases (4K, 8K and 22K tokens), the schema of `cases.json`, for the QSA checks. |
 | `encode-ref.json` | Prompt ids from Python's `encode_qwen4_chat` for every case, used by `cargo test -p mtplx-pack`. |
 | `reference.py` | Runs the Python runtime on the cases: prompt ids, greedy tokens, and optionally a top-5 logit trace and per-layer dumps. |
 | `stock.env` | Turns off the Python runtime's kernel lanes, so it runs the plain MLX graph the Rust port mirrors (the *stock arm*). |
@@ -210,8 +211,8 @@ done
 
 `latency.py` times a short request that arrives while another runs, over HTTP,
 so the Rust and Python servers are measured the same way on the same prompts:
-alone, during a long prompt's prefill (about 1,500 tokens, under the dense
-limit), and during another request's decode, where it also reports the longest
+alone, during a long prompt's prefill (about 1,500 tokens by default; 22K with
+`--long-repeats 900`), and during another request's decode, where it also reports the longest
 gap in the running request's stream. Greedy throughout; medians of
 `--repeats` runs.
 
@@ -220,6 +221,37 @@ gap in the running request's stream. Greedy throughout; medians of
 python rust/tools/parity/latency.py --url http://127.0.0.1:8091 --label rust \
     --out "$O/latency-rust.json"
 ```
+
+## Long prompts (phase 3b)
+
+Past `T // 4 > 512` (2,052 tokens) a full-attention layer (the trunk's ten and
+the MTP head's) attends to the 512 key blocks its QSA indexer scores best, plus
+its open tail. The port runs
+Python's eager selector (`_select_eager`); `stock.env` keeps the Python side on
+it (no pooled-direct scorer, no sparse prefill lane) and has it prefill the
+prompt body in the port's 2,048-row chunks (unset, Python runs the whole body
+in one forward). `stock-mtp.env` turns that chunking off again for Python's MTP
+lane, which then refuses prompts of 16,384 tokens or more, so the long MTP
+check compares the port's MTP run with its own one-token run. `long_cases.py` writes
+seeded ledger prompts of 4K, 8K and 22K tokens, each asking for three codes from
+its start, middle and end; it needs no model, only the pack's tokenizer.
+
+```bash
+PY="$HOME/Library/Application Support/MTPLX/runtime-venv/bin/python"
+"$PY" -I rust/tools/parity/long_cases.py --pack "$P" --out "$O/long-cases.json"
+set -a; . rust/tools/parity/stock.env; set +a
+PYTHONPATH=$PWD "$PY" rust/tools/parity/reference.py --pack "$P" \
+    --cases "$O/long-cases.json" --out "$O/py-long.json" --max-tokens 64
+"$B" parity --pack "$P" --reference "$O/py-long.json" --out "$O/rs-long.json" --max-tokens 64
+"$B" compare --reference "$O/py-long.json" --candidate "$O/rs-long.json"
+"$B" parity --pack "$P" --reference "$O/py-long.json" --out "$O/rs-long-mtp.json" \
+    --max-tokens 64 --mtp-depth 3
+"$B" compare --reference "$O/rs-long.json" --candidate "$O/rs-long-mtp.json"
+```
+
+The engine serves contexts up to `MTPLX_CONTEXT_LIMIT` tokens (default 32,768,
+never past the pack's `max_position_embeddings`). The 22K case holds about 5,600
+blocks per layer, so each query's mask reads under a tenth of the context.
 
 ## Finding where two runs part
 
