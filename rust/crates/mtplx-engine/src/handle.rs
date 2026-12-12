@@ -9,7 +9,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
-use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::sync::{Arc, RwLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -24,11 +24,12 @@ use crate::bank::{
     SessionOutcome,
 };
 use crate::lane::Banking;
+use crate::memory;
 use crate::scheduler::{Action, LaneId, Policy, SchedulerConfig, SchedulerStats};
 use crate::ssd::{SsdAdmin, SsdArchived, SsdDescription};
 use crate::{
-    DecodeBatching, Engine, Error, FinishReason, Generation, Lane, LaneMode, Priority, Result,
-    Sampler, SamplingParams, load_tokenizer,
+    DecodeBatching, Engine, Error, FinishReason, GenerateOptions, Generation, Lane, LaneMode,
+    Priority, Result, Sampler, SamplingParams, load_tokenizer,
 };
 
 /// What the engine reports while it serves a request.
@@ -159,6 +160,12 @@ pub struct EngineStatus {
     /// The session bank's report as of its last change, when it is on.
     #[serde(default)]
     pub bank_report: Option<BankReport>,
+    /// The Metal memory caps the engine applied before the load.
+    #[serde(default)]
+    pub memory_caps: Option<crate::memory::MemoryCaps>,
+    /// What the startup warm-up generation did, when the engine ran one.
+    #[serde(default)]
+    pub warmup: Option<WarmupReport>,
 }
 
 /// What the server asks the engine's session bank to do.
@@ -225,6 +232,20 @@ pub enum BankAnswer {
     Archived(std::result::Result<SsdArchived, String>),
 }
 
+/// What the startup warm-up did: the generation's tokens and time, or why it
+/// failed (the engine reports ready either way).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WarmupReport {
+    /// The token budget the warm-up asked for.
+    pub tokens: usize,
+    /// Tokens the warm-up generation produced.
+    pub completion_tokens: usize,
+    /// Seconds the warm-up took.
+    pub seconds: f64,
+    /// Why the warm-up failed, when it did.
+    pub error: Option<String>,
+}
+
 /// How the engine thread sets up the model.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct EngineConfig {
@@ -235,6 +256,9 @@ pub struct EngineConfig {
     /// anchor and `block_width - 1` drafts) for greedy requests; 0 leaves it
     /// off. Only one of the two drafters can be on.
     pub block_width: usize,
+    /// The startup warm-up generation's token budget, run before the engine
+    /// reports ready; 0 skips the warm-up.
+    pub warmup_tokens: usize,
     /// How a decode round runs its one-token lanes' forwards.
     pub batching: DecodeBatching,
     /// The scheduling policy's numbers.
@@ -364,6 +388,8 @@ impl EngineHandle {
             last_acceptance_rate: None,
             session_bank: None,
             bank_report: None,
+            memory_caps: None,
+            warmup: None,
         }));
         let (jobs, receiver) = mpsc::channel();
         let thread = std::thread::Builder::new()
@@ -482,35 +508,32 @@ fn run(
     status: &RwLock<EngineStatus>,
     jobs: &Receiver<Job>,
 ) {
+    // The caps before the load: the driver wires the weights under them.
+    let caps = memory::apply();
+    update(status, |s| s.memory_caps = Some(caps.clone()));
+    // Armed only under a wired limit, as Python's `_arm_gpu_keepalive`: without
+    // one, eviction is per page and a tiny kernel holds nothing.
+    let keepalive = memory::Keepalive::from_env(caps.applied && caps.wired_limit_bytes > 0);
     let started = Instant::now();
-    let load_span = tracing::debug_span!("engine.load").entered();
-    let loaded = Engine::load_with(pack, tokenizer).and_then(|mut engine| {
-        if config.mtp_depth > 0 && config.block_width > 0 {
-            return Err(crate::Error::Request(
-                "the MTP head and the block drafter cannot both be on".into(),
-            ));
-        }
-        if config.mtp_depth > 0 {
-            engine.enable_mtp()?;
-        }
-        if config.block_width > 0 {
-            engine.enable_block_drafter()?;
-        }
-        Ok(engine)
-    });
-    drop(load_span);
-    let engine = match loaded {
+    let engine = match load_engine(pack, tokenizer, &config) {
         Ok(engine) => engine,
         Err(error) => {
             let message = error.to_string();
             update(status, |s| s.state = EngineState::Failed(message.clone()));
-            refuse_jobs(jobs, status, &message);
+            fail_queued(jobs, status, &message);
             return;
         }
     };
+    // The load's own seconds, before the warm-up: the warm-up's time is in
+    // its own report, not in the load's.
+    let load_seconds = started.elapsed().as_secs_f64();
+    if config.warmup_tokens > 0 {
+        let report = warmup(&engine, &config);
+        update(status, |s| s.warmup = Some(report));
+    }
     update(status, |s| {
         s.state = EngineState::Ready;
-        s.load_seconds = Some(started.elapsed().as_secs_f64());
+        s.load_seconds = Some(load_seconds);
         s.context_limit = Some(engine.context_limit());
         s.mtp_depth = (config.mtp_depth > 0).then_some(config.mtp_depth);
         s.block_width = (config.block_width > 0).then_some(config.block_width);
@@ -549,7 +572,17 @@ fn run(
             if waiting.is_none() && serving.bank.is_some() {
                 serving.publish();
             }
-            match waiting.map_or_else(|| jobs.recv(), Ok) {
+            // Wait for the next job, beating the GPU while the keepalive is
+            // armed and a request finished within its attentive window, so
+            // macOS keeps the caps' residency set resident.
+            let job = next_job(
+                waiting,
+                &keepalive,
+                serving.last_done,
+                jobs,
+                &mut memory::beat,
+            );
+            match job {
                 Ok(job) => serving.accept(job),
                 Err(_) => break,
             }
@@ -572,10 +605,32 @@ fn run(
     update(status, |s| s.state = EngineState::Stopped);
 }
 
-/// Hand every job still queued its failure: the model did not load. A bank
+/// Load the pack with `config`'s drafters, inside the `engine.load` span.
+fn load_engine(
+    pack: &std::path::Path,
+    tokenizer: Arc<Tokenizer>,
+    config: &EngineConfig,
+) -> Result<Engine> {
+    let _span = tracing::debug_span!("engine.load").entered();
+    let mut engine = Engine::load_with(pack, tokenizer)?;
+    if config.mtp_depth > 0 && config.block_width > 0 {
+        return Err(crate::Error::Request(
+            "the MTP head and the block drafter cannot both be on".into(),
+        ));
+    }
+    if config.mtp_depth > 0 {
+        engine.enable_mtp()?;
+    }
+    if config.block_width > 0 {
+        engine.enable_block_drafter()?;
+    }
+    Ok(engine)
+}
+
+/// Refuse every request the queue holds after a failed load. A bank
 /// command's caller gets `NoBank`; a dropped receiver is fine, its caller gave
 /// up.
-fn refuse_jobs(jobs: &Receiver<Job>, status: &RwLock<EngineStatus>, message: &str) {
+fn fail_queued(jobs: &Receiver<Job>, status: &RwLock<EngineStatus>, message: &str) {
     for job in jobs {
         match job {
             Job::Generate(mut request) => {
@@ -590,6 +645,97 @@ fn refuse_jobs(jobs: &Receiver<Job>, status: &RwLock<EngineStatus>, message: &st
                 let _ = reply.send(BankWork::Done(BankAnswer::NoBank));
             }
         }
+    }
+}
+
+/// The next job: the one already taken, else the queue's, beating the GPU
+/// between timeouts while the keepalive is armed and a request finished
+/// within its attentive window. The policy is re-read before every wait, so
+/// once no request has finished within the window the beats stop and the
+/// wait becomes the blocking [`Receiver::recv`]. `beat` runs on every
+/// timeout; [`run`] passes [`memory::beat`].
+fn next_job(
+    waiting: Option<Job>,
+    keepalive: &memory::Keepalive,
+    last_done: Option<Instant>,
+    jobs: &Receiver<Job>,
+    beat: &mut dyn FnMut(),
+) -> std::result::Result<Job, RecvTimeoutError> {
+    match waiting {
+        Some(job) => Ok(job),
+        None => loop {
+            match keepalive.wait(last_done, Instant::now()) {
+                Some(timeout) => match jobs.recv_timeout(timeout) {
+                    Ok(job) => break Ok(job),
+                    Err(RecvTimeoutError::Timeout) => beat(),
+                    Err(RecvTimeoutError::Disconnected) => {
+                        break Err(RecvTimeoutError::Disconnected);
+                    }
+                },
+                None => break jobs.recv().map_err(|_| RecvTimeoutError::Disconnected),
+            }
+        },
+    }
+}
+
+/// The startup warm-up: a greedy generation of the budget's tokens that wires
+/// the weights before the first request, as Python's `_run_startup_warmup`
+/// does. A failure is reported, not fatal: the engine still reports ready
+/// (Python only re-raises with `--strict-warmup`, which this port has not).
+/// It runs before `Serving` and the bank exist, so it touches no session
+/// bank and no request count.
+fn warmup(engine: &Engine, config: &EngineConfig) -> WarmupReport {
+    let started = Instant::now();
+    let outcome = warmup_generation(engine, config);
+    let seconds = started.elapsed().as_secs_f64();
+    match outcome {
+        Ok(generation) => WarmupReport {
+            tokens: config.warmup_tokens,
+            completion_tokens: generation.tokens.len(),
+            seconds,
+            error: None,
+        },
+        Err(error) => {
+            let message = error.to_string();
+            tracing::warn!(error = %message, "the startup warm-up failed");
+            WarmupReport {
+                tokens: config.warmup_tokens,
+                completion_tokens: 0,
+                seconds,
+                error: Some(message),
+            }
+        }
+    }
+}
+
+/// The warm-up generation itself: `MTPLX warmup.` encoded without special
+/// tokens, greedy, in the run's decoding mode.
+fn warmup_generation(engine: &Engine, config: &EngineConfig) -> Result<Generation> {
+    let ids: Vec<i64> = engine
+        .tokenizer()
+        .encode("MTPLX warmup.", false)
+        .map_err(|error| Error::Tokenizer(error.to_string()))?
+        .get_ids()
+        .iter()
+        .map(|&id| i64::from(id))
+        .collect();
+    let options = GenerateOptions {
+        max_tokens: config.warmup_tokens,
+        stop_ids: engine.stop_ids(),
+        trace: false,
+    };
+    if config.mtp_depth > 0 {
+        engine.generate_mtp(&ids, &options, config.mtp_depth, &mut |_| true)
+    } else if config.block_width > 0 {
+        engine.generate_block(&ids, &options, config.block_width, &mut |_| true)
+    } else {
+        engine.generate(
+            &ids,
+            &options,
+            Sampler::new(SamplingParams::greedy()),
+            &mut |_| true,
+            &mut |_, _| {},
+        )
     }
 }
 
@@ -615,6 +761,11 @@ struct Serving<'a> {
     batched_forwards: u64,
     batched_mtp_rounds: u64,
     largest_batch: usize,
+    /// When a request last finished, or when the engine became ready if none
+    /// has yet, for the GPU residency keepalive: its attentive window starts
+    /// at arming, as Python's `arm_idle_keepalive` does, so the weights the
+    /// warm-up wired stay resident until the first request.
+    last_done: Option<Instant>,
     bank: Option<Bank>,
     /// What the last bank lookup did, for the next report.
     last_lookup: Option<LastLookup>,
@@ -636,6 +787,7 @@ impl<'a> Serving<'a> {
             batched_forwards: 0,
             batched_mtp_rounds: 0,
             largest_batch: 0,
+            last_done: Some(Instant::now()),
             bank: None,
             last_lookup: None,
             bank_dirty: std::cell::Cell::new(false),
@@ -1007,6 +1159,9 @@ impl<'a> Serving<'a> {
         let Some(running) = self.running.remove(&id) else {
             return;
         };
+        // The keepalive watches this: a request finishing restarts the
+        // attentive window.
+        self.last_done = Some(Instant::now());
         let Running {
             mut lane,
             mut sink,
@@ -1115,5 +1270,48 @@ fn cancelled_before_start() -> Generation {
         speculation: None,
         first_token_logprobs: None,
         session: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc;
+    use std::thread;
+    use std::time::{Duration, Instant};
+
+    use super::{Job, RecvTimeoutError, next_job};
+    use crate::memory::Keepalive;
+
+    /// Once no request has finished within the attentive window the beats
+    /// stop and the wait becomes the blocking one: dropping the sender ends
+    /// it with a disconnect, and the beat count stays near the window's share
+    /// of the interval (30 ms at 5 ms beats, so 6, plus slack for scheduling)
+    /// instead of running for the whole idle wait.
+    #[test]
+    fn next_job_stops_beating_when_the_attentive_window_ends() {
+        let keepalive = Keepalive::new(
+            true,
+            true,
+            Duration::from_millis(5),
+            Duration::from_millis(30),
+        );
+        let (sender, receiver) = mpsc::channel::<Job>();
+        let last_done = Some(Instant::now());
+        let helper = thread::spawn(move || {
+            let mut beats = 0usize;
+            let outcome = next_job(None, &keepalive, last_done, &receiver, &mut || beats += 1);
+            (outcome, beats, Instant::now())
+        });
+        thread::sleep(Duration::from_millis(200));
+        let dropped_at = Instant::now();
+        drop(sender);
+        let (outcome, beats, returned_at) = helper.join().expect("the helper thread panicked");
+        assert!(matches!(outcome, Err(RecvTimeoutError::Disconnected)));
+        // The wait only ended when the sender went away.
+        assert!(returned_at >= dropped_at);
+        assert!(
+            beats <= 8,
+            "the keepalive beat {beats} times, past its window"
+        );
     }
 }

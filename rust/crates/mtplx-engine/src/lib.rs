@@ -13,6 +13,7 @@ mod bank;
 mod block;
 mod handle;
 mod lane;
+pub mod memory;
 mod mtp;
 mod sampling;
 pub mod scheduler;
