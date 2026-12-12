@@ -254,11 +254,41 @@ own switch.
      every request under concurrency got its solo tokens, one-token and MTP3. Warm 8K
      came out 6% slower at the median and warm 22K 3% faster, which is within this run's
      spread. The PLE Criterion bench (§7) is the place to measure the warm cost directly.
-   - **Decode is still open.** A cold table costs decode about 3 ms a token at 1,536
-     tokens (19.2 against 16.3–16.7 ms warm, before and after alike). Decode has no
-     window for a prefetch, because step N+1's rows depend on token N, which the forward
-     needs at once. Python covers it by pre-reading the table at startup
-     (`MTPLX_NGRAM_PREWARM`), which is the next ticket.
+   - **The decode half is built** (2026-12-12, `c8be05aa`, switch
+     `MTPLX_QWEN4_PLE_DECODE_PREFETCH`, on unless set to 0). Step N+1's rows depend on
+     token N, so there is no step ahead to prefetch into. Instead, every forward of at
+     most 64 positions (decode steps, verifies, batched decode and MTP rounds) first
+     advises all the rows its PLE layer will gather, from each lane's cached history and
+     the new ids. The Qwen4 packs have one PLE layer, 8 heads and bigram and trigram
+     hashes, so a step gathers 16 rows in three tensors each. Advised together, their
+     pages are read side by side; the gather alone faulted them in one at a time.
+     Python covers the cost by pre-reading the whole table at startup
+     (`MTPLX_NGRAM_PREWARM`). The port keeps the table on SSD instead, by choice: it
+     reads only rows in use, and the kernel can drop them under memory pressure.
+
+     One build, the switch off against on, five interleaved rounds on MP-M5 beside
+     production. Quality pack, each run a fresh APFS clone of the table, 256 tokens
+     after a 1,536-token prompt, load average 5–6; medians (min–max):
+
+     | | Off | On |
+     |---|---:|---:|
+     | Cold decode, ms a token | 18.37 (17.84–18.64) | 16.11 (16.06–16.16) |
+     | Warm decode, ms a token | 16.22 (15.85–16.58) | 15.93 (15.88–16.01) |
+     | Cold TTFT, 1,536 / 8,192 tokens | 0.737 / 2.894 s | 0.736 / 2.860 s |
+     | Warm TTFT, 1,536 / 8,192 tokens | 0.496 / 2.642 s | 0.490 / 2.620 s |
+     | Table resident after the run | 3.23 GB | 3.23 GB |
+
+     The cold table's decode cost falls from 2.15 to 0.18 ms a token. With it on,
+     tokens match the references on the long and short cases in one-token, MTP3 (40.0%
+     acceptance) and block-8 (24.7%) decoding, and under concurrency (one-token and MTP3)
+     every request got its solo tokens. The run read 12K tokens of new text, and that
+     put 25% of the table in the page cache in both arms: about 16 KB, one page, for
+     each 64-byte row touched. The prefetch adds none. Those are clean file pages, which
+     the kernel drops first; one model load clears them (§7's baseline saw 0% resident
+     after a load). Peak RSS and page-in counts were lost to a driver bug in this run
+     and are measured in a follow-up. Reading rows with `F_NOCACHE` would keep even
+     touched rows out of the cache, at the cost of re-reading repeated rows; it is
+     untried.
 4. **QSA lanes**: the fast indexer and sparse attention past 2,048 tokens, over phase 3b's
    QSA cache and oracle.
 5. **GQA-sharing decode SDPA for verify rows**: load each K/V block once for all query
