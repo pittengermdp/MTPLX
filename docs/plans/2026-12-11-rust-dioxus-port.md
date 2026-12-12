@@ -815,6 +815,44 @@ during any run was 21.5 GiB. `latency.py` now opens each long prompt with a run-
 line: the same prompt every repeat let Python's SessionBank skip the prefill from the
 second repeat on, and the port has no session cache until phase 4.
 
+### Stage 2: decode rounds between prefill chunks
+
+`serve --decode-per-prefill R` (default 0.5; 0 is Python V3's policy) lets decoders run
+between a long prompt's chunks: after a chunk, decode rounds run for `R` times its time
+(the burst of prefills since the last decode round) before the next chunk; the fast
+track, the 120 ms decode pause and the time share keep their precedence, so ratios past
+2 act as 2. Measured on MP-M5 the same evening, one copy at a time, medians of five; the
+first V3 pass ran under memory pressure (9.5 to 14.4 s for the long prompt) and was
+re-run, and the two passes at 0.5 differ by up to 1.5 s in the stream case, so other
+work on the machine moves these numbers by 10 to 15%.
+
+16-token request sent 50 ms into a 22.5K prefill (`prefill`):
+
+| | V3 (0) | 0.25 | 0.5 | 1.0 | Python |
+|---|---|---|---|---|---|
+| Short request: first token | 674 ms | 680 ms | 661 ms | 663 ms | 3,862 ms |
+| Short request: done | 7,305 ms | 1,494 ms | 900 ms | 893 ms | 4,361 ms |
+| Long prompt: first token | 7,202 ms | 7,574 ms | 7,702 ms | 7,497 ms | 3,926 ms |
+
+22.5K prompt sent while a 1,024-token request streams (`stream`):
+
+| | V3 (0) | 0.25 | 0.5 | 1.0 | Python |
+|---|---|---|---|---|---|
+| Long prompt: first token | 7,505 ms | 9,654 ms | 11,844 ms | 13,702 ms | 4,771 ms |
+| Stream tokens until then | 12 | 101 | 193 | 374 | 8 |
+| Longest gap in the stream | 968 ms | 936 ms | 1,148 ms | 967 ms | 1,005 ms |
+
+A short request now finishes in 0.9 s at 0.5 instead of 7.3 s, five times sooner than on
+Python's server, for 0.3 to 0.5 s on the long prompt it ran beside: once it is done the
+prefill runs alone again. The cost lands when the other request keeps decoding: a stream
+already running gets 16 tokens a second instead of 1.6 at 0.5, and the long prompt
+beside it waits about 1.5 times as long (1.3 times at 0.25, 1.8 times at 1.0). The
+longest gap stays one prefill chunk, about a second for the last chunks of a 22K prompt,
+whatever the ratio: only smaller chunks or a faster prefill (phase 5) shorten it.
+Python's server behaves as V3 does once a stream runs (8 tokens in 4.8 s), and prefills
+whole otherwise. The default is 0.5, the smallest ratio measured at which the short
+request finishes in one decode window; 1.0 only lengthens the long prompt's wait.
+
 ## 6. Operating rules for the port
 
 - Parity runs load one extra copy of a model on MP-M5 at a time, only with the user's
