@@ -142,13 +142,18 @@ spelling that is bit-identical here is bit-identical from Rust. The one exceptio
        depth 3 and 4.5 ms at block width 8 on the long prompt (15.3 vs 11.8 and 13.2 vs
        8.6 ms). Without it the text drifts from AR. Doing it in one launch per op (row 20)
        is the largest exact lever this benchmark found.
-     - The first token on the 1,543-token prompt took 3.5–3.8 s in every Rust build
-       tested (phase 1 to `ca452205`), against 0.43–0.72 s in Python. The port session
-       measures about 3,100 prompt tokens per second at 22.5K on its later head, which
-       does not fit, so the cause is open (section 9.1).
+     - The slow first token (3.5–3.8 s on 1,543 tokens, against 0.43–0.72 s in Python)
+       is the PLE n-gram table read from the SSD on first touch, not prefill compute
+       (section 9.3). On text it has already seen, the port's head prefills 1,588 tokens
+       in 0.50 s, against 0.57 s for Python's defaults. On 1,579 tokens of new text the
+       first send takes 2.1–3.9 s longer, as the gather faults the table's pages in one at
+       a time.
+       Row 10's prefetch is the fix, and the port's plan has it as phase 5 item 3.
    - MP-M2: the port cannot load an FP16 pack. `ple.rs` accepts only BF16 n-gram scales,
-     and both MP-M2 packs store F16 (section 9.2). Python's stock arm decodes MP-M2's
-     5-bit production pack at 26.2 ms per token (short) and 26.5 ms (long).
+     and both MP-M2 packs store F16 (section 9.2). Measured in one pause, Python's stock
+     arm decodes MP-M2's 5-bit production pack at 27.0 ms per token and its default arm
+     at 33.4 ms: on MP-M2 the default kernel lanes cost 24% in AR, while on MP-M5 they
+     gain 1%.
 
 ## 1. Method
 
@@ -759,7 +764,7 @@ sweeps and PLE are v1 (section 7). Effort: S = hours, M = days, L = a kernel lan
 | 7 | Attention: RoPE table, compiled q/k prep, gate epilogue | 14.21 → 14.04 ms (with step KV) | 22.69 → 21.87 ms (with step KV) | A (epilogue B) | S | `mtplx-qwen4::attention` |
 | 8 | **4–7 together (`all+`)** | **ctx 1K 14.21 → 12.92 ms (+10% tok/s); 8K 15.62 → 13.63 ms (+15%)**; rows 3 −8%, rows 8 −5% | ctx 1K 22.69 → 19.93 ms (`all`, +14%); 8K 24.29 → 21.39 ms; fp16 21.95 → 19.27 ms | A on M5 bf16 (every row tested); M2 bf16: A at rows 1; fp16: needs its identity list | — | — |
 | 9 | Prefill: dequantize → dense GEMM for projections at M ≥ 512 | 1.08–1.15× on those GEMMs, ~2% per chunk, needs 5.5 GiB resident: not worth it | bf16 1.37× on those GEMMs, −11% per 2,048 chunk; fp16 1.11–1.15×, about −4% | A | S | `ops::dequantize` + `matmul` |
-| 10 | PLE: one `madvise` per prefill chunk, issued a chunk ahead; one-step-ahead prefetch at decode (or a resident table) | 0.33 → 0.06 ms per token cold | 4.0 → 0.18 ms per token cold | A | M | `memmap2`, `libc::madvise` |
+| 10 | PLE: one `madvise` per prefill chunk, issued a chunk ahead; one-step-ahead prefetch at decode (or a resident table) | 0.33 → 0.06 ms per token cold; full model: 2.1–3.9 s of first-token time on 1,579 tokens of new text, the port's whole first-token gap to Python below 2K (section 9.3) | 4.0 → 0.18 ms per token cold | A | M | `memmap2`, `libc::madvise` |
 | 11 | Compiled router | within noise at decode; prefill 1.06× | within noise at decode; prefill noisy | A | S | `compile` |
 | 12 | GDN recurrence: `wide` kernel (decode and prefill) | decode none; 8-row verify −0.15 ms; prefill +4–7% per chunk | decode none (slower); verify −0.24 ms at 3 rows (bf16), −0.45 ms at 8 rows (fp16); prefill +3–5% | C (rms 2e-5) | L | `fast::MetalKernel` |
 | 13 | GDN recurrence: chunked WY on NAX (prefill ≥ 512) | prefill +7–10% per chunk; makes chunk 4,096 worth it | n/a | C (rms 1.2e-3) | L | `MetalKernel`, or a C++ shim for NAX intrinsics |
@@ -918,6 +923,22 @@ model copy or benchmark; then it rotates the variant order each round. A watcher
 command line contains `qwen4_port/bench_` or `mtplx-rs serve` counts as such a process,
 and the driver waits until it exits: watch the driver by its PID instead.
 
+The first-token sweep of section 9.3 adds a comma-separated `--long-prompt-tokens`, with
+`--warm-repeat` to send each prompt twice and `--short-tokens 16 --long-tokens 16`. A build
+that refuses a prompt, for example one past its context, has the refusal recorded under
+`errors` and goes on with its other prompts. The probe needs a server started alone:
+
+```bash
+samply record --save-only --unstable-presymbolicate -o prof.json.gz -- \
+  <mtplx-rs> serve --pack ~/.mtplx/models/<pack> --port 8096 &
+python scripts/bench/qwen4_port/first_touch_probe.py ~/.mtplx/models/<pack> 8096 <server pid> 1536
+kill -INT <server pid>
+python3 scripts/bench/qwen4_port/samply_window.py prof.json.gz prof.json.syms.json <start> <end>
+```
+
+The probe prints each request's start and end in epoch seconds, for the last command's
+window.
+
 ## 9. Full-model benchmark
 
 Each variant is one model copy, loaded beside the production engine, one at a time, by
@@ -980,23 +1001,11 @@ Within a variant the five rounds spread by 1–2%, except one `p2_ar` long run a
   4.5 ms at block width 8. With it off, the text drifts from AR on both prompts, and the
   short prompt's acceptance falls (0.50 → 0.38 at MTP depth 3, 0.39 → 0.32 at block width 8).
   Row 20 of section 5 is the exact way to recover that time.
-- **First token on the long prompt: open.**
-  - Measured: every Rust build here (`48b8cc75` to `ca452205`) took 3.5–3.8 s, in every
-    round, against 0.43 s for Python's defaults and 0.72 s for its stock arm (3,109 and
-    2,154 prompt tokens per second, from Python's own stats).
-  - The Rust time grows linearly with the prompt: 0.095 s at 56 tokens, so about 2.4 ms
-    per extra prompt token, which looks like a per-token step rather than chunked
-    throughput.
-  - The port session measures a 22.5K prompt's first token at 7.2 s over HTTP (about
-    3,100 tokens per second) on its later head, `46346464`. At 2.4 ms per token that
-    prompt would take 53 s, so the head does not show this cost.
-  - That leaves three explanations, none checked: something `ca452205` does at or under
-    2,048 tokens that the head no longer does, a path the head takes only past 2,051
-    tokens (the QSA selection), or a cost in how this benchmark reaches the first token.
-  - The check is this driver with the head's binary on the same prompt (section 8).
-  - The synthetic trunk prefills a 2,048-row chunk at 3,204 tokens per second
-    (section 4.6), and the head is still slower than Python at 22.5K (7.2 vs 3.9 s); the
-    port's stage 2 plan lists the reasons it knows of.
+- **First token on the long prompt.** Every Rust build here took 3.5–3.8 s, in every
+  round, against 0.43 s for Python's defaults and 0.72 s for its stock arm. Section 9.3
+  traces it to the PLE n-gram table's page faults, not to prefill compute. Each round
+  loaded ten model copies, which pushed the table out of the page cache, so every round's
+  long prompt met it cold.
 - **Decode against the synthetic step.** The full model decodes in 18.5–18.9 ms on the
   short prompt. The synthetic stock step takes 14.2 ms with the graph built outside the
   timed region (section 2), and Python builds a stock graph in 2.3–3.8 ms (section 4.9),
@@ -1018,5 +1027,105 @@ Three rounds, 2026-12-12 05:17–05:29 UTC, with MP-M2's production engine stopp
 - **Python's stock arm:** 26.15 ms per token after the short prompt (38.2 tok/s) and
   26.51 ms after the long one (37.7 tok/s). First token in 0.17 s and 1.89 s (329 and 818
   prompt tokens per second). The three rounds spread by under 1%.
-- **Python's default arm did not run.** The staged checkout lacked `native/kernels/v3/`,
-  which its v3 MoE kernels compile from: a staging error, not a runtime fault.
+- **Python's default arm did not run in that pause.** The staged checkout lacked
+  `native/kernels/v3/`, which its v3 MoE kernels compile from: a staging error, not a
+  runtime fault.
+- **Default arm rerun,** 2026-12-12 13:01–13:05 UTC, production stopped 4.5 minutes, three
+  rounds: 33.25 ms per token after the short prompt and 33.42 ms after the long one, within
+  1.5% across rounds.
+- **Both Python arms in one pause,** 13:06–13:13 UTC, production stopped 7 minutes, three
+  rounds with the order rotating, so that a difference between days cannot explain the gap.
+  Medians in ms per token, tok/s in brackets:
+
+| arm | short | long | first token short / long |
+|---|---|---|---|
+| stock | 27.03 (37.0) | 27.12 (36.9) | 0.18 / 1.99 s |
+| default | 33.41 (29.9) | 33.41 (29.9) | 0.18 / 1.99 s |
+
+  - The default arm's kernel lanes cost 24% per token in AR on this pack and Mac. On
+    MP-M5's Quality pack they gain 1% (section 9.1). Which lane costs it was not isolated:
+    `bench_python_ar.py` with the default arm and one `stock.env` switch at a time would
+    find it.
+  - The stock arm ran 3% slower than in the first pause (27.0 against 26.2 ms), so compare
+    arms within one run.
+  - Production served again after each pause; `/health` reported `ok` with the 5-bit model
+    and block-drafter mode.
+
+### 9.3 First token: the PLE table on first touch
+
+Two runs on MP-M5, 2026-12-12, Quality pack, greedy AR, one server at a time beside
+production.
+
+**Sweep.** `bench_port_fixes.py` with `--warm-repeat` and `--long-prompt-tokens` at 128,
+512, 1024, 1536, 1984, 2112, 3072, 4096, 8192 and 22528; two rounds, 13:08–13:52 UTC, load
+5.6–15.7 before each variant.
+- Each length is its own prompt: a line naming the length, then the same documentation text
+  cut to that length, then the question. 16 greedy tokens each.
+- `--warm-repeat` sends each prompt a second time straight after the first. Neither side
+  keeps a prefix cache (the Rust server builds a fresh cache for every request), so the
+  repeat recomputes the whole prompt.
+- Builds: the port's branch head `46346464` and `ca452205`, both AR. Python's default arm
+  calls `generate_ar` in-process, not the Python server.
+
+First send / repeat, seconds to the first token, median of the two rounds:
+
+| prompt tokens | head `46346464` | `ca452205` | Python default |
+|---|---|---|---|
+| 179 | 0.77 / 0.17 | 0.98 / 0.18 | 0.20 / 0.18 |
+| 563 | 1.70 / 0.26 | 1.94 / 0.29 | 0.32 / 0.30 |
+| 1,076 | 1.49 / 0.37 | 2.14 / 0.50 | 0.48 / 0.45 |
+| 1,588 | 1.43 / 0.50 | 2.18 / 0.78 | 0.63 / 0.57 |
+| 2,036 | 1.08 / 0.61 | 1.66 / 1.07 | 0.77 / 0.72 |
+| 2,164 | 0.85 / 0.75 | refused (2,048 context) | 0.84 / 0.78 |
+| 3,123 | 2.54 / 0.97 | refused | 1.80 / 0.97 |
+| 4,148 | 2.46 / 1.37 | refused | 2.86 / 1.70 |
+| 8,244 | 5.32 / 2.73 | refused | 8.07 / 3.89 |
+| 22,581 | 23.3 / 9.5 | refused | 34.9 / 26.3 |
+
+The head's repeats agree across rounds within 7% up to 8K, and `ca452205`'s within 14%.
+The first sends do not: `ca452205` took 0.73–1.61 s in one round and 1.22–2.86 s in the
+other. Python's repeats past 2K spread
+widely too (1.15–2.24 s at 4,148 tokens, 21.7–30.9 s at 22,581).
+
+**Probe.** `first_touch_probe.py` against the head's server, started alone under
+`samply record`, 13:52 UTC. Text A and text B are two disjoint 1,579-token cuts of the
+repository's Python sources, text the sweep never sent; each is sent twice. Page-ins are
+system-wide 16 KiB pages from `vm_stat`. "PLE samples" are the engine thread's samples with
+`mtplx_qwen4::ple::Ple::forward` as the leaf frame.
+
+| request | first token | page-ins | server system CPU | Metal compiler CPU | PLE samples |
+|---|---|---|---|---|---|
+| A, first send | 4.37 s | 116,931 | 1.37 s | 0 | 3,748 of 4,477 (84%) |
+| A, repeat | 0.50 s | 4,784 | 0.09 s | 0 | 1 |
+| B, first send | 2.56 s | 74,693 | 1.15 s | 0 | 1,867 of 2,494 (75%) |
+| B, repeat | 0.50 s | 4,233 | 0.10 s | 0 | 1 |
+
+- **The cost follows the text, not the length.** Text B is as long as text A and paid the
+  cost again; neither repeat paid it. A per-shape cost, such as building a kernel, would
+  be paid once per length, and the Metal compiler used no CPU at all.
+- **It is the PLE gather reading the n-gram table from the SSD.** During a first send,
+  75–84% of the engine thread's samples sit in `Ple::forward`, where the gather reads the
+  memory-mapped rows. Page-ins rise by 75,000–117,000 pages (1.1–1.8 GiB) against about
+  4,500 in a repeat, and the server's system time rises with them. Section 4.7 measured
+  the same fault cost alone: 6.3 ms per cold token against 9 µs warm on M2.
+- **It explains the sweep's shape.** Every sweep prompt starts with the same document
+  text, so a first send pays only for the rows of the text the server has not yet seen:
+  2,164 tokens after 2,036 cost 0.10 s more than the repeat, 3,123 after 2,164 cost
+  1.6 s more. The first sends vary from round to round because the model loads between
+  rounds evict a varying share of the table from the page cache. The 3.5–3.8 s of
+  section 9.1 is this cost on a cold cache.
+- **Steady prefill is at Python's speed or better.** On a repeat, the head prefills
+  2,900–3,400 tokens per second from 1K to 8K tokens: 0.50 s against Python's 0.57 s at
+  1,588 tokens, and 2.73 s against 3.89 s at 8,244. It is also 1.5–1.8× faster than `ca452205` at
+  1.5–2K tokens.
+- **Python hides most of the cost below 2K.** Its default arm's first sends cost at most
+  0.08 s more than its repeats up to 2,164 tokens; how its PLE path avoids the serial
+  faults was not traced here. Past 2K it pays a first-send cost as well, varying by round
+  (0.3–8.0 s at 8,244 tokens).
+- **Past 8K this is not the server comparison.** `generate_ar` takes 26.3 s on the
+  22,581-token repeat. The port session measures the Python server at 3.9 s there and the
+  head at 7.2 s; the head's repeats here took 8.5–10.4 s, at load up to 15.7.
+- **The fix is row 10.** One `madvise(WILLNEED)` over each prefill chunk's rows, issued a
+  chunk ahead, or a resident 12.8 GB table. It changes no math. The port's plan has it as
+  phase 5 item 3, which notes it can land before phase 5. Until then, any conversation's
+  first message, and every new document in it, pays this cost.

@@ -1,0 +1,53 @@
+{
+ "machine": "MP-M5",
+ "binary": "mtplx-rs-46346464",
+ "pack": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+ "tool": "first_touch_probe.py, server under samply record",
+ "prompt_tokens_requested": 1536,
+ "requests": [
+  {
+   "name": "A-first",
+   "start": 1797083570.932564,
+   "end": 1797083575.5733619,
+   "prompt_tokens": 1579,
+   "ttft_s": 4.3706,
+   "user_s": 0.31,
+   "sys_s": 1.37,
+   "compiler_s": 0.0,
+   "pageins": 116931
+  },
+  {
+   "name": "A-repeat",
+   "start": 1797083575.69039,
+   "end": 1797083576.4282858,
+   "prompt_tokens": 1579,
+   "ttft_s": 0.5043,
+   "user_s": 0.28,
+   "sys_s": 0.09,
+   "compiler_s": 0.0,
+   "pageins": 4784
+  },
+  {
+   "name": "B-first",
+   "start": 1797083576.552005,
+   "end": 1797083579.3842402,
+   "prompt_tokens": 1579,
+   "ttft_s": 2.5586,
+   "user_s": 0.29,
+   "sys_s": 1.15,
+   "compiler_s": 0.0,
+   "pageins": 74693
+  },
+  {
+   "name": "B-repeat",
+   "start": 1797083579.5043359,
+   "end": 1797083580.245016,
+   "prompt_tokens": 1579,
+   "ttft_s": 0.5027,
+   "user_s": 0.29,
+   "sys_s": 0.1,
+   "compiler_s": 0.0,
+   "pageins": 4233
+  }
+ ]
+}
