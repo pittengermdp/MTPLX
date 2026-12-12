@@ -31,16 +31,8 @@ use tokenizers::Tokenizer;
 /// when one of them passes, so the list only shrinks.
 const KNOWN_GAPS: &[&str] = &[
     "chat-logprobs",
-    "cmpl-string",
-    "cmpl-string-stream",
-    "cmpl-string-list",
-    "cmpl-token-ids",
-    "cmpl-stop",
     "cmpl-logprobs",
     "cmpl-logprobs-zero",
-    "cmpl-echo-logprobs",
-    "cmpl-negative-logprobs",
-    "cmpl-empty",
     "resp-basic",
     "resp-basic-stream",
     "resp-instructions",
@@ -92,7 +84,14 @@ const KEYED: &[(&str, &[&str])] = &[];
 
 /// Per-case pointers masked on both sides, for differences that come from the
 /// recording rather than the contract.
-const MASKS: &[(&str, &[&str])] = &[];
+const MASKS: &[(&str, &[&str])] = &[
+    // Python counts the tokens it generated past a stop string before it
+    // saw it; the fake backend stops at once.
+    (
+        "cmpl-stop",
+        &["/usage/completion_tokens", "/usage/total_tokens"],
+    ),
+];
 
 fn pack() -> Option<PathBuf> {
     let path = std::env::var_os("MTPLX_PARITY_PACK")
@@ -201,6 +200,14 @@ fn script(
         let (text, finish) = text_of_chat_body(response.get("body")?)?;
         (text, finish, None)
     };
+    // A case whose own answer Python cut at a stop string replays with the
+    // stop string after it, so the route finds it as Python did.
+    let stop = case.fixture["request"]["body"]["stop"]
+        .as_array()
+        .and_then(|stops| stops.first())
+        .and_then(Value::as_str)
+        .filter(|stop| finish == "stop" && !text.contains(stop));
+    let text = stop.map_or(text.clone(), |stop| format!("{text}{stop}"));
     let encoding = tokenizer
         .encode(text.as_str(), false)
         .expect("the raw text tokenizes");
@@ -208,7 +215,9 @@ fn script(
     let finish = if finish == "length" {
         FinishReason::Length
     } else {
-        tokens.push(stop_id);
+        if stop.is_none() {
+            tokens.push(stop_id);
+        }
         FinishReason::Stop
     };
     Some((prompt, Script::new(tokens, finish)))

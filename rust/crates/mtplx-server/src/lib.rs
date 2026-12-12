@@ -8,6 +8,7 @@
 
 pub mod backend;
 mod chat;
+mod completions;
 mod decode;
 mod generate;
 mod http;
@@ -142,6 +143,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/health", get(health))
         .route("/v1/models", get(models))
         .route("/v1/chat/completions", post(chat::chat_completions))
+        .route("/v1/completions", post(completions::completions))
         .route("/v1/embeddings", post(retrieval::embeddings))
         .route("/v1/rerank", post(retrieval::rerank))
         .fallback(http::not_found)
