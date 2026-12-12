@@ -304,6 +304,7 @@ mod tests {
             identity: identity.clone(),
             session_id: Some(session.to_owned()),
             bytes: 1 << 20,
+            inexact: Vec::new(),
         }
     }
 
@@ -319,6 +320,7 @@ mod tests {
             new_prefill_tokens: 4,
             source: "ram".to_owned(),
             restore_seconds: 0.5,
+            precision: None,
         }
     }
 

@@ -418,6 +418,7 @@ mod tests {
             new_prefill_tokens: 1,
             source: "ram".to_owned(),
             restore_seconds: 0.01,
+            precision: None,
         }
     }
 

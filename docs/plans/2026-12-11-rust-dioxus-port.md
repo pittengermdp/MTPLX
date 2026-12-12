@@ -1202,7 +1202,10 @@ measured, the default stays off.
 - **Restores below one prefill chunk.** A shared prefix shorter than
   `PREFILL_CHUNK_ROWS` misses where Python hits, and a hit resumes at a chunk
   boundary where Python resumes at its newest boundary. `cached_tokens` is never above
-  Python's (see the first subsection).
+  Python's (see the first subsection). With `--session-bank-restore inexact`, or a
+  request's `x-mtplx-session-restore: inexact`, the port also resumes where the last turn
+  ended, as Python does, giving up bit-identity with a cold run (see "Opt-in inexact
+  restores").
 - **Busy sessions.** A second request in a session that is generating does not get
   Python's 409. It runs in its own lane, and both commit.
 - **Stop strings.** A turn ended by a stop string reaches the engine as a cancel and
@@ -1335,6 +1338,90 @@ keeping checkpoints, its TTFT is at or below the other two on every row and its 
 0.2 ms/token of theirs. These are two rounds of single requests, so differences under about 3%
 are noise. The large ea7e34f0 first-at-length figures are the PLE prefetch that 4b2c05d6 adds, not
 phase 4.
+
+### Opt-in inexact restores
+
+Added 2026-12-12 at the user's request, after phase 6 found that a short two-turn chat never
+hits: turn 1's 42 committed tokens hold no restore point that a cold prefill of turn 2 also
+has. Off by default. With it off, the bank behaves as described above and every exactness
+gate holds unchanged.
+
+**The trade-off.** An exact restore gives the tokens a cold run gives, bit for bit. An
+inexact restore does not promise that. It resumes from a state that no cold prefill of the
+new prompt passes through: the end of the last turn, or a position inside a forward of the
+new prompt's cold prefill. The bf16 rounding of that state differs from the cold run's, so
+logits move slightly, and greedy text can change from the first position where the cold
+run's top two tokens were nearly tied. In exchange, every continued turn of a chat resumes
+where the turn before ended, as in Python, so the next turn prefills only its new tokens.
+Use it where time to the first token matters more than reproducing a cold run. Never use it
+for parity work: no parity gate runs with it on, and a client must not take an inexact
+restore's text as the bit-identical path's. The results below give its measured size.
+
+- **The switch.** `mtplx-rs serve --session-bank-restore exact|inexact`, defaulting to
+  `MTPLX_RS_SESSION_BANK_RESTORE` and then to `exact` (`BankOptions::inexact` in the engine).
+  One request can override the server either way with the header
+  `x-mtplx-session-restore: exact|inexact`, or `metadata.session_restore`
+  (`SessionKey::inexact`). This is a port extension: Python always resumes where the last turn
+  ended, so it has neither switch.
+- **What the client sees.** On a hit, when the server or the request restores inexactly,
+  `mtplx_stats.session_restore_precision` is `exact` or `inexact`, so `cached_tokens` from an
+  inexact restore is never taken for an exact hit. On an exact server without the header the
+  key is absent. `session_restore_mode` keeps Python's meaning (cold, clone, reference_lease).
+- **Where it restores.** `Grid::admits` decides a restore and whether it is exact. A
+  checkpoint whose state is a cold prefill's, at a position where the prompt's own cold
+  prefill ends a forward, restores exactly, as before. An inexact request also restores from
+  any other stored checkpoint above 0 within the prompt's body and its common prefix. Both
+  the RAM index and the SSD store take the largest admitted position, an exact one winning a
+  tie.
+- **The turn-end checkpoint.** A lane of an inexact request that commits adds one
+  checkpoint at its cache's end, outside the checkpoint budget. The cache holds every
+  committed token but the last sampled one, which was never forwarded (all of them when a
+  speculative round accepted the stop). An MTP lane adds it only when its head holds the rows
+  before the end and the hidden row; a block lane only when the drafter's ring reaches the
+  end.
+- **Which checkpoints are exact.** Each entry lists the positions whose state is not a cold
+  prefill's (`EntryInfo::inexact`, `EntryMeta::inexact`): the turn end, and every prefill
+  checkpoint of a lane that started from an inexact restore. Inherited checkpoints keep their
+  flag. An exact request never restores from a listed position, so an SSD store written by an
+  inexact server stays exact for an exact one. The SSD store is format 2 (a store of format 1
+  is archived on open). Its entry id hashes the list only when it is not empty, so existing
+  ids are unchanged.
+- **The gate.** `MTPLX_RS_LANE_TRACE=1` makes every lane record its top-5 logits per token.
+  `bank-parity --restore inexact` needs it. It turns the switch on and serves conversations of
+  several first-turn lengths: `--inexact-lengths`, default 48, 160, 700, 2,600 and 5,200
+  tokens, two of each from different parts of the text. Each turn runs cold and in a session,
+  with these checks:
+  - A first turn must miss and match its cold run. Asked again, it must restore exactly at
+    its body and match.
+  - Each later turn adds the turn before's reply and 32 new tokens, and must restore at or
+    past that turn's end.
+  - An `exact` restore, or a run without a restore, must not move a single logit.
+  - Before its first divergence, an inexact restore's top-1 logit must stay within
+    `--inexact-tolerance` of the cold run's. The divergence must fall where the cold run's
+    top two logits are within twice that.
+  - One more conversation opts out per request (`SessionKey::inexact = Some(false)`), and its
+    short later turns must miss as on an exact server.
+  - With `--ssd-dir`, a fourth turn of every conversation restores from disk after a restart.
+
+**Results so far (2026-12-12, MP-M5, Optimized-Quality pack).** Run on fa8159c9 against
+81ca9d45 (the branch point), one model copy at a time, beside the production Python server on
+port 8003.
+
+- **With the switch off nothing changes.** `mtplx-rs parity` on the ten `encode-ref.json`
+  cases, 128 tokens each, gives tokens identical to 81ca9d45 on 10 of 10 cases in AR, MTP3
+  and block8, with the same draft acceptance: 46.9% (543 of 1,159) in MTP3 and 32.4% (646
+  of 1,992) in block8. `bank-parity --ssd-dir` in AR serves the same tokens on all 18
+  requests as 81ca9d45, the restart onto the SSD tier included, and passes every check on
+  both builds. In MTP, 81ca9d45 passes every check; the new build's MTP run, block and the
+  inexact measurements are below.
+- **Inexact restores: not measured yet.** The window stopped at 16:03 because one test copy
+  of the model made the production server trim its session bank while idle, with
+  `pressure_trim` at level 4, the compressor past its 32 GB "full" line and swap near its
+  limit. Earlier, with cluster traffic, two of its generations were cancelled at 15:50. The
+  user chose to wait for headroom. The match rate, first-divergence position, top-1 logit
+  drift, the tolerance (`--inexact-tolerance`, provisionally 1.0) and the TTFT saved on short
+  multi-turn chats go here once measured. Until then, inexact restores stay off by default
+  and no one should rely on them.
 
 ## 5f. Phase 6 design
 

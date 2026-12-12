@@ -1101,6 +1101,7 @@ async fn serve_banked(pack: &Path) -> String {
         new_prefill_tokens: 9,
         source: "none".to_owned(),
         restore_seconds: 0.0,
+        precision: None,
     });
     let backend = Arc::new(FakeBackend::banked(Arc::clone(&tokenizer), pack));
     backend.fallback(script);

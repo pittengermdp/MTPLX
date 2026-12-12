@@ -235,6 +235,7 @@ pub(crate) fn plan(sessions: &Mutex<Sessions>, asked: &Asked<'_>, prompt: &[i64]
             named,
             identity: Identity::from([("template".to_owned(), "qwen4-chat".to_owned())]),
             bypass: None,
+            inexact: session::restore_inexact(asked.headers, asked.metadata),
         }),
         fallback: None,
         clone,
@@ -288,18 +289,22 @@ impl Banking {
                 SystemTime::now(),
             );
         }
+        let mut stats = json!({
+            "session_cache_hit": outcome.hit,
+            "cache_miss_reason": outcome.miss_reason,
+            "cached_tokens": outcome.cached_tokens,
+            "new_prefill_tokens": outcome.new_prefill_tokens,
+            "cache_source": outcome.source,
+            "session_restore_mode": mode,
+            "session_id": outcome.session_id,
+            "request_session_source": outcome.session_source,
+            "session_restore_seconds": outcome.restore_seconds,
+        });
+        if let Some(precision) = &outcome.precision {
+            stats["session_restore_precision"] = json!(precision);
+        }
         Finished {
-            stats: Some(json!({
-                "session_cache_hit": outcome.hit,
-                "cache_miss_reason": outcome.miss_reason,
-                "cached_tokens": outcome.cached_tokens,
-                "new_prefill_tokens": outcome.new_prefill_tokens,
-                "cache_source": outcome.source,
-                "session_restore_mode": mode,
-                "session_id": outcome.session_id,
-                "request_session_source": outcome.session_source,
-                "session_restore_seconds": outcome.restore_seconds,
-            })),
+            stats: Some(stats),
             cached_tokens: Some(outcome.cached_tokens),
         }
     }
@@ -337,6 +342,21 @@ mod tests {
             Some(("chat-1".to_owned(), "header.x-mtplx-session-id".to_owned()))
         );
         assert!(banking.fallback.is_none());
+        assert_eq!(key.inexact, None);
+    }
+
+    #[test]
+    fn the_restore_header_reaches_the_session_key() {
+        let sessions = Mutex::new(Sessions::default());
+        let mut headers = HeaderMap::new();
+        headers.insert("x-mtplx-session-id", HeaderValue::from_static("chat-1"));
+        headers.insert(
+            "x-mtplx-session-restore",
+            HeaderValue::from_static("inexact"),
+        );
+        let messages = [json!({"role": "user", "content": "hi"})];
+        let banking = plan(&sessions, &asked(&headers, &messages, None), &[1, 2, 3]);
+        assert_eq!(banking.key.expect("a key").inexact, Some(true));
     }
 
     #[test]
@@ -399,12 +419,14 @@ mod tests {
             new_prefill_tokens: 1,
             source: "ram".into(),
             restore_seconds: 0.01,
+            precision: None,
         };
         let finished = banking.finish(&sessions, Some(&outcome), Some((&[1, 2, 3], &[4, 5])));
         let stats = finished.stats.expect("stats");
         assert_eq!(stats["session_cache_hit"], true);
         assert_eq!(stats["cache_miss_reason"], Value::Null);
         assert_eq!(stats["session_restore_mode"], "reference_lease");
+        assert!(stats.get("session_restore_precision").is_none());
         assert_eq!(finished.cached_tokens, Some(2));
         assert_eq!(
             sessions
@@ -430,6 +452,7 @@ mod tests {
             new_prefill_tokens: 1,
             source: "ram".into(),
             restore_seconds: 0.01,
+            precision: None,
         };
         banking.finish(&sessions, Some(&hit), Some((&[1, 2, 3], &[4])));
         let miss = SessionOutcome {
@@ -441,6 +464,7 @@ mod tests {
             new_prefill_tokens: 3,
             source: "none".into(),
             restore_seconds: 0.0,
+            precision: None,
         };
         banking.finish(&sessions, Some(&miss), None);
         let rows = sessions.lock().expect("lock").rows();
@@ -470,6 +494,31 @@ mod tests {
         sessions.lock().expect("lock").remember("anon-9", vec![2]);
         assert_eq!(sessions.lock().expect("lock").clear(), 2);
         assert!(sessions.lock().expect("lock").rows().is_empty());
+    }
+
+    #[test]
+    fn an_inexact_hit_reports_its_precision() {
+        let sessions = Mutex::new(Sessions::default());
+        let headers = HeaderMap::new();
+        let messages = [json!({"role": "user", "content": "hi"})];
+        let banking = plan(&sessions, &asked(&headers, &messages, None), &[1, 2, 3]);
+        let outcome = SessionOutcome {
+            session_id: "anon-7".into(),
+            session_source: "new".into(),
+            hit: true,
+            miss_reason: None,
+            cached_tokens: 2,
+            new_prefill_tokens: 1,
+            source: "ram".into(),
+            restore_seconds: 0.01,
+            precision: Some("inexact".into()),
+        };
+        let stats = banking
+            .finish(&sessions, Some(&outcome), None)
+            .stats
+            .expect("stats");
+        assert_eq!(stats["session_restore_precision"], "inexact");
+        assert_eq!(stats["session_cache_hit"], true);
     }
 
     #[test]
