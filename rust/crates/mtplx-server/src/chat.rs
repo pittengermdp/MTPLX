@@ -17,8 +17,8 @@ use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Response};
 use mtplx_api::chat::{ChatMeta, Message};
 use mtplx_api::encode::{
-    chat_chunk, chat_completion, chat_final_chunk, chat_role_chunk, content_delta, reasoning_delta,
-    tool_call_arguments_delta, tool_call_start_delta,
+    Totals, chat_chunk, chat_completion, chat_final_chunk, chat_role_chunk, content_delta,
+    reasoning_delta, tool_call_arguments_delta, tool_call_start_delta,
 };
 use mtplx_api::reasoning::{py_strip, strip_reasoning_from_content, strip_template_sentinels};
 use mtplx_api::request::{ChatParams, effort_error};
@@ -44,9 +44,13 @@ struct Prepared {
     tools: ToolSpecs,
 }
 
-fn prepare(state: &AppState, headers: &HeaderMap, bytes: &[u8]) -> Result<Prepared, ApiError> {
-    let body = json_body(bytes)?;
-    let params = ChatParams::parse(&body)?;
+fn prepare(
+    state: &AppState,
+    headers: &HeaderMap,
+    body: &Value,
+    deferred: &[String],
+) -> Result<Prepared, ApiError> {
+    let params = ChatParams::parse(body)?;
     if params.logprobs_top_k.is_some() {
         return Err(logprobs_unserved());
     }
@@ -60,10 +64,22 @@ fn prepare(state: &AppState, headers: &HeaderMap, bytes: &[u8]) -> Result<Prepar
     {
         return Err(effort_error(raw));
     }
+    // Deferred tools stay out of the prompt's tool section; the parser
+    // still knows them.
+    let prompt_tools: Vec<Value> = params
+        .tools
+        .iter()
+        .filter(|tool| {
+            tool.pointer("/function/name")
+                .and_then(Value::as_str)
+                .is_none_or(|name| !deferred.iter().any(|d| d == name))
+        })
+        .cloned()
+        .collect();
     let options = ChatOptions {
         reasoning_effort: effort,
         enable_thinking: params.enable_thinking,
-        tools: params.tools.clone(),
+        tools: prompt_tools,
         ..ChatOptions::default()
     };
     let encoded = state
@@ -98,26 +114,30 @@ fn prepare(state: &AppState, headers: &HeaderMap, bytes: &[u8]) -> Result<Prepar
     })
 }
 
-/// The route.
-pub async fn chat_completions(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    let prepared = match prepare(&state, &headers, &body) {
-        Ok(prepared) => prepared,
-        Err(error) => return error_response(&error),
-    };
+/// A chat request on its way: the answer to write and the relay it reads.
+pub(crate) struct Started {
+    pub(crate) answer: Answer,
+    pub(crate) relay: Relay,
+    pub(crate) stream: bool,
+}
+
+/// Read, encode and submit a chat request body. `deferred` names tools the
+/// prompt leaves out (an adapter declared them elsewhere) but the parser
+/// reads.
+pub(crate) fn start(
+    state: &Arc<AppState>,
+    headers: &HeaderMap,
+    body: &Value,
+    deferred: &[String],
+) -> Result<Started, ApiError> {
+    let prepared = prepare(state, headers, body, deferred)?;
     let meta = ChatMeta {
         id: ids::uuid_hex("chatcmpl-"),
         created: ids::unix_now(),
         model: state.model_id.clone(),
     };
     let prompt_tokens = prepared.job.prompt.len();
-    let run = match generate::submit(&state, prepared.job) {
-        Ok(run) => run,
-        Err(error) => return error_response(&error),
-    };
+    let run = generate::submit(state, prepared.job)?;
     let decoder = DeltaDecoder::new(
         Arc::clone(state.encoder.tokenizer()),
         prepared.thinking_open,
@@ -130,19 +150,129 @@ pub async fn chat_completions(
     } else {
         relay
     };
-    let answer = Answer {
-        state,
-        meta,
-        prompt_tokens,
-        thinking_open: prepared.thinking_open,
-        thinking: prepared.thinking,
-        tools: prepared.tools,
+    Ok(Started {
+        answer: Answer {
+            state: Arc::clone(state),
+            meta,
+            prompt_tokens,
+            thinking_open: prepared.thinking_open,
+            thinking: prepared.thinking,
+            tools: prepared.tools,
+        },
+        relay,
+        stream: prepared.stream,
+    })
+}
+
+/// The route.
+pub async fn chat_completions(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let started = match json_body(&body).and_then(|body| start(&state, &headers, &body, &[])) {
+        Ok(started) => started,
+        Err(error) => return error_response(&error),
     };
-    if prepared.stream {
-        answer.stream(relay)
+    if started.stream {
+        let writer = ChatWriter {
+            meta: started.answer.meta.clone(),
+        };
+        started.answer.stream(started.relay, writer)
     } else {
-        answer.collect(relay).await
+        match started.answer.collect(started.relay).await {
+            Ok(body) => Json(body).into_response(),
+            Err(error) => error_response(&error),
+        }
     }
+}
+
+/// What the chat pipeline streams, before any route's framing.
+pub(crate) enum Event<'a> {
+    /// Reasoning text, its outer white space already dropped.
+    Reasoning(&'a str),
+    /// Answer text, likewise.
+    Content(&'a str),
+    /// One whole tool call.
+    ToolCall {
+        index: usize,
+        id: &'a str,
+        name: &'a str,
+        arguments: &'a str,
+    },
+}
+
+/// A route's framing of the chat stream: each method appends the frames it
+/// writes to `out`.
+pub(crate) trait Writer: Send + 'static {
+    /// The frames before the first event.
+    fn start(&mut self, out: &mut Vec<SseFrame>);
+    /// The frames for one event.
+    fn event(&mut self, event: Event<'_>, out: &mut Vec<SseFrame>);
+    /// The closing frames of a finished generation.
+    fn finish(&mut self, reason: &str, totals: Totals, out: &mut Vec<SseFrame>);
+    /// The closing frames of a failed one.
+    fn fail(&mut self, error: &ApiError, out: &mut Vec<SseFrame>);
+}
+
+/// The chat route's own chunks.
+struct ChatWriter {
+    meta: ChatMeta,
+}
+
+impl Writer for ChatWriter {
+    fn start(&mut self, out: &mut Vec<SseFrame>) {
+        out.push(SseFrame::json(&chat_role_chunk(&self.meta)));
+    }
+
+    fn event(&mut self, event: Event<'_>, out: &mut Vec<SseFrame>) {
+        match event {
+            Event::Reasoning(text) => {
+                out.push(SseFrame::json(&chat_chunk(
+                    &self.meta,
+                    reasoning_delta(text),
+                )));
+            }
+            Event::Content(text) => {
+                out.push(SseFrame::json(&chat_chunk(&self.meta, content_delta(text))));
+            }
+            Event::ToolCall {
+                index,
+                id,
+                name,
+                arguments,
+            } => {
+                for delta in [
+                    tool_call_start_delta(index, id, name),
+                    tool_call_arguments_delta(index, arguments),
+                ] {
+                    out.push(SseFrame::json(&chat_chunk(&self.meta, delta)));
+                }
+            }
+        }
+    }
+
+    fn finish(&mut self, reason: &str, totals: Totals, out: &mut Vec<SseFrame>) {
+        out.push(SseFrame::json(&chat_final_chunk(
+            &self.meta, reason, totals,
+        )));
+        out.push(SseFrame::done());
+    }
+
+    fn fail(&mut self, error: &ApiError, out: &mut Vec<SseFrame>) {
+        out.push(SseFrame::json(&error.body()));
+        out.push(SseFrame::done());
+    }
+}
+
+/// Send `out`'s frames and empty it; false when the client went away.
+async fn flush(frames: &http::FrameSender, out: &mut Vec<SseFrame>) -> bool {
+    for frame in out.drain(..) {
+        if !http::send(frames, &frame).await {
+            return false;
+        }
+    }
+    true
 }
 
 /// Python's streamed parts drop the white space they start and end with:
@@ -179,7 +309,7 @@ impl Trim {
 }
 
 /// One request's answer, once the backend has it.
-struct Answer {
+pub(crate) struct Answer {
     state: Arc<AppState>,
     meta: ChatMeta,
     prompt_tokens: usize,
@@ -189,10 +319,12 @@ struct Answer {
 }
 
 impl Answer {
-    fn stream(self, mut relay: Relay) -> Response {
+    pub(crate) fn stream<W: Writer>(self, mut relay: Relay, mut writer: W) -> Response {
         let (frames, response) = event_stream();
         tokio::spawn(async move {
-            if !http::send(&frames, &SseFrame::json(&chat_role_chunk(&self.meta))).await {
+            let mut out: Vec<SseFrame> = Vec::new();
+            writer.start(&mut out);
+            if !flush(&frames, &mut out).await {
                 return;
             }
             let mut reasoning = Trim::default();
@@ -222,43 +354,48 @@ impl Answer {
                             )
                         } else {
                             for call in extraction.calls {
-                                let index = calls;
+                                let id = ids::tool_call_id();
+                                writer.event(
+                                    Event::ToolCall {
+                                        index: calls,
+                                        id: &id,
+                                        name: &call.name,
+                                        arguments: &call.arguments,
+                                    },
+                                    &mut out,
+                                );
                                 calls += 1;
-                                let start =
-                                    tool_call_start_delta(index, &ids::tool_call_id(), &call.name);
-                                let arguments = tool_call_arguments_delta(index, &call.arguments);
-                                for delta in [start, arguments] {
-                                    let chunk = chat_chunk(&self.meta, delta);
-                                    if !http::send(&frames, &SseFrame::json(&chunk)).await {
-                                        return;
-                                    }
-                                }
+                            }
+                            if !flush(&frames, &mut out).await {
+                                return;
                             }
                             continue;
                         }
                     }
                     Step::Failed(message) => {
                         let error = ApiError::server(message).with_kind("server_error");
-                        http::send(&frames, &SseFrame::json(&error.body())).await;
-                        http::send(&frames, &SseFrame::done()).await;
+                        writer.fail(&error, &mut out);
+                        flush(&frames, &mut out).await;
                         return;
                     }
                 };
                 for Delta { part, text } in deltas {
-                    let (trim, wrap): (&mut Trim, fn(&str) -> Value) = match part {
-                        Part::Reasoning => (&mut reasoning, reasoning_delta),
-                        Part::Content => (&mut content, content_delta),
+                    let event = match part {
+                        Part::Reasoning => reasoning.push(&text),
+                        Part::Content => content.push(&text),
                     };
-                    let text = trim.push(&text);
-                    if !text.is_empty()
-                        && !http::send(
-                            &frames,
-                            &SseFrame::json(&chat_chunk(&self.meta, wrap(&text))),
-                        )
-                        .await
-                    {
-                        return;
+                    if !event.is_empty() {
+                        writer.event(
+                            match part {
+                                Part::Reasoning => Event::Reasoning(&event),
+                                Part::Content => Event::Content(&event),
+                            },
+                            &mut out,
+                        );
                     }
+                }
+                if !flush(&frames, &mut out).await {
+                    return;
                 }
                 if let Some(ended) = ended {
                     break ended;
@@ -276,15 +413,13 @@ impl Answer {
             } else {
                 ended.reason
             };
-            let last = chat_final_chunk(&self.meta, reason, totals);
-            if http::send(&frames, &SseFrame::json(&last)).await {
-                http::send(&frames, &SseFrame::done()).await;
-            }
+            writer.finish(reason, totals, &mut out);
+            flush(&frames, &mut out).await;
         });
         response
     }
 
-    async fn collect(self, mut relay: Relay) -> Response {
+    pub(crate) async fn collect(self, mut relay: Relay) -> Result<Value, ApiError> {
         let mut streamed = Message::default();
         let ended = loop {
             let (deltas, ended) = match relay.next().await {
@@ -293,7 +428,7 @@ impl Answer {
                 Step::ToolBlock(_) => (Vec::new(), None),
                 Step::Finished(deltas, ended) => (deltas, Some(ended)),
                 Step::Failed(message) => {
-                    return error_response(&ApiError::server(message).with_kind("server_error"));
+                    return Err(ApiError::server(message).with_kind("server_error"));
                 }
             };
             for delta in deltas {
@@ -332,14 +467,13 @@ impl Answer {
             relay.completion_tokens(),
             reasoning_tokens,
         );
-        Json(chat_completion(
+        Ok(chat_completion(
             &self.meta,
             message.to_openai(),
             reason,
             None,
             totals,
         ))
-        .into_response()
     }
 
     /// `_nonstream_chat_message_parts`: the raw text, its template

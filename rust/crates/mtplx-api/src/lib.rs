@@ -15,6 +15,7 @@
 //! - [`logprobs`]: first-token logprob shapes;
 //! - [`responses`]: the `/v1/responses` adapter;
 //! - [`messages`]: the Anthropic `/v1/messages` adapter;
+//! - [`pyjson`]: Python's `json.dumps` and `str()` for prompt texts;
 //! - [`reasoning`]: the thinking-off strip and the template-sentinel strip;
 //! - [`request`]: what the chat route does to a request before encoding;
 //! - [`settings`]: live server settings;
@@ -29,6 +30,7 @@ pub mod error;
 pub mod ids;
 pub mod logprobs;
 pub mod messages;
+pub mod pyjson;
 pub mod reasoning;
 pub mod request;
 pub mod responses;
