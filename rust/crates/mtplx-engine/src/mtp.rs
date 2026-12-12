@@ -11,11 +11,11 @@
 //! is a trunk argmax, so the output is the greedy output, provided the
 //! trunk's multi-row verify rows match its one-row decode rows.
 
-use mtplx_mlx::RowStable;
 use mtplx_mlx::mlx_rs::Array;
 use mtplx_mlx::mlx_rs::ops::concatenate;
 use mtplx_mlx::mlx_rs::ops::indexing::{IndexOp, argmax_axis};
 use mtplx_mlx::mlx_rs::transforms::eval;
+use mtplx_mlx::{QuantizedRows, RowStable, RowStableKernels};
 use serde::{Deserialize, Serialize};
 
 use mtplx_qwen4::{Cache, MtpCache};
@@ -315,11 +315,34 @@ impl Engine {
 /// The row-stable mode for a greedy verify forward, as Python's
 /// `row_stable_verify(temperature <= 0)` scope enters it: on unless
 /// `MTPLX_ROW_STABLE_GREEDY_VERIFY` is `0`, `false`, `no` or `off` (Python's
-/// switch for diagnostics).
+/// switch for diagnostics), with the single-launch forms of
+/// [`row_stable_kernels`].
 pub(crate) fn row_stable_verify() -> Option<RowStable> {
     static ENABLED: std::sync::LazyLock<bool> =
         std::sync::LazyLock::new(|| crate::switch_on("MTPLX_ROW_STABLE_GREEDY_VERIFY"));
-    ENABLED.then(RowStable::enter)
+    ENABLED.then(|| RowStable::enter_with(row_stable_kernels()))
+}
+
+/// The single-launch forms row-stable forwards use, each on unless its
+/// switch is `0`, `false`, `no` or `off`: `MTPLX_ROW_STABLE_QMV` (quantized
+/// projections), `MTPLX_ROW_STABLE_QPRODUCT` (their 2-to-16-row kernel, under
+/// `MTPLX_ROW_STABLE_QMV`),
+/// `MTPLX_ROW_STABLE_DENSE_GEMV` (dense projections) and
+/// `MTPLX_ROW_STABLE_ATTENTION_GROUPS` (attention). Read once.
+pub(crate) fn row_stable_kernels() -> RowStableKernels {
+    static KERNELS: std::sync::LazyLock<RowStableKernels> =
+        std::sync::LazyLock::new(|| RowStableKernels {
+            quantized: if !crate::switch_on("MTPLX_ROW_STABLE_QMV") {
+                QuantizedRows::PerRow
+            } else if crate::switch_on("MTPLX_ROW_STABLE_QPRODUCT") {
+                QuantizedRows::Qproduct
+            } else {
+                QuantizedRows::Qmv
+            },
+            dense: crate::switch_on("MTPLX_ROW_STABLE_DENSE_GEMV"),
+            attention: crate::switch_on("MTPLX_ROW_STABLE_ATTENTION_GROUPS"),
+        });
+    *KERNELS
 }
 
 /// How many of `drafts` hold: each must equal the trunk's argmax of the row
