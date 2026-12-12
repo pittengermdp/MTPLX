@@ -30,6 +30,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
+use tracing::Instrument as _;
 
 /// Errors of the server crate.
 #[derive(Debug, thiserror::Error)]
@@ -359,7 +360,8 @@ async fn chat_completions(
 ) -> Response {
     let stream = request.stream;
     let priority = request_priority(&headers, request.metadata.as_ref());
-    let prepared = match prepare(&state, request) {
+    let span = tracing::debug_span!("http.prepare", stream);
+    let prepared = match span.in_scope(|| prepare(&state, request)) {
         Ok(prepared) => prepared,
         Err(response) => return response,
     };
@@ -400,7 +402,8 @@ async fn chat_completions(
     if stream {
         relay.stream()
     } else {
-        relay.collect().await
+        let span = tracing::debug_span!("http.collect", prompt_tokens);
+        relay.collect().instrument(span).await
     }
 }
 
@@ -475,7 +478,12 @@ impl Relay {
 
     fn stream(mut self) -> Response {
         let (frames, body) = mpsc::channel::<Result<SseEvent, Infallible>>(64);
-        tokio::spawn(async move {
+        let span = tracing::debug_span!(
+            "http.stream",
+            id = %self.id,
+            prompt_tokens = self.prompt_tokens
+        );
+        let relay = async move {
             let send = |value: &Value| {
                 let frames = frames.clone();
                 let event = SseEvent::default().data(value.to_string());
@@ -513,7 +521,8 @@ impl Relay {
                 }
             }
             let _ = frames.send(Ok(SseEvent::default().data("[DONE]"))).await;
-        });
+        };
+        tokio::spawn(relay.instrument(span));
         Sse::new(ReceiverStream::new(body))
             .keep_alive(KeepAlive::default())
             .into_response()
