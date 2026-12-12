@@ -122,6 +122,12 @@ const KEYED: &[(&str, &[&str])] = &[
             "/thermal",
             "/thermal_pressure",
             "/enable_thinking",
+            "/warmup/enabled",
+            "/warmup/ran",
+            "/warmup/tokens",
+            "/warmup/elapsed_s",
+            "/warmup/error",
+            "/metal_memory_caps/applied",
         ],
     ),
     (
