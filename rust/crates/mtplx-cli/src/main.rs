@@ -13,6 +13,12 @@ use anyhow::{Context as _, Result, bail};
 use clap::{Parser, Subcommand};
 use mtplx_engine::Engine;
 
+/// Heap profiling (`--features dhat-heap`): every allocation goes through
+/// dhat, which writes `dhat-heap.json` to the working directory on exit.
+#[cfg(feature = "dhat-heap")]
+#[global_allocator]
+static ALLOC: dhat::Alloc = dhat::Alloc;
+
 #[derive(Parser)]
 #[command(name = "mtplx-rs", version, about)]
 struct Cli {
@@ -131,6 +137,11 @@ fn ssd_options(mode: SsdMode, dir: Option<PathBuf>) -> Result<Option<mtplx_engin
 }
 
 fn main() -> Result<()> {
+    // Dropped when `main` returns: for `serve` that is after Ctrl-C (SIGINT);
+    // a SIGTERM ends the process before the profile is written.
+    #[cfg(feature = "dhat-heap")]
+    let _heap_profiler = dhat::Profiler::new_heap();
+    init_tracing();
     match Cli::parse().command {
         Command::Generate {
             pack,
@@ -182,6 +193,24 @@ fn main() -> Result<()> {
         Command::Concurrency(args) => concurrency::run(&args),
         Command::BankParity(args) => bank_parity::run(&args),
     }
+}
+
+/// With `MTPLX_TRACE` set to a filter, such as `debug` or
+/// `mtplx_engine=debug,mtplx_server=debug`, print every span that closes, with
+/// its busy and idle time, to stderr. Unset or empty, no subscriber is
+/// installed and the spans cost next to nothing.
+fn init_tracing() {
+    let Some(filter) = std::env::var("MTPLX_TRACE")
+        .ok()
+        .filter(|filter| !filter.trim().is_empty())
+    else {
+        return;
+    };
+    tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::new(filter))
+        .with_span_events(tracing_subscriber::fmt::format::FmtSpan::CLOSE)
+        .with_writer(std::io::stderr)
+        .init();
 }
 
 /// A finite number of at least 0 (`--decode-per-prefill`).

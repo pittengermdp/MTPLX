@@ -333,9 +333,13 @@ impl Engine {
             return Err(Error::Request("a restore outside the prompt's body".into()));
         }
         let prefilled = restore.as_ref().map_or(0, |restore| restore.position);
-        // prefetch: phase 5 (a restored lane starts at `prefilled > 0`, so
-        // the prefill branch skips its first chunk's PLE prefetch: issue it
-        // here for `prompt[..prefilled]` then the first chunk).
+        // A restored lane starts at `prefilled > 0`, so `lane_step` never
+        // prefetches its first chunk's PLE rows: issue that here.
+        if prefilled > 0 && ple_lookahead() {
+            let first_end = (prefilled + PREFILL_CHUNK_ROWS).min(prompt.len() - 1);
+            self.model
+                .prefetch_ple(&prompt[..prefilled], &prompt[prefilled..first_end]);
+        }
         let (path, inherited) = self.lane_path(mode, restore)?;
         Ok(Lane {
             prompt: prompt.to_vec(),
@@ -468,6 +472,15 @@ impl Engine {
         let body = lane.prompt.len() - 1;
         if lane.prefilled < body {
             let end = (lane.prefilled + PREFILL_CHUNK_ROWS).min(body);
+            if ple_lookahead() {
+                if lane.prefilled == 0 {
+                    self.model.prefetch_ple(&[], &lane.prompt[..end]);
+                }
+                // The next chunk's rows load while this chunk runs on the GPU.
+                let ahead = (end + PREFILL_CHUNK_ROWS).min(lane.prompt.len());
+                self.model
+                    .prefetch_ple(&lane.prompt[..end], &lane.prompt[end..ahead]);
+            }
             let chunk = lane.prompt[lane.prefilled..end].to_vec();
             match &mut lane.path {
                 Path::OneToken { cache, .. } => self.prefill_chunk(chunk, cache, observe)?,
@@ -674,6 +687,15 @@ impl Engine {
         finish_round(lane, &drafts[..accepted], next, on_token);
         Ok(())
     }
+}
+
+/// The PLE prefetch lookahead, under Python's name for it:
+/// `MTPLX_QWEN4_PLE_PREFILL_LOOKAHEAD`, on unless `0`, `false`, `no` or
+/// `off`.
+fn ple_lookahead() -> bool {
+    static LOOKAHEAD: std::sync::LazyLock<bool> =
+        std::sync::LazyLock::new(|| crate::switch_on("MTPLX_QWEN4_PLE_PREFILL_LOOKAHEAD"));
+    *LOOKAHEAD
 }
 
 /// What [`Engine::one_token_round`] did.
