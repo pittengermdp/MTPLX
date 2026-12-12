@@ -1933,11 +1933,25 @@ def _yield_prefill_chunk_to_higher_priority() -> int:
     scheduler = _current_owner_scheduler()
     if scheduler is None or not scheduler.has_higher_priority_pending():
         return 0
+    with _prefill_chunk_state_preserved():
+        return int(scheduler.yield_to_higher_priority())
+
+
+@contextlib.contextmanager
+def _prefill_chunk_state_preserved():
+    """Keep a paused prefill's process-wide state across other requests' work.
+
+    Another request's forwards may run at a chunk boundary (a higher-priority
+    request, or V3 steps). Its own prefill replaces the module-global chunk
+    timing records and ``MTPLX_CURRENT_PREFILL_CONTEXT_TOKENS``; both are put
+    back before the paused prefill continues.
+    """
+
     saved_chunk_records = list(_PREFILL_CHUNK_RECORDS)
     had_ctx_tokens = "MTPLX_CURRENT_PREFILL_CONTEXT_TOKENS" in os.environ
     saved_ctx_tokens = os.environ.get("MTPLX_CURRENT_PREFILL_CONTEXT_TOKENS")
     try:
-        return int(scheduler.yield_to_higher_priority())
+        yield
     finally:
         _PREFILL_CHUNK_RECORDS[:] = saved_chunk_records
         if had_ctx_tokens and saved_ctx_tokens is not None:
@@ -15239,6 +15253,33 @@ def _maybe_generate_block_draft(
         _bd_boundary_kwargs["gdn_boundary_edges"] = _bd_boundary_edges
     if _thinking_guard_enabled and _accepts_keyword(generate_block_draft, "thinking_guard"):
         _bd_boundary_kwargs["thinking_guard"] = thinking_guard
+    if prefill_callback is not None and _accepts_keyword(
+        generate_block_draft, "prefill_chunk_callback"
+    ):
+        # Per-chunk progress, as the MTP prefill lanes report it. The server's
+        # callback also lets other requests' scheduler steps run between two
+        # chunks of this prompt, so this prefill's process-wide state is kept
+        # across it, as for a higher-priority yield.
+        _bd_chunk_sink = prefill_callback
+        _bd_prefill_started = time.perf_counter()
+
+        def _bd_prefill_chunk(tokens_done: int, tokens_total: int) -> None:
+            elapsed_s = max(time.perf_counter() - _bd_prefill_started, 1e-9)
+            new_tokens = max(0, int(tokens_done) - int(restored_length))
+            with _prefill_chunk_state_preserved():
+                _bd_chunk_sink(
+                    {
+                        "phase": "chunk",
+                        "tokens_done": int(tokens_done),
+                        "tokens_total": int(tokens_total),
+                        "cached_tokens": int(restored_length),
+                        "new_prefill_tokens": new_tokens,
+                        "elapsed_s": elapsed_s,
+                        "prefill_tok_s": new_tokens / elapsed_s,
+                    }
+                )
+
+        _bd_boundary_kwargs["prefill_chunk_callback"] = _bd_prefill_chunk
     _bd_gdn_wide_before = _snapshot_gdn_wide_recurrence()
     _bd_pf_custom_before = _snapshot_prefill_custom_kernels()
     try:
