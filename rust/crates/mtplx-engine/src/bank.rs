@@ -118,7 +118,8 @@ pub struct SessionOutcome {
     pub source: String,
     /// Seconds the restore took (the copies into a cold run's layout).
     pub restore_seconds: f64,
-    /// With inexact restores on, `exact` or `inexact` for a hit; else `None`.
+    /// `exact` or `inexact` for a hit when the bank or the request restores
+    /// inexactly; else `None`.
     #[serde(default)]
     pub precision: Option<String>,
 }
@@ -276,9 +277,10 @@ impl Bank {
         }
     }
 
-    /// Whether the bank restores inexactly too.
-    pub(crate) fn inexact(&self) -> bool {
-        self.inexact
+    /// Whether a request with `key` restores inexactly too: its own choice
+    /// ([`SessionKey::inexact`]), else the bank's ([`BankOptions::inexact`]).
+    pub(crate) fn inexact_for(&self, key: &SessionKey) -> bool {
+        key.inexact.unwrap_or(self.inexact)
     }
 
     /// The identity an entry must carry for `key`: its own, plus the model
@@ -292,17 +294,18 @@ impl Bank {
 
     /// The restore grid: a cold prefill's forwards end at multiples of
     /// [`PREFILL_CHUNK_ROWS`] and at the prompt's body; anywhere within the
-    /// body when inexact restores are on.
-    fn grid(&self) -> Grid {
+    /// body for an `inexact` request.
+    fn grid(inexact: bool) -> Grid {
         Grid {
             chunk: PREFILL_CHUNK_ROWS,
-            inexact: self.inexact,
+            inexact,
         }
     }
 
     /// Look `prompt` up for a lane that needs `needs`: the state to restore,
     /// if any, and what to report. The session id comes from `key`, else
-    /// from the entry restored (`longest_prefix`), else a new `anon-` id.
+    /// from the entry restored (`longest_prefix`), else a new `anon-` id. The
+    /// restore is inexact only where [`Bank::inexact_for`] allows it.
     pub(crate) fn lookup(
         &mut self,
         engine: &Engine,
@@ -315,7 +318,8 @@ impl Bank {
             self.drop_payload(evicted.id);
         }
         let identity = self.identity(key);
-        let grid = self.grid();
+        let inexact = self.inexact_for(key);
+        let grid = Self::grid(inexact);
         let decision = self.index.lookup(prompt, &identity, grid, started);
         let (mut restore, mut entry, reason) = match decision {
             Decision::Hit {
@@ -390,7 +394,7 @@ impl Bank {
             } else {
                 0.0
             },
-            precision: if self.inexact {
+            precision: if self.inexact || inexact {
                 restore.as_ref().map(|restored| {
                     if restored.exact {
                         "exact".to_owned()

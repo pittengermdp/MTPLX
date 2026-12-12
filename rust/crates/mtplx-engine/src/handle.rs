@@ -671,7 +671,7 @@ impl<'a> Serving<'a> {
             LaneMode::Mtp(_) => Needs::Head,
             LaneMode::Block(_) => Needs::Ring,
         };
-        let inexact = bank.inexact();
+        let inexact = bank.inexact_for(&key);
         let (restore, outcome) = bank.lookup(self.engine, prompt, &key, needs);
         (
             Banking {
