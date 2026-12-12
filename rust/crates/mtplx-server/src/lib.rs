@@ -5,7 +5,11 @@
 //! with the pack's Qwen4 chat encoder and served concurrently by the engine
 //! thread's scheduler, at the priority `X-MTPLX-Priority` or
 //! `metadata.priority` names. A client that goes away cancels its request.
+//! With the session bank on, a request resumes from an earlier turn's state
+//! when its prompt continues one, and reports what the bank did in
+//! `mtplx_stats` as the Python server does.
 
+mod banking;
 mod decode;
 pub mod session;
 
@@ -14,7 +18,8 @@ pub use decode::{Delta, DeltaDecoder, Part, TextEnd};
 use std::collections::BTreeSet;
 use std::convert::Infallible;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use axum::extract::State;
@@ -24,7 +29,8 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use mtplx_engine::{
-    EngineConfig, EngineHandle, EngineState, Event, FinishReason, Priority, Request, SamplingParams,
+    BankOptions, EngineConfig, EngineHandle, EngineState, Event, FinishReason, Generation,
+    Priority, Request, SamplingParams,
 };
 use mtplx_pack::{ChatEncoder, ChatOptions};
 use serde::Deserialize;
@@ -54,6 +60,9 @@ pub struct AppState {
     stop_ids: BTreeSet<i64>,
     defaults: SamplingParams,
     started: Instant,
+    /// Whether the engine keeps a session bank.
+    banked: bool,
+    sessions: Mutex<banking::Sessions>,
 }
 
 impl AppState {
@@ -68,7 +77,22 @@ impl AppState {
         model_id: Option<String>,
         config: EngineConfig,
     ) -> Result<Arc<Self>, Error> {
-        let engine = EngineHandle::spawn_with(pack.to_path_buf(), config)?;
+        Self::start_banked(pack, model_id, config, BankOptions::default())
+    }
+
+    /// [`AppState::start`], with the session bank `bank` describes.
+    ///
+    /// # Errors
+    ///
+    /// As [`AppState::start`].
+    pub fn start_banked(
+        pack: &Path,
+        model_id: Option<String>,
+        config: EngineConfig,
+        bank: BankOptions,
+    ) -> Result<Arc<Self>, Error> {
+        let banked = bank.enabled;
+        let engine = EngineHandle::spawn_banked(pack.to_path_buf(), config, bank)?;
         let tokenizer = Arc::clone(engine.tokenizer());
         let stop_ids = mtplx_engine::default_stop_ids(pack, &tokenizer)?;
         let encoder = ChatEncoder::new(pack, tokenizer)?;
@@ -83,6 +107,8 @@ impl AppState {
             stop_ids,
             defaults: generation_defaults(pack),
             started: Instant::now(),
+            banked,
+            sessions: Mutex::new(banking::Sessions::default()),
         }))
     }
 
@@ -223,6 +249,12 @@ struct ChatRequest {
     n: Option<u32>,
     #[serde(default)]
     metadata: Option<Value>,
+    #[serde(default)]
+    user: Option<Value>,
+    #[serde(default)]
+    chat_id: Option<Value>,
+    #[serde(default)]
+    conversation_id: Option<Value>,
 }
 
 fn bad_request(message: impl Into<String>) -> Response {
@@ -360,10 +392,41 @@ async fn chat_completions(
 ) -> Response {
     let stream = request.stream;
     let priority = request_priority(&headers, request.metadata.as_ref());
+    let asked = state.banked.then(|| {
+        (
+            request.messages.clone(),
+            request.metadata.clone(),
+            [
+                request.user.clone(),
+                request.chat_id.clone(),
+                request.conversation_id.clone(),
+            ],
+            request.max_completion_tokens.or(request.max_tokens),
+        )
+    });
     let prepared = match prepare(&state, request) {
         Ok(prepared) => prepared,
         Err(response) => return response,
     };
+    let banking = asked.map(
+        |(messages, metadata, [user, chat_id, conversation_id], max)| {
+            banking::plan(
+                &state.sessions,
+                &banking::Asked {
+                    headers: &headers,
+                    metadata: metadata.as_ref(),
+                    body: session::BodyIds {
+                        user: user.as_ref(),
+                        chat_id: chat_id.as_ref(),
+                        conversation_id: conversation_id.as_ref(),
+                    },
+                    messages: &messages,
+                    max_tokens: max,
+                },
+                &prepared.prompt,
+            )
+        },
+    );
     let (events, receiver) = mpsc::unbounded_channel();
     let decoder = DeltaDecoder::new(
         Arc::clone(state.encoder.tokenizer()),
@@ -373,8 +436,16 @@ async fn chat_completions(
     );
     let prompt_tokens = prepared.prompt.len();
     // The relay drops its receiver when the client goes away, which the
-    // engine sees here before its next step.
+    // engine sees here before its next step; a stop string sets `stop`.
     let probe = events.clone();
+    let stop = Arc::new(AtomicBool::new(false));
+    let stopping = Arc::clone(&stop);
+    let session = banking.as_ref().and_then(|banking| banking.key.clone());
+    let bank = banking.map(|banking| BankRelay {
+        banking,
+        prompt: prepared.prompt.clone(),
+        state: Arc::clone(&state),
+    });
     let submitted = state.engine.submit(Request {
         prompt: prepared.prompt,
         max_tokens: prepared.max_tokens,
@@ -382,8 +453,8 @@ async fn chat_completions(
         sampling: prepared.sampling,
         priority,
         sink: Box::new(move |event| events.send(event).is_ok()),
-        cancelled: Box::new(move || probe.is_closed()),
-        session: None,
+        cancelled: Box::new(move || probe.is_closed() || stopping.load(Ordering::Relaxed)),
+        session,
     });
     if let Err(error) = submitted {
         let body =
@@ -398,6 +469,10 @@ async fn chat_completions(
         completion_tokens: 0,
         decoder,
         receiver,
+        stop,
+        bank,
+        stats: None,
+        cached_tokens: None,
     };
     if stream {
         relay.stream()
@@ -415,6 +490,20 @@ struct Relay {
     completion_tokens: usize,
     decoder: DeltaDecoder,
     receiver: mpsc::UnboundedReceiver<Event>,
+    /// Set on a stop string: the engine ends the generation at its next step.
+    stop: Arc<AtomicBool>,
+    bank: Option<BankRelay>,
+    /// The session bank's `mtplx_stats` fields, once the generation ended.
+    stats: Option<Value>,
+    /// Prompt tokens restored from the bank, once the generation ended.
+    cached_tokens: Option<usize>,
+}
+
+/// What the relay needs to report the bank's part and remember the turn.
+struct BankRelay {
+    banking: banking::Banking,
+    prompt: Vec<i64>,
+    state: Arc<AppState>,
 }
 
 /// What one engine event turns into.
@@ -431,7 +520,19 @@ impl Relay {
                 self.completion_tokens += 1;
                 let (deltas, end) = self.decoder.push(id);
                 if end == TextEnd::StopString {
-                    // Dropping the receiver after this step cancels the generation.
+                    // The engine ends the generation at its next step; its
+                    // last event carries what the bank did.
+                    self.stop.store(true, Ordering::Relaxed);
+                    while let Some(event) = self.receiver.recv().await {
+                        match event {
+                            Event::Token(_) => {}
+                            Event::Done(generation) => {
+                                self.settle(&generation);
+                                break;
+                            }
+                            Event::Failed(_) => break,
+                        }
+                    }
                     self.receiver.close();
                     Step::Finished(deltas, "stop")
                 } else {
@@ -439,6 +540,7 @@ impl Relay {
                 }
             }
             Some(Event::Done(generation)) => {
+                self.settle(&generation);
                 Step::Finished(self.decoder.finish(), finish_name(generation.finish_reason))
             }
             Some(Event::Failed(message)) => Step::Failed(message),
@@ -446,12 +548,37 @@ impl Relay {
         }
     }
 
+    /// Record what the bank did for `generation`; a turn that ended with a
+    /// stop or its budget commits.
+    fn settle(&mut self, generation: &Generation) {
+        let Some(bank) = &self.bank else {
+            return;
+        };
+        let committed = matches!(
+            generation.finish_reason,
+            FinishReason::Stop | FinishReason::Length
+        )
+        .then_some((bank.prompt.as_slice(), generation.tokens.as_slice()));
+        let finished = bank.banking.finish(
+            &bank.state.sessions,
+            generation.session.as_deref(),
+            committed,
+        );
+        self.stats = finished.stats;
+        self.cached_tokens = finished.cached_tokens;
+    }
+
     fn usage(&self) -> Value {
-        json!({
+        let mut usage = json!({
             "prompt_tokens": self.prompt_tokens,
             "completion_tokens": self.completion_tokens,
             "total_tokens": self.prompt_tokens + self.completion_tokens,
-        })
+        });
+        if let Some(cached) = self.cached_tokens {
+            usage["prompt_tokens_details"] =
+                json!({"cached_tokens": cached.min(self.prompt_tokens)});
+        }
+        usage
     }
 
     fn chunk(&self, delta: &Value, finish: Option<&str>) -> Value {
@@ -464,6 +591,9 @@ impl Relay {
         });
         if finish.is_some() {
             chunk["usage"] = self.usage();
+            if let Some(stats) = &self.stats {
+                chunk["mtplx_stats"] = stats.clone();
+            }
         }
         chunk
     }
@@ -547,15 +677,18 @@ impl Relay {
         if !reasoning.is_empty() {
             message["reasoning_content"] = Value::String(reasoning);
         }
-        Json(json!({
+        let mut body = json!({
             "id": self.id,
             "object": "chat.completion",
             "created": self.created,
             "model": self.model,
             "choices": [{"index": 0, "message": message, "finish_reason": finish}],
             "usage": self.usage(),
-        }))
-        .into_response()
+        });
+        if let Some(stats) = &self.stats {
+            body["mtplx_stats"] = stats.clone();
+        }
+        Json(body).into_response()
     }
 }
 
