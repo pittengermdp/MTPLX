@@ -132,14 +132,24 @@ MINE = _ancestors()
 def foreign_busy() -> bool:
     """Another model copy or benchmark is running.
 
-    Production runs under launchd (parent PID 1) and is not counted: its requests show up
-    in the GPU gate instead.
+    Production runs under launchd (parent PID 1) and is not counted, nor are its own
+    children, such as its `mtplx.thermal_sidecar`: its requests show up in the GPU gate
+    instead.
     """
     out = subprocess.run(["ps", "-Ao", "pid=,ppid=,command="], capture_output=True, text=True,
                          check=False).stdout
+    procs = {}
     for line in out.splitlines():
         pid, ppid, command = line.split(None, 2) + [""] * (3 - len(line.split(None, 2)))
-        if FOREIGN.search(command) and int(ppid) != 1 and int(pid) not in MINE:
+        procs[int(pid)] = (int(ppid), command)
+
+    def production(pid: int) -> bool:
+        ppid, command = procs.get(pid, (0, ""))
+        return ppid == 1 and FOREIGN.search(command) is not None
+
+    for pid, (ppid, command) in procs.items():
+        if FOREIGN.search(command) and not production(pid) and not production(ppid) \
+                and pid not in MINE:
             return True
     return False
 
