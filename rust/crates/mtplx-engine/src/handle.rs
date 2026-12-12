@@ -362,7 +362,9 @@ fn run(
     // The caps before the load: the driver wires the weights under them.
     let caps = memory::apply();
     update(status, |s| s.memory_caps = Some(caps.clone()));
-    let keepalive = memory::Keepalive::from_env(caps.applied);
+    // Armed only under a wired limit, as Python's `_arm_gpu_keepalive`: without
+    // one, eviction is per page and a tiny kernel holds nothing.
+    let keepalive = memory::Keepalive::from_env(caps.applied && caps.wired_limit_bytes > 0);
     let started = Instant::now();
     let engine = match load_engine(pack, tokenizer, &config) {
         Ok(engine) => engine,
