@@ -1,19 +1,28 @@
 //! The engine's owner thread and the handle other threads talk to it through.
+//!
+//! The thread serves up to [`SchedulerConfig::max_lanes`] requests at once:
+//! each holds a [`Lane`], and between steps the thread takes new requests,
+//! drops cancelled ones and asks the [`Policy`] what to run next (one prefill
+//! chunk of one lane, or one step of every decoding lane), as Python's V3
+//! scheduler interleaves its lanes. Each lane runs the forwards its request
+//! would run alone, so its tokens are its solo tokens.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::sync::{Arc, RwLock};
 use std::thread::JoinHandle;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use tokenizers::Tokenizer;
 
 use mtplx_mlx::mlx_rs;
 
+use crate::scheduler::{Action, LaneId, Policy, SchedulerConfig, SchedulerStats};
 use crate::{
-    Engine, Error, GenerateOptions, Generation, Result, Sampler, SamplingParams, load_tokenizer,
+    DecodeBatching, Engine, Error, FinishReason, Generation, Lane, LaneMode, Priority, Result,
+    Sampler, SamplingParams, load_tokenizer,
 };
 
 /// What the engine reports while it serves a request.
@@ -37,9 +46,15 @@ pub struct Request {
     pub stop_ids: Option<BTreeSet<i64>>,
     /// How to choose each token.
     pub sampling: SamplingParams,
+    /// Where the scheduler places it among concurrent requests.
+    pub priority: Priority,
     /// Receives the events of this request, on the engine thread. Returning
     /// `false` (the listener went away) cancels the generation.
     pub sink: Box<dyn FnMut(Event) -> bool + Send>,
+    /// Asked before every scheduler step; `true` (the listener went away)
+    /// cancels the request, also while it waits or prefills and has sent no
+    /// token that could find out.
+    pub cancelled: Box<dyn Fn() -> bool + Send>,
 }
 
 /// Where the engine thread is.
@@ -75,7 +90,7 @@ pub struct EngineStatus {
     /// Tokens generated since start.
     #[serde(default)]
     pub tokens_generated: u64,
-    /// Prompt tokens of the request in flight or the last one.
+    /// Prompt tokens of the request admitted last.
     #[serde(default)]
     pub last_prompt_tokens: Option<usize>,
     /// Decode tokens per second of the last finished request.
@@ -84,12 +99,28 @@ pub struct EngineStatus {
     /// Prompt tokens per second of the last finished request's prefill.
     #[serde(default)]
     pub last_prefill_tokens_per_second: Option<f64>,
-    /// Tokens generated so far by the request in flight.
+    /// Tokens generated so far by all the requests holding a lane together,
+    /// as of the last scheduler step.
     #[serde(default)]
     pub active_generated_tokens: Option<usize>,
-    /// Requests waiting behind the one in flight.
+    /// Requests waiting for a lane.
     #[serde(default)]
     pub queued_requests: usize,
+    /// Requests holding a lane.
+    #[serde(default)]
+    pub active_requests: usize,
+    /// What the scheduler has done since start.
+    #[serde(default)]
+    pub scheduler: SchedulerStats,
+    /// Decode forwards that ran two or more one-token lanes at once.
+    #[serde(default)]
+    pub batched_forwards: u64,
+    /// MTP rounds that ran two or more lanes' drafts and verify at once.
+    #[serde(default)]
+    pub batched_mtp_rounds: u64,
+    /// The most lanes one decode round has run together, one-token or MTP.
+    #[serde(default)]
+    pub largest_batch: usize,
     /// The most tokens a context may hold.
     #[serde(default)]
     pub context_limit: Option<usize>,
@@ -99,6 +130,32 @@ pub struct EngineStatus {
     /// The most bytes MLX has held since start.
     #[serde(default)]
     pub mlx_peak_bytes: Option<usize>,
+    /// Most MTP drafts per round of a greedy request, when the head is loaded.
+    #[serde(default)]
+    pub mtp_depth: Option<usize>,
+    /// Rows a greedy request's block-drafter round verifies, when the drafter
+    /// is loaded.
+    #[serde(default)]
+    pub block_width: Option<usize>,
+    /// Drafts accepted over drafts made in the last speculative request.
+    #[serde(default)]
+    pub last_acceptance_rate: Option<f64>,
+}
+
+/// How the engine thread sets up the model.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct EngineConfig {
+    /// Load the pack's MTP head and draft up to this many tokens a round for
+    /// greedy requests; 0 decodes one token at a time.
+    pub mtp_depth: usize,
+    /// Load the pack's block drafter and verify this many rows a round (the
+    /// anchor and `block_width - 1` drafts) for greedy requests; 0 leaves it
+    /// off. Only one of the two drafters can be on.
+    pub block_width: usize,
+    /// How a decode round runs its one-token lanes' forwards.
+    pub batching: DecodeBatching,
+    /// The scheduling policy's numbers.
+    pub scheduler: SchedulerConfig,
 }
 
 enum Job {
@@ -106,7 +163,7 @@ enum Job {
 }
 
 /// The handle to the engine thread. Dropping every clone ends the thread once
-/// its current request finishes.
+/// the requests it holds finish.
 #[derive(Clone)]
 pub struct EngineHandle {
     jobs: Sender<Job>,
@@ -123,6 +180,21 @@ impl EngineHandle {
     ///
     /// Fails when the tokenizer cannot be loaded or the thread cannot start.
     pub fn spawn(pack: PathBuf) -> Result<Self> {
+        Self::spawn_with(
+            pack,
+            EngineConfig {
+                batching: DecodeBatching::from_env(),
+                ..EngineConfig::default()
+            },
+        )
+    }
+
+    /// [`EngineHandle::spawn`] with `config`.
+    ///
+    /// # Errors
+    ///
+    /// As [`EngineHandle::spawn`].
+    pub fn spawn_with(pack: PathBuf, config: EngineConfig) -> Result<Self> {
         let tokenizer = Arc::new(load_tokenizer(&pack)?);
         let status = Arc::new(RwLock::new(EngineStatus {
             state: EngineState::Loading,
@@ -135,9 +207,17 @@ impl EngineHandle {
             last_prefill_tokens_per_second: None,
             active_generated_tokens: None,
             queued_requests: 0,
+            active_requests: 0,
+            scheduler: SchedulerStats::default(),
+            batched_forwards: 0,
+            batched_mtp_rounds: 0,
+            largest_batch: 0,
             context_limit: None,
             mlx_active_bytes: None,
             mlx_peak_bytes: None,
+            mtp_depth: None,
+            block_width: None,
+            last_acceptance_rate: None,
         }));
         let (jobs, receiver) = mpsc::channel();
         let thread = std::thread::Builder::new()
@@ -145,7 +225,7 @@ impl EngineHandle {
             .spawn({
                 let status = Arc::clone(&status);
                 let tokenizer = Arc::clone(&tokenizer);
-                move || run(&pack, tokenizer, &status, &receiver)
+                move || run(&pack, tokenizer, config, &status, &receiver)
             })
             .map_err(|e| Error::Request(format!("starting the engine thread: {e}")))?;
         Ok(Self {
@@ -209,11 +289,26 @@ fn update(status: &RwLock<EngineStatus>, change: impl FnOnce(&mut EngineStatus))
 fn run(
     pack: &std::path::Path,
     tokenizer: Arc<Tokenizer>,
+    config: EngineConfig,
     status: &RwLock<EngineStatus>,
     jobs: &Receiver<Job>,
 ) {
     let started = Instant::now();
-    let engine = match Engine::load_with(pack, tokenizer) {
+    let loaded = Engine::load_with(pack, tokenizer).and_then(|mut engine| {
+        if config.mtp_depth > 0 && config.block_width > 0 {
+            return Err(crate::Error::Request(
+                "the MTP head and the block drafter cannot both be on".into(),
+            ));
+        }
+        if config.mtp_depth > 0 {
+            engine.enable_mtp()?;
+        }
+        if config.block_width > 0 {
+            engine.enable_block_drafter()?;
+        }
+        Ok(engine)
+    });
+    let engine = match loaded {
         Ok(engine) => engine,
         Err(error) => {
             let message = error.to_string();
@@ -234,69 +329,395 @@ fn run(
         s.state = EngineState::Ready;
         s.load_seconds = Some(started.elapsed().as_secs_f64());
         s.context_limit = Some(engine.context_limit());
+        s.mtp_depth = (config.mtp_depth > 0).then_some(config.mtp_depth);
+        s.block_width = (config.block_width > 0).then_some(config.block_width);
     });
-    for job in jobs {
-        let Job::Generate(request) = job;
-        serve(&engine, status, request);
+    let mut serving = Serving::new(&engine, config, status);
+    let mut open = true;
+    loop {
+        if serving.idle() {
+            if !open {
+                break;
+            }
+            match jobs.recv() {
+                Ok(job) => serving.accept(job),
+                Err(_) => break,
+            }
+        }
+        loop {
+            match jobs.try_recv() {
+                Ok(job) => serving.accept(job),
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    open = false;
+                    break;
+                }
+            }
+        }
+        serving.step();
     }
     update(status, |s| s.state = EngineState::Stopped);
 }
 
-fn serve(engine: &Engine, status: &RwLock<EngineStatus>, mut request: Request) {
-    update(status, |s| {
-        s.state = EngineState::Busy;
-        s.queued_requests = s.queued_requests.saturating_sub(1);
-        s.last_prompt_tokens = Some(request.prompt.len());
-        s.active_generated_tokens = Some(0);
-    });
-    let stop_ids = request
-        .stop_ids
-        .take()
-        .unwrap_or_else(|| engine.stop_ids().clone());
-    let options = GenerateOptions {
-        max_tokens: request.max_tokens,
-        stop_ids: &stop_ids,
-        trace: false,
-    };
-    let mut sampler = Sampler::new(request.sampling);
-    let sink = &mut request.sink;
-    let mut generated = 0usize;
-    let result = engine.generate(
-        &request.prompt,
-        &options,
-        &mut sampler,
-        &mut |token| {
-            generated += 1;
-            update(status, |s| s.active_generated_tokens = Some(generated));
-            sink(Event::Token(token))
-        },
-        &mut |_, _| {},
-    );
-    match result {
-        Ok(generation) => {
-            let count = generation.tokens.len();
-            let per_second = |n: usize, seconds: f64| {
-                (n > 0 && seconds > 0.0)
-                    .then(|| u32::try_from(n).map_or(f64::from(u32::MAX), f64::from) / seconds)
+/// A request that holds a lane.
+struct Running {
+    lane: Lane,
+    sink: Box<dyn FnMut(Event) -> bool + Send>,
+    cancelled: Box<dyn Fn() -> bool + Send>,
+}
+
+/// The engine thread's requests and the policy that orders their steps.
+struct Serving<'a> {
+    engine: &'a Engine,
+    config: EngineConfig,
+    status: &'a RwLock<EngineStatus>,
+    policy: Policy,
+    epoch: Instant,
+    next_id: u64,
+    waiting: BTreeMap<LaneId, Request>,
+    running: BTreeMap<LaneId, Running>,
+    batched_forwards: u64,
+    batched_mtp_rounds: u64,
+    largest_batch: usize,
+}
+
+impl<'a> Serving<'a> {
+    fn new(engine: &'a Engine, config: EngineConfig, status: &'a RwLock<EngineStatus>) -> Self {
+        Self {
+            engine,
+            config,
+            status,
+            policy: Policy::new(config.scheduler),
+            epoch: Instant::now(),
+            next_id: 0,
+            waiting: BTreeMap::new(),
+            running: BTreeMap::new(),
+            batched_forwards: 0,
+            batched_mtp_rounds: 0,
+            largest_batch: 0,
+        }
+    }
+
+    fn now(&self) -> Duration {
+        self.epoch.elapsed()
+    }
+
+    fn idle(&self) -> bool {
+        self.waiting.is_empty() && self.running.is_empty()
+    }
+
+    fn accept(&mut self, job: Job) {
+        let Job::Generate(request) = job;
+        let id = LaneId(self.next_id);
+        self.next_id += 1;
+        self.policy
+            .submit(id, request.priority, request.prompt.len(), self.now());
+        self.waiting.insert(id, request);
+    }
+
+    /// Drop cancelled requests, give free lanes to waiting ones, then run
+    /// what the policy picks.
+    fn step(&mut self) {
+        self.drop_cancelled();
+        self.admit();
+        match self.policy.next_action(self.now()) {
+            Action::Idle => {}
+            Action::Prefill(id) => {
+                let started = Instant::now();
+                if let Some(ran) = self.step_lane(id) {
+                    self.policy
+                        .prefill_ran(id, ran, started.elapsed(), self.now());
+                }
+            }
+            Action::Decode(ids) => {
+                let started = Instant::now();
+                let one_token = self.batch_of(&ids, Lane::batchable);
+                let mtp = self.batch_of(&ids, Lane::mtp_batchable);
+                if !one_token.is_empty() {
+                    self.step_batch(&one_token, BatchKind::OneToken);
+                }
+                if !mtp.is_empty() {
+                    self.step_batch(&mtp, BatchKind::Mtp);
+                }
+                for &id in ids
+                    .iter()
+                    .filter(|id| !one_token.contains(id) && !mtp.contains(id))
+                {
+                    self.step_lane(id);
+                }
+                self.policy.decode_ran(&ids, started.elapsed(), self.now());
+            }
+        }
+        self.publish();
+    }
+
+    fn drop_cancelled(&mut self) {
+        let waiting: Vec<LaneId> = self
+            .waiting
+            .iter()
+            .filter(|(_, request)| (request.cancelled)())
+            .map(|(&id, _)| id)
+            .collect();
+        for id in waiting {
+            if let Some(mut request) = self.waiting.remove(&id) {
+                self.policy.remove(id, true);
+                update(self.status, |s| {
+                    s.queued_requests = s.queued_requests.saturating_sub(1);
+                });
+                (request.sink)(Event::Done(cancelled_before_start()));
+            }
+        }
+        let running: Vec<LaneId> = self
+            .running
+            .iter()
+            .filter(|(_, running)| (running.cancelled)())
+            .map(|(&id, _)| id)
+            .collect();
+        for id in running {
+            if let Some(running) = self.running.get_mut(&id) {
+                running.lane.cancel();
+            }
+            self.finish(id);
+        }
+    }
+
+    fn admit(&mut self) {
+        for id in self.policy.admit() {
+            let Some(mut request) = self.waiting.remove(&id) else {
+                // Never happens: the policy and the loop add and remove ids
+                // together. Were it to, the policy would pick a lane nothing
+                // can step, forever.
+                self.policy.remove(id, true);
+                continue;
             };
-            let decode = per_second(count.saturating_sub(1), generation.decode_seconds);
-            let prefill = per_second(request.prompt.len(), generation.prefill_seconds);
-            update(status, |s| {
-                s.state = EngineState::Ready;
-                s.requests_served += 1;
-                s.tokens_generated += u64::try_from(count).unwrap_or(u64::MAX);
-                s.last_decode_tokens_per_second = decode;
-                s.last_prefill_tokens_per_second = prefill;
-                s.active_generated_tokens = None;
+            update(self.status, |s| {
+                s.queued_requests = s.queued_requests.saturating_sub(1);
+                s.last_prompt_tokens = Some(request.prompt.len());
             });
-            sink(Event::Done(generation));
+            let stop_ids = request
+                .stop_ids
+                .take()
+                .unwrap_or_else(|| self.engine.stop_ids().clone());
+            let started = self.engine.start_lane(
+                &request.prompt,
+                request.max_tokens,
+                stop_ids,
+                false,
+                self.mode(request.sampling),
+            );
+            match started {
+                Ok(lane) => {
+                    self.running.insert(
+                        id,
+                        Running {
+                            lane,
+                            sink: request.sink,
+                            cancelled: request.cancelled,
+                        },
+                    );
+                }
+                Err(error) => {
+                    self.policy.remove(id, true);
+                    (request.sink)(Event::Failed(error.to_string()));
+                }
+            }
         }
-        Err(error) => {
-            update(status, |s| {
-                s.state = EngineState::Ready;
-                s.active_generated_tokens = None;
-            });
-            sink(Event::Failed(error.to_string()));
+    }
+
+    /// Greedy requests draft with the loaded drafter; sampled ones decode
+    /// one token at a time.
+    fn mode(&self, sampling: SamplingParams) -> LaneMode {
+        let sampler = Sampler::new(sampling);
+        if sampler.is_greedy() {
+            if self.config.block_width > 0 && self.engine.block_size().is_some() {
+                return LaneMode::Block(self.config.block_width);
+            }
+            if self.config.mtp_depth > 0 && self.engine.mtp_enabled() {
+                return LaneMode::Mtp(self.config.mtp_depth);
+            }
         }
+        LaneMode::OneToken(sampler)
+    }
+
+    /// One step of lane `id`; the prompt tokens it ran, unless it failed.
+    fn step_lane(&mut self, id: LaneId) -> Option<usize> {
+        let engine = self.engine;
+        let Some(running) = self.running.get_mut(&id) else {
+            self.policy.remove(id, true);
+            return None;
+        };
+        let Running { lane, sink, .. } = running;
+        let before = lane.prompt_tokens_done();
+        let stepped =
+            engine.lane_step(lane, &mut |token| sink(Event::Token(token)), &mut |_, _| {});
+        match stepped {
+            Ok(()) => {
+                let ran = lane.prompt_tokens_done().saturating_sub(before);
+                if lane.finished().is_some() {
+                    self.finish(id);
+                }
+                Some(ran)
+            }
+            Err(error) => {
+                if let Some(mut running) = self.running.remove(&id) {
+                    self.policy.remove(id, true);
+                    (running.sink)(Event::Failed(error.to_string()));
+                }
+                None
+            }
+        }
+    }
+
+    /// The lanes of `ids` that `fits` and that can step as one batch: two
+    /// or more, unless batching is off.
+    fn batch_of(&self, ids: &[LaneId], fits: fn(&Lane) -> bool) -> Vec<LaneId> {
+        if self.config.batching == DecodeBatching::Interleave {
+            return Vec::new();
+        }
+        let batch: Vec<LaneId> = ids
+            .iter()
+            .copied()
+            .filter(|id| self.running.get(id).is_some_and(|r| fits(&r.lane)))
+            .collect();
+        if batch.len() >= 2 { batch } else { Vec::new() }
+    }
+
+    /// One decode step of the lanes `ids` together: a one-token round with
+    /// one forward for the lanes that go on, or an MTP round with shared
+    /// draft and verify forwards. A lane whose own sampling fails fails
+    /// alone; a failed forward fails every request in it.
+    fn step_batch(&mut self, ids: &[LaneId], kind: BatchKind) {
+        let engine = self.engine;
+        let batching = self.config.batching;
+        let mut order = Vec::with_capacity(ids.len());
+        let mut lanes = Vec::with_capacity(ids.len());
+        let mut sinks = Vec::with_capacity(ids.len());
+        for (id, running) in &mut self.running {
+            if ids.contains(id) {
+                let Running { lane, sink, .. } = running;
+                order.push(*id);
+                lanes.push(lane);
+                sinks.push(sink);
+            }
+        }
+        let mut on_token = |index: usize, token| {
+            sinks
+                .get_mut(index)
+                .is_some_and(|sink| sink(Event::Token(token)))
+        };
+        let stepped = match kind {
+            BatchKind::OneToken => engine.one_token_round(&mut lanes, batching, &mut on_token),
+            BatchKind::Mtp => engine.mtp_round(&mut lanes, batching, &mut on_token),
+        };
+        drop(lanes);
+        match stepped {
+            Ok(outcome) => {
+                if outcome.batch >= 2 {
+                    match kind {
+                        BatchKind::OneToken => self.batched_forwards += 1,
+                        BatchKind::Mtp => self.batched_mtp_rounds += 1,
+                    }
+                }
+                self.largest_batch = self.largest_batch.max(outcome.batch);
+                for (index, error) in outcome.failed {
+                    let Some(&id) = order.get(index) else {
+                        continue;
+                    };
+                    if let Some(mut running) = self.running.remove(&id) {
+                        self.policy.remove(id, true);
+                        (running.sink)(Event::Failed(error.to_string()));
+                    }
+                }
+                for id in order {
+                    if self
+                        .running
+                        .get(&id)
+                        .is_some_and(|running| running.lane.finished().is_some())
+                    {
+                        self.finish(id);
+                    }
+                }
+            }
+            Err(error) => {
+                let message = error.to_string();
+                for id in order {
+                    if let Some(mut running) = self.running.remove(&id) {
+                        self.policy.remove(id, true);
+                        (running.sink)(Event::Failed(message.clone()));
+                    }
+                }
+            }
+        }
+    }
+
+    /// Hand a finished or cancelled lane's generation to its listener.
+    fn finish(&mut self, id: LaneId) {
+        let Some(running) = self.running.remove(&id) else {
+            return;
+        };
+        let Running { lane, mut sink, .. } = running;
+        let prompt_len = lane.prompt_len();
+        let generation = lane.into_generation();
+        self.policy
+            .remove(id, generation.finish_reason == FinishReason::Cancelled);
+        let count = generation.tokens.len();
+        let per_second = |n: usize, seconds: f64| {
+            (n > 0 && seconds > 0.0)
+                .then(|| u32::try_from(n).map_or(f64::from(u32::MAX), f64::from) / seconds)
+        };
+        let decode = per_second(count.saturating_sub(1), generation.decode_seconds);
+        let prefill = per_second(prompt_len, generation.prefill_seconds);
+        let acceptance = generation
+            .speculation
+            .as_ref()
+            .and_then(crate::SpecStats::acceptance_rate);
+        update(self.status, |s| {
+            s.requests_served += 1;
+            if acceptance.is_some() {
+                s.last_acceptance_rate = acceptance;
+            }
+            s.tokens_generated += u64::try_from(count).unwrap_or(u64::MAX);
+            s.last_decode_tokens_per_second = decode;
+            s.last_prefill_tokens_per_second = prefill;
+        });
+        sink(Event::Done(generation));
+    }
+
+    /// Put the scheduler's state where status readers see it.
+    fn publish(&self) {
+        let active: usize = self.running.values().map(|r| r.lane.generated()).sum();
+        let busy = !self.idle();
+        update(self.status, |s| {
+            s.state = if busy {
+                EngineState::Busy
+            } else {
+                EngineState::Ready
+            };
+            s.active_requests = self.running.len();
+            s.active_generated_tokens = busy.then_some(active);
+            s.scheduler = self.policy.stats();
+            s.batched_forwards = self.batched_forwards;
+            s.batched_mtp_rounds = self.batched_mtp_rounds;
+            s.largest_batch = self.largest_batch;
+        });
+    }
+}
+
+/// Which round [`Serving::step_batch`] runs.
+#[derive(Debug, Clone, Copy)]
+enum BatchKind {
+    OneToken,
+    Mtp,
+}
+
+/// The generation of a request cancelled before it got a lane.
+fn cancelled_before_start() -> Generation {
+    Generation {
+        tokens: Vec::new(),
+        finish_reason: FinishReason::Cancelled,
+        prefill_seconds: 0.0,
+        decode_seconds: 0.0,
+        trace: Vec::new(),
+        speculation: None,
     }
 }

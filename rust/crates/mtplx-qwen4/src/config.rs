@@ -99,6 +99,25 @@ pub struct TextConfig {
     /// Whether the LM head shares the embedding.
     #[serde(default)]
     pub tie_word_embeddings: bool,
+    /// QSA indexer query heads (0: no indexer).
+    #[serde(default)]
+    pub indexer_n_heads: i32,
+    /// QSA indexer key heads.
+    #[serde(default)]
+    pub indexer_kv_heads: i32,
+    /// QSA indexer head width.
+    #[serde(default)]
+    pub indexer_head_dim: i32,
+    /// Keys each query attends to past the dense regime (`block_topk` blocks
+    /// of `indexer_compress_ratio` keys).
+    #[serde(default)]
+    pub indexer_budget: i32,
+    /// Keys per pooled block.
+    #[serde(default)]
+    pub indexer_compress_ratio: i32,
+    /// The longest context the model was built for (0 when the config omits it).
+    #[serde(default)]
+    pub max_position_embeddings: i64,
 }
 
 impl TextConfig {

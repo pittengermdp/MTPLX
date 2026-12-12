@@ -53,10 +53,10 @@ Subsystem notes that shape the plan:
 
 | Option | Verdict |
 |---|---|
-| **mlx-rs 0.34.0** (mlx-sys 0.7.0 → mlx-c → MLX **v0.32.2**), from the fork below | **Chosen.** Same MLX release as the Python runtime (`mlx 0.32.2` in the runtime venv), so the same Metal kernels run the same ops: greedy parity is reachable. Covers what Qwen4 needs: `quantized_matmul`, `gather_qmm` (MoE), `fast::rms_norm/rope/sdpa`, `conv1d`, `argpartition`, `fast::metal_kernel`, `compile`, `async_eval`, safetensors I/O. Builds MLX statically from source with the Metal toolchain (installed on both Macs). |
+| **mlx-rs 0.34.0** (mlx-sys 0.7.0 → mlx-c → MLX **v0.32.2**), from the fork below | **Chosen.** Same MLX release as the Python runtime (`mlx 0.32.2` in the runtime venv), so the same Metal kernels run the same ops: greedy parity is reachable. Covers what Qwen4 needs: `quantized_matmul`, `gather_qmm` (MoE), `fast::rms_norm/rope/sdpa`, `conv1d`, `argpartition`, `fast::metal_kernel`, `compile`, `async_eval`, safetensors I/O. Links the runtime venv's MLX wheel by default (`rust/.cargo/config.toml`); with `MLX_SYS_PREBUILT=` (empty) it builds MLX statically from source with the Metal toolchain (installed on both Macs). |
 | mlx-c directly (own bindgen) | Kept as the escape hatch: mlx-sys already is this; we add our own `extern "C"` only where mlx-rs has no wrapper. |
 | candle 0.11 (Metal backend) | Rejected. Different kernels (no parity possible), no MLX affine 8-bit group-64 format, no `gather_qmm`, no `metal_kernel` equivalent for 187K lines of MTPLX Metal. |
-| Linking the wheel's `libmlx.dylib` | Not needed for parity: mlx-sys builds the same tag. The fork can do it (`MLX_SYS_PREBUILT`, 16 s builds instead of about 3 min, the identical dylib and metallib Python runs), at the cost of bundling the dylib and metallib with the app. Kept as an option. |
+| Linking the wheel's `libmlx.dylib` | **Default.** `rust/.cargo/config.toml` sets `MLX_SYS_PREBUILT` to the runtime venv's `mlx` and an rpath to its `lib/`: 16 s builds instead of about 3 min, the identical dylib and metallib Python runs, and release MLX in debug builds. A shipped app must bundle `libmlx.dylib`, `libjaccl.dylib` and `mlx.metallib`. A source build of the same tag gave bit-identical results in the mlx-rs audit. |
 
 The workspace pins `pittengermdp/mlx-rs` at `341da145` (branch `mtplx/0.34-fixes`):
 tag `v0.34.0` plus five audited changes. Compiled closures retrace per scoped stream
@@ -77,7 +77,7 @@ and linked into the same static libmlx. Phase 1 needs none.
 
 axum (the user's dashboard already uses 0.8.9) with `axum::response::sse`. The model
 lives on one dedicated engine thread, mirroring the Python owner thread; HTTP handlers
-send it typed work items over a channel and receive tokens over a bounded channel. Phase 3
+send it typed work items over a channel and receive tokens over a bounded channel. Phase 3a
 grows that thread's loop into the V3 scheduler.
 
 ### UI: Dioxus 0.8.0-alpha.4
@@ -104,7 +104,7 @@ rust/
     mtplx-mlx/               mlx-rs re-export, QuantLinear, shard loader, metal_kernel wrapper (+ C++ shim later)
     mtplx-pack/              typed pack config (config.json, mtplx_runtime.json, quantization map), tokenizer, Qwen4 encoder, reasoning split
     mtplx-qwen4/             Qwen4 text model: embeddings + n-gram PLE, hyper-connections, GDN, attention + QSA indexer, MoE, head; caches
-    mtplx-engine/            engine thread, prefill/decode loop, sampler, stops (later: MTP, block draft, V3 scheduler, session bank)
+    mtplx-engine/            engine thread and V3 scheduler, lanes (one token, MTP, block draft), sampler, stops (later: session bank)
     mtplx-server/            axum OpenAI-compatible API, SSE
     mtplx-app/               Dioxus desktop UI
     mtplx-cli/               `mtplx-rs` binary: serve, generate, app
@@ -120,6 +120,11 @@ Each phase ends with a parity check against the Python fork, run on MP-M5 with t
 Qwen4-35B-A3B Optimized-Quality pack (and, where it matters, MP-M2's FP16 pack), plus
 `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings -D clippy::pedantic`
 and `cargo test`.
+
+Each phase is also profiled, following section 7. A change to a hot path gets a
+baseline before it and a profile after it, and the phase's results section records the
+numbers beside its parity results. Phase 8 is a final optimization pass over all of the
+port's code.
 
 ### Phase 1 — vertical slice (this session)
 
@@ -151,22 +156,46 @@ Proves:
 ### Phase 2 — speculation: native MTP and DFlash2 block drafting
 
 MTP head (`mtp.safetensors`, depth ≤ 3) with batched verify; the DFlash2 block drafter
-(`block_drafter/`: 5-layer drafter over taps from target layers 19–35, block 8, pairwise
-selector) with multi-width verify and adaptive depth. Parity: greedy output identical
-to phase 1 AR (speculation is lossless at temperature 0); acceptance rate within 2
-points of Python on the same prompts; tok/s reported next to Python's.
+(`block_drafter/`: 5 Qwen3-style bf16 layers with gated causal convs before and after
+each sublayer, over taps from target layers 19, 23, 27, 31 and 35 concatenated to
+10240 wide; a block of the anchor and 7 mask tokens; a pairwise selector over the top
+16 candidates) with multi-width verify. Parity: greedy output identical to phase 1 AR
+(speculation is lossless at temperature 0, see "Phase 2 design" for the condition);
+acceptance rate within 2 points of Python on the same prompts; tok/s reported next to
+Python's. Phase 2a is MTP; phase 2b, the block drafter, reuses 2a's verify and commit.
 
-### Phase 3 — V3 scheduler and concurrency
+### Phase 3a — V3 scheduler and concurrency
 
 Continuous batching up to 16 lanes, chunked prefill with SRPT + DRR fairness, short
-prefill fast track, decode micro-batches, cancel, priorities. Includes both head-of-line
-fixes now on `fix/qwen4-concurrent-head-of-line`: a long prefill yields to the
-scheduler after every chunk (`MTPLX_PREFILL_V3_YIELD_STEPS`, default 8), and a stream
-whose session the client did not name closes without waiting behind another request's
-generation for its end-of-turn save (`MTPLX_STREAM_COMMIT_WAIT_BUSY_S`, 0.5 s). Parity:
-each request's greedy tokens under concurrency equal its solo run; the latency tests
-from that branch (small request during a 22K prefill and during decode) meet the
-fixed Python numbers on the same machine.
+prefill fast track, decode micro-batches, cancel, priorities, at contexts up to the
+2,048-token dense limit. Includes both head-of-line fixes from
+`fix/qwen4-concurrent-head-of-line` (already in this branch): a long prefill yields to
+the scheduler after every chunk (`MTPLX_PREFILL_V3_YIELD_STEPS`, default 8), and a
+stream whose session the client did not name closes without waiting behind another
+request's generation for its end-of-turn save (`MTPLX_STREAM_COMMIT_WAIT_BUSY_S`,
+0.5 s). Parity: each request's greedy tokens under concurrency equal its solo run;
+latency of a small request during a long prefill and during decode, at contexts up to
+2,048 tokens, measured against the fixed Python on the same machine and prompts.
+
+Stage 1 (interleaved lanes, the policy, priorities, cancel) is built; the real-pack
+checks are pending. Stage 2 runs the decoding lanes as one batched forward. Design and
+status in §5c.
+
+### Phase 3b — QSA: prompts past 2,048 tokens
+
+The QSA indexer and its cache, under the phase 3a scheduler: past `T // 4 > 512`, the
+eager oracle (`_select_eager`: relu-scored mean-pooled 4-token key blocks, the top 512
+blocks plus the tail) masks the SDPA, as section 5 describes. The oracle comes first;
+Python's fast paths (gather, flash, fused and compiled indexers, the sparse GQA
+primitive) are phase 5's QSA lanes. Parity: greedy tokens equal Python's on long
+prompts (4K, 8K, 22K); then the head-of-line test of a small request during a 22K
+prefill meets the fixed Python numbers on the same machine.
+
+Stage 1 (the eager oracle, contexts to 32,768) is built. Stage 2 ran the gate on the
+real pack: tokens equal Python's at 4K, 8K and 22K, MTP equals one-token decoding, and a
+short request's first token during a 22K prefill comes about six times sooner than
+Python's; it finishes later until phase 5's QSA lanes speed up the prefill. Design and
+results in §5d.
 
 ### Phase 4 — session bank and SSD session cache
 
@@ -205,8 +234,8 @@ own switch.
    - A resident 12.8 GB table is the alternative. It would also let the PLE gather run on
      the GPU, so the decode loop could build step N+1 from a lazy token, which Python
      cannot do either.
-4. **QSA lanes**: the indexer and sparse attention past 2,048 tokens, with phase 3's QSA
-   cache.
+4. **QSA lanes**: the fast indexer and sparse attention past 2,048 tokens, over phase 3b's
+   QSA cache and oracle.
 5. **GQA-sharing decode SDPA for verify rows**: load each K/V block once for all query
    rows of its KV group. Estimated −1 ms per 8-row verify at the 2K budget on M5, and
    −2.5 ms on M2. Python has no such kernel; it changes the reduction order.
@@ -216,6 +245,18 @@ own switch.
    - It is a switch in `attention.rs`, not a kernel to port.
    - On M2 `causal` is bit-identical. It was faster at 3 rows, and slower at 8 rows and
      at prefill widths.
+
+7. **Row-stable affine `qmv` for greedy verify** (Python's `mtplx_row_stable_affine_qmv`,
+   `mtplx/row_stable_verify.py`). It computes every verify row with the one-row `qmv`
+   arithmetic in a single dispatch. That replaces phase 2's `RowStable` mode, which calls
+   `quantized_matmul` once per row. One interleaved pair, at a load average of about 22,
+   gave 67 against 34 ms per MTP verify round with and without the per-row calls, and 68
+   against 52 ms per block-drafter round. Gate: bit-identical to one-row
+   `quantized_matmul`, as Python proves at first use and the `RowStable` test checks.
+   `RowStable` also runs the hyper-connection read's dense bf16 projections, attention
+   (one query row at a time) and, at 64 routes and more, the unsorted expert call per
+   row; each needs a single-launch form with one-row numerics too, gated by
+   `compare_verify_rows.py` (every verify row bit-identical to its one-token row).
 
 Items 5 and 6 have no Python kernel to match. Their gate is the KL and greedy check
 against the stock arm on the parity cases.
@@ -233,7 +274,42 @@ Parity: route-by-route contract tests against recorded Python responses.
 
 Other model families (Qwen3.5/3.6 A3B, Laguna, DeepSeek-V4, Inkling, Gemma4 pair),
 vision, forge (pack building), benchmarks, thermal/fan control, S-Mode. Python is
-removed only when every family the user serves has passed its parity phase.
+removed only when every family the user serves has passed its parity phase and phase 8
+has recorded its last comparison against Python.
+
+### Phase 8 — profile-driven optimization of all the port's code
+
+The last stage covers every crate: `mtplx-mlx`, `mtplx-qwen4`, `mtplx-engine`,
+`mtplx-server`, `mtplx-cli` and `mtplx-app`. It runs after phase 7's families are in and
+before Python is removed, so Python is still there to measure against.
+
+1. **Profile a fixed workload set** with the release binary. Each workload uses the
+   section 7 tools: a CPU profile, a Metal System Trace and page-in counts, plus heap
+   profiles for the server.
+   - Prompts of 128 to 22.5K tokens, each cold (first touch) and warm.
+   - AR, MTP and block drafting.
+   - 1 to 4 concurrent streams.
+   - MP-M5 with the BF16 pack. MP-M2 with its FP16 pack, only when the user allows a
+     production pause there.
+2. **Rank the hot spots** by their share of wall time in those profiles, and write the
+   ranked list into this document before changing any code. Re-score the study's ranked
+   list (its section 5) against these profiles too: most of it was measured on a
+   synthetic trunk at fixed commits, not on the port as it then stands.
+   - GPU: kernel time, launches per step, idle gaps between command buffers.
+   - Memory and I/O: page-ins of the n-gram table and weights, peak memory.
+   - CPU: graph build per step (study section 4.9), PLE hashing and gather, the
+     tokenizer and encoder, sampling, scheduler decisions, SSE serialization, heap
+     allocations per token.
+3. **Work the list from the top.** Each item gets a baseline, one change, and a
+   measurement against the baseline. It is kept only when it holds up under the section 7
+   rules and the exact-token checks still pass. A reverted attempt is recorded with its
+   numbers too, so it is not tried again blind.
+4. **Gate:**
+   - Every kept change has its before and after row.
+   - On both Macs, tok/s and time to first token over the workload set are at or above
+     Python's.
+   - Tokens are unchanged on the parity cases and under concurrency.
+   - The Criterion benches are checked in, so later changes start from a baseline.
 
 ## 5. Phase 1 design notes
 
@@ -302,7 +378,7 @@ case exercises the eager indexer and is reported, not gated.
 - **Context is capped at 2,048 tokens**, the dense-attention limit. A longer prompt is
   refused with a 400, and generation stops at the cap with `finish_reason: "length"`.
   The QSA indexer and its cache, and with them prompts past 2,048 tokens, move to
-  phase 3 with the scheduler.
+  phase 3b, after the scheduler.
 - **No tool calls and no media.** A request with `tools`, or with image, audio or
   video parts, is refused with a 400. The encoder already renders tool schemas,
   assistant tool calls and tool results like Python's (the parity cases cover them);
@@ -313,7 +389,7 @@ case exercises the eager indexer and is reported, not gated.
   the Rust port, but sampled tokens do not match Python's MLX generator; only
   temperature 0 is checked for parity.
 - **The engine serves one request at a time**; others wait in its queue
-  (`queued_requests` in `/health`). Concurrency is phase 3.
+  (`queued_requests` in `/health`). Concurrency is phase 3a.
 - **Weights are read at load**, so `/health` says `ready` only once the trunk is
   resident and `load_seconds` is the real load time.
 
@@ -331,6 +407,492 @@ case exercises the eager indexer and is reported, not gated.
 The Rust port runs on the mlx-rs fork. The Python runs used the runtime venv's MLX 0.32.2, with
 `MLX_ENABLE_TF32` unset in both processes.
 
+## 5b. Phase 2 design
+
+### Python's MTP path, as the Rust port follows it
+
+The server reaches `generate_mtpk` (`mtplx/generation.py`), depth 3, verify strategy
+`batched` for Qwen4, MTP history policy `committed`. On the stock arm with context copy
+and the lookup chain off (`rust/tools/parity/stock-mtp.env`) every round is:
+
+1. **Draft.** The head reads the trunk's widened stream after its last layer (before
+   the final mixer) at the round's last committed position and the embedding of the
+   round's first token: `x = fc_hidden(rms(h)).per-substream + fc_embedding(rms(emb))`
+   (the two `pre_fc_norm` weights shifted by one at load). One full-attention decoder
+   layer with the head's own weights (trunk layer code, no PLE, 8-bit gs64 quantized
+   modules), then the head's own mixer and the trunk's `lm_head`. Depth `i + 1` reads
+   the head's own pre-mixer output of depth `i` and its argmax token. The head's
+   attention cache keeps one row per position `t`: (trunk hidden at `t`, token at
+   `t + 1`), roped at `t`; prefill seeds the prompt's rows.
+2. **Verify.** One trunk forward over the first token and the `k` drafts, logits for
+   every row. Draft `j + 1` is accepted when it equals the argmax of row `j`; the
+   count stops at the first mismatch or an accepted stop id.
+3. **Commit.** Keep `1 + accepted` rows: attention caches are trimmed
+   (`KvCache::trim`); GDN layers rebuild their conv tail from the cached rows and the
+   kept ones and run the delta-rule kernel again from the pre-verify state over the
+   kept rows (the verify captured its inputs); PLE layers rebuild their conv tail and
+   n-gram history. No repair forward. The head's cache is cut back to the round's
+   authoritative row and gains the trunk hidden of each accepted draft's position.
+4. The argmax of the last kept row (the correction, or the bonus when every draft
+   held) is the next round's first token.
+
+### Python's block-drafter path, as the Rust port follows it
+
+`generate_mtpk` hands greedy Qwen4 requests to `generate_block_draft`
+(`mtplx/block_draft/serve_loop.py`) when the pack has `block_drafter/`. The default
+server round is one compiled program (`MTPLX_FUSED_GDN_INPROJ=1`); the Rust port
+follows the non-fused round on plain ops, which the stock arm runs
+(`rust/tools/parity/stock-block.env`):
+
+1. **Taps.** Every trunk forward also returns, per position, the mixed attention input
+   of layers 20, 24, 28, 32 and 36 (the taps of layers 19, 23, 27, 31 and 35;
+   `attn_hyper_connection(h)[0]`, none of them behind a PLE block), concatenated to
+   10240 columns.
+2. **Observe.** For committed positions the drafter computes
+   `context = hidden_norm(fc(taps))` and, per drafter layer, roped `k_norm(k_proj)` keys
+   and `v_proj` values into its ring (no input norm and no convolution on this path).
+3. **Propose.** The block is the anchor (the token emitted last, at the ring's end) and
+   seven `<|MASK|>` tokens, embedded with the trunk's embedding. Five layers of
+   attention over the ring and the block (causal in the block, window 2048) and a
+   SwiGLU MLP, each sublayer wrapped in a gated causal convolution (kernel 2, groups of
+   16 channels; one side before the sublayer and one after, kernels predicted from the
+   sublayer's input). The trunk's `lm_head` scores the seven mask rows; the top 16 of
+   each row and a pairwise selector (rank 256) give a `[7, 16, 16]` transition table;
+   a greedy walk over it gives the drafts.
+4. **Verify and commit** as MTP does, over the anchor and `width - 1` drafts (width 8 on
+   M5-class Macs, 4 on others: Python's fixed greedy widths). The drafter then observes
+   the taps of the kept rows; its ring needs no rollback.
+
+The drafter is quantized at load (affine, 4 bits, groups of 64) except its
+convolutions and selector, as `load_or_cached_block_drafter` does. Its numerics
+change only which drafts are proposed, never the output.
+
+### Lossless only if verify rows equal decode rows
+
+Every emitted token is a trunk argmax, but of a row from a `1 + k`-row forward, while
+phase 1 AR computes every row in a one-row forward. MLX picks other kernels for more
+rows (`quantized_matmul` with M > 1 accumulates in another order: Python's issue #700,
+`mtplx/row_stable_verify.py`; dense `matmul` moves from gemv to gemm), so a verify row
+can differ in the last bits from the decode row and flip a near-tie. Python hooks
+quantized matmuls and the attention gate during greedy verify; bf16 matmuls, MoE
+gathers, the GDN conv and SDPA with several query rows are not hooked, and no Qwen4
+MTP-versus-AR measurement exists. The Rust port measures it first: Rust MTP against
+Rust AR on the parity cases; any divergence is traced with layer dumps of the verify
+rows against the one-row rows, and closed per op (row-by-row matmuls where they are
+cheap, a port of Python's row-stable quantized-matmul kernel where they are not).
+Splitting the whole verify into one-row forwards would be exact but would remove the
+speedup.
+
+Measured on the three parity cases (traces of every emitted row on both sides):
+
+- **Python does not reach identity either.** Its MTP run leaves its own AR output at
+  tokens 19, 8 and 41, its block-drafter run at 19, 8 and 24, each at a near-tie (the
+  AR row's top two 0.125 to 0.25 apart). `exact_verify_required` in
+  `mtplx/attention_context.py` records the same: the guard "never delivered MTP==AR
+  greedy identity (cross-M frame flips survive stock kernels)". No Python verify row
+  of these runs is bit-equal to its one-row row past the first token.
+- **Rust's verify rows now equal its one-token rows, bit for bit.** Layer dumps of the
+  first MTP verify (`--dump-dir` with `--mtp-depth`, with probes inside every layer)
+  against the one-token forwards of the same tokens (`compare_verify_rows.py`) found,
+  past the quantized projections that Python's `row_stable_verify` already covers:
+  - the hyper-connection read's three dense bf16 projections (`input_mix_weight_down`,
+    `input_mix_weight_up`, `block_inject_weight`), which MLX computes with a GEMM at
+    several rows and a GEMV at one; a few outputs round otherwise (the single-user
+    case's first verify: row 2 at layer 33);
+  - in the block drafter's 8-row verify, the experts: 8 rows of 8 routes reach
+    `SwitchGLU`'s 64-route threshold and take the expert-sorted `gather_qmm`;
+  - and attention: 8 query rows at GQA 8 pass MLX's vector-kernel bound
+    (`rows * gqa <= 32`) and take its composed fallback.
+
+  `mtplx_mlx::RowStable`, held around both verify forwards (greedy only; never
+  prefill), now covers all of them: quantized and dense projections one row at a
+  time, attention one query row at a time over the keys a one-token decode at its
+  position sees, and the unsorted expert call at any width. Every verify row is then
+  bit-identical to its one-token row, and both drafters' output is the one-token
+  output (results below). `MTPLX_ROW_STABLE_GREEDY_VERIFY=0` turns it off, as it
+  turns off Python's row-stable quantized projections.
+- **Why Rust and Python verify rows differed.** Besides the GEMM above (Python's
+  stock arm turns its verify-width read, `hc_verify_read`, off), Python's eager
+  verify computes the hyper-connection inject and mix gates with
+  `qwen4_exp._verify_inject` and `_verify_silu_div`. Both are `@mx.compile`d to match
+  the compiled verifier, where MLX's fused sigmoid uses a fast exp that rounds some
+  bf16 inputs unlike the standalone sigmoid both one-token forwards use. With them run
+  eagerly (`reference.py --eager-verify-gates`), Python's verify forward was
+  bit-identical to the Rust port's (then row-stable in its quantized projections
+  only): 1,611 of 1,614 dumped arrays, the other three dump artifacts. The
+  attention output gate is not a cause: Python's `precise_attention_gate` equals the
+  standalone `output * sigmoid(gate)` on every bf16 gate value.
+
+### Checks
+
+| Check | How |
+|---|---|
+| Rust MTP vs Rust AR | `mtplx-rs parity --mtp-depth 3` against the AR results file, `compare` |
+| Rust MTP vs Python AR (stock arm) | the same file against `py-stock-128.json` |
+| Acceptance and tok/s vs Python MTP | `reference.py --mtp-depth 3` with `stock.env` and `stock-mtp.env`, then `compare` (prints acceptance per case and overall, and wall tok/s) |
+| Rust block drafter vs Rust AR and Python | `mtplx-rs parity --block-width 8` against the AR file; `reference.py --block-width 8` with `stock.env` and `stock-block.env` for acceptance and tok/s |
+
+### Phase 2 results (2026-12-11, MP-M5, Optimized-Quality pack, stock arm)
+
+The three parity cases, up to 128 greedy tokens each (single-user, system-and-user,
+code-question). Rust and Python one-token decoding stay identical (3 of 3, top-1
+logit gap 0 at every step). Where each speculative run leaves that output:
+
+| Run | Leaves the one-token output at token |
+|---|---|
+| Python MTP, depth 3 | 19, 8, 41 |
+| Python block drafter, width 8 | 19, 8, 24 |
+| Rust MTP, depth 3, row-stable verify off | 19, 8, 24 |
+| Rust block drafter, width 8, row-stable off | 19, 8, 24 |
+| Rust MTP, depth 3, row-stable verify (default) | never: 3 of 3 identical, top-1 gap 0.0000 at every step |
+| Rust block drafter, width 8, row-stable (default) | never: 3 of 3 identical, top-1 gap 0.0000 at every step |
+
+Every part is a near-tie: the one-token row's top two are 0 to 0.25 apart. With
+row-stable verify every verify row is bit-identical to its one-token row
+(`compare_verify_rows.py` on the single-user case's first MTP verify: every probe of
+every layer and the logits), so no near-tie can flip.
+
+Acceptance, over all three cases. Python's runs part from the one-token text at the
+tokens above and draft over their own text after that, so this is not like-for-like;
+a teacher-forced measurement (both drafters over the same token sequence) would be.
+
+| Drafter | Rust (row-stable, the one-token text) | Python |
+|---|---|---|
+| MTP, depth 3 | 40.0% (164/410); depth 1: 69.6% | 38.2% (160/419); 73.8% |
+| Block drafter, width 8 | 24.7% (192/776); depth 1: 67.3% | 22.4% (187/833); 68.9% |
+
+Speed, from a back-to-back sweep on a quiet machine (production idle) before
+row-stable verify went in: tokens per second over cases 2 and 3 (the first case
+carries the warm-up), wall time with prefill.
+
+| Decode | Rust | Python |
+|---|---|---|
+| One token at a time | 51.0 | 39.9 |
+| MTP, depth 3 | 57.0 (6.3 ms drafting + 31.1 ms verify per round) | 32.7 |
+| Block drafter, width 8 | 73.5 (4.2 + 29.4 ms per round) | 45.9 |
+
+Row-stable verify runs every projection, attention and expert call of a verify once
+per row, so it costs launches; on a shared machine the 128-token identity runs took
+3.4 s (MTP) and 4.7 s (block drafter) for the single-user case with traces on, slower
+than one-token decoding. Its cost on a quiet machine is measured next. Python gets
+the quantized projections' numerics from one launch with its row-stable `qmv` Metal
+kernel (`mtplx/row_stable_verify.py`); that kernel, and single-launch equivalents for
+the dense hyper-connection read, attention and the experts, are phase 5 work.
+
+Against the phase 2 gate: identity with one-token decoding is met for both drafters
+(Python meets it for neither); acceptance is 1.8 points above Python for MTP and 2.3
+above for the block drafter, over different texts; tok/s with row-stable verify is
+measured next.
+
+### Phase 2 limits
+
+- Speculation serves greedy requests (`mtplx-rs serve --mtp-depth N` or
+  `--block-width N`, one drafter at a time); sampled requests
+  keep the one-token path (Python's sampled MTP with rejection sampling comes later).
+- No adaptive depth or width and no context-copy or lookup-chain rounds yet; the
+  block drafter runs the plain-op round, not the fused program or its Metal kernels,
+  and holds one window of context (the trunk's dense attention limit).
+- Layer dumps work on the one-token and MTP paths, not yet the block drafter's. A trace
+  (`--trace`) works on all three: the speculative ones record each emitted token's
+  verify row and each round's verify input.
+- Row-stable verify trades speed for exactness until phase 5: every projection,
+  attention and expert call of a verify runs once per row (see the speed table).
+
+## 5c. Phase 3a design
+
+### Stage 1 as built: interleaved lanes
+
+The engine thread serves up to 16 requests at once. Each request is a lane
+(`mtplx-engine/src/lane.rs`) that runs in steps: one 2,048-row prefill chunk of the
+prompt but its last token, then the last token with the first emitted token, then one
+decode step (a token, or one MTP or block round). A lane runs the forwards its path runs
+alone, in the same order, on its own caches; `generate`, `generate_mtp` and
+`generate_block` now drive one lane to its end. So a request's tokens do not depend on
+which other lanes run between its steps, and with row-stable verify its greedy tokens
+under concurrency are its solo tokens. `mtplx-rs concurrency` serves a results file's
+prompts alone and then together and fails if any request's tokens differ.
+
+Between steps the thread takes new requests, drops cancelled ones and asks the policy
+(`mtplx-engine/src/scheduler.rs`, Python V3's `_choose_next_action` and prefill
+selection, no MLX) what runs next:
+
+- a decode round over every decoding lane when one has waited 120 ms for its turn;
+- else a prefill step when a prefill has at most 1,024 tokens left or is foreground;
+- else a decode round right after a prefill step;
+- else a prefill step while prefill time stays within half the decode time;
+- else whichever phase did not run last.
+
+The prefill to run is a starving one first (a deficit of four 2,048-token quanta), then
+the higher priority, the fewest tokens left, the earlier request; the pick's deficit
+drops a quantum and every other prefill's grows one. A decode round steps its lanes in
+priority, then arrival, order. Admission is first come, up to 16 lanes.
+
+Priorities come from `X-MTPLX-Priority` or `metadata.priority`, with Python's words
+(`high`/`urgent`/`interactive`/`1`, `normal`/`default`/`standard`/`0`,
+`low`/`background`/`batch`/`-1`). High is foreground: Python maps it to
+`RequestPriority.INTERACTIVE`, which its enum does not have. A client that disconnects
+cancels its request, also while the request waits or prefills and has no token to send.
+`/health` reports the requests holding lanes and the scheduler's counts.
+
+The first head-of-line fix has no separate knob here: there is no solo path for a long
+prefill to hold, since every request is a lane and the policy decides after every chunk.
+Python's V3 serves the block drafter only to a lone request; here block lanes
+interleave like the others.
+
+### Not in stage 1
+
+- Batched forwards. Lanes step one at a time with batch 1. Under row-stable greedy
+  verify a batch of B rows runs B per-row projections, so batching would save launches
+  but not weight reads; the gain waits for phase 5's row-stable kernels. Stage 2 runs the
+  decoding lanes as one forward over merged caches (per-lane offsets, GDN state
+  concatenated, as Python's `BatchedQSACache`), and must still give solo tokens. Stage
+  2a, below, does this for one-token lanes.
+- The second head-of-line fix (a stream's end-of-turn save not waiting behind another
+  request) needs the session bank: phase 4.
+- Memory-priced admission, prefix coalescing, `TOOL_TURN` priority and the post-commit
+  queue: nothing in the port feeds them yet.
+
+### Stage 2a as built: batched one-token decode
+
+A decode round runs the next forwards of its one-token lanes as one forward,
+`Model::forward_lanes`: batch = lanes, one new row each. Row-wise work (embedding,
+hyper-connections, projections, experts, head) runs over the batch. Each layer stacks the
+lanes' GDN conv tails and recurrent states, and their PLE conv tails and n-gram
+histories, along the batch axis, runs the unchanged layer code, and splits them back; the
+recurrence kernel and the depthwise convs compute each batch element on its own (a unit
+test checks both convs bit for bit at the model's shapes, 16 lanes against one).
+Attention projects and normalizes every lane at once and rotates each at its own
+position; then each lane writes its keys into its own KV cache and attends over only
+those keys with the one-query-row kernel its solo decode uses, so there is no padding
+and no mask. The forward runs under `RowStable` (every projection one row at a time, the
+experts on the unsorted call), built so that each lane's tokens are its solo tokens.
+
+Python keeps a merged cache across rounds and changes it only when lanes join or leave
+(`merge_qwen4_caches`, `append_qwen4_slot_caches`, `drop_qwen4_batch_slots`), and its
+batched AR forward runs MLX's multi-row kernels. This stage stacks and splits the GDN
+and PLE states every forward instead, so lanes join and leave freely; the price is one
+copy of the states per round, about 61 MiB of GDN state per lane (30 layers of
+32 × 128 × 128 f32). A merged cache is worth building if the copy shows up in the
+measurements.
+
+A round with fewer than two one-token lanes that go on runs them alone. Each lane
+samples its own logits row with its own sampler before the forward, and a lane that
+stops or fills its budget joins no forward. A failed batched forward fails every request
+in it (a lane whose own sampling fails, such as on non-finite logits, fails alone). MTP
+lanes batch in stage 2b, below; block lanes still step alone.
+
+`MTPLX_BATCHED_DECODE=0` interleaves as stage 1 did; `MTPLX_ROW_STABLE_BATCHED_DECODE=0`
+runs the batch on MLX's multi-row kernels (each weight read once for every lane; a row
+can round otherwise than alone), which measures what phase 5's row-stable kernels could
+recover. `mtplx-rs concurrency --batching interleave|row-stable|stock` picks one per
+run, and `/health` reports `batched_forwards` and `largest_batch`.
+
+Exactness and speed on the pack: not yet measured. MP-M5 was held for another
+benchmark when this was built.
+
+### Stage 2b as built: batched MTP rounds
+
+The MTP lanes of a decode round (past their first token) run their rounds together,
+`Engine::mtp_round`. Each lane plans its round as its solo round does: k drafts, the
+depth cut to the budget left and the context's room. The drafts go depth by depth, the
+lanes that draft at a depth sharing one head forward (`Model::mtp_forward_lanes`, the
+lanes layer path over the head's attention caches), with one wait for every lane's
+drafts. Then one trunk forward verifies every lane (`Model::verify_lanes`): each lane's
+first token and drafts, padded to the longest lane's rows with its first token, every
+lane's cache capturing for its commit. The stacked GDN and PLE caches carry the capture,
+and the split gives each lane its rows of it. Each lane then accepts over its own drafts
+and commits its accepted rows: the KV trim drops the padded rows with the rejected ones,
+and the GDN and PLE states are rebuilt from the captured prefix, the same rebuild a solo
+round makes after a rejection. The head's history and the stream follow per lane, as
+solo. Under row-stable batching the draft and verify forwards are built under
+`RowStable` (`MTPLX_ROW_STABLE_GREEDY_VERIFY=0` turns it off, as for a solo verify), so
+that each lane's tokens are its solo tokens. One projection keeps several rows
+together: the head's `fc_hidden` reads a position's `hc` rows, which a solo draft
+(outside the mode) projects in one GEMM, so under the mode each position still goes in
+one call, the very call of the lane's solo draft. Under stock batching the shared
+verify is not row-stable, unlike a solo verify, so stock is a baseline to measure, not a
+mode that keeps greedy tokens. A lane whose solo round or commit fails fails alone; a
+failed shared forward fails the lanes in it. Unit tests check, bit for bit, the
+depthwise convs over 2, 5 and 16 lanes padded from 1 to 4 rows and the recurrence over 4
+lanes padded from 1 to 4 rows at the model's head sizes, and `fc_hidden` over 1 to 16
+lanes under the mode, each against the lane alone.
+
+Python's `_decode_batched_mtp` drafts one K for every lane and verifies `[B, 1 + K]`,
+cutting each lane's emitted tokens to its budget afterwards. The port keeps each lane's
+own k, so a lane's caches after the round are its solo caches; the price is the padded
+rows, none when every lane drafts the full depth. A lane whose context has no room for
+the padded rows (within a round of the context limit) runs its solo round, as do the
+lanes of a round with fewer than two MTP lanes. The commit's head history stays per
+lane: it waits on nothing. `/health` and the concurrency report count
+`batched_mtp_rounds`.
+
+## 5d. Phase 3b design
+
+### Stage 1 as built: the eager QSA oracle
+
+Each full-attention layer loads its QSA indexer (`qsa.rs`, `QsaIndexer`) when the pack
+carries `self_attn.indexer.*`: the ten trunk layers and the MTP head's layer, which
+Python builds as a full-attention `DecoderLayer` with its own indexer and `QSACache`, so
+the head's drafts select past the budget as the trunk does. (Both Qwen4-35B-A3B packs
+carry indexer tensors on exactly those ten trunk layers, five each, and the head's.) A
+forward projects `index_qk_proj` once, splits the four 128-wide query heads from the one
+key head, and per sequence: RMS-norms the queries and rotates their first 64 dims at
+their positions (the attention's own `inv_freq`); writes the keys at their absolute
+positions; pools each block of four keys it completes (float32 mean, `k_layernorm`, RoPE
+at the block's first position); and selects. While `T // 4 <= 512` the selection is
+dense and attention runs as before. Past that, `_select_eager`'s expression gives one
+boolean mask `[1, 1, S, T]` for the SDPA: float32 scores of the queries against the
+pooled blocks, relu-summed over the heads and scaled by `1/sqrt(128)`, invisible blocks
+at `-inf` and the `1e-12 * block` tie-break, `argpartition` for the 512 best, those
+blocks' tokens plus the query's open tail, causal. The indexer's state (`QsaCache`: raw
+keys, pooled blocks, their count and the float32 transposed mirror the scores read)
+lives in the layer's `KvCache`, grows as `QSACache` grows (step 256, doubling) and keeps
+the mirror in Python's layout. Its lengths follow the KV offset: each call clamps the
+pooled count to `offset / 4`, so a trimmed cache (a rejected draft, a failed forward)
+pools its blocks again from the keys the next forward rewrites, bit for bit the blocks
+it had.
+
+The selection keeps phase 2's rule that verify rows equal decode rows. Under `RowStable`
+a forward of several rows takes, row by row, the steps a one-token decode at that row's
+position takes: it writes the row's key, pools the block the row completes, and selects
+with the row's own query against the blocks visible to it (a mask over `p + 1` keys, or
+none while that decode is dense). The cache so passes through the very states a run of
+decodes would, its buffer growths and the mirror's layout included, and each row then
+attends alone with its mask. Without the mode (prefill chunks, the stock verify) the
+rows share one selection, as Python's do. A lanes forward projects the indexer for every
+lane at once and selects per lane, so each lane's selection is its solo selection.
+
+The engine's context limit is `MTPLX_CONTEXT_LIMIT` (default 32,768, capped at the
+pack's `max_position_embeddings`, 1,048,576); a malformed value fails the load. The port
+has no memory-priced admission yet, so the default stays where the parity cases reach.
+`stock.env` adds `MTPLX_QWEN4_QSA_POOLED_DIRECT=0` (a Metal scorer from 4,096 blocks)
+and `MTPLX_QSA_PREFILL=0` (the sparse prefill lane) to keep Python on the eager
+selector, and pins Python's prefill to the port's schedule: on the stock arm `_prefill`
+ran the whole prompt body in one forward, while the port runs it in 2,048-row chunks.
+That changes every call shape past the first chunk and the mirror's layout history, so
+`MTPLX_SUSTAINED_PREFILL=1` with `MTPLX_PREFILL_CHUNK_SIZE=2048` (an explicit width,
+which also stops tail coalescing) gives Python the same chunks, and
+`MTPLX_QWEN4_PREFILL_DENSE_ROW_SLICE=0` keeps its dense prefill attention one call
+whatever memory is free. A body of 2,048 tokens or fewer runs one chunk either way, so
+the phase 1 and 2 cases are unchanged. `stock-mtp.env` turns the chunking off again, and
+Python's one-forward MTP prefill refuses prompts of 16,384 tokens or more, so long MTP
+runs are checked against the port's own one-token runs. Past 131,072 tokens Python's MTP
+draft attends to the last 8,192 keys only (`MTPLX_QWEN4_MTP_ATTN_WINDOW`) and skips the
+head's block scoring; the port's draft selects over the whole context there, so its
+drafts (not its tokens: the trunk verifies them) may differ from Python's above 128K.
+Unit tests check the mask against a host-built reference (top blocks by relu-summed
+score, tail, causal, no row seeing past its position), the dense-to-sparse step at 2,052
+keys at the pack's budget, repooling after a trim, the per-row masks and the cache's
+buffers (values and layout) under `RowStable` against stepped decodes, crossing into the
+sparse regime and across the pooled buffers' first growth, a row-stable sparse verify's
+attention output against stepped one-token forwards, and lanes against each lane's own
+forward for a decode round and a row-stable verify round, bit for bit. The host
+reference prepares its own queries and pools its own blocks from the projected keys
+(bf16 rounding emulated), with distinct random norm weights, so a swapped or dropped
+norm fails it.
+
+The indexer keeps one sequence per cache: a forward of several sequences in one cache is
+refused (they go through the lanes path, a cache each). The MTP head takes its prompt
+history in one forward whose output is dropped; the engine evaluates only the head's
+cache arrays, which do not depend on the selection, so that forward's mask and attention
+(a `[T, T]` plane at 22K) are built lazily and never computed. Python does not build
+them at all (`_QSA_HISTORY_ONLY`). Anything that comes to evaluate that output must skip
+the selection first.
+
+Python's fast paths (pooled-direct and NAX scorers, fused and compiled indexers, gather,
+flash and the sparse prefill lane) are phase 5's QSA lanes.
+
+### Stage 2 as run: the long-prompt gate
+
+Run on MP-M5 on 2026-12-11 with the Quality pack and a release build, one model copy at
+a time beside production (`rust/tools/parity`, scripted in the session's scratchpad).
+The release profile now keeps artifacts unstripped: macOS 27.2's dyld refuses stripped
+proc-macro dylibs ("mis-aligned LINKEDIT string pool"), which broke every release build.
+
+`mtplx-rs parity` now prints what the load found: QSA indexers on 10 of 10 trunk
+full-attention layers and on the MTP head, and no tensor of the shards left unread.
+Greedy, 64 tokens a case: the port's one-token runs equal Python's stock arm at 4,109,
+8,202 and 22,555 prompt tokens; its MTP3 runs equal its one-token runs (acceptance 66.7%
+at 22K, 57.4% over the three); the phase 1 short cases still equal (128 tokens). Both
+runtimes find the three codes each ledger asks for (the 22K answer reaches the third as
+the 64-token cap falls). A 22,577-token prompt served with three short ones, 50 ms
+apart, gives every request its solo tokens, one-token (64 batched forwards) and MTP3 (30
+batched MTP rounds), with 38 prefill chunks and 3 prefill preemptions.
+
+Head-of-line, `latency.py` over HTTP against the port's `serve` and Python's server
+running production's code (`~/.mtplx/overlay-hol`, the same pack, one-token, default
+fast paths), medians of five, a 16-token short request:
+
+| | Port | Python |
+|---|---|---|
+| Alone: first token | 93 ms | 102 ms |
+| During a 22.5K prefill: first token | 667 ms | 4,082 ms |
+| During a 22.5K prefill: short request done | 7,479 ms | 4,689 ms |
+| The long prompt's first token | 7,400 ms | 4,220 ms |
+| During a decode: first token | 113 ms | 92 ms |
+| During a decode: short request done | 501 ms | 1,036 ms |
+| Longest gap in the running stream | 120 ms | 80 ms |
+
+The port answers a short request about six times sooner during a long prefill: its
+prefill runs in 2,048-row chunks that the V3 policy interleaves, while Python's short
+request waits out the whole prefill (its first token lands with the long prompt's). The
+short request then finishes later in the port, for two reasons. The policy, ported as
+Python's `_choose_next_action` has it, alternates one prefill chunk (about 0.6 s at 22K)
+with one decode round once both wait, so the short request gains a token per chunk. And
+the eager oracle prefills 22.5K tokens in 7.4 s against Python's 4.2 s on its fast QSA
+lanes, which phase 5 ports: the port's prefill attention is MLX's unfused fallback (head
+dim 256 with a boolean mask), scoring every key of the context before the mask keeps
+about 2,048, where Python's sparse prefill lane reads only the kept blocks; Python also
+ran its chunked-WY and wide GDN recurrences and tuned MoE prefill tiles. In the decode
+case the running stream stalls while the short prompt prefills, then the two share one
+row-stable forward a token, about 26 ms a round against 15 ms for one stream (the short
+request's 25.8 ms a token against 15.2 alone), so the running stream's longest gap is
+the short request's prefill plus one shared round, and the short request finishes in
+half Python's time. Python's short request crawls at 63 ms a token while its running
+stream averages 15.9 ms a token over all 256, about its solo speed. Load averaged 12 to
+33 from other processes throughout, so absolute times carry noise. The least free memory
+during any run was 21.5 GiB. `latency.py` now opens each long prompt with a run-unique
+line: the same prompt every repeat let Python's SessionBank skip the prefill from the
+second repeat on, and the port has no session cache until phase 4.
+
+### Stage 2: decode rounds between prefill chunks
+
+`serve --decode-per-prefill R` (default 0.5; 0 is Python V3's policy) lets decoders run
+between a long prompt's chunks: after a chunk, decode rounds run for `R` times its time
+(the burst of prefills since the last decode round) before the next chunk; the fast
+track, the 120 ms decode pause and the time share keep their precedence, so ratios past
+2 act as 2. Measured on MP-M5 the same evening, one copy at a time, medians of five; the
+first V3 pass ran under memory pressure (9.5 to 14.4 s for the long prompt) and was
+re-run, and the two passes at 0.5 differ by up to 1.5 s in the stream case, so other
+work on the machine moves these numbers by 10 to 15%.
+
+16-token request sent 50 ms into a 22.5K prefill (`prefill`):
+
+| | V3 (0) | 0.25 | 0.5 | 1.0 | Python |
+|---|---|---|---|---|---|
+| Short request: first token | 674 ms | 680 ms | 661 ms | 663 ms | 3,862 ms |
+| Short request: done | 7,305 ms | 1,494 ms | 900 ms | 893 ms | 4,361 ms |
+| Long prompt: first token | 7,202 ms | 7,574 ms | 7,702 ms | 7,497 ms | 3,926 ms |
+
+22.5K prompt sent while a 1,024-token request streams (`stream`):
+
+| | V3 (0) | 0.25 | 0.5 | 1.0 | Python |
+|---|---|---|---|---|---|
+| Long prompt: first token | 7,505 ms | 9,654 ms | 11,844 ms | 13,702 ms | 4,771 ms |
+| Stream tokens until then | 12 | 101 | 193 | 374 | 8 |
+| Longest gap in the stream | 968 ms | 936 ms | 1,148 ms | 967 ms | 1,005 ms |
+
+A short request now finishes in 0.9 s at 0.5 instead of 7.3 s, five times sooner than on
+Python's server, for 0.3 to 0.5 s on the long prompt it ran beside: once it is done the
+prefill runs alone again. The cost lands when the other request keeps decoding: a stream
+already running gets 16 tokens a second instead of 1.6 at 0.5, and the long prompt
+beside it waits about 1.5 times as long (1.3 times at 0.25, 1.8 times at 1.0). The
+longest gap stays one prefill chunk, about a second for the last chunks of a 22K prompt,
+whatever the ratio: only smaller chunks or a faster prefill (phase 5) shorten it.
+Python's server behaves as V3 does once a stream runs (8 tokens in 4.8 s), and prefills
+whole otherwise. The default is 0.5, the smallest ratio measured at which the short
+request finishes in one decode window; 1.0 only lengthens the long prompt's wait.
+
 ## 6. Operating rules for the port
 
 - Parity runs load one extra copy of a model on MP-M5 at a time, only with the user's
@@ -339,3 +901,91 @@ The Rust port runs on the mlx-rs fork. The Python runs used the runtime venv's M
 - Builds use `CARGO_TARGET_DIR=rust/target` (the global `~/.cargo-target` mixes crates
   of the same name), and `df -h` is checked before heavy builds.
 - No AI attribution in branches, commits or PRs; Conventional Commits.
+
+## 7. Profiling and performance work
+
+Every phase measures, not only the last. Profiling here is never CPU sampling alone. The
+forward pass runs on the GPU, and the first-token gap the study traced (section 9.3 of
+`docs/plans/2026-12-11-rust-port-optimization.md`) was SSD page-ins of the n-gram table.
+A CPU sampler shows that only as time inside `Ple::forward`. So a profile is at least a
+CPU sample plus a Metal System Trace, with the page-in count of any step that reads the
+memory-mapped table or weights.
+
+### Tools on these Macs (macOS on Apple silicon)
+
+| Need | Tool | On MP-M5 |
+|---|---|---|
+| CPU time by function, flamegraphs | `samply record` on the release binary. The release profile keeps symbols (`strip = "none"`); `CARGO_PROFILE_RELEASE_DEBUG=line-tables-only` adds line numbers | installed |
+| GPU time: command buffers, kernel durations, gaps | Instruments' Metal System Trace: `xcrun xctrace record --template 'Metal System Trace' --launch -- <binary> ...`, or `cargo instruments` | installed |
+| Page faults, file I/O, peak memory | Page-ins per request, from `vm_stat` read around each request (the study's `first_touch_probe.py`). For a whole process: `/usr/bin/time -l` (page-ins, peak RSS) and xctrace's System Trace (virtual-memory faults) and File Activity templates | installed |
+| Micro-benchmarks of CPU-side functions | Criterion benches in each crate's `benches/` (dev-dependencies), for the PLE hashing and gather, the encoder, sampling and the scheduler | to add |
+| Whole-binary before/after timing | `hyperfine` over `mtplx-rs` subcommands | to install |
+| Heap allocations, peak heap | `dhat-rs` behind a `dhat-heap` cargo feature, off by default | to add |
+| Stalls in the server's async lanes | `tracing` spans on the engine thread and HTTP handlers; `tokio-console` only if the spans show a stall | to add |
+| End-to-end decode and prefill against Python, and one request's slice of a profile | The study's harness, `scripts/bench/qwen4_port/` on `feat/rust-port-optimization` (73964ea8): `bench_port_fixes.py`, `first_touch_probe.py`, and `samply_window.py`, which totals a samply profile over one request's time window | to bring into this branch |
+
+perf, Hotspot, Cachegrind, Callgrind, heaptrack, bytehound and Valgrind run only on Linux,
+so they are not used. cargo-flamegraph needs dtrace and sudo on macOS; samply covers the
+same profiles without them.
+
+### The protocol for a change on a hot path
+
+1. **Baseline:** on the current head, measure the numbers the change aims at, with the
+   same pack and prompts. Every phase profiles twice, on a cold and on a warm page cache,
+   because the n-gram table makes them differ by seconds. A cold run uses prompt text the
+   process has not seen, as the study's first-touch probe does, so the table rows it
+   needs are not yet paged in. One 49 GB model load is enough to push the table out of
+   the cache.
+2. **Profile after:** the same measurement, plus a samply profile, plus a Metal System
+   Trace for GPU work. Trace files stay in scratch space, not the repository; their
+   numbers go in the results section.
+3. **Keep or revert:** the change stays only when its gain is beyond run-to-run noise
+   (medians of at least five runs, interleaved with the baseline binary) and the
+   exact-token checks pass: `mtplx-rs parity` against the stock-arm reference, and
+   `mtplx-rs concurrency` for engine changes.
+4. **Record:** the phase's results section gets one row per metric: baseline, after,
+   number of runs, load average, pack and Mac.
+
+Profiling runs are model loads and follow section 6: one copy at a time on MP-M5,
+gated on free memory, and nothing on MP-M2 without the user's yes to pause production.
+
+### The study and its harness
+
+- **The study is finished; its outputs are fixed deliverables.** rust-port-optimize's task
+  is done and pushed:
+  - the report, `docs/plans/2026-12-11-rust-port-optimization.md`;
+  - its ranked list (section 5) and per-Mac configurations (section 6);
+  - the harness.
+
+  It does no further runs. Later end-to-end numbers are taken by whoever needs them,
+  which in practice is the port. The port also owns all profiling inside its code and
+  phase 8.
+- **The harness comes into this branch.** Bring `scripts/bench/qwen4_port/` over from
+  73964ea8 so it is versioned with the port. Run it from the repository root with the
+  runtime venv's Python; its Python arms import that checkout's `mtplx`. A typical call:
+
+  ```bash
+  python scripts/bench/qwen4_port/bench_port_fixes.py --pack ~/.mtplx/models/<pack> \
+      --bin head=<bin> --bin "head_mtp3=<bin>::--mtp-depth 3" \
+      --bin "head_block8=<bin>::--block-width 8" \
+      --python python_stock=rust/tools/parity/stock.env --python python_default=<empty file> \
+      --rounds 3 --quiet-load 18 --out <results.json>
+  ```
+
+  - **Variants:** a `--bin` is `label=binary[::args]`. After `::`, `KEY=VALUE` tokens
+    become environment variables and the rest are `serve` arguments.
+  - **First-token numbers:** add `--long-prompt-tokens <list> --warm-repeat
+    --short-tokens 16 --long-tokens 16`.
+  - **Gate:** it waits while any process matching `mtplx-rs <subcommand>`,
+    `rust/tools/parity/`, `reference.py` or `qwen4_port/bench_` runs, the port's own
+    included. It also needs 40% of memory free and the GPU under 15% busy. Watch the
+    driver by its PID.
+  - **Port:** each variant is served on port 8095.
+- **A gap to close before comparing past 2K tokens.** The harness's Python arms run
+  `generate_ar` in-process, not the Python server. That is fine for decode and for
+  prompts up to 2K, but at 22.5K `generate_ar` took 26 s where the server took 3.9 s. For
+  server-to-server numbers past 2K, add a variant that starts
+  `python -m mtplx.server.openai` on a port and reuses the same HTTP client.
+- **Model loads:** a session that loads a model on MP-M5 tells the others first and
+  messages "done" once its copy is gone. On MP-M2, every production pause needs the
+  user's own yes, each time.

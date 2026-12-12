@@ -4,7 +4,7 @@
 use mtplx_mlx::mlx_rs::Array;
 use mtplx_mlx::mlx_rs::ops::indexing::{IndexOp, take_along_axis, take_axis};
 use mtplx_mlx::mlx_rs::ops::{argpartition_axis, argsort_axis, sigmoid, softmax_axis, sum_axis};
-use mtplx_mlx::{QuantizedLinear, QuantizedSwitch, swiglu};
+use mtplx_mlx::{QuantizedLinear, QuantizedSwitch, RowStable, swiglu};
 
 use crate::weights::Weights;
 use crate::{Error, Result};
@@ -53,26 +53,54 @@ impl SparseMoe {
     ///
     /// Fails when MLX rejects a shape.
     pub fn forward(&self, x: &Array) -> Result<Array> {
-        let gates = softmax_axis(self.gate.forward(x)?, -1, true)?;
+        self.forward_observed(x, &mut |_, _| {})
+    }
+
+    /// [`SparseMoe::forward`], handing `observe` the router logits
+    /// (`router`), the chosen experts (`inds`), every expert's output before
+    /// weighting (`routed`, `[B, S, k, D]`), the shared expert's output
+    /// (`shared_mlp`) and its gate logit (`shared_gate`).
+    ///
+    /// # Errors
+    ///
+    /// As [`SparseMoe::forward`].
+    pub fn forward_observed(
+        &self,
+        x: &Array,
+        observe: &mut dyn FnMut(&str, &Array),
+    ) -> Result<Array> {
+        let router_logits = self.gate.forward(x)?;
+        observe("router", &router_logits);
+        let gates = softmax_axis(router_logits, -1, true)?;
         let k = self.top_k;
         let inds = argpartition_axis(&gates, -k, -1)?.index((.., .., -k..));
+        observe("inds", &inds);
         let scores = take_along_axis(&gates, &inds, -1)?;
         let scores = scores.divide(sum_axis(&scores, -1, true)?)?;
         let routed = self.switch_glu(x, &inds)?;
+        observe("routed", &routed);
         let routed = sum_axis(routed.multiply(scores.expand_dims(-1)?)?, -2, false)?;
         let shared = self.shared_down_proj.forward(&swiglu(
             &self.shared_gate_proj.forward(x)?,
             &self.shared_up_proj.forward(x)?,
         )?)?;
-        let shared = sigmoid(self.shared_expert_gate.forward(x)?)?.multiply(&shared)?;
+        observe("shared_mlp", &shared);
+        let shared_gate = self.shared_expert_gate.forward(x)?;
+        observe("shared_gate", &shared_gate);
+        let shared = sigmoid(&shared_gate)?.multiply(&shared)?;
         Ok(routed.add(&shared)?)
     }
 
     /// `SwitchGLU.__call__(x, indices)`: `[B, S, D]` and `[B, S, k]` to `[B, S, k, D]`.
+    ///
+    /// Under [`RowStable`] it keeps the unsorted call at any width: that
+    /// computes every (row, expert) pair on its own, as a one-row decode does,
+    /// where the expert-sorted call (from 64 routes, the block drafter's 8-row
+    /// verify) multiplies the rows of an expert together.
     fn switch_glu(&self, x: &Array, indices: &Array) -> Result<Array> {
         let x = x.expand_dims(-2)?.expand_dims(-3)?;
         let routes = indices.size();
-        if routes < SORT_MIN_ROUTES {
+        if routes < SORT_MIN_ROUTES || RowStable::active() {
             let up = self.up_proj.forward(&x, indices, false)?;
             let gate = self.gate_proj.forward(&x, indices, false)?;
             let out = self

@@ -1,0 +1,709 @@
+//! The pack's `DFlash2` block drafter (`block_drafter/`): `BlockDrafter` of
+//! `mtplx/block_draft/model.py` on its plain-op path, quantized at load as
+//! `load_or_cached_block_drafter` does (affine, 4 bits, 64 columns a group, the
+//! gated convolutions and the selector left in BF16).
+//!
+//! The drafter reads five taps of the trunk at every committed position (each
+//! tap is the mixed attention input of the layer after a tap layer), keeps a
+//! key/value ring of them per drafter layer, and proposes a block from the
+//! last emitted token (the anchor) and seven `<|MASK|>` tokens: five layers of
+//! attention over the ring and the block, each sublayer wrapped in a gated
+//! causal convolution, then the trunk's `lm_head` on the seven mask rows, the
+//! top 16 candidates of each row, a pairwise selector that rescores every
+//! candidate after every candidate of the row before, and a greedy walk over
+//! that table. The drafter decides only how many tokens a round verifies:
+//! every emitted token is still a trunk argmax.
+
+use std::collections::HashMap;
+use std::path::Path;
+
+use mtplx_mlx::mlx_rs::fast::{
+    ScaledDotProductAttentionMask, rms_norm, rope, scaled_dot_product_attention,
+};
+use mtplx_mlx::mlx_rs::ops::indexing::{IndexOp, take_along_axis, take_axis};
+use mtplx_mlx::mlx_rs::ops::{
+    QuantizationMode, QuantizeOptions, arange, argpartition_axis, broadcast_to, concatenate, le,
+    lt, matmul, quantize, zeros_dtype,
+};
+use mtplx_mlx::mlx_rs::transforms::eval;
+use mtplx_mlx::mlx_rs::{Array, Dtype};
+use mtplx_mlx::{DenseLinear, QuantizedLinear, narrow, silu};
+use serde::Deserialize;
+
+use crate::attention::KvCache;
+use crate::gdn::inv_sqrt;
+use crate::{Error, Result};
+
+/// Bits of the drafter's quantized projections (`MTPLX_BLOCK_DRAFTER_BITS`
+/// default).
+const QUANT_BITS: i32 = 4;
+/// Columns per quantization group (`MTPLX_BLOCK_DRAFTER_GROUP_SIZE` default).
+const QUANT_GROUP: i32 = 64;
+
+/// `block_drafter/config.json`, the fields the drafter reads.
+#[derive(Debug, Clone, Deserialize)]
+struct RawConfig {
+    hidden_size: i32,
+    num_hidden_layers: usize,
+    num_attention_heads: i32,
+    num_key_value_heads: i32,
+    head_dim: i32,
+    rms_norm_eps: f64,
+    rope_theta: f64,
+    #[serde(default)]
+    partial_rotary_factor: Option<f64>,
+    #[serde(default)]
+    sliding_window: Option<i32>,
+    layer_types: Vec<String>,
+    #[serde(default)]
+    is_causal: Option<bool>,
+    dflash_config: DflashConfig,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct DflashConfig {
+    block_size: usize,
+    target_layer_ids: Vec<usize>,
+    mask_token_id: i64,
+    conv_kernel_size: i32,
+    conv_group_size: i32,
+    selector_top_k: i32,
+    #[serde(default)]
+    output_multiplier: Option<f64>,
+    #[serde(default)]
+    final_logit_softcapping: Option<f64>,
+    #[serde(default)]
+    projector_type: Option<String>,
+}
+
+/// The drafter's shape, from its config.
+#[derive(Debug, Clone)]
+pub struct BlockSpec {
+    /// Rows a proposal block has: the anchor and `block_size - 1` masks.
+    pub block_size: usize,
+    /// Trunk layers whose next layer's attention input is a tap, in order.
+    pub tap_layers: Vec<usize>,
+    /// The `<|MASK|>` token id.
+    pub mask_token: i64,
+    /// The drafter's width, which must be the trunk's.
+    pub(crate) hidden: i32,
+    heads: i32,
+    kv_heads: i32,
+    head_dim: i32,
+    eps: f32,
+    rope_base: f32,
+    /// Each layer's attention window (`None` attends to the whole ring).
+    windows: Vec<Option<i32>>,
+    conv_kernel: i32,
+    conv_group: i32,
+    top_k: i32,
+}
+
+impl BlockSpec {
+    fn read(dir: &Path) -> Result<Self> {
+        let path = dir.join("config.json");
+        let text = std::fs::read_to_string(&path).map_err(|source| Error::Io {
+            path: path.display().to_string(),
+            source,
+        })?;
+        let raw: RawConfig = serde_json::from_str(&text)
+            .map_err(|e| Error::Config(format!("{}: {e}", path.display())))?;
+        let d = &raw.dflash_config;
+        let unsupported =
+            |what: &str| Err(Error::Unsupported(format!("a block drafter with {what}")));
+        if raw.is_causal == Some(false) {
+            return unsupported("non-causal blocks");
+        }
+        if raw
+            .partial_rotary_factor
+            .is_some_and(|f| (f - 1.0).abs() > f64::EPSILON)
+        {
+            return unsupported("partial RoPE");
+        }
+        if d.output_multiplier
+            .is_some_and(|m| (m - 1.0).abs() > f64::EPSILON)
+            || d.final_logit_softcapping.is_some()
+            || d.projector_type.is_some()
+        {
+            return unsupported("an output multiplier, softcap or projector");
+        }
+        if raw.layer_types.len() != raw.num_hidden_layers {
+            return Err(Error::Config(format!(
+                "{}: {} layer types for {} layers",
+                path.display(),
+                raw.layer_types.len(),
+                raw.num_hidden_layers
+            )));
+        }
+        let windows = raw
+            .layer_types
+            .iter()
+            .map(|kind| match kind.as_str() {
+                "sliding_attention" => raw
+                    .sliding_window
+                    .map(Some)
+                    .ok_or_else(|| Error::Config("a sliding layer without a window".into())),
+                "full_attention" => Ok(None),
+                other => Err(Error::Unsupported(format!("drafter layer type {other:?}"))),
+            })
+            .collect::<Result<Vec<_>>>()?;
+        if d.block_size < 2 {
+            return Err(Error::Config(format!("block size {}", d.block_size)));
+        }
+        Ok(Self {
+            block_size: d.block_size,
+            tap_layers: d.target_layer_ids.clone(),
+            mask_token: d.mask_token_id,
+            hidden: raw.hidden_size,
+            heads: raw.num_attention_heads,
+            kv_heads: raw.num_key_value_heads,
+            head_dim: raw.head_dim,
+            eps: narrow(raw.rms_norm_eps),
+            rope_base: narrow(raw.rope_theta),
+            windows,
+            conv_kernel: d.conv_kernel_size,
+            conv_group: d.conv_group_size,
+            top_k: d.selector_top_k,
+        })
+    }
+
+    /// `x.reshape(1, rows, heads, head_dim).transpose(0, 2, 1, 3)`.
+    fn split(&self, x: &Array, heads: i32) -> Result<Array> {
+        let rows = x.shape()[1];
+        Ok(x.reshape(&[1, rows, heads, self.head_dim])?
+            .transpose_axes(&[0, 2, 1, 3])?)
+    }
+
+    /// `mx.fast.rope(x, head_dim, traditional=False, base, scale=1.0, offset)`.
+    fn rope(&self, x: &Array, position: i32) -> Result<Array> {
+        Ok(rope(
+            x,
+            self.head_dim,
+            false,
+            self.rope_base,
+            1.0,
+            position,
+            None,
+        )?)
+    }
+}
+
+/// The drafter's tensors by checkpoint name (without a `model.` prefix).
+struct Tensors(HashMap<String, Array>);
+
+impl Tensors {
+    fn take(&mut self, name: &str) -> Result<Array> {
+        self.0
+            .remove(name)
+            .ok_or_else(|| Error::MissingTensor(format!("block_drafter/{name}")))
+    }
+
+    fn dense(&mut self, module: &str) -> Result<DenseLinear> {
+        Ok(DenseLinear {
+            weight: self.take(&format!("{module}.weight"))?,
+        })
+    }
+
+    /// The linear at `module`, quantized as `nn.quantize` does it.
+    fn quantized(&mut self, module: &str) -> Result<QuantizedLinear> {
+        let dense = self.take(&format!("{module}.weight"))?;
+        let (weight, scales, biases) = quantize(
+            &dense,
+            QuantizeOptions {
+                mode: QuantizationMode::Affine,
+                group_size: Some(QUANT_GROUP),
+                bits: Some(QUANT_BITS),
+            },
+        )?;
+        let biases = biases.ok_or_else(|| Error::Config(format!("{module}: no affine biases")))?;
+        Ok(QuantizedLinear {
+            weight,
+            scales,
+            biases,
+            group_size: QUANT_GROUP,
+            bits: QUANT_BITS,
+        })
+    }
+}
+
+/// `_ContextAttention`: grouped-query attention over the ring and the block.
+struct DraftAttention {
+    q_proj: QuantizedLinear,
+    k_proj: QuantizedLinear,
+    v_proj: QuantizedLinear,
+    o_proj: QuantizedLinear,
+    q_norm: Array,
+    k_norm: Array,
+}
+
+impl DraftAttention {
+    /// `key_value(x, position)`: normed, roped keys and the values `[1,
+    /// kv_heads, rows, head_dim]`.
+    fn key_value(&self, spec: &BlockSpec, x: &Array, position: i32) -> Result<(Array, Array)> {
+        let keys = spec.split(&self.k_proj.forward(x)?, spec.kv_heads)?;
+        let keys = spec.rope(&rms_norm(&keys, Some(&self.k_norm), spec.eps)?, position)?;
+        let values = spec.split(&self.v_proj.forward(x)?, spec.kv_heads)?;
+        Ok((keys, values))
+    }
+
+    fn forward(
+        &self,
+        spec: &BlockSpec,
+        x: &Array,
+        context: Option<&(Array, Array)>,
+        position: i32,
+        mask: &Array,
+    ) -> Result<Array> {
+        let rows = x.shape()[1];
+        let queries = spec.split(&self.q_proj.forward(x)?, spec.heads)?;
+        let queries = spec.rope(&rms_norm(&queries, Some(&self.q_norm), spec.eps)?, position)?;
+        let (mut keys, mut values) = self.key_value(spec, x, position)?;
+        if let Some((context_keys, context_values)) = context {
+            keys = concatenate(&[context_keys, &keys], 2)?;
+            values = concatenate(&[context_values, &values], 2)?;
+        }
+        let out = scaled_dot_product_attention(
+            &queries,
+            &keys,
+            &values,
+            narrow(inv_sqrt(spec.head_dim)),
+            ScaledDotProductAttentionMask::Array(mask),
+            None,
+        )?;
+        let out = out.transpose_axes(&[0, 2, 1, 3])?.reshape(&[1, rows, -1])?;
+        Ok(self.o_proj.forward(&out)?)
+    }
+}
+
+/// `_GatedConv`: a causal convolution over the block's rows on both sides of
+/// a sublayer, with a learned per-channel kernel plus one predicted from the
+/// sublayer's input and shared by each group of channels.
+struct GatedConv {
+    /// `[2 sides, kernel, width]`.
+    base: Array,
+    dynamic: DenseLinear,
+}
+
+impl GatedConv {
+    /// `kernels(x)`: `[rows, 2, kernel, width / group]`.
+    fn kernels(&self, spec: &BlockSpec, x: &Array) -> Result<Array> {
+        let (rows, width) = (x.shape()[1], x.shape()[2]);
+        Ok(self.dynamic.forward(x)?.reshape(&[
+            rows,
+            2,
+            spec.conv_kernel,
+            width / spec.conv_group,
+        ])?)
+    }
+
+    /// `convolve(x, kernels, side)`: `sum_o (base[side, o] + per_channel) *
+    /// x[t - o]`, each product in the stream dtype, summed in f32.
+    fn convolve(&self, spec: &BlockSpec, x: &Array, kernels: &Array, side: i32) -> Result<Array> {
+        let (rows, width) = (x.shape()[1], x.shape()[2]);
+        let mut sum: Option<Array> = None;
+        for offset in 0..spec.conv_kernel {
+            let shifted = if offset == 0 {
+                x.clone()
+            } else if offset >= rows {
+                zeros_dtype(x.shape(), x.dtype())?
+            } else {
+                let pad = zeros_dtype(&[1, offset, width], x.dtype())?;
+                concatenate(&[&pad, &x.index((.., ..rows - offset, ..))], 1)?
+            };
+            // `mx.repeat(kernels[:, side, offset], group, axis=-1)`.
+            let per_group = kernels.index((.., side, offset, ..));
+            let groups = per_group.shape()[1];
+            let per_channel =
+                broadcast_to(per_group.expand_dims(-1)?, &[rows, groups, spec.conv_group])?
+                    .reshape(&[rows, width])?;
+            let weight = self.base.index((side, offset, ..)).add(&per_channel)?;
+            let term = weight.multiply(&shifted)?.as_dtype(Dtype::Float32)?;
+            sum = Some(match sum {
+                Some(acc) => acc.add(&term)?,
+                None => term,
+            });
+        }
+        let sum = sum.ok_or_else(|| Error::Config("a convolution kernel of 0".into()))?;
+        Ok(sum.as_dtype(x.dtype())?)
+    }
+}
+
+/// `_DrafterLayer`.
+struct DraftLayer {
+    attn: DraftAttention,
+    gate_proj: QuantizedLinear,
+    up_proj: QuantizedLinear,
+    down_proj: QuantizedLinear,
+    input_norm: Array,
+    post_norm: Array,
+    attention_conv: GatedConv,
+    mlp_conv: GatedConv,
+}
+
+impl DraftLayer {
+    fn load(tensors: &mut Tensors, index: usize) -> Result<Self> {
+        let base = format!("layers.{index}");
+        let conv = |tensors: &mut Tensors, name: &str| -> Result<GatedConv> {
+            Ok(GatedConv {
+                base: tensors.take(&format!("{base}.{name}.base_kernel"))?,
+                dynamic: tensors.dense(&format!("{base}.{name}.kernel_projection"))?,
+            })
+        };
+        Ok(Self {
+            attn: DraftAttention {
+                q_proj: tensors.quantized(&format!("{base}.self_attn.q_proj"))?,
+                k_proj: tensors.quantized(&format!("{base}.self_attn.k_proj"))?,
+                v_proj: tensors.quantized(&format!("{base}.self_attn.v_proj"))?,
+                o_proj: tensors.quantized(&format!("{base}.self_attn.o_proj"))?,
+                q_norm: tensors.take(&format!("{base}.self_attn.q_norm.weight"))?,
+                k_norm: tensors.take(&format!("{base}.self_attn.k_norm.weight"))?,
+            },
+            gate_proj: tensors.quantized(&format!("{base}.mlp.gate_proj"))?,
+            up_proj: tensors.quantized(&format!("{base}.mlp.up_proj"))?,
+            down_proj: tensors.quantized(&format!("{base}.mlp.down_proj"))?,
+            input_norm: tensors.take(&format!("{base}.input_layernorm.weight"))?,
+            post_norm: tensors.take(&format!("{base}.post_attention_layernorm.weight"))?,
+            attention_conv: conv(tensors, "attention_conv")?,
+            mlp_conv: conv(tensors, "mlp_conv")?,
+        })
+    }
+
+    /// `_sublayer`: the convolution's side 0, the body, then its side 1, with
+    /// kernels predicted from the sublayer's input.
+    fn sublayer(
+        spec: &BlockSpec,
+        conv: &GatedConv,
+        x: &Array,
+        body: impl FnOnce(&Array) -> Result<Array>,
+    ) -> Result<Array> {
+        let kernels = conv.kernels(spec, x)?;
+        let inner = body(&conv.convolve(spec, x, &kernels, 0)?)?;
+        conv.convolve(spec, &inner, &kernels, 1)
+    }
+
+    /// `x` is the layer's normed input, `residual` the stream it adds to.
+    fn forward(
+        &self,
+        spec: &BlockSpec,
+        x: &Array,
+        residual: &Array,
+        context: Option<&(Array, Array)>,
+        position: i32,
+        mask: &Array,
+    ) -> Result<Array> {
+        let attended = Self::sublayer(spec, &self.attention_conv, x, |y| {
+            self.attn.forward(spec, y, context, position, mask)
+        })?;
+        let h = residual.add(&attended)?;
+        let normed = rms_norm(&h, Some(&self.post_norm), spec.eps)?;
+        let mlp = Self::sublayer(spec, &self.mlp_conv, &normed, |y| {
+            let gate = silu(&self.gate_proj.forward(y)?)?;
+            let up = self.up_proj.forward(y)?;
+            Ok(self.down_proj.forward(&gate.multiply(&up)?)?)
+        })?;
+        Ok(h.add(&mlp)?)
+    }
+}
+
+/// The drafter's context: per drafter layer, the keys and values of every
+/// committed position the trunk has tapped, `0 .. end`.
+///
+/// Python's `ContextRing` drops positions that fall out of the widest window;
+/// the trunk's dense attention path serves at most one window of context, so
+/// this ring never needs to.
+pub struct DraftRing {
+    layers: Vec<KvCache>,
+    end: i32,
+}
+
+impl DraftRing {
+    /// Positions observed: the next one is the anchor's.
+    #[must_use]
+    pub fn end(&self) -> i32 {
+        self.end
+    }
+
+    /// The arrays the ring holds, to evaluate with a step.
+    pub fn arrays(&self) -> impl Iterator<Item = &Array> {
+        self.layers
+            .iter()
+            .flat_map(|kv| [kv.keys.as_ref(), kv.values.as_ref()])
+            .flatten()
+    }
+}
+
+/// The `DFlash2` drafter's weights.
+pub(crate) struct BlockDrafter {
+    pub(crate) spec: BlockSpec,
+    fc: QuantizedLinear,
+    hidden_norm: Array,
+    layers: Vec<DraftLayer>,
+    norm: Array,
+    row_projection: DenseLinear,
+    sender_codes: Array,
+    candidate_codes: Array,
+    dtype: Dtype,
+}
+
+impl BlockDrafter {
+    /// Load the drafter in `dir` and quantize its projections; every tensor
+    /// is resident when this returns.
+    pub(crate) fn load(dir: &Path) -> Result<Self> {
+        let spec = BlockSpec::read(dir)?;
+        let path = dir.join("model.safetensors");
+        let loaded = Array::load_safetensors(&path)
+            .map_err(|e| Error::Config(format!("{}: {e}", path.display())))?;
+        let mut tensors = Tensors(
+            loaded
+                .into_iter()
+                .map(|(name, array)| {
+                    let name = name
+                        .strip_prefix("model.")
+                        .map_or(name.clone(), str::to_owned);
+                    (name, array)
+                })
+                .collect(),
+        );
+        let hidden_norm = tensors.take("hidden_norm.weight")?;
+        let dtype = hidden_norm.dtype();
+        let layers = (0..spec.windows.len())
+            .map(|index| DraftLayer::load(&mut tensors, index))
+            .collect::<Result<Vec<_>>>()?;
+        let drafter = Self {
+            fc: tensors.quantized("fc")?,
+            hidden_norm,
+            layers,
+            norm: tensors.take("norm.weight")?,
+            row_projection: tensors.dense("candidate_selector.hidden_projection")?,
+            sender_codes: tensors.take("candidate_selector.predecessor_codebook")?,
+            candidate_codes: tensors.take("candidate_selector.successor_codebook")?,
+            dtype,
+            spec,
+        };
+        let mut left: Vec<&String> = tensors.0.keys().collect();
+        if !left.is_empty() {
+            left.sort_unstable();
+            return Err(Error::Unsupported(format!(
+                "block drafter tensors this port does not read: {left:?}"
+            )));
+        }
+        eval(drafter.arrays())?;
+        Ok(drafter)
+    }
+
+    fn arrays(&self) -> Vec<&Array> {
+        let mut arrays = vec![
+            &self.fc.weight,
+            &self.fc.scales,
+            &self.fc.biases,
+            &self.hidden_norm,
+            &self.norm,
+            &self.row_projection.weight,
+            &self.sender_codes,
+            &self.candidate_codes,
+        ];
+        for layer in &self.layers {
+            for q in [
+                &layer.attn.q_proj,
+                &layer.attn.k_proj,
+                &layer.attn.v_proj,
+                &layer.attn.o_proj,
+                &layer.gate_proj,
+                &layer.up_proj,
+                &layer.down_proj,
+            ] {
+                arrays.extend([&q.weight, &q.scales, &q.biases]);
+            }
+            arrays.extend([
+                &layer.attn.q_norm,
+                &layer.attn.k_norm,
+                &layer.input_norm,
+                &layer.post_norm,
+                &layer.attention_conv.base,
+                &layer.attention_conv.dynamic.weight,
+                &layer.mlp_conv.base,
+                &layer.mlp_conv.dynamic.weight,
+            ]);
+        }
+        arrays
+    }
+
+    /// An empty ring for one generation.
+    pub(crate) fn new_ring(&self) -> DraftRing {
+        DraftRing {
+            layers: self.layers.iter().map(|_| KvCache::default()).collect(),
+            end: 0,
+        }
+    }
+
+    /// `observe`: add the committed positions `position ..` (their taps
+    /// `[.., taps * hidden]`, one row each) to `ring`.
+    pub(crate) fn observe(&self, ring: &mut DraftRing, taps: &Array, position: i32) -> Result<()> {
+        if position != ring.end {
+            return Err(Error::Config(format!(
+                "observe at {position}; the ring ends at {}",
+                ring.end
+            )));
+        }
+        let width = taps.shape().last().copied().unwrap_or(0);
+        let taps = taps.reshape(&[1, -1, width])?;
+        let taps = if taps.dtype() == self.dtype {
+            taps
+        } else {
+            taps.as_dtype(self.dtype)?
+        };
+        let rows = taps.shape()[1];
+        let context = rms_norm(
+            &self.fc.forward(&taps)?,
+            Some(&self.hidden_norm),
+            self.spec.eps,
+        )?;
+        for (layer, kv) in self.layers.iter().zip(&mut ring.layers) {
+            let (keys, values) = layer.attn.key_value(&self.spec, &context, position)?;
+            kv.update_and_fetch(&keys, &values)?;
+        }
+        ring.end = position + rows;
+        Ok(())
+    }
+
+    /// The ring keys and values layer `index` reads for a block at
+    /// `position`, and its mask `[1, 1, rows, context + rows]` (`_mask`).
+    fn context(
+        &self,
+        index: usize,
+        ring: &DraftRing,
+        position: i32,
+        rows: i32,
+    ) -> Result<(Option<(Array, Array)>, Array)> {
+        let block = arange::<_, i32>(0, rows, 1)?;
+        let sees_block = le(&block.expand_dims(0)?, &block.expand_dims(-1)?)?;
+        let kv = &ring.layers[index];
+        let window = self.spec.windows[index];
+        let held = ring.end;
+        let skip = window.map_or(0, |w| (position - (w - 1)).clamp(0, held));
+        let (Some(keys), Some(values)) = (kv.keys.as_ref(), kv.values.as_ref()) else {
+            return Ok((None, sees_block.expand_dims(0)?.expand_dims(0)?));
+        };
+        if held - skip <= 0 {
+            return Ok((None, sees_block.expand_dims(0)?.expand_dims(0)?));
+        }
+        let context = (
+            keys.index((.., .., skip..held, ..)),
+            values.index((.., .., skip..held, ..)),
+        );
+        let sees_context = match window {
+            Some(w) => {
+                let row_pos = arange::<_, i32>(position, position + rows, 1)?.expand_dims(-1)?;
+                let context_pos = arange::<_, i32>(skip, held, 1)?.expand_dims(0)?;
+                lt(&row_pos.subtract(&context_pos)?, Array::from_int(w))?
+            }
+            None => broadcast_to(Array::from_bool(true), &[rows, held - skip])?,
+        };
+        let mask = concatenate(&[&sees_context, &sees_block], 1)?;
+        Ok((Some(context), mask.expand_dims(0)?.expand_dims(0)?))
+    }
+
+    /// The block's final-normed rows after the anchor, `[block_size - 1,
+    /// hidden]`, for `embedded` (`[1, block_size, hidden]`, the anchor and
+    /// the masks at `ring.end ..`).
+    pub(crate) fn rows(&self, ring: &DraftRing, embedded: &Array) -> Result<Array> {
+        let position = ring.end;
+        let h = if embedded.dtype() == self.dtype {
+            embedded.clone()
+        } else {
+            embedded.as_dtype(self.dtype)?
+        };
+        let rows = h.shape()[1];
+        let first = self
+            .layers
+            .first()
+            .ok_or_else(|| Error::Config("a drafter without layers".into()))?;
+        let mut x = rms_norm(&h, Some(&first.input_norm), self.spec.eps)?;
+        let mut residual = h;
+        for (index, layer) in self.layers.iter().enumerate() {
+            let (context, mask) = self.context(index, ring, position, rows)?;
+            let out =
+                layer.forward(&self.spec, &x, &residual, context.as_ref(), position, &mask)?;
+            let next_norm = self
+                .layers
+                .get(index + 1)
+                .map_or(&self.norm, |next| &next.input_norm);
+            x = rms_norm(&out, Some(next_norm), self.spec.eps)?;
+            residual = out;
+        }
+        Ok(x.index((0, 1..)))
+    }
+
+    /// The pairwise selection after the head scored `rows` as `logits`
+    /// (`[n, vocab]`): the top candidates of each row, the transition table
+    /// `[n, K, K]`, and the greedy walk over it from `anchor`; return the `n`
+    /// drafts.
+    pub(crate) fn select(&self, rows: &Array, logits: &Array, anchor: i64) -> Result<Vec<i64>> {
+        let k = self.spec.top_k;
+        let candidates =
+            argpartition_axis(logits.as_dtype(Dtype::Float32)?.negative()?, k - 1, -1)?
+                .index((.., ..k));
+        let n = candidates.shape()[0];
+        let anchor =
+            u32::try_from(anchor).map_err(|_| Error::Config(format!("anchor {anchor}")))?;
+        let width = usize::try_from(k).map_err(|_| Error::Config(format!("top {k}")))?;
+        let anchor_row = Array::from_slice(&vec![anchor; width], &[1, k]);
+        let senders = concatenate(&[&anchor_row, &candidates.index((..n - 1, ..))], 0)?;
+        let unary = take_along_axis(logits, &candidates, -1)?.as_dtype(Dtype::Float32)?;
+        let projected = self.row_projection.forward(rows)?;
+        let senders_side =
+            take_axis(&self.sender_codes, &senders, 0)?.multiply(projected.expand_dims(1)?)?;
+        let candidate_side = take_axis(&self.candidate_codes, &candidates, 0)?.swap_axes(1, 2)?;
+        let pair = matmul(&senders_side, &candidate_side)?;
+        let table = unary
+            .expand_dims(1)?
+            .add(pair.as_dtype(Dtype::Float32)?)?
+            .contiguous()?;
+        let candidates = candidates.contiguous()?;
+        eval([&candidates, &table])?;
+        Ok(walk(
+            candidates.as_slice::<u32>(),
+            table.as_slice::<f32>(),
+            width,
+        ))
+    }
+}
+
+/// `greedy_chain`: row 0 follows the anchor; each later row reads the
+/// transitions after the candidate picked on the row before, and picks the
+/// first highest.
+fn walk(candidates: &[u32], table: &[f32], k: usize) -> Vec<i64> {
+    let rows = candidates.len() / k.max(1);
+    let mut drafts = Vec::with_capacity(rows);
+    let mut sender = 0;
+    for row in 0..rows {
+        let start = (row * k + sender) * k;
+        let Some(scores) = table.get(start..start + k) else {
+            break;
+        };
+        let mut pick = 0;
+        for (index, &score) in scores.iter().enumerate() {
+            if score > scores[pick] {
+                pick = index;
+            }
+        }
+        drafts.push(i64::from(candidates[row * k + pick]));
+        sender = pick;
+    }
+    drafts
+}
+
+#[cfg(test)]
+mod tests {
+    use super::walk;
+
+    #[test]
+    fn walk_follows_the_picked_sender_and_takes_the_first_highest() {
+        // Two rows of two candidates. Row 0 reads sender 0: [1, 3] picks
+        // index 1 (id 11). Row 1 reads sender 1's transitions [5, 5]: the
+        // tie goes to index 0 (id 20).
+        let candidates = [10, 11, 20, 21];
+        let table = [1.0, 3.0, 9.0, 9.0, 0.0, 7.0, 5.0, 5.0];
+        assert_eq!(walk(&candidates, &table, 2), vec![11, 20]);
+    }
+}

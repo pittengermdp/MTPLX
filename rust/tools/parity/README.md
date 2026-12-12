@@ -7,11 +7,16 @@ does and compare the Rust port with it.
 | File | What it is |
 |---|---|
 | `cases.json` | The chat cases. All ten are encoded; the three marked `"model": true` are also decoded. |
+| `long_cases.py` | Writes long-prompt cases (4K, 8K and 22K tokens), the schema of `cases.json`, for the QSA checks. |
 | `encode-ref.json` | Prompt ids from Python's `encode_qwen4_chat` for every case, used by `cargo test -p mtplx-pack`. |
 | `reference.py` | Runs the Python runtime on the cases: prompt ids, greedy tokens, and optionally a top-5 logit trace and per-layer dumps. |
 | `stock.env` | Turns off the Python runtime's kernel lanes, so it runs the plain MLX graph the Rust port mirrors (the *stock arm*). |
+| `stock-mtp.env` | Sourced after `stock.env` for `reference.py --mtp-depth`: every round drafts with the MTP head, plain verify and capture-commit rollback. |
+| `stock-block.env` | Sourced after `stock.env` for `reference.py --block-width`: the block drafter's non-fused round on plain ops, one fixed width. |
 | `slice_pack.py` | Cuts a pack to its first N decoder layers, for runs that fit beside a production engine. |
 | `compare_dumps.py` | Compares per-forward layer dumps of the two runtimes, array by array. |
+| `compare_rounds.py` | Lines up the verify rounds of two traced speculative runs and measures each against the one-token rows. |
+| `compare_verify_rows.py` | Compares each row of one verify forward's dump with the one-token forward of the same token, probe by probe. |
 
 The Rust side is `mtplx-rs parity` (run the cases, write results) and
 `mtplx-rs compare` (report identical tokens, the first divergence and its logit
@@ -63,13 +68,22 @@ From the repository root, with the runtime venv's Python. `P` is the pack and
    and stop ids):
 
    ```bash
-   cd rust
-   cargo build --release -p mtplx-cli
-   ./target/release/mtplx-rs parity --pack "$P" --reference "$O/py-stock.json" \
+   # Build from rust/: cargo reads rust/.cargo/config.toml (the prebuilt MLX) from
+   # the working directory. Take the binary from cargo's own target directory: a
+   # global or CARGO_TARGET_DIR setting moves it, and a binary left in
+   # rust/target/release would then be a stale build. In a target directory that
+   # several worktrees share, release/mtplx-rs is whichever built last, so build
+   # right before a run, as this line does.
+   B="$(cd rust && cargo build --release -p mtplx-cli >&2 &&
+       cargo metadata --format-version 1 --no-deps |
+       python3 -c 'import json, sys; print(json.load(sys.stdin)["target_directory"])')/release/mtplx-rs"
+   "$B" parity --pack "$P" --reference "$O/py-stock.json" \
        --out "$O/rs.json" --max-tokens 128 --trace
-   ./target/release/mtplx-rs compare --reference "$O/py-stock.json" --candidate "$O/rs.json"
-   ./target/release/mtplx-rs compare --reference "$O/py-default.json" --candidate "$O/rs.json"
+   "$B" compare --reference "$O/py-stock.json" --candidate "$O/rs.json"
+   "$B" compare --reference "$O/py-default.json" --candidate "$O/rs.json"
    ```
+
+   The later sections use the same `$B`.
 
 `compare` prints, per case, whether the token ids are identical and, if not, the
 first divergent step, both runtimes' picks and the reference's top-1/top-2 margin
@@ -78,6 +92,178 @@ rounding; one at a wide margin points at a defect.
 
 Both processes must see the same `MLX_ENABLE_TF32` (unset in both is fine): it
 changes every f32 matmul, quantized matmul and SDPA result on M5.
+
+## Speculative decoding (phase 2)
+
+Both drafters emit only trunk argmaxes, but of rows from a multi-row verify
+forward, which MLX computes with other kernels than a one-row decode step; a
+near-tie can flip (Python's own speculative runs leave its AR output that way).
+The Rust port computes greedy verify rows row-stable (`mtplx_mlx::RowStable`):
+every projection one row at a time, attention one query row at a time and the
+experts unsorted, so each verify row is bit-identical to the one-token row and
+the output is the one-token output. `MTPLX_ROW_STABLE_GREEDY_VERIFY=0` turns it
+off, as it turns off Python's row-stable quantized projections. The Rust runs
+read the stock arm's AR file for prompts and stop ids, so `compare` against it
+shows where a run leaves the one-token output, and against the Python
+speculative file it also reports acceptance and tokens per second side by side.
+
+```bash
+# Python: the MTP head (depth 3) and the block drafter (width 8 on M5-class Macs, 4 on others)
+set -a; . rust/tools/parity/stock.env; . rust/tools/parity/stock-mtp.env; set +a
+... reference.py ... --out "$O/py-mtp3.json" --max-tokens 128 --only-model-cases --mtp-depth 3
+set -a; . rust/tools/parity/stock.env; . rust/tools/parity/stock-block.env; set +a   # a fresh shell
+... reference.py ... --out "$O/py-block8.json" --max-tokens 128 --only-model-cases --block-width 8
+# Rust
+"$B" parity --pack "$P" --reference "$O/py-stock.json" \
+    --out "$O/rs-mtp3.json" --max-tokens 128 --mtp-depth 3
+"$B" parity --pack "$P" --reference "$O/py-stock.json" \
+    --out "$O/rs-block8.json" --max-tokens 128 --block-width 8
+"$B" compare --reference "$O/py-stock.json" --candidate "$O/rs-mtp3.json"
+"$B" compare --reference "$O/py-mtp3.json" --candidate "$O/rs-mtp3.json"
+```
+
+To see why two runs part, trace both: `--trace` on `reference.py` records every
+trunk forward of a speculative run (its input ids and the top 5 of every row),
+and on `mtplx-rs parity` each emitted token's verify row and each round's verify
+input. `compare_rounds.py` lines the rounds up and measures each run against
+the one-token rows (the traced stock AR file):
+
+```bash
+... reference.py ... --out "$O/py-mtp3-trace.json" --only-model-cases --mtp-depth 3 --trace
+"$B" parity --pack "$P" --reference "$O/py-stock.json" \
+    --out "$O/rs-mtp3-trace.json" --mtp-depth 3 --trace
+python rust/tools/parity/compare_rounds.py --ar "$O/py-stock.json" \
+    --python "$O/py-mtp3-trace.json" --rust "$O/rs-mtp3-trace.json"
+```
+
+The Python block-drafter lane verifies through the text model directly, which
+the recorder does not wrap yet, so its traced run has no forwards.
+
+`mtplx-rs serve --mtp-depth 3` or `--block-width 8` puts greedy requests on the
+drafter; sampled requests keep the one-token path. `/health` reports the drafter
+and the last request's acceptance.
+
+### Verify rows against one-token rows
+
+Dumps work on the MTP path too (`--dump-dir` with `--mtp-depth`, on both sides):
+the trunk's forwards are dumped, prefill and verify, not the head's. A verify
+forward's dump also holds every row's logits as `logits_rows`. Compare its rows
+with the one-token forwards of the same tokens, from a one-token run dumped far
+enough (the forward after the prompt's last token picks the first token; each
+later one consumes the token before):
+
+```bash
+"$B" parity ... --mtp-depth 3 --case single-user --max-tokens 8 \
+    --dump-dir "$O/rs-mtp" --dump-case single-user --dump-forwards 4
+"$B" parity ... --case single-user --max-tokens 8 \
+    --dump-dir "$O/rs-ar" --dump-case single-user --dump-forwards 6
+# forward_002 is the first verify: [first token, 3 drafts]; the one-token run
+# fed those tokens in forwards 2 to 5 (while the drafts held)
+python rust/tools/parity/compare_verify_rows.py "$O/rs-mtp/forward_002.safetensors" \
+    "$O/rs-ar"/forward_00{2,3,4,5}.safetensors
+```
+
+Python's stock-arm verify is not row-stable past its quantized projections:
+its hyper-connection reads run one multi-row GEMM, and its eager verify
+computes their inject and mix gates as the compiled verifier does (MLX's fused
+sigmoid, fast exp), not as its one-token forward does (the standalone sigmoid).
+`reference.py --eager-verify-gates` puts those gates in the one-token form. With
+it, the only difference left between the two verify forwards is that GEMM: on
+the single-user case's first verify, `compare_dumps.py` finds everything exact
+up to row 2's `layer_33.mixer_in`, a hyper-connection read.
+
+## Concurrency (phase 3a)
+
+`mtplx-rs concurrency` loads the pack once, serves a results file's prompts
+through the engine thread one at a time, then all together, and fails if any
+request's tokens under concurrency differ from its solo tokens. It prints both
+runs' time to first token, total time and decode rate per request, and the
+scheduler's counts. `--copies N` serves each prompt N times in the concurrent
+run; `--stagger-ms M` submits the concurrent requests M ms apart, so later ones
+arrive while earlier ones prefill or decode. It loads one model, so the memory
+rules above apply.
+
+```bash
+"$B" concurrency --pack "$P" --prompts "$O/py-stock.json" --max-tokens 128 \
+    --copies 2 --json-out "$O/rs-concurrency.json"
+"$B" concurrency --pack "$P" --prompts "$O/py-stock.json" --max-tokens 128 \
+    --mtp-depth 3 --stagger-ms 50
+```
+
+A decode round runs its one-token lanes as one batched forward (phase 3a stage
+2a) and its MTP lanes' drafts and verify as shared forwards (stage 2b), built
+under row-stable so that each request's tokens stay its solo tokens; block
+lanes step alone.
+`--batching interleave` steps them one at a time as stage 1 did, and
+`--batching stock` runs the batch on MLX's multi-row kernels, which read each
+weight once for every lane but can round a row otherwise than alone; that run
+is expected to report mismatches. `serve` reads the same choice from
+`MTPLX_BATCHED_DECODE=0` (interleave) and `MTPLX_ROW_STABLE_BATCHED_DECODE=0`
+(stock). The run prints how many batched forwards and batched MTP rounds ran
+and the largest batch; pass `--mtp-depth 3` to check the MTP rounds.
+
+```bash
+for mode in interleave row-stable stock; do
+    "$B" concurrency --pack "$P" --prompts "$O/py-stock.json" --max-tokens 128 \
+        --copies 4 --batching "$mode" --json-out "$O/rs-batch-$mode.json"
+done
+```
+
+`latency.py` times a short request that arrives while another runs, over HTTP,
+so the Rust and Python servers are measured the same way on the same prompts:
+alone, during a long prompt's prefill (about 1,500 tokens by default; 22K with
+`--long-repeats 900`; each opens with a run-unique line, so Python's prefix cache
+cannot skip a repeat's prefill), and during another request's decode, where it
+also reports the longest gap in the running request's stream. Its `stream`
+scenario turns the question around: the long prompt arrives while another
+request streams (`--stream-tokens`, 1,024 by default), and it reports the long
+prompt's first token, how many tokens the stream got until then and the longest
+gap between them. Greedy throughout; medians of `--repeats` runs.
+
+```bash
+"$B" serve --pack "$P" --port 8091 &                  # or Python: mtplx serve ... --port 8092
+python rust/tools/parity/latency.py --url http://127.0.0.1:8091 --label rust \
+    --out "$O/latency-rust.json"
+```
+
+`serve --decode-per-prefill R` (default 0.5) lets decoding requests run between
+a long prompt's prefill chunks: after each chunk, decode rounds run for `R` times
+the chunk's time before the next chunk. 0 is Python V3's policy, one decode
+round a chunk; ratios past 2 act as 2.
+
+## Long prompts (phase 3b)
+
+Past `T // 4 > 512` (2,052 tokens) a full-attention layer (the trunk's ten and
+the MTP head's) attends to the 512 key blocks its QSA indexer scores best, plus
+its open tail. The port runs
+Python's eager selector (`_select_eager`); `stock.env` keeps the Python side on
+it (no pooled-direct scorer, no sparse prefill lane) and has it prefill the
+prompt body in the port's 2,048-row chunks (unset, Python runs the whole body
+in one forward). `stock-mtp.env` turns that chunking off again for Python's MTP
+lane, which then refuses prompts of 16,384 tokens or more, so the long MTP
+check compares the port's MTP run with its own one-token run. `long_cases.py` writes
+seeded ledger prompts of 4K, 8K and 22K tokens, each asking for three codes from
+its start, middle and end; it needs no model, only the pack's tokenizer.
+
+```bash
+PY="$HOME/Library/Application Support/MTPLX/runtime-venv/bin/python"
+"$PY" -I rust/tools/parity/long_cases.py --pack "$P" --out "$O/long-cases.json"
+set -a; . rust/tools/parity/stock.env; set +a
+PYTHONPATH=$PWD "$PY" rust/tools/parity/reference.py --pack "$P" \
+    --cases "$O/long-cases.json" --out "$O/py-long.json" --max-tokens 64
+"$B" parity --pack "$P" --reference "$O/py-long.json" --out "$O/rs-long.json" --max-tokens 64
+"$B" compare --reference "$O/py-long.json" --candidate "$O/rs-long.json"
+"$B" parity --pack "$P" --reference "$O/py-long.json" --out "$O/rs-long-mtp.json" \
+    --max-tokens 64 --mtp-depth 3
+"$B" compare --reference "$O/rs-long.json" --candidate "$O/rs-long-mtp.json"
+```
+
+`parity` prints what the load found: how many full-attention layers have a QSA
+indexer (10 of 10 on the Qwen4-35B-A3B packs, and the MTP head's with
+`--mtp-depth`) and the tensors it left unread (none). The engine serves contexts
+up to `MTPLX_CONTEXT_LIMIT` tokens (default 32,768, never past the pack's
+`max_position_embeddings`). The 22K case holds about 5,600
+blocks per layer, so each query's mask reads under a tenth of the context.
 
 ## Finding where two runs part
 
@@ -88,13 +274,18 @@ compare them:
 # Python (stock arm)
 ... reference.py ... --dump-dir "$O/py-dump" --dump-case single-user --dump-forwards 4
 # Rust
-./target/release/mtplx-rs parity ... --dump-dir "$O/rs-dump" --dump-case single-user --dump-forwards 4
+"$B" parity ... --dump-dir "$O/rs-dump" --dump-case single-user --dump-forwards 4
 python rust/tools/parity/compare_dumps.py "$O/py-dump" "$O/rs-dump"
 ```
 
 Each `forward_NNN.safetensors` holds `input_ids`, `layer_in_0`, every
-`layer_NN` output (`[B, S, hc * hidden]`) and the last row of the logits. The
-first array that is not `exact` is the layer to read.
+`layer_NN` output (`[B, S, hc * hidden]`) and the last row of the logits, and
+inside each layer its probes: the token mixer's input and output
+(`layer_NN.mixer_in`, `.mixer`), the expert block's (`.moe_in`, `.moe`), and in
+it the router logits (`.router`), the chosen experts (`.inds`), every expert's
+output before weighting (`.routed`), the shared expert's output (`.shared_mlp`)
+and its gate logit (`.shared_gate`). The first array that is not `exact` is the
+layer, and the probe, to read.
 
 A full-model dump needs the full model loaded twice over the session. To dump
 layer by layer on less memory, slice the pack and run the same steps on the slice:

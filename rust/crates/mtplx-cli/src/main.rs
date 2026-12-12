@@ -1,5 +1,6 @@
 //! `mtplx-rs`: greedy generation and parity checks against the Python runtime.
 
+mod concurrency;
 mod parity;
 
 use std::collections::BTreeSet;
@@ -55,12 +56,31 @@ enum Command {
         /// Model id to report; defaults to the pack directory's name.
         #[arg(long)]
         model_id: Option<String>,
+        /// Load the pack's MTP head and draft up to this many tokens a round
+        /// for greedy requests (the pack's `mtp_depth_max` is 3); 0 decodes
+        /// one token at a time.
+        #[arg(long, default_value_t = 0)]
+        mtp_depth: usize,
+        /// Load the pack's block drafter and verify this many rows a round
+        /// (the last token and `N - 1` drafts) for greedy requests: 8 is the
+        /// Python server's width on M5-class Macs, 4 on others; 0 leaves it off.
+        #[arg(long, default_value_t = 0, conflicts_with = "mtp_depth")]
+        block_width: usize,
+        /// While a long prompt prefills beside decoding requests, run decode
+        /// rounds for this multiple of each prefill chunk's time before the
+        /// next chunk; 0 is Python V3's one decode round a chunk. Ratios past
+        /// 2 act as 2 (the policy's time share).
+        #[arg(long, default_value_t = 0.5, value_parser = non_negative)]
+        decode_per_prefill: f64,
     },
     /// Decode the prompts of a Python reference file and write the results
     /// in the same layout.
     Parity(parity::ParityArgs),
     /// Compare a Rust results file with a Python reference file.
     Compare(parity::CompareArgs),
+    /// Serve a results file's prompts alone, then together, and check each
+    /// request gets its solo tokens.
+    Concurrency(concurrency::ConcurrencyArgs),
 }
 
 fn main() -> Result<()> {
@@ -85,19 +105,51 @@ fn main() -> Result<()> {
             host,
             port,
             model_id,
-        } => serve(&pack, &host, port, model_id),
+            mtp_depth,
+            block_width,
+            decode_per_prefill,
+        } => serve(
+            &pack,
+            &host,
+            port,
+            model_id,
+            mtplx_engine::EngineConfig {
+                mtp_depth,
+                block_width,
+                batching: mtplx_engine::DecodeBatching::from_env(),
+                scheduler: mtplx_engine::scheduler::SchedulerConfig {
+                    decode_per_prefill,
+                    ..mtplx_engine::scheduler::SchedulerConfig::default()
+                },
+            },
+        ),
         Command::Parity(args) => parity::run(&args),
         Command::Compare(args) => parity::compare(&args),
+        Command::Concurrency(args) => concurrency::run(&args),
     }
 }
 
-fn serve(pack: &std::path::Path, host: &str, port: u16, model_id: Option<String>) -> Result<()> {
+/// A finite number of at least 0 (`--decode-per-prefill`).
+fn non_negative(text: &str) -> std::result::Result<f64, String> {
+    match text.trim().parse::<f64>() {
+        Ok(value) if value.is_finite() && value >= 0.0 => Ok(value),
+        _ => Err(format!("{text:?} is not a number of at least 0")),
+    }
+}
+
+fn serve(
+    pack: &std::path::Path,
+    host: &str,
+    port: u16,
+    model_id: Option<String>,
+    config: mtplx_engine::EngineConfig,
+) -> Result<()> {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
         .context("starting the async runtime")?;
     runtime.block_on(async {
-        let state = mtplx_server::AppState::start(pack, model_id)
+        let state = mtplx_server::AppState::start(pack, model_id, config)
             .with_context(|| format!("starting the engine for {}", pack.display()))?;
         let listener = tokio::net::TcpListener::bind((host, port))
             .await

@@ -9,18 +9,25 @@
 //! [`EngineHandle`] owns that thread (as the Python `ModelWorkScheduler` owns
 //! its worker) and takes requests over a channel.
 
+mod block;
 mod handle;
+mod lane;
+mod mtp;
 mod sampling;
+pub mod scheduler;
 
-pub use handle::{EngineHandle, EngineState, EngineStatus, Event, Request};
+pub use handle::{EngineConfig, EngineHandle, EngineState, EngineStatus, Event, Request};
+pub use lane::{DecodeBatching, Lane, LaneMode, RoundOutcome};
+pub use mtp::SpecStats;
 pub use sampling::{Sampler, SamplingParams};
+pub use scheduler::Priority;
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Instant;
 
 use mtplx_mlx::mlx_rs::Array;
+use mtplx_mlx::mlx_rs::ops::indexing::IndexOp;
 use mtplx_qwen4::{Cache, Model};
 use serde::{Deserialize, Serialize};
 use tokenizers::Tokenizer;
@@ -77,6 +84,9 @@ pub struct Generation {
     /// For each generated token, the five best ids and their logits, when asked for.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub trace: Vec<TopLogits>,
+    /// What the speculation did, for a speculative generation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speculation: Option<SpecStats>,
 }
 
 /// The five highest logits of one step.
@@ -95,7 +105,8 @@ pub struct GenerateOptions<'a> {
     pub max_tokens: usize,
     /// Token ids that end the generation (the stop id is kept).
     pub stop_ids: &'a BTreeSet<i64>,
-    /// Record the top-5 logits of each step.
+    /// Record the top-5 logits of each emitted token's row (the speculative
+    /// paths record the verify row that produced it).
     pub trace: bool,
 }
 
@@ -105,6 +116,42 @@ pub struct Engine {
     tokenizer: Arc<Tokenizer>,
     stop_ids: BTreeSet<i64>,
     pack: PathBuf,
+    context_limit: usize,
+    unread: Vec<String>,
+}
+
+/// The context limit when `MTPLX_CONTEXT_LIMIT` does not set one: room for the
+/// long-prompt parity cases (22K) while the port has no memory-priced
+/// admission to keep a longer context from crowding the machine.
+pub const DEFAULT_CONTEXT_LIMIT: usize = 32_768;
+
+/// The context limit `MTPLX_CONTEXT_LIMIT` asks for, else
+/// [`DEFAULT_CONTEXT_LIMIT`], never past the pack's `model_max` (when known)
+/// nor past the positions the caches count in (`i32`).
+///
+/// # Errors
+///
+/// Fails for a value that is not a positive whole number.
+pub fn context_limit_from(setting: Option<&str>, model_max: usize) -> Result<usize> {
+    let asked = match setting.map(str::trim).filter(|value| !value.is_empty()) {
+        Some(value) => value
+            .parse::<usize>()
+            .ok()
+            .filter(|&tokens| tokens > 0)
+            .ok_or_else(|| {
+                Error::Request(format!(
+                    "MTPLX_CONTEXT_LIMIT={value:?} is not a positive token count"
+                ))
+            })?,
+        None => DEFAULT_CONTEXT_LIMIT,
+    };
+    let positions = usize::try_from(i32::MAX).unwrap_or(usize::MAX);
+    let capped = if model_max > 0 {
+        asked.min(model_max)
+    } else {
+        asked
+    };
+    Ok(capped.min(positions))
 }
 
 impl Engine {
@@ -123,14 +170,35 @@ impl Engine {
     ///
     /// Fails when the model cannot be loaded.
     pub fn load_with(pack: &Path, tokenizer: Arc<Tokenizer>) -> Result<Self> {
-        let (model, _report) = Model::load(pack)?;
+        let (model, report) = Model::load(pack)?;
         let stop_ids = default_stop_ids(pack, &tokenizer)?;
+        let model_max = usize::try_from(model.config().text.max_position_embeddings).unwrap_or(0);
+        let context_limit = context_limit_from(
+            std::env::var("MTPLX_CONTEXT_LIMIT").ok().as_deref(),
+            model_max,
+        )?;
         Ok(Self {
             model,
             tokenizer,
             stop_ids,
             pack: pack.to_path_buf(),
+            context_limit,
+            unread: report.unused,
         })
+    }
+
+    /// The tensors of the pack's shards the model does not read.
+    #[must_use]
+    pub fn unread_tensors(&self) -> &[String] {
+        &self.unread
+    }
+
+    /// The QSA indexers loaded: the trunk's full-attention layers with one,
+    /// how many full-attention layers there are, and whether the MTP head's
+    /// attention has one (`None` while no head is loaded).
+    #[must_use]
+    pub fn qsa_indexers(&self) -> (usize, usize, Option<bool>) {
+        self.model.qsa_indexers()
     }
 
     /// The pack directory.
@@ -212,19 +280,20 @@ impl Engine {
         on_token: &mut dyn FnMut(i64) -> bool,
         observe: &mut dyn FnMut(&str, &Array),
     ) -> Result<Generation> {
-        let mut sampler = Sampler::new(SamplingParams::greedy());
         let options = GenerateOptions {
             max_tokens,
             stop_ids,
             trace,
         };
-        self.generate(prompt, &options, &mut sampler, on_token, observe)
+        let sampler = Sampler::new(SamplingParams::greedy());
+        self.generate(prompt, &options, sampler, on_token, observe)
     }
 
-    /// The most tokens a context may hold: the dense attention limit.
+    /// The most tokens a context may hold: `MTPLX_CONTEXT_LIMIT`, else
+    /// [`DEFAULT_CONTEXT_LIMIT`], at most the pack's own maximum.
     #[must_use]
     pub fn context_limit(&self) -> usize {
-        usize::try_from(mtplx_qwen4::attention::DENSE_CONTEXT_LIMIT).unwrap_or(0)
+        self.context_limit
     }
 
     /// Generate from `prompt` with `sampler`, calling `on_token` with each new
@@ -239,89 +308,39 @@ impl Engine {
         &self,
         prompt: &[i64],
         options: &GenerateOptions<'_>,
-        sampler: &mut Sampler,
+        sampler: Sampler,
         on_token: &mut dyn FnMut(i64) -> bool,
         observe: &mut dyn FnMut(&str, &Array),
     ) -> Result<Generation> {
-        let GenerateOptions {
-            max_tokens,
-            stop_ids,
-            trace,
-        } = *options;
-        let started = Instant::now();
-        let Some((&last, head)) = prompt.split_last() else {
-            return Err(Error::Request("the prompt is empty".into()));
-        };
-        let limit = self.context_limit();
-        if prompt.len() > limit {
-            return Err(Error::Request(format!(
-                "the prompt has {} tokens; this build serves contexts up to {limit}",
-                prompt.len()
-            )));
-        }
-        // The last token is never fed back, so the context holds one more.
-        let budget = max_tokens.min(limit + 1 - prompt.len());
-        let mut cache = self.model.new_cache();
-        self.prefill(head, &mut cache, observe)?;
-        let mut logits = self.step(last, &mut cache, observe)?;
-        let mut tokens = Vec::new();
-        let mut tops = Vec::new();
-        let mut first_token_at = None;
-        let finish_reason = loop {
-            if trace {
-                tops.push(top_logits(&logits)?);
-            }
-            let token = sampler.sample(&logits)?;
-            tokens.push(token);
-            if first_token_at.is_none() {
-                first_token_at = Some(Instant::now());
-            }
-            let stop = stop_ids.contains(&token);
-            let full = tokens.len() >= budget;
-            // Start the next forward before streaming this token, so the
-            // callback runs while the GPU works. A cancel costs that one step.
-            if !stop && !full {
-                logits = self.step(token, &mut cache, observe)?;
-            }
-            if !on_token(token) {
-                break FinishReason::Cancelled;
-            }
-            if stop {
-                break FinishReason::Stop;
-            }
-            if full {
-                break FinishReason::Length;
-            }
-        };
-        let first = first_token_at.unwrap_or_else(Instant::now);
-        Ok(Generation {
-            tokens,
-            finish_reason,
-            prefill_seconds: first.duration_since(started).as_secs_f64(),
-            decode_seconds: first.elapsed().as_secs_f64(),
-            trace: tops,
-        })
+        let mut lane = self.start_lane(
+            prompt,
+            options.max_tokens,
+            options.stop_ids.clone(),
+            options.trace,
+            LaneMode::OneToken(sampler),
+        )?;
+        self.run_lane(&mut lane, on_token, observe)?;
+        Ok(lane.into_generation())
     }
 
-    /// The cache-only prefill of `ids` in [`PREFILL_CHUNK_ROWS`] chunks.
-    fn prefill(
+    /// One cache-only prefill forward over `chunk` (at most
+    /// [`PREFILL_CHUNK_ROWS`] rows), evaluated before it returns.
+    pub(crate) fn prefill_chunk(
         &self,
-        ids: &[i64],
+        chunk: Vec<i64>,
         cache: &mut Cache,
         observe: &mut dyn FnMut(&str, &Array),
     ) -> Result<()> {
-        for chunk in ids.chunks(PREFILL_CHUNK_ROWS) {
-            self.model
-                .forward_observed(&[chunk.to_vec()], cache, None, observe)?;
-            cache.eval()?;
-        }
+        self.model
+            .forward_observed(&[chunk], cache, None, observe)?;
+        cache.eval()?;
         Ok(())
     }
 
     /// Build one token's forward and start it on the GPU with the cache, as
     /// Python's decode loop does (`mx.async_eval`); return its logits
     /// `[1, 1, vocab]`, which the sampler waits for when it reads them.
-    fn step(
+    pub(crate) fn step(
         &self,
         token: i64,
         cache: &mut Cache,
@@ -336,8 +355,28 @@ impl Engine {
     }
 }
 
+/// Whether the switch `name` is on: unset, empty or anything but `0`,
+/// `false`, `no` or `off` (any case) is on, as Python reads its switches.
+pub(crate) fn switch_on(name: &str) -> bool {
+    std::env::var(name).map_or(true, |raw| {
+        let raw = raw.trim().to_lowercase();
+        raw.is_empty() || !["0", "false", "no", "off"].contains(&raw.as_str())
+    })
+}
+
+/// The top-5 trace entries of rows `0..=last` of a verify's `[1, rows, vocab]`
+/// logits, in row order.
+pub(crate) fn row_top_logits(logits: &Array, last: usize) -> Result<Vec<TopLogits>> {
+    (0..=last)
+        .map(|row| {
+            let row = i32::try_from(row).map_err(|_| Error::Request("row index".into()))?;
+            top_logits(&logits.index((.., row..row + 1)))
+        })
+        .collect()
+}
+
 /// The five best ids and logits of the last row, as the reference trace has them.
-fn top_logits(logits: &Array) -> Result<TopLogits> {
+pub(crate) fn top_logits(logits: &Array) -> Result<TopLogits> {
     use mtplx_mlx::mlx_rs::Dtype;
     use mtplx_mlx::mlx_rs::ops::argsort_axis;
     let vocab = logits.shape()[logits.ndim() - 1];
@@ -410,4 +449,38 @@ pub fn default_stop_ids(pack: &Path, tokenizer: &Tokenizer) -> Result<BTreeSet<i
         }
     }
     Ok(ids)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{DEFAULT_CONTEXT_LIMIT, context_limit_from};
+
+    /// No setting gives the default, a setting replaces it, and the pack's
+    /// maximum caps both; a pack that gives none caps nothing.
+    #[test]
+    fn the_context_limit_follows_the_setting_under_the_packs_maximum() -> super::Result<()> {
+        assert_eq!(context_limit_from(None, 1_048_576)?, DEFAULT_CONTEXT_LIMIT);
+        assert_eq!(
+            context_limit_from(Some(" "), 1_048_576)?,
+            DEFAULT_CONTEXT_LIMIT
+        );
+        assert_eq!(context_limit_from(Some("131072"), 1_048_576)?, 131_072);
+        assert_eq!(context_limit_from(Some("2000000"), 1_048_576)?, 1_048_576);
+        assert_eq!(context_limit_from(None, 4096)?, 4096);
+        assert_eq!(context_limit_from(Some("65536"), 0)?, 65_536);
+        let positions = usize::try_from(i32::MAX).unwrap_or(usize::MAX);
+        assert_eq!(
+            context_limit_from(Some(&usize::MAX.to_string()), 0)?,
+            positions
+        );
+        Ok(())
+    }
+
+    /// A setting that is not a positive whole number is refused, not ignored.
+    #[test]
+    fn a_malformed_context_limit_is_refused() {
+        for bad in ["0", "-5", "32k", "1.5"] {
+            assert!(context_limit_from(Some(bad), 1_048_576).is_err(), "{bad}");
+        }
+    }
 }

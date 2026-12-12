@@ -138,10 +138,12 @@ fn status_view(health: &Value, engine: &Value) -> Element {
     let context = fixed(number(engine, "context_limit"), 0, " tokens");
     let load = fixed(number(engine, "load_seconds"), 1, " s");
     let active = match (
-        number(engine, "last_prompt_tokens"),
+        number(engine, "active_requests"),
         number(engine, "active_generated_tokens"),
     ) {
-        (Some(prompt), Some(generated)) => format!("{prompt:.0} prompt + {generated:.0} generated"),
+        (Some(requests), Some(generated)) if requests > 0.0 => {
+            format!("{requests:.0} requests, {generated:.0} tokens generated")
+        }
         _ => "none".to_owned(),
     };
     let queued = fixed(number(engine, "queued_requests"), 0, "");
@@ -153,6 +155,18 @@ fn status_view(health: &Value, engine: &Value) -> Element {
         " tok/s",
     );
     let decode = fixed(number(engine, "last_decode_tokens_per_second"), 1, " tok/s");
+    let speculation = match (number(engine, "mtp_depth"), number(engine, "block_width")) {
+        (Some(depth), _) => format!("MTP, up to {depth:.0} drafts a round (greedy requests)"),
+        (None, Some(width)) => {
+            format!("block drafter, {width:.0} rows a round (greedy requests)")
+        }
+        (None, None) => "off (one token at a time)".to_owned(),
+    };
+    let acceptance = fixed(
+        number(engine, "last_acceptance_rate").map(|rate| rate * 100.0),
+        1,
+        "% of drafts",
+    );
     let active_mem = gib(number(engine, "mlx_active_bytes"));
     let peak_mem = gib(number(engine, "mlx_peak_bytes"));
     let version = health
@@ -170,6 +184,7 @@ fn status_view(health: &Value, engine: &Value) -> Element {
             dt { "Loaded in" } dd { "{load}" }
             dt { "Uptime" } dd { "{uptime}" }
             dt { "Server" } dd { "mtplx-rs {version}" }
+            dt { "Speculation" } dd { "{speculation}" }
         }
         section {
             h2 { "Requests" }
@@ -185,6 +200,7 @@ fn status_view(health: &Value, engine: &Value) -> Element {
             dl {
                 dt { "Prefill" } dd { "{prefill}" }
                 dt { "Decode" } dd { "{decode}" }
+                dt { "Accepted" } dd { "{acceptance}" }
             }
         }
         section {

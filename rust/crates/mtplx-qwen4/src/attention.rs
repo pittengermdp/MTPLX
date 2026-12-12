@@ -1,9 +1,9 @@
-//! Full attention layer: `qwen4_exp.Attention` on its stock dense path.
+//! Full attention layer: `qwen4_exp.Attention` on its stock path.
 //!
-//! The pack's QSA indexer selects key blocks only once a context passes its
-//! budget (`T // 4 > 512`); below that the layer attends densely and the
-//! indexer's selection is unused. Phase 1 serves that regime only and refuses
-//! longer contexts ([`DENSE_CONTEXT_LIMIT`]).
+//! The layer's QSA indexer ([`crate::qsa`]) selects key blocks once a context
+//! passes its budget (`T // 4 > 512`); below that the layer attends densely.
+//! The pack gives one to each trunk full-attention layer and to the MTP head's
+//! layer, as Python builds one in every `Attention`.
 
 use mtplx_mlx::mlx_rs::fast::{
     ScaledDotProductAttentionMask, rms_norm, scaled_dot_product_attention,
@@ -11,15 +11,12 @@ use mtplx_mlx::mlx_rs::fast::{
 use mtplx_mlx::mlx_rs::ops::indexing::{IndexOp, TryIndexUpdateOp, UpdateMode};
 use mtplx_mlx::mlx_rs::ops::{arange, concatenate, le, sigmoid, split_equal, zeros_dtype};
 use mtplx_mlx::mlx_rs::{Array, Dtype};
-use mtplx_mlx::{QuantizedLinear, narrow, scalar_of};
+use mtplx_mlx::{QuantizedLinear, RowStable, narrow, scalar_of};
 
 use crate::gdn::inv_sqrt;
+use crate::qsa::{QsaCache, QsaIndexer, Selection};
 use crate::weights::Weights;
 use crate::{Error, Result};
-
-/// Longest context the dense path serves: the QSA indexer stays dense while
-/// `T // 4 <= 512`.
-pub const DENSE_CONTEXT_LIMIT: i32 = 2048;
 
 /// Rows a KV buffer grows by: mlx-lm's `KVCache.step`.
 pub const KV_STEP: i32 = 256;
@@ -37,6 +34,9 @@ pub struct KvCache {
     pub values: Option<Array>,
     /// Tokens cached.
     pub offset: i32,
+    /// The layer's QSA indexer state (empty for a layer without one), its
+    /// rows in step with `offset`.
+    pub qsa: QsaCache,
 }
 
 impl KvCache {
@@ -120,9 +120,22 @@ impl Rope {
         Ok(Self { inv_freq })
     }
 
-    /// `_rope_cos_sin(positions, inv_freq, 1.0)` for `start..start + rows`.
-    fn cos_sin(&self, start: i32, rows: i32) -> Result<(Array, Array)> {
-        let positions = arange::<_, i32>(start, start + rows, 1)?;
+    /// `_rope_cos_sin(positions, inv_freq, 1.0)` for `start..start + rows`:
+    /// `[rows, rotary_dim]` each.
+    pub(crate) fn cos_sin(&self, start: i32, rows: i32) -> Result<(Array, Array)> {
+        self.cos_sin_of(&arange::<_, i32>(start, start + rows, 1)?)
+    }
+
+    /// [`Rope::cos_sin`] at each of `positions`, one row each: the same
+    /// elementwise ops on the same values, so row `i` equals
+    /// `cos_sin(positions[i], 1)` bit for bit.
+    fn cos_sin_at(&self, positions: &[i32]) -> Result<(Array, Array)> {
+        let count = i32::try_from(positions.len())
+            .map_err(|_| Error::Config(format!("{} positions", positions.len())))?;
+        self.cos_sin_of(&Array::from_slice(positions, &[count]))
+    }
+
+    pub(crate) fn cos_sin_of(&self, positions: &Array) -> Result<(Array, Array)> {
         let angles = positions
             .as_dtype(Dtype::Float32)?
             .expand_dims(-1)?
@@ -132,21 +145,21 @@ impl Rope {
     }
 }
 
-/// `_apply_partial_rope(x, cos, sin)` for `x` of `[B, S, heads, head_dim]`.
-fn apply_partial_rope(x: &Array, cos: &Array, sin: &Array) -> Result<Array> {
-    let rot = cos.shape()[1];
+/// `_apply_partial_rope(x, cos, sin)` for `x` of `[B, S, heads, head_dim]`,
+/// with `cos` and `sin` shaped to broadcast over it (`[S, 1, rot]` for one
+/// sequence, `[B, 1, 1, rot]` for one row of each lane).
+pub(crate) fn apply_partial_rope(x: &Array, cos: &Array, sin: &Array) -> Result<Array> {
+    let rot = cos.shape()[cos.ndim() - 1];
     let half = rot / 2;
     let x_rope = x.index((.., .., .., ..rot));
     let x_pass = x.index((.., .., .., rot..));
     let x1 = x_rope.index((.., .., .., ..half));
     let x2 = x_rope.index((.., .., .., half..));
     let rotated = concatenate(&[&x2.negative()?, &x1], -1)?;
-    let cos = cos.expand_dims(1)?;
-    let sin = sin.expand_dims(1)?;
     let turned = x_rope
         .as_dtype(Dtype::Float32)?
-        .multiply(&cos)?
-        .add(rotated.as_dtype(Dtype::Float32)?.multiply(&sin)?)?
+        .multiply(cos)?
+        .add(rotated.as_dtype(Dtype::Float32)?.multiply(sin)?)?
         .as_dtype(x.dtype())?;
     Ok(concatenate(&[&turned, &x_pass], -1)?)
 }
@@ -163,17 +176,26 @@ pub struct Attention {
     heads: i32,
     kv_heads: i32,
     head_dim: i32,
+    /// The QSA indexer, for a layer whose weights carry one.
+    indexer: Option<QsaIndexer>,
 }
 
 impl Attention {
     /// Take the weights of the attention block at `module`
-    /// (`model.layers.N.self_attn`). The QSA indexer's weights stay unread.
+    /// (`model.layers.N.self_attn`), with its QSA indexer when the pack has
+    /// one there.
     ///
     /// # Errors
     ///
     /// Fails when a tensor is missing.
     pub fn load(weights: &mut Weights, module: &str) -> Result<Self> {
         let text = weights.config().text.clone();
+        let indexer_module = format!("{module}.indexer");
+        let indexer = if weights.contains(&format!("{indexer_module}.index_qk_proj.weight")) {
+            Some(QsaIndexer::load(weights, &indexer_module)?)
+        } else {
+            None
+        };
         Ok(Self {
             q_proj: weights.quantized(&format!("{module}.q_proj"))?,
             k_proj: weights.quantized(&format!("{module}.k_proj"))?,
@@ -185,24 +207,199 @@ impl Attention {
             heads: text.num_attention_heads,
             kv_heads: text.num_key_value_heads,
             head_dim: text.head_dim,
+            indexer,
         })
     }
 
-    /// `Attention.__call__(x, cache)` on the dense stock path.
+    /// Whether the layer selects its keys with a QSA indexer.
+    #[must_use]
+    pub fn has_indexer(&self) -> bool {
+        self.indexer.is_some()
+    }
+
+    /// `Attention.__call__(x, cache)` on the stock path: the indexer's
+    /// selection, then attention over the keys it allows.
     ///
     /// # Errors
     ///
-    /// Fails past [`DENSE_CONTEXT_LIMIT`], or when MLX rejects a shape.
+    /// Fails for more than one sequence in `cache` when the layer has an
+    /// indexer (its state is one sequence's; several sequences go through
+    /// [`Attention::forward_lanes`], a cache each), or when MLX rejects a
+    /// shape.
     pub fn forward(&self, x: &Array, rope: &Rope, cache: &mut KvCache) -> Result<Array> {
         let (batch, rows) = (x.shape()[0], x.shape()[1]);
         let start = cache.offset;
-        if start + rows > DENSE_CONTEXT_LIMIT {
-            return Err(Error::Unsupported(format!(
-                "a context of {} tokens: the dense attention path serves up to {DENSE_CONTEXT_LIMIT} \
-                 (sparse QSA attention comes in a later phase)",
-                start + rows
+        let selection = match &self.indexer {
+            Some(_) if batch != 1 => {
+                return Err(Error::Unsupported(format!(
+                    "{batch} sequences in one attention cache: the QSA indexer keeps one \
+                     sequence per cache"
+                )));
+            }
+            Some(indexer) => {
+                indexer.select(&indexer.project(x)?, rope, &mut cache.qsa, start, rows)?
+            }
+            None => Selection::Dense,
+        };
+        let (q, gate, k, v) = self.project(x)?;
+        let (cos, sin) = rope.cos_sin(start, rows)?;
+        let (cos, sin) = (cos.expand_dims(1)?, sin.expand_dims(1)?);
+        let q = apply_partial_rope(&q, &cos, &sin)?.transpose_axes(&[0, 2, 1, 3])?;
+        let k = apply_partial_rope(&k, &cos, &sin)?.transpose_axes(&[0, 2, 1, 3])?;
+        let v = v.transpose_axes(&[0, 2, 1, 3])?;
+
+        let (keys, values) = cache.update_and_fetch(&k, &v)?;
+        let out = self.attend(&q, &keys, &values, start, rows, &selection)?;
+        self.output(&out, &gate, batch, rows)
+    }
+
+    /// `rows` new rows of each lane: `x` is `[lanes, rows, hidden]`, batch
+    /// row `b` lane `b`, whose cache is `caches[b]`. The projections and
+    /// norms run over every lane at once, and the rotary embedding gives row
+    /// `r` of lane `b` the position `offset_b + r`. Each lane's keys and
+    /// values go to its own cache, and its queries attend over its own keys
+    /// only, as [`Attention::forward`] attends one sequence's; with an
+    /// indexer, each lane selects its keys as its own forward would.
+    ///
+    /// # Errors
+    ///
+    /// Fails for other than one batch row per lane, or when MLX rejects a
+    /// shape.
+    pub fn forward_lanes(
+        &self,
+        x: &Array,
+        rope: &Rope,
+        caches: &mut [&mut KvCache],
+    ) -> Result<Array> {
+        let (batch, rows) = (x.shape()[0], x.shape()[1]);
+        if usize::try_from(batch).ok() != Some(caches.len()) {
+            return Err(Error::Config(format!(
+                "a lanes forward takes one batch row per lane: {batch} rows for {} lanes",
+                caches.len()
             )));
         }
+        let offsets: Vec<i32> = caches.iter().map(|cache| cache.offset).collect();
+        let index_rows = match &self.indexer {
+            Some(indexer) => Some(indexer.project(x)?),
+            None => None,
+        };
+        let (q, gate, k, v) = self.project(x)?;
+        let positions: Vec<i32> = offsets
+            .iter()
+            .flat_map(|&offset| offset..offset + rows)
+            .collect();
+        let (cos, sin) = rope.cos_sin_at(&positions)?;
+        let (cos, sin) = (
+            cos.reshape(&[batch, rows, 1, -1])?,
+            sin.reshape(&[batch, rows, 1, -1])?,
+        );
+        let q = apply_partial_rope(&q, &cos, &sin)?.transpose_axes(&[0, 2, 1, 3])?;
+        let k = apply_partial_rope(&k, &cos, &sin)?.transpose_axes(&[0, 2, 1, 3])?;
+        let v = v.transpose_axes(&[0, 2, 1, 3])?;
+        let per_lane = caches
+            .iter_mut()
+            .zip(0i32..)
+            .zip(&offsets)
+            .map(|((cache, lane), &start)| {
+                let selection = match (&self.indexer, &index_rows) {
+                    (Some(indexer), Some(qk)) => indexer.select(
+                        &qk.index(lane..lane + 1),
+                        rope,
+                        &mut cache.qsa,
+                        start,
+                        rows,
+                    )?,
+                    _ => Selection::Dense,
+                };
+                let (keys, values) =
+                    cache.update_and_fetch(&k.index(lane..lane + 1), &v.index(lane..lane + 1))?;
+                self.attend(
+                    &q.index(lane..lane + 1),
+                    &keys,
+                    &values,
+                    start,
+                    rows,
+                    &selection,
+                )
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let out = concatenate(&per_lane.iter().collect::<Vec<_>>(), 0)?;
+        self.output(&out, &gate, batch, rows)
+    }
+
+    /// The attention of `q` (`[B, heads, rows, head_dim]`, the positions
+    /// `start..start + rows`) over `keys` and `values` (the positions up to
+    /// `start + rows`) under `selection`: the indexer's mask when it has
+    /// one, else causal for several rows; one query row at a time under
+    /// [`RowStable`], each row with the mask its one-token decode has.
+    fn attend(
+        &self,
+        q: &Array,
+        keys: &Array,
+        values: &Array,
+        start: i32,
+        rows: i32,
+        selection: &Selection,
+    ) -> Result<Array> {
+        let total = keys.shape()[2];
+        let scale = narrow(inv_sqrt(self.head_dim));
+        let row_masks = match selection {
+            Selection::Rows(masks) => Some(masks.as_slice()),
+            _ => None,
+        };
+        Ok(if let Selection::Mask(mask) = selection {
+            scaled_dot_product_attention(
+                q,
+                keys,
+                values,
+                scale,
+                ScaledDotProductAttentionMask::Array(mask),
+                None,
+            )?
+        } else if row_masks.is_some() || (rows > 1 && RowStable::active()) {
+            // One query row at a time over the keys a one-token decode at its
+            // position attends to. MLX's vector kernel serves `rows * gqa <= 32`
+            // only; a wider verify (the block drafter's 8 rows at GQA 8) takes
+            // its composed fallback, which computes the rows another way.
+            let per_row = (0..rows)
+                .map(|row| {
+                    let seen = start + row + 1;
+                    let mask = row_masks
+                        .and_then(|masks| masks.get(usize::try_from(row).ok()?))
+                        .and_then(Option::as_ref);
+                    scaled_dot_product_attention(
+                        q.index((.., .., row..row + 1)),
+                        keys.index((.., .., ..seen)),
+                        values.index((.., .., ..seen)),
+                        scale,
+                        mask.map(ScaledDotProductAttentionMask::Array),
+                        None,
+                    )
+                })
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            concatenate(&per_row.iter().collect::<Vec<_>>(), 2)?
+        } else if rows > 1 {
+            let qpos = arange::<_, i32>(start, start + rows, 1)?.expand_dims(-1)?;
+            let tpos = arange::<_, i32>(0, total, 1)?.expand_dims(0)?;
+            let mask = le(&tpos, &qpos)?.expand_dims(0)?.expand_dims(0)?;
+            scaled_dot_product_attention(
+                q,
+                keys,
+                values,
+                scale,
+                ScaledDotProductAttentionMask::Array(&mask),
+                None,
+            )?
+        } else {
+            scaled_dot_product_attention(q, keys, values, scale, None, None)?
+        })
+    }
+
+    /// The projections and norms of `x` (`[B, S, hidden]`): the queries,
+    /// the output gate `[B, S, heads * head_dim]`, the keys and the values,
+    /// the heads on axis 2.
+    fn project(&self, x: &Array) -> Result<(Array, Array, Array, Array)> {
+        let (batch, rows) = (x.shape()[0], x.shape()[1]);
         let q = self
             .q_proj
             .forward(x)?
@@ -221,45 +418,64 @@ impl Attention {
         let eps = narrow(self.eps);
         let q = rms_norm(q, Some(&self.q_norm), eps)?;
         let k = rms_norm(&k, Some(&self.k_norm), eps)?;
-        let (cos, sin) = rope.cos_sin(start, rows)?;
-        let q = apply_partial_rope(&q, &cos, &sin)?.transpose_axes(&[0, 2, 1, 3])?;
-        let k = apply_partial_rope(&k, &cos, &sin)?.transpose_axes(&[0, 2, 1, 3])?;
-        let v = v.transpose_axes(&[0, 2, 1, 3])?;
+        Ok((q, gate, k, v))
+    }
 
-        let (keys, values) = cache.update_and_fetch(&k, &v)?;
-        let total = keys.shape()[2];
-
-        let scale = narrow(inv_sqrt(self.head_dim));
-        let out = if rows > 1 {
-            let qpos = arange::<_, i32>(start, start + rows, 1)?.expand_dims(-1)?;
-            let tpos = arange::<_, i32>(0, total, 1)?.expand_dims(0)?;
-            let mask = le(&tpos, &qpos)?.expand_dims(0)?.expand_dims(0)?;
-            scaled_dot_product_attention(
-                &q,
-                &keys,
-                &values,
-                scale,
-                ScaledDotProductAttentionMask::Array(&mask),
-                None,
-            )?
-        } else {
-            scaled_dot_product_attention(&q, &keys, &values, scale, None, None)?
-        };
+    /// The attention output `[B, heads, S, head_dim]`, gated and projected.
+    fn output(&self, out: &Array, gate: &Array, batch: i32, rows: i32) -> Result<Array> {
         let out = out
             .transpose_axes(&[0, 2, 1, 3])?
             .reshape(&[batch, rows, -1])?;
-        let out = out.multiply(sigmoid(&gate)?)?;
+        let out = out.multiply(sigmoid(gate)?)?;
         self.o_proj.forward(&out).map_err(Into::into)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::KvCache;
+    use super::{KvCache, Rope, apply_partial_rope};
     use crate::Result;
     use mtplx_mlx::mlx_rs::Array;
     use mtplx_mlx::mlx_rs::ops::indexing::IndexOp;
     use mtplx_mlx::mlx_rs::ops::{arange, concatenate};
+
+    /// Rows of several lanes rotated at `offset_b + r` equal each lane's
+    /// own rows rotated as one sequence, bit for bit: one row per lane (a
+    /// decode round) and three (a verify round).
+    #[test]
+    fn rope_at_lane_positions_equals_each_lanes_own_rope() -> Result<()> {
+        let rope = Rope::new(10_000_000.0, "default", 64)?;
+        let offsets = [0, 3, 511, 2040];
+        for rows in [1, 3] {
+            let x = arange::<_, f32>(0, 4 * rows * 2 * 256, 1)?
+                .divide(Array::from_f32(997.0))?
+                .sin()?
+                .as_dtype(mtplx_mlx::mlx_rs::Dtype::Bfloat16)?
+                .reshape(&[4, rows, 2, 256])?;
+            let positions: Vec<i32> = offsets
+                .iter()
+                .flat_map(|&offset| offset..offset + rows)
+                .collect();
+            let (cos, sin) = rope.cos_sin_at(&positions)?;
+            let lanes = apply_partial_rope(
+                &x,
+                &cos.reshape(&[4, rows, 1, -1])?,
+                &sin.reshape(&[4, rows, 1, -1])?,
+            )?;
+            for (lane, &start) in (0i32..).zip(&offsets) {
+                let (cos, sin) = rope.cos_sin(start, rows)?;
+                let own = apply_partial_rope(
+                    &x.index(lane..lane + 1),
+                    &cos.expand_dims(1)?,
+                    &sin.expand_dims(1)?,
+                )?;
+                let got = lanes.index(lane..lane + 1);
+                assert_eq!(got.shape(), own.shape());
+                assert!(got.eq_exact(&own)?, "lane at {start}, {rows} rows");
+            }
+        }
+        Ok(())
+    }
 
     /// `[1, 2, rows, 4]` holding the values `8 * start ..` in order.
     fn block(start: i32, rows: i32) -> Result<Array> {
@@ -311,6 +527,107 @@ mod tests {
         assert!(values.eq_values(&expected)?);
         assert_eq!(cache.trim(10), 4);
         assert_eq!(cache.offset, 0);
+        Ok(())
+    }
+
+    /// A small attention layer with an indexer (4 blocks per query, so it
+    /// selects past 20 keys): 2 query heads and 1 key head of 128 over a
+    /// 256-wide hidden state.
+    fn sparse_attention() -> Result<super::Attention> {
+        use crate::qsa::tests::{indexer, norm_weight, projection};
+        Ok(super::Attention {
+            q_proj: projection(512, 256, 21)?,
+            k_proj: projection(128, 256, 22)?,
+            v_proj: projection(128, 256, 23)?,
+            o_proj: projection(256, 256, 24)?,
+            q_norm: norm_weight(51)?,
+            k_norm: norm_weight(52)?,
+            eps: 1e-6,
+            heads: 2,
+            kv_heads: 1,
+            head_dim: 128,
+            indexer: Some(indexer(4)?),
+        })
+    }
+
+    /// Lanes of different histories, past the indexer's budget, stepped as
+    /// one lanes forward give each lane its own forward's output, bit for
+    /// bit: a decode round (one row each, against a solo decode) and a
+    /// row-stable verify round (three rows each, against a solo verify).
+    #[test]
+    fn sparse_lanes_equal_each_lanes_own_forward() -> Result<()> {
+        use crate::qsa::tests::{bf16_normal, rope};
+        use mtplx_mlx::RowStable;
+        let attention = sparse_attention()?;
+        let rope = rope()?;
+        let histories = [22, 31, 45];
+        let fill = |seed: u64| -> Result<Vec<KvCache>> {
+            histories
+                .iter()
+                .zip(seed..)
+                .map(|(&rows, lane_seed)| {
+                    let mut cache = KvCache::default();
+                    attention.forward(
+                        &bf16_normal(&[1, rows, 256], lane_seed)?,
+                        &rope,
+                        &mut cache,
+                    )?;
+                    Ok(cache)
+                })
+                .collect()
+        };
+        let mut solo = fill(40)?;
+        let mut lanes = fill(40)?;
+        for (rows, row_stable, seed) in [(1, false, 60), (3, true, 61)] {
+            let x = bf16_normal(&[3, rows, 256], seed)?;
+            let together = {
+                let _row_stable = RowStable::enter();
+                let mut caches: Vec<&mut KvCache> = lanes.iter_mut().collect();
+                attention.forward_lanes(&x, &rope, &mut caches)?
+            };
+            for (lane, cache) in (0i32..).zip(solo.iter_mut()) {
+                let alone = {
+                    let _row_stable = row_stable.then(RowStable::enter);
+                    attention.forward(&x.index(lane..lane + 1), &rope, cache)?
+                };
+                assert!(
+                    together.index(lane..lane + 1).eq_exact(&alone)?,
+                    "lane {lane}, {rows} rows"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// A row-stable verify gives each row the output of a one-token forward
+    /// at its position, bit for bit: rows crossing from dense into sparse
+    /// (the budget is 4 blocks, so position 19 is the first sparse one) and
+    /// rows all past it.
+    #[test]
+    fn row_stable_sparse_verify_rows_equal_stepped_decodes() -> Result<()> {
+        use crate::qsa::tests::{bf16_normal, rope};
+        use mtplx_mlx::RowStable;
+        let attention = sparse_attention()?;
+        let rope = rope()?;
+        for (history, rows, seed) in [(14, 6, 70), (40, 3, 72)] {
+            let prompt = bf16_normal(&[1, history, 256], seed)?;
+            let x = bf16_normal(&[1, rows, 256], seed + 1)?;
+            let mut verify = KvCache::default();
+            let mut stepped = KvCache::default();
+            attention.forward(&prompt, &rope, &mut verify)?;
+            attention.forward(&prompt, &rope, &mut stepped)?;
+            let together = {
+                let _row_stable = RowStable::enter();
+                attention.forward(&x, &rope, &mut verify)?
+            };
+            for row in 0..rows {
+                let alone = attention.forward(&x.index((.., row..row + 1)), &rope, &mut stepped)?;
+                assert!(
+                    together.index((.., row..row + 1)).eq_exact(&alone)?,
+                    "{history}+{rows}: row {row}"
+                );
+            }
+        }
         Ok(())
     }
 }

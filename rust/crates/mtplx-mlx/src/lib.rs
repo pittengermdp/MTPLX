@@ -16,7 +16,7 @@ pub use mlx_rs;
 mod linear;
 mod safetensors;
 
-pub use linear::{DenseLinear, QuantizedLinear, QuantizedSwitch};
+pub use linear::{DenseLinear, QuantizedLinear, QuantizedSwitch, RowStable};
 pub use safetensors::{SafetensorsHeader, TensorEntry};
 
 use std::cell::RefCell;

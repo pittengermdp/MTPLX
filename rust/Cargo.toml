@@ -39,3 +39,13 @@ unsafe_op_in_unsafe_fn = "deny"
 
 [workspace.lints.clippy]
 pedantic = { level = "warn", priority = -1 }
+
+# Release builds strip debuginfo by default. On macOS 27.2 dyld refuses the stripped
+# proc-macro dylibs ("mis-aligned LINKEDIT string pool"), so rustc cannot load serde's
+# or zerocopy's derives and the build fails. Keep release artifacts unstripped (debug
+# builds never strip).
+[profile.release]
+strip = "none"
+
+[profile.release.build-override]
+strip = "none"

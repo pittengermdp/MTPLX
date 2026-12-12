@@ -7,15 +7,20 @@
 //! environment that puts the Python runtime on that path.
 
 pub mod attention;
+pub mod block;
 pub mod config;
 pub mod gdn;
 pub mod hyper;
 pub mod model;
 pub mod moe;
+pub mod mtp;
 pub mod ple;
+pub mod qsa;
 pub mod weights;
 
+pub use block::{BlockSpec, DraftRing};
 pub use model::{Cache, LoadReport, Model};
+pub use mtp::MtpCache;
 
 use mtplx_mlx::mlx_rs::error::Exception;
 

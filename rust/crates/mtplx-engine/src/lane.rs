@@ -1,0 +1,1111 @@
+//! A generation as steps the scheduler can interleave with other requests'.
+//!
+//! Every path of [`Engine`] (one token at a time, MTP drafts, block drafts)
+//! runs as a [`Lane`]. A step is one prefill chunk of the prompt but its last
+//! token, then (once) the last prompt token with the first emitted token, then
+//! one decode step: one token, or one speculative round. A lane runs the
+//! forwards its path runs as one loop, in the same order and on its own cache,
+//! so its tokens do not depend on what other lanes run between its steps.
+
+use std::collections::BTreeSet;
+use std::time::Instant;
+
+use mtplx_mlx::RowStable;
+use mtplx_mlx::mlx_rs::Array;
+use mtplx_mlx::mlx_rs::ops::concatenate;
+use mtplx_mlx::mlx_rs::ops::indexing::{IndexOp, argmax_axis};
+use mtplx_mlx::mlx_rs::transforms::{async_eval, eval};
+use mtplx_qwen4::{Cache, DraftRing, MtpCache};
+
+use crate::mtp::{RoundState, accept, host_ids, id_array, row_stable_verify};
+use crate::{
+    Engine, Error, FinishReason, Generation, PREFILL_CHUNK_ROWS, Result, Sampler, SpecStats,
+    TopLogits, row_top_logits, top_logits,
+};
+
+/// How a decode round runs the forwards of its one-token lanes and its MTP
+/// lanes' draft and verify forwards (block lanes always step alone).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum DecodeBatching {
+    /// Each lane runs its own forward, one lane after another (phase 3a
+    /// stage 1).
+    Interleave,
+    /// One forward over every lane that goes on, built under [`RowStable`]:
+    /// every projection one row at a time, so that each lane's logits equal
+    /// its own forward's, bit for bit. MTP lanes share each depth's draft
+    /// forward and one verify forward, built the same way.
+    #[default]
+    RowStable,
+    /// The same shared forwards on MLX's multi-row kernels: each weight is
+    /// read once for all lanes, but a row can round otherwise than alone and
+    /// flip a near-tie. That holds for an MTP round's shared verify too,
+    /// which then is not row-stable as a solo verify is, so an MTP lane's
+    /// tokens can leave greedy decoding's; a baseline to measure against.
+    Stock,
+}
+
+impl DecodeBatching {
+    /// The batching the switches ask for: `MTPLX_BATCHED_DECODE=0`
+    /// interleaves, else `MTPLX_ROW_STABLE_BATCHED_DECODE=0` runs the stock
+    /// kernels, else row-stable.
+    #[must_use]
+    pub fn from_env() -> Self {
+        if !crate::switch_on("MTPLX_BATCHED_DECODE") {
+            Self::Interleave
+        } else if !crate::switch_on("MTPLX_ROW_STABLE_BATCHED_DECODE") {
+            Self::Stock
+        } else {
+            Self::RowStable
+        }
+    }
+
+    /// `interleave`, `row-stable` or `stock`.
+    #[must_use]
+    pub fn parse(word: &str) -> Option<Self> {
+        match word.trim().to_ascii_lowercase().as_str() {
+            "interleave" => Some(Self::Interleave),
+            "row-stable" | "row_stable" => Some(Self::RowStable),
+            "stock" => Some(Self::Stock),
+            _ => None,
+        }
+    }
+}
+
+/// How a lane chooses its tokens.
+pub enum LaneMode {
+    /// One token a forward, chosen by the sampler.
+    OneToken(Sampler),
+    /// Greedy, with MTP drafts of up to this many tokens a round.
+    Mtp(usize),
+    /// Greedy, with block-drafter rounds that verify this many rows.
+    Block(usize),
+}
+
+/// One generation in progress.
+pub struct Lane {
+    prompt: Vec<i64>,
+    stop_ids: BTreeSet<i64>,
+    budget: usize,
+    trace: bool,
+    started: Instant,
+    first_token_at: Option<Instant>,
+    /// Rows of the prompt but its last token in the cache.
+    prefilled: usize,
+    tokens: Vec<i64>,
+    tops: Vec<TopLogits>,
+    finish: Option<FinishReason>,
+    path: Path,
+}
+
+enum Path {
+    OneToken {
+        sampler: Sampler,
+        cache: Cache,
+        /// The logits of the forward in flight, which the next step samples.
+        logits: Option<Array>,
+    },
+    Mtp {
+        depth: usize,
+        stats: SpecStats,
+        round: Box<RoundState>,
+        body_hidden: Vec<Array>,
+        primary: i64,
+    },
+    Block {
+        depth: usize,
+        stats: SpecStats,
+        cache: Cache,
+        ring: DraftRing,
+        taps: Vec<Array>,
+        anchor: i64,
+    },
+}
+
+impl Lane {
+    /// Why the lane ended, once it has.
+    #[must_use]
+    pub fn finished(&self) -> Option<FinishReason> {
+        self.finish
+    }
+
+    /// Prompt tokens in the cache: all of them once the first token is out.
+    #[must_use]
+    pub fn prompt_tokens_done(&self) -> usize {
+        if self.tokens.is_empty() && self.finish.is_none() {
+            self.prefilled
+        } else {
+            self.prompt.len()
+        }
+    }
+
+    /// The prompt's length.
+    #[must_use]
+    pub fn prompt_len(&self) -> usize {
+        self.prompt.len()
+    }
+
+    /// Tokens generated so far.
+    #[must_use]
+    pub fn generated(&self) -> usize {
+        self.tokens.len()
+    }
+
+    /// End the lane now, unless it has ended.
+    pub fn cancel(&mut self) {
+        self.finish.get_or_insert(FinishReason::Cancelled);
+    }
+
+    /// The finished generation (a lane ended early reads as cancelled).
+    #[must_use]
+    pub fn into_generation(self) -> Generation {
+        let first = self.first_token_at.unwrap_or_else(Instant::now);
+        let mut tops = self.tops;
+        tops.truncate(self.tokens.len());
+        let speculation = match self.path {
+            Path::OneToken { .. } => None,
+            Path::Mtp { stats, .. } | Path::Block { stats, .. } => Some(stats),
+        };
+        Generation {
+            tokens: self.tokens,
+            finish_reason: self.finish.unwrap_or(FinishReason::Cancelled),
+            prefill_seconds: first.duration_since(self.started).as_secs_f64(),
+            decode_seconds: first.elapsed().as_secs_f64(),
+            trace: tops,
+            speculation,
+        }
+    }
+
+    /// Whether the lane can join [`Engine::one_token_round`]: a one-token
+    /// lane past its first token with its next forward in flight.
+    #[must_use]
+    pub fn batchable(&self) -> bool {
+        self.finish.is_none()
+            && self.prefill_done()
+            && matches!(
+                &self.path,
+                Path::OneToken {
+                    logits: Some(_),
+                    ..
+                }
+            )
+    }
+
+    /// Whether the lane can join [`Engine::mtp_round`]: an MTP lane past its
+    /// first token.
+    #[must_use]
+    pub fn mtp_batchable(&self) -> bool {
+        self.finish.is_none() && self.prefill_done() && matches!(&self.path, Path::Mtp { .. })
+    }
+
+    /// Whether the last prompt token has run: the lane decodes from now on.
+    fn prefill_done(&self) -> bool {
+        !self.tokens.is_empty()
+    }
+
+    /// `on_token` for a token just pushed, then the ends the speculative
+    /// loops check at the top of a round: a cancel, a stop id, the budget.
+    fn emit(&mut self, token: i64, on_token: &mut dyn FnMut(i64) -> bool) {
+        if !on_token(token) {
+            self.finish = Some(FinishReason::Cancelled);
+        } else if self.stop_ids.contains(&token) {
+            self.finish = Some(FinishReason::Stop);
+        } else if self.tokens.len() >= self.budget {
+            self.finish = Some(FinishReason::Length);
+        }
+    }
+}
+
+fn speculative_stats(depth: usize) -> SpecStats {
+    SpecStats {
+        depth,
+        drafted_by_depth: vec![0; depth],
+        accepted_by_depth: vec![0; depth],
+        ..SpecStats::default()
+    }
+}
+
+impl Engine {
+    /// A lane for `prompt`, generating at most `max_tokens` (and never more
+    /// than the context has room for), ending on `stop_ids`.
+    ///
+    /// # Errors
+    ///
+    /// Fails for an empty prompt, a prompt longer than the context, or a
+    /// drafter that is not loaded or cannot verify `width` rows.
+    pub fn start_lane(
+        &self,
+        prompt: &[i64],
+        max_tokens: usize,
+        stop_ids: BTreeSet<i64>,
+        trace: bool,
+        mode: LaneMode,
+    ) -> Result<Lane> {
+        let limit = self.context_limit();
+        if prompt.is_empty() {
+            return Err(Error::Request("the prompt is empty".into()));
+        }
+        if prompt.len() > limit {
+            return Err(Error::Request(format!(
+                "the prompt has {} tokens; this build serves contexts up to {limit}",
+                prompt.len()
+            )));
+        }
+        let path = match mode {
+            LaneMode::OneToken(sampler) => Path::OneToken {
+                sampler,
+                cache: self.model.new_cache(),
+                logits: None,
+            },
+            LaneMode::Mtp(depth) => {
+                if !self.model.has_mtp() {
+                    return Err(Error::Request("the MTP head is not loaded".into()));
+                }
+                Path::Mtp {
+                    depth,
+                    stats: speculative_stats(depth),
+                    round: Box::new(RoundState::new(self.model.new_cache())),
+                    body_hidden: Vec::new(),
+                    primary: 0,
+                }
+            }
+            LaneMode::Block(width) => {
+                let block_size = self
+                    .model
+                    .block_size()
+                    .ok_or_else(|| Error::Request("the block drafter is not loaded".into()))?;
+                if !(2..=block_size).contains(&width) {
+                    return Err(Error::Request(format!(
+                        "a verify width of {width}; the drafter serves 2 to {block_size}"
+                    )));
+                }
+                Path::Block {
+                    depth: width - 1,
+                    stats: speculative_stats(width - 1),
+                    cache: self.model.new_cache(),
+                    ring: self.model.new_draft_ring()?,
+                    taps: Vec::new(),
+                    anchor: 0,
+                }
+            }
+        };
+        Ok(Lane {
+            prompt: prompt.to_vec(),
+            stop_ids,
+            // The last token is never fed back, so the context holds one more.
+            budget: max_tokens.min(limit + 1 - prompt.len()),
+            trace,
+            started: Instant::now(),
+            first_token_at: None,
+            prefilled: 0,
+            tokens: Vec::new(),
+            tops: Vec::new(),
+            finish: None,
+            path,
+        })
+    }
+
+    /// Run `lane` to its end, as the one-loop paths did.
+    ///
+    /// # Errors
+    ///
+    /// Fails when MLX fails.
+    pub fn run_lane(
+        &self,
+        lane: &mut Lane,
+        on_token: &mut dyn FnMut(i64) -> bool,
+        observe: &mut dyn FnMut(&str, &Array),
+    ) -> Result<()> {
+        while lane.finished().is_none() {
+            self.lane_step(lane, on_token, observe)?;
+        }
+        Ok(())
+    }
+
+    /// One step of `lane`: a prefill chunk, the last prompt token with the
+    /// first token, or a decode step. `on_token` gets each new id; returning
+    /// `false` ends the lane as cancelled. A finished lane does nothing.
+    ///
+    /// # Errors
+    ///
+    /// Fails when MLX fails.
+    pub fn lane_step(
+        &self,
+        lane: &mut Lane,
+        on_token: &mut dyn FnMut(i64) -> bool,
+        observe: &mut dyn FnMut(&str, &Array),
+    ) -> Result<()> {
+        if lane.finish.is_some() {
+            return Ok(());
+        }
+        let body = lane.prompt.len() - 1;
+        if lane.prefilled < body {
+            let end = (lane.prefilled + PREFILL_CHUNK_ROWS).min(body);
+            let chunk = lane.prompt[lane.prefilled..end].to_vec();
+            match &mut lane.path {
+                Path::OneToken { cache, .. } => self.prefill_chunk(chunk, cache, observe)?,
+                Path::Mtp {
+                    round, body_hidden, ..
+                } => self.mtp_prefill_chunk(chunk, round, body_hidden, observe)?,
+                Path::Block { cache, taps, .. } => self.block_prefill_chunk(chunk, cache, taps)?,
+            }
+            lane.prefilled = end;
+            return Ok(());
+        }
+        let first = !lane.prefill_done();
+        match lane.path {
+            Path::OneToken { .. } => self.one_token_step(lane, first, on_token, observe),
+            Path::Mtp { .. } => self.mtp_step(lane, first, on_token, observe),
+            Path::Block { .. } => self.block_step(lane, first, on_token),
+        }
+    }
+
+    /// The one-token loop's body: sample the logits in flight, start the
+    /// next forward unless the generation ends here, then stream the token
+    /// (so the callback runs while the GPU works; a cancel costs that step).
+    /// The first step runs the last prompt token first.
+    fn one_token_step(
+        &self,
+        lane: &mut Lane,
+        first: bool,
+        on_token: &mut dyn FnMut(i64) -> bool,
+        observe: &mut dyn FnMut(&str, &Array),
+    ) -> Result<()> {
+        let last = lane.prompt[lane.prompt.len() - 1];
+        let Path::OneToken {
+            sampler,
+            cache,
+            logits,
+        } = &mut lane.path
+        else {
+            return Err(Error::Request("not a one-token lane".into()));
+        };
+        let current = if first {
+            self.step(last, cache, observe)?
+        } else {
+            logits
+                .take()
+                .ok_or_else(|| Error::Request("no forward in flight".into()))?
+        };
+        if lane.trace {
+            lane.tops.push(top_logits(&current)?);
+        }
+        let token = sampler.sample(&current)?;
+        lane.tokens.push(token);
+        lane.first_token_at.get_or_insert_with(Instant::now);
+        let stop = lane.stop_ids.contains(&token);
+        let full = lane.tokens.len() >= lane.budget;
+        if !stop && !full {
+            *logits = Some(self.step(token, cache, observe)?);
+        }
+        if !on_token(token) {
+            lane.finish = Some(FinishReason::Cancelled);
+        } else if stop {
+            lane.finish = Some(FinishReason::Stop);
+        } else if full {
+            lane.finish = Some(FinishReason::Length);
+        }
+        Ok(())
+    }
+
+    /// The first step: the last prompt token and the head's history, then
+    /// the first token. Later steps: one round of drafts and their verify,
+    /// then the next round's first token.
+    fn mtp_step(
+        &self,
+        lane: &mut Lane,
+        first: bool,
+        on_token: &mut dyn FnMut(i64) -> bool,
+        observe: &mut dyn FnMut(&str, &Array),
+    ) -> Result<()> {
+        let limit = self.context_limit();
+        let (tokens_len, budget) = (lane.tokens.len(), lane.budget);
+        let Path::Mtp {
+            depth,
+            stats,
+            round,
+            body_hidden,
+            primary,
+        } = &mut lane.path
+        else {
+            return Err(Error::Request("not an MTP lane".into()));
+        };
+        if first {
+            let (token, first_logits) = self.mtp_prefill_finish(
+                &lane.prompt,
+                round,
+                &std::mem::take(body_hidden),
+                observe,
+            )?;
+            *primary = token;
+            if lane.trace {
+                lane.tops.push(top_logits(&first_logits)?);
+            }
+            lane.first_token_at = Some(Instant::now());
+            lane.tokens.push(token);
+            lane.emit(token, on_token);
+            return Ok(());
+        }
+        // As many drafts as the budget can still emit and the context can
+        // verify (a round writes `1 + k` rows).
+        let cached = usize::try_from(round.cache.offset()).unwrap_or(limit);
+        let room = limit.saturating_sub(cached).saturating_sub(1);
+        let k = (*depth).min(budget - tokens_len).min(room);
+        let cycle_offset = round.mtp_cache.offset();
+        let drafting = Instant::now();
+        let drafts = self.draft(*primary, k, round)?;
+        let verifying = Instant::now();
+        let (targets, accepted, logits) =
+            self.verify(*primary, &drafts, &lane.stop_ids, round, observe)?;
+        stats.draft_seconds += verifying.duration_since(drafting).as_secs_f64();
+        stats.verify_seconds += verifying.elapsed().as_secs_f64();
+        if k > 0 {
+            stats.record(k, accepted);
+        }
+        if lane.trace {
+            lane.tops.extend(row_top_logits(&logits, accepted)?);
+            stats.verify_inputs.push(
+                std::iter::once(*primary)
+                    .chain(drafts.iter().copied())
+                    .collect(),
+            );
+        }
+        self.commit_round(&drafts[..accepted], cycle_offset, k > 0, round)?;
+        let next = targets[accepted];
+        *primary = next;
+        finish_round(lane, &drafts[..accepted], next, on_token);
+        Ok(())
+    }
+
+    /// As [`Engine::mtp_step`], with the block drafter.
+    fn block_step(
+        &self,
+        lane: &mut Lane,
+        first: bool,
+        on_token: &mut dyn FnMut(i64) -> bool,
+    ) -> Result<()> {
+        let limit = self.context_limit();
+        let last = lane.prompt[lane.prompt.len() - 1];
+        let (tokens_len, budget) = (lane.tokens.len(), lane.budget);
+        let Path::Block {
+            depth,
+            stats,
+            cache,
+            ring,
+            taps,
+            anchor,
+        } = &mut lane.path
+        else {
+            return Err(Error::Request("not a block lane".into()));
+        };
+        if first {
+            let (token, first_logits) =
+                self.block_prefill_finish(last, cache, ring, std::mem::take(taps))?;
+            *anchor = token;
+            if lane.trace {
+                lane.tops.push(top_logits(&first_logits)?);
+            }
+            lane.first_token_at = Some(Instant::now());
+            lane.tokens.push(token);
+            lane.emit(token, on_token);
+            return Ok(());
+        }
+        let cached = usize::try_from(cache.offset()).unwrap_or(limit);
+        let room = limit.saturating_sub(cached).saturating_sub(1);
+        let k = (*depth).min(budget - tokens_len).min(room);
+        let drafting = Instant::now();
+        let mut drafts = if k > 0 {
+            self.model.block_propose(ring, *anchor)?
+        } else {
+            Vec::new()
+        };
+        drafts.truncate(k);
+        let verifying = Instant::now();
+        let (targets, accepted, logits) =
+            self.block_verify(*anchor, &drafts, &lane.stop_ids, cache, ring)?;
+        stats.draft_seconds += verifying.duration_since(drafting).as_secs_f64();
+        stats.verify_seconds += verifying.elapsed().as_secs_f64();
+        if k > 0 {
+            stats.record(k, accepted);
+        }
+        if lane.trace {
+            lane.tops.extend(row_top_logits(&logits, accepted)?);
+            stats.verify_inputs.push(
+                std::iter::once(*anchor)
+                    .chain(drafts.iter().copied())
+                    .collect(),
+            );
+        }
+        let next = targets[accepted];
+        *anchor = next;
+        finish_round(lane, &drafts[..accepted], next, on_token);
+        Ok(())
+    }
+}
+
+/// What [`Engine::one_token_round`] did.
+#[derive(Debug, Default)]
+pub struct RoundOutcome {
+    /// The most lanes one of the round's forwards ran: 0 when no lane went
+    /// on, 1 when they ran alone.
+    pub batch: usize,
+    /// Lanes (indices into the round's lanes) whose own sampling failed,
+    /// with the error. They got no token and no forward; the other lanes
+    /// went on.
+    pub failed: Vec<(usize, Error)>,
+}
+
+impl Engine {
+    /// One decode step of each of `lanes` (each [`Lane::batchable`]), as the
+    /// one-token loop runs it: sample every lane's logits in flight, start
+    /// the next forward of each lane that goes on, then stream the tokens
+    /// (`on_token` gets the lane's index in `lanes`; `false` cancels it).
+    /// With two or more lanes going on and `batching` other than
+    /// [`DecodeBatching::Interleave`], those forwards are one
+    /// [`mtplx_qwen4::Model::forward_lanes`]. A lane whose own sampling
+    /// fails (non-finite logits, say) is left out and reported in the
+    /// outcome, as it would fail alone.
+    ///
+    /// # Errors
+    ///
+    /// Fails for a lane that is not batchable, or when a forward fails; the
+    /// lanes' state is then undefined and their requests should fail.
+    pub fn one_token_round(
+        &self,
+        lanes: &mut [&mut Lane],
+        batching: DecodeBatching,
+        on_token: &mut dyn FnMut(usize, i64) -> bool,
+    ) -> Result<RoundOutcome> {
+        if let Some(lane) = lanes.iter().find(|lane| !lane.batchable()) {
+            return Err(Error::Request(format!(
+                "a lane at token {} cannot join a one-token round",
+                lane.tokens.len()
+            )));
+        }
+        let mut outcome = RoundOutcome::default();
+        // (token, stop, full) of each lane, `None` for one whose sampling
+        // failed.
+        let mut sampled = Vec::with_capacity(lanes.len());
+        for (index, lane) in lanes.iter_mut().enumerate() {
+            match sample_lane(lane) {
+                Ok(next) => sampled.push(Some(next)),
+                Err(error) => {
+                    outcome.failed.push((index, error));
+                    sampled.push(None);
+                }
+            }
+        }
+        let going: Vec<usize> = sampled
+            .iter()
+            .enumerate()
+            .filter(|(_, next)| next.is_some_and(|(_, stop, full)| !stop && !full))
+            .map(|(index, _)| index)
+            .collect();
+        let token_of = |index: usize| sampled[index].map_or(0, |(token, _, _)| token);
+        if going.len() < 2 || batching == DecodeBatching::Interleave {
+            for &index in &going {
+                let Path::OneToken { cache, logits, .. } = &mut lanes[index].path else {
+                    return Err(Error::Request("not a one-token lane".into()));
+                };
+                *logits = Some(self.step(token_of(index), cache, &mut |_, _| {})?);
+            }
+        } else {
+            let ids: Vec<i64> = going.iter().map(|&index| token_of(index)).collect();
+            let batched = {
+                let mut caches: Vec<&mut Cache> = lanes
+                    .iter_mut()
+                    .enumerate()
+                    .filter(|(index, _)| going.contains(index))
+                    .filter_map(|(_, lane)| match &mut lane.path {
+                        Path::OneToken { cache, .. } => Some(cache),
+                        _ => None,
+                    })
+                    .collect();
+                let batched = {
+                    let _row_stable =
+                        (batching == DecodeBatching::RowStable).then(RowStable::enter);
+                    self.model.forward_lanes(&ids, &mut caches)?
+                };
+                async_eval(
+                    std::iter::once(&batched).chain(caches.iter().flat_map(|cache| cache.arrays())),
+                )?;
+                batched
+            };
+            for (row, &index) in (0i32..).zip(&going) {
+                if let Path::OneToken { logits, .. } = &mut lanes[index].path {
+                    *logits = Some(batched.index(row..row + 1));
+                }
+            }
+        }
+        for ((index, lane), next) in lanes.iter_mut().enumerate().zip(&sampled) {
+            let Some((token, stop, full)) = *next else {
+                continue;
+            };
+            if !on_token(index, token) {
+                lane.finish = Some(FinishReason::Cancelled);
+            } else if stop {
+                lane.finish = Some(FinishReason::Stop);
+            } else if full {
+                lane.finish = Some(FinishReason::Length);
+            }
+        }
+        outcome.batch = if going.len() < 2 || batching == DecodeBatching::Interleave {
+            usize::from(!going.is_empty())
+        } else {
+            going.len()
+        };
+        Ok(outcome)
+    }
+}
+
+/// One MTP lane's round, as its solo round plans it.
+struct MtpPlan {
+    /// Drafts: the depth, cut to the budget left and the context's room.
+    k: usize,
+    /// The head cache's rows before the round's drafts.
+    cycle_offset: i32,
+    /// The round's first token, which the drafts follow.
+    primary: i64,
+    /// The trunk cache's rows before the round.
+    cached: usize,
+}
+
+impl Engine {
+    /// One MTP round of each of `lanes` (each [`Lane::mtp_batchable`]),
+    /// as its solo round runs it, with the forwards shared: each depth's
+    /// drafts of the lanes that draft that deep in one head forward, one wait
+    /// for every lane's drafts, then one trunk forward verifying every lane,
+    /// each lane's rows padded to the longest with its first token. Each lane
+    /// then accepts over its own drafts, commits its accepted rows (the
+    /// padded ones are dropped) and streams its tokens; `on_token` gets the
+    /// lane's index in `lanes`, and `false` cancels it. Under
+    /// [`DecodeBatching::RowStable`] the shared forwards are built under
+    /// [`RowStable`] (unless `MTPLX_ROW_STABLE_GREEDY_VERIFY` turns greedy
+    /// verify row-stable off), so that each lane's tokens are its solo
+    /// tokens. With [`DecodeBatching::Interleave`], fewer than two lanes, or
+    /// for a lane whose context has no room for the padded rows, the lanes
+    /// run their solo rounds.
+    ///
+    /// A lane whose solo round or commit fails, and every lane of a shared
+    /// forward that fails, is in [`RoundOutcome::failed`]: its state is
+    /// undefined and its request should fail. The other lanes go on.
+    ///
+    /// # Errors
+    ///
+    /// Fails, before any lane runs, for a lane that is not batchable.
+    pub fn mtp_round(
+        &self,
+        lanes: &mut [&mut Lane],
+        batching: DecodeBatching,
+        on_token: &mut dyn FnMut(usize, i64) -> bool,
+    ) -> Result<RoundOutcome> {
+        if let Some(lane) = lanes.iter().find(|lane| !lane.mtp_batchable()) {
+            return Err(Error::Request(format!(
+                "a lane at token {} cannot join an MTP round",
+                lane.tokens.len()
+            )));
+        }
+        let limit = self.context_limit();
+        let plans = lanes
+            .iter()
+            .map(|lane| mtp_plan(lane, limit))
+            .collect::<Result<Vec<_>>>()?;
+        let rows = plans.iter().map(|plan| plan.k + 1).max().unwrap_or(1);
+        let together: Vec<usize> = if batching == DecodeBatching::Interleave {
+            Vec::new()
+        } else {
+            (0..lanes.len())
+                .filter(|&index| plans[index].cached + rows <= limit)
+                .collect()
+        };
+        let together = if together.len() >= 2 {
+            together
+        } else {
+            Vec::new()
+        };
+        let mut failed = Vec::new();
+        for (index, lane) in lanes.iter_mut().enumerate() {
+            if !together.contains(&index)
+                && let Err(error) = self.mtp_step(
+                    lane,
+                    false,
+                    &mut |token| on_token(index, token),
+                    &mut |_, _| {},
+                )
+            {
+                failed.push((index, error));
+            }
+        }
+        if together.is_empty() {
+            return Ok(RoundOutcome {
+                batch: usize::from(!lanes.is_empty()),
+                failed,
+            });
+        }
+        let mut members: Vec<&mut Lane> = lanes
+            .iter_mut()
+            .enumerate()
+            .filter(|(index, _)| together.contains(index))
+            .map(|(_, lane)| &mut **lane)
+            .collect();
+        let member_plans: Vec<&MtpPlan> = together.iter().map(|&index| &plans[index]).collect();
+        match self.mtp_batch(
+            &mut members,
+            &member_plans,
+            batching,
+            &mut |member, token| on_token(together[member], token),
+        ) {
+            Ok(settled) => failed.extend(
+                settled
+                    .into_iter()
+                    .map(|(member, error)| (together[member], error)),
+            ),
+            Err(error) => {
+                let message = error.to_string();
+                failed.extend(
+                    together
+                        .iter()
+                        .map(|&index| (index, Error::Request(message.clone()))),
+                );
+            }
+        }
+        Ok(RoundOutcome {
+            batch: together.len(),
+            failed,
+        })
+    }
+
+    /// The shared part of [`Engine::mtp_round`]: `lanes` with their `plans`,
+    /// two or more, every lane with room for the padded rows. Return the
+    /// lanes (by index in `lanes`) whose own commit failed.
+    ///
+    /// # Errors
+    ///
+    /// Fails when a shared forward fails, before any lane commits.
+    fn mtp_batch(
+        &self,
+        lanes: &mut [&mut Lane],
+        plans: &[&MtpPlan],
+        batching: DecodeBatching,
+        on_token: &mut dyn FnMut(usize, i64) -> bool,
+    ) -> Result<Vec<(usize, Error)>> {
+        let drafting = Instant::now();
+        let drafts = self.batched_drafts(lanes, plans, batching)?;
+        let verifying = Instant::now();
+        let mut verified = self.batched_verify(lanes, plans, &drafts, batching)?;
+        verified.draft_seconds = verifying.duration_since(drafting).as_secs_f64();
+        verified.verify_seconds = verifying.elapsed().as_secs_f64();
+        let mut failed = Vec::new();
+        for (member, (lane, plan)) in lanes.iter_mut().zip(plans).enumerate() {
+            if let Err(error) = self.settle(
+                lane,
+                plan,
+                &drafts[member],
+                member,
+                &verified,
+                &mut |token| on_token(member, token),
+            ) {
+                failed.push((member, error));
+            }
+        }
+        Ok(failed)
+    }
+
+    /// The rest of lane `member`'s round after the shared verify, as its
+    /// solo round runs it: accept over its drafts, record, commit its
+    /// accepted rows, stream.
+    fn settle(
+        &self,
+        lane: &mut Lane,
+        plan: &MtpPlan,
+        drafts: &[i64],
+        member: usize,
+        verified: &Verified,
+        on_token: &mut dyn FnMut(i64) -> bool,
+    ) -> Result<()> {
+        let start = member * verified.rows;
+        let targets = verified
+            .targets
+            .get(start..=start + plan.k)
+            .ok_or_else(|| Error::Request("the verify returned too few rows".into()))?;
+        let accepted = accept(drafts, targets, &lane.stop_ids);
+        let row = i32::try_from(member).map_err(|_| Error::Request("lane index".into()))?;
+        let Path::Mtp {
+            stats,
+            round,
+            primary,
+            ..
+        } = &mut lane.path
+        else {
+            return Err(Error::Request("not an MTP lane".into()));
+        };
+        stats.draft_seconds += verified.draft_seconds;
+        stats.verify_seconds += verified.verify_seconds;
+        if plan.k > 0 {
+            stats.record(plan.k, accepted);
+        }
+        if lane.trace {
+            lane.tops.extend(row_top_logits(
+                &verified.logits.index(row..row + 1),
+                accepted,
+            )?);
+            stats.verify_inputs.push(
+                std::iter::once(plan.primary)
+                    .chain(drafts.iter().copied())
+                    .collect(),
+            );
+        }
+        round.hidden = verified.hidden.index(row..row + 1);
+        self.commit_round(&drafts[..accepted], plan.cycle_offset, plan.k > 0, round)?;
+        let next = targets[accepted];
+        *primary = next;
+        finish_round(lane, &drafts[..accepted], next, on_token);
+        Ok(())
+    }
+
+    /// Each lane's `k` drafts, depth by depth: the lanes that draft at a
+    /// depth share one head forward (a lone one runs its head alone), and
+    /// one wait covers every lane's drafts.
+    fn batched_drafts(
+        &self,
+        lanes: &mut [&mut Lane],
+        plans: &[&MtpPlan],
+        batching: DecodeBatching,
+    ) -> Result<Vec<Vec<i64>>> {
+        let count = lanes.len();
+        // The head's input row and token of each lane, and (the lanes, their
+        // drafts `[lanes, 1]`) of each depth.
+        let mut chain_hidden = lanes
+            .iter()
+            .map(|lane| round_of(lane).map(|round| round.hidden.clone()))
+            .collect::<Result<Vec<_>>>()?;
+        let mut chain_token = plans
+            .iter()
+            .map(|plan| id_array(&[plan.primary]))
+            .collect::<Result<Vec<_>>>()?;
+        let mut depths: Vec<(Vec<usize>, Array)> = Vec::new();
+        let deepest = plans.iter().map(|plan| plan.k).max().unwrap_or(0);
+        for depth in 0..deepest {
+            let active: Vec<usize> = (0..count).filter(|&index| plans[index].k > depth).collect();
+            let (logits, stream) = if let [only] = active[..] {
+                let round = round_of_mut(lanes[only])?;
+                let (logits, stream) = self.model.mtp_forward(
+                    &chain_hidden[only],
+                    &chain_token[only],
+                    &mut round.mtp_cache,
+                    true,
+                )?;
+                let logits =
+                    logits.ok_or_else(|| Error::Request("the head returned no logits".into()))?;
+                (logits, stream)
+            } else {
+                let pick = |arrays: &[Array]| {
+                    concatenate(
+                        &active
+                            .iter()
+                            .map(|&index| &arrays[index])
+                            .collect::<Vec<_>>(),
+                        0,
+                    )
+                };
+                let (widened, tokens) = (pick(&chain_hidden)?, pick(&chain_token)?);
+                let mut caches = lanes
+                    .iter_mut()
+                    .enumerate()
+                    .filter(|(index, _)| active.contains(index))
+                    .map(|(_, lane)| round_of_mut(lane).map(|round| &mut round.mtp_cache))
+                    .collect::<Result<Vec<_>>>()?;
+                let _row_stable = batched_row_stable(batching);
+                self.model
+                    .mtp_forward_lanes(&widened, &tokens, &mut caches)?
+            };
+            let drafted = argmax_axis(&logits, -1, None)?;
+            for (row, &index) in (0i32..).zip(&active) {
+                chain_token[index] = drafted.index(row..row + 1);
+                chain_hidden[index] = stream.index(row..row + 1);
+            }
+            depths.push((active, drafted));
+        }
+        let mut arrays: Vec<&Array> = depths.iter().map(|(_, drafted)| drafted).collect();
+        for lane in lanes.iter() {
+            arrays.extend(round_of(lane)?.mtp_cache.arrays());
+        }
+        eval(arrays)?;
+        let mut drafts: Vec<Vec<i64>> = vec![Vec::new(); count];
+        for (active, drafted) in &depths {
+            for (&index, token) in active.iter().zip(host_ids(drafted)) {
+                drafts[index].push(token);
+            }
+        }
+        Ok(drafts)
+    }
+
+    /// One trunk forward verifying every lane's first token and drafts,
+    /// each lane's rows padded to the longest with its first token and
+    /// captured for its commit.
+    fn batched_verify(
+        &self,
+        lanes: &mut [&mut Lane],
+        plans: &[&MtpPlan],
+        drafts: &[Vec<i64>],
+        batching: DecodeBatching,
+    ) -> Result<Verified> {
+        let rows = plans.iter().map(|plan| plan.k + 1).max().unwrap_or(1);
+        let verify_rows: Vec<Vec<i64>> = plans
+            .iter()
+            .zip(drafts)
+            .map(|(plan, lane_drafts)| {
+                let mut ids = Vec::with_capacity(rows);
+                ids.push(plan.primary);
+                ids.extend_from_slice(lane_drafts);
+                ids.resize(rows, plan.primary);
+                ids
+            })
+            .collect();
+        let (logits, hidden) = {
+            let mut caches = lanes
+                .iter_mut()
+                .map(|lane| round_of_mut(lane).map(|round| &mut round.cache))
+                .collect::<Result<Vec<_>>>()?;
+            for cache in &mut caches {
+                cache.set_capture(true);
+            }
+            let _row_stable = batched_row_stable(batching);
+            self.model.verify_lanes(&verify_rows, &mut caches)?
+        };
+        let targets = argmax_axis(&logits, -1, None)?;
+        let mut arrays: Vec<&Array> = vec![&targets, &hidden];
+        for lane in lanes.iter() {
+            arrays.extend(round_of(lane)?.cache.arrays());
+        }
+        async_eval(arrays)?;
+        targets.eval()?;
+        Ok(Verified {
+            targets: host_ids(&targets),
+            logits,
+            hidden,
+            rows,
+            draft_seconds: 0.0,
+            verify_seconds: 0.0,
+        })
+    }
+}
+
+/// The row-stable mode for an MTP round's shared forwards: on under
+/// [`DecodeBatching::RowStable`] unless `MTPLX_ROW_STABLE_GREEDY_VERIFY`
+/// turns greedy verify row-stable off, as it does for a solo verify.
+fn batched_row_stable(batching: DecodeBatching) -> Option<RowStable> {
+    if batching == DecodeBatching::RowStable {
+        row_stable_verify()
+    } else {
+        None
+    }
+}
+
+/// A batched MTP round's shared verify.
+struct Verified {
+    /// The argmax of every row: `rows` per lane, lane after lane.
+    targets: Vec<i64>,
+    /// `[lanes, rows, vocab]`.
+    logits: Array,
+    /// The trunk's stream `[lanes, rows, ..]`, the head's next input.
+    hidden: Array,
+    /// Each lane's rows, padded: the longest lane's first token and drafts.
+    rows: usize,
+    /// The shared drafts' and verify's seconds, which every lane waited.
+    draft_seconds: f64,
+    verify_seconds: f64,
+}
+
+/// The round `lane`'s solo round would run now.
+fn mtp_plan(lane: &Lane, limit: usize) -> Result<MtpPlan> {
+    let round = round_of(lane)?;
+    let Path::Mtp { depth, primary, .. } = &lane.path else {
+        return Err(Error::Request("not an MTP lane".into()));
+    };
+    let cached = usize::try_from(round.cache.offset()).unwrap_or(limit);
+    let room = limit.saturating_sub(cached).saturating_sub(1);
+    Ok(MtpPlan {
+        k: (*depth)
+            .min(lane.budget.saturating_sub(lane.tokens.len()))
+            .min(room),
+        cycle_offset: round.mtp_cache.offset(),
+        primary: *primary,
+        cached,
+    })
+}
+
+fn round_of(lane: &Lane) -> Result<&RoundState> {
+    match &lane.path {
+        Path::Mtp { round, .. } => Ok(round),
+        _ => Err(Error::Request("not an MTP lane".into())),
+    }
+}
+
+fn round_of_mut(lane: &mut Lane) -> Result<&mut RoundState> {
+    match &mut lane.path {
+        Path::Mtp { round, .. } => Ok(round),
+        _ => Err(Error::Request("not an MTP lane".into())),
+    }
+}
+
+/// Take a one-token lane's logits in flight and sample its next token, as
+/// [`Engine::one_token_round`] does for each lane: `(token, stop, full)`.
+fn sample_lane(lane: &mut Lane) -> Result<(i64, bool, bool)> {
+    let Path::OneToken {
+        sampler, logits, ..
+    } = &mut lane.path
+    else {
+        return Err(Error::Request("not a one-token lane".into()));
+    };
+    let current = logits
+        .take()
+        .ok_or_else(|| Error::Request("no forward in flight".into()))?;
+    if lane.trace {
+        lane.tops.push(top_logits(&current)?);
+    }
+    let token = sampler.sample(&current)?;
+    lane.tokens.push(token);
+    lane.first_token_at.get_or_insert_with(Instant::now);
+    let stop = lane.stop_ids.contains(&token);
+    let full = lane.tokens.len() >= lane.budget;
+    Ok((token, stop, full))
+}
+
+/// The end of a speculative round, as the round loops ran it: stream the
+/// accepted drafts (a cancel or stop id ends the lane there), stop at the
+/// budget, else push the next round's first token and stream it.
+fn finish_round(
+    lane: &mut Lane,
+    accepted: &[i64],
+    next: i64,
+    on_token: &mut dyn FnMut(i64) -> bool,
+) {
+    for &draft in accepted {
+        lane.tokens.push(draft);
+        if !on_token(draft) {
+            lane.finish = Some(FinishReason::Cancelled);
+            return;
+        }
+        if lane.stop_ids.contains(&draft) {
+            lane.finish = Some(FinishReason::Stop);
+            return;
+        }
+    }
+    if lane.tokens.len() >= lane.budget {
+        lane.finish = Some(FinishReason::Length);
+        return;
+    }
+    lane.tokens.push(next);
+    lane.emit(next, on_token);
+}
+
+impl RoundState {
+    fn new(cache: Cache) -> Self {
+        Self {
+            cache,
+            mtp_cache: MtpCache::default(),
+            hidden: Array::from_int(0),
+        }
+    }
+}
