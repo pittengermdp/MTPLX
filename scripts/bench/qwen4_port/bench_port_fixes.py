@@ -38,6 +38,18 @@ past the chat template and no cache can carry prefill from one to the next.
 the first send is the server's first prompt of that length and pays any one-time cost
 per shape (kernel builds, graph traces); the second shows the steady prefill. Neither
 side keeps a prefix cache, so the repeat recomputes the whole prompt.
+
+`--python-server label=env_file[::args]` adds Python's server as a variant, for
+server-to-server numbers past 2K tokens, where in-process `generate_ar` is no stand-in
+(26 s against the server's 3.9 s at 22.5K). It starts `python -m mtplx.server.openai` from
+this checkout on `--port`, with the pack, `--no-auth` and `--ssd-session-cache off`; after
+`::`, `KEY=VALUE` tokens join the environment file's variables and the rest are server
+arguments (`--generation-mode ar`, `--ngram-prewarm off`). The same HTTP client measures it.
+The server keeps a session cache in memory, so each of its requests opens with its own
+line (`Request <k>.`), and no request can restore another's prefix: its prompts are a few
+tokens longer than the Rust variants'. Its texts are not compared with theirs. The
+production ports, 8000 and 8003, are refused for every variant, as is any port something
+already listens on.
 """
 
 from __future__ import annotations
@@ -50,6 +62,7 @@ import os
 import platform
 import re
 import signal
+import socket
 import statistics
 import subprocess
 import sys
@@ -67,6 +80,7 @@ LONG_QUESTION = (
     "\n\nSummarize the document above section by section, in detail, and list every "
     "number it reports."
 )
+PRODUCTION_PORTS = (8000, 8003)  # MP-M2's and MP-M5's production servers: never ours
 FOREIGN = re.compile(
     r"mtplx-rs [a-z]|-m mtplx\b|rust/tools/parity/|reference\.py|slice_pack\.py|qwen4_port/bench_"
 )
@@ -171,7 +185,7 @@ def request(port: int, messages: list[dict], max_tokens: int) -> dict:
         raise RuntimeError(f"HTTP {response.status}: {response.read()[:300]!r}")
     first = last = None
     text = []
-    usage = finish = None
+    usage = finish = timings = None
     for raw in response:
         line = raw.decode().strip()
         if not line.startswith("data:"):
@@ -182,6 +196,8 @@ def request(port: int, messages: list[dict], max_tokens: int) -> dict:
         chunk = json.loads(data)
         if "error" in chunk:
             raise RuntimeError(chunk["error"])
+        if not chunk.get("choices"):
+            continue
         choice = chunk["choices"][0]
         delta = choice.get("delta", {})
         piece = delta.get("content") or delta.get("reasoning_content") or ""
@@ -191,9 +207,11 @@ def request(port: int, messages: list[dict], max_tokens: int) -> dict:
             text.append(piece)
         if choice.get("finish_reason"):
             finish, usage, last = choice["finish_reason"], chunk.get("usage"), now
+            timings = chunk.get("timings")  # Python's server reports its own
     conn.close()
     tokens = usage["completion_tokens"]
     joined = "".join(text)
+    extra = {"server_timings": timings} if timings else {}
     return {
         "prompt_tokens": usage["prompt_tokens"],
         "completion_tokens": tokens,
@@ -202,6 +220,7 @@ def request(port: int, messages: list[dict], max_tokens: int) -> dict:
         "decode_ms_per_token": round((last - first) * 1000 / max(tokens - 1, 1), 3),
         "text_sha": hashlib.sha256(joined.encode()).hexdigest()[:16],
         "text_head": joined[:120],
+        **extra,
     }
 
 
@@ -243,9 +262,22 @@ def health(port: int) -> dict:
     return body
 
 
-def run_rust(spec: str, pack: Path, port: int, prompts: list[dict], log: Path) -> tuple[list[dict], bool]:
-    binary, _, extra = spec.partition("::")
-    env = {k: v for k, v in os.environ.items() if k != "MLX_ENABLE_TF32"}
+def port_taken(port: int) -> bool:
+    """Something already listens on `port`: a request there would measure someone else's server."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        probe.settimeout(1)
+        return probe.connect_ex(("127.0.0.1", port)) == 0
+
+
+def claim_port(port: int) -> None:
+    if port in PRODUCTION_PORTS:
+        raise RuntimeError(f"port {port} is a production server's")
+    if port_taken(port):
+        raise RuntimeError(f"port {port} is already in use")
+
+
+def split_extra(extra: str, env: dict) -> list[str]:
+    """Move a spec's `KEY=VALUE` tokens into `env`; return the other tokens, the arguments."""
     args = []
     for token in extra.split():
         if re.fullmatch(r"[A-Z_][A-Z0-9_]*=.*", token):
@@ -253,6 +285,14 @@ def run_rust(spec: str, pack: Path, port: int, prompts: list[dict], log: Path) -
             env[key] = value
         else:
             args.append(token)
+    return args
+
+
+def run_rust(spec: str, pack: Path, port: int, prompts: list[dict], log: Path) -> tuple[list[dict], bool]:
+    binary, _, extra = spec.partition("::")
+    env = {k: v for k, v in os.environ.items() if k != "MLX_ENABLE_TF32"}
+    args = split_extra(extra, env)
+    claim_port(port)
     command = [binary, "serve", "--pack", str(pack), "--port", str(port), *args]
     server = Guarded(command, log, env=env)
     results = []
@@ -288,12 +328,67 @@ def run_rust(spec: str, pack: Path, port: int, prompts: list[dict], log: Path) -
     return results, server.low_memory
 
 
-def run_python(env_file: Path, pack: Path, prompts_file: Path, log: Path) -> tuple[list[dict], bool]:
-    env = {k: v for k, v in os.environ.items() if k != "MLX_ENABLE_TF32"}
+def read_env_file(env_file: Path, env: dict) -> None:
     for line in env_file.read_text().splitlines():
         if line.strip() and not line.startswith("#"):
             key, value = line.split("=", 1)
             env[key.strip()] = value.strip()
+
+
+def unshared(messages: list[dict], k: int) -> list[dict]:
+    """`messages` opened by a line no other request of this server run shares, so a session
+    cache cannot restore one request's prefix for another. The same `k` gives the same text
+    every round, so outputs stay comparable across rounds."""
+    first, *rest = messages
+    return [{**first, "content": f"Request {k}.\n\n{first['content']}"}, *rest]
+
+
+def run_python_server(spec: str, pack: Path, port: int, prompts: list[dict],
+                      log: Path) -> tuple[list[dict], bool]:
+    """Python's server, started from this checkout and measured with the Rust variants' client."""
+    env_file, _, extra = spec.partition("::")
+    env = {k: v for k, v in os.environ.items() if k != "MLX_ENABLE_TF32"}
+    read_env_file(Path(env_file), env)
+    args = split_extra(extra, env)
+    env["PYTHONPATH"] = str(REPO)
+    claim_port(port)
+    command = [sys.executable, "-m", "mtplx.server.openai", "--model", str(pack),
+               "--host", "127.0.0.1", "--port", str(port), "--no-auth",
+               "--ssd-session-cache", "off", *args]
+    server = Guarded(command, log, env=env, cwd=REPO)
+    results = []
+    try:
+        started = time.time()
+        while True:
+            if server.proc.poll() is not None:
+                raise RuntimeError(f"python server exited with {server.proc.returncode}; see {log}")
+            if time.time() - started > 900:
+                raise TimeoutError("python server not ready")
+            try:
+                if health(port).get("ok") is True:  # it answers only once the model is loaded
+                    break
+            except (ConnectionError, OSError, json.JSONDecodeError, http.client.HTTPException):
+                pass
+            time.sleep(1)
+        load_s = time.time() - started
+        mode = health(port).get("generation_mode")
+        request(port, unshared(prompts[0]["messages"], 0), 32)  # warm-up
+        for k, prompt in enumerate(prompts, start=1):
+            try:
+                run = request(port, unshared(prompt["messages"], k), prompt["max_tokens"])
+            except RuntimeError as error:
+                results.append({"prompt": prompt["name"], "error": str(error)[:300]})
+                continue
+            run.update(prompt=prompt["name"], load_s=round(load_s, 1), server_mode=mode)
+            results.append(run)
+    finally:
+        server.stop()
+    return results, server.low_memory
+
+
+def run_python(env_file: Path, pack: Path, prompts_file: Path, log: Path) -> tuple[list[dict], bool]:
+    env = {k: v for k, v in os.environ.items() if k != "MLX_ENABLE_TF32"}
+    read_env_file(env_file, env)
     env["PYTHONPATH"] = str(REPO)
     command = [sys.executable, str(HERE / "bench_python_ar.py"), "--pack", str(pack),
                "--prompts", str(prompts_file)]
@@ -314,6 +409,8 @@ def main() -> int:
                         help="label=path of mtplx-rs[::serve arguments], repeatable")
     parser.add_argument("--python", action="append", default=[],
                         help="label=environment file (stock.env, or empty for the default arm), repeatable")
+    parser.add_argument("--python-server", action="append", default=[],
+                        help="label=environment file[::server arguments]: Python's server, repeatable")
     parser.add_argument("--rounds", type=int, default=5)
     parser.add_argument("--port", type=int, default=8095)
     parser.add_argument("--out", type=Path, required=True)
@@ -333,6 +430,9 @@ def main() -> int:
 
     variants = [("rust", *item.split("=", 1)) for item in args.bin]
     variants += [("python", *item.split("=", 1)) for item in args.python]
+    variants += [("python_server", *item.split("=", 1)) for item in args.python_server]
+    if args.port in PRODUCTION_PORTS:
+        parser.error(f"--port {args.port} is a production server's port")
     labels = [label for _, label, _ in variants]
     lengths = [int(n) for n in args.long_prompt_tokens.split(",")]
     prompts = [{"name": "short", "messages": [{"role": "user", "content": SHORT_PROMPT}],
@@ -352,7 +452,8 @@ def main() -> int:
         "variants": {label: {"kind": kind, "path": public_spec(path),
                              "sha256": hashlib.sha256(Path(path.partition("::")[0]).read_bytes()).hexdigest()[:16]}
                      for kind, label, path in variants},
-        "settings": {k: v for k, v in vars(args).items() if k not in ("bin", "python", "pack", "out")},
+        "settings": {k: v for k, v in vars(args).items()
+                     if k not in ("bin", "python", "python_server", "pack", "out")},
         "started_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "runs": [],
     }
@@ -369,6 +470,8 @@ def main() -> int:
             try:
                 if kind == "rust":
                     runs, low_memory = run_rust(path, args.pack, args.port, prompts, log)
+                elif kind == "python_server":
+                    runs, low_memory = run_python_server(path, args.pack, args.port, prompts, log)
                 else:
                     runs, low_memory = run_python(Path(path), args.pack, prompts_file, log)
             except (RuntimeError, TimeoutError, OSError, KeyError, TypeError) as error:
