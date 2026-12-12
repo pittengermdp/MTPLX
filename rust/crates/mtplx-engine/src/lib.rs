@@ -18,14 +18,20 @@ mod sampling;
 pub mod scheduler;
 mod ssd;
 
-pub use bank::{BankOptions, BankStats, EntryBytes, SessionKey, SessionOutcome};
-pub use handle::{EngineConfig, EngineHandle, EngineState, EngineStatus, Event, Request};
+pub use bank::{
+    BankEntryReport, BankLimits, BankOptions, BankReport, BankStats, EntryBytes, LastLookup,
+    RamCleared, SessionKey, SessionOutcome,
+};
+pub use handle::{
+    BankAnswer, BankCommand, EngineConfig, EngineHandle, EngineState, EngineStatus, Event,
+    MlxCacheCleanup, Request,
+};
 pub use lane::{DecodeBatching, Lane, LaneMode, RoundOutcome};
 pub use mtp::SpecStats;
 pub use mtplx_bank::{Identity, MissReason};
 pub use sampling::{Sampler, SamplingParams};
 pub use scheduler::Priority;
-pub use ssd::{SsdOptions, SsdStats};
+pub use ssd::{SsdAdmin, SsdArchived, SsdDescription, SsdOptions, SsdStats};
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};

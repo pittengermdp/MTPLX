@@ -9,6 +9,8 @@
 //! cannot serve as far asks the store, and a hit there loads the entry's
 //! bytes back into arrays and restores from them as from RAM.
 
+mod admin;
+pub use admin::{SsdAdmin, SsdArchived, SsdDescription};
 use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError, TryLockError};

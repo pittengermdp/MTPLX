@@ -19,9 +19,13 @@ use tokenizers::Tokenizer;
 
 use mtplx_mlx::mlx_rs;
 
-use crate::bank::{Bank, BankOptions, BankStats, Needs, SessionKey, SessionOutcome};
+use crate::bank::{
+    Bank, BankOptions, BankReport, BankStats, LastLookup, Needs, RamCleared, SessionKey,
+    SessionOutcome,
+};
 use crate::lane::Banking;
 use crate::scheduler::{Action, LaneId, Policy, SchedulerConfig, SchedulerStats};
+use crate::ssd::{SsdAdmin, SsdArchived, SsdDescription};
 use crate::{
     DecodeBatching, Engine, Error, FinishReason, Generation, Lane, LaneMode, Priority, Result,
     Sampler, SamplingParams, load_tokenizer,
@@ -152,6 +156,73 @@ pub struct EngineStatus {
     /// The session bank's numbers, when it is on.
     #[serde(default)]
     pub session_bank: Option<BankStats>,
+    /// The session bank's report as of its last change, when it is on.
+    #[serde(default)]
+    pub bank_report: Option<BankReport>,
+}
+
+/// What the server asks the engine's session bank to do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BankCommand {
+    /// Report the bank's state.
+    Report,
+    /// Clear one session's entries, in RAM and on the SSD tier.
+    ClearSession(String),
+    /// Clear every entry, and the MLX cache with them.
+    ClearAll,
+    /// Move the SSD store aside and start an empty one.
+    ArchiveSsd,
+}
+
+/// What clearing the MLX cache did.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MlxCacheCleanup {
+    /// Whether the cache was cleared.
+    pub cleared: bool,
+    /// Why not, or what ran: `admin_cache_clear`, `live_decoders_active` or
+    /// `clear_cache_error`.
+    pub reason: String,
+    /// How many requests held a lane when the command ran.
+    pub live_decoding_count: usize,
+    /// Whether the peak memory counter was reset.
+    pub peak_memory_reset: bool,
+}
+
+/// What the engine did with a [`BankCommand`], finished on the caller's
+/// thread: the SSD store's own work runs there, never on the engine thread.
+#[derive(Debug, Clone, PartialEq)]
+pub enum BankAnswer {
+    /// The engine has no session bank.
+    NoBank,
+    /// The bank's report, and the SSD tier's description when it is on.
+    Report {
+        /// The bank as of now.
+        report: Box<BankReport>,
+        /// What the SSD tier holds, when it is on.
+        ssd: Option<SsdDescription>,
+    },
+    /// One session's entries are gone.
+    SessionCleared {
+        /// Entries the RAM bank gave up.
+        ram_entries: usize,
+        /// Rows the SSD store deleted, when it is on; `None` without a store.
+        ssd_entries: Option<usize>,
+        /// SSD writes the tier dropped for them.
+        ssd_writes_cancelled: usize,
+        /// Why the store refused, when it did.
+        ssd_error: Option<String>,
+    },
+    /// Every entry is gone, and the MLX cache was dealt with.
+    CacheCleared {
+        /// Entries the RAM bank gave up.
+        ram_entries: usize,
+        /// SSD writes the tier dropped for them.
+        ssd_writes_cancelled: usize,
+        /// What clearing the MLX cache did.
+        mlx_cache: MlxCacheCleanup,
+    },
+    /// Where the SSD store went, or why it could not.
+    Archived(std::result::Result<SsdArchived, String>),
 }
 
 /// How the engine thread sets up the model.
@@ -172,6 +243,58 @@ pub struct EngineConfig {
 
 enum Job {
     Generate(Request),
+    Bank(BankCommand, mpsc::SyncSender<BankWork>),
+}
+
+/// What the engine thread did with a [`BankCommand`], for the caller's thread
+/// to finish: the SSD store's own work runs on the caller's thread, so the
+/// engine thread hands its handle over instead.
+enum BankWork {
+    /// Done; the answer stands as it is.
+    Done(BankAnswer),
+    /// The report, and the store's handle for its description.
+    Report(Box<BankReport>, Option<SsdAdmin>),
+    /// The RAM side of one session is cleared; `session` names what the store
+    /// must drop.
+    ClearSession {
+        /// What the RAM bank gave up.
+        ram: RamCleared,
+        /// The session the command named.
+        session: String,
+        /// The store's handle, when the tier is on.
+        ssd: Option<SsdAdmin>,
+    },
+    /// The store's handle for an archive, when the tier is on.
+    Archive(Option<SsdAdmin>),
+}
+
+/// Finish a bank command's work on the caller's thread.
+fn answer(work: BankWork) -> BankAnswer {
+    match work {
+        BankWork::Done(answer) => answer,
+        BankWork::Report(report, ssd) => BankAnswer::Report {
+            report,
+            ssd: ssd.map(|ssd| ssd.describe()),
+        },
+        BankWork::ClearSession { ram, session, ssd } => {
+            let (ssd_entries, ssd_error) = match ssd {
+                Some(ssd) => match ssd.remove_session(&session) {
+                    Ok(count) => (Some(count), None),
+                    Err(error) => (Some(0), Some(error)),
+                },
+                None => (None, None),
+            };
+            BankAnswer::SessionCleared {
+                ram_entries: ram.entries,
+                ssd_entries,
+                ssd_writes_cancelled: ram.ssd_writes_cancelled,
+                ssd_error,
+            }
+        }
+        BankWork::Archive(ssd) => BankAnswer::Archived(
+            ssd.map_or_else(|| Err("ssd_cache_disabled".to_owned()), |ssd| ssd.archive()),
+        ),
+    }
 }
 
 /// The handle to the engine thread. Dropping every clone ends the thread once
@@ -240,6 +363,7 @@ impl EngineHandle {
             block_width: None,
             last_acceptance_rate: None,
             session_bank: None,
+            bank_report: None,
         }));
         let (jobs, receiver) = mpsc::channel();
         let thread = std::thread::Builder::new()
@@ -271,6 +395,31 @@ impl EngineHandle {
             });
             Error::Stopped
         })
+    }
+
+    /// Run `command` against the engine's session bank, between its scheduler
+    /// steps, and wait for the answer. The SSD store's own work runs here, on
+    /// this thread, once the engine thread has replied.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Stopped`] when the engine thread is gone; [`Error::Request`]
+    /// when no answer came within `timeout`.
+    pub fn bank(&self, command: BankCommand, timeout: Duration) -> Result<BankAnswer> {
+        let (sender, receiver) = mpsc::sync_channel(1);
+        self.jobs
+            .send(Job::Bank(command, sender))
+            .map_err(|_| Error::Stopped)?;
+        let work = match receiver.recv_timeout(timeout) {
+            Ok(work) => work,
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                return Err(Error::Request(
+                    "the engine did not answer the session bank command in time".into(),
+                ));
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => return Err(Error::Stopped),
+        };
+        Ok(answer(work))
     }
 
     /// A snapshot of the engine's status.
@@ -355,15 +504,7 @@ fn run(
         Err(error) => {
             let message = error.to_string();
             update(status, |s| s.state = EngineState::Failed(message.clone()));
-            for job in jobs {
-                let Job::Generate(mut request) = job;
-                update(status, |s| {
-                    s.queued_requests = s.queued_requests.saturating_sub(1);
-                });
-                (request.sink)(Event::Failed(format!(
-                    "the model failed to load: {message}"
-                )));
-            }
+            refuse_jobs(jobs, status, &message);
             return;
         }
     };
@@ -431,6 +572,27 @@ fn run(
     update(status, |s| s.state = EngineState::Stopped);
 }
 
+/// Hand every job still queued its failure: the model did not load. A bank
+/// command's caller gets `NoBank`; a dropped receiver is fine, its caller gave
+/// up.
+fn refuse_jobs(jobs: &Receiver<Job>, status: &RwLock<EngineStatus>, message: &str) {
+    for job in jobs {
+        match job {
+            Job::Generate(mut request) => {
+                update(status, |s| {
+                    s.queued_requests = s.queued_requests.saturating_sub(1);
+                });
+                (request.sink)(Event::Failed(format!(
+                    "the model failed to load: {message}"
+                )));
+            }
+            Job::Bank(_, reply) => {
+                let _ = reply.send(BankWork::Done(BankAnswer::NoBank));
+            }
+        }
+    }
+}
+
 /// A request that holds a lane.
 struct Running {
     lane: Lane,
@@ -454,6 +616,10 @@ struct Serving<'a> {
     batched_mtp_rounds: u64,
     largest_batch: usize,
     bank: Option<Bank>,
+    /// What the last bank lookup did, for the next report.
+    last_lookup: Option<LastLookup>,
+    /// Whether the bank changed since the last report was published.
+    bank_dirty: std::cell::Cell<bool>,
 }
 
 impl<'a> Serving<'a> {
@@ -471,6 +637,8 @@ impl<'a> Serving<'a> {
             batched_mtp_rounds: 0,
             largest_batch: 0,
             bank: None,
+            last_lookup: None,
+            bank_dirty: std::cell::Cell::new(false),
         }
     }
 
@@ -483,12 +651,54 @@ impl<'a> Serving<'a> {
     }
 
     fn accept(&mut self, job: Job) {
-        let Job::Generate(request) = job;
-        let id = LaneId(self.next_id);
-        self.next_id += 1;
-        self.policy
-            .submit(id, request.priority, request.prompt.len(), self.now());
-        self.waiting.insert(id, request);
+        match job {
+            Job::Generate(request) => {
+                let id = LaneId(self.next_id);
+                self.next_id += 1;
+                self.policy
+                    .submit(id, request.priority, request.prompt.len(), self.now());
+                self.waiting.insert(id, request);
+            }
+            Job::Bank(command, reply) => {
+                let work = self.bank_command(command);
+                self.bank_dirty.set(true);
+                self.publish();
+                let _ = reply.send(work);
+            }
+        }
+    }
+
+    /// Run `command` against the bank, between scheduler steps. The store's
+    /// own work waits for the caller's thread: the engine thread hands its
+    /// handle over instead of locking it.
+    fn bank_command(&mut self, command: BankCommand) -> BankWork {
+        let last_lookup = self.last_lookup.clone();
+        let live = self.running.len();
+        let Some(bank) = self.bank.as_mut() else {
+            return BankWork::Done(BankAnswer::NoBank);
+        };
+        match command {
+            BankCommand::Report => {
+                BankWork::Report(Box::new(bank.report(last_lookup)), bank.ssd_admin())
+            }
+            BankCommand::ClearSession(session) => {
+                let ram = bank.clear_session(&session);
+                BankWork::ClearSession {
+                    ram,
+                    session,
+                    ssd: bank.ssd_admin(),
+                }
+            }
+            BankCommand::ClearAll => {
+                let ram = bank.clear_all();
+                BankWork::Done(BankAnswer::CacheCleared {
+                    ram_entries: ram.entries,
+                    ssd_writes_cancelled: ram.ssd_writes_cancelled,
+                    mlx_cache: clear_mlx_cache(live),
+                })
+            }
+            BankCommand::ArchiveSsd => BankWork::Archive(bank.ssd_admin()),
+        }
     }
 
     /// Drop cancelled requests, give free lanes to waiting ones, then run
@@ -652,6 +862,11 @@ impl<'a> Serving<'a> {
             LaneMode::Block(_) => Needs::Ring,
         };
         let (restore, outcome) = bank.lookup(self.engine, prompt, &key, needs);
+        self.last_lookup = self
+            .bank
+            .as_ref()
+            .map(|bank| bank.diagnose(prompt, &key, &outcome));
+        self.bank_dirty.set(true);
         (
             Banking {
                 restore,
@@ -804,6 +1019,7 @@ impl<'a> Serving<'a> {
             && let Some(commit) = lane.take_commit()
         {
             bank.commit(commit, key, &outcome.session_id);
+            self.bank_dirty.set(true);
         }
         let mut generation = lane.into_generation();
         generation.session = session.map(|(_, outcome)| Box::new(outcome));
@@ -836,6 +1052,11 @@ impl<'a> Serving<'a> {
     fn publish(&self) {
         let active: usize = self.running.values().map(|r| r.lane.generated()).sum();
         let busy = !self.idle();
+        let report = self.bank_dirty.replace(false).then(|| {
+            self.bank
+                .as_ref()
+                .map(|bank| bank.report(self.last_lookup.clone()))
+        });
         update(self.status, |s| {
             s.state = if busy {
                 EngineState::Busy
@@ -849,7 +1070,29 @@ impl<'a> Serving<'a> {
             s.batched_mtp_rounds = self.batched_mtp_rounds;
             s.largest_batch = self.largest_batch;
             s.session_bank = self.bank.as_ref().map(Bank::stats);
+            if let Some(report) = report {
+                s.bank_report = report;
+            }
         });
+    }
+}
+
+/// Clear the MLX cache, unless a lane is decoding: its arrays are live, and
+/// freeing the cache under it would corrupt the generation.
+fn clear_mlx_cache(live: usize) -> MlxCacheCleanup {
+    let (cleared, reason) = if live > 0 {
+        (false, "live_decoders_active".to_owned())
+    } else {
+        match mlx_rs::memory::clear_cache() {
+            Ok(()) => (true, "admin_cache_clear".to_owned()),
+            Err(_) => (false, "clear_cache_error".to_owned()),
+        }
+    };
+    MlxCacheCleanup {
+        cleared,
+        reason,
+        live_decoding_count: live,
+        peak_memory_reset: mlx_rs::memory::reset_peak_memory().is_ok(),
     }
 }
 

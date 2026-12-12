@@ -9,6 +9,8 @@
 //! entry, which position, the miss reasons the Python server reports, the
 //! budgets) is [`mtplx_bank::Index`]; this module keeps the MLX arrays.
 
+mod admin;
+pub use admin::{BankEntryReport, BankLimits, BankReport, LastLookup, RamCleared};
 use std::collections::HashMap;
 use std::hash::{BuildHasher, Hasher};
 use std::time::Instant;
