@@ -294,6 +294,7 @@ fn run(
     jobs: &Receiver<Job>,
 ) {
     let started = Instant::now();
+    let load_span = tracing::debug_span!("engine.load").entered();
     let loaded = Engine::load_with(pack, tokenizer).and_then(|mut engine| {
         if config.mtp_depth > 0 && config.block_width > 0 {
             return Err(crate::Error::Request(
@@ -308,6 +309,7 @@ fn run(
         }
         Ok(engine)
     });
+    drop(load_span);
     let engine = match loaded {
         Ok(engine) => engine,
         Err(error) => {
@@ -423,13 +425,21 @@ impl<'a> Serving<'a> {
         match self.policy.next_action(self.now()) {
             Action::Idle => {}
             Action::Prefill(id) => {
+                let span = tracing::debug_span!(
+                    "engine.prefill",
+                    lane = id.0,
+                    tokens = tracing::field::Empty
+                )
+                .entered();
                 let started = Instant::now();
                 if let Some(ran) = self.step_lane(id) {
+                    span.record("tokens", ran);
                     self.policy
                         .prefill_ran(id, ran, started.elapsed(), self.now());
                 }
             }
             Action::Decode(ids) => {
+                let _span = tracing::debug_span!("engine.decode", lanes = ids.len()).entered();
                 let started = Instant::now();
                 let one_token = self.batch_of(&ids, Lane::batchable);
                 let mtp = self.batch_of(&ids, Lane::mtp_batchable);
