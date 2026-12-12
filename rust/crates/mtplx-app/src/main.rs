@@ -1,38 +1,83 @@
-//! `mtplx-app`: a Dioxus desktop window showing the status of an `mtplx-rs`
-//! server, read from its `/health` once a second.
+//! `mtplx-app`: the MTPLX Rust port's desktop window (Dioxus). It starts
+//! and stops an `mtplx-rs serve` process, lists the catalog and the local
+//! packs and pulls them, chats with the served model, and shows the
+//! server's metrics, thermal state and live settings.
 //!
 //! ```text
 //! mtplx-app [http://127.0.0.1:8091]     (or MTPLX_RS_URL)
 //! ```
 
-mod health;
+mod api;
+mod format;
+mod server;
+mod views;
+
+use std::time::Duration;
 
 use dioxus::desktop::{Config, LogicalSize, WindowBuilder};
 use dioxus::prelude::*;
 use serde_json::Value;
 
-use health::{Poll, poller};
+use api::Api;
+use server::ServerProcess;
 
-/// The server the window watches.
+/// What every view reads: the server's client and the process this window
+/// started.
 #[derive(Clone)]
-struct ServerUrl(String);
+pub struct Ctx {
+    /// The server's client.
+    pub api: Api,
+    /// The `mtplx-rs serve` process this window started.
+    pub process: ServerProcess,
+}
 
-const STYLE: &str = r"
-:root { color-scheme: light dark; font-family: -apple-system, BlinkMacSystemFont, sans-serif; }
-body { margin: 0; background: Canvas; color: CanvasText; }
-main { padding: 20px 22px; }
-header { display: flex; align-items: center; gap: 10px; margin-bottom: 4px; }
-h1 { font-size: 17px; font-weight: 600; margin: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.pill { font-size: 12px; font-weight: 600; padding: 3px 10px; border-radius: 999px; color: white; }
-.ready { background: #1f8f4e; } .busy { background: #2563eb; } .loading { background: #b7791f; }
-.failed, .stopped, .unreachable { background: #c53030; } .waiting { background: #718096; }
-.sub { font-size: 12px; opacity: 0.65; margin: 0 0 16px; word-break: break-all; }
-dl { display: grid; grid-template-columns: 140px 1fr; gap: 8px 18px; margin: 0; font-size: 13px; }
-dt { opacity: 0.7; } dd { margin: 0; font-variant-numeric: tabular-nums; }
-section { border-top: 1px solid color-mix(in srgb, CanvasText 15%, transparent); padding-top: 14px; margin-top: 14px; }
-h2 { font-size: 12px; text-transform: uppercase; letter-spacing: 0.06em; opacity: 0.6; margin: 0 0 10px; }
-.error { color: #c53030; font-size: 13px; }
-";
+/// The latest `/health` reading.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Health {
+    /// No answer yet.
+    Waiting,
+    /// The server did not answer; why.
+    Unreachable(String),
+    /// The `/health` document.
+    Up(Value),
+}
+
+/// The sidebar's tabs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tab {
+    /// Start, stop and the engine's status.
+    Server,
+    /// The catalog, the local packs and pulls.
+    Models,
+    /// A conversation with the served model.
+    Chat,
+    /// Throughput, requests, memory and thermal state.
+    Metrics,
+    /// The server's live settings.
+    Settings,
+}
+
+impl Tab {
+    const ALL: [Self; 5] = [
+        Self::Server,
+        Self::Models,
+        Self::Chat,
+        Self::Metrics,
+        Self::Settings,
+    ];
+
+    const fn label(self) -> &'static str {
+        match self {
+            Self::Server => "Server",
+            Self::Models => "Models",
+            Self::Chat => "Chat",
+            Self::Metrics => "Metrics",
+            Self::Settings => "Settings",
+        }
+    }
+}
+
+const STYLE: &str = include_str!("style.css");
 
 fn main() {
     let url = std::env::args()
@@ -40,174 +85,102 @@ fn main() {
         .or_else(|| std::env::var("MTPLX_RS_URL").ok())
         .unwrap_or_else(|| "http://127.0.0.1:8091".to_owned());
     let window = WindowBuilder::new()
-        .with_title("MTPLX (Rust)")
-        .with_inner_size(LogicalSize::new(480.0, 560.0));
+        .with_title("MTPLX")
+        .with_inner_size(LogicalSize::new(980.0, 680.0));
+    let ctx = Ctx {
+        api: Api::new(&url),
+        process: ServerProcess::default(),
+    };
     dioxus::LaunchBuilder::desktop()
         .with_cfg(Config::new().with_window(window).with_menu(None))
-        .with_context(ServerUrl(url))
+        .with_context(ctx)
         .launch(App);
-}
-
-fn number(value: &Value, key: &str) -> Option<f64> {
-    value.get(key).and_then(Value::as_f64)
-}
-
-fn fixed(value: Option<f64>, digits: usize, unit: &str) -> String {
-    value.map_or_else(|| "–".to_owned(), |v| format!("{v:.digits$}{unit}"))
-}
-
-fn gib(bytes: Option<f64>) -> String {
-    fixed(bytes.map(|b| b / 1_073_741_824.0), 2, " GiB")
-}
-
-fn duration(seconds: f64) -> String {
-    let whole = format!("{seconds:.0}").parse::<u64>().unwrap_or(0);
-    format!(
-        "{}h {:02}m {:02}s",
-        whole / 3600,
-        whole / 60 % 60,
-        whole % 60
-    )
 }
 
 #[component]
 fn App() -> Element {
-    let ServerUrl(url) = use_context::<ServerUrl>();
-    let mut poll = use_signal(|| Poll::Waiting);
-    let watched = url.clone();
+    let ctx = use_context::<Ctx>();
+    let mut health = use_signal(|| Health::Waiting);
+    let mut snapshot = use_signal(|| None::<Value>);
+    let tab = use_signal(|| Tab::Server);
+    let serve_model = use_signal(String::new);
+    use_context_provider(|| health);
+    use_context_provider(|| views::server::ServeRequest(serve_model));
+    use_context_provider(|| snapshot);
+    use_context_provider(|| tab);
+    let api = ctx.api.clone();
     use_future(move || {
-        let url = watched.clone();
+        let api = api.clone();
         async move {
-            let mut updates = poller(url);
-            while let Some(update) = updates.recv().await {
-                poll.set(update);
+            loop {
+                match api.get("/health").await {
+                    Ok(body) => {
+                        health.set(Health::Up(body));
+                        snapshot.set(api.get("/v1/mtplx/snapshot").await.ok());
+                    }
+                    Err(reason) => {
+                        health.set(Health::Unreachable(reason));
+                        snapshot.set(None);
+                    }
+                }
+                tokio::time::sleep(Duration::from_secs(1)).await;
             }
         }
     });
+    let process = ctx.process.clone();
+    use_drop(move || process.stop());
 
-    let current = poll.read().clone();
-    let (state, model, body) = match &current {
-        Poll::Waiting => ("waiting", "Connecting…".to_owned(), rsx! {}),
-        Poll::Unreachable(reason) => (
-            "unreachable",
-            "No server".to_owned(),
-            rsx! { p { class: "error", "{reason}" } },
-        ),
-        Poll::Health(health) => {
-            let engine = health.get("engine").cloned().unwrap_or(Value::Null);
-            let state = match engine.get("state").and_then(Value::as_str) {
-                Some("ready") => "ready",
-                Some("busy") => "busy",
-                Some("loading") => "loading",
-                Some("failed") => "failed",
-                Some("stopped") => "stopped",
-                _ => "waiting",
-            };
-            let model = health
-                .get("model")
-                .and_then(Value::as_str)
-                .unwrap_or("?")
-                .to_owned();
-            (state, model, status_view(health, &engine))
-        }
-    };
+    let current = *tab.read();
     rsx! {
         style { {STYLE} }
-        main {
-            header {
-                h1 { "{model}" }
-                span { class: "pill {state}", "{state}" }
+        div { class: "shell",
+            Sidebar {}
+            main { class: "content",
+                match current {
+                    Tab::Server => rsx! { views::server::ServerView {} },
+                    Tab::Models => rsx! { views::models::ModelsView {} },
+                    Tab::Chat => rsx! { views::chat::ChatView {} },
+                    Tab::Metrics => rsx! { views::metrics::MetricsView {} },
+                    Tab::Settings => rsx! { views::settings::SettingsView {} },
+                }
             }
-            p { class: "sub", "{url}" }
-            {body}
         }
     }
 }
 
-fn status_view(health: &Value, engine: &Value) -> Element {
-    let pack = engine
-        .get("pack")
-        .and_then(Value::as_str)
-        .unwrap_or("–")
-        .to_owned();
-    let detail = engine
-        .get("detail")
-        .and_then(Value::as_str)
-        .map(str::to_owned);
-    let uptime = number(health, "uptime_seconds").map_or_else(|| "–".to_owned(), duration);
-    let context = fixed(number(engine, "context_limit"), 0, " tokens");
-    let load = fixed(number(engine, "load_seconds"), 1, " s");
-    let active = match (
-        number(engine, "active_requests"),
-        number(engine, "active_generated_tokens"),
-    ) {
-        (Some(requests), Some(generated)) if requests > 0.0 => {
-            format!("{requests:.0} requests, {generated:.0} tokens generated")
-        }
-        _ => "none".to_owned(),
+#[component]
+fn Sidebar() -> Element {
+    let mut tab = use_context::<Signal<Tab>>();
+    let health = use_context::<Signal<Health>>();
+    let ctx = use_context::<Ctx>();
+    let (state, model) = match &*health.read() {
+        Health::Waiting => ("waiting".to_owned(), "Connecting…".to_owned()),
+        Health::Unreachable(_) => ("unreachable".to_owned(), "No server".to_owned()),
+        Health::Up(body) => (
+            format::engine_state(body).to_owned(),
+            body.get("model")
+                .and_then(Value::as_str)
+                .unwrap_or("?")
+                .to_owned(),
+        ),
     };
-    let queued = fixed(number(engine, "queued_requests"), 0, "");
-    let served = fixed(number(engine, "requests_served"), 0, "");
-    let tokens = fixed(number(engine, "tokens_generated"), 0, "");
-    let prefill = fixed(
-        number(engine, "last_prefill_tokens_per_second"),
-        1,
-        " tok/s",
-    );
-    let decode = fixed(number(engine, "last_decode_tokens_per_second"), 1, " tok/s");
-    let speculation = match (number(engine, "mtp_depth"), number(engine, "block_width")) {
-        (Some(depth), _) => format!("MTP, up to {depth:.0} drafts a round (greedy requests)"),
-        (None, Some(width)) => {
-            format!("block drafter, {width:.0} rows a round (greedy requests)")
-        }
-        (None, None) => "off (one token at a time)".to_owned(),
-    };
-    let acceptance = fixed(
-        number(engine, "last_acceptance_rate").map(|rate| rate * 100.0),
-        1,
-        "% of drafts",
-    );
-    let active_mem = gib(number(engine, "mlx_active_bytes"));
-    let peak_mem = gib(number(engine, "mlx_peak_bytes"));
-    let version = health
-        .get("version")
-        .and_then(Value::as_str)
-        .unwrap_or("?")
-        .to_owned();
+    let current = *tab.read();
     rsx! {
-        if let Some(detail) = detail {
-            p { class: "error", "{detail}" }
-        }
-        dl {
-            dt { "Pack" } dd { "{pack}" }
-            dt { "Context window" } dd { "{context}" }
-            dt { "Loaded in" } dd { "{load}" }
-            dt { "Uptime" } dd { "{uptime}" }
-            dt { "Server" } dd { "mtplx-rs {version}" }
-            dt { "Speculation" } dd { "{speculation}" }
-        }
-        section {
-            h2 { "Requests" }
-            dl {
-                dt { "In flight" } dd { "{active}" }
-                dt { "Queued" } dd { "{queued}" }
-                dt { "Served" } dd { "{served}" }
-                dt { "Tokens generated" } dd { "{tokens}" }
+        nav { class: "sidebar",
+            div { class: "brand", "MTPLX" }
+            div { class: "server-chip",
+                span { class: "dot {state}" }
+                div {
+                    div { class: "chip-model", title: "{model}", "{model}" }
+                    div { class: "chip-url", "{ctx.api.base()}" }
+                }
             }
-        }
-        section {
-            h2 { "Last request" }
-            dl {
-                dt { "Prefill" } dd { "{prefill}" }
-                dt { "Decode" } dd { "{decode}" }
-                dt { "Accepted" } dd { "{acceptance}" }
-            }
-        }
-        section {
-            h2 { "Memory (MLX)" }
-            dl {
-                dt { "Active" } dd { "{active_mem}" }
-                dt { "Peak" } dd { "{peak_mem}" }
+            for item in Tab::ALL {
+                button {
+                    class: if item == current { "nav-item active" } else { "nav-item" },
+                    onclick: move |_| tab.set(item),
+                    "{item.label()}"
+                }
             }
         }
     }

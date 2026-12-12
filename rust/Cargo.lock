@@ -2863,6 +2863,8 @@ name = "mtplx-app"
 version = "0.1.0"
 dependencies = [
  "dioxus",
+ "mtplx-models",
+ "reqwest",
  "serde_json",
  "tokio",
 ]
