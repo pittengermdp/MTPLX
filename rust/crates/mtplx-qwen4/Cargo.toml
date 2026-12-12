@@ -17,5 +17,9 @@ thiserror.workspace = true
 [dev-dependencies]
 criterion.workspace = true
 
+[[bench]]
+name = "ple"
+harness = false
+
 [lints]
 workspace = true
