@@ -47,8 +47,12 @@ exits cleanly and samply writes the profile:
 samply record --save-only --unstable-presymbolicate -o "$SCRATCH/prof.json.gz" -- \
   "$BIN" serve --pack "$PACK" --port 8096 &
 # ... wait for /health to say "ok", send requests (first_touch_probe.py below prints windows) ...
-kill -INT "$(pgrep -f "mtplx-rs serve --pack $PACK --port 8096")"
+kill -INT "$(lsof -t -iTCP:8096 -sTCP:LISTEN)"
 ```
+
+Stop the server by the PID that listens on its port, never with `pgrep -f` on its arguments:
+samply's own command line holds the server's, and so do `time` and xctrace's, so a pattern
+match signals the profiler too, and it dies before writing its report.
 
 Open it with `samply load "$SCRATCH/prof.json.gz"`. To total one request's samples by thread
 and frame, give `samply_window.py` the request's wall-clock window in epoch seconds:
@@ -70,8 +74,13 @@ xcrun xctrace record --template 'Metal System Trace' --time-limit 90s \
 Send requests while it records. Open the trace in Instruments with
 `open "$SCRATCH/metal.trace"`, or list its tables with
 `xcrun xctrace export --input "$SCRATCH/metal.trace" --toc`. To trace a server that is
-already running, use `--attach <pid>` in place of `--launch -- ...`. The 'System Trace'
-template shows virtual-memory faults, and 'File Activity' shows file reads.
+already running, use `--attach <pid>` in place of `--launch -- ...`, and stop the recording
+with SIGINT to xctrace's own PID, so it saves the trace. The 'System Trace' template shows
+virtual-memory faults, and 'File Activity' shows file reads. For per-request numbers, export
+the tables `metal-gpu-intervals` (GPU busy), `metal-driver-event-intervals` (its "Wire
+Memory" events are the driver wiring the process's memory for the GPU) and
+`metal-wired-sysmem-level-interval` with `xcrun xctrace export --input <trace> --xpath
+'/trace-toc/run[@number="1"]/data/table[@schema="<schema>"]'`.
 
 ## Page faults and peak memory
 
