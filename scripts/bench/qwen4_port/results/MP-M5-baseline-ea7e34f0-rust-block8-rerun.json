@@ -1,0 +1,439 @@
+{
+ "machine": "MP-M5.local",
+ "macos": "27.2.1",
+ "pack": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+ "variants": {
+  "head_block8": {
+   "kind": "rust",
+   "path": "mtplx-rs-ea7e34f0::--block-width 8",
+   "sha256": "e13694ddba9b9541"
+  }
+ },
+ "settings": {
+  "rounds": 1,
+  "port": 8095,
+  "short_tokens": 256,
+  "long_prompt_tokens": "2048,8192,22528",
+  "warm_repeat": true,
+  "warm_hit": true,
+  "long_tokens": 16,
+  "quiet_load": 18.0,
+  "quiet_gpu": 10,
+  "quiet_hold_s": 45.0,
+  "quiet_deadline_s": 43200,
+  "run_load": 18.0,
+  "mem_min": 40
+ },
+ "started_utc": "2026-12-12T18:02:23Z",
+ "runs": [
+  {
+   "prompt_tokens": 61,
+   "completion_tokens": 256,
+   "finish_reason": "length",
+   "ttft_s": 0.1124,
+   "decode_ms_per_token": 22.759,
+   "text_sha": "ce57419047dd6ebf",
+   "text_head": "The user wants a detailed, step-by-step explanation of how a hash map works: hashing, buckets, collisions, resizing, ite",
+   "prompt": "short",
+   "load_s": 3.5,
+   "acceptance": 0.3153153153153153,
+   "round": 0,
+   "variant": "head_block8",
+   "before": {
+    "gpu": 0,
+    "load1": 6.19,
+    "free_pct": 66,
+    "waited_s": 15.5
+   },
+   "load1_after": 7.13
+  },
+  {
+   "prompt_tokens": 2105,
+   "completion_tokens": 16,
+   "finish_reason": "length",
+   "ttft_s": 4.5037,
+   "decode_ms_per_token": 25.793,
+   "text_sha": "1fa27bedd09b7283",
+   "text_head": "The user wants a section-by-section detailed summary of the document, and a list",
+   "prompt": "long-2048",
+   "load_s": 3.5,
+   "acceptance": 0.30303030303030304,
+   "round": 0,
+   "variant": "head_block8",
+   "before": {
+    "gpu": 0,
+    "load1": 6.19,
+    "free_pct": 66,
+    "waited_s": 15.5
+   },
+   "load1_after": 7.13
+  },
+  {
+   "prompt_tokens": 2105,
+   "completion_tokens": 16,
+   "finish_reason": "length",
+   "ttft_s": 0.6914,
+   "decode_ms_per_token": 21.639,
+   "text_sha": "1fa27bedd09b7283",
+   "text_head": "The user wants a section-by-section detailed summary of the document, and a list",
+   "prompt": "long-2048-warm",
+   "load_s": 3.5,
+   "acceptance": 0.30303030303030304,
+   "round": 0,
+   "variant": "head_block8",
+   "before": {
+    "gpu": 0,
+    "load1": 6.19,
+    "free_pct": 66,
+    "waited_s": 15.5
+   },
+   "load1_after": 7.13
+  },
+  {
+   "prompt_tokens": 2105,
+   "completion_tokens": 16,
+   "finish_reason": "length",
+   "ttft_s": 0.675,
+   "decode_ms_per_token": 21.401,
+   "text_sha": "1fa27bedd09b7283",
+   "text_head": "The user wants a section-by-section detailed summary of the document, and a list",
+   "prompt": "long-2048-warm-hit",
+   "load_s": 3.5,
+   "acceptance": 0.30303030303030304,
+   "round": 0,
+   "variant": "head_block8",
+   "before": {
+    "gpu": 0,
+    "load1": 6.19,
+    "free_pct": 66,
+    "waited_s": 15.5
+   },
+   "load1_after": 7.13
+  },
+  {
+   "prompt_tokens": 8249,
+   "completion_tokens": 16,
+   "finish_reason": "length",
+   "ttft_s": 8.5923,
+   "decode_ms_per_token": 22.615,
+   "text_sha": "fc145b92b8174a57",
+   "text_head": "The user wants a section-by-section detailed summary of the document, listing every number",
+   "prompt": "long-8192",
+   "load_s": 3.5,
+   "acceptance": 0.30303030303030304,
+   "round": 0,
+   "variant": "head_block8",
+   "before": {
+    "gpu": 0,
+    "load1": 6.19,
+    "free_pct": 66,
+    "waited_s": 15.5
+   },
+   "load1_after": 7.13
+  },
+  {
+   "prompt_tokens": 8249,
+   "completion_tokens": 16,
+   "finish_reason": "length",
+   "ttft_s": 2.5914,
+   "decode_ms_per_token": 22.849,
+   "text_sha": "fc145b92b8174a57",
+   "text_head": "The user wants a section-by-section detailed summary of the document, listing every number",
+   "prompt": "long-8192-warm",
+   "load_s": 3.5,
+   "acceptance": 0.30303030303030304,
+   "round": 0,
+   "variant": "head_block8",
+   "before": {
+    "gpu": 0,
+    "load1": 6.19,
+    "free_pct": 66,
+    "waited_s": 15.5
+   },
+   "load1_after": 7.13
+  },
+  {
+   "prompt_tokens": 8249,
+   "completion_tokens": 16,
+   "finish_reason": "length",
+   "ttft_s": 2.7506,
+   "decode_ms_per_token": 22.322,
+   "text_sha": "fc145b92b8174a57",
+   "text_head": "The user wants a section-by-section detailed summary of the document, listing every number",
+   "prompt": "long-8192-warm-hit",
+   "load_s": 3.5,
+   "acceptance": 0.30303030303030304,
+   "round": 0,
+   "variant": "head_block8",
+   "before": {
+    "gpu": 0,
+    "load1": 6.19,
+    "free_pct": 66,
+    "waited_s": 15.5
+   },
+   "load1_after": 7.13
+  },
+  {
+   "prompt_tokens": 22586,
+   "completion_tokens": 16,
+   "finish_reason": "length",
+   "ttft_s": 23.1217,
+   "decode_ms_per_token": 16.42,
+   "text_sha": "fc145b92b8174a57",
+   "text_head": "The user wants a section-by-section detailed summary of the document, listing every number",
+   "prompt": "long-22528",
+   "load_s": 3.5,
+   "acceptance": 0.5217391304347826,
+   "round": 0,
+   "variant": "head_block8",
+   "before": {
+    "gpu": 0,
+    "load1": 6.19,
+    "free_pct": 66,
+    "waited_s": 15.5
+   },
+   "load1_after": 7.13
+  },
+  {
+   "prompt_tokens": 22586,
+   "completion_tokens": 16,
+   "finish_reason": "length",
+   "ttft_s": 8.4193,
+   "decode_ms_per_token": 16.08,
+   "text_sha": "fc145b92b8174a57",
+   "text_head": "The user wants a section-by-section detailed summary of the document, listing every number",
+   "prompt": "long-22528-warm",
+   "load_s": 3.5,
+   "acceptance": 0.5217391304347826,
+   "round": 0,
+   "variant": "head_block8",
+   "before": {
+    "gpu": 0,
+    "load1": 6.19,
+    "free_pct": 66,
+    "waited_s": 15.5
+   },
+   "load1_after": 7.13
+  },
+  {
+   "prompt_tokens": 22586,
+   "completion_tokens": 16,
+   "finish_reason": "length",
+   "ttft_s": 8.6046,
+   "decode_ms_per_token": 20.429,
+   "text_sha": "fc145b92b8174a57",
+   "text_head": "The user wants a section-by-section detailed summary of the document, listing every number",
+   "prompt": "long-22528-warm-hit",
+   "load_s": 3.5,
+   "acceptance": 0.5217391304347826,
+   "round": 0,
+   "variant": "head_block8",
+   "before": {
+    "gpu": 0,
+    "load1": 6.19,
+    "free_pct": 66,
+    "waited_s": 15.5
+   },
+   "load1_after": 7.13
+  }
+ ],
+ "quiet": {
+  "gpu": 0,
+  "load1": 5.37,
+  "free_pct": 66,
+  "waited_s": 194.3
+ },
+ "summary": {
+  "short": {
+   "head_block8": {
+    "decode_ms_median": 22.759,
+    "decode_ms_min": 22.759,
+    "decode_ms_max": 22.759,
+    "tok_s_median": 43.94,
+    "ttft_s_median": 0.1124,
+    "prompt_tokens": [
+     61
+    ],
+    "completion_tokens": [
+     256
+    ],
+    "same_output_as_head_block8": true,
+    "acceptance_median": 0.315,
+    "speed_vs_head_block8": "+0.0%"
+   },
+   "rust_outputs_identical": true
+  },
+  "long-2048": {
+   "head_block8": {
+    "decode_ms_median": 25.793,
+    "decode_ms_min": 25.793,
+    "decode_ms_max": 25.793,
+    "tok_s_median": 38.77,
+    "ttft_s_median": 4.5037,
+    "prompt_tokens": [
+     2105
+    ],
+    "completion_tokens": [
+     16
+    ],
+    "same_output_as_head_block8": true,
+    "acceptance_median": 0.303,
+    "speed_vs_head_block8": "+0.0%"
+   },
+   "rust_outputs_identical": true
+  },
+  "long-2048-warm": {
+   "head_block8": {
+    "decode_ms_median": 21.639,
+    "decode_ms_min": 21.639,
+    "decode_ms_max": 21.639,
+    "tok_s_median": 46.21,
+    "ttft_s_median": 0.6914,
+    "prompt_tokens": [
+     2105
+    ],
+    "completion_tokens": [
+     16
+    ],
+    "same_output_as_head_block8": true,
+    "acceptance_median": 0.303,
+    "speed_vs_head_block8": "+0.0%"
+   },
+   "rust_outputs_identical": true
+  },
+  "long-2048-warm-hit": {
+   "head_block8": {
+    "decode_ms_median": 21.401,
+    "decode_ms_min": 21.401,
+    "decode_ms_max": 21.401,
+    "tok_s_median": 46.73,
+    "ttft_s_median": 0.675,
+    "prompt_tokens": [
+     2105
+    ],
+    "completion_tokens": [
+     16
+    ],
+    "same_output_as_head_block8": true,
+    "acceptance_median": 0.303,
+    "speed_vs_head_block8": "+0.0%"
+   },
+   "rust_outputs_identical": true
+  },
+  "long-8192": {
+   "head_block8": {
+    "decode_ms_median": 22.615,
+    "decode_ms_min": 22.615,
+    "decode_ms_max": 22.615,
+    "tok_s_median": 44.22,
+    "ttft_s_median": 8.5923,
+    "prompt_tokens": [
+     8249
+    ],
+    "completion_tokens": [
+     16
+    ],
+    "same_output_as_head_block8": true,
+    "acceptance_median": 0.303,
+    "speed_vs_head_block8": "+0.0%"
+   },
+   "rust_outputs_identical": true
+  },
+  "long-8192-warm": {
+   "head_block8": {
+    "decode_ms_median": 22.849,
+    "decode_ms_min": 22.849,
+    "decode_ms_max": 22.849,
+    "tok_s_median": 43.77,
+    "ttft_s_median": 2.5914,
+    "prompt_tokens": [
+     8249
+    ],
+    "completion_tokens": [
+     16
+    ],
+    "same_output_as_head_block8": true,
+    "acceptance_median": 0.303,
+    "speed_vs_head_block8": "+0.0%"
+   },
+   "rust_outputs_identical": true
+  },
+  "long-8192-warm-hit": {
+   "head_block8": {
+    "decode_ms_median": 22.322,
+    "decode_ms_min": 22.322,
+    "decode_ms_max": 22.322,
+    "tok_s_median": 44.8,
+    "ttft_s_median": 2.7506,
+    "prompt_tokens": [
+     8249
+    ],
+    "completion_tokens": [
+     16
+    ],
+    "same_output_as_head_block8": true,
+    "acceptance_median": 0.303,
+    "speed_vs_head_block8": "+0.0%"
+   },
+   "rust_outputs_identical": true
+  },
+  "long-22528": {
+   "head_block8": {
+    "decode_ms_median": 16.42,
+    "decode_ms_min": 16.42,
+    "decode_ms_max": 16.42,
+    "tok_s_median": 60.9,
+    "ttft_s_median": 23.1217,
+    "prompt_tokens": [
+     22586
+    ],
+    "completion_tokens": [
+     16
+    ],
+    "same_output_as_head_block8": true,
+    "acceptance_median": 0.522,
+    "speed_vs_head_block8": "+0.0%"
+   },
+   "rust_outputs_identical": true
+  },
+  "long-22528-warm": {
+   "head_block8": {
+    "decode_ms_median": 16.08,
+    "decode_ms_min": 16.08,
+    "decode_ms_max": 16.08,
+    "tok_s_median": 62.19,
+    "ttft_s_median": 8.4193,
+    "prompt_tokens": [
+     22586
+    ],
+    "completion_tokens": [
+     16
+    ],
+    "same_output_as_head_block8": true,
+    "acceptance_median": 0.522,
+    "speed_vs_head_block8": "+0.0%"
+   },
+   "rust_outputs_identical": true
+  },
+  "long-22528-warm-hit": {
+   "head_block8": {
+    "decode_ms_median": 20.429,
+    "decode_ms_min": 20.429,
+    "decode_ms_max": 20.429,
+    "tok_s_median": 48.95,
+    "ttft_s_median": 8.6046,
+    "prompt_tokens": [
+     22586
+    ],
+    "completion_tokens": [
+     16
+    ],
+    "same_output_as_head_block8": true,
+    "acceptance_median": 0.522,
+    "speed_vs_head_block8": "+0.0%"
+   },
+   "rust_outputs_identical": true
+  }
+ },
+ "finished_utc": "2026-12-12T18:07:07Z"
+}
