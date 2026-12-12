@@ -20,7 +20,17 @@ tokio-stream.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+criterion.workspace = true
+dhat.workspace = true
 reqwest.workspace = true
+
+[[bench]]
+name = "routes"
+harness = false
+
+[[bench]]
+name = "route_heap"
+harness = false
 
 [lints]
 workspace = true
