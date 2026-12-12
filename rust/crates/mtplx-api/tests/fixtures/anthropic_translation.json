@@ -1,0 +1,1910 @@
+{
+ "source": "mtplx/server/openai.py _anthropic_to_chat_request, run on the runtime venv; pydantic defaults (suppress_stats_footer, anthropic_max_tokens_defaulted) removed",
+ "cases": [
+  {
+   "name": "plain",
+   "defer_tools": true,
+   "fold_client_metadata": false,
+   "request": {
+    "model": "x",
+    "max_tokens": 64,
+    "messages": [
+     {
+      "role": "user",
+      "content": "Hi"
+     }
+    ]
+   },
+   "expected": {
+    "chat": {
+     "model": "x",
+     "messages": [
+      {
+       "role": "user",
+       "content": "Hi"
+      }
+     ],
+     "max_tokens": 64,
+     "stream": false
+    },
+    "deferred": [],
+    "loaded": []
+   }
+  },
+  {
+   "name": "system_list_billing",
+   "defer_tools": true,
+   "fold_client_metadata": false,
+   "request": {
+    "model": "x",
+    "system": [
+     {
+      "type": "text",
+      "text": "x-anthropic-billing-header: abc\nBe terse."
+     },
+     {
+      "type": "text",
+      "text": "Second."
+     }
+    ],
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "A"
+       },
+       {
+        "type": "text",
+        "text": "B"
+       }
+      ]
+     }
+    ],
+    "temperature": 0.5,
+    "top_p": 0.9,
+    "top_k": 20,
+    "stop_sequences": [
+     "END"
+    ],
+    "metadata": {
+     "user_id": "u1"
+    }
+   },
+   "expected": {
+    "chat": {
+     "model": "x",
+     "messages": [
+      {
+       "role": "system",
+       "content": "Be terse.\n\nSecond."
+      },
+      {
+       "role": "user",
+       "content": "AB"
+      }
+     ],
+     "temperature": 0.5,
+     "top_p": 0.9,
+     "top_k": 20,
+     "stream": false,
+     "stop": [
+      "END"
+     ],
+     "metadata": {
+      "user_id": "u1"
+     }
+    },
+    "deferred": [],
+    "loaded": []
+   }
+  },
+  {
+   "name": "tools_roundtrip",
+   "defer_tools": true,
+   "fold_client_metadata": false,
+   "request": {
+    "model": "x",
+    "max_tokens": 128,
+    "thinking": {
+     "type": "disabled"
+    },
+    "tools": [
+     {
+      "name": "get_weather",
+      "description": "Get the weather.",
+      "input_schema": {
+       "type": "object",
+       "properties": {
+        "city": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "city"
+       ]
+      }
+     },
+     {
+      "type": "web_search_20250305",
+      "name": "web_search"
+     }
+    ],
+    "tool_choice": {
+     "type": "auto",
+     "disable_parallel_tool_use": true
+    },
+    "messages": [
+     {
+      "role": "user",
+      "content": "Weather in Tokyo?"
+     },
+     {
+      "role": "assistant",
+      "content": [
+       {
+        "type": "thinking",
+        "thinking": "Need the tool.",
+        "signature": "s"
+       },
+       {
+        "type": "text",
+        "text": "Checking."
+       },
+       {
+        "type": "tool_use",
+        "id": "toolu_01",
+        "name": "get_weather",
+        "input": {
+         "city": "Tokyo"
+        }
+       }
+      ]
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "tool_result",
+        "tool_use_id": "toolu_01",
+        "content": [
+         {
+          "type": "text",
+          "text": "Sunny"
+         }
+        ]
+       },
+       {
+        "type": "text",
+        "text": "Thanks"
+       }
+      ]
+     }
+    ]
+   },
+   "expected": {
+    "chat": {
+     "model": "x",
+     "messages": [
+      {
+       "role": "user",
+       "content": "Weather in Tokyo?"
+      },
+      {
+       "role": "assistant",
+       "content": "Checking.",
+       "tool_calls": [
+        {
+         "id": "toolu_01",
+         "type": "function",
+         "function": {
+          "name": "get_weather",
+          "arguments": "{\"city\":\"Tokyo\"}"
+         }
+        }
+       ],
+       "reasoning_content": "Need the tool."
+      },
+      {
+       "role": "tool",
+       "content": "Sunny",
+       "tool_call_id": "toolu_01"
+      },
+      {
+       "role": "user",
+       "content": "Thanks"
+      }
+     ],
+     "max_tokens": 128,
+     "enable_thinking": false,
+     "stream": false,
+     "tools": [
+      {
+       "type": "function",
+       "function": {
+        "name": "get_weather",
+        "description": "Get the weather.",
+        "parameters": {
+         "type": "object",
+         "properties": {
+          "city": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "city"
+         ]
+        }
+       }
+      }
+     ],
+     "tool_choice": "auto",
+     "parallel_tool_calls": false
+    },
+    "deferred": [],
+    "loaded": []
+   }
+  },
+  {
+   "name": "tool_choice_any_effort",
+   "defer_tools": true,
+   "fold_client_metadata": false,
+   "request": {
+    "model": "x",
+    "tools": [
+     {
+      "name": "get_weather",
+      "description": "Get the weather.",
+      "input_schema": {
+       "type": "object",
+       "properties": {
+        "city": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "city"
+       ]
+      }
+     }
+    ],
+    "tool_choice": {
+     "type": "any"
+    },
+    "output_config": {
+     "effort": "max"
+    },
+    "thinking": {
+     "type": "enabled",
+     "budget_tokens": 2048
+    },
+    "messages": [
+     {
+      "role": "user",
+      "content": "go"
+     }
+    ]
+   },
+   "expected": {
+    "chat": {
+     "model": "x",
+     "messages": [
+      {
+       "role": "user",
+       "content": "go"
+      }
+     ],
+     "enable_thinking": true,
+     "reasoning_effort": "xhigh",
+     "thinking_budget": 2048,
+     "stream": false,
+     "tools": [
+      {
+       "type": "function",
+       "function": {
+        "name": "get_weather",
+        "description": "Get the weather.",
+        "parameters": {
+         "type": "object",
+         "properties": {
+          "city": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "city"
+         ]
+        }
+       }
+      }
+     ],
+     "tool_choice": "required"
+    },
+    "deferred": [],
+    "loaded": []
+   }
+  },
+  {
+   "name": "tool_choice_tool",
+   "defer_tools": true,
+   "fold_client_metadata": false,
+   "request": {
+    "model": "x",
+    "tools": [
+     {
+      "name": "get_weather",
+      "description": "Get the weather.",
+      "input_schema": {
+       "type": "object",
+       "properties": {
+        "city": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "city"
+       ]
+      }
+     }
+    ],
+    "tool_choice": {
+     "type": "tool",
+     "name": "get_weather"
+    },
+    "reasoning_effort": " medium ",
+    "output_config": {
+     "effort": "low"
+    },
+    "messages": [
+     {
+      "role": "user",
+      "content": "go"
+     }
+    ]
+   },
+   "expected": {
+    "chat": {
+     "model": "x",
+     "messages": [
+      {
+       "role": "user",
+       "content": "go"
+      }
+     ],
+     "reasoning_effort": "medium",
+     "stream": false,
+     "tools": [
+      {
+       "type": "function",
+       "function": {
+        "name": "get_weather",
+        "description": "Get the weather.",
+        "parameters": {
+         "type": "object",
+         "properties": {
+          "city": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "city"
+         ]
+        }
+       }
+      }
+     ],
+     "tool_choice": {
+      "type": "function",
+      "function": {
+       "name": "get_weather"
+      }
+     }
+    },
+    "deferred": [],
+    "loaded": []
+   }
+  },
+  {
+   "name": "effort_high_ignored",
+   "defer_tools": true,
+   "fold_client_metadata": false,
+   "request": {
+    "model": "x",
+    "output_config": {
+     "effort": "high"
+    },
+    "chat_template_kwargs": {
+     "enable_thinking": false
+    },
+    "messages": [
+     {
+      "role": "user",
+      "content": "go"
+     }
+    ]
+   },
+   "expected": {
+    "chat": {
+     "model": "x",
+     "messages": [
+      {
+       "role": "user",
+       "content": "go"
+      }
+     ],
+     "stream": false,
+     "chat_template_kwargs": {
+      "enable_thinking": false
+     }
+    },
+    "deferred": [],
+    "loaded": []
+   }
+  },
+  {
+   "name": "image",
+   "defer_tools": true,
+   "fold_client_metadata": false,
+   "request": {
+    "model": "x",
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "What is this?"
+       },
+       {
+        "type": "image",
+        "source": {
+         "type": "base64",
+         "media_type": "image/jpeg",
+         "data": "AAAA"
+        }
+       },
+       {
+        "type": "text",
+        "text": "Short."
+       }
+      ]
+     }
+    ]
+   },
+   "expected": {
+    "chat": {
+     "model": "x",
+     "messages": [
+      {
+       "role": "user",
+       "content": [
+        {
+         "type": "text",
+         "text": "What is this?"
+        },
+        {
+         "type": "image_url",
+         "image_url": {
+          "url": "data:image/jpeg;base64,AAAA"
+         }
+        },
+        {
+         "type": "text",
+         "text": "Short."
+        }
+       ]
+      }
+     ],
+     "stream": false
+    },
+    "deferred": [],
+    "loaded": []
+   }
+  },
+  {
+   "name": "image_bad_source",
+   "defer_tools": true,
+   "fold_client_metadata": false,
+   "request": {
+    "model": "x",
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "image",
+        "source": {
+         "type": "file",
+         "file_id": "f"
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "expected": {
+    "chat": {
+     "model": "x",
+     "messages": [
+      {
+       "role": "user",
+       "content": "{\"source\": {\"file_id\": \"f\", \"type\": \"file\"}, \"type\": \"image\"}"
+      }
+     ],
+     "stream": false
+    },
+    "deferred": [],
+    "loaded": []
+   }
+  },
+  {
+   "name": "deferred_reference",
+   "defer_tools": true,
+   "fold_client_metadata": false,
+   "request": {
+    "model": "x",
+    "tools": [
+     {
+      "name": "get_weather",
+      "description": "Get the weather.",
+      "input_schema": {
+       "type": "object",
+       "properties": {
+        "city": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "city"
+       ]
+      }
+     },
+     {
+      "name": "search",
+      "description": "Search.",
+      "input_schema": {
+       "type": "object",
+       "properties": {
+        "q": {
+         "type": "string"
+        }
+       }
+      },
+      "defer_loading": true
+     }
+    ],
+    "messages": [
+     {
+      "role": "user",
+      "content": "find"
+     },
+     {
+      "role": "assistant",
+      "content": [
+       {
+        "type": "tool_use",
+        "id": "toolu_02",
+        "name": "tool_search",
+        "input": {
+         "query": "search"
+        }
+       }
+      ]
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "tool_result",
+        "tool_use_id": "toolu_02",
+        "content": [
+         {
+          "type": "tool_reference",
+          "tool_name": "search"
+         },
+         {
+          "type": "tool_reference",
+          "tool_name": "nope"
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "expected": {
+    "chat": {
+     "model": "x",
+     "messages": [
+      {
+       "role": "user",
+       "content": "find"
+      },
+      {
+       "role": "assistant",
+       "content": "",
+       "tool_calls": [
+        {
+         "id": "toolu_02",
+         "type": "function",
+         "function": {
+          "name": "tool_search",
+          "arguments": "{\"query\":\"search\"}"
+         }
+        }
+       ]
+      },
+      {
+       "role": "tool",
+       "content": "You now have access to the following functions:\n\n<tools>\n{\"function\": {\"description\": \"Search.\", \"name\": \"search\", \"parameters\": {\"properties\": {\"q\": {\"type\": \"string\"}}, \"type\": \"object\"}}, \"type\": \"function\"}\n</tools>\n\nThese tools are not available: nope",
+       "tool_call_id": "toolu_02"
+      }
+     ],
+     "stream": false,
+     "tools": [
+      {
+       "type": "function",
+       "function": {
+        "name": "get_weather",
+        "description": "Get the weather.",
+        "parameters": {
+         "type": "object",
+         "properties": {
+          "city": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "city"
+         ]
+        }
+       }
+      },
+      {
+       "type": "function",
+       "function": {
+        "name": "search",
+        "description": "Search.",
+        "parameters": {
+         "type": "object",
+         "properties": {
+          "q": {
+           "type": "string"
+          }
+         }
+        }
+       }
+      }
+     ]
+    },
+    "deferred": [
+     "search"
+    ],
+    "loaded": [
+     "search"
+    ]
+   }
+  },
+  {
+   "name": "fold_metadata",
+   "defer_tools": true,
+   "fold_client_metadata": false,
+   "request": {
+    "model": "x",
+    "tools": [
+     {
+      "name": "get_weather",
+      "description": "Get the weather.",
+      "input_schema": {
+       "type": "object",
+       "properties": {
+        "city": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "city"
+       ]
+      }
+     }
+    ],
+    "messages": [
+     {
+      "role": "assistant",
+      "content": [
+       {
+        "type": "tool_use",
+        "id": "toolu_03",
+        "name": "get_weather",
+        "input": {
+         "city": "Oslo"
+        }
+       }
+      ]
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "tool_result",
+        "tool_use_id": "toolu_03",
+        "content": "Rain"
+       },
+       {
+        "type": "text",
+        "text": "<system-reminder>be brief</system-reminder>"
+       }
+      ]
+     }
+    ]
+   },
+   "expected": {
+    "chat": {
+     "model": "x",
+     "messages": [
+      {
+       "role": "assistant",
+       "content": "",
+       "tool_calls": [
+        {
+         "id": "toolu_03",
+         "type": "function",
+         "function": {
+          "name": "get_weather",
+          "arguments": "{\"city\":\"Oslo\"}"
+         }
+        }
+       ]
+      },
+      {
+       "role": "tool",
+       "content": "Rain",
+       "tool_call_id": "toolu_03"
+      },
+      {
+       "role": "user",
+       "content": "<system-reminder>be brief</system-reminder>"
+      }
+     ],
+     "stream": false,
+     "tools": [
+      {
+       "type": "function",
+       "function": {
+        "name": "get_weather",
+        "description": "Get the weather.",
+        "parameters": {
+         "type": "object",
+         "properties": {
+          "city": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "city"
+         ]
+        }
+       }
+      }
+     ]
+    },
+    "deferred": [],
+    "loaded": []
+   }
+  },
+  {
+   "name": "odd_blocks",
+   "defer_tools": true,
+   "fold_client_metadata": false,
+   "request": {
+    "model": "x",
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "document",
+        "source": {
+         "b": 1,
+         "a": 2
+        }
+       },
+       "loose"
+      ]
+     },
+     {
+      "role": "developer",
+      "content": {
+       "type": "text",
+       "text": "dev"
+      }
+     }
+    ]
+   },
+   "expected": {
+    "chat": {
+     "model": "x",
+     "messages": [
+      {
+       "role": "user",
+       "content": "{\"source\": {\"a\": 2, \"b\": 1}, \"type\": \"document\"}loose"
+      },
+      {
+       "role": "developer",
+       "content": "dev"
+      }
+     ],
+     "stream": false
+    },
+    "deferred": [],
+    "loaded": []
+   }
+  },
+  {
+   "name": "tool_use_no_name",
+   "defer_tools": true,
+   "fold_client_metadata": false,
+   "request": {
+    "model": "x",
+    "messages": [
+     {
+      "role": "assistant",
+      "content": [
+       {
+        "type": "tool_use",
+        "id": "t",
+        "input": {}
+       }
+      ]
+     }
+    ]
+   },
+   "expected": {
+    "error": [
+     400,
+     "tool_use block is missing a name"
+    ]
+   }
+  },
+  {
+   "name": "tool_result_no_id",
+   "defer_tools": true,
+   "fold_client_metadata": false,
+   "request": {
+    "model": "x",
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "tool_result",
+        "content": "x"
+       }
+      ]
+     }
+    ]
+   },
+   "expected": {
+    "error": [
+     400,
+     "tool_result block is missing tool_use_id"
+    ]
+   }
+  },
+  {
+   "name": "tool_no_name",
+   "defer_tools": true,
+   "fold_client_metadata": false,
+   "request": {
+    "model": "x",
+    "tools": [
+     {
+      "description": "d"
+     }
+    ],
+    "messages": [
+     {
+      "role": "user",
+      "content": "x"
+     }
+    ]
+   },
+   "expected": {
+    "error": [
+     400,
+     "tools[0] is missing a name"
+    ]
+   }
+  },
+  {
+   "name": "choice_tool_no_name",
+   "defer_tools": true,
+   "fold_client_metadata": false,
+   "request": {
+    "model": "x",
+    "tool_choice": {
+     "type": "tool"
+    },
+    "messages": [
+     {
+      "role": "user",
+      "content": "x"
+     }
+    ]
+   },
+   "expected": {
+    "error": [
+     400,
+     "tool_choice tool must include a name"
+    ]
+   }
+  },
+  {
+   "name": "all_deferred",
+   "defer_tools": true,
+   "fold_client_metadata": false,
+   "request": {
+    "model": "x",
+    "tools": [
+     {
+      "name": "search",
+      "description": "Search.",
+      "input_schema": {
+       "type": "object",
+       "properties": {
+        "q": {
+         "type": "string"
+        }
+       }
+      },
+      "defer_loading": true
+     }
+    ],
+    "messages": [
+     {
+      "role": "user",
+      "content": "x"
+     }
+    ]
+   },
+   "expected": {
+    "error": [
+     400,
+     "every tool has defer_loading set; at least one must be loaded up front"
+    ]
+   }
+  },
+  {
+   "name": "tool_use_input_string",
+   "defer_tools": true,
+   "fold_client_metadata": false,
+   "request": {
+    "model": "x",
+    "messages": [
+     {
+      "role": "assistant",
+      "content": [
+       {
+        "type": "tool_use",
+        "id": "t",
+        "name": "f",
+        "input": "[1]"
+       }
+      ]
+     }
+    ]
+   },
+   "expected": {
+    "error": [
+     422,
+     "malformed tool_call: tool_use 'f' arguments must be a JSON object"
+    ]
+   }
+  },
+  {
+   "name": "deferred_reference",
+   "defer_tools": false,
+   "fold_client_metadata": false,
+   "request": {
+    "model": "x",
+    "tools": [
+     {
+      "name": "get_weather",
+      "description": "Get the weather.",
+      "input_schema": {
+       "type": "object",
+       "properties": {
+        "city": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "city"
+       ]
+      }
+     },
+     {
+      "name": "search",
+      "description": "Search.",
+      "input_schema": {
+       "type": "object",
+       "properties": {
+        "q": {
+         "type": "string"
+        }
+       }
+      },
+      "defer_loading": true
+     }
+    ],
+    "messages": [
+     {
+      "role": "user",
+      "content": "find"
+     },
+     {
+      "role": "assistant",
+      "content": [
+       {
+        "type": "tool_use",
+        "id": "toolu_02",
+        "name": "tool_search",
+        "input": {
+         "query": "search"
+        }
+       }
+      ]
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "tool_result",
+        "tool_use_id": "toolu_02",
+        "content": [
+         {
+          "type": "tool_reference",
+          "tool_name": "search"
+         },
+         {
+          "type": "tool_reference",
+          "tool_name": "nope"
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "expected": {
+    "chat": {
+     "model": "x",
+     "messages": [
+      {
+       "role": "user",
+       "content": "find"
+      },
+      {
+       "role": "assistant",
+       "content": "",
+       "tool_calls": [
+        {
+         "id": "toolu_02",
+         "type": "function",
+         "function": {
+          "name": "tool_search",
+          "arguments": "{\"query\":\"search\"}"
+         }
+        }
+       ]
+      },
+      {
+       "role": "tool",
+       "content": "Loaded: search\n\nThese tools are not available: nope",
+       "tool_call_id": "toolu_02"
+      }
+     ],
+     "stream": false,
+     "tools": [
+      {
+       "type": "function",
+       "function": {
+        "name": "get_weather",
+        "description": "Get the weather.",
+        "parameters": {
+         "type": "object",
+         "properties": {
+          "city": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "city"
+         ]
+        }
+       }
+      },
+      {
+       "type": "function",
+       "function": {
+        "name": "search",
+        "description": "Search.",
+        "parameters": {
+         "type": "object",
+         "properties": {
+          "q": {
+           "type": "string"
+          }
+         }
+        }
+       }
+      }
+     ]
+    },
+    "deferred": [],
+    "loaded": []
+   }
+  },
+  {
+   "name": "fold_metadata",
+   "defer_tools": false,
+   "fold_client_metadata": false,
+   "request": {
+    "model": "x",
+    "tools": [
+     {
+      "name": "get_weather",
+      "description": "Get the weather.",
+      "input_schema": {
+       "type": "object",
+       "properties": {
+        "city": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "city"
+       ]
+      }
+     }
+    ],
+    "messages": [
+     {
+      "role": "assistant",
+      "content": [
+       {
+        "type": "tool_use",
+        "id": "toolu_03",
+        "name": "get_weather",
+        "input": {
+         "city": "Oslo"
+        }
+       }
+      ]
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "tool_result",
+        "tool_use_id": "toolu_03",
+        "content": "Rain"
+       },
+       {
+        "type": "text",
+        "text": "<system-reminder>be brief</system-reminder>"
+       }
+      ]
+     }
+    ]
+   },
+   "expected": {
+    "chat": {
+     "model": "x",
+     "messages": [
+      {
+       "role": "assistant",
+       "content": "",
+       "tool_calls": [
+        {
+         "id": "toolu_03",
+         "type": "function",
+         "function": {
+          "name": "get_weather",
+          "arguments": "{\"city\":\"Oslo\"}"
+         }
+        }
+       ]
+      },
+      {
+       "role": "tool",
+       "content": "Rain",
+       "tool_call_id": "toolu_03"
+      },
+      {
+       "role": "user",
+       "content": "<system-reminder>be brief</system-reminder>"
+      }
+     ],
+     "stream": false,
+     "tools": [
+      {
+       "type": "function",
+       "function": {
+        "name": "get_weather",
+        "description": "Get the weather.",
+        "parameters": {
+         "type": "object",
+         "properties": {
+          "city": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "city"
+         ]
+        }
+       }
+      }
+     ]
+    },
+    "deferred": [],
+    "loaded": []
+   }
+  },
+  {
+   "name": "all_deferred",
+   "defer_tools": false,
+   "fold_client_metadata": false,
+   "request": {
+    "model": "x",
+    "tools": [
+     {
+      "name": "search",
+      "description": "Search.",
+      "input_schema": {
+       "type": "object",
+       "properties": {
+        "q": {
+         "type": "string"
+        }
+       }
+      },
+      "defer_loading": true
+     }
+    ],
+    "messages": [
+     {
+      "role": "user",
+      "content": "x"
+     }
+    ]
+   },
+   "expected": {
+    "chat": {
+     "model": "x",
+     "messages": [
+      {
+       "role": "user",
+       "content": "x"
+      }
+     ],
+     "stream": false,
+     "tools": [
+      {
+       "type": "function",
+       "function": {
+        "name": "search",
+        "description": "Search.",
+        "parameters": {
+         "type": "object",
+         "properties": {
+          "q": {
+           "type": "string"
+          }
+         }
+        }
+       }
+      }
+     ]
+    },
+    "deferred": [],
+    "loaded": []
+   }
+  },
+  {
+   "name": "deferred_reference",
+   "defer_tools": true,
+   "fold_client_metadata": true,
+   "request": {
+    "model": "x",
+    "tools": [
+     {
+      "name": "get_weather",
+      "description": "Get the weather.",
+      "input_schema": {
+       "type": "object",
+       "properties": {
+        "city": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "city"
+       ]
+      }
+     },
+     {
+      "name": "search",
+      "description": "Search.",
+      "input_schema": {
+       "type": "object",
+       "properties": {
+        "q": {
+         "type": "string"
+        }
+       }
+      },
+      "defer_loading": true
+     }
+    ],
+    "messages": [
+     {
+      "role": "user",
+      "content": "find"
+     },
+     {
+      "role": "assistant",
+      "content": [
+       {
+        "type": "tool_use",
+        "id": "toolu_02",
+        "name": "tool_search",
+        "input": {
+         "query": "search"
+        }
+       }
+      ]
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "tool_result",
+        "tool_use_id": "toolu_02",
+        "content": [
+         {
+          "type": "tool_reference",
+          "tool_name": "search"
+         },
+         {
+          "type": "tool_reference",
+          "tool_name": "nope"
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "expected": {
+    "chat": {
+     "model": "x",
+     "messages": [
+      {
+       "role": "user",
+       "content": "find"
+      },
+      {
+       "role": "assistant",
+       "content": "",
+       "tool_calls": [
+        {
+         "id": "toolu_02",
+         "type": "function",
+         "function": {
+          "name": "tool_search",
+          "arguments": "{\"query\":\"search\"}"
+         }
+        }
+       ]
+      },
+      {
+       "role": "tool",
+       "content": "You now have access to the following functions:\n\n<tools>\n{\"function\": {\"description\": \"Search.\", \"name\": \"search\", \"parameters\": {\"properties\": {\"q\": {\"type\": \"string\"}}, \"type\": \"object\"}}, \"type\": \"function\"}\n</tools>\n\nThese tools are not available: nope",
+       "tool_call_id": "toolu_02"
+      }
+     ],
+     "stream": false,
+     "tools": [
+      {
+       "type": "function",
+       "function": {
+        "name": "get_weather",
+        "description": "Get the weather.",
+        "parameters": {
+         "type": "object",
+         "properties": {
+          "city": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "city"
+         ]
+        }
+       }
+      },
+      {
+       "type": "function",
+       "function": {
+        "name": "search",
+        "description": "Search.",
+        "parameters": {
+         "type": "object",
+         "properties": {
+          "q": {
+           "type": "string"
+          }
+         }
+        }
+       }
+      }
+     ]
+    },
+    "deferred": [
+     "search"
+    ],
+    "loaded": [
+     "search"
+    ]
+   }
+  },
+  {
+   "name": "fold_metadata",
+   "defer_tools": true,
+   "fold_client_metadata": true,
+   "request": {
+    "model": "x",
+    "tools": [
+     {
+      "name": "get_weather",
+      "description": "Get the weather.",
+      "input_schema": {
+       "type": "object",
+       "properties": {
+        "city": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "city"
+       ]
+      }
+     }
+    ],
+    "messages": [
+     {
+      "role": "assistant",
+      "content": [
+       {
+        "type": "tool_use",
+        "id": "toolu_03",
+        "name": "get_weather",
+        "input": {
+         "city": "Oslo"
+        }
+       }
+      ]
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "tool_result",
+        "tool_use_id": "toolu_03",
+        "content": "Rain"
+       },
+       {
+        "type": "text",
+        "text": "<system-reminder>be brief</system-reminder>"
+       }
+      ]
+     }
+    ]
+   },
+   "expected": {
+    "chat": {
+     "model": "x",
+     "messages": [
+      {
+       "role": "assistant",
+       "content": "",
+       "tool_calls": [
+        {
+         "id": "toolu_03",
+         "type": "function",
+         "function": {
+          "name": "get_weather",
+          "arguments": "{\"city\":\"Oslo\"}"
+         }
+        }
+       ]
+      },
+      {
+       "role": "tool",
+       "content": "Rain\n\n<system-reminder>be brief</system-reminder>",
+       "tool_call_id": "toolu_03"
+      }
+     ],
+     "stream": false,
+     "tools": [
+      {
+       "type": "function",
+       "function": {
+        "name": "get_weather",
+        "description": "Get the weather.",
+        "parameters": {
+         "type": "object",
+         "properties": {
+          "city": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "city"
+         ]
+        }
+       }
+      }
+     ]
+    },
+    "deferred": [],
+    "loaded": []
+   }
+  },
+  {
+   "name": "all_deferred",
+   "defer_tools": true,
+   "fold_client_metadata": true,
+   "request": {
+    "model": "x",
+    "tools": [
+     {
+      "name": "search",
+      "description": "Search.",
+      "input_schema": {
+       "type": "object",
+       "properties": {
+        "q": {
+         "type": "string"
+        }
+       }
+      },
+      "defer_loading": true
+     }
+    ],
+    "messages": [
+     {
+      "role": "user",
+      "content": "x"
+     }
+    ]
+   },
+   "expected": {
+    "error": [
+     400,
+     "every tool has defer_loading set; at least one must be loaded up front"
+    ]
+   }
+  },
+  {
+   "name": "deferred_reference",
+   "defer_tools": false,
+   "fold_client_metadata": true,
+   "request": {
+    "model": "x",
+    "tools": [
+     {
+      "name": "get_weather",
+      "description": "Get the weather.",
+      "input_schema": {
+       "type": "object",
+       "properties": {
+        "city": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "city"
+       ]
+      }
+     },
+     {
+      "name": "search",
+      "description": "Search.",
+      "input_schema": {
+       "type": "object",
+       "properties": {
+        "q": {
+         "type": "string"
+        }
+       }
+      },
+      "defer_loading": true
+     }
+    ],
+    "messages": [
+     {
+      "role": "user",
+      "content": "find"
+     },
+     {
+      "role": "assistant",
+      "content": [
+       {
+        "type": "tool_use",
+        "id": "toolu_02",
+        "name": "tool_search",
+        "input": {
+         "query": "search"
+        }
+       }
+      ]
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "tool_result",
+        "tool_use_id": "toolu_02",
+        "content": [
+         {
+          "type": "tool_reference",
+          "tool_name": "search"
+         },
+         {
+          "type": "tool_reference",
+          "tool_name": "nope"
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "expected": {
+    "chat": {
+     "model": "x",
+     "messages": [
+      {
+       "role": "user",
+       "content": "find"
+      },
+      {
+       "role": "assistant",
+       "content": "",
+       "tool_calls": [
+        {
+         "id": "toolu_02",
+         "type": "function",
+         "function": {
+          "name": "tool_search",
+          "arguments": "{\"query\":\"search\"}"
+         }
+        }
+       ]
+      },
+      {
+       "role": "tool",
+       "content": "Loaded: search\n\nThese tools are not available: nope",
+       "tool_call_id": "toolu_02"
+      }
+     ],
+     "stream": false,
+     "tools": [
+      {
+       "type": "function",
+       "function": {
+        "name": "get_weather",
+        "description": "Get the weather.",
+        "parameters": {
+         "type": "object",
+         "properties": {
+          "city": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "city"
+         ]
+        }
+       }
+      },
+      {
+       "type": "function",
+       "function": {
+        "name": "search",
+        "description": "Search.",
+        "parameters": {
+         "type": "object",
+         "properties": {
+          "q": {
+           "type": "string"
+          }
+         }
+        }
+       }
+      }
+     ]
+    },
+    "deferred": [],
+    "loaded": []
+   }
+  },
+  {
+   "name": "fold_metadata",
+   "defer_tools": false,
+   "fold_client_metadata": true,
+   "request": {
+    "model": "x",
+    "tools": [
+     {
+      "name": "get_weather",
+      "description": "Get the weather.",
+      "input_schema": {
+       "type": "object",
+       "properties": {
+        "city": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "city"
+       ]
+      }
+     }
+    ],
+    "messages": [
+     {
+      "role": "assistant",
+      "content": [
+       {
+        "type": "tool_use",
+        "id": "toolu_03",
+        "name": "get_weather",
+        "input": {
+         "city": "Oslo"
+        }
+       }
+      ]
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "tool_result",
+        "tool_use_id": "toolu_03",
+        "content": "Rain"
+       },
+       {
+        "type": "text",
+        "text": "<system-reminder>be brief</system-reminder>"
+       }
+      ]
+     }
+    ]
+   },
+   "expected": {
+    "chat": {
+     "model": "x",
+     "messages": [
+      {
+       "role": "assistant",
+       "content": "",
+       "tool_calls": [
+        {
+         "id": "toolu_03",
+         "type": "function",
+         "function": {
+          "name": "get_weather",
+          "arguments": "{\"city\":\"Oslo\"}"
+         }
+        }
+       ]
+      },
+      {
+       "role": "tool",
+       "content": "Rain\n\n<system-reminder>be brief</system-reminder>",
+       "tool_call_id": "toolu_03"
+      }
+     ],
+     "stream": false,
+     "tools": [
+      {
+       "type": "function",
+       "function": {
+        "name": "get_weather",
+        "description": "Get the weather.",
+        "parameters": {
+         "type": "object",
+         "properties": {
+          "city": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "city"
+         ]
+        }
+       }
+      }
+     ]
+    },
+    "deferred": [],
+    "loaded": []
+   }
+  },
+  {
+   "name": "all_deferred",
+   "defer_tools": false,
+   "fold_client_metadata": true,
+   "request": {
+    "model": "x",
+    "tools": [
+     {
+      "name": "search",
+      "description": "Search.",
+      "input_schema": {
+       "type": "object",
+       "properties": {
+        "q": {
+         "type": "string"
+        }
+       }
+      },
+      "defer_loading": true
+     }
+    ],
+    "messages": [
+     {
+      "role": "user",
+      "content": "x"
+     }
+    ]
+   },
+   "expected": {
+    "chat": {
+     "model": "x",
+     "messages": [
+      {
+       "role": "user",
+       "content": "x"
+      }
+     ],
+     "stream": false,
+     "tools": [
+      {
+       "type": "function",
+       "function": {
+        "name": "search",
+        "description": "Search.",
+        "parameters": {
+         "type": "object",
+         "properties": {
+          "q": {
+           "type": "string"
+          }
+         }
+        }
+       }
+      }
+     ]
+    },
+    "deferred": [],
+    "loaded": []
+   }
+  }
+ ]
+}
