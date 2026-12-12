@@ -302,6 +302,14 @@ own switch.
    prefill pays the wiring and fills MLX's buffer cache before the first user arrives.
    Experts the warm-up prompt does not route to still page in on first use, so its
    length is set by measurement. It changes no math.
+   Built in `42a8b40a`: `serve --warmup-tokens` (`MTPLX_WARMUP_COUNT`, default 16; 0
+   skips it) runs a greedy generation from "MTPLX warmup." in the server's decoding mode
+   before it reports ready, as Python's `_run_startup_warmup` does, and reports it in the
+   engine status (`warmup`). On MP-M5 (2026-12-12; two interleaved rounds against
+   `dedf5542`, a fresh n-gram table clone each run, a 2,500-token prompt) the first
+   request after ready reached its first token in 1.37–1.45 s, against 3.13 s for the old
+   build on the same warm page cache (6.94 s when it ran first, on a cold one). Ready
+   comes about 1.3 s later (4.4 against 3.1 s).
 5. **Wired limit and GPU keepalive.** The same trace found every request re-wiring about
    38 GiB. Wired memory rose from about 1 to 39 GiB inside each request's time to first
    token and fell back in the 3 s before the next: 0.52–0.56 s of driver time a request,
@@ -309,10 +317,28 @@ own switch.
    residency about 2.5 s after its last command buffer, and a chat turn nearly always
    follows more than 2.5 s of quiet. Python sets `mx.set_wired_limit` and, while a
    request finished in the last 600 s, runs a tiny kernel every second
-   (`MTPLX_GPU_KEEPALIVE`; the beat holds the set only when a wired limit applies). The
-   port does neither yet. The wired size comes from a memory plan, as Python's
-   `mtplx.memory_plan` derives it, so a wired copy beside a wired production server
-   cannot starve it. It changes no math.
+   (`MTPLX_GPU_KEEPALIVE`; the beat holds the set only when a wired limit applies).
+   Built in `42a8b40a`, `09c8ba4c` and `711445ed`. Every engine applies Python's Metal caps
+   before the load: the memory limit is 75% of RAM, from 128 GiB up at most RAM less
+   38 GiB, and the wired limit 60% of RAM under the memory limit and macOS's recommended
+   working set (90 and 76.8 GiB on a 128 GiB Mac; `MTPLX_MEMORY_LIMIT_BYTES` and
+   `MTPLX_WIRED_LIMIT_BYTES` override them; `memory_caps` in the engine status). Under a
+   wired limit it beats the GPU every second (`MTPLX_GPU_KEEPALIVE_INTERVAL_S`) while a
+   request finished, or the engine became ready, within the last 600 s
+   (`MTPLX_GPU_KEEPALIVE_ATTENTIVE_S`), and parks untimed after. On MP-M5 a request after
+   5 s of quiet reached its first token in 0.045–0.090 s, against 0.41–0.67 s for the old
+   build. Its repeats skip most of the prefill (0.04 s sent at once, in both builds), so
+   the difference is the re-wire. Wired memory stayed about 38 GiB above the baseline
+   between requests, where the old build's fell back to it. It changes no math.
+   The wired limit is Python's rule, not a memory plan, and the set it holds is a
+   process's whole working set, about 38 GiB for the Quality pack, kept while idle. A test
+   copy beside production should run with `MTPLX_GPU_KEEPALIVE=0` and
+   `MTPLX_WIRED_LIMIT_BYTES=0`, which bring back the old idle behaviour. On 2026-12-12
+   phase 4's window saw one test copy beside MP-M5's production make production trim its
+   cache (`pressure_trim`, level 4), idle, at 35–38% free memory with swap nearly full.
+   Not yet run live (deferred for that pressure): the window from ready (`09c8ba4c`),
+   the keepalive's expiry, and the live contract check and concurrency with the warm-up
+   on. Unit tests cover the expiry (`next_job_stops_beating_when_the_attentive_window_ends`).
 6. **Row-stable affine `qmv` for greedy verify** (Python's `mtplx_row_stable_affine_qmv`,
    `mtplx/row_stable_verify.py`). It decides whether speculation pays. At ea7e34f0 the
    port's MTP depth 3 decoded at 21.4 ms a token and block width 8 at 22.3, both slower
@@ -344,9 +370,10 @@ against the stock arm on the parity cases.
 
 Item 3 is built in both halves, prefill (`c8a38ea7`) and decode (`c8be05aa`), each
 behind its own switch and on by default. §7's cold-gather bench puts the decode hint at
-about 10× on a cold gather: 3.68 against 0.37 ms for one step's 16 rows. The work goes on
-with items 4 and 5, which take away fixed costs that a fresh process and an idle server
-pay, then item 6, then items 1, 2 and 7–9. After the merges of phase 4's session bank,
+about 10× on a cold gather: 3.68 against 0.37 ms for one step's 16 rows. Items 4 and 5
+are built (`42a8b40a`, with `09c8ba4c` and `711445ed`): they take away the fixed costs a
+fresh process and an idle server paid; item 5 lists the live checks still to run. The work
+goes on with item 6, then items 1, 2 and 7–9. After the merges of phase 4's session bank,
 phase 6's routes and the profiling toolkit into `feat/rust-dioxus-port`, parity holds.
 On phase 6's merge (`e1994796`), tokens equal the references on the long and short cases
 in one-token, MTP3 and block-8 decoding. Under concurrency (one-token, MTP3, and with the
@@ -1485,7 +1512,8 @@ Errors use Python's body, `{"error": {"message", "type", "code", "param"}}`, wit
 desktop launcher's tokio runtime). `rust/tools/app/bundle.sh` wraps the binary, and `mtplx-rs`
 beside it, in a minimal `MTPLX.app` so the window has a bundle id.
 
-- **Server:** starts `mtplx-rs serve` as a child process (pack or model name, MTP drafts), logs to
+- **Server:** starts `mtplx-rs serve` as a child process (pack or model name, MTP drafts; the field
+  starts on the default Quality pack when it is installed and complete), logs to
   `~/.mtplx/logs/mtplx-app-serve.log`, stops it with SIGINT then a kill after five seconds, and
   shows the engine's state, pack, context window, load time, uptime, speculation, totals and MLX
   memory from `/health`. It reads whatever server answers at its URL, so it adopts one already
@@ -1569,8 +1597,14 @@ memory and thermal; Chat sends, clears the draft and shows the load error. Seen 
 Settings kept its "Reading…" line beside the error, and Chat left an empty reply bubble after one.
 Also seen, and left: a controlled input (`value` plus `oninput`) loses keys that arrive faster
 than the round trip through Rust. Typing one key at a time came through intact, so normal typing is
-probably unaffected, but that is untested; a paste is one event. A streamed reply, Start and Stop on a real pack, Pull and cancel wait for a
-model window.
+probably unaffected, but that is untested; a paste is one event.
+
+**Not run: the walk with a real model.** On 2026-12-12 the user chose to skip it, so these were never clicked through in the app and none of them counts as passed there:
+- a streamed reply;
+- Start and Stop on a real pack;
+- Pull and cancel.
+The routes behind them are covered without the app, by the live `check_live.py` (30 of 30) and the cancel timing above.
+The one attempt got as far as Start. The pack field opened empty, with the default path only as placeholder text, so Start refused. Commit 6ea3aafd now fills the field with the default Quality pack when that pack is installed and complete.
 
 **Route cost, without a model (§7).** Two benches in `rust/crates/mtplx-server/benches/` drive the
 real router over the fake backend, which answers with one token repeated, so the figures are the
@@ -1890,7 +1924,7 @@ values cover each request's time to first token.
   since the GPU was busy for 0.83 s of the repeat's 1.06 s. `mtplx/server/openai.py`
   documents the cause: macOS drops an idle process's Metal residency about 2.5 s after its
   last command buffer. Python's server sets MLX's wired limit and holds the residency with
-  a 1 s keepalive; the Rust server does neither yet.
+  a 1 s keepalive; the Rust server does both since `42a8b40a` (phase 5 item 5).
 - **Raw results** are in `scripts/bench/qwen4_port/results/MP-M5-first-use-c8be05aa.json`;
   the trace and the samply profile stay in scratch space.
 

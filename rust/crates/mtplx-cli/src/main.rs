@@ -84,6 +84,10 @@ enum Command {
         /// Python server's width on M5-class Macs, 4 on others; 0 leaves it off.
         #[arg(long, default_value_t = 0, conflicts_with = "mtp_depth")]
         block_width: usize,
+        /// Startup warm-up generation length, run before the server reports
+        /// ready. Use 0 to disable.
+        #[arg(long, default_value_t = warmup_tokens_default())]
+        warmup_tokens: usize,
         /// While a long prompt prefills beside decoding requests, run decode
         /// rounds for this multiple of each prefill chunk's time before the
         /// next chunk; 0 is Python V3's one decode round a chunk. Ratios past
@@ -222,6 +226,7 @@ fn main() -> Result<ExitCode> {
             model_id,
             mtp_depth,
             block_width,
+            warmup_tokens,
             decode_per_prefill,
             no_session_bank,
             ssd_session_cache,
@@ -248,6 +253,7 @@ fn main() -> Result<ExitCode> {
             mtplx_engine::EngineConfig {
                 mtp_depth,
                 block_width,
+                warmup_tokens,
                 batching: mtplx_engine::DecodeBatching::from_env(),
                 scheduler: mtplx_engine::scheduler::SchedulerConfig {
                     decode_per_prefill,
@@ -284,6 +290,15 @@ fn init_tracing() {
         .with_span_events(tracing_subscriber::fmt::format::FmtSpan::CLOSE)
         .with_writer(std::io::stderr)
         .init();
+}
+
+/// The `--warmup-tokens` default: `MTPLX_WARMUP_COUNT` when it parses as a
+/// token count, else Python's 16.
+fn warmup_tokens_default() -> usize {
+    std::env::var("MTPLX_WARMUP_COUNT")
+        .ok()
+        .and_then(|raw| raw.trim().parse().ok())
+        .unwrap_or(16)
 }
 
 /// A finite number of at least 0 (`--decode-per-prefill`).
