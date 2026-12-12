@@ -3021,6 +3021,7 @@ dependencies = [
  "mtplx-api",
  "mtplx-engine",
  "mtplx-mlx",
+ "mtplx-models",
  "mtplx-pack",
  "mtplx-server",
  "reqwest",

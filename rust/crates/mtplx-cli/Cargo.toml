@@ -16,6 +16,7 @@ clap.workspace = true
 dhat = { workspace = true, optional = true }
 mtplx-engine.workspace = true
 mtplx-mlx.workspace = true
+mtplx-models.workspace = true
 mtplx-api.workspace = true
 mtplx-pack.workspace = true
 mtplx-server.workspace = true

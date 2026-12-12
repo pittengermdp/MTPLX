@@ -4,6 +4,7 @@ mod client;
 mod concurrency;
 mod doctor;
 mod encode;
+mod models;
 mod parity;
 mod settings;
 
@@ -55,9 +56,13 @@ enum Command {
     },
     /// Serve the OpenAI-compatible API.
     Serve {
-        /// The model pack directory.
+        /// The model pack: a directory, or a catalog name, repository or Hub
+        /// URL already pulled under the model root.
         #[arg(long)]
-        pack: PathBuf,
+        pack: String,
+        /// The model root; defaults to `MTPLX_MODEL_DIR`, else `~/.mtplx/models`.
+        #[arg(long)]
+        model_dir: Option<PathBuf>,
         /// Address to listen on.
         #[arg(long, default_value = "127.0.0.1")]
         host: String,
@@ -94,6 +99,10 @@ enum Command {
     Concurrency(concurrency::ConcurrencyArgs),
     /// Print a chat request's prompt ids, as the chat route encodes them.
     Encode(encode::EncodeArgs),
+    /// Download a model pack from Hugging Face, resuming and verifying.
+    Pull(models::PullArgs),
+    /// List the model packs under the model root.
+    List(models::ListArgs),
     /// Read or change a running server's live settings.
     Settings(settings::SettingsArgs),
     /// Check this Mac, the model store and a running server.
@@ -124,6 +133,7 @@ fn main() -> Result<ExitCode> {
         ),
         Command::Serve {
             pack,
+            model_dir,
             host,
             port,
             model_id,
@@ -131,7 +141,10 @@ fn main() -> Result<ExitCode> {
             block_width,
             decode_per_prefill,
         } => serve(
-            &pack,
+            &mtplx_models::resolve::resolve_pack(
+                &pack,
+                &mtplx_models::local::model_root(model_dir.as_deref()),
+            )?,
             &host,
             port,
             model_id,
@@ -149,6 +162,8 @@ fn main() -> Result<ExitCode> {
         Command::Compare(args) => parity::compare(&args),
         Command::Concurrency(args) => concurrency::run(&args),
         Command::Encode(args) => encode::run(&args),
+        Command::Pull(args) => models::pull_run(&args),
+        Command::List(args) => models::list_run(&args),
         Command::Settings(args) => return settings::run(&args),
         Command::Doctor(args) => return doctor::run(&args),
     };
