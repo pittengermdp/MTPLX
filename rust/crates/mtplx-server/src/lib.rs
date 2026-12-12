@@ -22,15 +22,16 @@ pub use decode::{Delta, DeltaDecoder, Part, TextEnd};
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
 use axum::Router;
 use axum::http::HeaderMap;
 use axum::routing::{get, post};
+use mtplx_api::settings::LiveSettings;
 use mtplx_engine::{EngineConfig, EngineHandle, Priority, SamplingParams};
 use mtplx_pack::ChatEncoder;
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 /// Errors of the server crate.
 #[derive(Debug, thiserror::Error)]
@@ -55,6 +56,8 @@ pub struct AppState {
     defaults: SamplingParams,
     started: Instant,
     telemetry: info::Telemetry,
+    /// The live settings `POST /v1/mtplx/settings` writes.
+    settings: Mutex<LiveSettings>,
 }
 
 impl AppState {
@@ -100,7 +103,24 @@ impl AppState {
             defaults: generation_defaults(pack),
             started: Instant::now(),
             telemetry: info::Telemetry::new(pack),
+            settings: Mutex::new(LiveSettings::default()),
         }))
+    }
+
+    /// The live settings as they stand.
+    pub(crate) fn live_settings(&self) -> LiveSettings {
+        self.settings
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Store a validated settings update; Python's `applied` object.
+    pub(crate) fn update_settings(&self, updates: &[(String, Value)]) -> Map<String, Value> {
+        self.settings
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .apply(updates)
     }
 
     /// The backend serving the requests.
@@ -156,6 +176,14 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/v1/mtplx/thermal/status", get(info::thermal_status))
         .route("/v1/mtplx/thermal/fan_mode", post(info::fan_mode))
         .route("/v1/mtplx/cancel/{request_id}", post(info::cancel))
+        .route(
+            "/v1/mtplx/settings",
+            get(info::settings_get).post(info::settings_post),
+        )
+        .route(
+            "/mtplx/settings",
+            get(info::settings_get).post(info::settings_post),
+        )
         .route("/admin/sessions", get(info::admin_sessions))
         .route(
             "/admin/sessions/{session_id}/clear",

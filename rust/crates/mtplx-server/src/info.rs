@@ -20,6 +20,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, header};
 use axum::response::{IntoResponse, Response};
 use mtplx_api::ApiError;
+use mtplx_api::settings::{LiveSettings, MUTABLE_KEYS, RESTART_REQUIRED_KEYS, validate_update};
 use mtplx_api::sse::SseFrame;
 use mtplx_engine::EngineState;
 use serde_json::{Map, Value, json};
@@ -36,62 +37,6 @@ const PREFILL_CAPACITY: usize = 100;
 const ROLLING_WINDOW_S: f64 = 300.0;
 /// Characters of the prompt an in-flight row previews.
 const PREVIEW_CHARS: usize = 120;
-
-/// Settings the app may change while the server runs (Python's
-/// `DASHBOARD_MUTABLE_SETTINGS_KEYS`).
-const MUTABLE_SETTINGS: [&str; 19] = [
-    "managed_client_controls",
-    "reasoning",
-    "generation_mode",
-    "depth",
-    "temperature",
-    "top_p",
-    "top_k",
-    "presence_penalty",
-    "frequency_penalty",
-    "max_response_tokens",
-    "stream_interval",
-    "enable_thinking",
-    "reasoning_parser",
-    "reasoning_effort",
-    "prefill_chunk_tokens",
-    "draft_temperature",
-    "draft_top_p",
-    "draft_top_k",
-    "adaptive_policy",
-];
-
-/// Settings that take a restart (Python's `DASHBOARD_RESTART_REQUIRED_KEYS`).
-const RESTART_REQUIRED_SETTINGS: [&str; 28] = [
-    "profile",
-    "model",
-    "host",
-    "port",
-    "load_mtp",
-    "verify_core",
-    "verify_strategy",
-    "scheduler_mode",
-    "batching_preset",
-    "max_active_requests",
-    "decode_batch_max",
-    "batch_wait_ms",
-    "experimental_mtp_cohorts",
-    "ram_session_cache_policy",
-    "ram_session_block_prefix_restore",
-    "ram_session_cache_max_entries",
-    "ram_session_cache_max_size",
-    "ram_session_cache_per_session_max_size",
-    "ssd_session_cache",
-    "ssd_session_cache_dir",
-    "ssd_session_cache_max_size",
-    "ssd_session_cache_min_prefix_tokens",
-    "paged_kv_quantization",
-    "context_window",
-    "api_key",
-    "compute_mode",
-    "s_mode",
-    "smode",
-];
 
 /// Seconds since the Unix epoch.
 pub(crate) fn unix_seconds() -> f64 {
@@ -397,21 +342,188 @@ fn generation_mode(state: &AppState) -> &'static str {
     }
 }
 
-/// The settings record the snapshot carries.
+/// The settings record the snapshot carries: the live values, else the
+/// server's defaults.
 fn settings(state: &AppState) -> Value {
     let status = state.backend.status();
+    let live = state.live_settings();
     json!({
-        "generation_mode": generation_mode(state),
-        "depth": status.mtp_depth,
-        "temperature": state.defaults.temperature,
-        "top_p": state.defaults.top_p,
-        "top_k": state.defaults.top_k,
-        "max_response_tokens": null,
-        "enable_thinking": true,
-        "reasoning_parser": "qwen4",
-        "reasoning_effort": mtplx_pack::DEFAULT_EFFORT,
-        "managed_client_controls": "client",
+        "generation_mode": live.generation_mode.as_deref().unwrap_or(generation_mode(state)),
+        "depth": live.depth.map_or(json!(status.mtp_depth), |d| json!(d)),
+        "temperature": live.temperature.map_or(json!(wide(state.defaults.temperature)), |t| json!(t)),
+        "top_p": live.top_p.map_or(json!(wide(state.defaults.top_p)), |p| json!(p)),
+        "top_k": live.top_k.map_or(json!(state.defaults.top_k), |k| json!(k)),
+        "max_response_tokens": live.max_response_tokens,
+        "enable_thinking": live.enable_thinking.unwrap_or(true),
+        "reasoning_parser": live.reasoning_parser.as_deref().unwrap_or("qwen4"),
+        "reasoning_effort": live.reasoning_effort.as_deref().unwrap_or(mtplx_pack::DEFAULT_EFFORT),
+        "managed_client_controls": live.managed_client_controls.as_deref().unwrap_or("client"),
     })
+}
+
+/// An `f32` sampling value as the `f64` its shortest text names, so 0.95
+/// reads 0.95 and not 0.949999988079071.
+fn wide(value: f32) -> f64 {
+    value.to_string().parse().unwrap_or(f64::from(value))
+}
+
+/// The effort the live settings resolve to on Qwen4's ladder.
+fn resolved_effort(live: &LiveSettings) -> &'static str {
+    let effort = live
+        .reasoning_effort
+        .as_deref()
+        .unwrap_or(mtplx_pack::DEFAULT_EFFORT);
+    mtplx_pack::resolve_effort(Some(effort), live.enable_thinking)
+        .map_or(mtplx_pack::DEFAULT_EFFORT, |resolved| resolved.level)
+}
+
+/// `GET /v1/mtplx/settings`'s body (Python's `_server_settings_payload`):
+/// the keys the clients read, each the live value or the server's default.
+fn settings_body(state: &AppState) -> Map<String, Value> {
+    let status = state.backend.status();
+    let live = state.live_settings();
+    let defaults = state.defaults;
+    let body = json!({
+        "ok": true,
+        "reasoning": live.reasoning.as_deref().unwrap_or("auto"),
+        "enable_thinking": live.enable_thinking.unwrap_or(true),
+        "reasoning_parser": live.reasoning_parser.as_deref().unwrap_or("qwen4"),
+        "generation_mode": live.generation_mode.as_deref().unwrap_or(generation_mode(state)),
+        "depth": live.depth.map_or_else(|| json!(status.mtp_depth.unwrap_or(1)), |d| json!(d)),
+        "model": state.model_id,
+        "depth_max": status.mtp_depth.unwrap_or(1),
+        "adaptive_policy": live.adaptive_policy.as_deref().unwrap_or("none"),
+        "adaptive_depth_supported": false,
+        "backend_id": "qwen3_next",
+        "architecture_id": "qwen3-next-mtp",
+        "model_family": "qwen4_moe",
+        "support_level": "rust_port",
+        "reasoning_policy": {
+            "supported": true,
+            "parser": "qwen4",
+            "display_name": "Qwen4 compact think tags",
+            "modes": ["auto", "on", "off"],
+            "default_mode": "auto",
+            "default": "auto",
+            "history_policy": "preserve_when_enabled",
+            "effort_levels": ["xhigh", "high", "low", "off"],
+            "default_effort": mtplx_pack::DEFAULT_EFFORT,
+        },
+        "sampling_defaults": {
+            "temperature": wide(defaults.temperature),
+            "top_p": wide(defaults.top_p),
+            "top_k": defaults.top_k,
+            "family_default_reason": "the pack's generation_config.json",
+        },
+        "temperature": live.temperature.map_or(json!(wide(defaults.temperature)), |t| json!(t)),
+        "top_p": live.top_p.map_or(json!(wide(defaults.top_p)), |p| json!(p)),
+        "top_k": live.top_k.map_or(json!(defaults.top_k), |k| json!(k)),
+        "presence_penalty": live.presence_penalty.unwrap_or(0.0),
+        "frequency_penalty": live.frequency_penalty.unwrap_or(0.0),
+        "max_response_tokens": live.max_response_tokens,
+        "stream_interval": live.stream_interval.unwrap_or(1),
+        "api_key_required": false,
+        "api_key_source": "none",
+        "reasoning_effort": live.reasoning_effort.as_deref().unwrap_or(mtplx_pack::DEFAULT_EFFORT),
+        "resolved_reasoning_effort": resolved_effort(&live),
+        "managed_client_controls": live.managed_client_controls.as_deref().unwrap_or("auto"),
+        "draft_temperature": live.draft_temperature,
+        "draft_top_p": live.draft_top_p,
+        "draft_top_k": live.draft_top_k,
+        "prefill_chunk_tokens": live.prefill_chunk_tokens,
+        "prefill_chunk_tokens_default": 2048,
+        "restart_required_settings": ["model", "backend_id", "context_window"],
+    });
+    match body {
+        Value::Object(map) => map,
+        _ => Map::new(),
+    }
+}
+
+/// The engine-dependent refusals Python makes after coercion
+/// (`_mtplx_apply_settings_payload`). The Rust engine keeps the draft mode
+/// and depth `serve` started with, so a change to either is refused as
+/// Python refuses one to a fixed installed depth (409).
+fn engine_refusal(state: &AppState, updates: &[(String, Value)]) -> Option<ApiError> {
+    let installed = state.backend.status().mtp_depth;
+    let running = generation_mode(state);
+    for (key, value) in updates {
+        match (key.as_str(), value.as_str()) {
+            ("generation_mode", Some("mtp")) if installed.is_none() => {
+                return Some(ApiError::bad_request(
+                    "generation_mode 'mtp' requires a runtime loaded with MTP",
+                ));
+            }
+            ("generation_mode", Some(mode)) if mode != running => {
+                return Some(ApiError::http(
+                    409,
+                    format!(
+                        "the Rust engine keeps the generation mode serve started with ({running}); restart serve to change it"
+                    ),
+                ));
+            }
+            ("adaptive_policy", Some(policy)) if policy != "none" => {
+                return Some(ApiError::bad_request(
+                    "qwen3_next owns its draft policy; adaptive_policy must be 'none' for the loaded model",
+                ));
+            }
+            ("depth", _) => {
+                if let (Some(depth), Some(asked)) = (installed, value.as_i64())
+                    && usize::try_from(asked).ok() != Some(depth)
+                {
+                    return Some(ApiError::http(
+                        409,
+                        format!("mtp has a fixed installed depth of {depth}"),
+                    ));
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// `GET /v1/mtplx/settings` (and `/mtplx/settings`).
+pub(crate) async fn settings_get(State(state): State<Arc<AppState>>) -> Json<Value> {
+    Json(Value::Object(settings_body(&state)))
+}
+
+/// `POST /v1/mtplx/settings` (and `/mtplx/settings`): validate a partial
+/// update as Python does, store it, and answer the settings with `applied`
+/// when anything was. The checks Python makes against its backend (the draft
+/// range, the MTP batch lane) have nothing to check in the Rust engine yet.
+pub(crate) async fn settings_post(
+    State(state): State<Arc<AppState>>,
+    body: axum::body::Bytes,
+) -> Response {
+    let updates = match json_body(&body).and_then(|body| {
+        let Value::Object(mut payload) = body else {
+            return Err(ApiError::validation(
+                "Input should be a valid dictionary or object to extract fields from",
+                Some("body".into()),
+            ));
+        };
+        // A client echoing the block-drafter mode back changes nothing
+        // while that mode runs (Python skips it the same way).
+        let echoes_block_drafter = payload
+            .get("generation_mode")
+            .and_then(Value::as_str)
+            .is_some_and(|mode| mode.trim().eq_ignore_ascii_case("block-drafter"));
+        if echoes_block_drafter && generation_mode(&state) == "block-drafter" {
+            payload.remove("generation_mode");
+        }
+        let updates = validate_update(&payload)?;
+        engine_refusal(&state, &updates).map_or(Ok(updates), Err)
+    }) {
+        Ok(updates) => updates,
+        Err(error) => return error_response(&error),
+    };
+    let applied = state.update_settings(&updates);
+    let mut answer = settings_body(&state);
+    if !applied.is_empty() {
+        answer.insert("applied".into(), Value::Object(applied));
+    }
+    Json(Value::Object(answer)).into_response()
 }
 
 fn profile(state: &AppState) -> Value {
@@ -422,8 +534,8 @@ fn profile(state: &AppState) -> Value {
         "model_id": state.model_id,
         "resolved_reasoning_effort": mtplx_pack::DEFAULT_EFFORT,
         "sampler": {
-            "temperature": state.defaults.temperature,
-            "top_p": state.defaults.top_p,
+            "temperature": wide(state.defaults.temperature),
+            "top_p": wide(state.defaults.top_p),
             "top_k": state.defaults.top_k,
         },
     })
@@ -579,8 +691,8 @@ pub(crate) async fn capabilities(State(state): State<Arc<AppState>>) -> Json<Val
             "cancel": "/v1/mtplx/cancel/{request_id}",
             "app_capabilities": "/v1/mtplx/app/capabilities",
         },
-        "mutable_settings": MUTABLE_SETTINGS,
-        "restart_required_settings": RESTART_REQUIRED_SETTINGS,
+        "mutable_settings": MUTABLE_KEYS,
+        "restart_required_settings": RESTART_REQUIRED_KEYS,
         "snapshot_interval": {
             "default_ms": 200,
             "min_ms": 100,

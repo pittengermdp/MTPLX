@@ -52,16 +52,24 @@ fn encode(
     params: &ChatParams,
     deferred: &[String],
 ) -> Result<mtplx_pack::EncodedPrompt, ApiError> {
-    let effort = params.reasoning_effort.as_ref().map(|value| {
+    let requested = params.reasoning_effort.as_ref().map(|value| {
         value
             .as_str()
             .map_or_else(|| value.to_string(), str::to_owned)
     });
-    if let Some(raw) = &effort
+    if let Some(raw) = &requested
         && resolve_effort(Some(raw), params.enable_thinking).is_err()
     {
         return Err(effort_error(raw));
     }
+    // What the request leaves unset follows the live settings, as in
+    // Python: the server's effort, and thinking off when the server turned
+    // it off.
+    let live = state.live_settings();
+    let effort = requested.or_else(|| live.reasoning_effort.filter(|e| e != "auto"));
+    let enable_thinking = params
+        .enable_thinking
+        .or(live.enable_thinking.filter(|on| !on));
     // Deferred tools stay out of the prompt's tool section; the parser
     // still knows them.
     let prompt_tools: Vec<Value> = params
@@ -76,7 +84,7 @@ fn encode(
         .collect();
     let options = ChatOptions {
         reasoning_effort: effort,
-        enable_thinking: params.enable_thinking,
+        enable_thinking,
         tools: prompt_tools,
         ..ChatOptions::default()
     };

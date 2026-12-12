@@ -328,8 +328,9 @@ fn single(value: f64) -> f32 {
     value.to_string().parse().unwrap_or(f32::NAN)
 }
 
-/// The sampling of a request: the pack's defaults, overridden by the
-/// request's `temperature`, `top_p`, `top_k` and `seed`.
+/// The sampling of a request: the pack's defaults, overridden by the live
+/// settings, then by the request's `temperature`, `top_p`, `top_k` and
+/// `seed`.
 ///
 /// # Errors
 ///
@@ -342,6 +343,16 @@ pub fn sampling(
     seed: Option<i64>,
 ) -> Result<SamplingParams, ApiError> {
     let mut sampling = state.defaults;
+    let live = state.live_settings();
+    if let Some(t) = live.temperature {
+        sampling.temperature = single(t);
+    }
+    if let Some(p) = live.top_p {
+        sampling.top_p = single(p);
+    }
+    if let Some(k) = live.top_k {
+        sampling.top_k = usize::try_from(k).unwrap_or(0);
+    }
     if let Some(t) = temperature {
         sampling.temperature = single(t);
     }
@@ -359,7 +370,8 @@ pub fn sampling(
 }
 
 /// How many tokens a request may generate: what it asked for, within the
-/// room the context leaves after the prompt.
+/// room the context leaves after the prompt and the live
+/// `max_response_tokens` cap (Python caps every request with it).
 ///
 /// # Errors
 ///
@@ -377,12 +389,90 @@ pub fn token_budget(
         )));
     }
     let room = limit.saturating_add(1).saturating_sub(prompt_tokens);
-    let budget = match requested {
+    let mut budget = match requested {
         None => room,
         Some(n) => usize::try_from(n).unwrap_or(0).min(room),
     };
+    if let Some(cap) = state.live_settings().max_response_tokens
+        && cap > 0
+    {
+        budget = budget.min(usize::try_from(cap).unwrap_or(usize::MAX));
+    }
     if budget == 0 {
         return Err(ApiError::bad_request("max_tokens must be at least 1"));
     }
     Ok(budget)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::{Path, PathBuf};
+    use std::sync::Arc;
+
+    use mtplx_api::settings::validate_update;
+    use serde_json::{Map, Value, json};
+
+    use super::{sampling, token_budget};
+    use crate::{AppState, FakeBackend};
+
+    /// A server state over the fake backend, or `None` without the pack.
+    fn state() -> Option<Arc<AppState>> {
+        let pack: PathBuf = std::env::var_os("MTPLX_PARITY_PACK").map_or_else(
+            || {
+                Path::new(&std::env::var_os("HOME").unwrap_or_default())
+                    .join(".mtplx/models/Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality")
+            },
+            PathBuf::from,
+        );
+        if mtplx_pack::tokenizer_json_path(&pack).is_err() {
+            eprintln!("skipped: no Qwen4 pack (set MTPLX_PARITY_PACK)");
+            return None;
+        }
+        let tokenizer = Arc::new(mtplx_engine::load_tokenizer(&pack).expect("the tokenizer loads"));
+        let backend = Arc::new(FakeBackend::new(tokenizer, &pack));
+        Some(AppState::with_backend(&pack, None, backend).expect("the state builds"))
+    }
+
+    fn update(state: &AppState, payload: &Value) {
+        let payload: &Map<String, Value> = payload.as_object().expect("an object");
+        let updates = validate_update(payload).expect("the update validates");
+        let _ = state.update_settings(&updates);
+    }
+
+    #[test]
+    fn live_settings_are_defaults_the_request_overrides() {
+        let Some(state) = state() else { return };
+        update(&state, &json!({"temperature": 0.3, "top_k": 7}));
+        let live = sampling(&state, None, None, None, None).expect("sampling");
+        assert!((live.temperature - 0.3).abs() < 1e-6);
+        assert_eq!(live.top_k, 7);
+        let asked = sampling(&state, Some(0.9), None, Some(3), None).expect("sampling");
+        assert!((asked.temperature - 0.9).abs() < 1e-6);
+        assert_eq!(asked.top_k, 3);
+    }
+
+    #[test]
+    fn thinking_and_effort_follow_the_live_settings() {
+        let Some(state) = state() else { return };
+        let prompt = |body: &Value| crate::chat::prompt_tokens(&state, body, &[]).expect("encodes");
+        let plain = json!({"messages": [{"role": "user", "content": "Hi"}]});
+        let off =
+            json!({"messages": [{"role": "user", "content": "Hi"}], "enable_thinking": false});
+        let on = json!({"messages": [{"role": "user", "content": "Hi"}], "enable_thinking": true});
+        let thinking = prompt(&plain);
+        assert_ne!(thinking, prompt(&off));
+        update(&state, &json!({"reasoning": "off"}));
+        assert_eq!(prompt(&plain), prompt(&off));
+        assert_eq!(prompt(&on), thinking);
+    }
+
+    #[test]
+    fn the_live_response_cap_bounds_every_request() {
+        let Some(state) = state() else { return };
+        assert_eq!(token_budget(&state, 10, Some(100)).expect("budget"), 100);
+        update(&state, &json!({"max_response_tokens": 5}));
+        assert_eq!(token_budget(&state, 10, Some(100)).expect("budget"), 5);
+        assert_eq!(token_budget(&state, 10, None).expect("budget"), 5);
+        assert_eq!(token_budget(&state, 10, Some(3)).expect("budget"), 3);
+    }
 }

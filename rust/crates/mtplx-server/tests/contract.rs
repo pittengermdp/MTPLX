@@ -29,23 +29,70 @@ use tokenizers::Tokenizer;
 
 /// Cases the Rust server does not answer as Python does yet. The test fails
 /// when one of them passes, so the list only shrinks.
-const KNOWN_GAPS: &[&str] = &[
-    "chat-logprobs",
-    "cmpl-logprobs",
-    "cmpl-logprobs-zero",
-    "settings-get",
-    "settings-restart-required",
-    "settings-unknown",
-    "settings-type-error",
-    "settings-range-error",
-    "settings-read-only-echo",
-    "settings-apply",
-    "settings-get-after",
-];
+const KNOWN_GAPS: &[&str] = &["chat-logprobs", "cmpl-logprobs", "cmpl-logprobs-zero"];
+
+/// The settings keys clients read (`MutableSettings` in the Swift app, the
+/// dashboard's controls, the CLI and the Pi extension), plus `extra`.
+macro_rules! settings_keys {
+    ($($extra:literal),*) => {
+        &[
+            "/ok",
+            "/reasoning",
+            "/enable_thinking",
+            "/reasoning_parser",
+            "/generation_mode",
+            "/depth",
+            "/model",
+            "/depth_max",
+            "/adaptive_policy",
+            "/adaptive_depth_supported",
+            "/backend_id",
+            "/architecture_id",
+            "/model_family",
+            "/support_level",
+            "/reasoning_policy/supported",
+            "/reasoning_policy/modes",
+            "/sampling_defaults/temperature",
+            "/sampling_defaults/top_p",
+            "/sampling_defaults/top_k",
+            "/temperature",
+            "/top_p",
+            "/top_k",
+            "/presence_penalty",
+            "/frequency_penalty",
+            "/max_response_tokens",
+            "/stream_interval",
+            "/api_key_required",
+            "/reasoning_effort",
+            "/resolved_reasoning_effort",
+            "/managed_client_controls",
+            "/draft_temperature",
+            "/draft_top_p",
+            "/draft_top_k",
+            "/prefill_chunk_tokens",
+            "/prefill_chunk_tokens_default",
+            "/restart_required_settings",
+            $($extra),*
+        ]
+    };
+}
+
+const SETTINGS_KEYS: &[&str] = settings_keys!();
+const SETTINGS_APPLIED_KEYS: &[&str] = settings_keys!(
+    "/applied",
+    "/applied/reasoning",
+    "/applied/temperature",
+    "/applied/top_k",
+    "/applied/prefill_chunk_tokens"
+);
 
 /// The info routes, compared by the JSON pointers clients read: each must be
 /// present in both answers with the same JSON type.
 const KEYED: &[(&str, &[&str])] = &[
+    ("settings-get", SETTINGS_KEYS),
+    ("settings-read-only-echo", SETTINGS_KEYS),
+    ("settings-get-after", SETTINGS_KEYS),
+    ("settings-apply", SETTINGS_APPLIED_KEYS),
     (
         "health",
         &[
