@@ -1017,7 +1017,7 @@ memory-mapped table or weights.
 | CPU time by function, flamegraphs | `samply record` on the release binary. The release profile keeps symbols (`strip = "none"`); `CARGO_PROFILE_RELEASE_DEBUG=line-tables-only` adds line numbers | installed |
 | GPU time: command buffers, kernel durations, gaps | Instruments' Metal System Trace: `xcrun xctrace record --template 'Metal System Trace' --launch -- <binary> ...`, or `cargo instruments` | installed |
 | Page faults, file I/O, peak memory | Page-ins per request, from `vm_stat` read around each request (the study's `first_touch_probe.py`). For a whole process: `/usr/bin/time -l` (page-ins, peak RSS) and xctrace's System Trace (virtual-memory faults) and File Activity templates | installed |
-| Micro-benchmarks of CPU-side functions | Criterion benches in each crate's `benches/` (dev-dependencies), with synthetic inputs and no model load: `cargo bench -p mtplx-qwen4 --bench ple`, `-p mtplx-pack --bench encoder`, `-p mtplx-engine --bench sampling` and `--bench scheduler` | added |
+| Micro-benchmarks of CPU-side functions | Criterion benches in each crate's `benches/` (dev-dependencies), with no model load and synthetic inputs, except `ple_cold_gather`, which reads fresh clones of the real pack's n-gram table: `cargo bench -p mtplx-qwen4 --bench ple`, `-p mtplx-pack --bench encoder`, `-p mtplx-engine --bench sampling` and `--bench scheduler` | added |
 | Whole-binary before/after timing | `hyperfine` over `mtplx-rs` subcommands | installed (2.0.0) |
 | Heap allocations, peak heap | `dhat-rs` behind a `dhat-heap` cargo feature of `mtplx-cli`, off by default. The profile is written when the binary exits after SIGINT (Ctrl-C), not after SIGTERM | added |
 | Stalls in the server's async lanes | `tracing` spans on the engine thread (`engine.load`, `engine.prefill`, `engine.decode`) and HTTP handlers (`http.prepare`, `http.collect`, `http.stream`), logged to stderr with their busy and idle times when `MTPLX_TRACE` holds a filter such as `debug`; `tokio-console` only if the spans show a stall | added |
@@ -1194,4 +1194,59 @@ variant's start had a median of 5.1 (range 3.9 to 9.5), and 66 to 68% of memory 
   the table during the model load, so its first and repeat rows match. On repeats, Rust's
   prefill is 1.6× slower at 2K (0.69 against 0.44 s), 1.7× at 8K (2.59 against 1.48 s)
   and 1.9× at 22.5K (8.01 against 4.24 s). That gap is phase 5's QSA lanes (item 4).
-- **Raw results** stay outside the repository, like trace files.
+- **Raw results** are in `scripts/bench/qwen4_port/results/`, as
+  `MP-M5-baseline-ea7e34f0-rust.json`, `-rust-block8-rerun.json`, `-python-server.json`
+  and `-first-touch-probe.json`. Round 0 of `head_block8` in `-rust.json` is the dropped
+  unit; `-rust-block8-rerun.json` replaces it.
+
+### First-use trace at c8be05aa (MP-M5, 2026-12-12)
+
+One model load of c8be05aa, with the prefill prefetch (c8a38ea7) and the decode prefetch,
+on the Quality pack and a fresh `cp -c` clone of the table. The server ran under samply,
+with a Metal System Trace attached once it was healthy. With no warm-up, it got a
+2,543-token text A, A again, new text B of the same length, and B again, 3 s apart. The
+values cover each request's time to first token.
+
+| | A, first | A, repeat | B, first | B, repeat |
+|---|---:|---:|---:|---:|
+| Time to first token, s | 2.98 | 1.06 | 1.26 | 1.10 |
+| GPU busy, s | 0.87 | 0.83 | 0.83 | 0.82 |
+| Driver "Wire Memory", s | 1.73 | 0.52 | 0.55 | 0.56 |
+| New Metal buffers | 715 (3.2 GiB) | 3 | 0 | 0 |
+| Page-ins (16 KiB) | 94,845 | 10,477 | 39,588 | 10,452 |
+| System CPU, s | 2.77 | 0.93 | 1.19 | 0.99 |
+| MTLCompilerService CPU, s | 0.0 | 0.0 | 0.0 | 0.0 |
+
+- **The first request's extra 1.9 s is not shader compilation.** MTLCompilerService used
+  no CPU, so the GPU binaries came from Metal's cache, and pipeline creation took
+  18 ms in samply. Most of it is the driver wiring the weights for the first time: 1.2 s
+  more than a repeat. That includes faulting in weight pages the page cache did not hold:
+  A's first request had 55K more page-ins than B's. The rest is cold n-gram rows (0.25 s of
+  gather and prefetch CPU for the new text B, 0.51 s for A's first) and the 715 new buffers
+  that fill MLX's cache. GPU compute is the same on every request. So phase 5's load
+  warm-up is one real prefill at load: it wires and pages in the weights and fills the
+  buffer cache.
+- **Every request wires the weights again.** Wired system memory rose from about 1 to
+  39 GiB inside each request and fell back to about 1 GiB in the 3 s between requests, so
+  each repeat paid 0.52–0.56 s of wiring. At most 0.23 s of that was on the critical path,
+  since the GPU was busy for 0.83 s of the repeat's 1.06 s. `mtplx/server/openai.py`
+  documents the cause: macOS drops an idle process's Metal residency about 2.5 s after its
+  last command buffer. Python's server sets MLX's wired limit and holds the residency with
+  a 1 s keepalive; the Rust server does neither yet.
+- **Raw results** are in `scripts/bench/qwen4_port/results/MP-M5-first-use-c8be05aa.json`;
+  the trace and the samply profile stay in scratch space.
+
+### Cold n-gram gather at c8be05aa (MP-M5, 2026-12-12)
+
+`cargo bench -p mtplx-qwen4 --bench ple -- ple_cold_gather` gathers rows from a fresh
+`cp -c` clone of the real table each iteration. The row ids are the real pack's hashing of
+real token ids. It compares a plain gather with one that follows the decode prefetch's
+`madvise(MADV_WILLNEED)` hint. Criterion medians, 20 samples:
+
+| Rows | Plain | After the hint |
+|---|---:|---:|
+| 16 (one decode step) | 3.68 ms | 0.37 ms |
+| 64 (an MTP depth-3 verify) | 16.3 ms | 1.46 ms |
+
+The hint lets the kernel read a step's page runs side by side, where the gather alone
+faults them in one at a time: about 10× less time per cold step.
