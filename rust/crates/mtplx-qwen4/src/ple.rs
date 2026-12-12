@@ -732,6 +732,9 @@ impl Ple {
     }
 }
 
+#[doc(hidden)]
+pub mod bench;
+
 #[cfg(test)]
 mod tests {
     use super::{NgramHash, NgramTable, PleCache};

@@ -918,11 +918,13 @@ memory-mapped table or weights.
 | CPU time by function, flamegraphs | `samply record` on the release binary. The release profile keeps symbols (`strip = "none"`); `CARGO_PROFILE_RELEASE_DEBUG=line-tables-only` adds line numbers | installed |
 | GPU time: command buffers, kernel durations, gaps | Instruments' Metal System Trace: `xcrun xctrace record --template 'Metal System Trace' --launch -- <binary> ...`, or `cargo instruments` | installed |
 | Page faults, file I/O, peak memory | Page-ins per request, from `vm_stat` read around each request (the study's `first_touch_probe.py`). For a whole process: `/usr/bin/time -l` (page-ins, peak RSS) and xctrace's System Trace (virtual-memory faults) and File Activity templates | installed |
-| Micro-benchmarks of CPU-side functions | Criterion benches in each crate's `benches/` (dev-dependencies), for the PLE hashing and gather, the encoder, sampling and the scheduler | to add |
-| Whole-binary before/after timing | `hyperfine` over `mtplx-rs` subcommands | to install |
-| Heap allocations, peak heap | `dhat-rs` behind a `dhat-heap` cargo feature, off by default | to add |
-| Stalls in the server's async lanes | `tracing` spans on the engine thread and HTTP handlers; `tokio-console` only if the spans show a stall | to add |
-| End-to-end decode and prefill against Python, and one request's slice of a profile | The study's harness, `scripts/bench/qwen4_port/` on `feat/rust-port-optimization` (73964ea8): `bench_port_fixes.py`, `first_touch_probe.py`, and `samply_window.py`, which totals a samply profile over one request's time window | to bring into this branch |
+| Micro-benchmarks of CPU-side functions | Criterion benches in each crate's `benches/` (dev-dependencies), with synthetic inputs and no model load: `cargo bench -p mtplx-qwen4 --bench ple`, `-p mtplx-pack --bench encoder`, `-p mtplx-engine --bench sampling` and `--bench scheduler` | added |
+| Whole-binary before/after timing | `hyperfine` over `mtplx-rs` subcommands | installed (2.0.0) |
+| Heap allocations, peak heap | `dhat-rs` behind a `dhat-heap` cargo feature of `mtplx-cli`, off by default. The profile is written when the binary exits after SIGINT (Ctrl-C), not after SIGTERM | added |
+| Stalls in the server's async lanes | `tracing` spans on the engine thread (`engine.load`, `engine.prefill`, `engine.decode`) and HTTP handlers (`http.prepare`, `http.collect`, `http.stream`), logged to stderr with their busy and idle times when `MTPLX_TRACE` holds a filter such as `debug`; `tokio-console` only if the spans show a stall | added |
+| End-to-end decode and prefill against Python, and one request's slice of a profile | The study's harness, `scripts/bench/qwen4_port/`, brought from 73964ea8: `bench_port_fixes.py`, `first_touch_probe.py`, and `samply_window.py`, which totals a samply profile over one request's time window | in this branch |
+
+The exact commands for each tool are in `scripts/profile/README.md`.
 
 perf, Hotspot, Cachegrind, Callgrind, heaptrack, bytehound and Valgrind run only on Linux,
 so they are not used. cargo-flamegraph needs dtrace and sudo on macOS; samply covers the
@@ -960,9 +962,9 @@ gated on free memory, and nothing on MP-M2 without the user's yes to pause produ
   It does no further runs. Later end-to-end numbers are taken by whoever needs them,
   which in practice is the port. The port also owns all profiling inside its code and
   phase 8.
-- **The harness comes into this branch.** Bring `scripts/bench/qwen4_port/` over from
-  73964ea8 so it is versioned with the port. Run it from the repository root with the
-  runtime venv's Python; its Python arms import that checkout's `mtplx`. A typical call:
+- **The harness is in this branch.** `scripts/bench/qwen4_port/` came over from 73964ea8
+  unchanged, then gained the Python-server arm below. Run it from the repository root with
+  the runtime venv's Python; its Python arms import that checkout's `mtplx`. A typical call:
 
   ```bash
   python scripts/bench/qwen4_port/bench_port_fixes.py --pack ~/.mtplx/models/<pack> \
@@ -978,14 +980,19 @@ gated on free memory, and nothing on MP-M2 without the user's yes to pause produ
     --short-tokens 16 --long-tokens 16`.
   - **Gate:** it waits while any process matching `mtplx-rs <subcommand>`,
     `rust/tools/parity/`, `reference.py` or `qwen4_port/bench_` runs, the port's own
-    included. It also needs 40% of memory free and the GPU under 15% busy. Watch the
+    included, and `python -m mtplx` servers other than launchd's production one. It also
+    needs 40% of memory free and the GPU at most 10% busy (`--quiet-gpu`). Watch the
     driver by its PID.
   - **Port:** each variant is served on port 8095.
-- **A gap to close before comparing past 2K tokens.** The harness's Python arms run
-  `generate_ar` in-process, not the Python server. That is fine for decode and for
-  prompts up to 2K, but at 22.5K `generate_ar` took 26 s where the server took 3.9 s. For
-  server-to-server numbers past 2K, add a variant that starts
-  `python -m mtplx.server.openai` on a port and reuses the same HTTP client.
+- **Server-to-server numbers past 2K tokens use the Python-server arm.** The `--python`
+  arms run `generate_ar` in-process, not the Python server. That is fine for decode and
+  for prompts up to 2K, but at 22.5K `generate_ar` took 26 s where the server took 3.9 s.
+  `--python-server label=<env file>[::args]` starts `python -m mtplx.server.openai` on
+  `--port` with the same pack and measures it with the same HTTP client. It runs with
+  `--no-auth` and `--ssd-session-cache off`, and the rest after `::` are server arguments
+  (`--generation-mode ar`). Each request opens with its own first line, so the server's
+  prefix reuse does not serve one prompt from another. The harness refuses ports 8000 and
+  8003, where production runs.
 - **Model loads:** a session that loads a model on MP-M5 tells the others first and
   messages "done" once its copy is gone. On MP-M2, every production pause needs the
   user's own yes, each time.
