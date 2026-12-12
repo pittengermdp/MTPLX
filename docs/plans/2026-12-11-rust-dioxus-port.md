@@ -1445,7 +1445,12 @@ live window. The gap list is empty and may only stay so: a listed case that pass
 - **Not yet possible.** The engine has no operation to clear entries or archive its SSD tier, so the clear and archive routes say so (`reason`) instead of reporting a clear.
 - **Live check at dedf5542** (13:44–13:45, bank on, RAM only): `check_live.py` passes 30 of 30, as before the merge.
   - Two chat turns in one named session reported the bank's outcome in `mtplx_stats` and committed: `/admin/sessions` listed 73 tokens, and the bank held 3 entries.
-  - Both turns missed: the first with `prefix_divergence_at_token`, the second with `no_snapshot_coverage`. That lookup belongs to phase 4 and is with the lead.
+  - Both turns missed, as expected.
+    - The first reported `prefix_divergence_at_token`, which is Python's answer for a new named session when the bank already holds entries.
+    - The second reported `no_snapshot_coverage`: §5e restores only where a cold prefill ends a forward, and turn 1's position 44 is not one.
+  - Sending the same 36-token prompt three times (13:49) gave a hit on the second and third, one as JSON and one as a stream.
+    - `cached_tokens` was 35 in both `usage` and `mtplx_stats`, with 1 new prefill token, `reference_lease`, and a RAM restore in 0.7 to 0.9 ms.
+    - The text matched the cold answer.
 
 **Live windows (MP-M5, 13:04–13:12 and 13:30–13:32, Quality pack, AR).**
 
