@@ -75,6 +75,15 @@ The three first-token logprob cases are also sent as recorded, to their own
 route: the sampled token and its alternatives must be Python's, and each logprob
 within `--logprob-tolerance` (default 2e-3) of Python's.
 
+The server recorded on its own route (`prefill_route: "contiguous_dense_decode"`,
+the MTP head loaded), whose bfloat16 rounding differs from the stock graph that
+`rust/tools/parity/reference.py` runs and the port matches exactly. So a case
+also passes when it matches the stock graph's answer in `stock-reference.json`:
+the same text (a prefix of it when Rust stopped at its budget or a stop string),
+or the same gaps from the top token as the stock graph's top-5 logits. Those are
+reported as `same as stock`. `stock_reference.py` records that file under the
+model-load lock; its docstring has the three commands.
+
 A mismatch is printed with the character where the texts part and the text
 around it; `--json` gives the per-case results. It exits 0 only when every check
 matches.

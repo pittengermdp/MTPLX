@@ -63,6 +63,8 @@ from typing import Any
 
 
 def _encode(tokenizer: Any, case: dict[str, Any]) -> list[int]:
+    if "prompt_ids" in case:  # a raw prompt's ids as recorded
+        return list(case["prompt_ids"])
     from mtplx.tokenizers.qwen4_encoder import encode_qwen4_chat
 
     encoded = encode_qwen4_chat(
