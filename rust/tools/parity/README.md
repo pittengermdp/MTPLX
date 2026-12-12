@@ -212,8 +212,9 @@ done
 `latency.py` times a short request that arrives while another runs, over HTTP,
 so the Rust and Python servers are measured the same way on the same prompts:
 alone, during a long prompt's prefill (about 1,500 tokens by default; 22K with
-`--long-repeats 900`), and during another request's decode, where it also reports the longest
-gap in the running request's stream. Greedy throughout; medians of
+`--long-repeats 900`; each opens with a run-unique line, so Python's prefix cache
+cannot skip a repeat's prefill), and during another request's decode, where it
+also reports the longest gap in the running request's stream. Greedy throughout; medians of
 `--repeats` runs.
 
 ```bash
@@ -249,8 +250,11 @@ PYTHONPATH=$PWD "$PY" rust/tools/parity/reference.py --pack "$P" \
 "$B" compare --reference "$O/rs-long.json" --candidate "$O/rs-long-mtp.json"
 ```
 
-The engine serves contexts up to `MTPLX_CONTEXT_LIMIT` tokens (default 32,768,
-never past the pack's `max_position_embeddings`). The 22K case holds about 5,600
+`parity` prints what the load found: how many full-attention layers have a QSA
+indexer (10 of 10 on the Qwen4-35B-A3B packs, and the MTP head's with
+`--mtp-depth`) and the tensors it left unread (none). The engine serves contexts
+up to `MTPLX_CONTEXT_LIMIT` tokens (default 32,768, never past the pack's
+`max_position_embeddings`). The 22K case holds about 5,600
 blocks per layer, so each query's mask reads under a tenth of the context.
 
 ## Finding where two runs part

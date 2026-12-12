@@ -7,7 +7,8 @@ prompts. Three scenarios, each repeated:
 
 - ``alone``: the short request with nothing else running.
 - ``prefill``: a long prompt is sent, and the short request ``--delay-ms``
-  later, while the long one is still reading its prompt.
+  later, while the long one is still reading its prompt. Each long prompt opens
+  with a line no other run shares, so a prefix cache cannot skip its prefill.
 - ``decode``: a request that generates ``--decode-tokens`` tokens is sent, and
   the short request once that one has streamed ``--decode-lead`` tokens.
 
@@ -25,6 +26,7 @@ import sys
 import threading
 import time
 import urllib.request
+import uuid
 
 FILLER = (
     "The committee reviewed the quarterly figures line by line, noting where the "
@@ -92,7 +94,13 @@ def run_alone(args, model):
 
 def run_prefill(args, model):
     result = {}
-    long_prompt = FILLER * args.long_repeats + "\nSummarize the review in one line."
+    # A first line no other run shares, so a server's prefix cache (Python's
+    # SessionBank) cannot skip this prompt's prefill on a repeat.
+    long_prompt = (
+        f"Review batch {uuid.uuid4().hex[:12]}.\n"
+        + FILLER * args.long_repeats
+        + "\nSummarize the review in one line."
+    )
 
     def long_request():
         try:
