@@ -692,6 +692,7 @@ mod tests {
             new_prefill_tokens: 3,
             source: "ram".to_owned(),
             restore_seconds: 0.01,
+            precision: None,
         });
         fake.fallback(script);
         let mut headers = HeaderMap::new();

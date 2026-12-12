@@ -407,6 +407,7 @@ pub fn run(args: &ConcurrencyArgs) -> Result<()> {
         BankOptions {
             enabled: args.session_bank,
             ssd: None,
+            inexact: false,
         },
     )
     .with_context(|| format!("starting the engine for {}", args.pack.display()))?;

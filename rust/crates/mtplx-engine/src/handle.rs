@@ -643,6 +643,7 @@ impl<'a> Serving<'a> {
                 new_prefill_tokens: prompt.len(),
                 source: "none".to_owned(),
                 restore_seconds: 0.0,
+                precision: None,
             };
             return (Banking::default(), Some((key, outcome)));
         }

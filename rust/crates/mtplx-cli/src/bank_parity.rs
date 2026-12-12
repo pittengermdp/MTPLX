@@ -404,7 +404,11 @@ fn spawn(args: &BankParityArgs, ssd: Option<SsdOptions>) -> Result<(EngineHandle
     let handle = EngineHandle::spawn_banked(
         args.pack.clone(),
         config,
-        BankOptions { enabled: true, ssd },
+        BankOptions {
+            enabled: true,
+            ssd,
+            inexact: false,
+        },
     )
     .context("starting the engine")?;
     wait_until_ready(&handle)?;

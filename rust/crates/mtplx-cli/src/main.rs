@@ -202,6 +202,7 @@ fn main() -> Result<ExitCode> {
             mtplx_engine::BankOptions {
                 enabled: !no_session_bank,
                 ssd: ssd_options(ssd_session_cache, session_bank_dir)?,
+                inexact: false,
             },
             mtplx_engine::EngineConfig {
                 mtp_depth,

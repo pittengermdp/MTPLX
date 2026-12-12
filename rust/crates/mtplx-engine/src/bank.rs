@@ -35,6 +35,10 @@ pub struct BankOptions {
     pub enabled: bool,
     /// Write entries through to an SSD tier, and restore from it.
     pub ssd: Option<SsdOptions>,
+    /// Also restore inexactly: at any stored checkpoint within the shared
+    /// prefix, the end of the last turn included, where the restored lane's
+    /// tokens may differ from a cold run's (`--session-bank-restore inexact`).
+    pub inexact: bool,
 }
 
 impl BankOptions {
@@ -110,6 +114,9 @@ pub struct SessionOutcome {
     pub source: String,
     /// Seconds the restore took (the copies into a cold run's layout).
     pub restore_seconds: f64,
+    /// With inexact restores on, `exact` or `inexact` for a hit; else `None`.
+    #[serde(default)]
+    pub precision: Option<String>,
 }
 
 /// The bank's numbers, for status readers.
@@ -337,6 +344,7 @@ impl Bank {
             } else {
                 0.0
             },
+            precision: None,
         };
         (restore, outcome)
     }

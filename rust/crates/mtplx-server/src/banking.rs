@@ -301,6 +301,7 @@ mod tests {
             new_prefill_tokens: 1,
             source: "ram".into(),
             restore_seconds: 0.01,
+            precision: None,
         };
         let finished = banking.finish(&sessions, Some(&outcome), Some((&[1, 2, 3], &[4, 5])));
         let stats = finished.stats.expect("stats");
