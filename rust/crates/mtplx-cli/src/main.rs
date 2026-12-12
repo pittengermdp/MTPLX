@@ -1,6 +1,7 @@
 //! `mtplx-rs`: greedy generation and parity checks against the Python runtime.
 
 mod concurrency;
+mod encode;
 mod parity;
 
 use std::collections::BTreeSet;
@@ -81,6 +82,8 @@ enum Command {
     /// Serve a results file's prompts alone, then together, and check each
     /// request gets its solo tokens.
     Concurrency(concurrency::ConcurrencyArgs),
+    /// Print a chat request's prompt ids, as the chat route encodes them.
+    Encode(encode::EncodeArgs),
 }
 
 fn main() -> Result<()> {
@@ -126,6 +129,7 @@ fn main() -> Result<()> {
         Command::Parity(args) => parity::run(&args),
         Command::Compare(args) => parity::compare(&args),
         Command::Concurrency(args) => concurrency::run(&args),
+        Command::Encode(args) => encode::run(&args),
     }
 }
 
