@@ -1,0 +1,316 @@
+//! Full attention layer: `qwen4_exp.Attention` on its stock dense path.
+//!
+//! The pack's QSA indexer selects key blocks only once a context passes its
+//! budget (`T // 4 > 512`); below that the layer attends densely and the
+//! indexer's selection is unused. Phase 1 serves that regime only and refuses
+//! longer contexts ([`DENSE_CONTEXT_LIMIT`]).
+
+use mtplx_mlx::mlx_rs::fast::{
+    ScaledDotProductAttentionMask, rms_norm, scaled_dot_product_attention,
+};
+use mtplx_mlx::mlx_rs::ops::indexing::{IndexOp, TryIndexUpdateOp, UpdateMode};
+use mtplx_mlx::mlx_rs::ops::{arange, concatenate, le, sigmoid, split_equal, zeros_dtype};
+use mtplx_mlx::mlx_rs::{Array, Dtype};
+use mtplx_mlx::{QuantizedLinear, narrow, scalar_of};
+
+use crate::gdn::inv_sqrt;
+use crate::weights::Weights;
+use crate::{Error, Result};
+
+/// Longest context the dense path serves: the QSA indexer stays dense while
+/// `T // 4 <= 512`.
+pub const DENSE_CONTEXT_LIMIT: i32 = 2048;
+
+/// Rows a KV buffer grows by: mlx-lm's `KVCache.step`.
+pub const KV_STEP: i32 = 256;
+
+/// Keys and values seen so far, as mlx-lm's `KVCache` keeps them (Python's
+/// `QSAKVCache` extends it): `[B, kv_heads, capacity, head_dim]` buffers that
+/// grow by [`KV_STEP`] rows, written with a slice update, so a token writes its
+/// own rows instead of copying the whole history.
+#[derive(Default)]
+pub struct KvCache {
+    /// Key buffer; the rows from `offset` on are unused (zeros, or rows that
+    /// [`KvCache::trim`] gave back, which the next write replaces).
+    pub keys: Option<Array>,
+    /// Value buffer, laid out like `keys`.
+    pub values: Option<Array>,
+    /// Tokens cached.
+    pub offset: i32,
+}
+
+impl KvCache {
+    /// `KVCache.update_and_fetch(keys, values)`: write `keys` and `values`
+    /// (`[B, kv_heads, rows, head_dim]`) after the cached rows, growing the
+    /// buffers as mlx-lm does, and return the first `offset` rows of each.
+    ///
+    /// # Errors
+    ///
+    /// Fails when MLX rejects a shape.
+    pub fn update_and_fetch(&mut self, keys: &Array, values: &Array) -> Result<(Array, Array)> {
+        let prev = self.offset;
+        let rows = keys.shape()[2];
+        let end = prev + rows;
+        let capacity = self.keys.as_ref().map_or(0, |buffer| buffer.shape()[2]);
+        if self.keys.is_none() || end > capacity {
+            let grown = ((KV_STEP + rows - 1) / KV_STEP) * KV_STEP;
+            let grow = |buffer: Option<Array>, new: &Array| -> Result<Array> {
+                let shape = new.shape();
+                let tail = zeros_dtype(&[shape[0], shape[1], grown, shape[3]], new.dtype())?;
+                Ok(match buffer {
+                    Some(old) if prev % KV_STEP != 0 => {
+                        concatenate(&[&old.index((.., .., ..prev, ..)), &tail], 2)?
+                    }
+                    Some(old) => concatenate(&[&old, &tail], 2)?,
+                    None => tail,
+                })
+            };
+            self.keys = Some(grow(self.keys.take(), keys)?);
+            self.values = Some(grow(self.values.take(), values)?);
+        }
+        let write = |buffer: Option<Array>, new: &Array| -> Result<Array> {
+            let buffer = buffer.ok_or_else(|| Error::Config("KV buffer missing".into()))?;
+            Ok(buffer.try_index_update((.., .., prev..end, ..), new, UpdateMode::Replace)?)
+        };
+        let key_buffer = write(self.keys.take(), keys)?;
+        let value_buffer = write(self.values.take(), values)?;
+        let fetched = (
+            key_buffer.index((.., .., ..end, ..)),
+            value_buffer.index((.., .., ..end, ..)),
+        );
+        self.keys = Some(key_buffer);
+        self.values = Some(value_buffer);
+        self.offset = end;
+        Ok(fetched)
+    }
+
+    /// `KVCache.trim(n)`: forget the last `n` cached tokens, at most `offset`,
+    /// and return how many were forgotten. The buffers keep their size; the next
+    /// write replaces the forgotten rows.
+    pub fn trim(&mut self, n: i32) -> i32 {
+        let n = n.clamp(0, self.offset);
+        self.offset -= n;
+        n
+    }
+}
+
+/// Rotary embedding frequencies of the rotated part of a head.
+pub struct Rope {
+    inv_freq: Array,
+}
+
+impl Rope {
+    /// `_rope_inv_freq_and_scaling` for `rope_type == "default"`:
+    /// `1.0 / base ** (arange(0, rotary_dim, 2, f32) / rotary_dim)`.
+    ///
+    /// # Errors
+    ///
+    /// Fails for a rotary type other than `default`, or when MLX fails.
+    pub fn new(base: f64, rope_type: &str, rotary_dim: i32) -> Result<Self> {
+        if rope_type != "default" {
+            return Err(Error::Unsupported(format!(
+                "rope_type {rope_type:?} (phase 1 serves the default RoPE)"
+            )));
+        }
+        let positions = arange::<_, f32>(0, rotary_dim, 2)?;
+        let dims = scalar_of(f64::from(rotary_dim), Dtype::Float32)?;
+        let exponent = positions.divide(&dims)?;
+        let frequencies = scalar_of(base, Dtype::Float32)?.power(&exponent)?;
+        let inv_freq = scalar_of(1.0, Dtype::Float32)?.divide(&frequencies)?;
+        Ok(Self { inv_freq })
+    }
+
+    /// `_rope_cos_sin(positions, inv_freq, 1.0)` for `start..start + rows`.
+    fn cos_sin(&self, start: i32, rows: i32) -> Result<(Array, Array)> {
+        let positions = arange::<_, i32>(start, start + rows, 1)?;
+        let angles = positions
+            .as_dtype(Dtype::Float32)?
+            .expand_dims(-1)?
+            .multiply(self.inv_freq.expand_dims(0)?)?;
+        let emb = concatenate(&[&angles, &angles], -1)?;
+        Ok((emb.cos()?, emb.sin()?))
+    }
+}
+
+/// `_apply_partial_rope(x, cos, sin)` for `x` of `[B, S, heads, head_dim]`.
+fn apply_partial_rope(x: &Array, cos: &Array, sin: &Array) -> Result<Array> {
+    let rot = cos.shape()[1];
+    let half = rot / 2;
+    let x_rope = x.index((.., .., .., ..rot));
+    let x_pass = x.index((.., .., .., rot..));
+    let x1 = x_rope.index((.., .., .., ..half));
+    let x2 = x_rope.index((.., .., .., half..));
+    let rotated = concatenate(&[&x2.negative()?, &x1], -1)?;
+    let cos = cos.expand_dims(1)?;
+    let sin = sin.expand_dims(1)?;
+    let turned = x_rope
+        .as_dtype(Dtype::Float32)?
+        .multiply(&cos)?
+        .add(rotated.as_dtype(Dtype::Float32)?.multiply(&sin)?)?
+        .as_dtype(x.dtype())?;
+    Ok(concatenate(&[&turned, &x_pass], -1)?)
+}
+
+/// One full attention block.
+pub struct Attention {
+    q_proj: QuantizedLinear,
+    k_proj: QuantizedLinear,
+    v_proj: QuantizedLinear,
+    o_proj: QuantizedLinear,
+    q_norm: Array,
+    k_norm: Array,
+    eps: f64,
+    heads: i32,
+    kv_heads: i32,
+    head_dim: i32,
+}
+
+impl Attention {
+    /// Take the weights of the attention block at `module`
+    /// (`model.layers.N.self_attn`). The QSA indexer's weights stay unread.
+    ///
+    /// # Errors
+    ///
+    /// Fails when a tensor is missing.
+    pub fn load(weights: &mut Weights, module: &str) -> Result<Self> {
+        let text = weights.config().text.clone();
+        Ok(Self {
+            q_proj: weights.quantized(&format!("{module}.q_proj"))?,
+            k_proj: weights.quantized(&format!("{module}.k_proj"))?,
+            v_proj: weights.quantized(&format!("{module}.v_proj"))?,
+            o_proj: weights.quantized(&format!("{module}.o_proj"))?,
+            q_norm: weights.take(&format!("{module}.q_norm.weight"))?,
+            k_norm: weights.take(&format!("{module}.k_norm.weight"))?,
+            eps: text.rms_norm_eps,
+            heads: text.num_attention_heads,
+            kv_heads: text.num_key_value_heads,
+            head_dim: text.head_dim,
+        })
+    }
+
+    /// `Attention.__call__(x, cache)` on the dense stock path.
+    ///
+    /// # Errors
+    ///
+    /// Fails past [`DENSE_CONTEXT_LIMIT`], or when MLX rejects a shape.
+    pub fn forward(&self, x: &Array, rope: &Rope, cache: &mut KvCache) -> Result<Array> {
+        let (batch, rows) = (x.shape()[0], x.shape()[1]);
+        let start = cache.offset;
+        if start + rows > DENSE_CONTEXT_LIMIT {
+            return Err(Error::Unsupported(format!(
+                "a context of {} tokens: the dense attention path serves up to {DENSE_CONTEXT_LIMIT} \
+                 (sparse QSA attention comes in a later phase)",
+                start + rows
+            )));
+        }
+        let q = self
+            .q_proj
+            .forward(x)?
+            .reshape(&[batch, rows, self.heads, -1])?;
+        let halves = split_equal(&q, 2, -1)?;
+        let (q, gate_heads) = (&halves[0], &halves[1]);
+        let gate = gate_heads.reshape(&[batch, rows, -1])?;
+        let k = self
+            .k_proj
+            .forward(x)?
+            .reshape(&[batch, rows, self.kv_heads, -1])?;
+        let v = self
+            .v_proj
+            .forward(x)?
+            .reshape(&[batch, rows, self.kv_heads, -1])?;
+        let eps = narrow(self.eps);
+        let q = rms_norm(q, Some(&self.q_norm), eps)?;
+        let k = rms_norm(&k, Some(&self.k_norm), eps)?;
+        let (cos, sin) = rope.cos_sin(start, rows)?;
+        let q = apply_partial_rope(&q, &cos, &sin)?.transpose_axes(&[0, 2, 1, 3])?;
+        let k = apply_partial_rope(&k, &cos, &sin)?.transpose_axes(&[0, 2, 1, 3])?;
+        let v = v.transpose_axes(&[0, 2, 1, 3])?;
+
+        let (keys, values) = cache.update_and_fetch(&k, &v)?;
+        let total = keys.shape()[2];
+
+        let scale = narrow(inv_sqrt(self.head_dim));
+        let out = if rows > 1 {
+            let qpos = arange::<_, i32>(start, start + rows, 1)?.expand_dims(-1)?;
+            let tpos = arange::<_, i32>(0, total, 1)?.expand_dims(0)?;
+            let mask = le(&tpos, &qpos)?.expand_dims(0)?.expand_dims(0)?;
+            scaled_dot_product_attention(
+                &q,
+                &keys,
+                &values,
+                scale,
+                ScaledDotProductAttentionMask::Array(&mask),
+                None,
+            )?
+        } else {
+            scaled_dot_product_attention(&q, &keys, &values, scale, None, None)?
+        };
+        let out = out
+            .transpose_axes(&[0, 2, 1, 3])?
+            .reshape(&[batch, rows, -1])?;
+        let out = out.multiply(sigmoid(&gate)?)?;
+        self.o_proj.forward(&out).map_err(Into::into)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::KvCache;
+    use crate::Result;
+    use mtplx_mlx::mlx_rs::Array;
+    use mtplx_mlx::mlx_rs::ops::indexing::IndexOp;
+    use mtplx_mlx::mlx_rs::ops::{arange, concatenate};
+
+    /// `[1, 2, rows, 4]` holding the values `8 * start ..` in order.
+    fn block(start: i32, rows: i32) -> Result<Array> {
+        Ok(arange::<_, f32>(8 * start, 8 * (start + rows), 1)?
+            .reshape(&[1, rows, 2, 4])?
+            .transpose_axes(&[0, 2, 1, 3])?)
+    }
+
+    #[test]
+    fn step_cache_matches_concatenation_and_mlx_lm_growth() -> Result<()> {
+        let mut cache = KvCache::default();
+        let mut expected_keys: Option<Array> = None;
+        let mut start = 0;
+        // Buffer rows after each write, by mlx-lm's `KVCache` rule: 300 rows
+        // after 4 cut the buffer to 4 and add 512; 212 after 305 cut it to 305 and
+        // add 256.
+        for (rows, capacity) in [(3, 256), (1, 256), (300, 516), (1, 516), (212, 561)] {
+            let keys = block(start, rows)?;
+            let values = keys.negative()?;
+            let (fetched_keys, fetched_values) = cache.update_and_fetch(&keys, &values)?;
+            let expected = match expected_keys.take() {
+                Some(previous) => concatenate(&[&previous, &keys], 2)?,
+                None => keys,
+            };
+            start += rows;
+            assert_eq!(cache.offset, start);
+            assert_eq!(fetched_keys.shape(), expected.shape());
+            assert!(fetched_keys.eq_values(&expected)?);
+            assert!(fetched_values.eq_values(&expected.negative()?)?);
+            let buffer_rows = cache.keys.as_ref().map(|buffer| buffer.shape()[2]);
+            assert_eq!(buffer_rows, Some(capacity));
+            expected_keys = Some(expected);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn trim_forgets_rows_that_the_next_write_replaces() -> Result<()> {
+        let mut cache = KvCache::default();
+        let first = block(0, 5)?;
+        cache.update_and_fetch(&first, &first)?;
+        assert_eq!(cache.trim(2), 2);
+        assert_eq!(cache.offset, 3);
+        let next = block(10, 1)?;
+        let (keys, values) = cache.update_and_fetch(&next, &next)?;
+        let expected = concatenate(&[&first.index((.., .., ..3, ..)), &next], 2)?;
+        assert_eq!(keys.shape(), expected.shape());
+        assert!(keys.eq_values(&expected)?);
+        assert!(values.eq_values(&expected)?);
+        assert_eq!(cache.trim(10), 4);
+        assert_eq!(cache.offset, 0);
+        Ok(())
+    }
+}

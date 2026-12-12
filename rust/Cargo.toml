@@ -1,0 +1,41 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+edition = "2024"
+version = "0.1.0"
+license = "Apache-2.0"
+rust-version = "1.90"
+
+[workspace.dependencies]
+# mlx-rs 0.34.0 plus the MTPLX fixes (branch mtplx/0.34-fixes): compiled closures
+# retrace per scoped stream, compiled activations are reused, save_numpy reports
+# errors, Device::info. MLX is still v0.32.2, as in the Python runtime.
+mlx-rs = { git = "https://github.com/pittengermdp/mlx-rs", rev = "341da14568f7115a6e2a81ec98757774aae84a97", default-features = false, features = ["metal", "accelerate"] }
+mlx-sys = { git = "https://github.com/pittengermdp/mlx-rs", rev = "341da14568f7115a6e2a81ec98757774aae84a97" }
+
+anyhow = "1"
+axum = "0.8"
+clap = { version = "4", features = ["derive"] }
+half = "2"
+memmap2 = "0.9"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+regex = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "signal", "time"] }
+tokio-stream = "0.1"
+tokenizers = { version = "=0.22.2", default-features = false, features = ["onig"] }
+
+mtplx-mlx = { path = "crates/mtplx-mlx" }
+mtplx-pack = { path = "crates/mtplx-pack" }
+mtplx-qwen4 = { path = "crates/mtplx-qwen4" }
+mtplx-engine = { path = "crates/mtplx-engine" }
+mtplx-server = { path = "crates/mtplx-server" }
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+pedantic = { level = "warn", priority = -1 }

@@ -1,0 +1,21 @@
+[package]
+name = "mtplx-server"
+description = "The OpenAI-compatible HTTP API of the MTPLX Rust port."
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+axum.workspace = true
+mtplx-engine.workspace = true
+mtplx-pack.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokenizers.workspace = true
+tokio.workspace = true
+tokio-stream.workspace = true
+
+[lints]
+workspace = true

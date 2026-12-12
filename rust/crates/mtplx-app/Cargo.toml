@@ -1,0 +1,19 @@
+[package]
+name = "mtplx-app"
+description = "A Dioxus desktop window showing an mtplx-rs server's status."
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "mtplx-app"
+path = "src/main.rs"
+
+[dependencies]
+dioxus = { version = "=0.8.0-alpha.4", features = ["desktop"] }
+serde_json.workspace = true
+tokio.workspace = true
+
+[lints]
+workspace = true

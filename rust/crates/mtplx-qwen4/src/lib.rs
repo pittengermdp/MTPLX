@@ -1,0 +1,69 @@
+//! The Qwen4-35B-A3B MTPLX pack as an MLX model.
+//!
+//! This is the plain math of the Python runtime's stock path
+//! (`mtplx/models/qwen4_exp.py` with its kernel lanes switched off), written
+//! op for op on mlx-rs so that a greedy decode matches the Python one token for
+//! token on the same MLX release. `rust/tools/parity/README.md` lists the
+//! environment that puts the Python runtime on that path.
+
+pub mod attention;
+pub mod config;
+pub mod gdn;
+pub mod hyper;
+pub mod model;
+pub mod moe;
+pub mod ple;
+pub mod weights;
+
+pub use model::{Cache, LoadReport, Model};
+
+use mtplx_mlx::mlx_rs::error::Exception;
+
+/// Errors of the model crate.
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    /// An MLX operation failed.
+    #[error(transparent)]
+    Mlx(#[from] Exception),
+    /// A helper of `mtplx-mlx` failed.
+    #[error(transparent)]
+    Helper(#[from] mtplx_mlx::Error),
+    /// A file could not be read.
+    #[error("{path}: {source}")]
+    Io {
+        /// The file.
+        path: String,
+        /// What went wrong.
+        source: std::io::Error,
+    },
+    /// The pack's config or layout is not what the model expects.
+    #[error("{0}")]
+    Config(String),
+    /// The pack has no tensor of this name.
+    #[error("missing tensor {0}")]
+    MissingTensor(String),
+    /// A request or pack this phase of the port does not serve yet.
+    #[error("not supported yet: {0}")]
+    Unsupported(String),
+}
+
+impl From<mtplx_mlx::mlx_rs::ops::indexing::IndexUpdateError> for Error {
+    fn from(value: mtplx_mlx::mlx_rs::ops::indexing::IndexUpdateError) -> Self {
+        use mtplx_mlx::mlx_rs::ops::indexing::IndexUpdateError;
+        match value {
+            IndexUpdateError::Exception(source) => Self::Mlx(source),
+            IndexUpdateError::ZeroStride { axis } => {
+                Self::Config(format!("a zero-stride slice update on axis {axis}"))
+            }
+        }
+    }
+}
+
+impl From<mtplx_mlx::mlx_rs::ops::QuantizationError> for Error {
+    fn from(value: mtplx_mlx::mlx_rs::ops::QuantizationError) -> Self {
+        Self::Helper(mtplx_mlx::Error::Quantization(value))
+    }
+}
+
+/// Result alias for this crate.
+pub type Result<T> = std::result::Result<T, Error>;

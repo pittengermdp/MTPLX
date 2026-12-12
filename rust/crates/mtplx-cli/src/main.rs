@@ -1,0 +1,202 @@
+//! `mtplx-rs`: greedy generation and parity checks against the Python runtime.
+
+mod parity;
+
+use std::collections::BTreeSet;
+use std::io::Write as _;
+use std::path::PathBuf;
+use std::time::Instant;
+
+use anyhow::{Context as _, Result, bail};
+use clap::{Parser, Subcommand};
+use mtplx_engine::Engine;
+
+#[derive(Parser)]
+#[command(name = "mtplx-rs", version, about)]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Decode greedily from token ids or raw text (no chat template).
+    Generate {
+        /// The model pack directory.
+        #[arg(long)]
+        pack: PathBuf,
+        /// Comma-separated prompt token ids.
+        #[arg(long, conflicts_with = "text")]
+        ids: Option<String>,
+        /// Prompt text, tokenized as is.
+        #[arg(long)]
+        text: Option<String>,
+        /// Most tokens to generate.
+        #[arg(long, default_value_t = 128)]
+        max_tokens: usize,
+        /// Print one JSON document instead of streaming text.
+        #[arg(long)]
+        json: bool,
+        /// Record the top-5 logits of each step (with --json).
+        #[arg(long)]
+        trace: bool,
+    },
+    /// Serve the OpenAI-compatible API.
+    Serve {
+        /// The model pack directory.
+        #[arg(long)]
+        pack: PathBuf,
+        /// Address to listen on.
+        #[arg(long, default_value = "127.0.0.1")]
+        host: String,
+        /// Port to listen on.
+        #[arg(long, default_value_t = 8091)]
+        port: u16,
+        /// Model id to report; defaults to the pack directory's name.
+        #[arg(long)]
+        model_id: Option<String>,
+    },
+    /// Decode the prompts of a Python reference file and write the results
+    /// in the same layout.
+    Parity(parity::ParityArgs),
+    /// Compare a Rust results file with a Python reference file.
+    Compare(parity::CompareArgs),
+}
+
+fn main() -> Result<()> {
+    match Cli::parse().command {
+        Command::Generate {
+            pack,
+            ids,
+            text,
+            max_tokens,
+            json,
+            trace,
+        } => generate(
+            &pack,
+            ids.as_deref(),
+            text.as_deref(),
+            max_tokens,
+            json,
+            trace,
+        ),
+        Command::Serve {
+            pack,
+            host,
+            port,
+            model_id,
+        } => serve(&pack, &host, port, model_id),
+        Command::Parity(args) => parity::run(&args),
+        Command::Compare(args) => parity::compare(&args),
+    }
+}
+
+fn serve(pack: &std::path::Path, host: &str, port: u16, model_id: Option<String>) -> Result<()> {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .context("starting the async runtime")?;
+    runtime.block_on(async {
+        let state = mtplx_server::AppState::start(pack, model_id)
+            .with_context(|| format!("starting the engine for {}", pack.display()))?;
+        let listener = tokio::net::TcpListener::bind((host, port))
+            .await
+            .with_context(|| format!("listening on {host}:{port}"))?;
+        eprintln!(
+            "mtplx-rs: serving {} on http://{} (the model loads in the background)",
+            pack.display(),
+            listener.local_addr()?
+        );
+        let shutdown = async {
+            let _ = tokio::signal::ctrl_c().await;
+        };
+        mtplx_server::serve(listener, state, shutdown).await?;
+        Ok(())
+    })
+}
+
+fn generate(
+    pack: &std::path::Path,
+    ids: Option<&str>,
+    text: Option<&str>,
+    max_tokens: usize,
+    json: bool,
+    trace: bool,
+) -> Result<()> {
+    let started = Instant::now();
+    let engine = Engine::load(pack).with_context(|| format!("loading {}", pack.display()))?;
+    eprintln!("loaded in {:.1}s", started.elapsed().as_secs_f64());
+    let prompt: Vec<i64> = match (ids, text) {
+        (Some(ids), _) => ids
+            .split(',')
+            .map(|id| {
+                id.trim()
+                    .parse::<i64>()
+                    .with_context(|| format!("token id {id:?}"))
+            })
+            .collect::<Result<_>>()?,
+        (None, Some(text)) => engine
+            .tokenizer()
+            .encode(text, false)
+            .map_err(|e| anyhow::anyhow!("tokenizing: {e}"))?
+            .get_ids()
+            .iter()
+            .map(|&id| i64::from(id))
+            .collect(),
+        (None, None) => bail!("give --ids or --text"),
+    };
+    let stop_ids: BTreeSet<i64> = engine.stop_ids().clone();
+    let mut stdout = std::io::stdout().lock();
+    let mut streamed = Vec::new();
+    let mut printed = String::new();
+    let generation =
+        engine.generate_greedy(&prompt, max_tokens, &stop_ids, trace, &mut |token| {
+            if json || stop_ids.contains(&token) {
+                return true;
+            }
+            streamed.push(token);
+            // Print the decoded text's new suffix, so multi-token characters appear whole.
+            if let Ok(text) = engine.decode(&streamed)
+                && let Some(suffix) = text.strip_prefix(printed.as_str())
+                && !suffix.ends_with('\u{fffd}')
+            {
+                let _ = write!(stdout, "{suffix}");
+                let _ = stdout.flush();
+                printed = text;
+            }
+            true
+        })?;
+    if json {
+        let kept: Vec<i64> = strip_terminal_stop(&generation.tokens, &stop_ids);
+        let document = serde_json::json!({
+            "prompt_ids": prompt,
+            "output_ids": generation.tokens,
+            "text": engine.decode(&kept)?,
+            "finish_reason": generation.finish_reason,
+            "prefill_seconds": generation.prefill_seconds,
+            "decode_seconds": generation.decode_seconds,
+            "trace": generation.trace,
+        });
+        writeln!(stdout, "{}", serde_json::to_string_pretty(&document)?)?;
+    } else {
+        writeln!(stdout)?;
+        let steps = generation.tokens.len().saturating_sub(1);
+        eprintln!(
+            "{} tokens ({:?}); first token {:.2}s; {steps} decode steps in {:.2}s",
+            generation.tokens.len(),
+            generation.finish_reason,
+            generation.prefill_seconds,
+            generation.decode_seconds,
+        );
+    }
+    Ok(())
+}
+
+/// `_strip_terminal_stop`: drop trailing stop ids.
+pub(crate) fn strip_terminal_stop(tokens: &[i64], stop_ids: &BTreeSet<i64>) -> Vec<i64> {
+    let mut kept = tokens.to_vec();
+    while kept.last().is_some_and(|t| stop_ids.contains(t)) {
+        kept.pop();
+    }
+    kept
+}

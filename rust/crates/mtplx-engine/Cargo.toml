@@ -1,0 +1,18 @@
+[package]
+name = "mtplx-engine"
+description = "Greedy and sampled generation over the MTPLX Rust model, on one owner thread."
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+mtplx-mlx.workspace = true
+mtplx-qwen4.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokenizers.workspace = true
+
+[lints]
+workspace = true

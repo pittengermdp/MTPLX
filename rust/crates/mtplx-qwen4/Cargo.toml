@@ -1,0 +1,18 @@
+[package]
+name = "mtplx-qwen4"
+description = "The Qwen4-35B-A3B MTPLX pack as an MLX model: the plain math of the Python runtime's stock path."
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+half.workspace = true
+memmap2.workspace = true
+mtplx-mlx.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true
