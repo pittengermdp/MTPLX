@@ -22,7 +22,7 @@ use axum::response::{IntoResponse, Response};
 use mtplx_api::ApiError;
 use mtplx_api::settings::{LiveSettings, MUTABLE_KEYS, RESTART_REQUIRED_KEYS, validate_update};
 use mtplx_api::sse::SseFrame;
-use mtplx_engine::EngineState;
+use mtplx_engine::{EngineState, EngineStatus};
 use serde_json::{Map, Value, json};
 
 use crate::AppState;
@@ -616,8 +616,71 @@ pub(crate) async fn health(State(state): State<Arc<AppState>>) -> Json<Value> {
         "uptime_seconds".into(),
         json!(state.started.elapsed().as_secs_f64()),
     );
+    body.insert("warmup".into(), warmup_receipt(&engine));
+    body.insert("metal_memory_caps".into(), memory_caps_receipt(&engine));
     body.insert("engine".into(), json!(engine));
     Json(Value::Object(body))
+}
+
+/// Python's `/health` `warmup`: the startup warm-up's receipt. A report means
+/// the engine ran one; `ran` is whether it finished, and only a finished one
+/// has `completion_tokens`. Python's `tok_s` is the generation's decode rate,
+/// which the engine does not report, so it is left out. With no report a
+/// running engine skipped the warm-up (no token budget); a loading, failed
+/// or stopped one has no answer yet, so `null`.
+fn warmup_receipt(engine: &EngineStatus) -> Value {
+    let Some(report) = &engine.warmup else {
+        return match engine.state {
+            EngineState::Ready | EngineState::Busy => json!({
+                "enabled": false,
+                "ran": false,
+                "tokens": 0,
+                "elapsed_s": 0.0,
+                "error": null,
+            }),
+            EngineState::Loading | EngineState::Failed(_) | EngineState::Stopped => Value::Null,
+        };
+    };
+    let mut receipt = json!({
+        "enabled": true,
+        "ran": report.error.is_none(),
+        "tokens": report.tokens,
+        "elapsed_s": report.seconds,
+        "error": report.error,
+    });
+    if report.error.is_none() {
+        receipt["completion_tokens"] = json!(report.completion_tokens);
+    }
+    receipt
+}
+
+/// Python's `/health` `metal_memory_caps`: the Metal memory caps the engine
+/// applied before the load, in Python's keys. Optional keys appear only when
+/// set, as in Python's receipt, and an unapplied one says why under
+/// `reason`. Before the engine has applied any it is Python's own fallback,
+/// `{"applied": false, "reason": "unavailable"}`.
+fn memory_caps_receipt(engine: &EngineStatus) -> Value {
+    let Some(caps) = &engine.memory_caps else {
+        return json!({"applied": false, "reason": "unavailable"});
+    };
+    let mut receipt = json!({
+        "applied": caps.applied,
+        "total_ram_bytes": caps.total_ram_bytes,
+        "memory_limit_bytes": caps.memory_limit_bytes,
+        "memory_limit_source": caps.memory_limit_source,
+        "wired_limit_bytes": caps.wired_limit_bytes,
+    });
+    if let Some(requested) = caps.wired_limit_requested_bytes {
+        receipt["wired_limit_requested_bytes"] = json!(requested);
+    }
+    if let Some(system) = caps.system_wired_limit_bytes {
+        receipt["system_wired_limit_bytes"] = json!(system);
+    }
+    if let Some(error) = &caps.error {
+        let key = if caps.applied { "error" } else { "reason" };
+        receipt[key] = json!(error);
+    }
+    receipt
 }
 
 /// `GET /v1/models`.
@@ -976,4 +1039,102 @@ pub(crate) async fn metrics_stream(
         }
     });
     response
+}
+
+#[cfg(test)]
+mod tests {
+    use mtplx_engine::EngineStatus;
+    use serde_json::{Value, json};
+
+    use super::{memory_caps_receipt, warmup_receipt};
+
+    fn status(extra: &Value) -> EngineStatus {
+        let mut body = json!({"state": "ready", "pack": "/packs/q"});
+        if let (Some(body), Some(extra)) = (body.as_object_mut(), extra.as_object()) {
+            body.extend(extra.clone());
+        }
+        serde_json::from_value(body).expect("a status with defaults parses")
+    }
+
+    #[test]
+    fn a_finished_warmup_reads_as_pythons_receipt() {
+        let engine = status(&json!({"warmup": {
+            "tokens": 16, "completion_tokens": 16, "seconds": 2.5, "error": null,
+        }}));
+        assert_eq!(
+            warmup_receipt(&engine),
+            json!({"enabled": true, "ran": true, "tokens": 16, "elapsed_s": 2.5,
+                   "error": null, "completion_tokens": 16})
+        );
+    }
+
+    #[test]
+    fn a_failed_warmup_says_why_and_did_not_run() {
+        let engine = status(&json!({"warmup": {
+            "tokens": 16, "completion_tokens": 0, "seconds": 0.25, "error": "out of memory",
+        }}));
+        assert_eq!(
+            warmup_receipt(&engine),
+            json!({"enabled": true, "ran": false, "tokens": 16, "elapsed_s": 0.25,
+                   "error": "out of memory"})
+        );
+    }
+
+    #[test]
+    fn no_warmup_is_disabled_when_running_and_unknown_while_loading() {
+        assert_eq!(
+            warmup_receipt(&status(&json!({}))),
+            json!({"enabled": false, "ran": false, "tokens": 0, "elapsed_s": 0.0, "error": null})
+        );
+        assert_eq!(
+            warmup_receipt(&status(&json!({"state": "loading"}))),
+            Value::Null
+        );
+    }
+
+    #[test]
+    fn applied_caps_carry_pythons_keys_and_only_the_set_optional_ones() {
+        let engine = status(&json!({"memory_caps": {
+            "applied": true,
+            "total_ram_bytes": 137_438_953_472_u64,
+            "memory_limit_bytes": 96_636_764_160_u64,
+            "memory_limit_source": "default",
+            "wired_limit_bytes": 82_463_372_083_u64,
+            "wired_limit_requested_bytes": null,
+            "system_wired_limit_bytes": null,
+            "error": null,
+        }}));
+        assert_eq!(
+            memory_caps_receipt(&engine),
+            json!({"applied": true, "total_ram_bytes": 137_438_953_472_u64,
+                   "memory_limit_bytes": 96_636_764_160_u64, "memory_limit_source": "default",
+                   "wired_limit_bytes": 82_463_372_083_u64})
+        );
+    }
+
+    #[test]
+    fn a_lowered_wired_limit_and_unapplied_caps_say_so() {
+        let lowered = status(&json!({"memory_caps": {
+            "applied": true, "total_ram_bytes": 100, "memory_limit_bytes": 80,
+            "memory_limit_source": "env", "wired_limit_bytes": 60,
+            "wired_limit_requested_bytes": 70, "system_wired_limit_bytes": 60, "error": null,
+        }}));
+        let receipt = memory_caps_receipt(&lowered);
+        assert_eq!(receipt["wired_limit_requested_bytes"], 70);
+        assert_eq!(receipt["system_wired_limit_bytes"], 60);
+        let unapplied = status(&json!({"memory_caps": {
+            "applied": false, "total_ram_bytes": 0, "memory_limit_bytes": 0,
+            "memory_limit_source": "default", "wired_limit_bytes": 0,
+            "wired_limit_requested_bytes": null, "system_wired_limit_bytes": null,
+            "error": "ram_unknown",
+        }}));
+        let receipt = memory_caps_receipt(&unapplied);
+        assert_eq!(receipt["applied"], false);
+        assert_eq!(receipt["reason"], "ram_unknown");
+        assert!(receipt.get("error").is_none());
+        assert_eq!(
+            memory_caps_receipt(&status(&json!({}))),
+            json!({"applied": false, "reason": "unavailable"})
+        );
+    }
 }

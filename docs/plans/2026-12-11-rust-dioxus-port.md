@@ -1380,7 +1380,7 @@ by `EngineHandle`. The contract tests swap in a fake that replays token ids.
 | `GET /v1/mtplx/app/capabilities` | `:54726` | Python's keys, with the port's mutable-settings list |
 | `GET /v1/mtplx/thermal/status` | `:55109` | read-only, from `thermalforge status` when the helper is installed, else Python's `ok: false` body. `POST /v1/mtplx/thermal/fan_mode` validates as Python does and answers `verified: false` with an error naming phase 7 |
 | `/admin/sessions`, `/admin/sessions/{id}/clear`, `/admin/cache/clear`, `/admin/cache/ssd`, `/admin/cache/ssd/archive` | `:55841` | over a `SessionAdmin` trait: `BankAdmin` answers from the engine's bank in Python's shapes, and `NoSessionBank`, for a server without one, returns Python's no-bank bodies |
-| `GET /health` | `:54281` | the Rust keys stay (`status`, `engine`, ...), and Python's core keys are added (`ok`, `model`, `context_window`, `generation_mode`, `active_requests`, `requests_completed`, `api_key_required`, `chip`, ...) |
+| `GET /health` | `:54281` | the Rust keys stay (`status`, `engine`, ...), and Python's core keys are added (`ok`, `model`, `context_window`, `generation_mode`, `active_requests`, `requests_completed`, `api_key_required`, `chip`, ...). `warmup` and `metal_memory_caps` use Python's receipt shapes, built from the engine's `warmup` and `memory_caps`. Not yet: the warm-up's `tok_s` (the engine reports no decode rate for it) and `gpu_keepalive` (the engine does not publish its keepalive). |
 | `GET /v1/models` | `:55925` | Python's chat entry and the `capability` filter |
 | `GET /v1`, `GET /` | `:54252`, `:54219` | the landing JSON. `/` serves a short HTML page linking the API, not Python's chat page |
 
