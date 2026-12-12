@@ -2872,6 +2872,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "mtplx-api",
  "mtplx-engine",
  "mtplx-mlx",
  "mtplx-pack",

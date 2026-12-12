@@ -24,8 +24,9 @@ pub struct ApiError {
     pub code: Option<String>,
     /// `error.param`.
     pub param: Option<String>,
-    /// `error.detail`: a structured detail (`restart_required`, ...).
-    pub detail: Option<Map<String, Value>>,
+    /// `error.detail`: a structured detail (`restart_required`, ...). Boxed:
+    /// errors travel in `Result`s, and few carry one.
+    pub detail: Option<Box<Map<String, Value>>>,
 }
 
 impl ApiError {
@@ -86,7 +87,7 @@ impl ApiError {
     /// The same error with a structured `detail`.
     #[must_use]
     pub fn with_detail(mut self, detail: Map<String, Value>) -> Self {
-        self.detail = Some(detail);
+        self.detail = Some(Box::new(detail));
         self
     }
 
@@ -108,7 +109,7 @@ impl ApiError {
             "param": self.param,
         });
         if let Some(detail) = &self.detail {
-            error["detail"] = Value::Object(detail.clone());
+            error["detail"] = Value::Object((**detail).clone());
         }
         error
     }
@@ -183,5 +184,11 @@ mod tests {
         detail.insert("error".into(), json!("restart_required"));
         let error = ApiError::bad_request("restart").with_detail(detail);
         assert_eq!(error.body()["error"]["detail"]["error"], "restart_required");
+    }
+
+    #[test]
+    fn errors_stay_small_enough_for_results() {
+        // clippy's `result_large_err` limit, which every `Result<_, ApiError>` meets.
+        assert!(std::mem::size_of::<ApiError>() <= 128);
     }
 }

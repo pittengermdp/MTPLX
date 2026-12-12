@@ -15,6 +15,7 @@ anyhow.workspace = true
 clap.workspace = true
 mtplx-engine.workspace = true
 mtplx-mlx.workspace = true
+mtplx-api.workspace = true
 mtplx-pack.workspace = true
 mtplx-server.workspace = true
 serde.workspace = true

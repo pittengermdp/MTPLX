@@ -11,6 +11,7 @@ use std::sync::Arc;
 
 use anyhow::{Context as _, Result};
 use clap::Args;
+use mtplx_api::request::normalize_tool_specs;
 use mtplx_pack::{ChatEncoder, ChatOptions};
 use serde_json::{Value, json};
 
@@ -49,7 +50,7 @@ pub fn run(args: &EncodeArgs) -> Result<()> {
         .context("the request has no messages array")?;
     let tokenizer = Arc::new(mtplx_engine::load_tokenizer(&args.pack)?);
     let encoder = ChatEncoder::new(&args.pack, tokenizer)?;
-    let prompt = encoder.encode(messages, &chat_options(&request))?;
+    let prompt = encoder.encode(messages, &chat_options(&request)?)?;
     let out = json!({
         "prompt_ids": prompt.token_ids,
         "thinking_open": prompt.thinking_open,
@@ -62,8 +63,9 @@ pub fn run(args: &EncodeArgs) -> Result<()> {
 /// The encoder options of a chat request, read as Python's chat route reads
 /// them: `reasoning_effort`, else `chat_template_kwargs.reasoning_effort`
 /// (`_request_raw_reasoning_effort`); `enable_thinking`, else a boolean
-/// `chat_template_kwargs.enable_thinking` (`_request_explicit_enable_thinking`).
-fn chat_options(request: &Value) -> ChatOptions {
+/// `chat_template_kwargs.enable_thinking` (`_request_explicit_enable_thinking`);
+/// the tools with their keys sorted (`_normalize_tool_specs`).
+fn chat_options(request: &Value) -> Result<ChatOptions> {
     let kwargs = request.get("chat_template_kwargs");
     let from_kwargs = |key: &str| kwargs.and_then(|k| k.get(key)).filter(|v| !v.is_null());
     let reasoning_effort = request
@@ -75,17 +77,16 @@ fn chat_options(request: &Value) -> ChatOptions {
         .get("enable_thinking")
         .and_then(Value::as_bool)
         .or_else(|| from_kwargs("enable_thinking").and_then(Value::as_bool));
-    let tools = request
-        .get("tools")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    ChatOptions {
+    let tools = match request.get("tools").and_then(Value::as_array) {
+        Some(tools) => normalize_tool_specs(tools)?,
+        None => Vec::new(),
+    };
+    Ok(ChatOptions {
         reasoning_effort,
         enable_thinking,
         tools,
         ..ChatOptions::default()
-    }
+    })
 }
 
 #[cfg(test)]
@@ -99,10 +100,13 @@ mod tests {
             "chat_template_kwargs": {"reasoning_effort": "low", "enable_thinking": false},
             "tools": [{"type": "function", "function": {"name": "f"}}],
         });
-        let options = chat_options(&request);
+        let options = chat_options(&request).unwrap();
         assert_eq!(options.reasoning_effort.as_deref(), Some("low"));
         assert_eq!(options.enable_thinking, Some(false));
-        assert_eq!(options.tools.len(), 1);
+        assert_eq!(
+            serde_json::to_string(&options.tools).unwrap(),
+            r#"[{"function":{"name":"f"},"type":"function"}]"#
+        );
 
         let request = json!({
             "messages": [],
@@ -111,7 +115,7 @@ mod tests {
             "reasoning": {"effort": "off"},
             "chat_template_kwargs": {"reasoning_effort": "low"},
         });
-        let options = chat_options(&request);
+        let options = chat_options(&request).unwrap();
         assert_eq!(options.reasoning_effort.as_deref(), Some("xhigh"));
         assert_eq!(options.enable_thinking, Some(true));
         assert!(options.tools.is_empty());
