@@ -57,3 +57,20 @@ and lists the re-recorded ones under `rerecorded`.
 
 `index.json` names the Python commit, the pack and the recording time. Paths under
 the recording machine's home directory are written as `~`.
+
+## Checking a live Rust server
+
+`check_live.py` sends each `raw` case's prompt ids (or, for a completions case
+whose `raw` is its own answer, its request) to a live `mtplx-rs serve` at
+temperature 0 and compares the generated text with Python's. Run it on MP-M5
+under the model-load lock, against a server started for the purpose on a spare
+port in AR (`--mtp-depth 0`, the default); it refuses 8000 and 8003:
+
+```bash
+rust/target/release/mtplx-rs serve --pack "$P" --port 8097 &
+python3 -I rust/tools/contract/check_live.py --base-url http://127.0.0.1:8097
+```
+
+A mismatch is printed with the character where the texts part and the text
+around it; `--json` gives the per-case results. It exits 0 only when every text
+matches.
