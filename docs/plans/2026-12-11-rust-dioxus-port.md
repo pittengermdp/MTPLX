@@ -1409,6 +1409,9 @@ live window. The gap list is empty and may only stay so: a listed case that pass
 - **`/v1/completions` stays unbanked**, as phase 4 left it.
 - **Startup.** `AppState::start_banked` builds through the same constructor as `with_backend` and registers a `BankAdmin` through `set_session_admin`. The admin reads the engine's `BankStats` and SSD stats, and lists the sessions the server remembers committing.
 - **Not yet possible.** The engine has no operation to clear entries or archive its SSD tier, so the clear and archive routes say so (`reason`) instead of reporting a clear.
+- **Live check at dedf5542** (13:44–13:45, bank on, RAM only): `check_live.py` passes 30 of 30, as before the merge.
+  - Two chat turns in one named session reported the bank's outcome in `mtplx_stats` and committed: `/admin/sessions` listed 73 tokens, and the bank held 3 entries.
+  - Both turns missed: the first with `prefix_divergence_at_token`, the second with `no_snapshot_coverage`. That lookup belongs to phase 4 and is with the lead.
 
 **Live windows (MP-M5, 13:04–13:12 and 13:30–13:32, Quality pack, AR).**
 
