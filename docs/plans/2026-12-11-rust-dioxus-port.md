@@ -1091,6 +1091,28 @@ Python cases to the Rust server on the fake backend, and all 85 pass. The fake b
 replays each logprob case's recorded values, so the shapes are checked here and the numbers in the
 live window. The gap list is empty and may only stay so: a listed case that passes fails the test.
 
+**Live windows (MP-M5, 13:04–13:12 and 13:30–13:32, Quality pack, AR).**
+
+| Route | First token, median of 5 | Whole answer of 14 tokens |
+|---|---|---|
+| chat | 92.0 ms | 282 ms |
+| responses | 92.4 ms | 282 ms |
+| messages | 92.3 ms | 283 ms |
+| completions | 55.6 ms (8-token prompt) | 1,050 ms (64 tokens) |
+
+The chat-shaped routes used a 31-token prompt. Decode ran at 63 to 68 tok/s, and the warm load took 2.8 s.
+
+- **Cancel and CLI.** A cancel ended its stream 6 ms later and left nothing in flight. `mtplx-rs settings` (show, set, get, a range error and a restart-only key, both exit 2) and `doctor` worked against the live server.
+- **`check_live.py`: 30 of 30.** 23 checks match the Python server's recordings, and the other 7 match the stock graph.
+  - Six of the 23 passed only after a fix. `/v1/completions` dropped `</think>` and `<tool_call>` from its text, while Python's decode (`skip_special_tokens` false) keeps them. The completions decoder now keeps special tokens other than the stop ids (`DeltaDecoder::with_special_tokens`).
+  - The other 7 are the server's numerics, not the port's. The server recorded them with `prefill_route: "contiguous_dense_decode"`, the MTP head loaded. For `"2 + 2 ="`, the stock graph's top-5 logits are 17.875, 15.8125, 15.5, 13.875 and 13.4375; Rust's gaps match them exactly, while the server's gap to `"\n\n"` is 3.1875 against 2.375. The lead traced both sides at 0 gap over every step.
+  - So `check_live.py` also accepts the stock graph's answer, which `stock_reference.py` records from `rust/tools/parity/reference.py` (stock.env, AR, 26 prompts in 64 s) into `rust/tools/contract/stock-reference.json`.
+  - chat-basic, chat-multi-turn and resp-basic match the stock graph's text exactly, and chat-effort-medium as a prefix of it. The three logprob rows match its top-5 logit gaps; a logprob gap is a logit gap.
+- **Heap (dhat, the whole run of 24 streams of 1 and 257 tokens, load included).**
+  - The route crates allocate about 47 times per generated token: `mtplx-api` 24.9, `mtplx-server` 21.9. That agrees with the fake-backend bench.
+  - Building the model's graph dominates: `mtplx-qwen4` about 1,900 and `mtplx-mlx` about 950 per token, prefills included.
+  - The peak live heap was 283 MB.
+
 **The app on screen.** All five tabs were clicked through on MP-M5 against `mtplx-rs serve` of a
 pack with no weights, which answers every route while its engine reports `failed`. Server shows the
 failed badge with the engine's reason; Settings reads the live values, and Apply set `top_k` 40,
