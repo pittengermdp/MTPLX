@@ -13,6 +13,9 @@
 //! It also times a long prefill with and without the bank taking
 //! checkpoints, and with `--ssd-dir` it restarts the engine on the SSD tier
 //! the first engine wrote, where a third turn must restore from disk.
+//!
+//! With `--restore inexact` it turns inexact restores on and serves the
+//! conversations of [`inexact`] instead.
 
 use std::path::PathBuf;
 use std::sync::mpsc;
@@ -29,6 +32,8 @@ use serde::Serialize;
 
 use crate::concurrency::wait_until_ready;
 
+mod inexact;
+
 /// The decoding mode a run checks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -39,6 +44,17 @@ pub enum Mode {
     Mtp,
     /// Block-drafter rounds.
     Block,
+}
+
+/// Where the bank may restore.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum RestoreMode {
+    /// Only where the tokens match a cold run's bit for bit: the exactness
+    /// checks.
+    Exact,
+    /// Also inexactly: conversations served turn by turn, measured against
+    /// their cold runs.
+    Inexact,
 }
 
 #[derive(Args)]
@@ -73,6 +89,18 @@ pub struct BankParityArgs {
     /// Write every request's tokens, outcome and timings here as JSON.
     #[arg(long)]
     json_out: Option<PathBuf>,
+    /// `exact` runs the exactness checks; `inexact` turns inexact restores
+    /// on and serves conversations turn by turn instead (with
+    /// `MTPLX_RS_LANE_TRACE=1` it also compares the runs' top logits).
+    #[arg(long, value_enum, default_value_t = RestoreMode::Exact)]
+    restore: RestoreMode,
+    /// The first-turn lengths of the inexact conversations, in tokens.
+    #[arg(long, value_delimiter = ',', default_values_t = [48, 160, 700, 2600, 5200])]
+    inexact_lengths: Vec<usize>,
+    /// Inexact conversations per length, each cut from its own part of the
+    /// text.
+    #[arg(long, default_value_t = 2)]
+    inexact_variants: usize,
 }
 
 /// One request of the run.
@@ -407,7 +435,7 @@ fn spawn(args: &BankParityArgs, ssd: Option<SsdOptions>) -> Result<(EngineHandle
         BankOptions {
             enabled: true,
             ssd,
-            inexact: false,
+            inexact: args.restore == RestoreMode::Inexact,
         },
     )
     .context("starting the engine")?;
@@ -563,6 +591,9 @@ pub fn run(args: &BankParityArgs) -> Result<()> {
         }
         None => None,
     };
+    if args.restore == RestoreMode::Inexact {
+        return inexact::run(args, ssd);
+    }
     let (handle, load_seconds) = spawn(args, ssd.clone())?;
     let ids = token_ids(&handle, args)?;
     ensure!(
