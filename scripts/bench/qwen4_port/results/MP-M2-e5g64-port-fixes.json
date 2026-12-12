@@ -1,0 +1,655 @@
+{
+ "machine": "MP-M2.local",
+ "macos": "27.2.1",
+ "pack": "local--Qwen4-35B-A3B-M2-Experts5g64-FP16",
+ "variants": {
+  "before": {
+   "kind": "rust",
+   "path": "mtplx-rs-48b8cc75",
+   "sha256": "b2a99b3ce48a82ef"
+  },
+  "kv_step": {
+   "kind": "rust",
+   "path": "mtplx-rs-c8ded1d5",
+   "sha256": "dc7c13bdac4cfd62"
+  },
+  "async_eval": {
+   "kind": "rust",
+   "path": "mtplx-rs-c1203f07",
+   "sha256": "088bd7c90ba0c73b"
+  },
+  "p2_ar": {
+   "kind": "rust",
+   "path": "mtplx-rs-ca452205",
+   "sha256": "6e1e8bf5c5cbe9d4"
+  },
+  "p2_mtp3": {
+   "kind": "rust",
+   "path": "mtplx-rs-ca452205::--mtp-depth 3",
+   "sha256": "6e1e8bf5c5cbe9d4"
+  },
+  "p2_mtp3_rs_off": {
+   "kind": "rust",
+   "path": "mtplx-rs-ca452205::MTPLX_ROW_STABLE_GREEDY_VERIFY=0 --mtp-depth 3",
+   "sha256": "6e1e8bf5c5cbe9d4"
+  },
+  "p2_block4": {
+   "kind": "rust",
+   "path": "mtplx-rs-ca452205::--block-width 4",
+   "sha256": "6e1e8bf5c5cbe9d4"
+  },
+  "p2_block4_rs_off": {
+   "kind": "rust",
+   "path": "mtplx-rs-ca452205::MTPLX_ROW_STABLE_GREEDY_VERIFY=0 --block-width 4",
+   "sha256": "6e1e8bf5c5cbe9d4"
+  },
+  "python_stock": {
+   "kind": "python",
+   "path": "stock.env",
+   "sha256": "eac3725a4fd64b46"
+  },
+  "python_default": {
+   "kind": "python",
+   "path": "default.env",
+   "sha256": "dcf5145986807bcb"
+  }
+ },
+ "settings": {
+  "rounds": 3,
+  "port": 8095,
+  "short_tokens": 512,
+  "long_prompt_tokens": 1500,
+  "long_tokens": 384,
+  "quiet_load": 8.0,
+  "quiet_gpu": 15,
+  "quiet_hold_s": 60.0,
+  "quiet_deadline_s": 900.0,
+  "run_load": 8.0,
+  "mem_min": 40
+ },
+ "started_utc": "2026-12-12T05:16:59Z",
+ "runs": [
+  {
+   "prompt_tokens": 56,
+   "completion_tokens": 512,
+   "finish_reason": "length",
+   "ttft_s": 0.1707,
+   "decode_ms_per_token": 26.22,
+   "text_sha": "183f233c2e82a6dd",
+   "text_head": "The user wants a detailed, step-by-step explanation of how a hash map works: hashing, buckets, collisions, resizing, ite",
+   "python_stats": {
+    "tok_s": 38.21490242087531,
+    "decode_tok_s": 38.21490242087531,
+    "end_to_end_tok_s": 37.73568415491222,
+    "paged_active_array_time_s": 0.0,
+    "paged_kv_quant_dequant_time_s": 0.0,
+    "prompt_state_total_time_s": 0.17014466697582975,
+    "prompt_state_unattributed_time_s": 0.0002109169727191329,
+    "first_primary_sample_time_s": 0.0,
+    "verify_time_s": 13.198686327203177,
+    "verify_forward_time_s": 2.695101076620631,
+    "verify_eval_time_s": 10.503353437234182,
+    "verify_logits_eval_time_s": 0.0,
+    "verify_hidden_eval_time_s": 0.0,
+    "verify_joint_eval_time_s": 10.503353437234182,
+    "verify_target_distribution_time_s": 0.0,
+    "lazy_bonus_commit_time_s": 0.0,
+    "verify_eval_unattributed_time_s": 0.0,
+    "draft_time_s": 0.0,
+    "target_forward_time_s": 13.368620077206288,
+    "prompt_eval_time_s": 0.16993375000311062,
+    "prompt_target_prefill_time_s": 0.16993375000311062,
+    "prompt_mtp_history_time_s": 0.0,
+    "prompt_target_prefill_tok_s": 329.5401884497631,
+    "prompt_mtp_history_tok_s": 0.0,
+    "cache_restore_time_s": 0.0,
+    "snapshot_time_s": 0.0,
+    "accept_time_s": 0.0,
+    "rollback_time_s": 0.0,
+    "repair_time_s": 0.0,
+    "commit_time_s": 0.0,
+    "capture_commit_time_s": 0.0,
+    "mtp_history_append_settle_time_s": 0.0,
+    "mtp_history_final_settle_time_s": 0.0,
+    "clear_cache_time_s": 0.0,
+    "trunk_cache_materialize_time_s": 0.0,
+    "dirty_detach_time_s": 0.0,
+    "live_output_detach_time_s": 0.0,
+    "state_rebase_time_s": 0.0,
+    "state_root_eval_time_s": 0.0,
+    "capture_commit_detach_time_s": 0.0,
+    "trace_accounting_time_s": 0.0,
+    "bonus_time_s": 0.0,
+    "online_hidden_corrector_time_s": 0.0,
+    "constraint_mask_time_s": 0.0,
+    "fused_round_time_s": 0.0
+   },
+   "prompt": "short",
+   "load_s": 3.7,
+   "round": 0,
+   "variant": "python_stock",
+   "before": {
+    "gpu": 0,
+    "load1": 4.05,
+    "free_pct": 94,
+    "waited_s": 15.4
+   },
+   "load1_after": 2.84
+  },
+  {
+   "prompt_tokens": 1543,
+   "completion_tokens": 384,
+   "finish_reason": "length",
+   "ttft_s": 1.8707,
+   "decode_ms_per_token": 26.508,
+   "text_sha": "33d9c53fd7377c99",
+   "text_head": "The user wants a section-by-section detailed summary of the document, and a list of every number it reports. The documen",
+   "python_stats": {
+    "tok_s": 37.82410017944979,
+    "decode_tok_s": 37.82410017944979,
+    "end_to_end_tok_s": 31.940324714813976,
+    "paged_active_array_time_s": 0.0,
+    "paged_kv_quant_dequant_time_s": 0.0,
+    "prompt_state_total_time_s": 1.8701626670081168,
+    "prompt_state_unattributed_time_s": 0.000247584015596658,
+    "first_primary_sample_time_s": 0.0,
+    "verify_time_s": 10.017576587502845,
+    "verify_forward_time_s": 2.0286487944540568,
+    "verify_eval_time_s": 7.988720903987996,
+    "verify_logits_eval_time_s": 0.0,
+    "verify_hidden_eval_time_s": 0.0,
+    "verify_joint_eval_time_s": 7.988720903987996,
+    "verify_target_distribution_time_s": 0.0,
+    "lazy_bonus_commit_time_s": 0.0,
+    "verify_eval_unattributed_time_s": 0.0,
+    "draft_time_s": 0.0,
+    "target_forward_time_s": 11.887491670495365,
+    "prompt_eval_time_s": 1.8699150829925202,
+    "prompt_target_prefill_time_s": 1.8699150829925202,
+    "prompt_mtp_history_time_s": 0.0,
+    "prompt_target_prefill_tok_s": 825.1711609976741,
+    "prompt_mtp_history_tok_s": 0.0,
+    "cache_restore_time_s": 0.0,
+    "snapshot_time_s": 0.0,
+    "accept_time_s": 0.0,
+    "rollback_time_s": 0.0,
+    "repair_time_s": 0.0,
+    "commit_time_s": 0.0,
+    "capture_commit_time_s": 0.0,
+    "mtp_history_append_settle_time_s": 0.0,
+    "mtp_history_final_settle_time_s": 0.0,
+    "clear_cache_time_s": 0.0,
+    "trunk_cache_materialize_time_s": 0.0,
+    "dirty_detach_time_s": 0.0,
+    "live_output_detach_time_s": 0.0,
+    "state_rebase_time_s": 0.0,
+    "state_root_eval_time_s": 0.0,
+    "capture_commit_detach_time_s": 0.0,
+    "trace_accounting_time_s": 0.0,
+    "bonus_time_s": 0.0,
+    "online_hidden_corrector_time_s": 0.0,
+    "constraint_mask_time_s": 0.0,
+    "fused_round_time_s": 0.0
+   },
+   "prompt": "long",
+   "load_s": 3.7,
+   "round": 0,
+   "variant": "python_stock",
+   "before": {
+    "gpu": 0,
+    "load1": 4.05,
+    "free_pct": 94,
+    "waited_s": 15.4
+   },
+   "load1_after": 2.84
+  },
+  {
+   "prompt_tokens": 56,
+   "completion_tokens": 512,
+   "finish_reason": "length",
+   "ttft_s": 0.1711,
+   "decode_ms_per_token": 26.079,
+   "text_sha": "183f233c2e82a6dd",
+   "text_head": "The user wants a detailed, step-by-step explanation of how a hash map works: hashing, buckets, collisions, resizing, ite",
+   "python_stats": {
+    "tok_s": 38.4213032929399,
+    "decode_tok_s": 38.4213032929399,
+    "end_to_end_tok_s": 37.935790636558266,
+    "paged_active_array_time_s": 0.0,
+    "paged_kv_quant_dequant_time_s": 0.0,
+    "prompt_state_total_time_s": 0.1705490419990383,
+    "prompt_state_unattributed_time_s": 0.0001846260274760425,
+    "first_primary_sample_time_s": 0.0,
+    "verify_time_s": 13.1523057424929,
+    "verify_forward_time_s": 2.649479817831889,
+    "verify_eval_time_s": 10.502568435797002,
+    "verify_logits_eval_time_s": 0.0,
+    "verify_hidden_eval_time_s": 0.0,
+    "verify_joint_eval_time_s": 10.502568435797002,
+    "verify_target_distribution_time_s": 0.0,
+    "lazy_bonus_commit_time_s": 0.0,
+    "verify_eval_unattributed_time_s": 0.0,
+    "draft_time_s": 0.0,
+    "target_forward_time_s": 13.322670158464462,
+    "prompt_eval_time_s": 0.17036441597156227,
+    "prompt_target_prefill_time_s": 0.17036441597156227,
+    "prompt_mtp_history_time_s": 0.0,
+    "prompt_target_prefill_tok_s": 328.70714040042077,
+    "prompt_mtp_history_tok_s": 0.0,
+    "cache_restore_time_s": 0.0,
+    "snapshot_time_s": 0.0,
+    "accept_time_s": 0.0,
+    "rollback_time_s": 0.0,
+    "repair_time_s": 0.0,
+    "commit_time_s": 0.0,
+    "capture_commit_time_s": 0.0,
+    "mtp_history_append_settle_time_s": 0.0,
+    "mtp_history_final_settle_time_s": 0.0,
+    "clear_cache_time_s": 0.0,
+    "trunk_cache_materialize_time_s": 0.0,
+    "dirty_detach_time_s": 0.0,
+    "live_output_detach_time_s": 0.0,
+    "state_rebase_time_s": 0.0,
+    "state_root_eval_time_s": 0.0,
+    "capture_commit_detach_time_s": 0.0,
+    "trace_accounting_time_s": 0.0,
+    "bonus_time_s": 0.0,
+    "online_hidden_corrector_time_s": 0.0,
+    "constraint_mask_time_s": 0.0,
+    "fused_round_time_s": 0.0
+   },
+   "prompt": "short",
+   "load_s": 3.5,
+   "round": 1,
+   "variant": "python_stock",
+   "before": {
+    "gpu": 1,
+    "load1": 1.91,
+    "free_pct": 94,
+    "waited_s": 15.4
+   },
+   "load1_after": 1.76
+  },
+  {
+   "prompt_tokens": 1543,
+   "completion_tokens": 384,
+   "finish_reason": "length",
+   "ttft_s": 1.8863,
+   "decode_ms_per_token": 26.402,
+   "text_sha": "33d9c53fd7377c99",
+   "text_head": "The user wants a section-by-section detailed summary of the document, and a list of every number it reports. The documen",
+   "python_stats": {
+    "tok_s": 37.975712242287564,
+    "decode_tok_s": 37.975712242287564,
+    "end_to_end_tok_s": 32.00674831346089,
+    "paged_active_array_time_s": 0.0,
+    "paged_kv_quant_dequant_time_s": 0.0,
+    "prompt_state_total_time_s": 1.885743833030574,
+    "prompt_state_unattributed_time_s": 0.00025049905525520444,
+    "first_primary_sample_time_s": 0.0,
+    "verify_time_s": 9.991728461987805,
+    "verify_forward_time_s": 1.9922307016677223,
+    "verify_eval_time_s": 7.999329527840018,
+    "verify_logits_eval_time_s": 0.0,
+    "verify_hidden_eval_time_s": 0.0,
+    "verify_joint_eval_time_s": 7.999329527840018,
+    "verify_target_distribution_time_s": 0.0,
+    "lazy_bonus_commit_time_s": 0.0,
+    "verify_eval_unattributed_time_s": 0.0,
+    "draft_time_s": 0.0,
+    "target_forward_time_s": 11.877221795963123,
+    "prompt_eval_time_s": 1.8854933339753188,
+    "prompt_target_prefill_time_s": 1.8854933339753188,
+    "prompt_mtp_history_time_s": 0.0,
+    "prompt_target_prefill_tok_s": 818.3534633595251,
+    "prompt_mtp_history_tok_s": 0.0,
+    "cache_restore_time_s": 0.0,
+    "snapshot_time_s": 0.0,
+    "accept_time_s": 0.0,
+    "rollback_time_s": 0.0,
+    "repair_time_s": 0.0,
+    "commit_time_s": 0.0,
+    "capture_commit_time_s": 0.0,
+    "mtp_history_append_settle_time_s": 0.0,
+    "mtp_history_final_settle_time_s": 0.0,
+    "clear_cache_time_s": 0.0,
+    "trunk_cache_materialize_time_s": 0.0,
+    "dirty_detach_time_s": 0.0,
+    "live_output_detach_time_s": 0.0,
+    "state_rebase_time_s": 0.0,
+    "state_root_eval_time_s": 0.0,
+    "capture_commit_detach_time_s": 0.0,
+    "trace_accounting_time_s": 0.0,
+    "bonus_time_s": 0.0,
+    "online_hidden_corrector_time_s": 0.0,
+    "constraint_mask_time_s": 0.0,
+    "fused_round_time_s": 0.0
+   },
+   "prompt": "long",
+   "load_s": 3.5,
+   "round": 1,
+   "variant": "python_stock",
+   "before": {
+    "gpu": 1,
+    "load1": 1.91,
+    "free_pct": 94,
+    "waited_s": 15.4
+   },
+   "load1_after": 1.76
+  },
+  {
+   "prompt_tokens": 56,
+   "completion_tokens": 512,
+   "finish_reason": "length",
+   "ttft_s": 0.1712,
+   "decode_ms_per_token": 26.149,
+   "text_sha": "183f233c2e82a6dd",
+   "text_head": "The user wants a detailed, step-by-step explanation of how a hash map works: hashing, buckets, collisions, resizing, ite",
+   "python_stats": {
+    "tok_s": 38.31925760996453,
+    "decode_tok_s": 38.31925760996453,
+    "end_to_end_tok_s": 37.8360751716223,
+    "paged_active_array_time_s": 0.0,
+    "paged_kv_quant_dequant_time_s": 0.0,
+    "prompt_state_total_time_s": 0.17063099995721132,
+    "prompt_state_unattributed_time_s": 0.00019183295080438256,
+    "first_primary_sample_time_s": 0.0,
+    "verify_time_s": 13.194704714580439,
+    "verify_forward_time_s": 2.6864148398744874,
+    "verify_eval_time_s": 10.508072768920101,
+    "verify_logits_eval_time_s": 0.0,
+    "verify_hidden_eval_time_s": 0.0,
+    "verify_joint_eval_time_s": 10.508072768920101,
+    "verify_target_distribution_time_s": 0.0,
+    "lazy_bonus_commit_time_s": 0.0,
+    "verify_eval_unattributed_time_s": 0.0,
+    "draft_time_s": 0.0,
+    "target_forward_time_s": 13.365143881586846,
+    "prompt_eval_time_s": 0.17043916700640693,
+    "prompt_target_prefill_time_s": 0.17043916700640693,
+    "prompt_mtp_history_time_s": 0.0,
+    "prompt_target_prefill_tok_s": 328.5629763603275,
+    "prompt_mtp_history_tok_s": 0.0,
+    "cache_restore_time_s": 0.0,
+    "snapshot_time_s": 0.0,
+    "accept_time_s": 0.0,
+    "rollback_time_s": 0.0,
+    "repair_time_s": 0.0,
+    "commit_time_s": 0.0,
+    "capture_commit_time_s": 0.0,
+    "mtp_history_append_settle_time_s": 0.0,
+    "mtp_history_final_settle_time_s": 0.0,
+    "clear_cache_time_s": 0.0,
+    "trunk_cache_materialize_time_s": 0.0,
+    "dirty_detach_time_s": 0.0,
+    "live_output_detach_time_s": 0.0,
+    "state_rebase_time_s": 0.0,
+    "state_root_eval_time_s": 0.0,
+    "capture_commit_detach_time_s": 0.0,
+    "trace_accounting_time_s": 0.0,
+    "bonus_time_s": 0.0,
+    "online_hidden_corrector_time_s": 0.0,
+    "constraint_mask_time_s": 0.0,
+    "fused_round_time_s": 0.0
+   },
+   "prompt": "short",
+   "load_s": 3.3,
+   "round": 2,
+   "variant": "python_stock",
+   "before": {
+    "gpu": 1,
+    "load1": 2.01,
+    "free_pct": 94,
+    "waited_s": 15.4
+   },
+   "load1_after": 1.91
+  },
+  {
+   "prompt_tokens": 1543,
+   "completion_tokens": 384,
+   "finish_reason": "length",
+   "ttft_s": 1.9616,
+   "decode_ms_per_token": 26.584,
+   "text_sha": "33d9c53fd7377c99",
+   "text_head": "The user wants a section-by-section detailed summary of the document, and a list of every number it reports. The documen",
+   "python_stats": {
+    "tok_s": 37.716021830041456,
+    "decode_tok_s": 37.716021830041456,
+    "end_to_end_tok_s": 31.62482536223388,
+    "paged_active_array_time_s": 0.0,
+    "paged_kv_quant_dequant_time_s": 0.0,
+    "prompt_state_total_time_s": 1.9610100419959053,
+    "prompt_state_unattributed_time_s": 0.0002587079652585089,
+    "first_primary_sample_time_s": 0.0,
+    "verify_time_s": 10.045588085078634,
+    "verify_forward_time_s": 2.0595269192708656,
+    "verify_eval_time_s": 7.98592226090841,
+    "verify_logits_eval_time_s": 0.0,
+    "verify_hidden_eval_time_s": 0.0,
+    "verify_joint_eval_time_s": 7.98592226090841,
+    "verify_target_distribution_time_s": 0.0,
+    "lazy_bonus_commit_time_s": 0.0,
+    "verify_eval_unattributed_time_s": 0.0,
+    "draft_time_s": 0.0,
+    "target_forward_time_s": 12.006339419109281,
+    "prompt_eval_time_s": 1.9607513340306468,
+    "prompt_target_prefill_time_s": 1.9607513340306468,
+    "prompt_mtp_history_time_s": 0.0,
+    "prompt_target_prefill_tok_s": 786.9432361053707,
+    "prompt_mtp_history_tok_s": 0.0,
+    "cache_restore_time_s": 0.0,
+    "snapshot_time_s": 0.0,
+    "accept_time_s": 0.0,
+    "rollback_time_s": 0.0,
+    "repair_time_s": 0.0,
+    "commit_time_s": 0.0,
+    "capture_commit_time_s": 0.0,
+    "mtp_history_append_settle_time_s": 0.0,
+    "mtp_history_final_settle_time_s": 0.0,
+    "clear_cache_time_s": 0.0,
+    "trunk_cache_materialize_time_s": 0.0,
+    "dirty_detach_time_s": 0.0,
+    "live_output_detach_time_s": 0.0,
+    "state_rebase_time_s": 0.0,
+    "state_root_eval_time_s": 0.0,
+    "capture_commit_detach_time_s": 0.0,
+    "trace_accounting_time_s": 0.0,
+    "bonus_time_s": 0.0,
+    "online_hidden_corrector_time_s": 0.0,
+    "constraint_mask_time_s": 0.0,
+    "fused_round_time_s": 0.0
+   },
+   "prompt": "long",
+   "load_s": 3.3,
+   "round": 2,
+   "variant": "python_stock",
+   "before": {
+    "gpu": 1,
+    "load1": 2.01,
+    "free_pct": 94,
+    "waited_s": 15.4
+   },
+   "load1_after": 1.91
+  }
+ ],
+ "quiet": {
+  "gpu": 0,
+  "load1": 2.57,
+  "free_pct": 94,
+  "waited_s": 61.4
+ },
+ "errors": [
+  {
+   "round": 0,
+   "variant": "before",
+   "error": "RuntimeError('engine failed to load')"
+  },
+  {
+   "round": 0,
+   "variant": "kv_step",
+   "error": "RuntimeError('engine failed to load')"
+  },
+  {
+   "round": 0,
+   "variant": "async_eval",
+   "error": "RuntimeError('engine failed to load')"
+  },
+  {
+   "round": 0,
+   "variant": "p2_ar",
+   "error": "RuntimeError('engine failed to load')"
+  },
+  {
+   "round": 0,
+   "variant": "p2_mtp3",
+   "error": "RuntimeError('engine failed to load')"
+  },
+  {
+   "round": 0,
+   "variant": "p2_mtp3_rs_off",
+   "error": "RuntimeError('engine failed to load')"
+  },
+  {
+   "round": 0,
+   "variant": "p2_block4",
+   "error": "RuntimeError('engine failed to load')"
+  },
+  {
+   "round": 0,
+   "variant": "p2_block4_rs_off",
+   "error": "RuntimeError('engine failed to load')"
+  },
+  {
+   "round": 0,
+   "variant": "python_default",
+   "error": "RuntimeError('python arm exited with 1; see ~/scratch-qwen4-port-bench/results/MP-M2-e5g64-port-fixes.logs/r0-python_default.log')"
+  },
+  {
+   "round": 1,
+   "variant": "kv_step",
+   "error": "RuntimeError('engine failed to load')"
+  },
+  {
+   "round": 1,
+   "variant": "async_eval",
+   "error": "RuntimeError('engine failed to load')"
+  },
+  {
+   "round": 1,
+   "variant": "p2_ar",
+   "error": "RuntimeError('engine failed to load')"
+  },
+  {
+   "round": 1,
+   "variant": "p2_mtp3",
+   "error": "RuntimeError('engine failed to load')"
+  },
+  {
+   "round": 1,
+   "variant": "p2_mtp3_rs_off",
+   "error": "RuntimeError('engine failed to load')"
+  },
+  {
+   "round": 1,
+   "variant": "p2_block4",
+   "error": "RuntimeError('engine failed to load')"
+  },
+  {
+   "round": 1,
+   "variant": "p2_block4_rs_off",
+   "error": "RuntimeError('engine failed to load')"
+  },
+  {
+   "round": 1,
+   "variant": "python_default",
+   "error": "RuntimeError('python arm exited with 1; see ~/scratch-qwen4-port-bench/results/MP-M2-e5g64-port-fixes.logs/r1-python_default.log')"
+  },
+  {
+   "round": 1,
+   "variant": "before",
+   "error": "RuntimeError('engine failed to load')"
+  },
+  {
+   "round": 2,
+   "variant": "async_eval",
+   "error": "RuntimeError('engine failed to load')"
+  },
+  {
+   "round": 2,
+   "variant": "p2_ar",
+   "error": "RuntimeError('engine failed to load')"
+  },
+  {
+   "round": 2,
+   "variant": "p2_mtp3",
+   "error": "RuntimeError('engine failed to load')"
+  },
+  {
+   "round": 2,
+   "variant": "p2_mtp3_rs_off",
+   "error": "RuntimeError('engine failed to load')"
+  },
+  {
+   "round": 2,
+   "variant": "p2_block4",
+   "error": "RuntimeError('engine failed to load')"
+  },
+  {
+   "round": 2,
+   "variant": "p2_block4_rs_off",
+   "error": "RuntimeError('engine failed to load')"
+  },
+  {
+   "round": 2,
+   "variant": "python_default",
+   "error": "RuntimeError('python arm exited with 1; see ~/scratch-qwen4-port-bench/results/MP-M2-e5g64-port-fixes.logs/r2-python_default.log')"
+  },
+  {
+   "round": 2,
+   "variant": "before",
+   "error": "RuntimeError('engine failed to load')"
+  },
+  {
+   "round": 2,
+   "variant": "kv_step",
+   "error": "RuntimeError('engine failed to load')"
+  }
+ ],
+ "summary": {
+  "short": {
+   "python_stock": {
+    "decode_ms_median": 26.149,
+    "decode_ms_min": 26.079,
+    "decode_ms_max": 26.22,
+    "tok_s_median": 38.24,
+    "ttft_s_median": 0.1711,
+    "prompt_tokens": [
+     56
+    ],
+    "completion_tokens": [
+     512
+    ],
+    "speed_vs_python_stock": "+0.0%"
+   },
+   "rust_outputs_identical": false
+  },
+  "long": {
+   "python_stock": {
+    "decode_ms_median": 26.508,
+    "decode_ms_min": 26.402,
+    "decode_ms_max": 26.584,
+    "tok_s_median": 37.72,
+    "ttft_s_median": 1.8863,
+    "prompt_tokens": [
+     1543
+    ],
+    "completion_tokens": [
+     384
+    ],
+    "speed_vs_python_stock": "+0.0%"
+   },
+   "rust_outputs_identical": false
+  }
+ },
+ "finished_utc": "2026-12-12T05:28:53Z"
+}

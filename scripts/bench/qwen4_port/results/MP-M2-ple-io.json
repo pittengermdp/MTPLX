@@ -1,0 +1,99 @@
+{
+ "meta": {
+  "host": "MP-M2.local",
+  "device": "Apple M2 Max",
+  "architecture": "applegpu_g14s",
+  "memory_gib": 96.0,
+  "max_recommended_working_set_gib": 77.8,
+  "mlx": "0.32.2",
+  "python": "3.14.5",
+  "date": "2026-12-11T10:12:00-0600",
+  "benchmark": "ple-io",
+  "dtype": "bfloat16",
+  "engine_note": "engine cpu 0.4%",
+  "table_rows": 160003584,
+  "file_gib": 11.92
+ },
+ "rows": [
+  {
+   "op": "ple_rows_cpu",
+   "kind": "cold",
+   "tokens": 400,
+   "rows_per_token": 16,
+   "p50_us": 6280.5,
+   "p90_us": 6863.1,
+   "p99_us": 7860.3,
+   "max_us": 7942.4
+  },
+  {
+   "op": "ple_rows_cpu",
+   "kind": "warm",
+   "tokens": 400,
+   "rows_per_token": 16,
+   "p50_us": 8.7,
+   "p90_us": 9.5,
+   "p99_us": 10.1,
+   "max_us": 16.2
+  },
+  {
+   "op": "ple_rows_cpu",
+   "kind": "prefetched",
+   "tokens": 400,
+   "rows_per_token": 16,
+   "p50_us": 189.1,
+   "p90_us": 293.6,
+   "p99_us": 630.0,
+   "max_us": 808.3
+  },
+  {
+   "op": "ple_rows_chunk",
+   "method": "serial",
+   "tokens": 512,
+   "rows": 8192,
+   "ms": 2053.7,
+   "us_per_token": 4011.2
+  },
+  {
+   "op": "ple_rows_chunk",
+   "method": "madvise_all",
+   "tokens": 512,
+   "rows": 8192,
+   "ms": 94.3,
+   "us_per_token": 184.2
+  },
+  {
+   "op": "ple_rows_chunk",
+   "method": "pread_threads_8",
+   "tokens": 512,
+   "rows": 8192,
+   "ms": 178.3,
+   "us_per_token": 348.2
+  },
+  {
+   "op": "ple_rows_chunk",
+   "method": "pread_threads_32",
+   "tokens": 512,
+   "rows": 8192,
+   "ms": 180.9,
+   "us_per_token": 353.3
+  },
+  {
+   "op": "ple_rows_chunk",
+   "method": "pread_threads_64",
+   "tokens": 512,
+   "rows": 8192,
+   "ms": 181.1,
+   "us_per_token": 353.6
+  },
+  {
+   "op": "ple_dequant_gpu",
+   "rows": 16,
+   "blocks_per_eval": 64,
+   "timing": {
+    "min_us": 10.84,
+    "p25_us": 11.34,
+    "median_us": 11.42
+   }
+  }
+ ]
+}
