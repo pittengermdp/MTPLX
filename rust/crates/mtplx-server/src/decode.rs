@@ -56,12 +56,13 @@ impl Detokenizer {
     }
 
     /// Add `id`; the text grows only once it no longer ends inside a
-    /// multi-token character.
-    fn push(&mut self, tokenizer: &Tokenizer, id: u32) {
+    /// multi-token character. Special tokens decode to nothing when
+    /// `skip_special`, else to their text.
+    fn push(&mut self, tokenizer: &Tokenizer, id: u32, skip_special: bool) {
         self.ids.push(id);
         let (Ok(before), Ok(after)) = (
-            tokenizer.decode(&self.ids[self.prefix..self.read], true),
-            tokenizer.decode(&self.ids[self.prefix..], true),
+            tokenizer.decode(&self.ids[self.prefix..self.read], skip_special),
+            tokenizer.decode(&self.ids[self.prefix..], skip_special),
         ) else {
             return;
         };
@@ -70,7 +71,7 @@ impl Detokenizer {
         }
         if let Some(added) = after.strip_prefix(before.as_str()) {
             self.text.push_str(added);
-        } else if let Ok(text) = tokenizer.decode(&self.ids, true) {
+        } else if let Ok(text) = tokenizer.decode(&self.ids, skip_special) {
             self.text = text;
         }
         self.prefix = self.read;
@@ -101,6 +102,8 @@ pub struct DeltaDecoder {
     content: Detokenizer,
     content_sent: usize,
     stopped: bool,
+    /// Special tokens other than the stop ids decode to their text.
+    keep_special: bool,
 }
 
 impl DeltaDecoder {
@@ -134,7 +137,17 @@ impl DeltaDecoder {
             content: Detokenizer::new(),
             content_sent: 0,
             stopped: false,
+            keep_special: false,
         }
+    }
+
+    /// Decode special tokens (other than the stop ids) to their text, as
+    /// Python's `/v1/completions` does: its text keeps `</think>` and
+    /// `<tool_call>`, where the chat routes read them as structure.
+    #[must_use]
+    pub const fn with_special_tokens(mut self) -> Self {
+        self.keep_special = true;
+        self
     }
 
     /// Take one generated id; returns the deltas it releases.
@@ -159,12 +172,12 @@ impl DeltaDecoder {
                 self.part = Part::Content;
                 self.flush_reasoning(&mut deltas);
             } else {
-                self.reasoning.push(&self.tokenizer, id);
+                self.reasoning.push(&self.tokenizer, id, !self.keep_special);
                 self.flush_reasoning(&mut deltas);
                 return (deltas, TextEnd::Open);
             }
         }
-        self.content.push(&self.tokenizer, id);
+        self.content.push(&self.tokenizer, id, !self.keep_special);
         let end = self.release_content(&mut deltas, false);
         (deltas, end)
     }
@@ -260,7 +273,10 @@ fn floor_boundary(text: &str, at: usize) -> usize {
 mod tests {
     use std::path::{Path, PathBuf};
 
-    use super::{Detokenizer, floor_boundary};
+    use std::collections::BTreeSet;
+    use std::sync::Arc;
+
+    use super::{DeltaDecoder, Detokenizer, floor_boundary};
 
     /// The Qwen4 pack (`MTPLX_PARITY_PACK`, else the Quality pack).
     fn pack() -> Option<PathBuf> {
@@ -294,7 +310,7 @@ mod tests {
             .to_vec();
         let mut detokenizer = Detokenizer::new();
         for (count, &id) in ids.iter().enumerate() {
-            detokenizer.push(&tokenizer, id);
+            detokenizer.push(&tokenizer, id, true);
             let full = tokenizer.decode(&ids[..=count], true).expect("decodes");
             if !full.ends_with('\u{fffd}') {
                 assert_eq!(detokenizer.text, full, "after {} ids", count + 1);
@@ -305,6 +321,47 @@ mod tests {
         let full = tokenizer.decode(&ids, true).expect("decodes");
         assert_eq!(detokenizer.text, full);
         assert!(full.contains("你好，世界") && full.contains("👨‍👩‍👧"));
+    }
+
+    #[test]
+    fn a_completion_keeps_the_special_tokens_but_not_the_stop_ids() {
+        let Some(pack) = pack() else {
+            eprintln!("skipped: no Qwen4 pack (set MTPLX_PARITY_PACK)");
+            return;
+        };
+        let tokenizer = Arc::new(mtplx_engine::load_tokenizer(&pack).expect("the tokenizer loads"));
+        let id = |text: &str| i64::from(tokenizer.token_to_id(text).expect("a single token"));
+        let stop = id("<|im_end|>");
+        let word = |text: &str| -> Vec<i64> {
+            tokenizer
+                .encode(text, false)
+                .expect("encodes")
+                .get_ids()
+                .iter()
+                .map(|&id| i64::from(id))
+                .collect()
+        };
+        let mut ids = word("Thinking.");
+        ids.push(id("</think>"));
+        ids.extend(word("Done"));
+        ids.push(id("<tool_call>"));
+        ids.push(stop);
+        let text = |decoder: DeltaDecoder| {
+            let mut decoder = decoder;
+            let mut out = String::new();
+            for &id in &ids {
+                out.extend(decoder.push(id).0.into_iter().map(|delta| delta.text));
+            }
+            out.extend(decoder.finish().into_iter().map(|delta| delta.text));
+            out
+        };
+        let stops = BTreeSet::from([stop]);
+        let new = || DeltaDecoder::new(Arc::clone(&tokenizer), false, stops.clone(), Vec::new());
+        assert_eq!(
+            text(new().with_special_tokens()),
+            "Thinking.</think>Done<tool_call>"
+        );
+        assert_eq!(text(new()), "Thinking.Done");
     }
 
     #[test]

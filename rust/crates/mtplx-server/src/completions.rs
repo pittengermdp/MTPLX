@@ -100,12 +100,15 @@ pub async fn completions(
         Ok(run) => run,
         Err(error) => return error_response(&error),
     };
+    // Python's completions text keeps the special tokens the chat routes
+    // read as structure.
     let decoder = DeltaDecoder::new(
         Arc::clone(state.encoder.tokenizer()),
         false,
         state.stop_ids.clone(),
         prepared.stop,
-    );
+    )
+    .with_special_tokens();
     let relay = Relay::new(run, decoder);
     if prepared.stream {
         stream(meta, prompt_tokens, relay, ticket)
