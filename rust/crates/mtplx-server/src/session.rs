@@ -329,8 +329,9 @@ pub fn cache_bypass(headers: &HeaderMap, metadata: Option<&Value>) -> bool {
 /// `inexact`, `Some(false)` for `exact` (any case), from the last
 /// `x-mtplx-session-restore` header or else the metadata's `session_restore`
 /// string; `None` for anything else, which keeps the server's
-/// `--session-bank-restore`. A port extension: Python always restores where
-/// the last turn ended, so it has no such switch.
+/// `--session-bank-restore`. An inexact restore's text may differ from a cold
+/// run's; its hit reports `session_restore_precision`. A port extension:
+/// Python always restores where the last turn ended, so it has no such switch.
 #[must_use]
 pub fn restore_inexact(headers: &HeaderMap, metadata: Option<&Value>) -> Option<bool> {
     let mode = |word: &str| match word.to_lowercase().as_str() {

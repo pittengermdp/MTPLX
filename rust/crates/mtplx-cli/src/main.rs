@@ -105,8 +105,11 @@ enum Command {
         session_bank_dir: Option<PathBuf>,
         /// Where the session bank may restore: `exact` only where the tokens
         /// match a cold run's bit for bit; `inexact` also at any stored
-        /// checkpoint within the shared prefix, as the Python server does.
-        /// Default: `MTPLX_RS_SESSION_BANK_RESTORE`, else `exact`.
+        /// checkpoint within the shared prefix, as the Python server does:
+        /// faster continued turns, but the text may differ from a cold run's,
+        /// so never for parity work. A request's `x-mtplx-session-restore`
+        /// header overrides it. Default: `MTPLX_RS_SESSION_BANK_RESTORE`,
+        /// else `exact`.
         #[arg(long, value_enum)]
         session_bank_restore: Option<BankRestore>,
     },
