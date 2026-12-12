@@ -177,9 +177,11 @@ request's generation for its end-of-turn save (`MTPLX_STREAM_COMMIT_WAIT_BUSY_S`
 latency of a small request during a long prefill and during decode, at contexts up to
 2,048 tokens, measured against the fixed Python on the same machine and prompts.
 
-Stage 1 (interleaved lanes, the policy, priorities, cancel) is built; the real-pack
-checks are pending. Stage 2 runs the decoding lanes as one batched forward. Design and
-status in §5c.
+Stages 1 (interleaved lanes, the policy, priorities, cancel), 2a (batched one-token
+decode) and 2b (batched MTP rounds) are built. On the real pack every request's tokens
+under concurrency equal its solo run, one-token and MTP3, with a 22.5K prompt among them
+(2026-12-12). The speed of batched decode against interleaved and stock batching is
+still to be measured. Design and status in §5c.
 
 ### Phase 3b — QSA: prompts past 2,048 tokens
 
@@ -234,6 +236,29 @@ own switch.
    - A resident 12.8 GB table is the alternative. It would also let the PLE gather run on
      the GPU, so the decode loop could build step N+1 from a lazy token, which Python
      cannot do either.
+   - **The prefill half is built** (2026-12-12, `c8a38ea7`, switch
+     `MTPLX_QWEN4_PLE_PREFILL_LOOKAHEAD`, on unless set to 0). Before each prefill chunk
+     runs, a detached worker advises the next chunk's rows, and at the first step the
+     chunk's own. Measured on MP-M5 beside production with the Quality pack. Each run got
+     a fresh APFS clone of the table, so its pages started uncached while the weights
+     stayed warm. Five interleaved rounds; medians:
+
+     | Prompt tokens | Cold TTFT, before | Cold, after | Warm, before | Warm, after |
+     |---:|---:|---:|---:|---:|
+     | 1,536 | 2.78 s | 0.78 s | 0.51 s | 0.50 s |
+     | 8,192 | 11.29 s | 2.99 s | 2.61 s | 2.78 s |
+     | 22,528 | 27.34 s | 11.36 s | 10.69 s | 10.34 s |
+
+     From 8K up a cold first request now takes within 10% of a warm one. With the
+     prefetch on, tokens equal Python's at 4K, 8K and 22K and on the short cases, and
+     every request under concurrency got its solo tokens, one-token and MTP3. Warm 8K
+     came out 6% slower at the median and warm 22K 3% faster, which is within this run's
+     spread. The PLE Criterion bench (§7) is the place to measure the warm cost directly.
+   - **Decode is still open.** A cold table costs decode about 3 ms a token at 1,536
+     tokens (19.2 against 16.3–16.7 ms warm, before and after alike). Decode has no
+     window for a prefetch, because step N+1's rows depend on token N, which the forward
+     needs at once. Python covers it by pre-reading the table at startup
+     (`MTPLX_NGRAM_PREWARM`), which is the next ticket.
 4. **QSA lanes**: the fast indexer and sparse attention past 2,048 tokens, over phase 3b's
    QSA cache and oracle.
 5. **GQA-sharing decode SDPA for verify rows**: load each K/V block once for all query
@@ -687,8 +712,10 @@ can round otherwise than alone), which measures what phase 5's row-stable kernel
 recover. `mtplx-rs concurrency --batching interleave|row-stable|stock` picks one per
 run, and `/health` reports `batched_forwards` and `largest_batch`.
 
-Exactness and speed on the pack: not yet measured. MP-M5 was held for another
-benchmark when this was built.
+Exactness on the pack: four requests, one with a 22.5K prompt, submitted 50 ms apart,
+each got its solo tokens, one-token (62 batched forwards, up to 3 lanes) and MTP3 (27
+batched MTP rounds) (2026-12-12). Speed against `--batching interleave` and `stock`: not
+yet measured.
 
 ### Stage 2b as built: batched MTP rounds
 
