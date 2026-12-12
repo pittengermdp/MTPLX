@@ -138,13 +138,18 @@ pub struct QuantizedLinear {
 
 impl QuantizedLinear {
     /// `mx.quantized_matmul(x, w, scales, biases, transpose=True, ...)`, the
-    /// stock call of `QuantizedLinear.__call__`; under [`RowStable`], one call
-    /// per row (`_row_by_row_fallback`), concatenated.
+    /// stock call of `QuantizedLinear.__call__`; under [`RowStable`], the
+    /// row-stable `qmv` and `qproduct` kernels, proven per shape at first use
+    /// to equal one-row calls bit for bit, else one call per row
+    /// (`_row_by_row_fallback`), concatenated.
     ///
     /// # Errors
     ///
     /// Fails when MLX rejects the shapes or the quantization options.
     pub fn forward(&self, x: &Array) -> Result<Array> {
+        if let Some(out) = crate::row_stable::quantized_rows(x, self)? {
+            return Ok(out);
+        }
         project_rows(x, self.out_features(), |rows| self.matmul(rows))
     }
 
