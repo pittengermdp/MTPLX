@@ -69,6 +69,12 @@ pub fn ChatView() -> Element {
                 })
                 .await;
             if let Err(reason) = result {
+                let unanswered = turns.read().last().is_some_and(|turn| {
+                    !turn.user && turn.content.is_empty() && turn.reasoning.is_empty()
+                });
+                if unanswered {
+                    turns.write().pop();
+                }
                 error.set(Some(reason));
             }
             busy.set(false);

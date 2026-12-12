@@ -161,9 +161,11 @@ pub fn SettingsView() -> Element {
     if loaded.read().is_none() {
         return rsx! {
             h1 { "Settings" }
-            p { class: "lede", "Reading the server's settings…" }
             if let Some(Err(reason)) = message.read().clone() {
+                p { class: "lede", "No server answered. Start one on the Server tab, then open Settings again." }
                 p { class: "error", "{reason}" }
+            } else {
+                p { class: "lede", "Reading the server's settings…" }
             }
         };
     }
