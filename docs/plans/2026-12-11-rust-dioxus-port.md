@@ -285,8 +285,13 @@ own switch.
      put 25% of the table in the page cache in both arms: about 16 KB, one page, for
      each 64-byte row touched. The prefetch adds none. Those are clean file pages, which
      the kernel drops first; one model load clears them (§7's baseline saw 0% resident
-     after a load). Peak RSS and page-in counts were lost to a driver bug in this run
-     and are measured in a follow-up. Reading rows with `F_NOCACHE` would keep even
+     after a load). A follow-up measured the whole process, with `/usr/bin/time -l`
+     around the server, over 3 rounds an arm of the same requests (prompts of 1,536 and
+     8,192 tokens). Peak RSS was 36.1 GB off and 36.7 GB on (medians), inside each
+     arm's run-to-run spread of about 2 GB. Major faults were 197,209 against 197,272,
+     the weights' load included. The prefetch only reads pages the gather would fault
+     anyway, so neither moves; cold decode again came out at 18.05 against 16.35 ms a
+     token. Reading rows with `F_NOCACHE` would keep even
      touched rows out of the cache, at the cost of re-reading repeated rows; it is
      untried.
 4. **QSA lanes**: the fast indexer and sparse attention past 2,048 tokens, over phase 3b's
