@@ -91,6 +91,8 @@ impl ServerProcess {
             .arg(&launch.model)
             .args(["--port", &launch.port.to_string()])
             .args(["--mtp-depth", &launch.mtp_depth.to_string()])
+            // The server stops when this app is gone, even after a crash.
+            .env("MTPLX_APP_PARENT_PID", std::process::id().to_string())
             .stdin(Stdio::null())
             .stdout(out)
             .stderr(err)

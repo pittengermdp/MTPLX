@@ -7,6 +7,7 @@ mod encode;
 mod models;
 mod parity;
 mod settings;
+mod watchdog;
 
 use std::collections::BTreeSet;
 use std::io::Write as _;
@@ -218,8 +219,18 @@ fn serve(
             pack.display(),
             listener.local_addr()?
         );
-        let shutdown = async {
-            let _ = tokio::signal::ctrl_c().await;
+        let parent = watchdog::app_parent_pid();
+        let shutdown = async move {
+            let parent_gone = async {
+                match parent {
+                    Some(pid) => watchdog::parent_gone(pid).await,
+                    None => std::future::pending().await,
+                }
+            };
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {}
+                () = parent_gone => {}
+            }
         };
         mtplx_server::serve(listener, state, shutdown).await?;
         Ok(())
