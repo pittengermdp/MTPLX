@@ -378,6 +378,7 @@ impl Bank {
             tokens: commit.tokens,
             prompt_len: commit.prompt_len,
             checkpoints: commit.checkpoints.iter().map(Saved::position).collect(),
+            inexact: Vec::new(),
             identity,
             session_id: Some(session_id.to_owned()),
             bytes,
@@ -535,6 +536,7 @@ fn restore_from(
 pub(crate) fn grid() -> Grid {
     Grid {
         chunk: PREFILL_CHUNK_ROWS,
+        inexact: false,
     }
 }
 

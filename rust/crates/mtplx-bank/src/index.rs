@@ -116,12 +116,16 @@ pub fn common_prefix(a: &[i64], b: &[i64]) -> usize {
     a.iter().zip(b).take_while(|(x, y)| x == y).count()
 }
 
-/// Where a cold prefill ends its forwards: every `chunk` rows, and at the
-/// prompt's body (all but its last token).
+/// Where a restore may resume: where a cold prefill ends its forwards (every
+/// `chunk` rows, and at the prompt's body), and, when `inexact` is set,
+/// anywhere within the body.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Grid {
     /// The rows a cold prefill runs per forward.
     pub chunk: usize,
+    /// Also restore where no cold prefill ends a forward, or from a checkpoint
+    /// whose state no cold prefill gives: an inexact restore.
+    pub inexact: bool,
 }
 
 impl Grid {
@@ -135,6 +139,19 @@ impl Grid {
             && position <= body
             && (position == body || (self.chunk > 0 && position.is_multiple_of(self.chunk)))
     }
+
+    /// Whether a restore at `position` of a checkpoint whose state is a cold
+    /// prefill's (`cold`) is allowed for a `prompt_len`-token prompt, and
+    /// whether it is exact: `Some(true)` when `cold` and
+    /// [`Grid::ends_forward`]; `Some(false)` for any other position above 0
+    /// and within the body when `inexact` is set; otherwise `None`.
+    #[must_use]
+    pub fn admits(self, prompt_len: usize, position: usize, cold: bool) -> Option<bool> {
+        if cold && self.ends_forward(prompt_len, position) {
+            return Some(true);
+        }
+        (self.inexact && position > 0 && position <= prompt_len.saturating_sub(1)).then_some(false)
+    }
 }
 
 /// One stored turn, as the index sees it.
@@ -146,6 +163,10 @@ pub struct EntryInfo {
     pub prompt_len: usize,
     /// Positions with a stored checkpoint, in any order.
     pub checkpoints: Vec<usize>,
+    /// The positions among `checkpoints` whose state is not a cold prefill's (a
+    /// turn's end, or one taken after an inexact restore): only an inexact
+    /// restore resumes from them.
+    pub inexact: Vec<usize>,
     /// What a restore must match.
     pub identity: Identity,
     /// The session the turn ran in, if it had one.
@@ -170,6 +191,8 @@ pub enum Decision {
         position: usize,
         /// The prompt's common prefix with the entry's tokens.
         matched: usize,
+        /// Whether the restored lane gives a cold run's tokens bit for bit.
+        exact: bool,
     },
     /// No restore, and why.
     Miss(MissReason),
@@ -356,8 +379,9 @@ impl Index {
     }
 
     /// Where `prompt` can resume, for a request with `identity`: the largest
-    /// checkpoint of a matching entry within the common prefix where the
-    /// prompt's cold prefill ends a forward; else the Python server's reason.
+    /// checkpoint of a matching entry within the common prefix that
+    /// [`Grid::admits`] (an exact one wins a tie); else the Python server's
+    /// reason.
     pub fn lookup(
         &mut self,
         prompt: &[i64],
@@ -365,7 +389,7 @@ impl Index {
         grid: Grid,
         now: Instant,
     ) -> Decision {
-        let mut best: Option<(usize, usize, Instant, EntryId)> = None;
+        let mut best: Option<(usize, bool, usize, Instant, EntryId)> = None;
         for (&id, stored) in &self.entries {
             if stored.info.identity != *identity {
                 continue;
@@ -376,16 +400,20 @@ impl Index {
                 .checkpoints
                 .iter()
                 .copied()
-                .filter(|&c| c <= matched && grid.ends_forward(prompt.len(), c))
+                .filter(|&c| c <= matched)
+                .filter_map(|c| {
+                    let cold = !stored.info.inexact.contains(&c);
+                    grid.admits(prompt.len(), c, cold).map(|exact| (c, exact))
+                })
                 .max();
-            if let Some(position) = usable {
-                let key = (position, matched, stored.last_access, id);
+            if let Some((position, exact)) = usable {
+                let key = (position, exact, matched, stored.last_access, id);
                 if best.is_none_or(|current| key > current) {
                     best = Some(key);
                 }
             }
         }
-        if let Some((position, matched, _, id)) = best {
+        if let Some((position, exact, matched, _, id)) = best {
             if let Some(stored) = self.entries.get_mut(&id) {
                 stored.last_access = now;
             }
@@ -396,6 +424,7 @@ impl Index {
                 id,
                 position,
                 matched,
+                exact,
             };
         }
         let nearest = self
@@ -559,6 +588,7 @@ mod tests {
             tokens,
             prompt_len,
             checkpoints: checkpoints.to_vec(),
+            inexact: Vec::new(),
             identity: base(),
             session_id: None,
             bytes: 10,
@@ -580,11 +610,17 @@ mod tests {
         range.collect()
     }
 
-    const GRID: Grid = Grid { chunk: 4 };
+    const GRID: Grid = Grid {
+        chunk: 4,
+        inexact: false,
+    };
 
     #[test]
     fn ends_forward_takes_chunk_multiples_and_the_body() {
-        let grid = Grid { chunk: 4 };
+        let grid = Grid {
+            chunk: 4,
+            inexact: false,
+        };
         let cases = [
             (0, false),
             (4, true),
@@ -597,9 +633,101 @@ mod tests {
         for (position, expected) in cases {
             assert_eq!(grid.ends_forward(11, position), expected, "{position}");
         }
-        let body_only = Grid { chunk: 0 };
+        let body_only = Grid {
+            chunk: 0,
+            inexact: false,
+        };
         assert!(body_only.ends_forward(11, 10));
         assert!(!body_only.ends_forward(11, 4));
+    }
+
+    #[test]
+    fn admits_cold_grid_positions_exactly_and_others_only_when_inexact() {
+        let exact = Grid {
+            chunk: 4,
+            inexact: false,
+        };
+        assert_eq!(exact.admits(11, 4, true), Some(true));
+        assert_eq!(exact.admits(11, 10, true), Some(true));
+        assert_eq!(exact.admits(11, 9, true), None);
+        assert_eq!(exact.admits(11, 4, false), None);
+        assert_eq!(exact.admits(11, 0, true), None);
+        assert_eq!(exact.admits(11, 11, true), None);
+        let inexact = Grid {
+            chunk: 4,
+            inexact: true,
+        };
+        assert_eq!(inexact.admits(11, 4, true), Some(true));
+        assert_eq!(inexact.admits(11, 9, true), Some(false));
+        assert_eq!(inexact.admits(11, 4, false), Some(false));
+        assert_eq!(inexact.admits(11, 10, false), Some(false));
+        assert_eq!(inexact.admits(11, 0, true), None);
+        assert_eq!(inexact.admits(11, 11, false), None);
+    }
+
+    #[test]
+    fn an_inexact_grid_resumes_at_the_last_turns_body() {
+        let mut index = Index::new(config());
+        let now = Instant::now();
+        let (id, _) = index
+            .insert(entry(ids(1..=10), 7, &[4, 6]), now)
+            .expect("insert");
+        let mut prompt = ids(1..=10);
+        prompt.extend([50, 51]);
+        assert_eq!(
+            index.lookup(&prompt, &base(), GRID, now),
+            Decision::Hit {
+                id,
+                position: 4,
+                matched: 10,
+                exact: true
+            }
+        );
+        let inexact = Grid {
+            chunk: 4,
+            inexact: true,
+        };
+        assert_eq!(
+            index.lookup(&prompt, &base(), inexact, now),
+            Decision::Hit {
+                id,
+                position: 6,
+                matched: 10,
+                exact: false
+            }
+        );
+    }
+
+    #[test]
+    fn only_an_inexact_grid_uses_inexact_checkpoints() {
+        let mut index = Index::new(config());
+        let now = Instant::now();
+        let mut info = entry(ids(1..=10), 7, &[4, 8, 9]);
+        info.inexact = vec![8, 9];
+        let (id, _) = index.insert(info, now).expect("insert");
+        let prompt = ids(1..=12);
+        assert_eq!(
+            index.lookup(&prompt, &base(), GRID, now),
+            Decision::Hit {
+                id,
+                position: 4,
+                matched: 10,
+                exact: true
+            }
+        );
+        let inexact = Grid {
+            chunk: 4,
+            inexact: true,
+        };
+        assert_eq!(
+            index.lookup(&prompt, &base(), inexact, now),
+            Decision::Hit {
+                id,
+                position: 9,
+                matched: 10,
+                exact: false
+            }
+        );
     }
 
     #[test]
@@ -628,7 +756,8 @@ mod tests {
             Decision::Hit {
                 id: long,
                 position: 8,
-                matched: 10
+                matched: 10,
+                exact: true
             }
         );
     }
@@ -650,7 +779,8 @@ mod tests {
             Decision::Hit {
                 id,
                 position: 4,
-                matched: 6
+                matched: 6,
+                exact: true
             }
         );
     }
@@ -667,7 +797,8 @@ mod tests {
             Decision::Hit {
                 id,
                 position: 8,
-                matched: 9
+                matched: 9,
+                exact: true
             }
         );
     }

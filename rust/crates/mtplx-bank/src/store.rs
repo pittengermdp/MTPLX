@@ -20,8 +20,10 @@ use xxhash_rust::xxh3::xxh3_64;
 
 use crate::index::{CONTINUE_GAP, Grid, Identity, IndexConfig, common_prefix};
 
-/// The on-disk format version a [`Store`] reads and writes.
-pub const STORE_FORMAT: u32 = 1;
+/// The on-disk format version a [`Store`] reads and writes. Format 2 adds
+/// each entry's `inexact` checkpoints; a store of another format is archived
+/// on open.
+pub const STORE_FORMAT: u32 = 2;
 
 /// The store's directory name under `~/.mtplx`.
 pub const STORE_DIR_NAME: &str = "rust-session-bank";
@@ -106,6 +108,11 @@ pub struct EntryMeta {
     pub prompt_len: usize,
     /// Positions with a stored checkpoint, in any order.
     pub checkpoints: Vec<usize>,
+    /// The positions among `checkpoints` whose state is not a cold prefill's (a
+    /// turn's end, or one taken after an inexact restore): only an inexact
+    /// restore resumes from them.
+    #[serde(default)]
+    pub inexact: Vec<usize>,
     /// What a restore must match.
     pub identity: Identity,
     /// The session the turn ran in, if it had one.
@@ -114,7 +121,8 @@ pub struct EntryMeta {
 
 /// The entry's id: lowercase hex of the first 16 bytes of SHA-256 over each
 /// token as 8-byte little-endian, then the identity's JSON, then each
-/// checkpoint as 8-byte little-endian.
+/// checkpoint as 8-byte little-endian, and, when there are any, the bytes
+/// `inexact` and each inexact checkpoint as 8-byte little-endian.
 #[must_use]
 pub fn entry_id(meta: &EntryMeta) -> String {
     let mut hasher = Sha256::new();
@@ -130,6 +138,13 @@ pub fn entry_id(meta: &EntryMeta) -> String {
         // hash as zero rather than panic.
         let value = u64::try_from(*checkpoint).unwrap_or_default();
         hasher.update(value.to_le_bytes());
+    }
+    if !meta.inexact.is_empty() {
+        hasher.update(b"inexact");
+        for position in &meta.inexact {
+            let value = u64::try_from(*position).unwrap_or_default();
+            hasher.update(value.to_le_bytes());
+        }
     }
     hex(&hasher.finalize()[..16])
 }
@@ -277,6 +292,8 @@ pub enum SsdLookup {
         position: usize,
         /// The prompt's common prefix with the entry's tokens.
         matched: usize,
+        /// Whether the restored lane gives a cold run's tokens bit for bit.
+        exact: bool,
     },
     /// No restore, and why: `"ssd_empty_lookup"`, `"ssd_prefix_miss"`,
     /// `"ssd_prefix_no_recurrent_boundary"` or
@@ -803,7 +820,7 @@ impl Store {
         if self.manifest.entries.is_empty() {
             return SsdLookup::Miss("ssd_empty_lookup");
         }
-        let mut best: Option<(usize, usize, u64, std::cmp::Reverse<&String>)> = None;
+        let mut best: Option<(usize, bool, usize, u64, std::cmp::Reverse<&String>)> = None;
         let mut continued = false;
         for (id, row) in &self.manifest.entries {
             if row.corrupt || row.meta.identity != *identity {
@@ -818,18 +835,27 @@ impl Store {
                 .checkpoints
                 .iter()
                 .copied()
-                .filter(|&position| {
-                    position <= matched && grid.ends_forward(prompt.len(), position)
+                .filter(|&position| position <= matched)
+                .filter_map(|position| {
+                    let cold = !row.meta.inexact.contains(&position);
+                    grid.admits(prompt.len(), position, cold)
+                        .map(|exact| (position, exact))
                 })
                 .max();
-            if let Some(position) = usable {
-                let key = (position, matched, row.last_access, std::cmp::Reverse(id));
+            if let Some((position, exact)) = usable {
+                let key = (
+                    position,
+                    exact,
+                    matched,
+                    row.last_access,
+                    std::cmp::Reverse(id),
+                );
                 if best.is_none_or(|current| key > current) {
                     best = Some(key);
                 }
             }
         }
-        if let Some((position, matched, _, std::cmp::Reverse(id))) = best {
+        if let Some((position, exact, matched, _, std::cmp::Reverse(id))) = best {
             if position <= floor {
                 return SsdLookup::Miss("ssd_prefix_not_better_than_ram");
             }
@@ -837,6 +863,7 @@ impl Store {
                 id: id.clone(),
                 position,
                 matched,
+                exact,
             };
         }
         if continued {
@@ -1089,6 +1116,7 @@ mod tests {
             tokens,
             prompt_len,
             checkpoints: checkpoints.to_vec(),
+            inexact: Vec::new(),
             identity: base_identity(),
             session_id: None,
         }
@@ -1144,7 +1172,10 @@ mod tests {
         count
     }
 
-    const GRID: Grid = Grid { chunk: 4 };
+    const GRID: Grid = Grid {
+        chunk: 4,
+        inexact: false,
+    };
 
     #[test]
     fn split_and_join_round_trip() {
@@ -1225,6 +1256,9 @@ mod tests {
         let mut c = a.clone();
         c.tokens[0] += 1;
         assert_ne!(entry_id(&a), entry_id(&c));
+        let mut d = a.clone();
+        d.inexact = vec![1];
+        assert_ne!(entry_id(&a), entry_id(&d));
     }
 
     #[test]
@@ -1305,13 +1339,50 @@ mod tests {
             SsdLookup::Hit {
                 id,
                 position: 8,
-                matched: 10
+                matched: 10,
+                exact: true
             }
         );
         // A floor at or above the best position is not better than RAM.
         assert_eq!(
             store.lookup(&prompt, &identity, GRID, 12),
             SsdLookup::Miss("ssd_prefix_not_better_than_ram")
+        );
+    }
+
+    #[test]
+    fn lookup_admits_inexact_checkpoints_only_on_an_inexact_grid() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut store = open_store(dir.path(), None, 1024, HUGE_FREE);
+        let mut m = meta((1..=10).collect(), 7, &[4, 6, 9]);
+        m.inexact = vec![9];
+        let id = entry_id(&m);
+        let t = tensor("k", Dtype::Uint8, vec![1], None, vec![0]);
+        store.put(m, vec![t], 1000).expect("put");
+        let identity = base_identity();
+        let prompt: Vec<i64> = (1..=12).collect();
+        // 6 is the first turn's body: off the 12-token prompt's grid.
+        assert_eq!(
+            store.lookup(&prompt, &identity, GRID, 0),
+            SsdLookup::Hit {
+                id: id.clone(),
+                position: 4,
+                matched: 10,
+                exact: true
+            }
+        );
+        let inexact = Grid {
+            chunk: 4,
+            inexact: true,
+        };
+        assert_eq!(
+            store.lookup(&prompt, &identity, inexact, 0),
+            SsdLookup::Hit {
+                id,
+                position: 9,
+                matched: 10,
+                exact: false
+            }
         );
     }
 
