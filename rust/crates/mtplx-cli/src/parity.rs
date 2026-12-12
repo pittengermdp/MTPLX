@@ -204,8 +204,9 @@ fn load_engine(args: &ParityArgs) -> Result<Engine> {
     let started = Instant::now();
     let mut engine =
         Engine::load(&args.pack).with_context(|| format!("loading {}", args.pack.display()))?;
+    let mut head_unread = Vec::new();
     if args.mtp_depth > 0 {
-        engine.enable_mtp().context("loading the MTP head")?;
+        head_unread = engine.enable_mtp().context("loading the MTP head")?;
     }
     if args.block_width > 0 {
         engine
@@ -213,7 +214,27 @@ fn load_engine(args: &ParityArgs) -> Result<Engine> {
             .context("loading the block drafter")?;
     }
     eprintln!("loaded in {:.1}s", started.elapsed().as_secs_f64());
+    let (trunk, full, head) = engine.qsa_indexers();
+    let head = match head {
+        Some(true) => ", the MTP head's: yes",
+        Some(false) => ", the MTP head's: no",
+        None => "",
+    };
+    eprintln!("QSA indexers: {trunk} of {full} full-attention layers{head}");
+    eprintln!("unread tensors: {}", listing(engine.unread_tensors()));
+    if args.mtp_depth > 0 {
+        eprintln!("unread MTP head tensors: {}", listing(&head_unread));
+    }
     Ok(engine)
+}
+
+/// `names` for a load report: how many, then each of them.
+fn listing(names: &[String]) -> String {
+    if names.is_empty() {
+        "none".into()
+    } else {
+        format!("{} ({})", names.len(), names.join(", "))
+    }
 }
 
 /// The stop ids the reference decoded with, or the pack's defaults.

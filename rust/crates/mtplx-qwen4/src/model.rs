@@ -176,7 +176,7 @@ enum LayerCaches<'a, 'b> {
 
 /// What [`Model::load`] left out of the pack, for a load report.
 pub struct LoadReport {
-    /// Tensors of the shards the model does not read (the QSA indexer).
+    /// Tensors of the shards the model does not read.
     pub unused: Vec<String>,
 }
 
@@ -282,6 +282,27 @@ impl Model {
     #[must_use]
     pub fn has_mtp(&self) -> bool {
         self.mtp.is_some()
+    }
+
+    /// The QSA indexers loaded: how many full-attention layers of the trunk
+    /// have one, out of how many there are, and whether the MTP head's
+    /// attention has one (`None` while no head is loaded).
+    #[must_use]
+    pub fn qsa_indexers(&self) -> (usize, usize, Option<bool>) {
+        let indexed =
+            |mixer: &Mixer| matches!(mixer, Mixer::Full(attention) if attention.has_indexer());
+        let full = self
+            .layers
+            .iter()
+            .filter(|layer| matches!(layer.mixer, Mixer::Full(_)))
+            .count();
+        let trunk = self
+            .layers
+            .iter()
+            .filter(|layer| indexed(&layer.mixer))
+            .count();
+        let head = self.mtp.as_ref().map(|head| indexed(&head.layer.mixer));
+        (trunk, full, head)
     }
 
     /// Load the pack's `DFlash2` block drafter (`block_drafter/`), quantized as

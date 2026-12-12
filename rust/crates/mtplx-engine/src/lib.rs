@@ -117,6 +117,7 @@ pub struct Engine {
     stop_ids: BTreeSet<i64>,
     pack: PathBuf,
     context_limit: usize,
+    unread: Vec<String>,
 }
 
 /// The context limit when `MTPLX_CONTEXT_LIMIT` does not set one: room for the
@@ -169,7 +170,7 @@ impl Engine {
     ///
     /// Fails when the model cannot be loaded.
     pub fn load_with(pack: &Path, tokenizer: Arc<Tokenizer>) -> Result<Self> {
-        let (model, _report) = Model::load(pack)?;
+        let (model, report) = Model::load(pack)?;
         let stop_ids = default_stop_ids(pack, &tokenizer)?;
         let model_max = usize::try_from(model.config().text.max_position_embeddings).unwrap_or(0);
         let context_limit = context_limit_from(
@@ -182,7 +183,22 @@ impl Engine {
             stop_ids,
             pack: pack.to_path_buf(),
             context_limit,
+            unread: report.unused,
         })
+    }
+
+    /// The tensors of the pack's shards the model does not read.
+    #[must_use]
+    pub fn unread_tensors(&self) -> &[String] {
+        &self.unread
+    }
+
+    /// The QSA indexers loaded: the trunk's full-attention layers with one,
+    /// how many full-attention layers there are, and whether the MTP head's
+    /// attention has one (`None` while no head is loaded).
+    #[must_use]
+    pub fn qsa_indexers(&self) -> (usize, usize, Option<bool>) {
+        self.model.qsa_indexers()
     }
 
     /// The pack directory.
