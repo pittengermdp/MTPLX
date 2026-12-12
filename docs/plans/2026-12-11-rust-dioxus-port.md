@@ -1032,7 +1032,7 @@ Errors use Python's body, `{"error": {"message", "type", "code", "param"}}`, wit
   (`off`/`none` → off, `minimal` → low, `max` → xhigh). Messages reads a flat `reasoning_effort`, then
   `output_config.effort`, then `thinking.type`. All of them resolve through `mtplx-pack`'s ladder (off, low, high, xhigh).
 - **The thinking budget is not in phase 6.** Python's thinking guard (`thinking_guard.py`) forces a bridge text and `</think>` once a client's `thinking_budget` is spent. That needs forced tokens in the engine, so phase 6 does not include it.
-- **Logprobs are first-token only, as in Python.** They are served with `max_tokens` 1, no streaming and no stop strings, and K is at most 128. Chat answers `choices[0].logprobs.content[]` with `token`, `logprob`, `bytes` and `top_logprobs`. Completions answers `tokens`, `token_logprobs`, `top_logprobs`, `text_offset` and `token_ids`. The values are a plain log-softmax of the raw logits row, before sampling, which needs the engine change agreed with the lead.
+- **Logprobs are first-token only, as in Python.** They are served with `max_tokens` 1, no streaming and no stop strings, and K is at most 128. Chat answers `choices[0].logprobs.content[]` with `token`, `logprob`, `bytes` and `top_logprobs`. Completions answers `tokens`, `token_logprobs`, `top_logprobs`, `text_offset` and `token_ids`. The values are a plain float32 log-softmax of the raw logits row, before temperature, top-k or top-p, as Python's `first_token_logprobs` takes them. The engine computes them (`first_logprobs` in `mtplx-engine`, the interface agreed with the lead: `Request.logprobs_top_k`, `Generation.first_token_logprobs`) at a lane's first sample. A logprobs request always runs as a one-token lane, never drafting, so that sample comes from its own solo row, and only such a request reads the row back to the host. Chat's `bytes` are the token's own bytes through the `ByteLevel` table, `null` where Python's rule gives none.
 
 ### CLI
 
@@ -1087,9 +1087,20 @@ benchmark, Hermes, client integrations, onboarding, fan control.
 ### Results (2026-12-12)
 
 **Contract tests.** `rust/crates/mtplx-server/tests/contract.rs` sends each of the 85 recorded
-Python cases to the Rust server on the fake backend. 82 pass. The three known gaps are the
-logprob cases, which wait on the engine's logprob output (the interface is with the lead). The gap
-list may only shrink: a listed case that passes fails the test.
+Python cases to the Rust server on the fake backend, and all 85 pass. The fake backend
+replays each logprob case's recorded values, so the shapes are checked here and the numbers in the
+live window. The gap list is empty and may only stay so: a listed case that passes fails the test.
+
+**The app on screen.** All five tabs were clicked through on MP-M5 against `mtplx-rs serve` of a
+pack with no weights, which answers every route while its engine reports `failed`. Server shows the
+failed badge with the engine's reason; Settings reads the live values, and Apply set `top_k` 40,
+which `GET /v1/mtplx/settings` then returned; Metrics shows its tiles, in-flight, last requests,
+memory and thermal; Chat sends, clears the draft and shows the load error. Seen there and fixed:
+Settings kept its "Reading…" line beside the error, and Chat left an empty reply bubble after one.
+Also seen, and left: a controlled input (`value` plus `oninput`) loses keys that arrive faster
+than the round trip through Rust. Typing one key at a time came through intact, so normal typing is
+probably unaffected, but that is untested; a paste is one event. A streamed reply, Start and Stop on a real pack, Pull and cancel wait for a
+model window.
 
 **Route cost, without a model (§7).** Two benches in `rust/crates/mtplx-server/benches/` drive the
 real router over the fake backend, which answers with one token repeated, so the figures are the
@@ -1137,8 +1148,12 @@ Quality pack's tokenizer (`MTPLX_PARITY_PACK` names another pack).
 
 ### Where the build differs from this design
 
-- **Not routed yet:** `/admin/cache/ssd` and `/admin/cache/ssd/archive` (they wait on phase 4's
-  bank), and `GET /`, which falls through to the 404 body.
+- **Not routed yet:** `GET /`, which falls through to the 404 body.
+- **Session admin:** the `/admin/sessions*` and `/admin/cache/*` routes, and the snapshot's
+  `sessions` and `session_bank`, read a `SessionAdmin` trait object. Its methods return boxed
+  futures, because phase 4's bank answers from the engine thread. `AppState::set_session_admin`
+  installs the bank's implementation. Until then `NoSessionBank` gives Python's no-bank bodies,
+  including `{enabled: false}` and `ssd_cache_disabled` for the SSD tier.
 - **Settings body:** the GET answers 34 top-level keys, the ones the clients read (Python answers 63), with
   `depth_max` the depth the engine runs at, `support_level` `rust_port` and no `model_controls`,
   `draft_control`, `kv_quant_policy`, `tune_policy` or `context_window_policy`, all optional in
@@ -1153,7 +1168,9 @@ Quality pack's tokenizer (`MTPLX_PARITY_PACK` names another pack).
 
 ### Not in phase 6
 
-- prompt scoring (echo with logprobs);
+- prompt scoring (echo with logprobs), for phase 7. It needs the logits of every prompt row:
+  22K rows of a 248K vocabulary in float32 are about 22 GB, so it has to be computed chunk by
+  chunk, a design of its own. Until then `/v1/completions` answers it with a 400;
 - the thinking-budget guard;
 - retrieval models;
 - fan control;
