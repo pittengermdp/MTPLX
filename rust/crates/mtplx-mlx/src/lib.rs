@@ -13,6 +13,7 @@
 
 pub use mlx_rs;
 
+mod dense_rows;
 mod linear;
 mod row_stable;
 mod safetensors;

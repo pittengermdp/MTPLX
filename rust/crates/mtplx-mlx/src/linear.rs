@@ -183,13 +183,18 @@ pub struct DenseLinear {
 }
 
 impl DenseLinear {
-    /// `x @ W.T` as `nn.Linear.__call__` spells it; under [`RowStable`], one
-    /// call per row, concatenated.
+    /// `x @ W.T` as `nn.Linear.__call__` spells it; under [`RowStable`], the
+    /// rows as one batched gemv when [`RowStableKernels::dense`] allows it
+    /// and the shape has proven bit-identical to one-row calls, else one call
+    /// per row, concatenated.
     ///
     /// # Errors
     ///
     /// Fails when the shapes do not match.
     pub fn forward(&self, x: &Array) -> Result<Array> {
+        if let Some(out) = crate::dense_rows::dense_rows(x, &self.weight)? {
+            return Ok(out);
+        }
         project_rows(x, self.weight.shape()[0], |rows| {
             Ok(matmul(rows, self.weight.t())?)
         })
