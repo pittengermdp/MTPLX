@@ -574,14 +574,21 @@ fn remove_orphan_blobs(dir: &Path, manifest: &Manifest) -> std::io::Result<usize
 /// `dir/archive-<now>`, then recreate `blobs`.
 fn archive(config: &StoreConfig, now: u64, report: &mut ReconcileReport) -> std::io::Result<()> {
     let archive = config.dir.join(format!("archive-{now}"));
-    std::fs::create_dir(&archive)?;
+    move_to_archive(config, &archive)?;
+    report.archived = Some(archive);
+    Ok(())
+}
+
+/// Move `manifest.json` and `blobs` into the fresh directory `archive`, then
+/// recreate an empty `blobs` under the store's directory.
+fn move_to_archive(config: &StoreConfig, archive: &Path) -> std::io::Result<()> {
+    std::fs::create_dir(archive)?;
     std::fs::rename(
         config.dir.join("manifest.json"),
         archive.join("manifest.json"),
     )?;
     std::fs::rename(config.dir.join("blobs"), archive.join("blobs"))?;
     std::fs::create_dir_all(config.dir.join("blobs"))?;
-    report.archived = Some(archive);
     Ok(())
 }
 
@@ -923,6 +930,77 @@ impl Store {
         remove_orphan_blobs(&self.config.dir, &self.manifest)?;
         write_manifest(&self.config, &self.manifest)?;
         Ok(true)
+    }
+
+    /// The store's directory.
+    #[must_use]
+    pub fn dir(&self) -> &Path {
+        &self.config.dir
+    }
+
+    /// The number of distinct sessions among the held rows.
+    #[must_use]
+    pub fn sessions(&self) -> usize {
+        self.manifest
+            .entries
+            .values()
+            .filter_map(|row| row.meta.session_id.as_ref())
+            .collect::<BTreeSet<_>>()
+            .len()
+    }
+
+    /// The number of held rows without a session.
+    #[must_use]
+    pub fn entries_without_session(&self) -> usize {
+        self.manifest
+            .entries
+            .values()
+            .filter(|row| row.meta.session_id.is_none())
+            .count()
+    }
+
+    /// Delete every row of session `session` and its unreferenced blobs.
+    /// `Ok(0)` when no row matched, without touching the disk.
+    ///
+    /// # Errors
+    ///
+    /// I/O errors from deleting blobs and writing the manifest.
+    pub fn remove_session(&mut self, session: &str) -> std::io::Result<usize> {
+        let before = self.manifest.entries.len();
+        self.manifest
+            .entries
+            .retain(|_, row| row.meta.session_id.as_deref() != Some(session));
+        let removed = before.saturating_sub(self.manifest.entries.len());
+        if removed == 0 {
+            return Ok(0);
+        }
+        remove_orphan_blobs(&self.config.dir, &self.manifest)?;
+        write_manifest(&self.config, &self.manifest)?;
+        Ok(removed)
+    }
+
+    /// Move the live store aside and start empty: the manifest is written
+    /// first (so a store never written still archives one), `manifest.json`
+    /// and `blobs` move into a fresh `archive-<now>` directory, and the
+    /// manifest is rewritten empty. A taken `archive-<now>` name falls back
+    /// to `archive-<now>-1`, `archive-<now>-2` and so on. Returns the
+    /// archive's path.
+    ///
+    /// # Errors
+    ///
+    /// I/O errors from writing the manifest and moving the store aside.
+    pub fn archive_now(&mut self, now: u64) -> std::io::Result<PathBuf> {
+        write_manifest(&self.config, &self.manifest)?;
+        let mut path = self.config.dir.join(format!("archive-{now}"));
+        let mut suffix = 1;
+        while path.exists() {
+            path = self.config.dir.join(format!("archive-{now}-{suffix}"));
+            suffix += 1;
+        }
+        move_to_archive(&self.config, &path)?;
+        self.manifest = empty_manifest();
+        write_manifest(&self.config, &self.manifest)?;
+        Ok(path)
     }
 
     /// What the store holds: rows, distinct blobs, their bytes, and the cap.
@@ -1561,5 +1639,91 @@ mod tests {
         let t = tensor("k", Dtype::Uint32, vec![4], None, vec![1; 16]);
         let outcome = store.put(m, vec![t], 1000).expect("put");
         assert!(matches!(outcome, PutOutcome::Skipped { .. }));
+    }
+
+    #[test]
+    fn remove_session_drops_only_that_sessions_rows_and_blobs() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        let mut store = open_store(root, None, 1024, HUGE_FREE);
+        let mut m1 = meta(vec![1, 2, 3], 3, &[]);
+        m1.session_id = Some("a".into());
+        let mut m2 = meta(vec![4, 5, 6], 3, &[]);
+        m2.session_id = Some("a".into());
+        let mut m3 = meta(vec![7, 8, 9], 3, &[]);
+        m3.session_id = Some("b".into());
+        let t1 = tensor("k", Dtype::Uint8, vec![4], None, vec![1, 2, 3, 4]);
+        let t2 = tensor("k", Dtype::Uint8, vec![4], None, vec![5, 6, 7, 8]);
+        let t3 = tensor("k", Dtype::Uint8, vec![4], None, vec![9, 10, 11, 12]);
+        store.put(m1, vec![t1], 1000).expect("put a1");
+        store.put(m2, vec![t2], 1001).expect("put a2");
+        store
+            .put(m3.clone(), vec![t3.clone()], 1002)
+            .expect("put b");
+        assert_eq!(blobs_of(root).len(), 3);
+        assert_eq!(store.remove_session("a").expect("remove a"), 2);
+        assert_eq!(store.stats().entries, 1);
+        assert_eq!(blobs_of(root).len(), 1);
+        let loaded = store.load(&entry_id(&m3), 1003).expect("load b");
+        assert_eq!(loaded.tensors, vec![t3]);
+        assert_eq!(store.remove_session("a").expect("remove a again"), 0);
+        assert_eq!(store.remove_session("nobody").expect("remove nobody"), 0);
+        let reopened = open_store(root, None, 1024, HUGE_FREE);
+        assert_eq!(reopened.stats().entries, 1);
+    }
+
+    #[test]
+    fn archive_now_sets_the_store_aside_and_starts_empty() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        let mut store = open_store(root, None, 1024, HUGE_FREE);
+        let m = meta(vec![1, 2, 3], 3, &[2]);
+        let t = tensor("k", Dtype::Uint8, vec![4], None, vec![9, 8, 7, 6]);
+        store.put(m.clone(), vec![t.clone()], 1000).expect("put");
+        let archive = store.archive_now(5_000).expect("archive");
+        assert_eq!(archive, root.join("archive-5000"));
+        assert!(archive.join("manifest.json").is_file());
+        assert_eq!(blobs_of(&archive).len(), 1);
+        assert_eq!(store.stats().entries, 0);
+        assert_eq!(blobs_of(root).len(), 0);
+        let second = store.archive_now(5_000).expect("archive again");
+        assert_eq!(second, root.join("archive-5000-1"));
+        store
+            .put(m.clone(), vec![t.clone()], 1001)
+            .expect("put new");
+        let loaded = store.load(&entry_id(&m), 1002).expect("load new");
+        assert_eq!(loaded.tensors, vec![t]);
+        let reopened = open_store(root, None, 1024, HUGE_FREE);
+        assert_eq!(reopened.stats().entries, 1);
+    }
+
+    #[test]
+    fn archive_now_on_a_never_written_store() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        let mut store = open_store(root, None, 1024, HUGE_FREE);
+        let archive = store.archive_now(7).expect("archive");
+        assert_eq!(archive, root.join("archive-7"));
+        assert!(archive.join("manifest.json").is_file());
+    }
+
+    #[test]
+    fn sessions_count_named_and_unnamed_rows() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut store = open_store(dir.path(), None, 1024, HUGE_FREE);
+        let mut m1 = meta(vec![1], 1, &[]);
+        m1.session_id = Some("a".into());
+        let mut m2 = meta(vec![2], 1, &[]);
+        m2.session_id = Some("a".into());
+        let mut m3 = meta(vec![3], 1, &[]);
+        m3.session_id = Some("b".into());
+        let m4 = meta(vec![4], 1, &[]);
+        let t = |fill: u8| tensor("k", Dtype::Uint8, vec![4], None, vec![fill; 4]);
+        store.put(m1, vec![t(1)], 1000).expect("put a1");
+        store.put(m2, vec![t(2)], 1001).expect("put a2");
+        store.put(m3, vec![t(3)], 1002).expect("put b");
+        store.put(m4, vec![t(4)], 1003).expect("put none");
+        assert_eq!(store.sessions(), 2);
+        assert_eq!(store.entries_without_session(), 1);
     }
 }
