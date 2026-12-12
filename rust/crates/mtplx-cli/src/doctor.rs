@@ -1,7 +1,8 @@
 //! `mtplx-rs doctor`: check this Mac can run the Rust engine, and what a
 //! running server says about itself. A smaller cousin of Python's
 //! `mtplx doctor`: the chip, macOS, memory, disk, the model store, the
-//! server and the thermal tools, each `ok`, `warn` or `fail`.
+//! server and the thermal tools, each `ok`, `warn` or `fail`. It exits 1
+//! when a check fails, except with `--json`, whose `ok` field says so.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
@@ -322,7 +323,9 @@ pub fn run(args: &DoctorArgs) -> Result<ExitCode> {
             );
         }
     }
-    Ok(if ok {
+    // With --json the document's `ok` carries the verdict and the exit is 0,
+    // as Python's `mtplx doctor --json` does; text output exits 1 on a failure.
+    Ok(if ok || args.json {
         ExitCode::SUCCESS
     } else {
         ExitCode::from(1)

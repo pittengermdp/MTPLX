@@ -6,10 +6,12 @@ use serde_json::{Map, Value, json};
 
 use crate::Ctx;
 
-/// Qwen4's reasoning-effort ladder.
-const EFFORTS: [&str; 4] = ["off", "low", "high", "xhigh"];
+/// The efforts the settings route accepts (`normalize_reasoning_effort`:
+/// `off`, `none` and `minimal` become `low`, `max` becomes `xhigh`). Thinking
+/// itself is the `enable_thinking` checkbox.
+const EFFORTS: [&str; 5] = ["auto", "low", "medium", "high", "xhigh"];
 
-/// The ladder, plus the server's value when it is off the ladder.
+/// The efforts, plus the server's value when it is none of them.
 fn effort_choices(current: &str) -> Vec<String> {
     let mut choices: Vec<String> = EFFORTS.iter().map(|e| (*e).to_owned()).collect();
     if !current.is_empty() && !EFFORTS.contains(&current) {
@@ -221,11 +223,11 @@ mod tests {
     use super::{Form, effort_choices};
 
     #[test]
-    fn an_effort_off_the_ladder_stays_choosable() {
-        assert_eq!(effort_choices("high").len(), 4);
+    fn an_unknown_effort_stays_choosable() {
+        assert_eq!(effort_choices("high").len(), 5);
         assert_eq!(
-            effort_choices("medium").last().map(String::as_str),
-            Some("medium")
+            effort_choices("custom").last().map(String::as_str),
+            Some("custom")
         );
     }
 
