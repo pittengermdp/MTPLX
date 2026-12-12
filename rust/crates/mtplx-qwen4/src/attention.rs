@@ -460,8 +460,8 @@ fn per_row_attention(
     Ok(concatenate(&per_row.iter().collect::<Vec<_>>(), 2)?)
 }
 
-/// The 1-key-to-N boundaries where MLX 0.32.2's vector SDPA changes kernel
-/// or block count for one query row at GQA >= 6, from
+/// The key counts at which MLX 0.32.2's vector SDPA changes kernel or block
+/// count for one query row at GQA >= 6, from
 /// `scaled_dot_product_attention.cpp` in MLX v0.32.2. 1024 is where the
 /// 2-pass kernel starts on 'd' and 's' GPUs, and 4096 where it starts on
 /// other GPUs when there are fewer key heads than query heads; 1025, 8193,
@@ -791,24 +791,41 @@ mod tests {
     /// [`super::per_row_attention`] makes for it, bit for bit: across the
     /// call's row bound (4 rows at GQA 8) and the key counts where MLX
     /// 0.32.2's vector SDPA changes kernel or block count, with no QSA mask
-    /// on any row.
+    /// on any row, in bf16 (the Quality pack) and fp16 (MP-M2's pack).
     #[test]
     fn grouped_rows_equal_per_row_calls() -> Result<()> {
         use crate::gdn::inv_sqrt;
         use crate::qsa::tests::bf16_normal;
+        use mtplx_mlx::mlx_rs::Dtype;
         use mtplx_mlx::narrow;
-        for (start, rows) in [(5, 4), (100, 8), (1018, 8), (1020, 4), (4090, 8), (8189, 8)] {
-            let start_seed =
-                u64::try_from(start).map_err(|_| Error::Config(format!("start {start}")))?;
-            let q = bf16_normal(&[1, rows, 16, 256], 1000 + start_seed)?
-                .transpose_axes(&[0, 2, 1, 3])?;
-            let keys = bf16_normal(&[1, 2, start + rows, 256], 2000 + start_seed)?;
-            let values = bf16_normal(&[1, 2, start + rows, 256], 3000 + start_seed)?;
-            let scale = narrow(inv_sqrt(256));
-            let grouped =
-                super::grouped_attention(&q, &keys, &values, scale, start..start + rows, 8, None)?;
-            let per_row = super::per_row_attention(&q, &keys, &values, scale, start, rows, None)?;
-            assert!(grouped.eq_exact(&per_row)?, "start {start}, {rows} rows");
+        for dtype in [Dtype::Bfloat16, Dtype::Float16] {
+            for (start, rows) in [(5, 4), (100, 8), (1018, 8), (1020, 4), (4090, 8), (8189, 8)] {
+                let start_seed =
+                    u64::try_from(start).map_err(|_| Error::Config(format!("start {start}")))?;
+                let q = bf16_normal(&[1, rows, 16, 256], 1000 + start_seed)?
+                    .transpose_axes(&[0, 2, 1, 3])?
+                    .as_dtype(dtype)?;
+                let keys =
+                    bf16_normal(&[1, 2, start + rows, 256], 2000 + start_seed)?.as_dtype(dtype)?;
+                let values =
+                    bf16_normal(&[1, 2, start + rows, 256], 3000 + start_seed)?.as_dtype(dtype)?;
+                let scale = narrow(inv_sqrt(256));
+                let grouped = super::grouped_attention(
+                    &q,
+                    &keys,
+                    &values,
+                    scale,
+                    start..start + rows,
+                    8,
+                    None,
+                )?;
+                let per_row =
+                    super::per_row_attention(&q, &keys, &values, scale, start, rows, None)?;
+                assert!(
+                    grouped.eq_exact(&per_row)?,
+                    "{dtype:?}, start {start}, {rows} rows"
+                );
+            }
         }
         Ok(())
     }
