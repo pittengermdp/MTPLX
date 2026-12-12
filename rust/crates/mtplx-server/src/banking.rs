@@ -190,18 +190,22 @@ impl Banking {
         } else {
             "reference_lease"
         };
+        let mut stats = json!({
+            "session_cache_hit": outcome.hit,
+            "cache_miss_reason": outcome.miss_reason,
+            "cached_tokens": outcome.cached_tokens,
+            "new_prefill_tokens": outcome.new_prefill_tokens,
+            "cache_source": outcome.source,
+            "session_restore_mode": mode,
+            "session_id": outcome.session_id,
+            "request_session_source": outcome.session_source,
+            "session_restore_seconds": outcome.restore_seconds,
+        });
+        if let Some(precision) = &outcome.precision {
+            stats["session_restore_precision"] = json!(precision);
+        }
         Finished {
-            stats: Some(json!({
-                "session_cache_hit": outcome.hit,
-                "cache_miss_reason": outcome.miss_reason,
-                "cached_tokens": outcome.cached_tokens,
-                "new_prefill_tokens": outcome.new_prefill_tokens,
-                "cache_source": outcome.source,
-                "session_restore_mode": mode,
-                "session_id": outcome.session_id,
-                "request_session_source": outcome.session_source,
-                "session_restore_seconds": outcome.restore_seconds,
-            })),
+            stats: Some(stats),
             cached_tokens: Some(outcome.cached_tokens),
         }
     }
@@ -308,6 +312,7 @@ mod tests {
         assert_eq!(stats["session_cache_hit"], true);
         assert_eq!(stats["cache_miss_reason"], Value::Null);
         assert_eq!(stats["session_restore_mode"], "reference_lease");
+        assert!(stats.get("session_restore_precision").is_none());
         assert_eq!(finished.cached_tokens, Some(2));
         assert_eq!(
             sessions
@@ -316,6 +321,31 @@ mod tests {
                 .longest_prefix(&[1, 2, 3, 4, 5, 9]),
             Some("anon-7".to_owned())
         );
+    }
+
+    #[test]
+    fn an_inexact_hit_reports_its_precision() {
+        let sessions = Mutex::new(Sessions::default());
+        let headers = HeaderMap::new();
+        let messages = [json!({"role": "user", "content": "hi"})];
+        let banking = plan(&sessions, &asked(&headers, &messages, None), &[1, 2, 3]);
+        let outcome = SessionOutcome {
+            session_id: "anon-7".into(),
+            session_source: "new".into(),
+            hit: true,
+            miss_reason: None,
+            cached_tokens: 2,
+            new_prefill_tokens: 1,
+            source: "ram".into(),
+            restore_seconds: 0.01,
+            precision: Some("inexact".into()),
+        };
+        let stats = banking
+            .finish(&sessions, Some(&outcome), None)
+            .stats
+            .expect("stats");
+        assert_eq!(stats["session_restore_precision"], "inexact");
+        assert_eq!(stats["session_cache_hit"], true);
     }
 
     #[test]
