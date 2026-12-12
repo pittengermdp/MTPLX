@@ -22,7 +22,7 @@ use mtplx_mlx::mlx_rs::{Array, ArrayElement, Dtype};
 use mtplx_qwen4::{Checkpoint, DraftRing, NamedArray, Positional};
 use serde::{Deserialize, Serialize};
 
-use crate::bank::{Payload, Saved};
+use crate::bank::{Payload, Saved, inexact_positions};
 use crate::{Engine, Error, Result};
 
 /// Rows of a token-axis block on disk: consecutive turns share every block
@@ -202,7 +202,7 @@ impl Cold {
                                 tokens: info.tokens.clone(),
                                 prompt_len: info.prompt_len,
                                 checkpoints: payload.positions(),
-                                inexact: Vec::new(),
+                                inexact: inexact_positions(&payload.checkpoints),
                                 identity: info.identity.clone(),
                                 session_id: info.session_id.clone(),
                             },
@@ -245,9 +245,9 @@ impl Cold {
     }
 
     /// Ask the store for `prompt`, beyond `floor` (where RAM would resume):
-    /// the entry's payload and position, or the store's reason. The engine
-    /// thread never waits for the writer: a store it holds is skipped
-    /// (`ssd_busy`, counted in [`SsdStats::busy_skips`]).
+    /// the entry's payload and position, and whether the restore is exact, or
+    /// the store's reason. The engine thread never waits for the writer: a
+    /// store it holds is skipped (`ssd_busy`, counted in [`SsdStats::busy_skips`]).
     pub(crate) fn lookup(
         &mut self,
         engine: &Engine,
@@ -255,7 +255,7 @@ impl Cold {
         identity: &Identity,
         grid: Grid,
         floor: usize,
-    ) -> std::result::Result<(Payload, usize), String> {
+    ) -> std::result::Result<(Payload, usize, bool), String> {
         if self.write_only {
             return Err("ssd_cache_write_only".to_owned());
         }
@@ -267,8 +267,13 @@ impl Cold {
                 return Err("ssd_busy".to_owned());
             }
         };
-        let (id, position) = match store.lookup(prompt, identity, grid, floor) {
-            SsdLookup::Hit { id, position, .. } => (id, position),
+        let (id, position, exact) = match store.lookup(prompt, identity, grid, floor) {
+            SsdLookup::Hit {
+                id,
+                position,
+                exact,
+                ..
+            } => (id, position, exact),
             SsdLookup::Miss(reason) => return Err(reason.to_owned()),
         };
         let loaded = store.load(&id, unix_now());
@@ -284,7 +289,7 @@ impl Cold {
             reason
         })?;
         self.hits += 1;
-        Ok((payload, position))
+        Ok((payload, position, exact))
     }
 
     /// The tier's numbers now.
@@ -363,6 +368,7 @@ fn renamed(prefix: &str, named: NamedArray) -> NamedArray {
 fn payload_of(engine: &Engine, loaded: LoadedEntry) -> Result<Payload> {
     let layers = engine.model.config().text.num_hidden_layers;
     let positions = loaded.meta.checkpoints.clone();
+    let inexact = loaded.meta.inexact.clone();
     let rows = i32::try_from(positions.iter().copied().max().unwrap_or(0))
         .map_err(|_| Error::Request("an entry past i32 rows".into()))?;
     let mut checkpoint_maps: BTreeMap<usize, BTreeMap<String, Array>> = BTreeMap::new();
@@ -402,6 +408,7 @@ fn payload_of(engine: &Engine, loaded: LoadedEntry) -> Result<Payload> {
         checkpoints.push(Saved {
             checkpoint: Checkpoint::from_arrays(at, layers, arrays)?,
             hidden: hidden.remove(&position),
+            exact: !inexact.contains(&position),
         });
     }
     let ring = if ring.is_empty() {

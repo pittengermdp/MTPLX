@@ -325,6 +325,25 @@ fn update(status: &RwLock<EngineStatus>, change: impl FnOnce(&mut EngineStatus))
     }
 }
 
+/// Whether every lane records its top-5 logits (`Generation::trace`): the
+/// `MTPLX_RS_LANE_TRACE` switch, for diagnostics.
+fn lane_trace() -> bool {
+    static TRACE: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+        trace_switch(std::env::var("MTPLX_RS_LANE_TRACE").ok().as_deref())
+    });
+    *TRACE
+}
+
+/// On only for `1`, `true`, `yes` or `on` (any case, spaces trimmed).
+fn trace_switch(raw: Option<&str>) -> bool {
+    raw.is_some_and(|raw| {
+        matches!(
+            raw.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes" | "on"
+        )
+    })
+}
+
 fn run(
     pack: &std::path::Path,
     tokenizer: Arc<Tokenizer>,
@@ -591,7 +610,7 @@ impl<'a> Serving<'a> {
                     &request.prompt,
                     request.max_tokens,
                     stop_ids,
-                    false,
+                    lane_trace(),
                     mode,
                     banking,
                 )
@@ -652,11 +671,13 @@ impl<'a> Serving<'a> {
             LaneMode::Mtp(_) => Needs::Head,
             LaneMode::Block(_) => Needs::Ring,
         };
+        let inexact = bank.inexact();
         let (restore, outcome) = bank.lookup(self.engine, prompt, &key, needs);
         (
             Banking {
                 restore,
                 keep: true,
+                inexact,
             },
             Some((key, outcome)),
         )
@@ -872,5 +893,23 @@ fn cancelled_before_start() -> Generation {
         speculation: None,
         first_token_logprobs: None,
         session: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn trace_switch_is_off_unless_set_on() {
+        assert!(!trace_switch(None));
+        assert!(!trace_switch(Some("")));
+        assert!(!trace_switch(Some("0")));
+        assert!(!trace_switch(Some("off")));
+        assert!(!trace_switch(Some("no")));
+        assert!(trace_switch(Some("1")));
+        assert!(trace_switch(Some(" TRUE ")));
+        assert!(trace_switch(Some("yes")));
+        assert!(trace_switch(Some("on")));
     }
 }
