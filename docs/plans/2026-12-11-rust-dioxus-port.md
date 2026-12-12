@@ -675,10 +675,87 @@ Python's `_decode_batched_mtp` drafts one K for every lane and verifies `[B, 1 +
 cutting each lane's emitted tokens to its budget afterwards. The port keeps each lane's
 own k, so a lane's caches after the round are its solo caches; the price is the padded
 rows, none when every lane drafts the full depth. A lane whose context has no room for
-the padded rows (within a round of the 2,048 limit) runs its solo round, as do the
+the padded rows (within a round of the context limit) runs its solo round, as do the
 lanes of a round with fewer than two MTP lanes. The commit's head history stays per
 lane: it waits on nothing. `/health` and the concurrency report count
 `batched_mtp_rounds`.
+
+## 5d. Phase 3b design
+
+### Stage 1 as built: the eager QSA oracle
+
+Each full-attention layer loads its QSA indexer (`qsa.rs`, `QsaIndexer`) when the pack
+carries `self_attn.indexer.*`: the ten trunk layers and the MTP head's layer, which
+Python builds as a full-attention `DecoderLayer` with its own indexer and `QSACache`, so
+the head's drafts select past the budget as the trunk does. (Layer 0, a GDN layer, also
+carries indexer tensors; neither runtime builds attention there, so both leave them
+unread.) A forward projects `index_qk_proj` once, splits the four 128-wide query heads
+from the one key head, and per sequence: RMS-norms the queries and rotates their first
+64 dims at their positions (the attention's own `inv_freq`); writes the keys at their
+absolute positions; pools each block of four keys it completes (float32 mean,
+`k_layernorm`, RoPE at the block's first position); and selects. While `T // 4 <= 512`
+the selection is dense and attention runs as before. Past that, `_select_eager`'s
+expression gives one boolean mask `[1, 1, S, T]` for the SDPA: float32 scores of the
+queries against the pooled blocks, relu-summed over the heads and scaled by
+`1/sqrt(128)`, invisible blocks at `-inf` and the `1e-12 * block` tie-break,
+`argpartition` for the 512 best, those blocks' tokens plus the query's open tail,
+causal. The indexer's state (`QsaCache`: raw keys, pooled blocks, their count and the
+float32 transposed mirror the scores read) lives in the layer's `KvCache`, grows as
+`QSACache` grows (step 256, doubling) and keeps the mirror in Python's layout. Its
+lengths follow the KV offset: each call clamps the pooled count to `offset / 4`, so a
+trimmed cache (a rejected draft, a failed forward) pools its blocks again from the keys
+the next forward rewrites, bit for bit the blocks it had.
+
+The selection keeps phase 2's rule that verify rows equal decode rows. Under `RowStable`
+a forward of several rows takes, row by row, the steps a one-token decode at that row's
+position takes: it writes the row's key, pools the block the row completes, and selects
+with the row's own query against the blocks visible to it (a mask over `p + 1` keys, or
+none while that decode is dense). The cache so passes through the very states a run of
+decodes would, its buffer growths and the mirror's layout included, and each row then
+attends alone with its mask. Without the mode (prefill chunks, the stock verify) the
+rows share one selection, as Python's do. A lanes forward projects the indexer for every
+lane at once and selects per lane, so each lane's selection is its solo selection.
+
+The engine's context limit is `MTPLX_CONTEXT_LIMIT` (default 32,768, capped at the
+pack's `max_position_embeddings`, 1,048,576); a malformed value fails the load. The port
+has no memory-priced admission yet, so the default stays where the parity cases reach.
+`stock.env` adds `MTPLX_QWEN4_QSA_POOLED_DIRECT=0` (a Metal scorer from 4,096 blocks)
+and `MTPLX_QSA_PREFILL=0` (the sparse prefill lane) to keep Python on the eager
+selector, and pins Python's prefill to the port's schedule: on the stock arm `_prefill`
+ran the whole prompt body in one forward, while the port runs it in 2,048-row chunks.
+That changes every call shape past the first chunk and the mirror's layout history, so
+`MTPLX_SUSTAINED_PREFILL=1` with `MTPLX_PREFILL_CHUNK_SIZE=2048` (an explicit width,
+which also stops tail coalescing) gives Python the same chunks, and
+`MTPLX_QWEN4_PREFILL_DENSE_ROW_SLICE=0` keeps its dense prefill attention one call
+whatever memory is free. A body of 2,048 tokens or fewer runs one chunk either way, so
+the phase 1 and 2 cases are unchanged. `stock-mtp.env` turns the chunking off again, and
+Python's one-forward MTP prefill refuses prompts of 16,384 tokens or more, so long MTP
+runs are checked against the port's own one-token runs. Past 131,072 tokens Python's MTP
+draft attends to the last 8,192 keys only (`MTPLX_QWEN4_MTP_ATTN_WINDOW`) and skips the
+head's block scoring; the port's draft selects over the whole context there, so its
+drafts (not its tokens: the trunk verifies them) may differ from Python's above 128K.
+Unit tests check the mask against a host-built reference (top blocks by relu-summed
+score, tail, causal, no row seeing past its position), the dense-to-sparse step at 2,052
+keys at the pack's budget, repooling after a trim, the per-row masks and the cache's
+buffers (values and layout) under `RowStable` against stepped decodes, crossing into the
+sparse regime and across the pooled buffers' first growth, a row-stable sparse verify's
+attention output against stepped one-token forwards, and lanes against each lane's own
+forward for a decode round and a row-stable verify round, bit for bit. The host
+reference prepares its own queries and pools its own blocks from the projected keys
+(bf16 rounding emulated), with distinct random norm weights, so a swapped or dropped
+norm fails it.
+
+The indexer keeps one sequence per cache: a forward of several sequences in one cache is
+refused (they go through the lanes path, a cache each). The MTP head takes its prompt
+history in one forward whose output is dropped; the engine evaluates only the head's
+cache arrays, which do not depend on the selection, so that forward's mask and attention
+(a `[T, T]` plane at 22K) are built lazily and never computed. Python does not build
+them at all (`_QSA_HISTORY_ONLY`). Anything that comes to evaluate that output must skip
+the selection first.
+
+Python's fast paths (pooled-direct and NAX scorers, fused and compiled indexers, gather,
+flash and the sparse prefill lane) are phase 5's QSA lanes.
+
 ## 6. Operating rules for the port
 
 - Parity runs load one extra copy of a model on MP-M5 at a time, only with the user's
