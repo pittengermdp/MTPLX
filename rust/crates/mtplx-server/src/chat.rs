@@ -15,19 +15,20 @@ use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Response};
-use mtplx_api::chat::{ChatMeta, Message, Timings, Usage};
+use mtplx_api::chat::{ChatMeta, Message};
 use mtplx_api::encode::{
-    Totals, chat_chunk, chat_completion, chat_final_chunk, chat_role_chunk, content_delta,
-    reasoning_delta,
+    chat_chunk, chat_completion, chat_final_chunk, chat_role_chunk, content_delta, reasoning_delta,
+    tool_call_arguments_delta, tool_call_start_delta,
 };
 use mtplx_api::reasoning::{py_strip, strip_reasoning_from_content, strip_template_sentinels};
 use mtplx_api::request::{ChatParams, effort_error};
 use mtplx_api::sse::SseFrame;
+use mtplx_api::tools::{ToolSpecs, extract_with_thinking, parse_tool_calls};
 use mtplx_api::{ApiError, ids};
 use mtplx_pack::{ChatOptions, resolve_effort, split_reasoning};
 use serde_json::Value;
 
-use crate::generate::{self, Ended, Job, Relay, Step};
+use crate::generate::{self, Job, Relay, Step, logprobs_unserved, totals};
 use crate::http::{self, error_response, event_stream, json_body};
 use crate::{AppState, Delta, DeltaDecoder, Part, request_priority};
 
@@ -40,12 +41,15 @@ struct Prepared {
     thinking_open: bool,
     /// The resolved effort is not `off`.
     thinking: bool,
-    tools: Vec<Value>,
+    tools: ToolSpecs,
 }
 
 fn prepare(state: &AppState, headers: &HeaderMap, bytes: &[u8]) -> Result<Prepared, ApiError> {
     let body = json_body(bytes)?;
     let params = ChatParams::parse(&body)?;
+    if params.logprobs_top_k.is_some() {
+        return Err(logprobs_unserved());
+    }
     let effort = params.reasoning_effort.as_ref().map(|value| {
         value
             .as_str()
@@ -86,7 +90,11 @@ fn prepare(state: &AppState, headers: &HeaderMap, bytes: &[u8]) -> Result<Prepar
         stop: params.stop,
         thinking_open: encoded.thinking_open,
         thinking: encoded.effort.level != "off",
-        tools: params.tools,
+        tools: if params.tool_choice.as_ref().and_then(Value::as_str) == Some("none") {
+            ToolSpecs::default()
+        } else {
+            ToolSpecs::new(&params.tools)
+        },
     })
 }
 
@@ -117,6 +125,11 @@ pub async fn chat_completions(
         prepared.stop,
     );
     let relay = Relay::new(run, decoder);
+    let relay = if prepared.stream && !prepared.tools.is_empty() {
+        relay.with_tool_blocks()
+    } else {
+        relay
+    };
     let answer = Answer {
         state,
         meta,
@@ -172,51 +185,10 @@ struct Answer {
     prompt_tokens: usize,
     thinking_open: bool,
     thinking: bool,
-    tools: Vec<Value>,
+    tools: ToolSpecs,
 }
 
 impl Answer {
-    fn totals(
-        &self,
-        ended: &Ended,
-        completion_tokens: usize,
-        reasoning_tokens: Option<usize>,
-    ) -> Totals {
-        // Python's stop-string path reports neither cache nor reasoning
-        // counts, and zero times.
-        let usage = Usage {
-            prompt_tokens: self.prompt_tokens,
-            completion_tokens,
-            cached_tokens: (!ended.stop_string).then_some(0),
-            reasoning_tokens: if ended.stop_string {
-                None
-            } else {
-                reasoning_tokens
-            },
-        };
-        let timings = Timings {
-            prompt_n: self.prompt_tokens,
-            predicted_n: completion_tokens,
-            prompt_seconds: if ended.stop_string {
-                0.0
-            } else {
-                ended.prefill_seconds
-            },
-            decode_seconds: if ended.stop_string {
-                0.0
-            } else {
-                ended.decode_seconds
-            },
-            draft_n: ended.drafted,
-            draft_n_accepted: ended.accepted,
-        };
-        Totals {
-            usage: usage.to_openai(),
-            stats: ended.stats.clone(),
-            timings: timings.to_json(),
-        }
-    }
-
     fn stream(self, mut relay: Relay) -> Response {
         let (frames, response) = event_stream();
         tokio::spawn(async move {
@@ -225,6 +197,7 @@ impl Answer {
             }
             let mut reasoning = Trim::default();
             let mut content = Trim::default();
+            let mut calls = 0;
             let ended = loop {
                 // A client that goes away ends the relay, and with it the
                 // generation, at once: during a prefill no event would come
@@ -236,6 +209,34 @@ impl Answer {
                 let (deltas, ended) = match step {
                     Step::Deltas(deltas) => (deltas, None),
                     Step::Finished(deltas, ended) => (deltas, Some(ended)),
+                    Step::ToolBlock(text) => {
+                        let extraction = parse_tool_calls(&text, &self.tools);
+                        if extraction.calls.is_empty() {
+                            // Malformed markup stays content.
+                            (
+                                vec![Delta {
+                                    part: Part::Content,
+                                    text,
+                                }],
+                                None,
+                            )
+                        } else {
+                            for call in extraction.calls {
+                                let index = calls;
+                                calls += 1;
+                                let start =
+                                    tool_call_start_delta(index, &ids::tool_call_id(), &call.name);
+                                let arguments = tool_call_arguments_delta(index, &call.arguments);
+                                for delta in [start, arguments] {
+                                    let chunk = chat_chunk(&self.meta, delta);
+                                    if !http::send(&frames, &SseFrame::json(&chunk)).await {
+                                        return;
+                                    }
+                                }
+                            }
+                            continue;
+                        }
+                    }
                     Step::Failed(message) => {
                         let error = ApiError::server(message).with_kind("server_error");
                         http::send(&frames, &SseFrame::json(&error.body())).await;
@@ -264,8 +265,18 @@ impl Answer {
                 }
             };
             let reasoning_tokens = Some(relay.decoder().reasoning_tokens());
-            let totals = self.totals(&ended, relay.completion_tokens(), reasoning_tokens);
-            let last = chat_final_chunk(&self.meta, ended.reason, totals);
+            let totals = totals(
+                self.prompt_tokens,
+                &ended,
+                relay.completion_tokens(),
+                reasoning_tokens,
+            );
+            let reason = if calls > 0 && ended.reason != "length" {
+                "tool_calls"
+            } else {
+                ended.reason
+            };
+            let last = chat_final_chunk(&self.meta, reason, totals);
             if http::send(&frames, &SseFrame::json(&last)).await {
                 http::send(&frames, &SseFrame::done()).await;
             }
@@ -278,6 +289,8 @@ impl Answer {
         let ended = loop {
             let (deltas, ended) = match relay.next().await {
                 Step::Deltas(deltas) => (deltas, None),
+                // Only a stream cuts tool-call blocks out.
+                Step::ToolBlock(_) => (Vec::new(), None),
                 Step::Finished(deltas, ended) => (deltas, Some(ended)),
                 Step::Failed(message) => {
                     return error_response(&ApiError::server(message).with_kind("server_error"));
@@ -313,7 +326,12 @@ impl Answer {
         if !message.tool_calls.is_empty() && reason != "length" {
             reason = "tool_calls";
         }
-        let totals = self.totals(&ended, relay.completion_tokens(), reasoning_tokens);
+        let totals = totals(
+            self.prompt_tokens,
+            &ended,
+            relay.completion_tokens(),
+            reasoning_tokens,
+        );
         Json(chat_completion(
             &self.meta,
             message.to_openai(),
@@ -326,9 +344,28 @@ impl Answer {
 
     /// `_nonstream_chat_message_parts`: the raw text, its template
     /// sentinels removed, split at the thought's close when thinking is on
-    /// and the text shows a thought; else every thinking tag removed.
+    /// and the text shows a thought; else every thinking tag removed. With
+    /// tools, the calls are read from the content, else from the reasoning
+    /// (`omlx_extract_tool_calls_with_thinking`); a message with calls
+    /// carries no reasoning, as the bridge's does not.
     fn split(&self, raw: &str) -> Message {
         let raw = strip_template_sentinels(raw);
+        if !self.tools.is_empty() {
+            let (reasoning, content) = if self.thinking {
+                let parts = split_reasoning(&raw);
+                (parts.reasoning, parts.content)
+            } else {
+                (String::new(), strip_reasoning_from_content(&raw))
+            };
+            let extraction = extract_with_thinking(&reasoning, &content, &self.tools);
+            if !extraction.calls.is_empty() {
+                return Message {
+                    reasoning: String::new(),
+                    content: py_strip(&extraction.content).to_owned(),
+                    tool_calls: extraction.calls,
+                };
+            }
+        }
         let shows_thought = self.thinking_open || raw.contains("think>");
         let (reasoning, content) = if self.thinking && shows_thought {
             let parts = split_reasoning(&raw);
@@ -336,27 +373,12 @@ impl Answer {
         } else {
             (String::new(), strip_reasoning_from_content(&raw))
         };
-        let (content, tool_calls) = extract_tool_calls(content, &self.tools);
         Message {
-            // The bridge's tool-call message carries no reasoning.
-            reasoning: if tool_calls.is_empty() {
-                reasoning
-            } else {
-                String::new()
-            },
+            reasoning,
             content,
-            tool_calls,
+            tool_calls: Vec::new(),
         }
     }
-}
-
-/// The tool calls in `content` and the text left around them. The parsers
-/// are not ported yet: every request keeps its markup as content.
-fn extract_tool_calls(
-    content: String,
-    _tools: &[Value],
-) -> (String, Vec<mtplx_api::chat::ToolCall>) {
-    (content, Vec::new())
 }
 
 #[cfg(test)]

@@ -30,12 +30,6 @@ use tokenizers::Tokenizer;
 /// Cases the Rust server does not answer as Python does yet. The test fails
 /// when one of them passes, so the list only shrinks.
 const KNOWN_GAPS: &[&str] = &[
-    "chat-tools",
-    "chat-tools-stream",
-    "chat-tools-typed",
-    "chat-tools-typed-stream",
-    "chat-tools-thinking",
-    "chat-tools-thinking-stream",
     "chat-logprobs",
     "cmpl-string",
     "cmpl-string-stream",

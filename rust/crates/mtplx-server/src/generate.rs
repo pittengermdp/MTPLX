@@ -2,11 +2,13 @@
 //! chat, completions, Responses and Messages routes share.
 
 use mtplx_api::ApiError;
+use mtplx_api::chat::{Timings, Usage};
+use mtplx_api::encode::Totals;
 use mtplx_engine::{Event, FinishReason, Generation, Priority, Request, SamplingParams};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
-use crate::{AppState, Delta, DeltaDecoder, TextEnd};
+use crate::{AppState, Delta, DeltaDecoder, Part, TextEnd};
 
 /// One generation to run.
 pub struct Job {
@@ -119,6 +121,48 @@ impl Ended {
     }
 }
 
+/// The closing `usage`, `mtplx_stats` and `timings` of a chat or
+/// completions answer. Python's stop-string path reports neither the cache
+/// nor the reasoning count, and zero times.
+#[must_use]
+pub fn totals(
+    prompt_tokens: usize,
+    ended: &Ended,
+    completion_tokens: usize,
+    reasoning_tokens: Option<usize>,
+) -> Totals {
+    let timed = |seconds: f64| if ended.stop_string { 0.0 } else { seconds };
+    let usage = Usage {
+        prompt_tokens,
+        completion_tokens,
+        cached_tokens: (!ended.stop_string).then_some(0),
+        reasoning_tokens: reasoning_tokens.filter(|_| !ended.stop_string),
+    };
+    let timings = Timings {
+        prompt_n: prompt_tokens,
+        predicted_n: completion_tokens,
+        prompt_seconds: timed(ended.prefill_seconds),
+        decode_seconds: timed(ended.decode_seconds),
+        draft_n: ended.drafted,
+        draft_n_accepted: ended.accepted,
+    };
+    Totals {
+        usage: usage.to_openai(),
+        stats: ended.stats.clone(),
+        timings: timings.to_json(),
+    }
+}
+
+/// The 501 for a logprobs request: the engine does not return logprobs
+/// yet, and a missing `logprobs` field must never pass for an answer.
+#[must_use]
+pub fn logprobs_unserved() -> ApiError {
+    ApiError::http(
+        501,
+        "logprobs are not served by the MTPLX Rust port yet; omit logprobs and top_logprobs",
+    )
+}
+
 /// What one engine event turned into.
 pub enum Step {
     /// Text the decoder released.
@@ -127,6 +171,17 @@ pub enum Step {
     Finished(Vec<Delta>, Ended),
     /// The engine failed the request.
     Failed(String),
+    /// A `<tool_call>` block closed: its text, markup included.
+    ToolBlock(String),
+}
+
+/// The ids that open and close a tool-call block, when the relay cuts them
+/// out of the text.
+struct ToolBlocks {
+    open: u32,
+    close: u32,
+    /// The ids of the block being generated, from its open tag.
+    current: Option<Vec<u32>>,
 }
 
 /// Carries one generation's events through its decoder.
@@ -134,6 +189,7 @@ pub struct Relay {
     run: Run,
     decoder: DeltaDecoder,
     ids: Vec<i64>,
+    tool_blocks: Option<ToolBlocks>,
 }
 
 impl Relay {
@@ -144,7 +200,54 @@ impl Relay {
             run,
             decoder,
             ids: Vec::new(),
+            tool_blocks: None,
         }
+    }
+
+    /// Cut `<tool_call>` blocks out of the text: each comes back whole as a
+    /// [`Step::ToolBlock`] when it closes. A tokenizer without the two tags
+    /// leaves the text as it is.
+    #[must_use]
+    pub fn with_tool_blocks(mut self) -> Self {
+        let tokenizer = self.decoder.tokenizer();
+        if let (Some(open), Some(close)) = (
+            tokenizer.token_to_id("<tool_call>"),
+            tokenizer.token_to_id("</tool_call>"),
+        ) {
+            self.tool_blocks = Some(ToolBlocks {
+                open,
+                close,
+                current: None,
+            });
+        }
+        self
+    }
+
+    /// A tool-call block's ids, or the id that opens one, as a step.
+    fn tool_step(&mut self, id: i64) -> Option<Step> {
+        let blocks = self.tool_blocks.as_mut()?;
+        let id = u32::try_from(id).ok()?;
+        if let Some(current) = blocks.current.as_mut() {
+            current.push(id);
+            if id != blocks.close {
+                return Some(Step::Deltas(Vec::new()));
+            }
+            let ids = blocks.current.take().unwrap_or_default();
+            let text = self
+                .decoder
+                .tokenizer()
+                .decode(&ids, false)
+                .unwrap_or_default();
+            return Some(Step::ToolBlock(text));
+        }
+        if id == blocks.open {
+            blocks.current = Some(vec![id]);
+            // The decoder sees the open tag: it ends a thought, and as a
+            // special token it adds no text.
+            let (deltas, _) = self.decoder.push(i64::from(id));
+            return Some(Step::Deltas(deltas));
+        }
+        None
     }
 
     /// The next step. A stop string cancels the generation.
@@ -152,6 +255,9 @@ impl Relay {
         match self.run.next().await {
             Some(Event::Token(id)) => {
                 self.ids.push(id);
+                if let Some(step) = self.tool_step(id) {
+                    return step;
+                }
                 let (deltas, end) = self.decoder.push(id);
                 if end == TextEnd::StopString {
                     self.run.cancel();
@@ -161,7 +267,20 @@ impl Relay {
                 }
             }
             Some(Event::Done(generation)) => {
-                Step::Finished(self.decoder.finish(), Ended::from_generation(&generation))
+                let mut deltas = self.decoder.finish();
+                // A block the generation never closed stays content.
+                if let Some(ids) = self.tool_blocks.as_mut().and_then(|b| b.current.take()) {
+                    let text = self
+                        .decoder
+                        .tokenizer()
+                        .decode(&ids, false)
+                        .unwrap_or_default();
+                    deltas.push(Delta {
+                        part: Part::Content,
+                        text,
+                    });
+                }
+                Step::Finished(deltas, Ended::from_generation(&generation))
             }
             Some(Event::Failed(message)) => Step::Failed(message),
             None => Step::Failed("the engine dropped the request".into()),
