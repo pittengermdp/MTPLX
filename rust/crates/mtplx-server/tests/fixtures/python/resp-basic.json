@@ -1,0 +1,140 @@
+{
+ "name": "resp-basic",
+ "request": {
+  "method": "POST",
+  "path": "/v1/responses",
+  "body": {
+   "input": "Name two oceans.",
+   "max_output_tokens": 400,
+   "temperature": 0,
+   "reasoning": {
+    "effort": "low"
+   }
+  }
+ },
+ "response": {
+  "status": 200,
+  "headers": {
+   "content-type": "application/json"
+  },
+  "body": {
+   "id": "resp_87ecfb401af24e7894c38e70acf9dd17",
+   "object": "response",
+   "created_at": 1797086885,
+   "status": "completed",
+   "error": null,
+   "incomplete_details": null,
+   "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+   "output": [
+    {
+     "id": "msg_46b8f992c16d44439efb36b2e321ff94",
+     "type": "message",
+     "status": "completed",
+     "role": "assistant",
+     "content": [
+      {
+       "type": "output_text",
+       "text": "Two oceans: the **Pacific Ocean** and the **Atlantic Ocean**.\n\n(Other options include the Indian, Southern, and Arctic Oceans.)",
+       "annotations": [],
+       "logprobs": []
+      }
+     ]
+    }
+   ],
+   "parallel_tool_calls": true,
+   "usage": {
+    "input_tokens": 26,
+    "input_tokens_details": {
+     "cached_tokens": 0,
+     "cache_write_tokens": 0
+    },
+    "output_tokens": 45,
+    "output_tokens_details": {
+     "reasoning_tokens": 14
+    },
+    "total_tokens": 71
+   },
+   "tool_choice": "auto",
+   "tools": [],
+   "instructions": null,
+   "metadata": null,
+   "temperature": 0.0,
+   "top_p": null,
+   "background": false,
+   "max_output_tokens": 400,
+   "previous_response_id": null,
+   "prompt_cache_key": null,
+   "reasoning": {
+    "effort": "low"
+   },
+   "service_tier": null,
+   "text": null,
+   "user": null,
+   "completed_at": 1797086887.3549702
+  }
+ },
+ "raw": {
+  "chat_request": {
+   "model": null,
+   "messages": [
+    {
+     "role": "user",
+     "content": "Name two oceans."
+    }
+   ],
+   "max_tokens": 400,
+   "temperature": 0.0,
+   "top_p": null,
+   "top_k": null,
+   "presence_penalty": null,
+   "frequency_penalty": null,
+   "seed": null,
+   "stop": null,
+   "stream": false,
+   "tools": null,
+   "tool_choice": null,
+   "parallel_tool_calls": true,
+   "response_format": null,
+   "metadata": {
+    "responses_reasoning_effort_requested": "low",
+    "allow_client_controls": true
+   },
+   "user": null,
+   "reasoning_effort": "low",
+   "suppress_stats_footer": true
+  },
+  "prompt_ids": [
+   248045,
+   8678,
+   198,
+   24342,
+   286,
+   4879,
+   369,
+   716,
+   310,
+   3238,
+   13,
+   248046,
+   198,
+   248045,
+   846,
+   198,
+   657,
+   1330,
+   51393,
+   13,
+   248046,
+   198,
+   248045,
+   74455,
+   198,
+   248068
+  ],
+  "text": "The user asks a simple question: name two oceans. Just answer.</think>Two oceans: the **Pacific Ocean** and the **Atlantic Ocean**.\n\n(Other options include the Indian, Southern, and Arctic Oceans.)",
+  "finish_reason": "stop",
+  "logprobs": null,
+  "completion_tokens": 45,
+  "python_prompt_tokens": 26
+ }
+}

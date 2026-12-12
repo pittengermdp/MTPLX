@@ -1,0 +1,22 @@
+{
+ "name": "chat-bad-json",
+ "request": {
+  "method": "POST",
+  "path": "/v1/chat/completions",
+  "raw_body": "{\"messages\": ["
+ },
+ "response": {
+  "status": 422,
+  "headers": {
+   "content-type": "application/json"
+  },
+  "body": {
+   "error": {
+    "message": "JSON decode error",
+    "type": "invalid_request_error",
+    "code": "request_validation_error",
+    "param": "body.14"
+   }
+  }
+ }
+}

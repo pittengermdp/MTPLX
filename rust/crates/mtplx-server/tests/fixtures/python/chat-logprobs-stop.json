@@ -1,0 +1,34 @@
+{
+ "name": "chat-logprobs-stop",
+ "request": {
+  "method": "POST",
+  "path": "/v1/chat/completions",
+  "body": {
+   "messages": [
+    {
+     "role": "user",
+     "content": "Hi"
+    }
+   ],
+   "max_tokens": 1,
+   "logprobs": true,
+   "stop": [
+    "x"
+   ]
+  }
+ },
+ "response": {
+  "status": 400,
+  "headers": {
+   "content-type": "application/json"
+  },
+  "body": {
+   "error": {
+    "message": "logprobs cannot be combined with stop sequences; omit stop",
+    "type": "invalid_request_error",
+    "code": "HTTPException",
+    "param": null
+   }
+  }
+ }
+}

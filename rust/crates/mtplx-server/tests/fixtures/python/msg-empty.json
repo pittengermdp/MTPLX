@@ -1,0 +1,26 @@
+{
+ "name": "msg-empty",
+ "request": {
+  "method": "POST",
+  "path": "/v1/messages",
+  "body": {
+   "model": "x",
+   "max_tokens": 16,
+   "messages": []
+  }
+ },
+ "response": {
+  "status": 400,
+  "headers": {
+   "content-type": "application/json"
+  },
+  "body": {
+   "error": {
+    "message": "messages must not be empty",
+    "type": "invalid_request_error",
+    "code": "HTTPException",
+    "param": null
+   }
+  }
+ }
+}

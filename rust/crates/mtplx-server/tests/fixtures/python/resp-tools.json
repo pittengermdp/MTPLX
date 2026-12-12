@@ -1,0 +1,338 @@
+{
+ "name": "resp-tools",
+ "request": {
+  "method": "POST",
+  "path": "/v1/responses",
+  "body": {
+   "input": "What is the weather in Tokyo?",
+   "tools": [
+    {
+     "type": "function",
+     "name": "get_weather",
+     "description": "Get the current weather for a city.",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "city": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "city"
+      ]
+     }
+    }
+   ],
+   "max_output_tokens": 128,
+   "temperature": 0,
+   "reasoning": {
+    "effort": "off"
+   }
+  }
+ },
+ "response": {
+  "status": 200,
+  "headers": {
+   "content-type": "application/json"
+  },
+  "body": {
+   "id": "resp_dd775241c3024a41ada930524aad0419",
+   "object": "response",
+   "created_at": 1797087134,
+   "status": "completed",
+   "error": null,
+   "incomplete_details": null,
+   "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+   "output": [
+    {
+     "id": "fc_4348daf6181f410c9290821a0c954fdc",
+     "type": "function_call",
+     "status": "completed",
+     "call_id": "call_77bf6246",
+     "name": "get_weather",
+     "arguments": "{\"city\":\"Tokyo\"}"
+    }
+   ],
+   "parallel_tool_calls": true,
+   "usage": {
+    "input_tokens": 175,
+    "input_tokens_details": {
+     "cached_tokens": 175,
+     "cache_write_tokens": 0
+    },
+    "output_tokens": 27,
+    "output_tokens_details": {
+     "reasoning_tokens": 0
+    },
+    "total_tokens": 202
+   },
+   "tool_choice": "auto",
+   "tools": [
+    {
+     "type": "function",
+     "name": "get_weather",
+     "description": "Get the current weather for a city.",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "city": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "city"
+      ]
+     }
+    }
+   ],
+   "instructions": null,
+   "metadata": null,
+   "temperature": 0.0,
+   "top_p": null,
+   "background": false,
+   "max_output_tokens": 128,
+   "previous_response_id": null,
+   "prompt_cache_key": null,
+   "reasoning": {
+    "effort": "off"
+   },
+   "service_tier": null,
+   "text": null,
+   "user": null,
+   "completed_at": 1797087135.5366468
+  }
+ },
+ "raw": {
+  "chat_request": {
+   "model": null,
+   "messages": [
+    {
+     "role": "user",
+     "content": "What is the weather in Tokyo?"
+    }
+   ],
+   "max_tokens": 128,
+   "temperature": 0.0,
+   "top_p": null,
+   "top_k": null,
+   "presence_penalty": null,
+   "frequency_penalty": null,
+   "seed": null,
+   "stop": null,
+   "stream": false,
+   "tools": [
+    {
+     "type": "function",
+     "function": {
+      "name": "get_weather",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "city": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "city"
+       ]
+      },
+      "description": "Get the current weather for a city."
+     }
+    }
+   ],
+   "tool_choice": null,
+   "parallel_tool_calls": true,
+   "response_format": null,
+   "metadata": {
+    "responses_reasoning_effort_requested": "off",
+    "allow_client_controls": true
+   },
+   "user": null,
+   "reasoning_effort": "off",
+   "enable_thinking": false,
+   "suppress_stats_footer": true
+  },
+  "prompt_ids": [
+   248045,
+   8678,
+   198,
+   24342,
+   286,
+   4879,
+   369,
+   716,
+   310,
+   974,
+   13,
+   271,
+   2,
+   13455,
+   271,
+   2523,
+   1189,
+   1562,
+   799,
+   466,
+   777,
+   5568,
+   310,
+   7543,
+   440,
+   279,
+   1156,
+   3134,
+   13,
+   271,
+   2523,
+   513,
+   3766,
+   440,
+   709,
+   31548,
+   2785,
+   361,
+   15449,
+   1419,
+   15449,
+   29,
+   11535,
+   9212,
+   25,
+   198,
+   27,
+   15449,
+   29,
+   198,
+   4754,
+   1628,
+   763,
+   5046,
+   4532,
+   763,
+   328,
+   1882,
+   279,
+   1428,
+   8831,
+   364,
+   264,
+   3177,
+   10152,
+   328,
+   591,
+   763,
+   328,
+   447,
+   67017,
+   487,
+   328,
+   13390,
+   763,
+   5046,
+   12811,
+   763,
+   5046,
+   8656,
+   763,
+   5046,
+   1267,
+   763,
+   328,
+   889,
+   8934,
+   2069,
+   328,
+   6081,
+   763,
+   4241,
+   8656,
+   7664,
+   328,
+   1267,
+   763,
+   328,
+   1640,
+   8934,
+   2069,
+   328,
+   1267,
+   763,
+   328,
+   1628,
+   8934,
+   198,
+   510,
+   15449,
+   29,
+   271,
+   2592,
+   488,
+   4992,
+   310,
+   1562,
+   264,
+   709,
+   11,
+   958,
+   6681,
+   411,
+   3443,
+   25,
+   198,
+   248058,
+   198,
+   27,
+   1628,
+   1126,
+   1628,
+   11163,
+   13118,
+   198,
+   27,
+   15704,
+   1126,
+   15704,
+   11163,
+   13118,
+   198,
+   90,
+   15704,
+   18509,
+   92,
+   198,
+   510,
+   15704,
+   29,
+   198,
+   510,
+   1628,
+   29,
+   198,
+   248059,
+   248046,
+   198,
+   248045,
+   846,
+   198,
+   3710,
+   369,
+   279,
+   8831,
+   303,
+   25358,
+   30,
+   248046,
+   198,
+   248045,
+   74455,
+   198,
+   248068,
+   248069
+  ],
+  "text": "<tool_call>\n<function=get_weather>\n<parameter=city>\nTokyo\n</parameter>\n</function>\n</tool_call>",
+  "finish_reason": "stop",
+  "logprobs": null,
+  "completion_tokens": 27,
+  "python_prompt_tokens": 175
+ }
+}

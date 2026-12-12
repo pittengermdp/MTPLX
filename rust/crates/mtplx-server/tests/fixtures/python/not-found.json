@@ -1,0 +1,16 @@
+{
+ "name": "not-found",
+ "request": {
+  "method": "GET",
+  "path": "/v1/nope"
+ },
+ "response": {
+  "status": 404,
+  "headers": {
+   "content-type": "application/json"
+  },
+  "body": {
+   "detail": "Not Found"
+  }
+ }
+}

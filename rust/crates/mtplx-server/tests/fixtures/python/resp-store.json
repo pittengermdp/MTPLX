@@ -1,0 +1,25 @@
+{
+ "name": "resp-store",
+ "request": {
+  "method": "POST",
+  "path": "/v1/responses",
+  "body": {
+   "input": "x",
+   "store": true
+  }
+ },
+ "response": {
+  "status": 400,
+  "headers": {
+   "content-type": "application/json"
+  },
+  "body": {
+   "error": {
+    "message": "Responses API: store=true is not supported; MTPLX has no Responses storage",
+    "type": "invalid_request_error",
+    "code": "HTTPException",
+    "param": null
+   }
+  }
+ }
+}

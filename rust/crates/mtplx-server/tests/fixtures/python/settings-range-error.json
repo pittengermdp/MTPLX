@@ -1,0 +1,24 @@
+{
+ "name": "settings-range-error",
+ "request": {
+  "method": "POST",
+  "path": "/v1/mtplx/settings",
+  "body": {
+   "depth": 9
+  }
+ },
+ "response": {
+  "status": 400,
+  "headers": {
+   "content-type": "application/json"
+  },
+  "body": {
+   "error": {
+    "message": "depth must be between 1 and 8",
+    "type": "invalid_request_error",
+    "code": "HTTPException",
+    "param": null
+   }
+  }
+ }
+}

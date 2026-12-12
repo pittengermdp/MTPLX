@@ -1,0 +1,29 @@
+{
+ "name": "resp-hosted-tool",
+ "request": {
+  "method": "POST",
+  "path": "/v1/responses",
+  "body": {
+   "input": "x",
+   "tools": [
+    {
+     "type": "web_search"
+    }
+   ]
+  }
+ },
+ "response": {
+  "status": 400,
+  "headers": {
+   "content-type": "application/json"
+  },
+  "body": {
+   "error": {
+    "message": "Responses API: hosted tool type(s) unavailable on local MTPLX: web_search; client-executed function and namespace tools are supported",
+    "type": "invalid_request_error",
+    "code": "HTTPException",
+    "param": null
+   }
+  }
+ }
+}

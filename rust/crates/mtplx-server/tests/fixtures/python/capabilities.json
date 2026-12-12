@@ -1,0 +1,161 @@
+{
+ "name": "capabilities",
+ "request": {
+  "method": "GET",
+  "path": "/v1/mtplx/app/capabilities"
+ },
+ "response": {
+  "status": 200,
+  "headers": {
+   "content-type": "application/json"
+  },
+  "body": {
+   "ok": true,
+   "name": "MTPLX App Backend",
+   "api_version": 1,
+   "endpoints": {
+    "health": "/health",
+    "metrics": "/metrics",
+    "sessions": "/admin/sessions",
+    "session_clear": "/admin/sessions/{session_id}/clear",
+    "cache_clear": "/admin/cache/clear",
+    "ssd_cache": "/admin/cache/ssd",
+    "ssd_cache_archive": "/admin/cache/ssd/archive",
+    "snapshot": "/v1/mtplx/snapshot",
+    "metrics_stream": "/v1/mtplx/metrics/stream",
+    "prefill_history": "/v1/mtplx/prefill_history",
+    "flight": "/v1/mtplx/flight",
+    "settings": "/v1/mtplx/settings",
+    "cancel": "/v1/mtplx/cancel/{request_id}",
+    "dashboard": "/dashboard/",
+    "app_capabilities": "/v1/mtplx/app/capabilities"
+   },
+   "mutable_settings": [
+    "managed_client_controls",
+    "reasoning",
+    "generation_mode",
+    "depth",
+    "temperature",
+    "top_p",
+    "top_k",
+    "presence_penalty",
+    "frequency_penalty",
+    "max_response_tokens",
+    "stream_interval",
+    "enable_thinking",
+    "reasoning_parser",
+    "reasoning_effort",
+    "prefill_chunk_tokens",
+    "draft_temperature",
+    "draft_top_p",
+    "draft_top_k",
+    "adaptive_policy"
+   ],
+   "restart_required_settings": [
+    "profile",
+    "model",
+    "host",
+    "port",
+    "load_mtp",
+    "verify_core",
+    "verify_strategy",
+    "scheduler_mode",
+    "batching_preset",
+    "max_active_requests",
+    "decode_batch_max",
+    "batch_wait_ms",
+    "experimental_mtp_cohorts",
+    "ram_session_cache_policy",
+    "ram_session_block_prefix_restore",
+    "ram_session_cache_max_entries",
+    "ram_session_cache_max_size",
+    "ram_session_cache_per_session_max_size",
+    "ssd_session_cache",
+    "ssd_session_cache_dir",
+    "ssd_session_cache_max_size",
+    "ssd_session_cache_min_prefix_tokens",
+    "paged_kv_quantization",
+    "context_window",
+    "api_key",
+    "compute_mode",
+    "s_mode",
+    "smode"
+   ],
+   "snapshot_interval": {
+    "default_ms": 200,
+    "min_ms": 100,
+    "max_ms": 5000,
+    "idle_min_ms": 1000,
+    "native_default_ms": 500,
+    "performance_lock_ms": 1000
+   },
+   "features": {
+    "sse_metrics": true,
+    "request_cancel": true,
+    "cache_clear": true,
+    "ssd_session_cache": true,
+    "ram_session_cache_controls": true,
+    "paged_kv_quantization": true,
+    "ssd_cache_archive": true,
+    "session_clear": true,
+    "prefill_history": true,
+    "settings_mutation": true,
+    "thermal_polling": true,
+    "dashboard_static_bundle": true,
+    "scheduler_telemetry": true,
+    "batching_policy": true,
+    "cooperative_scheduler_core": true,
+    "ar_batching_core": true,
+    "ar_batching_live": true,
+    "concurrent_mtp_ar_fallback": true,
+    "mtp_cohorts_experimental": true,
+    "mtp_cohorts_default_enabled": false,
+    "startup_ownership": true,
+    "strict_max_fan_startup": true,
+    "thermal_actual_ramp_verification": true,
+    "structured_tool_parser": true,
+    "parse_tools_at_completion": true,
+    "early_tool_cancel_default": false,
+    "hidden_generation_repair_default": false,
+    "s_mode_toggle": true,
+    "compute_mode_immutable": true,
+    "runtime_receipt_c6": true
+   },
+   "openai_bridge": {
+    "mode": "structured_tool_bridge",
+    "preserve_reasoning_content": true,
+    "preserve_tool_results": true,
+    "parse_order": [
+     "native",
+     "qwen_xml",
+     "namespaced",
+     "bracket"
+    ],
+    "malformed_tool_markup": "content_with_telemetry",
+    "early_tool_cancel_default": false,
+    "hidden_generation_repair_default": false,
+    "legacy_bridge_default": false
+   },
+   "scheduler": {
+    "modes": [
+     "serial",
+     "cooperative",
+     "ar_batch",
+     "mtp_batch",
+     "mtp_cohort_experimental"
+    ],
+    "presets": [
+     "solo",
+     "latency",
+     "agent",
+     "throughput"
+    ],
+    "v1_done_path": "path_a_solo_mtp_plus_cooperative_ar",
+    "default_ux": "coding_agents",
+    "default_policy": "solo_mtp_oracle",
+    "solo_mtp_protected": true,
+    "batched_mtp_required_for_v1": false
+   }
+  }
+ }
+}

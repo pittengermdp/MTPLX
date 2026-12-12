@@ -1,0 +1,59 @@
+# Contract fixtures for the Rust port's HTTP API
+
+The Rust server's routes are checked against what the Python server answers to
+the same requests. `cases.json` lists the requests; `record.py` sends them to a
+Python server and writes one fixture per case into
+`rust/crates/mtplx-server/tests/fixtures/python/`; the Rust contract tests replay
+them without a model.
+
+## Recording
+
+Record on MP-M5 only, under the model-load lock (`~/.mtplx/locks/m5-model-load`,
+see the port plan's operating rules), from a Python server started for the
+purpose on a spare port. Never record from the production ports 8000 or 8003:
+`record.py` refuses them.
+
+From the repository root, with `P` the Optimized-Quality pack and `PY` the
+runtime venv's Python:
+
+```bash
+P=~/.mtplx/models/Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality
+PY="$HOME/Library/Application Support/MTPLX/runtime-venv/bin/python"
+B=rust/target/debug/mtplx-rs   # cargo build -p mtplx-cli, from rust/
+
+# The stock arm (the plain MLX graph the port mirrors), AR, no stats footer.
+( set -a; . rust/tools/parity/stock.env; set +a
+  PYTHONPATH=$PWD "$PY" -P -m mtplx.server.openai --model "$P" \
+      --model-id "$(basename "$P")" --host 127.0.0.1 --port 8096 \
+      --generation-mode ar --no-stats-footer ) &
+
+# Once GET /health answers:
+PYTHONPATH=$PWD "$PY" -I rust/tools/contract/record.py \
+    --base-url http://127.0.0.1:8096 --pack "$P" --encode "$B"
+```
+
+`--only NAME ...` re-records some cases; `index.json` keeps the other cases' entries
+and lists the re-recorded ones under `rerecorded`.
+
+## What a fixture holds
+
+- `request`: the method, path and body (or the raw, invalid body) sent.
+- `response`: the status, the headers other than date, server and lengths, and
+  either the JSON `body`, a non-JSON `text`, or the server-sent event `frames`
+  in order (`{"event"?, "data"}` and `{"comment"}`; `data` is parsed JSON, or
+  the string `[DONE]`).
+- `raw`, for a case marked `raw` in `cases.json`: the chat request the route runs
+  (`/v1/responses` and `/v1/messages` translated by Python's own
+  `translate_request` and `_anthropic_to_chat_request`), its prompt ids from
+  `mtplx-rs encode`, and the text Python's `/v1/completions` generates from
+  those ids with the same token budget at temperature 0, with its finish reason
+  and token count. That text keeps `</think>` and the tool-call markup, so the
+  Rust tests can replay it through a fake backend. `python_prompt_tokens` is the
+  prompt size Python reported for the case; `record.py` exits 1 and names the
+  case when it differs from the length of the encoded ids.
+- `raw_from`: the case whose `raw` this one shares (the streaming twin of a
+  non-streaming case).
+- For a completions case marked `"raw": "self"`, `raw` is the response's own text.
+
+`index.json` names the Python commit, the pack and the recording time. Paths under
+the recording machine's home directory are written as `~`.

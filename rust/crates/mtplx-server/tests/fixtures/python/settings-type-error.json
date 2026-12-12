@@ -1,0 +1,24 @@
+{
+ "name": "settings-type-error",
+ "request": {
+  "method": "POST",
+  "path": "/v1/mtplx/settings",
+  "body": {
+   "depth": "abc"
+  }
+ },
+ "response": {
+  "status": 422,
+  "headers": {
+   "content-type": "application/json"
+  },
+  "body": {
+   "error": {
+    "message": "Input should be a valid integer, unable to parse string as an integer",
+    "type": "invalid_request_error",
+    "code": "request_validation_error",
+    "param": "body.depth"
+   }
+  }
+ }
+}
