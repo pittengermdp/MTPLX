@@ -1,0 +1,1580 @@
+{
+ "meta": {
+  "host": "MP-M5.local",
+  "device": "Apple M5 Max",
+  "architecture": "applegpu_g17s",
+  "memory_gib": 128.0,
+  "max_recommended_working_set_gib": 107.5,
+  "mlx": "0.32.2",
+  "python": "3.14.5",
+  "date": "2026-12-11T10:24:48-0600",
+  "benchmark": "decode-step-bfloat16",
+  "dtype": "bfloat16",
+  "engine_note": "engine cpu 0.4%",
+  "timing_protocol": "v2",
+  "context": 8192,
+  "active_gib": 2.68
+ },
+ "rows": [
+  {
+   "op": "identity",
+   "rows": 1,
+   "variant": "stock",
+   "logits_bits_equal": true,
+   "nodes": 6605,
+   "launch_nodes": 3525,
+   "top": [
+    [
+     "Multiply",
+     723
+    ],
+    [
+     "QuantizedMatmul",
+     391
+    ],
+    [
+     "AsType",
+     280
+    ],
+    [
+     "Sigmoid",
+     271
+    ],
+    [
+     "Matmul",
+     242
+    ],
+    [
+     "Sum",
+     221
+    ]
+   ],
+   "python_graph_build_ms": 2.52
+  },
+  {
+   "op": "identity",
+   "rows": 1,
+   "variant": "kv_step",
+   "logits_bits_equal": true,
+   "nodes": 6685,
+   "launch_nodes": 3565,
+   "top": [
+    [
+     "Multiply",
+     723
+    ],
+    [
+     "QuantizedMatmul",
+     391
+    ],
+    [
+     "AsType",
+     280
+    ],
+    [
+     "Sigmoid",
+     271
+    ],
+    [
+     "Matmul",
+     242
+    ],
+    [
+     "Sum",
+     221
+    ]
+   ],
+   "python_graph_build_ms": 2.92
+  },
+  {
+   "op": "identity",
+   "rows": 1,
+   "variant": "hc",
+   "logits_bits_equal": true,
+   "nodes": 5642,
+   "launch_nodes": 3124,
+   "top": [
+    [
+     "Multiply",
+     401
+    ],
+    [
+     "QuantizedMatmul",
+     391
+    ],
+    [
+     "AsType",
+     280
+    ],
+    [
+     "Sum",
+     221
+    ],
+    [
+     "Sigmoid",
+     191
+    ],
+    [
+     "CompiledBroadcastMultiply",
+     162
+    ]
+   ],
+   "python_graph_build_ms": 2.08
+  },
+  {
+   "op": "identity",
+   "rows": 1,
+   "variant": "attn+kv_step",
+   "logits_bits_equal": true,
+   "nodes": 6445,
+   "launch_nodes": 3395,
+   "top": [
+    [
+     "Multiply",
+     663
+    ],
+    [
+     "QuantizedMatmul",
+     391
+    ],
+    [
+     "Sigmoid",
+     261
+    ],
+    [
+     "Matmul",
+     242
+    ],
+    [
+     "Sum",
+     221
+    ],
+    [
+     "AsType",
+     210
+    ]
+   ],
+   "python_graph_build_ms": 2.46
+  },
+  {
+   "op": "identity",
+   "rows": 1,
+   "variant": "gdn",
+   "logits_bits_equal": true,
+   "nodes": 6065,
+   "launch_nodes": 3105,
+   "top": [
+    [
+     "Multiply",
+     603
+    ],
+    [
+     "QuantizedMatmul",
+     301
+    ],
+    [
+     "Matmul",
+     242
+    ],
+    [
+     "Sigmoid",
+     241
+    ],
+    [
+     "Sum",
+     221
+    ],
+    [
+     "Divide",
+     201
+    ]
+   ],
+   "python_graph_build_ms": 2.44
+  },
+  {
+   "op": "identity",
+   "rows": 1,
+   "variant": "moe",
+   "logits_bits_equal": true,
+   "nodes": 6565,
+   "launch_nodes": 3525,
+   "top": [
+    [
+     "Multiply",
+     723
+    ],
+    [
+     "QuantizedMatmul",
+     391
+    ],
+    [
+     "AsType",
+     280
+    ],
+    [
+     "Sigmoid",
+     271
+    ],
+    [
+     "Matmul",
+     242
+    ],
+    [
+     "Sum",
+     221
+    ]
+   ],
+   "python_graph_build_ms": 2.43
+  },
+  {
+   "op": "identity",
+   "rows": 1,
+   "variant": "all",
+   "logits_bits_equal": true,
+   "nodes": 4902,
+   "launch_nodes": 2574,
+   "top": [
+    [
+     "QuantizedMatmul",
+     301
+    ],
+    [
+     "Multiply",
+     221
+    ],
+    [
+     "Sum",
+     221
+    ],
+    [
+     "CompiledBroadcastMultiply",
+     162
+    ],
+    [
+     "Matmul",
+     162
+    ],
+    [
+     "Sigmoid",
+     151
+    ]
+   ],
+   "python_graph_build_ms": 1.85
+  },
+  {
+   "op": "identity",
+   "rows": 1,
+   "variant": "all+qkv_cat",
+   "logits_bits_equal": true,
+   "nodes": 4892,
+   "launch_nodes": 2554,
+   "top": [
+    [
+     "QuantizedMatmul",
+     281
+    ],
+    [
+     "Multiply",
+     221
+    ],
+    [
+     "Sum",
+     221
+    ],
+    [
+     "CompiledBroadcastMultiply",
+     162
+    ],
+    [
+     "Matmul",
+     162
+    ],
+    [
+     "Sigmoid",
+     151
+    ]
+   ],
+   "python_graph_build_ms": 1.76
+  },
+  {
+   "op": "identity",
+   "rows": 1,
+   "variant": "all+moe_cat",
+   "logits_bits_equal": true,
+   "nodes": 4862,
+   "launch_nodes": 2494,
+   "top": [
+    [
+     "Multiply",
+     221
+    ],
+    [
+     "Sum",
+     221
+    ],
+    [
+     "QuantizedMatmul",
+     221
+    ],
+    [
+     "CompiledBroadcastMultiply",
+     162
+    ],
+    [
+     "Matmul",
+     162
+    ],
+    [
+     "Sigmoid",
+     151
+    ]
+   ],
+   "python_graph_build_ms": 1.84
+  },
+  {
+   "op": "identity",
+   "rows": 1,
+   "variant": "all+",
+   "logits_bits_equal": true,
+   "nodes": 4771,
+   "launch_nodes": 2393,
+   "top": [
+    [
+     "Multiply",
+     221
+    ],
+    [
+     "Sum",
+     221
+    ],
+    [
+     "QuantizedMatmul",
+     201
+    ],
+    [
+     "Matmul",
+     162
+    ],
+    [
+     "Sigmoid",
+     151
+    ],
+    [
+     "RMSNorm",
+     131
+    ]
+   ],
+   "python_graph_build_ms": 1.75
+  },
+  {
+   "op": "decode_step",
+   "rows": 1,
+   "variant": "stock",
+   "timing": {
+    "min_us": 15361.25,
+    "p25_us": 15624.5,
+    "median_us": 15795.1,
+    "gpu_util_before_rounds": [
+     81,
+     88
+    ]
+   },
+   "tok_per_s_p25": 64.0,
+   "weight_gb": 3.94,
+   "gbs_at_p25": 252.2
+  },
+  {
+   "op": "decode_step",
+   "rows": 1,
+   "variant": "kv_step",
+   "timing": {
+    "min_us": 14501.79,
+    "p25_us": 14554.46,
+    "median_us": 14704.71,
+    "gpu_util_before_rounds": [
+     81,
+     88
+    ]
+   },
+   "tok_per_s_p25": 68.7,
+   "weight_gb": 3.94,
+   "gbs_at_p25": 270.7
+  },
+  {
+   "op": "decode_step",
+   "rows": 1,
+   "variant": "hc",
+   "timing": {
+    "min_us": 14865.88,
+    "p25_us": 15007.37,
+    "median_us": 15094.69,
+    "gpu_util_before_rounds": [
+     81,
+     88
+    ]
+   },
+   "tok_per_s_p25": 66.6,
+   "weight_gb": 3.94,
+   "gbs_at_p25": 262.5
+  },
+  {
+   "op": "decode_step",
+   "rows": 1,
+   "variant": "attn+kv_step",
+   "timing": {
+    "min_us": 14323.71,
+    "p25_us": 14594.63,
+    "median_us": 14706.35,
+    "gpu_util_before_rounds": [
+     81,
+     88
+    ]
+   },
+   "tok_per_s_p25": 68.5,
+   "weight_gb": 3.94,
+   "gbs_at_p25": 270.0
+  },
+  {
+   "op": "decode_step",
+   "rows": 1,
+   "variant": "gdn",
+   "timing": {
+    "min_us": 14750.33,
+    "p25_us": 14824.37,
+    "median_us": 15010.5,
+    "gpu_util_before_rounds": [
+     81,
+     88
+    ]
+   },
+   "tok_per_s_p25": 67.5,
+   "weight_gb": 3.94,
+   "gbs_at_p25": 265.8
+  },
+  {
+   "op": "decode_step",
+   "rows": 1,
+   "variant": "moe",
+   "timing": {
+    "min_us": 15250.29,
+    "p25_us": 15466.42,
+    "median_us": 15560.44,
+    "gpu_util_before_rounds": [
+     81,
+     88
+    ]
+   },
+   "tok_per_s_p25": 64.7,
+   "weight_gb": 3.94,
+   "gbs_at_p25": 254.7
+  },
+  {
+   "op": "decode_step",
+   "rows": 1,
+   "variant": "all",
+   "timing": {
+    "min_us": 13411.0,
+    "p25_us": 13544.25,
+    "median_us": 13584.23,
+    "gpu_util_before_rounds": [
+     81,
+     88
+    ]
+   },
+   "tok_per_s_p25": 73.8,
+   "weight_gb": 3.94,
+   "gbs_at_p25": 290.9
+  },
+  {
+   "op": "decode_step",
+   "rows": 1,
+   "variant": "all+qkv_cat",
+   "timing": {
+    "min_us": 13321.0,
+    "p25_us": 13557.58,
+    "median_us": 13613.71,
+    "gpu_util_before_rounds": [
+     81,
+     88
+    ]
+   },
+   "tok_per_s_p25": 73.8,
+   "weight_gb": 3.94,
+   "gbs_at_p25": 290.6
+  },
+  {
+   "op": "decode_step",
+   "rows": 1,
+   "variant": "all+moe_cat",
+   "timing": {
+    "min_us": 13533.75,
+    "p25_us": 13581.0,
+    "median_us": 13693.15,
+    "gpu_util_before_rounds": [
+     81,
+     88
+    ]
+   },
+   "tok_per_s_p25": 73.6,
+   "weight_gb": 3.94,
+   "gbs_at_p25": 290.1
+  },
+  {
+   "op": "decode_step",
+   "rows": 1,
+   "variant": "all+",
+   "timing": {
+    "min_us": 13569.58,
+    "p25_us": 13634.17,
+    "median_us": 13713.85,
+    "gpu_util_before_rounds": [
+     81,
+     88
+    ]
+   },
+   "tok_per_s_p25": 73.3,
+   "weight_gb": 3.94,
+   "gbs_at_p25": 289.0
+  },
+  {
+   "op": "identity",
+   "rows": 3,
+   "variant": "stock",
+   "logits_bits_equal": true,
+   "nodes": 6706,
+   "launch_nodes": 3555,
+   "top": [
+    [
+     "Multiply",
+     723
+    ],
+    [
+     "QuantizedMatmul",
+     391
+    ],
+    [
+     "AsType",
+     280
+    ],
+    [
+     "Sigmoid",
+     271
+    ],
+    [
+     "Matmul",
+     242
+    ],
+    [
+     "Sum",
+     221
+    ]
+   ],
+   "python_graph_build_ms": 2.61
+  },
+  {
+   "op": "identity",
+   "rows": 3,
+   "variant": "kv_step",
+   "logits_bits_equal": true,
+   "nodes": 6786,
+   "launch_nodes": 3595,
+   "top": [
+    [
+     "Multiply",
+     723
+    ],
+    [
+     "QuantizedMatmul",
+     391
+    ],
+    [
+     "AsType",
+     280
+    ],
+    [
+     "Sigmoid",
+     271
+    ],
+    [
+     "Matmul",
+     242
+    ],
+    [
+     "Sum",
+     221
+    ]
+   ],
+   "python_graph_build_ms": 2.72
+  },
+  {
+   "op": "identity",
+   "rows": 3,
+   "variant": "hc",
+   "logits_bits_equal": true,
+   "nodes": 5743,
+   "launch_nodes": 3154,
+   "top": [
+    [
+     "Multiply",
+     401
+    ],
+    [
+     "QuantizedMatmul",
+     391
+    ],
+    [
+     "AsType",
+     280
+    ],
+    [
+     "Sum",
+     221
+    ],
+    [
+     "Sigmoid",
+     191
+    ],
+    [
+     "CompiledBroadcastMultiply",
+     162
+    ]
+   ],
+   "python_graph_build_ms": 2.28
+  },
+  {
+   "op": "identity",
+   "rows": 3,
+   "variant": "attn+kv_step",
+   "logits_bits_equal": true,
+   "nodes": 6536,
+   "launch_nodes": 3425,
+   "top": [
+    [
+     "Multiply",
+     663
+    ],
+    [
+     "QuantizedMatmul",
+     391
+    ],
+    [
+     "Sigmoid",
+     261
+    ],
+    [
+     "Matmul",
+     242
+    ],
+    [
+     "Sum",
+     221
+    ],
+    [
+     "AsType",
+     210
+    ]
+   ],
+   "python_graph_build_ms": 2.45
+  },
+  {
+   "op": "identity",
+   "rows": 3,
+   "variant": "gdn",
+   "logits_bits_equal": true,
+   "nodes": 6166,
+   "launch_nodes": 3135,
+   "top": [
+    [
+     "Multiply",
+     603
+    ],
+    [
+     "QuantizedMatmul",
+     301
+    ],
+    [
+     "Matmul",
+     242
+    ],
+    [
+     "Sigmoid",
+     241
+    ],
+    [
+     "Sum",
+     221
+    ],
+    [
+     "Divide",
+     201
+    ]
+   ],
+   "python_graph_build_ms": 2.54
+  },
+  {
+   "op": "identity",
+   "rows": 3,
+   "variant": "moe",
+   "logits_bits_equal": true,
+   "nodes": 6666,
+   "launch_nodes": 3555,
+   "top": [
+    [
+     "Multiply",
+     723
+    ],
+    [
+     "QuantizedMatmul",
+     391
+    ],
+    [
+     "AsType",
+     280
+    ],
+    [
+     "Sigmoid",
+     271
+    ],
+    [
+     "Matmul",
+     242
+    ],
+    [
+     "Sum",
+     221
+    ]
+   ],
+   "python_graph_build_ms": 2.39
+  },
+  {
+   "op": "identity",
+   "rows": 3,
+   "variant": "all",
+   "logits_bits_equal": true,
+   "nodes": 4993,
+   "launch_nodes": 2604,
+   "top": [
+    [
+     "QuantizedMatmul",
+     301
+    ],
+    [
+     "Multiply",
+     221
+    ],
+    [
+     "Sum",
+     221
+    ],
+    [
+     "CompiledBroadcastMultiply",
+     162
+    ],
+    [
+     "Matmul",
+     162
+    ],
+    [
+     "Sigmoid",
+     151
+    ]
+   ],
+   "python_graph_build_ms": 1.89
+  },
+  {
+   "op": "identity",
+   "rows": 3,
+   "variant": "all+qkv_cat",
+   "logits_bits_equal": true,
+   "nodes": 4983,
+   "launch_nodes": 2584,
+   "top": [
+    [
+     "QuantizedMatmul",
+     281
+    ],
+    [
+     "Multiply",
+     221
+    ],
+    [
+     "Sum",
+     221
+    ],
+    [
+     "CompiledBroadcastMultiply",
+     162
+    ],
+    [
+     "Matmul",
+     162
+    ],
+    [
+     "Sigmoid",
+     151
+    ]
+   ],
+   "python_graph_build_ms": 1.79
+  },
+  {
+   "op": "identity",
+   "rows": 3,
+   "variant": "all+moe_cat",
+   "logits_bits_equal": true,
+   "nodes": 4953,
+   "launch_nodes": 2524,
+   "top": [
+    [
+     "Multiply",
+     221
+    ],
+    [
+     "Sum",
+     221
+    ],
+    [
+     "QuantizedMatmul",
+     221
+    ],
+    [
+     "CompiledBroadcastMultiply",
+     162
+    ],
+    [
+     "Matmul",
+     162
+    ],
+    [
+     "Sigmoid",
+     151
+    ]
+   ],
+   "python_graph_build_ms": 1.72
+  },
+  {
+   "op": "identity",
+   "rows": 3,
+   "variant": "all+",
+   "logits_bits_equal": true,
+   "nodes": 4862,
+   "launch_nodes": 2423,
+   "top": [
+    [
+     "Multiply",
+     221
+    ],
+    [
+     "Sum",
+     221
+    ],
+    [
+     "QuantizedMatmul",
+     201
+    ],
+    [
+     "Matmul",
+     162
+    ],
+    [
+     "Sigmoid",
+     151
+    ],
+    [
+     "Arange",
+     140
+    ]
+   ],
+   "python_graph_build_ms": 1.95
+  },
+  {
+   "op": "decode_step",
+   "rows": 3,
+   "variant": "stock",
+   "timing": {
+    "min_us": 20957.75,
+    "p25_us": 21067.75,
+    "median_us": 21367.96,
+    "gpu_util_before_rounds": [
+     83,
+     89
+    ]
+   },
+   "tok_per_s_p25": 142.4,
+   "weight_gb": 5.98,
+   "gbs_at_p25": 283.8
+  },
+  {
+   "op": "decode_step",
+   "rows": 3,
+   "variant": "kv_step",
+   "timing": {
+    "min_us": 19877.87,
+    "p25_us": 20237.92,
+    "median_us": 20396.98,
+    "gpu_util_before_rounds": [
+     83,
+     89
+    ]
+   },
+   "tok_per_s_p25": 148.2,
+   "weight_gb": 5.98,
+   "gbs_at_p25": 295.5
+  },
+  {
+   "op": "decode_step",
+   "rows": 3,
+   "variant": "hc",
+   "timing": {
+    "min_us": 20158.96,
+    "p25_us": 20301.71,
+    "median_us": 20492.98,
+    "gpu_util_before_rounds": [
+     83,
+     89
+    ]
+   },
+   "tok_per_s_p25": 147.8,
+   "weight_gb": 5.98,
+   "gbs_at_p25": 294.5
+  },
+  {
+   "op": "decode_step",
+   "rows": 3,
+   "variant": "attn+kv_step",
+   "timing": {
+    "min_us": 19915.96,
+    "p25_us": 19989.67,
+    "median_us": 20254.06,
+    "gpu_util_before_rounds": [
+     83,
+     89
+    ]
+   },
+   "tok_per_s_p25": 150.1,
+   "weight_gb": 5.98,
+   "gbs_at_p25": 299.1
+  },
+  {
+   "op": "decode_step",
+   "rows": 3,
+   "variant": "gdn",
+   "timing": {
+    "min_us": 20119.21,
+    "p25_us": 20293.92,
+    "median_us": 20954.27,
+    "gpu_util_before_rounds": [
+     83,
+     89
+    ]
+   },
+   "tok_per_s_p25": 147.8,
+   "weight_gb": 5.98,
+   "gbs_at_p25": 294.7
+  },
+  {
+   "op": "decode_step",
+   "rows": 3,
+   "variant": "moe",
+   "timing": {
+    "min_us": 20738.75,
+    "p25_us": 20913.96,
+    "median_us": 21241.15,
+    "gpu_util_before_rounds": [
+     83,
+     89
+    ]
+   },
+   "tok_per_s_p25": 143.4,
+   "weight_gb": 5.98,
+   "gbs_at_p25": 285.9
+  },
+  {
+   "op": "decode_step",
+   "rows": 3,
+   "variant": "all",
+   "timing": {
+    "min_us": 18523.75,
+    "p25_us": 18776.92,
+    "median_us": 19237.1,
+    "gpu_util_before_rounds": [
+     83,
+     89
+    ]
+   },
+   "tok_per_s_p25": 159.8,
+   "weight_gb": 5.98,
+   "gbs_at_p25": 318.5
+  },
+  {
+   "op": "decode_step",
+   "rows": 3,
+   "variant": "all+qkv_cat",
+   "timing": {
+    "min_us": 18671.25,
+    "p25_us": 18920.5,
+    "median_us": 19083.52,
+    "gpu_util_before_rounds": [
+     83,
+     89
+    ]
+   },
+   "tok_per_s_p25": 158.6,
+   "weight_gb": 5.98,
+   "gbs_at_p25": 316.1
+  },
+  {
+   "op": "decode_step",
+   "rows": 3,
+   "variant": "all+moe_cat",
+   "timing": {
+    "min_us": 18726.33,
+    "p25_us": 18836.0,
+    "median_us": 19173.83,
+    "gpu_util_before_rounds": [
+     83,
+     89
+    ]
+   },
+   "tok_per_s_p25": 159.3,
+   "weight_gb": 5.98,
+   "gbs_at_p25": 317.5
+  },
+  {
+   "op": "decode_step",
+   "rows": 3,
+   "variant": "all+",
+   "timing": {
+    "min_us": 18812.58,
+    "p25_us": 18878.58,
+    "median_us": 18930.77,
+    "gpu_util_before_rounds": [
+     83,
+     89
+    ]
+   },
+   "tok_per_s_p25": 158.9,
+   "weight_gb": 5.98,
+   "gbs_at_p25": 316.8
+  },
+  {
+   "op": "identity",
+   "rows": 8,
+   "variant": "stock",
+   "logits_bits_equal": true,
+   "nodes": 7166,
+   "launch_nodes": 3835,
+   "top": [
+    [
+     "Multiply",
+     733
+    ],
+    [
+     "QuantizedMatmul",
+     391
+    ],
+    [
+     "AsType",
+     280
+    ],
+    [
+     "Sigmoid",
+     271
+    ],
+    [
+     "Matmul",
+     262
+    ],
+    [
+     "Divide",
+     241
+    ]
+   ],
+   "python_graph_build_ms": 3.18
+  },
+  {
+   "op": "identity",
+   "rows": 8,
+   "variant": "kv_step",
+   "logits_bits_equal": true,
+   "nodes": 7246,
+   "launch_nodes": 3875,
+   "top": [
+    [
+     "Multiply",
+     733
+    ],
+    [
+     "QuantizedMatmul",
+     391
+    ],
+    [
+     "AsType",
+     280
+    ],
+    [
+     "Sigmoid",
+     271
+    ],
+    [
+     "Matmul",
+     262
+    ],
+    [
+     "Divide",
+     241
+    ]
+   ],
+   "python_graph_build_ms": 3.35
+  },
+  {
+   "op": "identity",
+   "rows": 8,
+   "variant": "hc",
+   "logits_bits_equal": true,
+   "nodes": 6203,
+   "launch_nodes": 3434,
+   "top": [
+    [
+     "Multiply",
+     411
+    ],
+    [
+     "QuantizedMatmul",
+     391
+    ],
+    [
+     "AsType",
+     280
+    ],
+    [
+     "Sum",
+     221
+    ],
+    [
+     "Sigmoid",
+     191
+    ],
+    [
+     "Matmul",
+     182
+    ]
+   ],
+   "python_graph_build_ms": 2.37
+  },
+  {
+   "op": "identity",
+   "rows": 8,
+   "variant": "attn+kv_step",
+   "logits_bits_equal": true,
+   "nodes": 6996,
+   "launch_nodes": 3705,
+   "top": [
+    [
+     "Multiply",
+     673
+    ],
+    [
+     "QuantizedMatmul",
+     391
+    ],
+    [
+     "Matmul",
+     262
+    ],
+    [
+     "Sigmoid",
+     261
+    ],
+    [
+     "Divide",
+     241
+    ],
+    [
+     "Sum",
+     221
+    ]
+   ],
+   "python_graph_build_ms": 2.9
+  },
+  {
+   "op": "identity",
+   "rows": 8,
+   "variant": "gdn",
+   "logits_bits_equal": true,
+   "nodes": 6626,
+   "launch_nodes": 3415,
+   "top": [
+    [
+     "Multiply",
+     613
+    ],
+    [
+     "QuantizedMatmul",
+     301
+    ],
+    [
+     "Matmul",
+     262
+    ],
+    [
+     "Divide",
+     241
+    ],
+    [
+     "Sigmoid",
+     241
+    ],
+    [
+     "Sum",
+     221
+    ]
+   ],
+   "python_graph_build_ms": 2.96
+  },
+  {
+   "op": "identity",
+   "rows": 8,
+   "variant": "moe",
+   "logits_bits_equal": true,
+   "nodes": 7126,
+   "launch_nodes": 3835,
+   "top": [
+    [
+     "Multiply",
+     733
+    ],
+    [
+     "QuantizedMatmul",
+     391
+    ],
+    [
+     "AsType",
+     280
+    ],
+    [
+     "Sigmoid",
+     271
+    ],
+    [
+     "Matmul",
+     262
+    ],
+    [
+     "Sum",
+     221
+    ]
+   ],
+   "python_graph_build_ms": 2.65
+  },
+  {
+   "op": "identity",
+   "rows": 8,
+   "variant": "all",
+   "logits_bits_equal": true,
+   "nodes": 5453,
+   "launch_nodes": 2884,
+   "top": [
+    [
+     "QuantizedMatmul",
+     301
+    ],
+    [
+     "Multiply",
+     231
+    ],
+    [
+     "Sum",
+     221
+    ],
+    [
+     "Matmul",
+     182
+    ],
+    [
+     "CompiledBroadcastMultiply",
+     162
+    ],
+    [
+     "Sigmoid",
+     151
+    ]
+   ],
+   "python_graph_build_ms": 1.96
+  },
+  {
+   "op": "identity",
+   "rows": 8,
+   "variant": "all+qkv_cat",
+   "logits_bits_equal": true,
+   "nodes": 5443,
+   "launch_nodes": 2864,
+   "top": [
+    [
+     "QuantizedMatmul",
+     281
+    ],
+    [
+     "Multiply",
+     231
+    ],
+    [
+     "Sum",
+     221
+    ],
+    [
+     "Matmul",
+     182
+    ],
+    [
+     "CompiledBroadcastMultiply",
+     162
+    ],
+    [
+     "Sigmoid",
+     151
+    ]
+   ],
+   "python_graph_build_ms": 1.96
+  },
+  {
+   "op": "identity",
+   "rows": 8,
+   "variant": "all+moe_cat",
+   "logits_bits_equal": true,
+   "nodes": 5413,
+   "launch_nodes": 2804,
+   "top": [
+    [
+     "Multiply",
+     231
+    ],
+    [
+     "Sum",
+     221
+    ],
+    [
+     "QuantizedMatmul",
+     221
+    ],
+    [
+     "Matmul",
+     182
+    ],
+    [
+     "CompiledBroadcastMultiply",
+     162
+    ],
+    [
+     "Sigmoid",
+     151
+    ]
+   ],
+   "python_graph_build_ms": 2.82
+  },
+  {
+   "op": "identity",
+   "rows": 8,
+   "variant": "all+",
+   "logits_bits_equal": true,
+   "nodes": 5322,
+   "launch_nodes": 2703,
+   "top": [
+    [
+     "Multiply",
+     231
+    ],
+    [
+     "Sum",
+     221
+    ],
+    [
+     "QuantizedMatmul",
+     201
+    ],
+    [
+     "Matmul",
+     182
+    ],
+    [
+     "Sigmoid",
+     151
+    ],
+    [
+     "Arange",
+     140
+    ]
+   ],
+   "python_graph_build_ms": 2.04
+  },
+  {
+   "op": "decode_step",
+   "rows": 8,
+   "variant": "stock",
+   "timing": {
+    "min_us": 33885.67,
+    "p25_us": 34070.92,
+    "median_us": 34578.19,
+    "gpu_util_before_rounds": [
+     91,
+     94
+    ]
+   },
+   "tok_per_s_p25": 234.8,
+   "weight_gb": 10.547,
+   "gbs_at_p25": 309.6
+  },
+  {
+   "op": "decode_step",
+   "rows": 8,
+   "variant": "kv_step",
+   "timing": {
+    "min_us": 33120.38,
+    "p25_us": 33212.0,
+    "median_us": 33556.75,
+    "gpu_util_before_rounds": [
+     91,
+     94
+    ]
+   },
+   "tok_per_s_p25": 240.9,
+   "weight_gb": 10.547,
+   "gbs_at_p25": 317.6
+  },
+  {
+   "op": "decode_step",
+   "rows": 8,
+   "variant": "hc",
+   "timing": {
+    "min_us": 33612.54,
+    "p25_us": 33659.92,
+    "median_us": 33889.69,
+    "gpu_util_before_rounds": [
+     91,
+     94
+    ]
+   },
+   "tok_per_s_p25": 237.7,
+   "weight_gb": 10.547,
+   "gbs_at_p25": 313.3
+  },
+  {
+   "op": "decode_step",
+   "rows": 8,
+   "variant": "attn+kv_step",
+   "timing": {
+    "min_us": 32830.25,
+    "p25_us": 33088.79,
+    "median_us": 33557.4,
+    "gpu_util_before_rounds": [
+     91,
+     94
+    ]
+   },
+   "tok_per_s_p25": 241.8,
+   "weight_gb": 10.547,
+   "gbs_at_p25": 318.8
+  },
+  {
+   "op": "decode_step",
+   "rows": 8,
+   "variant": "gdn",
+   "timing": {
+    "min_us": 33080.12,
+    "p25_us": 33577.17,
+    "median_us": 34052.04,
+    "gpu_util_before_rounds": [
+     91,
+     94
+    ]
+   },
+   "tok_per_s_p25": 238.3,
+   "weight_gb": 10.547,
+   "gbs_at_p25": 314.1
+  },
+  {
+   "op": "decode_step",
+   "rows": 8,
+   "variant": "moe",
+   "timing": {
+    "min_us": 33847.46,
+    "p25_us": 34500.83,
+    "median_us": 34938.37,
+    "gpu_util_before_rounds": [
+     91,
+     94
+    ]
+   },
+   "tok_per_s_p25": 231.9,
+   "weight_gb": 10.547,
+   "gbs_at_p25": 305.7
+  },
+  {
+   "op": "decode_step",
+   "rows": 8,
+   "variant": "all",
+   "timing": {
+    "min_us": 31867.42,
+    "p25_us": 32051.71,
+    "median_us": 32612.5,
+    "gpu_util_before_rounds": [
+     91,
+     94
+    ]
+   },
+   "tok_per_s_p25": 249.6,
+   "weight_gb": 10.547,
+   "gbs_at_p25": 329.1
+  },
+  {
+   "op": "decode_step",
+   "rows": 8,
+   "variant": "all+qkv_cat",
+   "timing": {
+    "min_us": 31856.87,
+    "p25_us": 31927.96,
+    "median_us": 32436.79,
+    "gpu_util_before_rounds": [
+     91,
+     94
+    ]
+   },
+   "tok_per_s_p25": 250.6,
+   "weight_gb": 10.547,
+   "gbs_at_p25": 330.3
+  },
+  {
+   "op": "decode_step",
+   "rows": 8,
+   "variant": "all+moe_cat",
+   "timing": {
+    "min_us": 31968.46,
+    "p25_us": 32117.5,
+    "median_us": 32507.81,
+    "gpu_util_before_rounds": [
+     91,
+     94
+    ]
+   },
+   "tok_per_s_p25": 249.1,
+   "weight_gb": 10.547,
+   "gbs_at_p25": 328.4
+  },
+  {
+   "op": "decode_step",
+   "rows": 8,
+   "variant": "all+",
+   "timing": {
+    "min_us": 31796.79,
+    "p25_us": 31947.88,
+    "median_us": 32241.25,
+    "gpu_util_before_rounds": [
+     91,
+     94
+    ]
+   },
+   "tok_per_s_p25": 250.4,
+   "weight_gb": 10.547,
+   "gbs_at_p25": 330.1
+  }
+ ]
+}
