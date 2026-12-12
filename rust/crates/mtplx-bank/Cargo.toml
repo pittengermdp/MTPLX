@@ -1,0 +1,12 @@
+[package]
+name = "mtplx-bank"
+description = "MTPLX session bank: the RAM index and the SSD cold tier."
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true

@@ -2788,6 +2788,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "mtplx-bank"
+version = "0.1.0"
+
+[[package]]
 name = "mtplx-cli"
 version = "0.1.0"
 dependencies = [
