@@ -36,8 +36,15 @@ prompt, `long-<n>`, opened by a line naming its length, so no two prompts share 
 past the chat template and no cache can carry prefill from one to the next.
 `--warm-repeat` sends each long prompt twice in a row, the second time as `<name>-warm`:
 the first send is the server's first prompt of that length and pays any one-time cost
-per shape (kernel builds, graph traces); the second shows the steady prefill. Neither
-side keeps a prefix cache, so the repeat recomputes the whole prompt.
+per shape (kernel builds, graph traces); the second shows the steady prefill. Every
+server request opens with its own line (below), so the repeat recomputes the whole prompt
+even on a server with a session cache: it is page-cache warm, not prefix warm.
+`--warm-hit` sends each long prompt once more, as `<name>-warm-hit`, opened by its cold
+twin's line instead of its own, so a server with a session cache can restore the twin's
+prefix. Each row records the server's cache report when it sends one (`mtplx_stats`:
+`session_cache_hit`, `cached_tokens`, `cache_source`, `session_restore_seconds`; and
+`usage.prompt_tokens_details.cached_tokens`), so a hit or a miss is read, not inferred
+from timing.
 
 `--python-server label=env_file[::args]` adds Python's server as a variant, for
 server-to-server numbers past 2K tokens, where in-process `generate_ar` is no stand-in
@@ -45,9 +52,10 @@ server-to-server numbers past 2K tokens, where in-process `generate_ar` is no st
 this checkout on `--port`, with the pack, `--no-auth` and `--ssd-session-cache off`; after
 `::`, `KEY=VALUE` tokens join the environment file's variables and the rest are server
 arguments (`--generation-mode ar`, `--ngram-prewarm off`). The same HTTP client measures it.
-The server keeps a session cache in memory, so each of its requests opens with its own
-line (`Request <k>.`), and no request can restore another's prefix: its prompts are a few
-tokens longer than the Rust variants'. Its texts are not compared with theirs. The
+Python's server keeps a session cache in memory, and the Rust server gains one in phase 4,
+so every server request, Rust and Python alike, opens with its own line (`Request <k>.`,
+the same `k` for the same prompt in every round and variant), and no request can restore
+another's prefix. Python's texts are not compared with the Rust variants'. The
 production ports, 8000 and 8003, are refused for every variant, as is any port something
 already listens on.
 """
@@ -81,6 +89,8 @@ LONG_QUESTION = (
     "number it reports."
 )
 PRODUCTION_PORTS = (8000, 8003)  # MP-M2's and MP-M5's production servers: never ours
+# The fields of a server's `mtplx_stats` that tell a session-cache hit from a miss.
+CACHE_STATS = ("session_cache_hit", "cached_tokens", "cache_source", "session_restore_seconds")
 FOREIGN = re.compile(
     r"mtplx-rs [a-z]|-m mtplx\b|rust/tools/parity/|reference\.py|slice_pack\.py|qwen4_port/bench_"
 )
@@ -122,14 +132,24 @@ MINE = _ancestors()
 def foreign_busy() -> bool:
     """Another model copy or benchmark is running.
 
-    Production runs under launchd (parent PID 1) and is not counted: its requests show up
-    in the GPU gate instead.
+    Production runs under launchd (parent PID 1) and is not counted, nor are its own
+    children, such as its `mtplx.thermal_sidecar`: its requests show up in the GPU gate
+    instead.
     """
     out = subprocess.run(["ps", "-Ao", "pid=,ppid=,command="], capture_output=True, text=True,
                          check=False).stdout
+    procs = {}
     for line in out.splitlines():
         pid, ppid, command = line.split(None, 2) + [""] * (3 - len(line.split(None, 2)))
-        if FOREIGN.search(command) and int(ppid) != 1 and int(pid) not in MINE:
+        procs[int(pid)] = (int(ppid), command)
+
+    def production(pid: int) -> bool:
+        ppid, command = procs.get(pid, (0, ""))
+        return ppid == 1 and FOREIGN.search(command) is not None
+
+    for pid, (ppid, command) in procs.items():
+        if FOREIGN.search(command) and not production(pid) and not production(ppid) \
+                and pid not in MINE:
             return True
     return False
 
@@ -185,7 +205,7 @@ def request(port: int, messages: list[dict], max_tokens: int) -> dict:
         raise RuntimeError(f"HTTP {response.status}: {response.read()[:300]!r}")
     first = last = None
     text = []
-    usage = finish = timings = None
+    usage = finish = timings = stats = None
     for raw in response:
         line = raw.decode().strip()
         if not line.startswith("data:"):
@@ -196,6 +216,8 @@ def request(port: int, messages: list[dict], max_tokens: int) -> dict:
         chunk = json.loads(data)
         if "error" in chunk:
             raise RuntimeError(chunk["error"])
+        stats = chunk.get("mtplx_stats") or stats  # the server's cache report, on the last chunks
+        usage = chunk.get("usage") or usage
         if not chunk.get("choices"):
             continue
         choice = chunk["choices"][0]
@@ -206,12 +228,17 @@ def request(port: int, messages: list[dict], max_tokens: int) -> dict:
             first = first or now
             text.append(piece)
         if choice.get("finish_reason"):
-            finish, usage, last = choice["finish_reason"], chunk.get("usage"), now
+            finish, last = choice["finish_reason"], now
             timings = chunk.get("timings")  # Python's server reports its own
     conn.close()
     tokens = usage["completion_tokens"]
     joined = "".join(text)
     extra = {"server_timings": timings} if timings else {}
+    if stats:
+        extra["mtplx_stats"] = {key: stats[key] for key in CACHE_STATS if key in stats}
+    cached = (usage.get("prompt_tokens_details") or {}).get("cached_tokens")
+    if cached is not None:
+        extra["cached_tokens"] = cached
     return {
         "prompt_tokens": usage["prompt_tokens"],
         "completion_tokens": tokens,
@@ -313,10 +340,10 @@ def run_rust(spec: str, pack: Path, port: int, prompts: list[dict], log: Path) -
                 pass
             time.sleep(0.5)
         load_s = time.time() - started
-        request(port, prompts[0]["messages"], 32)  # warm-up: compiles and first-touch pages
-        for prompt in prompts:
+        request(port, unshared(prompts[0]["messages"], 0), 32)  # warm-up: compiles and first-touch pages
+        for prompt, k in zip(prompts, prompt_keys(prompts)):
             try:
-                run = request(port, prompt["messages"], prompt["max_tokens"])
+                run = request(port, unshared(prompt["messages"], k), prompt["max_tokens"])
             except RuntimeError as error:  # a prompt this build refuses, such as one past its context
                 results.append({"prompt": prompt["name"], "error": str(error)[:300]})
                 continue
@@ -341,6 +368,18 @@ def unshared(messages: list[dict], k: int) -> list[dict]:
     every round, so outputs stay comparable across rounds."""
     first, *rest = messages
     return [{**first, "content": f"Request {k}.\n\n{first['content']}"}, *rest]
+
+
+def prompt_keys(prompts: list[dict]) -> list[int]:
+    """The `unshared` line of each prompt: its own, or that of the earlier prompt it names in
+    `share` (a `-warm-hit` row and its cold twin)."""
+    keys: list[int] = []
+    by_name: dict[str, int] = {}
+    for k, prompt in enumerate(prompts, start=1):
+        key = by_name[prompt["share"]] if "share" in prompt else k
+        by_name[prompt["name"]] = key
+        keys.append(key)
+    return keys
 
 
 def run_python_server(spec: str, pack: Path, port: int, prompts: list[dict],
@@ -373,7 +412,7 @@ def run_python_server(spec: str, pack: Path, port: int, prompts: list[dict],
         load_s = time.time() - started
         mode = health(port).get("generation_mode")
         request(port, unshared(prompts[0]["messages"], 0), 32)  # warm-up
-        for k, prompt in enumerate(prompts, start=1):
+        for prompt, k in zip(prompts, prompt_keys(prompts)):
             try:
                 run = request(port, unshared(prompt["messages"], k), prompt["max_tokens"])
             except RuntimeError as error:
@@ -419,6 +458,9 @@ def main() -> int:
                         help="long prompt length in tokens, or a comma-separated sweep")
     parser.add_argument("--warm-repeat", action="store_true",
                         help="send each long prompt a second time, as <name>-warm")
+    parser.add_argument("--warm-hit", action="store_true",
+                        help="send each long prompt once more, as <name>-warm-hit, opened by its "
+                             "cold twin's line so a session cache can restore it")
     parser.add_argument("--long-tokens", type=int, default=384)
     parser.add_argument("--quiet-load", type=float, default=4.0)
     parser.add_argument("--quiet-gpu", type=int, default=10)
@@ -443,6 +485,9 @@ def main() -> int:
         prompts.append({"name": name, "messages": messages, "max_tokens": args.long_tokens})
         if args.warm_repeat:
             prompts.append({"name": name + "-warm", "messages": messages, "max_tokens": args.long_tokens})
+        if args.warm_hit:
+            prompts.append({"name": name + "-warm-hit", "messages": messages,
+                            "max_tokens": args.long_tokens, "share": name})
     logs = args.out.with_suffix(".logs")
     logs.mkdir(parents=True, exist_ok=True)
     prompts_file = logs / "prompts.json"
@@ -515,6 +560,13 @@ def main() -> int:
                 first_shas = shas
             if result["variants"][label]["kind"] == "rust":  # Python's text is formatted differently
                 rows[label]["same_output_as_" + labels[0]] = shas == first_shas
+            hits = [r["mtplx_stats"]["session_cache_hit"] for r in runs
+                    if "session_cache_hit" in r.get("mtplx_stats", {})]
+            if hits:
+                rows[label]["cache_hits"] = f"{sum(bool(h) for h in hits)}/{len(hits)}"
+            cached = {r["cached_tokens"] for r in runs if r.get("cached_tokens") is not None}
+            if cached:
+                rows[label]["cached_tokens"] = sorted(cached)
             accepted = [r["acceptance"] for r in runs if r.get("acceptance") is not None]
             if accepted:
                 rows[label]["acceptance_median"] = round(statistics.median(accepted), 3)

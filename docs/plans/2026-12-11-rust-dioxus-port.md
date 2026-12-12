@@ -1079,9 +1079,11 @@ gated on free memory, and nothing on MP-M2 without the user's yes to pause produ
     --short-tokens 16 --long-tokens 16`.
   - **Gate:** it waits while any process matching `mtplx-rs <subcommand>`,
     `rust/tools/parity/`, `reference.py` or `qwen4_port/bench_` runs, the port's own
-    included, and `python -m mtplx` servers other than launchd's production one. It also
-    needs 40% of memory free and the GPU at most 10% busy (`--quiet-gpu`). Watch the
-    driver by its PID.
+    included, and `python -m mtplx` servers other than launchd's production one and its
+    child processes. It also needs 40% of memory free (`--mem-min`), the GPU at most 10%
+    busy (`--quiet-gpu`) and the load average under `--quiet-load`, all held for
+    `--quiet-hold-s` seconds (default 120) before the run starts, then for 15 s under
+    `--run-load` (default 6) before each variant. Watch the driver by its PID.
   - **Port:** each variant is served on port 8095.
 - **Server-to-server numbers past 2K tokens use the Python-server arm.** The `--python`
   arms run `generate_ar` in-process, not the Python server. That is fine for decode and
@@ -1089,9 +1091,107 @@ gated on free memory, and nothing on MP-M2 without the user's yes to pause produ
   `--python-server label=<env file>[::args]` starts `python -m mtplx.server.openai` on
   `--port` with the same pack and measures it with the same HTTP client. It runs with
   `--no-auth` and `--ssd-session-cache off`, and the rest after `::` are server arguments
-  (`--generation-mode ar`). Each request opens with its own first line, so the server's
-  prefix reuse does not serve one prompt from another. The harness refuses ports 8000 and
-  8003, where production runs.
+  (`--generation-mode ar`). Every server request, the Rust variants' included, opens with
+  its own first line, so a session cache does not serve one prompt from another and the
+  `-warm` rows are page-cache warm, not prefix warm. `--warm-hit` adds a `-warm-hit` row
+  that reuses its cold twin's first line, so a session cache can restore it. Each row
+  records the server's cache report (`mtplx_stats` and
+  `usage.prompt_tokens_details.cached_tokens`), and the summary counts the hits per prompt.
+  The harness refuses ports 8000 and 8003, where production runs.
 - **Model loads:** a session that loads a model on MP-M5 tells the others first and
   messages "done" once its copy is gone. On MP-M2, every production pause needs the
   user's own yes, each time.
+
+### Baseline at ea7e34f0 (MP-M5, 2026-12-12)
+
+The port's head before the prefill prefetch (c8a38ea7), measured with the harness above on
+MP-M5 (macOS 27.2.1) and the Quality pack, `Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality`.
+Production's Python engine stayed up, idle, on port 8003. The load average at each
+variant's start had a median of 5.1 (range 3.9 to 9.5), and 66 to 68% of memory was free.
+
+- **Runs:**
+  - Rust: `head` (AR), `head_mtp3` (`--mtp-depth 3`) and `head_block8`
+    (`--block-width 8`), 3 rounds each.
+  - Python server: its default, which serves in `block-drafter` mode, and
+    `--generation-mode ar`, 2 rounds each, interleaved with 2 more rounds of Rust `head`.
+    Those match the Rust stage's within 5%.
+  - Flags: `--long-prompt-tokens 2048,8192,22528 --warm-repeat --warm-hit --short-tokens
+    256 --long-tokens 16 --quiet-load 18 --run-load 18 --quiet-hold-s 45`. The long
+    prompts are 2,105, 8,249 and 22,586 tokens; the short one is 61.
+  - Gate: the default 120 s hold never passed. With production idle, the GPU spiked to
+    19–51% for about a second every 45–75 s, and the longest quiet stretch was 66 s, so
+    the hold was 45 s. The load ceilings were 18 because other sessions' CPU work kept
+    the load average between 12 and 30 at times.
+  - Dropped: round 0 of `head_block8` overlapped another session's release build
+    (11:38:15 to before 11:39:32), so a fourth round run afterwards replaces it.
+  - Every Rust variant gave the same tokens for every prompt.
+- **Time to first token, seconds (medians):** "first request" is the first prompt of
+  that length in a fresh server process, after one 32-token warm-up on the short prompt.
+  "Repeat" is the same text again with a new first line: its n-gram rows are paged in,
+  but no session cache can serve it. "Shared prefix" is the same text with its cold
+  twin's first line, so a session cache could restore it. Neither server did here: Rust
+  at ea7e34f0 has no session bank and sends no cache report, and the Python server, run
+  with `--ssd-session-cache off`, reported no hit (`session_cache_hit` false,
+  `cached_tokens` 0).
+
+  | Prompt | Rust AR | Rust MTP depth 3 | Rust block width 8 | Python server (default) | Python server, AR |
+  |---|---:|---:|---:|---:|---:|
+  | 2K, first request | 4.47 | 4.38 | 4.33 | 0.78 | 0.72 |
+  | 2K, repeat | 0.69 | 0.70 | 0.68 | 0.44 | 0.45 |
+  | 2K, repeat, shared prefix | 0.69 | 0.68 | 0.68 | 0.44 | 0.43 |
+  | 8K, first request | 8.30 | 8.60 | 8.32 | 1.79 | 2.04 |
+  | 8K, repeat | 2.59 | 2.64 | 2.55 | 1.48 | 1.50 |
+  | 8K, repeat, shared prefix | 2.64 | 2.67 | 2.57 | 1.58 | 1.62 |
+  | 22.5K, first request | 22.73 | 22.83 | 23.10 | 4.27 | 4.37 |
+  | 22.5K, repeat | 8.01 | 8.88 | 8.24 | 4.24 | 4.30 |
+  | 22.5K, repeat, shared prefix | 8.50 | 9.32 | 8.60 | 4.32 | 4.28 |
+
+- **Decode** (short prompt, 256 tokens out, medians):
+
+  | | Rust AR | Rust MTP depth 3 | Rust block width 8 | Python server (default) | Python server, AR |
+  |---|---:|---:|---:|---:|---:|
+  | ms per token | 20.0 | 21.4 | 22.3 | 9.1 | 14.0 |
+  | Tokens per second | 49.9 | 46.8 | 44.9 | 109.7 | 71.6 |
+  | Acceptance | – | 0.43 | 0.32 | – | – |
+  | Time to first token, s | 0.126 | 0.112 | 0.111 | 0.127 | 0.142 |
+
+  At ea7e34f0, Rust's MTP depth 3 and block width 8 decode slower than its AR.
+- **The first-request rows are page-cold for the n-gram table.** `mincore` showed 0 of
+  the table's 781,268 pages resident at 12:05:52, just after the rerun's server started
+  and 3.5 minutes after the previous stage's last request. The rerun's prompts brought
+  40% of the table in. That stayed resident after its server exited, until the next
+  session's model work began, when it fell to 0.1% (between 12:08:41 and 12:09:01). So
+  a model load evicts the table, and every fresh process pays its page-ins again.
+  - At ea7e34f0 the first-request cost is mostly those page-ins. The first-touch probe
+    shows it on a fresh `cp -c` clone of the table, with 1,579-token prompts after one
+    32-token warm-up. Text B is new text of the same length, yet it still pays 2.1 s and
+    82K page-ins more than its repeat: the cost follows the content, not the shape.
+
+    | Request | Time to first token | Page-ins (16 KiB) |
+    |---|---:|---:|
+    | A, first | 4.50 s | 157,192 |
+    | A, repeat | 0.51 s | 7,141 |
+    | B, first | 2.63 s | 87,523 |
+    | B, repeat | 0.51 s | 5,318 |
+
+  - The prefill prefetch, c8a38ea7, removes most of it. In the lead's runs on fresh
+    table clones (5 rounds, first request / repeat):
+
+    | Length | Before c8a38ea7 | With c8a38ea7 |
+    |---|---|---|
+    | 1.5K | 2.65–3.49 / 0.50–0.52 s | 0.76–0.80 / 0.50 s |
+    | 8K | 9.05–11.97 / 2.60–2.77 s | 2.94–3.36 / 2.72–3.22 s |
+    | 22.5K | 20.9–32.7 / 9.9–15.5 s | 9.2–13.9 / 9.1–12.3 s |
+
+  - What remains is a per-process first-request cost of about 1.7 s. A fresh process's
+    first 2,500-token request took 3.0–3.1 s, against about 1.3 s of warm prefill plus
+    prefetched rows. Metal pipeline creation and kernel JIT are the likely cause; a
+    Metal System Trace of a first request against its repeat would confirm it. Phase 5
+    adds a load-time warm-up for it. How much of it the harness's 32-token warm-up
+    already pays is not measured.
+- **Rust against the Python server:** compare the repeat rows. The Python server's
+  first-request rows are table-warm: `--ngram-prewarm` defaults to `auto`, which reads
+  the table during the model load, so its first and repeat rows match. On repeats, Rust's
+  prefill is 1.6× slower at 2K (0.69 against 0.44 s), 1.7× at 8K (2.59 against 1.48 s)
+  and 1.9× at 22.5K (8.01 against 4.24 s). That gap is phase 5's QSA lanes (item 4).
+- **Raw results** stay outside the repository, like trace files.
