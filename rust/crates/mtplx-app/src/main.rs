@@ -97,13 +97,26 @@ fn main() {
         .launch(App);
 }
 
+/// The pack the Server tab starts with: the default Quality pack when it
+/// is complete under the model root, else nothing (the field's placeholder
+/// names it).
+fn default_pack() -> String {
+    let pack = mtplx_models::local::model_root(None)
+        .join("Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality");
+    if mtplx_models::local::is_complete(&pack) {
+        pack.display().to_string()
+    } else {
+        String::new()
+    }
+}
+
 #[component]
 fn App() -> Element {
     let ctx = use_context::<Ctx>();
     let mut health = use_signal(|| Health::Waiting);
     let mut snapshot = use_signal(|| None::<Value>);
     let tab = use_signal(|| Tab::Server);
-    let serve_model = use_signal(String::new);
+    let serve_model = use_signal(default_pack);
     use_context_provider(|| health);
     use_context_provider(|| views::server::ServeRequest(serve_model));
     use_context_provider(|| snapshot);
