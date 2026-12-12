@@ -1,0 +1,16 @@
+[package]
+name = "mtplx-api"
+description = "The wire protocol of the MTPLX server: chat, completions, Responses and Anthropic Messages bodies, tool-call parsers and settings, without a model."
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+regex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

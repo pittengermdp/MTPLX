@@ -893,6 +893,129 @@ Python's server behaves as V3 does once a stream runs (8 tokens in 4.8 s), and p
 whole otherwise. The default is 0.5, the smallest ratio measured at which the short
 request finishes in one decode window; 1.0 only lengthens the long prompt's wait.
 
+## 5f. Phase 6 design
+
+Written 2026-12-12 by the phase 6 session (rust-port-api-ui), from a read of the Python
+surface: `mtplx/server/openai.py` and `responses.py`, the tool parsers in `openai.py` and
+`omlx_bridge/tool_calling.py`, `apps/MTPLXApp`, `dashboard/` and `mtplx/commands/public.py`.
+
+### Shape
+
+| Crate | Holds | Depends on |
+|---|---|---|
+| `mtplx-api` (new) | Wire types and pure state machines: errors, the chat event stream and its chat, completions, Responses and Anthropic Messages encoders; request translation for Responses and Messages; the tool-call parsers; logprob shapes; the settings model | serde, serde_json, regex. No MLX, no tokenizer |
+| `mtplx-models` (new) | The model catalog (exported from `mtplx/model_catalog.py`), model roots, local pack listing, Hugging Face pull, host facts (chip, memory, disk, thermal pressure) | reqwest (rustls), sha2, serde, tokio. No MLX |
+| `mtplx-server` | Routes, the backend trait, per-request metrics and the dashboard state, auth | `mtplx-api`, `mtplx-engine`, `mtplx-pack` |
+| `mtplx-cli` | `mtplx-rs serve`, plus `pull`, `list`, `settings`, `doctor` and `encode` | `mtplx-models`, `mtplx-server` |
+| `mtplx-app` | The Dioxus window that replaces `apps/MTPLXApp` and `dashboard/` | `mtplx-api`, `mtplx-models` |
+
+**One chat pipeline under every text route.** Python's `/v1/responses` and `/v1/messages` call the chat
+route and translate its SSE (`responses.py:stream_from_chat_sse`,
+`openai.py:_anthropic_stream_from_openai_sse`). The port keeps that structure:
+encoder → engine → `DeltaDecoder` → tool stream → `ChatEvent`s (role, reasoning delta, content delta,
+tool-call header, tool-call arguments, finish with usage and timings). The chat SSE and JSON bodies,
+the Responses events and the Messages events are encoders over the same `ChatEvent` sequence, so the
+adapters emit events in the order Python's do. `/v1/completions` uses the raw-text path (no chat
+template, no reasoning split), as `_encode_plain_text` does.
+
+**The routes reach the engine through a trait.** `Backend` (`submit`, `status`, `tokenizer`) is implemented
+by `EngineHandle`. The contract tests swap in a fake that replays token ids.
+
+### Routes
+
+| Route | Python | Port |
+|---|---|---|
+| `POST /v1/chat/completions` | `openai.py:56152` | phase 1, plus tools, logprobs, reasoning-effort spellings, live settings defaults |
+| `POST /v1/completions` | `:61857` | string, token-id list or string list (joined with `\n`), stream and JSON, first-token logprobs. Echo with logprobs (prompt scoring) answers 400 for now |
+| `POST /v1/responses` | `:61618`, `responses.py` | `translate_request`'s validation and messages, `payload_from_chat`, the 9-step event sequence with `sequence_number`. Python emits no reasoning items, so the port emits none |
+| `POST /v1/messages` | `:61740` | `_anthropic_to_chat_request`, thinking, text and `tool_use` blocks, `signature: "mtplx-reasoning"`, the keep-alive thinking deltas, stop-reason order |
+| `POST /v1/messages/count_tokens` | `:61788` | `{"input_tokens": n}` from the chat encoder |
+| `POST /v1/embeddings`, `POST /v1/rerank` | `:56030`, `:56111` | Python serves these from separate retrieval models (`--embedding-model`, `--reranker-model`), never the chat model. With none configured Python answers 404, and the port answers the same 404 bodies. Retrieval model forwards are a model family of their own (phase 7) |
+| `GET`/`POST /v1/mtplx/settings` (and `/mtplx/settings`) | `:54639` | the mutable, read-only, restart-required and unknown key classes and `_coerce_setting`'s rules. Values live in memory, as in Python, and become the defaults of later requests |
+| `GET /v1/mtplx/snapshot`, `GET /v1/mtplx/metrics/stream`, `GET /metrics`, `GET /v1/mtplx/prefill_history`, `GET /v1/mtplx/flight` | `:54656` to `:55839` | from a dashboard state the server keeps: in-flight registry, rolling decode rates, lifetime counters, recent request rows, a broadcast bus for `progress`, `prefill`, `completed`, `cancelled`, `request_error` and `new_max_tps`. `/metrics` is JSON in Python too |
+| `POST /v1/mtplx/cancel/{id}` | `:54684` | trips the request's cancel flag, which the engine polls before every step. An unknown id is 200 with `ok: false`, as in Python |
+| `GET /v1/mtplx/app/capabilities` | `:54726` | Python's keys, with the port's mutable-settings list |
+| `GET /v1/mtplx/thermal/status` | `:55109` | read-only, from `thermalforge status` when the helper is installed, else Python's `ok: false` body. `POST /v1/mtplx/thermal/fan_mode` validates as Python does and answers `verified: false` with an error naming phase 7 |
+| `/admin/sessions`, `/admin/sessions/{id}/clear`, `/admin/cache/clear`, `/admin/cache/ssd`, `/admin/cache/ssd/archive` | `:55841` | over a `SessionAdmin` trait whose default returns Python's no-bank bodies. Phase 4's bank implements it |
+| `GET /health` | `:54281` | the Rust keys stay (`status`, `engine`, ...), and Python's core keys are added (`ok`, `model`, `context_window`, `generation_mode`, `active_requests`, `requests_completed`, `api_key_required`, `chip`, ...) |
+| `GET /v1/models` | `:55925` | Python's chat entry and the `capability` filter |
+| `GET /v1`, `GET /` | `:54252`, `:54219` | the landing JSON. `/` serves a short HTML page linking the API, not Python's chat page |
+
+Errors use Python's body, `{"error": {"message", "type", "code", "param"}}`, with
+`_openai_error_type`'s mapping from the status. Authentication follows `_request_api_key`: a
+`Bearer` token, or `X-API-Key`, when the server has a key; a non-localhost bind without one is refused.
+
+### Tool calls
+
+- **Qwen4's strict parser is the one that matters** (`_parse_generated_tool_calls`, `openai.py:13643`).
+  - Envelopes: `<tool_call>…</tool_call>`, namespaced `<ns:tool_call>`, and the bracket dialect.
+  - Payloads, tried in order: JSON, Qwen XML (`<function=…><parameter=…>`), `<invoke name=…>`.
+  - Values are typed from the tool's schema in Python's exact mode, and keys are repaired only when the match is unambiguous.
+  - Any protocol error turns the text back into content.
+- **Streaming** follows `_QwenXMLToolCallStreamParser`. Nothing goes out until a call is complete. Then the client gets a header delta (`index`, `id: call_<24 hex>`, `type`, `function.name`, `arguments: ""`), and then the arguments as compact JSON in one delta. `finish_reason` is `tool_calls`, unless the length limit cut the generation.
+- **The Pythonic parser is LFM2's** `<|tool_call_start|>[f(a=1)]<|tool_call_end|>` envelope (`tool_calling.py:586-732`), not a Qwen format. It is ported for completeness.
+- **The decoder keeps the markup.** The pack's `tokenizer-compat` marks `<tool_call>`, `</tool_call>`, `<think>` and `</think>` special, and Python decodes with `skip_special_tokens=False`. So when tools are on, `DeltaDecoder` keeps the tool-call markup in the content text.
+
+### Reasoning effort and logprobs
+
+- **Effort is a prompt-level hint.** `reasoning_effort` is read from the request, then
+  `chat_template_kwargs.reasoning_effort`, then `enable_thinking`. Responses reads `reasoning.effort`
+  (`off`/`none` → off, `minimal` → low, `max` → xhigh). Messages reads a flat `reasoning_effort`, then
+  `output_config.effort`, then `thinking.type`. All of them resolve through `mtplx-pack`'s ladder (off, low, high, xhigh).
+- **The thinking budget is not in phase 6.** Python's thinking guard (`thinking_guard.py`) forces a bridge text and `</think>` once a client's `thinking_budget` is spent. That needs forced tokens in the engine, so phase 6 does not include it.
+- **Logprobs are first-token only, as in Python.** They are served with `max_tokens` 1, no streaming and no stop strings, and K is at most 128. Chat answers `choices[0].logprobs.content[]` with `token`, `logprob`, `bytes` and `top_logprobs`. Completions answers `tokens`, `token_logprobs`, `top_logprobs`, `text_offset` and `token_ids`. The values are a plain log-softmax of the raw logits row, before sampling, which needs the engine change agreed with the lead.
+
+### CLI
+
+`mtplx-rs` keeps its name, so it never shadows Python's `mtplx` on `PATH`.
+
+| Command | Matches |
+|---|---|
+| `mtplx-rs pull [model] [--cache-dir] [--revision] [--json] [--progress-json] [--no-drafter]` | `cmd_pull_public`. It resolves the name through the catalog, its aliases, `owner/repo` or a Hugging Face URL, and lands in `<root>/<owner>--<repo>`. Each file streams to `<name>.incomplete` with HTTP `Range` resume, then its size and sha256 are checked before the rename. It writes `.mtplx-source.json`. `--progress-json` emits the NDJSON events the Swift downloader reads (`resolving`, `start`/`resume`, `progress`, `retrying`, `verifying`, `complete`, `result`, `failed`) |
+| `mtplx-rs list [--cache-dir] [--model-search-dir] [-a] [--json]` | `cmd_list_public`: local packs only, catalog names, hidden and order from the app's `settings.json` |
+| `mtplx-rs settings [get\|set\|key=value…] [--host] [--port] [--api-key] [--json]` | `cmd_settings_public`: an HTTP client of `/v1/mtplx/settings`, finding the port by probing |
+| `mtplx-rs doctor [--json] [--summary] [--port]` | `build_diagnostic_checks`: macOS version, arm64, memory and disk against the default model, model cache, port, low-power mode, thermal pressure, thermal helper, the last failed start, and the port's own MLX dylib and metallib. `--json` returns 0 whatever the checks find, as in Python |
+| `mtplx-rs serve --model <pack, catalog id or repo>` | `--pack` stays. Also `--api-key`/`--api-key-file`, the localhost rule, and `MTPLX_APP_PARENT_PID`: the server exits when the app that started it is gone |
+| `mtplx-rs encode --pack P --request R` | prints a chat request's prompt ids. The contract recorder uses it |
+
+### App
+
+One window with a sidebar of views. It covers the Swift app's daily surface (the inventory ranks it: server lifecycle, live gauge, models and pull, chat, inference parameters, settings, activity, system) and everything the dashboard shows.
+
+- **Live:** decode and prefill tok/s, first token, context used, and a prefill progress bar, from `/v1/mtplx/metrics/stream`.
+- **Chat:** streaming `/v1/chat/completions`, with reasoning shown apart from the answer, and parameter controls.
+- **Models:** the catalog with fit badges, local packs, and pull with progress, in process through `mtplx-models`.
+- **Server:** starts and stops `mtplx-rs serve` as a child process, and adopts a server already answering.
+- **Settings:** live settings through `POST /v1/mtplx/settings`, and launch settings kept in the app's own file.
+- **Activity:** in-flight requests with cancel, and recent requests.
+- **System:** memory, thermal pressure and fan status.
+
+Not in phase 6: Forge, the AIME benchmark, Hermes, client integrations, onboarding, fan control.
+
+### Contract tests
+
+- **Fixtures** live in `rust/crates/mtplx-server/tests/fixtures/python/`.
+  - They are recorded by `rust/tools/contract/record.py` from `python -m mtplx.server.openai`, which this session starts on a spare port under the MP-M5 lock. They are never recorded from production ports.
+  - The recording server runs the stock arm (`stock.env`) and `--generation-mode ar`, with greedy requests and `--no-stats-footer`.
+  - Each case holds the request, Python's status and body (or its SSE frames), and the raw generated text for the same prompt ids, from `/v1/completions`. The raw text keeps `</think>` and the tool markup.
+- **Without a model** (`cargo test`), the server runs on the fake backend, which replays the raw text's token ids. Each case's response is compared with Python's:
+  - JSON values are equal, apart from volatile fields (ids, timestamps, timings, `mtplx_stats` values), whose types are checked instead.
+  - A listed set of Python-only extension keys is allowed to be missing.
+  - The Responses and Messages encoders are also fed the recorded chat events directly, and their output is compared with Python's recorded Responses and Messages streams.
+- **With a model**, in a lock window, `rust/tools/contract/check_live.py` sends the same requests to a live `mtplx-rs serve` (AR, greedy) and compares the texts too.
+
+### Not in phase 6
+
+- prompt scoring (echo with logprobs);
+- the thinking-budget guard;
+- retrieval models;
+- fan control;
+- Python's chat page at `/`;
+- browser-auth cookies and the rate limiter;
+- the Swift app's Forge, benchmark, Hermes and client-integration surfaces.
+
+Each answers a clear error or is absent, and is listed with the phase it belongs to.
+
 ## 6. Operating rules for the port
 
 - Parity runs load one extra copy of a model on MP-M5 at a time, only with the user's
