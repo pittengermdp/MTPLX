@@ -3,7 +3,7 @@
 
 Works against any OpenAI-compatible server that streams (``mtplx-rs serve``,
 Python's ``mtplx serve``), so both are measured the same way on the same
-prompts. Three scenarios, each repeated:
+prompts. Four scenarios, each repeated:
 
 - ``alone``: the short request with nothing else running.
 - ``prefill``: a long prompt is sent, and the short request ``--delay-ms``
@@ -11,10 +11,15 @@ prompts. Three scenarios, each repeated:
   with a line no other run shares, so a prefix cache cannot skip its prefill.
 - ``decode``: a request that generates ``--decode-tokens`` tokens is sent, and
   the short request once that one has streamed ``--decode-lead`` tokens.
+- ``stream``: a request that generates ``--stream-tokens`` tokens is sent, and
+  the long prompt once that one has streamed ``--decode-lead`` tokens.
 
-For each it reports the short request's time to first token and total time,
-and for ``decode`` the longest gap between the running request's tokens while
-the short one was served. Greedy decoding throughout. Standard library only.
+For the first three it reports the short request's time to first token and
+total time, and for ``decode`` the longest gap between the running request's
+tokens while the short one was served. For ``stream`` it reports the long
+prompt's time to first token, and how many tokens the running request streamed
+until then and the longest gap between them: what a prefill costs a stream
+already running. Greedy decoding throughout. Standard library only.
 """
 
 from __future__ import annotations
@@ -88,23 +93,31 @@ def model_id(url):
         return json.load(response)["data"][0]["id"]
 
 
+STORY_PROMPT = "Write a long story about a lighthouse keeper."
+
+
+def long_prompt(args):
+    """The long prompt, opening with a first line no other run shares, so a
+    server's prefix cache (Python's SessionBank) cannot skip its prefill on a
+    repeat."""
+    return (
+        f"Review batch {uuid.uuid4().hex[:12]}.\n"
+        + FILLER * args.long_repeats
+        + "\nSummarize the review in one line."
+    )
+
+
 def run_alone(args, model):
     return {"short": stream(args.url, model, args.short_prompt, args.short_tokens)}
 
 
 def run_prefill(args, model):
     result = {}
-    # A first line no other run shares, so a server's prefix cache (Python's
-    # SessionBank) cannot skip this prompt's prefill on a repeat.
-    long_prompt = (
-        f"Review batch {uuid.uuid4().hex[:12]}.\n"
-        + FILLER * args.long_repeats
-        + "\nSummarize the review in one line."
-    )
+    prompt = long_prompt(args)
 
     def long_request():
         try:
-            result["long"] = stream(args.url, model, long_prompt, args.short_tokens)
+            result["long"] = stream(args.url, model, prompt, args.short_tokens)
         except Exception as error:  # noqa: BLE001 - reported on the main thread
             result["error"] = error
 
@@ -131,7 +144,7 @@ def run_decode(args, model):
             result["long"] = stream(
                 args.url,
                 model,
-                "Write a long story about a lighthouse keeper.",
+                STORY_PROMPT,
                 args.decode_tokens,
                 on_token,
             )
@@ -162,7 +175,59 @@ def run_decode(args, model):
     return result
 
 
-SCENARIOS = {"alone": run_alone, "prefill": run_prefill, "decode": run_decode}
+def run_stream(args, model):
+    result = {}
+    lead = threading.Event()
+
+    def on_token(count):
+        if count >= args.decode_lead:
+            lead.set()
+
+    def running_request():
+        try:
+            result["running"] = stream(
+                args.url, model, STORY_PROMPT, args.stream_tokens, on_token
+            )
+        except Exception as error:  # noqa: BLE001 - reported on the main thread
+            result["error"] = error
+        finally:
+            lead.set()
+
+    worker = threading.Thread(target=running_request)
+    worker.start()
+    lead.wait()
+    if "error" in result:
+        worker.join()
+        raise result["error"]
+    result["long"] = stream(args.url, model, long_prompt(args), args.short_tokens)
+    worker.join()
+    if "error" in result:
+        raise result["error"]
+    long, running = result["long"], result["running"]
+    if long["first_token_ms"] is None:
+        raise RuntimeError("the long prompt streamed no token")
+    # The window the long prompt prefilled in: from its send to its first token.
+    start, end = long["sent"], long["sent"] + long["first_token_ms"] / 1000
+    stamps = running["stamps"]
+    result["running_tokens_during_prefill"] = sum(start <= t <= end for t in stamps)
+    gaps = [
+        later - earlier
+        for earlier, later in zip(stamps, stamps[1:])
+        if later >= start and earlier <= end
+    ]
+    result["running_max_gap_ms"] = max(gaps) * 1000 if gaps else None
+    # A running request that ended inside the window streamed less than it
+    # could have: its count is a floor.
+    result["running_ended_early"] = running["done"] < end
+    return result
+
+
+SCENARIOS = {
+    "alone": run_alone,
+    "prefill": run_prefill,
+    "decode": run_decode,
+    "stream": run_stream,
+}
 
 
 def summarize(name, runs):
@@ -170,16 +235,20 @@ def summarize(name, runs):
         values = [v for v in values if v is not None]
         return statistics.median(values) if values else None
 
-    summary = {
-        "scenario": name,
-        "runs": len(runs),
-        "short_first_token_ms": median(r["short"]["first_token_ms"] for r in runs),
-        "short_total_ms": median(r["short"]["total_ms"] for r in runs),
-    }
-    if name == "prefill":
+    summary = {"scenario": name, "runs": len(runs)}
+    if name != "stream":
+        summary["short_first_token_ms"] = median(r["short"]["first_token_ms"] for r in runs)
+        summary["short_total_ms"] = median(r["short"]["total_ms"] for r in runs)
+    if name in ("prefill", "stream"):
         summary["long_first_token_ms"] = median(r["long"]["first_token_ms"] for r in runs)
     if name == "decode":
         summary["long_max_gap_ms"] = median(r.get("long_max_gap_ms") for r in runs)
+    if name == "stream":
+        summary["running_tokens_during_prefill"] = median(
+            r["running_tokens_during_prefill"] for r in runs
+        )
+        summary["running_max_gap_ms"] = median(r["running_max_gap_ms"] for r in runs)
+        summary["running_ended_early"] = sum(r["running_ended_early"] for r in runs)
     return summary
 
 
@@ -200,6 +269,12 @@ def main():
     parser.add_argument("--delay-ms", type=float, default=50)
     parser.add_argument("--decode-tokens", type=int, default=256)
     parser.add_argument("--decode-lead", type=int, default=16)
+    parser.add_argument(
+        "--stream-tokens",
+        type=int,
+        default=1024,
+        help="tokens the running request of the stream scenario asks for",
+    )
     parser.add_argument("--label", default="", help="a name for this server in the output")
     parser.add_argument("--out", help="write every run and the summary here as JSON")
     args = parser.parse_args()
@@ -213,7 +288,7 @@ def main():
         runs = [SCENARIOS[name](args, model) for _ in range(args.repeats)]
         summary = summarize(name, runs)
         for run in runs:
-            for side in ("short", "long"):
+            for side in ("short", "long", "running"):
                 if side in run:
                     run[side].pop("stamps")
         report["scenarios"].append({"summary": summary, "runs": runs})

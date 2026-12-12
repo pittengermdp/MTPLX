@@ -214,14 +214,22 @@ so the Rust and Python servers are measured the same way on the same prompts:
 alone, during a long prompt's prefill (about 1,500 tokens by default; 22K with
 `--long-repeats 900`; each opens with a run-unique line, so Python's prefix cache
 cannot skip a repeat's prefill), and during another request's decode, where it
-also reports the longest gap in the running request's stream. Greedy throughout; medians of
-`--repeats` runs.
+also reports the longest gap in the running request's stream. Its `stream`
+scenario turns the question around: the long prompt arrives while another
+request streams (`--stream-tokens`, 1,024 by default), and it reports the long
+prompt's first token, how many tokens the stream got until then and the longest
+gap between them. Greedy throughout; medians of `--repeats` runs.
 
 ```bash
 "$B" serve --pack "$P" --port 8091 &                  # or Python: mtplx serve ... --port 8092
 python rust/tools/parity/latency.py --url http://127.0.0.1:8091 --label rust \
     --out "$O/latency-rust.json"
 ```
+
+`serve --decode-per-prefill R` (default 0.5) lets decoding requests run between
+a long prompt's prefill chunks: after each chunk, decode rounds run for `R` times
+the chunk's time before the next chunk. 0 is Python V3's policy, one decode
+round a chunk; ratios past 2 act as 2.
 
 ## Long prompts (phase 3b)
 
