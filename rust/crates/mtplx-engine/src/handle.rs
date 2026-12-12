@@ -301,13 +301,11 @@ fn answer(work: BankWork) -> BankAnswer {
             ssd: ssd.map(|ssd| ssd.describe()),
         },
         BankWork::ClearSession { ram, session, ssd } => {
-            let (ssd_entries, ssd_error) = match ssd {
-                Some(ssd) => match ssd.remove_session(&session) {
+            let (ssd_entries, ssd_error) =
+                ssd.map_or((None, None), |ssd| match ssd.remove_session(&session) {
                     Ok(count) => (Some(count), None),
                     Err(error) => (Some(0), Some(error)),
-                },
-                None => (None, None),
-            };
+                });
             BankAnswer::SessionCleared {
                 ram_entries: ram.entries,
                 ssd_entries,
