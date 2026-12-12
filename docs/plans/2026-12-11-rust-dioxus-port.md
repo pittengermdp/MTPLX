@@ -1364,7 +1364,8 @@ Errors use Python's body, `{"error": {"message", "type", "code", "param"}}`, wit
 desktop launcher's tokio runtime). `rust/tools/app/bundle.sh` wraps the binary, and `mtplx-rs`
 beside it, in a minimal `MTPLX.app` so the window has a bundle id.
 
-- **Server:** starts `mtplx-rs serve` as a child process (pack or model name, MTP drafts), logs to
+- **Server:** starts `mtplx-rs serve` as a child process (pack or model name, MTP drafts; the field
+  starts on the default Quality pack when it is installed and complete), logs to
   `~/.mtplx/logs/mtplx-app-serve.log`, stops it with SIGINT then a kill after five seconds, and
   shows the engine's state, pack, context window, load time, uptime, speculation, totals and MLX
   memory from `/health`. It reads whatever server answers at its URL, so it adopts one already
@@ -1448,8 +1449,14 @@ memory and thermal; Chat sends, clears the draft and shows the load error. Seen 
 Settings kept its "Reading…" line beside the error, and Chat left an empty reply bubble after one.
 Also seen, and left: a controlled input (`value` plus `oninput`) loses keys that arrive faster
 than the round trip through Rust. Typing one key at a time came through intact, so normal typing is
-probably unaffected, but that is untested; a paste is one event. A streamed reply, Start and Stop on a real pack, Pull and cancel wait for a
-model window.
+probably unaffected, but that is untested; a paste is one event.
+
+**Not run: the walk with a real model.** On 2026-12-12 the user chose to skip it, so these were never clicked through in the app and none of them counts as passed there:
+- a streamed reply;
+- Start and Stop on a real pack;
+- Pull and cancel.
+The routes behind them are covered without the app, by the live `check_live.py` (30 of 30) and the cancel timing above.
+The one attempt got as far as Start. The pack field opened empty, with the default path only as placeholder text, so Start refused. Commit 6ea3aafd now fills the field with the default Quality pack when that pack is installed and complete.
 
 **Route cost, without a model (§7).** Two benches in `rust/crates/mtplx-server/benches/` drive the
 real router over the fake backend, which answers with one token repeated, so the figures are the
