@@ -7,19 +7,29 @@
 //! the turn before and new tokens, and must restore at or past the end of
 //! the turn before. Where an inexact restore changes the tokens, the report
 //! gives the first generated position that differs, both runs' top-1 margins
-//! there and how far their top-1 logits drifted before it (with
-//! `MTPLX_RS_LANE_TRACE=1`), with both runs' time to the first token. With
-//! `--ssd-dir` the engine restarts on the SSD tier, and a fourth turn of
-//! every conversation must restore from disk.
+//! there and how far their top-1 logits drifted before it, with both runs'
+//! time to the first token. Those logits must stay within
+//! `--inexact-tolerance`, and a run without an inexact restore must not move
+//! them at all; the suite needs `MTPLX_RS_LANE_TRACE=1` to see them. One more
+//! conversation opts out of inexact restores per request and must miss
+//! where an exact server misses. With `--ssd-dir` the engine restarts on the
+//! SSD tier, and a fourth turn of every conversation must restore from disk.
 
 use anyhow::{Context as _, Result, bail, ensure};
-use mtplx_engine::{EngineHandle, Generation, PREFILL_CHUNK_ROWS, SsdOptions, SsdStats, TopLogits};
+use mtplx_engine::{
+    EngineHandle, Generation, PREFILL_CHUNK_ROWS, SessionKey, SsdOptions, SsdStats, TopLogits,
+};
 use serde::Serialize;
 
-use super::{BankParityArgs, Mode, Served, cyclic, serve, spawn, token_ids, wait_for_staging};
+use super::{
+    BankParityArgs, Mode, Served, cyclic, key, serve_keyed, spawn, token_ids, wait_for_staging,
+};
 
 /// New tokens each later turn adds after the reply of the turn before.
 const ADDED: usize = 32;
+
+/// The first turn of the conversation that opts out of inexact restores.
+const OPT_OUT_LEN: usize = 160;
 
 /// One turn of a conversation: its banked run against its cold run.
 #[derive(Debug, Serialize)]
@@ -72,6 +82,8 @@ struct Report {
     load_seconds: f64,
     lengths: Vec<usize>,
     variants: usize,
+    /// `--inexact-tolerance`, in logits.
+    tolerance: f32,
     /// Whether the runs recorded their top logits (`MTPLX_RS_LANE_TRACE=1`).
     traced: bool,
     turns: Vec<Turn>,
@@ -188,9 +200,12 @@ fn turn(
     }
 }
 
-/// What `turn` got wrong against `expect`; any exact restore must also give
-/// the cold tokens.
-fn failures_of(turn: &Turn, expect: &Expect) -> Vec<String> {
+/// What `turn` got wrong against `expect`. Any exact restore must also give
+/// the cold tokens. An inexact restore's top-1 logit must stay within
+/// `tolerance` of the cold run's before the first divergence, which must fall
+/// where the cold run's top two logits are within twice that; without an
+/// inexact restore the logits must not move.
+fn failures_of(turn: &Turn, expect: &Expect, tolerance: f32) -> Vec<String> {
     let name = format!("{} {}", turn.conversation, turn.case);
     let mut failures = Vec::new();
     match expect {
@@ -238,6 +253,28 @@ fn failures_of(turn: &Turn, expect: &Expect) -> Vec<String> {
     if turn.precision.as_deref() == Some("exact") && !turn.same_tokens {
         failures.push(format!("{name}: an exact restore changed the tokens"));
     }
+    let inexact = turn.precision.as_deref() == Some("inexact");
+    if let Some(drift) = turn.max_top1_drift {
+        if inexact && drift > tolerance {
+            failures.push(format!(
+                "{name}: the top-1 logit drifted {drift:.3} before the first divergence, more \
+                 than the tolerance {tolerance}"
+            ));
+        } else if !inexact && drift > 0.0 {
+            failures.push(format!(
+                "{name}: the top-1 logit moved {drift:.3} without an inexact restore"
+            ));
+        }
+    }
+    if inexact
+        && let (Some(position), Some(margin)) = (turn.first_divergence, turn.cold_margin)
+        && margin > 2.0 * tolerance
+    {
+        failures.push(format!(
+            "{name}: diverged at {position}, where the cold run's top two logits were \
+             {margin:.3} apart, more than twice the tolerance"
+        ));
+    }
     failures
 }
 
@@ -248,12 +285,14 @@ struct Run {
     served: Vec<Served>,
     failures: Vec<String>,
     traced: bool,
+    tolerance: f32,
 }
 
 impl Run {
     /// Check `turn` against `expect`, and keep it with its runs.
     fn record(&mut self, turn: Turn, expect: &Expect, runs: impl IntoIterator<Item = Served>) {
-        self.failures.extend(failures_of(&turn, expect));
+        self.failures
+            .extend(failures_of(&turn, expect, self.tolerance));
         self.turns.push(turn);
         self.served.extend(runs);
     }
@@ -269,15 +308,15 @@ struct Ended {
     next: Vec<i64>,
 }
 
-/// Serve one prompt, in `session` or cold.
+/// Serve one prompt, with `session` or cold.
 fn once(
     handle: &EngineHandle,
     case: &str,
     prompt: &[i64],
-    session: Option<&str>,
+    session: Option<&SessionKey>,
     max_tokens: usize,
 ) -> Result<(Served, Generation)> {
-    serve(handle, &[(case, prompt)], session, max_tokens)?
+    serve_keyed(handle, &[(case, prompt)], session, max_tokens)?
         .pop()
         .context("a request without its result")
 }
@@ -289,20 +328,36 @@ fn added(text: &[i64], first_len: usize, index: usize) -> &[i64] {
 }
 
 /// Serve conversation `name`: its first turn (`text`'s first `first_len`
-/// tokens), two later turns, and the first turn again.
+/// tokens), two later turns, and the first turn again. Its requests ask for
+/// the restore mode `restore` (`SessionKey::inexact`); with `Some(false)` its
+/// later turns must miss, as on an exact server, when they are short.
 fn conversation(
     handle: &EngineHandle,
     max_tokens: usize,
     name: &str,
     text: &[i64],
     first_len: usize,
+    restore: Option<bool>,
     run: &mut Run,
 ) -> Result<Ended> {
     let session = format!("inexact-{name}");
+    let keyed = SessionKey {
+        inexact: restore,
+        ..key(&session)
+    };
+    let later = if restore == Some(false) {
+        Expect::Miss
+    } else {
+        Expect::Continued { source: "ram" }
+    };
     let first = &text[..first_len];
     let cold_first = once(handle, "turn-1", first, None, max_tokens)?;
-    let banked_first = once(handle, "turn-1", first, Some(&session), max_tokens)?;
-    run.traced |= !cold_first.1.trace.is_empty();
+    ensure!(
+        !cold_first.1.trace.is_empty(),
+        "the inexact suite compares logits: run it with MTPLX_RS_LANE_TRACE=1"
+    );
+    let banked_first = once(handle, "turn-1", first, Some(&keyed), max_tokens)?;
+    run.traced = true;
     let mut prompt = first.to_vec();
     let mut reply = banked_first.1.tokens.clone();
     run.record(
@@ -314,15 +369,15 @@ fn conversation(
         let previous = prompt.len() + reply.len();
         prompt = [prompt.as_slice(), &reply, added(text, first_len, index)].concat();
         let cold = once(handle, case, &prompt, None, max_tokens)?;
-        let banked = once(handle, case, &prompt, Some(&session), max_tokens)?;
+        let banked = once(handle, case, &prompt, Some(&keyed), max_tokens)?;
         reply.clone_from(&banked.1.tokens);
         run.record(
             turn(name, case, previous, &cold, &banked),
-            &Expect::Continued { source: "ram" },
+            &later,
             [cold.0, banked.0],
         );
     }
-    let again = once(handle, "turn-1-again", first, Some(&session), max_tokens)?;
+    let again = once(handle, "turn-1-again", first, Some(&keyed), max_tokens)?;
     run.record(
         turn(name, "turn-1-again", 0, &cold_first, &again),
         &Expect::Exact { at: first_len - 1 },
@@ -359,7 +414,7 @@ fn from_ssd(
             &handle,
             "turn-4-ssd",
             &prompt,
-            Some(&end.session),
+            Some(&key(&end.session)),
             args.max_tokens,
         )?;
         run.record(
@@ -480,7 +535,10 @@ pub(super) fn run(args: &BankParityArgs, ssd: Option<SsdOptions>) -> Result<()> 
         .inexact_lengths
         .iter()
         .flat_map(|&len| (0..args.inexact_variants).map(move |variant| (len, variant)));
-    let mut run = Run::default();
+    let mut run = Run {
+        tolerance: args.inexact_tolerance,
+        ..Run::default()
+    };
     let mut ended = Vec::new();
     for (index, (len, variant)) in conversations.enumerate() {
         let text = cyclic(&ids, index * ids.len() / count, len + 3 * ADDED);
@@ -491,9 +549,22 @@ pub(super) fn run(args: &BankParityArgs, ssd: Option<SsdOptions>) -> Result<()> 
             &name,
             &text,
             len,
+            None,
             &mut run,
         )?);
     }
+    // A conversation that opts out of inexact restores per request: its
+    // short later turns miss, as on an exact server.
+    let text = cyclic(&ids, ids.len() / (2 * count), OPT_OUT_LEN + 3 * ADDED);
+    conversation(
+        &handle,
+        args.max_tokens,
+        &format!("L{OPT_OUT_LEN}-exact"),
+        &text,
+        OPT_OUT_LEN,
+        Some(false),
+        &mut run,
+    )?;
     let (ssd_stats, ssd_load_seconds) = match ssd {
         Some(ssd) => {
             let (stats, load) = from_ssd(args, handle, ssd, &ended, &mut run)?;
@@ -510,6 +581,7 @@ pub(super) fn run(args: &BankParityArgs, ssd: Option<SsdOptions>) -> Result<()> 
         load_seconds,
         lengths: args.inexact_lengths.clone(),
         variants: args.inexact_variants,
+        tolerance: args.inexact_tolerance,
         traced: run.traced,
         turns: run.turns,
         summary,
@@ -627,19 +699,53 @@ mod tests {
     #[test]
     fn a_continued_turn_must_reach_the_end_of_the_turn_before() {
         let reached = checked(Some("inexact"), Some(4), [1.0, 1.0]);
-        assert!(failures_of(&reached, &Expect::Continued { source: "ram" }).is_empty());
+        assert!(failures_of(&reached, &Expect::Continued { source: "ram" }, 1.0).is_empty());
         let short = Turn {
             cached_tokens: 47,
             ..checked(Some("inexact"), None, [1.0, 1.0])
         };
         assert_eq!(
-            failures_of(&short, &Expect::Continued { source: "ram" }),
+            failures_of(&short, &Expect::Continued { source: "ram" }, 1.0),
             ["L48-v0 turn-2: restored at 47, expected at least 111"]
         );
         let changed = checked(Some("exact"), Some(0), [1.0, 1.0]);
         assert_eq!(
-            failures_of(&changed, &Expect::Exact { at: 111 }),
+            failures_of(&changed, &Expect::Exact { at: 111 }, 1.0),
             ["L48-v0 turn-2: an exact restore changed the tokens"]
+        );
+    }
+
+    #[test]
+    fn logits_stay_within_the_tolerance_and_move_only_after_an_inexact_restore() {
+        let tolerance = 1.0;
+        let continued = Expect::Continued { source: "ram" };
+        let drifted = |precision, drift, divergence, margin| Turn {
+            max_top1_drift: Some(drift),
+            cold_margin: margin,
+            ..checked(precision, divergence, [1.0, 1.0])
+        };
+        let near = drifted(Some("inexact"), 0.5, Some(3), Some(1.5));
+        assert!(failures_of(&near, &continued, tolerance).is_empty());
+        let far = drifted(Some("inexact"), 1.5, None, None);
+        assert_eq!(
+            failures_of(&far, &continued, tolerance),
+            [
+                "L48-v0 turn-2: the top-1 logit drifted 1.500 before the first divergence, \
+              more than the tolerance 1"
+            ]
+        );
+        let decided = drifted(Some("inexact"), 0.25, Some(3), Some(2.5));
+        assert_eq!(
+            failures_of(&decided, &continued, tolerance),
+            [
+                "L48-v0 turn-2: diverged at 3, where the cold run's top two logits were 2.500 \
+              apart, more than twice the tolerance"
+            ]
+        );
+        let exact = drifted(Some("exact"), 0.125, None, None);
+        assert_eq!(
+            failures_of(&exact, &Expect::Exact { at: 111 }, tolerance),
+            ["L48-v0 turn-2: the top-1 logit moved 0.125 without an inexact restore"]
         );
     }
 }

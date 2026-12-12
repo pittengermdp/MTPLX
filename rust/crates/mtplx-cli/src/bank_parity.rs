@@ -101,6 +101,12 @@ pub struct BankParityArgs {
     /// text.
     #[arg(long, default_value_t = 2)]
     inexact_variants: usize,
+    /// The inexact suite's logit tolerance: before the first divergence an
+    /// inexact restore's top-1 logit stays within this of the cold run's, and
+    /// a divergence falls only where the cold run's top two logits are within
+    /// twice this. Without an inexact restore the logits must not move.
+    #[arg(long, default_value_t = 1.0)]
+    inexact_tolerance: f32,
 }
 
 /// One request of the run.
@@ -226,6 +232,16 @@ fn serve(
     session: Option<&str>,
     max_tokens: usize,
 ) -> Result<Vec<(Served, Generation)>> {
+    serve_keyed(handle, prompts, session.map(key).as_ref(), max_tokens)
+}
+
+/// Submit `prompts` together (each with `session`, or none) and wait for all.
+fn serve_keyed(
+    handle: &EngineHandle,
+    prompts: &[(&str, &[i64])],
+    session: Option<&SessionKey>,
+    max_tokens: usize,
+) -> Result<Vec<(Served, Generation)>> {
     let (events, received) = mpsc::channel::<(usize, Event)>();
     let started = Instant::now();
     for (index, (_, prompt)) in prompts.iter().enumerate() {
@@ -240,7 +256,7 @@ fn serve(
                 logprobs_top_k: None,
                 sink: Box::new(move |event| sender.send((index, event)).is_ok()),
                 cancelled: Box::new(|| false),
-                session: session.map(key),
+                session: session.cloned(),
             })
             .context("submitting a request")?;
     }
