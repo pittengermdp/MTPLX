@@ -120,6 +120,7 @@ fn session_of(prompt: &Prompt, banked: bool) -> Option<SessionKey> {
         )),
         identity: Identity::new(),
         bypass: None,
+        inexact: None,
     })
 }
 

@@ -91,6 +91,9 @@ pub struct SessionKey {
     pub identity: Identity,
     /// Leave the bank alone (no lookup, no commit) and report this reason.
     pub bypass: Option<MissReason>,
+    /// This request's restore mode: `Some(true)` also restores inexactly,
+    /// `Some(false)` only exactly; `None` follows [`BankOptions::inexact`].
+    pub inexact: Option<bool>,
 }
 
 /// What the bank did for one request: the fields the Python server reports

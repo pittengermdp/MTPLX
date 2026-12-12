@@ -215,6 +215,7 @@ fn key(session: &str) -> SessionKey {
         named: Some((session.to_owned(), "header.x-mtplx-session-id".to_owned())),
         identity: Identity::new(),
         bypass: None,
+        inexact: None,
     }
 }
 

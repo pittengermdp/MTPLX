@@ -146,6 +146,7 @@ pub(crate) fn plan(sessions: &Mutex<Sessions>, asked: &Asked<'_>, prompt: &[i64]
             named,
             identity: Identity::from([("template".to_owned(), "qwen4-chat".to_owned())]),
             bypass: None,
+            inexact: session::restore_inexact(asked.headers, asked.metadata),
         }),
         fallback: None,
         clone,
@@ -243,6 +244,21 @@ mod tests {
             Some(("chat-1".to_owned(), "header.x-mtplx-session-id".to_owned()))
         );
         assert!(banking.fallback.is_none());
+        assert_eq!(key.inexact, None);
+    }
+
+    #[test]
+    fn the_restore_header_reaches_the_session_key() {
+        let sessions = Mutex::new(Sessions::default());
+        let mut headers = HeaderMap::new();
+        headers.insert("x-mtplx-session-id", HeaderValue::from_static("chat-1"));
+        headers.insert(
+            "x-mtplx-session-restore",
+            HeaderValue::from_static("inexact"),
+        );
+        let messages = [json!({"role": "user", "content": "hi"})];
+        let banking = plan(&sessions, &asked(&headers, &messages, None), &[1, 2, 3]);
+        assert_eq!(banking.key.expect("a key").inexact, Some(true));
     }
 
     #[test]
