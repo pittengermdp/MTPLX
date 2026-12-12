@@ -196,6 +196,14 @@ def run(base: str, system: str, max_tokens: int) -> list[dict[str, Any]]:
     return records
 
 
+def compared(key: str, value: Any) -> Any:
+    """What must agree: an inferred source only as its kind, since which rule
+    inferred it depends on the tokens each server committed."""
+    if key == "source_kind" and isinstance(value, str) and value.startswith("inferred:"):
+        return "inferred"
+    return value
+
+
 def compare(left_path: str, right_path: str) -> int:
     with open(left_path) as handle:
         left = json.load(handle)
@@ -207,14 +215,15 @@ def compare(left_path: str, right_path: str) -> int:
     for a, b in zip(left["turns"], right["turns"]):
         cells = []
         for key in keys:
-            same = a.get(key) == b.get(key)
+            same = compared(key, a.get(key)) == compared(key, b.get(key))
             differences += 0 if same else 1
             mark = "" if same else " !="
             cells.append(f"{str(a.get(key))[:15]:<15}/{str(b.get(key))[:15]:<15}{mark:<3}")
         print(f"{a['turn']:<26} " + " ".join(cells))
         print(
             f"{'':<26} cached {a.get('cached_tokens')} / {b.get('cached_tokens')}, "
-            f"prompt {a.get('prompt_tokens')} / {b.get('prompt_tokens')}"
+            f"prompt {a.get('prompt_tokens')} / {b.get('prompt_tokens')}, "
+            f"source {a.get('source_kind')} / {b.get('source_kind')}"
         )
     if len(left["turns"]) != len(right["turns"]):
         differences += 1

@@ -920,6 +920,282 @@ Python's server behaves as V3 does once a stream runs (8 tokens in 4.8 s), and p
 whole otherwise. The default is 0.5, the smallest ratio measured at which the short
 request finishes in one decode window; 1.0 only lengthens the long prompt's wait.
 
+## 5e. Phase 4 design
+
+### Exact restores only where a cold prefill ends a forward
+
+On MLX 0.32.2 on M5 the bits of a row depend on the width of the forward that
+computed it: `qmm`, `gather_qmm` and the dense GEMMs give a row different low
+bits in a 1,024-row forward than in a 2,048-row one (own test,
+`row_invariance.py`). A turn's state is therefore only bit-identical to the state
+a cold prefill of the next prompt would build at positions where that cold prefill
+also ends a forward: every 2,048 tokens (`PREFILL_CHUNK_ROWS`) and the prompt's
+body (all but its last token). The port restores only there:
+
+- `mtplx_bank::Grid::ends_forward` accepts a checkpoint `c` for a prompt of `n`
+  tokens when `0 < c <= n - 1` and `c` is a multiple of 2,048 or `n - 1`.
+- A lane that banks takes a checkpoint after each prefill chunk, so an entry's
+  checkpoints are its own forward ends. A checkpoint at the new prompt's body that
+  is not a chunk multiple is therefore the stored prompt's body too: the same
+  prompt asked again.
+- Decode rows are never reused (verify forwards have their own widths).
+
+So a restore resumes at the largest multiple of 2,048 within the common prefix, or
+at the body when the same prompt comes again. Python resumes at its newest
+boundary within the match (prompt end, tail rungs, 256-token blocks) and accepts
+the rounding-class change; the port does not. Below a 2,048-token shared prefix
+the port misses where Python hits: a continued entry without a usable checkpoint
+reports `no_snapshot_coverage`, an earlier divergence `prefix_divergence_at_token`.
+A width-invariant prefill (phase 5's kernels, or MLX's) would let the grid shrink
+to any position; the grid is one constant.
+
+### What an entry holds
+
+| Part | Kept as | Restored by |
+|---|---|---|
+| GDN conv and recurrent state, PLE conv and id history, per checkpoint | handles taken after the chunk (no copy) | moved into a new `Cache` |
+| Trunk KV, QSA raw and pooled rows | handles to the lane's buffers at its end | rows below `c` copied into buffers of the cold run's capacity (`kv_capacity` replays `update_and_fetch`'s 256-step growth; QSA replays its raw and pooled growth and the float32 mirror, transposed or contiguous as the cold run left it) |
+| MTP head cache | handles at the lane's end, plus the trunk's hidden row at each checkpoint | trimmed to `c - 1` rows; the head's row `c - 1` is recomputed from the saved hidden row and `prompt[c]` together with the new rows |
+| Block drafter ring | handles at the lane's end | trimmed to `c`; the new taps are observed from `c` |
+
+Head and ring rows were computed at the stored run's widths, so their bits can
+differ from a cold run's. Drafts never change tokens (verify is row-stable), only
+acceptance. The hyper-connection state has no cache: it is recomputed every forward.
+
+A lane keeps at most `MTPLX_RS_SESSION_BANK_CHECKPOINTS` (default 8) checkpoints:
+the body, the newest, and those 1, 2, 4, 8 … chunks behind the newest. A restored
+lane inherits the entry's checkpoints at or below its position.
+
+### Bookkeeping: `mtplx-bank`
+
+The crate has no MLX in it, and the engine keeps the arrays keyed by its `EntryId`.
+
+- **Lookup**: the hit with the largest usable checkpoint, then the larger match.
+- **Reasons**, in Python's strings:
+  - a continued entry (match within 8 tokens of its prompt end) with another
+    identity reports the first differing key: model, template, schema, profile,
+    else policy;
+  - a continued entry without coverage reports `no_snapshot_coverage`;
+  - a prompt continuing one of the last 16 evicted entries reports `evicted`;
+  - otherwise `prefix_divergence_at_token`, or `new_session` when the bank is empty.
+- **Budgets**: Python's formulas and `MTPLX_SESSION_BANK_*` variables, with
+  per-session retention and a global LRU that takes idle entries (unused for longer
+  than the 600 s active pin) first, plus idle expiry.
+
+### Sessions and the server
+
+`mtplx-server/src/session.rs` names a request's session as Python does:
+
+- the six headers in order, with the Claude Code agent suffix and side requests;
+- then metadata, then the body's `user`, `chat_id` and `conversation_id`;
+- `x-mtplx-cache-mode` / `metadata.cache_mode` bypass;
+- Open WebUI background tasks.
+
+`banking.rs` turns those into the engine's `SessionKey`:
+
+- An unnamed prompt that continues a session's committed turn joins it
+  (`longest_prefix`); otherwise the engine names it `anon-<16 hex>` (`new`).
+- Background tasks report `background_bypass` and bypasses report `new_session`
+  with no session, and neither restores nor commits.
+
+Every response carries `mtplx_stats` with:
+
+- `session_cache_hit`, `cache_miss_reason`, `cached_tokens`, `new_prefill_tokens`;
+- `cache_source` (`ram`, `ssd`, `none`), `session_restore_mode`;
+- `session_id`, `request_session_source`.
+
+That covers the non-stream body and the last SSE chunk, and
+`usage.prompt_tokens_details.cached_tokens` is filled in. A stop string no longer
+drops the receiver: the relay sets a flag the engine reads as a cancel, then waits
+for the last event, which carries the outcome.
+
+### The post-commit save and the head-of-line rule
+
+Python commits after the final frame and makes a stream of an unnamed session wait
+behind another request's save for up to 30 s. The port commits on the engine
+thread in `Serving::finish`, before the request's last event: the commit moves
+array handles into the bank, which takes microseconds. Nothing is copied until a
+later request restores. The SSD write-through stages bytes only while no lane
+runs, one array per loop turn, checking for new requests between arrays, and
+the writer thread pauses while lanes run. So no stream, named or not, waits
+behind a save, and a stream never waits behind another request's SSD write.
+
+### The SSD tier
+
+The tier lives in `~/.mtplx/rust-session-bank`; the store refuses `.mtplx/session-bank`.
+
+- **Manifest**: JSON; a row is the commit point.
+- **Blobs**: content-addressed by SHA-256, split along the token axis into
+  256-row blocks, so consecutive turns share every block below their common
+  prefix. Raw little-endian bytes with an xxh3 check.
+- **Writer**: one thread, a queue of 32, a 4 GiB backlog and 128 GiB per hour,
+  dropping rather than waiting. The newest entry of a session wins.
+- **Disk budget**: Python's formula — the cap by RAM, a 10 GiB free floor, and
+  `max((free + store) / 4, 2 × largest)`. LRU eviction takes corrupt rows first.
+- **Reconcile at open**: stale temporaries, rows whose blobs are gone,
+  unreferenced blobs, and a format change archives the old manifest.
+
+A RAM miss, or a RAM hit below what the store offers, restores from the store
+(`cache_source: ssd`). The engine thread never waits for the writer: while the writer
+holds the store, a lookup skips the SSD tier (`busy_skips` in the status) instead of
+stalling every running lane.
+
+An entry goes to disk as named tensors:
+- `C<p>.L<i>.*` for the checkpoint at `p` (and `C<p>.hidden` for MTP);
+- `P.L<i>.*` for the trunk's KV and QSA rows up to the last checkpoint;
+- `H.*` for the head's rows;
+- `D.R<i>.*` for the drafter's ring.
+
+Arrays go out as their row-major little-endian words, with bf16 viewed as `u16`, so a
+restore from disk is bit-identical to one from RAM.
+
+`mtplx-rs serve` starts with the SSD tier off. Python defaults to on;
+`--ssd-session-cache on` turns the port's on in `~/.mtplx/rust-session-bank`. Off
+keeps a port under test from writing gigabytes per turn unasked, and the tier's effect
+on a running prefill is not settled: in one AR run with the tier on, a 22.5K-token
+prefill took 32% longer while the previous 22.5K-token entry was being staged and
+written (see the results below). Until the writer's interaction with prefill is
+measured, the default stays off.
+
+### Where the port differs from Python
+
+- **Restores below one prefill chunk.** A shared prefix shorter than
+  `PREFILL_CHUNK_ROWS` misses where Python hits, and a hit resumes at a chunk
+  boundary where Python resumes at its newest boundary. `cached_tokens` is never above
+  Python's (see the first subsection).
+- **Busy sessions.** A second request in a session that is generating does not get
+  Python's 409. It runs in its own lane, and both commit.
+- **Stop strings.** A turn ended by a stop string reaches the engine as a cancel and
+  does not commit. Python also cancels generation on a stop sequence (cancel origin
+  `stop_sequence`). Whether Python then commits was not compared; the scripted
+  conversation uses no stop strings.
+- **Bank maintenance.** The post-commit near-lane and Python's common-prefix adoption
+  for unnamed sessions above 4,096 shared tokens are replaced by `longest_prefix`
+  over committed turns.
+- **No token splicing.** Python splices its committed tokens over small differences in
+  the client's re-rendered history (`committed_reasoning_canonicalization`), so its match
+  can run past a whitespace token the client changed. The port matches the prompt as sent.
+- **No single lease per session.** Python keeps one lease (the newest state) per session,
+  so a diverging turn in a named session drops the state the next turn could resume from.
+  The port keeps up to three entries per session (`MTPLX_SESSION_BANK_PER_SESSION_MAX_ENTRIES`).
+
+### Phase 4 results (2026-12-12, MP-M5, Optimized-Quality pack)
+
+Run on ebd5f218 (phase 4 merged with `feat/rust-dioxus-port` at 4b2c05d6), one model copy
+at a time, beside the production Python server on port 8003.
+
+**Nothing changes without a hit.** `mtplx-rs parity` on the ten `encode-ref.json` cases, 128
+tokens each, gives tokens identical to 4b2c05d6 on 10 of 10 cases in AR, MTP3 and block8.
+
+**Hits restore the cold tokens.** `mtplx-rs bank-parity` serves each case on a fresh engine
+(cold) and on one holding the conversation's entries (banked), and compares the greedy tokens.
+Every check passed in all three modes. With a 2,048-token chunk the cases are a 5,120-token
+first turn, its next turn, the same prompt asked again, a prompt diverging after 1.5 chunks,
+one diverging after 0.75 chunks, and, with `--ssd-dir`, a third turn after an engine restart
+that only the SSD tier can serve.
+
+| Case | Cached | Source | TTFT cold → banked, AR | MTP | Block | Restore (AR / MTP / block) |
+|---|---|---|---|---|---|---|
+| next turn | 4,096 | RAM | 1,660 → 506 ms | 1,775 → 474 ms | 1,636 → 452 ms | 0.8 / 0.6 / 0.5 ms |
+| asked again | 5,119 | RAM | 1,665 → 50 ms | 1,662 → 24 ms | 1,548 → 24 ms | 3.9 / 3.4 / 4.7 ms |
+| diverges after 1.5 chunks | 2,048 | RAM | 1,589 → 870 ms | 1,504 → 896 ms | 1,421 → 837 ms | 0.7 / 0.6 / 0.5 ms |
+| diverges after 0.75 chunk | 0 (`prefix_divergence_at_token`) | | 892 → 891 ms | 867 → 874 ms | 797 → 803 ms | |
+| third turn after a restart | 4,096 | SSD | 3,707 → 954 ms | 3,902 → 858 ms | 3,566 → 841 ms | 324 / 298 / 290 ms |
+
+The cold engine of each case runs first, so its TTFT includes page-ins of the PLE table that
+the banked engine then finds resident: the first turn, a miss on both sides, took 3,882 ms cold
+and 1,559 ms banked in AR. The SSD restores read files written seconds earlier, so the page
+cache was warm; a restore from a cold page cache was not measured (clearing it needs root).
+Decode rates were no lower on the banked engines in any mode.
+
+**What an entry costs.** A checkpoint holds 64.5 MB in AR and block mode (the GDN conv and
+recurrent state, the PLE conv state and id history of every layer) and 16 KB more in MTP mode
+(the hidden row). An entry of 22,544 tokens keeps 7 checkpoints (at most 8; the body, the newest
+and those 1, 2, 4, 8 chunks behind it) and 571 MB of trunk KV and QSA buffers (about 25 KB a
+token, capacity included), plus 61 MB of MTP head rows or 117 MB of drafter ring. After the
+restart the SSD store held one entry of 315 MB.
+
+**Holding checkpoints costs nothing measurable.** Two 22,528-token prompts, each prefilled on
+a cold engine and on one keeping checkpoints (`retain` drops older handles after each chunk):
+
+| Run | Prompt a, cold → keeping | Prompt b, cold → keeping |
+|---|---|---|
+| AR, RAM only | 8,847 → 9,414 ms (+6.4%) | 9,204 → 8,633 ms (−6.2%) |
+| AR, RAM only, again | 9,937 → 9,257 ms (−6.8%) | 9,329 → 9,835 ms (+5.4%) |
+| AR, SSD tier on | 9,113 → 10,137 ms (+11%) | 10,130 → 13,395 ms (+32%) |
+| MTP, SSD tier on | 10,099 → 11,327 ms (+12%) | 10,671 → 10,144 ms (−5%) |
+| Block, SSD tier on | 8,924 → 9,146 ms (+2.5%) | 8,784 → 8,744 ms (−0.5%) |
+
+RAM only, each prompt moves by about 6% either way from run to run, which is the noise of single
+runs. The one large figure, +32%, came from a run with the SSD tier on, while the
+previous 22.5K-token entry (about 1 GB) was being staged and written; it did not recur in the
+MTP and block runs, which also had the tier on, and it was not investigated further. The tier is
+off by default.
+
+**Concurrency.** `mtplx-rs concurrency --session-bank`, each case in its own session: all 10
+requests served together got their solo tokens, in AR and with MTP3 drafts.
+
+**Reasons against Python.** `tools/parity/bank_reasons.py` sends nine scripted turns, the first
+prompt 5,087 tokens long (a long system prompt), to the Python server (the repository's code on port 8123, SSD tier
+off, inline post-commit, `MTPLX_STREAM_TERMINAL_FRAME_BEFORE_COMMIT=0`) and to `mtplx-rs serve`
+(port 8124), both in MTP mode:
+
+| Turn | Python | Port |
+|---|---|---|
+| named session, first turn | `new_session` | `new_session` |
+| its next turn | hit, 5,151 cached | hit, 4,096 cached |
+| the same prompt again | hit, 5,173 | hit, 5,172 |
+| another named session, unrelated | `prefix_divergence_at_token` | `prefix_divergence_at_token` |
+| Open WebUI title task | `background_bypass` | `background_bypass` |
+| `x-mtplx-cache-mode: bypass` | `new_session` | `new_session` |
+| unnamed, continues the conversation | hit, 5,237, `common_prefix_reuse` | hit, 4,096, `longest_prefix` |
+| named, diverges early | `prefix_divergence_at_token` | `prefix_divergence_at_token` |
+| named, continues (streamed) | `prefix_divergence_at_token` | hit, 5,260 |
+
+Whether each turn hit, the miss reason and the kind of session source agree on 8 of 9 turns.
+Where Python caches more it has spliced its own committed tokens over a whitespace token that the
+client's re-rendered history changed (`committed_reasoning_canonicalization`); the port does not
+splice, so its restore falls to the chunk grid, and because Python's committed stream then runs
+past the client's, it names the unnamed turn's session by `common_prefix_reuse` where the port's
+committed stream is a prefix (`longest_prefix`). The streamed turn misses in Python because a
+named session keeps one lease: the diverging turn before it replaced the session's newest state,
+while the port keeps up to three entries per session and restores from the earlier one. With the
+Python server in AR mode and speculation off, its continued turns all miss with
+`policy_mismatch`: the entries it stores fail its own MTP-history identity check, so that mode
+is no reference for reasons.
+
+**Timing (§7).** `scripts/bench/qwen4_port/bench_port_fixes.py` (profiling's harness at
+50ed8fc2) ran three AR variants interleaved, rotating their order each round, 2 rounds, waiting
+for a quiet GPU before each: 4b2c05d6 (the branch phase 4 merges), phase 4 with
+`--no-session-bank`, and phase 4 with the bank on. Each long prompt runs first at its length
+(the PLE table's pages come in), again with a different first line (page cache warm, no shared
+prefix), and again unchanged (`--warm-hit`: a bank hit when the bank is on). The ea7e34f0
+column is profiling's §7 baseline run, taken earlier the same day, for reference only.
+Medians; TTFT includes the HTTP round trip.
+
+| Prompt | TTFT ea7e34f0 (ref.) | TTFT 4b2c05d6 | phase 4, bank off | phase 4, bank on | cached (bank on) | decode ms/token 4b2c05d6 / off / on |
+|---|---|---|---|---|---|---|
+| short (256 tokens out) | 126 ms | 120 ms | 121 ms | 118 ms | 0 | 19.6 / 19.4 / 19.3 |
+| 2K, first at length | 4,472 ms | 1,182 ms | 1,191 ms | 1,182 ms | 0 | 18.4 / 18.1 / 18.3 |
+| 2K, page cache warm | 692 ms | 691 ms | 693 ms | 687 ms | 0 | 15.8 / 15.8 / 15.8 |
+| 2K, same prompt again | 687 ms | 687 ms | 690 ms | **35 ms** | 2,104 (2 of 2) | 16.0 / 16.2 / 15.8 |
+| 8K, first at length | 8,303 ms | 2,661 ms | 2,731 ms | 2,640 ms | 0 | 16.7 / 16.7 / 16.5 |
+| 8K, page cache warm | 2,585 ms | 2,707 ms | 2,711 ms | 2,646 ms | 0 | 16.6 / 16.2 / 16.2 |
+| 8K, same prompt again | 2,643 ms | 2,705 ms | 2,719 ms | **44 ms** | 8,248 (2 of 2) | 16.2 / 17.0 / 16.3 |
+| 22.5K, first at length | 22,732 ms | 8,606 ms | 8,735 ms | 8,402 ms | 0 | 17.4 / 17.0 / 16.4 |
+| 22.5K, page cache warm | 8,014 ms | 8,887 ms | 8,770 ms | 8,287 ms | 0 | 17.4 / 19.5 / 16.5 |
+| 22.5K, same prompt again | 8,502 ms | 8,884 ms | 9,093 ms | **68 ms** | 22,585 (2 of 2) | 17.6 / 17.5 / 16.4 |
+
+The three variants produced the same text on every prompt. A hit cuts TTFT by 20× at 2K, 61× at
+8K and 130× at 22.5K: what is left is the restore, the one-token forward of the prompt's last
+token and the HTTP round trip. Without a hit, phase 4 with the bank off has a TTFT within 3% of
+4b2c05d6 on every row (+0.8%, +2.6% and +1.5% on the first-at-length rows) and the same decode
+rate except on one row (22.5K page cache warm, 19.5 against 17.4 ms/token). With the bank on,
+keeping checkpoints, its TTFT is at or below the other two on every row and its decode within
+0.2 ms/token of theirs. These are two rounds of single requests, so differences under about 3%
+are noise. The large ea7e34f0 first-at-length figures are the PLE prefetch that 4b2c05d6 adds, not
+phase 4.
+
 ## 6. Operating rules for the port
 
 - Parity runs load one extra copy of a model on MP-M5 at a time, only with the user's

@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context as _, Result, bail, ensure};
 use clap::{Args, ValueEnum};
 use mtplx_engine::{
-    BankOptions, EngineConfig, EngineHandle, EntryBytes, Event, Generation, Identity,
+    BankOptions, EngineConfig, EngineHandle, EngineState, EntryBytes, Event, Generation, Identity,
     PREFILL_CHUNK_ROWS, Priority, Request, SamplingParams, SessionKey, SessionOutcome, SsdOptions,
     SsdStats,
 };
@@ -497,16 +497,31 @@ fn long_prefills(
             cold_first_token_ms: cold[0].0.first_token_ms,
             banked_first_token_ms: banked[0].0.first_token_ms,
             same_tokens: same,
-            entry: handle
-                .status()
-                .session_bank
-                .and_then(|bank| bank.last_entry),
+            entry: last_entry(handle)?,
         });
         tally
             .served
             .extend(cold.into_iter().chain(banked).map(|(s, _)| s));
     }
     Ok(prefills)
+}
+
+/// The bank's report on the entry the last request committed. The engine
+/// commits before the request's last event but publishes its status after
+/// the round, so this waits for a status with no request running.
+fn last_entry(handle: &EngineHandle) -> Result<Option<EntryBytes>> {
+    let started = Instant::now();
+    loop {
+        let status = handle.status();
+        if matches!(status.state, EngineState::Ready) && status.active_requests == 0 {
+            return Ok(status.session_bank.and_then(|bank| bank.last_entry));
+        }
+        ensure!(
+            started.elapsed() < Duration::from_secs(10),
+            "the engine did not go idle within 10 s"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
 }
 
 /// Wait until the engine has staged every entry for the SSD writer.
@@ -563,10 +578,7 @@ pub fn run(args: &BankParityArgs) -> Result<()> {
         reason: Some("new_session"),
     };
     cold_then_banked(&handle, &first, args.max_tokens, &mut tally)?;
-    let first_turn_entry = handle
-        .status()
-        .session_bank
-        .and_then(|bank| bank.last_entry);
+    let first_turn_entry = last_entry(&handle)?;
     let reply = banked_tokens(&tally.served, first.name)?;
 
     // The next turn: the first turn, its reply and new tokens.
