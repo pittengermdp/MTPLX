@@ -19,6 +19,7 @@ use mtplx_api::{ApiError, ids};
 
 use crate::generate::{self, Job, Relay, Step, logprobs_unserved, totals};
 use crate::http::{self, error_response, event_stream, json_body};
+use crate::info::Ticket;
 use crate::{AppState, DeltaDecoder, request_priority};
 
 struct Prepared {
@@ -88,7 +89,8 @@ pub async fn completions(
         model: state.model_id.clone(),
     };
     let prompt_tokens = prepared.job.prompt.len();
-    let run = match generate::submit(&state, prepared.job) {
+    let ticket = Ticket::open(&state, &meta.id, "completions", prompt_tokens, "");
+    let run = match generate::submit_with(&state, prepared.job, ticket.cancel_flag()) {
         Ok(run) => run,
         Err(error) => return error_response(&error),
     };
@@ -100,13 +102,13 @@ pub async fn completions(
     );
     let relay = Relay::new(run, decoder);
     if prepared.stream {
-        stream(meta, prompt_tokens, relay)
+        stream(meta, prompt_tokens, relay, ticket)
     } else {
-        collect(meta, prompt_tokens, relay).await
+        collect(meta, prompt_tokens, relay, ticket).await
     }
 }
 
-fn stream(meta: ChatMeta, prompt_tokens: usize, mut relay: Relay) -> Response {
+fn stream(meta: ChatMeta, prompt_tokens: usize, mut relay: Relay, ticket: Ticket) -> Response {
     let (frames, response) = event_stream();
     tokio::spawn(async move {
         let ended = loop {
@@ -131,10 +133,12 @@ fn stream(meta: ChatMeta, prompt_tokens: usize, mut relay: Relay) -> Response {
                     return;
                 }
             }
+            ticket.progress(relay.completion_tokens());
             if let Some(ended) = ended {
                 break ended;
             }
         };
+        ticket.finish(&ended, relay.completion_tokens(), ended.reason);
         let totals = totals(prompt_tokens, &ended, relay.completion_tokens(), None);
         let last = completion_final_chunk(&meta, ended.reason, totals);
         if http::send(&frames, &SseFrame::json(&last)).await {
@@ -144,7 +148,12 @@ fn stream(meta: ChatMeta, prompt_tokens: usize, mut relay: Relay) -> Response {
     response
 }
 
-async fn collect(meta: ChatMeta, prompt_tokens: usize, mut relay: Relay) -> Response {
+async fn collect(
+    meta: ChatMeta,
+    prompt_tokens: usize,
+    mut relay: Relay,
+    ticket: Ticket,
+) -> Response {
     let mut text = String::new();
     let ended = loop {
         let (deltas, ended) = match relay.next().await {
@@ -162,6 +171,7 @@ async fn collect(meta: ChatMeta, prompt_tokens: usize, mut relay: Relay) -> Resp
             break ended;
         }
     };
+    ticket.finish(&ended, relay.completion_tokens(), ended.reason);
     let totals = totals(prompt_tokens, &ended, relay.completion_tokens(), None);
     Json(completion(&meta, &text, ended.reason, None, totals)).into_response()
 }

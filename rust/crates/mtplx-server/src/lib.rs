@@ -12,6 +12,7 @@ mod completions;
 mod decode;
 mod generate;
 mod http;
+mod info;
 mod messages;
 mod responses;
 mod retrieval;
@@ -22,15 +23,14 @@ pub use decode::{Delta, DeltaDecoder, Part, TextEnd};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::Instant;
 
-use axum::extract::State;
+use axum::Router;
 use axum::http::HeaderMap;
 use axum::routing::{get, post};
-use axum::{Json, Router};
-use mtplx_engine::{EngineConfig, EngineHandle, EngineState, Priority, SamplingParams};
+use mtplx_engine::{EngineConfig, EngineHandle, Priority, SamplingParams};
 use mtplx_pack::ChatEncoder;
-use serde_json::{Value, json};
+use serde_json::Value;
 
 /// Errors of the server crate.
 #[derive(Debug, thiserror::Error)]
@@ -54,6 +54,7 @@ pub struct AppState {
     stop_ids: BTreeSet<i64>,
     defaults: SamplingParams,
     started: Instant,
+    telemetry: info::Telemetry,
 }
 
 impl AppState {
@@ -98,6 +99,7 @@ impl AppState {
             stop_ids,
             defaults: generation_defaults(pack),
             started: Instant::now(),
+            telemetry: info::Telemetry::new(pack),
         }))
     }
 
@@ -142,8 +144,24 @@ fn generation_defaults(pack: &Path) -> SamplingParams {
 /// The routes.
 pub fn router(state: Arc<AppState>) -> Router {
     Router::new()
-        .route("/health", get(health))
-        .route("/v1/models", get(models))
+        .route("/health", get(info::health))
+        .route("/v1/models", get(info::models))
+        .route("/v1", get(info::root))
+        .route("/metrics", get(info::metrics))
+        .route("/v1/mtplx/app/capabilities", get(info::capabilities))
+        .route("/v1/mtplx/snapshot", get(info::snapshot_route))
+        .route("/v1/mtplx/metrics/stream", get(info::metrics_stream))
+        .route("/v1/mtplx/prefill_history", get(info::prefill_history))
+        .route("/v1/mtplx/flight", get(info::flight))
+        .route("/v1/mtplx/thermal/status", get(info::thermal_status))
+        .route("/v1/mtplx/thermal/fan_mode", post(info::fan_mode))
+        .route("/v1/mtplx/cancel/{request_id}", post(info::cancel))
+        .route("/admin/sessions", get(info::admin_sessions))
+        .route(
+            "/admin/sessions/{session_id}/clear",
+            post(info::admin_session_clear),
+        )
+        .route("/admin/cache/clear", post(info::admin_cache_clear))
         .route("/v1/chat/completions", post(chat::chat_completions))
         .route("/v1/completions", post(completions::completions))
         .route("/v1/responses", post(responses::responses))
@@ -170,41 +188,6 @@ pub async fn serve(
         .with_graceful_shutdown(shutdown)
         .await?;
     Ok(())
-}
-
-fn unix_now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs())
-}
-
-async fn health(State(state): State<Arc<AppState>>) -> Json<Value> {
-    let engine = state.backend.status();
-    let status = match engine.state {
-        EngineState::Loading => "loading",
-        EngineState::Ready | EngineState::Busy => "ok",
-        EngineState::Failed(_) | EngineState::Stopped => "error",
-    };
-    Json(json!({
-        "status": status,
-        "server": "mtplx-rs",
-        "version": env!("CARGO_PKG_VERSION"),
-        "model": state.model_id,
-        "uptime_seconds": state.started.elapsed().as_secs_f64(),
-        "engine": engine,
-    }))
-}
-
-async fn models(State(state): State<Arc<AppState>>) -> Json<Value> {
-    Json(json!({
-        "object": "list",
-        "data": [{
-            "id": state.model_id,
-            "object": "model",
-            "created": unix_now(),
-            "owned_by": "mtplx",
-        }],
-    }))
 }
 
 /// The request's priority, read as Python reads it: the `X-MTPLX-Priority`

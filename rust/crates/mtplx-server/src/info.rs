@@ -1,0 +1,845 @@
+//! The info, admin and telemetry routes the app, the dashboard and the CLI
+//! read: `/health`, `/v1/models`, `/v1`, `/metrics`, `/v1/mtplx/*` and
+//! `/admin/*`. Their shapes follow the Python server's where a client reads
+//! a field (`side-session-notes/.../phase6-info-route-client-fields.md`);
+//! what the Rust port does not run (fan control, the SSD cache, the session
+//! bank's internals) answers in the same shape, empty or unavailable.
+//!
+//! [`Telemetry`] keeps what the routes report: the requests in flight, each
+//! finished request's row, the prefill history and lifetime totals. A
+//! [`Ticket`] registers a request while it runs and records its row.
+
+use std::collections::{BTreeMap, VecDeque};
+use std::process::Command;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use axum::Json;
+use axum::extract::{Path, Query, State};
+use axum::http::{HeaderMap, header};
+use axum::response::{IntoResponse, Response};
+use mtplx_api::ApiError;
+use mtplx_api::sse::SseFrame;
+use mtplx_engine::EngineState;
+use serde_json::{Map, Value, json};
+
+use crate::AppState;
+use crate::generate::Ended;
+use crate::http::{self, error_response, event_stream, json_body};
+
+/// Finished-request rows kept for `/metrics` and the snapshot.
+const RECENT_ROWS: usize = 32;
+/// Prefill samples kept for `/v1/mtplx/prefill_history`.
+const PREFILL_CAPACITY: usize = 100;
+/// The rolling decode-rate window, in seconds.
+const ROLLING_WINDOW_S: f64 = 300.0;
+/// Characters of the prompt an in-flight row previews.
+const PREVIEW_CHARS: usize = 120;
+
+/// Settings the app may change while the server runs (Python's
+/// `DASHBOARD_MUTABLE_SETTINGS_KEYS`).
+const MUTABLE_SETTINGS: [&str; 19] = [
+    "managed_client_controls",
+    "reasoning",
+    "generation_mode",
+    "depth",
+    "temperature",
+    "top_p",
+    "top_k",
+    "presence_penalty",
+    "frequency_penalty",
+    "max_response_tokens",
+    "stream_interval",
+    "enable_thinking",
+    "reasoning_parser",
+    "reasoning_effort",
+    "prefill_chunk_tokens",
+    "draft_temperature",
+    "draft_top_p",
+    "draft_top_k",
+    "adaptive_policy",
+];
+
+/// Settings that take a restart (Python's `DASHBOARD_RESTART_REQUIRED_KEYS`).
+const RESTART_REQUIRED_SETTINGS: [&str; 28] = [
+    "profile",
+    "model",
+    "host",
+    "port",
+    "load_mtp",
+    "verify_core",
+    "verify_strategy",
+    "scheduler_mode",
+    "batching_preset",
+    "max_active_requests",
+    "decode_batch_max",
+    "batch_wait_ms",
+    "experimental_mtp_cohorts",
+    "ram_session_cache_policy",
+    "ram_session_block_prefix_restore",
+    "ram_session_cache_max_entries",
+    "ram_session_cache_max_size",
+    "ram_session_cache_per_session_max_size",
+    "ssd_session_cache",
+    "ssd_session_cache_dir",
+    "ssd_session_cache_max_size",
+    "ssd_session_cache_min_prefix_tokens",
+    "paged_kv_quantization",
+    "context_window",
+    "api_key",
+    "compute_mode",
+    "s_mode",
+    "smode",
+];
+
+/// Seconds since the Unix epoch.
+pub(crate) fn unix_seconds() -> f64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0.0, |d| d.as_secs_f64())
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// `sysctl -n <name>`, trimmed.
+fn sysctl(name: &str) -> Option<String> {
+    let output = Command::new("/usr/sbin/sysctl")
+        .args(["-n", name])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())?;
+    let text = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    (!text.is_empty()).then_some(text)
+}
+
+/// The machine, as `/health` and the snapshot report it.
+fn machine() -> Value {
+    json!({
+        "chip": sysctl("machdep.cpu.brand_string"),
+        "machine_model": sysctl("hw.model"),
+        "unified_memory_bytes": sysctl("hw.memsize").and_then(|m| m.parse::<u64>().ok()),
+    })
+}
+
+/// `count` as an `f64` (counts past `u32::MAX` saturate).
+fn float(count: usize) -> f64 {
+    f64::from(u32::try_from(count).unwrap_or(u32::MAX))
+}
+
+fn rate(count: usize, seconds: f64) -> Option<f64> {
+    (seconds > 0.0).then(|| float(count) / seconds)
+}
+
+/// A request while it runs.
+struct InFlight {
+    started_s: f64,
+    started: Instant,
+    endpoint: &'static str,
+    prompt_tokens: usize,
+    preview: String,
+    cancel: Arc<AtomicBool>,
+    generated: Arc<AtomicUsize>,
+}
+
+impl InFlight {
+    fn row(&self, id: &str, model: &str) -> Value {
+        let generated = self.generated.load(Ordering::Relaxed);
+        let age = self.started.elapsed().as_secs_f64();
+        json!({
+            "request_id": id,
+            "session_id": null,
+            "model": model,
+            "endpoint": self.endpoint,
+            "started_s": self.started_s,
+            "age_s": age,
+            "prompt_preview": self.preview,
+            "prompt_tokens": self.prompt_tokens,
+            "cancelled": self.cancel.load(Ordering::Relaxed),
+            "last_progress": {
+                "completion_tokens": generated,
+                "generated_tokens": generated,
+                "decode_elapsed_s": age,
+                "decode_tok_s": rate(generated, age),
+            },
+        })
+    }
+}
+
+#[derive(Default)]
+struct Lifetime {
+    prompt_tokens: usize,
+    completion_tokens: usize,
+    requests: usize,
+    cancelled: usize,
+}
+
+#[derive(Default)]
+struct Inner {
+    in_flight: BTreeMap<String, InFlight>,
+    recent: VecDeque<Value>,
+    prefill: VecDeque<Value>,
+    rolling: VecDeque<(f64, f64)>,
+    sticky_max: f64,
+    lifetime: Lifetime,
+}
+
+/// What the info routes report about the requests the server ran.
+pub(crate) struct Telemetry {
+    started_s: f64,
+    model_path: String,
+    machine: Value,
+    inner: Mutex<Inner>,
+}
+
+impl Telemetry {
+    /// Telemetry for the pack at `pack`, from now.
+    pub(crate) fn new(pack: &std::path::Path) -> Self {
+        Self {
+            started_s: unix_seconds(),
+            model_path: pack.display().to_string(),
+            machine: machine(),
+            inner: Mutex::new(Inner::default()),
+        }
+    }
+
+    /// Ask the request `id` to stop. `None` when it is not running.
+    fn cancel(&self, id: &str) -> Option<bool> {
+        let inner = lock(&self.inner);
+        let request = inner.in_flight.get(id)?;
+        Some(!request.cancel.swap(true, Ordering::Relaxed))
+    }
+
+    fn active(&self) -> usize {
+        lock(&self.inner).in_flight.len()
+    }
+}
+
+/// One request registered with [`Telemetry`] while it runs; dropping it
+/// takes the request off the in-flight list.
+pub(crate) struct Ticket {
+    state: Arc<AppState>,
+    id: String,
+    cancel: Arc<AtomicBool>,
+    generated: Arc<AtomicUsize>,
+    started: Instant,
+    endpoint: &'static str,
+    prompt_tokens: usize,
+}
+
+impl Ticket {
+    /// Register request `id` from `endpoint`, with its prompt's token count
+    /// and text preview.
+    pub(crate) fn open(
+        state: &Arc<AppState>,
+        id: &str,
+        endpoint: &'static str,
+        prompt_tokens: usize,
+        preview: &str,
+    ) -> Self {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let generated = Arc::new(AtomicUsize::new(0));
+        let started = Instant::now();
+        lock(&state.telemetry.inner).in_flight.insert(
+            id.to_owned(),
+            InFlight {
+                started_s: unix_seconds(),
+                started,
+                endpoint,
+                prompt_tokens,
+                preview: preview.chars().take(PREVIEW_CHARS).collect(),
+                cancel: Arc::clone(&cancel),
+                generated: Arc::clone(&generated),
+            },
+        );
+        Self {
+            state: Arc::clone(state),
+            id: id.to_owned(),
+            cancel,
+            generated,
+            started,
+            endpoint,
+            prompt_tokens,
+        }
+    }
+
+    /// The flag `/v1/mtplx/cancel/{id}` sets; the engine reads it before
+    /// each step.
+    pub(crate) fn cancel_flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.cancel)
+    }
+
+    /// Tokens generated so far.
+    pub(crate) fn progress(&self, generated: usize) {
+        self.generated.store(generated, Ordering::Relaxed);
+    }
+
+    /// Record the finished request's row.
+    pub(crate) fn finish(&self, ended: &Ended, completion_tokens: usize, reason: &str) {
+        let now = unix_seconds();
+        let elapsed = self.started.elapsed().as_secs_f64();
+        let prompt = self.prompt_tokens;
+        let cancelled = self.cancel.load(Ordering::Relaxed);
+        let prefill_tok_s = rate(prompt, ended.prefill_seconds);
+        let decode_tok_s = rate(completion_tokens, ended.decode_seconds);
+        let row = json!({
+            "request_id": self.id,
+            "endpoint": self.endpoint,
+            "session_id": null,
+            "model": self.state.model_id,
+            "prompt_tokens": prompt,
+            "cached_tokens": 0,
+            "new_prefill_tokens": prompt,
+            "cache_source": null,
+            "session_cache_hit": false,
+            "cache_miss_reason": null,
+            "completion_tokens": completion_tokens,
+            "generated_tokens": completion_tokens,
+            "prompt_eval_time_s": ended.prefill_seconds,
+            "prefill_tok_s": prefill_tok_s,
+            "prefill_compute_tok_s": prefill_tok_s,
+            "ttft_s": ended.prefill_seconds,
+            "decode_elapsed_s": ended.decode_seconds,
+            "decode_tok_s": decode_tok_s,
+            "request_elapsed_s": elapsed,
+            "request_tok_s": rate(completion_tokens, elapsed),
+            "drafted_tokens": ended.drafted,
+            "accepted_drafts": ended.accepted,
+            "finish_reason": reason,
+            "request_cancelled": cancelled,
+            "completed_at_s": now,
+            "context_len": prompt + completion_tokens,
+            "warmup": false,
+        });
+        let prefill = json!({
+            "t": now,
+            "session_id": null,
+            "prompt_tokens": prompt,
+            "cached_tokens": 0,
+            "new_prefill_tokens": prompt,
+            "prompt_eval_time_s": ended.prefill_seconds,
+            "prefill_tok_s": prefill_tok_s,
+            "prefill_compute_tok_s": prefill_tok_s,
+            "prefill_wall_tok_s": null,
+            "ttft_s": ended.prefill_seconds,
+            "session_cache_hit": false,
+            "cache_miss_reason": null,
+            "context_len": prompt + completion_tokens,
+            "model_id": self.state.model_id,
+        });
+        let mut inner = lock(&self.state.telemetry.inner);
+        inner.lifetime.requests += 1;
+        inner.lifetime.prompt_tokens += prompt;
+        inner.lifetime.completion_tokens += completion_tokens;
+        inner.lifetime.cancelled += usize::from(cancelled);
+        push_capped(&mut inner.recent, row, RECENT_ROWS);
+        push_capped(&mut inner.prefill, prefill, PREFILL_CAPACITY);
+        if let Some(tok_s) = decode_tok_s {
+            inner.rolling.push_back((now, tok_s));
+            inner.sticky_max = inner.sticky_max.max(tok_s);
+        }
+        while inner
+            .rolling
+            .front()
+            .is_some_and(|(t, _)| now - t > ROLLING_WINDOW_S)
+        {
+            inner.rolling.pop_front();
+        }
+    }
+}
+
+impl Drop for Ticket {
+    fn drop(&mut self) {
+        lock(&self.state.telemetry.inner).in_flight.remove(&self.id);
+    }
+}
+
+fn push_capped(queue: &mut VecDeque<Value>, value: Value, capacity: usize) {
+    if queue.len() == capacity {
+        queue.pop_front();
+    }
+    queue.push_back(value);
+}
+
+/// The text a chat body's last message carries, for an in-flight preview.
+pub(crate) fn chat_preview(body: &Value) -> String {
+    let Some(content) = body
+        .get("messages")
+        .and_then(Value::as_array)
+        .and_then(|m| m.last())
+        .and_then(|m| m.get("content"))
+    else {
+        return String::new();
+    };
+    match content {
+        Value::String(text) => text.chars().take(PREVIEW_CHARS).collect(),
+        Value::Array(parts) => parts
+            .iter()
+            .filter_map(|p| p.get("text").and_then(Value::as_str))
+            .collect::<String>()
+            .chars()
+            .take(PREVIEW_CHARS)
+            .collect(),
+        _ => String::new(),
+    }
+}
+
+fn generation_mode(state: &AppState) -> &'static str {
+    let status = state.backend.status();
+    if status.mtp_depth.is_some() {
+        "mtp"
+    } else if status.block_width.is_some() {
+        "block-drafter"
+    } else {
+        "ar"
+    }
+}
+
+/// The settings record the snapshot carries.
+fn settings(state: &AppState) -> Value {
+    let status = state.backend.status();
+    json!({
+        "generation_mode": generation_mode(state),
+        "depth": status.mtp_depth,
+        "temperature": state.defaults.temperature,
+        "top_p": state.defaults.top_p,
+        "top_k": state.defaults.top_k,
+        "max_response_tokens": null,
+        "enable_thinking": true,
+        "reasoning_parser": "qwen4",
+        "reasoning_effort": mtplx_pack::DEFAULT_EFFORT,
+        "managed_client_controls": "client",
+    })
+}
+
+fn profile(state: &AppState) -> Value {
+    json!({
+        "name": "rust",
+        "runtime_profile": "mtplx-rs",
+        "summary": "The MTPLX Rust port's engine.",
+        "model_id": state.model_id,
+        "resolved_reasoning_effort": mtplx_pack::DEFAULT_EFFORT,
+        "sampler": {
+            "temperature": state.defaults.temperature,
+            "top_p": state.defaults.top_p,
+            "top_k": state.defaults.top_k,
+        },
+    })
+}
+
+fn memory(state: &AppState) -> Value {
+    let status = state.backend.status();
+    json!({
+        "ok": status.mlx_active_bytes.is_some(),
+        "active_memory_bytes": status.mlx_active_bytes,
+        "peak_memory_bytes": status.mlx_peak_bytes,
+        "error": status.mlx_active_bytes.is_none().then_some("the engine reports no memory figures yet"),
+    })
+}
+
+fn session_bank() -> Value {
+    json!({"entries": 0, "total_nbytes": 0, "held_nbytes": 0, "hits": 0, "prefixes": [], "eviction_log": []})
+}
+
+fn sessions() -> Value {
+    json!({"sessions": [], "count": 0, "session_bank": session_bank()})
+}
+
+fn fan_summary() -> Value {
+    json!({"ok": false, "fans": [], "error": "fan control is not served by the Rust port"})
+}
+
+/// `GET /health`.
+pub(crate) async fn health(State(state): State<Arc<AppState>>) -> Json<Value> {
+    let engine = state.backend.status();
+    let status = match engine.state {
+        EngineState::Loading => "loading",
+        EngineState::Ready | EngineState::Busy => "ok",
+        EngineState::Failed(_) | EngineState::Stopped => "error",
+    };
+    let telemetry = &state.telemetry;
+    let window = engine.context_limit.unwrap_or(0);
+    let mut body = Map::new();
+    body.insert("ok".into(), json!(status != "error"));
+    body.insert("status".into(), json!(status));
+    body.insert("server".into(), json!("mtplx-rs"));
+    body.insert("version".into(), json!(env!("CARGO_PKG_VERSION")));
+    body.insert("model".into(), json!(state.model_id));
+    body.insert("model_path".into(), json!(telemetry.model_path));
+    body.insert("generation_mode".into(), json!(generation_mode(&state)));
+    body.insert("load_mtp".into(), json!(engine.mtp_depth.is_some()));
+    body.insert("mtp_enabled".into(), json!(engine.mtp_depth.is_some()));
+    body.insert("depth".into(), json!(engine.mtp_depth.unwrap_or(0)));
+    body.insert("profile".into(), profile(&state));
+    body.insert("context_window".into(), json!(window));
+    body.insert("active_requests".into(), json!(telemetry.active()));
+    body.insert("reasoning_parser".into(), json!("qwen4"));
+    body.insert(
+        "execution_window".into(),
+        json!({"tokens": window, "basis": "engine_context_limit"}),
+    );
+    body.insert("max_response_tokens".into(), Value::Null);
+    body.insert("vision".into(), json!({"enabled": false, "formats": []}));
+    body.insert("anthropic_tool_search".into(), json!(true));
+    body.insert("enable_thinking".into(), json!(true));
+    body.insert("fan_mode".into(), json!("default"));
+    body.insert("fan_boost_active".into(), json!(false));
+    for key in ["chip", "machine_model", "unified_memory_bytes"] {
+        body.insert(key.into(), telemetry.machine[key].clone());
+    }
+    body.insert(
+        "startup".into(),
+        json!({
+            "launch_id": null,
+            "pid": std::process::id(),
+            "started_at": telemetry.started_s,
+            "model_id": state.model_id,
+            "model_path": telemetry.model_path,
+            "api_key_required": false,
+        }),
+    );
+    body.insert(
+        "thermal".into(),
+        json!({"max_requested": false, "max_verified": false, "actual_ramp_verified": false, "fan_summary": fan_summary()}),
+    );
+    body.insert(
+        "thermal_pressure".into(),
+        json!({"level": "unknown", "available": false}),
+    );
+    body.insert(
+        "uptime_seconds".into(),
+        json!(state.started.elapsed().as_secs_f64()),
+    );
+    body.insert("engine".into(), json!(engine));
+    Json(Value::Object(body))
+}
+
+/// `GET /v1/models`.
+pub(crate) async fn models(State(state): State<Arc<AppState>>) -> Json<Value> {
+    Json(json!({
+        "object": "list",
+        "data": [{
+            "id": state.model_id,
+            "object": "model",
+            "created": mtplx_api::ids::unix_now(),
+            "owned_by": "mtplx",
+        }],
+    }))
+}
+
+/// `GET /v1`: where to point an `OpenAI` client.
+pub(crate) async fn root(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Json<Value> {
+    let host = headers
+        .get(header::HOST)
+        .and_then(|h| h.to_str().ok())
+        .unwrap_or("127.0.0.1");
+    let origin = format!("http://{host}");
+    let base = format!("{origin}/v1");
+    Json(json!({
+        "ok": true,
+        "name": "MTPLX OpenAI-compatible API (Rust port)",
+        "model": state.model_id,
+        "message": "Do not use this as a browser chat page. Paste this URL into an OpenAI-compatible client as its API base URL.",
+        "mtplx_api_base_url": base,
+        "openwebui": {
+            "where": "Open WebUI -> Settings -> Connections -> OpenAI-compatible connection",
+            "base_url": base,
+            "api_key": "leave blank for localhost",
+            "model": state.model_id,
+        },
+        "endpoints": {
+            "models": format!("{base}/models"),
+            "chat_completions": format!("{base}/chat/completions"),
+            "responses": format!("{base}/responses"),
+            "messages": format!("{base}/messages"),
+            "health": format!("{origin}/health"),
+        },
+    }))
+}
+
+/// `GET /v1/mtplx/app/capabilities`.
+pub(crate) async fn capabilities(State(state): State<Arc<AppState>>) -> Json<Value> {
+    Json(json!({
+        "ok": true,
+        "name": "MTPLX App Backend",
+        "api_version": 1,
+        "endpoints": {
+            "health": "/health",
+            "metrics": "/metrics",
+            "sessions": "/admin/sessions",
+            "session_clear": "/admin/sessions/{session_id}/clear",
+            "cache_clear": "/admin/cache/clear",
+            "snapshot": "/v1/mtplx/snapshot",
+            "metrics_stream": "/v1/mtplx/metrics/stream",
+            "prefill_history": "/v1/mtplx/prefill_history",
+            "flight": "/v1/mtplx/flight",
+            "settings": "/v1/mtplx/settings",
+            "cancel": "/v1/mtplx/cancel/{request_id}",
+            "app_capabilities": "/v1/mtplx/app/capabilities",
+        },
+        "mutable_settings": MUTABLE_SETTINGS,
+        "restart_required_settings": RESTART_REQUIRED_SETTINGS,
+        "snapshot_interval": {
+            "default_ms": 200,
+            "min_ms": 100,
+            "max_ms": 5000,
+            "idle_min_ms": 1000,
+            "native_default_ms": 500,
+            "performance_lock_ms": 1000,
+        },
+        "features": {
+            "sse_metrics": true,
+            "request_cancel": true,
+            "cache_clear": true,
+            "session_clear": true,
+            "prefill_history": true,
+            "settings_mutation": true,
+            "thermal_polling": false,
+            "ssd_session_cache": false,
+            "structured_tool_parser": true,
+        },
+        "scheduler": state.backend.status().scheduler,
+    }))
+}
+
+fn rolling(inner: &Inner) -> Value {
+    let rates: Vec<f64> = inner.rolling.iter().map(|(_, r)| *r).collect();
+    let mut sorted = rates.clone();
+    sorted.sort_by(f64::total_cmp);
+    // The nearest-rank percentile, in whole percent.
+    let pick = |percent: usize| {
+        sorted
+            .get((sorted.len().saturating_sub(1) * percent + 50) / 100)
+            .copied()
+    };
+    let mean = (!rates.is_empty()).then(|| rates.iter().sum::<f64>() / float(rates.len()));
+    let history: Vec<Value> = inner
+        .rolling
+        .iter()
+        .map(|(t, r)| json!({"t": t, "tok_s": r, "session_id": null}))
+        .collect();
+    json!({
+        "window_s": ROLLING_WINDOW_S,
+        "count": rates.len(),
+        "min": sorted.first(),
+        "max": sorted.last(),
+        "mean": mean,
+        "p50": pick(50),
+        "p95": pick(95),
+        "history": history,
+        "live_history": [],
+        "sticky_all_time_max": inner.sticky_max,
+    })
+}
+
+/// The dashboard snapshot (`/v1/mtplx/snapshot` and the stream's
+/// `snapshot` event).
+fn snapshot(state: &AppState) -> Value {
+    let telemetry = &state.telemetry;
+    let window = state.backend.status().context_limit.unwrap_or(0);
+    let uptime = state.started.elapsed().as_secs_f64();
+    let inner = lock(&telemetry.inner);
+    let in_flight: Vec<Value> = inner
+        .in_flight
+        .iter()
+        .map(|(id, request)| request.row(id, &state.model_id))
+        .collect();
+    let lifetime = &inner.lifetime;
+    json!({
+        "ts": unix_seconds(),
+        "uptime_s": uptime,
+        "model_id": state.model_id,
+        "profile": profile(state),
+        "resolved_reasoning_effort": mtplx_pack::DEFAULT_EFFORT,
+        "context_window": window,
+        "active_requests": in_flight.len(),
+        "in_flight": in_flight,
+        "latest": inner.recent.back(),
+        "recent": inner.recent,
+        "rolling": rolling(&inner),
+        "lifetime": {
+            "started_at_s": telemetry.started_s,
+            "uptime_s": uptime,
+            "prompt_tokens_total": lifetime.prompt_tokens,
+            "completion_tokens_total": lifetime.completion_tokens,
+            "cached_tokens_total": 0,
+            "tokens_total": lifetime.prompt_tokens + lifetime.completion_tokens,
+            "requests_total": lifetime.requests,
+            "cancelled_total": lifetime.cancelled,
+        },
+        "sessions": sessions(),
+        "session_bank": session_bank(),
+        "mem": memory(state),
+        "settings": settings(state),
+        "machine": telemetry.machine,
+        "thermal": null,
+        "scheduler": state.backend.status().scheduler,
+    })
+}
+
+/// `GET /v1/mtplx/snapshot`.
+pub(crate) async fn snapshot_route(State(state): State<Arc<AppState>>) -> Json<Value> {
+    Json(snapshot(&state))
+}
+
+/// `GET /metrics`.
+pub(crate) async fn metrics(State(state): State<Arc<AppState>>) -> Json<Value> {
+    let inner = lock(&state.telemetry.inner);
+    Json(json!({
+        "latest": inner.recent.back(),
+        "recent": inner.recent,
+        "native_engine_active": true,
+        "native_engine_version": env!("CARGO_PKG_VERSION"),
+        "served_backends": ["mtplx-rs"],
+    }))
+}
+
+/// `GET /v1/mtplx/prefill_history`.
+pub(crate) async fn prefill_history(State(state): State<Arc<AppState>>) -> Json<Value> {
+    let inner = lock(&state.telemetry.inner);
+    Json(json!({"capacity": PREFILL_CAPACITY, "history": inner.prefill}))
+}
+
+/// `GET /v1/mtplx/flight`: the requests running now and the last ones.
+pub(crate) async fn flight(State(state): State<Arc<AppState>>) -> Json<Value> {
+    let inner = lock(&state.telemetry.inner);
+    let active: Vec<Value> = inner
+        .in_flight
+        .iter()
+        .map(|(id, request)| {
+            let generated = request.generated.load(Ordering::Relaxed);
+            let elapsed = request.started.elapsed().as_secs_f64();
+            json!({
+                "rid": id,
+                "session_id": null,
+                "phase": if generated == 0 { "prefill" } else { "decode" },
+                "elapsed_s": elapsed,
+                "gen_tokens": generated,
+                "tps_now": rate(generated, elapsed),
+            })
+        })
+        .collect();
+    Json(json!({
+        "enabled": true,
+        "file": null,
+        "text_mode": "off",
+        "lines_written": 0,
+        "active": active,
+        "recent": inner.recent,
+        "scheduler": state.backend.status().scheduler,
+    }))
+}
+
+/// `GET /v1/mtplx/thermal/status`.
+pub(crate) async fn thermal_status() -> Json<Value> {
+    Json(json!({
+        "ok": true,
+        "detection": {
+            "available": false,
+            "selected": null,
+            "tools": [],
+            "instructions": "Fan control is not served by the MTPLX Rust port.",
+        },
+        "current_mode": "default",
+        "smart": {"active": false, "active_count": 0, "active_requests": []},
+        "thermal_status": null,
+        "fan_summary": fan_summary(),
+    }))
+}
+
+/// `POST /v1/mtplx/thermal/fan_mode`: the mode checked as Python's model
+/// checks it; only `default` (nothing to change) is honoured.
+pub(crate) async fn fan_mode(body: axum::body::Bytes) -> Response {
+    let mode = match json_body(&body).and_then(|body| {
+        let mode = body.get("mode").cloned().unwrap_or(Value::Null);
+        let Some(text) = mode.as_str() else {
+            return Err(ApiError::validation(
+                "Input should be a valid string",
+                Some("body.mode".into()),
+            ));
+        };
+        if ["default", "smart", "max", "overdrive", "auto"].contains(&text) {
+            Ok(text.to_owned())
+        } else {
+            Err(ApiError::validation(
+                "String should match pattern '^(default|smart|max|overdrive|auto)$'",
+                Some("body.mode".into()),
+            ))
+        }
+    }) {
+        Ok(mode) => mode,
+        Err(error) => return error_response(&error),
+    };
+    let verified = mode == "default";
+    Json(json!({
+        "ok": verified,
+        "verified": verified,
+        "requested_mode": mode,
+        "current_mode": "default",
+        "fan_summary": fan_summary(),
+        "result": {"supported": false, "reason": "fan control is not served by the MTPLX Rust port"},
+    }))
+    .into_response()
+}
+
+/// `POST /v1/mtplx/cancel/{request_id}`.
+pub(crate) async fn cancel(
+    State(state): State<Arc<AppState>>,
+    Path(request_id): Path<String>,
+) -> Json<Value> {
+    let cancelled = state.telemetry.cancel(&request_id);
+    Json(json!({
+        "ok": cancelled.is_some(),
+        "request_id": request_id,
+        "cancelled": cancelled.unwrap_or(false),
+        "active_requests": state.telemetry.active(),
+    }))
+}
+
+/// `GET /admin/sessions`. The Rust port keeps no session bank yet.
+pub(crate) async fn admin_sessions() -> Json<Value> {
+    let mut body = sessions();
+    if let Some(object) = body.as_object_mut() {
+        object.insert("last_prefix_diagnostic".into(), Value::Null);
+    }
+    Json(body)
+}
+
+/// `POST /admin/sessions/{session_id}/clear`.
+pub(crate) async fn admin_session_clear(Path(session_id): Path<String>) -> Json<Value> {
+    Json(json!({"session_id": session_id, "existed": false, "bank_entries_cleared": 0}))
+}
+
+/// `POST /admin/cache/clear`.
+pub(crate) async fn admin_cache_clear() -> Json<Value> {
+    Json(json!({"ok": true, "sessions_cleared": 0, "bank_entries_cleared": 0}))
+}
+
+/// `GET /v1/mtplx/metrics/stream`: a `snapshot` event now and every
+/// `snapshot_interval_ms` (or `interval_ms`), clamped to the capabilities'
+/// range.
+pub(crate) async fn metrics_stream(
+    State(state): State<Arc<AppState>>,
+    Query(query): Query<BTreeMap<String, String>>,
+) -> Response {
+    let interval_ms = query
+        .get("snapshot_interval_ms")
+        .or_else(|| query.get("interval_ms"))
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(200)
+        .clamp(100, 5000);
+    let (frames, response) = event_stream();
+    tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(Duration::from_millis(interval_ms));
+        loop {
+            ticker.tick().await;
+            let frame = SseFrame::named("snapshot", &snapshot(&state));
+            if !http::send(&frames, &frame).await {
+                return;
+            }
+        }
+    });
+    response
+}

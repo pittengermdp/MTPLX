@@ -30,6 +30,7 @@ use serde_json::Value;
 
 use crate::generate::{self, Job, Relay, Step, logprobs_unserved, totals};
 use crate::http::{self, error_response, event_stream, json_body};
+use crate::info::{Ticket, chat_preview};
 use crate::{AppState, Delta, DeltaDecoder, Part, request_priority};
 
 /// What a chat request resolved to before it reaches the backend.
@@ -150,6 +151,7 @@ pub(crate) fn start(
     headers: &HeaderMap,
     body: &Value,
     deferred: &[String],
+    endpoint: &'static str,
 ) -> Result<Started, ApiError> {
     let prepared = prepare(state, headers, body, deferred)?;
     let meta = ChatMeta {
@@ -158,7 +160,14 @@ pub(crate) fn start(
         model: state.model_id.clone(),
     };
     let prompt_tokens = prepared.job.prompt.len();
-    let run = generate::submit(state, prepared.job)?;
+    let ticket = Ticket::open(
+        state,
+        &meta.id,
+        endpoint,
+        prompt_tokens,
+        &chat_preview(body),
+    );
+    let run = generate::submit_with(state, prepared.job, ticket.cancel_flag())?;
     let decoder = DeltaDecoder::new(
         Arc::clone(state.encoder.tokenizer()),
         prepared.thinking_open,
@@ -179,6 +188,7 @@ pub(crate) fn start(
             thinking_open: prepared.thinking_open,
             thinking: prepared.thinking,
             tools: prepared.tools,
+            ticket,
         },
         relay,
         stream: prepared.stream,
@@ -191,10 +201,11 @@ pub async fn chat_completions(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let started = match json_body(&body).and_then(|body| start(&state, &headers, &body, &[])) {
-        Ok(started) => started,
-        Err(error) => return error_response(&error),
-    };
+    let started =
+        match json_body(&body).and_then(|body| start(&state, &headers, &body, &[], "chat")) {
+            Ok(started) => started,
+            Err(error) => return error_response(&error),
+        };
     if started.stream {
         let writer = ChatWriter {
             meta: started.answer.meta.clone(),
@@ -337,6 +348,7 @@ pub(crate) struct Answer {
     thinking_open: bool,
     thinking: bool,
     tools: ToolSpecs,
+    ticket: Ticket,
 }
 
 impl Answer {
@@ -418,6 +430,7 @@ impl Answer {
                 if !flush(&frames, &mut out).await {
                     return;
                 }
+                self.ticket.progress(relay.completion_tokens());
                 if let Some(ended) = ended {
                     break ended;
                 }
@@ -434,6 +447,8 @@ impl Answer {
             } else {
                 ended.reason
             };
+            self.ticket
+                .finish(&ended, relay.completion_tokens(), reason);
             writer.finish(reason, totals, &mut out);
             flush(&frames, &mut out).await;
         });
@@ -488,6 +503,8 @@ impl Answer {
             relay.completion_tokens(),
             reasoning_tokens,
         );
+        self.ticket
+            .finish(&ended, relay.completion_tokens(), reason);
         Ok(chat_completion(
             &self.meta,
             message.to_openai(),

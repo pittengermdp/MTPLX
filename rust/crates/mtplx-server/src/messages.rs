@@ -112,7 +112,13 @@ pub async fn messages(
     if let Some(chat) = translation.chat.as_object_mut() {
         chat.insert("stream".into(), Value::Bool(stream));
     }
-    let started = match chat::start(&state, &headers, &translation.chat, &translation.deferred) {
+    let started = match chat::start(
+        &state,
+        &headers,
+        &translation.chat,
+        &translation.deferred,
+        "messages",
+    ) {
         Ok(started) => started,
         Err(error) => return error_response(&error),
     };

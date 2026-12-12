@@ -88,6 +88,7 @@ pub async fn responses(
         &headers,
         &conversion.chat,
         &conversion.inlined_tool_names,
+        "responses",
     ) {
         Ok(started) => started,
         Err(error) => return error_response(&error),

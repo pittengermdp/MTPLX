@@ -1,6 +1,9 @@
 //! Submitting a prompt to the backend and receiving its events: what the
 //! chat, completions, Responses and Messages routes share.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use mtplx_api::ApiError;
 use mtplx_api::chat::{Timings, Usage};
 use mtplx_api::encode::Totals;
@@ -40,12 +43,13 @@ impl Run {
     }
 }
 
-/// Submit `job`.
+/// Submit `job`; setting `cancel` stops it before the engine's next step,
+/// which then finishes it as cancelled.
 ///
 /// # Errors
 ///
 /// A 503 when the backend refuses it (the engine has stopped).
-pub fn submit(state: &AppState, job: Job) -> Result<Run, ApiError> {
+pub fn submit_with(state: &AppState, job: Job, cancel: Arc<AtomicBool>) -> Result<Run, ApiError> {
     let (events, receiver) = mpsc::unbounded_channel();
     // The route drops its receiver when the client goes away, which the
     // engine sees here before its next step.
@@ -59,7 +63,7 @@ pub fn submit(state: &AppState, job: Job) -> Result<Run, ApiError> {
             sampling: job.sampling,
             priority: job.priority,
             sink: Box::new(move |event| events.send(event).is_ok()),
-            cancelled: Box::new(move || probe.is_closed()),
+            cancelled: Box::new(move || probe.is_closed() || cancel.load(Ordering::Relaxed)),
         })
         .map_err(|error| ApiError::http(503, error.to_string()).with_kind("server_error"))?;
     Ok(Run { receiver })
