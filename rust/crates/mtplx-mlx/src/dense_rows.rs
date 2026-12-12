@@ -21,6 +21,7 @@ use mlx_rs::ops::{broadcast_to, concatenate, matmul};
 use mlx_rs::transforms::eval;
 use mlx_rs::{Array, Dtype};
 
+use crate::row_stable::bit_equal;
 use crate::{Result, RowStable};
 
 /// A proven (or refused) dense shape.
@@ -132,23 +133,9 @@ fn prove(out: &Array, x: &Array, weight: &Array) -> Result<bool> {
     Ok(true)
 }
 
-/// Shape, dtype and every bit equal: 16- and 32-bit floats compared as
-/// unsigned integers, so `-0.0` differs from `0.0` and equal NaNs match.
-fn bit_equal(a: &Array, b: &Array) -> Result<bool> {
-    if a.shape() != b.shape() || a.dtype() != b.dtype() {
-        return Ok(false);
-    }
-    let bits = match a.dtype() {
-        Dtype::Bfloat16 | Dtype::Float16 => Dtype::Uint16,
-        Dtype::Float32 => Dtype::Uint32,
-        _ => return Ok(a.eq_values(b)?),
-    };
-    Ok(a.view_dtype(bits)?.eq_values(b.view_dtype(bits)?)?)
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{batched_gemv, dense_rows};
+    use super::{batched_gemv, bit_equal, dense_rows};
     use crate::{DenseLinear, Result, RowStable, RowStableKernels};
     use mlx_rs::ops::concatenate;
     use mlx_rs::ops::indexing::IndexOp;
@@ -188,11 +175,11 @@ mod tests {
                     let x = normal(&[rows, k], dtype, seed)?;
                     let expected = one_row_calls(&x, &weight)?;
                     assert!(
-                        super::bit_equal(&batched_gemv(&x, &weight)?, &expected)?,
+                        bit_equal(&batched_gemv(&x, &weight)?, &expected)?,
                         "{dtype:?} [{n}, {k}], {rows} rows"
                     );
                     let stock = mlx_rs::ops::matmul(&x, weight.t())?;
-                    if !super::bit_equal(&stock, &expected)? {
+                    if !bit_equal(&stock, &expected)? {
                         stock_differs += 1;
                     }
                 }
@@ -219,8 +206,8 @@ mod tests {
         {
             let _mode = RowStable::enter();
             let got = dense_rows(&x, &weight)?.expect("a proven dense shape");
-            assert!(super::bit_equal(&got, &expected)?);
-            assert!(super::bit_equal(&linear.forward(&x)?, &expected)?);
+            assert!(bit_equal(&got, &expected)?);
+            assert!(bit_equal(&linear.forward(&x)?, &expected)?);
         }
         {
             let _mode = RowStable::enter_with(RowStableKernels {
@@ -228,7 +215,7 @@ mod tests {
                 ..RowStableKernels::ALL
             });
             assert!(dense_rows(&x, &weight)?.is_none());
-            assert!(super::bit_equal(&linear.forward(&x)?, &expected)?);
+            assert!(bit_equal(&linear.forward(&x)?, &expected)?);
         }
         assert!(dense_rows(&x, &weight)?.is_none());
         let one = x.index((.., 0..1));

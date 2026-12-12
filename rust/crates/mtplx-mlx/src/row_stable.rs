@@ -10,7 +10,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{LazyLock, Mutex};
+use std::sync::{LazyLock, Mutex, PoisonError};
 
 use mlx_rs::fast::{
     MetalKernel, MetalKernelApplyOptions, MetalKernelOptions, MetalKernelOutput, TemplateArg,
@@ -443,7 +443,7 @@ static CLASS_PROOFS: LazyLock<Mutex<HashMap<ClassKey, bool>>> =
 /// Whether two arrays hold the same bits: Python's `_bit_exact`. Shapes and
 /// dtypes must match; 2- and 4-byte dtypes are compared as their integer
 /// views, so no arithmetic rounds the comparison.
-fn bit_equal(a: &Array, b: &Array) -> Result<bool> {
+pub(crate) fn bit_equal(a: &Array, b: &Array) -> Result<bool> {
     if a.shape() != b.shape() || a.dtype() != b.dtype() {
         return Ok(false);
     }
@@ -580,12 +580,12 @@ pub(crate) fn quantized_rows(x: &Array, linear: &QuantizedLinear) -> Result<Opti
     };
     let shape_verdict = PROOFS
         .lock()
-        .expect("the proof cache")
+        .unwrap_or_else(PoisonError::into_inner)
         .get(&shape_key)
         .copied();
     let class_verdict = CLASS_PROOFS
         .lock()
-        .expect("the class proof cache")
+        .unwrap_or_else(PoisonError::into_inner)
         .get(&class_key)
         .copied();
     if shape_verdict == Some(false) || (shape_verdict.is_none() && class_verdict == Some(false)) {
@@ -601,19 +601,19 @@ pub(crate) fn quantized_rows(x: &Array, linear: &QuantizedLinear) -> Result<Opti
         let verdict = prove(&out, &flat, linear, rows)?;
         PROOFS
             .lock()
-            .expect("the proof cache")
+            .unwrap_or_else(PoisonError::into_inner)
             .insert(shape_key, verdict);
         if verdict {
             CLASS_PROOFS
                 .lock()
-                .expect("the class proof cache")
+                .unwrap_or_else(PoisonError::into_inner)
                 .entry(class_key)
                 .or_insert(true);
             PROOFS_PASSED.fetch_add(1, Ordering::Relaxed);
         } else {
             CLASS_PROOFS
                 .lock()
-                .expect("the class proof cache")
+                .unwrap_or_else(PoisonError::into_inner)
                 .insert(class_key, false);
             PROOFS_FAILED.fetch_add(1, Ordering::Relaxed);
             ROW_FALLBACKS.fetch_add(1, Ordering::Relaxed);
