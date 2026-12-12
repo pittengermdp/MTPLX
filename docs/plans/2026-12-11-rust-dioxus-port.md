@@ -325,6 +325,48 @@ before Python is removed, so Python is still there to measure against.
    - CPU: graph build per step (study section 4.9), PLE hashing and gather, the
      tokenizer and encoder, sampling, scheduler decisions, SSE serialization, heap
      allocations per token.
+   - **Zero-copy candidates** (2026-12-12, read from the code; sizes from the pack config,
+     times estimated at about 600 GB/s and not yet measured). Prefetch moves SSD→RAM
+     reads earlier; zero copy removes RAM→RAM copies. They meet at the GPU, where a Metal
+     buffer must be resident. So the n-gram table keeps its prefetch and a small CPU
+     copy, and never becomes a no-copy GPU buffer over the map: that would pin all
+     12.8 GB, against the choice to keep the table on SSD.
+     1. *Session restore from SSD* (phase 4's `mtplx-bank` store `load`, the engine's
+        `ssd.rs` `array_of`, `words_of` and `le_bytes`). A restore copies four times: a
+        `fs::read` per block, the join, the per-word conversion, `Array::from_slice`. A
+        save copies two or three times. A 22.5K-token entry is about 0.5 GB (KV
+        20 KiB a token, about 460 MB, plus 60 MiB of GDN state). Fix: map the block
+        files, hash the mapped bytes, and reinterpret them in place (little-endian, so
+        no conversion), for one copy into MLX, or none if MLX can wrap page-aligned
+        external memory. On an SSD hit, advise every block at once. Metric: time to
+        first token of a resumed 22.5K session.
+     2. *Batched decode, 2+ lanes* (`model.rs` lanes forward, `GdnCache::stack` and
+        `split_into`). Each step, every GDN layer (30) concatenates each lane's f32
+        state, 2 MiB a layer and 60 MiB a lane, then splits it back into views, so the
+        next step copies again. That is about 0.2 ms a lane a step, double the state
+        traffic the kernel itself needs. `PleCache::stack` does the same on a small
+        scale. Fix: one persistent `[max_lanes, …]` state per layer, a row per lane,
+        updated in place (a donated `slice_update`, or a kernel that takes row indices).
+        Metric: ms a token at 2 and 4 lanes; a Metal System Trace should show the
+        concatenations.
+     3. *Weight load* (`weights.rs`, `Array::load_safetensors`). One copy from file to
+        MLX buffers, with the file's page cache held alongside while loading. Fix: map
+        each shard and wrap it as one GPU buffer, the tensors as offset views
+        (safetensors offsets are not page-aligned, so one buffer a file, or a repack).
+        Gains load time and peak memory while loading; decode is unchanged.
+     4. *N-gram gather* (`ple.rs` `gather`): three copies of a few KB per layer per step.
+        Trim to one with reused buffers, only if a profile shows it.
+     5. Not worth it: the block drafter's window concatenation, about 10 MiB a round,
+        tens of µs.
+
+     Already zero copy:
+     - The KV cache is written in place and copied only when it grows, every 256 rows.
+       Check that donation really happens: decode ms a token should not climb linearly
+       with context because of KV writes.
+     - Batched attention reads per-lane views.
+     - The sampler reads the logits in place.
+
+     The server's own token and JSON handling has not been traced.
 3. **Work the list from the top.** Each item gets a baseline, one change, and a
    measurement against the baseline. It is kept only when it holds up under the section 7
    rules and the exact-token checks still pass. A reverted attempt is recorded with its
