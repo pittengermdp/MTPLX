@@ -6,6 +6,7 @@
 //! thread's scheduler, at the priority `X-MTPLX-Priority` or
 //! `metadata.priority` names. A client that goes away cancels its request.
 
+pub mod admin;
 pub mod backend;
 mod chat;
 mod completions;
@@ -17,12 +18,13 @@ mod messages;
 mod responses;
 mod retrieval;
 
+pub use admin::{AdminFuture, NoSessionBank, SessionAdmin};
 pub use backend::{Backend, FakeBackend, Script};
 pub use decode::{Delta, DeltaDecoder, Part, TextEnd};
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::Instant;
 
 use axum::Router;
@@ -58,6 +60,8 @@ pub struct AppState {
     telemetry: info::Telemetry,
     /// The live settings `POST /v1/mtplx/settings` writes.
     settings: Mutex<LiveSettings>,
+    /// What the session admin routes read: no bank until one is set.
+    admin: RwLock<Arc<dyn SessionAdmin>>,
 }
 
 impl AppState {
@@ -104,7 +108,20 @@ impl AppState {
             started: Instant::now(),
             telemetry: info::Telemetry::new(pack),
             settings: Mutex::new(LiveSettings::default()),
+            admin: RwLock::new(Arc::new(NoSessionBank)),
         }))
+    }
+
+    /// Answer the session admin routes, and the snapshot's session fields,
+    /// from `admin` (the session bank, once it runs) instead of the empty
+    /// answers of a server without one.
+    pub fn set_session_admin(&self, admin: Arc<dyn SessionAdmin>) {
+        *self.admin.write().unwrap_or_else(PoisonError::into_inner) = admin;
+    }
+
+    /// The session admin, taken out of the lock so an answer can wait.
+    pub(crate) fn session_admin(&self) -> Arc<dyn SessionAdmin> {
+        Arc::clone(&self.admin.read().unwrap_or_else(PoisonError::into_inner))
     }
 
     /// The live settings as they stand.
@@ -190,6 +207,8 @@ pub fn router(state: Arc<AppState>) -> Router {
             post(info::admin_session_clear),
         )
         .route("/admin/cache/clear", post(info::admin_cache_clear))
+        .route("/admin/cache/ssd", get(info::admin_ssd_cache))
+        .route("/admin/cache/ssd/archive", post(info::admin_ssd_archive))
         .route("/v1/chat/completions", post(chat::chat_completions))
         .route("/v1/completions", post(completions::completions))
         .route("/v1/responses", post(responses::responses))

@@ -551,14 +551,6 @@ fn memory(state: &AppState) -> Value {
     })
 }
 
-fn session_bank() -> Value {
-    json!({"entries": 0, "total_nbytes": 0, "held_nbytes": 0, "hits": 0, "prefixes": [], "eviction_log": []})
-}
-
-fn sessions() -> Value {
-    json!({"sessions": [], "count": 0, "session_bank": session_bank()})
-}
-
 fn fan_summary() -> Value {
     json!({"ok": false, "fans": [], "error": "fan control is not served by the Rust port"})
 }
@@ -747,8 +739,14 @@ fn rolling(inner: &Inner) -> Value {
 }
 
 /// The dashboard snapshot (`/v1/mtplx/snapshot` and the stream's
-/// `snapshot` event).
-fn snapshot(state: &AppState) -> Value {
+/// `snapshot` event). Its `sessions` is the admin route's answer without
+/// `last_prefix_diagnostic`, and `session_bank` that answer's bank.
+async fn snapshot(state: &AppState) -> Value {
+    let mut sessions = state.session_admin().sessions().await;
+    let session_bank = sessions["session_bank"].clone();
+    if let Some(object) = sessions.as_object_mut() {
+        object.remove("last_prefix_diagnostic");
+    }
     let telemetry = &state.telemetry;
     let window = state.backend.status().context_limit.unwrap_or(0);
     let uptime = state.started.elapsed().as_secs_f64();
@@ -781,8 +779,8 @@ fn snapshot(state: &AppState) -> Value {
             "requests_total": lifetime.requests,
             "cancelled_total": lifetime.cancelled,
         },
-        "sessions": sessions(),
-        "session_bank": session_bank(),
+        "sessions": sessions,
+        "session_bank": session_bank,
         "mem": memory(state),
         "settings": settings(state),
         "machine": telemetry.machine,
@@ -793,7 +791,7 @@ fn snapshot(state: &AppState) -> Value {
 
 /// `GET /v1/mtplx/snapshot`.
 pub(crate) async fn snapshot_route(State(state): State<Arc<AppState>>) -> Json<Value> {
-    Json(snapshot(&state))
+    Json(snapshot(&state).await)
 }
 
 /// `GET /metrics`.
@@ -910,23 +908,37 @@ pub(crate) async fn cancel(
     }))
 }
 
-/// `GET /admin/sessions`. The Rust port keeps no session bank yet.
-pub(crate) async fn admin_sessions() -> Json<Value> {
-    let mut body = sessions();
-    if let Some(object) = body.as_object_mut() {
-        object.insert("last_prefix_diagnostic".into(), Value::Null);
-    }
-    Json(body)
+/// `GET /admin/sessions`.
+pub(crate) async fn admin_sessions(State(state): State<Arc<AppState>>) -> Json<Value> {
+    Json(state.session_admin().sessions().await)
 }
 
 /// `POST /admin/sessions/{session_id}/clear`.
-pub(crate) async fn admin_session_clear(Path(session_id): Path<String>) -> Json<Value> {
-    Json(json!({"session_id": session_id, "existed": false, "bank_entries_cleared": 0}))
+pub(crate) async fn admin_session_clear(
+    State(state): State<Arc<AppState>>,
+    Path(session_id): Path<String>,
+) -> Json<Value> {
+    Json(state.session_admin().clear_session(session_id).await)
 }
 
 /// `POST /admin/cache/clear`.
-pub(crate) async fn admin_cache_clear() -> Json<Value> {
-    Json(json!({"ok": true, "sessions_cleared": 0, "bank_entries_cleared": 0}))
+pub(crate) async fn admin_cache_clear(State(state): State<Arc<AppState>>) -> Json<Value> {
+    Json(state.session_admin().clear_cache().await)
+}
+
+/// `GET /admin/cache/ssd`.
+pub(crate) async fn admin_ssd_cache(State(state): State<Arc<AppState>>) -> Json<Value> {
+    Json(state.session_admin().ssd_stats().await)
+}
+
+/// `POST /admin/cache/ssd/archive`: the archive's answer, and the RAM
+/// cache is left as it was.
+pub(crate) async fn admin_ssd_archive(State(state): State<Arc<AppState>>) -> Json<Value> {
+    let mut archived = state.session_admin().ssd_archive().await;
+    if let Some(object) = archived.as_object_mut() {
+        object.insert("ram_cache_unchanged".into(), Value::Bool(true));
+    }
+    Json(archived)
 }
 
 /// `GET /v1/mtplx/metrics/stream`: a `snapshot` event now and every
@@ -947,7 +959,7 @@ pub(crate) async fn metrics_stream(
         let mut ticker = tokio::time::interval(Duration::from_millis(interval_ms));
         loop {
             ticker.tick().await;
-            let frame = SseFrame::named("snapshot", &snapshot(&state));
+            let frame = SseFrame::named("snapshot", &snapshot(&state).await);
             if !http::send(&frames, &frame).await {
                 return;
             }
