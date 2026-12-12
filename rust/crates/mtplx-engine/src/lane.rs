@@ -341,6 +341,15 @@ impl Engine {
         let body = lane.prompt.len() - 1;
         if lane.prefilled < body {
             let end = (lane.prefilled + PREFILL_CHUNK_ROWS).min(body);
+            if ple_lookahead() {
+                if lane.prefilled == 0 {
+                    self.model.prefetch_ple(&[], &lane.prompt[..end]);
+                }
+                // The next chunk's rows load while this chunk runs on the GPU.
+                let ahead = (end + PREFILL_CHUNK_ROWS).min(lane.prompt.len());
+                self.model
+                    .prefetch_ple(&lane.prompt[..end], &lane.prompt[end..ahead]);
+            }
             let chunk = lane.prompt[lane.prefilled..end].to_vec();
             match &mut lane.path {
                 Path::OneToken { cache, .. } => self.prefill_chunk(chunk, cache, observe)?,
@@ -541,6 +550,15 @@ impl Engine {
         finish_round(lane, &drafts[..accepted], next, on_token);
         Ok(())
     }
+}
+
+/// The PLE prefetch lookahead, under Python's name for it:
+/// `MTPLX_QWEN4_PLE_PREFILL_LOOKAHEAD`, on unless `0`, `false`, `no` or
+/// `off`.
+fn ple_lookahead() -> bool {
+    static LOOKAHEAD: std::sync::LazyLock<bool> =
+        std::sync::LazyLock::new(|| crate::switch_on("MTPLX_QWEN4_PLE_PREFILL_LOOKAHEAD"));
+    *LOOKAHEAD
 }
 
 /// What [`Engine::one_token_round`] did.

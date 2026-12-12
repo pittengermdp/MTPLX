@@ -1,0 +1,110 @@
+{
+ "meta": {
+  "host": "MP-M2.local",
+  "device": "Apple M2 Max",
+  "architecture": "applegpu_g14s",
+  "memory_gib": 96.0,
+  "max_recommended_working_set_gib": 77.8,
+  "mlx": "0.32.2",
+  "python": "3.14.5",
+  "date": "2026-12-11T09:52:41-0600",
+  "benchmark": "bandwidth",
+  "dtype": "bfloat16",
+  "engine_note": "engine cpu 0.5%"
+ },
+ "rows": [
+  {
+   "op": "read_sum",
+   "gib": 0.5,
+   "timing": {
+    "min_us": 2157.21,
+    "p25_us": 2253.5,
+    "median_us": 2358.71
+   },
+   "gbs_min_time": 248.9,
+   "gbs_p25": 238.2
+  },
+  {
+   "op": "copy_add",
+   "gib": 0.5,
+   "timing": {
+    "min_us": 3439.13,
+    "p25_us": 3447.92,
+    "median_us": 3498.77
+   },
+   "gbs_min_time": 312.2,
+   "gbs_p25": 311.4
+  },
+  {
+   "op": "read_sum",
+   "gib": 1,
+   "timing": {
+    "min_us": 3565.08,
+    "p25_us": 3725.29,
+    "median_us": 4097.73
+   },
+   "gbs_min_time": 301.2,
+   "gbs_p25": 288.2
+  },
+  {
+   "op": "copy_add",
+   "gib": 1,
+   "timing": {
+    "min_us": 6203.67,
+    "p25_us": 6359.88,
+    "median_us": 6399.1
+   },
+   "gbs_min_time": 346.2,
+   "gbs_p25": 337.7
+  },
+  {
+   "op": "read_sum",
+   "gib": 2,
+   "timing": {
+    "min_us": 6314.54,
+    "p25_us": 6364.08,
+    "median_us": 6741.46
+   },
+   "gbs_min_time": 340.1,
+   "gbs_p25": 337.4
+  },
+  {
+   "op": "copy_add",
+   "gib": 2,
+   "timing": {
+    "min_us": 12657.25,
+    "p25_us": 12873.0,
+    "median_us": 13228.65
+   },
+   "gbs_min_time": 339.3,
+   "gbs_p25": 333.6
+  },
+  {
+   "op": "dependent_launch_floor",
+   "chain": 100,
+   "timing": {
+    "min_us": 8.65,
+    "p25_us": 8.95,
+    "median_us": 9.66
+   }
+  },
+  {
+   "op": "dependent_launch_floor",
+   "chain": 1000,
+   "timing": {
+    "min_us": 2.72,
+    "p25_us": 3.14,
+    "median_us": 3.54
+   }
+  },
+  {
+   "op": "dependent_launch_floor",
+   "chain": 3000,
+   "timing": {
+    "min_us": 2.53,
+    "p25_us": 2.68,
+    "median_us": 2.75
+   }
+  }
+ ]
+}

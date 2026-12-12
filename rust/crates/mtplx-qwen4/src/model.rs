@@ -284,6 +284,25 @@ impl Model {
         self.mtp.is_some()
     }
 
+    /// Start reading from disk, on a worker thread, the n-gram table rows a
+    /// forward of `chunk` after the tokens `before` gathers. The prefetch is
+    /// a hint: it changes no output.
+    pub fn prefetch_ple(&self, before: &[i64], chunk: &[i64]) {
+        let Some(table) = self.table.as_ref() else {
+            return;
+        };
+        if chunk.is_empty() {
+            return;
+        }
+        let ids: Vec<i64> = self
+            .layers
+            .iter()
+            .filter_map(|layer| layer.ple.as_ref())
+            .flat_map(|ple| ple.prefetch_ids(before, chunk))
+            .collect();
+        table.prefetch(&ids);
+    }
+
     /// The QSA indexers loaded: how many full-attention layers of the trunk
     /// have one, out of how many there are, and whether the MTP head's
     /// attention has one (`None` while no head is loaded).

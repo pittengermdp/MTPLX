@@ -18,5 +18,13 @@ tracing.workspace = true
 [dev-dependencies]
 criterion.workspace = true
 
+[[bench]]
+name = "sampling"
+harness = false
+
+[[bench]]
+name = "scheduler"
+harness = false
+
 [lints]
 workspace = true

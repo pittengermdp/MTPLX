@@ -1,0 +1,536 @@
+"""Time the Rust port's decode before and after the KV cache and eval fixes,
+against Python's stock and default arms.
+
+Each Rust variant is an `mtplx-rs` binary built from one commit, with optional
+`serve` arguments and environment settings after `::` (`--mtp-depth 3`,
+`--block-width 8`, `MTPLX_ROW_STABLE_GREEDY_VERIFY=0` on the phase 2 build); for
+speculative variants the server's `last_acceptance_rate` is recorded too. A round starts
+each Rust variant's `serve` in turn, sends a warm-up request, then a
+short-prompt and a long-prompt greedy chat request, streaming, and stops the
+server. A Python variant runs `bench_python_ar.py` with an environment file:
+`rust/tools/parity/stock.env` for the stock arm, an empty file for the default
+arm. It is one process that loads the pack, warms up and runs the same two
+prompts with `generate_ar`. One model copy is
+loaded at a time, and the variant order rotates every round, so background load
+and thermal drift fall on all variants alike.
+
+Decode time per token runs from the first token to the end of generation,
+divided by `completion_tokens - 1`. On the Rust side it is measured by the HTTP
+client (a fixed delivery latency cancels out of the difference); on the Python
+side by `generate_ar`'s token callback. Time to the first token includes
+prefill.
+
+The run waits for MP-M5 to be quiet first (load average, GPU use, free memory,
+no other parity or benchmark process), and before each variant waits again for
+the GPU to settle. Free memory under 5% while a variant runs stops the run.
+
+    python bench_port_fixes.py --pack <pack> \
+        --bin before=<path> --bin kv_step=<path> --bin async_eval=<path> \
+        --bin "mtp3=<path>::--mtp-depth 3" \
+        --bin "mtp3_rs_off=<path>::MTPLX_ROW_STABLE_GREEDY_VERIFY=0 --mtp-depth 3" \
+        --python python_stock=<stock.env> --python python_default=<empty file> \
+        --rounds 5 --out <results.json>
+
+`--long-prompt-tokens 512,1536,4096` sweeps the long prompt: each length becomes its own
+prompt, `long-<n>`, opened by a line naming its length, so no two prompts share a prefix
+past the chat template and no cache can carry prefill from one to the next.
+`--warm-repeat` sends each long prompt twice in a row, the second time as `<name>-warm`:
+the first send is the server's first prompt of that length and pays any one-time cost
+per shape (kernel builds, graph traces); the second shows the steady prefill. Neither
+side keeps a prefix cache, so the repeat recomputes the whole prompt.
+
+`--python-server label=env_file[::args]` adds Python's server as a variant, for
+server-to-server numbers past 2K tokens, where in-process `generate_ar` is no stand-in
+(26 s against the server's 3.9 s at 22.5K). It starts `python -m mtplx.server.openai` from
+this checkout on `--port`, with the pack, `--no-auth` and `--ssd-session-cache off`; after
+`::`, `KEY=VALUE` tokens join the environment file's variables and the rest are server
+arguments (`--generation-mode ar`, `--ngram-prewarm off`). The same HTTP client measures it.
+The server keeps a session cache in memory, so each of its requests opens with its own
+line (`Request <k>.`), and no request can restore another's prefix: its prompts are a few
+tokens longer than the Rust variants'. Its texts are not compared with theirs. The
+production ports, 8000 and 8003, are refused for every variant, as is any port something
+already listens on.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import http.client
+import json
+import os
+import platform
+import re
+import signal
+import socket
+import statistics
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+REPO = HERE.parents[2]
+SHORT_PROMPT = (
+    "Explain in detail, step by step, how a hash map works: hashing, buckets, "
+    "collisions, resizing and iteration order. Give a worked example for each step."
+)
+LONG_QUESTION = (
+    "\n\nSummarize the document above section by section, in detail, and list every "
+    "number it reports."
+)
+PRODUCTION_PORTS = (8000, 8003)  # MP-M2's and MP-M5's production servers: never ours
+FOREIGN = re.compile(
+    r"mtplx-rs [a-z]|-m mtplx\b|rust/tools/parity/|reference\.py|slice_pack\.py|qwen4_port/bench_"
+)
+
+
+def gpu_util() -> int | None:
+    out = subprocess.run(
+        ["ioreg", "-r", "-d", "1", "-w", "0", "-c", "IOAccelerator"],
+        capture_output=True, text=True, check=False,
+    ).stdout
+    found = re.findall(r'"Device Utilization %"=(\d+)', out)
+    return max(map(int, found)) if found else None
+
+
+def load1() -> float:
+    return os.getloadavg()[0]
+
+
+def free_pct() -> int:
+    out = subprocess.run(["memory_pressure"], capture_output=True, text=True, check=False).stdout
+    found = re.search(r"free percentage: (\d+)%", out)
+    return int(found.group(1)) if found else 0
+
+
+def _ancestors() -> set[int]:
+    """This process and its parents: the shell that started it matches FOREIGN too."""
+    pids, pid = set(), os.getpid()
+    while pid > 1 and pid not in pids:
+        pids.add(pid)
+        out = subprocess.run(["ps", "-o", "ppid=", "-p", str(pid)], capture_output=True, text=True,
+                             check=False).stdout.strip()
+        pid = int(out) if out else 1
+    return pids
+
+
+MINE = _ancestors()
+
+
+def foreign_busy() -> bool:
+    """Another model copy or benchmark is running.
+
+    Production runs under launchd (parent PID 1) and is not counted: its requests show up
+    in the GPU gate instead.
+    """
+    out = subprocess.run(["ps", "-Ao", "pid=,ppid=,command="], capture_output=True, text=True,
+                         check=False).stdout
+    for line in out.splitlines():
+        pid, ppid, command = line.split(None, 2) + [""] * (3 - len(line.split(None, 2)))
+        if FOREIGN.search(command) and int(ppid) != 1 and int(pid) not in MINE:
+            return True
+    return False
+
+
+def wait_quiet(load_max: float, gpu_max: int, mem_min: int, hold_s: float, deadline_s: float) -> dict:
+    """Block until the machine has been quiet for hold_s seconds; return what was seen."""
+    started = time.time()
+    quiet_since = None
+    while True:
+        gpu, load, mem = gpu_util(), load1(), free_pct()
+        quiet = (gpu is not None and gpu <= gpu_max and load <= load_max and mem >= mem_min
+                 and not foreign_busy())
+        now = time.time()
+        if quiet:
+            quiet_since = quiet_since or now
+            if now - quiet_since >= hold_s:
+                return {"gpu": gpu, "load1": round(load, 2), "free_pct": mem,
+                        "waited_s": round(now - started, 1)}
+        else:
+            quiet_since = None
+        if now - started > deadline_s:
+            raise TimeoutError(f"not quiet after {deadline_s:.0f} s (gpu {gpu}, load {load:.1f}, free {mem}%)")
+        time.sleep(5)
+
+
+def public_spec(spec: str) -> str:
+    """A variant spec without local directories: the file name and any serve arguments."""
+    binary, sep, extra = spec.partition("::")
+    return Path(binary).name + sep + extra
+
+
+def long_prompt(pack: Path, tokens: int) -> str:
+    """The repository README (and more docs if needed), cut to `tokens` tokens."""
+    from tokenizers import Tokenizer  # the runtime venv has it
+
+    tokenizer = Tokenizer.from_file(str(pack / "tokenizer-compat" / "tokenizer.json"))
+    text = ""
+    for doc in ["README.md", *sorted(str(p.relative_to(REPO)) for p in (REPO / "docs").glob("*.md"))]:
+        text += (REPO / doc).read_text(errors="replace") + "\n\n"
+        if len(tokenizer.encode(text).ids) > tokens:
+            break
+    ids = tokenizer.encode(text).ids[:tokens]
+    return tokenizer.decode(ids) + LONG_QUESTION
+
+
+def request(port: int, messages: list[dict], max_tokens: int) -> dict:
+    body = json.dumps({"messages": messages, "stream": True, "max_tokens": max_tokens, "temperature": 0})
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=600)
+    sent = time.perf_counter()
+    conn.request("POST", "/v1/chat/completions", body, {"Content-Type": "application/json"})
+    response = conn.getresponse()
+    if response.status != 200:
+        raise RuntimeError(f"HTTP {response.status}: {response.read()[:300]!r}")
+    first = last = None
+    text = []
+    usage = finish = timings = None
+    for raw in response:
+        line = raw.decode().strip()
+        if not line.startswith("data:"):
+            continue
+        data = line[5:].strip()
+        if data == "[DONE]":
+            break
+        chunk = json.loads(data)
+        if "error" in chunk:
+            raise RuntimeError(chunk["error"])
+        if not chunk.get("choices"):
+            continue
+        choice = chunk["choices"][0]
+        delta = choice.get("delta", {})
+        piece = delta.get("content") or delta.get("reasoning_content") or ""
+        now = time.perf_counter()
+        if piece:
+            first = first or now
+            text.append(piece)
+        if choice.get("finish_reason"):
+            finish, usage, last = choice["finish_reason"], chunk.get("usage"), now
+            timings = chunk.get("timings")  # Python's server reports its own
+    conn.close()
+    tokens = usage["completion_tokens"]
+    joined = "".join(text)
+    extra = {"server_timings": timings} if timings else {}
+    return {
+        "prompt_tokens": usage["prompt_tokens"],
+        "completion_tokens": tokens,
+        "finish_reason": finish,
+        "ttft_s": round(first - sent, 4),
+        "decode_ms_per_token": round((last - first) * 1000 / max(tokens - 1, 1), 3),
+        "text_sha": hashlib.sha256(joined.encode()).hexdigest()[:16],
+        "text_head": joined[:120],
+        **extra,
+    }
+
+
+class Guarded:
+    """A child process killed if free memory falls under 5%."""
+
+    def __init__(self, command: list[str], log: Path, **popen):
+        self.log = log.open("w")
+        popen.setdefault("stdout", self.log)
+        self.proc = subprocess.Popen(command, stderr=self.log, **popen)
+        self.low_memory = False
+        self._stop = threading.Event()
+        threading.Thread(target=self._watchdog, daemon=True).start()
+
+    def _watchdog(self) -> None:
+        while not self._stop.wait(2):
+            if free_pct() < 5:
+                self.low_memory = True
+                self.proc.kill()
+                return
+
+    def stop(self) -> None:
+        self._stop.set()
+        if self.proc.poll() is None:
+            self.proc.send_signal(signal.SIGTERM)
+            try:
+                self.proc.wait(15)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+                self.proc.wait()
+        self.log.close()
+
+
+def health(port: int) -> dict:
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
+    conn.request("GET", "/health")
+    body = json.loads(conn.getresponse().read())
+    conn.close()
+    return body
+
+
+def port_taken(port: int) -> bool:
+    """Something already listens on `port`: a request there would measure someone else's server."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        probe.settimeout(1)
+        return probe.connect_ex(("127.0.0.1", port)) == 0
+
+
+def claim_port(port: int) -> None:
+    if port in PRODUCTION_PORTS:
+        raise RuntimeError(f"port {port} is a production server's")
+    if port_taken(port):
+        raise RuntimeError(f"port {port} is already in use")
+
+
+def split_extra(extra: str, env: dict) -> list[str]:
+    """Move a spec's `KEY=VALUE` tokens into `env`; return the other tokens, the arguments."""
+    args = []
+    for token in extra.split():
+        if re.fullmatch(r"[A-Z_][A-Z0-9_]*=.*", token):
+            key, value = token.split("=", 1)
+            env[key] = value
+        else:
+            args.append(token)
+    return args
+
+
+def run_rust(spec: str, pack: Path, port: int, prompts: list[dict], log: Path) -> tuple[list[dict], bool]:
+    binary, _, extra = spec.partition("::")
+    env = {k: v for k, v in os.environ.items() if k != "MLX_ENABLE_TF32"}
+    args = split_extra(extra, env)
+    claim_port(port)
+    command = [binary, "serve", "--pack", str(pack), "--port", str(port), *args]
+    server = Guarded(command, log, env=env)
+    results = []
+    try:
+        started = time.time()
+        while True:
+            if server.proc.poll() is not None:
+                raise RuntimeError(f"server exited with {server.proc.returncode}")
+            if time.time() - started > 180:
+                raise TimeoutError("server not ready")
+            try:
+                status = health(port).get("status")
+                if status == "ok":
+                    break
+                if status == "error":
+                    raise RuntimeError("engine failed to load")
+            except (ConnectionError, OSError, json.JSONDecodeError):
+                pass
+            time.sleep(0.5)
+        load_s = time.time() - started
+        request(port, prompts[0]["messages"], 32)  # warm-up: compiles and first-touch pages
+        for prompt in prompts:
+            try:
+                run = request(port, prompt["messages"], prompt["max_tokens"])
+            except RuntimeError as error:  # a prompt this build refuses, such as one past its context
+                results.append({"prompt": prompt["name"], "error": str(error)[:300]})
+                continue
+            run.update(prompt=prompt["name"], load_s=round(load_s, 1),
+                       acceptance=health(port).get("engine", {}).get("last_acceptance_rate"))
+            results.append(run)
+    finally:
+        server.stop()
+    return results, server.low_memory
+
+
+def read_env_file(env_file: Path, env: dict) -> None:
+    for line in env_file.read_text().splitlines():
+        if line.strip() and not line.startswith("#"):
+            key, value = line.split("=", 1)
+            env[key.strip()] = value.strip()
+
+
+def unshared(messages: list[dict], k: int) -> list[dict]:
+    """`messages` opened by a line no other request of this server run shares, so a session
+    cache cannot restore one request's prefix for another. The same `k` gives the same text
+    every round, so outputs stay comparable across rounds."""
+    first, *rest = messages
+    return [{**first, "content": f"Request {k}.\n\n{first['content']}"}, *rest]
+
+
+def run_python_server(spec: str, pack: Path, port: int, prompts: list[dict],
+                      log: Path) -> tuple[list[dict], bool]:
+    """Python's server, started from this checkout and measured with the Rust variants' client."""
+    env_file, _, extra = spec.partition("::")
+    env = {k: v for k, v in os.environ.items() if k != "MLX_ENABLE_TF32"}
+    read_env_file(Path(env_file), env)
+    args = split_extra(extra, env)
+    env["PYTHONPATH"] = str(REPO)
+    claim_port(port)
+    command = [sys.executable, "-m", "mtplx.server.openai", "--model", str(pack),
+               "--host", "127.0.0.1", "--port", str(port), "--no-auth",
+               "--ssd-session-cache", "off", *args]
+    server = Guarded(command, log, env=env, cwd=REPO)
+    results = []
+    try:
+        started = time.time()
+        while True:
+            if server.proc.poll() is not None:
+                raise RuntimeError(f"python server exited with {server.proc.returncode}; see {log}")
+            if time.time() - started > 900:
+                raise TimeoutError("python server not ready")
+            try:
+                if health(port).get("ok") is True:  # it answers only once the model is loaded
+                    break
+            except (ConnectionError, OSError, json.JSONDecodeError, http.client.HTTPException):
+                pass
+            time.sleep(1)
+        load_s = time.time() - started
+        mode = health(port).get("generation_mode")
+        request(port, unshared(prompts[0]["messages"], 0), 32)  # warm-up
+        for k, prompt in enumerate(prompts, start=1):
+            try:
+                run = request(port, unshared(prompt["messages"], k), prompt["max_tokens"])
+            except RuntimeError as error:
+                results.append({"prompt": prompt["name"], "error": str(error)[:300]})
+                continue
+            run.update(prompt=prompt["name"], load_s=round(load_s, 1), server_mode=mode)
+            results.append(run)
+    finally:
+        server.stop()
+    return results, server.low_memory
+
+
+def run_python(env_file: Path, pack: Path, prompts_file: Path, log: Path) -> tuple[list[dict], bool]:
+    env = {k: v for k, v in os.environ.items() if k != "MLX_ENABLE_TF32"}
+    read_env_file(env_file, env)
+    env["PYTHONPATH"] = str(REPO)
+    command = [sys.executable, str(HERE / "bench_python_ar.py"), "--pack", str(pack),
+               "--prompts", str(prompts_file)]
+    child = Guarded(command, log, env=env, cwd=REPO, stdout=subprocess.PIPE, text=True)
+    try:
+        out, _ = child.proc.communicate(timeout=1200)
+    finally:
+        child.stop()
+    if child.proc.returncode != 0 and not child.low_memory:
+        raise RuntimeError(f"python arm exited with {child.proc.returncode}; see {log}")
+    return [json.loads(line) for line in out.splitlines() if line.startswith("{")], child.low_memory
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--pack", type=Path, required=True)
+    parser.add_argument("--bin", action="append", default=[],
+                        help="label=path of mtplx-rs[::serve arguments], repeatable")
+    parser.add_argument("--python", action="append", default=[],
+                        help="label=environment file (stock.env, or empty for the default arm), repeatable")
+    parser.add_argument("--python-server", action="append", default=[],
+                        help="label=environment file[::server arguments]: Python's server, repeatable")
+    parser.add_argument("--rounds", type=int, default=5)
+    parser.add_argument("--port", type=int, default=8095)
+    parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--short-tokens", type=int, default=512)
+    parser.add_argument("--long-prompt-tokens", default="1500",
+                        help="long prompt length in tokens, or a comma-separated sweep")
+    parser.add_argument("--warm-repeat", action="store_true",
+                        help="send each long prompt a second time, as <name>-warm")
+    parser.add_argument("--long-tokens", type=int, default=384)
+    parser.add_argument("--quiet-load", type=float, default=4.0)
+    parser.add_argument("--quiet-gpu", type=int, default=10)
+    parser.add_argument("--quiet-hold-s", type=float, default=120)
+    parser.add_argument("--quiet-deadline-s", type=float, default=12 * 3600)
+    parser.add_argument("--run-load", type=float, default=6.0, help="per-variant load ceiling")
+    parser.add_argument("--mem-min", type=int, default=40)
+    args = parser.parse_args()
+
+    variants = [("rust", *item.split("=", 1)) for item in args.bin]
+    variants += [("python", *item.split("=", 1)) for item in args.python]
+    variants += [("python_server", *item.split("=", 1)) for item in args.python_server]
+    if args.port in PRODUCTION_PORTS:
+        parser.error(f"--port {args.port} is a production server's port")
+    labels = [label for _, label, _ in variants]
+    lengths = [int(n) for n in args.long_prompt_tokens.split(",")]
+    prompts = [{"name": "short", "messages": [{"role": "user", "content": SHORT_PROMPT}],
+                "max_tokens": args.short_tokens}]
+    for n in lengths:
+        name, lead = ("long", "") if len(lengths) == 1 else (f"long-{n}", f"Excerpt {n}.\n\n")
+        messages = [{"role": "user", "content": lead + long_prompt(args.pack, n)}]
+        prompts.append({"name": name, "messages": messages, "max_tokens": args.long_tokens})
+        if args.warm_repeat:
+            prompts.append({"name": name + "-warm", "messages": messages, "max_tokens": args.long_tokens})
+    logs = args.out.with_suffix(".logs")
+    logs.mkdir(parents=True, exist_ok=True)
+    prompts_file = logs / "prompts.json"
+    prompts_file.write_text(json.dumps(prompts))
+    result = {
+        "machine": platform.node(), "macos": platform.mac_ver()[0], "pack": args.pack.name,
+        "variants": {label: {"kind": kind, "path": public_spec(path),
+                             "sha256": hashlib.sha256(Path(path.partition("::")[0]).read_bytes()).hexdigest()[:16]}
+                     for kind, label, path in variants},
+        "settings": {k: v for k, v in vars(args).items()
+                     if k not in ("bin", "python", "python_server", "pack", "out")},
+        "started_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "runs": [],
+    }
+    print(f"waiting for quiet (load <= {args.quiet_load}, gpu <= {args.quiet_gpu}%, "
+          f"{args.quiet_hold_s:.0f} s held)", flush=True)
+    result["quiet"] = wait_quiet(args.quiet_load, args.quiet_gpu, args.mem_min, args.quiet_hold_s,
+                                 args.quiet_deadline_s)
+    print(f"quiet: {result['quiet']}", flush=True)
+    for rnd in range(args.rounds):
+        order = variants[rnd % len(variants):] + variants[: rnd % len(variants)]
+        for kind, label, path in order:
+            seen = wait_quiet(args.run_load, args.quiet_gpu, args.mem_min, 15, args.quiet_deadline_s)
+            log = logs / f"r{rnd}-{label}.log"
+            try:
+                if kind == "rust":
+                    runs, low_memory = run_rust(path, args.pack, args.port, prompts, log)
+                elif kind == "python_server":
+                    runs, low_memory = run_python_server(path, args.pack, args.port, prompts, log)
+                else:
+                    runs, low_memory = run_python(Path(path), args.pack, prompts_file, log)
+            except (RuntimeError, TimeoutError, OSError, KeyError, TypeError) as error:
+                result.setdefault("errors", []).append({"round": rnd, "variant": label, "error": repr(error)})
+                print(f"ERROR {label} round {rnd}: {error!r}", flush=True)
+                runs, low_memory = [], False
+            for run in runs:
+                if "error" in run:
+                    result.setdefault("errors", []).append({"round": rnd, "variant": label, **run})
+                    print(f"ERROR {label} round {rnd} {run['prompt']}: {run['error']}", flush=True)
+                    continue
+                run.update(round=rnd, variant=label, before=seen, load1_after=round(load1(), 2))
+                result["runs"].append(run)
+                print(json.dumps(run), flush=True)
+            args.out.write_text(json.dumps(result, indent=1))
+            if low_memory:
+                print("STOPPED: free memory fell under 5%", flush=True)
+                return 3
+
+    summary = {}
+    for prompt in prompts:
+        name = prompt["name"]
+        rows = {}
+        first_shas: set[str] = set()
+        for label in labels:
+            runs = [r for r in result["runs"] if r["variant"] == label and r["prompt"] == name]
+            if not runs:
+                continue
+            median = statistics.median(r["decode_ms_per_token"] for r in runs)
+            rows[label] = {
+                "decode_ms_median": round(median, 3),
+                "decode_ms_min": min(r["decode_ms_per_token"] for r in runs),
+                "decode_ms_max": max(r["decode_ms_per_token"] for r in runs),
+                "tok_s_median": round(1000 / median, 2),
+                "ttft_s_median": statistics.median(r["ttft_s"] for r in runs),
+                "prompt_tokens": sorted({r["prompt_tokens"] for r in runs}),
+                "completion_tokens": sorted({r["completion_tokens"] for r in runs}),
+            }
+            shas = {r["text_sha"] for r in runs}
+            if label == labels[0]:
+                first_shas = shas
+            if result["variants"][label]["kind"] == "rust":  # Python's text is formatted differently
+                rows[label]["same_output_as_" + labels[0]] = shas == first_shas
+            accepted = [r["acceptance"] for r in runs if r.get("acceptance") is not None]
+            if accepted:
+                rows[label]["acceptance_median"] = round(statistics.median(accepted), 3)
+        base = rows[next(iter(rows))]["decode_ms_median"]
+        for row in rows.values():
+            row["speed_vs_" + next(iter(rows))] = f"{(base / row['decode_ms_median'] - 1) * 100:+.1f}%"
+        rust_shas = {r["text_sha"] for r in result["runs"]
+                     if r["prompt"] == name and result["variants"][r["variant"]]["kind"] == "rust"}
+        rows["rust_outputs_identical"] = len(rust_shas) == 1
+        summary[name] = rows
+    result["summary"] = summary
+    result["finished_utc"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    args.out.write_text(json.dumps(result, indent=1))
+    print(json.dumps(summary, indent=1), flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

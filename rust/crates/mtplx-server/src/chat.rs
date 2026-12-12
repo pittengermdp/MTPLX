@@ -27,6 +27,7 @@ use mtplx_api::tools::{ToolSpecs, extract_with_thinking, parse_tool_calls};
 use mtplx_api::{ApiError, ids};
 use mtplx_pack::{ChatOptions, resolve_effort, split_reasoning};
 use serde_json::Value;
+use tracing::Instrument as _;
 
 use crate::generate::{self, Job, Relay, Step, logprobs_unserved, totals};
 use crate::http::{self, error_response, event_stream, json_body};
@@ -161,7 +162,9 @@ pub(crate) fn start(
     deferred: &[String],
     endpoint: &'static str,
 ) -> Result<Started, ApiError> {
-    let prepared = prepare(state, headers, body, deferred)?;
+    let span = tracing::debug_span!("http.prepare", endpoint, stream = tracing::field::Empty);
+    let prepared = span.in_scope(|| prepare(state, headers, body, deferred))?;
+    span.record("stream", prepared.stream);
     let meta = ChatMeta {
         id: ids::uuid_hex("chatcmpl-"),
         created: ids::unix_now(),
@@ -362,7 +365,12 @@ pub(crate) struct Answer {
 impl Answer {
     pub(crate) fn stream<W: Writer>(self, mut relay: Relay, mut writer: W) -> Response {
         let (frames, response) = event_stream();
-        tokio::spawn(async move {
+        let span = tracing::debug_span!(
+            "http.stream",
+            id = %self.meta.id,
+            prompt_tokens = self.prompt_tokens
+        );
+        let task = async move {
             let mut out: Vec<SseFrame> = Vec::new();
             writer.start(&mut out);
             if !flush(&frames, &mut out).await {
@@ -459,10 +467,17 @@ impl Answer {
                 .finish(&ended, relay.completion_tokens(), reason);
             writer.finish(reason, totals, &mut out);
             flush(&frames, &mut out).await;
-        });
+        };
+        tokio::spawn(task.instrument(span));
         response
     }
 
+    #[tracing::instrument(
+        level = "debug",
+        name = "http.collect",
+        skip_all,
+        fields(prompt_tokens = self.prompt_tokens)
+    )]
     pub(crate) async fn collect(self, mut relay: Relay) -> Result<Value, ApiError> {
         let mut streamed = Message::default();
         let ended = loop {

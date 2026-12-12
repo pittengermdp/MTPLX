@@ -10,9 +10,10 @@
 
 use std::fs::File;
 use std::path::Path;
+use std::sync::Arc;
 
 use half::{bf16, f16};
-use memmap2::Mmap;
+use memmap2::{Advice, Mmap};
 use mtplx_mlx::mlx_rs::Array;
 use mtplx_mlx::mlx_rs::ops::indexing::IndexOp;
 use mtplx_mlx::mlx_rs::ops::{
@@ -23,6 +24,10 @@ use mtplx_mlx::{DenseLinear, SafetensorsHeader, scalar_like, silu};
 use crate::hyper::GroupedRmsNorm;
 use crate::weights::Weights;
 use crate::{Error, Result};
+
+/// The span the prefetch merges page runs at: Apple silicon's VM page.
+/// `madvise` rounds each run out to the system's own pages.
+const PREFETCH_PAGE: usize = 16 * 1024;
 
 /// What a PLE block carries between forwards.
 #[derive(Default)]
@@ -146,6 +151,7 @@ struct PleCapture {
 }
 
 /// One table of the sidecar file: a tensor's bytes in the memory map.
+#[derive(Clone, Copy)]
 struct TableTensor {
     start: usize,
     row_bytes: usize,
@@ -181,9 +187,85 @@ impl HalfFloat {
     }
 }
 
+/// The pages the byte ranges `(start, len)` cover, sorted and de-duplicated
+/// and merged where consecutive, as `(first_page * page, page_count * page)`
+/// in ascending order. A zero `len` covers nothing.
+fn page_runs(ranges: impl IntoIterator<Item = (usize, usize)>, page: usize) -> Vec<(usize, usize)> {
+    let mut pages: Vec<usize> = ranges
+        .into_iter()
+        .filter(|&(_, len)| len != 0)
+        .flat_map(|(start, len)| start / page..=(start + len - 1) / page)
+        .collect();
+    pages.sort_unstable();
+    pages.dedup();
+    let mut runs: Vec<(usize, usize)> = Vec::new();
+    for &page_index in &pages {
+        match runs.last_mut() {
+            Some(run) if run.0 + run.1 == page_index => run.1 += 1,
+            _ => runs.push((page_index, 1)),
+        }
+    }
+    runs.into_iter()
+        .map(|(first, count)| (first * page, count * page))
+        .collect()
+}
+
+/// The page runs of the bytes of `ids`' rows in `tensors`: each row's bytes
+/// as ranges in the map of `map_len` bytes, merged into page runs. Ids
+/// outside the table are skipped, never an error, and so is a row whose bytes
+/// would leave the map; a run's page rounding reaches nothing past the map's
+/// end either, so every run lies inside the map, as `advise_range` requires.
+fn row_runs(
+    map_len: usize,
+    rows: u64,
+    tensors: [TableTensor; 3],
+    ids: &[i64],
+) -> Vec<(usize, usize)> {
+    let mut ranges = Vec::new();
+    for &id in ids {
+        let Ok(row) = u64::try_from(id) else {
+            continue;
+        };
+        if row >= rows {
+            continue;
+        }
+        let Ok(row) = usize::try_from(row) else {
+            continue;
+        };
+        for tensor in tensors {
+            let Some(span) = row.checked_mul(tensor.row_bytes) else {
+                continue;
+            };
+            let Some(start) = tensor.start.checked_add(span) else {
+                continue;
+            };
+            let Some(end) = start.checked_add(tensor.row_bytes) else {
+                continue;
+            };
+            if end > map_len {
+                continue;
+            }
+            ranges.push((start, tensor.row_bytes));
+        }
+    }
+    page_runs(ranges, PREFETCH_PAGE)
+        .into_iter()
+        .filter(|&(start, _)| start < map_len)
+        .map(|(start, len)| (start, len.min(map_len - start)))
+        .collect()
+}
+
+/// `Advice::WillNeed` over each run of the map; how many runs the kernel
+/// took.
+fn advise_runs(map: &Mmap, runs: &[(usize, usize)]) -> usize {
+    runs.iter()
+        .filter(|&&(offset, len)| map.advise_range(Advice::WillNeed, offset, len).is_ok())
+        .count()
+}
+
 /// The 4-bit n-gram table, memory-mapped.
 pub struct NgramTable {
-    map: Mmap,
+    map: Arc<Mmap>,
     rows: u64,
     weight: TableTensor,
     scales: TableTensor,
@@ -281,7 +363,7 @@ impl NgramTable {
             )));
         }
         Ok(Self {
-            map,
+            map: Arc::new(map),
             rows,
             weight,
             scales,
@@ -334,6 +416,44 @@ impl NgramTable {
                 ..Default::default()
             },
         )?)
+    }
+
+    /// The page runs of the bytes of `ids`' rows in the three tensors: each
+    /// row's `weight`, `scales` and `biases` bytes as ranges in the map,
+    /// merged into page runs, as the free function [`row_runs`] computes
+    /// them.
+    #[cfg(test)]
+    fn row_runs(&self, ids: &[i64]) -> Vec<(usize, usize)> {
+        row_runs(
+            self.map.len(),
+            self.rows,
+            [self.weight, self.scales, self.biases],
+            ids,
+        )
+    }
+
+    /// Start reading `ids`' rows from disk on a worker thread, so that a
+    /// later gather of them finds them in memory: the worker turns the row
+    /// ids into page runs and advises them, so none of that computation runs
+    /// on the calling thread. The advice is a hint that changes nothing the
+    /// gather returns. A worker that fails to start is ignored: the gather
+    /// then faults the rows in as before.
+    pub fn prefetch(&self, ids: &[i64]) {
+        if ids.is_empty() {
+            return;
+        }
+        let map = Arc::clone(&self.map);
+        let ids = ids.to_vec();
+        let rows = self.rows;
+        let tensors = [self.weight, self.scales, self.biases];
+        // Detached: the worker lives about as long as the advice takes, and
+        // nothing waits on it.
+        let _ = std::thread::Builder::new()
+            .name("ple-prefetch".into())
+            .spawn(move || {
+                let runs = row_runs(map.len(), rows, tensors, &ids);
+                advise_runs(&map, &runs);
+            });
     }
 }
 
@@ -390,6 +510,19 @@ impl NgramHash {
             }
         }
         ids
+    }
+
+    /// The row ids a forward over `chunk` after the tokens `before` gathers:
+    /// as [`Ple::embed`] builds its history, the last `ngram_size - 1` ids of
+    /// `before` followed by `chunk`, padded with `eos` at the start of a
+    /// sequence (`shift` looks back at most `ngram_size - 1` positions).
+    fn chunk_row_ids(&self, before: &[i64], chunk: &[i64]) -> Vec<i64> {
+        let context = self.ngram_size - 1;
+        let kept = before.len().min(context);
+        let mut history = vec![self.eos; context - kept];
+        history.extend_from_slice(&before[before.len() - kept..]);
+        history.extend_from_slice(chunk);
+        self.row_ids(&history, chunk.len())
     }
 }
 
@@ -458,6 +591,12 @@ impl Ple {
             hc_count: text.hc_count,
             hidden: text.hidden_size,
         })
+    }
+
+    /// The n-gram table rows a forward over `chunk` after the tokens `before`
+    /// gathers.
+    pub(crate) fn prefetch_ids(&self, before: &[i64], chunk: &[i64]) -> Vec<i64> {
+        self.hash.chunk_row_ids(before, chunk)
     }
 
     /// `NGramEmbedding._graph_path`: the embeddings `[B, S, 16 * 128]` of
@@ -592,6 +731,9 @@ impl Ple {
         Ok(silu(&out.index((.., len - rows..)))?)
     }
 }
+
+#[doc(hidden)]
+pub mod bench;
 
 #[cfg(test)]
 mod tests {
@@ -835,5 +977,65 @@ mod tests {
             }
         }
         Ok(())
+    }
+
+    /// Page runs cover the pages of their byte ranges, merged where
+    /// consecutive and in order; a zero length covers nothing.
+    #[test]
+    fn page_runs_merge_pages_in_order() {
+        assert_eq!(
+            super::page_runs([(10, 64), (16_380, 8), (40_000, 8)], 16_384),
+            vec![(0, 49_152)]
+        );
+        assert_eq!(super::page_runs([(0, 40_000)], 16_384), vec![(0, 49_152)]);
+        assert_eq!(
+            super::page_runs([(16_000, 40_000)], 16_384),
+            vec![(0, 65_536)]
+        );
+        assert_eq!(
+            super::page_runs([(81_930, 8), (0, 8), (0, 0)], 16_384),
+            vec![(0, 16_384), (81_920, 16_384)]
+        );
+        assert_eq!(
+            super::page_runs([(100, 8), (200, 8)], 16_384),
+            vec![(0, 16_384)]
+        );
+        assert!(super::page_runs(std::iter::empty(), 16_384).is_empty());
+    }
+
+    /// A prefetch reads only rows inside the table: ids outside it are
+    /// skipped, and the rows it names are the table's own page runs.
+    #[test]
+    fn a_prefetch_reads_only_rows_inside_the_table() -> crate::Result<()> {
+        let dir = write_table("prefetch", "U32", "BF16", "BF16")?;
+        let outcome = NgramTable::open(&dir).map(|table| {
+            assert!(table.row_runs(&[-1, 3]).is_empty());
+            let runs = table.row_runs(&[0, 2, -1, 3, 1]);
+            assert_eq!(runs, table.row_runs(&[0, 1, 2]));
+            assert!(!runs.is_empty());
+            assert_eq!(super::advise_runs(&table.map, &runs), runs.len());
+            table.prefetch(&[0, 1, 2]);
+        });
+        std::fs::remove_dir_all(&dir).ok();
+        outcome
+    }
+
+    /// A chunk's row ids are those of the forward's history: the last
+    /// `ngram_size - 1` tokens before it, `eos`-padded at the start of a
+    /// sequence.
+    #[test]
+    fn chunk_row_ids_match_the_forward_history() {
+        let h = hash();
+        let chunk = [5, 9, 7, 8];
+        let cases: [&[i64]; 6] = [&[], &[4], &[4, 6], &[1, 2, 3, 4, 6], &[4, 9, 6], &[9]];
+        for before in cases {
+            let mut full = vec![h.eos; h.ngram_size - 1];
+            full.extend_from_slice(before);
+            full.extend_from_slice(&chunk);
+            assert_eq!(
+                h.chunk_row_ids(before, &chunk),
+                h.row_ids(&full, chunk.len())
+            );
+        }
     }
 }

@@ -177,9 +177,11 @@ request's generation for its end-of-turn save (`MTPLX_STREAM_COMMIT_WAIT_BUSY_S`
 latency of a small request during a long prefill and during decode, at contexts up to
 2,048 tokens, measured against the fixed Python on the same machine and prompts.
 
-Stage 1 (interleaved lanes, the policy, priorities, cancel) is built; the real-pack
-checks are pending. Stage 2 runs the decoding lanes as one batched forward. Design and
-status in §5c.
+Stages 1 (interleaved lanes, the policy, priorities, cancel), 2a (batched one-token
+decode) and 2b (batched MTP rounds) are built. On the real pack every request's tokens
+under concurrency equal its solo run, one-token and MTP3, with a 22.5K prompt among them
+(2026-12-12). The speed of batched decode against interleaved and stock batching is
+still to be measured. Design and status in §5c.
 
 ### Phase 3b — QSA: prompts past 2,048 tokens
 
@@ -234,6 +236,29 @@ own switch.
    - A resident 12.8 GB table is the alternative. It would also let the PLE gather run on
      the GPU, so the decode loop could build step N+1 from a lazy token, which Python
      cannot do either.
+   - **The prefill half is built** (2026-12-12, `c8a38ea7`, switch
+     `MTPLX_QWEN4_PLE_PREFILL_LOOKAHEAD`, on unless set to 0). Before each prefill chunk
+     runs, a detached worker advises the next chunk's rows, and at the first step the
+     chunk's own. Measured on MP-M5 beside production with the Quality pack. Each run got
+     a fresh APFS clone of the table, so its pages started uncached while the weights
+     stayed warm. Five interleaved rounds; medians:
+
+     | Prompt tokens | Cold TTFT, before | Cold, after | Warm, before | Warm, after |
+     |---:|---:|---:|---:|---:|
+     | 1,536 | 2.78 s | 0.78 s | 0.51 s | 0.50 s |
+     | 8,192 | 11.29 s | 2.99 s | 2.61 s | 2.78 s |
+     | 22,528 | 27.34 s | 11.36 s | 10.69 s | 10.34 s |
+
+     From 8K up a cold first request now takes within 10% of a warm one. With the
+     prefetch on, tokens equal Python's at 4K, 8K and 22K and on the short cases, and
+     every request under concurrency got its solo tokens, one-token and MTP3. Warm 8K
+     came out 6% slower at the median and warm 22K 3% faster, which is within this run's
+     spread. The PLE Criterion bench (§7) is the place to measure the warm cost directly.
+   - **Decode is still open.** A cold table costs decode about 3 ms a token at 1,536
+     tokens (19.2 against 16.3–16.7 ms warm, before and after alike). Decode has no
+     window for a prefetch, because step N+1's rows depend on token N, which the forward
+     needs at once. Python covers it by pre-reading the table at startup
+     (`MTPLX_NGRAM_PREWARM`), which is the next ticket.
 4. **QSA lanes**: the fast indexer and sparse attention past 2,048 tokens, over phase 3b's
    QSA cache and oracle.
 5. **GQA-sharing decode SDPA for verify rows**: load each K/V block once for all query
@@ -300,6 +325,48 @@ before Python is removed, so Python is still there to measure against.
    - CPU: graph build per step (study section 4.9), PLE hashing and gather, the
      tokenizer and encoder, sampling, scheduler decisions, SSE serialization, heap
      allocations per token.
+   - **Zero-copy candidates** (2026-12-12, read from the code; sizes from the pack config,
+     times estimated at about 600 GB/s and not yet measured). Prefetch moves SSD→RAM
+     reads earlier; zero copy removes RAM→RAM copies. They meet at the GPU, where a Metal
+     buffer must be resident. So the n-gram table keeps its prefetch and a small CPU
+     copy, and never becomes a no-copy GPU buffer over the map: that would pin all
+     12.8 GB, against the choice to keep the table on SSD.
+     1. *Session restore from SSD* (phase 4's `mtplx-bank` store `load`, the engine's
+        `ssd.rs` `array_of`, `words_of` and `le_bytes`). A restore copies four times: a
+        `fs::read` per block, the join, the per-word conversion, `Array::from_slice`. A
+        save copies two or three times. A 22.5K-token entry is about 0.5 GB (KV
+        20 KiB a token, about 460 MB, plus 60 MiB of GDN state). Fix: map the block
+        files, hash the mapped bytes, and reinterpret them in place (little-endian, so
+        no conversion), for one copy into MLX, or none if MLX can wrap page-aligned
+        external memory. On an SSD hit, advise every block at once. Metric: time to
+        first token of a resumed 22.5K session.
+     2. *Batched decode, 2+ lanes* (`model.rs` lanes forward, `GdnCache::stack` and
+        `split_into`). Each step, every GDN layer (30) concatenates each lane's f32
+        state, 2 MiB a layer and 60 MiB a lane, then splits it back into views, so the
+        next step copies again. That is about 0.2 ms a lane a step, double the state
+        traffic the kernel itself needs. `PleCache::stack` does the same on a small
+        scale. Fix: one persistent `[max_lanes, …]` state per layer, a row per lane,
+        updated in place (a donated `slice_update`, or a kernel that takes row indices).
+        Metric: ms a token at 2 and 4 lanes; a Metal System Trace should show the
+        concatenations.
+     3. *Weight load* (`weights.rs`, `Array::load_safetensors`). One copy from file to
+        MLX buffers, with the file's page cache held alongside while loading. Fix: map
+        each shard and wrap it as one GPU buffer, the tensors as offset views
+        (safetensors offsets are not page-aligned, so one buffer a file, or a repack).
+        Gains load time and peak memory while loading; decode is unchanged.
+     4. *N-gram gather* (`ple.rs` `gather`): three copies of a few KB per layer per step.
+        Trim to one with reused buffers, only if a profile shows it.
+     5. Not worth it: the block drafter's window concatenation, about 10 MiB a round,
+        tens of µs.
+
+     Already zero copy:
+     - The KV cache is written in place and copied only when it grows, every 256 rows.
+       Check that donation really happens: decode ms a token should not climb linearly
+       with context because of KV writes.
+     - Batched attention reads per-lane views.
+     - The sampler reads the logits in place.
+
+     The server's own token and JSON handling has not been traced.
 3. **Work the list from the top.** Each item gets a baseline, one change, and a
    measurement against the baseline. It is kept only when it holds up under the section 7
    rules and the exact-token checks still pass. A reverted attempt is recorded with its
@@ -687,8 +754,10 @@ can round otherwise than alone), which measures what phase 5's row-stable kernel
 recover. `mtplx-rs concurrency --batching interleave|row-stable|stock` picks one per
 run, and `/health` reports `batched_forwards` and `largest_batch`.
 
-Exactness and speed on the pack: not yet measured. MP-M5 was held for another
-benchmark when this was built.
+Exactness on the pack: four requests, one with a 22.5K prompt, submitted 50 ms apart,
+each got its solo tokens, one-token (62 batched forwards, up to 3 lanes) and MTP3 (27
+batched MTP rounds) (2026-12-12). Speed against `--batching interleave` and `stock`: not
+yet measured.
 
 ### Stage 2b as built: batched MTP rounds
 
@@ -1119,11 +1188,13 @@ memory-mapped table or weights.
 | CPU time by function, flamegraphs | `samply record` on the release binary. The release profile keeps symbols (`strip = "none"`); `CARGO_PROFILE_RELEASE_DEBUG=line-tables-only` adds line numbers | installed |
 | GPU time: command buffers, kernel durations, gaps | Instruments' Metal System Trace: `xcrun xctrace record --template 'Metal System Trace' --launch -- <binary> ...`, or `cargo instruments` | installed |
 | Page faults, file I/O, peak memory | Page-ins per request, from `vm_stat` read around each request (the study's `first_touch_probe.py`). For a whole process: `/usr/bin/time -l` (page-ins, peak RSS) and xctrace's System Trace (virtual-memory faults) and File Activity templates | installed |
-| Micro-benchmarks of CPU-side functions | Criterion benches in each crate's `benches/` (dev-dependencies), for the PLE hashing and gather, the encoder, sampling and the scheduler | to add |
-| Whole-binary before/after timing | `hyperfine` over `mtplx-rs` subcommands | to install |
-| Heap allocations, peak heap | `dhat-rs` behind a `dhat-heap` cargo feature, off by default | to add |
-| Stalls in the server's async lanes | `tracing` spans on the engine thread and HTTP handlers; `tokio-console` only if the spans show a stall | to add |
-| End-to-end decode and prefill against Python, and one request's slice of a profile | The study's harness, `scripts/bench/qwen4_port/` on `feat/rust-port-optimization` (73964ea8): `bench_port_fixes.py`, `first_touch_probe.py`, and `samply_window.py`, which totals a samply profile over one request's time window | to bring into this branch |
+| Micro-benchmarks of CPU-side functions | Criterion benches in each crate's `benches/` (dev-dependencies), with synthetic inputs and no model load: `cargo bench -p mtplx-qwen4 --bench ple`, `-p mtplx-pack --bench encoder`, `-p mtplx-engine --bench sampling` and `--bench scheduler` | added |
+| Whole-binary before/after timing | `hyperfine` over `mtplx-rs` subcommands | installed (2.0.0) |
+| Heap allocations, peak heap | `dhat-rs` behind a `dhat-heap` cargo feature of `mtplx-cli`, off by default. The profile is written when the binary exits after SIGINT (Ctrl-C), not after SIGTERM | added |
+| Stalls in the server's async lanes | `tracing` spans on the engine thread (`engine.load`, `engine.prefill`, `engine.decode`) and HTTP handlers (`http.prepare`, `http.collect`, `http.stream`), logged to stderr with their busy and idle times when `MTPLX_TRACE` holds a filter such as `debug`; `tokio-console` only if the spans show a stall | added |
+| End-to-end decode and prefill against Python, and one request's slice of a profile | The study's harness, `scripts/bench/qwen4_port/`, brought from 73964ea8: `bench_port_fixes.py`, `first_touch_probe.py`, and `samply_window.py`, which totals a samply profile over one request's time window | in this branch |
+
+The exact commands for each tool are in `scripts/profile/README.md`.
 
 perf, Hotspot, Cachegrind, Callgrind, heaptrack, bytehound and Valgrind run only on Linux,
 so they are not used. cargo-flamegraph needs dtrace and sudo on macOS; samply covers the
@@ -1161,9 +1232,9 @@ gated on free memory, and nothing on MP-M2 without the user's yes to pause produ
   It does no further runs. Later end-to-end numbers are taken by whoever needs them,
   which in practice is the port. The port also owns all profiling inside its code and
   phase 8.
-- **The harness comes into this branch.** Bring `scripts/bench/qwen4_port/` over from
-  73964ea8 so it is versioned with the port. Run it from the repository root with the
-  runtime venv's Python; its Python arms import that checkout's `mtplx`. A typical call:
+- **The harness is in this branch.** `scripts/bench/qwen4_port/` came over from 73964ea8
+  unchanged, then gained the Python-server arm below. Run it from the repository root with
+  the runtime venv's Python; its Python arms import that checkout's `mtplx`. A typical call:
 
   ```bash
   python scripts/bench/qwen4_port/bench_port_fixes.py --pack ~/.mtplx/models/<pack> \
@@ -1179,14 +1250,19 @@ gated on free memory, and nothing on MP-M2 without the user's yes to pause produ
     --short-tokens 16 --long-tokens 16`.
   - **Gate:** it waits while any process matching `mtplx-rs <subcommand>`,
     `rust/tools/parity/`, `reference.py` or `qwen4_port/bench_` runs, the port's own
-    included. It also needs 40% of memory free and the GPU under 15% busy. Watch the
+    included, and `python -m mtplx` servers other than launchd's production one. It also
+    needs 40% of memory free and the GPU at most 10% busy (`--quiet-gpu`). Watch the
     driver by its PID.
   - **Port:** each variant is served on port 8095.
-- **A gap to close before comparing past 2K tokens.** The harness's Python arms run
-  `generate_ar` in-process, not the Python server. That is fine for decode and for
-  prompts up to 2K, but at 22.5K `generate_ar` took 26 s where the server took 3.9 s. For
-  server-to-server numbers past 2K, add a variant that starts
-  `python -m mtplx.server.openai` on a port and reuses the same HTTP client.
+- **Server-to-server numbers past 2K tokens use the Python-server arm.** The `--python`
+  arms run `generate_ar` in-process, not the Python server. That is fine for decode and
+  for prompts up to 2K, but at 22.5K `generate_ar` took 26 s where the server took 3.9 s.
+  `--python-server label=<env file>[::args]` starts `python -m mtplx.server.openai` on
+  `--port` with the same pack and measures it with the same HTTP client. It runs with
+  `--no-auth` and `--ssd-session-cache off`, and the rest after `::` are server arguments
+  (`--generation-mode ar`). Each request opens with its own first line, so the server's
+  prefix reuse does not serve one prompt from another. The harness refuses ports 8000 and
+  8003, where production runs.
 - **Model loads:** a session that loads a model on MP-M5 tells the others first and
   messages "done" once its copy is gone. On MP-M2, every production pause needs the
   user's own yes, each time.
