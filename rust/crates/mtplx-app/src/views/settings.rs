@@ -6,7 +6,17 @@ use serde_json::{Map, Value, json};
 
 use crate::Ctx;
 
-const EFFORTS: [&str; 5] = ["off", "low", "medium", "high", "xhigh"];
+/// Qwen4's reasoning-effort ladder.
+const EFFORTS: [&str; 4] = ["off", "low", "high", "xhigh"];
+
+/// The ladder, plus the server's value when it is off the ladder.
+fn effort_choices(current: &str) -> Vec<String> {
+    let mut choices: Vec<String> = EFFORTS.iter().map(|e| (*e).to_owned()).collect();
+    if !current.is_empty() && !EFFORTS.contains(&current) {
+        choices.push(current.to_owned());
+    }
+    choices
+}
 
 /// The form's fields as text, as the inputs hold them.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -186,8 +196,8 @@ pub fn SettingsView() -> Element {
                 }
                 label { "Effort"
                     select { onchange: move |e| form.write().reasoning_effort = e.value(),
-                        for effort in EFFORTS {
-                            option { value: effort, selected: current.reasoning_effort == effort, "{effort}" }
+                        for effort in effort_choices(&current.reasoning_effort) {
+                            option { value: "{effort}", selected: current.reasoning_effort == effort, "{effort}" }
                         }
                     }
                 }
@@ -208,7 +218,16 @@ pub fn SettingsView() -> Element {
 mod tests {
     use serde_json::json;
 
-    use super::Form;
+    use super::{Form, effort_choices};
+
+    #[test]
+    fn an_effort_off_the_ladder_stays_choosable() {
+        assert_eq!(effort_choices("high").len(), 4);
+        assert_eq!(
+            effort_choices("medium").last().map(String::as_str),
+            Some("medium")
+        );
+    }
 
     #[test]
     fn the_update_carries_only_changed_fields() {

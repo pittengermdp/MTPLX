@@ -2880,6 +2880,7 @@ dependencies = [
  "mtplx-mlx",
  "mtplx-pack",
  "mtplx-server",
+ "reqwest",
  "serde",
  "serde_json",
  "tokio",

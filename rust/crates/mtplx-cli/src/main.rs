@@ -1,12 +1,16 @@
 //! `mtplx-rs`: greedy generation and parity checks against the Python runtime.
 
+mod client;
 mod concurrency;
+mod doctor;
 mod encode;
 mod parity;
+mod settings;
 
 use std::collections::BTreeSet;
 use std::io::Write as _;
 use std::path::PathBuf;
+use std::process::ExitCode;
 use std::time::Instant;
 
 use anyhow::{Context as _, Result, bail};
@@ -84,10 +88,14 @@ enum Command {
     Concurrency(concurrency::ConcurrencyArgs),
     /// Print a chat request's prompt ids, as the chat route encodes them.
     Encode(encode::EncodeArgs),
+    /// Read or change a running server's live settings.
+    Settings(settings::SettingsArgs),
+    /// Check this Mac, the model store and a running server.
+    Doctor(doctor::DoctorArgs),
 }
 
-fn main() -> Result<()> {
-    match Cli::parse().command {
+fn main() -> Result<ExitCode> {
+    let done = match Cli::parse().command {
         Command::Generate {
             pack,
             ids,
@@ -130,7 +138,10 @@ fn main() -> Result<()> {
         Command::Compare(args) => parity::compare(&args),
         Command::Concurrency(args) => concurrency::run(&args),
         Command::Encode(args) => encode::run(&args),
-    }
+        Command::Settings(args) => return settings::run(&args),
+        Command::Doctor(args) => return doctor::run(&args),
+    };
+    done.map(|()| ExitCode::SUCCESS)
 }
 
 /// A finite number of at least 0 (`--decode-per-prefill`).
