@@ -186,6 +186,12 @@ primitive) are phase 5's QSA lanes. Parity: greedy tokens equal Python's on long
 prompts (4K, 8K, 22K); then the head-of-line test of a small request during a 22K
 prefill meets the fixed Python numbers on the same machine.
 
+Stage 1 (the eager oracle, contexts to 32,768) is built. Stage 2 ran the gate on the
+real pack: tokens equal Python's at 4K, 8K and 22K, MTP equals one-token decoding, and a
+short request's first token during a 22K prefill comes about six times sooner than
+Python's; it finishes later until phase 5's QSA lanes speed up the prefill. Design and
+results in §5d.
+
 ### Phase 4 — session bank and SSD session cache
 
 In-memory prefix snapshots (GDN conv/recurrent state, KV, hyper-connection and PLE
@@ -687,24 +693,24 @@ lane: it waits on nothing. `/health` and the concurrency report count
 Each full-attention layer loads its QSA indexer (`qsa.rs`, `QsaIndexer`) when the pack
 carries `self_attn.indexer.*`: the ten trunk layers and the MTP head's layer, which
 Python builds as a full-attention `DecoderLayer` with its own indexer and `QSACache`, so
-the head's drafts select past the budget as the trunk does. (Layer 0, a GDN layer, also
-carries indexer tensors; neither runtime builds attention there, so both leave them
-unread.) A forward projects `index_qk_proj` once, splits the four 128-wide query heads
-from the one key head, and per sequence: RMS-norms the queries and rotates their first
-64 dims at their positions (the attention's own `inv_freq`); writes the keys at their
-absolute positions; pools each block of four keys it completes (float32 mean,
-`k_layernorm`, RoPE at the block's first position); and selects. While `T // 4 <= 512`
-the selection is dense and attention runs as before. Past that, `_select_eager`'s
-expression gives one boolean mask `[1, 1, S, T]` for the SDPA: float32 scores of the
-queries against the pooled blocks, relu-summed over the heads and scaled by
-`1/sqrt(128)`, invisible blocks at `-inf` and the `1e-12 * block` tie-break,
-`argpartition` for the 512 best, those blocks' tokens plus the query's open tail,
-causal. The indexer's state (`QsaCache`: raw keys, pooled blocks, their count and the
-float32 transposed mirror the scores read) lives in the layer's `KvCache`, grows as
-`QSACache` grows (step 256, doubling) and keeps the mirror in Python's layout. Its
-lengths follow the KV offset: each call clamps the pooled count to `offset / 4`, so a
-trimmed cache (a rejected draft, a failed forward) pools its blocks again from the keys
-the next forward rewrites, bit for bit the blocks it had.
+the head's drafts select past the budget as the trunk does. (Both Qwen4-35B-A3B packs
+carry indexer tensors on exactly those ten trunk layers, five each, and the head's.) A
+forward projects `index_qk_proj` once, splits the four 128-wide query heads from the one
+key head, and per sequence: RMS-norms the queries and rotates their first 64 dims at
+their positions (the attention's own `inv_freq`); writes the keys at their absolute
+positions; pools each block of four keys it completes (float32 mean, `k_layernorm`, RoPE
+at the block's first position); and selects. While `T // 4 <= 512` the selection is
+dense and attention runs as before. Past that, `_select_eager`'s expression gives one
+boolean mask `[1, 1, S, T]` for the SDPA: float32 scores of the queries against the
+pooled blocks, relu-summed over the heads and scaled by `1/sqrt(128)`, invisible blocks
+at `-inf` and the `1e-12 * block` tie-break, `argpartition` for the 512 best, those
+blocks' tokens plus the query's open tail, causal. The indexer's state (`QsaCache`: raw
+keys, pooled blocks, their count and the float32 transposed mirror the scores read)
+lives in the layer's `KvCache`, grows as `QSACache` grows (step 256, doubling) and keeps
+the mirror in Python's layout. Its lengths follow the KV offset: each call clamps the
+pooled count to `offset / 4`, so a trimmed cache (a rejected draft, a failed forward)
+pools its blocks again from the keys the next forward rewrites, bit for bit the blocks
+it had.
 
 The selection keeps phase 2's rule that verify rows equal decode rows. Under `RowStable`
 a forward of several rows takes, row by row, the steps a one-token decode at that row's
@@ -755,6 +761,59 @@ the selection first.
 
 Python's fast paths (pooled-direct and NAX scorers, fused and compiled indexers, gather,
 flash and the sparse prefill lane) are phase 5's QSA lanes.
+
+### Stage 2 as run: the long-prompt gate
+
+Run on MP-M5 on 2026-12-11 with the Quality pack and a release build, one model copy at
+a time beside production (`rust/tools/parity`, scripted in the session's scratchpad).
+The release profile now keeps artifacts unstripped: macOS 27.2's dyld refuses stripped
+proc-macro dylibs ("mis-aligned LINKEDIT string pool"), which broke every release build.
+
+`mtplx-rs parity` now prints what the load found: QSA indexers on 10 of 10 trunk
+full-attention layers and on the MTP head, and no tensor of the shards left unread.
+Greedy, 64 tokens a case: the port's one-token runs equal Python's stock arm at 4,109,
+8,202 and 22,555 prompt tokens; its MTP3 runs equal its one-token runs (acceptance 66.7%
+at 22K, 57.4% over the three); the phase 1 short cases still equal (128 tokens). Both
+runtimes find the three codes each ledger asks for (the 22K answer reaches the third as
+the 64-token cap falls). A 22,577-token prompt served with three short ones, 50 ms
+apart, gives every request its solo tokens, one-token (64 batched forwards) and MTP3 (30
+batched MTP rounds), with 38 prefill chunks and 3 prefill preemptions.
+
+Head-of-line, `latency.py` over HTTP against the port's `serve` and Python's server
+running production's code (`~/.mtplx/overlay-hol`, the same pack, one-token, default
+fast paths), medians of five, a 16-token short request:
+
+| | Port | Python |
+|---|---|---|
+| Alone: first token | 93 ms | 102 ms |
+| During a 22.5K prefill: first token | 667 ms | 4,082 ms |
+| During a 22.5K prefill: short request done | 7,479 ms | 4,689 ms |
+| The long prompt's first token | 7,400 ms | 4,220 ms |
+| During a decode: first token | 113 ms | 92 ms |
+| During a decode: short request done | 501 ms | 1,036 ms |
+| Longest gap in the running stream | 120 ms | 80 ms |
+
+The port answers a short request about six times sooner during a long prefill: its
+prefill runs in 2,048-row chunks that the V3 policy interleaves, while Python's short
+request waits out the whole prefill (its first token lands with the long prompt's). The
+short request then finishes later in the port, for two reasons. The policy, ported as
+Python's `_choose_next_action` has it, alternates one prefill chunk (about 0.6 s at 22K)
+with one decode round once both wait, so the short request gains a token per chunk. And
+the eager oracle prefills 22.5K tokens in 7.4 s against Python's 4.2 s on its fast QSA
+lanes, which phase 5 ports: the port's prefill attention is MLX's unfused fallback (head
+dim 256 with a boolean mask), scoring every key of the context before the mask keeps
+about 2,048, where Python's sparse prefill lane reads only the kept blocks; Python also
+ran its chunked-WY and wide GDN recurrences and tuned MoE prefill tiles. In the decode
+case the running stream stalls while the short prompt prefills, then the two share one
+row-stable forward a token, about 26 ms a round against 15 ms for one stream (the short
+request's 25.8 ms a token against 15.2 alone), so the running stream's longest gap is
+the short request's prefill plus one shared round, and the short request finishes in
+half Python's time. Python's short request crawls at 63 ms a token while its running
+stream averages 15.9 ms a token over all 256, about its solo speed. Load averaged 12 to
+33 from other processes throughout, so absolute times carry noise. The least free memory
+during any run was 21.5 GiB. `latency.py` now opens each long prompt with a run-unique
+line: the same prompt every repeat let Python's SessionBank skip the prefill from the
+second repeat on, and the port has no session cache until phase 4.
 
 ## 6. Operating rules for the port
 
