@@ -14,7 +14,7 @@
 //! that table. The drafter decides only how many tokens a round verifies:
 //! every emitted token is still a trunk argmax.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
 use mtplx_mlx::mlx_rs::fast::{
@@ -32,6 +32,8 @@ use serde::Deserialize;
 
 use crate::attention::KvCache;
 use crate::gdn::inv_sqrt;
+use crate::model::NamedArray;
+use crate::qsa::QsaCache;
 use crate::{Error, Result};
 
 /// Bits of the drafter's quantized projections (`MTPLX_BLOCK_DRAFTER_BITS`
@@ -430,6 +432,98 @@ impl DraftRing {
             .flat_map(|kv| [kv.keys.as_ref(), kv.values.as_ref()])
             .flatten()
     }
+
+    /// A ring over the same buffers, for the session bank (no copy; the
+    /// first write copies a shared buffer).
+    #[must_use]
+    pub fn shared(&self) -> Self {
+        Self {
+            layers: self
+                .layers
+                .iter()
+                .map(|kv| KvCache {
+                    keys: kv.keys.clone(),
+                    values: kv.values.clone(),
+                    offset: kv.offset,
+                    qsa: QsaCache::default(),
+                })
+                .collect(),
+            end: self.end,
+        }
+    }
+
+    /// Forget the positions from `end` on (at most [`DraftRing::end`]).
+    pub fn trim_to(&mut self, end: i32) {
+        let end = end.clamp(0, self.end);
+        for kv in &mut self.layers {
+            kv.trim(kv.offset - end);
+        }
+        self.end = end;
+    }
+
+    /// The keys and values of the positions below `rows`, by name, for the
+    /// SSD tier.
+    ///
+    /// # Errors
+    ///
+    /// Fails for `rows` past [`DraftRing::end`].
+    pub fn named_arrays(&self, rows: i32) -> Result<Vec<NamedArray>> {
+        if rows > self.end || rows < 0 {
+            return Err(Error::Config(format!(
+                "rows {rows} of a ring of {}",
+                self.end
+            )));
+        }
+        let mut out = Vec::new();
+        for (index, kv) in self.layers.iter().enumerate() {
+            for (field, buffer) in [("keys", &kv.keys), ("values", &kv.values)] {
+                if let Some(buffer) = buffer {
+                    out.push(NamedArray {
+                        name: format!("R{index}.{field}"),
+                        array: buffer.index((.., .., ..rows, ..)),
+                        token_axis: Some(2),
+                    });
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// The ring of `rows` positions from the arrays
+    /// [`DraftRing::named_arrays`] gave, for a drafter of `layers` layers.
+    ///
+    /// # Errors
+    ///
+    /// Fails for a name that is not such a ring's.
+    pub fn from_named_arrays(
+        rows: i32,
+        layers: usize,
+        arrays: BTreeMap<String, Array>,
+    ) -> Result<Self> {
+        let mut out: Vec<KvCache> = (0..layers).map(|_| KvCache::default()).collect();
+        for (name, array) in arrays {
+            let parsed = name
+                .strip_prefix('R')
+                .and_then(|rest| rest.split_once('.'))
+                .and_then(|(index, field)| Some((index.parse::<usize>().ok()?, field)));
+            let kv = match parsed {
+                Some((index, field)) if index < layers => (&mut out[index], field),
+                _ => return Err(Error::Config(format!("{name}: not a ring array"))),
+            };
+            match kv {
+                (kv, "keys") => {
+                    kv.keys = Some(array);
+                    kv.offset = rows;
+                }
+                (kv, "values") => kv.values = Some(array),
+                _ => return Err(Error::Config(format!("{name}: not a ring array"))),
+            }
+        }
+        Ok(Self {
+            layers: out,
+            end: rows,
+        })
+    }
 }
 
 /// The `DFlash2` drafter's weights.
@@ -695,7 +789,35 @@ fn walk(candidates: &[u32], table: &[f32], k: usize) -> Vec<i64> {
 
 #[cfg(test)]
 mod tests {
-    use super::walk;
+    use super::{DraftRing, KvCache, Result, walk};
+
+    #[test]
+    fn a_shared_ring_trims_and_round_trips() -> Result<()> {
+        let rows = crate::qsa::tests::bf16_normal(&[1, 2, 12, 8], 21)?;
+        let mut kv = KvCache::default();
+        kv.update_and_fetch(&rows, &rows)?;
+        let ring = DraftRing {
+            layers: vec![kv],
+            end: 12,
+        };
+        let mut shared = ring.shared();
+        shared.trim_to(7);
+        assert_eq!(shared.end(), 7);
+        assert_eq!(shared.layers[0].offset, 7);
+        assert_eq!(ring.end(), 12);
+        let named = shared.named_arrays(7)?;
+        assert_eq!(named.len(), 2);
+        assert_eq!(named[0].array.shape(), [1, 2, 7, 8]);
+        assert!(shared.named_arrays(8).is_err());
+        let back = DraftRing::from_named_arrays(
+            7,
+            1,
+            named.into_iter().map(|n| (n.name, n.array)).collect(),
+        )?;
+        assert_eq!(back.end(), 7);
+        assert_eq!(back.layers[0].offset, 7);
+        Ok(())
+    }
 
     #[test]
     fn walk_follows_the_picked_sender_and_takes_the_first_highest() {

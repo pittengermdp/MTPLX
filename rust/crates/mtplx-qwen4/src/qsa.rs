@@ -55,6 +55,121 @@ impl QsaCache {
         .flatten()
     }
 
+    /// The raw-key buffer, the pooled-block buffer and the count of valid
+    /// pooled blocks, for a snapshot.
+    pub(crate) fn buffers(&self) -> (Option<&Array>, Option<&Array>, i32) {
+        (
+            self.raw_keys.as_ref(),
+            self.pooled.as_ref(),
+            self.pooled_len,
+        )
+    }
+
+    /// A cache over these buffers (a snapshot's), without the float32
+    /// mirror, which the next pooled write or block score rebuilds.
+    pub(crate) fn from_buffers(
+        raw_keys: Option<Array>,
+        pooled: Option<Array>,
+        pooled_len: i32,
+    ) -> Self {
+        Self {
+            raw_keys,
+            pooled,
+            pooled_len,
+            pooled_f32_t: None,
+        }
+    }
+
+    /// The cache a cold prefill leaves after forwards ending at each of
+    /// `forward_ends` (ascending), its rows copied from `raw` and `pooled` (a
+    /// run over the same tokens): the buffers grow, and the float32 mirror
+    /// takes its layout, as [`QsaIndexer::select`]'s writes do, so the
+    /// forwards after a restore score operands laid out as a cold run's.
+    ///
+    /// # Errors
+    ///
+    /// Fails for no forward ends, a ratio below 1, or when MLX fails.
+    pub(crate) fn rebuilt(
+        raw: &Array,
+        pooled: &Array,
+        forward_ends: &[i32],
+        ratio: i32,
+    ) -> Result<Self> {
+        let Some(&position) = forward_ends.last() else {
+            return Err(Error::Config("a QSA rebuild with no forwards".into()));
+        };
+        if ratio < 1 {
+            return Err(Error::Config(format!("a QSA rebuild at ratio {ratio}")));
+        }
+        let mut raw_capacity = 0;
+        let mut pooled_capacity: Option<i32> = None;
+        let mut pooled_len = 0;
+        let mut mirror = Mirror::None;
+        for &end in forward_ends {
+            raw_capacity = grown_capacity(raw_capacity, end);
+            let blocks = end / ratio;
+            if blocks > pooled_len {
+                let capacity = match pooled_capacity {
+                    Some(current) if blocks <= current => current,
+                    current => grown_capacity(current.unwrap_or(0), blocks),
+                };
+                pooled_capacity = Some(capacity);
+                mirror = match mirror {
+                    Mirror::None => Mirror::Transposed(capacity),
+                    Mirror::Transposed(width) | Mirror::Contiguous(width) if width < capacity => {
+                        Mirror::Contiguous(capacity)
+                    }
+                    kept => kept,
+                };
+                pooled_len = blocks;
+            }
+        }
+        let copied = |source: &Array, capacity: i32, rows: i32| -> Result<Array> {
+            let width = source.shape()[2];
+            Ok(
+                zeros_dtype(&[1, capacity, width], source.dtype())?.try_index_update(
+                    (.., ..rows, ..),
+                    &source.index((.., ..rows, ..)),
+                    UpdateMode::Replace,
+                )?,
+            )
+        };
+        let raw_keys = copied(raw, raw_capacity, position)?;
+        let (pooled, pooled_f32_t) = match pooled_capacity {
+            Some(capacity) => {
+                let buffer = copied(pooled, capacity, pooled_len)?;
+                let transposed = |rows: &Array| -> Result<Array> {
+                    Ok(rows
+                        .as_dtype(Dtype::Float32)?
+                        .swap_axes(1, 2)?
+                        .expand_dims(1)?)
+                };
+                let view = match mirror {
+                    Mirror::None => None,
+                    Mirror::Transposed(_) => Some(transposed(&buffer)?),
+                    Mirror::Contiguous(width) => {
+                        let dim = buffer.shape()[2];
+                        Some(
+                            zeros_dtype(&[1, 1, dim, width], Dtype::Float32)?.try_index_update(
+                                (.., .., .., ..pooled_len),
+                                &transposed(&buffer.index((.., ..pooled_len, ..)))?,
+                                UpdateMode::Replace,
+                            )?,
+                        )
+                    }
+                };
+                (Some(buffer), view)
+            }
+            None => (None, None),
+        };
+        Ok(Self {
+            raw_keys: Some(raw_keys),
+            pooled,
+            pooled_len,
+            pooled_f32_t,
+        })
+    }
+
     /// `write_raw(keys)`: store `keys` (`[1, rows, head_dim]`) at
     /// `start..start + rows`, growing the buffer as Python does.
     fn write_raw(&mut self, keys: &Array, start: i32) -> Result<()> {
@@ -129,6 +244,27 @@ impl QsaCache {
             .as_ref()
             .ok_or_else(|| Error::Config("no pooled QSA mirror".into()))?;
         Ok(mirror.index((.., .., .., ..nb)))
+    }
+}
+
+/// The float32 mirror's layout through a run of pooled writes: none yet, the
+/// transposed view of the whole pooled buffer the first write makes (which
+/// later writes keep), or a contiguous buffer once the pooled buffer outgrows
+/// it; each with its width in blocks.
+#[derive(Clone, Copy)]
+enum Mirror {
+    None,
+    Transposed(i32),
+    Contiguous(i32),
+}
+
+/// The capacity [`grown`] gives a buffer of `current` rows (0: none yet)
+/// that must hold `end`.
+fn grown_capacity(current: i32, end: i32) -> i32 {
+    if current > 0 && end <= current {
+        current
+    } else {
+        (((end + QSA_STEP - 1) / QSA_STEP) * QSA_STEP).max(2 * current)
     }
 }
 
@@ -664,6 +800,89 @@ pub(crate) mod tests {
         let mask = mask_of(at(&mut cache, 2051, 1)?)?;
         assert_eq!(mask.shape(), &[1, 1, 1, 2052]);
         assert_eq!(cache.pooled_len, 513);
+        Ok(())
+    }
+
+    /// A cache rebuilt from a longer run's buffers at a cold prefill's forward
+    /// end holds the cold run's buffers, laid out alike, and its next forward
+    /// selects what the cold run's next forward selects.
+    #[test]
+    fn a_rebuilt_cache_equals_the_cold_prefills() -> Result<()> {
+        // Forward ends of the cold prefill, the turn's extra forwards, and
+        // the next chunk both runs take.
+        for (cold_ends, extra, next) in [
+            (vec![16, 32], vec![33, 34, 40], 48),
+            (vec![1024, 2048], vec![2049, 2050, 2060], 2080),
+        ] {
+            let indexer = indexer(4)?;
+            let rope = rope()?;
+            let hidden = bf16_normal(&[1, next, 256], 11)?;
+            let qk = qk_of(&indexer, &hidden)?;
+            let run = |cache: &mut QsaCache, ends: &[i32]| -> Result<Option<Selection>> {
+                let mut start = cache.pooled_len * 4;
+                let mut last = None;
+                for &end in ends {
+                    let rows = end - start;
+                    last = Some(indexer.select(
+                        &qk.index((.., start..end)),
+                        &rope,
+                        cache,
+                        start,
+                        rows,
+                    )?);
+                    start = end;
+                }
+                Ok(last)
+            };
+            let mut cold = QsaCache::default();
+            run(&mut cold, &cold_ends)?;
+            let mut turn = QsaCache::default();
+            run(&mut turn, &cold_ends)?;
+            for &end in &extra {
+                let start = end - 1;
+                indexer.select(&qk.index((.., start..end)), &rope, &mut turn, start, 1)?;
+            }
+            let (raw, pooled, _) = turn.buffers();
+            let (raw, pooled) = (
+                raw.ok_or_else(|| Error::Config("raw".into()))?,
+                pooled.ok_or_else(|| Error::Config("pooled".into()))?,
+            );
+            let mut rebuilt = QsaCache::rebuilt(raw, pooled, &cold_ends, 4)?;
+            assert_eq!(rebuilt.pooled_len, cold.pooled_len);
+            let pairs = [
+                (&cold.raw_keys, &rebuilt.raw_keys),
+                (&cold.pooled, &rebuilt.pooled),
+                (&cold.pooled_f32_t, &rebuilt.pooled_f32_t),
+            ];
+            for (want, got) in pairs {
+                let (want, got) = (
+                    want.as_ref().ok_or_else(|| Error::Config("cold".into()))?,
+                    got.as_ref()
+                        .ok_or_else(|| Error::Config("rebuilt".into()))?,
+                );
+                want.eval()?;
+                got.eval()?;
+                assert_eq!(want.shape(), got.shape(), "ends {cold_ends:?}");
+                assert_eq!(want.strides(), got.strides(), "ends {cold_ends:?}");
+                assert!(want.eq_exact(got)?, "ends {cold_ends:?}");
+            }
+            let start = *cold_ends.last().unwrap_or(&0);
+            let want = mask_of(indexer.select(
+                &qk.index((.., start..next)),
+                &rope,
+                &mut cold,
+                start,
+                next - start,
+            )?)?;
+            let got = mask_of(indexer.select(
+                &qk.index((.., start..next)),
+                &rope,
+                &mut rebuilt,
+                start,
+                next - start,
+            )?)?;
+            assert!(want.eq_exact(&got)?, "ends {cold_ends:?}");
+        }
         Ok(())
     }
 
