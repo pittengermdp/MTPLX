@@ -10,15 +10,27 @@
 //! - [`chat`]: the events, usage and timings, and the `chat.completion` bodies;
 //! - [`error`]: Python's OpenAI-style error body;
 //! - [`sse`]: one server-sent event frame;
-//! - [`ids`]: response and tool-call ids.
+//! - [`ids`]: response and tool-call ids;
+//! - [`encode`]: chat and completions bodies and stream chunks;
+//! - [`logprobs`]: first-token logprob shapes;
+//! - [`responses`]: the `/v1/responses` adapter;
+//! - [`messages`]: the Anthropic `/v1/messages` adapter;
+//! - [`settings`]: live server settings;
+//! - [`tools`]: the tool-call parser.
 //!
 //! Nothing in this crate loads a model or a tokenizer, so every encoder can be
 //! checked against recorded Python responses in a plain `cargo test`.
 
 pub mod chat;
+pub mod encode;
 pub mod error;
 pub mod ids;
+pub mod logprobs;
+pub mod messages;
+pub mod responses;
+pub mod settings;
 pub mod sse;
+pub mod tools;
 
 pub use chat::{ChatEvent, ChatMeta, Finish, FinishReason, Timings, Usage};
 pub use error::ApiError;

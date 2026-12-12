@@ -1,11 +1,17 @@
 //! MTPLX model packs, without a model.
 //!
 //! - [`catalog`]: the official catalog, exported from `mtplx/model_catalog.py`
-//!   by `rust/tools/catalog/export_catalog.py` into `catalog.json`.
+//!   by `rust/tools/catalog/export_catalog.py` into `catalog.json`;
+//! - [`local`]: model roots and the local pack listing;
+//! - [`resolve`]: a model name, alias, repo or URL to a repository;
+//! - [`pull`]: downloads with resume and verification.
 //!
 //! The CLI (`mtplx-rs pull`, `list`, `doctor`) and the app share this crate.
 
 pub mod catalog;
+pub mod local;
+pub mod pull;
+pub mod resolve;
 
 pub use catalog::{CatalogModel, catalog};
 
