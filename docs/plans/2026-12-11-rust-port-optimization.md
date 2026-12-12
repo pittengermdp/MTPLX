@@ -81,6 +81,8 @@ spelling that is bit-identical here is bit-identical from Rust. The one exceptio
    verifies 9% faster at 8 rows, and prefills 1.33× faster. M2 has no native bf16
    arithmetic: the stock GDN recurrence is 1.2× faster in fp16 at 2,048 tokens. Its tuned spellings must use the fp16
    identity list in section 3, which is shorter than the bf16 one.
+   The port cannot load an FP16 pack yet: its PLE loader accepts only BF16 n-gram scales
+   (section 9.2, row 21 of section 5).
 7. **Long context.**
    - The concatenating KV cache copies the whole cache every token, whatever QSA selects.
      A step-grown cache is exact. In the full step it saves 1.1 ms at 8K on M5 and 0.8 ms
@@ -126,9 +128,26 @@ spelling that is bit-identical here is bit-identical from Rust. The one exceptio
       planned as phase 5 items in `docs/plans/2026-12-11-rust-dioxus-port.md` (sections
       4.5–4.7 and row 20 here).
 
-   Not measured here: the Rust binary against the Python engine on the real model. That
-   needs the model loaded on one Mac, and it belongs in the port's phase 1 parity and speed
-   gate.
+   Measured since on the real model (section 9). On MP-M5 the port decodes as fast as
+   Python's AR loop or faster: 18.5 against 18.7–18.9 ms per token after a 56-token prompt,
+   and 17.4 against 18.9–19.0 ms after 1,543 prompt tokens. It writes the same text as
+   Python's stock arm on both prompts. Fix 4 is worth 1–2% per token. Fix 3 is below the
+   noise at these context lengths, as section 4.3 predicts.
+10. **Full-model benchmark (section 9).**
+   - MP-M5, Quality pack, greedy:
+     - Phase 2's speculative modes reproduce the AR text exactly. On the long prompt, MTP
+       depth 3 is 14% faster than phase 2's own AR and block width 8 is 32% faster. On the
+       short prompt both gain under 2%.
+     - Row-stable verify is what keeps them exact, and it costs 3.5 ms per token at MTP
+       depth 3 and 4.5 ms at block width 8 on the long prompt (15.3 vs 11.8 and 13.2 vs
+       8.6 ms). Without it the text drifts from AR. Doing it in one launch per op (row 20)
+       is the largest exact lever this benchmark found.
+     - Prefill is the largest gap left: 3.5–3.8 s to the first token on 1,543 prompt
+       tokens, against 0.43–0.72 s in Python, steady across rounds. It was not profiled
+       here.
+   - MP-M2: the port cannot load an FP16 pack. `ple.rs` accepts only BF16 n-gram scales,
+     and both MP-M2 packs store F16 (section 9.2). Python's stock arm decodes MP-M2's
+     5-bit production pack at 26.2 ms per token (short) and 26.5 ms (long).
 
 ## 1. Method
 
@@ -707,9 +726,8 @@ The phase 1 forward already skips logits for cache-only prefill (`logits_keep`).
     step N+1 before it calls `on_token` for token N.
   - A cancel then costs one extra step.
   - Tokens stay identical to Python's stock arm (full-model parity, 3 of 3).
-  - Not benchmarked yet. The parity run's per-case times (3.4, 1.2 and 2.9 s, against 12.4,
-    2.1 and 5.9 s in phase 1) came with the pack already in the page cache (it loaded in
-    3.1 s) and MP-M5 at load 17–27. They do not measure the fix.
+  - Full model on MP-M5 (section 9): 18.71 → 18.50 ms per token after the short prompt
+    (+1.1%) and 17.61 → 17.30 ms after the long one (+1.8%), five rounds each.
 - The build itself stays serial with the GPU in both runtimes. Overlapping it would need
   the PLE hashing and gather on the GPU, so the 12.8 GB table would have to be resident
   (section 4.7). That is a phase 5 item.
@@ -733,8 +751,8 @@ sweeps and PLE are v1 (section 7). Effort: S = hours, M = days, L = a kernel lan
 |---|---|---|---|---|---|---|
 | 1 | `Causal` SDPA mask, plus pad16 for 5–15 verify rows on NAX: an option for both runtimes | prefill SDPA 1.5–2.6× faster (−13 ms per 2,048 chunk at offset 0, −35 ms at 8,192); 8-row verify −0.3 to −0.9 ms | exact; faster at 3 rows only (187 → 130 µs per layer) | C on M5 (rms 4e-3); A on M2 | S | `ScaledDotProductAttentionMask::Causal` in `mtplx-qwen4::attention` |
 | 2 | Compile each fused function once (thread-local per stream), including `silu`/`swiglu`/`softplus`/`gated_delta_g` | ~1 ms per step (≈150 calls × 7 µs, from the mlx-rs audit) | same | A | S | **done** in the port (581177b0) |
-| 3 | One `async_eval` per decode step, as Python does; next step started before streaming | removes two of three synchronous waits per step; parity 3 of 3, not yet benchmarked | same | A | S | **done** on `feat/rust-port-python-parity` (`mtplx-engine`, `Cache::async_eval_with`) |
-| 4 | Step-grown KV cache (mlx-lm `KVCache`, as Python uses it) | ctx 1K 14.21 → 14.11 ms; 8K 15.62 → 14.55 ms; ~5 ms at 64K | 8K 24.29 → 23.45 ms; ~7.8 ms at 64K | A | S | **done** on `feat/rust-port-python-parity` (`KvCache::update_and_fetch`) |
+| 3 | One `async_eval` per decode step, as Python does; next step started before streaming | removes two of three synchronous waits per step; full model −0.21 / −0.31 ms per token (+1.1% / +1.8%, section 9) | not measured (FP16 packs do not load, section 9.2) | A | S | **done** on `feat/rust-port-python-parity` (`mtplx-engine`, `Cache::async_eval_with`) |
+| 4 | Step-grown KV cache (mlx-lm `KVCache`, as Python uses it) | ctx 1K 14.21 → 14.11 ms; 8K 15.62 → 14.55 ms; ~5 ms at 64K; full model at ≤ 2K context: no change (section 9) | 8K 24.29 → 23.45 ms; ~7.8 ms at 64K | A | S | **done** on `feat/rust-port-python-parity` (`KvCache::update_and_fetch`) |
 | 5 | HC: concat (+fold4 in bf16) + compiled read; compiled write | 14.21 → 13.83 ms alone | 22.69 → 21.77 ms alone | A bf16 (B if sigmoid fused); fp16: no fold4 | S | `transforms::compile`; fold and concat at load in `mtplx-qwen4::hyper` |
 | 6 | GDN glue: in_proj concat, compiled prep, gated norm with an AOT sigmoid | 14.21 → 13.70 ms alone | 22.69 → 21.48 ms alone | A/B; concat only at rows ≤ 5 on M2 | S | `compile`; concat at load |
 | 7 | Attention: RoPE table, compiled q/k prep, gate epilogue | 14.21 → 14.04 ms (with step KV) | 22.69 → 21.87 ms (with step KV) | A (epilogue B) | S | `mtplx-qwen4::attention` |
@@ -750,7 +768,8 @@ sweeps and PLE are v1 (section 7). Effort: S = hours, M = days, L = a kernel lan
 | 17 | MoE prefill on dequantized experts | loses at every width | loses except bf16 at 4,096 (−9%) | A | M | rejected |
 | 18 | SDPA verify rows folded into heads | rows 3: MLX already does it; rows 8: up to 2× slower | rows 3: same; rows 8: no gain | — | S | rejected |
 | 19 | 8-bit HC weights (`hyper_connection_v3`) | slower (12.9 vs 5.0 ms per token) | slower | C (rms 1.4e-2) | L | rejected |
-| 20 | Row-stable greedy verify `quantized_matmul` in one launch (Python's `mtplx_row_stable_affine_qmv`, `mtplx/row_stable_verify.py`) | phase 2's per-row loop: 67 vs 34 ms per MTP verify round, one interleaved pair at load ~22 | not measured | A against 1-row `qmv` | M | `fast::MetalKernel` |
+| 20 | Row-stable greedy verify in one launch per op: the quantized projections (Python's `mtplx_row_stable_affine_qmv`, `mtplx/row_stable_verify.py`), then attention and the expert stack, which phase 2 also runs row by row | phase 2's per-row loops cost 3.5 ms per token at MTP depth 3 (15.25 vs 11.78 ms) and 4.5 ms at block width 8 (13.16 vs 8.64 ms), full model, long prompt (section 9) | not measured | A against 1-row calls | L | `fast::MetalKernel` |
+| 21 | PLE loader: accept F16 n-gram scales (or convert them at load) | n/a | needed before the port loads any MP-M2 pack (section 9.2) | A | S | `mtplx-qwen4::ple` |
 
 Rows 4–7 overlap; row 8 is their measured total. Rows 2 and 3 come on top of row 8 and
 were not measured together with it. Rows 2–4 bring the port to Python's level. Row 1 and
@@ -760,12 +779,14 @@ Row 20 comes from phase 2. MLX 0.32.2 runs `quantized_matmul` at 2–24 rows on
 `qmv_wide`, which sums K in a different order from the 1-row `qmv` and drifts by
 0.01–0.06 in bf16 per projection (Python's issue #700). Greedy MTP verify therefore has
 to compute each row as a 1-row `qmv` would, to follow the AR output. Phase 2's `RowStable`
-does that with one `quantized_matmul` per row, which doubled the verify round in its one
-measured pair. Python's kernel replays the 1-row `qmv` and `qmv_fast` lane arithmetic for
-every row in one dispatch. It covers 4- and 8-bit affine, groups 32/64/128 and
-bf16/fp16/f32 scales, falls back to row-by-row for anything else, and checks bit
-exactness on first use. The pair was timed with MP-M5 at load 20–50, so the cost needs a
-quiet rerun.
+does that with one call per row, for the quantized and dense projections
+(`mtplx-mlx::linear`), attention (`mtplx-qwen4::attention`) and the experts
+(`mtplx-qwen4::moe`). Python's kernel replays the 1-row `qmv` and `qmv_fast` lane
+arithmetic for every row in one dispatch. It covers 4- and 8-bit affine, groups 32/64/128
+and bf16/fp16/f32 scales, falls back to row-by-row for anything else, and checks bit
+exactness on first use. It covers only the projections, so attention and the experts would
+need their own kernels. The full-model benchmark (section 9) puts the whole per-row cost at
+3.5–4.5 ms per token on the long prompt: 23% of the MTP step and 34% of the block step.
 
 ## 6. Recommended configurations
 
@@ -874,3 +895,115 @@ python3 summarize.py results/<host>-*.json
 Each script takes `--dtype`, `--iters` and `--out`. `BENCH_QUIET_THRESHOLD` and
 `BENCH_QUIET_MAX_WAIT_S` set the per-round wait for a quiet GPU. The probes behind section 3
 are in `scripts/bench/qwen4_port/probes/`.
+
+The full-model benchmark of section 9 loads one model copy at a time beside production. Run
+it from the repository root with the runtime venv's Python, so the Python arms import this
+checkout's `mtplx`:
+
+```bash
+python scripts/bench/qwen4_port/bench_port_fixes.py --pack ~/.mtplx/models/<pack> \
+  --bin before=<old mtplx-rs> --bin after=<new mtplx-rs> \
+  --bin "mtp3=<new mtplx-rs>::--mtp-depth 3" \
+  --bin "mtp3_rs_off=<new mtplx-rs>::MTPLX_ROW_STABLE_GREEDY_VERIFY=0 --mtp-depth 3" \
+  --python python_stock=rust/tools/parity/stock.env --python python_default=/dev/null \
+  --rounds 5 --quiet-load 18 --out scripts/bench/qwen4_port/results/<host>-port-fixes.json
+```
+
+A `--bin` spec is `label=binary[::args]`: tokens of the form `KEY=VALUE` after `::` become
+environment variables, and the rest are `serve` arguments. `--python` takes a file of
+`KEY=VALUE` lines. The driver waits for the GPU to be under `--quiet-gpu` percent, the
+1-minute load under `--quiet-load`, at least `--mem-min` percent of memory free, and no other
+model copy or benchmark; then it rotates the variant order each round. A watcher whose own
+command line contains `qwen4_port/bench_` or `mtplx-rs serve` counts as such a process,
+and the driver waits until it exits: watch the driver by its PID instead.
+
+## 9. Full-model benchmark
+
+Each variant is one model copy, loaded beside the production engine, one at a time, by
+`scripts/bench/qwen4_port/bench_port_fixes.py` (section 8).
+
+- **Gate.** Before each load the driver waits for the GPU under 15% busy, at least 40% of
+  memory free, no other model copy or benchmark, and a 1-minute load under 18 on MP-M5
+  (under 8 on MP-M2). The variant order rotates every round.
+- **Prompts.** Both runtimes encode the same chat with their default chat template, so the
+  model thinks first.
+  - Short: a 56-token question, 512 greedy tokens.
+  - Long: `README.md` cut to 1,500 tokens plus a question, 1,543 tokens in all, then 384
+    greedy tokens. The prompt hashes the same on both Macs.
+- **Timing.** Decode is (last token − first token) / (tokens − 1). Rust variants run
+  `mtplx-rs serve` and are timed over the streaming OpenAI API. Python variants run
+  `bench_python_ar.py`: in-process `generate_ar`, with the stock arm (`stock.env`) or the
+  defaults. The first token time includes HTTP for Rust only, a few milliseconds.
+- **Builds.**
+  - `48b8cc75` (phase 1), `c8ded1d5` (+ step-grown KV) and `c1203f07` (+ one `async_eval`)
+    come from `feat/rust-port-python-parity`, linked against MLX built by `mlx-sys`.
+  - `ca452205` (phase 2) links the runtime venv's MLX 0.32.2, as the port's
+    `.cargo/config.toml` sets up.
+  - "rs off" runs the same binary with `MTPLX_ROW_STABLE_GREEDY_VERIFY=0`.
+- **Not covered.** Python's own MTP and block modes; the port session's sweep covers them.
+
+### 9.1 MP-M5, Optimized-Quality pack (8-bit, bf16)
+
+Five rounds, 2026-12-12 04:17–05:15 UTC. The load was 3.2–9.8 (median 4.8) before and after
+every run, and no run started above 10. Medians in ms per token, tok/s in brackets.
+
+| variant | build and mode | short | long | long first token | acceptance short / long | text = AR |
+|---|---|---|---|---|---|---|
+| before | `48b8cc75`, AR | 18.71 (53.4) | 17.61 (56.8) | 3.74 s | — | reference |
+| kv_step | `c8ded1d5`, AR | 18.71 (53.4) | 17.64 (56.7) | 3.63 s | — | yes |
+| async_eval | `c1203f07`, AR | 18.50 (54.1) | 17.30 (57.8) | 3.65 s | — | yes |
+| p2_ar | `ca452205`, AR | 18.46 (54.2) | 17.43 (57.4) | 3.72 s | — | yes |
+| p2_mtp3 | MTP depth 3 | 18.16 (55.1) | 15.25 (65.6) | 3.55 s | 0.50 / 0.60 | yes |
+| p2_mtp3_rs_off | MTP depth 3, rs off | 17.69 (56.5) | 11.78 (84.9) | 3.46 s | 0.38 / 0.59 | no |
+| p2_block8 | block width 8 | 18.22 (54.9) | 13.16 (76.0) | 3.56 s | 0.39 / 0.55 | yes |
+| p2_block8_rs_off | block width 8, rs off | 14.97 (66.8) | 8.64 (115.8) | 3.47 s | 0.32 / 0.57 | no |
+| python_stock | Python AR, stock arm | 18.89 (52.9) | 19.04 (52.5) | 0.72 s | — | yes |
+| python_default | Python AR, defaults | 18.69 (53.5) | 18.87 (53.0) | 0.43 s | — | no |
+
+Within a variant the five rounds spread by 1–2%, except one `p2_ar` long run at 19.38 ms.
+
+- **The fixes.** The step-grown KV cache changes nothing measurable at these lengths
+  (section 4.3 predicts 0.1 ms at 1K). One `async_eval` per step saves 0.21 ms per token on
+  the short prompt and 0.31 ms on the long one. Phase 2 with the wheel's MLX matches the
+  source-built `async_eval` binary within 0.8%.
+- **Against Python.** The port's AR is 1–2% faster than Python's AR after the short prompt
+  and 8–9% faster after the long one.
+  - Every Rust variant that should match AR writes byte-identical text, and so does
+    Python's stock arm: the same hash on both prompts, over all 512 and 384 tokens.
+  - Python's default arm writes different text, as in the parity run.
+- **Speculative decoding.** Against phase 2's own AR:
+  - MTP depth 3 is 14% faster on the long prompt and 2% faster on the short one;
+  - block width 8 is 32% and 1% faster.
+  - The short prompt's thinking text is accepted less often (0.50 and 0.39).
+- **Row-stable verify.** On the long prompt it costs 3.5 ms per token at MTP depth 3 and
+  4.5 ms at block width 8. With it off, the text drifts from AR on both prompts, and the
+  short prompt's acceptance falls (0.50 → 0.38 at MTP depth 3, 0.39 → 0.32 at block width 8).
+  Row 20 of section 5 is the exact way to recover that time.
+- **Prefill.** Rust needs 3.5–3.8 s to the first token on the long prompt, about 420
+  prompt tokens per second, in every round. Python needs 0.43 s with its defaults and
+  0.72 s with the stock arm (3,109 and 2,154 prompt tokens per second, from its own stats).
+  The synthetic trunk prefills a 2,048 chunk at 3,204 tokens per second (section 4.6), so
+  the gap is in the port's prefill path, not in MLX. It was not profiled here.
+- **Decode against the synthetic step.** The full model decodes in 18.5–18.9 ms on the
+  short prompt. The synthetic stock step takes 14.2 ms with the graph built outside the
+  timed region (section 2), and Python builds a stock graph in 2.3–3.8 ms (section 4.9),
+  which accounts for most of the difference.
+
+### 9.2 MP-M2, M2-Experts5g64 production pack (5-bit experts, 8-bit elsewhere, fp16)
+
+Three rounds, 2026-12-12 05:17–05:29 UTC, with MP-M2's production engine stopped for the run
+(12 minutes, with the user's approval). The load was 1.8–4.1.
+
+- **No Rust variant loaded.** Each failed at once with `ngram.scales: dtype F16`.
+  - The PLE loader (`mtplx-qwen4::ple`, lines 105–108 in phase 2, unchanged on the port's
+    branch head) accepts the n-gram table's scales only as BF16, and the FP16 packs store
+    them as F16.
+  - Every MP-M2 pack is an FP16 pack, so the port cannot run on MP-M2 until the loader
+    accepts F16 (row 21 of section 5).
+  - The loader does read this pack's per-module 5-bit settings (`Config::quantization_for`),
+    but nothing past the PLE ran.
+- **Python's stock arm:** 26.15 ms per token after the short prompt (38.2 tok/s) and
+  26.51 ms after the long one (37.7 tok/s). First token in 0.17 s and 1.89 s (329 and 818
+  prompt tokens per second). The three rounds spread by under 1%.
+- **Python's default arm did not run.** The staged checkout lacked `native/kernels/v3/`,
+  which its v3 MoE kernels compile from: a staging error, not a runtime fault.
