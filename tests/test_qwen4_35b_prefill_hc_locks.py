@@ -128,10 +128,14 @@ def fresh_hcr(monkeypatch):
 
 
 def test_prefill_hc_read_capability_and_split_k_rules():
-    # Thread counts and TG limits for Qwen4-35B-A3B vs Flash-Next
-    assert hc_prefill._norm_tg_threads(2048) == 512
-    assert hc_prefill._norm_tg_threads(2560) == 640
-    assert hc_prefill._norm_tg_threads(5120) == 1024
+    # Thread counts and TG limits for Qwen4-35B-A3B vs Flash-Next, on a GPU
+    # whose pipelines take 1,024 threads (M3 and later)
+    assert hc_prefill._norm_tg_threads(2048, max_tg_threads=1024) == 512
+    assert hc_prefill._norm_tg_threads(2560, max_tg_threads=1024) == 640
+    assert hc_prefill._norm_tg_threads(5120, max_tg_threads=1024) == 1024
+    # and the device's own ceiling bounds them (512 on M1/M2)
+    cap = hc_prefill._max_norm_tg_threads()
+    assert hc_prefill._norm_tg_threads(2560) == min(640, (cap // 32) * 32)
 
     for hc, hidden, rank in ((4, 2048, 256), (4, 2560, 320), (4, 3072, 384)):
         assert hcr._write_fold_supported(hc, hidden)

@@ -354,7 +354,7 @@ def production_call(monkeypatch):
     monkeypatch.setattr(
         direct_module, "_PIPELINE_STATE", direct_module._PIPELINE_UNPROVEN
     )
-    monkeypatch.setattr(direct_module, "_PIPELINE_PROVEN_DTYPES", frozenset())
+    monkeypatch.setattr(direct_module, "_PIPELINE_PROVEN_SPECS", frozenset())
     monkeypatch.setenv("MTPLX_QSA_PREFILL", "1")
     monkeypatch.setenv("MTPLX_QSA_PREFILL_MIN_ROWS", "2")
     monkeypatch.setenv("MTPLX_QSA_PREFILL_MIN_CONTEXT", "2049")
@@ -518,7 +518,7 @@ def test_real_predicates_refuse_the_direct_lane_after_a_failed_proof(
     monkeypatch.setattr(
         direct_module, "_PIPELINE_STATE", direct_module._PIPELINE_FAILED
     )
-    monkeypatch.setattr(direct_module, "_PIPELINE_PROVEN_DTYPES", frozenset())
+    monkeypatch.setattr(direct_module, "_PIPELINE_PROVEN_SPECS", frozenset())
     with attention_phase("prefill"):
         ran, kwargs = _real_predicates(tensors, gather=True)
         assert kwargs["direct_supported"]() is False

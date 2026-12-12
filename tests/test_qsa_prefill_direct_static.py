@@ -187,8 +187,9 @@ def test_wrapper_support_check_mirrors_the_cpp_unsupported_clauses():
         "queries.ndim != 4",
         "_SUPPORTED_DTYPES",
         "keys.dtype != queries.dtype",
-        "(_BATCH, _Q_HEADS, _HEAD_DIM)",
+        "query_heads not in _Q_HEAD_COUNTS",
         "(_BATCH, _KV_HEADS, _HEAD_DIM)",
+        "(query_heads, kv_heads) not in _SUPPORTED_GEOMETRIES",
         "_last_dim_contiguous",
         "pos_start_i < 0",
         "key_len != total_tokens_i",
@@ -299,9 +300,36 @@ def test_only_the_packaged_specialization_is_instantiated():
         line for line in metal.splitlines() if line.startswith("instantiate_")
     ]
     assert instantiations == [
-        "instantiate_qwen4_sparse_gqa(float16, half, 64, 64);",
-        "instantiate_qwen4_sparse_gqa(bfloat16, bfloat16_t, 64, 64);",
+        "instantiate_qwen4_sparse_gqa(float16, half, 64, 64, 12);",
+        "instantiate_qwen4_sparse_gqa(bfloat16, bfloat16_t, 64, 64, 12);",
+        "instantiate_qwen4_sparse_gqa(float16, half, 64, 64, 8);",
+        "instantiate_qwen4_sparse_gqa(bfloat16, bfloat16_t, 64, 64, 8);",
     ]
+
+
+def test_packaged_head_layouts_agree_across_python_cpp_and_metal():
+    """The three places that name a head layout must name the same set:
+    the Python support check, the C++ unsupported() clause and the metallib.
+    A layout in Python but not the metallib is a pipeline failure on first
+    use; one in the metallib but not Python is a fast path never taken."""
+
+    tree = ast.parse(WRAPPER_TEXT, filename=str(WRAPPER_PATH))
+    geometries = None
+    for node in tree.body:
+        if isinstance(node, ast.AnnAssign) and getattr(node.target, "id", "") == "_SUPPORTED_GEOMETRIES":
+            geometries = node.value
+    assert geometries is not None
+    q_heads = sorted(int(elt.elts[0].value) for elt in geometries.elts)
+    assert q_heads == [16, 24]
+
+    cpp = (EXT_DIR / "qwen4_qsa_sparse_gqa.cpp").read_text(encoding="utf-8")
+    assert "return q_heads == 24 || q_heads == 16;" in cpp
+    assert "constexpr int kKVHeads = 2;" in cpp
+    assert "const int gqa = q_heads / kv_heads;" in cpp
+
+    metal = (EXT_DIR / "qwen4_qsa_sparse_gqa.metal").read_text(encoding="utf-8")
+    for gqa in (12, 8):
+        assert f"64, 64, {gqa});" in metal, gqa
 
 
 def test_threadgroup_ceiling_is_asserted_at_compile_time():
@@ -491,19 +519,22 @@ def test_a_failed_pipeline_proof_disables_the_lane_process_wide():
     assert "qsa_prefill_direct_ready" not in preflight
 
 
-def test_the_pipeline_proof_is_tracked_per_query_dtype():
-    """The Metal kernel name embeds the query dtype, so one bfloat16 proof
-    never licenses the float16 specialization."""
+def test_the_pipeline_proof_is_tracked_per_specialization():
+    """The Metal kernel name embeds the query dtype and the GQA factor, so
+    one bfloat16 GQA-12 proof never licenses the float16 or GQA-8
+    specialization."""
 
-    assert "_PIPELINE_PROVEN_DTYPES" in WRAPPER_TEXT
+    assert "_PIPELINE_PROVEN_SPECS" in WRAPPER_TEXT
     ready = _wrapper_function_body("qsa_prefill_direct_ready")
     assert "_prove_all_pipelines()" in ready
     prove_all = _wrapper_function_body("_prove_all_pipelines")
     assert "_SUPPORTED_DTYPES" in prove_all
-    # The first-dispatch proof takes the dtype it is proving, so a float16
-    # first call cannot ride a bfloat16 PROVEN flag.
-    assert "def _prove_first_dispatch(out: mx.array, *, dtype: mx.Dtype)" in WRAPPER_TEXT
-    assert "_prove_first_dispatch(out, dtype=queries.dtype)" in WRAPPER_TEXT
+    assert "_SUPPORTED_GEOMETRIES" in prove_all
+    # The first-dispatch proof takes the specialization it is proving, so a
+    # float16 or 16-head first call cannot ride another one's PROVEN flag.
+    first = _wrapper_function_source("_prove_first_dispatch")
+    assert "dtype: mx.Dtype, q_heads: int" in first
+    assert "q_heads=int(queries.shape[1])" in WRAPPER_TEXT
 
 
 def test_failed_is_terminal_and_the_first_proof_is_serialized():

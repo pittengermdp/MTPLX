@@ -2064,8 +2064,12 @@ class GatedResidual(nn.Module):
                 f"R={lowrank}",
             )
             return False
-        # G14 device gate before paying for the pack (issue #400).
-        if not device_supports_hyper_v3():
+        # G14 device gate before paying for the pack (issue #400), for this
+        # model's geometry in the stream's element type: the pipeline ceiling
+        # differs between bfloat16 and float16.
+        if not device_supports_hyper_v3(
+            self.hc_count, self.hidden_size, lowrank, hyper_input.dtype
+        ):
             return False
         if getattr(self, "_v3_pack", None) is None:
             self._v3_pack = prepare_v3_pack(self)

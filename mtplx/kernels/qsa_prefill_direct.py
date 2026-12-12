@@ -30,10 +30,12 @@ Three properties make this module safe to have installed:
   dense path this lane demotes to.  Symbol presence is not pipeline
   readiness, so the *first* dispatch is evaluated eagerly: a missing/stale
   metallib surfaces as a pipeline error at a known point rather than at an
-  arbitrary later ``mx.eval``.  The proof is PER QUERY DTYPE, because the
-  Metal kernel name embeds it (``qwen4_qsa_sparse_gqa_<type>_bk64_dc64_...``)
-  and a metallib can carry a good bfloat16 specialization beside a missing
-  float16 one; ``qsa_prefill_direct_ready`` proves both before it says True.
+  arbitrary later ``mx.eval``.  The proof is PER SPECIALIZATION — query
+  dtype and head layout — because the Metal kernel name embeds both
+  (``qwen4_qsa_sparse_gqa_<type>_bk64_dc64_gqa<N>_...``) and a metallib can
+  carry a good bfloat16 GQA-12 specialization beside a missing float16 or
+  GQA-8 one; ``qsa_prefill_direct_ready`` proves every one before it says
+  True.
   Any such failure — a receipt mismatch, a failed preflight, a failed first
   evaluation of either dtype — disables the whole lane for the whole process,
   so ``qsa_prefill_direct_ready`` goes False, the M3 producer auto-gate
@@ -42,6 +44,16 @@ Three properties make this module safe to have installed:
   ledger (``/health`` ``degradation.demotions``).  FAILED is terminal and
   lock-guarded: a proof that succeeds after another has failed cannot
   reopen the lane.
+
+Head layouts
+------------
+Two query-head layouts over the same two KV heads are packaged:
+``[1, 24, S, 256]`` (GQA 12, Flash-Next — the layout oMLX shipped) and
+``[1, 16, S, 256]`` (GQA 8, Qwen4-35B-A3B).  Before the GQA-8 specialization
+existed, every Qwen4-35B-A3B prefill chunk past the sparse crossover on an
+M1-M4 GPU selected its blocks and then fell to the dense-mask rebuild
+(demotion ``qsa_prefill_dense_mask``), paying for the selector and the dense
+attention both.
 
 The Topk ABI seam
 -----------------
@@ -83,9 +95,16 @@ from mtplx.demotions import note as _note_demotion
 logger = logging.getLogger(__name__)
 
 _BATCH = 1
-_Q_HEADS = 24
 _KV_HEADS = 2
-_GQA = 12
+# (query heads, KV heads) with a packaged Metal specialization; the kernel
+# name carries ``gqa<query heads / KV heads>``.  Mirrors ``packaged_gqa`` in
+# native_extensions/qsa_kernels/qwen4_qsa_sparse_gqa.cpp and the
+# instantiations in qwen4_qsa_sparse_gqa.metal.
+_SUPPORTED_GEOMETRIES: tuple[tuple[int, int], ...] = (
+    (24, _KV_HEADS),  # Flash-Next: GQA 12
+    (16, _KV_HEADS),  # Qwen4-35B-A3B: GQA 8
+)
+_Q_HEAD_COUNTS = frozenset(q_heads for q_heads, _ in _SUPPORTED_GEOMETRIES)
 _HEAD_DIM = 256
 _MAX_CONTEXT = 1_048_576
 _COMPRESS_RATIO = 4
@@ -209,14 +228,15 @@ _PIPELINE_PROVEN = "proven"
 _PIPELINE_FAILED = "failed"
 _PIPELINE_STATE = _PIPELINE_UNPROVEN
 
-# The native Metal kernel name embeds the QUERY DTYPE
-# (``qwen4_qsa_sparse_gqa_<type>_bk64_dc64_...``), so proving the bfloat16
-# specialization says nothing about whether the float16 one was packaged into
-# the metallib.  Readiness therefore tracks the proved dtypes and only turns
-# ``_PIPELINE_STATE`` to PROVEN once every entry of ``_SUPPORTED_DTYPES`` has
-# run.  A failure in any one of them retires the WHOLE lane (fail-closed: a
-# half-usable lane is not a lane the router can reason about).
-_PIPELINE_PROVEN_DTYPES: frozenset[str] = frozenset()
+# The native Metal kernel name embeds the QUERY DTYPE and the GQA factor
+# (``qwen4_qsa_sparse_gqa_<type>_bk64_dc64_gqa<N>_...``), so proving the
+# bfloat16 GQA-12 specialization says nothing about whether the float16 or
+# the GQA-8 one was packaged into the metallib.  Readiness therefore tracks
+# the proved specializations and only turns ``_PIPELINE_STATE`` to PROVEN
+# once every (dtype, head layout) pair has run.  A failure in any one of them
+# retires the WHOLE lane (fail-closed: a half-usable lane is not a lane the
+# router can reason about).
+_PIPELINE_PROVEN_SPECS: frozenset[str] = frozenset()
 
 # The transitions above are check-then-set across an ``mx.eval``, so two
 # threads racing their first prefill could both observe UNPROVEN and the
@@ -230,36 +250,52 @@ _PIPELINE_LOCK = threading.RLock()
 _RECEIPT_WARNED = False
 
 
-def _dtype_key(dtype: mx.Dtype) -> str:
-    return str(dtype)
+def _spec_key(dtype: mx.Dtype, q_heads: int) -> str:
+    """One packaged Metal specialization: query dtype and GQA factor."""
+
+    return f"{dtype}/gqa{int(q_heads) // _KV_HEADS}"
+
+
+def _all_spec_keys() -> tuple[str, ...]:
+    return tuple(
+        _spec_key(dtype, q_heads)
+        for dtype in _SUPPORTED_DTYPES
+        for q_heads, _ in _SUPPORTED_GEOMETRIES
+    )
+
+
+def _spec_proven(dtype: mx.Dtype, q_heads: int) -> bool:
+    return _spec_key(dtype, q_heads) in _PIPELINE_PROVEN_SPECS
 
 
 def _dtype_proven(dtype: mx.Dtype) -> bool:
-    return _dtype_key(dtype) in _PIPELINE_PROVEN_DTYPES
+    """Every head layout of ``dtype`` has been proved."""
+
+    return all(_spec_proven(dtype, q_heads) for q_heads, _ in _SUPPORTED_GEOMETRIES)
 
 
 def _record_pipeline_failure(reason: str) -> None:
     """Retire the lane for the process.  FAILED is terminal."""
 
-    global _PIPELINE_STATE, _PIPELINE_PROVEN_DTYPES
+    global _PIPELINE_STATE, _PIPELINE_PROVEN_SPECS
 
     _PIPELINE_STATE = _PIPELINE_FAILED
-    # Drop the dtype proofs too: one dead specialization retires the lane, and
-    # a stale PROVEN dtype would otherwise let a later dispatch skip its own
-    # proof.
-    _PIPELINE_PROVEN_DTYPES = frozenset()
+    # Drop the specialization proofs too: one dead specialization retires the
+    # lane, and a stale proof would otherwise let a later dispatch skip its
+    # own.
+    _PIPELINE_PROVEN_SPECS = frozenset()
     _note_demotion(_DEMOTION_KIND, reason)
 
 
-def _record_pipeline_success(dtype: mx.Dtype) -> None:
-    """Bank one dtype proof; never reopen a lane that already FAILED."""
+def _record_pipeline_success(dtype: mx.Dtype, q_heads: int) -> None:
+    """Bank one specialization proof; never reopen a lane that FAILED."""
 
-    global _PIPELINE_STATE, _PIPELINE_PROVEN_DTYPES
+    global _PIPELINE_STATE, _PIPELINE_PROVEN_SPECS
 
     if _PIPELINE_STATE == _PIPELINE_FAILED:
         return
-    _PIPELINE_PROVEN_DTYPES = _PIPELINE_PROVEN_DTYPES | {_dtype_key(dtype)}
-    if all(_dtype_key(known) in _PIPELINE_PROVEN_DTYPES for known in _SUPPORTED_DTYPES):
+    _PIPELINE_PROVEN_SPECS = _PIPELINE_PROVEN_SPECS | {_spec_key(dtype, q_heads)}
+    if all(key in _PIPELINE_PROVEN_SPECS for key in _all_spec_keys()):
         _PIPELINE_STATE = _PIPELINE_PROVEN
 
 
@@ -391,8 +427,8 @@ def qsa_prefill_direct_ready() -> bool:
     not readiness: symbol presence never proved that ``get_library`` or
     ``get_kernel`` can resolve the packaged specializations, so a real loaded
     extension is proved once, here, before the answer is True — and because
-    the native kernel name embeds the query dtype, EVERY packaged dtype
-    specialization is proved, not just the bfloat16 default.
+    the native kernel name embeds the query dtype and the GQA factor, EVERY
+    packaged specialization is proved, not just the bfloat16 GQA-12 one.
     """
 
     if not _lane_eligible():
@@ -476,14 +512,16 @@ def qsa_prefill_direct_unsupported_reason(
         return "block ids and validity must be rank two"
 
     batch, query_heads, rows, head_dim = (int(x) for x in queries.shape)
-    if (batch, query_heads, head_dim) != (_BATCH, _Q_HEADS, _HEAD_DIM):
-        return "Q must have production shape [1, 24, S, 256]"
+    if (batch, head_dim) != (_BATCH, _HEAD_DIM) or query_heads not in _Q_HEAD_COUNTS:
+        return "Q must have production shape [1, 24, S, 256] or [1, 16, S, 256]"
     if rows <= 0:
         return "the prefill kernel requires at least one query row"
 
     key_batch, kv_heads, key_len, key_dim = (int(x) for x in keys.shape)
     if (key_batch, kv_heads, key_dim) != (_BATCH, _KV_HEADS, _HEAD_DIM):
         return "K must have production shape [1, 2, kL, 256]"
+    if (query_heads, kv_heads) not in _SUPPORTED_GEOMETRIES:
+        return "no packaged specialization for this query/KV head layout"
     if tuple(int(x) for x in values.shape) != tuple(int(x) for x in keys.shape):
         return "V must have the same shape as K"
 
@@ -689,11 +727,12 @@ def qsa_prefill_direct(
 ) -> mx.array:
     """Compute sparse-plus-tail QSA prefill attention as one Metal dispatch.
 
-    ``queries`` is ``[1,24,S,256]``.  ``keys``/``values`` are the LOGICAL
-    cache views returned by ``update_and_fetch`` (``kL == total_tokens``), not
-    the capacity backings — the native ABI has no separate logical-K length.
-    Selection arrays are ``[S,512]`` per query row.  The output is
-    ``[1,24,S,256]`` in the Q/K/V dtype.
+    ``queries`` is ``[1,24,S,256]`` (Flash-Next) or ``[1,16,S,256]``
+    (Qwen4-35B-A3B).  ``keys``/``values`` are the LOGICAL cache views returned
+    by ``update_and_fetch`` (``kL == total_tokens``), not the capacity
+    backings — the native ABI has no separate logical-K length.  Selection
+    arrays are ``[S,512]`` per query row.  The output has the shape of
+    ``queries``, in the Q/K/V dtype.
 
     Unsupported calls raise.  There is no dense fallback here: once this
     function dispatches, later Metal failures propagate to the caller.
@@ -711,7 +750,9 @@ def qsa_prefill_direct(
         compress_ratio=compress_ratio,
         block_topk=block_topk,
     )
-    return _prove_first_dispatch(out, dtype=queries.dtype)
+    return _prove_first_dispatch(
+        out, dtype=queries.dtype, q_heads=int(queries.shape[1])
+    )
 
 
 def _dispatch(
@@ -762,8 +803,10 @@ def _dispatch(
     )
 
 
-def _prove_first_dispatch(out: mx.array, *, dtype: mx.Dtype) -> mx.array:
-    """Force the first dispatch OF THIS DTYPE, then trust the kernel.
+def _prove_first_dispatch(
+    out: mx.array, *, dtype: mx.Dtype, q_heads: int
+) -> mx.array:
+    """Force the first dispatch OF THIS SPECIALIZATION, then trust it.
 
     MLX is lazy, so a missing or stale metallib (``get_library`` /
     ``get_kernel`` failures are eval-time) would otherwise surface at an
@@ -772,70 +815,79 @@ def _prove_first_dispatch(out: mx.array, *, dtype: mx.Dtype) -> mx.array:
     routes to gather instead of hitting the same wall.  This is not a
     fallback: the error is re-raised, never swallowed.
 
-    Per dtype, because the native kernel name embeds it: a proved bfloat16
-    pipeline must not let the first float16 request skip its own proof and
-    ride to an unattributed failure deep in the layer stack.
+    Per specialization, because the native kernel name embeds the dtype and
+    the GQA factor: a proved bfloat16 GQA-12 pipeline must not let the first
+    float16 or GQA-8 request skip its own proof and ride to an unattributed
+    failure deep in the layer stack.
     """
 
-    if _PIPELINE_STATE == _PIPELINE_FAILED or _dtype_proven(dtype):
+    key = _spec_key(dtype, q_heads)
+    if _PIPELINE_STATE == _PIPELINE_FAILED or _spec_proven(dtype, q_heads):
         return out
     with _PIPELINE_LOCK:
         # Re-read under the lock: a racing caller may have proved or retired
-        # this dtype while we waited, and FAILED must stay terminal.
-        if _PIPELINE_STATE == _PIPELINE_FAILED or _dtype_proven(dtype):
+        # this specialization while we waited, and FAILED must stay terminal.
+        if _PIPELINE_STATE == _PIPELINE_FAILED or _spec_proven(dtype, q_heads):
             return out
         try:
             mx.eval(out)
         except Exception as exc:
-            _record_pipeline_failure(
-                f"{_dtype_key(dtype)} first evaluation failed: {exc}"
-            )
+            _record_pipeline_failure(f"{key} first evaluation failed: {exc}")
             logger.warning(
                 "%s: the QSA direct kernel failed its first %s evaluation; "
                 "the lane is disabled for this process.",
                 __name__,
-                _dtype_key(dtype),
+                key,
             )
             raise
-        _record_pipeline_success(dtype)
+        _record_pipeline_success(dtype, q_heads)
     return out
 
 
 def qsa_prefill_direct_preflight(*, dtype: mx.Dtype | None = None) -> bool:
-    """Dispatch and evaluate one tiny real call per dtype; True when it works.
+    """Dispatch and evaluate one tiny real call per specialization.
 
     Symbol presence is not pipeline readiness.  Benchmark harnesses and the
     server preflight call this once, before traffic, so a packaging mistake
     (renamed/absent metallib, missing specialization) cannot be discovered
     mid-request.  ``dtype=None`` proves every packaged specialization, which
     is what a before-traffic preflight wants; pass one dtype to prove just
-    that pipeline.  A failure disables the lane process-wide.  Never call
-    this on the hot path: it synchronizes.
+    that dtype's pipelines (every head layout).  True when they all work; a
+    failure disables the lane process-wide.  Never call this on the hot
+    path: it synchronizes.
     """
 
     if not _lane_eligible() or not _on_metal_device():
         return False
     if dtype is None:
         return _prove_all_pipelines()
-    return _prove_pipeline(dtype=dtype)
+    return all(
+        _prove_pipeline(dtype=dtype, q_heads=q_heads)
+        for q_heads, _ in _SUPPORTED_GEOMETRIES
+    )
 
 
 def _prove_all_pipelines() -> bool:
-    """Prove every packaged dtype specialization; the readiness answer.
+    """Prove every packaged specialization; the readiness answer.
 
-    The Metal kernel name carries the query dtype, so the metallib can hold a
-    valid bfloat16 specialization and a missing or stale float16 one.  Any
-    failure retires the whole lane, so the first False is final.
+    The Metal kernel name carries the query dtype and the GQA factor, so the
+    metallib can hold a valid bfloat16 GQA-12 specialization and a missing or
+    stale float16 or GQA-8 one.  Any failure retires the whole lane, so the
+    first False is final.
     """
 
     for dtype in _SUPPORTED_DTYPES:
-        if not _prove_pipeline(dtype=dtype):
-            return False
+        for q_heads, _ in _SUPPORTED_GEOMETRIES:
+            if not _prove_pipeline(dtype=dtype, q_heads=q_heads):
+                return False
     return True
 
 
-def _prove_pipeline(*, dtype: mx.Dtype = mx.bfloat16) -> bool:
-    """The proof itself, for ONE dtype.  Sets the process state; never raises.
+def _prove_pipeline(
+    *, dtype: mx.Dtype = mx.bfloat16, q_heads: int = _SUPPORTED_GEOMETRIES[0][0]
+) -> bool:
+    """The proof itself, for ONE specialization.  Sets the process state;
+    never raises.
 
     Consults ``_lane_eligible`` rather than ``qsa_prefill_direct_ready``,
     which calls back into here.  Serialized so that two threads racing their
@@ -845,16 +897,16 @@ def _prove_pipeline(*, dtype: mx.Dtype = mx.bfloat16) -> bool:
 
     if _PIPELINE_STATE == _PIPELINE_FAILED:
         return False
-    if _dtype_proven(dtype):
+    if _spec_proven(dtype, q_heads):
         return True
     with _PIPELINE_LOCK:
-        return _prove_pipeline_locked(dtype)
+        return _prove_pipeline_locked(dtype, q_heads)
 
 
-def _prove_pipeline_locked(dtype: mx.Dtype) -> bool:
+def _prove_pipeline_locked(dtype: mx.Dtype, q_heads: int) -> bool:
     if _PIPELINE_STATE == _PIPELINE_FAILED:
         return False
-    if _dtype_proven(dtype):
+    if _spec_proven(dtype, q_heads):
         return True
     rows = 8
     # Smallest shape that still crosses the dense/sparse boundary the
@@ -864,7 +916,7 @@ def _prove_pipeline_locked(dtype: mx.Dtype) -> bool:
     # Random inputs: all-zero ones give zero attention whatever the kernel
     # computes, so they prove the dispatch and not the numbers.
     queries = mx.random.normal(
-        (_BATCH, _Q_HEADS, rows, _HEAD_DIM), key=mx.random.key(1)
+        (_BATCH, int(q_heads), rows, _HEAD_DIM), key=mx.random.key(1)
     ).astype(dtype)
     keys = mx.random.normal(
         (_BATCH, _KV_HEADS, total, _HEAD_DIM), key=mx.random.key(2)
@@ -901,16 +953,17 @@ def _prove_pipeline_locked(dtype: mx.Dtype) -> bool:
                 f"(bound {_PROOF_MAX_ERROR:g})"
             )
     except Exception as exc:
-        _record_pipeline_failure(f"{_dtype_key(dtype)} readiness proof failed: {exc}")
+        key = _spec_key(dtype, q_heads)
+        _record_pipeline_failure(f"{key} readiness proof failed: {exc}")
         logger.warning(
             "%s: QSA direct-kernel %s preflight failed; the lane is disabled "
             "for this process: %s",
             __name__,
-            _dtype_key(dtype),
+            key,
             exc,
         )
         return False
-    _record_pipeline_success(dtype)
+    _record_pipeline_success(dtype, q_heads)
     return True
 
 
