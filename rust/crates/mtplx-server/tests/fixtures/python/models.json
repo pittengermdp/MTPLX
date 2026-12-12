@@ -1,0 +1,42 @@
+{
+ "name": "models",
+ "request": {
+  "method": "GET",
+  "path": "/v1/models"
+ },
+ "response": {
+  "status": 200,
+  "headers": {
+   "content-type": "application/json"
+  },
+  "body": {
+   "object": "list",
+   "data": [
+    {
+     "id": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "object": "model",
+     "created": 1797086925,
+     "owned_by": "mtplx",
+     "capability": "chat",
+     "display_name": "Qwen 4 35B-A3B Optimized Quality",
+     "anthropic_family_tier": "opus",
+     "is_family_default": true,
+     "supports_vision": true,
+     "modalities": {
+      "input": [
+       "text",
+       "image"
+      ],
+      "output": [
+       "text"
+      ]
+     },
+     "context_length": 397312,
+     "max_context_length": 397312,
+     "max_model_len": 397312,
+     "max_input_tokens": 397312
+    }
+   ]
+  }
+ }
+}

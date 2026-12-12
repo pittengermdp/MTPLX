@@ -1,12 +1,19 @@
 //! `mtplx-rs`: greedy generation and parity checks against the Python runtime.
 
 mod bank_parity;
+mod client;
 mod concurrency;
+mod doctor;
+mod encode;
+mod models;
 mod parity;
+mod settings;
+mod watchdog;
 
 use std::collections::BTreeSet;
 use std::io::Write as _;
 use std::path::PathBuf;
+use std::process::ExitCode;
 use std::time::Instant;
 
 use anyhow::{Context as _, Result, bail};
@@ -51,9 +58,13 @@ enum Command {
     },
     /// Serve the OpenAI-compatible API.
     Serve {
-        /// The model pack directory.
+        /// The model pack: a directory, or a catalog name, repository or Hub
+        /// URL already pulled under the model root.
         #[arg(long)]
-        pack: PathBuf,
+        pack: String,
+        /// The model root; defaults to `MTPLX_MODEL_DIR`, else `~/.mtplx/models`.
+        #[arg(long)]
+        model_dir: Option<PathBuf>,
         /// Address to listen on.
         #[arg(long, default_value = "127.0.0.1")]
         host: String,
@@ -101,6 +112,16 @@ enum Command {
     /// Serve a results file's prompts alone, then together, and check each
     /// request gets its solo tokens.
     Concurrency(concurrency::ConcurrencyArgs),
+    /// Print a chat request's prompt ids, as the chat route encodes them.
+    Encode(encode::EncodeArgs),
+    /// Download a model pack from Hugging Face, resuming and verifying.
+    Pull(models::PullArgs),
+    /// List the model packs under the model root.
+    List(models::ListArgs),
+    /// Read or change a running server's live settings.
+    Settings(settings::SettingsArgs),
+    /// Check this Mac, the model store and a running server.
+    Doctor(doctor::DoctorArgs),
     /// Check that requests restored from the session bank get their cold
     /// tokens, in one decoding mode.
     BankParity(bank_parity::BankParityArgs),
@@ -136,13 +157,13 @@ fn ssd_options(mode: SsdMode, dir: Option<PathBuf>) -> Result<Option<mtplx_engin
     }))
 }
 
-fn main() -> Result<()> {
+fn main() -> Result<ExitCode> {
     // Dropped when `main` returns: for `serve` that is after Ctrl-C (SIGINT);
     // a SIGTERM ends the process before the profile is written.
     #[cfg(feature = "dhat-heap")]
     let _heap_profiler = dhat::Profiler::new_heap();
     init_tracing();
-    match Cli::parse().command {
+    let done = match Cli::parse().command {
         Command::Generate {
             pack,
             ids,
@@ -160,6 +181,7 @@ fn main() -> Result<()> {
         ),
         Command::Serve {
             pack,
+            model_dir,
             host,
             port,
             model_id,
@@ -170,7 +192,10 @@ fn main() -> Result<()> {
             ssd_session_cache,
             session_bank_dir,
         } => serve(
-            &pack,
+            &mtplx_models::resolve::resolve_pack(
+                &pack,
+                &mtplx_models::local::model_root(model_dir.as_deref()),
+            )?,
             &host,
             port,
             model_id,
@@ -191,8 +216,14 @@ fn main() -> Result<()> {
         Command::Parity(args) => parity::run(&args),
         Command::Compare(args) => parity::compare(&args),
         Command::Concurrency(args) => concurrency::run(&args),
+        Command::Encode(args) => encode::run(&args),
+        Command::Pull(args) => models::pull_run(&args),
+        Command::List(args) => models::list_run(&args),
+        Command::Settings(args) => return settings::run(&args),
+        Command::Doctor(args) => return doctor::run(&args),
         Command::BankParity(args) => bank_parity::run(&args),
-    }
+    };
+    done.map(|()| ExitCode::SUCCESS)
 }
 
 /// With `MTPLX_TRACE` set to a filter, such as `debug` or
@@ -244,8 +275,18 @@ fn serve(
             pack.display(),
             listener.local_addr()?
         );
-        let shutdown = async {
-            let _ = tokio::signal::ctrl_c().await;
+        let parent = watchdog::app_parent_pid();
+        let shutdown = async move {
+            let parent_gone = async {
+                match parent {
+                    Some(pid) => watchdog::parent_gone(pid).await,
+                    None => std::future::pending().await,
+                }
+            };
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {}
+                () = parent_gone => {}
+            }
         };
         mtplx_server::serve(listener, state, shutdown).await?;
         Ok(())

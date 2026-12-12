@@ -40,6 +40,16 @@ impl Sessions {
         }
     }
 
+    /// The sessions remembered, most recent first, with the tokens each
+    /// committed last.
+    pub(crate) fn list(&self) -> Vec<(String, usize)> {
+        self.order
+            .iter()
+            .rev()
+            .map(|id| (id.clone(), self.committed.get(id).map_or(0, Vec::len)))
+            .collect()
+    }
+
     /// The session whose committed ids are the longest prefix of `prompt`.
     fn longest_prefix(&self, prompt: &[i64]) -> Option<String> {
         self.committed

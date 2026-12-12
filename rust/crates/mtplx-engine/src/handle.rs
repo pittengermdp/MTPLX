@@ -50,6 +50,10 @@ pub struct Request {
     pub sampling: SamplingParams,
     /// Where the scheduler places it among concurrent requests.
     pub priority: Priority,
+    /// For a request that asked for logprobs, the alternatives to report
+    /// with the first token (0: the sampled token alone). Such a request
+    /// decodes one token at a time, never drafting, as in Python.
+    pub logprobs_top_k: Option<usize>,
     /// Receives the events of this request, on the engine thread. Returning
     /// `false` (the listener went away) cancels the generation.
     pub sink: Box<dyn FnMut(Event) -> bool + Send>,
@@ -578,17 +582,20 @@ impl<'a> Serving<'a> {
                 .stop_ids
                 .take()
                 .unwrap_or_else(|| self.engine.stop_ids().clone());
-            let mode = self.mode(request.sampling);
+            let mode = self.mode(request.sampling, request.logprobs_top_k.is_some());
             let (banking, session) =
                 self.bank_lookup(&request.prompt, request.session.take(), &mode);
-            let started = self.engine.start_lane_banked(
-                &request.prompt,
-                request.max_tokens,
-                stop_ids,
-                false,
-                mode,
-                banking,
-            );
+            let started = self
+                .engine
+                .start_lane_banked(
+                    &request.prompt,
+                    request.max_tokens,
+                    stop_ids,
+                    false,
+                    mode,
+                    banking,
+                )
+                .map(|lane| lane.with_first_logprobs(request.logprobs_top_k));
             match started {
                 Ok(lane) => {
                     self.running.insert(
@@ -654,11 +661,11 @@ impl<'a> Serving<'a> {
         )
     }
 
-    /// Greedy requests draft with the loaded drafter; sampled ones decode
-    /// one token at a time.
-    fn mode(&self, sampling: SamplingParams) -> LaneMode {
+    /// Greedy requests draft with the loaded drafter; sampled ones, and any
+    /// that asked for logprobs, decode one token at a time.
+    fn mode(&self, sampling: SamplingParams, logprobs: bool) -> LaneMode {
         let sampler = Sampler::new(sampling);
-        if sampler.is_greedy() {
+        if sampler.is_greedy() && !logprobs {
             if self.config.block_width > 0 && self.engine.block_size().is_some() {
                 return LaneMode::Block(self.config.block_width);
             }
@@ -862,6 +869,7 @@ fn cancelled_before_start() -> Generation {
         decode_seconds: 0.0,
         trace: Vec::new(),
         speculation: None,
+        first_token_logprobs: None,
         session: None,
     }
 }

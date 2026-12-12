@@ -1,0 +1,134 @@
+{
+ "name": "resp-length-stream",
+ "request": {
+  "method": "POST",
+  "path": "/v1/responses",
+  "body": {
+   "input": "Explain photosynthesis.",
+   "max_output_tokens": 16,
+   "temperature": 0,
+   "stream": true
+  }
+ },
+ "response": {
+  "status": 200,
+  "headers": {
+   "content-type": "text/event-stream; charset=utf-8"
+  },
+  "frames": [
+   {
+    "event": "response.created",
+    "data": {
+     "type": "response.created",
+     "sequence_number": 1,
+     "response": {
+      "id": "resp_4c4bbb38ada2436d8ff7fc10d539aa8b",
+      "object": "response",
+      "created_at": 1797086906,
+      "status": "in_progress",
+      "error": null,
+      "incomplete_details": null,
+      "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+      "output": [],
+      "parallel_tool_calls": true,
+      "usage": null,
+      "instructions": null,
+      "metadata": null,
+      "temperature": 0.0,
+      "tool_choice": "auto",
+      "tools": [],
+      "top_p": null,
+      "background": false,
+      "max_output_tokens": 16,
+      "previous_response_id": null,
+      "prompt_cache_key": null,
+      "reasoning": null,
+      "service_tier": null,
+      "text": null,
+      "user": null
+     }
+    }
+   },
+   {
+    "event": "response.in_progress",
+    "data": {
+     "type": "response.in_progress",
+     "sequence_number": 2,
+     "response": {
+      "id": "resp_4c4bbb38ada2436d8ff7fc10d539aa8b",
+      "object": "response",
+      "created_at": 1797086906,
+      "status": "in_progress",
+      "error": null,
+      "incomplete_details": null,
+      "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+      "output": [],
+      "parallel_tool_calls": true,
+      "usage": null,
+      "instructions": null,
+      "metadata": null,
+      "temperature": 0.0,
+      "tool_choice": "auto",
+      "tools": [],
+      "top_p": null,
+      "background": false,
+      "max_output_tokens": 16,
+      "previous_response_id": null,
+      "prompt_cache_key": null,
+      "reasoning": null,
+      "service_tier": null,
+      "text": null,
+      "user": null
+     }
+    }
+   },
+   {
+    "event": "response.incomplete",
+    "data": {
+     "type": "response.incomplete",
+     "sequence_number": 3,
+     "response": {
+      "id": "resp_4c4bbb38ada2436d8ff7fc10d539aa8b",
+      "object": "response",
+      "created_at": 1797086906,
+      "status": "incomplete",
+      "error": null,
+      "incomplete_details": {
+       "reason": "max_output_tokens"
+      },
+      "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+      "output": [],
+      "parallel_tool_calls": true,
+      "usage": {
+       "input_tokens": 27,
+       "input_tokens_details": {
+        "cached_tokens": 0,
+        "cache_write_tokens": 0
+       },
+       "output_tokens": 16,
+       "output_tokens_details": {
+        "reasoning_tokens": 16
+       },
+       "total_tokens": 43
+      },
+      "tool_choice": "auto",
+      "tools": [],
+      "instructions": null,
+      "metadata": null,
+      "temperature": 0.0,
+      "top_p": null,
+      "background": false,
+      "max_output_tokens": 16,
+      "previous_response_id": null,
+      "prompt_cache_key": null,
+      "reasoning": null,
+      "service_tier": null,
+      "text": null,
+      "user": null
+     }
+    }
+   }
+  ]
+ },
+ "raw_from": "resp-length"
+}

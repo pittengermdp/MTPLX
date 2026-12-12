@@ -1,0 +1,26 @@
+{
+ "name": "resp-unsupported-field",
+ "request": {
+  "method": "POST",
+  "path": "/v1/responses",
+  "body": {
+   "input": "x",
+   "foo": 1,
+   "bar": 2
+  }
+ },
+ "response": {
+  "status": 400,
+  "headers": {
+   "content-type": "application/json"
+  },
+  "body": {
+   "error": {
+    "message": "Responses API: unsupported field(s): bar, foo",
+    "type": "invalid_request_error",
+    "code": "HTTPException",
+    "param": null
+   }
+  }
+ }
+}

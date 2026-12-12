@@ -1,0 +1,27 @@
+{
+ "name": "cmpl-echo-logprobs",
+ "request": {
+  "method": "POST",
+  "path": "/v1/completions",
+  "body": {
+   "prompt": "Hello",
+   "max_tokens": 4,
+   "echo": true,
+   "logprobs": 1
+  }
+ },
+ "response": {
+  "status": 400,
+  "headers": {
+   "content-type": "application/json"
+  },
+  "body": {
+   "error": {
+    "message": "echo+logprobs is supported as prompt scoring only: set max_tokens to 0 (decode-time logprobs are not supported yet)",
+    "type": "invalid_request_error",
+    "code": "HTTPException",
+    "param": null
+   }
+  }
+ }
+}

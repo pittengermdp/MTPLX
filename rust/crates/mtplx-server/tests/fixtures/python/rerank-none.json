@@ -1,0 +1,29 @@
+{
+ "name": "rerank-none",
+ "request": {
+  "method": "POST",
+  "path": "/v1/rerank",
+  "body": {
+   "model": "x",
+   "query": "q",
+   "documents": [
+    "a",
+    "b"
+   ]
+  }
+ },
+ "response": {
+  "status": 404,
+  "headers": {
+   "content-type": "application/json"
+  },
+  "body": {
+   "error": {
+    "message": "no reranking model is configured; start MTPLX with --reranker-model",
+    "type": "not_found_error",
+    "code": "HTTPException",
+    "param": null
+   }
+  }
+ }
+}

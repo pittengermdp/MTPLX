@@ -1,0 +1,170 @@
+{
+ "name": "resp-instructions",
+ "request": {
+  "method": "POST",
+  "path": "/v1/responses",
+  "body": {
+   "instructions": "Answer in one word.",
+   "input": [
+    {
+     "role": "user",
+     "content": [
+      {
+       "type": "input_text",
+       "text": "What is the capital of Japan?"
+      }
+     ]
+    }
+   ],
+   "max_output_tokens": 32,
+   "temperature": 0,
+   "reasoning": {
+    "effort": "off"
+   }
+  }
+ },
+ "response": {
+  "status": 200,
+  "headers": {
+   "content-type": "application/json"
+  },
+  "body": {
+   "id": "resp_b92f5c8ac09a42ba969c8f8b8b50a17f",
+   "object": "response",
+   "created_at": 1797086894,
+   "status": "completed",
+   "error": null,
+   "incomplete_details": null,
+   "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+   "output": [
+    {
+     "id": "msg_c3671c8f3ea942f397bdeb2d650bdc96",
+     "type": "message",
+     "status": "completed",
+     "role": "assistant",
+     "content": [
+      {
+       "type": "output_text",
+       "text": "Tokyo",
+       "annotations": [],
+       "logprobs": []
+      }
+     ]
+    }
+   ],
+   "parallel_tool_calls": true,
+   "usage": {
+    "input_tokens": 40,
+    "input_tokens_details": {
+     "cached_tokens": 0,
+     "cache_write_tokens": 0
+    },
+    "output_tokens": 3,
+    "output_tokens_details": {
+     "reasoning_tokens": 0
+    },
+    "total_tokens": 43
+   },
+   "tool_choice": "auto",
+   "tools": [],
+   "instructions": "Answer in one word.",
+   "metadata": null,
+   "temperature": 0.0,
+   "top_p": null,
+   "background": false,
+   "max_output_tokens": 32,
+   "previous_response_id": null,
+   "prompt_cache_key": null,
+   "reasoning": {
+    "effort": "off"
+   },
+   "service_tier": null,
+   "text": null,
+   "user": null,
+   "completed_at": 1797086894.9099278
+  }
+ },
+ "raw": {
+  "chat_request": {
+   "model": null,
+   "messages": [
+    {
+     "role": "system",
+     "content": "Answer in one word."
+    },
+    {
+     "role": "user",
+     "content": "What is the capital of Japan?"
+    }
+   ],
+   "max_tokens": 32,
+   "temperature": 0.0,
+   "top_p": null,
+   "top_k": null,
+   "presence_penalty": null,
+   "frequency_penalty": null,
+   "seed": null,
+   "stop": null,
+   "stream": false,
+   "tools": null,
+   "tool_choice": null,
+   "parallel_tool_calls": true,
+   "response_format": null,
+   "metadata": {
+    "responses_reasoning_effort_requested": "off",
+    "allow_client_controls": true
+   },
+   "user": null,
+   "reasoning_effort": "off",
+   "enable_thinking": false,
+   "suppress_stats_footer": true
+  },
+  "prompt_ids": [
+   248045,
+   8678,
+   198,
+   24342,
+   286,
+   4879,
+   369,
+   716,
+   310,
+   974,
+   13,
+   248046,
+   198,
+   248045,
+   8678,
+   198,
+   15666,
+   303,
+   799,
+   3299,
+   13,
+   248046,
+   198,
+   248045,
+   846,
+   198,
+   3710,
+   369,
+   279,
+   6511,
+   314,
+   6124,
+   30,
+   248046,
+   198,
+   248045,
+   74455,
+   198,
+   248068,
+   248069
+  ],
+  "text": "Tokyo",
+  "finish_reason": "stop",
+  "logprobs": null,
+  "completion_tokens": 3,
+  "python_prompt_tokens": 40
+ }
+}

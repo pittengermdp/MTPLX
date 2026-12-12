@@ -1,0 +1,253 @@
+{
+ "name": "thermal-status",
+ "request": {
+  "method": "GET",
+  "path": "/v1/mtplx/thermal/status"
+ },
+ "response": {
+  "status": 200,
+  "headers": {
+   "content-type": "application/json"
+  },
+  "body": {
+   "ok": true,
+   "detection": {
+    "available": true,
+    "selected": {
+     "kind": "thermalforge",
+     "path": "~/.mtplx/bin/thermalforge",
+     "supports_max_hold": true,
+     "version": {
+      "command": [
+       "~/.mtplx/bin/thermalforge",
+       "--version"
+      ],
+      "returncode": 0,
+      "stdout": "0.1.0",
+      "stderr": "",
+      "ok": true
+     }
+    },
+    "tools": [
+     {
+      "kind": "thermalforge",
+      "path": "~/.mtplx/bin/thermalforge",
+      "supports_max_hold": true,
+      "version": {
+       "command": [
+        "~/.mtplx/bin/thermalforge",
+        "--version"
+       ],
+       "returncode": 0,
+       "stdout": "0.1.0",
+       "stderr": "",
+       "ok": true
+      }
+     }
+    ],
+    "instructions": "Install ThermalForge and ensure the thermalforge CLI is on PATH.",
+    "clock_anchor_enabled": false,
+    "clock_anchor_policy": "explicit experimental only; never used for product claims"
+   },
+   "current_mode": "default",
+   "smart": {
+    "active": false,
+    "active_count": 0,
+    "active_requests": [],
+    "requested_level": 0,
+    "current_level": 0,
+    "current_target_rpm": null,
+    "profile_kind": "laptop",
+    "active_temp_c": null,
+    "commanded_max": false,
+    "target_verified": false,
+    "actual_ramp_verified": false,
+    "ramp_latency_s": null,
+    "actual_ramp_latency_s": null,
+    "ramp_attempts": 0,
+    "last_transition_at": null,
+    "last_error": null,
+    "last_result": null,
+    "restore_verified": true,
+    "restore_failures": 0,
+    "stale_leases_reconciled": 0,
+    "soak_release_temp_c": 75.0,
+    "soak_hold_cap_s": 180.0,
+    "soak_holding": false,
+    "soak_holds": 0,
+    "soak_last_temp_c": null,
+    "soak_last_sensor": null,
+    "soak_release_reason": null
+   },
+   "thermal_status": {
+    "ok": true,
+    "detection": {
+     "available": true,
+     "selected": {
+      "kind": "thermalforge",
+      "path": "~/.mtplx/bin/thermalforge",
+      "supports_max_hold": true,
+      "version": {
+       "command": [
+        "~/.mtplx/bin/thermalforge",
+        "--version"
+       ],
+       "returncode": 0,
+       "stdout": "0.1.0",
+       "stderr": "",
+       "ok": true
+      }
+     },
+     "tools": [
+      {
+       "kind": "thermalforge",
+       "path": "~/.mtplx/bin/thermalforge",
+       "supports_max_hold": true,
+       "version": {
+        "command": [
+         "~/.mtplx/bin/thermalforge",
+         "--version"
+        ],
+        "returncode": 0,
+        "stdout": "0.1.0",
+        "stderr": "",
+        "ok": true
+       }
+      }
+     ],
+     "instructions": "Install ThermalForge and ensure the thermalforge CLI is on PATH.",
+     "clock_anchor_enabled": false,
+     "clock_anchor_policy": "explicit experimental only; never used for product claims"
+    },
+    "status": {
+     "command": [
+      "~/.mtplx/bin/thermalforge",
+      "status"
+     ],
+     "returncode": 0,
+     "stdout": "{\n  \"fans\" : [\n    {\n      \"actual_rpm\" : 5348,\n      \"index\" : 0,\n      \"max_rpm\" : 5349,\n      \"min_rpm\" : 1350,\n      \"mode\" : \"manual\",\n      \"target_rpm\" : 5349\n    },\n    {\n      \"actual_rpm\" : 5774,\n      \"index\" : 1,\n      \"max_rpm\" : 5777,\n      \"min_rpm\" : 1350,\n      \"mode\" : \"manual\",\n      \"target_rpm\" : 5777\n    }\n  ],\n  \"temperatures\" : {\n    \"TAOL\" : 27.9,\n    \"TB0T\" : 28.8,\n    \"TCDX\" : 82.3,\n    \"TCHP\" : 63.2,\n    \"TCMb\" : 100.4,\n    \"TG0B\" : 28.7,\n    \"TG0H\" : 28,\n    \"TG0V\" : 28.7,\n    \"TH0x\" : 28.5,\n    \"TMVR\" : 66.9,\n    \"TPDX\" : 79.3,\n    \"TRDX\" : 75,\n    \"TS0P\" : 71.8,\n    \"Tg0j\" : 73,\n    \"Tm08\" : 69.8,\n    \"Tp04\" : 87.2,\n    \"Tp08\" : 85.8,\n    \"Tp0C\" : 96.1,\n    \"Tp0G\" : 90.5,\n    \"Tp0X\" : 90.3\n  }\n}",
+     "stderr": "",
+     "ok": true
+    },
+    "attempts": [
+     {
+      "command": [
+       "~/.mtplx/bin/thermalforge",
+       "status"
+      ],
+      "returncode": 0,
+      "stdout": "{\n  \"fans\" : [\n    {\n      \"actual_rpm\" : 5348,\n      \"index\" : 0,\n      \"max_rpm\" : 5349,\n      \"min_rpm\" : 1350,\n      \"mode\" : \"manual\",\n      \"target_rpm\" : 5349\n    },\n    {\n      \"actual_rpm\" : 5774,\n      \"index\" : 1,\n      \"max_rpm\" : 5777,\n      \"min_rpm\" : 1350,\n      \"mode\" : \"manual\",\n      \"target_rpm\" : 5777\n    }\n  ],\n  \"temperatures\" : {\n    \"TAOL\" : 27.9,\n    \"TB0T\" : 28.8,\n    \"TCDX\" : 82.3,\n    \"TCHP\" : 63.2,\n    \"TCMb\" : 100.4,\n    \"TG0B\" : 28.7,\n    \"TG0H\" : 28,\n    \"TG0V\" : 28.7,\n    \"TH0x\" : 28.5,\n    \"TMVR\" : 66.9,\n    \"TPDX\" : 79.3,\n    \"TRDX\" : 75,\n    \"TS0P\" : 71.8,\n    \"Tg0j\" : 73,\n    \"Tm08\" : 69.8,\n    \"Tp04\" : 87.2,\n    \"Tp08\" : 85.8,\n    \"Tp0C\" : 96.1,\n    \"Tp0G\" : 90.5,\n    \"Tp0X\" : 90.3\n  }\n}",
+      "stderr": "",
+      "ok": true
+     }
+    ]
+   },
+   "fan_summary": {
+    "ok": true,
+    "min_rpm": 5348,
+    "max_rpm": 5774,
+    "actual_min_rpm": 5348,
+    "actual_max_rpm": 5774,
+    "target_min_rpm": 5349,
+    "target_max_rpm": 5777,
+    "capacity_min_rpm": 5349,
+    "capacity_max_rpm": 5777,
+    "fans": [
+     {
+      "rpm": 5348,
+      "target_rpm": 5349,
+      "actual_rpm": 5348,
+      "max_capacity_rpm": 5349,
+      "mode": "manual",
+      "raw": {
+       "actual_rpm": 5348,
+       "index": 0,
+       "max_rpm": 5349,
+       "min_rpm": 1350,
+       "mode": "manual",
+       "target_rpm": 5349
+      }
+     },
+     {
+      "rpm": 5774,
+      "target_rpm": 5777,
+      "actual_rpm": 5774,
+      "max_capacity_rpm": 5777,
+      "mode": "manual",
+      "raw": {
+       "actual_rpm": 5774,
+       "index": 1,
+       "max_rpm": 5777,
+       "min_rpm": 1350,
+       "mode": "manual",
+       "target_rpm": 5777
+      }
+     }
+    ],
+    "raw": {
+     "ok": true,
+     "detection": {
+      "available": true,
+      "selected": {
+       "kind": "thermalforge",
+       "path": "~/.mtplx/bin/thermalforge",
+       "supports_max_hold": true,
+       "version": {
+        "command": [
+         "~/.mtplx/bin/thermalforge",
+         "--version"
+        ],
+        "returncode": 0,
+        "stdout": "0.1.0",
+        "stderr": "",
+        "ok": true
+       }
+      },
+      "tools": [
+       {
+        "kind": "thermalforge",
+        "path": "~/.mtplx/bin/thermalforge",
+        "supports_max_hold": true,
+        "version": {
+         "command": [
+          "~/.mtplx/bin/thermalforge",
+          "--version"
+         ],
+         "returncode": 0,
+         "stdout": "0.1.0",
+         "stderr": "",
+         "ok": true
+        }
+       }
+      ],
+      "instructions": "Install ThermalForge and ensure the thermalforge CLI is on PATH.",
+      "clock_anchor_enabled": false,
+      "clock_anchor_policy": "explicit experimental only; never used for product claims"
+     },
+     "status": {
+      "command": [
+       "~/.mtplx/bin/thermalforge",
+       "status"
+      ],
+      "returncode": 0,
+      "stdout": "{\n  \"fans\" : [\n    {\n      \"actual_rpm\" : 5348,\n      \"index\" : 0,\n      \"max_rpm\" : 5349,\n      \"min_rpm\" : 1350,\n      \"mode\" : \"manual\",\n      \"target_rpm\" : 5349\n    },\n    {\n      \"actual_rpm\" : 5774,\n      \"index\" : 1,\n      \"max_rpm\" : 5777,\n      \"min_rpm\" : 1350,\n      \"mode\" : \"manual\",\n      \"target_rpm\" : 5777\n    }\n  ],\n  \"temperatures\" : {\n    \"TAOL\" : 27.9,\n    \"TB0T\" : 28.8,\n    \"TCDX\" : 82.3,\n    \"TCHP\" : 63.2,\n    \"TCMb\" : 100.4,\n    \"TG0B\" : 28.7,\n    \"TG0H\" : 28,\n    \"TG0V\" : 28.7,\n    \"TH0x\" : 28.5,\n    \"TMVR\" : 66.9,\n    \"TPDX\" : 79.3,\n    \"TRDX\" : 75,\n    \"TS0P\" : 71.8,\n    \"Tg0j\" : 73,\n    \"Tm08\" : 69.8,\n    \"Tp04\" : 87.2,\n    \"Tp08\" : 85.8,\n    \"Tp0C\" : 96.1,\n    \"Tp0G\" : 90.5,\n    \"Tp0X\" : 90.3\n  }\n}",
+      "stderr": "",
+      "ok": true
+     },
+     "attempts": [
+      {
+       "command": [
+        "~/.mtplx/bin/thermalforge",
+        "status"
+       ],
+       "returncode": 0,
+       "stdout": "{\n  \"fans\" : [\n    {\n      \"actual_rpm\" : 5348,\n      \"index\" : 0,\n      \"max_rpm\" : 5349,\n      \"min_rpm\" : 1350,\n      \"mode\" : \"manual\",\n      \"target_rpm\" : 5349\n    },\n    {\n      \"actual_rpm\" : 5774,\n      \"index\" : 1,\n      \"max_rpm\" : 5777,\n      \"min_rpm\" : 1350,\n      \"mode\" : \"manual\",\n      \"target_rpm\" : 5777\n    }\n  ],\n  \"temperatures\" : {\n    \"TAOL\" : 27.9,\n    \"TB0T\" : 28.8,\n    \"TCDX\" : 82.3,\n    \"TCHP\" : 63.2,\n    \"TCMb\" : 100.4,\n    \"TG0B\" : 28.7,\n    \"TG0H\" : 28,\n    \"TG0V\" : 28.7,\n    \"TH0x\" : 28.5,\n    \"TMVR\" : 66.9,\n    \"TPDX\" : 79.3,\n    \"TRDX\" : 75,\n    \"TS0P\" : 71.8,\n    \"Tg0j\" : 73,\n    \"Tm08\" : 69.8,\n    \"Tp04\" : 87.2,\n    \"Tp08\" : 85.8,\n    \"Tp0C\" : 96.1,\n    \"Tp0G\" : 90.5,\n    \"Tp0X\" : 90.3\n  }\n}",
+       "stderr": "",
+       "ok": true
+      }
+     ]
+    }
+   }
+  }
+ }
+}

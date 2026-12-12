@@ -1,0 +1,510 @@
+{
+ "name": "resp-basic-stream",
+ "request": {
+  "method": "POST",
+  "path": "/v1/responses",
+  "body": {
+   "input": "Name two oceans.",
+   "max_output_tokens": 400,
+   "temperature": 0,
+   "reasoning": {
+    "effort": "low"
+   },
+   "stream": true
+  }
+ },
+ "response": {
+  "status": 200,
+  "headers": {
+   "content-type": "text/event-stream; charset=utf-8"
+  },
+  "frames": [
+   {
+    "event": "response.created",
+    "data": {
+     "type": "response.created",
+     "sequence_number": 1,
+     "response": {
+      "id": "resp_4c1c122d7ee242e88acf0cf847284df4",
+      "object": "response",
+      "created_at": 1797086893,
+      "status": "in_progress",
+      "error": null,
+      "incomplete_details": null,
+      "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+      "output": [],
+      "parallel_tool_calls": true,
+      "usage": null,
+      "instructions": null,
+      "metadata": null,
+      "temperature": 0.0,
+      "tool_choice": "auto",
+      "tools": [],
+      "top_p": null,
+      "background": false,
+      "max_output_tokens": 400,
+      "previous_response_id": null,
+      "prompt_cache_key": null,
+      "reasoning": {
+       "effort": "low"
+      },
+      "service_tier": null,
+      "text": null,
+      "user": null
+     }
+    }
+   },
+   {
+    "event": "response.in_progress",
+    "data": {
+     "type": "response.in_progress",
+     "sequence_number": 2,
+     "response": {
+      "id": "resp_4c1c122d7ee242e88acf0cf847284df4",
+      "object": "response",
+      "created_at": 1797086893,
+      "status": "in_progress",
+      "error": null,
+      "incomplete_details": null,
+      "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+      "output": [],
+      "parallel_tool_calls": true,
+      "usage": null,
+      "instructions": null,
+      "metadata": null,
+      "temperature": 0.0,
+      "tool_choice": "auto",
+      "tools": [],
+      "top_p": null,
+      "background": false,
+      "max_output_tokens": 400,
+      "previous_response_id": null,
+      "prompt_cache_key": null,
+      "reasoning": {
+       "effort": "low"
+      },
+      "service_tier": null,
+      "text": null,
+      "user": null
+     }
+    }
+   },
+   {
+    "event": "response.output_item.added",
+    "data": {
+     "type": "response.output_item.added",
+     "sequence_number": 3,
+     "output_index": 0,
+     "item": {
+      "id": "msg_42aa969bf1f64e2e9488c9377bfb75c7",
+      "type": "message",
+      "status": "in_progress",
+      "role": "assistant",
+      "content": []
+     }
+    }
+   },
+   {
+    "event": "response.content_part.added",
+    "data": {
+     "type": "response.content_part.added",
+     "sequence_number": 4,
+     "item_id": "msg_42aa969bf1f64e2e9488c9377bfb75c7",
+     "output_index": 0,
+     "content_index": 0,
+     "part": {
+      "type": "output_text",
+      "text": "",
+      "annotations": []
+     }
+    }
+   },
+   {
+    "event": "response.output_text.delta",
+    "data": {
+     "type": "response.output_text.delta",
+     "sequence_number": 5,
+     "item_id": "msg_42aa969bf1f64e2e9488c9377bfb75c7",
+     "output_index": 0,
+     "content_index": 0,
+     "delta": "T",
+     "logprobs": []
+    }
+   },
+   {
+    "event": "response.output_text.delta",
+    "data": {
+     "type": "response.output_text.delta",
+     "sequence_number": 6,
+     "item_id": "msg_42aa969bf1f64e2e9488c9377bfb75c7",
+     "output_index": 0,
+     "content_index": 0,
+     "delta": "wo o",
+     "logprobs": []
+    }
+   },
+   {
+    "event": "response.output_text.delta",
+    "data": {
+     "type": "response.output_text.delta",
+     "sequence_number": 7,
+     "item_id": "msg_42aa969bf1f64e2e9488c9377bfb75c7",
+     "output_index": 0,
+     "content_index": 0,
+     "delta": "cean",
+     "logprobs": []
+    }
+   },
+   {
+    "event": "response.output_text.delta",
+    "data": {
+     "type": "response.output_text.delta",
+     "sequence_number": 8,
+     "item_id": "msg_42aa969bf1f64e2e9488c9377bfb75c7",
+     "output_index": 0,
+     "content_index": 0,
+     "delta": "s:",
+     "logprobs": []
+    }
+   },
+   {
+    "event": "response.output_text.delta",
+    "data": {
+     "type": "response.output_text.delta",
+     "sequence_number": 9,
+     "item_id": "msg_42aa969bf1f64e2e9488c9377bfb75c7",
+     "output_index": 0,
+     "content_index": 0,
+     "delta": " the **Pa",
+     "logprobs": []
+    }
+   },
+   {
+    "event": "response.output_text.delta",
+    "data": {
+     "type": "response.output_text.delta",
+     "sequence_number": 10,
+     "item_id": "msg_42aa969bf1f64e2e9488c9377bfb75c7",
+     "output_index": 0,
+     "content_index": 0,
+     "delta": "cific",
+     "logprobs": []
+    }
+   },
+   {
+    "event": "response.output_text.delta",
+    "data": {
+     "type": "response.output_text.delta",
+     "sequence_number": 11,
+     "item_id": "msg_42aa969bf1f64e2e9488c9377bfb75c7",
+     "output_index": 0,
+     "content_index": 0,
+     "delta": " Oce",
+     "logprobs": []
+    }
+   },
+   {
+    "event": "response.output_text.delta",
+    "data": {
+     "type": "response.output_text.delta",
+     "sequence_number": 12,
+     "item_id": "msg_42aa969bf1f64e2e9488c9377bfb75c7",
+     "output_index": 0,
+     "content_index": 0,
+     "delta": "an",
+     "logprobs": []
+    }
+   },
+   {
+    "event": "response.output_text.delta",
+    "data": {
+     "type": "response.output_text.delta",
+     "sequence_number": 13,
+     "item_id": "msg_42aa969bf1f64e2e9488c9377bfb75c7",
+     "output_index": 0,
+     "content_index": 0,
+     "delta": "*",
+     "logprobs": []
+    }
+   },
+   {
+    "event": "response.output_text.delta",
+    "data": {
+     "type": "response.output_text.delta",
+     "sequence_number": 14,
+     "item_id": "msg_42aa969bf1f64e2e9488c9377bfb75c7",
+     "output_index": 0,
+     "content_index": 0,
+     "delta": "* and",
+     "logprobs": []
+    }
+   },
+   {
+    "event": "response.output_text.delta",
+    "data": {
+     "type": "response.output_text.delta",
+     "sequence_number": 15,
+     "item_id": "msg_42aa969bf1f64e2e9488c9377bfb75c7",
+     "output_index": 0,
+     "content_index": 0,
+     "delta": " the **A",
+     "logprobs": []
+    }
+   },
+   {
+    "event": "response.output_text.delta",
+    "data": {
+     "type": "response.output_text.delta",
+     "sequence_number": 16,
+     "item_id": "msg_42aa969bf1f64e2e9488c9377bfb75c7",
+     "output_index": 0,
+     "content_index": 0,
+     "delta": "tlantic",
+     "logprobs": []
+    }
+   },
+   {
+    "event": "response.output_text.delta",
+    "data": {
+     "type": "response.output_text.delta",
+     "sequence_number": 17,
+     "item_id": "msg_42aa969bf1f64e2e9488c9377bfb75c7",
+     "output_index": 0,
+     "content_index": 0,
+     "delta": " Ocea",
+     "logprobs": []
+    }
+   },
+   {
+    "event": "response.output_text.delta",
+    "data": {
+     "type": "response.output_text.delta",
+     "sequence_number": 18,
+     "item_id": "msg_42aa969bf1f64e2e9488c9377bfb75c7",
+     "output_index": 0,
+     "content_index": 0,
+     "delta": "n**.\n\n(",
+     "logprobs": []
+    }
+   },
+   {
+    "event": "response.output_text.delta",
+    "data": {
+     "type": "response.output_text.delta",
+     "sequence_number": 19,
+     "item_id": "msg_42aa969bf1f64e2e9488c9377bfb75c7",
+     "output_index": 0,
+     "content_index": 0,
+     "delta": "O",
+     "logprobs": []
+    }
+   },
+   {
+    "event": "response.output_text.delta",
+    "data": {
+     "type": "response.output_text.delta",
+     "sequence_number": 20,
+     "item_id": "msg_42aa969bf1f64e2e9488c9377bfb75c7",
+     "output_index": 0,
+     "content_index": 0,
+     "delta": "ther opti",
+     "logprobs": []
+    }
+   },
+   {
+    "event": "response.output_text.delta",
+    "data": {
+     "type": "response.output_text.delta",
+     "sequence_number": 21,
+     "item_id": "msg_42aa969bf1f64e2e9488c9377bfb75c7",
+     "output_index": 0,
+     "content_index": 0,
+     "delta": "o",
+     "logprobs": []
+    }
+   },
+   {
+    "event": "response.output_text.delta",
+    "data": {
+     "type": "response.output_text.delta",
+     "sequence_number": 22,
+     "item_id": "msg_42aa969bf1f64e2e9488c9377bfb75c7",
+     "output_index": 0,
+     "content_index": 0,
+     "delta": "ns i",
+     "logprobs": []
+    }
+   },
+   {
+    "event": "response.output_text.delta",
+    "data": {
+     "type": "response.output_text.delta",
+     "sequence_number": 23,
+     "item_id": "msg_42aa969bf1f64e2e9488c9377bfb75c7",
+     "output_index": 0,
+     "content_index": 0,
+     "delta": "nclude",
+     "logprobs": []
+    }
+   },
+   {
+    "event": "response.output_text.delta",
+    "data": {
+     "type": "response.output_text.delta",
+     "sequence_number": 24,
+     "item_id": "msg_42aa969bf1f64e2e9488c9377bfb75c7",
+     "output_index": 0,
+     "content_index": 0,
+     "delta": " th",
+     "logprobs": []
+    }
+   },
+   {
+    "event": "response.output_text.delta",
+    "data": {
+     "type": "response.output_text.delta",
+     "sequence_number": 25,
+     "item_id": "msg_42aa969bf1f64e2e9488c9377bfb75c7",
+     "output_index": 0,
+     "content_index": 0,
+     "delta": "e Ind",
+     "logprobs": []
+    }
+   },
+   {
+    "event": "response.output_text.delta",
+    "data": {
+     "type": "response.output_text.delta",
+     "sequence_number": 26,
+     "item_id": "msg_42aa969bf1f64e2e9488c9377bfb75c7",
+     "output_index": 0,
+     "content_index": 0,
+     "delta": "ia",
+     "logprobs": []
+    }
+   },
+   {
+    "event": "response.output_text.delta",
+    "data": {
+     "type": "response.output_text.delta",
+     "sequence_number": 27,
+     "item_id": "msg_42aa969bf1f64e2e9488c9377bfb75c7",
+     "output_index": 0,
+     "content_index": 0,
+     "delta": "n, Southern, and Arctic Oceans.)",
+     "logprobs": []
+    }
+   },
+   {
+    "event": "response.output_text.done",
+    "data": {
+     "type": "response.output_text.done",
+     "sequence_number": 28,
+     "item_id": "msg_42aa969bf1f64e2e9488c9377bfb75c7",
+     "output_index": 0,
+     "content_index": 0,
+     "text": "Two oceans: the **Pacific Ocean** and the **Atlantic Ocean**.\n\n(Other options include the Indian, Southern, and Arctic Oceans.)",
+     "logprobs": []
+    }
+   },
+   {
+    "event": "response.content_part.done",
+    "data": {
+     "type": "response.content_part.done",
+     "sequence_number": 29,
+     "item_id": "msg_42aa969bf1f64e2e9488c9377bfb75c7",
+     "output_index": 0,
+     "content_index": 0,
+     "part": {
+      "type": "output_text",
+      "text": "Two oceans: the **Pacific Ocean** and the **Atlantic Ocean**.\n\n(Other options include the Indian, Southern, and Arctic Oceans.)",
+      "annotations": []
+     }
+    }
+   },
+   {
+    "event": "response.output_item.done",
+    "data": {
+     "type": "response.output_item.done",
+     "sequence_number": 30,
+     "output_index": 0,
+     "item": {
+      "id": "msg_42aa969bf1f64e2e9488c9377bfb75c7",
+      "type": "message",
+      "status": "completed",
+      "role": "assistant",
+      "content": [
+       {
+        "type": "output_text",
+        "text": "Two oceans: the **Pacific Ocean** and the **Atlantic Ocean**.\n\n(Other options include the Indian, Southern, and Arctic Oceans.)",
+        "annotations": []
+       }
+      ]
+     }
+    }
+   },
+   {
+    "event": "response.completed",
+    "data": {
+     "type": "response.completed",
+     "sequence_number": 31,
+     "response": {
+      "id": "resp_4c1c122d7ee242e88acf0cf847284df4",
+      "object": "response",
+      "created_at": 1797086893,
+      "status": "completed",
+      "error": null,
+      "incomplete_details": null,
+      "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+      "output": [
+       {
+        "id": "msg_42aa969bf1f64e2e9488c9377bfb75c7",
+        "type": "message",
+        "status": "completed",
+        "role": "assistant",
+        "content": [
+         {
+          "type": "output_text",
+          "text": "Two oceans: the **Pacific Ocean** and the **Atlantic Ocean**.\n\n(Other options include the Indian, Southern, and Arctic Oceans.)",
+          "annotations": []
+         }
+        ]
+       }
+      ],
+      "parallel_tool_calls": true,
+      "usage": {
+       "input_tokens": 26,
+       "input_tokens_details": {
+        "cached_tokens": 0,
+        "cache_write_tokens": 0
+       },
+       "output_tokens": 45,
+       "output_tokens_details": {
+        "reasoning_tokens": 14
+       },
+       "total_tokens": 71
+      },
+      "tool_choice": "auto",
+      "tools": [],
+      "instructions": null,
+      "metadata": null,
+      "temperature": 0.0,
+      "top_p": null,
+      "background": false,
+      "max_output_tokens": 400,
+      "previous_response_id": null,
+      "prompt_cache_key": null,
+      "reasoning": {
+       "effort": "low"
+      },
+      "service_tier": null,
+      "text": null,
+      "user": null,
+      "completed_at": 1797086894.6707149
+     }
+    }
+   }
+  ]
+ },
+ "raw_from": "resp-basic"
+}

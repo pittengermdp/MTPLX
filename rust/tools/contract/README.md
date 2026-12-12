@@ -1,0 +1,89 @@
+# Contract fixtures for the Rust port's HTTP API
+
+The Rust server's routes are checked against what the Python server answers to
+the same requests. `cases.json` lists the requests; `record.py` sends them to a
+Python server and writes one fixture per case into
+`rust/crates/mtplx-server/tests/fixtures/python/`; the Rust contract tests replay
+them without a model.
+
+## Recording
+
+Record on MP-M5 only, under the model-load lock (`~/.mtplx/locks/m5-model-load`,
+see the port plan's operating rules), from a Python server started for the
+purpose on a spare port. Never record from the production ports 8000 or 8003:
+`record.py` refuses them.
+
+From the repository root, with `P` the Optimized-Quality pack and `PY` the
+runtime venv's Python:
+
+```bash
+P=~/.mtplx/models/Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality
+PY="$HOME/Library/Application Support/MTPLX/runtime-venv/bin/python"
+B=rust/target/debug/mtplx-rs   # cargo build -p mtplx-cli, from rust/
+
+# The stock arm (the plain MLX graph the port mirrors), AR, no stats footer.
+( set -a; . rust/tools/parity/stock.env; set +a
+  PYTHONPATH=$PWD "$PY" -P -m mtplx.server.openai --model "$P" \
+      --model-id "$(basename "$P")" --host 127.0.0.1 --port 8096 \
+      --generation-mode ar --no-stats-footer ) &
+
+# Once GET /health answers:
+PYTHONPATH=$PWD "$PY" -I rust/tools/contract/record.py \
+    --base-url http://127.0.0.1:8096 --pack "$P" --encode "$B"
+```
+
+`--only NAME ...` re-records some cases; `index.json` keeps the other cases' entries
+and lists the re-recorded ones under `rerecorded`.
+
+## What a fixture holds
+
+- `request`: the method, path and body (or the raw, invalid body) sent.
+- `response`: the status, the headers other than date, server and lengths, and
+  either the JSON `body`, a non-JSON `text`, or the server-sent event `frames`
+  in order (`{"event"?, "data"}` and `{"comment"}`; `data` is parsed JSON, or
+  the string `[DONE]`).
+- `raw`, for a case marked `raw` in `cases.json`: the chat request the route runs
+  (`/v1/responses` and `/v1/messages` translated by Python's own
+  `translate_request` and `_anthropic_to_chat_request`), its prompt ids from
+  `mtplx-rs encode`, and the text Python's `/v1/completions` generates from
+  those ids with the same token budget at temperature 0, with its finish reason
+  and token count. That text keeps `</think>` and the tool-call markup, so the
+  Rust tests can replay it through a fake backend. `python_prompt_tokens` is the
+  prompt size Python reported for the case; `record.py` exits 1 and names the
+  case when it differs from the length of the encoded ids.
+- `raw_from`: the case whose `raw` this one shares (the streaming twin of a
+  non-streaming case).
+- For a completions case marked `"raw": "self"`, `raw` is the response's own text.
+
+`index.json` names the Python commit, the pack and the recording time. Paths under
+the recording machine's home directory are written as `~`.
+
+## Checking a live Rust server
+
+`check_live.py` sends each `raw` case's prompt ids (or, for a completions case
+whose `raw` is its own answer, its request) to a live `mtplx-rs serve` at
+temperature 0 and compares the generated text with Python's. Run it on MP-M5
+under the model-load lock, against a server started for the purpose on a spare
+port in AR (`--mtp-depth 0`, the default); it refuses 8000 and 8003:
+
+```bash
+rust/target/release/mtplx-rs serve --pack "$P" --port 8097 &
+python3 -I rust/tools/contract/check_live.py --base-url http://127.0.0.1:8097
+```
+
+The three first-token logprob cases are also sent as recorded, to their own
+route: the sampled token and its alternatives must be Python's, and each logprob
+within `--logprob-tolerance` (default 2e-3) of Python's.
+
+The server recorded on its own route (`prefill_route: "contiguous_dense_decode"`,
+the MTP head loaded), whose bfloat16 rounding differs from the stock graph that
+`rust/tools/parity/reference.py` runs and the port matches exactly. So a case
+also passes when it matches the stock graph's answer in `stock-reference.json`:
+the same text (a prefix of it when Rust stopped at its budget or a stop string),
+or the same gaps from the top token as the stock graph's top-5 logits. Those are
+reported as `same as stock`. `stock_reference.py` records that file under the
+model-load lock; its docstring has the three commands.
+
+A mismatch is printed with the character where the texts part and the text
+around it; `--json` gives the per-case results. It exits 0 only when every check
+matches.

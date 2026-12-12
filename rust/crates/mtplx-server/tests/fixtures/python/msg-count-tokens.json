@@ -1,0 +1,43 @@
+{
+ "name": "msg-count-tokens",
+ "request": {
+  "method": "POST",
+  "path": "/v1/messages/count_tokens",
+  "body": {
+   "model": "x",
+   "system": "Be terse.",
+   "tools": [
+    {
+     "name": "get_weather",
+     "description": "Get the current weather for a city.",
+     "input_schema": {
+      "type": "object",
+      "properties": {
+       "city": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "city"
+      ]
+     }
+    }
+   ],
+   "messages": [
+    {
+     "role": "user",
+     "content": "What is the weather in Rome?"
+    }
+   ]
+  }
+ },
+ "response": {
+  "status": 200,
+  "headers": {
+   "content-type": "application/json"
+  },
+  "body": {
+   "input_tokens": 182
+  }
+ }
+}

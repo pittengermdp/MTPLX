@@ -1,0 +1,239 @@
+{
+ "name": "chat-stop",
+ "request": {
+  "method": "POST",
+  "path": "/v1/chat/completions",
+  "body": {
+   "messages": [
+    {
+     "role": "user",
+     "content": "Count from 1 to 10, separated by spaces, and nothing else."
+    }
+   ],
+   "max_tokens": 48,
+   "temperature": 0,
+   "reasoning_effort": "off",
+   "stop": [
+    " 5"
+   ]
+  }
+ },
+ "response": {
+  "status": 200,
+  "headers": {
+   "content-type": "application/json"
+  },
+  "body": {
+   "id": "chatcmpl-20e1225cfff9441494d86f216faca330",
+   "object": "chat.completion",
+   "created": 1797086844,
+   "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+   "choices": [
+    {
+     "index": 0,
+     "message": {
+      "role": "assistant",
+      "content": "1 2 3 4"
+     },
+     "finish_reason": "stop"
+    }
+   ],
+   "usage": {
+    "prompt_tokens": 40,
+    "completion_tokens": 9,
+    "total_tokens": 49
+   },
+   "mtplx_stats": {
+    "generation_mode": "ar",
+    "prompt_tokens": 40,
+    "completion_tokens": 9,
+    "finish_reason": "stop",
+    "stop_sequence_hit": true,
+    "stop_sequence_matched": " 5",
+    "native_engine_active": false,
+    "native_engine_version": null,
+    "runtime_receipt": {
+     "abi_version": 1,
+     "engine_active": false,
+     "engine_version": "0.0.0",
+     "engine_api_version": 0,
+     "compute_mode": "lossless",
+     "chip_tier": "M5_NAX",
+     "profile_digest": "cd6080b0067c4acf31adc2a9964d95284dea1ddde3a01fa58f31a0885a39ded8",
+     "phase_operators": [],
+     "prefill_native_steps": 0,
+     "prefill_total_steps": 0,
+     "prefill_native_pct": null,
+     "draft_native_rounds": 0,
+     "draft_total_rounds": 0,
+     "draft_native_pct": null,
+     "verify_native_rounds": 0,
+     "verify_total_rounds": 0,
+     "verify_native_pct": null,
+     "native_round_pct": null,
+     "total_rounds": 0,
+     "native_rounds": 0,
+     "decline_count": 1,
+     "decline_counters": {
+      "switched off (MTPLX_NAT": 1
+     },
+     "smode_runtime": {
+      "mode": "lossless",
+      "speculation_active": "off",
+      "attention_quant_active": "exact",
+      "kv_quant_active": "off",
+      "ngram_table_active": "ssd"
+     },
+     "served_backends": [
+      "inkling2_loop",
+      "qwen4_exp",
+      "qwen4_moe",
+      "qwen4",
+      "qwen3_5_moe",
+      "qwen3_5"
+     ],
+     "top_decline_reason": "switched off (MTPLX_NAT",
+     "top_decline_reason_count": 1,
+     "admitted_bytes": 96636764160,
+     "actual_peak_bytes": 0,
+     "prefix_matched_tokens": 0,
+     "prefix_restored_tokens": 0,
+     "prefix_recomputed_tokens": 40,
+     "compile_count": 0,
+     "rerecord_count": 0,
+     "pipelines_created_while_serving": 0,
+     "custom_metal_dispatches": 0,
+     "mlx_recorded_dispatches": 0,
+     "python_crossings": 0,
+     "energy_source": "ioreport",
+     "energy_joules": 1437.893816,
+     "native_program_launches": 0,
+     "native_command_buffers": 0
+    },
+    "compute_mode": "lossless",
+    "profile_digest": "cd6080b0067c4acf31adc2a9964d95284dea1ddde3a01fa58f31a0885a39ded8",
+    "native_round_pct": null,
+    "top_decline_reason": "switched off (MTPLX_NAT",
+    "pipelines_created_while_serving": 0,
+    "smode_pipelines_built": 0,
+    "energy_source": "ioreport",
+    "energy_joules": 1437.893816,
+    "prefix_anchor_key": "qwen4-preamble:tools=4f53cda18c2b::effort=off",
+    "qwen4_encoder_active": true,
+    "qwen4_model_type": "qwen4_moe",
+    "qwen4_media_count": 0,
+    "resolved_reasoning_effort": "off",
+    "mtp_depth": 0,
+    "first_visible_kind": "text",
+    "openai_bridge_mode": "structured_tool_bridge",
+    "legacy_bridge_used": false,
+    "hidden_generation_repair_used": false,
+    "early_tool_cancel_used": false,
+    "ttft_spans": {
+     "origin": "http_arrival",
+     "endpoint": "engine_first_token",
+     "ttft_s": 0.188142,
+     "exclusive_s": {
+      "http_parse_s": 0.000186,
+      "policy_s": 0.002543,
+      "encode_s": 0.002882,
+      "session_resolve_s": 7.3e-05,
+      "postcommit_sweep_s": 0.000141,
+      "postcommit_wait_s": 2e-06,
+      "canonicalize_s": 0.00058,
+      "prologue_s": 0.002002,
+      "dispatch_s": 0.008494,
+      "scheduler_queue_s": 0.000134,
+      "lock_wait_s": 0.000127,
+      "admission_s": 0.000272,
+      "engine_first_token_s": 0.170704
+     },
+     "sum_s": 0.18814,
+     "attempts": 1,
+     "discarded_attempt_wall_s": 0.0,
+     "retry_paths": [],
+     "details": {
+      "scheduler": {
+       "queue_wait_s": 1.7665966879576445e-05
+      }
+     }
+    },
+    "attempts": 1,
+    "discarded_attempt_wall_s": 0.0
+   },
+   "timings": {
+    "prompt_n": 40,
+    "predicted_n": 9,
+    "prompt_ms": 0.0,
+    "predicted_ms": 0.0,
+    "prompt_per_second": 0.0,
+    "predicted_per_second": 0.0,
+    "draft_n": 0,
+    "draft_n_accepted": 0
+   }
+  }
+ },
+ "raw": {
+  "chat_request": {
+   "messages": [
+    {
+     "role": "user",
+     "content": "Count from 1 to 10, separated by spaces, and nothing else."
+    }
+   ],
+   "max_tokens": 48,
+   "temperature": 0,
+   "reasoning_effort": "off",
+   "stop": [
+    " 5"
+   ]
+  },
+  "prompt_ids": [
+   248045,
+   8678,
+   198,
+   24342,
+   286,
+   4879,
+   369,
+   716,
+   310,
+   974,
+   13,
+   248046,
+   198,
+   248045,
+   846,
+   198,
+   2427,
+   494,
+   220,
+   16,
+   310,
+   220,
+   16,
+   15,
+   11,
+   18101,
+   539,
+   12258,
+   11,
+   321,
+   4161,
+   745,
+   13,
+   248046,
+   198,
+   248045,
+   74455,
+   198,
+   248068,
+   248069
+  ],
+  "text": "1 2 3 4 5 6 7 8 9 10",
+  "finish_reason": "stop",
+  "logprobs": null,
+  "completion_tokens": 21,
+  "python_prompt_tokens": 40
+ }
+}
