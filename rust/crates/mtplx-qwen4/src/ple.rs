@@ -11,7 +11,7 @@
 use std::fs::File;
 use std::path::Path;
 
-use half::bf16;
+use half::{bf16, f16};
 use memmap2::Mmap;
 use mtplx_mlx::mlx_rs::Array;
 use mtplx_mlx::mlx_rs::ops::indexing::IndexOp;
@@ -151,6 +151,36 @@ struct TableTensor {
     row_bytes: usize,
 }
 
+/// The float type of the table's scales and biases: BF16 in a pack, F16 in
+/// its FP16 sibling (MTPLX's `forge_fp16` casts every BF16 tensor).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HalfFloat {
+    Bf16,
+    F16,
+}
+
+impl HalfFloat {
+    /// The type a safetensors dtype name stands for, when it is one of these.
+    fn parse(dtype: &str) -> Option<Self> {
+        match dtype {
+            "BF16" => Some(Self::Bf16),
+            "F16" => Some(Self::F16),
+            _ => None,
+        }
+    }
+
+    /// `[shape]` of these values, stored little-endian two bytes each.
+    fn array(self, bytes: &[u8], shape: &[i32]) -> Array {
+        let bits = bytes
+            .chunks_exact(2)
+            .map(|b| u16::from_le_bytes([b[0], b[1]]));
+        match self {
+            Self::Bf16 => Array::from_slice(&bits.map(bf16::from_bits).collect::<Vec<_>>(), shape),
+            Self::F16 => Array::from_slice(&bits.map(f16::from_bits).collect::<Vec<_>>(), shape),
+        }
+    }
+}
+
 /// The 4-bit n-gram table, memory-mapped.
 pub struct NgramTable {
     map: Mmap,
@@ -158,6 +188,8 @@ pub struct NgramTable {
     weight: TableTensor,
     scales: TableTensor,
     biases: TableTensor,
+    /// The type of `scales` and `biases`.
+    float: HalfFloat,
     weight_cols: i32,
     group_cols: i32,
     group_size: i32,
@@ -192,7 +224,7 @@ impl NgramTable {
         };
         let (dim, group_size, bits) =
             (meta("dim")?, meta("ngram_group_size")?, meta("ngram_bits")?);
-        let tensor = |name: &str| -> Result<(TableTensor, u64, i32)> {
+        let tensor = |name: &str| -> Result<(TableTensor, u64, i32, String)> {
             let entry = header
                 .tensors
                 .get(name)
@@ -201,7 +233,7 @@ impl NgramTable {
                 .map_err(|_| Error::Config(format!("{name}: expected 2-d")))?;
             let elem = match entry.dtype.as_str() {
                 "U32" => 4,
-                "BF16" => 2,
+                "BF16" | "F16" => 2,
                 other => return Err(Error::Config(format!("{name}: dtype {other}"))),
             };
             let span = entry.data_offsets[1] - entry.data_offsets[0];
@@ -215,11 +247,30 @@ impl NgramTable {
             let row_bytes = usize::try_from(cols * elem)
                 .map_err(|_| Error::Config(format!("{name}: row size")))?;
             let cols = i32::try_from(cols).map_err(|_| Error::Config(format!("{name}: cols")))?;
-            Ok((TableTensor { start, row_bytes }, rows, cols))
+            Ok((
+                TableTensor { start, row_bytes },
+                rows,
+                cols,
+                entry.dtype.clone(),
+            ))
         };
-        let (weight, rows, weight_cols) = tensor("ngram.weight")?;
-        let (scales, scale_rows, group_cols) = tensor("ngram.scales")?;
-        let (biases, bias_rows, _) = tensor("ngram.biases")?;
+        let (weight, rows, weight_cols, weight_dtype) = tensor("ngram.weight")?;
+        let (scales, scale_rows, group_cols, scale_dtype) = tensor("ngram.scales")?;
+        let (biases, bias_rows, _, bias_dtype) = tensor("ngram.biases")?;
+        if weight_dtype != "U32" {
+            return Err(Error::Config(format!(
+                "ngram.weight: dtype {weight_dtype}, not the packed U32"
+            )));
+        }
+        let float = match HalfFloat::parse(&scale_dtype) {
+            Some(float) if scale_dtype == bias_dtype => float,
+            _ => {
+                return Err(Error::Config(format!(
+                    "ngram table: scales in {scale_dtype} and biases in {bias_dtype}, \
+                     not both BF16 or both F16"
+                )));
+            }
+        };
         if scale_rows != rows || bias_rows != rows {
             return Err(Error::Config("ngram table tensors disagree on rows".into()));
         }
@@ -235,6 +286,7 @@ impl NgramTable {
             weight,
             scales,
             biases,
+            float,
             weight_cols,
             group_cols,
             group_size,
@@ -254,8 +306,8 @@ impl NgramTable {
     fn gather(&self, ids: &[i64]) -> Result<Array> {
         let count = i32::try_from(ids.len()).map_err(|_| Error::Config("too many rows".into()))?;
         let mut weight = Vec::with_capacity(ids.len() * self.weight.row_bytes / 4);
-        let mut scales = Vec::with_capacity(ids.len() * self.scales.row_bytes / 2);
-        let mut biases = Vec::with_capacity(ids.len() * self.biases.row_bytes / 2);
+        let mut scales = Vec::with_capacity(ids.len() * self.scales.row_bytes);
+        let mut biases = Vec::with_capacity(ids.len() * self.biases.row_bytes);
         for &id in ids {
             let row = u64::try_from(id).map_err(|_| Error::Config(format!("negative row {id}")))?;
             if row >= self.rows {
@@ -266,20 +318,12 @@ impl NgramTable {
                     .chunks_exact(4)
                     .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]])),
             );
-            scales.extend(
-                self.row(&self.scales, row)?
-                    .chunks_exact(2)
-                    .map(|b| bf16::from_bits(u16::from_le_bytes([b[0], b[1]]))),
-            );
-            biases.extend(
-                self.row(&self.biases, row)?
-                    .chunks_exact(2)
-                    .map(|b| bf16::from_bits(u16::from_le_bytes([b[0], b[1]]))),
-            );
+            scales.extend_from_slice(self.row(&self.scales, row)?);
+            biases.extend_from_slice(self.row(&self.biases, row)?);
         }
         let weight = Array::from_slice(&weight, &[count, self.weight_cols]);
-        let scales = Array::from_slice(&scales, &[count, self.group_cols]);
-        let biases = Array::from_slice(&biases, &[count, self.group_cols]);
+        let scales = self.float.array(&scales, &[count, self.group_cols]);
+        let biases = self.float.array(&biases, &[count, self.group_cols]);
         Ok(dequantize(
             &weight,
             &scales,
@@ -551,8 +595,9 @@ impl Ple {
 
 #[cfg(test)]
 mod tests {
-    use super::{NgramHash, PleCache};
+    use super::{NgramHash, NgramTable, PleCache};
     use mtplx_mlx::mlx_rs::ops::arange;
+    use mtplx_mlx::mlx_rs::{Array, Dtype};
 
     fn lane(seed: i32) -> crate::Result<PleCache> {
         Ok(PleCache {
@@ -645,5 +690,150 @@ mod tests {
         assert_eq!(ids[0], 0);
         // trigram: 33 ^ 9*7 = 33 ^ 63 = 30; 30 mod 11 = 8, head 8 offset 800.
         assert_eq!(ids[8], 808);
+    }
+
+    /// A stand-in for `ngram-table.safetensors`: 3 rows of 64 values at 4
+    /// bits in groups of 32, in a fresh directory named for `test`, with each
+    /// tensor stored in the type named. Value `j` of row `r` quantizes to
+    /// `(r + j) % 16`; group `g` of row `r` has scale 0.5 when `r + g` is
+    /// even and 1 when odd, and bias `r / 4 - 1`. A weight not stored as U32
+    /// gets two zero bytes a word.
+    fn write_table(
+        test: &str,
+        weight: &str,
+        scales: &str,
+        biases: &str,
+    ) -> crate::Result<std::path::PathBuf> {
+        let dir = std::env::temp_dir().join(format!("mtplx-ple-{}-{test}", std::process::id()));
+        let io = |source: std::io::Error| crate::Error::Io {
+            path: dir.display().to_string(),
+            source,
+        };
+        let two_bytes = |dtype: &str, value: f32| -> [u8; 2] {
+            if dtype == "F16" {
+                half::f16::from_f32(value).to_bits().to_le_bytes()
+            } else {
+                half::bf16::from_f32(value).to_bits().to_le_bytes()
+            }
+        };
+        let (mut weight_bytes, mut scale_bytes, mut bias_bytes) =
+            (Vec::new(), Vec::new(), Vec::new());
+        for r in 0_u8..3 {
+            for word in 0_u8..8 {
+                if weight == "U32" {
+                    let packed = (0_u8..8).fold(0_u32, |packed, k| {
+                        packed | (u32::from((r + word * 8 + k) % 16) << (4 * k))
+                    });
+                    weight_bytes.extend_from_slice(&packed.to_le_bytes());
+                } else {
+                    weight_bytes.extend_from_slice(&[0, 0]);
+                }
+            }
+            for g in 0_u8..2 {
+                scale_bytes.extend_from_slice(&two_bytes(scales, group_scale(r, g)));
+                bias_bytes.extend_from_slice(&two_bytes(biases, row_bias(r)));
+            }
+        }
+        let (w, s, b) = (weight_bytes.len(), scale_bytes.len(), bias_bytes.len());
+        let header = serde_json::json!({
+            "__metadata__": {"dim": "64", "ngram_group_size": "32", "ngram_bits": "4", "rows": "3"},
+            "ngram.weight": {"dtype": weight, "shape": [3, 8], "data_offsets": [0, w]},
+            "ngram.scales": {"dtype": scales, "shape": [3, 2], "data_offsets": [w, w + s]},
+            "ngram.biases": {"dtype": biases, "shape": [3, 2], "data_offsets": [w + s, w + s + b]},
+        })
+        .to_string();
+        let mut file = u64::try_from(header.len())
+            .map_err(|_| crate::Error::Config("header length".into()))?
+            .to_le_bytes()
+            .to_vec();
+        file.extend_from_slice(header.as_bytes());
+        file.extend(
+            weight_bytes
+                .into_iter()
+                .chain(scale_bytes)
+                .chain(bias_bytes),
+        );
+        std::fs::create_dir_all(&dir).map_err(io)?;
+        std::fs::write(dir.join("ngram-table.safetensors"), file).map_err(io)?;
+        Ok(dir)
+    }
+
+    /// The scale of group `g` of row `r` in [`write_table`]'s table.
+    fn group_scale(r: u8, g: u8) -> f32 {
+        if (r + g).is_multiple_of(2) { 0.5 } else { 1.0 }
+    }
+
+    /// The bias of row `r` in [`write_table`]'s table.
+    fn row_bias(r: u8) -> f32 {
+        0.25 * f32::from(r) - 1.0
+    }
+
+    /// The dequantized values of [`write_table`]'s rows `rows`, in order.
+    fn table_values(rows: &[u8]) -> Vec<f32> {
+        rows.iter()
+            .flat_map(|&r| {
+                (0_u8..64)
+                    .map(move |j| f32::from((r + j) % 16) * group_scale(r, j / 32) + row_bias(r))
+            })
+            .collect()
+    }
+
+    fn host_f32(array: &Array) -> crate::Result<Vec<f32>> {
+        let floats = array.as_dtype(Dtype::Float32)?;
+        floats.eval()?;
+        Ok(floats.as_slice::<f32>().to_vec())
+    }
+
+    /// A pack's table (BF16 scales and biases) gathers in BF16 and its FP16
+    /// sibling's (F16) in F16, both to the values their rows quantize.
+    #[test]
+    fn a_table_gathers_in_the_type_its_scales_are_stored_in() -> crate::Result<()> {
+        for (dtype, want) in [("BF16", Dtype::Bfloat16), ("F16", Dtype::Float16)] {
+            let dir = write_table(&format!("gather-{dtype}"), "U32", dtype, dtype)?;
+            let rows = NgramTable::open(&dir).and_then(|table| table.gather(&[2, 0, 1]));
+            std::fs::remove_dir_all(&dir).ok();
+            let rows = rows?;
+            assert_eq!(rows.dtype(), want, "{dtype}");
+            assert_eq!(rows.shape(), &[3, 64], "{dtype}");
+            assert_eq!(host_f32(&rows)?, table_values(&[2, 0, 1]), "{dtype}");
+        }
+        Ok(())
+    }
+
+    /// A table is refused when its scales and biases differ in type, when
+    /// its weight is not packed U32, or for a type it has no reader for,
+    /// which the refusal names.
+    #[test]
+    fn a_table_of_mixed_unpacked_or_unknown_types_is_refused() -> crate::Result<()> {
+        for (case, weight, scales, biases, names) in [
+            (
+                "f16-bf16",
+                "U32",
+                "F16",
+                "BF16",
+                "scales in F16 and biases in BF16",
+            ),
+            (
+                "bf16-f16",
+                "U32",
+                "BF16",
+                "F16",
+                "scales in BF16 and biases in F16",
+            ),
+            ("unpacked", "F16", "F16", "F16", "ngram.weight: dtype F16"),
+            ("f32", "U32", "F32", "F32", "ngram.scales: dtype F32"),
+        ] {
+            let dir = write_table(case, weight, scales, biases)?;
+            let opened = NgramTable::open(&dir);
+            std::fs::remove_dir_all(&dir).ok();
+            match opened {
+                Err(crate::Error::Config(message)) => {
+                    assert!(message.contains(names), "{case}: {message}");
+                }
+                Err(other) => panic!("{case}: {other}"),
+                Ok(_) => panic!("{case}: opened"),
+            }
+        }
+        Ok(())
     }
 }
