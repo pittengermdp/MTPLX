@@ -1481,7 +1481,7 @@ live window. The gap list is empty and may only stay so: a listed case that pass
 - **The server's side.** `banking::Sessions` keeps what Python's rows carry beside the bank's entries: created and last access, last commit, revision, turn prompt lengths, hits, last miss reason and restore mode. A clear forgets the session. Capabilities list the SSD routes and say whether the SSD tier is on.
 - **Shapes.** `rust/tools/contract/admin-shapes.json` lists the keys and JSON types clients read in each answer. The server's unit tests, `tests/contract.rs`'s banked test (`FakeBackend::banked`) and `check_live.py --admin` all check against it.
 - **Kept simpler than Python:** `in_flight` is always false, per-prefix hits are 0, `eviction_log` is empty and `lease_nbytes` is 0. `cold_tier_flushed` is false: a clear cancels queued SSD writes but does not wait for the one in flight, as Python's 10 s flush does.
-- **Live check:** not run yet. `check_live.py --admin` and bank-parity and concurrency with the bank on were held at 16:04 on 2026-12-12, because production on 8003 logged `pressure_trim` with one test copy loading and swap nearly full.
+- **Live check:** not run. `check_live.py --admin`, bank-parity and concurrency with the bank on were skipped on 2026-12-12: production on 8003 logged `pressure_trim` at 16:03 with one test copy loading, and swap was nearly full. The fake-backend contract test is the check of record until a live window runs.
 - **Live check at dedf5542** (13:44–13:45, bank on, RAM only): `check_live.py` passes 30 of 30, as before the merge.
   - Two chat turns in one named session reported the bank's outcome in `mtplx_stats` and committed: `/admin/sessions` listed 73 tokens, and the bank held 3 entries.
   - Both turns missed, as expected.
