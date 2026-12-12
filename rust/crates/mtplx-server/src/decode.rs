@@ -29,10 +29,20 @@ pub struct Delta {
     pub text: String,
 }
 
-/// Incremental detokenization of one part.
+/// Incremental detokenization of one part. Each id decodes inside a short
+/// window that starts where the text last grew, and the text grows by what
+/// the window adds past its first ids; with Qwen's byte-level decoder the
+/// pieces join to exactly the decode of every id at once, while a token's
+/// cost stays flat instead of growing with the answer (decoding every id on
+/// every token made a stream quadratic). A window that does not extend its
+/// prefix text falls back to the full decode.
 struct Detokenizer {
     ids: Vec<u32>,
     text: String,
+    /// The window's first id.
+    prefix: usize,
+    /// The ids before this are in `text`.
+    read: usize,
 }
 
 impl Detokenizer {
@@ -40,6 +50,8 @@ impl Detokenizer {
         Self {
             ids: Vec::new(),
             text: String::new(),
+            prefix: 0,
+            read: 0,
         }
     }
 
@@ -47,11 +59,22 @@ impl Detokenizer {
     /// multi-token character.
     fn push(&mut self, tokenizer: &Tokenizer, id: u32) {
         self.ids.push(id);
-        if let Ok(text) = tokenizer.decode(&self.ids, true)
-            && !text.ends_with('\u{fffd}')
-        {
+        let (Ok(before), Ok(after)) = (
+            tokenizer.decode(&self.ids[self.prefix..self.read], true),
+            tokenizer.decode(&self.ids[self.prefix..], true),
+        ) else {
+            return;
+        };
+        if after.len() <= before.len() || after.ends_with('\u{fffd}') {
+            return;
+        }
+        if let Some(added) = after.strip_prefix(before.as_str()) {
+            self.text.push_str(added);
+        } else if let Ok(text) = tokenizer.decode(&self.ids, true) {
             self.text = text;
         }
+        self.prefix = self.read;
+        self.read = self.ids.len();
     }
 }
 
@@ -235,7 +258,54 @@ fn floor_boundary(text: &str, at: usize) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use super::floor_boundary;
+    use std::path::{Path, PathBuf};
+
+    use super::{Detokenizer, floor_boundary};
+
+    /// The Qwen4 pack (`MTPLX_PARITY_PACK`, else the Quality pack).
+    fn pack() -> Option<PathBuf> {
+        let path = std::env::var_os("MTPLX_PARITY_PACK")
+            .map(PathBuf::from)
+            .or_else(|| {
+                std::env::var_os("HOME").map(|home| {
+                    Path::new(&home)
+                        .join(".mtplx/models/Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality")
+                })
+            })?;
+        mtplx_pack::tokenizer_json_path(&path)
+            .is_ok()
+            .then_some(path)
+    }
+
+    #[test]
+    fn incremental_text_equals_the_full_decode() {
+        let Some(pack) = pack() else {
+            eprintln!("skipped: no Qwen4 pack (set MTPLX_PARITY_PACK)");
+            return;
+        };
+        let tokenizer = mtplx_engine::load_tokenizer(&pack).expect("the tokenizer loads");
+        let sample = "Hello, world! Ça va? 你好，世界。 Emoji: 🧪🚀 and a family 👨‍👩‍👧. \
+                      Tabs\tand\nnew lines,   runs of spaces, <tool_call> and </think> \
+                      written as text, and code: fn main() { println!(\"{}\", 1 + 1); }";
+        let ids = tokenizer
+            .encode(sample, false)
+            .expect("the sample encodes")
+            .get_ids()
+            .to_vec();
+        let mut detokenizer = Detokenizer::new();
+        for (count, &id) in ids.iter().enumerate() {
+            detokenizer.push(&tokenizer, id);
+            let full = tokenizer.decode(&ids[..=count], true).expect("decodes");
+            if !full.ends_with('\u{fffd}') {
+                assert_eq!(detokenizer.text, full, "after {} ids", count + 1);
+            }
+        }
+        // Special tokens (the tags above) decode to nothing, as in the full
+        // decode the text must equal.
+        let full = tokenizer.decode(&ids, true).expect("decodes");
+        assert_eq!(detokenizer.text, full);
+        assert!(full.contains("你好，世界") && full.contains("👨‍👩‍👧"));
+    }
 
     #[test]
     fn floor_boundary_steps_back_inside_a_character() {
