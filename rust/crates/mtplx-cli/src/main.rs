@@ -1,5 +1,6 @@
 //! `mtplx-rs`: greedy generation and parity checks against the Python runtime.
 
+mod bank_parity;
 mod client;
 mod concurrency;
 mod doctor;
@@ -89,6 +90,19 @@ enum Command {
         /// 2 act as 2 (the policy's time share).
         #[arg(long, default_value_t = 0.5, value_parser = non_negative)]
         decode_per_prefill: f64,
+        /// Serve without the session bank: every request prefills its whole
+        /// prompt and nothing is kept for later turns.
+        #[arg(long)]
+        no_session_bank: bool,
+        /// Write the session bank's entries through to an SSD tier (`on`),
+        /// also restoring from it after a RAM miss or a restart; `write-only`
+        /// writes without restoring.
+        #[arg(long, value_enum, default_value_t = SsdMode::Off)]
+        ssd_session_cache: SsdMode,
+        /// The SSD tier's directory (default `~/.mtplx/rust-session-bank`;
+        /// the Python server's `~/.mtplx/session-bank` is refused).
+        #[arg(long)]
+        session_bank_dir: Option<PathBuf>,
     },
     /// Decode the prompts of a Python reference file and write the results
     /// in the same layout.
@@ -108,6 +122,39 @@ enum Command {
     Settings(settings::SettingsArgs),
     /// Check this Mac, the model store and a running server.
     Doctor(doctor::DoctorArgs),
+    /// Check that requests restored from the session bank get their cold
+    /// tokens, in one decoding mode.
+    BankParity(bank_parity::BankParityArgs),
+}
+
+/// Whether the session bank uses an SSD tier.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+enum SsdMode {
+    /// RAM only.
+    Off,
+    /// Write through, and restore from it.
+    On,
+    /// Write through, never restore.
+    WriteOnly,
+}
+
+/// The engine's SSD options for `mode` in `dir` (or the default directory).
+fn ssd_options(mode: SsdMode, dir: Option<PathBuf>) -> Result<Option<mtplx_engine::SsdOptions>> {
+    if mode == SsdMode::Off {
+        return Ok(None);
+    }
+    let dir = match dir {
+        Some(dir) => dir,
+        None => {
+            mtplx_engine::SsdOptions::default_dir()
+                .context("no HOME for the SSD session cache; pass --session-bank-dir")?
+                .dir
+        }
+    };
+    Ok(Some(mtplx_engine::SsdOptions {
+        dir,
+        write_only: mode == SsdMode::WriteOnly,
+    }))
 }
 
 fn main() -> Result<ExitCode> {
@@ -141,6 +188,9 @@ fn main() -> Result<ExitCode> {
             mtp_depth,
             block_width,
             decode_per_prefill,
+            no_session_bank,
+            ssd_session_cache,
+            session_bank_dir,
         } => serve(
             &mtplx_models::resolve::resolve_pack(
                 &pack,
@@ -149,6 +199,10 @@ fn main() -> Result<ExitCode> {
             &host,
             port,
             model_id,
+            mtplx_engine::BankOptions {
+                enabled: !no_session_bank,
+                ssd: ssd_options(ssd_session_cache, session_bank_dir)?,
+            },
             mtplx_engine::EngineConfig {
                 mtp_depth,
                 block_width,
@@ -167,6 +221,7 @@ fn main() -> Result<ExitCode> {
         Command::List(args) => models::list_run(&args),
         Command::Settings(args) => return settings::run(&args),
         Command::Doctor(args) => return doctor::run(&args),
+        Command::BankParity(args) => bank_parity::run(&args),
     };
     done.map(|()| ExitCode::SUCCESS)
 }
@@ -202,6 +257,7 @@ fn serve(
     host: &str,
     port: u16,
     model_id: Option<String>,
+    bank: mtplx_engine::BankOptions,
     config: mtplx_engine::EngineConfig,
 ) -> Result<()> {
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -209,7 +265,7 @@ fn serve(
         .build()
         .context("starting the async runtime")?;
     runtime.block_on(async {
-        let state = mtplx_server::AppState::start(pack, model_id, config)
+        let state = mtplx_server::AppState::start_banked(pack, model_id, config, bank)
             .with_context(|| format!("starting the engine for {}", pack.display()))?;
         let listener = tokio::net::TcpListener::bind((host, port))
             .await

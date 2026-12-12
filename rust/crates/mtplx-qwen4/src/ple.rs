@@ -422,7 +422,6 @@ impl NgramTable {
     /// row's `weight`, `scales` and `biases` bytes as ranges in the map,
     /// merged into page runs, as the free function [`row_runs`] computes
     /// them.
-    #[cfg(test)]
     fn row_runs(&self, ids: &[i64]) -> Vec<(usize, usize)> {
         row_runs(
             self.map.len(),
@@ -430,6 +429,16 @@ impl NgramTable {
             [self.weight, self.scales, self.biases],
             ids,
         )
+    }
+
+    /// Ask the kernel, from the calling thread, to read `ids`' rows from disk
+    /// now: `madvise(MADV_WILLNEED)` over each page run of the rows. The
+    /// kernel issues the reads itself and each call returns at once, so a
+    /// gather right after finds its pages arriving side by side instead of
+    /// faulting them in one at a time. A hint that changes nothing the gather
+    /// returns; how many runs the kernel took.
+    pub(crate) fn advise(&self, ids: &[i64]) -> usize {
+        advise_runs(&self.map, &self.row_runs(ids))
     }
 
     /// Start reading `ids`' rows from disk on a worker thread, so that a
@@ -1014,6 +1023,8 @@ mod tests {
             assert_eq!(runs, table.row_runs(&[0, 1, 2]));
             assert!(!runs.is_empty());
             assert_eq!(super::advise_runs(&table.map, &runs), runs.len());
+            assert_eq!(table.advise(&[0, 2, -1, 3, 1]), runs.len());
+            assert_eq!(table.advise(&[-1, 3]), 0);
             table.prefetch(&[0, 1, 2]);
         });
         std::fs::remove_dir_all(&dir).ok();

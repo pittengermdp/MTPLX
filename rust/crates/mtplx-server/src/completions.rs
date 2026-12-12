@@ -67,6 +67,7 @@ fn prepare(state: &AppState, headers: &HeaderMap, bytes: &[u8]) -> Result<Prepar
     )?;
     Ok(Prepared {
         job: Job {
+            session: None,
             prompt,
             max_tokens,
             sampling,
@@ -130,7 +131,7 @@ fn stream(meta: ChatMeta, prompt_tokens: usize, mut relay: Relay, ticket: Ticket
             };
             let (deltas, ended) = match step {
                 Step::Deltas(deltas) => (deltas, None),
-                Step::Finished(deltas, ended) => (deltas, Some(ended)),
+                Step::Finished(deltas, ended) => (deltas, Some(*ended)),
                 Step::ToolBlock(_) => (Vec::new(), None),
                 Step::Failed(message) => {
                     let error = ApiError::server(message).with_kind("server_error");
@@ -173,7 +174,7 @@ async fn collect(
     let ended = loop {
         let (deltas, ended) = match relay.next().await {
             Step::Deltas(deltas) => (deltas, None),
-            Step::Finished(deltas, ended) => (deltas, Some(ended)),
+            Step::Finished(deltas, ended) => (deltas, Some(*ended)),
             Step::ToolBlock(_) => (Vec::new(), None),
             Step::Failed(message) => {
                 return error_response(&ApiError::server(message).with_kind("server_error"));

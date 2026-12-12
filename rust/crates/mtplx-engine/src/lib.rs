@@ -9,18 +9,23 @@
 //! [`EngineHandle`] owns that thread (as the Python `ModelWorkScheduler` owns
 //! its worker) and takes requests over a channel.
 
+mod bank;
 mod block;
 mod handle;
 mod lane;
 mod mtp;
 mod sampling;
 pub mod scheduler;
+mod ssd;
 
+pub use bank::{BankOptions, BankStats, EntryBytes, SessionKey, SessionOutcome};
 pub use handle::{EngineConfig, EngineHandle, EngineState, EngineStatus, Event, Request};
 pub use lane::{DecodeBatching, Lane, LaneMode, RoundOutcome};
 pub use mtp::SpecStats;
+pub use mtplx_bank::{Identity, MissReason};
 pub use sampling::{Sampler, SamplingParams};
 pub use scheduler::Priority;
+pub use ssd::{SsdOptions, SsdStats};
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -91,6 +96,9 @@ pub struct Generation {
     /// request that asked for logprobs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_token_logprobs: Option<Box<FirstLogprobs>>,
+    /// What the session bank did, for a request that named a session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<Box<SessionOutcome>>,
 }
 
 /// The raw distribution behind a generation's first token (Python's
@@ -191,7 +199,10 @@ impl Engine {
     ///
     /// Fails when the model cannot be loaded.
     pub fn load_with(pack: &Path, tokenizer: Arc<Tokenizer>) -> Result<Self> {
-        let (model, report) = Model::load(pack)?;
+        let (mut model, report) = Model::load(pack)?;
+        // Decode steps and verifies ask for their table rows before the
+        // forward gathers them; `MTPLX_QWEN4_PLE_DECODE_PREFETCH=0` turns it off.
+        model.set_decode_prefetch(switch_on("MTPLX_QWEN4_PLE_DECODE_PREFETCH"));
         let stop_ids = default_stop_ids(pack, &tokenizer)?;
         let model_max = usize::try_from(model.config().text.max_position_embeddings).unwrap_or(0);
         let context_limit = context_limit_from(

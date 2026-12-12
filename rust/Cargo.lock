@@ -3012,6 +3012,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "mtplx-bank"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "xxhash-rust",
+]
+
+[[package]]
 name = "mtplx-cli"
 version = "0.1.0"
 dependencies = [
@@ -3036,6 +3048,7 @@ name = "mtplx-engine"
 version = "0.1.0"
 dependencies = [
  "criterion",
+ "mtplx-bank",
  "mtplx-mlx",
  "mtplx-qwen4",
  "serde",

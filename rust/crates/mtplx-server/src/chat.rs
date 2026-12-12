@@ -29,9 +29,11 @@ use mtplx_pack::{ChatOptions, resolve_effort, split_reasoning};
 use serde_json::Value;
 use tracing::Instrument as _;
 
-use crate::generate::{self, Job, Relay, Step, totals};
+use crate::banking::{self, Asked};
+use crate::generate::{self, BankRelay, Job, Relay, Step, totals};
 use crate::http::{self, error_response, event_stream, json_body};
 use crate::info::{Ticket, chat_preview};
+use crate::session::BodyIds;
 use crate::{AppState, Delta, DeltaDecoder, Part, request_priority};
 
 /// What a chat request resolved to before it reaches the backend.
@@ -125,6 +127,7 @@ fn prepare(
     )?;
     Ok(Prepared {
         job: Job {
+            session: None,
             prompt,
             max_tokens,
             sampling,
@@ -161,8 +164,14 @@ pub(crate) fn start(
     endpoint: &'static str,
 ) -> Result<Started, ApiError> {
     let span = tracing::debug_span!("http.prepare", endpoint, stream = tracing::field::Empty);
-    let prepared = span.in_scope(|| prepare(state, headers, body, deferred))?;
+    let mut prepared = span.in_scope(|| prepare(state, headers, body, deferred))?;
     span.record("stream", prepared.stream);
+    let bank = state.banked.then(|| BankRelay {
+        banking: banking::plan(&state.sessions, &asked(headers, body), &prepared.job.prompt),
+        prompt: prepared.job.prompt.clone(),
+        state: Arc::clone(state),
+    });
+    prepared.job.session = bank.as_ref().and_then(|bank| bank.banking.key.clone());
     let meta = ChatMeta {
         id: ids::uuid_hex("chatcmpl-"),
         created: ids::unix_now(),
@@ -184,7 +193,7 @@ pub(crate) fn start(
         state.stop_ids.clone(),
         prepared.stop,
     );
-    let relay = Relay::new(run, decoder);
+    let relay = Relay::new(run, decoder).with_bank(bank);
     let relay = if prepared.stream && !prepared.tools.is_empty() {
         relay.with_tool_blocks()
     } else {
@@ -204,6 +213,29 @@ pub(crate) fn start(
         relay,
         stream: prepared.stream,
     })
+}
+
+/// The parts of a chat body the session bank's rules read; a JSON `null`
+/// counts as absent, as it does for Python's request model.
+fn asked<'a>(headers: &'a HeaderMap, body: &'a Value) -> Asked<'a> {
+    let field = |key: &str| body.get(key).filter(|value| !value.is_null());
+    Asked {
+        headers,
+        metadata: field("metadata"),
+        body: BodyIds {
+            user: field("user"),
+            chat_id: field("chat_id"),
+            conversation_id: field("conversation_id"),
+        },
+        messages: field("messages")
+            .and_then(Value::as_array)
+            .map_or(&[], Vec::as_slice),
+        max_tokens: ["max_completion_tokens", "max_tokens"]
+            .into_iter()
+            .find_map(field)
+            .and_then(Value::as_u64)
+            .and_then(|tokens| usize::try_from(tokens).ok()),
+    }
 }
 
 /// The route.
@@ -391,7 +423,7 @@ impl Answer {
                 };
                 let (deltas, ended) = match step {
                     Step::Deltas(deltas) => (deltas, None),
-                    Step::Finished(deltas, ended) => (deltas, Some(ended)),
+                    Step::Finished(deltas, ended) => (deltas, Some(*ended)),
                     Step::ToolBlock(text) => {
                         let extraction = parse_tool_calls(&text, &self.tools);
                         if extraction.calls.is_empty() {
@@ -500,7 +532,7 @@ impl Answer {
                 Step::Deltas(deltas) => (deltas, None),
                 // Only a stream cuts tool-call blocks out.
                 Step::ToolBlock(_) => (Vec::new(), None),
-                Step::Finished(deltas, ended) => (deltas, Some(ended)),
+                Step::Finished(deltas, ended) => (deltas, Some(*ended)),
                 Step::Failed(message) => {
                     return Err(ApiError::server(message).with_kind("server_error"));
                 }
@@ -599,7 +631,96 @@ impl Answer {
 
 #[cfg(test)]
 mod tests {
-    use super::Trim;
+    use std::path::{Path, PathBuf};
+    use std::sync::Arc;
+
+    use axum::http::{HeaderMap, HeaderValue};
+    use mtplx_engine::{FinishReason, SessionOutcome};
+    use serde_json::json;
+
+    use super::{Trim, start};
+    use crate::admin::BankAdmin;
+    use crate::{AppState, Backend, FakeBackend, Script};
+
+    /// A server that keeps a session bank, over a fake backend.
+    fn banked() -> Option<(Arc<AppState>, Arc<FakeBackend>)> {
+        let pack: PathBuf = std::env::var_os("MTPLX_PARITY_PACK").map_or_else(
+            || {
+                Path::new(&std::env::var_os("HOME").unwrap_or_default())
+                    .join(".mtplx/models/Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality")
+            },
+            PathBuf::from,
+        );
+        if mtplx_pack::tokenizer_json_path(&pack).is_err() {
+            eprintln!("skipped: no Qwen4 pack (set MTPLX_PARITY_PACK)");
+            return None;
+        }
+        let tokenizer = Arc::new(mtplx_engine::load_tokenizer(&pack).expect("the tokenizer loads"));
+        let fake = Arc::new(FakeBackend::new(tokenizer, &pack));
+        let backend: Arc<dyn Backend> = Arc::clone(&fake) as Arc<dyn Backend>;
+        let state = AppState::build(&pack, None, backend, true).expect("the state builds");
+        state.set_session_admin(Arc::new(BankAdmin::new(&state)));
+        Some((state, fake))
+    }
+
+    /// A turn in a named session reports the bank's outcome in
+    /// `mtplx_stats` and `usage`, and the server remembers what it
+    /// committed.
+    #[tokio::test]
+    async fn a_banked_turn_reports_the_bank_and_is_remembered() {
+        let Some((state, fake)) = banked() else {
+            return;
+        };
+        let tokenizer = state.encoder.tokenizer();
+        let mut tokens: Vec<i64> = tokenizer
+            .encode("Hi there.", false)
+            .expect("encodes")
+            .get_ids()
+            .iter()
+            .map(|&id| i64::from(id))
+            .collect();
+        tokens.push(i64::from(
+            tokenizer.token_to_id("<|im_end|>").expect("the stop token"),
+        ));
+        let mut script = Script::new(tokens, FinishReason::Stop);
+        script.session = Some(SessionOutcome {
+            session_id: "chat-1".to_owned(),
+            session_source: "header.x-mtplx-session-id".to_owned(),
+            hit: true,
+            miss_reason: None,
+            cached_tokens: 7,
+            new_prefill_tokens: 3,
+            source: "ram".to_owned(),
+            restore_seconds: 0.01,
+        });
+        fake.fallback(script);
+        let mut headers = HeaderMap::new();
+        headers.insert("x-mtplx-session-id", HeaderValue::from_static("chat-1"));
+        let body = json!({
+            "messages": [{"role": "user", "content": "Hello"}],
+            "max_tokens": 32,
+            "temperature": 0,
+            "enable_thinking": false,
+        });
+        let started = start(&state, &headers, &body, &[], "chat").expect("starts");
+        let answer = started
+            .answer
+            .collect(started.relay)
+            .await
+            .expect("answers");
+        let reported = &answer["mtplx_stats"];
+        assert_eq!(reported["session_id"], "chat-1");
+        assert_eq!(reported["session_cache_hit"], true);
+        assert_eq!(reported["session_restore_mode"], "reference_lease");
+        assert_eq!(
+            reported["server"], "mtplx-rs",
+            "the route's own fields stay"
+        );
+        assert_eq!(answer["usage"]["prompt_tokens_details"]["cached_tokens"], 7);
+        let listed = state.session_admin().sessions().await;
+        assert_eq!(listed["count"], 1);
+        assert_eq!(listed["sessions"][0]["session_id"], "chat-1");
+    }
 
     #[test]
     fn parts_drop_their_outer_white_space() {

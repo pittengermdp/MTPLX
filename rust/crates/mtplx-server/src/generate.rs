@@ -8,11 +8,12 @@ use mtplx_api::ApiError;
 use mtplx_api::chat::{Timings, Usage};
 use mtplx_api::encode::Totals;
 use mtplx_engine::{
-    Event, FinishReason, FirstLogprobs, Generation, Priority, Request, SamplingParams,
+    Event, FinishReason, FirstLogprobs, Generation, Priority, Request, SamplingParams, SessionKey,
 };
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
+use crate::banking::Banking;
 use crate::{AppState, Delta, DeltaDecoder, Part, TextEnd};
 
 /// One generation to run.
@@ -28,12 +29,17 @@ pub struct Job {
     /// The alternatives to report with the first token's logprob, for a
     /// request that asked for logprobs.
     pub logprobs_top_k: Option<usize>,
+    /// The session the bank runs it in; `None` leaves the bank alone.
+    pub session: Option<SessionKey>,
 }
 
 /// A submitted generation's events. Dropping it, or [`Run::cancel`],
 /// cancels the generation before the engine's next step.
 pub struct Run {
     receiver: mpsc::UnboundedReceiver<Event>,
+    /// Set on a stop string the route found: the engine ends the
+    /// generation at its next step and still sends its last event.
+    stop: Arc<AtomicBool>,
 }
 
 impl Run {
@@ -45,6 +51,12 @@ impl Run {
     /// Stop the generation (a stop string was found).
     pub fn cancel(&mut self) {
         self.receiver.close();
+    }
+
+    /// End the generation at the engine's next step, keeping its last
+    /// event (which carries what the session bank did).
+    fn stop(&self) {
+        self.stop.store(true, Ordering::Relaxed);
     }
 }
 
@@ -59,6 +71,8 @@ pub fn submit_with(state: &AppState, job: Job, cancel: Arc<AtomicBool>) -> Resul
     // The route drops its receiver when the client goes away, which the
     // engine sees here before its next step.
     let probe = events.clone();
+    let stop = Arc::new(AtomicBool::new(false));
+    let stopping = Arc::clone(&stop);
     state
         .backend
         .submit(Request {
@@ -68,11 +82,16 @@ pub fn submit_with(state: &AppState, job: Job, cancel: Arc<AtomicBool>) -> Resul
             sampling: job.sampling,
             priority: job.priority,
             logprobs_top_k: job.logprobs_top_k,
+            session: job.session,
             sink: Box::new(move |event| events.send(event).is_ok()),
-            cancelled: Box::new(move || probe.is_closed() || cancel.load(Ordering::Relaxed)),
+            cancelled: Box::new(move || {
+                probe.is_closed()
+                    || cancel.load(Ordering::Relaxed)
+                    || stopping.load(Ordering::Relaxed)
+            }),
         })
         .map_err(|error| ApiError::http(503, error.to_string()).with_kind("server_error"))?;
-    Ok(Run { receiver })
+    Ok(Run { receiver, stop })
 }
 
 /// How a generation ended, for a route's closing frame or body.
@@ -93,6 +112,8 @@ pub struct Ended {
     pub stats: Value,
     /// The first token's logprobs, for a request that asked for them.
     pub first_logprobs: Option<FirstLogprobs>,
+    /// Prompt tokens the session bank restored, once it reported.
+    pub cached_tokens: Option<usize>,
 }
 
 impl Ended {
@@ -106,6 +127,7 @@ impl Ended {
             accepted: 0,
             stats: json!({"server": "mtplx-rs", "finish_reason": "stop", "stop_string": true}),
             first_logprobs: None,
+            cached_tokens: None,
         }
     }
 
@@ -131,6 +153,39 @@ impl Ended {
                 "speculation": generation.speculation,
             }),
             first_logprobs: generation.first_token_logprobs.as_deref().cloned(),
+            cached_tokens: None,
+        }
+    }
+}
+
+/// What a relay needs to report the session bank's part in its generation
+/// and remember the turn.
+pub(crate) struct BankRelay {
+    pub(crate) banking: Banking,
+    pub(crate) prompt: Vec<i64>,
+    pub(crate) state: Arc<AppState>,
+}
+
+impl BankRelay {
+    /// Record what the bank did for `generation` into `ended`: its
+    /// `mtplx_stats` fields and the restored prompt tokens. A turn that
+    /// ended at a stop or its budget commits.
+    fn settle(&self, generation: &Generation, ended: &mut Ended) {
+        let committed = matches!(
+            generation.finish_reason,
+            FinishReason::Stop | FinishReason::Length
+        )
+        .then_some((self.prompt.as_slice(), generation.tokens.as_slice()));
+        let finished = self.banking.finish(
+            &self.state.sessions,
+            generation.session.as_deref(),
+            committed,
+        );
+        ended.cached_tokens = finished.cached_tokens;
+        if let (Some(Value::Object(fields)), Value::Object(stats)) =
+            (finished.stats, &mut ended.stats)
+        {
+            stats.extend(fields);
         }
     }
 }
@@ -146,10 +201,16 @@ pub fn totals(
     reasoning_tokens: Option<usize>,
 ) -> Totals {
     let timed = |seconds: f64| if ended.stop_string { 0.0 } else { seconds };
+    // The bank's restored tokens, when it reported; else none on Python's
+    // stop-string path and zero otherwise.
+    let cached_tokens = ended
+        .cached_tokens
+        .map(|cached| cached.min(prompt_tokens))
+        .or((!ended.stop_string).then_some(0));
     let usage = Usage {
         prompt_tokens,
         completion_tokens,
-        cached_tokens: (!ended.stop_string).then_some(0),
+        cached_tokens,
         reasoning_tokens: reasoning_tokens.filter(|_| !ended.stop_string),
     };
     let timings = Timings {
@@ -171,8 +232,9 @@ pub fn totals(
 pub enum Step {
     /// Text the decoder released.
     Deltas(Vec<Delta>),
-    /// The last text and how the generation ended.
-    Finished(Vec<Delta>, Ended),
+    /// The last text and how the generation ended (boxed: it is the large
+    /// one, and comes once).
+    Finished(Vec<Delta>, Box<Ended>),
     /// The engine failed the request.
     Failed(String),
     /// A `<tool_call>` block closed: its text, markup included.
@@ -194,6 +256,7 @@ pub struct Relay {
     decoder: DeltaDecoder,
     ids: Vec<i64>,
     tool_blocks: Option<ToolBlocks>,
+    bank: Option<BankRelay>,
 }
 
 impl Relay {
@@ -205,7 +268,16 @@ impl Relay {
             decoder,
             ids: Vec::new(),
             tool_blocks: None,
+            bank: None,
         }
+    }
+
+    /// Report the session bank's part in the generation, and remember the
+    /// turn, as `bank` says.
+    #[must_use]
+    pub(crate) fn with_bank(mut self, bank: Option<BankRelay>) -> Self {
+        self.bank = bank;
+        self
     }
 
     /// Cut `<tool_call>` blocks out of the text: each comes back whole as a
@@ -264,8 +336,25 @@ impl Relay {
                 }
                 let (deltas, end) = self.decoder.push(id);
                 if end == TextEnd::StopString {
-                    self.run.cancel();
-                    Step::Finished(deltas, Ended::stop_string())
+                    let mut ended = Ended::stop_string();
+                    if let Some(bank) = self.bank.take() {
+                        // The engine ends the generation at its next step;
+                        // its last event carries what the bank did.
+                        self.run.stop();
+                        while let Some(event) = self.run.next().await {
+                            match event {
+                                Event::Token(_) => {}
+                                Event::Done(generation) => {
+                                    bank.settle(&generation, &mut ended);
+                                    break;
+                                }
+                                Event::Failed(_) => break,
+                            }
+                        }
+                    } else {
+                        self.run.cancel();
+                    }
+                    Step::Finished(deltas, Box::new(ended))
                 } else {
                     Step::Deltas(deltas)
                 }
@@ -284,7 +373,11 @@ impl Relay {
                         text,
                     });
                 }
-                Step::Finished(deltas, Ended::from_generation(&generation))
+                let mut ended = Ended::from_generation(&generation);
+                if let Some(bank) = self.bank.take() {
+                    bank.settle(&generation, &mut ended);
+                }
+                Step::Finished(deltas, Box::new(ended))
             }
             Some(Event::Failed(message)) => Step::Failed(message),
             None => Step::Failed("the engine dropped the request".into()),

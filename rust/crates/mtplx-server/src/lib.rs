@@ -5,9 +5,13 @@
 //! with the pack's Qwen4 chat encoder and served concurrently by the engine
 //! thread's scheduler, at the priority `X-MTPLX-Priority` or
 //! `metadata.priority` names. A client that goes away cancels its request.
+//! With the session bank on, a request resumes from an earlier turn's state
+//! when its prompt continues one, and reports what the bank did in
+//! `mtplx_stats` as the Python server does.
 
 pub mod admin;
 pub mod backend;
+mod banking;
 mod chat;
 mod completions;
 mod decode;
@@ -18,6 +22,7 @@ mod logprobs;
 mod messages;
 mod responses;
 mod retrieval;
+pub mod session;
 
 pub use admin::{AdminFuture, NoSessionBank, SessionAdmin};
 pub use backend::{Backend, FakeBackend, Script};
@@ -32,7 +37,7 @@ use axum::Router;
 use axum::http::HeaderMap;
 use axum::routing::{get, post};
 use mtplx_api::settings::LiveSettings;
-use mtplx_engine::{EngineConfig, EngineHandle, Priority, SamplingParams};
+use mtplx_engine::{BankOptions, EngineConfig, EngineHandle, Priority, SamplingParams};
 use mtplx_pack::ChatEncoder;
 use serde_json::{Map, Value};
 
@@ -63,6 +68,9 @@ pub struct AppState {
     settings: Mutex<LiveSettings>,
     /// What the session admin routes read: no bank until one is set.
     admin: RwLock<Arc<dyn SessionAdmin>>,
+    /// Whether the engine keeps a session bank.
+    banked: bool,
+    sessions: Mutex<banking::Sessions>,
 }
 
 impl AppState {
@@ -77,13 +85,34 @@ impl AppState {
         model_id: Option<String>,
         config: EngineConfig,
     ) -> Result<Arc<Self>, Error> {
-        let engine = EngineHandle::spawn_with(pack.to_path_buf(), config)?;
-        Self::with_backend(pack, model_id, Arc::new(engine))
+        Self::start_banked(pack, model_id, config, BankOptions::default())
+    }
+
+    /// [`AppState::start`], with the session bank `bank` describes; with
+    /// one on, the session admin routes answer from it.
+    ///
+    /// # Errors
+    ///
+    /// As [`AppState::start`].
+    pub fn start_banked(
+        pack: &Path,
+        model_id: Option<String>,
+        config: EngineConfig,
+        bank: BankOptions,
+    ) -> Result<Arc<Self>, Error> {
+        let banked = bank.enabled;
+        let engine = EngineHandle::spawn_banked(pack.to_path_buf(), config, bank)?;
+        let state = Self::build(pack, model_id, Arc::new(engine), banked)?;
+        if banked {
+            state.set_session_admin(Arc::new(admin::BankAdmin::new(&state)));
+        }
+        Ok(state)
     }
 
     /// Serve the pack at `pack` from `backend` (the engine, or a
-    /// [`FakeBackend`] in tests): the encoder, stop ids and sampling
-    /// defaults come from the pack, the tokenizer from the backend.
+    /// [`FakeBackend`] in tests), without a session bank: the encoder, stop
+    /// ids and sampling defaults come from the pack, the tokenizer from the
+    /// backend.
     ///
     /// # Errors
     ///
@@ -92,6 +121,17 @@ impl AppState {
         pack: &Path,
         model_id: Option<String>,
         backend: Arc<dyn Backend>,
+    ) -> Result<Arc<Self>, Error> {
+        Self::build(pack, model_id, backend, false)
+    }
+
+    /// [`AppState::with_backend`], for a backend that keeps a session bank
+    /// when `banked`.
+    fn build(
+        pack: &Path,
+        model_id: Option<String>,
+        backend: Arc<dyn Backend>,
+        banked: bool,
     ) -> Result<Arc<Self>, Error> {
         let tokenizer = Arc::clone(backend.tokenizer());
         let stop_ids = mtplx_engine::default_stop_ids(pack, &tokenizer)?;
@@ -110,6 +150,8 @@ impl AppState {
             telemetry: info::Telemetry::new(pack),
             settings: Mutex::new(LiveSettings::default()),
             admin: RwLock::new(Arc::new(NoSessionBank)),
+            banked,
+            sessions: Mutex::new(banking::Sessions::default()),
         }))
     }
 

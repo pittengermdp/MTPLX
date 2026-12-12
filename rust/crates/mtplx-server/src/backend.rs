@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use mtplx_engine::{
     EngineHandle, EngineStatus, Event, FinishReason, FirstLogprobs, Generation, Request,
+    SessionOutcome,
 };
 use serde_json::json;
 use tokenizers::Tokenizer;
@@ -60,6 +61,9 @@ pub struct Script {
     pub decode_seconds: f64,
     /// The first token's logprobs, reported to a request that asks for them.
     pub first_logprobs: Option<FirstLogprobs>,
+    /// What the session bank did, reported to a request that names a
+    /// session.
+    pub session: Option<SessionOutcome>,
 }
 
 impl Script {
@@ -73,6 +77,7 @@ impl Script {
             prefill_seconds: 0.1,
             decode_seconds: 0.2,
             first_logprobs: None,
+            session: None,
         }
     }
 }
@@ -186,6 +191,12 @@ fn play(mut request: Request, script: Option<Script>) {
         first_token_logprobs: request
             .logprobs_top_k
             .and(script.first_logprobs)
+            .map(Box::new),
+        session: request
+            .session
+            .is_some()
+            .then_some(script.session)
+            .flatten()
             .map(Box::new),
     }));
 }
