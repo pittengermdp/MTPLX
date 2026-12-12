@@ -12,8 +12,8 @@ use std::time::Instant;
 
 use mtplx_mlx::RowStable;
 use mtplx_mlx::mlx_rs::Array;
-use mtplx_mlx::mlx_rs::ops::concatenate;
 use mtplx_mlx::mlx_rs::ops::indexing::{IndexOp, argmax_axis};
+use mtplx_mlx::mlx_rs::ops::{concatenate, multiply};
 use mtplx_mlx::mlx_rs::transforms::{async_eval, eval};
 use mtplx_qwen4::{Cache, DraftRing, MtpCache};
 
@@ -333,6 +333,9 @@ impl Engine {
             return Err(Error::Request("a restore outside the prompt's body".into()));
         }
         let prefilled = restore.as_ref().map_or(0, |restore| restore.position);
+        // prefetch: phase 5 (a restored lane starts at `prefilled > 0`, so
+        // the prefill branch skips its first chunk's PLE prefetch: issue it
+        // here for `prompt[..prefilled]` then the first chunk).
         let (path, inherited) = self.lane_path(mode, restore)?;
         Ok(Lane {
             prompt: prompt.to_vec(),
@@ -1179,13 +1182,24 @@ fn checkpoint_of(path: &Path) -> Result<Saved> {
             let hidden = body_hidden
                 .last()
                 .ok_or_else(|| Error::Request("a prefill chunk without hidden rows".into()))?;
-            let rows = hidden.shape()[1];
             Saved {
                 checkpoint: round.cache.checkpoint()?,
-                hidden: Some(hidden.index((.., rows - 1.., ..))),
+                hidden: Some(own_last_row(hidden)?),
             }
         }
     })
+}
+
+/// The last row of `hidden` in a buffer of its own: a slice shares its
+/// parent's buffer, so a checkpoint holding one would keep the chunk's whole
+/// hidden states alive. `x * 1` is exact, signed zeros included.
+fn own_last_row(hidden: &Array) -> Result<Array> {
+    let rows = hidden.shape()[1];
+    let row = hidden.index((.., rows - 1.., ..));
+    let one = Array::from_f32(1.0).as_dtype(row.dtype())?;
+    let owned = multiply(&row, &one)?;
+    owned.eval()?;
+    Ok(owned)
 }
 
 fn round_of(lane: &Lane) -> Result<&RoundState> {

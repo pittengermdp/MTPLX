@@ -425,6 +425,12 @@ impl DraftRing {
         self.end
     }
 
+    /// The drafter's layers the ring holds.
+    #[must_use]
+    pub fn layer_count(&self) -> usize {
+        self.layers.len()
+    }
+
     /// The arrays the ring holds, to evaluate with a step.
     pub fn arrays(&self) -> impl Iterator<Item = &Array> {
         self.layers

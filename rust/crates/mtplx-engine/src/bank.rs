@@ -18,6 +18,7 @@ use mtplx_mlx::mlx_rs::{Array, Device, DeviceInfoValue};
 use mtplx_qwen4::{Cache, Checkpoint, DraftRing, MtpCache, Positional};
 use serde::{Deserialize, Serialize};
 
+use crate::ssd::{Cold, SsdOptions, SsdStats};
 use crate::{Engine, Error, PREFILL_CHUNK_ROWS, Result};
 
 /// The bank's schema: what an entry holds. A change refuses older entries
@@ -32,26 +33,47 @@ pub const DEFAULT_CHECKPOINTS: usize = 8;
 pub struct BankOptions {
     /// Keep a session bank in RAM.
     pub enabled: bool,
+    /// Write entries through to an SSD tier, and restore from it.
+    pub ssd: Option<SsdOptions>,
 }
 
 impl BankOptions {
     /// The index budgets: Python's defaults for this Mac's memory and the
     /// loaded weights, then the `MTPLX_SESSION_BANK_*` variables.
     pub(crate) fn index_config() -> IndexConfig {
-        let ram = Device::try_default()
-            .and_then(|device| device.info())
-            .ok()
-            .and_then(|info| match info.get("memory_size") {
-                Some(DeviceInfoValue::Size(bytes)) => u64::try_from(*bytes).ok(),
-                _ => None,
-            })
-            .unwrap_or(0);
-        let weights = mtplx_mlx::mlx_rs::memory::active_memory()
-            .ok()
-            .and_then(|bytes| u64::try_from(bytes).ok())
-            .unwrap_or(0);
+        let (ram, weights) = memory();
         IndexConfig::from_env(ram, weights)
     }
+
+    /// The bank these options describe, for an engine whose model is loaded.
+    pub(crate) fn bank(&self, model: String) -> Bank {
+        let mut bank = Bank::new(Self::index_config(), model);
+        if let Some(ssd) = &self.ssd {
+            match Cold::open(ssd, memory().0) {
+                Ok(cold) => bank.cold = Some(cold),
+                Err(error) => bank.ssd_error = Some(error.to_string()),
+            }
+        }
+        bank
+    }
+}
+
+/// This Mac's memory and the bytes MLX holds now (the weights, once the
+/// model is loaded).
+fn memory() -> (u64, u64) {
+    let ram = Device::try_default()
+        .and_then(|device| device.info())
+        .ok()
+        .and_then(|info| match info.get("memory_size") {
+            Some(DeviceInfoValue::Size(bytes)) => u64::try_from(*bytes).ok(),
+            _ => None,
+        })
+        .unwrap_or(0);
+    let weights = mtplx_mlx::mlx_rs::memory::active_memory()
+        .ok()
+        .and_then(|bytes| u64::try_from(bytes).ok())
+        .unwrap_or(0);
+    (ram, weights)
 }
 
 /// What a request tells the engine about its session.
@@ -103,6 +125,33 @@ pub struct BankStats {
     pub misses: u64,
     /// Entries dropped by a budget or the idle time.
     pub evicted: u64,
+    /// The SSD tier, when it is on.
+    #[serde(default)]
+    pub ssd: Option<SsdStats>,
+    /// Why the SSD tier did not open.
+    #[serde(default)]
+    pub ssd_error: Option<String>,
+    /// What the last committed entry holds.
+    #[serde(default)]
+    pub last_entry: Option<EntryBytes>,
+}
+
+/// The bytes of one committed entry, by part.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct EntryBytes {
+    /// Tokens the entry covers (prompt and reply).
+    pub tokens: usize,
+    /// Checkpoints it keeps.
+    pub checkpoints: usize,
+    /// Bytes of each checkpoint's recurrent state (and hidden row), the
+    /// largest of them.
+    pub checkpoint_bytes: u64,
+    /// The trunk's KV and QSA buffers (whole buffers, capacity included).
+    pub positional_bytes: u64,
+    /// The MTP head's buffers.
+    pub head_bytes: u64,
+    /// The block drafter's ring.
+    pub ring_bytes: u64,
 }
 
 /// A checkpoint a lane took, with the trunk's hidden row at its last
@@ -154,11 +203,21 @@ pub(crate) enum Needs {
     Ring,
 }
 
-struct Payload {
-    checkpoints: Vec<Saved>,
-    positional: Positional,
-    head: Option<Positional>,
-    ring: Option<DraftRing>,
+/// The arrays of an entry, from RAM or loaded from the SSD tier.
+pub(crate) struct Payload {
+    pub(crate) checkpoints: Vec<Saved>,
+    pub(crate) positional: Positional,
+    pub(crate) head: Option<Positional>,
+    pub(crate) ring: Option<DraftRing>,
+}
+
+impl Payload {
+    /// The checkpoints' positions, ascending.
+    pub(crate) fn positions(&self) -> Vec<usize> {
+        let mut positions: Vec<usize> = self.checkpoints.iter().map(Saved::position).collect();
+        positions.sort_unstable();
+        positions
+    }
 }
 
 /// The bank: the index and the arrays of its entries.
@@ -169,6 +228,8 @@ pub(crate) struct Bank {
     stats: BankStats,
     anon: std::collections::hash_map::RandomState,
     anon_count: u64,
+    cold: Option<Cold>,
+    ssd_error: Option<String>,
 }
 
 impl Bank {
@@ -180,6 +241,8 @@ impl Bank {
             stats: BankStats::default(),
             anon: std::collections::hash_map::RandomState::new(),
             anon_count: 0,
+            cold: None,
+            ssd_error: None,
         }
     }
 
@@ -208,13 +271,41 @@ impl Bank {
         }
         let identity = self.identity(key);
         let decision = self.index.lookup(prompt, &identity, grid(), started);
-        let (restore, entry, reason) = match decision {
+        let (mut restore, mut entry, reason) = match decision {
             Decision::Hit { id, position, .. } => match self.restore(engine, id, position, needs) {
                 Ok(restore) => (Some(restore), Some(id), None),
                 Err(_) => (None, None, Some(MissReason::NoSnapshotCoverage)),
             },
             Decision::Miss(reason) => (None, None, Some(reason)),
         };
+        // The SSD tier, for a restore beyond what RAM offers. Its plain
+        // misses keep RAM's reason; its errors are reported on a RAM miss.
+        let mut source = if restore.is_some() { "ram" } else { "none" };
+        let mut ssd_reason = None;
+        if let Some(cold) = self.cold.as_mut() {
+            let floor = restore.as_ref().map_or(0, |restore| restore.position);
+            match cold.lookup(engine, prompt, &identity, grid(), floor) {
+                Ok((payload, position)) => match restore_from(engine, &payload, position, needs) {
+                    Ok(restored) => {
+                        restore = Some(restored);
+                        entry = None;
+                        source = "ssd";
+                    }
+                    Err(error) => {
+                        if restore.is_none() {
+                            ssd_reason = Some(format!("ssd_restore_error:{error}"));
+                        }
+                    }
+                },
+                Err(why) => {
+                    if restore.is_none()
+                        && (why.starts_with("ssd_restore_error") || why == "ssd_payload_missing")
+                    {
+                        ssd_reason = Some(why);
+                    }
+                }
+            }
+        }
         let (session_id, session_source) = match (&key.named, entry) {
             (Some((id, source)), _) => (id.clone(), source.clone()),
             (None, Some(id)) => match self.index.get(id).and_then(|e| e.session_id.clone()) {
@@ -233,10 +324,14 @@ impl Bank {
             session_id,
             session_source,
             hit: restore.is_some(),
-            miss_reason: reason.map(|r| r.as_str().to_owned()),
+            miss_reason: if restore.is_some() {
+                None
+            } else {
+                ssd_reason.or_else(|| reason.map(|r| r.as_str().to_owned()))
+            },
             cached_tokens: cached,
             new_prefill_tokens: prompt.len() - cached,
-            source: if restore.is_some() { "ram" } else { "none" }.to_owned(),
+            source: source.to_owned(),
             restore_seconds: if restore.is_some() {
                 started.elapsed().as_secs_f64()
             } else {
@@ -249,25 +344,36 @@ impl Bank {
     /// Store a finished lane's state for `session_id`.
     pub(crate) fn commit(&mut self, commit: Commit, key: &SessionKey, session_id: &str) {
         let identity = self.identity(key);
-        let bytes = u64::try_from(
-            commit.positional.nbytes()
-                + commit.head.as_ref().map_or(0, Positional::nbytes)
-                + commit
+        let wide = |bytes: usize| u64::try_from(bytes).unwrap_or(u64::MAX);
+        let each: Vec<u64> = commit
+            .checkpoints
+            .iter()
+            .map(|saved| {
+                wide(saved.checkpoint.nbytes() + saved.hidden.as_ref().map_or(0, Array::nbytes))
+            })
+            .collect();
+        let parts = EntryBytes {
+            tokens: commit.tokens.len(),
+            checkpoints: each.len(),
+            checkpoint_bytes: each.iter().copied().max().unwrap_or(0),
+            positional_bytes: wide(commit.positional.nbytes()),
+            head_bytes: wide(commit.head.as_ref().map_or(0, Positional::nbytes)),
+            ring_bytes: wide(
+                commit
                     .ring
                     .as_ref()
-                    .map_or(0, |ring| ring.arrays().map(Array::nbytes).sum())
-                + commit
-                    .checkpoints
-                    .iter()
-                    .map(|saved| {
-                        saved.checkpoint.nbytes() + saved.hidden.as_ref().map_or(0, Array::nbytes)
-                    })
-                    .sum::<usize>(),
-        )
-        .unwrap_or(u64::MAX);
+                    .map_or(0, |ring| ring.arrays().map(Array::nbytes).sum()),
+            ),
+        };
+        let bytes = each
+            .iter()
+            .fold(parts.positional_bytes, |sum, &b| sum.saturating_add(b))
+            .saturating_add(parts.head_bytes)
+            .saturating_add(parts.ring_bytes);
         if commit.checkpoints.is_empty() {
             return;
         }
+        self.stats.last_entry = Some(parts);
         let info = EntryInfo {
             tokens: commit.tokens,
             prompt_len: commit.prompt_len,
@@ -289,6 +395,9 @@ impl Bank {
             for gone in evicted {
                 self.drop_payload(gone.id);
             }
+            if let Some(cold) = self.cold.as_mut() {
+                cold.queue(id, Some(session_id.to_owned()));
+            }
         }
     }
 
@@ -297,7 +406,34 @@ impl Bank {
         BankStats {
             entries: self.index.len(),
             bytes: self.index.bytes(),
+            ssd: self.cold.as_ref().map(Cold::stats),
+            ssd_error: self.ssd_error.clone(),
             ..self.stats.clone()
+        }
+    }
+
+    /// Whether SSD staging has work for an idle engine.
+    pub(crate) fn has_staging(&self) -> bool {
+        self.cold.as_ref().is_some_and(Cold::has_work)
+    }
+
+    /// One unit of SSD staging (call while no lane runs).
+    pub(crate) fn stage_step(&mut self, engine: &Engine) {
+        let Self {
+            index,
+            payloads,
+            cold,
+            ..
+        } = self;
+        if let Some(cold) = cold.as_mut() {
+            cold.stage_step(engine, |id| Some((index.get(id)?, payloads.get(&id)?)));
+        }
+    }
+
+    /// Tell the SSD writer whether lanes are running.
+    pub(crate) fn set_busy(&self, busy: bool) {
+        if let Some(cold) = &self.cold {
+            cold.set_busy(busy);
         }
     }
 
@@ -318,56 +454,7 @@ impl Bank {
             .payloads
             .get(&id)
             .ok_or_else(|| Error::Request("a bank entry without its arrays".into()))?;
-        let saved = payload
-            .checkpoints
-            .iter()
-            .find(|saved| saved.position() == position)
-            .ok_or_else(|| Error::Request(format!("no checkpoint at {position}")))?;
-        let at = i32::try_from(position)
-            .map_err(|_| Error::Request(format!("a restore at {position}")))?;
-        let (head, hidden) = if needs == Needs::Head {
-            let head = payload
-                .head
-                .as_ref()
-                .ok_or_else(|| Error::Request("an entry without the head's cache".into()))?;
-            let hidden = saved
-                .hidden
-                .clone()
-                .ok_or_else(|| Error::Request("a checkpoint without the hidden row".into()))?;
-            (Some(MtpCache::from_positional(head, at - 1)?), Some(hidden))
-        } else {
-            (None, None)
-        };
-        let ring = if needs == Needs::Ring {
-            let mut ring = payload
-                .ring
-                .as_ref()
-                .ok_or_else(|| Error::Request("an entry without the drafter's ring".into()))?
-                .shared();
-            ring.trim_to(at);
-            Some(ring)
-        } else {
-            None
-        };
-        let cache = engine.model.restore_cache(
-            &saved.checkpoint,
-            &payload.positional,
-            &forward_ends(at),
-        )?;
-        cache.eval()?;
-        Ok(Restore {
-            position,
-            cache,
-            hidden,
-            head,
-            ring,
-            inherited: payload
-                .checkpoints
-                .iter()
-                .filter(|saved| saved.position() <= position)
-                .cloned()
-                .collect(),
-        })
+        restore_from(engine, payload, position, needs)
     }
 
     fn anon_id(&mut self) -> String {
@@ -381,6 +468,66 @@ impl Bank {
         );
         format!("anon-{:016x}", hasher.finish())
     }
+}
+
+/// Restore `payload` at `position` for a lane that needs `needs`: the
+/// trunk's cache rebuilt in a cold run's layout, plus the head's cache and
+/// hidden row, or the drafter's ring.
+fn restore_from(
+    engine: &Engine,
+    payload: &Payload,
+    position: usize,
+    needs: Needs,
+) -> Result<Restore> {
+    let saved = payload
+        .checkpoints
+        .iter()
+        .find(|saved| saved.position() == position)
+        .ok_or_else(|| Error::Request(format!("no checkpoint at {position}")))?;
+    let at =
+        i32::try_from(position).map_err(|_| Error::Request(format!("a restore at {position}")))?;
+    let (head, hidden) = if needs == Needs::Head {
+        let head = payload
+            .head
+            .as_ref()
+            .ok_or_else(|| Error::Request("an entry without the head's cache".into()))?;
+        let hidden = saved
+            .hidden
+            .clone()
+            .ok_or_else(|| Error::Request("a checkpoint without the hidden row".into()))?;
+        (Some(MtpCache::from_positional(head, at - 1)?), Some(hidden))
+    } else {
+        (None, None)
+    };
+    let ring = if needs == Needs::Ring {
+        let mut ring = payload
+            .ring
+            .as_ref()
+            .ok_or_else(|| Error::Request("an entry without the drafter's ring".into()))?
+            .shared();
+        ring.trim_to(at);
+        Some(ring)
+    } else {
+        None
+    };
+    let cache =
+        engine
+            .model
+            .restore_cache(&saved.checkpoint, &payload.positional, &forward_ends(at))?;
+    cache.eval()?;
+    Ok(Restore {
+        position,
+        cache,
+        hidden,
+        head,
+        ring,
+        inherited: payload
+            .checkpoints
+            .iter()
+            .filter(|saved| saved.position() <= position)
+            .cloned()
+            .collect(),
+    })
 }
 
 /// The restore grid: a cold prefill's forwards end at multiples of

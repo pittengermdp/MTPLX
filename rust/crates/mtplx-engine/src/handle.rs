@@ -287,6 +287,23 @@ impl EngineHandle {
         &self.tokenizer
     }
 
+    /// Stop the engine once its queued requests are done and wait for its
+    /// thread, which drops the model and writes what the SSD writer holds.
+    /// Other clones of the handle keep the thread alive, and then this
+    /// returns at once.
+    ///
+    /// # Errors
+    ///
+    /// When the engine thread panicked.
+    pub fn shutdown(self) -> Result<()> {
+        let Self { jobs, thread, .. } = self;
+        drop(jobs);
+        match Arc::try_unwrap(thread) {
+            Ok(Some(thread)) => thread.join().map_err(|_| Error::Stopped),
+            _ => Ok(()),
+        }
+    }
+
     /// Whether the engine thread is still running.
     #[must_use]
     pub fn is_running(&self) -> bool {
@@ -353,20 +370,44 @@ fn run(
     });
     let mut serving = Serving::new(&engine, config, status);
     if bank.enabled {
-        serving.bank = Some(Bank::new(
-            BankOptions::index_config(),
-            pack.display().to_string(),
-        ));
+        serving.bank = Some(bank.bank(pack.display().to_string()));
     }
     let mut open = true;
     loop {
         if serving.idle() {
+            if let Some(bank) = serving.bank.as_ref() {
+                bank.set_busy(false);
+            }
             if !open {
                 break;
             }
-            match jobs.recv() {
+            // Stage SSD writes one array at a time while nothing waits.
+            let mut waiting = None;
+            while waiting.is_none() && serving.bank.as_ref().is_some_and(Bank::has_staging) {
+                if let Some(bank) = serving.bank.as_mut() {
+                    bank.stage_step(&engine);
+                }
+                match jobs.try_recv() {
+                    Ok(job) => waiting = Some(job),
+                    Err(TryRecvError::Empty) => {}
+                    Err(TryRecvError::Disconnected) => {
+                        open = false;
+                        break;
+                    }
+                }
+            }
+            if !open && waiting.is_none() {
+                break;
+            }
+            if waiting.is_none() && serving.bank.is_some() {
+                serving.publish();
+            }
+            match waiting.map_or_else(|| jobs.recv(), Ok) {
                 Ok(job) => serving.accept(job),
                 Err(_) => break,
+            }
+            if let Some(bank) = serving.bank.as_ref() {
+                bank.set_busy(true);
             }
         }
         loop {
