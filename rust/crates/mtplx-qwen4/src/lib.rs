@@ -19,7 +19,7 @@ pub mod qsa;
 pub mod weights;
 
 pub use block::{BlockSpec, DraftRing};
-pub use model::{Cache, LoadReport, Model};
+pub use model::{Cache, Checkpoint, LoadReport, Model, NamedArray, Positional};
 pub use mtp::MtpCache;
 
 use mtplx_mlx::mlx_rs::error::Exception;

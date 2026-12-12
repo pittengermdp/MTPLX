@@ -2809,6 +2809,7 @@ dependencies = [
 name = "mtplx-engine"
 version = "0.1.0"
 dependencies = [
+ "mtplx-bank",
  "mtplx-mlx",
  "mtplx-qwen4",
  "serde",

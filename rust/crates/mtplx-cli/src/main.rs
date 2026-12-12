@@ -1,5 +1,6 @@
 //! `mtplx-rs`: greedy generation and parity checks against the Python runtime.
 
+mod bank_parity;
 mod concurrency;
 mod parity;
 
@@ -81,6 +82,9 @@ enum Command {
     /// Serve a results file's prompts alone, then together, and check each
     /// request gets its solo tokens.
     Concurrency(concurrency::ConcurrencyArgs),
+    /// Check that requests restored from the session bank get their cold
+    /// tokens, in one decoding mode.
+    BankParity(bank_parity::BankParityArgs),
 }
 
 fn main() -> Result<()> {
@@ -126,6 +130,7 @@ fn main() -> Result<()> {
         Command::Parity(args) => parity::run(&args),
         Command::Compare(args) => parity::compare(&args),
         Command::Concurrency(args) => concurrency::run(&args),
+        Command::BankParity(args) => bank_parity::run(&args),
     }
 }
 

@@ -159,6 +159,7 @@ fn serve(
                     priority: Priority::Normal,
                     sink: Box::new(move |event| sender.send((index, event)).is_ok()),
                     cancelled: Box::new(|| false),
+                    session: None,
                 })
                 .context("submitting a request")?;
             next += 1;
@@ -230,7 +231,7 @@ fn serve(
     })
 }
 
-fn wait_until_ready(handle: &EngineHandle) -> Result<()> {
+pub(crate) fn wait_until_ready(handle: &EngineHandle) -> Result<()> {
     let started = Instant::now();
     loop {
         match handle.status().state {

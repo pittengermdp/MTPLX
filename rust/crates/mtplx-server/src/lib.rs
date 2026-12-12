@@ -382,6 +382,7 @@ async fn chat_completions(
         priority,
         sink: Box::new(move |event| events.send(event).is_ok()),
         cancelled: Box::new(move || probe.is_closed()),
+        session: None,
     });
     if let Err(error) = submitted {
         let body =
