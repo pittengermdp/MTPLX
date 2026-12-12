@@ -121,6 +121,11 @@ Qwen4-35B-A3B Optimized-Quality pack (and, where it matters, MP-M2's FP16 pack),
 `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings -D clippy::pedantic`
 and `cargo test`.
 
+Each phase is also profiled, following section 7. A change to a hot path gets a
+baseline before it and a profile after it, and the phase's results section records the
+numbers beside its parity results. Phase 8 is a final optimization pass over all of the
+port's code.
+
 ### Phase 1 — vertical slice (this session)
 
 Scope:
@@ -269,7 +274,42 @@ Parity: route-by-route contract tests against recorded Python responses.
 
 Other model families (Qwen3.5/3.6 A3B, Laguna, DeepSeek-V4, Inkling, Gemma4 pair),
 vision, forge (pack building), benchmarks, thermal/fan control, S-Mode. Python is
-removed only when every family the user serves has passed its parity phase.
+removed only when every family the user serves has passed its parity phase and phase 8
+has recorded its last comparison against Python.
+
+### Phase 8 — profile-driven optimization of all the port's code
+
+The last stage covers every crate: `mtplx-mlx`, `mtplx-qwen4`, `mtplx-engine`,
+`mtplx-server`, `mtplx-cli` and `mtplx-app`. It runs after phase 7's families are in and
+before Python is removed, so Python is still there to measure against.
+
+1. **Profile a fixed workload set** with the release binary. Each workload uses the
+   section 7 tools: a CPU profile, a Metal System Trace and page-in counts, plus heap
+   profiles for the server.
+   - Prompts of 128 to 22.5K tokens, each cold (first touch) and warm.
+   - AR, MTP and block drafting.
+   - 1 to 4 concurrent streams.
+   - MP-M5 with the BF16 pack. MP-M2 with its FP16 pack, only when the user allows a
+     production pause there.
+2. **Rank the hot spots** by their share of wall time in those profiles, and write the
+   ranked list into this document before changing any code. Re-score the study's ranked
+   list (its section 5) against these profiles too: most of it was measured on a
+   synthetic trunk at fixed commits, not on the port as it then stands.
+   - GPU: kernel time, launches per step, idle gaps between command buffers.
+   - Memory and I/O: page-ins of the n-gram table and weights, peak memory.
+   - CPU: graph build per step (study section 4.9), PLE hashing and gather, the
+     tokenizer and encoder, sampling, scheduler decisions, SSE serialization, heap
+     allocations per token.
+3. **Work the list from the top.** Each item gets a baseline, one change, and a
+   measurement against the baseline. It is kept only when it holds up under the section 7
+   rules and the exact-token checks still pass. A reverted attempt is recorded with its
+   numbers too, so it is not tried again blind.
+4. **Gate:**
+   - Every kept change has its before and after row.
+   - On both Macs, tok/s and time to first token over the workload set are at or above
+     Python's.
+   - Tokens are unchanged on the parity cases and under concurrency.
+   - The Criterion benches are checked in, so later changes start from a baseline.
 
 ## 5. Phase 1 design notes
 
@@ -861,3 +901,91 @@ request finishes in one decode window; 1.0 only lengthens the long prompt's wait
 - Builds use `CARGO_TARGET_DIR=rust/target` (the global `~/.cargo-target` mixes crates
   of the same name), and `df -h` is checked before heavy builds.
 - No AI attribution in branches, commits or PRs; Conventional Commits.
+
+## 7. Profiling and performance work
+
+Every phase measures, not only the last. Profiling here is never CPU sampling alone. The
+forward pass runs on the GPU, and the first-token gap the study traced (section 9.3 of
+`docs/plans/2026-12-11-rust-port-optimization.md`) was SSD page-ins of the n-gram table.
+A CPU sampler shows that only as time inside `Ple::forward`. So a profile is at least a
+CPU sample plus a Metal System Trace, with the page-in count of any step that reads the
+memory-mapped table or weights.
+
+### Tools on these Macs (macOS on Apple silicon)
+
+| Need | Tool | On MP-M5 |
+|---|---|---|
+| CPU time by function, flamegraphs | `samply record` on the release binary. The release profile keeps symbols (`strip = "none"`); `CARGO_PROFILE_RELEASE_DEBUG=line-tables-only` adds line numbers | installed |
+| GPU time: command buffers, kernel durations, gaps | Instruments' Metal System Trace: `xcrun xctrace record --template 'Metal System Trace' --launch -- <binary> ...`, or `cargo instruments` | installed |
+| Page faults, file I/O, peak memory | Page-ins per request, from `vm_stat` read around each request (the study's `first_touch_probe.py`). For a whole process: `/usr/bin/time -l` (page-ins, peak RSS) and xctrace's System Trace (virtual-memory faults) and File Activity templates | installed |
+| Micro-benchmarks of CPU-side functions | Criterion benches in each crate's `benches/` (dev-dependencies), for the PLE hashing and gather, the encoder, sampling and the scheduler | to add |
+| Whole-binary before/after timing | `hyperfine` over `mtplx-rs` subcommands | to install |
+| Heap allocations, peak heap | `dhat-rs` behind a `dhat-heap` cargo feature, off by default | to add |
+| Stalls in the server's async lanes | `tracing` spans on the engine thread and HTTP handlers; `tokio-console` only if the spans show a stall | to add |
+| End-to-end decode and prefill against Python, and one request's slice of a profile | The study's harness, `scripts/bench/qwen4_port/` on `feat/rust-port-optimization` (73964ea8): `bench_port_fixes.py`, `first_touch_probe.py`, and `samply_window.py`, which totals a samply profile over one request's time window | to bring into this branch |
+
+perf, Hotspot, Cachegrind, Callgrind, heaptrack, bytehound and Valgrind run only on Linux,
+so they are not used. cargo-flamegraph needs dtrace and sudo on macOS; samply covers the
+same profiles without them.
+
+### The protocol for a change on a hot path
+
+1. **Baseline:** on the current head, measure the numbers the change aims at, with the
+   same pack and prompts. Every phase profiles twice, on a cold and on a warm page cache,
+   because the n-gram table makes them differ by seconds. A cold run uses prompt text the
+   process has not seen, as the study's first-touch probe does, so the table rows it
+   needs are not yet paged in. One 49 GB model load is enough to push the table out of
+   the cache.
+2. **Profile after:** the same measurement, plus a samply profile, plus a Metal System
+   Trace for GPU work. Trace files stay in scratch space, not the repository; their
+   numbers go in the results section.
+3. **Keep or revert:** the change stays only when its gain is beyond run-to-run noise
+   (medians of at least five runs, interleaved with the baseline binary) and the
+   exact-token checks pass: `mtplx-rs parity` against the stock-arm reference, and
+   `mtplx-rs concurrency` for engine changes.
+4. **Record:** the phase's results section gets one row per metric: baseline, after,
+   number of runs, load average, pack and Mac.
+
+Profiling runs are model loads and follow section 6: one copy at a time on MP-M5,
+gated on free memory, and nothing on MP-M2 without the user's yes to pause production.
+
+### The study and its harness
+
+- **The study is finished; its outputs are fixed deliverables.** rust-port-optimize's task
+  is done and pushed:
+  - the report, `docs/plans/2026-12-11-rust-port-optimization.md`;
+  - its ranked list (section 5) and per-Mac configurations (section 6);
+  - the harness.
+
+  It does no further runs. Later end-to-end numbers are taken by whoever needs them,
+  which in practice is the port. The port also owns all profiling inside its code and
+  phase 8.
+- **The harness comes into this branch.** Bring `scripts/bench/qwen4_port/` over from
+  73964ea8 so it is versioned with the port. Run it from the repository root with the
+  runtime venv's Python; its Python arms import that checkout's `mtplx`. A typical call:
+
+  ```bash
+  python scripts/bench/qwen4_port/bench_port_fixes.py --pack ~/.mtplx/models/<pack> \
+      --bin head=<bin> --bin "head_mtp3=<bin>::--mtp-depth 3" \
+      --bin "head_block8=<bin>::--block-width 8" \
+      --python python_stock=rust/tools/parity/stock.env --python python_default=<empty file> \
+      --rounds 3 --quiet-load 18 --out <results.json>
+  ```
+
+  - **Variants:** a `--bin` is `label=binary[::args]`. After `::`, `KEY=VALUE` tokens
+    become environment variables and the rest are `serve` arguments.
+  - **First-token numbers:** add `--long-prompt-tokens <list> --warm-repeat
+    --short-tokens 16 --long-tokens 16`.
+  - **Gate:** it waits while any process matching `mtplx-rs <subcommand>`,
+    `rust/tools/parity/`, `reference.py` or `qwen4_port/bench_` runs, the port's own
+    included. It also needs 40% of memory free and the GPU under 15% busy. Watch the
+    driver by its PID.
+  - **Port:** each variant is served on port 8095.
+- **A gap to close before comparing past 2K tokens.** The harness's Python arms run
+  `generate_ar` in-process, not the Python server. That is fine for decode and for
+  prompts up to 2K, but at 22.5K `generate_ar` took 26 s where the server took 3.9 s. For
+  server-to-server numbers past 2K, add a variant that starts
+  `python -m mtplx.server.openai` on a port and reuses the same HTTP client.
+- **Model loads:** a session that loads a model on MP-M5 tells the others first and
+  messages "done" once its copy is gone. On MP-M2, every production pause needs the
+  user's own yes, each time.
