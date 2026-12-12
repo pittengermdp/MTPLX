@@ -66,6 +66,12 @@ enum Command {
         /// Python server's width on M5-class Macs, 4 on others; 0 leaves it off.
         #[arg(long, default_value_t = 0, conflicts_with = "mtp_depth")]
         block_width: usize,
+        /// While a long prompt prefills beside decoding requests, run decode
+        /// rounds for this multiple of each prefill chunk's time before the
+        /// next chunk; 0 is Python V3's one decode round a chunk. Ratios past
+        /// 2 act as 2 (the policy's time share).
+        #[arg(long, default_value_t = 0.5, value_parser = non_negative)]
+        decode_per_prefill: f64,
     },
     /// Decode the prompts of a Python reference file and write the results
     /// in the same layout.
@@ -101,6 +107,7 @@ fn main() -> Result<()> {
             model_id,
             mtp_depth,
             block_width,
+            decode_per_prefill,
         } => serve(
             &pack,
             &host,
@@ -110,11 +117,23 @@ fn main() -> Result<()> {
                 mtp_depth,
                 block_width,
                 batching: mtplx_engine::DecodeBatching::from_env(),
+                scheduler: mtplx_engine::scheduler::SchedulerConfig {
+                    decode_per_prefill,
+                    ..mtplx_engine::scheduler::SchedulerConfig::default()
+                },
             },
         ),
         Command::Parity(args) => parity::run(&args),
         Command::Compare(args) => parity::compare(&args),
         Command::Concurrency(args) => concurrency::run(&args),
+    }
+}
+
+/// A finite number of at least 0 (`--decode-per-prefill`).
+fn non_negative(text: &str) -> std::result::Result<f64, String> {
+    match text.trim().parse::<f64>() {
+        Ok(value) if value.is_finite() && value >= 0.0 => Ok(value),
+        _ => Err(format!("{text:?} is not a number of at least 0")),
     }
 }
 

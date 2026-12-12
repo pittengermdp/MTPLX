@@ -53,7 +53,9 @@ impl Priority {
 }
 
 /// The numbers of the policy: `V3SchedulerConfig`'s defaults, with the lane
-/// count Python's memory planner gives Qwen4-35B-A3B on M5 Max and M2 Max.
+/// count Python's memory planner gives Qwen4-35B-A3B on M5 Max and M2 Max,
+/// and decode rounds between a long prefill's chunks (`decode_per_prefill`),
+/// which V3 does not have.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SchedulerConfig {
     /// Most requests holding a lane at once (`MAX_CONCURRENT_LANES`).
@@ -71,6 +73,15 @@ pub struct SchedulerConfig {
     /// The deficit credit of one prefill selection, in prompt tokens
     /// (`prefill_drr_quantum_tokens`); four quanta make a prefill starving.
     pub prefill_drr_quantum_tokens: usize,
+    /// After a long prefill's chunk, decode rounds run until their time
+    /// reaches this multiple of the chunk's time before that prefill runs
+    /// again. Not a V3 setting: 0 keeps V3's one decode round a chunk; the
+    /// default, 0.5, lets a short request finish while a long prompt
+    /// prefills, for about 1.5 times the long prompt's wait while another
+    /// request keeps decoding. A finite number of at least 0. The time share still gives the
+    /// prefill its turn once its time is within `prefill_time_share` of the
+    /// decode time, so ratios past `1 / prefill_time_share` act as that bound.
+    pub decode_per_prefill: f64,
 }
 
 impl Default for SchedulerConfig {
@@ -81,6 +92,7 @@ impl Default for SchedulerConfig {
             short_prefill_fast_track_tokens: 1024,
             prefill_time_share: 0.5,
             prefill_drr_quantum_tokens: 2048,
+            decode_per_prefill: 0.5,
         }
     }
 }
@@ -155,6 +167,10 @@ pub struct Policy {
     phase_decode: Duration,
     last_phase: Option<Phase>,
     last_prefill: Option<LaneId>,
+    /// The time of the prefills run since the last decode round.
+    prefill_burst: Duration,
+    /// The time of the decode rounds run since the last prefill.
+    decoded_since_prefill: Duration,
     stats: SchedulerStats,
 }
 
@@ -170,6 +186,8 @@ impl Policy {
             phase_decode: Duration::ZERO,
             last_phase: None,
             last_prefill: None,
+            prefill_burst: Duration::ZERO,
+            decoded_since_prefill: Duration::ZERO,
             stats: SchedulerStats::default(),
         }
     }
@@ -242,6 +260,9 @@ impl Policy {
     }
 
     /// With both prefills and decoders waiting: whether a prefill goes next.
+    /// V3's order, except that after a decode round a long prefill waits until
+    /// the decode rounds since the last prefill have run `decode_per_prefill`
+    /// times that prefill burst's time.
     fn prefill_first(&self, now: Duration) -> bool {
         let oldest_decode = self
             .active
@@ -270,6 +291,8 @@ impl Policy {
             return true;
         }
         self.last_phase == Some(Phase::Decode)
+            && self.decoded_since_prefill.as_secs_f64()
+                >= self.config.decode_per_prefill * self.prefill_burst.as_secs_f64()
     }
 
     /// Pick the prefill to run: starving first (a deficit of four quanta),
@@ -335,6 +358,11 @@ impl Policy {
             }
         }
         self.phase_prefill += elapsed.max(Duration::from_micros(1));
+        if self.last_phase != Some(Phase::Prefill) {
+            self.prefill_burst = Duration::ZERO;
+        }
+        self.prefill_burst += elapsed;
+        self.decoded_since_prefill = Duration::ZERO;
         self.last_phase = Some(Phase::Prefill);
     }
 
@@ -344,6 +372,7 @@ impl Policy {
             slot.last_decode = Some(now);
         }
         self.phase_decode += elapsed;
+        self.decoded_since_prefill += elapsed;
         self.last_phase = Some(Phase::Decode);
     }
 
@@ -489,7 +518,7 @@ mod tests {
 
     #[test]
     fn a_long_prefill_alternates_with_decode() {
-        let mut policy = policy();
+        let mut policy = decode_per_prefill(0.0);
         decoding(&mut policy, 1, ms(0));
         admitted(&mut policy, 2, Priority::Normal, 50_000, ms(0));
         policy.decode_ran(&[LaneId(1)], ms(20), ms(21));
@@ -502,6 +531,91 @@ mod tests {
         // 41 ms of prefill is more than half of 40 ms of decode, but the last
         // action was a decode: prefill again.
         assert_eq!(policy.next_action(ms(84)), Action::Prefill(LaneId(2)));
+    }
+
+    fn decode_per_prefill(ratio: f64) -> Policy {
+        Policy::new(SchedulerConfig {
+            decode_per_prefill: ratio,
+            ..SchedulerConfig::default()
+        })
+    }
+
+    #[test]
+    fn a_zero_decode_per_prefill_is_v3s_alternation() {
+        let mut policy = decode_per_prefill(0.0);
+        decoding(&mut policy, 1, ms(0));
+        admitted(&mut policy, 2, Priority::Normal, 50_000, ms(0));
+        policy.prefill_ran(LaneId(2), 2048, ms(600), ms(600));
+        assert_eq!(policy.next_action(ms(601)), Action::Decode(vec![LaneId(1)]));
+        policy.decode_ran(&[LaneId(1)], ms(20), ms(621));
+        assert_eq!(policy.next_action(ms(622)), Action::Prefill(LaneId(2)));
+    }
+
+    #[test]
+    fn decode_rounds_run_until_their_share_of_the_chunk() {
+        let mut policy = decode_per_prefill(0.5);
+        decoding(&mut policy, 1, ms(0));
+        admitted(&mut policy, 2, Priority::Normal, 50_000, ms(0));
+        policy.decode_ran(&[LaneId(1)], ms(20), ms(20));
+        policy.prefill_ran(LaneId(2), 2048, ms(600), ms(620));
+        let mut now = ms(620);
+        for _ in 0..14 {
+            assert_eq!(policy.next_action(now), Action::Decode(vec![LaneId(1)]));
+            now += ms(20);
+            policy.decode_ran(&[LaneId(1)], ms(20), now);
+        }
+        // 280 ms of decode is short of half the 600 ms chunk.
+        assert_eq!(policy.next_action(now), Action::Decode(vec![LaneId(1)]));
+        now += ms(20);
+        policy.decode_ran(&[LaneId(1)], ms(20), now);
+        assert_eq!(policy.next_action(now), Action::Prefill(LaneId(2)));
+    }
+
+    #[test]
+    fn a_burst_counts_every_prefill_since_the_last_decode() {
+        let mut policy = decode_per_prefill(1.0);
+        decoding(&mut policy, 1, ms(0));
+        admitted(&mut policy, 2, Priority::Normal, 50_000, ms(0));
+        policy.decode_ran(&[LaneId(1)], ms(20), ms(20));
+        policy.prefill_ran(LaneId(2), 2048, ms(600), ms(620));
+        admitted(&mut policy, 3, Priority::Normal, 40, ms(620));
+        policy.prefill_ran(LaneId(3), 40, ms(100), ms(720));
+        policy.decode_ran(&[LaneId(1), LaneId(3)], ms(650), ms(1370));
+        // 650 ms of decode is short of the 700 ms burst.
+        assert_eq!(
+            policy.next_action(ms(1371)),
+            Action::Decode(vec![LaneId(1), LaneId(3)])
+        );
+        policy.decode_ran(&[LaneId(1), LaneId(3)], ms(50), ms(1421));
+        assert_eq!(policy.next_action(ms(1422)), Action::Prefill(LaneId(2)));
+    }
+
+    #[test]
+    fn a_short_prefill_still_cuts_into_the_decode_rounds() {
+        let mut policy = decode_per_prefill(1.0);
+        decoding(&mut policy, 1, ms(0));
+        admitted(&mut policy, 2, Priority::Normal, 50_000, ms(0));
+        policy.prefill_ran(LaneId(2), 2048, ms(600), ms(600));
+        policy.decode_ran(&[LaneId(1)], ms(20), ms(620));
+        admitted(&mut policy, 3, Priority::Normal, 40, ms(620));
+        assert_eq!(policy.next_action(ms(621)), Action::Prefill(LaneId(3)));
+    }
+
+    #[test]
+    fn a_later_long_prompt_is_not_held_back_by_an_old_burst() {
+        let mut policy = decode_per_prefill(1.0);
+        decoding(&mut policy, 1, ms(0));
+        admitted(&mut policy, 2, Priority::Normal, 2048, ms(0));
+        policy.prefill_ran(LaneId(2), 2048, ms(600), ms(600));
+        assert_eq!(
+            policy.next_action(ms(601)),
+            Action::Decode(vec![LaneId(1), LaneId(2)])
+        );
+        // The 601 ms burst is over: with no prefill left, the time share
+        // starts again and gives the next long prompt its chunk at once.
+        admitted(&mut policy, 3, Priority::Normal, 50_000, ms(601));
+        policy.decode_ran(&[LaneId(1), LaneId(2)], ms(20), ms(621));
+        assert_eq!(policy.next_action(ms(622)), Action::Prefill(LaneId(3)));
     }
 
     #[test]

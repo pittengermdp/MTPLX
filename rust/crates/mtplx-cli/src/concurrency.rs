@@ -359,6 +359,7 @@ pub fn run(args: &ConcurrencyArgs) -> Result<()> {
             mtp_depth: args.mtp_depth,
             block_width: args.block_width,
             batching,
+            ..EngineConfig::default()
         },
     )
     .with_context(|| format!("starting the engine for {}", args.pack.display()))?;

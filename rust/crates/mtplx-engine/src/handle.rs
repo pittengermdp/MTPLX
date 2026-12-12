@@ -154,6 +154,8 @@ pub struct EngineConfig {
     pub block_width: usize,
     /// How a decode round runs its one-token lanes' forwards.
     pub batching: DecodeBatching,
+    /// The scheduling policy's numbers.
+    pub scheduler: SchedulerConfig,
 }
 
 enum Job {
@@ -385,7 +387,7 @@ impl<'a> Serving<'a> {
             engine,
             config,
             status,
-            policy: Policy::new(SchedulerConfig::default()),
+            policy: Policy::new(config.scheduler),
             epoch: Instant::now(),
             next_id: 0,
             waiting: BTreeMap::new(),
