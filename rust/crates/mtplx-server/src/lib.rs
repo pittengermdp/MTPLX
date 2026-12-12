@@ -7,6 +7,7 @@
 //! `metadata.priority` names. A client that goes away cancels its request.
 
 mod decode;
+pub mod session;
 
 pub use decode::{Delta, DeltaDecoder, Part, TextEnd};
 
