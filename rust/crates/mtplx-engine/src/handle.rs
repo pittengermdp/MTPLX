@@ -19,6 +19,8 @@ use tokenizers::Tokenizer;
 
 use mtplx_mlx::mlx_rs;
 
+use crate::bank::{Bank, BankOptions, BankStats, Needs, SessionKey, SessionOutcome};
+use crate::lane::Banking;
 use crate::scheduler::{Action, LaneId, Policy, SchedulerConfig, SchedulerStats};
 use crate::{
     DecodeBatching, Engine, Error, FinishReason, Generation, Lane, LaneMode, Priority, Result,
@@ -55,6 +57,9 @@ pub struct Request {
     /// cancels the request, also while it waits or prefills and has sent no
     /// token that could find out.
     pub cancelled: Box<dyn Fn() -> bool + Send>,
+    /// The request's session, for the session bank; `None` leaves the bank
+    /// out (no lookup, no commit, no [`Generation::session`]).
+    pub session: Option<SessionKey>,
 }
 
 /// Where the engine thread is.
@@ -140,6 +145,9 @@ pub struct EngineStatus {
     /// Drafts accepted over drafts made in the last speculative request.
     #[serde(default)]
     pub last_acceptance_rate: Option<f64>,
+    /// The session bank's numbers, when it is on.
+    #[serde(default)]
+    pub session_bank: Option<BankStats>,
 }
 
 /// How the engine thread sets up the model.
@@ -195,6 +203,15 @@ impl EngineHandle {
     ///
     /// As [`EngineHandle::spawn`].
     pub fn spawn_with(pack: PathBuf, config: EngineConfig) -> Result<Self> {
+        Self::spawn_banked(pack, config, BankOptions::default())
+    }
+
+    /// [`EngineHandle::spawn_with`], with the session bank `bank` describes.
+    ///
+    /// # Errors
+    ///
+    /// As [`EngineHandle::spawn`].
+    pub fn spawn_banked(pack: PathBuf, config: EngineConfig, bank: BankOptions) -> Result<Self> {
         let tokenizer = Arc::new(load_tokenizer(&pack)?);
         let status = Arc::new(RwLock::new(EngineStatus {
             state: EngineState::Loading,
@@ -218,6 +235,7 @@ impl EngineHandle {
             mtp_depth: None,
             block_width: None,
             last_acceptance_rate: None,
+            session_bank: None,
         }));
         let (jobs, receiver) = mpsc::channel();
         let thread = std::thread::Builder::new()
@@ -225,7 +243,7 @@ impl EngineHandle {
             .spawn({
                 let status = Arc::clone(&status);
                 let tokenizer = Arc::clone(&tokenizer);
-                move || run(&pack, tokenizer, config, &status, &receiver)
+                move || run(&pack, tokenizer, config, &bank, &status, &receiver)
             })
             .map_err(|e| Error::Request(format!("starting the engine thread: {e}")))?;
         Ok(Self {
@@ -269,6 +287,23 @@ impl EngineHandle {
         &self.tokenizer
     }
 
+    /// Stop the engine once its queued requests are done and wait for its
+    /// thread, which drops the model and writes what the SSD writer holds.
+    /// Other clones of the handle keep the thread alive, and then this
+    /// returns at once.
+    ///
+    /// # Errors
+    ///
+    /// When the engine thread panicked.
+    pub fn shutdown(self) -> Result<()> {
+        let Self { jobs, thread, .. } = self;
+        drop(jobs);
+        match Arc::try_unwrap(thread) {
+            Ok(Some(thread)) => thread.join().map_err(|_| Error::Stopped),
+            _ => Ok(()),
+        }
+    }
+
     /// Whether the engine thread is still running.
     #[must_use]
     pub fn is_running(&self) -> bool {
@@ -290,6 +325,7 @@ fn run(
     pack: &std::path::Path,
     tokenizer: Arc<Tokenizer>,
     config: EngineConfig,
+    bank: &BankOptions,
     status: &RwLock<EngineStatus>,
     jobs: &Receiver<Job>,
 ) {
@@ -335,15 +371,45 @@ fn run(
         s.block_width = (config.block_width > 0).then_some(config.block_width);
     });
     let mut serving = Serving::new(&engine, config, status);
+    if bank.enabled {
+        serving.bank = Some(bank.bank(pack.display().to_string()));
+    }
     let mut open = true;
     loop {
         if serving.idle() {
+            if let Some(bank) = serving.bank.as_ref() {
+                bank.set_busy(false);
+            }
             if !open {
                 break;
             }
-            match jobs.recv() {
+            // Stage SSD writes one array at a time while nothing waits.
+            let mut waiting = None;
+            while waiting.is_none() && serving.bank.as_ref().is_some_and(Bank::has_staging) {
+                if let Some(bank) = serving.bank.as_mut() {
+                    bank.stage_step(&engine);
+                }
+                match jobs.try_recv() {
+                    Ok(job) => waiting = Some(job),
+                    Err(TryRecvError::Empty) => {}
+                    Err(TryRecvError::Disconnected) => {
+                        open = false;
+                        break;
+                    }
+                }
+            }
+            if !open && waiting.is_none() {
+                break;
+            }
+            if waiting.is_none() && serving.bank.is_some() {
+                serving.publish();
+            }
+            match waiting.map_or_else(|| jobs.recv(), Ok) {
                 Ok(job) => serving.accept(job),
                 Err(_) => break,
+            }
+            if let Some(bank) = serving.bank.as_ref() {
+                bank.set_busy(true);
             }
         }
         loop {
@@ -366,6 +432,8 @@ struct Running {
     lane: Lane,
     sink: Box<dyn FnMut(Event) -> bool + Send>,
     cancelled: Box<dyn Fn() -> bool + Send>,
+    /// The request's session and what the bank did for it.
+    session: Option<(SessionKey, SessionOutcome)>,
 }
 
 /// The engine thread's requests and the policy that orders their steps.
@@ -381,6 +449,7 @@ struct Serving<'a> {
     batched_forwards: u64,
     batched_mtp_rounds: u64,
     largest_batch: usize,
+    bank: Option<Bank>,
 }
 
 impl<'a> Serving<'a> {
@@ -397,6 +466,7 @@ impl<'a> Serving<'a> {
             batched_forwards: 0,
             batched_mtp_rounds: 0,
             largest_batch: 0,
+            bank: None,
         }
     }
 
@@ -508,12 +578,16 @@ impl<'a> Serving<'a> {
                 .stop_ids
                 .take()
                 .unwrap_or_else(|| self.engine.stop_ids().clone());
-            let started = self.engine.start_lane(
+            let mode = self.mode(request.sampling);
+            let (banking, session) =
+                self.bank_lookup(&request.prompt, request.session.take(), &mode);
+            let started = self.engine.start_lane_banked(
                 &request.prompt,
                 request.max_tokens,
                 stop_ids,
                 false,
-                self.mode(request.sampling),
+                mode,
+                banking,
             );
             match started {
                 Ok(lane) => {
@@ -523,6 +597,7 @@ impl<'a> Serving<'a> {
                             lane,
                             sink: request.sink,
                             cancelled: request.cancelled,
+                            session,
                         },
                     );
                 }
@@ -532,6 +607,51 @@ impl<'a> Serving<'a> {
                 }
             }
         }
+    }
+
+    /// The session bank's part in a new lane for `prompt`: what to restore
+    /// and whether to keep checkpoints, and the session with the bank's
+    /// outcome. No bank, or no session, leaves the bank out; a bypass
+    /// reports its reason and neither restores nor commits.
+    fn bank_lookup(
+        &mut self,
+        prompt: &[i64],
+        session: Option<SessionKey>,
+        mode: &LaneMode,
+    ) -> (Banking, Option<(SessionKey, SessionOutcome)>) {
+        let (Some(bank), Some(key)) = (self.bank.as_mut(), session) else {
+            return (Banking::default(), None);
+        };
+        if let Some(reason) = key.bypass {
+            let (session_id, session_source) = key
+                .named
+                .clone()
+                .unwrap_or_else(|| (String::new(), "none".to_owned()));
+            let outcome = SessionOutcome {
+                session_id,
+                session_source,
+                hit: false,
+                miss_reason: Some(reason.as_str().to_owned()),
+                cached_tokens: 0,
+                new_prefill_tokens: prompt.len(),
+                source: "none".to_owned(),
+                restore_seconds: 0.0,
+            };
+            return (Banking::default(), Some((key, outcome)));
+        }
+        let needs = match mode {
+            LaneMode::OneToken(_) => Needs::Trunk,
+            LaneMode::Mtp(_) => Needs::Head,
+            LaneMode::Block(_) => Needs::Ring,
+        };
+        let (restore, outcome) = bank.lookup(self.engine, prompt, &key, needs);
+        (
+            Banking {
+                restore,
+                keep: true,
+            },
+            Some((key, outcome)),
+        )
     }
 
     /// Greedy requests draft with the loaded drafter; sampled ones decode
@@ -665,9 +785,21 @@ impl<'a> Serving<'a> {
         let Some(running) = self.running.remove(&id) else {
             return;
         };
-        let Running { lane, mut sink, .. } = running;
+        let Running {
+            mut lane,
+            mut sink,
+            session,
+            ..
+        } = running;
         let prompt_len = lane.prompt_len();
-        let generation = lane.into_generation();
+        // The commit moves handles only, so no stream waits behind it.
+        if let (Some(bank), Some((key, outcome))) = (self.bank.as_mut(), session.as_ref())
+            && let Some(commit) = lane.take_commit()
+        {
+            bank.commit(commit, key, &outcome.session_id);
+        }
+        let mut generation = lane.into_generation();
+        generation.session = session.map(|(_, outcome)| Box::new(outcome));
         self.policy
             .remove(id, generation.finish_reason == FinishReason::Cancelled);
         let count = generation.tokens.len();
@@ -709,6 +841,7 @@ impl<'a> Serving<'a> {
             s.batched_forwards = self.batched_forwards;
             s.batched_mtp_rounds = self.batched_mtp_rounds;
             s.largest_batch = self.largest_batch;
+            s.session_bank = self.bank.as_ref().map(Bank::stats);
         });
     }
 }
@@ -729,5 +862,6 @@ fn cancelled_before_start() -> Generation {
         decode_seconds: 0.0,
         trace: Vec::new(),
         speculation: None,
+        session: None,
     }
 }

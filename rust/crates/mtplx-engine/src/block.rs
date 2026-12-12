@@ -94,7 +94,9 @@ impl Engine {
         let logits = logits.ok_or_else(|| Error::Request("the model returned no logits".into()))?;
         taps.push(last_taps);
         let taps = concatenate(&taps.iter().collect::<Vec<&Array>>(), 1)?;
-        self.model.block_observe(ring, &taps, 0)?;
+        // The ring ends where the prefill started: 0, or a restore's position.
+        let start = ring.end();
+        self.model.block_observe(ring, &taps, start)?;
         let first = argmax_axis(&logits, -1, None)?;
         cache.async_eval_with([&first].into_iter().chain(ring.arrays()))?;
         first.eval()?;

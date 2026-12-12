@@ -9,18 +9,23 @@
 //! [`EngineHandle`] owns that thread (as the Python `ModelWorkScheduler` owns
 //! its worker) and takes requests over a channel.
 
+mod bank;
 mod block;
 mod handle;
 mod lane;
 mod mtp;
 mod sampling;
 pub mod scheduler;
+mod ssd;
 
+pub use bank::{BankOptions, BankStats, EntryBytes, SessionKey, SessionOutcome};
 pub use handle::{EngineConfig, EngineHandle, EngineState, EngineStatus, Event, Request};
 pub use lane::{DecodeBatching, Lane, LaneMode, RoundOutcome};
 pub use mtp::SpecStats;
+pub use mtplx_bank::{Identity, MissReason};
 pub use sampling::{Sampler, SamplingParams};
 pub use scheduler::Priority;
+pub use ssd::{SsdOptions, SsdStats};
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -87,6 +92,9 @@ pub struct Generation {
     /// What the speculation did, for a speculative generation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub speculation: Option<SpecStats>,
+    /// What the session bank did, for a request that named a session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<Box<SessionOutcome>>,
 }
 
 /// The five highest logits of one step.

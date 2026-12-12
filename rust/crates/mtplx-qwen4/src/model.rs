@@ -20,6 +20,10 @@ use crate::ple::{NgramTable, Ple, PleCache};
 use crate::weights::Weights;
 use crate::{Error, Result};
 
+mod snapshot;
+
+pub use snapshot::{Checkpoint, NamedArray, Positional};
+
 /// The token mixer of a layer.
 pub(crate) enum Mixer {
     Linear(GatedDeltaNet),
