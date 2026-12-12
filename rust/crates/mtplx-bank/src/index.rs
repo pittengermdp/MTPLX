@@ -355,6 +355,14 @@ impl Index {
         self.entries.keys().copied().collect()
     }
 
+    /// When entry `id` was stored and when a lookup last used it, if held.
+    #[must_use]
+    pub fn times(&self, id: EntryId) -> Option<(Instant, Instant)> {
+        self.entries
+            .get(&id)
+            .map(|stored| (stored.created, stored.last_access))
+    }
+
     /// Where `prompt` can resume, for a request with `identity`: the largest
     /// checkpoint of a matching entry within the common prefix where the
     /// prompt's cold prefill ends a forward; else the Python server's reason.
@@ -581,6 +589,23 @@ mod tests {
     }
 
     const GRID: Grid = Grid { chunk: 4 };
+
+    #[test]
+    fn times_report_the_store_and_the_last_hit() {
+        let mut index = Index::new(config());
+        let stored = Instant::now();
+        let (id, _) = index
+            .insert(entry(ids(1..=12), 8, &[8]), stored)
+            .expect("insert");
+        assert_eq!(index.times(id), Some((stored, stored)));
+        let hit = stored + Duration::from_secs(5);
+        assert!(matches!(
+            index.lookup(&ids(1..=12), &base(), GRID, hit),
+            Decision::Hit { .. }
+        ));
+        assert_eq!(index.times(id), Some((stored, hit)));
+        assert_eq!(index.times(EntryId(id.0 + 1)), None);
+    }
 
     #[test]
     fn ends_forward_takes_chunk_multiples_and_the_body() {
