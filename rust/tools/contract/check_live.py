@@ -8,6 +8,10 @@ Rust server's `/v1/completions` and compares the texts. A completions case whose
 `raw` is its own answer is sent as recorded. A mismatch is reported
 with the first character where they part and the text around it.
 
+The cases that asked for first-token logprobs are sent as recorded, to their
+own route, and their sampled token, alternatives and logprobs are compared with
+Python's: the same tokens, each value within `--logprob-tolerance`.
+
 Run it on MP-M5 under the model-load lock, against a Rust server started for the
 purpose on a spare port, never a production port (it refuses 8000 and 8003):
 
@@ -40,9 +44,13 @@ def budget(chat_request: dict[str, Any], completion_tokens: int | None) -> int:
 
 
 def complete(base: urllib.parse.SplitResult, body: dict[str, Any]) -> dict[str, Any]:
+    return post(base, "/v1/completions", body)
+
+
+def post(base: urllib.parse.SplitResult, path: str, body: dict[str, Any]) -> dict[str, Any]:
     conn = http.client.HTTPConnection(base.hostname, base.port, timeout=900)
     try:
-        conn.request("POST", "/v1/completions", json.dumps(body), {"content-type": "application/json"})
+        conn.request("POST", path, json.dumps(body), {"content-type": "application/json"})
         response = conn.getresponse()
         payload = json.loads(response.read() or b"null")
     finally:
@@ -59,12 +67,59 @@ def parted_at(left: str, right: str) -> int | None:
     return None if len(left) == len(right) else min(len(left), len(right))
 
 
+def logprob_pairs(logprobs: dict[str, Any]) -> tuple[str, float, list[tuple[str, float]]]:
+    """The sampled token, its logprob and the alternatives of a chat or a
+    completions `choices[0].logprobs`."""
+    if "content" in logprobs:
+        sampled = logprobs["content"][0]
+        top = [(entry["token"], entry["logprob"]) for entry in sampled["top_logprobs"]]
+        return sampled["token"], sampled["logprob"], top
+    return logprobs["tokens"][0], logprobs["token_logprobs"][0], list(logprobs["top_logprobs"][0].items())
+
+
+def check_logprobs(
+    base: urllib.parse.SplitResult, fixture: dict[str, Any], tolerance: float
+) -> dict[str, Any] | None:
+    """Send a recorded first-token logprobs case as it was and compare the
+    numbers, or None when the case is not one."""
+    request, response = fixture["request"], fixture["response"]
+    body = request.get("body") or {}
+    asked = body.get("logprobs")
+    if response.get("status") != 200 or asked is None or asked is False:
+        return None
+    expected = response["body"]["choices"][0].get("logprobs")
+    if not expected:
+        return None
+    started = time.perf_counter()
+    answer = post(base, request["path"], body)
+    seconds = time.perf_counter() - started
+    got = answer["choices"][0].get("logprobs") or {}
+    p_token, p_value, p_top = logprob_pairs(expected)
+    r_token, r_value, r_top = logprob_pairs(got) if got else ("", float("nan"), [])
+    p_by, r_by = dict(p_top), dict(r_top)
+    diffs = [abs(p_value - r_value)] + [abs(v - r_by[t]) for t, v in p_top if t in r_by]
+    worst = max(diffs) if diffs else float("nan")
+    same_tokens = p_token == r_token and set(p_by) == set(r_by)
+    return {
+        "case": fixture["name"],
+        "kind": "logprobs",
+        "match": same_tokens and worst <= tolerance,
+        "python_token": p_token,
+        "rust_token": r_token,
+        "python_top": [t for t, _ in p_top],
+        "rust_top": [t for t, _ in r_top],
+        "max_abs_diff": worst,
+        "seconds": round(seconds, 2),
+    }
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--base-url", required=True)
     parser.add_argument("--fixtures", type=Path, default=FIXTURES)
     parser.add_argument("--only", nargs="*", default=None, help="case names to check")
     parser.add_argument("--json", action="store_true")
+    parser.add_argument("--logprob-tolerance", type=float, default=2e-3)
     args = parser.parse_args()
 
     base = urllib.parse.urlsplit(args.base_url)
@@ -75,7 +130,19 @@ def main() -> int:
     results = []
     for path in sorted(args.fixtures.glob("*.json")):
         fixture = json.loads(path.read_text())
-        raw = fixture.get("raw") if isinstance(fixture, dict) else None
+        if not isinstance(fixture, dict) or (args.only is not None and fixture.get("name") not in args.only):
+            continue
+        checked = check_logprobs(base, fixture, args.logprob_tolerance)
+        if checked is not None:
+            results.append(checked)
+            if not args.json:
+                verdict = "same" if checked["match"] else "differs"
+                print(
+                    f"{checked['case']:<32} logprobs {verdict:<19} token {checked['python_token']!r}/"
+                    f"{checked['rust_token']!r} max |diff| {checked['max_abs_diff']:.2e}",
+                    flush=True,
+                )
+        raw = fixture.get("raw")
         if not raw or raw.get("text") is None:
             continue
         name = fixture["name"]
@@ -89,7 +156,7 @@ def main() -> int:
             }
         else:
             # A completions case whose raw text is its own answer: send its
-            # request as it was, without logprobs (they wait on the engine).
+            # request as it was, without logprobs (checked above).
             body = {k: v for k, v in fixture["request"]["body"].items() if k != "logprobs"}
             body["stream"] = False
         started = time.perf_counter()
@@ -124,9 +191,11 @@ def main() -> int:
     if args.json:
         print(json.dumps({"matched": matched, "cases": len(results), "results": results}, indent=2))
     else:
-        print(f"\n{matched} of {len(results)} texts match Python's")
+        print(f"\n{matched} of {len(results)} checks match Python's")
         for r in results:
-            if not r["match"]:
+            if r.get("kind") == "logprobs" and not r["match"]:
+                print(f"\n{r['case']} logprobs: python {r['python_top']} rust {r['rust_top']}")
+            elif not r["match"]:
                 print(f"\n{r['case']} at char {r['parted_at_char']}:")
                 print(f"  python: {r['python_around']!r}")
                 print(f"  rust:   {r['rust_around']!r}")
