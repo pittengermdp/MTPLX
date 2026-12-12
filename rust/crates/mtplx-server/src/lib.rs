@@ -12,6 +12,7 @@ mod completions;
 mod decode;
 mod generate;
 mod http;
+mod messages;
 mod responses;
 mod retrieval;
 
@@ -146,6 +147,8 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/v1/chat/completions", post(chat::chat_completions))
         .route("/v1/completions", post(completions::completions))
         .route("/v1/responses", post(responses::responses))
+        .route("/v1/messages", post(messages::messages))
+        .route("/v1/messages/count_tokens", post(messages::count_tokens))
         .route("/v1/embeddings", post(retrieval::embeddings))
         .route("/v1/rerank", post(retrieval::rerank))
         .fallback(http::not_found)

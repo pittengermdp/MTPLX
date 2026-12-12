@@ -44,16 +44,13 @@ struct Prepared {
     tools: ToolSpecs,
 }
 
-fn prepare(
+/// The prompt a chat request encodes to. `deferred` names tools the
+/// prompt's tool section leaves out.
+fn encode(
     state: &AppState,
-    headers: &HeaderMap,
-    body: &Value,
+    params: &ChatParams,
     deferred: &[String],
-) -> Result<Prepared, ApiError> {
-    let params = ChatParams::parse(body)?;
-    if params.logprobs_top_k.is_some() {
-        return Err(logprobs_unserved());
-    }
+) -> Result<mtplx_pack::EncodedPrompt, ApiError> {
     let effort = params.reasoning_effort.as_ref().map(|value| {
         value
             .as_str()
@@ -82,10 +79,34 @@ fn prepare(
         tools: prompt_tools,
         ..ChatOptions::default()
     };
-    let encoded = state
+    state
         .encoder
         .encode(&params.messages, &options)
-        .map_err(|error| ApiError::bad_request(error.to_string()))?;
+        .map_err(|error| ApiError::bad_request(error.to_string()))
+}
+
+/// The number of prompt tokens a chat request body encodes to, as
+/// `/v1/messages/count_tokens` reports it.
+pub(crate) fn prompt_tokens(
+    state: &AppState,
+    body: &Value,
+    deferred: &[String],
+) -> Result<usize, ApiError> {
+    let params = ChatParams::parse(body)?;
+    Ok(encode(state, &params, deferred)?.token_ids.len())
+}
+
+fn prepare(
+    state: &AppState,
+    headers: &HeaderMap,
+    body: &Value,
+    deferred: &[String],
+) -> Result<Prepared, ApiError> {
+    let params = ChatParams::parse(body)?;
+    if params.logprobs_top_k.is_some() {
+        return Err(logprobs_unserved());
+    }
+    let encoded = encode(state, &params, deferred)?;
     let prompt: Vec<i64> = encoded.token_ids.iter().map(|&id| i64::from(id)).collect();
     let max_tokens = generate::token_budget(state, prompt.len(), params.max_tokens)?;
     let sampling = generate::sampling(
