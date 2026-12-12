@@ -37,6 +37,25 @@ pub enum Error {
     /// A model name resolves to no repository.
     #[error("{0}")]
     Resolve(String),
+    /// A Hub request answered with an HTTP error status.
+    #[error("{url}: HTTP {status}")]
+    Http {
+        /// The URL that was requested.
+        url: String,
+        /// The status the server answered.
+        status: u16,
+    },
+    /// A request to the Hub failed on the network.
+    #[error("{0}")]
+    Network(String),
+    /// A downloaded file did not match what the Hub declared.
+    #[error("{path}: {message}")]
+    Verify {
+        /// The file that failed verification.
+        path: String,
+        /// What did not match.
+        message: String,
+    },
 }
 
 /// Result alias for this crate.
