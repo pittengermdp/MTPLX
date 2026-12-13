@@ -166,9 +166,119 @@ pub fn gated_delta_g(
     cached_compile!(Ternary, f, (a_log, a, dt_bias))
 }
 
+/// `mtplx.kernels.gdn_recurrence_wide._compute_log_g`: the log-space decay
+/// gate the chunked-WY recurrence takes.
+///
+/// It is `-exp(A_log.f32) * softplus(a + dt_bias)`, compiled shapeless with
+/// the inner `softplus` inlined: [`gated_delta_g`] without the final `exp`.
+///
+/// # Errors
+///
+/// Fails when MLX fails to build or run the compiled graph.
+pub fn gated_delta_log_g(
+    a_log: &Array,
+    a: &Array,
+    dt_bias: &Array,
+) -> std::result::Result<Array, Exception> {
+    let f = |(a_log, a, dt_bias): (&Array, &Array, &Array)| {
+        let decay = a_log.as_dtype(Dtype::Float32)?.exp()?.negative()?;
+        let shifted = a.add(dt_bias)?;
+        let soft = mlx_rs::ops::logaddexp(&shifted, scalar_like(0.0, &shifted)?)?;
+        decay.multiply(soft)
+    };
+    cached_compile!(Ternary, f, (a_log, a, dt_bias))
+}
+
+/// `mtplx.nax_detect.nax_available`: whether this Mac's GPU has Metal 4
+/// tensor units (NAX), the gate of every tensor-unit lane.
+///
+/// The hardware answer is read once, as MLX 0.32.2's `is_nax_available` decides it: macOS 26.2 or
+/// later, and a GPU architecture (`applegpu_g17s` on an M5 Max) of generation
+/// 17 or later, 18 for the phone class `p`. `MTPLX_FORCE_GPU_FAMILY_FALLBACK=1`
+/// (read on every call, as Python reads it) makes a NAX Mac take the path an
+/// M1 to M4 takes.
+#[must_use]
+pub fn tensor_units() -> bool {
+    static HARDWARE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let forced_off = std::env::var("MTPLX_FORCE_GPU_FAMILY_FALLBACK").is_ok_and(|raw| {
+        matches!(
+            raw.trim().to_lowercase().as_str(),
+            "1" | "true" | "on" | "yes"
+        )
+    });
+    !forced_off
+        && *HARDWARE.get_or_init(|| {
+            let architecture =
+                mlx_rs::Device::gpu()
+                    .info()
+                    .ok()
+                    .and_then(|info| match info.get("architecture") {
+                        Some(mlx_rs::DeviceInfoValue::String(arch)) => Some(arch.clone()),
+                        _ => None,
+                    });
+            let macos = std::process::Command::new("/usr/sbin/sysctl")
+                .args(["-n", "kern.osproductversion"])
+                .output()
+                .ok()
+                .filter(|out| out.status.success())
+                .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_owned());
+            nax_platform(macos.as_deref(), architecture.as_deref())
+        })
+}
+
+/// `nax_available_for_platform`: the pure parser behind [`tensor_units`].
+/// Unknown formats fail closed.
+fn nax_platform(macos: Option<&str>, architecture: Option<&str>) -> bool {
+    let version = macos.and_then(|text| {
+        let mut parts = text.trim().split('.');
+        let major: u32 = parts.next()?.parse().ok()?;
+        let digits: String = parts
+            .next()?
+            .chars()
+            .take_while(char::is_ascii_digit)
+            .collect();
+        Some((major, digits.parse::<u32>().ok()?))
+    });
+    if version.is_none_or(|version| version < (26, 2)) {
+        return false;
+    }
+    let Some(arch) = architecture.map(str::to_lowercase) else {
+        return false;
+    };
+    let bytes = arch.as_bytes();
+    let [.., tens, ones, class] = bytes else {
+        return false;
+    };
+    if !(tens.is_ascii_digit() && ones.is_ascii_digit() && b"pgsd".contains(class)) {
+        return false;
+    }
+    let generation = u32::from(tens - b'0') * 10 + u32::from(ones - b'0');
+    generation >= if *class == b'p' { 18 } else { 17 }
+}
+
 #[cfg(test)]
 mod tests {
     use super::narrow;
+
+    /// The cases of Python's `nax_available_for_platform` tests: the macOS
+    /// floor, the generation per device class, and unknown formats.
+    #[test]
+    fn the_nax_parser_follows_mlx() {
+        use super::nax_platform;
+        assert!(nax_platform(Some("26.2"), Some("applegpu_g17s")));
+        assert!(nax_platform(Some("27.2.1"), Some("applegpu_g17s")));
+        assert!(nax_platform(Some("26.3"), Some("applegpu_g18d")));
+        assert!(nax_platform(Some("26.2"), Some("applegpu_g18p")));
+        assert!(!nax_platform(Some("26.1"), Some("applegpu_g17s")));
+        assert!(!nax_platform(Some("15.6"), Some("applegpu_g17s")));
+        assert!(!nax_platform(Some("26.2"), Some("applegpu_g16s")));
+        assert!(!nax_platform(Some("26.2"), Some("applegpu_g17p")));
+        assert!(!nax_platform(Some("26.2"), Some("applegpu_g15x")));
+        assert!(!nax_platform(Some("27"), Some("applegpu_g17s")));
+        assert!(!nax_platform(None, Some("applegpu_g17s")));
+        assert!(!nax_platform(Some("26.2"), None));
+        assert!(!nax_platform(Some("26.2"), Some("g7")));
+    }
 
     #[test]
     fn narrow_matches_numpy_float32() {

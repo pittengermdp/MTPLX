@@ -383,6 +383,31 @@ impl Model {
         (trunk, full, head)
     }
 
+    /// Check the GDN recurrence lanes the switches and the GPU allow for this
+    /// trunk's geometry before the first request, as Python's prefill warm-up
+    /// checks the chunked-WY lane at load ([`crate::recurrence::warm_up`]).
+    /// Returns the verdicts made; the lanes serve only geometries that passed.
+    ///
+    /// # Errors
+    ///
+    /// Fails when MLX fails.
+    pub fn warm_recurrence(&self) -> Result<Vec<crate::recurrence::Verdict>> {
+        let mut geometries: Vec<_> = self
+            .layers
+            .iter()
+            .filter_map(|layer| match &layer.mixer {
+                Mixer::Linear(gdn) => Some(gdn.recurrence_geometry()),
+                Mixer::Full(_) => None,
+            })
+            .collect();
+        geometries.dedup();
+        let mut made = Vec::new();
+        for (geometry, dtype) in geometries {
+            made.extend(crate::recurrence::warm_up(geometry, dtype)?);
+        }
+        Ok(made)
+    }
+
     /// Load the pack's `DFlash2` block drafter (`block_drafter/`), quantized as
     /// the Python server loads it.
     ///

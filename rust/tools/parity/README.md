@@ -18,6 +18,9 @@ does and compare the Rust port with it.
 | `compare_rounds.py` | Lines up the verify rounds of two traced speculative runs and measures each against the one-token rows. |
 | `compare_verify_rows.py` | Compares each row of one verify forward's dump with the one-token forward of the same token, probe by probe. |
 | `bank_reasons.py` | Runs a scripted multi-turn conversation against a server and records what its session bank did each turn (hit, miss reason, session source); `--compare` lines the Python server's record up with the Rust port's. |
+| `gdn_recurrence_ref.py` | Records Python's GDN recurrence lanes (chunked-WY on NAX and `wide`) on seeded inputs: kernel source digests and input, gate and output digests, written to `gdn-recurrence-ref.json` for `cargo test -p mtplx-qwen4 recurrence`. Needs an M5; loads no model. |
+| `gdn-recurrence.env` | Sourced after `stock.env`: turns on the GDN recurrence lanes on both sides (Python's production lanes and the port's). |
+| `compare_kl.py` | KL divergence (a lower bound over the shared top five plus the rest) and top-1 agreement between two traced Rust runs of the same cases, over the steps where both still share their context: the gate of a lane that changes rounding. |
 
 The Rust side is `mtplx-rs parity` (run the cases, write results) and
 `mtplx-rs compare` (report identical tokens, the first divergence and its logit
@@ -265,6 +268,53 @@ indexer (10 of 10 on the Qwen4-35B-A3B packs, and the MTP head's with
 up to `MTPLX_CONTEXT_LIMIT` tokens (default 32,768, never past the pack's
 `max_position_embeddings`). The 22K case holds about 5,600
 blocks per layer, so each query's mask reads under a tenth of the context.
+
+## GDN recurrence lanes (phase 5 items 1 and 2)
+
+Python's production runs two recurrence kernels on a prefill chunk with no
+mask: the chunked-WY recurrence on NAX from 256 rows and the 32-column `wide`
+recurrence from 128 to 255 rows; a decode step, a verify forward and anything
+shorter run mlx-lm's stock kernel. The port launches the same Metal source
+(`crates/mtplx-qwen4/src/recurrence/`) with Python's grids and template
+arguments. `stock.env` turns both sides' lanes off (`MTPLX_GDN_WIDE_RECURRENCE`
+and `MTPLX_GDN_CHUNKED_WY_NAX` for Python, `MTPLX_QWEN4_GDN_WY_NAX` and
+`MTPLX_QWEN4_GDN_WIDE` for the port); `gdn-recurrence.env` turns them on again.
+The port's switches are independent of each other, where Python's `wide`
+switch also turns WY-NAX off.
+
+Kernel level: the port's outputs are Python's bits on recorded inputs. Record
+them on an M5 (no model, no lock; not during another holder's timing run),
+then run the tests:
+
+```bash
+PY="$HOME/Library/Application Support/MTPLX/runtime-venv/bin/python"
+PYTHONPATH=$PWD "$PY" rust/tools/parity/gdn_recurrence_ref.py
+(cd rust && cargo test -p mtplx-qwen4 recurrence)
+```
+
+The precompute kernel never writes the top-right 32x32 block of each 64x64
+`m_out` and `t_out` tile (the scan never reads it), so that block holds the
+buffer's earlier contents and both sides zero it before hashing.
+
+Model level: both lanes differ from the stock kernel by rounding (WY-NAX by
+about 1.2e-3 rms on its outputs, `wide` by about 2e-5), so the port's lanes arm
+is gated against its stock arm by KL and greedy agreement, and against
+Python's lanes arm (`stock.env` then `gdn-recurrence.env`) by token equality.
+The port's traces carry each row's logsumexp, which `compare_kl.py` needs:
+
+```bash
+"$B" parity --pack "$P" --reference "$O/py-long.json" --out "$O/rs-stock.json" --trace
+set -a; . rust/tools/parity/gdn-recurrence.env; set +a
+"$B" parity --pack "$P" --reference "$O/py-long.json" --out "$O/rs-lanes.json" --trace
+python3 rust/tools/parity/compare_kl.py --stock "$O/rs-stock.json" --candidate "$O/rs-lanes.json"
+```
+
+No standard case reaches `wide` with 2,048-row chunks (the short cases have
+bodies under 128 rows and the long cases' chunks are 2,048 or more): the gate
+adds cases whose body or last chunk has 128 to 255 rows. At load the engine
+logs each lane's first-use check in Python's words, for example
+`[gdn-chunked-wy-nax] on for ('mlx.core.bfloat16', ...): first 128 rows within
+1.2e-03 RMS (outputs) and 3.5e-04 (state) of the stock kernel`.
 
 ## Finding where two runs part
 

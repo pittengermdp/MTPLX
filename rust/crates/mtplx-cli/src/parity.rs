@@ -222,6 +222,9 @@ fn load_engine(args: &ParityArgs) -> Result<Engine> {
     };
     eprintln!("QSA indexers: {trunk} of {full} full-attention layers{head}");
     eprintln!("unread tensors: {}", listing(engine.unread_tensors()));
+    for verdict in mtplx_engine::recurrence_verdicts() {
+        eprintln!("{verdict}");
+    }
     if args.mtp_depth > 0 {
         eprintln!("unread MTP head tensors: {}", listing(&head_unread));
     }
@@ -364,6 +367,15 @@ pub fn run(args: &ParityArgs) -> Result<()> {
     if results.is_empty() {
         bail!("the reference has no decoded case to run");
     }
+    let lanes = mtplx_engine::recurrence_stats();
+    eprintln!(
+        "GDN recurrence forwards: stock {}, wide {}, WY-NAX {} (fallbacks: wide {}, WY-NAX {})",
+        lanes.stock.calls,
+        lanes.wide.calls,
+        lanes.wy_nax.calls,
+        lanes.wide.fallbacks,
+        lanes.wy_nax.fallbacks
+    );
     let document = Document {
         environment: BTreeMap::new(),
         installed: BTreeMap::new(),
