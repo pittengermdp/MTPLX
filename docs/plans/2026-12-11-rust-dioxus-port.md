@@ -485,23 +485,25 @@ own switch.
     "Replay engine measurement" has the run, and "A Rust replay engine: the design" has the
     design.
     - **What Python's replay buys:** on Python's served path, once a length's programs are
-      recorded, it saves 0.64–1.17 ms per token in MTP3 (9–16%) and 0.17–0.73 ms in
-      block-8 (2–9%).
-      - The first MTP3 request at each length, which records, is 0.63–1.05 ms per token
+      recorded, it saves 0.69–1.21 ms per token in MTP3 (9–16%) and 0.40–0.57 ms in
+      block-8 (6–9%). These are the mean of two rounds run in opposite orders.
+      - The first MTP3 request at each length, which records, is 0.44–1.04 ms per token
         slower.
-      - One-token decoding has no site, yet ran 0.15–1.14 ms per token slower with the
-        engine on. The hooks explain about 0.1 ms; the rest is not separated from run order.
-      - This is one round at load 5.2–7.1. The second ran at 16.6–21.1, over the phase's
-        load rule of 8, and is not used.
+      - One-token decoding has no site. With the engine-on unit first it ran 0.15–1.13 ms
+        per token slower; with the engine-off unit first, −0.19 to +0.27 ms. Over both
+        orders that is 0.10–0.70 ms (mean 0.29), of which the hooks explain about 0.1 ms.
+        Two rounds cannot split the rest between the engine, run order and load.
+      - Both rounds ran at load 8 or under (5.2–7.1 and 3.5–7.97). A round at 16.6–21.1
+        is not used.
     - **The port's gap to Python is GPU work.** Row-stable `cc06420d`, which has item 6,
-      is 58% (MTP3) and 70% (block-8) slower per token than Python with the engine off at
+      is 59% (MTP3) and 72% (block-8) slower per token than Python with the engine off at
       8K, at equal acceptance.
-      - Its GPU works 12 ms longer per block-8 round, which a replay does not touch. The
-        MTP3 trace (10 ms) ran at load 19–20 and is not used.
+      - Its GPU works 12 ms longer per block-8 round and 9.5 ms longer per MTP3 round,
+        which a replay does not touch.
       - The kernels and fusions of items 7–11 are what close it.
     - **A replay's ceiling** in the port today is the GPU's idle time: 21% of a block-8
-      round at 8K and 20% of a one-token step. Python's replay recovers about 2 ms a round,
-      5–6% at the port's round lengths.
+      round at 8K, 23% of an MTP3 round and 20% of a one-token step. Python's replay
+      recovers about 2 ms a round, 5–6% at the port's round lengths.
     - **The port commits eight to eleven times Python's command buffers,** because it
       keeps MLX's 50 MiB per-buffer rule in decode. Python lifts the rule
       (`mtplx/engine/buffer_limits.py`).
@@ -2210,16 +2212,25 @@ traces.
   - Each request opens with its own line, so no prefix cache serves it.
   - Units run in ABBA order, one copy at a time beside production, gated on production
     being idle for 10 minutes.
-  - A sampler logged every compiler or cargo command once a second. No kept request
-    overlapped one; the one unit that did was set aside and run again.
+  - A sampler logged cargo build, test, bench, clippy, run and nextest commands once a
+    second. No kept request overlapped one; the one unit that did was set aside and run
+    again.
+  - Its check for bare compilers (rustc, clang, ld, cmake, ninja) had a regex error and saw
+    none until the replicate. So builds outside cargo are not ruled out before it.
 - **Rounds and load.** The phase's rule is a one-minute load average of at most 8 while
   timing; every request records its own (`load1`).
   - Round 0 for every arm, and round 1 for Rust: 2026-12-12, 21:49–22:28. Python's round 0
     ran at load 5.2–7.1; Rust's rounds at 3.6–8.6.
   - Round 1 for Python: 2026-12-13, 01:29–01:41, beside another program's reindex at about
-    4.4 cores, at load 16.6–21.1. It is not used: Python's numbers below are round 0 alone,
-    one round, with each pair run engine-on first. Its rows stay in the results file under
+    4.4 cores, at load 16.6–21.1. It is not used; its rows stay in the results file under
     their own `set`.
+  - **The replicate** took its place: Python's four units again, 2026-12-13, 05:37–05:47, at
+    load 3.5–7.97.
+    - Each pair ran engine-off first; round 0 ran engine-on first. Within a unit the
+      requests and their order are round 0's.
+    - A first attempt at 04:24 was voided by the load gate at 13.1 (the reindex again) and
+      is not used.
+    - Python's numbers below are the mean of round 0 and the replicate.
   - Rust's one request over 8 (block-8, 1.5K steady, round 0, at 8.63) is dropped; its
     round 1 value stands.
   - The harness now waits for load at most 8 before a unit and voids a unit with a request
@@ -2234,83 +2245,91 @@ traces.
     ran at 02:04, with no load recorded.
 - **Raw results:**
   - `scripts/bench/replay/results/MP-M5-replay-item13.json` has every request; `set` names
-    its group.
+    its group. The replicate's voided first attempt is only in its log.
   - `-traces.json` has the trace splits.
   - The traces themselves stay in scratch space.
 
-**What Python's replay buys, MTP3.** ms per token, round 0. "First" is the first MTP3 request
-at that length, which records and checks its programs: the warm repeat, since the one-token
-send goes first. "Later" is the steady repeat after it.
+**What Python's replay buys, MTP3.** ms per token, the mean of two rounds. Round 0 ran each
+pair engine-on first and the replicate engine-off first; the last two columns are each
+round's own difference. "First" is the first MTP3 request at that length, which records and
+checks its programs: the warm repeat, since the one-token send goes first. "Later" is the
+steady repeat after it.
 
-| MTP3 | On | Off | On − off |
-|---|---:|---:|---:|
-| Short prompt (a first request) | 9.20 | 8.51 | +0.69 |
-| 1.5K, first | 8.36 | 7.60 | +0.76 |
-| 1.5K, later | 6.24 | 7.41 | −1.17 (16%) |
-| 8K, first | 8.74 | 7.69 | +1.05 |
-| 8K, later | 6.69 | 7.33 | −0.64 (9%) |
-| 22.5K, first | 8.50 | 7.87 | +0.63 |
-| 22.5K, later | 6.93 | 7.64 | −0.71 (9%) |
+| MTP3 | On | Off | On − off | On first | Off first |
+|---|---:|---:|---:|---:|---:|
+| Short prompt (a first request) | 9.00 | 8.47 | +0.54 | +0.69 | +0.38 |
+| 1.5K, first | 8.18 | 7.50 | +0.68 | +0.76 | +0.60 |
+| 1.5K, later | 6.15 | 7.36 | −1.21 (16%) | −1.17 | −1.25 |
+| 8K, first | 8.69 | 7.65 | +1.04 | +1.05 | +1.03 |
+| 8K, later | 6.62 | 7.31 | −0.69 (9%) | −0.63 | −0.75 |
+| 22.5K, first | 8.44 | 8.00 | +0.44 | +0.63 | +0.26 |
+| 22.5K, later | 6.84 | 7.63 | −0.79 (10%) | −0.70 | −0.87 |
 
 The engine replays 78–85% of a first request's rounds and 99–100% of a later one's.
 
-**Block-8,** ms per token, round 0:
+**Block-8,** ms per token, the mean of the two rounds:
 
-| Block-8 | On | Off | Saved |
-|---|---:|---:|---:|
-| Short prompt | 8.55 | 9.28 | 0.73 (8%) |
-| 1.5K cold / warm / steady | 5.19 / 5.43 / 5.19 | 5.28 / 5.89 / 5.59 | 0.09 / 0.46 / 0.40 |
-| 8K cold / warm / steady | 7.05 / 6.25 / 5.87 | 7.07 / 6.69 / 6.42 | 0.02 / 0.44 / 0.55 |
-| 22.5K cold / warm / steady | 6.99 / 6.57 / 6.72 | 7.08 / 6.92 / 6.89 | 0.09 / 0.35 / 0.17 |
+| Block-8 | On | Off | Saved | Saved, on first | Saved, off first |
+|---|---:|---:|---:|---:|---:|
+| Short prompt | 8.41 | 8.98 | 0.57 (6%) | 0.73 | 0.40 |
+| 1.5K cold / warm / steady | 5.17 / 5.40 / 5.16 | 5.22 / 5.92 / 5.56 | 0.05 / 0.52 / 0.40 | 0.10 / 0.46 / 0.40 | 0.00 / 0.58 / 0.41 |
+| 8K cold / warm / steady | 7.11 / 6.22 / 5.84 | 7.02 / 6.66 / 6.33 | −0.09 / 0.44 / 0.49 | 0.02 / 0.44 / 0.55 | −0.21 / 0.43 / 0.43 |
+| 22.5K cold / warm / steady | 6.87 / 6.45 / 6.52 | 7.03 / 6.92 / 6.92 | 0.16 / 0.47 / 0.40 | 0.08 / 0.35 / 0.17 | 0.24 / 0.59 / 0.63 |
 
 A cold request already replays 92–96% of its rounds, and a later one 100%.
 
-**One-token decoding,** ms per token, round 0. It has no replay site.
+**One-token decoding,** ms per token, the mean of the two rounds. It has no replay site.
 
-| One-token | On | Off | On − off |
-|---|---:|---:|---:|
-| Short prompt | 14.71 | 13.57 | +1.14 |
-| 1.5K cold / warm | 14.37 / 14.84 | 13.97 / 13.80 | +0.40 / +1.04 |
-| 8K cold / warm | 15.03 / 15.43 | 14.88 / 14.98 | +0.15 / +0.45 |
-| 22.5K cold / warm | 16.03 / 16.46 | 15.65 / 15.99 | +0.38 / +0.47 |
+| One-token | On | Off | On − off | On first | Off first |
+|---|---:|---:|---:|---:|---:|
+| Short prompt | 14.20 | 13.50 | +0.70 | +1.13 | +0.27 |
+| 1.5K cold / warm | 14.09 / 14.30 | 13.89 / 13.80 | +0.21 / +0.49 | +0.40 / +1.04 | +0.02 / −0.05 |
+| 8K cold / warm | 14.80 / 15.02 | 14.71 / 14.86 | +0.10 / +0.16 | +0.15 / +0.45 | +0.05 / −0.13 |
+| 22.5K cold / warm | 15.74 / 15.96 | 15.48 / 15.82 | +0.26 / +0.14 | +0.38 / +0.47 | +0.15 / −0.19 |
 
-**Findings on Python** (one round at load 5.2–7.1):
-- **Once a length's programs are recorded,** the replay saves 0.64–1.17 ms per token in MTP3
-  (9–16%). In block-8 it saves 0.35–0.55 ms (5–9%) on later requests at 1.5K and 8K,
-  0.17–0.35 ms at 22.5K, and 0.73 ms on the short prompt.
-- **The first MTP3 request at each length is slower with the engine on,** by 0.63–1.05 ms
-  per token.
-- **One-token decoding was 0.15–1.14 ms per token slower with the engine on,** in every
-  request of the round.
+**Findings on Python** (two rounds in opposite orders, at load 5.2–7.1 and 3.5–7.97):
+- **Once a length's programs are recorded,** the replay saves 0.69–1.21 ms per token in MTP3
+  (9–16%); each round alone gives 0.63–1.25.
+- **In block-8** it saves 0.40–0.52 ms (6–9%) on warm and later requests at every length,
+  and 0.57 ms on the short prompt. A cold request moves by 0.16 ms or less. Round 0's low
+  22.5K savings (0.35 and 0.17) were not repeated (0.59 and 0.63).
+- **The first MTP3 request at each length is slower with the engine on,** by 0.44–1.04 ms
+  per token: 0.63–1.05 with the engine-on unit first, 0.26–1.03 with it second.
+- **One-token decoding.** With the engine-on unit first, every request was slower with the
+  engine on, by 0.15–1.13 ms per token (mean 0.57). With the engine-off unit first, the
+  difference was −0.19 to +0.27 (mean 0.02).
+  - Averaged over the two orders, the engine-on arm is 0.10–0.70 ms slower (mean 0.29). If
+    order and the engine add, running first cost 0.05–0.55 ms (mean 0.28) in this pair.
+    Two rounds cannot separate that from load: round 0 ran at 5.2–7.1, the replicate at
+    3.5–5.4.
   - The engine installs its encoder and commit hooks the first time a site asks for it
     (`Engine::init`, `executor.mm:478`), and they stay for the life of the process.
   - `scripts/bench/replay/hook_cost.py` times a one-op `mx.eval`: 148.6 and 150.8 µs with
     the hooks, against 141.7 and 147.9 µs without. That is four processes, each the median
     of seven blocks of 2,000. The hooks cost about 5 µs per command buffer.
-  - At the trace's 16.6 command buffers per one-token step, that is about 0.1 ms per token.
-    The rest of the difference is not explained. With one round, always engine-on first,
-    it cannot be told apart from the order.
-- **Round 1, not used,** ran each pair in reverse order at load 16.6–21.1. It kept round 0's
-  signs for MTP3 and block-8, apart from one 22.5K block-8 request. On the three one-token
-  pairs it has, on and off were within 0.25 ms. A replicate
-  round at load at most 8 would settle the one-token question; production runs the
-  engine on.
+  - At the trace's 16.6 command buffers per one-token step, that is about 0.1 ms per token,
+    a third of the mean difference.
+- **Output text.** One-token and block-8 text was the same with the engine on and off in
+  every pair of both rounds. MTP3 text differed in 4 of 7 requests in each round, but it is
+  not repeatable with either setting: between round 0, the default-wired round and the
+  replicate, 1–4 of the 7 MTP3 requests changed text with the same setting. The port's
+  text was the same in both of its rounds in all three modes.
 - **First token:** prefill is not replayed. Cold first-token times differ between the arms
   by up to 0.6 s, with no consistent direction.
 
-**Rust against Python,** ms per token. Python is its round 0. Rust is the median of its two
-rounds, which differ by under 2%, apart from 22.5K one-token (18.1–19.7); block-8 at 1.5K
-is round 1 alone.
+**Rust against Python,** ms per token. Python is the mean of its two rounds. Rust is the
+median of its two rounds, which differ by under 2%, apart from 22.5K one-token (18.1–19.7);
+block-8 at 1.5K is round 1 alone.
 
 | | Python off | Python on | Rust | Rust against off | Acceptance, Python / Rust |
 |---|---:|---:|---:|---:|---|
-| MTP3, 1.5K steady | 7.41 | 6.24 | 10.80 | +46% | 0.56 / 0.58 |
-| MTP3, 8K steady | 7.33 | 6.69 | 11.59 | +58% | 0.62 / 0.62 |
-| Block-8, 1.5K steady | 5.59 | 5.19 | 7.65 | +37% | 0.50 / 0.58 |
-| Block-8, 8K steady | 6.42 | 5.87 | 10.89 | +70% | 0.44 / 0.43 |
-| One-token, short | 13.57 | 14.71 | 16.31 | +20% | |
-| One-token, 8K warm | 14.98 | 15.43 | 17.33 | +16% | |
-| One-token, 22.5K warm | 15.99 | 16.46 | 18.92 | +18% | |
+| MTP3, 1.5K steady | 7.36 | 6.15 | 10.80 | +47% | 0.56 / 0.58 |
+| MTP3, 8K steady | 7.31 | 6.62 | 11.59 | +59% | 0.61 / 0.62 |
+| Block-8, 1.5K steady | 5.56 | 5.16 | 7.65 | +38% | 0.50 / 0.58 |
+| Block-8, 8K steady | 6.33 | 5.84 | 10.89 | +72% | 0.44 / 0.43 |
+| One-token, short | 13.50 | 14.20 | 16.31 | +21% | |
+| One-token, 8K warm | 14.86 | 15.02 | 17.33 | +17% | |
+| One-token, 22.5K warm | 15.82 | 15.96 | 18.92 | +20% | |
 
 - **This gap is what is left after item 6.** `cc06420d` already has item 6's single-launch
   verify, which cut 18% (MTP3) and 27% (block-8) per token from `ed98b00b` on the short
@@ -2327,27 +2346,29 @@ How the traces were taken:
 - The requests: the short prompt and the 8K prompt, cold, warm and steady, at 128 tokens.
 - Traced runs are slower: Rust's by 2–4 ms per token at 8K (samply and the trace),
   Python's by up to 1 ms. So the table takes each round's time from the untraced runs.
-- Load: the 8K requests the table uses ran at 4.8–7.9 in six traces. Rust's MTP3 trace ran at
-  18.9–20.1, while the reindex peaked at about 440% CPU, so it is over the rule. Its values
-  are shown marked † and not used.
-  - Its command buffers per round are fixed by the graph.
-  - Its GPU busy held at 26.2–26.3 ms a round across three requests whose traced round grew
-    from 37.0 to 40.2 ms. Its host split and gaps are load-bound.
+- Load: the 8K requests the table uses ran at 4.8–7.9 in six traces, and at 5.2–5.5 in
+  Rust's MTP3 trace.
+  - That trace was taken twice. The first, at 01:43, ran at 18.9–20.1 beside the reindex and
+    is not used. The second, at 05:49 with the replicate, is the one used.
+  - The first one's GPU busy (26.2–26.3 ms a round) was within 3% of the second's
+    (25.4–25.6), with the same command buffers. Its host split and gaps were longer.
 
 How the table is computed:
 - A round's time is the untraced ms per token, times the tokens per round. Tokens per round
   comes from the server's verify-round count; both arms write the same text.
 - GPU busy is the union of the server's command buffers in the trace.
 - GPU idle is the round's time less GPU busy.
+- Python's columns use round 0's untraced times. Averaging in the replicate moves its
+  rounds by 0.41 ms or less.
 
 Per verify round at 8K steady (one-token: per token at 8K warm), in ms:
 
 | | Python off | Python on | Rust |
 |---|---:|---:|---:|
 | MTP3 round | 20.3 | 18.5 | 32.8 |
-| GPU busy | 15.9 | 15.7 | 26.2 † |
-| GPU idle | 4.4 (22%) | 2.8 (15%) | 6.6 (20%) † |
-| Command buffers a round | 20.5 | 37.6 | 230 † |
+| GPU busy | 15.9 | 15.7 | 25.4 |
+| GPU idle | 4.4 (22%) | 2.8 (15%) | 7.4 (23%) |
+| Command buffers a round | 20.5 | 37.6 | 230 |
 | Block-8 round | 25.6 | 23.4 | 43.4 |
 | GPU busy | 22.3 | 22.0 | 34.3 |
 | GPU idle | 3.2 (13%) | 1.3 (6%) | 9.1 (21%) |
@@ -2358,8 +2379,8 @@ Per verify round at 8K steady (one-token: per token at 8K warm), in ms:
 | Command buffers a step | 16.6 | 16.6 | 176 |
 
 - **On the short prompt** the same split gives:
-  - Rust's GPU idle: 3.5 ms (21%) of a one-token step. Its MTP3 and block-8 short requests
-    were traced above load 8.
+  - Rust's GPU idle: 3.5 ms (21%) of a one-token step and 8.6 ms (27%) of an MTP3 round.
+    Its block-8 short request was traced above load 8.
   - Python's with the engine off: 4.3 ms (22%) of an MTP3 round, 4.6 ms (18%) of a block-8
     round and 3.9 ms (28%) of a one-token step.
 - **Rust's engine thread per block-8 round at 8K** (samply, in a traced round of 46.8 ms, at
@@ -2370,7 +2391,7 @@ Per verify round at 8K steady (one-token: per token at 8K warm), in ms:
   - the trace's own instrumentation (`__kdebug_trace64`): 7.7 ms;
   - waiting on the GPU (`mlx::core::Event::wait`, inside `eval` or `async_eval`): 8.2 ms.
 - **The same split for one-token** (load 4.8) is 12.5, 2.1, 0, 4.2 and 1.8 ms of 20.5. MTP3's
-  (†, load 19–20) is 20.9, 5.7, 1.9, 6.3 and 5.4 ms of 40.2.
+  (load 5.2) is 16.7, 5.0, 1.5, 6.6 and 5.3 ms of 35.0.
 
 **The answer to item 13's question.**
 
@@ -2378,12 +2399,12 @@ Per verify round at 8K steady (one-token: per token at 8K warm), in ms:
    longer than Python's (engine off) by:
    - 12.0 ms per block-8 round: 67% of the 17.8 ms difference;
    - 3.3 ms per one-token step, more than the whole 2.3 ms difference;
-   - for MTP3 (†), 10.3 ms of 12.5 (82%), which agrees but is not used.
+   - 9.5 ms per MTP3 round: 76% of the 12.5 ms difference.
 
    A replay re-issues the same kernels, so it does not touch this. The kernels and fusions
    of items 7–11 do.
-2. **A replay's ceiling is the GPU's idle time:** 9.1 ms (21%) of a block-8 round at 8K and
-   3.5 ms (20%) of a one-token step (MTP3, †: 6.6 ms, 20%).
+2. **A replay's ceiling is the GPU's idle time:** 9.1 ms (21%) of a block-8 round at 8K,
+   7.4 ms (23%) of an MTP3 round and 3.5 ms (20%) of a one-token step.
    - Python's replay removes 1.6–1.9 ms of its round's idle, plus 0.2–0.3 ms of GPU time.
    - The same saving in Rust would be 5–6% of a round.
 3. **Rust's host work is about as long as its GPU work.**
@@ -2400,7 +2421,7 @@ Per verify round at 8K steady (one-token: per token at 8K warm), in ms:
      most.
 4. **Rust commits eight to eleven times as many command buffers as Python with the engine
    off:** 249 per block-8 round against 29.8, 176 per one-token step against 16.6, and 230
-   per MTP3 round (†; the count is fixed by the graph) against 20.5.
+   per MTP3 round against 20.5.
    - Python lifts MLX's 50 MiB per-buffer size rule inside decode
      (`mtplx/engine/buffer_limits.py`, `native/engine/limits.mm`); both arms here have it
      lifted.
@@ -2570,6 +2591,9 @@ barrier, a write past a window.
 - Model: the parity cases give the reference token ids in one-token, MTP3 and block-8
   decoding with replay forced on, and a replayed-round counter (Python's `native_round_pct`) must
   read near 100% on those runs, so the gate cannot pass with nothing replayed.
+  - The reference is never Python's MTP3 text, which changes from run to run with the
+    same setting (§7). With row-stable verify the port's MTP3 and block-8 output is its
+    one-token output, and its text was the same in both rounds here.
 - The first version replays MLX's recorded barriers exactly; fewer barriers come after,
   each as its own measured step under §7's protocol.
 
