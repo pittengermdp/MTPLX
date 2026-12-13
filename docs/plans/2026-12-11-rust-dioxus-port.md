@@ -347,9 +347,25 @@ own switch.
    `MTPLX_WIRED_LIMIT_BYTES=0`, which bring back the old idle behaviour. On 2026-12-12
    phase 4's window saw one test copy beside MP-M5's production make production trim its
    cache (`pressure_trim`, level 4), idle, at 35–38% free memory with swap nearly full.
-   Not yet run live (deferred for that pressure): the window from ready (`09c8ba4c`),
-   the keepalive's expiry, and the live contract check and concurrency with the warm-up
-   on. Unit tests cover the expiry (`next_job_stops_beating_when_the_attentive_window_ends`).
+   The deferred live checks ran on 2026-12-12 in one window under the MP-M5 test rules
+   (20:34–20:39, production idle). Each build loaded a fresh copy with
+   `MTPLX_GPU_KEEPALIVE_ATTENTIVE_S=20`, waited 10 s after ready with no request, sent the
+   2,500-token text, and sampled wired memory every few seconds:
+   - From ready: `42a8b40a` alone let wired memory fall from 42.9 to the 7.7 GiB baseline
+     within 2 s of ready, and its first request took 2.45 s to the first token. The
+     current build (with `09c8ba4c`) held 42.7–42.9 GiB through the 10 s and answered in
+     1.31 s.
+   - Expiry: after the request both builds held about 46 GiB for 20 s and were back at
+     7.5–7.8 GiB by 25 s, so the keepalive parks when its window ends. Unit tests cover it
+     too (`next_job_stops_beating_when_the_attentive_window_ends`).
+   - With the warm-up on, and the keepalive and wired limit off as for any test copy, the
+     live contract check matched 30 of 30 cases and the admin-route check passed 7 of 7
+     steps. Tokens equaled the references on the long (4K, 8K, 22.5K) and short cases in
+     one-token, MTP3 and block-8 decoding. Under concurrency (one-token, MTP3, and with the
+     session bank on) every request got its solo tokens. That build also merged
+     bank-admin's `fee8e08a`.
+
+   Production served no request during the window and logged only idle trims.
 6. **Row-stable affine `qmv` for greedy verify** (Python's `mtplx_row_stable_affine_qmv`,
    `mtplx/row_stable_verify.py`). It decides whether speculation pays. At ea7e34f0 the
    port's MTP depth 3 decoded at 21.4 ms a token and block width 8 at 22.3, both slower
@@ -443,7 +459,7 @@ Item 3 is built in both halves, prefill (`c8a38ea7`) and decode (`c8be05aa`), ea
 behind its own switch and on by default. §7's cold-gather bench puts the decode hint at
 about 10× on a cold gather: 3.68 against 0.37 ms for one step's 16 rows. Items 4 and 5
 are built (`42a8b40a`, with `09c8ba4c` and `711445ed`): they take away the fixed costs a
-fresh process and an idle server paid; item 5 lists the live checks still to run. The work
+fresh process and an idle server paid, and item 5's live checks passed (2026-12-12). The work
 goes on with item 6 and item 10 (exact on M5, so it needs no KL gate there and can land
 beside item 6), then items 1, 2, 7–9 and 11. Item 12's primitives land with the lanes
 that use them, and item 13's measurements come before any replay port. Live runs follow
