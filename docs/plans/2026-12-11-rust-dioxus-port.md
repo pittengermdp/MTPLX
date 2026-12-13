@@ -1401,6 +1401,84 @@ arm and the port in 2,048-row ones unless the chunk column says otherwise):
   0.14 s for the 8-tile score variant at 16K tokens. Python's first 4K run of the same
   layer took 4.2 s on its lanes.
 
+**On the real model.** The Quality pack on MP-M5 beside production, under the load lock,
+binary 0bdc84d7. Prompts are the ledger cases of 4,131, 8,224 and 22,577 tokens; 64
+greedy tokens.
+
+- **Token parity.**
+  - The lanes against Python's lane (`stock.env` then `qsa-lanes.env`): 3 of 3 identical.
+  - The same with MTP depth 3: 3 of 3 (acceptance 58.2%, 121 of 208).
+  - The oracle (both switches 0) against Python's stock arm: 3 of 3.
+  - Short prompts with the lanes against `py-stock-128.json`: 3 of 3.
+  - Python's own lane changes the greedy tokens against its stock arm at 8K and 22.5K
+    (not at 4K); the port reproduces each Python arm.
+- **Concurrency.** Four mixed requests 50 ms apart, the lanes on: every request gets its
+  solo tokens, plain and with MTP depth 3.
+- **KL.** Every comparison is teacher-forced against the oracle's log-probs, prefilling
+  in 2,048-row chunks, with two references beside the lane: the oracle against itself (a
+  control) and the oracle with nothing changed but its masked SDPA run in float32 (a more
+  exact oracle: the floor any change to attention arithmetic meets).
+
+  | Positions | Count | Lane | Float32 oracle (floor) | Control |
+  |---|---|---|---|---|
+  | Prompt rows of the ledger prompts (§4.2's gate): every third row from 2,048, and chunk ends | 9,606 | mean KL 0.693, top-1 77.97% | 0.682, 77.55% | 0, 100% |
+  | Decode, Python stock's 64-token continuation of each ledger prompt | 192 | 1.58e-3, 190 of 192 | 1.35e-3, 189 of 192 | 0, all |
+  | Decode, the ledger prompts' own text after a 4,096, 6,144 or 12,288-token prefix | 12,401 | 0.675, 77.95% | 0.697, 78.00% | 0, 100% |
+  | Decode, natural text after a 6,144 or 12,288-token prefix | 12,367 | 1.024e-2, 96.22% | 1.023e-2, 96.26% | 0, 100% |
+
+  - **The harness is sound.** Every control is exactly 0. On prompt rows the first 2,048
+    rows run the same code in both arms (the lane serves no row there), and their KL is
+    exactly 0 on all 2,052 sampled rows. The ledger's decode dump ran without the 2 GiB
+    MLX cache cap its compares ran with, so its 0 also shows the cap changes nothing.
+  - **The ledger prompts are a stress case.** They are synthetic records of random ids
+    ("amber-776: record 00083: orchid-2080."), unpredictable by construction: every arm
+    is right on the text 28 to 31% of the time, at about 2.7 nats of entropy, among
+    near-ties that any perturbation flips. There the lane and the floor sit at 0.7 nats,
+    on prompt rows and at decode positions alike.
+    - On prompt rows the KL is flat from the first row of every sparse chunk, 0.54 to
+      0.83 in each 512-row quarter, and far lower at chunk-end rows (0.005, 0.18 and 0.20
+      by prompt).
+    - At decode positions it does not decay with distance from the prefix: 0.745 over
+      the first 512, 0.668 after.
+    - Python stock's own continuation is low-entropy text where every arm agrees, hence
+      the 192 positions' small KL. It is no gate.
+  - **Natural text** is the plan's prose (three `docs/plans` files besides this one and
+    the README files) interleaved with Rust and Python source (`qsa.rs`, `gdn.rs`,
+    `scheduler.rs`, `attention_math.py`, `block_attention.py`, `cache_state.py`) in
+    pieces of about 1,500 tokens, tokenized by the pack's own tokenizer, 8,224 and 22,577
+    tokens long:
+    - The lane sits on the floor. Mean KL by prompt is 8.25e-3 and 1.064e-2 (floor
+      7.20e-3 and 1.085e-2); over the first 512 positions 1.23e-2 (floor 1.20e-2), after
+      them 1.006e-2 (1.007e-2).
+    - Top-1 against the oracle: 11,900 of 12,367 against the floor's 11,905. Each arm
+      disagrees with the oracle about 465 times, so the 5 are noise (about ±30).
+    - Right on the text: the lane 75.80%, the floor 75.76%, the oracle 75.69%.
+  - **The absolute gate cannot be met at these lengths by any arm.** §4.2 asks mean KL ≤
+    0.002 and top-1 ≥ 98.5%; the more exact oracle gives 0.0102 and 96.26% on natural
+    text. Past 2,048 tokens any change to attention arithmetic moves this model about
+    0.01 nats on natural text and 0.7 on the stress case: QSA's discrete block
+    selection, re-chosen at every row and decode step, amplifies it. Python's lane does
+    the same against its stock arm, changing the greedy tokens at 8K and 22.5K, and
+    Python production runs that lane.
+  - **No-model probes at production geometry** (2,048 rows at 2,048 and at 20,480
+    tokens, a cache exactly as long as the context):
+    - The selection is causal and per row. No selected block is past a row's visible
+      blocks, and every row's 512 equal an exact float32 top-512 of the same scores.
+    - No row sees the next token, even with each row's query aimed at that token's key.
+    - Over the same selection, the lane's attention is within 8.3e-4 (mean) of float32
+      SDPA. MLX's bf16 SDPA, the oracle's, is within 6.9e-3.
+  - **Two gates, side by side; the user decides which stands.**
+    - The plan's gate, §4.2 on prompt rows: the lane fails it (0.693, 77.97%), and so
+      does every arm, the float32 oracle included (0.682, 77.55%).
+    - The proposed gate, decode positions on natural text, at least 8,192 of them: the
+      lane's mean KL at most 1.5 times the float32 oracle's (measured 1.00 times), its
+      top-1 within 0.25 points of the floor's (measured 0.04 below), and its accuracy on
+      the text no worse than the oracle's (0.11 points better). The ledger's decode gate
+      is reported beside it as the stress case (0.97 times the floor). The lane passes.
+    - Recommendation: the proposed gate. It is measured where users are served,
+      against a floor any exact change meets, and the plan's gate fails a more exact
+      oracle.
+
 ## 5e. Phase 4 design
 
 ### Exact restores only where a cold prefill ends a forward
