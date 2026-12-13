@@ -54,8 +54,9 @@ Gates and guard:
 - While a unit runs: any new production event, or under 25% free memory, unloads the copy at
   once; the unit is void and runs again in a later window.
 
-Results go to `<out>/results.jsonl`, one row per request, and `<out>/units.jsonl`, one row
-per unit (done or void). A unit already done is skipped, so the run resumes after a stop.
+Results go to `<out>/results.jsonl`, one row per request of a unit that finished (a void
+unit's requests are only in the log), and `<out>/units.jsonl`, one row per unit (done or
+void). A unit already done is skipped, so the run resumes after a stop.
 
 `--trace` runs each unit once more for profiles instead of timing: the Rust server under
 `samply`, and a Metal System Trace (`xctrace --attach`) over a short request set; the
