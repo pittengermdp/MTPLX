@@ -233,6 +233,9 @@ own switch.
    and −0.15 ms per 8-row verify on M5, −0.45 ms on M2 fp16. No gain at 1-row decode on
    either Mac. rms_rel 2e-5 against the stock recurrence.
    - **Built with item 2**, which owns their shared dispatch: its notes below cover both.
+     **Off by default.** On natural text past the first chunk it misses the noise-floor
+     gate's top-1 clause against the plus nudge, where WY-NAX alone passes on the same
+     prefixes (item 2's record). `MTPLX_QWEN4_GDN_WIDE=1` turns it on.
 2. **Chunked-WY GDN recurrence on NAX**, for prefill chunks of 512 rows or more, M5 only.
    +7–10% per chunk, and it makes a 4,096-row chunk worth it. rms_rel 1.2e-3. It needs
    no C++: Python launches it as two `mx.fast.metal_kernel` calls
@@ -293,14 +296,16 @@ own switch.
        chunk. A verify forward captures, and its commit replays the stock kernel over
        the kept rows, so a capturing forward must run the stock kernel. On NAX, T ≥ 256
        runs WY-NAX, 128 ≤ T runs `wide`, and anything shorter runs stock.
-       - `MTPLX_QWEN4_GDN_WY_NAX` and `MTPLX_QWEN4_GDN_WIDE` are on by default on NAX and
-         read per forward. Unlike Python's switches, each turns off only its own lane.
+       - `MTPLX_QWEN4_GDN_WY_NAX` and `MTPLX_QWEN4_GDN_WIDE` are read per forward. Unlike
+         Python's switches, each turns off only its own lane. On NAX, WY-NAX is on by
+         default and `wide` is off since its gate (below).
        - Each lane gets Python's first-use check per geometry, with Python's bounds,
          latched for the process; a failure leaves that geometry on the stock kernel.
        - Verify and decode forwards are unchanged.
    - **Built** (2026-12-12, `fa30d25b` with the fix `7a51ae98`, branch
      `feat/rust-port-gdn-recurrence`; switches `MTPLX_QWEN4_GDN_WY_NAX` and
-     `MTPLX_QWEN4_GDN_WIDE`, both on by default on NAX). Both
+     `MTPLX_QWEN4_GDN_WIDE`; on NAX, WY-NAX is on by default and `wide` is off since the
+     noise-floor gate). Both
      lanes are `fast::MetalKernel` launches of Python's Metal source, byte for byte
      (`crates/mtplx-qwen4/src/recurrence/`), with Python's grids, threadgroups and template
      arguments; WY-NAX runs on the log-space gates (`mtplx_mlx::gated_delta_log_g`, compiled
@@ -401,6 +406,67 @@ own switch.
          3 identical to Python's stock arm. Verify after a `wide` prefill (wide-body):
          MTP3's verify forward against the one-token forwards of the same tokens, 4 of 4
          rows exact, logits max |d| 0.
+     - *The noise-floor gate past the first chunk* (MP-M5, 2026-12-13, the lanes of
+       `6d9672c1`; the rule is "The KL gate past the first chunk" in this section).
+       QSA's KL harness (item 7) ran on its natural-text prompts: plan prose
+       interleaved with Rust and Python source, nat-8k and nat-22k. Each prefix is
+       prefilled in 2,048-row chunks, and then every later token is teacher-forced.
+       Each decode position is compared over the whole vocabulary with stock's
+       log-probs, and MLX's buffer cache is capped at 2 GiB. Stock's recurrence
+       already computes in float32, so the floor is the ±2^-20 nudge to stock's
+       keys, both signs, on exactly the forwards a lane would serve. Each gate run
+       loaded five arms against one stock dump; stock against itself gave KL 0 and
+       100% top-1 both times. The floor's own two signs differ by 0.22 and 0.30
+       points of top-1 on the two pairs of prefixes, close to the gate's 0.25.
+       - *WY-NAX: passes against both signs* (07:33–07:55). Prefixes of 6,144 and
+         12,288 tokens are whole chunks, so WY-NAX served all 270 prefill calls
+         (9 chunks × 30 layers) and `wide` had none to serve. 12,367 positions.
+
+         | arm, against stock | mean KL | top-1 | next-token accuracy on the text |
+         |---|---|---|---|
+         | lanes | 1.237e-2 | 95.80% | 75.78% |
+         | nudge + | 1.262e-2 | 95.75% | 75.96% |
+         | nudge − | 1.208e-2 | 95.97% | 75.94% |
+         | stock | — | — | 75.69% |
+
+         - Mean KL: 0.98× the plus floor and 1.02× the minus floor (the gate
+           allows 1.5×).
+         - Top-1: 0.05 points above the plus floor and 0.17 below the minus floor,
+           within the gate's 0.25.
+         - Accuracy on the text: 0.09 points above stock's.
+       - *`wide`: fails on top-1 against the plus sign* (08:36–08:55). Prefixes of
+         6,344 and 12,488 tokens end in a 200-row chunk, which `wide` served (60
+         calls, its check passed); WY-NAX served the 270 full chunks before it.
+         11,967 positions.
+
+         | arm, against stock | mean KL | top-1 | next-token accuracy on the text |
+         |---|---|---|---|
+         | lanes | 1.261e-2 | 95.63% | 76.11% |
+         | WY-NAX alone (10:00, one more load) | 1.177e-2 | 95.94% | 76.13% |
+         | nudge + | 1.181e-2 | 96.04% | 76.22% |
+         | nudge − | 1.214e-2 | 95.74% | 76.17% |
+         | stock | — | — | 76.11% |
+
+         - Mean KL: 1.07× and 1.04× the floors, which passes.
+         - Accuracy on the text: equal to stock's, which passes.
+         - Top-1: 0.41 points below the plus floor, which fails the 0.25 bound,
+           and 0.11 below the minus floor.
+         - The shortfall is `wide`'s. With `MTPLX_QWEN4_GDN_WIDE=0`, against the
+           same stock dump, WY-NAX alone passes: KL 1.00× and 0.97× the floors, and
+           top-1 0.10 points below the plus floor and 0.20 above the minus floor.
+         - Adding `wide` on the two 200-row tails costs 0.31 points of top-1. It
+           gains 0.26 on the 6,344 prefix and loses 0.42 on the 12,488 one. That is
+           about one sign-to-sign spread of the floor here (0.30), but the rule
+           decides, so `wide` is now off by default (below).
+       - Beside the gate, the absolute bounds miss in every arm, the nudges
+         included, as the rule expects past the first chunk: about 1.2e-2 nats
+         against 0.002, and about 96% against 98.5%.
+       - The first chunk meets the rule by identical tokens. 4K and wide-body give
+         64 of 64 against stock, and no lane runs on the 3 short cases.
+         wide-body's step-0 KL of 0.58 is a rounding-sensitive row: the minus
+         nudge moves the same row by 0.27.
+       - The prompt-row KL was not measured for these lanes. The ledger cases are
+         the parity table above.
      - *Speed* (the same window, 3 rounds in a rotated order, load 3.5–5, all three arms
        with the same caps; `scripts/bench/qwen4_port/bench_port_fixes.py`, per-chunk
        `engine.prefill` spans). The lanes' gain is smaller than this window's
@@ -429,13 +495,18 @@ own switch.
          is a decision of its own.
        - Decode runs the stock kernel in every arm: medians of 15.0–18.5 ms per token,
          the high ones in the slow rounds.
-     - *Default.* Both lanes stay on by default on NAX, which is what Python serves on
-       MP-M5, token for token and logit for logit. That is the user's call: the lanes do
-       not meet 0.002 against the stock arm (mean 4.38e-3, step 0 up to 0.577). The same
-       drift ships in Python today, and a rounding-level nudge of the stock kernel gives
-       1.9e-3 to 4.5e-3 on the same cases, so 0.002 against stock is below these cases'
-       own rounding floor. `MTPLX_QWEN4_GDN_WY_NAX=0` and `MTPLX_QWEN4_GDN_WIDE=0` give
-       the stock arm.
+     - *Default.* On NAX, WY-NAX is on by default, as Python serves it on MP-M5. It
+       passes the noise-floor gate past the first chunk that the user adopted.
+       - `wide` is off by default, although Python serves it. With it, the lanes miss
+         that gate's top-1 clause against the plus nudge by 0.16 points beyond the
+         bound, and WY-NAX alone passes on the same prefixes.
+       - So the port's default differs from Python's production on prefill chunks of
+         128–255 rows. The exact match, token for token and logit for logit, is with
+         `gdn-recurrence.env`, which sets `MTPLX_QWEN4_GDN_WIDE=1`.
+       - Neither lane meets 0.002 against the stock arm on the parity cases (mean
+         4.38e-3 with both on, step 0 up to 0.577). That bound is below those cases' own
+         rounding floor, 1.9e-3 to 4.5e-3.
+       - `MTPLX_QWEN4_GDN_WY_NAX=0` gives the stock arm.
      - *Not done.* The engine could tell the model what kind of forward it runs, instead of
        the model reading it from `batch == 1 && !capture`. That needs `mtp.rs`, `block.rs`
        and `lane.rs`, which other tracks are editing; no forward is misclassified today
