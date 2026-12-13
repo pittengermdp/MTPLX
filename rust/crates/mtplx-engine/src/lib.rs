@@ -30,6 +30,12 @@ pub use handle::{
 pub use lane::{DecodeBatching, Lane, LaneMode, RoundOutcome};
 pub use mtp::SpecStats;
 pub use mtplx_bank::{Identity, MissReason};
+/// The GDN recurrence lanes' first-use verdicts and the forwards each lane
+/// has served, on the calling thread (the engine's owner thread runs them).
+pub use mtplx_qwen4::recurrence::{
+    RecurrenceStats, Verdict as RecurrenceVerdict, stats as recurrence_stats,
+    verdicts as recurrence_verdicts,
+};
 pub use sampling::{Sampler, SamplingParams};
 pub use scheduler::Priority;
 pub use ssd::{SsdAdmin, SsdArchived, SsdDescription, SsdOptions, SsdStats};
@@ -132,6 +138,10 @@ pub struct TopLogits {
     pub top_ids: Vec<i64>,
     /// Their logits as float32.
     pub top_logits: Vec<f32>,
+    /// The row's logsumexp, so that `top_logits - logsumexp` are the five
+    /// log-probabilities (`compare_kl.py`). Python's traces leave it out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub logsumexp: Option<f32>,
 }
 
 /// The limits of one generation.
@@ -217,6 +227,22 @@ impl Engine {
         // Decode steps and verifies ask for their table rows before the
         // forward gathers them; `MTPLX_QWEN4_PLE_DECODE_PREFETCH=0` turns it off.
         model.set_decode_prefetch(switch_on("MTPLX_QWEN4_PLE_DECODE_PREFETCH"));
+        // The chunked-WY recurrence lane's first-use check, at load rather
+        // than in the first long prompt's time to first token, as Python's
+        // prefill warm-up runs it (`wide` is checked on its first forward). A failed check, or a warm-up that cannot run,
+        // leaves the stock kernel serving; it does not fail the load.
+        match model.warm_recurrence() {
+            Ok(verdicts) => {
+                for verdict in verdicts {
+                    if verdict.passed {
+                        tracing::info!("{verdict}");
+                    } else {
+                        tracing::warn!("{verdict}");
+                    }
+                }
+            }
+            Err(error) => tracing::warn!(%error, "the GDN recurrence warm-up failed"),
+        }
         let stop_ids = default_stop_ids(pack, &tokenizer)?;
         let model_max = usize::try_from(model.config().text.max_position_embeddings).unwrap_or(0);
         let context_limit = context_limit_from(
@@ -438,8 +464,8 @@ pub(crate) fn top_logits(logits: &Array) -> Result<TopLogits> {
     let order = argsort_axis(&last.negative()?, -1)?;
     let mut top_ids = Vec::with_capacity(5);
     let mut top = Vec::with_capacity(5);
-    order.eval()?;
-    last.eval()?;
+    let logsumexp = last.logsumexp_axis(-1, false)?;
+    mtplx_mlx::mlx_rs::transforms::eval([&order, &last, &logsumexp])?;
     let order_values: &[u32] = order.as_slice();
     let logit_values: &[f32] = last.as_slice();
     for &id in order_values.iter().take(5) {
@@ -450,6 +476,7 @@ pub(crate) fn top_logits(logits: &Array) -> Result<TopLogits> {
     Ok(TopLogits {
         top_ids,
         top_logits: top,
+        logsumexp: logsumexp.try_item_exact::<f32>().ok(),
     })
 }
 

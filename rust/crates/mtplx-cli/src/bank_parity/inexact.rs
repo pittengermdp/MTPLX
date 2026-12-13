@@ -620,6 +620,7 @@ mod tests {
         TopLogits {
             top_ids: (0..).take(logits.len()).collect(),
             top_logits: logits.to_vec(),
+            logsumexp: None,
         }
     }
 

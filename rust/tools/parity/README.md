@@ -20,6 +20,9 @@ does and compare the Rust port with it.
 | `qsa_lanes_ref.py` | Runs Python's sparse prefill lane (four Metal kernels) on seeded inputs and writes `qsa-lanes-ref.json`: each kernel's source digests and each stage's output digests, for `cargo test -p mtplx-qwen4 qsa_lanes`. Needs a tensor-unit GPU (M5), no model. |
 | `qsa-lanes-ref.json` | What `qsa_lanes_ref.py` recorded on MP-M5. |
 | `bank_reasons.py` | Runs a scripted multi-turn conversation against a server and records what its session bank did each turn (hit, miss reason, session source); `--compare` lines the Python server's record up with the Rust port's. |
+| `gdn_recurrence_ref.py` | Records Python's GDN recurrence lanes (chunked-WY on NAX and `wide`) on seeded inputs: kernel source digests and input, gate and output digests, written to `gdn-recurrence-ref.json` for `cargo test -p mtplx-qwen4 recurrence`. Needs an M5; loads no model. |
+| `gdn-recurrence.env` | Sourced after `stock.env`: turns on the GDN recurrence lanes on both sides (Python's production lanes and the port's). |
+| `compare_kl.py` | KL divergence (a lower bound over the shared top five plus the rest) and top-1 agreement between two traced Rust runs of the same cases, over the steps where both still share their context: the gate of a lane that changes rounding. |
 
 The Rust side is `mtplx-rs parity` (run the cases, write results) and
 `mtplx-rs compare` (report identical tokens, the first divergence and its logit
@@ -299,6 +302,75 @@ The kernels are checked against Python's without a model:
 PYTHONPATH=$PWD "$PY" rust/tools/parity/qsa_lanes_ref.py   # rewrites qsa-lanes-ref.json
 (cd rust && cargo test -p mtplx-qwen4 qsa_lanes)
 ```
+
+## GDN recurrence lanes (phase 5 items 1 and 2)
+
+Python's production runs two recurrence kernels on a prefill chunk with no
+mask: the chunked-WY recurrence on NAX from 256 rows and the 32-column `wide`
+recurrence from 128 to 255 rows; a decode step, a verify forward and anything
+shorter run mlx-lm's stock kernel. The port launches the same Metal source
+(`crates/mtplx-qwen4/src/recurrence/`) with Python's grids and template
+arguments. `stock.env` turns both sides' lanes off (`MTPLX_GDN_WIDE_RECURRENCE`
+and `MTPLX_GDN_CHUNKED_WY_NAX` for Python, `MTPLX_QWEN4_GDN_WY_NAX` and
+`MTPLX_QWEN4_GDN_WIDE` for the port); `gdn-recurrence.env` turns them on again.
+The port's switches are independent of each other, where Python's `wide`
+switch also turns WY-NAX off. The port's `wide` is off by default, where
+Python serves it: it has not passed the noise-floor gate past the first chunk
+(plan, phase 5 items 1 and 2), so the port's default runs WY-NAX alone and
+`gdn-recurrence.env` sets `MTPLX_QWEN4_GDN_WIDE=1` for Python's lanes arm.
+
+Kernel level: the port's outputs are Python's bits on recorded inputs. Record
+them on an M5 (no model, no lock; not during another holder's timing run),
+then run the tests:
+
+```bash
+PY="$HOME/Library/Application Support/MTPLX/runtime-venv/bin/python"
+PYTHONPATH=$PWD "$PY" rust/tools/parity/gdn_recurrence_ref.py
+(cd rust && cargo test -p mtplx-qwen4 recurrence)
+```
+
+The precompute kernel never writes the top-right 32x32 block of each 64x64
+`m_out` and `t_out` tile, so that block holds the buffer's earlier contents and
+both sides zero it before hashing. The scan never reads it: the tests fill it
+with NaN, both infinities and float16's largest value, and `y` and the state
+stay Python's bits.
+
+Model level: both lanes differ from the stock kernel by rounding (WY-NAX by
+about 1.2e-3 rms on its outputs, `wide` by about 2e-5), so the port's lanes arm
+is gated against its stock arm by KL and greedy agreement, and against
+Python's lanes arm (`stock.env` then `gdn-recurrence.env`) by token equality.
+Both sides' one-token traces carry each row's logsumexp, which `compare_kl.py`
+needs, so it also measures Python's own drift (`reference.py --trace` on each
+arm) and the two sides' traces can be compared logit for logit:
+
+```bash
+"$B" parity --pack "$P" --reference "$O/py-long.json" --out "$O/rs-stock.json" --trace
+set -a; . rust/tools/parity/gdn-recurrence.env; set +a
+"$B" parity --pack "$P" --reference "$O/py-long.json" --out "$O/rs-lanes.json" --trace
+python3 rust/tools/parity/compare_kl.py --stock "$O/rs-stock.json" --candidate "$O/rs-lanes.json"
+# Python's own drift, on the same cases
+... reference.py ... --trace --out "$O/py-stock-tr.json"        # stock.env
+... reference.py ... --trace --out "$O/py-lanes-tr.json"        # then gdn-recurrence.env
+python3 rust/tools/parity/compare_kl.py --stock "$O/py-stock-tr.json" --candidate "$O/py-lanes-tr.json"
+```
+
+No standard case reaches `wide` with 2,048-row chunks (the short cases have
+bodies under 128 rows, and the long cases end in tails of 35, 32 and 49 rows):
+the gate adds cases whose body or last chunk has 128 to 255 rows. Each lane's
+first-use check is logged in Python's words (WY-NAX's at load, `wide`'s on its
+first forward), for example
+`[gdn-chunked-wy-nax] on for ('mlx.core.bfloat16', ...): first 128 rows within
+1.2e-03 RMS (outputs) and 3.5e-04 (state) of the stock kernel`.
+
+The port's shipped default (`stock.env`, then `MTPLX_QWEN4_GDN_WY_NAX=1` with
+`wide` left at 0) has no Python arm of its own, because Python's
+`MTPLX_GDN_WIDE_RECURRENCE=0` turns off its whole dispatch, WY-NAX included.
+So it is compared with Python's lanes arm on the three long ledger cases only
+(ledger-4096, ledger-8192 and ledger-22528). There `wide` never serves: WY-NAX
+runs their 2,048-row chunks and stock runs their short tails, on both sides.
+So Python's lanes arm on those cases is exactly the WY-NAX-only arm.
+The cases with a 128–255-row chunk are compared with Python only with both
+lanes on.
 
 ## `causal` SDPA against the mask array (phase 5 item 9)
 
