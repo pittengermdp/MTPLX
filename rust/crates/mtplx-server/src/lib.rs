@@ -125,6 +125,22 @@ impl AppState {
         Self::build(pack, model_id, backend, false)
     }
 
+    /// [`AppState::with_backend`], for a backend that keeps a session bank: the
+    /// session admin routes answer from its [`Backend::bank`].
+    ///
+    /// # Errors
+    ///
+    /// As [`AppState::with_backend`].
+    pub fn with_banked_backend(
+        pack: &Path,
+        model_id: Option<String>,
+        backend: Arc<dyn Backend>,
+    ) -> Result<Arc<Self>, Error> {
+        let state = Self::build(pack, model_id, backend, true)?;
+        state.set_session_admin(Arc::new(admin::BankAdmin::new(&state)));
+        Ok(state)
+    }
+
     /// [`AppState::with_backend`], for a backend that keeps a session bank
     /// when `banked`.
     fn build(

@@ -9,10 +9,12 @@
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use mtplx_engine::{
-    EngineHandle, EngineStatus, Event, FinishReason, FirstLogprobs, Generation, Request,
-    SessionOutcome,
+    BankAnswer, BankCommand, BankEntryReport, BankLimits, BankReport, BankStats, EngineHandle,
+    EngineStatus, Event, FinishReason, FirstLogprobs, Generation, LastLookup, MlxCacheCleanup,
+    Request, SessionOutcome,
 };
 use serde_json::json;
 use tokenizers::Tokenizer;
@@ -32,6 +34,17 @@ pub trait Backend: Send + Sync {
 
     /// The pack's tokenizer.
     fn tokenizer(&self) -> &Arc<Tokenizer>;
+
+    /// Run a session bank command and wait at most `timeout` for its answer.
+    /// A backend without a session bank answers [`BankAnswer::NoBank`].
+    ///
+    /// # Errors
+    ///
+    /// As [`EngineHandle::bank`]: the engine thread is gone, or it did not
+    /// answer within `timeout`.
+    fn bank(&self, _command: BankCommand, _timeout: Duration) -> mtplx_engine::Result<BankAnswer> {
+        Ok(BankAnswer::NoBank)
+    }
 }
 
 impl Backend for EngineHandle {
@@ -45,6 +58,10 @@ impl Backend for EngineHandle {
 
     fn tokenizer(&self) -> &Arc<Tokenizer> {
         Self::tokenizer(self)
+    }
+
+    fn bank(&self, command: BankCommand, timeout: Duration) -> mtplx_engine::Result<BankAnswer> {
+        Self::bank(self, command, timeout)
     }
 }
 
@@ -82,6 +99,149 @@ impl Script {
     }
 }
 
+/// Bytes each token of a fake bank entry holds.
+const FAKE_BYTES_PER_TOKEN: u64 = 4096;
+
+/// A session bank a [`FakeBackend`] keeps: the entries its scripted turns
+/// committed, oldest first, and what the last lookup did.
+#[derive(Default)]
+struct FakeBank {
+    /// The entries it holds, oldest first.
+    entries: Vec<BankEntryReport>,
+    /// What the last recorded lookup did.
+    last_lookup: Option<LastLookup>,
+    /// Lookups that restored.
+    hits: u64,
+    /// Lookups that did not.
+    misses: u64,
+}
+
+impl FakeBank {
+    /// Record one finished request: the hit or miss it reports, and — when
+    /// the turn commits — the entry it leaves for its session, replacing
+    /// that session's earlier one.
+    fn record(
+        &mut self,
+        prompt: &[i64],
+        generated: usize,
+        outcome: &SessionOutcome,
+        commits: bool,
+    ) {
+        if outcome.hit {
+            self.hits += 1;
+        } else {
+            self.misses += 1;
+        }
+        let previous = self
+            .entries
+            .iter()
+            .find(|entry| entry.session_id.as_deref() == Some(outcome.session_id.as_str()));
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0.0, |elapsed| elapsed.as_secs_f64());
+        self.last_lookup = Some(LastLookup {
+            prompt_len: prompt.len(),
+            session_id: outcome.session_id.clone(),
+            hit: outcome.hit,
+            miss_reason: outcome.miss_reason.clone(),
+            cached_tokens: outcome.cached_tokens,
+            new_prefill_tokens: outcome.new_prefill_tokens,
+            source: outcome.source.clone(),
+            restore_seconds: outcome.restore_seconds,
+            best_session_id: previous.and_then(|entry| entry.session_id.clone()),
+            best_prefix_len: previous.map_or(0, |entry| entry.tokens),
+            common_prefix_tokens: outcome.cached_tokens,
+            divergence_at_token: None,
+            exact_prefix_match: outcome.hit,
+        });
+        if commits {
+            self.entries
+                .retain(|entry| entry.session_id.as_deref() != Some(outcome.session_id.as_str()));
+            let tokens = prompt.len() + generated;
+            self.entries.push(BankEntryReport {
+                session_id: Some(outcome.session_id.clone()),
+                tokens,
+                prompt_len: prompt.len(),
+                checkpoints: vec![prompt.len()],
+                bytes: u64::try_from(tokens).map_or(u64::MAX, |tokens| {
+                    tokens.saturating_mul(FAKE_BYTES_PER_TOKEN)
+                }),
+                created_unix_s: now,
+                last_access_unix_s: now,
+            });
+        }
+    }
+
+    /// The bank as the engine's report would show it: the entries newest
+    /// first, under budgets a fake engine runs under.
+    fn report(&self) -> BankReport {
+        let entries = self.entries.iter().rev().cloned().collect();
+        let stats = BankStats {
+            entries: self.entries.len(),
+            bytes: self.entries.iter().map(|entry| entry.bytes).sum(),
+            hits: self.hits,
+            misses: self.misses,
+            ..BankStats::default()
+        };
+        let limits = BankLimits {
+            max_entries: 64,
+            max_bytes: 1 << 34,
+            per_session_max_bytes: 1 << 32,
+            per_session_max_entries: 3,
+            idle_ttl_s: None,
+        };
+        BankReport {
+            stats,
+            limits,
+            entries,
+            last_lookup: self.last_lookup.clone(),
+            ssd_dir: None,
+            ssd_write_only: false,
+        }
+    }
+
+    /// Run one admin command against the fake bank, as an engine without an
+    /// SSD tier does: it lists, clears the RAM side and refuses the archive.
+    fn command(&mut self, command: BankCommand) -> BankAnswer {
+        match command {
+            BankCommand::Report => BankAnswer::Report {
+                report: Box::new(self.report()),
+                ssd: None,
+            },
+            BankCommand::ClearSession(session) => {
+                let removed = self
+                    .entries
+                    .iter()
+                    .filter(|entry| entry.session_id.as_deref() == Some(session.as_str()))
+                    .count();
+                self.entries
+                    .retain(|entry| entry.session_id.as_deref() != Some(session.as_str()));
+                BankAnswer::SessionCleared {
+                    ram_entries: removed,
+                    ssd_entries: None,
+                    ssd_writes_cancelled: 0,
+                    ssd_error: None,
+                }
+            }
+            BankCommand::ClearAll => {
+                let ram_entries = self.entries.len();
+                self.entries.clear();
+                BankAnswer::CacheCleared {
+                    ram_entries,
+                    ssd_writes_cancelled: 0,
+                    mlx_cache: MlxCacheCleanup {
+                        cleared: true,
+                        reason: "admin_cache_clear".to_owned(),
+                        live_decoding_count: 0,
+                        peak_memory_reset: true,
+                    },
+                }
+            }
+            BankCommand::ArchiveSsd => BankAnswer::Archived(Err("ssd_cache_disabled".to_owned())),
+        }
+    }
+}
+
 /// A backend that answers from scripts: each prompt's ids name the tokens it
 /// generates. A prompt without a script gets the fallback, or fails with a
 /// message naming its length, so a request the server encoded differently
@@ -92,6 +252,7 @@ pub struct FakeBackend {
     scripts: Mutex<HashMap<Vec<i64>, Script>>,
     fallback: Mutex<Option<Script>>,
     prompts: Mutex<Vec<Vec<i64>>>,
+    bank: Option<Arc<Mutex<FakeBank>>>,
 }
 
 impl FakeBackend {
@@ -114,6 +275,19 @@ impl FakeBackend {
             scripts: Mutex::new(HashMap::new()),
             fallback: Mutex::new(None),
             prompts: Mutex::new(Vec::new()),
+            bank: None,
+        }
+    }
+
+    /// A fake that keeps a session bank: a scripted turn that names a session
+    /// and ends at a stop or its budget commits one entry for that session,
+    /// and [`Backend::bank`] lists, clears and refuses the SSD archive as an
+    /// engine without an SSD tier does.
+    #[must_use]
+    pub fn banked(tokenizer: Arc<Tokenizer>, pack: &Path) -> Self {
+        Self {
+            bank: Some(Arc::default()),
+            ..Self::new(tokenizer, pack)
         }
     }
 
@@ -145,22 +319,37 @@ impl Backend for FakeBackend {
             .get(&request.prompt)
             .cloned()
             .or_else(|| lock(&self.fallback).clone());
-        std::thread::spawn(move || play(request, script));
+        let bank = self.bank.clone();
+        std::thread::spawn(move || play(request, script, bank));
         Ok(())
     }
 
     fn status(&self) -> EngineStatus {
-        self.status.clone()
+        let mut status = self.status.clone();
+        if let Some(bank) = &self.bank {
+            let report = lock(bank).report();
+            status.session_bank = Some(report.stats.clone());
+            status.bank_report = Some(report);
+        }
+        status
     }
 
     fn tokenizer(&self) -> &Arc<Tokenizer> {
         &self.tokenizer
     }
+
+    fn bank(&self, command: BankCommand, _timeout: Duration) -> mtplx_engine::Result<BankAnswer> {
+        self.bank.as_ref().map_or(Ok(BankAnswer::NoBank), |bank| {
+            Ok(lock(bank).command(command))
+        })
+    }
 }
 
 /// Feed `script` to `request`'s sink, as the engine would: one event per
 /// token, then `Done`; a cancelled request or a sink that went away ends it.
-fn play(mut request: Request, script: Option<Script>) {
+/// A request that names a session commits its turn to `bank` when the
+/// script's outcome and the finish reason say it does.
+fn play(mut request: Request, script: Option<Script>, bank: Option<Arc<Mutex<FakeBank>>>) {
     let Some(script) = script else {
         (request.sink)(Event::Failed(format!(
             "the fake backend has no script for this {}-token prompt",
@@ -181,6 +370,16 @@ fn play(mut request: Request, script: Option<Script>) {
         }
         tokens.push(token);
     }
+    if request.session.is_some()
+        && let (Some(bank), Some(outcome)) = (bank, script.session.as_ref())
+    {
+        lock(&bank).record(
+            &request.prompt,
+            tokens.len(),
+            outcome,
+            matches!(finish, FinishReason::Stop | FinishReason::Length),
+        );
+    }
     (request.sink)(Event::Done(Generation {
         tokens,
         finish_reason: finish,
@@ -199,4 +398,68 @@ fn play(mut request: Request, script: Option<Script>) {
             .flatten()
             .map(Box::new),
     }));
+}
+
+#[cfg(test)]
+mod tests {
+    use mtplx_engine::{BankAnswer, BankCommand, SessionOutcome};
+
+    use super::{FAKE_BYTES_PER_TOKEN, FakeBank};
+
+    /// The outcome of a request in session `id`, restoring from the bank when
+    /// `hit`.
+    fn outcome(id: &str, hit: bool) -> SessionOutcome {
+        SessionOutcome {
+            session_id: id.to_owned(),
+            session_source: "header.x-mtplx-session-id".to_owned(),
+            hit,
+            miss_reason: None,
+            cached_tokens: 2,
+            new_prefill_tokens: 1,
+            source: "ram".to_owned(),
+            restore_seconds: 0.01,
+            precision: None,
+        }
+    }
+
+    /// A scripted turn commits its session's entry, the report lists it newest
+    /// first, and the clears and the archive answer as an engine without an
+    /// SSD tier does.
+    #[test]
+    fn fake_bank_commits_lists_and_clears() {
+        let mut bank = FakeBank::default();
+        bank.record(&[1, 2, 3], 2, &outcome("a", false), true);
+        bank.record(&[7, 8], 1, &outcome("b", true), true);
+        let report = bank.report();
+        assert_eq!(report.entries.len(), 2);
+        assert_eq!(report.entries[0].session_id.as_deref(), Some("b"));
+        assert_eq!(report.stats.entries, 2);
+        assert_eq!(report.stats.hits, 1);
+        assert_eq!(report.stats.misses, 1);
+        assert_eq!(
+            report.stats.bytes,
+            5 * FAKE_BYTES_PER_TOKEN + 3 * FAKE_BYTES_PER_TOKEN
+        );
+        bank.record(&[1, 2, 3, 4, 5, 6], 1, &outcome("a", true), true);
+        let report = bank.report();
+        assert_eq!(report.entries.len(), 2);
+        let a = report
+            .entries
+            .iter()
+            .find(|entry| entry.session_id.as_deref() == Some("a"))
+            .expect("a's entry");
+        assert_eq!(a.tokens, 7);
+        assert!(matches!(
+            bank.command(BankCommand::ClearSession("a".to_owned())),
+            BankAnswer::SessionCleared { ram_entries: 1, .. }
+        ));
+        assert!(matches!(
+            bank.command(BankCommand::ClearAll),
+            BankAnswer::CacheCleared { ram_entries: 1, .. }
+        ));
+        assert_eq!(
+            bank.command(BankCommand::ArchiveSsd),
+            BankAnswer::Archived(Err("ssd_cache_disabled".to_owned()))
+        );
+    }
 }
