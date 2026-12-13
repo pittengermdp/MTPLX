@@ -4,10 +4,10 @@
 use std::path::Path;
 
 use mtplx_mlx::QuantizedLinear;
-use mtplx_mlx::mlx_rs::Array;
 use mtplx_mlx::mlx_rs::ops::indexing::{IndexOp, take_axis};
 use mtplx_mlx::mlx_rs::ops::{DequantizeOptions, concatenate, dequantize, tile};
 use mtplx_mlx::mlx_rs::transforms::{async_eval, eval};
+use mtplx_mlx::mlx_rs::{Array, Dtype};
 
 use crate::attention::{Attention, KvCache, Rope};
 use crate::block::{BlockDrafter, DraftRing};
@@ -199,24 +199,25 @@ pub struct LoadReport {
 }
 
 impl Model {
-    /// Load the text model of the pack at `pack` with every exact fusion
-    /// ([`Glue::ALL`]).
+    /// Load the text model of the pack at `pack` with the exact fusions
+    /// measured for its weights on this Mac ([`Glue::measured`]).
     ///
     /// # Errors
     ///
     /// Fails when the config or a tensor is missing, or for an architecture
     /// phase 1 does not serve.
     pub fn load(pack: &Path) -> Result<(Self, LoadReport)> {
-        Self::load_with(pack, Glue::ALL)
+        Self::load_with(pack, Glue::measured)
     }
 
     /// Load the text model of the pack at `pack`, laid out for the exact
-    /// fusions `glue` turns on; the rest keep the stock tensors and spelling.
+    /// fusions `glue` picks from the pack's weight dtype (its embedding
+    /// scales'); the rest keep the stock tensors and spelling.
     ///
     /// # Errors
     ///
     /// As [`Model::load`].
-    pub fn load_with(pack: &Path, glue: Glue) -> Result<(Self, LoadReport)> {
+    pub fn load_with(pack: &Path, glue: impl FnOnce(Dtype) -> Glue) -> Result<(Self, LoadReport)> {
         let config = Config::read(pack)?;
         if config.text.tie_word_embeddings {
             return Err(Error::Unsupported("tied word embeddings".into()));
@@ -224,6 +225,7 @@ impl Model {
         let text = config.text.clone();
         let mut weights = Weights::load(pack, config.clone())?;
         let embed = Embedding(weights.quantized("model.embed_tokens")?);
+        let glue = glue(embed.0.scales.dtype());
         let mut layers = Vec::with_capacity(text.num_hidden_layers);
         for index in 0..text.num_hidden_layers {
             let base = format!("model.layers.{index}");
@@ -609,6 +611,12 @@ impl Model {
             layer_cache.set_capture(false);
         }
         Ok(())
+    }
+
+    /// The exact fusions the model was laid out for.
+    #[must_use]
+    pub const fn glue(&self) -> Glue {
+        self.glue
     }
 
     /// The pack's config.
