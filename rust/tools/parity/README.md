@@ -17,6 +17,8 @@ does and compare the Rust port with it.
 | `compare_dumps.py` | Compares per-forward layer dumps of the two runtimes, array by array. |
 | `compare_rounds.py` | Lines up the verify rounds of two traced speculative runs and measures each against the one-token rows. |
 | `compare_verify_rows.py` | Compares each row of one verify forward's dump with the one-token forward of the same token, probe by probe. |
+| `qsa_lanes_ref.py` | Runs Python's sparse prefill lane (four Metal kernels) on seeded inputs and writes `qsa-lanes-ref.json`: each kernel's source digests and each stage's output digests, for `cargo test -p mtplx-qwen4 qsa_lanes`. Needs a tensor-unit GPU (M5), no model. |
+| `qsa-lanes-ref.json` | What `qsa_lanes_ref.py` recorded on MP-M5. |
 | `bank_reasons.py` | Runs a scripted multi-turn conversation against a server and records what its session bank did each turn (hit, miss reason, session source); `--compare` lines the Python server's record up with the Rust port's. |
 
 The Rust side is `mtplx-rs parity` (run the cases, write results) and
@@ -273,6 +275,30 @@ indexer (10 of 10 on the Qwen4-35B-A3B packs, and the MTP head's with
 up to `MTPLX_CONTEXT_LIMIT` tokens (default 32,768, never past the pack's
 `max_position_embeddings`). The 22K case holds about 5,600
 blocks per layer, so each query's mask reads under a tenth of the context.
+
+### The sparse prefill lane (phase 5)
+
+On a tensor-unit GPU (M5, macOS 26.2 or later) the port runs Python's sparse prefill
+lane for prefill chunks past its crossover (2,048 rows or more reaching 4,096 tokens, or
+64 rows or more with 32,768 tokens of history), the four kernels production runs.
+Python's own lane also takes 32 to 63 rows past that history with a kernel the port
+does not have; there the port keeps the oracle's mask.
+`MTPLX_QWEN4_QSA_PREFILL_ATTENTION=0` turns the lane off, and
+`MTPLX_QWEN4_QSA_PREFILL_SELECTOR=0` keeps its attention but feeds it the eager
+selection. The lane is class C against the oracle, so for the exact gate pick one pair:
+
+- the oracle on both sides: Python with `stock.env`, and the port with both switches
+  at 0 (`stock.env` sets them; the port's commands above do not source it, so source it
+  for the port's run too, or set the two switches on its command line);
+- the lane on both sides: `stock.env` then `qsa-lanes.env` for `reference.py`, against
+  the port with its default switches.
+
+The kernels are checked against Python's without a model:
+
+```bash
+PYTHONPATH=$PWD "$PY" rust/tools/parity/qsa_lanes_ref.py   # rewrites qsa-lanes-ref.json
+(cd rust && cargo test -p mtplx-qwen4 qsa_lanes)
+```
 
 ## `causal` SDPA against the mask array (phase 5 item 9)
 
