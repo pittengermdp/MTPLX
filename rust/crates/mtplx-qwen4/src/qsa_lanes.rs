@@ -200,7 +200,9 @@ fn switch_on(raw: Option<&str>) -> bool {
 /// `nax_detect.nax_available()`: an Apple GPU of generation 17 (M5) or later
 /// on macOS 26.2 or later, unless `MTPLX_FORCE_GPU_FAMILY_FALLBACK=1`
 /// rehearses one without. The port reads the chip's name (`Apple M5 Max`) for
-/// the GPU generation, which this MLX build does not report.
+/// the GPU generation; MLX's own rule reads the device's `architecture`
+/// (`applegpu_g17s`, from `Device::info`), which the shared detector the
+/// phase 5 tracks are converging on will use.
 fn tensor_units() -> bool {
     if std::env::var("MTPLX_FORCE_GPU_FAMILY_FALLBACK")
         .is_ok_and(|raw| matches!(raw.trim(), "1" | "true" | "yes" | "on"))
