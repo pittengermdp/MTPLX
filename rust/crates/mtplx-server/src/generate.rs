@@ -1,0 +1,571 @@
+//! Submitting a prompt to the backend and receiving its events: what the
+//! chat, completions, Responses and Messages routes share.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use mtplx_api::ApiError;
+use mtplx_api::chat::{Timings, Usage};
+use mtplx_api::encode::Totals;
+use mtplx_engine::{
+    Event, FinishReason, FirstLogprobs, Generation, Priority, Request, SamplingParams, SessionKey,
+};
+use serde_json::{Value, json};
+use tokio::sync::mpsc;
+
+use crate::banking::Banking;
+use crate::{AppState, Delta, DeltaDecoder, Part, TextEnd};
+
+/// One generation to run.
+pub struct Job {
+    /// The prompt's ids.
+    pub prompt: Vec<i64>,
+    /// The most tokens to generate.
+    pub max_tokens: usize,
+    /// How to sample.
+    pub sampling: SamplingParams,
+    /// The scheduler priority.
+    pub priority: Priority,
+    /// The alternatives to report with the first token's logprob, for a
+    /// request that asked for logprobs.
+    pub logprobs_top_k: Option<usize>,
+    /// The session the bank runs it in; `None` leaves the bank alone.
+    pub session: Option<SessionKey>,
+}
+
+/// A submitted generation's events. Dropping it, or [`Run::cancel`],
+/// cancels the generation before the engine's next step.
+pub struct Run {
+    receiver: mpsc::UnboundedReceiver<Event>,
+    /// Set on a stop string the route found: the engine ends the
+    /// generation at its next step and still sends its last event.
+    stop: Arc<AtomicBool>,
+}
+
+impl Run {
+    /// The next event; `None` once the engine has dropped the request.
+    pub async fn next(&mut self) -> Option<Event> {
+        self.receiver.recv().await
+    }
+
+    /// Stop the generation (a stop string was found).
+    pub fn cancel(&mut self) {
+        self.receiver.close();
+    }
+
+    /// End the generation at the engine's next step, keeping its last
+    /// event (which carries what the session bank did).
+    fn stop(&self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
+/// Submit `job`; setting `cancel` stops it before the engine's next step,
+/// which then finishes it as cancelled.
+///
+/// # Errors
+///
+/// A 503 when the backend refuses it (the engine has stopped).
+pub fn submit_with(state: &AppState, job: Job, cancel: Arc<AtomicBool>) -> Result<Run, ApiError> {
+    let (events, receiver) = mpsc::unbounded_channel();
+    // The route drops its receiver when the client goes away, which the
+    // engine sees here before its next step.
+    let probe = events.clone();
+    let stop = Arc::new(AtomicBool::new(false));
+    let stopping = Arc::clone(&stop);
+    state
+        .backend
+        .submit(Request {
+            prompt: job.prompt,
+            max_tokens: job.max_tokens,
+            stop_ids: None,
+            sampling: job.sampling,
+            priority: job.priority,
+            logprobs_top_k: job.logprobs_top_k,
+            session: job.session,
+            sink: Box::new(move |event| events.send(event).is_ok()),
+            cancelled: Box::new(move || {
+                probe.is_closed()
+                    || cancel.load(Ordering::Relaxed)
+                    || stopping.load(Ordering::Relaxed)
+            }),
+        })
+        .map_err(|error| ApiError::http(503, error.to_string()).with_kind("server_error"))?;
+    Ok(Run { receiver, stop })
+}
+
+/// How a generation ended, for a route's closing frame or body.
+pub struct Ended {
+    /// The `OpenAI` finish reason.
+    pub reason: &'static str,
+    /// It ended at a stop string, which the route found, not the engine.
+    pub stop_string: bool,
+    /// Seconds to the first token.
+    pub prefill_seconds: f64,
+    /// Seconds after the first token.
+    pub decode_seconds: f64,
+    /// Drafted tokens, for a speculative generation.
+    pub drafted: usize,
+    /// Accepted drafted tokens.
+    pub accepted: usize,
+    /// `mtplx_stats`.
+    pub stats: Value,
+    /// The first token's logprobs, for a request that asked for them.
+    pub first_logprobs: Option<FirstLogprobs>,
+    /// Prompt tokens the session bank restored, once it reported.
+    pub cached_tokens: Option<usize>,
+}
+
+impl Ended {
+    fn stop_string() -> Self {
+        Self {
+            reason: "stop",
+            stop_string: true,
+            prefill_seconds: 0.0,
+            decode_seconds: 0.0,
+            drafted: 0,
+            accepted: 0,
+            stats: json!({"server": "mtplx-rs", "finish_reason": "stop", "stop_string": true}),
+            first_logprobs: None,
+            cached_tokens: None,
+        }
+    }
+
+    fn from_generation(generation: &Generation) -> Self {
+        let reason = match generation.finish_reason {
+            FinishReason::Length => "length",
+            FinishReason::Stop | FinishReason::Cancelled => "stop",
+        };
+        let count = |n: u64| usize::try_from(n).unwrap_or(usize::MAX);
+        let (drafted, accepted) = generation.speculation.as_ref().map_or((0, 0), |s| {
+            (count(s.drafted_tokens), count(s.accepted_drafts))
+        });
+        Self {
+            reason,
+            stop_string: false,
+            prefill_seconds: generation.prefill_seconds,
+            decode_seconds: generation.decode_seconds,
+            drafted,
+            accepted,
+            stats: json!({
+                "server": "mtplx-rs",
+                "finish_reason": reason,
+                "speculation": generation.speculation,
+            }),
+            first_logprobs: generation.first_token_logprobs.as_deref().cloned(),
+            cached_tokens: None,
+        }
+    }
+}
+
+/// What a relay needs to report the session bank's part in its generation
+/// and remember the turn.
+pub(crate) struct BankRelay {
+    pub(crate) banking: Banking,
+    pub(crate) prompt: Vec<i64>,
+    pub(crate) state: Arc<AppState>,
+}
+
+impl BankRelay {
+    /// Record what the bank did for `generation` into `ended`: its
+    /// `mtplx_stats` fields and the restored prompt tokens. A turn that
+    /// ended at a stop or its budget commits.
+    fn settle(&self, generation: &Generation, ended: &mut Ended) {
+        let committed = matches!(
+            generation.finish_reason,
+            FinishReason::Stop | FinishReason::Length
+        )
+        .then_some((self.prompt.as_slice(), generation.tokens.as_slice()));
+        let finished = self.banking.finish(
+            &self.state.sessions,
+            generation.session.as_deref(),
+            committed,
+        );
+        ended.cached_tokens = finished.cached_tokens;
+        if let (Some(Value::Object(fields)), Value::Object(stats)) =
+            (finished.stats, &mut ended.stats)
+        {
+            stats.extend(fields);
+        }
+    }
+}
+
+/// The closing `usage`, `mtplx_stats` and `timings` of a chat or
+/// completions answer. Python's stop-string path reports neither the cache
+/// nor the reasoning count, and zero times.
+#[must_use]
+pub fn totals(
+    prompt_tokens: usize,
+    ended: &Ended,
+    completion_tokens: usize,
+    reasoning_tokens: Option<usize>,
+) -> Totals {
+    let timed = |seconds: f64| if ended.stop_string { 0.0 } else { seconds };
+    // The bank's restored tokens, when it reported; else none on Python's
+    // stop-string path and zero otherwise.
+    let cached_tokens = ended
+        .cached_tokens
+        .map(|cached| cached.min(prompt_tokens))
+        .or((!ended.stop_string).then_some(0));
+    let usage = Usage {
+        prompt_tokens,
+        completion_tokens,
+        cached_tokens,
+        reasoning_tokens: reasoning_tokens.filter(|_| !ended.stop_string),
+    };
+    let timings = Timings {
+        prompt_n: prompt_tokens,
+        predicted_n: completion_tokens,
+        prompt_seconds: timed(ended.prefill_seconds),
+        decode_seconds: timed(ended.decode_seconds),
+        draft_n: ended.drafted,
+        draft_n_accepted: ended.accepted,
+    };
+    Totals {
+        usage: usage.to_openai(),
+        stats: ended.stats.clone(),
+        timings: timings.to_json(),
+    }
+}
+
+/// What one engine event turned into.
+pub enum Step {
+    /// Text the decoder released.
+    Deltas(Vec<Delta>),
+    /// The last text and how the generation ended (boxed: it is the large
+    /// one, and comes once).
+    Finished(Vec<Delta>, Box<Ended>),
+    /// The engine failed the request.
+    Failed(String),
+    /// A `<tool_call>` block closed: its text, markup included.
+    ToolBlock(String),
+}
+
+/// The ids that open and close a tool-call block, when the relay cuts them
+/// out of the text.
+struct ToolBlocks {
+    open: u32,
+    close: u32,
+    /// The ids of the block being generated, from its open tag.
+    current: Option<Vec<u32>>,
+}
+
+/// Carries one generation's events through its decoder.
+pub struct Relay {
+    run: Run,
+    decoder: DeltaDecoder,
+    ids: Vec<i64>,
+    tool_blocks: Option<ToolBlocks>,
+    bank: Option<BankRelay>,
+}
+
+impl Relay {
+    /// A relay for `run`, decoded by `decoder`.
+    #[must_use]
+    pub const fn new(run: Run, decoder: DeltaDecoder) -> Self {
+        Self {
+            run,
+            decoder,
+            ids: Vec::new(),
+            tool_blocks: None,
+            bank: None,
+        }
+    }
+
+    /// Report the session bank's part in the generation, and remember the
+    /// turn, as `bank` says.
+    #[must_use]
+    pub(crate) fn with_bank(mut self, bank: Option<BankRelay>) -> Self {
+        self.bank = bank;
+        self
+    }
+
+    /// Cut `<tool_call>` blocks out of the text: each comes back whole as a
+    /// [`Step::ToolBlock`] when it closes. A tokenizer without the two tags
+    /// leaves the text as it is.
+    #[must_use]
+    pub fn with_tool_blocks(mut self) -> Self {
+        let tokenizer = self.decoder.tokenizer();
+        if let (Some(open), Some(close)) = (
+            tokenizer.token_to_id("<tool_call>"),
+            tokenizer.token_to_id("</tool_call>"),
+        ) {
+            self.tool_blocks = Some(ToolBlocks {
+                open,
+                close,
+                current: None,
+            });
+        }
+        self
+    }
+
+    /// A tool-call block's ids, or the id that opens one, as a step.
+    fn tool_step(&mut self, id: i64) -> Option<Step> {
+        let blocks = self.tool_blocks.as_mut()?;
+        let id = u32::try_from(id).ok()?;
+        if let Some(current) = blocks.current.as_mut() {
+            current.push(id);
+            if id != blocks.close {
+                return Some(Step::Deltas(Vec::new()));
+            }
+            let ids = blocks.current.take().unwrap_or_default();
+            let text = self
+                .decoder
+                .tokenizer()
+                .decode(&ids, false)
+                .unwrap_or_default();
+            return Some(Step::ToolBlock(text));
+        }
+        if id == blocks.open {
+            blocks.current = Some(vec![id]);
+            // The decoder sees the open tag: it ends a thought, and as a
+            // special token it adds no text.
+            let (deltas, _) = self.decoder.push(i64::from(id));
+            return Some(Step::Deltas(deltas));
+        }
+        None
+    }
+
+    /// The next step. A stop string cancels the generation.
+    pub async fn next(&mut self) -> Step {
+        match self.run.next().await {
+            Some(Event::Token(id)) => {
+                self.ids.push(id);
+                if let Some(step) = self.tool_step(id) {
+                    return step;
+                }
+                let (deltas, end) = self.decoder.push(id);
+                if end == TextEnd::StopString {
+                    let mut ended = Ended::stop_string();
+                    if let Some(bank) = self.bank.take() {
+                        // The engine ends the generation at its next step;
+                        // its last event carries what the bank did.
+                        self.run.stop();
+                        while let Some(event) = self.run.next().await {
+                            match event {
+                                Event::Token(_) => {}
+                                Event::Done(generation) => {
+                                    bank.settle(&generation, &mut ended);
+                                    break;
+                                }
+                                Event::Failed(_) => break,
+                            }
+                        }
+                    } else {
+                        self.run.cancel();
+                    }
+                    Step::Finished(deltas, Box::new(ended))
+                } else {
+                    Step::Deltas(deltas)
+                }
+            }
+            Some(Event::Done(generation)) => {
+                let mut deltas = self.decoder.finish();
+                // A block the generation never closed stays content.
+                if let Some(ids) = self.tool_blocks.as_mut().and_then(|b| b.current.take()) {
+                    let text = self
+                        .decoder
+                        .tokenizer()
+                        .decode(&ids, false)
+                        .unwrap_or_default();
+                    deltas.push(Delta {
+                        part: Part::Content,
+                        text,
+                    });
+                }
+                let mut ended = Ended::from_generation(&generation);
+                if let Some(bank) = self.bank.take() {
+                    bank.settle(&generation, &mut ended);
+                }
+                Step::Finished(deltas, Box::new(ended))
+            }
+            Some(Event::Failed(message)) => Step::Failed(message),
+            None => Step::Failed("the engine dropped the request".into()),
+        }
+    }
+
+    /// The tokens generated so far, stop tokens included (Python counts
+    /// them).
+    #[must_use]
+    pub const fn completion_tokens(&self) -> usize {
+        self.ids.len()
+    }
+
+    /// The decoder.
+    #[must_use]
+    pub const fn decoder(&self) -> &DeltaDecoder {
+        &self.decoder
+    }
+
+    /// The generated text without its stop tokens, special tokens kept
+    /// unless `skip_special`.
+    #[must_use]
+    pub fn text(&self, skip_special: bool) -> String {
+        let ids: Vec<u32> = self
+            .ids
+            .iter()
+            .filter(|id| !self.decoder.is_stop_id(**id))
+            .filter_map(|&id| u32::try_from(id).ok())
+            .collect();
+        self.decoder
+            .tokenizer()
+            .decode(&ids, skip_special)
+            .unwrap_or_default()
+    }
+}
+
+/// `value` as the engine's `f32`.
+fn single(value: f64) -> f32 {
+    // Shortest round trip, then the nearest f32: exact for any value a
+    // client writes with seven significant digits or fewer.
+    value.to_string().parse().unwrap_or(f32::NAN)
+}
+
+/// The sampling of a request: the pack's defaults, overridden by the live
+/// settings, then by the request's `temperature`, `top_p`, `top_k` and
+/// `seed`.
+///
+/// # Errors
+///
+/// A 400 for a `top_p` outside (0, 1].
+pub fn sampling(
+    state: &AppState,
+    temperature: Option<f64>,
+    top_p: Option<f64>,
+    top_k: Option<i64>,
+    seed: Option<i64>,
+) -> Result<SamplingParams, ApiError> {
+    let mut sampling = state.defaults;
+    let live = state.live_settings();
+    if let Some(t) = live.temperature {
+        sampling.temperature = single(t);
+    }
+    if let Some(p) = live.top_p {
+        sampling.top_p = single(p);
+    }
+    if let Some(k) = live.top_k {
+        sampling.top_k = usize::try_from(k).unwrap_or(0);
+    }
+    if let Some(t) = temperature {
+        sampling.temperature = single(t);
+    }
+    if let Some(p) = top_p {
+        if !(p > 0.0 && p <= 1.0) {
+            return Err(ApiError::bad_request("top_p must be in (0, 1]"));
+        }
+        sampling.top_p = single(p);
+    }
+    if let Some(k) = top_k {
+        sampling.top_k = usize::try_from(k).unwrap_or(0);
+    }
+    sampling.seed = seed.and_then(|s| u64::try_from(s).ok());
+    Ok(sampling)
+}
+
+/// How many tokens a request may generate: what it asked for, within the
+/// room the context leaves after the prompt and the live
+/// `max_response_tokens` cap (Python caps every request with it).
+///
+/// # Errors
+///
+/// A 400 when the prompt does not fit the context or the request asks for
+/// no tokens.
+pub fn token_budget(
+    state: &AppState,
+    prompt_tokens: usize,
+    requested: Option<i64>,
+) -> Result<usize, ApiError> {
+    let limit = state.backend.status().context_limit.unwrap_or(usize::MAX);
+    if prompt_tokens > limit {
+        return Err(ApiError::bad_request(format!(
+            "the prompt has {prompt_tokens} tokens; this server serves contexts up to {limit}"
+        )));
+    }
+    let room = limit.saturating_add(1).saturating_sub(prompt_tokens);
+    let mut budget = match requested {
+        None => room,
+        Some(n) => usize::try_from(n).unwrap_or(0).min(room),
+    };
+    if let Some(cap) = state.live_settings().max_response_tokens
+        && cap > 0
+    {
+        budget = budget.min(usize::try_from(cap).unwrap_or(usize::MAX));
+    }
+    if budget == 0 {
+        return Err(ApiError::bad_request("max_tokens must be at least 1"));
+    }
+    Ok(budget)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::{Path, PathBuf};
+    use std::sync::Arc;
+
+    use mtplx_api::settings::validate_update;
+    use serde_json::{Map, Value, json};
+
+    use super::{sampling, token_budget};
+    use crate::{AppState, FakeBackend};
+
+    /// A server state over the fake backend, or `None` without the pack.
+    fn state() -> Option<Arc<AppState>> {
+        let pack: PathBuf = std::env::var_os("MTPLX_PARITY_PACK").map_or_else(
+            || {
+                Path::new(&std::env::var_os("HOME").unwrap_or_default())
+                    .join(".mtplx/models/Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality")
+            },
+            PathBuf::from,
+        );
+        if mtplx_pack::tokenizer_json_path(&pack).is_err() {
+            eprintln!("skipped: no Qwen4 pack (set MTPLX_PARITY_PACK)");
+            return None;
+        }
+        let tokenizer = Arc::new(mtplx_engine::load_tokenizer(&pack).expect("the tokenizer loads"));
+        let backend = Arc::new(FakeBackend::new(tokenizer, &pack));
+        Some(AppState::with_backend(&pack, None, backend).expect("the state builds"))
+    }
+
+    fn update(state: &AppState, payload: &Value) {
+        let payload: &Map<String, Value> = payload.as_object().expect("an object");
+        let updates = validate_update(payload).expect("the update validates");
+        let _ = state.update_settings(&updates);
+    }
+
+    #[test]
+    fn live_settings_are_defaults_the_request_overrides() {
+        let Some(state) = state() else { return };
+        update(&state, &json!({"temperature": 0.3, "top_k": 7}));
+        let live = sampling(&state, None, None, None, None).expect("sampling");
+        assert!((live.temperature - 0.3).abs() < 1e-6);
+        assert_eq!(live.top_k, 7);
+        let asked = sampling(&state, Some(0.9), None, Some(3), None).expect("sampling");
+        assert!((asked.temperature - 0.9).abs() < 1e-6);
+        assert_eq!(asked.top_k, 3);
+    }
+
+    #[test]
+    fn thinking_and_effort_follow_the_live_settings() {
+        let Some(state) = state() else { return };
+        let prompt = |body: &Value| crate::chat::prompt_tokens(&state, body, &[]).expect("encodes");
+        let plain = json!({"messages": [{"role": "user", "content": "Hi"}]});
+        let off =
+            json!({"messages": [{"role": "user", "content": "Hi"}], "enable_thinking": false});
+        let on = json!({"messages": [{"role": "user", "content": "Hi"}], "enable_thinking": true});
+        let thinking = prompt(&plain);
+        assert_ne!(thinking, prompt(&off));
+        update(&state, &json!({"reasoning": "off"}));
+        assert_eq!(prompt(&plain), prompt(&off));
+        assert_eq!(prompt(&on), thinking);
+    }
+
+    #[test]
+    fn the_live_response_cap_bounds_every_request() {
+        let Some(state) = state() else { return };
+        assert_eq!(token_budget(&state, 10, Some(100)).expect("budget"), 100);
+        update(&state, &json!({"max_response_tokens": 5}));
+        assert_eq!(token_budget(&state, 10, Some(100)).expect("budget"), 5);
+        assert_eq!(token_budget(&state, 10, None).expect("budget"), 5);
+        assert_eq!(token_budget(&state, 10, Some(3)).expect("budget"), 3);
+    }
+}

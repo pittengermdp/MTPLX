@@ -1,0 +1,53 @@
+{
+ "commit": "ea7e34f0",
+ "pack": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+ "table": "fresh cp -c clone",
+ "prompt_tokens_cut": 1536,
+ "warm_up": "one 32-token request on the short prompt",
+ "requests": [
+  {
+   "name": "A-first",
+   "start": 1797094809.519048,
+   "end": 1797094814.303665,
+   "prompt_tokens": 1579,
+   "ttft_s": 4.5036,
+   "user_s": 0.36,
+   "sys_s": 1.65,
+   "compiler_s": 0.0,
+   "pageins": 157192
+  },
+  {
+   "name": "A-repeat",
+   "start": 1797094814.4366632,
+   "end": 1797094815.1833322,
+   "prompt_tokens": 1579,
+   "ttft_s": 0.5091,
+   "user_s": 0.29,
+   "sys_s": 0.1,
+   "compiler_s": 0.0,
+   "pageins": 7141
+  },
+  {
+   "name": "B-first",
+   "start": 1797094815.315746,
+   "end": 1797094818.216615,
+   "prompt_tokens": 1579,
+   "ttft_s": 2.6289,
+   "user_s": 0.34,
+   "sys_s": 1.42,
+   "compiler_s": 0.0,
+   "pageins": 87523
+  },
+  {
+   "name": "B-repeat",
+   "start": 1797094818.350383,
+   "end": 1797094819.098748,
+   "prompt_tokens": 1579,
+   "ttft_s": 0.5078,
+   "user_s": 0.33,
+   "sys_s": 0.11,
+   "compiler_s": 0.0,
+   "pageins": 5318
+  }
+ ]
+}

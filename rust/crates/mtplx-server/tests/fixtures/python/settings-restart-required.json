@@ -1,0 +1,33 @@
+{
+ "name": "settings-restart-required",
+ "request": {
+  "method": "POST",
+  "path": "/v1/mtplx/settings",
+  "body": {
+   "model": "x",
+   "port": 1
+  }
+ },
+ "response": {
+  "status": 400,
+  "headers": {
+   "content-type": "application/json"
+  },
+  "body": {
+   "error": {
+    "message": "the following settings require a server restart: model, port",
+    "type": "invalid_request_error",
+    "code": "HTTPException",
+    "param": null,
+    "detail": {
+     "error": "restart_required",
+     "keys": [
+      "model",
+      "port"
+     ],
+     "message": "the following settings require a server restart: model, port"
+    }
+   }
+  }
+ }
+}

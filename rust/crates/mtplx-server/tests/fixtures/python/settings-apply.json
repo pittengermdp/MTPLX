@@ -1,0 +1,252 @@
+{
+ "name": "settings-apply",
+ "request": {
+  "method": "POST",
+  "path": "/v1/mtplx/settings",
+  "body": {
+   "temperature": 0.7,
+   "top_k": 20,
+   "reasoning": "on",
+   "prefill_chunk_tokens": "auto"
+  }
+ },
+ "response": {
+  "status": 200,
+  "headers": {
+   "content-type": "application/json"
+  },
+  "body": {
+   "ok": true,
+   "reasoning": "on",
+   "enable_thinking": true,
+   "preserve_thinking": "auto",
+   "preserve_thinking_effective": true,
+   "reasoning_history_mode": "preserve",
+   "reasoning_parser": "qwen4",
+   "generation_mode": "ar",
+   "depth": 2,
+   "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+   "compute_mode": "lossless",
+   "compute_mode_immutable": true,
+   "profile_digest": "cd6080b0067c4acf31adc2a9964d95284dea1ddde3a01fa58f31a0885a39ded8",
+   "metal_memory_caps": {
+    "applied": true,
+    "total_ram_bytes": 137438953472,
+    "total_ram_source": "sysctl_hw_memsize",
+    "minimum_resident_bytes": 45837655819,
+    "memory_limit_api": "mx.set_memory_limit",
+    "memory_limit_bytes": 96636764160,
+    "memory_limit_source": "default",
+    "wired_limit_api": "mx.set_wired_limit",
+    "wired_limit_bytes": 82463372083
+   },
+   "tool_prompt_mode": "hybrid",
+   "tool_contract_active": true,
+   "tool_contract_policy_version": "soft_schema_contract:native_xml:whole_file_reads:no_content_echo:edit_oldstring:post_tool_continue:agent_tail:dated:v13",
+   "chat_template_profile": "local_qwen36",
+   "chat_template_hash": "cc5863be073b0194",
+   "depth_max": 5,
+   "adaptive_policy": "none",
+   "adaptive_policy_effective": "none",
+   "adaptive_policy_reason": null,
+   "adaptive_depth_supported": true,
+   "draft_control": {
+    "supported": true,
+    "request_field": "depth",
+    "display_label": "Draft depth",
+    "default": 2,
+    "minimum": 1,
+    "maximum": 5,
+    "unit": "depth",
+    "value_labels": [
+     "D1",
+     "D2",
+     "D3",
+     "D4",
+     "D5"
+    ]
+   },
+   "backend_id": "qwen3_next",
+   "architecture_id": "qwen3-next-mtp",
+   "model_family": "qwen4_moe",
+   "support_level": "qa_verified",
+   "model_controls": {
+    "schema_version": 1,
+    "model_ref": "~/.mtplx/models/Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+    "model_family": "qwen4_moe",
+    "backend_id": "qwen3_next",
+    "architecture_id": "qwen3-next-mtp",
+    "support_level": "qa_verified",
+    "display_name": "Qwen native MTP",
+    "draft_control": {
+     "supported": true,
+     "request_field": "depth",
+     "display_label": "Draft depth",
+     "default": 2,
+     "minimum": 1,
+     "maximum": 5,
+     "unit": "depth",
+     "value_labels": [
+      "D1",
+      "D2",
+      "D3",
+      "D4",
+      "D5"
+     ]
+    },
+    "sampling": {
+     "temperature": 1.0,
+     "top_p": 0.95,
+     "top_k": 20,
+     "family_default_reason": "Qwen native MTP sampler"
+    },
+    "reasoning": {
+     "supported": true,
+     "parser": "qwen4",
+     "display_name": "Qwen4 compact think tags",
+     "modes": [
+      "auto",
+      "on",
+      "off"
+     ],
+     "default_mode": "auto",
+     "default": "auto",
+     "history_policy": "preserve_when_enabled",
+     "effort_levels": [
+      "xhigh",
+      "high",
+      "low",
+      "off"
+     ],
+     "default_effort": "high"
+    },
+    "tune": {
+     "supported": false,
+     "supported_families": [
+      "qwen3_5",
+      "qwen3_6",
+      "qwen3_8",
+      "gemma4"
+     ],
+     "control_field": "depth",
+     "candidates": [],
+     "unsupported_reason": "This model uses adaptive speculation (DFlash2 / expected-value MTP) and does not require static D1-D3 depth tuning."
+    },
+    "kv_quant": {
+     "supported": false,
+     "modes": [
+      "off"
+     ],
+     "restart_required": true,
+     "proof_level": "not_validated",
+     "disabled_reason": "Flash-Next keeps KV on 12 of 48 layers (~24 KB/token), and its QSA attention has no validated quantized-cache lane yet."
+    },
+    "context_window": {
+     "supported": true,
+     "minimum": 4096,
+     "maximum": 1048576,
+     "default": 262144,
+     "step": 1024,
+     "source": "runtime",
+     "unit": "tokens"
+    }
+   },
+   "reasoning_policy": {
+    "supported": true,
+    "parser": "qwen4",
+    "display_name": "Qwen4 compact think tags",
+    "modes": [
+     "auto",
+     "on",
+     "off"
+    ],
+    "default_mode": "auto",
+    "default": "auto",
+    "history_policy": "preserve_when_enabled",
+    "effort_levels": [
+     "xhigh",
+     "high",
+     "low",
+     "off"
+    ],
+    "default_effort": "high"
+   },
+   "kv_quant_policy": {
+    "supported": false,
+    "modes": [
+     "off"
+    ],
+    "restart_required": true,
+    "proof_level": "not_validated",
+    "disabled_reason": "Flash-Next keeps KV on 12 of 48 layers (~24 KB/token), and its QSA attention has no validated quantized-cache lane yet."
+   },
+   "tune_policy": {
+    "supported": false,
+    "supported_families": [
+     "qwen3_5",
+     "qwen3_6",
+     "qwen3_8",
+     "gemma4"
+    ],
+    "control_field": "depth",
+    "candidates": [],
+    "unsupported_reason": "This model uses adaptive speculation (DFlash2 / expected-value MTP) and does not require static D1-D3 depth tuning."
+   },
+   "context_window_policy": {
+    "supported": true,
+    "minimum": 4096,
+    "maximum": 1048576,
+    "default": 262144,
+    "step": 1024,
+    "source": "runtime",
+    "unit": "tokens"
+   },
+   "sampling_defaults": {
+    "temperature": 1.0,
+    "top_p": 0.95,
+    "top_k": 20,
+    "family_default_reason": "Qwen native MTP sampler"
+   },
+   "temperature": 0.7,
+   "top_p": 0.95,
+   "top_k": 20,
+   "presence_penalty": 0.0,
+   "frequency_penalty": 0.0,
+   "max_response_tokens": null,
+   "stream_interval": 1,
+   "api_key_required": false,
+   "api_key_source": "none",
+   "reasoning_effort": "high",
+   "resolved_reasoning_effort": "high",
+   "managed_client_controls": "auto",
+   "draft_temperature": null,
+   "draft_top_p": null,
+   "draft_top_k": null,
+   "prefill_chunk_tokens": null,
+   "prefill_chunk_tokens_default": 2048,
+   "ssd_session_cache": "on",
+   "ssd_session_cache_dir": "~/.mtplx/session-bank",
+   "ssd_session_cache_max_size": "auto",
+   "ssd_session_cache_min_prefix_tokens": 512,
+   "paged_kv_quantization": "off",
+   "restart_required_settings": [
+    "model",
+    "backend_id",
+    "context_window",
+    "paged_kv_quantization",
+    "ssd_session_cache"
+   ],
+   "ram_session_cache_policy": "target-default",
+   "ram_session_block_prefix_restore": true,
+   "ram_session_cache_max_entries": 48,
+   "ram_session_cache_max_size": "48.0G",
+   "ram_session_cache_per_session_max_size": "25.2G",
+   "applied": {
+    "reasoning": "on",
+    "temperature": 0.7,
+    "top_k": 20,
+    "prefill_chunk_tokens": null
+   }
+  }
+ }
+}

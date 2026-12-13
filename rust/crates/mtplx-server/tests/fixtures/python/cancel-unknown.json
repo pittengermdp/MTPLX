@@ -1,0 +1,19 @@
+{
+ "name": "cancel-unknown",
+ "request": {
+  "method": "POST",
+  "path": "/v1/mtplx/cancel/chatcmpl-unknown"
+ },
+ "response": {
+  "status": 200,
+  "headers": {
+   "content-type": "application/json"
+  },
+  "body": {
+   "ok": false,
+   "request_id": "chatcmpl-unknown",
+   "cancelled": false,
+   "active_requests": 0
+  }
+ }
+}

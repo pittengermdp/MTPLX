@@ -358,26 +358,24 @@ impl Attention {
             )?
         } else if row_masks.is_some() || (rows > 1 && RowStable::active()) {
             // One query row at a time over the keys a one-token decode at its
-            // position attends to. MLX's vector kernel serves `rows * gqa <= 32`
-            // only; a wider verify (the block drafter's 8 rows at GQA 8) takes
-            // its composed fallback, which computes the rows another way.
-            let per_row = (0..rows)
-                .map(|row| {
-                    let seen = start + row + 1;
-                    let mask = row_masks
-                        .and_then(|masks| masks.get(usize::try_from(row).ok()?))
-                        .and_then(Option::as_ref);
-                    scaled_dot_product_attention(
-                        q.index((.., .., row..row + 1)),
-                        keys.index((.., .., ..seen)),
-                        values.index((.., .., ..seen)),
-                        scale,
-                        mask.map(ScaledDotProductAttentionMask::Array),
-                        None,
-                    )
-                })
-                .collect::<std::result::Result<Vec<_>, _>>()?;
-            concatenate(&per_row.iter().collect::<Vec<_>>(), 2)?
+            // position attends to; under the `RowStable` attention switch the
+            // rows go in groups that MLX computes as it computes each row
+            // alone. MLX's vector kernel serves `rows * gqa <= 32` only; a
+            // wider verify (the block drafter's 8 rows at GQA 8) takes its
+            // composed fallback, which computes the rows another way.
+            if RowStable::kernels().is_some_and(|kernels| kernels.attention) {
+                grouped_attention(
+                    q,
+                    keys,
+                    values,
+                    scale,
+                    start..start + rows,
+                    self.heads / self.kv_heads,
+                    row_masks,
+                )?
+            } else {
+                per_row_attention(q, keys, values, scale, start, rows, row_masks)?
+            }
         } else if rows > 1 {
             let qpos = arange::<_, i32>(start, start + rows, 1)?.expand_dims(-1)?;
             let tpos = arange::<_, i32>(0, total, 1)?.expand_dims(0)?;
@@ -431,10 +429,152 @@ impl Attention {
     }
 }
 
+/// The row-stable verify attention without grouping: one query row at a time
+/// over the keys a one-token decode at its position attends to, each row with
+/// the mask its one-token decode has, and the rows joined on axis 2.
+fn per_row_attention(
+    q: &Array,
+    keys: &Array,
+    values: &Array,
+    scale: f32,
+    start: i32,
+    rows: i32,
+    row_masks: Option<&[Option<Array>]>,
+) -> Result<Array> {
+    let per_row = (0..rows)
+        .map(|row| {
+            let seen = start + row + 1;
+            let mask = row_masks
+                .and_then(|masks| masks.get(usize::try_from(row).ok()?))
+                .and_then(Option::as_ref);
+            scaled_dot_product_attention(
+                q.index((.., .., row..row + 1)),
+                keys.index((.., .., ..seen)),
+                values.index((.., .., ..seen)),
+                scale,
+                mask.map(ScaledDotProductAttentionMask::Array),
+                None,
+            )
+        })
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    Ok(concatenate(&per_row.iter().collect::<Vec<_>>(), 2)?)
+}
+
+/// The key counts at which MLX 0.32.2's vector SDPA changes kernel or block
+/// count for one query row at GQA >= 6, from
+/// `scaled_dot_product_attention.cpp` in MLX v0.32.2. 1024 is where the
+/// 2-pass kernel starts on 'd' and 's' GPUs, and 4096 where it starts on
+/// other GPUs when there are fewer key heads than query heads; 1025, 8193,
+/// 32769 and 65537 are the 's' block-count steps, and 16384 and 65536 the
+/// 'd' ones. The list holds only at GQA >= 6, where a one-row call already
+/// uses the block tiers that MLX keeps for more than four simdgroups (so a
+/// group and its rows pick the same tier); below that, [`row_groups`] keeps
+/// one row per group.
+const SDPA_KEY_BOUNDARIES: [i32; 8] = [1024, 1025, 4096, 8193, 16384, 32769, 65536, 65537];
+
+/// The consecutive groups of query rows [`grouped_attention`] runs as one
+/// SDPA call each: at most `32 / gqa` rows per group, and no row joins a
+/// group once the keys it attends to cross a [`SDPA_KEY_BOUNDARIES`]
+/// boundary the rows before it do not. Below GQA 6, or when a call holds
+/// less than two rows, one group per row.
+fn row_groups(start: i32, rows: i32, gqa: i32) -> Vec<std::ops::Range<i32>> {
+    let max_rows = 32 / gqa;
+    if gqa < 6 || max_rows < 2 {
+        return (0..rows).map(|row| row..row + 1).collect();
+    }
+    let mut groups = Vec::new();
+    let mut first = 0;
+    for row in 1..rows {
+        let joins = row - first < max_rows
+            && !SDPA_KEY_BOUNDARIES
+                .iter()
+                .any(|&boundary| start + first + 1 < boundary && boundary <= start + row + 1);
+        if !joins {
+            groups.push(first..row);
+            first = row;
+        }
+    }
+    if rows > 0 {
+        groups.push(first..rows);
+    }
+    groups
+}
+
+/// The row-stable verify attention in groups over the verify rows in
+/// `span`: one SDPA call per group of [`row_groups`], with a boolean mask
+/// giving every row of the group the keys its one-token decode at its
+/// position attends to — its own QSA mask padded with `false` up to the
+/// group's key count, or the causal row `key <= start + row` when it has
+/// none. A group of one row makes exactly the call [`per_row_attention`]
+/// makes for it. MLX 0.32.2's vector kernel computes each row of a call as
+/// it computes the row alone, so a group's output equals its rows' one-row
+/// calls bit for bit.
+fn grouped_attention(
+    q: &Array,
+    keys: &Array,
+    values: &Array,
+    scale: f32,
+    span: std::ops::Range<i32>,
+    gqa: i32,
+    row_masks: Option<&[Option<Array>]>,
+) -> Result<Array> {
+    let (start, rows) = (span.start, span.end - span.start);
+    let mut outputs = Vec::new();
+    for group in row_groups(start, rows, gqa) {
+        if group.end - group.start == 1 {
+            let row = group.start;
+            let seen = start + row + 1;
+            let mask = row_masks
+                .and_then(|masks| masks.get(usize::try_from(row).ok()?))
+                .and_then(Option::as_ref);
+            outputs.push(scaled_dot_product_attention(
+                q.index((.., .., row..row + 1)),
+                keys.index((.., .., ..seen)),
+                values.index((.., .., ..seen)),
+                scale,
+                mask.map(ScaledDotProductAttentionMask::Array),
+                None,
+            )?);
+            continue;
+        }
+        let seen = start + group.end;
+        let queries = q.index((.., .., group.start..group.end));
+        let mut mask_rows = Vec::new();
+        for row in group {
+            let row_mask = row_masks
+                .and_then(|masks| masks.get(usize::try_from(row).ok()?))
+                .and_then(Option::as_ref);
+            let mask_row = match row_mask {
+                Some(mask) => {
+                    let pad = seen - (start + row + 1);
+                    if pad > 0 {
+                        concatenate(&[mask, &zeros_dtype(&[1, 1, 1, pad], Dtype::Bool)?], 3)?
+                    } else {
+                        mask.clone()
+                    }
+                }
+                None => le(&arange::<_, i32>(0, seen, 1)?, Array::from_int(start + row))?
+                    .reshape(&[1, 1, 1, seen])?,
+            };
+            mask_rows.push(mask_row);
+        }
+        let mask = concatenate(&mask_rows.iter().collect::<Vec<_>>(), 2)?;
+        outputs.push(scaled_dot_product_attention(
+            &queries,
+            keys.index((.., .., ..seen)),
+            values.index((.., .., ..seen)),
+            scale,
+            ScaledDotProductAttentionMask::Array(&mask),
+            None,
+        )?);
+    }
+    Ok(concatenate(&outputs.iter().collect::<Vec<_>>(), 2)?)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{KvCache, Rope, apply_partial_rope};
-    use crate::Result;
+    use crate::{Error, Result};
     use mtplx_mlx::mlx_rs::Array;
     use mtplx_mlx::mlx_rs::ops::indexing::IndexOp;
     use mtplx_mlx::mlx_rs::ops::{arange, concatenate};
@@ -628,6 +768,120 @@ mod tests {
                 );
             }
         }
+        Ok(())
+    }
+
+    /// [`super::row_groups`] keeps a group inside the call's `32 / gqa` row
+    /// bound and splits it where the group's rows cross a key count where
+    /// MLX 0.32.2's vector SDPA changes kernel or block count; below GQA 6,
+    /// or below two rows per call, one row per group.
+    #[test]
+    fn row_groups_split_at_the_kernel_bound_and_key_boundaries() {
+        use std::ops::Range;
+        assert_eq!(super::row_groups(10, 8, 8), vec![0..4, 4..8]);
+        assert_eq!(super::row_groups(1018, 8, 8), vec![0..4, 4..5, 5..6, 6..8]);
+        assert_eq!(super::row_groups(8190, 4, 8), vec![0..2, 2..4]);
+        assert_eq!(super::row_groups(100, 8, 16), vec![0..2, 2..4, 4..6, 6..8]);
+        assert_eq!(super::row_groups(5, 3, 2), vec![0..1, 1..2, 2..3]);
+        assert_eq!(super::row_groups(100, 1, 8), vec![0..1]);
+        assert_eq!(super::row_groups(100, 0, 8), Vec::<Range<i32>>::new());
+    }
+
+    /// A grouped verify call gives each row the output of the one-row call
+    /// [`super::per_row_attention`] makes for it, bit for bit: across the
+    /// call's row bound (4 rows at GQA 8) and the key counts where MLX
+    /// 0.32.2's vector SDPA changes kernel or block count, with no QSA mask
+    /// on any row, in bf16 (the Quality pack) and fp16 (MP-M2's pack).
+    #[test]
+    fn grouped_rows_equal_per_row_calls() -> Result<()> {
+        use crate::gdn::inv_sqrt;
+        use crate::qsa::tests::bf16_normal;
+        use mtplx_mlx::mlx_rs::Dtype;
+        use mtplx_mlx::narrow;
+        for dtype in [Dtype::Bfloat16, Dtype::Float16] {
+            for (start, rows) in [(5, 4), (100, 8), (1018, 8), (1020, 4), (4090, 8), (8189, 8)] {
+                let start_seed =
+                    u64::try_from(start).map_err(|_| Error::Config(format!("start {start}")))?;
+                let q = bf16_normal(&[1, rows, 16, 256], 1000 + start_seed)?
+                    .transpose_axes(&[0, 2, 1, 3])?
+                    .as_dtype(dtype)?;
+                let keys =
+                    bf16_normal(&[1, 2, start + rows, 256], 2000 + start_seed)?.as_dtype(dtype)?;
+                let values =
+                    bf16_normal(&[1, 2, start + rows, 256], 3000 + start_seed)?.as_dtype(dtype)?;
+                let scale = narrow(inv_sqrt(256));
+                let grouped = super::grouped_attention(
+                    &q,
+                    &keys,
+                    &values,
+                    scale,
+                    start..start + rows,
+                    8,
+                    None,
+                )?;
+                let per_row =
+                    super::per_row_attention(&q, &keys, &values, scale, start, rows, None)?;
+                assert!(
+                    grouped.eq_exact(&per_row)?,
+                    "{dtype:?}, start {start}, {rows} rows"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// A grouped verify call keeps each row's own QSA mask, padded with
+    /// `false` up to the group's key count, and the causal row where a row
+    /// has none: it gives each row the output of the one-row call
+    /// [`super::per_row_attention`] makes for it, bit for bit.
+    #[test]
+    fn grouped_rows_keep_each_rows_mask() -> Result<()> {
+        use crate::gdn::inv_sqrt;
+        use crate::qsa::tests::bf16_normal;
+        use mtplx_mlx::mlx_rs::ops::logical_or;
+        use mtplx_mlx::mlx_rs::random;
+        use mtplx_mlx::narrow;
+        let start = 40;
+        let rows = 6;
+        let start_seed =
+            u64::try_from(start).map_err(|_| Error::Config(format!("start {start}")))?;
+        let q =
+            bf16_normal(&[1, rows, 16, 256], 1000 + start_seed)?.transpose_axes(&[0, 2, 1, 3])?;
+        let keys = bf16_normal(&[1, 2, start + rows, 256], 2000 + start_seed)?;
+        let values = bf16_normal(&[1, 2, start + rows, 256], 3000 + start_seed)?;
+        let mut row_masks: Vec<Option<Array>> = Vec::new();
+        for row in 0..rows {
+            if matches!(row, 1 | 4) {
+                row_masks.push(None);
+                continue;
+            }
+            let seen = start + row + 1;
+            let row_seed = 80 + u64::try_from(row).map_err(|_| Error::Config("row".into()))?;
+            let uniform = random::uniform::<_, f32>(
+                0.0,
+                1.0,
+                &[1, 1, 1, seen],
+                Some(&random::key(row_seed)?),
+            )?
+            .gt(Array::from_f32(0.5))?;
+            let first = arange::<_, i32>(0, seen, 1)?
+                .eq(Array::from_int(0))?
+                .reshape(&[1, 1, 1, seen])?;
+            row_masks.push(Some(logical_or(&uniform, &first)?));
+        }
+        let scale = narrow(inv_sqrt(256));
+        let grouped = super::grouped_attention(
+            &q,
+            &keys,
+            &values,
+            scale,
+            start..start + rows,
+            8,
+            Some(&row_masks),
+        )?;
+        let per_row =
+            super::per_row_attention(&q, &keys, &values, scale, start, rows, Some(&row_masks))?;
+        assert!(grouped.eq_exact(&per_row)?, "rows keep their masks");
         Ok(())
     }
 }

@@ -1,0 +1,136 @@
+{
+ "name": "resp-length",
+ "request": {
+  "method": "POST",
+  "path": "/v1/responses",
+  "body": {
+   "input": "Explain photosynthesis.",
+   "max_output_tokens": 16,
+   "temperature": 0
+  }
+ },
+ "response": {
+  "status": 200,
+  "headers": {
+   "content-type": "application/json"
+  },
+  "body": {
+   "id": "resp_75a01582c0564db89997d80a5006c52a",
+   "object": "response",
+   "created_at": 1797086902,
+   "status": "incomplete",
+   "error": null,
+   "incomplete_details": {
+    "reason": "max_output_tokens"
+   },
+   "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+   "output": [
+    {
+     "id": "msg_f34e8023b2c04a209e3c4172b49197de",
+     "type": "message",
+     "status": "incomplete",
+     "role": "assistant",
+     "content": [
+      {
+       "type": "output_text",
+       "text": "The user asked a simple, open-ended question: \"Explain photosynthesis.\"",
+       "annotations": [],
+       "logprobs": []
+      }
+     ]
+    }
+   ],
+   "parallel_tool_calls": true,
+   "usage": {
+    "input_tokens": 27,
+    "input_tokens_details": {
+     "cached_tokens": 0,
+     "cache_write_tokens": 0
+    },
+    "output_tokens": 16,
+    "output_tokens_details": {
+     "reasoning_tokens": 0
+    },
+    "total_tokens": 43
+   },
+   "tool_choice": "auto",
+   "tools": [],
+   "instructions": null,
+   "metadata": null,
+   "temperature": 0.0,
+   "top_p": null,
+   "background": false,
+   "max_output_tokens": 16,
+   "previous_response_id": null,
+   "prompt_cache_key": null,
+   "reasoning": null,
+   "service_tier": null,
+   "text": null,
+   "user": null
+  }
+ },
+ "raw": {
+  "chat_request": {
+   "model": null,
+   "messages": [
+    {
+     "role": "user",
+     "content": "Explain photosynthesis."
+    }
+   ],
+   "max_tokens": 16,
+   "temperature": 0.0,
+   "top_p": null,
+   "top_k": null,
+   "presence_penalty": null,
+   "frequency_penalty": null,
+   "seed": null,
+   "stop": null,
+   "stream": false,
+   "tools": null,
+   "tool_choice": null,
+   "parallel_tool_calls": true,
+   "response_format": null,
+   "metadata": {
+    "allow_client_controls": true
+   },
+   "user": null,
+   "reasoning_effort": null,
+   "suppress_stats_footer": true
+  },
+  "prompt_ids": [
+   248045,
+   8678,
+   198,
+   24342,
+   286,
+   4879,
+   369,
+   716,
+   310,
+   1496,
+   13,
+   248046,
+   198,
+   248045,
+   846,
+   198,
+   814,
+   20139,
+   7022,
+   71163,
+   13,
+   248046,
+   198,
+   248045,
+   74455,
+   198,
+   248068
+  ],
+  "text": "The user asked a simple, open-ended question: \"Explain photosynthesis.\"",
+  "finish_reason": "length",
+  "logprobs": null,
+  "completion_tokens": 16,
+  "python_prompt_tokens": 27
+ }
+}

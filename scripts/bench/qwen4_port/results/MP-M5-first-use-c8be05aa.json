@@ -1,0 +1,122 @@
+[
+ {
+  "name": "A-first",
+  "ttft_s": 2.9844,
+  "pageins": 94845,
+  "sys_s": 2.77,
+  "user_s": 0.44,
+  "compiler_s": 0.0,
+  "gpu_busy_s": 0.866,
+  "driver_s": {
+   "Command Buffer": 2.107
+  },
+  "driver_events": {
+   "Wire Memory": {
+    "n": 3737,
+    "s": 1.733,
+    "GiB": 65.699
+   }
+  },
+  "app_s": {
+   "Encoding": 2.476
+  },
+  "allocations": {
+   "n": 715,
+   "GiB": 3.161
+  },
+  "wired_GiB": [
+   1.11,
+   39.15
+  ]
+ },
+ {
+  "name": "A-repeat",
+  "ttft_s": 1.0565,
+  "pageins": 10477,
+  "sys_s": 0.93,
+  "user_s": 0.41,
+  "compiler_s": 0.0,
+  "gpu_busy_s": 0.825,
+  "driver_s": {
+   "Command Buffer": 0.773
+  },
+  "driver_events": {
+   "Wire Memory": {
+    "n": 2403,
+    "s": 0.523,
+    "GiB": 38.281
+   }
+  },
+  "app_s": {
+   "Encoding": 1.143
+  },
+  "allocations": {
+   "n": 3,
+   "GiB": 0.0
+  },
+  "wired_GiB": [
+   1.11,
+   39.36
+  ]
+ },
+ {
+  "name": "B-first",
+  "ttft_s": 1.259,
+  "pageins": 39588,
+  "sys_s": 1.19,
+  "user_s": 0.41,
+  "compiler_s": 0.0,
+  "gpu_busy_s": 0.826,
+  "driver_s": {
+   "Command Buffer": 0.8
+  },
+  "driver_events": {
+   "Wire Memory": {
+    "n": 2403,
+    "s": 0.548,
+    "GiB": 38.281
+   }
+  },
+  "app_s": {
+   "Encoding": 1.346
+  },
+  "allocations": {
+   "n": 0,
+   "GiB": 0.0
+  },
+  "wired_GiB": [
+   0.65,
+   39.16
+  ]
+ },
+ {
+  "name": "B-repeat",
+  "ttft_s": 1.095,
+  "pageins": 10452,
+  "sys_s": 0.99,
+  "user_s": 0.4,
+  "compiler_s": 0.0,
+  "gpu_busy_s": 0.816,
+  "driver_s": {
+   "Command Buffer": 0.821
+  },
+  "driver_events": {
+   "Wire Memory": {
+    "n": 2404,
+    "s": 0.564,
+    "GiB": 38.281
+   }
+  },
+  "app_s": {
+   "Encoding": 1.179
+  },
+  "allocations": {
+   "n": 0,
+   "GiB": 0.0
+  },
+  "wired_GiB": [
+   0.87,
+   39.15
+  ]
+ }
+]

@@ -11,11 +11,11 @@
 //! is a trunk argmax, so the output is the greedy output, provided the
 //! trunk's multi-row verify rows match its one-row decode rows.
 
-use mtplx_mlx::RowStable;
 use mtplx_mlx::mlx_rs::Array;
 use mtplx_mlx::mlx_rs::ops::concatenate;
 use mtplx_mlx::mlx_rs::ops::indexing::{IndexOp, argmax_axis};
 use mtplx_mlx::mlx_rs::transforms::eval;
+use mtplx_mlx::{QuantizedRows, RowStable, RowStableKernels};
 use serde::{Deserialize, Serialize};
 
 use mtplx_qwen4::{Cache, MtpCache};
@@ -170,11 +170,17 @@ impl Engine {
     /// After the prompt but its last token is in the trunk (the body, in
     /// chunks, as the one-token path prefills it): run the last token alone,
     /// give the head its history rows `(hidden_t, prompt[t + 1])` of the
-    /// body's positions, and return the first token and its logits.
+    /// body's positions it lacks, and return the first token and its logits.
+    ///
+    /// The head holds rows `0 .. h` already (none on a cold prefill; a
+    /// restore at `c` gives it `c - 1` and `seed`, the trunk's hidden row at
+    /// `c - 1`). Its new rows read `seed`, then `body_hidden`, paired with
+    /// `prompt[h + 1 ..]`.
     pub(crate) fn mtp_prefill_finish(
         &self,
         prompt: &[i64],
         state: &mut RoundState,
+        seed: Option<&Array>,
         body_hidden: &[Array],
         observe: &mut dyn FnMut(&str, &Array),
     ) -> Result<(i64, Array)> {
@@ -188,14 +194,24 @@ impl Engine {
             observe,
         )?;
         let logits = logits.ok_or_else(|| Error::Request("the model returned no logits".into()))?;
-        if !body_hidden.is_empty() {
-            let history = concatenate(&body_hidden.iter().collect::<Vec<_>>(), 1)?;
-            self.model.mtp_forward(
-                &history,
-                &id_array(&prompt[1..])?,
-                &mut state.mtp_cache,
-                false,
-            )?;
+        let rows: Vec<&Array> = seed.into_iter().chain(body_hidden).collect();
+        if !rows.is_empty() {
+            let from = usize::try_from(state.mtp_cache.offset())
+                .map_err(|_| Error::Request("a head cache offset below zero".into()))?
+                + 1;
+            let ids = prompt
+                .get(from..)
+                .ok_or_else(|| Error::Request(format!("head history from {from}")))?;
+            let history = concatenate(&rows, 1)?;
+            if history.shape()[1] != rows_i32(ids.len())? {
+                return Err(Error::Request(format!(
+                    "{} head history rows for {} ids",
+                    history.shape()[1],
+                    ids.len()
+                )));
+            }
+            self.model
+                .mtp_forward(&history, &id_array(ids)?, &mut state.mtp_cache, false)?;
         }
         let first = argmax_axis(&logits, -1, None)?;
         state.cache.async_eval_with(
@@ -299,11 +315,34 @@ impl Engine {
 /// The row-stable mode for a greedy verify forward, as Python's
 /// `row_stable_verify(temperature <= 0)` scope enters it: on unless
 /// `MTPLX_ROW_STABLE_GREEDY_VERIFY` is `0`, `false`, `no` or `off` (Python's
-/// switch for diagnostics).
+/// switch for diagnostics), with the single-launch forms of
+/// [`row_stable_kernels`].
 pub(crate) fn row_stable_verify() -> Option<RowStable> {
     static ENABLED: std::sync::LazyLock<bool> =
         std::sync::LazyLock::new(|| crate::switch_on("MTPLX_ROW_STABLE_GREEDY_VERIFY"));
-    ENABLED.then(RowStable::enter)
+    ENABLED.then(|| RowStable::enter_with(row_stable_kernels()))
+}
+
+/// The single-launch forms row-stable forwards use, each on unless its
+/// switch is `0`, `false`, `no` or `off`: `MTPLX_ROW_STABLE_QMV` (quantized
+/// projections), `MTPLX_ROW_STABLE_QPRODUCT` (their 2-to-16-row kernel, under
+/// `MTPLX_ROW_STABLE_QMV`),
+/// `MTPLX_ROW_STABLE_DENSE_GEMV` (dense projections) and
+/// `MTPLX_ROW_STABLE_ATTENTION_GROUPS` (attention). Read once.
+pub(crate) fn row_stable_kernels() -> RowStableKernels {
+    static KERNELS: std::sync::LazyLock<RowStableKernels> =
+        std::sync::LazyLock::new(|| RowStableKernels {
+            quantized: if !crate::switch_on("MTPLX_ROW_STABLE_QMV") {
+                QuantizedRows::PerRow
+            } else if crate::switch_on("MTPLX_ROW_STABLE_QPRODUCT") {
+                QuantizedRows::Qproduct
+            } else {
+                QuantizedRows::Qmv
+            },
+            dense: crate::switch_on("MTPLX_ROW_STABLE_DENSE_GEMV"),
+            attention: crate::switch_on("MTPLX_ROW_STABLE_ATTENTION_GROUPS"),
+        });
+    *KERNELS
 }
 
 /// How many of `drafts` hold: each must equal the trunk's argmax of the row

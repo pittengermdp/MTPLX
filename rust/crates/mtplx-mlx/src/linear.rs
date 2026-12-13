@@ -12,13 +12,58 @@ use mlx_rs::ops::{
 use crate::Result;
 
 thread_local! {
-    static ROW_STABLE: Cell<bool> = const { Cell::new(false) };
+    static ROW_STABLE: Cell<Option<RowStableKernels>> = const { Cell::new(None) };
+}
+
+/// How a [`RowStable`] scope computes the rows of a quantized projection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QuantizedRows {
+    /// One `quantized_matmul` call per row.
+    PerRow,
+    /// The row-stable `qmv` Metal kernel (`MTPLX_ROW_STABLE_QMV`).
+    Qmv,
+    /// The `qproduct` kernel for 2 to 16 rows with 16-bit scales, as Python's
+    /// `MTPLX_ROW_STABLE_QPRODUCT` does, and the `qmv` kernel otherwise.
+    Qproduct,
+}
+
+/// The single-launch forms a [`RowStable`] scope may use in place of one call
+/// per row. Each computes every row bit-identical to its one-row call; a form
+/// that is off, or that a shape does not fit, leaves those rows to one call
+/// each.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RowStableKernels {
+    /// Quantized projections.
+    pub quantized: QuantizedRows,
+    /// Dense projections as one batched gemv (`MTPLX_ROW_STABLE_DENSE_GEMV`).
+    pub dense: bool,
+    /// Attention as one call per group of query rows
+    /// (`MTPLX_ROW_STABLE_ATTENTION_GROUPS`).
+    pub attention: bool,
+}
+
+impl RowStableKernels {
+    /// Every single-launch form.
+    pub const ALL: Self = Self {
+        quantized: QuantizedRows::Qproduct,
+        dense: true,
+        attention: true,
+    };
+
+    /// No single-launch form: every row its own call.
+    pub const NONE: Self = Self {
+        quantized: QuantizedRows::PerRow,
+        dense: false,
+        attention: false,
+    };
 }
 
 /// While a guard is alive on this thread, [`QuantizedLinear::forward`] and
-/// [`DenseLinear::forward`] compute an input of more than one row one row at a
-/// time, as `mtplx.row_stable_verify` does for the quantized projections of
-/// greedy verify forwards (`row_stable_verify(temperature <= 0)`).
+/// [`DenseLinear::forward`] compute an input of more than one row so that
+/// every row equals its one-row call, as `mtplx.row_stable_verify` does for
+/// the quantized projections of greedy verify forwards
+/// (`row_stable_verify(temperature <= 0)`): through the single-launch forms
+/// the guard's [`RowStableKernels`] allow, else one row at a time.
 ///
 /// On MLX 0.32.2 `quantized_matmul` runs `qmv` for one row and `qmv_wide` for 2
 /// to 24 rows, and a dense `matmul` runs a GEMV for one row and a GEMM for
@@ -31,14 +76,20 @@ thread_local! {
 #[derive(Debug)]
 #[must_use = "the mode ends when the guard drops"]
 pub struct RowStable {
-    previous: bool,
+    previous: Option<RowStableKernels>,
 }
 
 impl RowStable {
-    /// Turn the mode on until the guard drops.
+    /// Turn the mode on until the guard drops, with every single-launch form.
     pub fn enter() -> Self {
+        Self::enter_with(RowStableKernels::ALL)
+    }
+
+    /// Turn the mode on until the guard drops, with the single-launch forms
+    /// `kernels` allows.
+    pub fn enter_with(kernels: RowStableKernels) -> Self {
         Self {
-            previous: ROW_STABLE.replace(true),
+            previous: ROW_STABLE.replace(Some(kernels)),
         }
     }
 
@@ -46,13 +97,20 @@ impl RowStable {
     /// rows a forward outside the mode runs in one call, as one call.
     pub fn suspend() -> Self {
         Self {
-            previous: ROW_STABLE.replace(false),
+            previous: ROW_STABLE.replace(None),
         }
     }
 
     /// Whether the mode is on for this thread.
     #[must_use]
     pub fn active() -> bool {
+        ROW_STABLE.get().is_some()
+    }
+
+    /// The single-launch forms the mode allows on this thread, or `None`
+    /// outside the mode.
+    #[must_use]
+    pub fn kernels() -> Option<RowStableKernels> {
         ROW_STABLE.get()
     }
 }
@@ -80,13 +138,18 @@ pub struct QuantizedLinear {
 
 impl QuantizedLinear {
     /// `mx.quantized_matmul(x, w, scales, biases, transpose=True, ...)`, the
-    /// stock call of `QuantizedLinear.__call__`; under [`RowStable`], one call
-    /// per row (`_row_by_row_fallback`), concatenated.
+    /// stock call of `QuantizedLinear.__call__`; under [`RowStable`], the
+    /// row-stable `qmv` and `qproduct` kernels, proven per shape at first use
+    /// to equal one-row calls bit for bit, else one call per row
+    /// (`_row_by_row_fallback`), concatenated.
     ///
     /// # Errors
     ///
     /// Fails when MLX rejects the shapes or the quantization options.
     pub fn forward(&self, x: &Array) -> Result<Array> {
+        if let Some(out) = crate::row_stable::quantized_rows(x, self)? {
+            return Ok(out);
+        }
         project_rows(x, self.out_features(), |rows| self.matmul(rows))
     }
 
@@ -120,13 +183,18 @@ pub struct DenseLinear {
 }
 
 impl DenseLinear {
-    /// `x @ W.T` as `nn.Linear.__call__` spells it; under [`RowStable`], one
-    /// call per row, concatenated.
+    /// `x @ W.T` as `nn.Linear.__call__` spells it; under [`RowStable`], the
+    /// rows as one batched gemv when [`RowStableKernels::dense`] allows it
+    /// and the shape has proven bit-identical to one-row calls, else one call
+    /// per row, concatenated.
     ///
     /// # Errors
     ///
     /// Fails when the shapes do not match.
     pub fn forward(&self, x: &Array) -> Result<Array> {
+        if let Some(out) = crate::dense_rows::dense_rows(x, &self.weight)? {
+            return Ok(out);
+        }
         project_rows(x, self.weight.shape()[0], |rows| {
             Ok(matmul(rows, self.weight.t())?)
         })
@@ -202,7 +270,7 @@ impl QuantizedSwitch {
 
 #[cfg(test)]
 mod tests {
-    use super::{DenseLinear, QuantizedLinear, RowStable};
+    use super::{DenseLinear, QuantizedLinear, RowStable, RowStableKernels};
     use crate::{Error, Result};
     use mlx_rs::ops::indexing::IndexOp;
     use mlx_rs::ops::{QuantizationMode, QuantizeOptions, concatenate, quantize};
@@ -229,6 +297,26 @@ mod tests {
             group_size: 64,
             bits: 4,
         })
+    }
+
+    #[test]
+    fn row_stable_guards_nest_with_their_kernels() {
+        assert_eq!(RowStable::kernels(), None);
+        {
+            let _outer = RowStable::enter_with(RowStableKernels::NONE);
+            assert_eq!(RowStable::kernels(), Some(RowStableKernels::NONE));
+            {
+                let _inner = RowStable::enter();
+                assert_eq!(RowStable::kernels(), Some(RowStableKernels::ALL));
+                {
+                    let _off = RowStable::suspend();
+                    assert!(!RowStable::active());
+                }
+                assert_eq!(RowStable::kernels(), Some(RowStableKernels::ALL));
+            }
+            assert_eq!(RowStable::kernels(), Some(RowStableKernels::NONE));
+        }
+        assert_eq!(RowStable::kernels(), None);
     }
 
     #[test]

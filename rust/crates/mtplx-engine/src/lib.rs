@@ -9,18 +9,30 @@
 //! [`EngineHandle`] owns that thread (as the Python `ModelWorkScheduler` owns
 //! its worker) and takes requests over a channel.
 
+mod bank;
 mod block;
 mod handle;
 mod lane;
+pub mod memory;
 mod mtp;
 mod sampling;
 pub mod scheduler;
+mod ssd;
 
-pub use handle::{EngineConfig, EngineHandle, EngineState, EngineStatus, Event, Request};
+pub use bank::{
+    BankEntryReport, BankLimits, BankOptions, BankReport, BankStats, EntryBytes, LastLookup,
+    RamCleared, SessionKey, SessionOutcome,
+};
+pub use handle::{
+    BankAnswer, BankCommand, EngineConfig, EngineHandle, EngineState, EngineStatus, Event,
+    MlxCacheCleanup, Request,
+};
 pub use lane::{DecodeBatching, Lane, LaneMode, RoundOutcome};
 pub use mtp::SpecStats;
+pub use mtplx_bank::{Identity, MissReason};
 pub use sampling::{Sampler, SamplingParams};
 pub use scheduler::Priority;
+pub use ssd::{SsdAdmin, SsdArchived, SsdDescription, SsdOptions, SsdStats};
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -87,6 +99,30 @@ pub struct Generation {
     /// What the speculation did, for a speculative generation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub speculation: Option<SpecStats>,
+    /// The first token's log-probability and its best alternatives, for a
+    /// request that asked for logprobs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_token_logprobs: Option<Box<FirstLogprobs>>,
+    /// What the session bank did, for a request that named a session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<Box<SessionOutcome>>,
+}
+
+/// The raw distribution behind a generation's first token (Python's
+/// `FirstTokenLogprobs`): a float32 log-softmax of the logits row the token
+/// was sampled from, before temperature, top-k or top-p, so it describes the
+/// model, not the sampler.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FirstLogprobs {
+    /// The sampled token.
+    pub id: i64,
+    /// Its log-probability.
+    pub logprob: f32,
+    /// The most likely ids, best first (as many as asked for, at most the
+    /// vocabulary).
+    pub top_ids: Vec<i64>,
+    /// Their log-probabilities.
+    pub top_logprobs: Vec<f32>,
 }
 
 /// The five highest logits of one step.
@@ -170,7 +206,10 @@ impl Engine {
     ///
     /// Fails when the model cannot be loaded.
     pub fn load_with(pack: &Path, tokenizer: Arc<Tokenizer>) -> Result<Self> {
-        let (model, report) = Model::load(pack)?;
+        let (mut model, report) = Model::load(pack)?;
+        // Decode steps and verifies ask for their table rows before the
+        // forward gathers them; `MTPLX_QWEN4_PLE_DECODE_PREFETCH=0` turns it off.
+        model.set_decode_prefetch(switch_on("MTPLX_QWEN4_PLE_DECODE_PREFETCH"));
         let stop_ids = default_stop_ids(pack, &tokenizer)?;
         let model_max = usize::try_from(model.config().text.max_position_embeddings).unwrap_or(0);
         let context_limit = context_limit_from(
@@ -403,6 +442,51 @@ pub(crate) fn top_logits(logits: &Array) -> Result<TopLogits> {
     })
 }
 
+/// The logprobs of `token` and the `top_k` most likely ids in the last row
+/// of `logits`, as Python's `first_token_logprobs` takes them: the row as
+/// float32 minus its logsumexp, the best `top_k` (clamped to the vocabulary)
+/// sorted descending. The row is evaluated and copied to the host here, so
+/// only a request that asked for logprobs pays for the copy.
+///
+/// # Errors
+///
+/// Fails when `token` is outside the vocabulary or MLX fails.
+pub(crate) fn first_logprobs(logits: &Array, top_k: usize, token: i64) -> Result<FirstLogprobs> {
+    use mtplx_mlx::mlx_rs::Dtype;
+    let vocab = logits.shape()[logits.ndim() - 1];
+    let rows = logits.reshape(&[-1, vocab])?;
+    let last = rows
+        .take_axis(Array::from_int(rows.shape()[0] - 1), 0)?
+        .as_dtype(Dtype::Float32)?;
+    let logprobs = last.subtract(last.logsumexp_axis(-1, true)?)?;
+    logprobs.eval()?;
+    let values: &[f32] = logprobs.as_slice();
+    let chosen = usize::try_from(token)
+        .ok()
+        .and_then(|index| values.get(index))
+        .copied()
+        .ok_or_else(|| Error::Request(format!("token {token} is outside the vocabulary")))?;
+    let best_first = |a: &usize, b: &usize| values[*b].total_cmp(&values[*a]);
+    let k = top_k.min(values.len());
+    let mut order: Vec<usize> = (0..values.len()).collect();
+    if k > 0 && k < order.len() {
+        order.select_nth_unstable_by(k - 1, best_first);
+    }
+    order.truncate(k);
+    order.sort_by(best_first);
+    let top_ids = order
+        .iter()
+        .map(|&index| i64::try_from(index).map_err(|_| Error::Request("token id".into())))
+        .collect::<Result<Vec<i64>>>()?;
+    let top_logprobs = order.iter().map(|&index| values[index]).collect();
+    Ok(FirstLogprobs {
+        id: token,
+        logprob: chosen,
+        top_ids,
+        top_logprobs,
+    })
+}
+
 /// The pack's tokenizer: `tokenizer.json`, or `tokenizer-compat/tokenizer.json`
 /// for a native Qwen4 checkpoint, as `mtplx.runtime` looks for it.
 ///
@@ -453,7 +537,32 @@ pub fn default_stop_ids(pack: &Path, tokenizer: &Tokenizer) -> Result<BTreeSet<i
 
 #[cfg(test)]
 mod tests {
-    use super::{DEFAULT_CONTEXT_LIMIT, context_limit_from};
+    use super::{DEFAULT_CONTEXT_LIMIT, context_limit_from, first_logprobs};
+    use mtplx_mlx::mlx_rs::Array;
+
+    /// A synthetic row: the logprobs sum to one as probabilities, come best
+    /// first, start with the greedy id, and K clamps to the vocabulary; K 0
+    /// gives the sampled token alone.
+    #[test]
+    fn first_logprobs_are_a_sorted_log_softmax_of_the_last_row() -> super::Result<()> {
+        let row = [0.5_f32, 3.0, -1.0, 2.0, 3.0, 0.0];
+        let logits = Array::from_slice(&[[0.0_f32; 6], row].concat(), &[1, 2, 6]);
+        let all = first_logprobs(&logits, 64, 1)?;
+        assert_eq!(all.top_ids.len(), 6);
+        let total: f32 = all.top_logprobs.iter().map(|value| value.exp()).sum();
+        assert!((total - 1.0).abs() < 1e-5, "{total}");
+        assert!(all.top_logprobs.windows(2).all(|pair| pair[0] >= pair[1]));
+        assert!(matches!(all.top_ids[0], 1 | 4), "{:?}", all.top_ids);
+        assert_eq!(all.top_ids[2], 3);
+        assert!((all.logprob - all.top_logprobs[0]).abs() < 1e-6);
+        let two = first_logprobs(&logits, 2, 3)?;
+        assert_eq!(two.top_ids.len(), 2);
+        assert!((two.logprob - all.top_logprobs[2]).abs() < 1e-6);
+        let none = first_logprobs(&logits, 0, 0)?;
+        assert!(none.top_ids.is_empty() && none.top_logprobs.is_empty());
+        assert!(first_logprobs(&logits, 1, 6).is_err());
+        Ok(())
+    }
 
     /// No setting gives the default, a setting replaces it, and the pack's
     /// maximum caps both; a pack that gives none caps nothing.

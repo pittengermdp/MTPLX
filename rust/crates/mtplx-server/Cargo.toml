@@ -8,6 +8,7 @@ rust-version.workspace = true
 
 [dependencies]
 axum.workspace = true
+mtplx-api.workspace = true
 mtplx-engine.workspace = true
 mtplx-pack.workspace = true
 serde.workspace = true
@@ -16,6 +17,20 @@ thiserror.workspace = true
 tokenizers.workspace = true
 tokio.workspace = true
 tokio-stream.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+criterion.workspace = true
+dhat.workspace = true
+reqwest.workspace = true
+
+[[bench]]
+name = "routes"
+harness = false
+
+[[bench]]
+name = "route_heap"
+harness = false
 
 [lints]
 workspace = true

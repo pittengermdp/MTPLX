@@ -1,0 +1,24 @@
+{
+ "name": "fan-mode-invalid",
+ "request": {
+  "method": "POST",
+  "path": "/v1/mtplx/thermal/fan_mode",
+  "body": {
+   "mode": "bogus"
+  }
+ },
+ "response": {
+  "status": 422,
+  "headers": {
+   "content-type": "application/json"
+  },
+  "body": {
+   "error": {
+    "message": "String should match pattern '^(default|smart|max|overdrive|auto)$'",
+    "type": "invalid_request_error",
+    "code": "request_validation_error",
+    "param": "body.mode"
+   }
+  }
+ }
+}

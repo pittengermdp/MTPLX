@@ -1,0 +1,2489 @@
+{
+ "machine": "MP-M5.local",
+ "macos": "27.2.1",
+ "pack": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+ "variants": {
+  "head": {
+   "kind": "rust",
+   "path": "mtplx-rs-ea7e34f0",
+   "sha256": "e13694ddba9b9541"
+  },
+  "py_server": {
+   "kind": "python_server",
+   "path": "empty.env",
+   "sha256": "e3b0c44298fc1c14"
+  },
+  "py_server_ar": {
+   "kind": "python_server",
+   "path": "empty.env::--generation-mode ar",
+   "sha256": "e3b0c44298fc1c14"
+  }
+ },
+ "settings": {
+  "rounds": 2,
+  "port": 8095,
+  "short_tokens": 256,
+  "long_prompt_tokens": "2048,8192,22528",
+  "warm_repeat": true,
+  "warm_hit": true,
+  "long_tokens": 16,
+  "quiet_load": 18.0,
+  "quiet_gpu": 10,
+  "quiet_hold_s": 45.0,
+  "quiet_deadline_s": 43200,
+  "run_load": 18.0,
+  "mem_min": 40
+ },
+ "started_utc": "2026-12-12T17:50:48Z",
+ "runs": [
+  {
+   "prompt_tokens": 61,
+   "completion_tokens": 256,
+   "finish_reason": "length",
+   "ttft_s": 0.1249,
+   "decode_ms_per_token": 19.253,
+   "text_sha": "ce57419047dd6ebf",
+   "text_head": "The user wants a detailed, step-by-step explanation of how a hash map works: hashing, buckets, collisions, resizing, ite",
+   "prompt": "short",
+   "load_s": 3.5,
+   "acceptance": null,
+   "round": 0,
+   "variant": "head",
+   "before": {
+    "gpu": 0,
+    "load1": 4.65,
+    "free_pct": 67,
+    "waited_s": 51.1
+   },
+   "load1_after": 4.0
+  },
+  {
+   "prompt_tokens": 2105,
+   "completion_tokens": 16,
+   "finish_reason": "length",
+   "ttft_s": 4.4632,
+   "decode_ms_per_token": 17.706,
+   "text_sha": "1fa27bedd09b7283",
+   "text_head": "The user wants a section-by-section detailed summary of the document, and a list",
+   "prompt": "long-2048",
+   "load_s": 3.5,
+   "acceptance": null,
+   "round": 0,
+   "variant": "head",
+   "before": {
+    "gpu": 0,
+    "load1": 4.65,
+    "free_pct": 67,
+    "waited_s": 51.1
+   },
+   "load1_after": 4.0
+  },
+  {
+   "prompt_tokens": 2105,
+   "completion_tokens": 16,
+   "finish_reason": "length",
+   "ttft_s": 0.7096,
+   "decode_ms_per_token": 15.877,
+   "text_sha": "1fa27bedd09b7283",
+   "text_head": "The user wants a section-by-section detailed summary of the document, and a list",
+   "prompt": "long-2048-warm",
+   "load_s": 3.5,
+   "acceptance": null,
+   "round": 0,
+   "variant": "head",
+   "before": {
+    "gpu": 0,
+    "load1": 4.65,
+    "free_pct": 67,
+    "waited_s": 51.1
+   },
+   "load1_after": 4.0
+  },
+  {
+   "prompt_tokens": 2105,
+   "completion_tokens": 16,
+   "finish_reason": "length",
+   "ttft_s": 0.6891,
+   "decode_ms_per_token": 15.904,
+   "text_sha": "1fa27bedd09b7283",
+   "text_head": "The user wants a section-by-section detailed summary of the document, and a list",
+   "prompt": "long-2048-warm-hit",
+   "load_s": 3.5,
+   "acceptance": null,
+   "round": 0,
+   "variant": "head",
+   "before": {
+    "gpu": 0,
+    "load1": 4.65,
+    "free_pct": 67,
+    "waited_s": 51.1
+   },
+   "load1_after": 4.0
+  },
+  {
+   "prompt_tokens": 8249,
+   "completion_tokens": 16,
+   "finish_reason": "length",
+   "ttft_s": 8.5656,
+   "decode_ms_per_token": 16.433,
+   "text_sha": "fc145b92b8174a57",
+   "text_head": "The user wants a section-by-section detailed summary of the document, listing every number",
+   "prompt": "long-8192",
+   "load_s": 3.5,
+   "acceptance": null,
+   "round": 0,
+   "variant": "head",
+   "before": {
+    "gpu": 0,
+    "load1": 4.65,
+    "free_pct": 67,
+    "waited_s": 51.1
+   },
+   "load1_after": 4.0
+  },
+  {
+   "prompt_tokens": 8249,
+   "completion_tokens": 16,
+   "finish_reason": "length",
+   "ttft_s": 2.5807,
+   "decode_ms_per_token": 16.39,
+   "text_sha": "fc145b92b8174a57",
+   "text_head": "The user wants a section-by-section detailed summary of the document, listing every number",
+   "prompt": "long-8192-warm",
+   "load_s": 3.5,
+   "acceptance": null,
+   "round": 0,
+   "variant": "head",
+   "before": {
+    "gpu": 0,
+    "load1": 4.65,
+    "free_pct": 67,
+    "waited_s": 51.1
+   },
+   "load1_after": 4.0
+  },
+  {
+   "prompt_tokens": 8249,
+   "completion_tokens": 16,
+   "finish_reason": "length",
+   "ttft_s": 2.6146,
+   "decode_ms_per_token": 16.264,
+   "text_sha": "fc145b92b8174a57",
+   "text_head": "The user wants a section-by-section detailed summary of the document, listing every number",
+   "prompt": "long-8192-warm-hit",
+   "load_s": 3.5,
+   "acceptance": null,
+   "round": 0,
+   "variant": "head",
+   "before": {
+    "gpu": 0,
+    "load1": 4.65,
+    "free_pct": 67,
+    "waited_s": 51.1
+   },
+   "load1_after": 4.0
+  },
+  {
+   "prompt_tokens": 22586,
+   "completion_tokens": 16,
+   "finish_reason": "length",
+   "ttft_s": 23.067,
+   "decode_ms_per_token": 16.886,
+   "text_sha": "fc145b92b8174a57",
+   "text_head": "The user wants a section-by-section detailed summary of the document, listing every number",
+   "prompt": "long-22528",
+   "load_s": 3.5,
+   "acceptance": null,
+   "round": 0,
+   "variant": "head",
+   "before": {
+    "gpu": 0,
+    "load1": 4.65,
+    "free_pct": 67,
+    "waited_s": 51.1
+   },
+   "load1_after": 4.0
+  },
+  {
+   "prompt_tokens": 22586,
+   "completion_tokens": 16,
+   "finish_reason": "length",
+   "ttft_s": 8.3859,
+   "decode_ms_per_token": 16.867,
+   "text_sha": "fc145b92b8174a57",
+   "text_head": "The user wants a section-by-section detailed summary of the document, listing every number",
+   "prompt": "long-22528-warm",
+   "load_s": 3.5,
+   "acceptance": null,
+   "round": 0,
+   "variant": "head",
+   "before": {
+    "gpu": 0,
+    "load1": 4.65,
+    "free_pct": 67,
+    "waited_s": 51.1
+   },
+   "load1_after": 4.0
+  },
+  {
+   "prompt_tokens": 22586,
+   "completion_tokens": 16,
+   "finish_reason": "length",
+   "ttft_s": 8.9207,
+   "decode_ms_per_token": 17.146,
+   "text_sha": "fc145b92b8174a57",
+   "text_head": "The user wants a section-by-section detailed summary of the document, listing every number",
+   "prompt": "long-22528-warm-hit",
+   "load_s": 3.5,
+   "acceptance": null,
+   "round": 0,
+   "variant": "head",
+   "before": {
+    "gpu": 0,
+    "load1": 4.65,
+    "free_pct": 67,
+    "waited_s": 51.1
+   },
+   "load1_after": 4.0
+  },
+  {
+   "prompt_tokens": 61,
+   "completion_tokens": 256,
+   "finish_reason": "length",
+   "ttft_s": 0.1338,
+   "decode_ms_per_token": 9.019,
+   "text_sha": "0b13ad8f40c04edf",
+   "text_head": "The user wants a detailed, step-by-step explanation of how a hash map works: hashing, buckets, collisions, resizing, ite",
+   "server_timings": {
+    "prompt_n": 61,
+    "predicted_n": 256,
+    "prompt_ms": 102.684,
+    "predicted_ms": 2260.678,
+    "prompt_per_second": 594.056,
+    "predicted_per_second": 113.24,
+    "draft_n": 623,
+    "draft_n_accepted": 167
+   },
+   "mtplx_stats": {
+    "session_cache_hit": false,
+    "cached_tokens": 0,
+    "cache_source": "none"
+   },
+   "cached_tokens": 0,
+   "prompt": "short",
+   "load_s": 14.2,
+   "server_mode": "block-drafter",
+   "round": 0,
+   "variant": "py_server",
+   "before": {
+    "gpu": 0,
+    "load1": 4.15,
+    "free_pct": 66,
+    "waited_s": 25.6
+   },
+   "load1_after": 10.75
+  },
+  {
+   "prompt_tokens": 2105,
+   "completion_tokens": 16,
+   "finish_reason": "length",
+   "ttft_s": 0.7455,
+   "decode_ms_per_token": 13.118,
+   "text_sha": "1fa27bedd09b7283",
+   "text_head": "The user wants a section-by-section detailed summary of the document, and a list",
+   "server_timings": {
+    "prompt_n": 2105,
+    "predicted_n": 16,
+    "prompt_ms": 714.951,
+    "predicted_ms": 155.747,
+    "prompt_per_second": 2944.258,
+    "predicted_per_second": 102.73,
+    "draft_n": 35,
+    "draft_n_accepted": 11
+   },
+   "mtplx_stats": {
+    "session_cache_hit": false,
+    "cached_tokens": 0,
+    "cache_source": "none"
+   },
+   "cached_tokens": 0,
+   "prompt": "long-2048",
+   "load_s": 14.2,
+   "server_mode": "block-drafter",
+   "round": 0,
+   "variant": "py_server",
+   "before": {
+    "gpu": 0,
+    "load1": 4.15,
+    "free_pct": 66,
+    "waited_s": 25.6
+   },
+   "load1_after": 10.75
+  },
+  {
+   "prompt_tokens": 2105,
+   "completion_tokens": 16,
+   "finish_reason": "length",
+   "ttft_s": 0.44,
+   "decode_ms_per_token": 11.142,
+   "text_sha": "1fa27bedd09b7283",
+   "text_head": "The user wants a section-by-section detailed summary of the document, and a list",
+   "server_timings": {
+    "prompt_n": 2105,
+    "predicted_n": 16,
+    "prompt_ms": 410.357,
+    "predicted_ms": 127.004,
+    "prompt_per_second": 5129.68,
+    "predicted_per_second": 125.981,
+    "draft_n": 35,
+    "draft_n_accepted": 11
+   },
+   "mtplx_stats": {
+    "session_cache_hit": false,
+    "cached_tokens": 0,
+    "cache_source": "none"
+   },
+   "cached_tokens": 0,
+   "prompt": "long-2048-warm",
+   "load_s": 14.2,
+   "server_mode": "block-drafter",
+   "round": 0,
+   "variant": "py_server",
+   "before": {
+    "gpu": 0,
+    "load1": 4.15,
+    "free_pct": 66,
+    "waited_s": 25.6
+   },
+   "load1_after": 10.75
+  },
+  {
+   "prompt_tokens": 2105,
+   "completion_tokens": 16,
+   "finish_reason": "length",
+   "ttft_s": 0.4411,
+   "decode_ms_per_token": 11.458,
+   "text_sha": "1fa27bedd09b7283",
+   "text_head": "The user wants a section-by-section detailed summary of the document, and a list",
+   "server_timings": {
+    "prompt_n": 2105,
+    "predicted_n": 16,
+    "prompt_ms": 411.857,
+    "predicted_ms": 128.321,
+    "prompt_per_second": 5110.997,
+    "predicted_per_second": 124.687,
+    "draft_n": 35,
+    "draft_n_accepted": 11
+   },
+   "mtplx_stats": {
+    "session_cache_hit": false,
+    "cached_tokens": 0,
+    "cache_source": "none"
+   },
+   "cached_tokens": 0,
+   "prompt": "long-2048-warm-hit",
+   "load_s": 14.2,
+   "server_mode": "block-drafter",
+   "round": 0,
+   "variant": "py_server",
+   "before": {
+    "gpu": 0,
+    "load1": 4.15,
+    "free_pct": 66,
+    "waited_s": 25.6
+   },
+   "load1_after": 10.75
+  },
+  {
+   "prompt_tokens": 8249,
+   "completion_tokens": 16,
+   "finish_reason": "length",
+   "ttft_s": 1.8082,
+   "decode_ms_per_token": 16.337,
+   "text_sha": "fc145b92b8174a57",
+   "text_head": "The user wants a section-by-section detailed summary of the document, listing every number",
+   "server_timings": {
+    "prompt_n": 8249,
+    "predicted_n": 16,
+    "prompt_ms": 1771.864,
+    "predicted_ms": 196.548,
+    "prompt_per_second": 4655.549,
+    "predicted_per_second": 81.405,
+    "draft_n": 28,
+    "draft_n_accepted": 12
+   },
+   "mtplx_stats": {
+    "session_cache_hit": false,
+    "cached_tokens": 0,
+    "cache_source": "none"
+   },
+   "cached_tokens": 0,
+   "prompt": "long-8192",
+   "load_s": 14.2,
+   "server_mode": "block-drafter",
+   "round": 0,
+   "variant": "py_server",
+   "before": {
+    "gpu": 0,
+    "load1": 4.15,
+    "free_pct": 66,
+    "waited_s": 25.6
+   },
+   "load1_after": 10.75
+  },
+  {
+   "prompt_tokens": 8249,
+   "completion_tokens": 16,
+   "finish_reason": "length",
+   "ttft_s": 1.4679,
+   "decode_ms_per_token": 10.07,
+   "text_sha": "fc145b92b8174a57",
+   "text_head": "The user wants a section-by-section detailed summary of the document, listing every number",
+   "server_timings": {
+    "prompt_n": 8249,
+    "predicted_n": 16,
+    "prompt_ms": 1433.918,
+    "predicted_ms": 107.823,
+    "prompt_per_second": 5752.77,
+    "predicted_per_second": 148.392,
+    "draft_n": 28,
+    "draft_n_accepted": 12
+   },
+   "mtplx_stats": {
+    "session_cache_hit": false,
+    "cached_tokens": 0,
+    "cache_source": "none"
+   },
+   "cached_tokens": 0,
+   "prompt": "long-8192-warm",
+   "load_s": 14.2,
+   "server_mode": "block-drafter",
+   "round": 0,
+   "variant": "py_server",
+   "before": {
+    "gpu": 0,
+    "load1": 4.15,
+    "free_pct": 66,
+    "waited_s": 25.6
+   },
+   "load1_after": 10.75
+  },
+  {
+   "prompt_tokens": 8249,
+   "completion_tokens": 16,
+   "finish_reason": "length",
+   "ttft_s": 1.591,
+   "decode_ms_per_token": 10.138,
+   "text_sha": "fc145b92b8174a57",
+   "text_head": "The user wants a section-by-section detailed summary of the document, listing every number",
+   "server_timings": {
+    "prompt_n": 8249,
+    "predicted_n": 16,
+    "prompt_ms": 1559.863,
+    "predicted_ms": 105.184,
+    "prompt_per_second": 5288.285,
+    "predicted_per_second": 152.115,
+    "draft_n": 28,
+    "draft_n_accepted": 12
+   },
+   "mtplx_stats": {
+    "session_cache_hit": false,
+    "cached_tokens": 0,
+    "cache_source": "none"
+   },
+   "cached_tokens": 0,
+   "prompt": "long-8192-warm-hit",
+   "load_s": 14.2,
+   "server_mode": "block-drafter",
+   "round": 0,
+   "variant": "py_server",
+   "before": {
+    "gpu": 0,
+    "load1": 4.15,
+    "free_pct": 66,
+    "waited_s": 25.6
+   },
+   "load1_after": 10.75
+  },
+  {
+   "prompt_tokens": 22586,
+   "completion_tokens": 16,
+   "finish_reason": "length",
+   "ttft_s": 4.2631,
+   "decode_ms_per_token": 11.564,
+   "text_sha": "fc145b92b8174a57",
+   "text_head": "The user wants a section-by-section detailed summary of the document, listing every number",
+   "server_timings": {
+    "prompt_n": 22586,
+    "predicted_n": 16,
+    "prompt_ms": 4212.559,
+    "predicted_ms": 122.785,
+    "prompt_per_second": 5361.587,
+    "predicted_per_second": 130.309,
+    "draft_n": 28,
+    "draft_n_accepted": 17
+   },
+   "mtplx_stats": {
+    "session_cache_hit": false,
+    "cached_tokens": 0,
+    "cache_source": "none"
+   },
+   "cached_tokens": 0,
+   "prompt": "long-22528",
+   "load_s": 14.2,
+   "server_mode": "block-drafter",
+   "round": 0,
+   "variant": "py_server",
+   "before": {
+    "gpu": 0,
+    "load1": 4.15,
+    "free_pct": 66,
+    "waited_s": 25.6
+   },
+   "load1_after": 10.75
+  },
+  {
+   "prompt_tokens": 22586,
+   "completion_tokens": 16,
+   "finish_reason": "length",
+   "ttft_s": 4.2135,
+   "decode_ms_per_token": 10.183,
+   "text_sha": "fc145b92b8174a57",
+   "text_head": "The user wants a section-by-section detailed summary of the document, listing every number",
+   "server_timings": {
+    "prompt_n": 22586,
+    "predicted_n": 16,
+    "prompt_ms": 4159.854,
+    "predicted_ms": 81.144,
+    "prompt_per_second": 5429.517,
+    "predicted_per_second": 197.181,
+    "draft_n": 21,
+    "draft_n_accepted": 18
+   },
+   "mtplx_stats": {
+    "session_cache_hit": false,
+    "cached_tokens": 0,
+    "cache_source": "none"
+   },
+   "cached_tokens": 0,
+   "prompt": "long-22528-warm",
+   "load_s": 14.2,
+   "server_mode": "block-drafter",
+   "round": 0,
+   "variant": "py_server",
+   "before": {
+    "gpu": 0,
+    "load1": 4.15,
+    "free_pct": 66,
+    "waited_s": 25.6
+   },
+   "load1_after": 10.75
+  },
+  {
+   "prompt_tokens": 22586,
+   "completion_tokens": 16,
+   "finish_reason": "length",
+   "ttft_s": 4.3183,
+   "decode_ms_per_token": 10.509,
+   "text_sha": "fc145b92b8174a57",
+   "text_head": "The user wants a section-by-section detailed summary of the document, listing every number",
+   "server_timings": {
+    "prompt_n": 22586,
+    "predicted_n": 16,
+    "prompt_ms": 4280.024,
+    "predicted_ms": 104.071,
+    "prompt_per_second": 5277.073,
+    "predicted_per_second": 153.74,
+    "draft_n": 28,
+    "draft_n_accepted": 17
+   },
+   "mtplx_stats": {
+    "session_cache_hit": false,
+    "cached_tokens": 0,
+    "cache_source": "none"
+   },
+   "cached_tokens": 0,
+   "prompt": "long-22528-warm-hit",
+   "load_s": 14.2,
+   "server_mode": "block-drafter",
+   "round": 0,
+   "variant": "py_server",
+   "before": {
+    "gpu": 0,
+    "load1": 4.15,
+    "free_pct": 66,
+    "waited_s": 25.6
+   },
+   "load1_after": 10.75
+  },
+  {
+   "prompt_tokens": 61,
+   "completion_tokens": 256,
+   "finish_reason": "length",
+   "ttft_s": 0.1323,
+   "decode_ms_per_token": 13.872,
+   "text_sha": "fd03d406f4bd76dd",
+   "text_head": "The user wants a detailed, step-by-step explanation of how a hash map works: hashing, buckets, collisions, resizing, ite",
+   "server_timings": {
+    "prompt_n": 61,
+    "predicted_n": 256,
+    "prompt_ms": 103.848,
+    "predicted_ms": 3505.79,
+    "prompt_per_second": 587.399,
+    "predicted_per_second": 73.022,
+    "draft_n": 0,
+    "draft_n_accepted": 0
+   },
+   "mtplx_stats": {
+    "session_cache_hit": false,
+    "cached_tokens": 0,
+    "cache_source": "none"
+   },
+   "cached_tokens": 0,
+   "prompt": "short",
+   "load_s": 13.2,
+   "server_mode": "ar",
+   "round": 0,
+   "variant": "py_server_ar",
+   "before": {
+    "gpu": 0,
+    "load1": 8.54,
+    "free_pct": 65,
+    "waited_s": 25.6
+   },
+   "load1_after": 6.8
+  },
+  {
+   "prompt_tokens": 2105,
+   "completion_tokens": 16,
+   "finish_reason": "length",
+   "ttft_s": 0.6759,
+   "decode_ms_per_token": 16.81,
+   "text_sha": "1fa27bedd09b7283",
+   "text_head": "The user wants a section-by-section detailed summary of the document, and a list",
+   "server_timings": {
+    "prompt_n": 2105,
+    "predicted_n": 16,
+    "prompt_ms": 637.587,
+    "predicted_ms": 226.136,
+    "prompt_per_second": 3301.511,
+    "predicted_per_second": 70.754,
+    "draft_n": 0,
+    "draft_n_accepted": 0
+   },
+   "mtplx_stats": {
+    "session_cache_hit": false,
+    "cached_tokens": 0,
+    "cache_source": "none"
+   },
+   "cached_tokens": 0,
+   "prompt": "long-2048",
+   "load_s": 13.2,
+   "server_mode": "ar",
+   "round": 0,
+   "variant": "py_server_ar",
+   "before": {
+    "gpu": 0,
+    "load1": 8.54,
+    "free_pct": 65,
+    "waited_s": 25.6
+   },
+   "load1_after": 6.8
+  },
+  {
+   "prompt_tokens": 2105,
+   "completion_tokens": 16,
+   "finish_reason": "length",
+   "ttft_s": 0.4476,
+   "decode_ms_per_token": 16.633,
+   "text_sha": "1fa27bedd09b7283",
+   "text_head": "The user wants a section-by-section detailed summary of the document, and a list",
+   "server_timings": {
+    "prompt_n": 2105,
+    "predicted_n": 16,
+    "prompt_ms": 413.321,
+    "predicted_ms": 222.696,
+    "prompt_per_second": 5092.892,
+    "predicted_per_second": 71.847,
+    "draft_n": 0,
+    "draft_n_accepted": 0
+   },
+   "mtplx_stats": {
+    "session_cache_hit": false,
+    "cached_tokens": 0,
+    "cache_source": "none"
+   },
+   "cached_tokens": 0,
+   "prompt": "long-2048-warm",
+   "load_s": 13.2,
+   "server_mode": "ar",
+   "round": 0,
+   "variant": "py_server_ar",
+   "before": {
+    "gpu": 0,
+    "load1": 8.54,
+    "free_pct": 65,
+    "waited_s": 25.6
+   },
+   "load1_after": 6.8
+  },
+  {
+   "prompt_tokens": 2105,
+   "completion_tokens": 16,
+   "finish_reason": "length",
+   "ttft_s": 0.4366,
+   "decode_ms_per_token": 16.315,
+   "text_sha": "1fa27bedd09b7283",
+   "text_head": "The user wants a section-by-section detailed summary of the document, and a list",
+   "server_timings": {
+    "prompt_n": 2105,
+    "predicted_n": 16,
+    "prompt_ms": 400.81,
+    "predicted_ms": 223.395,
+    "prompt_per_second": 5251.866,
+    "predicted_per_second": 71.622,
+    "draft_n": 0,
+    "draft_n_accepted": 0
+   },
+   "mtplx_stats": {
+    "session_cache_hit": false,
+    "cached_tokens": 0,
+    "cache_source": "none"
+   },
+   "cached_tokens": 0,
+   "prompt": "long-2048-warm-hit",
+   "load_s": 13.2,
+   "server_mode": "ar",
+   "round": 0,
+   "variant": "py_server_ar",
+   "before": {
+    "gpu": 0,
+    "load1": 8.54,
+    "free_pct": 65,
+    "waited_s": 25.6
+   },
+   "load1_after": 6.8
+  },
+  {
+   "prompt_tokens": 8249,
+   "completion_tokens": 16,
+   "finish_reason": "length",
+   "ttft_s": 1.9049,
+   "decode_ms_per_token": 17.256,
+   "text_sha": "fc145b92b8174a57",
+   "text_head": "The user wants a section-by-section detailed summary of the document, listing every number",
+   "server_timings": {
+    "prompt_n": 8249,
+    "predicted_n": 16,
+    "prompt_ms": 1863.384,
+    "predicted_ms": 228.895,
+    "prompt_per_second": 4426.891,
+    "predicted_per_second": 69.901,
+    "draft_n": 0,
+    "draft_n_accepted": 0
+   },
+   "mtplx_stats": {
+    "session_cache_hit": false,
+    "cached_tokens": 0,
+    "cache_source": "none"
+   },
+   "cached_tokens": 0,
+   "prompt": "long-8192",
+   "load_s": 13.2,
+   "server_mode": "ar",
+   "round": 0,
+   "variant": "py_server_ar",
+   "before": {
+    "gpu": 0,
+    "load1": 8.54,
+    "free_pct": 65,
+    "waited_s": 25.6
+   },
+   "load1_after": 6.8
+  },
+  {
+   "prompt_tokens": 8249,
+   "completion_tokens": 16,
+   "finish_reason": "length",
+   "ttft_s": 1.4956,
+   "decode_ms_per_token": 16.83,
+   "text_sha": "fc145b92b8174a57",
+   "text_head": "The user wants a section-by-section detailed summary of the document, listing every number",
+   "server_timings": {
+    "prompt_n": 8249,
+    "predicted_n": 16,
+    "prompt_ms": 1448.674,
+    "predicted_ms": 228.018,
+    "prompt_per_second": 5694.174,
+    "predicted_per_second": 70.17,
+    "draft_n": 0,
+    "draft_n_accepted": 0
+   },
+   "mtplx_stats": {
+    "session_cache_hit": false,
+    "cached_tokens": 0,
+    "cache_source": "none"
+   },
+   "cached_tokens": 0,
+   "prompt": "long-8192-warm",
+   "load_s": 13.2,
+   "server_mode": "ar",
+   "round": 0,
+   "variant": "py_server_ar",
+   "before": {
+    "gpu": 0,
+    "load1": 8.54,
+    "free_pct": 65,
+    "waited_s": 25.6
+   },
+   "load1_after": 6.8
+  },
+  {
+   "prompt_tokens": 8249,
+   "completion_tokens": 16,
+   "finish_reason": "length",
+   "ttft_s": 1.6272,
+   "decode_ms_per_token": 17.029,
+   "text_sha": "fc145b92b8174a57",
+   "text_head": "The user wants a section-by-section detailed summary of the document, listing every number",
+   "server_timings": {
+    "prompt_n": 8249,
+    "predicted_n": 16,
+    "prompt_ms": 1590.466,
+    "predicted_ms": 228.0,
+    "prompt_per_second": 5186.529,
+    "predicted_per_second": 70.175,
+    "draft_n": 0,
+    "draft_n_accepted": 0
+   },
+   "mtplx_stats": {
+    "session_cache_hit": false,
+    "cached_tokens": 0,
+    "cache_source": "none"
+   },
+   "cached_tokens": 0,
+   "prompt": "long-8192-warm-hit",
+   "load_s": 13.2,
+   "server_mode": "ar",
+   "round": 0,
+   "variant": "py_server_ar",
+   "before": {
+    "gpu": 0,
+    "load1": 8.54,
+    "free_pct": 65,
+    "waited_s": 25.6
+   },
+   "load1_after": 6.8
+  },
+  {
+   "prompt_tokens": 22586,
+   "completion_tokens": 16,
+   "finish_reason": "length",
+   "ttft_s": 4.2697,
+   "decode_ms_per_token": 18.054,
+   "text_sha": "fc145b92b8174a57",
+   "text_head": "The user wants a section-by-section detailed summary of the document, listing every number",
+   "server_timings": {
+    "prompt_n": 22586,
+    "predicted_n": 16,
+    "prompt_ms": 4201.291,
+    "predicted_ms": 244.393,
+    "prompt_per_second": 5375.966,
+    "predicted_per_second": 65.468,
+    "draft_n": 0,
+    "draft_n_accepted": 0
+   },
+   "mtplx_stats": {
+    "session_cache_hit": false,
+    "cached_tokens": 0,
+    "cache_source": "none"
+   },
+   "cached_tokens": 0,
+   "prompt": "long-22528",
+   "load_s": 13.2,
+   "server_mode": "ar",
+   "round": 0,
+   "variant": "py_server_ar",
+   "before": {
+    "gpu": 0,
+    "load1": 8.54,
+    "free_pct": 65,
+    "waited_s": 25.6
+   },
+   "load1_after": 6.8
+  },
+  {
+   "prompt_tokens": 22586,
+   "completion_tokens": 16,
+   "finish_reason": "length",
+   "ttft_s": 4.1842,
+   "decode_ms_per_token": 18.81,
+   "text_sha": "fc145b92b8174a57",
+   "text_head": "The user wants a section-by-section detailed summary of the document, listing every number",
+   "server_timings": {
+    "prompt_n": 22586,
+    "predicted_n": 16,
+    "prompt_ms": 4114.811,
+    "predicted_ms": 245.03,
+    "prompt_per_second": 5488.952,
+    "predicted_per_second": 65.298,
+    "draft_n": 0,
+    "draft_n_accepted": 0
+   },
+   "mtplx_stats": {
+    "session_cache_hit": false,
+    "cached_tokens": 0,
+    "cache_source": "none"
+   },
+   "cached_tokens": 0,
+   "prompt": "long-22528-warm",
+   "load_s": 13.2,
+   "server_mode": "ar",
+   "round": 0,
+   "variant": "py_server_ar",
+   "before": {
+    "gpu": 0,
+    "load1": 8.54,
+    "free_pct": 65,
+    "waited_s": 25.6
+   },
+   "load1_after": 6.8
+  },
+  {
+   "prompt_tokens": 22586,
+   "completion_tokens": 16,
+   "finish_reason": "length",
+   "ttft_s": 4.2296,
+   "decode_ms_per_token": 19.382,
+   "text_sha": "fc145b92b8174a57",
+   "text_head": "The user wants a section-by-section detailed summary of the document, listing every number",
+   "server_timings": {
+    "prompt_n": 22586,
+    "predicted_n": 16,
+    "prompt_ms": 4171.135,
+    "predicted_ms": 258.942,
+    "prompt_per_second": 5414.833,
+    "predicted_per_second": 61.79,
+    "draft_n": 0,
+    "draft_n_accepted": 0
+   },
+   "mtplx_stats": {
+    "session_cache_hit": false,
+    "cached_tokens": 0,
+    "cache_source": "none"
+   },
+   "cached_tokens": 0,
+   "prompt": "long-22528-warm-hit",
+   "load_s": 13.2,
+   "server_mode": "ar",
+   "round": 0,
+   "variant": "py_server_ar",
+   "before": {
+    "gpu": 0,
+    "load1": 8.54,
+    "free_pct": 65,
+    "waited_s": 25.6
+   },
+   "load1_after": 6.8
+  },
+  {
+   "prompt_tokens": 61,
+   "completion_tokens": 256,
+   "finish_reason": "length",
+   "ttft_s": 0.12,
+   "decode_ms_per_token": 9.211,
+   "text_sha": "0b13ad8f40c04edf",
+   "text_head": "The user wants a detailed, step-by-step explanation of how a hash map works: hashing, buckets, collisions, resizing, ite",
+   "server_timings": {
+    "prompt_n": 61,
+    "predicted_n": 256,
+    "prompt_ms": 92.692,
+    "predicted_ms": 2306.982,
+    "prompt_per_second": 658.093,
+    "predicted_per_second": 110.967,
+    "draft_n": 623,
+    "draft_n_accepted": 167
+   },
+   "mtplx_stats": {
+    "session_cache_hit": false,
+    "cached_tokens": 0,
+    "cache_source": "none"
+   },
+   "cached_tokens": 0,
+   "prompt": "short",
+   "load_s": 13.2,
+   "server_mode": "block-drafter",
+   "round": 1,
+   "variant": "py_server",
+   "before": {
+    "gpu": 0,
+    "load1": 5.87,
+    "free_pct": 64,
+    "waited_s": 15.5
+   },
+   "load1_after": 5.77
+  },
+  {
+   "prompt_tokens": 2105,
+   "completion_tokens": 16,
+   "finish_reason": "length",
+   "ttft_s": 0.815,
+   "decode_ms_per_token": 13.218,
+   "text_sha": "1fa27bedd09b7283",
+   "text_head": "The user wants a section-by-section detailed summary of the document, and a list",
+   "server_timings": {
+    "prompt_n": 2105,
+    "predicted_n": 16,
+    "prompt_ms": 783.587,
+    "predicted_ms": 156.99,
+    "prompt_per_second": 2686.364,
+    "predicted_per_second": 101.917,
+    "draft_n": 35,
+    "draft_n_accepted": 11
+   },
+   "mtplx_stats": {
+    "session_cache_hit": false,
+    "cached_tokens": 0,
+    "cache_source": "none"
+   },
+   "cached_tokens": 0,
+   "prompt": "long-2048",
+   "load_s": 13.2,
+   "server_mode": "block-drafter",
+   "round": 1,
+   "variant": "py_server",
+   "before": {
+    "gpu": 0,
+    "load1": 5.87,
+    "free_pct": 64,
+    "waited_s": 15.5
+   },
+   "load1_after": 5.77
+  },
+  {
+   "prompt_tokens": 2105,
+   "completion_tokens": 16,
+   "finish_reason": "length",
+   "ttft_s": 0.4319,
+   "decode_ms_per_token": 11.127,
+   "text_sha": "1fa27bedd09b7283",
+   "text_head": "The user wants a section-by-section detailed summary of the document, and a list",
+   "server_timings": {
+    "prompt_n": 2105,
+    "predicted_n": 16,
+    "prompt_ms": 405.042,
+    "predicted_ms": 126.877,
+    "prompt_per_second": 5196.992,
+    "predicted_per_second": 126.107,
+    "draft_n": 35,
+    "draft_n_accepted": 11
+   },
+   "mtplx_stats": {
+    "session_cache_hit": false,
+    "cached_tokens": 0,
+    "cache_source": "none"
+   },
+   "cached_tokens": 0,
+   "prompt": "long-2048-warm",
+   "load_s": 13.2,
+   "server_mode": "block-drafter",
+   "round": 1,
+   "variant": "py_server",
+   "before": {
+    "gpu": 0,
+    "load1": 5.87,
+    "free_pct": 64,
+    "waited_s": 15.5
+   },
+   "load1_after": 5.77
+  },
+  {
+   "prompt_tokens": 2105,
+   "completion_tokens": 16,
+   "finish_reason": "length",
+   "ttft_s": 0.4317,
+   "decode_ms_per_token": 11.298,
+   "text_sha": "1fa27bedd09b7283",
+   "text_head": "The user wants a section-by-section detailed summary of the document, and a list",
+   "server_timings": {
+    "prompt_n": 2105,
+    "predicted_n": 16,
+    "prompt_ms": 403.282,
+    "predicted_ms": 128.649,
+    "prompt_per_second": 5219.673,
+    "predicted_per_second": 124.369,
+    "draft_n": 35,
+    "draft_n_accepted": 11
+   },
+   "mtplx_stats": {
+    "session_cache_hit": false,
+    "cached_tokens": 0,
+    "cache_source": "none"
+   },
+   "cached_tokens": 0,
+   "prompt": "long-2048-warm-hit",
+   "load_s": 13.2,
+   "server_mode": "block-drafter",
+   "round": 1,
+   "variant": "py_server",
+   "before": {
+    "gpu": 0,
+    "load1": 5.87,
+    "free_pct": 64,
+    "waited_s": 15.5
+   },
+   "load1_after": 5.77
+  },
+  {
+   "prompt_tokens": 8249,
+   "completion_tokens": 16,
+   "finish_reason": "length",
+   "ttft_s": 1.763,
+   "decode_ms_per_token": 11.157,
+   "text_sha": "fc145b92b8174a57",
+   "text_head": "The user wants a section-by-section detailed summary of the document, listing every number",
+   "server_timings": {
+    "prompt_n": 8249,
+    "predicted_n": 16,
+    "prompt_ms": 1730.228,
+    "predicted_ms": 120.357,
+    "prompt_per_second": 4767.58,
+    "predicted_per_second": 132.938,
+    "draft_n": 28,
+    "draft_n_accepted": 12
+   },
+   "mtplx_stats": {
+    "session_cache_hit": false,
+    "cached_tokens": 0,
+    "cache_source": "none"
+   },
+   "cached_tokens": 0,
+   "prompt": "long-8192",
+   "load_s": 13.2,
+   "server_mode": "block-drafter",
+   "round": 1,
+   "variant": "py_server",
+   "before": {
+    "gpu": 0,
+    "load1": 5.87,
+    "free_pct": 64,
+    "waited_s": 15.5
+   },
+   "load1_after": 5.77
+  },
+  {
+   "prompt_tokens": 8249,
+   "completion_tokens": 16,
+   "finish_reason": "length",
+   "ttft_s": 1.4943,
+   "decode_ms_per_token": 10.325,
+   "text_sha": "fc145b92b8174a57",
+   "text_head": "The user wants a section-by-section detailed summary of the document, listing every number",
+   "server_timings": {
+    "prompt_n": 8249,
+    "predicted_n": 16,
+    "prompt_ms": 1459.739,
+    "predicted_ms": 111.377,
+    "prompt_per_second": 5651.01,
+    "predicted_per_second": 143.656,
+    "draft_n": 28,
+    "draft_n_accepted": 12
+   },
+   "mtplx_stats": {
+    "session_cache_hit": false,
+    "cached_tokens": 0,
+    "cache_source": "none"
+   },
+   "cached_tokens": 0,
+   "prompt": "long-8192-warm",
+   "load_s": 13.2,
+   "server_mode": "block-drafter",
+   "round": 1,
+   "variant": "py_server",
+   "before": {
+    "gpu": 0,
+    "load1": 5.87,
+    "free_pct": 64,
+    "waited_s": 15.5
+   },
+   "load1_after": 5.77
+  },
+  {
+   "prompt_tokens": 8249,
+   "completion_tokens": 16,
+   "finish_reason": "length",
+   "ttft_s": 1.5688,
+   "decode_ms_per_token": 10.5,
+   "text_sha": "fc145b92b8174a57",
+   "text_head": "The user wants a section-by-section detailed summary of the document, listing every number",
+   "server_timings": {
+    "prompt_n": 8249,
+    "predicted_n": 16,
+    "prompt_ms": 1541.306,
+    "predicted_ms": 107.171,
+    "prompt_per_second": 5351.955,
+    "predicted_per_second": 149.294,
+    "draft_n": 28,
+    "draft_n_accepted": 12
+   },
+   "mtplx_stats": {
+    "session_cache_hit": false,
+    "cached_tokens": 0,
+    "cache_source": "none"
+   },
+   "cached_tokens": 0,
+   "prompt": "long-8192-warm-hit",
+   "load_s": 13.2,
+   "server_mode": "block-drafter",
+   "round": 1,
+   "variant": "py_server",
+   "before": {
+    "gpu": 0,
+    "load1": 5.87,
+    "free_pct": 64,
+    "waited_s": 15.5
+   },
+   "load1_after": 5.77
+  },
+  {
+   "prompt_tokens": 22586,
+   "completion_tokens": 16,
+   "finish_reason": "length",
+   "ttft_s": 4.2819,
+   "decode_ms_per_token": 11.609,
+   "text_sha": "fc145b92b8174a57",
+   "text_head": "The user wants a section-by-section detailed summary of the document, listing every number",
+   "server_timings": {
+    "prompt_n": 22586,
+    "predicted_n": 16,
+    "prompt_ms": 4225.273,
+    "predicted_ms": 121.111,
+    "prompt_per_second": 5345.453,
+    "predicted_per_second": 132.11,
+    "draft_n": 28,
+    "draft_n_accepted": 17
+   },
+   "mtplx_stats": {
+    "session_cache_hit": false,
+    "cached_tokens": 0,
+    "cache_source": "none"
+   },
+   "cached_tokens": 0,
+   "prompt": "long-22528",
+   "load_s": 13.2,
+   "server_mode": "block-drafter",
+   "round": 1,
+   "variant": "py_server",
+   "before": {
+    "gpu": 0,
+    "load1": 5.87,
+    "free_pct": 64,
+    "waited_s": 15.5
+   },
+   "load1_after": 5.77
+  },
+  {
+   "prompt_tokens": 22586,
+   "completion_tokens": 16,
+   "finish_reason": "length",
+   "ttft_s": 4.2702,
+   "decode_ms_per_token": 10.748,
+   "text_sha": "fc145b92b8174a57",
+   "text_head": "The user wants a section-by-section detailed summary of the document, listing every number",
+   "server_timings": {
+    "prompt_n": 22586,
+    "predicted_n": 16,
+    "prompt_ms": 4215.829,
+    "predicted_ms": 84.397,
+    "prompt_per_second": 5357.428,
+    "predicted_per_second": 189.58,
+    "draft_n": 21,
+    "draft_n_accepted": 18
+   },
+   "mtplx_stats": {
+    "session_cache_hit": false,
+    "cached_tokens": 0,
+    "cache_source": "none"
+   },
+   "cached_tokens": 0,
+   "prompt": "long-22528-warm",
+   "load_s": 13.2,
+   "server_mode": "block-drafter",
+   "round": 1,
+   "variant": "py_server",
+   "before": {
+    "gpu": 0,
+    "load1": 5.87,
+    "free_pct": 64,
+    "waited_s": 15.5
+   },
+   "load1_after": 5.77
+  },
+  {
+   "prompt_tokens": 22586,
+   "completion_tokens": 16,
+   "finish_reason": "length",
+   "ttft_s": 4.3164,
+   "decode_ms_per_token": 11.021,
+   "text_sha": "fc145b92b8174a57",
+   "text_head": "The user wants a section-by-section detailed summary of the document, listing every number",
+   "server_timings": {
+    "prompt_n": 22586,
+    "predicted_n": 16,
+    "prompt_ms": 4278.119,
+    "predicted_ms": 107.818,
+    "prompt_per_second": 5279.423,
+    "predicted_per_second": 148.399,
+    "draft_n": 28,
+    "draft_n_accepted": 17
+   },
+   "mtplx_stats": {
+    "session_cache_hit": false,
+    "cached_tokens": 0,
+    "cache_source": "none"
+   },
+   "cached_tokens": 0,
+   "prompt": "long-22528-warm-hit",
+   "load_s": 13.2,
+   "server_mode": "block-drafter",
+   "round": 1,
+   "variant": "py_server",
+   "before": {
+    "gpu": 0,
+    "load1": 5.87,
+    "free_pct": 64,
+    "waited_s": 15.5
+   },
+   "load1_after": 5.77
+  },
+  {
+   "prompt_tokens": 61,
+   "completion_tokens": 256,
+   "finish_reason": "length",
+   "ttft_s": 0.1515,
+   "decode_ms_per_token": 14.08,
+   "text_sha": "fd03d406f4bd76dd",
+   "text_head": "The user wants a detailed, step-by-step explanation of how a hash map works: hashing, buckets, collisions, resizing, ite",
+   "server_timings": {
+    "prompt_n": 61,
+    "predicted_n": 256,
+    "prompt_ms": 122.302,
+    "predicted_ms": 3560.657,
+    "prompt_per_second": 498.767,
+    "predicted_per_second": 71.897,
+    "draft_n": 0,
+    "draft_n_accepted": 0
+   },
+   "mtplx_stats": {
+    "session_cache_hit": false,
+    "cached_tokens": 0,
+    "cache_source": "none"
+   },
+   "cached_tokens": 0,
+   "prompt": "short",
+   "load_s": 13.2,
+   "server_mode": "ar",
+   "round": 1,
+   "variant": "py_server_ar",
+   "before": {
+    "gpu": 0,
+    "load1": 6.37,
+    "free_pct": 66,
+    "waited_s": 30.7
+   },
+   "load1_after": 5.61
+  },
+  {
+   "prompt_tokens": 2105,
+   "completion_tokens": 16,
+   "finish_reason": "length",
+   "ttft_s": 0.7624,
+   "decode_ms_per_token": 17.477,
+   "text_sha": "1fa27bedd09b7283",
+   "text_head": "The user wants a section-by-section detailed summary of the document, and a list",
+   "server_timings": {
+    "prompt_n": 2105,
+    "predicted_n": 16,
+    "prompt_ms": 727.654,
+    "predicted_ms": 235.102,
+    "prompt_per_second": 2892.86,
+    "predicted_per_second": 68.056,
+    "draft_n": 0,
+    "draft_n_accepted": 0
+   },
+   "mtplx_stats": {
+    "session_cache_hit": false,
+    "cached_tokens": 0,
+    "cache_source": "none"
+   },
+   "cached_tokens": 0,
+   "prompt": "long-2048",
+   "load_s": 13.2,
+   "server_mode": "ar",
+   "round": 1,
+   "variant": "py_server_ar",
+   "before": {
+    "gpu": 0,
+    "load1": 6.37,
+    "free_pct": 66,
+    "waited_s": 30.7
+   },
+   "load1_after": 5.61
+  },
+  {
+   "prompt_tokens": 2105,
+   "completion_tokens": 16,
+   "finish_reason": "length",
+   "ttft_s": 0.4537,
+   "decode_ms_per_token": 17.701,
+   "text_sha": "1fa27bedd09b7283",
+   "text_head": "The user wants a section-by-section detailed summary of the document, and a list",
+   "server_timings": {
+    "prompt_n": 2105,
+    "predicted_n": 16,
+    "prompt_ms": 416.748,
+    "predicted_ms": 239.898,
+    "prompt_per_second": 5051.008,
+    "predicted_per_second": 66.695,
+    "draft_n": 0,
+    "draft_n_accepted": 0
+   },
+   "mtplx_stats": {
+    "session_cache_hit": false,
+    "cached_tokens": 0,
+    "cache_source": "none"
+   },
+   "cached_tokens": 0,
+   "prompt": "long-2048-warm",
+   "load_s": 13.2,
+   "server_mode": "ar",
+   "round": 1,
+   "variant": "py_server_ar",
+   "before": {
+    "gpu": 0,
+    "load1": 6.37,
+    "free_pct": 66,
+    "waited_s": 30.7
+   },
+   "load1_after": 5.61
+  },
+  {
+   "prompt_tokens": 2105,
+   "completion_tokens": 16,
+   "finish_reason": "length",
+   "ttft_s": 0.4289,
+   "decode_ms_per_token": 16.986,
+   "text_sha": "1fa27bedd09b7283",
+   "text_head": "The user wants a section-by-section detailed summary of the document, and a list",
+   "server_timings": {
+    "prompt_n": 2105,
+    "predicted_n": 16,
+    "prompt_ms": 397.317,
+    "predicted_ms": 227.531,
+    "prompt_per_second": 5298.038,
+    "predicted_per_second": 70.32,
+    "draft_n": 0,
+    "draft_n_accepted": 0
+   },
+   "mtplx_stats": {
+    "session_cache_hit": false,
+    "cached_tokens": 0,
+    "cache_source": "none"
+   },
+   "cached_tokens": 0,
+   "prompt": "long-2048-warm-hit",
+   "load_s": 13.2,
+   "server_mode": "ar",
+   "round": 1,
+   "variant": "py_server_ar",
+   "before": {
+    "gpu": 0,
+    "load1": 6.37,
+    "free_pct": 66,
+    "waited_s": 30.7
+   },
+   "load1_after": 5.61
+  },
+  {
+   "prompt_tokens": 8249,
+   "completion_tokens": 16,
+   "finish_reason": "length",
+   "ttft_s": 2.1694,
+   "decode_ms_per_token": 17.455,
+   "text_sha": "fc145b92b8174a57",
+   "text_head": "The user wants a section-by-section detailed summary of the document, listing every number",
+   "server_timings": {
+    "prompt_n": 8249,
+    "predicted_n": 16,
+    "prompt_ms": 2127.096,
+    "predicted_ms": 235.159,
+    "prompt_per_second": 3878.058,
+    "predicted_per_second": 68.039,
+    "draft_n": 0,
+    "draft_n_accepted": 0
+   },
+   "mtplx_stats": {
+    "session_cache_hit": false,
+    "cached_tokens": 0,
+    "cache_source": "none"
+   },
+   "cached_tokens": 0,
+   "prompt": "long-8192",
+   "load_s": 13.2,
+   "server_mode": "ar",
+   "round": 1,
+   "variant": "py_server_ar",
+   "before": {
+    "gpu": 0,
+    "load1": 6.37,
+    "free_pct": 66,
+    "waited_s": 30.7
+   },
+   "load1_after": 5.61
+  },
+  {
+   "prompt_tokens": 8249,
+   "completion_tokens": 16,
+   "finish_reason": "length",
+   "ttft_s": 1.5141,
+   "decode_ms_per_token": 17.467,
+   "text_sha": "fc145b92b8174a57",
+   "text_head": "The user wants a section-by-section detailed summary of the document, listing every number",
+   "server_timings": {
+    "prompt_n": 8249,
+    "predicted_n": 16,
+    "prompt_ms": 1471.485,
+    "predicted_ms": 235.991,
+    "prompt_per_second": 5605.9,
+    "predicted_per_second": 67.799,
+    "draft_n": 0,
+    "draft_n_accepted": 0
+   },
+   "mtplx_stats": {
+    "session_cache_hit": false,
+    "cached_tokens": 0,
+    "cache_source": "none"
+   },
+   "cached_tokens": 0,
+   "prompt": "long-8192-warm",
+   "load_s": 13.2,
+   "server_mode": "ar",
+   "round": 1,
+   "variant": "py_server_ar",
+   "before": {
+    "gpu": 0,
+    "load1": 6.37,
+    "free_pct": 66,
+    "waited_s": 30.7
+   },
+   "load1_after": 5.61
+  },
+  {
+   "prompt_tokens": 8249,
+   "completion_tokens": 16,
+   "finish_reason": "length",
+   "ttft_s": 1.6154,
+   "decode_ms_per_token": 17.424,
+   "text_sha": "fc145b92b8174a57",
+   "text_head": "The user wants a section-by-section detailed summary of the document, listing every number",
+   "server_timings": {
+    "prompt_n": 8249,
+    "predicted_n": 16,
+    "prompt_ms": 1578.099,
+    "predicted_ms": 235.997,
+    "prompt_per_second": 5227.174,
+    "predicted_per_second": 67.798,
+    "draft_n": 0,
+    "draft_n_accepted": 0
+   },
+   "mtplx_stats": {
+    "session_cache_hit": false,
+    "cached_tokens": 0,
+    "cache_source": "none"
+   },
+   "cached_tokens": 0,
+   "prompt": "long-8192-warm-hit",
+   "load_s": 13.2,
+   "server_mode": "ar",
+   "round": 1,
+   "variant": "py_server_ar",
+   "before": {
+    "gpu": 0,
+    "load1": 6.37,
+    "free_pct": 66,
+    "waited_s": 30.7
+   },
+   "load1_after": 5.61
+  },
+  {
+   "prompt_tokens": 22586,
+   "completion_tokens": 16,
+   "finish_reason": "length",
+   "ttft_s": 4.4616,
+   "decode_ms_per_token": 18.555,
+   "text_sha": "fc145b92b8174a57",
+   "text_head": "The user wants a section-by-section detailed summary of the document, listing every number",
+   "server_timings": {
+    "prompt_n": 22586,
+    "predicted_n": 16,
+    "prompt_ms": 4393.215,
+    "predicted_ms": 251.889,
+    "prompt_per_second": 5141.109,
+    "predicted_per_second": 63.52,
+    "draft_n": 0,
+    "draft_n_accepted": 0
+   },
+   "mtplx_stats": {
+    "session_cache_hit": false,
+    "cached_tokens": 0,
+    "cache_source": "none"
+   },
+   "cached_tokens": 0,
+   "prompt": "long-22528",
+   "load_s": 13.2,
+   "server_mode": "ar",
+   "round": 1,
+   "variant": "py_server_ar",
+   "before": {
+    "gpu": 0,
+    "load1": 6.37,
+    "free_pct": 66,
+    "waited_s": 30.7
+   },
+   "load1_after": 5.61
+  },
+  {
+   "prompt_tokens": 22586,
+   "completion_tokens": 16,
+   "finish_reason": "length",
+   "ttft_s": 4.4183,
+   "decode_ms_per_token": 19.251,
+   "text_sha": "fc145b92b8174a57",
+   "text_head": "The user wants a section-by-section detailed summary of the document, listing every number",
+   "server_timings": {
+    "prompt_n": 22586,
+    "predicted_n": 16,
+    "prompt_ms": 4341.367,
+    "predicted_ms": 256.358,
+    "prompt_per_second": 5202.509,
+    "predicted_per_second": 62.413,
+    "draft_n": 0,
+    "draft_n_accepted": 0
+   },
+   "mtplx_stats": {
+    "session_cache_hit": false,
+    "cached_tokens": 0,
+    "cache_source": "none"
+   },
+   "cached_tokens": 0,
+   "prompt": "long-22528-warm",
+   "load_s": 13.2,
+   "server_mode": "ar",
+   "round": 1,
+   "variant": "py_server_ar",
+   "before": {
+    "gpu": 0,
+    "load1": 6.37,
+    "free_pct": 66,
+    "waited_s": 30.7
+   },
+   "load1_after": 5.61
+  },
+  {
+   "prompt_tokens": 22586,
+   "completion_tokens": 16,
+   "finish_reason": "length",
+   "ttft_s": 4.3285,
+   "decode_ms_per_token": 18.93,
+   "text_sha": "fc145b92b8174a57",
+   "text_head": "The user wants a section-by-section detailed summary of the document, listing every number",
+   "server_timings": {
+    "prompt_n": 22586,
+    "predicted_n": 16,
+    "prompt_ms": 4272.879,
+    "predicted_ms": 252.678,
+    "prompt_per_second": 5285.898,
+    "predicted_per_second": 63.322,
+    "draft_n": 0,
+    "draft_n_accepted": 0
+   },
+   "mtplx_stats": {
+    "session_cache_hit": false,
+    "cached_tokens": 0,
+    "cache_source": "none"
+   },
+   "cached_tokens": 0,
+   "prompt": "long-22528-warm-hit",
+   "load_s": 13.2,
+   "server_mode": "ar",
+   "round": 1,
+   "variant": "py_server_ar",
+   "before": {
+    "gpu": 0,
+    "load1": 6.37,
+    "free_pct": 66,
+    "waited_s": 30.7
+   },
+   "load1_after": 5.61
+  },
+  {
+   "prompt_tokens": 61,
+   "completion_tokens": 256,
+   "finish_reason": "length",
+   "ttft_s": 0.1264,
+   "decode_ms_per_token": 20.053,
+   "text_sha": "ce57419047dd6ebf",
+   "text_head": "The user wants a detailed, step-by-step explanation of how a hash map works: hashing, buckets, collisions, resizing, ite",
+   "prompt": "short",
+   "load_s": 3.0,
+   "acceptance": null,
+   "round": 1,
+   "variant": "head",
+   "before": {
+    "gpu": 0,
+    "load1": 5.14,
+    "free_pct": 65,
+    "waited_s": 20.5
+   },
+   "load1_after": 5.04
+  },
+  {
+   "prompt_tokens": 2105,
+   "completion_tokens": 16,
+   "finish_reason": "length",
+   "ttft_s": 4.4916,
+   "decode_ms_per_token": 18.12,
+   "text_sha": "1fa27bedd09b7283",
+   "text_head": "The user wants a section-by-section detailed summary of the document, and a list",
+   "prompt": "long-2048",
+   "load_s": 3.0,
+   "acceptance": null,
+   "round": 1,
+   "variant": "head",
+   "before": {
+    "gpu": 0,
+    "load1": 5.14,
+    "free_pct": 65,
+    "waited_s": 20.5
+   },
+   "load1_after": 5.04
+  },
+  {
+   "prompt_tokens": 2105,
+   "completion_tokens": 16,
+   "finish_reason": "length",
+   "ttft_s": 0.7062,
+   "decode_ms_per_token": 15.781,
+   "text_sha": "1fa27bedd09b7283",
+   "text_head": "The user wants a section-by-section detailed summary of the document, and a list",
+   "prompt": "long-2048-warm",
+   "load_s": 3.0,
+   "acceptance": null,
+   "round": 1,
+   "variant": "head",
+   "before": {
+    "gpu": 0,
+    "load1": 5.14,
+    "free_pct": 65,
+    "waited_s": 20.5
+   },
+   "load1_after": 5.04
+  },
+  {
+   "prompt_tokens": 2105,
+   "completion_tokens": 16,
+   "finish_reason": "length",
+   "ttft_s": 0.6865,
+   "decode_ms_per_token": 15.644,
+   "text_sha": "1fa27bedd09b7283",
+   "text_head": "The user wants a section-by-section detailed summary of the document, and a list",
+   "prompt": "long-2048-warm-hit",
+   "load_s": 3.0,
+   "acceptance": null,
+   "round": 1,
+   "variant": "head",
+   "before": {
+    "gpu": 0,
+    "load1": 5.14,
+    "free_pct": 65,
+    "waited_s": 20.5
+   },
+   "load1_after": 5.04
+  },
+  {
+   "prompt_tokens": 8249,
+   "completion_tokens": 16,
+   "finish_reason": "length",
+   "ttft_s": 8.7132,
+   "decode_ms_per_token": 16.397,
+   "text_sha": "fc145b92b8174a57",
+   "text_head": "The user wants a section-by-section detailed summary of the document, listing every number",
+   "prompt": "long-8192",
+   "load_s": 3.0,
+   "acceptance": null,
+   "round": 1,
+   "variant": "head",
+   "before": {
+    "gpu": 0,
+    "load1": 5.14,
+    "free_pct": 65,
+    "waited_s": 20.5
+   },
+   "load1_after": 5.04
+  },
+  {
+   "prompt_tokens": 8249,
+   "completion_tokens": 16,
+   "finish_reason": "length",
+   "ttft_s": 2.6229,
+   "decode_ms_per_token": 16.188,
+   "text_sha": "fc145b92b8174a57",
+   "text_head": "The user wants a section-by-section detailed summary of the document, listing every number",
+   "prompt": "long-8192-warm",
+   "load_s": 3.0,
+   "acceptance": null,
+   "round": 1,
+   "variant": "head",
+   "before": {
+    "gpu": 0,
+    "load1": 5.14,
+    "free_pct": 65,
+    "waited_s": 20.5
+   },
+   "load1_after": 5.04
+  },
+  {
+   "prompt_tokens": 8249,
+   "completion_tokens": 16,
+   "finish_reason": "length",
+   "ttft_s": 2.6516,
+   "decode_ms_per_token": 16.546,
+   "text_sha": "fc145b92b8174a57",
+   "text_head": "The user wants a section-by-section detailed summary of the document, listing every number",
+   "prompt": "long-8192-warm-hit",
+   "load_s": 3.0,
+   "acceptance": null,
+   "round": 1,
+   "variant": "head",
+   "before": {
+    "gpu": 0,
+    "load1": 5.14,
+    "free_pct": 65,
+    "waited_s": 20.5
+   },
+   "load1_after": 5.04
+  },
+  {
+   "prompt_tokens": 22586,
+   "completion_tokens": 16,
+   "finish_reason": "length",
+   "ttft_s": 22.5972,
+   "decode_ms_per_token": 17.156,
+   "text_sha": "fc145b92b8174a57",
+   "text_head": "The user wants a section-by-section detailed summary of the document, listing every number",
+   "prompt": "long-22528",
+   "load_s": 3.0,
+   "acceptance": null,
+   "round": 1,
+   "variant": "head",
+   "before": {
+    "gpu": 0,
+    "load1": 5.14,
+    "free_pct": 65,
+    "waited_s": 20.5
+   },
+   "load1_after": 5.04
+  },
+  {
+   "prompt_tokens": 22586,
+   "completion_tokens": 16,
+   "finish_reason": "length",
+   "ttft_s": 8.0657,
+   "decode_ms_per_token": 16.26,
+   "text_sha": "fc145b92b8174a57",
+   "text_head": "The user wants a section-by-section detailed summary of the document, listing every number",
+   "prompt": "long-22528-warm",
+   "load_s": 3.0,
+   "acceptance": null,
+   "round": 1,
+   "variant": "head",
+   "before": {
+    "gpu": 0,
+    "load1": 5.14,
+    "free_pct": 65,
+    "waited_s": 20.5
+   },
+   "load1_after": 5.04
+  },
+  {
+   "prompt_tokens": 22586,
+   "completion_tokens": 16,
+   "finish_reason": "length",
+   "ttft_s": 8.2423,
+   "decode_ms_per_token": 16.31,
+   "text_sha": "fc145b92b8174a57",
+   "text_head": "The user wants a section-by-section detailed summary of the document, listing every number",
+   "prompt": "long-22528-warm-hit",
+   "load_s": 3.0,
+   "acceptance": null,
+   "round": 1,
+   "variant": "head",
+   "before": {
+    "gpu": 0,
+    "load1": 5.14,
+    "free_pct": 65,
+    "waited_s": 20.5
+   },
+   "load1_after": 5.04
+  }
+ ],
+ "quiet": {
+  "gpu": 0,
+  "load1": 4.8,
+  "free_pct": 66,
+  "waited_s": 209.5
+ },
+ "summary": {
+  "short": {
+   "head": {
+    "decode_ms_median": 19.653,
+    "decode_ms_min": 19.253,
+    "decode_ms_max": 20.053,
+    "tok_s_median": 50.88,
+    "ttft_s_median": 0.12565,
+    "prompt_tokens": [
+     61
+    ],
+    "completion_tokens": [
+     256
+    ],
+    "same_output_as_head": true,
+    "speed_vs_head": "+0.0%"
+   },
+   "py_server": {
+    "decode_ms_median": 9.115,
+    "decode_ms_min": 9.019,
+    "decode_ms_max": 9.211,
+    "tok_s_median": 109.71,
+    "ttft_s_median": 0.1269,
+    "prompt_tokens": [
+     61
+    ],
+    "completion_tokens": [
+     256
+    ],
+    "cache_hits": "0/2",
+    "cached_tokens": [
+     0
+    ],
+    "speed_vs_head": "+115.6%"
+   },
+   "py_server_ar": {
+    "decode_ms_median": 13.976,
+    "decode_ms_min": 13.872,
+    "decode_ms_max": 14.08,
+    "tok_s_median": 71.55,
+    "ttft_s_median": 0.1419,
+    "prompt_tokens": [
+     61
+    ],
+    "completion_tokens": [
+     256
+    ],
+    "cache_hits": "0/2",
+    "cached_tokens": [
+     0
+    ],
+    "speed_vs_head": "+40.6%"
+   },
+   "rust_outputs_identical": true
+  },
+  "long-2048": {
+   "head": {
+    "decode_ms_median": 17.913,
+    "decode_ms_min": 17.706,
+    "decode_ms_max": 18.12,
+    "tok_s_median": 55.83,
+    "ttft_s_median": 4.477399999999999,
+    "prompt_tokens": [
+     2105
+    ],
+    "completion_tokens": [
+     16
+    ],
+    "same_output_as_head": true,
+    "speed_vs_head": "+0.0%"
+   },
+   "py_server": {
+    "decode_ms_median": 13.168,
+    "decode_ms_min": 13.118,
+    "decode_ms_max": 13.218,
+    "tok_s_median": 75.94,
+    "ttft_s_median": 0.78025,
+    "prompt_tokens": [
+     2105
+    ],
+    "completion_tokens": [
+     16
+    ],
+    "cache_hits": "0/2",
+    "cached_tokens": [
+     0
+    ],
+    "speed_vs_head": "+36.0%"
+   },
+   "py_server_ar": {
+    "decode_ms_median": 17.143,
+    "decode_ms_min": 16.81,
+    "decode_ms_max": 17.477,
+    "tok_s_median": 58.33,
+    "ttft_s_median": 0.71915,
+    "prompt_tokens": [
+     2105
+    ],
+    "completion_tokens": [
+     16
+    ],
+    "cache_hits": "0/2",
+    "cached_tokens": [
+     0
+    ],
+    "speed_vs_head": "+4.5%"
+   },
+   "rust_outputs_identical": true
+  },
+  "long-2048-warm": {
+   "head": {
+    "decode_ms_median": 15.829,
+    "decode_ms_min": 15.781,
+    "decode_ms_max": 15.877,
+    "tok_s_median": 63.18,
+    "ttft_s_median": 0.7079,
+    "prompt_tokens": [
+     2105
+    ],
+    "completion_tokens": [
+     16
+    ],
+    "same_output_as_head": true,
+    "speed_vs_head": "+0.0%"
+   },
+   "py_server": {
+    "decode_ms_median": 11.134,
+    "decode_ms_min": 11.127,
+    "decode_ms_max": 11.142,
+    "tok_s_median": 89.81,
+    "ttft_s_median": 0.43595,
+    "prompt_tokens": [
+     2105
+    ],
+    "completion_tokens": [
+     16
+    ],
+    "cache_hits": "0/2",
+    "cached_tokens": [
+     0
+    ],
+    "speed_vs_head": "+42.2%"
+   },
+   "py_server_ar": {
+    "decode_ms_median": 17.167,
+    "decode_ms_min": 16.633,
+    "decode_ms_max": 17.701,
+    "tok_s_median": 58.25,
+    "ttft_s_median": 0.45065,
+    "prompt_tokens": [
+     2105
+    ],
+    "completion_tokens": [
+     16
+    ],
+    "cache_hits": "0/2",
+    "cached_tokens": [
+     0
+    ],
+    "speed_vs_head": "-7.8%"
+   },
+   "rust_outputs_identical": true
+  },
+  "long-2048-warm-hit": {
+   "head": {
+    "decode_ms_median": 15.774,
+    "decode_ms_min": 15.644,
+    "decode_ms_max": 15.904,
+    "tok_s_median": 63.4,
+    "ttft_s_median": 0.6878,
+    "prompt_tokens": [
+     2105
+    ],
+    "completion_tokens": [
+     16
+    ],
+    "same_output_as_head": true,
+    "speed_vs_head": "+0.0%"
+   },
+   "py_server": {
+    "decode_ms_median": 11.378,
+    "decode_ms_min": 11.298,
+    "decode_ms_max": 11.458,
+    "tok_s_median": 87.89,
+    "ttft_s_median": 0.4364,
+    "prompt_tokens": [
+     2105
+    ],
+    "completion_tokens": [
+     16
+    ],
+    "cache_hits": "0/2",
+    "cached_tokens": [
+     0
+    ],
+    "speed_vs_head": "+38.6%"
+   },
+   "py_server_ar": {
+    "decode_ms_median": 16.651,
+    "decode_ms_min": 16.315,
+    "decode_ms_max": 16.986,
+    "tok_s_median": 60.06,
+    "ttft_s_median": 0.43274999999999997,
+    "prompt_tokens": [
+     2105
+    ],
+    "completion_tokens": [
+     16
+    ],
+    "cache_hits": "0/2",
+    "cached_tokens": [
+     0
+    ],
+    "speed_vs_head": "-5.3%"
+   },
+   "rust_outputs_identical": true
+  },
+  "long-8192": {
+   "head": {
+    "decode_ms_median": 16.415,
+    "decode_ms_min": 16.397,
+    "decode_ms_max": 16.433,
+    "tok_s_median": 60.92,
+    "ttft_s_median": 8.6394,
+    "prompt_tokens": [
+     8249
+    ],
+    "completion_tokens": [
+     16
+    ],
+    "same_output_as_head": true,
+    "speed_vs_head": "+0.0%"
+   },
+   "py_server": {
+    "decode_ms_median": 13.747,
+    "decode_ms_min": 11.157,
+    "decode_ms_max": 16.337,
+    "tok_s_median": 72.74,
+    "ttft_s_median": 1.7856,
+    "prompt_tokens": [
+     8249
+    ],
+    "completion_tokens": [
+     16
+    ],
+    "cache_hits": "0/2",
+    "cached_tokens": [
+     0
+    ],
+    "speed_vs_head": "+19.4%"
+   },
+   "py_server_ar": {
+    "decode_ms_median": 17.355,
+    "decode_ms_min": 17.256,
+    "decode_ms_max": 17.455,
+    "tok_s_median": 57.62,
+    "ttft_s_median": 2.03715,
+    "prompt_tokens": [
+     8249
+    ],
+    "completion_tokens": [
+     16
+    ],
+    "cache_hits": "0/2",
+    "cached_tokens": [
+     0
+    ],
+    "speed_vs_head": "-5.4%"
+   },
+   "rust_outputs_identical": true
+  },
+  "long-8192-warm": {
+   "head": {
+    "decode_ms_median": 16.289,
+    "decode_ms_min": 16.188,
+    "decode_ms_max": 16.39,
+    "tok_s_median": 61.39,
+    "ttft_s_median": 2.6018,
+    "prompt_tokens": [
+     8249
+    ],
+    "completion_tokens": [
+     16
+    ],
+    "same_output_as_head": true,
+    "speed_vs_head": "+0.0%"
+   },
+   "py_server": {
+    "decode_ms_median": 10.197,
+    "decode_ms_min": 10.07,
+    "decode_ms_max": 10.325,
+    "tok_s_median": 98.06,
+    "ttft_s_median": 1.4811,
+    "prompt_tokens": [
+     8249
+    ],
+    "completion_tokens": [
+     16
+    ],
+    "cache_hits": "0/2",
+    "cached_tokens": [
+     0
+    ],
+    "speed_vs_head": "+59.7%"
+   },
+   "py_server_ar": {
+    "decode_ms_median": 17.148,
+    "decode_ms_min": 16.83,
+    "decode_ms_max": 17.467,
+    "tok_s_median": 58.31,
+    "ttft_s_median": 1.50485,
+    "prompt_tokens": [
+     8249
+    ],
+    "completion_tokens": [
+     16
+    ],
+    "cache_hits": "0/2",
+    "cached_tokens": [
+     0
+    ],
+    "speed_vs_head": "-5.0%"
+   },
+   "rust_outputs_identical": true
+  },
+  "long-8192-warm-hit": {
+   "head": {
+    "decode_ms_median": 16.405,
+    "decode_ms_min": 16.264,
+    "decode_ms_max": 16.546,
+    "tok_s_median": 60.96,
+    "ttft_s_median": 2.6330999999999998,
+    "prompt_tokens": [
+     8249
+    ],
+    "completion_tokens": [
+     16
+    ],
+    "same_output_as_head": true,
+    "speed_vs_head": "+0.0%"
+   },
+   "py_server": {
+    "decode_ms_median": 10.319,
+    "decode_ms_min": 10.138,
+    "decode_ms_max": 10.5,
+    "tok_s_median": 96.91,
+    "ttft_s_median": 1.5798999999999999,
+    "prompt_tokens": [
+     8249
+    ],
+    "completion_tokens": [
+     16
+    ],
+    "cache_hits": "0/2",
+    "cached_tokens": [
+     0
+    ],
+    "speed_vs_head": "+59.0%"
+   },
+   "py_server_ar": {
+    "decode_ms_median": 17.227,
+    "decode_ms_min": 17.029,
+    "decode_ms_max": 17.424,
+    "tok_s_median": 58.05,
+    "ttft_s_median": 1.6213,
+    "prompt_tokens": [
+     8249
+    ],
+    "completion_tokens": [
+     16
+    ],
+    "cache_hits": "0/2",
+    "cached_tokens": [
+     0
+    ],
+    "speed_vs_head": "-4.8%"
+   },
+   "rust_outputs_identical": true
+  },
+  "long-22528": {
+   "head": {
+    "decode_ms_median": 17.021,
+    "decode_ms_min": 16.886,
+    "decode_ms_max": 17.156,
+    "tok_s_median": 58.75,
+    "ttft_s_median": 22.8321,
+    "prompt_tokens": [
+     22586
+    ],
+    "completion_tokens": [
+     16
+    ],
+    "same_output_as_head": true,
+    "speed_vs_head": "+0.0%"
+   },
+   "py_server": {
+    "decode_ms_median": 11.587,
+    "decode_ms_min": 11.564,
+    "decode_ms_max": 11.609,
+    "tok_s_median": 86.31,
+    "ttft_s_median": 4.2725,
+    "prompt_tokens": [
+     22586
+    ],
+    "completion_tokens": [
+     16
+    ],
+    "cache_hits": "0/2",
+    "cached_tokens": [
+     0
+    ],
+    "speed_vs_head": "+46.9%"
+   },
+   "py_server_ar": {
+    "decode_ms_median": 18.304,
+    "decode_ms_min": 18.054,
+    "decode_ms_max": 18.555,
+    "tok_s_median": 54.63,
+    "ttft_s_median": 4.3656500000000005,
+    "prompt_tokens": [
+     22586
+    ],
+    "completion_tokens": [
+     16
+    ],
+    "cache_hits": "0/2",
+    "cached_tokens": [
+     0
+    ],
+    "speed_vs_head": "-7.0%"
+   },
+   "rust_outputs_identical": true
+  },
+  "long-22528-warm": {
+   "head": {
+    "decode_ms_median": 16.564,
+    "decode_ms_min": 16.26,
+    "decode_ms_max": 16.867,
+    "tok_s_median": 60.37,
+    "ttft_s_median": 8.2258,
+    "prompt_tokens": [
+     22586
+    ],
+    "completion_tokens": [
+     16
+    ],
+    "same_output_as_head": true,
+    "speed_vs_head": "+0.0%"
+   },
+   "py_server": {
+    "decode_ms_median": 10.465,
+    "decode_ms_min": 10.183,
+    "decode_ms_max": 10.748,
+    "tok_s_median": 95.55,
+    "ttft_s_median": 4.2418499999999995,
+    "prompt_tokens": [
+     22586
+    ],
+    "completion_tokens": [
+     16
+    ],
+    "cache_hits": "0/2",
+    "cached_tokens": [
+     0
+    ],
+    "speed_vs_head": "+58.3%"
+   },
+   "py_server_ar": {
+    "decode_ms_median": 19.03,
+    "decode_ms_min": 18.81,
+    "decode_ms_max": 19.251,
+    "tok_s_median": 52.55,
+    "ttft_s_median": 4.30125,
+    "prompt_tokens": [
+     22586
+    ],
+    "completion_tokens": [
+     16
+    ],
+    "cache_hits": "0/2",
+    "cached_tokens": [
+     0
+    ],
+    "speed_vs_head": "-13.0%"
+   },
+   "rust_outputs_identical": true
+  },
+  "long-22528-warm-hit": {
+   "head": {
+    "decode_ms_median": 16.728,
+    "decode_ms_min": 16.31,
+    "decode_ms_max": 17.146,
+    "tok_s_median": 59.78,
+    "ttft_s_median": 8.5815,
+    "prompt_tokens": [
+     22586
+    ],
+    "completion_tokens": [
+     16
+    ],
+    "same_output_as_head": true,
+    "speed_vs_head": "+0.0%"
+   },
+   "py_server": {
+    "decode_ms_median": 10.765,
+    "decode_ms_min": 10.509,
+    "decode_ms_max": 11.021,
+    "tok_s_median": 92.89,
+    "ttft_s_median": 4.317349999999999,
+    "prompt_tokens": [
+     22586
+    ],
+    "completion_tokens": [
+     16
+    ],
+    "cache_hits": "0/2",
+    "cached_tokens": [
+     0
+    ],
+    "speed_vs_head": "+55.4%"
+   },
+   "py_server_ar": {
+    "decode_ms_median": 19.156,
+    "decode_ms_min": 18.93,
+    "decode_ms_max": 19.382,
+    "tok_s_median": 52.2,
+    "ttft_s_median": 4.27905,
+    "prompt_tokens": [
+     22586
+    ],
+    "completion_tokens": [
+     16
+    ],
+    "cache_hits": "0/2",
+    "cached_tokens": [
+     0
+    ],
+    "speed_vs_head": "-12.7%"
+   },
+   "rust_outputs_identical": true
+  }
+ },
+ "finished_utc": "2026-12-12T18:02:09Z"
+}

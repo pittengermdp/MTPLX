@@ -1,0 +1,110 @@
+{
+  "comment": "The keys the session admin routes must answer with, and their JSON types, taken from the Python server (mtplx/server/openai.py admin routes, mtplx/engine_session.py EngineSession.to_admin_dict and clear_*, mtplx/session_bank.py SessionBank.to_dict, mtplx/cache_bank/cold_tier.py stats and archive) and from what the Swift app and the dashboard read. A type is one of string, number, boolean, array, object, null, or several joined by '|'. Pointers are JSON pointers into the route's body; for the row shapes they are relative to one row. prefix_diagnostic is the union of the keys the Swift app reads from Python's two diagnostic paths; the Rust server answers every one. Read by rust/crates/mtplx-server/tests/contract.rs and rust/tools/contract/check_live.py.",
+  "shapes": {
+    "sessions": {
+      "/sessions": "array",
+      "/count": "number",
+      "/session_bank": "object",
+      "/last_prefix_diagnostic": "object|null"
+    },
+    "session_row": {
+      "/session_id": "string",
+      "/prefix_len": "number",
+      "/bytes": "number",
+      "/created_at_s": "number",
+      "/last_access_s": "number",
+      "/last_commit_s": "number|null",
+      "/revision": "number",
+      "/turn_prompt_lens": "array",
+      "/in_flight": "boolean",
+      "/last_cache_miss_reason": "string|null",
+      "/last_restore_mode": "string",
+      "/boundaries": "array"
+    },
+    "session_bank": {
+      "/max_entries": "number",
+      "/max_bytes": "number",
+      "/effective_max_bytes": "number",
+      "/per_session_max_bytes": "number",
+      "/entries": "number",
+      "/total_nbytes": "number",
+      "/held_nbytes": "number",
+      "/lease_nbytes": "number",
+      "/hits": "number",
+      "/ram_hits": "number",
+      "/ssd_hits": "number",
+      "/cumulative_hits": "number",
+      "/last_miss_reason": "string|null",
+      "/last_restore_source": "string|null",
+      "/last_ssd_restore_s": "number|null",
+      "/last_prefix_diagnostic": "object|null",
+      "/cold_tier": "object",
+      "/prefixes": "array",
+      "/eviction_log": "array"
+    },
+    "prefix_row": {
+      "/session_id": "string|null",
+      "/prefix_len": "number",
+      "/hits": "number",
+      "/cumulative_hits": "number",
+      "/nbytes": "number",
+      "/held_nbytes": "number",
+      "/created_at_s": "number",
+      "/last_access_s": "number",
+      "/has_live_ref": "boolean"
+    },
+    "prefix_diagnostic": {
+      "/prompt_len": "number",
+      "/session_id": "string|null",
+      "/stored_prefix_len": "number",
+      "/common_prefix_tokens": "number",
+      "/matched_prefix_len": "number",
+      "/nearest_boundary_tokens": "number",
+      "/new_prefill_tokens": "number",
+      "/miss_reason": "string|null",
+      "/cache_source": "string"
+    },
+    "clear_known": {
+      "/session_id": "string",
+      "/existed": "boolean",
+      "/bank_entries_cleared": "number"
+    },
+    "cache_clear": {
+      "/sessions_cleared": "number",
+      "/bank_entries_cleared": "number",
+      "/quiesced/postcommits_aborted": "number",
+      "/quiesced/ssd_writes_cancelled": "number",
+      "/quiesced/cold_tier_flushed": "boolean",
+      "/mlx_cache_cleanup/cleared": "boolean",
+      "/mlx_cache_cleanup/reason": "string",
+      "/peak_memory_reset": "boolean"
+    },
+    "ssd_enabled": {
+      "/enabled": "boolean",
+      "/mode": "string",
+      "/restorable": "boolean",
+      "/dir": "string",
+      "/max_bytes": "number",
+      "/entries": "number",
+      "/bytes": "number",
+      "/writes_completed": "number",
+      "/write_failures": "number",
+      "/restore_hits": "number",
+      "/writer_queue_depth": "number"
+    },
+    "ssd_disabled": {
+      "/enabled": "boolean"
+    },
+    "archive_done": {
+      "/archived": "boolean",
+      "/archive_path": "string",
+      "/active_dir": "string",
+      "/ram_cache_unchanged": "boolean"
+    },
+    "archive_refused": {
+      "/archived": "boolean",
+      "/reason": "string",
+      "/ram_cache_unchanged": "boolean"
+    }
+  }
+}

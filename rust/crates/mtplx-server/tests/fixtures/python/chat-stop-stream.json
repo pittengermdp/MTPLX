@@ -1,0 +1,383 @@
+{
+ "name": "chat-stop-stream",
+ "request": {
+  "method": "POST",
+  "path": "/v1/chat/completions",
+  "body": {
+   "messages": [
+    {
+     "role": "user",
+     "content": "Count from 1 to 10, separated by spaces, and nothing else."
+    }
+   ],
+   "max_tokens": 48,
+   "temperature": 0,
+   "reasoning_effort": "off",
+   "stop": [
+    " 5"
+   ],
+   "stream": true
+  }
+ },
+ "response": {
+  "status": 200,
+  "headers": {
+   "content-type": "text/event-stream; charset=utf-8"
+  },
+  "frames": [
+   {
+    "data": {
+     "id": "chatcmpl-7c8ee9d725cc47ccaa5dc32714a8d3aa",
+     "object": "chat.completion.chunk",
+     "created": 1797086848,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "role": "assistant"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7c8ee9d725cc47ccaa5dc32714a8d3aa",
+     "object": "chat.completion.chunk",
+     "created": 1797086848,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {},
+       "finish_reason": null
+      }
+     ],
+     "mtplx_progress": {
+      "completion_tokens": 1,
+      "decode_elapsed_s": 0.0,
+      "decode_tok_s": null,
+      "decode_phase": null,
+      "phase_tok_s": null,
+      "phase_tokens": 0,
+      "phase_elapsed_s": 0.0,
+      "request_id": "chatcmpl-7c8ee9d725cc47ccaa5dc32714a8d3aa",
+      "session_id": "anon-45041aabab2bf8af",
+      "generated_tokens": 1,
+      "accepted_by_depth": [],
+      "drafted_by_depth": [],
+      "verify_calls": 0,
+      "verify_time_s": 0.0,
+      "verify_forward_time_s": 0.0,
+      "verify_logits_eval_time_s": 0.0,
+      "verify_hidden_eval_time_s": 0.0,
+      "verify_target_distribution_time_s": 0.0,
+      "verify_eval_unattributed_time_s": 0.0,
+      "draft_time_s": 0.0,
+      "accept_time_s": 0.0,
+      "commit_time_s": 0.0,
+      "repair_time_s": 0.0,
+      "snapshot_time_s": 0.0,
+      "bonus_time_s": 0.0,
+      "capture_commit_time_s": 0.0,
+      "verify_route": null,
+      "compiled_verify_calls": null,
+      "eager_verify_calls": null,
+      "active_memory_bytes": 38771419632,
+      "cache_memory_bytes": 73960341,
+      "peak_memory_bytes": 38803380454,
+      "dashboard_progress_published": true,
+      "dashboard_progress_decision_time_s": 1.6249832697212696e-06,
+      "dashboard_progress_registry_update_time_s": 1.5830155462026596e-06,
+      "dashboard_progress_rolling_update_time_s": 0.0,
+      "dashboard_progress_bus_publish_time_s": 1.00000761449337e-06
+     }
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7c8ee9d725cc47ccaa5dc32714a8d3aa",
+     "object": "chat.completion.chunk",
+     "created": 1797086848,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "content": "1"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7c8ee9d725cc47ccaa5dc32714a8d3aa",
+     "object": "chat.completion.chunk",
+     "created": 1797086848,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "content": " 2"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7c8ee9d725cc47ccaa5dc32714a8d3aa",
+     "object": "chat.completion.chunk",
+     "created": 1797086848,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "content": " 3"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7c8ee9d725cc47ccaa5dc32714a8d3aa",
+     "object": "chat.completion.chunk",
+     "created": 1797086848,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "content": " 4"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7c8ee9d725cc47ccaa5dc32714a8d3aa",
+     "object": "chat.completion.chunk",
+     "created": 1797086848,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {},
+       "finish_reason": null
+      }
+     ],
+     "mtplx_progress": {
+      "completion_tokens": 8,
+      "decode_elapsed_s": 0.20490487496135756,
+      "decode_tok_s": 39.04250692673221,
+      "decode_phase": "answer",
+      "phase_tok_s": null,
+      "phase_tokens": 7,
+      "phase_elapsed_s": 0.20490487496135756,
+      "request_id": "chatcmpl-7c8ee9d725cc47ccaa5dc32714a8d3aa",
+      "session_id": "anon-45041aabab2bf8af",
+      "generated_tokens": 1,
+      "accepted_by_depth": [],
+      "drafted_by_depth": [],
+      "verify_calls": 0,
+      "verify_time_s": 0.0,
+      "verify_forward_time_s": 0.0,
+      "verify_logits_eval_time_s": 0.0,
+      "verify_hidden_eval_time_s": 0.0,
+      "verify_target_distribution_time_s": 0.0,
+      "verify_eval_unattributed_time_s": 0.0,
+      "draft_time_s": 0.0,
+      "accept_time_s": 0.0,
+      "commit_time_s": 0.0,
+      "repair_time_s": 0.0,
+      "snapshot_time_s": 0.0,
+      "bonus_time_s": 0.0,
+      "capture_commit_time_s": 0.0,
+      "verify_route": null,
+      "compiled_verify_calls": null,
+      "eager_verify_calls": null,
+      "active_memory_bytes": 38771419632,
+      "cache_memory_bytes": 73960341,
+      "peak_memory_bytes": 38803380454,
+      "dashboard_progress_published": true,
+      "dashboard_progress_decision_time_s": 3.7080026231706142e-06,
+      "dashboard_progress_registry_update_time_s": 1.667009200900793e-06,
+      "dashboard_progress_rolling_update_time_s": 5.999987479299307e-06,
+      "dashboard_progress_bus_publish_time_s": 1.04197533801198e-06
+     }
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7c8ee9d725cc47ccaa5dc32714a8d3aa",
+     "object": "chat.completion.chunk",
+     "created": 1797086848,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {},
+       "finish_reason": "stop"
+      }
+     ],
+     "usage": {
+      "prompt_tokens": 40,
+      "completion_tokens": 9,
+      "total_tokens": 49
+     },
+     "mtplx_stats": {
+      "generation_mode": "ar",
+      "prompt_tokens": 40,
+      "completion_tokens": 9,
+      "finish_reason": "stop",
+      "stop_sequence_hit": true,
+      "stop_sequence_matched": " 5",
+      "native_engine_active": false,
+      "native_engine_version": null,
+      "runtime_receipt": {
+       "abi_version": 1,
+       "engine_active": false,
+       "engine_version": "0.0.0",
+       "engine_api_version": 0,
+       "compute_mode": "lossless",
+       "chip_tier": "M5_NAX",
+       "profile_digest": "cd6080b0067c4acf31adc2a9964d95284dea1ddde3a01fa58f31a0885a39ded8",
+       "phase_operators": [],
+       "prefill_native_steps": 0,
+       "prefill_total_steps": 0,
+       "prefill_native_pct": null,
+       "draft_native_rounds": 0,
+       "draft_total_rounds": 0,
+       "draft_native_pct": null,
+       "verify_native_rounds": 0,
+       "verify_total_rounds": 0,
+       "verify_native_pct": null,
+       "native_round_pct": null,
+       "total_rounds": 0,
+       "native_rounds": 0,
+       "decline_count": 1,
+       "decline_counters": {
+        "switched off (MTPLX_NAT": 1
+       },
+       "smode_runtime": {
+        "mode": "lossless",
+        "speculation_active": "off",
+        "attention_quant_active": "exact",
+        "kv_quant_active": "off",
+        "ngram_table_active": "ssd"
+       },
+       "served_backends": [
+        "inkling2_loop",
+        "qwen4_exp",
+        "qwen4_moe",
+        "qwen4",
+        "qwen3_5_moe",
+        "qwen3_5"
+       ],
+       "top_decline_reason": "switched off (MTPLX_NAT",
+       "top_decline_reason_count": 1,
+       "admitted_bytes": 96636764160,
+       "actual_peak_bytes": 0,
+       "prefix_matched_tokens": 0,
+       "prefix_restored_tokens": 0,
+       "prefix_recomputed_tokens": 40,
+       "compile_count": 0,
+       "rerecord_count": 0,
+       "pipelines_created_while_serving": 0,
+       "custom_metal_dispatches": 0,
+       "mlx_recorded_dispatches": 0,
+       "python_crossings": 0,
+       "energy_source": "ioreport",
+       "energy_joules": 1593.418123,
+       "native_program_launches": 0,
+       "native_command_buffers": 0
+      },
+      "compute_mode": "lossless",
+      "profile_digest": "cd6080b0067c4acf31adc2a9964d95284dea1ddde3a01fa58f31a0885a39ded8",
+      "native_round_pct": null,
+      "top_decline_reason": "switched off (MTPLX_NAT",
+      "pipelines_created_while_serving": 0,
+      "smode_pipelines_built": 0,
+      "energy_source": "ioreport",
+      "energy_joules": 1593.418123,
+      "prefix_anchor_key": "qwen4-preamble:tools=4f53cda18c2b::effort=off",
+      "qwen4_encoder_active": true,
+      "qwen4_model_type": "qwen4_moe",
+      "qwen4_media_count": 0,
+      "resolved_reasoning_effort": "off",
+      "dashboard_progress_published_events": 2,
+      "dashboard_progress_throttled_events": 7,
+      "dashboard_progress_last_completion_tokens": 9,
+      "dashboard_progress_decision_time_s": 3.59980040229857e-05,
+      "dashboard_progress_registry_update_time_s": 3.2500247471034527e-06,
+      "dashboard_progress_rolling_update_time_s": 5.999987479299307e-06,
+      "dashboard_progress_bus_publish_time_s": 2.04198295250535e-06,
+      "mtp_depth": 0,
+      "first_visible_kind": "text",
+      "openai_bridge_mode": "structured_tool_bridge",
+      "legacy_bridge_used": false,
+      "hidden_generation_repair_used": false,
+      "early_tool_cancel_used": false,
+      "ttft_spans": {
+       "origin": "http_arrival",
+       "endpoint": "first_delta_sent",
+       "ttft_s": 0.184442,
+       "exclusive_s": {
+        "http_parse_s": 0.000441,
+        "policy_s": 0.00371,
+        "encode_s": 0.002851,
+        "session_resolve_s": 0.00017,
+        "postcommit_sweep_s": 0.000147,
+        "postcommit_wait_s": 8e-06,
+        "canonicalize_s": 0.000714,
+        "prologue_s": 0.001765,
+        "dispatch_s": 0.010614,
+        "scheduler_queue_s": 0.000222,
+        "lock_wait_s": 5.1e-05,
+        "admission_s": 0.000513,
+        "engine_first_token_s": 0.162358,
+        "first_delta_sent_s": 0.000879
+       },
+       "sum_s": 0.184443,
+       "attempts": 1,
+       "discarded_attempt_wall_s": 0.0,
+       "retry_paths": [],
+       "details": {
+        "scheduler": {
+         "queue_wait_s": 3.3333024475723505e-05
+        }
+       }
+      },
+      "attempts": 1,
+      "discarded_attempt_wall_s": 0.0
+     },
+     "timings": {
+      "prompt_n": 40,
+      "predicted_n": 9,
+      "prompt_ms": 0.0,
+      "predicted_ms": 0.0,
+      "prompt_per_second": 0.0,
+      "predicted_per_second": 0.0,
+      "draft_n": 0,
+      "draft_n_accepted": 0
+     }
+    }
+   },
+   {
+    "data": "[DONE]"
+   }
+  ]
+ },
+ "raw_from": "chat-stop"
+}

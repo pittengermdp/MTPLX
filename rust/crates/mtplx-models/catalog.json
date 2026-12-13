@@ -1,0 +1,1320 @@
+{
+  "source": "mtplx/model_catalog.py, mtplx/artifacts.py, mtplx/default_models.py",
+  "models": [
+    {
+      "id": "qwen35-4b-optimized-speed",
+      "display_name": "Qwen 3.5 4B Optimized Speed",
+      "detail": "4-bit quantization. Fastest fit for smaller Macs.",
+      "hf_model_id": "Youssofal/Qwen3.5-4B-MTPLX-Optimized-Speed",
+      "size_bytes": 2567456768,
+      "peak_memory_gib": 2.86,
+      "recommended_tiers": [
+        "modern"
+      ],
+      "aliases": [
+        "mtplx-qwen35-4b-optimized-speed",
+        "mtplx-qwen35-4b-speed",
+        "qwen3.5-4b-mtplx-optimized-speed",
+        "Qwen3.5 4B Optimized Speed",
+        "Qwen 3.5 4B",
+        "Small Qwen"
+      ],
+      "ar_only": false,
+      "vision_required": true,
+      "expected_vision_tensors": 297,
+      "expected_vision_dtypes": [
+        "BF16"
+      ],
+      "ssd_resident_memory_gib": null,
+      "gpu_pinned_memory_gib": null
+    },
+    {
+      "id": "qwen35-4b-optimized-quality",
+      "display_name": "Qwen 3.5 4B Optimized Quality",
+      "detail": "8-bit quantization. Highest-fidelity 4B; 2x MTP multiplier.",
+      "hf_model_id": "Youssofal/Qwen3.5-4B-MTPLX-Optimized-Quality",
+      "size_bytes": 4576426393,
+      "peak_memory_gib": 4.75,
+      "recommended_tiers": [
+        "modern"
+      ],
+      "aliases": [
+        "mtplx-qwen35-4b-optimized-quality",
+        "qwen3.5-4b-mtplx-optimized-quality",
+        "Qwen3.5 4B Optimized Quality",
+        "Qwen 3.5 4B Quality"
+      ],
+      "ar_only": false,
+      "vision_required": true,
+      "expected_vision_tensors": 297,
+      "expected_vision_dtypes": [
+        "BF16"
+      ],
+      "ssd_resident_memory_gib": null,
+      "gpu_pinned_memory_gib": null
+    },
+    {
+      "id": "mimo-v26-qwen-9b-optimized-speed",
+      "display_name": "MiMo V2.6 Qwen 9B Optimized Speed",
+      "detail": "6-bit quantization. Xiaomi's agentic coding distill of Qwen 3.5 9B.",
+      "hf_model_id": "Youssofal/MiMo-V2.6-Qwen-9B-MTPLX-Optimized-Speed",
+      "size_bytes": 8695113783,
+      "peak_memory_gib": 10.0,
+      "recommended_tiers": [
+        "modern"
+      ],
+      "aliases": [
+        "mtplx-mimo-v26-qwen-9b-optimized-speed",
+        "MiMo-V2.6-Qwen-9B-MTPLX-Optimized-Speed"
+      ],
+      "ar_only": false,
+      "vision_required": true,
+      "expected_vision_tensors": 333,
+      "expected_vision_dtypes": [
+        "BF16"
+      ],
+      "ssd_resident_memory_gib": null,
+      "gpu_pinned_memory_gib": null
+    },
+    {
+      "id": "qwen35-9b-optimized-speed",
+      "display_name": "Qwen 3.5 9B Optimized Speed",
+      "detail": "6-bit quantization. Strong small-Mac speed pick.",
+      "hf_model_id": "Youssofal/Qwen3.5-9B-MTPLX-Optimized-Speed",
+      "size_bytes": 8695118965,
+      "peak_memory_gib": 10.0,
+      "recommended_tiers": [
+        "modern"
+      ],
+      "aliases": [
+        "mtplx-qwen35-9b-optimized-speed",
+        "mtplx-qwen35-9b-speed-6bit",
+        "Qwen-Qwen3.5-9B-MTPLX-Speed-6bit-OfficialCLI",
+        "Qwen3.5-9B-MTPLX-Speed-6bit-OfficialCLI",
+        "Qwen 3.5 9B Speed 6-bit",
+        "Qwen 3.5 9B Speed"
+      ],
+      "ar_only": false,
+      "vision_required": true,
+      "expected_vision_tensors": 333,
+      "expected_vision_dtypes": [
+        "BF16"
+      ],
+      "ssd_resident_memory_gib": null,
+      "gpu_pinned_memory_gib": null
+    },
+    {
+      "id": "qwen35-9b-optimized-speed-fp16",
+      "display_name": "Qwen 3.5 9B Optimized Speed FP16",
+      "detail": "FP16-friendly 9B speed artifact for M1 and M2 Macs.",
+      "hf_model_id": "Youssofal/Qwen3.5-9B-MTPLX-Optimized-Speed-FP16",
+      "size_bytes": 7783301181,
+      "peak_memory_gib": 10.5,
+      "recommended_tiers": [
+        "legacy"
+      ],
+      "aliases": [
+        "mtplx-qwen35-9b-optimized-speed-fp16",
+        "Qwen3.5 9B Optimized Speed FP16",
+        "Qwen 3.5 9B Speed FP16"
+      ],
+      "ar_only": false,
+      "vision_required": true,
+      "expected_vision_tensors": 333,
+      "expected_vision_dtypes": [
+        "F16"
+      ],
+      "ssd_resident_memory_gib": null,
+      "gpu_pinned_memory_gib": null
+    },
+    {
+      "id": "qwen38-27b-bare-speed",
+      "display_name": "Qwen 3.8 27B Bare Speed",
+      "detail": "Quickest burst chat speeds. Lower quality and slower on long coding tasks.",
+      "hf_model_id": "Youssofal/Qwen3.8-27B-MTPLX-Bare-Speed",
+      "size_bytes": 16313700871,
+      "peak_memory_gib": 20.0,
+      "recommended_tiers": [
+        "modern"
+      ],
+      "aliases": [
+        "mtplx-qwen38-27b-bare-speed",
+        "Qwen3.8 27B Bare Speed",
+        "Qwen 3.8 Bare Speed",
+        "Bare Speed"
+      ],
+      "ar_only": false,
+      "vision_required": true,
+      "expected_vision_tensors": 333,
+      "expected_vision_dtypes": [
+        "BF16"
+      ],
+      "ssd_resident_memory_gib": null,
+      "gpu_pinned_memory_gib": null
+    },
+    {
+      "id": "qwen38-27b-optimized-speed",
+      "display_name": "Qwen 3.8 27B Optimized Speed",
+      "detail": "4-bit dynamic quant. Great coding speeds and good quality.",
+      "hf_model_id": "Youssofal/Qwen3.8-27B-MTPLX-Optimized-Speed",
+      "size_bytes": 20703486926,
+      "peak_memory_gib": 25.0,
+      "recommended_tiers": [
+        "modern"
+      ],
+      "aliases": [
+        "mtplx-qwen38-27b-optimized-speed",
+        "Qwen3.8 27B Optimized Speed",
+        "Qwen 3.8 Optimized Speed"
+      ],
+      "ar_only": false,
+      "vision_required": true,
+      "expected_vision_tensors": 333,
+      "expected_vision_dtypes": [
+        "BF16"
+      ],
+      "ssd_resident_memory_gib": null,
+      "gpu_pinned_memory_gib": null
+    },
+    {
+      "id": "qwen38-27b-optimized-quality",
+      "display_name": "Qwen 3.8 27B Optimized Quality",
+      "detail": "8-bit dynamic quant. Good coding speeds, closest to the original weights.",
+      "hf_model_id": "Youssofal/Qwen3.8-27B-MTPLX-Optimized-Quality",
+      "size_bytes": 29972714046,
+      "peak_memory_gib": 33.0,
+      "recommended_tiers": [
+        "modern"
+      ],
+      "aliases": [
+        "mtplx-qwen38-27b-optimized-quality",
+        "Qwen3.8 27B Optimized Quality",
+        "Qwen 3.8 Optimized Quality"
+      ],
+      "ar_only": false,
+      "vision_required": true,
+      "expected_vision_tensors": 333,
+      "expected_vision_dtypes": [
+        "BF16"
+      ],
+      "ssd_resident_memory_gib": null,
+      "gpu_pinned_memory_gib": null
+    },
+    {
+      "id": "qwen38-27b-bare-speed-fp16",
+      "display_name": "Qwen 3.8 27B Bare Speed FP16",
+      "detail": "Quickest burst chat speeds. Lower quality and slower on long coding tasks. FP16 build for M1 and M2 Macs.",
+      "hf_model_id": "Youssofal/Qwen3.8-27B-MTPLX-Bare-Speed-FP16",
+      "size_bytes": 16314184539,
+      "peak_memory_gib": 20.0,
+      "recommended_tiers": [
+        "legacy"
+      ],
+      "aliases": [
+        "mtplx-qwen38-27b-bare-speed-fp16",
+        "Qwen3.8 27B Bare Speed FP16",
+        "Qwen 3.8 Bare Speed FP16",
+        "Bare Speed FP16"
+      ],
+      "ar_only": false,
+      "vision_required": true,
+      "expected_vision_tensors": 333,
+      "expected_vision_dtypes": [
+        "F16"
+      ],
+      "ssd_resident_memory_gib": null,
+      "gpu_pinned_memory_gib": null
+    },
+    {
+      "id": "qwen38-27b-optimized-speed-fp16",
+      "display_name": "Qwen 3.8 27B Optimized Speed FP16",
+      "detail": "4-bit dynamic quant. Great coding speeds and good quality. FP16 build for M1 and M2 Macs.",
+      "hf_model_id": "Youssofal/Qwen3.8-27B-MTPLX-Optimized-Speed-FP16",
+      "size_bytes": 20703971173,
+      "peak_memory_gib": 25.0,
+      "recommended_tiers": [
+        "legacy"
+      ],
+      "aliases": [
+        "mtplx-qwen38-27b-optimized-speed-fp16",
+        "Qwen3.8 27B Optimized Speed FP16",
+        "Qwen 3.8 Optimized Speed FP16"
+      ],
+      "ar_only": false,
+      "vision_required": true,
+      "expected_vision_tensors": 333,
+      "expected_vision_dtypes": [
+        "F16"
+      ],
+      "ssd_resident_memory_gib": null,
+      "gpu_pinned_memory_gib": null
+    },
+    {
+      "id": "qwen38-27b-optimized-quality-fp16",
+      "display_name": "Qwen 3.8 27B Optimized Quality FP16",
+      "detail": "8-bit dynamic quant. Good coding speeds, closest to the original weights. FP16 build for M1 and M2 Macs.",
+      "hf_model_id": "Youssofal/Qwen3.8-27B-MTPLX-Optimized-Quality-FP16",
+      "size_bytes": 29973199603,
+      "peak_memory_gib": 33.0,
+      "recommended_tiers": [
+        "legacy"
+      ],
+      "aliases": [
+        "mtplx-qwen38-27b-optimized-quality-fp16",
+        "Qwen3.8 27B Optimized Quality FP16",
+        "Qwen 3.8 Optimized Quality FP16"
+      ],
+      "ar_only": false,
+      "vision_required": true,
+      "expected_vision_tensors": 333,
+      "expected_vision_dtypes": [
+        "F16"
+      ],
+      "ssd_resident_memory_gib": null,
+      "gpu_pinned_memory_gib": null
+    },
+    {
+      "id": "qwen4-35b-a3b-bare-speed",
+      "display_name": "Qwen 4 35B-A3B Bare Speed",
+      "detail": "Quickest burst chat speeds. Lower quality and slower on long coding tasks.",
+      "hf_model_id": "Youssofal/Qwen4-35B-A3B-MTPLX-Bare-Speed",
+      "size_bytes": 35721227723,
+      "peak_memory_gib": 36.0,
+      "recommended_tiers": [
+        "modern"
+      ],
+      "aliases": [
+        "mtplx-qwen4-35b-a3b-bare-speed",
+        "Qwen4 35B-A3B Bare Speed",
+        "Qwen 4 Bare Speed"
+      ],
+      "ar_only": false,
+      "vision_required": true,
+      "expected_vision_tensors": 333,
+      "expected_vision_dtypes": [
+        "BF16"
+      ],
+      "ssd_resident_memory_gib": 24.0,
+      "gpu_pinned_memory_gib": 36.0
+    },
+    {
+      "id": "qwen4-35b-a3b-optimized-speed",
+      "display_name": "Qwen 4 35B-A3B Optimized Speed",
+      "detail": "4-bit dynamic quant. Great coding speeds and good quality.",
+      "hf_model_id": "Youssofal/Qwen4-35B-A3B-MTPLX-Optimized-Speed",
+      "size_bytes": 38316662660,
+      "peak_memory_gib": 48.0,
+      "recommended_tiers": [
+        "modern"
+      ],
+      "aliases": [
+        "mtplx-qwen4-35b-a3b-optimized-speed",
+        "Qwen4 35B-A3B Optimized Speed",
+        "Qwen 4 Optimized Speed"
+      ],
+      "ar_only": false,
+      "vision_required": true,
+      "expected_vision_tensors": 333,
+      "expected_vision_dtypes": [
+        "BF16"
+      ],
+      "ssd_resident_memory_gib": 26.0,
+      "gpu_pinned_memory_gib": 38.0
+    },
+    {
+      "id": "qwen4-35b-a3b-optimized-quality",
+      "display_name": "Qwen 4 35B-A3B Optimized Quality",
+      "detail": "8-bit dynamic quant. Good coding speeds, closest to the original weights.",
+      "hf_model_id": "Youssofal/Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+      "size_bytes": 52224670754,
+      "peak_memory_gib": 64.0,
+      "recommended_tiers": [
+        "modern"
+      ],
+      "aliases": [
+        "mtplx-qwen4-35b-a3b-optimized-quality",
+        "Qwen4 35B-A3B Optimized Quality",
+        "Qwen 4 Optimized Quality"
+      ],
+      "ar_only": false,
+      "vision_required": true,
+      "expected_vision_tensors": 333,
+      "expected_vision_dtypes": [
+        "BF16"
+      ],
+      "ssd_resident_memory_gib": 40.0,
+      "gpu_pinned_memory_gib": 52.0
+    },
+    {
+      "id": "qwen4-35b-a3b-bare-speed-fp16",
+      "display_name": "Qwen 4 35B-A3B Bare Speed FP16",
+      "detail": "Quickest burst chat speeds. Lower quality and slower on long coding tasks. FP16 build for M1 and M2 Macs.",
+      "hf_model_id": "Youssofal/Qwen4-35B-A3B-MTPLX-Bare-Speed-FP16",
+      "size_bytes": 35721228063,
+      "peak_memory_gib": 36.0,
+      "recommended_tiers": [
+        "legacy"
+      ],
+      "aliases": [
+        "mtplx-qwen4-35b-a3b-bare-speed-fp16",
+        "Qwen4 35B-A3B Bare Speed FP16",
+        "Qwen 4 Bare Speed FP16"
+      ],
+      "ar_only": false,
+      "vision_required": true,
+      "expected_vision_tensors": 333,
+      "expected_vision_dtypes": [
+        "F16"
+      ],
+      "ssd_resident_memory_gib": 24.0,
+      "gpu_pinned_memory_gib": 36.0
+    },
+    {
+      "id": "qwen4-35b-a3b-optimized-speed-fp16",
+      "display_name": "Qwen 4 35B-A3B Optimized Speed FP16",
+      "detail": "4-bit dynamic quant. Great coding speeds and good quality. FP16 build for M1 and M2 Macs.",
+      "hf_model_id": "Youssofal/Qwen4-35B-A3B-MTPLX-Optimized-Speed-FP16",
+      "size_bytes": 38316662133,
+      "peak_memory_gib": 48.0,
+      "recommended_tiers": [
+        "legacy"
+      ],
+      "aliases": [
+        "mtplx-qwen4-35b-a3b-optimized-speed-fp16",
+        "Qwen4 35B-A3B Optimized Speed FP16",
+        "Qwen 4 Optimized Speed FP16"
+      ],
+      "ar_only": false,
+      "vision_required": true,
+      "expected_vision_tensors": 333,
+      "expected_vision_dtypes": [
+        "F16"
+      ],
+      "ssd_resident_memory_gib": 26.0,
+      "gpu_pinned_memory_gib": 38.0
+    },
+    {
+      "id": "qwen4-35b-a3b-optimized-quality-fp16",
+      "display_name": "Qwen 4 35B-A3B Optimized Quality FP16",
+      "detail": "8-bit dynamic quant. Good coding speeds, closest to the original weights. FP16 build for M1 and M2 Macs.",
+      "hf_model_id": "Youssofal/Qwen4-35B-A3B-MTPLX-Optimized-Quality-FP16",
+      "size_bytes": 52224677072,
+      "peak_memory_gib": 64.0,
+      "recommended_tiers": [
+        "legacy"
+      ],
+      "aliases": [
+        "mtplx-qwen4-35b-a3b-optimized-quality-fp16",
+        "Qwen4 35B-A3B Optimized Quality FP16",
+        "Qwen 4 Optimized Quality FP16"
+      ],
+      "ar_only": false,
+      "vision_required": true,
+      "expected_vision_tensors": 333,
+      "expected_vision_dtypes": [
+        "F16"
+      ],
+      "ssd_resident_memory_gib": 40.0,
+      "gpu_pinned_memory_gib": 52.0
+    },
+    {
+      "id": "flash-next-bare-speed",
+      "display_name": "Qwen 3.8 Flash-Next Bare Speed",
+      "detail": "Flat 4-bit quantization. Quickest Flash-Next speeds for chat and coding.",
+      "hf_model_id": "Youssofal/Qwen3.8-Flash-Next-MTPLX-Bare-Speed",
+      "size_bytes": 106336815505,
+      "peak_memory_gib": 78.0,
+      "recommended_tiers": [
+        "modern"
+      ],
+      "aliases": [
+        "mtplx-flash-next-bare-speed",
+        "Qwen3.8 Flash-Next Bare Speed",
+        "Flash-Next Bare Speed",
+        "Qwen3.8-Flash-Next-MTPLX-Bare-Speed"
+      ],
+      "ar_only": false,
+      "vision_required": true,
+      "expected_vision_tensors": 333,
+      "expected_vision_dtypes": [
+        "BF16"
+      ],
+      "ssd_resident_memory_gib": 78.0,
+      "gpu_pinned_memory_gib": 110.0
+    },
+    {
+      "id": "flash-next-optimized-speed",
+      "display_name": "Qwen 3.8 Flash-Next Optimized Speed",
+      "detail": "Dynamic 4-bit quant with 8-bit attention. Higher quality and slightly slower.",
+      "hf_model_id": "Youssofal/Qwen3.8-Flash-Next-MTPLX-Optimized-Speed",
+      "size_bytes": 115061256248,
+      "peak_memory_gib": 87.0,
+      "recommended_tiers": [
+        "modern"
+      ],
+      "aliases": [
+        "mtplx-flash-next-optimized-speed",
+        "Qwen3.8 Flash-Next Optimized Speed",
+        "Flash-Next Optimized Speed",
+        "Qwen3.8-Flash-Next-MTPLX-Optimized-Speed"
+      ],
+      "ar_only": false,
+      "vision_required": true,
+      "expected_vision_tensors": 333,
+      "expected_vision_dtypes": [
+        "BF16"
+      ],
+      "ssd_resident_memory_gib": 87.0,
+      "gpu_pinned_memory_gib": 119.0
+    },
+    {
+      "id": "flash-next-optimized-quality",
+      "display_name": "Qwen 3.8 Flash-Next Optimized Quality",
+      "detail": "8-bit body and MTP head, BF16 structural tensors, and a 4-bit n-gram table. Higher-fidelity Flash-Next build.",
+      "hf_model_id": "Youssofal/Qwen3.8-Flash-Next-MTPLX-Optimized-Quality",
+      "size_bytes": 169958536896,
+      "peak_memory_gib": 136.4,
+      "recommended_tiers": [
+        "modern"
+      ],
+      "aliases": [
+        "mtplx-flash-next-optimized-quality",
+        "Qwen3.8-Flash-Next-MTPLX-Optimized-Quality",
+        "Flash-Next Optimized Quality"
+      ],
+      "ar_only": false,
+      "vision_required": true,
+      "expected_vision_tensors": 333,
+      "expected_vision_dtypes": [
+        "BF16"
+      ],
+      "ssd_resident_memory_gib": 136.4,
+      "gpu_pinned_memory_gib": 168.4
+    },
+    {
+      "id": "bonsai-2-27b-optimized-speed",
+      "display_name": "Bonsai 2 27B Optimized Speed",
+      "detail": "Prism ML ternary 27B model with vision and MTP. Compact weights for smaller Macs.",
+      "hf_model_id": "Youssofal/Ternary-Bonsai-2-27B-MTPLX-Optimized-Speed",
+      "size_bytes": 8847918956,
+      "peak_memory_gib": 11.8,
+      "recommended_tiers": [
+        "modern"
+      ],
+      "aliases": [
+        "mtplx-bonsai-2-27b-optimized-speed",
+        "Ternary-Bonsai-2-27B-MTPLX-Optimized-Speed",
+        "Bonsai-3.8-27B-MTPLX-Optimized-Speed",
+        "mtplx-bonsai-38-27b-optimized-speed"
+      ],
+      "ar_only": false,
+      "vision_required": true,
+      "expected_vision_tensors": 333,
+      "expected_vision_dtypes": [
+        "F16"
+      ],
+      "ssd_resident_memory_gib": null,
+      "gpu_pinned_memory_gib": null
+    },
+    {
+      "id": "optimized-speed-v2",
+      "display_name": "Qwen 3.6 27B Optimized Speed V2",
+      "detail": "Much higher quality for coding. Dynamic 4-bit hybrid quantization keeps hand-tuned sensitive parts at up to 16-bit. Faster on long agent tasks, slightly larger, and a little slower for short chats.",
+      "hf_model_id": "Youssofal/Qwen3.6-27B-MTPLX-Optimized-Speed-V2",
+      "size_bytes": 19887455621,
+      "peak_memory_gib": 21.5,
+      "recommended_tiers": [
+        "modern"
+      ],
+      "aliases": [
+        "mtplx-qwen36-27b-optimized-speed-v2",
+        "Qwen3.6 27B Optimized Speed V2",
+        "Optimized Speed V2"
+      ],
+      "ar_only": false,
+      "vision_required": true,
+      "expected_vision_tensors": 333,
+      "expected_vision_dtypes": [
+        "BF16"
+      ],
+      "ssd_resident_memory_gib": null,
+      "gpu_pinned_memory_gib": null
+    },
+    {
+      "id": "optimized-speed",
+      "display_name": "Qwen 3.6 27B Optimized Speed",
+      "detail": "Smaller 4-bit model. A little faster for short chats.",
+      "hf_model_id": "Youssofal/Qwen3.6-27B-MTPLX-Optimized-Speed",
+      "size_bytes": 16419081848,
+      "peak_memory_gib": 17.0,
+      "recommended_tiers": [
+        "modern"
+      ],
+      "aliases": [
+        "mtplx-qwen36-27b-optimized-speed",
+        "Qwen3.6 27B Optimized Speed",
+        "Optimized Speed"
+      ],
+      "ar_only": false,
+      "vision_required": true,
+      "expected_vision_tensors": 333,
+      "expected_vision_dtypes": [
+        "BF16"
+      ],
+      "ssd_resident_memory_gib": null,
+      "gpu_pinned_memory_gib": null
+    },
+    {
+      "id": "optimized-speed-fp16",
+      "display_name": "Qwen 3.6 27B Optimized Speed FP16",
+      "detail": "FP16 speed artifact for M1 and M2 Macs.",
+      "hf_model_id": "Youssofal/Qwen3.6-27B-MTPLX-Optimized-Speed-FP16",
+      "size_bytes": 16419644386,
+      "peak_memory_gib": 17.5,
+      "recommended_tiers": [
+        "legacy"
+      ],
+      "aliases": [
+        "mtplx-qwen36-27b-optimized-speed-fp16",
+        "Qwen3.6 27B Optimized Speed FP16",
+        "Optimized Speed FP16"
+      ],
+      "ar_only": false,
+      "vision_required": true,
+      "expected_vision_tensors": 333,
+      "expected_vision_dtypes": [
+        "F16"
+      ],
+      "ssd_resident_memory_gib": null,
+      "gpu_pinned_memory_gib": null
+    },
+    {
+      "id": "qwen36-35b-a3b-optimized-speed",
+      "display_name": "Qwen 3.6 35B-A3B Optimized Speed",
+      "detail": "4-bit quantization. Blazingly fast and quite smart.",
+      "hf_model_id": "Youssofal/Qwen3.6-35B-A3B-MTPLX-Optimized-Speed",
+      "size_bytes": 21014908552,
+      "peak_memory_gib": 28.0,
+      "recommended_tiers": [
+        "modern"
+      ],
+      "aliases": [
+        "mtplx-qwen36-35b-a3b-optimized-speed",
+        "Qwen3.6 35B-A3B Optimized Speed",
+        "Qwen3.6 35B Speed",
+        "Qwen3.6-35B-A3B-MTPLX-Optimized-Speed",
+        "Qwen3.6-35B-A3B-MTPLX-Official4-CyanKiwiMTP-CleanRecipe",
+        "Qwen3.6-35B-A3B-MTPLX-Flat4-CyanKiwiMTP-ForgeRepairClean"
+      ],
+      "ar_only": false,
+      "vision_required": true,
+      "expected_vision_tensors": 333,
+      "expected_vision_dtypes": [
+        "BF16"
+      ],
+      "ssd_resident_memory_gib": null,
+      "gpu_pinned_memory_gib": null
+    },
+    {
+      "id": "qwen36-35b-a3b-optimized-speed-fp16",
+      "display_name": "Qwen 3.6 35B-A3B Optimized Speed FP16",
+      "detail": "FP16-friendly 35B speed artifact for M1 and M2 Macs.",
+      "hf_model_id": "Youssofal/Qwen3.6-35B-A3B-MTPLX-Optimized-Speed-FP16",
+      "size_bytes": 21016116514,
+      "peak_memory_gib": 28.5,
+      "recommended_tiers": [
+        "legacy"
+      ],
+      "aliases": [
+        "mtplx-qwen36-35b-a3b-optimized-speed-fp16",
+        "Qwen3.6 35B-A3B Optimized Speed FP16",
+        "Qwen3.6 35B Speed FP16"
+      ],
+      "ar_only": false,
+      "vision_required": true,
+      "expected_vision_tensors": 333,
+      "expected_vision_dtypes": [
+        "F16"
+      ],
+      "ssd_resident_memory_gib": null,
+      "gpu_pinned_memory_gib": null
+    },
+    {
+      "id": "qwen36-35b-a3b-optimized-balance",
+      "display_name": "Qwen 3.6 35B-A3B Optimized Balance",
+      "detail": "6-bit quantization. Stronger balance of speed and quality.",
+      "hf_model_id": "Youssofal/Qwen3.6-35B-A3B-MTPLX-Optimized-Balance",
+      "size_bytes": 29671037163,
+      "peak_memory_gib": 32.0,
+      "recommended_tiers": [
+        "modern"
+      ],
+      "aliases": [
+        "mtplx-qwen36-35b-a3b-optimized-balance",
+        "Qwen3.6 35B-A3B Optimized Balance",
+        "Qwen3.6 35B Balance"
+      ],
+      "ar_only": false,
+      "vision_required": true,
+      "expected_vision_tensors": 333,
+      "expected_vision_dtypes": [
+        "BF16"
+      ],
+      "ssd_resident_memory_gib": null,
+      "gpu_pinned_memory_gib": null
+    },
+    {
+      "id": "qwen36-35b-a3b-optimized-balance-fp16",
+      "display_name": "Qwen 3.6 35B-A3B Optimized Balance FP16",
+      "detail": "FP16-friendly 35B balance artifact for M1 and M2 Macs.",
+      "hf_model_id": "Youssofal/Qwen3.6-35B-A3B-MTPLX-Optimized-Balance-FP16",
+      "size_bytes": 29672249554,
+      "peak_memory_gib": 32.5,
+      "recommended_tiers": [
+        "legacy"
+      ],
+      "aliases": [
+        "mtplx-qwen36-35b-a3b-optimized-balance-fp16",
+        "Qwen3.6 35B-A3B Optimized Balance FP16",
+        "Qwen3.6 35B Balance FP16"
+      ],
+      "ar_only": false,
+      "vision_required": true,
+      "expected_vision_tensors": 333,
+      "expected_vision_dtypes": [
+        "F16"
+      ],
+      "ssd_resident_memory_gib": null,
+      "gpu_pinned_memory_gib": null
+    },
+    {
+      "id": "gemma4-optimized-speed",
+      "display_name": "Gemma 4 31B Optimized Speed",
+      "detail": "High quality. Moderate speeds.",
+      "hf_model_id": "Youssofal/Gemma4-MTPLX-Optimized-Speed",
+      "size_bytes": 17715574400,
+      "peak_memory_gib": 18.0,
+      "recommended_tiers": [
+        "modern"
+      ],
+      "aliases": [
+        "Gemma4-MTPLX-Optimized-Speed",
+        "Gemma4 Optimized Speed",
+        "Gemma4 Speed",
+        "gemma4-mtplx-optimized-speed",
+        "mtplx/gemma4-mtplx-optimized-speed",
+        "mtplx-gemma4-optimized-speed",
+        "mtplx-gemma4-31b-assistant-mtp"
+      ],
+      "ar_only": false,
+      "vision_required": true,
+      "expected_vision_tensors": 356,
+      "expected_vision_dtypes": [
+        "BF16"
+      ],
+      "ssd_resident_memory_gib": null,
+      "gpu_pinned_memory_gib": null
+    },
+    {
+      "id": "optimized-quality",
+      "display_name": "Qwen 3.6 27B Optimized Quality",
+      "detail": "Maximum quality. Moderate speeds.",
+      "hf_model_id": "Youssofal/Qwen3.6-27B-MTPLX-Optimized-Quality",
+      "size_bytes": 30016961495,
+      "peak_memory_gib": 27.62,
+      "recommended_tiers": [
+        "modern"
+      ],
+      "aliases": [
+        "mtplx-qwen36-27b-optimized-quality",
+        "Qwen3.6 27B Optimized Quality",
+        "Optimized Quality"
+      ],
+      "ar_only": false,
+      "vision_required": true,
+      "expected_vision_tensors": 333,
+      "expected_vision_dtypes": [
+        "BF16"
+      ],
+      "ssd_resident_memory_gib": null,
+      "gpu_pinned_memory_gib": null
+    },
+    {
+      "id": "optimized-quality-fp16",
+      "display_name": "Qwen 3.6 27B Optimized Quality FP16",
+      "detail": "FP16 quality artifact for M1 and M2 Macs.",
+      "hf_model_id": "Youssofal/Qwen3.6-27B-MTPLX-Optimized-Quality-FP16",
+      "size_bytes": 30017528942,
+      "peak_memory_gib": 28.12,
+      "recommended_tiers": [
+        "legacy"
+      ],
+      "aliases": [
+        "mtplx-qwen36-27b-optimized-quality-fp16",
+        "Qwen3.6 27B Optimized Quality FP16",
+        "Optimized Quality FP16"
+      ],
+      "ar_only": false,
+      "vision_required": true,
+      "expected_vision_tensors": 333,
+      "expected_vision_dtypes": [
+        "F16"
+      ],
+      "ssd_resident_memory_gib": null,
+      "gpu_pinned_memory_gib": null
+    },
+    {
+      "id": "laguna-s21-oq4e",
+      "display_name": "Laguna S-2.1 (community oQ4e)",
+      "detail": "Poolside coding model, mixed-precision 4-bit. AR-only (no MTP head yet).",
+      "hf_model_id": "mlx-community/Laguna-S-2.1-oQ4e",
+      "size_bytes": 64129781104,
+      "peak_memory_gib": 74.0,
+      "recommended_tiers": [
+        "modern"
+      ],
+      "aliases": [
+        "mtplx-laguna-s21",
+        "mtplx-laguna-s-2-1-4bit",
+        "Laguna S-2.1",
+        "Laguna-S-2.1-oQ4e"
+      ],
+      "ar_only": true,
+      "vision_required": false,
+      "expected_vision_tensors": null,
+      "expected_vision_dtypes": [],
+      "ssd_resident_memory_gib": null,
+      "gpu_pinned_memory_gib": null
+    },
+    {
+      "id": "inkling2-mini-bare-speed",
+      "display_name": "Inkling 2 Mini Bare Speed",
+      "detail": "Fastest Inkling 2 Mini: 4-bit attention and output, with vision and speculative decoding.",
+      "hf_model_id": "Youssofal/Inkling-2-Mini-MTPLX-Bare-Speed",
+      "size_bytes": 16023201698,
+      "peak_memory_gib": 18.21,
+      "recommended_tiers": [
+        "modern"
+      ],
+      "aliases": [
+        "mtplx-inkling-2-mini-bare-speed",
+        "Inkling 2 Mini Bare Speed",
+        "MTPLX-Inkling-2-Mini-Bare-Speed",
+        "Inkling-2-Mini-MTPLX-Bare-Speed"
+      ],
+      "ar_only": false,
+      "vision_required": true,
+      "expected_vision_tensors": 422,
+      "expected_vision_dtypes": [
+        "BF16"
+      ],
+      "ssd_resident_memory_gib": null,
+      "gpu_pinned_memory_gib": null
+    },
+    {
+      "id": "inkling2-mini-optimized-speed",
+      "display_name": "Inkling 2 Mini Optimized Speed",
+      "detail": "Closer to the original weights: 8-bit attention, with vision and speculative decoding.",
+      "hf_model_id": "Youssofal/Inkling-2-Mini-MTPLX-Optimized-Speed",
+      "size_bytes": 17242616340,
+      "peak_memory_gib": 19.92,
+      "recommended_tiers": [
+        "modern"
+      ],
+      "aliases": [
+        "mtplx-inkling-2-mini-optimized-speed",
+        "Inkling 2 Mini Optimized Speed",
+        "MTPLX-Inkling-2-Mini-Optimized-Speed",
+        "Inkling-2-Mini-MTPLX-Optimized-Speed"
+      ],
+      "ar_only": false,
+      "vision_required": true,
+      "expected_vision_tensors": 422,
+      "expected_vision_dtypes": [
+        "BF16"
+      ],
+      "ssd_resident_memory_gib": null,
+      "gpu_pinned_memory_gib": null
+    },
+    {
+      "id": "inkling2-mini-optimized-quality",
+      "display_name": "Inkling 2 Mini Optimized Quality",
+      "detail": "Original expert and attention weights, with vision and speculative decoding.",
+      "hf_model_id": "Youssofal/Inkling-2-Mini-MTPLX-Optimized-Quality",
+      "size_bytes": 20191604720,
+      "peak_memory_gib": 23.52,
+      "recommended_tiers": [
+        "modern"
+      ],
+      "aliases": [
+        "mtplx-inkling-2-mini-optimized-quality",
+        "Inkling 2 Mini",
+        "MTPLX-Inkling-2-Mini-Optimized-Quality",
+        "Inkling-2-Mini-MTPLX-Optimized-Quality"
+      ],
+      "ar_only": false,
+      "vision_required": true,
+      "expected_vision_tensors": 422,
+      "expected_vision_dtypes": [
+        "BF16"
+      ],
+      "ssd_resident_memory_gib": null,
+      "gpu_pinned_memory_gib": null
+    },
+    {
+      "id": "inkling2-mini-bare-speed-fp16",
+      "display_name": "Inkling 2 Mini Bare Speed FP16",
+      "detail": "Fastest Inkling 2 Mini: 4-bit attention and output, with vision and speculative decoding. FP16 build for M1 and M2 Macs.",
+      "hf_model_id": "Youssofal/Inkling-2-Mini-MTPLX-Bare-Speed-FP16",
+      "size_bytes": 16023204065,
+      "peak_memory_gib": 18.21,
+      "recommended_tiers": [
+        "legacy"
+      ],
+      "aliases": [
+        "mtplx-inkling-2-mini-bare-speed-fp16",
+        "Inkling 2 Mini Bare Speed FP16",
+        "MTPLX-Inkling-2-Mini-Bare-Speed-FP16",
+        "Inkling-2-Mini-MTPLX-Bare-Speed-FP16"
+      ],
+      "ar_only": false,
+      "vision_required": true,
+      "expected_vision_tensors": 422,
+      "expected_vision_dtypes": [
+        "F16"
+      ],
+      "ssd_resident_memory_gib": null,
+      "gpu_pinned_memory_gib": null
+    },
+    {
+      "id": "inkling2-mini-optimized-speed-fp16",
+      "display_name": "Inkling 2 Mini Optimized Speed FP16",
+      "detail": "Closer to the original weights: 8-bit attention, with vision and speculative decoding. FP16 build for M1 and M2 Macs.",
+      "hf_model_id": "Youssofal/Inkling-2-Mini-MTPLX-Optimized-Speed-FP16",
+      "size_bytes": 17242619072,
+      "peak_memory_gib": 19.92,
+      "recommended_tiers": [
+        "legacy"
+      ],
+      "aliases": [
+        "mtplx-inkling-2-mini-optimized-speed-fp16",
+        "Inkling 2 Mini Optimized Speed FP16",
+        "MTPLX-Inkling-2-Mini-Optimized-Speed-FP16",
+        "Inkling-2-Mini-MTPLX-Optimized-Speed-FP16"
+      ],
+      "ar_only": false,
+      "vision_required": true,
+      "expected_vision_tensors": 422,
+      "expected_vision_dtypes": [
+        "F16"
+      ],
+      "ssd_resident_memory_gib": null,
+      "gpu_pinned_memory_gib": null
+    },
+    {
+      "id": "inkling2-mini-optimized-quality-fp16",
+      "display_name": "Inkling 2 Mini Optimized Quality FP16",
+      "detail": "Original expert and attention weights, with vision and speculative decoding. FP16 build for M1 and M2 Macs.",
+      "hf_model_id": "Youssofal/Inkling-2-Mini-MTPLX-Optimized-Quality-FP16",
+      "size_bytes": 20191606379,
+      "peak_memory_gib": 23.52,
+      "recommended_tiers": [
+        "legacy"
+      ],
+      "aliases": [
+        "mtplx-inkling-2-mini-optimized-quality-fp16",
+        "Inkling 2 Mini Optimized Quality FP16",
+        "MTPLX-Inkling-2-Mini-Optimized-Quality-FP16",
+        "Inkling-2-Mini-MTPLX-Optimized-Quality-FP16"
+      ],
+      "ar_only": false,
+      "vision_required": true,
+      "expected_vision_tensors": 422,
+      "expected_vision_dtypes": [
+        "F16"
+      ],
+      "ssd_resident_memory_gib": null,
+      "gpu_pinned_memory_gib": null
+    }
+  ],
+  "public_aliases": {
+    "bonsai-2-27b-optimized-speed": "Youssofal/Ternary-Bonsai-2-27B-MTPLX-Optimized-Speed",
+    "bonsai-3.8-27b-mtplx-optimized-speed": "Youssofal/Ternary-Bonsai-2-27B-MTPLX-Optimized-Speed",
+    "flash-next-optimized-quality": "Youssofal/Qwen3.8-Flash-Next-MTPLX-Optimized-Quality",
+    "mimo-v2.6-qwen-9b-mtplx-optimized-speed": "Youssofal/MiMo-V2.6-Qwen-9B-MTPLX-Optimized-Speed",
+    "mimo-v26-qwen-9b-optimized-speed": "Youssofal/MiMo-V2.6-Qwen-9B-MTPLX-Optimized-Speed",
+    "mtplx-bonsai-2-27b-optimized-speed": "Youssofal/Ternary-Bonsai-2-27B-MTPLX-Optimized-Speed",
+    "mtplx-bonsai-38-27b-optimized-speed": "Youssofal/Ternary-Bonsai-2-27B-MTPLX-Optimized-Speed",
+    "mtplx-flash-next-bare-speed": "Youssofal/Qwen3.8-Flash-Next-MTPLX-Bare-Speed",
+    "mtplx-flash-next-optimized-quality": "Youssofal/Qwen3.8-Flash-Next-MTPLX-Optimized-Quality",
+    "mtplx-flash-next-optimized-speed": "Youssofal/Qwen3.8-Flash-Next-MTPLX-Optimized-Speed",
+    "mtplx-mimo-v26-qwen-9b-optimized-speed": "Youssofal/MiMo-V2.6-Qwen-9B-MTPLX-Optimized-Speed",
+    "mtplx-qwen35-9b-optimized-speed": "Youssofal/Qwen3.5-9B-MTPLX-Optimized-Speed",
+    "mtplx-qwen35-9b-optimized-speed-fp16": "Youssofal/Qwen3.5-9B-MTPLX-Optimized-Speed-FP16",
+    "mtplx-qwen36-27b-optimized": "Youssofal/Qwen3.6-27B-MTPLX-Optimized",
+    "mtplx-qwen36-27b-optimized-quality": "Youssofal/Qwen3.6-27B-MTPLX-Optimized-Quality",
+    "mtplx-qwen36-27b-optimized-quality-fp16": "Youssofal/Qwen3.6-27B-MTPLX-Optimized-Quality-FP16",
+    "mtplx-qwen36-27b-optimized-speed": "Youssofal/Qwen3.6-27B-MTPLX-Optimized-Speed",
+    "mtplx-qwen36-27b-optimized-speed-fp16": "Youssofal/Qwen3.6-27B-MTPLX-Optimized-Speed-FP16",
+    "mtplx-qwen36-27b-optimized-speed-v2": "Youssofal/Qwen3.6-27B-MTPLX-Optimized-Speed-V2",
+    "mtplx-qwen36-35b-a3b-optimized-balance": "Youssofal/Qwen3.6-35B-A3B-MTPLX-Optimized-Balance",
+    "mtplx-qwen36-35b-a3b-optimized-balance-fp16": "Youssofal/Qwen3.6-35B-A3B-MTPLX-Optimized-Balance-FP16",
+    "mtplx-qwen36-35b-a3b-optimized-speed": "Youssofal/Qwen3.6-35B-A3B-MTPLX-Optimized-Speed",
+    "mtplx-qwen36-35b-a3b-optimized-speed-fp16": "Youssofal/Qwen3.6-35B-A3B-MTPLX-Optimized-Speed-FP16",
+    "mtplx-qwen38-27b-bare-speed": "Youssofal/Qwen3.8-27B-MTPLX-Bare-Speed",
+    "mtplx-qwen38-27b-bare-speed-fp16": "Youssofal/Qwen3.8-27B-MTPLX-Bare-Speed-FP16",
+    "mtplx-qwen38-27b-optimized-quality": "Youssofal/Qwen3.8-27B-MTPLX-Optimized-Quality",
+    "mtplx-qwen38-27b-optimized-quality-fp16": "Youssofal/Qwen3.8-27B-MTPLX-Optimized-Quality-FP16",
+    "mtplx-qwen38-27b-optimized-speed": "Youssofal/Qwen3.8-27B-MTPLX-Optimized-Speed",
+    "mtplx-qwen38-27b-optimized-speed-fp16": "Youssofal/Qwen3.8-27B-MTPLX-Optimized-Speed-FP16",
+    "qwen3.5-9b-mtplx-optimized-speed": "Youssofal/Qwen3.5-9B-MTPLX-Optimized-Speed",
+    "qwen3.5-9b-mtplx-optimized-speed-fp16": "Youssofal/Qwen3.5-9B-MTPLX-Optimized-Speed-FP16",
+    "qwen3.6-27b-mtplx-optimized": "Youssofal/Qwen3.6-27B-MTPLX-Optimized",
+    "qwen3.6-27b-mtplx-optimized-quality": "Youssofal/Qwen3.6-27B-MTPLX-Optimized-Quality",
+    "qwen3.6-27b-mtplx-optimized-quality-fp16": "Youssofal/Qwen3.6-27B-MTPLX-Optimized-Quality-FP16",
+    "qwen3.6-27b-mtplx-optimized-speed": "Youssofal/Qwen3.6-27B-MTPLX-Optimized-Speed",
+    "qwen3.6-27b-mtplx-optimized-speed-fp16": "Youssofal/Qwen3.6-27B-MTPLX-Optimized-Speed-FP16",
+    "qwen3.6-27b-mtplx-optimized-speed-v2": "Youssofal/Qwen3.6-27B-MTPLX-Optimized-Speed-V2",
+    "qwen3.6-35b-a3b-mtplx-optimized-balance": "Youssofal/Qwen3.6-35B-A3B-MTPLX-Optimized-Balance",
+    "qwen3.6-35b-a3b-mtplx-optimized-balance-fp16": "Youssofal/Qwen3.6-35B-A3B-MTPLX-Optimized-Balance-FP16",
+    "qwen3.6-35b-a3b-mtplx-optimized-speed": "Youssofal/Qwen3.6-35B-A3B-MTPLX-Optimized-Speed",
+    "qwen3.6-35b-a3b-mtplx-optimized-speed-fp16": "Youssofal/Qwen3.6-35B-A3B-MTPLX-Optimized-Speed-FP16",
+    "qwen3.8-27b-mtplx-bare-speed": "Youssofal/Qwen3.8-27B-MTPLX-Bare-Speed",
+    "qwen3.8-27b-mtplx-bare-speed-fp16": "Youssofal/Qwen3.8-27B-MTPLX-Bare-Speed-FP16",
+    "qwen3.8-27b-mtplx-optimized-quality": "Youssofal/Qwen3.8-27B-MTPLX-Optimized-Quality",
+    "qwen3.8-27b-mtplx-optimized-quality-fp16": "Youssofal/Qwen3.8-27B-MTPLX-Optimized-Quality-FP16",
+    "qwen3.8-27b-mtplx-optimized-speed": "Youssofal/Qwen3.8-27B-MTPLX-Optimized-Speed",
+    "qwen3.8-27b-mtplx-optimized-speed-fp16": "Youssofal/Qwen3.8-27B-MTPLX-Optimized-Speed-FP16",
+    "qwen3.8-flash-next-mtplx-bare-speed": "Youssofal/Qwen3.8-Flash-Next-MTPLX-Bare-Speed",
+    "qwen3.8-flash-next-mtplx-optimized-quality": "Youssofal/Qwen3.8-Flash-Next-MTPLX-Optimized-Quality",
+    "qwen3.8-flash-next-mtplx-optimized-speed": "Youssofal/Qwen3.8-Flash-Next-MTPLX-Optimized-Speed",
+    "ternary-bonsai-2-27b-mtplx-optimized-speed": "Youssofal/Ternary-Bonsai-2-27B-MTPLX-Optimized-Speed"
+  },
+  "default_models": [
+    {
+      "generation": "m1",
+      "memory_gib": 8,
+      "hf_model_id": "Youssofal/Qwen3.5-4B-MTPLX-Optimized-Speed"
+    },
+    {
+      "generation": "m1",
+      "memory_gib": 16,
+      "hf_model_id": "Youssofal/Qwen3.5-9B-MTPLX-Optimized-Speed-FP16"
+    },
+    {
+      "generation": "m1",
+      "memory_gib": 18,
+      "hf_model_id": "Youssofal/Qwen3.5-9B-MTPLX-Optimized-Speed-FP16"
+    },
+    {
+      "generation": "m1",
+      "memory_gib": 24,
+      "hf_model_id": "Youssofal/Inkling-2-Mini-MTPLX-Bare-Speed-FP16"
+    },
+    {
+      "generation": "m1",
+      "memory_gib": 32,
+      "hf_model_id": "Youssofal/Inkling-2-Mini-MTPLX-Bare-Speed-FP16"
+    },
+    {
+      "generation": "m1",
+      "memory_gib": 36,
+      "hf_model_id": "Youssofal/Qwen4-35B-A3B-MTPLX-Bare-Speed-FP16"
+    },
+    {
+      "generation": "m1",
+      "memory_gib": 48,
+      "hf_model_id": "Youssofal/Qwen4-35B-A3B-MTPLX-Optimized-Speed-FP16"
+    },
+    {
+      "generation": "m1",
+      "memory_gib": 64,
+      "hf_model_id": "Youssofal/Qwen4-35B-A3B-MTPLX-Optimized-Quality-FP16"
+    },
+    {
+      "generation": "m1",
+      "memory_gib": 96,
+      "hf_model_id": "Youssofal/Qwen4-35B-A3B-MTPLX-Optimized-Quality-FP16"
+    },
+    {
+      "generation": "m1",
+      "memory_gib": 128,
+      "hf_model_id": "Youssofal/Qwen4-35B-A3B-MTPLX-Optimized-Quality-FP16"
+    },
+    {
+      "generation": "m1",
+      "memory_gib": 192,
+      "hf_model_id": "Youssofal/Qwen4-35B-A3B-MTPLX-Optimized-Quality-FP16"
+    },
+    {
+      "generation": "m1",
+      "memory_gib": 256,
+      "hf_model_id": "Youssofal/Qwen4-35B-A3B-MTPLX-Optimized-Quality-FP16"
+    },
+    {
+      "generation": "m1",
+      "memory_gib": 512,
+      "hf_model_id": "Youssofal/Qwen4-35B-A3B-MTPLX-Optimized-Quality-FP16"
+    },
+    {
+      "generation": "m2",
+      "memory_gib": 8,
+      "hf_model_id": "Youssofal/Qwen3.5-4B-MTPLX-Optimized-Speed"
+    },
+    {
+      "generation": "m2",
+      "memory_gib": 16,
+      "hf_model_id": "Youssofal/Qwen3.5-9B-MTPLX-Optimized-Speed-FP16"
+    },
+    {
+      "generation": "m2",
+      "memory_gib": 18,
+      "hf_model_id": "Youssofal/Qwen3.5-9B-MTPLX-Optimized-Speed-FP16"
+    },
+    {
+      "generation": "m2",
+      "memory_gib": 24,
+      "hf_model_id": "Youssofal/Inkling-2-Mini-MTPLX-Bare-Speed-FP16"
+    },
+    {
+      "generation": "m2",
+      "memory_gib": 32,
+      "hf_model_id": "Youssofal/Inkling-2-Mini-MTPLX-Bare-Speed-FP16"
+    },
+    {
+      "generation": "m2",
+      "memory_gib": 36,
+      "hf_model_id": "Youssofal/Qwen4-35B-A3B-MTPLX-Bare-Speed-FP16"
+    },
+    {
+      "generation": "m2",
+      "memory_gib": 48,
+      "hf_model_id": "Youssofal/Qwen4-35B-A3B-MTPLX-Optimized-Speed-FP16"
+    },
+    {
+      "generation": "m2",
+      "memory_gib": 64,
+      "hf_model_id": "Youssofal/Qwen4-35B-A3B-MTPLX-Optimized-Quality-FP16"
+    },
+    {
+      "generation": "m2",
+      "memory_gib": 96,
+      "hf_model_id": "Youssofal/Qwen4-35B-A3B-MTPLX-Optimized-Quality-FP16"
+    },
+    {
+      "generation": "m2",
+      "memory_gib": 128,
+      "hf_model_id": "Youssofal/Qwen4-35B-A3B-MTPLX-Optimized-Quality-FP16"
+    },
+    {
+      "generation": "m2",
+      "memory_gib": 192,
+      "hf_model_id": "Youssofal/Qwen4-35B-A3B-MTPLX-Optimized-Quality-FP16"
+    },
+    {
+      "generation": "m2",
+      "memory_gib": 256,
+      "hf_model_id": "Youssofal/Qwen4-35B-A3B-MTPLX-Optimized-Quality-FP16"
+    },
+    {
+      "generation": "m2",
+      "memory_gib": 512,
+      "hf_model_id": "Youssofal/Qwen4-35B-A3B-MTPLX-Optimized-Quality-FP16"
+    },
+    {
+      "generation": "m3",
+      "memory_gib": 8,
+      "hf_model_id": "Youssofal/Qwen3.5-4B-MTPLX-Optimized-Speed"
+    },
+    {
+      "generation": "m3",
+      "memory_gib": 16,
+      "hf_model_id": "Youssofal/MiMo-V2.6-Qwen-9B-MTPLX-Optimized-Speed"
+    },
+    {
+      "generation": "m3",
+      "memory_gib": 18,
+      "hf_model_id": "Youssofal/MiMo-V2.6-Qwen-9B-MTPLX-Optimized-Speed"
+    },
+    {
+      "generation": "m3",
+      "memory_gib": 24,
+      "hf_model_id": "Youssofal/Inkling-2-Mini-MTPLX-Bare-Speed"
+    },
+    {
+      "generation": "m3",
+      "memory_gib": 32,
+      "hf_model_id": "Youssofal/Inkling-2-Mini-MTPLX-Bare-Speed"
+    },
+    {
+      "generation": "m3",
+      "memory_gib": 36,
+      "hf_model_id": "Youssofal/Qwen4-35B-A3B-MTPLX-Bare-Speed"
+    },
+    {
+      "generation": "m3",
+      "memory_gib": 48,
+      "hf_model_id": "Youssofal/Qwen4-35B-A3B-MTPLX-Optimized-Speed"
+    },
+    {
+      "generation": "m3",
+      "memory_gib": 64,
+      "hf_model_id": "Youssofal/Qwen4-35B-A3B-MTPLX-Optimized-Quality"
+    },
+    {
+      "generation": "m3",
+      "memory_gib": 96,
+      "hf_model_id": "Youssofal/Qwen4-35B-A3B-MTPLX-Optimized-Quality"
+    },
+    {
+      "generation": "m3",
+      "memory_gib": 128,
+      "hf_model_id": "Youssofal/Qwen4-35B-A3B-MTPLX-Optimized-Quality"
+    },
+    {
+      "generation": "m3",
+      "memory_gib": 192,
+      "hf_model_id": "Youssofal/Qwen4-35B-A3B-MTPLX-Optimized-Quality"
+    },
+    {
+      "generation": "m3",
+      "memory_gib": 256,
+      "hf_model_id": "Youssofal/Qwen4-35B-A3B-MTPLX-Optimized-Quality"
+    },
+    {
+      "generation": "m3",
+      "memory_gib": 512,
+      "hf_model_id": "Youssofal/Qwen4-35B-A3B-MTPLX-Optimized-Quality"
+    },
+    {
+      "generation": "m4",
+      "memory_gib": 8,
+      "hf_model_id": "Youssofal/Qwen3.5-4B-MTPLX-Optimized-Speed"
+    },
+    {
+      "generation": "m4",
+      "memory_gib": 16,
+      "hf_model_id": "Youssofal/MiMo-V2.6-Qwen-9B-MTPLX-Optimized-Speed"
+    },
+    {
+      "generation": "m4",
+      "memory_gib": 18,
+      "hf_model_id": "Youssofal/MiMo-V2.6-Qwen-9B-MTPLX-Optimized-Speed"
+    },
+    {
+      "generation": "m4",
+      "memory_gib": 24,
+      "hf_model_id": "Youssofal/Inkling-2-Mini-MTPLX-Bare-Speed"
+    },
+    {
+      "generation": "m4",
+      "memory_gib": 32,
+      "hf_model_id": "Youssofal/Inkling-2-Mini-MTPLX-Bare-Speed"
+    },
+    {
+      "generation": "m4",
+      "memory_gib": 36,
+      "hf_model_id": "Youssofal/Qwen4-35B-A3B-MTPLX-Bare-Speed"
+    },
+    {
+      "generation": "m4",
+      "memory_gib": 48,
+      "hf_model_id": "Youssofal/Qwen4-35B-A3B-MTPLX-Optimized-Speed"
+    },
+    {
+      "generation": "m4",
+      "memory_gib": 64,
+      "hf_model_id": "Youssofal/Qwen4-35B-A3B-MTPLX-Optimized-Quality"
+    },
+    {
+      "generation": "m4",
+      "memory_gib": 96,
+      "hf_model_id": "Youssofal/Qwen4-35B-A3B-MTPLX-Optimized-Quality"
+    },
+    {
+      "generation": "m4",
+      "memory_gib": 128,
+      "hf_model_id": "Youssofal/Qwen4-35B-A3B-MTPLX-Optimized-Quality"
+    },
+    {
+      "generation": "m4",
+      "memory_gib": 192,
+      "hf_model_id": "Youssofal/Qwen4-35B-A3B-MTPLX-Optimized-Quality"
+    },
+    {
+      "generation": "m4",
+      "memory_gib": 256,
+      "hf_model_id": "Youssofal/Qwen4-35B-A3B-MTPLX-Optimized-Quality"
+    },
+    {
+      "generation": "m4",
+      "memory_gib": 512,
+      "hf_model_id": "Youssofal/Qwen4-35B-A3B-MTPLX-Optimized-Quality"
+    },
+    {
+      "generation": "m5",
+      "memory_gib": 8,
+      "hf_model_id": "Youssofal/Qwen3.5-4B-MTPLX-Optimized-Speed"
+    },
+    {
+      "generation": "m5",
+      "memory_gib": 16,
+      "hf_model_id": "Youssofal/MiMo-V2.6-Qwen-9B-MTPLX-Optimized-Speed"
+    },
+    {
+      "generation": "m5",
+      "memory_gib": 18,
+      "hf_model_id": "Youssofal/MiMo-V2.6-Qwen-9B-MTPLX-Optimized-Speed"
+    },
+    {
+      "generation": "m5",
+      "memory_gib": 24,
+      "hf_model_id": "Youssofal/Inkling-2-Mini-MTPLX-Bare-Speed"
+    },
+    {
+      "generation": "m5",
+      "memory_gib": 32,
+      "hf_model_id": "Youssofal/Inkling-2-Mini-MTPLX-Bare-Speed"
+    },
+    {
+      "generation": "m5",
+      "memory_gib": 36,
+      "hf_model_id": "Youssofal/Qwen4-35B-A3B-MTPLX-Bare-Speed"
+    },
+    {
+      "generation": "m5",
+      "memory_gib": 48,
+      "hf_model_id": "Youssofal/Qwen4-35B-A3B-MTPLX-Optimized-Speed"
+    },
+    {
+      "generation": "m5",
+      "memory_gib": 64,
+      "hf_model_id": "Youssofal/Qwen4-35B-A3B-MTPLX-Optimized-Quality"
+    },
+    {
+      "generation": "m5",
+      "memory_gib": 96,
+      "hf_model_id": "Youssofal/Qwen4-35B-A3B-MTPLX-Optimized-Quality"
+    },
+    {
+      "generation": "m5",
+      "memory_gib": 128,
+      "hf_model_id": "Youssofal/Qwen4-35B-A3B-MTPLX-Optimized-Quality"
+    },
+    {
+      "generation": "m5",
+      "memory_gib": 192,
+      "hf_model_id": "Youssofal/Qwen4-35B-A3B-MTPLX-Optimized-Quality"
+    },
+    {
+      "generation": "m5",
+      "memory_gib": 256,
+      "hf_model_id": "Youssofal/Qwen4-35B-A3B-MTPLX-Optimized-Quality"
+    },
+    {
+      "generation": "m5",
+      "memory_gib": 512,
+      "hf_model_id": "Youssofal/Qwen4-35B-A3B-MTPLX-Optimized-Quality"
+    }
+  ]
+}

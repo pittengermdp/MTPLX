@@ -18,17 +18,29 @@ mlx-sys = { git = "https://github.com/pittengermdp/mlx-rs", rev = "341da14568f71
 anyhow = "1"
 axum = "0.8"
 clap = { version = "4", features = ["derive"] }
+futures-util = "0.3"
 half = "2"
 memmap2 = "0.9"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 regex = "1"
+reqwest = { version = "0.13", default-features = false, features = ["native-tls", "stream", "json", "http2"] }
+sha2 = "0.10"
 thiserror = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "signal", "time"] }
 tokio-stream = "0.1"
 tokenizers = { version = "=0.22.2", default-features = false, features = ["onig"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["env-filter", "fmt", "std"] }
 
+# Profiling (plan section 7): Criterion benches in each crate's `benches/`, and
+# dhat behind `mtplx-cli`'s `dhat-heap` feature, off by default.
+criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support"] }
+dhat = "0.3"
+
+mtplx-api = { path = "crates/mtplx-api" }
 mtplx-mlx = { path = "crates/mtplx-mlx" }
+mtplx-models = { path = "crates/mtplx-models" }
 mtplx-pack = { path = "crates/mtplx-pack" }
 mtplx-qwen4 = { path = "crates/mtplx-qwen4" }
 mtplx-engine = { path = "crates/mtplx-engine" }

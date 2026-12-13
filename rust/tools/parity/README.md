@@ -17,6 +17,7 @@ does and compare the Rust port with it.
 | `compare_dumps.py` | Compares per-forward layer dumps of the two runtimes, array by array. |
 | `compare_rounds.py` | Lines up the verify rounds of two traced speculative runs and measures each against the one-token rows. |
 | `compare_verify_rows.py` | Compares each row of one verify forward's dump with the one-token forward of the same token, probe by probe. |
+| `bank_reasons.py` | Runs a scripted multi-turn conversation against a server and records what its session bank did each turn (hit, miss reason, session source); `--compare` lines the Python server's record up with the Rust port's. |
 
 The Rust side is `mtplx-rs parity` (run the cases, write results) and
 `mtplx-rs compare` (report identical tokens, the first divergence and its logit
@@ -99,10 +100,18 @@ Both drafters emit only trunk argmaxes, but of rows from a multi-row verify
 forward, which MLX computes with other kernels than a one-row decode step; a
 near-tie can flip (Python's own speculative runs leave its AR output that way).
 The Rust port computes greedy verify rows row-stable (`mtplx_mlx::RowStable`):
-every projection one row at a time, attention one query row at a time and the
-experts unsorted, so each verify row is bit-identical to the one-token row and
-the output is the one-token output. `MTPLX_ROW_STABLE_GREEDY_VERIFY=0` turns it
-off, as it turns off Python's row-stable quantized projections. The Rust runs
+every row of a projection or an attention call with the one-row arithmetic and
+the experts unsorted, so each verify row is bit-identical to the one-token row
+and the output is the one-token output. Each piece runs all rows in one launch
+where it can, and one call per row otherwise: the quantized projections through
+Python's row-stable `qmv` and `qproduct` Metal kernels, the dense ones as one
+batched gemv (both proven against one-row calls per shape at first use), and
+attention in groups of query rows that MLX's vector kernel computes as it
+computes each row alone. `MTPLX_ROW_STABLE_QMV=0`, `MTPLX_ROW_STABLE_QPRODUCT=0`,
+`MTPLX_ROW_STABLE_DENSE_GEMV=0` and `MTPLX_ROW_STABLE_ATTENTION_GROUPS=0` turn
+one piece back to one call per row (`QPRODUCT=0` keeps `qmv`);
+`MTPLX_ROW_STABLE_GREEDY_VERIFY=0` turns the whole mode off, as it turns off
+Python's row-stable quantized projections. The Rust runs
 read the stock arm's AR file for prompts and stop ids, so `compare` against it
 shows where a run leaves the one-token output, and against the Python
 speculative file it also reports acceptance and tokens per second side by side.

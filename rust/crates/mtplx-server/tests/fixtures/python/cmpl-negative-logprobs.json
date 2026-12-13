@@ -1,0 +1,26 @@
+{
+ "name": "cmpl-negative-logprobs",
+ "request": {
+  "method": "POST",
+  "path": "/v1/completions",
+  "body": {
+   "prompt": "Hello",
+   "max_tokens": 1,
+   "logprobs": -1
+  }
+ },
+ "response": {
+  "status": 400,
+  "headers": {
+   "content-type": "application/json"
+  },
+  "body": {
+   "error": {
+    "message": "logprobs must be >= 0, got -1",
+    "type": "invalid_request_error",
+    "code": "HTTPException",
+    "param": null
+   }
+  }
+ }
+}

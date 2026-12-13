@@ -1,0 +1,25 @@
+{
+ "name": "embeddings-none",
+ "request": {
+  "method": "POST",
+  "path": "/v1/embeddings",
+  "body": {
+   "model": "x",
+   "input": "hello"
+  }
+ },
+ "response": {
+  "status": 404,
+  "headers": {
+   "content-type": "application/json"
+  },
+  "body": {
+   "error": {
+    "message": "no embedding model is configured; start MTPLX with --embedding-model",
+    "type": "not_found_error",
+    "code": "HTTPException",
+    "param": null
+   }
+  }
+ }
+}

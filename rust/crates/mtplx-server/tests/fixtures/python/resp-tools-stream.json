@@ -1,0 +1,273 @@
+{
+ "name": "resp-tools-stream",
+ "request": {
+  "method": "POST",
+  "path": "/v1/responses",
+  "body": {
+   "input": "What is the weather in Tokyo?",
+   "tools": [
+    {
+     "type": "function",
+     "name": "get_weather",
+     "description": "Get the current weather for a city.",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "city": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "city"
+      ]
+     }
+    }
+   ],
+   "max_output_tokens": 128,
+   "temperature": 0,
+   "reasoning": {
+    "effort": "off"
+   },
+   "stream": true
+  }
+ },
+ "response": {
+  "status": 200,
+  "headers": {
+   "content-type": "text/event-stream; charset=utf-8"
+  },
+  "frames": [
+   {
+    "event": "response.created",
+    "data": {
+     "type": "response.created",
+     "sequence_number": 1,
+     "response": {
+      "id": "resp_25d7cf0a313a4fca9ab96170efc6d7b2",
+      "object": "response",
+      "created_at": 1797086901,
+      "status": "in_progress",
+      "error": null,
+      "incomplete_details": null,
+      "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+      "output": [],
+      "parallel_tool_calls": true,
+      "usage": null,
+      "instructions": null,
+      "metadata": null,
+      "temperature": 0.0,
+      "tool_choice": "auto",
+      "tools": [
+       {
+        "type": "function",
+        "name": "get_weather",
+        "description": "Get the current weather for a city.",
+        "parameters": {
+         "type": "object",
+         "properties": {
+          "city": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "city"
+         ]
+        }
+       }
+      ],
+      "top_p": null,
+      "background": false,
+      "max_output_tokens": 128,
+      "previous_response_id": null,
+      "prompt_cache_key": null,
+      "reasoning": {
+       "effort": "off"
+      },
+      "service_tier": null,
+      "text": null,
+      "user": null
+     }
+    }
+   },
+   {
+    "event": "response.in_progress",
+    "data": {
+     "type": "response.in_progress",
+     "sequence_number": 2,
+     "response": {
+      "id": "resp_25d7cf0a313a4fca9ab96170efc6d7b2",
+      "object": "response",
+      "created_at": 1797086901,
+      "status": "in_progress",
+      "error": null,
+      "incomplete_details": null,
+      "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+      "output": [],
+      "parallel_tool_calls": true,
+      "usage": null,
+      "instructions": null,
+      "metadata": null,
+      "temperature": 0.0,
+      "tool_choice": "auto",
+      "tools": [
+       {
+        "type": "function",
+        "name": "get_weather",
+        "description": "Get the current weather for a city.",
+        "parameters": {
+         "type": "object",
+         "properties": {
+          "city": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "city"
+         ]
+        }
+       }
+      ],
+      "top_p": null,
+      "background": false,
+      "max_output_tokens": 128,
+      "previous_response_id": null,
+      "prompt_cache_key": null,
+      "reasoning": {
+       "effort": "off"
+      },
+      "service_tier": null,
+      "text": null,
+      "user": null
+     }
+    }
+   },
+   {
+    "event": "response.output_item.added",
+    "data": {
+     "type": "response.output_item.added",
+     "sequence_number": 3,
+     "output_index": 0,
+     "item": {
+      "id": "fc_a15b47e4cb1646bb890e3b8670ace4f4",
+      "type": "function_call",
+      "status": "in_progress",
+      "call_id": "call_bc1603ee14944df086ed220f",
+      "name": "get_weather",
+      "arguments": ""
+     }
+    }
+   },
+   {
+    "event": "response.function_call_arguments.delta",
+    "data": {
+     "type": "response.function_call_arguments.delta",
+     "sequence_number": 4,
+     "item_id": "fc_a15b47e4cb1646bb890e3b8670ace4f4",
+     "output_index": 0,
+     "delta": "{\"city\":\"Tokyo\"}"
+    }
+   },
+   {
+    "event": "response.function_call_arguments.done",
+    "data": {
+     "type": "response.function_call_arguments.done",
+     "sequence_number": 5,
+     "item_id": "fc_a15b47e4cb1646bb890e3b8670ace4f4",
+     "output_index": 0,
+     "name": "get_weather",
+     "arguments": "{\"city\":\"Tokyo\"}"
+    }
+   },
+   {
+    "event": "response.output_item.done",
+    "data": {
+     "type": "response.output_item.done",
+     "sequence_number": 6,
+     "output_index": 0,
+     "item": {
+      "id": "fc_a15b47e4cb1646bb890e3b8670ace4f4",
+      "type": "function_call",
+      "status": "completed",
+      "call_id": "call_bc1603ee14944df086ed220f",
+      "name": "get_weather",
+      "arguments": "{\"city\":\"Tokyo\"}"
+     }
+    }
+   },
+   {
+    "event": "response.completed",
+    "data": {
+     "type": "response.completed",
+     "sequence_number": 7,
+     "response": {
+      "id": "resp_25d7cf0a313a4fca9ab96170efc6d7b2",
+      "object": "response",
+      "created_at": 1797086901,
+      "status": "completed",
+      "error": null,
+      "incomplete_details": null,
+      "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+      "output": [
+       {
+        "id": "fc_a15b47e4cb1646bb890e3b8670ace4f4",
+        "type": "function_call",
+        "status": "completed",
+        "call_id": "call_bc1603ee14944df086ed220f",
+        "name": "get_weather",
+        "arguments": "{\"city\":\"Tokyo\"}"
+       }
+      ],
+      "parallel_tool_calls": true,
+      "usage": {
+       "input_tokens": 175,
+       "input_tokens_details": {
+        "cached_tokens": 175,
+        "cache_write_tokens": 0
+       },
+       "output_tokens": 27,
+       "output_tokens_details": {
+        "reasoning_tokens": 0
+       },
+       "total_tokens": 202
+      },
+      "tool_choice": "auto",
+      "tools": [
+       {
+        "type": "function",
+        "name": "get_weather",
+        "description": "Get the current weather for a city.",
+        "parameters": {
+         "type": "object",
+         "properties": {
+          "city": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "city"
+         ]
+        }
+       }
+      ],
+      "instructions": null,
+      "metadata": null,
+      "temperature": 0.0,
+      "top_p": null,
+      "background": false,
+      "max_output_tokens": 128,
+      "previous_response_id": null,
+      "prompt_cache_key": null,
+      "reasoning": {
+       "effort": "off"
+      },
+      "service_tier": null,
+      "text": null,
+      "user": null,
+      "completed_at": 1797086902.859046
+     }
+    }
+   }
+  ]
+ },
+ "raw_from": "resp-tools"
+}

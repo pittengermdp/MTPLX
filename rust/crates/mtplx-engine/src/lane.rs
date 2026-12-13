@@ -12,15 +12,16 @@ use std::time::Instant;
 
 use mtplx_mlx::RowStable;
 use mtplx_mlx::mlx_rs::Array;
-use mtplx_mlx::mlx_rs::ops::concatenate;
 use mtplx_mlx::mlx_rs::ops::indexing::{IndexOp, argmax_axis};
+use mtplx_mlx::mlx_rs::ops::{concatenate, multiply};
 use mtplx_mlx::mlx_rs::transforms::{async_eval, eval};
 use mtplx_qwen4::{Cache, DraftRing, MtpCache};
 
-use crate::mtp::{RoundState, accept, host_ids, id_array, row_stable_verify};
+use crate::bank::{Commit, Restore, Saved, checkpoint_budget, retain};
+use crate::mtp::{RoundState, accept, host_ids, id_array, row_stable_kernels, row_stable_verify};
 use crate::{
-    Engine, Error, FinishReason, Generation, PREFILL_CHUNK_ROWS, Result, Sampler, SpecStats,
-    TopLogits, row_top_logits, top_logits,
+    Engine, Error, FinishReason, FirstLogprobs, Generation, PREFILL_CHUNK_ROWS, Result, Sampler,
+    SpecStats, TopLogits, first_logprobs, row_top_logits, top_logits,
 };
 
 /// How a decode round runs the forwards of its one-token lanes and its MTP
@@ -94,8 +95,31 @@ pub struct Lane {
     prefilled: usize,
     tokens: Vec<i64>,
     tops: Vec<TopLogits>,
+    /// The top-K of the first token's logprobs, for a request that asked.
+    logprobs: Option<usize>,
+    first_logprobs: Option<FirstLogprobs>,
     finish: Option<FinishReason>,
     path: Path,
+    /// The checkpoints the lane keeps for the session bank (those it
+    /// restored from, then one after each prefill chunk), when it banks.
+    saved: Option<Vec<Saved>>,
+    /// Whether the checkpoints the lane takes hold a cold prefill's state:
+    /// not after an inexact restore.
+    exact_prefill: bool,
+    /// Add a checkpoint at the cache's end when the lane commits.
+    turn_end: bool,
+}
+
+/// How a lane takes part in the session bank.
+#[derive(Default)]
+pub(crate) struct Banking {
+    /// The state to start from instead of a cold prefill.
+    pub(crate) restore: Option<Restore>,
+    /// Keep checkpoints, and hand the state over when the lane ends.
+    pub(crate) keep: bool,
+    /// Add a checkpoint at the end of the turn when the lane commits (the
+    /// bank restores inexactly too).
+    pub(crate) inexact: bool,
 }
 
 enum Path {
@@ -111,6 +135,9 @@ enum Path {
         round: Box<RoundState>,
         body_hidden: Vec<Array>,
         primary: i64,
+        /// The trunk's hidden row before the first chunk after a restore,
+        /// where the head's history starts.
+        seed_hidden: Option<Array>,
     },
     Block {
         depth: usize,
@@ -151,6 +178,15 @@ impl Lane {
         self.tokens.len()
     }
 
+    /// Record the first token's logprobs and their `top_k` best alternatives
+    /// (0: the sampled token alone). Only a one-token lane samples its first
+    /// token from its own solo row, so only one records them.
+    #[must_use]
+    pub fn with_first_logprobs(mut self, top_k: Option<usize>) -> Self {
+        self.logprobs = top_k;
+        self
+    }
+
     /// End the lane now, unless it has ended.
     pub fn cancel(&mut self) {
         self.finish.get_or_insert(FinishReason::Cancelled);
@@ -173,6 +209,8 @@ impl Lane {
             decode_seconds: first.elapsed().as_secs_f64(),
             trace: tops,
             speculation,
+            first_token_logprobs: self.first_logprobs.map(Box::new),
+            session: None,
         }
     }
 
@@ -201,6 +239,47 @@ impl Lane {
     /// Whether the last prompt token has run: the lane decodes from now on.
     fn prefill_done(&self) -> bool {
         !self.tokens.is_empty()
+    }
+
+    /// The state the session bank stores once the lane ended with a stop or
+    /// its budget: the prompt and generated ids, the checkpoints, and handles
+    /// to the caches. `None` for a lane that does not bank, ended otherwise,
+    /// or was taken already. With inexact restores on, the last checkpoint is
+    /// at the end of the turn.
+    pub(crate) fn take_commit(&mut self) -> Option<Commit> {
+        if !matches!(self.finish, Some(FinishReason::Stop | FinishReason::Length)) {
+            return None;
+        }
+        let mut checkpoints = self.saved.take()?;
+        if self.turn_end {
+            let committed = self.prompt.len() + self.tokens.len();
+            if let Some(end) = turn_end_of(&self.path, committed)
+                && checkpoints
+                    .last()
+                    .is_none_or(|last| end.position() > last.position())
+            {
+                checkpoints.push(end);
+            }
+        }
+        let (positional, head, ring) = match &self.path {
+            Path::OneToken { cache, .. } => (cache.positional(), None, None),
+            Path::Mtp { round, .. } => (
+                round.cache.positional(),
+                Some(round.mtp_cache.positional()),
+                None,
+            ),
+            Path::Block { cache, ring, .. } => (cache.positional(), None, Some(ring.shared())),
+        };
+        let mut tokens = self.prompt.clone();
+        tokens.extend_from_slice(&self.tokens);
+        Some(Commit {
+            tokens,
+            prompt_len: self.prompt.len(),
+            checkpoints,
+            positional,
+            head,
+            ring,
+        })
     }
 
     /// `on_token` for a token just pushed, then the ends the speculative
@@ -241,6 +320,33 @@ impl Engine {
         trace: bool,
         mode: LaneMode,
     ) -> Result<Lane> {
+        self.start_lane_banked(
+            prompt,
+            max_tokens,
+            stop_ids,
+            trace,
+            mode,
+            Banking::default(),
+        )
+    }
+
+    /// [`Engine::start_lane`], from a restored state and keeping checkpoints
+    /// for the session bank as `banking` says.
+    ///
+    /// # Errors
+    ///
+    /// As [`Engine::start_lane`], and for a restore past the prompt's body
+    /// or without what the lane's mode needs (the head's cache and hidden
+    /// row, the drafter's ring).
+    pub(crate) fn start_lane_banked(
+        &self,
+        prompt: &[i64],
+        max_tokens: usize,
+        stop_ids: BTreeSet<i64>,
+        trace: bool,
+        mode: LaneMode,
+        banking: Banking,
+    ) -> Result<Lane> {
         let limit = self.context_limit();
         if prompt.is_empty() {
             return Err(Error::Request("the prompt is empty".into()));
@@ -251,22 +357,92 @@ impl Engine {
                 prompt.len()
             )));
         }
+        let Banking {
+            restore,
+            keep,
+            inexact,
+        } = banking;
+        if restore
+            .as_ref()
+            .is_some_and(|restore| restore.position == 0 || restore.position >= prompt.len())
+        {
+            return Err(Error::Request("a restore outside the prompt's body".into()));
+        }
+        let prefilled = restore.as_ref().map_or(0, |restore| restore.position);
+        // A restored lane starts at `prefilled > 0`, so `lane_step` never
+        // prefetches its first chunk's PLE rows: issue that here.
+        if prefilled > 0 && ple_lookahead() {
+            let first_end = (prefilled + PREFILL_CHUNK_ROWS).min(prompt.len() - 1);
+            self.model
+                .prefetch_ple(&prompt[..prefilled], &prompt[prefilled..first_end]);
+        }
+        let exact_prefill = restore.as_ref().is_none_or(|restore| restore.exact);
+        let (path, inherited) = self.lane_path(mode, restore)?;
+        Ok(Lane {
+            prompt: prompt.to_vec(),
+            stop_ids,
+            // The last token is never fed back, so the context holds one more.
+            budget: max_tokens.min(limit + 1 - prompt.len()),
+            trace,
+            started: Instant::now(),
+            first_token_at: None,
+            prefilled,
+            tokens: Vec::new(),
+            tops: Vec::new(),
+            logprobs: None,
+            first_logprobs: None,
+            finish: None,
+            path,
+            saved: keep.then_some(inherited),
+            exact_prefill,
+            turn_end: keep && inexact,
+        })
+    }
+
+    /// The path a lane of `mode` starts on: cold, or from `restore` (the
+    /// trunk's cache, plus the head's cache and hidden row for MTP, the
+    /// drafter's ring for block), with the restore's inherited checkpoints.
+    fn lane_path(&self, mode: LaneMode, restore: Option<Restore>) -> Result<(Path, Vec<Saved>)> {
+        let (cache, hidden, head, ring, inherited) = match restore {
+            Some(restore) => (
+                Some(restore.cache),
+                restore.hidden,
+                restore.head,
+                restore.ring,
+                restore.inherited,
+            ),
+            None => (None, None, None, None, Vec::new()),
+        };
+        let restored = cache.is_some();
+        let cache = cache.unwrap_or_else(|| self.model.new_cache());
         let path = match mode {
             LaneMode::OneToken(sampler) => Path::OneToken {
                 sampler,
-                cache: self.model.new_cache(),
+                cache,
                 logits: None,
             },
             LaneMode::Mtp(depth) => {
                 if !self.model.has_mtp() {
                     return Err(Error::Request("the MTP head is not loaded".into()));
                 }
+                let mut round = RoundState::new(cache);
+                if restored {
+                    round.mtp_cache = head.ok_or_else(|| {
+                        Error::Request("a restore without the head's cache".into())
+                    })?;
+                    if hidden.is_none() {
+                        return Err(Error::Request(
+                            "a restore without the trunk's hidden row".into(),
+                        ));
+                    }
+                }
                 Path::Mtp {
                     depth,
                     stats: speculative_stats(depth),
-                    round: Box::new(RoundState::new(self.model.new_cache())),
+                    round: Box::new(round),
                     body_hidden: Vec::new(),
                     primary: 0,
+                    seed_hidden: hidden,
                 }
             }
             LaneMode::Block(width) => {
@@ -279,30 +455,26 @@ impl Engine {
                         "a verify width of {width}; the drafter serves 2 to {block_size}"
                     )));
                 }
+                let ring = match (restored, ring) {
+                    (false, _) => self.model.new_draft_ring()?,
+                    (true, Some(ring)) => ring,
+                    (true, None) => {
+                        return Err(Error::Request(
+                            "a restore without the drafter's ring".into(),
+                        ));
+                    }
+                };
                 Path::Block {
                     depth: width - 1,
                     stats: speculative_stats(width - 1),
-                    cache: self.model.new_cache(),
-                    ring: self.model.new_draft_ring()?,
+                    cache,
+                    ring,
                     taps: Vec::new(),
                     anchor: 0,
                 }
             }
         };
-        Ok(Lane {
-            prompt: prompt.to_vec(),
-            stop_ids,
-            // The last token is never fed back, so the context holds one more.
-            budget: max_tokens.min(limit + 1 - prompt.len()),
-            trace,
-            started: Instant::now(),
-            first_token_at: None,
-            prefilled: 0,
-            tokens: Vec::new(),
-            tops: Vec::new(),
-            finish: None,
-            path,
-        })
+        Ok((path, inherited))
     }
 
     /// Run `lane` to its end, as the one-loop paths did.
@@ -341,6 +513,15 @@ impl Engine {
         let body = lane.prompt.len() - 1;
         if lane.prefilled < body {
             let end = (lane.prefilled + PREFILL_CHUNK_ROWS).min(body);
+            if ple_lookahead() {
+                if lane.prefilled == 0 {
+                    self.model.prefetch_ple(&[], &lane.prompt[..end]);
+                }
+                // The next chunk's rows load while this chunk runs on the GPU.
+                let ahead = (end + PREFILL_CHUNK_ROWS).min(lane.prompt.len());
+                self.model
+                    .prefetch_ple(&lane.prompt[..end], &lane.prompt[end..ahead]);
+            }
             let chunk = lane.prompt[lane.prefilled..end].to_vec();
             match &mut lane.path {
                 Path::OneToken { cache, .. } => self.prefill_chunk(chunk, cache, observe)?,
@@ -350,6 +531,10 @@ impl Engine {
                 Path::Block { cache, taps, .. } => self.block_prefill_chunk(chunk, cache, taps)?,
             }
             lane.prefilled = end;
+            if let Some(saved) = lane.saved.as_mut() {
+                saved.push(checkpoint_of(&lane.path, lane.exact_prefill)?);
+                retain(saved, body, checkpoint_budget());
+            }
             return Ok(());
         }
         let first = !lane.prefill_done();
@@ -391,6 +576,9 @@ impl Engine {
             lane.tops.push(top_logits(&current)?);
         }
         let token = sampler.sample(&current)?;
+        if let Some(first) = first_logprobs_at(lane.logprobs, &lane.tokens, &current, token)? {
+            lane.first_logprobs = Some(first);
+        }
         lane.tokens.push(token);
         lane.first_token_at.get_or_insert_with(Instant::now);
         let stop = lane.stop_ids.contains(&token);
@@ -426,6 +614,7 @@ impl Engine {
             round,
             body_hidden,
             primary,
+            seed_hidden,
         } = &mut lane.path
         else {
             return Err(Error::Request("not an MTP lane".into()));
@@ -434,6 +623,7 @@ impl Engine {
             let (token, first_logits) = self.mtp_prefill_finish(
                 &lane.prompt,
                 round,
+                seed_hidden.take().as_ref(),
                 &std::mem::take(body_hidden),
                 observe,
             )?;
@@ -543,6 +733,15 @@ impl Engine {
     }
 }
 
+/// The PLE prefetch lookahead, under Python's name for it:
+/// `MTPLX_QWEN4_PLE_PREFILL_LOOKAHEAD`, on unless `0`, `false`, `no` or
+/// `off`.
+fn ple_lookahead() -> bool {
+    static LOOKAHEAD: std::sync::LazyLock<bool> =
+        std::sync::LazyLock::new(|| crate::switch_on("MTPLX_QWEN4_PLE_PREFILL_LOOKAHEAD"));
+    *LOOKAHEAD
+}
+
 /// What [`Engine::one_token_round`] did.
 #[derive(Debug, Default)]
 pub struct RoundOutcome {
@@ -622,8 +821,8 @@ impl Engine {
                     })
                     .collect();
                 let batched = {
-                    let _row_stable =
-                        (batching == DecodeBatching::RowStable).then(RowStable::enter);
+                    let _row_stable = (batching == DecodeBatching::RowStable)
+                        .then(|| RowStable::enter_with(row_stable_kernels()));
                     self.model.forward_lanes(&ids, &mut caches)?
                 };
                 async_eval(
@@ -1035,6 +1234,78 @@ fn mtp_plan(lane: &Lane, limit: usize) -> Result<MtpPlan> {
     })
 }
 
+/// A checkpoint of the trunk right after a prefill chunk, with the chunk's
+/// last hidden row on an MTP lane. `exact` says whether the state is a cold
+/// prefill's.
+fn checkpoint_of(path: &Path, exact: bool) -> Result<Saved> {
+    Ok(match path {
+        Path::OneToken { cache, .. } | Path::Block { cache, .. } => Saved {
+            checkpoint: cache.checkpoint()?,
+            hidden: None,
+            exact,
+        },
+        Path::Mtp {
+            round, body_hidden, ..
+        } => {
+            let hidden = body_hidden
+                .last()
+                .ok_or_else(|| Error::Request("a prefill chunk without hidden rows".into()))?;
+            Saved {
+                checkpoint: round.cache.checkpoint()?,
+                hidden: Some(own_last_row(hidden)?),
+                exact,
+            }
+        }
+    })
+}
+
+/// A checkpoint at the end of a finished lane's cache, for an inexact
+/// restore of the next turn: the cache holds every committed token but the
+/// last (all of them when a speculative round accepted the stop id). `None`
+/// when it holds no row or more rows than `committed`, when an MTP lane's
+/// head lacks the rows before the end or its hidden row, when a block lane's
+/// ring lacks the rows up to the end, or when MLX fails.
+fn turn_end_of(path: &Path, committed: usize) -> Option<Saved> {
+    let (trunk, hidden) = match path {
+        Path::OneToken { cache, .. } => (cache, None),
+        Path::Block { cache, ring, .. } => {
+            if ring.end() < cache.offset() {
+                return None;
+            }
+            (cache, None)
+        }
+        Path::Mtp { round, .. } => {
+            if round.mtp_cache.offset() + 1 < round.cache.offset()
+                || round.hidden.shape().get(1).copied().unwrap_or(0) < 1
+            {
+                return None;
+            }
+            (&round.cache, Some(own_last_row(&round.hidden).ok()?))
+        }
+    };
+    let end = usize::try_from(trunk.offset()).ok()?;
+    if end == 0 || end > committed {
+        return None;
+    }
+    Some(Saved {
+        checkpoint: trunk.checkpoint().ok()?,
+        hidden,
+        exact: false,
+    })
+}
+
+/// The last row of `hidden` in a buffer of its own: a slice shares its
+/// parent's buffer, so a checkpoint holding one would keep the chunk's whole
+/// hidden states alive. `x * 1` is exact, signed zeros included.
+fn own_last_row(hidden: &Array) -> Result<Array> {
+    let rows = hidden.shape()[1];
+    let row = hidden.index((.., rows - 1.., ..));
+    let one = Array::from_f32(1.0).as_dtype(row.dtype())?;
+    let owned = multiply(&row, &one)?;
+    owned.eval()?;
+    Ok(owned)
+}
+
 fn round_of(lane: &Lane) -> Result<&RoundState> {
     match &lane.path {
         Path::Mtp { round, .. } => Ok(round),
@@ -1065,11 +1336,30 @@ fn sample_lane(lane: &mut Lane) -> Result<(i64, bool, bool)> {
         lane.tops.push(top_logits(&current)?);
     }
     let token = sampler.sample(&current)?;
+    if let Some(first) = first_logprobs_at(lane.logprobs, &lane.tokens, &current, token)? {
+        lane.first_logprobs = Some(first);
+    }
     lane.tokens.push(token);
     lane.first_token_at.get_or_insert_with(Instant::now);
     let stop = lane.stop_ids.contains(&token);
     let full = lane.tokens.len() >= lane.budget;
     Ok((token, stop, full))
+}
+
+/// At a lane's first sample (`tokens` still empty), the logprobs of `token`
+/// in the row it came from, when the request asked for them (`top_k`); only
+/// then is the row read back. It takes the lane's fields, not the lane, so a
+/// caller can hold its path's cache meanwhile.
+fn first_logprobs_at(
+    top_k: Option<usize>,
+    tokens: &[i64],
+    row: &Array,
+    token: i64,
+) -> Result<Option<FirstLogprobs>> {
+    match top_k {
+        Some(top_k) if tokens.is_empty() => first_logprobs(row, top_k, token).map(Some),
+        _ => Ok(None),
+    }
 }
 
 /// The end of a speculative round, as the round loops ran it: stream the

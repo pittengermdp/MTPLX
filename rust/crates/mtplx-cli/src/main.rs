@@ -1,16 +1,30 @@
 //! `mtplx-rs`: greedy generation and parity checks against the Python runtime.
 
+mod bank_parity;
+mod client;
 mod concurrency;
+mod doctor;
+mod encode;
+mod models;
 mod parity;
+mod settings;
+mod watchdog;
 
 use std::collections::BTreeSet;
 use std::io::Write as _;
 use std::path::PathBuf;
+use std::process::ExitCode;
 use std::time::Instant;
 
 use anyhow::{Context as _, Result, bail};
 use clap::{Parser, Subcommand};
 use mtplx_engine::Engine;
+
+/// Heap profiling (`--features dhat-heap`): every allocation goes through
+/// dhat, which writes `dhat-heap.json` to the working directory on exit.
+#[cfg(feature = "dhat-heap")]
+#[global_allocator]
+static ALLOC: dhat::Alloc = dhat::Alloc;
 
 #[derive(Parser)]
 #[command(name = "mtplx-rs", version, about)]
@@ -44,9 +58,13 @@ enum Command {
     },
     /// Serve the OpenAI-compatible API.
     Serve {
-        /// The model pack directory.
+        /// The model pack: a directory, or a catalog name, repository or Hub
+        /// URL already pulled under the model root.
         #[arg(long)]
-        pack: PathBuf,
+        pack: String,
+        /// The model root; defaults to `MTPLX_MODEL_DIR`, else `~/.mtplx/models`.
+        #[arg(long)]
+        model_dir: Option<PathBuf>,
         /// Address to listen on.
         #[arg(long, default_value = "127.0.0.1")]
         host: String,
@@ -66,12 +84,38 @@ enum Command {
         /// Python server's width on M5-class Macs, 4 on others; 0 leaves it off.
         #[arg(long, default_value_t = 0, conflicts_with = "mtp_depth")]
         block_width: usize,
+        /// Startup warm-up generation length, run before the server reports
+        /// ready. Use 0 to disable.
+        #[arg(long, default_value_t = warmup_tokens_default())]
+        warmup_tokens: usize,
         /// While a long prompt prefills beside decoding requests, run decode
         /// rounds for this multiple of each prefill chunk's time before the
         /// next chunk; 0 is Python V3's one decode round a chunk. Ratios past
         /// 2 act as 2 (the policy's time share).
         #[arg(long, default_value_t = 0.5, value_parser = non_negative)]
         decode_per_prefill: f64,
+        /// Serve without the session bank: every request prefills its whole
+        /// prompt and nothing is kept for later turns.
+        #[arg(long)]
+        no_session_bank: bool,
+        /// Write the session bank's entries through to an SSD tier (`on`),
+        /// also restoring from it after a RAM miss or a restart; `write-only`
+        /// writes without restoring.
+        #[arg(long, value_enum, default_value_t = SsdMode::Off)]
+        ssd_session_cache: SsdMode,
+        /// The SSD tier's directory (default `~/.mtplx/rust-session-bank`;
+        /// the Python server's `~/.mtplx/session-bank` is refused).
+        #[arg(long)]
+        session_bank_dir: Option<PathBuf>,
+        /// Where the session bank may restore: `exact` only where the tokens
+        /// match a cold run's bit for bit; `inexact` also at any stored
+        /// checkpoint within the shared prefix, as the Python server does:
+        /// faster continued turns, but the text may differ from a cold run's,
+        /// so never for parity work. A request's `x-mtplx-session-restore`
+        /// header overrides it. Default: `MTPLX_RS_SESSION_BANK_RESTORE`,
+        /// else `exact`.
+        #[arg(long, value_enum)]
+        session_bank_restore: Option<BankRestore>,
     },
     /// Decode the prompts of a Python reference file and write the results
     /// in the same layout.
@@ -81,10 +125,84 @@ enum Command {
     /// Serve a results file's prompts alone, then together, and check each
     /// request gets its solo tokens.
     Concurrency(concurrency::ConcurrencyArgs),
+    /// Print a chat request's prompt ids, as the chat route encodes them.
+    Encode(encode::EncodeArgs),
+    /// Download a model pack from Hugging Face, resuming and verifying.
+    Pull(models::PullArgs),
+    /// List the model packs under the model root.
+    List(models::ListArgs),
+    /// Read or change a running server's live settings.
+    Settings(settings::SettingsArgs),
+    /// Check this Mac, the model store and a running server.
+    Doctor(doctor::DoctorArgs),
+    /// Check that requests restored from the session bank get their cold
+    /// tokens, in one decoding mode.
+    BankParity(bank_parity::BankParityArgs),
 }
 
-fn main() -> Result<()> {
-    match Cli::parse().command {
+/// Whether the session bank uses an SSD tier.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+enum SsdMode {
+    /// RAM only.
+    Off,
+    /// Write through, and restore from it.
+    On,
+    /// Write through, never restore.
+    WriteOnly,
+}
+
+/// Where the session bank may restore a prompt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+enum BankRestore {
+    /// Only where the restored lane gives a cold run's tokens bit for bit.
+    Exact,
+    /// Also at any stored checkpoint within the shared prefix, the end of the
+    /// last turn included; the tokens may differ from a cold run's.
+    Inexact,
+}
+
+/// The engine's SSD options for `mode` in `dir` (or the default directory).
+fn ssd_options(mode: SsdMode, dir: Option<PathBuf>) -> Result<Option<mtplx_engine::SsdOptions>> {
+    if mode == SsdMode::Off {
+        return Ok(None);
+    }
+    let dir = match dir {
+        Some(dir) => dir,
+        None => {
+            mtplx_engine::SsdOptions::default_dir()
+                .context("no HOME for the SSD session cache; pass --session-bank-dir")?
+                .dir
+        }
+    };
+    Ok(Some(mtplx_engine::SsdOptions {
+        dir,
+        write_only: mode == SsdMode::WriteOnly,
+    }))
+}
+
+/// Whether the session bank restores inexactly: `flag`, else the
+/// `MTPLX_RS_SESSION_BANK_RESTORE` value `env` (`exact` or `inexact`, any case,
+/// spaces trimmed; empty counts as unset), else exact.
+fn restore_inexact(flag: Option<BankRestore>, env: Option<&str>) -> Result<bool> {
+    if let Some(flag) = flag {
+        return Ok(flag == BankRestore::Inexact);
+    }
+    let Some(value) = env.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Ok(false);
+    };
+    match <BankRestore as clap::ValueEnum>::from_str(value, true) {
+        Ok(restore) => Ok(restore == BankRestore::Inexact),
+        Err(_) => bail!("MTPLX_RS_SESSION_BANK_RESTORE={value}: expected exact or inexact"),
+    }
+}
+
+fn main() -> Result<ExitCode> {
+    // Dropped when `main` returns: for `serve` that is after Ctrl-C (SIGINT);
+    // a SIGTERM ends the process before the profile is written.
+    #[cfg(feature = "dhat-heap")]
+    let _heap_profiler = dhat::Profiler::new_heap();
+    init_tracing();
+    let done = match Cli::parse().command {
         Command::Generate {
             pack,
             ids,
@@ -102,20 +220,40 @@ fn main() -> Result<()> {
         ),
         Command::Serve {
             pack,
+            model_dir,
             host,
             port,
             model_id,
             mtp_depth,
             block_width,
+            warmup_tokens,
             decode_per_prefill,
+            no_session_bank,
+            ssd_session_cache,
+            session_bank_dir,
+            session_bank_restore,
         } => serve(
-            &pack,
+            &mtplx_models::resolve::resolve_pack(
+                &pack,
+                &mtplx_models::local::model_root(model_dir.as_deref()),
+            )?,
             &host,
             port,
             model_id,
+            mtplx_engine::BankOptions {
+                enabled: !no_session_bank,
+                ssd: ssd_options(ssd_session_cache, session_bank_dir)?,
+                inexact: restore_inexact(
+                    session_bank_restore,
+                    std::env::var("MTPLX_RS_SESSION_BANK_RESTORE")
+                        .ok()
+                        .as_deref(),
+                )?,
+            },
             mtplx_engine::EngineConfig {
                 mtp_depth,
                 block_width,
+                warmup_tokens,
                 batching: mtplx_engine::DecodeBatching::from_env(),
                 scheduler: mtplx_engine::scheduler::SchedulerConfig {
                     decode_per_prefill,
@@ -126,7 +264,41 @@ fn main() -> Result<()> {
         Command::Parity(args) => parity::run(&args),
         Command::Compare(args) => parity::compare(&args),
         Command::Concurrency(args) => concurrency::run(&args),
-    }
+        Command::Encode(args) => encode::run(&args),
+        Command::Pull(args) => models::pull_run(&args),
+        Command::List(args) => models::list_run(&args),
+        Command::Settings(args) => return settings::run(&args),
+        Command::Doctor(args) => return doctor::run(&args),
+        Command::BankParity(args) => bank_parity::run(&args),
+    };
+    done.map(|()| ExitCode::SUCCESS)
+}
+
+/// With `MTPLX_TRACE` set to a filter, such as `debug` or
+/// `mtplx_engine=debug,mtplx_server=debug`, print every span that closes, with
+/// its busy and idle time, to stderr. Unset or empty, no subscriber is
+/// installed and the spans cost next to nothing.
+fn init_tracing() {
+    let Some(filter) = std::env::var("MTPLX_TRACE")
+        .ok()
+        .filter(|filter| !filter.trim().is_empty())
+    else {
+        return;
+    };
+    tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::new(filter))
+        .with_span_events(tracing_subscriber::fmt::format::FmtSpan::CLOSE)
+        .with_writer(std::io::stderr)
+        .init();
+}
+
+/// The `--warmup-tokens` default: `MTPLX_WARMUP_COUNT` when it parses as a
+/// token count, else Python's 16.
+fn warmup_tokens_default() -> usize {
+    std::env::var("MTPLX_WARMUP_COUNT")
+        .ok()
+        .and_then(|raw| raw.trim().parse().ok())
+        .unwrap_or(16)
 }
 
 /// A finite number of at least 0 (`--decode-per-prefill`).
@@ -142,6 +314,7 @@ fn serve(
     host: &str,
     port: u16,
     model_id: Option<String>,
+    bank: mtplx_engine::BankOptions,
     config: mtplx_engine::EngineConfig,
 ) -> Result<()> {
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -149,7 +322,7 @@ fn serve(
         .build()
         .context("starting the async runtime")?;
     runtime.block_on(async {
-        let state = mtplx_server::AppState::start(pack, model_id, config)
+        let state = mtplx_server::AppState::start_banked(pack, model_id, config, bank)
             .with_context(|| format!("starting the engine for {}", pack.display()))?;
         let listener = tokio::net::TcpListener::bind((host, port))
             .await
@@ -159,8 +332,18 @@ fn serve(
             pack.display(),
             listener.local_addr()?
         );
-        let shutdown = async {
-            let _ = tokio::signal::ctrl_c().await;
+        let parent = watchdog::app_parent_pid();
+        let shutdown = async move {
+            let parent_gone = async {
+                match parent {
+                    Some(pid) => watchdog::parent_gone(pid).await,
+                    None => std::future::pending().await,
+                }
+            };
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {}
+                () = parent_gone => {}
+            }
         };
         mtplx_server::serve(listener, state, shutdown).await?;
         Ok(())
@@ -251,4 +434,27 @@ pub(crate) fn strip_terminal_stop(tokens: &[i64], stop_ids: &BTreeSet<i64>) -> V
         kept.pop();
     }
     kept
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_restore_flag_beats_the_variable_and_exact_is_the_default() {
+        let inexact = |flag, env| restore_inexact(flag, env).expect("a valid setting");
+        assert!(!inexact(None, None));
+        assert!(inexact(None, Some("inexact")));
+        assert!(inexact(None, Some(" INEXACT ")));
+        assert!(!inexact(None, Some("exact")));
+        assert!(!inexact(None, Some("")));
+        assert!(!inexact(Some(BankRestore::Exact), Some("inexact")));
+        assert!(inexact(Some(BankRestore::Inexact), None));
+        let error = restore_inexact(None, Some("sometimes")).expect_err("an unknown word");
+        assert!(
+            error
+                .to_string()
+                .contains("MTPLX_RS_SESSION_BANK_RESTORE=sometimes")
+        );
+    }
 }

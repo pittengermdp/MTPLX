@@ -5,31 +5,41 @@
 //! with the pack's Qwen4 chat encoder and served concurrently by the engine
 //! thread's scheduler, at the priority `X-MTPLX-Priority` or
 //! `metadata.priority` names. A client that goes away cancels its request.
+//! With the session bank on, a request resumes from an earlier turn's state
+//! when its prompt continues one, and reports what the bank did in
+//! `mtplx_stats` as the Python server does.
 
+pub mod admin;
+pub mod backend;
+mod banking;
+mod chat;
+mod completions;
 mod decode;
+mod generate;
+mod http;
+mod info;
+mod logprobs;
+mod messages;
+mod responses;
+mod retrieval;
+pub mod session;
 
+pub use admin::{AdminFuture, NoSessionBank, SessionAdmin};
+pub use backend::{Backend, FakeBackend, Script};
 pub use decode::{Delta, DeltaDecoder, Part, TextEnd};
 
 use std::collections::BTreeSet;
-use std::convert::Infallible;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use std::time::Instant;
 
-use axum::extract::State;
-use axum::http::{HeaderMap, StatusCode};
-use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
-use axum::response::{IntoResponse, Response};
+use axum::Router;
+use axum::http::HeaderMap;
 use axum::routing::{get, post};
-use axum::{Json, Router};
-use mtplx_engine::{
-    EngineConfig, EngineHandle, EngineState, Event, FinishReason, Priority, Request, SamplingParams,
-};
-use mtplx_pack::{ChatEncoder, ChatOptions};
-use serde::Deserialize;
-use serde_json::{Value, json};
-use tokio::sync::mpsc;
-use tokio_stream::wrappers::ReceiverStream;
+use mtplx_api::settings::LiveSettings;
+use mtplx_engine::{BankOptions, EngineConfig, EngineHandle, Priority, SamplingParams};
+use mtplx_pack::ChatEncoder;
+use serde_json::{Map, Value};
 
 /// Errors of the server crate.
 #[derive(Debug, thiserror::Error)]
@@ -47,12 +57,20 @@ pub enum Error {
 
 /// What the server shares between requests.
 pub struct AppState {
-    engine: EngineHandle,
+    backend: Arc<dyn Backend>,
     encoder: ChatEncoder,
     model_id: String,
     stop_ids: BTreeSet<i64>,
     defaults: SamplingParams,
     started: Instant,
+    telemetry: info::Telemetry,
+    /// The live settings `POST /v1/mtplx/settings` writes.
+    settings: Mutex<LiveSettings>,
+    /// What the session admin routes read: no bank until one is set.
+    admin: RwLock<Arc<dyn SessionAdmin>>,
+    /// Whether the engine keeps a session bank.
+    banked: bool,
+    sessions: Mutex<banking::Sessions>,
 }
 
 impl AppState {
@@ -67,8 +85,71 @@ impl AppState {
         model_id: Option<String>,
         config: EngineConfig,
     ) -> Result<Arc<Self>, Error> {
-        let engine = EngineHandle::spawn_with(pack.to_path_buf(), config)?;
-        let tokenizer = Arc::clone(engine.tokenizer());
+        Self::start_banked(pack, model_id, config, BankOptions::default())
+    }
+
+    /// [`AppState::start`], with the session bank `bank` describes; with
+    /// one on, the session admin routes answer from it.
+    ///
+    /// # Errors
+    ///
+    /// As [`AppState::start`].
+    pub fn start_banked(
+        pack: &Path,
+        model_id: Option<String>,
+        config: EngineConfig,
+        bank: BankOptions,
+    ) -> Result<Arc<Self>, Error> {
+        let banked = bank.enabled;
+        let engine = EngineHandle::spawn_banked(pack.to_path_buf(), config, bank)?;
+        let state = Self::build(pack, model_id, Arc::new(engine), banked)?;
+        if banked {
+            state.set_session_admin(Arc::new(admin::BankAdmin::new(&state)));
+        }
+        Ok(state)
+    }
+
+    /// Serve the pack at `pack` from `backend` (the engine, or a
+    /// [`FakeBackend`] in tests), without a session bank: the encoder, stop
+    /// ids and sampling defaults come from the pack, the tokenizer from the
+    /// backend.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the pack's stop ids or chat encoder cannot be loaded.
+    pub fn with_backend(
+        pack: &Path,
+        model_id: Option<String>,
+        backend: Arc<dyn Backend>,
+    ) -> Result<Arc<Self>, Error> {
+        Self::build(pack, model_id, backend, false)
+    }
+
+    /// [`AppState::with_backend`], for a backend that keeps a session bank: the
+    /// session admin routes answer from its [`Backend::bank`].
+    ///
+    /// # Errors
+    ///
+    /// As [`AppState::with_backend`].
+    pub fn with_banked_backend(
+        pack: &Path,
+        model_id: Option<String>,
+        backend: Arc<dyn Backend>,
+    ) -> Result<Arc<Self>, Error> {
+        let state = Self::build(pack, model_id, backend, true)?;
+        state.set_session_admin(Arc::new(admin::BankAdmin::new(&state)));
+        Ok(state)
+    }
+
+    /// [`AppState::with_backend`], for a backend that keeps a session bank
+    /// when `banked`.
+    fn build(
+        pack: &Path,
+        model_id: Option<String>,
+        backend: Arc<dyn Backend>,
+        banked: bool,
+    ) -> Result<Arc<Self>, Error> {
+        let tokenizer = Arc::clone(backend.tokenizer());
         let stop_ids = mtplx_engine::default_stop_ids(pack, &tokenizer)?;
         let encoder = ChatEncoder::new(pack, tokenizer)?;
         let model_id = model_id.unwrap_or_else(|| {
@@ -76,19 +157,52 @@ impl AppState {
                 .map_or_else(|| "mtplx".to_owned(), |n| n.to_string_lossy().into_owned())
         });
         Ok(Arc::new(Self {
-            engine,
+            backend,
             encoder,
             model_id,
             stop_ids,
             defaults: generation_defaults(pack),
             started: Instant::now(),
+            telemetry: info::Telemetry::new(pack),
+            settings: Mutex::new(LiveSettings::default()),
+            admin: RwLock::new(Arc::new(NoSessionBank)),
+            banked,
+            sessions: Mutex::new(banking::Sessions::default()),
         }))
     }
 
-    /// The engine.
+    /// Answer the session admin routes, and the snapshot's session fields,
+    /// from `admin` (the session bank, once it runs) instead of the empty
+    /// answers of a server without one.
+    pub fn set_session_admin(&self, admin: Arc<dyn SessionAdmin>) {
+        *self.admin.write().unwrap_or_else(PoisonError::into_inner) = admin;
+    }
+
+    /// The session admin, taken out of the lock so an answer can wait.
+    pub(crate) fn session_admin(&self) -> Arc<dyn SessionAdmin> {
+        Arc::clone(&self.admin.read().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// The live settings as they stand.
+    pub(crate) fn live_settings(&self) -> LiveSettings {
+        self.settings
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Store a validated settings update; Python's `applied` object.
+    pub(crate) fn update_settings(&self, updates: &[(String, Value)]) -> Map<String, Value> {
+        self.settings
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .apply(updates)
+    }
+
+    /// The backend serving the requests.
     #[must_use]
-    pub fn engine(&self) -> &EngineHandle {
-        &self.engine
+    pub fn backend(&self) -> &dyn Backend {
+        self.backend.as_ref()
     }
 }
 
@@ -126,9 +240,43 @@ fn generation_defaults(pack: &Path) -> SamplingParams {
 /// The routes.
 pub fn router(state: Arc<AppState>) -> Router {
     Router::new()
-        .route("/health", get(health))
-        .route("/v1/models", get(models))
-        .route("/v1/chat/completions", post(chat_completions))
+        .route("/health", get(info::health))
+        .route("/v1/models", get(info::models))
+        .route("/v1", get(info::root))
+        .route("/metrics", get(info::metrics))
+        .route("/v1/mtplx/app/capabilities", get(info::capabilities))
+        .route("/v1/mtplx/snapshot", get(info::snapshot_route))
+        .route("/v1/mtplx/metrics/stream", get(info::metrics_stream))
+        .route("/v1/mtplx/prefill_history", get(info::prefill_history))
+        .route("/v1/mtplx/flight", get(info::flight))
+        .route("/v1/mtplx/thermal/status", get(info::thermal_status))
+        .route("/v1/mtplx/thermal/fan_mode", post(info::fan_mode))
+        .route("/v1/mtplx/cancel/{request_id}", post(info::cancel))
+        .route(
+            "/v1/mtplx/settings",
+            get(info::settings_get).post(info::settings_post),
+        )
+        .route(
+            "/mtplx/settings",
+            get(info::settings_get).post(info::settings_post),
+        )
+        .route("/admin/sessions", get(info::admin_sessions))
+        .route(
+            "/admin/sessions/{session_id}/clear",
+            post(info::admin_session_clear),
+        )
+        .route("/admin/cache/clear", post(info::admin_cache_clear))
+        .route("/admin/cache/ssd", get(info::admin_ssd_cache))
+        .route("/admin/cache/ssd/archive", post(info::admin_ssd_archive))
+        .route("/v1/chat/completions", post(chat::chat_completions))
+        .route("/v1/completions", post(completions::completions))
+        .route("/v1/responses", post(responses::responses))
+        .route("/v1/messages", post(messages::messages))
+        .route("/v1/messages/count_tokens", post(messages::count_tokens))
+        .route("/v1/embeddings", post(retrieval::embeddings))
+        .route("/v1/rerank", post(retrieval::rerank))
+        .fallback(http::not_found)
+        .method_not_allowed_fallback(http::method_not_allowed)
         .with_state(state)
 }
 
@@ -148,193 +296,10 @@ pub async fn serve(
     Ok(())
 }
 
-fn unix_now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs())
-}
-
-async fn health(State(state): State<Arc<AppState>>) -> Json<Value> {
-    let engine = state.engine.status();
-    let status = match engine.state {
-        EngineState::Loading => "loading",
-        EngineState::Ready | EngineState::Busy => "ok",
-        EngineState::Failed(_) | EngineState::Stopped => "error",
-    };
-    Json(json!({
-        "status": status,
-        "server": "mtplx-rs",
-        "version": env!("CARGO_PKG_VERSION"),
-        "model": state.model_id,
-        "uptime_seconds": state.started.elapsed().as_secs_f64(),
-        "engine": engine,
-    }))
-}
-
-async fn models(State(state): State<Arc<AppState>>) -> Json<Value> {
-    Json(json!({
-        "object": "list",
-        "data": [{
-            "id": state.model_id,
-            "object": "model",
-            "created": unix_now(),
-            "owned_by": "mtplx",
-        }],
-    }))
-}
-
-/// A `stop` field: one string or several.
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum StopField {
-    One(String),
-    Many(Vec<String>),
-}
-
-#[derive(Deserialize)]
-struct ChatRequest {
-    messages: Vec<Value>,
-    #[serde(default)]
-    stream: bool,
-    #[serde(default)]
-    max_tokens: Option<usize>,
-    #[serde(default)]
-    max_completion_tokens: Option<usize>,
-    #[serde(default)]
-    temperature: Option<f32>,
-    #[serde(default)]
-    top_p: Option<f32>,
-    #[serde(default)]
-    top_k: Option<i64>,
-    #[serde(default)]
-    seed: Option<u64>,
-    #[serde(default)]
-    stop: Option<StopField>,
-    #[serde(default)]
-    reasoning_effort: Option<String>,
-    #[serde(default)]
-    reasoning: Option<Value>,
-    #[serde(default)]
-    chat_template_kwargs: Option<Value>,
-    #[serde(default)]
-    tools: Option<Vec<Value>>,
-    #[serde(default)]
-    n: Option<u32>,
-    #[serde(default)]
-    metadata: Option<Value>,
-}
-
-fn bad_request(message: impl Into<String>) -> Response {
-    let body = json!({"error": {"message": message.into(), "type": "invalid_request_error", "code": null}});
-    (StatusCode::BAD_REQUEST, Json(body)).into_response()
-}
-
-/// What a request resolved to before it reaches the engine.
-struct Prepared {
-    prompt: Vec<i64>,
-    max_tokens: usize,
-    sampling: SamplingParams,
-    stop_strings: Vec<String>,
-    thinking_open: bool,
-}
-
-fn prepare(state: &AppState, request: ChatRequest) -> Result<Prepared, Response> {
-    if request.n.is_some_and(|n| n != 1) {
-        return Err(bad_request("only n = 1 is supported"));
-    }
-    if request.tools.as_ref().is_some_and(|t| !t.is_empty()) {
-        return Err(bad_request(
-            "tool calling is not supported by the Rust port yet",
-        ));
-    }
-    let kwargs = request.chat_template_kwargs.unwrap_or(Value::Null);
-    let effort = request
-        .reasoning_effort
-        .or_else(|| {
-            request
-                .reasoning
-                .as_ref()
-                .and_then(|r| r.get("effort"))
-                .and_then(Value::as_str)
-                .map(str::to_owned)
-        })
-        .or_else(|| {
-            kwargs
-                .get("reasoning_effort")
-                .and_then(Value::as_str)
-                .map(str::to_owned)
-        });
-    let options = ChatOptions {
-        reasoning_effort: effort,
-        enable_thinking: kwargs.get("enable_thinking").and_then(Value::as_bool),
-        ..ChatOptions::default()
-    };
-    let encoded = state
-        .encoder
-        .encode(&request.messages, &options)
-        .map_err(|e| bad_request(e.to_string()))?;
-    let prompt: Vec<i64> = encoded.token_ids.iter().map(|&id| i64::from(id)).collect();
-    let limit = state.engine.status().context_limit.unwrap_or(usize::MAX);
-    if prompt.len() > limit {
-        return Err(bad_request(format!(
-            "the prompt has {} tokens; this server serves contexts up to {limit}",
-            prompt.len()
-        )));
-    }
-    let room = limit.saturating_add(1).saturating_sub(prompt.len());
-    let max_tokens = request
-        .max_completion_tokens
-        .or(request.max_tokens)
-        .map_or(room, |m| m.min(room));
-    if max_tokens == 0 {
-        return Err(bad_request("max_tokens must be at least 1"));
-    }
-    let mut sampling = state.defaults;
-    if let Some(t) = request.temperature {
-        sampling.temperature = t;
-    }
-    if let Some(p) = request.top_p {
-        if !(p > 0.0 && p <= 1.0) {
-            return Err(bad_request("top_p must be in (0, 1]"));
-        }
-        sampling.top_p = p;
-    }
-    if let Some(k) = request.top_k {
-        sampling.top_k = usize::try_from(k).unwrap_or(0);
-    }
-    sampling.seed = request.seed;
-    let stop_strings = match request.stop {
-        None => Vec::new(),
-        Some(StopField::One(s)) => vec![s],
-        Some(StopField::Many(v)) => v,
-    };
-    Ok(Prepared {
-        prompt,
-        max_tokens,
-        sampling,
-        stop_strings,
-        thinking_open: encoded.thinking_open,
-    })
-}
-
-fn completion_id() -> String {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos());
-    format!("chatcmpl-{nanos:x}")
-}
-
-fn finish_name(reason: FinishReason) -> &'static str {
-    match reason {
-        FinishReason::Length => "length",
-        FinishReason::Stop | FinishReason::Cancelled => "stop",
-    }
-}
-
 /// The request's priority, read as Python reads it: the `X-MTPLX-Priority`
 /// header when it is set, else `metadata.priority`; a value neither names
 /// is normal priority.
-fn request_priority(headers: &HeaderMap, metadata: Option<&Value>) -> Priority {
+pub(crate) fn request_priority(headers: &HeaderMap, metadata: Option<&Value>) -> Priority {
     let header = headers
         .get("x-mtplx-priority")
         .and_then(|value| value.to_str().ok())
@@ -350,211 +315,6 @@ fn request_priority(headers: &HeaderMap, metadata: Option<&Value>) -> Priority {
         .as_deref()
         .and_then(Priority::parse)
         .unwrap_or_default()
-}
-
-async fn chat_completions(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-    Json(request): Json<ChatRequest>,
-) -> Response {
-    let stream = request.stream;
-    let priority = request_priority(&headers, request.metadata.as_ref());
-    let prepared = match prepare(&state, request) {
-        Ok(prepared) => prepared,
-        Err(response) => return response,
-    };
-    let (events, receiver) = mpsc::unbounded_channel();
-    let decoder = DeltaDecoder::new(
-        Arc::clone(state.encoder.tokenizer()),
-        prepared.thinking_open,
-        state.stop_ids.clone(),
-        prepared.stop_strings,
-    );
-    let prompt_tokens = prepared.prompt.len();
-    // The relay drops its receiver when the client goes away, which the
-    // engine sees here before its next step.
-    let probe = events.clone();
-    let submitted = state.engine.submit(Request {
-        prompt: prepared.prompt,
-        max_tokens: prepared.max_tokens,
-        stop_ids: None,
-        sampling: prepared.sampling,
-        priority,
-        sink: Box::new(move |event| events.send(event).is_ok()),
-        cancelled: Box::new(move || probe.is_closed()),
-    });
-    if let Err(error) = submitted {
-        let body =
-            json!({"error": {"message": error.to_string(), "type": "server_error", "code": null}});
-        return (StatusCode::SERVICE_UNAVAILABLE, Json(body)).into_response();
-    }
-    let relay = Relay {
-        id: completion_id(),
-        created: unix_now(),
-        model: state.model_id.clone(),
-        prompt_tokens,
-        completion_tokens: 0,
-        decoder,
-        receiver,
-    };
-    if stream {
-        relay.stream()
-    } else {
-        relay.collect().await
-    }
-}
-
-/// Carries one request's engine events to its response.
-struct Relay {
-    id: String,
-    created: u64,
-    model: String,
-    prompt_tokens: usize,
-    completion_tokens: usize,
-    decoder: DeltaDecoder,
-    receiver: mpsc::UnboundedReceiver<Event>,
-}
-
-/// What one engine event turns into.
-enum Step {
-    Deltas(Vec<Delta>),
-    Finished(Vec<Delta>, &'static str),
-    Failed(String),
-}
-
-impl Relay {
-    async fn next(&mut self) -> Step {
-        match self.receiver.recv().await {
-            Some(Event::Token(id)) => {
-                self.completion_tokens += 1;
-                let (deltas, end) = self.decoder.push(id);
-                if end == TextEnd::StopString {
-                    // Dropping the receiver after this step cancels the generation.
-                    self.receiver.close();
-                    Step::Finished(deltas, "stop")
-                } else {
-                    Step::Deltas(deltas)
-                }
-            }
-            Some(Event::Done(generation)) => {
-                Step::Finished(self.decoder.finish(), finish_name(generation.finish_reason))
-            }
-            Some(Event::Failed(message)) => Step::Failed(message),
-            None => Step::Failed("the engine dropped the request".into()),
-        }
-    }
-
-    fn usage(&self) -> Value {
-        json!({
-            "prompt_tokens": self.prompt_tokens,
-            "completion_tokens": self.completion_tokens,
-            "total_tokens": self.prompt_tokens + self.completion_tokens,
-        })
-    }
-
-    fn chunk(&self, delta: &Value, finish: Option<&str>) -> Value {
-        let mut chunk = json!({
-            "id": self.id,
-            "object": "chat.completion.chunk",
-            "created": self.created,
-            "model": self.model,
-            "choices": [{"index": 0, "delta": delta, "finish_reason": finish}],
-        });
-        if finish.is_some() {
-            chunk["usage"] = self.usage();
-        }
-        chunk
-    }
-
-    fn delta_json(delta: &Delta) -> Value {
-        match delta.part {
-            Part::Reasoning => json!({"reasoning_content": delta.text}),
-            Part::Content => json!({"content": delta.text}),
-        }
-    }
-
-    fn stream(mut self) -> Response {
-        let (frames, body) = mpsc::channel::<Result<SseEvent, Infallible>>(64);
-        tokio::spawn(async move {
-            let send = |value: &Value| {
-                let frames = frames.clone();
-                let event = SseEvent::default().data(value.to_string());
-                async move { frames.send(Ok(event)).await.is_ok() }
-            };
-            let first = self.chunk(&json!({"role": "assistant", "content": ""}), None);
-            if !send(&first).await {
-                return;
-            }
-            loop {
-                // A client that goes away ends the relay, and with it the
-                // receiver, at once: during a prefill no event would come
-                // to find out with.
-                let step = tokio::select! {
-                    () = frames.closed() => return,
-                    step = self.next() => step,
-                };
-                let (deltas, finish, error) = match step {
-                    Step::Deltas(deltas) => (deltas, None, None),
-                    Step::Finished(deltas, reason) => (deltas, Some(reason), None),
-                    Step::Failed(message) => (Vec::new(), None, Some(message)),
-                };
-                for delta in &deltas {
-                    if !send(&self.chunk(&Self::delta_json(delta), None)).await {
-                        return;
-                    }
-                }
-                if let Some(message) = error {
-                    send(&json!({"error": {"message": message, "type": "server_error"}})).await;
-                    break;
-                }
-                if let Some(reason) = finish {
-                    send(&self.chunk(&json!({}), Some(reason))).await;
-                    break;
-                }
-            }
-            let _ = frames.send(Ok(SseEvent::default().data("[DONE]"))).await;
-        });
-        Sse::new(ReceiverStream::new(body))
-            .keep_alive(KeepAlive::default())
-            .into_response()
-    }
-
-    async fn collect(mut self) -> Response {
-        let mut reasoning = String::new();
-        let mut content = String::new();
-        let finish = loop {
-            let (deltas, finish) = match self.next().await {
-                Step::Deltas(deltas) => (deltas, None),
-                Step::Finished(deltas, reason) => (deltas, Some(reason)),
-                Step::Failed(message) => {
-                    let body = json!({"error": {"message": message, "type": "server_error", "code": null}});
-                    return (StatusCode::INTERNAL_SERVER_ERROR, Json(body)).into_response();
-                }
-            };
-            for delta in deltas {
-                match delta.part {
-                    Part::Reasoning => reasoning.push_str(&delta.text),
-                    Part::Content => content.push_str(&delta.text),
-                }
-            }
-            if let Some(reason) = finish {
-                break reason;
-            }
-        };
-        let mut message = json!({"role": "assistant", "content": content});
-        if !reasoning.is_empty() {
-            message["reasoning_content"] = Value::String(reasoning);
-        }
-        Json(json!({
-            "id": self.id,
-            "object": "chat.completion",
-            "created": self.created,
-            "model": self.model,
-            "choices": [{"index": 0, "message": message, "finish_reason": finish}],
-            "usage": self.usage(),
-        }))
-        .into_response()
-    }
 }
 
 #[cfg(test)]

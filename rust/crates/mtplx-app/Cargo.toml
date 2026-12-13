@@ -1,6 +1,6 @@
 [package]
 name = "mtplx-app"
-description = "A Dioxus desktop window showing an mtplx-rs server's status."
+description = "The MTPLX Rust port's desktop window: serve, models, chat, metrics and settings."
 edition.workspace = true
 version.workspace = true
 license.workspace = true
@@ -12,6 +12,8 @@ path = "src/main.rs"
 
 [dependencies]
 dioxus = { version = "=0.8.0-alpha.4", features = ["desktop"] }
+mtplx-models.workspace = true
+reqwest.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 

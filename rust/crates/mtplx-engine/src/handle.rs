@@ -9,7 +9,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
-use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::sync::{Arc, RwLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -19,10 +19,17 @@ use tokenizers::Tokenizer;
 
 use mtplx_mlx::mlx_rs;
 
+use crate::bank::{
+    Bank, BankOptions, BankReport, BankStats, LastLookup, Needs, RamCleared, SessionKey,
+    SessionOutcome,
+};
+use crate::lane::Banking;
+use crate::memory;
 use crate::scheduler::{Action, LaneId, Policy, SchedulerConfig, SchedulerStats};
+use crate::ssd::{SsdAdmin, SsdArchived, SsdDescription};
 use crate::{
-    DecodeBatching, Engine, Error, FinishReason, Generation, Lane, LaneMode, Priority, Result,
-    Sampler, SamplingParams, load_tokenizer,
+    DecodeBatching, Engine, Error, FinishReason, GenerateOptions, Generation, Lane, LaneMode,
+    Priority, Result, Sampler, SamplingParams, load_tokenizer,
 };
 
 /// What the engine reports while it serves a request.
@@ -48,6 +55,10 @@ pub struct Request {
     pub sampling: SamplingParams,
     /// Where the scheduler places it among concurrent requests.
     pub priority: Priority,
+    /// For a request that asked for logprobs, the alternatives to report
+    /// with the first token (0: the sampled token alone). Such a request
+    /// decodes one token at a time, never drafting, as in Python.
+    pub logprobs_top_k: Option<usize>,
     /// Receives the events of this request, on the engine thread. Returning
     /// `false` (the listener went away) cancels the generation.
     pub sink: Box<dyn FnMut(Event) -> bool + Send>,
@@ -55,6 +66,9 @@ pub struct Request {
     /// cancels the request, also while it waits or prefills and has sent no
     /// token that could find out.
     pub cancelled: Box<dyn Fn() -> bool + Send>,
+    /// The request's session, for the session bank; `None` leaves the bank
+    /// out (no lookup, no commit, no [`Generation::session`]).
+    pub session: Option<SessionKey>,
 }
 
 /// Where the engine thread is.
@@ -140,6 +154,96 @@ pub struct EngineStatus {
     /// Drafts accepted over drafts made in the last speculative request.
     #[serde(default)]
     pub last_acceptance_rate: Option<f64>,
+    /// The session bank's numbers, when it is on.
+    #[serde(default)]
+    pub session_bank: Option<BankStats>,
+    /// The session bank's report as of its last change, when it is on.
+    #[serde(default)]
+    pub bank_report: Option<BankReport>,
+    /// The Metal memory caps the engine applied before the load.
+    #[serde(default)]
+    pub memory_caps: Option<crate::memory::MemoryCaps>,
+    /// What the startup warm-up generation did, when the engine ran one.
+    #[serde(default)]
+    pub warmup: Option<WarmupReport>,
+}
+
+/// What the server asks the engine's session bank to do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BankCommand {
+    /// Report the bank's state.
+    Report,
+    /// Clear one session's entries, in RAM and on the SSD tier.
+    ClearSession(String),
+    /// Clear every entry, and the MLX cache with them.
+    ClearAll,
+    /// Move the SSD store aside and start an empty one.
+    ArchiveSsd,
+}
+
+/// What clearing the MLX cache did.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MlxCacheCleanup {
+    /// Whether the cache was cleared.
+    pub cleared: bool,
+    /// Why not, or what ran: `admin_cache_clear`, `live_decoders_active` or
+    /// `clear_cache_error`.
+    pub reason: String,
+    /// How many requests held a lane when the command ran.
+    pub live_decoding_count: usize,
+    /// Whether the peak memory counter was reset.
+    pub peak_memory_reset: bool,
+}
+
+/// What the engine did with a [`BankCommand`], finished on the caller's
+/// thread: the SSD store's own work runs there, never on the engine thread.
+#[derive(Debug, Clone, PartialEq)]
+pub enum BankAnswer {
+    /// The engine has no session bank.
+    NoBank,
+    /// The bank's report, and the SSD tier's description when it is on.
+    Report {
+        /// The bank as of now.
+        report: Box<BankReport>,
+        /// What the SSD tier holds, when it is on.
+        ssd: Option<SsdDescription>,
+    },
+    /// One session's entries are gone.
+    SessionCleared {
+        /// Entries the RAM bank gave up.
+        ram_entries: usize,
+        /// Rows the SSD store deleted, when it is on; `None` without a store.
+        ssd_entries: Option<usize>,
+        /// SSD writes the tier dropped for them.
+        ssd_writes_cancelled: usize,
+        /// Why the store refused, when it did.
+        ssd_error: Option<String>,
+    },
+    /// Every entry is gone, and the MLX cache was dealt with.
+    CacheCleared {
+        /// Entries the RAM bank gave up.
+        ram_entries: usize,
+        /// SSD writes the tier dropped for them.
+        ssd_writes_cancelled: usize,
+        /// What clearing the MLX cache did.
+        mlx_cache: MlxCacheCleanup,
+    },
+    /// Where the SSD store went, or why it could not.
+    Archived(std::result::Result<SsdArchived, String>),
+}
+
+/// What the startup warm-up did: the generation's tokens and time, or why it
+/// failed (the engine reports ready either way).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WarmupReport {
+    /// The token budget the warm-up asked for.
+    pub tokens: usize,
+    /// Tokens the warm-up generation produced.
+    pub completion_tokens: usize,
+    /// Seconds the warm-up took.
+    pub seconds: f64,
+    /// Why the warm-up failed, when it did.
+    pub error: Option<String>,
 }
 
 /// How the engine thread sets up the model.
@@ -152,6 +256,9 @@ pub struct EngineConfig {
     /// anchor and `block_width - 1` drafts) for greedy requests; 0 leaves it
     /// off. Only one of the two drafters can be on.
     pub block_width: usize,
+    /// The startup warm-up generation's token budget, run before the engine
+    /// reports ready; 0 skips the warm-up.
+    pub warmup_tokens: usize,
     /// How a decode round runs its one-token lanes' forwards.
     pub batching: DecodeBatching,
     /// The scheduling policy's numbers.
@@ -160,6 +267,56 @@ pub struct EngineConfig {
 
 enum Job {
     Generate(Request),
+    Bank(BankCommand, mpsc::SyncSender<BankWork>),
+}
+
+/// What the engine thread did with a [`BankCommand`], for the caller's thread
+/// to finish: the SSD store's own work runs on the caller's thread, so the
+/// engine thread hands its handle over instead.
+enum BankWork {
+    /// Done; the answer stands as it is.
+    Done(BankAnswer),
+    /// The report, and the store's handle for its description.
+    Report(Box<BankReport>, Option<SsdAdmin>),
+    /// The RAM side of one session is cleared; `session` names what the store
+    /// must drop.
+    ClearSession {
+        /// What the RAM bank gave up.
+        ram: RamCleared,
+        /// The session the command named.
+        session: String,
+        /// The store's handle, when the tier is on.
+        ssd: Option<SsdAdmin>,
+    },
+    /// The store's handle for an archive, when the tier is on.
+    Archive(Option<SsdAdmin>),
+}
+
+/// Finish a bank command's work on the caller's thread.
+fn answer(work: BankWork) -> BankAnswer {
+    match work {
+        BankWork::Done(answer) => answer,
+        BankWork::Report(report, ssd) => BankAnswer::Report {
+            report,
+            ssd: ssd.map(|ssd| ssd.describe()),
+        },
+        BankWork::ClearSession { ram, session, ssd } => {
+            let (ssd_entries, ssd_error) =
+                ssd.map_or((None, None), |ssd| match ssd.remove_session(&session) {
+                    Ok(count) => (Some(count), None),
+                    Err(error) => (Some(0), Some(error)),
+                });
+            BankAnswer::SessionCleared {
+                ram_entries: ram.entries,
+                ssd_entries,
+                ssd_writes_cancelled: ram.ssd_writes_cancelled,
+                ssd_error,
+            }
+        }
+        BankWork::Archive(ssd) => BankAnswer::Archived(
+            ssd.map_or_else(|| Err("ssd_cache_disabled".to_owned()), |ssd| ssd.archive()),
+        ),
+    }
 }
 
 /// The handle to the engine thread. Dropping every clone ends the thread once
@@ -195,6 +352,15 @@ impl EngineHandle {
     ///
     /// As [`EngineHandle::spawn`].
     pub fn spawn_with(pack: PathBuf, config: EngineConfig) -> Result<Self> {
+        Self::spawn_banked(pack, config, BankOptions::default())
+    }
+
+    /// [`EngineHandle::spawn_with`], with the session bank `bank` describes.
+    ///
+    /// # Errors
+    ///
+    /// As [`EngineHandle::spawn`].
+    pub fn spawn_banked(pack: PathBuf, config: EngineConfig, bank: BankOptions) -> Result<Self> {
         let tokenizer = Arc::new(load_tokenizer(&pack)?);
         let status = Arc::new(RwLock::new(EngineStatus {
             state: EngineState::Loading,
@@ -218,6 +384,10 @@ impl EngineHandle {
             mtp_depth: None,
             block_width: None,
             last_acceptance_rate: None,
+            session_bank: None,
+            bank_report: None,
+            memory_caps: None,
+            warmup: None,
         }));
         let (jobs, receiver) = mpsc::channel();
         let thread = std::thread::Builder::new()
@@ -225,7 +395,7 @@ impl EngineHandle {
             .spawn({
                 let status = Arc::clone(&status);
                 let tokenizer = Arc::clone(&tokenizer);
-                move || run(&pack, tokenizer, config, &status, &receiver)
+                move || run(&pack, tokenizer, config, &bank, &status, &receiver)
             })
             .map_err(|e| Error::Request(format!("starting the engine thread: {e}")))?;
         Ok(Self {
@@ -251,6 +421,31 @@ impl EngineHandle {
         })
     }
 
+    /// Run `command` against the engine's session bank, between its scheduler
+    /// steps, and wait for the answer. The SSD store's own work runs here, on
+    /// this thread, once the engine thread has replied.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Stopped`] when the engine thread is gone; [`Error::Request`]
+    /// when no answer came within `timeout`.
+    pub fn bank(&self, command: BankCommand, timeout: Duration) -> Result<BankAnswer> {
+        let (sender, receiver) = mpsc::sync_channel(1);
+        self.jobs
+            .send(Job::Bank(command, sender))
+            .map_err(|_| Error::Stopped)?;
+        let work = match receiver.recv_timeout(timeout) {
+            Ok(work) => work,
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                return Err(Error::Request(
+                    "the engine did not answer the session bank command in time".into(),
+                ));
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => return Err(Error::Stopped),
+        };
+        Ok(answer(work))
+    }
+
     /// A snapshot of the engine's status.
     #[must_use]
     pub fn status(&self) -> EngineStatus {
@@ -267,6 +462,23 @@ impl EngineHandle {
     #[must_use]
     pub fn tokenizer(&self) -> &Arc<Tokenizer> {
         &self.tokenizer
+    }
+
+    /// Stop the engine once its queued requests are done and wait for its
+    /// thread, which drops the model and writes what the SSD writer holds.
+    /// Other clones of the handle keep the thread alive, and then this
+    /// returns at once.
+    ///
+    /// # Errors
+    ///
+    /// When the engine thread panicked.
+    pub fn shutdown(self) -> Result<()> {
+        let Self { jobs, thread, .. } = self;
+        drop(jobs);
+        match Arc::try_unwrap(thread) {
+            Ok(Some(thread)) => thread.join().map_err(|_| Error::Stopped),
+            _ => Ok(()),
+        }
     }
 
     /// Whether the engine thread is still running.
@@ -286,62 +498,113 @@ fn update(status: &RwLock<EngineStatus>, change: impl FnOnce(&mut EngineStatus))
     }
 }
 
+/// Whether every lane records its top-5 logits (`Generation::trace`): the
+/// `MTPLX_RS_LANE_TRACE` switch, for diagnostics.
+fn lane_trace() -> bool {
+    static TRACE: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+        trace_switch(std::env::var("MTPLX_RS_LANE_TRACE").ok().as_deref())
+    });
+    *TRACE
+}
+
+/// On only for `1`, `true`, `yes` or `on` (any case, spaces trimmed).
+fn trace_switch(raw: Option<&str>) -> bool {
+    raw.is_some_and(|raw| {
+        matches!(
+            raw.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes" | "on"
+        )
+    })
+}
+
 fn run(
     pack: &std::path::Path,
     tokenizer: Arc<Tokenizer>,
     config: EngineConfig,
+    bank: &BankOptions,
     status: &RwLock<EngineStatus>,
     jobs: &Receiver<Job>,
 ) {
+    // The caps before the load: the driver wires the weights under them.
+    let caps = memory::apply();
+    update(status, |s| s.memory_caps = Some(caps.clone()));
+    // Armed only under a wired limit, as Python's `_arm_gpu_keepalive`: without
+    // one, eviction is per page and a tiny kernel holds nothing.
+    let keepalive = memory::Keepalive::from_env(caps.applied && caps.wired_limit_bytes > 0);
     let started = Instant::now();
-    let loaded = Engine::load_with(pack, tokenizer).and_then(|mut engine| {
-        if config.mtp_depth > 0 && config.block_width > 0 {
-            return Err(crate::Error::Request(
-                "the MTP head and the block drafter cannot both be on".into(),
-            ));
-        }
-        if config.mtp_depth > 0 {
-            engine.enable_mtp()?;
-        }
-        if config.block_width > 0 {
-            engine.enable_block_drafter()?;
-        }
-        Ok(engine)
-    });
-    let engine = match loaded {
+    let engine = match load_engine(pack, tokenizer, &config) {
         Ok(engine) => engine,
         Err(error) => {
             let message = error.to_string();
             update(status, |s| s.state = EngineState::Failed(message.clone()));
-            for job in jobs {
-                let Job::Generate(mut request) = job;
-                update(status, |s| {
-                    s.queued_requests = s.queued_requests.saturating_sub(1);
-                });
-                (request.sink)(Event::Failed(format!(
-                    "the model failed to load: {message}"
-                )));
-            }
+            fail_queued(jobs, status, &message);
             return;
         }
     };
+    // The load's own seconds, before the warm-up: the warm-up's time is in
+    // its own report, not in the load's.
+    let load_seconds = started.elapsed().as_secs_f64();
+    if config.warmup_tokens > 0 {
+        let report = warmup(&engine, &config);
+        update(status, |s| s.warmup = Some(report));
+    }
     update(status, |s| {
         s.state = EngineState::Ready;
-        s.load_seconds = Some(started.elapsed().as_secs_f64());
+        s.load_seconds = Some(load_seconds);
         s.context_limit = Some(engine.context_limit());
         s.mtp_depth = (config.mtp_depth > 0).then_some(config.mtp_depth);
         s.block_width = (config.block_width > 0).then_some(config.block_width);
     });
     let mut serving = Serving::new(&engine, config, status);
+    if bank.enabled {
+        serving.bank = Some(bank.bank(pack.display().to_string()));
+    }
     let mut open = true;
     loop {
         if serving.idle() {
+            if let Some(bank) = serving.bank.as_ref() {
+                bank.set_busy(false);
+            }
             if !open {
                 break;
             }
-            match jobs.recv() {
+            // Stage SSD writes one array at a time while nothing waits.
+            let mut waiting = None;
+            while waiting.is_none() && serving.bank.as_ref().is_some_and(Bank::has_staging) {
+                if let Some(bank) = serving.bank.as_mut() {
+                    bank.stage_step(&engine);
+                }
+                match jobs.try_recv() {
+                    Ok(job) => waiting = Some(job),
+                    Err(TryRecvError::Empty) => {}
+                    Err(TryRecvError::Disconnected) => {
+                        open = false;
+                        break;
+                    }
+                }
+            }
+            if !open && waiting.is_none() {
+                break;
+            }
+            if waiting.is_none() && serving.bank.is_some() {
+                serving.publish();
+            }
+            // Wait for the next job, beating the GPU while the keepalive is
+            // armed and a request finished within its attentive window, so
+            // macOS keeps the caps' residency set resident.
+            let job = next_job(
+                waiting,
+                &keepalive,
+                serving.last_done,
+                jobs,
+                &mut memory::beat,
+            );
+            match job {
                 Ok(job) => serving.accept(job),
                 Err(_) => break,
+            }
+            if let Some(bank) = serving.bank.as_ref() {
+                bank.set_busy(true);
             }
         }
         loop {
@@ -359,11 +622,147 @@ fn run(
     update(status, |s| s.state = EngineState::Stopped);
 }
 
+/// Load the pack with `config`'s drafters, inside the `engine.load` span.
+fn load_engine(
+    pack: &std::path::Path,
+    tokenizer: Arc<Tokenizer>,
+    config: &EngineConfig,
+) -> Result<Engine> {
+    let _span = tracing::debug_span!("engine.load").entered();
+    let mut engine = Engine::load_with(pack, tokenizer)?;
+    if config.mtp_depth > 0 && config.block_width > 0 {
+        return Err(crate::Error::Request(
+            "the MTP head and the block drafter cannot both be on".into(),
+        ));
+    }
+    if config.mtp_depth > 0 {
+        engine.enable_mtp()?;
+    }
+    if config.block_width > 0 {
+        engine.enable_block_drafter()?;
+    }
+    Ok(engine)
+}
+
+/// Refuse every request the queue holds after a failed load. A bank
+/// command's caller gets `NoBank`; a dropped receiver is fine, its caller gave
+/// up.
+fn fail_queued(jobs: &Receiver<Job>, status: &RwLock<EngineStatus>, message: &str) {
+    for job in jobs {
+        match job {
+            Job::Generate(mut request) => {
+                update(status, |s| {
+                    s.queued_requests = s.queued_requests.saturating_sub(1);
+                });
+                (request.sink)(Event::Failed(format!(
+                    "the model failed to load: {message}"
+                )));
+            }
+            Job::Bank(_, reply) => {
+                let _ = reply.send(BankWork::Done(BankAnswer::NoBank));
+            }
+        }
+    }
+}
+
+/// The next job: the one already taken, else the queue's, beating the GPU
+/// between timeouts while the keepalive is armed and a request finished
+/// within its attentive window. The policy is re-read before every wait, so
+/// once no request has finished within the window the beats stop and the
+/// wait becomes the blocking [`Receiver::recv`]. `beat` runs on every
+/// timeout; [`run`] passes [`memory::beat`].
+fn next_job(
+    waiting: Option<Job>,
+    keepalive: &memory::Keepalive,
+    last_done: Option<Instant>,
+    jobs: &Receiver<Job>,
+    beat: &mut dyn FnMut(),
+) -> std::result::Result<Job, RecvTimeoutError> {
+    match waiting {
+        Some(job) => Ok(job),
+        None => loop {
+            match keepalive.wait(last_done, Instant::now()) {
+                Some(timeout) => match jobs.recv_timeout(timeout) {
+                    Ok(job) => break Ok(job),
+                    Err(RecvTimeoutError::Timeout) => beat(),
+                    Err(RecvTimeoutError::Disconnected) => {
+                        break Err(RecvTimeoutError::Disconnected);
+                    }
+                },
+                None => break jobs.recv().map_err(|_| RecvTimeoutError::Disconnected),
+            }
+        },
+    }
+}
+
+/// The startup warm-up: a greedy generation of the budget's tokens that wires
+/// the weights before the first request, as Python's `_run_startup_warmup`
+/// does. A failure is reported, not fatal: the engine still reports ready
+/// (Python only re-raises with `--strict-warmup`, which this port has not).
+/// It runs before `Serving` and the bank exist, so it touches no session
+/// bank and no request count.
+fn warmup(engine: &Engine, config: &EngineConfig) -> WarmupReport {
+    let started = Instant::now();
+    let outcome = warmup_generation(engine, config);
+    let seconds = started.elapsed().as_secs_f64();
+    match outcome {
+        Ok(generation) => WarmupReport {
+            tokens: config.warmup_tokens,
+            completion_tokens: generation.tokens.len(),
+            seconds,
+            error: None,
+        },
+        Err(error) => {
+            let message = error.to_string();
+            tracing::warn!(error = %message, "the startup warm-up failed");
+            WarmupReport {
+                tokens: config.warmup_tokens,
+                completion_tokens: 0,
+                seconds,
+                error: Some(message),
+            }
+        }
+    }
+}
+
+/// The warm-up generation itself: `MTPLX warmup.` encoded without special
+/// tokens, greedy, in the run's decoding mode.
+fn warmup_generation(engine: &Engine, config: &EngineConfig) -> Result<Generation> {
+    let ids: Vec<i64> = engine
+        .tokenizer()
+        .encode("MTPLX warmup.", false)
+        .map_err(|error| Error::Tokenizer(error.to_string()))?
+        .get_ids()
+        .iter()
+        .map(|&id| i64::from(id))
+        .collect();
+    let options = GenerateOptions {
+        max_tokens: config.warmup_tokens,
+        stop_ids: engine.stop_ids(),
+        trace: false,
+    };
+    if config.mtp_depth > 0 {
+        engine.generate_mtp(&ids, &options, config.mtp_depth, &mut |_| true)
+    } else if config.block_width > 0 {
+        engine.generate_block(&ids, &options, config.block_width, &mut |_| true)
+    } else {
+        engine.generate(
+            &ids,
+            &options,
+            Sampler::new(SamplingParams::greedy()),
+            &mut |_| true,
+            &mut |_, _| {},
+        )
+    }
+}
+
 /// A request that holds a lane.
 struct Running {
     lane: Lane,
     sink: Box<dyn FnMut(Event) -> bool + Send>,
     cancelled: Box<dyn Fn() -> bool + Send>,
+    /// The request's session and what the bank did for it.
+    session: Option<(SessionKey, SessionOutcome)>,
 }
 
 /// The engine thread's requests and the policy that orders their steps.
@@ -379,6 +778,16 @@ struct Serving<'a> {
     batched_forwards: u64,
     batched_mtp_rounds: u64,
     largest_batch: usize,
+    /// When a request last finished, or when the engine became ready if none
+    /// has yet, for the GPU residency keepalive: its attentive window starts
+    /// at arming, as Python's `arm_idle_keepalive` does, so the weights the
+    /// warm-up wired stay resident until the first request.
+    last_done: Option<Instant>,
+    bank: Option<Bank>,
+    /// What the last bank lookup did, for the next report.
+    last_lookup: Option<LastLookup>,
+    /// Whether the bank changed since the last report was published.
+    bank_dirty: std::cell::Cell<bool>,
 }
 
 impl<'a> Serving<'a> {
@@ -395,6 +804,10 @@ impl<'a> Serving<'a> {
             batched_forwards: 0,
             batched_mtp_rounds: 0,
             largest_batch: 0,
+            last_done: Some(Instant::now()),
+            bank: None,
+            last_lookup: None,
+            bank_dirty: std::cell::Cell::new(false),
         }
     }
 
@@ -407,12 +820,54 @@ impl<'a> Serving<'a> {
     }
 
     fn accept(&mut self, job: Job) {
-        let Job::Generate(request) = job;
-        let id = LaneId(self.next_id);
-        self.next_id += 1;
-        self.policy
-            .submit(id, request.priority, request.prompt.len(), self.now());
-        self.waiting.insert(id, request);
+        match job {
+            Job::Generate(request) => {
+                let id = LaneId(self.next_id);
+                self.next_id += 1;
+                self.policy
+                    .submit(id, request.priority, request.prompt.len(), self.now());
+                self.waiting.insert(id, request);
+            }
+            Job::Bank(command, reply) => {
+                let work = self.bank_command(command);
+                self.bank_dirty.set(true);
+                self.publish();
+                let _ = reply.send(work);
+            }
+        }
+    }
+
+    /// Run `command` against the bank, between scheduler steps. The store's
+    /// own work waits for the caller's thread: the engine thread hands its
+    /// handle over instead of locking it.
+    fn bank_command(&mut self, command: BankCommand) -> BankWork {
+        let last_lookup = self.last_lookup.clone();
+        let live = self.running.len();
+        let Some(bank) = self.bank.as_mut() else {
+            return BankWork::Done(BankAnswer::NoBank);
+        };
+        match command {
+            BankCommand::Report => {
+                BankWork::Report(Box::new(bank.report(last_lookup)), bank.ssd_admin())
+            }
+            BankCommand::ClearSession(session) => {
+                let ram = bank.clear_session(&session);
+                BankWork::ClearSession {
+                    ram,
+                    session,
+                    ssd: bank.ssd_admin(),
+                }
+            }
+            BankCommand::ClearAll => {
+                let ram = bank.clear_all();
+                BankWork::Done(BankAnswer::CacheCleared {
+                    ram_entries: ram.entries,
+                    ssd_writes_cancelled: ram.ssd_writes_cancelled,
+                    mlx_cache: clear_mlx_cache(live),
+                })
+            }
+            BankCommand::ArchiveSsd => BankWork::Archive(bank.ssd_admin()),
+        }
     }
 
     /// Drop cancelled requests, give free lanes to waiting ones, then run
@@ -423,13 +878,21 @@ impl<'a> Serving<'a> {
         match self.policy.next_action(self.now()) {
             Action::Idle => {}
             Action::Prefill(id) => {
+                let span = tracing::debug_span!(
+                    "engine.prefill",
+                    lane = id.0,
+                    tokens = tracing::field::Empty
+                )
+                .entered();
                 let started = Instant::now();
                 if let Some(ran) = self.step_lane(id) {
+                    span.record("tokens", ran);
                     self.policy
                         .prefill_ran(id, ran, started.elapsed(), self.now());
                 }
             }
             Action::Decode(ids) => {
+                let _span = tracing::debug_span!("engine.decode", lanes = ids.len()).entered();
                 let started = Instant::now();
                 let one_token = self.batch_of(&ids, Lane::batchable);
                 let mtp = self.batch_of(&ids, Lane::mtp_batchable);
@@ -498,13 +961,20 @@ impl<'a> Serving<'a> {
                 .stop_ids
                 .take()
                 .unwrap_or_else(|| self.engine.stop_ids().clone());
-            let started = self.engine.start_lane(
-                &request.prompt,
-                request.max_tokens,
-                stop_ids,
-                false,
-                self.mode(request.sampling),
-            );
+            let mode = self.mode(request.sampling, request.logprobs_top_k.is_some());
+            let (banking, session) =
+                self.bank_lookup(&request.prompt, request.session.take(), &mode);
+            let started = self
+                .engine
+                .start_lane_banked(
+                    &request.prompt,
+                    request.max_tokens,
+                    stop_ids,
+                    lane_trace(),
+                    mode,
+                    banking,
+                )
+                .map(|lane| lane.with_first_logprobs(request.logprobs_top_k));
             match started {
                 Ok(lane) => {
                     self.running.insert(
@@ -513,6 +983,7 @@ impl<'a> Serving<'a> {
                             lane,
                             sink: request.sink,
                             cancelled: request.cancelled,
+                            session,
                         },
                     );
                 }
@@ -524,11 +995,64 @@ impl<'a> Serving<'a> {
         }
     }
 
-    /// Greedy requests draft with the loaded drafter; sampled ones decode
-    /// one token at a time.
-    fn mode(&self, sampling: SamplingParams) -> LaneMode {
+    /// The session bank's part in a new lane for `prompt`: what to restore
+    /// and whether to keep checkpoints, and the session with the bank's
+    /// outcome. No bank, or no session, leaves the bank out; a bypass
+    /// reports its reason and neither restores nor commits.
+    fn bank_lookup(
+        &mut self,
+        prompt: &[i64],
+        session: Option<SessionKey>,
+        mode: &LaneMode,
+    ) -> (Banking, Option<(SessionKey, SessionOutcome)>) {
+        let (Some(bank), Some(key)) = (self.bank.as_mut(), session) else {
+            return (Banking::default(), None);
+        };
+        if let Some(reason) = key.bypass {
+            let (session_id, session_source) = key
+                .named
+                .clone()
+                .unwrap_or_else(|| (String::new(), "none".to_owned()));
+            let outcome = SessionOutcome {
+                session_id,
+                session_source,
+                hit: false,
+                miss_reason: Some(reason.as_str().to_owned()),
+                cached_tokens: 0,
+                new_prefill_tokens: prompt.len(),
+                source: "none".to_owned(),
+                restore_seconds: 0.0,
+                precision: None,
+            };
+            return (Banking::default(), Some((key, outcome)));
+        }
+        let needs = match mode {
+            LaneMode::OneToken(_) => Needs::Trunk,
+            LaneMode::Mtp(_) => Needs::Head,
+            LaneMode::Block(_) => Needs::Ring,
+        };
+        let inexact = bank.inexact_for(&key);
+        let (restore, outcome) = bank.lookup(self.engine, prompt, &key, needs);
+        self.last_lookup = self
+            .bank
+            .as_ref()
+            .map(|bank| bank.diagnose(prompt, &key, &outcome));
+        self.bank_dirty.set(true);
+        (
+            Banking {
+                restore,
+                keep: true,
+                inexact,
+            },
+            Some((key, outcome)),
+        )
+    }
+
+    /// Greedy requests draft with the loaded drafter; sampled ones, and any
+    /// that asked for logprobs, decode one token at a time.
+    fn mode(&self, sampling: SamplingParams, logprobs: bool) -> LaneMode {
         let sampler = Sampler::new(sampling);
-        if sampler.is_greedy() {
+        if sampler.is_greedy() && !logprobs {
             if self.config.block_width > 0 && self.engine.block_size().is_some() {
                 return LaneMode::Block(self.config.block_width);
             }
@@ -655,9 +1179,25 @@ impl<'a> Serving<'a> {
         let Some(running) = self.running.remove(&id) else {
             return;
         };
-        let Running { lane, mut sink, .. } = running;
+        // The keepalive watches this: a request finishing restarts the
+        // attentive window.
+        self.last_done = Some(Instant::now());
+        let Running {
+            mut lane,
+            mut sink,
+            session,
+            ..
+        } = running;
         let prompt_len = lane.prompt_len();
-        let generation = lane.into_generation();
+        // The commit moves handles only, so no stream waits behind it.
+        if let (Some(bank), Some((key, outcome))) = (self.bank.as_mut(), session.as_ref())
+            && let Some(commit) = lane.take_commit()
+        {
+            bank.commit(commit, key, &outcome.session_id);
+            self.bank_dirty.set(true);
+        }
+        let mut generation = lane.into_generation();
+        generation.session = session.map(|(_, outcome)| Box::new(outcome));
         self.policy
             .remove(id, generation.finish_reason == FinishReason::Cancelled);
         let count = generation.tokens.len();
@@ -687,6 +1227,11 @@ impl<'a> Serving<'a> {
     fn publish(&self) {
         let active: usize = self.running.values().map(|r| r.lane.generated()).sum();
         let busy = !self.idle();
+        let report = self.bank_dirty.replace(false).then(|| {
+            self.bank
+                .as_ref()
+                .map(|bank| bank.report(self.last_lookup.clone()))
+        });
         update(self.status, |s| {
             s.state = if busy {
                 EngineState::Busy
@@ -699,7 +1244,31 @@ impl<'a> Serving<'a> {
             s.batched_forwards = self.batched_forwards;
             s.batched_mtp_rounds = self.batched_mtp_rounds;
             s.largest_batch = self.largest_batch;
+            s.session_bank = self.bank.as_ref().map(Bank::stats);
+            if let Some(report) = report {
+                s.bank_report = report;
+            }
         });
+    }
+}
+
+/// Clear the MLX cache, unless a lane is decoding: the cache holds only
+/// buffers no array uses, but a running lane would have to allocate them
+/// again on its next forward (the Python server skips it then too).
+fn clear_mlx_cache(live: usize) -> MlxCacheCleanup {
+    let (cleared, reason) = if live > 0 {
+        (false, "live_decoders_active".to_owned())
+    } else {
+        match mlx_rs::memory::clear_cache() {
+            Ok(()) => (true, "admin_cache_clear".to_owned()),
+            Err(_) => (false, "clear_cache_error".to_owned()),
+        }
+    };
+    MlxCacheCleanup {
+        cleared,
+        reason,
+        live_decoding_count: live,
+        peak_memory_reset: mlx_rs::memory::reset_peak_memory().is_ok(),
     }
 }
 
@@ -719,5 +1288,63 @@ fn cancelled_before_start() -> Generation {
         decode_seconds: 0.0,
         trace: Vec::new(),
         speculation: None,
+        first_token_logprobs: None,
+        session: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc;
+    use std::thread;
+    use std::time::{Duration, Instant};
+
+    use super::{Job, RecvTimeoutError, next_job, trace_switch};
+    use crate::memory::Keepalive;
+
+    /// Once no request has finished within the attentive window the beats
+    /// stop and the wait becomes the blocking one: dropping the sender ends
+    /// it with a disconnect, and the beat count stays near the window's share
+    /// of the interval (30 ms at 5 ms beats, so 6, plus slack for scheduling)
+    /// instead of running for the whole idle wait.
+    #[test]
+    fn next_job_stops_beating_when_the_attentive_window_ends() {
+        let keepalive = Keepalive::new(
+            true,
+            true,
+            Duration::from_millis(5),
+            Duration::from_millis(30),
+        );
+        let (sender, receiver) = mpsc::channel::<Job>();
+        let last_done = Some(Instant::now());
+        let helper = thread::spawn(move || {
+            let mut beats = 0usize;
+            let outcome = next_job(None, &keepalive, last_done, &receiver, &mut || beats += 1);
+            (outcome, beats, Instant::now())
+        });
+        thread::sleep(Duration::from_millis(200));
+        let dropped_at = Instant::now();
+        drop(sender);
+        let (outcome, beats, returned_at) = helper.join().expect("the helper thread panicked");
+        assert!(matches!(outcome, Err(RecvTimeoutError::Disconnected)));
+        // The wait only ended when the sender went away.
+        assert!(returned_at >= dropped_at);
+        assert!(
+            beats <= 8,
+            "the keepalive beat {beats} times, past its window"
+        );
+    }
+
+    #[test]
+    fn trace_switch_is_off_unless_set_on() {
+        assert!(!trace_switch(None));
+        assert!(!trace_switch(Some("")));
+        assert!(!trace_switch(Some("0")));
+        assert!(!trace_switch(Some("off")));
+        assert!(!trace_switch(Some("no")));
+        assert!(trace_switch(Some("1")));
+        assert!(trace_switch(Some(" TRUE ")));
+        assert!(trace_switch(Some("yes")));
+        assert!(trace_switch(Some("on")));
     }
 }

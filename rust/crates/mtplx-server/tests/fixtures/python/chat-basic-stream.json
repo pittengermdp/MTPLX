@@ -1,0 +1,4567 @@
+{
+ "name": "chat-basic-stream",
+ "request": {
+  "method": "POST",
+  "path": "/v1/chat/completions",
+  "body": {
+   "messages": [
+    {
+     "role": "user",
+     "content": "Name three primary colors."
+    }
+   ],
+   "max_tokens": 400,
+   "temperature": 0,
+   "reasoning_effort": "low",
+   "stream": true
+  }
+ },
+ "response": {
+  "status": 200,
+  "headers": {
+   "content-type": "text/event-stream; charset=utf-8"
+  },
+  "frames": [
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "role": "assistant"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {},
+       "finish_reason": null
+      }
+     ],
+     "mtplx_progress": {
+      "completion_tokens": 1,
+      "decode_elapsed_s": 0.0,
+      "decode_tok_s": null,
+      "decode_phase": null,
+      "phase_tok_s": null,
+      "phase_tokens": 0,
+      "phase_elapsed_s": 0.0,
+      "request_id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+      "session_id": "anon-8f6888d275d6da0d",
+      "generated_tokens": 1,
+      "accepted_by_depth": [],
+      "drafted_by_depth": [],
+      "verify_calls": 0,
+      "verify_time_s": 0.0,
+      "verify_forward_time_s": 0.0,
+      "verify_logits_eval_time_s": 0.0,
+      "verify_hidden_eval_time_s": 0.0,
+      "verify_target_distribution_time_s": 0.0,
+      "verify_eval_unattributed_time_s": 0.0,
+      "draft_time_s": 0.0,
+      "accept_time_s": 0.0,
+      "commit_time_s": 0.0,
+      "repair_time_s": 0.0,
+      "snapshot_time_s": 0.0,
+      "bonus_time_s": 0.0,
+      "capture_commit_time_s": 0.0,
+      "verify_route": null,
+      "compiled_verify_calls": null,
+      "eager_verify_calls": null,
+      "active_memory_bytes": 38223718000,
+      "cache_memory_bytes": 1927776,
+      "peak_memory_bytes": 38549172647,
+      "dashboard_progress_published": true,
+      "dashboard_progress_decision_time_s": 1.916952896863222e-06,
+      "dashboard_progress_registry_update_time_s": 8.749775588512421e-07,
+      "dashboard_progress_rolling_update_time_s": 0.0,
+      "dashboard_progress_bus_publish_time_s": 1.667009200900793e-06
+     }
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "reasoning_content": "The"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "reasoning_content": " user"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "reasoning_content": " asks"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "reasoning_content": " to"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "reasoning_content": " name"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "reasoning_content": " three"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "reasoning_content": " primary"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {},
+       "finish_reason": null
+      }
+     ],
+     "mtplx_progress": {
+      "completion_tokens": 8,
+      "decode_elapsed_s": 0.20052012498490512,
+      "decode_tok_s": 39.896244831296755,
+      "decode_phase": "reasoning",
+      "phase_tok_s": null,
+      "phase_tokens": 7,
+      "phase_elapsed_s": 0.20052012498490512,
+      "request_id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+      "session_id": "anon-8f6888d275d6da0d",
+      "generated_tokens": 1,
+      "accepted_by_depth": [],
+      "drafted_by_depth": [],
+      "verify_calls": 0,
+      "verify_time_s": 0.0,
+      "verify_forward_time_s": 0.0,
+      "verify_logits_eval_time_s": 0.0,
+      "verify_hidden_eval_time_s": 0.0,
+      "verify_target_distribution_time_s": 0.0,
+      "verify_eval_unattributed_time_s": 0.0,
+      "draft_time_s": 0.0,
+      "accept_time_s": 0.0,
+      "commit_time_s": 0.0,
+      "repair_time_s": 0.0,
+      "snapshot_time_s": 0.0,
+      "bonus_time_s": 0.0,
+      "capture_commit_time_s": 0.0,
+      "verify_route": null,
+      "compiled_verify_calls": null,
+      "eager_verify_calls": null,
+      "active_memory_bytes": 38223718000,
+      "cache_memory_bytes": 1927776,
+      "peak_memory_bytes": 38549172647,
+      "dashboard_progress_published": true,
+      "dashboard_progress_decision_time_s": 4.458997864276171e-06,
+      "dashboard_progress_registry_update_time_s": 1.5830155462026596e-06,
+      "dashboard_progress_rolling_update_time_s": 4.041008651256561e-06,
+      "dashboard_progress_bus_publish_time_s": 1.0830117389559746e-06
+     }
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "reasoning_content": " colors"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "reasoning_content": "."
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "reasoning_content": " Simple"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "reasoning_content": " answer"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "reasoning_content": "."
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "reasoning_content": " There"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "reasoning_content": " are"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "reasoning_content": " different"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {},
+       "finish_reason": null
+      }
+     ],
+     "mtplx_progress": {
+      "completion_tokens": 16,
+      "decode_elapsed_s": 0.42777925002155825,
+      "decode_tok_s": 37.402468677930656,
+      "decode_phase": "reasoning",
+      "phase_tok_s": null,
+      "phase_tokens": 15,
+      "phase_elapsed_s": 0.42777925002155825,
+      "request_id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+      "session_id": "anon-8f6888d275d6da0d",
+      "generated_tokens": 1,
+      "accepted_by_depth": [],
+      "drafted_by_depth": [],
+      "verify_calls": 0,
+      "verify_time_s": 0.0,
+      "verify_forward_time_s": 0.0,
+      "verify_logits_eval_time_s": 0.0,
+      "verify_hidden_eval_time_s": 0.0,
+      "verify_target_distribution_time_s": 0.0,
+      "verify_eval_unattributed_time_s": 0.0,
+      "draft_time_s": 0.0,
+      "accept_time_s": 0.0,
+      "commit_time_s": 0.0,
+      "repair_time_s": 0.0,
+      "snapshot_time_s": 0.0,
+      "bonus_time_s": 0.0,
+      "capture_commit_time_s": 0.0,
+      "verify_route": null,
+      "compiled_verify_calls": null,
+      "eager_verify_calls": null,
+      "active_memory_bytes": 38223718000,
+      "cache_memory_bytes": 1927776,
+      "peak_memory_bytes": 38549172647,
+      "dashboard_progress_published": true,
+      "dashboard_progress_decision_time_s": 4.0839659050107e-06,
+      "dashboard_progress_registry_update_time_s": 1.374981366097927e-06,
+      "dashboard_progress_rolling_update_time_s": 7.92031642049551e-07,
+      "dashboard_progress_bus_publish_time_s": 1.1249794624745846e-06
+     }
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "reasoning_content": " primary"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "reasoning_content": " systems"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "reasoning_content": ":"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "reasoning_content": " additive"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "reasoning_content": " ("
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "reasoning_content": "RGB"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "reasoning_content": ":"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {},
+       "finish_reason": null
+      }
+     ],
+     "mtplx_progress": {
+      "completion_tokens": 23,
+      "decode_elapsed_s": 0.6307981659774669,
+      "decode_tok_s": 36.46174202862473,
+      "decode_phase": "reasoning",
+      "phase_tok_s": null,
+      "phase_tokens": 22,
+      "phase_elapsed_s": 0.6307981659774669,
+      "request_id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+      "session_id": "anon-8f6888d275d6da0d",
+      "generated_tokens": 1,
+      "accepted_by_depth": [],
+      "drafted_by_depth": [],
+      "verify_calls": 0,
+      "verify_time_s": 0.0,
+      "verify_forward_time_s": 0.0,
+      "verify_logits_eval_time_s": 0.0,
+      "verify_hidden_eval_time_s": 0.0,
+      "verify_target_distribution_time_s": 0.0,
+      "verify_eval_unattributed_time_s": 0.0,
+      "draft_time_s": 0.0,
+      "accept_time_s": 0.0,
+      "commit_time_s": 0.0,
+      "repair_time_s": 0.0,
+      "snapshot_time_s": 0.0,
+      "bonus_time_s": 0.0,
+      "capture_commit_time_s": 0.0,
+      "verify_route": null,
+      "compiled_verify_calls": null,
+      "eager_verify_calls": null,
+      "active_memory_bytes": 38223718000,
+      "cache_memory_bytes": 1927776,
+      "peak_memory_bytes": 38549172647,
+      "dashboard_progress_published": true,
+      "dashboard_progress_decision_time_s": 3.7500285543501377e-06,
+      "dashboard_progress_registry_update_time_s": 1.6660196706652641e-06,
+      "dashboard_progress_rolling_update_time_s": 9.5803989097476e-07,
+      "dashboard_progress_bus_publish_time_s": 1.207983586937189e-06
+     }
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "reasoning_content": " red"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "reasoning_content": ","
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "reasoning_content": " green"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "reasoning_content": ","
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "reasoning_content": " blue"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "reasoning_content": ")"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "reasoning_content": " and"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {},
+       "finish_reason": null
+      }
+     ],
+     "mtplx_progress": {
+      "completion_tokens": 30,
+      "decode_elapsed_s": 0.8314704580116086,
+      "decode_tok_s": 36.08065651754179,
+      "decode_phase": "reasoning",
+      "phase_tok_s": null,
+      "phase_tokens": 29,
+      "phase_elapsed_s": 0.8314704580116086,
+      "request_id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+      "session_id": "anon-8f6888d275d6da0d",
+      "generated_tokens": 1,
+      "accepted_by_depth": [],
+      "drafted_by_depth": [],
+      "verify_calls": 0,
+      "verify_time_s": 0.0,
+      "verify_forward_time_s": 0.0,
+      "verify_logits_eval_time_s": 0.0,
+      "verify_hidden_eval_time_s": 0.0,
+      "verify_target_distribution_time_s": 0.0,
+      "verify_eval_unattributed_time_s": 0.0,
+      "draft_time_s": 0.0,
+      "accept_time_s": 0.0,
+      "commit_time_s": 0.0,
+      "repair_time_s": 0.0,
+      "snapshot_time_s": 0.0,
+      "bonus_time_s": 0.0,
+      "capture_commit_time_s": 0.0,
+      "verify_route": null,
+      "compiled_verify_calls": null,
+      "eager_verify_calls": null,
+      "active_memory_bytes": 38223718000,
+      "cache_memory_bytes": 1927776,
+      "peak_memory_bytes": 38549172647,
+      "dashboard_progress_published": true,
+      "dashboard_progress_decision_time_s": 1.0500021744519472e-05,
+      "dashboard_progress_registry_update_time_s": 2.334010787308216e-06,
+      "dashboard_progress_rolling_update_time_s": 1.292035449296236e-06,
+      "dashboard_progress_bus_publish_time_s": 1.9160215742886066e-06
+     }
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "reasoning_content": " subtract"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "reasoning_content": "ive"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {},
+       "finish_reason": null
+      }
+     ],
+     "mtplx_progress": {
+      "completion_tokens": 32,
+      "decode_elapsed_s": 0.8889944580150768,
+      "decode_tok_s": 35.99572495811588,
+      "decode_phase": "reasoning",
+      "phase_tok_s": null,
+      "phase_tokens": 31,
+      "phase_elapsed_s": 0.8889944580150768,
+      "request_id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+      "session_id": "anon-8f6888d275d6da0d",
+      "generated_tokens": 1,
+      "accepted_by_depth": [],
+      "drafted_by_depth": [],
+      "verify_calls": 0,
+      "verify_time_s": 0.0,
+      "verify_forward_time_s": 0.0,
+      "verify_logits_eval_time_s": 0.0,
+      "verify_hidden_eval_time_s": 0.0,
+      "verify_target_distribution_time_s": 0.0,
+      "verify_eval_unattributed_time_s": 0.0,
+      "draft_time_s": 0.0,
+      "accept_time_s": 0.0,
+      "commit_time_s": 0.0,
+      "repair_time_s": 0.0,
+      "snapshot_time_s": 0.0,
+      "bonus_time_s": 0.0,
+      "capture_commit_time_s": 0.0,
+      "verify_route": null,
+      "compiled_verify_calls": null,
+      "eager_verify_calls": null,
+      "active_memory_bytes": 38223718000,
+      "cache_memory_bytes": 1927776,
+      "peak_memory_bytes": 38549172647,
+      "dashboard_progress_published": true,
+      "dashboard_progress_decision_time_s": 3.4589902497828007e-06,
+      "dashboard_progress_registry_update_time_s": 1.7909915186464787e-06,
+      "dashboard_progress_rolling_update_time_s": 1.1249794624745846e-06,
+      "dashboard_progress_bus_publish_time_s": 1.6249832697212696e-06
+     }
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "reasoning_content": "/p"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "reasoning_content": "ig"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "reasoning_content": "ment"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "reasoning_content": " ("
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "reasoning_content": "red"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "reasoning_content": ","
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "reasoning_content": " yellow"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {},
+       "finish_reason": null
+      }
+     ],
+     "mtplx_progress": {
+      "completion_tokens": 39,
+      "decode_elapsed_s": 1.0894795000203885,
+      "decode_tok_s": 35.79691035881827,
+      "decode_phase": "reasoning",
+      "phase_tok_s": 34.879040862438316,
+      "phase_tokens": 38,
+      "phase_elapsed_s": 1.0894795000203885,
+      "request_id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+      "session_id": "anon-8f6888d275d6da0d",
+      "generated_tokens": 36,
+      "accepted_by_depth": [],
+      "drafted_by_depth": [],
+      "verify_calls": 35,
+      "verify_time_s": 0.9911066670902073,
+      "verify_forward_time_s": 0.16855162411229685,
+      "verify_logits_eval_time_s": 0.0,
+      "verify_hidden_eval_time_s": 0.0,
+      "verify_target_distribution_time_s": 0.0,
+      "verify_eval_unattributed_time_s": 0.0,
+      "draft_time_s": 0.0,
+      "accept_time_s": 0.0,
+      "commit_time_s": 0.0,
+      "repair_time_s": 0.0,
+      "snapshot_time_s": 0.0,
+      "bonus_time_s": 0.0,
+      "capture_commit_time_s": 0.0,
+      "verify_route": null,
+      "compiled_verify_calls": null,
+      "eager_verify_calls": null,
+      "active_memory_bytes": 38224266864,
+      "cache_memory_bytes": 9151600,
+      "peak_memory_bytes": 38549172647,
+      "dashboard_progress_published": true,
+      "dashboard_progress_decision_time_s": 4.66697383671999e-06,
+      "dashboard_progress_registry_update_time_s": 2.249958924949169e-06,
+      "dashboard_progress_rolling_update_time_s": 3.999972250312567e-06,
+      "dashboard_progress_bus_publish_time_s": 1.1249794624745846e-06
+     }
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "reasoning_content": ","
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "reasoning_content": " blue"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "reasoning_content": " traditionally"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "reasoning_content": ";"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "reasoning_content": " or"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "reasoning_content": " cyan"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "reasoning_content": ","
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {},
+       "finish_reason": null
+      }
+     ],
+     "mtplx_progress": {
+      "completion_tokens": 46,
+      "decode_elapsed_s": 1.2908647080184892,
+      "decode_tok_s": 35.63502798880542,
+      "decode_phase": "reasoning",
+      "phase_tok_s": 34.86035346730965,
+      "phase_tokens": 45,
+      "phase_elapsed_s": 1.2908647080184892,
+      "request_id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+      "session_id": "anon-8f6888d275d6da0d",
+      "generated_tokens": 36,
+      "accepted_by_depth": [],
+      "drafted_by_depth": [],
+      "verify_calls": 35,
+      "verify_time_s": 0.9911066670902073,
+      "verify_forward_time_s": 0.16855162411229685,
+      "verify_logits_eval_time_s": 0.0,
+      "verify_hidden_eval_time_s": 0.0,
+      "verify_target_distribution_time_s": 0.0,
+      "verify_eval_unattributed_time_s": 0.0,
+      "draft_time_s": 0.0,
+      "accept_time_s": 0.0,
+      "commit_time_s": 0.0,
+      "repair_time_s": 0.0,
+      "snapshot_time_s": 0.0,
+      "bonus_time_s": 0.0,
+      "capture_commit_time_s": 0.0,
+      "verify_route": null,
+      "compiled_verify_calls": null,
+      "eager_verify_calls": null,
+      "active_memory_bytes": 38224266864,
+      "cache_memory_bytes": 9151600,
+      "peak_memory_bytes": 38549172647,
+      "dashboard_progress_published": true,
+      "dashboard_progress_decision_time_s": 4.499976057559252e-06,
+      "dashboard_progress_registry_update_time_s": 1.5409896150231361e-06,
+      "dashboard_progress_rolling_update_time_s": 1.00000761449337e-06,
+      "dashboard_progress_bus_publish_time_s": 1.5830155462026596e-06
+     }
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "reasoning_content": " mag"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "reasoning_content": "enta"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "reasoning_content": ","
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "reasoning_content": " yellow"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "reasoning_content": " modern"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "reasoning_content": ")."
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "reasoning_content": " I"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {},
+       "finish_reason": null
+      }
+     ],
+     "mtplx_progress": {
+      "completion_tokens": 53,
+      "decode_elapsed_s": 1.4917468749918044,
+      "decode_tok_s": 35.52881583900833,
+      "decode_phase": "reasoning",
+      "phase_tok_s": 34.858460823177985,
+      "phase_tokens": 52,
+      "phase_elapsed_s": 1.4917468749918044,
+      "request_id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+      "session_id": "anon-8f6888d275d6da0d",
+      "generated_tokens": 36,
+      "accepted_by_depth": [],
+      "drafted_by_depth": [],
+      "verify_calls": 35,
+      "verify_time_s": 0.9911066670902073,
+      "verify_forward_time_s": 0.16855162411229685,
+      "verify_logits_eval_time_s": 0.0,
+      "verify_hidden_eval_time_s": 0.0,
+      "verify_target_distribution_time_s": 0.0,
+      "verify_eval_unattributed_time_s": 0.0,
+      "draft_time_s": 0.0,
+      "accept_time_s": 0.0,
+      "commit_time_s": 0.0,
+      "repair_time_s": 0.0,
+      "snapshot_time_s": 0.0,
+      "bonus_time_s": 0.0,
+      "capture_commit_time_s": 0.0,
+      "verify_route": null,
+      "compiled_verify_calls": null,
+      "eager_verify_calls": null,
+      "active_memory_bytes": 38224266864,
+      "cache_memory_bytes": 9151600,
+      "peak_memory_bytes": 38549172647,
+      "dashboard_progress_published": true,
+      "dashboard_progress_decision_time_s": 3.1660310924053192e-06,
+      "dashboard_progress_registry_update_time_s": 1.500011421740055e-06,
+      "dashboard_progress_rolling_update_time_s": 8.749775588512421e-07,
+      "dashboard_progress_bus_publish_time_s": 9.160139597952366e-07
+     }
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "reasoning_content": "'ll"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "reasoning_content": " give"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "reasoning_content": " a"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "reasoning_content": " concise"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "reasoning_content": " answer"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "reasoning_content": " noting"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "reasoning_content": " the"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "reasoning_content": " context"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {},
+       "finish_reason": null
+      }
+     ],
+     "mtplx_progress": {
+      "completion_tokens": 61,
+      "decode_elapsed_s": 1.7178677080082707,
+      "decode_tok_s": 35.50913712134713,
+      "decode_phase": "reasoning",
+      "phase_tok_s": 34.927020119357834,
+      "phase_tokens": 60,
+      "phase_elapsed_s": 1.7178677080082707,
+      "request_id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+      "session_id": "anon-8f6888d275d6da0d",
+      "generated_tokens": 36,
+      "accepted_by_depth": [],
+      "drafted_by_depth": [],
+      "verify_calls": 35,
+      "verify_time_s": 0.9911066670902073,
+      "verify_forward_time_s": 0.16855162411229685,
+      "verify_logits_eval_time_s": 0.0,
+      "verify_hidden_eval_time_s": 0.0,
+      "verify_target_distribution_time_s": 0.0,
+      "verify_eval_unattributed_time_s": 0.0,
+      "draft_time_s": 0.0,
+      "accept_time_s": 0.0,
+      "commit_time_s": 0.0,
+      "repair_time_s": 0.0,
+      "snapshot_time_s": 0.0,
+      "bonus_time_s": 0.0,
+      "capture_commit_time_s": 0.0,
+      "verify_route": null,
+      "compiled_verify_calls": null,
+      "eager_verify_calls": null,
+      "active_memory_bytes": 38224266864,
+      "cache_memory_bytes": 9151600,
+      "peak_memory_bytes": 38549172647,
+      "dashboard_progress_published": true,
+      "dashboard_progress_decision_time_s": 4.166970029473305e-06,
+      "dashboard_progress_registry_update_time_s": 1.5420373529195786e-06,
+      "dashboard_progress_rolling_update_time_s": 9.579816833138466e-07,
+      "dashboard_progress_bus_publish_time_s": 1.2500095181167126e-06
+     }
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "reasoning_content": "."
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {},
+       "finish_reason": null
+      }
+     ],
+     "mtplx_progress": {
+      "completion_tokens": 64,
+      "decode_elapsed_s": 1.8047834999742918,
+      "decode_tok_s": 35.46131710585322,
+      "decode_phase": "reasoning",
+      "phase_tok_s": 34.90723402607426,
+      "phase_tokens": 63,
+      "phase_elapsed_s": 1.8047834999742918,
+      "request_id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+      "session_id": "anon-8f6888d275d6da0d",
+      "generated_tokens": 36,
+      "accepted_by_depth": [],
+      "drafted_by_depth": [],
+      "verify_calls": 35,
+      "verify_time_s": 0.9911066670902073,
+      "verify_forward_time_s": 0.16855162411229685,
+      "verify_logits_eval_time_s": 0.0,
+      "verify_hidden_eval_time_s": 0.0,
+      "verify_target_distribution_time_s": 0.0,
+      "verify_eval_unattributed_time_s": 0.0,
+      "draft_time_s": 0.0,
+      "accept_time_s": 0.0,
+      "commit_time_s": 0.0,
+      "repair_time_s": 0.0,
+      "snapshot_time_s": 0.0,
+      "bonus_time_s": 0.0,
+      "capture_commit_time_s": 0.0,
+      "verify_route": null,
+      "compiled_verify_calls": null,
+      "eager_verify_calls": null,
+      "active_memory_bytes": 38224266864,
+      "cache_memory_bytes": 9151600,
+      "peak_memory_bytes": 38549172647,
+      "dashboard_progress_published": true,
+      "dashboard_progress_decision_time_s": 3.6669662222266197e-06,
+      "dashboard_progress_registry_update_time_s": 1.3339449651539326e-06,
+      "dashboard_progress_rolling_update_time_s": 9.579816833138466e-07,
+      "dashboard_progress_bus_publish_time_s": 1.4170072972774506e-06
+     }
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "content": "Th"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "content": "ree pri"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "content": "mary"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "content": " co"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {},
+       "finish_reason": null
+      }
+     ],
+     "mtplx_progress": {
+      "completion_tokens": 72,
+      "decode_elapsed_s": 2.0308901660027914,
+      "decode_tok_s": 35.45243421100944,
+      "decode_phase": "answer",
+      "phase_tok_s": 35.08883078662097,
+      "phase_tokens": 4,
+      "phase_elapsed_s": 0.11238495801808313,
+      "request_id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+      "session_id": "anon-8f6888d275d6da0d",
+      "generated_tokens": 72,
+      "accepted_by_depth": [],
+      "drafted_by_depth": [],
+      "verify_calls": 71,
+      "verify_time_s": 2.0035081258392893,
+      "verify_forward_time_s": 0.3438595800544135,
+      "verify_logits_eval_time_s": 0.0,
+      "verify_hidden_eval_time_s": 0.0,
+      "verify_target_distribution_time_s": 0.0,
+      "verify_eval_unattributed_time_s": 0.0,
+      "draft_time_s": 0.0,
+      "accept_time_s": 0.0,
+      "commit_time_s": 0.0,
+      "repair_time_s": 0.0,
+      "snapshot_time_s": 0.0,
+      "bonus_time_s": 0.0,
+      "capture_commit_time_s": 0.0,
+      "verify_route": null,
+      "compiled_verify_calls": null,
+      "eager_verify_calls": null,
+      "active_memory_bytes": 38224266864,
+      "cache_memory_bytes": 9151600,
+      "peak_memory_bytes": 38549172647,
+      "dashboard_progress_published": true,
+      "dashboard_progress_decision_time_s": 4.792003892362118e-06,
+      "dashboard_progress_registry_update_time_s": 1.5420373529195786e-06,
+      "dashboard_progress_rolling_update_time_s": 3.4589902497828007e-06,
+      "dashboard_progress_bus_publish_time_s": 1.4170072972774506e-06
+     }
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "content": "lors d"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "content": "e"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "content": "pe"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "content": "n"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "content": "d o"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "content": "n t"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "content": "he sy"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "content": "st"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {},
+       "finish_reason": null
+      }
+     ],
+     "mtplx_progress": {
+      "completion_tokens": 80,
+      "decode_elapsed_s": 2.2573684160015546,
+      "decode_tok_s": 35.43949646540324,
+      "decode_phase": "answer",
+      "phase_tok_s": 35.12482117352701,
+      "phase_tokens": 12,
+      "phase_elapsed_s": 0.33886320801684633,
+      "request_id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+      "session_id": "anon-8f6888d275d6da0d",
+      "generated_tokens": 72,
+      "accepted_by_depth": [],
+      "drafted_by_depth": [],
+      "verify_calls": 71,
+      "verify_time_s": 2.0035081258392893,
+      "verify_forward_time_s": 0.3438595800544135,
+      "verify_logits_eval_time_s": 0.0,
+      "verify_hidden_eval_time_s": 0.0,
+      "verify_target_distribution_time_s": 0.0,
+      "verify_eval_unattributed_time_s": 0.0,
+      "draft_time_s": 0.0,
+      "accept_time_s": 0.0,
+      "commit_time_s": 0.0,
+      "repair_time_s": 0.0,
+      "snapshot_time_s": 0.0,
+      "bonus_time_s": 0.0,
+      "capture_commit_time_s": 0.0,
+      "verify_route": null,
+      "compiled_verify_calls": null,
+      "eager_verify_calls": null,
+      "active_memory_bytes": 38224266864,
+      "cache_memory_bytes": 9151600,
+      "peak_memory_bytes": 38549172647,
+      "dashboard_progress_published": true,
+      "dashboard_progress_decision_time_s": 4.249974153935909e-06,
+      "dashboard_progress_registry_update_time_s": 1.7500133253633976e-06,
+      "dashboard_progress_rolling_update_time_s": 1.125037670135498e-06,
+      "dashboard_progress_bus_publish_time_s": 1.5840050764381886e-06
+     }
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "content": "em yo"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "content": "u"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "content": "'re using:"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "content": "\n\n-"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "content": " **A"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "content": "d"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "content": "ditive"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {},
+       "finish_reason": null
+      }
+     ],
+     "mtplx_progress": {
+      "completion_tokens": 87,
+      "decode_elapsed_s": 2.4646278329892084,
+      "decode_tok_s": 35.29944717636439,
+      "decode_phase": "answer",
+      "phase_tok_s": 34.964761359866536,
+      "phase_tokens": 19,
+      "phase_elapsed_s": 0.5461226250045002,
+      "request_id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+      "session_id": "anon-8f6888d275d6da0d",
+      "generated_tokens": 72,
+      "accepted_by_depth": [],
+      "drafted_by_depth": [],
+      "verify_calls": 71,
+      "verify_time_s": 2.0035081258392893,
+      "verify_forward_time_s": 0.3438595800544135,
+      "verify_logits_eval_time_s": 0.0,
+      "verify_hidden_eval_time_s": 0.0,
+      "verify_target_distribution_time_s": 0.0,
+      "verify_eval_unattributed_time_s": 0.0,
+      "draft_time_s": 0.0,
+      "accept_time_s": 0.0,
+      "commit_time_s": 0.0,
+      "repair_time_s": 0.0,
+      "snapshot_time_s": 0.0,
+      "bonus_time_s": 0.0,
+      "capture_commit_time_s": 0.0,
+      "verify_route": null,
+      "compiled_verify_calls": null,
+      "eager_verify_calls": null,
+      "active_memory_bytes": 38224266864,
+      "cache_memory_bytes": 9151600,
+      "peak_memory_bytes": 38549172647,
+      "dashboard_progress_published": true,
+      "dashboard_progress_decision_time_s": 4.708010237663984e-06,
+      "dashboard_progress_registry_update_time_s": 1.9579892978072166e-06,
+      "dashboard_progress_rolling_update_time_s": 1.708976924419403e-06,
+      "dashboard_progress_bus_publish_time_s": 2.167013008147478e-06
+     }
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "content": " (ligh"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "content": "t)"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "content": " primar"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "content": "ies:"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "content": "** red"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "content": ", g"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {},
+       "finish_reason": null
+      }
+     ],
+     "mtplx_progress": {
+      "completion_tokens": 94,
+      "decode_elapsed_s": 2.6715614579734392,
+      "decode_tok_s": 35.18541552523571,
+      "decode_phase": "answer",
+      "phase_tok_s": 34.6283340901138,
+      "phase_tokens": 26,
+      "phase_elapsed_s": 0.753056249988731,
+      "request_id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+      "session_id": "anon-8f6888d275d6da0d",
+      "generated_tokens": 72,
+      "accepted_by_depth": [],
+      "drafted_by_depth": [],
+      "verify_calls": 71,
+      "verify_time_s": 2.0035081258392893,
+      "verify_forward_time_s": 0.3438595800544135,
+      "verify_logits_eval_time_s": 0.0,
+      "verify_hidden_eval_time_s": 0.0,
+      "verify_target_distribution_time_s": 0.0,
+      "verify_eval_unattributed_time_s": 0.0,
+      "draft_time_s": 0.0,
+      "accept_time_s": 0.0,
+      "commit_time_s": 0.0,
+      "repair_time_s": 0.0,
+      "snapshot_time_s": 0.0,
+      "bonus_time_s": 0.0,
+      "capture_commit_time_s": 0.0,
+      "verify_route": null,
+      "compiled_verify_calls": null,
+      "eager_verify_calls": null,
+      "active_memory_bytes": 38224266864,
+      "cache_memory_bytes": 9151600,
+      "peak_memory_bytes": 38549172647,
+      "dashboard_progress_published": true,
+      "dashboard_progress_decision_time_s": 3.958994057029486e-06,
+      "dashboard_progress_registry_update_time_s": 1.9999570213258266e-06,
+      "dashboard_progress_rolling_update_time_s": 1.04197533801198e-06,
+      "dashboard_progress_bus_publish_time_s": 1.4159595593810081e-06
+     }
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "content": "reen,"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "content": " blue —"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "content": " mixin"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "content": "g all"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "content": " three"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "content": " i"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "content": "n"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {},
+       "finish_reason": null
+      }
+     ],
+     "mtplx_progress": {
+      "completion_tokens": 101,
+      "decode_elapsed_s": 2.875187832978554,
+      "decode_tok_s": 35.128139748479995,
+      "decode_phase": "answer",
+      "phase_tok_s": 34.56648443619026,
+      "phase_tokens": 33,
+      "phase_elapsed_s": 0.9566826249938458,
+      "request_id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+      "session_id": "anon-8f6888d275d6da0d",
+      "generated_tokens": 72,
+      "accepted_by_depth": [],
+      "drafted_by_depth": [],
+      "verify_calls": 71,
+      "verify_time_s": 2.0035081258392893,
+      "verify_forward_time_s": 0.3438595800544135,
+      "verify_logits_eval_time_s": 0.0,
+      "verify_hidden_eval_time_s": 0.0,
+      "verify_target_distribution_time_s": 0.0,
+      "verify_eval_unattributed_time_s": 0.0,
+      "draft_time_s": 0.0,
+      "accept_time_s": 0.0,
+      "commit_time_s": 0.0,
+      "repair_time_s": 0.0,
+      "snapshot_time_s": 0.0,
+      "bonus_time_s": 0.0,
+      "capture_commit_time_s": 0.0,
+      "verify_route": null,
+      "compiled_verify_calls": null,
+      "eager_verify_calls": null,
+      "active_memory_bytes": 38224266864,
+      "cache_memory_bytes": 9151600,
+      "peak_memory_bytes": 38549172647,
+      "dashboard_progress_published": true,
+      "dashboard_progress_decision_time_s": 4.458997864276171e-06,
+      "dashboard_progress_registry_update_time_s": 2.0830193534493446e-06,
+      "dashboard_progress_rolling_update_time_s": 4.082976374775171e-06,
+      "dashboard_progress_bus_publish_time_s": 1.625041477382183e-06
+     }
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "content": " equ"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "content": "al parts gi"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "content": "ves"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "content": " wh"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "content": "ite"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "content": " lig"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {},
+       "finish_reason": null
+      }
+     ],
+     "mtplx_progress": {
+      "completion_tokens": 108,
+      "decode_elapsed_s": 3.084339125023689,
+      "decode_tok_s": 35.01560484182183,
+      "decode_phase": "answer",
+      "phase_tok_s": 34.31020440852602,
+      "phase_tokens": 40,
+      "phase_elapsed_s": 1.1658339170389809,
+      "request_id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+      "session_id": "anon-8f6888d275d6da0d",
+      "generated_tokens": 107,
+      "accepted_by_depth": [],
+      "drafted_by_depth": [],
+      "verify_calls": 106,
+      "verify_time_s": 3.0117502919747494,
+      "verify_forward_time_s": 0.528932580142282,
+      "verify_logits_eval_time_s": 0.0,
+      "verify_hidden_eval_time_s": 0.0,
+      "verify_target_distribution_time_s": 0.0,
+      "verify_eval_unattributed_time_s": 0.0,
+      "draft_time_s": 0.0,
+      "accept_time_s": 0.0,
+      "commit_time_s": 0.0,
+      "repair_time_s": 0.0,
+      "snapshot_time_s": 0.0,
+      "bonus_time_s": 0.0,
+      "capture_commit_time_s": 0.0,
+      "verify_route": null,
+      "compiled_verify_calls": null,
+      "eager_verify_calls": null,
+      "active_memory_bytes": 38224225904,
+      "cache_memory_bytes": 9192560,
+      "peak_memory_bytes": 38549172647,
+      "dashboard_progress_published": true,
+      "dashboard_progress_decision_time_s": 4.540954250842333e-06,
+      "dashboard_progress_registry_update_time_s": 2.667016815394163e-06,
+      "dashboard_progress_rolling_update_time_s": 9.589712135493755e-07,
+      "dashboard_progress_bus_publish_time_s": 2.2500171326100826e-06
+     }
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "content": "h"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "content": "t.\n- **Tra"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "content": "dit"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "content": "iona"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "content": "l"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "content": " art (p"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "content": "i"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {},
+       "finish_reason": null
+      }
+     ],
+     "mtplx_progress": {
+      "completion_tokens": 115,
+      "decode_elapsed_s": 3.2863690410158597,
+      "decode_tok_s": 34.99302682222566,
+      "decode_phase": "answer",
+      "phase_tok_s": 34.36014526084018,
+      "phase_tokens": 47,
+      "phase_elapsed_s": 1.3678638330311514,
+      "request_id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+      "session_id": "anon-8f6888d275d6da0d",
+      "generated_tokens": 107,
+      "accepted_by_depth": [],
+      "drafted_by_depth": [],
+      "verify_calls": 106,
+      "verify_time_s": 3.0117502919747494,
+      "verify_forward_time_s": 0.528932580142282,
+      "verify_logits_eval_time_s": 0.0,
+      "verify_hidden_eval_time_s": 0.0,
+      "verify_target_distribution_time_s": 0.0,
+      "verify_eval_unattributed_time_s": 0.0,
+      "draft_time_s": 0.0,
+      "accept_time_s": 0.0,
+      "commit_time_s": 0.0,
+      "repair_time_s": 0.0,
+      "snapshot_time_s": 0.0,
+      "bonus_time_s": 0.0,
+      "capture_commit_time_s": 0.0,
+      "verify_route": null,
+      "compiled_verify_calls": null,
+      "eager_verify_calls": null,
+      "active_memory_bytes": 38224225904,
+      "cache_memory_bytes": 9192560,
+      "peak_memory_bytes": 38549172647,
+      "dashboard_progress_published": true,
+      "dashboard_progress_decision_time_s": 4.332978278398514e-06,
+      "dashboard_progress_registry_update_time_s": 1.541979145258665e-06,
+      "dashboard_progress_rolling_update_time_s": 9.999494068324566e-07,
+      "dashboard_progress_bus_publish_time_s": 1.5409896150231361e-06
+     }
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "content": "gment"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "content": ")"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "content": " prim"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "content": "aries:**"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "content": " red"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "content": ", yello"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "content": "w,"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {},
+       "finish_reason": null
+      }
+     ],
+     "mtplx_progress": {
+      "completion_tokens": 122,
+      "decode_elapsed_s": 3.494043790968135,
+      "decode_tok_s": 34.91656295646943,
+      "decode_phase": "answer",
+      "phase_tok_s": 34.27399403811873,
+      "phase_tokens": 54,
+      "phase_elapsed_s": 1.5755385829834267,
+      "request_id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+      "session_id": "anon-8f6888d275d6da0d",
+      "generated_tokens": 107,
+      "accepted_by_depth": [],
+      "drafted_by_depth": [],
+      "verify_calls": 106,
+      "verify_time_s": 3.0117502919747494,
+      "verify_forward_time_s": 0.528932580142282,
+      "verify_logits_eval_time_s": 0.0,
+      "verify_hidden_eval_time_s": 0.0,
+      "verify_target_distribution_time_s": 0.0,
+      "verify_eval_unattributed_time_s": 0.0,
+      "draft_time_s": 0.0,
+      "accept_time_s": 0.0,
+      "commit_time_s": 0.0,
+      "repair_time_s": 0.0,
+      "snapshot_time_s": 0.0,
+      "bonus_time_s": 0.0,
+      "capture_commit_time_s": 0.0,
+      "verify_route": null,
+      "compiled_verify_calls": null,
+      "eager_verify_calls": null,
+      "active_memory_bytes": 38224225904,
+      "cache_memory_bytes": 9192560,
+      "peak_memory_bytes": 38549172647,
+      "dashboard_progress_published": true,
+      "dashboard_progress_decision_time_s": 4.333967808634043e-06,
+      "dashboard_progress_registry_update_time_s": 1.7909915186464787e-06,
+      "dashboard_progress_rolling_update_time_s": 9.170034900307655e-07,
+      "dashboard_progress_bus_publish_time_s": 1.95804750546813e-06
+     }
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "content": " blue — th"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "content": "e"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "content": " c"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "content": "las"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "content": "sic se"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {},
+       "finish_reason": null
+      }
+     ],
+     "mtplx_progress": {
+      "completion_tokens": 128,
+      "decode_elapsed_s": 3.6565240409690887,
+      "decode_tok_s": 35.0059232664244,
+      "decode_phase": "answer",
+      "phase_tok_s": 34.522065504303555,
+      "phase_tokens": 60,
+      "phase_elapsed_s": 1.7380188329843804,
+      "request_id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+      "session_id": "anon-8f6888d275d6da0d",
+      "generated_tokens": 107,
+      "accepted_by_depth": [],
+      "drafted_by_depth": [],
+      "verify_calls": 106,
+      "verify_time_s": 3.0117502919747494,
+      "verify_forward_time_s": 0.528932580142282,
+      "verify_logits_eval_time_s": 0.0,
+      "verify_hidden_eval_time_s": 0.0,
+      "verify_target_distribution_time_s": 0.0,
+      "verify_eval_unattributed_time_s": 0.0,
+      "draft_time_s": 0.0,
+      "accept_time_s": 0.0,
+      "commit_time_s": 0.0,
+      "repair_time_s": 0.0,
+      "snapshot_time_s": 0.0,
+      "bonus_time_s": 0.0,
+      "capture_commit_time_s": 0.0,
+      "verify_route": null,
+      "compiled_verify_calls": null,
+      "eager_verify_calls": null,
+      "active_memory_bytes": 38224225904,
+      "cache_memory_bytes": 9192560,
+      "peak_memory_bytes": 38549172647,
+      "dashboard_progress_published": true,
+      "dashboard_progress_decision_time_s": 3.541994374245405e-06,
+      "dashboard_progress_registry_update_time_s": 1.4159595593810081e-06,
+      "dashboard_progress_rolling_update_time_s": 3.7080026231706142e-06,
+      "dashboard_progress_bus_publish_time_s": 1.4579854905605316e-06
+     }
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "content": "t taught"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "content": " in"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "content": " paintin"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "content": "g."
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "content": "\n-"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "content": " **Modern"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "content": " pri"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {},
+       "finish_reason": null
+      }
+     ],
+     "mtplx_progress": {
+      "completion_tokens": 135,
+      "decode_elapsed_s": 3.8666225409833714,
+      "decode_tok_s": 34.914191537730595,
+      "decode_phase": "answer",
+      "phase_tok_s": 34.392178984860955,
+      "phase_tokens": 67,
+      "phase_elapsed_s": 1.9481173329986632,
+      "request_id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+      "session_id": "anon-8f6888d275d6da0d",
+      "generated_tokens": 107,
+      "accepted_by_depth": [],
+      "drafted_by_depth": [],
+      "verify_calls": 106,
+      "verify_time_s": 3.0117502919747494,
+      "verify_forward_time_s": 0.528932580142282,
+      "verify_logits_eval_time_s": 0.0,
+      "verify_hidden_eval_time_s": 0.0,
+      "verify_target_distribution_time_s": 0.0,
+      "verify_eval_unattributed_time_s": 0.0,
+      "draft_time_s": 0.0,
+      "accept_time_s": 0.0,
+      "commit_time_s": 0.0,
+      "repair_time_s": 0.0,
+      "snapshot_time_s": 0.0,
+      "bonus_time_s": 0.0,
+      "capture_commit_time_s": 0.0,
+      "verify_route": null,
+      "compiled_verify_calls": null,
+      "eager_verify_calls": null,
+      "active_memory_bytes": 38224225904,
+      "cache_memory_bytes": 9192560,
+      "peak_memory_bytes": 38549172647,
+      "dashboard_progress_published": true,
+      "dashboard_progress_decision_time_s": 5.958019755780697e-06,
+      "dashboard_progress_registry_update_time_s": 1.916952896863222e-06,
+      "dashboard_progress_rolling_update_time_s": 1.167005393654108e-06,
+      "dashboard_progress_bus_publish_time_s": 1.7909915186464787e-06
+     }
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "content": "nting"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "content": " (sub"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "content": "trac"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "content": "t"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "content": "ive) pr"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "content": "im"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {},
+       "finish_reason": null
+      }
+     ],
+     "mtplx_progress": {
+      "completion_tokens": 142,
+      "decode_elapsed_s": 4.069957458006684,
+      "decode_tok_s": 34.889799577793724,
+      "decode_phase": "answer",
+      "phase_tok_s": 34.395371777014404,
+      "phase_tokens": 74,
+      "phase_elapsed_s": 2.1514522500219755,
+      "request_id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+      "session_id": "anon-8f6888d275d6da0d",
+      "generated_tokens": 142,
+      "accepted_by_depth": [],
+      "drafted_by_depth": [],
+      "verify_calls": 141,
+      "verify_time_s": 4.014790502085816,
+      "verify_forward_time_s": 0.7181175414007157,
+      "verify_logits_eval_time_s": 0.0,
+      "verify_hidden_eval_time_s": 0.0,
+      "verify_target_distribution_time_s": 0.0,
+      "verify_eval_unattributed_time_s": 0.0,
+      "draft_time_s": 0.0,
+      "accept_time_s": 0.0,
+      "commit_time_s": 0.0,
+      "repair_time_s": 0.0,
+      "snapshot_time_s": 0.0,
+      "bonus_time_s": 0.0,
+      "capture_commit_time_s": 0.0,
+      "verify_route": null,
+      "compiled_verify_calls": null,
+      "eager_verify_calls": null,
+      "active_memory_bytes": 38224184944,
+      "cache_memory_bytes": 9233520,
+      "peak_memory_bytes": 38549172647,
+      "dashboard_progress_published": true,
+      "dashboard_progress_decision_time_s": 3.5829725675284863e-06,
+      "dashboard_progress_registry_update_time_s": 1.667009200900793e-06,
+      "dashboard_progress_rolling_update_time_s": 1.00000761449337e-06,
+      "dashboard_progress_bus_publish_time_s": 1.374981366097927e-06
+     }
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "content": "aries"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "content": ":** cy"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "content": "an"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "content": ", m"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "content": "ag"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "content": "en"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "content": "t"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {},
+       "finish_reason": null
+      }
+     ],
+     "mtplx_progress": {
+      "completion_tokens": 149,
+      "decode_elapsed_s": 4.271598165971227,
+      "decode_tok_s": 34.881558192195286,
+      "decode_phase": "answer",
+      "phase_tok_s": 34.42277948479759,
+      "phase_tokens": 81,
+      "phase_elapsed_s": 2.3530929579865187,
+      "request_id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+      "session_id": "anon-8f6888d275d6da0d",
+      "generated_tokens": 142,
+      "accepted_by_depth": [],
+      "drafted_by_depth": [],
+      "verify_calls": 141,
+      "verify_time_s": 4.014790502085816,
+      "verify_forward_time_s": 0.7181175414007157,
+      "verify_logits_eval_time_s": 0.0,
+      "verify_hidden_eval_time_s": 0.0,
+      "verify_target_distribution_time_s": 0.0,
+      "verify_eval_unattributed_time_s": 0.0,
+      "draft_time_s": 0.0,
+      "accept_time_s": 0.0,
+      "commit_time_s": 0.0,
+      "repair_time_s": 0.0,
+      "snapshot_time_s": 0.0,
+      "bonus_time_s": 0.0,
+      "capture_commit_time_s": 0.0,
+      "verify_route": null,
+      "compiled_verify_calls": null,
+      "eager_verify_calls": null,
+      "active_memory_bytes": 38224184944,
+      "cache_memory_bytes": 9233520,
+      "peak_memory_bytes": 38549172647,
+      "dashboard_progress_published": true,
+      "dashboard_progress_decision_time_s": 3.3329706639051437e-06,
+      "dashboard_progress_registry_update_time_s": 1.667009200900793e-06,
+      "dashboard_progress_rolling_update_time_s": 8.330098353326321e-07,
+      "dashboard_progress_bus_publish_time_s": 9.579816833138466e-07
+     }
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "content": "a"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "content": ","
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "content": " yello"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "content": "w"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "content": " — plus"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "content": " bl"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "content": "ack ("
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {},
+       "finish_reason": null
+      }
+     ],
+     "mtplx_progress": {
+      "completion_tokens": 156,
+      "decode_elapsed_s": 4.474943416018505,
+      "decode_tok_s": 34.86077599139745,
+      "decode_phase": "answer",
+      "phase_tok_s": 34.422893431749486,
+      "phase_tokens": 88,
+      "phase_elapsed_s": 2.5564382080337964,
+      "request_id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+      "session_id": "anon-8f6888d275d6da0d",
+      "generated_tokens": 142,
+      "accepted_by_depth": [],
+      "drafted_by_depth": [],
+      "verify_calls": 141,
+      "verify_time_s": 4.014790502085816,
+      "verify_forward_time_s": 0.7181175414007157,
+      "verify_logits_eval_time_s": 0.0,
+      "verify_hidden_eval_time_s": 0.0,
+      "verify_target_distribution_time_s": 0.0,
+      "verify_eval_unattributed_time_s": 0.0,
+      "draft_time_s": 0.0,
+      "accept_time_s": 0.0,
+      "commit_time_s": 0.0,
+      "repair_time_s": 0.0,
+      "snapshot_time_s": 0.0,
+      "bonus_time_s": 0.0,
+      "capture_commit_time_s": 0.0,
+      "verify_route": null,
+      "compiled_verify_calls": null,
+      "eager_verify_calls": null,
+      "active_memory_bytes": 38224184944,
+      "cache_memory_bytes": 9233520,
+      "peak_memory_bytes": 38549172647,
+      "dashboard_progress_published": true,
+      "dashboard_progress_decision_time_s": 3.834022209048271e-06,
+      "dashboard_progress_registry_update_time_s": 2.1249870769679546e-06,
+      "dashboard_progress_rolling_update_time_s": 3.7919962778687477e-06,
+      "dashboard_progress_bus_publish_time_s": 1.4170072972774506e-06
+     }
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "content": "the \"CMYK"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "content": "\" mo"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "content": "del), w"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "content": "hich is"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "content": " mor"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "content": "e a"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "content": "cc"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {},
+       "finish_reason": null
+      }
+     ],
+     "mtplx_progress": {
+      "completion_tokens": 163,
+      "decode_elapsed_s": 4.67789916601032,
+      "decode_tok_s": 34.844701481459936,
+      "decode_phase": "answer",
+      "phase_tok_s": 34.427849536922935,
+      "phase_tokens": 95,
+      "phase_elapsed_s": 2.759393958025612,
+      "request_id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+      "session_id": "anon-8f6888d275d6da0d",
+      "generated_tokens": 142,
+      "accepted_by_depth": [],
+      "drafted_by_depth": [],
+      "verify_calls": 141,
+      "verify_time_s": 4.014790502085816,
+      "verify_forward_time_s": 0.7181175414007157,
+      "verify_logits_eval_time_s": 0.0,
+      "verify_hidden_eval_time_s": 0.0,
+      "verify_target_distribution_time_s": 0.0,
+      "verify_eval_unattributed_time_s": 0.0,
+      "draft_time_s": 0.0,
+      "accept_time_s": 0.0,
+      "commit_time_s": 0.0,
+      "repair_time_s": 0.0,
+      "snapshot_time_s": 0.0,
+      "bonus_time_s": 0.0,
+      "capture_commit_time_s": 0.0,
+      "verify_route": null,
+      "compiled_verify_calls": null,
+      "eager_verify_calls": null,
+      "active_memory_bytes": 38224184944,
+      "cache_memory_bytes": 9233520,
+      "peak_memory_bytes": 38549172647,
+      "dashboard_progress_published": true,
+      "dashboard_progress_decision_time_s": 4.249974153935909e-06,
+      "dashboard_progress_registry_update_time_s": 1.8330174498260021e-06,
+      "dashboard_progress_rolling_update_time_s": 1.00000761449337e-06,
+      "dashboard_progress_bus_publish_time_s": 1.8330174498260021e-06
+     }
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "content": "u"
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "content": "rate for mixing paints and inks."
+       },
+       "finish_reason": null
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+     "object": "chat.completion.chunk",
+     "created": 1797086825,
+     "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+     "choices": [
+      {
+       "index": 0,
+       "delta": {},
+       "finish_reason": "stop"
+      }
+     ],
+     "usage": {
+      "prompt_tokens": 27,
+      "completion_tokens": 164,
+      "total_tokens": 191,
+      "prompt_tokens_details": {
+       "cached_tokens": 0
+      },
+      "completion_tokens_details": {
+       "reasoning_tokens": 61
+      }
+     },
+     "mtplx_stats": {
+      "mode": "ar",
+      "profile": "sustained",
+      "benchmark_mode": "mtplx_mtp_loaded_target_ar",
+      "load_mtp": true,
+      "runtime_mtp_enabled": true,
+      "draft_head_installed": true,
+      "ar_return_hidden": false,
+      "forward_ar_hidden_calls": 0,
+      "forward_ar_plain_calls": 166,
+      "mtp_forward_calls": 0,
+      "make_mtp_cache_calls": 0,
+      "update_mtp_cache_calls": 0,
+      "mtp_history_append_calls": 0,
+      "full_logits_tokens_emitted": 0,
+      "final_logits_tokens_emitted": 165,
+      "logits_tokens_emitted": 165,
+      "prefill_chunk_size": 2048,
+      "prefill_chunks": 1,
+      "paged_kv_capacity_tokens": 0,
+      "paged_kv_num_blocks": 0,
+      "paged_active_array_calls": 0,
+      "paged_active_array_time_s": 0.0,
+      "paged_turboquant": false,
+      "paged_turboquant_k_quant": "",
+      "paged_turboquant_v_quant": "",
+      "paged_turboquant_attention_calls": 0,
+      "paged_kv_quant": false,
+      "paged_kv_quant_mode": "",
+      "paged_kv_quant_attention_calls": 0,
+      "paged_kv_quant_dequant_calls": 0,
+      "paged_kv_quant_dequant_time_s": 0.0,
+      "paged_kv_quant_dequant_tokens": 0,
+      "paged_kv_quant_dequant_memo_hits": 0,
+      "paged_kv_quant_dequant_memo_rebuilds": 0,
+      "paged_kv_quant_kernel_calls": 0,
+      "paged_gqa_sdpa_calls": 0,
+      "paged_gqa_sdpa_calls_by_route": {},
+      "paged_gqa_sdpa_calls_by_phase": {},
+      "paged_gqa_sdpa_route_misses_by_phase_reason": {},
+      "paged_gqa_sdpa_route_misses_by_q_len": {},
+      "paged_gqa_sdpa_last_route_miss": {},
+      "attention_dense_fallback_calls": 0,
+      "prefill_dense_fallback_calls": 0,
+      "decode_dense_fallback_calls": 0,
+      "ar_dense_fallback_calls": 0,
+      "postcommit_dense_fallback_calls": 0,
+      "paged_attention_bailouts_by_phase_reason": {},
+      "paged_attention_large_q_path": "",
+      "large_q_split_sdpa_fallback_calls": 0,
+      "large_q_split_sdpa_fallback_calls_by_phase": {},
+      "prefill_large_q_split_sdpa_fallback_calls": 0,
+      "decode_large_q_split_sdpa_fallback_calls": 0,
+      "partitioned_paged_calls": 0,
+      "partitioned_paged_calls_by_phase": {},
+      "prefill_partitioned_paged_calls": 0,
+      "decode_partitioned_paged_calls": 0,
+      "sessionbank_snapshot_bytes": 0,
+      "sessionbank_skipped_oversized_snapshot": false,
+      "prefill_route": "contiguous_dense_decode",
+      "generation_mode": "ar",
+      "generated_tokens": 164,
+      "prompt_tokens": 27,
+      "completion_tokens": 164,
+      "elapsed_s": 4.850216916995123,
+      "tok_s": 34.84678176774772,
+      "end_to_end_tok_s": 33.81292070161754,
+      "finish_reason": "stop",
+      "prompt_eval_time_s": 0.1383002089569345,
+      "cache_restore_time_s": 0.0,
+      "prompt_target_prefill_time_s": 0.1383002089569345,
+      "prompt_mtp_history_time_s": 0.0,
+      "prompt_target_prefill_tok_s": 195.22747075825146,
+      "prompt_mtp_history_tok_s": 0.0,
+      "prompt_tps": 195.22747075825146,
+      "prefill_tok_s": 195.22747075825146,
+      "prefill_compute_tok_s": 195.22747075825146,
+      "prefill_wall_tok_s": null,
+      "ttft_s": 0.17211037501692772,
+      "decode_elapsed_s": 4.706316958996467,
+      "request_elapsed_s": 4.90543558401987,
+      "request_tok_s": 33.432301207715895,
+      "decode_tok_s": 34.84678176774772,
+      "sliding_decode_tok_s_first_32": 34.870443401790084,
+      "sliding_decode_tok_s_first_64": 34.90701401782389,
+      "sliding_decode_tok_s_first_128": 34.73231203674423,
+      "sliding_decode_tok_s_first_256": 34.630852566921135,
+      "sliding_decode_tok_s_last_32": 34.42867897672041,
+      "sliding_decode_tok_s_last_64": 34.399291234370345,
+      "sliding_decode_tok_s_last_128": 34.57688118127388,
+      "sliding_decode_tok_s_last_256": 34.630852566921135,
+      "accepted_drafts": 0,
+      "rejected_drafts": 0,
+      "drafted_tokens": 0,
+      "verify_calls": 0,
+      "accepted_by_depth": [],
+      "drafted_by_depth": [],
+      "mean_accept_probability_by_depth": [],
+      "correction_tokens": 0,
+      "bonus_tokens": 0,
+      "context_copy_active": false,
+      "context_copy_probes": 0,
+      "context_copy_rounds": 0,
+      "context_copy_drafted_tokens": 0,
+      "context_copy_accepted_blocks": 0,
+      "context_copy_accepted_tokens": 0,
+      "context_copy_suspensions": 0,
+      "context_copy_capacity_growths": 0,
+      "context_copy_suspended": false,
+      "context_copy_backoff_tokens": 0,
+      "context_copy_disabled_reason": null,
+      "context_copy_index_reused_tokens": 0,
+      "sampled_draft_chain_rounds": 0,
+      "sampled_draft_chain_cuts": 0,
+      "sampled_draft_chain_status": "off",
+      "a3b_route_declined": null,
+      "constraint_active": false,
+      "constraint_completed": null,
+      "constraint_masked_steps": 0,
+      "constraint_mask_time_s": 0.0,
+      "verify_time_s": 0.0,
+      "draft_time_s": 0.0,
+      "accept_time_s": 0.0,
+      "repair_time_s": 0.0,
+      "target_forward_time_s": 4.780735877866391,
+      "verify_forward_time_s": 0.0,
+      "verify_eval_time_s": 0.0,
+      "verify_logits_eval_time_s": 0.0,
+      "verify_hidden_eval_time_s": 0.0,
+      "verify_target_distribution_time_s": 0.0,
+      "target_distribution_materialized_rows": 0,
+      "target_distribution_materialized_windows": 0,
+      "target_distribution_share": 0.0,
+      "lazy_bonus_verify_calls": 0,
+      "lazy_bonus_commit_time_s": 0.0,
+      "verify_eval_unattributed_time_s": 0.0,
+      "mtp_history_policy": "cycle",
+      "mtp_history_window_tokens": 0,
+      "mtp_history_position_base": 0,
+      "snapshot_time_s": 0.0,
+      "commit_time_s": 0.0,
+      "capture_commit_time_s": 0.0,
+      "rollback_time_s": 0.0,
+      "graphbank": {},
+      "native_engine_active": false,
+      "native_engine_version": null,
+      "native_engine_api": null,
+      "native_engine_reason": "switched off (MTPLX_NATIVE_ENGINE=0)",
+      "runtime_receipt": {
+       "abi_version": 1,
+       "engine_active": false,
+       "engine_version": "0.0.0",
+       "engine_api_version": 0,
+       "compute_mode": "lossless",
+       "chip_tier": "M5_NAX",
+       "profile_digest": "cd6080b0067c4acf31adc2a9964d95284dea1ddde3a01fa58f31a0885a39ded8",
+       "phase_operators": [],
+       "prefill_native_steps": 0,
+       "prefill_total_steps": 0,
+       "prefill_native_pct": null,
+       "draft_native_rounds": 0,
+       "draft_total_rounds": 0,
+       "draft_native_pct": null,
+       "verify_native_rounds": 0,
+       "verify_total_rounds": 0,
+       "verify_native_pct": null,
+       "native_round_pct": null,
+       "total_rounds": 0,
+       "native_rounds": 0,
+       "decline_count": 1,
+       "decline_counters": {
+        "switched off (MTPLX_NAT": 1
+       },
+       "smode_runtime": {
+        "mode": "lossless",
+        "speculation_active": "off",
+        "attention_quant_active": "exact",
+        "kv_quant_active": "off",
+        "ngram_table_active": "ssd"
+       },
+       "served_backends": [
+        "inkling2_loop",
+        "qwen4_exp",
+        "qwen4_moe",
+        "qwen4",
+        "qwen3_5_moe",
+        "qwen3_5"
+       ],
+       "top_decline_reason": "switched off (MTPLX_NAT",
+       "top_decline_reason_count": 1,
+       "admitted_bytes": 96636764160,
+       "actual_peak_bytes": 38549172647,
+       "prefix_matched_tokens": 0,
+       "prefix_restored_tokens": 0,
+       "prefix_recomputed_tokens": 27,
+       "compile_count": 0,
+       "rerecord_count": 0,
+       "pipelines_created_while_serving": 0,
+       "custom_metal_dispatches": 0,
+       "mlx_recorded_dispatches": 0,
+       "python_crossings": 0,
+       "energy_source": "ioreport",
+       "energy_joules": 155.457629,
+       "native_program_launches": 0,
+       "native_command_buffers": 0
+      },
+      "compute_mode": "lossless",
+      "profile_digest": "cd6080b0067c4acf31adc2a9964d95284dea1ddde3a01fa58f31a0885a39ded8",
+      "native_round_pct": null,
+      "top_decline_reason": "switched off (MTPLX_NAT",
+      "pipelines_created_while_serving": 0,
+      "smode_pipelines_built": 0,
+      "energy_source": "ioreport",
+      "energy_joules": 155.457629,
+      "prefix_anchor_key": "qwen4-preamble:tools=4f53cda18c2b::effort=low",
+      "qwen4_encoder_active": true,
+      "qwen4_model_type": "qwen4_moe",
+      "qwen4_media_count": 0,
+      "repair_time_by_reject_depth_s": {},
+      "mtp_history_materialize_every": 0,
+      "mtp_history_materialize_events": 0,
+      "mtp_history_append_settle_time_s": 0.0,
+      "mtp_history_final_settle_time_s": 0.0,
+      "mtp_history_live_resets": 0,
+      "mtp_history_live_reset_threshold": 0,
+      "clear_cache_every": 0,
+      "clear_cache_events": 0,
+      "clear_cache_time_s": 0.0,
+      "trunk_cache_materialize_every": 0,
+      "trunk_cache_materialize_events": 0,
+      "trunk_cache_materialize_time_s": 0.0,
+      "dirty_detach_components": [],
+      "dirty_detach_mode": "selected_slice_contiguous_eval",
+      "dirty_detach_gdn_every": 0,
+      "dirty_detach_conv_every": 0,
+      "dirty_detach_attn_every": 0,
+      "dirty_detach_events": 0,
+      "dirty_detach_time_s": 0.0,
+      "dirty_detach_arrays": 0,
+      "dirty_detach_bytes": 0,
+      "live_output_detach_enabled": false,
+      "live_output_detach_mode": "contiguous_eval",
+      "live_output_detach_events": 0,
+      "live_output_detach_time_s": 0.0,
+      "live_output_detach_arrays": 0,
+      "live_output_detach_bytes": 0,
+      "state_rebase_every": 0,
+      "state_rebase_events": 0,
+      "state_rebase_time_s": 0.0,
+      "state_root_eval_enabled": false,
+      "state_root_eval_include_mtp": true,
+      "state_root_eval_events": 0,
+      "state_root_eval_time_s": 0.0,
+      "state_root_eval_arrays": 0,
+      "capture_commit_detach_components": [],
+      "capture_commit_detach_mode": "selected_slice_contiguous_eval",
+      "capture_commit_detach_gdn_every": 0,
+      "capture_commit_detach_conv_every": 0,
+      "capture_commit_detach_events": 0,
+      "capture_commit_detach_time_s": 0.0,
+      "capture_commit_detach_arrays": 0,
+      "capture_commit_detach_bytes": 0,
+      "trace_accounting_time_s": 0.0,
+      "session_cache_hit": false,
+      "session_prompt_prefix_bank_commit": {},
+      "session_prefill_store": {
+       "stored": false,
+       "skip_reason": "min_suffix",
+       "suffix_tokens": 27
+      },
+      "pre_first_token_setup_s": 0.0,
+      "session_restore_served": {},
+      "session_checkpoints": {
+       "anchors": [
+        26
+       ],
+       "count": 1,
+       "bytes": 64536592,
+       "budget_bytes": 516292736
+      },
+      "prefill_forwards": {},
+      "prompt_state_total_time_s": 0.14389995799865574,
+      "prompt_state_unattributed_time_s": 0.005599749041721225,
+      "first_primary_sample_time_s": 0.0,
+      "first_round": {},
+      "cached_tokens": 0,
+      "new_prefill_tokens": 27,
+      "cache_source": "none",
+      "ssd_cache_hit": false,
+      "ssd_cached_tokens": 0,
+      "ssd_restore_s": 0.0,
+      "ssd_suffix_tokens": 0,
+      "cache_miss_reason": "prefix_divergence_at_token",
+      "session_restore_mode": "cold",
+      "session_id": "anon-8f6888d275d6da0d",
+      "context_len": 191,
+      "lock_wait_time_s": 0.00019083393272012472,
+      "request_max_tokens": 400,
+      "server_max_response_tokens": null,
+      "effective_max_tokens": 400,
+      "decode_lease_tokens": 400,
+      "uncapped_response_requested": false,
+      "uncapped_response_lease_tokens": null,
+      "uncapped_response_lease_applied": false,
+      "remaining_context_tokens": 397285,
+      "server_cap_applied": false,
+      "context_cap_applied": false,
+      "server_elapsed_s": 4.90543558401987,
+      "server_tok_s": 33.432301207715895,
+      "server_seed": 1193183742,
+      "server_attempts": 1,
+      "server_blank_retries": 0,
+      "server_blank_retry_suppressed": true,
+      "request_id": "chatcmpl-7550055341b34b8d826a4fda8d55e598",
+      "request_message_count": 1,
+      "request_message_roles": [
+       "user"
+      ],
+      "request_message_chars": [
+       26
+      ],
+      "request_effective_message_count": 1,
+      "request_effective_message_roles": [
+       "user"
+      ],
+      "request_effective_message_chars": [
+       26
+      ],
+      "request_metadata_keys": [],
+      "request_client_hint": null,
+      "request_client_label": "openai",
+      "mtplx_control_owner": "client",
+      "client_controls_allowed": true,
+      "request_enable_thinking": true,
+      "request_enable_thinking_override": false,
+      "request_reasoning_mode": "auto",
+      "request_reasoning_parser": "qwen4",
+      "resolved_reasoning_effort": "low",
+      "request_temperature": 0.0,
+      "request_top_p": null,
+      "request_top_k": null,
+      "effective_temperature": 0.0,
+      "effective_top_p": 0.95,
+      "effective_top_k": 20,
+      "mlx_cache_cleanup": {
+       "cleared": true,
+       "reason": "after_request",
+       "elapsed_s": 0.000576
+      },
+      "mtp_depth": 0,
+      "speculative_depth": 0,
+      "requested_mtp_depth": 0,
+      "requested_speculative_depth": 0,
+      "long_context_mtp_depth_policy": {},
+      "opencode_short_context_depth_policy": {
+       "active": false,
+       "client": null,
+       "effective_depth": 0,
+       "explicit_depth": false,
+       "prompt_tokens": 27,
+       "reason": "generation_mode_ar",
+       "requested_depth": 0,
+       "threshold": null
+      },
+      "active_memory_bytes": 38223292016,
+      "peak_memory_bytes": 38549172647,
+      "cache_memory_bytes": 0,
+      "reasoning_reentries": 0,
+      "reasoning_tokens": 61,
+      "first_visible_kind": "text",
+      "answer_tokens": 101,
+      "openai_bridge_mode": "structured_tool_bridge",
+      "legacy_bridge_used": false,
+      "hidden_generation_repair_used": false,
+      "early_tool_cancel_used": false,
+      "openai_bridge_policy_version": "structured_tool_bridge:preserve_history:parse_at_completion:tool_digest:v4",
+      "tool_prompt_mode": "hybrid",
+      "tool_contract_policy_version": "none",
+      "tool_contract_active": false,
+      "chat_template_profile": "local_qwen36",
+      "chat_template_source": "tokenizer",
+      "chat_template_path": null,
+      "chat_template_hash": "cc5863be073b0194",
+      "request_tool_count": 0,
+      "request_tool_choice": "auto",
+      "request_tool_choice_forced": false,
+      "request_tool_choice_forced_name": null,
+      "request_filtered_tool_count": 0,
+      "request_tools_hidden_by_bridge": false,
+      "request_read_only_inspection_force_answer": false,
+      "request_read_only_inspection_tool_result_count": 0,
+      "request_read_only_inspection_force_answer_after_tools": 0,
+      "read_only_force_answer_contract_active": false,
+      "request_pi_convergence_contract": false,
+      "request_pi_convergence_tool_result_count": 0,
+      "request_pi_convergence_after_tools": 0,
+      "pi_convergence_contract_active": false,
+      "opencode_simple_chat_contract_active": false,
+      "opencode_prompt_contract_profile": "none",
+      "request_session_source": "new",
+      "opencode_tool_history_cache_bypass": false,
+      "opencode_tool_history_force_clone_restore": false,
+      "opencode_tool_history_live_frontier_restore": false,
+      "transcript_raw_message_chars": 26,
+      "transcript_canonical_message_chars": 26,
+      "transcript_canonicalized": false,
+      "transcript_stripped_tool_preamble_messages": 0,
+      "transcript_stripped_tool_preamble_chars": 0,
+      "transcript_skipped_aborted_assistant_messages": 0,
+      "transcript_skipped_orphan_chitchat_assistant_messages": 0,
+      "transcript_dropped_simple_chitchat_history_messages": 0,
+      "transcript_dropped_simple_chitchat_history_chars": 0,
+      "transcript_replaced_simple_chitchat_system_messages": 0,
+      "transcript_replaced_simple_chitchat_system_chars": 0,
+      "transcript_injected_simple_chitchat_system_chars": 0,
+      "transcript_replaced_client_system_messages": 0,
+      "transcript_replaced_client_system_chars": 0,
+      "transcript_injected_client_system_chars": 0,
+      "transcript_replaced_initial_client_system_messages": 0,
+      "transcript_replaced_initial_client_system_chars": 0,
+      "transcript_injected_initial_client_system_chars": 0,
+      "transcript_skipped_repeated_assistant_messages": 0,
+      "transcript_skipped_stalled_agent_preamble_messages": 0,
+      "transcript_skipped_stalled_agent_preamble_chars": 0,
+      "transcript_collapsed_repeated_user_messages": 0,
+      "transcript_collapsed_repeated_user_chars": 0,
+      "transcript_dropped_duplicate_user_messages": 0,
+      "transcript_dropped_duplicate_user_chars": 0,
+      "transcript_merged_consecutive_user_messages": 0,
+      "transcript_merged_consecutive_user_chars": 0,
+      "transcript_compacted_repeated_timeout_tool_messages": 0,
+      "transcript_compacted_tool_result_messages": 0,
+      "transcript_compacted_tool_result_chars": 0,
+      "transcript_compacted_active_tool_result_messages": 0,
+      "transcript_compacted_active_tool_result_chars": 0,
+      "transcript_compacted_active_read_messages": 0,
+      "transcript_compacted_active_read_chars": 0,
+      "transcript_compacted_active_read_inspection_messages": 0,
+      "transcript_compacted_active_read_inspection_chars": 0,
+      "transcript_inspection_read_budget_candidate_messages": 0,
+      "transcript_inspection_read_budget_max_lines_per_file": 0,
+      "transcript_skipped_verbatim_tool_output_assistant_messages": 0,
+      "transcript_skipped_verbatim_tool_output_assistant_chars": 0,
+      "transcript_compacted_repeated_read_inspection_messages": 0,
+      "transcript_compacted_repeated_read_inspection_chars": 0,
+      "request_session_keep_live_ref": false,
+      "request_session_bank_bypass": false,
+      "request_session_prefix_diagnostic": {
+       "prompt_len": 27,
+       "exact_prefix_match": false,
+       "best_session_id": "anon-9f62e82260c86472",
+       "best_prefix_len": 191,
+       "matched_prefix_len": 27,
+       "nearest_boundary_tokens": 0,
+       "new_prefill_tokens": 27,
+       "divergence_at_token": 27,
+       "best_token_hash": "125b7c6eb02f5f47",
+       "prompt_token_hash": "90049299fd3f576d",
+       "reason": "prefix_divergence_at_token"
+      },
+      "live_frontier_candidate": false,
+      "live_frontier_result_turn": false,
+      "live_frontier_policy": "none",
+      "dynamic_paged_kv": {
+       "requested_new_tokens": 400,
+       "reserved_new_tokens": 400,
+       "initial_new_token_cap": 16384,
+       "reservation_capped": false,
+       "reserved_total_tokens": 427
+      },
+      "ttft_spans": {
+       "origin": "http_arrival",
+       "endpoint": "first_delta_sent",
+       "ttft_s": 0.173224,
+       "exclusive_s": {
+        "http_parse_s": 0.00025,
+        "policy_s": 0.002737,
+        "encode_s": 0.002838,
+        "session_resolve_s": 8.8e-05,
+        "postcommit_sweep_s": 0.000146,
+        "postcommit_wait_s": 5e-06,
+        "canonicalize_s": 0.001297,
+        "prologue_s": 0.001642,
+        "dispatch_s": 0.010713,
+        "scheduler_queue_s": 0.000182,
+        "lock_wait_s": 4.6e-05,
+        "admission_s": 0.000285,
+        "engine_first_token_s": 0.151881,
+        "first_delta_sent_s": 0.001114
+       },
+       "sum_s": 0.173224,
+       "attempts": 1,
+       "discarded_attempt_wall_s": 0.0,
+       "retry_paths": [],
+       "details": {
+        "scheduler": {
+         "queue_wait_s": 2.55830236710608e-05
+        },
+        "engine": {
+         "prompt_eval_time_s": 0.1383
+        }
+       }
+      },
+      "attempts": 1,
+      "discarded_attempt_wall_s": 0.0,
+      "session_postcommit_snapshot": {
+       "stored": true,
+       "mode": "generation_final_live",
+       "reason": "live_state_kept_over_prediction",
+       "prefix_len": 191,
+       "nbytes": 134090784,
+       "elapsed_s": 0.009672417014371604,
+       "history_suffix_tokens": 0
+      }
+     },
+     "timings": {
+      "prompt_n": 27,
+      "predicted_n": 164,
+      "prompt_ms": 138.3,
+      "predicted_ms": 4711.917,
+      "prompt_per_second": 195.227,
+      "predicted_per_second": 34.805,
+      "draft_n": 0,
+      "draft_n_accepted": 0
+     }
+    }
+   },
+   {
+    "data": "[DONE]"
+   }
+  ]
+ },
+ "raw_from": "chat-basic"
+}

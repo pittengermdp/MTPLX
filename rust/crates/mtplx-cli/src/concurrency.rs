@@ -10,8 +10,8 @@ use std::time::{Duration, Instant};
 use anyhow::{Context as _, Result, bail};
 use clap::Args;
 use mtplx_engine::{
-    DecodeBatching, EngineConfig, EngineHandle, EngineState, Event, Priority, Request,
-    SamplingParams,
+    BankOptions, BankStats, DecodeBatching, EngineConfig, EngineHandle, EngineState, EngineStatus,
+    Event, Identity, Priority, Request, SamplingParams, SessionKey,
 };
 use serde::Serialize;
 
@@ -51,6 +51,11 @@ pub struct ConcurrencyArgs {
     /// `MTPLX_BATCHED_DECODE` and `MTPLX_ROW_STABLE_BATCHED_DECODE` switches.
     #[arg(long, value_parser = parse_batching)]
     batching: Option<DecodeBatching>,
+    /// Serve with the session bank on, each case in its own session: the
+    /// solo runs commit, so the concurrent run's requests restore from the
+    /// bank and must still get their solo tokens.
+    #[arg(long)]
+    session_bank: bool,
     /// Write every request's tokens and timings here as JSON.
     #[arg(long)]
     json_out: Option<PathBuf>,
@@ -102,6 +107,21 @@ struct Report {
     /// Concurrent requests whose tokens differ from their case's solo tokens.
     mismatches: Vec<String>,
     scheduler: serde_json::Value,
+    /// The session bank after the run, when it was on.
+    session_bank: Option<BankStats>,
+}
+
+/// The session of `prompt`'s case, when the bank is on.
+fn session_of(prompt: &Prompt, banked: bool) -> Option<SessionKey> {
+    banked.then(|| SessionKey {
+        named: Some((
+            format!("concurrency-{}", prompt.name),
+            "header.x-mtplx-session-id".to_owned(),
+        )),
+        identity: Identity::new(),
+        bypass: None,
+        inexact: None,
+    })
 }
 
 /// A request to submit `delay` after the run starts.
@@ -134,6 +154,7 @@ fn serve(
     plan: &[Planned<'_>],
     max_tokens: usize,
     stop_ids: Option<&BTreeSet<i64>>,
+    banked: bool,
 ) -> Result<Run> {
     let (events, received) = mpsc::channel::<(usize, Event)>();
     let started = Instant::now();
@@ -157,8 +178,10 @@ fn serve(
                     stop_ids: stop_ids.cloned(),
                     sampling: SamplingParams::greedy(),
                     priority: Priority::Normal,
+                    logprobs_top_k: None,
                     sink: Box::new(move |event| sender.send((index, event)).is_ok()),
                     cancelled: Box::new(|| false),
+                    session: session_of(plan[index].prompt, banked),
                 })
                 .context("submitting a request")?;
             next += 1;
@@ -230,7 +253,7 @@ fn serve(
     })
 }
 
-fn wait_until_ready(handle: &EngineHandle) -> Result<()> {
+pub(crate) fn wait_until_ready(handle: &EngineHandle) -> Result<()> {
     let started = Instant::now();
     loop {
         match handle.status().state {
@@ -244,6 +267,26 @@ fn wait_until_ready(handle: &EngineHandle) -> Result<()> {
                 std::thread::sleep(Duration::from_millis(100));
             }
         }
+    }
+}
+
+fn print_status(status: &EngineStatus) {
+    println!(
+        "scheduler: {} admitted, {} prefill chunks, {} decode rounds, {} prefill preemptions, \
+         {} batched forwards, {} batched MTP rounds (largest {})",
+        status.scheduler.admitted,
+        status.scheduler.prefill_chunks,
+        status.scheduler.decode_rounds,
+        status.scheduler.prefill_preemptions,
+        status.batched_forwards,
+        status.batched_mtp_rounds,
+        status.largest_batch
+    );
+    if let Some(bank) = &status.session_bank {
+        println!(
+            "session bank: {} hits, {} misses, {} entries",
+            bank.hits, bank.misses, bank.entries
+        );
     }
 }
 
@@ -283,6 +326,7 @@ fn serve_alone(
     prompts: &[Prompt],
     max_tokens: usize,
     stop_ids: Option<&BTreeSet<i64>>,
+    banked: bool,
 ) -> Result<Run> {
     let mut wall_seconds = 0.0;
     let mut requests = Vec::new();
@@ -292,7 +336,7 @@ fn serve_alone(
             copy: 0,
             delay: Duration::ZERO,
         }];
-        let run = serve(handle, &plan, max_tokens, stop_ids)?;
+        let run = serve(handle, &plan, max_tokens, stop_ids, banked)?;
         wall_seconds += run.wall_seconds;
         requests.extend(run.requests);
     }
@@ -353,7 +397,7 @@ pub fn run(args: &ConcurrencyArgs) -> Result<()> {
     }
     let stop_ids: Option<BTreeSet<i64>> = stop_ids.map(|ids| ids.into_iter().collect());
     let batching = args.batching.unwrap_or_else(DecodeBatching::from_env);
-    let handle = EngineHandle::spawn_with(
+    let handle = EngineHandle::spawn_banked(
         args.pack.clone(),
         EngineConfig {
             mtp_depth: args.mtp_depth,
@@ -361,11 +405,22 @@ pub fn run(args: &ConcurrencyArgs) -> Result<()> {
             batching,
             ..EngineConfig::default()
         },
+        BankOptions {
+            enabled: args.session_bank,
+            ssd: None,
+            inexact: false,
+        },
     )
     .with_context(|| format!("starting the engine for {}", args.pack.display()))?;
     wait_until_ready(&handle)?;
 
-    let solo = serve_alone(&handle, &prompts, args.max_tokens, stop_ids.as_ref())?;
+    let solo = serve_alone(
+        &handle,
+        &prompts,
+        args.max_tokens,
+        stop_ids.as_ref(),
+        args.session_bank,
+    )?;
     let stagger = Duration::from_millis(args.stagger_ms);
     let plan: Vec<Planned<'_>> = (0..args.copies)
         .flat_map(|copy| prompts.iter().map(move |prompt| (copy, prompt)))
@@ -376,23 +431,19 @@ pub fn run(args: &ConcurrencyArgs) -> Result<()> {
             delay: stagger * index,
         })
         .collect();
-    let concurrent = serve(&handle, &plan, args.max_tokens, stop_ids.as_ref())?;
+    let concurrent = serve(
+        &handle,
+        &plan,
+        args.max_tokens,
+        stop_ids.as_ref(),
+        args.session_bank,
+    )?;
 
     let mismatches = mismatches(&solo, &concurrent);
     print_run("solo", &solo);
     print_run("concurrent", &concurrent);
     let status = handle.status();
-    println!(
-        "scheduler: {} admitted, {} prefill chunks, {} decode rounds, {} prefill preemptions, \
-         {} batched forwards, {} batched MTP rounds (largest {})",
-        status.scheduler.admitted,
-        status.scheduler.prefill_chunks,
-        status.scheduler.decode_rounds,
-        status.scheduler.prefill_preemptions,
-        status.batched_forwards,
-        status.batched_mtp_rounds,
-        status.largest_batch
-    );
+    print_status(&status);
     let report = Report {
         mtp_depth: args.mtp_depth,
         block_width: args.block_width,
@@ -405,6 +456,7 @@ pub fn run(args: &ConcurrencyArgs) -> Result<()> {
         concurrent,
         mismatches,
         scheduler: serde_json::to_value(status.scheduler)?,
+        session_bank: status.session_bank,
     };
     if let Some(path) = &args.json_out {
         std::fs::write(path, serde_json::to_string_pretty(&report)? + "\n")

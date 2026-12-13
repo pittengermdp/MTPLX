@@ -1,0 +1,32 @@
+{
+ "name": "v1-root",
+ "request": {
+  "method": "GET",
+  "path": "/v1"
+ },
+ "response": {
+  "status": 200,
+  "headers": {
+   "content-type": "application/json"
+  },
+  "body": {
+   "ok": true,
+   "name": "MTPLX OpenAI-compatible API (client function/custom/namespace Responses subset)",
+   "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+   "message": "Do not use this as a browser chat page. Paste this URL into Open WebUI Settings > Connections as the OpenAI API Base URL.",
+   "mtplx_api_base_url": "http://127.0.0.1:8096/v1",
+   "openwebui": {
+    "where": "Open WebUI -> Settings -> Connections -> OpenAI-compatible connection",
+    "base_url": "http://127.0.0.1:8096/v1",
+    "api_key": "leave blank for localhost",
+    "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality"
+   },
+   "endpoints": {
+    "models": "http://127.0.0.1:8096/v1/models",
+    "chat_completions": "http://127.0.0.1:8096/v1/chat/completions",
+    "responses": "http://127.0.0.1:8096/v1/responses",
+    "health": "http://127.0.0.1:8096/health"
+   }
+  }
+ }
+}
