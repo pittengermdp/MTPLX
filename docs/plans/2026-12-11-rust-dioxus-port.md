@@ -457,6 +457,20 @@ own switch.
    Both drafters now decode faster than AR on both prompts: MTP3 at 0.83 and 0.66 of
    AR's time, block-8 at 0.80 and 0.45. Before, both were slower than AR on the short
    prompt.
+
+   On its merge into `feat/rust-dioxus-port` (`fb8b4de0`; MP-M5, Quality pack,
+   2026-12-13 02:08–02:11, production idle, one test copy at a time with
+   `MTPLX_GPU_KEEPALIVE=0 MTPLX_WIRED_LIMIT_BYTES=1`; the engine-handle runs also with
+   `MTPLX_MEMORY_LIMIT_BYTES=56000000000`): fmt, pedantic clippy and 300 workspace tests
+   pass. With `tools/parity/stock.env` sourced, parity is identical on the long cases
+   (4K, 8K, 22.5K) and the short ones in one-token, MTP3 (acceptance 40.0%) and block-8
+   (24.7%) decoding. Under concurrency on the full mixed set, 22.5K included, every
+   request got its solo tokens in one-token and MTP3 decoding and with the session bank
+   on. A streamed 22.5K-token chat over HTTP completed in all six runs, bank on (cold
+   and warm) and off, one-token and MTP3: every token, a finish reason and the done
+   marker, first token 8.3–8.8 s cold and 0.05–0.06 s on the bank's warm repeat, free
+   memory at least 46%. The live contract matched 30 of 30 and the admin check passed
+   7 of 7.
 7. **QSA lanes**: the fast indexer and sparse attention past 2,048 tokens, over phase 3b's
    QSA cache and oracle.
 8. **GQA-sharing decode SDPA for verify rows**: load each K/V block once for all query
