@@ -26,7 +26,8 @@ MTP lane's verify forward is bit-identical to the Rust port's.
 Two optional recordings, both off by default:
 
 * ``--trace``: for every forward that returns logits, the top 5 token ids and
-  their logits (as float32) of the last row. A token mismatch against the Rust
+  their logits (as float32) of the last row, and the row's logsumexp (as the
+  port's traces carry it, so ``compare_kl.py`` reads both). A token mismatch against the Rust
   port can then be read as a near-tie between two candidates or as a real defect.
   The extra host reads add a sync per step, so ``seconds`` is not a timing then.
   With ``--mtp-depth`` or ``--block-width`` it records every trunk forward
@@ -250,11 +251,17 @@ def _install_recorder(runtime: Any, recorder: _Recorder) -> None:
         elif logits is not None:
             last = logits.reshape(-1, logits.shape[-1])[-1]
             if recorder.trace is not None:
-                top = mx.argsort(-last.astype(mx.float32))[:5]
-                values = last[top].astype(mx.float32)
-                mx.eval(top, values)
+                row = last.astype(mx.float32)
+                top = mx.argsort(-row)[:5]
+                values = row[top]
+                lse = mx.logsumexp(row)
+                mx.eval(top, values, lse)
                 recorder.trace.append(
-                    {"top_ids": top.tolist(), "top_logits": values.tolist()}
+                    {
+                        "top_ids": top.tolist(),
+                        "top_logits": values.tolist(),
+                        "logsumexp": lse.item(),
+                    }
                 )
         return out
 

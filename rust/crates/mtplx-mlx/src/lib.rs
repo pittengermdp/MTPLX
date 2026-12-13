@@ -198,6 +198,29 @@ pub fn gated_delta_g(
     cached_compile!(Ternary, f, (a_log, a, dt_bias))
 }
 
+/// `mtplx.kernels.gdn_recurrence_wide._compute_log_g`: the log-space decay
+/// gate the chunked-WY recurrence takes.
+///
+/// It is `-exp(A_log.f32) * softplus(a + dt_bias)`, compiled shapeless with
+/// the inner `softplus` inlined: [`gated_delta_g`] without the final `exp`.
+///
+/// # Errors
+///
+/// Fails when MLX fails to build or run the compiled graph.
+pub fn gated_delta_log_g(
+    a_log: &Array,
+    a: &Array,
+    dt_bias: &Array,
+) -> std::result::Result<Array, Exception> {
+    let f = |(a_log, a, dt_bias): (&Array, &Array, &Array)| {
+        let decay = a_log.as_dtype(Dtype::Float32)?.exp()?.negative()?;
+        let shifted = a.add(dt_bias)?;
+        let soft = mlx_rs::ops::logaddexp(&shifted, scalar_like(0.0, &shifted)?)?;
+        decay.multiply(soft)
+    };
+    cached_compile!(Ternary, f, (a_log, a, dt_bias))
+}
+
 #[cfg(test)]
 mod tests {
     use super::narrow;

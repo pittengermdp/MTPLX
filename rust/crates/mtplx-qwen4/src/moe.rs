@@ -17,10 +17,12 @@ const SORT_MIN_ROUTES: usize = 64;
 /// shared expert.
 pub struct SparseMoe {
     /// The router (`gate`), `shared_expert.gate_proj` and
-    /// `shared_expert.up_proj`, joined under the expert glue.
+    /// `shared_expert.up_proj`, joined under the expert join
+    /// ([`crate::Fusion::MoeJoin`]).
     inputs: Projections<QuantizedLinear>,
-    /// Whether the router's renorm runs compiled.
-    glue: bool,
+    /// Whether the router's renorm runs compiled
+    /// ([`crate::Fusion::MoeRenorm`]).
+    renorm: bool,
     gate_proj: QuantizedSwitch,
     up_proj: QuantizedSwitch,
     down_proj: QuantizedSwitch,
@@ -31,20 +33,21 @@ pub struct SparseMoe {
 
 impl SparseMoe {
     /// Take the weights of the expert block at `module` (`model.layers.N.mlp`),
-    /// laid out for the exact glue when `glue` is set.
+    /// its router and shared expert inputs joined when `join` is set, and
+    /// with the compiled renorm when `renorm` is set.
     ///
     /// # Errors
     ///
     /// Fails when a tensor is missing.
-    pub fn load(weights: &mut Weights, module: &str, glue: bool) -> Result<Self> {
+    pub fn load(weights: &mut Weights, module: &str, join: bool, renorm: bool) -> Result<Self> {
         let top_k = weights.config().text.num_experts_per_tok;
         let inputs = ["gate", "shared_expert.gate_proj", "shared_expert.up_proj"]
             .iter()
             .map(|part| weights.quantized(&format!("{module}.{part}")))
             .collect::<Result<Vec<_>>>()?;
         Ok(Self {
-            inputs: Projections::new(inputs, glue)?,
-            glue,
+            inputs: Projections::new(inputs, join)?,
+            renorm,
             gate_proj: weights.quantized_switch(&format!("{module}.switch_mlp.gate_proj"))?,
             up_proj: weights.quantized_switch(&format!("{module}.switch_mlp.up_proj"))?,
             down_proj: weights.quantized_switch(&format!("{module}.switch_mlp.down_proj"))?,
@@ -84,7 +87,7 @@ impl SparseMoe {
         let k = self.top_k;
         let inds = argpartition_axis(&gates, -k, -1)?.index((.., .., -k..));
         observe("inds", &inds);
-        let scores = if self.glue && glue::traced(&gates) {
+        let scores = if self.renorm && glue::traced(&gates) {
             glue::router_scores(&gates, &inds)?
         } else {
             let scores = take_along_axis(&gates, &inds, -1)?;
@@ -156,16 +159,16 @@ mod tests {
     /// An expert block with the Quality pack's router (256 experts, top 8)
     /// and shared expert (512 wide), random weights; its routed experts are
     /// 64 wide instead of 512, which no fusion touches. The same weights for
-    /// any `glue`.
-    fn quality(glue: bool) -> Result<SparseMoe> {
+    /// any `join` and `renorm`.
+    fn quality(join: bool, renorm: bool) -> Result<SparseMoe> {
         let inputs = [256, 512, 512]
             .into_iter()
             .zip(700u64..)
             .map(|(width, seed)| quantized(width, HIDDEN, seed))
             .collect::<Result<Vec<_>>>()?;
         Ok(SparseMoe {
-            inputs: Projections::new(inputs, glue)?,
-            glue,
+            inputs: Projections::new(inputs, join)?,
+            renorm,
             gate_proj: switch(256, 64, HIDDEN, 703)?,
             up_proj: switch(256, 64, HIDDEN, 704)?,
             down_proj: switch(256, HIDDEN, 64, 705)?,
@@ -175,12 +178,9 @@ mod tests {
         })
     }
 
-    /// The glued block (router and shared inputs joined, the renorm
-    /// compiled) gives the stock block's output bit for bit, and routes to
-    /// the same experts.
-    #[test]
-    fn glued_block_equals_the_stock_block() -> Result<()> {
-        let (stock, glued) = (quality(false)?, quality(true)?);
+    /// `glued` gives `stock`'s output bit for bit, and routes to the same
+    /// experts, at every decode call shape, plain and row-stable.
+    fn same_as_stock(stock: &SparseMoe, glued: &SparseMoe) -> Result<()> {
         each_call(|batch, rows, seed| {
             let x = bf16_normal(&[batch, rows, HIDDEN], seed)?;
             let mut want_inds = None;
@@ -206,5 +206,33 @@ mod tests {
             );
             Ok(())
         })
+    }
+
+    /// The glued block (router and shared inputs joined, the renorm
+    /// compiled) gives the stock block's output bit for bit, and routes to
+    /// the same experts.
+    #[test]
+    fn glued_block_equals_the_stock_block() -> Result<()> {
+        let glued = quality(true, true)?;
+        assert!(glued.inputs.is_joined() && glued.renorm);
+        same_as_stock(&quality(false, false)?, &glued)
+    }
+
+    /// The join alone (router and shared inputs joined, the stock renorm)
+    /// gives the stock block's output bit for bit.
+    #[test]
+    fn joined_inputs_alone_equal_the_stock_block() -> Result<()> {
+        let joined = quality(true, false)?;
+        assert!(joined.inputs.is_joined() && !joined.renorm);
+        same_as_stock(&quality(false, false)?, &joined)
+    }
+
+    /// The compiled renorm alone (each input its own projection) gives the
+    /// stock block's output bit for bit.
+    #[test]
+    fn compiled_renorm_alone_equals_the_stock_block() -> Result<()> {
+        let compiled = quality(false, true)?;
+        assert!(!compiled.inputs.is_joined() && compiled.renorm);
+        same_as_stock(&quality(false, false)?, &compiled)
     }
 }

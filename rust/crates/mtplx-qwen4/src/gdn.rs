@@ -12,6 +12,7 @@ use mtplx_mlx::mlx_rs::{Array, Dtype};
 use mtplx_mlx::{QuantizedLinear, gated_delta_g, scalar_like, silu};
 
 use crate::glue::{self, Projections};
+use crate::recurrence;
 use crate::weights::Weights;
 use crate::{Error, Result};
 
@@ -245,8 +246,20 @@ impl GatedDeltaNet {
         };
         let beta = sigmoid(&beta_logits)?;
         let decay = gated_delta_g(&self.a_log, &decay_logits, &self.dt_bias)?;
-        let (out, next_state) =
-            gated_delta_kernel(&queries, &keys, &values, &decay, &beta, &state)?;
+        let (out, next_state) = recurrence::run(
+            &recurrence::Step {
+                queries: &queries,
+                keys: &keys,
+                values: &values,
+                beta: &beta,
+                decay: &decay,
+                a_log: &self.a_log,
+                decay_logits: &decay_logits,
+                dt_bias: &self.dt_bias,
+                state: &state,
+            },
+            batch == 1 && !cache.capture,
+        )?;
         cache.captured = cache.capture.then(|| GdnCapture {
             conv_input,
             queries,
@@ -306,6 +319,23 @@ impl GatedDeltaNet {
         )?;
         cache.state = Some(state);
         Ok(())
+    }
+}
+
+impl GatedDeltaNet {
+    /// The recurrence's head counts and widths, and the activations' type
+    /// (the gated norm's weight is stored in it), for
+    /// [`recurrence::warm_up`].
+    pub(crate) fn recurrence_geometry(&self) -> (recurrence::Geometry, Dtype) {
+        (
+            recurrence::Geometry {
+                key_heads: self.key_heads,
+                key_dim: self.key_dim,
+                value_heads: self.value_heads,
+                value_dim: self.value_dim,
+            },
+            self.norm_weight.dtype(),
+        )
     }
 }
 
@@ -429,7 +459,7 @@ thread_local! {
 }
 
 /// `mlx_lm.models.gated_delta.gated_delta_kernel` without a mask.
-fn gated_delta_kernel(
+pub(crate) fn gated_delta_kernel(
     queries: &Array,
     keys: &Array,
     values: &Array,
@@ -491,7 +521,7 @@ fn gated_delta_kernel(
     Ok((y, state_out))
 }
 
-fn dims4(x: &Array) -> Result<[i32; 4]> {
+pub(crate) fn dims4(x: &Array) -> Result<[i32; 4]> {
     <[i32; 4]>::try_from(x.shape())
         .map_err(|_| Error::Config(format!("expected a 4-d array, got {:?}", x.shape())))
 }

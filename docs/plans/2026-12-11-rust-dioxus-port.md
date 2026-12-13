@@ -232,6 +232,10 @@ own switch.
 1. **GDN `wide` recurrence** (Python's `gdn_recurrence_wide`). Prefill +3–7% per chunk,
    and −0.15 ms per 8-row verify on M5, −0.45 ms on M2 fp16. No gain at 1-row decode on
    either Mac. rms_rel 2e-5 against the stock recurrence.
+   - **Built with item 2**, which owns their shared dispatch: its notes below cover both.
+     **Off by default.** On natural text past the first chunk it misses the noise-floor
+     gate's top-1 clause against the plus nudge, where WY-NAX alone passes on the same
+     prefixes (item 2's record). `MTPLX_QWEN4_GDN_WIDE=1` turns it on.
 2. **Chunked-WY GDN recurrence on NAX**, for prefill chunks of 512 rows or more, M5 only.
    +7–10% per chunk, and it makes a 4,096-row chunk worth it. rms_rel 1.2e-3. It needs
    no C++: Python launches it as two `mx.fast.metal_kernel` calls
@@ -240,6 +244,294 @@ own switch.
    `mpp::tensor_ops::matmul2d`, so `fast::MetalKernel` launches the same source through
    the same MLX. (Corrected 2026-12-12: this item and study row 13 had put it in the C++
    shim.)
+   - **Where Python's production runs items 1 and 2 (traced 2026-12-12, before the
+     port).** One track owns both: they share one dispatch.
+     - *What runs.* MP-M5's LaunchAgent (`com.pittengermdp.mtplx-qwen4-serve`) runs
+       `mtplx serve` from the runtime venv, with `PYTHONPATH=~/.mtplx/overlay-hol/pkg`.
+       It sets no `MTPLX_` switch. Since 2026-12-11 it serves the Optimized-Speed pack
+       (backup `.bak-20261211-before-speed` has the Quality pack); the GDN geometry is the
+       same in both packs. The overlay's `gdn_chunked_wy_nax.py` and
+       `gdn_recurrence_wide.py` are byte-identical to this checkout's. Its `qwen4_exp.py`
+       differs only in a hyper-connection device gate (line 2067).
+     - *Which forwards.* `qwen4_exp.GatedDeltaNet.__call__` (`qwen4_exp.py:1116`) calls
+       `gdn_recurrence_wide.gated_delta_update`. That function serves only a
+       prefill-phase forward (`current_attention_phase() == "prefill"`) with no mask,
+       and only while `MTPLX_GDN_WIDE_RECURRENCE` is on (default: on NAX). Inside it:
+       - T ≥ 256 with `MTPLX_GDN_CHUNKED_WY_NAX` on (default: on NAX): WY-NAX, on
+         log-space gates. `_compute_log_g` is compiled shapeless:
+         `-exp(A_log.f32) * softplus(a + dt_bias)`, launched with `IS_LOG_G`. Beta is
+         `sigmoid(b)`.
+       - 128 ≤ T (below 256, or WY-NAX off or ineligible): `wide`, on mlx-lm's
+         `compute_g`.
+       - Anything else: mlx-lm's stock kernel.
+     - *What never reaches them.* Decode (one row, the fused GDN step kernel) and verify
+       (2–16 rows: `gdn_rows_fused`, the deferred verify) are not prefill-phase forwards,
+       so Python never runs either lane at a verify's width. The study's `wide` win at
+       3–128 rows (§4.5) is not what production runs. Switching `wide` off also switches
+       WY-NAX off in Qwen4, because WY-NAX is reached through `wide`'s function.
+     - *Checks.* WY-NAX is checked at load, in the prefill warm-up (`runtime.py:1849`): a
+       128-row canary against the stock kernel, bounds 3e-3 on y and 1e-3 on state, rms
+       relative. Production's error log shows the check on every start:
+       `on for (bf16, f32, bf16, 16, 128, 32, 128, True)` at 1.2e-3 on y and 3.5e-4 on
+       state. `wide` is checked on its first eligible forward, bounds 1e-3 and 1e-5. The
+       log shows it mid-run at 0.8–4.3e-6 on y and 1.0–1.2e-7 on state, each time after a
+       request whose prefill forward had 128–255 rows. A failed check sends that geometry
+       to the stock kernel for the process.
+     - *At which token counts.* Production prefills the prompt but its last token, in
+       4,096-row chunks: the auto chunk on Macs with 48 GiB or more and enough headroom.
+       Tail coalescing cannot act at 4,096, because its cap is 4,096. The last token
+       runs as a one-row decode. So a body under 128 rows runs stock, a body of 128–255
+       runs `wide`, and every chunk of 256 rows or more runs WY-NAX, a short last chunk
+       included. At 8K and 22.5K every chunk is WY-NAX: 8,191 = 4,096 + 4,095, and
+       22,527 = 5 × 4,096 + 2,047. Session-bank boundary captures cut a chunk's
+       recurrence into segments (`_boundary_capture_offsets`), and each segment picks its
+       lane by its own length.
+     - *The parity cases.* The ten short chat cases have 25–102 prompt tokens, so they
+       run stock on both sides. Under `stock.env`'s 2,048-row chunks, every chunk of the
+       4K, 8K and 22K cases has 2,047 rows or more, so each is a WY-NAX chunk. No
+       standard case reaches `wide`. Its gate adds cases whose body, or last chunk, has
+       128–255 rows.
+     - *The port's dispatch follows production, not the study.* It runs only on a
+       single-sequence forward whose cache does not capture for a commit: a prefill
+       chunk. A verify forward captures, and its commit replays the stock kernel over
+       the kept rows, so a capturing forward must run the stock kernel. On NAX, T ≥ 256
+       runs WY-NAX, 128 ≤ T runs `wide`, and anything shorter runs stock.
+       - `MTPLX_QWEN4_GDN_WY_NAX` and `MTPLX_QWEN4_GDN_WIDE` are read per forward. Unlike
+         Python's switches, each turns off only its own lane. On NAX, WY-NAX is on by
+         default and `wide` is off since its gate (below).
+       - Each lane gets Python's first-use check per geometry, with Python's bounds,
+         latched for the process; a failure leaves that geometry on the stock kernel.
+       - Verify and decode forwards are unchanged.
+   - **Built** (2026-12-12, `fa30d25b` with the fix `7a51ae98`, branch
+     `feat/rust-port-gdn-recurrence`; switches `MTPLX_QWEN4_GDN_WY_NAX` and
+     `MTPLX_QWEN4_GDN_WIDE`; on NAX, WY-NAX is on by default and `wide` is off since the
+     noise-floor gate). Both
+     lanes are `fast::MetalKernel` launches of Python's Metal source, byte for byte
+     (`crates/mtplx-qwen4/src/recurrence/`), with Python's grids, threadgroups and template
+     arguments; WY-NAX runs on the log-space gates (`mtplx_mlx::gated_delta_log_g`, compiled
+     like `_compute_log_g`).
+     - *Dispatch.* `gdn.rs`'s forward calls `recurrence::run` with `batch == 1 &&
+       !cache.capture`: a prefill chunk. On it, T ≥ 256 tries WY-NAX, then `wide`; 128 ≤ T
+       tries `wide`; anything else, and every decode and verify forward, runs the stock
+       kernel. The switches are read only on a prefill forward of 128 rows or more.
+     - *Checks.* Each lane gets Python's first-use check per geometry: 128 rows against the
+       stock kernel, Python's bounds, latched for the process. WY-NAX's runs at load
+       (`Model::warm_recurrence`), `wide`'s on its first eligible forward, as in Python;
+       each is logged in Python's words. A failure sends
+       that geometry to the next lane or the stock kernel. `parity` prints the verdicts and
+       how many forwards each lane served.
+     - *Kernel level: Python's bits.* `gdn_recurrence_ref.py` records Python's outputs on
+       nine seeded cases (128 to 4,096 rows: the canary, the 256-row floor, ragged chunks, a
+       zero state, 2,047, 2,048 and 4,096 rows; `wide` at 200 and 255 rows) as sha256
+       digests. The port matches every one: the seven intermediates and both outputs of
+       WY-NAX, and `wide`'s outputs (`cargo test -p mtplx-qwen4 recurrence`, 14 tests).
+       Python's precompute kernel never writes the top-right 32x32 block of each 64x64
+       `m_out`/`t_out` tile, so that block holds the buffer's earlier contents (the first
+       recording differed from a re-run there and only there). The scan never reads it: with
+       that block filled with NaN, +Inf, -Inf or 65,504 on every WY case, `y` and the state
+       are still Python's bits (`the_scan_never_reads_the_unwritten_block`), so stale NaN
+       or Inf bytes from MLX's pool cannot reach the output and the port does not clear the
+       block. Both sides zero it only before hashing.
+     - *Gates* (2026-12-13, at `a94c5ccd`): `cargo fmt --all --check` clean; `cargo clippy
+       --workspace --all-targets -- -D warnings -W clippy::pedantic` clean, with no nursery
+       warning in `recurrence.rs`; `cargo test --workspace` 300 passed, 0 failed.
+     - *Model level* (MP-M5, 2026-12-13, Quality pack, 2,048-row chunks, the binary of
+       `7a51ae98`, Rust copies with keepalive off and a 1-byte wired limit). The gate
+       cases are the 4K, 8K and 22.5K ledgers and three cases that reach `wide`:
+       ledger-wide-body (a 229-row prompt), ledger-wide-tail and ledger-wide-tail-6k
+       (last chunks of 128–255 rows). 64 tokens each. On them the lanes arm served
+       11,610 stock, 90 `wide` and 630 WY-NAX layer calls, with no fallback.
+       - *Against Python's lanes arm: identical, logit for logit.* 6 of 6 cases give
+         identical tokens. With `reference.py --trace` now recording each row's
+         logsumexp (`a94c5ccd`), the port's traces equal Python's at every one of the 384
+         steps: the same top-5 ids, the same top-5 logits (max |d| 0), and logsumexp
+         within 1.4e-6, the f32 reduction order. The stock arms match the same way.
+       - *Against the stock arm: KL and greedy.* Mean KL 4.38e-3, max 0.577, top-1
+         0.987, 3 of 6 cases identical. KL is taken at the generated positions, through
+         the first divergence, so every compared step has the same context on both
+         sides. **The lanes do not meet the plan's 0.002 against stock.**
+
+         | case | tokens | steps | mean KL | max KL | top-1 | step-0 KL |
+         |---|---|---|---|---|---|---|
+         | ledger-4096 | identical | 64 | 2.0e-3 | 9.5e-2 | 1.000 | 6.3e-3 |
+         | ledger-8192 | diverge@16 | 17 | 4.4e-3 | 3.8e-2 | 0.941 | 2.2e-3 |
+         | ledger-22528 | diverge@6 | 7 | 9.2e-3 | 2.3e-2 | 0.857 | 2.3e-2 |
+         | ledger-wide-body | identical | 64 | 9.4e-3 | 5.8e-1 | 1.000 | 5.8e-1 |
+         | ledger-wide-tail | identical | 64 | 1.2e-3 | 4.6e-2 | 1.000 | 3.9e-3 |
+         | ledger-wide-tail-6k | diverge@17 | 18 | 4.2e-3 | 2.8e-2 | 0.944 | 8.6e-3 |
+
+       - *It is the drift Python's production already ships.* Python's own stock and
+         lanes arms, traced on the same cases, give mean 4.377e-3, max 0.5773, top-1
+         0.9872, and the same step-0 KL in every case. Python turns both lanes on by
+         default on NAX and production sets neither switch (traced above), so Python on
+         MP-M5 serves exactly these numerics, and the port's lanes reproduce them.
+       - *Where the mean comes from.* The median step KL is 2e-7 to 3e-6 in every case.
+         A few steps carry the mean: decode steps where stock's top two are close (8K
+         step 6, a margin of 0.125 nats; 22.5K steps 5–6, a margin of 0, where the picks
+         part), and step 0. Without its step 0, wide-body's mean is 4.3e-4.
+       - *Step 0: the model amplifying rounding, not lane error.* Step 0 is the logit read
+         right after the prefill, so it carries the lanes' whole prefill drift; decode
+         steps run the stock one-row kernel. Two scratch builds (never committed) gave
+         the floors, each on exactly the forwards a lane would serve:
+         - The stock kernel on float32 inputs gave the stock arm's bits at all 384 steps:
+           the stock kernel already accumulates in float32, so stock *is* the float32
+           sequential recurrence, and a float32 floor cannot separate lane error from
+           amplification.
+         - The stock kernel in float32 with its keys scaled by 1 + 2^-20, and by
+           1 − 2^-20: a pure rounding nudge, 1.9e-5 and 1.8e-5 rms on the first 128 rows
+           of `y` at kernel level, where `wide`'s canary gives 2.0e-5 (over a whole
+           2,048-row call, 4.7e-5 on `y` and 9.5e-7 on the state). Their KL from stock
+           is mean 1.9e-3 (5 of 6 identical, max 0.094) and 4.5e-3 (3 of 6, max 0.266):
+           the lanes' 4.38e-3 sits inside that floor, and one nudge misses 0.002 as the
+           lanes do. Step 0:
+
+           | case | lanes | nudge + | nudge − |
+           |---|---|---|---|
+           | ledger-4096 | 6.3e-3 | 3.1e-3 | 3.0e-3 |
+           | ledger-8192 | 2.2e-3 | 1.2e-2 | 1.5e-3 |
+           | ledger-22528 | 2.3e-2 | 1.7e-2 | 4.6e-3 |
+           | ledger-wide-body | 5.8e-1 | 3.5e-2 | 2.7e-1 |
+           | ledger-wide-tail | 3.9e-3 | 7.8e-3 | 1.5e-2 |
+           | ledger-wide-tail-6k | 8.6e-3 | 2.4e-2 | 2.0e-2 |
+
+           wide-body's step 0 is a hypersensitive row: there both arms pick token 474,
+           and its runner-up falls from 23.875 to 20.625 with the lanes and to 22.5 under
+           the minus nudge, a step-0 KL of 0.27. In three cases a nudge moves step 0 more than the
+           lanes do; in the other three the lanes sit within 2.2× of the larger nudge.
+       - *The rest, with the lanes on.* MTP3 and block-8: 6 of 6 identical to the lanes
+         one-token arm (acceptance 60.3% and 70.8%). The short cases in one-token, MTP3
+         and block-8: 3 of 3 identical to Python's stock reference each; no lane runs
+         on them. Concurrency, AR and MTP3, with a 22.5K prompt among three short ones:
+         every request got its solo tokens. The stock arm on the three wide cases: 3 of
+         3 identical to Python's stock arm. Verify after a `wide` prefill (wide-body):
+         MTP3's verify forward against the one-token forwards of the same tokens, 4 of 4
+         rows exact, logits max |d| 0.
+     - *The noise-floor gate past the first chunk* (MP-M5, 2026-12-13, the lanes of
+       `6d9672c1`; the rule is "The KL gate past the first chunk" in this section).
+       QSA's KL harness (item 7) ran on its natural-text prompts: plan prose
+       interleaved with Rust and Python source, nat-8k and nat-22k. Each prefix is
+       prefilled in 2,048-row chunks, and then every later token is teacher-forced.
+       Each decode position is compared over the whole vocabulary with stock's
+       log-probs, and MLX's buffer cache is capped at 2 GiB. Stock's recurrence
+       already computes in float32, so the floor is the ±2^-20 nudge to stock's
+       keys, both signs, on exactly the forwards a lane would serve. Each gate run
+       loaded five arms against one stock dump; stock against itself gave KL 0 and
+       100% top-1 both times. The floor's own two signs differ by 0.22 and 0.30
+       points of top-1 on the two pairs of prefixes, close to the gate's 0.25.
+       - *WY-NAX: passes against both signs* (07:33–07:55). Prefixes of 6,144 and
+         12,288 tokens are whole chunks, so WY-NAX served all 270 prefill calls
+         (9 chunks × 30 layers) and `wide` had none to serve. 12,367 positions.
+
+         | arm, against stock | mean KL | top-1 | next-token accuracy on the text |
+         |---|---|---|---|
+         | lanes | 1.237e-2 | 95.80% | 75.78% |
+         | nudge + | 1.262e-2 | 95.75% | 75.96% |
+         | nudge − | 1.208e-2 | 95.97% | 75.94% |
+         | stock | — | — | 75.69% |
+
+         - Mean KL: 0.98× the plus floor and 1.02× the minus floor (the gate
+           allows 1.5×).
+         - Top-1: 0.05 points above the plus floor and 0.17 below the minus floor,
+           within the gate's 0.25.
+         - Accuracy on the text: 0.09 points above stock's.
+       - *`wide`: fails on top-1 against the plus sign* (08:36–08:55). Prefixes of
+         6,344 and 12,488 tokens end in a 200-row chunk, which `wide` served (60
+         calls, its check passed); WY-NAX served the 270 full chunks before it.
+         11,967 positions.
+
+         | arm, against stock | mean KL | top-1 | next-token accuracy on the text |
+         |---|---|---|---|
+         | lanes | 1.261e-2 | 95.63% | 76.11% |
+         | WY-NAX alone (10:00, one more load) | 1.177e-2 | 95.94% | 76.13% |
+         | nudge + | 1.181e-2 | 96.04% | 76.22% |
+         | nudge − | 1.214e-2 | 95.74% | 76.17% |
+         | stock | — | — | 76.11% |
+
+         - Mean KL: 1.07× and 1.04× the floors, which passes.
+         - Accuracy on the text: equal to stock's, which passes.
+         - Top-1: 0.41 points below the plus floor, which fails the 0.25 bound,
+           and 0.11 below the minus floor.
+         - The shortfall is `wide`'s. With `MTPLX_QWEN4_GDN_WIDE=0`, against the
+           same stock dump, WY-NAX alone passes: KL 1.00× and 0.97× the floors, and
+           top-1 0.10 points below the plus floor and 0.20 above the minus floor.
+         - Adding `wide` on the two 200-row tails costs 0.31 points of top-1. It
+           gains 0.26 on the 6,344 prefix and loses 0.42 on the 12,488 one. That is
+           about one sign-to-sign spread of the floor here (0.30), but the rule
+           decides, so `wide` is now off by default (below).
+       - Beside the gate, the absolute bounds miss in every arm, the nudges
+         included, as the rule expects past the first chunk: about 1.2e-2 nats
+         against 0.002, and about 96% against 98.5%.
+       - The first chunk meets the rule by identical tokens. 4K and wide-body give
+         64 of 64 against stock, and no lane runs on the 3 short cases.
+         wide-body's step-0 KL of 0.58 is a rounding-sensitive row: the minus
+         nudge moves the same row by 0.27.
+       - The prompt-row KL was not measured for these lanes. The ledger cases are
+         the parity table above.
+     - *Speed* (the same window, 3 rounds in a rotated order, load 3.5–5, all three arms
+       with the same caps; `scripts/bench/qwen4_port/bench_port_fixes.py`, per-chunk
+       `engine.prefill` spans). The lanes' gain is smaller than this window's
+       round-to-round spread: round 1's lanes and 4,096-row runs (03:36–03:37) were about
+       25% slower in every chunk, and stock's round 2 about 10%. Both views:
+
+       | prompt | TTFT median: stock | lanes | lanes, 4,096-row chunks | per-chunk minima: lanes | lanes, 4,096 |
+       |---|---|---|---|---|---|
+       | 8K cold | 3.23 s | 3.01 s | 3.93 s | −9.3% | −11.2% |
+       | 8K warm | 2.76 s | 2.83 s | 2.87 s | −7.6% | −12.7% |
+       | 22.5K cold | 8.59 s | 8.73 s | 8.36 s | −4.5% | −7.8% |
+       | 22.5K warm | 8.54 s | 8.88 s | 8.32 s | +1.6% | −3.9% |
+
+       The minima are the sum of each chunk's fastest round, against stock's.
+       - Per 2,048-row chunk the lanes save about 35–80 ms, a roughly constant GDN cost.
+         At 8K that is +7–11% prefill tok/s (stock 3,374, 3,165, 3,112 and 3,048 over
+         chunks 0–3; lanes 3,495, 3,618, 3,543 and 3,402), Python's +7–10%. At 22.5K
+         attention dominates the later chunks (stock falls from 3,606 to 2,312 tok/s), so
+         the share shrinks; the warm 22.5K run's +1.6% comes from a 1,100 ms outlier chunk
+         and the slow round.
+       - 4,096-row chunks with the lanes save another 2–6% of prefill time on the minima,
+         and 4–6% on the 22.5K TTFT medians. The first 4,096-row forward in a fresh
+         process pays once for its new shapes (the 8K cold median, 3.93 s). Python's
+         production prefills in 4,096-row chunks (traced above), but the port keeps 2,048
+         here: every exact reference `stock.env` pins is recorded at 2,048, so the width
+         is a decision of its own.
+       - Decode runs the stock kernel in every arm: medians of 15.0–18.5 ms per token,
+         the high ones in the slow rounds.
+     - *Default.* On NAX, WY-NAX is on by default, as Python serves it on MP-M5. It
+       passes the noise-floor gate past the first chunk that the user adopted.
+       - `wide` is off by default, although Python serves it. With it, the lanes miss
+         that gate's top-1 clause against the plus nudge by 0.16 points beyond the
+         bound, and WY-NAX alone passes on the same prefixes.
+       - So the port's default differs from Python's production on prefill chunks of
+         128–255 rows. The exact match, token for token and logit for logit, is with
+         `gdn-recurrence.env`, which sets `MTPLX_QWEN4_GDN_WIDE=1`.
+       - Neither lane meets 0.002 against the stock arm on the parity cases (mean
+         4.38e-3 with both on, step 0 up to 0.577). That bound is below those cases' own
+         rounding floor, 1.9e-3 to 4.5e-3.
+       - `MTPLX_QWEN4_GDN_WY_NAX=0` gives the stock arm.
+     - *Not done.* The engine could tell the model what kind of forward it runs, instead of
+       the model reading it from `batch == 1 && !capture`. That needs `mtp.rs`, `block.rs`
+       and `lane.rs`, which other tracks are editing; no forward is misclassified today
+       (a lane needs 128 rows or more, a verify captures, a lanes batch has more than one
+       row).
+     - The NAX check is glue's `mtplx_mlx::tensor_units()` (MLX 0.32.2's
+       `is_nax_available`, plus `MTPLX_FORCE_GPU_FAMILY_FALLBACK`), shared with QSA.
+   - **Merge** (2026-12-13). The lanes merged into `feat/rust-dioxus-port` as `2d3fad86`,
+     after item 10's MoE split. The same MP-M5 window covered both; the rest of it is in
+     item 10's merge record.
+     - With `stock.env` (both lanes off), all 6,360 GDN layer calls were stock, and every
+       case matched Python's stock.
+     - Long parity ran three lane arms on top of `stock.env`, each against a Python
+       reference with its lanes on:
+       - The shipped default, WY-NAX alone (`MTPLX_QWEN4_GDN_WY_NAX=1`, `wide` at 0),
+         ran only the three ledger cases against `py-lanes.json`: 3 of 3 identical, with
+         510 WY-NAX calls and no `wide` call. Python has no arm with WY-NAX alone, since
+         its `wide` switch gates the whole dispatch. On these cases, though, `wide` never
+         serves: their tails are 35, 32 and 49 rows. So there Python's lanes arm is the
+         WY-NAX-only arm. The three cases with a 128–255-row chunk need `wide`, so they
+         are compared with both lanes on.
+       - Both lanes on (`gdn-recurrence.env`) ran all six cases: 6 of 6 identical, with
+         90 `wide` and 630 WY-NAX calls, and no fallback.
+       - Item 7's QSA lanes (`qsa-lanes.env`) ran against their own reference: 3 of 3
+         identical.
 3. **PLE prefetch.** One `madvise(MADV_WILLNEED)` per prefill chunk, issued a chunk
    ahead, plus a one-step-ahead prefetch at decode. Cold rows go from 0.33 to 0.06 ms per
    token on M5, and from 4.0 to 0.18 ms on M2.
@@ -646,12 +938,14 @@ own switch.
     mean). The compiled functions go through `cached_compile!`, and the three standalone
     sigmoids stay their own launches.
     - Switches: `MTPLX_QWEN4_EXACT_HC_GLUE`, `_GDN_GLUE`, `_ATTN_GLUE` and `_MOE_GLUE`.
+      The MoE group was later split into two pieces, `_MOE_JOIN_GLUE` and
+      `_MOE_RENORM_GLUE`, with `_MOE_GLUE` as their shared switch (below).
       `1` turns a group on and `0` turns it off. Unset follows `Glue::measured`: on only
       for bf16 weights on a GPU with tensor units (MLX's NAX rule, in
       `mtplx_mlx::tensor_unit_hardware`), and there every group except MoE's, which was
       measured slower (below). M2 and the fp16 pack keep the stock step until their
       identity lists are measured. `parity` prints the set (`exact glue: hc gdn attn` by
-      default on M5).
+      default on M5; `hc gdn attn moe-renorm` since the MoE split).
     - Unit tests: each group is bit-identical to its stock spelling on the Quality pack's
       shapes, at 1, 3, 4, 8 and 16 rows, in lanes, plain and row-stable.
     - Joins: a joined projection runs as one call at one row and under `RowStable`, which
@@ -702,9 +996,83 @@ own switch.
       The default set measured 14.74 ms at ctx 1K (67.8 tok/s) and 15.71 at 8K. Against
       the five-round glue-off medians, from another window, that is about 9.6% and 8.4%
       faster.
+    - **MoE split (2026-12-13, branch `feat/rust-port-moe-glue-split`).** The MoE group is
+      now two fusion groups with their own switches:
+      - the router‖`shared_expert.gate_proj`‖`shared_expert.up_proj` join, `moe-join`,
+        `MTPLX_QWEN4_EXACT_MOE_JOIN_GLUE`;
+      - the compiled router renorm, `moe-renorm`, `MTPLX_QWEN4_EXACT_MOE_RENORM_GLUE`.
+
+      `MTPLX_QWEN4_EXACT_MOE_GLUE` still sets both pieces, and a piece's own switch
+      overrides it (`Glue::switched`). Unit tests show each piece alone is bit-identical
+      to the stock block at every decode call shape, plain and row-stable.
+
+      Timing used the same harness and settings as above: M5, Quality pack,
+      `MTPLX_WIRED_LIMIT_BYTES=1 MTPLX_GPU_KEEPALIVE=0` on every arm, one copy at a time,
+      the order rotated each round, and a round void if the 1-minute load went over 8.
+      The binary was `64b459a3`, from `32c315dd`, with each arm's switches set explicitly.
+      Base is every group on but MoE, the default before this split. Rust outputs were
+      identical across all arms in every kept round.
+
+      Each cell gives the arm's median ms/token, then the paired median difference
+      against base in the same round, then how many of those paired runs were faster.
+      Per-round drift (up to about 0.5 ms) is as large as these effects, so the paired
+      difference is the statistic to read.
+
+      Three arms, 5 kept rounds of 6 (round 3 void, load 9.31):
+
+      | arm | ctx 1K | ctx 8K | short prompt (61 tokens) |
+      |---|---|---|---|
+      | base (all on but MoE) | 15.05 | 15.91 | 14.94 |
+      | + join | 14.97, +0.9%, 2/5 | 15.96, +0.1%, 2/5 | 15.10, −0.1%, 3/5 |
+      | + renorm | 15.00, −0.3%, 3/5 | 16.02, −0.7%, 3/5 | 14.79, −1.3%, 4/5 |
+
+      The "both" arm (the earlier whole MoE group), 3 kept rounds with the order fully
+      rotated:
+
+      | arm | ctx 1K | ctx 8K | short prompt |
+      |---|---|---|---|
+      | base | 15.01 | 15.98 | 14.88 |
+      | + renorm | 14.89, −0.9%, 2/3 | 15.79, −1.2%, 2/3 | 14.77, −0.7%, 2/3 |
+      | + join + renorm | 15.05, +0.3%, 0/3 | 15.99, −0.4%, 2/3 | 14.86, +0.3%, 1/3 |
+      | both against + renorm | +1.4%, 0/3 faster | +0.7%, 1/3 | +0.4%, 1/3 |
+
+      Before and after, per piece:
+
+      | piece | before (base) → after (base + piece), paired median | default on M5 bf16 |
+      |---|---|---|
+      | renorm | 1K 15.02 → 14.96 (−0.6%), 8K 15.95 → 15.96 (−0.8%), short 14.91 → 14.78 (−1.0%); 8 rounds, faster in 16 of 24 paired runs | **on** |
+      | join | 1K 15.04 → 14.97 (+0.9%), 8K 15.91 → 15.96 (+0.1%), short 14.94 → 15.10 (−0.1%); 5 rounds, faster in 7 of 15 | off |
+
+      - The compiled renorm alone is a small gain: about 0.6–1.0% by paired median, and
+        −0.5%, −0.2% and −0.9% by paired mean. It won 5 of 8 rounds. That leans faster but
+        is not decisive (a one-sided sign test over the 24 runs gives p ≈ 0.08). It
+        defaults on (`Glue::measured`), and `MTPLX_QWEN4_EXACT_MOE_RENORM_GLUE=0` turns it
+        off.
+      - The join alone neither helps nor costs measurably, so it defaults off.
+      - With both on, the renorm's gain is gone: both was 0.4–1.4% slower than the renorm
+        alone and level with base (−0.4% to +0.3%). The earlier leave-one-out MoE loss
+        (1.0–2.1%) therefore mostly comes from the two pieces together; the join erases
+        the renorm's gain. On this base it is smaller: relative to base, both is now
+        about level. Base has changed since then: row-stable verify, the causal mask and
+        the QSA lanes have merged.
+      - Lint and tests on the branch: `cargo fmt --all`, `clippy --workspace --all-targets
+        -D warnings -D clippy::pedantic` are clean; `cargo test --workspace` gives 330
+        passed, 1 ignored. The raw rounds, scripts and aggregation are in the shared notes
+        folder, under `moe-split-timing/`.
+      - **Merge** (2026-12-13). The split merged into `feat/rust-dioxus-port` as
+        `a4407c18`, and items 1 and 2's GDN lanes merged right after it (`2d3fad86`).
+        One MP-M5 window, beside production, covered both: 14:16–14:20, lock released
+        14:19:57, lowest free 34.7 GiB. Load was 5.2–7.6, so it is not a timing.
+        - 343 tests passed, 1 ignored.
+        - Every parity run logged `exact glue: hc gdn attn moe-renorm`. With
+          `stock.env` the long, short, MTP3 (40.0%) and block-8 (24.7%) cases were
+          identical to Python's stock.
+        - Concurrency (one-token, MTP3, and the session bank) gave every request its
+          solo tokens.
+        - The four streamed 22.5K runs finished, first token 5.9–6.0 s cold and
+          0.04–0.06 s warm.
+        - The live contract matched 30 of 30, and admin passed 7 of 7.
     - Follow-ups:
-      - Find which MoE piece costs time, the router‖shared join or the compiled renorm.
-        Split its switch, measure each, and keep any piece that helps.
       - Allow unguarded joins up to 8 rows on M5, where the probe found them exact.
       - When the mlx-rs pin reaches `553f4adc`, `tensor_unit_hardware` calls
         `mlx_rs::metal::is_nax_available()`. That also checks that the linked MLX has its
