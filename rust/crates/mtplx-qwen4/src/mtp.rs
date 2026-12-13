@@ -18,6 +18,7 @@ use mtplx_mlx::mlx_rs::{Array, Dtype};
 use mtplx_mlx::{DenseLinear, RowStable};
 
 use crate::attention::{Attention, KvCache};
+use crate::glue::{Fusion, Glue};
 use crate::hyper::GatedResidual;
 use crate::model::{Layer, LayerCache, Mixer};
 use crate::moe::SparseMoe;
@@ -117,16 +118,32 @@ impl MtpHead {
     pub(crate) fn load(
         pack: &Path,
         weights_config: crate::config::Config,
+        glue: Glue,
     ) -> Result<(Self, Vec<String>)> {
         let group_size = contract_group_size(pack)?;
         let text = weights_config.text.clone();
         let mut weights = Weights::load_mtp(pack, weights_config, group_size)?;
+        let hyper = glue.has(Fusion::Hyper);
         let layer = Layer {
             ple: None,
-            attn_hc: GatedResidual::load(&mut weights, "layers.0.attn_hyper_connection", true)?,
-            mixer: Mixer::Full(Attention::load(&mut weights, "layers.0.self_attn")?),
-            mlp_hc: GatedResidual::load(&mut weights, "layers.0.mlp_hyper_connection", true)?,
-            moe: SparseMoe::load(&mut weights, "layers.0.mlp")?,
+            attn_hc: GatedResidual::load(
+                &mut weights,
+                "layers.0.attn_hyper_connection",
+                true,
+                hyper,
+            )?,
+            mixer: Mixer::Full(Attention::load(
+                &mut weights,
+                "layers.0.self_attn",
+                glue.has(Fusion::Attention),
+            )?),
+            mlp_hc: GatedResidual::load(
+                &mut weights,
+                "layers.0.mlp_hyper_connection",
+                true,
+                hyper,
+            )?,
+            moe: SparseMoe::load(&mut weights, "layers.0.mlp", glue.has(Fusion::Moe))?,
         };
         let head = Self {
             norm_embedding: shifted(&weights.take("pre_fc_norm_embedding.weight")?)?,
@@ -134,7 +151,7 @@ impl MtpHead {
             fc_embedding: weights.dense("fc_embedding")?,
             fc_hidden: weights.dense("fc_hidden")?,
             layer,
-            mixer: GatedResidual::load(&mut weights, "hyper_connection_mixer", false)?,
+            mixer: GatedResidual::load(&mut weights, "hyper_connection_mixer", false, hyper)?,
             hc_count: text.hc_count,
             eps: mtplx_mlx::narrow(text.rms_norm_eps),
         };

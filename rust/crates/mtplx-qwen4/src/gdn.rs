@@ -11,6 +11,7 @@ use mtplx_mlx::mlx_rs::ops::{concatenate, conv1d, sigmoid, split_at_indices, sum
 use mtplx_mlx::mlx_rs::{Array, Dtype};
 use mtplx_mlx::{QuantizedLinear, gated_delta_g, scalar_like, silu};
 
+use crate::glue::{self, Projections};
 use crate::weights::Weights;
 use crate::{Error, Result};
 
@@ -139,10 +140,11 @@ struct GdnCapture {
 
 /// One gated delta-rule block.
 pub struct GatedDeltaNet {
-    in_proj_qkv: QuantizedLinear,
-    in_proj_z: QuantizedLinear,
-    in_proj_b: QuantizedLinear,
-    in_proj_a: QuantizedLinear,
+    /// `in_proj_qkv`, `in_proj_z`, `in_proj_b` and `in_proj_a`, joined under
+    /// the GDN glue.
+    in_proj: Projections<QuantizedLinear>,
+    /// Whether the l2 norms and the gated norm's product run compiled.
+    glue: bool,
     out_proj: QuantizedLinear,
     conv_weight: Array,
     a_log: Array,
@@ -157,18 +159,21 @@ pub struct GatedDeltaNet {
 }
 
 impl GatedDeltaNet {
-    /// Take the weights of the GDN block at `module` (`model.layers.N.linear_attn`).
+    /// Take the weights of the GDN block at `module` (`model.layers.N.linear_attn`),
+    /// laid out for the exact glue when `glue` is set.
     ///
     /// # Errors
     ///
     /// Fails when a tensor is missing.
-    pub fn load(weights: &mut Weights, module: &str) -> Result<Self> {
+    pub fn load(weights: &mut Weights, module: &str, glue: bool) -> Result<Self> {
         let text = weights.config().text.clone();
+        let in_proj = ["qkv", "z", "b", "a"]
+            .iter()
+            .map(|part| weights.quantized(&format!("{module}.in_proj_{part}")))
+            .collect::<Result<Vec<_>>>()?;
         Ok(Self {
-            in_proj_qkv: weights.quantized(&format!("{module}.in_proj_qkv"))?,
-            in_proj_z: weights.quantized(&format!("{module}.in_proj_z"))?,
-            in_proj_b: weights.quantized(&format!("{module}.in_proj_b"))?,
-            in_proj_a: weights.quantized(&format!("{module}.in_proj_a"))?,
+            in_proj: Projections::new(in_proj, glue)?,
+            glue,
             out_proj: weights.quantized(&format!("{module}.out_proj"))?,
             conv_weight: weights.take(&format!("{module}.conv1d.weight"))?,
             a_log: weights.take(&format!("{module}.A_log"))?,
@@ -194,15 +199,10 @@ impl GatedDeltaNet {
     /// Fails when MLX rejects a shape or the kernel cannot be built.
     pub fn forward(&self, input: &Array, cache: &mut GdnCache) -> Result<Array> {
         let (batch, rows) = (input.shape()[0], input.shape()[1]);
-        let qkv = self.in_proj_qkv.forward(input)?;
-        let z_gate = self.in_proj_z.forward(input)?.reshape(&[
-            batch,
-            rows,
-            self.value_heads,
-            self.value_dim,
-        ])?;
-        let beta_logits = self.in_proj_b.forward(input)?;
-        let decay_logits = self.in_proj_a.forward(input)?;
+        let [qkv, z, beta_logits, decay_logits] =
+            <[Array; 4]>::try_from(self.in_proj.forward(input)?)
+                .map_err(|parts| Error::Config(format!("{} GDN input projections", parts.len())))?;
+        let z_gate = z.reshape(&[batch, rows, self.value_heads, self.value_dim])?;
 
         let conv_state = match cache.conv.take() {
             Some(state) => state,
@@ -230,8 +230,14 @@ impl GatedDeltaNet {
         let keys = parts[1].reshape(&[batch, rows, self.key_heads, self.key_dim])?;
         let values = parts[2].reshape(&[batch, rows, self.value_heads, self.value_dim])?;
         let inv_scale = scalar_like(inv_sqrt(self.key_dim), &queries)?;
-        let queries = inv_scale.multiply(l2norm(&queries)?)?;
-        let keys = l2norm(&keys)?;
+        let (queries, keys) = if self.glue {
+            (
+                glue::l2norm(&queries, Some(&inv_scale))?,
+                glue::l2norm(&keys, None)?,
+            )
+        } else {
+            (inv_scale.multiply(l2norm(&queries)?)?, l2norm(&keys)?)
+        };
 
         let state = match cache.state.take() {
             Some(state) => state,
@@ -254,9 +260,13 @@ impl GatedDeltaNet {
 
         let normed = rms_norm(&out, Some(&self.norm_weight), mtplx_mlx::narrow(self.eps))?;
         let gate = sigmoid(z_gate.as_dtype(Dtype::Float32)?)?;
-        let gated = gate
-            .multiply(normed.as_dtype(Dtype::Float32)?)?
-            .as_dtype(out.dtype())?;
+        // `rms_norm` keeps `out`'s dtype, so the glue casts back to it too.
+        let gated = if self.glue {
+            glue::gated_product(&gate, &normed)?
+        } else {
+            gate.multiply(normed.as_dtype(Dtype::Float32)?)?
+                .as_dtype(out.dtype())?
+        };
         Ok(self.out_proj.forward(&gated.reshape(&[batch, rows, -1])?)?)
     }
 }
@@ -684,6 +694,77 @@ mod tests {
             assert_eq!(captured.queries.shape(), &[1, 4, 2, 4]);
             assert!(captured.queries.eq_exact(whole.index(row..row + 1))?);
             assert_eq!(captured.state.shape(), &[1, 2, 4, 4]);
+        }
+        Ok(())
+    }
+
+    /// A GDN block of the Quality pack's shapes (16 key heads and 32 value
+    /// heads of 128, a 4-tap conv, 2048 wide), random weights; the same
+    /// weights for any `glue`.
+    fn quality(glue: bool) -> Result<super::GatedDeltaNet> {
+        use crate::glue::Projections;
+        use crate::glue::tests::{HIDDEN, norm, quantized, scaled};
+        let parts = [8192, 4096, 32, 32]
+            .into_iter()
+            .zip(300u64..)
+            .map(|(width, seed)| quantized(width, HIDDEN, seed))
+            .collect::<Result<Vec<_>>>()?;
+        Ok(super::GatedDeltaNet {
+            in_proj: Projections::new(parts, glue)?,
+            glue,
+            out_proj: quantized(HIDDEN, 4096, 305)?,
+            conv_weight: scaled(&[8192, 4, 1], 306, 0.3)?,
+            a_log: scaled(&[32], 307, 0.5)?,
+            dt_bias: scaled(&[32], 308, 0.5)?,
+            norm_weight: norm(128, 309)?,
+            eps: 1e-6,
+            key_heads: 16,
+            value_heads: 32,
+            key_dim: 128,
+            value_dim: 128,
+            conv_kernel: 4,
+        })
+    }
+
+    /// The glued block (joined inputs, compiled l2 norms, the gated norm's
+    /// product compiled around its sigmoid) gives the stock block's outputs
+    /// bit for bit: a prefill, then a decode call on the state it left.
+    #[test]
+    fn glued_block_equals_the_stock_block() -> Result<()> {
+        use crate::glue::tests::{HIDDEN, each_call, same_bits};
+        use crate::qsa::tests::bf16_normal;
+        let (stock, glued) = (quality(false)?, quality(true)?);
+        each_call(|batch, rows, seed| {
+            let (mut stock_cache, mut glued_cache) = (GdnCache::default(), GdnCache::default());
+            for (step, step_rows) in [(0, 6), (1, rows)] {
+                let x = bf16_normal(&[batch, step_rows, HIDDEN], seed + step)?;
+                let want = stock.forward(&x, &mut stock_cache)?;
+                let got = glued.forward(&x, &mut glued_cache)?;
+                assert!(
+                    same_bits(&got, &want)?,
+                    "step {step}: {batch}x{step_rows}, row-stable {}",
+                    mtplx_mlx::RowStable::active()
+                );
+            }
+            Ok(())
+        })
+    }
+
+    /// The compiled l2 norm, with and without its scale, equals the stock
+    /// one over wide-ranging values.
+    #[test]
+    fn compiled_l2norm_equals_the_stock_one() -> Result<()> {
+        use crate::glue::tests::same_bits;
+        use crate::qsa::tests::bf16_normal;
+        use mtplx_mlx::scalar_like;
+        for (batch, rows) in crate::glue::tests::CALLS {
+            let x = bf16_normal(&[batch, rows, 16, 128], 400)?
+                .multiply(bf16_normal(&[batch, rows, 16, 1], 401)?.exp()?)?;
+            let scale = scalar_like(super::inv_sqrt(128), &x)?;
+            let want = scale.multiply(super::l2norm(&x)?)?;
+            assert!(same_bits(&crate::glue::l2norm(&x, Some(&scale))?, &want)?);
+            let want = super::l2norm(&x)?;
+            assert!(same_bits(&crate::glue::l2norm(&x, None)?, &want)?);
         }
         Ok(())
     }

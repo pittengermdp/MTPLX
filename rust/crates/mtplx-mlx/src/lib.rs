@@ -26,11 +26,8 @@ pub use nax::{FORCE_FALLBACK, tensor_unit_hardware, tensor_units, tensor_units_f
 pub use row_stable::{RowStableStats, lane_vpt, qmv, qproduct, row_stable_stats};
 pub use safetensors::{SafetensorsHeader, TensorEntry};
 
-use std::cell::RefCell;
-
 use mlx_rs::error::Exception;
-use mlx_rs::transforms::compile::compile;
-use mlx_rs::{Array, Dtype, Stream};
+use mlx_rs::{Array, Dtype};
 
 /// Errors from the helpers in this crate.
 #[derive(Debug, thiserror::Error)]
@@ -94,20 +91,41 @@ pub fn scalar_of(value: f64, dtype: Dtype) -> std::result::Result<Array, Excepti
     }
 }
 
-type Unary = dyn FnMut(&Array) -> std::result::Result<Array, Exception>;
-type Binary = dyn for<'a> FnMut((&'a Array, &'a Array)) -> std::result::Result<Array, Exception>;
-type Ternary =
+/// A compiled function of one array.
+pub type Unary = dyn FnMut(&Array) -> std::result::Result<Array, Exception>;
+/// A compiled function of two arrays.
+pub type Binary =
+    dyn for<'a> FnMut((&'a Array, &'a Array)) -> std::result::Result<Array, Exception>;
+/// A compiled function of three arrays.
+pub type Ternary =
     dyn for<'a> FnMut((&'a Array, &'a Array, &'a Array)) -> std::result::Result<Array, Exception>;
+/// A compiled function of any number of arrays to any number of arrays.
+pub type Many = dyn for<'a> FnMut(&'a [Array]) -> std::result::Result<Vec<Array>, Exception>;
 
-/// Call `$f` compiled shapeless, reusing one compiled closure per thread and
-/// stream. A new `compile` per call would retrace the graph on every call,
-/// because dropping a compiled closure erases its trace.
+/// Call `$f` compiled, one compiled closure per thread and stream.
+///
+/// The `mlx.nn` activations reuse theirs the same way: a new `compile` per
+/// call would retrace the graph on every call, because dropping a compiled
+/// closure erases its trace.
+///
+/// `$signature` is one of [`Unary`], [`Binary`], [`Ternary`] and [`Many`].
+/// With `shapeless` set, one trace serves every shape: only for graphs of
+/// elementwise ops. Without it, MLX traces once per input shape and keeps each
+/// trace, which a graph with a slice, a reshape or a concatenation needs.
+/// Never compile a projection: [`RowStable`] is read while the graph is built,
+/// so a trace would keep the mode it was traced in.
+#[macro_export]
 macro_rules! cached_compile {
-    ($signature:ty, $f:expr, $args:expr) => {{
+    ($signature:ty, $f:expr, $args:expr) => {
+        $crate::cached_compile!($signature, $f, $args, true)
+    };
+    ($signature:ty, $f:expr, $args:expr, $shapeless:expr) => {{
         thread_local! {
-            static CACHE: RefCell<Option<(Stream, Box<$signature>)>> = const { RefCell::new(None) };
+            static CACHE: ::std::cell::RefCell<
+                ::std::option::Option<($crate::mlx_rs::Stream, ::std::boxed::Box<$signature>)>,
+            > = const { ::std::cell::RefCell::new(None) };
         }
-        let stream = Stream::thread_local_or_default();
+        let stream = $crate::mlx_rs::Stream::thread_local_or_default();
         CACHE.with_borrow_mut(|cached| {
             if cached
                 .as_ref()
@@ -115,7 +133,14 @@ macro_rules! cached_compile {
             {
                 *cached = None;
             }
-            let (_, compiled) = cached.get_or_insert_with(|| (stream, Box::new(compile($f, true))));
+            let (_, compiled) = cached.get_or_insert_with(|| {
+                (
+                    stream,
+                    ::std::boxed::Box::new($crate::mlx_rs::transforms::compile::compile(
+                        $f, $shapeless,
+                    )),
+                )
+            });
             compiled($args)
         })
     }};
