@@ -314,7 +314,10 @@ arguments. `stock.env` turns both sides' lanes off (`MTPLX_GDN_WIDE_RECURRENCE`
 and `MTPLX_GDN_CHUNKED_WY_NAX` for Python, `MTPLX_QWEN4_GDN_WY_NAX` and
 `MTPLX_QWEN4_GDN_WIDE` for the port); `gdn-recurrence.env` turns them on again.
 The port's switches are independent of each other, where Python's `wide`
-switch also turns WY-NAX off.
+switch also turns WY-NAX off. The port's `wide` is off by default, where
+Python serves it: it has not passed the noise-floor gate past the first chunk
+(plan, phase 5 items 1 and 2), so the port's default runs WY-NAX alone and
+`gdn-recurrence.env` sets `MTPLX_QWEN4_GDN_WIDE=1` for Python's lanes arm.
 
 Kernel level: the port's outputs are Python's bits on recorded inputs. Record
 them on an M5 (no model, no lock; not during another holder's timing run),

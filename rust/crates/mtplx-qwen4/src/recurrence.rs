@@ -21,9 +21,12 @@
 //! geometry on the stock kernel for the process. [`warm_up`] makes WY-NAX's check
 //! at load, as Python's prefill warm-up does.
 //!
-//! `MTPLX_QWEN4_GDN_WY_NAX=0` and `MTPLX_QWEN4_GDN_WIDE=0` turn a lane off
-//! (each only its own, where Python's `wide` switch also takes WY-NAX away);
-//! both are on by default on a tensor-unit GPU and off elsewhere.
+//! `MTPLX_QWEN4_GDN_WY_NAX=0` turns the chunked-WY lane off and
+//! `MTPLX_QWEN4_GDN_WIDE=1` turns `wide` on, each only its own, where Python's
+//! `wide` switch also takes WY-NAX away. On a tensor-unit GPU the chunked-WY
+//! lane is on by default, as in Python. `wide` is off by default, where Python
+//! serves it, until it passes the port's noise-floor gate past the first chunk
+//! (plan, phase 5 items 1 and 2). Neither lane runs on other GPUs.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -51,6 +54,14 @@ pub const WY_NAX_SWITCH: &str = "MTPLX_QWEN4_GDN_WY_NAX";
 
 /// The switch of the `wide` lane.
 pub const WIDE_SWITCH: &str = "MTPLX_QWEN4_GDN_WIDE";
+
+/// Whether the chunked-WY lane serves with its switch unset: yes, as in Python.
+const WY_NAX_DEFAULT: bool = true;
+
+/// Whether `wide` serves with its switch unset: no, where Python serves it,
+/// until it passes the noise-floor gate past the first chunk (plan, phase 5
+/// items 1 and 2).
+const WIDE_DEFAULT: bool = false;
 
 /// Rows of a lane's first-use comparison with the stock kernel (`_CHECK_ROWS`).
 const CHECK_ROWS: i32 = 128;
@@ -146,6 +157,13 @@ pub(crate) fn run(step: &Step<'_>, prefill: bool) -> Result<(Array, Array)> {
     } else {
         Allowed::NONE
     };
+    dispatch(step, prefill, allowed)
+}
+
+/// [`run`] once the lanes `allowed` are decided: the first of them that
+/// serves the forward, or the stock kernel.
+fn dispatch(step: &Step<'_>, prefill: bool, allowed: Allowed) -> Result<(Array, Array)> {
+    let rows = step.keys.shape().get(1).copied().unwrap_or(0);
     for lane in candidates(rows, prefill, allowed) {
         if let Some(out) = serve(lane, step) {
             count(lane, |stats| &mut stats.calls);
@@ -179,8 +197,9 @@ impl Allowed {
     fn from_env() -> Self {
         let units = mtplx_mlx::tensor_units();
         Self {
-            wy_nax: units && switch_on(std::env::var(WY_NAX_SWITCH).ok().as_deref()),
-            wide: units && switch_on(std::env::var(WIDE_SWITCH).ok().as_deref()),
+            wy_nax: units
+                && switch_on(std::env::var(WY_NAX_SWITCH).ok().as_deref(), WY_NAX_DEFAULT),
+            wide: units && switch_on(std::env::var(WIDE_SWITCH).ok().as_deref(), WIDE_DEFAULT),
         }
     }
 
@@ -192,10 +211,11 @@ impl Allowed {
     }
 }
 
-/// Whether a switch is on: unset, empty or anything but `0`, `false`, `no`,
-/// `off` or `disabled` (any case), as Python reads its switches.
-fn switch_on(raw: Option<&str>) -> bool {
-    raw.is_none_or(|raw| {
+/// Whether a switch is on: `default` when unset; when set, empty or anything
+/// but `0`, `false`, `no`, `off` or `disabled` (any case), as Python reads its
+/// switches.
+fn switch_on(raw: Option<&str>, default: bool) -> bool {
+    raw.map_or(default, |raw| {
         !matches!(
             raw.trim().to_lowercase().as_str(),
             "0" | "false" | "no" | "off" | "disabled"
@@ -930,9 +950,10 @@ mod tests {
     use sha2::{Digest, Sha256};
 
     use super::{
-        Allowed, Geometry, Key, Lane, LaneInputs, Spec, Step, VERDICTS, Verdict, WIDE, WY_CHUNK,
-        WY_NAX_PRECOMPUTE, WY_NAX_SCAN, candidates, key_of, py_sci, run, stats, switch_on, warm_up,
-        wide, wy_nax_precompute, wy_nax_scan,
+        Allowed, Geometry, Key, Lane, LaneInputs, Spec, Step, VERDICTS, Verdict, WIDE,
+        WIDE_DEFAULT, WY_CHUNK, WY_NAX_DEFAULT, WY_NAX_PRECOMPUTE, WY_NAX_SCAN, candidates,
+        dispatch, key_of, py_sci, run, stats, switch_on, warm_up, wide, wy_nax_precompute,
+        wy_nax_scan,
     };
     use crate::Result;
 
@@ -942,6 +963,12 @@ mod tests {
         key_dim: 128,
         value_heads: 32,
         value_dim: 128,
+    };
+
+    /// Both lanes allowed, whatever the switches' defaults.
+    const BOTH: Allowed = Allowed {
+        wy_nax: true,
+        wide: true,
     };
 
     /// `rust/tools/parity/gdn-recurrence-ref.json`, written by
@@ -1280,9 +1307,9 @@ mod tests {
         Ok(())
     }
 
-    /// The dispatch serves each prefill width with the lane production uses
-    /// there, Python's bits included, and a capturing forward with the stock
-    /// kernel.
+    /// With both lanes allowed, the dispatch serves each prefill width with
+    /// the lane Python's production uses there, Python's bits included, and a
+    /// capturing forward with the stock kernel.
     #[test]
     fn the_dispatch_serves_production_lanes() -> Result<()> {
         if !mtplx_mlx::tensor_units() {
@@ -1298,7 +1325,7 @@ mod tests {
         let before = stats();
         let ragged = find("wy-ragged");
         let x = Case::draw(ragged)?;
-        let (y, state) = run(&x.step(), true)?;
+        let (y, state) = dispatch(&x.step(), true, BOTH)?;
         assert_digests(
             &x.name,
             "dispatch",
@@ -1307,7 +1334,7 @@ mod tests {
         );
         let narrow = find("wide-200");
         let x = Case::draw(narrow)?;
-        let (y, state) = run(&x.step(), true)?;
+        let (y, state) = dispatch(&x.step(), true, BOTH)?;
         assert_digests(
             &x.name,
             "dispatch",
@@ -1355,7 +1382,7 @@ mod tests {
     /// and counts the fallback.
     #[test]
     fn a_failed_check_hands_the_forward_on() -> Result<()> {
-        if !mtplx_mlx::tensor_units() || !Allowed::from_env().wy_nax {
+        if !mtplx_mlx::tensor_units() {
             return Ok(());
         }
         let reference = reference();
@@ -1382,31 +1409,39 @@ mod tests {
             )
         });
         let before = stats();
-        let (y, state) = run(&x.step(), true)?;
+        let (y, state) = dispatch(&x.step(), true, BOTH)?;
         let after = stats();
         VERDICTS.with_borrow_mut(|verdicts| verdicts.remove(&key));
         assert_eq!(after.wy_nax.fallbacks - before.wy_nax.fallbacks, 1);
         assert_eq!(after.wy_nax.calls, before.wy_nax.calls);
-        if Allowed::from_env().wide {
-            assert_digests(
-                &x.name,
-                "fallback",
-                &case["wide"],
-                &[("y", &y), ("state_out", &state)],
-            );
-        }
+        assert_digests(
+            &x.name,
+            "fallback",
+            &case["wide"],
+            &[("y", &y), ("state_out", &state)],
+        );
         Ok(())
     }
 
     #[test]
     fn switches_read_pythons_words() {
-        assert!(switch_on(None));
-        for on in ["", "1", "true", "on", "yes", " 2 "] {
-            assert!(switch_on(Some(on)), "{on:?}");
+        for default in [true, false] {
+            assert_eq!(switch_on(None, default), default);
+            for on in ["", "1", "true", "on", "yes", " 2 "] {
+                assert!(switch_on(Some(on), default), "{on:?}");
+            }
+            for off in ["0", "false", "No", " off ", "DISABLED"] {
+                assert!(!switch_on(Some(off), default), "{off:?}");
+            }
         }
-        for off in ["0", "false", "No", " off ", "DISABLED"] {
-            assert!(!switch_on(Some(off)), "{off:?}");
-        }
+        assert!(
+            switch_on(None, WY_NAX_DEFAULT),
+            "the chunked-WY lane is on by default"
+        );
+        assert!(
+            !switch_on(None, WIDE_DEFAULT),
+            "`wide` is off until it passes the noise-floor gate"
+        );
     }
 
     #[test]
