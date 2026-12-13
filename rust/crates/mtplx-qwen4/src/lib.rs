@@ -20,6 +20,7 @@ pub mod ple;
 pub mod qsa;
 pub mod qsa_lanes;
 pub mod qsa_sparse;
+pub mod recurrence;
 pub mod weights;
 
 pub use block::{BlockSpec, DraftRing};
