@@ -20,6 +20,7 @@ mod http;
 mod info;
 mod logprobs;
 mod messages;
+pub mod origin;
 mod responses;
 mod retrieval;
 pub mod session;
