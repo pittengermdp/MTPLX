@@ -30,7 +30,7 @@ use mtplx_mlx::mlx_rs::fast::{
 use mtplx_mlx::mlx_rs::ops::indexing::IndexOp;
 use mtplx_mlx::mlx_rs::ops::{concatenate, zeros_dtype};
 use mtplx_mlx::mlx_rs::{Array, Dtype};
-use mtplx_mlx::narrow;
+use mtplx_mlx::{narrow, tensor_units};
 
 use crate::{Error, Result};
 
@@ -195,54 +195,6 @@ fn switch_on(raw: Option<&str>) -> bool {
             "0" | "false" | "no" | "off"
         )
     })
-}
-
-/// `nax_detect.nax_available()`: an Apple GPU of generation 17 (M5) or later
-/// on macOS 26.2 or later, unless `MTPLX_FORCE_GPU_FAMILY_FALLBACK=1`
-/// rehearses one without. The port reads the chip's name (`Apple M5 Max`) for
-/// the GPU generation; MLX's own rule reads the device's `architecture`
-/// (`applegpu_g17s`, from `Device::info`), which the shared detector the
-/// phase 5 tracks are converging on will use.
-fn tensor_units() -> bool {
-    if std::env::var("MTPLX_FORCE_GPU_FAMILY_FALLBACK")
-        .is_ok_and(|raw| matches!(raw.trim(), "1" | "true" | "yes" | "on"))
-    {
-        return false;
-    }
-    let chip = sysctl("machdep.cpu.brand_string");
-    let macos = sysctl("kern.osproductversion");
-    chip.as_deref()
-        .and_then(m_generation)
-        .is_some_and(|m| m >= 5)
-        && macos
-            .as_deref()
-            .and_then(major_minor)
-            .is_some_and(|v| v >= (26, 2))
-}
-
-fn sysctl(name: &str) -> Option<String> {
-    let out = std::process::Command::new("/usr/sbin/sysctl")
-        .args(["-n", name])
-        .output()
-        .ok()?;
-    out.status
-        .success()
-        .then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned())
-}
-
-/// `5` for `Apple M5 Max`.
-fn m_generation(chip: &str) -> Option<u32> {
-    let rest = chip.strip_prefix("Apple M")?;
-    let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
-    digits.parse().ok()
-}
-
-/// `(26, 2)` for `26.2` or `26.2.1`.
-fn major_minor(version: &str) -> Option<(u32, u32)> {
-    let mut parts = version.trim().split('.');
-    let major = parts.next()?.parse().ok()?;
-    let minor = parts.next().map_or(Some(0), |p| p.parse().ok())?;
-    Some((major, minor))
 }
 
 /// `_qsa_large_prefill_enabled(rows, total)` with production's crossovers,
@@ -779,10 +731,9 @@ mod tests {
     use sha2::{Digest, Sha256};
 
     use super::{
-        Blocks, Dtype, Error, INDEX_DIM, INDEX_HEADS, RATIO, Result, TOPK, attend, m_generation,
-        major_minor, merge_pairs, merge_spec, narrow, pair_spec, ready, reuse_key_tiles,
-        score_chunk_rows, score_spec, scores, switch_on, takes_sparse_lane, tensor_units,
-        top_blocks, topk_spec,
+        Blocks, Dtype, Error, INDEX_DIM, INDEX_HEADS, RATIO, Result, TOPK, attend, merge_pairs,
+        merge_spec, narrow, pair_spec, ready, reuse_key_tiles, score_chunk_rows, score_spec,
+        scores, switch_on, takes_sparse_lane, tensor_units, top_blocks, topk_spec,
     };
     use crate::qsa::tests::bf16_normal;
 
@@ -952,17 +903,11 @@ mod tests {
     }
 
     #[test]
-    fn switches_and_probes_parse() {
+    fn switches_parse() {
         assert!(switch_on(None));
         assert!(switch_on(Some("1")));
         assert!(!switch_on(Some(" Off ")));
         assert!(!switch_on(Some("0")));
-        assert_eq!(m_generation("Apple M5 Max"), Some(5));
-        assert_eq!(m_generation("Apple M10"), Some(10));
-        assert_eq!(m_generation("Intel(R) Core(TM)"), None);
-        assert_eq!(major_minor("26.2"), Some((26, 2)));
-        assert_eq!(major_minor("27.2.1"), Some((27, 2)));
-        assert_eq!(major_minor("27"), Some((27, 0)));
     }
 
     /// Every kernel's output on Python's seeded inputs hashes as Python's.
