@@ -143,7 +143,12 @@ impl MtpHead {
                 true,
                 hyper,
             )?,
-            moe: SparseMoe::load(&mut weights, "layers.0.mlp", glue.has(Fusion::Moe))?,
+            moe: SparseMoe::load(
+                &mut weights,
+                "layers.0.mlp",
+                glue.has(Fusion::MoeJoin),
+                glue.has(Fusion::MoeRenorm),
+            )?,
         };
         let head = Self {
             norm_embedding: shifted(&weights.take("pre_fc_norm_embedding.weight")?)?,

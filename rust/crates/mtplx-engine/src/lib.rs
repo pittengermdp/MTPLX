@@ -40,7 +40,7 @@ use std::sync::Arc;
 
 use mtplx_mlx::mlx_rs::Array;
 use mtplx_mlx::mlx_rs::ops::indexing::IndexOp;
-use mtplx_qwen4::{Cache, Fusion, Glue, Model};
+use mtplx_qwen4::{Cache, Glue, Model};
 use serde::{Deserialize, Serialize};
 use tokenizers::Tokenizer;
 
@@ -207,16 +207,13 @@ impl Engine {
     /// Fails when the model cannot be loaded.
     pub fn load_with(pack: &Path, tokenizer: Arc<Tokenizer>) -> Result<Self> {
         // The exact decode fusions (`MTPLX_QWEN4_EXACT_HC_GLUE`, `_GDN_GLUE`,
-        // `_ATTN_GLUE`, `_MOE_GLUE`): a set switch turns its group on or off;
-        // unset, a group is on where it was measured exact and faster (an
-        // M5-class GPU and bf16 weights; not the expert group).
-        let (mut model, report) = Model::load_with(pack, |dtype| {
-            Fusion::EVERY
-                .iter()
-                .fold(Glue::measured(dtype), |glue, &fusion| {
-                    switch_set(fusion.switch()).map_or(glue, |on| glue.with(fusion, on))
-                })
-        })?;
+        // `_ATTN_GLUE`, `_MOE_JOIN_GLUE`, `_MOE_RENORM_GLUE`, and `_MOE_GLUE`
+        // for both expert pieces): a set switch turns its group on or off, a
+        // piece's own over the shared one; unset, a group is on where it was
+        // measured exact and faster (an M5-class GPU and bf16 weights; not
+        // the expert join).
+        let (mut model, report) =
+            Model::load_with(pack, |dtype| Glue::measured(dtype).switched(switch_set))?;
         // Decode steps and verifies ask for their table rows before the
         // forward gathers them; `MTPLX_QWEN4_PLE_DECODE_PREFETCH=0` turns it off.
         model.set_decode_prefetch(switch_on("MTPLX_QWEN4_PLE_DECODE_PREFETCH"));
