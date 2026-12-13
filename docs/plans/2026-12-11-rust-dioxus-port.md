@@ -583,7 +583,24 @@ own switch.
    repeats. A 22.5K run under a 56 GB cap drifted from 7.7 to 10.6 s across repeats
    whichever arm ran, so it is not used for time.
 
-   Whether to turn it on by default is the user's call.
+   Whether to turn it on by default is the user's call. It stays off: as measured, the
+   2K case's top-1 agreement on the dense first chunk is 62 of 64 (96.9%), under the
+   98.5% that the first-chunk rule of "The KL gate past the first chunk" asks.
+
+   On its merge into `feat/rust-dioxus-port` (`04a5ec22`, with `chore/rust-port-mlx-rpath`
+   at `d28d3e1d` as `025c6b4d`; MP-M5, Quality pack, 2026-12-13 07:20–07:24, production
+   idle, one test copy, `MTPLX_GPU_KEEPALIVE=0 MTPLX_WIRED_LIMIT_BYTES=1`, the
+   engine-handle runs also with `MTPLX_MEMORY_LIMIT_BYTES=56000000000`):
+   - `attend` keeps row-stable's grouped arm first and takes this arm after it;
+   - fmt, pedantic clippy and 307 workspace tests pass;
+   - `env -i mtplx-rs --help` starts, its rpath pointing at mlx-sys's library directory;
+   - with `tools/parity/stock.env` sourced, parity is identical on the long cases and the
+     short ones in one-token, MTP3 (acceptance 40.0%) and block-8 (24.7%) decoding;
+   - concurrency on the full mixed set, 22.5K included, gave every request its solo
+     tokens in one-token and MTP3 decoding and with the session bank;
+   - a streamed 22.5K-token chat completed in all six runs (first token 7.5–8.2 s cold,
+     0.04–0.06 s on the bank's warm repeat);
+   - the live contract matched 30 of 30 and the admin check passed 7 of 7.
 
 10. **Exact decode fusions (`all+`, study §5 rows 5–8, with row 11's compiled router).**
     Plain mlx-rs rewrites with no custom kernel, which cut the stock step's launches by
