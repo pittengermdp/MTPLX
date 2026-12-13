@@ -23,9 +23,10 @@
 //!   bf16 and f32 carry exactly; it is not used for an fp16 pack (subnormals).
 //!
 //! Each fusion group ([`Fusion`]) has its own switch, read once at load into a
-//! [`Glue`]. A group whose switch is unset is on only where it was measured
-//! exact and faster: a GPU with tensor units (M5 class) and bf16 weights, and
-//! not the expert group, which is exact but slower there ([`Glue::measured`]).
+//! [`Glue`]; the two expert pieces also answer to a shared switch. A group
+//! whose switches are unset is on only where it was measured exact and faster:
+//! a GPU with tensor units (M5 class) and bf16 weights, and not the expert
+//! pieces, which are exact but slower there ([`Glue::measured`]).
 
 use std::fmt;
 
@@ -56,25 +57,46 @@ pub enum Fusion {
     /// applied before the head merge, and q, k and v joined. Switch
     /// `MTPLX_QWEN4_EXACT_ATTN_GLUE`.
     Attention,
-    /// Experts (row 11 and section 6): the router's renorm compiled and the
-    /// router, shared gate and shared up projections joined. Switch
-    /// `MTPLX_QWEN4_EXACT_MOE_GLUE`.
-    Moe,
+    /// The expert inputs (section 6's `all+`): the router, shared gate and
+    /// shared up projections joined. Switch `MTPLX_QWEN4_EXACT_MOE_JOIN_GLUE`.
+    MoeJoin,
+    /// The expert renorm (row 11): the router's top-k renorm compiled.
+    /// Switch `MTPLX_QWEN4_EXACT_MOE_RENORM_GLUE`.
+    MoeRenorm,
 }
 
 impl Fusion {
     /// Every group, in switch order.
-    pub const EVERY: [Self; 4] = [Self::Hyper, Self::Gdn, Self::Attention, Self::Moe];
+    pub const EVERY: [Self; 5] = [
+        Self::Hyper,
+        Self::Gdn,
+        Self::Attention,
+        Self::MoeJoin,
+        Self::MoeRenorm,
+    ];
 
     /// The environment switch that turns the group on (`1`) or off (`0`,
-    /// `false`, `no` or `off`); unset, [`Glue::measured`] decides.
+    /// `false`, `no` or `off`); unset, its [`Fusion::group_switch`] decides,
+    /// and with that unset too, [`Glue::measured`].
     #[must_use]
     pub const fn switch(self) -> &'static str {
         match self {
             Self::Hyper => "MTPLX_QWEN4_EXACT_HC_GLUE",
             Self::Gdn => "MTPLX_QWEN4_EXACT_GDN_GLUE",
             Self::Attention => "MTPLX_QWEN4_EXACT_ATTN_GLUE",
-            Self::Moe => "MTPLX_QWEN4_EXACT_MOE_GLUE",
+            Self::MoeJoin => "MTPLX_QWEN4_EXACT_MOE_JOIN_GLUE",
+            Self::MoeRenorm => "MTPLX_QWEN4_EXACT_MOE_RENORM_GLUE",
+        }
+    }
+
+    /// The switch shared with other groups, read when the group's own
+    /// [`Fusion::switch`] is unset: `MTPLX_QWEN4_EXACT_MOE_GLUE` for both
+    /// expert pieces, the switch they had as one group.
+    #[must_use]
+    pub const fn group_switch(self) -> Option<&'static str> {
+        match self {
+            Self::MoeJoin | Self::MoeRenorm => Some("MTPLX_QWEN4_EXACT_MOE_GLUE"),
+            Self::Hyper | Self::Gdn | Self::Attention => None,
         }
     }
 
@@ -85,7 +107,8 @@ impl Fusion {
             Self::Hyper => "hc",
             Self::Gdn => "gdn",
             Self::Attention => "attn",
-            Self::Moe => "moe",
+            Self::MoeJoin => "moe-join",
+            Self::MoeRenorm => "moe-renorm",
         }
     }
 
@@ -94,7 +117,8 @@ impl Fusion {
             Self::Hyper => 0,
             Self::Gdn => 1,
             Self::Attention => 2,
-            Self::Moe => 3,
+            Self::MoeJoin => 3,
+            Self::MoeRenorm => 4,
         }
     }
 }
@@ -104,15 +128,15 @@ impl Fusion {
 /// tensors and spelling.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Glue {
-    on: [bool; 4],
+    on: [bool; 5],
 }
 
 impl Glue {
     /// Every fusion on.
-    pub const ALL: Self = Self { on: [true; 4] };
+    pub const ALL: Self = Self { on: [true; 5] };
 
     /// Every fusion off: the stock path.
-    pub const STOCK: Self = Self { on: [false; 4] };
+    pub const STOCK: Self = Self { on: [false; 5] };
 
     /// This set with `fusion` turned on or off.
     #[must_use]
@@ -126,17 +150,31 @@ impl Glue {
     pub const fn has(self, fusion: Fusion) -> bool {
         self.on[fusion.index()]
     }
+
+    /// This set with the switches `read` reports (`Some(on)` for a set
+    /// switch, `None` for an unset one): a group's own [`Fusion::switch`]
+    /// wins, then its [`Fusion::group_switch`], and a group with neither set
+    /// keeps its value here.
+    #[must_use]
+    pub fn switched(self, read: impl Fn(&str) -> Option<bool>) -> Self {
+        Fusion::EVERY.iter().fold(self, |glue, &fusion| {
+            read(fusion.switch())
+                .or_else(|| fusion.group_switch().and_then(&read))
+                .map_or(glue, |on| glue.with(fusion, on))
+        })
+    }
 }
 
 impl Glue {
     /// The fusions measured bit-identical and faster for weights of `dtype`
     /// on this Mac, each group's default: on a GPU with tensor units (M5
-    /// class) and bf16 weights every group but the experts', none elsewhere.
+    /// class) and bf16 weights every group but the two expert pieces, none
+    /// elsewhere.
     ///
-    /// The expert group is exact there too, but slower: on an M5 with the
-    /// Quality pack, every group on but the experts' decoded 1.0–2.1% faster
-    /// than all four (four rounds, ctx 1K and 8K; port plan, phase 5 item
-    /// 10). Its switch still turns it on.
+    /// The expert pieces are exact there too, but slower together: on an M5
+    /// with the Quality pack, every group on but the experts' decoded 1.0–2.1%
+    /// faster than all of them (four rounds, ctx 1K and 8K; port plan, phase
+    /// 5 item 10). Their switches still turn them on.
     ///
     /// The study measured identity per (GPU, dtype, rows) (section 3): on M2
     /// the GDN input join differs at 6–32 rows, and in fp16 the 1/4 fold and
@@ -147,7 +185,9 @@ impl Glue {
     #[must_use]
     pub fn measured(dtype: Dtype) -> Self {
         if dtype == Dtype::Bfloat16 && tensor_unit_hardware() {
-            Self::ALL.with(Fusion::Moe, false)
+            Self::ALL
+                .with(Fusion::MoeJoin, false)
+                .with(Fusion::MoeRenorm, false)
         } else {
             Self::STOCK
         }
@@ -620,14 +660,53 @@ pub(crate) mod tests {
             assert_eq!(Glue::measured(dtype), Glue::STOCK);
         }
         let bf16 = Glue::measured(Dtype::Bfloat16);
-        assert!(bf16 == Glue::ALL.with(Fusion::Moe, false) || bf16 == Glue::STOCK);
-        assert!(!bf16.has(Fusion::Moe));
+        let tensor_units = Glue::ALL
+            .with(Fusion::MoeJoin, false)
+            .with(Fusion::MoeRenorm, false);
+        assert!(bf16 == tensor_units || bf16 == Glue::STOCK);
         assert_eq!(Glue::STOCK.to_string(), "none");
-        assert_eq!(Glue::ALL.to_string(), "hc gdn attn moe");
+        assert_eq!(Glue::ALL.to_string(), "hc gdn attn moe-join moe-renorm");
         assert_eq!(
             Glue::STOCK.with(Fusion::Attention, true).to_string(),
             "attn"
         );
+    }
+
+    /// Every group has a switch of its own; the expert pieces also share the
+    /// expert group's old switch, which their own switches override.
+    #[test]
+    fn piece_switches_override_the_shared_switch() {
+        const SHARED: &str = "MTPLX_QWEN4_EXACT_MOE_GLUE";
+        let mut names: Vec<&str> = Fusion::EVERY.iter().map(|fusion| fusion.switch()).collect();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), Fusion::EVERY.len());
+        let (join, renorm) = (Fusion::MoeJoin, Fusion::MoeRenorm);
+        assert_eq!(join.group_switch(), Some(SHARED));
+        assert_eq!(renorm.group_switch(), Some(SHARED));
+        let set = |switches: &'static [(&'static str, bool)]| {
+            move |name: &str| {
+                switches
+                    .iter()
+                    .find(|&&(switch, _)| switch == name)
+                    .map(|&(_, on)| on)
+            }
+        };
+        let base = Glue::ALL.with(join, false).with(renorm, false);
+        assert_eq!(base.switched(set(&[])), base);
+        assert_eq!(base.switched(set(&[(SHARED, true)])), Glue::ALL);
+        assert_eq!(Glue::ALL.switched(set(&[(SHARED, false)])), base);
+        let renorm_only = base.switched(set(&[
+            (SHARED, false),
+            ("MTPLX_QWEN4_EXACT_MOE_RENORM_GLUE", true),
+        ]));
+        assert_eq!(renorm_only, base.with(renorm, true));
+        let join_only = Glue::STOCK.switched(set(&[("MTPLX_QWEN4_EXACT_MOE_JOIN_GLUE", true)]));
+        assert_eq!(join_only, Glue::STOCK.with(join, true));
+        assert_eq!(join_only.to_string(), "moe-join");
+        let no_hc =
+            Glue::ALL.switched(set(&[("MTPLX_QWEN4_EXACT_HC_GLUE", false), (SHARED, true)]));
+        assert_eq!(no_hc, Glue::ALL.with(Fusion::Hyper, false));
     }
 
     #[test]

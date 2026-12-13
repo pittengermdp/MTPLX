@@ -266,7 +266,12 @@ impl Model {
                     true,
                     glue.has(Fusion::Hyper),
                 )?,
-                moe: SparseMoe::load(&mut weights, &format!("{base}.mlp"), glue.has(Fusion::Moe))?,
+                moe: SparseMoe::load(
+                    &mut weights,
+                    &format!("{base}.mlp"),
+                    glue.has(Fusion::MoeJoin),
+                    glue.has(Fusion::MoeRenorm),
+                )?,
             });
         }
         let final_mixer = GatedResidual::load(
