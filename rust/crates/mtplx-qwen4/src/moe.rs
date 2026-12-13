@@ -6,6 +6,7 @@ use mtplx_mlx::mlx_rs::ops::indexing::{IndexOp, take_along_axis, take_axis};
 use mtplx_mlx::mlx_rs::ops::{argpartition_axis, argsort_axis, sigmoid, softmax_axis, sum_axis};
 use mtplx_mlx::{QuantizedLinear, QuantizedSwitch, RowStable, swiglu};
 
+use crate::glue::{self, Projections};
 use crate::weights::Weights;
 use crate::{Error, Result};
 
@@ -15,32 +16,38 @@ const SORT_MIN_ROUTES: usize = 64;
 /// One mixture-of-experts block: a router, 256 routed experts and a gated
 /// shared expert.
 pub struct SparseMoe {
-    gate: QuantizedLinear,
+    /// The router (`gate`), `shared_expert.gate_proj` and
+    /// `shared_expert.up_proj`, joined under the expert glue.
+    inputs: Projections<QuantizedLinear>,
+    /// Whether the router's renorm runs compiled.
+    glue: bool,
     gate_proj: QuantizedSwitch,
     up_proj: QuantizedSwitch,
     down_proj: QuantizedSwitch,
-    shared_gate_proj: QuantizedLinear,
-    shared_up_proj: QuantizedLinear,
     shared_down_proj: QuantizedLinear,
     shared_expert_gate: QuantizedLinear,
     top_k: i32,
 }
 
 impl SparseMoe {
-    /// Take the weights of the expert block at `module` (`model.layers.N.mlp`).
+    /// Take the weights of the expert block at `module` (`model.layers.N.mlp`),
+    /// laid out for the exact glue when `glue` is set.
     ///
     /// # Errors
     ///
     /// Fails when a tensor is missing.
-    pub fn load(weights: &mut Weights, module: &str) -> Result<Self> {
+    pub fn load(weights: &mut Weights, module: &str, glue: bool) -> Result<Self> {
         let top_k = weights.config().text.num_experts_per_tok;
+        let inputs = ["gate", "shared_expert.gate_proj", "shared_expert.up_proj"]
+            .iter()
+            .map(|part| weights.quantized(&format!("{module}.{part}")))
+            .collect::<Result<Vec<_>>>()?;
         Ok(Self {
-            gate: weights.quantized(&format!("{module}.gate"))?,
+            inputs: Projections::new(inputs, glue)?,
+            glue,
             gate_proj: weights.quantized_switch(&format!("{module}.switch_mlp.gate_proj"))?,
             up_proj: weights.quantized_switch(&format!("{module}.switch_mlp.up_proj"))?,
             down_proj: weights.quantized_switch(&format!("{module}.switch_mlp.down_proj"))?,
-            shared_gate_proj: weights.quantized(&format!("{module}.shared_expert.gate_proj"))?,
-            shared_up_proj: weights.quantized(&format!("{module}.shared_expert.up_proj"))?,
             shared_down_proj: weights.quantized(&format!("{module}.shared_expert.down_proj"))?,
             shared_expert_gate: weights.quantized(&format!("{module}.shared_expert_gate"))?,
             top_k,
@@ -69,21 +76,26 @@ impl SparseMoe {
         x: &Array,
         observe: &mut dyn FnMut(&str, &Array),
     ) -> Result<Array> {
-        let router_logits = self.gate.forward(x)?;
+        let [router_logits, shared_gate_proj, shared_up_proj] =
+            <[Array; 3]>::try_from(self.inputs.forward(x)?)
+                .map_err(|parts| Error::Config(format!("{} expert projections", parts.len())))?;
         observe("router", &router_logits);
         let gates = softmax_axis(router_logits, -1, true)?;
         let k = self.top_k;
         let inds = argpartition_axis(&gates, -k, -1)?.index((.., .., -k..));
         observe("inds", &inds);
-        let scores = take_along_axis(&gates, &inds, -1)?;
-        let scores = scores.divide(sum_axis(&scores, -1, true)?)?;
+        let scores = if self.glue && glue::traced(&gates) {
+            glue::router_scores(&gates, &inds)?
+        } else {
+            let scores = take_along_axis(&gates, &inds, -1)?;
+            scores.divide(sum_axis(&scores, -1, true)?)?
+        };
         let routed = self.switch_glu(x, &inds)?;
         observe("routed", &routed);
         let routed = sum_axis(routed.multiply(scores.expand_dims(-1)?)?, -2, false)?;
-        let shared = self.shared_down_proj.forward(&swiglu(
-            &self.shared_gate_proj.forward(x)?,
-            &self.shared_up_proj.forward(x)?,
-        )?)?;
+        let shared = self
+            .shared_down_proj
+            .forward(&swiglu(&shared_gate_proj, &shared_up_proj)?)?;
         observe("shared_mlp", &shared);
         let shared_gate = self.shared_expert_gate.forward(x)?;
         observe("shared_gate", &shared_gate);
@@ -130,5 +142,69 @@ impl SparseMoe {
         let mut unflat = shape;
         unflat.extend_from_slice(&out.shape()[1..]);
         Ok(out.reshape(&unflat)?.squeeze_axes(&[-2])?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SparseMoe;
+    use crate::Result;
+    use crate::glue::Projections;
+    use crate::glue::tests::{HIDDEN, each_call, quantized, same_bits, switch};
+    use crate::qsa::tests::bf16_normal;
+
+    /// An expert block with the Quality pack's router (256 experts, top 8)
+    /// and shared expert (512 wide), random weights; its routed experts are
+    /// 64 wide instead of 512, which no fusion touches. The same weights for
+    /// any `glue`.
+    fn quality(glue: bool) -> Result<SparseMoe> {
+        let inputs = [256, 512, 512]
+            .into_iter()
+            .zip(700u64..)
+            .map(|(width, seed)| quantized(width, HIDDEN, seed))
+            .collect::<Result<Vec<_>>>()?;
+        Ok(SparseMoe {
+            inputs: Projections::new(inputs, glue)?,
+            glue,
+            gate_proj: switch(256, 64, HIDDEN, 703)?,
+            up_proj: switch(256, 64, HIDDEN, 704)?,
+            down_proj: switch(256, HIDDEN, 64, 705)?,
+            shared_down_proj: quantized(HIDDEN, 512, 706)?,
+            shared_expert_gate: quantized(1, HIDDEN, 707)?,
+            top_k: 8,
+        })
+    }
+
+    /// The glued block (router and shared inputs joined, the renorm
+    /// compiled) gives the stock block's output bit for bit, and routes to
+    /// the same experts.
+    #[test]
+    fn glued_block_equals_the_stock_block() -> Result<()> {
+        let (stock, glued) = (quality(false)?, quality(true)?);
+        each_call(|batch, rows, seed| {
+            let x = bf16_normal(&[batch, rows, HIDDEN], seed)?;
+            let mut want_inds = None;
+            let want = stock.forward_observed(&x, &mut |name, array| {
+                if name == "inds" {
+                    want_inds = Some(array.clone());
+                }
+            })?;
+            let mut got_inds = None;
+            let got = glued.forward_observed(&x, &mut |name, array| {
+                if name == "inds" {
+                    got_inds = Some(array.clone());
+                }
+            })?;
+            let (Some(want_inds), Some(got_inds)) = (want_inds, got_inds) else {
+                panic!("no router choice observed");
+            };
+            assert!(same_bits(&got_inds, &want_inds)?, "experts {batch}x{rows}");
+            assert!(
+                same_bits(&got, &want)?,
+                "{batch}x{rows}, row-stable {}",
+                mtplx_mlx::RowStable::active()
+            );
+            Ok(())
+        })
     }
 }

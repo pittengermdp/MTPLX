@@ -4,16 +4,17 @@
 use std::path::Path;
 
 use mtplx_mlx::QuantizedLinear;
-use mtplx_mlx::mlx_rs::Array;
 use mtplx_mlx::mlx_rs::ops::indexing::{IndexOp, take_axis};
 use mtplx_mlx::mlx_rs::ops::{DequantizeOptions, concatenate, dequantize, tile};
 use mtplx_mlx::mlx_rs::transforms::{async_eval, eval};
+use mtplx_mlx::mlx_rs::{Array, Dtype};
 
 use crate::attention::{Attention, KvCache, Rope};
 use crate::block::{BlockDrafter, DraftRing};
 use crate::config::{Config, LayerType};
 use crate::gdn::{GatedDeltaNet, GdnCache};
-use crate::hyper::{GatedResidual, residual_write};
+use crate::glue::{Fusion, Glue};
+use crate::hyper::GatedResidual;
 use crate::moe::SparseMoe;
 use crate::mtp::{MtpCache, MtpHead};
 use crate::ple::{NgramTable, Ple, PleCache};
@@ -174,6 +175,8 @@ pub struct Model {
     /// Whether a short forward advises its table rows first
     /// ([`Model::set_decode_prefetch`]).
     decode_prefetch: bool,
+    /// The exact fusions the model was laid out for, kept for the MTP head.
+    glue: Glue,
 }
 
 /// The caches one forward reads and writes: one sequence's, or one new row
@@ -196,13 +199,25 @@ pub struct LoadReport {
 }
 
 impl Model {
-    /// Load the text model of the pack at `pack`.
+    /// Load the text model of the pack at `pack` with the exact fusions
+    /// measured for its weights on this Mac ([`Glue::measured`]).
     ///
     /// # Errors
     ///
     /// Fails when the config or a tensor is missing, or for an architecture
     /// phase 1 does not serve.
     pub fn load(pack: &Path) -> Result<(Self, LoadReport)> {
+        Self::load_with(pack, Glue::measured)
+    }
+
+    /// Load the text model of the pack at `pack`, laid out for the exact
+    /// fusions `glue` picks from the pack's weight dtype (its embedding
+    /// scales'); the rest keep the stock tensors and spelling.
+    ///
+    /// # Errors
+    ///
+    /// As [`Model::load`].
+    pub fn load_with(pack: &Path, glue: impl FnOnce(Dtype) -> Glue) -> Result<(Self, LoadReport)> {
         let config = Config::read(pack)?;
         if config.text.tie_word_embeddings {
             return Err(Error::Unsupported("tied word embeddings".into()));
@@ -210,6 +225,7 @@ impl Model {
         let text = config.text.clone();
         let mut weights = Weights::load(pack, config.clone())?;
         let embed = Embedding(weights.quantized("model.embed_tokens")?);
+        let glue = glue(embed.0.scales.dtype());
         let mut layers = Vec::with_capacity(text.num_hidden_layers);
         for index in 0..text.num_hidden_layers {
             let base = format!("model.layers.{index}");
@@ -222,10 +238,13 @@ impl Model {
                 LayerType::LinearAttention => Mixer::Linear(GatedDeltaNet::load(
                     &mut weights,
                     &format!("{base}.linear_attn"),
+                    glue.has(Fusion::Gdn),
                 )?),
-                LayerType::FullAttention => {
-                    Mixer::Full(Attention::load(&mut weights, &format!("{base}.self_attn"))?)
-                }
+                LayerType::FullAttention => Mixer::Full(Attention::load(
+                    &mut weights,
+                    &format!("{base}.self_attn"),
+                    glue.has(Fusion::Attention),
+                )?),
             };
             let ple = if text.has_ple(index) {
                 Some(Ple::load(&mut weights, &format!("{base}.ple"))?)
@@ -238,23 +257,31 @@ impl Model {
                     &mut weights,
                     &format!("{base}.attn_hyper_connection"),
                     true,
+                    glue.has(Fusion::Hyper),
                 )?,
                 mixer,
                 mlp_hc: GatedResidual::load(
                     &mut weights,
                     &format!("{base}.mlp_hyper_connection"),
                     true,
+                    glue.has(Fusion::Hyper),
                 )?,
-                moe: SparseMoe::load(&mut weights, &format!("{base}.mlp"))?,
+                moe: SparseMoe::load(&mut weights, &format!("{base}.mlp"), glue.has(Fusion::Moe))?,
             });
         }
-        let final_mixer = GatedResidual::load(&mut weights, "model.hyper_connection_mixer", false)?;
+        let final_mixer = GatedResidual::load(
+            &mut weights,
+            "model.hyper_connection_mixer",
+            false,
+            glue.has(Fusion::Hyper),
+        )?;
         let lm_head = weights.quantized("lm_head")?;
         let rope = Rope::new(
             text.rope_parameters.rope_theta,
             &text.rope_parameters.rope_type,
             text.rotary_dim(),
-        )?;
+        )?
+        .tabled(glue.has(Fusion::Attention));
         let table = if layers.iter().any(|l| l.ple.is_some()) {
             Some(NgramTable::open(pack)?)
         } else {
@@ -275,6 +302,7 @@ impl Model {
                 mtp: None,
                 drafter: None,
                 decode_prefetch: true,
+                glue,
             },
             report,
         ))
@@ -289,7 +317,7 @@ impl Model {
     /// Fails when the pack has no head or its contract is one this port
     /// does not serve.
     pub fn attach_mtp(&mut self, pack: &Path) -> Result<Vec<String>> {
-        let (head, unused) = MtpHead::load(pack, self.config.clone())?;
+        let (head, unused) = MtpHead::load(pack, self.config.clone(), self.glue)?;
         self.mtp = Some(head);
         Ok(unused)
     }
@@ -611,6 +639,12 @@ impl Model {
         Ok(())
     }
 
+    /// The exact fusions the model was laid out for.
+    #[must_use]
+    pub const fn glue(&self) -> Glue {
+        self.glue
+    }
+
     /// The pack's config.
     #[must_use]
     pub fn config(&self) -> &Config {
@@ -924,12 +958,12 @@ impl Model {
         };
         observe("mixer", &block);
         let mixed = read.mixed.clone();
-        let streams = residual_write(&read.streams, &block, &read.inject)?;
+        let streams = layer.attn_hc.write(&read, &block)?;
         let read = layer.mlp_hc.read(streams)?;
         observe("moe_in", &read.mixed);
         let block = layer.moe.forward_observed(&read.mixed, observe)?;
         observe("moe", &block);
-        Ok((residual_write(&read.streams, &block, &read.inject)?, mixed))
+        Ok((layer.mlp_hc.write(&read, &block)?, mixed))
     }
 }
 

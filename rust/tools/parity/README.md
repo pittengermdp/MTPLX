@@ -17,6 +17,8 @@ does and compare the Rust port with it.
 | `compare_dumps.py` | Compares per-forward layer dumps of the two runtimes, array by array. |
 | `compare_rounds.py` | Lines up the verify rounds of two traced speculative runs and measures each against the one-token rows. |
 | `compare_verify_rows.py` | Compares each row of one verify forward's dump with the one-token forward of the same token, probe by probe. |
+| `qsa_lanes_ref.py` | Runs Python's sparse prefill lane (four Metal kernels) on seeded inputs and writes `qsa-lanes-ref.json`: each kernel's source digests and each stage's output digests, for `cargo test -p mtplx-qwen4 qsa_lanes`. Needs a tensor-unit GPU (M5), no model. |
+| `qsa-lanes-ref.json` | What `qsa_lanes_ref.py` recorded on MP-M5. |
 | `bank_reasons.py` | Runs a scripted multi-turn conversation against a server and records what its session bank did each turn (hit, miss reason, session source); `--compare` lines the Python server's record up with the Rust port's. |
 | `gdn_recurrence_ref.py` | Records Python's GDN recurrence lanes (chunked-WY on NAX and `wide`) on seeded inputs: kernel source digests and input, gate and output digests, written to `gdn-recurrence-ref.json` for `cargo test -p mtplx-qwen4 recurrence`. Needs an M5; loads no model. |
 | `gdn-recurrence.env` | Sourced after `stock.env`: turns on the GDN recurrence lanes on both sides (Python's production lanes and the port's). |
@@ -103,10 +105,18 @@ Both drafters emit only trunk argmaxes, but of rows from a multi-row verify
 forward, which MLX computes with other kernels than a one-row decode step; a
 near-tie can flip (Python's own speculative runs leave its AR output that way).
 The Rust port computes greedy verify rows row-stable (`mtplx_mlx::RowStable`):
-every projection one row at a time, attention one query row at a time and the
-experts unsorted, so each verify row is bit-identical to the one-token row and
-the output is the one-token output. `MTPLX_ROW_STABLE_GREEDY_VERIFY=0` turns it
-off, as it turns off Python's row-stable quantized projections. The Rust runs
+every row of a projection or an attention call with the one-row arithmetic and
+the experts unsorted, so each verify row is bit-identical to the one-token row
+and the output is the one-token output. Each piece runs all rows in one launch
+where it can, and one call per row otherwise: the quantized projections through
+Python's row-stable `qmv` and `qproduct` Metal kernels, the dense ones as one
+batched gemv (both proven against one-row calls per shape at first use), and
+attention in groups of query rows that MLX's vector kernel computes as it
+computes each row alone. `MTPLX_ROW_STABLE_QMV=0`, `MTPLX_ROW_STABLE_QPRODUCT=0`,
+`MTPLX_ROW_STABLE_DENSE_GEMV=0` and `MTPLX_ROW_STABLE_ATTENTION_GROUPS=0` turn
+one piece back to one call per row (`QPRODUCT=0` keeps `qmv`);
+`MTPLX_ROW_STABLE_GREEDY_VERIFY=0` turns the whole mode off, as it turns off
+Python's row-stable quantized projections. The Rust runs
 read the stock arm's AR file for prompts and stop ids, so `compare` against it
 shows where a run leaves the one-token output, and against the Python
 speculative file it also reports acceptance and tokens per second side by side.
@@ -269,6 +279,30 @@ up to `MTPLX_CONTEXT_LIMIT` tokens (default 32,768, never past the pack's
 `max_position_embeddings`). The 22K case holds about 5,600
 blocks per layer, so each query's mask reads under a tenth of the context.
 
+### The sparse prefill lane (phase 5)
+
+On a tensor-unit GPU (M5, macOS 26.2 or later) the port runs Python's sparse prefill
+lane for prefill chunks past its crossover (2,048 rows or more reaching 4,096 tokens, or
+64 rows or more with 32,768 tokens of history), the four kernels production runs.
+Python's own lane also takes 32 to 63 rows past that history with a kernel the port
+does not have; there the port keeps the oracle's mask.
+`MTPLX_QWEN4_QSA_PREFILL_ATTENTION=0` turns the lane off, and
+`MTPLX_QWEN4_QSA_PREFILL_SELECTOR=0` keeps its attention but feeds it the eager
+selection. The lane is class C against the oracle, so for the exact gate pick one pair:
+
+- the oracle on both sides: Python with `stock.env`, and the port with both switches
+  at 0 (`stock.env` sets them; the port's commands above do not source it, so source it
+  for the port's run too, or set the two switches on its command line);
+- the lane on both sides: `stock.env` then `qsa-lanes.env` for `reference.py`, against
+  the port with its default switches.
+
+The kernels are checked against Python's without a model:
+
+```bash
+PYTHONPATH=$PWD "$PY" rust/tools/parity/qsa_lanes_ref.py   # rewrites qsa-lanes-ref.json
+(cd rust && cargo test -p mtplx-qwen4 qsa_lanes)
+```
+
 ## GDN recurrence lanes (phase 5 items 1 and 2)
 
 Python's production runs two recurrence kernels on a prefill chunk with no
@@ -324,6 +358,33 @@ first-use check is logged in Python's words (WY-NAX's at load, `wide`'s on its
 first forward), for example
 `[gdn-chunked-wy-nax] on for ('mlx.core.bfloat16', ...): first 128 rows within
 1.2e-03 RMS (outputs) and 3.5e-04 (state) of the stock kernel`.
+
+## `causal` SDPA against the mask array (phase 5 item 9)
+
+`MTPLX_QWEN4_CAUSAL_SDPA=1` lets dense attention of several rows use MLX's
+`mask="causal"` (and Python's pad16 rule) instead of the boolean array, where
+`mtplx_qwen4::causal` takes it for this GPU. On M5 that changes bits, so its
+gate is a KL and greedy check against the stock arm, not identity.
+`mtplx-rs kl` runs both arms on one loaded model. Each prompt is prefilled
+twice in the engine's chunks, once per arm, each into its own cache. The stock
+arm then decodes greedily, and the causal arm is fed the stock arm's tokens.
+It reports KL(stock ‖ causal) per step over the whole vocabulary, argmax
+agreement, and the first step where the argmaxes differ, which is where a free
+causal run would leave the stock tokens. `--time-repeats N` adds each arm's
+first-token time, alternating which arm runs first. `kl` wires nothing (it sets
+MLX's wired limit to 0) and takes `MTPLX_MEMORY_LIMIT_BYTES` when it is set,
+the same for both arms; a test copy run through the engine's own caps needs
+`MTPLX_WIRED_LIMIT_BYTES=1`, since both engines read `0` as unset and wire
+their default. The greedy check for MTP and block drafting is `parity` with
+the switch on, compared against the stock references.
+
+```bash
+"$B" kl --pack "$P" --prompts "$O/py-stock.json" --max-tokens 64 --time-repeats 3 \
+    --json-out "$O/kl.json"
+MTPLX_QWEN4_CAUSAL_SDPA=1 "$B" parity --pack "$P" --reference "$O/py-stock.json" \
+    --out "$O/rs-causal.json" --max-tokens 128
+"$B" compare --reference "$O/py-stock.json" --candidate "$O/rs-causal.json"
+```
 
 ## Finding where two runs part
 

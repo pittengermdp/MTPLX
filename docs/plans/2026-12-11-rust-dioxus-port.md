@@ -56,7 +56,7 @@ Subsystem notes that shape the plan:
 | **mlx-rs 0.34.0** (mlx-sys 0.7.0 → mlx-c → MLX **v0.32.2**), from the fork below | **Chosen.** Same MLX release as the Python runtime (`mlx 0.32.2` in the runtime venv), so the same Metal kernels run the same ops: greedy parity is reachable. Covers what Qwen4 needs: `quantized_matmul`, `gather_qmm` (MoE), `fast::rms_norm/rope/sdpa`, `conv1d`, `argpartition`, `fast::metal_kernel`, `compile`, `async_eval`, safetensors I/O. Links the runtime venv's MLX wheel by default (`rust/.cargo/config.toml`); with `MLX_SYS_PREBUILT=` (empty) it builds MLX statically from source with the Metal toolchain (installed on both Macs). |
 | mlx-c directly (own bindgen) | Kept as the escape hatch: mlx-sys already is this; we add our own `extern "C"` only where mlx-rs has no wrapper. |
 | candle 0.11 (Metal backend) | Rejected. Different kernels (no parity possible), no MLX affine 8-bit group-64 format, no `gather_qmm`, no `metal_kernel` equivalent for 187K lines of MTPLX Metal. |
-| Linking the wheel's `libmlx.dylib` | **Default.** `rust/.cargo/config.toml` sets `MLX_SYS_PREBUILT` to the runtime venv's `mlx` and an rpath to its `lib/`: 16 s builds instead of about 3 min, the identical dylib and metallib Python runs, and release MLX in debug builds. A shipped app must bundle `libmlx.dylib`, `libjaccl.dylib` and `mlx.metallib`. A source build of the same tag gave bit-identical results in the mlx-rs audit. |
+| Linking the wheel's `libmlx.dylib` | **Default.** `rust/.cargo/config.toml` sets `MLX_SYS_PREBUILT` to the runtime venv's `mlx`, and `rust/crates/mlx-rpath.rs`, the build script of each crate that links MLX, adds the `lib/` mlx-sys publishes (`DEP_MLX_LIB_DIR`) to the rpath: 16 s builds instead of about 3 min, the identical dylib and metallib Python runs, and release MLX in debug builds. A shipped app must bundle `libmlx.dylib`, `libjaccl.dylib` and `mlx.metallib`. A source build of the same tag gave bit-identical results in the mlx-rs audit. |
 
 The workspace pins `pittengermdp/mlx-rs` at `341da145` (branch `mtplx/0.34-fixes`):
 tag `v0.34.0` plus five audited changes. Compiled closures retrace per scoped stream
@@ -546,8 +546,19 @@ own switch.
    between requests, where the old build's fell back to it. It changes no math.
    The wired limit is Python's rule, not a memory plan, and the set it holds is a
    process's whole working set, about 38 GiB for the Quality pack, kept while idle. A test
-   copy beside production should run with `MTPLX_GPU_KEEPALIVE=0` and
-   `MTPLX_WIRED_LIMIT_BYTES=0`, which bring back the old idle behaviour. On 2026-12-12
+   copy beside production runs with `MTPLX_GPU_KEEPALIVE=0`, which brings back the old idle
+   behaviour. A value of 0 for `MTPLX_WIRED_LIMIT_BYTES` does not turn wiring off: both
+   engines read it as no value and fall back to the default wired limit (Python's
+   `_parse_metal_memory_size_bytes`, Rust's `parse_size`), so the test copies that applied
+   the caps with `=0` until the evening of 2026-12-12 could wire up to 76.8 GiB. A Rust copy
+   runs with `MTPLX_WIRED_LIMIT_BYTES=1`, which wires nothing. A Python Qwen4 copy cannot:
+   its caps refuse a wired or memory limit below the pack's weight files plus 6 GiB
+   (`configured_cap_below_model_minimum`; 42.7 GiB for the Quality pack, 29.7 GiB for
+   Speed), so it runs with the wired limit unset and `--memory-limit` at or above that
+   floor. The floor only lets it start: for the 22.5K-token cases the Quality copy needs
+   `--memory-limit 48G`, since at 44G the block-drafter copy shed its own prefill (projected
+   46.4 GB against a 45.8 GB threshold; item 13's run, 2026-12-12). Under-wiring that family
+   collapsed decode to 8.5 tok/s (2026-08-27). On 2026-12-12
    phase 4's window saw one test copy beside MP-M5's production make production trim its
    cache (`pressure_trim`, level 4), idle, at 35–38% free memory with swap nearly full.
    The deferred live checks ran on 2026-12-12 in one window under the MP-M5 test rules
@@ -579,12 +590,101 @@ own switch.
    gave 67 against 34 ms per MTP verify round with and without the per-row calls, and 68
    against 52 ms per block-drafter round. Gate: bit-identical to one-row
    `quantized_matmul`, as Python proves at first use and the `RowStable` test checks.
-   `RowStable` also runs the hyper-connection read's dense bf16 projections, attention
-   (one query row at a time) and, at 64 routes and more, the unsorted expert call per
-   row; each needs a single-launch form with one-row numerics too, gated by
-   `compare_verify_rows.py` (every verify row bit-identical to its one-token row).
+   `RowStable` also runs the hyper-connection read's dense bf16 projections and attention
+   (one query row at a time) once per row; each needs a single-launch form with one-row
+   numerics too, gated by `compare_verify_rows.py` (every verify row bit-identical to its
+   one-token row). The experts need none: under `RowStable` they are already one unsorted
+   `gather_qmm` call at any width.
+
+   **Done on `feat/rust-port-row-stable-verify` (`cc06420d`, 2026-12-12).** Each piece has
+   its own switch, on by default, and `MTPLX_ROW_STABLE_GREEDY_VERIFY=0` still turns the
+   whole mode off.
+   - Quantized projections (`mtplx-mlx/src/row_stable.rs`): Python's row-stable `qmv` and
+     `qproduct` Metal kernels, ported through `fast::MetalKernel` from byte-identical
+     sources and built with `ensure_row_contiguous` set; the one-row `quantized_matmul`
+     calls pass `transpose` explicitly. `qproduct` serves 2–16 rows with bf16 or fp16
+     scales and `qmv` the rest (4 or 8 bits, K > 128). Each shape is proven at first use
+     against one-row calls and falls back to them on a mismatch.
+     `MTPLX_ROW_STABLE_QMV=0` restores the per-row calls; `MTPLX_ROW_STABLE_QPRODUCT=0`
+     keeps `qmv` only.
+   - Dense projections (`dense_rows.rs`): one batched gemv. A strided `[rows, 1, K]` view
+     times `W.T` broadcast to `[rows, K, N]` keeps MLX from collapsing the batch into one
+     GEMM, so every row runs the one-row gemv tiling. Proven at first use too.
+     `MTPLX_ROW_STABLE_DENSE_GEMV=0` restores the per-row calls.
+   - Attention (`mtplx-qwen4/src/attention.rs`): the rows go in groups of at most 32/GQA
+     that cross none of MLX 0.32.2's vector-SDPA key-count boundaries, each group one
+     SDPA call with every row's bool mask (a masked key adds exactly zero). Valid at
+     GQA ≥ 6 (Qwen4: 8). `MTPLX_ROW_STABLE_ATTENTION_GROUPS=0` restores per-row calls.
+
+   Gate, on MP-M5 with the Quality pack:
+   - unit tests: bit-identical to one-row calls on every verify shape at 2–16 rows (and
+     `qmv` at 17–32), bf16 and fp16, including the 248,320-row vocabulary head;
+   - `mtplx-rs parity`: identical in all 6 compares, one-token, MTP3 and block-8 on the
+     short cases and at 4K, 8K and 22K, and the one-token runs equal the stock references;
+   - `compare_verify_rows.py` on an MTP3 dump: 4 of 4 verify rows exact, 0 probes
+     differ, logits max|d| 0 (MTP7: rows 0–3 exact; rows 4–7, past the first rejected
+     draft, have no matching one-token forward);
+   - `mtplx-rs concurrency`: every request got its solo tokens, one-token, MTP3 (the 8K
+     mix; the lead's merge window runs the 22K mix) and row-stable batching with and
+     without MTP3 (40 requests, verify rounds up to 16 rows).
+
+   Speed, MP-M5 (M5 Max, 128 GB), Quality pack, 2026-12-12 23:11 to 2026-12-13 00:07,
+   production idle, test copies with `MTPLX_GPU_KEEPALIVE=0 MTPLX_WIRED_LIMIT_BYTES=1`.
+   Verify rounds from `mtplx-rs parity` on the short cases (cases 2 and 3), medians of
+   5 interleaved runs, load average 4–6:
+
+   | | `ed98b00b` | `cc06420d` | change |
+   |---|---|---|---|
+   | MTP3 verify, ms per round | 31.30 | 24.95 | −20% |
+   | MTP3, ms per token | 17.93 | 14.73 | −18% |
+   | Block-8 verify, ms per round | 48.35 | 34.00 | −30% |
+   | Block-8, ms per token | 21.25 | 15.54 | −27% |
+
+   One piece off at a time, added verify ms per round (MTP3 / block-8): quantized
+   projections per row +5.4 / not run; `qmv` only, no `qproduct` +1.0 / +3.3; dense per
+   row +0.8 / +2.8; attention per row +0.1 / +0.8. With exact verify off (stock
+   multi-row kernels, other tokens) MTP3 verifies in 22.6 ms, so exactness now costs
+   about 2.3 ms a round, against 8.7 before.
+
+   `bench_port_fixes.py` (§7), decode ms per token, medians of 5 interleaved rounds
+   (2026-12-13 00:43–00:50 and 02:24–02:58, each round started at a load average of 4.0–5.1
+   and ran at 3.6–8.1). Short: 61-token prompt, 512 tokens; long: 1,548-token prompt, 384
+   tokens. In every round each prompt's text was the same in all six variants.
+
+   | ms per token | `ed98b00b` short | `cc06420d` short | `ed98b00b` long | `cc06420d` long |
+   |---|---|---|---|---|
+   | One token (AR) | 16.33 (16.07–16.47) | 16.59 (15.94–16.75) | 16.21 (16.12–16.50) | 16.42 (16.30–16.71) |
+   | MTP3 | 17.09 (16.96–17.18) | 13.87 (13.77–14.31) | 13.63 (13.51–13.64) | 10.98 (10.90–11.05) |
+   | Block-8 | 19.09 (18.90–19.25) | 13.23 (13.17–13.40) | 10.72 (10.38–10.76) | 7.32 (7.28–7.48) |
+
+   MTP3 fell 19% on both prompts, and block-8 31% (short) and 32% (long). Both drafters
+   now decode faster than AR on both prompts, where before both were slower on the short
+   one: MTP3 at 0.84 and 0.67 of AR's time, block-8 at 0.80 and 0.45. AR's medians differ
+   by 0.2 ms (1.3–1.6%) inside overlapping ranges. On the one-token path the branch adds
+   only a thread-local check, with no array op or launch.
+   Another track ran two short GPU probes (under 0.5 s each) at about 02:27, during round 2.
+   That round's one outlier, MTP3 short at 14.31, is the top of its range. Without round 2
+   no median moves more than 0.14 ms.
+
+   On its merge into `feat/rust-dioxus-port` (`fb8b4de0`; MP-M5, Quality pack,
+   2026-12-13 02:08–02:11, production idle, one test copy at a time with
+   `MTPLX_GPU_KEEPALIVE=0 MTPLX_WIRED_LIMIT_BYTES=1`; the engine-handle runs also with
+   `MTPLX_MEMORY_LIMIT_BYTES=56000000000`): fmt, pedantic clippy and 300 workspace tests
+   pass. With `tools/parity/stock.env` sourced, parity is identical on the long cases
+   (4K, 8K, 22.5K) and the short ones in one-token, MTP3 (acceptance 40.0%) and block-8
+   (24.7%) decoding. Under concurrency on the full mixed set, 22.5K included, every
+   request got its solo tokens in one-token and MTP3 decoding and with the session bank
+   on. A streamed 22.5K-token chat over HTTP completed in all six runs, bank on (cold
+   and warm) and off, one-token and MTP3: every token, a finish reason and the done
+   marker, first token 8.3–8.8 s cold and 0.05–0.06 s on the bank's warm repeat, free
+   memory at least 46%. The live contract matched 30 of 30 and the admin check passed
+   7 of 7.
 7. **QSA lanes**: the fast indexer and sparse attention past 2,048 tokens, over phase 3b's
-   QSA cache and oracle.
+   QSA cache and oracle. Traced first (§5d, "Phase 5 item 7 traced"): on M5, production
+   runs four Metal kernels for every prefill chunk of a 4K to 22.5K prompt. They halve a
+   full-attention layer's prefill (0.23 to 0.10 s at 22.5K), about 1.3 s of the 3.8 s
+   gap over ten layers; the oracle already runs at the stock arm's speed. They are
+   ported in that order: the sparse attention, then the selector.
 8. **GQA-sharing decode SDPA for verify rows**: load each K/V block once for all query
    rows of its KV group. Estimated −1 ms per 8-row verify at the 2K budget on M5, and
    −2.5 ms on M2. Python has no such kernel; it changes the reduction order.
@@ -594,6 +694,126 @@ own switch.
    - It is a switch in `attention.rs`, not a kernel to port.
    - On M2 `causal` is bit-identical. It was faster at 3 rows, and slower at 8 rows and
      at prefill widths.
+
+   Built on `feat/rust-port-causal-mask`, off by default (2026-12-12):
+   - `MTPLX_QWEN4_CAUSAL_SDPA` (`causal.rs`) lets dense attention of several rows take
+     `causal` where the study measured it faster: from 5 rows on a GPU with tensor units,
+     at 2 to 4 rows on others. The tensor-unit answer is glue's route gate
+     `mtplx_mlx::tensor_units()`, so `MTPLX_FORCE_GPU_FAMILY_FALLBACK=1` takes the other
+     rule. Between 5 and 15 rows on M5 the queries are left-padded to 16 rows under
+     Python's guards and its `MTPLX_QWEN4_SDPA_PAD16` switch.
+   - The arm in `attend` comes after QSA's selection arms and the row-stable verify, so
+     neither mask is replaced (`causal_leaves_selection_and_row_stable_masks_alone`). It
+     keeps the array unless the keys are exactly the rows' history.
+   - `mtplx-rs kl` runs both arms on one loaded model. The stock arm decodes greedily and
+     the causal arm is fed its tokens; each step reports KL(stock ‖ causal) over the
+     vocabulary and whether the argmaxes agree, and `--time-repeats` times each arm's
+     first token per prefill chunk. It sets MLX's wired limit to 0 itself: both engines
+     read `MTPLX_WIRED_LIMIT_BYTES=0` as unset and wire their default, 60% of the RAM, so
+     test copies now set it to 1.
+
+   Findings:
+   - Python's production reaches neither `causal` nor pad16 for Qwen4. Its `Attention`
+     opts out of attention_split (`_mtplx_generic_sdpa_rewrites_unsupported`), so
+     `prefill_attention_nax` never hooks it. Its dense exit passes the boolean array to
+     `_sdpa_causal_maybe_pad16`, which pads only the string `"causal"`. Turning the switch
+     on therefore moves the port off Python's tokens on M5.
+   - MLX 0.32.2 serves `causal` at head dim 256 with its NAX kernel only from 1,024 query
+     rows. Below that both spellings take the same kernels and give the same bits,
+     unpadded.
+   - `causal` can only replace `Selection::Dense`, which QSA ends at about 2,051 tokens.
+     A prompt up to 2K takes it on every chunk. A 4K–22.5K prompt takes it on its first
+     2,048-row chunk only, and QSA's mask stays on the rest. The gain lands at 1–2K
+     tokens.
+   - Greedy verify runs under `RowStable`, one row per call, so pad16 reaches only
+     sampling verify, `MTPLX_ROW_STABLE_GREEDY_VERIFY=0` and stock batching.
+
+   Gates:
+   - fmt; clippy `-D warnings -D clippy::pedantic` clean, nursery 239 warnings as on
+     `f148cb0b`; `cargo test --workspace` 293 passed, 0 failed.
+   - Unit, M5, bf16 (fp16 in brackets): `causal` gives the array's bits at 3, 4, 8, 64
+     and 512 rows; at 2,048 rows rms_rel is 3.9e-3 (5.9e-4). pad16 at 5, 8 and 15 rows is
+     within 1e-4. On MP-M2, at unit level with the same MLX build and no model, every
+     shape is bit-identical, padded ones too.
+   - KL on M5, Quality pack, 64 steps a case (the 22.5K case under a 56 GB memory cap,
+     the rest under MLX's default limit). The stock arm's tokens equal the Python
+     references wherever one exists.
+
+     | case | prompt tokens | KL mean | KL max | argmax agree | first flip (stock margin) |
+     |---|---:|---:|---:|---:|---|
+     | single-user | 34 | 0 | 0 | 64/64 | none |
+     | system-and-user | 44 | 0 | 0 | 49/49 | none |
+     | code-question | 45 | 0 | 0 | 64/64 | none |
+     | ledger-1536 | 1,565 | 1.12e-3 | 6.47e-2 | 64/64 | none |
+     | ledger-2000 | 2,034 | 1.46e-3 | 6.29e-2 | 62/64 | step 6 (0.5) |
+     | ledger-4096 | 4,131 | 4.38e-4 | 1.40e-2 | 64/64 | none |
+     | ledger-8192 | 8,224 | 1.98e-3 | 3.66e-2 | 63/64 | step 16 (0.125) |
+     | ledger-22528 | 22,577 | 2.11e-3 | 6.27e-2 | 63/64 | step 5 (0, a tie) |
+
+   - Greedy parity with the switch on, against the stock references: the short cases
+     are 3 of 3 identical in one-token, MTP3 and block-8 decoding. Of the long cases, 4K
+     is identical, 8K parts at token 16 and 22.5K at token 5, the same in all three
+     modes: the near-tie flips kl found. MTP3 and block-8 give the causal one-token run's
+     tokens, 3 of 3, so speculation stays exact within the arm.
+   - Concurrency with the switch on: one-token and MTP3, each 40 of 40 requests got
+     their solo tokens.
+
+   Speed on M5, bf16, one layer's SDPA at the pack's 16 query and 2 KV heads of 256 (min
+   µs per evaluated call, `causal::tests::sdpa_timing`):
+
+   | rows at offset | array | `causal` | pad16 |
+   |---|---:|---:|---:|
+   | 3 at 1,021 | 276 | 250 | |
+   | 8 at 2,040 | 586 | 583 | 474 |
+   | 8 at 8,184 | 494 | 505 | 393 |
+   | 34 at 0 | 160 | 161 | |
+   | 512 at 0 | 259 | 257 | |
+   | 1,024 at 0 | 575 | 436 | |
+   | 1,536 at 0 | 1,265 | 700 | |
+   | 2,048 at 0 | 2,264 | 1,048 | |
+   | 2,048 at 8,192 | 11,043 | 7,237 | |
+   | 4,096 at 0 | 8,783 | 3,370 | |
+
+   A 2,048-row chunk at offset 0 spends about 12 ms less in attention over the 10
+   attention layers. The rows at offset 8,192 are never reached in the port, since QSA's
+   mask takes them. pad16 saves about 0.1 ms a layer at 8 verify rows.
+
+   First token on M5 (`mtplx-rs kl --time-repeats`: engine chunking with its PLE
+   lookahead, MLX's default memory limit, nothing wired; medians, with the first
+   chunk's milliseconds):
+
+   | case | repeats | stock | causal | first chunk |
+   |---|---:|---:|---:|---|
+   | short (34–45 tokens) | 3 | 81–91 ms | same | same |
+   | ledger-1536 | 3 | 0.458 s | 0.451 s | 441 → 435 |
+   | ledger-2000 | 3 | 0.578 s | 0.562 s | 561 → 546 |
+   | ledger-4096 | 3 | 1.347 s | 1.319 s | within noise |
+   | ledger-8192 | 5 | 2.575 s | 2.570 s | within noise |
+   | ledger-22528 | 5 | 8.829 s | 8.834 s | within noise |
+
+   At 4K–22.5K only the first chunk changes, about −12 ms, inside the ±20–30 ms between
+   repeats. A 22.5K run under a 56 GB cap drifted from 7.7 to 10.6 s across repeats
+   whichever arm ran, so it is not used for time.
+
+   The user kept it off by default (2026-12-13); `MTPLX_QWEN4_CAUSAL_SDPA=1` turns it on.
+   As measured, it would not pass the gate either: the 2K case's top-1 agreement on the
+   dense first chunk is 62 of 64 (96.9%), under the 98.5% that the first-chunk rule of
+   "The KL gate past the first chunk" asks.
+
+   On its merge into `feat/rust-dioxus-port` (`04a5ec22`, with `chore/rust-port-mlx-rpath`
+   at `d28d3e1d` as `025c6b4d`; MP-M5, Quality pack, 2026-12-13 07:20–07:24, production
+   idle, one test copy, `MTPLX_GPU_KEEPALIVE=0 MTPLX_WIRED_LIMIT_BYTES=1`, the
+   engine-handle runs also with `MTPLX_MEMORY_LIMIT_BYTES=56000000000`):
+   - `attend` keeps row-stable's grouped arm first and takes this arm after it;
+   - fmt, pedantic clippy and 307 workspace tests pass;
+   - `env -i mtplx-rs --help` starts, its rpath pointing at mlx-sys's library directory;
+   - with `tools/parity/stock.env` sourced, parity is identical on the long cases and the
+     short ones in one-token, MTP3 (acceptance 40.0%) and block-8 (24.7%) decoding;
+   - concurrency on the full mixed set, 22.5K included, gave every request its solo
+     tokens in one-token and MTP3 decoding and with the session bank;
+   - a streamed 22.5K-token chat completed in all six runs (first token 7.5–8.2 s cold,
+     0.04–0.06 s on the bank's warm repeat);
+   - the live contract matched 30 of 30 and the admin check passed 7 of 7.
 
 10. **Exact decode fusions (`all+`, study §5 rows 5–8, with row 11's compiled router).**
     Plain mlx-rs rewrites with no custom kernel, which cut the stock step's launches by
@@ -621,6 +841,98 @@ own switch.
       gate) stay their own launches (study §6).
     - The study measured its trunk against stock MLX. The port's own gain is measured
       when the item lands.
+
+    **Landed on `feat/rust-port-glue-fusions` (2026-12-13).** All four groups are in
+    `crates/mtplx-qwen4` (`glue.rs` and the layers), with the three `all+` pieces: q‖k‖v,
+    router‖shared gate‖shared up (`shared_expert_gate` is `[1, 2048]` and stays apart), and
+    the HC mean fold (norm weight ×0.25, so the read's sum over the streams is the stock
+    mean). The compiled functions go through `cached_compile!`, and the three standalone
+    sigmoids stay their own launches.
+    - Switches: `MTPLX_QWEN4_EXACT_HC_GLUE`, `_GDN_GLUE`, `_ATTN_GLUE` and `_MOE_GLUE`.
+      `1` turns a group on and `0` turns it off. Unset follows `Glue::measured`: on only
+      for bf16 weights on a GPU with tensor units (MLX's NAX rule, in
+      `mtplx_mlx::tensor_unit_hardware`), and there every group except MoE's, which was
+      measured slower (below). M2 and the fp16 pack keep the stock step until their
+      identity lists are measured. `parity` prints the set (`exact glue: hc gdn attn` by
+      default on M5).
+    - Unit tests: each group is bit-identical to its stock spelling on the Quality pack's
+      shapes, at 1, 3, 4, 8 and 16 rows, in lanes, plain and row-stable.
+    - Joins: a joined projection runs as one call at one row and under `RowStable`, which
+      covers every verify forward. Otherwise each part runs on its slice of the joined
+      weight. A probe on M5 found an unguarded join equal to its parts at 1, 3, 8 and 9
+      rows, and different from 16 rows (GDN and attention) and from 64 rows (router).
+    - Real model, M5, Quality pack, binary `edf01d34`. The later commits move the NAX
+      detector into `mtplx-mlx` and turn MoE's default off. The leave-one-out runs below
+      cover that default, and their outputs were identical too.
+      - Parity, glue on vs off: short 10 of 10 and long 3 of 3 (4K, 8K and 22K prompts, 64
+        tokens) are identical for one-token, MTP3 and block-8. Glue on also matches Python
+        (3 of 3 short, 3 of 3 long).
+      - Concurrency: AR 4 of 4, MTP3 4 of 4, batched 40 of 40 and batched MTP3 40 of 40
+        requests got their solo tokens. The last three ran under
+        `MTPLX_MEMORY_LIMIT_BYTES=56000000000`.
+    - Decode ms/token on M5 bf16, measured with the section 7 harness. Each cell is the
+      median of 5 interleaved rounds with the order rotated. Every arm ran with
+      `MTPLX_WIRED_LIMIT_BYTES=1 MTPLX_GPU_KEEPALIVE=0` and no memory cap. Outputs were
+      identical across arms in every round. A round is void if the 1-minute load went
+      over 8 before or after any arm; none of these five did (peak 7.2).
+
+      | arm | ctx 1K | ctx 8K | short prompt (61 tokens) |
+      |---|---|---|---|
+      | glue off | 16.32 | 17.16 | 16.33 |
+      | hc only | 15.79 (3.3% faster) | 16.72 (2.6% faster) | 15.60 (4.5% faster) |
+      | gdn only | 15.88 (2.7% faster) | 16.69 (2.7% faster) | 15.77 (3.5% faster) |
+      | attn only | 16.20 (0.7% faster) | 17.14 (0.2% faster) | 16.09 (1.5% faster) |
+      | moe only | 16.60 (1.7% slower) | 17.51 (2.0% slower) | 16.43 (0.6% slower) |
+      | all on | **14.95 (8.4% faster)** | **15.92 (7.2% faster)** | **14.87 (9.0% faster)** |
+
+      With everything on, decode goes from 61.3 to 66.9 tok/s at ctx 1K (+9.2%) and from
+      58.3 to 62.8 at 8K (+7.8%). The groups don't add up: alone they give about 5%, and
+      together 8.4%. MoE alone was slower in every round at every length.
+    - Leave-one-out (all on against all on with one group off), same harness and
+      settings. Each cell is the median of 4 kept rounds; a fifth was void (load 8.73).
+
+      | arm | ctx 1K | ctx 8K | short prompt |
+      |---|---|---|---|
+      | all on | 15.06 | 15.87 | 14.88 |
+      | minus hc | 15.87 (5.3% slower) | 16.80 (5.8% slower) | 15.66 (5.3% slower) |
+      | minus gdn | 15.55 (3.2% slower) | 16.53 (4.2% slower) | 15.57 (4.7% slower) |
+      | minus attn | 15.11 (0.3% slower) | 16.05 (1.1% slower) | 14.91 (0.2% slower) |
+      | minus moe | **14.74 (2.1% faster)** | **15.71 (1.0% faster)** | **14.64 (1.6% faster)** |
+
+      HC, GDN and attention each help inside the full set. MoE costs time there as well
+      as alone: dropping it was faster in 11 of 12 paired runs. So the MoE group defaults
+      off on M5 bf16 (`1ca8575c`), and `MTPLX_QWEN4_EXACT_MOE_GLUE=1` still turns it on.
+      The default set measured 14.74 ms at ctx 1K (67.8 tok/s) and 15.71 at 8K. Against
+      the five-round glue-off medians, from another window, that is about 9.6% and 8.4%
+      faster.
+    - Follow-ups:
+      - Find which MoE piece costs time, the router‖shared join or the compiled renorm.
+        Split its switch, measure each, and keep any piece that helps.
+      - Allow unguarded joins up to 8 rows on M5, where the probe found them exact.
+      - When the mlx-rs pin reaches `553f4adc`, `tensor_unit_hardware` calls
+        `mlx_rs::metal::is_nax_available()`. That also checks that the linked MLX has its
+        NAX kernels.
+    - Lint: `cargo fmt --all` and `clippy --workspace --all-targets -D warnings -D
+      clippy::pedantic` are clean. Nursery flags nothing on the changed lines; the 256
+      nursery warnings elsewhere in the workspace were there before and are left.
+      `cargo test --workspace`: 266 passed at `1ca8575c` (265 at `edf01d34`).
+    - On its merge into `feat/rust-dioxus-port` (`99846ac4`, then row-stable's medians as
+      `c58b38d7` and item 7's lanes as `d863c3af`; MP-M5, Quality pack, 2026-12-13
+      07:58–08:01, production idle, one test copy, `MTPLX_GPU_KEEPALIVE=0
+      MTPLX_WIRED_LIMIT_BYTES=1`, the engine-handle runs also with
+      `MTPLX_MEMORY_LIMIT_BYTES=56000000000`):
+      - fmt, pedantic clippy and 327 workspace tests pass (1 ignored);
+      - `tools/parity/stock.env` sets no glue switch, and each parity run logged `exact
+        glue: hc gdn attn`. With it sourced, parity is identical to Python's stock on the
+        long cases and the short ones in one-token, MTP3 (acceptance 40.0%) and block-8
+        (24.7%) decoding;
+      - with the shipped defaults (glue and item 7's lanes on), concurrency on the full
+        mixed set, 22.5K included, gave every request its solo tokens in one-token and
+        MTP3 decoding and with the session bank;
+      - a streamed 22.5K-token chat completed in all six runs (first token 6.1–6.9 s
+        cold and 0.05–0.07 s on the bank's warm repeat, at a load average of 8.8–10.6,
+        so not a timing);
+      - the live contract matched 30 of 30 and the admin check passed 7 of 7.
 11. **`quantized_matmul` at 6–12 rows padded to 16** (study row 14). At those widths M5
     runs a slow batched-qmv path: the vocabulary projection at 8 rows went from 1.95 to
     1.47 ms, and the `in_proj` concat at 9–12 rows 40–70 µs faster. It is class C (qmm
@@ -671,21 +983,63 @@ own switch.
       - No primitive needed path B, so no shim exists yet. If one is needed, this track
         creates the single `crates/mtplx-mlx/shim/`, and the QSA and replay tracks add
         their entries to it.
-13. **The replay engine: measure before porting.** Python's `_engine` replay
-    (`MTPLX_NATIVE_ENGINE`, `mtplx/engine/switches.py`) is on wherever its compiled
-    module loads. Production's LaunchAgent does not set the switch, and production's log
-    shows replayed rounds (`native_pct` up to 100% on block-draft verifies), so Python's
-    9.1 ms a token server figure likely includes it. The user's decision (2026-12-12) is
-    to measure first.
-    - Measure Python with `MTPLX_NATIVE_ENGINE=0` and with it on, against Rust, on the
-      same workloads: one-token, MTP3 and block-8 decoding, short and long prompts.
-    - Measure Rust's host time per step and the GPU's idle gaps between command buffers
-      (Metal System Trace, §7).
-    - Port it (with `objc2`) only if Rust's per-step host overhead leaves a gap the
-      replay would close. The numbers go here either way.
+13. **The replay engine: measured, not ported (2026-12-13).** Python's `_engine` replay
+    (`MTPLX_NATIVE_ENGINE`, `mtplx/engine/switches.py`) is on wherever its compiled module
+    loads, production included. The user's decision (2026-12-12) was to measure first. §7's
+    "Replay engine measurement" has the run, and "A Rust replay engine: the design" has the
+    design.
+    - **What Python's replay buys:** on Python's served path, once a length's programs are
+      recorded, it saves 0.69–1.21 ms per token in MTP3 (9–16%) and 0.40–0.57 ms in
+      block-8 (6–9%). These are the mean of two rounds run in opposite orders.
+      - The first MTP3 request at each length, which records, is 0.44–1.04 ms per token
+        slower.
+      - One-token decoding has no site. With the engine-on unit first it ran 0.15–1.13 ms
+        per token slower; with the engine-off unit first, −0.19 to +0.27 ms. Over both
+        orders that is 0.10–0.70 ms (mean 0.29), of which the hooks explain about 0.1 ms.
+        Two rounds cannot split the rest between the engine, run order and load.
+      - Both rounds ran at load 8 or under (5.2–7.1 and 3.5–7.97). A round at 16.6–21.1
+        is not used.
+    - **The port's gap to Python is GPU work.** Row-stable `cc06420d`, which has item 6,
+      is 59% (MTP3) and 72% (block-8) slower per token than Python with the engine off at
+      8K, at equal acceptance.
+      - Its GPU works 12 ms longer per block-8 round and 9.5 ms longer per MTP3 round,
+        which a replay does not touch.
+      - The kernels and fusions of items 7–11 are what close it.
+    - **A replay's ceiling** in the port today is the GPU's idle time: 21% of a block-8
+      round at 8K, 23% of an MTP3 round and 20% of a one-token step. Python's replay
+      recovers about 2 ms a round, 5–6% at the port's round lengths.
+    - **The port commits eight to eleven times Python's command buffers,** because it
+      keeps MLX's 50 MiB per-buffer rule in decode. Python lifts the rule
+      (`mtplx/engine/buffer_limits.py`).
+    - **Recommendation: don't port now.**
+      1. Port the decode buffer rule and measure it.
+      2. Then items 7–11.
+      3. Then rerun the harness, and build shape B for the verify and draft rounds only if
+         the GPU still idles more than about 10% of a round.
 
 Items 8 and 9 have no Python kernel to match. Their gate is the KL and greedy check
 against the stock arm on the parity cases.
+
+**The KL gate past the first chunk** (the user's decision, 2026-12-13). Past the first
+2,048-row chunk, no arm can meet `scripts/kld_gate.py`'s absolute bounds (mean KL at most
+0.002 nats, top-1 agreement at least 98.5%, over at least 8,192 tokens), a more exact arm
+included. On natural text at 8K–22.5K, the stock arm with only its masked SDPA in
+float32 sits 0.0102 nats and 96.26% top-1 from stock (item 7). On the parity cases a
+rounding-size nudge to stock's GDN keys sits 1.9e-3 to 4.5e-3 nats from stock (items 1
+and 2). So the port gates a class C lane this way:
+- Short prompts and the dense first chunk: identical tokens, or the absolute bounds
+  where the lane changes them.
+- Past the first chunk: against a measured noise floor. The text is natural (prose and
+  code), with at least 8,192 teacher-forced decode positions after a prefilled prefix
+  the lane serves. The lane's mean KL from stock is at most 1.5× the floor's, its top-1
+  agreement within 0.25 points of the floor's, and its next-token accuracy on the text
+  no lower than stock's. The floor perturbs stock by no more than rounding: float32 for
+  the arithmetic the lane replaces, or a nudge of ±2^-20 (both signs) where stock
+  already computes in float32.
+- Reported beside it: the absolute bounds, the prompt-row KL, and the synthetic ledger
+  prompts as a stress case.
+
+`scripts/kld_gate.py` keeps its bounds for Python's own gates.
 
 Item 3 is built in both halves, prefill (`c8a38ea7`) and decode (`c8be05aa`), each
 behind its own switch and on by default. §7's cold-gather bench puts the decode hint at
@@ -696,7 +1050,9 @@ goes on with item 6 and item 10 (exact on M5, so it needs no KL gate there and c
 beside item 6), then items 1, 2, 7–9 and 11. Item 12's primitives land with the lanes
 that use them, and item 13's measurements come before any replay port. Live runs follow
 the MP-M5 test rules: the load lock, 10 minutes of production idle,
-`MTPLX_GPU_KEEPALIVE=0 MTPLX_WIRED_LIMIT_BYTES=0`, and one test copy at a time. After the merges of phase 4's session bank,
+`MTPLX_GPU_KEEPALIVE=0`, `MTPLX_WIRED_LIMIT_BYTES=1` on Rust copies (Python Qwen4 copies leave it
+unset and keep `--memory-limit` at or above the weights plus 6 GiB; `=0` falls back to the default
+wired limit; item 5), and one test copy at a time. After the merges of phase 4's session bank,
 phase 6's routes and the profiling toolkit into `feat/rust-dioxus-port`, parity holds.
 On phase 6's merge (`e1994796`), tokens equal the references on the long and short cases
 in one-token, MTP3 and block-8 decoding. Under concurrency (one-token, MTP3, and with the
@@ -1068,7 +1424,8 @@ per row, so it costs launches; on a shared machine the 128-token identity runs t
 than one-token decoding. Its cost on a quiet machine is measured next. Python gets
 the quantized projections' numerics from one launch with its row-stable `qmv` Metal
 kernel (`mtplx/row_stable_verify.py`); that kernel, and single-launch equivalents for
-the dense hyper-connection read, attention and the experts, are phase 5 work.
+the dense hyper-connection read and attention, are phase 5 work (done in phase 5 item 6;
+the experts were already one call).
 
 Against the phase 2 gate: identity with one-token decoding is met for both drafters
 (Python meets it for neither); acceptance is 1.8 points above Python for MTP and 2.3
@@ -1086,8 +1443,9 @@ measured next.
 - Layer dumps work on the one-token and MTP paths, not yet the block drafter's. A trace
   (`--trace`) works on all three: the speculative ones record each emitted token's
   verify row and each round's verify input.
-- Row-stable verify trades speed for exactness until phase 5: every projection,
-  attention and expert call of a verify runs once per row (see the speed table).
+- Row-stable verify trades speed for exactness until phase 5: every projection and
+  attention call of a verify runs once per row (see the speed table). Phase 5 item 6
+  makes them single launches.
 
 ## 5c. Phase 3a design
 
@@ -1385,6 +1743,359 @@ whatever the ratio: only smaller chunks or a faster prefill (phase 5) shorten it
 Python's server behaves as V3 does once a stream runs (8 tokens in 4.8 s), and prefills
 whole otherwise. The default is 0.5, the smallest ratio measured at which the short
 request finishes in one decode window; 1.0 only lengthens the long prompt's wait.
+
+### Phase 5 item 7 traced: the QSA lanes production runs
+
+Traced on MP-M5 on 2026-12-12, before porting anything, from production's own code and
+switches:
+
+- the overlay the LaunchAgent puts on `PYTHONPATH` (`~/.mtplx/overlay-hol`, whose QSA
+  files equal this checkout's but for `qsa_prefill_direct.py`'s GQA list);
+- the environment that `_server_runtime_env_overrides` and the turbo profile resolve,
+  with the same QSA switches for both packs;
+- the device probes (`applegpu_g17s`: tensor units, MPP compile, sparse lane on).
+
+The timings are one full-attention layer at the real geometry, prefilled chunk by chunk
+with an evaluation after each, warm (the second run), against the same layer in the Rust
+oracle:
+
+- 16 query heads and 2 KV heads of 256, an indexer of 4 heads of 128;
+- 8-bit group-64 projections with random weights;
+- the pack has 10 such layers.
+
+Both harnesses are scratch (a one-layer Python script and an ignored Rust test). A
+real-model trace in a load slot is still to confirm the shares.
+
+**Prefill.** Production prefills in chunks of 4,096 rows (`MTPLX_QWEN4_PREFILL_WIDE_CHUNK`,
+granted per request against memory, else 2,048). A chunk takes the sparse lane when it
+has at least 32 rows and either:
+
+- its earliest query has 32,768 tokens of history, or
+- it has 2,048 rows or more and reaches 4,096 tokens (`MTPLX_QSA_PREFILL_WIDE_MIN_CONTEXT=4096`).
+
+So every chunk of a 4K, 8K or 22.5K prompt takes it, the first one included, except a
+short tail. The lane is four Metal kernels through `mx.fast.metal_kernel`:
+
+1. `mtplx_qsa_prefill_mpp_scores_q16_h4d128_s8k16`, the reuse score kernel (8 or 4 key
+   tiles for few rows over a long context): each row's relu-summed block scores, float32
+   `[rows, blocks]`, on the tensor units, in row chunks of at most a 128 MiB plane. They
+   are within 1e-4 of the eager float32 matmul, not equal to it.
+2. `mtplx_qsa_prefill_topk_blocks_simd_nrt_k512_r4`: the exact 512 best blocks of each
+   row, ascending, with their validity, below 8,192 blocks (32K tokens). The kept-keys
+   selector serves 8,192 to 65,536 blocks, and `qsa_verify_select`'s top-k beyond.
+3. `mtplx_qsa_dsplit4_merge2`: the union of two neighbouring rows' blocks.
+4. `mtplx_qsa_nax_dsplit4_pair`: the two rows' attention over that union and their open
+   tail, read from the KV cache in place. QK and PV run on the tensor units, the
+   probabilities are float16, and the softmax is online.
+
+Around those four:
+
+- Python proves (1) against its tile kernel and (2) against its network selector at
+  first use. Both proofs pass on M5.
+- The query preparation and the pooling stay eager on this path; no kernel of theirs runs.
+- Rows 32 to 63 take `qsa_nax_half2`'s other paired kernel. Chunks under 32 rows at
+  2,048 tokens or more take v3's score select. At these lengths both are only chunk tails.
+- The C++ `Qwen4QSASparseGQAPrimitive` (the direct tier) is not reached on M5: the flash
+  tier serves first. It is the M1 to M4 lane.
+
+**Decode and verify.** At 22.5K both cost about 1 ms a layer whether the lanes are on or
+off, so they move tokens per second little and time to first token not at all:
+
+- a one-token decode goes through v3's score select and a masked SDPA: 0.98 ms stock,
+  1.05 ms production;
+- a 4-row verify goes through v3's score select without the masked SDPA: 1.21 ms stock,
+  0.93 ms production.
+
+Production's verify runs inside the compiled fixed-M4 verifier, which the harness does
+not reproduce. It belongs with item 6's row-stable verify.
+
+**Measured at 22.5K**, one layer, seconds:
+
+| Arm | Chunk | Layer | Selector | Attention |
+|---|---|---|---|---|
+| Python production | 4,096 | 0.100 | 0.011 | 0.078 |
+| Python production | 2,048 | 0.113 | 0.014 | 0.084 |
+| Python, `MTPLX_QSA_PREFILL=0` | 2,048 | 0.210 | 0.025 | 0.170 |
+| Python stock arm | 2,048 | 0.221 | 0.037 | 0.170 |
+| Rust oracle | 2,048 | 0.216 | 0.036 | 0.180 |
+| Rust oracle | 4,096 | 0.230 | 0.038 | 0.192 |
+
+Python's attention column at 2,048 rows includes the first chunk's dense SDPA (6.5 ms):
+that chunk reaches only 2,048 tokens. The Rust rows split each chunk at the selection
+(evaluated with the cache writes) and the rest of the layer, so their attention column
+holds the projections as well.
+
+The oracle costs what Python's stock arm costs (0.216 against 0.221 s), so the whole
+per-layer difference is the lanes: 0.13 s a layer at production's 4,096-row chunks, or
+1.3 s over the ten full-attention layers. That is about a third of the 22.5K gap (8.01
+against 4.24 s to the first token). The rest is outside QSA. A process's first run
+costs about twice as much on the stock path on both sides (0.43 s Python, 0.44 s Rust)
+and 0.14 s on Python's lanes.
+
+**Port order, by share of the gap:**
+
+1. The sparse attention, kernels (3) and (4). It is class C against the oracle: the KL
+   and greedy gate, behind `MTPLX_QWEN4_QSA_PREFILL_ATTENTION`. Its kernels are
+   bit-identical to Python's.
+2. The selector, kernels (1) and (2). Class C against the oracle, behind
+   `MTPLX_QWEN4_QSA_PREFILL_SELECTOR`. With it off, the oracle's selection feeds (3) and
+   (4) in the block form of Python's `eager_selector`.
+3. Later, and not needed from 4K to 22.5K:
+   - the kept-keys selector (32K to 262K tokens; the port selects those contexts on the
+     eager path until then);
+   - `qsa_nax_half2`'s paired kernel for 32 to 63 rows;
+   - v3's tail and decode selectors (class C, small);
+   - the verify lanes, with item 6.
+4. Not QSA: production's 4,096-row chunks. The engine prefills 2,048 rows
+   (`PREFILL_CHUNK_ROWS`). The last chunk decides which lane serves the prompt's tail: a
+   22,554-row prefill ends in a 26-row chunk at 2,048 rows but a 2,074-row chunk at 4,096.
+   So tokens equal to Python's production arm need the same chunks, or the tail lane.
+
+**Left out:**
+
+- the C++ primitive, never reached on M5;
+- lanes production does not run at these lengths: `qsa_prefill_flash`, the gather tier,
+  the fused and compiled indexers, the decode flash skip, draft rows (past 32K) and the
+  MTP window (past 128K);
+- S-Mode's `qsa_index_rot8`, which is phase 7.
+
+**Path.** All four kernels take path A: Python's Metal source, byte for byte, through
+`fast::MetalKernel`. The port links the same MLX, so the generated kernel is the same. No
+lane needs the shim (path B).
+
+**The C++ primitive.** The primitives track ported `Qwen4QSASparseGQAPrimitive` by path A
+too (`feat/rust-port-qsa-sparse-gqa`, local, six commits on `ec5d7a3b`, handed to this
+item). It is bit-identical to Python's primitive on nine recorded cases and off by default
+(`MTPLX_QWEN4_QSA_SPARSE_GQA`). It is Python's direct tier, which only GPUs without tensor
+units reach (M1 to M4), past 32,768 tokens of history.
+- On MP-M5, production's installed `mtplx_qsa_kernels` holds only the Flash-Next (GQA 12)
+  specializations, so Qwen4 never runs it there.
+- The primitives track reports that MP-M2's production overlay ships the GQA-8 build and
+  runs it past 32,768 tokens.
+- It lands as a later stage of this item, after the real-model window of groups 1 and 2.
+  It stays off by default, eligible only without tensor units, and reads the same
+  `Selection::Blocks` (ids cast to uint32).
+- Its first-token time against Python's needs MP-M2, so a production pause and the user's
+  own yes; that waits.
+
+### Item 7 groups 1 and 2: the sparse attention and the selector
+
+`crates/mtplx-qwen4/src/qsa_lanes.rs` holds the four kernels (sources under
+`src/qsa_lanes/`) and their launches, and `QsaIndexer::select` hands a chunk to them.
+
+- **When.** A forward that is not a row-stable verify takes the lane when all of these
+  hold:
+  - it has at least 64 rows (Python's dsplit4 width; its 32 to 63 row kernel is not
+    ported, so those forwards keep the mask);
+  - it passes `_qsa_large_prefill_enabled` with production's crossovers;
+  - the layer has the lane's geometry (16 query heads over 2 KV heads of 256; 4 indexer
+    heads of 128; budget 512; blocks of 4);
+  - the queries are bf16 or f16;
+  - the GPU has tensor units and the kernels passed their first-use probe.
+- **What.** `Selection::Blocks` carries each row's 512 block ids (ascending) and their
+  validity. With the selector, they come from kernels (1) and (2), in row chunks of at
+  most a 128 MiB score plane. Without it, or past 8,191 blocks, they come from
+  `QsaIndexer::eager_blocks`: the oracle's own top-k, sorted, with padding at block 0, as
+  Python's `_select_eager` returns it for this lane. `attend` then runs kernels (3) and
+  (4) over the KV cache in place.
+- **Switches.** `MTPLX_QWEN4_QSA_PREFILL_ATTENTION` and
+  `MTPLX_QWEN4_QSA_PREFILL_SELECTOR` are on by default where the GPU has tensor units, as
+  Python's lane is. `rust/tools/parity/stock.env` sets both to 0, so the stock-arm checks
+  stay on the oracle.
+- **Fail closed.** At the first eligible chunk the four kernels run once on zero inputs
+  and are evaluated, as Python's `qsa_prefill_mpp_compile_supported` probe does. If that
+  fails (a Metal SDK that cannot compile the tensor-unit pipelines), the lane stays off
+  and `qsa_lanes::counts().unavailable` says so, instead of the request failing.
+  `counts()` also counts the Metal selections, the eager selections and the sparse
+  attentions, Python's lane counts.
+- **Exactness.** Each kernel is bit-identical to Python's:
+  - `rust/tools/parity/qsa_lanes_ref.py` runs Python's lane on seeded inputs and records
+    each kernel's source digests and each stage's output digests in
+    `qsa-lanes-ref.json`. There are five cases: a context just past the budget, an odd
+    row count, the 8- and 4-tile reuse variants, and a production-shaped 4,096-row chunk.
+  - `qsa_lanes::tests::stages_match_python` draws the same inputs and matches every
+    digest.
+  - Against the oracle the lane is class C. The scores are within 1e-4 of the float32
+    matmul (Python's own bound), and the top-k is exact over those scores (the oracle's
+    `score - block * 1e-12` tie-break). The attention is within 0.002 (largest) and
+    1.1e-4 (mean) of the masked SDPA over the same blocks (float16 probabilities); the
+    test's bounds are four times those.
+  - `qsa::tests::the_block_form_carries_the_masks_selection` checks that the eager block
+    form is exactly the mask's selection.
+  - `qsa::tests::a_wide_chunk_past_the_crossover_selects_blocks` runs `select` on a
+    2,048-row chunk reaching 4,096 tokens. It takes the Metal selector, and its blocks
+    equal the eager block form on at least 95% of rows (the scores differ within 1e-4, so
+    near-ties may swap). A 32-row chunk and a layer the lane does not fit keep the mask.
+  - All of these and the rest of `qsa::tests` and `qsa_lanes::tests` pass on M5
+    (macOS 27.2, MLX 0.32.2).
+- **Gates.** `cargo fmt --all --check`; `cargo clippy --workspace --all-targets -- -D
+  warnings` (the workspace's pedantic level) passes; `cargo test --workspace` passes, 262
+  tests. `qsa.rs` and `qsa_lanes.rs` are also free of nursery warnings.
+
+**Measured.** One full-attention layer at the real geometry, warm, as in the trace above
+(seconds a layer; Python's production arm prefills in its 4,096-row chunks, the stock
+arm and the port in 2,048-row ones unless the chunk column says otherwise):
+
+| Prompt | Chunk | Python production | Python stock | Python stock + lane | Rust oracle | Rust lane |
+|---|---|---|---|---|---|---|
+| 22.5K | 2,048 | 0.113 | 0.221 | 0.112 | 0.216 | 0.114 |
+| 22.5K | 4,096 | 0.100 | | | 0.230 | 0.098 |
+| 8K | 2,048 | 0.031 (4,096) | 0.042 | | 0.040 | 0.032 |
+| 4K | 2,048 | 0.023 (4,096) | | | 0.015 | 0.014 |
+
+- "Python stock + lane" is `stock.env` with `qsa-lanes.env` (the four kernels, nothing
+  else). It ran the lane on every wide chunk: 20 Metal selections and 20 sparse
+  attentions over two runs.
+- At 4,096-row chunks the port's lane matches Python's chunk for chunk: each of the five
+  full chunks costs 11.6 to 20.3 ms against Python's 12.0 to 20.6 ms, 0.3 to 0.5 ms less.
+- At 4K a single 4,096-row chunk on Python's lane (0.023 s) costs more than two 2,048-row
+  chunks on the oracle (0.015 s). The port's lane serves only the second of its two
+  chunks there, which reaches 4,096 tokens.
+- Decode and verify stay off the lane. A one-token decode costs the port 0.44 ms at
+  22.5K (Python stock 0.98, production 1.05). A 4-row verify costs 0.62 ms (Python
+  1.21 and 0.93).
+- A process's first lane chunk pays the kernels' compilation and the probe: 0.48 s, then
+  0.14 s for the 8-tile score variant at 16K tokens. Python's first 4K run of the same
+  layer took 4.2 s on its lanes.
+
+**On the real model.** The Quality pack on MP-M5 beside production, under the load lock,
+binary 0bdc84d7. Prompts are the ledger cases of 4,131, 8,224 and 22,577 tokens; 64
+greedy tokens.
+
+- **Token parity.**
+  - The lanes against Python's lane (`stock.env` then `qsa-lanes.env`): 3 of 3 identical.
+  - The same with MTP depth 3: 3 of 3 (acceptance 58.2%, 121 of 208).
+  - The oracle (both switches 0) against Python's stock arm: 3 of 3.
+  - Short prompts with the lanes against `py-stock-128.json`: 3 of 3.
+  - Python's own lane changes the greedy tokens against its stock arm at 8K and 22.5K
+    (not at 4K); the port reproduces each Python arm.
+- **Concurrency.** Four mixed requests 50 ms apart, the lanes on: every request gets its
+  solo tokens, plain and with MTP depth 3.
+- **KL.** Every comparison is teacher-forced against the oracle's log-probs, prefilling
+  in 2,048-row chunks, with two references beside the lane: the oracle against itself (a
+  control) and the oracle with nothing changed but its masked SDPA run in float32 (a more
+  exact oracle: the floor any change to attention arithmetic meets).
+
+  | Positions | Count | Lane | Float32 oracle (floor) | Control |
+  |---|---|---|---|---|
+  | Prompt rows of the ledger prompts (§4.2's gate): every third row from 2,048, and chunk ends | 9,606 | mean KL 0.693, top-1 77.97% | 0.682, 77.55% | 0, 100% |
+  | Decode, Python stock's 64-token continuation of each ledger prompt | 192 | 1.58e-3, 190 of 192 | 1.35e-3, 189 of 192 | 0, all |
+  | Decode, the ledger prompts' own text after a 4,096, 6,144 or 12,288-token prefix | 12,401 | 0.675, 77.95% | 0.697, 78.00% | 0, 100% |
+  | Decode, natural text after a 6,144 or 12,288-token prefix | 12,367 | 1.024e-2, 96.22% | 1.023e-2, 96.26% | 0, 100% |
+
+  - **The harness is sound.** Every control is exactly 0. On prompt rows the first 2,048
+    rows run the same code in both arms (the lane serves no row there), and their KL is
+    exactly 0 on all 2,052 sampled rows. The ledger's decode dump ran without the 2 GiB
+    MLX cache cap its compares ran with, so its 0 also shows the cap changes nothing.
+  - **The ledger prompts are a stress case.** They are synthetic records of random ids
+    ("amber-776: record 00083: orchid-2080."), unpredictable by construction: every arm
+    is right on the text 28 to 31% of the time, at about 2.7 nats of entropy, among
+    near-ties that any perturbation flips. There the lane and the floor sit at 0.7 nats,
+    on prompt rows and at decode positions alike.
+    - On prompt rows the KL is flat from the first row of every sparse chunk, 0.54 to
+      0.83 in each 512-row quarter, and far lower at chunk-end rows (0.005, 0.18 and 0.20
+      by prompt).
+    - At decode positions it does not decay with distance from the prefix: 0.745 over
+      the first 512, 0.668 after.
+    - Python stock's own continuation is low-entropy text where every arm agrees, hence
+      the 192 positions' small KL. It is no gate.
+  - **Natural text** is the plan's prose (three `docs/plans` files besides this one and
+    the README files) interleaved with Rust and Python source (`qsa.rs`, `gdn.rs`,
+    `scheduler.rs`, `attention_math.py`, `block_attention.py`, `cache_state.py`) in
+    pieces of about 1,500 tokens, tokenized by the pack's own tokenizer, 8,224 and 22,577
+    tokens long:
+    - The lane sits on the floor. Mean KL by prompt is 8.25e-3 and 1.064e-2 (floor
+      7.20e-3 and 1.085e-2); over the first 512 positions 1.23e-2 (floor 1.20e-2), after
+      them 1.006e-2 (1.007e-2).
+    - Top-1 against the oracle: 11,900 of 12,367 against the floor's 11,905. Each arm
+      disagrees with the oracle about 465 times, so the 5 are noise (about ±30).
+    - Right on the text: the lane 75.80%, the floor 75.76%, the oracle 75.69%.
+  - **The absolute gate cannot be met at these lengths by any arm.** §4.2 asks mean KL ≤
+    0.002 and top-1 ≥ 98.5%; the more exact oracle gives 0.0102 and 96.26% on natural
+    text. Past 2,048 tokens any change to attention arithmetic moves this model about
+    0.01 nats on natural text and 0.7 on the stress case: QSA's discrete block
+    selection, re-chosen at every row and decode step, amplifies it. Python's lane does
+    the same against its stock arm, changing the greedy tokens at 8K and 22.5K, and
+    Python production runs that lane.
+  - **No-model probes at production geometry** (2,048 rows at 2,048 and at 20,480
+    tokens, a cache exactly as long as the context):
+    - The selection is causal and per row. No selected block is past a row's visible
+      blocks, and every row's 512 equal an exact float32 top-512 of the same scores.
+    - No row sees the next token, even with each row's query aimed at that token's key.
+    - Over the same selection, the lane's attention is within 8.3e-4 (mean) of float32
+      SDPA. MLX's bf16 SDPA, the oracle's, is within 6.9e-3.
+  - **The gate: the noise floor, adopted by the user** (2026-12-13; "The KL gate past
+    the first chunk" in phase 5). The lane passes it, so the lanes stay on by default.
+    - Decode positions on natural text, at least 8,192 of them: the lane's mean KL at
+      most 1.5 times the float32 oracle's (measured 1.00 times), its top-1 within 0.25
+      points of the floor's (measured 0.04 below), and its accuracy on the text no lower
+      than the oracle's (0.11 points better).
+    - Reported beside it: §4.2's absolute bounds on prompt rows, which the lane fails
+      (0.693, 77.97%) and so does every arm, the float32 oracle included (0.682,
+      77.55%); and the ledger's decode positions as the stress case (0.97 times the
+      floor).
+- **Time to first token.** `ttft.py` over HTTP, three rounds each, medians in seconds,
+  16 tokens; the port's `serve` at 0bdc84d7 against Python's server, both with a 48 GiB
+  memory limit, the wired limit unset (each engine clamps it to the memory limit) and
+  keepalive off; Quality pack; load 3.8 to 5.3:
+
+  | Prompt | Oracle | Lanes | Python |
+  |---|---|---|---|
+  | 61 tokens | 0.117 | 0.118 | 0.120 |
+  | 8,249 tokens | 2.608 | 2.509 | 1.530 |
+  | 8,249 tokens, repeated | 2.550 | 2.453 | 1.468 |
+  | 22,586 tokens | 8.211 | 6.989 | 4.044 |
+  | 22,586 tokens, repeated | 8.267 | 7.076 | 4.202 |
+
+  - The lanes take 1.19 to 1.22 s off the 22.5K prompt, 29% of the gap to Python
+    (the trace's estimate was 1.3 s), and 0.10 s off 8K.
+  - The oracle's and the lanes' outputs are identical at every length.
+  - Decode does not move: 16.4 ms a token at 22.5K on both (Python 9.1 to 11.3).
+- **The 22.5K prefill by layer kind** (22,577 tokens, two reps each; the split's
+  per-module syncs add about 0.9 s to the port's total).
+  - The port, in 2,048-row chunks:
+
+    | Seconds | Lanes | Oracle |
+    |---|---|---|
+    | Prefill, unsplit | 6.78 to 6.88 | 8.16 to 8.19 |
+    | Full attention (QSA) | 0.94 to 0.99 | 2.35 to 2.41 |
+    | GDN | 2.26 to 2.35 | 2.37 to 2.42 |
+    | MoE | 2.94 to 3.02 | 3.05 to 3.09 |
+    | Hyper-connections | 1.43 to 1.46 | 1.48 to 1.49 |
+    | PLE | 0.09 to 0.10 | 0.10 to 0.11 |
+
+    The lanes cut full attention by 1.4 s and change nothing else.
+  - Python's split harness does not reproduce its server. It prefills the prompt in
+    7.35 to 7.47 s at 2,048-row chunks and 6.62 to 7.08 s at 4,096, against the server's
+    4.04 s to the first token. The harness ran without compile. Its full attention cost
+    what the stock arm's does (2.28 to 2.46 s; 0.22 s a layer in the trace above, against
+    0.11 on the lane), so its lane most likely did not run, and it may miss more. It did
+    run the product profiles' `SUSTAINED_PREFILL_ENV` (`MTPLX_SUSTAINED_PREFILL=1`), so
+    it chunked as production does; without that, Python prefills the prompt in one
+    forward. Its per-kind times compare two harnesses, not the port against the server,
+    and are not used here.
+  - Where the remaining 2.95 s between the port's lanes (6.99 s) and Python's server
+    (4.04 s) goes is open. It needs a trace of the server's own 22.5K prefill: a Metal
+    System Trace as item 13 took, or the split run with the server's whole profile
+    (compile on, the lane engaged and confirmed by its counters).
+- **Head-of-line.** `latency.py` against the port's `serve` with the lanes, medians of
+  five, a 16-token short request, the wired limit 1 byte and keepalive off. Phase 3b's
+  column ran with the default wiring, so the comparison favours phase 3b:
+
+  | | Lanes | Phase 3b |
+  |---|---|---|
+  | During a 22.5K prefill: first token | 541 ms | 667 ms |
+  | During a 22.5K prefill: short request done | 6,036 ms | 7,479 ms |
+  | The long prompt's first token | 6,046 ms | 7,400 ms |
+  | Alone: first token | 31 ms | 93 ms |
+
+- **Merge.** On its merge into `feat/rust-dioxus-port` (`d863c3af`, after item 10's glue;
+  the window and conditions are in item 10's record), the lanes passed both parity arms.
+  With `stock.env` sourced (both lane switches 0), the long cases are identical to
+  Python's stock. With `qsa-lanes.env` on top, they match Python's lane reference
+  (`stock.env` then `qsa-lanes.env`, whose tokens differ from stock at 8K and 22.5K),
+  3 of 3. Concurrency, six streamed 22.5K chats and the live contract passed with the
+  lanes on by default.
 
 ## 5e. Phase 4 design
 
@@ -1739,8 +2450,9 @@ tokens into the reply (see the results below).
 Run on 0c32fd46 (this branch with `feat/rust-dioxus-port` at c0b20243 merged) against ed98b00b.
 The two differ from c0b20243 only in `/health`, which none of these runs use. The inexact suite
 ran again on 17267380, after the fix below. One model copy at a time beside the production
-Python server on port 8003, with `MTPLX_GPU_KEEPALIVE=0` and `MTPLX_WIRED_LIMIT_BYTES=0`, and
-only after production had served no request for 10 minutes.
+Python server on port 8003, with `MTPLX_GPU_KEEPALIVE=0` and `MTPLX_WIRED_LIMIT_BYTES=0` (which,
+it turned out, wires the default limit; phase 5 item 5), and only after production had served no
+request for 10 minutes.
 
 **With the switch off nothing changes.**
 
@@ -2340,3 +3052,464 @@ real token ids. It compares a plain gather with one that follows the decode pref
 
 The hint lets the kernel read a step's page runs side by side, where the gather alone
 faults them in one at a time: about 10× less time per cold step.
+
+### Replay engine measurement (item 13, MP-M5, 2026-12-12 and 2026-12-13)
+
+Python with its replay engine on and off, against the port, on the same workloads.
+`scripts/bench/replay/replay_window.py` drives the runs and `trace_split.py` splits the
+traces.
+
+**Setup.**
+
+- **Python:** production's runtime venv and overlay (`~/.mtplx/overlay-hol/pkg`) with
+  production's server flags (`--profile turbo`, `--verify-strategy batched` and the rest:
+  `PY_SERVER_ARGS`), on the Quality pack, on port 8013 with a scratch `HOME`.
+  - MTP: `--speculation mtp --depth 3`. Block: `--speculation block-drafter` with
+    `MTPLX_BLOCK_DRAFT_WIDTH=8`.
+  - The two arms differ only in `MTPLX_NATIVE_ENGINE` (unset is on, `0` is off). Both
+    report MLX's decode buffer rule lifted (`buffer_rule.lifted_now`), so the switch does
+    not move it.
+- **Rust:**
+  - `ec5d7a3b` (the port's head when the study began) for one-token decoding;
+  - row-stable `cc06420d` (unmerged, with item 6) for MTP3 (`--mtp-depth 3`) and block-8
+    (`--block-width 8`).
+  - All run with `--no-session-bank`.
+  - MTP3 and block-8 stop at 8K. At 22.5K their free memory fell under the guard's 25%
+    beside production: guard-limited, not measured.
+- **Caps, from each arm's `/health`:** a memory limit of 48 GiB (51,539,607,552 bytes) and a
+  wired limit of 48 GiB in every arm, with `MTPLX_GPU_KEEPALIVE=0`.
+  - Python reports its wired limit clamped to its memory limit. It refuses a wired limit
+    below its resident floor, the pack's weights plus 6 GiB, so its arms leave
+    `MTPLX_WIRED_LIMIT_BYTES` unset.
+  - The cap is 48 GiB because 44 GiB shed Python's own 22.5K block-drafter prefill.
+  - An earlier round 0 ran with `MTPLX_WIRED_LIMIT_BYTES=0`, which both engines parse as
+    unset: Python wired 48 GiB and Rust 82.5 GB. It is kept apart ("default wired") and not
+    pooled.
+- **Requests:** greedy, 256 tokens.
+  - A 68-token prompt in each mode, then prompts of 1.5K, 8K and 22.5K tokens (1,599, 8,255
+    and 22,592): one cold send, a warm repeat per mode, and a steady repeat per speculative
+    mode.
+  - Each request opens with its own line, so no prefix cache serves it.
+  - Units run in ABBA order, one copy at a time beside production, gated on production
+    being idle for 10 minutes.
+  - A sampler logged cargo build, test, bench, clippy, run and nextest commands once a
+    second. No kept request overlapped one; the one unit that did was set aside and run
+    again.
+  - Its check for bare compilers (rustc, clang, ld, cmake, ninja) had a regex error and saw
+    none until the replicate. So builds outside cargo are not ruled out before it.
+- **Rounds and load.** The phase's rule is a one-minute load average of at most 8 while
+  timing; every request records its own (`load1`).
+  - Round 0 for every arm, and round 1 for Rust: 2026-12-12, 21:49–22:28. Python's round 0
+    ran at load 5.2–7.1; Rust's rounds at 3.6–8.6.
+  - Round 1 for Python: 2026-12-13, 01:29–01:41, beside another program's reindex at about
+    4.4 cores, at load 16.6–21.1. It is not used; its rows stay in the results file under
+    their own `set`.
+  - **The replicate** took its place: Python's four units again, 2026-12-13, 05:37–05:47, at
+    load 3.5–7.97.
+    - Each pair ran engine-off first; round 0 ran engine-on first. Within a unit the
+      requests and their order are round 0's.
+    - A first attempt at 04:24 was voided by the load gate at 13.1 (the reindex again) and
+      is not used.
+    - Python's numbers below are the mean of round 0 and the replicate.
+  - Rust's one request over 8 (block-8, 1.5K steady, round 0, at 8.63) is dropped; its
+    round 1 value stands.
+  - The harness now waits for load at most 8 before a unit and voids a unit with a request
+    above it (`--max-load`).
+- **`py_on_mtp`'s round 1 was voided twice,** both times at its 22.5K one-token repeat (the
+  13th of 14 requests).
+  - First by macOS's compressor line (33.2 GiB compressed), then by the engine's own
+    48 GiB cap (46.5 GiB held, with a 2.1 GiB chunk to come).
+  - The engine-off copy ran the same sequence to the end. That suggests the recorded
+    programs, their constants and pools take memory beside MLX's cache.
+  - The second attempt's first twelve requests are kept in the results file, labelled; it
+    ran at 02:04, with no load recorded.
+- **Raw results:**
+  - `scripts/bench/replay/results/MP-M5-replay-item13.json` has every request; `set` names
+    its group. The replicate's voided first attempt is only in its log.
+  - `-traces.json` has the trace splits.
+  - The traces themselves stay in scratch space.
+
+**What Python's replay buys, MTP3.** ms per token, the mean of two rounds. Round 0 ran each
+pair engine-on first and the replicate engine-off first; the last two columns are each
+round's own difference. "First" is the first MTP3 request at that length, which records and
+checks its programs: the warm repeat, since the one-token send goes first. "Later" is the
+steady repeat after it.
+
+| MTP3 | On | Off | On − off | On first | Off first |
+|---|---:|---:|---:|---:|---:|
+| Short prompt (a first request) | 9.00 | 8.47 | +0.54 | +0.69 | +0.38 |
+| 1.5K, first | 8.18 | 7.50 | +0.68 | +0.76 | +0.60 |
+| 1.5K, later | 6.15 | 7.36 | −1.21 (16%) | −1.17 | −1.25 |
+| 8K, first | 8.69 | 7.65 | +1.04 | +1.05 | +1.03 |
+| 8K, later | 6.62 | 7.31 | −0.69 (9%) | −0.63 | −0.75 |
+| 22.5K, first | 8.44 | 8.00 | +0.44 | +0.63 | +0.26 |
+| 22.5K, later | 6.84 | 7.63 | −0.79 (10%) | −0.70 | −0.87 |
+
+The engine replays 78–85% of a first request's rounds and 99–100% of a later one's.
+
+**Block-8,** ms per token, the mean of the two rounds:
+
+| Block-8 | On | Off | Saved | Saved, on first | Saved, off first |
+|---|---:|---:|---:|---:|---:|
+| Short prompt | 8.41 | 8.98 | 0.57 (6%) | 0.73 | 0.40 |
+| 1.5K cold / warm / steady | 5.17 / 5.40 / 5.16 | 5.22 / 5.92 / 5.56 | 0.05 / 0.52 / 0.40 | 0.10 / 0.46 / 0.40 | 0.00 / 0.58 / 0.41 |
+| 8K cold / warm / steady | 7.11 / 6.22 / 5.84 | 7.02 / 6.66 / 6.33 | −0.09 / 0.44 / 0.49 | 0.02 / 0.44 / 0.55 | −0.21 / 0.43 / 0.43 |
+| 22.5K cold / warm / steady | 6.87 / 6.45 / 6.52 | 7.03 / 6.92 / 6.92 | 0.16 / 0.47 / 0.40 | 0.08 / 0.35 / 0.17 | 0.24 / 0.59 / 0.63 |
+
+A cold request already replays 92–96% of its rounds, and a later one 100%.
+
+**One-token decoding,** ms per token, the mean of the two rounds. It has no replay site.
+
+| One-token | On | Off | On − off | On first | Off first |
+|---|---:|---:|---:|---:|---:|
+| Short prompt | 14.20 | 13.50 | +0.70 | +1.13 | +0.27 |
+| 1.5K cold / warm | 14.09 / 14.30 | 13.89 / 13.80 | +0.21 / +0.49 | +0.40 / +1.04 | +0.02 / −0.05 |
+| 8K cold / warm | 14.80 / 15.02 | 14.71 / 14.86 | +0.10 / +0.16 | +0.15 / +0.45 | +0.05 / −0.13 |
+| 22.5K cold / warm | 15.74 / 15.96 | 15.48 / 15.82 | +0.26 / +0.14 | +0.38 / +0.47 | +0.15 / −0.19 |
+
+**Findings on Python** (two rounds in opposite orders, at load 5.2–7.1 and 3.5–7.97):
+- **Once a length's programs are recorded,** the replay saves 0.69–1.21 ms per token in MTP3
+  (9–16%); each round alone gives 0.63–1.25.
+- **In block-8** it saves 0.40–0.52 ms (6–9%) on warm and later requests at every length,
+  and 0.57 ms on the short prompt. A cold request moves by 0.16 ms or less. Round 0's low
+  22.5K savings (0.35 and 0.17) were not repeated (0.59 and 0.63).
+- **The first MTP3 request at each length is slower with the engine on,** by 0.44–1.04 ms
+  per token: 0.63–1.05 with the engine-on unit first, 0.26–1.03 with it second.
+- **One-token decoding.** With the engine-on unit first, every request was slower with the
+  engine on, by 0.15–1.13 ms per token (mean 0.57). With the engine-off unit first, the
+  difference was −0.19 to +0.27 (mean 0.02).
+  - Averaged over the two orders, the engine-on arm is 0.10–0.70 ms slower (mean 0.29). If
+    order and the engine add, running first cost 0.05–0.55 ms (mean 0.28) in this pair.
+    Two rounds cannot separate that from load: round 0 ran at 5.2–7.1, the replicate at
+    3.5–5.4.
+  - The engine installs its encoder and commit hooks the first time a site asks for it
+    (`Engine::init`, `executor.mm:478`), and they stay for the life of the process.
+  - `scripts/bench/replay/hook_cost.py` times a one-op `mx.eval`: 148.6 and 150.8 µs with
+    the hooks, against 141.7 and 147.9 µs without. That is four processes, each the median
+    of seven blocks of 2,000. The hooks cost about 5 µs per command buffer.
+  - At the trace's 16.6 command buffers per one-token step, that is about 0.1 ms per token,
+    a third of the mean difference.
+- **Output text.** One-token and block-8 text was the same with the engine on and off in
+  every pair of both rounds. MTP3 text differed in 4 of 7 requests in each round, but it is
+  not repeatable with either setting: between round 0, the default-wired round and the
+  replicate, 1–4 of the 7 MTP3 requests changed text with the same setting. The port's
+  text was the same in both of its rounds in all three modes.
+- **First token:** prefill is not replayed. Cold first-token times differ between the arms
+  by up to 0.6 s, with no consistent direction.
+
+**Rust against Python,** ms per token. Python is the mean of its two rounds. Rust is the
+median of its two rounds, which differ by under 2%, apart from 22.5K one-token (18.1–19.7);
+block-8 at 1.5K is round 1 alone.
+
+| | Python off | Python on | Rust | Rust against off | Acceptance, Python / Rust |
+|---|---:|---:|---:|---:|---|
+| MTP3, 1.5K steady | 7.36 | 6.15 | 10.80 | +47% | 0.56 / 0.58 |
+| MTP3, 8K steady | 7.31 | 6.62 | 11.59 | +59% | 0.61 / 0.62 |
+| Block-8, 1.5K steady | 5.56 | 5.16 | 7.65 | +38% | 0.50 / 0.58 |
+| Block-8, 8K steady | 6.33 | 5.84 | 10.89 | +72% | 0.44 / 0.43 |
+| One-token, short | 13.50 | 14.20 | 16.31 | +21% | |
+| One-token, 8K warm | 14.86 | 15.02 | 17.33 | +17% | |
+| One-token, 22.5K warm | 15.82 | 15.96 | 18.92 | +20% | |
+
+- **This gap is what is left after item 6.** `cc06420d` already has item 6's single-launch
+  verify, which cut 18% (MTP3) and 27% (block-8) per token from `ed98b00b` on the short
+  cases.
+- **Row-stable's own bench** (`bench_port_fixes.py`, a 1,548-token prompt, round 1 of 5)
+  gives MTP3 10.90 and block-8 7.37 ms per token, beside this harness's 10.80 and 7.65 at
+  1.5K steady.
+
+**Where a round's time goes.**
+
+How the traces were taken:
+- Each unit ran once more under a Metal System Trace (`xctrace --attach` after the
+  warm-up, 8 s before the first request), with samply at 2 kHz on the Rust server.
+- The requests: the short prompt and the 8K prompt, cold, warm and steady, at 128 tokens.
+- Traced runs are slower: Rust's by 2–4 ms per token at 8K (samply and the trace),
+  Python's by up to 1 ms. So the table takes each round's time from the untraced runs.
+- Load: the 8K requests the table uses ran at 4.8–7.9 in six traces, and at 5.2–5.5 in
+  Rust's MTP3 trace.
+  - That trace was taken twice. The first, at 01:43, ran at 18.9–20.1 beside the reindex and
+    is not used. The second, at 05:49 with the replicate, is the one used.
+  - The first one's GPU busy (26.2–26.3 ms a round) was within 3% of the second's
+    (25.4–25.6), with the same command buffers. Its host split and gaps were longer.
+
+How the table is computed:
+- A round's time is the untraced ms per token, times the tokens per round. Tokens per round
+  comes from the server's verify-round count; both arms write the same text.
+- GPU busy is the union of the server's command buffers in the trace.
+- GPU idle is the round's time less GPU busy.
+- Python's columns use round 0's untraced times. Averaging in the replicate moves its
+  rounds by 0.41 ms or less.
+
+Per verify round at 8K steady (one-token: per token at 8K warm), in ms:
+
+| | Python off | Python on | Rust |
+|---|---:|---:|---:|
+| MTP3 round | 20.3 | 18.5 | 32.8 |
+| GPU busy | 15.9 | 15.7 | 25.4 |
+| GPU idle | 4.4 (22%) | 2.8 (15%) | 7.4 (23%) |
+| Command buffers a round | 20.5 | 37.6 | 230 |
+| Block-8 round | 25.6 | 23.4 | 43.4 |
+| GPU busy | 22.3 | 22.0 | 34.3 |
+| GPU idle | 3.2 (13%) | 1.3 (6%) | 9.1 (21%) |
+| Command buffers a round | 29.8 | 43.9 | 249 |
+| One-token step | 15.0 | 15.4 | 17.3 |
+| GPU busy | 10.5 | 10.3 | 13.8 |
+| GPU idle | 4.5 (30%) | 5.1 (33%) | 3.5 (20%) |
+| Command buffers a step | 16.6 | 16.6 | 176 |
+
+- **On the short prompt** the same split gives:
+  - Rust's GPU idle: 3.5 ms (21%) of a one-token step and 8.6 ms (27%) of an MTP3 round.
+    Its block-8 short request was traced above load 8.
+  - Python's with the engine off: 4.3 ms (22%) of an MTP3 round, 4.6 ms (18%) of a block-8
+    round and 3.9 ms (28%) of a one-token step.
+- **Rust's engine thread per block-8 round at 8K** (samply, in a traced round of 46.8 ms, at
+  load 7.9):
+  - MLX's encode and commit inside `async_eval`: 22.5 ms;
+  - graph build and host logic: 6.3 ms;
+  - the rest of the blocking `eval`: 2.1 ms;
+  - the trace's own instrumentation (`__kdebug_trace64`): 7.7 ms;
+  - waiting on the GPU (`mlx::core::Event::wait`, inside `eval` or `async_eval`): 8.2 ms.
+- **The same split for one-token** (load 4.8) is 12.5, 2.1, 0, 4.2 and 1.8 ms of 20.5. MTP3's
+  (load 5.2) is 16.7, 5.0, 1.5, 6.6 and 5.3 ms of 35.0.
+
+**The answer to item 13's question.**
+
+1. **The port's gap to Python is GPU work, not host overhead.** At 8K, Rust's GPU is busy
+   longer than Python's (engine off) by:
+   - 12.0 ms per block-8 round: 67% of the 17.8 ms difference;
+   - 3.3 ms per one-token step, more than the whole 2.3 ms difference;
+   - 9.5 ms per MTP3 round: 76% of the 12.5 ms difference.
+
+   A replay re-issues the same kernels, so it does not touch this. The kernels and fusions
+   of items 7–11 do.
+2. **A replay's ceiling is the GPU's idle time:** 9.1 ms (21%) of a block-8 round at 8K,
+   7.4 ms (23%) of an MTP3 round and 3.5 ms (20%) of a one-token step.
+   - Python's replay removes 1.6–1.9 ms of its round's idle, plus 0.2–0.3 ms of GPU time.
+   - The same saving in Rust would be 5–6% of a round.
+3. **Rust's host work is about as long as its GPU work.**
+   - Under the trace, the engine thread spent 30.9 ms of a 46.8 ms block-8 round on host
+     work (22.5 ms of it MLX's encode) and 8.2 ms waiting on the GPU, against 34.3 ms of
+     GPU work. In one-token decoding: 14.6 ms of host work against 13.8 ms of GPU work.
+   - With `async_eval`, most of the encode overlaps GPU work. The 9.1 ms of GPU idle per
+     block-8 round is the part the GPU does not cover: mostly each round's host turn, where
+     the host reads the verify result before it can build the next round (9.2 ms of gaps of
+     1 ms or more per traced round).
+   - As items 7–11 cut GPU work, the host's encode will set the round's length unless it
+     shrinks with them. Item 10 shrinks it too: it cuts a step's launches by a third
+     (3,525 to 2,393). Once the host sets the length, fewer launches or a replay would pay
+     most.
+4. **Rust commits eight to eleven times as many command buffers as Python with the engine
+   off:** 249 per block-8 round against 29.8, 176 per one-token step against 16.6, and 230
+   per MTP3 round against 20.5.
+   - Python lifts MLX's 50 MiB per-buffer size rule inside decode
+     (`mtplx/engine/buffer_limits.py`, `native/engine/limits.mm`); both arms here have it
+     lifted.
+   - The port keeps MLX's rule. MLX counts every buffer an op binds against it, a whole
+     routed-expert weight tensor included, so it closes a command buffer after nearly
+     every such launch (`buffer_limits.py` documents the same on Flash-Next: 389 command
+     buffers a token for 828 launches).
+   - This is the cheapest host lever, and it comes before any replay. What it saves here
+     is not measured yet.
+
+**Recommendation (the user decides): don't port the replay now.** In order:
+
+1. **Port Python's decode buffer rule,** then measure it under §7 with this harness's trace:
+   command buffers per round, GPU idle, and host encode.
+   - The shared shim can write MLX's limit as `limits.mm` does.
+   - `MLX_MAX_MB_PER_BUFFER` would do it process-wide, but it raises prefill's peak memory;
+     `mtplx/mlx_process_env.py` has Python's receipts.
+2. **Then items 7–11,** which cut both the GPU work and the launches the host encodes.
+3. **Then rerun `replay_window.py --trace`.**
+   - Build a replay only if the GPU still idles more than about 10% of a verify round.
+   - If so, build shape B (below) for the MTP3 and block-8 verify and draft rounds, the
+     sites Python replays.
+   - Never build shape A: its commit hook would add about 5 µs to each of today's 230
+     command buffers a round, about 1.2 ms.
+
+### A Rust replay engine: the design (item 13)
+
+Written from Python's `native/engine/`, `mtplx/engine/` and Qwen4 sites (production's
+overlay) and the port at `ec5d7a3b`. Nothing here is built. Two shapes are possible; shape B is the one to build if the port ever
+replays.
+
+**What Python's engine does on the Qwen4 path.**
+
+- Record: it swizzles the AGX driver's compute-encoder class (found from a throwaway
+  command buffer's encoders, both dispatch types) with `class_replaceMethod` on eleven
+  selectors: pipeline, the three buffer binds, `setBytes`, threadgroup memory, both
+  dispatch forms, both memory barriers and `endEncoding` (`recorder.mm:627-699`). A
+  thread-local recorder captures only the thread that opened the recording. Hooks on the
+  device's three pipeline-creation calls ask for binding reflection and file each
+  pipeline's per-slot read and write access (`kernels.mm:200-433`).
+- Seal: every bound buffer becomes input, output, pinned (weights), const (copied into the
+  program), seed (re-filled each run) or temp. `setBytes` payloads go into one constants
+  buffer, temps into one pool sized by the largest program, outputs into a recycling pool
+  that MLX's array deleter refills.
+- Replay: on its own `MTLCommandQueue`, after a host wait for MLX's earlier command
+  buffers. That wait needs a `commit` hook on every MLX command buffer
+  (`recorder.mm:414-470`: a mutex, a serial, `encodeSignalEvent` and a completion block per
+  buffer). The hook is installed by `Engine::init` (`executor.mm:478`) the first time a
+  site asks for the engine, and stays for the life of the process, so with the engine on
+  every command buffer pays it, replayed or not: about 5 µs each (measured above). `run()` spin-waits for the GPU and wraps
+  the outputs as MLX arrays.
+- Check: each new program runs once beside MLX's own forward and its outputs and written
+  state windows are compared as integer views (NaN payloads and signed zeros count). It is
+  recorded twice and both signatures must match; every Nth live call is checked again. A
+  program that fails is refused and the site serves MLX's path.
+- Sites on by default for Qwen4: `qwen4.verify`, `qwen4.draft`, `qwen4.mtp_advance`, and
+  `block_draft.*` when the pack ships a block drafter. One-token decoding has no site.
+- Size of what Qwen4 uses: about 5.0k lines of Objective-C++, 0.6k of bindings and
+  4.3–5.9k of Python, plus 250–600 lines of glue per site.
+
+**Shape A: Python's design in Rust.** A crate `crates/mtplx-replay/`:
+
+1. Hooks with `objc2` 0.6 (already in `Cargo.lock` through Dioxus):
+   `class_getInstanceMethod`, the original IMPs kept in a `static OnceLock`, `class_replaceMethod`, hooks as
+   `unsafe extern "C-unwind" fn(&AnyObject, Sel, ...)` with `#[repr(C)]` `MTLSize` and
+   `NSRange`. One atomic count of open recordings, so a hook with nothing recording calls
+   the original at once; a `thread_local!` recorder with a re-entrancy flag. The `commit`
+   hook keeps Python's ordering record with a `block2` completion block.
+2. Seal in plain Rust: Python's `builder.py` and `ir.py`, the IR hashed for the
+   record-twice check. Tested first, by diffing the IR of a small graph against Python's.
+3. Execute with `objc2-metal` 0.3 (not yet in `Cargo.lock`): its own queue, the encode
+   loop calling the original IMPs so a replay is never recorded, a host wait for MLX's
+   command buffers before the commit.
+4. Site: Python's lifecycle (warming, recorded, checked, live, refused), a program cache
+   (96 programs, 256 MiB), the checks, and glue for `qwen4.mtp_advance`, `qwen4.draft` and
+   `qwen4.verify`.
+
+Buffer ownership, enforced by types. Command buffers are made without retained
+references, as MLX's are, so the program must own what the GPU reads:
+
+- A `Program` owns its constants, consts and seeds as `MlxBuffer`s (a shim handle over
+  `mx::allocator::Buffer`, freed in `Drop`, so engine memory stays in MLX's residency set
+  and cache) and `Array` clones of its pinned weights.
+- `Engine::submit(&self, prog: &Arc<Program>, pool: &'p mut TempPool, inputs: &[&Array])
+  -> Flight<'p>`. The `Flight` holds the program, clones of the inputs, the output buffers
+  and the `&mut TempPool`, so the borrow checker refuses a second submit on a pool in
+  flight (Python's one-flight rule) and nothing the GPU reads can be dropped.
+- `Flight::collect(self)` waits and wraps the outputs. A `Flight` dropped uncollected waits
+  for its command buffer, or parks its owners until the completion block fires.
+- The table of raw `MTLBuffer` pointers for the encode loop lives in a `BoundRun<'f>`
+  borrowed from the `Flight`, so no raw pointer outlives its owner.
+- The output pool is `Arc<Mutex<OutputPool>>`: MLX runs an output's deleter on whatever
+  thread drops the array.
+
+**Shape B: a replay as one MLX primitive.** The replay becomes a node in MLX's graph: a
+`ReplayPrimitive` in item 12's shim. It is the same pattern as Python's
+`native/engine/history_rows.cpp` (`WriteHistoryRows`, `CommitKvPair`), which encode into
+MLX's own command buffer.
+
+- `eval_gpu` allocates the outputs the MLX way, declares inputs and outputs with
+  `set_input_array` and `set_output_array` (MLX's hazard tracking sees them), keeps temps
+  alive with `add_temporary`, puts one `barrier()` at entry, and calls back into Rust with
+  the raw `MTL::ComputeCommandEncoder*`. Rust re-issues the sealed launches through the
+  original IMPs and inserts the sealed barriers.
+- MLX 0.32.2's `CommandEncoder` keeps no bind cache (no last pipeline, no per-slot buffer
+  table; only its hazard sets, its fence and `needs_barrier_`, from `device.h`), so
+  launches encoded through the raw encoder cannot leave it believing a stale bind.
+- It drops from shape A: the private queue, the `commit` hook on every command buffer,
+  the host wait, the spin, output wrapping and its pool, and the flight retention. MLX
+  orders, retains and makes resident everything, so the type-level ownership shrinks to
+  the program owning its consts and pins. Outputs stay lazy, so `async_eval` keeps
+  overlapping the next step's graph build with this step's GPU work; Python's `run()`
+  waits for the GPU before it returns.
+- It costs Python's "hybrid" dispatch (serial passes chained by fences): MLX's one
+  concurrent encoder leaves barriers as the only ordering tool, which is Python's
+  "minimal" barrier mode. MLX decides where command buffers are cut.
+- Recording still needs the encoder hooks, to see MLX's launches. The `commit` hook is not
+  needed at all.
+
+**MLX C++: item 12's shim, not a second one.** mlx-c 0.7.0 has no call that returns an
+array's `MTLBuffer`, offset, data size, donatability or use count, none that builds an
+array over an existing allocator buffer with strides and an offset, no allocator, and no
+custom primitive: its `mlx_closure_custom` overrides only the transforms of a function
+built from MLX ops, and gives no `eval_gpu`. A replay is not a kernel, so
+`fast::MetalKernel` cannot stand in. Under item 12's rule (A first, a shim only where A
+fails), the replay is a case where A fails, and it goes in the one shared shim
+`crates/mtplx-mlx/shim/`:
+
+- shape A: about 10 functions, 200–400 lines of C++: `mtplx_array_buffer`, `_offset`,
+  `_data_size`, `_status`, `_is_donatable`, `_use_count`, `mtplx_array_set_data` (with a
+  deleter that calls back into Rust), `mtplx_array_copy_shared_buffer`,
+  `mtplx_allocator_malloc`/`_free`, `mtplx_metal_device`;
+- shape B: the same buffer functions plus a `Primitive` subclass, 150–250 lines more.
+
+`nm` on the runtime venv's prebuilt `libmlx.dylib` shows it exports everything both need:
+`array::set_data` and `array::copy_shared_buffer` (both overloads each),
+`metal::device(Device)`, `allocator::allocator()`, `metal::get_command_encoder(Stream)`,
+`CommandEncoder::{set_buffer, set_input_array, set_output_array, dispatch_threadgroups,
+barrier, add_temporary, get_command_encoder}` and `typeinfo for Primitive`. `is_donatable`
+and `data_size` are inline in the headers. The shim checks `mlx::core::version()` at load
+and refuses on a mismatch, as Python checks `BUILT_AGAINST_MLX`.
+
+The decode buffer rule is a separate lever, needed with or without a replay (see the
+measurement above). MLX 0.32.2 reads `MLX_MAX_MB_PER_BUFFER` from the environment only once,
+when it creates the device, and for the whole process. Lifting the rule for decode alone,
+as Python does, means writing MLX's limit while the process runs, as `limits.mm` does: one
+more shim function.
+
+**A model-side change comes first.** A program serves only the shapes it was recorded at.
+The port's caches are mlx-lm's (`crates/mtplx-qwen4/src/attention.rs`, `KvCache`): they
+grow 256 rows at a time and attention reads the first `offset` rows, so the graph's shapes
+change every token and no program would serve twice. Python replays because its caches
+have a fixed capacity and take the offset as a scalar input (`TensorOffsetKVCache`,
+`TensorOffsetQSACache`, `FixedM4CapacityPlan` in `mtplx/graphbank.py`, about 2.5k lines).
+The port needs the same, with its own parity gate, before any replay.
+
+**The exactness gate.** A replay re-issues MLX's own pipelines with the same bindings and
+grids, so its output can differ only through a bug: a stale or aliased buffer, a missing
+barrier, a write past a window.
+
+- Per program, at first use: Python's check as written. MLX's forward is the reference;
+  outputs and every written state window must match as integer views (u16 for f16 and
+  bf16, u32 for f32), with the tail guard past each written input. Recorded twice,
+  signatures equal. Shadow checks every Nth call.
+- Offline: Python's `engine/selftest.py` cases as `cargo test`, and an IR diff against
+  Python's trace of the same small graph.
+- Model: the parity cases give the reference token ids in one-token, MTP3 and block-8
+  decoding with replay forced on, and a replayed-round counter (Python's `native_round_pct`) must
+  read near 100% on those runs, so the gate cannot pass with nothing replayed.
+  - The reference is never Python's MTP3 text, which changes from run to run with the
+    same setting (§7). With row-stable verify the port's MTP3 and block-8 output is its
+    one-token output, and its text was the same in both rounds here.
+- The first version replays MLX's recorded barriers exactly; fewer barriers come after,
+  each as its own measured step under §7's protocol.
+
+**Size.**
+
+| Piece | Python source | Rust, shape A | Rust, shape B | Risk |
+|---|---:|---:|---:|---|
+| Shim and FFI | — | 200–400 C++, 150 Rust | 350–650 C++, 200 Rust | low to medium |
+| Hooks and recorder | 1.1k ObjC++ | 1.1–1.5k | 0.9–1.2k (no commit hook) | high |
+| Pipeline reflection | 0.5k ObjC++ | 0.5–0.7k | 0.5–0.7k | medium |
+| Execute: seal, bind, encode, commit, wait, outputs, pools | 3.3k ObjC++ | 3.5–4.5k | 1.5–2.5k | high |
+| Builder, IR, signature | 0.85k Python | 1.0–1.4k | 1.0–1.4k | medium |
+| Site lifecycle, checks, digests, pins | 3–4.5k Python | 2.5–4k | 2.5–4k | medium to high |
+| Glue for three Qwen4 sites | 0.4–0.6k Python | 0.4–0.8k | 0.4–0.8k | medium |
+| Fixed-capacity caches with the offset as an input | 2.5k Python | 1.5–2.5k | 1.5–2.5k | medium to high |
+| **Total** | | **10.5–15.5k Rust** | **8.5–13k Rust** | |
+
+**Risks.**
+
+- Private driver classes: the hooks swizzle the AGX encoder class. An encode path MLX
+  later uses (Metal 4's `MTL4ComputeCommandEncoder`, say) breaks recording. The engine
+  refuses at install and serves MLX's path: lost speed, not wrong output.
+- MLX internals: `set_data`, `copy_shared_buffer`, the `Status` enum, `CommandEncoder`'s
+  methods and the `Primitive` ABI can change in any MLX minor release. Every MLX bump
+  rebuilds the shim and reruns the gate.
+- Ordering (shape A only): the host wait assumes every MLX command buffer passes the
+  hooked `commit`. A change to MLX's queue model breaks it silently; the shadow checks
+  would catch the corruption late.
+- Memory: shape A's temp and output pools sit beside MLX's cache, outside its limit. In
+  the measurement above, Python's engine-on copy went past its 48 GiB cap at 22.5K where
+  the engine-off copy, on the same requests, did not.
+- The port's graphs are not Python's: a different op order and fusion set, so Python's
+  savings are not the port's. Every new fusion (items 6–11), depth or width is a new
+  program to record and check.
+
+**Order of work, if built:** the fixed-capacity caches and their parity gate; the shim and
+a round trip (array to `MTLBuffer` and back); the recorder on a small mlx-rs graph, diffed
+against Python's trace; seal and replay of the selftest cases with the bit check; then the
+sites, smallest first: `qwen4.mtp_advance`, `qwen4.draft`, `qwen4.verify`.

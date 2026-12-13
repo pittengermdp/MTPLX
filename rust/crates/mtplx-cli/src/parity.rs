@@ -221,6 +221,7 @@ fn load_engine(args: &ParityArgs) -> Result<Engine> {
         None => "",
     };
     eprintln!("QSA indexers: {trunk} of {full} full-attention layers{head}");
+    eprintln!("exact glue: {}", engine.model().glue());
     eprintln!("unread tensors: {}", listing(engine.unread_tensors()));
     for verdict in mtplx_engine::recurrence_verdicts() {
         eprintln!("{verdict}");
