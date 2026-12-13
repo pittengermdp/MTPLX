@@ -2037,9 +2037,8 @@ units reach (M1 to M4), past 32,768 tokens of history.
   specializations, so Qwen4 never runs it there.
 - The primitives track reports that MP-M2's production overlay ships the GQA-8 build and
   runs it past 32,768 tokens.
-- It lands as a later stage of this item, after the real-model window of groups 1 and 2.
-  It stays off by default, eligible only without tensor units, and reads the same
-  `Selection::Blocks` (ids cast to uint32).
+- It landed as stage 2 of this item, after the merge window of groups 1 and 2: "Item 7
+  stage 2: the Steel tier" below.
 - Its first-token time against Python's needs MP-M2, so a production pause and the user's
   own yes; that waits.
 
@@ -2261,6 +2260,61 @@ greedy tokens.
   (`stock.env` then `qsa-lanes.env`, whose tokens differ from stock at 8K and 22.5K),
   3 of 3. Concurrency, six streamed 22.5K chats and the live contract passed with the
   lanes on by default.
+
+### Item 7 stage 2: the Steel tier
+
+`crates/mtplx-qwen4/src/qsa_sparse.rs` is the primitives track's port of
+`Qwen4QSASparseGQAPrimitive` by path A, merged with its history (`fb3521b4`): the
+extension's `.metal` and kernel header byte for byte, over MLX 0.32.2's Steel attention
+headers (`crates/mtplx-mlx/metal/`), as one `fast::MetalKernel` launch.
+- **Where it runs.** It is Python's direct tier, the consumer `_qsa_prefill_dispatch_tier`
+  tries after the flash tier. The indexer hands a chunk's blocks to attention as
+  `Selection::Blocks(blocks, Tier::Direct)`, and attention casts their ids to the kernel's
+  `uint32 [1, 1, S, 512]`. The flash tier's chunks are `Tier::Flash` and take the lanes'
+  kernels, as before. The indexer admits a chunk to the direct tier only when the flash
+  tier declines it and all of these hold:
+  - `MTPLX_QWEN4_QSA_SPARSE_GQA` is on. It is off by default. This is the port's own
+    switch; Python runs its direct tier wherever its extension is built.
+  - The GPU has no tensor units (`mtplx_mlx::tensor_units()`, read once). On an M5 the
+    flash tier serves first, as in Python.
+  - The chunk is past the sparse crossover (`takes_sparse_lane`, Python's
+    `_qsa_large_prefill_enabled`).
+  - Its history is at least `MTPLX_QSA_PREFILL_DIRECT_MIN_CONTEXT` (default 32,768, never
+    under 2,049).
+  - Its context is within 1,048,576 tokens.
+  - The layer has a packaged specialization: 16 or 24 query heads over 2 key heads of
+    256. This is fixed at load.
+  - The forward is not under `RowStable`.
+  - The first-use probe compiled and ran the kernel, as Python's
+    `qsa_prefill_direct_ready` probes its extension. A failed probe leaves the tier off;
+    it does not fail the request.
+- **Its producer.** The direct tier is fed the eager oracle's selection in block form.
+  Python's M1–M4 producer is its Metal selector with the `mlx` score producer: float32
+  scores and an exact top-k. The port's Metal selector reads only the tensor-unit scores.
+  Both producers choose by float32 scores. Whether their blocks agree bit for bit is not
+  measured, so the direct tier is class C at most against Python on M1–M4.
+- **Gate.**
+  - The kernel is bit-identical to Python's primitive on the nine recorded cases
+    (`tools/kernels/qsa_sparse_gqa.json`; inputs under `MTPLX_KERNEL_FIXTURES`, and the
+    README there rebuilds them).
+  - On each case, the blocks the port hands the kernel equal Python's buffer.
+  - On an indexer selection of 2,048 rows reaching 4,160 tokens, the kernel's largest
+    error against float32 is 5.8e-4, where masked SDPA's is 2.6e-3.
+  - Kernel timing on the M5: Rust equals Python within ±0.3% (the primitives track).
+- **Open.**
+  - No real model has run on the tier. On MP-M5,
+    `MTPLX_FORCE_GPU_FAMILY_FALLBACK=1` with the switch on would run it beside
+    production, under the load lock. The primitives track's draft window does this; it
+    has not been run.
+  - On M1–M4 itself, and for its first-token time against Python's, it needs MP-M2:
+    a production pause and the user's own yes.
+  - Reporting. The direct tier's count is `qsa_sparse::launches()`, also written to
+    `MTPLX_QSA_PREFILL_ENGAGEMENT_FILE`. It does not appear in the lanes' `Counts`,
+    whose `eager_selections` include the direct tier's selections. A failed probe
+    leaves no counter.
+  - Admission covers each clause of the kernel's `unsupported_reason`: the cache
+    holds the keys in the queries' dtype. A call the kernel still refused would fail
+    the request, where Python would rebuild the mask.
 
 ## 5e. Phase 4 design
 
