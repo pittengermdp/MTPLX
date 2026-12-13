@@ -352,7 +352,10 @@ own switch.
    its caps refuse a wired or memory limit below the pack's weight files plus 6 GiB
    (`configured_cap_below_model_minimum`; 42.7 GiB for the Quality pack, 29.7 GiB for
    Speed), so it runs with the wired limit unset and `--memory-limit` at or above that
-   floor. Under-wiring that family collapsed decode to 8.5 tok/s (2026-08-27). On 2026-12-12
+   floor. The floor only lets it start: for the 22.5K-token cases the Quality copy needs
+   `--memory-limit 48G`, since at 44G the block-drafter copy shed its own prefill (projected
+   46.4 GB against a 45.8 GB threshold; item 13's run, 2026-12-12). Under-wiring that family
+   collapsed decode to 8.5 tok/s (2026-08-27). On 2026-12-12
    phase 4's window saw one test copy beside MP-M5's production make production trim its
    cache (`pressure_trim`, level 4), idle, at 35–38% free memory with swap nearly full.
    The deferred live checks ran on 2026-12-12 in one window under the MP-M5 test rules
