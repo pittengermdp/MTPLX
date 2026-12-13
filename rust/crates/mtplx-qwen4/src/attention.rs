@@ -329,9 +329,10 @@ impl Attention {
 
     /// The attention of `q` (`[B, heads, rows, head_dim]`, the positions
     /// `start..start + rows`) over `keys` and `values` (the positions up to
-    /// `start + rows`) under `selection`: the indexer's mask when it has
-    /// one, else causal for several rows; one query row at a time under
-    /// [`RowStable`], each row with the mask its one-token decode has.
+    /// `start + rows`) under `selection`: the block-sparse lane over the
+    /// indexer's blocks, or its mask, when it has them, else causal for
+    /// several rows; one query row at a time under [`RowStable`], each row
+    /// with the mask its one-token decode has.
     fn attend(
         &self,
         q: &Array,
@@ -347,7 +348,9 @@ impl Attention {
             Selection::Rows(masks) => Some(masks.as_slice()),
             _ => None,
         };
-        Ok(if let Selection::Mask(mask) = selection {
+        Ok(if let Selection::Blocks(blocks) = selection {
+            crate::qsa_lanes::attend(q, keys, values, blocks, start, start + rows, scale)?
+        } else if let Selection::Mask(mask) = selection {
             scaled_dot_product_attention(
                 q,
                 keys,

@@ -16,6 +16,7 @@ pub mod moe;
 pub mod mtp;
 pub mod ple;
 pub mod qsa;
+pub mod qsa_lanes;
 pub mod weights;
 
 pub use block::{BlockSpec, DraftRing};

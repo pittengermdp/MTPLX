@@ -1259,10 +1259,97 @@ lane needs the shim (path B).
 **The C++ primitive.** The primitives track ported `Qwen4QSASparseGQAPrimitive` by path A
 too (`feat/rust-port-qsa-sparse-gqa`, local, six commits on `ec5d7a3b`, handed to this
 item). It is bit-identical to Python's primitive on nine recorded cases and off by default
-(`MTPLX_QWEN4_QSA_SPARSE_GQA`). It is Python's direct tier: M1 to M4, past 32,768 tokens of
-history. Production's installed `mtplx_qsa_kernels` on MP-M5 holds only the Flash-Next
-(GQA 12) specializations, so production cannot run it for Qwen4 there. It lands after
-groups 1 and 2, its `Selection::Blocks` merged with theirs.
+(`MTPLX_QWEN4_QSA_SPARSE_GQA`). It is Python's direct tier, which only GPUs without tensor
+units reach (M1 to M4), past 32,768 tokens of history.
+- On MP-M5, production's installed `mtplx_qsa_kernels` holds only the Flash-Next (GQA 12)
+  specializations, so Qwen4 never runs it there.
+- The primitives track reports that MP-M2's production overlay ships the GQA-8 build and
+  runs it past 32,768 tokens.
+- It lands as a later stage of this item, after the real-model window of groups 1 and 2.
+  It stays off by default, eligible only without tensor units, and reads the same
+  `Selection::Blocks` (ids cast to uint32).
+- Its first-token time against Python's needs MP-M2, so a production pause and the user's
+  own yes; that waits.
+
+### Item 7 groups 1 and 2: the sparse attention and the selector
+
+`crates/mtplx-qwen4/src/qsa_lanes.rs` holds the four kernels (sources under
+`src/qsa_lanes/`) and their launches, and `QsaIndexer::select` hands a chunk to them.
+
+- **When.** A forward that is not a row-stable verify takes the lane when all of these
+  hold:
+  - it has at least 64 rows (Python's dsplit4 width; its 32 to 63 row kernel is not
+    ported, so those forwards keep the mask);
+  - it passes `_qsa_large_prefill_enabled` with production's crossovers;
+  - the layer has the lane's geometry (16 query heads over 2 KV heads of 256; 4 indexer
+    heads of 128; budget 512; blocks of 4);
+  - the queries are bf16 or f16;
+  - the GPU has tensor units and the kernels passed their first-use probe.
+- **What.** `Selection::Blocks` carries each row's 512 block ids (ascending) and their
+  validity. With the selector, they come from kernels (1) and (2), in row chunks of at
+  most a 128 MiB score plane. Without it, or past 8,191 blocks, they come from
+  `QsaIndexer::eager_blocks`: the oracle's own top-k, sorted, with padding at block 0, as
+  Python's `_select_eager` returns it for this lane. `attend` then runs kernels (3) and
+  (4) over the KV cache in place.
+- **Switches.** `MTPLX_QWEN4_QSA_PREFILL_ATTENTION` and
+  `MTPLX_QWEN4_QSA_PREFILL_SELECTOR` are on by default where the GPU has tensor units, as
+  Python's lane is. `rust/tools/parity/stock.env` sets both to 0, so the stock-arm checks
+  stay on the oracle.
+- **Fail closed.** At the first eligible chunk the four kernels run once on zero inputs
+  and are evaluated, as Python's `qsa_prefill_mpp_compile_supported` probe does. If that
+  fails (a Metal SDK that cannot compile the tensor-unit pipelines), the lane stays off
+  and `qsa_lanes::counts().unavailable` says so, instead of the request failing.
+  `counts()` also counts the Metal selections, the eager selections and the sparse
+  attentions, Python's lane counts.
+- **Exactness.** Each kernel is bit-identical to Python's:
+  - `rust/tools/parity/qsa_lanes_ref.py` runs Python's lane on seeded inputs and records
+    each kernel's source digests and each stage's output digests in
+    `qsa-lanes-ref.json`. There are five cases: a context just past the budget, an odd
+    row count, the 8- and 4-tile reuse variants, and a production-shaped 4,096-row chunk.
+  - `qsa_lanes::tests::stages_match_python` draws the same inputs and matches every
+    digest.
+  - Against the oracle the lane is class C. The scores are within 1e-4 of the float32
+    matmul (Python's own bound), and the top-k is exact over those scores (the oracle's
+    `score - block * 1e-12` tie-break). The attention is within 0.002 (largest) and
+    1.1e-4 (mean) of the masked SDPA over the same blocks (float16 probabilities); the
+    test's bounds are four times those.
+  - `qsa::tests::the_block_form_carries_the_masks_selection` checks that the eager block
+    form is exactly the mask's selection.
+  - `qsa::tests::a_wide_chunk_past_the_crossover_selects_blocks` runs `select` on a
+    2,048-row chunk reaching 4,096 tokens. It takes the Metal selector, and its blocks
+    equal the eager block form on at least 95% of rows (the scores differ within 1e-4, so
+    near-ties may swap). A 32-row chunk and a layer the lane does not fit keep the mask.
+  - All of these and the rest of `qsa::tests` and `qsa_lanes::tests` pass on M5
+    (macOS 27.2, MLX 0.32.2).
+- **Gates.** `cargo fmt --all --check`; `cargo clippy --workspace --all-targets -- -D
+  warnings` (the workspace's pedantic level) passes; `cargo test --workspace` passes, 262
+  tests. `qsa.rs` and `qsa_lanes.rs` are also free of nursery warnings.
+
+**Measured.** One full-attention layer at the real geometry, warm, as in the trace above
+(seconds a layer; Python's production arm prefills in its 4,096-row chunks, the stock
+arm and the port in 2,048-row ones unless the chunk column says otherwise):
+
+| Prompt | Chunk | Python production | Python stock | Python stock + lane | Rust oracle | Rust lane |
+|---|---|---|---|---|---|---|
+| 22.5K | 2,048 | 0.113 | 0.221 | 0.112 | 0.216 | 0.114 |
+| 22.5K | 4,096 | 0.100 | | | 0.230 | 0.098 |
+| 8K | 2,048 | 0.031 (4,096) | 0.042 | | 0.040 | 0.032 |
+| 4K | 2,048 | 0.023 (4,096) | | | 0.015 | 0.014 |
+
+- "Python stock + lane" is `stock.env` with `qsa-lanes.env` (the four kernels, nothing
+  else). It ran the lane on every wide chunk: 20 Metal selections and 20 sparse
+  attentions over two runs.
+- At 4,096-row chunks the port's lane matches Python's chunk for chunk: each of the five
+  full chunks costs 11.6 to 20.3 ms against Python's 12.0 to 20.6 ms, 0.3 to 0.5 ms less.
+- At 4K a single 4,096-row chunk on Python's lane (0.023 s) costs more than two 2,048-row
+  chunks on the oracle (0.015 s). The port's lane serves only the second of its two
+  chunks there, which reaches 4,096 tokens.
+- Decode and verify stay off the lane. A one-token decode costs the port 0.44 ms at
+  22.5K (Python stock 0.98, production 1.05). A 4-row verify costs 0.62 ms (Python
+  1.21 and 0.93).
+- A process's first lane chunk pays the kernels' compilation and the probe: 0.48 s, then
+  0.14 s for the 8-tile score variant at 16K tokens. Python's first 4K run of the same
+  layer took 4.2 s on its lanes.
 
 ## 5e. Phase 4 design
 
