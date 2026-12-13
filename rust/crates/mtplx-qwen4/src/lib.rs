@@ -11,16 +11,19 @@ pub mod block;
 pub mod causal;
 pub mod config;
 pub mod gdn;
+pub mod glue;
 pub mod hyper;
 pub mod model;
 pub mod moe;
 pub mod mtp;
 pub mod ple;
 pub mod qsa;
+pub mod qsa_lanes;
 pub mod weights;
 
 pub use block::{BlockSpec, DraftRing};
 pub use causal::CausalSdpa;
+pub use glue::{Fusion, Glue};
 pub use model::{Cache, Checkpoint, LoadReport, Model, NamedArray, Positional};
 pub use mtp::MtpCache;
 

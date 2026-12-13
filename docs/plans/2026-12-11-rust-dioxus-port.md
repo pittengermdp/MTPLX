@@ -443,20 +443,25 @@ own switch.
    multi-row kernels, other tokens) MTP3 verifies in 22.6 ms, so exactness now costs
    about 2.3 ms a round, against 8.7 before.
 
-   `bench_port_fixes.py` (§7), decode ms per token, round 1 of 5 (2026-12-13 00:43–00:50,
-   load average 3.6–7.5; the other four rounds wait for a quiet machine, and their
-   medians replace this row when they land). Short: 61-token prompt, 512 tokens; long:
-   1,548-token prompt, 384 tokens. Every Rust variant's output was the same text.
+   `bench_port_fixes.py` (§7), decode ms per token, medians of 5 interleaved rounds
+   (2026-12-13 00:43–00:50 and 02:24–02:58, each round started at a load average of 4.0–5.1
+   and ran at 3.6–8.1). Short: 61-token prompt, 512 tokens; long: 1,548-token prompt, 384
+   tokens. In every round each prompt's text was the same in all six variants.
 
    | ms per token | `ed98b00b` short | `cc06420d` short | `ed98b00b` long | `cc06420d` long |
    |---|---|---|---|---|
-   | One token (AR) | 16.47 | 16.59 | 16.45 | 16.42 |
-   | MTP3 | 17.18 | 13.77 | 13.64 | 10.90 |
-   | Block-8 | 19.18 | 13.33 | 10.73 | 7.37 |
+   | One token (AR) | 16.33 (16.07–16.47) | 16.59 (15.94–16.75) | 16.21 (16.12–16.50) | 16.42 (16.30–16.71) |
+   | MTP3 | 17.09 (16.96–17.18) | 13.87 (13.77–14.31) | 13.63 (13.51–13.64) | 10.98 (10.90–11.05) |
+   | Block-8 | 19.09 (18.90–19.25) | 13.23 (13.17–13.40) | 10.72 (10.38–10.76) | 7.32 (7.28–7.48) |
 
-   Both drafters now decode faster than AR on both prompts: MTP3 at 0.83 and 0.66 of
-   AR's time, block-8 at 0.80 and 0.45. Before, both were slower than AR on the short
-   prompt.
+   MTP3 fell 19% on both prompts, and block-8 31% (short) and 32% (long). Both drafters
+   now decode faster than AR on both prompts, where before both were slower on the short
+   one: MTP3 at 0.84 and 0.67 of AR's time, block-8 at 0.80 and 0.45. AR's medians differ
+   by 0.2 ms (1.3–1.6%) inside overlapping ranges. On the one-token path the branch adds
+   only a thread-local check, with no array op or launch.
+   Another track ran two short GPU probes (under 0.5 s each) at about 02:27, during round 2.
+   That round's one outlier, MTP3 short at 14.31, is the top of its range. Without round 2
+   no median moves more than 0.14 ms.
 
    On its merge into `feat/rust-dioxus-port` (`fb8b4de0`; MP-M5, Quality pack,
    2026-12-13 02:08–02:11, production idle, one test copy at a time with
@@ -472,7 +477,11 @@ own switch.
    memory at least 46%. The live contract matched 30 of 30 and the admin check passed
    7 of 7.
 7. **QSA lanes**: the fast indexer and sparse attention past 2,048 tokens, over phase 3b's
-   QSA cache and oracle.
+   QSA cache and oracle. Traced first (§5d, "Phase 5 item 7 traced"): on M5, production
+   runs four Metal kernels for every prefill chunk of a 4K to 22.5K prompt. They halve a
+   full-attention layer's prefill (0.23 to 0.10 s at 22.5K), about 1.3 s of the 3.8 s
+   gap over ten layers; the oracle already runs at the stock arm's speed. They are
+   ported in that order: the sparse attention, then the selector.
 8. **GQA-sharing decode SDPA for verify rows**: load each K/V block once for all query
    rows of its KV group. Estimated −1 ms per 8-row verify at the 2K budget on M5, and
    −2.5 ms on M2. Python has no such kernel; it changes the reduction order.
@@ -583,9 +592,10 @@ own switch.
    repeats. A 22.5K run under a 56 GB cap drifted from 7.7 to 10.6 s across repeats
    whichever arm ran, so it is not used for time.
 
-   Whether to turn it on by default is the user's call. It stays off: as measured, the
-   2K case's top-1 agreement on the dense first chunk is 62 of 64 (96.9%), under the
-   98.5% that the first-chunk rule of "The KL gate past the first chunk" asks.
+   The user kept it off by default (2026-12-13); `MTPLX_QWEN4_CAUSAL_SDPA=1` turns it on.
+   As measured, it would not pass the gate either: the 2K case's top-1 agreement on the
+   dense first chunk is 62 of 64 (96.9%), under the 98.5% that the first-chunk rule of
+   "The KL gate past the first chunk" asks.
 
    On its merge into `feat/rust-dioxus-port` (`04a5ec22`, with `chore/rust-port-mlx-rpath`
    at `d28d3e1d` as `025c6b4d`; MP-M5, Quality pack, 2026-12-13 07:20–07:24, production
@@ -628,6 +638,98 @@ own switch.
       gate) stay their own launches (study §6).
     - The study measured its trunk against stock MLX. The port's own gain is measured
       when the item lands.
+
+    **Landed on `feat/rust-port-glue-fusions` (2026-12-13).** All four groups are in
+    `crates/mtplx-qwen4` (`glue.rs` and the layers), with the three `all+` pieces: q‖k‖v,
+    router‖shared gate‖shared up (`shared_expert_gate` is `[1, 2048]` and stays apart), and
+    the HC mean fold (norm weight ×0.25, so the read's sum over the streams is the stock
+    mean). The compiled functions go through `cached_compile!`, and the three standalone
+    sigmoids stay their own launches.
+    - Switches: `MTPLX_QWEN4_EXACT_HC_GLUE`, `_GDN_GLUE`, `_ATTN_GLUE` and `_MOE_GLUE`.
+      `1` turns a group on and `0` turns it off. Unset follows `Glue::measured`: on only
+      for bf16 weights on a GPU with tensor units (MLX's NAX rule, in
+      `mtplx_mlx::tensor_unit_hardware`), and there every group except MoE's, which was
+      measured slower (below). M2 and the fp16 pack keep the stock step until their
+      identity lists are measured. `parity` prints the set (`exact glue: hc gdn attn` by
+      default on M5).
+    - Unit tests: each group is bit-identical to its stock spelling on the Quality pack's
+      shapes, at 1, 3, 4, 8 and 16 rows, in lanes, plain and row-stable.
+    - Joins: a joined projection runs as one call at one row and under `RowStable`, which
+      covers every verify forward. Otherwise each part runs on its slice of the joined
+      weight. A probe on M5 found an unguarded join equal to its parts at 1, 3, 8 and 9
+      rows, and different from 16 rows (GDN and attention) and from 64 rows (router).
+    - Real model, M5, Quality pack, binary `edf01d34`. The later commits move the NAX
+      detector into `mtplx-mlx` and turn MoE's default off. The leave-one-out runs below
+      cover that default, and their outputs were identical too.
+      - Parity, glue on vs off: short 10 of 10 and long 3 of 3 (4K, 8K and 22K prompts, 64
+        tokens) are identical for one-token, MTP3 and block-8. Glue on also matches Python
+        (3 of 3 short, 3 of 3 long).
+      - Concurrency: AR 4 of 4, MTP3 4 of 4, batched 40 of 40 and batched MTP3 40 of 40
+        requests got their solo tokens. The last three ran under
+        `MTPLX_MEMORY_LIMIT_BYTES=56000000000`.
+    - Decode ms/token on M5 bf16, measured with the section 7 harness. Each cell is the
+      median of 5 interleaved rounds with the order rotated. Every arm ran with
+      `MTPLX_WIRED_LIMIT_BYTES=1 MTPLX_GPU_KEEPALIVE=0` and no memory cap. Outputs were
+      identical across arms in every round. A round is void if the 1-minute load went
+      over 8 before or after any arm; none of these five did (peak 7.2).
+
+      | arm | ctx 1K | ctx 8K | short prompt (61 tokens) |
+      |---|---|---|---|
+      | glue off | 16.32 | 17.16 | 16.33 |
+      | hc only | 15.79 (3.3% faster) | 16.72 (2.6% faster) | 15.60 (4.5% faster) |
+      | gdn only | 15.88 (2.7% faster) | 16.69 (2.7% faster) | 15.77 (3.5% faster) |
+      | attn only | 16.20 (0.7% faster) | 17.14 (0.2% faster) | 16.09 (1.5% faster) |
+      | moe only | 16.60 (1.7% slower) | 17.51 (2.0% slower) | 16.43 (0.6% slower) |
+      | all on | **14.95 (8.4% faster)** | **15.92 (7.2% faster)** | **14.87 (9.0% faster)** |
+
+      With everything on, decode goes from 61.3 to 66.9 tok/s at ctx 1K (+9.2%) and from
+      58.3 to 62.8 at 8K (+7.8%). The groups don't add up: alone they give about 5%, and
+      together 8.4%. MoE alone was slower in every round at every length.
+    - Leave-one-out (all on against all on with one group off), same harness and
+      settings. Each cell is the median of 4 kept rounds; a fifth was void (load 8.73).
+
+      | arm | ctx 1K | ctx 8K | short prompt |
+      |---|---|---|---|
+      | all on | 15.06 | 15.87 | 14.88 |
+      | minus hc | 15.87 (5.3% slower) | 16.80 (5.8% slower) | 15.66 (5.3% slower) |
+      | minus gdn | 15.55 (3.2% slower) | 16.53 (4.2% slower) | 15.57 (4.7% slower) |
+      | minus attn | 15.11 (0.3% slower) | 16.05 (1.1% slower) | 14.91 (0.2% slower) |
+      | minus moe | **14.74 (2.1% faster)** | **15.71 (1.0% faster)** | **14.64 (1.6% faster)** |
+
+      HC, GDN and attention each help inside the full set. MoE costs time there as well
+      as alone: dropping it was faster in 11 of 12 paired runs. So the MoE group defaults
+      off on M5 bf16 (`1ca8575c`), and `MTPLX_QWEN4_EXACT_MOE_GLUE=1` still turns it on.
+      The default set measured 14.74 ms at ctx 1K (67.8 tok/s) and 15.71 at 8K. Against
+      the five-round glue-off medians, from another window, that is about 9.6% and 8.4%
+      faster.
+    - Follow-ups:
+      - Find which MoE piece costs time, the router‖shared join or the compiled renorm.
+        Split its switch, measure each, and keep any piece that helps.
+      - Allow unguarded joins up to 8 rows on M5, where the probe found them exact.
+      - When the mlx-rs pin reaches `553f4adc`, `tensor_unit_hardware` calls
+        `mlx_rs::metal::is_nax_available()`. That also checks that the linked MLX has its
+        NAX kernels.
+    - Lint: `cargo fmt --all` and `clippy --workspace --all-targets -D warnings -D
+      clippy::pedantic` are clean. Nursery flags nothing on the changed lines; the 256
+      nursery warnings elsewhere in the workspace were there before and are left.
+      `cargo test --workspace`: 266 passed at `1ca8575c` (265 at `edf01d34`).
+    - On its merge into `feat/rust-dioxus-port` (`99846ac4`, then row-stable's medians as
+      `c58b38d7` and item 7's lanes as `d863c3af`; MP-M5, Quality pack, 2026-12-13
+      07:58–08:01, production idle, one test copy, `MTPLX_GPU_KEEPALIVE=0
+      MTPLX_WIRED_LIMIT_BYTES=1`, the engine-handle runs also with
+      `MTPLX_MEMORY_LIMIT_BYTES=56000000000`):
+      - fmt, pedantic clippy and 327 workspace tests pass (1 ignored);
+      - `tools/parity/stock.env` sets no glue switch, and each parity run logged `exact
+        glue: hc gdn attn`. With it sourced, parity is identical to Python's stock on the
+        long cases and the short ones in one-token, MTP3 (acceptance 40.0%) and block-8
+        (24.7%) decoding;
+      - with the shipped defaults (glue and item 7's lanes on), concurrency on the full
+        mixed set, 22.5K included, gave every request its solo tokens in one-token and
+        MTP3 decoding and with the session bank;
+      - a streamed 22.5K-token chat completed in all six runs (first token 6.1–6.9 s
+        cold and 0.05–0.07 s on the bank's warm repeat, at a load average of 8.8–10.6,
+        so not a timing);
+      - the live contract matched 30 of 30 and the admin check passed 7 of 7.
 11. **`quantized_matmul` at 6–12 rows padded to 16** (study row 14). At those widths M5
     runs a slow batched-qmv path: the vocabulary projection at 8 rows went from 1.95 to
     1.47 ms, and the `in_proj` concat at 9–12 rows 40–70 µs faster. It is class C (qmm
@@ -1438,6 +1540,359 @@ whatever the ratio: only smaller chunks or a faster prefill (phase 5) shorten it
 Python's server behaves as V3 does once a stream runs (8 tokens in 4.8 s), and prefills
 whole otherwise. The default is 0.5, the smallest ratio measured at which the short
 request finishes in one decode window; 1.0 only lengthens the long prompt's wait.
+
+### Phase 5 item 7 traced: the QSA lanes production runs
+
+Traced on MP-M5 on 2026-12-12, before porting anything, from production's own code and
+switches:
+
+- the overlay the LaunchAgent puts on `PYTHONPATH` (`~/.mtplx/overlay-hol`, whose QSA
+  files equal this checkout's but for `qsa_prefill_direct.py`'s GQA list);
+- the environment that `_server_runtime_env_overrides` and the turbo profile resolve,
+  with the same QSA switches for both packs;
+- the device probes (`applegpu_g17s`: tensor units, MPP compile, sparse lane on).
+
+The timings are one full-attention layer at the real geometry, prefilled chunk by chunk
+with an evaluation after each, warm (the second run), against the same layer in the Rust
+oracle:
+
+- 16 query heads and 2 KV heads of 256, an indexer of 4 heads of 128;
+- 8-bit group-64 projections with random weights;
+- the pack has 10 such layers.
+
+Both harnesses are scratch (a one-layer Python script and an ignored Rust test). A
+real-model trace in a load slot is still to confirm the shares.
+
+**Prefill.** Production prefills in chunks of 4,096 rows (`MTPLX_QWEN4_PREFILL_WIDE_CHUNK`,
+granted per request against memory, else 2,048). A chunk takes the sparse lane when it
+has at least 32 rows and either:
+
+- its earliest query has 32,768 tokens of history, or
+- it has 2,048 rows or more and reaches 4,096 tokens (`MTPLX_QSA_PREFILL_WIDE_MIN_CONTEXT=4096`).
+
+So every chunk of a 4K, 8K or 22.5K prompt takes it, the first one included, except a
+short tail. The lane is four Metal kernels through `mx.fast.metal_kernel`:
+
+1. `mtplx_qsa_prefill_mpp_scores_q16_h4d128_s8k16`, the reuse score kernel (8 or 4 key
+   tiles for few rows over a long context): each row's relu-summed block scores, float32
+   `[rows, blocks]`, on the tensor units, in row chunks of at most a 128 MiB plane. They
+   are within 1e-4 of the eager float32 matmul, not equal to it.
+2. `mtplx_qsa_prefill_topk_blocks_simd_nrt_k512_r4`: the exact 512 best blocks of each
+   row, ascending, with their validity, below 8,192 blocks (32K tokens). The kept-keys
+   selector serves 8,192 to 65,536 blocks, and `qsa_verify_select`'s top-k beyond.
+3. `mtplx_qsa_dsplit4_merge2`: the union of two neighbouring rows' blocks.
+4. `mtplx_qsa_nax_dsplit4_pair`: the two rows' attention over that union and their open
+   tail, read from the KV cache in place. QK and PV run on the tensor units, the
+   probabilities are float16, and the softmax is online.
+
+Around those four:
+
+- Python proves (1) against its tile kernel and (2) against its network selector at
+  first use. Both proofs pass on M5.
+- The query preparation and the pooling stay eager on this path; no kernel of theirs runs.
+- Rows 32 to 63 take `qsa_nax_half2`'s other paired kernel. Chunks under 32 rows at
+  2,048 tokens or more take v3's score select. At these lengths both are only chunk tails.
+- The C++ `Qwen4QSASparseGQAPrimitive` (the direct tier) is not reached on M5: the flash
+  tier serves first. It is the M1 to M4 lane.
+
+**Decode and verify.** At 22.5K both cost about 1 ms a layer whether the lanes are on or
+off, so they move tokens per second little and time to first token not at all:
+
+- a one-token decode goes through v3's score select and a masked SDPA: 0.98 ms stock,
+  1.05 ms production;
+- a 4-row verify goes through v3's score select without the masked SDPA: 1.21 ms stock,
+  0.93 ms production.
+
+Production's verify runs inside the compiled fixed-M4 verifier, which the harness does
+not reproduce. It belongs with item 6's row-stable verify.
+
+**Measured at 22.5K**, one layer, seconds:
+
+| Arm | Chunk | Layer | Selector | Attention |
+|---|---|---|---|---|
+| Python production | 4,096 | 0.100 | 0.011 | 0.078 |
+| Python production | 2,048 | 0.113 | 0.014 | 0.084 |
+| Python, `MTPLX_QSA_PREFILL=0` | 2,048 | 0.210 | 0.025 | 0.170 |
+| Python stock arm | 2,048 | 0.221 | 0.037 | 0.170 |
+| Rust oracle | 2,048 | 0.216 | 0.036 | 0.180 |
+| Rust oracle | 4,096 | 0.230 | 0.038 | 0.192 |
+
+Python's attention column at 2,048 rows includes the first chunk's dense SDPA (6.5 ms):
+that chunk reaches only 2,048 tokens. The Rust rows split each chunk at the selection
+(evaluated with the cache writes) and the rest of the layer, so their attention column
+holds the projections as well.
+
+The oracle costs what Python's stock arm costs (0.216 against 0.221 s), so the whole
+per-layer difference is the lanes: 0.13 s a layer at production's 4,096-row chunks, or
+1.3 s over the ten full-attention layers. That is about a third of the 22.5K gap (8.01
+against 4.24 s to the first token). The rest is outside QSA. A process's first run
+costs about twice as much on the stock path on both sides (0.43 s Python, 0.44 s Rust)
+and 0.14 s on Python's lanes.
+
+**Port order, by share of the gap:**
+
+1. The sparse attention, kernels (3) and (4). It is class C against the oracle: the KL
+   and greedy gate, behind `MTPLX_QWEN4_QSA_PREFILL_ATTENTION`. Its kernels are
+   bit-identical to Python's.
+2. The selector, kernels (1) and (2). Class C against the oracle, behind
+   `MTPLX_QWEN4_QSA_PREFILL_SELECTOR`. With it off, the oracle's selection feeds (3) and
+   (4) in the block form of Python's `eager_selector`.
+3. Later, and not needed from 4K to 22.5K:
+   - the kept-keys selector (32K to 262K tokens; the port selects those contexts on the
+     eager path until then);
+   - `qsa_nax_half2`'s paired kernel for 32 to 63 rows;
+   - v3's tail and decode selectors (class C, small);
+   - the verify lanes, with item 6.
+4. Not QSA: production's 4,096-row chunks. The engine prefills 2,048 rows
+   (`PREFILL_CHUNK_ROWS`). The last chunk decides which lane serves the prompt's tail: a
+   22,554-row prefill ends in a 26-row chunk at 2,048 rows but a 2,074-row chunk at 4,096.
+   So tokens equal to Python's production arm need the same chunks, or the tail lane.
+
+**Left out:**
+
+- the C++ primitive, never reached on M5;
+- lanes production does not run at these lengths: `qsa_prefill_flash`, the gather tier,
+  the fused and compiled indexers, the decode flash skip, draft rows (past 32K) and the
+  MTP window (past 128K);
+- S-Mode's `qsa_index_rot8`, which is phase 7.
+
+**Path.** All four kernels take path A: Python's Metal source, byte for byte, through
+`fast::MetalKernel`. The port links the same MLX, so the generated kernel is the same. No
+lane needs the shim (path B).
+
+**The C++ primitive.** The primitives track ported `Qwen4QSASparseGQAPrimitive` by path A
+too (`feat/rust-port-qsa-sparse-gqa`, local, six commits on `ec5d7a3b`, handed to this
+item). It is bit-identical to Python's primitive on nine recorded cases and off by default
+(`MTPLX_QWEN4_QSA_SPARSE_GQA`). It is Python's direct tier, which only GPUs without tensor
+units reach (M1 to M4), past 32,768 tokens of history.
+- On MP-M5, production's installed `mtplx_qsa_kernels` holds only the Flash-Next (GQA 12)
+  specializations, so Qwen4 never runs it there.
+- The primitives track reports that MP-M2's production overlay ships the GQA-8 build and
+  runs it past 32,768 tokens.
+- It lands as a later stage of this item, after the real-model window of groups 1 and 2.
+  It stays off by default, eligible only without tensor units, and reads the same
+  `Selection::Blocks` (ids cast to uint32).
+- Its first-token time against Python's needs MP-M2, so a production pause and the user's
+  own yes; that waits.
+
+### Item 7 groups 1 and 2: the sparse attention and the selector
+
+`crates/mtplx-qwen4/src/qsa_lanes.rs` holds the four kernels (sources under
+`src/qsa_lanes/`) and their launches, and `QsaIndexer::select` hands a chunk to them.
+
+- **When.** A forward that is not a row-stable verify takes the lane when all of these
+  hold:
+  - it has at least 64 rows (Python's dsplit4 width; its 32 to 63 row kernel is not
+    ported, so those forwards keep the mask);
+  - it passes `_qsa_large_prefill_enabled` with production's crossovers;
+  - the layer has the lane's geometry (16 query heads over 2 KV heads of 256; 4 indexer
+    heads of 128; budget 512; blocks of 4);
+  - the queries are bf16 or f16;
+  - the GPU has tensor units and the kernels passed their first-use probe.
+- **What.** `Selection::Blocks` carries each row's 512 block ids (ascending) and their
+  validity. With the selector, they come from kernels (1) and (2), in row chunks of at
+  most a 128 MiB score plane. Without it, or past 8,191 blocks, they come from
+  `QsaIndexer::eager_blocks`: the oracle's own top-k, sorted, with padding at block 0, as
+  Python's `_select_eager` returns it for this lane. `attend` then runs kernels (3) and
+  (4) over the KV cache in place.
+- **Switches.** `MTPLX_QWEN4_QSA_PREFILL_ATTENTION` and
+  `MTPLX_QWEN4_QSA_PREFILL_SELECTOR` are on by default where the GPU has tensor units, as
+  Python's lane is. `rust/tools/parity/stock.env` sets both to 0, so the stock-arm checks
+  stay on the oracle.
+- **Fail closed.** At the first eligible chunk the four kernels run once on zero inputs
+  and are evaluated, as Python's `qsa_prefill_mpp_compile_supported` probe does. If that
+  fails (a Metal SDK that cannot compile the tensor-unit pipelines), the lane stays off
+  and `qsa_lanes::counts().unavailable` says so, instead of the request failing.
+  `counts()` also counts the Metal selections, the eager selections and the sparse
+  attentions, Python's lane counts.
+- **Exactness.** Each kernel is bit-identical to Python's:
+  - `rust/tools/parity/qsa_lanes_ref.py` runs Python's lane on seeded inputs and records
+    each kernel's source digests and each stage's output digests in
+    `qsa-lanes-ref.json`. There are five cases: a context just past the budget, an odd
+    row count, the 8- and 4-tile reuse variants, and a production-shaped 4,096-row chunk.
+  - `qsa_lanes::tests::stages_match_python` draws the same inputs and matches every
+    digest.
+  - Against the oracle the lane is class C. The scores are within 1e-4 of the float32
+    matmul (Python's own bound), and the top-k is exact over those scores (the oracle's
+    `score - block * 1e-12` tie-break). The attention is within 0.002 (largest) and
+    1.1e-4 (mean) of the masked SDPA over the same blocks (float16 probabilities); the
+    test's bounds are four times those.
+  - `qsa::tests::the_block_form_carries_the_masks_selection` checks that the eager block
+    form is exactly the mask's selection.
+  - `qsa::tests::a_wide_chunk_past_the_crossover_selects_blocks` runs `select` on a
+    2,048-row chunk reaching 4,096 tokens. It takes the Metal selector, and its blocks
+    equal the eager block form on at least 95% of rows (the scores differ within 1e-4, so
+    near-ties may swap). A 32-row chunk and a layer the lane does not fit keep the mask.
+  - All of these and the rest of `qsa::tests` and `qsa_lanes::tests` pass on M5
+    (macOS 27.2, MLX 0.32.2).
+- **Gates.** `cargo fmt --all --check`; `cargo clippy --workspace --all-targets -- -D
+  warnings` (the workspace's pedantic level) passes; `cargo test --workspace` passes, 262
+  tests. `qsa.rs` and `qsa_lanes.rs` are also free of nursery warnings.
+
+**Measured.** One full-attention layer at the real geometry, warm, as in the trace above
+(seconds a layer; Python's production arm prefills in its 4,096-row chunks, the stock
+arm and the port in 2,048-row ones unless the chunk column says otherwise):
+
+| Prompt | Chunk | Python production | Python stock | Python stock + lane | Rust oracle | Rust lane |
+|---|---|---|---|---|---|---|
+| 22.5K | 2,048 | 0.113 | 0.221 | 0.112 | 0.216 | 0.114 |
+| 22.5K | 4,096 | 0.100 | | | 0.230 | 0.098 |
+| 8K | 2,048 | 0.031 (4,096) | 0.042 | | 0.040 | 0.032 |
+| 4K | 2,048 | 0.023 (4,096) | | | 0.015 | 0.014 |
+
+- "Python stock + lane" is `stock.env` with `qsa-lanes.env` (the four kernels, nothing
+  else). It ran the lane on every wide chunk: 20 Metal selections and 20 sparse
+  attentions over two runs.
+- At 4,096-row chunks the port's lane matches Python's chunk for chunk: each of the five
+  full chunks costs 11.6 to 20.3 ms against Python's 12.0 to 20.6 ms, 0.3 to 0.5 ms less.
+- At 4K a single 4,096-row chunk on Python's lane (0.023 s) costs more than two 2,048-row
+  chunks on the oracle (0.015 s). The port's lane serves only the second of its two
+  chunks there, which reaches 4,096 tokens.
+- Decode and verify stay off the lane. A one-token decode costs the port 0.44 ms at
+  22.5K (Python stock 0.98, production 1.05). A 4-row verify costs 0.62 ms (Python
+  1.21 and 0.93).
+- A process's first lane chunk pays the kernels' compilation and the probe: 0.48 s, then
+  0.14 s for the 8-tile score variant at 16K tokens. Python's first 4K run of the same
+  layer took 4.2 s on its lanes.
+
+**On the real model.** The Quality pack on MP-M5 beside production, under the load lock,
+binary 0bdc84d7. Prompts are the ledger cases of 4,131, 8,224 and 22,577 tokens; 64
+greedy tokens.
+
+- **Token parity.**
+  - The lanes against Python's lane (`stock.env` then `qsa-lanes.env`): 3 of 3 identical.
+  - The same with MTP depth 3: 3 of 3 (acceptance 58.2%, 121 of 208).
+  - The oracle (both switches 0) against Python's stock arm: 3 of 3.
+  - Short prompts with the lanes against `py-stock-128.json`: 3 of 3.
+  - Python's own lane changes the greedy tokens against its stock arm at 8K and 22.5K
+    (not at 4K); the port reproduces each Python arm.
+- **Concurrency.** Four mixed requests 50 ms apart, the lanes on: every request gets its
+  solo tokens, plain and with MTP depth 3.
+- **KL.** Every comparison is teacher-forced against the oracle's log-probs, prefilling
+  in 2,048-row chunks, with two references beside the lane: the oracle against itself (a
+  control) and the oracle with nothing changed but its masked SDPA run in float32 (a more
+  exact oracle: the floor any change to attention arithmetic meets).
+
+  | Positions | Count | Lane | Float32 oracle (floor) | Control |
+  |---|---|---|---|---|
+  | Prompt rows of the ledger prompts (§4.2's gate): every third row from 2,048, and chunk ends | 9,606 | mean KL 0.693, top-1 77.97% | 0.682, 77.55% | 0, 100% |
+  | Decode, Python stock's 64-token continuation of each ledger prompt | 192 | 1.58e-3, 190 of 192 | 1.35e-3, 189 of 192 | 0, all |
+  | Decode, the ledger prompts' own text after a 4,096, 6,144 or 12,288-token prefix | 12,401 | 0.675, 77.95% | 0.697, 78.00% | 0, 100% |
+  | Decode, natural text after a 6,144 or 12,288-token prefix | 12,367 | 1.024e-2, 96.22% | 1.023e-2, 96.26% | 0, 100% |
+
+  - **The harness is sound.** Every control is exactly 0. On prompt rows the first 2,048
+    rows run the same code in both arms (the lane serves no row there), and their KL is
+    exactly 0 on all 2,052 sampled rows. The ledger's decode dump ran without the 2 GiB
+    MLX cache cap its compares ran with, so its 0 also shows the cap changes nothing.
+  - **The ledger prompts are a stress case.** They are synthetic records of random ids
+    ("amber-776: record 00083: orchid-2080."), unpredictable by construction: every arm
+    is right on the text 28 to 31% of the time, at about 2.7 nats of entropy, among
+    near-ties that any perturbation flips. There the lane and the floor sit at 0.7 nats,
+    on prompt rows and at decode positions alike.
+    - On prompt rows the KL is flat from the first row of every sparse chunk, 0.54 to
+      0.83 in each 512-row quarter, and far lower at chunk-end rows (0.005, 0.18 and 0.20
+      by prompt).
+    - At decode positions it does not decay with distance from the prefix: 0.745 over
+      the first 512, 0.668 after.
+    - Python stock's own continuation is low-entropy text where every arm agrees, hence
+      the 192 positions' small KL. It is no gate.
+  - **Natural text** is the plan's prose (three `docs/plans` files besides this one and
+    the README files) interleaved with Rust and Python source (`qsa.rs`, `gdn.rs`,
+    `scheduler.rs`, `attention_math.py`, `block_attention.py`, `cache_state.py`) in
+    pieces of about 1,500 tokens, tokenized by the pack's own tokenizer, 8,224 and 22,577
+    tokens long:
+    - The lane sits on the floor. Mean KL by prompt is 8.25e-3 and 1.064e-2 (floor
+      7.20e-3 and 1.085e-2); over the first 512 positions 1.23e-2 (floor 1.20e-2), after
+      them 1.006e-2 (1.007e-2).
+    - Top-1 against the oracle: 11,900 of 12,367 against the floor's 11,905. Each arm
+      disagrees with the oracle about 465 times, so the 5 are noise (about ±30).
+    - Right on the text: the lane 75.80%, the floor 75.76%, the oracle 75.69%.
+  - **The absolute gate cannot be met at these lengths by any arm.** §4.2 asks mean KL ≤
+    0.002 and top-1 ≥ 98.5%; the more exact oracle gives 0.0102 and 96.26% on natural
+    text. Past 2,048 tokens any change to attention arithmetic moves this model about
+    0.01 nats on natural text and 0.7 on the stress case: QSA's discrete block
+    selection, re-chosen at every row and decode step, amplifies it. Python's lane does
+    the same against its stock arm, changing the greedy tokens at 8K and 22.5K, and
+    Python production runs that lane.
+  - **No-model probes at production geometry** (2,048 rows at 2,048 and at 20,480
+    tokens, a cache exactly as long as the context):
+    - The selection is causal and per row. No selected block is past a row's visible
+      blocks, and every row's 512 equal an exact float32 top-512 of the same scores.
+    - No row sees the next token, even with each row's query aimed at that token's key.
+    - Over the same selection, the lane's attention is within 8.3e-4 (mean) of float32
+      SDPA. MLX's bf16 SDPA, the oracle's, is within 6.9e-3.
+  - **The gate: the noise floor, adopted by the user** (2026-12-13; "The KL gate past
+    the first chunk" in phase 5). The lane passes it, so the lanes stay on by default.
+    - Decode positions on natural text, at least 8,192 of them: the lane's mean KL at
+      most 1.5 times the float32 oracle's (measured 1.00 times), its top-1 within 0.25
+      points of the floor's (measured 0.04 below), and its accuracy on the text no lower
+      than the oracle's (0.11 points better).
+    - Reported beside it: §4.2's absolute bounds on prompt rows, which the lane fails
+      (0.693, 77.97%) and so does every arm, the float32 oracle included (0.682,
+      77.55%); and the ledger's decode positions as the stress case (0.97 times the
+      floor).
+- **Time to first token.** `ttft.py` over HTTP, three rounds each, medians in seconds,
+  16 tokens; the port's `serve` at 0bdc84d7 against Python's server, both with a 48 GiB
+  memory limit, the wired limit unset (each engine clamps it to the memory limit) and
+  keepalive off; Quality pack; load 3.8 to 5.3:
+
+  | Prompt | Oracle | Lanes | Python |
+  |---|---|---|---|
+  | 61 tokens | 0.117 | 0.118 | 0.120 |
+  | 8,249 tokens | 2.608 | 2.509 | 1.530 |
+  | 8,249 tokens, repeated | 2.550 | 2.453 | 1.468 |
+  | 22,586 tokens | 8.211 | 6.989 | 4.044 |
+  | 22,586 tokens, repeated | 8.267 | 7.076 | 4.202 |
+
+  - The lanes take 1.19 to 1.22 s off the 22.5K prompt, 29% of the gap to Python
+    (the trace's estimate was 1.3 s), and 0.10 s off 8K.
+  - The oracle's and the lanes' outputs are identical at every length.
+  - Decode does not move: 16.4 ms a token at 22.5K on both (Python 9.1 to 11.3).
+- **The 22.5K prefill by layer kind** (22,577 tokens, two reps each; the split's
+  per-module syncs add about 0.9 s to the port's total).
+  - The port, in 2,048-row chunks:
+
+    | Seconds | Lanes | Oracle |
+    |---|---|---|
+    | Prefill, unsplit | 6.78 to 6.88 | 8.16 to 8.19 |
+    | Full attention (QSA) | 0.94 to 0.99 | 2.35 to 2.41 |
+    | GDN | 2.26 to 2.35 | 2.37 to 2.42 |
+    | MoE | 2.94 to 3.02 | 3.05 to 3.09 |
+    | Hyper-connections | 1.43 to 1.46 | 1.48 to 1.49 |
+    | PLE | 0.09 to 0.10 | 0.10 to 0.11 |
+
+    The lanes cut full attention by 1.4 s and change nothing else.
+  - Python's split harness does not reproduce its server. It prefills the prompt in
+    7.35 to 7.47 s at 2,048-row chunks and 6.62 to 7.08 s at 4,096, against the server's
+    4.04 s to the first token. The harness ran without compile. Its full attention cost
+    what the stock arm's does (2.28 to 2.46 s; 0.22 s a layer in the trace above, against
+    0.11 on the lane), so its lane most likely did not run, and it may miss more. It did
+    run the product profiles' `SUSTAINED_PREFILL_ENV` (`MTPLX_SUSTAINED_PREFILL=1`), so
+    it chunked as production does; without that, Python prefills the prompt in one
+    forward. Its per-kind times compare two harnesses, not the port against the server,
+    and are not used here.
+  - Where the remaining 2.95 s between the port's lanes (6.99 s) and Python's server
+    (4.04 s) goes is open. It needs a trace of the server's own 22.5K prefill: a Metal
+    System Trace as item 13 took, or the split run with the server's whole profile
+    (compile on, the lane engaged and confirmed by its counters).
+- **Head-of-line.** `latency.py` against the port's `serve` with the lanes, medians of
+  five, a 16-token short request, the wired limit 1 byte and keepalive off. Phase 3b's
+  column ran with the default wiring, so the comparison favours phase 3b:
+
+  | | Lanes | Phase 3b |
+  |---|---|---|
+  | During a 22.5K prefill: first token | 541 ms | 667 ms |
+  | During a 22.5K prefill: short request done | 6,036 ms | 7,479 ms |
+  | The long prompt's first token | 6,046 ms | 7,400 ms |
+  | Alone: first token | 31 ms | 93 ms |
+
+- **Merge.** On its merge into `feat/rust-dioxus-port` (`d863c3af`, after item 10's glue;
+  the window and conditions are in item 10's record), the lanes passed both parity arms.
+  With `stock.env` sourced (both lane switches 0), the long cases are identical to
+  Python's stock. With `qsa-lanes.env` on top, they match Python's lane reference
+  (`stock.env` then `qsa-lanes.env`, whose tokens differ from stock at 8K and 22.5K),
+  3 of 3. Concurrency, six streamed 22.5K chats and the live contract passed with the
+  lanes on by default.
 
 ## 5e. Phase 4 design
 

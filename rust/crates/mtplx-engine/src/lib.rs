@@ -40,7 +40,7 @@ use std::sync::Arc;
 
 use mtplx_mlx::mlx_rs::Array;
 use mtplx_mlx::mlx_rs::ops::indexing::IndexOp;
-use mtplx_qwen4::{Cache, Model};
+use mtplx_qwen4::{Cache, Fusion, Glue, Model};
 use serde::{Deserialize, Serialize};
 use tokenizers::Tokenizer;
 
@@ -206,7 +206,17 @@ impl Engine {
     ///
     /// Fails when the model cannot be loaded.
     pub fn load_with(pack: &Path, tokenizer: Arc<Tokenizer>) -> Result<Self> {
-        let (mut model, report) = Model::load(pack)?;
+        // The exact decode fusions (`MTPLX_QWEN4_EXACT_HC_GLUE`, `_GDN_GLUE`,
+        // `_ATTN_GLUE`, `_MOE_GLUE`): a set switch turns its group on or off;
+        // unset, a group is on where it was measured exact and faster (an
+        // M5-class GPU and bf16 weights; not the expert group).
+        let (mut model, report) = Model::load_with(pack, |dtype| {
+            Fusion::EVERY
+                .iter()
+                .fold(Glue::measured(dtype), |glue, &fusion| {
+                    switch_set(fusion.switch()).map_or(glue, |on| glue.with(fusion, on))
+                })
+        })?;
         // Decode steps and verifies ask for their table rows before the
         // forward gathers them; `MTPLX_QWEN4_PLE_DECODE_PREFETCH=0` turns it off.
         model.set_decode_prefetch(switch_on("MTPLX_QWEN4_PLE_DECODE_PREFETCH"));
@@ -397,10 +407,14 @@ impl Engine {
 /// Whether the switch `name` is on: unset, empty or anything but `0`,
 /// `false`, `no` or `off` (any case) is on, as Python reads its switches.
 pub(crate) fn switch_on(name: &str) -> bool {
-    std::env::var(name).map_or(true, |raw| {
-        let raw = raw.trim().to_lowercase();
-        raw.is_empty() || !["0", "false", "no", "off"].contains(&raw.as_str())
-    })
+    switch_set(name).unwrap_or(true)
+}
+
+/// The switch `name` when it is set: `None` when unset or empty, otherwise on
+/// unless it is `0`, `false`, `no` or `off` (any case).
+pub(crate) fn switch_set(name: &str) -> Option<bool> {
+    let raw = std::env::var(name).ok()?.trim().to_lowercase();
+    (!raw.is_empty()).then(|| !["0", "false", "no", "off"].contains(&raw.as_str()))
 }
 
 /// The top-5 trace entries of rows `0..=last` of a verify's `[1, rows, vocab]`

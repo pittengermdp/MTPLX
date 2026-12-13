@@ -5,16 +5,20 @@
 //! The pack gives one to each trunk full-attention layer and to the MTP head's
 //! layer, as Python builds one in every `Attention`.
 
+use std::cell::RefCell;
+
 use mtplx_mlx::mlx_rs::fast::{
     ScaledDotProductAttentionMask, rms_norm, scaled_dot_product_attention,
 };
-use mtplx_mlx::mlx_rs::ops::indexing::{IndexOp, TryIndexUpdateOp, UpdateMode};
+use mtplx_mlx::mlx_rs::ops::indexing::{IndexOp, TryIndexUpdateOp, UpdateMode, take_axis};
 use mtplx_mlx::mlx_rs::ops::{arange, concatenate, le, sigmoid, split_equal, zeros_dtype};
+use mtplx_mlx::mlx_rs::transforms::eval;
 use mtplx_mlx::mlx_rs::{Array, Dtype};
 use mtplx_mlx::{QuantizedLinear, RowStable, narrow, scalar_of};
 
 use crate::causal::Causal;
 use crate::gdn::inv_sqrt;
+use crate::glue::{self, Projections};
 use crate::qsa::{QsaCache, QsaIndexer, Selection};
 use crate::weights::Weights;
 use crate::{Error, Result};
@@ -95,9 +99,17 @@ impl KvCache {
     }
 }
 
+/// Positions a `RoPE` table holds at first; it doubles from there.
+const ROPE_TABLE_MIN: i32 = 4096;
+
 /// Rotary embedding frequencies of the rotated part of a head.
 pub struct Rope {
     inv_freq: Array,
+    /// Under the attention glue, `cos` and `sin` (`[capacity, rotary_dim]`)
+    /// of every position below the table's capacity, computed by the stock
+    /// spelling and grown by doubling, so a step slices its rows instead of
+    /// computing them. The model runs on one thread.
+    table: Option<RefCell<Option<(Array, Array)>>>,
 }
 
 impl Rope {
@@ -118,13 +130,31 @@ impl Rope {
         let exponent = positions.divide(&dims)?;
         let frequencies = scalar_of(base, Dtype::Float32)?.power(&exponent)?;
         let inv_freq = scalar_of(1.0, Dtype::Float32)?.divide(&frequencies)?;
-        Ok(Self { inv_freq })
+        Ok(Self {
+            inv_freq,
+            table: None,
+        })
+    }
+
+    /// This embedding with its rows read from a table (`tabled`) or computed
+    /// per call. A table row is the stock computation of its position, so
+    /// both give the same bits.
+    #[must_use]
+    pub fn tabled(mut self, tabled: bool) -> Self {
+        self.table = tabled.then(|| RefCell::new(None));
+        self
     }
 
     /// `_rope_cos_sin(positions, inv_freq, 1.0)` for `start..start + rows`:
     /// `[rows, rotary_dim]` each.
     pub(crate) fn cos_sin(&self, start: i32, rows: i32) -> Result<(Array, Array)> {
-        self.cos_sin_of(&arange::<_, i32>(start, start + rows, 1)?)
+        match self.table_to(start + rows)? {
+            Some((cos, sin)) => Ok((
+                cos.index(start..start + rows),
+                sin.index(start..start + rows),
+            )),
+            None => self.cos_sin_of(&arange::<_, i32>(start, start + rows, 1)?),
+        }
     }
 
     /// [`Rope::cos_sin`] at each of `positions`, one row each: the same
@@ -133,7 +163,33 @@ impl Rope {
     fn cos_sin_at(&self, positions: &[i32]) -> Result<(Array, Array)> {
         let count = i32::try_from(positions.len())
             .map_err(|_| Error::Config(format!("{} positions", positions.len())))?;
-        self.cos_sin_of(&Array::from_slice(positions, &[count]))
+        let at = Array::from_slice(positions, &[count]);
+        let stop = positions.iter().max().map_or(0, |&last| last + 1);
+        match self.table_to(stop)? {
+            Some((cos, sin)) => Ok((take_axis(&cos, &at, 0)?, take_axis(&sin, &at, 0)?)),
+            None => self.cos_sin_of(&at),
+        }
+    }
+
+    /// The table, grown to hold the positions below `stop`; `None` without
+    /// one.
+    fn table_to(&self, stop: i32) -> Result<Option<(Array, Array)>> {
+        let Some(table) = &self.table else {
+            return Ok(None);
+        };
+        let mut table = table.borrow_mut();
+        let capacity = table.as_ref().map_or(0, |(cos, _)| cos.shape()[0]);
+        if stop > capacity {
+            let wanted = u32::try_from(stop.max(ROPE_TABLE_MIN))
+                .map_err(|_| Error::Config(format!("RoPE position {stop}")))?
+                .next_power_of_two();
+            let capacity = i32::try_from(wanted)
+                .map_err(|_| Error::Config(format!("RoPE position {stop}")))?;
+            let (cos, sin) = self.cos_sin_of(&arange::<_, i32>(0, capacity, 1)?)?;
+            eval([&cos, &sin])?;
+            *table = Some((cos, sin));
+        }
+        Ok(table.clone())
     }
 
     pub(crate) fn cos_sin_of(&self, positions: &Array) -> Result<(Array, Array)> {
@@ -167,9 +223,11 @@ pub(crate) fn apply_partial_rope(x: &Array, cos: &Array, sin: &Array) -> Result<
 
 /// One full attention block.
 pub struct Attention {
-    q_proj: QuantizedLinear,
-    k_proj: QuantizedLinear,
-    v_proj: QuantizedLinear,
+    /// `q_proj`, `k_proj` and `v_proj`, joined under the attention glue.
+    qkv: Projections<QuantizedLinear>,
+    /// Whether the rotation runs compiled and the output gate applies before
+    /// the heads merge.
+    glue: bool,
     o_proj: QuantizedLinear,
     q_norm: Array,
     k_norm: Array,
@@ -184,12 +242,12 @@ pub struct Attention {
 impl Attention {
     /// Take the weights of the attention block at `module`
     /// (`model.layers.N.self_attn`), with its QSA indexer when the pack has
-    /// one there.
+    /// one there, laid out for the exact glue when `glue` is set.
     ///
     /// # Errors
     ///
     /// Fails when a tensor is missing.
-    pub fn load(weights: &mut Weights, module: &str) -> Result<Self> {
+    pub fn load(weights: &mut Weights, module: &str, glue: bool) -> Result<Self> {
         let text = weights.config().text.clone();
         let indexer_module = format!("{module}.indexer");
         let indexer = if weights.contains(&format!("{indexer_module}.index_qk_proj.weight")) {
@@ -197,10 +255,13 @@ impl Attention {
         } else {
             None
         };
+        let qkv = ["q", "k", "v"]
+            .iter()
+            .map(|part| weights.quantized(&format!("{module}.{part}_proj")))
+            .collect::<Result<Vec<_>>>()?;
         Ok(Self {
-            q_proj: weights.quantized(&format!("{module}.q_proj"))?,
-            k_proj: weights.quantized(&format!("{module}.k_proj"))?,
-            v_proj: weights.quantized(&format!("{module}.v_proj"))?,
+            qkv: Projections::new(qkv, glue)?,
+            glue,
             o_proj: weights.quantized(&format!("{module}.o_proj"))?,
             q_norm: weights.take(&format!("{module}.q_norm.weight"))?,
             k_norm: weights.take(&format!("{module}.k_norm.weight"))?,
@@ -245,8 +306,7 @@ impl Attention {
         let (q, gate, k, v) = self.project(x)?;
         let (cos, sin) = rope.cos_sin(start, rows)?;
         let (cos, sin) = (cos.expand_dims(1)?, sin.expand_dims(1)?);
-        let q = apply_partial_rope(&q, &cos, &sin)?.transpose_axes(&[0, 2, 1, 3])?;
-        let k = apply_partial_rope(&k, &cos, &sin)?.transpose_axes(&[0, 2, 1, 3])?;
+        let (q, k) = self.rotate(&q, &k, &cos, &sin)?;
         let v = v.transpose_axes(&[0, 2, 1, 3])?;
 
         let (keys, values) = cache.update_and_fetch(&k, &v)?;
@@ -294,8 +354,7 @@ impl Attention {
             cos.reshape(&[batch, rows, 1, -1])?,
             sin.reshape(&[batch, rows, 1, -1])?,
         );
-        let q = apply_partial_rope(&q, &cos, &sin)?.transpose_axes(&[0, 2, 1, 3])?;
-        let k = apply_partial_rope(&k, &cos, &sin)?.transpose_axes(&[0, 2, 1, 3])?;
+        let (q, k) = self.rotate(&q, &k, &cos, &sin)?;
         let v = v.transpose_axes(&[0, 2, 1, 3])?;
         let per_lane = caches
             .iter_mut()
@@ -330,11 +389,11 @@ impl Attention {
 
     /// The attention of `q` (`[B, heads, rows, head_dim]`, the positions
     /// `start..start + rows`) over `keys` and `values` (the positions up to
-    /// `start + rows`) under `selection`: the indexer's mask when it has
-    /// one, else causal for several rows (MLX's `causal` where
-    /// [`crate::causal`] takes it, else the boolean array); one query row at
-    /// a time under [`RowStable`], each row with the mask its one-token
-    /// decode has.
+    /// `start + rows`) under `selection`: the block-sparse lane over the
+    /// indexer's blocks, or its mask, when it has them, else causal for
+    /// several rows (MLX's `causal` where [`crate::causal`] takes it, else
+    /// the boolean array); one query row at a time under [`RowStable`], each
+    /// row with the mask its one-token decode has.
     fn attend(
         &self,
         q: &Array,
@@ -350,7 +409,9 @@ impl Attention {
             Selection::Rows(masks) => Some(masks.as_slice()),
             _ => None,
         };
-        Ok(if let Selection::Mask(mask) = selection {
+        Ok(if let Selection::Blocks(blocks) = selection {
+            crate::qsa_lanes::attend(q, keys, values, blocks, start, start + rows, scale)?
+        } else if let Selection::Mask(mask) = selection {
             scaled_dot_product_attention(
                 q,
                 keys,
@@ -399,37 +460,53 @@ impl Attention {
     }
 
     /// The projections and norms of `x` (`[B, S, hidden]`): the queries,
-    /// the output gate `[B, S, heads * head_dim]`, the keys and the values,
+    /// the output gate `[B, S, heads, head_dim]`, the keys and the values,
     /// the heads on axis 2.
     fn project(&self, x: &Array) -> Result<(Array, Array, Array, Array)> {
         let (batch, rows) = (x.shape()[0], x.shape()[1]);
-        let q = self
-            .q_proj
-            .forward(x)?
-            .reshape(&[batch, rows, self.heads, -1])?;
-        let halves = split_equal(&q, 2, -1)?;
-        let (q, gate_heads) = (&halves[0], &halves[1]);
-        let gate = gate_heads.reshape(&[batch, rows, -1])?;
-        let k = self
-            .k_proj
-            .forward(x)?
-            .reshape(&[batch, rows, self.kv_heads, -1])?;
-        let v = self
-            .v_proj
-            .forward(x)?
-            .reshape(&[batch, rows, self.kv_heads, -1])?;
+        let [q, k, v] = <[Array; 3]>::try_from(self.qkv.forward(x)?)
+            .map_err(|parts| Error::Config(format!("{} attention projections", parts.len())))?;
+        let q = q.reshape(&[batch, rows, self.heads, -1])?;
+        let [q, gate] = <[Array; 2]>::try_from(split_equal(&q, 2, -1)?)
+            .map_err(|parts| Error::Config(format!("{} query halves", parts.len())))?;
+        let k = k.reshape(&[batch, rows, self.kv_heads, -1])?;
+        let v = v.reshape(&[batch, rows, self.kv_heads, -1])?;
         let eps = narrow(self.eps);
-        let q = rms_norm(q, Some(&self.q_norm), eps)?;
+        let q = rms_norm(&q, Some(&self.q_norm), eps)?;
         let k = rms_norm(&k, Some(&self.k_norm), eps)?;
         Ok((q, gate, k, v))
     }
 
-    /// The attention output `[B, heads, S, head_dim]`, gated and projected.
+    /// `q` and `k` (`[B, S, heads, head_dim]`) rotated by `cos` and `sin`,
+    /// the heads moved to axis 1: under the glue, as one compiled function
+    /// for a call of a step's size ([`glue::traced`]).
+    fn rotate(&self, q: &Array, k: &Array, cos: &Array, sin: &Array) -> Result<(Array, Array)> {
+        let (q, k) = if self.glue && glue::traced(q) {
+            glue::rope_pair(q, k, cos, sin)?
+        } else {
+            (
+                apply_partial_rope(q, cos, sin)?,
+                apply_partial_rope(k, cos, sin)?,
+            )
+        };
+        Ok((
+            q.transpose_axes(&[0, 2, 1, 3])?,
+            k.transpose_axes(&[0, 2, 1, 3])?,
+        ))
+    }
+
+    /// The attention output `[B, heads, S, head_dim]`, gated by `gate`
+    /// (`[B, S, heads, head_dim]`) and projected. The glue gates the heads
+    /// before merging them: the same products, without copying the gate
+    /// into a merged layout first or, past one row, the output.
     fn output(&self, out: &Array, gate: &Array, batch: i32, rows: i32) -> Result<Array> {
-        let out = out
-            .transpose_axes(&[0, 2, 1, 3])?
-            .reshape(&[batch, rows, -1])?;
-        let out = out.multiply(sigmoid(gate)?)?;
+        let out = out.transpose_axes(&[0, 2, 1, 3])?;
+        let out = if self.glue {
+            out.multiply(sigmoid(gate)?)?.reshape(&[batch, rows, -1])?
+        } else {
+            out.reshape(&[batch, rows, -1])?
+                .multiply(sigmoid(gate.reshape(&[batch, rows, -1])?)?)?
+        };
         self.o_proj.forward(&out).map_err(Into::into)
     }
 }
@@ -681,9 +758,15 @@ mod tests {
     fn sparse_attention() -> Result<super::Attention> {
         use crate::qsa::tests::{indexer, norm_weight, projection};
         Ok(super::Attention {
-            q_proj: projection(512, 256, 21)?,
-            k_proj: projection(128, 256, 22)?,
-            v_proj: projection(128, 256, 23)?,
+            qkv: crate::glue::Projections::new(
+                vec![
+                    projection(512, 256, 21)?,
+                    projection(128, 256, 22)?,
+                    projection(128, 256, 23)?,
+                ],
+                false,
+            )?,
+            glue: false,
             o_proj: projection(256, 256, 24)?,
             q_norm: norm_weight(51)?,
             k_norm: norm_weight(52)?,
@@ -802,6 +885,138 @@ mod tests {
             }
         }
         Ok(())
+    }
+
+    /// The table's rows equal the computed ones bit for bit, before and
+    /// after it grows, for a run of positions and for scattered ones.
+    #[test]
+    fn rope_table_rows_equal_computed_rows() -> Result<()> {
+        use crate::glue::tests::same_bits;
+        let computed = Rope::new(10_000_000.0, "default", 64)?;
+        let tabled = Rope::new(10_000_000.0, "default", 64)?.tabled(true);
+        for (start, rows) in [(0, 1), (5, 3), (4095, 2), (4096, 8), (20_000, 9), (17, 64)] {
+            let (cos, sin) = computed.cos_sin(start, rows)?;
+            let (table_cos, table_sin) = tabled.cos_sin(start, rows)?;
+            assert!(
+                same_bits(&table_cos, &cos)? && same_bits(&table_sin, &sin)?,
+                "{start}+{rows}"
+            );
+        }
+        let positions = [3, 4100, 20_001, 9, 0, 32_767];
+        let (cos, sin) = computed.cos_sin_at(&positions)?;
+        let (table_cos, table_sin) = tabled.cos_sin_at(&positions)?;
+        assert!(same_bits(&table_cos, &cos)? && same_bits(&table_sin, &sin)?);
+        Ok(())
+    }
+
+    /// The compiled rotation of q and k equals the stock one over angles of
+    /// positions up to a million, for one sequence and for lanes.
+    #[test]
+    fn compiled_rotation_equals_the_stock_one() -> Result<()> {
+        use crate::glue::tests::{CALLS, same_bits};
+        use crate::qsa::tests::bf16_normal;
+        let rope = Rope::new(10_000_000.0, "default", 64)?;
+        let starts = [0, 77, 4093, 65_521, 999_000, 31, 262_100];
+        for ((batch, rows), start) in CALLS.into_iter().zip(starts) {
+            let q = bf16_normal(&[batch, rows, 16, 256], 500)?;
+            let k = bf16_normal(&[batch, rows, 2, 256], 501)?;
+            let positions: Vec<i32> = (0..batch)
+                .flat_map(|lane| {
+                    let first = start + 1000 * lane;
+                    first..first + rows
+                })
+                .collect();
+            let (cos, sin) = rope.cos_sin_at(&positions)?;
+            let (cos, sin) = (
+                cos.reshape(&[batch, rows, 1, -1])?,
+                sin.reshape(&[batch, rows, 1, -1])?,
+            );
+            let (got_q, got_k) = crate::glue::rope_pair(&q, &k, &cos, &sin)?;
+            assert!(
+                same_bits(&got_q, &apply_partial_rope(&q, &cos, &sin)?)?,
+                "q {batch}x{rows}"
+            );
+            assert!(
+                same_bits(&got_k, &apply_partial_rope(&k, &cos, &sin)?)?,
+                "k {batch}x{rows}"
+            );
+        }
+        Ok(())
+    }
+
+    /// An attention layer of the Quality pack's shapes (16 query heads and 2
+    /// key heads of 256, a 64-wide rotation, 2048 wide), random weights; the
+    /// same weights for any `glue`.
+    fn quality(glue: bool) -> Result<super::Attention> {
+        use crate::glue::Projections;
+        use crate::glue::tests::{HIDDEN, norm, quantized};
+        let parts = [8192, 512, 512]
+            .into_iter()
+            .zip(600u64..)
+            .map(|(width, seed)| quantized(width, HIDDEN, seed))
+            .collect::<Result<Vec<_>>>()?;
+        Ok(super::Attention {
+            qkv: Projections::new(parts, glue)?,
+            glue,
+            o_proj: quantized(HIDDEN, 4096, 603)?,
+            q_norm: norm(256, 604)?,
+            k_norm: norm(256, 605)?,
+            eps: 1e-6,
+            heads: 16,
+            kv_heads: 2,
+            head_dim: 256,
+            indexer: None,
+        })
+    }
+
+    /// The glued layer (joined q, k and v, the `RoPE` table, the compiled
+    /// rotation, the gate before the head merge) gives the stock layer's
+    /// outputs bit for bit: lanes of different histories (one past the
+    /// compiled rotation's row limit), then a decode call of each shape.
+    #[test]
+    fn glued_layer_equals_the_stock_layer() -> Result<()> {
+        use crate::glue::tests::{HIDDEN, each_call, same_bits};
+        use crate::qsa::tests::bf16_normal;
+        let (stock, glued) = (quality(false)?, quality(true)?);
+        let stock_rope = Rope::new(10_000_000.0, "default", 64)?;
+        let glued_rope = Rope::new(10_000_000.0, "default", 64)?.tabled(true);
+        let histories = [21, 100, 9];
+        each_call(|batch, rows, seed| {
+            let lanes = usize::try_from(batch).unwrap_or_default();
+            let mut stock_caches: Vec<KvCache> = (0..lanes).map(|_| KvCache::default()).collect();
+            let mut glued_caches: Vec<KvCache> = (0..lanes).map(|_| KvCache::default()).collect();
+            for ((lane, &history), (stock_cache, glued_cache)) in (0u64..)
+                .zip(&histories)
+                .zip(stock_caches.iter_mut().zip(glued_caches.iter_mut()))
+            {
+                let x = bf16_normal(&[1, history, HIDDEN], seed + 10 * lane)?;
+                let want = stock.forward(&x, &stock_rope, stock_cache)?;
+                let got = glued.forward(&x, &glued_rope, glued_cache)?;
+                assert!(same_bits(&got, &want)?, "history {history}");
+            }
+            for step in 0..2 {
+                let x = bf16_normal(&[batch, rows, HIDDEN], seed + 100 + step)?;
+                let (want, got) = if batch == 1 {
+                    (
+                        stock.forward(&x, &stock_rope, &mut stock_caches[0])?,
+                        glued.forward(&x, &glued_rope, &mut glued_caches[0])?,
+                    )
+                } else {
+                    let mut stock_lanes: Vec<&mut KvCache> = stock_caches.iter_mut().collect();
+                    let mut glued_lanes: Vec<&mut KvCache> = glued_caches.iter_mut().collect();
+                    (
+                        stock.forward_lanes(&x, &stock_rope, &mut stock_lanes)?,
+                        glued.forward_lanes(&x, &glued_rope, &mut glued_lanes)?,
+                    )
+                };
+                assert!(
+                    same_bits(&got, &want)?,
+                    "step {step}: {batch}x{rows}, row-stable {}",
+                    mtplx_mlx::RowStable::active()
+                );
+            }
+            Ok(())
+        })
     }
 
     /// [`super::row_groups`] keeps a group inside the call's `32 / gqa` row
