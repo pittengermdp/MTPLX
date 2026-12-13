@@ -325,6 +325,30 @@ pub fn cache_bypass(headers: &HeaderMap, metadata: Option<&Value>) -> bool {
     })
 }
 
+/// The session-bank restore mode a request asks for: `Some(true)` for
+/// `inexact`, `Some(false)` for `exact` (any case), from the last
+/// `x-mtplx-session-restore` header or else the metadata's `session_restore`
+/// string; `None` for anything else, which keeps the server's
+/// `--session-bank-restore`. An inexact restore's text may differ from a cold
+/// run's; its hit reports `session_restore_precision`. A port extension:
+/// Python always restores where the last turn ended, so it has no such switch.
+#[must_use]
+pub fn restore_inexact(headers: &HeaderMap, metadata: Option<&Value>) -> Option<bool> {
+    let mode = |word: &str| match word.to_lowercase().as_str() {
+        "inexact" => Some(true),
+        "exact" => Some(false),
+        _ => None,
+    };
+    header_last(headers, "x-mtplx-session-restore")
+        .and_then(mode)
+        .or_else(|| {
+            metadata
+                .and_then(|m| m.get("session_restore"))
+                .and_then(Value::as_str)
+                .and_then(mode)
+        })
+}
+
 /// The content of the first message whose role is `system` or `developer`,
 /// as text; `None` when no message has such a role.
 #[must_use]
@@ -408,7 +432,7 @@ mod tests {
 
     use super::{
         BodyIds, Resolution, SessionId, cache_bypass, is_background_request, resolve_named,
-        system_prompt,
+        restore_inexact, system_prompt,
     };
 
     fn header_map(pairs: &[(&'static str, &'static str)]) -> HeaderMap {
@@ -740,6 +764,28 @@ mod tests {
             &HeaderMap::new(),
             Some(&json!({"cache_mode": 1}))
         ));
+    }
+
+    #[test]
+    fn restore_inexact_reads_the_header_then_the_metadata() {
+        assert_eq!(restore_inexact(&HeaderMap::new(), None), None);
+        let headers = header_map(&[("x-mtplx-session-restore", "Inexact")]);
+        assert_eq!(restore_inexact(&headers, None), Some(true));
+        let headers = header_map(&[("x-mtplx-session-restore", "exact")]);
+        assert_eq!(
+            restore_inexact(&headers, Some(&json!({"session_restore": "inexact"}))),
+            Some(false)
+        );
+        // An unknown header word leaves the metadata to decide.
+        let headers = header_map(&[("x-mtplx-session-restore", "sometimes")]);
+        assert_eq!(
+            restore_inexact(&headers, Some(&json!({"session_restore": "INEXACT"}))),
+            Some(true)
+        );
+        assert_eq!(
+            restore_inexact(&HeaderMap::new(), Some(&json!({"session_restore": 1}))),
+            None
+        );
     }
 
     #[test]

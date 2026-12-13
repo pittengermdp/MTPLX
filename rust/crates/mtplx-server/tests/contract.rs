@@ -13,7 +13,11 @@
 //! routes, whose bodies are mostly Python's engine internals, are compared by
 //! a list of the keys clients read ([`KEYED`]).
 //!
-//! The test needs a Qwen4 pack's tokenizer and chat template:
+//! A second test drives the session admin routes on a server that keeps a
+//! session bank and checks each answer against
+//! `rust/tools/contract/admin-shapes.json`.
+//!
+//! The tests need a Qwen4 pack's tokenizer and chat template:
 //! `MTPLX_PARITY_PACK`, or the Optimized-Quality pack under `~/.mtplx/models`.
 //! Without one it says so and passes.
 
@@ -22,7 +26,7 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use mtplx_engine::{FinishReason, FirstLogprobs};
+use mtplx_engine::{FinishReason, FirstLogprobs, SessionOutcome};
 use mtplx_server::{AppState, FakeBackend, Script};
 use serde_json::{Map, Value, json};
 use tokenizers::Tokenizer;
@@ -1003,4 +1007,278 @@ async fn the_rust_server_answers_like_python() {
         unexpected_failures.join("\n"),
         unexpected_passes.join("\n"),
     );
+}
+
+/// Every `pointer -> types` of `shape` checked against `value`: a pointer
+/// that resolves to nothing, or to a JSON type the shape does not allow
+/// (`"string|null"` allows either).
+fn shape_errors(value: &Value, shape: &Map<String, Value>) -> Vec<String> {
+    shape
+        .iter()
+        .filter_map(|(pointer, types)| {
+            let types = types.as_str().unwrap_or_default();
+            let Some(found) = value.pointer(pointer) else {
+                return Some(format!("{pointer}: missing"));
+            };
+            let actual = match found {
+                Value::Null => "null",
+                Value::Bool(_) => "boolean",
+                Value::Number(_) => "number",
+                Value::String(_) => "string",
+                Value::Array(_) => "array",
+                Value::Object(_) => "object",
+            };
+            (!types.split('|').any(|allowed| allowed == actual))
+                .then(|| format!("{pointer}: {actual} not {types}"))
+        })
+        .collect()
+}
+
+/// The shapes `rust/tools/contract/admin-shapes.json` gives each admin
+/// answer, by name.
+fn admin_shapes() -> Map<String, Value> {
+    read(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/contract/admin-shapes.json"))
+        ["shapes"]
+        .as_object()
+        .cloned()
+        .expect("admin-shapes.json has a shapes object")
+}
+
+/// A GET's status and JSON body.
+async fn get_json(client: &reqwest::Client, url: &str) -> (u16, Value) {
+    let response = client.get(url).send().await.expect("the GET answers");
+    let status = response.status().as_u16();
+    (status, response.json().await.expect("a JSON body"))
+}
+
+/// A POST's status and JSON body, with `headers` and an optional JSON body.
+async fn post_json(
+    client: &reqwest::Client,
+    url: &str,
+    headers: &[(&str, &str)],
+    body: Option<&Value>,
+) -> (u16, Value) {
+    let mut builder = client.post(url);
+    for (name, value) in headers {
+        builder = builder.header(*name, *value);
+    }
+    if let Some(body) = body {
+        builder = builder.json(body);
+    }
+    let response = builder.send().await.expect("the POST answers");
+    let status = response.status().as_u16();
+    (status, response.json().await.expect("a JSON body"))
+}
+
+/// The session the banked contract test commits turns in.
+const ADMIN_SESSION: &str = "contract-admin";
+
+/// Serve the pack at `pack` from a [`FakeBackend::banked`] whose every turn
+/// answers "Hello." and commits in [`ADMIN_SESSION`]; the server's base URL.
+async fn serve_banked(pack: &Path) -> String {
+    let tokenizer =
+        Arc::new(mtplx_engine::load_tokenizer(pack).expect("the pack's tokenizer loads"));
+    let stop_id = mtplx_engine::default_stop_ids(pack, &tokenizer)
+        .expect("the pack names its stop ids")
+        .into_iter()
+        .next()
+        .expect("the pack has a stop id");
+    let mut tokens: Vec<i64> = tokenizer
+        .encode("Hello.", false)
+        .expect("encodes")
+        .get_ids()
+        .iter()
+        .map(|&id| i64::from(id))
+        .collect();
+    tokens.push(stop_id);
+    let mut script = Script::new(tokens, FinishReason::Stop);
+    script.session = Some(SessionOutcome {
+        session_id: ADMIN_SESSION.to_owned(),
+        session_source: "header.x-mtplx-session-id".to_owned(),
+        hit: false,
+        miss_reason: Some("new_session".to_owned()),
+        cached_tokens: 0,
+        new_prefill_tokens: 9,
+        source: "none".to_owned(),
+        restore_seconds: 0.0,
+        precision: None,
+    });
+    let backend = Arc::new(FakeBackend::banked(Arc::clone(&tokenizer), pack));
+    backend.fallback(script);
+    let state = AppState::with_banked_backend(pack, None, backend as Arc<_>)
+        .expect("the server state builds");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("a port");
+    let base = format!("http://{}", listener.local_addr().expect("an address"));
+    tokio::spawn(mtplx_server::serve(listener, state, std::future::pending()));
+    base
+}
+
+/// One chat turn in [`ADMIN_SESSION`], which commits.
+async fn commit_turn(client: &reqwest::Client, base: &str) {
+    let chat = json!({
+        "model": "x",
+        "messages": [{"role": "user", "content": "Say hello."}],
+        "max_tokens": 8,
+        "temperature": 0,
+        "stream": false,
+    });
+    let (status, _) = post_json(
+        client,
+        &format!("{base}/v1/chat/completions"),
+        &[("x-mtplx-session-id", ADMIN_SESSION)],
+        Some(&chat),
+    )
+    .await;
+    assert_eq!(status, 200);
+}
+
+/// `GET /admin/sessions` after one committed turn: every shape holds, the
+/// session is listed with its bytes, the bank holds its one prefix, and the
+/// snapshot (built from the bank's published report) lists it too.
+async fn check_listing(client: &reqwest::Client, base: &str, shapes: &Map<String, Value>) {
+    let shape = |name: &str| {
+        shapes[name]
+            .as_object()
+            .unwrap_or_else(|| panic!("admin-shapes.json has the shape {name}"))
+    };
+    let (status, listed) = get_json(client, &format!("{base}/admin/sessions")).await;
+    assert_eq!(status, 200);
+    let mut errors = shape_errors(&listed, shape("sessions"));
+    errors.extend(shape_errors(&listed["session_bank"], shape("session_bank")));
+    for (index, row) in listed["sessions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .enumerate()
+    {
+        errors.extend(
+            shape_errors(row, shape("session_row"))
+                .into_iter()
+                .map(|error| format!("sessions/{index} {error}")),
+        );
+    }
+    let prefixes = listed["session_bank"]["prefixes"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    for (index, row) in prefixes.iter().enumerate() {
+        errors.extend(
+            shape_errors(row, shape("prefix_row"))
+                .into_iter()
+                .map(|error| format!("prefixes/{index} {error}")),
+        );
+    }
+    if !listed["last_prefix_diagnostic"].is_null() {
+        errors.extend(shape_errors(
+            &listed["last_prefix_diagnostic"],
+            shape("prefix_diagnostic"),
+        ));
+    }
+    assert!(errors.is_empty(), "shape errors: {errors:#?}");
+    assert_eq!(listed["count"], 1);
+    assert_eq!(listed["sessions"][0]["session_id"], ADMIN_SESSION);
+    assert!(
+        listed["sessions"][0]["bytes"]
+            .as_u64()
+            .is_some_and(|bytes| bytes > 0)
+    );
+    assert_eq!(prefixes.len(), 1);
+    assert_eq!(prefixes[0]["session_id"], ADMIN_SESSION);
+    let (status, snapshot) = get_json(client, &format!("{base}/v1/mtplx/snapshot")).await;
+    assert_eq!(status, 200);
+    assert_eq!(snapshot["sessions"]["count"], 1);
+}
+
+/// `POST {path}` with no body answers 200 with no `shape_errors` against
+/// the shape `name`; its body.
+async fn post_shaped(
+    client: &reqwest::Client,
+    base: &str,
+    path: &str,
+    shapes: &Map<String, Value>,
+    name: &str,
+) -> Value {
+    let (status, body) = post_json(client, &format!("{base}{path}"), &[], None).await;
+    assert_eq!(status, 200, "{path}");
+    let shape = shapes[name].as_object().expect("a shape is an object");
+    let errors = shape_errors(&body, shape);
+    assert!(errors.is_empty(), "{path} shape errors: {errors:#?}");
+    body
+}
+
+/// The session admin routes of a server that keeps a session bank answer
+/// with the keys and types `admin-shapes.json` takes from the Python server:
+/// a session is listed once its turn commits, a clear of one session or of
+/// everything empties the list, and without an SSD tier the archive is
+/// refused as Python refuses it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_banked_admin_routes_answer_with_pythons_shapes() {
+    let Some(pack) = pack() else {
+        eprintln!("skipped: no Qwen4 pack (set MTPLX_PARITY_PACK)");
+        return;
+    };
+    let shapes = admin_shapes();
+    let base = serve_banked(&pack).await;
+    let client = reqwest::Client::new();
+
+    // An unknown session clears as Python's recorded answer.
+    let python = read(
+        &Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/python/admin-session-clear-unknown.json"),
+    );
+    let (status, cleared) = post_json(
+        &client,
+        &format!("{base}/admin/sessions/unknown/clear"),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert_eq!(cleared, python["response"]["body"]);
+
+    commit_turn(&client, &base).await;
+    check_listing(&client, &base, &shapes).await;
+
+    // Clearing the session removes its row and its entry.
+    let path = format!("/admin/sessions/{ADMIN_SESSION}/clear");
+    let cleared = post_shaped(&client, &base, &path, &shapes, "clear_known").await;
+    assert_eq!(cleared["existed"], true);
+    assert_eq!(cleared["bank_entries_cleared"], 1);
+    let (_, listed) = get_json(&client, &format!("{base}/admin/sessions")).await;
+    assert_eq!(listed["count"], 0);
+    assert_eq!(listed["session_bank"]["prefixes"], json!([]));
+
+    // Clearing the cache forgets every session and entry.
+    commit_turn(&client, &base).await;
+    let cleared = post_shaped(&client, &base, "/admin/cache/clear", &shapes, "cache_clear").await;
+    assert_eq!(cleared["bank_entries_cleared"], 1);
+    assert_eq!(cleared["sessions_cleared"], 1);
+    let (_, listed) = get_json(&client, &format!("{base}/admin/sessions")).await;
+    assert_eq!(listed["count"], 0);
+    assert_eq!(listed["session_bank"]["entries"], 0);
+
+    // Without an SSD tier: disabled stats and a refused archive.
+    let (status, ssd) = get_json(&client, &format!("{base}/admin/cache/ssd")).await;
+    assert_eq!(status, 200);
+    let errors = shape_errors(&ssd, shapes["ssd_disabled"].as_object().expect("a shape"));
+    assert!(errors.is_empty(), "shape errors: {errors:#?}");
+    assert_eq!(ssd["enabled"], false);
+    let path = "/admin/cache/ssd/archive";
+    let archived = post_shaped(&client, &base, path, &shapes, "archive_refused").await;
+    assert_eq!(archived["archived"], false);
+    assert_eq!(archived["reason"], "ssd_cache_disabled");
+    assert_eq!(archived["ram_cache_unchanged"], true);
+
+    // Capabilities name the SSD routes, and the tier is off.
+    let (status, capabilities) =
+        get_json(&client, &format!("{base}/v1/mtplx/app/capabilities")).await;
+    assert_eq!(status, 200);
+    assert_eq!(capabilities["endpoints"]["ssd_cache"], "/admin/cache/ssd");
+    assert_eq!(
+        capabilities["endpoints"]["ssd_cache_archive"],
+        "/admin/cache/ssd/archive"
+    );
+    assert_eq!(capabilities["features"]["ssd_session_cache"], false);
 }

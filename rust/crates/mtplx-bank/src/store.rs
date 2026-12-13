@@ -20,8 +20,10 @@ use xxhash_rust::xxh3::xxh3_64;
 
 use crate::index::{CONTINUE_GAP, Grid, Identity, IndexConfig, common_prefix};
 
-/// The on-disk format version a [`Store`] reads and writes.
-pub const STORE_FORMAT: u32 = 1;
+/// The on-disk format version a [`Store`] reads and writes. Format 2 adds
+/// each entry's `inexact` checkpoints; a store of another format is archived
+/// on open.
+pub const STORE_FORMAT: u32 = 2;
 
 /// The store's directory name under `~/.mtplx`.
 pub const STORE_DIR_NAME: &str = "rust-session-bank";
@@ -106,6 +108,11 @@ pub struct EntryMeta {
     pub prompt_len: usize,
     /// Positions with a stored checkpoint, in any order.
     pub checkpoints: Vec<usize>,
+    /// The positions among `checkpoints` whose state is not a cold prefill's (a
+    /// turn's end, or one taken after an inexact restore): only an inexact
+    /// restore resumes from them.
+    #[serde(default)]
+    pub inexact: Vec<usize>,
     /// What a restore must match.
     pub identity: Identity,
     /// The session the turn ran in, if it had one.
@@ -114,7 +121,8 @@ pub struct EntryMeta {
 
 /// The entry's id: lowercase hex of the first 16 bytes of SHA-256 over each
 /// token as 8-byte little-endian, then the identity's JSON, then each
-/// checkpoint as 8-byte little-endian.
+/// checkpoint as 8-byte little-endian, and, when there are any, the bytes
+/// `inexact` and each inexact checkpoint as 8-byte little-endian.
 #[must_use]
 pub fn entry_id(meta: &EntryMeta) -> String {
     let mut hasher = Sha256::new();
@@ -130,6 +138,13 @@ pub fn entry_id(meta: &EntryMeta) -> String {
         // hash as zero rather than panic.
         let value = u64::try_from(*checkpoint).unwrap_or_default();
         hasher.update(value.to_le_bytes());
+    }
+    if !meta.inexact.is_empty() {
+        hasher.update(b"inexact");
+        for position in &meta.inexact {
+            let value = u64::try_from(*position).unwrap_or_default();
+            hasher.update(value.to_le_bytes());
+        }
     }
     hex(&hasher.finalize()[..16])
 }
@@ -277,6 +292,8 @@ pub enum SsdLookup {
         position: usize,
         /// The prompt's common prefix with the entry's tokens.
         matched: usize,
+        /// Whether the restored lane gives a cold run's tokens bit for bit.
+        exact: bool,
     },
     /// No restore, and why: `"ssd_empty_lookup"`, `"ssd_prefix_miss"`,
     /// `"ssd_prefix_no_recurrent_boundary"` or
@@ -574,14 +591,21 @@ fn remove_orphan_blobs(dir: &Path, manifest: &Manifest) -> std::io::Result<usize
 /// `dir/archive-<now>`, then recreate `blobs`.
 fn archive(config: &StoreConfig, now: u64, report: &mut ReconcileReport) -> std::io::Result<()> {
     let archive = config.dir.join(format!("archive-{now}"));
-    std::fs::create_dir(&archive)?;
+    move_to_archive(config, &archive)?;
+    report.archived = Some(archive);
+    Ok(())
+}
+
+/// Move `manifest.json` and `blobs` into the fresh directory `archive`, then
+/// recreate an empty `blobs` under the store's directory.
+fn move_to_archive(config: &StoreConfig, archive: &Path) -> std::io::Result<()> {
+    std::fs::create_dir(archive)?;
     std::fs::rename(
         config.dir.join("manifest.json"),
         archive.join("manifest.json"),
     )?;
     std::fs::rename(config.dir.join("blobs"), archive.join("blobs"))?;
     std::fs::create_dir_all(config.dir.join("blobs"))?;
-    report.archived = Some(archive);
     Ok(())
 }
 
@@ -803,7 +827,7 @@ impl Store {
         if self.manifest.entries.is_empty() {
             return SsdLookup::Miss("ssd_empty_lookup");
         }
-        let mut best: Option<(usize, usize, u64, std::cmp::Reverse<&String>)> = None;
+        let mut best: Option<(usize, bool, usize, u64, std::cmp::Reverse<&String>)> = None;
         let mut continued = false;
         for (id, row) in &self.manifest.entries {
             if row.corrupt || row.meta.identity != *identity {
@@ -818,18 +842,27 @@ impl Store {
                 .checkpoints
                 .iter()
                 .copied()
-                .filter(|&position| {
-                    position <= matched && grid.ends_forward(prompt.len(), position)
+                .filter(|&position| position <= matched)
+                .filter_map(|position| {
+                    let cold = !row.meta.inexact.contains(&position);
+                    grid.admits(prompt.len(), position, cold)
+                        .map(|exact| (position, exact))
                 })
                 .max();
-            if let Some(position) = usable {
-                let key = (position, matched, row.last_access, std::cmp::Reverse(id));
+            if let Some((position, exact)) = usable {
+                let key = (
+                    position,
+                    exact,
+                    matched,
+                    row.last_access,
+                    std::cmp::Reverse(id),
+                );
                 if best.is_none_or(|current| key > current) {
                     best = Some(key);
                 }
             }
         }
-        if let Some((position, matched, _, std::cmp::Reverse(id))) = best {
+        if let Some((position, exact, matched, _, std::cmp::Reverse(id))) = best {
             if position <= floor {
                 return SsdLookup::Miss("ssd_prefix_not_better_than_ram");
             }
@@ -837,6 +870,7 @@ impl Store {
                 id: id.clone(),
                 position,
                 matched,
+                exact,
             };
         }
         if continued {
@@ -923,6 +957,77 @@ impl Store {
         remove_orphan_blobs(&self.config.dir, &self.manifest)?;
         write_manifest(&self.config, &self.manifest)?;
         Ok(true)
+    }
+
+    /// The store's directory.
+    #[must_use]
+    pub fn dir(&self) -> &Path {
+        &self.config.dir
+    }
+
+    /// The number of distinct sessions among the held rows.
+    #[must_use]
+    pub fn sessions(&self) -> usize {
+        self.manifest
+            .entries
+            .values()
+            .filter_map(|row| row.meta.session_id.as_ref())
+            .collect::<BTreeSet<_>>()
+            .len()
+    }
+
+    /// The number of held rows without a session.
+    #[must_use]
+    pub fn entries_without_session(&self) -> usize {
+        self.manifest
+            .entries
+            .values()
+            .filter(|row| row.meta.session_id.is_none())
+            .count()
+    }
+
+    /// Delete every row of session `session` and its unreferenced blobs.
+    /// `Ok(0)` when no row matched, without touching the disk.
+    ///
+    /// # Errors
+    ///
+    /// I/O errors from deleting blobs and writing the manifest.
+    pub fn remove_session(&mut self, session: &str) -> std::io::Result<usize> {
+        let before = self.manifest.entries.len();
+        self.manifest
+            .entries
+            .retain(|_, row| row.meta.session_id.as_deref() != Some(session));
+        let removed = before.saturating_sub(self.manifest.entries.len());
+        if removed == 0 {
+            return Ok(0);
+        }
+        remove_orphan_blobs(&self.config.dir, &self.manifest)?;
+        write_manifest(&self.config, &self.manifest)?;
+        Ok(removed)
+    }
+
+    /// Move the live store aside and start empty: the manifest is written
+    /// first (so a store never written still archives one), `manifest.json`
+    /// and `blobs` move into a fresh `archive-<now>` directory, and the
+    /// manifest is rewritten empty. A taken `archive-<now>` name falls back
+    /// to `archive-<now>-1`, `archive-<now>-2` and so on. Returns the
+    /// archive's path.
+    ///
+    /// # Errors
+    ///
+    /// I/O errors from writing the manifest and moving the store aside.
+    pub fn archive_now(&mut self, now: u64) -> std::io::Result<PathBuf> {
+        write_manifest(&self.config, &self.manifest)?;
+        let mut path = self.config.dir.join(format!("archive-{now}"));
+        let mut suffix = 1;
+        while path.exists() {
+            path = self.config.dir.join(format!("archive-{now}-{suffix}"));
+            suffix += 1;
+        }
+        move_to_archive(&self.config, &path)?;
+        self.manifest = empty_manifest();
+        write_manifest(&self.config, &self.manifest)?;
+        Ok(path)
     }
 
     /// What the store holds: rows, distinct blobs, their bytes, and the cap.
@@ -1089,6 +1194,7 @@ mod tests {
             tokens,
             prompt_len,
             checkpoints: checkpoints.to_vec(),
+            inexact: Vec::new(),
             identity: base_identity(),
             session_id: None,
         }
@@ -1144,7 +1250,10 @@ mod tests {
         count
     }
 
-    const GRID: Grid = Grid { chunk: 4 };
+    const GRID: Grid = Grid {
+        chunk: 4,
+        inexact: false,
+    };
 
     #[test]
     fn split_and_join_round_trip() {
@@ -1225,6 +1334,9 @@ mod tests {
         let mut c = a.clone();
         c.tokens[0] += 1;
         assert_ne!(entry_id(&a), entry_id(&c));
+        let mut d = a.clone();
+        d.inexact = vec![1];
+        assert_ne!(entry_id(&a), entry_id(&d));
     }
 
     #[test]
@@ -1305,13 +1417,50 @@ mod tests {
             SsdLookup::Hit {
                 id,
                 position: 8,
-                matched: 10
+                matched: 10,
+                exact: true
             }
         );
         // A floor at or above the best position is not better than RAM.
         assert_eq!(
             store.lookup(&prompt, &identity, GRID, 12),
             SsdLookup::Miss("ssd_prefix_not_better_than_ram")
+        );
+    }
+
+    #[test]
+    fn lookup_admits_inexact_checkpoints_only_on_an_inexact_grid() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut store = open_store(dir.path(), None, 1024, HUGE_FREE);
+        let mut m = meta((1..=10).collect(), 7, &[4, 6, 9]);
+        m.inexact = vec![9];
+        let id = entry_id(&m);
+        let t = tensor("k", Dtype::Uint8, vec![1], None, vec![0]);
+        store.put(m, vec![t], 1000).expect("put");
+        let identity = base_identity();
+        let prompt: Vec<i64> = (1..=12).collect();
+        // 6 is the first turn's body: off the 12-token prompt's grid.
+        assert_eq!(
+            store.lookup(&prompt, &identity, GRID, 0),
+            SsdLookup::Hit {
+                id: id.clone(),
+                position: 4,
+                matched: 10,
+                exact: true
+            }
+        );
+        let inexact = Grid {
+            chunk: 4,
+            inexact: true,
+        };
+        assert_eq!(
+            store.lookup(&prompt, &identity, inexact, 0),
+            SsdLookup::Hit {
+                id,
+                position: 9,
+                matched: 10,
+                exact: false
+            }
         );
     }
 
@@ -1561,5 +1710,91 @@ mod tests {
         let t = tensor("k", Dtype::Uint32, vec![4], None, vec![1; 16]);
         let outcome = store.put(m, vec![t], 1000).expect("put");
         assert!(matches!(outcome, PutOutcome::Skipped { .. }));
+    }
+
+    #[test]
+    fn remove_session_drops_only_that_sessions_rows_and_blobs() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        let mut store = open_store(root, None, 1024, HUGE_FREE);
+        let mut m1 = meta(vec![1, 2, 3], 3, &[]);
+        m1.session_id = Some("a".into());
+        let mut m2 = meta(vec![4, 5, 6], 3, &[]);
+        m2.session_id = Some("a".into());
+        let mut m3 = meta(vec![7, 8, 9], 3, &[]);
+        m3.session_id = Some("b".into());
+        let t1 = tensor("k", Dtype::Uint8, vec![4], None, vec![1, 2, 3, 4]);
+        let t2 = tensor("k", Dtype::Uint8, vec![4], None, vec![5, 6, 7, 8]);
+        let t3 = tensor("k", Dtype::Uint8, vec![4], None, vec![9, 10, 11, 12]);
+        store.put(m1, vec![t1], 1000).expect("put a1");
+        store.put(m2, vec![t2], 1001).expect("put a2");
+        store
+            .put(m3.clone(), vec![t3.clone()], 1002)
+            .expect("put b");
+        assert_eq!(blobs_of(root).len(), 3);
+        assert_eq!(store.remove_session("a").expect("remove a"), 2);
+        assert_eq!(store.stats().entries, 1);
+        assert_eq!(blobs_of(root).len(), 1);
+        let loaded = store.load(&entry_id(&m3), 1003).expect("load b");
+        assert_eq!(loaded.tensors, vec![t3]);
+        assert_eq!(store.remove_session("a").expect("remove a again"), 0);
+        assert_eq!(store.remove_session("nobody").expect("remove nobody"), 0);
+        let reopened = open_store(root, None, 1024, HUGE_FREE);
+        assert_eq!(reopened.stats().entries, 1);
+    }
+
+    #[test]
+    fn archive_now_sets_the_store_aside_and_starts_empty() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        let mut store = open_store(root, None, 1024, HUGE_FREE);
+        let m = meta(vec![1, 2, 3], 3, &[2]);
+        let t = tensor("k", Dtype::Uint8, vec![4], None, vec![9, 8, 7, 6]);
+        store.put(m.clone(), vec![t.clone()], 1000).expect("put");
+        let archive = store.archive_now(5_000).expect("archive");
+        assert_eq!(archive, root.join("archive-5000"));
+        assert!(archive.join("manifest.json").is_file());
+        assert_eq!(blobs_of(&archive).len(), 1);
+        assert_eq!(store.stats().entries, 0);
+        assert_eq!(blobs_of(root).len(), 0);
+        let second = store.archive_now(5_000).expect("archive again");
+        assert_eq!(second, root.join("archive-5000-1"));
+        store
+            .put(m.clone(), vec![t.clone()], 1001)
+            .expect("put new");
+        let loaded = store.load(&entry_id(&m), 1002).expect("load new");
+        assert_eq!(loaded.tensors, vec![t]);
+        let reopened = open_store(root, None, 1024, HUGE_FREE);
+        assert_eq!(reopened.stats().entries, 1);
+    }
+
+    #[test]
+    fn archive_now_on_a_never_written_store() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        let mut store = open_store(root, None, 1024, HUGE_FREE);
+        let archive = store.archive_now(7).expect("archive");
+        assert_eq!(archive, root.join("archive-7"));
+        assert!(archive.join("manifest.json").is_file());
+    }
+
+    #[test]
+    fn sessions_count_named_and_unnamed_rows() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut store = open_store(dir.path(), None, 1024, HUGE_FREE);
+        let mut m1 = meta(vec![1], 1, &[]);
+        m1.session_id = Some("a".into());
+        let mut m2 = meta(vec![2], 1, &[]);
+        m2.session_id = Some("a".into());
+        let mut m3 = meta(vec![3], 1, &[]);
+        m3.session_id = Some("b".into());
+        let m4 = meta(vec![4], 1, &[]);
+        let t = |fill: u8| tensor("k", Dtype::Uint8, vec![4], None, vec![fill; 4]);
+        store.put(m1, vec![t(1)], 1000).expect("put a1");
+        store.put(m2, vec![t(2)], 1001).expect("put a2");
+        store.put(m3, vec![t(3)], 1002).expect("put b");
+        store.put(m4, vec![t(4)], 1003).expect("put none");
+        assert_eq!(store.sessions(), 2);
+        assert_eq!(store.entries_without_session(), 1);
     }
 }

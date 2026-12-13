@@ -103,6 +103,11 @@ pub struct Lane {
     /// The checkpoints the lane keeps for the session bank (those it
     /// restored from, then one after each prefill chunk), when it banks.
     saved: Option<Vec<Saved>>,
+    /// Whether the checkpoints the lane takes hold a cold prefill's state:
+    /// not after an inexact restore.
+    exact_prefill: bool,
+    /// Add a checkpoint at the cache's end when the lane commits.
+    turn_end: bool,
 }
 
 /// How a lane takes part in the session bank.
@@ -112,6 +117,9 @@ pub(crate) struct Banking {
     pub(crate) restore: Option<Restore>,
     /// Keep checkpoints, and hand the state over when the lane ends.
     pub(crate) keep: bool,
+    /// Add a checkpoint at the end of the turn when the lane commits (the
+    /// bank restores inexactly too).
+    pub(crate) inexact: bool,
 }
 
 enum Path {
@@ -236,12 +244,23 @@ impl Lane {
     /// The state the session bank stores once the lane ended with a stop or
     /// its budget: the prompt and generated ids, the checkpoints, and handles
     /// to the caches. `None` for a lane that does not bank, ended otherwise,
-    /// or was taken already.
+    /// or was taken already. With inexact restores on, the last checkpoint is
+    /// at the end of the turn.
     pub(crate) fn take_commit(&mut self) -> Option<Commit> {
         if !matches!(self.finish, Some(FinishReason::Stop | FinishReason::Length)) {
             return None;
         }
-        let checkpoints = self.saved.take()?;
+        let mut checkpoints = self.saved.take()?;
+        if self.turn_end {
+            let committed = self.prompt.len() + self.tokens.len();
+            if let Some(end) = turn_end_of(&self.path, committed)
+                && checkpoints
+                    .last()
+                    .is_none_or(|last| end.position() > last.position())
+            {
+                checkpoints.push(end);
+            }
+        }
         let (positional, head, ring) = match &self.path {
             Path::OneToken { cache, .. } => (cache.positional(), None, None),
             Path::Mtp { round, .. } => (
@@ -338,7 +357,11 @@ impl Engine {
                 prompt.len()
             )));
         }
-        let Banking { restore, keep } = banking;
+        let Banking {
+            restore,
+            keep,
+            inexact,
+        } = banking;
         if restore
             .as_ref()
             .is_some_and(|restore| restore.position == 0 || restore.position >= prompt.len())
@@ -353,6 +376,7 @@ impl Engine {
             self.model
                 .prefetch_ple(&prompt[..prefilled], &prompt[prefilled..first_end]);
         }
+        let exact_prefill = restore.as_ref().is_none_or(|restore| restore.exact);
         let (path, inherited) = self.lane_path(mode, restore)?;
         Ok(Lane {
             prompt: prompt.to_vec(),
@@ -370,6 +394,8 @@ impl Engine {
             finish: None,
             path,
             saved: keep.then_some(inherited),
+            exact_prefill,
+            turn_end: keep && inexact,
         })
     }
 
@@ -506,7 +532,7 @@ impl Engine {
             }
             lane.prefilled = end;
             if let Some(saved) = lane.saved.as_mut() {
-                saved.push(checkpoint_of(&lane.path)?);
+                saved.push(checkpoint_of(&lane.path, lane.exact_prefill)?);
                 retain(saved, body, checkpoint_budget());
             }
             return Ok(());
@@ -1209,12 +1235,14 @@ fn mtp_plan(lane: &Lane, limit: usize) -> Result<MtpPlan> {
 }
 
 /// A checkpoint of the trunk right after a prefill chunk, with the chunk's
-/// last hidden row on an MTP lane.
-fn checkpoint_of(path: &Path) -> Result<Saved> {
+/// last hidden row on an MTP lane. `exact` says whether the state is a cold
+/// prefill's.
+fn checkpoint_of(path: &Path, exact: bool) -> Result<Saved> {
     Ok(match path {
         Path::OneToken { cache, .. } | Path::Block { cache, .. } => Saved {
             checkpoint: cache.checkpoint()?,
             hidden: None,
+            exact,
         },
         Path::Mtp {
             round, body_hidden, ..
@@ -1225,8 +1253,44 @@ fn checkpoint_of(path: &Path) -> Result<Saved> {
             Saved {
                 checkpoint: round.cache.checkpoint()?,
                 hidden: Some(own_last_row(hidden)?),
+                exact,
             }
         }
+    })
+}
+
+/// A checkpoint at the end of a finished lane's cache, for an inexact
+/// restore of the next turn: the cache holds every committed token but the
+/// last (all of them when a speculative round accepted the stop id). `None`
+/// when it holds no row or more rows than `committed`, when an MTP lane's
+/// head lacks the rows before the end or its hidden row, when a block lane's
+/// ring lacks the rows up to the end, or when MLX fails.
+fn turn_end_of(path: &Path, committed: usize) -> Option<Saved> {
+    let (trunk, hidden) = match path {
+        Path::OneToken { cache, .. } => (cache, None),
+        Path::Block { cache, ring, .. } => {
+            if ring.end() < cache.offset() {
+                return None;
+            }
+            (cache, None)
+        }
+        Path::Mtp { round, .. } => {
+            if round.mtp_cache.offset() + 1 < round.cache.offset()
+                || round.hidden.shape().get(1).copied().unwrap_or(0) < 1
+            {
+                return None;
+            }
+            (&round.cache, Some(own_last_row(&round.hidden).ok()?))
+        }
+    };
+    let end = usize::try_from(trunk.offset()).ok()?;
+    if end == 0 || end > committed {
+        return None;
+    }
+    Some(Saved {
+        checkpoint: trunk.checkpoint().ok()?,
+        hidden,
+        exact: false,
     })
 }
 

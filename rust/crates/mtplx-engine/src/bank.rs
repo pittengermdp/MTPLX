@@ -9,6 +9,8 @@
 //! entry, which position, the miss reasons the Python server reports, the
 //! budgets) is [`mtplx_bank::Index`]; this module keeps the MLX arrays.
 
+mod admin;
+pub use admin::{BankEntryReport, BankLimits, BankReport, LastLookup, RamCleared};
 use std::collections::HashMap;
 use std::hash::{BuildHasher, Hasher};
 use std::time::Instant;
@@ -35,6 +37,10 @@ pub struct BankOptions {
     pub enabled: bool,
     /// Write entries through to an SSD tier, and restore from it.
     pub ssd: Option<SsdOptions>,
+    /// Also restore inexactly: at any stored checkpoint within the shared
+    /// prefix, the end of the last turn included, where the restored lane's
+    /// tokens may differ from a cold run's (`--session-bank-restore inexact`).
+    pub inexact: bool,
 }
 
 impl BankOptions {
@@ -48,6 +54,7 @@ impl BankOptions {
     /// The bank these options describe, for an engine whose model is loaded.
     pub(crate) fn bank(&self, model: String) -> Bank {
         let mut bank = Bank::new(Self::index_config(), model);
+        bank.inexact = self.inexact;
         if let Some(ssd) = &self.ssd {
             match Cold::open(ssd, memory().0) {
                 Ok(cold) => bank.cold = Some(cold),
@@ -87,6 +94,9 @@ pub struct SessionKey {
     pub identity: Identity,
     /// Leave the bank alone (no lookup, no commit) and report this reason.
     pub bypass: Option<MissReason>,
+    /// This request's restore mode: `Some(true)` also restores inexactly,
+    /// `Some(false)` only exactly; `None` follows [`BankOptions::inexact`].
+    pub inexact: Option<bool>,
 }
 
 /// What the bank did for one request: the fields the Python server reports
@@ -110,6 +120,10 @@ pub struct SessionOutcome {
     pub source: String,
     /// Seconds the restore took (the copies into a cold run's layout).
     pub restore_seconds: f64,
+    /// `exact` or `inexact` for a hit when the bank or the request restores
+    /// inexactly; else `None`.
+    #[serde(default)]
+    pub precision: Option<String>,
 }
 
 /// The bank's numbers, for status readers.
@@ -160,12 +174,26 @@ pub struct EntryBytes {
 pub(crate) struct Saved {
     pub(crate) checkpoint: Checkpoint,
     pub(crate) hidden: Option<Array>,
+    /// Whether the state is a cold prefill's: not a turn's end, nor taken
+    /// after an inexact restore.
+    pub(crate) exact: bool,
 }
 
 impl Saved {
-    fn position(&self) -> usize {
+    pub(crate) fn position(&self) -> usize {
         usize::try_from(self.checkpoint.position()).unwrap_or(0)
     }
+}
+
+/// The positions of `saved`'s checkpoints that are not exact, ascending.
+pub(crate) fn inexact_positions(saved: &[Saved]) -> Vec<usize> {
+    let mut positions: Vec<usize> = saved
+        .iter()
+        .filter(|saved| !saved.exact)
+        .map(Saved::position)
+        .collect();
+    positions.sort_unstable();
+    positions
 }
 
 /// What a finished lane hands the bank.
@@ -182,6 +210,8 @@ pub(crate) struct Commit {
 pub(crate) struct Restore {
     /// Prompt rows already in the state.
     pub(crate) position: usize,
+    /// Whether the restored lane gives a cold run's tokens bit for bit.
+    pub(crate) exact: bool,
     /// The trunk's cache at `position`.
     pub(crate) cache: Cache,
     /// The trunk's hidden row at `position - 1` (MTP lanes).
@@ -230,6 +260,8 @@ pub(crate) struct Bank {
     anon_count: u64,
     cold: Option<Cold>,
     ssd_error: Option<String>,
+    /// Restore inexactly too ([`BankOptions::inexact`]).
+    inexact: bool,
 }
 
 impl Bank {
@@ -243,7 +275,14 @@ impl Bank {
             anon_count: 0,
             cold: None,
             ssd_error: None,
+            inexact: false,
         }
+    }
+
+    /// Whether a request with `key` restores inexactly too: its own choice
+    /// ([`SessionKey::inexact`]), else the bank's ([`BankOptions::inexact`]).
+    pub(crate) fn inexact_for(&self, key: &SessionKey) -> bool {
+        key.inexact.unwrap_or(self.inexact)
     }
 
     /// The identity an entry must carry for `key`: its own, plus the model
@@ -255,9 +294,20 @@ impl Bank {
         identity
     }
 
+    /// The restore grid: a cold prefill's forwards end at multiples of
+    /// [`PREFILL_CHUNK_ROWS`] and at the prompt's body; anywhere within the
+    /// body for an `inexact` request.
+    fn grid(inexact: bool) -> Grid {
+        Grid {
+            chunk: PREFILL_CHUNK_ROWS,
+            inexact,
+        }
+    }
+
     /// Look `prompt` up for a lane that needs `needs`: the state to restore,
     /// if any, and what to report. The session id comes from `key`, else
-    /// from the entry restored (`longest_prefix`), else a new `anon-` id.
+    /// from the entry restored (`longest_prefix`), else a new `anon-` id. The
+    /// restore is inexact only where [`Bank::inexact_for`] allows it.
     pub(crate) fn lookup(
         &mut self,
         engine: &Engine,
@@ -270,9 +320,16 @@ impl Bank {
             self.drop_payload(evicted.id);
         }
         let identity = self.identity(key);
-        let decision = self.index.lookup(prompt, &identity, grid(), started);
+        let inexact = self.inexact_for(key);
+        let grid = Self::grid(inexact);
+        let decision = self.index.lookup(prompt, &identity, grid, started);
         let (mut restore, mut entry, reason) = match decision {
-            Decision::Hit { id, position, .. } => match self.restore(engine, id, position, needs) {
+            Decision::Hit {
+                id,
+                position,
+                exact,
+                ..
+            } => match self.restore(engine, id, position, exact, needs) {
                 Ok(restore) => (Some(restore), Some(id), None),
                 Err(_) => (None, None, Some(MissReason::NoSnapshotCoverage)),
             },
@@ -284,19 +341,21 @@ impl Bank {
         let mut ssd_reason = None;
         if let Some(cold) = self.cold.as_mut() {
             let floor = restore.as_ref().map_or(0, |restore| restore.position);
-            match cold.lookup(engine, prompt, &identity, grid(), floor) {
-                Ok((payload, position)) => match restore_from(engine, &payload, position, needs) {
-                    Ok(restored) => {
-                        restore = Some(restored);
-                        entry = None;
-                        source = "ssd";
-                    }
-                    Err(error) => {
-                        if restore.is_none() {
-                            ssd_reason = Some(format!("ssd_restore_error:{error}"));
+            match cold.lookup(engine, prompt, &identity, grid, floor) {
+                Ok((payload, position, exact)) => {
+                    match restore_from(engine, &payload, position, exact, needs) {
+                        Ok(restored) => {
+                            restore = Some(restored);
+                            entry = None;
+                            source = "ssd";
+                        }
+                        Err(error) => {
+                            if restore.is_none() {
+                                ssd_reason = Some(format!("ssd_restore_error:{error}"));
+                            }
                         }
                     }
-                },
+                }
                 Err(why) => {
                     if restore.is_none()
                         && (why.starts_with("ssd_restore_error") || why == "ssd_payload_missing")
@@ -336,6 +395,17 @@ impl Bank {
                 started.elapsed().as_secs_f64()
             } else {
                 0.0
+            },
+            precision: if self.inexact || inexact {
+                restore.as_ref().map(|restored| {
+                    if restored.exact {
+                        "exact".to_owned()
+                    } else {
+                        "inexact".to_owned()
+                    }
+                })
+            } else {
+                None
             },
         };
         (restore, outcome)
@@ -378,6 +448,7 @@ impl Bank {
             tokens: commit.tokens,
             prompt_len: commit.prompt_len,
             checkpoints: commit.checkpoints.iter().map(Saved::position).collect(),
+            inexact: inexact_positions(&commit.checkpoints),
             identity,
             session_id: Some(session_id.to_owned()),
             bytes,
@@ -448,13 +519,14 @@ impl Bank {
         engine: &Engine,
         id: EntryId,
         position: usize,
+        exact: bool,
         needs: Needs,
     ) -> Result<Restore> {
         let payload = self
             .payloads
             .get(&id)
             .ok_or_else(|| Error::Request("a bank entry without its arrays".into()))?;
-        restore_from(engine, payload, position, needs)
+        restore_from(engine, payload, position, exact, needs)
     }
 
     fn anon_id(&mut self) -> String {
@@ -477,6 +549,7 @@ fn restore_from(
     engine: &Engine,
     payload: &Payload,
     position: usize,
+    exact: bool,
     needs: Needs,
 ) -> Result<Restore> {
     let saved = payload
@@ -517,6 +590,7 @@ fn restore_from(
     cache.eval()?;
     Ok(Restore {
         position,
+        exact,
         cache,
         hidden,
         head,
@@ -528,14 +602,6 @@ fn restore_from(
             .cloned()
             .collect(),
     })
-}
-
-/// The restore grid: a cold prefill's forwards end at multiples of
-/// [`PREFILL_CHUNK_ROWS`] and at the prompt's body.
-pub(crate) fn grid() -> Grid {
-    Grid {
-        chunk: PREFILL_CHUNK_ROWS,
-    }
 }
 
 /// The ends of a cold prefill's forwards up to `position` (a multiple of
