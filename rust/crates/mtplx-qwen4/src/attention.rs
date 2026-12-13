@@ -345,6 +345,7 @@ impl Attention {
         let total = keys.shape()[2];
         let scale = narrow(inv_sqrt(self.head_dim));
         if let Selection::Blocks { ids, .. } = selection
+            && !RowStable::active()
             && crate::qsa_sparse::unsupported_reason(q, keys, values, ids, start, scale).is_none()
         {
             return crate::qsa_sparse::attention(q, keys, values, ids, start, scale);

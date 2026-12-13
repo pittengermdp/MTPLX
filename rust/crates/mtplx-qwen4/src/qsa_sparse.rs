@@ -26,6 +26,7 @@ use std::path::PathBuf;
 use std::sync::LazyLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use mtplx_mlx::RowStable;
 use mtplx_mlx::mlx_rs::fast::{
     MetalKernel, MetalKernelApplyOptions, MetalKernelOptions, MetalKernelOutput, TemplateArg,
 };
@@ -133,11 +134,16 @@ pub(crate) fn with_gate<T>(gate: Gate, body: impl FnOnce() -> T) -> T {
     out
 }
 
-/// Whether the kernel serves a sparse forward of `rows` rows after
-/// `history` keys, by the environment's [`Gate`] (read once).
+/// Whether the kernel serves a sparse forward of `rows` rows after `history` keys.
+///
+/// By the environment's [`Gate`] (read once), and never under [`RowStable`]: a
+/// verify's rows must compute as its one-token decodes do.
 #[must_use]
 pub fn serves(history: i32, rows: i32) -> bool {
     static GATE: LazyLock<Gate> = LazyLock::new(Gate::from_env);
+    if RowStable::active() {
+        return false;
+    }
     #[cfg(test)]
     if let Some(gate) = TEST_GATE.get() {
         return gate.admits(history, rows);
@@ -422,11 +428,12 @@ pub fn selected_blocks(top: &Array, valid: &Array) -> Result<Array> {
 mod tests {
     use super::{
         DEFAULT_MIN_CONTEXT, Gate, LEAST_MIN_CONTEXT, MIN_ROWS, SCALE, TOP_K_BLOCKS, attention,
-        launches, sources, unsupported_reason, with_gate,
+        launches, serves, sources, unsupported_reason, with_gate,
     };
     use crate::qsa::tests::{bf16_normal, indexer, rope};
     use crate::qsa::{QsaCache, Selection};
     use crate::{Error, Result};
+    use mtplx_mlx::RowStable;
     use mtplx_mlx::mlx_rs::fast::{ScaledDotProductAttentionMask, scaled_dot_product_attention};
     use mtplx_mlx::mlx_rs::ops::indexing::IndexOp;
     use mtplx_mlx::mlx_rs::ops::{abs, max, zeros_dtype};
@@ -831,6 +838,11 @@ mod tests {
             ..open
         };
         assert!(narrow(high, history, rows)?, "under the history floor");
+        let row_stable = with_gate(open, || {
+            let _verify = RowStable::enter();
+            serves(history, rows)
+        });
+        assert!(!row_stable, "never under RowStable");
 
         let q = bf16_normal(&[1, rows, 16, 256], 8)?.transpose_axes(&[0, 2, 1, 3])?;
         let poison = Array::from_f32(1000.0).as_dtype(Dtype::Bfloat16)?;
