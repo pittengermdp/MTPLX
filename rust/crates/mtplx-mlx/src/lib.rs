@@ -13,12 +13,17 @@
 
 pub use mlx_rs;
 
+mod dense_rows;
 mod linear;
 mod nax;
+mod row_stable;
 mod safetensors;
 
-pub use linear::{DenseLinear, QuantizedLinear, QuantizedSwitch, RowStable};
+pub use linear::{
+    DenseLinear, QuantizedLinear, QuantizedRows, QuantizedSwitch, RowStable, RowStableKernels,
+};
 pub use nax::{FORCE_FALLBACK, tensor_unit_hardware, tensor_units, tensor_units_for};
+pub use row_stable::{RowStableStats, lane_vpt, qmv, qproduct, row_stable_stats};
 pub use safetensors::{SafetensorsHeader, TensorEntry};
 
 use mlx_rs::error::Exception;

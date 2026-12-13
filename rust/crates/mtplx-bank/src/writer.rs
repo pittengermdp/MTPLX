@@ -104,6 +104,8 @@ pub struct WriterStats {
     pub dropped: u64,
     /// Queued jobs a newer job of their session replaced.
     pub replaced: u64,
+    /// Queued jobs [`Writer::cancel`] dropped.
+    pub cancelled: u64,
     /// The sink's last error (`"panic"` for a panic).
     pub last_error: Option<String>,
 }
@@ -230,6 +232,35 @@ impl<J: Job> Writer<J> {
         } else {
             SubmitOutcome::Queued
         }
+    }
+
+    /// Drop every queued job `cancelled` picks; the count dropped. The job
+    /// being written, if any, is not queued and finishes.
+    pub fn cancel(&self, cancelled: impl Fn(&J) -> bool) -> usize {
+        let count = {
+            let mut state = self.shared.lock();
+            let before = state.queue.len();
+            let mut freed = 0u64;
+            state.queue.retain(|job| {
+                let drop = cancelled(job);
+                if drop {
+                    freed = freed.saturating_add(job.bytes());
+                }
+                !drop
+            });
+            let count = before - state.queue.len();
+            state.queued_bytes = state.queued_bytes.saturating_sub(freed);
+            state.stats.cancelled = state
+                .stats
+                .cancelled
+                .saturating_add(u64::try_from(count).unwrap_or(u64::MAX));
+            count
+        };
+        if count > 0 {
+            // A flush waiting on the queue may be done now.
+            self.shared.wake.notify_all();
+        }
+        count
     }
 
     /// Tell the writer whether the engine is serving requests.
@@ -419,6 +450,29 @@ mod tests {
         assert!(writer.flush(FLUSH));
         assert_eq!(written(&tags), [21, 12]);
         assert_eq!(writer.stats().replaced, 1);
+    }
+
+    #[test]
+    fn cancel_drops_the_queued_jobs_it_picks() {
+        let (writer, tags) = recording(WriterConfig::default());
+        writer.set_busy(true);
+        for (tag, session) in [(1, "a"), (2, "b"), (3, "c")] {
+            assert_eq!(writer.submit(job(session, 10, tag)), SubmitOutcome::Queued);
+        }
+        assert_eq!(writer.cancel(|queued| queued.session() == Some("b")), 1);
+        assert_eq!(
+            writer.cancel(|queued| queued.session() == Some("nobody")),
+            0
+        );
+        let stats = writer.stats();
+        assert_eq!(
+            (stats.queued, stats.queued_bytes, stats.cancelled),
+            (2, 20, 1)
+        );
+        writer.set_busy(false);
+        assert!(writer.flush(FLUSH));
+        assert_eq!(written(&tags), [1, 3]);
+        assert_eq!(writer.cancel(|_| true), 0);
     }
 
     #[test]
