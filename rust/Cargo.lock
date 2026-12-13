@@ -3035,6 +3035,7 @@ dependencies = [
  "mtplx-mlx",
  "mtplx-models",
  "mtplx-pack",
+ "mtplx-qwen4",
  "mtplx-server",
  "reqwest",
  "serde",

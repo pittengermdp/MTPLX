@@ -14,9 +14,11 @@
 pub use mlx_rs;
 
 mod linear;
+mod nax;
 mod safetensors;
 
 pub use linear::{DenseLinear, QuantizedLinear, QuantizedSwitch, RowStable};
+pub use nax::{FORCE_FALLBACK, tensor_unit_hardware, tensor_units, tensor_units_for};
 pub use safetensors::{SafetensorsHeader, TensorEntry};
 
 use std::cell::RefCell;

@@ -266,6 +266,30 @@ up to `MTPLX_CONTEXT_LIMIT` tokens (default 32,768, never past the pack's
 `max_position_embeddings`). The 22K case holds about 5,600
 blocks per layer, so each query's mask reads under a tenth of the context.
 
+## `causal` SDPA against the mask array (phase 5 item 9)
+
+`MTPLX_QWEN4_CAUSAL_SDPA=1` lets dense attention of several rows use MLX's
+`mask="causal"` (and Python's pad16 rule) instead of the boolean array, where
+`mtplx_qwen4::causal` takes it for this GPU. On M5 that changes bits, so its
+gate is a KL and greedy check against the stock arm, not identity.
+`mtplx-rs kl` runs both arms on one loaded model. Each prompt is prefilled
+twice in the engine's chunks, once per arm, each into its own cache. The stock
+arm then decodes greedily, and the causal arm is fed the stock arm's tokens.
+It reports KL(stock ‖ causal) per step over the whole vocabulary, argmax
+agreement, and the first step where the argmaxes differ, which is where a free
+causal run would leave the stock tokens. `--time-repeats N` adds each arm's
+first-token time, alternating which arm runs first. The greedy check for MTP and
+block drafting is `parity` with the switch on, compared against the stock
+references.
+
+```bash
+"$B" kl --pack "$P" --prompts "$O/py-stock.json" --max-tokens 64 --time-repeats 3 \
+    --json-out "$O/kl.json"
+MTPLX_QWEN4_CAUSAL_SDPA=1 "$B" parity --pack "$P" --reference "$O/py-stock.json" \
+    --out "$O/rs-causal.json" --max-tokens 128
+"$B" compare --reference "$O/py-stock.json" --candidate "$O/rs-causal.json"
+```
+
 ## Finding where two runs part
 
 Record per-layer dumps of the first forwards of one case on both sides, then
