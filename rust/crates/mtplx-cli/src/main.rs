@@ -107,6 +107,15 @@ enum Command {
         /// the Python server's `~/.mtplx/session-bank` is refused).
         #[arg(long)]
         session_bank_dir: Option<PathBuf>,
+        /// Where the session bank may restore: `exact` only where the tokens
+        /// match a cold run's bit for bit; `inexact` also at any stored
+        /// checkpoint within the shared prefix, as the Python server does:
+        /// faster continued turns, but the text may differ from a cold run's,
+        /// so never for parity work. A request's `x-mtplx-session-restore`
+        /// header overrides it. Default: `MTPLX_RS_SESSION_BANK_RESTORE`,
+        /// else `exact`.
+        #[arg(long, value_enum)]
+        session_bank_restore: Option<BankRestore>,
     },
     /// Decode the prompts of a Python reference file and write the results
     /// in the same layout.
@@ -142,6 +151,16 @@ enum SsdMode {
     WriteOnly,
 }
 
+/// Where the session bank may restore a prompt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+enum BankRestore {
+    /// Only where the restored lane gives a cold run's tokens bit for bit.
+    Exact,
+    /// Also at any stored checkpoint within the shared prefix, the end of the
+    /// last turn included; the tokens may differ from a cold run's.
+    Inexact,
+}
+
 /// The engine's SSD options for `mode` in `dir` (or the default directory).
 fn ssd_options(mode: SsdMode, dir: Option<PathBuf>) -> Result<Option<mtplx_engine::SsdOptions>> {
     if mode == SsdMode::Off {
@@ -159,6 +178,22 @@ fn ssd_options(mode: SsdMode, dir: Option<PathBuf>) -> Result<Option<mtplx_engin
         dir,
         write_only: mode == SsdMode::WriteOnly,
     }))
+}
+
+/// Whether the session bank restores inexactly: `flag`, else the
+/// `MTPLX_RS_SESSION_BANK_RESTORE` value `env` (`exact` or `inexact`, any case,
+/// spaces trimmed; empty counts as unset), else exact.
+fn restore_inexact(flag: Option<BankRestore>, env: Option<&str>) -> Result<bool> {
+    if let Some(flag) = flag {
+        return Ok(flag == BankRestore::Inexact);
+    }
+    let Some(value) = env.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Ok(false);
+    };
+    match <BankRestore as clap::ValueEnum>::from_str(value, true) {
+        Ok(restore) => Ok(restore == BankRestore::Inexact),
+        Err(_) => bail!("MTPLX_RS_SESSION_BANK_RESTORE={value}: expected exact or inexact"),
+    }
 }
 
 fn main() -> Result<ExitCode> {
@@ -196,6 +231,7 @@ fn main() -> Result<ExitCode> {
             no_session_bank,
             ssd_session_cache,
             session_bank_dir,
+            session_bank_restore,
         } => serve(
             &mtplx_models::resolve::resolve_pack(
                 &pack,
@@ -207,6 +243,12 @@ fn main() -> Result<ExitCode> {
             mtplx_engine::BankOptions {
                 enabled: !no_session_bank,
                 ssd: ssd_options(ssd_session_cache, session_bank_dir)?,
+                inexact: restore_inexact(
+                    session_bank_restore,
+                    std::env::var("MTPLX_RS_SESSION_BANK_RESTORE")
+                        .ok()
+                        .as_deref(),
+                )?,
             },
             mtplx_engine::EngineConfig {
                 mtp_depth,
@@ -392,4 +434,27 @@ pub(crate) fn strip_terminal_stop(tokens: &[i64], stop_ids: &BTreeSet<i64>) -> V
         kept.pop();
     }
     kept
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_restore_flag_beats_the_variable_and_exact_is_the_default() {
+        let inexact = |flag, env| restore_inexact(flag, env).expect("a valid setting");
+        assert!(!inexact(None, None));
+        assert!(inexact(None, Some("inexact")));
+        assert!(inexact(None, Some(" INEXACT ")));
+        assert!(!inexact(None, Some("exact")));
+        assert!(!inexact(None, Some("")));
+        assert!(!inexact(Some(BankRestore::Exact), Some("inexact")));
+        assert!(inexact(Some(BankRestore::Inexact), None));
+        let error = restore_inexact(None, Some("sometimes")).expect_err("an unknown word");
+        assert!(
+            error
+                .to_string()
+                .contains("MTPLX_RS_SESSION_BANK_RESTORE=sometimes")
+        );
+    }
 }

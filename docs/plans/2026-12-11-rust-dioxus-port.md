@@ -347,9 +347,25 @@ own switch.
    `MTPLX_WIRED_LIMIT_BYTES=0`, which bring back the old idle behaviour. On 2026-12-12
    phase 4's window saw one test copy beside MP-M5's production make production trim its
    cache (`pressure_trim`, level 4), idle, at 35–38% free memory with swap nearly full.
-   Not yet run live (deferred for that pressure): the window from ready (`09c8ba4c`),
-   the keepalive's expiry, and the live contract check and concurrency with the warm-up
-   on. Unit tests cover the expiry (`next_job_stops_beating_when_the_attentive_window_ends`).
+   The deferred live checks ran on 2026-12-12 in one window under the MP-M5 test rules
+   (20:34–20:39, production idle). Each build loaded a fresh copy with
+   `MTPLX_GPU_KEEPALIVE_ATTENTIVE_S=20`, waited 10 s after ready with no request, sent the
+   2,500-token text, and sampled wired memory every few seconds:
+   - From ready: `42a8b40a` alone let wired memory fall from 42.9 to the 7.7 GiB baseline
+     within 2 s of ready, and its first request took 2.45 s to the first token. The
+     current build (with `09c8ba4c`) held 42.7–42.9 GiB through the 10 s and answered in
+     1.31 s.
+   - Expiry: after the request both builds held about 46 GiB for 20 s and were back at
+     7.5–7.8 GiB by 25 s, so the keepalive parks when its window ends. Unit tests cover it
+     too (`next_job_stops_beating_when_the_attentive_window_ends`).
+   - With the warm-up on, and the keepalive and wired limit off as for any test copy, the
+     live contract check matched 30 of 30 cases and the admin-route check passed 7 of 7
+     steps. Tokens equaled the references on the long (4K, 8K, 22.5K) and short cases in
+     one-token, MTP3 and block-8 decoding. Under concurrency (one-token, MTP3, and with the
+     session bank on) every request got its solo tokens. That build also merged
+     bank-admin's `fee8e08a`.
+
+   Production served no request during the window and logged only idle trims.
 6. **Row-stable affine `qmv` for greedy verify** (Python's `mtplx_row_stable_affine_qmv`,
    `mtplx/row_stable_verify.py`). It decides whether speculation pays. At ea7e34f0 the
    port's MTP depth 3 decoded at 21.4 ms a token and block width 8 at 22.3, both slower
@@ -427,6 +443,35 @@ own switch.
       primitive on the gate, or when it is measurably slower than Python's primitive
       beyond run-to-run spread.
     - This item records, per primitive, the path taken and why.
+    - **Recorded (2026-12-12).** A trace first settled which of the three Qwen4-35B-A3B
+      runs with production's defaults. Neither Mac's LaunchAgent sets an `MTPLX_` switch.
+      Line numbers are production's overlay (`~/.mtplx/overlay-hol/pkg`).
+      - `Qwen4QSASparseGQAPrimitive` moved to item 7's track, which records its path. On
+        M5, Python's sparse prefill takes the NAX lane. This Steel primitive is the M1–M4
+        lane: MP-M2's production runs it past 32,768 history tokens.
+      - `GateUpSwiGLU*`: **phase 7; Qwen4 does not run it.** Qwen4's shared expert is a
+        `Qwen3NextMLP`, the class `mtplx/native_mlp.py` patches: `SparseMoeBlock`
+        (`qwen4_exp.py:2741`) inherits `Qwen3NextSparseMoeBlock`'s constructor. Three gates
+        keep it off:
+        - `configure_native_mlp` runs for every model (`runtime.py:1181`) but returns
+          before patching unless `MTPLX_MLP_CALL_VARIANT` or `MTPLX_NATIVE_MLP_ROWWISE` is
+          set.
+        - A call is eligible only with 4-bit projections (`native_mlp.py:124`). All three
+          Qwen4 packs (Quality, Speed and MP-M2's `Experts5g64-FP16`) store the shared
+          expert 8-bit, group 64.
+        - Its extension, `mtplx_native_mlp`, is installed on neither Mac: it is not in the
+          runtime venv or in either overlay.
+      - `GdnNormGateOutQMV8`: **phase 7; Qwen4 does not run it.** The verify capture path
+        (`gdn_forward_with_capture`) calls it only under `MTPLX_NATIVE_GDN_TAIL=1`
+        (`gdn_capture.py:3146`). Otherwise the path applies `gdn.norm(out, z)`, which for
+        Qwen4 is `SigmoidRMSNormGated` (`qwen4_exp.py:947`). The kernel gates with
+        Qwen3-Next's SiLU, `gate * sigmoid(gate)`
+        (`native_extensions/verify_mlp/gdn_tail/gdn_tail.metal:80`; its stock fallback does
+        the same), not Qwen4's `sigmoid(gate)`. Switched on, it would change Qwen4's
+        outputs. It ships in the same uninstalled `mtplx_native_mlp`.
+      - No primitive needed path B, so no shim exists yet. If one is needed, this track
+        creates the single `crates/mtplx-mlx/shim/`, and the QSA and replay tracks add
+        their entries to it.
 13. **The replay engine: measure before porting.** Python's `_engine` replay
     (`MTPLX_NATIVE_ENGINE`, `mtplx/engine/switches.py`) is on wherever its compiled
     module loads. Production's LaunchAgent does not set the switch, and production's log
@@ -447,7 +492,7 @@ Item 3 is built in both halves, prefill (`c8a38ea7`) and decode (`c8be05aa`), ea
 behind its own switch and on by default. §7's cold-gather bench puts the decode hint at
 about 10× on a cold gather: 3.68 against 0.37 ms for one step's 16 rows. Items 4 and 5
 are built (`42a8b40a`, with `09c8ba4c` and `711445ed`): they take away the fixed costs a
-fresh process and an idle server paid; item 5 lists the live checks still to run. The work
+fresh process and an idle server paid, and item 5's live checks passed (2026-12-12). The work
 goes on with item 6 and item 10 (exact on M5, so it needs no KL gate there and can land
 beside item 6), then items 1, 2, 7–9 and 11. Item 12's primitives land with the lanes
 that use them, and item 13's measurements come before any replay port. Live runs follow
@@ -458,8 +503,10 @@ On phase 6's merge (`e1994796`), tokens equal the references on the long and sho
 in one-token, MTP3 and block-8 decoding. Under concurrency (one-token, MTP3, and with the
 session bank on) every request got its solo tokens (2026-12-12). The profiling merge on
 top (`52e43d59`) changes only the PLE bench. Phase 6's live run left two open questions
-for the session bank: the engine has no clear-session, clear-all or SSD-archive command
-for the admin routes, and two chat turns in one named session both missed the bank.
+for the session bank. The first is answered: the engine runs report, clear-session,
+clear-all and SSD-archive commands between lanes, and the five admin routes answer from
+the bank (`feat/rust-port-bank-admin`, §5f). The second, two chat turns in one named
+session both missing the bank, is the inexact-restore work on `feat/rust-port-session-bank`.
 
 ### Phase 6 — full UI and API breadth
 
@@ -473,7 +520,10 @@ Parity: route-by-route contract tests against recorded Python responses.
 ### Phase 7 — the rest, then retiring Python
 
 Other model families (Qwen3.5/3.6 A3B, Laguna, DeepSeek-V4, Inkling, Gemma4 pair),
-vision, forge (pack building), benchmarks, thermal/fan control, S-Mode. Python is
+vision, forge (pack building), benchmarks, thermal/fan control, S-Mode. Also the two C++
+verify primitives Qwen4 does not run, `GateUpSwiGLU` (4-bit `Qwen3NextMLP`) and
+`GdnNormGateOutQMV8` (a SiLU-gated GDN tail), for the families they fit (phase 5 item
+12, A then B, as item 12 defines them). Python is
 removed only when every family the user serves has passed its parity phase and phase 8
 has recorded its last comparison against Python.
 
@@ -1493,7 +1543,10 @@ measured, the default stays off.
 - **Restores below one prefill chunk.** A shared prefix shorter than
   `PREFILL_CHUNK_ROWS` misses where Python hits, and a hit resumes at a chunk
   boundary where Python resumes at its newest boundary. `cached_tokens` is never above
-  Python's (see the first subsection).
+  Python's (see the first subsection). With `--session-bank-restore inexact`, or a
+  request's `x-mtplx-session-restore: inexact`, the port also resumes where the last turn
+  ended, as Python does, giving up bit-identity with a cold run (see "Opt-in inexact
+  restores").
 - **Busy sessions.** A second request in a session that is generating does not get
   Python's 409. It runs in its own lane, and both commit.
 - **Stop strings.** A turn ended by a stop string reaches the engine as a cancel and
@@ -1627,6 +1680,151 @@ keeping checkpoints, its TTFT is at or below the other two on every row and its 
 are noise. The large ea7e34f0 first-at-length figures are the PLE prefetch that 4b2c05d6 adds, not
 phase 4.
 
+### Opt-in inexact restores
+
+Added 2026-12-12 at the user's request, after phase 6 found that a short two-turn chat never
+hits: turn 1's 42 committed tokens hold no restore point that a cold prefill of turn 2 also
+has. Off by default. With it off, the bank behaves as described above and every exactness
+gate holds unchanged.
+
+**The trade-off.** An exact restore gives the tokens a cold run gives, bit for bit. An
+inexact restore does not promise that. It resumes from a state that no cold prefill of the
+new prompt passes through: the end of the last turn, or a position inside a forward of the
+new prompt's cold prefill. The bf16 rounding of that state differs from the cold run's, so
+logits move slightly, and greedy text can change from the first position where the cold
+run's top two tokens were nearly tied. In exchange, every continued turn of a chat resumes
+where the turn before ended, as in Python, so the next turn prefills only its new tokens.
+Use it where time to the first token matters more than reproducing a cold run. Never use it
+for parity work: no parity gate runs with it on, and a client must not take an inexact
+restore's text as the bit-identical path's. In practice the text does change: of 90 measured
+inexact restores, 2 gave the cold run's text, and the first difference came a median 7 to 13
+tokens into the reply (see the results below).
+
+- **The switch.** `mtplx-rs serve --session-bank-restore exact|inexact`, defaulting to
+  `MTPLX_RS_SESSION_BANK_RESTORE` and then to `exact` (`BankOptions::inexact` in the engine).
+  One request can override the server either way with the header
+  `x-mtplx-session-restore: exact|inexact`, or `metadata.session_restore`
+  (`SessionKey::inexact`). This is a port extension: Python always resumes where the last turn
+  ended, so it has neither switch.
+- **What the client sees.** On a hit, when the server or the request restores inexactly,
+  `mtplx_stats.session_restore_precision` is `exact` or `inexact`, so `cached_tokens` from an
+  inexact restore is never taken for an exact hit. On an exact server without the header the
+  key is absent. `session_restore_mode` keeps Python's meaning (cold, clone, reference_lease).
+- **Where it restores.** `Grid::admits` decides a restore and whether it is exact. A
+  checkpoint whose state is a cold prefill's, at a position where the prompt's own cold
+  prefill ends a forward, restores exactly, as before. An inexact request also restores from
+  any other stored checkpoint above 0 within the prompt's body and its common prefix. Both
+  the RAM index and the SSD store take the largest admitted position, an exact one winning a
+  tie.
+- **The turn-end checkpoint.** A lane of an inexact request that commits adds one
+  checkpoint at its cache's end, outside the checkpoint budget. The cache holds every
+  committed token but the last sampled one, which was never forwarded (all of them when a
+  speculative round accepted the stop). An MTP lane adds it only when its head holds the rows
+  before the end and the hidden row; a block lane only when the drafter's ring reaches the
+  end.
+- **Which checkpoints are exact.** Each entry lists the positions whose state is not a cold
+  prefill's (`EntryInfo::inexact`, `EntryMeta::inexact`): the turn end, and every prefill
+  checkpoint of a lane that started from an inexact restore. Inherited checkpoints keep their
+  flag. An exact request never restores from a listed position, so an SSD store written by an
+  inexact server stays exact for an exact one. The SSD store is format 2 (a store of format 1
+  is archived on open). Its entry id hashes the list only when it is not empty, so existing
+  ids are unchanged.
+- **The gate.** `MTPLX_RS_LANE_TRACE=1` makes every lane record its top-5 logits per token.
+  `bank-parity --restore inexact` needs it. It turns the switch on and serves conversations of
+  several first-turn lengths: `--inexact-lengths`, default 48, 160, 700, 2,600 and 5,200
+  tokens, two of each from different parts of the text. Each turn runs cold and in a session,
+  with these checks:
+  - A first turn must miss and match its cold run. Asked again, it must restore exactly at
+    its body and match.
+  - Each later turn adds the turn before's reply and 32 new tokens, and must restore at or
+    past that turn's end.
+  - An `exact` restore, or a run without a restore, must not move a single logit.
+  - Before its first divergence, an inexact restore's top-1 logit must stay within
+    `--inexact-tolerance` of the cold run's. The divergence must fall where the cold run's
+    top two logits are within twice that.
+  - One more conversation opts out per request (`SessionKey::inexact = Some(false)`), and its
+    short later turns must miss as on an exact server.
+  - With `--ssd-dir`, the engine restarts on the SSD tier it wrote, and a fourth turn of every
+    conversation restores from disk at or past the end of the conversation's newest turn. That
+    turn is the first turn asked again, because the SSD tier keeps only a session's newest
+    entry.
+
+### Opt-in inexact restore results (2026-12-12, MP-M5, Optimized-Quality pack)
+
+Run on 0c32fd46 (this branch with `feat/rust-dioxus-port` at c0b20243 merged) against ed98b00b.
+The two differ from c0b20243 only in `/health`, which none of these runs use. The inexact suite
+ran again on 17267380, after the fix below. One model copy at a time beside the production
+Python server on port 8003, with `MTPLX_GPU_KEEPALIVE=0` and `MTPLX_WIRED_LIMIT_BYTES=0`, and
+only after production had served no request for 10 minutes.
+
+**With the switch off nothing changes.**
+
+- `mtplx-rs parity` on the ten `encode-ref.json` cases, 128 tokens each, gives tokens identical
+  to ed98b00b on 10 of 10 cases in AR, MTP3 and block8, with the same draft acceptance: 46.9%
+  (543 of 1,159) in MTP3, 32.4% (646 of 1,992) in block8.
+- `bank-parity --ssd-dir` serves the same tokens as ed98b00b on all 18 requests in AR, MTP and
+  block, the restart onto the SSD tier included. Every check passes on both builds.
+- An earlier run of fa8159c9 against 81ca9d45 found the same in `parity` (all three modes) and
+  in AR bank-parity.
+
+**An inexact restore changes the text.** `bank-parity --restore inexact --ssd-dir` with
+`MTPLX_RS_LANE_TRACE=1` passes every check in all three modes. Over 30 inexact restores per mode:
+
+| | AR | MTP3 | Block8 |
+|---|---|---|---|
+| Inexact restores giving the cold run's tokens | 0 | 1 | 1 |
+| Median first divergence (tokens into the reply) | 7 | 12 | 13 |
+| Top-1 logit drift before it, median / largest | 0.375 / 3.75 | 0.5 / 2.625 | 0.5 / 2.875 |
+| Largest cold top-two gap at a divergence | 2.125 | 0.5 | 2.125 |
+
+- A miss or an exact restore moved no logit in any of the 72 runs without an inexact restore.
+- An inexact restore resumes from a state the lane built by decoding the reply one token at a
+  time, where a cold run prefills the same tokens in chunks. The bf16 rounding differs, so the
+  logits move a little, and greedy text follows the cold run only until a near tie. Python
+  always resumes where the last turn ended, so its continued turns start from the same kind of
+  state; their divergence from a cold run was not measured.
+- `--inexact-tolerance` defaults to 5 logits, above the largest drift seen (3.75). The gate exists
+  to catch a broken restore, which would move logits far more and diverge where the cold run had
+  a clear lead, not to bound rounding.
+
+**What it saves.** TTFT of a later turn, cold against restored, mean over two conversations and
+turns 2 and 3, in ms. Each later turn adds the previous reply and 32 new tokens:
+
+| First turn | AR | MTP3 | Block8 |
+|---|---|---|---|
+| 48 tokens | 266 → 94 | 167 → 83 | 155 → 80 |
+| 160 tokens | 199 → 126 | 184 → 114 | 182 → 112 |
+| 700 tokens | 325 → 96 | 316 → 85 | 316 → 83 |
+| 2,600 tokens | 869 → 96 | 872 → 88 | 854 → 80 |
+| 5,200 tokens | 1,660 → 104 | 1,652 → 87 | 1,684 → 82 |
+
+- **After a restart, from the SSD tier:** about 1.6 s → 390–415 ms at 5,200 tokens, and
+  870 → 275–282 ms at 2,600. At 700 tokens it is about 310 → 180 ms. Under 200 tokens a disk
+  restore costs about what a cold prefill does.
+- **Over HTTP:** `serve --mtp-depth 3` with `--session-bank-restore inexact` was given a scripted
+  conversation (a 5,087-token first turn, four turns), six three-turn short chats and one chat
+  without a session. Every later turn hit (17 of 17), where an exact server misses the short
+  chats' later turns (phase 6).
+  - 6 of the 17 gave the cold text; all 8 first turns did.
+  - A short chat's later turn went from about 100–160 ms to 54–78 ms; the median saved was 75 ms.
+    The scripted conversation's went from 1.6–1.7 s to 81–84 ms.
+  - An exact server given `x-mtplx-session-restore: inexact` behaved the same: 17 of 17 hits,
+    6 with the cold text, 77 ms median saved.
+
+**Two corrections the runs forced.**
+
+- The suite first expected the fourth turn, after the restart, to restore at the third turn's
+  end. The SSD tier keeps only a session's newest entry, though, and the newest is the first turn
+  asked again, so the engine was right to restore at that turn's end. The fourth turn now
+  continues the newest turn.
+- The provisional tolerance of 1 logit was below the measured drift.
+
+**Production beside a test copy.** Loading a copy pushes about 25 GB into the compressor, so
+production evicts its session bank even when idle. The user accepted that cost for test
+windows. Loads while production served long agent prompts made it shed a prefill and cancel a
+generation twice (15:50 and 16:35). After that, every load waited for 10 idle minutes, and a
+guard unloaded on any request line.
+
 ## 5f. Phase 6 design
 
 Written 2026-12-12 by the phase 6 session (rust-port-api-ui), from a read of the Python
@@ -1670,7 +1868,7 @@ by `EngineHandle`. The contract tests swap in a fake that replays token ids.
 | `POST /v1/mtplx/cancel/{id}` | `:54684` | trips the request's cancel flag, which the engine polls before every step. An unknown id is 200 with `ok: false`, as in Python |
 | `GET /v1/mtplx/app/capabilities` | `:54726` | Python's keys, with the port's mutable-settings list |
 | `GET /v1/mtplx/thermal/status` | `:55109` | read-only, from `thermalforge status` when the helper is installed, else Python's `ok: false` body. `POST /v1/mtplx/thermal/fan_mode` validates as Python does and answers `verified: false` with an error naming phase 7 |
-| `/admin/sessions`, `/admin/sessions/{id}/clear`, `/admin/cache/clear`, `/admin/cache/ssd`, `/admin/cache/ssd/archive` | `:55841` | over a `SessionAdmin` trait whose default returns Python's no-bank bodies. Phase 4's bank implements it |
+| `/admin/sessions`, `/admin/sessions/{id}/clear`, `/admin/cache/clear`, `/admin/cache/ssd`, `/admin/cache/ssd/archive` | `:55841` | over a `SessionAdmin` trait: `BankAdmin` answers from the engine's bank in Python's shapes, and `NoSessionBank`, for a server without one, returns Python's no-bank bodies |
 | `GET /health` | `:54281` | the Rust keys stay (`status`, `engine`, ...), and Python's core keys are added (`ok`, `model`, `context_window`, `generation_mode`, `active_requests`, `requests_completed`, `api_key_required`, `chip`, ...). `warmup` and `metal_memory_caps` use Python's receipt shapes, built from the engine's `warmup` and `memory_caps`. Not yet: the warm-up's `tok_s` (the engine reports no decode rate for it) and `gpu_keepalive` (the engine does not publish its keepalive). |
 | `GET /v1/models` | `:55925` | Python's chat entry and the `capability` filter |
 | `GET /v1`, `GET /` | `:54252`, `:54219` | the landing JSON. `/` serves a short HTML page linking the API, not Python's chat page |
@@ -1762,8 +1960,17 @@ live window. The gap list is empty and may only stay so: a listed case that pass
 - **Reporting.** `Relay` settles the engine's `SessionOutcome` into `Ended`. Its fields join `mtplx_stats`, and its restored tokens become `usage.prompt_tokens_details.cached_tokens`. A turn that ended at a stop or its budget commits.
 - **Stop strings.** On a stop string, a banked relay sets the run's stop flag and waits for the engine's last event, which carries the outcome. An unbanked relay still drops its receiver, as before.
 - **`/v1/completions` stays unbanked**, as phase 4 left it.
-- **Startup.** `AppState::start_banked` builds through the same constructor as `with_backend` and registers a `BankAdmin` through `set_session_admin`. The admin reads the engine's `BankStats` and SSD stats, and lists the sessions the server remembers committing.
-- **Not yet possible.** The engine has no operation to clear entries or archive its SSD tier, so the clear and archive routes say so (`reason`) instead of reporting a clear.
+- **Startup.** `AppState::start_banked` (and `with_banked_backend`, which the tests use) installs a `BankAdmin` through `set_session_admin`. Each admin answer runs a `BankCommand` on the engine thread through `EngineHandle::bank`, off the async runtime (`spawn_blocking`, 30 s limit), and builds Python's JSON from the `BankAnswer`.
+- **Bank commands** (`Job::Bank`) run between lanes, never inside a forward. The store's own file work runs on the caller's thread, not the engine's.
+  - `Report`: the bank's limits, stats and entries (session, tokens, bytes, checkpoints, times), the last lookup's diagnosis, and the SSD tier's description.
+  - `ClearSession(id)`: drops the session's RAM entries, cancels its queued SSD writes, and removes its rows and orphan blobs from the store.
+  - `ClearAll`: drops every RAM entry and queued SSD write, then clears the MLX cache unless a lane is decoding (`live_decoders_active`). The store's rows stay, as Python's cache clear keeps the cold tier.
+  - `ArchiveSsd`: writes the manifest, moves the store to `archive-<unix_s>` and starts an empty one. Without an SSD tier it is refused with `ssd_cache_disabled`.
+  - After a commit or a command changes the bank, the engine republishes its report in `EngineStatus.bank_report`, so the snapshot, which the stream polls several times a second, reads it without a round trip.
+- **The server's side.** `banking::Sessions` keeps what Python's rows carry beside the bank's entries: created and last access, last commit, revision, turn prompt lengths, hits, last miss reason and restore mode. A clear forgets the session. Capabilities list the SSD routes and say whether the SSD tier is on.
+- **Shapes.** `rust/tools/contract/admin-shapes.json` lists the keys and JSON types clients read in each answer. The server's unit tests, `tests/contract.rs`'s banked test (`FakeBackend::banked`) and `check_live.py --admin` all check against it.
+- **Kept simpler than Python:** `in_flight` is always false, per-prefix hits are 0, `eviction_log` is empty and `lease_nbytes` is 0. `cold_tier_flushed` is false: a clear cancels queued SSD writes but does not wait for the one in flight, as Python's 10 s flush does.
+- **Live check:** skipped in this track's own window on 2026-12-12 (production on 8003 logged `pressure_trim` at 16:03 with one test copy loading, and swap was nearly full), then run on its merge into `feat/rust-dioxus-port` (`4446ed9a`'s tree, MP-M5, 20:36–20:39). On a server with the session bank on and an SSD store, `check_live.py --admin` passed 7 of 7 steps and `check_live.py` matched 30 of 30 cases. Under concurrency with the bank on every request got its solo tokens. Bank-parity was not rerun on that build; phase 4 ran it on its own branch (18 of 18).
 - **Live check at dedf5542** (13:44–13:45, bank on, RAM only): `check_live.py` passes 30 of 30, as before the merge.
   - Two chat turns in one named session reported the bank's outcome in `mtplx_stats` and committed: `/admin/sessions` listed 73 tokens, and the bank held 3 entries.
   - Both turns missed, as expected.
@@ -1861,9 +2068,9 @@ Quality pack's tokenizer (`MTPLX_PARITY_PACK` names another pack).
 - **Not routed yet:** `GET /`, which falls through to the 404 body.
 - **Session admin:** the `/admin/sessions*` and `/admin/cache/*` routes, and the snapshot's
   `sessions` and `session_bank`, read a `SessionAdmin` trait object. Its methods return boxed
-  futures, because phase 4's bank answers from the engine thread. `AppState::set_session_admin`
-  installs the bank's implementation. Until then `NoSessionBank` gives Python's no-bank bodies,
-  including `{enabled: false}` and `ssd_cache_disabled` for the SSD tier.
+  futures, because the bank answers from the engine thread. With the bank on, `BankAdmin` gives
+  Python's shapes with the simplifications listed under Results above. Without it, `NoSessionBank` gives
+  Python's no-bank bodies, including `{enabled: false}` and `ssd_cache_disabled` for the SSD tier.
 - **Settings body:** the GET answers 34 top-level keys, the ones the clients read (Python answers 63), with
   `depth_max` the depth the engine runs at, `support_level` `rust_port` and no `model_controls`,
   `draft_control`, `kv_quant_policy`, `tune_policy` or `context_window_policy`, all optional in

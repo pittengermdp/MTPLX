@@ -639,7 +639,6 @@ mod tests {
     use serde_json::json;
 
     use super::{Trim, start};
-    use crate::admin::BankAdmin;
     use crate::{AppState, Backend, FakeBackend, Script};
 
     /// A server that keeps a session bank, over a fake backend.
@@ -656,10 +655,9 @@ mod tests {
             return None;
         }
         let tokenizer = Arc::new(mtplx_engine::load_tokenizer(&pack).expect("the tokenizer loads"));
-        let fake = Arc::new(FakeBackend::new(tokenizer, &pack));
+        let fake = Arc::new(FakeBackend::banked(tokenizer, &pack));
         let backend: Arc<dyn Backend> = Arc::clone(&fake) as Arc<dyn Backend>;
-        let state = AppState::build(&pack, None, backend, true).expect("the state builds");
-        state.set_session_admin(Arc::new(BankAdmin::new(&state)));
+        let state = AppState::with_banked_backend(&pack, None, backend).expect("the state builds");
         Some((state, fake))
     }
 
@@ -692,6 +690,7 @@ mod tests {
             new_prefill_tokens: 3,
             source: "ram".to_owned(),
             restore_seconds: 0.01,
+            precision: None,
         });
         fake.fallback(script);
         let mut headers = HeaderMap::new();
@@ -720,6 +719,15 @@ mod tests {
         let listed = state.session_admin().sessions().await;
         assert_eq!(listed["count"], 1);
         assert_eq!(listed["sessions"][0]["session_id"], "chat-1");
+        assert!(
+            listed["sessions"][0]["bytes"]
+                .as_u64()
+                .is_some_and(|bytes| bytes > 0)
+        );
+        let cleared = state.session_admin().clear_session("chat-1".into()).await;
+        assert_eq!(cleared["existed"], true);
+        assert_eq!(cleared["bank_entries_cleared"], 1);
+        assert_eq!(state.session_admin().sessions().await["count"], 0);
     }
 
     #[test]

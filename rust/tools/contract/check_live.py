@@ -27,6 +27,13 @@ purpose on a spare port, never a production port (it refuses 8000 and 8003):
     rust/target/release/mtplx-rs serve --pack "$P" --port 8097 &
     python3 -I rust/tools/contract/check_live.py --base-url http://127.0.0.1:8097
 
+`--admin` checks the session admin routes instead: listing, clearing an unknown
+and a known session, the routes during a running stream, clearing the cache, the
+SSD stats and the SSD archive, against the keys in `admin-shapes.json`. Start
+the server with its session bank (the default) and, to cover the SSD routes,
+`--ssd-session-cache on --session-bank-dir` on a scratch directory: the archive
+step moves that directory's store aside.
+
 `--json` prints the per-case results as JSON. Exits 0 when every text matches.
 """
 
@@ -36,6 +43,7 @@ import argparse
 import http.client
 import json
 import sys
+import threading
 import time
 import urllib.parse
 from pathlib import Path
@@ -43,7 +51,9 @@ from typing import Any
 
 FIXTURES = Path(__file__).resolve().parents[2] / "crates/mtplx-server/tests/fixtures/python"
 STOCK = Path(__file__).resolve().parent / "stock-reference.json"
+SHAPES = Path(__file__).resolve().parent / "admin-shapes.json"
 PRODUCTION_PORTS = {8000, 8003}
+ADMIN_SESSION = "check-live-admin"
 
 
 def budget(chat_request: dict[str, Any], completion_tokens: int | None) -> int:
@@ -68,6 +78,92 @@ def post(base: urllib.parse.SplitResult, path: str, body: dict[str, Any]) -> dic
     if response.status != 200:
         raise RuntimeError(f"HTTP {response.status}: {json.dumps(payload)[:300]}")
     return payload
+
+
+def request(
+    base: urllib.parse.SplitResult,
+    method: str,
+    path: str,
+    body: dict[str, Any] | None = None,
+    headers: dict[str, str] | None = None,
+) -> tuple[int, Any]:
+    """One request to the server: its status and its parsed JSON body, or
+    None for an empty body. Raises whatever http.client raises."""
+    send = dict(headers or {})
+    payload = None
+    if body is not None:
+        payload = json.dumps(body)
+        send.setdefault("content-type", "application/json")
+    conn = http.client.HTTPConnection(base.hostname, base.port, timeout=900)
+    try:
+        conn.request(method, path, payload, send)
+        response = conn.getresponse()
+        raw = response.read()
+    finally:
+        conn.close()
+    return response.status, json.loads(raw) if raw else None
+
+
+def json_type(value: Any) -> str:
+    """The JSON type name of a parsed value (bool tested before int:
+    Python's booleans are ints)."""
+    if value is None:
+        return "null"
+    if isinstance(value, bool):
+        return "boolean"
+    if isinstance(value, (int, float)):
+        return "number"
+    if isinstance(value, str):
+        return "string"
+    if isinstance(value, list):
+        return "array"
+    if isinstance(value, dict):
+        return "object"
+    return "unknown"
+
+
+def shape_errors(value: Any, shape: dict[str, str]) -> list[str]:
+    """Every `pointer: type` of a shape against a parsed body: resolve the
+    JSON pointer (list indexes allowed) and report `"<pointer>: missing"` or
+    `"<pointer>: <actual> not <expected>"` when the value is absent or its
+    JSON type is not one of the expected ones, which `|` joins several."""
+    missing = object()
+    errors = []
+    for pointer, expected in shape.items():
+        node = value
+        for part in pointer.split("/")[1:]:
+            if isinstance(node, dict) and part in node:
+                node = node[part]
+            elif isinstance(node, list) and part.isdigit() and int(part) < len(node):
+                node = node[int(part)]
+            else:
+                node = missing
+                break
+        if node is missing:
+            errors.append(f"{pointer}: missing")
+        else:
+            actual = json_type(node)
+            if actual not in expected.split("|"):
+                errors.append(f"{pointer}: {actual} not {expected}")
+    return errors
+
+
+def field(body: Any, key: str) -> Any:
+    """The value a parsed body names, or None when the body or the key is absent."""
+    return body.get(key) if isinstance(body, dict) else None
+
+
+def rows_of(body: Any, *keys: str) -> list[Any]:
+    """The list a body names by a chain of keys, or [] when any link is absent."""
+    node = body
+    for key in keys:
+        node = node.get(key) if isinstance(node, dict) else None
+    return node if isinstance(node, list) else []
+
+
+def positive(value: Any) -> bool:
+    """Whether a parsed JSON number is greater than zero."""
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0
 
 
 def parted_at(left: str, right: str) -> int | None:
@@ -161,6 +257,276 @@ def check_logprobs(
     }
 
 
+def step_sessions(base: urllib.parse.SplitResult, shapes: dict[str, Any], python: dict[str, Any]) -> list[str]:
+    """GET /admin/sessions: the body, the bank and every row against their
+    shapes, and the three top-level keys typed as Python's recorded answer."""
+    status, body = request(base, "GET", "/admin/sessions")
+    if status != 200:
+        return [f"GET /admin/sessions: HTTP {status}"]
+    if not isinstance(body, dict):
+        return [f"GET /admin/sessions: not an object: {body!r}"]
+    errors = shape_errors(body, shapes["sessions"])
+    for key in ("sessions", "count", "session_bank"):
+        got, want = json_type(body.get(key)), json_type(python.get(key))
+        if got != want:
+            errors.append(f"/{key}: {got} not python {want}")
+    bank = body.get("session_bank")
+    if isinstance(bank, dict):
+        errors.extend(shape_errors(bank, shapes["session_bank"]))
+        prefixes = bank.get("prefixes")
+        if isinstance(prefixes, list):
+            for index, row in enumerate(prefixes):
+                errors.extend(f"prefixes/{index}/{e.lstrip('/')}" for e in shape_errors(row, shapes["prefix_row"]))
+    rows = body.get("sessions")
+    if isinstance(rows, list):
+        for index, row in enumerate(rows):
+            errors.extend(f"sessions/{index}/{e.lstrip('/')}" for e in shape_errors(row, shapes["session_row"]))
+    diagnostic = body.get("last_prefix_diagnostic")
+    if diagnostic is not None:
+        errors.extend(shape_errors(diagnostic, shapes["prefix_diagnostic"]))
+    return errors
+
+
+def step_clear_unknown(base: urllib.parse.SplitResult, python: dict[str, Any]) -> list[str]:
+    """POST /admin/sessions/unknown/clear answers exactly what Python answered."""
+    status, body = request(base, "POST", "/admin/sessions/unknown/clear")
+    if status != 200:
+        return [f"POST /admin/sessions/unknown/clear: HTTP {status}"]
+    if body != python:
+        return [f"python {python} | rust {body}"]
+    return []
+
+
+def step_clear_known(base: urllib.parse.SplitResult, shapes: dict[str, Any]) -> list[str]:
+    """A chat under the admin session id fills the bank, the routes list the
+    session and its prefix, and clearing removes both."""
+    errors: list[str] = []
+    chat = {
+        "model": "x",
+        "messages": [{"role": "user", "content": "Say hello."}],
+        "max_tokens": 8,
+        "temperature": 0,
+        "stream": False,
+    }
+    status, _ = request(base, "POST", "/v1/chat/completions", chat, {"x-mtplx-session-id": ADMIN_SESSION})
+    if status != 200:
+        return [f"POST /v1/chat/completions: HTTP {status}"]
+    status, body = request(base, "GET", "/admin/sessions")
+    if status != 200:
+        return errors + [f"GET /admin/sessions: HTTP {status}"]
+    row = next(
+        (r for r in rows_of(body, "sessions") if isinstance(r, dict) and r.get("session_id") == ADMIN_SESSION), None
+    )
+    if row is None:
+        errors.append("no session row")
+    elif not (positive(row.get("bytes")) and positive(row.get("prefix_len"))):
+        errors.append("session row holds no bytes")
+    prefixes = rows_of(body, "session_bank", "prefixes")
+    if not any(isinstance(p, dict) and p.get("session_id") == ADMIN_SESSION for p in prefixes):
+        errors.append("no prefix row")
+    status, cleared = request(base, "POST", f"/admin/sessions/{ADMIN_SESSION}/clear")
+    if status != 200:
+        return errors + [f"POST /admin/sessions/{ADMIN_SESSION}/clear: HTTP {status}"]
+    errors.extend(shape_errors(cleared, shapes["clear_known"]))
+    if field(cleared, "existed") is not True:
+        errors.append(f"existed: {field(cleared, 'existed')!r} not true")
+    bank_cleared = field(cleared, "bank_entries_cleared")
+    if not (isinstance(bank_cleared, int) and not isinstance(bank_cleared, bool) and bank_cleared >= 1):
+        errors.append(f"bank_entries_cleared: {bank_cleared!r} not at least 1")
+    status, body = request(base, "GET", "/admin/sessions")
+    if status != 200:
+        return errors + [f"GET /admin/sessions: HTTP {status}"]
+    if any(isinstance(r, dict) and r.get("session_id") == ADMIN_SESSION for r in rows_of(body, "sessions")):
+        errors.append("session row still listed")
+    if any(
+        isinstance(p, dict) and p.get("session_id") == ADMIN_SESSION for p in rows_of(body, "session_bank", "prefixes")
+    ):
+        errors.append("prefix row still listed")
+    return errors
+
+
+def step_mid_stream(base: urllib.parse.SplitResult) -> list[str]:
+    """The admin routes must not disturb a generation that is streaming: the
+    streamed text has to equal the same request's solo text."""
+    errors: list[str] = []
+    asked = {
+        "model": "x",
+        "messages": [{"role": "user", "content": "Count from 1 to 40, one number per line."}],
+        "max_tokens": 160,
+        "temperature": 0,
+    }
+    status, answer = request(
+        base, "POST", "/v1/chat/completions", {**asked, "stream": False}, {"x-mtplx-cache-mode": "bypass"}
+    )
+    if status != 200:
+        return [f"POST /v1/chat/completions: HTTP {status}"]
+    answer_body = answer if isinstance(answer, dict) else {}
+    choices = answer_body.get("choices")
+    first = choices[0] if isinstance(choices, list) and choices else {}
+    solo = field(field(first, "message"), "content")
+    if not isinstance(solo, str):
+        return [f"the solo answer has no content: {answer!r}"]
+    first_token = threading.Event()
+    parts: list[str] = []
+    thread_errors: list[str] = []
+
+    def stream() -> None:
+        try:
+            conn = http.client.HTTPConnection(base.hostname, base.port, timeout=900)
+            try:
+                conn.request(
+                    "POST",
+                    "/v1/chat/completions",
+                    json.dumps({**asked, "stream": True}),
+                    {"content-type": "application/json", "x-mtplx-cache-mode": "bypass"},
+                )
+                response = conn.getresponse()
+                if response.status != 200:
+                    thread_errors.append(f"the stream answered HTTP {response.status}")
+                    return
+                while True:
+                    line = response.readline()
+                    if not line:
+                        break
+                    text = line.decode("utf-8", "replace").strip()
+                    if not text.startswith("data:"):
+                        continue
+                    data = text[len("data:"):].strip()
+                    if data == "[DONE]":
+                        break
+                    try:
+                        chunk = json.loads(data)
+                    except json.JSONDecodeError:
+                        continue
+                    if not isinstance(chunk, dict):
+                        continue
+                    chunk_choices = chunk.get("choices")
+                    chunk_first = chunk_choices[0] if isinstance(chunk_choices, list) and chunk_choices else {}
+                    delta = field(field(chunk_first, "delta"), "content")
+                    if isinstance(delta, str) and delta:
+                        parts.append(delta)
+                        first_token.set()
+            finally:
+                conn.close()
+        except Exception as exc:
+            thread_errors.append(str(exc))
+        finally:
+            first_token.set()
+
+    thread = threading.Thread(target=stream, daemon=True)
+    thread.start()
+    if not first_token.wait(300):
+        errors.append("the stream sent no content within 300 s")
+    for method, path in (
+        ("POST", f"/admin/sessions/{ADMIN_SESSION}/clear"),
+        ("POST", "/admin/cache/clear"),
+        ("GET", "/admin/cache/ssd"),
+        ("GET", "/admin/sessions"),
+    ):
+        try:
+            status, _ = request(base, method, path)
+        except Exception as exc:
+            errors.append(f"{method} {path}: {exc}")
+            continue
+        if status != 200:
+            errors.append(f"{method} {path}: HTTP {status}")
+    thread.join(300)
+    if thread.is_alive():
+        errors.append("the stream was still running after 300 s")
+    errors.extend(thread_errors)
+    streamed = "".join(parts)
+    if streamed != solo:
+        at = next((i for i, (a, b) in enumerate(zip(solo, streamed)) if a != b), min(len(solo), len(streamed)))
+        errors.append(
+            f"the stream differs at character {at}: solo {solo[max(0, at - 40):at + 40]!r}"
+            f" | streamed {streamed[max(0, at - 40):at + 40]!r}"
+        )
+    return errors
+
+
+def step_cache_clear(base: urllib.parse.SplitResult, shapes: dict[str, Any]) -> list[str]:
+    """POST /admin/cache/clear: the answer's shape, then an empty session list
+    and an empty bank."""
+    status, body = request(base, "POST", "/admin/cache/clear")
+    if status != 200:
+        return [f"POST /admin/cache/clear: HTTP {status}"]
+    errors = shape_errors(body, shapes["cache_clear"])
+    status, body = request(base, "GET", "/admin/sessions")
+    if status != 200:
+        return errors + [f"GET /admin/sessions: HTTP {status}"]
+    entries = field(field(body, "session_bank"), "entries")
+    if entries != 0:
+        errors.append(f"session_bank.entries: {entries!r} not 0")
+    sessions = field(body, "sessions")
+    if sessions != []:
+        errors.append(f"sessions: {sessions!r} not empty")
+    return errors
+
+
+def step_ssd(base: urllib.parse.SplitResult, shapes: dict[str, Any], state: dict[str, bool]) -> list[str]:
+    """GET /admin/cache/ssd: the stats when the cache is on, the enabled flag
+    when it is off; the answer is remembered for the archive step."""
+    status, body = request(base, "GET", "/admin/cache/ssd")
+    if status != 200:
+        return [f"GET /admin/cache/ssd: HTTP {status}"]
+    enabled = isinstance(body, dict) and body.get("enabled") is True
+    state["ssd_enabled"] = enabled
+    return shape_errors(body, shapes["ssd_enabled"] if enabled else shapes["ssd_disabled"])
+
+
+def step_archive(base: urllib.parse.SplitResult, shapes: dict[str, Any], state: dict[str, bool]) -> list[str]:
+    """POST /admin/cache/ssd/archive: the store archived when the SSD cache is
+    on, a refusal with a reason when it is off."""
+    status, body = request(base, "POST", "/admin/cache/ssd/archive")
+    if status != 200:
+        return [f"POST /admin/cache/ssd/archive: HTTP {status}"]
+    if state["ssd_enabled"]:
+        errors = shape_errors(body, shapes["archive_done"])
+        if field(body, "archived") is not True:
+            errors.append(f"archived: {field(body, 'archived')!r} not true")
+        return errors
+    errors = shape_errors(body, shapes["archive_refused"])
+    if field(body, "reason") != "ssd_cache_disabled":
+        errors.append(f"reason: {field(body, 'reason')!r} not 'ssd_cache_disabled'")
+    return errors
+
+
+def check_admin(base: urllib.parse.SplitResult, args: argparse.Namespace) -> int:
+    """Run the admin steps against a server that keeps a session bank, one
+    step per route group, comparing every answer with admin-shapes.json and
+    the recorded Python answers. A step whose request raises records the
+    exception text as its error and the run continues."""
+    shapes = json.loads(SHAPES.read_text())["shapes"]
+    python_sessions = json.loads((FIXTURES / "admin-sessions.json").read_text())["response"]["body"]
+    python_clear_unknown = json.loads((FIXTURES / "admin-session-clear-unknown.json").read_text())["response"]["body"]
+    state = {"ssd_enabled": False}
+    results: list[dict[str, Any]] = []
+    for name, step in (
+        ("sessions", lambda: step_sessions(base, shapes, python_sessions)),
+        ("clear-unknown", lambda: step_clear_unknown(base, python_clear_unknown)),
+        ("clear-known", lambda: step_clear_known(base, shapes)),
+        ("mid-stream", lambda: step_mid_stream(base)),
+        ("cache-clear", lambda: step_cache_clear(base, shapes)),
+        ("ssd", lambda: step_ssd(base, shapes, state)),
+        ("archive", lambda: step_archive(base, shapes, state)),
+    ):
+        try:
+            errors = step()
+        except Exception as exc:
+            errors = [str(exc)]
+        results.append({"step": name, "ok": not errors, "errors": errors})
+        if not args.json:
+            print(f"{name:<28} {'ok' if not errors else 'FAILS'}", flush=True)
+            for error in errors:
+                print(f"  {error}", flush=True)
+    passed = sum(1 for result in results if result["ok"])
+    if args.json:
+        print(json.dumps({"passed": passed, "steps": len(results), "results": results}, indent=2))
+    else:
+        print(f"\n{passed} of {len(results)} admin steps pass")
+    return 0 if passed == len(results) else 1
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--base-url", required=True)
@@ -171,6 +537,11 @@ def main() -> int:
     parser.add_argument(
         "--stock", type=Path, default=STOCK, help="the stock graph's answers (stock_reference.py)"
     )
+    parser.add_argument(
+        "--admin",
+        action="store_true",
+        help="check the session admin routes instead of the texts (the server must keep a session bank)",
+    )
     args = parser.parse_args()
     stock_cases: dict[str, dict[str, Any]] = {}
     if args.stock.is_file():
@@ -180,6 +551,8 @@ def main() -> int:
     if base.port in PRODUCTION_PORTS or base.port is None:
         print(f"refusing {args.base_url}: use a spare port, never 8000 or 8003", file=sys.stderr)
         return 2
+    if args.admin:
+        return check_admin(base, args)
 
     results = []
     for path in sorted(args.fixtures.glob("*.json")):
