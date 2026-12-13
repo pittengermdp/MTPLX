@@ -1399,7 +1399,10 @@ restore's text as the bit-identical path's. The results below give its measured 
     top two logits are within twice that.
   - One more conversation opts out per request (`SessionKey::inexact = Some(false)`), and its
     short later turns must miss as on an exact server.
-  - With `--ssd-dir`, a fourth turn of every conversation restores from disk after a restart.
+  - With `--ssd-dir`, the engine restarts on the SSD tier it wrote, and a fourth turn of every
+    conversation restores from disk at or past the end of the conversation's newest turn. That
+    turn is the first turn asked again, because the SSD tier keeps only a session's newest
+    entry.
 
 **Results so far (2026-12-12, MP-M5, Optimized-Quality pack).** Run on fa8159c9 against
 81ca9d45 (the branch point), one model copy at a time, beside the production Python server on

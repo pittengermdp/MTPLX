@@ -13,7 +13,9 @@
 //! them at all; the suite needs `MTPLX_RS_LANE_TRACE=1` to see them. One more
 //! conversation opts out of inexact restores per request and must miss
 //! where an exact server misses. With `--ssd-dir` the engine restarts on the
-//! SSD tier, and a fourth turn of every conversation must restore from disk.
+//! SSD tier, and a fourth turn of every conversation, continuing its newest
+//! turn (the SSD tier keeps a session's newest entry only), must restore from
+//! disk at or past that turn's end.
 
 use anyhow::{Context as _, Result, bail, ensure};
 use mtplx_engine::{
@@ -298,8 +300,9 @@ impl Run {
     }
 }
 
-/// Where a conversation stopped: its session, its last prompt and reply,
-/// and the new tokens of the turn after.
+/// Where a conversation stopped: its session, its newest turn's prompt and
+/// reply, and the new tokens of the turn after. The newest turn is the first
+/// asked again, as the SSD tier keeps only a session's newest entry.
 struct Ended {
     name: String,
     session: String,
@@ -386,15 +389,16 @@ fn conversation(
     Ok(Ended {
         name: name.to_owned(),
         session,
-        prompt,
-        reply,
+        prompt: first.to_vec(),
+        reply: again.1.tokens.clone(),
         next: added(text, first_len, 2).to_vec(),
     })
 }
 
 /// Stop the first engine once its entries are staged, start a second on the
-/// SSD tier it wrote, and serve a fourth turn of every conversation: the SSD
-/// tier when the first engine stopped, and the second engine's load time.
+/// SSD tier it wrote, and serve a fourth turn of every conversation after its
+/// newest turn: the SSD tier when the first engine stopped, and the second
+/// engine's load time.
 fn from_ssd(
     args: &BankParityArgs,
     handle: EngineHandle,
