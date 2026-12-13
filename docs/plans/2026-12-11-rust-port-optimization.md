@@ -989,7 +989,13 @@ Within a variant the five rounds spread by 1–2%, except one `p2_ar` long run a
   the short prompt and 0.31 ms on the long one. Phase 2 with the wheel's MLX matches the
   source-built `async_eval` binary within 0.8%.
 - **Against Python.** The port's AR is 1–2% faster than Python's AR after the short prompt
-  and 8–9% faster after the long one.
+  and 8–9% faster after the long one. That Python arm is `bench_python_ar.py`'s in-process
+  `generate_ar`, which applies no runtime profile. Python's server applies one at start
+  (`apply_profile_env`, `mtplx/server/openai.py`), so this is not the served comparison.
+  (Corrected 2026-12-12: against Python's server with its profile and the native engine
+  off, under matched 48 GiB caps, phase 5 item 13's run measured Rust AR `ec5d7a3b` at
+  16.3–18.2 ms per token and Python at 13.6–16.0, so the port is 2.2–2.9 ms per token
+  slower on the served path. Item 13's trace is to show where that time goes.)
   - Every Rust variant that should match AR writes byte-identical text, and so does
     Python's stock arm: the same hash on both prompts, over all 512 and 384 tokens.
   - Python's default arm writes different text, as in the parity run.
