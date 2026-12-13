@@ -5,8 +5,9 @@ The gate of a lane that changes rounding (class C): run ``mtplx-rs parity
 
     python compare_kl.py --stock rs-stock.json --candidate rs-lanes.json [--json-out kl.json]
 
-Each step's trace holds the five best ids and logits, and the Rust port's
-traces also hold the row's logsumexp, so the five log-probabilities are exact.
+Each step's trace holds the five best ids and logits and the row's logsumexp
+(the port's traces and ``reference.py --trace``'s one-token traces), so the
+five log-probabilities are exact.
 The KL of a step is taken over a grouping of the vocabulary that both sides
 know: the ids in both top fives, plus one bucket for the rest. A grouping can
 only lower a KL divergence, so each figure is a lower bound of the full one,
@@ -32,7 +33,10 @@ def _logprobs(step: dict) -> dict[int, float] | None:
     lse = step.get("logsumexp")
     if lse is None:
         return None
-    return {int(i): float(v) - float(lse) for i, v in zip(step["top_ids"], step["top_logits"])}
+    return {
+        int(i): float(v) - float(lse)
+        for i, v in zip(step["top_ids"], step["top_logits"])
+    }
 
 
 def _step_kl(p: dict[int, float], q: dict[int, float]) -> float:
@@ -67,7 +71,9 @@ def compare_case(stock: dict, cand: dict) -> dict:
     for at in range(steps):
         p, q = _logprobs(s_trace[at]), _logprobs(c_trace[at])
         if p is None or q is None:
-            raise SystemExit(f"{stock['name']}: step {at} has no logsumexp; trace with the Rust port")
+            raise SystemExit(
+                f"{stock['name']}: step {at} has no logsumexp; trace one-token runs with --trace"
+            )
         kls.append(_step_kl(p, q))
         top1 += int(s_trace[at]["top_ids"][0] == c_trace[at]["top_ids"][0])
     return {
@@ -104,7 +110,9 @@ def main() -> int:
         peak = "-" if r["max_kl"] is None else f"{r['max_kl']:.3e}"
         agree = "-" if r["top1_agreement"] is None else f"{r['top1_agreement']:.4f}"
         state = "identical" if r["identical"] else f"diverge@{r['first_divergence']}"
-        print(f"{r['name']}: {state}, {r['steps']} steps, mean KL {mean}, max {peak}, top-1 {agree}")
+        print(
+            f"{r['name']}: {state}, {r['steps']} steps, mean KL {mean}, max {peak}, top-1 {agree}"
+        )
     summary = {
         "cases": len(rows),
         "identical": sum(r["identical"] for r in rows),
@@ -119,7 +127,9 @@ def main() -> int:
         f"top-1 {summary['top1_agreement']:.4f}"
     )
     if args.json_out:
-        args.json_out.write_text(json.dumps({"summary": summary, "cases": rows}, indent=1) + "\n")
+        args.json_out.write_text(
+            json.dumps({"summary": summary, "cases": rows}, indent=1) + "\n"
+        )
     return 0
 
 

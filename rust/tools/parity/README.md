@@ -302,13 +302,19 @@ Model level: both lanes differ from the stock kernel by rounding (WY-NAX by
 about 1.2e-3 rms on its outputs, `wide` by about 2e-5), so the port's lanes arm
 is gated against its stock arm by KL and greedy agreement, and against
 Python's lanes arm (`stock.env` then `gdn-recurrence.env`) by token equality.
-The port's traces carry each row's logsumexp, which `compare_kl.py` needs:
+Both sides' one-token traces carry each row's logsumexp, which `compare_kl.py`
+needs, so it also measures Python's own drift (`reference.py --trace` on each
+arm) and the two sides' traces can be compared logit for logit:
 
 ```bash
 "$B" parity --pack "$P" --reference "$O/py-long.json" --out "$O/rs-stock.json" --trace
 set -a; . rust/tools/parity/gdn-recurrence.env; set +a
 "$B" parity --pack "$P" --reference "$O/py-long.json" --out "$O/rs-lanes.json" --trace
 python3 rust/tools/parity/compare_kl.py --stock "$O/rs-stock.json" --candidate "$O/rs-lanes.json"
+# Python's own drift, on the same cases
+... reference.py ... --trace --out "$O/py-stock-tr.json"        # stock.env
+... reference.py ... --trace --out "$O/py-lanes-tr.json"        # then gdn-recurrence.env
+python3 rust/tools/parity/compare_kl.py --stock "$O/py-stock-tr.json" --candidate "$O/py-lanes-tr.json"
 ```
 
 No standard case reaches `wide` with 2,048-row chunks (the short cases have
