@@ -28,16 +28,15 @@
 //! ([`Glue::measured`]).
 
 use std::fmt;
-use std::sync::OnceLock;
 
 use mtplx_mlx::mlx_rs::error::Exception;
 use mtplx_mlx::mlx_rs::ops::indexing::{IndexOp, take_along_axis};
 use mtplx_mlx::mlx_rs::ops::{concatenate, rsqrt, split_at_indices, sum_axis};
 use mtplx_mlx::mlx_rs::transforms::eval;
-use mtplx_mlx::mlx_rs::{Array, Device, DeviceInfoValue, Dtype};
+use mtplx_mlx::mlx_rs::{Array, Dtype};
 use mtplx_mlx::{
     Binary, DenseLinear, Many, QuantizedLinear, RowStable, Ternary, Unary, cached_compile,
-    scalar_like,
+    scalar_like, tensor_unit_hardware,
 };
 
 use crate::Result;
@@ -142,7 +141,7 @@ impl Glue {
     /// and dtypes keep the stock path unless a switch turns a group on.
     #[must_use]
     pub fn measured(dtype: Dtype) -> Self {
-        if dtype == Dtype::Bfloat16 && tensor_unit_gpu() {
+        if dtype == Dtype::Bfloat16 && tensor_unit_hardware() {
             Self::ALL
         } else {
             Self::STOCK
@@ -164,58 +163,6 @@ impl fmt::Display for Glue {
             f.write_str(&on.join(" "))
         }
     }
-}
-
-/// Whether this Mac's GPU has the tensor units MLX's NAX kernels use, decided
-/// as MLX 0.32.2's `is_nax_available` (and Python's `nax_detect`) decide it:
-/// the hardware alone, since MLX picks its kernels by it.
-fn tensor_unit_gpu() -> bool {
-    static TENSOR_UNITS: OnceLock<bool> = OnceLock::new();
-    *TENSOR_UNITS.get_or_init(|| {
-        let architecture = Device::gpu().info().ok().and_then(|info| match info.get("architecture") {
-            Some(DeviceInfoValue::String(name)) => Some(name.clone()),
-            _ => None,
-        });
-        let macos = std::fs::read_to_string("/System/Library/CoreServices/SystemVersion.plist")
-            .ok()
-            .and_then(|plist| plist_string(&plist, "ProductVersion"));
-        matches!((macos, architecture), (Some(macos), Some(architecture)) if tensor_units(&macos, &architecture))
-    })
-}
-
-/// The string after `<key>{key}</key>` in a property list.
-fn plist_string(plist: &str, key: &str) -> Option<String> {
-    let rest = &plist[plist.find(&format!("<key>{key}</key>"))?..];
-    let start = rest.find("<string>")? + "<string>".len();
-    let end = start + rest[start..].find("</string>")?;
-    Some(rest[start..end].trim().to_owned())
-}
-
-/// `is_nax_available`'s parser: macOS 26.2 or newer, and an architecture
-/// (`applegpu_g17s`) whose last two digits, the generation, are 17 or more,
-/// or 18 for the phone class `p`. Unknown formats are no.
-pub(crate) fn tensor_units(macos: &str, architecture: &str) -> bool {
-    let mut version = macos.trim().split('.');
-    let major = version.next().and_then(|major| major.parse::<u32>().ok());
-    let minor = version.next().and_then(|minor| {
-        let digits: String = minor.chars().take_while(char::is_ascii_digit).collect();
-        digits.parse::<u32>().ok()
-    });
-    let (Some(major), Some(minor)) = (major, minor) else {
-        return false;
-    };
-    if (major, minor) < (26, 2) {
-        return false;
-    }
-    let architecture = architecture.trim().to_ascii_lowercase();
-    let [.., tens, ones, class] = architecture.as_bytes() else {
-        return false;
-    };
-    if !tens.is_ascii_digit() || !ones.is_ascii_digit() || !b"pgsd".contains(class) {
-        return false;
-    }
-    let generation = u32::from(tens - b'0') * 10 + u32::from(ones - b'0');
-    generation >= if *class == b'p' { 18 } else { 17 }
 }
 
 /// The most rows (`B * S`) a call may have to use a shape-specialized compiled
@@ -553,7 +500,7 @@ pub(crate) mod tests {
     use mtplx_mlx::mlx_rs::{Array, Dtype};
     use mtplx_mlx::{DenseLinear, QuantizedLinear, QuantizedSwitch, RowStable, scalar_like};
 
-    use super::{Fusion, Glue, Projections, hc_write, plist_string, router_scores, tensor_units};
+    use super::{Fusion, Glue, Projections, hc_write, router_scores};
     use crate::hyper::residual_write;
     use crate::qsa::tests::bf16_normal;
     use crate::{Error, Result};
@@ -661,36 +608,6 @@ pub(crate) mod tests {
     /// q, k and v, the router and shared expert inputs, the hyper-connection
     /// down and inject heads) give every part the bits of its own call, at
     /// each decode call shape, plain and row-stable.
-    #[test]
-    fn tensor_units_follow_mlx_rules() {
-        for (macos, architecture, expected) in [
-            ("27.2", "applegpu_g17s", true),
-            ("26.2", "applegpu_g17s", true),
-            ("26.2.1", "applegpu_g17d", true),
-            ("26.3 (beta)", "applegpu_g17g", true),
-            ("26.1", "applegpu_g17s", false),
-            ("27.2", "applegpu_g14s", false),
-            ("27.2", "applegpu_g16g", false),
-            ("27.2", "applegpu_g17p", false),
-            ("27.2", "applegpu_g18p", true),
-            ("27", "applegpu_g17s", false),
-            ("27.2", "applegpu_g17x", false),
-            ("27.2", "", false),
-            ("", "applegpu_g17s", false),
-        ] {
-            assert_eq!(
-                tensor_units(macos, architecture),
-                expected,
-                "{macos} {architecture}"
-            );
-        }
-        let plist = "<dict>\n\t<key>ProductName</key>\n\t<string>macOS</string>\n\t<key>ProductVersion</key>\n\t<string>27.2</string>\n</dict>";
-        assert_eq!(
-            plist_string(plist, "ProductVersion").as_deref(),
-            Some("27.2")
-        );
-        assert_eq!(plist_string(plist, "BuildVersion"), None);
-    }
 
     #[test]
     fn only_bf16_weights_default_to_the_glue() {
