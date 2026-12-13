@@ -293,8 +293,10 @@ PYTHONPATH=$PWD "$PY" rust/tools/parity/gdn_recurrence_ref.py
 ```
 
 The precompute kernel never writes the top-right 32x32 block of each 64x64
-`m_out` and `t_out` tile (the scan never reads it), so that block holds the
-buffer's earlier contents and both sides zero it before hashing.
+`m_out` and `t_out` tile, so that block holds the buffer's earlier contents and
+both sides zero it before hashing. The scan never reads it: the tests fill it
+with NaN, both infinities and float16's largest value, and `y` and the state
+stay Python's bits.
 
 Model level: both lanes differ from the stock kernel by rounding (WY-NAX by
 about 1.2e-3 rms on its outputs, `wide` by about 2e-5), so the port's lanes arm

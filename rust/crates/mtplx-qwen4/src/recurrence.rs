@@ -805,8 +805,10 @@ fn output(shape: &[i32], dtype: Dtype) -> MetalKernelOutput {
 ///
 /// Like Python's launch, it leaves the top-right 32x32 block of each 64x64
 /// `m_out` and `t_out` tile unwritten, so that block holds whatever its buffer
-/// held before. The scan never reads it: Python's `y` and state stay identical
-/// when the block's contents change.
+/// held before. The scan never reads it: with the block full of NaN, either
+/// infinity or float16's largest value, `y` and the state are still Python's
+/// bits (`the_scan_never_reads_the_unwritten_block`), so the port need not
+/// clear it.
 fn wy_nax_precompute(x: &LaneInputs<'_>) -> Result<[Array; 7]> {
     let [batch, rows, key_heads, key_dim] = dims4(x.keys)?;
     let [_, _, value_heads, _] = dims4(x.values)?;
@@ -973,14 +975,20 @@ mod tests {
     /// 32x32 block zeroed: the kernel never writes it (the scan never reads
     /// it), so it holds whatever the buffer held before, here as in Python.
     fn written(tile: &Array) -> Result<Array> {
+        unwritten_as(tile, 0.0)
+    }
+
+    /// A precompute tile with its unwritten top-right 32x32 block set to
+    /// `value`.
+    fn unwritten_as(tile: &Array, value: f32) -> Result<Array> {
         let width = WY_CHUNK;
         let half = width / 2;
         let unwritten: Vec<bool> = (0..width * width)
             .map(|i| i / width < half && i % width >= half)
             .collect();
         let mask = Array::from_slice(&unwritten, &[width, width]);
-        let zero = Array::from_f32(0.0).as_dtype(tile.dtype())?;
-        Ok(select(&mask, &zero, tile)?)
+        let fill = Array::from_f32(value).as_dtype(tile.dtype())?;
+        Ok(select(&mask, &fill, tile)?)
     }
 
     fn recorded<'a>(value: &'a Value, key: &str) -> &'a str {
@@ -1211,6 +1219,42 @@ mod tests {
             ours[1].1 = &t;
             ours.extend([("y", &y), ("state_out", &state)]);
             assert_digests(&x.name, "WY-NAX", &case["wy"], &ours);
+            ran += 1;
+        }
+        assert!(ran >= 7, "the reference records WY-NAX on {ran} cases");
+        Ok(())
+    }
+
+    /// The scan never reads the block of `m_out` and `t_out` the precompute
+    /// kernel leaves unwritten: with that block full of NaN, either infinity
+    /// or float16's largest value (stale bytes from MLX's pool could be any
+    /// of them), `y` and the state are still Python's bits on every case.
+    #[test]
+    fn the_scan_never_reads_the_unwritten_block() -> Result<()> {
+        let reference = reference();
+        let mut ran = 0;
+        for case in cases(&reference).iter().filter(|c| c["wy"].is_object()) {
+            let x = Case::draw(case)?;
+            let inputs = x.lane_inputs(&x.log_g);
+            let precomputed = wy_nax_precompute(&inputs)?;
+            for fill in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 65504.0] {
+                let mut poisoned = precomputed.clone();
+                poisoned[0] = unwritten_as(&precomputed[0], fill)?;
+                poisoned[1] = unwritten_as(&precomputed[1], fill)?;
+                assert_ne!(
+                    digest(&poisoned[0])?,
+                    digest(&written(&precomputed[0])?)?,
+                    "{}: the fill {fill} reached m_out's unwritten block",
+                    x.name
+                );
+                let (y, state) = wy_nax_scan(&inputs, &poisoned)?;
+                assert_digests(
+                    &format!("{} (unwritten block = {fill})", x.name),
+                    "WY-NAX",
+                    &case["wy"],
+                    &[("y", &y), ("state_out", &state)],
+                );
+            }
             ran += 1;
         }
         assert!(ran >= 7, "the reference records WY-NAX on {ran} cases");
