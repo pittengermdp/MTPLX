@@ -22,6 +22,9 @@
 //! place as the primitive does.
 
 use std::cell::OnceCell;
+use std::path::PathBuf;
+use std::sync::LazyLock;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use mtplx_mlx::mlx_rs::fast::{
     MetalKernel, MetalKernelApplyOptions, MetalKernelOptions, MetalKernelOutput, TemplateArg,
@@ -134,7 +137,7 @@ pub(crate) fn with_gate<T>(gate: Gate, body: impl FnOnce() -> T) -> T {
 /// `history` keys, by the environment's [`Gate`] (read once).
 #[must_use]
 pub fn serves(history: i32, rows: i32) -> bool {
-    static GATE: std::sync::LazyLock<Gate> = std::sync::LazyLock::new(Gate::from_env);
+    static GATE: LazyLock<Gate> = LazyLock::new(Gate::from_env);
     #[cfg(test)]
     if let Some(gate) = TEST_GATE.get() {
         return gate.admits(history, rows);
@@ -356,8 +359,38 @@ pub fn attention(
         }
         .map_err(Error::from)
     })?;
-    out.pop()
-        .ok_or_else(|| Error::Config("qwen4_qsa_sparse_gqa: no output".into()))
+    let out = out
+        .pop()
+        .ok_or_else(|| Error::Config("qwen4_qsa_sparse_gqa: no output".into()))?;
+    count_launch();
+    Ok(out)
+}
+
+/// Kernel launches in this process so far.
+static LAUNCHES: AtomicU64 = AtomicU64::new(0);
+
+/// How many times this process has launched the kernel: the engagement
+/// receipt Python's `_qsa_prefill_count("direct_kernel")` keeps.
+#[must_use]
+pub fn launches() -> u64 {
+    LAUNCHES.load(Ordering::Relaxed)
+}
+
+/// Count a launch, and when `MTPLX_QSA_PREFILL_ENGAGEMENT_FILE` names a file
+/// write the count there as Python writes its receipt (a failed write is
+/// ignored, as Python ignores it).
+fn count_launch() {
+    static RECEIPT: LazyLock<Option<PathBuf>> = LazyLock::new(|| {
+        std::env::var("MTPLX_QSA_PREFILL_ENGAGEMENT_FILE")
+            .ok()
+            .map(|raw| raw.trim().to_owned())
+            .filter(|raw| !raw.is_empty())
+            .map(PathBuf::from)
+    });
+    let count = LAUNCHES.fetch_add(1, Ordering::Relaxed) + 1;
+    if let Some(path) = RECEIPT.as_ref() {
+        std::fs::write(path, format!("{{\"direct_kernel\": {count}}}\n")).ok();
+    }
 }
 
 /// The eager selector's blocks in the kernel's layout.
@@ -389,7 +422,7 @@ pub fn selected_blocks(top: &Array, valid: &Array) -> Result<Array> {
 mod tests {
     use super::{
         DEFAULT_MIN_CONTEXT, Gate, LEAST_MIN_CONTEXT, MIN_ROWS, SCALE, TOP_K_BLOCKS, attention,
-        sources, unsupported_reason, with_gate,
+        launches, sources, unsupported_reason, with_gate,
     };
     use crate::qsa::tests::{bf16_normal, indexer, rope};
     use crate::qsa::{QsaCache, Selection};
@@ -815,7 +848,9 @@ mod tests {
             unsupported_reason(&q, &keys, &values, &ids, history, SCALE),
             None
         );
+        let before = launches();
         let kernel = attention(&q, &keys, &values, &ids, history, SCALE)?;
+        assert!(launches() > before, "the launch is counted");
         let masked = |q: &Array, k: &Array, v: &Array| {
             scaled_dot_product_attention(
                 q,
