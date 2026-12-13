@@ -240,6 +240,63 @@ own switch.
    `mpp::tensor_ops::matmul2d`, so `fast::MetalKernel` launches the same source through
    the same MLX. (Corrected 2026-12-12: this item and study row 13 had put it in the C++
    shim.)
+   - **Where Python's production runs items 1 and 2 (traced 2026-12-12, before the
+     port).** One track owns both: they share one dispatch.
+     - *What runs.* MP-M5's LaunchAgent (`com.pittengermdp.mtplx-qwen4-serve`) runs
+       `mtplx serve` from the runtime venv, with `PYTHONPATH=~/.mtplx/overlay-hol/pkg`.
+       It sets no `MTPLX_` switch. Since 2026-12-11 it serves the Optimized-Speed pack
+       (backup `.bak-20261211-before-speed` has the Quality pack); the GDN geometry is the
+       same in both packs. The overlay's `gdn_chunked_wy_nax.py` and
+       `gdn_recurrence_wide.py` are byte-identical to this checkout's. Its `qwen4_exp.py`
+       differs only in a hyper-connection device gate (line 2067).
+     - *Which forwards.* `qwen4_exp.GatedDeltaNet.__call__` (`qwen4_exp.py:1116`) calls
+       `gdn_recurrence_wide.gated_delta_update`. That function serves only a
+       prefill-phase forward (`current_attention_phase() == "prefill"`) with no mask,
+       and only while `MTPLX_GDN_WIDE_RECURRENCE` is on (default: on NAX). Inside it:
+       - T ≥ 256 with `MTPLX_GDN_CHUNKED_WY_NAX` on (default: on NAX): WY-NAX, on
+         log-space gates. `_compute_log_g` is compiled shapeless:
+         `-exp(A_log.f32) * softplus(a + dt_bias)`, launched with `IS_LOG_G`. Beta is
+         `sigmoid(b)`.
+       - 128 ≤ T (below 256, or WY-NAX off or ineligible): `wide`, on mlx-lm's
+         `compute_g`.
+       - Anything else: mlx-lm's stock kernel.
+     - *What never reaches them.* Decode (one row, the fused GDN step kernel) and verify
+       (2–16 rows: `gdn_rows_fused`, the deferred verify) are not prefill-phase forwards,
+       so Python never runs either lane at a verify's width. The study's `wide` win at
+       3–128 rows (§4.5) is not what production runs. Switching `wide` off also switches
+       WY-NAX off in Qwen4, because WY-NAX is reached through `wide`'s function.
+     - *Checks.* WY-NAX is checked at load, in the prefill warm-up (`runtime.py:1849`): a
+       128-row canary against the stock kernel, bounds 3e-3 on y and 1e-3 on state, rms
+       relative. Production's error log shows the check on every start:
+       `on for (bf16, f32, bf16, 16, 128, 32, 128, True)` at 1.2e-3 on y and 3.5e-4 on
+       state. `wide` is checked on its first eligible forward, bounds 1e-3 and 1e-5. The
+       log shows it mid-run at 0.8–4.3e-6 on y and 1.0–1.2e-7 on state, each time after a
+       request whose prefill forward had 128–255 rows. A failed check sends that geometry
+       to the stock kernel for the process.
+     - *At which token counts.* Production prefills the prompt but its last token, in
+       4,096-row chunks: the auto chunk on Macs with 48 GiB or more and enough headroom.
+       Tail coalescing cannot act at 4,096, because its cap is 4,096. The last token
+       runs as a one-row decode. So a body under 128 rows runs stock, a body of 128–255
+       runs `wide`, and every chunk of 256 rows or more runs WY-NAX, a short last chunk
+       included. At 8K and 22.5K every chunk is WY-NAX: 8,191 = 4,096 + 4,095, and
+       22,527 = 5 × 4,096 + 2,047. Session-bank boundary captures cut a chunk's
+       recurrence into segments (`_boundary_capture_offsets`), and each segment picks its
+       lane by its own length.
+     - *The parity cases.* The ten short chat cases have 25–102 prompt tokens, so they
+       run stock on both sides. Under `stock.env`'s 2,048-row chunks, every chunk of the
+       4K, 8K and 22K cases has 2,047 rows or more, so each is a WY-NAX chunk. No
+       standard case reaches `wide`. Its gate adds cases whose body, or last chunk, has
+       128–255 rows.
+     - *The port's dispatch follows production, not the study.* It runs only on a
+       single-sequence forward whose cache does not capture for a commit: a prefill
+       chunk. A verify forward captures, and its commit replays the stock kernel over
+       the kept rows, so a capturing forward must run the stock kernel. On NAX, T ≥ 256
+       runs WY-NAX, 128 ≤ T runs `wide`, and anything shorter runs stock.
+       - `MTPLX_QWEN4_GDN_WY_NAX` and `MTPLX_QWEN4_GDN_WIDE` are on by default on NAX and
+         read per forward. Unlike Python's switches, each turns off only its own lane.
+       - Each lane gets Python's first-use check per geometry, with Python's bounds,
+         latched for the process; a failure leaves that geometry on the stock kernel.
+       - Verify and decode forwards are unchanged.
 3. **PLE prefetch.** One `madvise(MADV_WILLNEED)` per prefill chunk, issued a chunk
    ahead, plus a one-step-ahead prefetch at decode. Cold rows go from 0.33 to 0.06 ms per
    token on M5, and from 4.0 to 0.18 ms on M2.
