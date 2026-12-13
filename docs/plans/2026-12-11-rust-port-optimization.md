@@ -136,11 +136,15 @@ spelling that is bit-identical here is bit-identical from Rust. The one exceptio
    - **That Python arm is not the served path.** It is `bench_python_ar.py`'s in-process
      `generate_ar`, which applies no runtime profile. Python's server applies one at start
      (`apply_profile_env`, `mtplx/server/openai.py`).
-   - (Corrected 2026-12-12.) The port's lead reports phase 5 item 13's run against
-     Python's server, with its profile and the native engine off, under matched 48 GiB
-     caps: Rust AR (`ec5d7a3b`) at 16.3–18.2 ms per token, and Python at 13.6–16.0. On the
-     served path the port is 2.2–2.9 ms per token slower. This study did not re-measure
-     that run.
+   - (Corrected 2026-12-12; figures from item 13's record, 2026-12-13.) Phase 5 item 13
+     ran Python's server, with production's flags and runtime profile, against the port
+     under matched 48 GiB caps (`docs/plans/2026-12-11-rust-dioxus-port.md` section 7,
+     "Replay engine measurement"). One-token decoding, from a 68-token prompt to 22.5K
+     tokens: Rust (`ec5d7a3b`) at 16.31–18.92 ms per token, Python at 13.50–15.82 with its
+     replay engine off and 14.20–15.96 with it on. On the served path the port is 2.5–3.1
+     ms per token (17–21%) slower than Python with the engine off. With drafting the gap
+     is wider: row-stable `cc06420d` (item 6) is 38–72% slower per token in MTP3 and
+     block-8. This study did not re-measure that run.
 10. **Full-model benchmark (section 9).**
    - MP-M5, Quality pack, greedy:
      - Phase 2's speculative modes reproduce the AR text exactly. On the long prompt, MTP
@@ -1007,11 +1011,14 @@ Within a variant the five rounds spread by 1–2%, except one `p2_ar` long run a
   - That Python arm is `bench_python_ar.py`'s in-process `generate_ar`, which applies no
     runtime profile. Python's server applies one at start (`apply_profile_env`,
     `mtplx/server/openai.py`), so this is not the served comparison.
-  - (Corrected 2026-12-12.) The port's lead reports phase 5 item 13's run against Python's
-    server, with its profile and the native engine off, under matched 48 GiB caps: Rust
-    AR (`ec5d7a3b`) at 16.3–18.2 ms per token, and Python at 13.6–16.0. On the served path
-    the port is 2.2–2.9 ms per token slower. Item 13's trace is meant to show where that
-    time goes.
+  - (Corrected 2026-12-12; figures from item 13's record, 2026-12-13, in
+    `docs/plans/2026-12-11-rust-dioxus-port.md` section 7, "Replay engine measurement".)
+    Against Python's server with production's flags and runtime profile, under matched
+    48 GiB caps, one-token decoding from a 68-token prompt to 22.5K tokens: Rust
+    (`ec5d7a3b`) at 16.31–18.92 ms per token, Python at 13.50–15.82 with its replay engine
+    off. On the served path the port is 2.5–3.1 ms per token (17–21%) slower. Item 13's
+    traces put the drafting gap in GPU work, which items 7–11 target, and its first step
+    is to lift MLX's 50 MiB per-buffer rule in decode, as Python does.
   - Every Rust variant that should match AR writes byte-identical text, and so does
     Python's stock arm: the same hash on both prompts, over all 512 and 384 tokens.
   - Python's default arm writes different text, as in the parity run.
