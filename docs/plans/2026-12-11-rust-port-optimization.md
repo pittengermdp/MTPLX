@@ -129,10 +129,22 @@ spelling that is bit-identical here is bit-identical from Rust. The one exceptio
       4.5–4.7 and row 20 here).
 
    Measured since on the real model (section 9). On MP-M5 the port decodes as fast as
-   Python's AR loop or faster: 18.5 against 18.7–18.9 ms per token after a 56-token prompt,
-   and 17.4 against 18.9–19.0 ms after 1,543 prompt tokens. It writes the same text as
-   Python's stock arm on both prompts. Fix 4 is worth 1–2% per token. Fix 3 is below the
-   noise at these context lengths, as section 4.3 predicts.
+   Python's in-process AR loop or faster: 18.5 against 18.7–18.9 ms per token after a
+   56-token prompt, and 17.4 against 18.9–19.0 ms after 1,543 prompt tokens. It writes the
+   same text as Python's stock arm on both prompts. Fix 4 is worth 1–2% per token. Fix 3 is
+   below the noise at these context lengths, as section 4.3 predicts.
+   - **That Python arm is not the served path.** It is `bench_python_ar.py`'s in-process
+     `generate_ar`, which applies no runtime profile. Python's server applies one at start
+     (`apply_profile_env`, `mtplx/server/openai.py`).
+   - (Corrected 2026-12-12; figures from item 13's record, 2026-12-13.) Phase 5 item 13
+     ran Python's server, with production's flags and runtime profile, against the port
+     under matched 48 GiB caps (`docs/plans/2026-12-11-rust-dioxus-port.md` section 7,
+     "Replay engine measurement"). One-token decoding, from a 68-token prompt to 22.5K
+     tokens: Rust (`ec5d7a3b`) at 16.31–18.92 ms per token, Python at 13.50–15.82 with its
+     replay engine off and 14.20–15.96 with it on. On the served path the port is 2.5–3.1
+     ms per token (17–21%) slower than Python with the engine off. With drafting the gap
+     is wider: row-stable `cc06420d` (item 6) is 38–72% slower per token in MTP3 and
+     block-8. This study did not re-measure that run.
 10. **Full-model benchmark (section 9).**
    - MP-M5, Quality pack, greedy:
      - Phase 2's speculative modes reproduce the AR text exactly. On the long prompt, MTP
@@ -142,10 +154,11 @@ spelling that is bit-identical here is bit-identical from Rust. The one exceptio
        depth 3 and 4.5 ms at block width 8 on the long prompt (15.3 vs 11.8 and 13.2 vs
        8.6 ms). Without it the text drifts from AR. Doing it in one launch per op (row 20)
        is the largest exact lever this benchmark found.
-     - The slow first token (3.5–3.8 s on 1,543 tokens, against 0.43–0.72 s in Python)
-       is the PLE n-gram table read from the SSD on first touch, not prefill compute
-       (section 9.3). On text it has already seen, the port's head prefills 1,588 tokens
-       in 0.50 s, against 0.57 s for Python's defaults. On 1,579 tokens of new text the
+     - The slow first token (3.5–3.8 s on 1,543 tokens, against 0.43–0.72 s for Python's
+       in-process `generate_ar`) is the PLE n-gram table read from the SSD on first touch,
+       not prefill compute (section 9.3). On text it has already seen, the port's head
+       prefills 1,588 tokens in 0.50 s, against 0.57 s for Python's in-process defaults,
+       which apply no runtime profile. On 1,579 tokens of new text the
        first send takes 2.1–3.9 s longer, as the gather faults the table's pages in one at
        a time.
        Row 10's prefetch is the fix, and the port's plan has it as phase 5 item 3.
@@ -153,7 +166,8 @@ spelling that is bit-identical here is bit-identical from Rust. The one exceptio
      and both MP-M2 packs store F16 (section 9.2). Measured in one pause, Python's stock
      arm decodes MP-M2's 5-bit production pack at 27.0 ms per token and its default arm
      at 33.4 ms: on MP-M2 the default kernel lanes cost 24% in AR, while on MP-M5 they
-     gain 1%.
+     gain 1%. Both arms ran in-process without the server's runtime profile, so the
+     served numbers may differ.
 
 ## 1. Method
 
@@ -956,6 +970,10 @@ Each variant is one model copy, loaded beside the production engine, one at a ti
   `mtplx-rs serve` and are timed over the streaming OpenAI API. Python variants run
   `bench_python_ar.py`: in-process `generate_ar`, with the stock arm (`stock.env`) or the
   defaults. The first token time includes HTTP for Rust only, a few milliseconds.
+  - These Python arms apply no runtime profile. Python's server applies one at start
+    (`apply_profile_env`, `mtplx/server/openai.py`), so none of this section's Python
+    numbers is the served path. Compare Python and Rust on the served path, with the
+    server's profile applied.
 - **Builds.**
   - `48b8cc75` (phase 1), `c8ded1d5` (+ step-grown KV) and `c1203f07` (+ one `async_eval`)
     come from `feat/rust-port-python-parity`, linked against MLX built by `mlx-sys`.
@@ -990,6 +1008,17 @@ Within a variant the five rounds spread by 1–2%, except one `p2_ar` long run a
   source-built `async_eval` binary within 0.8%.
 - **Against Python.** The port's AR is 1–2% faster than Python's AR after the short prompt
   and 8–9% faster after the long one.
+  - That Python arm is `bench_python_ar.py`'s in-process `generate_ar`, which applies no
+    runtime profile. Python's server applies one at start (`apply_profile_env`,
+    `mtplx/server/openai.py`), so this is not the served comparison.
+  - (Corrected 2026-12-12; figures from item 13's record, 2026-12-13, in
+    `docs/plans/2026-12-11-rust-dioxus-port.md` section 7, "Replay engine measurement".)
+    Against Python's server with production's flags and runtime profile, under matched
+    48 GiB caps, one-token decoding from a 68-token prompt to 22.5K tokens: Rust
+    (`ec5d7a3b`) at 16.31–18.92 ms per token, Python at 13.50–15.82 with its replay engine
+    off. On the served path the port is 2.5–3.1 ms per token (17–21%) slower. Item 13's
+    traces put the drafting gap in GPU work, which items 7–11 target, and its first step
+    is to lift MLX's 50 MiB per-buffer rule in decode, as Python does.
   - Every Rust variant that should match AR writes byte-identical text, and so does
     Python's stock arm: the same hash on both prompts, over all 512 and 384 tokens.
   - Python's default arm writes different text, as in the parity run.
@@ -1114,10 +1143,11 @@ system-wide 16 KiB pages from `vm_stat`. "PLE samples" are the engine thread's s
   1.6 s more. The first sends vary from round to round because the model loads between
   rounds evict a varying share of the table from the page cache. The 3.5–3.8 s of
   section 9.1 is this cost on a cold cache.
-- **Steady prefill is at Python's speed or better.** On a repeat, the head prefills
-  2,900–3,400 tokens per second from 1K to 8K tokens: 0.50 s against Python's 0.57 s at
-  1,588 tokens, and 2.73 s against 3.89 s at 8,244. It is also 1.5–1.8× faster than `ca452205` at
-  1.5–2K tokens.
+- **Steady prefill is at the speed of Python's in-process `generate_ar` or better.** That
+  arm applies no runtime profile, so this is not the served comparison. On a repeat, the
+  head prefills 2,900–3,400 tokens per second from 1K to 8K tokens: 0.50 s against
+  Python's 0.57 s at 1,588 tokens, and 2.73 s against 3.89 s at 8,244. It is also
+  1.5–1.8× faster than `ca452205` at 1.5–2K tokens.
 - **Python hides most of the cost below 2K.** Its default arm's first sends cost at most
   0.08 s more than its repeats up to 2,164 tokens; how its PLE path avoids the serial
   faults was not traced here. Past 2K it pays a first-send cost as well, varying by round

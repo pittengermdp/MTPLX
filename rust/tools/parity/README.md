@@ -102,10 +102,18 @@ Both drafters emit only trunk argmaxes, but of rows from a multi-row verify
 forward, which MLX computes with other kernels than a one-row decode step; a
 near-tie can flip (Python's own speculative runs leave its AR output that way).
 The Rust port computes greedy verify rows row-stable (`mtplx_mlx::RowStable`):
-every projection one row at a time, attention one query row at a time and the
-experts unsorted, so each verify row is bit-identical to the one-token row and
-the output is the one-token output. `MTPLX_ROW_STABLE_GREEDY_VERIFY=0` turns it
-off, as it turns off Python's row-stable quantized projections. The Rust runs
+every row of a projection or an attention call with the one-row arithmetic and
+the experts unsorted, so each verify row is bit-identical to the one-token row
+and the output is the one-token output. Each piece runs all rows in one launch
+where it can, and one call per row otherwise: the quantized projections through
+Python's row-stable `qmv` and `qproduct` Metal kernels, the dense ones as one
+batched gemv (both proven against one-row calls per shape at first use), and
+attention in groups of query rows that MLX's vector kernel computes as it
+computes each row alone. `MTPLX_ROW_STABLE_QMV=0`, `MTPLX_ROW_STABLE_QPRODUCT=0`,
+`MTPLX_ROW_STABLE_DENSE_GEMV=0` and `MTPLX_ROW_STABLE_ATTENTION_GROUPS=0` turn
+one piece back to one call per row (`QPRODUCT=0` keeps `qmv`);
+`MTPLX_ROW_STABLE_GREEDY_VERIFY=0` turns the whole mode off, as it turns off
+Python's row-stable quantized projections. The Rust runs
 read the stock arm's AR file for prompts and stop ids, so `compare` against it
 shows where a run leaves the one-token output, and against the Python
 speculative file it also reports acceptance and tokens per second side by side.
@@ -290,6 +298,33 @@ The kernels are checked against Python's without a model:
 ```bash
 PYTHONPATH=$PWD "$PY" rust/tools/parity/qsa_lanes_ref.py   # rewrites qsa-lanes-ref.json
 (cd rust && cargo test -p mtplx-qwen4 qsa_lanes)
+```
+
+## `causal` SDPA against the mask array (phase 5 item 9)
+
+`MTPLX_QWEN4_CAUSAL_SDPA=1` lets dense attention of several rows use MLX's
+`mask="causal"` (and Python's pad16 rule) instead of the boolean array, where
+`mtplx_qwen4::causal` takes it for this GPU. On M5 that changes bits, so its
+gate is a KL and greedy check against the stock arm, not identity.
+`mtplx-rs kl` runs both arms on one loaded model. Each prompt is prefilled
+twice in the engine's chunks, once per arm, each into its own cache. The stock
+arm then decodes greedily, and the causal arm is fed the stock arm's tokens.
+It reports KL(stock ‖ causal) per step over the whole vocabulary, argmax
+agreement, and the first step where the argmaxes differ, which is where a free
+causal run would leave the stock tokens. `--time-repeats N` adds each arm's
+first-token time, alternating which arm runs first. `kl` wires nothing (it sets
+MLX's wired limit to 0) and takes `MTPLX_MEMORY_LIMIT_BYTES` when it is set,
+the same for both arms; a test copy run through the engine's own caps needs
+`MTPLX_WIRED_LIMIT_BYTES=1`, since both engines read `0` as unset and wire
+their default. The greedy check for MTP and block drafting is `parity` with
+the switch on, compared against the stock references.
+
+```bash
+"$B" kl --pack "$P" --prompts "$O/py-stock.json" --max-tokens 64 --time-repeats 3 \
+    --json-out "$O/kl.json"
+MTPLX_QWEN4_CAUSAL_SDPA=1 "$B" parity --pack "$P" --reference "$O/py-stock.json" \
+    --out "$O/rs-causal.json" --max-tokens 128
+"$B" compare --reference "$O/py-stock.json" --candidate "$O/rs-causal.json"
 ```
 
 ## Finding where two runs part

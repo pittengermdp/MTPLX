@@ -5,8 +5,11 @@ edition.workspace = true
 version.workspace = true
 license.workspace = true
 rust-version.workspace = true
+# Adds the prebuilt MLX's directory to the rpath (needs the direct mlx-sys dependency).
+build = "../mlx-rpath.rs"
 
 [dependencies]
+mlx-sys.workspace = true
 mtplx-bank = { path = "../mtplx-bank" }
 mtplx-mlx.workspace = true
 mtplx-qwen4.workspace = true
