@@ -365,7 +365,11 @@ own switch.
    row; each needs a single-launch form with one-row numerics too, gated by
    `compare_verify_rows.py` (every verify row bit-identical to its one-token row).
 7. **QSA lanes**: the fast indexer and sparse attention past 2,048 tokens, over phase 3b's
-   QSA cache and oracle.
+   QSA cache and oracle. Traced first (§5d, "Phase 5 item 7 traced"): on M5, production
+   runs four Metal kernels for every prefill chunk of a 4K to 22.5K prompt. They halve a
+   full-attention layer's prefill (0.23 to 0.10 s at 22.5K), about 1.3 s of the 3.8 s
+   gap over ten layers; the oracle already runs at the stock arm's speed. They are
+   ported in that order: the sparse attention, then the selector.
 8. **GQA-sharing decode SDPA for verify rows**: load each K/V block once for all query
    rows of its KV group. Estimated −1 ms per 8-row verify at the 2K budget on M5, and
    −2.5 ms on M2. Python has no such kernel; it changes the reduction order.
@@ -1132,6 +1136,133 @@ whatever the ratio: only smaller chunks or a faster prefill (phase 5) shorten it
 Python's server behaves as V3 does once a stream runs (8 tokens in 4.8 s), and prefills
 whole otherwise. The default is 0.5, the smallest ratio measured at which the short
 request finishes in one decode window; 1.0 only lengthens the long prompt's wait.
+
+### Phase 5 item 7 traced: the QSA lanes production runs
+
+Traced on MP-M5 on 2026-12-12, before porting anything, from production's own code and
+switches:
+
+- the overlay the LaunchAgent puts on `PYTHONPATH` (`~/.mtplx/overlay-hol`, whose QSA
+  files equal this checkout's but for `qsa_prefill_direct.py`'s GQA list);
+- the environment that `_server_runtime_env_overrides` and the turbo profile resolve,
+  with the same QSA switches for both packs;
+- the device probes (`applegpu_g17s`: tensor units, MPP compile, sparse lane on).
+
+The timings are one full-attention layer at the real geometry, prefilled chunk by chunk
+with an evaluation after each, warm (the second run), against the same layer in the Rust
+oracle:
+
+- 16 query heads and 2 KV heads of 256, an indexer of 4 heads of 128;
+- 8-bit group-64 projections with random weights;
+- the pack has 10 such layers.
+
+Both harnesses are scratch (a one-layer Python script and an ignored Rust test). A
+real-model trace in a load slot is still to confirm the shares.
+
+**Prefill.** Production prefills in chunks of 4,096 rows (`MTPLX_QWEN4_PREFILL_WIDE_CHUNK`,
+granted per request against memory, else 2,048). A chunk takes the sparse lane when it
+has at least 32 rows and either:
+
+- its earliest query has 32,768 tokens of history, or
+- it has 2,048 rows or more and reaches 4,096 tokens (`MTPLX_QSA_PREFILL_WIDE_MIN_CONTEXT=4096`).
+
+So every chunk of a 4K, 8K or 22.5K prompt takes it, the first one included, except a
+short tail. The lane is four Metal kernels through `mx.fast.metal_kernel`:
+
+1. `mtplx_qsa_prefill_mpp_scores_q16_h4d128_s8k16`, the reuse score kernel (8 or 4 key
+   tiles for few rows over a long context): each row's relu-summed block scores, float32
+   `[rows, blocks]`, on the tensor units, in row chunks of at most a 128 MiB plane. They
+   are within 1e-4 of the eager float32 matmul, not equal to it.
+2. `mtplx_qsa_prefill_topk_blocks_simd_nrt_k512_r4`: the exact 512 best blocks of each
+   row, ascending, with their validity, below 8,192 blocks (32K tokens). The kept-keys
+   selector serves 8,192 to 65,536 blocks, and `qsa_verify_select`'s top-k beyond.
+3. `mtplx_qsa_dsplit4_merge2`: the union of two neighbouring rows' blocks.
+4. `mtplx_qsa_nax_dsplit4_pair`: the two rows' attention over that union and their open
+   tail, read from the KV cache in place. QK and PV run on the tensor units, the
+   probabilities are float16, and the softmax is online.
+
+Around those four:
+
+- Python proves (1) against its tile kernel and (2) against its network selector at
+  first use. Both proofs pass on M5.
+- The query preparation and the pooling stay eager on this path; no kernel of theirs runs.
+- Rows 32 to 63 take `qsa_nax_half2`'s other paired kernel. Chunks under 32 rows at
+  2,048 tokens or more take v3's score select. At these lengths both are only chunk tails.
+- The C++ `Qwen4QSASparseGQAPrimitive` (the direct tier) is not reached on M5: the flash
+  tier serves first. It is the M1 to M4 lane.
+
+**Decode and verify.** At 22.5K both cost about 1 ms a layer whether the lanes are on or
+off, so they move tokens per second little and time to first token not at all:
+
+- a one-token decode goes through v3's score select and a masked SDPA: 0.98 ms stock,
+  1.05 ms production;
+- a 4-row verify goes through v3's score select without the masked SDPA: 1.21 ms stock,
+  0.93 ms production.
+
+Production's verify runs inside the compiled fixed-M4 verifier, which the harness does
+not reproduce. It belongs with item 6's row-stable verify.
+
+**Measured at 22.5K**, one layer, seconds:
+
+| Arm | Chunk | Layer | Selector | Attention |
+|---|---|---|---|---|
+| Python production | 4,096 | 0.100 | 0.011 | 0.078 |
+| Python production | 2,048 | 0.113 | 0.014 | 0.084 |
+| Python, `MTPLX_QSA_PREFILL=0` | 2,048 | 0.210 | 0.025 | 0.170 |
+| Python stock arm | 2,048 | 0.221 | 0.037 | 0.170 |
+| Rust oracle | 2,048 | 0.216 | 0.036 | 0.180 |
+| Rust oracle | 4,096 | 0.230 | 0.038 | 0.192 |
+
+Python's attention column at 2,048 rows includes the first chunk's dense SDPA (6.5 ms):
+that chunk reaches only 2,048 tokens. The Rust rows split each chunk at the selection
+(evaluated with the cache writes) and the rest of the layer, so their attention column
+holds the projections as well.
+
+The oracle costs what Python's stock arm costs (0.216 against 0.221 s), so the whole
+per-layer difference is the lanes: 0.13 s a layer at production's 4,096-row chunks, or
+1.3 s over the ten full-attention layers. That is about a third of the 22.5K gap (8.01
+against 4.24 s to the first token). The rest is outside QSA. A process's first run
+costs about twice as much on the stock path on both sides (0.43 s Python, 0.44 s Rust)
+and 0.14 s on Python's lanes.
+
+**Port order, by share of the gap:**
+
+1. The sparse attention, kernels (3) and (4). It is class C against the oracle: the KL
+   and greedy gate, behind `MTPLX_QWEN4_QSA_PREFILL_ATTENTION`. Its kernels are
+   bit-identical to Python's.
+2. The selector, kernels (1) and (2). Class C against the oracle, behind
+   `MTPLX_QWEN4_QSA_PREFILL_SELECTOR`. With it off, the oracle's selection feeds (3) and
+   (4) in the block form of Python's `eager_selector`.
+3. Later, and not needed from 4K to 22.5K:
+   - the kept-keys selector (32K to 262K tokens; the port selects those contexts on the
+     eager path until then);
+   - `qsa_nax_half2`'s paired kernel for 32 to 63 rows;
+   - v3's tail and decode selectors (class C, small);
+   - the verify lanes, with item 6.
+4. Not QSA: production's 4,096-row chunks. The engine prefills 2,048 rows
+   (`PREFILL_CHUNK_ROWS`). The last chunk decides which lane serves the prompt's tail: a
+   22,554-row prefill ends in a 26-row chunk at 2,048 rows but a 2,074-row chunk at 4,096.
+   So tokens equal to Python's production arm need the same chunks, or the tail lane.
+
+**Left out:**
+
+- the C++ primitive, never reached on M5;
+- lanes production does not run at these lengths: `qsa_prefill_flash`, the gather tier,
+  the fused and compiled indexers, the decode flash skip, draft rows (past 32K) and the
+  MTP window (past 128K);
+- S-Mode's `qsa_index_rot8`, which is phase 7.
+
+**Path.** All four kernels take path A: Python's Metal source, byte for byte, through
+`fast::MetalKernel`. The port links the same MLX, so the generated kernel is the same. No
+lane needs the shim (path B).
+
+**The C++ primitive.** The primitives track ported `Qwen4QSASparseGQAPrimitive` by path A
+too (`feat/rust-port-qsa-sparse-gqa`, local, six commits on `ec5d7a3b`, handed to this
+item). It is bit-identical to Python's primitive on nine recorded cases and off by default
+(`MTPLX_QWEN4_QSA_SPARSE_GQA`). It is Python's direct tier: M1 to M4, past 32,768 tokens of
+history. Production's installed `mtplx_qsa_kernels` on MP-M5 holds only the Flash-Next
+(GQA 12) specializations, so production cannot run it for Qwen4 there. It lands after
+groups 1 and 2, its `Selection::Blocks` merged with theirs.
 
 ## 5e. Phase 4 design
 
