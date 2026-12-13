@@ -277,8 +277,15 @@ Python's own lane also takes 32 to 63 rows past that history with a kernel the p
 does not have; there the port keeps the oracle's mask.
 `MTPLX_QWEN4_QSA_PREFILL_ATTENTION=0` turns the lane off, and
 `MTPLX_QWEN4_QSA_PREFILL_SELECTOR=0` keeps its attention but feeds it the eager
-selection. `stock.env` sets both to 0, so the long-prompt checks above stay on the
-oracle on both sides. The kernels are checked against Python's without a model:
+selection. The lane is class C against the oracle, so for the exact gate pick one pair:
+
+- the oracle on both sides: Python with `stock.env`, and the port with both switches
+  at 0 (`stock.env` sets them; the port's commands above do not source it, so source it
+  for the port's run too, or set the two switches on its command line);
+- the lane on both sides: `stock.env` then `qsa-lanes.env` for `reference.py`, against
+  the port with its default switches.
+
+The kernels are checked against Python's without a model:
 
 ```bash
 PYTHONPATH=$PWD "$PY" rust/tools/parity/qsa_lanes_ref.py   # rewrites qsa-lanes-ref.json
