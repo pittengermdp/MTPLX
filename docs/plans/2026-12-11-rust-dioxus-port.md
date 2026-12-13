@@ -1247,6 +1247,36 @@ verify primitives Qwen4 does not run, `GateUpSwiGLU` (4-bit `Qwen3NextMLP`) and
 removed only when every family the user serves has passed its parity phase and phase 8
 has recorded its last comparison against Python.
 
+**Scope: Qwen4-35B-A3B only (the user's decision, 2026-12-13).** The user serves only
+Qwen4-35B-A3B for now, and will add Qwen4 27B when it is released. Until the user asks for
+another family, none is ported, and "every family the user serves" in the rule above means
+Qwen4-35B-A3B.
+- **The two verify primitives wait.** Neither fits a Qwen4-35B-A3B pack (item 12):
+  - `GateUpSwiGLU` needs a 4-bit `Qwen3NextMLP`, and all three packs store the shared
+    expert 8-bit.
+  - `GdnNormGateOutQMV8` gates with SiLU where Qwen4 gates with a sigmoid.
+- **Qwen4 27B, when it lands.** Python builds `DenseMLP` (a plain SwiGLU) for a Qwen4
+  config with no experts (`qwen4_exp.py:13548`, `model_type` `qwen4`). `mtplx-qwen4` loads a
+  `SparseMoe` in every layer (`model.rs:269`), so a dense pack needs that path first.
+- **A scope of the other families was read on 2026-12-13, for when one is added.** It was
+  read from the Python fork, the packs' `config.json` and the Hugging Face file listings;
+  nothing was pulled or ported. Sizes are repository totals, and peaks come from
+  `catalog.json`. "MP-M5" means a test copy fits beside production (49 GB or less).
+
+  | Family | `model_type` | Pack, size, peak | MP-M5 | New beside `mtplx-qwen4` |
+  |---|---|---|---|---|
+  | Qwen3.5/3.6/3.8 | `qwen3_5`, `qwen3_5_moe` | Qwen3.6-35B-A3B-MTPLX-Optimized-Speed, 21.0 GB, 28 GiB | yes | pre-norm layers and a final norm in place of hyper-connections; GDN q/k `rms_norm` scaling and a SiLU gated norm; a dense MLP; a Jinja prompt. Both primitives fit this family: Qwen3.8-27B-MTPLX-Optimized-Speed has a 4-bit dense MLP and an 8-bit GDN `out_proj`. |
+  | Gemma4 pair | `gemma4` + `gemma4_assistant` | Gemma4-MTPLX-Optimized-Speed (31B + drafter), 17.7 GB, 18 GiB | yes | a sliding-window cache with rollback; the Gemma block (sandwich norms, `k_eq_v`, proportional RoPE, softcap); a drafter that reads the target's KV |
+  | Inkling 2 Mini | `inkling2_loop` | Inkling-2-Mini-MTPLX-Bare-Speed, 16.0 GB, 18.2 GiB | yes | looped layers, depth reads, attention without RoPE, four short convs, NVFP4/MXFP8 experts |
+  | Laguna-S-2.1 | `laguna` | mlx-community/Laguna-S-2.1-oQ4e, 64.1 GB, 74 GiB | no | AR only; YaRN; sliding windows; a sigmoid router; 4–8-bit mixed weights |
+  | DeepSeek-V4-Flash | `deepseek_v4` | mlx-community/DeepSeek-V4-Flash-4bit, 151.5 GB (over 128 GiB) | no | compressed sparse attention, Sinkhorn hyper-connections, hash-routed MoE, mxfp4 experts |
+
+  - **Engine.** The engine is typed to `mtplx_qwen4` (`Cache`, `MtpCache`, `DraftRing`,
+    `Model`), and parity runs through it. Any non-Qwen family first needs the shared
+    `Model` trait of §3.
+  - **Prompts.** Every family except Qwen4 and Gemma4 formats prompts with the pack's
+    Jinja template, and `mtplx-pack` has no Jinja engine yet.
+
 ### Phase 8 — profile-driven optimization of all the port's code
 
 The last stage covers every crate: `mtplx-mlx`, `mtplx-qwen4`, `mtplx-engine`,
