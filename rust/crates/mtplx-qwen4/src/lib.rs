@@ -10,6 +10,7 @@ pub mod attention;
 pub mod block;
 pub mod config;
 pub mod gdn;
+pub mod glue;
 pub mod hyper;
 pub mod model;
 pub mod moe;
@@ -19,6 +20,7 @@ pub mod qsa;
 pub mod weights;
 
 pub use block::{BlockSpec, DraftRing};
+pub use glue::{Fusion, Glue};
 pub use model::{Cache, Checkpoint, LoadReport, Model, NamedArray, Positional};
 pub use mtp::MtpCache;
 
