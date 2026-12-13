@@ -21,6 +21,12 @@
         "top": "d5020805c46f84fe76d7930f2524ad3bbf464c52ee1428b767e9f2d21099f753",
         "selected": "41ef5da47491c2daa1b1d50e4b575ee2518a0991288d51bc61d72ecf4b0881ff",
         "out": "f062fbc89bfac7a34edd7f9d12191fcdb353969a4257672b57f4b28073f3a81e"
+      },
+      "python_timing": {
+        "median_ms": 12.8000830009114,
+        "p10_ms": 12.731791008263826,
+        "p90_ms": 12.84999999916181,
+        "reps": 30
       }
     },
     "bf16_s2048_t8192": {
@@ -38,6 +44,12 @@
         "top": "e8455654902a013e5f4211479176ccb736749583a768b22a9c9a1c6ac1ed7bc7",
         "selected": "086d5d5b300230259baeec8efcfe8132897bf1857e9178c7d0e1f1148ec5d6f1",
         "out": "86394df183c508840eeb518b3fbf05b54db83566bb1fa28c1c418fb1ac83f238"
+      },
+      "python_timing": {
+        "median_ms": 13.433562009595335,
+        "p10_ms": 13.39595898753032,
+        "p90_ms": 13.516749953851104,
+        "reps": 30
       }
     },
     "bf16_s2048_t22528": {
@@ -55,6 +67,12 @@
         "top": "fa5db3eb82e564cdc35a72dce81be7eb58d00f827272cd6ed0280d40d9422764",
         "selected": "761ae76758466afff87055c836905f4ce8a0195fe53621339900316dbaed7470",
         "out": "240e0d7cabb96d21ad68810d5b74674c57e929f92a3fc932467dca89aae46572"
+      },
+      "python_timing": {
+        "median_ms": 14.199186960468069,
+        "p10_ms": 14.135125034954399,
+        "p90_ms": 14.28979099728167,
+        "reps": 30
       }
     },
     "fp16_s2048_t4096": {
@@ -72,6 +90,12 @@
         "top": "974fb91dc235124c10d194e185b8b3a403c565b8bc1ccd771cda8fa1bde0203b",
         "selected": "df1fc4ff628cd8440757f26c537f472f4c56c867ceb9daa06fd3ee2906451c00",
         "out": "1e9211e476311c866e78949c455c07168a9e36361639d340c0fa1942103bda02"
+      },
+      "python_timing": {
+        "median_ms": 12.843916978454217,
+        "p10_ms": 12.801416974980384,
+        "p90_ms": 12.88024999666959,
+        "reps": 30
       }
     },
     "fp16_s2048_t22528": {
@@ -89,6 +113,12 @@
         "top": "f2717d44e45046ce11ec982110d2ad0a5dd48c26e9c362850e25175cb2a4ac96",
         "selected": "0c0c9f2a11bfbb398829fa5dfa50f963677524818b9eae991b18f38fcd2f00e1",
         "out": "fb61f777e1cc64e34a9eb8ae9bb8d35799abe4ec0239872fafeec938188c6727"
+      },
+      "python_timing": {
+        "median_ms": 14.298375026555732,
+        "p10_ms": 14.24179197056219,
+        "p90_ms": 14.35937499627471,
+        "reps": 30
       }
     },
     "fp16_s2048_t34816": {
@@ -106,6 +136,12 @@
         "top": "cbed94a674e5da0e128e225aceb3d5c3c475bf3a95d7cf9c04f09143f9715600",
         "selected": "4e939c2fa08d45f991f6e92121f929cd88fa09f1d85164cba5f7b5beda988288",
         "out": "39228468f6fdc9ffc509563891b97b637867fb0dc7f5fa73a04d6148b08610fd"
+      },
+      "python_timing": {
+        "median_ms": 14.608750469051301,
+        "p10_ms": 14.545415993779898,
+        "p90_ms": 14.68795898836106,
+        "reps": 30
       }
     },
     "bf16_s2048_t3048_partial": {
@@ -123,6 +159,12 @@
         "top": "f72d8014efbc05473707caf6f5f5008eedeaceba6dbe26698b465b564d481ba1",
         "selected": "69eff5a5649a4c893d3b731ea991cfac6165a39a6624456b7b472d8b8d240abf",
         "out": "ea7a55d33cd11b77cb0dc1cf2e1eefad2fa2895972df170e87c6403c267b8377"
+      },
+      "python_timing": {
+        "median_ms": 12.37670800765045,
+        "p10_ms": 12.343249982222915,
+        "p90_ms": 12.453667004592717,
+        "reps": 30
       }
     },
     "bf16_s13_t4109_tail": {
@@ -140,6 +182,12 @@
         "top": "6aff5ff81bae5669f4f6fc371b3260fc3e868a35b9e8bd2515225a2c4f4ce3b4",
         "selected": "4e9dff317c28aeb39bd84d9351ccb6dc269e93c23ef4c4886175e5d78f390072",
         "out": "4d744ddda404604ba76c5fbbe2f5b14ab5845bb2f20c969ff8a414d328eeaeed"
+      },
+      "python_timing": {
+        "median_ms": 1.0034794977400452,
+        "p10_ms": 0.9762090048752725,
+        "p90_ms": 1.0263329604640603,
+        "reps": 30
       }
     },
     "fp16_s1_t40001_row": {
@@ -157,6 +205,12 @@
         "top": "d2940b2e26e189bee278ba983c06d88ac46242bef5124761a1587084429a022e",
         "selected": "4fef4cfca65340c25fafa19a77e4afe4c43ab5c8c721ecc317888917e810b02d",
         "out": "c2cc3b6a9e3d465508fe50b1e90b3e4037cc359b1ad7194626a8b98f82edf024"
+      },
+      "python_timing": {
+        "median_ms": 1.1845829722005874,
+        "p10_ms": 1.1501249973662198,
+        "p90_ms": 1.2019169516861439,
+        "reps": 30
       }
     }
   }
