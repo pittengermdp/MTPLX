@@ -412,18 +412,19 @@ own switch.
     - Switches: `MTPLX_QWEN4_EXACT_HC_GLUE`, `_GDN_GLUE`, `_ATTN_GLUE` and `_MOE_GLUE`.
       `1` turns a group on and `0` turns it off. Unset follows `Glue::measured`: on only
       for bf16 weights on a GPU with tensor units (MLX's NAX rule, in
-      `mtplx_mlx::tensor_unit_hardware`). M2 and the fp16 pack keep the stock step until
-      their identity lists are measured. `parity` prints the set (`exact glue: hc gdn attn
-      moe`).
+      `mtplx_mlx::tensor_unit_hardware`), and there every group except MoE's, which was
+      measured slower (below). M2 and the fp16 pack keep the stock step until their
+      identity lists are measured. `parity` prints the set (`exact glue: hc gdn attn` by
+      default on M5).
     - Unit tests: each group is bit-identical to its stock spelling on the Quality pack's
       shapes, at 1, 3, 4, 8 and 16 rows, in lanes, plain and row-stable.
     - Joins: a joined projection runs as one call at one row and under `RowStable`, which
       covers every verify forward. Otherwise each part runs on its slice of the joined
       weight. A probe on M5 found an unguarded join equal to its parts at 1, 3, 8 and 9
       rows, and different from 16 rows (GDN and attention) and from 64 rows (router).
-      Follow-up: allow unguarded joins up to 8 rows on M5.
-    - Real model, M5, Quality pack, binary `edf01d34` (the later commits only move the NAX
-      detector into `mtplx-mlx`):
+    - Real model, M5, Quality pack, binary `edf01d34`. The later commits move the NAX
+      detector into `mtplx-mlx` and turn MoE's default off. The leave-one-out runs below
+      cover that default, and their outputs were identical too.
       - Parity, glue on vs off: short 10 of 10 and long 3 of 3 (4K, 8K and 22K prompts, 64
         tokens) are identical for one-token, MTP3 and block-8. Glue on also matches Python
         (3 of 3 short, 3 of 3 long).
@@ -433,7 +434,8 @@ own switch.
     - Decode ms/token on M5 bf16, measured with the section 7 harness. Each cell is the
       median of 5 interleaved rounds with the order rotated. Every arm ran with
       `MTPLX_WIRED_LIMIT_BYTES=1 MTPLX_GPU_KEEPALIVE=0` and no memory cap. Outputs were
-      identical across arms in every round.
+      identical across arms in every round. A round is void if the 1-minute load went
+      over 8 before or after any arm; none of these five did (peak 7.2).
 
       | arm | ctx 1K | ctx 8K | short prompt (61 tokens) |
       |---|---|---|---|
@@ -446,14 +448,35 @@ own switch.
 
       With everything on, decode goes from 61.3 to 66.9 tok/s at ctx 1K (+9.2%) and from
       58.3 to 62.8 at 8K (+7.8%). The groups don't add up: alone they give about 5%, and
-      together 8.4%. MoE alone was slower in every round at every length. A
-      leave-one-out run (all on against all on with one group off) decides MoE's default:
-      if "all on minus moe" is faster than all on, the MoE group defaults off.
+      together 8.4%. MoE alone was slower in every round at every length.
+    - Leave-one-out (all on against all on with one group off), same harness and
+      settings. Each cell is the median of 4 kept rounds; a fifth was void (load 8.73).
+
+      | arm | ctx 1K | ctx 8K | short prompt |
+      |---|---|---|---|
+      | all on | 15.06 | 15.87 | 14.88 |
+      | minus hc | 15.87 (5.3% slower) | 16.80 (5.8% slower) | 15.66 (5.3% slower) |
+      | minus gdn | 15.55 (3.2% slower) | 16.53 (4.2% slower) | 15.57 (4.7% slower) |
+      | minus attn | 15.11 (0.3% slower) | 16.05 (1.1% slower) | 14.91 (0.2% slower) |
+      | minus moe | **14.74 (2.1% faster)** | **15.71 (1.0% faster)** | **14.64 (1.6% faster)** |
+
+      HC, GDN and attention each help inside the full set. MoE costs time there as well
+      as alone: dropping it was faster in 11 of 12 paired runs. So the MoE group defaults
+      off on M5 bf16 (`1ca8575c`), and `MTPLX_QWEN4_EXACT_MOE_GLUE=1` still turns it on.
+      The default set measured 14.74 ms at ctx 1K (67.8 tok/s) and 15.71 at 8K. Against
+      the five-round glue-off medians, from another window, that is about 9.6% and 8.4%
+      faster.
+    - Follow-ups:
+      - Find which MoE piece costs time, the router‖shared join or the compiled renorm.
+        Split its switch, measure each, and keep any piece that helps.
+      - Allow unguarded joins up to 8 rows on M5, where the probe found them exact.
+      - When the mlx-rs pin reaches `553f4adc`, `tensor_unit_hardware` calls
+        `mlx_rs::metal::is_nax_available()`. That also checks that the linked MLX has its
+        NAX kernels.
     - Lint: `cargo fmt --all` and `clippy --workspace --all-targets -D warnings -D
       clippy::pedantic` are clean. Nursery flags nothing on the changed lines; the 256
       nursery warnings elsewhere in the workspace were there before and are left.
-      `cargo test --workspace`: 265 passed at `edf01d34`. At the head, the `mtplx-mlx`
-      detector tests and the `mtplx-qwen4` glue tests pass.
+      `cargo test --workspace`: 266 passed at `1ca8575c` (265 at `edf01d34`).
 11. **`quantized_matmul` at 6–12 rows padded to 16** (study row 14). At those widths M5
     runs a slow batched-qmv path: the vocabulary projection at 8 rows went from 1.95 to
     1.47 ms, and the `in_proj` concat at 9–12 rows 40–70 µs faster. It is class C (qmm
