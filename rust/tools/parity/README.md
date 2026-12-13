@@ -278,9 +278,12 @@ arm then decodes greedily, and the causal arm is fed the stock arm's tokens.
 It reports KL(stock ‖ causal) per step over the whole vocabulary, argmax
 agreement, and the first step where the argmaxes differ, which is where a free
 causal run would leave the stock tokens. `--time-repeats N` adds each arm's
-first-token time, alternating which arm runs first. The greedy check for MTP and
-block drafting is `parity` with the switch on, compared against the stock
-references.
+first-token time, alternating which arm runs first. `kl` wires nothing (it sets
+MLX's wired limit to 0) and takes `MTPLX_MEMORY_LIMIT_BYTES` when it is set,
+the same for both arms; a test copy run through the engine's own caps needs
+`MTPLX_WIRED_LIMIT_BYTES=1`, since both engines read `0` as unset and wire
+their default. The greedy check for MTP and block drafting is `parity` with
+the switch on, compared against the stock references.
 
 ```bash
 "$B" kl --pack "$P" --prompts "$O/py-stock.json" --max-tokens 64 --time-repeats 3 \
