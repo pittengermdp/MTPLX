@@ -76,6 +76,70 @@ macro_rules! settings_keys {
             "/prefill_chunk_tokens",
             "/prefill_chunk_tokens_default",
             "/restart_required_settings",
+            "/restart_required_settings/4",
+            "/preserve_thinking",
+            "/preserve_thinking_effective",
+            "/reasoning_history_mode",
+            "/compute_mode",
+            "/compute_mode_immutable",
+            "/profile_digest",
+            "/metal_memory_caps/applied",
+            "/tool_prompt_mode",
+            "/tool_contract_active",
+            "/tool_contract_policy_version",
+            "/chat_template_profile",
+            "/chat_template_hash",
+            "/adaptive_policy_effective",
+            "/adaptive_policy_reason",
+            "/draft_control/supported",
+            "/draft_control/request_field",
+            "/draft_control/display_label",
+            "/draft_control/default",
+            "/draft_control/minimum",
+            "/draft_control/maximum",
+            "/draft_control/unit",
+            "/draft_control/value_labels/0",
+            "/model_controls/schema_version",
+            "/model_controls/model_ref",
+            "/model_controls/model_family",
+            "/model_controls/backend_id",
+            "/model_controls/architecture_id",
+            "/model_controls/support_level",
+            "/model_controls/display_name",
+            "/model_controls/draft_control/maximum",
+            "/model_controls/sampling/temperature",
+            "/model_controls/reasoning/effort_levels",
+            "/model_controls/tune/supported",
+            "/model_controls/kv_quant/modes",
+            "/model_controls/context_window/maximum",
+            "/kv_quant_policy/supported",
+            "/kv_quant_policy/modes",
+            "/kv_quant_policy/restart_required",
+            "/kv_quant_policy/proof_level",
+            "/kv_quant_policy/disabled_reason",
+            "/tune_policy/supported",
+            "/tune_policy/supported_families",
+            "/tune_policy/control_field",
+            "/tune_policy/candidates",
+            "/tune_policy/unsupported_reason",
+            "/context_window_policy/supported",
+            "/context_window_policy/minimum",
+            "/context_window_policy/maximum",
+            "/context_window_policy/default",
+            "/context_window_policy/step",
+            "/context_window_policy/source",
+            "/context_window_policy/unit",
+            "/api_key_source",
+            "/ssd_session_cache",
+            "/ssd_session_cache_dir",
+            "/ssd_session_cache_max_size",
+            "/ssd_session_cache_min_prefix_tokens",
+            "/paged_kv_quantization",
+            "/ram_session_cache_policy",
+            "/ram_session_block_prefix_restore",
+            "/ram_session_cache_max_entries",
+            "/ram_session_cache_max_size",
+            "/ram_session_cache_per_session_max_size",
             $($extra),*
         ]
     };
@@ -89,6 +153,15 @@ const SETTINGS_APPLIED_KEYS: &[&str] = settings_keys!(
     "/applied/top_k",
     "/applied/prefill_chunk_tokens"
 );
+
+/// The objects whose keys must come in Python's order: the settings body
+/// (63 keys) and the snapshot's settings (54).
+const ORDERED: &[(&str, &str)] = &[
+    ("settings-get", ""),
+    ("settings-get-after", ""),
+    ("settings-read-only-echo", ""),
+    ("snapshot", "/settings"),
+];
 
 /// The info routes, compared by the JSON pointers clients read: each must be
 /// present in both answers with the same JSON type.
@@ -118,6 +191,11 @@ const KEYED: &[(&str, &[&str])] = &[
             "/startup/launch_id",
             "/startup/started_at",
             "/startup/model_id",
+            "/startup/model_controls/schema_version",
+            "/startup/model_controls/model_family",
+            "/startup/model_controls/draft_control/maximum",
+            "/startup/model_controls/reasoning/effort_levels",
+            "/startup/model_controls/context_window/maximum",
             "/chip",
             "/machine_model",
             "/unified_memory_bytes",
@@ -206,6 +284,10 @@ const KEYED: &[(&str, &[&str])] = &[
             "/session_bank",
             "/mem/ok",
             "/settings",
+            "/settings/managed_client_controls",
+            "/settings/model_controls/draft_control/maximum",
+            "/settings/context_window_policy/maximum",
+            "/settings/restart_required_settings/4",
             "/machine/chip",
             "/machine/machine_model",
             "/machine/unified_memory_bytes",
@@ -902,6 +984,21 @@ fn compare(case: &Case, answer: &Answer) -> Result<(), String> {
             answer.text.clone().map_or(Value::Null, Value::String),
         )
     };
+    if let Some((_, pointer)) = ORDERED.iter().find(|(name, _)| *name == case.name) {
+        let keys = |value: &Value| {
+            value
+                .pointer(pointer)
+                .and_then(Value::as_object)
+                .map(|object| object.keys().cloned().collect::<Vec<_>>())
+        };
+        if keys(&python) != keys(&rust) {
+            return Err(format!(
+                "{pointer}: keys differ in name or order: Python {:?} | Rust {:?}",
+                keys(&python),
+                keys(&rust)
+            ));
+        }
+    }
     if let Some((_, pointers)) = KEYED.iter().find(|(name, _)| *name == case.name) {
         for pointer in *pointers {
             let theirs = python

@@ -20,7 +20,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, header};
 use axum::response::{IntoResponse, Response};
 use mtplx_api::ApiError;
-use mtplx_api::settings::{LiveSettings, MUTABLE_KEYS, RESTART_REQUIRED_KEYS, validate_update};
+use mtplx_api::settings::{MUTABLE_KEYS, RESTART_REQUIRED_KEYS, validate_update};
 use mtplx_api::sse::SseFrame;
 use mtplx_engine::{EngineState, EngineStatus};
 use serde_json::{Map, Value, json};
@@ -331,7 +331,7 @@ pub(crate) fn chat_preview(body: &Value) -> String {
     }
 }
 
-fn generation_mode(state: &AppState) -> &'static str {
+pub(crate) fn generation_mode(state: &AppState) -> &'static str {
     let status = state.backend.status();
     if status.mtp_depth.is_some() {
         "mtp"
@@ -342,102 +342,10 @@ fn generation_mode(state: &AppState) -> &'static str {
     }
 }
 
-/// The settings record the snapshot carries: the live values, else the
-/// server's defaults.
-fn settings(state: &AppState) -> Value {
-    let status = state.backend.status();
-    let live = state.live_settings();
-    json!({
-        "generation_mode": live.generation_mode.as_deref().unwrap_or(generation_mode(state)),
-        "depth": live.depth.map_or(json!(status.mtp_depth), |d| json!(d)),
-        "temperature": live.temperature.map_or(json!(wide(state.defaults.temperature)), |t| json!(t)),
-        "top_p": live.top_p.map_or(json!(wide(state.defaults.top_p)), |p| json!(p)),
-        "top_k": live.top_k.map_or(json!(state.defaults.top_k), |k| json!(k)),
-        "max_response_tokens": live.max_response_tokens,
-        "enable_thinking": live.enable_thinking.unwrap_or(true),
-        "reasoning_parser": live.reasoning_parser.as_deref().unwrap_or("qwen4"),
-        "reasoning_effort": live.reasoning_effort.as_deref().unwrap_or(mtplx_pack::DEFAULT_EFFORT),
-        "managed_client_controls": state.managed_client_controls(),
-    })
-}
-
 /// An `f32` sampling value as the `f64` its shortest text names, so 0.95
 /// reads 0.95 and not 0.949999988079071.
 pub(crate) fn wide(value: f32) -> f64 {
     value.to_string().parse().unwrap_or(f64::from(value))
-}
-
-/// The effort the live settings resolve to on Qwen4's ladder.
-fn resolved_effort(live: &LiveSettings) -> &'static str {
-    let effort = live
-        .reasoning_effort
-        .as_deref()
-        .unwrap_or(mtplx_pack::DEFAULT_EFFORT);
-    mtplx_pack::resolve_effort(Some(effort), live.enable_thinking)
-        .map_or(mtplx_pack::DEFAULT_EFFORT, |resolved| resolved.level)
-}
-
-/// `GET /v1/mtplx/settings`'s body (Python's `_server_settings_payload`):
-/// the keys the clients read, each the live value or the server's default.
-fn settings_body(state: &AppState) -> Map<String, Value> {
-    let status = state.backend.status();
-    let live = state.live_settings();
-    let defaults = state.defaults;
-    let body = json!({
-        "ok": true,
-        "reasoning": live.reasoning.as_deref().unwrap_or("auto"),
-        "enable_thinking": live.enable_thinking.unwrap_or(true),
-        "reasoning_parser": live.reasoning_parser.as_deref().unwrap_or("qwen4"),
-        "generation_mode": live.generation_mode.as_deref().unwrap_or(generation_mode(state)),
-        "depth": live.depth.map_or_else(|| json!(status.mtp_depth.unwrap_or(1)), |d| json!(d)),
-        "model": state.model_id,
-        "depth_max": status.mtp_depth.unwrap_or(1),
-        "adaptive_policy": live.adaptive_policy.as_deref().unwrap_or("none"),
-        "adaptive_depth_supported": false,
-        "backend_id": "qwen3_next",
-        "architecture_id": "qwen3-next-mtp",
-        "model_family": "qwen4_moe",
-        "support_level": "rust_port",
-        "reasoning_policy": {
-            "supported": true,
-            "parser": "qwen4",
-            "display_name": "Qwen4 compact think tags",
-            "modes": ["auto", "on", "off"],
-            "default_mode": "auto",
-            "default": "auto",
-            "history_policy": "preserve_when_enabled",
-            "effort_levels": ["xhigh", "high", "low", "off"],
-            "default_effort": mtplx_pack::DEFAULT_EFFORT,
-        },
-        "sampling_defaults": {
-            "temperature": wide(defaults.temperature),
-            "top_p": wide(defaults.top_p),
-            "top_k": defaults.top_k,
-            "family_default_reason": "the pack's generation_config.json",
-        },
-        "temperature": live.temperature.map_or(json!(wide(defaults.temperature)), |t| json!(t)),
-        "top_p": live.top_p.map_or(json!(wide(defaults.top_p)), |p| json!(p)),
-        "top_k": live.top_k.map_or(json!(defaults.top_k), |k| json!(k)),
-        "presence_penalty": live.presence_penalty.unwrap_or(0.0),
-        "frequency_penalty": live.frequency_penalty.unwrap_or(0.0),
-        "max_response_tokens": live.max_response_tokens,
-        "stream_interval": live.stream_interval.unwrap_or(1),
-        "api_key_required": false,
-        "api_key_source": "none",
-        "reasoning_effort": live.reasoning_effort.as_deref().unwrap_or(mtplx_pack::DEFAULT_EFFORT),
-        "resolved_reasoning_effort": resolved_effort(&live),
-        "managed_client_controls": state.managed_client_controls(),
-        "draft_temperature": live.draft_temperature,
-        "draft_top_p": live.draft_top_p,
-        "draft_top_k": live.draft_top_k,
-        "prefill_chunk_tokens": live.prefill_chunk_tokens,
-        "prefill_chunk_tokens_default": 2048,
-        "restart_required_settings": ["model", "backend_id", "context_window"],
-    });
-    match body {
-        Value::Object(map) => map,
-        _ => Map::new(),
-    }
 }
 
 /// The engine-dependent refusals Python makes after coercion
@@ -485,7 +393,7 @@ fn engine_refusal(state: &AppState, updates: &[(String, Value)]) -> Option<ApiEr
 
 /// `GET /v1/mtplx/settings` (and `/mtplx/settings`).
 pub(crate) async fn settings_get(State(state): State<Arc<AppState>>) -> Json<Value> {
-    Json(Value::Object(settings_body(&state)))
+    Json(Value::Object(crate::settings_view::body(&state)))
 }
 
 /// `POST /v1/mtplx/settings` (and `/mtplx/settings`): validate a partial
@@ -519,7 +427,7 @@ pub(crate) async fn settings_post(
         Err(error) => return error_response(&error),
     };
     let applied = state.update_settings(&updates);
-    let mut answer = settings_body(&state);
+    let mut answer = crate::settings_view::body(&state);
     if !applied.is_empty() {
         answer.insert("applied".into(), Value::Object(applied));
     }
@@ -602,6 +510,7 @@ pub(crate) async fn health(State(state): State<Arc<AppState>>) -> Json<Value> {
             "model_id": state.model_id,
             "model_path": telemetry.model_path,
             "api_key_required": false,
+            "model_controls": crate::settings_view::model_controls(&state),
         }),
     );
     body.insert(
@@ -659,7 +568,7 @@ fn warmup_receipt(engine: &EngineStatus) -> Value {
 /// set, as in Python's receipt, and an unapplied one says why under
 /// `reason`. Before the engine has applied any it is Python's own fallback,
 /// `{"applied": false, "reason": "unavailable"}`.
-fn memory_caps_receipt(engine: &EngineStatus) -> Value {
+pub(crate) fn memory_caps_receipt(engine: &EngineStatus) -> Value {
     let Some(caps) = &engine.memory_caps else {
         return json!({"applied": false, "reason": "unavailable"});
     };
@@ -855,7 +764,7 @@ async fn snapshot(state: &AppState) -> Value {
         "sessions": sessions,
         "session_bank": session_bank,
         "mem": memory(state),
-        "settings": settings(state),
+        "settings": crate::settings_view::current(state),
         "machine": telemetry.machine,
         "thermal": null,
         "scheduler": state.backend.status().scheduler,

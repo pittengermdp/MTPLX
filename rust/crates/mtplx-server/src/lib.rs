@@ -25,6 +25,7 @@ pub mod origin;
 mod responses;
 mod retrieval;
 pub mod session;
+mod settings_view;
 
 pub use admin::{AdminFuture, NoSessionBank, SessionAdmin};
 pub use backend::{Backend, FakeBackend, Script};
@@ -75,6 +76,8 @@ pub struct AppState {
     sessions: Mutex<banking::Sessions>,
     /// The environment the client-controls gate reads.
     controls_env: client_controls::ControlsEnv,
+    /// What the settings record reads from the pack.
+    pack_facts: settings_view::PackFacts,
 }
 
 impl AppState {
@@ -173,6 +176,7 @@ impl AppState {
             banked,
             sessions: Mutex::new(banking::Sessions::default()),
             controls_env: client_controls::ControlsEnv::from_env(),
+            pack_facts: settings_view::PackFacts::read(pack),
         }))
     }
 

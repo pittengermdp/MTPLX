@@ -2933,11 +2933,25 @@ Quality pack's tokenizer (`MTPLX_PARITY_PACK` names another pack).
   futures, because the bank answers from the engine thread. With the bank on, `BankAdmin` gives
   Python's shapes with the simplifications listed under Results above. Without it, `NoSessionBank` gives
   Python's no-bank bodies, including `{enabled: false}` and `ssd_cache_disabled` for the SSD tier.
-- **Settings body:** the GET answers 34 top-level keys, the ones the clients read (Python answers 63), with
-  `depth_max` the depth the engine runs at, `support_level` `rust_port` and no `model_controls`,
-  `draft_control`, `kv_quant_policy`, `tune_policy` or `context_window_policy`, all optional in
-  the Swift app. Authentication (`Bearer`/`X-API-Key`, the non-localhost rule) is not built: the
-  server binds 127.0.0.1 and has no key.
+- **Settings body** (`settings_view.rs`, built after phase 6): the GET answers Python's 63 top-level keys in
+  Python's order. The snapshot's `settings` carries the same builder's 54 keys, and `/health`'s
+  `startup.model_controls` the same `model_controls`. Each value says what this server does:
+  - compute mode `lossless`;
+  - tool prompt mode `native`, with no hybrid tool contract, so `tool_contract_active` is false and
+    the policy version is `native_template_tools:rust:v1`;
+  - template profile `tokenizer`, with the hash of the pack's `chat_template.jinja` as Python's text mode
+    reads it;
+  - `depth_max` is the pack's `mtp_depth_max` (3 on the Qwen4 pack; Python's descriptor says 5);
+  - no quantized KV and no adaptive policy;
+  - the SSD tier and RAM limits come from the session bank's report;
+  - `ram_session_block_prefix_restore` is false, because inexact restores are opt-in per request;
+  - `ssd_session_cache_min_prefix_tokens` is 0, because no prompt is skipped for length;
+  - `profile_digest` hashes the Rust engine's own profile, so it never equals a Python digest;
+  - `support_level` stays `rust_port`.
+
+  The contract test checks every key's type and the key order against the recorded Python answers.
+  Authentication (`Bearer`/`X-API-Key`, the non-localhost rule) is not built: the server binds 127.0.0.1
+  and has no key, so `api_key_required` is false.
 - **Client controls** (`client_controls.rs`, built after phase 6): requests are gated as Python's
   `_client_controls_allowed` and `_client_thinking_controls_allowed` gate them. The client hint
   comes from `X-MTPLX-Client`, `X-Client-Name`, `metadata.client` or `metadata.client_label`, then the
