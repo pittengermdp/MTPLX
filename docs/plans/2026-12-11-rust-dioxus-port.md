@@ -514,6 +514,24 @@ own switch.
        row).
      - The NAX check is glue's `mtplx_mlx::tensor_units()` (MLX 0.32.2's
        `is_nax_available`, plus `MTPLX_FORCE_GPU_FAMILY_FALLBACK`), shared with QSA.
+   - **Merge** (2026-12-13). The lanes merged into `feat/rust-dioxus-port` as `2d3fad86`,
+     after item 10's MoE split. The same MP-M5 window covered both; the rest of it is in
+     item 10's merge record.
+     - With `stock.env` (both lanes off), all 6,360 GDN layer calls were stock, and every
+       case matched Python's stock.
+     - Long parity ran three lane arms on top of `stock.env`, each against a Python
+       reference with its lanes on:
+       - The shipped default, WY-NAX alone (`MTPLX_QWEN4_GDN_WY_NAX=1`, `wide` at 0),
+         ran only the three ledger cases against `py-lanes.json`: 3 of 3 identical, with
+         510 WY-NAX calls and no `wide` call. Python has no arm with WY-NAX alone, since
+         its `wide` switch gates the whole dispatch. On these cases, though, `wide` never
+         serves: their tails are 35, 32 and 49 rows. So there Python's lanes arm is the
+         WY-NAX-only arm. The three cases with a 128–255-row chunk need `wide`, so they
+         are compared with both lanes on.
+       - Both lanes on (`gdn-recurrence.env`) ran all six cases: 6 of 6 identical, with
+         90 `wide` and 630 WY-NAX calls, and no fallback.
+       - Item 7's QSA lanes (`qsa-lanes.env`) ran against their own reference: 3 of 3
+         identical.
 3. **PLE prefetch.** One `madvise(MADV_WILLNEED)` per prefill chunk, issued a chunk
    ahead, plus a one-step-ahead prefetch at decode. Cold rows go from 0.33 to 0.06 ms per
    token on M5, and from 4.0 to 0.18 ms on M2.
@@ -1041,6 +1059,19 @@ own switch.
         -D warnings -D clippy::pedantic` are clean; `cargo test --workspace` gives 330
         passed, 1 ignored. The raw rounds, scripts and aggregation are in the shared notes
         folder, under `moe-split-timing/`.
+      - **Merge** (2026-12-13). The split merged into `feat/rust-dioxus-port` as
+        `a4407c18`, and items 1 and 2's GDN lanes merged right after it (`2d3fad86`).
+        One MP-M5 window, beside production, covered both: 14:16–14:20, lock released
+        14:19:57, lowest free 34.7 GiB. Load was 5.2–7.6, so it is not a timing.
+        - 343 tests passed, 1 ignored.
+        - Every parity run logged `exact glue: hc gdn attn moe-renorm`. With
+          `stock.env` the long, short, MTP3 (40.0%) and block-8 (24.7%) cases were
+          identical to Python's stock.
+        - Concurrency (one-token, MTP3, and the session bank) gave every request its
+          solo tokens.
+        - The four streamed 22.5K runs finished, first token 5.9–6.0 s cold and
+          0.04–0.06 s warm.
+        - The live contract matched 30 of 30, and admin passed 7 of 7.
     - Follow-ups:
       - Allow unguarded joins up to 8 rows on M5, where the probe found them exact.
       - When the mlx-rs pin reaches `553f4adc`, `tensor_unit_hardware` calls
