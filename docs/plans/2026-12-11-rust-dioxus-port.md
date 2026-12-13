@@ -1478,6 +1478,60 @@ greedy tokens.
     - Recommendation: the proposed gate. It is measured where users are served,
       against a floor any exact change meets, and the plan's gate fails a more exact
       oracle.
+- **Time to first token.** `ttft.py` over HTTP, three rounds each, medians in seconds,
+  16 tokens; the port's `serve` at 0bdc84d7 against Python's server, both with a 48 GiB
+  memory limit, the wired limit unset (each engine clamps it to the memory limit) and
+  keepalive off; Quality pack; load 3.8 to 5.3:
+
+  | Prompt | Oracle | Lanes | Python |
+  |---|---|---|---|
+  | 61 tokens | 0.117 | 0.118 | 0.120 |
+  | 8,249 tokens | 2.608 | 2.509 | 1.530 |
+  | 8,249 tokens, repeated | 2.550 | 2.453 | 1.468 |
+  | 22,586 tokens | 8.211 | 6.989 | 4.044 |
+  | 22,586 tokens, repeated | 8.267 | 7.076 | 4.202 |
+
+  - The lanes take 1.19 to 1.22 s off the 22.5K prompt, 29% of the gap to Python
+    (the trace's estimate was 1.3 s), and 0.10 s off 8K.
+  - The oracle's and the lanes' outputs are identical at every length.
+  - Decode does not move: 16.4 ms a token at 22.5K on both (Python 9.1 to 11.3).
+- **The 22.5K prefill by layer kind** (22,577 tokens, two reps each; the split's
+  per-module syncs add about 0.9 s to the port's total).
+  - The port, in 2,048-row chunks:
+
+    | Seconds | Lanes | Oracle |
+    |---|---|---|
+    | Prefill, unsplit | 6.78 to 6.88 | 8.16 to 8.19 |
+    | Full attention (QSA) | 0.94 to 0.99 | 2.35 to 2.41 |
+    | GDN | 2.26 to 2.35 | 2.37 to 2.42 |
+    | MoE | 2.94 to 3.02 | 3.05 to 3.09 |
+    | Hyper-connections | 1.43 to 1.46 | 1.48 to 1.49 |
+    | PLE | 0.09 to 0.10 | 0.10 to 0.11 |
+
+    The lanes cut full attention by 1.4 s and change nothing else.
+  - Python's split harness does not reproduce its server. It prefills the prompt in
+    7.35 to 7.47 s at 2,048-row chunks and 6.62 to 7.08 s at 4,096, against the server's
+    4.04 s to the first token. The harness ran without compile. Its full attention cost
+    what the stock arm's does (2.28 to 2.46 s; 0.22 s a layer in the trace above, against
+    0.11 on the lane), so its lane most likely did not run, and it may miss more. It did
+    run the product profiles' `SUSTAINED_PREFILL_ENV` (`MTPLX_SUSTAINED_PREFILL=1`), so
+    it chunked as production does; without that, Python prefills the prompt in one
+    forward. Its per-kind times compare two harnesses, not the port against the server,
+    and are not used here.
+  - Where the remaining 2.95 s between the port's lanes (6.99 s) and Python's server
+    (4.04 s) goes is open. It needs a trace of the server's own 22.5K prefill: a Metal
+    System Trace as item 13 took, or the split run with the server's whole profile
+    (compile on, the lane engaged and confirmed by its counters).
+- **Head-of-line.** `latency.py` against the port's `serve` with the lanes, medians of
+  five, a 16-token short request, the wired limit 1 byte and keepalive off. Phase 3b's
+  column ran with the default wiring, so the comparison favours phase 3b:
+
+  | | Lanes | Phase 3b |
+  |---|---|---|
+  | During a 22.5K prefill: first token | 541 ms | 667 ms |
+  | During a 22.5K prefill: short request done | 6,036 ms | 7,479 ms |
+  | The long prompt's first token | 6,046 ms | 7,400 ms |
+  | Alone: first token | 31 ms | 93 ms |
 
 ## 5e. Phase 4 design
 
