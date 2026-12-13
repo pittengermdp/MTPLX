@@ -713,6 +713,23 @@ own switch.
       clippy::pedantic` are clean. Nursery flags nothing on the changed lines; the 256
       nursery warnings elsewhere in the workspace were there before and are left.
       `cargo test --workspace`: 266 passed at `1ca8575c` (265 at `edf01d34`).
+    - On its merge into `feat/rust-dioxus-port` (`99846ac4`, then row-stable's medians as
+      `c58b38d7` and item 7's lanes as `d863c3af`; MP-M5, Quality pack, 2026-12-13
+      07:58–08:01, production idle, one test copy, `MTPLX_GPU_KEEPALIVE=0
+      MTPLX_WIRED_LIMIT_BYTES=1`, the engine-handle runs also with
+      `MTPLX_MEMORY_LIMIT_BYTES=56000000000`):
+      - fmt, pedantic clippy and 327 workspace tests pass (1 ignored);
+      - `tools/parity/stock.env` sets no glue switch, and each parity run logged `exact
+        glue: hc gdn attn`. With it sourced, parity is identical to Python's stock on the
+        long cases and the short ones in one-token, MTP3 (acceptance 40.0%) and block-8
+        (24.7%) decoding;
+      - with the shipped defaults (glue and item 7's lanes on), concurrency on the full
+        mixed set, 22.5K included, gave every request its solo tokens in one-token and
+        MTP3 decoding and with the session bank;
+      - a streamed 22.5K-token chat completed in all six runs (first token 6.1–6.9 s
+        cold and 0.05–0.07 s on the bank's warm repeat, at a load average of 8.8–10.6,
+        so not a timing);
+      - the live contract matched 30 of 30 and the admin check passed 7 of 7.
 11. **`quantized_matmul` at 6–12 rows padded to 16** (study row 14). At those widths M5
     runs a slow batched-qmv path: the vocabulary projection at 8 rows went from 1.95 to
     1.47 ms, and the `in_proj` concat at 9–12 rows 40–70 µs faster. It is class C (qmm
@@ -1868,6 +1885,14 @@ greedy tokens.
   | During a 22.5K prefill: short request done | 6,036 ms | 7,479 ms |
   | The long prompt's first token | 6,046 ms | 7,400 ms |
   | Alone: first token | 31 ms | 93 ms |
+
+- **Merge.** On its merge into `feat/rust-dioxus-port` (`d863c3af`, after item 10's glue;
+  the window and conditions are in item 10's record), the lanes passed both parity arms.
+  With `stock.env` sourced (both lane switches 0), the long cases are identical to
+  Python's stock. With `qsa-lanes.env` on top, they match Python's lane reference
+  (`stock.env` then `qsa-lanes.env`, whose tokens differ from stock at 8K and 22.5K),
+  3 of 3. Concurrency, six streamed 22.5K chats and the live contract passed with the
+  lanes on by default.
 
 ## 5e. Phase 4 design
 
