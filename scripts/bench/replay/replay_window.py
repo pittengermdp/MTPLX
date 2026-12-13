@@ -45,9 +45,12 @@ Gates and guard:
   or under 15%: `prod_watch.py`'s state file), then 60 s of quiet: GPU under 40%,
   MTPLX's memory reader at level 1 with at least 4 GiB above its shed floor, no other
   model copy or benchmark running (a shell that only names one, such as another session's
-  window script waiting for the lock, does not count), and no compiler, build tool or
-  cargo command (`compiling()`).
+  window script waiting for the lock, does not count), no compiler, build tool or cargo
+  command (`compiling()`), and a one-minute load average of at most `--max-load` (8, the
+  rule the other phase 5 harnesses share).
 - Before each request: GPU under 40% (waits up to 60 s, then records it and goes on).
+- After a unit: a request that ran above `--max-load` voids the unit, so it runs again in a
+  later window instead of pooling with rounds timed at a lower load.
 - While a unit runs: any new production event, or under 25% free memory, unloads the copy at
   once; the unit is void and runs again in a later window.
 
@@ -251,7 +254,7 @@ def check_lock(owner: str) -> None:
         raise SystemExit(f"not holding {LOCK} as {owner!r}: stop")
 
 
-def wait_window(state_dir: Path, owner: str, mine: set[int], log) -> dict:
+def wait_window(state_dir: Path, owner: str, mine: set[int], log, max_load: float) -> dict:
     """Production idle 10 min, then 60 s of quiet; returns the readings at the start."""
     quiet_since = None
     while True:
@@ -263,15 +266,17 @@ def wait_window(state_dir: Path, owner: str, mine: set[int], log) -> dict:
         gpu = gpu_util()
         mem = memory_gate()
         other = foreign_busy(mine) or compiling()
+        load = round(os.getloadavg()[0], 2)
         ok = (idle >= 600 and gpu is not None and gpu < 40 and mem.get("level") == 1
-              and mem.get("above_shed_gib", 0) >= 4 and other is None)
+              and mem.get("above_shed_gib", 0) >= 4 and other is None and load <= max_load)
         if ok:
             quiet_since = quiet_since or time.time()
             if time.time() - quiet_since >= 60:
-                return {"prod_idle_s": round(idle), "gpu": gpu, **mem}
+                return {"prod_idle_s": round(idle), "gpu": gpu, "load1": load, **mem}
         else:
             quiet_since = None
-            log(f"waiting: production idle {idle:.0f} s, gpu {gpu}, mem {mem}, other {other}")
+            log(f"waiting: production idle {idle:.0f} s, gpu {gpu}, load {load}, mem {mem}, "
+                f"other {other}")
         time.sleep(10)
 
 
@@ -549,6 +554,10 @@ def run_unit(name: str, unit: dict, rnd: int, args, texts, state_dir, mine, log,
         if server.abort:
             raise RuntimeError(server.abort)
         status = "done"
+        high = max((r["load1"] for r in rows), default=0.0)
+        if high > args.max_load:
+            status = f"void: load {high} over {args.max_load}"
+            log(f"{name} round {rnd} {status}")
     except (RuntimeError, TimeoutError, OSError, http.client.HTTPException) as error:
         time.sleep(3)  # the guard's poll is 2 s: let a trip that closed the stream report
         status = f"void: {server.abort or error}"
@@ -588,6 +597,8 @@ def main() -> int:
     parser.add_argument("--rust-rowstable", type=Path, required=True)
     parser.add_argument("--units", default="", help="comma-separated subset")
     parser.add_argument("--rounds", type=int, default=3)
+    parser.add_argument("--max-load", type=float, default=8.0,
+                        help="highest one-minute load average a unit may start or run at")
     parser.add_argument("--port", type=int, default=8013)
     parser.add_argument("--short-tokens", type=int, default=256)
     parser.add_argument("--long-tokens", type=int, default=256)
@@ -630,7 +641,7 @@ def main() -> int:
             if args.max_minutes and time.time() - began > args.max_minutes * 60:
                 log("time box reached: stop")
                 return 0
-            seen = wait_window(args.state, args.owner, mine, log)
+            seen = wait_window(args.state, args.owner, mine, log, args.max_load)
             log(f"start {name} round {rnd}: {seen}")
             trace_dir = None
             if args.trace:

@@ -79,7 +79,9 @@
     "eval": 1.372,
     "async_eval:wait": 1.354,
     "build:wait": 0.006
-   }
+   },
+   "load1": 18.95,
+   "load_ok": false
   },
   {
    "unit": "rs_mtp3",
@@ -160,7 +162,9 @@
     "eval": 1.724,
     "async_eval:wait": 1.194,
     "build:wait": 0.005
-   }
+   },
+   "load1": 19.04,
+   "load_ok": false
   },
   {
    "unit": "rs_mtp3",
@@ -237,7 +241,9 @@
     "eval": 1.669,
     "async_eval:wait": 0.922,
     "build:wait": 0.025
-   }
+   },
+   "load1": 19.19,
+   "load_ok": false
   },
   {
    "unit": "rs_mtp3",
@@ -318,7 +324,9 @@
     "eval": 1.888,
     "async_eval:wait": 1.04,
     "build:wait": 0.005
-   }
+   },
+   "load1": 20.14,
+   "load_ok": false
   }
  ],
  "rs_block8": [
@@ -400,7 +408,9 @@
     "trace_overhead": 5.937,
     "eval:wait": 3.528,
     "eval": 1.192
-   }
+   },
+   "load1": 8.71,
+   "load_ok": false
   },
   {
    "unit": "rs_block8",
@@ -481,7 +491,9 @@
     "async_eval:wait": 4.232,
     "eval": 1.384,
     "build:wait": 0.01
-   }
+   },
+   "load1": 8.41,
+   "load_ok": false
   },
   {
    "unit": "rs_block8",
@@ -562,7 +574,9 @@
     "eval:wait": 4.632,
     "eval": 1.793,
     "build:wait": 0.005
-   }
+   },
+   "load1": 7.98,
+   "load_ok": true
   },
   {
    "unit": "rs_block8",
@@ -643,7 +657,9 @@
     "async_eval:wait": 3.113,
     "eval": 2.148,
     "build:wait": 0.02
-   }
+   },
+   "load1": 7.9,
+   "load_ok": true
   }
  ],
  "rs_ar": [
@@ -726,7 +742,9 @@
     "async_eval:wait": 0.6,
     "eval": 0.004,
     "build:wait": 0.001
-   }
+   },
+   "load1": 4.99,
+   "load_ok": true
   },
   {
    "unit": "rs_ar",
@@ -805,7 +823,9 @@
     "build": 2.208,
     "eval:wait": 1.23,
     "async_eval:wait": 0.63
-   }
+   },
+   "load1": 4.99,
+   "load_ok": true
   },
   {
    "unit": "rs_ar",
@@ -886,7 +906,9 @@
     "async_eval:wait": 0.538,
     "build:wait": 0.006,
     "eval": 0.004
-   }
+   },
+   "load1": 4.83,
+   "load_ok": true
   }
  ],
  "py_on_mtp": [
@@ -956,7 +978,9 @@
     "gaps_ge_1ms": 3.16,
     "gaps_ge_1ms_per_step": 1.02,
     "command_buffers": 12.6
-   }
+   },
+   "load1": 5.05,
+   "load_ok": true
   },
   {
    "unit": "py_on_mtp",
@@ -1028,7 +1052,9 @@
     "gaps_ge_1ms": 7.56,
     "gaps_ge_1ms_per_step": 1.71,
     "command_buffers": 39.6
-   }
+   },
+   "load1": 5.05,
+   "load_ok": true
   },
   {
    "unit": "py_on_mtp",
@@ -1096,7 +1122,9 @@
     "gaps_ge_1ms": 3.57,
     "gaps_ge_1ms_per_step": 1.01,
     "command_buffers": 16.6
-   }
+   },
+   "load1": 4.96,
+   "load_ok": true
   },
   {
    "unit": "py_on_mtp",
@@ -1160,7 +1188,9 @@
     "gaps_ge_1ms": 3.556,
     "gaps_ge_1ms_per_step": 1.01,
     "command_buffers": 16.6
-   }
+   },
+   "load1": 4.96,
+   "load_ok": true
   },
   {
    "unit": "py_on_mtp",
@@ -1228,7 +1258,9 @@
     "gaps_ge_1ms": 7.126,
     "gaps_ge_1ms_per_step": 1.6,
     "command_buffers": 42.6
-   }
+   },
+   "load1": 4.81,
+   "load_ok": true
   },
   {
    "unit": "py_on_mtp",
@@ -1296,7 +1328,9 @@
     "gaps_ge_1ms": 3.017,
     "gaps_ge_1ms_per_step": 1.96,
     "command_buffers": 37.6
-   }
+   },
+   "load1": 4.81,
+   "load_ok": true
   }
  ],
  "py_off_mtp": [
@@ -1362,7 +1396,9 @@
     "gaps_ge_1ms": 3.179,
     "gaps_ge_1ms_per_step": 1.01,
     "command_buffers": 12.6
-   }
+   },
+   "load1": 5.65,
+   "load_ok": true
   },
   {
    "unit": "py_off_mtp",
@@ -1430,7 +1466,9 @@
     "gaps_ge_1ms": 2.836,
     "gaps_ge_1ms_per_step": 1.67,
     "command_buffers": 20.4
-   }
+   },
+   "load1": 5.59,
+   "load_ok": true
   },
   {
    "unit": "py_off_mtp",
@@ -1498,7 +1536,9 @@
     "gaps_ge_1ms": 3.634,
     "gaps_ge_1ms_per_step": 1.01,
     "command_buffers": 16.6
-   }
+   },
+   "load1": 5.59,
+   "load_ok": true
   },
   {
    "unit": "py_off_mtp",
@@ -1566,7 +1606,9 @@
     "gaps_ge_1ms": 3.642,
     "gaps_ge_1ms_per_step": 1.01,
     "command_buffers": 16.6
-   }
+   },
+   "load1": 5.55,
+   "load_ok": true
   },
   {
    "unit": "py_off_mtp",
@@ -1630,7 +1672,9 @@
     "gaps_ge_1ms": 3.395,
     "gaps_ge_1ms_per_step": 1.77,
     "command_buffers": 21.1
-   }
+   },
+   "load1": 5.5,
+   "load_ok": true
   },
   {
    "unit": "py_off_mtp",
@@ -1698,7 +1742,9 @@
     "gaps_ge_1ms": 2.555,
     "gaps_ge_1ms_per_step": 1.57,
     "command_buffers": 20.5
-   }
+   },
+   "load1": 5.5,
+   "load_ok": true
   }
  ],
  "py_on_block": [
@@ -1768,7 +1814,9 @@
     "gaps_ge_1ms": 3.079,
     "gaps_ge_1ms_per_step": 0.39,
     "command_buffers": 45.8
-   }
+   },
+   "load1": 7.74,
+   "load_ok": true
   },
   {
    "unit": "py_on_block",
@@ -1840,7 +1888,9 @@
     "gaps_ge_1ms": 2.831,
     "gaps_ge_1ms_per_step": 0.41,
     "command_buffers": 47.2
-   }
+   },
+   "load1": 7.74,
+   "load_ok": true
   },
   {
    "unit": "py_on_block",
@@ -1908,7 +1958,9 @@
     "gaps_ge_1ms": 0.691,
     "gaps_ge_1ms_per_step": 0.19,
     "command_buffers": 44.9
-   }
+   },
+   "load1": 7.36,
+   "load_ok": true
   },
   {
    "unit": "py_on_block",
@@ -1972,7 +2024,9 @@
     "gaps_ge_1ms": 0.692,
     "gaps_ge_1ms_per_step": 0.19,
     "command_buffers": 43.9
-   }
+   },
+   "load1": 7.36,
+   "load_ok": true
   }
  ],
  "py_off_block": [
@@ -2038,7 +2092,9 @@
     "gaps_ge_1ms": 2.493,
     "gaps_ge_1ms_per_step": 1.07,
     "command_buffers": 27.5
-   }
+   },
+   "load1": 5.57,
+   "load_ok": true
   },
   {
    "unit": "py_off_block",
@@ -2110,7 +2166,9 @@
     "gaps_ge_1ms": 3.292,
     "gaps_ge_1ms_per_step": 1.15,
     "command_buffers": 19.8
-   }
+   },
+   "load1": 5.57,
+   "load_ok": true
   },
   {
    "unit": "py_off_block",
@@ -2178,7 +2236,9 @@
     "gaps_ge_1ms": 2.304,
     "gaps_ge_1ms_per_step": 1.13,
     "command_buffers": 29.8
-   }
+   },
+   "load1": 5.69,
+   "load_ok": true
   },
   {
    "unit": "py_off_block",
@@ -2246,7 +2306,9 @@
     "gaps_ge_1ms": 2.464,
     "gaps_ge_1ms_per_step": 1.12,
     "command_buffers": 29.8
-   }
+   },
+   "load1": 5.69,
+   "load_ok": true
   }
  ]
 }
