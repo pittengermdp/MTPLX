@@ -383,10 +383,11 @@ impl Model {
         (trunk, full, head)
     }
 
-    /// Check the GDN recurrence lanes the switches and the GPU allow for this
-    /// trunk's geometry before the first request, as Python's prefill warm-up
-    /// checks the chunked-WY lane at load ([`crate::recurrence::warm_up`]).
-    /// Returns the verdicts made; the lanes serve only geometries that passed.
+    /// Check the chunked-WY recurrence lane for this trunk's geometry before
+    /// the first request, as Python's prefill warm-up does
+    /// ([`crate::recurrence::warm_up`]); `wide` is checked on its first
+    /// eligible forward. Returns the verdicts made; a lane serves only
+    /// geometries that passed.
     ///
     /// # Errors
     ///

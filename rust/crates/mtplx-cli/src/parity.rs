@@ -369,7 +369,7 @@ pub fn run(args: &ParityArgs) -> Result<()> {
     }
     let lanes = mtplx_engine::recurrence_stats();
     eprintln!(
-        "GDN recurrence forwards: stock {}, wide {}, WY-NAX {} (fallbacks: wide {}, WY-NAX {})",
+        "GDN recurrence layer calls: stock {}, wide {}, WY-NAX {} (fallbacks: wide {}, WY-NAX {})",
         lanes.stock.calls,
         lanes.wide.calls,
         lanes.wy_nax.calls,

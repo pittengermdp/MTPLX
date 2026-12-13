@@ -220,9 +220,9 @@ impl Engine {
         // Decode steps and verifies ask for their table rows before the
         // forward gathers them; `MTPLX_QWEN4_PLE_DECODE_PREFETCH=0` turns it off.
         model.set_decode_prefetch(switch_on("MTPLX_QWEN4_PLE_DECODE_PREFETCH"));
-        // The GDN recurrence lanes' first-use checks, at load rather than in
-        // the first long prompt's time to first token, as Python's prefill
-        // warm-up runs them. A failed check, or a warm-up that cannot run,
+        // The chunked-WY recurrence lane's first-use check, at load rather
+        // than in the first long prompt's time to first token, as Python's
+        // prefill warm-up runs it (`wide` is checked on its first forward). A failed check, or a warm-up that cannot run,
         // leaves the stock kernel serving; it does not fail the load.
         match model.warm_recurrence() {
             Ok(verdicts) => {

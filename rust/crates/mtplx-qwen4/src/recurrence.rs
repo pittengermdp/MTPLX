@@ -18,8 +18,8 @@
 //! outputs, `wide` by about 2e-5. As in Python, the first forward of each
 //! geometry runs the lane and the stock kernel over its first 128 rows and
 //! compares; a lane that fails to build or exceeds Python's bounds leaves that
-//! geometry on the stock kernel for the process. [`warm_up`] makes those checks
-//! at load, as Python's prefill warm-up does for WY-NAX.
+//! geometry on the stock kernel for the process. [`warm_up`] makes WY-NAX's check
+//! at load, as Python's prefill warm-up does.
 //!
 //! `MTPLX_QWEN4_GDN_WY_NAX=0` and `MTPLX_QWEN4_GDN_WIDE=0` turn a lane off
 //! (each only its own, where Python's `wide` switch also takes WY-NAX away);
@@ -147,7 +147,7 @@ pub(crate) fn run(step: &Step<'_>, prefill: bool) -> Result<(Array, Array)> {
         Allowed::NONE
     };
     for lane in candidates(rows, prefill, allowed) {
-        if let Some(out) = serve(lane, step)? {
+        if let Some(out) = serve(lane, step) {
             count(lane, |stats| &mut stats.calls);
             return Ok(out);
         }
@@ -370,13 +370,16 @@ pub fn verdicts() -> Vec<Verdict> {
 
 /// Run `lane` over the whole step if its geometry has passed (checking it
 /// first if it is new); `None` when it does not apply or has failed.
-fn serve(lane: Lane, step: &Step<'_>) -> Result<Option<(Array, Array)>> {
+fn serve(lane: Lane, step: &Step<'_>) -> Option<(Array, Array)> {
     let log_g = match lane {
-        Lane::WyNax => Some(mtplx_mlx::gated_delta_log_g(
-            step.a_log,
-            step.decay_logits,
-            step.dt_bias,
-        )?),
+        Lane::WyNax => {
+            let Ok(log_g) =
+                mtplx_mlx::gated_delta_log_g(step.a_log, step.decay_logits, step.dt_bias)
+            else {
+                return None;
+            };
+            Some(log_g)
+        }
         Lane::Wide => None,
     };
     let x = LaneInputs {
@@ -387,16 +390,29 @@ fn serve(lane: Lane, step: &Step<'_>) -> Result<Option<(Array, Array)>> {
         gate: log_g.as_ref().unwrap_or(step.decay),
         state: step.state,
     };
-    let Some(key) = key_of(lane, &x) else {
-        return Ok(None);
-    };
+    let key = key_of(lane, &x)?;
     let known = VERDICTS.with_borrow(|verdicts| verdicts.get(&key).map(|v| v.passed));
     let passed = known.unwrap_or_else(|| check(key, &x).passed);
     if !passed {
         count(lane, |stats| &mut stats.fallbacks);
-        return Ok(None);
+        return None;
     }
-    Ok(Some(launch(lane, &x)?))
+    match launch(lane, &x) {
+        Ok(out) => Some(out),
+        Err(error) => {
+            // A launch that fails after a passed check turns the lane off for
+            // this geometry, as a failed check would, and the forward goes on.
+            VERDICTS.with_borrow_mut(|verdicts| {
+                if let Some(verdict) = verdicts.get_mut(&key) {
+                    verdict.passed = false;
+                    verdict.reason = Some(format!("launch failed: {error}"));
+                }
+            });
+            count(lane, |stats| &mut stats.check_failures);
+            count(lane, |stats| &mut stats.fallbacks);
+            None
+        }
+    }
 }
 
 /// The arrays a lane's launch reads; `gate` is log-space for WY-NAX and
@@ -580,50 +596,37 @@ fn python_dtype(dtype: Dtype) -> String {
     format!("mlx.core.{name}")
 }
 
-/// The first-use check of every lane allowed, made before the first request.
+/// The chunked-WY lane's first-use check, made before the first request.
 ///
-/// It runs each lane the switches and the GPU allow for `geometry` and
-/// `dtype` activations on a 128-row canary: Python's `warmup_chunked_wy_nax`
-/// (log-space float32 gates, beta in the activations' type), and the same for
-/// `wide`, which Python checks on its first forward instead. Geometries already
-/// checked are skipped. Returns the verdicts made.
+/// It is Python's `warmup_chunked_wy_nax`, on a 128-row canary of `geometry`
+/// and `dtype` activations (log-space float32 gates, beta in the activations'
+/// type). `wide` is checked on its first eligible forward instead, on that
+/// forward's rows, as Python checks it. Returns the verdict made, if any: none
+/// when the lane is off or the geometry was checked already.
 ///
 /// # Errors
 ///
 /// Fails when MLX cannot draw the canary.
 pub fn warm_up(geometry: Geometry, dtype: Dtype) -> Result<Vec<Verdict>> {
-    let allowed = Allowed::from_env();
-    let lanes: Vec<Lane> = [Lane::WyNax, Lane::Wide]
-        .into_iter()
-        .filter(|&lane| allowed.allows(lane))
-        .collect();
-    if lanes.is_empty() {
+    if !Allowed::from_env().wy_nax {
         return Ok(Vec::new());
     }
     let canary = Canary::draw(geometry, dtype)?;
-    let decay = canary.log_g.exp()?;
-    let mut made = Vec::new();
-    for lane in lanes {
-        let x = LaneInputs {
-            queries: &canary.queries,
-            keys: &canary.keys,
-            values: &canary.values,
-            beta: &canary.beta,
-            gate: match lane {
-                Lane::WyNax => &canary.log_g,
-                Lane::Wide => &decay,
-            },
-            state: &canary.state,
-        };
-        let Some(key) = key_of(lane, &x) else {
-            continue;
-        };
-        if VERDICTS.with_borrow(|verdicts| verdicts.contains_key(&key)) {
-            continue;
-        }
-        made.push(check(key, &x));
+    let x = LaneInputs {
+        queries: &canary.queries,
+        keys: &canary.keys,
+        values: &canary.values,
+        beta: &canary.beta,
+        gate: &canary.log_g,
+        state: &canary.state,
+    };
+    let Some(key) = key_of(Lane::WyNax, &x) else {
+        return Ok(Vec::new());
+    };
+    if VERDICTS.with_borrow(|verdicts| verdicts.contains_key(&key)) {
+        return Ok(Vec::new());
     }
-    Ok(made)
+    Ok(vec![check(key, &x)])
 }
 
 /// Python's warm-up canary: 128 rows of scaled normal queries and keys,
@@ -1290,9 +1293,10 @@ mod tests {
         }
         let verdicts = warm_up(QWEN4, Dtype::Bfloat16)?;
         let allowed = Allowed::from_env();
-        let expected = usize::from(allowed.wy_nax) + usize::from(allowed.wide);
+        let expected = usize::from(allowed.wy_nax);
         assert_eq!(verdicts.len(), expected, "{verdicts:?}");
         for verdict in &verdicts {
+            assert_eq!(verdict.lane, Lane::WyNax);
             assert!(verdict.passed, "{verdict}");
             assert_eq!(verdict.rows, 128);
         }

@@ -311,8 +311,9 @@ python3 rust/tools/parity/compare_kl.py --stock "$O/rs-stock.json" --candidate "
 
 No standard case reaches `wide` with 2,048-row chunks (the short cases have
 bodies under 128 rows and the long cases' chunks are 2,048 or more): the gate
-adds cases whose body or last chunk has 128 to 255 rows. At load the engine
-logs each lane's first-use check in Python's words, for example
+adds cases whose body or last chunk has 128 to 255 rows. Each lane's
+first-use check is logged in Python's words (WY-NAX's at load, `wide`'s on its
+first forward), for example
 `[gdn-chunked-wy-nax] on for ('mlx.core.bfloat16', ...): first 128 rows within
 1.2e-03 RMS (outputs) and 3.5e-04 (state) of the stock kernel`.
 
