@@ -202,8 +202,8 @@ impl Engine {
     pub fn load_with(pack: &Path, tokenizer: Arc<Tokenizer>) -> Result<Self> {
         // The exact decode fusions (`MTPLX_QWEN4_EXACT_HC_GLUE`, `_GDN_GLUE`,
         // `_ATTN_GLUE`, `_MOE_GLUE`): a set switch turns its group on or off;
-        // unset, a group is on where it was measured exact (an M5-class GPU
-        // and bf16 weights).
+        // unset, a group is on where it was measured exact and faster (an
+        // M5-class GPU and bf16 weights; not the expert group).
         let (mut model, report) = Model::load_with(pack, |dtype| {
             Fusion::EVERY
                 .iter()

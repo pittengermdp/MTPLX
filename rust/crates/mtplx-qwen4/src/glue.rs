@@ -23,9 +23,9 @@
 //!   bf16 and f32 carry exactly; it is not used for an fp16 pack (subnormals).
 //!
 //! Each fusion group ([`Fusion`]) has its own switch, read once at load into a
-//! [`Glue`]. A group whose switch is unset is on only where its identity was
-//! measured: a GPU with tensor units (M5 class) and bf16 weights
-//! ([`Glue::measured`]).
+//! [`Glue`]. A group whose switch is unset is on only where it was measured
+//! exact and faster: a GPU with tensor units (M5 class) and bf16 weights, and
+//! not the expert group, which is exact but slower there ([`Glue::measured`]).
 
 use std::fmt;
 
@@ -108,7 +108,7 @@ pub struct Glue {
 }
 
 impl Glue {
-    /// Every fusion on: the default on an M5-class GPU with bf16 weights.
+    /// Every fusion on.
     pub const ALL: Self = Self { on: [true; 4] };
 
     /// Every fusion off: the stock path.
@@ -129,9 +129,14 @@ impl Glue {
 }
 
 impl Glue {
-    /// The fusions measured bit-identical for weights of `dtype` on this Mac,
-    /// each group's default: all of them on a GPU with tensor units (M5
-    /// class) and bf16 weights, none elsewhere.
+    /// The fusions measured bit-identical and faster for weights of `dtype`
+    /// on this Mac, each group's default: on a GPU with tensor units (M5
+    /// class) and bf16 weights every group but the experts', none elsewhere.
+    ///
+    /// The expert group is exact there too, but slower: on an M5 with the
+    /// Quality pack, every group on but the experts' decoded 1.0–2.1% faster
+    /// than all four (four rounds, ctx 1K and 8K; port plan, phase 5 item
+    /// 10). Its switch still turns it on.
     ///
     /// The study measured identity per (GPU, dtype, rows) (section 3): on M2
     /// the GDN input join differs at 6–32 rows, and in fp16 the 1/4 fold and
@@ -142,7 +147,7 @@ impl Glue {
     #[must_use]
     pub fn measured(dtype: Dtype) -> Self {
         if dtype == Dtype::Bfloat16 && tensor_unit_hardware() {
-            Self::ALL
+            Self::ALL.with(Fusion::Moe, false)
         } else {
             Self::STOCK
         }
@@ -615,7 +620,8 @@ pub(crate) mod tests {
             assert_eq!(Glue::measured(dtype), Glue::STOCK);
         }
         let bf16 = Glue::measured(Dtype::Bfloat16);
-        assert!(bf16 == Glue::ALL || bf16 == Glue::STOCK);
+        assert!(bf16 == Glue::ALL.with(Fusion::Moe, false) || bf16 == Glue::STOCK);
+        assert!(!bf16.has(Fusion::Moe));
         assert_eq!(Glue::STOCK.to_string(), "none");
         assert_eq!(Glue::ALL.to_string(), "hc gdn attn moe");
         assert_eq!(
