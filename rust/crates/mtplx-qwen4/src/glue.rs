@@ -26,7 +26,7 @@
 //! [`Glue`]; the two expert pieces also answer to a shared switch. A group
 //! whose switches are unset is on only where it was measured exact and faster:
 //! a GPU with tensor units (M5 class) and bf16 weights, and not the expert
-//! pieces, which are exact but slower there ([`Glue::measured`]).
+//! join, which is exact but no faster there ([`Glue::measured`]).
 
 use std::fmt;
 
@@ -168,13 +168,15 @@ impl Glue {
 impl Glue {
     /// The fusions measured bit-identical and faster for weights of `dtype`
     /// on this Mac, each group's default: on a GPU with tensor units (M5
-    /// class) and bf16 weights every group but the two expert pieces, none
+    /// class) and bf16 weights every group but the expert join, none
     /// elsewhere.
     ///
-    /// The expert pieces are exact there too, but slower together: on an M5
-    /// with the Quality pack, every group on but the experts' decoded 1.0–2.1%
-    /// faster than all of them (four rounds, ctx 1K and 8K; port plan, phase
-    /// 5 item 10). Their switches still turn them on.
+    /// The expert join is exact there too, but no faster: on an M5 with the
+    /// Quality pack, every group on but the experts' decoded 0.6–1.0% faster
+    /// with the compiled renorm added (paired medians, 8 rounds, ctx 1K, 8K
+    /// and a short prompt), neither faster nor slower with the join added
+    /// instead, and 0.4–1.4% slower with both than with the renorm alone
+    /// (port plan, phase 5 item 10). Its switch still turns it on.
     ///
     /// The study measured identity per (GPU, dtype, rows) (section 3): on M2
     /// the GDN input join differs at 6–32 rows, and in fp16 the 1/4 fold and
@@ -185,9 +187,7 @@ impl Glue {
     #[must_use]
     pub fn measured(dtype: Dtype) -> Self {
         if dtype == Dtype::Bfloat16 && tensor_unit_hardware() {
-            Self::ALL
-                .with(Fusion::MoeJoin, false)
-                .with(Fusion::MoeRenorm, false)
+            Self::ALL.with(Fusion::MoeJoin, false)
         } else {
             Self::STOCK
         }
@@ -660,10 +660,7 @@ pub(crate) mod tests {
             assert_eq!(Glue::measured(dtype), Glue::STOCK);
         }
         let bf16 = Glue::measured(Dtype::Bfloat16);
-        let tensor_units = Glue::ALL
-            .with(Fusion::MoeJoin, false)
-            .with(Fusion::MoeRenorm, false);
-        assert!(bf16 == tensor_units || bf16 == Glue::STOCK);
+        assert!(bf16 == Glue::ALL.with(Fusion::MoeJoin, false) || bf16 == Glue::STOCK);
         assert_eq!(Glue::STOCK.to_string(), "none");
         assert_eq!(Glue::ALL.to_string(), "hc gdn attn moe-join moe-renorm");
         assert_eq!(

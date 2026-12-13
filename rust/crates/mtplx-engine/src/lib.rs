@@ -211,7 +211,7 @@ impl Engine {
         // for both expert pieces): a set switch turns its group on or off, a
         // piece's own over the shared one; unset, a group is on where it was
         // measured exact and faster (an M5-class GPU and bf16 weights; not
-        // the expert pieces).
+        // the expert join).
         let (mut model, report) =
             Model::load_with(pack, |dtype| Glue::measured(dtype).switched(switch_set))?;
         // Decode steps and verifies ask for their table rows before the

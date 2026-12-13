@@ -645,12 +645,14 @@ own switch.
     mean). The compiled functions go through `cached_compile!`, and the three standalone
     sigmoids stay their own launches.
     - Switches: `MTPLX_QWEN4_EXACT_HC_GLUE`, `_GDN_GLUE`, `_ATTN_GLUE` and `_MOE_GLUE`.
+      The MoE group was later split into two pieces, `_MOE_JOIN_GLUE` and
+      `_MOE_RENORM_GLUE`, with `_MOE_GLUE` as their shared switch (below).
       `1` turns a group on and `0` turns it off. Unset follows `Glue::measured`: on only
       for bf16 weights on a GPU with tensor units (MLX's NAX rule, in
       `mtplx_mlx::tensor_unit_hardware`), and there every group except MoE's, which was
       measured slower (below). M2 and the fp16 pack keep the stock step until their
       identity lists are measured. `parity` prints the set (`exact glue: hc gdn attn` by
-      default on M5).
+      default on M5; `hc gdn attn moe-renorm` since the MoE split).
     - Unit tests: each group is bit-identical to its stock spelling on the Quality pack's
       shapes, at 1, 3, 4, 8 and 16 rows, in lanes, plain and row-stable.
     - Joins: a joined projection runs as one call at one row and under `RowStable`, which
@@ -701,9 +703,70 @@ own switch.
       The default set measured 14.74 ms at ctx 1K (67.8 tok/s) and 15.71 at 8K. Against
       the five-round glue-off medians, from another window, that is about 9.6% and 8.4%
       faster.
+    - **MoE split (2026-12-13, branch `feat/rust-port-moe-glue-split`).** The MoE group is
+      now two fusion groups with their own switches:
+      - the router‖`shared_expert.gate_proj`‖`shared_expert.up_proj` join, `moe-join`,
+        `MTPLX_QWEN4_EXACT_MOE_JOIN_GLUE`;
+      - the compiled router renorm, `moe-renorm`, `MTPLX_QWEN4_EXACT_MOE_RENORM_GLUE`.
+
+      `MTPLX_QWEN4_EXACT_MOE_GLUE` still sets both pieces, and a piece's own switch
+      overrides it (`Glue::switched`). Unit tests show each piece alone is bit-identical
+      to the stock block at every decode call shape, plain and row-stable.
+
+      Timing used the same harness and settings as above: M5, Quality pack,
+      `MTPLX_WIRED_LIMIT_BYTES=1 MTPLX_GPU_KEEPALIVE=0` on every arm, one copy at a time,
+      the order rotated each round, and a round void if the 1-minute load went over 8.
+      The binary was `64b459a3`, from `32c315dd`, with each arm's switches set explicitly.
+      Base is every group on but MoE, the default before this split. Rust outputs were
+      identical across all arms in every kept round.
+
+      Each cell gives the arm's median ms/token, then the paired median difference
+      against base in the same round, then how many of those paired runs were faster.
+      Per-round drift (up to about 0.5 ms) is as large as these effects, so the paired
+      difference is the statistic to read.
+
+      Three arms, 5 kept rounds of 6 (round 3 void, load 9.31):
+
+      | arm | ctx 1K | ctx 8K | short prompt (61 tokens) |
+      |---|---|---|---|
+      | base (all on but MoE) | 15.05 | 15.91 | 14.94 |
+      | + join | 14.97, +0.9%, 2/5 | 15.96, +0.1%, 2/5 | 15.10, −0.1%, 3/5 |
+      | + renorm | 15.00, −0.3%, 3/5 | 16.02, −0.7%, 3/5 | 14.79, −1.3%, 4/5 |
+
+      The "both" arm (the earlier whole MoE group), 3 kept rounds with the order fully
+      rotated:
+
+      | arm | ctx 1K | ctx 8K | short prompt |
+      |---|---|---|---|
+      | base | 15.01 | 15.98 | 14.88 |
+      | + renorm | 14.89, −0.9%, 2/3 | 15.79, −1.2%, 2/3 | 14.77, −0.7%, 2/3 |
+      | + join + renorm | 15.05, +0.3%, 0/3 | 15.99, −0.4%, 2/3 | 14.86, +0.3%, 1/3 |
+      | both against + renorm | +1.4%, 0/3 faster | +0.7%, 1/3 | +0.4%, 1/3 |
+
+      Before and after, per piece:
+
+      | piece | before (base) → after (base + piece), paired median | default on M5 bf16 |
+      |---|---|---|
+      | renorm | 1K 15.02 → 14.96 (−0.6%), 8K 15.95 → 15.96 (−0.8%), short 14.91 → 14.78 (−1.0%); 8 rounds, faster in 16 of 24 paired runs | **on** |
+      | join | 1K 15.04 → 14.97 (+0.9%), 8K 15.91 → 15.96 (+0.1%), short 14.94 → 15.10 (−0.1%); 5 rounds, faster in 7 of 15 | off |
+
+      - The compiled renorm alone is a small gain: about 0.6–1.0% by paired median, and
+        −0.5%, −0.2% and −0.9% by paired mean. It won 5 of 8 rounds. That leans faster but
+        is not decisive (a one-sided sign test over the 24 runs gives p ≈ 0.08). It
+        defaults on (`Glue::measured`), and `MTPLX_QWEN4_EXACT_MOE_RENORM_GLUE=0` turns it
+        off.
+      - The join alone neither helps nor costs measurably, so it defaults off.
+      - With both on, the renorm's gain is gone: both was 0.4–1.4% slower than the renorm
+        alone and level with base (−0.4% to +0.3%). The earlier leave-one-out MoE loss
+        (1.0–2.1%) therefore mostly comes from the two pieces together; the join erases
+        the renorm's gain. On this base it is smaller: relative to base, both is now
+        about level. Base has changed since then: row-stable verify, the causal mask and
+        the QSA lanes have merged.
+      - Lint and tests on the branch: `cargo fmt --all`, `clippy --workspace --all-targets
+        -D warnings -D clippy::pedantic` are clean; `cargo test --workspace` gives 330
+        passed, 1 ignored. The raw rounds, scripts and aggregation are in the shared notes
+        folder, under `moe-split-timing/`.
     - Follow-ups:
-      - Find which MoE piece costs time, the router‖shared join or the compiled renorm.
-        Split its switch, measure each, and keep any piece that helps.
       - Allow unguarded joins up to 8 rows on M5, where the probe found them exact.
       - When the mlx-rs pin reaches `553f4adc`, `tensor_unit_hardware` calls
         `mlx_rs::metal::is_nax_available()`. That also checks that the linked MLX has its
