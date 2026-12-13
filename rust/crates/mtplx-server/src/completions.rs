@@ -12,15 +12,18 @@ use axum::extract::State;
 use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Response};
 use mtplx_api::chat::ChatMeta;
+use mtplx_api::encode::Totals;
 use mtplx_api::encode::{completion, completion_chunk, completion_final_chunk};
 use mtplx_api::request::{CompletionKind, CompletionParams, Prompt};
 use mtplx_api::sse::SseFrame;
 use mtplx_api::{ApiError, ids};
+use serde_json::{Map, Value};
 use tokenizers::Tokenizer;
 
-use crate::generate::{self, Job, Relay, Step, totals};
+use crate::client_controls;
+use crate::generate::{self, Ended, Job, Relay, Step};
 use crate::http::{self, error_response, event_stream, json_body};
-use crate::info::Ticket;
+use crate::info::{Ticket, wide};
 use crate::{AppState, DeltaDecoder, request_priority};
 
 struct Prepared {
@@ -29,10 +32,25 @@ struct Prepared {
     stop: Vec<String>,
     /// The request asked for the first token's logprobs.
     logprobs: bool,
+    /// The request's control-ownership telemetry.
+    stats: Map<String, Value>,
+}
+
+/// The closing totals, with the request's own `mtplx_stats` keys.
+fn totals(
+    prompt_tokens: usize,
+    ended: &Ended,
+    completion_tokens: usize,
+    stats: &Map<String, Value>,
+) -> Totals {
+    let mut totals = generate::totals(prompt_tokens, ended, completion_tokens, None);
+    generate::merge_stats(&mut totals.stats, stats);
+    totals
 }
 
 fn prepare(state: &AppState, headers: &HeaderMap, bytes: &[u8]) -> Result<Prepared, ApiError> {
-    let params = CompletionParams::parse(&json_body(bytes)?)?;
+    let body = json_body(bytes)?;
+    let params = CompletionParams::parse(&body)?;
     let prompt: Vec<i64> = match &params.prompt {
         Prompt::Ids(ids) => ids.clone(),
         Prompt::Text(text) if text.is_empty() => Vec::new(),
@@ -58,13 +76,24 @@ fn prepare(state: &AppState, headers: &HeaderMap, bytes: &[u8]) -> Result<Prepar
         }
     };
     let max_tokens = generate::token_budget(state, prompt.len(), params.max_tokens)?;
-    let sampling = generate::sampling(
-        state,
-        params.temperature,
-        params.top_p,
-        params.top_k,
-        params.seed,
-    )?;
+    // The sampler fields follow the client-controls gate; completions have
+    // no thinking fields.
+    let controls = state.request_controls(headers, params.metadata.as_ref());
+    let (temperature, top_p, top_k) = if controls.sampler {
+        (params.temperature, params.top_p, params.top_k)
+    } else {
+        (None, None, None)
+    };
+    let sampling = generate::sampling(state, temperature, top_p, top_k, params.seed)?;
+    let report = client_controls::SamplerReport {
+        requested: (params.temperature, params.top_p, params.top_k),
+        effective: (
+            wide(sampling.temperature),
+            wide(sampling.top_p),
+            sampling.top_k,
+        ),
+    };
+    let telemetry = client_controls::ownership_stats(&body, &controls, &report);
     Ok(Prepared {
         job: Job {
             session: None,
@@ -77,6 +106,7 @@ fn prepare(state: &AppState, headers: &HeaderMap, bytes: &[u8]) -> Result<Prepar
         stream: params.stream,
         stop: params.stop,
         logprobs: logprobs_top_k.is_some(),
+        stats: telemetry,
     })
 }
 
@@ -112,16 +142,30 @@ pub async fn completions(
     .with_special_tokens();
     let relay = Relay::new(run, decoder);
     if prepared.stream {
-        stream(meta, prompt_tokens, relay, ticket)
+        stream(meta, prompt_tokens, relay, ticket, prepared.stats)
     } else {
         let tokenizer = prepared
             .logprobs
             .then(|| Arc::clone(state.encoder.tokenizer()));
-        collect(meta, prompt_tokens, relay, ticket, tokenizer).await
+        collect(
+            meta,
+            prompt_tokens,
+            relay,
+            ticket,
+            tokenizer,
+            prepared.stats,
+        )
+        .await
     }
 }
 
-fn stream(meta: ChatMeta, prompt_tokens: usize, mut relay: Relay, ticket: Ticket) -> Response {
+fn stream(
+    meta: ChatMeta,
+    prompt_tokens: usize,
+    mut relay: Relay,
+    ticket: Ticket,
+    stats: Map<String, Value>,
+) -> Response {
     let (frames, response) = event_stream();
     tokio::spawn(async move {
         let ended = loop {
@@ -152,7 +196,7 @@ fn stream(meta: ChatMeta, prompt_tokens: usize, mut relay: Relay, ticket: Ticket
             }
         };
         ticket.finish(&ended, relay.completion_tokens(), ended.reason);
-        let totals = totals(prompt_tokens, &ended, relay.completion_tokens(), None);
+        let totals = totals(prompt_tokens, &ended, relay.completion_tokens(), &stats);
         let last = completion_final_chunk(&meta, ended.reason, totals);
         if http::send(&frames, &SseFrame::json(&last)).await {
             http::send(&frames, &SseFrame::done()).await;
@@ -169,6 +213,7 @@ async fn collect(
     mut relay: Relay,
     ticket: Ticket,
     logprobs: Option<Arc<Tokenizer>>,
+    stats: Map<String, Value>,
 ) -> Response {
     let mut text = String::new();
     let ended = loop {
@@ -195,6 +240,6 @@ async fn collect(
         None => None,
     };
     ticket.finish(&ended, relay.completion_tokens(), ended.reason);
-    let totals = totals(prompt_tokens, &ended, relay.completion_tokens(), None);
+    let totals = totals(prompt_tokens, &ended, relay.completion_tokens(), &stats);
     Json(completion(&meta, &text, ended.reason, logprobs, totals)).into_response()
 }

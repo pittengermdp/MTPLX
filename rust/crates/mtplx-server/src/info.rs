@@ -357,13 +357,13 @@ fn settings(state: &AppState) -> Value {
         "enable_thinking": live.enable_thinking.unwrap_or(true),
         "reasoning_parser": live.reasoning_parser.as_deref().unwrap_or("qwen4"),
         "reasoning_effort": live.reasoning_effort.as_deref().unwrap_or(mtplx_pack::DEFAULT_EFFORT),
-        "managed_client_controls": live.managed_client_controls.as_deref().unwrap_or("client"),
+        "managed_client_controls": state.managed_client_controls(),
     })
 }
 
 /// An `f32` sampling value as the `f64` its shortest text names, so 0.95
 /// reads 0.95 and not 0.949999988079071.
-fn wide(value: f32) -> f64 {
+pub(crate) fn wide(value: f32) -> f64 {
     value.to_string().parse().unwrap_or(f64::from(value))
 }
 
@@ -426,7 +426,7 @@ fn settings_body(state: &AppState) -> Map<String, Value> {
         "api_key_source": "none",
         "reasoning_effort": live.reasoning_effort.as_deref().unwrap_or(mtplx_pack::DEFAULT_EFFORT),
         "resolved_reasoning_effort": resolved_effort(&live),
-        "managed_client_controls": live.managed_client_controls.as_deref().unwrap_or("auto"),
+        "managed_client_controls": state.managed_client_controls(),
         "draft_temperature": live.draft_temperature,
         "draft_top_p": live.draft_top_p,
         "draft_top_k": live.draft_top_k,

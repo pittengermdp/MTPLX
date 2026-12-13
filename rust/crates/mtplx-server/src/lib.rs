@@ -13,6 +13,7 @@ pub mod admin;
 pub mod backend;
 mod banking;
 mod chat;
+pub mod client_controls;
 mod completions;
 mod decode;
 mod generate;
@@ -72,6 +73,8 @@ pub struct AppState {
     /// Whether the engine keeps a session bank.
     banked: bool,
     sessions: Mutex<banking::Sessions>,
+    /// The environment the client-controls gate reads.
+    controls_env: client_controls::ControlsEnv,
 }
 
 impl AppState {
@@ -169,6 +172,7 @@ impl AppState {
             admin: RwLock::new(Arc::new(NoSessionBank)),
             banked,
             sessions: Mutex::new(banking::Sessions::default()),
+            controls_env: client_controls::ControlsEnv::from_env(),
         }))
     }
 
@@ -190,6 +194,29 @@ impl AppState {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
+    }
+
+    /// The `managed_client_controls` policy in force: the live setting,
+    /// else `MTPLX_MANAGED_CLIENT_CONTROLS`, else `auto`.
+    pub(crate) fn managed_client_controls(&self) -> String {
+        client_controls::managed_client_controls(
+            self.live_settings().managed_client_controls.as_deref(),
+            self.controls_env.managed_client_controls.as_deref(),
+        )
+    }
+
+    /// Who owns a request's sampler and thinking controls.
+    pub(crate) fn request_controls(
+        &self,
+        headers: &HeaderMap,
+        metadata: Option<&Value>,
+    ) -> client_controls::RequestControls {
+        client_controls::RequestControls::resolve(
+            headers,
+            metadata,
+            self.live_settings().managed_client_controls.as_deref(),
+            &self.controls_env,
+        )
     }
 
     /// Store a validated settings update; Python's `applied` object.

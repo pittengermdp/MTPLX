@@ -2936,9 +2936,29 @@ Quality pack's tokenizer (`MTPLX_PARITY_PACK` names another pack).
 - **Settings body:** the GET answers 34 top-level keys, the ones the clients read (Python answers 63), with
   `depth_max` the depth the engine runs at, `support_level` `rust_port` and no `model_controls`,
   `draft_control`, `kv_quant_policy`, `tune_policy` or `context_window_policy`, all optional in
-  the Swift app. `managed_client_controls` is stored but does not yet override a client's own
-  values. Authentication (`Bearer`/`X-API-Key`, the non-localhost rule) is not built: the
+  the Swift app. Authentication (`Bearer`/`X-API-Key`, the non-localhost rule) is not built: the
   server binds 127.0.0.1 and has no key.
+- **Client controls** (`client_controls.rs`, built after phase 6): requests are gated as Python's
+  `_client_controls_allowed` and `_client_thinking_controls_allowed` gate them. The client hint
+  comes from `X-MTPLX-Client`, `X-Client-Name`, `metadata.client` or `metadata.client_label`, then the
+  user agent or Open WebUI's `x-openwebui-*` headers, never from the launch environment. For the four
+  connected clients (Pi, OpenCode, Hermes, Open WebUI), `managed_client_controls` decides: under `app` the
+  request's sampler and thinking fields are ignored; under `auto` only its sampler fields; under
+  `client` neither. MTPLX's other surfaces keep the server's sampler and their own effort. Anonymous
+  callers are honoured unless `MTPLX_CLIENT_CONTROLS_DEFAULT=hints`, where only
+  `X-MTPLX-Allow-Client-Controls` or `metadata.allow_client_controls` opts in. Under a live setting the
+  policy falls back to `MTPLX_MANAGED_CLIENT_CONTROLS`; that variable and `MTPLX_CLIENT` are read once
+  at start. Ignored fields are dropped unchecked, as Python drops them.
+  - Chat, Responses and Messages apply both gates, completions the sampler gate,
+    `/v1/messages/count_tokens` the thinking gate.
+  - Chat strips the `max_tokens` that hermes-agent, OpenCode and DeepSeek Harness inject, and uses the
+    served window for OpenCode's reserve.
+  - `mtplx_stats` carries Python's public ownership keys: owner, allowed flag, ignored lists,
+    `request_*` and `effective_*` sampler values, reasoning mode, and the resolved effort.
+  - Penalties, `logit_bias`, `min_p` and `repetition_penalty` are still not applied by the engine; they
+    show up only in the ignored lists.
+  - The rules are tested against Python's own unit tests and measured edge cases, not yet against
+    Python-recorded chat answers, which need a model run.
 - **Model store:** a partial download is `<name>.part`, not Python's `.incomplete`, and the root
   flag is `--model-dir` (Python's `--cache-dir` and `--model-search-dir` are not ported).
 - **Streaming detokenizer:** rewritten for cost (see the results below). It still emits text only

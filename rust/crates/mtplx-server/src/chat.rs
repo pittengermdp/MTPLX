@@ -26,13 +26,14 @@ use mtplx_api::sse::SseFrame;
 use mtplx_api::tools::{ToolSpecs, extract_with_thinking, parse_tool_calls};
 use mtplx_api::{ApiError, ids};
 use mtplx_pack::{ChatOptions, resolve_effort, split_reasoning};
-use serde_json::Value;
+use serde_json::{Map, Value};
 use tracing::Instrument as _;
 
 use crate::banking::{self, Asked};
+use crate::client_controls;
 use crate::generate::{self, BankRelay, Job, Relay, Step, totals};
 use crate::http::{self, error_response, event_stream, json_body};
-use crate::info::{Ticket, chat_preview};
+use crate::info::{Ticket, chat_preview, wide};
 use crate::session::BodyIds;
 use crate::{AppState, Delta, DeltaDecoder, Part, request_priority};
 
@@ -46,22 +47,32 @@ struct Prepared {
     /// The resolved effort is not `off`.
     thinking: bool,
     tools: ToolSpecs,
+    /// The request's control-ownership and thinking telemetry.
+    stats: Map<String, Value>,
 }
 
 /// The prompt a chat request encodes to. `deferred` names tools the
-/// prompt's tool section leaves out.
+/// prompt's tool section leaves out. Without `thinking_allowed` the
+/// request's `enable_thinking` and `reasoning_effort` are ignored, unchecked,
+/// as Python ignores a connected client's under the `app` policy.
 fn encode(
     state: &AppState,
     params: &ChatParams,
     deferred: &[String],
+    thinking_allowed: bool,
 ) -> Result<mtplx_pack::EncodedPrompt, ApiError> {
-    let requested = params.reasoning_effort.as_ref().map(|value| {
-        value
-            .as_str()
-            .map_or_else(|| value.to_string(), str::to_owned)
-    });
+    let requested = params
+        .reasoning_effort
+        .as_ref()
+        .filter(|_| thinking_allowed)
+        .map(|value| {
+            value
+                .as_str()
+                .map_or_else(|| value.to_string(), str::to_owned)
+        });
+    let asked_thinking = params.enable_thinking.filter(|_| thinking_allowed);
     if let Some(raw) = &requested
-        && resolve_effort(Some(raw), params.enable_thinking).is_err()
+        && resolve_effort(Some(raw), asked_thinking).is_err()
     {
         return Err(effort_error(raw));
     }
@@ -70,9 +81,7 @@ fn encode(
     // it off.
     let live = state.live_settings();
     let effort = requested.or_else(|| live.reasoning_effort.filter(|e| e != "auto"));
-    let enable_thinking = params
-        .enable_thinking
-        .or(live.enable_thinking.filter(|on| !on));
+    let enable_thinking = asked_thinking.or(live.enable_thinking.filter(|on| !on));
     // Deferred tools stay out of the prompt's tool section; the parser
     // still knows them.
     let prompt_tools: Vec<Value> = params
@@ -101,11 +110,31 @@ fn encode(
 /// `/v1/messages/count_tokens` reports it.
 pub(crate) fn prompt_tokens(
     state: &AppState,
+    headers: &HeaderMap,
     body: &Value,
     deferred: &[String],
 ) -> Result<usize, ApiError> {
     let params = ChatParams::parse(body)?;
-    Ok(encode(state, &params, deferred)?.token_ids.len())
+    let controls = state.request_controls(headers, params.metadata.as_ref());
+    Ok(encode(state, &params, deferred, controls.thinking)?
+        .token_ids
+        .len())
+}
+
+/// The server's `reasoning` mode (`auto`, `on` or `off`), as Python's
+/// telemetry names it.
+fn server_reasoning_mode(state: &AppState) -> String {
+    let live = state.live_settings();
+    match live.reasoning.as_deref() {
+        Some(mode @ ("auto" | "on" | "off")) => mode.to_owned(),
+        Some(_) => if live.enable_thinking.unwrap_or(true) {
+            "on"
+        } else {
+            "off"
+        }
+        .to_owned(),
+        None => "auto".to_owned(),
+    }
 }
 
 fn prepare(
@@ -115,16 +144,53 @@ fn prepare(
     deferred: &[String],
 ) -> Result<Prepared, ApiError> {
     let params = ChatParams::parse(body)?;
-    let encoded = encode(state, &params, deferred)?;
+    let metadata = params.metadata.as_ref();
+    let controls = state.request_controls(headers, metadata);
+    let encoded = encode(state, &params, deferred, controls.thinking)?;
     let prompt: Vec<i64> = encoded.token_ids.iter().map(|&id| i64::from(id)).collect();
-    let max_tokens = generate::token_budget(state, prompt.len(), params.max_tokens)?;
-    let sampling = generate::sampling(
-        state,
-        params.temperature,
-        params.top_p,
-        params.top_k,
-        params.seed,
-    )?;
+    // A client's injected default cap is not the user's choice: the
+    // server's limits apply instead (Python strips it on the chat route).
+    let window = state
+        .backend
+        .status()
+        .context_limit
+        .and_then(|limit| i64::try_from(limit).ok());
+    let (max_tokens, cap_stripped) = client_controls::strip_client_injected_output_cap(
+        params.max_tokens,
+        headers,
+        metadata,
+        window,
+    );
+    let max_tokens = generate::token_budget(state, prompt.len(), max_tokens)?;
+    let (temperature, top_p, top_k) = if controls.sampler {
+        (params.temperature, params.top_p, params.top_k)
+    } else {
+        (None, None, None)
+    };
+    let sampling = generate::sampling(state, temperature, top_p, top_k, params.seed)?;
+    let thinking = encoded.effort.level != "off";
+    let report = client_controls::SamplerReport {
+        requested: (params.temperature, params.top_p, params.top_k),
+        effective: (
+            wide(sampling.temperature),
+            wide(sampling.top_p),
+            sampling.top_k,
+        ),
+    };
+    let mut telemetry = client_controls::ownership_stats(body, &controls, &report);
+    telemetry.extend(client_controls::thinking_stats(
+        body,
+        &controls,
+        thinking,
+        &server_reasoning_mode(state),
+        encoded.effort.level,
+    ));
+    if cap_stripped {
+        telemetry.insert("client_default_cap_stripped".into(), true.into());
+        if client_controls::is_hermes_client(headers, metadata) {
+            telemetry.insert("hermes_default_cap_stripped".into(), true.into());
+        }
+    }
     Ok(Prepared {
         job: Job {
             session: None,
@@ -137,12 +203,13 @@ fn prepare(
         stream: params.stream,
         stop: params.stop,
         thinking_open: encoded.thinking_open,
-        thinking: encoded.effort.level != "off",
+        thinking,
         tools: if params.tool_choice.as_ref().and_then(Value::as_str) == Some("none") {
             ToolSpecs::default()
         } else {
             ToolSpecs::new(&params.tools)
         },
+        stats: telemetry,
     })
 }
 
@@ -209,6 +276,7 @@ pub(crate) fn start(
             logprobs,
             tools: prepared.tools,
             ticket,
+            request_stats: prepared.stats,
         },
         relay,
         stream: prepared.stream,
@@ -394,9 +462,28 @@ pub(crate) struct Answer {
     /// Write the first token's logprobs into the answer.
     logprobs: bool,
     ticket: Ticket,
+    /// The request's own `mtplx_stats` keys, merged into the engine's.
+    request_stats: Map<String, Value>,
 }
 
 impl Answer {
+    /// The closing totals, with the request's own `mtplx_stats` keys.
+    fn totals(
+        &self,
+        ended: &generate::Ended,
+        completion_tokens: usize,
+        reasoning_tokens: Option<usize>,
+    ) -> Totals {
+        let mut totals = totals(
+            self.prompt_tokens,
+            ended,
+            completion_tokens,
+            reasoning_tokens,
+        );
+        generate::merge_stats(&mut totals.stats, &self.request_stats);
+        totals
+    }
+
     pub(crate) fn stream<W: Writer>(self, mut relay: Relay, mut writer: W) -> Response {
         let (frames, response) = event_stream();
         let span = tracing::debug_span!(
@@ -504,12 +591,7 @@ impl Answer {
     ) {
         let completion_tokens = relay.completion_tokens();
         let reasoning_tokens = Some(relay.decoder().reasoning_tokens());
-        let totals = totals(
-            self.prompt_tokens,
-            ended,
-            completion_tokens,
-            reasoning_tokens,
-        );
+        let totals = self.totals(ended, completion_tokens, reasoning_tokens);
         let reason = if calls > 0 && ended.reason != "length" {
             "tool_calls"
         } else {
@@ -567,12 +649,7 @@ impl Answer {
         if !message.tool_calls.is_empty() && reason != "length" {
             reason = "tool_calls";
         }
-        let totals = totals(
-            self.prompt_tokens,
-            &ended,
-            relay.completion_tokens(),
-            reasoning_tokens,
-        );
+        let totals = self.totals(&ended, relay.completion_tokens(), reasoning_tokens);
         let logprobs = if self.logprobs {
             let first = crate::logprobs::first_token(ended.first_logprobs.as_ref())?;
             Some(crate::logprobs::chat(tokenizer, &first))
@@ -728,6 +805,155 @@ mod tests {
         assert_eq!(cleared["existed"], true);
         assert_eq!(cleared["bank_entries_cleared"], 1);
         assert_eq!(state.session_admin().sessions().await["count"], 0);
+    }
+
+    /// A server over a fake backend without a session bank, and the fake.
+    fn plain() -> Option<(Arc<AppState>, Arc<FakeBackend>)> {
+        let pack: PathBuf = std::env::var_os("MTPLX_PARITY_PACK").map_or_else(
+            || {
+                Path::new(&std::env::var_os("HOME").unwrap_or_default())
+                    .join(".mtplx/models/Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality")
+            },
+            PathBuf::from,
+        );
+        if mtplx_pack::tokenizer_json_path(&pack).is_err() {
+            eprintln!("skipped: no Qwen4 pack (set MTPLX_PARITY_PACK)");
+            return None;
+        }
+        let tokenizer = Arc::new(mtplx_engine::load_tokenizer(&pack).expect("the tokenizer loads"));
+        let fake = Arc::new(FakeBackend::new(tokenizer, &pack));
+        let backend: Arc<dyn Backend> = Arc::clone(&fake) as Arc<dyn Backend>;
+        let state = AppState::with_backend(&pack, None, backend).expect("the state builds");
+        Some((state, fake))
+    }
+
+    /// The `mtplx_stats` of one non-stream chat answer.
+    async fn stats(
+        state: &Arc<AppState>,
+        fake: &FakeBackend,
+        headers: &HeaderMap,
+        body: &serde_json::Value,
+    ) -> serde_json::Value {
+        let tokenizer = state.encoder.tokenizer();
+        let tokens: Vec<i64> = [
+            tokenizer.token_to_id("Hi").expect("a token"),
+            tokenizer.token_to_id("<|im_end|>").expect("the stop token"),
+        ]
+        .into_iter()
+        .map(i64::from)
+        .collect();
+        fake.fallback(Script::new(tokens, FinishReason::Stop));
+        let started = start(state, headers, body, &[], "chat").expect("starts");
+        let answer = started
+            .answer
+            .collect(started.relay)
+            .await
+            .expect("answers");
+        answer["mtplx_stats"].clone()
+    }
+
+    fn client(hint: &'static str) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        headers.insert("x-mtplx-client", HeaderValue::from_static(hint));
+        headers
+    }
+
+    /// `managed_client_controls` decides for a connected client: `app`
+    /// ignores its sampler and effort, `auto` its sampler only, `client`
+    /// neither; an anonymous caller is never affected
+    /// (`tests/test_client_controls_default.py`).
+    #[tokio::test]
+    async fn the_policy_decides_a_connected_clients_controls() {
+        let Some((state, fake)) = plain() else {
+            return;
+        };
+        let body = json!({
+            "messages": [{"role": "user", "content": "Hello"}],
+            "max_tokens": 8,
+            "temperature": 0,
+            "top_k": 3,
+            "reasoning_effort": "low",
+        });
+        let opencode = client("opencode");
+        let set = |policy: &str| {
+            state.update_settings(&[("managed_client_controls".to_owned(), json!(policy))]);
+        };
+
+        set("app");
+        let app = stats(&state, &fake, &opencode, &body).await;
+        assert_eq!(app["request_client_hint"], "opencode");
+        assert_eq!(app["mtplx_control_owner"], "server");
+        assert_eq!(app["client_controls_allowed"], false);
+        assert_eq!(
+            app["client_sampler_fields_ignored"],
+            json!(["temperature", "top_k"])
+        );
+        assert_eq!(
+            app["client_control_fields_ignored"],
+            json!(["temperature", "top_k", "reasoning_effort"])
+        );
+        assert_eq!(app["request_temperature"], json!(0.0));
+        assert_eq!(
+            app["effective_temperature"],
+            json!(1.0),
+            "the pack's sampler"
+        );
+        assert_eq!(app["effective_top_k"], json!(20));
+        assert_eq!(
+            app["resolved_reasoning_effort"], "high",
+            "the server's effort"
+        );
+        assert_eq!(app["request_reasoning_mode"], "auto");
+        assert_eq!(app["request_enable_thinking_override"], false);
+
+        set("auto");
+        let auto = stats(&state, &fake, &opencode, &body).await;
+        assert_eq!(auto["mtplx_control_owner"], "server");
+        assert_eq!(
+            auto["client_control_fields_ignored"],
+            json!(["temperature", "top_k"])
+        );
+        assert_eq!(auto["effective_temperature"], json!(1.0));
+        assert_eq!(
+            auto["resolved_reasoning_effort"], "low",
+            "the client's effort"
+        );
+
+        set("client");
+        let honored = stats(&state, &fake, &opencode, &body).await;
+        assert_eq!(honored["mtplx_control_owner"], "client");
+        assert_eq!(honored["client_controls_allowed"], true);
+        assert_eq!(honored["effective_temperature"], json!(0.0));
+        assert_eq!(honored["effective_top_k"], json!(3));
+        assert_eq!(honored["resolved_reasoning_effort"], "low");
+        assert!(honored.get("client_sampler_fields_ignored").is_none());
+        assert!(honored.get("client_control_fields_ignored").is_none());
+
+        set("app");
+        let anonymous = stats(&state, &fake, &HeaderMap::new(), &body).await;
+        assert_eq!(anonymous["mtplx_control_owner"], "client");
+        assert_eq!(anonymous["request_client_hint"], json!(null));
+        assert_eq!(anonymous["effective_temperature"], json!(0.0));
+        assert_eq!(anonymous["resolved_reasoning_effort"], "low");
+        // A gated client's effort is dropped unchecked, as Python drops it.
+        let odd = json!({"messages": [{"role": "user", "content": "Hello"}], "max_tokens": 8, "reasoning_effort": "banana"});
+        assert!(start(&state, &opencode, &odd, &[], "chat").is_ok());
+        assert!(start(&state, &HeaderMap::new(), &odd, &[], "chat").is_err());
+    }
+
+    /// hermes-agent's injected 65,536 is dropped; the server's limits apply.
+    #[tokio::test]
+    async fn a_clients_injected_cap_is_stripped() {
+        let Some((state, fake)) = plain() else {
+            return;
+        };
+        let body =
+            json!({"messages": [{"role": "user", "content": "Hello"}], "max_tokens": 65_536});
+        let hermes = stats(&state, &fake, &client("hermes"), &body).await;
+        assert_eq!(hermes["client_default_cap_stripped"], true);
+        assert_eq!(hermes["hermes_default_cap_stripped"], true);
+        let anonymous = stats(&state, &fake, &HeaderMap::new(), &body).await;
+        assert!(anonymous.get("client_default_cap_stripped").is_none());
     }
 
     #[test]

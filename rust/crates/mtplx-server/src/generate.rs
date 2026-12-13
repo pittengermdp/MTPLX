@@ -10,7 +10,7 @@ use mtplx_api::encode::Totals;
 use mtplx_engine::{
     Event, FinishReason, FirstLogprobs, Generation, Priority, Request, SamplingParams, SessionKey,
 };
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use tokio::sync::mpsc;
 
 use crate::banking::Banking;
@@ -225,6 +225,16 @@ pub fn totals(
         usage: usage.to_openai(),
         stats: ended.stats.clone(),
         timings: timings.to_json(),
+    }
+}
+
+/// Add a request's own `mtplx_stats` keys to the engine's; a key the
+/// engine reported keeps the engine's value.
+pub fn merge_stats(stats: &mut Value, extra: &Map<String, Value>) {
+    if let Value::Object(fields) = stats {
+        for (key, value) in extra {
+            fields.entry(key.clone()).or_insert_with(|| value.clone());
+        }
     }
 }
 
@@ -547,7 +557,10 @@ mod tests {
     #[test]
     fn thinking_and_effort_follow_the_live_settings() {
         let Some(state) = state() else { return };
-        let prompt = |body: &Value| crate::chat::prompt_tokens(&state, body, &[]).expect("encodes");
+        let prompt = |body: &Value| {
+            crate::chat::prompt_tokens(&state, &axum::http::HeaderMap::new(), body, &[])
+                .expect("encodes")
+        };
         let plain = json!({"messages": [{"role": "user", "content": "Hi"}]});
         let off =
             json!({"messages": [{"role": "user", "content": "Hi"}], "enable_thinking": false});
