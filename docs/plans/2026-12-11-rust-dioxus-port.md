@@ -69,9 +69,14 @@ be set at every call site: `QuantizedMatmulOptions { transpose: true }` and
 False). `MLX_ENABLE_TF32` changes f32 matmul results on M5, so both runtimes must see
 the same value in a parity run.
 
-C++ primitives and anything else mlx-c cannot express go in a small C++ shim
-(`crates/mtplx-mlx/shim/`) compiled with `cc` against the MLX headers mlx-sys builds,
-and linked into the same static libmlx. Phase 1 needs none.
+Python's three C++ MLX primitives (`Qwen4QSASparseGQAPrimitive`, `GateUpSwiGLU`,
+`GdnNormGateOutQMV8`) are ported as `fast::MetalKernel` calls first, with the vendored
+MLX 0.32.2 headers in each kernel's header string (path A, the user's decision on
+2026-12-12). A thin C++ shim (`crates/mtplx-mlx/shim/`, `extern "C"`, compiled with `cc`
+against the MLX headers mlx-sys builds and linked into the same static libmlx) is path B,
+taken only for a primitive where A fails. It only subclasses `Primitive` and dispatches;
+all logic stays in Rust. Phase 5 item 12 says when A fails and records the path each
+primitive took. Phase 1 needs none.
 
 ### Server: axum 0.8 + tokio
 
@@ -101,7 +106,7 @@ A Cargo workspace at `rust/`, beside the Python package it is checked against.
 rust/
   Cargo.toml                 workspace, pinned versions
   crates/
-    mtplx-mlx/               mlx-rs re-export, QuantLinear, shard loader, metal_kernel wrapper (+ C++ shim later)
+    mtplx-mlx/               mlx-rs re-export, QuantLinear, shard loader, metal_kernel wrapper (+ C++ shim if item 12 needs one)
     mtplx-pack/              typed pack config (config.json, mtplx_runtime.json, quantization map), tokenizer, Qwen4 encoder, reasoning split
     mtplx-qwen4/             Qwen4 text model: embeddings + n-gram PLE, hyper-connections, GDN, attention + QSA indexer, MoE, head; caches
     mtplx-engine/            engine thread and V3 scheduler, lanes (one token, MTP, block draft), sampler, stops (later: session bank)
@@ -213,9 +218,10 @@ a scripted multi-turn conversation.
 Port the fast paths behind a per-lane switch, largest win first: QSA sparse prefill and
 verify, GDN fused decode/verify, MoE grouped/staged, hyper-connection fused read/write,
 PLE fast decode, int8 KV attention, sampling top-k. Kernel templating moves from Python
-f-strings to Rust; MLX 0.32.2 headers are vendored. The C++ primitives go in the shim;
-`ple_ssd.mm` is rewritten in Rust; the replay engine is reconsidered last (it is speed
-only). Parity: each kernel bit-identical to the Python kernel on recorded fixtures; end
+f-strings to Rust; MLX 0.32.2 headers are vendored. The C++ primitives become
+`fast::MetalKernel` calls where they can, with the shim as the fallback (item 12);
+`ple_ssd.mm` is rewritten in Rust; the replay engine is measured before any port, and
+ported only if the numbers call for it (item 13; it is speed only). Parity: each kernel bit-identical to the Python kernel on recorded fixtures; end
 to end tokens identical with every lane on; tok/s at or above Python on M5 (BF16 pack)
 and M2 (FP16 pack).
 
@@ -228,7 +234,12 @@ own switch.
    either Mac. rms_rel 2e-5 against the stock recurrence.
 2. **Chunked-WY GDN recurrence on NAX**, for prefill chunks of 512 rows or more, M5 only.
    +7–10% per chunk, and it makes a 4,096-row chunk worth it. rms_rel 1.2e-3. It needs
-   NAX intrinsics, so it goes in the C++ shim rather than `fast::MetalKernel`.
+   no C++: Python launches it as two `mx.fast.metal_kernel` calls
+   (`mtplx/kernels/gdn_chunked_wy_nax.py`, lines 1013 and 1025) whose header includes
+   `<MetalPerformancePrimitives/MetalPerformancePrimitives.h>` and whose source uses
+   `mpp::tensor_ops::matmul2d`, so `fast::MetalKernel` launches the same source through
+   the same MLX. (Corrected 2026-12-12: this item and study row 13 had put it in the C++
+   shim.)
 3. **PLE prefetch.** One `madvise(MADV_WILLNEED)` per prefill chunk, issued a chunk
    ahead, plus a one-step-ahead prefetch at decode. Cold rows go from 0.33 to 0.06 ms per
    token on M5, and from 4.0 to 0.18 ms on M2.
@@ -365,6 +376,66 @@ own switch.
    - On M2 `causal` is bit-identical. It was faster at 3 rows, and slower at 8 rows and
      at prefill widths.
 
+10. **Exact decode fusions (`all+`, study §5 rows 5–8, with row 11's compiled router).**
+    Plain mlx-rs rewrites with no custom kernel, which cut the stock step's launches by
+    a third (3,525 to 2,393):
+    - hyper-connections: the concat, fold4 (the /4 folded into the down weights) and a
+      compiled read and write;
+    - attention: a RoPE table, compiled q/k prep and gate epilogue, and a q‖k‖v concat;
+    - GDN: the `in_proj` concat, compiled glue, and the gated norm with an AOT sigmoid;
+    - MoE: a compiled router, a router‖shared-gate concat, and the mean fold.
+
+    Together, on the study's trunk on M5 bf16, a step went from 14.21 to 12.92 ms at
+    ctx 1K (+10% tok/s) and from 15.62 to 13.63 ms at 8K (+15%), and verify rows 3 and 8
+    ran 8% and 5% faster. None is in the port at `c0b20243`: `gdn.rs` runs `in_proj_qkv`
+    on its own, attention computes cos and sin at every call and projects q, k and v
+    separately, and `hyper.rs` has no fold or compiled read. Rows 3 and 4 of the study
+    (one `async_eval` a step, the step-grown KV cache) are already in.
+    - Logits were bit-identical at rows 1, 3 and 8 on M5 bf16 in every run. On M5 the
+      gate is therefore that identity check, with no KL gate, and the item can land ahead
+      of the gated items.
+    - Identity depends on the GPU, the dtype and the row count (study §3). On M2 bf16
+      the `in_proj` concat is not exact at 8 rows; in fp16 neither fold4 nor the fused
+      gated-norm sigmoid is. Each fusion gets its own switch and an identity gate per
+      (GPU, dtype, rows), and M2's FP16 pack takes the study's fp16 list. For strict
+      parity the three standalone sigmoids (hyper-connection mix, attention gate, GDN z
+      gate) stay their own launches (study §6).
+    - The study measured its trunk against stock MLX. The port's own gain is measured
+      when the item lands.
+11. **`quantized_matmul` at 6–12 rows padded to 16** (study row 14). At those widths M5
+    runs a slow batched-qmv path: the vocabulary projection at 8 rows went from 1.95 to
+    1.47 ms, and the `in_proj` concat at 9–12 rows 40–70 µs faster. It is class C (qmm
+    and qmv round differently), so its gate is the KL and greedy check, as for items 8
+    and 9.
+12. **The three C++ MLX primitives: `fast::MetalKernel` first (A), a shim only where A
+    fails (B).** The user's decision (2026-12-12): "Try A and if not successful then do B."
+    - `Qwen4QSASparseGQAPrimitive` (`native_extensions/qsa_kernels/`, 262 lines of C++
+      over MLX's steel attention templates) belongs to item 7's QSA lanes. `GateUpSwiGLU`
+      (`native_extensions/verify_mlp/gate_up`) and `GdnNormGateOutQMV8`
+      (`native_extensions/verify_mlp/gdn_tail`) are verify-path fusions.
+    - A: each becomes one or more `fast::MetalKernel` calls from Rust, with the vendored
+      MLX 0.32.2 headers in the kernel's header string.
+    - B: a thin C++ shim (`crates/mtplx-mlx/shim/`, `extern "C"`, built by `cc`) that
+      only subclasses `Primitive` and dispatches. All logic stays in Rust.
+    - A fails for a primitive when it cannot be expressed through `metal_kernel` (it
+      needs a kernel chosen per shape at eval time, say, or several dispatches with
+      scratch buffers that cannot be chained), when it is not bit-identical to Python's
+      primitive on the gate, or when it is measurably slower than Python's primitive
+      beyond run-to-run spread.
+    - This item records, per primitive, the path taken and why.
+13. **The replay engine: measure before porting.** Python's `_engine` replay
+    (`MTPLX_NATIVE_ENGINE`, `mtplx/engine/switches.py`) is on wherever its compiled
+    module loads. Production's LaunchAgent does not set the switch, and production's log
+    shows replayed rounds (`native_pct` up to 100% on block-draft verifies), so Python's
+    9.1 ms a token server figure likely includes it. The user's decision (2026-12-12) is
+    to measure first.
+    - Measure Python with `MTPLX_NATIVE_ENGINE=0` and with it on, against Rust, on the
+      same workloads: one-token, MTP3 and block-8 decoding, short and long prompts.
+    - Measure Rust's host time per step and the GPU's idle gaps between command buffers
+      (Metal System Trace, §7).
+    - Port it (with `objc2`) only if Rust's per-step host overhead leaves a gap the
+      replay would close. The numbers go here either way.
+
 Items 8 and 9 have no Python kernel to match. Their gate is the KL and greedy check
 against the stock arm on the parity cases.
 
@@ -373,7 +444,11 @@ behind its own switch and on by default. §7's cold-gather bench puts the decode
 about 10× on a cold gather: 3.68 against 0.37 ms for one step's 16 rows. Items 4 and 5
 are built (`42a8b40a`, with `09c8ba4c` and `711445ed`): they take away the fixed costs a
 fresh process and an idle server paid; item 5 lists the live checks still to run. The work
-goes on with item 6, then items 1, 2 and 7–9. After the merges of phase 4's session bank,
+goes on with item 6 and item 10 (exact on M5, so it needs no KL gate there and can land
+beside item 6), then items 1, 2, 7–9 and 11. Item 12's primitives land with the lanes
+that use them, and item 13's measurements come before any replay port. Live runs follow
+the MP-M5 test rules: the load lock, 10 minutes of production idle,
+`MTPLX_GPU_KEEPALIVE=0 MTPLX_WIRED_LIMIT_BYTES=0`, and one test copy at a time. After the merges of phase 4's session bank,
 phase 6's routes and the profiling toolkit into `feat/rust-dioxus-port`, parity holds.
 On phase 6's merge (`e1994796`), tokens equal the references on the long and short cases
 in one-token, MTP3 and block-8 decoding. Under concurrency (one-token, MTP3, and with the
