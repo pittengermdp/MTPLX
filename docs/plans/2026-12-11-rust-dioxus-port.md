@@ -1467,17 +1467,16 @@ greedy tokens.
     - No row sees the next token, even with each row's query aimed at that token's key.
     - Over the same selection, the lane's attention is within 8.3e-4 (mean) of float32
       SDPA. MLX's bf16 SDPA, the oracle's, is within 6.9e-3.
-  - **Two gates, side by side; the user decides which stands.**
-    - The plan's gate, §4.2 on prompt rows: the lane fails it (0.693, 77.97%), and so
-      does every arm, the float32 oracle included (0.682, 77.55%).
-    - The proposed gate, decode positions on natural text, at least 8,192 of them: the
-      lane's mean KL at most 1.5 times the float32 oracle's (measured 1.00 times), its
-      top-1 within 0.25 points of the floor's (measured 0.04 below), and its accuracy on
-      the text no worse than the oracle's (0.11 points better). The ledger's decode gate
-      is reported beside it as the stress case (0.97 times the floor). The lane passes.
-    - Recommendation: the proposed gate. It is measured where users are served,
-      against a floor any exact change meets, and the plan's gate fails a more exact
-      oracle.
+  - **The gate: the noise floor, adopted by the user** (2026-12-13; "The KL gate past
+    the first chunk" in phase 5). The lane passes it, so the lanes stay on by default.
+    - Decode positions on natural text, at least 8,192 of them: the lane's mean KL at
+      most 1.5 times the float32 oracle's (measured 1.00 times), its top-1 within 0.25
+      points of the floor's (measured 0.04 below), and its accuracy on the text no lower
+      than the oracle's (0.11 points better).
+    - Reported beside it: §4.2's absolute bounds on prompt rows, which the lane fails
+      (0.693, 77.97%) and so does every arm, the float32 oracle included (0.682,
+      77.55%); and the ledger's decode positions as the stress case (0.97 times the
+      floor).
 - **Time to first token.** `ttft.py` over HTTP, three rounds each, medians in seconds,
   16 tokens; the port's `serve` at 0bdc84d7 against Python's server, both with a 48 GiB
   memory limit, the wired limit unset (each engine clamps it to the memory limit) and
