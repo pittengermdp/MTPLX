@@ -3030,11 +3030,13 @@ dependencies = [
  "anyhow",
  "clap",
  "dhat",
+ "mlx-sys",
  "mtplx-api",
  "mtplx-engine",
  "mtplx-mlx",
  "mtplx-models",
  "mtplx-pack",
+ "mtplx-qwen4",
  "mtplx-server",
  "reqwest",
  "serde",
@@ -3048,6 +3050,7 @@ name = "mtplx-engine"
 version = "0.1.0"
 dependencies = [
  "criterion",
+ "mlx-sys",
  "mtplx-bank",
  "mtplx-mlx",
  "mtplx-qwen4",
@@ -3063,6 +3066,7 @@ name = "mtplx-mlx"
 version = "0.1.0"
 dependencies = [
  "mlx-rs",
+ "mlx-sys",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -3101,6 +3105,7 @@ dependencies = [
  "criterion",
  "half",
  "memmap2",
+ "mlx-sys",
  "mtplx-mlx",
  "serde",
  "serde_json",
@@ -3114,6 +3119,7 @@ dependencies = [
  "axum",
  "criterion",
  "dhat",
+ "mlx-sys",
  "mtplx-api",
  "mtplx-engine",
  "mtplx-pack",

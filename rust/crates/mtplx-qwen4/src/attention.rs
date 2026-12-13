@@ -13,6 +13,7 @@ use mtplx_mlx::mlx_rs::ops::{arange, concatenate, le, sigmoid, split_equal, zero
 use mtplx_mlx::mlx_rs::{Array, Dtype};
 use mtplx_mlx::{QuantizedLinear, RowStable, narrow, scalar_of};
 
+use crate::causal::Causal;
 use crate::gdn::inv_sqrt;
 use crate::qsa::{QsaCache, QsaIndexer, Selection};
 use crate::weights::Weights;
@@ -330,8 +331,10 @@ impl Attention {
     /// The attention of `q` (`[B, heads, rows, head_dim]`, the positions
     /// `start..start + rows`) over `keys` and `values` (the positions up to
     /// `start + rows`) under `selection`: the indexer's mask when it has
-    /// one, else causal for several rows; one query row at a time under
-    /// [`RowStable`], each row with the mask its one-token decode has.
+    /// one, else causal for several rows (MLX's `causal` where
+    /// [`crate::causal`] takes it, else the boolean array); one query row at
+    /// a time under [`RowStable`], each row with the mask its one-token
+    /// decode has.
     fn attend(
         &self,
         q: &Array,
@@ -376,6 +379,8 @@ impl Attention {
             } else {
                 per_row_attention(q, keys, values, scale, start, rows, row_masks)?
             }
+        } else if let Some(causal) = Causal::wanted(q, start, total) {
+            causal.attend(q, keys, values, scale)?
         } else if rows > 1 {
             let qpos = arange::<_, i32>(start, start + rows, 1)?.expand_dims(-1)?;
             let tpos = arange::<_, i32>(0, total, 1)?.expand_dims(0)?;
@@ -688,6 +693,34 @@ mod tests {
             head_dim: 128,
             indexer: Some(indexer(4)?),
         })
+    }
+
+    /// `causal` never replaces a mask that is not plain causal: forced on,
+    /// a forward past the indexer's budget (its selection mask) and a
+    /// row-stable verify after it (each row's own call) give the forced-off
+    /// outputs bit for bit.
+    #[test]
+    fn causal_leaves_selection_and_row_stable_masks_alone() -> Result<()> {
+        use crate::causal::CausalSdpa;
+        use crate::qsa::tests::{bf16_normal, rope};
+        use mtplx_mlx::RowStable;
+        let attention = sparse_attention()?;
+        let rope = rope()?;
+        let run = |on: bool| -> Result<(Array, Array)> {
+            let _choice = CausalSdpa::force(on);
+            let mut cache = KvCache::default();
+            let sparse = attention.forward(&bf16_normal(&[1, 45, 256], 80)?, &rope, &mut cache)?;
+            let verify = {
+                let _row_stable = RowStable::enter();
+                attention.forward(&bf16_normal(&[1, 6, 256], 81)?, &rope, &mut cache)?
+            };
+            Ok((sparse, verify))
+        };
+        let (sparse_off, verify_off) = run(false)?;
+        let (sparse_on, verify_on) = run(true)?;
+        assert!(sparse_on.eq_exact(&sparse_off)?, "selection mask");
+        assert!(verify_on.eq_exact(&verify_off)?, "row-stable verify");
+        Ok(())
     }
 
     /// Lanes of different histories, past the indexer's budget, stepped as

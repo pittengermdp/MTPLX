@@ -5,9 +5,12 @@ edition.workspace = true
 version.workspace = true
 license.workspace = true
 rust-version.workspace = true
+# Adds the prebuilt MLX's directory to the rpath (needs the direct mlx-sys dependency).
+build = "../mlx-rpath.rs"
 
 [dependencies]
 mlx-rs.workspace = true
+mlx-sys.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

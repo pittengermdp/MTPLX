@@ -5,6 +5,7 @@ mod client;
 mod concurrency;
 mod doctor;
 mod encode;
+mod kl;
 mod models;
 mod parity;
 mod settings;
@@ -122,6 +123,9 @@ enum Command {
     Parity(parity::ParityArgs),
     /// Compare a Rust results file with a Python reference file.
     Compare(parity::CompareArgs),
+    /// Measure `causal` SDPA against the mask array on one loaded model:
+    /// teacher-forced KL, argmax agreement and first-token time.
+    Kl(kl::KlArgs),
     /// Serve a results file's prompts alone, then together, and check each
     /// request gets its solo tokens.
     Concurrency(concurrency::ConcurrencyArgs),
@@ -263,6 +267,7 @@ fn main() -> Result<ExitCode> {
         ),
         Command::Parity(args) => parity::run(&args),
         Command::Compare(args) => parity::compare(&args),
+        Command::Kl(args) => kl::run(&args),
         Command::Concurrency(args) => concurrency::run(&args),
         Command::Encode(args) => encode::run(&args),
         Command::Pull(args) => models::pull_run(&args),
