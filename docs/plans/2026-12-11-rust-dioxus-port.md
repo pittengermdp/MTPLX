@@ -443,20 +443,25 @@ own switch.
    multi-row kernels, other tokens) MTP3 verifies in 22.6 ms, so exactness now costs
    about 2.3 ms a round, against 8.7 before.
 
-   `bench_port_fixes.py` (§7), decode ms per token, round 1 of 5 (2026-12-13 00:43–00:50,
-   load average 3.6–7.5; the other four rounds wait for a quiet machine, and their
-   medians replace this row when they land). Short: 61-token prompt, 512 tokens; long:
-   1,548-token prompt, 384 tokens. Every Rust variant's output was the same text.
+   `bench_port_fixes.py` (§7), decode ms per token, medians of 5 interleaved rounds
+   (2026-12-13 00:43–00:50 and 02:24–02:58, each round started at a load average of 4.0–5.1
+   and ran at 3.6–8.1). Short: 61-token prompt, 512 tokens; long: 1,548-token prompt, 384
+   tokens. In every round each prompt's text was the same in all six variants.
 
    | ms per token | `ed98b00b` short | `cc06420d` short | `ed98b00b` long | `cc06420d` long |
    |---|---|---|---|---|
-   | One token (AR) | 16.47 | 16.59 | 16.45 | 16.42 |
-   | MTP3 | 17.18 | 13.77 | 13.64 | 10.90 |
-   | Block-8 | 19.18 | 13.33 | 10.73 | 7.37 |
+   | One token (AR) | 16.33 (16.07–16.47) | 16.59 (15.94–16.75) | 16.21 (16.12–16.50) | 16.42 (16.30–16.71) |
+   | MTP3 | 17.09 (16.96–17.18) | 13.87 (13.77–14.31) | 13.63 (13.51–13.64) | 10.98 (10.90–11.05) |
+   | Block-8 | 19.09 (18.90–19.25) | 13.23 (13.17–13.40) | 10.72 (10.38–10.76) | 7.32 (7.28–7.48) |
 
-   Both drafters now decode faster than AR on both prompts: MTP3 at 0.83 and 0.66 of
-   AR's time, block-8 at 0.80 and 0.45. Before, both were slower than AR on the short
-   prompt.
+   MTP3 fell 19% on both prompts, and block-8 31% (short) and 32% (long). Both drafters
+   now decode faster than AR on both prompts, where before both were slower on the short
+   one: MTP3 at 0.84 and 0.67 of AR's time, block-8 at 0.80 and 0.45. AR's medians differ
+   by 0.2 ms (1.3–1.6%) inside overlapping ranges. On the one-token path the branch adds
+   only a thread-local check, with no array op or launch.
+   Another track ran two short GPU probes (under 0.5 s each) at about 02:27, during round 2.
+   That round's one outlier, MTP3 short at 14.31, is the top of its range. Without round 2
+   no median moves more than 0.14 ms.
 
    On its merge into `feat/rust-dioxus-port` (`fb8b4de0`; MP-M5, Quality pack,
    2026-12-13 02:08–02:11, production idle, one test copy at a time with
