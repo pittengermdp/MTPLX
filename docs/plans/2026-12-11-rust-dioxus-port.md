@@ -439,6 +439,35 @@ own switch.
       primitive on the gate, or when it is measurably slower than Python's primitive
       beyond run-to-run spread.
     - This item records, per primitive, the path taken and why.
+    - **Recorded (2026-12-12).** A trace first settled which of the three Qwen4-35B-A3B
+      runs with production's defaults. Neither Mac's LaunchAgent sets an `MTPLX_` switch.
+      Line numbers are production's overlay (`~/.mtplx/overlay-hol/pkg`).
+      - `Qwen4QSASparseGQAPrimitive` moved to item 7's track, which records its path. On
+        M5, Python's sparse prefill takes the NAX lane. This Steel primitive is the M1–M4
+        lane: MP-M2's production runs it past 32,768 history tokens.
+      - `GateUpSwiGLU*`: **phase 7; Qwen4 does not run it.** Qwen4's shared expert is a
+        `Qwen3NextMLP`, the class `mtplx/native_mlp.py` patches: `SparseMoeBlock`
+        (`qwen4_exp.py:2741`) inherits `Qwen3NextSparseMoeBlock`'s constructor. Three gates
+        keep it off:
+        - `configure_native_mlp` runs for every model (`runtime.py:1181`) but returns
+          before patching unless `MTPLX_MLP_CALL_VARIANT` or `MTPLX_NATIVE_MLP_ROWWISE` is
+          set.
+        - A call is eligible only with 4-bit projections (`native_mlp.py:124`). All three
+          Qwen4 packs (Quality, Speed and MP-M2's `Experts5g64-FP16`) store the shared
+          expert 8-bit, group 64.
+        - Its extension, `mtplx_native_mlp`, is installed on neither Mac: it is not in the
+          runtime venv or in either overlay.
+      - `GdnNormGateOutQMV8`: **phase 7; Qwen4 does not run it.** The verify capture path
+        (`gdn_forward_with_capture`) calls it only under `MTPLX_NATIVE_GDN_TAIL=1`
+        (`gdn_capture.py:3146`). Otherwise the path applies `gdn.norm(out, z)`, which for
+        Qwen4 is `SigmoidRMSNormGated` (`qwen4_exp.py:947`). The kernel gates with
+        Qwen3-Next's SiLU, `gate * sigmoid(gate)`
+        (`native_extensions/verify_mlp/gdn_tail/gdn_tail.metal:80`; its stock fallback does
+        the same), not Qwen4's `sigmoid(gate)`. Switched on, it would change Qwen4's
+        outputs. It ships in the same uninstalled `mtplx_native_mlp`.
+      - No primitive needed path B, so no shim exists yet. If one is needed, this track
+        creates the single `crates/mtplx-mlx/shim/`, and the QSA and replay tracks add
+        their entries to it.
 13. **The replay engine: measure before porting.** Python's `_engine` replay
     (`MTPLX_NATIVE_ENGINE`, `mtplx/engine/switches.py`) is on wherever its compiled
     module loads. Production's LaunchAgent does not set the switch, and production's log
@@ -487,7 +516,10 @@ Parity: route-by-route contract tests against recorded Python responses.
 ### Phase 7 — the rest, then retiring Python
 
 Other model families (Qwen3.5/3.6 A3B, Laguna, DeepSeek-V4, Inkling, Gemma4 pair),
-vision, forge (pack building), benchmarks, thermal/fan control, S-Mode. Python is
+vision, forge (pack building), benchmarks, thermal/fan control, S-Mode. Also the two C++
+verify primitives Qwen4 does not run, `GateUpSwiGLU` (4-bit `Qwen3NextMLP`) and
+`GdnNormGateOutQMV8` (a SiLU-gated GDN tail), for the families they fit (phase 5 item
+12, A then B, as item 12 defines them). Python is
 removed only when every family the user serves has passed its parity phase and phase 8
 has recorded its last comparison against Python.
 
