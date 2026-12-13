@@ -107,6 +107,9 @@ mod tests {
             ("27.2", "applegpu_g17x", false),
             ("27.2", "", false),
             ("", "applegpu_g17s", false),
+            ("15.6", "applegpu_g17s", false),
+            ("26.3", "applegpu_g18d", true),
+            ("26.2", "g7", false),
         ] {
             assert_eq!(
                 tensor_units_for(macos, architecture),
