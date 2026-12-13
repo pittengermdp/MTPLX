@@ -343,8 +343,11 @@ own switch.
    between requests, where the old build's fell back to it. It changes no math.
    The wired limit is Python's rule, not a memory plan, and the set it holds is a
    process's whole working set, about 38 GiB for the Quality pack, kept while idle. A test
-   copy beside production should run with `MTPLX_GPU_KEEPALIVE=0` and
-   `MTPLX_WIRED_LIMIT_BYTES=0`, which bring back the old idle behaviour. On 2026-12-12
+   copy beside production should run with `MTPLX_GPU_KEEPALIVE=0`, which brings back the
+   old idle behaviour, and `MTPLX_WIRED_LIMIT_BYTES=1`, which wires nothing. A value of 0
+   does not: both engines read it as no value and fall back to the default wired limit
+   (Python's `_parse_metal_memory_size_bytes`, Rust's `parse_size`), so the test copies
+   that applied the caps with `=0` until the evening of 2026-12-12 wired up to 76.8 GiB. On 2026-12-12
    phase 4's window saw one test copy beside MP-M5's production make production trim its
    cache (`pressure_trim`, level 4), idle, at 35–38% free memory with swap nearly full.
    The deferred live checks ran on 2026-12-12 in one window under the MP-M5 test rules
@@ -493,7 +496,8 @@ goes on with item 6 and item 10 (exact on M5, so it needs no KL gate there and c
 beside item 6), then items 1, 2, 7–9 and 11. Item 12's primitives land with the lanes
 that use them, and item 13's measurements come before any replay port. Live runs follow
 the MP-M5 test rules: the load lock, 10 minutes of production idle,
-`MTPLX_GPU_KEEPALIVE=0 MTPLX_WIRED_LIMIT_BYTES=0`, and one test copy at a time. After the merges of phase 4's session bank,
+`MTPLX_GPU_KEEPALIVE=0 MTPLX_WIRED_LIMIT_BYTES=1` (not `=0`, which falls back to the default
+wired limit; item 5), and one test copy at a time. After the merges of phase 4's session bank,
 phase 6's routes and the profiling toolkit into `feat/rust-dioxus-port`, parity holds.
 On phase 6's merge (`e1994796`), tokens equal the references on the long and short cases
 in one-token, MTP3 and block-8 decoding. Under concurrency (one-token, MTP3, and with the
@@ -1536,8 +1540,9 @@ tokens into the reply (see the results below).
 Run on 0c32fd46 (this branch with `feat/rust-dioxus-port` at c0b20243 merged) against ed98b00b.
 The two differ from c0b20243 only in `/health`, which none of these runs use. The inexact suite
 ran again on 17267380, after the fix below. One model copy at a time beside the production
-Python server on port 8003, with `MTPLX_GPU_KEEPALIVE=0` and `MTPLX_WIRED_LIMIT_BYTES=0`, and
-only after production had served no request for 10 minutes.
+Python server on port 8003, with `MTPLX_GPU_KEEPALIVE=0` and `MTPLX_WIRED_LIMIT_BYTES=0` (which,
+it turned out, wires the default limit; phase 5 item 5), and only after production had served no
+request for 10 minutes.
 
 **With the switch off nothing changes.**
 
