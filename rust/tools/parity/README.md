@@ -355,12 +355,22 @@ python3 rust/tools/parity/compare_kl.py --stock "$O/py-stock-tr.json" --candidat
 ```
 
 No standard case reaches `wide` with 2,048-row chunks (the short cases have
-bodies under 128 rows and the long cases' chunks are 2,048 or more): the gate
-adds cases whose body or last chunk has 128 to 255 rows. Each lane's
+bodies under 128 rows, and the long cases end in tails of 35, 32 and 49 rows):
+the gate adds cases whose body or last chunk has 128 to 255 rows. Each lane's
 first-use check is logged in Python's words (WY-NAX's at load, `wide`'s on its
 first forward), for example
 `[gdn-chunked-wy-nax] on for ('mlx.core.bfloat16', ...): first 128 rows within
 1.2e-03 RMS (outputs) and 3.5e-04 (state) of the stock kernel`.
+
+The port's shipped default (`stock.env`, then `MTPLX_QWEN4_GDN_WY_NAX=1` with
+`wide` left at 0) has no Python arm of its own, because Python's
+`MTPLX_GDN_WIDE_RECURRENCE=0` turns off its whole dispatch, WY-NAX included.
+So it is compared with Python's lanes arm on the three long ledger cases only
+(ledger-4096, ledger-8192 and ledger-22528). There `wide` never serves: WY-NAX
+runs their 2,048-row chunks and stock runs their short tails, on both sides.
+So Python's lanes arm on those cases is exactly the WY-NAX-only arm.
+The cases with a 128–255-row chunk are compared with Python only with both
+lanes on.
 
 ## `causal` SDPA against the mask array (phase 5 item 9)
 
