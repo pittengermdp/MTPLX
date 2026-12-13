@@ -19,6 +19,7 @@ use mtplx_mlx::mlx_rs::{Array, Dtype};
 use mtplx_mlx::{QuantizedLinear, RowStable, narrow};
 
 use crate::attention::{Rope, apply_partial_rope};
+use crate::qsa_sparse;
 use crate::weights::Weights;
 use crate::{Error, Result};
 
@@ -294,6 +295,10 @@ pub enum Selection {
     /// as a one-token decode at its position makes it (`None` where that
     /// decode is dense).
     Rows(Vec<Option<Array>>),
+    /// Under [`qsa_sparse::serves`], each row's chosen blocks in the sparse
+    /// kernel's layout (`uint32 [1, 1, rows, block_topk]`), and the
+    /// [`Selection::Mask`] they make, for a call the kernel does not serve.
+    Blocks { ids: Array, mask: Array },
 }
 
 /// `QSAIndexer`: the block selector of one full-attention layer.
@@ -392,6 +397,13 @@ impl QsaIndexer {
         if total / self.ratio <= self.block_topk {
             return Ok(Selection::Dense);
         }
+        if qsa_sparse::serves(start, rows) {
+            let (top, valid) = self.top_blocks(&q, start, cache, total)?;
+            return Ok(Selection::Blocks {
+                ids: qsa_sparse::selected_blocks(&top, &valid)?,
+                mask: self.blocks_mask(&top, &valid, start, total)?,
+            });
+        }
         Ok(Selection::Mask(self.mask(&q, start, cache, total)?))
     }
 
@@ -463,6 +475,22 @@ impl QsaIndexer {
     /// keys: each row's `block_topk` best complete blocks by relu-summed
     /// score, plus its open tail, causal.
     fn mask(&self, q: &Array, start: i32, cache: &mut QsaCache, total: i32) -> Result<Array> {
+        let (top, valid) = self.top_blocks(q, start, cache, total)?;
+        self.blocks_mask(&top, &valid, start, total)
+    }
+
+    /// `_select_eager`'s choice for prepared queries `q` (`[1, S, heads,
+    /// head_dim]`, positions `start..start + S`) over a context of `total`
+    /// keys: each row's `block_topk` best blocks by relu-summed score among
+    /// those complete before it (`top`, `[S, k]` int64, unordered), and which
+    /// blocks those are (`valid`, `[S, total / ratio]`).
+    fn top_blocks(
+        &self,
+        q: &Array,
+        start: i32,
+        cache: &mut QsaCache,
+        total: i32,
+    ) -> Result<(Array, Array)> {
         let rows = q.shape()[1];
         let nb_total = total / self.ratio;
         let k_eff = self.block_topk.min(nb_total);
@@ -472,9 +500,9 @@ impl QsaIndexer {
         let scores = sum_axis(&maximum(&scores, Array::from_f32(0.0))?, 2, false)?
             .divide(&divisor)?
             .index(0);
-        let positions: Vec<i32> = (start..start + rows).collect();
-        let visible: Vec<i32> = positions.iter().map(|&p| (p + 1) / self.ratio).collect();
-        let qpos = Array::from_slice(&positions, &[rows, 1]);
+        let visible: Vec<i32> = (start..start + rows)
+            .map(|p| (p + 1) / self.ratio)
+            .collect();
         let nb_q = Array::from_slice(&visible, &[rows, 1]);
         let blk = arange::<_, i32>(0, nb_total, 1)?.expand_dims(0)?;
         let valid = lt(&blk, &nb_q)?;
@@ -488,12 +516,25 @@ impl QsaIndexer {
         let top = argpartition_axis(&masked, nb_total - k_eff, -1)?
             .index((.., nb_total - k_eff..))
             .as_dtype(Dtype::Int64)?;
+        Ok((top, valid))
+    }
+
+    /// The dense mask `[1, 1, S, total]` of [`QsaIndexer::top_blocks`]'
+    /// `top` and `valid` for the rows at `start..start + S`: the chosen
+    /// complete blocks, plus each row's open tail, causal.
+    fn blocks_mask(&self, top: &Array, valid: &Array, start: i32, total: i32) -> Result<Array> {
+        let rows = valid.shape()[0];
+        let nb_total = total / self.ratio;
+        let positions: Vec<i32> = (start..start + rows).collect();
+        let visible: Vec<i32> = positions.iter().map(|&p| (p + 1) / self.ratio).collect();
+        let qpos = Array::from_slice(&positions, &[rows, 1]);
+        let nb_q = Array::from_slice(&visible, &[rows, 1]);
         let selected = zeros_dtype(&[rows, nb_total], Dtype::Bool)?.put_along_axis(
-            &top,
+            top,
             Array::from_bool(true),
             -1,
         )?;
-        let selected = logical_and(&selected, &valid)?;
+        let selected = logical_and(&selected, valid)?;
         let mut tokens = repeat_axis::<bool>(selected, self.ratio, 1)?;
         if nb_total * self.ratio < total {
             let pad = zeros_dtype(&[rows, total - nb_total * self.ratio], Dtype::Bool)?;
@@ -665,6 +706,7 @@ pub(crate) mod tests {
             Selection::Mask(mask) => Ok(mask),
             Selection::Dense => Err(Error::Config("dense, not a mask".into())),
             Selection::Rows(_) => Err(Error::Config("rows, not a mask".into())),
+            Selection::Blocks { .. } => Err(Error::Config("blocks, not a mask".into())),
         }
     }
 

@@ -61,6 +61,87 @@ const DIMENSION_TILE: i32 = 64;
 const HEAD_PAD: i32 = 16;
 const SIMDGROUPS: i32 = 2;
 
+/// The fewest rows a forward the kernel serves has.
+///
+/// Python's `MTPLX_QSA_PREFILL_MIN_ROWS` default. It keeps decode and verify
+/// forwards (nine rows at most in the port: block 8 and its anchor) on the
+/// masked path, as Python's prefill phase signal does.
+pub const MIN_ROWS: i32 = 32;
+/// `_qsa_prefill_direct_min_context`'s default and least history floor.
+const DEFAULT_MIN_CONTEXT: i32 = 32_768;
+const LEAST_MIN_CONTEXT: i32 = 2_049;
+
+/// When the kernel serves a forward in place of the indexer's dense mask.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Gate {
+    /// `MTPLX_QWEN4_QSA_SPARSE_GQA`: off unless `1`, `true`, `yes` or `on`.
+    pub on: bool,
+    /// The least history (keys before the forward's first row) it serves:
+    /// `MTPLX_QSA_PREFILL_DIRECT_MIN_CONTEXT`, Python's floor for this
+    /// consumer, read as Python reads it (32,768 when unset or not an
+    /// integer, at least 2,049).
+    pub min_context: i32,
+}
+
+impl Gate {
+    /// The gate the two variables' values make.
+    #[must_use]
+    pub fn from_vars(switch: Option<&str>, min_context: Option<&str>) -> Self {
+        let on = switch.is_some_and(|raw| {
+            ["1", "true", "yes", "on"].contains(&raw.trim().to_lowercase().as_str())
+        });
+        let min_context = min_context
+            .and_then(|raw| raw.trim().parse::<i64>().ok())
+            .map_or(DEFAULT_MIN_CONTEXT, |floor| {
+                i32::try_from(floor.max(i64::from(LEAST_MIN_CONTEXT))).unwrap_or(i32::MAX)
+            });
+        Self { on, min_context }
+    }
+
+    /// The gate the process environment sets.
+    #[must_use]
+    pub fn from_env() -> Self {
+        let var = |name| std::env::var(name).ok();
+        Self::from_vars(
+            var("MTPLX_QWEN4_QSA_SPARSE_GQA").as_deref(),
+            var("MTPLX_QSA_PREFILL_DIRECT_MIN_CONTEXT").as_deref(),
+        )
+    }
+
+    /// Whether the gate admits `rows` rows after `history` keys.
+    #[must_use]
+    pub const fn admits(self, history: i32, rows: i32) -> bool {
+        self.on && rows >= MIN_ROWS && history >= self.min_context
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// A test's gate in place of the environment's, on its own thread.
+    static TEST_GATE: std::cell::Cell<Option<Gate>> = const { std::cell::Cell::new(None) };
+}
+
+/// Run `body` with `gate` in place of the environment's on this thread.
+#[cfg(test)]
+pub(crate) fn with_gate<T>(gate: Gate, body: impl FnOnce() -> T) -> T {
+    let before = TEST_GATE.replace(Some(gate));
+    let out = body();
+    TEST_GATE.set(before);
+    out
+}
+
+/// Whether the kernel serves a sparse forward of `rows` rows after
+/// `history` keys, by the environment's [`Gate`] (read once).
+#[must_use]
+pub fn serves(history: i32, rows: i32) -> bool {
+    static GATE: std::sync::LazyLock<Gate> = std::sync::LazyLock::new(Gate::from_env);
+    #[cfg(test)]
+    if let Some(gate) = TEST_GATE.get() {
+        return gate.admits(history, rows);
+    }
+    GATE.admits(history, rows)
+}
+
 /// The body's opening: the original kernel's attribute parameters, and its
 /// constant params block rebuilt from the launch. `q_offset` is `kL - qL`
 /// and `scale` is [`SCALE`], the contract [`unsupported_reason`] enforces;
@@ -306,10 +387,16 @@ pub fn selected_blocks(top: &Array, valid: &Array) -> Result<Array> {
 
 #[cfg(test)]
 mod tests {
-    use super::{SCALE, attention, sources, unsupported_reason};
-    use crate::Result;
+    use super::{
+        DEFAULT_MIN_CONTEXT, Gate, LEAST_MIN_CONTEXT, MIN_ROWS, SCALE, TOP_K_BLOCKS, attention,
+        sources, unsupported_reason, with_gate,
+    };
+    use crate::qsa::tests::{bf16_normal, indexer, rope};
+    use crate::qsa::{QsaCache, Selection};
+    use crate::{Error, Result};
+    use mtplx_mlx::mlx_rs::fast::{ScaledDotProductAttentionMask, scaled_dot_product_attention};
     use mtplx_mlx::mlx_rs::ops::indexing::IndexOp;
-    use mtplx_mlx::mlx_rs::ops::zeros_dtype;
+    use mtplx_mlx::mlx_rs::ops::{abs, max, zeros_dtype};
     use mtplx_mlx::mlx_rs::{Array, Dtype};
 
     #[test]
@@ -405,6 +492,12 @@ mod tests {
                 .map_err(failed)?
                 .iter()
                 .flat_map(|x| x.to_le_bytes())
+                .collect(),
+            Dtype::Bool => array
+                .try_as_slice::<bool>()
+                .map_err(failed)?
+                .iter()
+                .map(|&x| u8::from(x))
                 .collect(),
             other => return Err(crate::Error::Config(format!("fixture dtype {other:?}"))),
         })
@@ -608,6 +701,143 @@ mod tests {
         let f32_q = zeros(&[1, 16, 8, 256], Dtype::Float32)?;
         assert!(unsupported_reason(&f32_q, &kv, &kv, &sel, 4096, SCALE).is_some());
         assert!(attention(&heads, &kv, &kv, &sel, 4096, SCALE).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn the_gate_reads_its_variables_as_python_does() {
+        let gate = |switch, floor| Gate::from_vars(switch, floor);
+        assert_eq!(
+            gate(None, None),
+            Gate {
+                on: false,
+                min_context: DEFAULT_MIN_CONTEXT
+            }
+        );
+        for on in ["1", "true", " ON ", "Yes"] {
+            assert!(gate(Some(on), None).on, "{on:?}");
+        }
+        for off in ["", "0", "off", "enabled", "2"] {
+            assert!(!gate(Some(off), None).on, "{off:?}");
+        }
+        let floor = |raw| gate(None, Some(raw)).min_context;
+        assert_eq!(floor(" 4096 "), 4096);
+        assert_eq!(floor("100"), LEAST_MIN_CONTEXT);
+        assert_eq!(floor("-5"), LEAST_MIN_CONTEXT);
+        assert_eq!(floor(""), DEFAULT_MIN_CONTEXT);
+        assert_eq!(floor("32k"), DEFAULT_MIN_CONTEXT);
+        assert_eq!(floor("99999999999"), i32::MAX);
+        let on = Gate {
+            on: true,
+            min_context: 32_768,
+        };
+        assert!(on.admits(32_768, MIN_ROWS));
+        assert!(!on.admits(32_767, 2048));
+        assert!(!on.admits(40_000, MIN_ROWS - 1));
+        assert!(!Gate { on: false, ..on }.admits(40_000, 2048));
+    }
+
+    /// The selection of rows `history..history + rows` after a prefill of
+    /// `history` rows, under `gate`.
+    fn selection(gate: Gate, hidden: &Array, history: i32, rows: i32) -> Result<Selection> {
+        let indexer = indexer(TOP_K_BLOCKS)?;
+        let rope = rope()?;
+        let qk = indexer.project(&hidden.index((.., ..history + rows)))?;
+        let mut cache = QsaCache::default();
+        with_gate(gate, || {
+            indexer.select(&qk.index((.., ..history)), &rope, &mut cache, 0, history)?;
+            indexer.select(&qk.index((.., history..)), &rope, &mut cache, history, rows)
+        })
+    }
+
+    fn max_abs_diff(a: &Array, b: &Array) -> Result<f32> {
+        let diff = max(
+            &abs(a
+                .as_dtype(Dtype::Float32)?
+                .subtract(b.as_dtype(Dtype::Float32)?)?)?,
+            None,
+        )?;
+        diff.eval()?;
+        Ok(diff.item_exact::<f32>())
+    }
+
+    /// With the gate open, a sparse prefill chunk selects blocks whose mask
+    /// is the eager mask bit for bit, and the kernel over those blocks
+    /// attends as the masked SDPA does, to within bf16 rounding of a float32
+    /// reference; a chunk under the row or history floor keeps the mask.
+    #[test]
+    fn blocks_choose_the_masks_keys_and_the_kernel_attends_over_them() -> Result<()> {
+        let (history, rows) = (2112, 64);
+        let total = history + rows;
+        let hidden = bf16_normal(&[1, total, 256], 7)?;
+        let open = Gate {
+            on: true,
+            min_context: LEAST_MIN_CONTEXT,
+        };
+        let Selection::Blocks { ids, mask } = selection(open, &hidden, history, rows)? else {
+            return Err(Error::Config("an open gate gave no blocks".into()));
+        };
+        let Selection::Mask(eager) = selection(Gate { on: false, ..open }, &hidden, history, rows)?
+        else {
+            return Err(Error::Config("a shut gate gave no mask".into()));
+        };
+        assert_eq!(ids.shape(), &[1, 1, rows, TOP_K_BLOCKS]);
+        assert_eq!(ids.dtype(), Dtype::Uint32);
+        assert_eq!(mask.shape(), eager.shape());
+        assert_eq!(
+            bytes(&mask)?,
+            bytes(&eager)?,
+            "the blocks' mask is the eager mask"
+        );
+        let narrow = |gate, history, rows| {
+            selection(gate, &hidden, history, rows).map(|s| matches!(s, Selection::Mask(_)))
+        };
+        assert!(narrow(open, history, MIN_ROWS - 1)?, "under the row floor");
+        let high = Gate {
+            min_context: history + 1,
+            ..open
+        };
+        assert!(narrow(high, history, rows)?, "under the history floor");
+
+        let q = bf16_normal(&[1, rows, 16, 256], 8)?.transpose_axes(&[0, 2, 1, 3])?;
+        let poison = Array::from_f32(1000.0).as_dtype(Dtype::Bfloat16)?;
+        let past = zeros_dtype(&[1, 2, 64, 256], Dtype::Bfloat16)?.add(&poison)?;
+        let buffer = |seed| -> Result<Array> {
+            let live = bf16_normal(&[1, 2, total, 256], seed)?;
+            Ok(mtplx_mlx::mlx_rs::ops::concatenate(&[&live, &past], 2)?)
+        };
+        let (k_buf, v_buf) = (buffer(9)?, buffer(10)?);
+        let (keys, values) = (
+            k_buf.index((.., .., ..total)),
+            v_buf.index((.., .., ..total)),
+        );
+        assert_eq!(
+            unsupported_reason(&q, &keys, &values, &ids, history, SCALE),
+            None
+        );
+        let kernel = attention(&q, &keys, &values, &ids, history, SCALE)?;
+        let masked = |q: &Array, k: &Array, v: &Array| {
+            scaled_dot_product_attention(
+                q,
+                k,
+                v,
+                SCALE,
+                ScaledDotProductAttentionMask::Array(&mask),
+                None,
+            )
+        };
+        let sdpa = masked(&q, &keys, &values)?;
+        let f32 = |a: &Array| a.as_dtype(Dtype::Float32);
+        let reference = masked(&f32(&q)?, &f32(&keys)?, &f32(&values)?)?;
+        let (kernel_err, sdpa_err) = (
+            max_abs_diff(&kernel, &reference)?,
+            max_abs_diff(&sdpa, &reference)?,
+        );
+        println!("max |error| against float32: kernel {kernel_err:e}, masked SDPA {sdpa_err:e}");
+        assert!(
+            kernel_err <= (2.0 * sdpa_err).max(2e-3),
+            "{kernel_err} vs {sdpa_err}"
+        );
         Ok(())
     }
 }

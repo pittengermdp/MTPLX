@@ -330,7 +330,8 @@ impl Attention {
     /// The attention of `q` (`[B, heads, rows, head_dim]`, the positions
     /// `start..start + rows`) over `keys` and `values` (the positions up to
     /// `start + rows`) under `selection`: the indexer's mask when it has
-    /// one, else causal for several rows; one query row at a time under
+    /// one (its blocks through the sparse kernel where that serves them),
+    /// else causal for several rows; one query row at a time under
     /// [`RowStable`], each row with the mask its one-token decode has.
     fn attend(
         &self,
@@ -343,56 +344,63 @@ impl Attention {
     ) -> Result<Array> {
         let total = keys.shape()[2];
         let scale = narrow(inv_sqrt(self.head_dim));
+        if let Selection::Blocks { ids, .. } = selection
+            && crate::qsa_sparse::unsupported_reason(q, keys, values, ids, start, scale).is_none()
+        {
+            return crate::qsa_sparse::attention(q, keys, values, ids, start, scale);
+        }
         let row_masks = match selection {
             Selection::Rows(masks) => Some(masks.as_slice()),
             _ => None,
         };
-        Ok(if let Selection::Mask(mask) = selection {
-            scaled_dot_product_attention(
-                q,
-                keys,
-                values,
-                scale,
-                ScaledDotProductAttentionMask::Array(mask),
-                None,
-            )?
-        } else if row_masks.is_some() || (rows > 1 && RowStable::active()) {
-            // One query row at a time over the keys a one-token decode at its
-            // position attends to. MLX's vector kernel serves `rows * gqa <= 32`
-            // only; a wider verify (the block drafter's 8 rows at GQA 8) takes
-            // its composed fallback, which computes the rows another way.
-            let per_row = (0..rows)
-                .map(|row| {
-                    let seen = start + row + 1;
-                    let mask = row_masks
-                        .and_then(|masks| masks.get(usize::try_from(row).ok()?))
-                        .and_then(Option::as_ref);
-                    scaled_dot_product_attention(
-                        q.index((.., .., row..row + 1)),
-                        keys.index((.., .., ..seen)),
-                        values.index((.., .., ..seen)),
-                        scale,
-                        mask.map(ScaledDotProductAttentionMask::Array),
-                        None,
-                    )
-                })
-                .collect::<std::result::Result<Vec<_>, _>>()?;
-            concatenate(&per_row.iter().collect::<Vec<_>>(), 2)?
-        } else if rows > 1 {
-            let qpos = arange::<_, i32>(start, start + rows, 1)?.expand_dims(-1)?;
-            let tpos = arange::<_, i32>(0, total, 1)?.expand_dims(0)?;
-            let mask = le(&tpos, &qpos)?.expand_dims(0)?.expand_dims(0)?;
-            scaled_dot_product_attention(
-                q,
-                keys,
-                values,
-                scale,
-                ScaledDotProductAttentionMask::Array(&mask),
-                None,
-            )?
-        } else {
-            scaled_dot_product_attention(q, keys, values, scale, None, None)?
-        })
+        Ok(
+            if let Selection::Mask(mask) | Selection::Blocks { mask, .. } = selection {
+                scaled_dot_product_attention(
+                    q,
+                    keys,
+                    values,
+                    scale,
+                    ScaledDotProductAttentionMask::Array(mask),
+                    None,
+                )?
+            } else if row_masks.is_some() || (rows > 1 && RowStable::active()) {
+                // One query row at a time over the keys a one-token decode at its
+                // position attends to. MLX's vector kernel serves `rows * gqa <= 32`
+                // only; a wider verify (the block drafter's 8 rows at GQA 8) takes
+                // its composed fallback, which computes the rows another way.
+                let per_row = (0..rows)
+                    .map(|row| {
+                        let seen = start + row + 1;
+                        let mask = row_masks
+                            .and_then(|masks| masks.get(usize::try_from(row).ok()?))
+                            .and_then(Option::as_ref);
+                        scaled_dot_product_attention(
+                            q.index((.., .., row..row + 1)),
+                            keys.index((.., .., ..seen)),
+                            values.index((.., .., ..seen)),
+                            scale,
+                            mask.map(ScaledDotProductAttentionMask::Array),
+                            None,
+                        )
+                    })
+                    .collect::<std::result::Result<Vec<_>, _>>()?;
+                concatenate(&per_row.iter().collect::<Vec<_>>(), 2)?
+            } else if rows > 1 {
+                let qpos = arange::<_, i32>(start, start + rows, 1)?.expand_dims(-1)?;
+                let tpos = arange::<_, i32>(0, total, 1)?.expand_dims(0)?;
+                let mask = le(&tpos, &qpos)?.expand_dims(0)?.expand_dims(0)?;
+                scaled_dot_product_attention(
+                    q,
+                    keys,
+                    values,
+                    scale,
+                    ScaledDotProductAttentionMask::Array(&mask),
+                    None,
+                )?
+            } else {
+                scaled_dot_product_attention(q, keys, values, scale, None, None)?
+            },
+        )
     }
 
     /// The projections and norms of `x` (`[B, S, hidden]`): the queries,
