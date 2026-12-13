@@ -15,6 +15,7 @@ pub use mlx_rs;
 
 mod dense_rows;
 mod linear;
+pub mod metal;
 mod nax;
 mod row_stable;
 mod safetensors;

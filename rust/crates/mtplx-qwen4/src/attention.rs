@@ -19,7 +19,7 @@ use mtplx_mlx::{QuantizedLinear, RowStable, narrow, scalar_of};
 use crate::causal::Causal;
 use crate::gdn::inv_sqrt;
 use crate::glue::{self, Projections};
-use crate::qsa::{QsaCache, QsaIndexer, Selection};
+use crate::qsa::{QsaCache, QsaIndexer, Selection, Tier};
 use crate::weights::Weights;
 use crate::{Error, Result};
 
@@ -389,8 +389,9 @@ impl Attention {
 
     /// The attention of `q` (`[B, heads, rows, head_dim]`, the positions
     /// `start..start + rows`) over `keys` and `values` (the positions up to
-    /// `start + rows`) under `selection`: the block-sparse lane over the
-    /// indexer's blocks, or its mask, when it has them, else causal for
+    /// `start + rows`) under `selection`: the indexer's blocks through their
+    /// tier's kernel (the tensor-unit lane, or the Steel kernel on GPUs without
+    /// tensor units), or its mask, when it has them, else causal for
     /// several rows (MLX's `causal` where [`crate::causal`] takes it, else
     /// the boolean array); one query row at a time under [`RowStable`], each
     /// row with the mask its one-token decode has.
@@ -409,8 +410,10 @@ impl Attention {
             Selection::Rows(masks) => Some(masks.as_slice()),
             _ => None,
         };
-        Ok(if let Selection::Blocks(blocks) = selection {
+        Ok(if let Selection::Blocks(blocks, Tier::Flash) = selection {
             crate::qsa_lanes::attend(q, keys, values, blocks, start, start + rows, scale)?
+        } else if let Selection::Blocks(blocks, Tier::Direct) = selection {
+            crate::qsa_sparse::attend(q, keys, values, blocks, start, scale)?
         } else if let Selection::Mask(mask) = selection {
             scaled_dot_product_attention(
                 q,
