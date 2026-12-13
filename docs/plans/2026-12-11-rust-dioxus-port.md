@@ -479,18 +479,33 @@ own switch.
       - No primitive needed path B, so no shim exists yet. If one is needed, this track
         creates the single `crates/mtplx-mlx/shim/`, and the QSA and replay tracks add
         their entries to it.
-13. **The replay engine: measure before porting.** Python's `_engine` replay
-    (`MTPLX_NATIVE_ENGINE`, `mtplx/engine/switches.py`) is on wherever its compiled
-    module loads. Production's LaunchAgent does not set the switch, and production's log
-    shows replayed rounds (`native_pct` up to 100% on block-draft verifies), so Python's
-    9.1 ms a token server figure likely includes it. The user's decision (2026-12-12) is
-    to measure first.
-    - Measure Python with `MTPLX_NATIVE_ENGINE=0` and with it on, against Rust, on the
-      same workloads: one-token, MTP3 and block-8 decoding, short and long prompts.
-    - Measure Rust's host time per step and the GPU's idle gaps between command buffers
-      (Metal System Trace, §7).
-    - Port it (with `objc2`) only if Rust's per-step host overhead leaves a gap the
-      replay would close. The numbers go here either way.
+13. **The replay engine: measured, not ported (2026-12-13).** Python's `_engine` replay
+    (`MTPLX_NATIVE_ENGINE`, `mtplx/engine/switches.py`) is on wherever its compiled module
+    loads, production included. The user's decision (2026-12-12) was to measure first. §7's
+    "Replay engine measurement" has the run, and "A Rust replay engine: the design" has the
+    design.
+    - **What Python's replay buys:** on Python's served path, once a length's programs are
+      recorded, it saves 0.6–1.6 ms per token in MTP3 (8–21%) and 0.4–0.8 ms in block-8
+      (6–11%).
+      - The first MTP3 request at each length, which records, is 0.1–1.05 ms per token
+        slower.
+      - One-token decoding has no site.
+    - **The port's gap to Python is GPU work.** Row-stable `cc06420d`, which has item 6,
+      is 58% (MTP3) and 70% (block-8) slower per token than Python with the engine off at
+      8K, at equal acceptance.
+      - Its GPU works 10–12 ms longer per verify round, which a replay does not touch.
+      - The kernels and fusions of items 7–11 are what close it.
+    - **A replay's ceiling** in the port today is the GPU's idle time, 20–21% of a verify
+      round at 8K. Python's replay recovers about 2 ms a round, 5–6% at the port's round
+      lengths.
+    - **The port commits eight to eleven times Python's command buffers,** because it
+      keeps MLX's 50 MiB per-buffer rule in decode. Python lifts the rule
+      (`mtplx/engine/buffer_limits.py`).
+    - **Recommendation: don't port now.**
+      1. Port the decode buffer rule and measure it.
+      2. Then items 7–11.
+      3. Then rerun the harness, and build shape B for the verify and draft rounds only if
+         the GPU still idles more than about 10% of a round.
 
 Items 8 and 9 have no Python kernel to match. Their gate is the KL and greedy check
 against the stock arm on the parity cases.
@@ -2151,3 +2166,422 @@ real token ids. It compares a plain gather with one that follows the decode pref
 
 The hint lets the kernel read a step's page runs side by side, where the gather alone
 faults them in one at a time: about 10× less time per cold step.
+
+### Replay engine measurement (item 13, MP-M5, 2026-12-12 and 2026-12-13)
+
+Python with its replay engine on and off, against the port, on the same workloads.
+`scripts/bench/replay/replay_window.py` drives the runs and `trace_split.py` splits the
+traces.
+
+**Setup.**
+
+- **Python:** production's runtime venv and overlay (`~/.mtplx/overlay-hol/pkg`) with
+  production's server flags (`--profile turbo`, `--verify-strategy batched` and the rest:
+  `PY_SERVER_ARGS`), on the Quality pack, on port 8013 with a scratch `HOME`.
+  - MTP: `--speculation mtp --depth 3`. Block: `--speculation block-drafter` with
+    `MTPLX_BLOCK_DRAFT_WIDTH=8`.
+  - The two arms differ only in `MTPLX_NATIVE_ENGINE` (unset is on, `0` is off). Both
+    report MLX's decode buffer rule lifted (`buffer_rule.lifted_now`), so the switch does
+    not move it.
+- **Rust:**
+  - `ec5d7a3b` (the port's head when the study began) for one-token decoding;
+  - row-stable `cc06420d` (unmerged, with item 6) for MTP3 (`--mtp-depth 3`) and block-8
+    (`--block-width 8`).
+  - All run with `--no-session-bank`.
+  - MTP3 and block-8 stop at 8K. At 22.5K their free memory fell under the guard's 25%
+    beside production: guard-limited, not measured.
+- **Caps, from each arm's `/health`:** a memory limit of 48 GiB (51,539,607,552 bytes) and a
+  wired limit of 48 GiB in every arm, with `MTPLX_GPU_KEEPALIVE=0`.
+  - Python reports its wired limit clamped to its memory limit. It refuses a wired limit
+    below its resident floor, the pack's weights plus 6 GiB, so its arms leave
+    `MTPLX_WIRED_LIMIT_BYTES` unset.
+  - The cap is 48 GiB because 44 GiB shed Python's own 22.5K block-drafter prefill.
+  - An earlier round 0 ran with `MTPLX_WIRED_LIMIT_BYTES=0`, which both engines parse as
+    unset: Python wired 48 GiB and Rust 82.5 GB. It is kept apart ("default wired") and not
+    pooled.
+- **Requests:** greedy, 256 tokens.
+  - A 68-token prompt in each mode, then prompts of 1.5K, 8K and 22.5K tokens (1,599, 8,255
+    and 22,592): one cold send, a warm repeat per mode, and a steady repeat per speculative
+    mode.
+  - Each request opens with its own line, so no prefix cache serves it.
+  - Units run in ABBA order, one copy at a time beside production, gated on production
+    being idle for 10 minutes.
+  - A sampler logged every compiler or cargo command once a second. No kept request
+    overlapped one; the one unit that did was set aside and run again.
+- **Rounds:**
+  - Round 0 for every arm, and round 1 for Rust: 2026-12-12, 21:49–22:28.
+  - Round 1 for Python: 2026-12-13, 01:29–01:41, and `py_on_mtp`'s second attempt at
+    02:04. It ran beside another program's reindex at
+    about 4.4 cores, at load average 17–21, against 4–9 for round 0 and every Rust round.
+    So on and off are compared within a round, and Rust against Python's round 0.
+- **`py_on_mtp`'s round 1 was voided twice,** both times at its 22.5K one-token repeat (the
+  13th of 14 requests).
+  - First by macOS's compressor line (33.2 GiB compressed), then by the engine's own
+    48 GiB cap (46.5 GiB held, with a 2.1 GiB chunk to come).
+  - The engine-off copy ran the same sequence to the end, so with the engine on the
+    recorded programs, their constants and pools take memory beside MLX's cache.
+  - The second attempt's first twelve requests are kept in the results file, labelled.
+- **Raw results:**
+  - `scripts/bench/replay/results/MP-M5-replay-item13.jsonl` has every request; `set` names
+    its group.
+  - `-traces.json` has the trace splits.
+  - The traces themselves stay in scratch space.
+
+**What Python's replay buys, MTP3.** ms per token, engine on / off. "First" is the first MTP3
+request at that length, which records and checks its programs. In round 0 that is the warm
+repeat; in round 1, which runs the modes in reverse, it is the cold send. "Later" is every
+MTP3 request after it. Round 1's engine-on values are the voided attempt's.
+
+| MTP3 | Round 0, on / off | Round 1, on / off | On − off |
+|---|---|---|---|
+| Short prompt (a first request) | 9.20 / 8.51 | 9.11 / 8.85 | +0.69, +0.26 |
+| 1.5K, first | 8.36 / 7.60 | 7.91 / 7.81 | +0.76, +0.10 |
+| 1.5K, later | 6.24 / 7.41 | 6.74 / 7.85; 6.14 / 7.76 | −1.17; −1.12, −1.63 |
+| 8K, first | 8.74 / 7.69 | 8.61 / 8.05 | +1.05, +0.56 |
+| 8K, later | 6.69 / 7.33 | 7.03 / 7.87; 6.83 / 7.69 | −0.63; −0.85, −0.86 |
+| 22.5K, first | 8.50 / 7.87 | 8.67 / 8.60 | +0.63, +0.08 |
+| 22.5K, later | 6.93 / 7.64 | 6.93 / 7.93 | −0.70; −0.99 |
+
+The engine replays 76–85% of a first request's rounds and 99–100% of a later one's.
+
+**Block-8,** ms per token, the median of rounds 0 and 1:
+
+| Block-8 | On | Off | Saved |
+|---|---:|---:|---:|
+| Short prompt | 8.55 | 9.26 | 0.70 (8%) |
+| 1.5K cold / warm / steady | 5.23 / 5.50 / 5.31 | 5.39 / 6.14 / 5.67 | 0.16 / 0.65 / 0.37 |
+| 8K cold / warm / steady | 7.08 / 6.34 / 5.94 | 7.26 / 6.85 / 6.50 | 0.18 / 0.51 / 0.56 |
+| 22.5K cold / warm / steady | 7.11 / 7.30 / 6.69 | 7.22 / 7.12 / 7.49 | 0.12 / −0.18 / 0.80 |
+
+- A cold request already replays 92–96% of its rounds, and a later one 100%.
+- At 22.5K, round 1 has one outlier on each side: on 8.02 (warm), off 8.09 (steady).
+
+**One-token decoding,** ms per token, engine on / off. It has no replay site.
+
+| One-token | Round 0 | Round 1 |
+|---|---|---|
+| Short prompt | 14.71 / 13.57 | 13.96 / 13.95 |
+| 1.5K warm | 14.84 / 13.80 | 14.41 / 14.34 |
+| 8K warm | 15.43 / 14.98 | 15.36 / 15.61 |
+| 22.5K warm | 16.46 / 15.99 | — / 15.87 |
+
+**Findings on Python:**
+- **Once a length's programs are recorded,** the replay saves 0.6–1.6 ms per token in MTP3
+  (8–21%) and 0.4–0.8 ms in block-8 (6–11%).
+- **The first MTP3 request at each length is slower with the engine on,** by 0.1–1.05 ms
+  per token.
+- **One-token decoding:** round 0 ran 0.15–1.13 ms per token slower with the engine on,
+  while round 1 was within 0.25 ms either way.
+  - The engine installs its encoder and commit hooks the first time a site asks for it
+    (`Engine::init`, `executor.mm:478`), and they stay for the life of the process.
+  - `scripts/bench/replay/hook_cost.py` times a one-op `mx.eval`: 148.6 and 150.8 µs with
+    the hooks, against 141.7 and 147.9 µs without. That is four processes, each the median
+    of seven blocks of 2,000. The hooks cost about 5 µs per command buffer.
+  - At the trace's 16.6 command buffers per one-token step, that is about 0.1 ms per token:
+    a small part of round 0's difference at most.
+- **First token:** prefill is not replayed. Cold first-token times differ between the arms
+  by up to 0.5 s, in either direction from round to round, with no consistent effect.
+
+**Rust against Python,** ms per token. Python is its round 0, at the same load as the Rust
+rounds; Rust is the median of its two rounds, which differ by under 2%, apart from
+22.5K one-token (18.1–19.7).
+
+| | Python off | Python on | Rust | Rust against off | Acceptance, Python / Rust |
+|---|---:|---:|---:|---:|---|
+| MTP3, 1.5K steady | 7.41 | 6.24 | 10.80 | +46% | 0.56 / 0.58 |
+| MTP3, 8K steady | 7.33 | 6.69 | 11.59 | +58% | 0.62 / 0.62 |
+| Block-8, 1.5K steady | 5.59 | 5.19 | 7.66 | +37% | 0.50 / 0.58 |
+| Block-8, 8K steady | 6.42 | 5.87 | 10.89 | +70% | 0.44 / 0.43 |
+| One-token, short | 13.57 | 14.71 | 16.31 | +20% | |
+| One-token, 8K warm | 14.98 | 15.43 | 17.33 | +16% | |
+| One-token, 22.5K warm | 15.99 | 16.46 | 18.92 | +18% | |
+
+- **This gap is what is left after item 6.** `cc06420d` already has item 6's single-launch
+  verify, which cut 18% (MTP3) and 27% (block-8) per token from `ed98b00b` on the short
+  cases.
+- **Row-stable's own bench** (`bench_port_fixes.py`, a 1,548-token prompt, round 1 of 5)
+  gives MTP3 10.90 and block-8 7.37 ms per token, beside this harness's 10.80 and 7.66 at
+  1.5K steady.
+
+**Where a round's time goes.**
+
+How the traces were taken:
+- Each unit ran once more under a Metal System Trace (`xctrace --attach` after the
+  warm-up, 8 s before the first request), with samply at 2 kHz on the Rust server.
+- The requests: the short prompt and the 8K prompt, cold, warm and steady, at 128 tokens.
+- Traced runs are slower: Rust's by 2–4 ms per token at 8K (samply and the trace),
+  Python's by up to 1 ms. So the table takes each round's time from the untraced runs.
+
+How the table is computed:
+- A round's time is the untraced ms per token, times the tokens per round. Tokens per round
+  comes from the server's verify-round count; both arms write the same text.
+- GPU busy is the union of the server's command buffers in the trace.
+- GPU idle is the round's time less GPU busy.
+
+Per verify round at 8K steady (one-token: per token at 8K warm), in ms:
+
+| | Python off | Python on | Rust |
+|---|---:|---:|---:|
+| MTP3 round | 20.3 | 18.5 | 32.8 |
+| GPU busy | 15.9 | 15.7 | 26.2 |
+| GPU idle | 4.4 (22%) | 2.8 (15%) | 6.6 (20%) |
+| Command buffers a round | 20.5 | 37.6 | 230 |
+| Block-8 round | 25.6 | 23.4 | 43.4 |
+| GPU busy | 22.3 | 22.0 | 34.3 |
+| GPU idle | 3.2 (13%) | 1.3 (6%) | 9.1 (21%) |
+| Command buffers a round | 29.8 | 43.9 | 249 |
+| One-token step | 15.0 | 15.4 | 17.3 |
+| GPU busy | 10.5 | 10.3 | 13.8 |
+| GPU idle | 4.5 (30%) | 5.1 (33%) | 3.5 (20%) |
+| Command buffers a step | 16.6 | 16.6 | 176 |
+
+- **On the short prompt** the same split gives:
+  - Rust's GPU idle: 8.0 ms (26%) of an MTP3 round, 9.0 ms (24%) of a block-8 round and
+    3.5 ms (21%) of a one-token step.
+  - Python's with the engine off: 4.3 ms (22%), 4.6 ms (18%) and 3.9 ms (28%).
+- **Rust's engine thread per MTP3 round at 8K** (samply, in a traced round of 40.2 ms):
+  - MLX's encode and commit inside `async_eval`: 20.9 ms;
+  - graph build and host logic: 5.7 ms;
+  - the rest of the blocking `eval`: 1.9 ms;
+  - the trace's own instrumentation (`__kdebug_trace64`): 6.3 ms;
+  - waiting on the GPU (`mlx::core::Event::wait`, inside `eval` or `async_eval`): 5.4 ms.
+- **The same split for block-8** is 22.5, 6.3, 2.1, 7.7 and 8.2 ms of 46.8, and **for
+  one-token** 12.5, 2.1, 0, 4.2 and 1.8 ms of 20.5.
+
+**The answer to item 13's question.**
+
+1. **The port's gap to Python is GPU work, not host overhead.** At 8K, Rust's GPU is busy
+   longer than Python's (engine off) by:
+   - 10.3 ms per MTP3 round: 82% of the 12.5 ms difference;
+   - 12.0 ms per block-8 round: 67% of 17.8 ms;
+   - 3.3 ms per one-token step, more than the whole 2.3 ms difference.
+
+   A replay re-issues the same kernels, so it does not touch this. The kernels and fusions
+   of items 7–11 do.
+2. **A replay's ceiling is the GPU's idle time:** 6.6 ms (20%) of an MTP3 round and 9.1 ms
+   (21%) of a block-8 round at 8K, and 3.5 ms (20%) of a one-token step.
+   - Python's replay removes 1.6–1.9 ms of its round's idle, plus 0.2–0.3 ms of GPU time.
+   - The same saving in Rust would be 5–6% of a round.
+3. **Rust's host work is about as long as its GPU work.**
+   - Under the trace, the engine thread spent 28.5 ms of a 40.2 ms MTP3 round on host work
+     (20.9 ms of it MLX's encode) and 5.4 ms waiting on the GPU, against 26.2 ms of GPU
+     work.
+   - With `async_eval`, most of the encode overlaps GPU work. The 6.6 ms of GPU idle per
+     round is the part the GPU does not cover: mostly each round's host turn, where the
+     host reads the verify result before it can build the next round (8.6 ms of gaps of
+     1 ms or more per traced round).
+   - As items 7–11 cut GPU work, the host's encode will set the round's length unless it
+     shrinks with them. Item 10 shrinks it too: it cuts a step's launches by a third
+     (3,525 to 2,393). Once the host sets the length, fewer launches or a replay would pay
+     most.
+4. **Rust commits eight to eleven times as many command buffers as Python with the engine
+   off:** 230 per MTP3 round against 20.5, 249 per block-8 round against 29.8, and 176 per
+   one-token step against 16.6.
+   - Python lifts MLX's 50 MiB per-buffer size rule inside decode
+     (`mtplx/engine/buffer_limits.py`, `native/engine/limits.mm`); both arms here have it
+     lifted.
+   - The port keeps MLX's rule. MLX counts every buffer an op binds against it, a whole
+     routed-expert weight tensor included, so it closes a command buffer after nearly
+     every such launch (`buffer_limits.py` documents the same on Flash-Next: 389 command
+     buffers a token for 828 launches).
+   - This is the cheapest host lever, and it comes before any replay. What it saves here
+     is not measured yet.
+
+**Recommendation (the user decides): don't port the replay now.** In order:
+
+1. **Port Python's decode buffer rule,** then measure it under §7 with this harness's trace:
+   command buffers per round, GPU idle, and host encode.
+   - The shared shim can write MLX's limit as `limits.mm` does.
+   - `MLX_MAX_MB_PER_BUFFER` would do it process-wide, but it raises prefill's peak memory;
+     `mtplx/mlx_process_env.py` has Python's receipts.
+2. **Then items 7–11,** which cut both the GPU work and the launches the host encodes.
+3. **Then rerun `replay_window.py --trace`.**
+   - Build a replay only if the GPU still idles more than about 10% of a verify round.
+   - If so, build shape B (below) for the MTP3 and block-8 verify and draft rounds, the
+     sites Python replays.
+   - Never build shape A: its commit hook would add about 5 µs to each of today's 230
+     command buffers a round, about 1.2 ms.
+
+### A Rust replay engine: the design (item 13)
+
+Written from Python's `native/engine/`, `mtplx/engine/` and Qwen4 sites (production's
+overlay) and the port at `ec5d7a3b`. Nothing here is built. Two shapes are possible; shape B is the one to build if the port ever
+replays.
+
+**What Python's engine does on the Qwen4 path.**
+
+- Record: it swizzles the AGX driver's compute-encoder class (found from a throwaway
+  command buffer's encoders, both dispatch types) with `class_replaceMethod` on eleven
+  selectors: pipeline, the three buffer binds, `setBytes`, threadgroup memory, both
+  dispatch forms, both memory barriers and `endEncoding` (`recorder.mm:627-699`). A
+  thread-local recorder captures only the thread that opened the recording. Hooks on the
+  device's three pipeline-creation calls ask for binding reflection and file each
+  pipeline's per-slot read and write access (`kernels.mm:200-433`).
+- Seal: every bound buffer becomes input, output, pinned (weights), const (copied into the
+  program), seed (re-filled each run) or temp. `setBytes` payloads go into one constants
+  buffer, temps into one pool sized by the largest program, outputs into a recycling pool
+  that MLX's array deleter refills.
+- Replay: on its own `MTLCommandQueue`, after a host wait for MLX's earlier command
+  buffers. That wait needs a `commit` hook on every MLX command buffer
+  (`recorder.mm:414-470`: a mutex, a serial, `encodeSignalEvent` and a completion block per
+  buffer). The hook is installed by `Engine::init` (`executor.mm:478`) the first time a
+  site asks for the engine, and stays for the life of the process, so with the engine on
+  every command buffer pays it, replayed or not: about 5 µs each (measured above). `run()` spin-waits for the GPU and wraps
+  the outputs as MLX arrays.
+- Check: each new program runs once beside MLX's own forward and its outputs and written
+  state windows are compared as integer views (NaN payloads and signed zeros count). It is
+  recorded twice and both signatures must match; every Nth live call is checked again. A
+  program that fails is refused and the site serves MLX's path.
+- Sites on by default for Qwen4: `qwen4.verify`, `qwen4.draft`, `qwen4.mtp_advance`, and
+  `block_draft.*` when the pack ships a block drafter. One-token decoding has no site.
+- Size of what Qwen4 uses: about 5.0k lines of Objective-C++, 0.6k of bindings and
+  4.3–5.9k of Python, plus 250–600 lines of glue per site.
+
+**Shape A: Python's design in Rust.** A crate `crates/mtplx-replay/`:
+
+1. Hooks with `objc2` 0.6 (already in `Cargo.lock` through Dioxus):
+   `class_getInstanceMethod`, the original IMPs kept in a `static OnceLock`, `class_replaceMethod`, hooks as
+   `unsafe extern "C-unwind" fn(&AnyObject, Sel, ...)` with `#[repr(C)]` `MTLSize` and
+   `NSRange`. One atomic count of open recordings, so a hook with nothing recording calls
+   the original at once; a `thread_local!` recorder with a re-entrancy flag. The `commit`
+   hook keeps Python's ordering record with a `block2` completion block.
+2. Seal in plain Rust: Python's `builder.py` and `ir.py`, the IR hashed for the
+   record-twice check. Tested first, by diffing the IR of a small graph against Python's.
+3. Execute with `objc2-metal` 0.3 (not yet in `Cargo.lock`): its own queue, the encode
+   loop calling the original IMPs so a replay is never recorded, a host wait for MLX's
+   command buffers before the commit.
+4. Site: Python's lifecycle (warming, recorded, checked, live, refused), a program cache
+   (96 programs, 256 MiB), the checks, and glue for `qwen4.mtp_advance`, `qwen4.draft` and
+   `qwen4.verify`.
+
+Buffer ownership, enforced by types. Command buffers are made without retained
+references, as MLX's are, so the program must own what the GPU reads:
+
+- A `Program` owns its constants, consts and seeds as `MlxBuffer`s (a shim handle over
+  `mx::allocator::Buffer`, freed in `Drop`, so engine memory stays in MLX's residency set
+  and cache) and `Array` clones of its pinned weights.
+- `Engine::submit(&self, prog: &Arc<Program>, pool: &'p mut TempPool, inputs: &[&Array])
+  -> Flight<'p>`. The `Flight` holds the program, clones of the inputs, the output buffers
+  and the `&mut TempPool`, so the borrow checker refuses a second submit on a pool in
+  flight (Python's one-flight rule) and nothing the GPU reads can be dropped.
+- `Flight::collect(self)` waits and wraps the outputs. A `Flight` dropped uncollected waits
+  for its command buffer, or parks its owners until the completion block fires.
+- The table of raw `MTLBuffer` pointers for the encode loop lives in a `BoundRun<'f>`
+  borrowed from the `Flight`, so no raw pointer outlives its owner.
+- The output pool is `Arc<Mutex<OutputPool>>`: MLX runs an output's deleter on whatever
+  thread drops the array.
+
+**Shape B: a replay as one MLX primitive.** The replay becomes a node in MLX's graph: a
+`ReplayPrimitive` in item 12's shim. It is the same pattern as Python's
+`native/engine/history_rows.cpp` (`WriteHistoryRows`, `CommitKvPair`), which encode into
+MLX's own command buffer.
+
+- `eval_gpu` allocates the outputs the MLX way, declares inputs and outputs with
+  `set_input_array` and `set_output_array` (MLX's hazard tracking sees them), keeps temps
+  alive with `add_temporary`, puts one `barrier()` at entry, and calls back into Rust with
+  the raw `MTL::ComputeCommandEncoder*`. Rust re-issues the sealed launches through the
+  original IMPs and inserts the sealed barriers.
+- MLX 0.32.2's `CommandEncoder` keeps no bind cache (no last pipeline, no per-slot buffer
+  table; only its hazard sets, its fence and `needs_barrier_`, from `device.h`), so
+  launches encoded through the raw encoder cannot leave it believing a stale bind.
+- It drops from shape A: the private queue, the `commit` hook on every command buffer,
+  the host wait, the spin, output wrapping and its pool, and the flight retention. MLX
+  orders, retains and makes resident everything, so the type-level ownership shrinks to
+  the program owning its consts and pins. Outputs stay lazy, so `async_eval` keeps
+  overlapping the next step's graph build with this step's GPU work; Python's `run()`
+  waits for the GPU before it returns.
+- It costs Python's "hybrid" dispatch (serial passes chained by fences): MLX's one
+  concurrent encoder leaves barriers as the only ordering tool, which is Python's
+  "minimal" barrier mode. MLX decides where command buffers are cut.
+- Recording still needs the encoder hooks, to see MLX's launches. The `commit` hook is not
+  needed at all.
+
+**MLX C++: item 12's shim, not a second one.** mlx-c 0.7.0 has no call that returns an
+array's `MTLBuffer`, offset, data size, donatability or use count, none that builds an
+array over an existing allocator buffer with strides and an offset, no allocator, and no
+custom primitive: its `mlx_closure_custom` overrides only the transforms of a function
+built from MLX ops, and gives no `eval_gpu`. A replay is not a kernel, so
+`fast::MetalKernel` cannot stand in. Under item 12's rule (A first, a shim only where A
+fails), the replay is a case where A fails, and it goes in the one shared shim
+`crates/mtplx-mlx/shim/`:
+
+- shape A: about 10 functions, 200–400 lines of C++: `mtplx_array_buffer`, `_offset`,
+  `_data_size`, `_status`, `_is_donatable`, `_use_count`, `mtplx_array_set_data` (with a
+  deleter that calls back into Rust), `mtplx_array_copy_shared_buffer`,
+  `mtplx_allocator_malloc`/`_free`, `mtplx_metal_device`;
+- shape B: the same buffer functions plus a `Primitive` subclass, 150–250 lines more.
+
+`nm` on the runtime venv's prebuilt `libmlx.dylib` shows it exports everything both need:
+`array::set_data` and `array::copy_shared_buffer` (both overloads each),
+`metal::device(Device)`, `allocator::allocator()`, `metal::get_command_encoder(Stream)`,
+`CommandEncoder::{set_buffer, set_input_array, set_output_array, dispatch_threadgroups,
+barrier, add_temporary, get_command_encoder}` and `typeinfo for Primitive`. `is_donatable`
+and `data_size` are inline in the headers. The shim checks `mlx::core::version()` at load
+and refuses on a mismatch, as Python checks `BUILT_AGAINST_MLX`.
+
+The decode buffer rule is a separate lever, needed with or without a replay (see the
+measurement above). MLX 0.32.2 reads `MLX_MAX_MB_PER_BUFFER` from the environment only once,
+when it creates the device, and for the whole process. Lifting the rule for decode alone,
+as Python does, means writing MLX's limit while the process runs, as `limits.mm` does: one
+more shim function.
+
+**A model-side change comes first.** A program serves only the shapes it was recorded at.
+The port's caches are mlx-lm's (`crates/mtplx-qwen4/src/attention.rs`, `KvCache`): they
+grow 256 rows at a time and attention reads the first `offset` rows, so the graph's shapes
+change every token and no program would serve twice. Python replays because its caches
+have a fixed capacity and take the offset as a scalar input (`TensorOffsetKVCache`,
+`TensorOffsetQSACache`, `FixedM4CapacityPlan` in `mtplx/graphbank.py`, about 2.5k lines).
+The port needs the same, with its own parity gate, before any replay.
+
+**The exactness gate.** A replay re-issues MLX's own pipelines with the same bindings and
+grids, so its output can differ only through a bug: a stale or aliased buffer, a missing
+barrier, a write past a window.
+
+- Per program, at first use: Python's check as written. MLX's forward is the reference;
+  outputs and every written state window must match as integer views (u16 for f16 and
+  bf16, u32 for f32), with the tail guard past each written input. Recorded twice,
+  signatures equal. Shadow checks every Nth call.
+- Offline: Python's `engine/selftest.py` cases as `cargo test`, and an IR diff against
+  Python's trace of the same small graph.
+- Model: the parity cases give the reference token ids in one-token, MTP3 and block-8
+  decoding with replay forced on, and a replayed-round counter (Python's `native_round_pct`) must
+  read near 100% on those runs, so the gate cannot pass with nothing replayed.
+- The first version replays MLX's recorded barriers exactly; fewer barriers come after,
+  each as its own measured step under §7's protocol.
+
+**Size.**
+
+| Piece | Python source | Rust, shape A | Rust, shape B | Risk |
+|---|---:|---:|---:|---|
+| Shim and FFI | — | 200–400 C++, 150 Rust | 350–650 C++, 200 Rust | low to medium |
+| Hooks and recorder | 1.1k ObjC++ | 1.1–1.5k | 0.9–1.2k (no commit hook) | high |
+| Pipeline reflection | 0.5k ObjC++ | 0.5–0.7k | 0.5–0.7k | medium |
+| Execute: seal, bind, encode, commit, wait, outputs, pools | 3.3k ObjC++ | 3.5–4.5k | 1.5–2.5k | high |
+| Builder, IR, signature | 0.85k Python | 1.0–1.4k | 1.0–1.4k | medium |
+| Site lifecycle, checks, digests, pins | 3–4.5k Python | 2.5–4k | 2.5–4k | medium to high |
+| Glue for three Qwen4 sites | 0.4–0.6k Python | 0.4–0.8k | 0.4–0.8k | medium |
+| Fixed-capacity caches with the offset as an input | 2.5k Python | 1.5–2.5k | 1.5–2.5k | medium to high |
+| **Total** | | **10.5–15.5k Rust** | **8.5–13k Rust** | |
+
+**Risks.**
+
+- Private driver classes: the hooks swizzle the AGX encoder class. An encode path MLX
+  later uses (Metal 4's `MTL4ComputeCommandEncoder`, say) breaks recording. The engine
+  refuses at install and serves MLX's path: lost speed, not wrong output.
+- MLX internals: `set_data`, `copy_shared_buffer`, the `Status` enum, `CommandEncoder`'s
+  methods and the `Primitive` ABI can change in any MLX minor release. Every MLX bump
+  rebuilds the shim and reruns the gate.
+- Ordering (shape A only): the host wait assumes every MLX command buffer passes the
+  hooked `commit`. A change to MLX's queue model breaks it silently; the shadow checks
+  would catch the corruption late.
+- Memory: shape A's temp and output pools sit beside MLX's cache, outside its limit. In
+  the measurement above, Python's engine-on copy went past its 48 GiB cap at 22.5K where
+  the engine-off copy, on the same requests, did not.
+- The port's graphs are not Python's: a different op order and fusion set, so Python's
+  savings are not the port's. Every new fusion (items 6–11), depth or width is a new
+  program to record and check.
+
+**Order of work, if built:** the fixed-capacity caches and their parity gate; the shim and
+a round trip (array to `MTLBuffer` and back); the recorder on a small mlx-rs graph, diffed
+against Python's trace; seal and replay of the selftest cases with the bit check; then the
+sites, smallest first: `qwen4.mtp_advance`, `qwen4.draft`, `qwen4.verify`.
