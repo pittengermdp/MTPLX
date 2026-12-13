@@ -483,6 +483,108 @@ own switch.
    - On M2 `causal` is bit-identical. It was faster at 3 rows, and slower at 8 rows and
      at prefill widths.
 
+   Built on `feat/rust-port-causal-mask`, off by default (2026-12-12):
+   - `MTPLX_QWEN4_CAUSAL_SDPA` (`causal.rs`) lets dense attention of several rows take
+     `causal` where the study measured it faster: from 5 rows on a GPU with tensor units,
+     at 2 to 4 rows on others. The tensor-unit answer is glue's route gate
+     `mtplx_mlx::tensor_units()`, so `MTPLX_FORCE_GPU_FAMILY_FALLBACK=1` takes the other
+     rule. Between 5 and 15 rows on M5 the queries are left-padded to 16 rows under
+     Python's guards and its `MTPLX_QWEN4_SDPA_PAD16` switch.
+   - The arm in `attend` comes after QSA's selection arms and the row-stable verify, so
+     neither mask is replaced (`causal_leaves_selection_and_row_stable_masks_alone`). It
+     keeps the array unless the keys are exactly the rows' history.
+   - `mtplx-rs kl` runs both arms on one loaded model. The stock arm decodes greedily and
+     the causal arm is fed its tokens; each step reports KL(stock ‖ causal) over the
+     vocabulary and whether the argmaxes agree, and `--time-repeats` times each arm's
+     first token per prefill chunk. It sets MLX's wired limit to 0 itself: both engines
+     read `MTPLX_WIRED_LIMIT_BYTES=0` as unset and wire their default, 60% of the RAM, so
+     test copies now set it to 1.
+
+   Findings:
+   - Python's production reaches neither `causal` nor pad16 for Qwen4. Its `Attention`
+     opts out of attention_split (`_mtplx_generic_sdpa_rewrites_unsupported`), so
+     `prefill_attention_nax` never hooks it. Its dense exit passes the boolean array to
+     `_sdpa_causal_maybe_pad16`, which pads only the string `"causal"`. Turning the switch
+     on therefore moves the port off Python's tokens on M5.
+   - MLX 0.32.2 serves `causal` at head dim 256 with its NAX kernel only from 1,024 query
+     rows. Below that both spellings take the same kernels and give the same bits,
+     unpadded.
+   - `causal` can only replace `Selection::Dense`, which QSA ends at about 2,051 tokens.
+     A prompt up to 2K takes it on every chunk. A 4K–22.5K prompt takes it on its first
+     2,048-row chunk only, and QSA's mask stays on the rest. The gain lands at 1–2K
+     tokens.
+   - Greedy verify runs under `RowStable`, one row per call, so pad16 reaches only
+     sampling verify, `MTPLX_ROW_STABLE_GREEDY_VERIFY=0` and stock batching.
+
+   Gates:
+   - fmt; clippy `-D warnings -D clippy::pedantic` clean, nursery 239 warnings as on
+     `f148cb0b`; `cargo test --workspace` 293 passed, 0 failed.
+   - Unit, M5, bf16 (fp16 in brackets): `causal` gives the array's bits at 3, 4, 8, 64
+     and 512 rows; at 2,048 rows rms_rel is 3.9e-3 (5.9e-4). pad16 at 5, 8 and 15 rows is
+     within 1e-4. On MP-M2, at unit level with the same MLX build and no model, every
+     shape is bit-identical, padded ones too.
+   - KL on M5, Quality pack, 64 steps a case (the 22.5K case under a 56 GB memory cap,
+     the rest under MLX's default limit). The stock arm's tokens equal the Python
+     references wherever one exists.
+
+     | case | prompt tokens | KL mean | KL max | argmax agree | first flip (stock margin) |
+     |---|---:|---:|---:|---:|---|
+     | single-user | 34 | 0 | 0 | 64/64 | none |
+     | system-and-user | 44 | 0 | 0 | 49/49 | none |
+     | code-question | 45 | 0 | 0 | 64/64 | none |
+     | ledger-1536 | 1,565 | 1.12e-3 | 6.47e-2 | 64/64 | none |
+     | ledger-2000 | 2,034 | 1.46e-3 | 6.29e-2 | 62/64 | step 6 (0.5) |
+     | ledger-4096 | 4,131 | 4.38e-4 | 1.40e-2 | 64/64 | none |
+     | ledger-8192 | 8,224 | 1.98e-3 | 3.66e-2 | 63/64 | step 16 (0.125) |
+     | ledger-22528 | 22,577 | 2.11e-3 | 6.27e-2 | 63/64 | step 5 (0, a tie) |
+
+   - Greedy parity with the switch on, against the stock references: the short cases
+     are 3 of 3 identical in one-token, MTP3 and block-8 decoding. Of the long cases, 4K
+     is identical, 8K parts at token 16 and 22.5K at token 5, the same in all three
+     modes: the near-tie flips kl found. MTP3 and block-8 give the causal one-token run's
+     tokens, 3 of 3, so speculation stays exact within the arm.
+   - Concurrency with the switch on: one-token and MTP3, each 40 of 40 requests got
+     their solo tokens.
+
+   Speed on M5, bf16, one layer's SDPA at the pack's 16 query and 2 KV heads of 256 (min
+   µs per evaluated call, `causal::tests::sdpa_timing`):
+
+   | rows at offset | array | `causal` | pad16 |
+   |---|---:|---:|---:|
+   | 3 at 1,021 | 276 | 250 | |
+   | 8 at 2,040 | 586 | 583 | 474 |
+   | 8 at 8,184 | 494 | 505 | 393 |
+   | 34 at 0 | 160 | 161 | |
+   | 512 at 0 | 259 | 257 | |
+   | 1,024 at 0 | 575 | 436 | |
+   | 1,536 at 0 | 1,265 | 700 | |
+   | 2,048 at 0 | 2,264 | 1,048 | |
+   | 2,048 at 8,192 | 11,043 | 7,237 | |
+   | 4,096 at 0 | 8,783 | 3,370 | |
+
+   A 2,048-row chunk at offset 0 spends about 12 ms less in attention over the 10
+   attention layers. The rows at offset 8,192 are never reached in the port, since QSA's
+   mask takes them. pad16 saves about 0.1 ms a layer at 8 verify rows.
+
+   First token on M5 (`mtplx-rs kl --time-repeats`: engine chunking with its PLE
+   lookahead, MLX's default memory limit, nothing wired; medians, with the first
+   chunk's milliseconds):
+
+   | case | repeats | stock | causal | first chunk |
+   |---|---:|---:|---:|---|
+   | short (34–45 tokens) | 3 | 81–91 ms | same | same |
+   | ledger-1536 | 3 | 0.458 s | 0.451 s | 441 → 435 |
+   | ledger-2000 | 3 | 0.578 s | 0.562 s | 561 → 546 |
+   | ledger-4096 | 3 | 1.347 s | 1.319 s | within noise |
+   | ledger-8192 | 5 | 2.575 s | 2.570 s | within noise |
+   | ledger-22528 | 5 | 8.829 s | 8.834 s | within noise |
+
+   At 4K–22.5K only the first chunk changes, about −12 ms, inside the ±20–30 ms between
+   repeats. A 22.5K run under a 56 GB cap drifted from 7.7 to 10.6 s across repeats
+   whichever arm ran, so it is not used for time.
+
+   Whether to turn it on by default is the user's call.
+
 10. **Exact decode fusions (`all+`, study §5 rows 5–8, with row 11's compiled router).**
     Plain mlx-rs rewrites with no custom kernel, which cut the stock step's launches by
     a third (3,525 to 2,393):
