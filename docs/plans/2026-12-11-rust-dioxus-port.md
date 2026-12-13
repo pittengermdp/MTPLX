@@ -575,6 +575,27 @@ own switch.
 Items 8 and 9 have no Python kernel to match. Their gate is the KL and greedy check
 against the stock arm on the parity cases.
 
+**The KL gate past the first chunk** (the user's decision, 2026-12-13). Past the first
+2,048-row chunk, no arm can meet `scripts/kld_gate.py`'s absolute bounds (mean KL at most
+0.002 nats, top-1 agreement at least 98.5%, over at least 8,192 tokens), a more exact arm
+included. On natural text at 8K–22.5K, the stock arm with only its masked SDPA in
+float32 sits 0.0102 nats and 96.26% top-1 from stock (item 7). On the parity cases a
+rounding-size nudge to stock's GDN keys sits 1.9e-3 to 4.5e-3 nats from stock (items 1
+and 2). So the port gates a class C lane this way:
+- Short prompts and the dense first chunk: identical tokens, or the absolute bounds
+  where the lane changes them.
+- Past the first chunk: against a measured noise floor. The text is natural (prose and
+  code), with at least 8,192 teacher-forced decode positions after a prefilled prefix
+  the lane serves. The lane's mean KL from stock is at most 1.5× the floor's, its top-1
+  agreement within 0.25 points of the floor's, and its next-token accuracy on the text
+  no lower than stock's. The floor perturbs stock by no more than rounding: float32 for
+  the arithmetic the lane replaces, or a nudge of ±2^-20 (both signs) where stock
+  already computes in float32.
+- Reported beside it: the absolute bounds, the prompt-row KL, and the synthetic ledger
+  prompts as a stress case.
+
+`scripts/kld_gate.py` keeps its bounds for Python's own gates.
+
 Item 3 is built in both halves, prefill (`c8a38ea7`) and decode (`c8be05aa`), each
 behind its own switch and on by default. §7's cold-gather bench puts the decode hint at
 about 10× on a cold gather: 3.68 against 0.37 ms for one step's 16 rows. Items 4 and 5
