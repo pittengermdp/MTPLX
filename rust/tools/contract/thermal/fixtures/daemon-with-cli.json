@@ -1,0 +1,256 @@
+{
+ "name": "daemon-with-cli",
+ "note": "",
+ "setup": {
+  "cli": true,
+  "files": {
+   "status.json": {
+    "fans": [
+     {
+      "actual_rpm": 2315,
+      "index": 0,
+      "max_rpm": 5349,
+      "min_rpm": 1350,
+      "mode": "auto",
+      "target_rpm": 2317
+     },
+     {
+      "actual_rpm": 2290,
+      "index": 1,
+      "max_rpm": 5349,
+      "min_rpm": 1350,
+      "mode": "auto",
+      "target_rpm": 2317
+     }
+    ],
+    "temperatures": {
+     "TCMb": 71,
+     "TCMz": 74.5,
+     "Tp01": 80,
+     "TG0p": 66
+    }
+   }
+  },
+  "sudo": "deny",
+  "env": {},
+  "hold_lock": false,
+  "marker": null,
+  "daemon": {
+   "replies": {
+    "version": {
+     "ok": true,
+     "version": "0.2.1"
+    },
+    "status": {
+     "ok": true
+    },
+    "max": {
+     "ok": true,
+     "note": "held"
+    },
+    "auto": {
+     "ok": true
+    },
+    "set": {
+     "ok": true
+    }
+   },
+   "after": {
+    "max": {
+     "fans": [
+      {
+       "actual_rpm": 2400,
+       "index": 0,
+       "max_rpm": 5349,
+       "min_rpm": 1350,
+       "mode": "manual",
+       "target_rpm": 5349
+      },
+      {
+       "actual_rpm": 2380,
+       "index": 1,
+       "max_rpm": 5349,
+       "min_rpm": 1350,
+       "mode": "manual",
+       "target_rpm": 5349
+      }
+     ],
+     "temperatures": {
+      "TCMb": 71,
+      "TCMz": 74.5,
+      "Tp01": 80,
+      "TG0p": 66
+     }
+    }
+   }
+  }
+ },
+ "calls": [
+  {
+   "fn": "thermal_status",
+   "args": {},
+   "result": {
+    "ok": true,
+    "detection": {
+     "available": true,
+     "selected": {
+      "kind": "thermalforge",
+      "path": "$T/home/.mtplx/bin/thermalforge",
+      "supports_max_hold": true,
+      "version": {
+       "command": [
+        "$T/home/.mtplx/bin/thermalforge",
+        "--version"
+       ],
+       "returncode": 0,
+       "stdout": "0.1.0",
+       "stderr": "",
+       "ok": true
+      }
+     },
+     "tools": [
+      {
+       "kind": "thermalforge",
+       "path": "$T/home/.mtplx/bin/thermalforge",
+       "supports_max_hold": true,
+       "version": {
+        "command": [
+         "$T/home/.mtplx/bin/thermalforge",
+         "--version"
+        ],
+        "returncode": 0,
+        "stdout": "0.1.0",
+        "stderr": "",
+        "ok": true
+       }
+      }
+     ],
+     "instructions": "Install ThermalForge and ensure the thermalforge CLI is on PATH.",
+     "clock_anchor_enabled": false,
+     "clock_anchor_policy": "explicit experimental only; never used for product claims"
+    },
+    "status": {
+     "command": [
+      "<thermalforge-daemon-socket>",
+      "status"
+     ],
+     "returncode": 0,
+     "stdout": "{\"fans\": [{\"actual_rpm\": 2315, \"index\": 0, \"max_rpm\": 5349, \"min_rpm\": 1350, \"mode\": \"auto\", \"target_rpm\": 2317}, {\"actual_rpm\": 2290, \"index\": 1, \"max_rpm\": 5349, \"min_rpm\": 1350, \"mode\": \"auto\", \"target_rpm\": 2317}], \"temperatures\": {\"TCMb\": 71, \"TCMz\": 74.5, \"Tp01\": 80, \"TG0p\": 66}}",
+     "stderr": "",
+     "ok": true,
+     "protocol": "framed_v1",
+     "socket_path": "$T/tf.sock"
+    },
+    "attempts": [
+     {
+      "command": [
+       "<thermalforge-daemon-socket>",
+       "status"
+      ],
+      "returncode": 0,
+      "stdout": "{\"fans\": [{\"actual_rpm\": 2315, \"index\": 0, \"max_rpm\": 5349, \"min_rpm\": 1350, \"mode\": \"auto\", \"target_rpm\": 2317}, {\"actual_rpm\": 2290, \"index\": 1, \"max_rpm\": 5349, \"min_rpm\": 1350, \"mode\": \"auto\", \"target_rpm\": 2317}], \"temperatures\": {\"TCMb\": 71, \"TCMz\": 74.5, \"Tp01\": 80, \"TG0p\": 66}}",
+      "stderr": "",
+      "ok": true,
+      "protocol": "framed_v1",
+      "socket_path": "$T/tf.sock"
+     }
+    ]
+   },
+   "stub_calls": [
+    "--version"
+   ],
+   "audit_log": [],
+   "frames": [
+    "{\"v\":1,\"verb\":\"status\",\"oneshot\":false}"
+   ],
+   "elapsed_s": 0.07
+  },
+  {
+   "fn": "set_thermal_profile",
+   "args": {
+    "profile": "performance"
+   },
+   "result": {
+    "ok": true,
+    "profile": "performance",
+    "dry_run": false,
+    "detection": {
+     "available": true,
+     "selected": {
+      "kind": "thermalforge",
+      "path": "$T/home/.mtplx/bin/thermalforge",
+      "supports_max_hold": true,
+      "version": {
+       "command": [
+        "$T/home/.mtplx/bin/thermalforge",
+        "--version"
+       ],
+       "returncode": 0,
+       "stdout": "0.1.0",
+       "stderr": "",
+       "ok": true
+      }
+     },
+     "tools": [
+      {
+       "kind": "thermalforge",
+       "path": "$T/home/.mtplx/bin/thermalforge",
+       "supports_max_hold": true,
+       "version": {
+        "command": [
+         "$T/home/.mtplx/bin/thermalforge",
+         "--version"
+        ],
+        "returncode": 0,
+        "stdout": "0.1.0",
+        "stderr": "",
+        "ok": true
+       }
+      }
+     ],
+     "instructions": "Install ThermalForge and ensure the thermalforge CLI is on PATH.",
+     "clock_anchor_enabled": false,
+     "clock_anchor_policy": "explicit experimental only; never used for product claims"
+    },
+    "command": [
+     "<thermalforge-daemon-socket>",
+     "max"
+    ],
+    "attempts": [
+     {
+      "ok": true,
+      "response": "ok (held)",
+      "command": [
+       "<thermalforge-daemon-socket>",
+       "max"
+      ],
+      "protocol": "framed_v1",
+      "socket_path": "$T/tf.sock",
+      "payload": {
+       "ok": true,
+       "note": "held"
+      }
+     }
+    ]
+   },
+   "stub_calls": [],
+   "audit_log": [
+    {
+     "ts_utc": "$TS",
+     "caller": "thermal.set_thermal_profile",
+     "action": "max",
+     "use_sudo": false,
+     "rc": 0,
+     "rpm_before": null,
+     "rpm_after": null,
+     "temp_c": null,
+     "mode_after": "manual"
+    }
+   ],
+   "frames": [
+    "{\"v\":1,\"verb\":\"max\",\"oneshot\":true}"
+   ],
+   "elapsed_s": 0.0
+  }
+ ]
+}

@@ -1,0 +1,115 @@
+{
+ "name": "forbidden-alias",
+ "note": "",
+ "setup": {
+  "cli": true,
+  "files": {
+   "status.json": {
+    "fans": [
+     {
+      "actual_rpm": 2315,
+      "index": 0,
+      "max_rpm": 5349,
+      "min_rpm": 1350,
+      "mode": "auto",
+      "target_rpm": 2317
+     },
+     {
+      "actual_rpm": 2290,
+      "index": 1,
+      "max_rpm": 5349,
+      "min_rpm": 1350,
+      "mode": "auto",
+      "target_rpm": 2317
+     }
+    ],
+    "temperatures": {
+     "TCMb": 71,
+     "TCMz": 74.5,
+     "Tp01": 80,
+     "TG0p": 66
+    }
+   }
+  },
+  "sudo": "deny",
+  "env": {
+   "MTPLX_NO_LIVE_THERMALFORGE": " ON "
+  },
+  "hold_lock": false,
+  "marker": null,
+  "daemon": null
+ },
+ "calls": [
+  {
+   "fn": "thermal_status",
+   "args": {},
+   "result": {
+    "ok": false,
+    "detection": {
+     "available": true,
+     "selected": {
+      "kind": "thermalforge",
+      "path": "$T/home/.mtplx/bin/thermalforge",
+      "supports_max_hold": true,
+      "version": {
+       "ok": false,
+       "forbidden": true,
+       "reason": "thermalforge_forbid_live",
+       "message": "Refused live ThermalForge control: MTPLX_THERMALFORGE_FORBID_LIVE is set.",
+       "command": [
+        "$T/home/.mtplx/bin/thermalforge",
+        "--help"
+       ],
+       "returncode": null,
+       "stdout": "",
+       "stderr": "blocked by MTPLX_THERMALFORGE_FORBID_LIVE"
+      }
+     },
+     "tools": [
+      {
+       "kind": "thermalforge",
+       "path": "$T/home/.mtplx/bin/thermalforge",
+       "supports_max_hold": true,
+       "version": {
+        "ok": false,
+        "forbidden": true,
+        "reason": "thermalforge_forbid_live",
+        "message": "Refused live ThermalForge control: MTPLX_THERMALFORGE_FORBID_LIVE is set.",
+        "command": [
+         "$T/home/.mtplx/bin/thermalforge",
+         "--help"
+        ],
+        "returncode": null,
+        "stdout": "",
+        "stderr": "blocked by MTPLX_THERMALFORGE_FORBID_LIVE"
+       }
+      }
+     ],
+     "instructions": "Install ThermalForge and ensure the thermalforge CLI is on PATH.",
+     "clock_anchor_enabled": false,
+     "clock_anchor_policy": "explicit experimental only; never used for product claims"
+    },
+    "status": null,
+    "attempts": [
+     {
+      "ok": false,
+      "forbidden": true,
+      "reason": "thermalforge_forbid_live",
+      "message": "Refused live ThermalForge control: MTPLX_THERMALFORGE_FORBID_LIVE is set.",
+      "command": [
+       "$T/home/.mtplx/bin/thermalforge",
+       "status"
+      ],
+      "returncode": null,
+      "stdout": "",
+      "stderr": "blocked by MTPLX_THERMALFORGE_FORBID_LIVE"
+     }
+    ]
+   },
+   "stub_calls": [],
+   "audit_log": [],
+   "frames": [],
+   "elapsed_s": 0.0
+  }
+ ]
+}
