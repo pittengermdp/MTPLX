@@ -592,9 +592,10 @@ own switch.
    repeats. A 22.5K run under a 56 GB cap drifted from 7.7 to 10.6 s across repeats
    whichever arm ran, so it is not used for time.
 
-   Whether to turn it on by default is the user's call. It stays off: as measured, the
-   2K case's top-1 agreement on the dense first chunk is 62 of 64 (96.9%), under the
-   98.5% that the first-chunk rule of "The KL gate past the first chunk" asks.
+   The user kept it off by default (2026-12-13); `MTPLX_QWEN4_CAUSAL_SDPA=1` turns it on.
+   As measured, it would not pass the gate either: the 2K case's top-1 agreement on the
+   dense first chunk is 62 of 64 (96.9%), under the 98.5% that the first-chunk rule of
+   "The KL gate past the first chunk" asks.
 
    On its merge into `feat/rust-dioxus-port` (`04a5ec22`, with `chore/rust-port-mlx-rpath`
    at `d28d3e1d` as `025c6b4d`; MP-M5, Quality pack, 2026-12-13 07:20–07:24, production
