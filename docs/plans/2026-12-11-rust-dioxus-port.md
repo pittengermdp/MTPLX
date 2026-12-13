@@ -1353,7 +1353,9 @@ run's top two tokens were nearly tied. In exchange, every continued turn of a ch
 where the turn before ended, as in Python, so the next turn prefills only its new tokens.
 Use it where time to the first token matters more than reproducing a cold run. Never use it
 for parity work: no parity gate runs with it on, and a client must not take an inexact
-restore's text as the bit-identical path's. The results below give its measured size.
+restore's text as the bit-identical path's. In practice the text does change: of 90 measured
+inexact restores, 2 gave the cold run's text, and the first difference came a median 7 to 13
+tokens into the reply (see the results below).
 
 - **The switch.** `mtplx-rs serve --session-bank-restore exact|inexact`, defaulting to
   `MTPLX_RS_SESSION_BANK_RESTORE` and then to `exact` (`BankOptions::inexact` in the engine).
@@ -1404,25 +1406,81 @@ restore's text as the bit-identical path's. The results below give its measured 
     turn is the first turn asked again, because the SSD tier keeps only a session's newest
     entry.
 
-**Results so far (2026-12-12, MP-M5, Optimized-Quality pack).** Run on fa8159c9 against
-81ca9d45 (the branch point), one model copy at a time, beside the production Python server on
-port 8003.
+### Opt-in inexact restore results (2026-12-12, MP-M5, Optimized-Quality pack)
 
-- **With the switch off nothing changes.** `mtplx-rs parity` on the ten `encode-ref.json`
-  cases, 128 tokens each, gives tokens identical to 81ca9d45 on 10 of 10 cases in AR, MTP3
-  and block8, with the same draft acceptance: 46.9% (543 of 1,159) in MTP3 and 32.4% (646
-  of 1,992) in block8. `bank-parity --ssd-dir` in AR serves the same tokens on all 18
-  requests as 81ca9d45, the restart onto the SSD tier included, and passes every check on
-  both builds. In MTP, 81ca9d45 passes every check; the new build's MTP run, block and the
-  inexact measurements are below.
-- **Inexact restores: not measured yet.** The window stopped at 16:03 because one test copy
-  of the model made the production server trim its session bank while idle, with
-  `pressure_trim` at level 4, the compressor past its 32 GB "full" line and swap near its
-  limit. Earlier, with cluster traffic, two of its generations were cancelled at 15:50. The
-  user chose to wait for headroom. The match rate, first-divergence position, top-1 logit
-  drift, the tolerance (`--inexact-tolerance`, provisionally 1.0) and the TTFT saved on short
-  multi-turn chats go here once measured. Until then, inexact restores stay off by default
-  and no one should rely on them.
+Run on 0c32fd46 (this branch with `feat/rust-dioxus-port` at c0b20243 merged) against ed98b00b.
+The two differ from c0b20243 only in `/health`, which none of these runs use. The inexact suite
+ran again on 17267380, after the fix below. One model copy at a time beside the production
+Python server on port 8003, with `MTPLX_GPU_KEEPALIVE=0` and `MTPLX_WIRED_LIMIT_BYTES=0`, and
+only after production had served no request for 10 minutes.
+
+**With the switch off nothing changes.**
+
+- `mtplx-rs parity` on the ten `encode-ref.json` cases, 128 tokens each, gives tokens identical
+  to ed98b00b on 10 of 10 cases in AR, MTP3 and block8, with the same draft acceptance: 46.9%
+  (543 of 1,159) in MTP3, 32.4% (646 of 1,992) in block8.
+- `bank-parity --ssd-dir` serves the same tokens as ed98b00b on all 18 requests in AR, MTP and
+  block, the restart onto the SSD tier included. Every check passes on both builds.
+- An earlier run of fa8159c9 against 81ca9d45 found the same in `parity` (all three modes) and
+  in AR bank-parity.
+
+**An inexact restore changes the text.** `bank-parity --restore inexact --ssd-dir` with
+`MTPLX_RS_LANE_TRACE=1` passes every check in all three modes. Over 30 inexact restores per mode:
+
+| | AR | MTP3 | Block8 |
+|---|---|---|---|
+| Inexact restores giving the cold run's tokens | 0 | 1 | 1 |
+| Median first divergence (tokens into the reply) | 7 | 12 | 13 |
+| Top-1 logit drift before it, median / largest | 0.375 / 3.75 | 0.5 / 2.625 | 0.5 / 2.875 |
+| Largest cold top-two gap at a divergence | 2.125 | 0.5 | 2.125 |
+
+- A miss or an exact restore moved no logit in any of the 72 runs without an inexact restore.
+- An inexact restore resumes from a state the lane built by decoding the reply one token at a
+  time, where a cold run prefills the same tokens in chunks. The bf16 rounding differs, so the
+  logits move a little, and greedy text follows the cold run only until a near tie. Python
+  always resumes where the last turn ended, so its continued turns start from the same kind of
+  state; their divergence from a cold run was not measured.
+- `--inexact-tolerance` defaults to 5 logits, above the largest drift seen (3.75). The gate exists
+  to catch a broken restore, which would move logits far more and diverge where the cold run had
+  a clear lead, not to bound rounding.
+
+**What it saves.** TTFT of a later turn, cold against restored, mean over two conversations and
+turns 2 and 3, in ms. Each later turn adds the previous reply and 32 new tokens:
+
+| First turn | AR | MTP3 | Block8 |
+|---|---|---|---|
+| 48 tokens | 266 → 94 | 167 → 83 | 155 → 80 |
+| 160 tokens | 199 → 126 | 184 → 114 | 182 → 112 |
+| 700 tokens | 325 → 96 | 316 → 85 | 316 → 83 |
+| 2,600 tokens | 869 → 96 | 872 → 88 | 854 → 80 |
+| 5,200 tokens | 1,660 → 104 | 1,652 → 87 | 1,684 → 82 |
+
+- **After a restart, from the SSD tier:** about 1.6 s → 390–415 ms at 5,200 tokens, and
+  870 → 275–282 ms at 2,600. At 700 tokens it is about 310 → 180 ms. Under 200 tokens a disk
+  restore costs about what a cold prefill does.
+- **Over HTTP:** `serve --mtp-depth 3` with `--session-bank-restore inexact` was given a scripted
+  conversation (a 5,087-token first turn, four turns), six three-turn short chats and one chat
+  without a session. Every later turn hit (17 of 17), where an exact server misses the short
+  chats' later turns (phase 6).
+  - 6 of the 17 gave the cold text; all 8 first turns did.
+  - A short chat's later turn went from about 100–160 ms to 54–78 ms; the median saved was 75 ms.
+    The scripted conversation's went from 1.6–1.7 s to 81–84 ms.
+  - An exact server given `x-mtplx-session-restore: inexact` behaved the same: 17 of 17 hits,
+    6 with the cold text, 77 ms median saved.
+
+**Two corrections the runs forced.**
+
+- The suite first expected the fourth turn, after the restart, to restore at the third turn's
+  end. The SSD tier keeps only a session's newest entry, though, and the newest is the first turn
+  asked again, so the engine was right to restore at that turn's end. The fourth turn now
+  continues the newest turn.
+- The provisional tolerance of 1 logit was below the measured drift.
+
+**Production beside a test copy.** Loading a copy pushes about 25 GB into the compressor, so
+production evicts its session bank even when idle. The user accepted that cost for test
+windows. Loads while production served long agent prompts made it shed a prefill and cancel a
+generation twice (15:50 and 16:35). After that, every load waited for 10 idle minutes, and a
+guard unloaded on any request line.
 
 ## 5f. Phase 6 design
 
