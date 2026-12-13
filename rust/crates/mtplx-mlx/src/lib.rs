@@ -14,6 +14,7 @@
 pub use mlx_rs;
 
 mod linear;
+pub mod metal;
 mod safetensors;
 
 pub use linear::{DenseLinear, QuantizedLinear, QuantizedSwitch, RowStable};
