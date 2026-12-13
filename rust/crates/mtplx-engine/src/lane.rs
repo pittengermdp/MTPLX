@@ -18,7 +18,7 @@ use mtplx_mlx::mlx_rs::transforms::{async_eval, eval};
 use mtplx_qwen4::{Cache, DraftRing, MtpCache};
 
 use crate::bank::{Commit, Restore, Saved, checkpoint_budget, retain};
-use crate::mtp::{RoundState, accept, host_ids, id_array, row_stable_verify};
+use crate::mtp::{RoundState, accept, host_ids, id_array, row_stable_kernels, row_stable_verify};
 use crate::{
     Engine, Error, FinishReason, FirstLogprobs, Generation, PREFILL_CHUNK_ROWS, Result, Sampler,
     SpecStats, TopLogits, first_logprobs, row_top_logits, top_logits,
@@ -821,8 +821,8 @@ impl Engine {
                     })
                     .collect();
                 let batched = {
-                    let _row_stable =
-                        (batching == DecodeBatching::RowStable).then(RowStable::enter);
+                    let _row_stable = (batching == DecodeBatching::RowStable)
+                        .then(|| RowStable::enter_with(row_stable_kernels()));
                     self.model.forward_lanes(&ids, &mut caches)?
                 };
                 async_eval(

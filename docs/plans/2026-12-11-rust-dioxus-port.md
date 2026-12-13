@@ -387,10 +387,76 @@ own switch.
    gave 67 against 34 ms per MTP verify round with and without the per-row calls, and 68
    against 52 ms per block-drafter round. Gate: bit-identical to one-row
    `quantized_matmul`, as Python proves at first use and the `RowStable` test checks.
-   `RowStable` also runs the hyper-connection read's dense bf16 projections, attention
-   (one query row at a time) and, at 64 routes and more, the unsorted expert call per
-   row; each needs a single-launch form with one-row numerics too, gated by
-   `compare_verify_rows.py` (every verify row bit-identical to its one-token row).
+   `RowStable` also runs the hyper-connection read's dense bf16 projections and attention
+   (one query row at a time) once per row; each needs a single-launch form with one-row
+   numerics too, gated by `compare_verify_rows.py` (every verify row bit-identical to its
+   one-token row). The experts need none: under `RowStable` they are already one unsorted
+   `gather_qmm` call at any width.
+
+   **Done on `feat/rust-port-row-stable-verify` (`cc06420d`, 2026-12-12).** Each piece has
+   its own switch, on by default, and `MTPLX_ROW_STABLE_GREEDY_VERIFY=0` still turns the
+   whole mode off.
+   - Quantized projections (`mtplx-mlx/src/row_stable.rs`): Python's row-stable `qmv` and
+     `qproduct` Metal kernels, ported through `fast::MetalKernel` from byte-identical
+     sources and built with `ensure_row_contiguous` set; the one-row `quantized_matmul`
+     calls pass `transpose` explicitly. `qproduct` serves 2–16 rows with bf16 or fp16
+     scales and `qmv` the rest (4 or 8 bits, K > 128). Each shape is proven at first use
+     against one-row calls and falls back to them on a mismatch.
+     `MTPLX_ROW_STABLE_QMV=0` restores the per-row calls; `MTPLX_ROW_STABLE_QPRODUCT=0`
+     keeps `qmv` only.
+   - Dense projections (`dense_rows.rs`): one batched gemv. A strided `[rows, 1, K]` view
+     times `W.T` broadcast to `[rows, K, N]` keeps MLX from collapsing the batch into one
+     GEMM, so every row runs the one-row gemv tiling. Proven at first use too.
+     `MTPLX_ROW_STABLE_DENSE_GEMV=0` restores the per-row calls.
+   - Attention (`mtplx-qwen4/src/attention.rs`): the rows go in groups of at most 32/GQA
+     that cross none of MLX 0.32.2's vector-SDPA key-count boundaries, each group one
+     SDPA call with every row's bool mask (a masked key adds exactly zero). Valid at
+     GQA ≥ 6 (Qwen4: 8). `MTPLX_ROW_STABLE_ATTENTION_GROUPS=0` restores per-row calls.
+
+   Gate, on MP-M5 with the Quality pack:
+   - unit tests: bit-identical to one-row calls on every verify shape at 2–16 rows (and
+     `qmv` at 17–32), bf16 and fp16, including the 248,320-row vocabulary head;
+   - `mtplx-rs parity`: identical in all 6 compares, one-token, MTP3 and block-8 on the
+     short cases and at 4K, 8K and 22K, and the one-token runs equal the stock references;
+   - `compare_verify_rows.py` on an MTP3 dump: 4 of 4 verify rows exact, 0 probes
+     differ, logits max|d| 0 (MTP7: rows 0–3 exact; rows 4–7, past the first rejected
+     draft, have no matching one-token forward);
+   - `mtplx-rs concurrency`: every request got its solo tokens, one-token, MTP3 (the 8K
+     mix; the lead's merge window runs the 22K mix) and row-stable batching with and
+     without MTP3 (40 requests, verify rounds up to 16 rows).
+
+   Speed, MP-M5 (M5 Max, 128 GB), Quality pack, 2026-12-12 23:11 to 2026-12-13 00:07,
+   production idle, test copies with `MTPLX_GPU_KEEPALIVE=0 MTPLX_WIRED_LIMIT_BYTES=1`.
+   Verify rounds from `mtplx-rs parity` on the short cases (cases 2 and 3), medians of
+   5 interleaved runs, load average 4–6:
+
+   | | `ed98b00b` | `cc06420d` | change |
+   |---|---|---|---|
+   | MTP3 verify, ms per round | 31.30 | 24.95 | −20% |
+   | MTP3, ms per token | 17.93 | 14.73 | −18% |
+   | Block-8 verify, ms per round | 48.35 | 34.00 | −30% |
+   | Block-8, ms per token | 21.25 | 15.54 | −27% |
+
+   One piece off at a time, added verify ms per round (MTP3 / block-8): quantized
+   projections per row +5.4 / not run; `qmv` only, no `qproduct` +1.0 / +3.3; dense per
+   row +0.8 / +2.8; attention per row +0.1 / +0.8. With exact verify off (stock
+   multi-row kernels, other tokens) MTP3 verifies in 22.6 ms, so exactness now costs
+   about 2.3 ms a round, against 8.7 before.
+
+   `bench_port_fixes.py` (§7), decode ms per token, round 1 of 5 (2026-12-13 00:43–00:50,
+   load average 3.6–7.5; the other four rounds wait for a quiet machine, and their
+   medians replace this row when they land). Short: 61-token prompt, 512 tokens; long:
+   1,548-token prompt, 384 tokens. Every Rust variant's output was the same text.
+
+   | ms per token | `ed98b00b` short | `cc06420d` short | `ed98b00b` long | `cc06420d` long |
+   |---|---|---|---|---|
+   | One token (AR) | 16.47 | 16.59 | 16.45 | 16.42 |
+   | MTP3 | 17.18 | 13.77 | 13.64 | 10.90 |
+   | Block-8 | 19.18 | 13.33 | 10.73 | 7.37 |
+
+   Both drafters now decode faster than AR on both prompts: MTP3 at 0.83 and 0.66 of
+   AR's time, block-8 at 0.80 and 0.45. Before, both were slower than AR on the short
+   prompt.
 7. **QSA lanes**: the fast indexer and sparse attention past 2,048 tokens, over phase 3b's
    QSA cache and oracle.
 8. **GQA-sharing decode SDPA for verify rows**: load each K/V block once for all query
@@ -878,7 +944,8 @@ per row, so it costs launches; on a shared machine the 128-token identity runs t
 than one-token decoding. Its cost on a quiet machine is measured next. Python gets
 the quantized projections' numerics from one launch with its row-stable `qmv` Metal
 kernel (`mtplx/row_stable_verify.py`); that kernel, and single-launch equivalents for
-the dense hyper-connection read, attention and the experts, are phase 5 work.
+the dense hyper-connection read and attention, are phase 5 work (done in phase 5 item 6;
+the experts were already one call).
 
 Against the phase 2 gate: identity with one-token decoding is met for both drafters
 (Python meets it for neither); acceptance is 1.8 points above Python for MTP and 2.3
@@ -896,8 +963,9 @@ measured next.
 - Layer dumps work on the one-token and MTP paths, not yet the block drafter's. A trace
   (`--trace`) works on all three: the speculative ones record each emitted token's
   verify row and each round's verify input.
-- Row-stable verify trades speed for exactness until phase 5: every projection,
-  attention and expert call of a verify runs once per row (see the speed table).
+- Row-stable verify trades speed for exactness until phase 5: every projection and
+  attention call of a verify runs once per row (see the speed table). Phase 5 item 6
+  makes them single launches.
 
 ## 5c. Phase 3a design
 
