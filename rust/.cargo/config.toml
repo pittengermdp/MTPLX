@@ -1,12 +1,15 @@
 # Link the MTPLX runtime venv's MLX 0.32.2 (the libmlx.dylib and mlx.metallib the
 # Python runtime runs) instead of building MLX from source: a cold mlx-sys build takes
 # about 16 s instead of about 3 min, and debug builds stop using a Debug MLX with Metal
-# logging. Needs the pittengermdp/mlx-rs fork (MLX_SYS_PREBUILT). The binaries load the
-# dylibs through the rpath below, so a shipped app must bundle libmlx.dylib, the
-# libjaccl.dylib it links (@rpath) and mlx.metallib. The array form is required: the
-# path has a space, which RUSTFLAGS cannot carry. Cargo reads this file from the
-# working directory, so run cargo from rust/ (with --manifest-path from the repo root
-# it builds MLX from source again); MLX_SYS_PREBUILT= (empty) also builds from source.
+# logging. Needs the pittengermdp/mlx-rs fork (MLX_SYS_PREBUILT), which publishes the
+# prefix's lib directory as DEP_MLX_LIB_DIR; crates/mlx-rpath.rs, the build script of
+# every crate that links MLX, adds that directory to the rpath of its binaries and
+# tests. Fork revisions after 341da145 also accept the venv root
+# (.../MTPLX/runtime-venv), which survives a Python upgrade. A shipped app must bundle
+# libmlx.dylib, the libjaccl.dylib it links (@rpath) and mlx.metallib. Cargo reads this
+# file from the working directory, so run cargo from rust/ (with --manifest-path from
+# the repo root it builds MLX from source again); MLX_SYS_PREBUILT= (empty) also builds
+# from source.
 
 [env]
 MLX_SYS_PREBUILT = "/Users/pittengermdp/Library/Application Support/MTPLX/runtime-venv/lib/python3.14/site-packages/mlx"
@@ -15,8 +18,7 @@ MLX_SYS_PREBUILT = "/Users/pittengermdp/Library/Application Support/MTPLX/runtim
 # release keeps the linker from warning that it builds for macOS 11.0.
 MACOSX_DEPLOYMENT_TARGET = "26.2"
 
-[target.aarch64-apple-darwin]
-rustflags = ["-C", "link-arg=-Wl,-rpath,/Users/pittengermdp/Library/Application Support/MTPLX/runtime-venv/lib/python3.14/site-packages/mlx/lib"]
-
+# Build scripts cannot reach doctests, so they keep a fixed rpath. The array form is
+# required: the path has a space, which RUSTDOCFLAGS cannot carry.
 [build]
 rustdocflags = ["-C", "link-arg=-Wl,-rpath,/Users/pittengermdp/Library/Application Support/MTPLX/runtime-venv/lib/python3.14/site-packages/mlx/lib"]
