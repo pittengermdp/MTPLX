@@ -5,7 +5,7 @@ use std::convert::Infallible;
 
 use axum::Json;
 use axum::body::Body;
-use axum::http::{StatusCode, header};
+use axum::http::{HeaderName, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use mtplx_api::ApiError;
 use mtplx_api::sse::SseFrame;
@@ -13,10 +13,28 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
 
-/// `error`'s status and `{"error": {...}}` body.
+/// The header every gate answer carries, so a response names its server.
+pub(crate) const X_MTPLX_SERVER: HeaderName = HeaderName::from_static("x-mtplx-server");
+
+/// `error`'s status and `{"error": {...}}` body. Every 401 also carries
+/// the bearer challenge, and every 401 and 403 the server header, as the
+/// gate's own answers do.
 pub fn error_response(error: &ApiError) -> Response {
     let status = StatusCode::from_u16(error.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-    (status, Json(error.body())).into_response()
+    let mut response = (status, Json(error.body())).into_response();
+    let headers = response.headers_mut();
+    if status == StatusCode::UNAUTHORIZED {
+        if !headers.contains_key(header::WWW_AUTHENTICATE) {
+            headers.insert(
+                header::WWW_AUTHENTICATE,
+                HeaderValue::from_static("Bearer realm=\"mtplx\""),
+            );
+        }
+        headers.insert(X_MTPLX_SERVER, HeaderValue::from_static("1"));
+    } else if status == StatusCode::FORBIDDEN {
+        headers.insert(X_MTPLX_SERVER, HeaderValue::from_static("1"));
+    }
+    response
 }
 
 /// The request body as JSON. A body that does not parse is `FastAPI`'s 422
