@@ -1607,10 +1607,11 @@ mod tests {
     use std::path::PathBuf;
     use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-    use mtplx_mlx::mlx_rs::Array;
+    use mtplx_mlx::mlx_rs::{Array, memory};
 
     use super::{DecodeBatching, Lane, LaneMode, Path, steer_at, turn_end_of};
     use crate::policy::{Overlay, Steer, TokenPolicy};
+    use crate::score::{PromptScores, ScoredRow, score_chunk};
     use crate::{Engine, Sampler, SamplingParams};
 
     /// Held by each real-model test, so two never load the model at once.
@@ -1632,6 +1633,13 @@ mod tests {
         )
     }
 
+    /// The model for a real-model test, with the memory caps a served copy
+    /// gets (`MTPLX_MEMORY_LIMIT_BYTES`, `MTPLX_WIRED_LIMIT_BYTES`) set first.
+    fn load_engine() -> Engine {
+        let _caps = crate::memory::apply();
+        Engine::load(&pack()).expect("the model loads")
+    }
+
     /// How many rows the head's cache trails the trunk's on an MTP lane.
     fn head_lag(lane: &Lane) -> i32 {
         let Path::Mtp { round, .. } = &lane.path else {
@@ -1644,7 +1652,7 @@ mod tests {
     #[ignore = "loads the Qwen4 model: run by hand on MP-M5 under the model-load lock"]
     fn a_round_that_drafts_nothing_keeps_the_head_one_row_behind() {
         let _one = one_model();
-        let mut engine = Engine::load(&pack()).expect("the model loads");
+        let mut engine = load_engine();
         engine.enable_mtp().expect("the head loads");
         let prompt: Vec<i64> = (1_000..1_040).collect();
         let stops = BTreeSet::new();
@@ -1806,7 +1814,7 @@ mod tests {
     #[ignore = "loads the Qwen4 model: run by hand on MP-M5 under the model-load lock"]
     fn a_policy_gives_every_greedy_lane_the_one_token_tokens() {
         let _one = one_model();
-        let mut engine = Engine::load(&pack()).expect("the model loads");
+        let mut engine = load_engine();
         engine.enable_mtp().expect("the head loads");
         engine.enable_block_drafter().expect("the drafter loads");
         let greedy = || LaneMode::OneToken(Sampler::new(SamplingParams::greedy()));
@@ -1884,5 +1892,150 @@ mod tests {
         assert_eq!(a.tokens, expected);
         assert_eq!(b.tokens, plain);
         asked_once(&policies[0]);
+    }
+
+    /// A prompt of `n` ordinary ids, the same every run.
+    fn prompt_of(n: usize) -> Vec<i64> {
+        (0..n)
+            .map(|i| 1_000 + i64::try_from((i * 7_919 + 13) % 90_000).unwrap_or(0))
+            .collect()
+    }
+
+    /// The peak MLX memory above what was active before `run`, and its
+    /// result.
+    fn peak_of<T>(run: impl FnOnce() -> T) -> (T, usize) {
+        memory::clear_cache().unwrap();
+        memory::reset_peak_memory().unwrap();
+        let before = memory::active_memory().unwrap();
+        let result = run();
+        let peak = memory::peak_memory().unwrap().saturating_sub(before);
+        (result, peak)
+    }
+
+    /// A scoring lane's scores for `prompt` at `top_k`.
+    fn scored(engine: &Engine, prompt: &[i64], top_k: usize) -> PromptScores {
+        let mut lane = engine
+            .start_lane(prompt, 1, BTreeSet::new(), false, LaneMode::Score(top_k))
+            .expect("a scoring lane");
+        engine
+            .run_lane(&mut lane, &mut |_| true, &mut |_, _| {})
+            .expect("the lane scores");
+        *lane
+            .into_generation()
+            .prompt_scores
+            .expect("a lane that ran every chunk has scores")
+    }
+
+    /// How far `rows` are from `reference`: the largest and the mean
+    /// difference of the target logprobs, the share of rows whose top id
+    /// agrees, and the largest difference of a top entry both rows hold.
+    fn distance(rows: &[ScoredRow], reference: &[ScoredRow]) -> (f32, f32, f32, f32) {
+        assert_eq!(rows.len(), reference.len());
+        let (mut max, mut sum, mut agree, mut top_max) = (0_f32, 0_f32, 0_u32, 0_f32);
+        for (row, want) in rows.iter().zip(reference) {
+            let gap = (row.logprob - want.logprob).abs();
+            max = max.max(gap);
+            sum += gap;
+            if row.top.first().map(|t| t.0) == want.top.first().map(|t| t.0) {
+                agree += 1;
+            }
+            for (id, value) in &row.top {
+                if let Some((_, other)) = want.top.iter().find(|(o, _)| o == id) {
+                    top_max = top_max.max((value - other).abs());
+                }
+            }
+        }
+        let count = u16::try_from(rows.len()).map_or(f32::MAX, f32::from);
+        (
+            max,
+            sum / count,
+            f32::from(u16::try_from(agree).unwrap_or(0)) / count,
+            top_max,
+        )
+    }
+
+    #[test]
+    #[ignore = "loads the Qwen4 model: run by hand on MP-M5 under the model-load lock"]
+    fn the_score_lane_matches_one_forward_and_holds_one_chunk() {
+        let _one = one_model();
+        let engine = load_engine();
+
+        // 600 positions score in chunks of 256, 256 and 88; one forward over
+        // the whole prompt, scored by the same reduction, is the reference.
+        let prompt = prompt_of(600);
+        let lane = scored(&engine, &prompt, 8);
+        assert_eq!(lane.rows.len(), 599);
+        assert_eq!(lane.chunk_rows, 256);
+        let reference = {
+            let mut cache = engine.model.new_cache();
+            let rows = i32::try_from(prompt.len()).unwrap();
+            let logits = engine
+                .model
+                .forward_observed(
+                    std::slice::from_ref(&prompt),
+                    &mut cache,
+                    Some(rows),
+                    &mut |_, _| {},
+                )
+                .expect("one forward")
+                .expect("its logits");
+            score_chunk(&logits, &prompt[1..], 8).expect("the reference rows")
+        };
+        let (max, mean, agree, top_max) = distance(&lane.rows, &reference);
+        eprintln!(
+            "chunked vs one forward: target logprob max {max:.5} mean {mean:.6}, top-1 agreement {agree:.4}, shared top entries max {top_max:.5}"
+        );
+        assert!(
+            max < 0.1 && mean < 5e-3,
+            "the chunks score as one forward does"
+        );
+        assert!(agree >= 0.98, "the top ids agree");
+        assert!(top_max < 0.1, "the shared top entries agree");
+        for (row, at) in lane.rows.iter().zip(1..) {
+            assert_eq!(row.top.len(), 8, "row {at}");
+            assert!(
+                row.top.windows(2).all(|w| w[0].1 >= w[1].1),
+                "row {at} sorted"
+            );
+        }
+
+        // 8,192 positions at K = 128 cross the 2,048-row attention boundary
+        // and peak no higher than a plain prefill of the same prompt plus
+        // 0.8 GB: never the 8 GB of the whole prompt's f32 logits.
+        let long = prompt_of(8_192);
+        let (prefill, prefill_peak) = peak_of(|| {
+            let mut lane = engine
+                .start_lane(
+                    &long,
+                    1,
+                    BTreeSet::new(),
+                    false,
+                    LaneMode::OneToken(Sampler::new(SamplingParams::greedy())),
+                )
+                .expect("a lane");
+            engine
+                .run_lane(&mut lane, &mut |_| true, &mut |_, _| {})
+                .expect("the prefill");
+            lane.tokens
+        });
+        assert_eq!(prefill.len(), 1);
+        let (long_scores, score_peak) = peak_of(|| scored(&engine, &long, 128));
+        eprintln!(
+            "8192 rows at K 128: score peak {score_peak} bytes, prefill peak {prefill_peak} bytes, {:.1} s",
+            long_scores.seconds
+        );
+        assert_eq!(long_scores.rows.len(), 8_191);
+        assert!(long_scores.rows.iter().all(|row| row.top.len() == 128));
+        assert!(
+            long_scores
+                .rows
+                .iter()
+                .all(|row| row.logprob.is_finite() && row.logprob <= 0.0),
+            "every target logprob is a log probability"
+        );
+        assert!(
+            score_peak <= prefill_peak + 800_000_000,
+            "scoring peaked {score_peak} bytes against the prefill's {prefill_peak}"
+        );
     }
 }

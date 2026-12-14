@@ -3021,7 +3021,7 @@ Quality pack's tokenizer (`MTPLX_PARITY_PACK` names another pack).
   - A scoring request runs as its own lane from a cold cache: no bank lookup, no restore, no commit.
   - Each scheduler step runs one 256-row chunk of the whole prompt (Python's `PROMPT_SCORING_CHUNK_SIZE`, for the same GEMM shapes), so other lanes decode between chunks and a cancel takes effect between them.
   - Each chunk's logits are reduced on the device and dropped before the next forward: an f32 `logsumexp`, the top K through Python's block-64 prefilter (`_exact_top_k_ids`), and the next prompt token's logprob. Only `[rows, K]` ids and values and `[rows]` logprobs are read back, then sorted on the host by descending logprob and ascending id.
-  - So one chunk's logits exist at a time, never the 22 GB a whole 22K-row prompt's f32 logits would take. A test scores 8,192 rows and bounds the peak.
+  - So one chunk's logits exist at a time, never the 22 GB a whole 22K-row prompt's f32 logits would take. A test scores 8,192 rows and bounds the peak. A real-model test (`#[ignore]`, run by hand under the model-load lock) compares a 600-row prompt's chunked scores with one forward's, and requires that 8,192 rows at K 128 peak no higher than a plain prefill of the same prompt plus 0.8 GB.
   - The lane ends after its last chunk, before any decode. It sends no token, and only a lane that ran every chunk returns scores;
 - the thinking-budget guard: its state machine, budget resolution and the engine's policy hook are in, but no route attaches it (see §5f);
 - retrieval models;
