@@ -3028,8 +3028,10 @@ name = "mtplx-cli"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "axum",
  "clap",
  "dhat",
+ "futures-util",
  "libc",
  "mlx-sys",
  "mtplx-api",
@@ -3039,9 +3041,11 @@ dependencies = [
  "mtplx-pack",
  "mtplx-qwen4",
  "mtplx-server",
+ "regex",
  "reqwest",
  "serde",
  "serde_json",
+ "tempfile",
  "tokio",
  "tracing-subscriber",
 ]

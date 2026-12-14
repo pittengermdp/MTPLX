@@ -9,19 +9,27 @@
 
 use std::io::{IsTerminal as _, Write as _};
 use std::path::PathBuf;
+use std::process::ExitCode;
 
 use anyhow::{Context as _, Result, anyhow};
-use mtplx_models::local::{list_packs, model_root};
-use mtplx_models::pull::{Progress, PullOptions, pull};
+use mtplx_models::local::{list_packs, model_root, safe_model_name};
+use mtplx_models::pull::{Progress, PullOptions, pull_to};
 use mtplx_models::resolve::repo_id_from_ref;
 use serde_json::json;
+
+mod drafter;
+mod events;
+mod pyjson;
+mod report;
+mod structured;
 
 #[derive(clap::Args)]
 pub struct PullArgs {
     /// A catalog name or alias, a repository (`Owner/Repo`) or a Hub URL.
     model: String,
     /// The model root; defaults to `MTPLX_MODEL_DIR`, else `~/.mtplx/models`.
-    #[arg(long)]
+    /// Python's `--cache-dir` is the same flag.
+    #[arg(long, alias = "cache-dir")]
     model_dir: Option<PathBuf>,
     /// The revision to pull: a branch, tag or commit.
     #[arg(long, default_value = "main")]
@@ -29,6 +37,15 @@ pub struct PullArgs {
     /// The Hub's base URL.
     #[arg(long, default_value = "https://huggingface.co")]
     endpoint: String,
+    /// Skip automatic best-effort download of the optional block drafter.
+    #[arg(long)]
+    no_drafter: bool,
+    /// Emit machine-readable JSON.
+    #[arg(long)]
+    json: bool,
+    /// Emit newline-delimited JSON progress events.
+    #[arg(long)]
+    progress_json: bool,
 }
 
 #[derive(clap::Args)]
@@ -61,7 +78,18 @@ fn percent(done: u64, total: u64) -> u64 {
         .min(100)
 }
 
-pub fn pull_run(args: &PullArgs) -> Result<()> {
+/// Pull `args.model`: with `--json` or `--progress-json` Python's
+/// machine-readable output and exit codes, otherwise progress on stderr
+/// and the pack's path on stdout.
+pub fn pull_run(args: &PullArgs) -> Result<ExitCode> {
+    if args.json || args.progress_json {
+        return structured::run(args);
+    }
+    pull_human(args)?;
+    Ok(ExitCode::SUCCESS)
+}
+
+fn pull_human(args: &PullArgs) -> Result<()> {
     let repo = repo_id_from_ref(&args.model)
         .ok_or_else(|| anyhow!("{:?} names no Hugging Face repository", args.model))?;
     let root = model_root(args.model_dir.as_deref());
@@ -100,15 +128,28 @@ pub fn pull_run(args: &PullArgs) -> Result<()> {
         Progress::Done { downloaded_bytes } => {
             eprintln!("downloaded {}", size(downloaded_bytes));
         }
+        // Python's human progress says nothing for either.
+        Progress::Retrying { .. } | Progress::Verifying => {}
     };
     eprintln!("pulling {repo} into {}", root.display());
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
         .context("starting the async runtime")?;
-    let dest = runtime
-        .block_on(pull(&repo, &root, &options, report))
+    let dest = root.join(safe_model_name(&repo));
+    runtime
+        .block_on(pull_to(&repo, &dest, &options, report))
+        .map_err(|failure| failure.error)
         .with_context(|| format!("pulling {repo}"))?;
+    if !args.no_drafter {
+        let request = drafter::Request {
+            pack: &dest,
+            repo_id: &repo,
+            endpoint: &options.endpoint,
+            notes: true,
+        };
+        runtime.block_on(drafter::auto_fetch(&request, &mut |_| {}));
+    }
     println!("{}", dest.display());
     Ok(())
 }

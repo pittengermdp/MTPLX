@@ -279,7 +279,7 @@ fn main() -> Result<ExitCode> {
         Command::Kl(args) => kl::run(&args),
         Command::Concurrency(args) => concurrency::run(&args),
         Command::Encode(args) => encode::run(&args),
-        Command::Pull(args) => models::pull_run(&args),
+        Command::Pull(args) => return models::pull_run(&args),
         Command::List(args) => models::list_run(&args),
         Command::Settings(args) => return settings::run(&args),
         Command::Doctor(args) => return doctor::run(&args),

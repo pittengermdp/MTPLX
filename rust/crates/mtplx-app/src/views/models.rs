@@ -75,6 +75,8 @@ impl PullState {
                 self.file = path;
             }
             Progress::Done { .. } => self.current = 0,
+            // A retry resumes the same file; verifying moves no bytes.
+            Progress::Retrying { .. } | Progress::Verifying => {}
         }
     }
 }

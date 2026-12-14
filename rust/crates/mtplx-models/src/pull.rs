@@ -79,11 +79,65 @@ pub enum Progress {
         /// The file's total size in bytes.
         total: u64,
     },
+    /// A file's request or body failed and the pull will try it again,
+    /// resuming from the bytes already in its `.part` file.
+    Retrying {
+        /// The file's path within the repository.
+        path: String,
+        /// The attempt that just failed, counting from 1.
+        attempt: u32,
+        /// The attempts the file gets in all.
+        max_attempts: u32,
+        /// The bytes in the `.part` file the retry resumes from.
+        byte_offset: u64,
+        /// What went wrong.
+        reason: String,
+    },
+    /// Every file has landed; the pull is writing the source marker.
+    Verifying,
     /// Every file has landed and the source marker is written.
     Done {
         /// Bytes downloaded during this pull.
         downloaded_bytes: u64,
     },
+}
+
+/// Why a pull failed, with where it failed: the phase Python's failed
+/// events name (`metadata`, `download` or `verify`) and the file, when one
+/// was being fetched.
+#[derive(Debug)]
+pub struct PullFailure {
+    /// The error itself.
+    pub error: Error,
+    /// `metadata` for the tree request, `download` for a file's request or
+    /// body, `verify` for a length or `sha256` mismatch.
+    pub phase: &'static str,
+    /// The file being fetched, when the failure belongs to one.
+    pub file: Option<String>,
+}
+
+impl PullFailure {
+    /// The HTTP status the Hub answered with, when the error is one.
+    #[must_use]
+    pub fn http_status(&self) -> Option<u16> {
+        match &self.error {
+            Error::Http { status, .. } => Some(*status),
+            _ => None,
+        }
+    }
+}
+
+/// What a finished pull landed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PullSummary {
+    /// The folder the files landed in.
+    pub dest: PathBuf,
+    /// The total size of the repository's files in bytes.
+    pub total_bytes: u64,
+    /// The bytes already present and verified before the pull.
+    pub present_bytes: u64,
+    /// Bytes downloaded during this pull.
+    pub downloaded_bytes: u64,
 }
 
 /// The number of attempts a file's request and body get in all.
@@ -169,34 +223,83 @@ pub async fn pull(
     repo_id: &str,
     root: &Path,
     options: &PullOptions,
-    mut progress: impl FnMut(Progress) + Send,
+    progress: impl FnMut(Progress) + Send,
 ) -> Result<PathBuf> {
+    let dest = root.join(safe_model_name(repo_id));
+    pull_to(repo_id, &dest, options, progress)
+        .await
+        .map(|summary| summary.dest)
+        .map_err(|failure| failure.error)
+}
+
+/// [`pull`] into an explicit folder `dest` (created with its parents), with
+/// the failure's phase and file kept. A pack's optional drafter lands
+/// inside the pack this way.
+///
+/// # Errors
+///
+/// A [`PullFailure`] holding one of the errors [`pull`] lists.
+pub async fn pull_to(
+    repo_id: &str,
+    dest: &Path,
+    options: &PullOptions,
+    mut progress: impl FnMut(Progress) + Send,
+) -> std::result::Result<PullSummary, PullFailure> {
+    let phase_only = |phase: &'static str| {
+        move |error: Error| PullFailure {
+            error,
+            phase,
+            file: None,
+        }
+    };
     let client = reqwest::Client::builder()
         .build()
-        .map_err(|error| Error::Network(error.to_string()))?;
-    let files = list_remote(&client, repo_id, options).await?;
-    let dest = root.join(safe_model_name(repo_id));
-    std::fs::create_dir_all(root).map_err(|error| io_error(root, error))?;
-    std::fs::create_dir_all(&dest).map_err(|error| io_error(&dest, error))?;
+        .map_err(|error| Error::Network(error.to_string()))
+        .map_err(phase_only("metadata"))?;
+    let files = list_remote(&client, repo_id, options)
+        .await
+        .map_err(phase_only("metadata"))?;
+    std::fs::create_dir_all(dest)
+        .map_err(|error| io_error(dest, error))
+        .map_err(phase_only("download"))?;
     let transfer = serde_json::json!({ "repo_id": repo_id, "revision": options.revision });
-    write_json(&dest.join(TRANSFER_MARKER_FILE), &transfer, false)?;
-    let present: Vec<bool> = files.iter().map(|file| is_present(&dest, file)).collect();
-    report_planned(&files, &present, &mut progress);
+    write_json(&dest.join(TRANSFER_MARKER_FILE), &transfer, false)
+        .map_err(phase_only("download"))?;
+    let present: Vec<bool> = files.iter().map(|file| is_present(dest, file)).collect();
+    let (total_bytes, present_bytes) = report_planned(&files, &present, &mut progress);
     let mut downloaded_bytes = 0u64;
     for (file, &is_here) in files.iter().zip(&present) {
         if is_here {
             continue;
         }
-        let streamed = download_file(&client, repo_id, &dest, file, options, &mut progress).await?;
+        let streamed = download_file(&client, repo_id, dest, file, options, &mut progress)
+            .await
+            .map_err(|error| PullFailure {
+                phase: if matches!(error, Error::Verify { .. }) {
+                    "verify"
+                } else {
+                    "download"
+                },
+                error,
+                file: Some(file.path.clone()),
+            })?;
         downloaded_bytes = downloaded_bytes
             .checked_add(streamed)
-            .ok_or_else(|| Error::Network("downloaded byte count overflowed".to_string()))?;
+            .ok_or_else(|| Error::Network("downloaded byte count overflowed".to_string()))
+            .map_err(phase_only("download"))?;
     }
-    write_source_marker(&dest, repo_id, &options.revision, &files)?;
+    progress(Progress::Verifying);
+    write_source_marker(dest, repo_id, &options.revision, &files).map_err(phase_only("verify"))?;
     std::fs::remove_file(dest.join(TRANSFER_MARKER_FILE))
-        .map_err(|error| io_error(&dest, error))?;
+        .map_err(|error| io_error(dest, error))
+        .map_err(phase_only("verify"))?;
     progress(Progress::Done { downloaded_bytes });
-    Ok(dest)
+    Ok(PullSummary {
+        dest: dest.to_path_buf(),
+        total_bytes,
+        present_bytes,
+        downloaded_bytes,
+    })
 }
 
 /// The tree route's file list for `repo_id`.
@@ -231,8 +334,13 @@ async fn list_remote(
     parse_tree(&tree)
 }
 
-/// Report the plan: file count, total bytes, bytes already present.
-fn report_planned(files: &[RemoteFile], present: &[bool], progress: &mut impl FnMut(Progress)) {
+/// Report the plan: file count, total bytes, bytes already present. Returns
+/// the total and the present bytes.
+fn report_planned(
+    files: &[RemoteFile],
+    present: &[bool],
+    progress: &mut impl FnMut(Progress),
+) -> (u64, u64) {
     let mut total_bytes = 0u64;
     let mut present_bytes = 0u64;
     for (file, &is_here) in files.iter().zip(present) {
@@ -246,6 +354,7 @@ fn report_planned(files: &[RemoteFile], present: &[bool], progress: &mut impl Fn
         total_bytes,
         present_bytes,
     });
+    (total_bytes, present_bytes)
 }
 
 /// Download one file, retrying request and body failures — resuming from
@@ -262,7 +371,7 @@ async fn download_file(
     let final_path = dest.join(&file.path);
     let part_path = part_path(&final_path);
     let mut last_error = String::new();
-    for _attempt in 1..=ATTEMPTS {
+    for attempt in 1..=ATTEMPTS {
         match try_download(
             client,
             repo_id,
@@ -282,6 +391,16 @@ async fn download_file(
                     return Err(error);
                 }
                 last_error = error.to_string();
+                if attempt < ATTEMPTS {
+                    progress(Progress::Retrying {
+                        path: file.path.clone(),
+                        attempt,
+                        max_attempts: ATTEMPTS,
+                        byte_offset: std::fs::metadata(&part_path)
+                            .map_or(0, |metadata| metadata.len()),
+                        reason: last_error.clone(),
+                    });
+                }
             }
         }
     }
