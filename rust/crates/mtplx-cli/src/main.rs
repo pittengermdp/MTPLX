@@ -9,6 +9,7 @@ mod kl;
 mod models;
 mod parity;
 mod settings;
+mod smode;
 mod watchdog;
 
 use std::collections::BTreeSet;
@@ -117,6 +118,18 @@ enum Command {
         /// else `exact`.
         #[arg(long, value_enum)]
         session_bank_restore: Option<BankRestore>,
+        /// S-Mode, Python's opt-in lossy compute mode: `--s-mode` is Standard,
+        /// `--s-mode=extreme` Extreme (alias `--shit-mode`). The Rust engine
+        /// serves lossless only, so an S-Mode is refused; `--s-mode=off` is
+        /// lossless. Without the flag, `MTPLX_COMPUTE_MODE` is read the same way.
+        #[arg(
+            long,
+            alias = "shit-mode",
+            value_name = "MODE",
+            num_args = 0..=1,
+            default_missing_value = "smode_std"
+        )]
+        s_mode: Option<String>,
     },
     /// Decode the prompts of a Python reference file and write the results
     /// in the same layout.
@@ -206,7 +219,14 @@ fn main() -> Result<ExitCode> {
     #[cfg(feature = "dhat-heap")]
     let _heap_profiler = dhat::Profiler::new_heap();
     init_tracing();
-    let done = match Cli::parse().command {
+    let cli = Cli::parse();
+    if let Command::Serve { s_mode, .. } = &cli.command {
+        smode::check_compute_mode(
+            s_mode.as_deref(),
+            std::env::var("MTPLX_COMPUTE_MODE").ok().as_deref(),
+        )?;
+    }
+    let done = match cli.command {
         Command::Generate {
             pack,
             ids,
@@ -236,6 +256,7 @@ fn main() -> Result<ExitCode> {
             ssd_session_cache,
             session_bank_dir,
             session_bank_restore,
+            s_mode: _,
         } => serve(
             &mtplx_models::resolve::resolve_pack(
                 &pack,

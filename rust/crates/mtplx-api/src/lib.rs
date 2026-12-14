@@ -8,6 +8,7 @@
 //! over that sequence:
 //!
 //! - [`chat`]: the events, usage and timings, and the `chat.completion` bodies;
+//! - [`compute_mode`]: S-Mode's load-time compute mode and the request check;
 //! - [`error`]: Python's OpenAI-style error body;
 //! - [`sse`]: one server-sent event frame;
 //! - [`ids`]: response and tool-call ids;
@@ -26,6 +27,7 @@
 //! checked against recorded Python responses in a plain `cargo test`.
 
 pub mod chat;
+pub mod compute_mode;
 pub mod encode;
 pub mod error;
 pub mod ids;

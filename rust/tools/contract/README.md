@@ -87,3 +87,29 @@ model-load lock; its docstring has the three commands.
 A mismatch is printed with the character where the texts part and the text
 around it; `--json` gives the per-case results. It exits 0 only when every check
 matches.
+
+## S-Mode's compute mode
+
+`smode/record.py` records what the Python server does with a compute mode,
+without a model or a server: it imports `mtplx.server.openai` and calls the
+functions the server calls. It writes `smode/fixtures/smode.json`:
+
+- `parse`: `_parse_s_mode_flag_value` (`--s-mode`, `MTPLX_COMPUTE_MODE` and the
+  request fields) on names, booleans, integers, floats and containers, with
+  the mode or Python's `ValueError` text;
+- `requests`: `_reject_per_request_compute_mode_mutation` for each loaded mode
+  and request body, with the status, the error body the `HTTPException`
+  handler writes and the stderr warnings;
+- `smode_runtime`: `default_smode_runtime`;
+- `profile_digest`: `_compute_server_profile_digest` for lossless loads.
+
+```bash
+PY="$HOME/Library/Application Support/MTPLX/runtime-venv/bin/python"
+"$PY" -I rust/tools/contract/smode/record.py
+```
+
+`rust/crates/mtplx-api/tests/smode_contract.rs` replays the file against
+`mtplx_api::compute_mode`. The server contract test sends every request a
+lossless load refuses to each text route, and checks that `/health`, the
+settings and the capabilities report lossless. When Python's `health` fixture
+served the same pack, it also checks that the profile digest is Python's.

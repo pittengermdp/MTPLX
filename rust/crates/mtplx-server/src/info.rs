@@ -20,6 +20,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, header};
 use axum::response::{IntoResponse, Response};
 use mtplx_api::ApiError;
+use mtplx_api::compute_mode::{self, ProfileIdentity};
 use mtplx_api::settings::{LiveSettings, MUTABLE_KEYS, RESTART_REQUIRED_KEYS, validate_update};
 use mtplx_api::sse::SseFrame;
 use mtplx_engine::{EngineState, EngineStatus};
@@ -135,6 +136,11 @@ struct Inner {
 pub(crate) struct Telemetry {
     started_s: f64,
     model_path: String,
+    /// Python's `execution_profile_digest` for this load.
+    profile_digest: String,
+    /// Where the pack's n-gram table lives: `ssd` (the memory-mapped
+    /// `ngram-table.safetensors`), or `off` for a pack without one.
+    ngram_table: &'static str,
     machine: Value,
     inner: Mutex<Inner>,
 }
@@ -142,9 +148,25 @@ pub(crate) struct Telemetry {
 impl Telemetry {
     /// Telemetry for the pack at `pack`, from now.
     pub(crate) fn new(pack: &std::path::Path) -> Self {
+        let model_path = pack.display().to_string();
+        let profile_digest = compute_mode::profile_digest(&ProfileIdentity {
+            model_path: &model_path,
+            // Python's Qwen4 runtime has no backend id, so its digest binds "".
+            backend_id: "",
+            compute_mode: compute_mode::SERVED,
+            paged_kv_quantization: "off",
+            precision: "quality",
+            attention_quant: "exact",
+        });
         Self {
             started_s: unix_seconds(),
-            model_path: pack.display().to_string(),
+            model_path,
+            profile_digest,
+            ngram_table: if pack.join("ngram-table.safetensors").is_file() {
+                "ssd"
+            } else {
+                "off"
+            },
             machine: machine(),
             inner: Mutex::new(Inner::default()),
         }
@@ -433,6 +455,9 @@ fn settings_body(state: &AppState) -> Map<String, Value> {
         "prefill_chunk_tokens": live.prefill_chunk_tokens,
         "prefill_chunk_tokens_default": 2048,
         "restart_required_settings": ["model", "backend_id", "context_window"],
+        "compute_mode": compute_mode::SERVED.wire_name(),
+        "compute_mode_immutable": true,
+        "profile_digest": state.telemetry.profile_digest,
     });
     match body {
         Value::Object(map) => map,
@@ -618,8 +643,32 @@ pub(crate) async fn health(State(state): State<Arc<AppState>>) -> Json<Value> {
     );
     body.insert("warmup".into(), warmup_receipt(&engine));
     body.insert("metal_memory_caps".into(), memory_caps_receipt(&engine));
+    body.insert(
+        "compute_mode".into(),
+        json!(compute_mode::SERVED.wire_name()),
+    );
+    body.insert("profile_digest".into(), json!(telemetry.profile_digest));
+    body.insert("smode_runtime".into(), smode_runtime(&state));
+    body.insert("smode_pipelines_built".into(), json!(0));
     body.insert("engine".into(), json!(engine));
     Json(Value::Object(body))
+}
+
+/// Python's `/health` `smode_runtime`: the served compute mode (lossless),
+/// the speculation lane the engine loaded (`off` in AR), exact attention, no
+/// KV quantization, and where the n-gram table lives.
+fn smode_runtime(state: &AppState) -> Value {
+    let speculation = match generation_mode(state) {
+        "ar" => "off",
+        lane => lane,
+    };
+    compute_mode::smode_runtime(
+        compute_mode::SERVED,
+        Some(speculation),
+        Some("exact"),
+        "off",
+        state.telemetry.ngram_table,
+    )
 }
 
 /// Python's `/health` `warmup`: the startup warm-up's receipt. A report means
@@ -774,6 +823,9 @@ pub(crate) async fn capabilities(State(state): State<Arc<AppState>>) -> Json<Val
             "ssd_session_cache": ssd,
             "ssd_cache_archive": ssd,
             "structured_tool_parser": true,
+            // The Rust engine serves lossless only: no S-Mode to switch to.
+            "s_mode_toggle": false,
+            "compute_mode_immutable": true,
         },
         "scheduler": state.backend.status().scheduler,
     }))

@@ -8,6 +8,7 @@ use std::fmt::Write as _;
 use serde_json::{Map, Value};
 
 use crate::ApiError;
+use crate::compute_mode;
 
 /// The most alternatives a logprobs request may ask for
 /// (`MTPLX_PROMPT_LOGPROBS_MAX`'s default).
@@ -288,6 +289,7 @@ impl ChatParams {
         if messages.is_empty() {
             return Err(ApiError::bad_request("messages must not be empty"));
         }
+        compute_mode::check_fields(compute_mode::SERVED, body)?;
         let max_tokens = max_tokens.or(max_completion_tokens);
         let stop = stop_sequences(body.get("stop"));
         let logprobs_top_k = if body.get("logprobs").is_some_and(truthy) {
@@ -372,6 +374,8 @@ pub struct CompletionParams {
     pub logprobs: Option<i64>,
     /// `metadata`.
     pub metadata: Option<Value>,
+    /// The compute-mode fields, checked once the prompt is known not empty.
+    pub compute_mode_fields: Map<String, Value>,
 }
 
 /// What a completions request asks to be done.
@@ -430,11 +434,12 @@ impl CompletionParams {
             logprobs: int_field(body, "logprobs")?,
             stop: stop_sequences(body.get("stop")),
             metadata: body.get("metadata").filter(|v| v.is_object()).cloned(),
+            compute_mode_fields: compute_mode::request_fields(body),
         })
     }
 
     /// The route's checks once the prompt is encoded, in Python's order:
-    /// an empty prompt, then the logprobs rules.
+    /// an empty prompt, the compute mode, then the logprobs rules.
     ///
     /// # Errors
     ///
@@ -443,6 +448,7 @@ impl CompletionParams {
         if prompt_tokens == 0 {
             return Err(ApiError::bad_request("prompt must not be empty"));
         }
+        compute_mode::check_fields(compute_mode::SERVED, &self.compute_mode_fields)?;
         let Some(k) = self.logprobs else {
             return Ok(CompletionKind::Generate);
         };

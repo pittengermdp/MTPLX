@@ -2959,6 +2959,63 @@ Quality pack's tokenizer (`MTPLX_PARITY_PACK` names another pack).
 
 Each answers a clear error or is absent, and is listed with the phase it belongs to.
 
+## 5g. Phase 7 tools: thermal, S-Mode, forge and benchmarks
+
+Written 2026-12-13 by the phase 7 tools session (rust-port-phase7-tools), on
+`feat/rust-port-tools`. Each piece is checked against output recorded from the
+Python code, as phase 6 did (section 5f).
+
+Benchmarks (`mtplx bench`) and forge (`mtplx forge`) each run as a session of
+their own, on `feat/rust-port-bench` and the forge session's branch.
+
+### S-Mode
+
+S-Mode is Python's opt-in lossy compute mode: S-Mode Standard (`smode_std`) and S-Mode
+Extreme (`smode_extreme`) quantize attention and KV and change the drafting lane. It
+is bound at load: `--s-mode[=extreme]`, else `MTPLX_COMPUTE_MODE`, else lossless
+(`_resolve_server_compute_mode`). Its kernels are Metal lanes of their own, so they
+belong with the phase 5 lanes. This piece ports S-Mode's surface, so that every client
+sees what the Rust server serves:
+
+- `mtplx_api::compute_mode`: `ComputeMode`, with Python's names and parsing
+  (`_parse_s_mode_flag_value` and `parse_compute_mode`, `ValueError` texts included).
+  It also holds the per-request check (`_reject_per_request_compute_mode_mutation`),
+  `default_smode_runtime` and the profile digest (`_compute_server_profile_digest`).
+  `SERVED` is lossless.
+- The check runs on the chat, completions, Messages, `count_tokens` and Responses
+  routes at Python's point in each:
+  - chat and Messages: after `messages must not be empty`;
+  - completions: after `prompt must not be empty`;
+  - Responses: after the type checks and before the unsupported-field refusal.
+  A value that does not parse answers Python's 400 `invalid_compute_mode`. Another mode
+  answers the 400 `compute_mode_immutable`. The loaded mode passes, with Python's
+  warning on stderr.
+- `/health` reports:
+  - `compute_mode` (lossless) and `profile_digest`;
+  - `smode_runtime`: the drafting lane loaded (`off` in AR), exact attention, no KV
+    quantization, and the n-gram table on `ssd` when the pack has one;
+  - `smode_pipelines_built` (0).
+  The settings carry `compute_mode`, `compute_mode_immutable` and `profile_digest`.
+  The capabilities say `compute_mode_immutable: true` and `s_mode_toggle: false`: the
+  Rust server has no S-Mode to switch to.
+- The digest uses Python's recipe with Python's inputs for a Qwen4 load. The runtime
+  has no backend id, so it binds `""`, with exact attention, KV `off` and `quality`.
+  The Rust server therefore reports the digest Python reports for the same pack: the
+  contract test checks it against the recorded `health` fixture.
+- `mtplx-rs serve --s-mode[=MODE]` (alias `--shit-mode`) and `MTPLX_COMPUTE_MODE` are
+  read as Python reads them. Any S-Mode is refused at startup, with a message that
+  sends the user to the Python server. `--s-mode=off` is lossless.
+
+Checks: `rust/tools/contract/smode/record.py` records the fixture without a model (41
+parse, 69 request, 9 `smode_runtime` and 15 digest cases). `smode_contract.rs` replays
+it. The server contract test sends the 14 refusals a lossless load records to each of
+the five text routes (70 requests), and checks the order against the empty-input
+refusals and the lossless receipts.
+
+Not in this piece: S-Mode's kernels and policy (`mtplx/smode/`, the attention and KV
+quantization, the Flash-Next pipelines). They are the S-Mode kernel-lanes session's
+work, and the digest's S-Mode keys come with them.
+
 ## 6. Operating rules for the port
 
 - Parity runs load one extra copy of a model on MP-M5 at a time, only with the user's
