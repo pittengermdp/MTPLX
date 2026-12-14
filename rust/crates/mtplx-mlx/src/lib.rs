@@ -15,6 +15,7 @@ pub use mlx_rs;
 
 mod dense_rows;
 mod linear;
+pub mod lut4;
 pub mod metal;
 mod nax;
 pub mod qmm_pad;
