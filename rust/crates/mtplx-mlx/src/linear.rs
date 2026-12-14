@@ -1,13 +1,13 @@
-//! The three projection kinds a quantized MLX pack holds, and the row-stable
+//! The projection kinds a quantized MLX pack holds, and the row-stable
 //! mode greedy verify forwards run [`QuantizedLinear`] in.
 
 use std::cell::Cell;
 
-use mlx_rs::Array;
 use mlx_rs::ops::indexing::IndexOp;
 use mlx_rs::ops::{
     GatherQmmOptions, QuantizedMatmulOptions, concatenate, gather_qmm, matmul, quantized_matmul,
 };
+use mlx_rs::{Array, Dtype};
 
 use crate::Result;
 
@@ -138,7 +138,9 @@ pub struct QuantizedLinear {
 
 impl QuantizedLinear {
     /// `mx.quantized_matmul(x, w, scales, biases, transpose=True, ...)`, the
-    /// stock call of `QuantizedLinear.__call__`; under [`RowStable`], the
+    /// stock call of `QuantizedLinear.__call__` (6 to 12 rows of a wide
+    /// projection padded to 16 while [`crate::QmmPad16`] is on); under
+    /// [`RowStable`], the
     /// row-stable `qmv` and `qproduct` kernels, proven per shape at first use
     /// to equal one-row calls bit for bit, else one call per row
     /// (`_row_by_row_fallback`), concatenated.
@@ -153,7 +155,17 @@ impl QuantizedLinear {
         project_rows(x, self.out_features(), |rows| self.matmul(rows))
     }
 
+    /// The stock call, or with [`crate::QmmPad16`] on, its rows padded to
+    /// 16 where MLX would run `qmv_wide` and 16 rows reach `qmm`
+    /// ([`crate::qmm_pad`]).
     fn matmul(&self, x: &Array) -> Result<Array> {
+        if let Some(out) = crate::qmm_pad::padded(x, self.out_features(), |x| self.call(x))? {
+            return Ok(out);
+        }
+        self.call(x)
+    }
+
+    fn call(&self, x: &Array) -> Result<Array> {
         Ok(quantized_matmul(
             x,
             &self.weight,
@@ -266,6 +278,162 @@ impl QuantizedSwitch {
             },
         )?)
     }
+}
+
+/// A `lut4_lm` `SwitchLinear` (`Lut4SwitchLinear`, `qwen4_exp.py:3291`):
+/// one matrix per expert in 4-bit Lloyd-Max codes with one scale per group
+/// and no biases, stored in the basis of a Hadamard transform of
+/// `hadamard_block` columns that the input goes through first
+/// (`x_rot = H(signs ⊙ x)`, `sign_mode` "pre", or `H(x)` for a module
+/// without signs).
+///
+/// A code is a nibble, eight to a word: input `k` of a row is nibble `k % 8`
+/// (`(w >> 4 * (k % 8)) & 0xF`) of word `k / 8`. Bit 3 is the sign and bits
+/// 0–2 index eight magnitudes (`_LM4_MAG_EXACT`, `qwen4_exp.py:3142`).
+#[derive(Debug, Clone)]
+pub struct Lut4Switch {
+    /// Packed codes `[experts, out, in / 8]`, `uint32`.
+    pub weight: Array,
+    /// Per-group scales `[experts, out, in / group_size]`, f16 or bf16.
+    pub scales: Array,
+    /// The input signs `[in]`, `int8`, each ±1. Only a module with
+    /// `hadamard_block` 32 has them; one without them rotates its input
+    /// unsigned, as `Lut4SwitchLinear(has_signs=False)` does.
+    pub signs: Option<Array>,
+    /// Columns per scale group, 32 or 64, as the shapes give it.
+    pub group_size: i32,
+    /// Columns per Hadamard block: 32, or 0 for no rotation.
+    pub hadamard_block: i32,
+}
+
+impl Lut4Switch {
+    /// The group sizes `Lut4SwitchLinear` takes (`_LUT4_SUPPORTED_GROUPS`).
+    pub const GROUP_SIZES: [i32; 2] = [32, 64];
+
+    /// Check a module's tensors as `Lut4SwitchLinear` and
+    /// `_install_lut4_switch_linears` do (`qwen4_exp.py:3317-3360`,
+    /// `:5360-5432`, `_validate_lut4_signs` at `:3157`), and hold them.
+    /// `group_size` is the module's configured group, which the scales'
+    /// shape must agree with; `None` leaves the group to the shapes.
+    ///
+    /// # Errors
+    ///
+    /// Fails, naming `module`, when the weight is not a 3-D `uint32` array;
+    /// the scales are not a 3-D f16 or bf16 array with the weight's leading
+    /// dims; the input width the shapes give is not a whole number of
+    /// groups, or its group is not 32 or 64, or not `group_size` when given;
+    /// `hadamard_block` is not 0 or 32, or 32 with a width that is not a
+    /// multiple of 32; signs come with block 0; or the signs are not `int8`
+    /// of shape `[in]` with every value ±1.
+    pub fn new(
+        module: &str,
+        weight: Array,
+        scales: Array,
+        signs: Option<Array>,
+        group_size: Option<i32>,
+        hadamard_block: i32,
+    ) -> Result<Self> {
+        let bad = |what: String| Err(crate::Error::Format(format!("{module}: {what}")));
+        if weight.dtype() != Dtype::Uint32 || weight.ndim() != 3 {
+            return bad(format!(
+                "lut4_weight is {:?} {:?}, not a 3-D uint32 array",
+                weight.dtype(),
+                weight.shape()
+            ));
+        }
+        if !matches!(scales.dtype(), Dtype::Float16 | Dtype::Bfloat16) || scales.ndim() != 3 {
+            return bad(format!(
+                "scales are {:?} {:?}, not a 3-D f16 or bf16 array",
+                scales.dtype(),
+                scales.shape()
+            ));
+        }
+        if scales.shape()[..2] != weight.shape()[..2] {
+            return bad(format!(
+                "scales {:?} and lut4_weight {:?} differ in experts or rows",
+                scales.shape(),
+                weight.shape()
+            ));
+        }
+        let inputs = weight.shape()[2] * 8;
+        let groups = scales.shape()[2];
+        if groups == 0 || inputs % groups != 0 {
+            return bad(format!("{inputs} inputs do not split into {groups} groups"));
+        }
+        let shape_group = inputs / groups;
+        if !Self::GROUP_SIZES.contains(&shape_group) {
+            return bad(format!("group size {shape_group}, not 32 or 64"));
+        }
+        if let Some(group_size) = group_size
+            && shape_group != group_size
+        {
+            return bad(format!(
+                "the shapes give group size {shape_group}, the config {group_size}"
+            ));
+        }
+        match hadamard_block {
+            0 => {
+                if signs.is_some() {
+                    return bad("hadamard_in_signs with hadamard_block 0".into());
+                }
+            }
+            32 => {
+                if inputs % 32 != 0 {
+                    return bad(format!("{inputs} inputs are not whole 32-blocks"));
+                }
+                if let Some(signs) = &signs {
+                    check_signs(module, signs, inputs)?;
+                }
+            }
+            block => return bad(format!("hadamard_block {block}, not 0 or 32")),
+        }
+        Ok(Self {
+            weight,
+            scales,
+            signs,
+            group_size: shape_group,
+            hadamard_block,
+        })
+    }
+
+    /// Input width.
+    #[must_use]
+    pub fn input_dims(&self) -> i32 {
+        self.weight.shape()[2] * 8
+    }
+
+    /// Output width.
+    #[must_use]
+    pub fn output_dims(&self) -> i32 {
+        self.weight.shape()[1]
+    }
+
+    /// Number of experts.
+    #[must_use]
+    pub fn experts(&self) -> i32 {
+        self.weight.shape()[0]
+    }
+}
+
+/// `_validate_lut4_signs` (`qwen4_exp.py:3157`): `int8`, shape `[inputs]`,
+/// every value ±1.
+fn check_signs(module: &str, signs: &Array, inputs: i32) -> Result<()> {
+    if signs.dtype() != Dtype::Int8 || signs.shape() != [inputs] {
+        return Err(crate::Error::Format(format!(
+            "{module}: hadamard_in_signs are {:?} {:?}, not int8 [{inputs}]",
+            signs.dtype(),
+            signs.shape()
+        )));
+    }
+    let values = signs
+        .try_as_slice::<i8>()
+        .map_err(|e| crate::Error::Format(format!("{module}: hadamard_in_signs: {e:?}")))?;
+    if let Some(bad) = values.iter().find(|&&s| s != 1 && s != -1) {
+        return Err(crate::Error::Format(format!(
+            "{module}: a hadamard_in_signs value is {bad}, not ±1"
+        )));
+    }
+    Ok(())
 }
 
 #[cfg(test)]

@@ -411,6 +411,9 @@ impl SpecStats {
 #[cfg(test)]
 mod tests {
     use super::SpecStats;
+    use mtplx_mlx::mlx_rs::Array;
+    use mtplx_mlx::mlx_rs::transforms::eval;
+    use mtplx_qwen4::Cache;
 
     #[test]
     fn acceptance_rate_is_accepted_over_drafted() {
@@ -419,5 +422,220 @@ mod tests {
         stats.drafted_tokens = 8;
         stats.accepted_drafts = 6;
         assert_eq!(stats.acceptance_rate(), Some(0.75));
+    }
+
+    /// Phase 5 item 8's GQA-sharing SDPA lane on the trunk, both arms in one
+    /// process (the pack loads once), over the repository's README repeated:
+    ///
+    /// - **Natural text, verify-shaped.** From prefixes of 200, 1,000 (rows
+    ///   crossing MLX's one-pass/two-pass boundary), 6,144 and 12,288 tokens,
+    ///   two caches take the same greedy verify forwards (2, 3, 4, 5, 8, 9
+    ///   and 16 rows in turn, every row kept), one with the lane and one
+    ///   without. Prints how many rows' logits are bit-identical, the mean
+    ///   and largest KL of the lane's rows from the stock rows, top-1
+    ///   agreement and each arm's next-token accuracy on the text.
+    /// - **Verify-step timing.** Milliseconds per greedy verify forward at 3,
+    ///   5 and 8 rows and five history lengths, the arms interleaved (the
+    ///   order swapping each round): the forward under
+    ///   [`super::row_stable_verify`], then its argmaxes and the cache
+    ///   evaluated, as a verify runs it. The commit of the round's first row
+    ///   after each forward is evaluated off the clock, so the cache stays a
+    ///   prefix of the text. Each row count starts from a fresh prefill, so a
+    ///   history drifts by at most the 80 forwards of its rounds: 1,960
+    ///   stays dense (QSA masks start past about 2,051 tokens) and 4,100 and
+    ///   8,100 run QSA's row masks. Prints each arm's min and median and the
+    ///   median of the rounds' paired differences (stock minus lane, the two
+    ///   forwards of a round one position apart) with its quartiles.
+    ///
+    /// A measuring instrument, not a check; it loads the pack, so it runs only
+    /// by hand, under the machine's test-copy rules:
+    /// `MTPLX_VERIFY_TIMING_PACK=<pack> cargo test --release -p mtplx-engine
+    /// verify_step_timing -- --ignored --nocapture`
+    #[test]
+    #[ignore = "loads a pack; timing on an idle GPU"]
+    fn verify_step_timing() -> Outcome {
+        let Some(pack) = std::env::var_os("MTPLX_VERIFY_TIMING_PACK") else {
+            eprintln!("skipped: set MTPLX_VERIFY_TIMING_PACK");
+            return Ok(());
+        };
+        let caps = crate::memory::apply();
+        eprintln!("memory caps: {caps:?}");
+        let engine = crate::Engine::load(std::path::Path::new(&pack))?;
+        let model = engine.model();
+        let text =
+            std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../README.md"))?;
+        let once: Vec<i64> = engine
+            .tokenizer()
+            .encode(text, false)?
+            .get_ids()
+            .iter()
+            .map(|&id| i64::from(id))
+            .collect();
+        let ids: Vec<i64> = once.iter().copied().cycle().take(16_384).collect();
+        for prefix in [200_usize, 1000, 6144, 12_288] {
+            natural_text_rows(model, &ids, prefix)?;
+        }
+        eprintln!(
+            "lane after the text: {:?}",
+            mtplx_qwen4::gqa_verify::stats()
+        );
+        for history in [300_usize, 1500, 1960, 4100, 8100] {
+            step_timing(model, &ids, history)?;
+        }
+        eprintln!("lane: {:?}", mtplx_qwen4::gqa_verify::stats());
+        Ok(())
+    }
+
+    type Outcome<T = ()> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
+
+    /// A cache holding `ids[..prefix]`, prefilled in 512-token forwards.
+    fn prefilled(model: &mtplx_qwen4::Model, ids: &[i64], prefix: usize) -> crate::Result<Cache> {
+        let mut cache = model.new_cache();
+        for chunk in ids[..prefix].chunks(512) {
+            model.forward(&[chunk.to_vec()], &mut cache, None)?;
+            cache.eval()?;
+        }
+        Ok(cache)
+    }
+
+    /// One greedy verify forward of `verify` with the lane on or off, as a
+    /// verify enters it.
+    fn verify_forward(
+        model: &mtplx_qwen4::Model,
+        cache: &mut Cache,
+        verify: &[i64],
+        lane: bool,
+    ) -> Outcome<Array> {
+        let width = i32::try_from(verify.len())?;
+        let _row_stable = super::row_stable_verify();
+        let _lane = mtplx_qwen4::GqaVerifySdpa::force(lane);
+        Ok(model
+            .forward(&[verify.to_vec()], cache, Some(width))?
+            .ok_or("no logits")?)
+    }
+
+    /// The natural-text part of [`verify_step_timing`] from one prefix.
+    fn natural_text_rows(model: &mtplx_qwen4::Model, ids: &[i64], prefix: usize) -> Outcome {
+        use mtplx_mlx::mlx_rs::Dtype;
+        use mtplx_mlx::mlx_rs::ops::indexing::{IndexOp, argmax_axis};
+        let mut caches = [
+            prefilled(model, ids, prefix)?,
+            prefilled(model, ids, prefix)?,
+        ];
+        let (mut rows_seen, mut identical, mut agree) = (0_usize, 0_usize, 0_usize);
+        let mut correct = [0_usize; 2];
+        let (mut kl_sum, mut kl_max) = (0.0_f64, 0.0_f32);
+        let mut position = prefix;
+        for step in 0..35 {
+            let rows = [2_usize, 3, 4, 5, 8, 9, 16][step % 7];
+            let verify = &ids[position..position + rows];
+            let mut logits = Vec::new();
+            for (cache, lane) in caches.iter_mut().zip([true, false]) {
+                let out = verify_forward(model, cache, verify, lane)?.as_dtype(Dtype::Float32)?;
+                cache.eval()?;
+                logits.push(out);
+            }
+            let (lane, stock) = (&logits[0], &logits[1]);
+            let diff = lane.subtract(stock)?.abs()?.max_axis(-1, false)?;
+            let log_lane = lane.subtract(lane.logsumexp_axis(-1, true)?)?;
+            let log_stock = stock.subtract(stock.logsumexp_axis(-1, true)?)?;
+            let kl = log_stock
+                .exp()?
+                .multiply(log_stock.subtract(&log_lane)?)?
+                .sum_axis(-1, false)?;
+            let tops = [argmax_axis(lane, -1, None)?, argmax_axis(stock, -1, None)?];
+            eval([&diff, &kl, &tops[0], &tops[1]])?;
+            let tops = [super::host_ids(&tops[0]), super::host_ids(&tops[1])];
+            for row in 0..rows {
+                let index = i32::try_from(row)?;
+                let row_kl = kl.index((.., index)).item_exact::<f32>();
+                identical += usize::from(diff.index((.., index)).item_exact::<f32>() == 0.0);
+                kl_sum += f64::from(row_kl);
+                kl_max = kl_max.max(row_kl);
+                agree += usize::from(tops[0][row] == tops[1][row]);
+                for (arm, top) in tops.iter().enumerate() {
+                    correct[arm] += usize::from(top[row] == ids[position + row + 1]);
+                }
+            }
+            rows_seen += rows;
+            position += rows;
+        }
+        let count = f64::from(u32::try_from(rows_seen)?);
+        let share = |n: usize| -> std::result::Result<f64, std::num::TryFromIntError> {
+            Ok(100.0 * f64::from(u32::try_from(n)?) / count)
+        };
+        eprintln!(
+            "natural text from {prefix}: {rows_seen} rows, {identical} bit-identical, KL mean \
+             {:.3e} max {kl_max:.3e}, top-1 agreement {:.2}%, next-token accuracy lane {:.2}% \
+             stock {:.2}%",
+            kl_sum / count,
+            share(agree)?,
+            share(correct[0])?,
+            share(correct[1])?
+        );
+        Ok(())
+    }
+
+    /// The timing part of [`verify_step_timing`] at one history length.
+    fn step_timing(model: &mtplx_qwen4::Model, ids: &[i64], history: usize) -> Outcome {
+        use mtplx_mlx::mlx_rs::ops::indexing::argmax_axis;
+        use std::time::Instant;
+        const ROUNDS: usize = 40;
+        const WARMUP: usize = 6;
+        let quantile = |sorted: &[f64], q: usize| sorted[(sorted.len() - 1) * q / 4];
+        for rows in [3_usize, 5, 8] {
+            let width = i32::try_from(rows)?;
+            let mut cache = prefilled(model, ids, history)?;
+            let mut position = history;
+            let mut millis = [Vec::new(), Vec::new()];
+            for round in 0..ROUNDS {
+                let order = if round % 2 == 0 {
+                    [true, false]
+                } else {
+                    [false, true]
+                };
+                for lane in order {
+                    cache.set_capture(true);
+                    let started = Instant::now();
+                    let logits =
+                        verify_forward(model, &mut cache, &ids[position..position + rows], lane)?;
+                    let targets = argmax_axis(&logits, -1, None)?;
+                    cache.async_eval_with([&targets])?;
+                    targets.eval()?;
+                    let elapsed = started.elapsed().as_secs_f64() * 1e3;
+                    model.commit(&mut cache, 1, width)?;
+                    cache.eval()?;
+                    position += 1;
+                    if round >= WARMUP {
+                        millis[usize::from(!lane)].push(elapsed);
+                    }
+                }
+            }
+            let mut gains: Vec<f64> = millis[1]
+                .iter()
+                .zip(&millis[0])
+                .map(|(stock, lane)| stock - lane)
+                .collect();
+            gains.sort_by(f64::total_cmp);
+            let faster = gains.iter().filter(|&&gain| gain > 0.0).count();
+            let [lane, stock] = millis.map(|mut times| {
+                times.sort_by(f64::total_cmp);
+                (times[0], quantile(&times, 2))
+            });
+            eprintln!(
+                "{rows} rows at {history}: lane {:.3} / {:.3} ms, stock {:.3} / {:.3} ms \
+                 (min / median); paired gain {:.3} ms (quartiles {:.3} to {:.3}), lane \
+                 faster in {faster} of {}",
+                lane.0,
+                lane.1,
+                stock.0,
+                stock.1,
+                quantile(&gains, 2),
+                quantile(&gains, 1),
+                quantile(&gains, 3),
+                gains.len()
+            );
+        }
+        Ok(())
     }
 }
