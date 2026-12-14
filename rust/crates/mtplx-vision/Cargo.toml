@@ -1,0 +1,27 @@
+[package]
+name = "mtplx-vision"
+description = "Image input for the Qwen4-35B-A3B pack: decode, the Qwen3-VL preprocessing and tower, M-RoPE positions and image bank keys, as the Python runtime computes them."
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+rust-version.workspace = true
+# Adds the prebuilt MLX's directory to the rpath (needs the direct mlx-sys dependency).
+build = "../mlx-rpath.rs"
+
+[dependencies]
+half.workspace = true
+# PNG, GIF, WebP and BMP. JPEG goes through libjpeg-turbo (below), which decodes as
+# Pillow's wheel does.
+image = { version = "0.25.10", default-features = false, features = ["png", "gif", "webp", "bmp"] }
+mlx-sys.workspace = true
+mtplx-mlx.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+# libjpeg-turbo 3.1.0 built from the crate's vendored source (cmake), never a system
+# copy: it decodes Pillow's test corpus bit for bit (Pillow's wheel carries 3.2.0).
+turbojpeg = { version = "1.6", default-features = false, features = ["cmake", "require-simd"] }
+
+[lints]
+workspace = true
