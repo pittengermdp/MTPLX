@@ -3032,6 +3032,7 @@ dependencies = [
  "dhat",
  "mlx-sys",
  "mtplx-api",
+ "mtplx-bank",
  "mtplx-engine",
  "mtplx-mlx",
  "mtplx-models",

@@ -17,6 +17,7 @@ anyhow.workspace = true
 clap.workspace = true
 dhat = { workspace = true, optional = true }
 mlx-sys.workspace = true
+mtplx-bank = { path = "../mtplx-bank" }
 mtplx-engine.workspace = true
 mtplx-mlx.workspace = true
 mtplx-models.workspace = true
