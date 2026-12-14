@@ -199,6 +199,7 @@ fn prepare(
             sampling,
             priority: request_priority(headers, params.metadata.as_ref()),
             logprobs_top_k: params.logprobs_top_k,
+            score_top_k: None,
         },
         stream: params.stream,
         stop: params.stop,

@@ -14,7 +14,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use mtplx_engine::{
     BankAnswer, BankCommand, BankEntryReport, BankLimits, BankReport, BankStats, EngineHandle,
     EngineStatus, Event, FinishReason, FirstLogprobs, Generation, LastLookup, MlxCacheCleanup,
-    Request, SessionOutcome,
+    PromptScores, Request, SessionOutcome,
 };
 use serde_json::json;
 use tokenizers::Tokenizer;
@@ -81,6 +81,9 @@ pub struct Script {
     /// What the session bank did, reported to a request that names a
     /// session.
     pub session: Option<SessionOutcome>,
+    /// The prompt's scores, reported to a scoring request
+    /// ([`Request::score_top_k`]) in place of tokens.
+    pub prompt_scores: Option<PromptScores>,
 }
 
 impl Script {
@@ -95,6 +98,7 @@ impl Script {
             decode_seconds: 0.2,
             first_logprobs: None,
             session: None,
+            prompt_scores: None,
         }
     }
 }
@@ -357,6 +361,27 @@ fn play(mut request: Request, script: Option<Script>, bank: Option<Arc<Mutex<Fak
         )));
         return;
     };
+    if request.score_top_k.is_some() {
+        // A scoring request runs no decode: it ends with the scores, or
+        // cancelled without them.
+        let cancelled = (request.cancelled)();
+        (request.sink)(Event::Done(Generation {
+            tokens: Vec::new(),
+            finish_reason: if cancelled {
+                FinishReason::Cancelled
+            } else {
+                FinishReason::Length
+            },
+            prefill_seconds: script.prefill_seconds,
+            decode_seconds: 0.0,
+            trace: Vec::new(),
+            speculation: None,
+            first_token_logprobs: None,
+            session: None,
+            prompt_scores: script.prompt_scores.filter(|_| !cancelled).map(Box::new),
+        }));
+        return;
+    }
     let mut tokens = Vec::new();
     let mut finish = script.finish;
     for &token in &script.tokens {

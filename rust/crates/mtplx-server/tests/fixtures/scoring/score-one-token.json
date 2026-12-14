@@ -1,0 +1,66 @@
+{
+ "name": "score-one-token",
+ "request": {
+  "method": "POST",
+  "path": "/v1/completions",
+  "body": {
+   "prompt": [
+    9419
+   ],
+   "echo": true,
+   "logprobs": 5,
+   "max_tokens": 0
+  }
+ },
+ "scores": {
+  "rows": [],
+  "chunk_rows": 256,
+  "seconds": 0.042
+ },
+ "response": {
+  "status": 200,
+  "body": {
+   "id": "cmpl-recorded",
+   "object": "text_completion",
+   "created": 1765000000,
+   "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+   "choices": [
+    {
+     "index": 0,
+     "text": "Hello",
+     "finish_reason": "length",
+     "logprobs": {
+      "tokens": [
+       "Hello"
+      ],
+      "token_logprobs": [
+       null
+      ],
+      "top_logprobs": [
+       {}
+      ],
+      "text_offset": [
+       0
+      ],
+      "token_ids": [
+       9419
+      ]
+     }
+    }
+   ],
+   "usage": {
+    "prompt_tokens": 1,
+    "completion_tokens": 0,
+    "total_tokens": 1
+   },
+   "mtplx_stats": {
+    "mode": "prompt_scoring",
+    "prefill_chunk_tokens": 256,
+    "prompt_tokens": 1,
+    "scored_positions": 0,
+    "top_k": 5,
+    "prompt_eval_time_s": 0.042
+   }
+  }
+ }
+}

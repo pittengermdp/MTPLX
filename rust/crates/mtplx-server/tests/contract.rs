@@ -17,6 +17,11 @@
 //! session bank and checks each answer against
 //! `rust/tools/contract/admin-shapes.json`.
 //!
+//! A third replays `tests/fixtures/scoring/`, Python's prompt-scoring
+//! answers to fixed engine scores (`rust/tools/contract/record_scoring.py`):
+//! the fake backend returns the same scores, and the Rust body must match
+//! key for key.
+//!
 //! The tests need a Qwen4 pack's tokenizer and chat template:
 //! `MTPLX_PARITY_PACK`, or the Optimized-Quality pack under `~/.mtplx/models`.
 //! Without one it says so and passes.
@@ -26,7 +31,7 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use mtplx_engine::{FinishReason, FirstLogprobs, SessionOutcome};
+use mtplx_engine::{FinishReason, FirstLogprobs, PromptScores, SessionOutcome};
 use mtplx_server::{AppState, FakeBackend, Script, SecurityConfig};
 use serde_json::{Map, Value, json};
 use tokenizers::Tokenizer;
@@ -1560,5 +1565,117 @@ async fn the_answers_report_the_api_key_policy() {
             !answer.contains(secret),
             "the key stays out of every answer"
         );
+    }
+}
+
+/// The prompt-scoring cases `record_scoring.py` recorded, in its order.
+fn scoring_cases() -> Vec<Value> {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/scoring");
+    read(&fixtures.join("index.json"))["cases"]
+        .as_array()
+        .expect("the index lists the cases")
+        .iter()
+        .map(|name| {
+            let name = name.as_str().expect("a case name");
+            read(&fixtures.join(format!("{name}.json")))
+        })
+        .collect()
+}
+
+/// A body as text, its key order kept, with the id and creation time a
+/// fresh request draws set to `reference`'s.
+fn scoring_text(body: &Value, reference: &Value) -> String {
+    let mut body = body.clone();
+    for key in ["id", "created"] {
+        body[key] = reference[key].clone();
+    }
+    serde_json::to_string(&body).expect("JSON")
+}
+
+/// Python's `_prompt_scoring_response`, given fixed scores, against the
+/// Rust route given the same scores: the same body key for key (the id and
+/// time aside), and the same two 400s in Python's words and envelope.
+/// `stream` and an absent `max_tokens` change nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn prompt_scoring_answers_like_python() {
+    let Some(pack) = pack() else {
+        eprintln!("skipped: no Qwen4 pack (set MTPLX_PARITY_PACK)");
+        return;
+    };
+    let cases = scoring_cases();
+    let tokenizer =
+        Arc::new(mtplx_engine::load_tokenizer(&pack).expect("the pack's tokenizer loads"));
+    let backend = Arc::new(FakeBackend::new(tokenizer, &pack));
+    let model = cases
+        .iter()
+        .find_map(|case| case["response"]["body"]["model"].as_str())
+        .map(str::to_owned);
+    let state = AppState::with_backend(&pack, model, Arc::clone(&backend) as Arc<_>)
+        .expect("the server state builds");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("a port");
+    let url = format!(
+        "http://{}/v1/completions",
+        listener.local_addr().expect("an address")
+    );
+    tokio::spawn(mtplx_server::serve(listener, state, std::future::pending()));
+    let client = reqwest::Client::new();
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let envelope = read(&manifest.join("tests/fixtures/python/cmpl-negative-logprobs.json"))
+        ["response"]["body"]["error"]
+        .clone();
+
+    assert!(cases.len() >= 9, "every recorded case is listed");
+    for case in &cases {
+        let name = case["name"].as_str().expect("a case name");
+        let request = &case["request"]["body"];
+        let prompt: Vec<i64> = request["prompt"]
+            .as_array()
+            .expect("a token-id prompt")
+            .iter()
+            .map(|id| id.as_i64().expect("an id"))
+            .collect();
+        if let Some(scores) = case.get("scores") {
+            let scores: PromptScores =
+                serde_json::from_value(scores.clone()).expect("the scores read");
+            let mut script = Script::new(Vec::new(), FinishReason::Length);
+            script.prompt_scores = Some(scores);
+            backend.script(prompt, script);
+        }
+        let (status, body) = post_json(&client, &url, &[], Some(request)).await;
+        let expected = &case["response"];
+        assert_eq!(json!(status), expected["status"], "{name}: {body}");
+        if let Some(detail) = expected.get("detail") {
+            let mut error = envelope.clone();
+            error["message"] = detail.clone();
+            assert_eq!(body, json!({ "error": error }), "{name}");
+        } else {
+            let expected = &expected["body"];
+            assert!(
+                body["id"]
+                    .as_str()
+                    .is_some_and(|id| id.starts_with("cmpl-")),
+                "{name}: {body}"
+            );
+            assert_eq!(
+                scoring_text(&body, expected),
+                scoring_text(expected, expected),
+                "{name}"
+            );
+            let mut streamed = request.clone();
+            streamed["stream"] = json!(true);
+            streamed
+                .as_object_mut()
+                .expect("an object body")
+                .remove("max_tokens");
+            let (status, again) = post_json(&client, &url, &[], Some(&streamed)).await;
+            assert_eq!(status, 200, "{name} streamed: {again}");
+            assert_eq!(
+                scoring_text(&again, expected),
+                scoring_text(expected, expected),
+                "{name} streamed"
+            );
+        }
     }
 }

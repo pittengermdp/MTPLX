@@ -31,6 +31,9 @@ pub struct Job {
     pub logprobs_top_k: Option<usize>,
     /// The session the bank runs it in; `None` leaves the bank alone.
     pub session: Option<SessionKey>,
+    /// Score the prompt instead of generating, with this many alternatives
+    /// at each position (`/v1/completions` echo with logprobs).
+    pub score_top_k: Option<usize>,
 }
 
 /// A submitted generation's events. Dropping it, or [`Run::cancel`],
@@ -84,7 +87,7 @@ pub fn submit_with(state: &AppState, job: Job, cancel: Arc<AtomicBool>) -> Resul
             logprobs_top_k: job.logprobs_top_k,
             session: job.session,
             policy: None,
-            score_top_k: None,
+            score_top_k: job.score_top_k,
             sink: Box::new(move |event| events.send(event).is_ok()),
             cancelled: Box::new(move || {
                 probe.is_closed()
@@ -474,6 +477,21 @@ pub fn sampling(
     Ok(sampling)
 }
 
+/// The served context window, once a prompt of `prompt_tokens` fits it.
+///
+/// # Errors
+///
+/// A 400 when the prompt does not fit.
+pub fn context_fits(state: &AppState, prompt_tokens: usize) -> Result<usize, ApiError> {
+    let limit = state.backend.status().context_limit.unwrap_or(usize::MAX);
+    if prompt_tokens > limit {
+        return Err(ApiError::bad_request(format!(
+            "the prompt has {prompt_tokens} tokens; this server serves contexts up to {limit}"
+        )));
+    }
+    Ok(limit)
+}
+
 /// How many tokens a request may generate: what it asked for, within the
 /// room the context leaves after the prompt and the live
 /// `max_response_tokens` cap (Python caps every request with it).
@@ -487,12 +505,7 @@ pub fn token_budget(
     prompt_tokens: usize,
     requested: Option<i64>,
 ) -> Result<usize, ApiError> {
-    let limit = state.backend.status().context_limit.unwrap_or(usize::MAX);
-    if prompt_tokens > limit {
-        return Err(ApiError::bad_request(format!(
-            "the prompt has {prompt_tokens} tokens; this server serves contexts up to {limit}"
-        )));
-    }
+    let limit = context_fits(state, prompt_tokens)?;
     let room = limit.saturating_add(1).saturating_sub(prompt_tokens);
     let mut budget = match requested {
         None => room,

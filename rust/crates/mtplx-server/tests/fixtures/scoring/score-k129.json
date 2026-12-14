@@ -1,0 +1,26 @@
+{
+ "name": "score-k129",
+ "request": {
+  "method": "POST",
+  "path": "/v1/completions",
+  "body": {
+   "prompt": [
+    9419,
+    1814,
+    0,
+    2500,
+    513,
+    488,
+    3242,
+    30
+   ],
+   "echo": true,
+   "logprobs": 129,
+   "max_tokens": 0
+  }
+ },
+ "response": {
+  "status": 400,
+  "detail": "logprobs=129 exceeds the prompt-scoring limit of 128 (MTPLX_PROMPT_LOGPROBS_MAX)"
+ }
+}
