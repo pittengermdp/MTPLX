@@ -6,14 +6,18 @@ production idle 10 minutes (`prod_watch.py`'s state file) and 60 s of a quiet ma
 (GPU, memory level, no other model copy or benchmark, load at most `--max-load`); while a
 unit runs, a new production event or under 25% free memory unloads the copy at once; a
 request that ran above `--max-load` voids the unit, so it runs again in a later window.
-The lock's owner file must name `--owner`.
+The lock's owner file must name `--owner`. `--no-gate` (MP-M2, where the operator's
+production pause is the gate) skips the lock and the idle gate: it writes a no-event state
+file under `<out>/no-gate-state/` so every guard still reads a valid state file and keeps
+its 25% free-memory check.
 
 Each unit (`--unit LABEL=BINARY[::ARGS]`, repeatable; after `::`, `KEY=VALUE` tokens are
 environment variables and the rest are serve arguments) starts its own server with
 `MLX_ENABLE_TF32` removed and `MTPLX_WIRED_LIMIT_BYTES=1 MTPLX_GPU_KEEPALIVE=0` set, plus
 the unit's own tokens, and sends, in order: a 32-token warm-up; for each length (default
 128, 2048, 8192, 22528) one cold send of fresh text of that length and then the same text
-again warm; one single stream prompt; then 2, 3 and 4 concurrent streams (default), each
+again warm; one single stream prompt; one sampled request at production's sampling settings
+(temperature 1.0, top_p 0.95, top_k 20); then 2, 3 and 4 concurrent streams (default), each
 group's requests released together by a barrier. Every prompt is a disjoint slice of one
 token stream cut from the repository's Python sources and docs, so no two requests of a
 run share text and a cold send is content the process has never seen; every request opens
@@ -85,11 +89,12 @@ def plan(label: str, rnd: int, start: int, tokenizer, ids: list[int], lengths: l
     items: list[dict] = []
     cursor = start
 
-    def add(name: str, group: str, slc: list[int] | None, body: str, max_tokens: int) -> None:
+    def add(name: str, group: str, slc: list[int] | None, body: str, max_tokens: int,
+            extra: dict | None = None) -> None:
         key = int(hashlib.sha256(f"{label}/{rnd}/{name}".encode()).hexdigest()[:8], 16)
         opening = f"Request {key}.\n\n"
         items.append({"name": name, "group": group, "slice": slc, "text": opening + body,
-                      "opening": opening, "max_tokens": max_tokens})
+                      "opening": opening, "max_tokens": max_tokens, "extra": extra or {}})
 
     def take(n: int) -> list[int]:
         nonlocal cursor
@@ -107,6 +112,9 @@ def plan(label: str, rnd: int, start: int, tokenizer, ids: list[int], lengths: l
         add(f"warm-{n}", "length", slc, slice_text(slc) + LONG_QUESTION, tokens)
     slc = take(stream_prompt_tokens)
     add("streams-1", "streams-1", slc, slice_text(slc), stream_tokens)
+    slc = take(stream_prompt_tokens)
+    add("sampled-1", "sampled", slc, slice_text(slc), stream_tokens,
+        {"temperature": 1.0, "top_p": 0.95, "top_k": 20})
     for s in streams:
         for i in range(s):
             slc = take(stream_prompt_tokens)
@@ -163,7 +171,7 @@ def run_request(label: str, rnd: int, mode: str, item: dict, port: int, pid: int
     page-ins around it) and its readings after it."""
     gpu_before = gpu_util()
     before = counters(pid)
-    run = request(port, item["text"], item["max_tokens"], {})
+    run = request(port, item["text"], item["max_tokens"], item["extra"])
     after = counters(pid)
     acceptance = None
     if mode != "ar":
@@ -190,7 +198,7 @@ def run_group(label: str, rnd: int, mode: str, block: list[dict], port: int,
         try:
             barrier.wait(timeout=60)
             item = block[slot]
-            results[slot] = request(port, item["text"], item["max_tokens"], {})
+            results[slot] = request(port, item["text"], item["max_tokens"], item["extra"])
         except Exception as error:  # carried to the main thread; a void reply is one
             errors[slot] = error
 
@@ -303,16 +311,17 @@ def run_unit(label: str, binary: str, unit_args: list[str], unit_env: dict, rnd:
                 xctrace.wait(300)
             except subprocess.TimeoutExpired:
                 xctrace.kill()
-        if args.profile in ("trace", "dhat"):
-            # SIGINT to the server itself (the profiler's child), so it exits cleanly and
-            # the profiler saves; then wait for the wrapper to finish writing.
-            pid = listener_pid(args.port)
-            if pid:
-                os.kill(pid, signal.SIGINT)
-            try:
-                server.proc.wait(300)
-            except subprocess.TimeoutExpired:
-                pass
+        # SIGINT to the server itself (the profiler's child, `/usr/bin/time`'s child under
+        # `none`), so it exits cleanly; then its wrapper (`time`, samply) writes its file,
+        # and server.stop below terminates the wrapper. Stopping only the wrapper would
+        # orphan the server, still holding the port and the model.
+        pid = listener_pid(args.port)
+        if pid:
+            os.kill(pid, signal.SIGINT)
+        try:
+            server.proc.wait(300)
+        except subprocess.TimeoutExpired:
+            pass
         server.stop(signal.SIGTERM)
         mine.discard(server.proc.pid)
     if status == "done":
@@ -330,8 +339,11 @@ def main() -> int:
                              "variables and the rest are serve arguments")
     parser.add_argument("--pack", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
-    parser.add_argument("--state", type=Path, required=True, help="prod_watch.py's state dir")
-    parser.add_argument("--owner", required=True, help="text the lock's owner file must hold")
+    parser.add_argument("--state", type=Path, help="prod_watch.py's state dir")
+    parser.add_argument("--owner", help="text the lock's owner file must hold")
+    parser.add_argument("--no-gate", action="store_true",
+                        help="skip the lock and the production gate (MP-M2: the operator's "
+                             "production pause is the gate); the 25%% memory guard still runs")
     parser.add_argument("--port", type=int, default=8096)
     parser.add_argument("--lengths", default="128,2048,8192,22528")
     parser.add_argument("--streams", default="2,3,4")
@@ -348,6 +360,8 @@ def main() -> int:
     parser.add_argument("--dry-run", action="store_true",
                         help="print the plan as JSON lines and start nothing")
     args = parser.parse_args()
+    if not args.no_gate and (args.state is None or args.owner is None):
+        parser.error("--state and --owner are required without --no-gate")
     if args.port in PRODUCTION_PORTS:
         parser.error("a production port")
     units = []
@@ -371,8 +385,9 @@ def main() -> int:
     if any(not 1 <= s <= 8 for s in streams):
         parser.error("--streams values are 1-8")
     # One unit takes the next budget tokens: each length once (its warm repeat reuses the
-    # slice) plus one stream prompt for the single stream and for every stream request.
-    budget = sum(lengths) + args.stream_prompt_tokens * (sum(streams) + 1)
+    # slice) plus one stream prompt for the single stream, for the sampled request and for
+    # every stream request.
+    budget = sum(lengths) + args.stream_prompt_tokens * (sum(streams) + 2)
     tokenizer, ids = token_stream(args.pack)
     needed = args.text_offset + args.rounds * len(units) * budget
     if len(ids) < needed:
@@ -389,9 +404,20 @@ def main() -> int:
                     print(json.dumps({"unit": unit["label"], "round": rnd, "name": item["name"],
                                       "group": item["group"], "slice": item["slice"],
                                       "max_tokens": item["max_tokens"],
+                                      "extra": item["extra"],
                                       "opening": item["opening"]}), flush=True)
         return 0
     args.out.mkdir(parents=True, exist_ok=True)
+    if args.no_gate:
+        # MP-M2: the operator's production pause is the gate. Write a no-event state file
+        # and point every Server at it, so replay_window's guard reads a valid state, sees
+        # no production event and keeps its 25% free-memory check.
+        args.state = args.out / "no-gate-state"
+        args.state.mkdir(parents=True, exist_ok=True)
+        now = time.time()
+        (args.state / "prod-state.json").write_text(json.dumps(
+            {"last_event": None, "last_event_kind": None, "watch_started": now,
+             "updated": now}))
     ledger = args.out / "units.jsonl"
     done = set()
     if ledger.exists():
@@ -404,13 +430,20 @@ def main() -> int:
     def log(text: str) -> None:
         print(f"{time.strftime('%H:%M:%S')} {text}", flush=True)
 
-    log(f"lock {LOCK} as {args.owner!r}, prod state {args.state}, pack {args.pack}")
+    if args.no_gate:
+        log("no gate: the operator's production pause is the gate")
+    else:
+        log(f"lock {LOCK} as {args.owner!r}, prod state {args.state}, pack {args.pack}")
     for rnd in range(args.rounds):
         order = units if rnd % 2 == 0 else units[::-1]
         for k, unit in enumerate(order):
             if (rnd, unit["label"], args.profile) in done:
                 continue
-            seen = wait_window(args.state, args.owner, mine, log, args.max_load)
+            if args.no_gate:
+                seen = {"no_gate": True, "load1": round(os.getloadavg()[0], 2),
+                        "free_pct": free_pct()}
+            else:
+                seen = wait_window(args.state, args.owner, mine, log, args.max_load)
             log(f"start {unit['label']} round {rnd} {args.profile}: {seen}")
             start = args.text_offset + (rnd * len(units) + k) * budget
             items = plan(unit["label"], rnd, start, tokenizer, ids, lengths, streams,

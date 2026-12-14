@@ -212,10 +212,12 @@ environment variables and the rest are `serve` arguments) starts its own server 
 `MLX_ENABLE_TF32` removed and `MTPLX_WIRED_LIMIT_BYTES=1 MTPLX_GPU_KEEPALIVE=0` set, and
 sends, in order: a 32-token warm-up; for each length (128, 2048, 8192 and 22528 by
 default) one cold send of fresh text of that length and then the same text again warm; one
-single stream prompt; then 2, 3 and 4 concurrent streams (by default), each group's
-requests released together by a barrier. Every prompt is a disjoint slice of one token
-stream cut from the repository's Python sources and docs, so a cold send is text the
-process has never seen and no two requests of a run share text. Every request opens with
+single stream prompt; one sampled request at production's sampling settings (temperature
+1.0, top_p 0.95, top_k 20), which the Rust server samples on the host; then 2, 3 and 4
+concurrent streams (by default), each group's requests released together by a barrier.
+Every prompt is a disjoint slice of one token stream cut from the repository's Python
+sources and docs, so a cold send is text the process has never seen
+and no two requests of a run share text. Every request opens with
 its own line, so no session cache serves one request from another. `--rounds` runs the set
 again, odd rounds reversed; a `(round, unit, profile)` already `done` in `<out>/units.jsonl`
 is skipped, so a stopped run resumes.
@@ -226,7 +228,19 @@ It needs two things first, both per "Before loading a model on MP-M5" above:
 2. `python3 scripts/bench/replay/prod_watch.py --state <dir>` running, so the idle gate
    has a state file to read; pass the same `<dir>` as `--state`.
 
-A `--profile trace` run of the three speculative modes on the Optimized-Speed pack; every
+On MP-M2 `--no-gate` replaces the lock and `prod_watch.py`: its production is paused by its
+operator, so there is no production event to gate on, and the ledger's `gate` field reads
+`{"no_gate": true, ...}` with the readings instead. The script writes a no-event state file
+under `<out>/no-gate-state/` and points every guard at it, so the 25% free-memory check
+still runs:
+
+```bash
+"$PY" scripts/profile/phase8_workloads.py --no-gate \
+  --pack "$PACK" --out "$SCRATCH/phase8" --port 8096 \
+  --unit "ar=$BIN" --unit "mtp=$BIN::--mtp-depth 2" --unit "block=$BIN::--block-width 4"
+```
+
+A `--profile trace` run of the three decoding modes on the Optimized-Speed pack; every
 unit gets a samply profile and a Metal System Trace:
 
 ```bash
@@ -248,8 +262,8 @@ real run, check the plan:
 ```
 
 `--dry-run` prints one JSON line per request (`unit`, `round`, `name`, `group`, `slice` as
-token offsets, `max_tokens`, `opening`) and starts nothing, touches no lock and reads no
-state.
+token offsets, `max_tokens`, `extra`, `opening`) and starts nothing, touches no lock and
+reads no state.
 
 Output: `<out>/units.jsonl`, one row per unit (round, unit, profile, status, the gate
 readings, ended), and one directory per unit, `<out>/r<round>-<unit>-<profile>/`, with
