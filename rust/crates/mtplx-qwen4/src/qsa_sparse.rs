@@ -546,6 +546,39 @@ mod tests {
         Some(base.join("qsa_sparse_gqa"))
     }
 
+    /// `MTPLX_KERNEL_FIXTURES_REQUIRED`: off unless `1`, `true`, `yes` or
+    /// `on`, as the gate reads its switch. On, the tests that read the
+    /// fixtures fail when any case the manifest lists is missing, instead of
+    /// skipping it.
+    fn fixtures_required(raw: Option<&str>) -> bool {
+        raw.is_some_and(|value| {
+            matches!(
+                value.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes" | "on"
+            )
+        })
+    }
+
+    /// An error naming the `missing` cases, of the manifest's `listed`, when
+    /// the fixtures are `required`; nothing otherwise.
+    fn check_complete(
+        required: bool,
+        dir: Option<&std::path::Path>,
+        missing: &[String],
+        listed: usize,
+    ) -> Result<()> {
+        if !required || missing.is_empty() {
+            return Ok(());
+        }
+        Err(crate::Error::Config(format!(
+            "MTPLX_KERNEL_FIXTURES_REQUIRED is on, but {} of the {listed} recorded cases \
+             are missing at {dir:?}: {} (rust/tools/kernels/qsa_sparse_gqa_record.py \
+             writes them)",
+            missing.len(),
+            missing.join(", ")
+        )))
+    }
+
     const MANIFEST: &str = include_str!("../../../tools/kernels/qsa_sparse_gqa.json");
 
     /// One recorded case: its inputs as the attention hands them to the
@@ -616,14 +649,30 @@ mod tests {
     }
 
     /// The recorded cases present on this machine (each checked against the
-    /// manifest's hashes), and how many the manifest lists.
+    /// manifest's hashes), and how many the manifest lists. Under
+    /// [`fixtures_required`], an error when any listed case is missing.
     fn cases() -> Result<(Vec<Case>, usize)> {
         let manifest: serde_json::Value =
             serde_json::from_str(MANIFEST).map_err(|e| crate::Error::Config(e.to_string()))?;
         let entries = manifest["cases"]
             .as_object()
             .ok_or_else(|| crate::Error::Config("the manifest lists no cases".into()))?;
-        let Some(dir) = fixture_dir() else {
+        let dir = fixture_dir();
+        let missing: Vec<String> = entries
+            .keys()
+            .filter(|name| {
+                !dir.as_ref()
+                    .is_some_and(|dir| dir.join(format!("{name}.safetensors")).is_file())
+            })
+            .cloned()
+            .collect();
+        let required = fixtures_required(
+            std::env::var("MTPLX_KERNEL_FIXTURES_REQUIRED")
+                .ok()
+                .as_deref(),
+        );
+        check_complete(required, dir.as_deref(), &missing, entries.len())?;
+        let Some(dir) = dir else {
             return Ok((Vec::new(), entries.len()));
         };
         let mut cases = Vec::new();
@@ -675,6 +724,34 @@ mod tests {
             });
         }
         Ok((cases, entries.len()))
+    }
+
+    /// The required switch reads as the gate's does, and fails only an
+    /// incomplete fixture set, naming what is missing.
+    #[test]
+    fn a_required_fixture_set_must_be_complete() {
+        for (raw, on) in [
+            (None, false),
+            (Some(""), false),
+            (Some("0"), false),
+            (Some("off"), false),
+            (Some("1"), true),
+            (Some(" Yes "), true),
+            (Some("ON"), true),
+            (Some("true"), true),
+        ] {
+            assert_eq!(fixtures_required(raw), on, "{raw:?}");
+        }
+        let dir = std::path::Path::new("/nowhere/qsa_sparse_gqa");
+        let missing = ["bf16_s2049_t34817_merged".to_owned()];
+        assert!(check_complete(false, Some(dir), &missing, 13).is_ok());
+        assert!(check_complete(true, Some(dir), &[], 13).is_ok());
+        let error = check_complete(true, Some(dir), &missing, 13)
+            .expect_err("a missing case fails a required set")
+            .to_string();
+        assert!(error.contains("1 of the 13"), "{error}");
+        assert!(error.contains("bf16_s2049_t34817_merged"), "{error}");
+        assert!(check_complete(true, None, &missing, 13).is_err());
     }
 
     /// The kernel's output equals Python's primitive's bit for bit on every
