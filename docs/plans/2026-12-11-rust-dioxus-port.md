@@ -1779,6 +1779,75 @@ the workspace; nothing was loaded.
   5. The token gate on the Optimized-Speed pack.
   6. The simdgroup source, then production's lanes, one at a time.
 
+**Benchmarks: `mtplx-rs bench` (built 2026-12-14, branch `feat/rust-port-bench`).** The
+`mtplx bench` actions that need no model in the process are ported into a new crate,
+`mtplx-bench` (no MLX), which the `bench` command of `mtplx-cli` calls. The contract tests
+replay Python's own answers without a model or a server. `rust/tools/contract/bench/record.py`
+records them into `rust/crates/mtplx-bench/tests/fixtures/python/`, and its README lists
+what each fixture holds.
+- **The pure modules.**
+  - `suite`: `PROMPT_SUITES`, `prompt_suite_path` and `load_prompt_suite` (a strict
+    `PromptCase`, with the packaged suites built in), and `BenchmarkRecord` lines with sorted
+    keys.
+  - `validators`: `validate_benchmark_output` and `summarize_benchmark_quality`.
+    - JSON goes through `jsoncheck`, a port of the errors CPython's `json.loads` raises.
+    - Python syntax goes through Ruff's parser (`ruff_python_parser` 0.0.22). Its wording
+      differs from CPython's `ast`, so only the pass or fail and the detail's shape match
+      Python.
+  - `aime` and `declared`: the answer markers, stable boundaries, the 400-character fallback,
+    `grade`, and the runner's declared-answer heuristics (`_extract_final_visible_answer`).
+  - `envelope` (`runtime_kpis.py`): the token windows, the decode-trace summary, runtime
+    metrics, strict gates, quality failures, acceptance smells and the console summary.
+  - `compare`: `bench compare`, with `--strict`, `--strict-cold`, `--strict-exactness` and
+    `--cold-regression-tolerance-pct`.
+  - `pyjson`: `json.dumps` byte for byte.
+- **`bench run --harness http`.**
+  - It streams each prompt of a suite to `/v1/chat/completions`, with `metadata.cache_mode`
+    set to bypass.
+  - It validates each answer, then writes `records.jsonl`, `decode-trace.jsonl` and
+    `envelope.json` in Python's shape. `--dry-run` prints the plan.
+  - It exits 4 when a validator fails, and 5 when a request or an asked-for strict gate
+    fails.
+  - A client reads no thermal telemetry, so `--strict` fails, as Python's gate does without
+    telemetry.
+  - Not ported: the `depth-sweep` and `direct-http` harnesses, which load the model in the
+    process.
+- **`bench serve`.** It sends `GET /health` and `GET /metrics` and prints Python's report,
+  urllib's error text included. It exits 0 when the server is healthy, else 5.
+- **`bench aime`.**
+  - It checks `/health`, then streams the 30 AIME 2026 questions (`--quick`: the first 5)
+    one at a time, with thinking on and Python's prompts, request metadata and headers.
+  - Each stream stops at the first stable visible `candidate_answer=N` or `\boxed{N}`. The
+    client then posts `/v1/mtplx/cancel/{id}`, looks the request's final metrics up in
+    `/metrics`, and grades.
+  - Rows (163 keys, in Python's order) and the summary line go to
+    `~/.mtplx/benchmarks/aime/<run_id>.jsonl`.
+  - It prints Python's question lines, the ✓·✗ grid and the headline. `--json` adds the
+    summary. Ctrl-C cancels, keeping the partial row.
+  - **Where it differs from Python.**
+    - Python's command asks the server to run `AIMERunner` (`/v1/mtplx/benchmarks/aime/*`)
+      and follows its events. The Rust server has no such routes, so the CLI runs the
+      runner itself, and it cannot attach to a run already in progress.
+    - The rescue passes are not made. With thinking on, Python's default for every model,
+      answer verification and cap recovery are off anyway. But Python adds a
+      visible-submission pass when a question ends in reasoning with no visible answer, and
+      the port records that question as an abstain.
+    - Python's server adopts the client's `x-mtplx-request-id`, and the Rust server names
+      each request itself (`chat.rs:176`). So against `mtplx-rs serve` the cancel after an
+      early answer misses (dropping the stream still ends the request). The metrics lookup
+      also polls `/metrics` for its 10 seconds without finding the row.
+- **Tests.** `cargo test -p mtplx-bench` runs 51 tests, none of which needs a model or a
+  GPU:
+  - 42 unit tests replay the pure modules' fixtures and the printed lines of `bench aime`.
+  - `tests/http.rs` (5) replays the serve reports Python recorded, then checks the files,
+    exits and gates of `bench run` on fake servers.
+  - `tests/aime.rs` (4) replays Python's two runner scenarios: the same requests, cancels and
+    events, and the same file lines, all but the clock. It also covers a cancelled run, the
+    command's output, and its two refusals.
+- **Not ported (later cards).** The in-server AIME routes and an app benchmark tab, `bench tune`,
+  `bench nightly` and `bench suite`, the quality suite (it executes Python in a sandbox), the
+  prefill ladder, and the AIME rescue passes.
+
 ### Phase 8 — profile-driven optimization of all the port's code
 
 The last stage covers every crate: `mtplx-mlx`, `mtplx-qwen4`, `mtplx-engine`,
@@ -3418,6 +3487,7 @@ Errors use Python's body, `{"error": {"message", "type", "code", "param"}}`, wit
 | `mtplx-rs doctor [--url \| --host --port] [--json]` | A subset of `build_diagnostic_checks`: the chip (arm64), macOS (14 or later), memory (total and reclaimable), free disk at the model root (a warning under 50 GiB), the server's `/health`, `powermetrics` and `smc`. Exits 1 on a failed check; `--json` exits 0 as in Python. Not yet: the model-cache, port, low-power, thermal-pressure and last-failed-start checks |
 | `mtplx-rs serve --pack <dir, catalog name, repo or URL> [--model-dir]` | `--pack` resolves through `mtplx_models::resolve::resolve_pack`, so a pulled model serves by name. With `MTPLX_APP_PARENT_PID` set (the app sets it to its own pid), the server stops within a second or two of that process going away, as Python's watchdog does (`ps -o stat=`, a zombie counts as gone). Not yet: `--api-key`/`--api-key-file` and the localhost rule |
 | `mtplx-rs encode --pack P --request R` | Prints a chat request's prompt ids. The contract recorder uses it |
+| `mtplx-rs bench compare\|run\|serve\|aime` (phase 7) | The `mtplx bench` actions that need no model in the process, through `mtplx-bench`; see phase 7's benchmarks record. `run` is the `http` harness only, against a running server. `aime` runs the AIME runner in the client rather than in the server. The port defaults to 8091 instead of probing for a server |
 
 ### App
 
