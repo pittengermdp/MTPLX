@@ -18,6 +18,7 @@ mod linear;
 pub mod lut4;
 pub mod metal;
 mod nax;
+pub mod qmm_pad;
 mod row_stable;
 mod safetensors;
 
@@ -25,7 +26,8 @@ pub use linear::{
     DenseLinear, Lut4Switch, QuantizedLinear, QuantizedRows, QuantizedSwitch, RowStable,
     RowStableKernels,
 };
-pub use nax::{FORCE_FALLBACK, tensor_unit_hardware, tensor_units};
+pub use nax::{FORCE_FALLBACK, gpu_architecture, tensor_unit_hardware, tensor_units};
+pub use qmm_pad::QmmPad16;
 pub use row_stable::{RowStableStats, lane_vpt, qmv, qproduct, row_stable_stats};
 pub use safetensors::{SafetensorsHeader, TensorEntry};
 

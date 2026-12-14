@@ -118,7 +118,10 @@ computes each row alone. `MTPLX_ROW_STABLE_QMV=0`, `MTPLX_ROW_STABLE_QPRODUCT=0`
 `MTPLX_ROW_STABLE_DENSE_GEMV=0` and `MTPLX_ROW_STABLE_ATTENTION_GROUPS=0` turn
 one piece back to one call per row (`QPRODUCT=0` keeps `qmv`);
 `MTPLX_ROW_STABLE_GREEDY_VERIFY=0` turns the whole mode off, as it turns off
-Python's row-stable quantized projections. The Rust runs
+Python's row-stable quantized projections. `MTPLX_QWEN4_GQA_VERIFY_SDPA=1` (phase 5 item 8, off
+by default) serves the attention groups in one or two launches that read each
+key and value block once per KV group, still with MLX's one-row arithmetic and
+proven bit-identical to the one-row calls per shape at first use. The Rust runs
 read the stock arm's AR file for prompts and stop ids, so `compare` against it
 shows where a run leaves the one-token output, and against the Python
 speculative file it also reports acceptance and tokens per second side by side.
@@ -453,6 +456,28 @@ PYTHONPATH=$PWD "$PY" rust/tools/parity/lut4_mm_ref.py   # rewrites lut4-mm-ref.
 
 `--nocapture` prints, per case, how many outputs are Python's bits and the worst
 distance.
+
+## `quantized_matmul` padded to 16 rows (phase 5 item 11)
+
+`MTPLX_QMM_PAD16=1` pads a stock `quantized_matmul` of 6 to 12 rows with zero
+rows to 16 where MLX would run `qmv_wide` and 16 rows reach its `qmm`
+(`mtplx_mlx::qmm_pad`): on a tensor-unit GPU, projections whose K or N is past
+4,096. `stock.env` sets it to `0`. Python never pads. The lane never reaches a
+row-stable forward, so greedy verify keeps its one-row bits; with the default
+settings it serves the block drafter's head, MLP and tap projection, and
+prefill forwards of 6 to 12 rows. None of the parity cases has such a prefill
+forward, so parity with the switch on must give the stock references' tokens in
+every mode. Block-8's acceptance can move, because the drafts change. The class C
+gate is the natural-text KL check of "The KL gate past the first chunk" in the
+port plan, on prefixes whose last chunk has 6 to 12 rows. Measured on M5 it slows
+block-8 decoding and stays off by default; the port plan's item 11 has the
+results.
+
+```bash
+MTPLX_QMM_PAD16=1 "$B" parity --pack "$P" --reference "$O/py-stock.json" \
+    --out "$O/rs-pad16-block8.json" --max-tokens 128 --block-width 8
+"$B" compare --reference "$O/py-stock.json" --candidate "$O/rs-pad16-block8.json"
+```
 
 ## Finding where two runs part
 
