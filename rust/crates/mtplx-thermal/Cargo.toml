@@ -8,6 +8,7 @@ rust-version.workspace = true
 
 [dependencies]
 regex.workspace = true
+rustix = { version = "1", features = ["process"] }
 serde_json.workspace = true
 
 [dev-dependencies]

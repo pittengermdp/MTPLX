@@ -27,7 +27,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use mtplx_thermal::{Config, Profile, RestoreOptions, Thermal, VerifyOptions};
+use mtplx_thermal::{Config, Profile, RestoreOptions, RpmOptions, Thermal, VerifyOptions};
 use serde_json::{Map, Value, json};
 
 /// The fixture functions this harness calls. Every other function stops its
@@ -41,14 +41,40 @@ const PORTED: &[&str] = &[
     "has_external_fan_lock",
     "set_thermal_profile_verified",
     "restore_thermal_profile_verified",
+    "set_fan_rpm",
+    "check_and_recover_stale_max",
+    "marker_exists",
+    "write_max_marker",
+    "read_max_marker",
 ];
 
 /// True once every fixture function is ported: then no call may be skipped.
-const EXPECT_COMPLETE: bool = false;
+const EXPECT_COMPLETE: bool = true;
 
 /// A fixture argument in seconds, or Python's default.
 fn seconds(args: &Value, key: &str, default: f64) -> Duration {
     Duration::from_secs_f64(args[key].as_f64().unwrap_or(default))
+}
+
+/// The fixtures' view of a marker: the random token and start time masked.
+fn mask_marker(mut marker: Value) -> Value {
+    let truthy = |value: &Value| match value {
+        Value::Null | Value::Bool(false) => false,
+        Value::String(text) => !text.is_empty(),
+        Value::Number(number) => number.as_f64() != Some(0.0),
+        _ => true,
+    };
+    marker["owner_token"] = if truthy(&marker["owner_token"]) {
+        json!("$TOKEN")
+    } else {
+        Value::Null
+    };
+    marker["started_at"] = if truthy(&marker["started_at"]) {
+        json!("$STARTED")
+    } else {
+        Value::Null
+    };
+    marker
 }
 
 /// Calls one fixture function on the Rust port, or `None` when it is not
@@ -82,6 +108,18 @@ fn dispatch(thermal: &Thermal, _sandbox: &Sandbox, name: &str, args: &Value) -> 
             },
             None,
         ),
+        "set_fan_rpm" => thermal.set_fan_rpm(
+            args["rpm"].as_i64().expect("rpm"),
+            &RpmOptions {
+                dry_run: args["dry_run"].as_bool().unwrap_or(false),
+                verify_timeout: seconds(args, "verify_timeout_s", 1.5),
+                verify_poll: seconds(args, "verify_poll_interval_s", 0.15),
+            },
+        ),
+        "check_and_recover_stale_max" => thermal.check_and_recover_stale_max(),
+        "marker_exists" => json!(thermal.config().max_marker_path().exists()),
+        "write_max_marker" => json!({"token_written": thermal.write_max_marker(None).is_some()}),
+        "read_max_marker" => thermal.read_max_marker().map_or(Value::Null, mask_marker),
         _ => return None,
     };
     Some(result)

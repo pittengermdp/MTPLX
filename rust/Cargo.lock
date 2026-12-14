@@ -3139,6 +3139,7 @@ name = "mtplx-thermal"
 version = "0.1.0"
 dependencies = [
  "regex",
+ "rustix",
  "serde_json",
  "tempfile",
 ]
