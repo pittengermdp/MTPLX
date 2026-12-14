@@ -138,6 +138,10 @@ pub struct EngineStatus {
     /// The most tokens a context may hold.
     #[serde(default)]
     pub context_limit: Option<usize>,
+    /// The width the engine's prefill runs at; `/health` shows it under
+    /// `engine`.
+    #[serde(default)]
+    pub prefill_width: Option<mtplx_bank::spans::PrefillWidth>,
     /// Bytes MLX holds in arrays now.
     #[serde(default)]
     pub mlx_active_bytes: Option<usize>,
@@ -379,6 +383,7 @@ impl EngineHandle {
             batched_mtp_rounds: 0,
             largest_batch: 0,
             context_limit: None,
+            prefill_width: None,
             mlx_active_bytes: None,
             mlx_peak_bytes: None,
             mtp_depth: None,
@@ -552,6 +557,7 @@ fn run(
         s.state = EngineState::Ready;
         s.load_seconds = Some(load_seconds);
         s.context_limit = Some(engine.context_limit());
+        s.prefill_width = Some(engine.prefill_width());
         s.mtp_depth = (config.mtp_depth > 0).then_some(config.mtp_depth);
         s.block_width = (config.block_width > 0).then_some(config.block_width);
     });

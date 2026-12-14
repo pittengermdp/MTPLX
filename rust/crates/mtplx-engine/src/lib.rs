@@ -1,9 +1,12 @@
 //! Generation over the MTPLX Rust model.
 //!
 //! [`Engine`] is `generate_ar` of `mtplx/generation.py` for temperature 0:
-//! the prompt but its last token is prefilled cache-only in chunks of
-//! [`PREFILL_CHUNK_ROWS`] rows, the last prompt token is run for its logits,
-//! and then one token at a time is decoded until a stop id or the token budget.
+//! the prompt but its last token is prefilled cache-only in chunks of the
+//! engine's prefill width ([`Engine::prefill_width`]), a final remainder of
+//! up to a quarter chunk merged into the chunk before it, as Python's
+//! `_build_prefill_chunk_spans` cuts them; the last prompt token is run for
+//! its logits, and then one token at a time is decoded until a stop id or the
+//! token budget.
 //!
 //! MLX arrays are not `Send`, so a model lives on the thread that loaded it.
 //! [`EngineHandle`] owns that thread (as the Python `ModelWorkScheduler` owns
@@ -29,6 +32,9 @@ pub use handle::{
 };
 pub use lane::{DecodeBatching, Lane, LaneMode, RoundOutcome};
 pub use mtp::SpecStats;
+/// The span rule's chunk end, for tools that cut prompts the way the
+/// engine's lanes do.
+pub use mtplx_bank::spans::next_end;
 pub use mtplx_bank::{Identity, MissReason};
 /// The GDN recurrence lanes' first-use verdicts and the forwards each lane
 /// has served, on the calling thread (the engine's owner thread runs them).
@@ -44,14 +50,44 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use mtplx_bank::spans::{
+    CHUNK_SIZE_ENV, DENSE_ENV, PrefillWidth, REPAGE_ENV, TAIL_COALESCE_ENV, tail_headroom_ok,
+};
 use mtplx_mlx::mlx_rs::Array;
 use mtplx_mlx::mlx_rs::ops::indexing::IndexOp;
 use mtplx_qwen4::{Cache, Glue, Model};
 use serde::{Deserialize, Serialize};
 use tokenizers::Tokenizer;
 
-/// Rows per cache-only prefill forward: `_DEFAULT_PREFILL_CHUNK_ROWS`.
-pub const PREFILL_CHUNK_ROWS: usize = 2048;
+/// Rows per cache-only prefill forward's default width:
+/// [`mtplx_bank::spans::DEFAULT_CHUNK_ROWS`]. The engine's prefill runs at
+/// [`Engine::prefill_width`], which the environment may pin elsewhere; this
+/// is the default the CLI's parity tools size prompts with.
+pub const PREFILL_CHUNK_ROWS: usize = mtplx_bank::spans::DEFAULT_CHUNK_ROWS;
+
+/// The prefill width the environment asks for, read the way Python reads the
+/// four knobs (the `mtplx_bank::spans` constants): the single chunk-size knob
+/// pins the width or asks for `auto` (then the dense layout's width), the
+/// repage knob gives the repage layout's width, and the tail-coalesce knob
+/// decides whether tiny tails merge into the chunk before them. Unset, they
+/// resolve like the production profile's `auto`.
+#[must_use]
+pub fn prefill_width_from_env() -> PrefillWidth {
+    PrefillWidth::from_vars(
+        std::env::var(CHUNK_SIZE_ENV).ok().as_deref(),
+        std::env::var(DENSE_ENV).ok().as_deref(),
+        std::env::var(REPAGE_ENV).ok().as_deref(),
+        std::env::var(TAIL_COALESCE_ENV).ok().as_deref(),
+    )
+}
+
+/// Whether a tail merge of `extra_rows` into the final chunk fits the
+/// machine's headroom (Python's `_tail_coalesce_headroom_ok`): unknown RAM
+/// merges, else the merge needs the room Python's rule asks for.
+pub(crate) fn merge_fits(extra_rows: usize) -> bool {
+    let (ram, active) = crate::bank::memory();
+    memory::merge_headroom(ram, active).is_none_or(|bytes| tail_headroom_ok(extra_rows, bytes))
+}
 
 /// Errors of the engine.
 #[derive(Debug, thiserror::Error)]
@@ -163,6 +199,7 @@ pub struct Engine {
     stop_ids: BTreeSet<i64>,
     pack: PathBuf,
     context_limit: usize,
+    prefill_width: PrefillWidth,
     unread: Vec<String>,
 }
 
@@ -249,12 +286,14 @@ impl Engine {
             std::env::var("MTPLX_CONTEXT_LIMIT").ok().as_deref(),
             model_max,
         )?;
+        let prefill_width = prefill_width_from_env();
         Ok(Self {
             model,
             tokenizer,
             stop_ids,
             pack: pack.to_path_buf(),
             context_limit,
+            prefill_width,
             unread: report.unused,
         })
     }
@@ -368,6 +407,13 @@ impl Engine {
         self.context_limit
     }
 
+    /// The width the engine's prefill runs at: the environment's knobs,
+    /// resolved once at load ([`prefill_width_from_env`]).
+    #[must_use]
+    pub fn prefill_width(&self) -> PrefillWidth {
+        self.prefill_width
+    }
+
     /// Generate from `prompt` with `sampler`, calling `on_token` with each new
     /// id; `on_token` returning `false` stops it. At most `max_tokens` come,
     /// and never more than the context has room for.
@@ -395,8 +441,9 @@ impl Engine {
         Ok(lane.into_generation())
     }
 
-    /// One cache-only prefill forward over `chunk` (at most
-    /// [`PREFILL_CHUNK_ROWS`] rows), evaluated before it returns.
+    /// One cache-only prefill forward over `chunk` (at most the engine's
+    /// prefill width, [`Engine::prefill_width`], rows), evaluated before it
+    /// returns.
     pub(crate) fn prefill_chunk(
         &self,
         chunk: Vec<i64>,

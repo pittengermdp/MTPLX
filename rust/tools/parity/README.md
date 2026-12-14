@@ -255,7 +255,10 @@ its open tail. The port runs
 Python's eager selector (`_select_eager`); `stock.env` keeps the Python side on
 it (no pooled-direct scorer, no sparse prefill lane) and has it prefill the
 prompt body in the port's 2,048-row chunks (unset, Python runs the whole body
-in one forward). `stock-mtp.env` turns that chunking off again for Python's MTP
+in one forward). The port reads the same four width knobs
+(`mtplx_engine::prefill_width_from_env`), so `stock.env` pins both sides at
+2,048 rows with no tail merge, and `prefill-merged.env` moves both to
+production's plan; `/health` shows the port's width as `engine.prefill_width`. `stock-mtp.env` turns that chunking off again for Python's MTP
 lane, which then refuses prompts of 16,384 tokens or more, so the long MTP
 check compares the port's MTP run with its own one-token run. `long_cases.py` writes
 seeded ledger prompts of 4K, 8K and 22K tokens, each asking for three codes from

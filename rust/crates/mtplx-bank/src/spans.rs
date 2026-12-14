@@ -51,7 +51,7 @@ const DEFAULT_CHUNK_ROWS_I64: i64 = 2048;
 
 /// The width knobs resolved: the rows per forward, whether an operator moved
 /// a knob off its default, and whether tiny tails coalesce.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PrefillWidth {
     /// Rows per prefill forward, at least 1.
     pub chunk: usize,

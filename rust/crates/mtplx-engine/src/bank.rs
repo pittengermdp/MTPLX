@@ -15,14 +15,14 @@ use std::collections::HashMap;
 use std::hash::{BuildHasher, Hasher};
 use std::time::Instant;
 
-use mtplx_bank::spans::PrefillWidth;
+use mtplx_bank::spans::{PrefillWidth, RanPlan, ran_spans};
 use mtplx_bank::{Decision, EntryId, EntryInfo, Grid, Identity, Index, IndexConfig, MissReason};
 use mtplx_mlx::mlx_rs::{Array, Device, DeviceInfoValue};
 use mtplx_qwen4::{Cache, Checkpoint, DraftRing, MtpCache, Positional};
 use serde::{Deserialize, Serialize};
 
 use crate::ssd::{Cold, SsdOptions, SsdStats};
-use crate::{Engine, Error, PREFILL_CHUNK_ROWS, Result};
+use crate::{Engine, Error, Result};
 
 /// The bank's schema: what an entry holds. A change refuses older entries
 /// (`schema_version_mismatch`).
@@ -68,7 +68,7 @@ impl BankOptions {
 
 /// This Mac's memory and the bytes MLX holds now (the weights, once the
 /// model is loaded).
-fn memory() -> (u64, u64) {
+pub(crate) fn memory() -> (u64, u64) {
     let ram = Device::try_default()
         .and_then(|device| device.info())
         .ok()
@@ -178,6 +178,10 @@ pub(crate) struct Saved {
     /// Whether the state is a cold prefill's: not a turn's end, nor taken
     /// after an inexact restore.
     pub(crate) exact: bool,
+    /// How the prefill that produced this state chunked, through its
+    /// position: a restore lays its buffers out by it, and the grid compares
+    /// it with the restoring request's own cold plan.
+    pub(crate) ran: RanPlan,
 }
 
 impl Saved {
@@ -195,6 +199,18 @@ pub(crate) fn inexact_positions(saved: &[Saved]) -> Vec<usize> {
         .collect();
     positions.sort_unstable();
     positions
+}
+
+/// The `(position, ran)` of each of `saved`'s checkpoints whose plan is not
+/// [`RanPlan::default`], positions ascending.
+pub(crate) fn plan_positions(saved: &[Saved]) -> Vec<(usize, RanPlan)> {
+    let mut plans: Vec<(usize, RanPlan)> = saved
+        .iter()
+        .filter(|saved| saved.ran != RanPlan::default())
+        .map(|saved| (saved.position(), saved.ran))
+        .collect();
+    plans.sort_by_key(|&(position, _)| position);
+    plans
 }
 
 /// What a finished lane hands the bank.
@@ -295,18 +311,11 @@ impl Bank {
         identity
     }
 
-    /// The restore grid: a cold prefill's forwards are plain
-    /// [`PREFILL_CHUNK_ROWS`]-row chunks, ending at their multiples and at
-    /// the prompt's body; anywhere within the body for an `inexact` request.
-    fn grid(inexact: bool) -> Grid {
-        Grid {
-            width: PrefillWidth {
-                chunk: PREFILL_CHUNK_ROWS,
-                pinned: true,
-                coalesce: false,
-            },
-            inexact,
-        }
+    /// The restore grid at `width`, the rows the restoring request's cold
+    /// prefill runs per forward ([`Engine::prefill_width`]); anywhere within
+    /// the body for an `inexact` request.
+    fn grid(width: PrefillWidth, inexact: bool) -> Grid {
+        Grid { width, inexact }
     }
 
     /// Look `prompt` up for a lane that needs `needs`: the state to restore,
@@ -326,7 +335,7 @@ impl Bank {
         }
         let identity = self.identity(key);
         let inexact = self.inexact_for(key);
-        let grid = Self::grid(inexact);
+        let grid = Self::grid(engine.prefill_width(), inexact);
         let decision = self.index.lookup(prompt, &identity, grid, started);
         let (mut restore, mut entry, reason) = match decision {
             Decision::Hit {
@@ -454,7 +463,7 @@ impl Bank {
             prompt_len: commit.prompt_len,
             checkpoints: commit.checkpoints.iter().map(Saved::position).collect(),
             inexact: inexact_positions(&commit.checkpoints),
-            plans: Vec::new(),
+            plans: plan_positions(&commit.checkpoints),
             identity,
             session_id: Some(session_id.to_owned()),
             bytes,
@@ -589,10 +598,11 @@ fn restore_from(
     } else {
         None
     };
-    let cache =
-        engine
-            .model
-            .restore_cache(&saved.checkpoint, &payload.positional, &forward_ends(at))?;
+    let cache = engine.model.restore_cache(
+        &saved.checkpoint,
+        &payload.positional,
+        &forward_ends(at, saved.ran),
+    )?;
     cache.eval()?;
     Ok(Restore {
         position,
@@ -610,27 +620,27 @@ fn restore_from(
     })
 }
 
-/// The ends of a cold prefill's forwards up to `position` (a multiple of
-/// the chunk, or the body).
-pub(crate) fn forward_ends(position: i32) -> Vec<i32> {
-    let chunk = i32::try_from(PREFILL_CHUNK_ROWS).unwrap_or(i32::MAX);
-    let mut ends = Vec::new();
-    let mut end = chunk;
-    while end < position {
-        ends.push(end);
-        end = end.saturating_add(chunk);
+/// The ends of the prefill that ran `ran` up to `position`: the ends of
+/// [`ran_spans`] of `ran` over `position` rows (the checkpoint's own plan,
+/// not the restoring request's).
+pub(crate) fn forward_ends(position: i32, ran: RanPlan) -> Vec<i32> {
+    if position <= 0 {
+        return vec![position];
     }
-    ends.push(position);
-    ends
+    let count = usize::try_from(position).unwrap_or(0);
+    ran_spans(count, ran)
+        .iter()
+        .map(|&(_, end)| i32::try_from(end).unwrap_or(position))
+        .collect()
 }
 
 /// Keep at most `max` of `saved` (positions ascending after this), as
-/// [`thin`] picks them.
-pub(crate) fn retain(saved: &mut Vec<Saved>, body: usize, max: usize) {
+/// [`thin`] picks them at `chunk`-row chunks.
+pub(crate) fn retain(saved: &mut Vec<Saved>, body: usize, max: usize, chunk: usize) {
     saved.sort_by_key(Saved::position);
     saved.dedup_by_key(|s| s.position());
     let positions: Vec<usize> = saved.iter().map(Saved::position).collect();
-    let kept = thin(&positions, body, max, PREFILL_CHUNK_ROWS);
+    let kept = thin(&positions, body, max, chunk);
     saved.retain(|s| kept.contains(&s.position()));
 }
 
@@ -681,10 +691,37 @@ mod tests {
 
     #[test]
     fn forward_ends_follow_the_chunks() {
-        assert_eq!(forward_ends(2048), vec![2048]);
-        assert_eq!(forward_ends(4096), vec![2048, 4096]);
-        assert_eq!(forward_ends(5000), vec![2048, 4096, 5000]);
-        assert_eq!(forward_ends(17), vec![17]);
+        assert_eq!(forward_ends(2048, RanPlan::default()), vec![2048]);
+        assert_eq!(forward_ends(4096, RanPlan::default()), vec![2048, 4096]);
+        assert_eq!(
+            forward_ends(5000, RanPlan::default()),
+            vec![2048, 4096, 5000]
+        );
+        assert_eq!(forward_ends(17, RanPlan::default()), vec![17]);
+    }
+
+    #[test]
+    fn forward_ends_follow_the_recorded_plan() {
+        assert_eq!(
+            forward_ends(
+                4396,
+                RanPlan {
+                    chunk: 2048,
+                    merged: true
+                }
+            ),
+            vec![2048, 4396]
+        );
+        assert_eq!(
+            forward_ends(
+                8192,
+                RanPlan {
+                    chunk: 4096,
+                    merged: false
+                }
+            ),
+            vec![4096, 8192]
+        );
     }
 
     #[test]

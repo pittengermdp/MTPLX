@@ -80,6 +80,25 @@ pub fn default_wired(total: u64, memory_limit: u64) -> u64 {
         .min(160 * GIB)
 }
 
+/// The headroom a tail merge may claim on a machine of `total_ram` bytes
+/// holding `active` bytes of MLX arrays: `None` when the RAM is unknown
+/// (Python then always merges), else the engine's allocator envelope for the
+/// machine, capped by its RAM and stripped of the active bytes (Python's
+/// `_auto_prefill_available_headroom_bytes`). One difference: Python also
+/// honors a user-raised `iogpu.wired_limit_mb` on Macs under 128 GiB, which
+/// this port does not read, so its headroom there can be smaller.
+#[must_use]
+pub fn merge_headroom(total_ram: u64, active: u64) -> Option<u64> {
+    if total_ram == 0 {
+        return None;
+    }
+    Some(
+        usable_engine_bytes(total_ram, None)
+            .min(total_ram)
+            .saturating_sub(active),
+    )
+}
+
 /// A size in bytes from a string, as Python's `parse_memory_limit_bytes`
 /// reads `MTPLX_MEMORY_LIMIT_BYTES`: trim, lowercase and drop `_`; a plain
 /// integer is bytes; otherwise the first suffix of `tib tb t gib gb g mib mb
@@ -505,8 +524,8 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::{
-        GIB, Keepalive, LIFTED_BUFFER_MB, default_wired, parse_size, plan, plan_command_buffer,
-        usable_engine_bytes,
+        GIB, Keepalive, LIFTED_BUFFER_MB, default_wired, merge_headroom, parse_size, plan,
+        plan_command_buffer, usable_engine_bytes,
     };
 
     /// The 75% rule, the desktop headroom from 128 GiB up, and a raised
@@ -525,6 +544,16 @@ mod tests {
     #[test]
     fn default_wired_is_sixty_percent_of_the_ram_under_the_limit() {
         assert_eq!(default_wired(128 * GIB, 90 * GIB), 82_463_372_083);
+    }
+
+    /// The merge headroom: unknown RAM merges always, else the envelope less
+    /// the active bytes, floored at zero.
+    #[test]
+    fn merge_headroom_is_the_envelope_less_the_active_bytes() {
+        assert_eq!(merge_headroom(0, 5), None);
+        // The 128 GiB envelope is min(96, 128 - 38) = 90 GiB.
+        assert_eq!(merge_headroom(128 * GIB, 20 * GIB), Some(70 * GIB));
+        assert_eq!(merge_headroom(64 * GIB, 50 * GIB), Some(0));
     }
 
     /// The exact numbers Python's server reported on this machine
