@@ -908,6 +908,13 @@ impl<'a> Serving<'a> {
             Action::Decode(ids) => {
                 let _span = tracing::debug_span!("engine.decode", lanes = ids.len()).entered();
                 let started = Instant::now();
+                // Each policy answers for its lane's next position first, so
+                // a lane whose next position is overlaid runs its round alone.
+                for id in &ids {
+                    if let Some(running) = self.running.get_mut(id) {
+                        running.lane.steer_next();
+                    }
+                }
                 let one_token = self.batch_of(&ids, Lane::batchable);
                 let mtp = self.batch_of(&ids, Lane::mtp_batchable);
                 if !one_token.is_empty() {
@@ -1072,16 +1079,15 @@ impl<'a> Serving<'a> {
     }
 
     /// A scoring request scores; greedy requests draft with the loaded
-    /// drafter; sampled ones, any that asked for logprobs, and (until the
-    /// speculative lanes cap their drafts at a policy's free positions) any
-    /// with a sampling policy decode one token at a time.
+    /// drafter (a sampling policy caps their drafts); sampled ones, and any
+    /// that asked for logprobs, decode one token at a time.
     fn mode(&self, request: &Request) -> LaneMode {
         if let Some(top_k) = request.score_top_k {
             return LaneMode::Score(top_k);
         }
         let sampler = Sampler::new(request.sampling);
         let logprobs = request.logprobs_top_k.is_some();
-        if sampler.is_greedy() && !logprobs && request.policy.is_none() {
+        if sampler.is_greedy() && !logprobs {
             if self.config.block_width > 0 && self.engine.block_size().is_some() {
                 return LaneMode::Block(self.config.block_width);
             }

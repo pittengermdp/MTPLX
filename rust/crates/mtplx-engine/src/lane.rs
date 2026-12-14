@@ -24,6 +24,7 @@ use mtplx_qwen4::{Cache, DraftRing, MtpCache};
 use crate::bank::{Commit, Restore, Saved, checkpoint_budget, retain};
 use crate::mtp::{RoundState, accept, host_ids, id_array, row_stable_kernels, row_stable_verify};
 use crate::policy::{Overlay, Steer, TokenPolicy};
+use crate::sampling::greedy_overlaid;
 use crate::score::Scorer;
 use crate::{
     Engine, Error, FinishReason, FirstLogprobs, Generation, PREFILL_CHUNK_ROWS, Result, Sampler,
@@ -120,6 +121,9 @@ pub struct Lane {
     turn_end: bool,
     /// The request's sampling policy, asked before each sampled position.
     policy: Option<Box<dyn TokenPolicy>>,
+    /// The policy's last answer and the position it answered for, so each
+    /// position is asked once.
+    steered: Option<(usize, Steer)>,
 }
 
 /// How a lane takes part in the session bank.
@@ -203,10 +207,12 @@ impl Lane {
         self
     }
 
-    /// Ask `policy` before each sampled position. A one-token lane hands
-    /// the overlay it asks for to the sampler; speculative lanes are not
-    /// given one yet (the handle runs a request with a policy one token at a
-    /// time).
+    /// Ask `policy` before each sampled position (each round, on a
+    /// speculative lane). A one-token lane hands the overlay to the sampler.
+    /// A speculative round drafts at most `n - 1` tokens after `Free(n)`, so
+    /// every row it verifies is free; after `Overlay` it drafts nothing and
+    /// takes the overlaid argmax of its one row, which is the token a
+    /// one-token lane picks. Greedy output is the same on every lane.
     #[must_use]
     pub fn with_policy(mut self, policy: Option<Box<dyn TokenPolicy>>) -> Self {
         self.policy = policy;
@@ -274,10 +280,42 @@ impl Lane {
     }
 
     /// Whether the lane can join [`Engine::mtp_round`]: an MTP lane past its
-    /// first token.
+    /// first token, with no policy, or one that answered `Free` for its next
+    /// position ([`Lane::steer_next`]). A lane whose next position is
+    /// overlaid runs its round alone.
     #[must_use]
     pub fn mtp_batchable(&self) -> bool {
-        self.finish.is_none() && self.prefill_done() && matches!(&self.path, Path::Mtp { .. })
+        self.finish.is_none()
+            && self.prefill_done()
+            && matches!(&self.path, Path::Mtp { .. })
+            && (self.policy.is_none() || matches!(self.kept_steer(), Some(Steer::Free(_))))
+    }
+
+    /// Ask the lane's policy about its next position, unless it has
+    /// answered for it already.
+    pub fn steer_next(&mut self) {
+        steer_at(&mut self.policy, &mut self.steered, &self.tokens);
+    }
+
+    /// The policy's answer for the next position, when it has given one.
+    fn kept_steer(&self) -> Option<&Steer> {
+        self.steered
+            .as_ref()
+            .filter(|(position, _)| *position == self.tokens.len())
+            .map(|(_, steer)| steer)
+    }
+
+    /// The positions from the next one that need no overlay, from the kept
+    /// answer: every one without a policy, none when the policy has not
+    /// answered for the next position.
+    fn free(&self) -> usize {
+        if self.policy.is_none() {
+            return usize::MAX;
+        }
+        match self.kept_steer() {
+            Some(Steer::Free(n)) => (*n).max(1),
+            _ => 0,
+        }
     }
 
     /// Whether the last prompt token has run: the lane decodes from now on.
@@ -442,6 +480,7 @@ impl Engine {
             exact_prefill,
             turn_end: keep && inexact,
             policy: None,
+            steered: None,
         })
     }
 
@@ -670,7 +709,7 @@ impl Engine {
         if lane.trace {
             lane.tops.push(top_logits(&current)?);
         }
-        let overlay = steer_overlay(&mut lane.policy, &lane.tokens);
+        let (_, overlay) = steer_at(&mut lane.policy, &mut lane.steered, &lane.tokens);
         let token = sampler.sample_with(&current, overlay.as_ref())?;
         if let Some(first) = first_logprobs_at(lane.logprobs, &lane.tokens, &current, token)? {
             lane.first_logprobs = Some(first);
@@ -704,6 +743,7 @@ impl Engine {
     ) -> Result<()> {
         let limit = self.context_limit();
         let (tokens_len, budget) = (lane.tokens.len(), lane.budget);
+        let (free, overlay) = steer_at(&mut lane.policy, &mut lane.steered, &lane.tokens);
         let Path::Mtp {
             depth,
             stats,
@@ -716,13 +756,16 @@ impl Engine {
             return Err(Error::Request("not an MTP lane".into()));
         };
         if first {
-            let (token, first_logits) = self.mtp_prefill_finish(
+            let (mut token, first_logits) = self.mtp_prefill_finish(
                 &lane.prompt,
                 round,
                 seed_hidden.take().as_ref(),
                 &std::mem::take(body_hidden),
                 observe,
             )?;
+            if let Some(overlay) = &overlay {
+                token = greedy_overlaid(&first_logits, overlay)?;
+            }
             *primary = token;
             if lane.trace {
                 lane.tops.push(top_logits(&first_logits)?);
@@ -732,17 +775,26 @@ impl Engine {
             lane.emit(token, on_token);
             return Ok(());
         }
-        // As many drafts as the budget can still emit and the context can
-        // verify (a round writes `1 + k` rows).
+        // As many drafts as the budget can still emit, the context can
+        // verify (a round writes `1 + k` rows) and the policy leaves free:
+        // row `r` verifies position `tokens_len + r`, so `k < free` keeps
+        // every row free, and an overlaid position runs alone.
         let cached = usize::try_from(round.cache.offset()).unwrap_or(limit);
         let room = limit.saturating_sub(cached).saturating_sub(1);
-        let k = (*depth).min(budget - tokens_len).min(room);
+        let k = (*depth)
+            .min(budget - tokens_len)
+            .min(room)
+            .min(free.saturating_sub(1));
         let cycle_offset = round.mtp_cache.offset();
         let drafting = Instant::now();
         let drafts = self.draft(*primary, k, round)?;
         let verifying = Instant::now();
-        let (targets, accepted, logits) =
+        let (mut targets, accepted, logits) =
             self.verify(*primary, &drafts, &lane.stop_ids, round, observe)?;
+        if let Some(overlay) = &overlay {
+            // No draft: the verify ran row 0 alone, the overlaid position.
+            targets[0] = greedy_overlaid(&logits, overlay)?;
+        }
         stats.draft_seconds += verifying.duration_since(drafting).as_secs_f64();
         stats.verify_seconds += verifying.elapsed().as_secs_f64();
         if k > 0 {
@@ -773,6 +825,7 @@ impl Engine {
         let limit = self.context_limit();
         let last = lane.prompt[lane.prompt.len() - 1];
         let (tokens_len, budget) = (lane.tokens.len(), lane.budget);
+        let (free, overlay) = steer_at(&mut lane.policy, &mut lane.steered, &lane.tokens);
         let Path::Block {
             depth,
             stats,
@@ -785,8 +838,11 @@ impl Engine {
             return Err(Error::Request("not a block lane".into()));
         };
         if first {
-            let (token, first_logits) =
+            let (mut token, first_logits) =
                 self.block_prefill_finish(last, cache, ring, std::mem::take(taps))?;
+            if let Some(overlay) = &overlay {
+                token = greedy_overlaid(&first_logits, overlay)?;
+            }
             *anchor = token;
             if lane.trace {
                 lane.tops.push(top_logits(&first_logits)?);
@@ -798,7 +854,10 @@ impl Engine {
         }
         let cached = usize::try_from(cache.offset()).unwrap_or(limit);
         let room = limit.saturating_sub(cached).saturating_sub(1);
-        let k = (*depth).min(budget - tokens_len).min(room);
+        let k = (*depth)
+            .min(budget - tokens_len)
+            .min(room)
+            .min(free.saturating_sub(1));
         let drafting = Instant::now();
         let mut drafts = if k > 0 {
             self.model.block_propose(ring, *anchor)?
@@ -807,8 +866,13 @@ impl Engine {
         };
         drafts.truncate(k);
         let verifying = Instant::now();
-        let (targets, accepted, logits) =
+        let (mut targets, accepted, logits) =
             self.block_verify(*anchor, &drafts, &lane.stop_ids, cache, ring)?;
+        if let Some(overlay) = &overlay {
+            // No draft: the width-1 verify ran row 0 alone, the overlaid
+            // position, and still observed the anchor's taps.
+            targets[0] = greedy_overlaid(&logits, overlay)?;
+        }
         stats.draft_seconds += verifying.duration_since(drafting).as_secs_f64();
         stats.verify_seconds += verifying.elapsed().as_secs_f64();
         if k > 0 {
@@ -994,6 +1058,9 @@ impl Engine {
         batching: DecodeBatching,
         on_token: &mut dyn FnMut(usize, i64) -> bool,
     ) -> Result<RoundOutcome> {
+        for lane in lanes.iter_mut() {
+            lane.steer_next();
+        }
         if let Some(lane) = lanes.iter().find(|lane| !lane.mtp_batchable()) {
             return Err(Error::Request(format!(
                 "a lane at token {} cannot join an MTP round",
@@ -1330,7 +1397,8 @@ fn mtp_plan(lane: &Lane, limit: usize) -> Result<MtpPlan> {
     Ok(MtpPlan {
         k: (*depth)
             .min(lane.budget.saturating_sub(lane.tokens.len()))
-            .min(room),
+            .min(room)
+            .min(lane.free().saturating_sub(1)),
         cycle_offset: round.mtp_cache.offset(),
         primary: *primary,
         cached,
@@ -1440,7 +1508,7 @@ fn sample_lane(lane: &mut Lane) -> Result<(i64, bool, bool)> {
     if lane.trace {
         lane.tops.push(top_logits(&current)?);
     }
-    let overlay = steer_overlay(&mut lane.policy, &lane.tokens);
+    let (_, overlay) = steer_at(&mut lane.policy, &mut lane.steered, &lane.tokens);
     let token = sampler.sample_with(&current, overlay.as_ref())?;
     if let Some(first) = first_logprobs_at(lane.logprobs, &lane.tokens, &current, token)? {
         lane.first_logprobs = Some(first);
@@ -1452,14 +1520,31 @@ fn sample_lane(lane: &mut Lane) -> Result<(i64, bool, bool)> {
     Ok((token, stop, full))
 }
 
-/// The overlay `policy` asks for at position `tokens.len()`: `None` without
-/// a policy (nothing is called), or when it answers `Free`. A one-token lane
-/// asks at every position, which keeps `Free(n)`'s promise.
-fn steer_overlay(policy: &mut Option<Box<dyn TokenPolicy>>, tokens: &[i64]) -> Option<Overlay> {
-    match policy.as_mut()?.steer(tokens) {
-        Steer::Overlay(overlay) => Some(overlay),
-        Steer::Free(_) => None,
-    }
+/// The policy's answer for position `tokens.len()`, asked at most once a
+/// position (`steered` keeps the last answer and its position), as
+/// `(free, overlay)`: `free` counts the positions from this one that need
+/// no overlay (`usize::MAX` without a policy, which is then never called;
+/// at least 1 after `Free`), and `overlay` is this position's when it needs
+/// one (then `free` is 0).
+fn steer_at(
+    policy: &mut Option<Box<dyn TokenPolicy>>,
+    steered: &mut Option<(usize, Steer)>,
+    tokens: &[i64],
+) -> (usize, Option<Overlay>) {
+    let Some(policy) = policy.as_mut() else {
+        return (usize::MAX, None);
+    };
+    let at = tokens.len();
+    let answer = match steered.take() {
+        Some((position, answer)) if position == at => answer,
+        _ => policy.steer(tokens),
+    };
+    let steering = match &answer {
+        Steer::Free(n) => ((*n).max(1), None),
+        Steer::Overlay(overlay) => (0, Some(overlay.clone())),
+    };
+    *steered = Some((at, answer));
+    steering
 }
 
 /// At a lane's first sample (`tokens` still empty), the logprobs of `token`
@@ -1520,13 +1605,20 @@ impl RoundState {
 mod tests {
     use std::collections::BTreeSet;
     use std::path::PathBuf;
-    use std::sync::{Arc, Mutex};
+    use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
     use mtplx_mlx::mlx_rs::Array;
 
-    use super::{Lane, LaneMode, Path, steer_overlay, turn_end_of};
-    use crate::Engine;
+    use super::{DecodeBatching, Lane, LaneMode, Path, steer_at, turn_end_of};
     use crate::policy::{Overlay, Steer, TokenPolicy};
+    use crate::{Engine, Sampler, SamplingParams};
+
+    /// Held by each real-model test, so two never load the model at once.
+    static ONE_MODEL: Mutex<()> = Mutex::new(());
+
+    fn one_model() -> MutexGuard<'static, ()> {
+        ONE_MODEL.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 
     /// The pack the real-model tests load: `MTPLX_PARITY_PACK`, else the
     /// default Qwen4 pack.
@@ -1551,6 +1643,7 @@ mod tests {
     #[test]
     #[ignore = "loads the Qwen4 model: run by hand on MP-M5 under the model-load lock"]
     fn a_round_that_drafts_nothing_keeps_the_head_one_row_behind() {
+        let _one = one_model();
         let mut engine = Engine::load(&pack()).expect("the model loads");
         engine.enable_mtp().expect("the head loads");
         let prompt: Vec<i64> = (1_000..1_040).collect();
@@ -1613,18 +1706,183 @@ mod tests {
     }
 
     #[test]
-    fn the_hook_asks_the_policy_once_per_position() {
-        assert_eq!(steer_overlay(&mut None, &[1, 2, 3]), None);
+    fn a_policy_answers_once_per_position() {
+        assert_eq!(
+            steer_at(&mut None, &mut None, &[1, 2, 3]),
+            (usize::MAX, None)
+        );
         let calls = Arc::new(Mutex::new(Vec::new()));
         let mut policy: Option<Box<dyn TokenPolicy>> = Some(Box::new(Stub(Arc::clone(&calls))));
+        let mut steered = None;
         let mut tokens = Vec::new();
-        let mut overlays = Vec::new();
+        let mut answers = Vec::new();
         for token in 0..4 {
-            overlays.push(steer_overlay(&mut policy, &tokens));
+            // Asked twice for one position, as a decode step and its lane
+            // ask: the policy answers once.
+            steer_at(&mut policy, &mut steered, &tokens);
+            answers.push(steer_at(&mut policy, &mut steered, &tokens));
             tokens.push(token);
         }
         let force = Some(Overlay(vec![(9, -1e9)]));
-        assert_eq!(overlays, [None, None, force.clone(), force]);
+        assert_eq!(
+            answers,
+            [(2, None), (1, None), (0, force.clone()), (0, force)]
+        );
         assert_eq!(*calls.lock().unwrap(), [0, 1, 2, 3]);
+    }
+
+    /// Forces and bans ids at given positions, leaving the rest free, and
+    /// records the position of each call.
+    struct Scripted {
+        overlays: Vec<(usize, Overlay)>,
+        calls: Vec<usize>,
+    }
+
+    impl TokenPolicy for Scripted {
+        fn steer(&mut self, tokens: &[i64]) -> Steer {
+            let at = tokens.len();
+            self.calls.push(at);
+            if let Some((_, overlay)) = self.overlays.iter().find(|(p, _)| *p == at) {
+                return Steer::Overlay(overlay.clone());
+            }
+            let next = self
+                .overlays
+                .iter()
+                .map(|(p, _)| *p)
+                .filter(|&p| p > at)
+                .min();
+            Steer::Free(next.map_or(usize::MAX, |p| p - at))
+        }
+    }
+
+    /// A policy shared with the test, so its calls can be read after the
+    /// lane drops it.
+    struct Shared(Arc<Mutex<Scripted>>);
+
+    impl TokenPolicy for Shared {
+        fn steer(&mut self, tokens: &[i64]) -> Steer {
+            self.0.lock().unwrap().steer(tokens)
+        }
+    }
+
+    /// A greedy lane of `mode` over `prompt`, with `policy`.
+    fn lane(
+        engine: &Engine,
+        prompt: &[i64],
+        mode: LaneMode,
+        policy: Option<&Arc<Mutex<Scripted>>>,
+    ) -> Lane {
+        engine
+            .start_lane(prompt, 48, BTreeSet::new(), false, mode)
+            .expect("a lane")
+            .with_policy(policy.map(|p| Box::new(Shared(Arc::clone(p))) as Box<dyn TokenPolicy>))
+    }
+
+    /// The tokens of `lane`, run alone to its end.
+    fn run(engine: &Engine, mut lane: Lane) -> Vec<i64> {
+        engine
+            .run_lane(&mut lane, &mut |_| true, &mut |_, _| {})
+            .expect("the lane runs");
+        lane.tokens
+    }
+
+    fn scripted(overlays: Vec<(usize, Overlay)>) -> Arc<Mutex<Scripted>> {
+        Arc::new(Mutex::new(Scripted {
+            overlays,
+            calls: Vec::new(),
+        }))
+    }
+
+    /// Each overlaid position was asked exactly once.
+    fn asked_once(policy: &Arc<Mutex<Scripted>>) {
+        let policy = policy.lock().unwrap();
+        for (position, _) in &policy.overlays {
+            let asked = policy.calls.iter().filter(|&&p| p == *position).count();
+            assert_eq!(asked, 1, "position {position} asked {asked} times");
+        }
+    }
+
+    #[test]
+    #[ignore = "loads the Qwen4 model: run by hand on MP-M5 under the model-load lock"]
+    fn a_policy_gives_every_greedy_lane_the_one_token_tokens() {
+        let _one = one_model();
+        let mut engine = Engine::load(&pack()).expect("the model loads");
+        engine.enable_mtp().expect("the head loads");
+        engine.enable_block_drafter().expect("the drafter loads");
+        let greedy = || LaneMode::OneToken(Sampler::new(SamplingParams::greedy()));
+        let prompt: Vec<i64> = (2_000..2_064).collect();
+
+        // No policy: MTP and block lanes match the one-token lane, as before.
+        let plain = run(&engine, lane(&engine, &prompt, greedy(), None));
+        assert_eq!(
+            run(&engine, lane(&engine, &prompt, LaneMode::Mtp(3), None)),
+            plain
+        );
+        assert_eq!(
+            run(&engine, lane(&engine, &prompt, LaneMode::Block(8), None)),
+            plain
+        );
+
+        // Force a token at the first position and at 7, and ban, at 20, the
+        // token the forced run picks there.
+        let forced = vec![
+            (0, Overlay(vec![(4_242, -1e4)])),
+            (7, Overlay(vec![(1_234, -1e4)])),
+        ];
+        let first = run(
+            &engine,
+            lane(&engine, &prompt, greedy(), Some(&scripted(forced.clone()))),
+        );
+        assert_eq!((first[0], first[7]), (4_242, 1_234));
+        let mut overlays = forced;
+        overlays.push((20, Overlay(vec![(first[20], 1e4)])));
+        let reference = scripted(overlays.clone());
+        let expected = run(&engine, lane(&engine, &prompt, greedy(), Some(&reference)));
+        assert_ne!(expected[20], first[20], "the ban changed position 20");
+        asked_once(&reference);
+
+        for mode in [LaneMode::Mtp(3), LaneMode::Block(8)] {
+            let policy = scripted(overlays.clone());
+            assert_eq!(
+                run(&engine, lane(&engine, &prompt, mode, Some(&policy))),
+                expected
+            );
+            asked_once(&policy);
+        }
+
+        // Two MTP lanes stepped as the handle steps them: batched while both
+        // are free, the overlaid one alone.
+        let policies = [scripted(overlays.clone()), scripted(Vec::new())];
+        let mut lanes = [
+            lane(&engine, &prompt, LaneMode::Mtp(3), Some(&policies[0])),
+            lane(&engine, &prompt, LaneMode::Mtp(3), Some(&policies[1])),
+        ];
+        let mut batched = 0;
+        while lanes.iter().any(|lane| lane.finished().is_none()) {
+            for lane in &mut lanes {
+                lane.steer_next();
+            }
+            let both = lanes.iter().all(Lane::mtp_batchable);
+            if both {
+                let [a, b] = &mut lanes;
+                let outcome = engine
+                    .mtp_round(&mut [a, b], DecodeBatching::RowStable, &mut |_, _| true)
+                    .expect("a batched round");
+                assert!(outcome.failed.is_empty(), "{:?}", outcome.failed);
+                assert_eq!(outcome.batch, 2, "both lanes shared the round");
+                batched += 1;
+            } else {
+                for lane in lanes.iter_mut().filter(|lane| lane.finished().is_none()) {
+                    engine
+                        .lane_step(lane, &mut |_| true, &mut |_, _| {})
+                        .expect("a step");
+                }
+            }
+        }
+        assert!(batched > 0, "some rounds ran batched");
+        let [a, b] = lanes;
+        assert_eq!(a.tokens, expected);
+        assert_eq!(b.tokens, plain);
+        asked_once(&policies[0]);
     }
 }

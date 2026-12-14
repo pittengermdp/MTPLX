@@ -187,7 +187,7 @@ fn overlaid_row(row: &[f32], overlay: &Overlay) -> Result<Vec<f32>> {
 }
 
 /// The first maximum of the last row of `logits` after `overlay`, in f32.
-fn greedy_overlaid(logits: &Array, overlay: &Overlay) -> Result<i64> {
+pub(crate) fn greedy_overlaid(logits: &Array, overlay: &Overlay) -> Result<i64> {
     let vocab = logits.shape()[logits.ndim() - 1];
     let rows = logits.reshape(&[-1, vocab])?;
     let last = rows
