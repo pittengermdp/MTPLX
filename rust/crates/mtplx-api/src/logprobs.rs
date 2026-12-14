@@ -1,8 +1,10 @@
-//! First-token logprob shapes for chat and completions: the
-//! `choices[0].logprobs` that `_chat_first_token_logprobs` and
-//! `_completion_first_token_logprobs` build from the engine's first-token
-//! distribution. The caller supplies each token's text and bytes, so this
-//! module needs no tokenizer.
+//! Logprob shapes for chat and completions: the `choices[0].logprobs` that
+//! `_chat_first_token_logprobs` and `_completion_first_token_logprobs` build
+//! from the engine's first-token distribution, and the one
+//! `_prompt_scoring_response` builds from a scored prompt. The caller
+//! supplies each token's text and bytes, so this module needs no tokenizer.
+
+use std::collections::HashMap;
 
 use serde_json::{Map, Value, json};
 
@@ -87,11 +89,87 @@ pub fn completion(first: &FirstToken<'_>, text: impl Fn(i64) -> String) -> Value
     })
 }
 
+/// One scored prompt position as the engine reports it: the logprob of the
+/// prompt token that follows it, and its best alternatives, best first.
+#[derive(Debug, Clone, Copy)]
+pub struct ScoredRowView<'a> {
+    /// The next prompt token's log-probability.
+    pub logprob: f32,
+    /// The alternatives' ids and log-probabilities, best first; empty for
+    /// `logprobs: 0`.
+    pub top: &'a [(i64, f32)],
+}
+
+/// A scored prompt's echoed text and its `choices[0].logprobs`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PromptScoring {
+    /// The prompt as the concatenation of its tokens' own texts.
+    pub text: String,
+    /// `tokens`, `token_logprobs`, `top_logprobs`, `text_offset`,
+    /// `token_ids`.
+    pub logprobs: Value,
+}
+
+/// `/v1/completions` prompt scoring's `choices[0].logprobs`, as
+/// `_prompt_scoring_response` builds it from `prompt` and its `rows`
+/// (`rows[i]` is the distribution after `prompt[..=i]`). Index `i` of
+/// `tokens`, `text_offset` and `token_ids` describes prompt token `i`;
+/// index `i` of `token_logprobs` and `top_logprobs` describes the
+/// distribution that predicted it, so index 0 is `null` and `{}`. A row
+/// keeps the best of colliding texts, and always holds the actual token with
+/// its own value, written over a colliding key in place. `text` decodes one
+/// id; it is called once per distinct id.
+#[must_use]
+pub fn prompt_scoring(
+    prompt: &[i64],
+    rows: &[ScoredRowView<'_>],
+    top_k: usize,
+    mut text: impl FnMut(i64) -> String,
+) -> PromptScoring {
+    let mut memo: HashMap<i64, String> = HashMap::new();
+    let mut token_text = |id: i64| memo.entry(id).or_insert_with(|| text(id)).clone();
+    let tokens: Vec<String> = prompt.iter().map(|&id| token_text(id)).collect();
+    let mut offset = 0;
+    let offsets: Vec<usize> = tokens
+        .iter()
+        .map(|token| {
+            let start = offset;
+            offset += token.chars().count();
+            start
+        })
+        .collect();
+    let mut token_logprobs = vec![Value::Null];
+    let mut top_logprobs = vec![Value::Object(Map::new())];
+    for (row, actual) in rows.iter().zip(tokens.iter().skip(1)) {
+        let mut entries = Map::new();
+        if top_k > 0 {
+            for &(id, logprob) in row.top {
+                entries
+                    .entry(token_text(id))
+                    .or_insert_with(|| number(logprob));
+            }
+        }
+        entries.insert(actual.clone(), number(row.logprob));
+        token_logprobs.push(number(row.logprob));
+        top_logprobs.push(Value::Object(entries));
+    }
+    PromptScoring {
+        text: tokens.concat(),
+        logprobs: json!({
+            "tokens": tokens,
+            "token_logprobs": token_logprobs,
+            "top_logprobs": top_logprobs,
+            "text_offset": offsets,
+            "token_ids": prompt,
+        }),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
 
-    use super::{FirstToken, chat, completion};
+    use super::{FirstToken, ScoredRowView, chat, completion, prompt_scoring};
 
     fn text(id: i64) -> String {
         match id {
@@ -179,6 +257,71 @@ mod tests {
                     {"token": "?", "logprob": -1.5, "bytes": null},
                 ],
             }], "refusal": null})
+        );
+    }
+
+    /// `_prompt_scoring_response`'s rows: index 0 is `null` and `{}`, the
+    /// best of two colliding texts keeps the key and the actual token's own
+    /// value is written over it in place, offsets count code points, and
+    /// each distinct id is decoded once.
+    #[test]
+    fn a_scored_prompt_keys_its_rows_as_python_does() {
+        let texts = |id: i64| match id {
+            1 => "é".to_owned(),
+            2 | 3 => "\u{fffd}".to_owned(),
+            4 => " ok".to_owned(),
+            _ => format!("t{id}"),
+        };
+        let mut calls = Vec::new();
+        let prompt = [1, 2, 4];
+        let rows = [
+            ScoredRowView {
+                logprob: -2.0,
+                top: &[(3, -0.5), (9, -1.0), (2, -2.0)],
+            },
+            ScoredRowView {
+                logprob: -0.25,
+                top: &[(9, -1.5)],
+            },
+        ];
+        let scored = prompt_scoring(&prompt, &rows, 3, |id| {
+            calls.push(id);
+            texts(id)
+        });
+        assert_eq!(scored.text, "é\u{fffd} ok");
+        let expected = json!({
+            "tokens": ["é", "\u{fffd}", " ok"],
+            "token_logprobs": [null, -2.0, -0.25],
+            "top_logprobs": [{}, {"\u{fffd}": -2.0, "t9": -1.0}, {"t9": -1.5, " ok": -0.25}],
+            "text_offset": [0, 1, 2],
+            "token_ids": [1, 2, 4],
+        });
+        assert_eq!(scored.logprobs, expected);
+        let first_row: Vec<&String> = scored.logprobs["top_logprobs"][1]
+            .as_object()
+            .expect("a row")
+            .keys()
+            .collect();
+        assert_eq!(
+            first_row,
+            ["\u{fffd}", "t9"],
+            "the overwrite keeps its place"
+        );
+        calls.sort_unstable();
+        assert_eq!(calls, [1, 2, 3, 4, 9], "one decode per distinct id");
+
+        // logprobs 0: each row holds the actual token alone; one token
+        // scores nothing.
+        let scored = prompt_scoring(&prompt, &rows, 0, texts);
+        assert_eq!(
+            scored.logprobs["top_logprobs"],
+            json!([{}, {"\u{fffd}": -2.0}, {" ok": -0.25}])
+        );
+        let scored = prompt_scoring(&[4], &[], 5, texts);
+        assert_eq!(
+            scored.logprobs,
+            json!({"tokens": [" ok"], "token_logprobs": [null], "top_logprobs": [{}],
+                   "text_offset": [0], "token_ids": [4]})
         );
     }
 }

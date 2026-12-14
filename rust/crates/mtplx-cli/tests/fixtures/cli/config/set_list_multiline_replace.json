@@ -1,0 +1,14 @@
+{
+  "argv": [
+    "config",
+    "set",
+    "model_dirs",
+    "[\"/new\"]",
+    "--config",
+    "$TMP/config.toml"
+  ],
+  "config_after": "# keep me\nmodel_dirs = [\"/new\"]\nnote = \"\"\"\ntwo\nlines\"\"\"\ncontext_window = 8192\n\n[[array_table]]\nx = 1\n",
+  "exit_code": 0,
+  "stderr": "",
+  "stdout": "Set model_dirs = [\"/new\"] in $TMP/config.toml\n"
+}

@@ -1,0 +1,14 @@
+{
+  "argv": [
+    "config",
+    "set",
+    " model ",
+    " padded ",
+    "--config",
+    "$TMP/config.toml"
+  ],
+  "config_after": "# my config\nmodel = \"padded\"\nmodel_dirs = [\"/a\", \"/b\"]\nprofile = \"turbo\"\nmax_active_requests = 4\nbatch_wait_ms = 12\ntemperature = 0.7\nallow_swap = true\nembedding_models = \"solo-embed\"\nunknown_key = \"kept\"\n\n[custom]\n# a comment in the table\nnote = \"hello\"\n",
+  "exit_code": 0,
+  "stderr": "",
+  "stdout": "Set model = \"padded\" in $TMP/config.toml\n"
+}

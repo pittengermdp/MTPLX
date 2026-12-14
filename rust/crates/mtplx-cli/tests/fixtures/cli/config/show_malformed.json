@@ -1,0 +1,12 @@
+{
+  "argv": [
+    "config",
+    "show",
+    "--config",
+    "$TMP/config.toml"
+  ],
+  "config_after": "model = \n",
+  "exit_code": 0,
+  "stderr": "mtplx: ignoring $TMP/config.toml: Invalid value (at line 1, column 9); fix or delete the file; `mtplx config show` prints the active config\n",
+  "stdout": "path: $TMP/config.toml\nexists: False\nmodel: None\nmodel_dir: None\nmodel_dirs: ()\nprofile: None\nthermal_control: None\npaged_kv_quantization: None\nscheduler_mode: None\nbatching_preset: None\nmtp_batch_numerics: None\nmax_active_requests: None\ndecode_batch_max: None\nbatch_wait_ms: None\nprefill_chunk_tokens: None\nexperimental_mtp_cohorts: None\nssd_session_cache: None\nssd_session_cache_dir: None\nssd_session_cache_max_size: None\nssd_session_cache_min_prefix_tokens: None\nram_session_cache_policy: None\nram_session_cache_max_entries: None\nram_session_cache_max_size: None\nram_session_cache_per_session_max_size: None\nram_session_block_prefix_restore: None\ncontext_window: None\nallow_swap: None\nreasoning: None\nreasoning_effort: None\nprecision: None\ntemperature: None\ntop_p: None\ntop_k: None\napi_key_file: None\nembedding_models: ()\nreranker_models: ()\nretrieval_max_resident: None\nretrieval_max_tokens: None\nretrieval_idle_timeout: None\nretrieval_trust_remote_code: None\npi_opens_in: None\nopencode_opens_in: None\nhermes_opens_in: None\nclaude_code_opens_in: None\ncodex_opens_in: None\ndeepseek_harness_opens_in: None\n"
+}

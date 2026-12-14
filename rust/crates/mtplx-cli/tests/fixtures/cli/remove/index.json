@@ -1,0 +1,1024 @@
+{
+  "cases": [
+    {
+      "argv": [
+        "remove",
+        "Owner/Complete",
+        "--yes",
+        "--json"
+      ],
+      "file": "yes_json.json",
+      "name": "yes_json",
+      "setup": "rm",
+      "stdin": null
+    },
+    {
+      "argv": [
+        "remove",
+        "Owner--Complete",
+        "-y"
+      ],
+      "file": "yes_text.json",
+      "name": "yes_text",
+      "setup": "rm",
+      "stdin": null
+    },
+    {
+      "argv": [
+        "remove",
+        "Owner/Other",
+        "--cache-dir",
+        "$TMP/models",
+        "--yes",
+        "--json"
+      ],
+      "file": "yes_cache_dir_json.json",
+      "name": "yes_cache_dir_json",
+      "setup": "rm",
+      "stdin": null
+    },
+    {
+      "argv": [
+        "remove",
+        "Forge-Build",
+        "--cache-dir",
+        "$TMP/models",
+        "--yes"
+      ],
+      "file": "yes_cache_dir_text.json",
+      "name": "yes_cache_dir_text",
+      "setup": "rm",
+      "stdin": null
+    },
+    {
+      "argv": [
+        "remove",
+        "mtplx-qwen36-27b-optimized-speed",
+        "--yes",
+        "--json"
+      ],
+      "file": "yes_catalog_alias_json.json",
+      "name": "yes_catalog_alias_json",
+      "setup": "rm",
+      "stdin": null
+    },
+    {
+      "argv": [
+        "remove",
+        "complete",
+        "--cache-dir",
+        "$TMP/models",
+        "--yes",
+        "--json"
+      ],
+      "file": "yes_short_name_json.json",
+      "name": "yes_short_name_json",
+      "setup": "rm",
+      "stdin": null
+    },
+    {
+      "argv": [
+        "remove",
+        ".hidden-pack",
+        "--yes",
+        "--json"
+      ],
+      "file": "yes_hidden_folder_json.json",
+      "name": "yes_hidden_folder_json",
+      "setup": "rm",
+      "stdin": null
+    },
+    {
+      "argv": [
+        "remove",
+        "models--Owner--RootHub",
+        "--yes",
+        "--json"
+      ],
+      "file": "yes_hub_folder_json.json",
+      "name": "yes_hub_folder_json",
+      "setup": "rm",
+      "stdin": null
+    },
+    {
+      "argv": [
+        "remove",
+        "Owner/Complete",
+        "--yes",
+        "--json"
+      ],
+      "file": "yes_nosettings_json.json",
+      "name": "yes_nosettings_json",
+      "setup": "nosettings",
+      "stdin": null
+    },
+    {
+      "argv": [
+        "remove",
+        "Owner/Complete",
+        "--yes"
+      ],
+      "file": "yes_nosettings_text.json",
+      "name": "yes_nosettings_text",
+      "setup": "nosettings",
+      "stdin": null
+    },
+    {
+      "argv": [
+        "remove",
+        "Owner/Complete",
+        "--yes",
+        "--json"
+      ],
+      "file": "yes_unrelated_settings_json.json",
+      "name": "yes_unrelated_settings_json",
+      "setup": "unrelated_settings",
+      "stdin": null
+    },
+    {
+      "argv": [
+        "remove",
+        "Owner/Complete",
+        "--yes",
+        "--json"
+      ],
+      "file": "yes_bad_settings_json.json",
+      "name": "yes_bad_settings_json",
+      "setup": "bad_settings",
+      "stdin": null
+    },
+    {
+      "argv": [
+        "remove",
+        "Owner/Complete",
+        "--yes"
+      ],
+      "file": "yes_bad_settings_text.json",
+      "name": "yes_bad_settings_text",
+      "setup": "bad_settings",
+      "stdin": null
+    },
+    {
+      "argv": [
+        "remove",
+        "Only--Extra",
+        "--cache-dir",
+        "$TMP/extra",
+        "--yes",
+        "--json"
+      ],
+      "file": "yes_discovery_cache_dir_json.json",
+      "name": "yes_discovery_cache_dir_json",
+      "setup": "rm",
+      "stdin": null
+    },
+    {
+      "argv": [
+        "remove",
+        "Linked",
+        "--yes",
+        "--json"
+      ],
+      "file": "yes_symlink_json.json",
+      "name": "yes_symlink_json",
+      "setup": "rm",
+      "stdin": null
+    },
+    {
+      "argv": [
+        "remove",
+        "Linked",
+        "--yes"
+      ],
+      "file": "yes_symlink_text.json",
+      "name": "yes_symlink_text",
+      "setup": "rm",
+      "stdin": null
+    },
+    {
+      "argv": [
+        "remove",
+        "Dangling",
+        "--yes",
+        "--json"
+      ],
+      "file": "yes_dangling_symlink_json.json",
+      "name": "yes_dangling_symlink_json",
+      "setup": "rm",
+      "stdin": null
+    },
+    {
+      "argv": [
+        "remove",
+        "Linked",
+        "--dry-run",
+        "--json"
+      ],
+      "file": "dry_run_symlink_json.json",
+      "name": "dry_run_symlink_json",
+      "setup": "rm",
+      "stdin": null
+    },
+    {
+      "argv": [
+        "remove",
+        "notes.txt",
+        "--yes",
+        "--json"
+      ],
+      "file": "yes_file_json.json",
+      "name": "yes_file_json",
+      "setup": "rm",
+      "stdin": null
+    },
+    {
+      "argv": [
+        "remove",
+        "notes.txt",
+        "--yes"
+      ],
+      "file": "yes_file_text.json",
+      "name": "yes_file_text",
+      "setup": "rm",
+      "stdin": null
+    },
+    {
+      "argv": [
+        "remove",
+        "Owner/Complete",
+        "--dry-run",
+        "--json"
+      ],
+      "file": "dry_run_json.json",
+      "name": "dry_run_json",
+      "setup": "rm",
+      "stdin": null
+    },
+    {
+      "argv": [
+        "remove",
+        "Owner/Complete",
+        "--dry-run"
+      ],
+      "file": "dry_run_text.json",
+      "name": "dry_run_text",
+      "setup": "rm",
+      "stdin": null
+    },
+    {
+      "argv": [
+        "remove",
+        "Youssofal/Qwen3.6-27B-MTPLX-Optimized-Speed",
+        "--dry-run"
+      ],
+      "file": "dry_run_catalog_text.json",
+      "name": "dry_run_catalog_text",
+      "setup": "rm",
+      "stdin": null
+    },
+    {
+      "argv": [
+        "remove",
+        "Owner/Complete",
+        "--dry-run"
+      ],
+      "file": "dry_run_nosettings_text.json",
+      "name": "dry_run_nosettings_text",
+      "setup": "nosettings",
+      "stdin": null
+    },
+    {
+      "argv": [
+        "remove",
+        "Owner/Complete",
+        "--dry-run",
+        "--json"
+      ],
+      "file": "dry_run_nosettings_json.json",
+      "name": "dry_run_nosettings_json",
+      "setup": "nosettings",
+      "stdin": null
+    },
+    {
+      "argv": [
+        "remove",
+        "Owner/Complete",
+        "--dry-run"
+      ],
+      "file": "dry_run_unrelated_settings_text.json",
+      "name": "dry_run_unrelated_settings_text",
+      "setup": "unrelated_settings",
+      "stdin": null
+    },
+    {
+      "argv": [
+        "remove",
+        "Owner/Complete",
+        "--dry-run",
+        "--json"
+      ],
+      "file": "dry_run_bad_settings_json.json",
+      "name": "dry_run_bad_settings_json",
+      "setup": "bad_settings",
+      "stdin": null
+    },
+    {
+      "argv": [
+        "remove",
+        "Owner/Complete",
+        "--dry-run",
+        "--yes",
+        "--json"
+      ],
+      "file": "dry_run_and_yes_json.json",
+      "name": "dry_run_and_yes_json",
+      "setup": "rm",
+      "stdin": null
+    },
+    {
+      "argv": [
+        "remove",
+        "Nope/Missing",
+        "--dry-run",
+        "--json"
+      ],
+      "file": "dry_run_missing_json.json",
+      "name": "dry_run_missing_json",
+      "setup": "rm",
+      "stdin": null
+    },
+    {
+      "argv": [
+        "remove",
+        "Owner/Complete",
+        "--json"
+      ],
+      "file": "confirm_required_json.json",
+      "name": "confirm_required_json",
+      "setup": "rm",
+      "stdin": null
+    },
+    {
+      "argv": [
+        "remove",
+        "Owner/Complete"
+      ],
+      "file": "confirm_required_text.json",
+      "name": "confirm_required_text",
+      "setup": "rm",
+      "stdin": null
+    },
+    {
+      "argv": [
+        "remove",
+        "Linked",
+        "--json"
+      ],
+      "file": "confirm_required_symlink_json.json",
+      "name": "confirm_required_symlink_json",
+      "setup": "rm",
+      "stdin": null
+    },
+    {
+      "argv": [
+        "remove",
+        "Owner/Complete"
+      ],
+      "file": "prompt_yes_text.json",
+      "name": "prompt_yes_text",
+      "setup": "rm",
+      "stdin": "y\n"
+    },
+    {
+      "argv": [
+        "remove",
+        "Owner/Complete",
+        "--json"
+      ],
+      "file": "prompt_yes_json.json",
+      "name": "prompt_yes_json",
+      "setup": "rm",
+      "stdin": "  YES \n"
+    },
+    {
+      "argv": [
+        "remove",
+        "Owner/Complete"
+      ],
+      "file": "prompt_no_text.json",
+      "name": "prompt_no_text",
+      "setup": "rm",
+      "stdin": "n\n"
+    },
+    {
+      "argv": [
+        "remove",
+        "Owner/Complete",
+        "--json"
+      ],
+      "file": "prompt_no_json.json",
+      "name": "prompt_no_json",
+      "setup": "rm",
+      "stdin": "\n"
+    },
+    {
+      "argv": [
+        "remove",
+        "Owner/Complete"
+      ],
+      "file": "prompt_other_text.json",
+      "name": "prompt_other_text",
+      "setup": "rm",
+      "stdin": "sure\n"
+    },
+    {
+      "argv": [
+        "models",
+        "rm",
+        "Forge-Build"
+      ],
+      "file": "prompt_models_rm_yes.json",
+      "name": "prompt_models_rm_yes",
+      "setup": "rm",
+      "stdin": "y\n"
+    },
+    {
+      "argv": [
+        "remove",
+        "Linked",
+        "--json"
+      ],
+      "file": "prompt_symlink_yes_json.json",
+      "name": "prompt_symlink_yes_json",
+      "setup": "rm",
+      "stdin": "y\n"
+    },
+    {
+      "argv": [
+        "remove",
+        "Nope/Missing"
+      ],
+      "file": "notfound_text.json",
+      "name": "notfound_text",
+      "setup": "rm",
+      "stdin": null
+    },
+    {
+      "argv": [
+        "remove",
+        "Nope/Missing",
+        "--json"
+      ],
+      "file": "notfound_json.json",
+      "name": "notfound_json",
+      "setup": "rm",
+      "stdin": null
+    },
+    {
+      "argv": [
+        "remove",
+        "Nope/Missing",
+        "--missing-ok"
+      ],
+      "file": "notfound_missing_ok_text.json",
+      "name": "notfound_missing_ok_text",
+      "setup": "rm",
+      "stdin": null
+    },
+    {
+      "argv": [
+        "remove",
+        "Nope/Missing",
+        "--missing-ok",
+        "--json"
+      ],
+      "file": "notfound_missing_ok_json.json",
+      "name": "notfound_missing_ok_json",
+      "setup": "rm",
+      "stdin": null
+    },
+    {
+      "argv": [
+        "remove",
+        "Owner/Complet"
+      ],
+      "file": "notfound_suggestion_text.json",
+      "name": "notfound_suggestion_text",
+      "setup": "rm",
+      "stdin": null
+    },
+    {
+      "argv": [
+        "remove",
+        "Owner/Complet",
+        "--json",
+        "--missing-ok"
+      ],
+      "file": "notfound_suggestion_json.json",
+      "name": "notfound_suggestion_json",
+      "setup": "rm",
+      "stdin": null
+    },
+    {
+      "argv": [
+        "remove",
+        "Mystery",
+        "--yes",
+        "--json"
+      ],
+      "file": "notfound_bare_name_json.json",
+      "name": "notfound_bare_name_json",
+      "setup": "rm",
+      "stdin": null
+    },
+    {
+      "argv": [
+        "remove",
+        "complete",
+        "--model-search-dir",
+        "$TMP/extra",
+        "--yes",
+        "--json"
+      ],
+      "file": "notfound_ambiguous_short_json.json",
+      "name": "notfound_ambiguous_short_json",
+      "setup": "rm",
+      "stdin": null
+    },
+    {
+      "argv": [
+        "remove",
+        "Nope/Missing",
+        "--missing-ok"
+      ],
+      "file": "notfound_nosettings_text.json",
+      "name": "notfound_nosettings_text",
+      "setup": "nosettings",
+      "stdin": null
+    },
+    {
+      "argv": [
+        "remove",
+        "../outside",
+        "--yes",
+        "--json"
+      ],
+      "file": "traversal_json.json",
+      "name": "traversal_json",
+      "setup": "rm",
+      "stdin": null
+    },
+    {
+      "argv": [
+        "remove",
+        "../outside",
+        "--yes"
+      ],
+      "file": "traversal_text.json",
+      "name": "traversal_text",
+      "setup": "rm",
+      "stdin": null
+    },
+    {
+      "argv": [
+        "remove",
+        "a/../../b",
+        "--yes",
+        "--json"
+      ],
+      "file": "traversal_inner_json.json",
+      "name": "traversal_inner_json",
+      "setup": "rm",
+      "stdin": null
+    },
+    {
+      "argv": [
+        "remove",
+        "a/../../b",
+        "--yes"
+      ],
+      "file": "traversal_inner_text.json",
+      "name": "traversal_inner_text",
+      "setup": "rm",
+      "stdin": null
+    },
+    {
+      "argv": [
+        "remove",
+        "..",
+        "--yes",
+        "--json"
+      ],
+      "file": "dotdot_json.json",
+      "name": "dotdot_json",
+      "setup": "rm",
+      "stdin": null
+    },
+    {
+      "argv": [
+        "remove",
+        ".",
+        "--yes",
+        "--json"
+      ],
+      "file": "dot_json.json",
+      "name": "dot_json",
+      "setup": "rm",
+      "stdin": null
+    },
+    {
+      "argv": [
+        "remove",
+        "Owner/..",
+        "--yes",
+        "--json"
+      ],
+      "file": "owner_dotdot_json.json",
+      "name": "owner_dotdot_json",
+      "setup": "rm",
+      "stdin": null
+    },
+    {
+      "argv": [
+        "remove",
+        "$TMP/outside",
+        "--yes",
+        "--json"
+      ],
+      "file": "absolute_json.json",
+      "name": "absolute_json",
+      "setup": "rm",
+      "stdin": null
+    },
+    {
+      "argv": [
+        "remove",
+        "~",
+        "--yes",
+        "--json"
+      ],
+      "file": "home_json.json",
+      "name": "home_json",
+      "setup": "rm",
+      "stdin": null
+    },
+    {
+      "argv": [
+        "remove",
+        "Owner\\Complete",
+        "--yes",
+        "--json"
+      ],
+      "file": "backslash_json.json",
+      "name": "backslash_json",
+      "setup": "rm",
+      "stdin": null
+    },
+    {
+      "argv": [
+        "remove",
+        "Owner/Complete/more",
+        "--yes",
+        "--json"
+      ],
+      "file": "three_parts_json.json",
+      "name": "three_parts_json",
+      "setup": "rm",
+      "stdin": null
+    },
+    {
+      "argv": [
+        "remove",
+        "models/Owner--Complete",
+        "--yes",
+        "--json"
+      ],
+      "file": "models_prefix_json.json",
+      "name": "models_prefix_json",
+      "setup": "rm",
+      "stdin": null
+    },
+    {
+      "argv": [
+        "remove",
+        " ",
+        "--yes",
+        "--json"
+      ],
+      "file": "empty_json.json",
+      "name": "empty_json",
+      "setup": "rm",
+      "stdin": null
+    },
+    {
+      "argv": [
+        "remove",
+        "",
+        "--yes"
+      ],
+      "file": "empty_text.json",
+      "name": "empty_text",
+      "setup": "rm",
+      "stdin": null
+    },
+    {
+      "argv": [
+        "remove",
+        "Owner/Complete",
+        "--model-search-dir",
+        "$TMP/extra",
+        "--yes",
+        "--json"
+      ],
+      "file": "two_copies_json.json",
+      "name": "two_copies_json",
+      "setup": "rm",
+      "stdin": null
+    },
+    {
+      "argv": [
+        "remove",
+        "Owner/Complete",
+        "--model-search-dir",
+        "$TMP/extra",
+        "--yes"
+      ],
+      "file": "two_copies_text.json",
+      "name": "two_copies_text",
+      "setup": "rm",
+      "stdin": null
+    },
+    {
+      "argv": [
+        "remove",
+        "Owner/Complete",
+        "--cache-dir",
+        "$TMP/models",
+        "--model-search-dir",
+        "$TMP/extra",
+        "--yes",
+        "--json"
+      ],
+      "file": "two_copies_cache_dir_json.json",
+      "name": "two_copies_cache_dir_json",
+      "setup": "rm",
+      "stdin": null
+    },
+    {
+      "argv": [
+        "remove",
+        "Only--Extra",
+        "--model-search-dir",
+        "$TMP/extra",
+        "--yes",
+        "--json"
+      ],
+      "file": "discovery_only_json.json",
+      "name": "discovery_only_json",
+      "setup": "rm",
+      "stdin": null
+    },
+    {
+      "argv": [
+        "remove",
+        "Only--Extra",
+        "--model-search-dir",
+        "$TMP/extra",
+        "--yes"
+      ],
+      "file": "discovery_only_text.json",
+      "name": "discovery_only_text",
+      "setup": "rm",
+      "stdin": null
+    },
+    {
+      "argv": [
+        "remove",
+        "Only--Extra",
+        "--yes",
+        "--json"
+      ],
+      "file": "discovery_only_not_listed_json.json",
+      "name": "discovery_only_not_listed_json",
+      "setup": "rm",
+      "stdin": null
+    },
+    {
+      "argv": [
+        "models",
+        "rm",
+        "Owner/Complete",
+        "--yes",
+        "--json"
+      ],
+      "file": "models_rm_yes_json.json",
+      "name": "models_rm_yes_json",
+      "setup": "rm",
+      "stdin": null
+    },
+    {
+      "argv": [
+        "models",
+        "delete",
+        "Owner--Complete",
+        "-y"
+      ],
+      "file": "models_delete_yes_text.json",
+      "name": "models_delete_yes_text",
+      "setup": "rm",
+      "stdin": null
+    },
+    {
+      "argv": [
+        "models",
+        "delete",
+        "Owner/Complete",
+        "--dry-run"
+      ],
+      "file": "models_delete_dry_run_text.json",
+      "name": "models_delete_dry_run_text",
+      "setup": "rm",
+      "stdin": null
+    },
+    {
+      "argv": [
+        "models",
+        "delete",
+        "Owner/Complete",
+        "--dry-run",
+        "--json"
+      ],
+      "file": "models_delete_dry_run_json.json",
+      "name": "models_delete_dry_run_json",
+      "setup": "rm",
+      "stdin": null
+    },
+    {
+      "argv": [
+        "models",
+        "delete",
+        "Nope/X"
+      ],
+      "file": "models_delete_notfound_text.json",
+      "name": "models_delete_notfound_text",
+      "setup": "rm",
+      "stdin": null
+    },
+    {
+      "argv": [
+        "models",
+        "delete",
+        "Nope/X",
+        "--missing-ok"
+      ],
+      "file": "models_delete_notfound_missing_ok_text.json",
+      "name": "models_delete_notfound_missing_ok_text",
+      "setup": "rm",
+      "stdin": null
+    },
+    {
+      "argv": [
+        "models",
+        "delete",
+        "Nope/X",
+        "--missing-ok",
+        "--json"
+      ],
+      "file": "models_delete_notfound_missing_ok_json.json",
+      "name": "models_delete_notfound_missing_ok_json",
+      "setup": "rm",
+      "stdin": null
+    },
+    {
+      "argv": [
+        "models",
+        "--json",
+        "rm",
+        "Owner/Complete",
+        "-y"
+      ],
+      "file": "models_top_json_rm.json",
+      "name": "models_top_json_rm",
+      "setup": "rm",
+      "stdin": null
+    },
+    {
+      "argv": [
+        "models",
+        "--cache-dir",
+        "$TMP/models",
+        "rm",
+        "Owner/Complete",
+        "-y",
+        "--json"
+      ],
+      "file": "models_top_cache_dir_rm.json",
+      "name": "models_top_cache_dir_rm",
+      "setup": "rm",
+      "stdin": null
+    },
+    {
+      "argv": [
+        "models",
+        "--model-search-dir",
+        "$TMP/extra",
+        "rm",
+        "Owner/Complete",
+        "-y",
+        "--json"
+      ],
+      "file": "models_top_search_dir_rm.json",
+      "name": "models_top_search_dir_rm",
+      "setup": "rm",
+      "stdin": null
+    },
+    {
+      "argv": [
+        "models",
+        "rm",
+        "Only--Extra",
+        "--cache-dir",
+        "$TMP/extra",
+        "-y",
+        "--json"
+      ],
+      "file": "models_sub_cache_dir_rm.json",
+      "name": "models_sub_cache_dir_rm",
+      "setup": "rm",
+      "stdin": null
+    },
+    {
+      "argv": [
+        "models",
+        "rm",
+        "Owner/Complete",
+        "--json"
+      ],
+      "file": "models_rm_confirm_required_json.json",
+      "name": "models_rm_confirm_required_json",
+      "setup": "rm",
+      "stdin": null
+    },
+    {
+      "argv": [
+        "models",
+        "delete",
+        "Owner/Complete"
+      ],
+      "file": "models_rm_confirm_required_text.json",
+      "name": "models_rm_confirm_required_text",
+      "setup": "rm",
+      "stdin": null
+    },
+    {
+      "argv": [
+        "models",
+        "rm",
+        "../outside",
+        "-y",
+        "--json"
+      ],
+      "file": "models_rm_traversal_json.json",
+      "name": "models_rm_traversal_json",
+      "setup": "rm",
+      "stdin": null
+    },
+    {
+      "argv": [
+        "models",
+        "rm",
+        "../outside",
+        "-y"
+      ],
+      "file": "models_rm_traversal_text.json",
+      "name": "models_rm_traversal_text",
+      "setup": "rm",
+      "stdin": null
+    },
+    {
+      "argv": [
+        "models",
+        "rm",
+        "Linked",
+        "-y",
+        "--json"
+      ],
+      "file": "models_rm_symlink_json.json",
+      "name": "models_rm_symlink_json",
+      "setup": "rm",
+      "stdin": null
+    },
+    {
+      "argv": [
+        "models",
+        "rm",
+        "Owner/Complete"
+      ],
+      "file": "models_rm_prompt_no.json",
+      "name": "models_rm_prompt_no",
+      "setup": "rm",
+      "stdin": "no\n"
+    }
+  ],
+  "python_package": "mtplx (this checkout)"
+}

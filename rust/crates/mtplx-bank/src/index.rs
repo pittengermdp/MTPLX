@@ -11,6 +11,8 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::time::{Duration, Instant};
 
+use crate::spans::{PrefillWidth, RanPlan, ends_agree_through, ran_at, ran_spans, spans};
+
 /// Tokens an entry's prompt may miss at its end and still count as continued
 /// by a new prompt.
 pub const CONTINUE_GAP: usize = 8;
@@ -116,41 +118,92 @@ pub fn common_prefix(a: &[i64], b: &[i64]) -> usize {
     a.iter().zip(b).take_while(|(x, y)| x == y).count()
 }
 
-/// Where a restore may resume: where a cold prefill ends its forwards (every
-/// `chunk` rows, and at the prompt's body), and, when `inexact` is set,
-/// anywhere within the body.
+/// Where a restore may resume: exactly where the restoring request's own cold
+/// prefill ends a forward (the spans [`Grid::target`] gives for the prompt's
+/// body) and the checkpoint's own plan ended the same forwards up to it, and,
+/// when `inexact` is set, anywhere within the body.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Grid {
-    /// The rows a cold prefill runs per forward.
-    pub chunk: usize,
+    /// The rows the restoring request's cold prefill runs per forward.
+    pub width: PrefillWidth,
     /// Also restore where no cold prefill ends a forward, or from a checkpoint
     /// whose state no cold prefill gives: an inexact restore.
     pub inexact: bool,
 }
 
 impl Grid {
+    /// The restoring request's cold prefill over the `prompt_len`-token
+    /// prompt's body: where its forwards end and how far the body reaches,
+    /// computed once for a lookup ([`Target`]).
+    #[must_use]
+    pub fn target(self, prompt_len: usize) -> Target {
+        let body = prompt_len.saturating_sub(1);
+        Target {
+            spans: spans(body, self.width),
+            body,
+            inexact: self.inexact,
+        }
+    }
+
     /// Whether a cold prefill of a `prompt_len`-token prompt ends a forward at
-    /// `position`: a chunk multiple or the body, above 0 and within the body.
-    /// A `chunk` of 0 leaves only the body.
+    /// `position`: a cold span of its body ends there.
     #[must_use]
     pub fn ends_forward(self, prompt_len: usize, position: usize) -> bool {
-        let body = prompt_len.saturating_sub(1);
-        position > 0
-            && position <= body
-            && (position == body || (self.chunk > 0 && position.is_multiple_of(self.chunk)))
+        self.target(prompt_len).ends_forward(position)
     }
 
     /// Whether a restore at `position` of a checkpoint whose state is a cold
-    /// prefill's (`cold`) is allowed for a `prompt_len`-token prompt, and
-    /// whether it is exact: `Some(true)` when `cold` and
-    /// [`Grid::ends_forward`]; `Some(false)` for any other position above 0
-    /// and within the body when `inexact` is set; otherwise `None`.
+    /// prefill's (`cold`) and that ran `ran` is allowed for a `prompt_len`-token
+    /// prompt, and whether it is exact; see [`Target::admits`].
     #[must_use]
-    pub fn admits(self, prompt_len: usize, position: usize, cold: bool) -> Option<bool> {
-        if cold && self.ends_forward(prompt_len, position) {
+    pub fn admits(
+        self,
+        prompt_len: usize,
+        position: usize,
+        cold: bool,
+        ran: RanPlan,
+    ) -> Option<bool> {
+        self.target(prompt_len).admits(position, cold, ran)
+    }
+}
+
+/// The restoring request's cold prefill over one prompt's body: the forwards
+/// it ends and how far the body reaches, computed once per lookup
+/// ([`Grid::target`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Target {
+    /// The cold prefill's spans over the body, contiguous from 0.
+    spans: Vec<(usize, usize)>,
+    /// The body: the prompt's length minus its last token.
+    body: usize,
+    /// Whether inexact restores are allowed, as the [`Grid`] asked for them.
+    inexact: bool,
+}
+
+impl Target {
+    /// Whether the restoring request's cold prefill ends a forward at
+    /// `position`: some cold span ends there.
+    #[must_use]
+    pub fn ends_forward(&self, position: usize) -> bool {
+        position > 0 && self.spans.iter().any(|(_, end)| *end == position)
+    }
+
+    /// Whether a restore at `position` of a checkpoint whose state is a cold
+    /// prefill's (`cold`) and that ran `ran` is allowed, and whether it is
+    /// exact: `Some(true)` when `cold`, [`Target::ends_forward`] and
+    /// [`ends_agree_through`] says the checkpoint's own plan ([`ran_spans`] of
+    /// `ran`) ended the same forwards through `position`; `Some(false)` for
+    /// any other position above 0 and within the body when `inexact` is set;
+    /// otherwise `None`.
+    #[must_use]
+    pub fn admits(&self, position: usize, cold: bool, ran: RanPlan) -> Option<bool> {
+        if cold
+            && self.ends_forward(position)
+            && ends_agree_through(&ran_spans(position, ran), &self.spans, position)
+        {
             return Some(true);
         }
-        (self.inexact && position > 0 && position <= prompt_len.saturating_sub(1)).then_some(false)
+        (self.inexact && position > 0 && position <= self.body).then_some(false)
     }
 }
 
@@ -167,6 +220,9 @@ pub struct EntryInfo {
     /// turn's end, or one taken after an inexact restore): only an inexact
     /// restore resumes from them.
     pub inexact: Vec<usize>,
+    /// The plan each checkpoint's prefill ran, for the checkpoints whose plan
+    /// is not [`RanPlan::default`].
+    pub plans: Vec<(usize, RanPlan)>,
     /// What a restore must match.
     pub identity: Identity,
     /// The session the turn ran in, if it had one.
@@ -398,6 +454,7 @@ impl Index {
         now: Instant,
     ) -> Decision {
         let mut best: Option<(usize, bool, usize, Instant, EntryId)> = None;
+        let target = grid.target(prompt.len());
         for (&id, stored) in &self.entries {
             if stored.info.identity != *identity {
                 continue;
@@ -411,7 +468,9 @@ impl Index {
                 .filter(|&c| c <= matched)
                 .filter_map(|c| {
                     let cold = !stored.info.inexact.contains(&c);
-                    grid.admits(prompt.len(), c, cold).map(|exact| (c, exact))
+                    target
+                        .admits(c, cold, ran_at(&stored.info.plans, c))
+                        .map(|exact| (c, exact))
                 })
                 .max();
             if let Some((position, exact)) = usable {
@@ -579,6 +638,7 @@ impl Index {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::spans::{Next, next_end};
 
     fn identity(pairs: &[(&str, &str)]) -> Identity {
         pairs
@@ -597,6 +657,7 @@ mod tests {
             prompt_len,
             checkpoints: checkpoints.to_vec(),
             inexact: Vec::new(),
+            plans: Vec::new(),
             identity: base(),
             session_id: None,
             bytes: 10,
@@ -618,8 +679,17 @@ mod tests {
         range.collect()
     }
 
-    const GRID: Grid = Grid {
+    const FOUR: RanPlan = RanPlan {
         chunk: 4,
+        merged: false,
+    };
+
+    const GRID: Grid = Grid {
+        width: PrefillWidth {
+            chunk: 4,
+            pinned: true,
+            coalesce: true,
+        },
         inexact: false,
     };
 
@@ -627,9 +697,13 @@ mod tests {
     fn times_report_the_store_and_the_last_hit() {
         let mut index = Index::new(config());
         let stored = Instant::now();
-        let (id, _) = index
-            .insert(entry(ids(1..=12), 8, &[8]), stored)
-            .expect("insert");
+        // The checkpoint was produced by this grid's own cold prefill, so the
+        // entry records the plan that ran it: a planless checkpoint reads as
+        // the plan every prefill ran before plans were recorded, which a
+        // 4-row grid does not share past its first chunk.
+        let mut info = entry(ids(1..=12), 8, &[8]);
+        info.plans = vec![(8, FOUR)];
+        let (id, _) = index.insert(info, stored).expect("insert");
         assert_eq!(index.times(id), Some((stored, stored)));
         let hit = stored + Duration::from_secs(5);
         assert!(matches!(
@@ -643,7 +717,11 @@ mod tests {
     #[test]
     fn ends_forward_takes_chunk_multiples_and_the_body() {
         let grid = Grid {
-            chunk: 4,
+            width: PrefillWidth {
+                chunk: 4,
+                pinned: true,
+                coalesce: true,
+            },
             inexact: false,
         };
         let cases = [
@@ -658,36 +736,210 @@ mod tests {
         for (position, expected) in cases {
             assert_eq!(grid.ends_forward(11, position), expected, "{position}");
         }
-        let body_only = Grid {
-            chunk: 0,
+        // A width is at least 1: a 1-row width ends a forward at every
+        // position of the 11-token prompt's body.
+        let unit = Grid {
+            width: PrefillWidth {
+                chunk: 1,
+                pinned: true,
+                coalesce: true,
+            },
             inexact: false,
         };
-        assert!(body_only.ends_forward(11, 10));
-        assert!(!body_only.ends_forward(11, 4));
+        for position in 1..=10 {
+            assert!(unit.ends_forward(11, position), "{position}");
+        }
     }
 
     #[test]
     fn admits_cold_grid_positions_exactly_and_others_only_when_inexact() {
         let exact = Grid {
-            chunk: 4,
+            width: PrefillWidth {
+                chunk: 4,
+                pinned: true,
+                coalesce: true,
+            },
             inexact: false,
         };
-        assert_eq!(exact.admits(11, 4, true), Some(true));
-        assert_eq!(exact.admits(11, 10, true), Some(true));
-        assert_eq!(exact.admits(11, 9, true), None);
-        assert_eq!(exact.admits(11, 4, false), None);
-        assert_eq!(exact.admits(11, 0, true), None);
-        assert_eq!(exact.admits(11, 11, true), None);
+        assert_eq!(exact.admits(11, 4, true, FOUR), Some(true));
+        assert_eq!(exact.admits(11, 10, true, FOUR), Some(true));
+        assert_eq!(exact.admits(11, 9, true, FOUR), None);
+        assert_eq!(exact.admits(11, 4, false, FOUR), None);
+        assert_eq!(exact.admits(11, 0, true, FOUR), None);
+        assert_eq!(exact.admits(11, 11, true, FOUR), None);
         let inexact = Grid {
-            chunk: 4,
+            width: PrefillWidth {
+                chunk: 4,
+                pinned: true,
+                coalesce: true,
+            },
             inexact: true,
         };
-        assert_eq!(inexact.admits(11, 4, true), Some(true));
-        assert_eq!(inexact.admits(11, 9, true), Some(false));
-        assert_eq!(inexact.admits(11, 4, false), Some(false));
-        assert_eq!(inexact.admits(11, 10, false), Some(false));
-        assert_eq!(inexact.admits(11, 0, true), None);
-        assert_eq!(inexact.admits(11, 11, false), None);
+        assert_eq!(inexact.admits(11, 4, true, FOUR), Some(true));
+        assert_eq!(inexact.admits(11, 9, true, FOUR), Some(false));
+        assert_eq!(inexact.admits(11, 4, false, FOUR), Some(false));
+        assert_eq!(inexact.admits(11, 10, false, FOUR), Some(false));
+        assert_eq!(inexact.admits(11, 0, true, FOUR), None);
+        assert_eq!(inexact.admits(11, 11, false, FOUR), None);
+    }
+
+    #[test]
+    fn admits_only_where_the_plans_agree() {
+        let grid = Grid {
+            width: PrefillWidth {
+                chunk: 4,
+                pinned: true,
+                coalesce: true,
+            },
+            inexact: false,
+        };
+        // The grid's cold spans through 8 end at [4, 8]; a checkpoint at 8
+        // produced by 8-row chunks ends only [8], so it is not exact — and
+        // not admitted at all on an exact grid.
+        let wide = RanPlan {
+            chunk: 8,
+            merged: false,
+        };
+        assert_eq!(grid.admits(11, 8, true, wide), None);
+        let inexact = Grid {
+            width: PrefillWidth {
+                chunk: 4,
+                pinned: true,
+                coalesce: true,
+            },
+            inexact: true,
+        };
+        assert_eq!(inexact.admits(11, 8, true, wide), Some(false));
+    }
+
+    #[test]
+    fn an_unmerged_body_is_not_exact_for_a_merged_plan() {
+        let grid = Grid {
+            width: PrefillWidth::default(),
+            inexact: false,
+        };
+        // The body is 4,396 = 2 × 2,048 + 300, whose tail the default width
+        // merges: its cold spans end at 2,048 and 4,396.
+        assert_eq!(
+            grid.admits(4397, 2048, true, RanPlan::default()),
+            Some(true)
+        );
+        assert_eq!(grid.admits(4397, 4096, true, RanPlan::default()), None);
+        assert_eq!(grid.admits(4397, 4396, true, RanPlan::default()), None);
+        assert_eq!(
+            grid.admits(
+                4397,
+                4396,
+                true,
+                RanPlan {
+                    chunk: 2048,
+                    merged: true
+                }
+            ),
+            Some(true)
+        );
+
+        // An entry written by today's build: no plans, so every checkpoint
+        // reads as the plan every prefill ran before. Only 2,048 — where the
+        // plans do agree — is a hit.
+        let mut index = Index::new(config());
+        let now = Instant::now();
+        let (id, _) = index
+            .insert(entry(ids(1..=4500), 4397, &[2048, 4096, 4396]), now)
+            .expect("insert");
+        assert_eq!(
+            index.lookup(&ids(1..=4397), &base(), grid, now),
+            Decision::Hit {
+                id,
+                position: 2048,
+                matched: 4397,
+                exact: true
+            }
+        );
+
+        // The same entry with the merged plan recorded resumes at the body.
+        let mut merged_entry = entry(ids(1..=4500), 4397, &[2048, 4096, 4396]);
+        merged_entry.plans = vec![(
+            4396,
+            RanPlan {
+                chunk: 2048,
+                merged: true,
+            },
+        )];
+        let mut index = Index::new(config());
+        let (id, _) = index.insert(merged_entry, now).expect("insert");
+        assert_eq!(
+            index.lookup(&ids(1..=4397), &base(), grid, now),
+            Decision::Hit {
+                id,
+                position: 4396,
+                matched: 4397,
+                exact: true
+            }
+        );
+    }
+
+    #[test]
+    fn widths_restore_only_their_own_checkpoints() {
+        let narrow = Grid {
+            width: PrefillWidth::default(),
+            inexact: false,
+        };
+        // The 8,193-token prompt's body is 8,192: the default width's cold
+        // forwards end at 2,048, 4,096, 6,144 and 8,192.
+        let wide = RanPlan {
+            chunk: 4096,
+            merged: false,
+        };
+        assert_eq!(narrow.admits(8193, 4096, true, wide), None);
+        assert_eq!(
+            narrow.admits(8193, 4096, true, RanPlan::default()),
+            Some(true)
+        );
+        let wide_grid = Grid {
+            width: PrefillWidth {
+                chunk: 4096,
+                pinned: false,
+                coalesce: true,
+            },
+            inexact: false,
+        };
+        assert_eq!(wide_grid.admits(8193, 4096, true, wide), Some(true));
+        assert_eq!(wide_grid.admits(8193, 4096, true, RanPlan::default()), None);
+    }
+
+    #[test]
+    fn a_restored_lane_continues_under_its_own_plan() {
+        let grid = Grid {
+            width: PrefillWidth::default(),
+            inexact: false,
+        };
+        // The body is 6,444 = 3 × 2,048 + 300, whose tail the default width
+        // merges: its cold forwards end at 2,048, 4,096 and 6,444.
+        let body = 6444usize;
+        assert_eq!(
+            grid.admits(6445, 4096, true, RanPlan::default()),
+            Some(true)
+        );
+        // A lane restored at 4,096 continues under its own width: the rest of
+        // the body is a merge into the chunk before it.
+        assert_eq!(
+            next_end(4096, body, PrefillWidth::default(), |_| true),
+            Next {
+                end: 6444,
+                merged: true,
+                merge_refused: false
+            }
+        );
+        let merged = RanPlan {
+            chunk: 2048,
+            merged: true,
+        };
+        assert_eq!(grid.admits(6445, body, true, merged), Some(true));
+        assert_eq!(
+            ran_spans(body, merged),
+            spans(body, PrefillWidth::default())
+        );
     }
 
     #[test]
@@ -709,7 +961,11 @@ mod tests {
             }
         );
         let inexact = Grid {
-            chunk: 4,
+            width: PrefillWidth {
+                chunk: 4,
+                pinned: true,
+                coalesce: true,
+            },
             inexact: true,
         };
         assert_eq!(
@@ -741,7 +997,11 @@ mod tests {
             }
         );
         let inexact = Grid {
-            chunk: 4,
+            width: PrefillWidth {
+                chunk: 4,
+                pinned: true,
+                coalesce: true,
+            },
             inexact: true,
         };
         assert_eq!(
@@ -771,9 +1031,12 @@ mod tests {
         let (short, _) = index
             .insert(entry(ids(1..=6), 6, &[4]), now)
             .expect("insert");
-        let (long, _) = index
-            .insert(entry(ids(1..=10), 10, &[4, 8]), now)
-            .expect("insert");
+        // Both checkpoints were produced by this grid's own cold prefill, so
+        // the entry records the plan that ran them; a planless checkpoint at
+        // 8 would read as the pre-recording plan and drop off the grid.
+        let mut long = entry(ids(1..=10), 10, &[4, 8]);
+        long.plans = vec![(4, FOUR), (8, FOUR)];
+        let (long, _) = index.insert(long, now).expect("insert");
         assert_ne!(short, long);
         let prompt = ids(1..=12);
         assert_eq!(
@@ -816,7 +1079,11 @@ mod tests {
         let now = Instant::now();
         let mut tokens = ids(1..=9);
         tokens.extend([50, 51]);
-        let (id, _) = index.insert(entry(tokens, 9, &[8]), now).expect("insert");
+        let mut info = entry(tokens, 9, &[8]);
+        // The grid's own cold prefill produced the checkpoint, so the entry
+        // records the plan that ran it.
+        info.plans = vec![(8, FOUR)];
+        let (id, _) = index.insert(info, now).expect("insert");
         assert_eq!(
             index.lookup(&ids(1..=9), &base(), GRID, now),
             Decision::Hit {
@@ -938,9 +1205,11 @@ mod tests {
             ..config()
         });
         let start = Instant::now();
-        let (old, _) = index
-            .insert(entry(ids(1..=10), 10, &[8]), start)
-            .expect("insert");
+        // The grid's own cold prefill produced the checkpoint, so the entry
+        // records the plan that ran it.
+        let mut old_info = entry(ids(1..=10), 10, &[8]);
+        old_info.plans = vec![(8, FOUR)];
+        let (old, _) = index.insert(old_info, start).expect("insert");
         let later = start + Duration::from_secs(700);
         let (recent, _) = index
             .insert(entry(ids(20..=30), 11, &[8]), later)

@@ -55,15 +55,18 @@ pub enum Tab {
     Metrics,
     /// The server's live settings.
     Settings,
+    /// The fan tool, fan speeds and the Max and Default modes.
+    Fans,
 }
 
 impl Tab {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 6] = [
         Self::Server,
         Self::Models,
         Self::Chat,
         Self::Metrics,
         Self::Settings,
+        Self::Fans,
     ];
 
     const fn label(self) -> &'static str {
@@ -73,6 +76,7 @@ impl Tab {
             Self::Chat => "Chat",
             Self::Metrics => "Metrics",
             Self::Settings => "Settings",
+            Self::Fans => "Fans",
         }
     }
 }
@@ -155,6 +159,7 @@ fn App() -> Element {
                     Tab::Chat => rsx! { views::chat::ChatView {} },
                     Tab::Metrics => rsx! { views::metrics::MetricsView {} },
                     Tab::Settings => rsx! { views::settings::SettingsView {} },
+                    Tab::Fans => rsx! { views::fans::FansView {} },
                 }
             }
         }

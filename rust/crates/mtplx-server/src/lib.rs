@@ -13,21 +13,31 @@ pub mod admin;
 pub mod backend;
 mod banking;
 mod chat;
+mod chat_ui;
+pub mod client_controls;
 mod completions;
 mod decode;
+mod gate;
 mod generate;
+mod guard;
 mod http;
 mod info;
 mod logprobs;
 mod messages;
+pub mod origin;
 mod responses;
 mod retrieval;
+pub mod security;
 pub mod session;
+mod settings_view;
+pub mod thermal;
 mod vision;
 
 pub use admin::{AdminFuture, NoSessionBank, SessionAdmin};
-pub use backend::{Backend, FakeBackend, Script};
+pub use backend::{Backend, FakeBackend, Script, Steered};
 pub use decode::{Delta, DeltaDecoder, Part, TextEnd};
+pub use guard::GuardEnv;
+pub use security::SecurityConfig;
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -36,7 +46,7 @@ use std::time::Instant;
 
 use axum::Router;
 use axum::http::HeaderMap;
-use axum::routing::{get, post};
+use axum::routing::{MethodFilter, get, on, post};
 use mtplx_api::settings::LiveSettings;
 use mtplx_engine::{BankOptions, EngineConfig, EngineHandle, Priority, SamplingParams};
 use mtplx_pack::ChatEncoder;
@@ -69,9 +79,23 @@ pub struct AppState {
     settings: Mutex<LiveSettings>,
     /// What the session admin routes read: no bank until one is set.
     admin: RwLock<Arc<dyn SessionAdmin>>,
+    /// The gate every request passes: the origin policy, the API key and
+    /// the rate limiter, and the browser sign-in's tickets.
+    gate: RwLock<Arc<gate::Gate>>,
     /// Whether the engine keeps a session bank.
     banked: bool,
     sessions: Mutex<banking::Sessions>,
+    /// The environment the client-controls gate reads.
+    controls_env: client_controls::ControlsEnv,
+    /// What the settings record reads from the pack.
+    pack_facts: settings_view::PackFacts,
+    /// What the thinking guard's resolution reads: the operator budget and
+    /// the environment.
+    guard_settings: RwLock<guard::GuardSettings>,
+    /// The guard's markers and bridge, encoded once.
+    guard_encodings: guard::Encodings,
+    /// The fan state the thermal routes and `/health` read.
+    fans: RwLock<Arc<thermal::Fans>>,
     /// The pack's image contract; `None` for a text-only pack.
     vision: Option<vision::Vision>,
 }
@@ -169,10 +193,46 @@ impl AppState {
             telemetry: info::Telemetry::new(pack),
             settings: Mutex::new(LiveSettings::default()),
             admin: RwLock::new(Arc::new(NoSessionBank)),
+            gate: RwLock::new(Arc::new(gate::Gate::new(SecurityConfig::default()))),
             banked,
             sessions: Mutex::new(banking::Sessions::default()),
+            controls_env: client_controls::ControlsEnv::from_env(),
+            pack_facts: settings_view::PackFacts::read(pack),
+            guard_settings: RwLock::new(guard::GuardSettings::default()),
+            guard_encodings: guard::Encodings::default(),
+            fans: RwLock::new(Arc::new(thermal::Fans::from_env())),
             vision: vision::Vision::for_pack(pack),
         }))
+    }
+
+    /// The operator's thinking budget for agent requests
+    /// (`--agent-thinking-budget`): `off` (the default), `auto` (by the
+    /// resolved effort) or a number of tokens.
+    pub fn set_agent_thinking_budget(&self, budget: &str) {
+        budget.clone_into(
+            &mut self
+                .guard_settings
+                .write()
+                .unwrap_or_else(PoisonError::into_inner)
+                .agent_thinking_budget,
+        );
+    }
+
+    /// Read the thinking guard's variables (`MTPLX_THINKING_*`) from `env`
+    /// instead of the process environment.
+    pub fn set_guard_env(&self, env: GuardEnv) {
+        self.guard_settings
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .env = env;
+    }
+
+    /// What the thinking guard's resolution reads now.
+    pub(crate) fn guard_settings(&self) -> guard::GuardSettings {
+        self.guard_settings
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     /// Answer the session admin routes, and the snapshot's session fields,
@@ -180,6 +240,32 @@ impl AppState {
     /// answers of a server without one.
     pub fn set_session_admin(&self, admin: Arc<dyn SessionAdmin>) {
         *self.admin.write().unwrap_or_else(PoisonError::into_inner) = admin;
+    }
+
+    /// The security policy the gate enforces, swapped the way
+    /// [`Self::set_session_admin`] swaps the session admin: a deployment
+    /// sets its API key, rate limit and CORS origins once at startup, and
+    /// tests swap it per case. The rate limiter and the ticket store are
+    /// new with the policy.
+    pub fn set_security(&self, config: SecurityConfig) {
+        *self.gate.write().unwrap_or_else(PoisonError::into_inner) =
+            Arc::new(gate::Gate::new(config));
+    }
+
+    /// The gate, taken out of the lock so an answer can wait.
+    pub(crate) fn gate(&self) -> Arc<gate::Gate> {
+        Arc::clone(&self.gate.read().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// Read and command the fans through `fans` instead of the fan state
+    /// the process environment gives (tests point it at a sandbox).
+    pub fn set_fans(&self, fans: thermal::Fans) {
+        *self.fans.write().unwrap_or_else(PoisonError::into_inner) = Arc::new(fans);
+    }
+
+    /// The fan state, taken out of the lock.
+    pub(crate) fn fans(&self) -> Arc<thermal::Fans> {
+        Arc::clone(&self.fans.read().unwrap_or_else(PoisonError::into_inner))
     }
 
     /// The session admin, taken out of the lock so an answer can wait.
@@ -193,6 +279,29 @@ impl AppState {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
+    }
+
+    /// The `managed_client_controls` policy in force: the live setting,
+    /// else `MTPLX_MANAGED_CLIENT_CONTROLS`, else `auto`.
+    pub(crate) fn managed_client_controls(&self) -> String {
+        client_controls::managed_client_controls(
+            self.live_settings().managed_client_controls.as_deref(),
+            self.controls_env.managed_client_controls.as_deref(),
+        )
+    }
+
+    /// Who owns a request's sampler and thinking controls.
+    pub(crate) fn request_controls(
+        &self,
+        headers: &HeaderMap,
+        metadata: Option<&Value>,
+    ) -> client_controls::RequestControls {
+        client_controls::RequestControls::resolve(
+            headers,
+            metadata,
+            self.live_settings().managed_client_controls.as_deref(),
+            &self.controls_env,
+        )
     }
 
     /// Store a validated settings update; Python's `applied` object.
@@ -244,6 +353,7 @@ fn generation_defaults(pack: &Path) -> SamplingParams {
 /// The routes.
 pub fn router(state: Arc<AppState>) -> Router {
     Router::new()
+        .route("/", get(chat_ui::page).head(chat_ui::head))
         .route("/health", get(info::health))
         .route("/v1/models", get(info::models))
         .route("/v1", get(info::root))
@@ -253,8 +363,10 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/v1/mtplx/metrics/stream", get(info::metrics_stream))
         .route("/v1/mtplx/prefill_history", get(info::prefill_history))
         .route("/v1/mtplx/flight", get(info::flight))
-        .route("/v1/mtplx/thermal/status", get(info::thermal_status))
-        .route("/v1/mtplx/thermal/fan_mode", post(info::fan_mode))
+        .route("/v1/mtplx/thermal/status", get(thermal::status))
+        .route("/mtplx/thermal/status", get(thermal::status))
+        .route("/v1/mtplx/thermal/fan_mode", post(thermal::fan_mode))
+        .route("/mtplx/thermal/fan_mode", post(thermal::fan_mode))
         .route("/v1/mtplx/cancel/{request_id}", post(info::cancel))
         .route(
             "/v1/mtplx/settings",
@@ -263,6 +375,14 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route(
             "/mtplx/settings",
             get(info::settings_get).post(info::settings_post),
+        )
+        .route(
+            security::BROWSER_AUTH_PATH,
+            on(MethodFilter::GET, gate::browser_auth_get).post(gate::browser_auth_post),
+        )
+        .route(
+            security::BROWSER_AUTH_TICKET_PATH,
+            post(gate::browser_auth_ticket),
         )
         .route("/admin/sessions", get(info::admin_sessions))
         .route(
@@ -281,10 +401,24 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/v1/rerank", post(retrieval::rerank))
         .fallback(http::not_found)
         .method_not_allowed_fallback(http::method_not_allowed)
+        // The last layer runs first: the origin policy is outermost, so a
+        // foreign origin is refused before it spends a key check or a
+        // rate-limit slot, and a preflight is answered before the key gate
+        // would 401 it. Both wrap the fallbacks too.
+        .layer(axum::middleware::from_fn_with_state(
+            Arc::clone(&state),
+            gate::auth_rate_limit,
+        ))
+        .layer(axum::middleware::from_fn_with_state(
+            Arc::clone(&state),
+            gate::origin_policy,
+        ))
         .with_state(state)
 }
 
-/// Serve on `listener` until `shutdown` resolves.
+/// Serve on `listener` until `shutdown` resolves. Every request carries
+/// the peer's address as a `ConnectInfo` extension, the rate limiter's
+/// bucket.
 ///
 /// # Errors
 ///
@@ -294,9 +428,12 @@ pub async fn serve(
     state: Arc<AppState>,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> Result<(), Error> {
-    axum::serve(listener, router(state))
-        .with_graceful_shutdown(shutdown)
-        .await?;
+    axum::serve(
+        listener,
+        router(state).into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .with_graceful_shutdown(shutdown)
+    .await?;
     Ok(())
 }
 

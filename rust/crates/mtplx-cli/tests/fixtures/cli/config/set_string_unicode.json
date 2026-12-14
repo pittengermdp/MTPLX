@@ -1,0 +1,14 @@
+{
+  "argv": [
+    "config",
+    "set",
+    "model_dir",
+    "/Users/mod\u00e8le/\ud83d\ude00 dir",
+    "--config",
+    "$TMP/config.toml"
+  ],
+  "config_after": "# MTPLX user configuration\n# the model to serve\nmodel = \"old/Model\"\n# profile comment\nprofile = \"stable\"\nmodel_dir = \"/Users/mod\\u00e8le/\\U0001f600 dir\"\n\n[custom]\nmodel = 'table key stays'\n",
+  "exit_code": 0,
+  "stderr": "",
+  "stdout": "Set model_dir = \"/Users/mod\\u00e8le/\\ud83d\\ude00 dir\" in $TMP/config.toml\n"
+}

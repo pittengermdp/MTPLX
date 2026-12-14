@@ -69,6 +69,17 @@ pub struct Request {
     /// The request's session, for the session bank; `None` leaves the bank
     /// out (no lookup, no commit, no [`Generation::session`]).
     pub session: Option<SessionKey>,
+    /// The request's sampling policy (the thinking-budget guard), asked
+    /// before each sampling point; `None` samples the raw logits, exactly as
+    /// before policies existed.
+    pub policy: Option<Box<dyn crate::TokenPolicy>>,
+    /// Score the prompt instead of generating: the logprob of every prompt
+    /// token after the first and the top `K` alternatives at each position
+    /// (`Some(0)`: the logprobs alone). No token is sent, and the result is
+    /// [`Generation::prompt_scores`]. `max_tokens`, `sampling`, `stop_ids`,
+    /// `logprobs_top_k`, `policy` and `session` are ignored: scoring starts
+    /// from a cold cache and banks nothing.
+    pub score_top_k: Option<usize>,
     /// An image request's preprocessed images, in prompt order (`None`:
     /// text); `prompt` holds each image's pads, one per tower row. The
     /// engine runs the tower (or its row cache) and the lane's forwards
@@ -145,6 +156,10 @@ pub struct EngineStatus {
     /// The most tokens a context may hold.
     #[serde(default)]
     pub context_limit: Option<usize>,
+    /// The width the engine's prefill runs at; `/health` shows it under
+    /// `engine`.
+    #[serde(default)]
+    pub prefill_width: Option<mtplx_bank::spans::PrefillWidth>,
     /// Bytes MLX holds in arrays now.
     #[serde(default)]
     pub mlx_active_bytes: Option<usize>,
@@ -277,7 +292,8 @@ pub struct EngineConfig {
 }
 
 enum Job {
-    Generate(Request),
+    /// Boxed: a request is several times the size of a bank command.
+    Generate(Box<Request>),
     Bank(BankCommand, mpsc::SyncSender<BankWork>),
 }
 
@@ -390,6 +406,7 @@ impl EngineHandle {
             batched_mtp_rounds: 0,
             largest_batch: 0,
             context_limit: None,
+            prefill_width: None,
             mlx_active_bytes: None,
             mlx_peak_bytes: None,
             vision_resident_bytes: None,
@@ -425,12 +442,14 @@ impl EngineHandle {
     /// Fails when the engine thread has exited.
     pub fn submit(&self, request: Request) -> Result<()> {
         update(&self.status, |s| s.queued_requests += 1);
-        self.jobs.send(Job::Generate(request)).map_err(|_| {
-            update(&self.status, |s| {
-                s.queued_requests = s.queued_requests.saturating_sub(1);
-            });
-            Error::Stopped
-        })
+        self.jobs
+            .send(Job::Generate(Box::new(request)))
+            .map_err(|_| {
+                update(&self.status, |s| {
+                    s.queued_requests = s.queued_requests.saturating_sub(1);
+                });
+                Error::Stopped
+            })
     }
 
     /// Run `command` against the engine's session bank, between its scheduler
@@ -564,6 +583,7 @@ fn run(
         s.state = EngineState::Ready;
         s.load_seconds = Some(load_seconds);
         s.context_limit = Some(engine.context_limit());
+        s.prefill_width = Some(engine.prefill_width());
         s.mtp_depth = (config.mtp_depth > 0).then_some(config.mtp_depth);
         s.block_width = (config.block_width > 0).then_some(config.block_width);
     });
@@ -838,7 +858,7 @@ impl<'a> Serving<'a> {
                 self.next_id += 1;
                 self.policy
                     .submit(id, request.priority, request.prompt.len(), self.now());
-                self.waiting.insert(id, request);
+                self.waiting.insert(id, *request);
             }
             Job::Bank(command, reply) => {
                 let work = self.bank_command(command);
@@ -906,6 +926,13 @@ impl<'a> Serving<'a> {
             Action::Decode(ids) => {
                 let _span = tracing::debug_span!("engine.decode", lanes = ids.len()).entered();
                 let started = Instant::now();
+                // Each policy answers for its lane's next position first, so
+                // a lane whose next position is overlaid runs its round alone.
+                for id in &ids {
+                    if let Some(running) = self.running.get_mut(id) {
+                        running.lane.steer_next();
+                    }
+                }
                 let one_token = self.batch_of(&ids, Lane::batchable);
                 let mtp = self.batch_of(&ids, Lane::mtp_batchable);
                 if !one_token.is_empty() {
@@ -973,7 +1000,7 @@ impl<'a> Serving<'a> {
                 .stop_ids
                 .take()
                 .unwrap_or_else(|| self.engine.stop_ids().clone());
-            let mode = self.mode(request.sampling, request.logprobs_top_k.is_some());
+            let mode = self.mode(&request);
             let vision = request
                 .vision
                 .take()
@@ -986,8 +1013,13 @@ impl<'a> Serving<'a> {
             // The bank keys prompts by their token ids, which every image pad
             // shares: an image request leaves it out.
             let image = !matches!(vision, Ok(None));
-            let session = request.session.take().filter(|_| !image);
-            let (banking, session) = self.bank_lookup(&request.prompt, session, &mode);
+            let (banking, session) = if request.score_top_k.is_some() {
+                (Banking::default(), None)
+            } else {
+                let session = request.session.take().filter(|_| !image);
+                self.bank_lookup(&request.prompt, session, &mode)
+            };
+            let policy = request.policy.take();
             let started = vision
                 .and_then(|vision| {
                     self.engine
@@ -1001,7 +1033,10 @@ impl<'a> Serving<'a> {
                         )
                         .and_then(|lane| lane.with_vision(vision))
                 })
-                .map(|lane| lane.with_first_logprobs(request.logprobs_top_k));
+                .map(|lane| {
+                    lane.with_first_logprobs(request.logprobs_top_k)
+                        .with_policy(policy)
+                });
             match started {
                 Ok(lane) => {
                     self.running.insert(
@@ -1057,6 +1092,8 @@ impl<'a> Serving<'a> {
             LaneMode::OneToken(_) => Needs::Trunk,
             LaneMode::Mtp(_) => Needs::Head,
             LaneMode::Block(_) => Needs::Ring,
+            // Scoring starts cold and banks nothing.
+            LaneMode::Score(_) => return (Banking::default(), None),
         };
         let inexact = bank.inexact_for(&key);
         let (restore, outcome) = bank.lookup(self.engine, prompt, &key, needs);
@@ -1075,10 +1112,15 @@ impl<'a> Serving<'a> {
         )
     }
 
-    /// Greedy requests draft with the loaded drafter; sampled ones, and any
+    /// A scoring request scores; greedy requests draft with the loaded
+    /// drafter (a sampling policy caps their drafts); sampled ones, and any
     /// that asked for logprobs, decode one token at a time.
-    fn mode(&self, sampling: SamplingParams, logprobs: bool) -> LaneMode {
-        let sampler = Sampler::new(sampling);
+    fn mode(&self, request: &Request) -> LaneMode {
+        if let Some(top_k) = request.score_top_k {
+            return LaneMode::Score(top_k);
+        }
+        let sampler = Sampler::new(request.sampling);
+        let logprobs = request.logprobs_top_k.is_some();
         if sampler.is_greedy() && !logprobs {
             if self.config.block_width > 0 && self.engine.block_size().is_some() {
                 return LaneMode::Block(self.config.block_width);
@@ -1317,6 +1359,7 @@ fn cancelled_before_start() -> Generation {
         speculation: None,
         first_token_logprobs: None,
         session: None,
+        prompt_scores: None,
     }
 }
 

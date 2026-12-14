@@ -1,0 +1,14 @@
+{
+  "argv": [
+    "config",
+    "set",
+    "context_window",
+    "4096",
+    "--config",
+    "$TMP/config.toml"
+  ],
+  "config_after": "# keep me\nmodel_dirs = [\n  \"/one\",  # first\n  \"/two\",\n]\nnote = \"\"\"\ntwo\nlines\"\"\"\ncontext_window = 4096\n\n[[array_table]]\nx = 1\n",
+  "exit_code": 0,
+  "stderr": "",
+  "stdout": "Set context_window = 4096 in $TMP/config.toml\n"
+}

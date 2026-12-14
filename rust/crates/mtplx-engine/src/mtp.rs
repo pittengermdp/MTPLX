@@ -22,6 +22,9 @@ use mtplx_qwen4::{Cache, MtpCache};
 
 use crate::{Engine, Error, GenerateOptions, Generation, LaneMode, Result};
 
+#[cfg(test)]
+mod class_timing;
+
 /// What the speculation of one generation did (`GenerationStats` fields).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct SpecStats {
@@ -235,9 +238,13 @@ impl Engine {
     }
 
     /// Draft `k` tokens after `primary` with the head, each depth reading
-    /// the head's own output of the depth before, and wait for them.
+    /// the head's own output of the depth before, and wait for them. At
+    /// `k == 0` the head still gets its row of the round
+    /// ([`Engine::head_row`]).
     pub(crate) fn draft(&self, primary: i64, k: usize, state: &mut RoundState) -> Result<Vec<i64>> {
         if k == 0 {
+            self.head_row(primary, state)?;
+            eval(state.mtp_cache.arrays())?;
             return Ok(Vec::new());
         }
         let mut chain_hidden = state.hidden.clone();
@@ -256,6 +263,22 @@ impl Engine {
         }
         eval(draft_arrays.iter().chain(state.mtp_cache.arrays()))?;
         Ok(draft_arrays.iter().flat_map(host_ids).collect())
+    }
+
+    /// The head's authoritative row of a round that drafts nothing: the row
+    /// over (`state.hidden`, `primary`) that a drafting round's first depth
+    /// writes, without its logits. Without it the head's history would skip
+    /// that position, and its offset would fall one more row behind the
+    /// trunk's after each such round (at the context's end, or before a
+    /// position a policy overlays).
+    pub(crate) fn head_row(&self, primary: i64, state: &mut RoundState) -> Result<()> {
+        self.model.mtp_forward(
+            &state.hidden,
+            &id_array(&[primary])?,
+            &mut state.mtp_cache,
+            false,
+        )?;
+        Ok(())
     }
 
     /// Run the trunk once over `primary` and `drafts`, capturing what a

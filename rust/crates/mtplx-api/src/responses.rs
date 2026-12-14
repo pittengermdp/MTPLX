@@ -1311,6 +1311,7 @@ pub fn translate(body: &Value) -> Result<Conversion, ApiError> {
         ));
     };
     check_types(body)?;
+    crate::compute_mode::check_fields(crate::compute_mode::SERVED, body)?;
     let checked = check_request(body)?;
     let present = |key: &str| body.get(key).filter(|v| !v.is_null());
     let base_tools: Vec<Value> = present("tools")

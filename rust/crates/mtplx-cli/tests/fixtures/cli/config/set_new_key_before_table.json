@@ -1,0 +1,14 @@
+{
+  "argv": [
+    "config",
+    "set",
+    "top_p",
+    "0.9",
+    "--config",
+    "$TMP/config.toml"
+  ],
+  "config_after": "a = 1\ntop_p = 0.9\n\n\n[t]\nb = 2\n",
+  "exit_code": 0,
+  "stderr": "",
+  "stdout": "Set top_p = 0.9 in $TMP/config.toml\n"
+}

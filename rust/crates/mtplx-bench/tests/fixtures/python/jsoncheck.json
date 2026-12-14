@@ -1,0 +1,409 @@
+{
+ "cases": [
+  {
+   "text": "",
+   "passed": false,
+   "detail": "Expecting value: line 1 column 1 (char 0)"
+  },
+  {
+   "text": " ",
+   "passed": false,
+   "detail": "Expecting value: line 1 column 2 (char 1)"
+  },
+  {
+   "text": "{}",
+   "passed": true,
+   "detail": ""
+  },
+  {
+   "text": "[]",
+   "passed": true,
+   "detail": ""
+  },
+  {
+   "text": "{\"a\": 1}",
+   "passed": true,
+   "detail": ""
+  },
+  {
+   "text": "{\"a\": 1,}",
+   "passed": false,
+   "detail": "Illegal trailing comma before end of object: line 1 column 8 (char 7)"
+  },
+  {
+   "text": "[1,2,]",
+   "passed": false,
+   "detail": "Illegal trailing comma before end of array: line 1 column 5 (char 4)"
+  },
+  {
+   "text": "[1,]",
+   "passed": false,
+   "detail": "Illegal trailing comma before end of array: line 1 column 3 (char 2)"
+  },
+  {
+   "text": "{'a': 1}",
+   "passed": false,
+   "detail": "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)"
+  },
+  {
+   "text": "{\"a\" 1}",
+   "passed": false,
+   "detail": "Expecting ':' delimiter: line 1 column 6 (char 5)"
+  },
+  {
+   "text": "{\"a\": 1 \"b\": 2}",
+   "passed": false,
+   "detail": "Expecting ',' delimiter: line 1 column 9 (char 8)"
+  },
+  {
+   "text": "[1 2]",
+   "passed": false,
+   "detail": "Expecting ',' delimiter: line 1 column 4 (char 3)"
+  },
+  {
+   "text": "\"abc",
+   "passed": false,
+   "detail": "Unterminated string starting at: line 1 column 1 (char 0)"
+  },
+  {
+   "text": "\"a\\qb\"",
+   "passed": false,
+   "detail": "Invalid \\escape: line 1 column 3 (char 2)"
+  },
+  {
+   "text": "\"\\u12G4\"",
+   "passed": false,
+   "detail": "Invalid \\uXXXX escape: line 1 column 3 (char 2)"
+  },
+  {
+   "text": "\"tab\there\"",
+   "passed": false,
+   "detail": "Invalid control character at: line 1 column 5 (char 4)"
+  },
+  {
+   "text": "\"delok\"",
+   "passed": true,
+   "detail": ""
+  },
+  {
+   "text": "NaN",
+   "passed": true,
+   "detail": ""
+  },
+  {
+   "text": "Infinity",
+   "passed": true,
+   "detail": ""
+  },
+  {
+   "text": "-Infinity",
+   "passed": true,
+   "detail": ""
+  },
+  {
+   "text": "-",
+   "passed": false,
+   "detail": "Expecting value: line 1 column 1 (char 0)"
+  },
+  {
+   "text": "01",
+   "passed": false,
+   "detail": "Extra data: line 1 column 2 (char 1)"
+  },
+  {
+   "text": "1.",
+   "passed": false,
+   "detail": "Extra data: line 1 column 2 (char 1)"
+  },
+  {
+   "text": ".5",
+   "passed": false,
+   "detail": "Expecting value: line 1 column 1 (char 0)"
+  },
+  {
+   "text": "1e",
+   "passed": false,
+   "detail": "Extra data: line 1 column 2 (char 1)"
+  },
+  {
+   "text": "1e5",
+   "passed": true,
+   "detail": ""
+  },
+  {
+   "text": "-0",
+   "passed": true,
+   "detail": ""
+  },
+  {
+   "text": "-0.0e-0",
+   "passed": true,
+   "detail": ""
+  },
+  {
+   "text": "true",
+   "passed": true,
+   "detail": ""
+  },
+  {
+   "text": "tru",
+   "passed": false,
+   "detail": "Expecting value: line 1 column 1 (char 0)"
+  },
+  {
+   "text": "nul",
+   "passed": false,
+   "detail": "Expecting value: line 1 column 1 (char 0)"
+  },
+  {
+   "text": "fals",
+   "passed": false,
+   "detail": "Expecting value: line 1 column 1 (char 0)"
+  },
+  {
+   "text": "{\"a\":[1,{\"b\":}]}",
+   "passed": false,
+   "detail": "Expecting value: line 1 column 14 (char 13)"
+  },
+  {
+   "text": "[1]x",
+   "passed": false,
+   "detail": "Extra data: line 1 column 4 (char 3)"
+  },
+  {
+   "text": "﻿{}",
+   "passed": false,
+   "detail": "Unexpected UTF-8 BOM (decode using utf-8-sig): line 1 column 1 (char 0)"
+  },
+  {
+   "text": "{\"a\": \"\\ud800\"}",
+   "passed": true,
+   "detail": ""
+  },
+  {
+   "text": "{\n  \"a\": 1,\n  \"b\": \n}",
+   "passed": false,
+   "detail": "Expecting value: line 4 column 1 (char 20)"
+  },
+  {
+   "text": "{\"a\":1}\n\n{\"b\":2}",
+   "passed": false,
+   "detail": "Extra data: line 3 column 1 (char 9)"
+  },
+  {
+   "text": "\"é\" x",
+   "passed": false,
+   "detail": "Extra data: line 1 column 5 (char 4)"
+  },
+  {
+   "text": "[",
+   "passed": false,
+   "detail": "Expecting value: line 1 column 2 (char 1)"
+  },
+  {
+   "text": "{",
+   "passed": false,
+   "detail": "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)"
+  },
+  {
+   "text": "{\"a\"",
+   "passed": false,
+   "detail": "Expecting ':' delimiter: line 1 column 5 (char 4)"
+  },
+  {
+   "text": "{\"a\":",
+   "passed": false,
+   "detail": "Expecting value: line 1 column 6 (char 5)"
+  },
+  {
+   "text": "{\"a\":1",
+   "passed": false,
+   "detail": "Expecting ',' delimiter: line 1 column 7 (char 6)"
+  },
+  {
+   "text": "[1,",
+   "passed": false,
+   "detail": "Expecting value: line 1 column 4 (char 3)"
+  },
+  {
+   "text": "\"\\",
+   "passed": false,
+   "detail": "Unterminated string starting at: line 1 column 1 (char 0)"
+  },
+  {
+   "text": "\"\\u00",
+   "passed": false,
+   "detail": "Invalid \\uXXXX escape: line 1 column 3 (char 2)"
+  },
+  {
+   "text": " [1] ",
+   "passed": true,
+   "detail": ""
+  },
+  {
+   "text": "1 2",
+   "passed": false,
+   "detail": "Extra data: line 1 column 3 (char 2)"
+  },
+  {
+   "text": "{\"a\":1}garbage",
+   "passed": false,
+   "detail": "Extra data: line 1 column 8 (char 7)"
+  },
+  {
+   "text": "[-]",
+   "passed": false,
+   "detail": "Expecting value: line 1 column 2 (char 1)"
+  },
+  {
+   "text": "[--1]",
+   "passed": false,
+   "detail": "Expecting value: line 1 column 2 (char 1)"
+  },
+  {
+   "text": "[1e+]",
+   "passed": false,
+   "detail": "Expecting ',' delimiter: line 1 column 3 (char 2)"
+  },
+  {
+   "text": "[0x10]",
+   "passed": false,
+   "detail": "Expecting ',' delimiter: line 1 column 3 (char 2)"
+  },
+  {
+   "text": "[+1]",
+   "passed": false,
+   "detail": "Expecting value: line 1 column 2 (char 1)"
+  },
+  {
+   "text": "{\"a\": tRue}",
+   "passed": false,
+   "detail": "Expecting value: line 1 column 7 (char 6)"
+  },
+  {
+   "text": "[\"a\\/b\"]",
+   "passed": true,
+   "detail": ""
+  },
+  {
+   "text": "\"\\x\"",
+   "passed": false,
+   "detail": "Invalid \\escape: line 1 column 2 (char 1)"
+  },
+  {
+   "text": "[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]",
+   "passed": true,
+   "detail": ""
+  },
+  {
+   "text": "{\"a\": 1, }",
+   "passed": false,
+   "detail": "Illegal trailing comma before end of object: line 1 column 8 (char 7)"
+  },
+  {
+   "text": "{,}",
+   "passed": false,
+   "detail": "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)"
+  },
+  {
+   "text": "[,1]",
+   "passed": false,
+   "detail": "Expecting value: line 1 column 2 (char 1)"
+  },
+  {
+   "text": "{\"a\":1,,\"b\":2}",
+   "passed": false,
+   "detail": "Expecting property name enclosed in double quotes: line 1 column 8 (char 7)"
+  },
+  {
+   "text": "{\"a\":1 , \"b\" : [ 1 , 2 ] }",
+   "passed": true,
+   "detail": ""
+  },
+  {
+   "text": "{\"é\": \"ü\", \"x\": \"\\u00e9\"}",
+   "passed": true,
+   "detail": ""
+  },
+  {
+   "text": "\"\\ud83d\\ude00\"",
+   "passed": true,
+   "detail": ""
+  },
+  {
+   "text": "\n\n  x",
+   "passed": false,
+   "detail": "Expecting value: line 3 column 3 (char 4)"
+  },
+  {
+   "text": "é",
+   "passed": false,
+   "detail": "Expecting value: line 1 column 1 (char 0)"
+  },
+  {
+   "text": "{\"a\": 1}\n",
+   "passed": true,
+   "detail": ""
+  },
+  {
+   "text": "{\"name\": \"search\", \"arguments\": {\"query\": \"mlx\"}}",
+   "passed": true,
+   "detail": ""
+  },
+  {
+   "text": "nan",
+   "passed": false,
+   "detail": "Expecting value: line 1 column 1 (char 0)"
+  },
+  {
+   "text": "inf",
+   "passed": false,
+   "detail": "Expecting value: line 1 column 1 (char 0)"
+  },
+  {
+   "text": "-NaN",
+   "passed": false,
+   "detail": "Expecting value: line 1 column 1 (char 0)"
+  },
+  {
+   "text": "Infinityx",
+   "passed": false,
+   "detail": "Extra data: line 1 column 9 (char 8)"
+  },
+  {
+   "text": "1.5E+3",
+   "passed": true,
+   "detail": ""
+  },
+  {
+   "text": "1e-",
+   "passed": false,
+   "detail": "Extra data: line 1 column 2 (char 1)"
+  },
+  {
+   "text": "2.",
+   "passed": false,
+   "detail": "Extra data: line 1 column 2 (char 1)"
+  },
+  {
+   "text": "-",
+   "passed": false,
+   "detail": "Expecting value: line 1 column 1 (char 0)"
+  },
+  {
+   "text": "[1.0e]",
+   "passed": false,
+   "detail": "Expecting ',' delimiter: line 1 column 5 (char 4)"
+  },
+  {
+   "text": "\"multi\nline\"",
+   "passed": false,
+   "detail": "Invalid control character at: line 1 column 7 (char 6)"
+  },
+  {
+   "text": "{\"a\":\n\n\n  }",
+   "passed": false,
+   "detail": "Expecting value: line 4 column 3 (char 10)"
+  }
+ ]
+}

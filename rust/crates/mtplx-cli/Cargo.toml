@@ -14,21 +14,34 @@ path = "src/main.rs"
 
 [dependencies]
 anyhow.workspace = true
-clap.workspace = true
+# `env`: `--endpoint` falls back to `HF_ENDPOINT`, as Python's Hub client.
+clap = { workspace = true, features = ["env"] }
 dhat = { workspace = true, optional = true }
+libc = "0.2"
 mlx-sys.workspace = true
+mtplx-bank = { path = "../mtplx-bank" }
 mtplx-engine.workspace = true
+mtplx-forge.workspace = true
 mtplx-mlx.workspace = true
 mtplx-models.workspace = true
 mtplx-api.workspace = true
+mtplx-bench.workspace = true
 mtplx-pack.workspace = true
 mtplx-qwen4.workspace = true
 mtplx-server.workspace = true
+mtplx-thermal.workspace = true
+regex.workspace = true
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
+toml_edit.workspace = true
 tracing-subscriber.workspace = true
+
+[dev-dependencies]
+axum.workspace = true
+futures-util.workspace = true
+tempfile = "3.27"
 
 [features]
 # Heap profiling with dhat-rs (plan section 7): a dhat global allocator and

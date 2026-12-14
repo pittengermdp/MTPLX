@@ -144,6 +144,53 @@ pub fn completion(
     Value::Object(body)
 }
 
+/// The figures that close a scored prompt's body.
+#[derive(Debug, Clone, Copy)]
+pub struct ScoringTotals {
+    /// The prompt's tokens.
+    pub prompt_tokens: usize,
+    /// Positions scored: every prompt token but the last.
+    pub scored_positions: usize,
+    /// Alternatives asked for at each position.
+    pub top_k: usize,
+    /// Rows per scoring forward.
+    pub chunk_rows: usize,
+    /// Seconds of the forwards and reductions.
+    pub seconds: f64,
+}
+
+/// `/v1/completions` prompt scoring's body, as `_prompt_scoring_response`
+/// builds it: the echoed `text` with its `logprobs`, finished `length`, the
+/// prompt-only `usage` and the scoring `mtplx_stats`; no `timings`.
+#[must_use]
+pub fn prompt_scoring_body(
+    meta: &ChatMeta,
+    text: &str,
+    logprobs: Value,
+    totals: &ScoringTotals,
+) -> Value {
+    let mut choice = choice("text", json!(text), Some("length"));
+    choice.insert("logprobs".into(), logprobs);
+    let mut body = envelope(meta, "text_completion", choice);
+    let n = totals.prompt_tokens;
+    body.insert(
+        "usage".into(),
+        json!({"prompt_tokens": n, "completion_tokens": 0, "total_tokens": n}),
+    );
+    body.insert(
+        "mtplx_stats".into(),
+        json!({
+            "mode": "prompt_scoring",
+            "prefill_chunk_tokens": totals.chunk_rows,
+            "prompt_tokens": n,
+            "scored_positions": totals.scored_positions,
+            "top_k": totals.top_k,
+            "prompt_eval_time_s": totals.seconds,
+        }),
+    );
+    Value::Object(body)
+}
+
 /// A streamed `text_completion` chunk with new text.
 #[must_use]
 pub fn completion_chunk(meta: &ChatMeta, text: &str) -> Value {
@@ -171,8 +218,8 @@ mod tests {
     use serde_json::json;
 
     use super::{
-        Totals, chat_completion, chat_final_chunk, chat_role_chunk, completion_chunk,
-        tool_call_start_delta,
+        ScoringTotals, Totals, chat_completion, chat_final_chunk, chat_role_chunk,
+        completion_chunk, prompt_scoring_body, tool_call_start_delta,
     };
     use crate::ChatMeta;
 
@@ -216,6 +263,24 @@ mod tests {
         assert_eq!(
             serde_json::to_string(&tool_call_start_delta(0, "call_1", "f")).unwrap(),
             r#"{"tool_calls":[{"index":0,"function":{"name":"f","arguments":""},"id":"call_1","type":"function"}]}"#
+        );
+    }
+
+    /// Python's scoring body, key for key: no `timings`, no
+    /// `system_fingerprint`, the prompt-only usage.
+    #[test]
+    fn a_scored_prompt_answers_in_pythons_key_order() {
+        let totals = ScoringTotals {
+            prompt_tokens: 3,
+            scored_positions: 2,
+            top_k: 1,
+            chunk_rows: 256,
+            seconds: 0.042,
+        };
+        let body = prompt_scoring_body(&meta(), "a b", json!({"tokens": []}), &totals);
+        assert_eq!(
+            serde_json::to_string(&body).expect("JSON"),
+            r#"{"id":"chatcmpl-1","object":"text_completion","created":7,"model":"m","choices":[{"index":0,"text":"a b","finish_reason":"length","logprobs":{"tokens":[]}}],"usage":{"prompt_tokens":3,"completion_tokens":0,"total_tokens":3},"mtplx_stats":{"mode":"prompt_scoring","prefill_chunk_tokens":256,"prompt_tokens":3,"scored_positions":2,"top_k":1,"prompt_eval_time_s":0.042}}"#
         );
     }
 }

@@ -1,0 +1,1775 @@
+{
+ "python_commit": "044e5bd5ade680ee7e77afb1ba3d88083cc2a12d",
+ "parse": [
+  {
+   "value": null,
+   "mode": "lossless"
+  },
+  {
+   "value": true,
+   "mode": "smode_std"
+  },
+  {
+   "value": false,
+   "mode": "lossless"
+  },
+  {
+   "value": "",
+   "mode": "lossless"
+  },
+  {
+   "value": 0,
+   "mode": "lossless"
+  },
+  {
+   "value": 1,
+   "mode": "smode_std"
+  },
+  {
+   "value": 2,
+   "mode": "smode_extreme"
+  },
+  {
+   "value": 3,
+   "error": "3 is not a valid ComputeMode"
+  },
+  {
+   "value": -1,
+   "error": "-1 is not a valid ComputeMode"
+  },
+  {
+   "value": 0.0,
+   "error": "unknown ComputeMode: 0.0"
+  },
+  {
+   "value": 1.0,
+   "error": "unknown ComputeMode: 1.0"
+  },
+  {
+   "value": 1e+20,
+   "error": "unknown ComputeMode: 1e+20"
+  },
+  {
+   "value": "lossless",
+   "mode": "lossless"
+  },
+  {
+   "value": "off",
+   "mode": "lossless"
+  },
+  {
+   "value": "exact",
+   "mode": "lossless"
+  },
+  {
+   "value": "LOSSLESS",
+   "mode": "lossless"
+  },
+  {
+   "value": " Exact ",
+   "mode": "lossless"
+  },
+  {
+   "value": "smode_std",
+   "mode": "smode_std"
+  },
+  {
+   "value": "smode-standard",
+   "mode": "smode_std"
+  },
+  {
+   "value": "standard",
+   "mode": "smode_std"
+  },
+  {
+   "value": "std",
+   "mode": "smode_std"
+  },
+  {
+   "value": "s_mode",
+   "mode": "smode_std"
+  },
+  {
+   "value": "S-Mode",
+   "mode": "smode_std"
+  },
+  {
+   "value": "smode",
+   "mode": "smode_std"
+  },
+  {
+   "value": "shit_mode",
+   "mode": "smode_std"
+  },
+  {
+   "value": "shitmode",
+   "mode": "smode_std"
+  },
+  {
+   "value": "smode_extreme",
+   "mode": "smode_extreme"
+  },
+  {
+   "value": "Extreme",
+   "mode": "smode_extreme"
+  },
+  {
+   "value": "smode-extreme",
+   "mode": "smode_extreme"
+  },
+  {
+   "value": "smode_std ",
+   "mode": "smode_std"
+  },
+  {
+   "value": "bogus",
+   "error": "unknown ComputeMode: 'bogus'"
+  },
+  {
+   "value": "  ",
+   "error": "unknown ComputeMode: '  '"
+  },
+  {
+   "value": "s mode",
+   "error": "unknown ComputeMode: 's mode'"
+  },
+  {
+   "value": "it's",
+   "error": "unknown ComputeMode: \"it's\""
+  },
+  {
+   "value": "café",
+   "error": "unknown ComputeMode: 'café'"
+  },
+  {
+   "value": "tab\there",
+   "error": "unknown ComputeMode: 'tab\\there'"
+  },
+  {
+   "value": [],
+   "error": "unknown ComputeMode: []"
+  },
+  {
+   "value": [
+    1
+   ],
+   "error": "unknown ComputeMode: [1]"
+  },
+  {
+   "value": {},
+   "error": "unknown ComputeMode: {}"
+  },
+  {
+   "value": {
+    "a": 1
+   },
+   "error": "unknown ComputeMode: {'a': 1}"
+  },
+  {
+   "value": {
+    "mode": "extreme",
+    "n": [
+     1.5,
+     null,
+     true
+    ]
+   },
+   "error": "unknown ComputeMode: {'mode': 'extreme', 'n': [1.5, None, True]}"
+  }
+ ],
+ "requests": [
+  {
+   "loaded": "lossless",
+   "body": {},
+   "status": 200,
+   "stderr": []
+  },
+  {
+   "loaded": "lossless",
+   "body": {
+    "compute_mode": null
+   },
+   "status": 200,
+   "stderr": []
+  },
+  {
+   "loaded": "lossless",
+   "body": {
+    "compute_mode": "lossless"
+   },
+   "status": 200,
+   "stderr": [
+    "[mtplx] warning: ignoring redundant per-request 'compute_mode=lossless' (compute_mode is immutable at load: lossless)"
+   ]
+  },
+  {
+   "loaded": "lossless",
+   "body": {
+    "compute_mode": ""
+   },
+   "status": 200,
+   "stderr": [
+    "[mtplx] warning: ignoring redundant per-request 'compute_mode=lossless' (compute_mode is immutable at load: lossless)"
+   ]
+  },
+  {
+   "loaded": "lossless",
+   "body": {
+    "compute_mode": 0
+   },
+   "status": 200,
+   "stderr": [
+    "[mtplx] warning: ignoring redundant per-request 'compute_mode=lossless' (compute_mode is immutable at load: lossless)"
+   ]
+  },
+  {
+   "loaded": "lossless",
+   "body": {
+    "s_mode": false
+   },
+   "status": 200,
+   "stderr": [
+    "[mtplx] warning: ignoring redundant per-request 's_mode=lossless' (compute_mode is immutable at load: lossless)"
+   ]
+  },
+  {
+   "loaded": "lossless",
+   "body": {
+    "s_mode": true
+   },
+   "status": 400,
+   "response": {
+    "error": {
+     "message": "compute_mode is immutable for the lifetime of this server load (loaded=lossless, requested=smode_std). Cannot mutate compute mode per-request on shared weights; restart the server with --s-mode / --s-mode=extreme (or without --s-mode for lossless).",
+     "type": "invalid_request_error",
+     "code": "compute_mode_immutable",
+     "param": null,
+     "detail": {
+      "error": "compute_mode_immutable",
+      "code": "compute_mode_immutable",
+      "field": "s_mode",
+      "loaded_compute_mode": "lossless",
+      "requested_compute_mode": "smode_std",
+      "message": "compute_mode is immutable for the lifetime of this server load (loaded=lossless, requested=smode_std). Cannot mutate compute mode per-request on shared weights; restart the server with --s-mode / --s-mode=extreme (or without --s-mode for lossless)."
+     }
+    }
+   },
+   "stderr": []
+  },
+  {
+   "loaded": "lossless",
+   "body": {
+    "smode": "extreme"
+   },
+   "status": 400,
+   "response": {
+    "error": {
+     "message": "compute_mode is immutable for the lifetime of this server load (loaded=lossless, requested=smode_extreme). Cannot mutate compute mode per-request on shared weights; restart the server with --s-mode / --s-mode=extreme (or without --s-mode for lossless).",
+     "type": "invalid_request_error",
+     "code": "compute_mode_immutable",
+     "param": null,
+     "detail": {
+      "error": "compute_mode_immutable",
+      "code": "compute_mode_immutable",
+      "field": "smode",
+      "loaded_compute_mode": "lossless",
+      "requested_compute_mode": "smode_extreme",
+      "message": "compute_mode is immutable for the lifetime of this server load (loaded=lossless, requested=smode_extreme). Cannot mutate compute mode per-request on shared weights; restart the server with --s-mode / --s-mode=extreme (or without --s-mode for lossless)."
+     }
+    }
+   },
+   "stderr": []
+  },
+  {
+   "loaded": "lossless",
+   "body": {
+    "shit_mode": "std"
+   },
+   "status": 400,
+   "response": {
+    "error": {
+     "message": "compute_mode is immutable for the lifetime of this server load (loaded=lossless, requested=smode_std). Cannot mutate compute mode per-request on shared weights; restart the server with --s-mode / --s-mode=extreme (or without --s-mode for lossless).",
+     "type": "invalid_request_error",
+     "code": "compute_mode_immutable",
+     "param": null,
+     "detail": {
+      "error": "compute_mode_immutable",
+      "code": "compute_mode_immutable",
+      "field": "shit_mode",
+      "loaded_compute_mode": "lossless",
+      "requested_compute_mode": "smode_std",
+      "message": "compute_mode is immutable for the lifetime of this server load (loaded=lossless, requested=smode_std). Cannot mutate compute mode per-request on shared weights; restart the server with --s-mode / --s-mode=extreme (or without --s-mode for lossless)."
+     }
+    }
+   },
+   "stderr": []
+  },
+  {
+   "loaded": "lossless",
+   "body": {
+    "shitmode": 1
+   },
+   "status": 400,
+   "response": {
+    "error": {
+     "message": "compute_mode is immutable for the lifetime of this server load (loaded=lossless, requested=smode_std). Cannot mutate compute mode per-request on shared weights; restart the server with --s-mode / --s-mode=extreme (or without --s-mode for lossless).",
+     "type": "invalid_request_error",
+     "code": "compute_mode_immutable",
+     "param": null,
+     "detail": {
+      "error": "compute_mode_immutable",
+      "code": "compute_mode_immutable",
+      "field": "shitmode",
+      "loaded_compute_mode": "lossless",
+      "requested_compute_mode": "smode_std",
+      "message": "compute_mode is immutable for the lifetime of this server load (loaded=lossless, requested=smode_std). Cannot mutate compute mode per-request on shared weights; restart the server with --s-mode / --s-mode=extreme (or without --s-mode for lossless)."
+     }
+    }
+   },
+   "stderr": []
+  },
+  {
+   "loaded": "lossless",
+   "body": {
+    "compute_mode": "smode_std"
+   },
+   "status": 400,
+   "response": {
+    "error": {
+     "message": "compute_mode is immutable for the lifetime of this server load (loaded=lossless, requested=smode_std). Cannot mutate compute mode per-request on shared weights; restart the server with --s-mode / --s-mode=extreme (or without --s-mode for lossless).",
+     "type": "invalid_request_error",
+     "code": "compute_mode_immutable",
+     "param": null,
+     "detail": {
+      "error": "compute_mode_immutable",
+      "code": "compute_mode_immutable",
+      "field": "compute_mode",
+      "loaded_compute_mode": "lossless",
+      "requested_compute_mode": "smode_std",
+      "message": "compute_mode is immutable for the lifetime of this server load (loaded=lossless, requested=smode_std). Cannot mutate compute mode per-request on shared weights; restart the server with --s-mode / --s-mode=extreme (or without --s-mode for lossless)."
+     }
+    }
+   },
+   "stderr": []
+  },
+  {
+   "loaded": "lossless",
+   "body": {
+    "compute_mode": "smode_extreme"
+   },
+   "status": 400,
+   "response": {
+    "error": {
+     "message": "compute_mode is immutable for the lifetime of this server load (loaded=lossless, requested=smode_extreme). Cannot mutate compute mode per-request on shared weights; restart the server with --s-mode / --s-mode=extreme (or without --s-mode for lossless).",
+     "type": "invalid_request_error",
+     "code": "compute_mode_immutable",
+     "param": null,
+     "detail": {
+      "error": "compute_mode_immutable",
+      "code": "compute_mode_immutable",
+      "field": "compute_mode",
+      "loaded_compute_mode": "lossless",
+      "requested_compute_mode": "smode_extreme",
+      "message": "compute_mode is immutable for the lifetime of this server load (loaded=lossless, requested=smode_extreme). Cannot mutate compute mode per-request on shared weights; restart the server with --s-mode / --s-mode=extreme (or without --s-mode for lossless)."
+     }
+    }
+   },
+   "stderr": []
+  },
+  {
+   "loaded": "lossless",
+   "body": {
+    "compute_mode": "bogus"
+   },
+   "status": 400,
+   "response": {
+    "error": {
+     "message": "unknown ComputeMode: 'bogus'",
+     "type": "invalid_request_error",
+     "code": "invalid_compute_mode",
+     "param": null,
+     "detail": {
+      "error": "invalid_compute_mode",
+      "code": "invalid_compute_mode",
+      "field": "compute_mode",
+      "message": "unknown ComputeMode: 'bogus'"
+     }
+    }
+   },
+   "stderr": []
+  },
+  {
+   "loaded": "lossless",
+   "body": {
+    "compute_mode": 7
+   },
+   "status": 400,
+   "response": {
+    "error": {
+     "message": "7 is not a valid ComputeMode",
+     "type": "invalid_request_error",
+     "code": "invalid_compute_mode",
+     "param": null,
+     "detail": {
+      "error": "invalid_compute_mode",
+      "code": "invalid_compute_mode",
+      "field": "compute_mode",
+      "message": "7 is not a valid ComputeMode"
+     }
+    }
+   },
+   "stderr": []
+  },
+  {
+   "loaded": "lossless",
+   "body": {
+    "compute_mode": 2.5
+   },
+   "status": 400,
+   "response": {
+    "error": {
+     "message": "unknown ComputeMode: 2.5",
+     "type": "invalid_request_error",
+     "code": "invalid_compute_mode",
+     "param": null,
+     "detail": {
+      "error": "invalid_compute_mode",
+      "code": "invalid_compute_mode",
+      "field": "compute_mode",
+      "message": "unknown ComputeMode: 2.5"
+     }
+    }
+   },
+   "stderr": []
+  },
+  {
+   "loaded": "lossless",
+   "body": {
+    "compute_mode": [
+     1
+    ]
+   },
+   "status": 400,
+   "response": {
+    "error": {
+     "message": "unknown ComputeMode: [1]",
+     "type": "invalid_request_error",
+     "code": "invalid_compute_mode",
+     "param": null,
+     "detail": {
+      "error": "invalid_compute_mode",
+      "code": "invalid_compute_mode",
+      "field": "compute_mode",
+      "message": "unknown ComputeMode: [1]"
+     }
+    }
+   },
+   "stderr": []
+  },
+  {
+   "loaded": "lossless",
+   "body": {
+    "compute_mode": "lossless",
+    "s_mode": true
+   },
+   "status": 400,
+   "response": {
+    "error": {
+     "message": "compute_mode is immutable for the lifetime of this server load (loaded=lossless, requested=smode_std). Cannot mutate compute mode per-request on shared weights; restart the server with --s-mode / --s-mode=extreme (or without --s-mode for lossless).",
+     "type": "invalid_request_error",
+     "code": "compute_mode_immutable",
+     "param": null,
+     "detail": {
+      "error": "compute_mode_immutable",
+      "code": "compute_mode_immutable",
+      "field": "s_mode",
+      "loaded_compute_mode": "lossless",
+      "requested_compute_mode": "smode_std",
+      "message": "compute_mode is immutable for the lifetime of this server load (loaded=lossless, requested=smode_std). Cannot mutate compute mode per-request on shared weights; restart the server with --s-mode / --s-mode=extreme (or without --s-mode for lossless)."
+     }
+    }
+   },
+   "stderr": [
+    "[mtplx] warning: ignoring redundant per-request 'compute_mode=lossless' (compute_mode is immutable at load: lossless)"
+   ]
+  },
+  {
+   "loaded": "lossless",
+   "body": {
+    "s_mode": true,
+    "compute_mode": "lossless"
+   },
+   "status": 400,
+   "response": {
+    "error": {
+     "message": "compute_mode is immutable for the lifetime of this server load (loaded=lossless, requested=smode_std). Cannot mutate compute mode per-request on shared weights; restart the server with --s-mode / --s-mode=extreme (or without --s-mode for lossless).",
+     "type": "invalid_request_error",
+     "code": "compute_mode_immutable",
+     "param": null,
+     "detail": {
+      "error": "compute_mode_immutable",
+      "code": "compute_mode_immutable",
+      "field": "s_mode",
+      "loaded_compute_mode": "lossless",
+      "requested_compute_mode": "smode_std",
+      "message": "compute_mode is immutable for the lifetime of this server load (loaded=lossless, requested=smode_std). Cannot mutate compute mode per-request on shared weights; restart the server with --s-mode / --s-mode=extreme (or without --s-mode for lossless)."
+     }
+    }
+   },
+   "stderr": [
+    "[mtplx] warning: ignoring redundant per-request 'compute_mode=lossless' (compute_mode is immutable at load: lossless)"
+   ]
+  },
+  {
+   "loaded": "lossless",
+   "body": {
+    "compute_mode": "smode_std",
+    "s_mode": "bogus"
+   },
+   "status": 400,
+   "response": {
+    "error": {
+     "message": "compute_mode is immutable for the lifetime of this server load (loaded=lossless, requested=smode_std). Cannot mutate compute mode per-request on shared weights; restart the server with --s-mode / --s-mode=extreme (or without --s-mode for lossless).",
+     "type": "invalid_request_error",
+     "code": "compute_mode_immutable",
+     "param": null,
+     "detail": {
+      "error": "compute_mode_immutable",
+      "code": "compute_mode_immutable",
+      "field": "compute_mode",
+      "loaded_compute_mode": "lossless",
+      "requested_compute_mode": "smode_std",
+      "message": "compute_mode is immutable for the lifetime of this server load (loaded=lossless, requested=smode_std). Cannot mutate compute mode per-request on shared weights; restart the server with --s-mode / --s-mode=extreme (or without --s-mode for lossless)."
+     }
+    }
+   },
+   "stderr": []
+  },
+  {
+   "loaded": "lossless",
+   "body": {
+    "s_mode": "bogus",
+    "compute_mode": "smode_std"
+   },
+   "status": 400,
+   "response": {
+    "error": {
+     "message": "compute_mode is immutable for the lifetime of this server load (loaded=lossless, requested=smode_std). Cannot mutate compute mode per-request on shared weights; restart the server with --s-mode / --s-mode=extreme (or without --s-mode for lossless).",
+     "type": "invalid_request_error",
+     "code": "compute_mode_immutable",
+     "param": null,
+     "detail": {
+      "error": "compute_mode_immutable",
+      "code": "compute_mode_immutable",
+      "field": "compute_mode",
+      "loaded_compute_mode": "lossless",
+      "requested_compute_mode": "smode_std",
+      "message": "compute_mode is immutable for the lifetime of this server load (loaded=lossless, requested=smode_std). Cannot mutate compute mode per-request on shared weights; restart the server with --s-mode / --s-mode=extreme (or without --s-mode for lossless)."
+     }
+    }
+   },
+   "stderr": []
+  },
+  {
+   "loaded": "lossless",
+   "body": {
+    "compute_mode": "lossless",
+    "smode": "off",
+    "shitmode": "exact"
+   },
+   "status": 200,
+   "stderr": [
+    "[mtplx] warning: ignoring redundant per-request 'compute_mode=lossless' (compute_mode is immutable at load: lossless)",
+    "[mtplx] warning: ignoring redundant per-request 'smode=lossless' (compute_mode is immutable at load: lossless)",
+    "[mtplx] warning: ignoring redundant per-request 'shitmode=lossless' (compute_mode is immutable at load: lossless)"
+   ]
+  },
+  {
+   "loaded": "lossless",
+   "body": {
+    "S_MODE": true,
+    "Compute_Mode": "extreme"
+   },
+   "status": 200,
+   "stderr": []
+  },
+  {
+   "loaded": "lossless",
+   "body": {
+    "messages": [],
+    "s_mode": true
+   },
+   "status": 400,
+   "response": {
+    "error": {
+     "message": "compute_mode is immutable for the lifetime of this server load (loaded=lossless, requested=smode_std). Cannot mutate compute mode per-request on shared weights; restart the server with --s-mode / --s-mode=extreme (or without --s-mode for lossless).",
+     "type": "invalid_request_error",
+     "code": "compute_mode_immutable",
+     "param": null,
+     "detail": {
+      "error": "compute_mode_immutable",
+      "code": "compute_mode_immutable",
+      "field": "s_mode",
+      "loaded_compute_mode": "lossless",
+      "requested_compute_mode": "smode_std",
+      "message": "compute_mode is immutable for the lifetime of this server load (loaded=lossless, requested=smode_std). Cannot mutate compute mode per-request on shared weights; restart the server with --s-mode / --s-mode=extreme (or without --s-mode for lossless)."
+     }
+    }
+   },
+   "stderr": []
+  },
+  {
+   "loaded": "smode_std",
+   "body": {},
+   "status": 200,
+   "stderr": []
+  },
+  {
+   "loaded": "smode_std",
+   "body": {
+    "compute_mode": null
+   },
+   "status": 200,
+   "stderr": []
+  },
+  {
+   "loaded": "smode_std",
+   "body": {
+    "compute_mode": "lossless"
+   },
+   "status": 400,
+   "response": {
+    "error": {
+     "message": "compute_mode is immutable for the lifetime of this server load (loaded=smode_std, requested=lossless). Cannot mutate compute mode per-request on shared weights; restart the server with --s-mode / --s-mode=extreme (or without --s-mode for lossless).",
+     "type": "invalid_request_error",
+     "code": "compute_mode_immutable",
+     "param": null,
+     "detail": {
+      "error": "compute_mode_immutable",
+      "code": "compute_mode_immutable",
+      "field": "compute_mode",
+      "loaded_compute_mode": "smode_std",
+      "requested_compute_mode": "lossless",
+      "message": "compute_mode is immutable for the lifetime of this server load (loaded=smode_std, requested=lossless). Cannot mutate compute mode per-request on shared weights; restart the server with --s-mode / --s-mode=extreme (or without --s-mode for lossless)."
+     }
+    }
+   },
+   "stderr": []
+  },
+  {
+   "loaded": "smode_std",
+   "body": {
+    "compute_mode": ""
+   },
+   "status": 400,
+   "response": {
+    "error": {
+     "message": "compute_mode is immutable for the lifetime of this server load (loaded=smode_std, requested=lossless). Cannot mutate compute mode per-request on shared weights; restart the server with --s-mode / --s-mode=extreme (or without --s-mode for lossless).",
+     "type": "invalid_request_error",
+     "code": "compute_mode_immutable",
+     "param": null,
+     "detail": {
+      "error": "compute_mode_immutable",
+      "code": "compute_mode_immutable",
+      "field": "compute_mode",
+      "loaded_compute_mode": "smode_std",
+      "requested_compute_mode": "lossless",
+      "message": "compute_mode is immutable for the lifetime of this server load (loaded=smode_std, requested=lossless). Cannot mutate compute mode per-request on shared weights; restart the server with --s-mode / --s-mode=extreme (or without --s-mode for lossless)."
+     }
+    }
+   },
+   "stderr": []
+  },
+  {
+   "loaded": "smode_std",
+   "body": {
+    "compute_mode": 0
+   },
+   "status": 400,
+   "response": {
+    "error": {
+     "message": "compute_mode is immutable for the lifetime of this server load (loaded=smode_std, requested=lossless). Cannot mutate compute mode per-request on shared weights; restart the server with --s-mode / --s-mode=extreme (or without --s-mode for lossless).",
+     "type": "invalid_request_error",
+     "code": "compute_mode_immutable",
+     "param": null,
+     "detail": {
+      "error": "compute_mode_immutable",
+      "code": "compute_mode_immutable",
+      "field": "compute_mode",
+      "loaded_compute_mode": "smode_std",
+      "requested_compute_mode": "lossless",
+      "message": "compute_mode is immutable for the lifetime of this server load (loaded=smode_std, requested=lossless). Cannot mutate compute mode per-request on shared weights; restart the server with --s-mode / --s-mode=extreme (or without --s-mode for lossless)."
+     }
+    }
+   },
+   "stderr": []
+  },
+  {
+   "loaded": "smode_std",
+   "body": {
+    "s_mode": false
+   },
+   "status": 400,
+   "response": {
+    "error": {
+     "message": "compute_mode is immutable for the lifetime of this server load (loaded=smode_std, requested=lossless). Cannot mutate compute mode per-request on shared weights; restart the server with --s-mode / --s-mode=extreme (or without --s-mode for lossless).",
+     "type": "invalid_request_error",
+     "code": "compute_mode_immutable",
+     "param": null,
+     "detail": {
+      "error": "compute_mode_immutable",
+      "code": "compute_mode_immutable",
+      "field": "s_mode",
+      "loaded_compute_mode": "smode_std",
+      "requested_compute_mode": "lossless",
+      "message": "compute_mode is immutable for the lifetime of this server load (loaded=smode_std, requested=lossless). Cannot mutate compute mode per-request on shared weights; restart the server with --s-mode / --s-mode=extreme (or without --s-mode for lossless)."
+     }
+    }
+   },
+   "stderr": []
+  },
+  {
+   "loaded": "smode_std",
+   "body": {
+    "s_mode": true
+   },
+   "status": 200,
+   "stderr": [
+    "[mtplx] warning: ignoring redundant per-request 's_mode=smode_std' (compute_mode is immutable at load: smode_std)"
+   ]
+  },
+  {
+   "loaded": "smode_std",
+   "body": {
+    "smode": "extreme"
+   },
+   "status": 400,
+   "response": {
+    "error": {
+     "message": "compute_mode is immutable for the lifetime of this server load (loaded=smode_std, requested=smode_extreme). Cannot mutate compute mode per-request on shared weights; restart the server with --s-mode / --s-mode=extreme (or without --s-mode for lossless).",
+     "type": "invalid_request_error",
+     "code": "compute_mode_immutable",
+     "param": null,
+     "detail": {
+      "error": "compute_mode_immutable",
+      "code": "compute_mode_immutable",
+      "field": "smode",
+      "loaded_compute_mode": "smode_std",
+      "requested_compute_mode": "smode_extreme",
+      "message": "compute_mode is immutable for the lifetime of this server load (loaded=smode_std, requested=smode_extreme). Cannot mutate compute mode per-request on shared weights; restart the server with --s-mode / --s-mode=extreme (or without --s-mode for lossless)."
+     }
+    }
+   },
+   "stderr": []
+  },
+  {
+   "loaded": "smode_std",
+   "body": {
+    "shit_mode": "std"
+   },
+   "status": 200,
+   "stderr": [
+    "[mtplx] warning: ignoring redundant per-request 'shit_mode=smode_std' (compute_mode is immutable at load: smode_std)"
+   ]
+  },
+  {
+   "loaded": "smode_std",
+   "body": {
+    "shitmode": 1
+   },
+   "status": 200,
+   "stderr": [
+    "[mtplx] warning: ignoring redundant per-request 'shitmode=smode_std' (compute_mode is immutable at load: smode_std)"
+   ]
+  },
+  {
+   "loaded": "smode_std",
+   "body": {
+    "compute_mode": "smode_std"
+   },
+   "status": 200,
+   "stderr": [
+    "[mtplx] warning: ignoring redundant per-request 'compute_mode=smode_std' (compute_mode is immutable at load: smode_std)"
+   ]
+  },
+  {
+   "loaded": "smode_std",
+   "body": {
+    "compute_mode": "smode_extreme"
+   },
+   "status": 400,
+   "response": {
+    "error": {
+     "message": "compute_mode is immutable for the lifetime of this server load (loaded=smode_std, requested=smode_extreme). Cannot mutate compute mode per-request on shared weights; restart the server with --s-mode / --s-mode=extreme (or without --s-mode for lossless).",
+     "type": "invalid_request_error",
+     "code": "compute_mode_immutable",
+     "param": null,
+     "detail": {
+      "error": "compute_mode_immutable",
+      "code": "compute_mode_immutable",
+      "field": "compute_mode",
+      "loaded_compute_mode": "smode_std",
+      "requested_compute_mode": "smode_extreme",
+      "message": "compute_mode is immutable for the lifetime of this server load (loaded=smode_std, requested=smode_extreme). Cannot mutate compute mode per-request on shared weights; restart the server with --s-mode / --s-mode=extreme (or without --s-mode for lossless)."
+     }
+    }
+   },
+   "stderr": []
+  },
+  {
+   "loaded": "smode_std",
+   "body": {
+    "compute_mode": "bogus"
+   },
+   "status": 400,
+   "response": {
+    "error": {
+     "message": "unknown ComputeMode: 'bogus'",
+     "type": "invalid_request_error",
+     "code": "invalid_compute_mode",
+     "param": null,
+     "detail": {
+      "error": "invalid_compute_mode",
+      "code": "invalid_compute_mode",
+      "field": "compute_mode",
+      "message": "unknown ComputeMode: 'bogus'"
+     }
+    }
+   },
+   "stderr": []
+  },
+  {
+   "loaded": "smode_std",
+   "body": {
+    "compute_mode": 7
+   },
+   "status": 400,
+   "response": {
+    "error": {
+     "message": "7 is not a valid ComputeMode",
+     "type": "invalid_request_error",
+     "code": "invalid_compute_mode",
+     "param": null,
+     "detail": {
+      "error": "invalid_compute_mode",
+      "code": "invalid_compute_mode",
+      "field": "compute_mode",
+      "message": "7 is not a valid ComputeMode"
+     }
+    }
+   },
+   "stderr": []
+  },
+  {
+   "loaded": "smode_std",
+   "body": {
+    "compute_mode": 2.5
+   },
+   "status": 400,
+   "response": {
+    "error": {
+     "message": "unknown ComputeMode: 2.5",
+     "type": "invalid_request_error",
+     "code": "invalid_compute_mode",
+     "param": null,
+     "detail": {
+      "error": "invalid_compute_mode",
+      "code": "invalid_compute_mode",
+      "field": "compute_mode",
+      "message": "unknown ComputeMode: 2.5"
+     }
+    }
+   },
+   "stderr": []
+  },
+  {
+   "loaded": "smode_std",
+   "body": {
+    "compute_mode": [
+     1
+    ]
+   },
+   "status": 400,
+   "response": {
+    "error": {
+     "message": "unknown ComputeMode: [1]",
+     "type": "invalid_request_error",
+     "code": "invalid_compute_mode",
+     "param": null,
+     "detail": {
+      "error": "invalid_compute_mode",
+      "code": "invalid_compute_mode",
+      "field": "compute_mode",
+      "message": "unknown ComputeMode: [1]"
+     }
+    }
+   },
+   "stderr": []
+  },
+  {
+   "loaded": "smode_std",
+   "body": {
+    "compute_mode": "lossless",
+    "s_mode": true
+   },
+   "status": 400,
+   "response": {
+    "error": {
+     "message": "compute_mode is immutable for the lifetime of this server load (loaded=smode_std, requested=lossless). Cannot mutate compute mode per-request on shared weights; restart the server with --s-mode / --s-mode=extreme (or without --s-mode for lossless).",
+     "type": "invalid_request_error",
+     "code": "compute_mode_immutable",
+     "param": null,
+     "detail": {
+      "error": "compute_mode_immutable",
+      "code": "compute_mode_immutable",
+      "field": "compute_mode",
+      "loaded_compute_mode": "smode_std",
+      "requested_compute_mode": "lossless",
+      "message": "compute_mode is immutable for the lifetime of this server load (loaded=smode_std, requested=lossless). Cannot mutate compute mode per-request on shared weights; restart the server with --s-mode / --s-mode=extreme (or without --s-mode for lossless)."
+     }
+    }
+   },
+   "stderr": []
+  },
+  {
+   "loaded": "smode_std",
+   "body": {
+    "s_mode": true,
+    "compute_mode": "lossless"
+   },
+   "status": 400,
+   "response": {
+    "error": {
+     "message": "compute_mode is immutable for the lifetime of this server load (loaded=smode_std, requested=lossless). Cannot mutate compute mode per-request on shared weights; restart the server with --s-mode / --s-mode=extreme (or without --s-mode for lossless).",
+     "type": "invalid_request_error",
+     "code": "compute_mode_immutable",
+     "param": null,
+     "detail": {
+      "error": "compute_mode_immutable",
+      "code": "compute_mode_immutable",
+      "field": "compute_mode",
+      "loaded_compute_mode": "smode_std",
+      "requested_compute_mode": "lossless",
+      "message": "compute_mode is immutable for the lifetime of this server load (loaded=smode_std, requested=lossless). Cannot mutate compute mode per-request on shared weights; restart the server with --s-mode / --s-mode=extreme (or without --s-mode for lossless)."
+     }
+    }
+   },
+   "stderr": []
+  },
+  {
+   "loaded": "smode_std",
+   "body": {
+    "compute_mode": "smode_std",
+    "s_mode": "bogus"
+   },
+   "status": 400,
+   "response": {
+    "error": {
+     "message": "unknown ComputeMode: 'bogus'",
+     "type": "invalid_request_error",
+     "code": "invalid_compute_mode",
+     "param": null,
+     "detail": {
+      "error": "invalid_compute_mode",
+      "code": "invalid_compute_mode",
+      "field": "s_mode",
+      "message": "unknown ComputeMode: 'bogus'"
+     }
+    }
+   },
+   "stderr": [
+    "[mtplx] warning: ignoring redundant per-request 'compute_mode=smode_std' (compute_mode is immutable at load: smode_std)"
+   ]
+  },
+  {
+   "loaded": "smode_std",
+   "body": {
+    "s_mode": "bogus",
+    "compute_mode": "smode_std"
+   },
+   "status": 400,
+   "response": {
+    "error": {
+     "message": "unknown ComputeMode: 'bogus'",
+     "type": "invalid_request_error",
+     "code": "invalid_compute_mode",
+     "param": null,
+     "detail": {
+      "error": "invalid_compute_mode",
+      "code": "invalid_compute_mode",
+      "field": "s_mode",
+      "message": "unknown ComputeMode: 'bogus'"
+     }
+    }
+   },
+   "stderr": [
+    "[mtplx] warning: ignoring redundant per-request 'compute_mode=smode_std' (compute_mode is immutable at load: smode_std)"
+   ]
+  },
+  {
+   "loaded": "smode_std",
+   "body": {
+    "compute_mode": "lossless",
+    "smode": "off",
+    "shitmode": "exact"
+   },
+   "status": 400,
+   "response": {
+    "error": {
+     "message": "compute_mode is immutable for the lifetime of this server load (loaded=smode_std, requested=lossless). Cannot mutate compute mode per-request on shared weights; restart the server with --s-mode / --s-mode=extreme (or without --s-mode for lossless).",
+     "type": "invalid_request_error",
+     "code": "compute_mode_immutable",
+     "param": null,
+     "detail": {
+      "error": "compute_mode_immutable",
+      "code": "compute_mode_immutable",
+      "field": "compute_mode",
+      "loaded_compute_mode": "smode_std",
+      "requested_compute_mode": "lossless",
+      "message": "compute_mode is immutable for the lifetime of this server load (loaded=smode_std, requested=lossless). Cannot mutate compute mode per-request on shared weights; restart the server with --s-mode / --s-mode=extreme (or without --s-mode for lossless)."
+     }
+    }
+   },
+   "stderr": []
+  },
+  {
+   "loaded": "smode_std",
+   "body": {
+    "S_MODE": true,
+    "Compute_Mode": "extreme"
+   },
+   "status": 200,
+   "stderr": []
+  },
+  {
+   "loaded": "smode_std",
+   "body": {
+    "messages": [],
+    "s_mode": true
+   },
+   "status": 200,
+   "stderr": [
+    "[mtplx] warning: ignoring redundant per-request 's_mode=smode_std' (compute_mode is immutable at load: smode_std)"
+   ]
+  },
+  {
+   "loaded": "smode_extreme",
+   "body": {},
+   "status": 200,
+   "stderr": []
+  },
+  {
+   "loaded": "smode_extreme",
+   "body": {
+    "compute_mode": null
+   },
+   "status": 200,
+   "stderr": []
+  },
+  {
+   "loaded": "smode_extreme",
+   "body": {
+    "compute_mode": "lossless"
+   },
+   "status": 400,
+   "response": {
+    "error": {
+     "message": "compute_mode is immutable for the lifetime of this server load (loaded=smode_extreme, requested=lossless). Cannot mutate compute mode per-request on shared weights; restart the server with --s-mode / --s-mode=extreme (or without --s-mode for lossless).",
+     "type": "invalid_request_error",
+     "code": "compute_mode_immutable",
+     "param": null,
+     "detail": {
+      "error": "compute_mode_immutable",
+      "code": "compute_mode_immutable",
+      "field": "compute_mode",
+      "loaded_compute_mode": "smode_extreme",
+      "requested_compute_mode": "lossless",
+      "message": "compute_mode is immutable for the lifetime of this server load (loaded=smode_extreme, requested=lossless). Cannot mutate compute mode per-request on shared weights; restart the server with --s-mode / --s-mode=extreme (or without --s-mode for lossless)."
+     }
+    }
+   },
+   "stderr": []
+  },
+  {
+   "loaded": "smode_extreme",
+   "body": {
+    "compute_mode": ""
+   },
+   "status": 400,
+   "response": {
+    "error": {
+     "message": "compute_mode is immutable for the lifetime of this server load (loaded=smode_extreme, requested=lossless). Cannot mutate compute mode per-request on shared weights; restart the server with --s-mode / --s-mode=extreme (or without --s-mode for lossless).",
+     "type": "invalid_request_error",
+     "code": "compute_mode_immutable",
+     "param": null,
+     "detail": {
+      "error": "compute_mode_immutable",
+      "code": "compute_mode_immutable",
+      "field": "compute_mode",
+      "loaded_compute_mode": "smode_extreme",
+      "requested_compute_mode": "lossless",
+      "message": "compute_mode is immutable for the lifetime of this server load (loaded=smode_extreme, requested=lossless). Cannot mutate compute mode per-request on shared weights; restart the server with --s-mode / --s-mode=extreme (or without --s-mode for lossless)."
+     }
+    }
+   },
+   "stderr": []
+  },
+  {
+   "loaded": "smode_extreme",
+   "body": {
+    "compute_mode": 0
+   },
+   "status": 400,
+   "response": {
+    "error": {
+     "message": "compute_mode is immutable for the lifetime of this server load (loaded=smode_extreme, requested=lossless). Cannot mutate compute mode per-request on shared weights; restart the server with --s-mode / --s-mode=extreme (or without --s-mode for lossless).",
+     "type": "invalid_request_error",
+     "code": "compute_mode_immutable",
+     "param": null,
+     "detail": {
+      "error": "compute_mode_immutable",
+      "code": "compute_mode_immutable",
+      "field": "compute_mode",
+      "loaded_compute_mode": "smode_extreme",
+      "requested_compute_mode": "lossless",
+      "message": "compute_mode is immutable for the lifetime of this server load (loaded=smode_extreme, requested=lossless). Cannot mutate compute mode per-request on shared weights; restart the server with --s-mode / --s-mode=extreme (or without --s-mode for lossless)."
+     }
+    }
+   },
+   "stderr": []
+  },
+  {
+   "loaded": "smode_extreme",
+   "body": {
+    "s_mode": false
+   },
+   "status": 400,
+   "response": {
+    "error": {
+     "message": "compute_mode is immutable for the lifetime of this server load (loaded=smode_extreme, requested=lossless). Cannot mutate compute mode per-request on shared weights; restart the server with --s-mode / --s-mode=extreme (or without --s-mode for lossless).",
+     "type": "invalid_request_error",
+     "code": "compute_mode_immutable",
+     "param": null,
+     "detail": {
+      "error": "compute_mode_immutable",
+      "code": "compute_mode_immutable",
+      "field": "s_mode",
+      "loaded_compute_mode": "smode_extreme",
+      "requested_compute_mode": "lossless",
+      "message": "compute_mode is immutable for the lifetime of this server load (loaded=smode_extreme, requested=lossless). Cannot mutate compute mode per-request on shared weights; restart the server with --s-mode / --s-mode=extreme (or without --s-mode for lossless)."
+     }
+    }
+   },
+   "stderr": []
+  },
+  {
+   "loaded": "smode_extreme",
+   "body": {
+    "s_mode": true
+   },
+   "status": 400,
+   "response": {
+    "error": {
+     "message": "compute_mode is immutable for the lifetime of this server load (loaded=smode_extreme, requested=smode_std). Cannot mutate compute mode per-request on shared weights; restart the server with --s-mode / --s-mode=extreme (or without --s-mode for lossless).",
+     "type": "invalid_request_error",
+     "code": "compute_mode_immutable",
+     "param": null,
+     "detail": {
+      "error": "compute_mode_immutable",
+      "code": "compute_mode_immutable",
+      "field": "s_mode",
+      "loaded_compute_mode": "smode_extreme",
+      "requested_compute_mode": "smode_std",
+      "message": "compute_mode is immutable for the lifetime of this server load (loaded=smode_extreme, requested=smode_std). Cannot mutate compute mode per-request on shared weights; restart the server with --s-mode / --s-mode=extreme (or without --s-mode for lossless)."
+     }
+    }
+   },
+   "stderr": []
+  },
+  {
+   "loaded": "smode_extreme",
+   "body": {
+    "smode": "extreme"
+   },
+   "status": 200,
+   "stderr": [
+    "[mtplx] warning: ignoring redundant per-request 'smode=smode_extreme' (compute_mode is immutable at load: smode_extreme)"
+   ]
+  },
+  {
+   "loaded": "smode_extreme",
+   "body": {
+    "shit_mode": "std"
+   },
+   "status": 400,
+   "response": {
+    "error": {
+     "message": "compute_mode is immutable for the lifetime of this server load (loaded=smode_extreme, requested=smode_std). Cannot mutate compute mode per-request on shared weights; restart the server with --s-mode / --s-mode=extreme (or without --s-mode for lossless).",
+     "type": "invalid_request_error",
+     "code": "compute_mode_immutable",
+     "param": null,
+     "detail": {
+      "error": "compute_mode_immutable",
+      "code": "compute_mode_immutable",
+      "field": "shit_mode",
+      "loaded_compute_mode": "smode_extreme",
+      "requested_compute_mode": "smode_std",
+      "message": "compute_mode is immutable for the lifetime of this server load (loaded=smode_extreme, requested=smode_std). Cannot mutate compute mode per-request on shared weights; restart the server with --s-mode / --s-mode=extreme (or without --s-mode for lossless)."
+     }
+    }
+   },
+   "stderr": []
+  },
+  {
+   "loaded": "smode_extreme",
+   "body": {
+    "shitmode": 1
+   },
+   "status": 400,
+   "response": {
+    "error": {
+     "message": "compute_mode is immutable for the lifetime of this server load (loaded=smode_extreme, requested=smode_std). Cannot mutate compute mode per-request on shared weights; restart the server with --s-mode / --s-mode=extreme (or without --s-mode for lossless).",
+     "type": "invalid_request_error",
+     "code": "compute_mode_immutable",
+     "param": null,
+     "detail": {
+      "error": "compute_mode_immutable",
+      "code": "compute_mode_immutable",
+      "field": "shitmode",
+      "loaded_compute_mode": "smode_extreme",
+      "requested_compute_mode": "smode_std",
+      "message": "compute_mode is immutable for the lifetime of this server load (loaded=smode_extreme, requested=smode_std). Cannot mutate compute mode per-request on shared weights; restart the server with --s-mode / --s-mode=extreme (or without --s-mode for lossless)."
+     }
+    }
+   },
+   "stderr": []
+  },
+  {
+   "loaded": "smode_extreme",
+   "body": {
+    "compute_mode": "smode_std"
+   },
+   "status": 400,
+   "response": {
+    "error": {
+     "message": "compute_mode is immutable for the lifetime of this server load (loaded=smode_extreme, requested=smode_std). Cannot mutate compute mode per-request on shared weights; restart the server with --s-mode / --s-mode=extreme (or without --s-mode for lossless).",
+     "type": "invalid_request_error",
+     "code": "compute_mode_immutable",
+     "param": null,
+     "detail": {
+      "error": "compute_mode_immutable",
+      "code": "compute_mode_immutable",
+      "field": "compute_mode",
+      "loaded_compute_mode": "smode_extreme",
+      "requested_compute_mode": "smode_std",
+      "message": "compute_mode is immutable for the lifetime of this server load (loaded=smode_extreme, requested=smode_std). Cannot mutate compute mode per-request on shared weights; restart the server with --s-mode / --s-mode=extreme (or without --s-mode for lossless)."
+     }
+    }
+   },
+   "stderr": []
+  },
+  {
+   "loaded": "smode_extreme",
+   "body": {
+    "compute_mode": "smode_extreme"
+   },
+   "status": 200,
+   "stderr": [
+    "[mtplx] warning: ignoring redundant per-request 'compute_mode=smode_extreme' (compute_mode is immutable at load: smode_extreme)"
+   ]
+  },
+  {
+   "loaded": "smode_extreme",
+   "body": {
+    "compute_mode": "bogus"
+   },
+   "status": 400,
+   "response": {
+    "error": {
+     "message": "unknown ComputeMode: 'bogus'",
+     "type": "invalid_request_error",
+     "code": "invalid_compute_mode",
+     "param": null,
+     "detail": {
+      "error": "invalid_compute_mode",
+      "code": "invalid_compute_mode",
+      "field": "compute_mode",
+      "message": "unknown ComputeMode: 'bogus'"
+     }
+    }
+   },
+   "stderr": []
+  },
+  {
+   "loaded": "smode_extreme",
+   "body": {
+    "compute_mode": 7
+   },
+   "status": 400,
+   "response": {
+    "error": {
+     "message": "7 is not a valid ComputeMode",
+     "type": "invalid_request_error",
+     "code": "invalid_compute_mode",
+     "param": null,
+     "detail": {
+      "error": "invalid_compute_mode",
+      "code": "invalid_compute_mode",
+      "field": "compute_mode",
+      "message": "7 is not a valid ComputeMode"
+     }
+    }
+   },
+   "stderr": []
+  },
+  {
+   "loaded": "smode_extreme",
+   "body": {
+    "compute_mode": 2.5
+   },
+   "status": 400,
+   "response": {
+    "error": {
+     "message": "unknown ComputeMode: 2.5",
+     "type": "invalid_request_error",
+     "code": "invalid_compute_mode",
+     "param": null,
+     "detail": {
+      "error": "invalid_compute_mode",
+      "code": "invalid_compute_mode",
+      "field": "compute_mode",
+      "message": "unknown ComputeMode: 2.5"
+     }
+    }
+   },
+   "stderr": []
+  },
+  {
+   "loaded": "smode_extreme",
+   "body": {
+    "compute_mode": [
+     1
+    ]
+   },
+   "status": 400,
+   "response": {
+    "error": {
+     "message": "unknown ComputeMode: [1]",
+     "type": "invalid_request_error",
+     "code": "invalid_compute_mode",
+     "param": null,
+     "detail": {
+      "error": "invalid_compute_mode",
+      "code": "invalid_compute_mode",
+      "field": "compute_mode",
+      "message": "unknown ComputeMode: [1]"
+     }
+    }
+   },
+   "stderr": []
+  },
+  {
+   "loaded": "smode_extreme",
+   "body": {
+    "compute_mode": "lossless",
+    "s_mode": true
+   },
+   "status": 400,
+   "response": {
+    "error": {
+     "message": "compute_mode is immutable for the lifetime of this server load (loaded=smode_extreme, requested=lossless). Cannot mutate compute mode per-request on shared weights; restart the server with --s-mode / --s-mode=extreme (or without --s-mode for lossless).",
+     "type": "invalid_request_error",
+     "code": "compute_mode_immutable",
+     "param": null,
+     "detail": {
+      "error": "compute_mode_immutable",
+      "code": "compute_mode_immutable",
+      "field": "compute_mode",
+      "loaded_compute_mode": "smode_extreme",
+      "requested_compute_mode": "lossless",
+      "message": "compute_mode is immutable for the lifetime of this server load (loaded=smode_extreme, requested=lossless). Cannot mutate compute mode per-request on shared weights; restart the server with --s-mode / --s-mode=extreme (or without --s-mode for lossless)."
+     }
+    }
+   },
+   "stderr": []
+  },
+  {
+   "loaded": "smode_extreme",
+   "body": {
+    "s_mode": true,
+    "compute_mode": "lossless"
+   },
+   "status": 400,
+   "response": {
+    "error": {
+     "message": "compute_mode is immutable for the lifetime of this server load (loaded=smode_extreme, requested=lossless). Cannot mutate compute mode per-request on shared weights; restart the server with --s-mode / --s-mode=extreme (or without --s-mode for lossless).",
+     "type": "invalid_request_error",
+     "code": "compute_mode_immutable",
+     "param": null,
+     "detail": {
+      "error": "compute_mode_immutable",
+      "code": "compute_mode_immutable",
+      "field": "compute_mode",
+      "loaded_compute_mode": "smode_extreme",
+      "requested_compute_mode": "lossless",
+      "message": "compute_mode is immutable for the lifetime of this server load (loaded=smode_extreme, requested=lossless). Cannot mutate compute mode per-request on shared weights; restart the server with --s-mode / --s-mode=extreme (or without --s-mode for lossless)."
+     }
+    }
+   },
+   "stderr": []
+  },
+  {
+   "loaded": "smode_extreme",
+   "body": {
+    "compute_mode": "smode_std",
+    "s_mode": "bogus"
+   },
+   "status": 400,
+   "response": {
+    "error": {
+     "message": "compute_mode is immutable for the lifetime of this server load (loaded=smode_extreme, requested=smode_std). Cannot mutate compute mode per-request on shared weights; restart the server with --s-mode / --s-mode=extreme (or without --s-mode for lossless).",
+     "type": "invalid_request_error",
+     "code": "compute_mode_immutable",
+     "param": null,
+     "detail": {
+      "error": "compute_mode_immutable",
+      "code": "compute_mode_immutable",
+      "field": "compute_mode",
+      "loaded_compute_mode": "smode_extreme",
+      "requested_compute_mode": "smode_std",
+      "message": "compute_mode is immutable for the lifetime of this server load (loaded=smode_extreme, requested=smode_std). Cannot mutate compute mode per-request on shared weights; restart the server with --s-mode / --s-mode=extreme (or without --s-mode for lossless)."
+     }
+    }
+   },
+   "stderr": []
+  },
+  {
+   "loaded": "smode_extreme",
+   "body": {
+    "s_mode": "bogus",
+    "compute_mode": "smode_std"
+   },
+   "status": 400,
+   "response": {
+    "error": {
+     "message": "compute_mode is immutable for the lifetime of this server load (loaded=smode_extreme, requested=smode_std). Cannot mutate compute mode per-request on shared weights; restart the server with --s-mode / --s-mode=extreme (or without --s-mode for lossless).",
+     "type": "invalid_request_error",
+     "code": "compute_mode_immutable",
+     "param": null,
+     "detail": {
+      "error": "compute_mode_immutable",
+      "code": "compute_mode_immutable",
+      "field": "compute_mode",
+      "loaded_compute_mode": "smode_extreme",
+      "requested_compute_mode": "smode_std",
+      "message": "compute_mode is immutable for the lifetime of this server load (loaded=smode_extreme, requested=smode_std). Cannot mutate compute mode per-request on shared weights; restart the server with --s-mode / --s-mode=extreme (or without --s-mode for lossless)."
+     }
+    }
+   },
+   "stderr": []
+  },
+  {
+   "loaded": "smode_extreme",
+   "body": {
+    "compute_mode": "lossless",
+    "smode": "off",
+    "shitmode": "exact"
+   },
+   "status": 400,
+   "response": {
+    "error": {
+     "message": "compute_mode is immutable for the lifetime of this server load (loaded=smode_extreme, requested=lossless). Cannot mutate compute mode per-request on shared weights; restart the server with --s-mode / --s-mode=extreme (or without --s-mode for lossless).",
+     "type": "invalid_request_error",
+     "code": "compute_mode_immutable",
+     "param": null,
+     "detail": {
+      "error": "compute_mode_immutable",
+      "code": "compute_mode_immutable",
+      "field": "compute_mode",
+      "loaded_compute_mode": "smode_extreme",
+      "requested_compute_mode": "lossless",
+      "message": "compute_mode is immutable for the lifetime of this server load (loaded=smode_extreme, requested=lossless). Cannot mutate compute mode per-request on shared weights; restart the server with --s-mode / --s-mode=extreme (or without --s-mode for lossless)."
+     }
+    }
+   },
+   "stderr": []
+  },
+  {
+   "loaded": "smode_extreme",
+   "body": {
+    "S_MODE": true,
+    "Compute_Mode": "extreme"
+   },
+   "status": 200,
+   "stderr": []
+  },
+  {
+   "loaded": "smode_extreme",
+   "body": {
+    "messages": [],
+    "s_mode": true
+   },
+   "status": 400,
+   "response": {
+    "error": {
+     "message": "compute_mode is immutable for the lifetime of this server load (loaded=smode_extreme, requested=smode_std). Cannot mutate compute mode per-request on shared weights; restart the server with --s-mode / --s-mode=extreme (or without --s-mode for lossless).",
+     "type": "invalid_request_error",
+     "code": "compute_mode_immutable",
+     "param": null,
+     "detail": {
+      "error": "compute_mode_immutable",
+      "code": "compute_mode_immutable",
+      "field": "s_mode",
+      "loaded_compute_mode": "smode_extreme",
+      "requested_compute_mode": "smode_std",
+      "message": "compute_mode is immutable for the lifetime of this server load (loaded=smode_extreme, requested=smode_std). Cannot mutate compute mode per-request on shared weights; restart the server with --s-mode / --s-mode=extreme (or without --s-mode for lossless)."
+     }
+    }
+   },
+   "stderr": []
+  }
+ ],
+ "smode_runtime": [
+  {
+   "args": {
+    "compute_mode": null
+   },
+   "result": {
+    "mode": "lossless",
+    "speculation_active": "mtp",
+    "attention_quant_active": "exact",
+    "kv_quant_active": "off",
+    "ngram_table_active": "auto"
+   }
+  },
+  {
+   "args": {
+    "compute_mode": "lossless"
+   },
+   "result": {
+    "mode": "lossless",
+    "speculation_active": "mtp",
+    "attention_quant_active": "exact",
+    "kv_quant_active": "off",
+    "ngram_table_active": "auto"
+   }
+  },
+  {
+   "args": {
+    "compute_mode": "smode_std"
+   },
+   "result": {
+    "mode": "smode_std",
+    "speculation_active": "auto",
+    "attention_quant_active": "auto",
+    "kv_quant_active": "off",
+    "ngram_table_active": "auto"
+   }
+  },
+  {
+   "args": {
+    "compute_mode": "extreme"
+   },
+   "result": {
+    "mode": "smode_extreme",
+    "speculation_active": "auto",
+    "attention_quant_active": "auto",
+    "kv_quant_active": "off",
+    "ngram_table_active": "auto"
+   }
+  },
+  {
+   "args": {
+    "compute_mode": "lossless",
+    "speculation_active": "off"
+   },
+   "result": {
+    "mode": "lossless",
+    "speculation_active": "off",
+    "attention_quant_active": "exact",
+    "kv_quant_active": "off",
+    "ngram_table_active": "auto"
+   }
+  },
+  {
+   "args": {
+    "compute_mode": "smode_std",
+    "speculation_active": "mtp"
+   },
+   "result": {
+    "mode": "smode_std",
+    "speculation_active": "mtp",
+    "attention_quant_active": "auto",
+    "kv_quant_active": "off",
+    "ngram_table_active": "auto"
+   }
+  },
+  {
+   "args": {
+    "compute_mode": "lossless",
+    "attention_quant_active": "hc-q8"
+   },
+   "result": {
+    "mode": "lossless",
+    "speculation_active": "mtp",
+    "attention_quant_active": "hc-q8",
+    "kv_quant_active": "off",
+    "ngram_table_active": "auto"
+   }
+  },
+  {
+   "args": {
+    "compute_mode": "lossless",
+    "kv_quant_active": "",
+    "ngram_table_active": ""
+   },
+   "result": {
+    "mode": "lossless",
+    "speculation_active": "mtp",
+    "attention_quant_active": "exact",
+    "kv_quant_active": "off",
+    "ngram_table_active": "auto"
+   }
+  },
+  {
+   "args": {
+    "compute_mode": "smode_extreme",
+    "kv_quant_active": "int8",
+    "ngram_table_active": "ssd"
+   },
+   "result": {
+    "mode": "smode_extreme",
+    "speculation_active": "auto",
+    "attention_quant_active": "auto",
+    "kv_quant_active": "int8",
+    "ngram_table_active": "ssd"
+   }
+  }
+ ],
+ "profile_digest": [
+  {
+   "args": {
+    "model_path": "/Users/example/.mtplx/models/Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+    "backend_id": "",
+    "attention_quant": "exact"
+   },
+   "digest": "e515e20514283e7dbac0a3efa4437714031c9cd74e4d04817db14fe4640ba08b"
+  },
+  {
+   "args": {
+    "model_path": "/Users/example/.mtplx/models/Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+    "backend_id": "qwen3_next",
+    "attention_quant": "exact"
+   },
+   "digest": "35a53d2291d8a579c23925fc6917392f5585915189b9cc3121f413bc8c309117"
+  },
+  {
+   "args": {
+    "model_path": "",
+    "backend_id": "",
+    "attention_quant": "exact"
+   },
+   "digest": "3786ff9945b04b9d66ac33a3850a9a85984747cf763c47dd063628216bb09e51"
+  },
+  {
+   "args": {
+    "model_path": "/Users/example/.mtplx/models/Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+    "backend_id": "",
+    "attention_quant": "exact",
+    "precision": ""
+   },
+   "digest": "e515e20514283e7dbac0a3efa4437714031c9cd74e4d04817db14fe4640ba08b"
+  },
+  {
+   "args": {
+    "model_path": "/Users/example/.mtplx/models/Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+    "backend_id": "",
+    "attention_quant": "exact",
+    "precision": "speed"
+   },
+   "digest": "972463585963544380200db9b80bad1c07b345daaff599e70b37fe064b75d7d5"
+  },
+  {
+   "args": {
+    "model_path": "/Users/example/.mtplx/models/Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+    "backend_id": "",
+    "attention_quant": "exact",
+    "paged_kv_quantization": ""
+   },
+   "digest": "e515e20514283e7dbac0a3efa4437714031c9cd74e4d04817db14fe4640ba08b"
+  },
+  {
+   "args": {
+    "model_path": "/Users/example/.mtplx/models/Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+    "backend_id": "",
+    "attention_quant": "exact",
+    "paged_kv_quantization": "int8"
+   },
+   "digest": "0a2f7643c1f0fd601c9d0cf8f01e455f4977c0602d70c5fc41ae5bad08428664"
+  },
+  {
+   "args": {
+    "model_path": "/Users/example/.mtplx/models/Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+    "backend_id": "",
+    "attention_quant": "off"
+   },
+   "digest": "e515e20514283e7dbac0a3efa4437714031c9cd74e4d04817db14fe4640ba08b"
+  },
+  {
+   "args": {
+    "model_path": "/Users/example/.mtplx/models/Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+    "backend_id": "",
+    "attention_quant": "BF16"
+   },
+   "digest": "e515e20514283e7dbac0a3efa4437714031c9cd74e4d04817db14fe4640ba08b"
+  },
+  {
+   "args": {
+    "model_path": "/Users/example/.mtplx/models/Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+    "backend_id": "",
+    "attention_quant": "hc_q8"
+   },
+   "digest": "fdd2f37c85e4370913eda1c1f7efbf6324817bfe478f2f7e889f2b3db36407d8"
+  },
+  {
+   "args": {
+    "model_path": "/Users/example/.mtplx/models/Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+    "backend_id": "",
+    "attention_quant": "int8"
+   },
+   "digest": "fdd2f37c85e4370913eda1c1f7efbf6324817bfe478f2f7e889f2b3db36407d8"
+  },
+  {
+   "args": {
+    "model_path": "/Users/example/.mtplx/models/Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+    "backend_id": "",
+    "attention_quant": "q4"
+   },
+   "digest": "bffd695ccffdf5929eff427af5f49f424c544c3fcf700911fee9e949c0e15d8f"
+  },
+  {
+   "args": {
+    "model_path": "/Users/example/.mtplx/models/Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+    "backend_id": "",
+    "attention_quant": "hc-q4-g64"
+   },
+   "digest": "79d49ecc1a8d6b2e4f4f5831e247a88c3df4dc5865653336ddb38bee69a6205a"
+  },
+  {
+   "args": {
+    "model_path": "/Users/example/.mtplx/models/Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+    "backend_id": "",
+    "attention_quant": " HC_Q4_G32 "
+   },
+   "digest": "7e2267191f21a5136d16ea2cd2c730346493bddceb2e0f004323ef09b5555adf"
+  },
+  {
+   "args": {
+    "model_path": "/tmp/café \"q\" \\ ☃",
+    "backend_id": "",
+    "attention_quant": "exact"
+   },
+   "digest": "4534c98cedd439df451f285f0d5a2bc993968e91ef2086912457a059f5fd4c02"
+  }
+ ]
+}

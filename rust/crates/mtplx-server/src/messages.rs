@@ -11,6 +11,7 @@ use axum::extract::State;
 use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Response};
 use mtplx_api::ApiError;
+use mtplx_api::compute_mode;
 use mtplx_api::encode::Totals;
 use mtplx_api::messages::{Translation, to_chat_request};
 use mtplx_api::messages_reply::{Event as WireEvent, MessagesStream, payload_from_chat};
@@ -95,6 +96,7 @@ fn translate(body: &Value) -> Result<(Translation, bool), ApiError> {
     if empty {
         return Err(ApiError::bad_request("messages must not be empty"));
     }
+    compute_mode::check_fields(compute_mode::SERVED, object)?;
     let translation = to_chat_request(object, DEFER_TOOLS, FOLD_CLIENT_METADATA)?;
     Ok((translation, stream))
 }
@@ -137,12 +139,16 @@ pub async fn messages(
 
 /// `POST /v1/messages/count_tokens`: the prompt the chat pipeline would
 /// encode for the request, counted.
-pub async fn count_tokens(State(state): State<Arc<AppState>>, body: Bytes) -> Response {
+pub async fn count_tokens(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
     let counted =
         json_body(&body)
             .and_then(|body| translate(&body))
             .and_then(|(translation, _)| {
-                chat::prompt_tokens(&state, &translation.chat, &translation.deferred)
+                chat::prompt_tokens(&state, &headers, &translation.chat, &translation.deferred)
             });
     match counted {
         Ok(count) => Json(json!({"input_tokens": count})).into_response(),

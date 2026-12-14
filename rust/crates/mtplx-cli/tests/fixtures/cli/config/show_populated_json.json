@@ -1,0 +1,13 @@
+{
+  "argv": [
+    "config",
+    "show",
+    "--json",
+    "--config",
+    "$TMP/config.toml"
+  ],
+  "config_after": "# my config\nmodel = \"mtplx/Some-Model\"   # the model\nmodel_dirs = [\"/a\", \"/b\"]\nprofile = \"turbo\"\nmax_active_requests = 4\nbatch_wait_ms = 12\ntemperature = 0.7\nallow_swap = true\nembedding_models = \"solo-embed\"\nunknown_key = \"kept\"\n\n[custom]\n# a comment in the table\nnote = \"hello\"\n",
+  "exit_code": 0,
+  "stderr": "",
+  "stdout": "{\n  \"allow_swap\": true,\n  \"api_key_file\": null,\n  \"batch_wait_ms\": 12.0,\n  \"batching_preset\": null,\n  \"claude_code_opens_in\": null,\n  \"codex_opens_in\": null,\n  \"context_window\": null,\n  \"decode_batch_max\": null,\n  \"deepseek_harness_opens_in\": null,\n  \"embedding_models\": [\n    \"solo-embed\"\n  ],\n  \"exists\": true,\n  \"experimental_mtp_cohorts\": null,\n  \"hermes_opens_in\": null,\n  \"max_active_requests\": 4,\n  \"model\": \"mtplx/Some-Model\",\n  \"model_dir\": null,\n  \"model_dirs\": [\n    \"/a\",\n    \"/b\"\n  ],\n  \"mtp_batch_numerics\": null,\n  \"opencode_opens_in\": null,\n  \"paged_kv_quantization\": null,\n  \"path\": \"$TMP/config.toml\",\n  \"pi_opens_in\": null,\n  \"precision\": null,\n  \"prefill_chunk_tokens\": null,\n  \"profile\": \"turbo\",\n  \"ram_session_block_prefix_restore\": null,\n  \"ram_session_cache_max_entries\": null,\n  \"ram_session_cache_max_size\": null,\n  \"ram_session_cache_per_session_max_size\": null,\n  \"ram_session_cache_policy\": null,\n  \"reasoning\": null,\n  \"reasoning_effort\": null,\n  \"reranker_models\": [],\n  \"retrieval_idle_timeout\": null,\n  \"retrieval_max_resident\": null,\n  \"retrieval_max_tokens\": null,\n  \"retrieval_trust_remote_code\": null,\n  \"scheduler_mode\": null,\n  \"ssd_session_cache\": null,\n  \"ssd_session_cache_dir\": null,\n  \"ssd_session_cache_max_size\": null,\n  \"ssd_session_cache_min_prefix_tokens\": null,\n  \"temperature\": 0.7,\n  \"thermal_control\": null,\n  \"top_k\": null,\n  \"top_p\": null\n}\n"
+}

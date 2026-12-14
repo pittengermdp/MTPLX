@@ -1,0 +1,14 @@
+{
+  "argv": [
+    "models",
+    "hide",
+    "complete",
+    "--model-search-dir",
+    "$TMP/extra",
+    "--json"
+  ],
+  "exit_code": 1,
+  "settings_after": null,
+  "stderr": "",
+  "stdout": "{\n  \"action\": \"hide\",\n  \"detail\": \"model selector 'complete' matches multiple models: Owner/Complete, Other/Complete\",\n  \"error\": \"ambiguous_model\",\n  \"model\": \"complete\",\n  \"suggestions\": [\n    \"Owner/Complete\",\n    \"Other/Complete\"\n  ]\n}\n"
+}

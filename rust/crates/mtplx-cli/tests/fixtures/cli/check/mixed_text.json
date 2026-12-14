@@ -1,0 +1,36 @@
+{
+  "argv": [
+    "models",
+    "--check"
+  ],
+  "exit_code": 0,
+  "requests": [
+    {
+      "method": "GET",
+      "path": "/releases/models.json",
+      "query": ""
+    },
+    {
+      "method": "GET",
+      "path": "/api/models/Owner/Legacy/revision/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "query": "blobs=true"
+    },
+    {
+      "method": "GET",
+      "path": "/api/models/Owner/Shardless/revision/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "query": "blobs=true"
+    },
+    {
+      "method": "GET",
+      "path": "/api/models/Owner/Stale/revision/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "query": "blobs=true"
+    },
+    {
+      "method": "GET",
+      "path": "/api/models/Youssofal/Qwen3.5-4B-MTPLX-Optimized-Speed/revision/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "query": "blobs=true"
+    }
+  ],
+  "stderr": "",
+  "stdout": "MTPLX model updates\ncache: $TMP/models\n- Owner/Broken  repair-needed  aaaaaaaaaa -> aaaaaaaaaa  (27 B)\n  repair files: model.safetensors, tokenizer.json\n- Owner/Current  current  aaaaaaaaaa -> aaaaaaaaaa\n  Caf\u00e9 re-published \u2615\n- Owner/Future  engine-update-required  aaaaaaaaaa -> cccccccccc\n  needs a newer loader\n  requires MTPLX >= 9.1.0\n- Owner/Inkling-2-Mini-Test  current  aaaaaaaaaa -> aaaaaaaaaa\n  optional drafter (dflash2): installed\n- Owner/Legacy  update-available  untracked -> bbbbbbbbbb  (39 B)\n- Owner/OldRust  unknown  untracked -> aaaaaaaaaa\n- Owner/Qwen4-35B-A3B-Half  unknown  untracked -> unknown\n  optional drafter (block_drafter): missing weights; run: mtplx models --install-drafter Owner/Qwen4-35B-A3B-Half\n- Owner/Shardless  repair-needed  aaaaaaaaaa -> aaaaaaaaaa  (10 B)\n  repair files: model-00002.safetensors\n- Owner/Stale  update-available  aaaaaaaaaa -> bbbbbbbbbb  (39 B)\n- Owner/Untracked  unknown  untracked -> unknown\n- Youssofal/Qwen3.5-4B-MTPLX-Optimized-Speed  unknown  untracked -> aaaaaaaaaa\n- RadixArk/Qwen4-35B-A3B-Test  current  aaaaaaaaaa -> aaaaaaaaaa\n  optional drafter (block_drafter): available (790.3 MB); run: mtplx models --install-drafter RadixArk/Qwen4-35B-A3B-Test\nupdates available: 2; repairs needed: 2; run: mtplx models --update\n"
+}

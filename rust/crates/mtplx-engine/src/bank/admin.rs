@@ -305,6 +305,7 @@ mod tests {
             session_id: Some(session.to_owned()),
             bytes: 1 << 20,
             inexact: Vec::new(),
+            plans: Vec::new(),
         }
     }
 

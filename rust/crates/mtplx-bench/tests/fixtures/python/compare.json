@@ -1,0 +1,1048 @@
+{
+ "cases": [
+  {
+   "name": "plain",
+   "before": {
+    "runtime": {
+     "tok_s": 60.0
+    },
+    "decode_trace": {
+     "last64_over_first64": 0.95
+    },
+    "quality": {
+     "passed": true
+    },
+    "correctness": {
+     "exactness_smoke": {
+      "passed": true
+     }
+    },
+    "suite": "default"
+   },
+   "after": {
+    "runtime": {
+     "tok_s": 61.0
+    },
+    "decode_trace": {
+     "last64_over_first64": 0.95
+    },
+    "quality": {
+     "passed": true
+    },
+    "correctness": {
+     "exactness_smoke": {
+      "passed": true
+     }
+    },
+    "suite": "default"
+   },
+   "exit": 0,
+   "stdout": "{\n  \"action\": \"bench compare envelopes\",\n  \"after\": \"{dir}/after.json\",\n  \"before\": \"{dir}/before.json\",\n  \"comparisons\": [\n    {\n      \"after_last64_over_first64\": 0.95,\n      \"after_tok_s\": 61.0,\n      \"before_last64_over_first64\": 0.95,\n      \"before_tok_s\": 60.0,\n      \"gates\": {\n        \"exactness_after\": true,\n        \"quality_after\": true\n      },\n      \"label\": \"default\",\n      \"passed\": true,\n      \"tok_s_delta\": 1.0,\n      \"tok_s_delta_pct\": 1.6666666666666667\n    }\n  ],\n  \"passed\": true,\n  \"strict\": false,\n  \"strict_cold\": false,\n  \"strict_exactness\": false\n}\n"
+  },
+  {
+   "name": "cold_floor",
+   "strict_cold": true,
+   "before": {
+    "runtime": {
+     "tok_s": 60.0
+    },
+    "decode_trace": {
+     "last64_over_first64": 0.95
+    },
+    "quality": {
+     "passed": true
+    },
+    "correctness": {
+     "exactness_smoke": {
+      "passed": true
+     }
+    },
+    "suite": "cold-long-code-192"
+   },
+   "after": {
+    "runtime": {
+     "tok_s": 58.0
+    },
+    "decode_trace": {
+     "last64_over_first64": 0.95
+    },
+    "quality": {
+     "passed": true
+    },
+    "correctness": {
+     "exactness_smoke": {
+      "passed": true
+     }
+    },
+    "suite": "cold-long-code-192"
+   },
+   "exit": 5,
+   "stdout": "{\n  \"action\": \"bench compare envelopes\",\n  \"after\": \"{dir}/after.json\",\n  \"before\": \"{dir}/before.json\",\n  \"comparisons\": [\n    {\n      \"after_last64_over_first64\": 0.95,\n      \"after_tok_s\": 58.0,\n      \"before_last64_over_first64\": 0.95,\n      \"before_tok_s\": 60.0,\n      \"gates\": {\n        \"cold_floor_ge_59\": false,\n        \"cold_regression_within_tolerance\": false,\n        \"exactness_after\": true,\n        \"quality_after\": true\n      },\n      \"label\": \"cold-long-code-192\",\n      \"passed\": false,\n      \"tok_s_delta\": -2.0,\n      \"tok_s_delta_pct\": -3.3333333333333335\n    }\n  ],\n  \"passed\": false,\n  \"strict\": false,\n  \"strict_cold\": true,\n  \"strict_exactness\": false\n}\n"
+  },
+  {
+   "name": "cold_tolerance_fail",
+   "strict_cold": true,
+   "before": {
+    "runtime": {
+     "tok_s": 62.0
+    },
+    "decode_trace": {
+     "last64_over_first64": 0.95
+    },
+    "quality": {
+     "passed": true
+    },
+    "correctness": {
+     "exactness_smoke": {
+      "passed": true
+     }
+    },
+    "suite": "cold-long-code-192"
+   },
+   "after": {
+    "runtime": {
+     "tok_s": 60.5
+    },
+    "decode_trace": {
+     "last64_over_first64": 0.95
+    },
+    "quality": {
+     "passed": true
+    },
+    "correctness": {
+     "exactness_smoke": {
+      "passed": true
+     }
+    },
+    "suite": "cold-long-code-192"
+   },
+   "exit": 5,
+   "stdout": "{\n  \"action\": \"bench compare envelopes\",\n  \"after\": \"{dir}/after.json\",\n  \"before\": \"{dir}/before.json\",\n  \"comparisons\": [\n    {\n      \"after_last64_over_first64\": 0.95,\n      \"after_tok_s\": 60.5,\n      \"before_last64_over_first64\": 0.95,\n      \"before_tok_s\": 62.0,\n      \"gates\": {\n        \"cold_floor_ge_59\": true,\n        \"cold_regression_within_tolerance\": false,\n        \"exactness_after\": true,\n        \"quality_after\": true\n      },\n      \"label\": \"cold-long-code-192\",\n      \"passed\": false,\n      \"tok_s_delta\": -1.5,\n      \"tok_s_delta_pct\": -2.4193548387096775\n    }\n  ],\n  \"passed\": false,\n  \"strict\": false,\n  \"strict_cold\": true,\n  \"strict_exactness\": false\n}\n"
+  },
+  {
+   "name": "cold_tolerance_wide",
+   "strict_cold": true,
+   "tolerance": 3.0,
+   "before": {
+    "runtime": {
+     "tok_s": 62.0
+    },
+    "decode_trace": {
+     "last64_over_first64": 0.95
+    },
+    "quality": {
+     "passed": true
+    },
+    "correctness": {
+     "exactness_smoke": {
+      "passed": true
+     }
+    },
+    "suite": "cold-long-code-192"
+   },
+   "after": {
+    "runtime": {
+     "tok_s": 60.5
+    },
+    "decode_trace": {
+     "last64_over_first64": 0.95
+    },
+    "quality": {
+     "passed": true
+    },
+    "correctness": {
+     "exactness_smoke": {
+      "passed": true
+     }
+    },
+    "suite": "cold-long-code-192"
+   },
+   "exit": 0,
+   "stdout": "{\n  \"action\": \"bench compare envelopes\",\n  \"after\": \"{dir}/after.json\",\n  \"before\": \"{dir}/before.json\",\n  \"comparisons\": [\n    {\n      \"after_last64_over_first64\": 0.95,\n      \"after_tok_s\": 60.5,\n      \"before_last64_over_first64\": 0.95,\n      \"before_tok_s\": 62.0,\n      \"gates\": {\n        \"cold_floor_ge_59\": true,\n        \"cold_regression_within_tolerance\": true,\n        \"exactness_after\": true,\n        \"quality_after\": true\n      },\n      \"label\": \"cold-long-code-192\",\n      \"passed\": true,\n      \"tok_s_delta\": -1.5,\n      \"tok_s_delta_pct\": -2.4193548387096775\n    }\n  ],\n  \"passed\": true,\n  \"strict\": false,\n  \"strict_cold\": true,\n  \"strict_exactness\": false\n}\n"
+  },
+  {
+   "name": "strict_flappy",
+   "strict": true,
+   "before": {
+    "runtime": {
+     "tok_s": 50.0
+    },
+    "decode_trace": {
+     "last64_over_first64": 0.9
+    },
+    "quality": {
+     "passed": true
+    },
+    "correctness": {
+     "exactness_smoke": {
+      "passed": true
+     }
+    },
+    "suite": "flappy"
+   },
+   "after": {
+    "runtime": {
+     "tok_s": 44.9
+    },
+    "decode_trace": {
+     "last64_over_first64": 0.84
+    },
+    "quality": {
+     "passed": true
+    },
+    "correctness": {
+     "exactness_smoke": {
+      "passed": true
+     }
+    },
+    "suite": "flappy"
+   },
+   "exit": 5,
+   "stdout": "{\n  \"action\": \"bench compare envelopes\",\n  \"after\": \"{dir}/after.json\",\n  \"before\": \"{dir}/before.json\",\n  \"comparisons\": [\n    {\n      \"after_last64_over_first64\": 0.84,\n      \"after_tok_s\": 44.9,\n      \"before_last64_over_first64\": 0.9,\n      \"before_tok_s\": 50.0,\n      \"gates\": {\n        \"decay_ratio_ge_0_85\": false,\n        \"exactness_after\": true,\n        \"quality_after\": true,\n        \"sustained_tok_s_ge_45\": false\n      },\n      \"label\": \"flappy\",\n      \"passed\": false,\n      \"tok_s_delta\": -5.100000000000001,\n      \"tok_s_delta_pct\": -10.200000000000003\n    }\n  ],\n  \"passed\": false,\n  \"strict\": true,\n  \"strict_cold\": false,\n  \"strict_exactness\": false\n}\n"
+  },
+  {
+   "name": "strict_flappy_pass",
+   "strict": true,
+   "before": {
+    "runtime": {
+     "tok_s": 50.0
+    },
+    "decode_trace": {
+     "last64_over_first64": 0.9
+    },
+    "quality": {
+     "passed": true
+    },
+    "correctness": {
+     "exactness_smoke": {
+      "passed": true
+     }
+    },
+    "suite": "flappy"
+   },
+   "after": {
+    "runtime": {
+     "tok_s": 45.0
+    },
+    "decode_trace": {
+     "last64_over_first64": 0.85
+    },
+    "quality": {
+     "passed": true
+    },
+    "correctness": {
+     "exactness_smoke": {
+      "passed": true
+     }
+    },
+    "suite": "flappy"
+   },
+   "exit": 0,
+   "stdout": "{\n  \"action\": \"bench compare envelopes\",\n  \"after\": \"{dir}/after.json\",\n  \"before\": \"{dir}/before.json\",\n  \"comparisons\": [\n    {\n      \"after_last64_over_first64\": 0.85,\n      \"after_tok_s\": 45.0,\n      \"before_last64_over_first64\": 0.9,\n      \"before_tok_s\": 50.0,\n      \"gates\": {\n        \"decay_ratio_ge_0_85\": true,\n        \"exactness_after\": true,\n        \"quality_after\": true,\n        \"sustained_tok_s_ge_45\": true\n      },\n      \"label\": \"flappy\",\n      \"passed\": true,\n      \"tok_s_delta\": -5.0,\n      \"tok_s_delta_pct\": -10.0\n    }\n  ],\n  \"passed\": true,\n  \"strict\": true,\n  \"strict_cold\": false,\n  \"strict_exactness\": false\n}\n"
+  },
+  {
+   "name": "strict_not_flappy",
+   "strict": true,
+   "before": {
+    "runtime": {
+     "tok_s": 50.0
+    },
+    "decode_trace": {
+     "last64_over_first64": 0.95
+    },
+    "quality": {
+     "passed": true
+    },
+    "correctness": {
+     "exactness_smoke": {
+      "passed": true
+     }
+    },
+    "suite": "default"
+   },
+   "after": {
+    "runtime": {
+     "tok_s": 10.0
+    },
+    "decode_trace": {
+     "last64_over_first64": 0.1
+    },
+    "quality": {
+     "passed": true
+    },
+    "correctness": {
+     "exactness_smoke": {
+      "passed": true
+     }
+    },
+    "suite": "default"
+   },
+   "exit": 0,
+   "stdout": "{\n  \"action\": \"bench compare envelopes\",\n  \"after\": \"{dir}/after.json\",\n  \"before\": \"{dir}/before.json\",\n  \"comparisons\": [\n    {\n      \"after_last64_over_first64\": 0.1,\n      \"after_tok_s\": 10.0,\n      \"before_last64_over_first64\": 0.95,\n      \"before_tok_s\": 50.0,\n      \"gates\": {\n        \"exactness_after\": true,\n        \"quality_after\": true\n      },\n      \"label\": \"default\",\n      \"passed\": true,\n      \"tok_s_delta\": -40.0,\n      \"tok_s_delta_pct\": -80.0\n    }\n  ],\n  \"passed\": true,\n  \"strict\": true,\n  \"strict_cold\": false,\n  \"strict_exactness\": false\n}\n"
+  },
+  {
+   "name": "strict_exactness",
+   "strict_exactness": true,
+   "before": {
+    "runtime": {
+     "tok_s": 50.0
+    },
+    "decode_trace": {
+     "last64_over_first64": 0.95
+    },
+    "quality": {
+     "passed": true
+    },
+    "correctness": {
+     "exactness_smoke": {
+      "passed": true
+     }
+    },
+    "suite": "default"
+   },
+   "after": {
+    "runtime": {
+     "tok_s": 51.0
+    },
+    "decode_trace": {
+     "last64_over_first64": 0.95
+    },
+    "quality": {
+     "passed": true
+    },
+    "correctness": {
+     "exactness_smoke": {
+      "passed": false
+     }
+    },
+    "suite": "default"
+   },
+   "exit": 5,
+   "stdout": "{\n  \"action\": \"bench compare envelopes\",\n  \"after\": \"{dir}/after.json\",\n  \"before\": \"{dir}/before.json\",\n  \"comparisons\": [\n    {\n      \"after_last64_over_first64\": 0.95,\n      \"after_tok_s\": 51.0,\n      \"before_last64_over_first64\": 0.95,\n      \"before_tok_s\": 50.0,\n      \"gates\": {\n        \"exactness_after\": false,\n        \"quality_after\": true,\n        \"strict_exactness_after\": false\n      },\n      \"label\": \"default\",\n      \"passed\": false,\n      \"tok_s_delta\": 1.0,\n      \"tok_s_delta_pct\": 2.0\n    }\n  ],\n  \"passed\": false,\n  \"strict\": false,\n  \"strict_cold\": false,\n  \"strict_exactness\": true\n}\n"
+  },
+  {
+   "name": "exactness_without_flag",
+   "before": {
+    "runtime": {
+     "tok_s": 50.0
+    },
+    "decode_trace": {
+     "last64_over_first64": 0.95
+    },
+    "quality": {
+     "passed": true
+    },
+    "correctness": {
+     "exactness_smoke": {
+      "passed": true
+     }
+    },
+    "suite": "default"
+   },
+   "after": {
+    "runtime": {
+     "tok_s": 51.0
+    },
+    "decode_trace": {
+     "last64_over_first64": 0.95
+    },
+    "quality": {
+     "passed": true
+    },
+    "correctness": {
+     "exactness_smoke": {
+      "passed": false
+     }
+    },
+    "suite": "default"
+   },
+   "exit": 5,
+   "stdout": "{\n  \"action\": \"bench compare envelopes\",\n  \"after\": \"{dir}/after.json\",\n  \"before\": \"{dir}/before.json\",\n  \"comparisons\": [\n    {\n      \"after_last64_over_first64\": 0.95,\n      \"after_tok_s\": 51.0,\n      \"before_last64_over_first64\": 0.95,\n      \"before_tok_s\": 50.0,\n      \"gates\": {\n        \"exactness_after\": false,\n        \"quality_after\": true\n      },\n      \"label\": \"default\",\n      \"passed\": false,\n      \"tok_s_delta\": 1.0,\n      \"tok_s_delta_pct\": 2.0\n    }\n  ],\n  \"passed\": false,\n  \"strict\": false,\n  \"strict_cold\": false,\n  \"strict_exactness\": false\n}\n"
+  },
+  {
+   "name": "quality_fail",
+   "before": {
+    "runtime": {
+     "tok_s": 50.0
+    },
+    "decode_trace": {
+     "last64_over_first64": 0.95
+    },
+    "quality": {
+     "passed": true
+    },
+    "correctness": {
+     "exactness_smoke": {
+      "passed": true
+     }
+    },
+    "suite": "default"
+   },
+   "after": {
+    "runtime": {
+     "tok_s": 51.0
+    },
+    "decode_trace": {
+     "last64_over_first64": 0.95
+    },
+    "quality": {
+     "passed": false
+    },
+    "correctness": {
+     "exactness_smoke": {
+      "passed": true
+     }
+    },
+    "suite": "default"
+   },
+   "exit": 5,
+   "stdout": "{\n  \"action\": \"bench compare envelopes\",\n  \"after\": \"{dir}/after.json\",\n  \"before\": \"{dir}/before.json\",\n  \"comparisons\": [\n    {\n      \"after_last64_over_first64\": 0.95,\n      \"after_tok_s\": 51.0,\n      \"before_last64_over_first64\": 0.95,\n      \"before_tok_s\": 50.0,\n      \"gates\": {\n        \"exactness_after\": true,\n        \"quality_after\": false\n      },\n      \"label\": \"default\",\n      \"passed\": false,\n      \"tok_s_delta\": 1.0,\n      \"tok_s_delta_pct\": 2.0\n    }\n  ],\n  \"passed\": false,\n  \"strict\": false,\n  \"strict_cold\": false,\n  \"strict_exactness\": false\n}\n"
+  },
+  {
+   "name": "quality_zero",
+   "before": {
+    "runtime": {
+     "tok_s": 50.0
+    },
+    "decode_trace": {
+     "last64_over_first64": 0.95
+    },
+    "quality": {
+     "passed": true
+    },
+    "correctness": {
+     "exactness_smoke": {
+      "passed": true
+     }
+    },
+    "suite": "default"
+   },
+   "after": {
+    "runtime": {
+     "tok_s": 51.0
+    },
+    "decode_trace": {
+     "last64_over_first64": 0.95
+    },
+    "quality": {
+     "passed": 0
+    },
+    "correctness": {
+     "exactness_smoke": {
+      "passed": true
+     }
+    },
+    "suite": "default"
+   },
+   "exit": 5,
+   "stdout": "{\n  \"action\": \"bench compare envelopes\",\n  \"after\": \"{dir}/after.json\",\n  \"before\": \"{dir}/before.json\",\n  \"comparisons\": [\n    {\n      \"after_last64_over_first64\": 0.95,\n      \"after_tok_s\": 51.0,\n      \"before_last64_over_first64\": 0.95,\n      \"before_tok_s\": 50.0,\n      \"gates\": {\n        \"exactness_after\": true,\n        \"quality_after\": false\n      },\n      \"label\": \"default\",\n      \"passed\": false,\n      \"tok_s_delta\": 1.0,\n      \"tok_s_delta_pct\": 2.0\n    }\n  ],\n  \"passed\": false,\n  \"strict\": false,\n  \"strict_cold\": false,\n  \"strict_exactness\": false\n}\n"
+  },
+  {
+   "name": "quality_missing",
+   "before": {
+    "runtime": {
+     "tok_s": 50.0
+    },
+    "decode_trace": {
+     "last64_over_first64": 0.95
+    },
+    "quality": {
+     "passed": true
+    },
+    "correctness": {
+     "exactness_smoke": {
+      "passed": true
+     }
+    },
+    "suite": "default"
+   },
+   "after": {
+    "suite": "default",
+    "runtime": {
+     "tok_s": 51
+    }
+   },
+   "exit": 0,
+   "stdout": "{\n  \"action\": \"bench compare envelopes\",\n  \"after\": \"{dir}/after.json\",\n  \"before\": \"{dir}/before.json\",\n  \"comparisons\": [\n    {\n      \"after_last64_over_first64\": null,\n      \"after_tok_s\": 51.0,\n      \"before_last64_over_first64\": 0.95,\n      \"before_tok_s\": 50.0,\n      \"gates\": {\n        \"exactness_after\": true,\n        \"quality_after\": true\n      },\n      \"label\": \"default\",\n      \"passed\": true,\n      \"tok_s_delta\": 1.0,\n      \"tok_s_delta_pct\": 2.0\n    }\n  ],\n  \"passed\": true,\n  \"strict\": false,\n  \"strict_cold\": false,\n  \"strict_exactness\": false\n}\n"
+  },
+  {
+   "name": "values_odd",
+   "before": {
+    "runtime": {
+     "tok_s": "57.5"
+    },
+    "decode_trace": {
+     "last64_over_first64": "0.9"
+    },
+    "quality": {
+     "passed": true
+    },
+    "correctness": {
+     "exactness_smoke": {
+      "passed": true
+     }
+    },
+    "suite": "default"
+   },
+   "after": {
+    "runtime": {
+     "tok_s": true
+    },
+    "decode_trace": {
+     "last64_over_first64": null
+    },
+    "quality": {
+     "passed": true
+    },
+    "correctness": {
+     "exactness_smoke": {
+      "passed": true
+     }
+    },
+    "suite": "default"
+   },
+   "exit": 0,
+   "stdout": "{\n  \"action\": \"bench compare envelopes\",\n  \"after\": \"{dir}/after.json\",\n  \"before\": \"{dir}/before.json\",\n  \"comparisons\": [\n    {\n      \"after_last64_over_first64\": null,\n      \"after_tok_s\": 1.0,\n      \"before_last64_over_first64\": 0.9,\n      \"before_tok_s\": 57.5,\n      \"gates\": {\n        \"exactness_after\": true,\n        \"quality_after\": true\n      },\n      \"label\": \"default\",\n      \"passed\": true,\n      \"tok_s_delta\": -56.5,\n      \"tok_s_delta_pct\": -98.26086956521739\n    }\n  ],\n  \"passed\": true,\n  \"strict\": false,\n  \"strict_cold\": false,\n  \"strict_exactness\": false\n}\n"
+  },
+  {
+   "name": "before_zero",
+   "before": {
+    "runtime": {
+     "tok_s": 0
+    },
+    "decode_trace": {
+     "last64_over_first64": 0.95
+    },
+    "quality": {
+     "passed": true
+    },
+    "correctness": {
+     "exactness_smoke": {
+      "passed": true
+     }
+    },
+    "suite": "default"
+   },
+   "after": {
+    "runtime": {
+     "tok_s": 55.0
+    },
+    "decode_trace": {
+     "last64_over_first64": 0.95
+    },
+    "quality": {
+     "passed": true
+    },
+    "correctness": {
+     "exactness_smoke": {
+      "passed": true
+     }
+    },
+    "suite": "default"
+   },
+   "exit": 0,
+   "stdout": "{\n  \"action\": \"bench compare envelopes\",\n  \"after\": \"{dir}/after.json\",\n  \"before\": \"{dir}/before.json\",\n  \"comparisons\": [\n    {\n      \"after_last64_over_first64\": 0.95,\n      \"after_tok_s\": 55.0,\n      \"before_last64_over_first64\": 0.95,\n      \"before_tok_s\": 0.0,\n      \"gates\": {\n        \"exactness_after\": true,\n        \"quality_after\": true\n      },\n      \"label\": \"default\",\n      \"passed\": true,\n      \"tok_s_delta\": 55.0,\n      \"tok_s_delta_pct\": null\n    }\n  ],\n  \"passed\": true,\n  \"strict\": false,\n  \"strict_cold\": false,\n  \"strict_exactness\": false\n}\n"
+  },
+  {
+   "name": "before_missing",
+   "before": {
+    "suite": "default"
+   },
+   "after": {
+    "runtime": {
+     "tok_s": 55.0
+    },
+    "decode_trace": {
+     "last64_over_first64": 0.95
+    },
+    "quality": {
+     "passed": true
+    },
+    "correctness": {
+     "exactness_smoke": {
+      "passed": true
+     }
+    },
+    "suite": "default"
+   },
+   "exit": 0,
+   "stdout": "{\n  \"action\": \"bench compare envelopes\",\n  \"after\": \"{dir}/after.json\",\n  \"before\": \"{dir}/before.json\",\n  \"comparisons\": [\n    {\n      \"after_last64_over_first64\": 0.95,\n      \"after_tok_s\": 55.0,\n      \"before_last64_over_first64\": null,\n      \"before_tok_s\": null,\n      \"gates\": {\n        \"exactness_after\": true,\n        \"quality_after\": true\n      },\n      \"label\": \"default\",\n      \"passed\": true,\n      \"tok_s_delta\": null,\n      \"tok_s_delta_pct\": null\n    }\n  ],\n  \"passed\": true,\n  \"strict\": false,\n  \"strict_cold\": false,\n  \"strict_exactness\": false\n}\n"
+  },
+  {
+   "name": "runtime_not_object",
+   "before": {
+    "suite": "default",
+    "runtime": [
+     1
+    ]
+   },
+   "after": {
+    "runtime": {
+     "tok_s": "x"
+    },
+    "decode_trace": {
+     "last64_over_first64": 0.95
+    },
+    "quality": {
+     "passed": true
+    },
+    "correctness": {
+     "exactness_smoke": {
+      "passed": true
+     }
+    },
+    "suite": "default"
+   },
+   "exit": 0,
+   "stdout": "{\n  \"action\": \"bench compare envelopes\",\n  \"after\": \"{dir}/after.json\",\n  \"before\": \"{dir}/before.json\",\n  \"comparisons\": [\n    {\n      \"after_last64_over_first64\": 0.95,\n      \"after_tok_s\": null,\n      \"before_last64_over_first64\": null,\n      \"before_tok_s\": null,\n      \"gates\": {\n        \"exactness_after\": true,\n        \"quality_after\": true\n      },\n      \"label\": \"default\",\n      \"passed\": true,\n      \"tok_s_delta\": null,\n      \"tok_s_delta_pct\": null\n    }\n  ],\n  \"passed\": true,\n  \"strict\": false,\n  \"strict_cold\": false,\n  \"strict_exactness\": false\n}\n"
+  },
+  {
+   "name": "label_from_run_id",
+   "before": {
+    "runtime": {
+     "tok_s": 50.0
+    },
+    "decode_trace": {
+     "last64_over_first64": 0.95
+    },
+    "quality": {
+     "passed": true
+    },
+    "correctness": {
+     "exactness_smoke": {
+      "passed": true
+     }
+    },
+    "run_id": "run-1"
+   },
+   "after": {
+    "runtime": {
+     "tok_s": 52.5
+    },
+    "decode_trace": {
+     "last64_over_first64": 0.95
+    },
+    "quality": {
+     "passed": true
+    },
+    "correctness": {
+     "exactness_smoke": {
+      "passed": true
+     }
+    },
+    "run_id": "run-1"
+   },
+   "exit": 0,
+   "stdout": "{\n  \"action\": \"bench compare envelopes\",\n  \"after\": \"{dir}/after.json\",\n  \"before\": \"{dir}/before.json\",\n  \"comparisons\": [\n    {\n      \"after_last64_over_first64\": 0.95,\n      \"after_tok_s\": 52.5,\n      \"before_last64_over_first64\": 0.95,\n      \"before_tok_s\": 50.0,\n      \"gates\": {\n        \"exactness_after\": true,\n        \"quality_after\": true\n      },\n      \"label\": \"run-1\",\n      \"passed\": true,\n      \"tok_s_delta\": 2.5,\n      \"tok_s_delta_pct\": 5.0\n    }\n  ],\n  \"passed\": true,\n  \"strict\": false,\n  \"strict_cold\": false,\n  \"strict_exactness\": false\n}\n"
+  },
+  {
+   "name": "label_default",
+   "before": {
+    "runtime": {
+     "tok_s": 50.0
+    },
+    "decode_trace": {
+     "last64_over_first64": 0.95
+    },
+    "quality": {
+     "passed": true
+    },
+    "correctness": {
+     "exactness_smoke": {
+      "passed": true
+     }
+    }
+   },
+   "after": {
+    "runtime": {
+     "tok_s": 49.0
+    },
+    "decode_trace": {
+     "last64_over_first64": 0.95
+    },
+    "quality": {
+     "passed": true
+    },
+    "correctness": {
+     "exactness_smoke": {
+      "passed": true
+     }
+    }
+   },
+   "exit": 0,
+   "stdout": "{\n  \"action\": \"bench compare envelopes\",\n  \"after\": \"{dir}/after.json\",\n  \"before\": \"{dir}/before.json\",\n  \"comparisons\": [\n    {\n      \"after_last64_over_first64\": 0.95,\n      \"after_tok_s\": 49.0,\n      \"before_last64_over_first64\": 0.95,\n      \"before_tok_s\": 50.0,\n      \"gates\": {\n        \"exactness_after\": true,\n        \"quality_after\": true\n      },\n      \"label\": \"envelope\",\n      \"passed\": true,\n      \"tok_s_delta\": -1.0,\n      \"tok_s_delta_pct\": -2.0\n    }\n  ],\n  \"passed\": true,\n  \"strict\": false,\n  \"strict_cold\": false,\n  \"strict_exactness\": false\n}\n"
+  },
+  {
+   "name": "nightly",
+   "strict": true,
+   "strict_cold": true,
+   "before": {
+    "action": "bench nightly",
+    "tasks": [
+     {
+      "label": "flappy-6k",
+      "envelope": {
+       "runtime": {
+        "tok_s": 50.0
+       },
+       "decode_trace": {
+        "last64_over_first64": 0.9
+       },
+       "quality": {
+        "passed": true
+       },
+       "correctness": {
+        "exactness_smoke": {
+         "passed": true
+        }
+       },
+       "suite": "flappy"
+      }
+     },
+     {
+      "label": "cold-long-code-192",
+      "envelope": {
+       "runtime": {
+        "tok_s": 60.0
+       },
+       "decode_trace": {
+        "last64_over_first64": 0.95
+       },
+       "quality": {
+        "passed": true
+       },
+       "correctness": {
+        "exactness_smoke": {
+         "passed": true
+        }
+       },
+       "suite": "cold-long-code-192"
+      }
+     },
+     {
+      "suite": "python_modules_long",
+      "runtime": {
+       "tok_s": 40.0
+      }
+     },
+     {
+      "label": "only-before",
+      "envelope": {
+       "runtime": {
+        "tok_s": 1.0
+       },
+       "decode_trace": {
+        "last64_over_first64": 0.95
+       },
+       "quality": {
+        "passed": true
+       },
+       "correctness": {
+        "exactness_smoke": {
+         "passed": true
+        }
+       },
+       "suite": "x"
+      }
+     }
+    ]
+   },
+   "after": {
+    "action": "bench nightly",
+    "tasks": [
+     {
+      "label": "flappy-6k",
+      "envelope": {
+       "runtime": {
+        "tok_s": 46.0
+       },
+       "decode_trace": {
+        "last64_over_first64": 0.86
+       },
+       "quality": {
+        "passed": true
+       },
+       "correctness": {
+        "exactness_smoke": {
+         "passed": true
+        }
+       },
+       "suite": "flappy"
+      }
+     },
+     {
+      "label": "cold-long-code-192",
+      "envelope": {
+       "runtime": {
+        "tok_s": 59.5
+       },
+       "decode_trace": {
+        "last64_over_first64": 0.95
+       },
+       "quality": {
+        "passed": true
+       },
+       "correctness": {
+        "exactness_smoke": {
+         "passed": true
+        }
+       },
+       "suite": "cold-long-code-192"
+      }
+     },
+     {
+      "suite": "python_modules_long",
+      "runtime": {
+       "tok_s": 41.0
+      }
+     },
+     {
+      "envelope": {
+       "runtime": {
+        "tok_s": 2.0
+       },
+       "decode_trace": {
+        "last64_over_first64": 0.95
+       },
+       "quality": {
+        "passed": true
+       },
+       "correctness": {
+        "exactness_smoke": {
+         "passed": true
+        }
+       },
+       "suite": "y"
+      }
+     }
+    ]
+   },
+   "exit": 0,
+   "stdout": "{\n  \"action\": \"bench compare envelopes\",\n  \"after\": \"{dir}/after.json\",\n  \"before\": \"{dir}/before.json\",\n  \"comparisons\": [\n    {\n      \"after_last64_over_first64\": 0.95,\n      \"after_tok_s\": 59.5,\n      \"before_last64_over_first64\": 0.95,\n      \"before_tok_s\": 60.0,\n      \"gates\": {\n        \"cold_floor_ge_59\": true,\n        \"cold_regression_within_tolerance\": true,\n        \"exactness_after\": true,\n        \"quality_after\": true\n      },\n      \"label\": \"cold-long-code-192\",\n      \"passed\": true,\n      \"tok_s_delta\": -0.5,\n      \"tok_s_delta_pct\": -0.8333333333333334\n    },\n    {\n      \"after_last64_over_first64\": 0.86,\n      \"after_tok_s\": 46.0,\n      \"before_last64_over_first64\": 0.9,\n      \"before_tok_s\": 50.0,\n      \"gates\": {\n        \"decay_ratio_ge_0_85\": true,\n        \"exactness_after\": true,\n        \"quality_after\": true,\n        \"sustained_tok_s_ge_45\": true\n      },\n      \"label\": \"flappy-6k\",\n      \"passed\": true,\n      \"tok_s_delta\": -4.0,\n      \"tok_s_delta_pct\": -8.0\n    },\n    {\n      \"after_last64_over_first64\": null,\n      \"after_tok_s\": 41.0,\n      \"before_last64_over_first64\": null,\n      \"before_tok_s\": 40.0,\n      \"gates\": {\n        \"exactness_after\": true,\n        \"quality_after\": true\n      },\n      \"label\": \"python_modules_long\",\n      \"passed\": true,\n      \"tok_s_delta\": 1.0,\n      \"tok_s_delta_pct\": 2.5\n    }\n  ],\n  \"passed\": true,\n  \"strict\": true,\n  \"strict_cold\": true,\n  \"strict_exactness\": false\n}\n"
+  },
+  {
+   "name": "tasks_key_only",
+   "before": {
+    "tasks": [
+     {
+      "label": "a",
+      "envelope": {
+       "runtime": {
+        "tok_s": 1.0
+       },
+       "decode_trace": {
+        "last64_over_first64": 0.95
+       },
+       "quality": {
+        "passed": true
+       },
+       "correctness": {
+        "exactness_smoke": {
+         "passed": true
+        }
+       },
+       "suite": "a"
+      }
+     }
+    ]
+   },
+   "after": {
+    "tasks": [
+     {
+      "label": "a",
+      "envelope": {
+       "runtime": {
+        "tok_s": 2.0
+       },
+       "decode_trace": {
+        "last64_over_first64": 0.95
+       },
+       "quality": {
+        "passed": true
+       },
+       "correctness": {
+        "exactness_smoke": {
+         "passed": true
+        }
+       },
+       "suite": "a"
+      }
+     }
+    ]
+   },
+   "exit": 0,
+   "stdout": "{\n  \"action\": \"bench compare envelopes\",\n  \"after\": \"{dir}/after.json\",\n  \"before\": \"{dir}/before.json\",\n  \"comparisons\": [\n    {\n      \"after_last64_over_first64\": 0.95,\n      \"after_tok_s\": 2.0,\n      \"before_last64_over_first64\": 0.95,\n      \"before_tok_s\": 1.0,\n      \"gates\": {\n        \"exactness_after\": true,\n        \"quality_after\": true\n      },\n      \"label\": \"a\",\n      \"passed\": true,\n      \"tok_s_delta\": 1.0,\n      \"tok_s_delta_pct\": 100.0\n    }\n  ],\n  \"passed\": true,\n  \"strict\": false,\n  \"strict_cold\": false,\n  \"strict_exactness\": false\n}\n"
+  },
+  {
+   "name": "no_labels",
+   "before": {
+    "runtime": {
+     "tok_s": 1.0
+    },
+    "decode_trace": {
+     "last64_over_first64": 0.95
+    },
+    "quality": {
+     "passed": true
+    },
+    "correctness": {
+     "exactness_smoke": {
+      "passed": true
+     }
+    },
+    "suite": "a"
+   },
+   "after": {
+    "runtime": {
+     "tok_s": 1.0
+    },
+    "decode_trace": {
+     "last64_over_first64": 0.95
+    },
+    "quality": {
+     "passed": true
+    },
+    "correctness": {
+     "exactness_smoke": {
+      "passed": true
+     }
+    },
+    "suite": "b"
+   },
+   "exit": 1,
+   "stderr": "no matching benchmark labels between --before and --after",
+   "stdout": ""
+  },
+  {
+   "name": "missing_after",
+   "before": {
+    "runtime": {
+     "tok_s": 1.0
+    },
+    "decode_trace": {
+     "last64_over_first64": 0.95
+    },
+    "quality": {
+     "passed": true
+    },
+    "correctness": {
+     "exactness_smoke": {
+      "passed": true
+     }
+    },
+    "suite": "a"
+   },
+   "after": null,
+   "exit": 1,
+   "stderr": "bench compare envelope mode requires --before and --after",
+   "stdout": ""
+  },
+  {
+   "name": "not_object",
+   "before": [
+    1,
+    2
+   ],
+   "after": {
+    "runtime": {
+     "tok_s": 1.0
+    },
+    "decode_trace": {
+     "last64_over_first64": 0.95
+    },
+    "quality": {
+     "passed": true
+    },
+    "correctness": {
+     "exactness_smoke": {
+      "passed": true
+     }
+    },
+    "suite": "a"
+   },
+   "exit": 1,
+   "stderr": "expected JSON object in {dir}/before.json",
+   "stdout": ""
+  },
+  {
+   "name": "with_output",
+   "output": true,
+   "before": {
+    "runtime": {
+     "tok_s": 60.0
+    },
+    "decode_trace": {
+     "last64_over_first64": 0.95
+    },
+    "quality": {
+     "passed": true
+    },
+    "correctness": {
+     "exactness_smoke": {
+      "passed": true
+     }
+    },
+    "suite": "default"
+   },
+   "after": {
+    "runtime": {
+     "tok_s": 59.0
+    },
+    "decode_trace": {
+     "last64_over_first64": 0.95
+    },
+    "quality": {
+     "passed": true
+    },
+    "correctness": {
+     "exactness_smoke": {
+      "passed": true
+     }
+    },
+    "suite": "default"
+   },
+   "exit": 0,
+   "stdout": "{\n  \"action\": \"bench compare envelopes\",\n  \"after\": \"{dir}/after.json\",\n  \"before\": \"{dir}/before.json\",\n  \"comparisons\": [\n    {\n      \"after_last64_over_first64\": 0.95,\n      \"after_tok_s\": 59.0,\n      \"before_last64_over_first64\": 0.95,\n      \"before_tok_s\": 60.0,\n      \"gates\": {\n        \"exactness_after\": true,\n        \"quality_after\": true\n      },\n      \"label\": \"default\",\n      \"passed\": true,\n      \"tok_s_delta\": -1.0,\n      \"tok_s_delta_pct\": -1.6666666666666667\n    }\n  ],\n  \"passed\": true,\n  \"strict\": false,\n  \"strict_cold\": false,\n  \"strict_exactness\": false\n}\n",
+   "output_file": "{\n  \"action\": \"bench compare envelopes\",\n  \"after\": \"{dir}/after.json\",\n  \"before\": \"{dir}/before.json\",\n  \"comparisons\": [\n    {\n      \"after_last64_over_first64\": 0.95,\n      \"after_tok_s\": 59.0,\n      \"before_last64_over_first64\": 0.95,\n      \"before_tok_s\": 60.0,\n      \"gates\": {\n        \"exactness_after\": true,\n        \"quality_after\": true\n      },\n      \"label\": \"default\",\n      \"passed\": true,\n      \"tok_s_delta\": -1.0,\n      \"tok_s_delta_pct\": -1.6666666666666667\n    }\n  ],\n  \"passed\": true,\n  \"strict\": false,\n  \"strict_cold\": false,\n  \"strict_exactness\": false\n}\n"
+  },
+  {
+   "name": "unicode_label",
+   "before": {
+    "runtime": {
+     "tok_s": 60.0
+    },
+    "decode_trace": {
+     "last64_over_first64": 0.95
+    },
+    "quality": {
+     "passed": true
+    },
+    "correctness": {
+     "exactness_smoke": {
+      "passed": true
+     }
+    },
+    "suite": "café-ü"
+   },
+   "after": {
+    "runtime": {
+     "tok_s": 59.0
+    },
+    "decode_trace": {
+     "last64_over_first64": 0.95
+    },
+    "quality": {
+     "passed": true
+    },
+    "correctness": {
+     "exactness_smoke": {
+      "passed": true
+     }
+    },
+    "suite": "café-ü"
+   },
+   "exit": 0,
+   "stdout": "{\n  \"action\": \"bench compare envelopes\",\n  \"after\": \"{dir}/after.json\",\n  \"before\": \"{dir}/before.json\",\n  \"comparisons\": [\n    {\n      \"after_last64_over_first64\": 0.95,\n      \"after_tok_s\": 59.0,\n      \"before_last64_over_first64\": 0.95,\n      \"before_tok_s\": 60.0,\n      \"gates\": {\n        \"exactness_after\": true,\n        \"quality_after\": true\n      },\n      \"label\": \"caf\\u00e9-\\u00fc\",\n      \"passed\": true,\n      \"tok_s_delta\": -1.0,\n      \"tok_s_delta_pct\": -1.6666666666666667\n    }\n  ],\n  \"passed\": true,\n  \"strict\": false,\n  \"strict_cold\": false,\n  \"strict_exactness\": false\n}\n"
+  }
+ ]
+}

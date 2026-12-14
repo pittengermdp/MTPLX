@@ -87,3 +87,60 @@ model-load lock; its docstring has the three commands.
 A mismatch is printed with the character where the texts part and the text
 around it; `--json` gives the per-case results. It exits 0 only when every check
 matches.
+
+## S-Mode's compute mode
+
+`smode/record.py` records what the Python server does with a compute mode,
+without a model or a server: it imports `mtplx.server.openai` and calls the
+functions the server calls. It writes `smode/fixtures/smode.json`:
+
+- `parse`: `_parse_s_mode_flag_value` (`--s-mode`, `MTPLX_COMPUTE_MODE` and the
+  request fields) on names, booleans, integers, floats and containers, with
+  the mode or Python's `ValueError` text;
+- `requests`: `_reject_per_request_compute_mode_mutation` for each loaded mode
+  and request body, with the status, the error body the `HTTPException`
+  handler writes and the stderr warnings;
+- `smode_runtime`: `default_smode_runtime`;
+- `profile_digest`: `_compute_server_profile_digest` for lossless loads.
+
+```bash
+PY="$HOME/Library/Application Support/MTPLX/runtime-venv/bin/python"
+"$PY" -I rust/tools/contract/smode/record.py
+```
+
+`rust/crates/mtplx-api/tests/smode_contract.rs` replays the file against
+`mtplx_api::compute_mode`. The server contract test sends every request a
+lossless load refuses to each text route, and checks that `/health`, the
+settings and the capabilities report lossless. When Python's `health` fixture
+served the same pack, it also checks that the profile digest is Python's.
+
+## Thermal and fan control
+
+`thermal/record.py` records what Python's `mtplx.thermal` answers, without a model
+and without the real fans. Before it imports the module, it moves three things into
+a fresh temporary directory:
+
+- `HOME`, so `~/.mtplx/bin/thermalforge` is the stub in `thermal/stub/`;
+- `PATH` (the stub directory, then `/usr/bin:/bin`), so `sudo` is the stub;
+- the daemon socket paths.
+
+It refuses to run if any of that does not hold. Each scenario sets the stub's fan
+readings and answers, starts a fake daemon when the scenario needs one, and calls the
+functions under test. It writes one fixture per scenario into `thermal/fixtures/`,
+plus `index.json`. Each fixture records:
+
+- each call's result;
+- the JSONL audit log;
+- the frames the fake daemon received;
+- the stub's calls.
+
+Paths under the temporary directory are written `$T`, timestamps `$TS`, and the max
+marker's token and start time `$TOKEN` and `$STARTED`.
+
+```bash
+python3 -I rust/tools/contract/thermal/record.py
+```
+
+`rust/crates/mtplx-thermal/tests/contract.rs` rebuilds each scenario's sandbox and
+replays it against the port, comparing all four records. Recording again is needed
+only when `mtplx/thermal.py` changes.

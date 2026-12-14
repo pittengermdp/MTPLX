@@ -1,0 +1,31 @@
+[package]
+name = "mtplx-bench"
+description = "The `mtplx bench` logic without a model: prompt suites, output validators, AIME grading, run envelopes and their comparison, and the HTTP clients that drive a running server."
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+futures-util.workspace = true
+mtplx-api.workspace = true
+regex.workspace = true
+reqwest.workspace = true
+# Python's `ast.parse` for the `python_syntax` validator. An internal crate of Ruff,
+# published without a stability promise: pinned exactly.
+ruff_python_parser = "=0.0.22"
+serde.workspace = true
+# Python reads `-2.5862068965517238` back exactly; without `float_roundtrip`
+# serde_json can land one ULP off, and the reports print every digit.
+serde_json = { workspace = true, features = ["float_roundtrip"] }
+sha2.workspace = true
+tokio.workspace = true
+uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+axum.workspace = true
+
+[lints]
+workspace = true

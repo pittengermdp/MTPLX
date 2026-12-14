@@ -1773,11 +1773,211 @@ the workspace; nothing was loaded.
      without `bits` or `group_size` (4 bits, the group from the shapes), and gate and up of
      different formats. The Speed pack still does not load end to end, since step 3 has to
      land before a forward runs.
-  2. The float32 reference.
-  3. The vendored MLX headers, then the FWHT32 and NAX tile kernels.
+  2. The float32 reference. Done 2026-12-14: `mtplx_mlx::lut4` (`Lut4Switch::reference`,
+     `fwht32`, `dequantize`) mirrors `_lut4_indexed_mm_ref` op for op and gives Python's
+     bits on all eight cases `lut4_mm_ref.py` records (`lut4-mm-ref.json`: gate and down
+     widths, one token, MTP3, a sorted block-8 batch, signless, unrotated, groups of 64).
+     Finding: on the M5 GPU, MLX's float32 matmul of two or more rows runs at reduced
+     precision (up to 3e-4 of the sum of the terms' magnitudes, against 1e-7 on the CPU),
+     so Python's "exact float32" reference is not exact there, and the port's matches it.
+     Step 4 decides which device the kernel gate's reference runs on; the canary
+     tolerances leave room for either.
+  3. The vendored MLX headers, then the FWHT32 and NAX tile kernels. Done 2026-12-14:
+     `mtplx_mlx::lut4::kernels` builds Python's two kernels from Python's Metal text, byte
+     for byte by SHA-256: both bodies, `_LUT4_HEADER`, and MLX's headers as `_mlx_headers`
+     assembles them, for which seven more headers are vendored. `plan`, `_schedule`, the
+     launch sizes and the 22 template arguments are Python's.
+     - `Lut4Switch::forward` is the stock arm of `Lut4SwitchLinear.__call__`: sorted, and
+       unsorted with `sort_rows`'s row map. Unaligned projections and work off the GPU
+       take the float32 reference. `ExpertSwitch::forward` now runs `lut4_lm` experts.
+     - That arm is the one `stock.env`, the parity reference, selects
+       (`MTPLX_FUSED_GATE_UP=0`, `MTPLX_PREFILL_MOE_FUSED_OUT_H32=0`). Python's default for
+       a `lut4_lm` pack fuses gate and up into one paired launch (`PAIR`, its own paired
+       plan, sorted at every width) and the down rotation into the launch before it
+       (`OUT_H32`). Those are production's lanes (step 6), and nothing yet shows them
+       bit-equal to the unfused arm.
+     - It gives Python's kernels' bits on all 20 cases `lut4_kernel_ref.py` records
+       (`lut4-kernel-ref.json`, 48.3M outputs). Fourteen run on 64 experts at narrowed
+       widths: gate and down, one token, MTP3, block-8, 3,064 and 3,072 pairs (either
+       side of the wide tile plan), unsorted and sorted, signless, unrotated, groups of
+       64, and f16 rows. Six run at the pack's shapes: 256 experts, gate 2,048 to 512 and
+       down 512 to 2,048, from one token to 12,280, 12,288 and 16,384 pairs.
+     - A pair's bits do not depend on its call (1 to 384 tokens, both plans, sorted or
+       not), so an expert block's sorted call gives its row-stable call's bits.
+     - Each output is its bf16 operands' products, summed in float64 and rounded once,
+       within float32 accumulation's error. Python's first-use canary passes (cos
+       0.999995, rel L2 0.0032), but it is not run per call as `_checked_lut4` does.
+     - On a GPU without tensor units the forward refuses (step 6). It also refuses token
+       rows that are not one for every `k` routes, and a projection whose public fields no
+       longer agree, both of which the kernels would read past. Python's kernel path does
+       not check the rows. A forced plan whose launch passes `i32` is refused too, where Python
+       raises at launch.
+     - Not yet done: speed, and the real pack's tensors (steps 4 and 5).
   4. The kernel gate.
   5. The token gate on the Optimized-Speed pack.
   6. The simdgroup source, then production's lanes, one at a time.
+
+Progress (2026-12-13, section 5g): S-Mode's surface and thermal/fan control are ported
+on `feat/rust-port-tools`, each checked against recorded Python output. Smart fans,
+the Overdrive governor, the max-session lifecycle and the fan installers, forge,
+benchmarks and S-Mode's kernel lanes are left for sessions of their own.
+
+**Forge (built 2026-12-14).** `rust/crates/mtplx-forge` and `mtplx-rs forge` build the
+Optimized-Quality pack from a BF16 Qwen4 checkpoint with streaming verification
+(`mtplx forge build --recipe qwen4-optimized-quality --verification streaming`), and carry the
+file-only commands. Everything else refuses before it writes, with a diagnostic naming the gap.
+- **What is ported.**
+  - `probe` for local folders.
+  - The recipe table and `--dry-run` plan (`resolve_forge_recipe`, `dry_run_payload`,
+    `format_dry_run_plan`).
+  - `cancel` (the marker file a build polls).
+  - `inspect` of a pack's `mtplx_runtime.json`.
+  - `verify`'s file checks: the checksums `quality_pack` records, and every shard's header,
+    extents and index.
+  - The build itself, `_cmd_build`'s streaming path with `run_lane`:
+    - the n-gram sidecar, 4-bit g32, written in place shard by shard;
+    - the trunk: `Model.sanitize`, then `quantize_model`'s predicate with the QSA 8-bit
+      overrides, 8-bit g64 affine, in 4 GiB shards with `model.safetensors.index.json`;
+    - the MTP head, 8-bit g64 with the +1 norm shift;
+    - the config patch, the tokenizer assets, and the checksums;
+    - `audit_pack`, the streaming audit;
+    - `mtplx_quality`, `mtplx_runtime.json`, and the run's files (`download`, `convert`,
+      `source_manifest`, `converted_checksums`, `calibrate`, `streaming_audit`, `brand`,
+      `forge`).
+- **How it is checked: against Python, byte for byte.**
+  - `rust/tools/forge/record.py` records the fixtures under
+    `crates/mtplx-forge/tests/fixtures` (MLX 0.32.2, mlx_lm 0.31.3, about 20 s). It runs
+    Python's forge on two synthetic Qwen4 checkpoints:
+    - `hub`: packed `gate_up_proj` experts in `hf_linear` layout;
+    - `bmm`: the transposed layout.
+    Both have two n-gram shards and an MTP head with fused experts.
+  - The recordings also include:
+    - a golden `mx.quantize`, and MLX's save layout (sorted header, insertion-order data);
+    - the 35B pack's module tree;
+    - the refusals, 10 probe cases and a 15-case `resolve_body_mode` table.
+  - `cargo test -p mtplx-forge` (24 tests) checks the Rust build against them:
+    - **Byte-identical (SHA-256):** `model.safetensors`, `mtp.safetensors`,
+      `ngram-table.safetensors` and the copied assets.
+    - **Identical after paths and times are normalized:** `config.json`, the index,
+      `mtplx_runtime.json`, `streaming_audit.json` and every run file.
+    - **Also checked:** the build's stdout, a 256 KiB-shard split, probe and dry-run output
+      as text and JSON, `inspect`, `cancel` and a cancelled build, and six refusals:
+      - no MTP head;
+      - a quantized source;
+      - an F32 tensor;
+      - a tensor the model lacks (MLX's strict-load message, whole);
+      - an overridden Quality recipe;
+      - an 8-bit n-gram table.
+    - **Damage `verify` and `audit_pack` must name:** a flipped byte, an index entry with
+      no tensor, a truncated shard, and a wrong checksum.
+    - **The 35B pack's plan, from its config alone:** the trunk's 2058 stored tensors, in
+      order and with their shapes, and the 285 `quantization` entries, as `quantize_model`
+      makes them.
+    - **Gap refusals:** the port's own refusals open no run directory and write no pack.
+  - Every test writes under Cargo's scratch directory and passes `--model-root` and the
+    cancel directory, so nothing touches `~/.mtplx`.
+- **Not run on a real checkpoint yet.** The build holds one output shard (at most 4 GiB) and
+  its quantized pieces in memory at a time. A 35B build needs the BF16 source (about
+  70 GB) and a model root that is not production's.
+- **Differences from Python.**
+  - stdout carries only the JSON. Python's mlx_lm prints
+    `[INFO] Quantized model with X bits per weight.` ahead of it.
+  - `verify` prints its own document (`checksums`, `inventory`, `loaded_model_verify`) and
+    exits 0. Python's prints verification rows from a loaded model.
+  - `recipes` is new: Python has no command that lists the presets.
+  - A bare model name counts as a Hub reference, because the catalog Python resolves it
+    through is not carried.
+- **Gaps, each refused by name** (`rust_port_gap:<name>` in the message or `diagnostic`):
+  - Recipes:
+    - `recipe`: every recipe but the two Optimized-Quality ones, so the Hadamard `lut4_lm`
+      Speed packs too;
+    - `fp16_body`: fp16 bodies for M1/M2;
+    - `reuse_ngram`: reusing an n-gram sidecar.
+  - Verification:
+    - `full_load_verify`: full-load verification and `--verify-existing`, which load the
+      model, as calibration does;
+    - `loaded_model_verify`: `verify --stamp`.
+  - Sources:
+    - `vision`: the vision-tower graft;
+    - `hub_source` and `file_source`: Hub and single-file sources;
+    - `already_mtplx` and `mtp_sidecar`: packs already forged or with an MTP sidecar
+      (Python verifies and restamps them);
+    - `architecture`: non-Qwen4 checkpoints, since `inspect_model`'s compatibility registry
+      is not ported;
+    - `inspect_model`: `inspect` of a folder with no runtime file.
+  - The module tree refuses `split_vocab`, `hadamard` and `attention_bias` configs.
+  - Shapes come from the source. Python also checks them against the instantiated model.
+  - Not subcommands: `publish`, `discover`, `census`, `day-zero`, `inkling`,
+    `inkling-native` and the fp16 sibling.
+
+**Benchmarks: `mtplx-rs bench` (built 2026-12-14, branch `feat/rust-port-bench`).** The
+`mtplx bench` actions that need no model in the process are ported into a new crate,
+`mtplx-bench` (no MLX), which the `bench` command of `mtplx-cli` calls. The contract tests
+replay Python's own answers without a model or a server. `rust/tools/contract/bench/record.py`
+records them into `rust/crates/mtplx-bench/tests/fixtures/python/`, and its README lists
+what each fixture holds.
+- **The pure modules.**
+  - `suite`: `PROMPT_SUITES`, `prompt_suite_path` and `load_prompt_suite` (a strict
+    `PromptCase`, with the packaged suites built in), and `BenchmarkRecord` lines with sorted
+    keys.
+  - `validators`: `validate_benchmark_output` and `summarize_benchmark_quality`.
+    - JSON goes through `jsoncheck`, a port of the errors CPython's `json.loads` raises.
+    - Python syntax goes through Ruff's parser (`ruff_python_parser` 0.0.22). Its wording
+      differs from CPython's `ast`, so only the pass or fail and the detail's shape match
+      Python.
+  - `aime` and `declared`: the answer markers, stable boundaries, the 400-character fallback,
+    `grade`, and the runner's declared-answer heuristics (`_extract_final_visible_answer`).
+  - `envelope` (`runtime_kpis.py`): the token windows, the decode-trace summary, runtime
+    metrics, strict gates, quality failures, acceptance smells and the console summary.
+  - `compare`: `bench compare`, with `--strict`, `--strict-cold`, `--strict-exactness` and
+    `--cold-regression-tolerance-pct`.
+  - `pyjson`: `json.dumps` byte for byte.
+- **`bench run --harness http`.**
+  - It streams each prompt of a suite to `/v1/chat/completions`, with `metadata.cache_mode`
+    set to bypass.
+  - It validates each answer, then writes `records.jsonl`, `decode-trace.jsonl` and
+    `envelope.json` in Python's shape. `--dry-run` prints the plan.
+  - It exits 4 when a validator fails, and 5 when a request or an asked-for strict gate
+    fails.
+  - A client reads no thermal telemetry, so `--strict` fails, as Python's gate does without
+    telemetry.
+  - Not ported: the `depth-sweep` and `direct-http` harnesses, which load the model in the
+    process.
+- **`bench serve`.** It sends `GET /health` and `GET /metrics` and prints Python's report,
+  urllib's error text included. It exits 0 when the server is healthy, else 5.
+- **`bench aime`.**
+  - It checks `/health`, then streams the 30 AIME 2026 questions (`--quick`: the first 5)
+    one at a time, with thinking on and Python's prompts, request metadata and headers.
+  - Each stream stops at the first stable visible `candidate_answer=N` or `\boxed{N}`. The
+    client then posts `/v1/mtplx/cancel/{id}`, looks the request's final metrics up in
+    `/metrics`, and grades.
+  - Rows (163 keys, in Python's order) and the summary line go to
+    `~/.mtplx/benchmarks/aime/<run_id>.jsonl`.
+  - It prints Python's question lines, the ✓·✗ grid and the headline. `--json` adds the
+    summary. Ctrl-C cancels, keeping the partial row.
+  - **Where it differs from Python.**
+    - Python's command asks the server to run `AIMERunner` (`/v1/mtplx/benchmarks/aime/*`)
+      and follows its events. The Rust server has no such routes, so the CLI runs the
+      runner itself, and it cannot attach to a run already in progress.
+    - The rescue passes are not made. With thinking on, Python's default for every model,
+      answer verification and cap recovery are off anyway. But Python adds a
+      visible-submission pass when a question ends in reasoning with no visible answer, and
+      the port records that question as an abstain.
+    - Python's server adopts the client's `x-mtplx-request-id`, and the Rust server names
+      each request itself (`chat.rs:176`). So against `mtplx-rs serve` the cancel after an
+      early answer misses (dropping the stream still ends the request). The metrics lookup
+      also polls `/metrics` for its 10 seconds without finding the row.
+- **Tests.** `cargo test -p mtplx-bench` runs 51 tests, none of which needs a model or a
+  GPU:
+  - 42 unit tests replay the pure modules' fixtures and the printed lines of `bench aime`.
+  - `tests/http.rs` (5) replays the serve reports Python recorded, then checks the files,
+    exits and gates of `bench run` on fake servers.
+  - `tests/aime.rs` (4) replays Python's two runner scenarios: the same requests, cancels and
+    events, and the same file lines, all but the clock. It also covers a cancelled run, the
+    command's output, and its two refusals.
+- **Not ported (later cards).** The in-server AIME routes and an app benchmark tab, `bench tune`,
+  `bench nightly` and `bench suite`, the quality suite (it executes Python in a sandbox), the
+  prefill ladder, and the AIME rescue passes.
 
 ### Phase 8 — profile-driven optimization of all the port's code
 
@@ -1795,7 +1995,8 @@ before Python is removed, so Python is still there to measure against.
      production pause there. Run on MP-M2 on 2026-12-13/14: "MP-M2 at 6b984dda" in
      section 7.
 2. **Rank the hot spots** by their share of wall time in those profiles, and write the
-   ranked list into this document before changing any code. Re-score the study's ranked
+   ranked list into this document before changing any code. (Done on MP-M5, 2026-12-13: §7, "Phase 8 profiles: the workload set
+   and the ranked hot spots".) Re-score the study's ranked
    list (its section 5) against these profiles too: most of it was measured on a
    synthetic trunk at fixed commits, not on the port as it then stands.
    - GPU: kernel time, launches per step, idle gaps between command buffers.
@@ -1978,6 +2179,11 @@ and the lookup chain off (`rust/tools/parity/stock-mtp.env`) every round is:
    kept rows (the verify captured its inputs); PLE layers rebuild their conv tail and
    n-gram history. No repair forward. The head's cache is cut back to the round's
    authoritative row and gains the trunk hidden of each accepted draft's position.
+   A round that drafts nothing (`k = 0`: at the context's end, or before a position a
+   token policy overlays) still runs that authoritative row, alone or in a batched
+   round, so the head stays one row behind the trunk and a bank commit can publish
+   the turn's end. A real-model test checks the offset (`#[ignore]`, run by hand under
+   the model-load lock); it passed on MP-M5 on the Quality pack (2026-12-13).
 4. The argmax of the last kept row (the correction, or the bonus when every draft
    held) is the next round's first token.
 
@@ -3367,7 +3573,7 @@ by `EngineHandle`. The contract tests swap in a fake that replays token ids.
 | Route | Python | Port |
 |---|---|---|
 | `POST /v1/chat/completions` | `openai.py:56152` | phase 1, plus tools, logprobs, reasoning-effort spellings, live settings defaults |
-| `POST /v1/completions` | `:61857` | string, token-id list or string list (joined with `\n`), stream and JSON, first-token logprobs. Echo with logprobs (prompt scoring) answers 400 for now |
+| `POST /v1/completions` | `:61857` | string, token-id list or string list (joined with `\n`), stream and JSON, first-token logprobs, and prompt scoring (echo with logprobs and `max_tokens` 0 or absent), answered as one JSON body whatever `stream` says |
 | `POST /v1/responses` | `:61618`, `responses.py` | `translate_request`'s validation and messages, `payload_from_chat`, the 9-step event sequence with `sequence_number`. Python emits no reasoning items, so the port emits none |
 | `POST /v1/messages` | `:61740` | `_anthropic_to_chat_request`, thinking, text and `tool_use` blocks, `signature: "mtplx-reasoning"`, the keep-alive thinking deltas, stop-reason order |
 | `POST /v1/messages/count_tokens` | `:61788` | `{"input_tokens": n}` from the chat encoder |
@@ -3376,11 +3582,11 @@ by `EngineHandle`. The contract tests swap in a fake that replays token ids.
 | `GET /v1/mtplx/snapshot`, `GET /v1/mtplx/metrics/stream`, `GET /metrics`, `GET /v1/mtplx/prefill_history`, `GET /v1/mtplx/flight` | `:54656` to `:55839` | from a dashboard state the server keeps: in-flight registry, rolling decode rates, lifetime counters, recent request rows, a broadcast bus for `progress`, `prefill`, `completed`, `cancelled`, `request_error` and `new_max_tps`. `/metrics` is JSON in Python too |
 | `POST /v1/mtplx/cancel/{id}` | `:54684` | trips the request's cancel flag, which the engine polls before every step. An unknown id is 200 with `ok: false`, as in Python |
 | `GET /v1/mtplx/app/capabilities` | `:54726` | Python's keys, with the port's mutable-settings list |
-| `GET /v1/mtplx/thermal/status` | `:55109` | read-only, from `thermalforge status` when the helper is installed, else Python's `ok: false` body. `POST /v1/mtplx/thermal/fan_mode` validates as Python does and answers `verified: false` with an error naming phase 7 |
+| `GET /v1/mtplx/thermal/status` | `:55109` | built in phase 7 (section 5g, "Thermal and fan control"): the status from `mtplx-thermal`, and `POST /v1/mtplx/thermal/fan_mode` runs the verified Max and restore. In phase 6 it was a read-only stub, and the fan-mode route answered `verified: false` |
 | `/admin/sessions`, `/admin/sessions/{id}/clear`, `/admin/cache/clear`, `/admin/cache/ssd`, `/admin/cache/ssd/archive` | `:55841` | over a `SessionAdmin` trait: `BankAdmin` answers from the engine's bank in Python's shapes, and `NoSessionBank`, for a server without one, returns Python's no-bank bodies |
 | `GET /health` | `:54281` | the Rust keys stay (`status`, `engine`, ...), and Python's core keys are added (`ok`, `model`, `context_window`, `generation_mode`, `active_requests`, `requests_completed`, `api_key_required`, `chip`, ...). `warmup` and `metal_memory_caps` use Python's receipt shapes, built from the engine's `warmup` and `memory_caps`. Not yet: the warm-up's `tok_s` (the engine reports no decode rate for it) and `gpu_keepalive` (the engine does not publish its keepalive). |
 | `GET /v1/models` | `:55925` | Python's chat entry and the `capability` filter |
-| `GET /v1`, `GET /` | `:54252`, `:54219` | the landing JSON. `/` serves a short HTML page linking the API, not Python's chat page |
+| `GET /v1`, `GET /` | `:54252`, `:54219` | the landing JSON. `/` serves Python's chat page (`chat_ui.rs`, phase 7) |
 
 Errors use Python's body, `{"error": {"message", "type", "code", "param"}}`, with
 `_openai_error_type`'s mapping from the status. Authentication follows `_request_api_key`: a
@@ -3403,8 +3609,47 @@ Errors use Python's body, `{"error": {"message", "type", "code", "param"}}`, wit
   `chat_template_kwargs.reasoning_effort`, then `enable_thinking`. Responses reads `reasoning.effort`
   (`off`/`none` → off, `minimal` → low, `max` → xhigh). Messages reads a flat `reasoning_effort`, then
   `output_config.effort`, then `thinking.type`. All of them resolve through `mtplx-pack`'s ladder (off, low, high, xhigh).
-- **The thinking budget is not in phase 6.** Python's thinking guard (`thinking_guard.py`) forces a bridge text and `</think>` once a client's `thinking_budget` is spent. That needs forced tokens in the engine, so phase 6 does not include it.
-- **Logprobs are first-token only, as in Python.** They are served with `max_tokens` 1, no streaming and no stop strings, and K is at most 128. Chat answers `choices[0].logprobs.content[]` with `token`, `logprob`, `bytes` and `top_logprobs`. Completions answers `tokens`, `token_logprobs`, `top_logprobs`, `text_offset` and `token_ids`. The values are a plain float32 log-softmax of the raw logits row, before temperature, top-k or top-p, as Python's `first_token_logprobs` takes them. The engine computes them (`first_logprobs` in `mtplx-engine`, the interface agreed with the lead: `Request.logprobs_top_k`, `Generation.first_token_logprobs`) at a lane's first sample. A logprobs request always runs as a one-token lane, never drafting, so that sample comes from its own solo row, and only such a request reads the row back to the host. Chat's `bytes` are the token's own bytes through the `ByteLevel` table, `null` where Python's rule gives none.
+- **The thinking budget is served on the chat routes** (chat, and Responses and Messages through their chat translation). Python's thinking guard (`thinking_guard.py`) forces a bridge text and `</think>` once a request's budget is spent, then bans `<think>` for a re-entry window. Phase 6 left it out because it needs forced tokens in the engine; phase 7 adds it. The parts that need no engine are in `mtplx-api`:
+  - `thinking_guard.rs`: the state machine and its env config, including Python's quirks (no re-close once dormant; the forced `</think>` counts as a natural close);
+  - `thinking_budget.rs`: the four client spellings and the operator budget, with Python's precedence.
+
+  Their tests use vectors measured on Python's own code. `quiet_for` lets a speculative lane commit several tokens between two observes and still engage where the token-by-token lane would; a test checks this.
+
+  The route side (`mtplx-server/src/guard.rs`):
+  - The chat route resolves the budget once the prompt is encoded: the client's cap (read only when the request thinks and its thinking controls apply, as Python's request policy reads it), else the operator's `--agent-thinking-budget` (`off` by default, `auto` or a number) for a request that declares tools, or for every thinking request under `MTPLX_THINKING_GUARD_SCOPE=all`, then the `MTPLX_THINKING_*` variables. The variables are read on each request, as Python reads them; tests give the state their own (`AppState::set_guard_env`). The markers and the bridge are encoded once per text.
+  - A guarded request carries a `TokenPolicy` over the guard (`Job.policy`). It observes when the engine asks about the next position: while quiet it answers `Free(quiet_for)`, while steering the forced id or the `<think>` ban, one position at a time (`Free(1)` where a ban is suppressed inside a tool call). Transitions are logged under `mtplx::thinking_guard`.
+  - When the generation ends, the relay observes up to the token before the last (Python's loop never observes the last token) and reads the summary. It never observes backwards: after a stop string the policy may have seen more tokens than the client got.
+  - The recent row (`/metrics`, the snapshot) carries `thinking_guard`, the summary or `{}` on every request, and `request_thinking_budget` and `request_thinking_budget_field` when the client sent a cap and thought, even when the environment switched the guard off. The client's `mtplx_stats` gets neither, as in Python.
+  - The fake backend asks a request's policy as the engine does and writes a forced id in place of the script's next token, logging every overlaid position (`FakeBackend::steered`). A contract test runs a client cap, no cap and an operator budget with tools through the chat route: the forced positions, the bans, the reasoning and content split and the recent row.
+  - Where the port differs from Python, on purpose:
+    - Guarded output on the MTP and block lanes follows Python's one-token cadence. Python's MTP lane engages up to `depth + 1` tokens late, and counts `reentry_banned_positions` once per verify row.
+    - `MTPLX_THINKING_BUDGET=none` is ignored, as Python's config path ignores it (its routing helper reads it as off).
+    - Integers in the variables and the flag parse as Rust's `i64`; Python's `int()` also takes underscores and non-ASCII digits.
+    - A client budget past `u64` counts as no budget (serde_json reads it as a float); Python honours it as an int.
+    - Python's module docstring promises a re-close after dormancy; its code and tests do not, and neither does the port.
+  - Not yet checked against Python's own answers: guarded chat recordings need a Python copy in an MP-M5 window, and so does a live check of the real engine on all three lanes.
+
+  The engine hook is in, with the interface agreed with the lead (`mtplx-engine/src/policy.rs`):
+  - `Request.policy` is a per-request `TokenPolicy`. The engine asks it before each sampled position, and it answers `Free(n)` (no overlay for the next `n` positions) or `Overlay`, a sparse change to that position's raw logits.
+  - `Sampler::sample_with` subtracts the overlay before temperature, top-k and top-p, as Python's `penalty_overlay`. Greedy takes the first maximum of the f32 row, the lowest id on a tie as `argmax`. The first token's logprobs and the trace still read the raw row.
+  - Without a policy nothing is called and `sample_with(row, None)` runs the old path op for op.
+  - Each position is asked once: a lane keeps the answer for its next position, which the handle asks for before it forms a decode round.
+  - Speculative lanes keep drafting. After `Free(n)` a round drafts at most `n - 1` tokens, so every row it verifies is free. After `Overlay` it drafts nothing, verifies row 0 alone (the head still gets its row, see §5b) and takes that row's overlaid argmax, as a one-token lane would; the first token is re-taken the same way.
+  - An overlaid MTP lane sits out the batched round that step and runs alone; free lanes batch with their drafts capped. So greedy output with a policy is the same on one-token, MTP and block lanes, which a real-model test checks (`#[ignore]`, run by hand under the model-load lock). It passed on MP-M5 on the Quality pack (2026-12-13), solo and batched, and in the same window short stock parity (128 tokens, one-token, MTP3 and block 8) stayed 3 of 3 identical to Python's stock reference, so the policy step leaves output without a policy unchanged. Python's MTP lane engages up to `depth + 1` tokens late; the port follows Python's token-by-token cadence on every lane.
+- **Logprobs are first-token only, as in Python.** They are served with `max_tokens` 1, no streaming and no stop strings, and K is at most `MTPLX_PROMPT_LOGPROBS_MAX` (128 when unset, blank or 0), read on each request as Python's `_logprobs_top_k_limit` reads it and shared with prompt scoring. Chat answers `choices[0].logprobs.content[]` with `token`, `logprob`, `bytes` and `top_logprobs`. Completions answers `tokens`, `token_logprobs`, `top_logprobs`, `text_offset` and `token_ids`. The values are a plain float32 log-softmax of the raw logits row, before temperature, top-k or top-p, as Python's `first_token_logprobs` takes them. The engine computes them (`first_logprobs` in `mtplx-engine`, the interface agreed with the lead: `Request.logprobs_top_k`, `Generation.first_token_logprobs`) at a lane's first sample. A logprobs request always runs as a one-token lane, never drafting, so that sample comes from its own solo row, and only such a request reads the row back to the host. Chat's `bytes` are the token's own bytes through the `ByteLevel` table, `null` where Python's rule gives none.
+- **Prompt scoring is served** on `/v1/completions` (`echo` with `logprobs`, `max_tokens` 0 or absent), as Python's `_prompt_scoring_response` answers it.
+  - The route checks the context first (only the prompt has to fit, since nothing is generated), then the sampler fields, then K against the shared logprobs cap (`logprobs={k} exceeds the prompt-scoring limit of {max} (MTPLX_PROMPT_LOGPROBS_MAX)`), then the length against `MTPLX_PROMPT_SCORE_MAX_TOKENS` (8,192 when unset, blank or 0). Both variables are read on each request, as Python reads them.
+  - `stream`, `stop`, `temperature` and the other generation fields change nothing; the answer is one JSON body. `echo` without `logprobs` still generates.
+  - The body has Python's keys in Python's order and no `timings`: the echoed text as the concatenation of each token decoded alone, `tokens`, `token_logprobs` and `top_logprobs` (index 0 `null` and `{}`), code-point `text_offset`, `token_ids`, the prompt-only `usage`, and `mtplx_stats` with `mode: prompt_scoring`, `prefill_chunk_tokens`, `prompt_tokens`, `scored_positions`, `top_k` and `prompt_eval_time_s`. A row keys alternatives by text: the best of colliding texts keeps the key, and the actual token's own value is written over it in place (byte pieces that decode to U+FFFD collide). Each distinct id is decoded once.
+  - Python writes no metrics row for a scored prompt, so neither does the port. The request is listed in flight while it runs, and `/v1/mtplx/cancel/{id}` stops it between chunks.
+  - The engine's design (`Request.score_top_k`, `Generation.prompt_scores`, `mtplx-engine/src/score.rs`):
+    - A scoring request runs as its own lane from a cold cache: no bank lookup, no restore, no commit.
+    - Each scheduler step runs one 256-row chunk of the whole prompt (Python's `PROMPT_SCORING_CHUNK_SIZE`, for the same GEMM shapes), so other lanes decode between chunks and a cancel takes effect between them.
+    - Each chunk's logits are reduced on the device and dropped before the next forward: an f32 `logsumexp`, the top K through Python's block-64 prefilter (`_exact_top_k_ids`), and the next prompt token's logprob. Only `[rows, K]` ids and values and `[rows]` logprobs are read back, then sorted on the host by descending logprob and ascending id.
+    - So one chunk's logits exist at a time, never the 22 GB a whole 22K-row prompt's f32 logits would take. A test scores 8,192 rows and bounds the peak. A real-model test (`#[ignore]`, run by hand under the model-load lock) requires that a 600-row prompt's lane scores equal, bit for bit, the same 256-, 256- and 88-row forwards called directly on one cache, and that 8,192 rows at K 128 peak no higher than a plain prefill of the same prompt plus 0.8 GB. It reports the distance from one forward over the whole prompt chunk by chunk without gating it, so a state lost at a chunk boundary would still show as later chunks far from it and the first close. That was the first oracle, and on MP-M5 (2026-12-13) the chunks sat a mean 0.21 nats (max 2.14) and 72.8% top-1 from it on the synthetic prompt. The 600-row forward and the chunks take different GDN recurrence lanes and GEMM shapes, and on this model rounding-size differences move scores that far (the KL gate past the first chunk, phase 5). The test in this form passed on MP-M5 (2026-12-14, Quality pack). The lane equalled its chunk forwards bit for bit, and 8,192 rows at K 128 peaked at 1.08 GB against a plain prefill's 2.44 GB, in 4.7 s. Against one forward, chunk 1 sat farthest (mean 0.251 nats, 72.3% top-1) and chunks 2 and 3 closer (0.175 and 0.160; 74.2% and 70.1%), so no state is lost across chunks.
+    - The lane ends after its last chunk, before any decode. It sends no token, and only a lane that ran every chunk returns scores. A cancelled one ends without them, and the route answers 500.
+  - Scoring runs between other lanes' decode steps, where Python serialises it under its lock. The values are the same; the timings differ. Ties at the K-th entry are unspecified in both.
+  - Not yet checked: the scores against Python's own on the same prompts (live recordings and `check_live.py` in an MP-M5 window), which chunk the same way and are the real oracle.
 
 ### CLI
 
@@ -3412,12 +3657,25 @@ Errors use Python's body, `{"error": {"message", "type", "code", "param"}}`, wit
 
 | Command | What it does, and how it differs from Python |
 |---|---|
-| `mtplx-rs pull <model> [--model-dir] [--revision] [--endpoint]` | Resolves a catalog name or alias, `Owner/Repo` or a Hub URL (`mtplx_models::resolve::repo_id_from_ref`), lists the repository tree and downloads every missing file into `<root>/<Owner>--<Repo>` behind `.mtplx-transfer.json`. Each file streams to `<name>.part` with HTTP `Range` resume, its length and LFS `sha256` are checked before the rename, and a failed request or body retries from the `.part` up to three attempts. Ends by writing `.mtplx-source.json`. Progress goes to stderr, the pack's path to stdout. Not yet: `--json`, `--progress-json` (the Swift downloader's NDJSON) and `--no-drafter`. A pull of a pack already present re-hashes its LFS files to prove them |
-| `mtplx-rs list [--model-dir] [--json]` | The packs under the model root (`MTPLX_MODEL_DIR`, else `~/.mtplx/models`): name, size, complete or partial, catalog name. Not yet: `--model-search-dir`, `-a`, the app's hidden list and order |
-| `mtplx-rs settings [get\|set\|key=value…] [--url \| --host --port] [--json]` | An HTTP client of `/v1/mtplx/settings` with Python's `key=value` parsing (JSON, else text), its output lines and its `restart_required` and `unknown_settings` messages. The port defaults to 8091 instead of probing for a server, and there is no `--api-key` until the server has keys. For a 422 it prints the server's message and exits 2, where Python prints a generic failure and exits 1 |
-| `mtplx-rs doctor [--url \| --host --port] [--json]` | A subset of `build_diagnostic_checks`: the chip (arm64), macOS (14 or later), memory (total and reclaimable), free disk at the model root (a warning under 50 GiB), the server's `/health`, `powermetrics` and `smc`. Exits 1 on a failed check; `--json` exits 0 as in Python. Not yet: the model-cache, port, low-power, thermal-pressure and last-failed-start checks |
-| `mtplx-rs serve --pack <dir, catalog name, repo or URL> [--model-dir]` | `--pack` resolves through `mtplx_models::resolve::resolve_pack`, so a pulled model serves by name. With `MTPLX_APP_PARENT_PID` set (the app sets it to its own pid), the server stops within a second or two of that process going away, as Python's watchdog does (`ps -o stat=`, a zombie counts as gone). Not yet: `--api-key`/`--api-key-file` and the localhost rule |
+| `mtplx-rs pull <model> [--model-dir \| --cache-dir] [--revision] [--endpoint] [--no-drafter] [--json] [--progress-json]` | Resolves a catalog name or alias, `Owner/Repo` or a Hub URL (`mtplx_models::resolve::repo_id_from_ref`), asks the Hub which commit the revision names now (the model-info route Python's `_query_repo_snapshot` calls), lists the repository tree at that commit and downloads every missing file from it into `<root>/<Owner>--<Repo>` behind `.mtplx-transfer.json`. When the Hub does not name a commit, the pull goes on at the revision itself, as Python's does. Each file streams to `<name>.part` with HTTP `Range` resume, its length and LFS `sha256` are checked before the rename, and a failed request or body retries from the `.part` up to three attempts. Ends by writing Python's `.mtplx-source.json`: `repo_id` and `revision`, and with a commit also `resolved_sha`, `pulled_at`, `engine_version` (3.0.0, the Python version the port matches) and each file's `size`, `blob_id` and LFS `sha256`, the bytes Python's `_write_source_marker` writes. The result's `resolved_sha` is that commit. Python records `"revision": null` when no `--revision` is given; `mtplx-rs pull` asks for `main` by default and records `"main"`. `--endpoint` defaults to `HF_ENDPOINT`, else the public Hub. Progress goes to stderr, the pack's path to stdout. `--progress-json` prints Python's events, one compact JSON object per line on stdout (`resolving`, `start` or `resume`, `progress`, `retrying`, `verifying`, `complete`, then `result`, or `failed` or `cancelled` on a failure or SIGINT, exit 1 or 130), with the keys the Swift downloader reads; `--json` prints the result (or Python's error payload) as one `indent=2, sort_keys` document; neither writes to stderr, and `--progress-json` wins when both are given. After the pack, a pack whose family has a registered drafter (Qwen4 35B-A3B, Inkling 2 Mini) and a host with the memory floor (36 or 32 GiB, after `MTPLX_MEMORY_BUDGET`) gets the drafter pulled into its `block_drafter` or `drafter` folder at the pinned revision, best effort; `--no-drafter`, `HF_HUB_OFFLINE`, `MTPLX_OFFLINE` or `MTPLX_AUTO_FETCH_DRAFTER=0` skip it, and an attempt adds `optional_drafter` to the result. A drafter folder a pack's own JSON names (`optional_drafter.target_subdir`) must be plain names inside the pack, or nothing is fetched: Python joins it unchecked. Not yet: a default model when none is named, the Hugging Face cache scan, `--download-backend`, backoff between retries. A pull of a pack already present re-hashes its LFS files to prove them |
+| `mtplx-rs list [--model-dir \| --cache-dir] [--model-search-dir DIR]... [-a] [--json]` | Python's `mtplx list`, the same text and JSON (`mtplx_models::library`): every pack under the model roots (the download folder from `--model-dir`, `MTPLX_MODEL_DIR` or `~/.mtplx/models`, then each `--model-search-dir`, then `MTPLX_MODEL_DIRS`), Hugging Face `models--Owner--Repo` layouts by their ready snapshot, and without `--model-dir` the ready repositories of the Hugging Face hub cache. Each row carries its size, `validate_mtplx_model_files`, the launch profile it recommends and its catalog id. Folders that are missing or on an unplugged drive are reported. The app's `settings.json` (`MTPLX_APP_SETTINGS_PATH`) orders the rows and hides some; `-a` shows those too. Not yet: defaults from `~/.mtplx/config.toml` (`model_dir`, `model_dirs`) |
+| `mtplx-rs remove MODEL [--model-dir \| --cache-dir] [--model-search-dir DIR]... [--missing-ok] [-y] [--dry-run] [--json]` | Python's `mtplx remove`: deletes one pack from the download folder, the same text, JSON and exit codes (`mtplx_models::library::resolve_cached_model_target` and `remove_cached_model`, `mtplx-cli/src/remove.rs`). A ref with a path separator or a `.`/`..` part is refused; a folder name that exists wins over the alias table; with `--model-dir` alone that folder is the only one searched, otherwise a pack held by two roots, or only by a `--model-search-dir`, is refused and the message names `--cache-dir`. A ref that matches no folder is tried as a selector (catalog id, repo id, slug or basename) before `removed: false` with Python's suggestions (exit 1, 0 with `--missing-ok`). A containment fence refuses anything not directly inside the download folder. A symlink (even a dangling one) is unlinked and never followed, and links inside a removed pack go with it; a plain file is refused. `--dry-run` prints the size and the `settings.json` entries that would go. Without `--yes` and a terminal it exits 1 with `confirmation_required`; on a terminal it asks `Delete this cached model? [y/N] ` and only `y` or `yes` goes on. After the removal the pack's ids are dropped from `hidden_models` and `model_order` (other keys kept; no file is created when nothing matches; a failed write is a `warning`). Differs from Python: end of input at the prompt is a no (exit 1) where Python prints a traceback; a settings write failure's `warning` carries Rust's error text; defaults from `~/.mtplx/config.toml` do not exist yet, so `--model-dir` always counts as named. Delete reads refs as Python's `_is_local_like_model_ref` does (an existing relative path, or a first segment `models`, `outputs`, `RESEARCH:PLANS` or `REFERENCES:TOOLS`, is a path, not a repository); `mtplx_models::resolve::repo_id_from_ref`, which pull and serve use, does not yet |
+| `mtplx-rs models [list [-a] \| hide MODEL \| unhide MODEL \| reorder [MODEL... \| --reset] \| delete\|rm MODEL] [--check \| --update [REPO...] [--installed-path DIR] \| --install-drafter REPO_OR_DIR [--dry-run]] [--progress-json]` | Python's `mtplx models`: with no subcommand or `list`, the listing above. `hide` and `unhide` add or drop the model's id in `settings.json`'s `hidden_models`; `reorder` writes `model_order`, or clears it with `--reset`. A model is named by its catalog id, repo, slug, folder name or path, or the part after `/` or `--`; an unknown one gets Python's suggestions, an ambiguous one its candidates. The file is rewritten as Python does: other keys kept in place, a temporary file renamed over it, a new file mode 0600, an existing one keeping its mode, and a file that is not a JSON object left alone. Each subcommand takes `--model-dir`, `--model-search-dir` and `--json`. `--check` (with no subcommand or `list`) is Python's `mtplx models --check`: each cached pack's pull marker against the models manifest (`MTPLX_MODELS_MANIFEST_URL`, else `https://mtplx.com/releases/models.json`, 5 s) and, for a pack the manifest does not name, the Hub (`--endpoint`, else `HF_ENDPOINT`), as current, update-available, repair-needed, engine-update-required or unknown, with the bytes an update or repair downloads and the pack's optional drafter; text or `--json`, exit 0, and a network failure is no update information. `delete` (alias `rm`) is `mtplx-rs remove` below, its messages headed `mtplx models delete`. `--update [REPO...]` is Python's `mtplx models --update`: the named packs (or every pack in the download root the check finds stale or in need of repair) synced to the manifest's revision through a staging folder beside the pack (`.<name>.update-staging`: unchanged files hard-linked, only changed files downloaded), verified (size and digest of every file, the required files, completeness), then swapped in under the `.<name>.update.lock` lock through `.<name>.update-backup`; a failure leaves the pack as it was, a swap cut short is undone by the next run, and a symlinked pack, staging, backup or lock path is refused. `--installed-path DIR` (with one REPO) updates that folder; `--json` prints `{"updated": [...]}`, `--progress-json` streams the pull events with `downloaded_bytes`; exit 1 when a pack failed, 2 for `--installed-path` without exactly one REPO, 130 when interrupted. `--install-drafter REPO_OR_DIR` fetches only a cached pack's optional drafter into its folder inside the pack, staged and swapped in the same way (the trunk is not downloaded); `--dry-run` prints the plan and fetches nothing. The lock files stay after release, as Python's do (every process locks the same file). Unlike Python, `--json` updates take the same staged delta path (Python's goes through `snapshot_download`), and text mode prints no progress bar. Not yet: defaults from `~/.mtplx/config.toml` (`model_dir`, `model_dirs`) |
+| `mtplx-rs settings [get\|set\|key=value…] [--url \| --host --port] [--api-key \| --api-key-file] [--json]` | An HTTP client of `/v1/mtplx/settings` with Python's `key=value` parsing (JSON, else text), its output lines and its `restart_required` and `unknown_settings` messages. Without `--port` it finds the server as Python does (`cli_support::discover`). It probes the app's persisted port, then 8091 (Rust's default), 8000, 18083 and 18085. `set` refuses when more than one server answers. The key comes from `--api-key`, `--api-key-file`, `MTPLX_API_KEY` or `MTPLX_AUTH` (`cli_support::api_key`). It goes only to a server whose keyless `/health` or 401 proves it is MTPLX. A 401 or 403 prints Python's `Authentication required` line and exits 1. For a 422 it prints the server's message and exits 2, where Python prints a generic failure and exits 1 |
+| `mtplx-rs config show\|set KEY VALUE\|unset KEY\|reset [--config P] [--dry-run] [--json] [--yes]` | Python's `mtplx config` on the user config (`--config`, else `MTPLX_CONFIG`, else `~/.mtplx/config.toml`), with its 44 keys, value checks and messages, output lines, JSON and exit codes (`config.rs`, `user_config.rs`). Writes go through a port of `toml_lines.py` (`toml_lines.rs`), never a TOML writer, so a file edited here is byte for byte the file Python would write, comments, other sections and unknown keys kept. The write is atomic (a same-directory temp file, then a rename), a new file is 0600 and an existing file keeps its mode. `toml_edit` only parses, to refuse malformed TOML before and after an edit. `reset` without `--yes` off a terminal exits 2. A TOML parse error reads as `<message> (at line L, column C)` in the parser's own words, and the parser is TOML 1.1, where Python's is 1.0. `set` takes whole numbers up to 64 bits (Python has no limit). The terminal choices for the `*_opens_in` keys are read with `plutil` |
+| `mtplx-rs doctor [--url \| --host --port] [--api-key \| --api-key-file] [--model-dir] [--summary \| --json]` | A subset of `build_diagnostic_checks`: the chip (arm64), macOS (14 or later), memory (total and reclaimable), free disk at the model root (a warning under 50 GiB), `model.cache` (a warning when the model root, `--model-dir` else `MTPLX_MODEL_DIR` else `~/.mtplx/models`, holds no complete pack; Python asks only for its default model), the server's `/health` (which also covers Python's `port.mtplx_server`), `power.low_power_mode` and `power.thermal_pressure` (`pmset -g`, `pmset -g therm`, read as Python reads them), `app.last_failed_start` (the app's report, `MTPLX_START_FAILURE_REPORT` else `~/.mtplx/logs/last-failed-start.log`: a warning when under 14 days old, with its header and last 60 lines under `observed`), `powermetrics` and `smc`. Checks Python also has carry its ids. `--summary` prints Python's short report (`MTPLX doctor: <verdict>`, `PASS|WARN|FAIL <id>: ...`, the fix under each that did not pass). It finds the server and sends the key as `settings` does; a refused key is a warning. Text output exits 1 on a failed check, where Python always exits 0; `--json` exits 0 as in Python |
+| `mtplx-rs status [--url \| --host --port] [--api-key \| --api-key-file] [--model-dir] [--json]` | Python's `mtplx status` lines for the Rust port: this binary (Python prints its interpreter), the platform, the working directory, the model root and its complete packs, the Hub token `mtplx-rs pull` would send (`HF_TOKEN` or `HUGGING_FACE_HUB_TOKEN`; it does not read `hf auth login`'s), the `smc` fan tool, and the server's `/health`, which Python's text leaves out. `--json` names Python's `huggingface` and `thermal_control` sections. It exits 0 except for a bad API-key flag (2), as Python's does |
+| `mtplx-rs stop [--host] [--port] [--api-key \| --api-key-file] [--grace-seconds] [--json]` | Python's `mtplx stop` (`ops::stop`). Without `--port` it finds the server as `settings` does and refuses when more than one answers. It signals only the pid the server's `/health` reports (`jit.router_pid`, else `startup.pid`), and only after `lsof` shows that pid owns the listening socket for the host. It sends SIGTERM, then SIGKILL after the grace (10 s), and SIGKILL only when the socket has not moved and `ps` shows the same start time and command. It refuses a non-loopback `--host`, a port held by something that is not MTPLX, and a gate it cannot confirm as MTPLX; the texts, JSON results and exit codes are Python's. Not ported: the 15 s grace Python gives a JIT router, and its app launch-id check, since the Rust server has neither. `--url` is refused |
+| `mtplx-rs serve --pack <dir, catalog name, repo or URL> [--model-dir]` | `--pack` resolves through `mtplx_models::resolve::resolve_pack`, so a pulled model serves by name. With `MTPLX_APP_PARENT_PID` set (the app sets it to its own pid), the server stops within a second or two of that process going away, as Python's watchdog does (`ps -o stat=`, a zombie counts as gone). `--api-key`, `--api-key-file`, `--no-auth`, `--trust-network`, `--rate-limit` and `--cors-origin` resolve as Python's `mtplx serve` resolves them (`serve_auth.rs`). A missing key file is created with a fresh `mtplx-` key (mode 0600), and the key is printed once. The source is `flag`, `file`, `env:MTPLX_API_KEY`, `env:MTPLX_AUTH`, `none` or `disabled_by_no_auth_flag`. A keyless bind off localhost is refused with Python's lines and exit 2 before anything loads, unless `--no-auth --trust-network`. After the ready line it prints Python's `Chat UI` (through the browser sign-in when a key is set), `API key` and `Health check` lines. All of this goes to stderr, where Python's CLI prints to stdout. `--agent-thinking-budget` (`off`, `auto` or a number, with Python's help text) sets the operator's thinking budget for agent requests (§5f) |
 | `mtplx-rs encode --pack P --request R` | Prints a chat request's prompt ids. The contract recorder uses it |
+| `mtplx-rs max --on\|--max\|--off\|--status [--json] [--dry-run]` | Phase 7 (section 5g): Python's `mtplx max`, with its output lines, its sorted `--json` and its exit codes. `--status` first restores fans a dead max session left pinned. Not yet: `--install`, `--grant-sudo`, `--revoke-sudo` and `--no-daemon` |
+| `mtplx-rs forge probe <dir> [--json]` | `probe_source` for local folders, the same JSON and message as `mtplx forge probe` for Qwen4 checkpoints, GGUF, config-only and unrecognized sources. Hub ids, single files, forged or MTP-sidecar packs and other architectures fail closed with `rust_port_gap:<name>` (phase 7, Forge) |
+| `mtplx-rs forge build --repo <dir> --recipe qwen4-optimized-quality --verification streaming --out O --run-id R --branded-name N [--model-root] [--json] [--dry-run]` | The Optimized-Quality build with streaming verification, byte-identical to Python's on the contract checkpoints, and the `--dry-run` plan for any recipe. Other recipes, full-load verification, `--verify-existing`, fp16 bodies and vision grafts refuse before writing. stdout has no mlx_lm `[INFO]` line |
+| `mtplx-rs forge inspect <pack> [--json]` | Prints the pack's `mtplx_runtime.json` (indent 2, sorted). A folder without one refuses (`rust_port_gap:inspect_model`) |
+| `mtplx-rs forge verify <pack> [--json]` | File checks only: the `quality_pack` checksums and every shard's header, extents and index; prints `checksums`, `inventory` and `loaded_model_verify`. `--stamp` refuses |
+| `mtplx-rs forge cancel <run-id>` | Writes the cancel marker (`$MTPLX_FORGE_CANCEL_DIR`, else `~/.mtplx/forge-cancel`) that a running build checks before and after converting; the build then exits 130 |
+| `mtplx-rs forge recipes [--json]` | New: the named recipes `--recipe` accepts, marking the two the Rust build runs |
+| `mtplx-rs bench compare\|run\|serve\|aime` (phase 7) | The `mtplx bench` actions that need no model in the process, through `mtplx-bench`; see phase 7's benchmarks record. `run` is the `http` harness only, against a running server. `aime` runs the AIME runner in the client rather than in the server. Without `--url` or `--port`, each finds the running server as the other commands do. As in Python, `aime` refuses to guess when more than one is running. Python's `bench serve` takes `http://127.0.0.1:8000` instead. The key comes from `--api-key`, `--api-key-file`, `MTPLX_API_KEY` or `MTPLX_AUTH` |
 
 ### App
 
@@ -3440,10 +3698,13 @@ beside it, in a minimal `MTPLX.app` so the window has a bundle id.
   fan state, from `/v1/mtplx/snapshot` and `/health` polled every second.
 - **Settings:** temperature, top p, top k, the response cap, thinking and effort (the route's auto, low, medium, high, xhigh),
   sent as only the changed keys to `POST /v1/mtplx/settings`.
+- **Fans** (phase 7, section 5g): the fan tool, each fan's actual and target speed and mode,
+  from `/v1/mtplx/thermal/status`, and Max and Default buttons that call
+  `/v1/mtplx/thermal/fan_mode` and report a change only when it was verified.
 
 Not yet: the metrics SSE stream (the window polls), parameter controls in Chat, launch settings
 kept in the app's own file, and a fit badge per catalog model. Not in phase 6: Forge, the AIME
-benchmark, Hermes, client integrations, onboarding, fan control.
+benchmark, Hermes, client integrations, onboarding, fan control (added in phase 7: the Fans tab).
 
 ### Contract tests
 
@@ -3456,6 +3717,7 @@ benchmark, Hermes, client integrations, onboarding, fan control.
   - A listed set of Python-only extension keys is allowed to be missing.
   - The Responses and Messages encoders are also fed the recorded chat events directly, and their output is compared with Python's recorded Responses and Messages streams.
 - **With a model**, in a lock window, `rust/tools/contract/check_live.py` sends the same requests to a live `mtplx-rs serve` (AR, greedy) and compares the texts too.
+- **Prompt scoring** has fixtures of its own in `rust/crates/mtplx-server/tests/fixtures/scoring/`, recorded without a model by `rust/tools/contract/record_scoring.py`. It calls Python's `_prompt_scoring_response` with the pack's tokenizer (loaded as the runtime loads it) and a stand-in scorer that returns fixed scores. Each case holds the request, those scores in the engine's `PromptScores` shape, and Python's body, or the `detail` of its 400. The Rust test gives the fake backend the same scores and requires the same body key for key (the id and time aside), with `stream: true` and without `max_tokens` too. The cases cover one token, K 0, 3 and 5, multibyte text, U+FFFD collisions, tied values, K 129 and an 8,193-token prompt.
 
 ### Results (2026-12-12)
 
@@ -3574,18 +3836,68 @@ Quality pack's tokenizer (`MTPLX_PARITY_PACK` names another pack).
 
 ### Where the build differs from this design
 
-- **Not routed yet:** `GET /`, which falls through to the 404 body.
+- **The chat page at `/`** (phase 7, `chat_ui.rs`): Python's template is embedded unchanged (`assets/chat_ui.html`, taken from `_chat_ui_html` with its escapes evaluated). It is filled by Python's eight sequential replaces, and two unit tests check it byte for byte against Python's render for the same values. The controls start from the values the settings route reports. `HEAD /` answers 200 with no body. The API-key note reads "API key required" when the gate holds a key, else "local · no API key", as Python's does.
 - **Session admin:** the `/admin/sessions*` and `/admin/cache/*` routes, and the snapshot's
   `sessions` and `session_bank`, read a `SessionAdmin` trait object. Its methods return boxed
   futures, because the bank answers from the engine thread. With the bank on, `BankAdmin` gives
   Python's shapes with the simplifications listed under Results above. Without it, `NoSessionBank` gives
   Python's no-bank bodies, including `{enabled: false}` and `ssd_cache_disabled` for the SSD tier.
-- **Settings body:** the GET answers 34 top-level keys, the ones the clients read (Python answers 63), with
-  `depth_max` the depth the engine runs at, `support_level` `rust_port` and no `model_controls`,
-  `draft_control`, `kv_quant_policy`, `tune_policy` or `context_window_policy`, all optional in
-  the Swift app. `managed_client_controls` is stored but does not yet override a client's own
-  values. Authentication (`Bearer`/`X-API-Key`, the non-localhost rule) is not built: the
-  server binds 127.0.0.1 and has no key.
+- **Settings body** (`settings_view.rs`, built after phase 6): the GET answers Python's 63 top-level keys in
+  Python's order. The snapshot's `settings` carries the same builder's 54 keys, and `/health`'s
+  `startup.model_controls` the same `model_controls`. Each value says what this server does:
+  - compute mode `lossless`;
+  - tool prompt mode `native`, with no hybrid tool contract, so `tool_contract_active` is false and
+    the policy version is `native_template_tools:rust:v1`;
+  - template profile `tokenizer`, with the hash of the pack's `chat_template.jinja` as Python's text mode
+    reads it;
+  - `depth_max` is the pack's `mtp_depth_max` (3 on the Qwen4 pack; Python's descriptor says 5);
+  - no quantized KV and no adaptive policy;
+  - the SSD tier and RAM limits come from the session bank's report;
+  - `ram_session_block_prefix_restore` is false, because inexact restores are opt-in per request;
+  - `ssd_session_cache_min_prefix_tokens` is 0, because no prompt is skipped for length;
+  - `profile_digest` is Python's `execution_profile_digest`, the one `/health` and the text routes'
+    receipts carry (`mtplx_api::compute_mode::profile_digest`);
+  - `support_level` stays `rust_port`.
+
+  The contract test checks every key's type and the key order against the recorded Python answers.
+  The request gate (`gate.rs`, phase 7) is Python's two middlewares, outermost first:
+  - the origin policy: no `Origin` passes, the request's own origin passes with nothing added, an
+    allowlisted origin gets the CORS headers and a merged `Vary` but never the same-origin-only
+    paths, every other origin is refused 403, and a preflight is answered before the key check;
+  - the API key (`Bearer`, `X-API-Key` or the sign-in cookie) on every path but the dashboard bundle
+    and `/mtplx/browser-auth`, then the 60-second sliding-window rate limit, keyed by the key's digest
+    or the peer address.
+
+  `/mtplx/browser-auth` (GET with the key or a one-use ticket, POST with the key in the body) sets the
+  `HttpOnly` cookie, and `/mtplx/browser-auth/ticket` mints the ticket URL. Every 401 carries
+  `WWW-Authenticate: Bearer realm="mtplx"`, and every 401 and 403 carries `X-MTPLX-Server: 1`. Its
+  building blocks are in `security.rs`, each tested against vectors measured with Python's own
+  functions. The policy is set with `AppState::set_security`, and every answer that reports it reads it
+  from the gate: `/health`'s `api_key_required`, `api_key_source` and `rate_limit_per_minute` (and the
+  first two in `startup`), the settings' `api_key_required` and `api_key_source`, `/v1`'s Open WebUI hint
+  and the chat page's note. The key itself appears in no answer. `mtplx-rs serve` sets the policy from
+  its flags (`serve_auth.rs`, in the CLI table).
+- **Client controls** (`client_controls.rs`, built after phase 6): requests are gated as Python's
+  `_client_controls_allowed` and `_client_thinking_controls_allowed` gate them. The client hint
+  comes from `X-MTPLX-Client`, `X-Client-Name`, `metadata.client` or `metadata.client_label`, then the
+  user agent or Open WebUI's `x-openwebui-*` headers, never from the launch environment. For the four
+  connected clients (Pi, OpenCode, Hermes, Open WebUI), `managed_client_controls` decides: under `app` the
+  request's sampler and thinking fields are ignored; under `auto` only its sampler fields; under
+  `client` neither. MTPLX's other surfaces keep the server's sampler and their own effort. Anonymous
+  callers are honoured unless `MTPLX_CLIENT_CONTROLS_DEFAULT=hints`, where only
+  `X-MTPLX-Allow-Client-Controls` or `metadata.allow_client_controls` opts in. Under a live setting the
+  policy falls back to `MTPLX_MANAGED_CLIENT_CONTROLS`; that variable and `MTPLX_CLIENT` are read once
+  at start. Ignored fields are dropped unchecked, as Python drops them.
+  - Chat, Responses and Messages apply both gates, completions the sampler gate,
+    `/v1/messages/count_tokens` the thinking gate.
+  - Chat strips the `max_tokens` that hermes-agent, OpenCode and DeepSeek Harness inject, and uses the
+    served window for OpenCode's reserve.
+  - `mtplx_stats` carries Python's public ownership keys: owner, allowed flag, ignored lists,
+    `request_*` and `effective_*` sampler values, reasoning mode, and the resolved effort.
+  - Penalties, `logit_bias`, `min_p` and `repetition_penalty` are still not applied by the engine; they
+    show up only in the ignored lists.
+  - The rules are tested against Python's own unit tests and measured edge cases, not yet against
+    Python-recorded chat answers, which need a model run.
 - **Model store:** a partial download is `<name>.part`, not Python's `.incomplete`, and the root
   flag is `--model-dir` (Python's `--cache-dir` and `--model-search-dir` are not ported).
 - **Streaming detokenizer:** rewritten for cost (see the results below). It still emits text only
@@ -3594,17 +3906,138 @@ Quality pack's tokenizer (`MTPLX_PARITY_PACK` names another pack).
 
 ### Not in phase 6
 
-- prompt scoring (echo with logprobs), for phase 7. It needs the logits of every prompt row:
-  22K rows of a 248K vocabulary in float32 are about 22 GB, so it has to be computed chunk by
-  chunk, a design of its own. Until then `/v1/completions` answers it with a 400;
-- the thinking-budget guard;
 - retrieval models;
-- fan control;
-- Python's chat page at `/`;
-- browser-auth cookies and the rate limiter;
+- fan control (ported in phase 7, section 5g);
 - the Swift app's Forge, benchmark, Hermes and client-integration surfaces.
 
 Each answers a clear error or is absent, and is listed with the phase it belongs to.
+
+## 5g. Phase 7 tools: thermal, S-Mode, forge and benchmarks
+
+Written 2026-12-13 by the phase 7 tools session (rust-port-phase7-tools), on
+`feat/rust-port-tools`. Each piece is checked against output recorded from the
+Python code, as phase 6 did (section 5f).
+
+Benchmarks (`mtplx bench`) and forge (`mtplx forge`) each run as a session of
+their own, on `feat/rust-port-bench` and the forge session's branch.
+
+### S-Mode
+
+S-Mode is Python's opt-in lossy compute mode: S-Mode Standard (`smode_std`) and S-Mode
+Extreme (`smode_extreme`) quantize attention and KV and change the drafting lane. It
+is bound at load: `--s-mode[=extreme]`, else `MTPLX_COMPUTE_MODE`, else lossless
+(`_resolve_server_compute_mode`). Its kernels are Metal lanes of their own, so they
+belong with the phase 5 lanes. This piece ports S-Mode's surface, so that every client
+sees what the Rust server serves:
+
+- `mtplx_api::compute_mode`: `ComputeMode`, with Python's names and parsing
+  (`_parse_s_mode_flag_value` and `parse_compute_mode`, `ValueError` texts included).
+  It also holds the per-request check (`_reject_per_request_compute_mode_mutation`),
+  `default_smode_runtime` and the profile digest (`_compute_server_profile_digest`).
+  `SERVED` is lossless.
+- The check runs on the chat, completions, Messages, `count_tokens` and Responses
+  routes at Python's point in each:
+  - chat and Messages: after `messages must not be empty`;
+  - completions: after `prompt must not be empty`;
+  - Responses: after the type checks and before the unsupported-field refusal.
+  A value that does not parse answers Python's 400 `invalid_compute_mode`. Another mode
+  answers the 400 `compute_mode_immutable`. The loaded mode passes, with Python's
+  warning on stderr.
+- `/health` reports:
+  - `compute_mode` (lossless) and `profile_digest`;
+  - `smode_runtime`: the drafting lane loaded (`off` in AR), exact attention, no KV
+    quantization, and the n-gram table on `ssd` when the pack has one;
+  - `smode_pipelines_built` (0).
+  The settings carry `compute_mode`, `compute_mode_immutable` and `profile_digest`.
+  The capabilities say `compute_mode_immutable: true` and `s_mode_toggle: false`: the
+  Rust server has no S-Mode to switch to.
+- The digest uses Python's recipe with Python's inputs for a Qwen4 load. The runtime
+  has no backend id, so it binds `""`, with exact attention, KV `off` and `quality`.
+  The Rust server therefore reports the digest Python reports for the same pack: the
+  contract test checks it against the recorded `health` fixture.
+- `mtplx-rs serve --s-mode[=MODE]` (alias `--shit-mode`) and `MTPLX_COMPUTE_MODE` are
+  read as Python reads them. Any S-Mode is refused at startup, with a message that
+  sends the user to the Python server. `--s-mode=off` is lossless.
+
+Checks: `rust/tools/contract/smode/record.py` records the fixture without a model (41
+parse, 69 request, 9 `smode_runtime` and 15 digest cases). `smode_contract.rs` replays
+it. The server contract test sends the 14 refusals a lossless load records to each of
+the five text routes (70 requests), and checks the order against the empty-input
+refusals and the lossless receipts.
+
+Not in this piece: S-Mode's kernels and policy (`mtplx/smode/`, the attention and KV
+quantization, the Flash-Next pipelines). They are the S-Mode kernel-lanes session's
+work, and the digest's S-Mode keys come with them.
+
+### Thermal and fan control
+
+Python's fan control is `mtplx/thermal.py` (5,081 lines). Under it is
+ThermalForge, a root daemon that holds the fans, with its CLI, plus TG Pro as a
+fallback. This piece ports what the two server routes, `/health` and the CLI's
+`max` command need, as the new crate `mtplx-thermal`:
+
+- `Config`: every environment variable Python reads, collected once. Every function
+  takes the `Config` instead of reading the environment, so a test points the whole
+  crate at a sandbox.
+- `probe`: the subprocess runner (`_run_probe`) and the live-control guard
+  (`MTPLX_THERMALFORGE_FORBID_LIVE`).
+- `audit`: the JSONL fan audit log, the nested-audit flag and the hardware-op fence.
+- `socket`: the daemon client.
+  - The framed v1 protocol: a 4-byte big-endian length, then a compact JSON body.
+  - The v0.1 newline protocol, and the fallback to it when a text answer comes back
+    on the framed socket.
+  - The root-owned socket inode check, version parsing and v0.2 daemon detection.
+- `detect` and `status`: tool detection (cached as Python's `lru_cache` caches it),
+  `thermal_status`, `fan_summary` and `soc_temperature_c`.
+- `control`: `set_thermal_profile`, which tries the daemon socket, then
+  `sudo -n thermalforge`, then `thermalforge`. Also the fan-row checks and the
+  external fan lock.
+- `verified`: `set_thermal_profile_verified` and `restore_thermal_profile_verified`.
+  They never trust an exit status: they read the fans before and after a command.
+- `rpm`: `set_fan_rpm`. When a write is accepted but never verified, it rolls back
+  to Apple's curve.
+- `marker`: the max marker (`~/.mtplx/max-active.json`) and
+  `check_and_recover_stale_max`.
+
+The server:
+
+- `GET /v1/mtplx/thermal/status` (and `/mtplx/thermal/status`) answers what
+  Python's route answers.
+- `POST /v1/mtplx/thermal/fan_mode` checks the body as Python's model does.
+  - `max` runs the verified Max, honouring `require_actual_ramp` and `timeout_s`.
+  - `default` (or `auto`) runs the verified restore.
+  - The answer's `verified` is the verified result's `ok`.
+- `smart` answers `verified: false` and leaves the fans alone: the
+  SmartFanController is not ported.
+- `overdrive` answers Python's no-governor result ("Overdrive governor is
+  unavailable."), also without touching the fans. Python first pins Max and then
+  restores; the Rust server skips that pair of writes.
+- `/health` reports `fan_mode` and Python's `thermal` object
+  (`_thermal_health_payload`). That object includes the launcher's `MTPLX_MAX_*`
+  receipt.
+- `AppState::set_fans` points the routes at another `Fans`. The server tests use it,
+  so no test runs the Mac's real `thermalforge`.
+
+`mtplx-rs max --on|--max|--off|--status [--json] [--dry-run]` is Python's `mtplx max`.
+`--status` first restores fans that a dead max session left pinned, then reports. The
+app has a Fans tab: the tool, each fan's speed, and the Max and Default buttons.
+
+Checks: `rust/tools/contract/thermal/record.py` runs Python's functions against a stub
+`thermalforge`, a stub `sudo` and a fake daemon socket. It records 33 scenarios, plus
+the pure functions. `mtplx-thermal/tests/contract.rs` replays every scenario against
+the port, in a sandbox like the recording's, and compares four things: each call's
+result, the audit log, the daemon frames and the stub's calls. All 75 recorded calls
+match, and the harness fails if a recorded function is left unported. The server
+contract test reads the thermal routes from a forbid-live sandbox.
+
+Not run yet: a live fan write on this Mac. The write path (`max`, then `default`)
+waits for the user's go-ahead, and the mode is put back afterwards.
+
+Not in this piece; they are left for a smart-fans session of their own:
+- the SmartFanController (lines 3167-4419);
+- the Overdrive governor (`mtplx/overdrive.py`);
+- the max-session lifecycle (`MaxSession`, the sidecar, the reload handoff);
+- the installers (`--install`, `--grant-sudo`, `--revoke-sudo`).
 
 ## 6. Operating rules for the port
 
@@ -4325,6 +4758,616 @@ barrier, a write past a window.
 a round trip (array to `MTLBuffer` and back); the recorder on a small mlx-rs graph, diffed
 against Python's trace; seal and replay of the selftest cases with the bit check; then the
 sites, smallest first: `qwen4.mtp_advance`, `qwen4.draft`, `qwen4.verify`.
+
+### Phase 8 profiles: the workload set and the ranked hot spots (MP-M5, 2026-12-13)
+
+Phase 8 steps 1 and 2 on the integration head `6b984dda` (mlx-rs `553f4adc`), built as
+`550687ee` with `CARGO_PROFILE_RELEASE_DEBUG=line-tables-only`. No code changed before this
+list. MP-M2's profiles of the same set are pending in the MP-M2 test session and will be
+folded in when they arrive.
+
+**The workload set.** `scripts/profile/phase8_workloads.py` (usage in
+`scripts/profile/README.md`, "Phase 8: the workload set"). Each unit starts one
+`mtplx-rs serve` copy and sends 20 requests:
+- a 32-token warm-up;
+- a cold send and a warm repeat at 128, 2,048, 8,192 and 22,528 tokens. Cold means text the
+  process has not seen; warm repeats it with its own opening line, so no session cache
+  serves it;
+- one stream;
+- one sampled request at production's settings (temperature 1.0, top_p 0.95, top_k 20);
+- 2, 3 and 4 concurrent streams, each group released together.
+
+Every request has 128 output tokens. The units are `ar`, `mtp` (`--mtp-depth 2`, as
+production), `block` (`--block-width 8`), and `ar_buf`, which is `ar` with MLX's 50 MiB
+per-command-buffer rule lifted process-wide (`MLX_MAX_MB_PER_BUFFER=1048576`). The MP-M5 trace
+pass:
+
+```bash
+ML=MTPLX_MEMORY_LIMIT_BYTES=44023414784
+"$PY" scripts/profile/phase8_workloads.py --profile trace --lengths 128,2048,8192 \
+  --pack ~/.mtplx/models/Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality \
+  --out "$OUT" --state "$STATE" --owner "$SESSION" --port 8096 \
+  --unit "ar=$BIN::$ML" --unit "mtp=$BIN::$ML --mtp-depth 2" \
+  --unit "block=$BIN::$ML --block-width 8" --unit "ar_buf=$BIN::$ML MLX_MAX_MB_PER_BUFFER=1048576"
+python3 scripts/bench/replay/trace_split.py "$OUT/r0-<unit>-trace"
+```
+
+MP-M2 runs the same units with `--no-gate` on its own pack, with `--block-width 4`.
+
+**What ran, and what did not.**
+- The Quality pack, not the pack production serves. The port cannot load the
+  Optimized-Speed pack (lut4 experts, §5d). The first attempt voided at load, and the driver
+  sat on the failed engine for 10 minutes. Since `656228e0` it voids such a unit at once.
+- The MLX memory limit was 41 GiB in every unit. At 50 GiB the guard stopped the AR unit at
+  24% free memory during the 8K prefill: production held 48 GB and the system was 18 GB into
+  swap. At 41 GiB, free memory bottomed at 25%. MLX's peak at ready was 37.7 GB (AR) and
+  38.7 GB (MTP).
+- 22.5K was left out, because a void unit drops all its rows. It needs its own pass.
+- Load 4.9–7.9 across the requests, under the gate's 8. Production was idle 75–100 minutes.
+- **Every number below is traced.** samply and the Metal System Trace add about 2–4 ms per
+  token (§7, item 13). The untraced timing pass (`--profile none`, 5 interleaved rounds) and
+  the heap pass (`--profile dhat`) have not been run yet. Shares and per-step splits come
+  from these traces; keep/revert decisions will use the untraced runs.
+
+**Per step, single stream, ms (traced).** "Step" is one token for AR and one verify round
+for MTP and block. Idle is the step less GPU busy. Gaps are the step's GPU gaps of 1 ms or
+more: its host turn.
+
+| Unit, request | ms/token | step | GPU busy | GPU idle | gaps ≥1 ms | command buffers |
+|---|---:|---:|---:|---:|---:|---:|
+| ar, warm 2K | 16.33 | 16.33 | 12.59 | 3.74 | 3.14 | 164 |
+| ar, warm 8K | 18.07 | 18.07 | 12.90 | 5.17 | 3.36 | 164 |
+| ar, one stream | 17.51 | 17.51 | 11.97 | 5.54 | 3.64 | 162 |
+| ar_buf, warm 2K | 16.09 | 16.09 | 12.47 | 3.62 | 3.49 | 63 |
+| ar_buf, warm 8K | 16.90 | 16.90 | 12.71 | 4.19 | 3.90 | 63 |
+| ar_buf, one stream | 15.25 | 15.25 | 11.65 | 3.61 | 3.52 | 55 |
+| mtp, warm 8K (acceptance 0.71) | 11.60 | 27.78 | 20.13 | 7.65 | 5.74 | 199 |
+| mtp, one stream (0.66) | 10.59 | 24.45 | 18.06 | 6.39 | 5.06 | 181 |
+| block, warm 8K (0.27) | 15.43 | 44.54 | 33.00 | 11.54 | 9.29 | 237 |
+| block, one stream (0.34) | 11.71 | 38.15 | 27.46 | 10.69 | 7.73 | 192 |
+
+Over the eight single-stream AR requests, decode wall time was 17.45 s: GPU busy 71.9%, idle
+28.1%. Lifting the buffer rule took it to 16.28 s (−6.7%), with GPU busy 75.9% and idle 24.1%.
+
+**The engine thread in an AR step** (samply, warm 8K, 18.07 ms per step traced):
+- MLX's encode and commit inside `async_eval`: 14.8 ms.
+  - The trace's own `__kdebug_trace64` is 19% of the thread's samples, about 3.5 ms.
+  - Command-buffer churn: `get_command_encoder` 2.09 ms, `commit` 0.79, `end_encoding` 0.63.
+  - Per-launch encode: `dispatch_threads` 2.32, `dispatch_threadgroups` 1.16,
+    `maybeInsertBarrier` 1.73.
+  - Copy dispatches: the `copy_gpu` family, about 1.3 ms. 0.57 ms of it comes from
+    `ensure_row_contiguous_matrix` in quantized matmul, plus `contiguous_copy_gpu`.
+- Graph build (`forward_observed`): 2.0 ms. The layers' own `forward` frames hold 0.53 ms of
+  self time; the observe closure's `format!` is under 0.13 ms.
+- Reading the token (`Sampler::sample` → `array::eval` → `Event::wait`): 1.23 ms, waiting on
+  the GPU.
+
+With the rule lifted, `async_eval` falls to 12.6 ms and `get_command_encoder` to 0.85. The
+token wait rises to 2.0 ms: the host now reaches the read before the GPU finishes.
+
+The host's encode grows with context: 8.3 ms per step at 128 tokens, 9.1 at 2K and 10.7 at
+8K. Over the same range GPU busy grows by only 1.0 ms. The cause is not traced yet; QSA
+dispatch past 2,048 tokens, or allocator waits under the 41 GiB cap, are the candidates.
+
+**Concurrency** (aggregate tok/s of the group; traced):
+
+| Streams | ar | ar_buf | mtp | block |
+|---:|---:|---:|---:|---:|
+| 1 | 57.1 | 65.6 | 94.4 | 85.4 |
+| 2 | 69.4 | 78.0 | 94.2 | 80.0 |
+| 3 | 90.4 | 103.5 | 115.8 | 82.4 |
+| 4 | 107.5 | 115.4 | 131.7 | 68.8 |
+
+- **AR at 4 streams:** a step takes 31.5–35.7 ms. The GPU idles 11.6–12.1 ms of it (34–37%),
+  with 9.6–10.1 ms of gaps of 1 ms or more. In `step_batch` the engine thread spends:
+  - 8.6 ms in a blocking `eval`, under `forward_lanes`;
+  - 2.1 ms sampling lane by lane (`sample_lane`);
+  - 1.7 ms concatenating GDN state (`concatenate_gpu`).
+- **MTP at 4 streams:** rounds of 56–61 ms, with 16.7–17.0 ms GPU idle.
+- **Block does not batch.** At 2, 3 and 4 streams its command buffers per round are 348–380,
+  513–568 and 659–747, and its GPU busy is 52–56, 80–87 and 97–116 ms: about N times one
+  stream's 192 command buffers and 27.5 ms. Four streams give less throughput than two.
+
+**Sampled requests run AR.** The port speculates only for greedy requests:
+
+| Unit | Sampled, ms/token | Greedy one stream, same prompt size |
+|---|---:|---:|
+| mtp | 16.20 | 10.59 |
+| block | 19.27 | 11.71 |
+
+Production's traffic is sampled, at MTP depth 2. On the host, sampling costs 0.3–1.1 ms more
+graph build per token than greedy. The Criterion bench gives 0.89 ms at production's
+settings: a full-vocabulary exp, a select and a sort.
+
+**First token.** Prefill is GPU-bound: GPU busy is 94–97% of every prefill window (warm 8K:
+2,156 of 2,277 ms). A cold send costs more than its warm repeat:
+- at 2K, 0.23–0.61 s more, with 55–61K page-ins;
+- at 8K, 0.32–0.38 s more, with 96–154K page-ins.
+
+The server's HTTP threads sit parked over 99% of the time; SSE and JSON are not on the
+critical path.
+
+**The ranked list** (share of single-stream decode wall time, traced, AR unless noted;
+owners per the lead's rules):
+
+| # | Hot spot | Share and evidence | Change | Exact? | Files (owner) |
+|---|---|---|---|---|---|
+| 1 | GPU kernel time | 72% of the decode wall; 11.9–12.9 ms per one-token step (Python: 10.5, traced, item 13). Prefill is 94–97% GPU | Kernel and fusion tracks already open: items 7, 9 and the WY recurrence for prefill; 8 and 11 for verify; 10 for decode. Phase 8 re-measures after each lands, and does not duplicate them | — | other sessions' items |
+| 2 | Command-buffer churn (proposed item 14: Python's decode buffer rule) | 162 command buffers per one-token step, 181–199 per MTP round, 192–237 per block round. Lifting the rule process-wide: 55–63 per step, encode −2.2 ms per step, single-stream decode wall −6.7%, 4-stream AR +7%, traced. Untraced (window 2, item 14): −1 to −2% single-stream decode, +1% at 3–4 streams, +2.8 GiB of MLX peak, so the default stays MLX's rule | Lift MLX's per-buffer size rule inside decode and verify only, as Python's `buffer_limits.py` does; prefill keeps it for its peak memory | yes (same kernels) | `mtplx-mlx` (a limit setter), engine decode entry and exit (lead) |
+| 3 | The per-step host turn: build and encode wait for the token | GPU gaps of 1 ms or more: 3.1–3.6 ms per one-token step (19–21%), 5.1–5.7 per MTP round, 7.7–9.3 per block round. Build 2.0–2.3 ms; token read 1.2–2.0 ms | Build and launch step N+1 from the lazy argmax before reading token N, with the argmax inside the step's own `async_eval`. For a stop, trim the extra position | yes, greedy | `mtplx-engine` `lane.rs` `one_token_step`, `lib.rs` `Engine::step` (lead) |
+| 4 | Speculation for sampled requests | Sampled traffic decodes 53% (MTP) to 65% (block) slower per token than greedy | Speculative sampling (rejection sampling against the draft's probabilities) for MTP | no: lossless in distribution, needs a statistical gate | engine and MTP (lead); likely its own item |
+| 5 | The batched step's host turn | 4-stream AR: 34–37% GPU idle; a blocking 8.6 ms `eval`, 2.1 ms of per-lane sampling and 1.7 ms of GDN concatenation per step | One argmax and one read for all lanes; no blocking eval inside `step_batch`; persistent per-lane GDN rows (zero-copy candidate 2) | yes | engine `step_batch`, `sample_lane`; `mtplx-qwen4` model lanes (lead) |
+| 6 | Block rounds do not batch | GPU busy and command buffers scale N× with streams; at 4 streams the aggregate falls to 68.8 tok/s | Batched block rounds (phase 3a) | yes | engine and block (lead) |
+| 7 | Copy dispatches in the decode graph | About 1.3 ms of encode per AR step, plus their GPU time. 0.57 ms is quantized matmul's row-contiguity copy | Find the producers of non-contiguous inputs and remove the copies | yes | `mtplx-mlx`, `mtplx-qwen4` (lead) |
+| 8 | Encode grows with context | +2.4 ms per step from 128 to 8K tokens, against +1.0 ms of GPU | Trace it first (QSA dispatch, allocator waits) | — | — |
+| 9 | Cold first touch | +0.23–0.61 s TTFT at 2K, +0.32–0.38 s at 8K | Split page-ins between the n-gram table and the weights, then decide | — | `mtplx-qwen4` `ple` (lead) |
+| 10 | The host sampler | 0.3–1.1 ms per sampled token | top_k on the GPU in the step's graph, top_p over the k survivors on the host | the same distribution; bit-equal draws if the probabilities match | `mtplx-engine` `sampling.rs` (lead) |
+| 11 | Per-launch encode | `dispatch_*` and barriers, about 5.2 ms per step for about 2,400 launches | Fewer launches (item 10's fusions); the replay engine (item 13) only if the GPU still idles over 10% | — | — |
+| 12 | Prefill chunk width (the lead and QSA, 2026-12-14; time to first token, M2-2 included) | The port cuts every prompt at a fixed 2,048 rows (`PREFILL_CHUNK_ROWS`, `mtplx-engine` `lib.rs`; `lane.rs` and `bank.rs` use it). Production Python pins a 2,048 base (`profiles.py`: `MTPLX_PREFILL_CHUNK_SIZE=auto`, dense and repage 2048) and folds a last remainder of 1–512 rows into the chunk before it (`_build_prefill_chunk_spans`). On MP-M5 it also grants Qwen4 MoE 4,096-row chunks per request (`prefill_wide_chunk_tokens`, `settle_wide_prefill_chunk`), half the MoE weight passes on long prompts; a refused grant falls back to the merged 2,048 plan. By that rule a 2,105-token prompt would be one chunk in Python, where the port runs two; neither the merge's handling of the held-back last token nor the cost is checked yet | The same rule and switches: the per-request wide grant on GPUs with tensor units, the tail merge otherwise, both off when `MTPLX_PREFILL_CHUNK_SIZE` is a number, so `stock.env`'s 2048 keeps today's chunks. Price the 4,096-row peak; the bank's checkpoint positions move with the width | at a pinned width, yes; a new width changes prefill's grouping, so it is compared with a Python reference at the same width | `mtplx-engine` `lane.rs`, `bank.rs` (lead) |
+| — | Not worth it | The observe closure's `format!` (under 0.13 ms per step); SSE and JSON (threads parked); n-gram `gather` (0.04 ms) and `advise` (0.05 ms) per step | — | — | — |
+
+**The M2 target (MP-M2, M2 Max, ranked 2026-12-13 at the lead's ask).**
+
+The source is the MP-M2 tests' pause 2c: 6b984dda, the Quality pack in fp16, against
+Python's production overlay, 3 rounds (`m2-tests/pause2c/speed-table.txt` in the shared
+notes). On M2, one-token decode is level with Python (−1.7% to +1.4%), and speculation is
+what falls behind.
+
+| Rank | Hot spot | Evidence (pause 2c) | First step |
+|---|---|---|---|
+| M2-1 | The multi-row verify round | Short prompt: MTP3 46.9 against Python's 65.7 tok/s, block 4 52.4 against 79.3. An MTP3 round is about 49 ms against about 35 for Python, assuming the equal acceptance pause 2c reports (Rust 0.429; 21.31 and 15.23 ms per token, times 2.29 tokens a round). The verify step alone (`verify_step_timing`, 300-token context) is 36.5 ms at 3 rows, 43.9 at 5 and 56.4 at 8, against 24 ms for a one-token step; 40.6, 51.1 and 66.0 at 8,100. | A traced verify step on MP-M2, port against Python at 4 rows (MTP3) and 8 (block 8): GPU busy against idle per round, command buffers per round. That decides between host and GPU. Traced in pause 2e: GPU work, not the host (below). |
+| M2-2 | First-token time | 6–17% slower than Python at 2K–22.5K warm (2.05 against 1.76 s at 2K, 7.93 against 7.22 at 8K, 24.7 against 23.1 at 22.5K); the first cold 2K send is 2.90 against 1.77 s | Prefill trace in the same pause |
+| M2-3 | One-token decode | Level; every exact glue group gives 3.4–4.9% with identical tokens (`e7c99f92` turns them on for M2 Max fp16) | Profile on a build with `e7c99f92` |
+
+M2-1's candidates, in the order the trace can rule them out:
+- **The host's turn per round.** Python records an MTP round into one command buffer
+  (`mtplx/qwen4_round_program.py`), and M2's CPU makes encode weigh more than on M5. If
+  idle time is a large share of the round, this is the cause.
+- **Weight reads that scale with rows.** Greedy verify runs Python's row-stable `qmv` and
+  `qproduct` kernels (one-row numerics for every row) and one unsorted `gather_qmm` over
+  the union of the rows' experts, on a GPU with no tensor units. Item 11's forced
+  pad-to-16 never wins on M2. If GPU busy grows with rows, timing the row-stable switches
+  off (`MTPLX_ROW_STABLE_QPRODUCT=0`, then `MTPLX_ROW_STABLE_GREEDY_VERIFY=0`) prices
+  them. Turning them off changes rounding against AR, so it could only be an M2 lane
+  behind the natural-text gate.
+- **Attention.** Item 8's GQA-sharing SDPA lane moved the M2 verify step by 1 ms or less
+  (paired gains of −0.6 to +0.95 ms at 3–8 rows, `m2-tests/pause2c/item8-c-verify-step.log`).
+  So the choice of attention kernel is not the gap, though attention's own share is
+  unmeasured.
+
+The traces need an MP-M2 production pause, which needs the user's own yes. The MP-M2
+test session holds that and runs the pauses, so phase 8 sends it the commands.
+
+**MP-M2's workload set (pause 2d, 2026-12-13 23:21 to 2026-12-14 00:23).**
+
+Run by the MP-M2 test session; files in `m2-tests/phase8-m2/` in the shared notes.
+- Setup: 6b984dda, on production's pack (`Experts5g64-FP16`), on an M2 Max (`applegpu_g14s`).
+- Passes: trace (one round), untraced (3 interleaved rounds) and dhat.
+- Units: ar, MTP depth 2, block width 4, and ar_buf (`MLX_MAX_MB_PER_BUFFER=1048576` from
+  outside).
+- Conditions: load 1.6–6.3 before each pass, free memory 94%.
+- The traced MTP and block units voided on load (10.2 and 8.6, over the 8.0 ceiling, right
+  after the ar unit's profiler teardown), so they rerun in pause 2e.
+
+| | 128 | 2K | 8K | 22.5K |
+|---|---|---|---|---|
+| AR, ms per token (untraced, median) | 23.3 | 24.8 | 25.4 | 26.0 |
+| MTP2, ms per token [acceptance] | 18.2 [0.63] | 19.7 [0.64] | 19.2 [0.71] | 19.9 [0.73] |
+| Block 4, ms per token [acceptance] | 16.5 [0.65] | 20.3 [0.56] | 21.6 [0.53] | 22.7 [0.53] |
+| AR step, traced: GPU busy + idle, ms | 19.6 + 3.7 | 20.8 + 4.1 | 21.4 + 4.2 | 21.9 + 4.4 |
+| Command buffers per AR step: MLX's rule / lifted | 125.5 / 81.7 | 136.3 / 90.4 | 136.3 / 90.7 | 136.3 / 90.7 |
+
+What M2 adds to the ranking:
+- **One-token decode is GPU-bound on M2:** busy is 84% of the step, against 72% on M5. The
+  engine thread's split per step:
+  - encode and commit (`async_eval`) 10.1–12.0 ms;
+  - waiting on the GPU inside it 4.8–5.3;
+  - the sampler's wait 2.4–2.7;
+  - build 2.1–2.6;
+  - trace overhead 3.2–4.0.
+- **Item 14 on M2: small gain, real memory cost.** Lifting the rule cut command buffers by a
+  third and left the traced step and its idle time unchanged. Untraced it was 0.5–1.2%
+  faster per token at every length, and 1.9% faster to the first token at 22.5K. MLX's run
+  peak (`health_end.json`) rose from 33.01 to 35.80 GiB, the same in all 3 rounds, and the
+  peak footprint from about 48 to about 51 GiB. So a default has to weigh about 2.8 GiB of
+  prefill peak against about 1% on M2, and the M5 window decides M5. Keying the default on
+  the GPU, as `e7c99f92` does for glue, is an option.
+- **Hot spot 6 holds on M2:** block rounds do not batch. Aggregate tok/s at 2, 3 and 4
+  streams is 48.5, 49.1 and 49.9 for block, against 53.4, 66.0 and 75.8 for AR and 67.6,
+  74.8 and 79.6 for MTP2. With 4 AR streams the GPU idles 9.0–9.4 ms per step.
+- **Hot spot 4 holds:** the sampled request runs AR in every unit (24.2 ms per token),
+  against 18–20 for greedy MTP2.
+- **The host heap is not a hot spot.** dhat counts 1.68 GiB (AR) and 1.74 GiB (MTP) in
+  17–19M blocks over the whole set, with a 270 MiB peak.
+  - The largest byte counts are the n-gram prefetch's page runs, built per prompt
+    (`ple.rs` `row_runs`: 859 calls, about 155 KB each), the tokenizer's construction
+    (`mtplx-pack` `encoder.rs`, 18 blocks) and the n-gram `gather`. Each is microseconds
+    beside the prefill it serves.
+  - The largest block count is `row_stable.rs:383`, about 2.3K blocks a second and 3.3 MiB
+    in all, which is microseconds of allocator time.
+
+**M2-1 traced: the verify round is GPU-bound (MP-M2, pause 2e, 2026-12-14 01:22–01:44).**
+
+Run by the MP-M2 test session; files in `m2-tests/phase8-m2/verify/` in the shared notes.
+- Setup: `e7c99f92` with line tables, against Python's production overlay with its default lanes,
+  on the Quality pack in fp16.
+- Passes: one traced round with no gate, at 128 and 2,048 tokens and 2 streams, one unit per
+  call, load under 3 at each start.
+- The port decodes a sampled request in AR, so its sampled rows carry no speculation.
+
+Per step at 128 tokens, warm, port / Python. A step is an AR token or a verify round.
+
+| | Step, ms | GPU busy | GPU idle | Command buffers |
+|---|---|---|---|---|
+| AR | 23.6 / 23.3 | 19.6 / 18.3 | 4.1 / 5.0 | 163 / 27 |
+| MTP3 round | 45.8 / 42.7 | 38.4 / 30.1 | 7.4 / 12.6 | 192 / 182 |
+| Block 8 round | 64.0 / 53.3 | 54.8 / 44.9 | 9.2 / 8.4 | 204 / 198 |
+
+- **The host's turn is ruled out.** The port idles less per MTP3 round than Python and launches
+  about as many command buffers, yet its GPU is busy 28% longer (block 8: 22%; AR: 7%). At 2K,
+  warm, busy is 41.7 against 32.2 ms (MTP3) and 61.1 against 47.3 (block 8). The servers' own
+  counts agree: verify 39.4 against 30.5 ms per MTP3 round and 55.0 against 44.0 per block-8
+  round, drafting 7.1 against 4.7 and 9.2 against 6.4.
+- **Pricing the row-stable switches.** `verify_step_timing` on item 8's tree (stock column, 300
+  tokens; the defaults were 36.9, 43.9 and 57.2 ms at 3, 5 and 8 rows):
+  - `MTPLX_ROW_STABLE_GREEDY_VERIFY=0` gives 33.6, 42.1 and 50.9: 6.3 ms less at 8 rows.
+  - `MTPLX_ROW_STABLE_QPRODUCT=0` gives 37.5, 51.8 and 66.3, so the row-stable qproduct is the
+    faster path on M2.
+  - Both change rounding, so they are timings only. With greedy verify off, a 3-row verify
+    still takes 33.6 ms, against 24 for an AR step.
+- **What the traces cannot say.** They split GPU time per command buffer, not per kernel, so
+  which kernels carry the extra 8–10 ms per round is the next measurement for M2-1.
+- **Pause 2d's reruns** (`m2-tests/phase8-m2/trace-redo/`, Experts5g64-FP16 at `6b984dda`).
+  - Block width 4 is traced: rounds of 49–59 ms, with busy 41–49, idle 8–10 and 163–197 command
+    buffers. At 2, 3 and 4 streams a round is 100–103, 149–155 and 173–210 ms, so hot spot 6
+    (block rounds do not batch) holds there too.
+  - The MTP unit's GPU split was lost: xctrace did not finish saving its 8 GB bundle. Its host
+    side (samply) is intact, and pause 2e's MTP3 unit covers the GPU split.
+
+**The study's §5 list, re-scored.**
+- Rows 2 and 3 are in: helpers compiled once, one `async_eval` per step. Row 3's "next step
+  started before streaming" is only half there: the next step's build waits for the token
+  read, which is hot spot 3.
+- Row 4 (step-grown KV) is in. Decode still climbs with context, by 2.35 ms per token from
+  128 to 8K (warm). Of that, GPU busy is 1.0 ms and the rest is host encode (hot spot 8), so
+  KV donation is not the suspect.
+- Rows 5–8 and 11 are item 10. GPU busy per one-token step at 8K fell from 13.8 ms (item 13's
+  trace, `ec5d7a3b`) to 12.9 ms here; Python's is 10.5.
+- Row 10 (PLE prefetch) is item 3: `advise` shows at 0.05 ms per step. A cold send still costs
+  0.2–0.6 s (hot spot 9).
+- Rows 14 and 20 (pad16 qmm, row-stable verify) are items 11 and 6. Row-stable's host frames
+  are 0.42–0.48 ms per token in MTP and block. Quantized matmul's contiguity copy is hot
+  spot 7.
+- Rows 1, 12, 13 and 15 are items 9, 1, 2 and 8: GPU kernel work, hot spot 1.
+- Rows 9, 16, 17, 18 and 19 stay rejected; nothing here argues for them.
+
+**The zero-copy candidates, re-scored.**
+1. *Session restore from SSD:* not exercised. Every request opens with its own line, so the
+   bank never restores. It needs a resumed-session workload before it can be scored.
+2. *Batched decode, GDN stack and split:* confirmed. 1.7 ms per step of `concatenate_gpu`
+   encode at 4 streams, plus its GPU time. It is part of hot spot 5.
+3. *Weight load:* 2.7–4.9 s to load the Quality pack. Off the decode path. MLX's peak at
+   ready (37.7–38.7 GB) matters only to the free-memory guard.
+4. *N-gram gather:* 0.04 ms per step. Not worth it, as predicted.
+5. *Block window concatenation:* not visible in the profile. Not worth it.
+
+**Next, in order.**
+1. Hot spot 2 (item 14), then 3 and 5, each behind the lead's agreement on the shared files.
+   Each change is timed untraced, interleaved with the baseline, at least 5 rounds, with
+   `mtplx-rs parity` and `mtplx-rs concurrency`.
+2. The untraced, dhat and 22.5K passes.
+3. MP-M2's numbers.
+4. Phase 7's families once they land.
+5. Python last.
+
+**Ownership (the lead, 2026-12-13 21:50).**
+- Item 14's design A is approved, placed as below.
+- Hot spots 3 and 5 wait for api-gaps to land, since that branch rewrites `lane.rs` and
+  changes `lib.rs`, `sampling.rs`, `policy.rs`, `mtp.rs` and `handle.rs`. Each will be
+  rebased on its merge.
+- Lut4 experts (the Speed pack) belong to phase 7's models track.
+- Hot spot 4, speculation for sampled requests, is phase 8's after api-gaps lands.
+  - Today `Handle::mode` sends a sampled request (temperature above 0, or logprobs) to
+    one-token decoding.
+  - The sampled lane must ask `request.policy` the way the greedy lanes do.
+  - The first check is whether the port's sampler and Python's draw from MLX's random
+    numbers with the same key and in the same order. If they do, a fixed seed can give
+    identical tokens. If not, the gate compares distributions, and the scope has to say
+    so before any code.
+
+### Item 14: the decode buffer rule, design A (phase 8)
+
+**What MLX does.** MLX closes its open command buffer whenever the buffers it has bound add
+up to more than `MLX_MAX_MB_PER_BUFFER` MiB (50 on a Max). It reads that limit once, when it
+creates its Metal device.
+
+**Why it matters.** A decode step binds whole expert and head tensors, so the rule closes a
+buffer after nearly every launch. The phase 8 profile counted 158–164 command buffers per
+one-token step.
+
+**The probe.** With the variable set from outside, the count fell to 55–63 and encode to
+12.6 from 14.8 ms per step. Single-stream decode wall time dropped 6.7%.
+
+**What Python does.** It lifts the rule for decode and keeps MLX's limit for prefill. That
+is phase-scoped and needs a native shim that writes MLX's private device fields
+(`native/engine/limits.mm`). The port has no C++ build step.
+
+**Design A, the port's version: lift the rule for the whole process.**
+
+- **Where it is decided.** `mtplx_engine::memory::plan_command_buffer` decides, and
+  `apply_command_buffer_rule` sets the variable. That function is `unsafe`: `set_var` is
+  sound only while one thread exists. It runs as the first statement of `mtplx-cli`'s
+  `main()`, before the heap profiler, the logger and tokio start.
+- **Precedence.**
+  1. The operator's `MLX_MAX_MB_PER_BUFFER` stands.
+  2. Then Python's `MTPLX_MLX_COMMAND_BUFFER_MB`: a number of MiB, or `mlx` / `0` / `off`
+     for MLX's own limit.
+  3. Then the switch `MTPLX_DECODE_BUFFER_RULE`: `mlx` (or `0`, `off`, `false`) keeps
+     MLX's limit, and `lifted` (or `1`, `on`, `true`) sets 2^20 MiB, Python's
+     `LIFTED_MB`.
+  4. An unset switch keeps MLX's limit (`LIFT_BY_DEFAULT` is false) until the window below.
+- **Receipt.** The source (`operator:…`, `override:…`, `rollback:…`, `decode_rule:lifted`,
+  `default:…`, `unset`) and the MiB value go into the startup "metal memory caps" log line,
+  and into `/health` as `engine.memory_caps.command_buffer`, an extra field. Python's
+  receipt keys in `metal_memory_caps` are unchanged.
+- **Prefill.** The lift is process-wide, so prefill runs without MLX's limit too. Python
+  measured that cost on Flash-Next (`mtplx/mlx_process_env.py`, 2026-09-20): the process
+  peak rose from 92.0 to 103.7 GB at 16K, and from 95.6 to 103.9 GB at 64K. Lifting is
+  exact: which command buffer carries a launch changes no value (Python's class A). The
+  window checks that with parity anyway.
+
+**The window that decides the default** (MP-M5, Quality pack, one binary, the switch's two
+values):
+1. A traced 128-token unit with `lifted`. It proves the in-process set takes effect, with
+   command buffers per step at about 60 rather than about 160.
+2. `mtplx-rs parity` on the encode-ref cases, AR and MTP2, `mlx` against `lifted`, then
+   `mtplx-rs compare`.
+3. The live contract (30 of 30) and the admin check (7 of 7) on a `lifted` server.
+4. Untraced AR against AR-lifted: 5 interleaved rounds, 128 to 8K tokens, 1–4 streams.
+5. 22.5K alone, with MLX's run peak (`health_end.json`) and time to first token.
+
+The default turns on only if decode is faster beyond noise and the prefill peak and time to
+first token at 8K and 22.5K hold. If the prefill peak is bad, a phase-scoped shim like
+Python's comes next, with the lead's agreement first. The results go here.
+
+**A default keyed per machine (the lead, 2026-12-14).** MP-M2 measured about 1% for 2.8 GiB
+of MLX peak. So if M5 wins clearly and M2 doesn't, the default lifts the rule only on the
+machine where it was measured, and keeps MLX's rule everywhere else. The rollback
+(`MTPLX_DECODE_BUFFER_RULE=mlx`) and the `/health` receipt stay. Window 2 records the
+memory cost beside the speed gain: MLX's run peak (`health_end.json`), max RSS and peak
+footprint (`time -l`), lifted against MLX's rule. B1's peak is the 8K peak, and B2's is
+the 22.5K peak.
+
+The key cannot come from `mtplx_mlx::gpu_architecture`: it asks MLX for device info,
+which creates MLX's Metal device, and that is when MLX reads the variable. Proposed
+instead, and approved by the lead (2026-12-14):
+- Read `sysctlbyname("machdep.cpu.brand_string")` and `("hw.memsize")` before the
+  variable is set. That needs no MLX and no Metal, starts no threads, and adds no crate.
+- MP-M5 reports `Apple M5 Max`, 137,438,953,472 bytes, `Mac17,6`. The rule would be
+  lifted where both match: that brand and at least 128 GiB.
+- The architecture name (`applegpu_g17s`) is logged beside the key once the device exists.
+- The read uses the `libc` crate's `sysctlbyname` (libc 0.2.191 is already in `Cargo.lock`,
+  so this adds an edge and no download). The receipt names the brand and RAM that matched.
+- A unit test on the pure key function covers an M5 Max at 128 GiB (lifted), an M5 Max at
+  64 GiB, an M5 Pro and an M2 Max (MLX's rule).
+- It is built only if window 2 shows M5 winning.
+
+**Window 2, part 1: correctness (MP-M5, 2026-12-14 00:39–01:25, `3b7c095f`).** Quality pack,
+one copy at a time, MLX limit 41 GiB, wired limit 1 byte, keepalive off.
+- **The in-process set takes effect.** A traced 128-token AR step with
+  `MTPLX_DECODE_BUFFER_RULE=lifted` ran 54.9–55.9 command buffers. MLX's rule gives 162
+  (window 1), and the variable set from outside gave 54.8–55.7. `/health` shows
+  `engine.memory_caps.command_buffer = {"value_mb": 1048576, "source": "decode_rule:lifted"}`,
+  and `metal_memory_caps` keeps Python's keys.
+- **Exact.** `mtplx-rs parity`, lifted against `mlx`, was identical in 6 of 6 cases for AR
+  and 6 of 6 for MTP2. The cases are the GDN references' stock prompts, 230 to 22,577 tokens
+  with 64 out, so prefill under the lifted rule is covered at 22.5K.
+- **Against Python.** With `stock.env` and `gdn-recurrence.env` sourced (the six-case lane
+  arm), AR lifted against `py-lanes.json` was identical in 6 of 6. GDN calls were wide 90
+  and WY-NAX 630, with no fallbacks.
+- **Contract.** On a lifted server with the SSD session bank, the live contract matched 30 of
+  30 (23 match Python's server and 7 the stock graph) and the admin check passed 7 of 7.
+
+**Window 2, part 2: timing and memory (MP-M5, 2026-12-14 01:53–02:37, `3b7c095f`).** Untraced
+(`time -l`), Quality pack, one copy at a time, wired limit 1 byte, keepalive off. Each row is the
+median of the paired per-round deltas, `lifted` against `mlx` in the same round. Five rounds
+interleave the two arms, odd rounds reversed. One unit was voided (round 3 `lifted` of B1, at load
+8.67 from processes outside MTPLX) and run again after B2. The concurrent groups are compared by
+their mean step time and their last first token, because a stream's index is its admission order.
+
+| Workload (MLX limit 41 GiB) | Decode ms/token | Time to first token |
+|---|---|---|
+| 128, cold / warm | −1.3% / −1.9% | −3.8% / −4.4% |
+| 2K, cold / warm | −1.4% / −0.5% | −2.6% / −0.4% |
+| 8K, cold / warm | −1.0% / −0.6% | −1.8% / +0.7% |
+| 22.5K, cold / warm (B2) | −0.7% / −0.3% | −2.2% / +1.1% |
+| one stream (B1 / B2) | −1.2% / −1.9% | −3.0% / −5.9% |
+| sampled (B1 / B2) | −0.4% / −1.5% | −2.0% / −4.8% |
+| 2 streams (B1 / B2) | −0.8% / −1.2% | −4.2% / −3.4% |
+| 3 streams | +1.1% | −4.3% |
+| 4 streams | +0.9% | −2.7% |
+
+**Memory.** At the 41 GiB limit the `lifted` arm's MLX run peak sat on the limit: 41.05 GiB at
+8K and 41.06 at 22.5K, against 38.50 and 39.27 for `mlx`. The limit was holding it there. Two
+more rounds at a 48 GiB limit (8K and 22.5K, one stream) priced it unclamped:
+
+| 48 GiB limit, median of 2 | `mlx` | `lifted` | change |
+|---|---|---|---|
+| MLX run peak | 40.55 GiB | 43.38 GiB | +2.83 GiB |
+| peak footprint (`time -l`) | 45.24 GiB | 48.51 GiB | +3.27 GiB |
+| max RSS | 40.09 GiB | 40.18 GiB | +0.09 GiB |
+| decode, 22.5K cold / warm | | | −0.6% / −1.3% |
+| first token, 22.5K cold / warm | | | −2.3% / −3.3% |
+
+This matches MP-M2's +2.8 GiB (pause 2d). These runs don't separate how much of the extra peak
+is prefill's and how much decode's.
+
+**Decision: the default stays MLX's rule, on every machine.** The lifted rule is exact (part 1)
+and a little faster on one stream: about 1–2% per decoded token and 2–6% on first token for short
+prompts, with nearly every round on the same side. It is flat at 8K–22.5K and about 1% slower at
+3–4 streams, and it costs 2.8 GiB of MLX peak. That is not the clear M5 win the per-machine
+default needed, so the `sysctl` key is not built. `MTPLX_DECODE_BUFFER_RULE=lifted` stays as an
+operator switch, and `/health` reports which rule is in force.
+
+The traced probe's −6.7% came from the Metal System Trace, which multiplies the host cost of each
+command buffer. A phase-scoped lift like Python's (decode only) would need a native shim. It would
+be worth the lead's agreement only if a decode-only peak measurement shows that prefill carries the
+2.8 GiB. At 1–2% it ranks below items 3, 5 and 12.
+
+### Item 12: prefill chunk width (phase 8, agreed with the lead 2026-12-14)
+
+**The gap.** The port cuts every prompt body into fixed 2,048-row chunks. Production Python
+cuts the same 2,048-row chunks, but it folds a final remainder of 1–512 rows into the chunk
+before it (`_build_prefill_chunk_spans`), when 1 GiB, or 1 MiB a row, of headroom is free. On
+MP-M5 it also grants Qwen4 MoE 4,096-row chunks per request. A 2,105-token prompt is one forward
+in Python and two in the port. Pause 2e's launch counts (340 in Python against 380 in the port)
+are that difference.
+
+**Two changes, one window each.** 12a is the span rule with the tail merge and Python's switches.
+12b is the per-request 4,096-row grant: Python prices it with an itemized bill
+(`_qwen4_wide_prefill_need`), so it is a separate change. Under 12b the request's width must be
+settled before the bank lookup, because the restore grid takes the width.
+
+**12a, the design.**
+- **One rule.** `mtplx_bank::spans` holds the pure rule, so the bank's restore grid and the
+  engine share one implementation. It is tested against a fixture Python generated
+  (`rust/tools/parity/prefill_spans_truth.py`: 12 knob settings by 33 token counts). The engine
+  reads the environment.
+- **Switches, as in Python.** A numeric `MTPLX_PREFILL_CHUNK_SIZE`, or a layout width other
+  than 2048, pins the width and turns the merge off, so `stock.env` keeps today's chunks
+  exactly. `MTPLX_PREFILL_TAIL_COALESCE=off` turns the merge off.
+- **One deliberate difference.** An unset `MTPLX_PREFILL_CHUNK_SIZE` resolves like the
+  production profile's `auto` (2,048 and the merge). Python's bare environment takes a RAM-aware
+  width instead, and the port has no profile layer.
+- **Headroom.** A lane merges only when Python's test passes: 1 GiB, or 1 MiB per merged row,
+  free between the engine's envelope (`usable_engine_bytes`, at most the RAM) and MLX's active
+  memory. A refused merge records its checkpoint as unmerged.
+  - The port's envelope is the 75% rule.
+  - Below 128 GiB, Python also honours a user-raised `iogpu.wired_limit_mb`, which the port does
+    not read. So on such a Mac the port can refuse a merge that Python grants.
+- **Other users of the width.** The `kl` subcommand cuts its prefill like a lane, from the same
+  variables. Under `stock.env` (pinned 2,048) its numbers are unchanged; unpinned runs now follow
+  the serving plan. `/health` reports the width at `engine.prefill_width`.
+- **Exactness of a restore.** Each checkpoint records how its producer chunked,
+  `RanPlan { chunk, merged }`. `merged` is true only for a producer's body checkpoint whose last
+  span merged. `ran_spans(position, ran)` regenerates the producer's forward ends through the
+  checkpoint. A restore is exact only when the position ends the restoring request's cold plan
+  and both plans' ends agree up to it. The cases:
+  - A refused merge records `merged: false`.
+  - An inherited checkpoint keeps its own record.
+  - A 4,096-row producer (12b) never matches a 2,048-row restore.
+  - Today's SSD entries carry no record and load as `(2048, unmerged)`, which is what they
+    are. Their body checkpoints with tails of 1–512 rows are then never admitted as exact for a
+    merged prompt of the same length.
+- **Layout.** `restore_cache` lays out the KV by the producer's own ends, `ran_spans(at, ran)`.
+- **Rollback.** A build from before 12a would ignore the new record, read a merged body
+  checkpoint as unmerged and admit it as exact. The store's format therefore moves to 3:
+  - 12a's build still opens a format-2 store, whose entries read as 2,048 rows unmerged.
+  - It writes format 3, and an entry without a record keeps its id.
+  - A build from before 12a reads only format 2 and archives any other on open. Rolling back
+    past 12a thus moves the bank aside instead of misreading it.
+- **Proof.**
+  - The `stock.env` parity is unchanged.
+  - A merged-2,048 arm (`auto`, dense and repage 2048, wide chunk off) against Python at the
+    same settings: on MP-M5, and on MP-M2 through an m2-tests pause.
+  - The MP-M2 arm includes merged tails past 32K, such as pause 2e's 65,590-token body, because
+    there the merged spans reach QSA's direct tier past 2,048 rows, which has no kernel case yet.
+    If that arm cannot run before 12a is ready, 12a lands with the merge on for GPUs with tensor
+    units only, and widens once M2 passes.
+  - `bank_parity` under both arms, and a warm restore of an SSD entry written by today's build.
+  - The peak and time to first token at 8K and 22.5K. QSA's eager selection holds about 1.1,
+    1.4 and 2.2 GB of scores at 64K for 2,048, 2,560 and 4,096 rows, as Python does.
+
+**Where 12a stands (2026-12-14).** The code is in, as local commits on
+`feat/rust-port-phase8-hotspots`, not yet pushed:
+- `f651020b` is the span rule, `mtplx_bank::spans`, tested against a fixture that Python's own
+  `_iter_prefill_chunk_spans` wrote.
+- `2bded5ef` is the bank: per-checkpoint records, the grid that compares plans, store format 3.
+- `543fd363` is the engine: lanes, `kl` and the restore layout follow the width, and `/health`
+  reports it.
+
+The merge is on in this build when the knobs are unset, but it is not shipped until the window
+proves it: the merged arm against Python on MP-M5, and the MP-M2 arm (or the tensor-unit-only
+fallback above). `stock.env` pins both sides at 2,048 rows with no merge, so the existing parity
+numbers keep their meaning. `bank-parity` gains `--first-tail` so its first turn can end in a
+tail that merges: at `--first-tail 256` the body of 4,351 rows runs as `[2048, 4351]`. Its
+expected resume positions follow the engine's width, computed from `spans`, not from the grid
+under test. Its default keeps today's prompts and expectations exactly.
+
+**12a's window: MP-M5, 2026-12-14 03:52–04:42, on `1421958a`.** Quality pack, a 41 GiB
+limit for the port. The long ledger cases have bodies of 4,130, 8,223 and 22,576 tokens, whose
+tails of 34, 31 and 48 rows all merge.
+- **Parity, 64 traced tokens a case.**
+  - `stock.env`: Python, today's build (`3b7c095f`) and 12a are identical on 3 of 3, with a
+    top-1 logit gap of 0.0000. The pinned path is unchanged.
+  - `stock.env` + `prefill-merged.env`: Python and 12a are identical on 3 of 3, gap 0.0000.
+  - The same with `qsa-lanes.env`: identical on 3 of 3, gap 0.0000. Here the merged chunks
+    of 2,079 to 2,096 rows went through the sparse prefill lane; this arm differs from the
+    oracle arm by up to 10.1 logits, so the lane did serve.
+  - MTP3 at the merged width matches the port's own one-token run on 3 of 3.
+  - Python's own runs at the two widths diverge at near-tied steps on the 8K and 22.5K cases.
+    Both give the right codes. So the merge changes the computation, and the port reproduces
+    it bit for bit.
+- **`bank-parity`.** One-token decoding, both widths, today's first turn and a 256-row
+  `--first-tail`, plus MTP3 at the merged width and a 256-row tail. Every check passed.
+  - At the merged width with a 256-row tail, the first turn's 4,351-row body runs as
+    `[2048, 4351]`. The next turn resumes at 2,048, the same prompt asked again at 4,351, the
+    two diverging prompts at 2,048 and 0, and the third turn at 4,096 from SSD.
+  - Pinned, the next turn resumes at 4,096 instead.
+- **An SSD bank today's build wrote.** `3b7c095f` served two first turns into a format-2 store,
+  with checkpoints at 2,048, 4,096 and each body. 12a opened it without archiving it.
+  - Merged: the turn with a 4,292-row body (a tail of 196 rows) is asked again and resumes at
+    2,048, not at its body. The other conversation's next turn resumes at 4,096 from SSD.
+  - Pinned: the asked-again turn resumes at 4,292.
+  - In every restore the text equals the cold run's, and the manifest reads 2, then 3.
+- **Time to first token and peak, on the shipped lanes.** Merged against pinned (an explicit
+  `MTPLX_PREFILL_CHUNK_SIZE=2048`), three loads per arm in ABBA order; each figure is the
+  median of each load's fastest of three sends.
+
+  | Prompt | Merged | Pinned | Change |
+  |---|---|---|---|
+  | 4,131 tokens | 0.993 s | 1.042 s | −4.7% |
+  | 8,224 tokens | 2.086 s | 2.134 s | −2.2% |
+  | 22,577 tokens | 5.844 s | 6.113 s | −4.4% |
+  | MLX peak | 37.39 GiB | 37.34 GiB | +0.05 GiB |
+
+  A single pair of loads first showed +1.5% at 22.5K. That was noise between loads: the
+  pinned arm alone ran from 5.94 to 6.20 s.
+
+The merge is exact against Python and faster on MP-M5. What remains before it ships beyond GPUs
+with tensor units is the MP-M2 arm, sent to the m2-tests session (`phase8-12a` in the shared
+notes): the eager parity on both widths, the direct tier at merged widths on 22.5K and on a 64K
+ledger (a 65,560-row body, whose merged chunk is 2,072 rows), and the peak at 64K.
+The lead's rule for the push (2026-12-14): hold the branch until MP-M2 reports. If the user
+approves a push before then, a gate goes in first: it keeps the tail merge off on GPUs without
+tensor units unless the knob is set, so M1–M4 do not get a default that is not yet proven there.
+The gate comes out when the MP-M2 arm passes.
+The direct tier's kernel at merged widths now has fixtures: phase 5 item 7's session recorded
+s2049 at a start of 32,768 and s2560 at 65,536, in bf16 and fp16, from Python's
+`native_extensions/qsa_kernels` on MP-M5. The port's kernel is bit-identical to Python's on all
+four (`64e1ba96` on `feat/rust-port-qsa-direct-merged-cases`, not yet merged). The MP-M2 arm
+still decides the default there, since it runs the whole engine end to end.
+
+**12a's MP-M2 arm: passed (pause 2f, 2026-12-14 08:16–08:42, on `1421958a`).** M2 Max, Quality
+FP16 pack. The port was built on MP-M2. Python was the 12a checkout's source (byte-identical to
+production's `overlay-hol` package) with the overlay's extensions, on MLX 0.32.2.
+- **Eager oracle, 64 traced tokens** (4K, 8K, 22.5K, 64K): the port matches Python in 4 of 4
+  cases, top-1 gap 0.0000, under `stock.env` and under `stock.env` plus the merged plan.
+- **Merged against stock, on each side:** 2 of 4 identical. 4K and 8K are identical (gaps 1.34
+  and 1.33); 22.5K and 64K change, the same way on both sides, as on MP-M5.
+- **Direct tier** (port `MTPLX_QWEN4_QSA_SPARSE_GQA=1`, Python `MTPLX_QSA_PREFILL=1`; 22.5K and
+  64K): the port matches Python in 2 of 2 cases, gap 0.0000, unmerged and merged.
+  - Both sides count 160 direct-kernel forwards at 64K in both arms.
+  - Merged, that is 15 chunks of 2,048 plus the 2,072-row chunk at 63,488, so the merged chunk
+    took the direct kernel on both sides.
+- **Peak at 64K:**
+  - the port's server: 46.11 GB stock against 46.42 GB merged (+0.31 GB);
+  - Python's MLX peak, oracle: 45.37 against 45.15 GB.
+- **`bank-parity`** (AR, SSD): every check passed in both arms. The merged arm resumes at 2,048
+  where stock resumes at 4,096, as the restore grid intends.
+
+So the tail merge is proven on GPUs without tensor units as well, and needs no tensor-unit gate.
+Results: the shared notes' `phase8-12a/m2-results/`.
 
 ### MP-M2 at 6b984dda (M2 Max, FP16 packs, 2026-12-13/14)
 

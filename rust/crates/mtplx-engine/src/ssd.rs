@@ -16,6 +16,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError, TryLockError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use mtplx_bank::spans::ran_at;
 use mtplx_bank::{
     Dtype as DiskDtype, EntryId, EntryInfo, EntryMeta, Grid, Identity, Job, LoadedEntry, SsdLookup,
     Store, StoreConfig, StoreStats, TensorBytes, TokenAxis, Writer, WriterConfig,
@@ -24,7 +25,7 @@ use mtplx_mlx::mlx_rs::{Array, ArrayElement, Dtype};
 use mtplx_qwen4::{Checkpoint, DraftRing, NamedArray, Positional};
 use serde::{Deserialize, Serialize};
 
-use crate::bank::{Payload, Saved, inexact_positions};
+use crate::bank::{Payload, Saved, inexact_positions, plan_positions};
 use crate::{Engine, Error, Result};
 
 /// Rows of a token-axis block on disk: consecutive turns share every block
@@ -205,6 +206,7 @@ impl Cold {
                                 prompt_len: info.prompt_len,
                                 checkpoints: payload.positions(),
                                 inexact: inexact_positions(&payload.checkpoints),
+                                plans: plan_positions(&payload.checkpoints),
                                 identity: info.identity.clone(),
                                 session_id: info.session_id.clone(),
                             },
@@ -371,6 +373,7 @@ fn payload_of(engine: &Engine, loaded: LoadedEntry) -> Result<Payload> {
     let layers = engine.model.config().text.num_hidden_layers;
     let positions = loaded.meta.checkpoints.clone();
     let inexact = loaded.meta.inexact.clone();
+    let plans = loaded.meta.plans.clone();
     let rows = i32::try_from(positions.iter().copied().max().unwrap_or(0))
         .map_err(|_| Error::Request("an entry past i32 rows".into()))?;
     let mut checkpoint_maps: BTreeMap<usize, BTreeMap<String, Array>> = BTreeMap::new();
@@ -411,6 +414,7 @@ fn payload_of(engine: &Engine, loaded: LoadedEntry) -> Result<Payload> {
             checkpoint: Checkpoint::from_arrays(at, layers, arrays)?,
             hidden: hidden.remove(&position),
             exact: !inexact.contains(&position),
+            ran: ran_at(&plans, position),
         });
     }
     let ring = if ring.is_empty() {

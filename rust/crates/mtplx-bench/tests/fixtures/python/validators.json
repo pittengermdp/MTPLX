@@ -1,0 +1,2337 @@
+{
+ "python_syntax": [
+  {
+   "text": "",
+   "name": "python_syntax",
+   "passed": true,
+   "detail": "",
+   "lineno": null
+  },
+  {
+   "text": "# only a comment\n",
+   "name": "python_syntax",
+   "passed": true,
+   "detail": "",
+   "lineno": null
+  },
+  {
+   "text": "def f(x):\n    return x + 1\n",
+   "name": "python_syntax",
+   "passed": true,
+   "detail": "",
+   "lineno": null
+  },
+  {
+   "text": "class A:\n    pass\n  x = 1\n",
+   "name": "python_syntax",
+   "passed": false,
+   "detail": "unindent does not match any outer indentation level (<unknown>, line 3)",
+   "lineno": 3
+  },
+  {
+   "text": "if x:\npass\n",
+   "name": "python_syntax",
+   "passed": false,
+   "detail": "expected an indented block after 'if' statement on line 1 (<unknown>, line 2)",
+   "lineno": 2
+  },
+  {
+   "text": "print('a'\n",
+   "name": "python_syntax",
+   "passed": false,
+   "detail": "'(' was never closed (<unknown>, line 1)",
+   "lineno": 1
+  },
+  {
+   "text": "x = [1, 2,\n",
+   "name": "python_syntax",
+   "passed": false,
+   "detail": "'[' was never closed (<unknown>, line 1)",
+   "lineno": 1
+  },
+  {
+   "text": "```python\nprint('hi')\n```\n",
+   "name": "python_syntax",
+   "passed": false,
+   "detail": "invalid syntax (<unknown>, line 1)",
+   "lineno": 1
+  },
+  {
+   "text": "Here is the code:\n\nprint('hi')\n",
+   "name": "python_syntax",
+   "passed": false,
+   "detail": "invalid syntax (<unknown>, line 1)",
+   "lineno": 1
+  },
+  {
+   "text": "x = f\"{\"nested\"}\"\n",
+   "name": "python_syntax",
+   "passed": true,
+   "detail": "",
+   "lineno": null
+  },
+  {
+   "text": "match cmd:\n    case [a, b]:\n        pass\n    case _:\n        pass\n",
+   "name": "python_syntax",
+   "passed": true,
+   "detail": "",
+   "lineno": null
+  },
+  {
+   "text": "def f[T](x: T) -> T:\n    return x\n",
+   "name": "python_syntax",
+   "passed": true,
+   "detail": "",
+   "lineno": null
+  },
+  {
+   "text": "type Alias = list[int]\n",
+   "name": "python_syntax",
+   "passed": true,
+   "detail": "",
+   "lineno": null
+  },
+  {
+   "text": "try:\n    pass\nexcept* ValueError:\n    pass\n",
+   "name": "python_syntax",
+   "passed": true,
+   "detail": "",
+   "lineno": null
+  },
+  {
+   "text": "if (n := 10) > 5:\n    pass\n",
+   "name": "python_syntax",
+   "passed": true,
+   "detail": "",
+   "lineno": null
+  },
+  {
+   "text": "print \"hello\"\n",
+   "name": "python_syntax",
+   "passed": false,
+   "detail": "Missing parentheses in call to 'print'. Did you mean print(...)? (<unknown>, line 1)",
+   "lineno": 1
+  },
+  {
+   "text": "if True:\n\tx = 1\n        y = 2\n",
+   "name": "python_syntax",
+   "passed": false,
+   "detail": "inconsistent use of tabs and spaces in indentation (<unknown>, line 3)",
+   "lineno": 3
+  },
+  {
+   "text": "a\u0000b\n",
+   "name": "python_syntax",
+   "passed": false,
+   "detail": "source code string cannot contain null bytes",
+   "lineno": null
+  },
+  {
+   "text": "return 1\n",
+   "name": "python_syntax",
+   "passed": true,
+   "detail": "",
+   "lineno": null
+  },
+  {
+   "text": "yield 1\n",
+   "name": "python_syntax",
+   "passed": true,
+   "detail": "",
+   "lineno": null
+  },
+  {
+   "text": "await x\n",
+   "name": "python_syntax",
+   "passed": true,
+   "detail": "",
+   "lineno": null
+  },
+  {
+   "text": "break\n",
+   "name": "python_syntax",
+   "passed": true,
+   "detail": "",
+   "lineno": null
+  },
+  {
+   "text": "def f(a, a):\n    pass\n",
+   "name": "python_syntax",
+   "passed": true,
+   "detail": "",
+   "lineno": null
+  },
+  {
+   "text": "f(x for x in y, 1)\n",
+   "name": "python_syntax",
+   "passed": false,
+   "detail": "Generator expression must be parenthesized (<unknown>, line 1)",
+   "lineno": 1
+  },
+  {
+   "text": "a = 1 = 2\n",
+   "name": "python_syntax",
+   "passed": false,
+   "detail": "cannot assign to literal (<unknown>, line 1)",
+   "lineno": 1
+  },
+  {
+   "text": "del f()\n",
+   "name": "python_syntax",
+   "passed": false,
+   "detail": "cannot delete function call (<unknown>, line 1)",
+   "lineno": 1
+  },
+  {
+   "text": "f(**a, *b)\n",
+   "name": "python_syntax",
+   "passed": false,
+   "detail": "iterable argument unpacking follows keyword argument unpacking (<unknown>, line 1)",
+   "lineno": 1
+  },
+  {
+   "text": "x = 0777\n",
+   "name": "python_syntax",
+   "passed": false,
+   "detail": "leading zeros in decimal integer literals are not permitted; use an 0o prefix for octal integers (<unknown>, line 1)",
+   "lineno": 1
+  },
+  {
+   "text": "x = 1_000 + 0b101 + 0o17 + 0xFF + 1.e5 + 1j\n",
+   "name": "python_syntax",
+   "passed": true,
+   "detail": "",
+   "lineno": null
+  },
+  {
+   "text": "x = 1 ± 2\n",
+   "name": "python_syntax",
+   "passed": false,
+   "detail": "invalid character '±' (U+00B1) (<unknown>, line 1)",
+   "lineno": 1
+  },
+  {
+   "text": "café = 1\n",
+   "name": "python_syntax",
+   "passed": true,
+   "detail": "",
+   "lineno": null
+  },
+  {
+   "text": "\"\"\"unterminated\n",
+   "name": "python_syntax",
+   "passed": false,
+   "detail": "unterminated triple-quoted string literal (detected at line 1) (<unknown>, line 1)",
+   "lineno": 1
+  },
+  {
+   "text": "x = 1 + \\\n",
+   "name": "python_syntax",
+   "passed": false,
+   "detail": "unexpected EOF while parsing (<unknown>, line 1)",
+   "lineno": 1
+  },
+  {
+   "text": "lambda: (yield)\n",
+   "name": "python_syntax",
+   "passed": true,
+   "detail": "",
+   "lineno": null
+  },
+  {
+   "text": "async def f():\n    return [x async for x in y]\n",
+   "name": "python_syntax",
+   "passed": true,
+   "detail": "",
+   "lineno": null
+  },
+  {
+   "text": "def f():\n    nonlocal x\n",
+   "name": "python_syntax",
+   "passed": true,
+   "detail": "",
+   "lineno": null
+  },
+  {
+   "text": "x = '\\N{BOGUS NAME}'\n",
+   "name": "python_syntax",
+   "passed": false,
+   "detail": "(unicode error) 'unicodeescape' codec can't decode bytes in position 0-13: unknown Unicode character name (<unknown>, line 1)",
+   "lineno": 1
+  },
+  {
+   "text": "x = f'{a!z}'\n",
+   "name": "python_syntax",
+   "passed": false,
+   "detail": "f-string: invalid conversion character 'z': expected 's', 'r', or 'a' (<unknown>, line 1)",
+   "lineno": 1
+  },
+  {
+   "text": "for i in range(3):\n    print(i)\nelse:\n    pass\n",
+   "name": "python_syntax",
+   "passed": true,
+   "detail": "",
+   "lineno": null
+  },
+  {
+   "text": "with (open('a') as f, open('b') as g):\n    pass\n",
+   "name": "python_syntax",
+   "passed": true,
+   "detail": "",
+   "lineno": null
+  },
+  {
+   "text": "def f(*, a, b=1, **kw): ...\n",
+   "name": "python_syntax",
+   "passed": true,
+   "detail": "",
+   "lineno": null
+  },
+  {
+   "text": "x = {**a, 'b': 1}\n",
+   "name": "python_syntax",
+   "passed": true,
+   "detail": "",
+   "lineno": null
+  },
+  {
+   "text": "@decorator\ndef f(): pass\n",
+   "name": "python_syntax",
+   "passed": true,
+   "detail": "",
+   "lineno": null
+  },
+  {
+   "text": "x = [i for i in range(10) if i % 2]\n",
+   "name": "python_syntax",
+   "passed": true,
+   "detail": "",
+   "lineno": null
+  },
+  {
+   "text": "global x\n",
+   "name": "python_syntax",
+   "passed": true,
+   "detail": "",
+   "lineno": null
+  },
+  {
+   "text": "x: int = 5\n",
+   "name": "python_syntax",
+   "passed": true,
+   "detail": "",
+   "lineno": null
+  },
+  {
+   "text": "import os, sys\nfrom . import a\n",
+   "name": "python_syntax",
+   "passed": true,
+   "detail": "",
+   "lineno": null
+  },
+  {
+   "text": "from __future__ import annotations\n",
+   "name": "python_syntax",
+   "passed": true,
+   "detail": "",
+   "lineno": null
+  },
+  {
+   "text": "def f():\n    '''doc'''\n    return\n",
+   "name": "python_syntax",
+   "passed": true,
+   "detail": "",
+   "lineno": null
+  },
+  {
+   "text": "x = (1,\n     2)\ny = 3\n",
+   "name": "python_syntax",
+   "passed": true,
+   "detail": "",
+   "lineno": null
+  },
+  {
+   "text": "if x:\n    pass\nelif y:\n    pass\nelse\n    pass\n",
+   "name": "python_syntax",
+   "passed": false,
+   "detail": "expected ':' (<unknown>, line 5)",
+   "lineno": 5
+  },
+  {
+   "text": "def f(:\n    pass\n",
+   "name": "python_syntax",
+   "passed": false,
+   "detail": "invalid syntax (<unknown>, line 1)",
+   "lineno": 1
+  },
+  {
+   "text": "print(1))\n",
+   "name": "python_syntax",
+   "passed": false,
+   "detail": "unmatched ')' (<unknown>, line 1)",
+   "lineno": 1
+  },
+  {
+   "text": "x = 1\n    y = 2\n",
+   "name": "python_syntax",
+   "passed": false,
+   "detail": "unexpected indent (<unknown>, line 2)",
+   "lineno": 2
+  },
+  {
+   "text": "\n\n\nx = (\n",
+   "name": "python_syntax",
+   "passed": false,
+   "detail": "'(' was never closed (<unknown>, line 4)",
+   "lineno": 4
+  },
+  {
+   "text": "s = 'it''s'\n",
+   "name": "python_syntax",
+   "passed": true,
+   "detail": "",
+   "lineno": null
+  },
+  {
+   "text": "x = 1;;\n",
+   "name": "python_syntax",
+   "passed": false,
+   "detail": "invalid syntax (<unknown>, line 1)",
+   "lineno": 1
+  },
+  {
+   "text": "class C(metaclass=M): pass\n",
+   "name": "python_syntax",
+   "passed": true,
+   "detail": "",
+   "lineno": null
+  },
+  {
+   "text": "assert x, 'msg'\n",
+   "name": "python_syntax",
+   "passed": true,
+   "detail": "",
+   "lineno": null
+  },
+  {
+   "text": "raise ValueError from None\n",
+   "name": "python_syntax",
+   "passed": true,
+   "detail": "",
+   "lineno": null
+  },
+  {
+   "text": "x = not\n",
+   "name": "python_syntax",
+   "passed": false,
+   "detail": "invalid syntax (<unknown>, line 1)",
+   "lineno": 1
+  },
+  {
+   "text": "t = 1,\n",
+   "name": "python_syntax",
+   "passed": true,
+   "detail": "",
+   "lineno": null
+  },
+  {
+   "text": "x = [*a, *b]\n",
+   "name": "python_syntax",
+   "passed": true,
+   "detail": "",
+   "lineno": null
+  },
+  {
+   "text": "print(f'{x=}')\n",
+   "name": "python_syntax",
+   "passed": true,
+   "detail": "",
+   "lineno": null
+  },
+  {
+   "text": "x = t'hello {name}'\n",
+   "name": "python_syntax",
+   "passed": true,
+   "detail": "",
+   "lineno": null
+  }
+ ],
+ "no_degenerate_loop": [
+  {
+   "text": "",
+   "name": "no_degenerate_loop",
+   "passed": true,
+   "detail": ""
+  },
+  {
+   "text": "one two three",
+   "name": "no_degenerate_loop",
+   "passed": true,
+   "detail": ""
+  },
+  {
+   "text": "the quick brown fox jumps over the lazy the quick brown fox jumps over the lazy the quick brown fox jumps over the lazy the quick brown fox jumps over the lazy",
+   "name": "no_degenerate_loop",
+   "passed": false,
+   "detail": "repeated 8-gram 4 times: 'the quick brown fox jumps over the lazy'"
+  },
+  {
+   "text": "the quick brown fox jumps over the lazy the quick brown fox jumps over the lazy the quick brown fox jumps over the lazy",
+   "name": "no_degenerate_loop",
+   "passed": true,
+   "detail": ""
+  },
+  {
+   "text": "The Quick BROWN fox jumps over the LAZY The Quick BROWN fox jumps over the LAZY the quick brown fox jumps over the lazy the quick brown fox jumps over the lazy",
+   "name": "no_degenerate_loop",
+   "passed": false,
+   "detail": "repeated 8-gram 4 times: 'the quick brown fox jumps over the lazy'"
+  },
+  {
+   "text": "a b c d e f g h a b c d e f g h a b c d e f g h a b c d e f g h a b c d e f g h i j k l m n o p i j k l m n o p i j k l m n o p i j k l m n o p i j k l m n o p i j k l m n o p",
+   "name": "no_degenerate_loop",
+   "passed": false,
+   "detail": "repeated 8-gram 6 times: 'i j k l m n o p'"
+  },
+  {
+   "text": "i j k l m n o p i j k l m n o p i j k l m n o p i j k l m n o p i j k l m n o p a b c d e f g h a b c d e f g h a b c d e f g h a b c d e f g h a b c d e f g h",
+   "name": "no_degenerate_loop",
+   "passed": false,
+   "detail": "repeated 8-gram 5 times: 'i j k l m n o p'"
+  },
+  {
+   "text": "w1\u001cw2\u001cw3\u001cw4\u001cw5\u001cw6\u001cw7\u001cw8\u001cw1\u001cw2\u001cw3\u001cw4\u001cw5\u001cw6\u001cw7\u001cw8\u001cw1\u001cw2\u001cw3\u001cw4\u001cw5\u001cw6\u001cw7\u001cw8\u001cw1\u001cw2\u001cw3\u001cw4\u001cw5\u001cw6\u001cw7\u001cw8\u001cw1\u001cw2\u001cw3\u001cw4\u001cw5\u001cw6\u001cw7\u001cw8",
+   "name": "no_degenerate_loop",
+   "passed": false,
+   "detail": "repeated 8-gram 5 times: 'w1 w2 w3 w4 w5 w6 w7 w8'"
+  },
+  {
+   "text": "it's x y z q r s t it's x y z q r s t it's x y z q r s t it's x y z q r s t it's x y z q r s t",
+   "name": "no_degenerate_loop",
+   "passed": false,
+   "detail": "repeated 8-gram 5 times: \"it's x y z q r s t\""
+  },
+  {
+   "text": "él ñ ß Σ word x y z él ñ ß Σ word x y z él ñ ß Σ word x y z él ñ ß Σ word x y z él ñ ß Σ word x y z",
+   "name": "no_degenerate_loop",
+   "passed": false,
+   "detail": "repeated 8-gram 5 times: 'él ñ ß σ word x y z'"
+  },
+  {
+   "text": "def\nf():\nreturn\n1\n#\ncomment\nhere\nnow\ndef\nf():\nreturn\n1\n#\ncomment\nhere\nnow\ndef\nf():\nreturn\n1\n#\ncomment\nhere\nnow\ndef\nf():\nreturn\n1\n#\ncomment\nhere\nnow",
+   "name": "no_degenerate_loop",
+   "passed": false,
+   "detail": "repeated 8-gram 4 times: 'def f(): return 1 # comment here now'"
+  },
+  {
+   "text": "0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63 64 65 66 67 68 69 70 71 72 73 74 75 76 77 78 79 80 81 82 83 84 85 86 87 88 89 90 91 92 93 94 95 96 97 98 99",
+   "name": "no_degenerate_loop",
+   "passed": true,
+   "detail": ""
+  },
+  {
+   "text": "spam spam spam spam spam spam spam spam spam spam spam spam spam spam spam spam spam spam spam spam spam spam spam spam spam spam spam spam spam spam spam ",
+   "name": "no_degenerate_loop",
+   "passed": true,
+   "detail": ""
+  },
+  {
+   "text": "spam spam spam spam spam spam spam spam spam spam spam spam spam spam spam spam spam spam spam spam spam spam spam spam spam spam spam spam spam spam spam spam ",
+   "name": "no_degenerate_loop",
+   "passed": false,
+   "detail": "repeated 8-gram 25 times: 'spam spam spam spam spam spam spam spam'"
+  },
+  {
+   "text": "spam spam spam spam spam spam spam spam spam spam spam spam spam spam spam spam spam spam spam spam spam spam spam spam spam spam spam spam spam spam spam spam spam spam spam spam spam spam spam spam ",
+   "name": "no_degenerate_loop",
+   "passed": false,
+   "detail": "repeated 8-gram 33 times: 'spam spam spam spam spam spam spam spam'"
+  },
+  {
+   "text": "token\ttoken token\ntoken  token\ttoken token\ntoken  token\ttoken token\ntoken  token\ttoken token\ntoken  token\ttoken token\ntoken  token\ttoken token\ntoken  token\ttoken token\ntoken  token\ttoken token\ntoken  token\ttoken token\ntoken  token\ttoken token\ntoken  ",
+   "name": "no_degenerate_loop",
+   "passed": false,
+   "detail": "repeated 8-gram 33 times: 'token token token token token token token token'"
+  },
+  {
+   "text": "say \"hi\" x y z q r s t say \"hi\" x y z q r s t say \"hi\" x y z q r s t say \"hi\" x y z q r s t say \"hi\" x y z q r s t",
+   "name": "no_degenerate_loop",
+   "passed": false,
+   "detail": "repeated 8-gram 5 times: 'say \"hi\" x y z q r s'"
+  }
+ ],
+ "balanced_delimiters": [
+  {
+   "text": "",
+   "name": "balanced_delimiters",
+   "passed": true,
+   "detail": ""
+  },
+  {
+   "text": "()",
+   "name": "balanced_delimiters",
+   "passed": true,
+   "detail": ""
+  },
+  {
+   "text": "([]{})",
+   "name": "balanced_delimiters",
+   "passed": true,
+   "detail": ""
+  },
+  {
+   "text": "(]",
+   "name": "balanced_delimiters",
+   "passed": false,
+   "detail": "unexpected ']' at character 1"
+  },
+  {
+   "text": ")",
+   "name": "balanced_delimiters",
+   "passed": false,
+   "detail": "unexpected ')' at character 0"
+  },
+  {
+   "text": "([)]",
+   "name": "balanced_delimiters",
+   "passed": false,
+   "detail": "unexpected ')' at character 2"
+  },
+  {
+   "text": "(((",
+   "name": "balanced_delimiters",
+   "passed": false,
+   "detail": "unclosed delimiter(s): ((("
+  },
+  {
+   "text": "((((((((((",
+   "name": "balanced_delimiters",
+   "passed": false,
+   "detail": "unclosed delimiter(s): (((((((("
+  },
+  {
+   "text": "{[(<",
+   "name": "balanced_delimiters",
+   "passed": false,
+   "detail": "unclosed delimiter(s): {[("
+  },
+  {
+   "text": "def f(x):\n    return [x]\n",
+   "name": "balanced_delimiters",
+   "passed": true,
+   "detail": ""
+  },
+  {
+   "text": "s = '(('",
+   "name": "balanced_delimiters",
+   "passed": true,
+   "detail": ""
+  },
+  {
+   "text": "s = \"))\"",
+   "name": "balanced_delimiters",
+   "passed": true,
+   "detail": ""
+  },
+  {
+   "text": "s = 'it\\'s'",
+   "name": "balanced_delimiters",
+   "passed": true,
+   "detail": ""
+  },
+  {
+   "text": "don't (",
+   "name": "balanced_delimiters",
+   "passed": false,
+   "detail": "unterminated string"
+  },
+  {
+   "text": "x = 'unterminated",
+   "name": "balanced_delimiters",
+   "passed": false,
+   "detail": "unterminated string"
+  },
+  {
+   "text": "x = \"a\\\"b\"",
+   "name": "balanced_delimiters",
+   "passed": true,
+   "detail": ""
+  },
+  {
+   "text": "é(ü]",
+   "name": "balanced_delimiters",
+   "passed": false,
+   "detail": "unexpected ']' at character 3"
+  },
+  {
+   "text": "a)b",
+   "name": "balanced_delimiters",
+   "passed": false,
+   "detail": "unexpected ')' at character 1"
+  },
+  {
+   "text": "print('(')",
+   "name": "balanced_delimiters",
+   "passed": true,
+   "detail": ""
+  },
+  {
+   "text": "f('''x''')",
+   "name": "balanced_delimiters",
+   "passed": true,
+   "detail": ""
+  },
+  {
+   "text": "f(\"a'b\")",
+   "name": "balanced_delimiters",
+   "passed": true,
+   "detail": ""
+  },
+  {
+   "text": "x = [1, {2: (3)}]",
+   "name": "balanced_delimiters",
+   "passed": true,
+   "detail": ""
+  },
+  {
+   "text": "}{",
+   "name": "balanced_delimiters",
+   "passed": false,
+   "detail": "unexpected '}' at character 0"
+  },
+  {
+   "text": "x = '\\\\'",
+   "name": "balanced_delimiters",
+   "passed": true,
+   "detail": ""
+  },
+  {
+   "text": "x = '\\\\' + (",
+   "name": "balanced_delimiters",
+   "passed": false,
+   "detail": "unclosed delimiter(s): ("
+  },
+  {
+   "text": "😀(😀]",
+   "name": "balanced_delimiters",
+   "passed": false,
+   "detail": "unexpected ']' at character 3"
+  }
+ ],
+ "tool_call_shape": [
+  {
+   "text": "",
+   "name": "tool_call_shape",
+   "passed": false,
+   "detail": "missing tool/function marker"
+  },
+  {
+   "text": "tool_call",
+   "name": "tool_call_shape",
+   "passed": true,
+   "detail": ""
+  },
+  {
+   "text": "TOOL_CALL",
+   "name": "tool_call_shape",
+   "passed": true,
+   "detail": ""
+  },
+  {
+   "text": "Function",
+   "name": "tool_call_shape",
+   "passed": true,
+   "detail": ""
+  },
+  {
+   "text": "FUNCTIONAL",
+   "name": "tool_call_shape",
+   "passed": true,
+   "detail": ""
+  },
+  {
+   "text": "functions are here",
+   "name": "tool_call_shape",
+   "passed": true,
+   "detail": ""
+  },
+  {
+   "text": "toolcall",
+   "name": "tool_call_shape",
+   "passed": false,
+   "detail": "missing tool/function marker"
+  },
+  {
+   "text": "{\"name\": \"search\"}",
+   "name": "tool_call_shape",
+   "passed": false,
+   "detail": "missing tool/function marker"
+  },
+  {
+   "text": "<tool_call>",
+   "name": "tool_call_shape",
+   "passed": true,
+   "detail": ""
+  },
+  {
+   "text": "İ function",
+   "name": "tool_call_shape",
+   "passed": true,
+   "detail": ""
+  }
+ ],
+ "benchmark_output": [
+  {
+   "text": "  {\"name\": \"search\", \"arguments\": {\"query\": \"x\"}}  ",
+   "category": "json_tool",
+   "prompt_id": "json_tool_shape",
+   "results": [
+    {
+     "name": "no_degenerate_loop",
+     "passed": true,
+     "detail": ""
+    },
+    {
+     "name": "json",
+     "passed": true,
+     "detail": ""
+    }
+   ]
+  },
+  {
+   "text": "  {\"name\": \"search\", \"arguments\": {\"query\": \"x\"}}  ",
+   "category": "JSON_TOOL",
+   "prompt_id": "x",
+   "results": [
+    {
+     "name": "no_degenerate_loop",
+     "passed": true,
+     "detail": ""
+    },
+    {
+     "name": "json",
+     "passed": true,
+     "detail": ""
+    }
+   ]
+  },
+  {
+   "text": "  {\"name\": \"search\", \"arguments\": {\"query\": \"x\"}}  ",
+   "category": "cold_coding",
+   "prompt_id": "cold_code_generation",
+   "results": [
+    {
+     "name": "no_degenerate_loop",
+     "passed": true,
+     "detail": ""
+    },
+    {
+     "name": "balanced_delimiters",
+     "passed": true,
+     "detail": ""
+    },
+    {
+     "name": "python_syntax",
+     "passed": false,
+     "detail": "unexpected indent (<unknown>, line 1)"
+    }
+   ]
+  },
+  {
+   "text": "  {\"name\": \"search\", \"arguments\": {\"query\": \"x\"}}  ",
+   "category": "warm_coding",
+   "prompt_id": "warm_code_continuation",
+   "results": [
+    {
+     "name": "no_degenerate_loop",
+     "passed": true,
+     "detail": ""
+    },
+    {
+     "name": "balanced_delimiters",
+     "passed": true,
+     "detail": ""
+    }
+   ]
+  },
+  {
+   "text": "  {\"name\": \"search\", \"arguments\": {\"query\": \"x\"}}  ",
+   "category": "long_coding",
+   "prompt_id": "flappy_html5_canvas_game",
+   "results": [
+    {
+     "name": "no_degenerate_loop",
+     "passed": true,
+     "detail": ""
+    },
+    {
+     "name": "balanced_delimiters",
+     "passed": true,
+     "detail": ""
+    }
+   ]
+  },
+  {
+   "text": "  {\"name\": \"search\", \"arguments\": {\"query\": \"x\"}}  ",
+   "category": "creative",
+   "prompt_id": "creative_prose",
+   "results": [
+    {
+     "name": "no_degenerate_loop",
+     "passed": true,
+     "detail": ""
+    }
+   ]
+  },
+  {
+   "text": "  {\"name\": \"search\", \"arguments\": {\"query\": \"x\"}}  ",
+   "category": "Coding_Thing",
+   "prompt_id": "plain",
+   "results": [
+    {
+     "name": "no_degenerate_loop",
+     "passed": true,
+     "detail": ""
+    },
+    {
+     "name": "balanced_delimiters",
+     "passed": true,
+     "detail": ""
+    }
+   ]
+  },
+  {
+   "text": "  {\"name\": \"search\", \"arguments\": {\"query\": \"x\"}}  ",
+   "category": "creative",
+   "prompt_id": "CODE_sample",
+   "results": [
+    {
+     "name": "no_degenerate_loop",
+     "passed": true,
+     "detail": ""
+    },
+    {
+     "name": "balanced_delimiters",
+     "passed": true,
+     "detail": ""
+    }
+   ]
+  },
+  {
+   "text": "  {\"name\": \"search\", \"arguments\": {\"query\": \"x\"}}  ",
+   "category": "creative",
+   "prompt_id": "my_python_prompt",
+   "results": [
+    {
+     "name": "no_degenerate_loop",
+     "passed": true,
+     "detail": ""
+    },
+    {
+     "name": "balanced_delimiters",
+     "passed": true,
+     "detail": ""
+    }
+   ]
+  },
+  {
+   "text": "  {\"name\": \"search\", \"arguments\": {\"query\": \"x\"}}  ",
+   "category": "warm_coding",
+   "prompt_id": "python_modules_long_high_acceptance",
+   "results": [
+    {
+     "name": "no_degenerate_loop",
+     "passed": true,
+     "detail": ""
+    },
+    {
+     "name": "balanced_delimiters",
+     "passed": true,
+     "detail": ""
+    },
+    {
+     "name": "python_syntax",
+     "passed": false,
+     "detail": "unexpected indent (<unknown>, line 1)"
+    }
+   ]
+  },
+  {
+   "text": "  {\"name\": \"search\", \"arguments\": {\"query\": \"x\"}}  ",
+   "category": "other",
+   "prompt_id": "full_python_file",
+   "results": [
+    {
+     "name": "no_degenerate_loop",
+     "passed": true,
+     "detail": ""
+    },
+    {
+     "name": "balanced_delimiters",
+     "passed": true,
+     "detail": ""
+    },
+    {
+     "name": "python_syntax",
+     "passed": false,
+     "detail": "unexpected indent (<unknown>, line 1)"
+    }
+   ]
+  },
+  {
+   "text": "  {\"name\": \"search\", \"arguments\": {\"query\": \"x\"}}  ",
+   "category": "long_prefix",
+   "prompt_id": "long_prefix_reuse",
+   "results": [
+    {
+     "name": "no_degenerate_loop",
+     "passed": true,
+     "detail": ""
+    }
+   ]
+  },
+  {
+   "text": "  {\"name\": \"search\", \"arguments\": {\"query\": \"x\"}}  ",
+   "category": "",
+   "prompt_id": "",
+   "results": [
+    {
+     "name": "no_degenerate_loop",
+     "passed": true,
+     "detail": ""
+    }
+   ]
+  },
+  {
+   "text": "{\"name\": \"search\",}",
+   "category": "json_tool",
+   "prompt_id": "json_tool_shape",
+   "results": [
+    {
+     "name": "no_degenerate_loop",
+     "passed": true,
+     "detail": ""
+    },
+    {
+     "name": "json",
+     "passed": false,
+     "detail": "Illegal trailing comma before end of object: line 1 column 18 (char 17)"
+    }
+   ]
+  },
+  {
+   "text": "{\"name\": \"search\",}",
+   "category": "JSON_TOOL",
+   "prompt_id": "x",
+   "results": [
+    {
+     "name": "no_degenerate_loop",
+     "passed": true,
+     "detail": ""
+    },
+    {
+     "name": "json",
+     "passed": false,
+     "detail": "Illegal trailing comma before end of object: line 1 column 18 (char 17)"
+    }
+   ]
+  },
+  {
+   "text": "{\"name\": \"search\",}",
+   "category": "cold_coding",
+   "prompt_id": "cold_code_generation",
+   "results": [
+    {
+     "name": "no_degenerate_loop",
+     "passed": true,
+     "detail": ""
+    },
+    {
+     "name": "balanced_delimiters",
+     "passed": true,
+     "detail": ""
+    },
+    {
+     "name": "python_syntax",
+     "passed": true,
+     "detail": ""
+    }
+   ]
+  },
+  {
+   "text": "{\"name\": \"search\",}",
+   "category": "warm_coding",
+   "prompt_id": "warm_code_continuation",
+   "results": [
+    {
+     "name": "no_degenerate_loop",
+     "passed": true,
+     "detail": ""
+    },
+    {
+     "name": "balanced_delimiters",
+     "passed": true,
+     "detail": ""
+    }
+   ]
+  },
+  {
+   "text": "{\"name\": \"search\",}",
+   "category": "long_coding",
+   "prompt_id": "flappy_html5_canvas_game",
+   "results": [
+    {
+     "name": "no_degenerate_loop",
+     "passed": true,
+     "detail": ""
+    },
+    {
+     "name": "balanced_delimiters",
+     "passed": true,
+     "detail": ""
+    }
+   ]
+  },
+  {
+   "text": "{\"name\": \"search\",}",
+   "category": "creative",
+   "prompt_id": "creative_prose",
+   "results": [
+    {
+     "name": "no_degenerate_loop",
+     "passed": true,
+     "detail": ""
+    }
+   ]
+  },
+  {
+   "text": "{\"name\": \"search\",}",
+   "category": "Coding_Thing",
+   "prompt_id": "plain",
+   "results": [
+    {
+     "name": "no_degenerate_loop",
+     "passed": true,
+     "detail": ""
+    },
+    {
+     "name": "balanced_delimiters",
+     "passed": true,
+     "detail": ""
+    }
+   ]
+  },
+  {
+   "text": "{\"name\": \"search\",}",
+   "category": "creative",
+   "prompt_id": "CODE_sample",
+   "results": [
+    {
+     "name": "no_degenerate_loop",
+     "passed": true,
+     "detail": ""
+    },
+    {
+     "name": "balanced_delimiters",
+     "passed": true,
+     "detail": ""
+    }
+   ]
+  },
+  {
+   "text": "{\"name\": \"search\",}",
+   "category": "creative",
+   "prompt_id": "my_python_prompt",
+   "results": [
+    {
+     "name": "no_degenerate_loop",
+     "passed": true,
+     "detail": ""
+    },
+    {
+     "name": "balanced_delimiters",
+     "passed": true,
+     "detail": ""
+    }
+   ]
+  },
+  {
+   "text": "{\"name\": \"search\",}",
+   "category": "warm_coding",
+   "prompt_id": "python_modules_long_high_acceptance",
+   "results": [
+    {
+     "name": "no_degenerate_loop",
+     "passed": true,
+     "detail": ""
+    },
+    {
+     "name": "balanced_delimiters",
+     "passed": true,
+     "detail": ""
+    },
+    {
+     "name": "python_syntax",
+     "passed": true,
+     "detail": ""
+    }
+   ]
+  },
+  {
+   "text": "{\"name\": \"search\",}",
+   "category": "other",
+   "prompt_id": "full_python_file",
+   "results": [
+    {
+     "name": "no_degenerate_loop",
+     "passed": true,
+     "detail": ""
+    },
+    {
+     "name": "balanced_delimiters",
+     "passed": true,
+     "detail": ""
+    },
+    {
+     "name": "python_syntax",
+     "passed": true,
+     "detail": ""
+    }
+   ]
+  },
+  {
+   "text": "{\"name\": \"search\",}",
+   "category": "long_prefix",
+   "prompt_id": "long_prefix_reuse",
+   "results": [
+    {
+     "name": "no_degenerate_loop",
+     "passed": true,
+     "detail": ""
+    }
+   ]
+  },
+  {
+   "text": "{\"name\": \"search\",}",
+   "category": "",
+   "prompt_id": "",
+   "results": [
+    {
+     "name": "no_degenerate_loop",
+     "passed": true,
+     "detail": ""
+    }
+   ]
+  },
+  {
+   "text": "def f(x):\n    return x\n",
+   "category": "json_tool",
+   "prompt_id": "json_tool_shape",
+   "results": [
+    {
+     "name": "no_degenerate_loop",
+     "passed": true,
+     "detail": ""
+    },
+    {
+     "name": "json",
+     "passed": false,
+     "detail": "Expecting value: line 1 column 1 (char 0)"
+    }
+   ]
+  },
+  {
+   "text": "def f(x):\n    return x\n",
+   "category": "JSON_TOOL",
+   "prompt_id": "x",
+   "results": [
+    {
+     "name": "no_degenerate_loop",
+     "passed": true,
+     "detail": ""
+    },
+    {
+     "name": "json",
+     "passed": false,
+     "detail": "Expecting value: line 1 column 1 (char 0)"
+    }
+   ]
+  },
+  {
+   "text": "def f(x):\n    return x\n",
+   "category": "cold_coding",
+   "prompt_id": "cold_code_generation",
+   "results": [
+    {
+     "name": "no_degenerate_loop",
+     "passed": true,
+     "detail": ""
+    },
+    {
+     "name": "balanced_delimiters",
+     "passed": true,
+     "detail": ""
+    },
+    {
+     "name": "python_syntax",
+     "passed": true,
+     "detail": ""
+    }
+   ]
+  },
+  {
+   "text": "def f(x):\n    return x\n",
+   "category": "warm_coding",
+   "prompt_id": "warm_code_continuation",
+   "results": [
+    {
+     "name": "no_degenerate_loop",
+     "passed": true,
+     "detail": ""
+    },
+    {
+     "name": "balanced_delimiters",
+     "passed": true,
+     "detail": ""
+    }
+   ]
+  },
+  {
+   "text": "def f(x):\n    return x\n",
+   "category": "long_coding",
+   "prompt_id": "flappy_html5_canvas_game",
+   "results": [
+    {
+     "name": "no_degenerate_loop",
+     "passed": true,
+     "detail": ""
+    },
+    {
+     "name": "balanced_delimiters",
+     "passed": true,
+     "detail": ""
+    }
+   ]
+  },
+  {
+   "text": "def f(x):\n    return x\n",
+   "category": "creative",
+   "prompt_id": "creative_prose",
+   "results": [
+    {
+     "name": "no_degenerate_loop",
+     "passed": true,
+     "detail": ""
+    }
+   ]
+  },
+  {
+   "text": "def f(x):\n    return x\n",
+   "category": "Coding_Thing",
+   "prompt_id": "plain",
+   "results": [
+    {
+     "name": "no_degenerate_loop",
+     "passed": true,
+     "detail": ""
+    },
+    {
+     "name": "balanced_delimiters",
+     "passed": true,
+     "detail": ""
+    }
+   ]
+  },
+  {
+   "text": "def f(x):\n    return x\n",
+   "category": "creative",
+   "prompt_id": "CODE_sample",
+   "results": [
+    {
+     "name": "no_degenerate_loop",
+     "passed": true,
+     "detail": ""
+    },
+    {
+     "name": "balanced_delimiters",
+     "passed": true,
+     "detail": ""
+    }
+   ]
+  },
+  {
+   "text": "def f(x):\n    return x\n",
+   "category": "creative",
+   "prompt_id": "my_python_prompt",
+   "results": [
+    {
+     "name": "no_degenerate_loop",
+     "passed": true,
+     "detail": ""
+    },
+    {
+     "name": "balanced_delimiters",
+     "passed": true,
+     "detail": ""
+    }
+   ]
+  },
+  {
+   "text": "def f(x):\n    return x\n",
+   "category": "warm_coding",
+   "prompt_id": "python_modules_long_high_acceptance",
+   "results": [
+    {
+     "name": "no_degenerate_loop",
+     "passed": true,
+     "detail": ""
+    },
+    {
+     "name": "balanced_delimiters",
+     "passed": true,
+     "detail": ""
+    },
+    {
+     "name": "python_syntax",
+     "passed": true,
+     "detail": ""
+    }
+   ]
+  },
+  {
+   "text": "def f(x):\n    return x\n",
+   "category": "other",
+   "prompt_id": "full_python_file",
+   "results": [
+    {
+     "name": "no_degenerate_loop",
+     "passed": true,
+     "detail": ""
+    },
+    {
+     "name": "balanced_delimiters",
+     "passed": true,
+     "detail": ""
+    },
+    {
+     "name": "python_syntax",
+     "passed": true,
+     "detail": ""
+    }
+   ]
+  },
+  {
+   "text": "def f(x):\n    return x\n",
+   "category": "long_prefix",
+   "prompt_id": "long_prefix_reuse",
+   "results": [
+    {
+     "name": "no_degenerate_loop",
+     "passed": true,
+     "detail": ""
+    }
+   ]
+  },
+  {
+   "text": "def f(x):\n    return x\n",
+   "category": "",
+   "prompt_id": "",
+   "results": [
+    {
+     "name": "no_degenerate_loop",
+     "passed": true,
+     "detail": ""
+    }
+   ]
+  },
+  {
+   "text": "def f(x:\n    return x\n",
+   "category": "json_tool",
+   "prompt_id": "json_tool_shape",
+   "results": [
+    {
+     "name": "no_degenerate_loop",
+     "passed": true,
+     "detail": ""
+    },
+    {
+     "name": "json",
+     "passed": false,
+     "detail": "Expecting value: line 1 column 1 (char 0)"
+    }
+   ]
+  },
+  {
+   "text": "def f(x:\n    return x\n",
+   "category": "JSON_TOOL",
+   "prompt_id": "x",
+   "results": [
+    {
+     "name": "no_degenerate_loop",
+     "passed": true,
+     "detail": ""
+    },
+    {
+     "name": "json",
+     "passed": false,
+     "detail": "Expecting value: line 1 column 1 (char 0)"
+    }
+   ]
+  },
+  {
+   "text": "def f(x:\n    return x\n",
+   "category": "cold_coding",
+   "prompt_id": "cold_code_generation",
+   "results": [
+    {
+     "name": "no_degenerate_loop",
+     "passed": true,
+     "detail": ""
+    },
+    {
+     "name": "balanced_delimiters",
+     "passed": false,
+     "detail": "unclosed delimiter(s): ("
+    },
+    {
+     "name": "python_syntax",
+     "passed": false,
+     "detail": "'(' was never closed (<unknown>, line 1)"
+    }
+   ]
+  },
+  {
+   "text": "def f(x:\n    return x\n",
+   "category": "warm_coding",
+   "prompt_id": "warm_code_continuation",
+   "results": [
+    {
+     "name": "no_degenerate_loop",
+     "passed": true,
+     "detail": ""
+    },
+    {
+     "name": "balanced_delimiters",
+     "passed": false,
+     "detail": "unclosed delimiter(s): ("
+    }
+   ]
+  },
+  {
+   "text": "def f(x:\n    return x\n",
+   "category": "long_coding",
+   "prompt_id": "flappy_html5_canvas_game",
+   "results": [
+    {
+     "name": "no_degenerate_loop",
+     "passed": true,
+     "detail": ""
+    },
+    {
+     "name": "balanced_delimiters",
+     "passed": false,
+     "detail": "unclosed delimiter(s): ("
+    }
+   ]
+  },
+  {
+   "text": "def f(x:\n    return x\n",
+   "category": "creative",
+   "prompt_id": "creative_prose",
+   "results": [
+    {
+     "name": "no_degenerate_loop",
+     "passed": true,
+     "detail": ""
+    }
+   ]
+  },
+  {
+   "text": "def f(x:\n    return x\n",
+   "category": "Coding_Thing",
+   "prompt_id": "plain",
+   "results": [
+    {
+     "name": "no_degenerate_loop",
+     "passed": true,
+     "detail": ""
+    },
+    {
+     "name": "balanced_delimiters",
+     "passed": false,
+     "detail": "unclosed delimiter(s): ("
+    }
+   ]
+  },
+  {
+   "text": "def f(x:\n    return x\n",
+   "category": "creative",
+   "prompt_id": "CODE_sample",
+   "results": [
+    {
+     "name": "no_degenerate_loop",
+     "passed": true,
+     "detail": ""
+    },
+    {
+     "name": "balanced_delimiters",
+     "passed": false,
+     "detail": "unclosed delimiter(s): ("
+    }
+   ]
+  },
+  {
+   "text": "def f(x:\n    return x\n",
+   "category": "creative",
+   "prompt_id": "my_python_prompt",
+   "results": [
+    {
+     "name": "no_degenerate_loop",
+     "passed": true,
+     "detail": ""
+    },
+    {
+     "name": "balanced_delimiters",
+     "passed": false,
+     "detail": "unclosed delimiter(s): ("
+    }
+   ]
+  },
+  {
+   "text": "def f(x:\n    return x\n",
+   "category": "warm_coding",
+   "prompt_id": "python_modules_long_high_acceptance",
+   "results": [
+    {
+     "name": "no_degenerate_loop",
+     "passed": true,
+     "detail": ""
+    },
+    {
+     "name": "balanced_delimiters",
+     "passed": false,
+     "detail": "unclosed delimiter(s): ("
+    },
+    {
+     "name": "python_syntax",
+     "passed": false,
+     "detail": "'(' was never closed (<unknown>, line 1)"
+    }
+   ]
+  },
+  {
+   "text": "def f(x:\n    return x\n",
+   "category": "other",
+   "prompt_id": "full_python_file",
+   "results": [
+    {
+     "name": "no_degenerate_loop",
+     "passed": true,
+     "detail": ""
+    },
+    {
+     "name": "balanced_delimiters",
+     "passed": false,
+     "detail": "unclosed delimiter(s): ("
+    },
+    {
+     "name": "python_syntax",
+     "passed": false,
+     "detail": "'(' was never closed (<unknown>, line 1)"
+    }
+   ]
+  },
+  {
+   "text": "def f(x:\n    return x\n",
+   "category": "long_prefix",
+   "prompt_id": "long_prefix_reuse",
+   "results": [
+    {
+     "name": "no_degenerate_loop",
+     "passed": true,
+     "detail": ""
+    }
+   ]
+  },
+  {
+   "text": "def f(x:\n    return x\n",
+   "category": "",
+   "prompt_id": "",
+   "results": [
+    {
+     "name": "no_degenerate_loop",
+     "passed": true,
+     "detail": ""
+    }
+   ]
+  },
+  {
+   "text": "```python\nprint(1)\n```",
+   "category": "json_tool",
+   "prompt_id": "json_tool_shape",
+   "results": [
+    {
+     "name": "no_degenerate_loop",
+     "passed": true,
+     "detail": ""
+    },
+    {
+     "name": "json",
+     "passed": false,
+     "detail": "Expecting value: line 1 column 1 (char 0)"
+    }
+   ]
+  },
+  {
+   "text": "```python\nprint(1)\n```",
+   "category": "JSON_TOOL",
+   "prompt_id": "x",
+   "results": [
+    {
+     "name": "no_degenerate_loop",
+     "passed": true,
+     "detail": ""
+    },
+    {
+     "name": "json",
+     "passed": false,
+     "detail": "Expecting value: line 1 column 1 (char 0)"
+    }
+   ]
+  },
+  {
+   "text": "```python\nprint(1)\n```",
+   "category": "cold_coding",
+   "prompt_id": "cold_code_generation",
+   "results": [
+    {
+     "name": "no_degenerate_loop",
+     "passed": true,
+     "detail": ""
+    },
+    {
+     "name": "balanced_delimiters",
+     "passed": true,
+     "detail": ""
+    },
+    {
+     "name": "python_syntax",
+     "passed": false,
+     "detail": "invalid syntax (<unknown>, line 1)"
+    }
+   ]
+  },
+  {
+   "text": "```python\nprint(1)\n```",
+   "category": "warm_coding",
+   "prompt_id": "warm_code_continuation",
+   "results": [
+    {
+     "name": "no_degenerate_loop",
+     "passed": true,
+     "detail": ""
+    },
+    {
+     "name": "balanced_delimiters",
+     "passed": true,
+     "detail": ""
+    }
+   ]
+  },
+  {
+   "text": "```python\nprint(1)\n```",
+   "category": "long_coding",
+   "prompt_id": "flappy_html5_canvas_game",
+   "results": [
+    {
+     "name": "no_degenerate_loop",
+     "passed": true,
+     "detail": ""
+    },
+    {
+     "name": "balanced_delimiters",
+     "passed": true,
+     "detail": ""
+    }
+   ]
+  },
+  {
+   "text": "```python\nprint(1)\n```",
+   "category": "creative",
+   "prompt_id": "creative_prose",
+   "results": [
+    {
+     "name": "no_degenerate_loop",
+     "passed": true,
+     "detail": ""
+    }
+   ]
+  },
+  {
+   "text": "```python\nprint(1)\n```",
+   "category": "Coding_Thing",
+   "prompt_id": "plain",
+   "results": [
+    {
+     "name": "no_degenerate_loop",
+     "passed": true,
+     "detail": ""
+    },
+    {
+     "name": "balanced_delimiters",
+     "passed": true,
+     "detail": ""
+    }
+   ]
+  },
+  {
+   "text": "```python\nprint(1)\n```",
+   "category": "creative",
+   "prompt_id": "CODE_sample",
+   "results": [
+    {
+     "name": "no_degenerate_loop",
+     "passed": true,
+     "detail": ""
+    },
+    {
+     "name": "balanced_delimiters",
+     "passed": true,
+     "detail": ""
+    }
+   ]
+  },
+  {
+   "text": "```python\nprint(1)\n```",
+   "category": "creative",
+   "prompt_id": "my_python_prompt",
+   "results": [
+    {
+     "name": "no_degenerate_loop",
+     "passed": true,
+     "detail": ""
+    },
+    {
+     "name": "balanced_delimiters",
+     "passed": true,
+     "detail": ""
+    }
+   ]
+  },
+  {
+   "text": "```python\nprint(1)\n```",
+   "category": "warm_coding",
+   "prompt_id": "python_modules_long_high_acceptance",
+   "results": [
+    {
+     "name": "no_degenerate_loop",
+     "passed": true,
+     "detail": ""
+    },
+    {
+     "name": "balanced_delimiters",
+     "passed": true,
+     "detail": ""
+    },
+    {
+     "name": "python_syntax",
+     "passed": false,
+     "detail": "invalid syntax (<unknown>, line 1)"
+    }
+   ]
+  },
+  {
+   "text": "```python\nprint(1)\n```",
+   "category": "other",
+   "prompt_id": "full_python_file",
+   "results": [
+    {
+     "name": "no_degenerate_loop",
+     "passed": true,
+     "detail": ""
+    },
+    {
+     "name": "balanced_delimiters",
+     "passed": true,
+     "detail": ""
+    },
+    {
+     "name": "python_syntax",
+     "passed": false,
+     "detail": "invalid syntax (<unknown>, line 1)"
+    }
+   ]
+  },
+  {
+   "text": "```python\nprint(1)\n```",
+   "category": "long_prefix",
+   "prompt_id": "long_prefix_reuse",
+   "results": [
+    {
+     "name": "no_degenerate_loop",
+     "passed": true,
+     "detail": ""
+    }
+   ]
+  },
+  {
+   "text": "```python\nprint(1)\n```",
+   "category": "",
+   "prompt_id": "",
+   "results": [
+    {
+     "name": "no_degenerate_loop",
+     "passed": true,
+     "detail": ""
+    }
+   ]
+  },
+  {
+   "text": "Once upon a time.",
+   "category": "json_tool",
+   "prompt_id": "json_tool_shape",
+   "results": [
+    {
+     "name": "no_degenerate_loop",
+     "passed": true,
+     "detail": ""
+    },
+    {
+     "name": "json",
+     "passed": false,
+     "detail": "Expecting value: line 1 column 1 (char 0)"
+    }
+   ]
+  },
+  {
+   "text": "Once upon a time.",
+   "category": "JSON_TOOL",
+   "prompt_id": "x",
+   "results": [
+    {
+     "name": "no_degenerate_loop",
+     "passed": true,
+     "detail": ""
+    },
+    {
+     "name": "json",
+     "passed": false,
+     "detail": "Expecting value: line 1 column 1 (char 0)"
+    }
+   ]
+  },
+  {
+   "text": "Once upon a time.",
+   "category": "cold_coding",
+   "prompt_id": "cold_code_generation",
+   "results": [
+    {
+     "name": "no_degenerate_loop",
+     "passed": true,
+     "detail": ""
+    },
+    {
+     "name": "balanced_delimiters",
+     "passed": true,
+     "detail": ""
+    },
+    {
+     "name": "python_syntax",
+     "passed": false,
+     "detail": "invalid syntax (<unknown>, line 1)"
+    }
+   ]
+  },
+  {
+   "text": "Once upon a time.",
+   "category": "warm_coding",
+   "prompt_id": "warm_code_continuation",
+   "results": [
+    {
+     "name": "no_degenerate_loop",
+     "passed": true,
+     "detail": ""
+    },
+    {
+     "name": "balanced_delimiters",
+     "passed": true,
+     "detail": ""
+    }
+   ]
+  },
+  {
+   "text": "Once upon a time.",
+   "category": "long_coding",
+   "prompt_id": "flappy_html5_canvas_game",
+   "results": [
+    {
+     "name": "no_degenerate_loop",
+     "passed": true,
+     "detail": ""
+    },
+    {
+     "name": "balanced_delimiters",
+     "passed": true,
+     "detail": ""
+    }
+   ]
+  },
+  {
+   "text": "Once upon a time.",
+   "category": "creative",
+   "prompt_id": "creative_prose",
+   "results": [
+    {
+     "name": "no_degenerate_loop",
+     "passed": true,
+     "detail": ""
+    }
+   ]
+  },
+  {
+   "text": "Once upon a time.",
+   "category": "Coding_Thing",
+   "prompt_id": "plain",
+   "results": [
+    {
+     "name": "no_degenerate_loop",
+     "passed": true,
+     "detail": ""
+    },
+    {
+     "name": "balanced_delimiters",
+     "passed": true,
+     "detail": ""
+    }
+   ]
+  },
+  {
+   "text": "Once upon a time.",
+   "category": "creative",
+   "prompt_id": "CODE_sample",
+   "results": [
+    {
+     "name": "no_degenerate_loop",
+     "passed": true,
+     "detail": ""
+    },
+    {
+     "name": "balanced_delimiters",
+     "passed": true,
+     "detail": ""
+    }
+   ]
+  },
+  {
+   "text": "Once upon a time.",
+   "category": "creative",
+   "prompt_id": "my_python_prompt",
+   "results": [
+    {
+     "name": "no_degenerate_loop",
+     "passed": true,
+     "detail": ""
+    },
+    {
+     "name": "balanced_delimiters",
+     "passed": true,
+     "detail": ""
+    }
+   ]
+  },
+  {
+   "text": "Once upon a time.",
+   "category": "warm_coding",
+   "prompt_id": "python_modules_long_high_acceptance",
+   "results": [
+    {
+     "name": "no_degenerate_loop",
+     "passed": true,
+     "detail": ""
+    },
+    {
+     "name": "balanced_delimiters",
+     "passed": true,
+     "detail": ""
+    },
+    {
+     "name": "python_syntax",
+     "passed": false,
+     "detail": "invalid syntax (<unknown>, line 1)"
+    }
+   ]
+  },
+  {
+   "text": "Once upon a time.",
+   "category": "other",
+   "prompt_id": "full_python_file",
+   "results": [
+    {
+     "name": "no_degenerate_loop",
+     "passed": true,
+     "detail": ""
+    },
+    {
+     "name": "balanced_delimiters",
+     "passed": true,
+     "detail": ""
+    },
+    {
+     "name": "python_syntax",
+     "passed": false,
+     "detail": "invalid syntax (<unknown>, line 1)"
+    }
+   ]
+  },
+  {
+   "text": "Once upon a time.",
+   "category": "long_prefix",
+   "prompt_id": "long_prefix_reuse",
+   "results": [
+    {
+     "name": "no_degenerate_loop",
+     "passed": true,
+     "detail": ""
+    }
+   ]
+  },
+  {
+   "text": "Once upon a time.",
+   "category": "",
+   "prompt_id": "",
+   "results": [
+    {
+     "name": "no_degenerate_loop",
+     "passed": true,
+     "detail": ""
+    }
+   ]
+  },
+  {
+   "text": "alpha beta gamma delta epsilon zeta eta theta alpha beta gamma delta epsilon zeta eta theta alpha beta gamma delta epsilon zeta eta theta alpha beta gamma delta epsilon zeta eta theta alpha beta gamma delta epsilon zeta eta theta",
+   "category": "json_tool",
+   "prompt_id": "json_tool_shape",
+   "results": [
+    {
+     "name": "no_degenerate_loop",
+     "passed": false,
+     "detail": "repeated 8-gram 5 times: 'alpha beta gamma delta epsilon zeta eta theta'"
+    },
+    {
+     "name": "json",
+     "passed": false,
+     "detail": "Expecting value: line 1 column 1 (char 0)"
+    }
+   ]
+  },
+  {
+   "text": "alpha beta gamma delta epsilon zeta eta theta alpha beta gamma delta epsilon zeta eta theta alpha beta gamma delta epsilon zeta eta theta alpha beta gamma delta epsilon zeta eta theta alpha beta gamma delta epsilon zeta eta theta",
+   "category": "JSON_TOOL",
+   "prompt_id": "x",
+   "results": [
+    {
+     "name": "no_degenerate_loop",
+     "passed": false,
+     "detail": "repeated 8-gram 5 times: 'alpha beta gamma delta epsilon zeta eta theta'"
+    },
+    {
+     "name": "json",
+     "passed": false,
+     "detail": "Expecting value: line 1 column 1 (char 0)"
+    }
+   ]
+  },
+  {
+   "text": "alpha beta gamma delta epsilon zeta eta theta alpha beta gamma delta epsilon zeta eta theta alpha beta gamma delta epsilon zeta eta theta alpha beta gamma delta epsilon zeta eta theta alpha beta gamma delta epsilon zeta eta theta",
+   "category": "cold_coding",
+   "prompt_id": "cold_code_generation",
+   "results": [
+    {
+     "name": "no_degenerate_loop",
+     "passed": false,
+     "detail": "repeated 8-gram 5 times: 'alpha beta gamma delta epsilon zeta eta theta'"
+    },
+    {
+     "name": "balanced_delimiters",
+     "passed": true,
+     "detail": ""
+    },
+    {
+     "name": "python_syntax",
+     "passed": false,
+     "detail": "invalid syntax (<unknown>, line 1)"
+    }
+   ]
+  },
+  {
+   "text": "alpha beta gamma delta epsilon zeta eta theta alpha beta gamma delta epsilon zeta eta theta alpha beta gamma delta epsilon zeta eta theta alpha beta gamma delta epsilon zeta eta theta alpha beta gamma delta epsilon zeta eta theta",
+   "category": "warm_coding",
+   "prompt_id": "warm_code_continuation",
+   "results": [
+    {
+     "name": "no_degenerate_loop",
+     "passed": false,
+     "detail": "repeated 8-gram 5 times: 'alpha beta gamma delta epsilon zeta eta theta'"
+    },
+    {
+     "name": "balanced_delimiters",
+     "passed": true,
+     "detail": ""
+    }
+   ]
+  },
+  {
+   "text": "alpha beta gamma delta epsilon zeta eta theta alpha beta gamma delta epsilon zeta eta theta alpha beta gamma delta epsilon zeta eta theta alpha beta gamma delta epsilon zeta eta theta alpha beta gamma delta epsilon zeta eta theta",
+   "category": "long_coding",
+   "prompt_id": "flappy_html5_canvas_game",
+   "results": [
+    {
+     "name": "no_degenerate_loop",
+     "passed": false,
+     "detail": "repeated 8-gram 5 times: 'alpha beta gamma delta epsilon zeta eta theta'"
+    },
+    {
+     "name": "balanced_delimiters",
+     "passed": true,
+     "detail": ""
+    }
+   ]
+  },
+  {
+   "text": "alpha beta gamma delta epsilon zeta eta theta alpha beta gamma delta epsilon zeta eta theta alpha beta gamma delta epsilon zeta eta theta alpha beta gamma delta epsilon zeta eta theta alpha beta gamma delta epsilon zeta eta theta",
+   "category": "creative",
+   "prompt_id": "creative_prose",
+   "results": [
+    {
+     "name": "no_degenerate_loop",
+     "passed": false,
+     "detail": "repeated 8-gram 5 times: 'alpha beta gamma delta epsilon zeta eta theta'"
+    }
+   ]
+  },
+  {
+   "text": "alpha beta gamma delta epsilon zeta eta theta alpha beta gamma delta epsilon zeta eta theta alpha beta gamma delta epsilon zeta eta theta alpha beta gamma delta epsilon zeta eta theta alpha beta gamma delta epsilon zeta eta theta",
+   "category": "Coding_Thing",
+   "prompt_id": "plain",
+   "results": [
+    {
+     "name": "no_degenerate_loop",
+     "passed": false,
+     "detail": "repeated 8-gram 5 times: 'alpha beta gamma delta epsilon zeta eta theta'"
+    },
+    {
+     "name": "balanced_delimiters",
+     "passed": true,
+     "detail": ""
+    }
+   ]
+  },
+  {
+   "text": "alpha beta gamma delta epsilon zeta eta theta alpha beta gamma delta epsilon zeta eta theta alpha beta gamma delta epsilon zeta eta theta alpha beta gamma delta epsilon zeta eta theta alpha beta gamma delta epsilon zeta eta theta",
+   "category": "creative",
+   "prompt_id": "CODE_sample",
+   "results": [
+    {
+     "name": "no_degenerate_loop",
+     "passed": false,
+     "detail": "repeated 8-gram 5 times: 'alpha beta gamma delta epsilon zeta eta theta'"
+    },
+    {
+     "name": "balanced_delimiters",
+     "passed": true,
+     "detail": ""
+    }
+   ]
+  },
+  {
+   "text": "alpha beta gamma delta epsilon zeta eta theta alpha beta gamma delta epsilon zeta eta theta alpha beta gamma delta epsilon zeta eta theta alpha beta gamma delta epsilon zeta eta theta alpha beta gamma delta epsilon zeta eta theta",
+   "category": "creative",
+   "prompt_id": "my_python_prompt",
+   "results": [
+    {
+     "name": "no_degenerate_loop",
+     "passed": false,
+     "detail": "repeated 8-gram 5 times: 'alpha beta gamma delta epsilon zeta eta theta'"
+    },
+    {
+     "name": "balanced_delimiters",
+     "passed": true,
+     "detail": ""
+    }
+   ]
+  },
+  {
+   "text": "alpha beta gamma delta epsilon zeta eta theta alpha beta gamma delta epsilon zeta eta theta alpha beta gamma delta epsilon zeta eta theta alpha beta gamma delta epsilon zeta eta theta alpha beta gamma delta epsilon zeta eta theta",
+   "category": "warm_coding",
+   "prompt_id": "python_modules_long_high_acceptance",
+   "results": [
+    {
+     "name": "no_degenerate_loop",
+     "passed": false,
+     "detail": "repeated 8-gram 5 times: 'alpha beta gamma delta epsilon zeta eta theta'"
+    },
+    {
+     "name": "balanced_delimiters",
+     "passed": true,
+     "detail": ""
+    },
+    {
+     "name": "python_syntax",
+     "passed": false,
+     "detail": "invalid syntax (<unknown>, line 1)"
+    }
+   ]
+  },
+  {
+   "text": "alpha beta gamma delta epsilon zeta eta theta alpha beta gamma delta epsilon zeta eta theta alpha beta gamma delta epsilon zeta eta theta alpha beta gamma delta epsilon zeta eta theta alpha beta gamma delta epsilon zeta eta theta",
+   "category": "other",
+   "prompt_id": "full_python_file",
+   "results": [
+    {
+     "name": "no_degenerate_loop",
+     "passed": false,
+     "detail": "repeated 8-gram 5 times: 'alpha beta gamma delta epsilon zeta eta theta'"
+    },
+    {
+     "name": "balanced_delimiters",
+     "passed": true,
+     "detail": ""
+    },
+    {
+     "name": "python_syntax",
+     "passed": false,
+     "detail": "invalid syntax (<unknown>, line 1)"
+    }
+   ]
+  },
+  {
+   "text": "alpha beta gamma delta epsilon zeta eta theta alpha beta gamma delta epsilon zeta eta theta alpha beta gamma delta epsilon zeta eta theta alpha beta gamma delta epsilon zeta eta theta alpha beta gamma delta epsilon zeta eta theta",
+   "category": "long_prefix",
+   "prompt_id": "long_prefix_reuse",
+   "results": [
+    {
+     "name": "no_degenerate_loop",
+     "passed": false,
+     "detail": "repeated 8-gram 5 times: 'alpha beta gamma delta epsilon zeta eta theta'"
+    }
+   ]
+  },
+  {
+   "text": "alpha beta gamma delta epsilon zeta eta theta alpha beta gamma delta epsilon zeta eta theta alpha beta gamma delta epsilon zeta eta theta alpha beta gamma delta epsilon zeta eta theta alpha beta gamma delta epsilon zeta eta theta",
+   "category": "",
+   "prompt_id": "",
+   "results": [
+    {
+     "name": "no_degenerate_loop",
+     "passed": false,
+     "detail": "repeated 8-gram 5 times: 'alpha beta gamma delta epsilon zeta eta theta'"
+    }
+   ]
+  }
+ ],
+ "truncation_sensitive": [
+  "balanced_delimiters",
+  "json",
+  "python_syntax"
+ ]
+}

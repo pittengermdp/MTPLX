@@ -1,0 +1,13 @@
+{
+  "argv": [
+    "models",
+    "reorder",
+    "--reset",
+    "Owner/Complete",
+    "--json"
+  ],
+  "exit_code": 2,
+  "settings_after": null,
+  "stderr": "",
+  "stdout": "{\n  \"action\": \"reorder\",\n  \"detail\": \"--reset cannot be combined with model names\",\n  \"error\": \"invalid_arguments\"\n}\n"
+}

@@ -1,0 +1,14 @@
+{
+  "argv": [
+    "config",
+    "set",
+    "model",
+    "a\"b\\c\td",
+    "--config",
+    "$TMP/config.toml"
+  ],
+  "config_after": "# MTPLX user configuration\nmodel = \"a\\\"b\\\\c\\td\"\n",
+  "exit_code": 0,
+  "stderr": "",
+  "stdout": "Set model = \"a\\\"b\\\\c\\td\" in $TMP/config.toml\n"
+}
