@@ -42,6 +42,7 @@ criterion = { version = "0.8", default-features = false, features = ["cargo_benc
 dhat = "0.3"
 
 mtplx-api = { path = "crates/mtplx-api" }
+mtplx-bench = { path = "crates/mtplx-bench" }
 mtplx-mlx = { path = "crates/mtplx-mlx" }
 mtplx-models = { path = "crates/mtplx-models" }
 mtplx-pack = { path = "crates/mtplx-pack" }

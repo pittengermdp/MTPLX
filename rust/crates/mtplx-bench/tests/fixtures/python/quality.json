@@ -1,0 +1,222 @@
+{
+ "cases": [
+  {
+   "rows": [],
+   "summary": "{\"quality_failure_validations\": [], \"quality_inconclusive_validations\": [], \"quality_passed\": null, \"validations_passed\": 0, \"validations_total\": 0}"
+  },
+  {
+   "rows": [
+    {}
+   ],
+   "summary": "{\"quality_failure_validations\": [], \"quality_inconclusive_validations\": [], \"quality_passed\": true, \"validations_passed\": 0, \"validations_total\": 0}"
+  },
+  {
+   "rows": [
+    {
+     "validations": []
+    }
+   ],
+   "summary": "{\"quality_failure_validations\": [], \"quality_inconclusive_validations\": [], \"quality_passed\": true, \"validations_passed\": 0, \"validations_total\": 0}"
+  },
+  {
+   "rows": [
+    {
+     "validations": [
+      {
+       "name": "json",
+       "passed": true
+      }
+     ]
+    }
+   ],
+   "summary": "{\"quality_failure_validations\": [], \"quality_inconclusive_validations\": [], \"quality_passed\": true, \"validations_passed\": 1, \"validations_total\": 1}"
+  },
+  {
+   "rows": [
+    {
+     "validations": [
+      {
+       "name": "json",
+       "passed": false,
+       "detail": "Expecting value"
+      }
+     ]
+    }
+   ],
+   "summary": "{\"quality_failure_validations\": [{\"detail\": \"Expecting value\", \"name\": \"json\", \"row_index\": 0}], \"quality_inconclusive_validations\": [], \"quality_passed\": false, \"validations_passed\": 0, \"validations_total\": 1}"
+  },
+  {
+   "rows": [
+    {
+     "hit_token_budget": true,
+     "validations": [
+      {
+       "name": "json",
+       "passed": false,
+       "detail": "x"
+      }
+     ]
+    }
+   ],
+   "summary": "{\"quality_failure_validations\": [], \"quality_inconclusive_validations\": [{\"detail\": \"x\", \"name\": \"json\", \"row_index\": 0}], \"quality_passed\": true, \"validations_passed\": 0, \"validations_total\": 1}"
+  },
+  {
+   "rows": [
+    {
+     "finish_reason": "length",
+     "validations": [
+      {
+       "name": "python_syntax",
+       "passed": false
+      }
+     ]
+    }
+   ],
+   "summary": "{\"quality_failure_validations\": [], \"quality_inconclusive_validations\": [{\"detail\": \"\", \"name\": \"python_syntax\", \"row_index\": 0}], \"quality_passed\": true, \"validations_passed\": 0, \"validations_total\": 1}"
+  },
+  {
+   "rows": [
+    {
+     "finish_reason": "length",
+     "validations": [
+      {
+       "name": "no_degenerate_loop",
+       "passed": false,
+       "detail": "loop"
+      }
+     ]
+    }
+   ],
+   "summary": "{\"quality_failure_validations\": [{\"detail\": \"loop\", \"name\": \"no_degenerate_loop\", \"row_index\": 0}], \"quality_inconclusive_validations\": [], \"quality_passed\": false, \"validations_passed\": 0, \"validations_total\": 1}"
+  },
+  {
+   "rows": [
+    {
+     "finish_reason": "stop",
+     "validations": [
+      {
+       "name": "balanced_delimiters",
+       "passed": false,
+       "detail": "d"
+      }
+     ]
+    }
+   ],
+   "summary": "{\"quality_failure_validations\": [{\"detail\": \"d\", \"name\": \"balanced_delimiters\", \"row_index\": 0}], \"quality_inconclusive_validations\": [], \"quality_passed\": false, \"validations_passed\": 0, \"validations_total\": 1}"
+  },
+  {
+   "rows": [
+    {
+     "hit_token_budget": "yes",
+     "validations": [
+      {
+       "name": "balanced_delimiters",
+       "passed": 0
+      }
+     ]
+    }
+   ],
+   "summary": "{\"quality_failure_validations\": [], \"quality_inconclusive_validations\": [{\"detail\": \"\", \"name\": \"balanced_delimiters\", \"row_index\": 0}], \"quality_passed\": true, \"validations_passed\": 0, \"validations_total\": 1}"
+  },
+  {
+   "rows": [
+    {
+     "hit_token_budget": 0,
+     "validations": [
+      {
+       "name": "json",
+       "passed": 1
+      }
+     ]
+    }
+   ],
+   "summary": "{\"quality_failure_validations\": [], \"quality_inconclusive_validations\": [], \"quality_passed\": true, \"validations_passed\": 1, \"validations_total\": 1}"
+  },
+  {
+   "rows": [
+    {
+     "validations": "not a list"
+    }
+   ],
+   "summary": "{\"quality_failure_validations\": [], \"quality_inconclusive_validations\": [], \"quality_passed\": true, \"validations_passed\": 0, \"validations_total\": 0}"
+  },
+  {
+   "rows": [
+    {
+     "validations": [
+      1,
+      "x",
+      null,
+      {
+       "name": null,
+       "passed": false,
+       "detail": null
+      }
+     ]
+    }
+   ],
+   "summary": "{\"quality_failure_validations\": [{\"detail\": \"\", \"name\": \"\", \"row_index\": 0}], \"quality_inconclusive_validations\": [], \"quality_passed\": false, \"validations_passed\": 0, \"validations_total\": 1}"
+  },
+  {
+   "rows": [
+    {
+     "validations": [
+      {
+       "name": 5,
+       "passed": false,
+       "detail": 7.5
+      }
+     ]
+    }
+   ],
+   "summary": "{\"quality_failure_validations\": [{\"detail\": \"7.5\", \"name\": \"5\", \"row_index\": 0}], \"quality_inconclusive_validations\": [], \"quality_passed\": false, \"validations_passed\": 0, \"validations_total\": 1}"
+  },
+  {
+   "rows": [
+    {
+     "validations": [
+      {
+       "name": true,
+       "passed": [],
+       "detail": [
+        "a"
+       ]
+      }
+     ]
+    }
+   ],
+   "summary": "{\"quality_failure_validations\": [{\"detail\": \"['a']\", \"name\": \"True\", \"row_index\": 0}], \"quality_inconclusive_validations\": [], \"quality_passed\": false, \"validations_passed\": 0, \"validations_total\": 1}"
+  },
+  {
+   "rows": [
+    {
+     "validations": [
+      {
+       "name": "json",
+       "passed": true
+      },
+      {
+       "name": "python_syntax",
+       "passed": false,
+       "detail": "bad"
+      }
+     ]
+    },
+    {
+     "finish_reason": "length",
+     "validations": [
+      {
+       "name": "json",
+       "passed": false,
+       "detail": "cut"
+      }
+     ]
+    },
+    {
+     "validations": null
+    }
+   ],
+   "summary": "{\"quality_failure_validations\": [{\"detail\": \"bad\", \"name\": \"python_syntax\", \"row_index\": 0}], \"quality_inconclusive_validations\": [{\"detail\": \"cut\", \"name\": \"json\", \"row_index\": 1}], \"quality_passed\": false, \"validations_passed\": 1, \"validations_total\": 3}"
+  }
+ ]
+}

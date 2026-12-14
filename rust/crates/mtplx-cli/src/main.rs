@@ -1,6 +1,7 @@
 //! `mtplx-rs`: greedy generation and parity checks against the Python runtime.
 
 mod bank_parity;
+mod bench;
 mod cli_support;
 mod client;
 mod concurrency;
@@ -176,6 +177,9 @@ enum Command {
     /// Check that requests restored from the session bank get their cold
     /// tokens, in one decoding mode.
     BankParity(bank_parity::BankParityArgs),
+    /// The `mtplx bench` actions: compare run envelopes, run a prompt suite
+    /// or the AIME benchmark against a running server, smoke-check a server.
+    Bench(bench::BenchArgs),
     #[command(flatten)]
     Ops(ops::OpsCommand),
     /// Fan control, and later forge and benchmarks (`src/tools/`).
@@ -328,6 +332,7 @@ fn main() -> Result<ExitCode> {
         Command::Doctor(args) => return doctor::run(&args),
         Command::Forge(args) => return Ok(forge::run(args)),
         Command::BankParity(args) => bank_parity::run(&args),
+        Command::Bench(args) => return Ok(bench::run(&args)),
         Command::Ops(command) => return ops::run(command),
         Command::Tools(command) => return Ok(tools::run(command)),
     };

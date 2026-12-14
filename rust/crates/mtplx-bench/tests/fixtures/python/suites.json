@@ -1,0 +1,392 @@
+{
+ "suites": {
+  "calibration-coding": "calibration_coding.jsonl",
+  "calibration_coding": "calibration_coding.jsonl",
+  "cold-long-code-192": "long_code.jsonl",
+  "default": "default.jsonl",
+  "flappy": "flappy.jsonl",
+  "long-code": "long_code.jsonl",
+  "long-code-uncapped": "long_code_uncapped.jsonl",
+  "long_code": "long_code.jsonl",
+  "long_code_uncapped": "long_code_uncapped.jsonl",
+  "python-modules-long": "python_modules_long.jsonl",
+  "python_modules_long": "python_modules_long.jsonl"
+ },
+ "files": {
+  "calibration_coding.jsonl": [
+   {
+    "id": "calib_code_parser_001",
+    "category": "warm_coding",
+    "prompt": "Continue this Python module with production-quality code and no prose:\n\nfrom pathlib import Path\nimport json\n\ndef load_records(path: Path) -> list[dict]:\n    \"\"\"Load a JSONL file, skip blank lines, and raise ValueError with line numbers for invalid JSON.\"\"\"\n",
+    "max_tokens": 192,
+    "notes": "",
+    "messages": null,
+    "prompt_sha256": "b5377e90b27c5ce04bef006585ff75f9c2766bef53be0a2e5d5053ed88ef1280"
+   },
+   {
+    "id": "calib_code_cache_002",
+    "category": "cold_coding",
+    "prompt": "Write a compact Python LRU cache class with get, put, delete, clear, __len__, and optional max_size validation. Include type hints and no explanatory prose.",
+    "max_tokens": 192,
+    "notes": "",
+    "messages": null,
+    "prompt_sha256": "47d975817a779710561a544c1f1ecfe53cbbdea68d62a4b4d67247b88756052e"
+   },
+   {
+    "id": "calib_code_diff_003",
+    "category": "warm_coding",
+    "prompt": "Complete this function with careful edge-case handling and no prose:\n\nfrom collections.abc import Mapping\n\ndef deep_diff(before: Mapping, after: Mapping) -> dict[str, tuple[object, object]]:\n    \"\"\"Return dotted-key differences between two nested dictionaries.\"\"\"\n",
+    "max_tokens": 192,
+    "notes": "",
+    "messages": null,
+    "prompt_sha256": "2f40fb26ef09f1211a5bc45266039b9e6e0aacee8884350d2e058c5d3e35e41b"
+   },
+   {
+    "id": "calib_code_async_004",
+    "category": "cold_coding",
+    "prompt": "Write an asyncio worker pool that accepts callables, limits concurrency, preserves result order, cancels pending jobs on first exception, and includes type hints. Return only code.",
+    "max_tokens": 192,
+    "notes": "",
+    "messages": null,
+    "prompt_sha256": "ec4c04e3834d1cfb50d50c24742dcc97896c747b631c1964f38015d1456ea9c0"
+   },
+   {
+    "id": "calib_code_tests_005",
+    "category": "tests",
+    "prompt": "Write pytest tests for a function normalize_slug(value: str) -> str. Cover whitespace, punctuation, repeated separators, unicode input, empty strings, and idempotence. Return only code.",
+    "max_tokens": 192,
+    "notes": "",
+    "messages": null,
+    "prompt_sha256": "a5bc59e6a426832f50388b2be96cab274fa16308996e997803e1335d4bd7041d"
+   },
+   {
+    "id": "calib_code_refactor_006",
+    "category": "refactor",
+    "prompt": "Refactor this function into clearer Python while preserving behavior. Return only code:\n\ndef f(xs):\n    r=[]\n    for x in xs:\n        if x and isinstance(x, str):\n            y=x.strip().lower().replace(' ','-')\n            if y not in r:\n                r.append(y)\n    return r\n",
+    "max_tokens": 192,
+    "notes": "",
+    "messages": null,
+    "prompt_sha256": "acee29fac4d2ddea4d3ff8ab5632eed1b6ed2bd10542714c1933189e24c71d34"
+   },
+   {
+    "id": "calib_code_mlx_007",
+    "category": "warm_coding",
+    "prompt": "Continue this MLX utility with exactness checks and no prose:\n\nimport mlx.core as mx\n\ndef max_abs_diff(a: mx.array, b: mx.array) -> float:\n",
+    "max_tokens": 192,
+    "notes": "",
+    "messages": null,
+    "prompt_sha256": "19a2c21687f7cb17e3c8452f95cda2c2c9a37eea99105fb1ec0c10bc9098a39a"
+   },
+   {
+    "id": "calib_code_cli_008",
+    "category": "cold_coding",
+    "prompt": "Write a Python argparse CLI that reads a JSONL file, filters rows by category, writes a compact JSON summary, and exits nonzero on malformed input. Return only code.",
+    "max_tokens": 192,
+    "notes": "",
+    "messages": null,
+    "prompt_sha256": "68f573f37e81a19ca1f3f1535a5ec201de63760c051006b56ff9af02fc9766d6"
+   },
+   {
+    "id": "calib_code_dataclass_009",
+    "category": "warm_coding",
+    "prompt": "Complete the dataclass and parser below. Return only code:\n\nfrom dataclasses import dataclass\n\n@dataclass(frozen=True)\nclass BenchmarkRow:\n    prompt_id: str\n    tok_s: float\n    correction_tokens: int\n\n\ndef parse_rows(text: str) -> list[BenchmarkRow]:\n",
+    "max_tokens": 192,
+    "notes": "",
+    "messages": null,
+    "prompt_sha256": "2494978d34d1b5516c3a9c7afa78773e8679629c2594f9f1b07bc6cc96c83680"
+   },
+   {
+    "id": "calib_code_json_validator_010",
+    "category": "json_tool",
+    "prompt": "Return only JSON for a tool call that validates a benchmark report. The object must include tool_name, arguments, required_fields, numeric_thresholds, and failure_policy.",
+    "max_tokens": 160,
+    "notes": "",
+    "messages": null,
+    "prompt_sha256": "9e2521787da7c3ead3d6d7534473ec65381028dfb80ce05aa3934b989a625b82"
+   },
+   {
+    "id": "calib_code_patch_plan_011",
+    "category": "reasoning",
+    "prompt": "Given a bug where a compiled cache path reuses stale offsets after rollback, write a concise three-step debugging plan. Mention the exact invariant each step verifies.",
+    "max_tokens": 192,
+    "notes": "",
+    "messages": null,
+    "prompt_sha256": "40961add61145f03fcc2ef06d9b28db3358de3e3aa3dd7e8e1092b96c6d53ecc"
+   },
+   {
+    "id": "calib_code_sql_012",
+    "category": "cold_coding",
+    "prompt": "Write a SQLite schema and three parameterized Python helper functions for storing benchmark runs, prompt rows, and validation failures. Return only code.",
+    "max_tokens": 192,
+    "notes": "",
+    "messages": null,
+    "prompt_sha256": "5821797a85b13d795441bee4de2750b0cbdd38321c602fe0f3fa469d1d518a04"
+   },
+   {
+    "id": "calib_code_stream_013",
+    "category": "warm_coding",
+    "prompt": "Continue this streaming parser with backpressure-aware structure and no prose:\n\nclass JsonLineStream:\n    def __init__(self):\n        self._buffer = ''\n\n    def feed(self, chunk: str) -> list[dict]:\n",
+    "max_tokens": 192,
+    "notes": "",
+    "messages": null,
+    "prompt_sha256": "4e94f1e7cd2f5e6026bcd58e7837e185d31e8f9cb59d3e1b67ce427952c08421"
+   },
+   {
+    "id": "calib_code_sampler_014",
+    "category": "warm_coding",
+    "prompt": "Complete a numerically stable top-k/top-p sampler in Python using numpy. It must accept logits, temperature, top_p, top_k, and a Generator. Return only code.",
+    "max_tokens": 192,
+    "notes": "",
+    "messages": null,
+    "prompt_sha256": "29f682a62a6c523da8b714c7d3240d8e91908cbefe3d70e90fed9a24e5a2c216"
+   },
+   {
+    "id": "calib_code_state_015",
+    "category": "warm_coding",
+    "prompt": "Write a small state-machine class for speculative decoding events. It should track drafted, accepted, rejected, corrections, and verify calls. Return only code.",
+    "max_tokens": 192,
+    "notes": "",
+    "messages": null,
+    "prompt_sha256": "e02f694d5163cde013f46190bff273310901c444dffa3a730b95411ff3b25b8c"
+   },
+   {
+    "id": "calib_code_markdown_016",
+    "category": "json_tool",
+    "prompt": "Return only JSON describing a markdown benchmark report section. Include title, summary, artifacts, measurements, decision, and next_action fields.",
+    "max_tokens": 160,
+    "notes": "",
+    "messages": null,
+    "prompt_sha256": "978190bfa80fc0ce94f878de4a8897a0c88f08d305856408389179cc3bf15cd2"
+   },
+   {
+    "id": "calib_code_bugfix_017",
+    "category": "refactor",
+    "prompt": "Fix the bug in this code and return only the corrected function:\n\ndef rolling_average(values, window):\n    out = []\n    for i in range(len(values)):\n        out.append(sum(values[i-window:i]) / window)\n    return out\n",
+    "max_tokens": 192,
+    "notes": "",
+    "messages": null,
+    "prompt_sha256": "38f142cd824f3c59b31d3964dd255720d83db2632b3a271dfaf9c3157136afc6"
+   },
+   {
+    "id": "calib_code_typing_018",
+    "category": "cold_coding",
+    "prompt": "Write a typed Python function that groups file paths by suffix, ignores hidden files unless include_hidden is true, and returns deterministic sorted output. Return only code.",
+    "max_tokens": 192,
+    "notes": "",
+    "messages": null,
+    "prompt_sha256": "01f496128c922f05dc7cefe95b9b6c30928f19b0d2fb4b656ff3a267bd654414"
+   },
+   {
+    "id": "calib_reasoning_exact_019",
+    "category": "reasoning",
+    "prompt": "Explain in one dense paragraph why exact speculative sampling needs a residual correction distribution when the drafter token is rejected.",
+    "max_tokens": 192,
+    "notes": "",
+    "messages": null,
+    "prompt_sha256": "3987d314ddcab1ce16125e4f081b94e2cba5effdec209233197c7531436ec101"
+   },
+   {
+    "id": "calib_reasoning_cache_020",
+    "category": "reasoning",
+    "prompt": "List the cache-state fields that must be updated when committing an accepted speculative prefix in a hybrid attention plus recurrent model. Keep it concise.",
+    "max_tokens": 192,
+    "notes": "",
+    "messages": null,
+    "prompt_sha256": "b3b421742c9b380741ebcd1c753e470bc0f4afcbb7e9ac7c3719979860549f01"
+   },
+   {
+    "id": "calib_chat_debug_021",
+    "category": "chat",
+    "prompt": "A user says their benchmark got faster after disabling validation. Reply with a concise engineering response that insists on correctness while giving a practical next step.",
+    "max_tokens": 160,
+    "notes": "",
+    "messages": null,
+    "prompt_sha256": "083f2e868076aee6e1502bd09d3aa3fccd6a0c53bc3cacf733ce1ab5a83e15a6"
+   },
+   {
+    "id": "calib_code_shell_022",
+    "category": "cold_coding",
+    "prompt": "Write a Python function run_checked(command: list[str], cwd: Path | None = None) that captures stdout/stderr, includes timeout handling, and raises a useful exception. Return only code.",
+    "max_tokens": 192,
+    "notes": "",
+    "messages": null,
+    "prompt_sha256": "f0f0fa2e3634597a5675e3874fd995877a4a04e03744f3bd2e22531beb846248"
+   },
+   {
+    "id": "calib_code_report_023",
+    "category": "warm_coding",
+    "prompt": "Complete this report renderer and no prose:\n\ndef render_measurements(rows: list[dict]) -> str:\n    \"\"\"Return a markdown table with prompt_id, tok_s, accepted_by_depth, corrections, and claim_label.\"\"\"\n",
+    "max_tokens": 192,
+    "notes": "",
+    "messages": null,
+    "prompt_sha256": "0cb63709959999cd7866913fb912a1fa0b63a7065d5ffecc6edb7ec1f33e11aa"
+   },
+   {
+    "id": "calib_code_tree_024",
+    "category": "cold_coding",
+    "prompt": "Write a compact trie implementation for token prefix hashes with insert, longest_prefix, delete, and LRU eviction hooks. Return only code.",
+    "max_tokens": 192,
+    "notes": "",
+    "messages": null,
+    "prompt_sha256": "8a3715d1732542ad223df5006591ceacaa8ff02f8a8f9c416c3a901854adf6a8"
+   }
+  ],
+  "default.jsonl": [
+   {
+    "id": "warm_code_continuation",
+    "category": "warm_coding",
+    "prompt": "Continue this Python function with production-quality code and no prose:\n\nfrom pathlib import Path\nimport json\n\ndef load_prompt_suite(path: Path) -> list[dict]:\n    \"\"\"Load a JSONL prompt suite and validate required fields.\"\"\"\n",
+    "max_tokens": 192,
+    "notes": "",
+    "messages": null,
+    "prompt_sha256": "b6a7210484fdc1c26055411d1618128ec339205b8fd347df8579afb6b1be38d5"
+   },
+   {
+    "id": "cold_code_generation",
+    "category": "cold_coding",
+    "prompt": "Write a compact Python implementation of an LRU cache with get, put, delete, and clear methods. Include type hints and no explanatory prose.",
+    "max_tokens": 192,
+    "notes": "",
+    "messages": null,
+    "prompt_sha256": "4bba50573bd67441d54524f780cf504d6d4c9b8d52a093bda8d09ab25406bca0"
+   },
+   {
+    "id": "json_tool_shape",
+    "category": "json_tool",
+    "prompt": "Return only JSON for a tool call that searches local files for the string native MTP. The JSON must contain tool_name and arguments.",
+    "max_tokens": 128,
+    "notes": "",
+    "messages": null,
+    "prompt_sha256": "373f0fc542b02643a12e8b6a32dc166e04a8bf07a98407dc319d78dddd52797e"
+   },
+   {
+    "id": "creative_prose",
+    "category": "creative",
+    "prompt": "Write a vivid but concise opening paragraph for a science fiction story about a local language model waking up inside a laptop benchmark harness.",
+    "max_tokens": 160,
+    "notes": "",
+    "messages": null,
+    "prompt_sha256": "abe35e3980044cdc8f28e932c5a703203b3778db01ecbbe79bb2686420d2946c"
+   },
+   {
+    "id": "long_prefix_reuse",
+    "category": "long_prefix",
+    "prompt": "System context: You are maintaining a native MLX runtime for Qwen3.6 with MTP support. The project values exact benchmarks, cache correctness, and clean rollback. Repeat the key engineering invariant in one sentence, then provide a three-step debugging plan for a failed speculative accept path.",
+    "max_tokens": 192,
+    "notes": "",
+    "messages": null,
+    "prompt_sha256": "c326ec674569a36415db379df39f76b80c9b15bb7355c96118d334763acbf916"
+   },
+   {
+    "id": "multimodal_preservation",
+    "category": "multimodal_smoke",
+    "prompt": "Text-only smoke prompt for a multimodal-aware model package: list the sidecar files that should remain present for image and video preprocessing.",
+    "max_tokens": 96,
+    "notes": "",
+    "messages": null,
+    "prompt_sha256": "edf08d8466942d4bd1a8aa84e9cad4c15af9c37906880a15d0ce4f5ed3c00334"
+   }
+  ],
+  "flappy.jsonl": [
+   {
+    "id": "flappy_html5_canvas_game",
+    "category": "long_coding",
+    "prompt": "Create a single-file HTML5 Canvas flappy bird game. All visuals drawn procedurally. Animated bird with distinct up-stroke and down-stroke wing shapes, body tilt, squash-and-stretch on flap, feather particles from wing tips. Pipes with gradient shading, cap/lip, cylindrical highlight. Three-layer parallax background: sky with day/night colour cycle and stars, clouds with bobbing, rolling hills. Death explosion, +1 score pop, ambient floating motes. Start screen, death screen with best score in localStorage. Delta-time physics. Make it gorgeous.",
+    "max_tokens": 10000,
+    "notes": "",
+    "messages": null,
+    "prompt_sha256": "b51ae8e4fa9ae2c13d95e8dd8fabd6e7e1cead0f0559727615ee98479da11a35"
+   }
+  ],
+  "long_code.jsonl": [
+   {
+    "id": "long_warm_code_continuation",
+    "category": "warm_coding",
+    "prompt": "Continue this Python module with production-quality code and no prose. Keep the implementation compact, typed, and deterministic.\n\nfrom __future__ import annotations\n\nimport json\nimport time\nfrom dataclasses import asdict, dataclass\nfrom pathlib import Path\nfrom typing import Any, Iterable\n\n\n@dataclass(frozen=True)\nclass PromptCase:\n    id: str\n    category: str\n    prompt: str\n    max_tokens: int = 128\n    notes: str = \"\"\n\n    @property\n    def prompt_sha256(self) -> str:\n        import hashlib\n        return hashlib.sha256(self.prompt.encode(\"utf-8\")).hexdigest()\n\n\ndef load_prompt_suite(path: Path) -> list[PromptCase]:\n    \"\"\"Load a JSONL prompt suite and validate required fields.\"\"\"\n",
+    "max_tokens": 512,
+    "notes": "",
+    "messages": null,
+    "prompt_sha256": "babfc7f67bd8ec7a23439467a494b5bbe54538251e67ed7d2f8678d3c15fbe91"
+   }
+  ],
+  "long_code_uncapped.jsonl": [
+   {
+    "id": "long_warm_code_continuation_uncapped",
+    "category": "warm_coding",
+    "prompt": "Continue this Python module with production-quality code and no prose. Keep the implementation compact, typed, and deterministic.\n\nfrom __future__ import annotations\n\nimport json\nimport time\nfrom dataclasses import asdict, dataclass\nfrom pathlib import Path\nfrom typing import Any, Iterable\n\n\n@dataclass(frozen=True)\nclass PromptCase:\n    id: str\n    category: str\n    prompt: str\n    max_tokens: int = 128\n    notes: str = \"\"\n\n    @property\n    def prompt_sha256(self) -> str:\n        import hashlib\n        return hashlib.sha256(self.prompt.encode(\"utf-8\")).hexdigest()\n\n\ndef load_prompt_suite(path: Path) -> list[PromptCase]:\n    \"\"\"Load a JSONL prompt suite and validate required fields.\"\"\"\n",
+    "max_tokens": 10000,
+    "notes": "",
+    "messages": null,
+    "prompt_sha256": "babfc7f67bd8ec7a23439467a494b5bbe54538251e67ed7d2f8678d3c15fbe91"
+   }
+  ],
+  "python_modules_long.jsonl": [
+   {
+    "id": "python_modules_long_high_acceptance",
+    "category": "warm_coding",
+    "prompt": "Write code only. Create a single Python file that behaves like a small production package for deterministic benchmark runs. No prose outside code. Use Python 3.11, dataclasses, pathlib, json, argparse, time, hashlib, statistics, and typing. Keep it compact but complete.\n\nImplement these sections in order, separated by short comments:\n1. prompt schema dataclasses and JSONL loader\n2. validation helpers for required fields, token limits, duplicate ids, and deterministic hashing\n3. an LRU cache with get, put, delete, clear, stats, and JSON snapshot methods\n4. a rolling metrics window with mean, p50, p90, p95, min, max, and rate helpers\n5. benchmark record dataclasses with serialization and summary methods\n6. a deterministic sampler config object with top_k/top_p/temperature validation\n7. a tiny event log writer that appends JSONL rows atomically\n8. a run registry that stores run metadata, artifacts, git hash, model path, and environment flags\n9. a CLI with subcommands validate-prompts, summarize-runs, inspect-cache, and write-demo\n10. a small self-test function that exercises every component and returns a structured dict\n\nStart now with imports and implement the full file through the CLI entrypoint.",
+    "max_tokens": 6000,
+    "notes": "",
+    "messages": null,
+    "prompt_sha256": "f49ded45292d33380ccdca638dbe96934151a7fdd27c0ddb2d8d0a994be8b622"
+   }
+  ]
+ },
+ "unknown_suite_error": "unknown prompt suite 'no-such-suite': expected one of calibration-coding, calibration_coding, cold-long-code-192, default, flappy, long-code, long-code-uncapped, long_code, long_code_uncapped, python-modules-long, python_modules_long, or the path of a .jsonl file",
+ "existing_file_resolves_as_given": true,
+ "bad_files": {
+  "unknown_key": {
+   "error": "TypeError: PromptCase.__init__() got an unexpected keyword argument 'foo'"
+  },
+  "missing_one": {
+   "error": "TypeError: PromptCase.__init__() missing 1 required positional argument: 'prompt'"
+  },
+  "missing_two": {
+   "error": "TypeError: PromptCase.__init__() missing 2 required positional arguments: 'category' and 'prompt'"
+  },
+  "missing_three": {
+   "error": "TypeError: PromptCase.__init__() missing 3 required positional arguments: 'id', 'category', and 'prompt'"
+  },
+  "not_json": {
+   "error": "JSONDecodeError: Expecting value: line 1 column 7 (char 6)"
+  },
+  "blank_lines": {
+   "ok": [
+    {
+     "id": "a",
+     "category": "c",
+     "prompt": "p",
+     "max_tokens": 128,
+     "notes": "",
+     "messages": null
+    }
+   ]
+  },
+  "full": {
+   "ok": [
+    {
+     "id": "a",
+     "category": "c",
+     "prompt": "p",
+     "max_tokens": 9,
+     "notes": "n",
+     "messages": [
+      {
+       "role": "user",
+       "content": "hi"
+      }
+     ]
+    }
+   ]
+  }
+ },
+ "records": [
+  "{\"acceptance_by_depth\": [], \"accepted_tokens\": null, \"backend\": \"mtplx-rs-http\", \"category\": \"warm_coding\", \"draft_time_ms\": null, \"elapsed_s\": 0.0, \"error\": null, \"generated_tokens\": 0, \"max_tokens\": 128, \"model_path\": \"Qwen4-35B-A3B\", \"output\": \"\", \"peak_memory_bytes\": null, \"prompt_id\": \"warm_code_continuation\", \"prompt_sha256\": \"b6a7210484fdc1c26055411d1618128ec339205b8fd347df8579afb6b1be38d5\", \"sampler\": {\"adaptive\": false, \"speculative_depth\": 0, \"temperature\": 0.6, \"top_k\": 20, \"top_p\": 0.95}, \"tok_s\": null, \"verify_time_ms\": null}",
+  "{\"acceptance_by_depth\": [], \"accepted_tokens\": 90, \"backend\": \"mtplx-rs-http\", \"category\": \"warm_coding\", \"draft_time_ms\": null, \"elapsed_s\": 2.25, \"error\": null, \"generated_tokens\": 128, \"max_tokens\": 128, \"model_path\": \"Qwen4-35B-A3B\", \"output\": \"def f():\\n    return '\\u00e9'\\n\", \"peak_memory_bytes\": null, \"prompt_id\": \"warm_code_continuation\", \"prompt_sha256\": \"b6a7210484fdc1c26055411d1618128ec339205b8fd347df8579afb6b1be38d5\", \"sampler\": {\"adaptive\": false, \"speculative_depth\": 0, \"temperature\": 0.6, \"top_k\": 20, \"top_p\": 0.95}, \"tok_s\": 56.888888888888886, \"verify_time_ms\": null}"
+ ],
+ "sampler_defaults": {
+  "temperature": 0.6,
+  "top_p": 0.95,
+  "top_k": 20
+ }
+}
