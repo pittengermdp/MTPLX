@@ -42,9 +42,36 @@ pub fn tensor_unit_hardware() -> bool {
     *TENSOR_UNITS.get_or_init(|| mlx_rs::metal::is_nax_available().unwrap_or(false))
 }
 
+/// The GPU's architecture name as MLX reports it (`architecture` in the
+/// device info, such as `applegpu_g14s`), read once; `None` when the GPU
+/// reports none. Tables measured on one GPU key on it.
+#[must_use]
+pub fn gpu_architecture() -> Option<&'static str> {
+    static ARCHITECTURE: OnceLock<Option<String>> = OnceLock::new();
+    ARCHITECTURE
+        .get_or_init(|| {
+            let info = mlx_rs::Device::gpu().info().ok()?;
+            match info.get("architecture") {
+                Some(mlx_rs::DeviceInfoValue::String(name)) => Some(name.clone()),
+                _ => None,
+            }
+        })
+        .as_deref()
+}
+
 #[cfg(test)]
 mod tests {
-    use super::forced_fallback;
+    use super::{forced_fallback, gpu_architecture};
+
+    /// The read the glue's per-GPU table keys on: MLX names this Mac's GPU.
+    #[test]
+    fn the_gpu_reports_its_architecture() {
+        let name = gpu_architecture();
+        assert!(
+            name.is_some_and(|name| name.starts_with("applegpu_")),
+            "{name:?}"
+        );
+    }
 
     #[test]
     fn the_fallback_switch_reads_like_python() {

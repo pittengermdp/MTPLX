@@ -19,6 +19,7 @@ use mtplx_mlx::{QuantizedLinear, RowStable, narrow, scalar_of};
 use crate::causal::Causal;
 use crate::gdn::inv_sqrt;
 use crate::glue::{self, Projections};
+use crate::gqa_verify;
 use crate::qsa::{QsaCache, QsaIndexer, Selection, Tier};
 use crate::weights::Weights;
 use crate::{Error, Result};
@@ -394,7 +395,9 @@ impl Attention {
     /// tensor units), or its mask, when it has them, else causal for
     /// several rows (MLX's `causal` where [`crate::causal`] takes it, else
     /// the boolean array); one query row at a time under [`RowStable`], each
-    /// row with the mask its one-token decode has.
+    /// row with the mask its one-token decode has (in place of its grouped
+    /// calls, through the GQA verify lane, [`crate::gqa_verify`], when it is
+    /// on and serves the call).
     fn attend(
         &self,
         q: &Array,
@@ -425,21 +428,34 @@ impl Attention {
             )?
         } else if row_masks.is_some() || (rows > 1 && RowStable::active()) {
             // One query row at a time over the keys a one-token decode at its
-            // position attends to; under the `RowStable` attention switch the
+            // position attends to. Under the `RowStable` attention switch the
             // rows go in groups that MLX computes as it computes each row
-            // alone. MLX's vector kernel serves `rows * gqa <= 32` only; a
-            // wider verify (the block drafter's 8 rows at GQA 8) takes its
-            // composed fallback, which computes the rows another way.
+            // alone, or, where the GQA verify lane is on and serves the call,
+            // all in one or two launches with MLX's one-row arithmetic. MLX's
+            // vector kernel serves `rows * gqa <= 32` only; a wider verify
+            // (the block drafter's 8 rows at GQA 8) takes its composed
+            // fallback, which computes the rows another way.
             if RowStable::kernels().is_some_and(|kernels| kernels.attention) {
-                grouped_attention(
+                let call = gqa_verify::VerifyCall {
                     q,
                     keys,
                     values,
                     scale,
-                    start..start + rows,
-                    self.heads / self.kv_heads,
+                    start,
                     row_masks,
-                )?
+                };
+                match gqa_verify::attend(&call)? {
+                    Some(out) => out,
+                    None => grouped_attention(
+                        q,
+                        keys,
+                        values,
+                        scale,
+                        start..start + rows,
+                        self.heads / self.kv_heads,
+                        row_masks,
+                    )?,
+                }
             } else {
                 per_row_attention(q, keys, values, scale, start, rows, row_masks)?
             }
@@ -657,7 +673,7 @@ fn grouped_attention(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::{KvCache, Rope, apply_partial_rope};
     use crate::{Error, Result};
     use mtplx_mlx::mlx_rs::Array;
@@ -1133,6 +1149,97 @@ mod tests {
         let per_row =
             super::per_row_attention(&q, &keys, &values, scale, start, rows, Some(&row_masks))?;
         assert!(grouped.eq_exact(&per_row)?, "rows keep their masks");
+        Ok(())
+    }
+
+    /// [`super::grouped_attention`] over a GQA verify call's inputs, at the
+    /// call's GQA factor: the per-group path the lane replaces, for the
+    /// lane's timing instrument.
+    pub(crate) fn grouped(call: &crate::gqa_verify::VerifyCall) -> Result<Array> {
+        let rows = call.q.shape()[2];
+        let gqa = call.q.shape()[1] / call.keys.shape()[1];
+        super::grouped_attention(
+            call.q,
+            call.keys,
+            call.values,
+            call.scale,
+            call.start..call.start + rows,
+            gqa,
+            call.row_masks,
+        )
+    }
+
+    /// A row-stable verify through the GQA verify lane gives the per-group
+    /// path's outputs bit for bit, on the Quality pack's attention shapes
+    /// (GQA 8, heads of 256): 3, 5 and 8 rows after histories that put the
+    /// rows on MLX's 1-pass kernel, across its 1,024-key switch to the 2-pass
+    /// kernel, and on the 2-pass kernel; the lane serves every call.
+    #[test]
+    fn gqa_lane_verify_equals_grouped_verify() -> Result<()> {
+        use crate::glue::tests::{HIDDEN, same_bits};
+        use crate::gqa_verify::{GqaVerifySdpa, stats};
+        use crate::qsa::tests::bf16_normal;
+        use mtplx_mlx::RowStable;
+        let layer = quality(true)?;
+        let rope = Rope::new(10_000_000.0, "default", 64)?.tabled(true);
+        for (history, seed) in [(61, 700u64), (1019, 710), (2040, 720)] {
+            let prompt = bf16_normal(&[1, history, HIDDEN], seed)?;
+            let mut lane = KvCache::default();
+            let mut grouped = KvCache::default();
+            layer.forward(&prompt, &rope, &mut lane)?;
+            layer.forward(&prompt, &rope, &mut grouped)?;
+            for (rows, step) in [(3, 1u64), (5, 2), (8, 3)] {
+                let x = bf16_normal(&[1, rows, HIDDEN], seed + step)?;
+                let before = stats().calls;
+                let got = {
+                    let _lane = GqaVerifySdpa::force(true);
+                    let _row_stable = RowStable::enter();
+                    layer.forward(&x, &rope, &mut lane)?
+                };
+                assert!(
+                    stats().calls > before,
+                    "history {history}, {rows} rows: not served"
+                );
+                let want = {
+                    let _lane = GqaVerifySdpa::force(false);
+                    let _row_stable = RowStable::enter();
+                    layer.forward(&x, &rope, &mut grouped)?
+                };
+                assert!(same_bits(&got, &want)?, "history {history}, {rows} rows");
+            }
+        }
+        Ok(())
+    }
+
+    /// With QSA's per-row masks (rows past the indexer's budget, and rows
+    /// crossing into it), a row-stable verify through the lane gives the
+    /// per-group path's outputs bit for bit. Outside `RowStable` QSA hands
+    /// the rows one selection mask, which the lane leaves alone.
+    #[test]
+    fn gqa_lane_keeps_qsa_row_masks() -> Result<()> {
+        use crate::gqa_verify::GqaVerifySdpa;
+        use crate::qsa::tests::{bf16_normal, rope};
+        use mtplx_mlx::RowStable;
+        let attention = sparse_attention()?;
+        let rope = rope()?;
+        for (history, rows, seed, row_stable) in
+            [(14, 6, 90u64, true), (40, 3, 92, true), (40, 4, 94, false)]
+        {
+            let prompt = bf16_normal(&[1, history, 256], seed)?;
+            let x = bf16_normal(&[1, rows, 256], seed + 1)?;
+            let mut outs = Vec::new();
+            for on in [true, false] {
+                let mut cache = KvCache::default();
+                attention.forward(&prompt, &rope, &mut cache)?;
+                let _lane = GqaVerifySdpa::force(on);
+                let _row_stable = row_stable.then(RowStable::enter);
+                outs.push(attention.forward(&x, &rope, &mut cache)?);
+            }
+            assert!(
+                outs[0].eq_exact(&outs[1])?,
+                "{history}+{rows}, row-stable {row_stable}"
+            );
+        }
         Ok(())
     }
 }
