@@ -2291,8 +2291,11 @@ headers (`crates/mtplx-mlx/metal/`), as one `fast::MetalKernel` launch.
 - **Its producer.** The direct tier is fed the eager oracle's selection in block form.
   Python's M1–M4 producer is its Metal selector with the `mlx` score producer: float32
   scores and an exact top-k. The port's Metal selector reads only the tensor-unit scores.
-  Both producers choose by float32 scores. Whether their blocks agree bit for bit is not
-  measured, so the direct tier is class C at most against Python on M1–M4.
+  Both producers choose by float32 scores. Their blocks were compared on MP-M2 on
+  2026-12-13 (`tools/parity/selection_dump_ref.py` and `compare_selection.py`), on two
+  ledger prompts of 40,963 and 65,539 tokens. They agree on every row of the 200
+  chunk-layers past 32,768: 409,600 rows. That is two prompts, not a proof, so the direct
+  tier stays class C against Python on M1–M4.
 - **Gate.**
   - The kernel is bit-identical to Python's primitive on the nine recorded cases
     (`tools/kernels/qsa_sparse_gqa.json`; inputs under `MTPLX_KERNEL_FIXTURES`, and the
@@ -2312,6 +2315,22 @@ headers (`crates/mtplx-mlx/metal/`), as one `fast::MetalKernel` launch.
     `MTPLX_QSA_PREFILL_ENGAGEMENT_FILE`. It does not appear in the lanes' `Counts`,
     whose `eager_selections` include the direct tier's selections. A failed probe
     leaves no counter.
+  - The wide crossover. `takes_sparse_lane` fixes it at 4,096 tokens (`WIDE_MIN_CONTEXT`,
+    the value production's turbo profile sets). Python reads
+    `MTPLX_QSA_PREFILL_WIDE_MIN_CONTEXT`, which its portable profile leaves unset
+    (`tests/test_flash_next_fast_lanes.py`), so on M1–M4 Python's floor is 32,768.
+    - At the default direct floor nothing differs. Below 32,768 no tier serves on M1–M4,
+      so the port builds the oracle's mask, as Python does. MP-M2's selection dumps
+      showed this: the port dumped 150 chunk-layers below 32,768 that Python's hook never
+      saw, and both sides attend them through `_select_eager`'s mask.
+    - With `MTPLX_QSA_PREFILL_DIRECT_MIN_CONTEXT` lowered, the two sides differ. The
+      port's direct tier serves 2,048-row chunks below 32,768 tokens of history, once
+      their context reaches 4,096. Python's direct tier serves only from 32,768.
+      The tier's first real-model run (MP-M5, tensor-unit check forced off, floor at
+      2,049) is this case. All of its 110 launches were below 32,768 tokens of history,
+      where Python launches none while `MTPLX_QSA_PREFILL_WIDE_MIN_CONTEXT` is unset.
+    - A paired run with a lowered direct floor must give Python
+      `MTPLX_QSA_PREFILL_WIDE_MIN_CONTEXT=4096` as well.
   - Admission covers each clause of the kernel's `unsupported_reason`: the cache
     holds the keys in the queries' dtype. A call the kernel still refused would fail
     the request, where Python would rebuild the mask.
