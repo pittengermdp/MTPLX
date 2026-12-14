@@ -23,6 +23,7 @@ use mtplx_mlx::{QuantizedLinear, RowStable, narrow};
 
 use crate::attention::{Rope, apply_partial_rope};
 use crate::qsa_lanes::{self, Blocks};
+use crate::qsa_sparse;
 use crate::weights::Weights;
 use crate::{Error, Result};
 
@@ -289,6 +290,22 @@ fn grown(buffer: Option<Array>, end: i32, like: &Array) -> Result<Array> {
     })
 }
 
+/// The eager top-k in block form: each row's `top` blocks (`[S, k]`, the
+/// top-k partition, unordered) ascending as int32, with whether each is a
+/// block complete before the row's position (`valid`, `[S, blocks]`), and a
+/// slot holding one that is not set to block 0. Sorting puts the valid blocks
+/// first, as Python's eager `flash_prefill` producer orders them.
+///
+/// # Errors
+///
+/// Fails when MLX rejects the shapes.
+pub(crate) fn blocks_of(top: &Array, valid: &Array) -> Result<Blocks> {
+    let ids = sort_axis(&top.as_dtype(Dtype::Int32)?, -1)?;
+    let valid = valid.take_along_axis(&ids.as_dtype(Dtype::Int64)?, -1)?;
+    let ids = select(&valid, &ids, Array::from_int(0))?;
+    Ok(Blocks { ids, valid })
+}
+
 /// What the indexer gives attention for one forward.
 pub enum Selection {
     /// Every key the causal mask allows: the dense regime, or no indexer.
@@ -299,10 +316,22 @@ pub enum Selection {
     /// as a one-token decode at its position makes it (`None` where that
     /// decode is dense).
     Rows(Vec<Option<Array>>),
-    /// A prefill chunk past the sparse crossover: each row's selected blocks,
-    /// for the block-sparse attention of [`crate::qsa_lanes`] (Python's
-    /// `("flash_prefill", ids, valid)`).
-    Blocks(Blocks),
+    /// A prefill chunk past the sparse crossover: each row's selected blocks
+    /// (Python's `("flash_prefill", ids, valid)`), and the tier whose kernel
+    /// attends over them.
+    Blocks(Blocks, Tier),
+}
+
+/// The kernel that attends over a [`Selection::Blocks`]: the consumer
+/// Python's `_qsa_prefill_dispatch_tier` picks for the chunk.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tier {
+    /// The flash tier (`flash_kernel`): the tensor-unit dsplit4 pair of
+    /// [`crate::qsa_lanes`].
+    Flash,
+    /// The direct tier (`direct_kernel`): the Steel sparse-GQA kernel of
+    /// [`crate::qsa_sparse`], on GPUs without tensor units.
+    Direct,
 }
 
 /// `QSAIndexer`: the block selector of one full-attention layer.
@@ -318,6 +347,9 @@ pub struct QsaIndexer {
     /// Whether the layer's attention has the geometry of the block-sparse
     /// prefill lane ([`qsa_lanes::attention_fits`]).
     sparse_attention: bool,
+    /// Whether it has the geometry of the Steel kernel's specializations
+    /// ([`qsa_sparse::attention_fits`]).
+    direct_attention: bool,
 }
 
 impl QsaIndexer {
@@ -357,6 +389,11 @@ impl QsaIndexer {
                 text.num_key_value_heads,
                 text.head_dim,
             ),
+            direct_attention: qsa_sparse::attention_fits(
+                text.num_attention_heads,
+                text.num_key_value_heads,
+                text.head_dim,
+            ),
         })
     }
 
@@ -375,7 +412,8 @@ impl QsaIndexer {
     /// pool the blocks they complete, and select: dense while the context
     /// holds at most `block_topk` complete blocks, else a mask, one per row
     /// under [`RowStable`] for several rows; a prefill chunk past the sparse
-    /// crossover gets its rows' blocks instead ([`crate::qsa_lanes`]).
+    /// crossover gets its rows' blocks instead, where a tier's kernel serves
+    /// it ([`crate::qsa_lanes`], [`crate::qsa_sparse`]).
     ///
     /// # Errors
     ///
@@ -401,8 +439,8 @@ impl QsaIndexer {
         if total / self.ratio <= self.block_topk {
             return Ok(Selection::Dense);
         }
-        if let Some(blocks) = self.sparse_blocks(&q, start, cache, total)? {
-            return Ok(Selection::Blocks(blocks));
+        if let Some((blocks, tier)) = self.sparse_blocks(&q, start, cache, total)? {
+            return Ok(Selection::Blocks(blocks, tier));
         }
         Ok(Selection::Mask(self.mask(&q, start, cache, total)?))
     }
@@ -430,41 +468,63 @@ impl QsaIndexer {
     }
 
     /// The block selection of a prefill chunk that takes the sparse lane
-    /// (`_qsa_large_prefill_enabled`), `None` for every other forward: the
-    /// Metal selector where it serves, else the eager selection in block
-    /// form.
+    /// (`_qsa_large_prefill_enabled`) and the tier that attends over it, in
+    /// Python's order: the flash tier where its kernels serve the chunk (its
+    /// Metal selector where that serves, else the eager selection in block
+    /// form), else the direct tier where it serves (the eager selection: the
+    /// Metal selector needs tensor units, which the direct tier's GPUs lack).
+    /// `None` for every other forward.
     fn sparse_blocks(
         &self,
         q: &Array,
         start: i32,
         cache: &mut QsaCache,
         total: i32,
-    ) -> Result<Option<Blocks>> {
+    ) -> Result<Option<(Blocks, Tier)>> {
         let rows = q.shape()[1];
-        let lane = qsa_lanes::switches();
-        if !(lane.attention
-            && self.sparse_attention
-            && self.block_topk == qsa_lanes::TOPK
+        if !(self.block_topk == qsa_lanes::TOPK
             && self.ratio == qsa_lanes::RATIO
             && qsa_lanes::half_width(q.dtype())
-            && qsa_lanes::takes_sparse_lane(rows, total)
-            && qsa_lanes::attention_serves(rows)
-            && qsa_lanes::ready())
+            && qsa_lanes::takes_sparse_lane(rows, total))
         {
             return Ok(None);
         }
+        if qsa_lanes::switches().attention
+            && self.sparse_attention
+            && qsa_lanes::attention_serves(rows)
+            && qsa_lanes::ready()
+        {
+            let blocks = self.flash_blocks(q, start, cache, total)?;
+            return Ok(Some((blocks, Tier::Flash)));
+        }
+        if self.direct_attention && qsa_sparse::serves(start, rows) && qsa_sparse::ready() {
+            let blocks = self.eager_blocks(q, start, cache, total)?;
+            return Ok(Some((blocks, Tier::Direct)));
+        }
+        Ok(None)
+    }
+
+    /// The flash tier's selection: the Metal selector where it serves, else
+    /// the eager selection in block form.
+    fn flash_blocks(
+        &self,
+        q: &Array,
+        start: i32,
+        cache: &mut QsaCache,
+        total: i32,
+    ) -> Result<Blocks> {
         let nb_total = total / self.ratio;
-        if lane.selector && qsa_lanes::selector_serves(nb_total) {
+        if qsa_lanes::switches().selector && qsa_lanes::selector_serves(nb_total) {
             let pooled = cache
                 .pooled
                 .as_ref()
                 .ok_or_else(|| Error::Config("no pooled QSA blocks to select".into()))?
                 .index((.., ..nb_total, ..));
             if qsa_lanes::selector_fits(q, &pooled) {
-                return Ok(Some(qsa_lanes::select(q, &pooled, start, total)?));
+                return qsa_lanes::select(q, &pooled, start, total);
             }
         }
-        Ok(Some(self.eager_blocks(q, start, cache, total)?))
+        self.eager_blocks(q, start, cache, total)
     }
 
     /// [`QsaIndexer::select`] under [`RowStable`]: row by row, the steps a
@@ -567,13 +627,9 @@ impl QsaIndexer {
         total: i32,
     ) -> Result<Blocks> {
         let top = self.eager_top(q, start, cache, total)?;
-        let ids = sort_axis(&top.top.as_dtype(Dtype::Int32)?, -1)?;
-        let valid = top
-            .valid
-            .take_along_axis(&ids.as_dtype(Dtype::Int64)?, -1)?;
-        let ids = select(&valid, &ids, Array::from_int(0))?;
+        let blocks = blocks_of(&top.top, &top.valid)?;
         qsa_lanes::note_eager_selection();
-        Ok(Blocks { ids, valid })
+        Ok(blocks)
     }
 
     /// `_select_eager`'s scores and top-k for prepared queries `q` (`[1, S,
@@ -648,6 +704,7 @@ impl QsaIndexer {
             block_topk,
             eps: 1e-6,
             sparse_attention: false,
+            direct_attention: false,
         })
     }
 }
@@ -659,7 +716,7 @@ pub(crate) mod tests {
     use mtplx_mlx::mlx_rs::{Array, Dtype, random};
     use mtplx_mlx::{QuantizedLinear, RowStable};
 
-    use super::{QsaCache, QsaIndexer, Selection};
+    use super::{QsaCache, QsaIndexer, Selection, Tier};
     use crate::attention::Rope;
     use crate::{Error, Result};
 
@@ -792,7 +849,7 @@ pub(crate) mod tests {
             Selection::Mask(mask) => Ok(mask),
             Selection::Dense => Err(Error::Config("dense, not a mask".into())),
             Selection::Rows(_) => Err(Error::Config("rows, not a mask".into())),
-            Selection::Blocks(_) => Err(Error::Config("blocks, not a mask".into())),
+            Selection::Blocks(..) => Err(Error::Config("blocks, not a mask".into())),
         }
     }
 
@@ -994,7 +1051,9 @@ pub(crate) mod tests {
             Selection::Dense
         ));
         let chunk = qk.index((.., 2048..4096));
-        let Selection::Blocks(blocks) = lane.select(&chunk, &rope, &mut cache, 2048, 2048)? else {
+        let Selection::Blocks(blocks, Tier::Flash) =
+            lane.select(&chunk, &rope, &mut cache, 2048, 2048)?
+        else {
             return Err(Error::Config("the wide chunk did not take the lane".into()));
         };
         let after = crate::qsa_lanes::counts();
@@ -1026,6 +1085,127 @@ pub(crate) mod tests {
             plain.select(&chunk, &rope, &mut cache, 2048, 2048)?,
             Selection::Mask(_)
         ));
+        Ok(())
+    }
+
+    /// Without tensor units (the test's gate stands in for the environment's,
+    /// which tensor units shut), a prefill chunk past the sparse crossover that
+    /// the flash tier declines (2,048 rows reaching 4,160 tokens, an indexer
+    /// whose layer the lane does not fit) gets the oracle's blocks for the
+    /// direct tier, whose kernel attends over them as the masked attention
+    /// does over the oracle's mask, to within bf16 rounding of a float32
+    /// reference. The chunk keeps the mask with the gate shut, under its
+    /// history floor, under the row floor, and for a layer without the Steel
+    /// geometry; the tier never serves under [`RowStable`].
+    #[test]
+    fn a_chunk_the_flash_tier_declines_takes_the_direct_tier() -> Result<()> {
+        use crate::glue::tests::same_bits;
+        use crate::qsa_sparse::{self, Gate, with_gate};
+        use mtplx_mlx::mlx_rs::fast::{
+            ScaledDotProductAttentionMask, scaled_dot_product_attention,
+        };
+        use mtplx_mlx::mlx_rs::ops::{abs, concatenate, max, zeros_dtype};
+
+        let (history, rows) = (2112, 2048);
+        let total = history + rows;
+        let open = Gate {
+            on: true,
+            min_context: 2049,
+        };
+        let mut direct = indexer(512)?;
+        direct.direct_attention = true;
+        let plain = indexer(512)?;
+        let rope = rope()?;
+        let hidden = bf16_normal(&[1, total, 256], 7)?;
+        // A pack's indexer queries are half width (the test projection's float32).
+        let qk = qk_of(&direct, &hidden)?.as_dtype(Dtype::Bfloat16)?;
+        // The selection of `rows` rows after a prefill of `history`, and the cache.
+        let selection = |indexer: &QsaIndexer, gate: Gate, history: i32, rows: i32| {
+            let mut cache = QsaCache::default();
+            let chosen = with_gate(gate, || {
+                indexer.select(&qk.index((.., ..history)), &rope, &mut cache, 0, history)?;
+                let chunk = qk.index((.., history..history + rows));
+                indexer.select(&chunk, &rope, &mut cache, history, rows)
+            })?;
+            Ok::<_, Error>((chosen, cache))
+        };
+
+        let (chosen, mut cache) = selection(&direct, open, history, rows)?;
+        let Selection::Blocks(blocks, Tier::Direct) = chosen else {
+            return Err(Error::Config(
+                "the chunk did not take the direct tier".into(),
+            ));
+        };
+        let chunk = qk.index((.., history..));
+        let (q, _) = direct.queries_and_keys(&chunk, &rope, history, rows)?;
+        let eager = direct.eager_blocks(&q, history, &mut cache, total)?;
+        assert!(
+            same_bits(&blocks.ids, &eager.ids)?,
+            "the oracle's block ids"
+        );
+        assert!(
+            same_bits(&blocks.valid, &eager.valid)?,
+            "the oracle's validity"
+        );
+
+        let masked = |gate: Gate, history: i32, rows: i32, indexer: &QsaIndexer| {
+            selection(indexer, gate, history, rows).map(|(s, _)| matches!(s, Selection::Mask(_)))
+        };
+        let shut = Gate { on: false, ..open };
+        let high = Gate {
+            min_context: history + 1,
+            ..open
+        };
+        assert!(masked(shut, history, rows, &direct)?, "the gate shut");
+        assert!(
+            masked(high, history, rows, &direct)?,
+            "under the history floor"
+        );
+        assert!(masked(open, history, 31, &direct)?, "under the row floor");
+        assert!(masked(open, history, rows, &plain)?, "no Steel geometry");
+        let row_stable = with_gate(open, || {
+            let _verify = RowStable::enter();
+            qsa_sparse::serves(history, rows)
+        });
+        assert!(!row_stable, "never under RowStable");
+
+        // The kernel over the blocks against the masked attention over the
+        // oracle's mask, a cache with poisoned rows past the context.
+        let (Selection::Mask(mask), _) = selection(&direct, shut, history, rows)? else {
+            return Err(Error::Config("a shut gate gave no mask".into()));
+        };
+        let q = bf16_normal(&[1, rows, 16, 256], 8)?.transpose_axes(&[0, 2, 1, 3])?;
+        let poison = Array::from_f32(1000.0).as_dtype(Dtype::Bfloat16)?;
+        let past = zeros_dtype(&[1, 2, 64, 256], Dtype::Bfloat16)?.add(&poison)?;
+        let buffer = |seed| -> Result<Array> {
+            let live = bf16_normal(&[1, 2, total, 256], seed)?;
+            Ok(concatenate(&[&live, &past], 2)?)
+        };
+        let (k_buf, v_buf) = (buffer(9)?, buffer(10)?);
+        let keys = k_buf.index((.., .., ..total));
+        let values = v_buf.index((.., .., ..total));
+        let scale = qsa_sparse::SCALE;
+        let launches = qsa_sparse::launches();
+        let kernel = qsa_sparse::attend(&q, &keys, &values, &blocks, history, scale)?;
+        assert!(qsa_sparse::launches() > launches, "the launch is counted");
+        let attend = |q: &Array, k: &Array, v: &Array| {
+            let mask = ScaledDotProductAttentionMask::Array(&mask);
+            scaled_dot_product_attention(q, k, v, scale, mask, None)
+        };
+        let sdpa = attend(&q, &keys, &values)?;
+        let f32 = |a: &Array| a.as_dtype(Dtype::Float32);
+        let reference = attend(&f32(&q)?, &f32(&keys)?, &f32(&values)?)?;
+        let max_abs_diff = |a: &Array| -> Result<f32> {
+            let diff = max(&abs(f32(a)?.subtract(&reference)?)?, None)?;
+            diff.eval()?;
+            Ok(diff.item_exact::<f32>())
+        };
+        let (kernel_err, sdpa_err) = (max_abs_diff(&kernel)?, max_abs_diff(&sdpa)?);
+        println!("max |error| against float32: kernel {kernel_err:e}, masked SDPA {sdpa_err:e}");
+        assert!(
+            kernel_err <= (2.0 * sdpa_err).max(2e-3),
+            "{kernel_err} vs {sdpa_err}"
+        );
         Ok(())
     }
 

@@ -58,13 +58,19 @@ Subsystem notes that shape the plan:
 | candle 0.11 (Metal backend) | Rejected. Different kernels (no parity possible), no MLX affine 8-bit group-64 format, no `gather_qmm`, no `metal_kernel` equivalent for 187K lines of MTPLX Metal. |
 | Linking the wheel's `libmlx.dylib` | **Default.** `rust/.cargo/config.toml` sets `MLX_SYS_PREBUILT` to the runtime venv's `mlx`, and `rust/crates/mlx-rpath.rs`, the build script of each crate that links MLX, adds the `lib/` mlx-sys publishes (`DEP_MLX_LIB_DIR`) to the rpath: 16 s builds instead of about 3 min, the identical dylib and metallib Python runs, and release MLX in debug builds. A shipped app must bundle `libmlx.dylib`, `libjaccl.dylib` and `mlx.metallib`. A source build of the same tag gave bit-identical results in the mlx-rs audit. |
 
-The workspace pins `pittengermdp/mlx-rs` at `341da145` (branch `mtplx/0.34-fixes`):
-tag `v0.34.0` plus five audited changes. Compiled closures retrace per scoped stream
-(0.34.0 replays the first stream's graph under `with_stream`), compiled activations
-are reused instead of retraced per call, `save_numpy` reports MLX errors,
-`Device::info` is wrapped, and MLX can be linked prebuilt. The crate versions stay
-0.34.0 / 0.7.0. The audit also found two defaults that differ from Python's and must
-be set at every call site: `QuantizedMatmulOptions { transpose: true }` and
+The workspace pins `pittengermdp/mlx-rs` at `553f4adc` (branch `mtplx/0.34-fixes`, since
+2026-12-13; `341da145` before): tag `v0.34.0` plus five audited changes. Compiled
+closures retrace per scoped stream (0.34.0 replays the first stream's graph under
+`with_stream`), compiled activations are reused instead of retraced per call,
+`save_numpy` reports MLX errors, `Device::info` is wrapped, and MLX can be linked
+prebuilt. `553f4adc` adds the hermetic mlx-sys build, the port's wrappers, zero-copy
+arrays, `Array::buffer_info` and `metal::is_nax_available`, which `tensor_unit_hardware`
+now calls. The crate versions stay 0.34.0 / 0.7.0. The fork's `main` (`22890aba`) is
+MLX 0.32.4 / mlx-c v0.8.0. Against the runtime venv's MLX its mlx-sys build stops
+("MLX_SYS_PREBUILT holds MLX 0.32.2, but mlx-c requires MLX 0.32.4"), and linking an
+MLX 0.32.4 would leave the MLX Python runs, so the pin stays on the 0.32.2 line until
+the Python runtime moves. The audit also found two defaults that differ from Python's
+and must be set at every call site: `QuantizedMatmulOptions { transpose: true }` and
 `MetalKernelOptions { ensure_row_contiguous: true }` (unless the Python site passes
 False). `MLX_ENABLE_TF32` changes f32 matmul results on M5, so both runtimes must see
 the same value in a parity run.
@@ -1074,9 +1080,10 @@ own switch.
         - The live contract matched 30 of 30, and admin passed 7 of 7.
     - Follow-ups:
       - Allow unguarded joins up to 8 rows on M5, where the probe found them exact.
-      - When the mlx-rs pin reaches `553f4adc`, `tensor_unit_hardware` calls
-        `mlx_rs::metal::is_nax_available()`. That also checks that the linked MLX has its
-        NAX kernels.
+      - Done (2026-12-13, `8e008cf9`): with the mlx-rs pin at `553f4adc`,
+        `tensor_unit_hardware` calls `mlx_rs::metal::is_nax_available()`, which also
+        checks that the linked MLX has its NAX kernels. The port's copy of the parser is
+        gone.
     - Lint: `cargo fmt --all` and `clippy --workspace --all-targets -D warnings -D
       clippy::pedantic` are clean. Nursery flags nothing on the changed lines; the 256
       nursery warnings elsewhere in the workspace were there before and are left.
@@ -1246,6 +1253,36 @@ verify primitives Qwen4 does not run, `GateUpSwiGLU` (4-bit `Qwen3NextMLP`) and
 12, A then B, as item 12 defines them). Python is
 removed only when every family the user serves has passed its parity phase and phase 8
 has recorded its last comparison against Python.
+
+**Scope: Qwen4-35B-A3B only (the user's decision, 2026-12-13).** The user serves only
+Qwen4-35B-A3B for now, and will add Qwen4 27B when it is released. Until the user asks for
+another family, none is ported, and "every family the user serves" in the rule above means
+Qwen4-35B-A3B.
+- **The two verify primitives wait.** Neither fits a Qwen4-35B-A3B pack (item 12):
+  - `GateUpSwiGLU` needs a 4-bit `Qwen3NextMLP`, and all three packs store the shared
+    expert 8-bit.
+  - `GdnNormGateOutQMV8` gates with SiLU where Qwen4 gates with a sigmoid.
+- **Qwen4 27B, when it lands.** Python builds `DenseMLP` (a plain SwiGLU) for a Qwen4
+  config with no experts (`qwen4_exp.py:13548`, `model_type` `qwen4`). `mtplx-qwen4` loads a
+  `SparseMoe` in every layer (`model.rs:269`), so a dense pack needs that path first.
+- **A scope of the other families was read on 2026-12-13, for when one is added.** It was
+  read from the Python fork, the packs' `config.json` and the Hugging Face file listings;
+  nothing was pulled or ported. Sizes are repository totals, and peaks come from
+  `catalog.json`. "MP-M5" means a test copy fits beside production (49 GB or less).
+
+  | Family | `model_type` | Pack, size, peak | MP-M5 | New beside `mtplx-qwen4` |
+  |---|---|---|---|---|
+  | Qwen3.5/3.6/3.8 | `qwen3_5`, `qwen3_5_moe` | Qwen3.6-35B-A3B-MTPLX-Optimized-Speed, 21.0 GB, 28 GiB | yes | pre-norm layers and a final norm in place of hyper-connections; GDN q/k `rms_norm` scaling and a SiLU gated norm; a dense MLP; a Jinja prompt. Both primitives fit this family: Qwen3.8-27B-MTPLX-Optimized-Speed has a 4-bit dense MLP and an 8-bit GDN `out_proj`. |
+  | Gemma4 pair | `gemma4` + `gemma4_assistant` | Gemma4-MTPLX-Optimized-Speed (31B + drafter), 17.7 GB, 18 GiB | yes | a sliding-window cache with rollback; the Gemma block (sandwich norms, `k_eq_v`, proportional RoPE, softcap); a drafter that reads the target's KV |
+  | Inkling 2 Mini | `inkling2_loop` | Inkling-2-Mini-MTPLX-Bare-Speed, 16.0 GB, 18.2 GiB | yes | looped layers, depth reads, attention without RoPE, four short convs, NVFP4/MXFP8 experts |
+  | Laguna-S-2.1 | `laguna` | mlx-community/Laguna-S-2.1-oQ4e, 64.1 GB, 74 GiB | no | AR only; YaRN; sliding windows; a sigmoid router; 4–8-bit mixed weights |
+  | DeepSeek-V4-Flash | `deepseek_v4` | mlx-community/DeepSeek-V4-Flash-4bit, 151.5 GB (over 128 GiB) | no | compressed sparse attention, Sinkhorn hyper-connections, hash-routed MoE, mxfp4 experts |
+
+  - **Engine.** The engine is typed to `mtplx_qwen4` (`Cache`, `MtpCache`, `DraftRing`,
+    `Model`), and parity runs through it. Any non-Qwen family first needs the shared
+    `Model` trait of §3.
+  - **Prompts.** Every family except Qwen4 and Gemma4 formats prompts with the pack's
+    Jinja template, and `mtplx-pack` has no Jinja engine yet.
 
 Progress (2026-12-13, section 5g): S-Mode's surface and thermal/fan control are ported
 on `feat/rust-port-tools`, each checked against recorded Python output. Smart fans,
@@ -2042,9 +2079,8 @@ units reach (M1 to M4), past 32,768 tokens of history.
   specializations, so Qwen4 never runs it there.
 - The primitives track reports that MP-M2's production overlay ships the GQA-8 build and
   runs it past 32,768 tokens.
-- It lands as a later stage of this item, after the real-model window of groups 1 and 2.
-  It stays off by default, eligible only without tensor units, and reads the same
-  `Selection::Blocks` (ids cast to uint32).
+- It landed as stage 2 of this item, after the merge window of groups 1 and 2: "Item 7
+  stage 2: the Steel tier" below.
 - Its first-token time against Python's needs MP-M2, so a production pause and the user's
   own yes; that waits.
 
@@ -2266,6 +2302,91 @@ greedy tokens.
   (`stock.env` then `qsa-lanes.env`, whose tokens differ from stock at 8K and 22.5K),
   3 of 3. Concurrency, six streamed 22.5K chats and the live contract passed with the
   lanes on by default.
+
+### Item 7 stage 2: the Steel tier
+
+`crates/mtplx-qwen4/src/qsa_sparse.rs` is the primitives track's port of
+`Qwen4QSASparseGQAPrimitive` by path A, merged with its history (`fb3521b4`): the
+extension's `.metal` and kernel header byte for byte, over MLX 0.32.2's Steel attention
+headers (`crates/mtplx-mlx/metal/`), as one `fast::MetalKernel` launch.
+- **Where it runs.** It is Python's direct tier, the consumer `_qsa_prefill_dispatch_tier`
+  tries after the flash tier. The indexer hands a chunk's blocks to attention as
+  `Selection::Blocks(blocks, Tier::Direct)`, and attention casts their ids to the kernel's
+  `uint32 [1, 1, S, 512]`. The flash tier's chunks are `Tier::Flash` and take the lanes'
+  kernels, as before. The indexer admits a chunk to the direct tier only when the flash
+  tier declines it and all of these hold:
+  - `MTPLX_QWEN4_QSA_SPARSE_GQA` is on. It is off by default. This is the port's own
+    switch; Python runs its direct tier wherever its extension is built.
+  - The GPU has no tensor units (`mtplx_mlx::tensor_units()`, read once). On an M5 the
+    flash tier serves first, as in Python.
+  - The chunk is past the sparse crossover (`takes_sparse_lane`, Python's
+    `_qsa_large_prefill_enabled`).
+  - Its history is at least `MTPLX_QSA_PREFILL_DIRECT_MIN_CONTEXT` (default 32,768, never
+    under 2,049).
+  - Its context is within 1,048,576 tokens.
+  - The layer has a packaged specialization: 16 or 24 query heads over 2 key heads of
+    256. This is fixed at load.
+  - The forward is not under `RowStable`.
+  - The first-use probe compiled and ran the kernel, as Python's
+    `qsa_prefill_direct_ready` probes its extension. A failed probe leaves the tier off;
+    it does not fail the request.
+- **Its producer.** The direct tier is fed the eager oracle's selection in block form.
+  Python's M1–M4 producer is its Metal selector with the `mlx` score producer: float32
+  scores and an exact top-k. The port's Metal selector reads only the tensor-unit scores.
+  Both producers choose by float32 scores. Whether their blocks agree bit for bit is not
+  measured, so the direct tier is class C at most against Python on M1–M4.
+- **Gate.**
+  - The kernel is bit-identical to Python's primitive on the nine recorded cases
+    (`tools/kernels/qsa_sparse_gqa.json`; inputs under `MTPLX_KERNEL_FIXTURES`, and the
+    README there rebuilds them).
+  - On each case, the blocks the port hands the kernel equal Python's buffer.
+  - On an indexer selection of 2,048 rows reaching 4,160 tokens, the kernel's largest
+    error against float32 is 5.8e-4, where masked SDPA's is 2.6e-3.
+  - Kernel timing on the M5: Rust equals Python within ±0.3% (the primitives track).
+- **Open.**
+  - The first real-model run, on MP-M5 with the tensor-unit check forced off, is in the
+    merge record below.
+  - On M1–M4 itself, and for its first-token time against Python's, it needs MP-M2:
+    a production pause and the user's own yes.
+  - Reporting. The direct tier's count is `qsa_sparse::launches()`, also written to
+    `MTPLX_QSA_PREFILL_ENGAGEMENT_FILE`. It does not appear in the lanes' `Counts`,
+    whose `eager_selections` include the direct tier's selections. A failed probe
+    leaves no counter.
+  - Admission covers each clause of the kernel's `unsupported_reason`: the cache
+    holds the keys in the queries' dtype. A call the kernel still refused would fail
+    the request, where Python would rebuild the mask.
+- **Merge.** Merged into `feat/rust-dioxus-port` as `d1dd1344`, with the mlx-rs pin at
+  `553f4adc` (`8e008cf9`). The window ran on 2026-12-13 on MP-M5 under the load lock,
+  Optimized-Quality pack, one copy beside production.
+  - With `stock.env` sourced, these are identical to Python's stock oracle: the long
+    cases (4K, 8K and 22.5K, 64 tokens), the short one-token cases, MTP3 (acceptance
+    40.0%) and block 8 (24.7%). Every run logs `exact glue: hc gdn attn moe-renorm`.
+  - Lane arms against their references: QSA lanes 3 of 3; GDN WY-NAX alone (the
+    default) 3 of 3, with 510 WY-NAX calls; both GDN lanes 6 of 6, with 90 wide and
+    630 WY-NAX calls and no fallback.
+  - The tier's first real-model run used `MTPLX_FORCE_GPU_FAMILY_FALLBACK=1`,
+    `MTPLX_QWEN4_QSA_SPARSE_GQA=1` and `MTPLX_QSA_PREFILL_DIRECT_MIN_CONTEXT=2049`,
+    against Python's stock long reference. It ran clean, with 110 direct-kernel
+    launches in the engagement file. Tokens were reported, not gated: 2 of 3 cases are
+    identical, and ledger-8192 diverges at token 6. That fits the class C bound above,
+    because Python's stock oracle takes masked SDPA where the port took the kernel.
+  - Concurrency on the mixed set (one-token, MTP3, one-token with the bank): every
+    concurrent request got its solo tokens.
+  - Streamed 22.5K, cold: the server answered with the bank (first token 5.85 s) and
+    without it (5.76 s).
+  - The guard stopped the window twice on free memory (24%, under its 25% line), never
+    on production traffic. Production held 31 GB resident and 17 GB compressed after
+    156K-token sessions, so the 49 GB Quality copy ran at the line. The arms not yet
+    run were repeated with MLX's memory limit at 50 GB instead of 56.
+  - Not run: the bank's warm restore over HTTP, the MTP3 streams, the live contract
+    and the admin checks. A pass on the 36 GB Optimized-Speed pack failed at load
+    (next bullet). This merge changes no server code, so these checks move to the
+    next merge window, on the Quality pack.
+  - The port cannot load the Optimized-Speed pack, the one production serves: "missing
+    tensor model.layers.0.mlp.switch_mlp.gate_proj.weight". That pack stores the
+    experts' `gate_proj` and `up_proj` as 4-bit lookup tables over Hadamard-rotated
+    inputs (`lut4_weight`, `hadamard_in_signs`, `scales`), a format the port does not
+    read. Every port result so far is on the Optimized-Quality pack.
 
 ## 5e. Phase 4 design
 
