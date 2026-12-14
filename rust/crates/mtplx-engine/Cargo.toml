@@ -21,6 +21,7 @@ tracing.workspace = true
 
 [dev-dependencies]
 criterion.workspace = true
+mtplx-qwen4 = { workspace = true, features = ["class-timing"] }
 
 [[bench]]
 name = "sampling"

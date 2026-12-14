@@ -22,6 +22,9 @@ use mtplx_qwen4::{Cache, MtpCache};
 
 use crate::{Engine, Error, GenerateOptions, Generation, LaneMode, Result};
 
+#[cfg(test)]
+mod class_timing;
+
 /// What the speculation of one generation did (`GenerationStats` fields).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct SpecStats {

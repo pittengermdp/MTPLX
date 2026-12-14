@@ -21,6 +21,8 @@ use crate::ple::{NgramTable, Ple, PleCache};
 use crate::weights::Weights;
 use crate::{Error, Result};
 
+#[cfg(feature = "class-timing")]
+pub mod class_timing;
 mod snapshot;
 
 pub use snapshot::{Checkpoint, NamedArray, Positional};
