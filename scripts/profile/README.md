@@ -129,6 +129,11 @@ Use the server arm past 2K tokens:
   --rounds 3 --quiet-load 18 --out "$SCRATCH/bench.json"
 ```
 
+To run Python's server from an installed package instead of this checkout, set
+`BENCH_PYTHON_PATH` to its `PYTHONPATH`, for example a production overlay
+(`$HOME/.mtplx/overlay-hol/pkg:$HOME/.mtplx/overlay-hol/ext` on MP-M2). The server arm then
+starts Python with `-P`, so the checkout stays off `sys.path`.
+
 The `-warm` rows repeat a prompt straight after its first send, so they show a warm page
 cache; the first send is the cold one. For text the server has never seen, use
 `first_touch_probe.py`.

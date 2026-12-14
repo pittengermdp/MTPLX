@@ -4,7 +4,7 @@
 use mtplx_mlx::mlx_rs::Array;
 use mtplx_mlx::mlx_rs::ops::indexing::{IndexOp, take_along_axis, take_axis};
 use mtplx_mlx::mlx_rs::ops::{argpartition_axis, argsort_axis, sigmoid, softmax_axis, sum_axis};
-use mtplx_mlx::{QuantizedLinear, QuantizedSwitch, RowStable, swiglu};
+use mtplx_mlx::{Lut4Switch, QuantizedLinear, QuantizedSwitch, RowStable, swiglu};
 
 use crate::glue::{self, Projections};
 use crate::weights::Weights;
@@ -12,6 +12,45 @@ use crate::{Error, Result};
 
 /// `SwitchGLU` sorts token rows by expert once a call routes this many rows.
 const SORT_MIN_ROUTES: usize = 64;
+
+/// A routed projection: affine (`QuantizedSwitchLinear`) or `lut4_lm`
+/// (`Lut4SwitchLinear`). The Optimized-Speed pack mixes them in one block:
+/// `lut4_lm` gate and up, and a `down_proj` that is `lut4_lm` in 21 of the
+/// 40 layers and affine in the rest.
+#[derive(Debug, Clone)]
+pub enum ExpertSwitch {
+    /// `weight`, `scales` and `biases`, run by `gather_qmm`.
+    Affine(QuantizedSwitch),
+    /// `lut4_weight`, `scales` and `hadamard_in_signs`.
+    Lut4(Lut4Switch),
+}
+
+impl ExpertSwitch {
+    /// The projection of `x` by the experts `indices`, as
+    /// `SwitchLinear.__call__(x, indices, sorted_indices=sorted)`.
+    ///
+    /// # Errors
+    ///
+    /// Fails when MLX rejects the shapes, and for a `lut4_lm` projection,
+    /// whose kernels (the FWHT32 and tile kernels Python's stock arm runs)
+    /// are step 3 of the plan's LUT4 work and not ported yet.
+    pub fn forward(&self, x: &Array, indices: &Array, sorted: bool) -> Result<Array> {
+        match self {
+            Self::Affine(switch) => Ok(switch.forward(x, indices, sorted)?),
+            Self::Lut4(_) => Err(Error::Unsupported(
+                "lut4_lm experts: their FWHT32 and tile kernels are not ported yet".into(),
+            )),
+        }
+    }
+
+    /// The input signs of a `lut4_lm` projection that rotates its input.
+    fn signs(&self) -> Option<&Array> {
+        match self {
+            Self::Affine(_) => None,
+            Self::Lut4(switch) => switch.signs.as_ref(),
+        }
+    }
+}
 
 /// One mixture-of-experts block: a router, 256 routed experts and a gated
 /// shared expert.
@@ -23,9 +62,9 @@ pub struct SparseMoe {
     /// Whether the router's renorm runs compiled
     /// ([`crate::Fusion::MoeRenorm`]).
     renorm: bool,
-    gate_proj: QuantizedSwitch,
-    up_proj: QuantizedSwitch,
-    down_proj: QuantizedSwitch,
+    gate_proj: ExpertSwitch,
+    up_proj: ExpertSwitch,
+    down_proj: ExpertSwitch,
     shared_down_proj: QuantizedLinear,
     shared_expert_gate: QuantizedLinear,
     top_k: i32,
@@ -38,19 +77,25 @@ impl SparseMoe {
     ///
     /// # Errors
     ///
-    /// Fails when a tensor is missing.
+    /// Fails when a tensor is missing or its routed experts do not read
+    /// ([`Weights::switch`]), or when `lut4_lm` gate and up projections do
+    /// not carry the same input signs, which production's fused path needs
+    /// (`_assert_lut4_signs_equal`, `qwen4_exp.py:3174`).
     pub fn load(weights: &mut Weights, module: &str, join: bool, renorm: bool) -> Result<Self> {
         let top_k = weights.config().text.num_experts_per_tok;
         let inputs = ["gate", "shared_expert.gate_proj", "shared_expert.up_proj"]
             .iter()
             .map(|part| weights.quantized(&format!("{module}.{part}")))
             .collect::<Result<Vec<_>>>()?;
+        let gate_proj = weights.switch(&format!("{module}.switch_mlp.gate_proj"))?;
+        let up_proj = weights.switch(&format!("{module}.switch_mlp.up_proj"))?;
+        same_signs(module, &gate_proj, &up_proj)?;
         Ok(Self {
             inputs: Projections::new(inputs, join)?,
             renorm,
-            gate_proj: weights.quantized_switch(&format!("{module}.switch_mlp.gate_proj"))?,
-            up_proj: weights.quantized_switch(&format!("{module}.switch_mlp.up_proj"))?,
-            down_proj: weights.quantized_switch(&format!("{module}.switch_mlp.down_proj"))?,
+            gate_proj,
+            up_proj,
+            down_proj: weights.switch(&format!("{module}.switch_mlp.down_proj"))?,
             shared_down_proj: weights.quantized(&format!("{module}.shared_expert.down_proj"))?,
             shared_expert_gate: weights.quantized(&format!("{module}.shared_expert_gate"))?,
             top_k,
@@ -148,6 +193,30 @@ impl SparseMoe {
     }
 }
 
+/// When `gate` and `up` are both `lut4_lm`, their input signs are
+/// byte-identical: both absent, or both present and equal
+/// (`_assert_lut4_signs_equal`). Python checks this only on its fused
+/// gate-and-up path; the port checks it at load, as both Qwen4-35B-A3B packs
+/// pass it. Projections of different formats run apart, as Python's unfused
+/// stock arm runs them, and have nothing to share.
+fn same_signs(module: &str, gate: &ExpertSwitch, up: &ExpertSwitch) -> Result<()> {
+    let same = match (gate, up) {
+        (ExpertSwitch::Lut4(_), ExpertSwitch::Lut4(_)) => match (gate.signs(), up.signs()) {
+            (None, None) => true,
+            (Some(a), Some(b)) => a.eq_exact(b)?,
+            _ => false,
+        },
+        _ => true,
+    };
+    if same {
+        Ok(())
+    } else {
+        Err(Error::Config(format!(
+            "{module}: gate_proj and up_proj carry different hadamard_in_signs"
+        )))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::SparseMoe;
@@ -169,9 +238,9 @@ mod tests {
         Ok(SparseMoe {
             inputs: Projections::new(inputs, join)?,
             renorm,
-            gate_proj: switch(256, 64, HIDDEN, 703)?,
-            up_proj: switch(256, 64, HIDDEN, 704)?,
-            down_proj: switch(256, HIDDEN, 64, 705)?,
+            gate_proj: super::ExpertSwitch::Affine(switch(256, 64, HIDDEN, 703)?),
+            up_proj: super::ExpertSwitch::Affine(switch(256, 64, HIDDEN, 704)?),
+            down_proj: super::ExpertSwitch::Affine(switch(256, HIDDEN, 64, 705)?),
             shared_down_proj: quantized(HIDDEN, 512, 706)?,
             shared_expert_gate: quantized(1, HIDDEN, 707)?,
             top_k: 8,
@@ -234,5 +303,65 @@ mod tests {
         let compiled = quality(false, true)?;
         assert!(!compiled.inputs.is_joined() && compiled.renorm);
         same_as_stock(&quality(false, false)?, &compiled)
+    }
+
+    /// A `lut4_lm` projection of 4 experts, 8 rows and 64 inputs, rotated
+    /// with the signs `flip` gives (+1, except -1 where `flip(i)`), or
+    /// without signs when `flip` is `None`.
+    fn lut4(flip: Option<fn(i32) -> bool>) -> Result<super::ExpertSwitch> {
+        use mtplx_mlx::Lut4Switch;
+        use mtplx_mlx::mlx_rs::ops::zeros_dtype;
+        use mtplx_mlx::mlx_rs::{Array, Dtype};
+        let signs = flip.map(|flip| {
+            let values: Vec<i8> = (0..64).map(|i| if flip(i) { -1 } else { 1 }).collect();
+            Array::from_slice(&values, &[64])
+        });
+        Ok(super::ExpertSwitch::Lut4(Lut4Switch::new(
+            "test",
+            zeros_dtype(&[4, 8, 8], Dtype::Uint32)?,
+            zeros_dtype(&[4, 8, 2], Dtype::Float16)?,
+            signs,
+            Some(32),
+            32,
+        )?))
+    }
+
+    /// `lut4_lm` gate and up with the same signs pass, and with different
+    /// signs, or signs on one only, are refused; one affine and one
+    /// `lut4_lm` pass.
+    #[test]
+    fn gate_and_up_must_share_their_signs() -> Result<()> {
+        let even: fn(i32) -> bool = |i| i % 2 == 0;
+        super::same_signs("m", &lut4(Some(even))?, &lut4(Some(even))?)?;
+        super::same_signs("m", &lut4(None)?, &lut4(None)?)?;
+        for (gate, up) in [
+            (lut4(Some(even))?, lut4(Some(|i| i % 3 == 0))?),
+            (lut4(Some(even))?, lut4(None)?),
+        ] {
+            let refused = super::same_signs("m", &gate, &up);
+            assert!(
+                matches!(&refused, Err(crate::Error::Config(m)) if m.contains("different hadamard_in_signs")),
+                "{refused:?}"
+            );
+        }
+        let affine = super::ExpertSwitch::Affine(switch(4, 8, 64, 711)?);
+        super::same_signs("m", &affine, &lut4(Some(even))?)?;
+        Ok(())
+    }
+
+    /// A `lut4_lm` forward says its kernels are not ported yet.
+    #[test]
+    fn a_lut4_forward_is_unsupported_until_its_kernels_land() -> Result<()> {
+        use mtplx_mlx::mlx_rs::Dtype;
+        use mtplx_mlx::mlx_rs::ops::zeros_dtype;
+        let x = zeros_dtype(&[1, 1, 1, 1, 64], Dtype::Bfloat16)?;
+        let indices = zeros_dtype(&[1, 1, 8], Dtype::Uint32)?;
+        let out = lut4(Some(|i| i % 2 == 0))?.forward(&x, &indices, false);
+        assert!(
+            matches!(&out, Err(crate::Error::Unsupported(m)) if m.contains("lut4_lm")),
+            "{:?}",
+            out.err()
+        );
+        Ok(())
     }
 }
