@@ -19,12 +19,19 @@
 //! 3e-4 of the sum of the terms' magnitudes against 1e-7 on the CPU. Python's
 //! reference shares that, and this one matches it; run it inside
 //! `mlx_rs::with_device(Device::cpu(), ..)` for float32 throughout.
+//!
+//! [`Lut4Switch::forward`] is the projection the model runs, Python's
+//! `Lut4SwitchLinear.__call__` (`qwen4_exp.py:3408`): on a GPU with tensor
+//! units, Python's FWHT32 and tile kernels ([`kernels`]) over the routed
+//! pairs sorted by expert; elsewhere, this reference.
+
+pub mod kernels;
 
 use std::collections::BTreeMap;
 
-use mlx_rs::ops::indexing::IndexOp;
-use mlx_rs::ops::{concatenate, zeros_dtype};
-use mlx_rs::{Array, Dtype};
+use mlx_rs::ops::indexing::{IndexOp, take_axis};
+use mlx_rs::ops::{argsort_axis, concatenate, zeros_dtype};
+use mlx_rs::{Array, Device, Dtype, Stream};
 
 use crate::{Error, Lut4Switch, Result};
 
@@ -265,6 +272,216 @@ impl Lut4Switch {
         let position = Array::from_slice(&position, &[length("pairs", order.len())?]);
         Ok(concatenate(&parts, 0)?.take_axis(&position, 0)?)
     }
+
+    /// The projection of `x` by the experts `indices`, as Python's
+    /// `Lut4SwitchLinear.__call__(x, indices, sorted_indices=sorted)`.
+    ///
+    /// * `sorted`: `x` is `[rows, ..., in]`, its rows already copied in expert
+    ///   order, and `indices` the `[rows]` experts, sorted; the result is
+    ///   `x`'s shape with `out` for `in` (`switch_down`).
+    /// * Unsorted: the pairs `indices` (`[..., k]`) are sorted by expert
+    ///   (`argsort`), read through a row map in place, and put back in pair
+    ///   order, `indices.shape + [1, out]`. With one row of `x` per pair (the
+    ///   down projection's input) pair `p` reads row `p`; otherwise (gate and
+    ///   up) the rows are tokens, and pair `p` reads row `p / k`
+    ///   (`sort_rows`).
+    ///
+    /// On a GPU with tensor units, when `in` and `out` are multiples of 64 and
+    /// `x` is bf16 or f16, the rows run on Python's kernels
+    /// ([`kernels::fwht32`], then the tile kernel tiled by
+    /// [`kernels::plan`]), Python's `down`. Off the GPU, or when the shapes
+    /// or dtype do not fit, they run on [`Lut4Switch::reference`], as
+    /// Python's do. So do calls with no pairs,
+    /// which Python's kernel path refuses ("failed to dispatch") and its
+    /// reference returns as no rows. Python's first-use canary
+    /// (`_checked_lut4`) is not run here.
+    ///
+    /// Router indices must name the projection's experts, as every MLX
+    /// gather (and `gather_qmm`) requires: the kernels read where they point.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the public fields no longer agree as
+    /// [`Lut4Switch::new`] made them ([`Lut4Switch::holds_its_shapes`]); on a
+    /// GPU without tensor units (M1 to M4), whose kernel (`_SIMD_SOURCE`) is
+    /// not ported; when unsorted token rows are not one for every `k` routes
+    /// of `[.., k]` indices; when sorted `indices` are not 1-D;
+    /// when the shapes do not fit the projection; or when MLX rejects an
+    /// operation or a launch.
+    pub fn forward(&self, x: &Array, indices: &Array, sorted: bool) -> Result<Array> {
+        if !self.holds_its_shapes() {
+            return Err(Error::Format(
+                "lut4_lm: the projection's fields no longer agree".into(),
+            ));
+        }
+        let inputs = self.input_dims();
+        let aligned = self.output_dims() % kernels::BN == 0
+            && inputs % kernels::BK == 0
+            && matches!(x.dtype(), Dtype::Bfloat16 | Dtype::Float16);
+        if indices.size() == 0 || !aligned || !on_gpu()? {
+            return self.forward_reference(x, indices, sorted);
+        }
+        if !crate::tensor_units() {
+            return Err(Error::Format(
+                "lut4_lm experts on a GPU without tensor units: Python's simdgroup kernel \
+                 (_SIMD_SOURCE) is not ported"
+                    .into(),
+            ));
+        }
+        if sorted {
+            if indices.ndim() != 1 {
+                return Err(Error::Format(format!(
+                    "lut4_lm sorted experts {:?}, not [rows]",
+                    indices.shape()
+                )));
+            }
+            let rows = indices.shape()[0];
+            let y = self.project(&x.reshape(&[rows, 1, inputs])?, &as_u32(indices)?, None)?;
+            return Ok(y.reshape(&with_last(x.shape(), self.output_dims()))?);
+        }
+        let flat = indices.flatten(None, None)?;
+        let order = argsort_axis(&flat, 0)?;
+        // `inverse_permutation`: a permutation's inverse, which its argsort
+        // also is.
+        let inv_order = argsort_axis(&order, 0)?;
+        let sorted_idx = as_u32(&take_axis(&flat, &order, 0)?)?;
+        let pairs = flat.size();
+        let x_rows = x.size().checked_div(dims(inputs)).unwrap_or(0);
+        let (tokens, row_map) = if x_rows == pairs {
+            (x.reshape(&[-1, 1, inputs])?, order.as_dtype(Dtype::Uint32)?)
+        } else {
+            let top_k = indices.shape().last().copied().unwrap_or(1);
+            // `sort_rows` reads row `p / k` for pair `p`: there must be
+            // a row for every `k` pairs, or the kernel would read past `x`.
+            if x_rows.checked_mul(dims(top_k)) != Some(pairs) {
+                return Err(Error::Format(format!(
+                    "lut4_lm: {x_rows} rows of x for {:?} routes",
+                    indices.shape()
+                )));
+            }
+            let per_token = Array::from_int(top_k).as_dtype(order.dtype())?;
+            (
+                x.reshape(&[-1, 1, inputs])?,
+                order.floor_divide(&per_token)?.as_dtype(Dtype::Uint32)?,
+            )
+        };
+        let y = self.project(&tokens, &sorted_idx, Some(&row_map))?;
+        let mut shape = indices.shape().to_vec();
+        shape.extend([1, self.output_dims()]);
+        Ok(take_axis(&y, &inv_order, 0)?.reshape(&shape)?)
+    }
+
+    /// Whether the fields, which are public, still agree as
+    /// [`Lut4Switch::new`] made them: `uint32` codes `[E, out, in / 8]`, f16
+    /// or bf16 scales `[E, out, in / group]` with a group of 32 or 64, and a
+    /// block of 0 without signs or of 32 with `int8` signs `[in]` or none.
+    /// The kernels read where these shapes say.
+    #[must_use]
+    pub fn holds_its_shapes(&self) -> bool {
+        let (codes, scales) = (self.weight.shape(), self.scales.shape());
+        if self.weight.dtype() != Dtype::Uint32 || codes.len() != 3 {
+            return false;
+        }
+        let Some(inputs) = codes[2].checked_mul(8) else {
+            return false;
+        };
+        let group = self.group_size;
+        Self::GROUP_SIZES.contains(&group)
+            && inputs % group == 0
+            && matches!(self.scales.dtype(), Dtype::Float16 | Dtype::Bfloat16)
+            && scales == [codes[0], codes[1], inputs / group]
+            && match (self.hadamard_block, &self.signs) {
+                (0, None) => true,
+                (32, signs) => {
+                    inputs % 32 == 0
+                        && signs
+                            .as_ref()
+                            .is_none_or(|s| s.dtype() == Dtype::Int8 && s.shape() == [inputs])
+                }
+                _ => false,
+            }
+    }
+
+    /// Python's `down` for a `lut4_lm` projection: `rows` (`[n, 1, in]`)
+    /// rotated by the FWHT32 kernel when the block is 32, then the tile
+    /// kernel over the sorted pairs.
+    fn project(&self, rows: &Array, indices: &Array, row_map: Option<&Array>) -> Result<Array> {
+        let rotated = match (self.hadamard_block, &self.signs) {
+            (32, signs) => kernels::fwht32(rows, signs.as_ref())?,
+            (0, None) => rows.clone(),
+            (block, signs) => {
+                return Err(Error::Format(format!(
+                    "lut4_lm hadamard_block {block} with signs: {}",
+                    signs.is_some()
+                )));
+            }
+        };
+        let plan = kernels::plan(indices.shape()[0], self.experts(), false, 4, None);
+        kernels::tiles(&rotated, row_map, self, indices, plan)
+    }
+
+    /// `Lut4SwitchLinear.__call__` off its kernel path: the float32
+    /// reference over the pairs, with token rows mapped by repetition
+    /// (`mx.repeat(arange(rows), k)`) when there are fewer rows than pairs.
+    fn forward_reference(&self, x: &Array, indices: &Array, sorted: bool) -> Result<Array> {
+        let inputs = self.input_dims();
+        let x_flat = x.reshape(&[-1, inputs])?;
+        let flat = indices.flatten(None, None)?;
+        if sorted {
+            let y = self.reference(&x_flat, &flat, None)?;
+            return Ok(y.reshape(&with_last(x.shape(), self.output_dims()))?);
+        }
+        let rows = x_flat.shape()[0];
+        let pairs = flat.shape()[0];
+        let row_map = if rows == pairs {
+            None
+        } else if rows == 0 {
+            return Err(Error::Format(format!(
+                "lut4_lm: {pairs} pairs over no rows"
+            )));
+        } else {
+            let k = pairs / rows;
+            let map: Vec<u32> = (0..rows)
+                .flat_map(|r| std::iter::repeat_n(r, dims(k)))
+                .map(|r| u32::try_from(r).unwrap_or(0))
+                .collect();
+            Some(Array::from_slice(&map, &[rows * k]))
+        };
+        let y = self.reference(&x_flat, &flat, row_map.as_ref())?;
+        let mut shape = indices.shape().to_vec();
+        shape.extend([1, self.output_dims()]);
+        Ok(y.reshape(&shape)?)
+    }
+}
+
+/// Whether work runs on the GPU here: this thread's stream is on it and MLX
+/// can use Metal (Python's `_is_gpu_metal_context`).
+fn on_gpu() -> Result<bool> {
+    Ok(Stream::thread_local_or_default().device()? == Device::gpu()
+        && mlx_rs::metal::is_available()?)
+}
+
+/// `values` as `uint32`, as Python's `indices.astype(mx.uint32)`.
+fn as_u32(values: &Array) -> Result<Array> {
+    Ok(if values.dtype() == Dtype::Uint32 {
+        values.clone()
+    } else {
+        values.as_dtype(Dtype::Uint32)?
+    })
+}
+
+/// `shape` with its last axis replaced by `last`.
+fn with_last(shape: &[i32], last: i32) -> Vec<i32> {
+    let mut out = shape.to_vec();
+    if let Some(end) = out.last_mut() {
+        *end = last;
+    }
+    out
+}
+
+/// A nonnegative `i32` as a count (negative ones count none).
+fn dims(n: i32) -> usize {
+    usize::try_from(n).unwrap_or(0)
 }
 
 #[cfg(test)]
@@ -313,7 +530,7 @@ mod tests {
             .collect()
     }
 
-    fn host_f32(x: &Array) -> Result<Vec<f32>> {
+    pub(super) fn host_f32(x: &Array) -> Result<Vec<f32>> {
         let wide = x.as_dtype(Dtype::Float32)?;
         wide.eval()?;
         Ok(wide.as_slice::<f32>().to_vec())
@@ -705,7 +922,7 @@ mod tests {
     /// The reference's digest of an array: its little-endian bytes in
     /// row-major order, floating types widened to float32, integers at their
     /// own width.
-    fn digest(x: &Array) -> Result<String> {
+    pub(super) fn digest(x: &Array) -> Result<String> {
         let flat = x.reshape(&[-1])?;
         flat.eval()?;
         let bytes: Vec<u8> = match x.dtype() {
@@ -733,7 +950,7 @@ mod tests {
         Ok(format!("{:x}", Sha256::digest(&bytes)))
     }
 
-    fn int(case: &Value, key: &str) -> i32 {
+    pub(super) fn int(case: &Value, key: &str) -> i32 {
         case[key]
             .as_i64()
             .and_then(|v| i32::try_from(v).ok())
