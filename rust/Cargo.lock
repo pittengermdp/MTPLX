@@ -2904,7 +2904,7 @@ dependencies = [
 [[package]]
 name = "mlx-internal-macros"
 version = "0.34.0"
-source = "git+https://github.com/pittengermdp/mlx-rs?rev=341da14568f7115a6e2a81ec98757774aae84a97#341da14568f7115a6e2a81ec98757774aae84a97"
+source = "git+https://github.com/pittengermdp/mlx-rs?rev=553f4adc977c061a7fe2861f2c58074310aef59e#553f4adc977c061a7fe2861f2c58074310aef59e"
 dependencies = [
  "darling 0.24.1",
  "itertools 0.15.0",
@@ -2916,7 +2916,7 @@ dependencies = [
 [[package]]
 name = "mlx-macros"
 version = "0.34.0"
-source = "git+https://github.com/pittengermdp/mlx-rs?rev=341da14568f7115a6e2a81ec98757774aae84a97#341da14568f7115a6e2a81ec98757774aae84a97"
+source = "git+https://github.com/pittengermdp/mlx-rs?rev=553f4adc977c061a7fe2861f2c58074310aef59e#553f4adc977c061a7fe2861f2c58074310aef59e"
 dependencies = [
  "darling 0.24.1",
  "proc-macro2",
@@ -2927,7 +2927,7 @@ dependencies = [
 [[package]]
 name = "mlx-rs"
 version = "0.34.0"
-source = "git+https://github.com/pittengermdp/mlx-rs?rev=341da14568f7115a6e2a81ec98757774aae84a97#341da14568f7115a6e2a81ec98757774aae84a97"
+source = "git+https://github.com/pittengermdp/mlx-rs?rev=553f4adc977c061a7fe2861f2c58074310aef59e#553f4adc977c061a7fe2861f2c58074310aef59e"
 dependencies = [
  "dyn-clone",
  "half",
@@ -2950,7 +2950,7 @@ dependencies = [
 [[package]]
 name = "mlx-sys"
 version = "0.7.0"
-source = "git+https://github.com/pittengermdp/mlx-rs?rev=341da14568f7115a6e2a81ec98757774aae84a97#341da14568f7115a6e2a81ec98757774aae84a97"
+source = "git+https://github.com/pittengermdp/mlx-rs?rev=553f4adc977c061a7fe2861f2c58074310aef59e#553f4adc977c061a7fe2861f2c58074310aef59e"
 dependencies = [
  "bindgen",
  "cc",
