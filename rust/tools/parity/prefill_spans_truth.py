@@ -1,4 +1,4 @@
-"""Python's prefill chunk spans, as the fixture `mtplx-engine`'s span rule is tested against.
+"""Python's prefill chunk spans: the fixture `mtplx_bank::spans` is tested against.
 
 For each knob setting below, this resolves the width the way `mtplx/generation.py` does
 (`_prefill_chunk_size`, `_prefill_chunk_env_is_pinned`, `_explicit_prefill_chunk_cap`,
@@ -11,7 +11,7 @@ Run it with the runtime venv, in a clean environment, from the repository root:
     env -i HOME=$HOME PATH=/usr/bin:/bin \\
       "$HOME/Library/Application Support/MTPLX/runtime-venv/bin/python" -I \\
       rust/tools/parity/prefill_spans_truth.py \\
-      --out rust/crates/mtplx-engine/src/prefill_spans_cases.json
+      --out rust/crates/mtplx-bank/src/spans_cases.json
 
 A width under 1 (`0`, `-5`) clamps to 1 row and cuts every token alone; the Rust tests
 check that on small counts, since its spans would fill the fixture.
