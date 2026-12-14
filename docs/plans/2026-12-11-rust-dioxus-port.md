@@ -1782,7 +1782,37 @@ the workspace; nothing was loaded.
      so Python's "exact float32" reference is not exact there, and the port's matches it.
      Step 4 decides which device the kernel gate's reference runs on; the canary
      tolerances leave room for either.
-  3. The vendored MLX headers, then the FWHT32 and NAX tile kernels.
+  3. The vendored MLX headers, then the FWHT32 and NAX tile kernels. Done 2026-12-14:
+     `mtplx_mlx::lut4::kernels` builds Python's two kernels from Python's Metal text, byte
+     for byte by SHA-256: both bodies, `_LUT4_HEADER`, and MLX's headers as `_mlx_headers`
+     assembles them, for which seven more headers are vendored. `plan`, `_schedule`, the
+     launch sizes and the 22 template arguments are Python's.
+     - `Lut4Switch::forward` is the stock arm of `Lut4SwitchLinear.__call__`: sorted, and
+       unsorted with `sort_rows`'s row map. Unaligned projections and work off the GPU
+       take the float32 reference. `ExpertSwitch::forward` now runs `lut4_lm` experts.
+     - That arm is the one `stock.env`, the parity reference, selects
+       (`MTPLX_FUSED_GATE_UP=0`, `MTPLX_PREFILL_MOE_FUSED_OUT_H32=0`). Python's default for
+       a `lut4_lm` pack fuses gate and up into one paired launch (`PAIR`, its own paired
+       plan, sorted at every width) and the down rotation into the launch before it
+       (`OUT_H32`). Those are production's lanes (step 6), and nothing yet shows them
+       bit-equal to the unfused arm.
+     - It gives Python's kernels' bits on all 20 cases `lut4_kernel_ref.py` records
+       (`lut4-kernel-ref.json`, 48.3M outputs). Fourteen run on 64 experts at narrowed
+       widths: gate and down, one token, MTP3, block-8, 3,064 and 3,072 pairs (either
+       side of the wide tile plan), unsorted and sorted, signless, unrotated, groups of
+       64, and f16 rows. Six run at the pack's shapes: 256 experts, gate 2,048 to 512 and
+       down 512 to 2,048, from one token to 12,280, 12,288 and 16,384 pairs.
+     - A pair's bits do not depend on its call (1 to 384 tokens, both plans, sorted or
+       not), so an expert block's sorted call gives its row-stable call's bits.
+     - Each output is its bf16 operands' products, summed in float64 and rounded once,
+       within float32 accumulation's error. Python's first-use canary passes (cos
+       0.999995, rel L2 0.0032), but it is not run per call as `_checked_lut4` does.
+     - On a GPU without tensor units the forward refuses (step 6). It also refuses token
+       rows that are not one for every `k` routes, and a projection whose public fields no
+       longer agree, both of which the kernels would read past. Python's kernel path does
+       not check the rows. A forced plan whose launch passes `i32` is refused too, where Python
+       raises at launch.
+     - Not yet done: speed, and the real pack's tensors (steps 4 and 5).
   4. The kernel gate.
   5. The token gate on the Optimized-Speed pack.
   6. The simdgroup source, then production's lanes, one at a time.

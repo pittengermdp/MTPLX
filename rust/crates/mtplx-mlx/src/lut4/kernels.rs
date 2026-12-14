@@ -1,0 +1,1511 @@
+//! The Metal kernels Python's stock arm runs for a `lut4_lm` routed
+//! projection on a GPU with tensor units (M5), launched as Python launches
+//! them (`mtplx/kernels/prefill_moe_tiles.py`):
+//!
+//! * the FWHT32 kernel `mtplx_prefill_fwht32_vec` (`_FWHT32_VEC_SRC`, :1917),
+//!   which rotates the input rows, launched as `_rotate_lut4_input` (:1980)
+//!   launches it;
+//! * the tile kernel `mtplx_prefill_moe_tiles` (`_SOURCE`, :565), which
+//!   decodes the 4-bit codes into bf16 or f16 weights and multiplies them on
+//!   the tensor units, one expert's rows to a tile, launched as `_launch`
+//!   (:1777) launches it, tiled by [`plan`] (`plan`, :505) over the prefix
+//!   sums of [`schedule`] (`_schedule`, :1746).
+//!
+//! The three Metal strings are Python's byte for byte (`kernels/lut4_*.metal`).
+//! The tile kernel's header is the one `moe_sorted_gather_nax._mlx_headers`
+//! assembles from MLX 0.32.2's headers, vendored in `metal/` (MIT, see
+//! `metal/MLX_LICENSE`), followed by `_LUT4_HEADER`; [`tile_header`] builds
+//! it the same way. The template arguments are Python's names, values and
+//! order, and the placeholder inputs are Python's arrays. The grid and
+//! threadgroup are Python's too, so MLX builds and runs the same kernel.
+//! Parts of the tile source are adapted from MLX (Copyright (c) 2024 Apple
+//! Inc., MIT), as Python's file states.
+//!
+//! Only the launch Python's unfused stock arm makes is here: one projection,
+//! not gate and up paired (`PAIR`), and no rotation fused into the epilogue
+//! (`OUT_H32`). Those branches of the tile source compile away. That arm is
+//! the one `stock.env`, the port's parity reference, selects
+//! (`MTPLX_FUSED_GATE_UP=0`, `MTPLX_PREFILL_MOE_FUSED_OUT_H32=0`); Python's
+//! default for a `lut4_lm` pack fuses both, a production lane not ported
+//! here. The simdgroup source that M1 to M4 run (`_SIMD_SOURCE`, :1058) is
+//! not ported.
+
+use std::cell::RefCell;
+use std::process::Command;
+use std::sync::OnceLock;
+
+use mlx_rs::fast::{
+    MetalKernel, MetalKernelApplyOptions, MetalKernelOptions, MetalKernelOutput, TemplateArg,
+};
+use mlx_rs::ops::indexing::scatter_add_single;
+use mlx_rs::ops::{concatenate, ones_dtype, zeros_dtype};
+use mlx_rs::{Array, Dtype};
+
+use crate::{Error, Lut4Switch, Result};
+
+/// Python's `_SOURCE`: the tile kernel's body.
+pub const TILES_SOURCE: &str = include_str!("../kernels/lut4_tiles.metal");
+/// Python's `_LUT4_HEADER`: the code table, the 4-bit decoder and the
+/// rotation helpers the tile kernel's header ends with.
+pub const LUT4_HEADER: &str = include_str!("../kernels/lut4_header.metal");
+/// Python's `_FWHT32_VEC_SRC`: the FWHT32 kernel's body.
+pub const FWHT32_SOURCE: &str = include_str!("../kernels/lut4_fwht32.metal");
+/// The FWHT32 kernel's header (`_fwht32_vec_kernel`).
+pub const FWHT32_HEADER: &str = "#include <metal_stdlib>\nusing namespace metal;\n";
+
+/// The kernel names Python gives `mx.fast.metal_kernel`.
+const TILES_NAME: &str = "mtplx_prefill_moe_tiles";
+const FWHT32_NAME: &str = "mtplx_prefill_fwht32_vec";
+
+/// Weight rows a threadgroup stages (`BN`), and the reduction block (`BK`).
+pub const BN: i32 = 64;
+/// The reduction block of the tile kernel (`BK`).
+pub const BK: i32 = 64;
+
+/// The headers `_mlx_headers` inlines, in its order (`_KERNEL_HEADERS`).
+const KERNEL_HEADERS: [&str; 3] = [
+    "mlx/backend/metal/kernels/steel/gemm/gemm_nax.h",
+    "mlx/backend/metal/kernels/quantized_utils.h",
+    "mlx/backend/metal/kernels/quantized_nax.h",
+];
+
+/// One `struct NAME { ... };` from a vendored header, verbatim, as Python's
+/// `_functor` cuts it: from `struct NAME {` to the first `\n};` after it.
+fn functor(path: &str, name: &str) -> Result<&'static str> {
+    let text = crate::metal::vendored_header(path)
+        .ok_or_else(|| Error::Format(format!("no vendored MLX header {path}")))?;
+    let start = text
+        .find(&format!("struct {name} {{"))
+        .ok_or_else(|| Error::Format(format!("no struct {name} in {path}")))?;
+    let end = text[start..]
+        .find("\n};")
+        .ok_or_else(|| Error::Format(format!("struct {name} in {path} does not close")))?;
+    Ok(&text[start..start + end + 3])
+}
+
+/// The tile kernel's header, built as Python builds it: MLX's tile, MMA and
+/// quantized-loader headers with their includes expanded once
+/// (`_mlx_headers`, the headers MLX prepends to every kernel left out), its
+/// `Sigmoid` and `Multiply` functors, `using namespace mlx::steel;`, then
+/// [`LUT4_HEADER`] (`header=headers + "\n" + _LUT4_HEADER`).
+///
+/// # Errors
+///
+/// Fails when a vendored header is missing or a functor is not found in it.
+pub fn tile_header() -> Result<String> {
+    let mut includes = String::new();
+    for path in KERNEL_HEADERS {
+        includes.push_str("#include \"");
+        includes.push_str(path);
+        includes.push_str("\"\n");
+    }
+    // `inline_headers` ends every line with a newline, which is Python's
+    // `"\n".join` up to the functors that follow.
+    let mut text = crate::metal::inline_headers(&includes)?;
+    text.push_str(functor("mlx/backend/metal/kernels/unary_ops.h", "Sigmoid")?);
+    text.push('\n');
+    text.push_str(functor(
+        "mlx/backend/metal/kernels/binary_ops.h",
+        "Multiply",
+    )?);
+    text.push_str("\nusing namespace mlx::steel;\n");
+    text.push('\n');
+    text.push_str(LUT4_HEADER);
+    Ok(text)
+}
+
+/// [`tile_header`], built once per process.
+fn cached_tile_header() -> Result<&'static str> {
+    static HEADER: OnceLock<std::result::Result<String, String>> = OnceLock::new();
+    HEADER
+        .get_or_init(|| tile_header().map_err(|e| e.to_string()))
+        .as_deref()
+        .map_err(|e| Error::Format(e.clone()))
+}
+
+/// How one product is tiled: Python's `Plan`. A simdgroup holds an output
+/// tile of `16 * tm` rows by `16 * tn` columns; a threadgroup stages 64
+/// weight rows, so it has `4 / tn` column groups and `rg` row groups, and
+/// its tile is `16 * tm * rg` rows tall. `db`: the weight tile is
+/// double-buffered. `tx`: tiles across the grid's x axis (0: output columns
+/// across x, one tile per grid row).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Plan {
+    /// Row fragments per simdgroup (`TMF`).
+    pub tm: i32,
+    /// Column fragments per simdgroup (`TNF`).
+    pub tn: i32,
+    /// Row groups per threadgroup (`RG`).
+    pub rg: i32,
+    /// Whether the weight tile is double-buffered (`DB`).
+    pub db: bool,
+    /// Tiles across the grid's x axis (`TX`).
+    pub tx: i32,
+}
+
+impl Plan {
+    /// Rows a threadgroup's tile holds (`BM`).
+    #[must_use]
+    pub const fn tile_rows(self) -> i32 {
+        16 * self.tm * self.rg
+    }
+
+    /// Threads a threadgroup has.
+    #[must_use]
+    pub const fn threads(self) -> i32 {
+        32 * self.rg * (4 / self.tn)
+    }
+
+    /// The threads that dequantize (`LT`): the largest power of two the
+    /// threadgroup holds, at most 256.
+    #[must_use]
+    pub const fn loading_threads(self) -> i32 {
+        let cap = if self.threads() < 256 {
+            self.threads()
+        } else {
+            256
+        };
+        let mut lt = 32;
+        while lt * 2 <= cap {
+            lt *= 2;
+        }
+        lt
+    }
+
+    /// Whether the plan is one the kernel takes (`Plan.valid`).
+    #[must_use]
+    pub const fn valid(self) -> bool {
+        (self.tm == 2 || self.tm == 4)
+            && (self.tn == 2 || self.tn == 4)
+            && 1 <= self.rg
+            && self.rg <= 16
+            && 32 <= self.threads()
+            && self.threads() <= 1024
+            && self.tx >= 0
+    }
+}
+
+/// The switch that forces the tiling of both products (`ENV_PLAN`), a
+/// measuring knob: `tm=2,tn=4,rg=3,db=1,tx=0`.
+pub const PLAN_ENV: &str = "MTPLX_QWEN4_PREFILL_MOE_TILE_PLAN";
+/// The switch that forces the tiling of the gate/up product
+/// (`ENV_PLAN_GATEUP`), ahead of [`PLAN_ENV`].
+pub const PLAN_GATE_UP_ENV: &str = "MTPLX_QWEN4_PREFILL_MOE_TILE_PLAN_GATEUP";
+/// The switch that forces the tiling of the down product, which every
+/// unpaired call is (`ENV_PLAN_DOWN`), ahead of [`PLAN_ENV`].
+pub const PLAN_DOWN_ENV: &str = "MTPLX_QWEN4_PREFILL_MOE_TILE_PLAN_DOWN";
+
+/// The sign and digits of a Python `int(text)` literal in the ASCII forms a
+/// plan switch holds: surrounding whitespace, an optional sign, digits with
+/// single underscores between them; none for any other text.
+fn python_digits(text: &str) -> Option<(bool, String)> {
+    let text = text.trim();
+    let (negative, digits) = match text.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, text.strip_prefix('+').unwrap_or(text)),
+    };
+    let underscores_between_digits = !digits.starts_with('_')
+        && !digits.ends_with('_')
+        && !digits.contains("__")
+        && digits.chars().all(|c| c.is_ascii_digit() || c == '_');
+    if digits.is_empty() || !underscores_between_digits {
+        return None;
+    }
+    Some((negative, digits.replace('_', "")))
+}
+
+/// Python's `int(text)` ([`python_digits`]) as an `i32`. A value past `i32`
+/// is none. For `tm`, `tn` and `rg` Python's [`Plan::valid`] refuses such a
+/// value too. For `tx` Python takes it and its launch fails, where here the
+/// switch is skipped.
+fn python_int(text: &str) -> Option<i32> {
+    let (negative, digits) = python_digits(text)?;
+    let value: i64 = digits.parse().ok()?;
+    i32::try_from(if negative { -value } else { value }).ok()
+}
+
+/// A plan switch's value as Python's `_parse_plan_env` reads it: `key=value`
+/// fields joined by commas over `tm` (default 2), `tn` (2), `rg` (required),
+/// `db` (1) and `tx` (0), case ignored; a zero `tm` or `tn` is the default.
+/// An unknown key, an unparsable value, no `rg`, or a plan that is not
+/// [`Plan::valid`] is none.
+#[must_use]
+pub fn parse_plan(raw: &str) -> Option<Plan> {
+    let raw = raw.trim().to_lowercase();
+    if raw.is_empty() {
+        return None;
+    }
+    let (mut tm, mut tn, mut rg, mut db, mut tx) = (2, 2, None, true, 0);
+    for part in raw.split(',') {
+        let (key, value) = part.split_once('=').unwrap_or((part, ""));
+        let slot = match key.trim() {
+            "tm" => &mut tm,
+            "tn" => &mut tn,
+            "tx" => &mut tx,
+            "rg" => {
+                rg = Some(python_int(value)?);
+                continue;
+            }
+            // `bool(int(value))`: any nonzero value, however long.
+            "db" => {
+                db = python_digits(value)?.1.bytes().any(|d| d != b'0');
+                continue;
+            }
+            _ => return None,
+        };
+        *slot = python_int(value)?;
+    }
+    let or_two = |v: i32| if v == 0 { 2 } else { v };
+    let plan = Plan {
+        tm: or_two(tm),
+        tn: or_two(tn),
+        rg: rg?,
+        db,
+        tx,
+    };
+    plan.valid().then_some(plan)
+}
+
+/// The plan a switch forces (`_forced_plan`): the product's own switch when
+/// it parses, else [`PLAN_ENV`].
+fn forced_plan(paired: bool) -> Option<Plan> {
+    let read = |name: &str| std::env::var(name).ok().as_deref().and_then(parse_plan);
+    read(if paired {
+        PLAN_GATE_UP_ENV
+    } else {
+        PLAN_DOWN_ENV
+    })
+    .or_else(|| read(PLAN_ENV))
+}
+
+/// The tiling for a call of `rows` routed rows over `experts` experts,
+/// Python's `plan`: a forced plan when a switch sets one, else by mean rows
+/// per expert, with the dual-die plans from 65 GPU cores (`gpu_cores`, or
+/// [`gpu_core_count`] on a GPU with tensor units when `None`).
+#[must_use]
+pub fn plan(rows: i32, experts: i32, paired: bool, bits: i32, gpu_cores: Option<u32>) -> Plan {
+    if let Some(forced) = forced_plan(paired) {
+        return forced;
+    }
+    let p = |tm, tn, rg, tx| Plan {
+        tm,
+        tn,
+        rg,
+        db: true,
+        tx,
+    };
+    let per_expert = rows / experts.max(1);
+    if per_expert < 48 {
+        return p(2, 2, 2, 32);
+    }
+    // Read only where it can change the plan, as the core count is read
+    // from `ioreg` the first time: an unpaired call under 8 bits, which
+    // every `lut4_lm` call is, takes the same plan on one die or two.
+    if !paired && bits < 8 {
+        return p(2, 4, 4, 32);
+    }
+    let dual_die = match gpu_cores {
+        Some(cores) => cores >= 65,
+        None => crate::tensor_units() && gpu_core_count() >= 65,
+    };
+    match (dual_die, paired) {
+        (false, true) => p(2, 2, 3, 0),
+        (true, true) if bits >= 8 && per_expert >= 128 => p(2, 4, 8, 32),
+        (true, true) => p(2, 2, 4, 32),
+        (true, false) if bits >= 8 => {
+            if per_expert >= 128 {
+                p(2, 4, 8, 32)
+            } else {
+                p(2, 2, 4, 32)
+            }
+        }
+        // The down product is ten K blocks deep and wide: a simdgroup that
+        // holds 64 columns loads each row fragment once for two products.
+        (_, false) => p(2, 4, 4, 32),
+    }
+}
+
+/// The GPU's core count, read once as Python's `gpu_core_count` reads it: the
+/// first positive `gpu-core-count` of an `IOAccelerator` service, else by the
+/// architecture's suffix (`d` 80, `s` 40, `p` 6), else 10.
+#[must_use]
+pub fn gpu_core_count() -> u32 {
+    static CORES: OnceLock<u32> = OnceLock::new();
+    *CORES.get_or_init(|| {
+        registry_core_count().unwrap_or_else(|| cores_by_architecture(crate::gpu_architecture()))
+    })
+}
+
+/// The first positive `"gpu-core-count" = N` that `ioreg` lists for an
+/// `IOAccelerator` service.
+fn registry_core_count() -> Option<u32> {
+    let output = Command::new("/usr/sbin/ioreg")
+        .args(["-r", "-c", "IOAccelerator", "-d", "1"])
+        .output()
+        .ok()?;
+    core_count_in(&String::from_utf8_lossy(&output.stdout))
+}
+
+/// The first positive `"gpu-core-count" = N` in `ioreg`'s listing.
+fn core_count_in(listing: &str) -> Option<u32> {
+    listing
+        .lines()
+        .filter_map(|line| {
+            let (key, value) = line.split_once('=')?;
+            (key.trim() == "\"gpu-core-count\"")
+                .then(|| value.trim().parse::<u32>().ok())
+                .flatten()
+        })
+        .find(|&cores| cores > 0)
+}
+
+/// Python's fallback by architecture name (`_parse_gpu_gen`: two digits and
+/// a suffix at the end, such as `applegpu_g17s`).
+fn cores_by_architecture(architecture: Option<&str>) -> u32 {
+    let suffix = architecture.and_then(|name| {
+        let name = name.trim().to_lowercase();
+        let bytes = name.as_bytes();
+        let n = bytes.len();
+        (n >= 3
+            && bytes[n - 3].is_ascii_digit()
+            && bytes[n - 2].is_ascii_digit()
+            && b"pgsd".contains(&bytes[n - 1]))
+        .then(|| bytes[n - 1])
+    });
+    match suffix {
+        Some(b'd') => 80,
+        Some(b's') => 40,
+        Some(b'p') => 6,
+        _ => 10,
+    }
+}
+
+/// Exclusive prefix sums over `experts` experts of `bm`-row tiles and of
+/// routed rows, `[experts + 1]` `int32` each: `(tile_start, row_start)`, as
+/// Python's `_schedule` computes them from the expert of every sorted row.
+///
+/// # Errors
+///
+/// Fails when MLX rejects the shapes.
+pub fn schedule(indices: &Array, experts: i32, bm: i32) -> Result<(Array, Array)> {
+    let rows = indices.shape().first().copied().unwrap_or(0);
+    let counts = scatter_add_single(
+        zeros_dtype(&[experts], Dtype::Int32)?,
+        indices,
+        ones_dtype(&[rows, 1], Dtype::Int32)?,
+        0,
+    )?;
+    let zero = zeros_dtype(&[1], Dtype::Int32)?;
+    let row_start = concatenate(&[zero.clone(), counts.cumsum(None, None, None)?], 0)?;
+    let tiles = counts
+        .add(Array::from_int(bm - 1))?
+        .floor_divide(Array::from_int(bm))?;
+    let tile_start = concatenate(&[zero, tiles.cumsum(None, None, None)?], 0)?;
+    Ok((tile_start, row_start))
+}
+
+/// A kernel launch's grid and threadgroup sizes, in threads.
+pub type Launch = ((i32, i32, i32), (i32, i32, i32));
+
+/// A launch's grid and threadgroup size, in threads, as Python's `_launch`
+/// sizes them for an unpaired product of `rows` routed rows, `experts`
+/// experts and `out_cols` output columns; `None` for a plan that is not
+/// [`Plan::valid`], or when a size passes `i32` (a forced plan's swizzle
+/// width can), where Python's launch fails.
+#[must_use]
+pub fn tile_launch(rows: i32, experts: i32, out_cols: i32, plan: Plan) -> Option<Launch> {
+    if !plan.valid() {
+        return None;
+    }
+    let bm = plan.tile_rows();
+    let threads = plan.threads();
+    // Every expert adds at most one partial tile.
+    let tiles = rows
+        .checked_add(bm - 1)?
+        .checked_div(bm)?
+        .checked_add(experts)?;
+    let cols = out_cols / BN;
+    let grid = if plan.tx > 0 {
+        let swizzled = tiles.checked_add(plan.tx - 1)? / plan.tx;
+        (
+            plan.tx.checked_mul(threads)?,
+            swizzled.checked_mul(cols)?,
+            1,
+        )
+    } else {
+        (cols.checked_mul(threads)?, tiles, 1)
+    };
+    Some((grid, (threads, 1, 1)))
+}
+
+/// The FWHT32 kernel's grid width and threadgroup size for `rows` rows of
+/// `width` values, as `_rotate_lut4_input` sizes them: four threads to a
+/// 32-wide block, 256 to a threadgroup, or the threads rounded up to a
+/// whole simdgroup when fewer.
+#[must_use]
+pub fn fwht32_launch(rows: i64, width: i64) -> (i64, i64) {
+    let threads = rows * (width / 32) * 4;
+    let group = if threads >= 256 {
+        256
+    } else {
+        ((threads + 31) / 32 * 32).max(32)
+    };
+    ((threads + group - 1) / group * group, group)
+}
+
+thread_local! {
+    /// This thread's FWHT32 kernel, built on first use: a [`MetalKernel`] is
+    /// not `Send`, so every thread owns its own.
+    static FWHT32_KERNEL: RefCell<Option<MetalKernel>> = const { RefCell::new(None) };
+    /// This thread's tile kernel, built on first use.
+    static TILES_KERNEL: RefCell<Option<MetalKernel>> = const { RefCell::new(None) };
+}
+
+/// Run `kernel`, built by `build` on this thread's first use.
+fn with_kernel<T>(
+    slot: &'static std::thread::LocalKey<RefCell<Option<MetalKernel>>>,
+    build: fn() -> Result<MetalKernel>,
+    run: impl FnOnce(&MetalKernel) -> Result<T>,
+) -> Result<T> {
+    slot.with(|cell| {
+        let mut cell = cell.borrow_mut();
+        if cell.is_none() {
+            *cell = Some(build()?);
+        }
+        let kernel = cell
+            .as_ref()
+            .ok_or_else(|| Error::Format("a lut4_lm kernel is missing".into()))?;
+        run(kernel)
+    })
+}
+
+fn build_fwht32() -> Result<MetalKernel> {
+    Ok(MetalKernel::new(
+        FWHT32_NAME,
+        &["x", "signs"],
+        &["y"],
+        FWHT32_SOURCE,
+        MetalKernelOptions {
+            header: FWHT32_HEADER.to_owned(),
+            ensure_row_contiguous: true,
+            atomic_outputs: false,
+        },
+    )?)
+}
+
+fn build_tiles() -> Result<MetalKernel> {
+    Ok(MetalKernel::new(
+        TILES_NAME,
+        &[
+            "x",
+            "w",
+            "scales",
+            "biases",
+            "wu",
+            "scales_u",
+            "biases_u",
+            "tile_start",
+            "row_start",
+            "row_map",
+            "out_signs",
+        ],
+        &["y"],
+        TILES_SOURCE,
+        MetalKernelOptions {
+            header: cached_tile_header()?.to_owned(),
+            ensure_row_contiguous: true,
+            atomic_outputs: false,
+        },
+    )?)
+}
+
+/// Python's stand-in for absent signs (`_no_signs`): four `int8` ones,
+/// bound where the kernel's `HAS_SIGNS` or `HAS_OUT_SIGNS` is false.
+fn no_signs() -> Result<Array> {
+    Ok(ones_dtype(&[4], Dtype::Int8)?)
+}
+
+/// The FWHT32 rotation of `x`'s rows on the GPU (`[..., width]`, bf16 or
+/// f16, `width` a nonzero multiple of 32): each 32-wide block multiplied by
+/// its `signs` (`[width]`, int8, bf16, f16 or f32) when given, transformed in
+/// Sylvester order, scaled by `1 / sqrt(32)` in float32 and rounded to `x`'s
+/// dtype. Python's `_rotate_lut4_input` on its kernel path.
+///
+/// # Errors
+///
+/// Fails when the shapes or dtypes are not ones the kernel takes, or when
+/// MLX rejects the launch.
+pub fn fwht32(x: &Array, signs: Option<&Array>) -> Result<Array> {
+    let width = x.shape().last().copied().unwrap_or(0);
+    let half_width = matches!(x.dtype(), Dtype::Bfloat16 | Dtype::Float16);
+    let signs_fit = signs.is_none_or(|s| {
+        s.shape() == [width]
+            && matches!(
+                s.dtype(),
+                Dtype::Int8 | Dtype::Bfloat16 | Dtype::Float16 | Dtype::Float32
+            )
+    });
+    if x.size() == 0 || width < 32 || width % 32 != 0 || !half_width || !signs_fit {
+        return Err(Error::Format(format!(
+            "lut4_lm FWHT32 kernel: x {:?} {:?} with signs {:?}",
+            x.shape(),
+            x.dtype(),
+            signs.map(|s| (s.shape().to_vec(), s.dtype()))
+        )));
+    }
+    let size = i64::try_from(x.size()).map_err(|_| Error::Format("FWHT32: x too large".into()))?;
+    let rows = size / i64::from(width);
+    let (grid, group) = fwht32_launch(rows, i64::from(width));
+    let as_i32 =
+        |v: i64| i32::try_from(v).map_err(|_| Error::Format(format!("FWHT32: {v} threads")));
+    let placeholder = no_signs()?;
+    let signs_in = signs.unwrap_or(&placeholder);
+    let flat = x.reshape(&[as_i32(rows)?, width])?;
+    let template_args = vec![
+        ("T".to_owned(), TemplateArg::Dtype(x.dtype())),
+        ("ST".to_owned(), TemplateArg::Dtype(signs_in.dtype())),
+        ("HAS_SIGNS".to_owned(), TemplateArg::Bool(signs.is_some())),
+    ];
+    let output = MetalKernelOutput {
+        shape: x.shape().to_vec(),
+        dtype: x.dtype(),
+    };
+    let (grid, group) = (as_i32(grid)?, as_i32(group)?);
+    with_kernel(&FWHT32_KERNEL, build_fwht32, |kernel| {
+        // SAFETY: Each thread reads eight values (two four-wide loads) of
+        // one 32-wide block of the row-contiguous `[rows, width]` input, and
+        // the same eight of `signs` (`[width]`, checked above) when
+        // HAS_SIGNS; it returns when its block is past the input, and writes
+        // its own eight values of the output, which has the input's size.
+        let outputs = unsafe {
+            kernel.apply(
+                &[&flat, signs_in],
+                &[output],
+                (grid, 1, 1),
+                (group, 1, 1),
+                MetalKernelApplyOptions {
+                    template_args,
+                    ..Default::default()
+                },
+            )?
+        };
+        outputs
+            .into_iter()
+            .next()
+            .ok_or_else(|| Error::Format("the FWHT32 kernel returned no output".into()))
+    })
+}
+
+/// The template arguments of an unpaired `lut4_lm` tile launch, in Python's
+/// order (`_launch`'s `template=`).
+fn tile_template_args(
+    x_dtype: Dtype,
+    switch: &Lut4Switch,
+    mapped: bool,
+    plan: Plan,
+) -> Vec<(String, TemplateArg)> {
+    let n = switch.output_dims();
+    let int = |name: &str, v: i32| (name.to_owned(), TemplateArg::Int(v));
+    let flag = |name: &str, v: bool| (name.to_owned(), TemplateArg::Bool(v));
+    vec![
+        ("T".to_owned(), TemplateArg::Dtype(x_dtype)),
+        ("ST".to_owned(), TemplateArg::Dtype(switch.scales.dtype())),
+        ("OST".to_owned(), TemplateArg::Dtype(Dtype::Int8)),
+        int("GS", switch.group_size),
+        int("BITS", 4),
+        int("KD", switch.input_dims()),
+        int("ND", n),
+        int("UD", n),
+        int("UOFF", 0),
+        int("OUTC", n),
+        int("ED", switch.experts()),
+        flag("PAIR", false),
+        flag("MAPPED", mapped),
+        flag("LUT4", true),
+        flag("OUT_H32", false),
+        flag("HAS_OUT_SIGNS", false),
+        int("TMF", plan.tm),
+        int("TNF", plan.tn),
+        int("RG", plan.rg),
+        flag("DB", plan.db),
+        int("TX", plan.tx),
+        int("LT", plan.loading_threads()),
+    ]
+}
+
+/// The projection of routed rows by `switch`'s experts on the tile kernel,
+/// as `[rows, 1, out]` in `x`'s dtype: row `i` is expert `indices[i]` times
+/// row `row_map[i]` of `x` (`[n, 1, in]` or `[n, in]`, already rotated), or
+/// row `i` without a map. `indices` (`[rows]`, `uint32`) must be sorted by
+/// expert. Python's `_launch` with `lut4=True`, unpaired.
+///
+/// Every index must name one of the experts and every row map entry a row
+/// of `x`, as every MLX gather requires of its indices: the kernel reads
+/// where they point. [`Lut4Switch::forward`] passes the router's indices and
+/// a map it builds from their order.
+///
+/// # Errors
+///
+/// Fails when `switch`'s fields no longer agree
+/// ([`Lut4Switch::holds_its_shapes`]); when `indices` are not 1-D; when
+/// `x`'s rows are not `in` wide; when without a map `x` holds other than one
+/// row a pair, or a map is not `[rows]` of `uint32`; when `plan` is not
+/// valid or its launch passes `i32`; or when MLX rejects the shapes or the
+/// launch.
+pub(crate) fn tiles(
+    x: &Array,
+    row_map: Option<&Array>,
+    switch: &Lut4Switch,
+    indices: &Array,
+    plan: Plan,
+) -> Result<Array> {
+    if !switch.holds_its_shapes() {
+        return Err(Error::Format(
+            "lut4_lm tiles: the projection's fields no longer agree".into(),
+        ));
+    }
+    let rows = indices.shape().first().copied().unwrap_or(0);
+    let experts = switch.experts();
+    let k = switch.input_dims();
+    let n = switch.output_dims();
+    let fits = indices.ndim() == 1
+        && x.shape().last() == Some(&k)
+        && match row_map {
+            None => x.size() == super::dims(rows) * super::dims(k),
+            Some(map) => map.shape() == [rows] && map.dtype() == Dtype::Uint32,
+        };
+    if !fits {
+        return Err(Error::Format(format!(
+            "lut4_lm tiles: rows {:?}, indices {:?}, row map {:?} for {k} inputs",
+            x.shape(),
+            indices.shape(),
+            row_map.map(|m| (m.shape().to_vec(), m.dtype()))
+        )));
+    }
+    let (tile_start, row_start) = schedule(indices, experts, plan.tile_rows())?;
+    let (grid, group) = tile_launch(rows, experts, n, plan).ok_or_else(|| {
+        Error::Format(format!(
+            "lut4_lm tiles: {rows} rows over {experts} experts with {plan:?} pass a launch's i32 sizes"
+        ))
+    })?;
+    // Bound where `LUT4` is true and never read (`_no_bias`), as are the
+    // absent row map (`_no_map`) and output signs (`_no_signs`).
+    let no_bias = zeros_dtype(&[1], x.dtype())?;
+    let no_map = zeros_dtype(&[16], Dtype::Uint32)?;
+    let out_signs = no_signs()?;
+    let flat = x.reshape(&[-1, k])?;
+    let template_args = tile_template_args(x.dtype(), switch, row_map.is_some(), plan);
+    let output = MetalKernelOutput {
+        shape: vec![rows, n],
+        dtype: x.dtype(),
+    };
+    let y = with_kernel(&TILES_KERNEL, build_tiles, |kernel| {
+        // SAFETY: A threadgroup reads the 64 weight rows and scales of one
+        // expert inside `[experts, out, in / 8]` and `[experts, out,
+        // in / group]`, and the rows of `x` that `row_map` (or the sorted
+        // position) names for the rows of its tile, which `tile_start` and
+        // `row_start` bound to the routed rows; threadgroups past the last
+        // tile return. It writes only its tile's rows of its 64 columns, so
+        // each element of `[rows, out]` is written once.
+        let outputs = unsafe {
+            kernel.apply(
+                &[
+                    &flat,
+                    &switch.weight,
+                    &switch.scales,
+                    &no_bias,
+                    &switch.weight,
+                    &switch.scales,
+                    &no_bias,
+                    &tile_start,
+                    &row_start,
+                    row_map.unwrap_or(&no_map),
+                    &out_signs,
+                ],
+                &[output],
+                grid,
+                group,
+                MetalKernelApplyOptions {
+                    template_args,
+                    ..Default::default()
+                },
+            )?
+        };
+        outputs
+            .into_iter()
+            .next()
+            .ok_or_else(|| Error::Format("the tile kernel returned no output".into()))
+    })?;
+    Ok(y.reshape(&[rows, 1, n])?)
+}
+
+#[cfg(test)]
+mod tests {
+    use mlx_rs::ops::indexing::{IndexOp, take_axis};
+    use mlx_rs::ops::{argsort_axis, bitwise_or};
+    use mlx_rs::{Array, Dtype, random};
+    use serde_json::Value;
+    use sha2::{Digest, Sha256};
+
+    use super::{
+        FWHT32_SOURCE, LUT4_HEADER, Plan, TILES_SOURCE, cores_by_architecture, fwht32_launch,
+        parse_plan, plan, python_int, schedule, tile_header, tile_launch, tile_template_args,
+    };
+    use crate::lut4::tests::{digest, host_f32, int};
+    use crate::{Lut4Switch, Result};
+
+    const TOP_K: i32 = 8;
+
+    fn python() -> Value {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tools/parity/lut4-kernel-ref.json"
+        );
+        let text = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{path}: {e}"));
+        serde_json::from_str(&text).expect("lut4-kernel-ref.json")
+    }
+
+    fn text_digest(text: &str) -> String {
+        format!("{:x}", Sha256::digest(text.as_bytes()))
+    }
+
+    /// The 16-bit values of a bf16 or f16 array, row-major.
+    fn bits16(x: &Array) -> Result<Vec<u16>> {
+        let raw = x.view_dtype(Dtype::Uint16)?.reshape(&[-1])?;
+        raw.eval()?;
+        Ok(raw.as_slice::<u16>().to_vec())
+    }
+
+    /// A case's experts: its own count, or the file's.
+    fn experts_of(case: &Value, file: i32) -> i32 {
+        case["experts"]
+            .as_i64()
+            .map_or(file, |e| i32::try_from(e).unwrap_or(file))
+    }
+
+    /// A case's inputs, drawn as `lut4_kernel_ref.py` draws them: codes,
+    /// scales, signs, the rows of `x` and the `[tokens, 8]` router indices.
+    /// Codes are nibbles packed by shifts, or (`"draw": "halves"`) two
+    /// 16-bit halves of each word.
+    fn draw(case: &Value, experts: i32) -> Result<[Array; 5]> {
+        let seed = u64::try_from(int(case, "seed")).unwrap_or(0);
+        let (inputs, outputs) = (int(case, "inputs"), int(case, "outputs"));
+        let group = case["group_size"]
+            .as_i64()
+            .map_or(32, |g| i32::try_from(g).unwrap_or(32));
+        let tokens = int(case, "tokens");
+        let key = |offset: u64| random::key(seed + offset);
+        let weight = if case["draw"] == "halves" {
+            let shape = [experts, outputs, inputs / 8];
+            let low = random::randint::<_, u32>(0, 1 << 16, &shape, &key(0)?)?;
+            let high = random::randint::<_, u32>(0, 1 << 16, &shape, &key(5)?)?;
+            bitwise_or(&low, high.left_shift(Array::from_slice(&[16_u32], &[1]))?)?
+        } else {
+            let nibbles =
+                random::randint::<_, u32>(0, 16, &[experts, outputs, inputs / 8, 8], &key(0)?)?;
+            let shifts = Array::from_slice(&[0_u32, 4, 8, 12, 16, 20, 24, 28], &[8]);
+            nibbles.left_shift(&shifts)?.sum_axis(-1, false)?
+        };
+        let scales = random::uniform::<_, f32>(
+            0.01_f32,
+            0.04_f32,
+            &[experts, outputs, inputs / group],
+            &key(1)?,
+        )?
+        .as_dtype(Dtype::Float16)?;
+        let signs = random::randint::<_, i32>(0, 2, &[inputs], &key(2)?)?
+            .multiply(Array::from_int(2))?
+            .subtract(Array::from_int(1))?
+            .as_dtype(Dtype::Int8)?;
+        let rows = tokens * if case["form"] == "pair" { TOP_K } else { 1 };
+        let dtype = if case["dtype"] == "float16" {
+            Dtype::Float16
+        } else {
+            Dtype::Bfloat16
+        };
+        let x = random::normal::<f32>(&[rows, inputs], None, None, &key(3)?)?.as_dtype(dtype)?;
+        let indices = random::randint::<_, i32>(0, experts, &[tokens, TOP_K], &key(4)?)?
+            .as_dtype(Dtype::Uint32)?;
+        Ok([weight, scales, signs, x, indices])
+    }
+
+    /// A case's projection over its drawn tensors.
+    fn switch_of(
+        case: &Value,
+        weight: &Array,
+        scales: &Array,
+        signs: &Array,
+    ) -> Result<Lut4Switch> {
+        let block = case["hadamard_block"]
+            .as_i64()
+            .map_or(32, |b| i32::try_from(b).unwrap_or(32));
+        let with_signs = case["signs"].as_bool().unwrap_or(true);
+        Lut4Switch::new(
+            "case",
+            weight.clone(),
+            scales.clone(),
+            with_signs.then(|| signs.clone()),
+            None,
+            block,
+        )
+    }
+
+    /// `SwitchGLU`'s call of a case: unsorted over tokens (`token`) or one
+    /// row per pair (`pair`), or over the token rows copied in expert order
+    /// (`sorted`, `_gather_sort`).
+    fn call(switch: &Lut4Switch, case: &Value, x: &Array, indices: &Array) -> Result<Array> {
+        let tokens = indices.shape()[0];
+        let inputs = switch.input_dims();
+        match case["form"].as_str() {
+            Some("token") => switch.forward(&x.reshape(&[tokens, 1, 1, inputs])?, indices, false),
+            Some("pair") => {
+                switch.forward(&x.reshape(&[tokens, TOP_K, 1, inputs])?, indices, false)
+            }
+            _ => {
+                let flat = indices.flatten(None, None)?;
+                let order = argsort_axis(&flat, 0)?;
+                let per_token = Array::from_int(TOP_K).as_dtype(order.dtype())?;
+                let rows = take_axis(
+                    &x.reshape(&[tokens, 1, inputs])?,
+                    order.floor_divide(&per_token)?,
+                    0,
+                )?;
+                switch.forward(&rows, &take_axis(&flat, &order, 0)?, true)
+            }
+        }
+    }
+
+    /// The Metal text the kernels are built from is Python's, byte for
+    /// byte: the tile kernel's header (MLX's headers as `_mlx_headers`
+    /// assembles them, then `_LUT4_HEADER`), its body, and the FWHT32
+    /// kernel's body.
+    #[test]
+    fn the_metal_text_is_pythons() -> Result<()> {
+        let metal = &python()["metal"];
+        assert_eq!(
+            text_digest(&tile_header()?),
+            metal["tile_header"],
+            "tile header"
+        );
+        assert_eq!(
+            text_digest(TILES_SOURCE),
+            metal["tile_source"],
+            "tile source"
+        );
+        assert_eq!(
+            text_digest(LUT4_HEADER),
+            metal["lut4_header"],
+            "LUT4 header"
+        );
+        assert_eq!(
+            text_digest(FWHT32_SOURCE),
+            metal["fwht32_source"],
+            "FWHT32 source"
+        );
+        Ok(())
+    }
+
+    /// On a GPU with tensor units, every case `lut4_kernel_ref.py` recorded
+    /// gives Python's kernels' bits at every output, with Python's tile
+    /// plan and output shape: gate and up width and down's, one token,
+    /// MTP3, block-8 and 3,064 to 3,072 pairs (both plans), unsorted through
+    /// a row map and sorted without one, no signs, no rotation, groups of 64,
+    /// and f16 rows; and at the pack's shapes (256 experts, 2,048 to 512 and
+    /// 512 to 2,048), from one token to 16,384 pairs, both plans. The Metal
+    /// text is vendored, so another MLX release changes no bit of it; a
+    /// failure there means re-recording on that release, not a skip.
+    #[test]
+    fn the_kernels_match_pythons() -> Result<()> {
+        if !crate::tensor_units() {
+            eprintln!("skipped: this GPU has no tensor units");
+            return Ok(());
+        }
+        let python = python();
+        let mlx = mlx_rs::mlx_version()?;
+        let release = format!(
+            "recorded on MLX {}, run on {mlx}: on another release, re-record",
+            python["mlx"].as_str().unwrap_or("no release")
+        );
+        let file_experts = int(&python, "experts");
+        for case in python["cases"].as_array().expect("cases") {
+            let name = case["name"].as_str().unwrap_or("?");
+            let experts = experts_of(case, file_experts);
+            let [weight, scales, signs, x, indices] = draw(case, experts)?;
+            let digests = &case["digests"];
+            // The pack-sized codes and scales are digested by their head.
+            let prefix = |array: &Array| -> Result<Array> {
+                Ok(match case["digest_head"].as_i64() {
+                    Some(n) => array
+                        .flatten(None, None)?
+                        .index(..i32::try_from(n).unwrap_or(i32::MAX)),
+                    None => array.clone(),
+                })
+            };
+            for (what, array) in [
+                ("weight", &prefix(&weight)?),
+                ("scales", &prefix(&scales)?),
+                ("signs", &signs),
+                ("x", &x),
+                ("indices", &indices),
+            ] {
+                assert_eq!(
+                    digest(array)?,
+                    digests[what],
+                    "{name}: {what} drawn differently ({release})"
+                );
+            }
+            let pairs = int(case, "tokens") * TOP_K;
+            let tiling = plan(pairs, experts, false, 4, None);
+            let want_plan: Vec<i64> = case["plan"]
+                .as_array()
+                .expect("plan")
+                .iter()
+                .map(|v| v.as_i64().unwrap_or(-1))
+                .collect();
+            assert_eq!(
+                want_plan,
+                [
+                    tiling.tm,
+                    tiling.tn,
+                    tiling.rg,
+                    i32::from(tiling.db),
+                    tiling.tx
+                ]
+                .map(i64::from),
+                "{name}: plan"
+            );
+            let switch = switch_of(case, &weight, &scales, &signs)?;
+            let out = call(&switch, case, &x, &indices)?;
+            let shape: Vec<i64> = out.shape().iter().map(|&d| i64::from(d)).collect();
+            assert_eq!(serde_json::json!(shape), case["out_shape"], "{name}: shape");
+            assert_eq!(out.dtype(), x.dtype(), "{name}: dtype");
+            let bits = bits16(&out)?;
+            let bytes: Vec<u8> = bits.iter().flat_map(|b| b.to_le_bytes()).collect();
+            let head = bits
+                .iter()
+                .take(64)
+                .map(|b| format!("{b:04x}"))
+                .collect::<Vec<_>>()
+                .concat();
+            assert_eq!(head, case["out_head"], "{name}: first outputs ({release})");
+            assert_eq!(
+                format!("{:x}", Sha256::digest(&bytes)),
+                case["out_sha256"],
+                "{name}: outputs differ from Python's ({release})"
+            );
+            eprintln!("{name}: {} outputs, Python's bits", bits.len());
+        }
+        Ok(())
+    }
+
+    /// The FWHT32 kernel's output is the float32 rotation rounded once to
+    /// the rows' dtype: bf16 and f16, with signs and without, at gate and
+    /// up's width and down's.
+    #[test]
+    fn the_fwht32_kernel_rounds_the_reference_once() -> Result<()> {
+        for (width, dtype, with_signs, seed) in [
+            (2_048, Dtype::Bfloat16, true, 31),
+            (512, Dtype::Bfloat16, true, 32),
+            (2_048, Dtype::Bfloat16, false, 33),
+            (512, Dtype::Float16, true, 34),
+            (32, Dtype::Bfloat16, true, 35),
+        ] {
+            let key = random::key(seed)?;
+            let x = random::normal::<f32>(&[5, 1, width], None, None, &key)?.as_dtype(dtype)?;
+            let signs = random::randint::<_, i32>(0, 2, &[width], &random::key(seed + 100)?)?
+                .multiply(Array::from_int(2))?
+                .subtract(Array::from_int(1))?
+                .as_dtype(Dtype::Int8)?;
+            let signs = with_signs.then_some(signs);
+            let got = super::fwht32(&x, signs.as_ref())?;
+            assert_eq!(got.shape(), x.shape());
+            let want = crate::lut4::fwht32(&x, signs.as_ref())?.as_dtype(dtype)?;
+            assert_eq!(
+                bits16(&got)?,
+                bits16(&want)?,
+                "{width} {dtype:?} {with_signs}"
+            );
+        }
+        Ok(())
+    }
+
+    /// `_schedule` on skewed routes: experts 0, 2 and 5 of 6 hold 3, 2 and 1
+    /// rows, in tiles of 2.
+    #[test]
+    fn the_schedule_is_pythons_prefix_sums() -> Result<()> {
+        let indices = Array::from_slice(&[0_u32, 0, 0, 2, 2, 5], &[6]);
+        let (tile_start, row_start) = schedule(&indices, 6, 2)?;
+        assert_eq!(tile_start.dtype(), Dtype::Int32);
+        assert_eq!(row_start.dtype(), Dtype::Int32);
+        tile_start.eval()?;
+        row_start.eval()?;
+        assert_eq!(row_start.as_slice::<i32>(), [0, 3, 3, 5, 5, 5, 6]);
+        assert_eq!(tile_start.as_slice::<i32>(), [0, 2, 2, 3, 3, 3, 4]);
+        Ok(())
+    }
+
+    /// The tile kernel refuses rows it would read past: without a map, other
+    /// than one row a pair; a map not `[rows]` of `uint32`; rows not `in`
+    /// wide; indices not 1-D.
+    #[test]
+    fn the_tile_kernel_refuses_misfits() -> Result<()> {
+        use mlx_rs::ops::zeros_dtype;
+        let switch = Lut4Switch::new(
+            "t",
+            zeros_dtype(&[4, 64, 8], Dtype::Uint32)?,
+            zeros_dtype(&[4, 64, 2], Dtype::Float16)?,
+            None,
+            None,
+            0,
+        )?;
+        let tiling = plan(8, 4, false, 4, Some(40));
+        let indices = zeros_dtype(&[8], Dtype::Uint32)?;
+        let rows = |n: i32, k: i32| zeros_dtype(&[n, k], Dtype::Bfloat16);
+        for (x, map, idx) in [
+            (rows(4, 64)?, None, indices.clone()),
+            (
+                rows(4, 64)?,
+                Some(zeros_dtype(&[4], Dtype::Uint32)?),
+                indices.clone(),
+            ),
+            (
+                rows(4, 64)?,
+                Some(zeros_dtype(&[8], Dtype::Int32)?),
+                indices.clone(),
+            ),
+            (rows(8, 32)?, None, indices.clone()),
+            (rows(8, 64)?, None, zeros_dtype(&[2, 4], Dtype::Uint32)?),
+        ] {
+            let refused = super::tiles(&x, map.as_ref(), &switch, &idx, tiling);
+            assert!(
+                matches!(&refused, Err(crate::Error::Format(m)) if m.contains("lut4_lm tiles")),
+                "{:?}",
+                refused.map(|a| a.shape().to_vec())
+            );
+        }
+        Ok(())
+    }
+
+    /// The tile launch's template arguments are Python's 22, in its order.
+    #[test]
+    fn the_template_arguments_are_pythons() -> Result<()> {
+        let switch = Lut4Switch::new(
+            "t",
+            mlx_rs::ops::zeros_dtype(&[4, 64, 8], Dtype::Uint32)?,
+            mlx_rs::ops::zeros_dtype(&[4, 64, 2], Dtype::Float16)?,
+            None,
+            None,
+            32,
+        )?;
+        let args = tile_template_args(
+            Dtype::Bfloat16,
+            &switch,
+            true,
+            plan(8, 4, false, 4, Some(40)),
+        );
+        let names: Vec<&str> = args.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "T",
+                "ST",
+                "OST",
+                "GS",
+                "BITS",
+                "KD",
+                "ND",
+                "UD",
+                "UOFF",
+                "OUTC",
+                "ED",
+                "PAIR",
+                "MAPPED",
+                "LUT4",
+                "OUT_H32",
+                "HAS_OUT_SIGNS",
+                "TMF",
+                "TNF",
+                "RG",
+                "DB",
+                "TX",
+                "LT",
+            ]
+        );
+        Ok(())
+    }
+
+    /// Unsorted outputs of the first tokens of a call, pair by pair, under
+    /// both plans and in place or copied in expert order.
+    fn pairs_of(out: &Array, tokens: i32) -> Result<Vec<u16>> {
+        let n = out.shape()[out.ndim() - 1];
+        let bits = bits16(&out.reshape(&[-1, n])?)?;
+        Ok(bits[..usize::try_from(tokens * TOP_K * n).unwrap_or(0)].to_vec())
+    }
+
+    /// A pair's output does not depend on the call it is in: the first
+    /// tokens' pairs give the same bits alone (1, 4 and 9 tokens, the narrow
+    /// plan) as among 384 tokens (3,072 pairs, the wide plan), and the same
+    /// read in place through a row map as copied in expert order. The port's
+    /// row-stable mode runs the unsorted call at every width on that.
+    #[test]
+    fn a_pairs_bits_do_not_depend_on_its_call() -> Result<()> {
+        if !crate::tensor_units() {
+            eprintln!("skipped: this GPU has no tensor units");
+            return Ok(());
+        }
+        let case = serde_json::json!({
+            "seed": 4242, "inputs": 2048, "outputs": 128, "tokens": 384, "form": "token",
+        });
+        let [weight, scales, signs, x, indices] = draw(&case, 64)?;
+        let switch = switch_of(&case, &weight, &scales, &signs)?;
+        let full = call(&switch, &case, &x, &indices)?;
+        let sorted_case = serde_json::json!({ "form": "sorted" });
+        let unsort = |tokens: i32| -> Result<Array> {
+            let idx = indices.index(..tokens);
+            let sorted = call(&switch, &sorted_case, &x.index(..tokens), &idx)?;
+            let order = argsort_axis(&idx.flatten(None, None)?, 0)?;
+            Ok(take_axis(&sorted, argsort_axis(&order, 0)?, 0)?)
+        };
+        for tokens in [1, 4, 9, 383] {
+            let idx = indices.index(..tokens);
+            let alone = call(&switch, &case, &x.index(..tokens), &idx)?;
+            assert_eq!(
+                pairs_of(&alone, tokens)?,
+                pairs_of(&full, tokens)?,
+                "{tokens} unsorted"
+            );
+            assert_eq!(
+                pairs_of(&unsort(tokens)?, tokens)?,
+                pairs_of(&full, tokens)?,
+                "{tokens} sorted"
+            );
+        }
+        assert_eq!(
+            pairs_of(&unsort(384)?, 384)?,
+            pairs_of(&full, 384)?,
+            "384 sorted"
+        );
+        Ok(())
+    }
+
+    /// Half a bf16 step at `v`'s binade.
+    fn half_bf16_step(v: f64) -> f64 {
+        if v == 0.0 {
+            0.0
+        } else {
+            (v.abs().log2().floor() - 8.0).exp2()
+        }
+    }
+
+    /// The kernel's output against the format computed from the operands it
+    /// multiplies: rows rotated and rounded to bf16 (the FWHT32 kernel's
+    /// output), weights `level * scale` rounded to bf16, products summed in
+    /// float64. Each output is that sum rounded once to bf16, after float32
+    /// accumulation in the tensor units' order. That accumulation is allowed
+    /// `2^-16` of the sum of the terms' magnitudes: an empirical allowance on
+    /// this fixed draw, which the worst case over 2,048 terms (about
+    /// `2^-13`) exceeds. A wrong code, scale or row moves an output by a
+    /// term, about `2^-11` of that sum, eight times the allowance. It also meets Python's first-use canary
+    /// against the float32 reference: cosine at least 0.9995 and relative
+    /// L2 distance at most 0.03.
+    #[test]
+    fn the_kernel_rounds_its_operands_products_once() -> Result<()> {
+        if !crate::tensor_units() {
+            eprintln!("skipped: this GPU has no tensor units");
+            return Ok(());
+        }
+        let case = serde_json::json!({
+            "seed": 5151, "inputs": 2048, "outputs": 128, "tokens": 4, "form": "token",
+        });
+        let [weight, scales, signs, rows, indices] = draw(&case, 8)?;
+        let switch = switch_of(&case, &weight, &scales, &signs)?;
+        let got = host_f32(&call(&switch, &case, &rows, &indices)?)?;
+        let rotated = host_f32(&super::fwht32(&rows, Some(&signs))?)?;
+        let weights =
+            host_f32(&crate::lut4::dequantize(&weight, &scales, 32)?.as_dtype(Dtype::Bfloat16)?)?;
+        indices.eval()?;
+        let experts = indices.as_slice::<u32>().to_vec();
+        let (width, outputs) = (2_048_usize, 128_usize);
+        let mut worst: f64 = 0.0;
+        for (pair, &expert) in experts.iter().enumerate() {
+            let row = &rotated[pair / 8 * width..][..width];
+            for col in 0..outputs {
+                let expert = usize::try_from(expert).unwrap_or(0);
+                let column = &weights[(expert * outputs + col) * width..][..width];
+                let (sum, bound) = column.iter().zip(row).fold((0.0, 0.0), |(s, b), (&a, &r)| {
+                    let t = f64::from(a) * f64::from(r);
+                    (s + t, b + t.abs())
+                });
+                let slack = bound * (-16.0_f64).exp2();
+                let g = f64::from(got[pair * outputs + col]);
+                let tolerance = half_bf16_step(sum.abs() + slack) + slack;
+                assert!(
+                    (g - sum).abs() <= tolerance,
+                    "pair {pair} col {col}: {g} against {sum}"
+                );
+                worst = worst.max((g - sum).abs() / tolerance);
+            }
+        }
+        eprintln!("worst distance {worst:.3} of the tolerance");
+        let flat = indices.flatten(None, None)?;
+        let map: Vec<u32> = (0..32).map(|p| p / 8).collect();
+        let want = mlx_rs::with_device(mlx_rs::Device::cpu(), || {
+            switch.reference(&rows, &flat, Some(&Array::from_slice(&map, &[32])))
+        })?;
+        let want = host_f32(&want)?;
+        let dot: f64 = got
+            .iter()
+            .zip(&want)
+            .map(|(&g, &w)| f64::from(g) * f64::from(w))
+            .sum();
+        let norm = |v: &[f32]| v.iter().map(|&a| f64::from(a).powi(2)).sum::<f64>().sqrt();
+        let diff: f64 = got
+            .iter()
+            .zip(&want)
+            .map(|(&g, &w)| (f64::from(g) - f64::from(w)).powi(2))
+            .sum::<f64>()
+            .sqrt();
+        let (cos, rel) = (dot / (norm(&got) * norm(&want)), diff / norm(&want));
+        eprintln!("canary: cos {cos:.6}, rel L2 {rel:.5}");
+        assert!(cos >= 0.9995 && rel <= 0.03, "cos {cos} rel {rel}");
+        Ok(())
+    }
+
+    /// The forward refuses a projection whose public fields were changed
+    /// out of agreement, and, on the kernels, token rows that are not one
+    /// for every 8 routes: the kernels would read past them.
+    #[test]
+    fn the_forward_refuses_what_its_kernels_would_read_past() -> Result<()> {
+        let case = serde_json::json!({
+            "seed": 8181, "inputs": 512, "outputs": 64, "tokens": 4, "form": "token",
+        });
+        let [weight, scales, signs, x, indices] = draw(&case, 4)?;
+        let switch = switch_of(&case, &weight, &scales, &signs)?;
+        let rows = x.reshape(&[4, 1, 1, 512])?;
+        let mut regrouped = switch.clone();
+        regrouped.group_size = 64;
+        let refused = regrouped.forward(&rows, &indices, false);
+        assert!(
+            matches!(&refused, Err(crate::Error::Format(m)) if m.contains("no longer agree")),
+            "{:?}",
+            refused.map(|a| a.shape().to_vec())
+        );
+        if !crate::tensor_units() {
+            eprintln!("skipped the row check: this GPU has no tensor units");
+            return Ok(());
+        }
+        for short in [x.index(..2).reshape(&[2, 1, 1, 512])?, x.index(..0)] {
+            let refused = switch.forward(&short, &indices, false);
+            assert!(
+                matches!(&refused, Err(crate::Error::Format(m)) if m.contains("rows of x")),
+                "{:?}",
+                refused.map(|a| a.shape().to_vec())
+            );
+        }
+        Ok(())
+    }
+
+    /// Off the GPU the forward is the float32 reference, in the kernels'
+    /// shape: token rows mapped by repetition, unsorted.
+    #[test]
+    fn off_the_gpu_the_reference_serves() -> Result<()> {
+        let case = serde_json::json!({
+            "seed": 6161, "inputs": 512, "outputs": 64, "tokens": 2, "form": "token",
+        });
+        let [weight, scales, signs, x, indices] = draw(&case, 4)?;
+        let switch = switch_of(&case, &weight, &scales, &signs)?;
+        mlx_rs::with_device(mlx_rs::Device::cpu(), || -> Result<()> {
+            let got = call(&switch, &case, &x, &indices)?;
+            assert_eq!(got.shape(), [2, 8, 1, 64]);
+            let map: Vec<u32> = (0..16).map(|p| p / 8).collect();
+            let want = switch.reference(
+                &x,
+                &indices.flatten(None, None)?,
+                Some(&Array::from_slice(&map, &[16])),
+            )?;
+            assert_eq!(bits16(&got.reshape(&[16, 64])?)?, bits16(&want)?);
+            Ok(())
+        })
+    }
+
+    /// On a GPU without tensor units the forward refuses: Python's simdgroup
+    /// kernel is not ported. Run with `MTPLX_FORCE_GPU_FAMILY_FALLBACK=1` to
+    /// check it on an M5; without it, an M5 skips it.
+    #[test]
+    fn without_tensor_units_the_forward_refuses() -> Result<()> {
+        if crate::tensor_units() {
+            eprintln!("skipped: this GPU has tensor units");
+            return Ok(());
+        }
+        let case = serde_json::json!({
+            "seed": 7171, "inputs": 512, "outputs": 64, "tokens": 1, "form": "token",
+        });
+        let [weight, scales, signs, x, indices] = draw(&case, 4)?;
+        let switch = switch_of(&case, &weight, &scales, &signs)?;
+        let refused = call(&switch, &case, &x, &indices);
+        assert!(
+            matches!(&refused, Err(crate::Error::Format(m)) if m.contains("_SIMD_SOURCE")),
+            "{:?}",
+            refused.map(|a| a.shape().to_vec())
+        );
+        Ok(())
+    }
+
+    fn p(tm: i32, tn: i32, rg: i32, tx: i32) -> Plan {
+        Plan {
+            tm,
+            tn,
+            rg,
+            db: true,
+            tx,
+        }
+    }
+
+    /// Python's plan table, per expert count of 256 and 4-bit codes.
+    #[test]
+    fn plans_follow_rows_per_expert() {
+        for (rows, paired, cores, want) in [
+            (8, false, 40, p(2, 2, 2, 32)),
+            (12_280, false, 40, p(2, 2, 2, 32)),
+            (12_288, false, 40, p(2, 4, 4, 32)),
+            (16_384, false, 40, p(2, 4, 4, 32)),
+            (12_288, true, 40, p(2, 2, 3, 0)),
+            (12_280, false, 80, p(2, 2, 2, 32)),
+            (12_288, false, 80, p(2, 4, 4, 32)),
+            (12_288, true, 80, p(2, 2, 4, 32)),
+            (12_288, false, 65, p(2, 4, 4, 32)),
+            (12_288, false, 64, p(2, 4, 4, 32)),
+        ] {
+            assert_eq!(
+                plan(rows, 256, paired, 4, Some(cores)),
+                want,
+                "{rows} {paired} {cores}"
+            );
+        }
+        // 8-bit dual-die plans, which an affine call would take.
+        assert_eq!(plan(32_768, 256, true, 8, Some(80)), p(2, 4, 8, 32));
+        assert_eq!(plan(32_768, 256, false, 8, Some(80)), p(2, 4, 8, 32));
+        assert_eq!(plan(12_288, 256, false, 8, Some(80)), p(2, 2, 4, 32));
+        assert_eq!(plan(5, 0, false, 4, Some(40)), p(2, 2, 2, 32));
+    }
+
+    #[test]
+    fn plan_sizes_are_pythons() {
+        let narrow = p(2, 2, 2, 32);
+        assert_eq!(
+            (
+                narrow.tile_rows(),
+                narrow.threads(),
+                narrow.loading_threads()
+            ),
+            (64, 128, 128)
+        );
+        let wide = p(2, 4, 4, 32);
+        assert_eq!(
+            (wide.tile_rows(), wide.threads(), wide.loading_threads()),
+            (128, 128, 128)
+        );
+        let paired = p(2, 2, 3, 0);
+        assert_eq!(
+            (
+                paired.tile_rows(),
+                paired.threads(),
+                paired.loading_threads()
+            ),
+            (96, 192, 128)
+        );
+        let tall = p(2, 2, 8, 32);
+        assert_eq!((tall.threads(), tall.loading_threads()), (512, 256));
+        assert!(narrow.valid() && wide.valid() && paired.valid());
+        assert!(!p(3, 2, 2, 0).valid());
+        assert!(!p(2, 2, 17, 0).valid());
+        assert!(!p(2, 2, 2, -1).valid());
+        assert!(p(4, 2, 16, 0).valid(), "1,024 threads, the most, is valid");
+    }
+
+    #[test]
+    fn plan_switches_read_as_python_reads_them() {
+        assert_eq!(parse_plan("rg=3"), Some(p(2, 2, 3, 0)));
+        assert_eq!(parse_plan(" TM=2,TN=4,RG=3,DB=0,TX=8 "), {
+            let mut want = p(2, 4, 3, 8);
+            want.db = false;
+            Some(want)
+        });
+        assert_eq!(parse_plan("tm=0,tn=0,rg=2"), Some(p(2, 2, 2, 0)));
+        assert_eq!(parse_plan("rg=1_6"), Some(p(2, 2, 16, 0)));
+        assert_eq!(parse_plan("rg= +4 ,db=7"), Some(p(2, 2, 4, 0)));
+        for bad in [
+            "",
+            "tm=2",
+            "rg=x",
+            "rg=3,zz=1",
+            "rg",
+            "rg=17",
+            "rg=3,tm=3",
+            "rg=1__6",
+        ] {
+            assert_eq!(parse_plan(bad), None, "{bad:?}");
+        }
+        assert_eq!(python_int("-0"), Some(0));
+        assert_eq!(python_int("_1"), None);
+        assert_eq!(python_int("99999999999"), None);
+    }
+
+    #[test]
+    fn launches_are_sized_as_pythons() {
+        // 8 pairs over 256 experts on the narrow plan: one 64-row tile per
+        // expert at most, columns across x in swizzle groups of 32.
+        assert_eq!(
+            tile_launch(8, 256, 512, p(2, 2, 2, 32)),
+            Some(((32 * 128, (257 + 31) / 32 * 8, 1), (128, 1, 1)))
+        );
+        // The tx = 0 form: columns across x, one tile per grid row.
+        assert_eq!(
+            tile_launch(1_000, 16, 2_048, p(2, 2, 3, 0)),
+            Some(((32 * 192, (1_000 + 95) / 96 + 16, 1), (192, 1, 1)))
+        );
+        // Production's widest call on the wide plan: 16,384 pairs over 256
+        // experts, down's 2,048 columns.
+        assert_eq!(
+            tile_launch(16_384, 256, 2_048, p(2, 4, 4, 32)),
+            Some(((32 * 128, (384 + 31) / 32 * 32, 1), (128, 1, 1)))
+        );
+        // A forced swizzle width past `i32` launches nothing.
+        assert_eq!(tile_launch(8, 256, 512, p(4, 2, 16, 1 << 22)), None);
+        assert_eq!(tile_launch(i32::MAX, 256, 512, p(2, 2, 2, 32)), None);
+        assert_eq!(fwht32_launch(1, 2_048), (256, 256));
+        assert_eq!(fwht32_launch(1, 512), (64, 64));
+        assert_eq!(fwht32_launch(1, 32), (32, 32));
+        assert_eq!(fwht32_launch(3, 512), (192, 192));
+        assert_eq!(fwht32_launch(72, 512), (4_608, 256));
+        assert_eq!(fwht32_launch(5, 2_048), (1_280, 256));
+    }
+
+    /// The core count is the first positive `"gpu-core-count"` in `ioreg`'s
+    /// listing, as Python reads it.
+    #[test]
+    fn core_counts_read_from_the_registry() {
+        let listing = r#"+-o AGXAcceleratorG17X  <class AGXAcceleratorG17X>
+    {
+      "gpu-core-count" = 0
+      "model" = "Apple M5 Max"
+      "gpu-core-count" = 40
+      "gpu-core-count" = 80
+    }"#;
+        assert_eq!(super::core_count_in(listing), Some(40));
+        assert_eq!(super::core_count_in("\"gpu-core-count\" = -1\n"), None);
+        assert_eq!(super::core_count_in("\"core-count\" = 40\n"), None);
+        assert_eq!(super::core_count_in(""), None);
+    }
+
+    #[test]
+    fn core_counts_fall_back_by_architecture() {
+        assert_eq!(cores_by_architecture(Some("applegpu_g17s")), 40);
+        assert_eq!(cores_by_architecture(Some(" AppleGPU_G17D ")), 80);
+        assert_eq!(cores_by_architecture(Some("applegpu_g16p")), 6);
+        assert_eq!(cores_by_architecture(Some("applegpu_g15g")), 10);
+        assert_eq!(cores_by_architecture(Some("gpu")), 10);
+        assert_eq!(cores_by_architecture(None), 10);
+        assert!(super::gpu_core_count() > 0);
+    }
+}
