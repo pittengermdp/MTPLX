@@ -23,6 +23,7 @@ mod messages;
 mod responses;
 mod retrieval;
 pub mod session;
+pub mod thermal;
 
 pub use admin::{AdminFuture, NoSessionBank, SessionAdmin};
 pub use backend::{Backend, FakeBackend, Script};
@@ -71,6 +72,8 @@ pub struct AppState {
     /// Whether the engine keeps a session bank.
     banked: bool,
     sessions: Mutex<banking::Sessions>,
+    /// The fan state the thermal routes and `/health` read.
+    fans: RwLock<Arc<thermal::Fans>>,
 }
 
 impl AppState {
@@ -168,6 +171,7 @@ impl AppState {
             admin: RwLock::new(Arc::new(NoSessionBank)),
             banked,
             sessions: Mutex::new(banking::Sessions::default()),
+            fans: RwLock::new(Arc::new(thermal::Fans::from_env())),
         }))
     }
 
@@ -176,6 +180,17 @@ impl AppState {
     /// answers of a server without one.
     pub fn set_session_admin(&self, admin: Arc<dyn SessionAdmin>) {
         *self.admin.write().unwrap_or_else(PoisonError::into_inner) = admin;
+    }
+
+    /// Read and command the fans through `fans` instead of the fan state
+    /// the process environment gives (tests point it at a sandbox).
+    pub fn set_fans(&self, fans: thermal::Fans) {
+        *self.fans.write().unwrap_or_else(PoisonError::into_inner) = Arc::new(fans);
+    }
+
+    /// The fan state, taken out of the lock.
+    pub(crate) fn fans(&self) -> Arc<thermal::Fans> {
+        Arc::clone(&self.fans.read().unwrap_or_else(PoisonError::into_inner))
     }
 
     /// The session admin, taken out of the lock so an answer can wait.
@@ -249,8 +264,10 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/v1/mtplx/metrics/stream", get(info::metrics_stream))
         .route("/v1/mtplx/prefill_history", get(info::prefill_history))
         .route("/v1/mtplx/flight", get(info::flight))
-        .route("/v1/mtplx/thermal/status", get(info::thermal_status))
-        .route("/v1/mtplx/thermal/fan_mode", post(info::fan_mode))
+        .route("/v1/mtplx/thermal/status", get(thermal::status))
+        .route("/mtplx/thermal/status", get(thermal::status))
+        .route("/v1/mtplx/thermal/fan_mode", post(thermal::fan_mode))
+        .route("/mtplx/thermal/fan_mode", post(thermal::fan_mode))
         .route("/v1/mtplx/cancel/{request_id}", post(info::cancel))
         .route(
             "/v1/mtplx/settings",

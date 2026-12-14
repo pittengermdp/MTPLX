@@ -10,6 +10,7 @@ mod models;
 mod parity;
 mod settings;
 mod smode;
+mod tools;
 mod watchdog;
 
 use std::collections::BTreeSet;
@@ -155,6 +156,9 @@ enum Command {
     /// Check that requests restored from the session bank get their cold
     /// tokens, in one decoding mode.
     BankParity(bank_parity::BankParityArgs),
+    /// Fan control, and later forge and benchmarks (`src/tools/`).
+    #[command(flatten)]
+    Tools(tools::ToolsCommand),
 }
 
 /// Whether the session bank uses an SSD tier.
@@ -296,6 +300,7 @@ fn main() -> Result<ExitCode> {
         Command::Settings(args) => return settings::run(&args),
         Command::Doctor(args) => return doctor::run(&args),
         Command::BankParity(args) => bank_parity::run(&args),
+        Command::Tools(command) => return Ok(tools::run(command)),
     };
     done.map(|()| ExitCode::SUCCESS)
 }

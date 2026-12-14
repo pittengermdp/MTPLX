@@ -576,10 +576,6 @@ fn memory(state: &AppState) -> Value {
     })
 }
 
-fn fan_summary() -> Value {
-    json!({"ok": false, "fans": [], "error": "fan control is not served by the Rust port"})
-}
-
 /// `GET /health`.
 pub(crate) async fn health(State(state): State<Arc<AppState>>) -> Json<Value> {
     let engine = state.backend.status();
@@ -613,7 +609,8 @@ pub(crate) async fn health(State(state): State<Arc<AppState>>) -> Json<Value> {
     body.insert("vision".into(), json!({"enabled": false, "formats": []}));
     body.insert("anthropic_tool_search".into(), json!(true));
     body.insert("enable_thinking".into(), json!(true));
-    body.insert("fan_mode".into(), json!("default"));
+    let fans = state.fans();
+    body.insert("fan_mode".into(), json!(fans.mode().as_str()));
     body.insert("fan_boost_active".into(), json!(false));
     for key in ["chip", "machine_model", "unified_memory_bytes"] {
         body.insert(key.into(), telemetry.machine[key].clone());
@@ -629,10 +626,7 @@ pub(crate) async fn health(State(state): State<Arc<AppState>>) -> Json<Value> {
             "api_key_required": false,
         }),
     );
-    body.insert(
-        "thermal".into(),
-        json!({"max_requested": false, "max_verified": false, "actual_ramp_verified": false, "fan_summary": fan_summary()}),
-    );
+    body.insert("thermal".into(), fans.health_payload());
     body.insert(
         "thermal_pressure".into(),
         json!({"level": "unknown", "available": false}),
@@ -965,58 +959,6 @@ pub(crate) async fn flight(State(state): State<Arc<AppState>>) -> Json<Value> {
         "recent": inner.recent,
         "scheduler": state.backend.status().scheduler,
     }))
-}
-
-/// `GET /v1/mtplx/thermal/status`.
-pub(crate) async fn thermal_status() -> Json<Value> {
-    Json(json!({
-        "ok": true,
-        "detection": {
-            "available": false,
-            "selected": null,
-            "tools": [],
-            "instructions": "Fan control is not served by the MTPLX Rust port.",
-        },
-        "current_mode": "default",
-        "smart": {"active": false, "active_count": 0, "active_requests": []},
-        "thermal_status": null,
-        "fan_summary": fan_summary(),
-    }))
-}
-
-/// `POST /v1/mtplx/thermal/fan_mode`: the mode checked as Python's model
-/// checks it; only `default` (nothing to change) is honoured.
-pub(crate) async fn fan_mode(body: axum::body::Bytes) -> Response {
-    let mode = match json_body(&body).and_then(|body| {
-        let mode = body.get("mode").cloned().unwrap_or(Value::Null);
-        let Some(text) = mode.as_str() else {
-            return Err(ApiError::validation(
-                "Input should be a valid string",
-                Some("body.mode".into()),
-            ));
-        };
-        if ["default", "smart", "max", "overdrive", "auto"].contains(&text) {
-            Ok(text.to_owned())
-        } else {
-            Err(ApiError::validation(
-                "String should match pattern '^(default|smart|max|overdrive|auto)$'",
-                Some("body.mode".into()),
-            ))
-        }
-    }) {
-        Ok(mode) => mode,
-        Err(error) => return error_response(&error),
-    };
-    let verified = mode == "default";
-    Json(json!({
-        "ok": verified,
-        "verified": verified,
-        "requested_mode": mode,
-        "current_mode": "default",
-        "fan_summary": fan_summary(),
-        "result": {"supported": false, "reason": "fan control is not served by the MTPLX Rust port"},
-    }))
-    .into_response()
 }
 
 /// `POST /v1/mtplx/cancel/{request_id}`.

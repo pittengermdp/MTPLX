@@ -961,6 +961,16 @@ async fn the_rust_server_answers_like_python() {
         .map(str::to_owned);
     let state = AppState::with_backend(&pack, model_id, Arc::clone(&backend) as Arc<_>)
         .expect("the server state builds");
+    // The thermal routes read a sandbox: an empty home and PATH, and live
+    // ThermalForge forbidden, so no case reads or changes the real fans.
+    let fan_home = tempfile::tempdir().expect("a fan sandbox");
+    let fan_home_text = fan_home.path().to_string_lossy().into_owned();
+    state.set_fans(mtplx_server::thermal::Fans::from_lookup(|key| match key {
+        "HOME" => Some(fan_home_text.clone()),
+        "PATH" => Some(String::new()),
+        "MTPLX_THERMALFORGE_FORBID_LIVE" => Some("1".to_owned()),
+        _ => None,
+    }));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .expect("a port");
