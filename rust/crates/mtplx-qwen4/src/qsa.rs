@@ -1648,4 +1648,87 @@ pub(crate) mod tests {
         assert_eq!(verify.rot8.len(), stepped.rot8.len());
         Ok(())
     }
+
+    /// Per-layer timing of the rot8 lane against the eager scorer at the
+    /// indexer's real geometry (4 heads of 128, 512 blocks, ratio 4): a run
+    /// of one-token decodes and of 4- and 8-row verifies over a 4K, 8K and
+    /// 22.5K context, evaluated once a run; medians of seven
+    /// interleaved repetitions, in milliseconds a forward. Run with
+    /// `cargo test --release -p mtplx-qwen4 rot8_timing -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "timing harness, not a check"]
+    fn rot8_timing() -> Result<()> {
+        use std::time::Instant;
+        let rope = rope()?;
+        let oracle = indexer(512)?;
+        let lane = rot8_indexer(512, 512)?;
+        for context in [4_096, 8_192, 22_528] {
+            let steps = 32;
+            let hidden = bf16_normal(&[1, context + steps, 256], 41)?;
+            let qk = qk_of(&oracle, &hidden)?;
+            qk.eval()?;
+            let mut caches = [QsaCache::default(), QsaCache::default()];
+            for (arm, cache) in [&oracle, &lane].into_iter().zip(&mut caches) {
+                let mut start = 0;
+                while start < context {
+                    let rows = 2048.min(context - start);
+                    let sel = arm.select(
+                        &qk.index((.., start..start + rows)),
+                        &rope,
+                        cache,
+                        start,
+                        rows,
+                    )?;
+                    if let Selection::Mask(mask) = sel {
+                        mask.eval()?;
+                    }
+                    for array in cache.arrays() {
+                        array.eval()?;
+                    }
+                    start += rows;
+                }
+            }
+            for rows in [1, 4, 8] {
+                let mut medians = Vec::new();
+                for (name, arm, cache) in [("oracle", &oracle, 0_usize), ("rot8", &lane, 1_usize)] {
+                    medians.push((name, arm, cache, Vec::new()));
+                }
+                for _ in 0..7 {
+                    for (_, arm, cache, times) in &mut medians {
+                        let cache = &mut caches[*cache];
+                        let began = Instant::now();
+                        let mut start = context;
+                        let mut masks = Vec::new();
+                        while start + rows <= context + steps {
+                            let sel = arm.select(
+                                &qk.index((.., start..start + rows)),
+                                &rope,
+                                cache,
+                                start,
+                                rows,
+                            )?;
+                            if let Selection::Mask(mask) = sel {
+                                masks.push(mask);
+                            }
+                            start += rows;
+                        }
+                        // One evaluation for the run, as a decode graph has.
+                        let mut outputs: Vec<&Array> = masks.iter().collect();
+                        outputs.extend(cache.arrays());
+                        mtplx_mlx::mlx_rs::transforms::eval(outputs)?;
+                        let forwards = steps / rows;
+                        times.push(began.elapsed().as_secs_f64() * 1e3 / f64::from(forwards));
+                    }
+                }
+                for (name, _, _, times) in &mut medians {
+                    times.sort_by(f64::total_cmp);
+                    println!(
+                        "context {context} rows {rows} {name}: median {:.3} ms (min {:.3}, max {:.3})",
+                        times[3], times[0], times[6]
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
 }

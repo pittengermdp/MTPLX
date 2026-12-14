@@ -1129,4 +1129,73 @@ mod tests {
         assert_eq!(mirror.len(), 650);
         Ok(())
     }
+
+    /// The scorer alone against the eager scorer's ops (float32 GEMM over
+    /// the transposed mirror, relu, head sum, scale, mask, tie-break) at the
+    /// indexer's geometry: 200 scorings in one evaluation, medians of seven,
+    /// microseconds a scoring. Run with `cargo test --release -p mtplx-qwen4
+    /// rot8_scorer_timing -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "timing harness, not a check"]
+    fn rot8_scorer_timing() -> Result<()> {
+        use std::time::Instant;
+
+        use mtplx_mlx::mlx_rs::ops::indexing::IndexOp;
+        use mtplx_mlx::mlx_rs::ops::{lt, matmul, maximum, sum_axis};
+        for blocks in [1_024, 2_048, 5_632, 16_384] {
+            let pooled = normal(&[1, blocks, 128], 51, Dtype::Bfloat16)?;
+            let mut mirror = Mirror::new();
+            mirror.sync(&pooled, blocks)?;
+            let transposed = pooled
+                .as_dtype(Dtype::Float32)?
+                .swap_axes(1, 2)?
+                .expand_dims(1)?;
+            transposed.eval()?;
+            for rows in [1, 4, 8, 16] {
+                let q = normal(&[1, rows, 4, 128], 52, Dtype::Bfloat16)?;
+                q.eval()?;
+                let start = blocks * 4 - rows;
+                let settings = Settings {
+                    int8_dot: tensor_units(),
+                    min_blocks: 512,
+                };
+                let eager = || -> Result<Array> {
+                    let scores = matmul(&q.as_dtype(Dtype::Float32)?, &transposed)?;
+                    let scores = sum_axis(&maximum(&scores, Array::from_f32(0.0))?, 2, false)?
+                        .divide(Array::from_f32(11.313_708))?
+                        .index(0);
+                    let blk = arange::<_, i32>(0, blocks, 1)?.expand_dims(0)?;
+                    let visible: Vec<i32> = (start..start + rows).map(|p| (p + 1) / 4).collect();
+                    let valid = lt(&blk, Array::from_slice(&visible, &[rows, 1]))?;
+                    let masked = select(&valid, &scores, Array::from_f32(f32::NEG_INFINITY))?;
+                    Ok(masked.subtract(
+                        blk.as_dtype(Dtype::Float32)?
+                            .multiply(Array::from_f32(1e-12))?,
+                    )?)
+                };
+                let lane = || mirror.score(&q, start, 4, settings);
+                let mut times = [Vec::new(), Vec::new()];
+                for _ in 0..7 {
+                    for (arm, slot) in times.iter_mut().enumerate() {
+                        let began = Instant::now();
+                        let mut total = Array::from_f32(0.0);
+                        for _ in 0..200 {
+                            let scores = if arm == 0 { eager()? } else { lane()? };
+                            total = total.add(scores.index((.., 0..1)).sum(None)?)?;
+                        }
+                        total.eval()?;
+                        slot.push(began.elapsed().as_secs_f64() * 1e6 / 200.0);
+                    }
+                }
+                for (name, slot) in ["eager", "rot8"].iter().zip(&mut times) {
+                    slot.sort_by(f64::total_cmp);
+                    println!(
+                        "blocks {blocks} rows {rows} {name}: median {:.1} us (min {:.1})",
+                        slot[3], slot[0]
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
 }
