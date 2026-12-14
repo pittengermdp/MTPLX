@@ -17,6 +17,7 @@ use serde_json::{Map, Number, Value};
 
 use crate::Config;
 use crate::probe::base_name;
+use crate::py_truthy as truthy;
 
 /// One audit record's fields, as Python's `append_thermal_control_log` takes
 /// them.
@@ -240,18 +241,6 @@ pub fn command_uses_sudo(command: &Value) -> bool {
         .and_then(|items| items.first())
         .and_then(Value::as_str)
         .is_some_and(|head| base_name(head) == "sudo")
-}
-
-/// Python truthiness of a JSON value: `true`, non-zero numbers, non-empty
-/// strings, arrays and objects are truthy.
-fn truthy(value: &Value) -> bool {
-    match value {
-        Value::Null => false,
-        Value::Bool(flag) => *flag,
-        Value::Number(number) => number.as_f64().is_some_and(|raw| raw != 0.0),
-        Value::String(text) => !text.is_empty(),
-        Value::Array(_) | Value::Object(_) => true,
-    }
 }
 
 /// Python's `_attempt_rc`: an object's integer `returncode` (JSON booleans do

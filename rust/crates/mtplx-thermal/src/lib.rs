@@ -12,6 +12,7 @@
 
 pub mod audit;
 pub mod probe;
+pub mod socket;
 
 pub use audit::{AuditEntry, FencePredicate};
 pub use probe::{FORBID_LIVE_ENV, forbidden_receipt, is_live_binary_command, run_probe};
@@ -45,6 +46,81 @@ pub fn env_falsy(raw: &str) -> bool {
         raw.trim().to_lowercase().as_str(),
         "0" | "false" | "no" | "off"
     )
+}
+
+/// Python truthiness of a JSON value: `null`, `false`, zero, and empty
+/// strings, arrays and objects are false.
+pub(crate) fn py_truthy(value: &Value) -> bool {
+    match value {
+        Value::Null => false,
+        Value::Bool(flag) => *flag,
+        Value::Number(number) => number.as_f64().is_some_and(|raw| raw != 0.0),
+        Value::String(text) => !text.is_empty(),
+        Value::Array(items) => !items.is_empty(),
+        Value::Object(map) => !map.is_empty(),
+    }
+}
+
+/// Python's `str()` of a JSON value: a string as it is, `True`, `False`,
+/// `None`, a number as JSON writes it, and a container as its `repr`.
+pub(crate) fn py_str(value: &Value) -> String {
+    match value {
+        Value::String(text) => text.clone(),
+        other => py_repr(other),
+    }
+}
+
+/// Python's `repr()` of a JSON value (strings single-quoted unless they hold
+/// a single quote and no double quote; backslash, the quote, newline,
+/// carriage return and tab escaped).
+pub(crate) fn py_repr(value: &Value) -> String {
+    match value {
+        Value::Null => "None".to_owned(),
+        Value::Bool(true) => "True".to_owned(),
+        Value::Bool(false) => "False".to_owned(),
+        Value::Number(number) => number.to_string(),
+        Value::String(text) => {
+            let quote = if text.contains('\'') && !text.contains('"') {
+                '"'
+            } else {
+                '\''
+            };
+            let mut out = String::with_capacity(text.len() + 2);
+            out.push(quote);
+            for c in text.chars() {
+                match c {
+                    '\\' => out.push_str("\\\\"),
+                    '\n' => out.push_str("\\n"),
+                    '\r' => out.push_str("\\r"),
+                    '\t' => out.push_str("\\t"),
+                    c if c == quote => {
+                        out.push('\\');
+                        out.push(c);
+                    }
+                    c => out.push(c),
+                }
+            }
+            out.push(quote);
+            out
+        }
+        Value::Array(items) => {
+            let parts: Vec<String> = items.iter().map(py_repr).collect();
+            format!("[{}]", parts.join(", "))
+        }
+        Value::Object(map) => {
+            let parts: Vec<String> = map
+                .iter()
+                .map(|(key, item)| {
+                    format!(
+                        "{}: {}",
+                        py_repr(&Value::String(key.clone())),
+                        py_repr(item)
+                    )
+                })
+                .collect();
+            format!("{{{}}}", parts.join(", "))
+        }
+    }
 }
 
 /// The environment the whole crate reads, collected once: Python's scattered
