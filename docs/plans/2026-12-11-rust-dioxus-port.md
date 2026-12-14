@@ -2900,7 +2900,7 @@ Errors use Python's body, `{"error": {"message", "type", "code", "param"}}`, wit
 | `mtplx-rs doctor [--url \| --host --port] [--json]` | A subset of `build_diagnostic_checks`: the chip (arm64), macOS (14 or later), memory (total and reclaimable), free disk at the model root (a warning under 50 GiB), the server's `/health`, `powermetrics` and `smc`. Exits 1 on a failed check; `--json` exits 0 as in Python. Not yet: the model-cache, port, low-power, thermal-pressure and last-failed-start checks |
 | `mtplx-rs serve --pack <dir, catalog name, repo or URL> [--model-dir]` | `--pack` resolves through `mtplx_models::resolve::resolve_pack`, so a pulled model serves by name. With `MTPLX_APP_PARENT_PID` set (the app sets it to its own pid), the server stops within a second or two of that process going away, as Python's watchdog does (`ps -o stat=`, a zombie counts as gone). Not yet: `--api-key`/`--api-key-file` and the localhost rule |
 | `mtplx-rs encode --pack P --request R` | Prints a chat request's prompt ids. The contract recorder uses it |
-| `mtplx-rs max --on\|--max\|--off\|--status [--json] [--dry-run]` | Phase 7 (section 5g): Python's `mtplx max`, with its output lines, its sorted `--json` and its exit codes. `--status` first restores fans a dead max session left pinned. Not yet: `--install`, `--grant-sudo`, `--revoke-sudo` and `--no-daemon` |
+| `mtplx-rs max --on\|--max\|--off\|--status\|--install\|--grant-sudo\|--revoke-sudo [--no-daemon] [--json] [--dry-run]` (alias `mtplx-rs fan`) | Phase 7 (section 5g): Python's `mtplx max`, with its output lines, its sorted `--json` and its exit codes. `--status` first restores fans a dead max session left pinned. `--install` installs ThermalForge with the passwordless sudoers rule for that binary; `--grant-sudo` and `--revoke-sudo` install and remove the rule alone |
 
 ### App
 
@@ -3277,6 +3277,33 @@ Overdrive (`mtplx/overdrive.py`):
   building one recovers an orphaned `pmset` journal, and states built only for a
   test must not.
 
+The installers (`sudoers`, `install`; Python's `thermal.py` 1573-1910 and
+4688-5081), behind `mtplx-rs max` (or `mtplx-rs fan`):
+- `--grant-sudo` writes `/etc/sudoers.d/mtplx-thermalforge`, a passwordless rule for
+  exactly one ThermalForge binary.
+  - The rule line is validated and escaped as Python does it. `visudo` checks it
+    before any privilege is asked for.
+  - A privileged script, byte for byte Python's, installs it atomically, through
+    `sudo` or, when `sudo` cannot ask for a password, macOS's
+    `security execute-with-privileges` dialog.
+- `--revoke-sudo` removes the rule through `sudo`.
+- `--install` copies the app-bundled helper when there is one. Otherwise it builds
+  ThermalForge from source into `~/.mtplx/bin`, or installs it with Homebrew.
+  - It then installs the rule and runs a live check.
+  - `--no-daemon` skips the Homebrew daemon.
+  - `git`, `swift`, `brew` and `sudo` share the terminal, so their progress and
+    any password prompt appear as they run.
+- `probe::run_streaming` is Python's `_run_streaming`.
+
+Where the installers differ from Python:
+- Python's captured (`streaming=False`) source build passes `cwd=` to `_run_probe`
+  and raises `TypeError`. The port runs the build in the directory.
+- Directory and temporary-file errors become failure results instead of
+  exceptions.
+- `~user` in `MTPLX_BUNDLED_THERMALFORGE` is not expanded; only `~` and `~/` are.
+- The copy keeps mode and times but not flags or extended attributes.
+- The bundled helper's check reads its execute bits rather than `os.access`.
+
 Where the port differs from Python:
 - The governor's own atexit and signal hooks are not registered; the server stops
   it explicitly.
@@ -3285,8 +3312,16 @@ Where the port differs from Python:
 - The Rust engine does not read the pacing delay yet. Pacing is off by default.
 
 Checks:
-- The smart, route and lifecycle scenarios join the thermal recorder: 308 calls are
-  compared, none mismatched.
+- The smart, route, lifecycle and installer scenarios join the thermal recorder:
+  445 calls are compared, none mismatched.
+- The 45 `install-*` scenarios run Python's installers against stub `sudo`,
+  `visudo`, `security`, `git`, `swift` and `brew`, with a `PATH` and a sudoers path
+  inside the sandbox. A guard stops the recording if any program or working
+  directory falls outside it.
+- What cannot be recorded safely is unit-tested instead:
+  - the password-database fallback for the user name;
+  - `visudo` or `security` found only at its absolute path;
+  - a `sudo` timeout.
 - `rust/tools/contract/governor/record.py` drives Python's governor and
   `PowerModeController` over fake hardware, with every program spawn refused and
   `pmset` answered in-process. It records 33 scenarios.

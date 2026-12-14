@@ -137,7 +137,7 @@ plus `index.json`. Each fixture records:
 Paths under the temporary directory are written `$T`, timestamps `$TS`, and the max
 marker's token and start time `$TOKEN` and `$STARTED`.
 
-Three groups of scenarios carry state over several calls:
+Four groups of scenarios carry state over several calls or need more stubs:
 
 - The max-fan lifecycle (`owner-lease*`, `handoff*`, `owned-by`, `hooks-*`,
   `session-*`, `sidecar-*`) covers the marker's overdrive lease and reload handoff,
@@ -157,6 +157,16 @@ Three groups of scenarios carry state over several calls:
   report's boost flag. The Rust side is `mtplx_thermal::FanModes`, which the
   server's route calls. The Overdrive branches are tested in
   `mtplx-thermal/tests/overdrive_route.rs` instead (see the next section).
+- The installers (`install-*`) run the sudoers rule, `--grant-sudo`,
+  `--revoke-sudo` and `--install` against the stubs `visudo`, `security`, `git`,
+  `swift` and `brew`. `stub/sudo` answers from `sudo-NAME.rc` when that file
+  exists.
+  - `PATH` holds only sandbox directories, with links to `cat`, `cp`, `sed` and
+    the other tools the installers call.
+  - The sudoers fragment, the temporary directory and `/usr/bin/security` all
+    point into the sandbox.
+  - A guard on `subprocess.run` stops the recording if a program or working
+    directory falls outside the sandbox.
 
 `thermal/fixtures/pure.json` holds the pure cases: fan-mode names, and Smart's step
 policy (the level for each temperature, the rpm of each level, the initial status).
