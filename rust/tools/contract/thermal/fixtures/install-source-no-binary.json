@@ -1,0 +1,179 @@
+{
+ "name": "install-source-no-binary",
+ "note": "",
+ "setup": {
+  "cli": false,
+  "files": {
+   "status.json": {
+    "fans": [
+     {
+      "actual_rpm": 2315,
+      "index": 0,
+      "max_rpm": 5349,
+      "min_rpm": 1350,
+      "mode": "auto",
+      "target_rpm": 2317
+     },
+     {
+      "actual_rpm": 2290,
+      "index": 1,
+      "max_rpm": 5349,
+      "min_rpm": 1350,
+      "mode": "auto",
+      "target_rpm": 2317
+     }
+    ],
+    "temperatures": {
+     "TCMb": 71,
+     "TCMz": 74.5,
+     "Tp01": 80,
+     "TG0p": 66
+    }
+   },
+   "after-max.json": {
+    "fans": [
+     {
+      "actual_rpm": 2400,
+      "index": 0,
+      "max_rpm": 5349,
+      "min_rpm": 1350,
+      "mode": "manual",
+      "target_rpm": 5349
+     },
+     {
+      "actual_rpm": 2380,
+      "index": 1,
+      "max_rpm": 5349,
+      "min_rpm": 1350,
+      "mode": "manual",
+      "target_rpm": 5349
+     }
+    ],
+    "temperatures": {
+     "TCMb": 71,
+     "TCMz": 74.5,
+     "Tp01": 80,
+     "TG0p": 66
+    }
+   },
+   "after-auto.json": {
+    "fans": [
+     {
+      "actual_rpm": 2315,
+      "index": 0,
+      "max_rpm": 5349,
+      "min_rpm": 1350,
+      "mode": "auto",
+      "target_rpm": 2317
+     },
+     {
+      "actual_rpm": 2290,
+      "index": 1,
+      "max_rpm": 5349,
+      "min_rpm": 1350,
+      "mode": "auto",
+      "target_rpm": 2317
+     }
+    ],
+    "temperatures": {
+     "TCMb": 71,
+     "TCMz": 74.5,
+     "Tp01": 80,
+     "TG0p": 66
+    }
+   },
+   "sudo-sh.rc": "0",
+   "swift-build.dest": ""
+  },
+  "sudo": "deny",
+  "env": {
+   "PATH": "$T/bin:$T/tools:$T/sysbin",
+   "TMPDIR": "$T/tmp",
+   "USER": "tester"
+  },
+  "hold_lock": false,
+  "marker": null,
+  "daemon": null
+ },
+ "calls": [
+  {
+   "fn": "install_prepare",
+   "args": {},
+   "result": {
+    "isolated": true
+   },
+   "stub_calls": [],
+   "audit_log": [],
+   "frames": [],
+   "elapsed_s": 0.0
+  },
+  {
+   "fn": "install_thermal_control",
+   "args": {
+    "method": "auto",
+    "install_daemon": true,
+    "streaming": true,
+    "tty": false
+   },
+   "result": {
+    "ok": false,
+    "step": "post_build_locate",
+    "message": "swift build reported success but no thermalforge binary was produced. Re-run `mtplx max --install` after deleting $T/home/.mtplx/build/ThermalForge.",
+    "steps": [
+     {
+      "command": [
+       "$T/tools/git",
+       "clone",
+       "--depth",
+       "1",
+       "https://github.com/ProducerGuy/ThermalForge.git",
+       "$T/home/.mtplx/build/ThermalForge"
+      ],
+      "returncode": 0,
+      "ok": true,
+      "step": "git_clone"
+     },
+     {
+      "command": [
+       "$T/tools/swift",
+       "build",
+       "-c",
+       "release"
+      ],
+      "returncode": 0,
+      "ok": true,
+      "step": "swift_build"
+     }
+    ],
+    "detection": {
+     "available": false,
+     "selected": null,
+     "tools": [],
+     "instructions": "Run `mtplx max --install` to install ThermalForge automatically, or install TG Pro manually if you prefer. MTPLX will continue without fan control when --max is requested and no supported tool is present.",
+     "clock_anchor_enabled": false,
+     "clock_anchor_policy": "explicit experimental only; never used for product claims"
+    }
+   },
+   "stub_calls": [
+    "git clone --depth 1 https://github.com/ProducerGuy/ThermalForge.git $T/home/.mtplx/build/ThermalForge",
+    "swift build -c release (in $T/home/.mtplx/build/ThermalForge)"
+   ],
+   "audit_log": [],
+   "frames": [],
+   "elapsed_s": 0.16
+  },
+  {
+   "fn": "install_tree",
+   "args": {},
+   "result": [
+    "$T/home/.mtplx/bin/stub-state-dir",
+    "$T/home/.mtplx/build/ThermalForge/",
+    "$T/home/.mtplx/build/ThermalForge/.git/"
+   ],
+   "stub_calls": [],
+   "audit_log": [],
+   "frames": [],
+   "elapsed_s": 0.0
+  }
+ ]
+}

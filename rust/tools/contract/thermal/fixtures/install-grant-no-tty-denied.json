@@ -1,0 +1,172 @@
+{
+ "name": "install-grant-no-tty-denied",
+ "note": "",
+ "setup": {
+  "cli": true,
+  "files": {
+   "security.rc": "1",
+   "security.err": "User canceled.\n"
+  },
+  "sudo": "deny",
+  "env": {
+   "PATH": "$T/bin:$T/tools:$T/sysbin",
+   "TMPDIR": "$T/tmp",
+   "USER": "tester"
+  },
+  "hold_lock": false,
+  "marker": null,
+  "daemon": null
+ },
+ "calls": [
+  {
+   "fn": "install_prepare",
+   "args": {},
+   "result": {
+    "isolated": true
+   },
+   "stub_calls": [],
+   "audit_log": [],
+   "frames": [],
+   "elapsed_s": 0.0
+  },
+  {
+   "fn": "install_passwordless_sudoers_rule",
+   "args": {
+    "tty": false
+   },
+   "result": {
+    "ok": false,
+    "step": "sudo_install",
+    "binary_path": "$T/home/.mtplx/bin/thermalforge",
+    "message": "Could not write $T/sudoers.d/mtplx-thermalforge. sudo said: sudo: a password is required. macOS admin authorization failed: User canceled. Run `mtplx max --grant-sudo` in a terminal to enter your password.",
+    "steps": [
+     {
+      "command": [
+       "$T/tools/visudo",
+       "-c",
+       "-f",
+       "$T/tmp/mtplx-sudoers-$RANDOM.check"
+      ],
+      "returncode": 0,
+      "stdout": "$T/tmp/mtplx-sudoers-$RANDOM.check: parsed OK",
+      "stderr": "",
+      "ok": true,
+      "step": "visudo_check"
+     },
+     {
+      "ok": false,
+      "step": "sudo_install",
+      "command": [
+       "sudo",
+       "-n",
+       "/bin/sh",
+       "-c",
+       "..."
+      ],
+      "returncode": 1,
+      "stdout": "",
+      "stderr": "sudo: a password is required"
+     },
+     {
+      "ok": false,
+      "step": "security_execute_with_privileges",
+      "command": [
+       "$T/tools/security",
+       "execute-with-privileges",
+       "/bin/sh",
+       "-c",
+       "..."
+      ],
+      "returncode": 1,
+      "stdout": "",
+      "stderr": "User canceled.",
+      "message": "macOS admin authorization failed: User canceled."
+     }
+    ]
+   },
+   "stub_calls": [
+    "visudo -c -f $T/tmp/mtplx-sudoers-$RANDOM.check",
+    "visudo read: tester ALL=(root) NOPASSWD: $T/home/.mtplx/bin/thermalforge",
+    "sudo -n /bin/sh -c ",
+    "set -eu",
+    "sudoers_file=\"$1\"",
+    "rule_line=\"$2\"",
+    "binary_path=\"$3\"",
+    "",
+    "case \"$sudoers_file\" in",
+    "  /etc/sudoers.d/*) ;;",
+    "  *) echo \"refusing to write outside /etc/sudoers.d\" >&2; exit 64 ;;",
+    "esac",
+    "",
+    "case \"$binary_path\" in",
+    "  /*) ;;",
+    "  *) echo \"thermalforge path must be absolute\" >&2; exit 64 ;;",
+    "esac",
+    "",
+    "if [ ! -x \"$binary_path\" ]; then",
+    "  echo \"thermalforge binary is not executable: $binary_path\" >&2",
+    "  exit 65",
+    "fi",
+    "",
+    "tmp_file=\"${sudoers_file}.tmp.$$\"",
+    "trap 'rm -f \"$tmp_file\"' EXIT",
+    "",
+    "umask 077",
+    "printf '%s\\n' \"$rule_line\" > \"$tmp_file\"",
+    "chown root:wheel \"$tmp_file\"",
+    "chmod 440 \"$tmp_file\"",
+    "/usr/sbin/visudo -c -f \"$tmp_file\" >/dev/null",
+    "mv \"$tmp_file\" \"$sudoers_file\"",
+    "trap - EXIT",
+    " sh $T/sudoers.d/mtplx-thermalforge tester ALL=(root) NOPASSWD: $T/home/.mtplx/bin/thermalforge $T/home/.mtplx/bin/thermalforge",
+    "security execute-with-privileges /bin/sh -c ",
+    "set -eu",
+    "sudoers_file=\"$1\"",
+    "rule_line=\"$2\"",
+    "binary_path=\"$3\"",
+    "",
+    "case \"$sudoers_file\" in",
+    "  /etc/sudoers.d/*) ;;",
+    "  *) echo \"refusing to write outside /etc/sudoers.d\" >&2; exit 64 ;;",
+    "esac",
+    "",
+    "case \"$binary_path\" in",
+    "  /*) ;;",
+    "  *) echo \"thermalforge path must be absolute\" >&2; exit 64 ;;",
+    "esac",
+    "",
+    "if [ ! -x \"$binary_path\" ]; then",
+    "  echo \"thermalforge binary is not executable: $binary_path\" >&2",
+    "  exit 65",
+    "fi",
+    "",
+    "tmp_file=\"${sudoers_file}.tmp.$$\"",
+    "trap 'rm -f \"$tmp_file\"' EXIT",
+    "",
+    "umask 077",
+    "printf '%s\\n' \"$rule_line\" > \"$tmp_file\"",
+    "chown root:wheel \"$tmp_file\"",
+    "chmod 440 \"$tmp_file\"",
+    "/usr/sbin/visudo -c -f \"$tmp_file\" >/dev/null",
+    "mv \"$tmp_file\" \"$sudoers_file\"",
+    "trap - EXIT",
+    " sh $T/sudoers.d/mtplx-thermalforge tester ALL=(root) NOPASSWD: $T/home/.mtplx/bin/thermalforge $T/home/.mtplx/bin/thermalforge"
+   ],
+   "audit_log": [],
+   "frames": [],
+   "elapsed_s": 0.11
+  },
+  {
+   "fn": "install_tree",
+   "args": {},
+   "result": [
+    "$T/home/.mtplx/bin/stub-state-dir",
+    "$T/home/.mtplx/bin/thermalforge"
+   ],
+   "stub_calls": [],
+   "audit_log": [],
+   "frames": [],
+   "elapsed_s": 0.0
+  }
+ ]
+}

@@ -1,0 +1,232 @@
+{
+ "name": "install-bundled-forbidden",
+ "note": "",
+ "setup": {
+  "cli": false,
+  "files": {
+   "status.json": {
+    "fans": [
+     {
+      "actual_rpm": 2315,
+      "index": 0,
+      "max_rpm": 5349,
+      "min_rpm": 1350,
+      "mode": "auto",
+      "target_rpm": 2317
+     },
+     {
+      "actual_rpm": 2290,
+      "index": 1,
+      "max_rpm": 5349,
+      "min_rpm": 1350,
+      "mode": "auto",
+      "target_rpm": 2317
+     }
+    ],
+    "temperatures": {
+     "TCMb": 71,
+     "TCMz": 74.5,
+     "Tp01": 80,
+     "TG0p": 66
+    }
+   },
+   "after-max.json": {
+    "fans": [
+     {
+      "actual_rpm": 2400,
+      "index": 0,
+      "max_rpm": 5349,
+      "min_rpm": 1350,
+      "mode": "manual",
+      "target_rpm": 5349
+     },
+     {
+      "actual_rpm": 2380,
+      "index": 1,
+      "max_rpm": 5349,
+      "min_rpm": 1350,
+      "mode": "manual",
+      "target_rpm": 5349
+     }
+    ],
+    "temperatures": {
+     "TCMb": 71,
+     "TCMz": 74.5,
+     "Tp01": 80,
+     "TG0p": 66
+    }
+   },
+   "after-auto.json": {
+    "fans": [
+     {
+      "actual_rpm": 2315,
+      "index": 0,
+      "max_rpm": 5349,
+      "min_rpm": 1350,
+      "mode": "auto",
+      "target_rpm": 2317
+     },
+     {
+      "actual_rpm": 2290,
+      "index": 1,
+      "max_rpm": 5349,
+      "min_rpm": 1350,
+      "mode": "auto",
+      "target_rpm": 2317
+     }
+    ],
+    "temperatures": {
+     "TCMb": 71,
+     "TCMz": 74.5,
+     "Tp01": 80,
+     "TG0p": 66
+    }
+   },
+   "sudo-sh.rc": "0"
+  },
+  "sudo": "deny",
+  "env": {
+   "PATH": "$T/bin:$T/tools:$T/sysbin",
+   "TMPDIR": "$T/tmp",
+   "USER": "tester",
+   "MTPLX_BUNDLED_THERMALFORGE": "$T/payload/thermalforge",
+   "MTPLX_THERMALFORGE_FORBID_LIVE": "1"
+  },
+  "hold_lock": false,
+  "marker": null,
+  "daemon": null
+ },
+ "calls": [
+  {
+   "fn": "install_prepare",
+   "args": {},
+   "result": {
+    "isolated": true
+   },
+   "stub_calls": [],
+   "audit_log": [],
+   "frames": [],
+   "elapsed_s": 0.0
+  },
+  {
+   "fn": "install_thermal_control",
+   "args": {
+    "method": "auto",
+    "install_daemon": true,
+    "streaming": true,
+    "tty": false
+   },
+   "result": {
+    "ok": false,
+    "method": "bundled",
+    "message": "ThermalForge copied from the MTPLX app bundle at $T/home/.mtplx/bin/thermalforge, but passwordless sudo could not be configured. Re-run `mtplx max --grant-sudo` after fixing the cause: Could not write $T/sudoers.d/mtplx-thermalforge. Refused live ThermalForge control: MTPLX_THERMALFORGE_FORBID_LIVE is set. Run `mtplx max --grant-sudo` in a terminal to enter your password.",
+    "steps": [
+     {
+      "step": "copy_bundled_to_mtplx_bin",
+      "ok": true,
+      "src": "$T/payload/thermalforge",
+      "dst": "$T/home/.mtplx/bin/thermalforge"
+     },
+     {
+      "ok": false,
+      "step": "passwordless_sudoers",
+      "binary_path": "$T/home/.mtplx/bin/thermalforge",
+      "message": "Could not write $T/sudoers.d/mtplx-thermalforge. Refused live ThermalForge control: MTPLX_THERMALFORGE_FORBID_LIVE is set. Run `mtplx max --grant-sudo` in a terminal to enter your password.",
+      "steps": [
+       {
+        "command": [
+         "$T/tools/visudo",
+         "-c",
+         "-f",
+         "$T/tmp/mtplx-sudoers-$RANDOM.check"
+        ],
+        "returncode": 0,
+        "stdout": "$T/tmp/mtplx-sudoers-$RANDOM.check: parsed OK",
+        "stderr": "",
+        "ok": true,
+        "step": "visudo_check"
+       },
+       {
+        "ok": false,
+        "forbidden": true,
+        "reason": "thermalforge_forbid_live",
+        "message": "Refused live ThermalForge control: MTPLX_THERMALFORGE_FORBID_LIVE is set.",
+        "step": "sudo_install"
+       },
+       {
+        "ok": false,
+        "forbidden": true,
+        "reason": "thermalforge_forbid_live",
+        "message": "Refused live ThermalForge control: MTPLX_THERMALFORGE_FORBID_LIVE is set.",
+        "step": "security_execute_with_privileges"
+       }
+      ]
+     }
+    ],
+    "detection": {
+     "available": true,
+     "selected": {
+      "kind": "thermalforge",
+      "path": "$T/home/.mtplx/bin/thermalforge",
+      "supports_max_hold": true,
+      "version": {
+       "ok": false,
+       "forbidden": true,
+       "reason": "thermalforge_forbid_live",
+       "message": "Refused live ThermalForge control: MTPLX_THERMALFORGE_FORBID_LIVE is set.",
+       "command": [
+        "$T/home/.mtplx/bin/thermalforge",
+        "--help"
+       ],
+       "returncode": null,
+       "stdout": "",
+       "stderr": "blocked by MTPLX_THERMALFORGE_FORBID_LIVE"
+      }
+     },
+     "tools": [
+      {
+       "kind": "thermalforge",
+       "path": "$T/home/.mtplx/bin/thermalforge",
+       "supports_max_hold": true,
+       "version": {
+        "ok": false,
+        "forbidden": true,
+        "reason": "thermalforge_forbid_live",
+        "message": "Refused live ThermalForge control: MTPLX_THERMALFORGE_FORBID_LIVE is set.",
+        "command": [
+         "$T/home/.mtplx/bin/thermalforge",
+         "--help"
+        ],
+        "returncode": null,
+        "stdout": "",
+        "stderr": "blocked by MTPLX_THERMALFORGE_FORBID_LIVE"
+       }
+      }
+     ],
+     "instructions": "Install ThermalForge and ensure the thermalforge CLI is on PATH.",
+     "clock_anchor_enabled": false,
+     "clock_anchor_policy": "explicit experimental only; never used for product claims"
+    }
+   },
+   "stub_calls": [
+    "visudo -c -f $T/tmp/mtplx-sudoers-$RANDOM.check",
+    "visudo read: tester ALL=(root) NOPASSWD: $T/home/.mtplx/bin/thermalforge"
+   ],
+   "audit_log": [],
+   "frames": [],
+   "elapsed_s": 0.05
+  },
+  {
+   "fn": "install_tree",
+   "args": {},
+   "result": [
+    "$T/home/.mtplx/bin/stub-state-dir",
+    "$T/home/.mtplx/bin/thermalforge"
+   ],
+   "stub_calls": [],
+   "audit_log": [],
+   "frames": [],
+   "elapsed_s": 0.0
+  }
+ ]
+}

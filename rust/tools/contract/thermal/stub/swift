@@ -1,0 +1,33 @@
+#!/bin/sh
+# Test stand-in for swift. It never compiles anything:
+#   build ...   exits swift-build.rc (swift-build.err to stderr; 0 when
+#               missing); on 0 it copies the sandbox's payload/thermalforge
+#               to .build/release/thermalforge under the working directory,
+#               or to the relative path swift-build.dest holds (an empty
+#               swift-build.dest copies nothing).
+# It refuses (exit 70) to run outside the sandbox, the directory holding the
+# stub's own directory. Every call is appended to calls.log with the working
+# directory.
+here=$(cd "$(dirname "$0")" && pwd)
+root=$(dirname "$here")
+state=$(cat "$here/stub-state-dir")
+cwd=$(pwd -P)
+printf 'swift %s (in %s)\n' "$*" "$cwd" >> "$state/calls.log"
+case "$cwd" in
+    "$root"/*) ;;
+    *) echo "stub swift: refusing to build outside $root: $cwd" >&2; exit 70 ;;
+esac
+if [ "${1:-}" != build ]; then
+    echo "stub swift: unsupported: $*" >&2
+    exit 64
+fi
+rc=0
+[ -f "$state/swift-build.rc" ] && rc=$(cat "$state/swift-build.rc")
+[ -f "$state/swift-build.err" ] && cat "$state/swift-build.err" >&2
+dest=.build/release/thermalforge
+[ -f "$state/swift-build.dest" ] && dest=$(cat "$state/swift-build.dest")
+if [ "$rc" = 0 ] && [ -n "$dest" ]; then
+    mkdir -p "$(dirname "$dest")"
+    cp "$root/payload/thermalforge" "$dest"
+fi
+exit "$rc"

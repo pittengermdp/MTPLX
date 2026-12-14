@@ -1,0 +1,163 @@
+{
+ "name": "install-homebrew-not-on-path",
+ "note": "brew's bin is not on PATH",
+ "setup": {
+  "cli": false,
+  "files": {
+   "status.json": {
+    "fans": [
+     {
+      "actual_rpm": 2315,
+      "index": 0,
+      "max_rpm": 5349,
+      "min_rpm": 1350,
+      "mode": "auto",
+      "target_rpm": 2317
+     },
+     {
+      "actual_rpm": 2290,
+      "index": 1,
+      "max_rpm": 5349,
+      "min_rpm": 1350,
+      "mode": "auto",
+      "target_rpm": 2317
+     }
+    ],
+    "temperatures": {
+     "TCMb": 71,
+     "TCMz": 74.5,
+     "Tp01": 80,
+     "TG0p": 66
+    }
+   },
+   "after-max.json": {
+    "fans": [
+     {
+      "actual_rpm": 2400,
+      "index": 0,
+      "max_rpm": 5349,
+      "min_rpm": 1350,
+      "mode": "manual",
+      "target_rpm": 5349
+     },
+     {
+      "actual_rpm": 2380,
+      "index": 1,
+      "max_rpm": 5349,
+      "min_rpm": 1350,
+      "mode": "manual",
+      "target_rpm": 5349
+     }
+    ],
+    "temperatures": {
+     "TCMb": 71,
+     "TCMz": 74.5,
+     "Tp01": 80,
+     "TG0p": 66
+    }
+   },
+   "after-auto.json": {
+    "fans": [
+     {
+      "actual_rpm": 2315,
+      "index": 0,
+      "max_rpm": 5349,
+      "min_rpm": 1350,
+      "mode": "auto",
+      "target_rpm": 2317
+     },
+     {
+      "actual_rpm": 2290,
+      "index": 1,
+      "max_rpm": 5349,
+      "min_rpm": 1350,
+      "mode": "auto",
+      "target_rpm": 2317
+     }
+    ],
+    "temperatures": {
+     "TCMb": 71,
+     "TCMz": 74.5,
+     "Tp01": 80,
+     "TG0p": 66
+    }
+   }
+  },
+  "sudo": "deny",
+  "env": {
+   "PATH": "$T/bin:$T/tools:$T/sysbin",
+   "TMPDIR": "$T/tmp",
+   "USER": "tester"
+  },
+  "hold_lock": false,
+  "marker": null,
+  "daemon": null
+ },
+ "calls": [
+  {
+   "fn": "install_prepare",
+   "args": {},
+   "result": {
+    "isolated": true
+   },
+   "stub_calls": [],
+   "audit_log": [],
+   "frames": [],
+   "elapsed_s": 0.0
+  },
+  {
+   "fn": "install_thermal_control",
+   "args": {
+    "method": "homebrew",
+    "install_daemon": true,
+    "streaming": true,
+    "tty": false
+   },
+   "result": {
+    "ok": false,
+    "step": "post_install_detect",
+    "message": "thermalforge installed via brew but the CLI is not on PATH. Open a new terminal (or `hash -r`) and re-run.",
+    "steps": [
+     {
+      "command": [
+       "$T/tools/brew",
+       "install",
+       "ProducerGuy/tap/thermalforge"
+      ],
+      "returncode": 0,
+      "ok": true,
+      "step": "brew_install"
+     }
+    ],
+    "detection": {
+     "available": false,
+     "selected": null,
+     "tools": [],
+     "instructions": "Run `mtplx max --install` to install ThermalForge automatically, or install TG Pro manually if you prefer. MTPLX will continue without fan control when --max is requested and no supported tool is present.",
+     "clock_anchor_enabled": false,
+     "clock_anchor_policy": "explicit experimental only; never used for product claims"
+    }
+   },
+   "stub_calls": [
+    "brew install ProducerGuy/tap/thermalforge"
+   ],
+   "audit_log": [],
+   "frames": [],
+   "elapsed_s": 0.09
+  },
+  {
+   "fn": "install_tree",
+   "args": {},
+   "result": [
+    "$T/brew/bin/",
+    "$T/brew/bin/stub-state-dir",
+    "$T/brew/bin/thermalforge",
+    "$T/home/.mtplx/bin/stub-state-dir"
+   ],
+   "stub_calls": [],
+   "audit_log": [],
+   "frames": [],
+   "elapsed_s": 0.0
+  }
+ ]
+}

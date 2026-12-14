@@ -1,0 +1,26 @@
+#!/bin/sh
+# Test stand-in for Homebrew. It never downloads or installs anything outside
+# the sandbox (the directory holding the stub's own directory):
+#   install FORMULA   exits brew-install.rc (brew-install.err to stderr; 0
+#                     when missing); on 0 it copies the sandbox's
+#                     payload/thermalforge to brew/bin/thermalforge, with a
+#                     stub-state-dir beside it so the copy answers from this
+#                     stub's state.
+# Every call is appended to calls.log.
+here=$(cd "$(dirname "$0")" && pwd)
+root=$(dirname "$here")
+state=$(cat "$here/stub-state-dir")
+printf 'brew %s\n' "$*" >> "$state/calls.log"
+if [ "${1:-}" != install ]; then
+    echo "stub brew: unsupported: $*" >&2
+    exit 64
+fi
+rc=0
+[ -f "$state/brew-install.rc" ] && rc=$(cat "$state/brew-install.rc")
+[ -f "$state/brew-install.err" ] && cat "$state/brew-install.err" >&2
+if [ "$rc" = 0 ]; then
+    mkdir -p "$root/brew/bin"
+    cp "$root/payload/thermalforge" "$root/brew/bin/thermalforge"
+    printf '%s' "$state" > "$root/brew/bin/stub-state-dir"
+fi
+exit "$rc"

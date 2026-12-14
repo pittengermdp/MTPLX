@@ -1,0 +1,291 @@
+{
+ "name": "install-homebrew-daemon-fails",
+ "note": "",
+ "setup": {
+  "cli": false,
+  "files": {
+   "status.json": {
+    "fans": [
+     {
+      "actual_rpm": 2315,
+      "index": 0,
+      "max_rpm": 5349,
+      "min_rpm": 1350,
+      "mode": "auto",
+      "target_rpm": 2317
+     },
+     {
+      "actual_rpm": 2290,
+      "index": 1,
+      "max_rpm": 5349,
+      "min_rpm": 1350,
+      "mode": "auto",
+      "target_rpm": 2317
+     }
+    ],
+    "temperatures": {
+     "TCMb": 71,
+     "TCMz": 74.5,
+     "Tp01": 80,
+     "TG0p": 66
+    }
+   },
+   "after-max.json": {
+    "fans": [
+     {
+      "actual_rpm": 2400,
+      "index": 0,
+      "max_rpm": 5349,
+      "min_rpm": 1350,
+      "mode": "manual",
+      "target_rpm": 5349
+     },
+     {
+      "actual_rpm": 2380,
+      "index": 1,
+      "max_rpm": 5349,
+      "min_rpm": 1350,
+      "mode": "manual",
+      "target_rpm": 5349
+     }
+    ],
+    "temperatures": {
+     "TCMb": 71,
+     "TCMz": 74.5,
+     "Tp01": 80,
+     "TG0p": 66
+    }
+   },
+   "after-auto.json": {
+    "fans": [
+     {
+      "actual_rpm": 2315,
+      "index": 0,
+      "max_rpm": 5349,
+      "min_rpm": 1350,
+      "mode": "auto",
+      "target_rpm": 2317
+     },
+     {
+      "actual_rpm": 2290,
+      "index": 1,
+      "max_rpm": 5349,
+      "min_rpm": 1350,
+      "mode": "auto",
+      "target_rpm": 2317
+     }
+    ],
+    "temperatures": {
+     "TCMb": 71,
+     "TCMz": 74.5,
+     "Tp01": 80,
+     "TG0p": 66
+    }
+   }
+  },
+  "sudo": "deny",
+  "env": {
+   "PATH": "$T/bin:$T/tools:$T/sysbin:$T/brew/bin",
+   "TMPDIR": "$T/tmp",
+   "USER": "tester"
+  },
+  "hold_lock": false,
+  "marker": null,
+  "daemon": null
+ },
+ "calls": [
+  {
+   "fn": "install_prepare",
+   "args": {},
+   "result": {
+    "isolated": true
+   },
+   "stub_calls": [],
+   "audit_log": [],
+   "frames": [],
+   "elapsed_s": 0.0
+  },
+  {
+   "fn": "install_thermal_control",
+   "args": {
+    "method": "homebrew",
+    "install_daemon": true,
+    "streaming": true,
+    "tty": false
+   },
+   "result": {
+    "ok": true,
+    "daemon_ok": false,
+    "message": "ThermalForge CLI installed, but the daemon setup (`sudo thermalforge install`) did not complete. MAX mode still works but will ask for your password each run.",
+    "steps": [
+     {
+      "command": [
+       "$T/tools/brew",
+       "install",
+       "ProducerGuy/tap/thermalforge"
+      ],
+      "returncode": 0,
+      "ok": true,
+      "step": "brew_install"
+     },
+     {
+      "command": [
+       "sudo",
+       "$T/brew/bin/thermalforge",
+       "install"
+      ],
+      "returncode": 1,
+      "ok": false,
+      "step": "sudo_thermalforge_install"
+     }
+    ],
+    "detection": {
+     "available": true,
+     "selected": {
+      "kind": "thermalforge",
+      "path": "$T/brew/bin/thermalforge",
+      "supports_max_hold": true,
+      "version": {
+       "command": [
+        "$T/brew/bin/thermalforge",
+        "--version"
+       ],
+       "returncode": 0,
+       "stdout": "0.1.0",
+       "stderr": "",
+       "ok": true
+      }
+     },
+     "tools": [
+      {
+       "kind": "thermalforge",
+       "path": "$T/brew/bin/thermalforge",
+       "supports_max_hold": true,
+       "version": {
+        "command": [
+         "$T/brew/bin/thermalforge",
+         "--version"
+        ],
+        "returncode": 0,
+        "stdout": "0.1.0",
+        "stderr": "",
+        "ok": true
+       }
+      }
+     ],
+     "instructions": "Install ThermalForge and ensure the thermalforge CLI is on PATH.",
+     "clock_anchor_enabled": false,
+     "clock_anchor_policy": "explicit experimental only; never used for product claims"
+    }
+   },
+   "stub_calls": [
+    "brew install ProducerGuy/tap/thermalforge",
+    "--version",
+    "sudo $T/brew/bin/thermalforge install"
+   ],
+   "audit_log": [],
+   "frames": [],
+   "elapsed_s": 0.14
+  },
+  {
+   "fn": "install_thermal_control",
+   "args": {
+    "method": "homebrew",
+    "install_daemon": true,
+    "streaming": false,
+    "tty": false
+   },
+   "result": {
+    "ok": true,
+    "daemon_ok": false,
+    "message": "ThermalForge CLI installed, but the daemon setup (`sudo thermalforge install`) did not complete. MAX mode still works but will ask for your password each run.",
+    "steps": [
+     {
+      "command": [
+       "$T/tools/brew",
+       "install",
+       "ProducerGuy/tap/thermalforge"
+      ],
+      "returncode": 0,
+      "stdout": "",
+      "stderr": "",
+      "ok": true,
+      "step": "brew_install"
+     },
+     {
+      "command": [
+       "sudo",
+       "$T/brew/bin/thermalforge",
+       "install"
+      ],
+      "returncode": 1,
+      "stdout": "",
+      "stderr": "sudo: a password is required",
+      "ok": false,
+      "step": "sudo_thermalforge_install"
+     }
+    ],
+    "detection": {
+     "available": true,
+     "selected": {
+      "kind": "thermalforge",
+      "path": "$T/brew/bin/thermalforge",
+      "supports_max_hold": true,
+      "version": {
+       "command": [
+        "$T/brew/bin/thermalforge",
+        "--version"
+       ],
+       "returncode": 0,
+       "stdout": "0.1.0",
+       "stderr": "",
+       "ok": true
+      }
+     },
+     "tools": [
+      {
+       "kind": "thermalforge",
+       "path": "$T/brew/bin/thermalforge",
+       "supports_max_hold": true,
+       "version": {
+        "command": [
+         "$T/brew/bin/thermalforge",
+         "--version"
+        ],
+        "returncode": 0,
+        "stdout": "0.1.0",
+        "stderr": "",
+        "ok": true
+       }
+      }
+     ],
+     "instructions": "Install ThermalForge and ensure the thermalforge CLI is on PATH.",
+     "clock_anchor_enabled": false,
+     "clock_anchor_policy": "explicit experimental only; never used for product claims"
+    }
+   },
+   "stub_calls": [
+    "brew install ProducerGuy/tap/thermalforge",
+    "--version",
+    "sudo $T/brew/bin/thermalforge install"
+   ],
+   "audit_log": [],
+   "frames": [],
+   "elapsed_s": 0.04
+  },
+  {
+   "fn": "install_tree",
+   "args": {},
+   "result": [
+    "$T/brew/bin/",
+    "$T/brew/bin/stub-state-dir",
+    "$T/brew/bin/thermalforge",
+    "$T/home/.mtplx/bin/stub-state-dir"
+   ],
+   "stub_calls": [],
+   "audit_log": [],
+   "frames": [],
+   "elapsed_s": 0.0
+  }
+ ]
+}

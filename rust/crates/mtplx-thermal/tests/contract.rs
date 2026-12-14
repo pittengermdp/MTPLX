@@ -1,6 +1,8 @@
 //! Replays the Python fixtures that `rust/tools/contract/thermal/record.py`
 //! recorded, against this crate, with the same stub `thermalforge` and `sudo`
-//! and the same fake daemon socket.
+//! and the same fake daemon socket. The install-* scenarios add the stub
+//! `visudo`, `security`, `git`, `swift` and `brew`, on a search path made
+//! only of sandbox directories, and mask the visudo check file's random name.
 //!
 //! Each scenario gets a fresh sandbox: a temporary directory holding the home
 //! (so `~/.mtplx/bin/thermalforge` is the stub), a `bin/` with the stub `sudo`
@@ -20,6 +22,7 @@
 use std::collections::{BTreeSet, HashMap};
 use std::fs::{self, File};
 use std::io::{ErrorKind, Read, Write};
+use std::os::unix::fs::PermissionsExt as _;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -33,10 +36,13 @@ use mtplx_thermal::marker::{
     set_overdrive_fan_owner,
 };
 use mtplx_thermal::{
-    Config, FanMode, FanModeChange, FanModes, MaxLifecycle, MaxSession, MaxSessionOptions, Profile,
-    RestoreOptions, RpmOptions, SidecarArgs, SmartFanController, SmartFanOptions, SmartLease,
-    Thermal, VerifyOptions, smart_boost_active,
+    Config, FanMode, FanModeChange, FanModes, InstallMethod, InstallOptions, MaxLifecycle,
+    MaxSession, MaxSessionOptions, Profile, RestoreOptions, RpmOptions, SidecarArgs,
+    SmartFanController, SmartFanOptions, SmartLease, Thermal, VerifyOptions,
+    install_passwordless_sudoers_rule, remove_passwordless_sudoers_rule, smart_boost_active,
+    sudoers_rule_for,
 };
+use regex::Regex;
 use serde_json::{Map, Value, json};
 
 /// The fixture functions this harness calls. Every other function stops its
@@ -78,6 +84,12 @@ const PORTED: &[&str] = &[
     "smart_sidecars",
     "route_new",
     "route_run",
+    "install_prepare",
+    "install_tree",
+    "sudoers_rules",
+    "install_passwordless_sudoers_rule",
+    "remove_passwordless_sudoers_rule",
+    "install_thermal_control",
 ];
 
 /// The recorder's dead pid: above macOS's `pid_max`, never a live process.
@@ -414,6 +426,62 @@ fn dispatch_route(
     Some(result)
 }
 
+/// The install-* scenarios' functions: the sandbox `record.py`'s
+/// `install_prepare` builds, the sudoers rule, its install and removal, and
+/// `install_thermal_control`.
+fn dispatch_install(
+    thermal: &Arc<Thermal>,
+    sandbox: &Sandbox,
+    name: &str,
+    args: &Value,
+) -> Option<Value> {
+    let flag = |key: &str| args[key].as_bool().unwrap_or_else(|| panic!("{key} flag"));
+    let result = match name {
+        "install_prepare" => {
+            sandbox.install_prepare(thermal.config(), args);
+            json!({"isolated": true})
+        }
+        "install_tree" => sandbox.install_tree(),
+        "sudoers_rules" => Value::Array(
+            args["cases"]
+                .as_array()
+                .expect("cases")
+                .iter()
+                .map(|case| {
+                    let user = case[0].as_str().expect("user");
+                    let path = case[1].as_str().expect("path");
+                    match sudoers_rule_for(user, path) {
+                        Ok(rule) => json!({"rule": rule}),
+                        Err(error) => json!({"error": error}),
+                    }
+                })
+                .collect(),
+        ),
+        "install_passwordless_sudoers_rule" => {
+            let binary = args
+                .get("binary_path")
+                .map(|path| sandbox.expand(path.as_str().expect("binary_path")));
+            install_passwordless_sudoers_rule(thermal.config(), binary.as_deref(), flag("tty"))
+        }
+        "remove_passwordless_sudoers_rule" => {
+            remove_passwordless_sudoers_rule(thermal.config(), flag("streaming"))
+        }
+        "install_thermal_control" => {
+            match InstallMethod::parse(args["method"].as_str().expect("method")) {
+                Ok(method) => thermal.install_thermal_control(&InstallOptions {
+                    method,
+                    install_daemon: flag("install_daemon"),
+                    streaming: flag("streaming"),
+                    stdin_tty: flag("tty"),
+                }),
+                Err(error) => json!({"error": error}),
+            }
+        }
+        _ => return None,
+    };
+    Some(result)
+}
+
 /// A fixture pid argument: `$SELF_PID` is this process.
 fn pid_arg(value: &Value) -> u32 {
     if value.as_str() == Some("$SELF_PID") {
@@ -614,6 +682,9 @@ fn dispatch(
     if let Some(result) = dispatch_route(thermal, state, name, args) {
         return Some(result);
     }
+    if let Some(result) = dispatch_install(thermal, sandbox, name, args) {
+        return Some(result);
+    }
     let result = match name {
         "detect_thermal_control" => thermal.detect(),
         "thermal_status" => thermal.thermal_status(),
@@ -707,6 +778,8 @@ struct Sandbox {
     log: PathBuf,
     lock: PathBuf,
     socket: PathBuf,
+    /// The visudo check file's random name, which the fixtures mask.
+    check_name: Regex,
 }
 
 impl Sandbox {
@@ -725,6 +798,7 @@ impl Sandbox {
             log: root.join("thermal-control.log"),
             lock: root.join("locks/thermalforge-max.lock"),
             socket: root.join("tf.sock"),
+            check_name: Regex::new(r"mtplx-sudoers-[a-z0-9_]{8}\.check").expect("check name"),
             root,
             _dir: dir,
         };
@@ -764,7 +838,7 @@ impl Sandbox {
         for (key, value) in env {
             vars.insert(
                 key.clone(),
-                value.as_str().expect("env values are strings").to_owned(),
+                self.expand(value.as_str().expect("env values are strings")),
             );
         }
         let mut config = Config::from_lookup(|key| vars.get(key).cloned());
@@ -774,8 +848,188 @@ impl Sandbox {
             self.root.join("no-daemon.sock")
         };
         config.legacy_daemon_socket = self.root.join("no-legacy.sock");
+        // As the recorder patches them: the sudoers fragment names a sandbox
+        // path, and the system tools Python names literally are looked for
+        // inside the sandbox.
+        config.sudoers_file = self.root.join("sudoers.d/mtplx-thermalforge");
+        config.visudo_fallback = self.root.join("sys/visudo");
+        config.security_fallback = self.root.join("sys/security");
         self.check_isolated(&config);
         config
+    }
+
+    /// A fixture value with `$T` as the sandbox.
+    fn expand(&self, value: &str) -> String {
+        value.replace("$T", &Self::text(&self.root))
+    }
+
+    // -- the install-* sandbox (record.py's `install_prepare`) -------------
+
+    const INSTALL_TOOLS: [&str; 5] = ["visudo", "security", "git", "swift", "brew"];
+    const SYSBIN: [(&str, &str); 6] = [
+        ("cat", "/bin/cat"),
+        ("cp", "/bin/cp"),
+        ("mkdir", "/bin/mkdir"),
+        ("dirname", "/usr/bin/dirname"),
+        ("sed", "/usr/bin/sed"),
+        ("tr", "/usr/bin/tr"),
+    ];
+    const INSTALL_DIRS: [&str; 5] = ["tmp", "sysbin", "tools", "payload", "sys"];
+
+    /// The stubs the installers run, a search path made only of sandbox
+    /// directories, the stand-in the bundle, build and brew provide, then the
+    /// isolation check.
+    fn install_prepare(&self, config: &Config, args: &Value) {
+        self.install_teardown();
+        let flag = |key: &str| args.get(key).and_then(Value::as_bool).unwrap_or(false);
+        for name in Self::INSTALL_DIRS {
+            fs::create_dir(self.root.join(name)).expect("install sandbox directory");
+        }
+        for (name, target) in Self::SYSBIN {
+            std::os::unix::fs::symlink(target, self.root.join("sysbin").join(name))
+                .expect("sysbin link");
+        }
+        let tools: Vec<&str> = args.get("tools").and_then(Value::as_array).map_or_else(
+            || Self::INSTALL_TOOLS.to_vec(),
+            |names| {
+                names
+                    .iter()
+                    .map(|name| name.as_str().expect("tool"))
+                    .collect()
+            },
+        );
+        for name in tools {
+            fs::copy(
+                tools_dir().join("stub").join(name),
+                self.root.join("tools").join(name),
+            )
+            .expect("install stub");
+        }
+        let state = Self::text(&self.state);
+        fs::write(self.root.join("tools/stub-state-dir"), &state).expect("stub pointer");
+        fs::copy(
+            tools_dir().join("stub/thermalforge"),
+            self.root.join("payload/thermalforge"),
+        )
+        .expect("payload");
+        let bin_dir = self.cli.parent().expect("cli parent");
+        fs::create_dir_all(bin_dir).expect("private bin");
+        fs::write(bin_dir.join("stub-state-dir"), &state).expect("private bin pointer");
+        if flag("sudoers_present") {
+            let sudoers = &config.sudoers_file;
+            fs::create_dir_all(sudoers.parent().expect("sudoers parent")).expect("sudoers.d");
+            fs::write(sudoers, "tester ALL=(root) NOPASSWD: /x\n").expect("sudoers fragment");
+        }
+        if flag("build_checkout") {
+            fs::create_dir_all(config.thermalforge_build_dir().join(".git")).expect("checkout");
+        }
+        if flag("readonly_bin") {
+            fs::set_permissions(bin_dir, fs::Permissions::from_mode(0o555)).expect("chmod bin");
+        }
+        self.check_install_isolated(config);
+    }
+
+    /// Undoes `install_prepare`; nothing when it did not run.
+    fn install_teardown(&self) {
+        if !self.root.join("tools").exists() {
+            return;
+        }
+        let bin_dir = self.cli.parent().expect("cli parent");
+        if bin_dir.is_dir() {
+            fs::set_permissions(bin_dir, fs::Permissions::from_mode(0o755)).expect("chmod bin");
+        }
+        for name in Self::INSTALL_DIRS
+            .iter()
+            .chain(&["sudoers.d", "brew"])
+            .map(|name| self.root.join(name))
+            .chain([self.home.join(".mtplx/build")])
+        {
+            if name.exists() {
+                fs::remove_dir_all(&name).expect("remove install sandbox");
+            }
+        }
+    }
+
+    /// Refuses to go on unless every tool the installers may run and every
+    /// path they may write resolves inside the sandbox.
+    fn check_install_isolated(&self, config: &Config) {
+        let inside = |path: &Path| path.starts_with(&self.root);
+        let mut problems = Vec::new();
+        for entry in &config.search_path {
+            if !inside(entry) {
+                problems.push(format!("search path entry {}", entry.display()));
+            }
+        }
+        for tool in ["sudo", "thermalforge", "tgpro", "tgpro-cli"]
+            .into_iter()
+            .chain(Self::INSTALL_TOOLS)
+        {
+            if let Some(found) = config.which(tool).filter(|path| !inside(path)) {
+                problems.push(format!("{tool} resolves to {}", found.display()));
+            }
+        }
+        let (log, _) = config.control_log_path();
+        let mut written = vec![
+            ("sudoers_file", config.sudoers_file.clone()),
+            ("visudo_fallback", config.visudo_fallback.clone()),
+            ("security_fallback", config.security_fallback.clone()),
+            ("temp_dir", config.temp_dir.clone()),
+            ("thermalforge_build_dir", config.thermalforge_build_dir()),
+            ("thermalforge_dir", config.thermalforge_dir()),
+            ("thermalforge_path", config.thermalforge_path()),
+            ("max_marker_path", config.max_marker_path()),
+            ("control_log_path", log),
+        ];
+        if let Some(bundled) = &config.bundled_thermalforge {
+            let home = Self::text(&config.home);
+            let expanded = bundled
+                .strip_prefix('~')
+                .map_or_else(|| bundled.clone(), |rest| format!("{home}{rest}"));
+            written.push(("bundled_thermalforge", PathBuf::from(expanded)));
+        }
+        for (name, path) in written {
+            if !inside(&path) {
+                problems.push(format!("{name}={}", path.display()));
+            }
+        }
+        assert!(
+            problems.is_empty(),
+            "refusing to run the installers, not isolated: {}",
+            problems.join("; ")
+        );
+    }
+
+    /// What the installers left: every directory (with a trailing `/`) and
+    /// file under `~/.mtplx/bin`, `~/.mtplx/build`, the sudoers directory and
+    /// the brew prefix, as `$T` paths, sorted.
+    fn install_tree(&self) -> Value {
+        fn walk(dir: &Path, out: &mut Vec<String>) {
+            let Ok(entries) = fs::read_dir(dir) else {
+                return;
+            };
+            for entry in entries {
+                let entry = entry.expect("directory entry");
+                let path = entry.path();
+                let text = Sandbox::text(&path);
+                if entry.file_type().expect("file type").is_dir() {
+                    out.push(format!("{text}/"));
+                    walk(&path, out);
+                } else {
+                    out.push(text);
+                }
+            }
+        }
+        let mut out = Vec::new();
+        for base in [
+            self.home.join(".mtplx/bin"),
+            self.home.join(".mtplx/build"),
+            self.root.join("sudoers.d"),
+            self.root.join("brew"),
+        ] {
+            walk(&base, &mut out);
+        }
+        out.sort();
+        self.normalize(json!(out))
     }
 
     /// Refuses to go on unless every fan-control path is inside the sandbox.
@@ -790,6 +1044,9 @@ impl Sandbox {
             ("fan_lock_path", config.fan_lock_path()),
             ("daemon_socket", config.daemon_socket.clone()),
             ("legacy_daemon_socket", config.legacy_daemon_socket.clone()),
+            ("sudoers_file", config.sudoers_file.clone()),
+            ("visudo_fallback", config.visudo_fallback.clone()),
+            ("security_fallback", config.security_fallback.clone()),
         ] {
             if !inside(&path) {
                 problems.push(format!("{name}={}", path.display()));
@@ -889,7 +1146,12 @@ impl Sandbox {
     /// `stale_pid` keys; matching it anywhere else could hit an rpm value).
     fn normalize(&self, value: Value) -> Value {
         match value {
-            Value::String(text) => Value::String(text.replace(&Self::text(&self.root), "$T")),
+            Value::String(text) => {
+                let masked = self
+                    .check_name
+                    .replace_all(&text, "mtplx-sudoers-$$RANDOM.check");
+                Value::String(masked.replace(&Self::text(&self.root), "$T"))
+            }
             Value::Array(items) => {
                 Value::Array(items.into_iter().map(|item| self.normalize(item)).collect())
             }
@@ -1151,6 +1413,7 @@ fn run_scenario(sandbox: &Sandbox, fixture: &Value, tally: &mut Tally) {
     state.stop_smart();
     drop(state);
     drop(daemon);
+    sandbox.install_teardown();
     if let Some(file) = lock {
         file.unlock().expect("release the fan lock");
         drop(file);
