@@ -10,6 +10,7 @@ mod kl;
 mod models;
 mod ops;
 mod parity;
+mod serve_auth;
 mod settings;
 mod watchdog;
 
@@ -119,6 +120,8 @@ enum Command {
         /// else `exact`.
         #[arg(long, value_enum)]
         session_bank_restore: Option<BankRestore>,
+        #[command(flatten)]
+        auth: serve_auth::ServeAuthArgs,
     },
     /// Decode the prompts of a Python reference file and write the results
     /// in the same layout.
@@ -240,6 +243,7 @@ fn main() -> Result<ExitCode> {
             ssd_session_cache,
             session_bank_dir,
             session_bank_restore,
+            auth,
         } => serve(
             &mtplx_models::resolve::resolve_pack(
                 &pack,
@@ -268,6 +272,7 @@ fn main() -> Result<ExitCode> {
                     ..mtplx_engine::scheduler::SchedulerConfig::default()
                 },
             },
+            &auth,
         ),
         Command::Parity(args) => parity::run(&args),
         Command::Compare(args) => parity::compare(&args),
@@ -326,7 +331,20 @@ fn serve(
     model_id: Option<String>,
     bank: mtplx_engine::BankOptions,
     config: mtplx_engine::EngineConfig,
+    auth: &serve_auth::ServeAuthArgs,
 ) -> Result<()> {
+    // A keyless network bind, or a bad key, rate or origin, stops here with
+    // exit 2, before anything loads or starts, as Python's `mtplx serve` does.
+    let env = |name: &str| std::env::var(name).ok();
+    let security = auth
+        .security_config(host, &env, &mut |line| eprintln!("{line}"))
+        .unwrap_or_else(|refusal| {
+            for line in refusal.lines {
+                eprintln!("{line}");
+            }
+            std::process::exit(2)
+        });
+    let startup = serve_auth::startup_lines(host, port, &security);
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -334,6 +352,7 @@ fn serve(
     runtime.block_on(async {
         let state = mtplx_server::AppState::start_banked(pack, model_id, config, bank)
             .with_context(|| format!("starting the engine for {}", pack.display()))?;
+        state.set_security(security);
         let listener = tokio::net::TcpListener::bind((host, port))
             .await
             .with_context(|| format!("listening on {host}:{port}"))?;
@@ -342,6 +361,9 @@ fn serve(
             pack.display(),
             listener.local_addr()?
         );
+        for line in &startup {
+            eprintln!("{line}");
+        }
         let parent = watchdog::app_parent_pid();
         let shutdown = async move {
             let parent_gone = async {
