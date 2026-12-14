@@ -1,0 +1,993 @@
+{
+ "pmset": [
+  {
+   "text": "Battery Power:\n Sleep On Power Button 1\n lowpowermode         1\n powermode            1\n standby              1\nAC Power:\n Sleep On Power Button 1\n lowpowermode         0\n powermode            2\n standby              1\n",
+   "ac": 2,
+   "battery": 1
+  },
+  {
+   "text": "Battery Power:\r\n Sleep On Power Button 1\r\n lowpowermode         1\r\n powermode            1\r\n standby              1\r\nAC Power:\r\n Sleep On Power Button 1\r\n lowpowermode         0\r\n powermode            2\r\n standby              1\r\n",
+   "ac": 2,
+   "battery": 1
+  },
+  {
+   "text": "battery Power:\n Sleep On Power Button 1\n lowpowermode         1\n powermode            1\n standby              1\nAC Power (charger):\n Sleep On Power Button 1\n lowpowermode         0\n powermode            2\n standby              1\n",
+   "ac": 2,
+   "battery": 1
+  },
+  {
+   "text": "AC Power:\n powermode 0\n",
+   "ac": 0,
+   "battery": null
+  },
+  {
+   "text": "AC Power:\n powermode\n powermode 1\n",
+   "ac": 1,
+   "battery": null
+  },
+  {
+   "text": "AC Power:\n Powermode 1\n powermode 2\n",
+   "ac": 2,
+   "battery": null
+  },
+  {
+   "text": "AC Power:\n powermode x\nBattery Power:\n powermode 1\n",
+   "ac": null,
+   "battery": 1
+  },
+  {
+   "text": "Battery Power:\n powermode x\nAC Power:\n powermode 1\n",
+   "ac": 1,
+   "battery": null
+  },
+  {
+   "text": "AC Power:\n powermode 0x2\n",
+   "ac": null,
+   "battery": null
+  },
+  {
+   "text": "AC Power:\n powermode +2\n",
+   "ac": 2,
+   "battery": null
+  },
+  {
+   "text": "AC Power:\n powermode -1\n",
+   "ac": -1,
+   "battery": null
+  },
+  {
+   "text": "AC Power:\n powermode 1_0\n",
+   "ac": 10,
+   "battery": null
+  },
+  {
+   "text": "AC Power:\n powermode 007 extra\n",
+   "ac": 7,
+   "battery": null
+  },
+  {
+   "text": "AC Power:\u000b powermode 1\u001c",
+   "ac": 1,
+   "battery": null
+  },
+  {
+   "text": "powermode 1\nAC Power:\n",
+   "ac": null,
+   "battery": null
+  },
+  {
+   "text": "System-wide power settings:\n powermode 1\nAC Power:\n powermode 2\n",
+   "ac": 2,
+   "battery": null
+  },
+  {
+   "text": "AC Power:\n powermode 1\nAC Power:\n powermode 2\n",
+   "ac": 1,
+   "battery": null
+  },
+  {
+   "text": "AC Power:\nUPS Power:\n powermode 2\n",
+   "ac": null,
+   "battery": null
+  },
+  {
+   "text": "  AC Power:   \n\tpowermode\t2\t\n",
+   "ac": 2,
+   "battery": null
+  },
+  {
+   "text": "ac power:\n powermode 2\n",
+   "ac": 2,
+   "battery": null
+  },
+  {
+   "text": "AC Powerful:\n powermode 2\n",
+   "ac": 2,
+   "battery": null
+  },
+  {
+   "text": "",
+   "ac": null,
+   "battery": null
+  },
+  {
+   "text": "\n\n",
+   "ac": null,
+   "battery": null
+  },
+  {
+   "text": "AC Power:",
+   "ac": null,
+   "battery": null
+  },
+  {
+   "text": "Currently in use:\n powermode 1\n",
+   "ac": null,
+   "battery": null
+  }
+ ],
+ "iokit_pm_decode": [
+  {
+   "low": null,
+   "high": null,
+   "result": null
+  },
+  {
+   "low": null,
+   "high": -1,
+   "result": null
+  },
+  {
+   "low": null,
+   "high": 0,
+   "result": null
+  },
+  {
+   "low": null,
+   "high": 1,
+   "result": 2
+  },
+  {
+   "low": null,
+   "high": 2,
+   "result": null
+  },
+  {
+   "low": null,
+   "high": 3,
+   "result": null
+  },
+  {
+   "low": -1,
+   "high": null,
+   "result": null
+  },
+  {
+   "low": -1,
+   "high": -1,
+   "result": null
+  },
+  {
+   "low": -1,
+   "high": 0,
+   "result": null
+  },
+  {
+   "low": -1,
+   "high": 1,
+   "result": 2
+  },
+  {
+   "low": -1,
+   "high": 2,
+   "result": null
+  },
+  {
+   "low": -1,
+   "high": 3,
+   "result": null
+  },
+  {
+   "low": 0,
+   "high": null,
+   "result": 0
+  },
+  {
+   "low": 0,
+   "high": -1,
+   "result": 0
+  },
+  {
+   "low": 0,
+   "high": 0,
+   "result": 0
+  },
+  {
+   "low": 0,
+   "high": 1,
+   "result": 2
+  },
+  {
+   "low": 0,
+   "high": 2,
+   "result": 0
+  },
+  {
+   "low": 0,
+   "high": 3,
+   "result": 0
+  },
+  {
+   "low": 1,
+   "high": null,
+   "result": 1
+  },
+  {
+   "low": 1,
+   "high": -1,
+   "result": 1
+  },
+  {
+   "low": 1,
+   "high": 0,
+   "result": 1
+  },
+  {
+   "low": 1,
+   "high": 1,
+   "result": 1
+  },
+  {
+   "low": 1,
+   "high": 2,
+   "result": 1
+  },
+  {
+   "low": 1,
+   "high": 3,
+   "result": 1
+  },
+  {
+   "low": 2,
+   "high": null,
+   "result": 2
+  },
+  {
+   "low": 2,
+   "high": -1,
+   "result": 2
+  },
+  {
+   "low": 2,
+   "high": 0,
+   "result": 2
+  },
+  {
+   "low": 2,
+   "high": 1,
+   "result": 2
+  },
+  {
+   "low": 2,
+   "high": 2,
+   "result": 2
+  },
+  {
+   "low": 2,
+   "high": 3,
+   "result": 2
+  },
+  {
+   "low": 3,
+   "high": null,
+   "result": null
+  },
+  {
+   "low": 3,
+   "high": -1,
+   "result": null
+  },
+  {
+   "low": 3,
+   "high": 0,
+   "result": null
+  },
+  {
+   "low": 3,
+   "high": 1,
+   "result": 2
+  },
+  {
+   "low": 3,
+   "high": 2,
+   "result": null
+  },
+  {
+   "low": 3,
+   "high": 3,
+   "result": null
+  }
+ ],
+ "chassis": [
+  {
+   "platform": "darwin",
+   "hw_model": "Mac14,15",
+   "has_battery": null,
+   "fan_count": null,
+   "allow_subprocess": false,
+   "result": "macbook_air"
+  },
+  {
+   "platform": "darwin",
+   "hw_model": "Mac14,2",
+   "has_battery": null,
+   "fan_count": null,
+   "allow_subprocess": false,
+   "result": "macbook_air"
+  },
+  {
+   "platform": "darwin",
+   "hw_model": "Mac15,12",
+   "has_battery": null,
+   "fan_count": null,
+   "allow_subprocess": false,
+   "result": "macbook_air"
+  },
+  {
+   "platform": "darwin",
+   "hw_model": "Mac15,13",
+   "has_battery": null,
+   "fan_count": null,
+   "allow_subprocess": false,
+   "result": "macbook_air"
+  },
+  {
+   "platform": "darwin",
+   "hw_model": "Mac16,12",
+   "has_battery": null,
+   "fan_count": null,
+   "allow_subprocess": false,
+   "result": "macbook_air"
+  },
+  {
+   "platform": "darwin",
+   "hw_model": "Mac16,13",
+   "has_battery": null,
+   "fan_count": null,
+   "allow_subprocess": false,
+   "result": "macbook_air"
+  },
+  {
+   "platform": "darwin",
+   "hw_model": "Mac17,3",
+   "has_battery": null,
+   "fan_count": null,
+   "allow_subprocess": false,
+   "result": "macbook_air"
+  },
+  {
+   "platform": "darwin",
+   "hw_model": "Mac17,4",
+   "has_battery": null,
+   "fan_count": null,
+   "allow_subprocess": false,
+   "result": "macbook_air"
+  },
+  {
+   "platform": "darwin",
+   "hw_model": "Mac14,10",
+   "has_battery": null,
+   "fan_count": null,
+   "allow_subprocess": false,
+   "result": "macbook_pro"
+  },
+  {
+   "platform": "darwin",
+   "hw_model": "Mac14,5",
+   "has_battery": null,
+   "fan_count": null,
+   "allow_subprocess": false,
+   "result": "macbook_pro"
+  },
+  {
+   "platform": "darwin",
+   "hw_model": "Mac14,6",
+   "has_battery": null,
+   "fan_count": null,
+   "allow_subprocess": false,
+   "result": "macbook_pro"
+  },
+  {
+   "platform": "darwin",
+   "hw_model": "Mac14,7",
+   "has_battery": null,
+   "fan_count": null,
+   "allow_subprocess": false,
+   "result": "macbook_pro"
+  },
+  {
+   "platform": "darwin",
+   "hw_model": "Mac14,9",
+   "has_battery": null,
+   "fan_count": null,
+   "allow_subprocess": false,
+   "result": "macbook_pro"
+  },
+  {
+   "platform": "darwin",
+   "hw_model": "Mac15,10",
+   "has_battery": null,
+   "fan_count": null,
+   "allow_subprocess": false,
+   "result": "macbook_pro"
+  },
+  {
+   "platform": "darwin",
+   "hw_model": "Mac15,11",
+   "has_battery": null,
+   "fan_count": null,
+   "allow_subprocess": false,
+   "result": "macbook_pro"
+  },
+  {
+   "platform": "darwin",
+   "hw_model": "Mac15,3",
+   "has_battery": null,
+   "fan_count": null,
+   "allow_subprocess": false,
+   "result": "macbook_pro"
+  },
+  {
+   "platform": "darwin",
+   "hw_model": "Mac15,6",
+   "has_battery": null,
+   "fan_count": null,
+   "allow_subprocess": false,
+   "result": "macbook_pro"
+  },
+  {
+   "platform": "darwin",
+   "hw_model": "Mac15,7",
+   "has_battery": null,
+   "fan_count": null,
+   "allow_subprocess": false,
+   "result": "macbook_pro"
+  },
+  {
+   "platform": "darwin",
+   "hw_model": "Mac15,8",
+   "has_battery": null,
+   "fan_count": null,
+   "allow_subprocess": false,
+   "result": "macbook_pro"
+  },
+  {
+   "platform": "darwin",
+   "hw_model": "Mac15,9",
+   "has_battery": null,
+   "fan_count": null,
+   "allow_subprocess": false,
+   "result": "macbook_pro"
+  },
+  {
+   "platform": "darwin",
+   "hw_model": "Mac16,1",
+   "has_battery": null,
+   "fan_count": null,
+   "allow_subprocess": false,
+   "result": "macbook_pro"
+  },
+  {
+   "platform": "darwin",
+   "hw_model": "Mac16,5",
+   "has_battery": null,
+   "fan_count": null,
+   "allow_subprocess": false,
+   "result": "macbook_pro"
+  },
+  {
+   "platform": "darwin",
+   "hw_model": "Mac16,6",
+   "has_battery": null,
+   "fan_count": null,
+   "allow_subprocess": false,
+   "result": "macbook_pro"
+  },
+  {
+   "platform": "darwin",
+   "hw_model": "Mac16,7",
+   "has_battery": null,
+   "fan_count": null,
+   "allow_subprocess": false,
+   "result": "macbook_pro"
+  },
+  {
+   "platform": "darwin",
+   "hw_model": "Mac16,8",
+   "has_battery": null,
+   "fan_count": null,
+   "allow_subprocess": false,
+   "result": "macbook_pro"
+  },
+  {
+   "platform": "darwin",
+   "hw_model": "Mac17,2",
+   "has_battery": null,
+   "fan_count": null,
+   "allow_subprocess": false,
+   "result": "macbook_pro"
+  },
+  {
+   "platform": "darwin",
+   "hw_model": "Mac17,6",
+   "has_battery": null,
+   "fan_count": null,
+   "allow_subprocess": false,
+   "result": "macbook_pro"
+  },
+  {
+   "platform": "darwin",
+   "hw_model": "Mac17,7",
+   "has_battery": null,
+   "fan_count": null,
+   "allow_subprocess": false,
+   "result": "macbook_pro"
+  },
+  {
+   "platform": "darwin",
+   "hw_model": "Mac13,1",
+   "has_battery": null,
+   "fan_count": null,
+   "allow_subprocess": false,
+   "result": "desktop_studio_mini"
+  },
+  {
+   "platform": "darwin",
+   "hw_model": "Mac13,2",
+   "has_battery": null,
+   "fan_count": null,
+   "allow_subprocess": false,
+   "result": "desktop_studio_mini"
+  },
+  {
+   "platform": "darwin",
+   "hw_model": "Mac14,12",
+   "has_battery": null,
+   "fan_count": null,
+   "allow_subprocess": false,
+   "result": "desktop_studio_mini"
+  },
+  {
+   "platform": "darwin",
+   "hw_model": "Mac14,13",
+   "has_battery": null,
+   "fan_count": null,
+   "allow_subprocess": false,
+   "result": "desktop_studio_mini"
+  },
+  {
+   "platform": "darwin",
+   "hw_model": "Mac14,14",
+   "has_battery": null,
+   "fan_count": null,
+   "allow_subprocess": false,
+   "result": "desktop_studio_mini"
+  },
+  {
+   "platform": "darwin",
+   "hw_model": "Mac14,3",
+   "has_battery": null,
+   "fan_count": null,
+   "allow_subprocess": false,
+   "result": "desktop_studio_mini"
+  },
+  {
+   "platform": "darwin",
+   "hw_model": "Mac14,8",
+   "has_battery": null,
+   "fan_count": null,
+   "allow_subprocess": false,
+   "result": "desktop_studio_mini"
+  },
+  {
+   "platform": "darwin",
+   "hw_model": "Mac15,14",
+   "has_battery": null,
+   "fan_count": null,
+   "allow_subprocess": false,
+   "result": "desktop_studio_mini"
+  },
+  {
+   "platform": "darwin",
+   "hw_model": "Mac15,4",
+   "has_battery": null,
+   "fan_count": null,
+   "allow_subprocess": false,
+   "result": "desktop_studio_mini"
+  },
+  {
+   "platform": "darwin",
+   "hw_model": "Mac15,5",
+   "has_battery": null,
+   "fan_count": null,
+   "allow_subprocess": false,
+   "result": "desktop_studio_mini"
+  },
+  {
+   "platform": "darwin",
+   "hw_model": "Mac16,10",
+   "has_battery": null,
+   "fan_count": null,
+   "allow_subprocess": false,
+   "result": "desktop_studio_mini"
+  },
+  {
+   "platform": "darwin",
+   "hw_model": "Mac16,11",
+   "has_battery": null,
+   "fan_count": null,
+   "allow_subprocess": false,
+   "result": "desktop_studio_mini"
+  },
+  {
+   "platform": "darwin",
+   "hw_model": "Mac16,2",
+   "has_battery": null,
+   "fan_count": null,
+   "allow_subprocess": false,
+   "result": "desktop_studio_mini"
+  },
+  {
+   "platform": "darwin",
+   "hw_model": "Mac16,3",
+   "has_battery": null,
+   "fan_count": null,
+   "allow_subprocess": false,
+   "result": "desktop_studio_mini"
+  },
+  {
+   "platform": "darwin",
+   "hw_model": "Mac16,9",
+   "has_battery": null,
+   "fan_count": null,
+   "allow_subprocess": false,
+   "result": "desktop_studio_mini"
+  },
+  {
+   "platform": "darwin",
+   "hw_model": "MacBookAir99,1",
+   "has_battery": null,
+   "fan_count": null,
+   "allow_subprocess": false,
+   "result": "macbook_air"
+  },
+  {
+   "platform": "darwin",
+   "hw_model": "MacBookPro99,1",
+   "has_battery": null,
+   "fan_count": null,
+   "allow_subprocess": false,
+   "result": "macbook_pro"
+  },
+  {
+   "platform": "darwin",
+   "hw_model": "MacStudio99,1",
+   "has_battery": null,
+   "fan_count": null,
+   "allow_subprocess": false,
+   "result": "desktop_studio_mini"
+  },
+  {
+   "platform": "darwin",
+   "hw_model": "Macmini99,1",
+   "has_battery": null,
+   "fan_count": null,
+   "allow_subprocess": false,
+   "result": "desktop_studio_mini"
+  },
+  {
+   "platform": "darwin",
+   "hw_model": "MacPro99,1",
+   "has_battery": null,
+   "fan_count": null,
+   "allow_subprocess": false,
+   "result": "desktop_studio_mini"
+  },
+  {
+   "platform": "darwin",
+   "hw_model": "iMac99,1",
+   "has_battery": null,
+   "fan_count": null,
+   "allow_subprocess": false,
+   "result": "desktop_studio_mini"
+  },
+  {
+   "platform": "darwin",
+   "hw_model": " Mac17,7 ",
+   "has_battery": null,
+   "fan_count": null,
+   "allow_subprocess": false,
+   "result": "macbook_pro"
+  },
+  {
+   "platform": "darwin",
+   "hw_model": "\tMac14,2\n",
+   "has_battery": null,
+   "fan_count": null,
+   "allow_subprocess": false,
+   "result": "macbook_air"
+  },
+  {
+   "platform": "darwin",
+   "hw_model": "mac17,7",
+   "has_battery": null,
+   "fan_count": null,
+   "allow_subprocess": false,
+   "result": "unknown"
+  },
+  {
+   "platform": "darwin",
+   "hw_model": "Mac17,77",
+   "has_battery": null,
+   "fan_count": null,
+   "allow_subprocess": false,
+   "result": "unknown"
+  },
+  {
+   "platform": "darwin",
+   "hw_model": "Mac99,1",
+   "has_battery": null,
+   "fan_count": null,
+   "allow_subprocess": false,
+   "result": "unknown"
+  },
+  {
+   "platform": "darwin",
+   "hw_model": "",
+   "has_battery": null,
+   "fan_count": null,
+   "allow_subprocess": false,
+   "result": "unknown"
+  },
+  {
+   "platform": "darwin",
+   "hw_model": "MacBookAi",
+   "has_battery": null,
+   "fan_count": null,
+   "allow_subprocess": false,
+   "result": "unknown"
+  },
+  {
+   "platform": "darwin",
+   "hw_model": "iMac",
+   "has_battery": null,
+   "fan_count": null,
+   "allow_subprocess": false,
+   "result": "desktop_studio_mini"
+  },
+  {
+   "platform": "darwin",
+   "hw_model": "Macmini9,1",
+   "has_battery": null,
+   "fan_count": null,
+   "allow_subprocess": false,
+   "result": "desktop_studio_mini"
+  },
+  {
+   "platform": "darwin",
+   "hw_model": "Mac99,1",
+   "has_battery": true,
+   "fan_count": 0,
+   "allow_subprocess": true,
+   "result": "macbook_air"
+  },
+  {
+   "platform": "darwin",
+   "hw_model": "Mac99,1",
+   "has_battery": true,
+   "fan_count": 1,
+   "allow_subprocess": true,
+   "result": "macbook_pro"
+  },
+  {
+   "platform": "darwin",
+   "hw_model": "Mac99,1",
+   "has_battery": true,
+   "fan_count": 2,
+   "allow_subprocess": true,
+   "result": "macbook_pro"
+  },
+  {
+   "platform": "darwin",
+   "hw_model": "Mac99,1",
+   "has_battery": true,
+   "fan_count": -1,
+   "allow_subprocess": true,
+   "result": "macbook_pro"
+  },
+  {
+   "platform": "darwin",
+   "hw_model": "Mac99,1",
+   "has_battery": false,
+   "fan_count": null,
+   "allow_subprocess": true,
+   "result": "desktop_studio_mini"
+  },
+  {
+   "platform": "darwin",
+   "hw_model": "Mac99,1",
+   "has_battery": false,
+   "fan_count": 0,
+   "allow_subprocess": true,
+   "result": "desktop_studio_mini"
+  },
+  {
+   "platform": "darwin",
+   "hw_model": "Mac99,1",
+   "has_battery": false,
+   "fan_count": 1,
+   "allow_subprocess": true,
+   "result": "desktop_studio_mini"
+  },
+  {
+   "platform": "darwin",
+   "hw_model": "Mac99,1",
+   "has_battery": false,
+   "fan_count": 2,
+   "allow_subprocess": true,
+   "result": "desktop_studio_mini"
+  },
+  {
+   "platform": "darwin",
+   "hw_model": "",
+   "has_battery": true,
+   "fan_count": 0,
+   "allow_subprocess": true,
+   "result": "macbook_air"
+  },
+  {
+   "platform": "darwin",
+   "hw_model": "",
+   "has_battery": true,
+   "fan_count": 1,
+   "allow_subprocess": true,
+   "result": "macbook_pro"
+  },
+  {
+   "platform": "darwin",
+   "hw_model": "",
+   "has_battery": true,
+   "fan_count": 2,
+   "allow_subprocess": true,
+   "result": "macbook_pro"
+  },
+  {
+   "platform": "darwin",
+   "hw_model": "",
+   "has_battery": true,
+   "fan_count": -1,
+   "allow_subprocess": true,
+   "result": "macbook_pro"
+  },
+  {
+   "platform": "darwin",
+   "hw_model": "",
+   "has_battery": false,
+   "fan_count": null,
+   "allow_subprocess": true,
+   "result": "desktop_studio_mini"
+  },
+  {
+   "platform": "darwin",
+   "hw_model": "",
+   "has_battery": false,
+   "fan_count": 0,
+   "allow_subprocess": true,
+   "result": "desktop_studio_mini"
+  },
+  {
+   "platform": "darwin",
+   "hw_model": "",
+   "has_battery": false,
+   "fan_count": 1,
+   "allow_subprocess": true,
+   "result": "desktop_studio_mini"
+  },
+  {
+   "platform": "darwin",
+   "hw_model": "",
+   "has_battery": false,
+   "fan_count": 2,
+   "allow_subprocess": true,
+   "result": "desktop_studio_mini"
+  },
+  {
+   "platform": "darwin",
+   "hw_model": "Mac17,7",
+   "has_battery": true,
+   "fan_count": 0,
+   "allow_subprocess": true,
+   "result": "macbook_pro"
+  },
+  {
+   "platform": "darwin",
+   "hw_model": "Mac17,7",
+   "has_battery": true,
+   "fan_count": 1,
+   "allow_subprocess": true,
+   "result": "macbook_pro"
+  },
+  {
+   "platform": "darwin",
+   "hw_model": "Mac17,7",
+   "has_battery": true,
+   "fan_count": 2,
+   "allow_subprocess": true,
+   "result": "macbook_pro"
+  },
+  {
+   "platform": "darwin",
+   "hw_model": "Mac17,7",
+   "has_battery": true,
+   "fan_count": -1,
+   "allow_subprocess": true,
+   "result": "macbook_pro"
+  },
+  {
+   "platform": "darwin",
+   "hw_model": "Mac17,7",
+   "has_battery": false,
+   "fan_count": null,
+   "allow_subprocess": true,
+   "result": "macbook_pro"
+  },
+  {
+   "platform": "darwin",
+   "hw_model": "Mac17,7",
+   "has_battery": false,
+   "fan_count": 0,
+   "allow_subprocess": true,
+   "result": "macbook_pro"
+  },
+  {
+   "platform": "darwin",
+   "hw_model": "Mac17,7",
+   "has_battery": false,
+   "fan_count": 1,
+   "allow_subprocess": true,
+   "result": "macbook_pro"
+  },
+  {
+   "platform": "darwin",
+   "hw_model": "Mac17,7",
+   "has_battery": false,
+   "fan_count": 2,
+   "allow_subprocess": true,
+   "result": "macbook_pro"
+  },
+  {
+   "platform": "linux",
+   "hw_model": "Mac17,7",
+   "has_battery": true,
+   "fan_count": 2,
+   "allow_subprocess": true,
+   "result": "unknown"
+  },
+  {
+   "platform": "win32",
+   "hw_model": null,
+   "has_battery": null,
+   "fan_count": null,
+   "allow_subprocess": true,
+   "result": "unknown"
+  },
+  {
+   "platform": null,
+   "hw_model": "Mac99,1",
+   "has_battery": false,
+   "fan_count": null,
+   "allow_subprocess": true,
+   "result": "desktop_studio_mini"
+  }
+ ]
+}

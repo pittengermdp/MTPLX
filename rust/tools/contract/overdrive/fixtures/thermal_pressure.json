@@ -1,0 +1,7868 @@
+{
+ "level_name": [
+  [
+   -2,
+   "level_-2"
+  ],
+  [
+   -1,
+   "level_-1"
+  ],
+  [
+   0,
+   "nominal"
+  ],
+  [
+   1,
+   "moderate"
+  ],
+  [
+   2,
+   "heavy"
+  ],
+  [
+   3,
+   "trapping"
+  ],
+  [
+   4,
+   "sleeping"
+  ],
+  [
+   5,
+   "level_5"
+  ],
+  [
+   7,
+   "level_7"
+  ],
+  [
+   1099511627776,
+   "level_1099511627776"
+  ]
+ ],
+ "is_throttling": [
+  [
+   "nominal",
+   false
+  ],
+  [
+   "moderate",
+   false
+  ],
+  [
+   "heavy",
+   true
+  ],
+  [
+   "trapping",
+   true
+  ],
+  [
+   "sleeping",
+   true
+  ],
+  [
+   "unavailable",
+   false
+  ],
+  [
+   "Heavy",
+   false
+  ],
+  [
+   "level_5",
+   false
+  ],
+  [
+   "",
+   false
+  ],
+  [
+   null,
+   false
+  ]
+ ],
+ "seconds": [
+  [
+   null,
+   null
+  ],
+  [
+   1,
+   "1.0"
+  ],
+  [
+   1.5,
+   "1.5"
+  ],
+  [
+   "2.5",
+   "2.5"
+  ],
+  [
+   " 3 ",
+   "3.0"
+  ],
+  [
+   "1_0",
+   "10.0"
+  ],
+  [
+   "x",
+   null
+  ],
+  [
+   "",
+   null
+  ],
+  [
+   [
+    1
+   ],
+   null
+  ],
+  [
+   {
+    "a": 1
+   },
+   null
+  ],
+  [
+   true,
+   "1.0"
+  ],
+  [
+   false,
+   "0.0"
+  ],
+  [
+   "inf",
+   "inf"
+  ],
+  [
+   "-1e3",
+   "-1000.0"
+  ]
+ ],
+ "samplers": [
+  {
+   "name": "changes_and_errors",
+   "reader": true,
+   "history": 512,
+   "interval_s": 2.0,
+   "reads": [
+    0,
+    0,
+    2,
+    {
+     "error": "boom"
+    },
+    1,
+    1,
+    3,
+    0
+   ],
+   "clock": [
+    1.0,
+    2.0,
+    3.0,
+    5.0,
+    9.0,
+    11.0,
+    12.5,
+    20.0,
+    25.0,
+    30.0
+   ],
+   "steps": [
+    {
+     "op": "current",
+     "result": "unavailable"
+    },
+    {
+     "op": "sample",
+     "result": "nominal",
+     "current": "nominal",
+     "read_errors": 0,
+     "last_error": null
+    },
+    {
+     "op": "sample",
+     "result": "nominal",
+     "current": "nominal",
+     "read_errors": 0,
+     "last_error": null
+    },
+    {
+     "op": "sample",
+     "result": "heavy",
+     "current": "heavy",
+     "read_errors": 0,
+     "last_error": null
+    },
+    {
+     "op": "sample",
+     "result": "heavy",
+     "current": "heavy",
+     "read_errors": 1,
+     "last_error": "OSError: boom"
+    },
+    {
+     "op": "sample",
+     "result": "moderate",
+     "current": "moderate",
+     "read_errors": 1,
+     "last_error": "OSError: boom"
+    },
+    {
+     "op": "sample",
+     "result": "moderate",
+     "current": "moderate",
+     "read_errors": 1,
+     "last_error": "OSError: boom"
+    },
+    {
+     "op": "sample",
+     "result": "trapping",
+     "current": "trapping",
+     "read_errors": 1,
+     "last_error": "OSError: boom"
+    },
+    {
+     "op": "sample",
+     "result": "nominal",
+     "current": "nominal",
+     "read_errors": 1,
+     "last_error": "OSError: boom"
+    },
+    {
+     "op": "health",
+     "result": {
+      "level": "nominal",
+      "available": true,
+      "sampled_age_s": "7.5",
+      "interval_s": "2.0",
+      "read_errors": 1,
+      "last_error": "OSError: boom"
+     }
+    },
+    {
+     "op": "worst",
+     "since": null,
+     "now": null,
+     "result": "nominal"
+    },
+    {
+     "op": "worst",
+     "since": null,
+     "now": "1.0",
+     "result": "nominal"
+    },
+    {
+     "op": "worst",
+     "since": null,
+     "now": "2.0",
+     "result": "nominal"
+    },
+    {
+     "op": "worst",
+     "since": null,
+     "now": "3.0",
+     "result": "nominal"
+    },
+    {
+     "op": "worst",
+     "since": null,
+     "now": "4.5",
+     "result": "nominal"
+    },
+    {
+     "op": "worst",
+     "since": null,
+     "now": "9.0",
+     "result": "nominal"
+    },
+    {
+     "op": "worst",
+     "since": null,
+     "now": "12.5",
+     "result": "nominal"
+    },
+    {
+     "op": "worst",
+     "since": 0.0,
+     "now": null,
+     "result": "trapping"
+    },
+    {
+     "op": "worst",
+     "since": 0.0,
+     "now": "1.0",
+     "result": "nominal"
+    },
+    {
+     "op": "worst",
+     "since": 0.0,
+     "now": "2.0",
+     "result": "nominal"
+    },
+    {
+     "op": "worst",
+     "since": 0.0,
+     "now": "3.0",
+     "result": "heavy"
+    },
+    {
+     "op": "worst",
+     "since": 0.0,
+     "now": "4.5",
+     "result": "heavy"
+    },
+    {
+     "op": "worst",
+     "since": 0.0,
+     "now": "9.0",
+     "result": "heavy"
+    },
+    {
+     "op": "worst",
+     "since": 0.0,
+     "now": "12.5",
+     "result": "trapping"
+    },
+    {
+     "op": "worst",
+     "since": 1.0,
+     "now": null,
+     "result": "trapping"
+    },
+    {
+     "op": "worst",
+     "since": 1.0,
+     "now": "1.0",
+     "result": "nominal"
+    },
+    {
+     "op": "worst",
+     "since": 1.0,
+     "now": "2.0",
+     "result": "nominal"
+    },
+    {
+     "op": "worst",
+     "since": 1.0,
+     "now": "3.0",
+     "result": "heavy"
+    },
+    {
+     "op": "worst",
+     "since": 1.0,
+     "now": "4.5",
+     "result": "heavy"
+    },
+    {
+     "op": "worst",
+     "since": 1.0,
+     "now": "9.0",
+     "result": "heavy"
+    },
+    {
+     "op": "worst",
+     "since": 1.0,
+     "now": "12.5",
+     "result": "trapping"
+    },
+    {
+     "op": "worst",
+     "since": 1.5,
+     "now": null,
+     "result": "trapping"
+    },
+    {
+     "op": "worst",
+     "since": 1.5,
+     "now": "1.0",
+     "result": "nominal"
+    },
+    {
+     "op": "worst",
+     "since": 1.5,
+     "now": "2.0",
+     "result": "nominal"
+    },
+    {
+     "op": "worst",
+     "since": 1.5,
+     "now": "3.0",
+     "result": "heavy"
+    },
+    {
+     "op": "worst",
+     "since": 1.5,
+     "now": "4.5",
+     "result": "heavy"
+    },
+    {
+     "op": "worst",
+     "since": 1.5,
+     "now": "9.0",
+     "result": "heavy"
+    },
+    {
+     "op": "worst",
+     "since": 1.5,
+     "now": "12.5",
+     "result": "trapping"
+    },
+    {
+     "op": "worst",
+     "since": 2.0,
+     "now": null,
+     "result": "trapping"
+    },
+    {
+     "op": "worst",
+     "since": 2.0,
+     "now": "1.0",
+     "result": "nominal"
+    },
+    {
+     "op": "worst",
+     "since": 2.0,
+     "now": "2.0",
+     "result": "nominal"
+    },
+    {
+     "op": "worst",
+     "since": 2.0,
+     "now": "3.0",
+     "result": "heavy"
+    },
+    {
+     "op": "worst",
+     "since": 2.0,
+     "now": "4.5",
+     "result": "heavy"
+    },
+    {
+     "op": "worst",
+     "since": 2.0,
+     "now": "9.0",
+     "result": "heavy"
+    },
+    {
+     "op": "worst",
+     "since": 2.0,
+     "now": "12.5",
+     "result": "trapping"
+    },
+    {
+     "op": "worst",
+     "since": 3.0,
+     "now": null,
+     "result": "trapping"
+    },
+    {
+     "op": "worst",
+     "since": 3.0,
+     "now": "1.0",
+     "result": "heavy"
+    },
+    {
+     "op": "worst",
+     "since": 3.0,
+     "now": "2.0",
+     "result": "heavy"
+    },
+    {
+     "op": "worst",
+     "since": 3.0,
+     "now": "3.0",
+     "result": "heavy"
+    },
+    {
+     "op": "worst",
+     "since": 3.0,
+     "now": "4.5",
+     "result": "heavy"
+    },
+    {
+     "op": "worst",
+     "since": 3.0,
+     "now": "9.0",
+     "result": "heavy"
+    },
+    {
+     "op": "worst",
+     "since": 3.0,
+     "now": "12.5",
+     "result": "trapping"
+    },
+    {
+     "op": "worst",
+     "since": 4.0,
+     "now": null,
+     "result": "trapping"
+    },
+    {
+     "op": "worst",
+     "since": 4.0,
+     "now": "1.0",
+     "result": "heavy"
+    },
+    {
+     "op": "worst",
+     "since": 4.0,
+     "now": "2.0",
+     "result": "heavy"
+    },
+    {
+     "op": "worst",
+     "since": 4.0,
+     "now": "3.0",
+     "result": "heavy"
+    },
+    {
+     "op": "worst",
+     "since": 4.0,
+     "now": "4.5",
+     "result": "heavy"
+    },
+    {
+     "op": "worst",
+     "since": 4.0,
+     "now": "9.0",
+     "result": "heavy"
+    },
+    {
+     "op": "worst",
+     "since": 4.0,
+     "now": "12.5",
+     "result": "trapping"
+    },
+    {
+     "op": "worst",
+     "since": 9.0,
+     "now": null,
+     "result": "trapping"
+    },
+    {
+     "op": "worst",
+     "since": 9.0,
+     "now": "1.0",
+     "result": "moderate"
+    },
+    {
+     "op": "worst",
+     "since": 9.0,
+     "now": "2.0",
+     "result": "moderate"
+    },
+    {
+     "op": "worst",
+     "since": 9.0,
+     "now": "3.0",
+     "result": "moderate"
+    },
+    {
+     "op": "worst",
+     "since": 9.0,
+     "now": "4.5",
+     "result": "moderate"
+    },
+    {
+     "op": "worst",
+     "since": 9.0,
+     "now": "9.0",
+     "result": "moderate"
+    },
+    {
+     "op": "worst",
+     "since": 9.0,
+     "now": "12.5",
+     "result": "trapping"
+    },
+    {
+     "op": "worst",
+     "since": 100.0,
+     "now": null,
+     "result": "nominal"
+    },
+    {
+     "op": "worst",
+     "since": 100.0,
+     "now": "1.0",
+     "result": "nominal"
+    },
+    {
+     "op": "worst",
+     "since": 100.0,
+     "now": "2.0",
+     "result": "nominal"
+    },
+    {
+     "op": "worst",
+     "since": 100.0,
+     "now": "3.0",
+     "result": "nominal"
+    },
+    {
+     "op": "worst",
+     "since": 100.0,
+     "now": "4.5",
+     "result": "nominal"
+    },
+    {
+     "op": "worst",
+     "since": 100.0,
+     "now": "9.0",
+     "result": "nominal"
+    },
+    {
+     "op": "worst",
+     "since": 100.0,
+     "now": "12.5",
+     "result": "nominal"
+    },
+    {
+     "op": "worst",
+     "since": "2.5",
+     "now": null,
+     "result": "trapping"
+    },
+    {
+     "op": "worst",
+     "since": "2.5",
+     "now": "1.0",
+     "result": "nominal"
+    },
+    {
+     "op": "worst",
+     "since": "2.5",
+     "now": "2.0",
+     "result": "nominal"
+    },
+    {
+     "op": "worst",
+     "since": "2.5",
+     "now": "3.0",
+     "result": "heavy"
+    },
+    {
+     "op": "worst",
+     "since": "2.5",
+     "now": "4.5",
+     "result": "heavy"
+    },
+    {
+     "op": "worst",
+     "since": "2.5",
+     "now": "9.0",
+     "result": "heavy"
+    },
+    {
+     "op": "worst",
+     "since": "2.5",
+     "now": "12.5",
+     "result": "trapping"
+    },
+    {
+     "op": "worst",
+     "since": "x",
+     "now": null,
+     "result": "nominal"
+    },
+    {
+     "op": "worst",
+     "since": "x",
+     "now": "1.0",
+     "result": "nominal"
+    },
+    {
+     "op": "worst",
+     "since": "x",
+     "now": "2.0",
+     "result": "nominal"
+    },
+    {
+     "op": "worst",
+     "since": "x",
+     "now": "3.0",
+     "result": "nominal"
+    },
+    {
+     "op": "worst",
+     "since": "x",
+     "now": "4.5",
+     "result": "nominal"
+    },
+    {
+     "op": "worst",
+     "since": "x",
+     "now": "9.0",
+     "result": "nominal"
+    },
+    {
+     "op": "worst",
+     "since": "x",
+     "now": "12.5",
+     "result": "nominal"
+    },
+    {
+     "op": "prefill",
+     "since": null,
+     "ttft": null,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": null,
+     "ttft": null,
+     "result": {
+      "thermal_pressure": "nominal",
+      "thermal_pressure_max": "nominal"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": null,
+     "ttft": -1.0,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": null,
+     "ttft": -1.0,
+     "result": {
+      "thermal_pressure": "nominal",
+      "thermal_pressure_max": "nominal",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": null,
+     "ttft": 0.0,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": null,
+     "ttft": 0.0,
+     "result": {
+      "thermal_pressure": "nominal",
+      "thermal_pressure_max": "nominal",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": null,
+     "ttft": 0.5,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": null,
+     "ttft": 0.5,
+     "result": {
+      "thermal_pressure": "nominal",
+      "thermal_pressure_max": "nominal",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": null,
+     "ttft": 2.0,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": null,
+     "ttft": 2.0,
+     "result": {
+      "thermal_pressure": "nominal",
+      "thermal_pressure_max": "nominal",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": null,
+     "ttft": 10.0,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": null,
+     "ttft": 10.0,
+     "result": {
+      "thermal_pressure": "nominal",
+      "thermal_pressure_max": "nominal",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": null,
+     "ttft": "1.5",
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": null,
+     "ttft": "1.5",
+     "result": {
+      "thermal_pressure": "nominal",
+      "thermal_pressure_max": "nominal",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": null,
+     "ttft": "x",
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": null,
+     "ttft": "x",
+     "result": {
+      "thermal_pressure": "nominal",
+      "thermal_pressure_max": "nominal"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 1.0,
+     "ttft": null,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": 1.0,
+     "ttft": null,
+     "result": {
+      "thermal_pressure": "nominal",
+      "thermal_pressure_max": "trapping"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 1.0,
+     "ttft": -1.0,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": 1.0,
+     "ttft": -1.0,
+     "result": {
+      "thermal_pressure": "nominal",
+      "thermal_pressure_max": "trapping",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 1.0,
+     "ttft": 0.0,
+     "result": "nominal"
+    },
+    {
+     "op": "receipt",
+     "since": 1.0,
+     "ttft": 0.0,
+     "result": {
+      "thermal_pressure": "nominal",
+      "thermal_pressure_max": "trapping",
+      "thermal_pressure_prefill_max": "nominal"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 1.0,
+     "ttft": 0.5,
+     "result": "nominal"
+    },
+    {
+     "op": "receipt",
+     "since": 1.0,
+     "ttft": 0.5,
+     "result": {
+      "thermal_pressure": "nominal",
+      "thermal_pressure_max": "trapping",
+      "thermal_pressure_prefill_max": "nominal"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 1.0,
+     "ttft": 2.0,
+     "result": "heavy"
+    },
+    {
+     "op": "receipt",
+     "since": 1.0,
+     "ttft": 2.0,
+     "result": {
+      "thermal_pressure": "nominal",
+      "thermal_pressure_max": "trapping",
+      "thermal_pressure_prefill_max": "heavy"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 1.0,
+     "ttft": 10.0,
+     "result": "trapping"
+    },
+    {
+     "op": "receipt",
+     "since": 1.0,
+     "ttft": 10.0,
+     "result": {
+      "thermal_pressure": "nominal",
+      "thermal_pressure_max": "trapping",
+      "thermal_pressure_prefill_max": "trapping"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 1.0,
+     "ttft": "1.5",
+     "result": "nominal"
+    },
+    {
+     "op": "receipt",
+     "since": 1.0,
+     "ttft": "1.5",
+     "result": {
+      "thermal_pressure": "nominal",
+      "thermal_pressure_max": "trapping",
+      "thermal_pressure_prefill_max": "nominal"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 1.0,
+     "ttft": "x",
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": 1.0,
+     "ttft": "x",
+     "result": {
+      "thermal_pressure": "nominal",
+      "thermal_pressure_max": "trapping"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 2.5,
+     "ttft": null,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": 2.5,
+     "ttft": null,
+     "result": {
+      "thermal_pressure": "nominal",
+      "thermal_pressure_max": "trapping"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 2.5,
+     "ttft": -1.0,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": 2.5,
+     "ttft": -1.0,
+     "result": {
+      "thermal_pressure": "nominal",
+      "thermal_pressure_max": "trapping",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 2.5,
+     "ttft": 0.0,
+     "result": "nominal"
+    },
+    {
+     "op": "receipt",
+     "since": 2.5,
+     "ttft": 0.0,
+     "result": {
+      "thermal_pressure": "nominal",
+      "thermal_pressure_max": "trapping",
+      "thermal_pressure_prefill_max": "nominal"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 2.5,
+     "ttft": 0.5,
+     "result": "heavy"
+    },
+    {
+     "op": "receipt",
+     "since": 2.5,
+     "ttft": 0.5,
+     "result": {
+      "thermal_pressure": "nominal",
+      "thermal_pressure_max": "trapping",
+      "thermal_pressure_prefill_max": "heavy"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 2.5,
+     "ttft": 2.0,
+     "result": "heavy"
+    },
+    {
+     "op": "receipt",
+     "since": 2.5,
+     "ttft": 2.0,
+     "result": {
+      "thermal_pressure": "nominal",
+      "thermal_pressure_max": "trapping",
+      "thermal_pressure_prefill_max": "heavy"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 2.5,
+     "ttft": 10.0,
+     "result": "trapping"
+    },
+    {
+     "op": "receipt",
+     "since": 2.5,
+     "ttft": 10.0,
+     "result": {
+      "thermal_pressure": "nominal",
+      "thermal_pressure_max": "trapping",
+      "thermal_pressure_prefill_max": "trapping"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 2.5,
+     "ttft": "1.5",
+     "result": "heavy"
+    },
+    {
+     "op": "receipt",
+     "since": 2.5,
+     "ttft": "1.5",
+     "result": {
+      "thermal_pressure": "nominal",
+      "thermal_pressure_max": "trapping",
+      "thermal_pressure_prefill_max": "heavy"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 2.5,
+     "ttft": "x",
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": 2.5,
+     "ttft": "x",
+     "result": {
+      "thermal_pressure": "nominal",
+      "thermal_pressure_max": "trapping"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": "2.5",
+     "ttft": null,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": "2.5",
+     "ttft": null,
+     "result": {
+      "thermal_pressure": "nominal",
+      "thermal_pressure_max": "trapping"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": "2.5",
+     "ttft": -1.0,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": "2.5",
+     "ttft": -1.0,
+     "result": {
+      "thermal_pressure": "nominal",
+      "thermal_pressure_max": "trapping",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": "2.5",
+     "ttft": 0.0,
+     "result": "nominal"
+    },
+    {
+     "op": "receipt",
+     "since": "2.5",
+     "ttft": 0.0,
+     "result": {
+      "thermal_pressure": "nominal",
+      "thermal_pressure_max": "trapping",
+      "thermal_pressure_prefill_max": "nominal"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": "2.5",
+     "ttft": 0.5,
+     "result": "heavy"
+    },
+    {
+     "op": "receipt",
+     "since": "2.5",
+     "ttft": 0.5,
+     "result": {
+      "thermal_pressure": "nominal",
+      "thermal_pressure_max": "trapping",
+      "thermal_pressure_prefill_max": "heavy"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": "2.5",
+     "ttft": 2.0,
+     "result": "heavy"
+    },
+    {
+     "op": "receipt",
+     "since": "2.5",
+     "ttft": 2.0,
+     "result": {
+      "thermal_pressure": "nominal",
+      "thermal_pressure_max": "trapping",
+      "thermal_pressure_prefill_max": "heavy"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": "2.5",
+     "ttft": 10.0,
+     "result": "trapping"
+    },
+    {
+     "op": "receipt",
+     "since": "2.5",
+     "ttft": 10.0,
+     "result": {
+      "thermal_pressure": "nominal",
+      "thermal_pressure_max": "trapping",
+      "thermal_pressure_prefill_max": "trapping"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": "2.5",
+     "ttft": "1.5",
+     "result": "heavy"
+    },
+    {
+     "op": "receipt",
+     "since": "2.5",
+     "ttft": "1.5",
+     "result": {
+      "thermal_pressure": "nominal",
+      "thermal_pressure_max": "trapping",
+      "thermal_pressure_prefill_max": "heavy"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": "2.5",
+     "ttft": "x",
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": "2.5",
+     "ttft": "x",
+     "result": {
+      "thermal_pressure": "nominal",
+      "thermal_pressure_max": "trapping"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": "x",
+     "ttft": null,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": "x",
+     "ttft": null,
+     "result": {
+      "thermal_pressure": "nominal",
+      "thermal_pressure_max": "nominal"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": "x",
+     "ttft": -1.0,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": "x",
+     "ttft": -1.0,
+     "result": {
+      "thermal_pressure": "nominal",
+      "thermal_pressure_max": "nominal",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": "x",
+     "ttft": 0.0,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": "x",
+     "ttft": 0.0,
+     "result": {
+      "thermal_pressure": "nominal",
+      "thermal_pressure_max": "nominal",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": "x",
+     "ttft": 0.5,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": "x",
+     "ttft": 0.5,
+     "result": {
+      "thermal_pressure": "nominal",
+      "thermal_pressure_max": "nominal",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": "x",
+     "ttft": 2.0,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": "x",
+     "ttft": 2.0,
+     "result": {
+      "thermal_pressure": "nominal",
+      "thermal_pressure_max": "nominal",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": "x",
+     "ttft": 10.0,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": "x",
+     "ttft": 10.0,
+     "result": {
+      "thermal_pressure": "nominal",
+      "thermal_pressure_max": "nominal",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": "x",
+     "ttft": "1.5",
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": "x",
+     "ttft": "1.5",
+     "result": {
+      "thermal_pressure": "nominal",
+      "thermal_pressure_max": "nominal",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": "x",
+     "ttft": "x",
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": "x",
+     "ttft": "x",
+     "result": {
+      "thermal_pressure": "nominal",
+      "thermal_pressure_max": "nominal"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 9.0,
+     "ttft": null,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": 9.0,
+     "ttft": null,
+     "result": {
+      "thermal_pressure": "nominal",
+      "thermal_pressure_max": "trapping"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 9.0,
+     "ttft": -1.0,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": 9.0,
+     "ttft": -1.0,
+     "result": {
+      "thermal_pressure": "nominal",
+      "thermal_pressure_max": "trapping",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 9.0,
+     "ttft": 0.0,
+     "result": "moderate"
+    },
+    {
+     "op": "receipt",
+     "since": 9.0,
+     "ttft": 0.0,
+     "result": {
+      "thermal_pressure": "nominal",
+      "thermal_pressure_max": "trapping",
+      "thermal_pressure_prefill_max": "moderate"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 9.0,
+     "ttft": 0.5,
+     "result": "moderate"
+    },
+    {
+     "op": "receipt",
+     "since": 9.0,
+     "ttft": 0.5,
+     "result": {
+      "thermal_pressure": "nominal",
+      "thermal_pressure_max": "trapping",
+      "thermal_pressure_prefill_max": "moderate"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 9.0,
+     "ttft": 2.0,
+     "result": "trapping"
+    },
+    {
+     "op": "receipt",
+     "since": 9.0,
+     "ttft": 2.0,
+     "result": {
+      "thermal_pressure": "nominal",
+      "thermal_pressure_max": "trapping",
+      "thermal_pressure_prefill_max": "trapping"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 9.0,
+     "ttft": 10.0,
+     "result": "trapping"
+    },
+    {
+     "op": "receipt",
+     "since": 9.0,
+     "ttft": 10.0,
+     "result": {
+      "thermal_pressure": "nominal",
+      "thermal_pressure_max": "trapping",
+      "thermal_pressure_prefill_max": "trapping"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 9.0,
+     "ttft": "1.5",
+     "result": "moderate"
+    },
+    {
+     "op": "receipt",
+     "since": 9.0,
+     "ttft": "1.5",
+     "result": {
+      "thermal_pressure": "nominal",
+      "thermal_pressure_max": "trapping",
+      "thermal_pressure_prefill_max": "moderate"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 9.0,
+     "ttft": "x",
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": 9.0,
+     "ttft": "x",
+     "result": {
+      "thermal_pressure": "nominal",
+      "thermal_pressure_max": "trapping"
+     }
+    }
+   ],
+   "no_sampler": {
+    "receipt": {
+     "thermal_pressure": "unavailable",
+     "thermal_pressure_max": "unavailable"
+    },
+    "prefill": "unavailable"
+   }
+  },
+  {
+   "name": "history_window",
+   "reader": true,
+   "history": 2,
+   "interval_s": 0.5,
+   "reads": [
+    3,
+    0,
+    1,
+    4
+   ],
+   "clock": [
+    1.0,
+    2.0,
+    3.0,
+    4.0,
+    4.5
+   ],
+   "steps": [
+    {
+     "op": "current",
+     "result": "unavailable"
+    },
+    {
+     "op": "sample",
+     "result": "trapping",
+     "current": "trapping",
+     "read_errors": 0,
+     "last_error": null
+    },
+    {
+     "op": "sample",
+     "result": "nominal",
+     "current": "nominal",
+     "read_errors": 0,
+     "last_error": null
+    },
+    {
+     "op": "sample",
+     "result": "moderate",
+     "current": "moderate",
+     "read_errors": 0,
+     "last_error": null
+    },
+    {
+     "op": "sample",
+     "result": "sleeping",
+     "current": "sleeping",
+     "read_errors": 0,
+     "last_error": null
+    },
+    {
+     "op": "health",
+     "result": {
+      "level": "sleeping",
+      "available": true,
+      "sampled_age_s": "0.5",
+      "interval_s": "0.5",
+      "read_errors": 0,
+      "last_error": null
+     }
+    },
+    {
+     "op": "worst",
+     "since": null,
+     "now": null,
+     "result": "sleeping"
+    },
+    {
+     "op": "worst",
+     "since": null,
+     "now": "1.0",
+     "result": "sleeping"
+    },
+    {
+     "op": "worst",
+     "since": null,
+     "now": "2.0",
+     "result": "sleeping"
+    },
+    {
+     "op": "worst",
+     "since": null,
+     "now": "3.0",
+     "result": "sleeping"
+    },
+    {
+     "op": "worst",
+     "since": null,
+     "now": "4.5",
+     "result": "sleeping"
+    },
+    {
+     "op": "worst",
+     "since": null,
+     "now": "9.0",
+     "result": "sleeping"
+    },
+    {
+     "op": "worst",
+     "since": null,
+     "now": "12.5",
+     "result": "sleeping"
+    },
+    {
+     "op": "worst",
+     "since": 0.0,
+     "now": null,
+     "result": "sleeping"
+    },
+    {
+     "op": "worst",
+     "since": 0.0,
+     "now": "1.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 0.0,
+     "now": "2.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 0.0,
+     "now": "3.0",
+     "result": "moderate"
+    },
+    {
+     "op": "worst",
+     "since": 0.0,
+     "now": "4.5",
+     "result": "sleeping"
+    },
+    {
+     "op": "worst",
+     "since": 0.0,
+     "now": "9.0",
+     "result": "sleeping"
+    },
+    {
+     "op": "worst",
+     "since": 0.0,
+     "now": "12.5",
+     "result": "sleeping"
+    },
+    {
+     "op": "worst",
+     "since": 1.0,
+     "now": null,
+     "result": "sleeping"
+    },
+    {
+     "op": "worst",
+     "since": 1.0,
+     "now": "1.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 1.0,
+     "now": "2.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 1.0,
+     "now": "3.0",
+     "result": "moderate"
+    },
+    {
+     "op": "worst",
+     "since": 1.0,
+     "now": "4.5",
+     "result": "sleeping"
+    },
+    {
+     "op": "worst",
+     "since": 1.0,
+     "now": "9.0",
+     "result": "sleeping"
+    },
+    {
+     "op": "worst",
+     "since": 1.0,
+     "now": "12.5",
+     "result": "sleeping"
+    },
+    {
+     "op": "worst",
+     "since": 1.5,
+     "now": null,
+     "result": "sleeping"
+    },
+    {
+     "op": "worst",
+     "since": 1.5,
+     "now": "1.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 1.5,
+     "now": "2.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 1.5,
+     "now": "3.0",
+     "result": "moderate"
+    },
+    {
+     "op": "worst",
+     "since": 1.5,
+     "now": "4.5",
+     "result": "sleeping"
+    },
+    {
+     "op": "worst",
+     "since": 1.5,
+     "now": "9.0",
+     "result": "sleeping"
+    },
+    {
+     "op": "worst",
+     "since": 1.5,
+     "now": "12.5",
+     "result": "sleeping"
+    },
+    {
+     "op": "worst",
+     "since": 2.0,
+     "now": null,
+     "result": "sleeping"
+    },
+    {
+     "op": "worst",
+     "since": 2.0,
+     "now": "1.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 2.0,
+     "now": "2.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 2.0,
+     "now": "3.0",
+     "result": "moderate"
+    },
+    {
+     "op": "worst",
+     "since": 2.0,
+     "now": "4.5",
+     "result": "sleeping"
+    },
+    {
+     "op": "worst",
+     "since": 2.0,
+     "now": "9.0",
+     "result": "sleeping"
+    },
+    {
+     "op": "worst",
+     "since": 2.0,
+     "now": "12.5",
+     "result": "sleeping"
+    },
+    {
+     "op": "worst",
+     "since": 3.0,
+     "now": null,
+     "result": "sleeping"
+    },
+    {
+     "op": "worst",
+     "since": 3.0,
+     "now": "1.0",
+     "result": "moderate"
+    },
+    {
+     "op": "worst",
+     "since": 3.0,
+     "now": "2.0",
+     "result": "moderate"
+    },
+    {
+     "op": "worst",
+     "since": 3.0,
+     "now": "3.0",
+     "result": "moderate"
+    },
+    {
+     "op": "worst",
+     "since": 3.0,
+     "now": "4.5",
+     "result": "sleeping"
+    },
+    {
+     "op": "worst",
+     "since": 3.0,
+     "now": "9.0",
+     "result": "sleeping"
+    },
+    {
+     "op": "worst",
+     "since": 3.0,
+     "now": "12.5",
+     "result": "sleeping"
+    },
+    {
+     "op": "worst",
+     "since": 4.0,
+     "now": null,
+     "result": "sleeping"
+    },
+    {
+     "op": "worst",
+     "since": 4.0,
+     "now": "1.0",
+     "result": "sleeping"
+    },
+    {
+     "op": "worst",
+     "since": 4.0,
+     "now": "2.0",
+     "result": "sleeping"
+    },
+    {
+     "op": "worst",
+     "since": 4.0,
+     "now": "3.0",
+     "result": "sleeping"
+    },
+    {
+     "op": "worst",
+     "since": 4.0,
+     "now": "4.5",
+     "result": "sleeping"
+    },
+    {
+     "op": "worst",
+     "since": 4.0,
+     "now": "9.0",
+     "result": "sleeping"
+    },
+    {
+     "op": "worst",
+     "since": 4.0,
+     "now": "12.5",
+     "result": "sleeping"
+    },
+    {
+     "op": "worst",
+     "since": 9.0,
+     "now": null,
+     "result": "sleeping"
+    },
+    {
+     "op": "worst",
+     "since": 9.0,
+     "now": "1.0",
+     "result": "sleeping"
+    },
+    {
+     "op": "worst",
+     "since": 9.0,
+     "now": "2.0",
+     "result": "sleeping"
+    },
+    {
+     "op": "worst",
+     "since": 9.0,
+     "now": "3.0",
+     "result": "sleeping"
+    },
+    {
+     "op": "worst",
+     "since": 9.0,
+     "now": "4.5",
+     "result": "sleeping"
+    },
+    {
+     "op": "worst",
+     "since": 9.0,
+     "now": "9.0",
+     "result": "sleeping"
+    },
+    {
+     "op": "worst",
+     "since": 9.0,
+     "now": "12.5",
+     "result": "sleeping"
+    },
+    {
+     "op": "worst",
+     "since": 100.0,
+     "now": null,
+     "result": "sleeping"
+    },
+    {
+     "op": "worst",
+     "since": 100.0,
+     "now": "1.0",
+     "result": "sleeping"
+    },
+    {
+     "op": "worst",
+     "since": 100.0,
+     "now": "2.0",
+     "result": "sleeping"
+    },
+    {
+     "op": "worst",
+     "since": 100.0,
+     "now": "3.0",
+     "result": "sleeping"
+    },
+    {
+     "op": "worst",
+     "since": 100.0,
+     "now": "4.5",
+     "result": "sleeping"
+    },
+    {
+     "op": "worst",
+     "since": 100.0,
+     "now": "9.0",
+     "result": "sleeping"
+    },
+    {
+     "op": "worst",
+     "since": 100.0,
+     "now": "12.5",
+     "result": "sleeping"
+    },
+    {
+     "op": "worst",
+     "since": "2.5",
+     "now": null,
+     "result": "sleeping"
+    },
+    {
+     "op": "worst",
+     "since": "2.5",
+     "now": "1.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": "2.5",
+     "now": "2.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": "2.5",
+     "now": "3.0",
+     "result": "moderate"
+    },
+    {
+     "op": "worst",
+     "since": "2.5",
+     "now": "4.5",
+     "result": "sleeping"
+    },
+    {
+     "op": "worst",
+     "since": "2.5",
+     "now": "9.0",
+     "result": "sleeping"
+    },
+    {
+     "op": "worst",
+     "since": "2.5",
+     "now": "12.5",
+     "result": "sleeping"
+    },
+    {
+     "op": "worst",
+     "since": "x",
+     "now": null,
+     "result": "sleeping"
+    },
+    {
+     "op": "worst",
+     "since": "x",
+     "now": "1.0",
+     "result": "sleeping"
+    },
+    {
+     "op": "worst",
+     "since": "x",
+     "now": "2.0",
+     "result": "sleeping"
+    },
+    {
+     "op": "worst",
+     "since": "x",
+     "now": "3.0",
+     "result": "sleeping"
+    },
+    {
+     "op": "worst",
+     "since": "x",
+     "now": "4.5",
+     "result": "sleeping"
+    },
+    {
+     "op": "worst",
+     "since": "x",
+     "now": "9.0",
+     "result": "sleeping"
+    },
+    {
+     "op": "worst",
+     "since": "x",
+     "now": "12.5",
+     "result": "sleeping"
+    },
+    {
+     "op": "prefill",
+     "since": null,
+     "ttft": null,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": null,
+     "ttft": null,
+     "result": {
+      "thermal_pressure": "sleeping",
+      "thermal_pressure_max": "sleeping"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": null,
+     "ttft": -1.0,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": null,
+     "ttft": -1.0,
+     "result": {
+      "thermal_pressure": "sleeping",
+      "thermal_pressure_max": "sleeping",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": null,
+     "ttft": 0.0,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": null,
+     "ttft": 0.0,
+     "result": {
+      "thermal_pressure": "sleeping",
+      "thermal_pressure_max": "sleeping",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": null,
+     "ttft": 0.5,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": null,
+     "ttft": 0.5,
+     "result": {
+      "thermal_pressure": "sleeping",
+      "thermal_pressure_max": "sleeping",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": null,
+     "ttft": 2.0,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": null,
+     "ttft": 2.0,
+     "result": {
+      "thermal_pressure": "sleeping",
+      "thermal_pressure_max": "sleeping",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": null,
+     "ttft": 10.0,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": null,
+     "ttft": 10.0,
+     "result": {
+      "thermal_pressure": "sleeping",
+      "thermal_pressure_max": "sleeping",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": null,
+     "ttft": "1.5",
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": null,
+     "ttft": "1.5",
+     "result": {
+      "thermal_pressure": "sleeping",
+      "thermal_pressure_max": "sleeping",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": null,
+     "ttft": "x",
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": null,
+     "ttft": "x",
+     "result": {
+      "thermal_pressure": "sleeping",
+      "thermal_pressure_max": "sleeping"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 1.0,
+     "ttft": null,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": 1.0,
+     "ttft": null,
+     "result": {
+      "thermal_pressure": "sleeping",
+      "thermal_pressure_max": "sleeping"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 1.0,
+     "ttft": -1.0,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": 1.0,
+     "ttft": -1.0,
+     "result": {
+      "thermal_pressure": "sleeping",
+      "thermal_pressure_max": "sleeping",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 1.0,
+     "ttft": 0.0,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": 1.0,
+     "ttft": 0.0,
+     "result": {
+      "thermal_pressure": "sleeping",
+      "thermal_pressure_max": "sleeping",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 1.0,
+     "ttft": 0.5,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": 1.0,
+     "ttft": 0.5,
+     "result": {
+      "thermal_pressure": "sleeping",
+      "thermal_pressure_max": "sleeping",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 1.0,
+     "ttft": 2.0,
+     "result": "moderate"
+    },
+    {
+     "op": "receipt",
+     "since": 1.0,
+     "ttft": 2.0,
+     "result": {
+      "thermal_pressure": "sleeping",
+      "thermal_pressure_max": "sleeping",
+      "thermal_pressure_prefill_max": "moderate"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 1.0,
+     "ttft": 10.0,
+     "result": "sleeping"
+    },
+    {
+     "op": "receipt",
+     "since": 1.0,
+     "ttft": 10.0,
+     "result": {
+      "thermal_pressure": "sleeping",
+      "thermal_pressure_max": "sleeping",
+      "thermal_pressure_prefill_max": "sleeping"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 1.0,
+     "ttft": "1.5",
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": 1.0,
+     "ttft": "1.5",
+     "result": {
+      "thermal_pressure": "sleeping",
+      "thermal_pressure_max": "sleeping",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 1.0,
+     "ttft": "x",
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": 1.0,
+     "ttft": "x",
+     "result": {
+      "thermal_pressure": "sleeping",
+      "thermal_pressure_max": "sleeping"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 2.5,
+     "ttft": null,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": 2.5,
+     "ttft": null,
+     "result": {
+      "thermal_pressure": "sleeping",
+      "thermal_pressure_max": "sleeping"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 2.5,
+     "ttft": -1.0,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": 2.5,
+     "ttft": -1.0,
+     "result": {
+      "thermal_pressure": "sleeping",
+      "thermal_pressure_max": "sleeping",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 2.5,
+     "ttft": 0.0,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": 2.5,
+     "ttft": 0.0,
+     "result": {
+      "thermal_pressure": "sleeping",
+      "thermal_pressure_max": "sleeping",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 2.5,
+     "ttft": 0.5,
+     "result": "moderate"
+    },
+    {
+     "op": "receipt",
+     "since": 2.5,
+     "ttft": 0.5,
+     "result": {
+      "thermal_pressure": "sleeping",
+      "thermal_pressure_max": "sleeping",
+      "thermal_pressure_prefill_max": "moderate"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 2.5,
+     "ttft": 2.0,
+     "result": "sleeping"
+    },
+    {
+     "op": "receipt",
+     "since": 2.5,
+     "ttft": 2.0,
+     "result": {
+      "thermal_pressure": "sleeping",
+      "thermal_pressure_max": "sleeping",
+      "thermal_pressure_prefill_max": "sleeping"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 2.5,
+     "ttft": 10.0,
+     "result": "sleeping"
+    },
+    {
+     "op": "receipt",
+     "since": 2.5,
+     "ttft": 10.0,
+     "result": {
+      "thermal_pressure": "sleeping",
+      "thermal_pressure_max": "sleeping",
+      "thermal_pressure_prefill_max": "sleeping"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 2.5,
+     "ttft": "1.5",
+     "result": "sleeping"
+    },
+    {
+     "op": "receipt",
+     "since": 2.5,
+     "ttft": "1.5",
+     "result": {
+      "thermal_pressure": "sleeping",
+      "thermal_pressure_max": "sleeping",
+      "thermal_pressure_prefill_max": "sleeping"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 2.5,
+     "ttft": "x",
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": 2.5,
+     "ttft": "x",
+     "result": {
+      "thermal_pressure": "sleeping",
+      "thermal_pressure_max": "sleeping"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": "2.5",
+     "ttft": null,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": "2.5",
+     "ttft": null,
+     "result": {
+      "thermal_pressure": "sleeping",
+      "thermal_pressure_max": "sleeping"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": "2.5",
+     "ttft": -1.0,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": "2.5",
+     "ttft": -1.0,
+     "result": {
+      "thermal_pressure": "sleeping",
+      "thermal_pressure_max": "sleeping",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": "2.5",
+     "ttft": 0.0,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": "2.5",
+     "ttft": 0.0,
+     "result": {
+      "thermal_pressure": "sleeping",
+      "thermal_pressure_max": "sleeping",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": "2.5",
+     "ttft": 0.5,
+     "result": "moderate"
+    },
+    {
+     "op": "receipt",
+     "since": "2.5",
+     "ttft": 0.5,
+     "result": {
+      "thermal_pressure": "sleeping",
+      "thermal_pressure_max": "sleeping",
+      "thermal_pressure_prefill_max": "moderate"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": "2.5",
+     "ttft": 2.0,
+     "result": "sleeping"
+    },
+    {
+     "op": "receipt",
+     "since": "2.5",
+     "ttft": 2.0,
+     "result": {
+      "thermal_pressure": "sleeping",
+      "thermal_pressure_max": "sleeping",
+      "thermal_pressure_prefill_max": "sleeping"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": "2.5",
+     "ttft": 10.0,
+     "result": "sleeping"
+    },
+    {
+     "op": "receipt",
+     "since": "2.5",
+     "ttft": 10.0,
+     "result": {
+      "thermal_pressure": "sleeping",
+      "thermal_pressure_max": "sleeping",
+      "thermal_pressure_prefill_max": "sleeping"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": "2.5",
+     "ttft": "1.5",
+     "result": "sleeping"
+    },
+    {
+     "op": "receipt",
+     "since": "2.5",
+     "ttft": "1.5",
+     "result": {
+      "thermal_pressure": "sleeping",
+      "thermal_pressure_max": "sleeping",
+      "thermal_pressure_prefill_max": "sleeping"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": "2.5",
+     "ttft": "x",
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": "2.5",
+     "ttft": "x",
+     "result": {
+      "thermal_pressure": "sleeping",
+      "thermal_pressure_max": "sleeping"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": "x",
+     "ttft": null,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": "x",
+     "ttft": null,
+     "result": {
+      "thermal_pressure": "sleeping",
+      "thermal_pressure_max": "sleeping"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": "x",
+     "ttft": -1.0,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": "x",
+     "ttft": -1.0,
+     "result": {
+      "thermal_pressure": "sleeping",
+      "thermal_pressure_max": "sleeping",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": "x",
+     "ttft": 0.0,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": "x",
+     "ttft": 0.0,
+     "result": {
+      "thermal_pressure": "sleeping",
+      "thermal_pressure_max": "sleeping",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": "x",
+     "ttft": 0.5,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": "x",
+     "ttft": 0.5,
+     "result": {
+      "thermal_pressure": "sleeping",
+      "thermal_pressure_max": "sleeping",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": "x",
+     "ttft": 2.0,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": "x",
+     "ttft": 2.0,
+     "result": {
+      "thermal_pressure": "sleeping",
+      "thermal_pressure_max": "sleeping",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": "x",
+     "ttft": 10.0,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": "x",
+     "ttft": 10.0,
+     "result": {
+      "thermal_pressure": "sleeping",
+      "thermal_pressure_max": "sleeping",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": "x",
+     "ttft": "1.5",
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": "x",
+     "ttft": "1.5",
+     "result": {
+      "thermal_pressure": "sleeping",
+      "thermal_pressure_max": "sleeping",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": "x",
+     "ttft": "x",
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": "x",
+     "ttft": "x",
+     "result": {
+      "thermal_pressure": "sleeping",
+      "thermal_pressure_max": "sleeping"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 9.0,
+     "ttft": null,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": 9.0,
+     "ttft": null,
+     "result": {
+      "thermal_pressure": "sleeping",
+      "thermal_pressure_max": "sleeping"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 9.0,
+     "ttft": -1.0,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": 9.0,
+     "ttft": -1.0,
+     "result": {
+      "thermal_pressure": "sleeping",
+      "thermal_pressure_max": "sleeping",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 9.0,
+     "ttft": 0.0,
+     "result": "sleeping"
+    },
+    {
+     "op": "receipt",
+     "since": 9.0,
+     "ttft": 0.0,
+     "result": {
+      "thermal_pressure": "sleeping",
+      "thermal_pressure_max": "sleeping",
+      "thermal_pressure_prefill_max": "sleeping"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 9.0,
+     "ttft": 0.5,
+     "result": "sleeping"
+    },
+    {
+     "op": "receipt",
+     "since": 9.0,
+     "ttft": 0.5,
+     "result": {
+      "thermal_pressure": "sleeping",
+      "thermal_pressure_max": "sleeping",
+      "thermal_pressure_prefill_max": "sleeping"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 9.0,
+     "ttft": 2.0,
+     "result": "sleeping"
+    },
+    {
+     "op": "receipt",
+     "since": 9.0,
+     "ttft": 2.0,
+     "result": {
+      "thermal_pressure": "sleeping",
+      "thermal_pressure_max": "sleeping",
+      "thermal_pressure_prefill_max": "sleeping"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 9.0,
+     "ttft": 10.0,
+     "result": "sleeping"
+    },
+    {
+     "op": "receipt",
+     "since": 9.0,
+     "ttft": 10.0,
+     "result": {
+      "thermal_pressure": "sleeping",
+      "thermal_pressure_max": "sleeping",
+      "thermal_pressure_prefill_max": "sleeping"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 9.0,
+     "ttft": "1.5",
+     "result": "sleeping"
+    },
+    {
+     "op": "receipt",
+     "since": 9.0,
+     "ttft": "1.5",
+     "result": {
+      "thermal_pressure": "sleeping",
+      "thermal_pressure_max": "sleeping",
+      "thermal_pressure_prefill_max": "sleeping"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 9.0,
+     "ttft": "x",
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": 9.0,
+     "ttft": "x",
+     "result": {
+      "thermal_pressure": "sleeping",
+      "thermal_pressure_max": "sleeping"
+     }
+    }
+   ],
+   "no_sampler": {
+    "receipt": {
+     "thermal_pressure": "unavailable",
+     "thermal_pressure_max": "unavailable"
+    },
+    "prefill": "unavailable"
+   }
+  },
+  {
+   "name": "history_zero",
+   "reader": true,
+   "history": 0,
+   "interval_s": 2.0,
+   "reads": [
+    2,
+    1
+   ],
+   "clock": [
+    1.0,
+    2.0,
+    3.0
+   ],
+   "steps": [
+    {
+     "op": "current",
+     "result": "unavailable"
+    },
+    {
+     "op": "sample",
+     "result": "heavy",
+     "current": "heavy",
+     "read_errors": 0,
+     "last_error": null
+    },
+    {
+     "op": "sample",
+     "result": "moderate",
+     "current": "moderate",
+     "read_errors": 0,
+     "last_error": null
+    },
+    {
+     "op": "health",
+     "result": {
+      "level": "moderate",
+      "available": true,
+      "sampled_age_s": "1.0",
+      "interval_s": "2.0",
+      "read_errors": 0,
+      "last_error": null
+     }
+    },
+    {
+     "op": "worst",
+     "since": null,
+     "now": null,
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": null,
+     "now": "1.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": null,
+     "now": "2.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": null,
+     "now": "3.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": null,
+     "now": "4.5",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": null,
+     "now": "9.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": null,
+     "now": "12.5",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 0.0,
+     "now": null,
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 0.0,
+     "now": "1.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 0.0,
+     "now": "2.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 0.0,
+     "now": "3.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 0.0,
+     "now": "4.5",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 0.0,
+     "now": "9.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 0.0,
+     "now": "12.5",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 1.0,
+     "now": null,
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 1.0,
+     "now": "1.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 1.0,
+     "now": "2.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 1.0,
+     "now": "3.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 1.0,
+     "now": "4.5",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 1.0,
+     "now": "9.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 1.0,
+     "now": "12.5",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 1.5,
+     "now": null,
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 1.5,
+     "now": "1.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 1.5,
+     "now": "2.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 1.5,
+     "now": "3.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 1.5,
+     "now": "4.5",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 1.5,
+     "now": "9.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 1.5,
+     "now": "12.5",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 2.0,
+     "now": null,
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 2.0,
+     "now": "1.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 2.0,
+     "now": "2.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 2.0,
+     "now": "3.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 2.0,
+     "now": "4.5",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 2.0,
+     "now": "9.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 2.0,
+     "now": "12.5",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 3.0,
+     "now": null,
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 3.0,
+     "now": "1.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 3.0,
+     "now": "2.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 3.0,
+     "now": "3.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 3.0,
+     "now": "4.5",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 3.0,
+     "now": "9.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 3.0,
+     "now": "12.5",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 4.0,
+     "now": null,
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 4.0,
+     "now": "1.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 4.0,
+     "now": "2.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 4.0,
+     "now": "3.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 4.0,
+     "now": "4.5",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 4.0,
+     "now": "9.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 4.0,
+     "now": "12.5",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 9.0,
+     "now": null,
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 9.0,
+     "now": "1.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 9.0,
+     "now": "2.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 9.0,
+     "now": "3.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 9.0,
+     "now": "4.5",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 9.0,
+     "now": "9.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 9.0,
+     "now": "12.5",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 100.0,
+     "now": null,
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 100.0,
+     "now": "1.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 100.0,
+     "now": "2.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 100.0,
+     "now": "3.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 100.0,
+     "now": "4.5",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 100.0,
+     "now": "9.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 100.0,
+     "now": "12.5",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": "2.5",
+     "now": null,
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": "2.5",
+     "now": "1.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": "2.5",
+     "now": "2.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": "2.5",
+     "now": "3.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": "2.5",
+     "now": "4.5",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": "2.5",
+     "now": "9.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": "2.5",
+     "now": "12.5",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": "x",
+     "now": null,
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": "x",
+     "now": "1.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": "x",
+     "now": "2.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": "x",
+     "now": "3.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": "x",
+     "now": "4.5",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": "x",
+     "now": "9.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": "x",
+     "now": "12.5",
+     "result": "unavailable"
+    },
+    {
+     "op": "prefill",
+     "since": null,
+     "ttft": null,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": null,
+     "ttft": null,
+     "result": {
+      "thermal_pressure": "moderate",
+      "thermal_pressure_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": null,
+     "ttft": -1.0,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": null,
+     "ttft": -1.0,
+     "result": {
+      "thermal_pressure": "moderate",
+      "thermal_pressure_max": "unavailable",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": null,
+     "ttft": 0.0,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": null,
+     "ttft": 0.0,
+     "result": {
+      "thermal_pressure": "moderate",
+      "thermal_pressure_max": "unavailable",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": null,
+     "ttft": 0.5,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": null,
+     "ttft": 0.5,
+     "result": {
+      "thermal_pressure": "moderate",
+      "thermal_pressure_max": "unavailable",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": null,
+     "ttft": 2.0,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": null,
+     "ttft": 2.0,
+     "result": {
+      "thermal_pressure": "moderate",
+      "thermal_pressure_max": "unavailable",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": null,
+     "ttft": 10.0,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": null,
+     "ttft": 10.0,
+     "result": {
+      "thermal_pressure": "moderate",
+      "thermal_pressure_max": "unavailable",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": null,
+     "ttft": "1.5",
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": null,
+     "ttft": "1.5",
+     "result": {
+      "thermal_pressure": "moderate",
+      "thermal_pressure_max": "unavailable",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": null,
+     "ttft": "x",
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": null,
+     "ttft": "x",
+     "result": {
+      "thermal_pressure": "moderate",
+      "thermal_pressure_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 1.0,
+     "ttft": null,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": 1.0,
+     "ttft": null,
+     "result": {
+      "thermal_pressure": "moderate",
+      "thermal_pressure_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 1.0,
+     "ttft": -1.0,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": 1.0,
+     "ttft": -1.0,
+     "result": {
+      "thermal_pressure": "moderate",
+      "thermal_pressure_max": "unavailable",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 1.0,
+     "ttft": 0.0,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": 1.0,
+     "ttft": 0.0,
+     "result": {
+      "thermal_pressure": "moderate",
+      "thermal_pressure_max": "unavailable",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 1.0,
+     "ttft": 0.5,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": 1.0,
+     "ttft": 0.5,
+     "result": {
+      "thermal_pressure": "moderate",
+      "thermal_pressure_max": "unavailable",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 1.0,
+     "ttft": 2.0,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": 1.0,
+     "ttft": 2.0,
+     "result": {
+      "thermal_pressure": "moderate",
+      "thermal_pressure_max": "unavailable",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 1.0,
+     "ttft": 10.0,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": 1.0,
+     "ttft": 10.0,
+     "result": {
+      "thermal_pressure": "moderate",
+      "thermal_pressure_max": "unavailable",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 1.0,
+     "ttft": "1.5",
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": 1.0,
+     "ttft": "1.5",
+     "result": {
+      "thermal_pressure": "moderate",
+      "thermal_pressure_max": "unavailable",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 1.0,
+     "ttft": "x",
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": 1.0,
+     "ttft": "x",
+     "result": {
+      "thermal_pressure": "moderate",
+      "thermal_pressure_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 2.5,
+     "ttft": null,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": 2.5,
+     "ttft": null,
+     "result": {
+      "thermal_pressure": "moderate",
+      "thermal_pressure_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 2.5,
+     "ttft": -1.0,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": 2.5,
+     "ttft": -1.0,
+     "result": {
+      "thermal_pressure": "moderate",
+      "thermal_pressure_max": "unavailable",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 2.5,
+     "ttft": 0.0,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": 2.5,
+     "ttft": 0.0,
+     "result": {
+      "thermal_pressure": "moderate",
+      "thermal_pressure_max": "unavailable",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 2.5,
+     "ttft": 0.5,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": 2.5,
+     "ttft": 0.5,
+     "result": {
+      "thermal_pressure": "moderate",
+      "thermal_pressure_max": "unavailable",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 2.5,
+     "ttft": 2.0,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": 2.5,
+     "ttft": 2.0,
+     "result": {
+      "thermal_pressure": "moderate",
+      "thermal_pressure_max": "unavailable",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 2.5,
+     "ttft": 10.0,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": 2.5,
+     "ttft": 10.0,
+     "result": {
+      "thermal_pressure": "moderate",
+      "thermal_pressure_max": "unavailable",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 2.5,
+     "ttft": "1.5",
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": 2.5,
+     "ttft": "1.5",
+     "result": {
+      "thermal_pressure": "moderate",
+      "thermal_pressure_max": "unavailable",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 2.5,
+     "ttft": "x",
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": 2.5,
+     "ttft": "x",
+     "result": {
+      "thermal_pressure": "moderate",
+      "thermal_pressure_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": "2.5",
+     "ttft": null,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": "2.5",
+     "ttft": null,
+     "result": {
+      "thermal_pressure": "moderate",
+      "thermal_pressure_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": "2.5",
+     "ttft": -1.0,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": "2.5",
+     "ttft": -1.0,
+     "result": {
+      "thermal_pressure": "moderate",
+      "thermal_pressure_max": "unavailable",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": "2.5",
+     "ttft": 0.0,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": "2.5",
+     "ttft": 0.0,
+     "result": {
+      "thermal_pressure": "moderate",
+      "thermal_pressure_max": "unavailable",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": "2.5",
+     "ttft": 0.5,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": "2.5",
+     "ttft": 0.5,
+     "result": {
+      "thermal_pressure": "moderate",
+      "thermal_pressure_max": "unavailable",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": "2.5",
+     "ttft": 2.0,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": "2.5",
+     "ttft": 2.0,
+     "result": {
+      "thermal_pressure": "moderate",
+      "thermal_pressure_max": "unavailable",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": "2.5",
+     "ttft": 10.0,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": "2.5",
+     "ttft": 10.0,
+     "result": {
+      "thermal_pressure": "moderate",
+      "thermal_pressure_max": "unavailable",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": "2.5",
+     "ttft": "1.5",
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": "2.5",
+     "ttft": "1.5",
+     "result": {
+      "thermal_pressure": "moderate",
+      "thermal_pressure_max": "unavailable",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": "2.5",
+     "ttft": "x",
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": "2.5",
+     "ttft": "x",
+     "result": {
+      "thermal_pressure": "moderate",
+      "thermal_pressure_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": "x",
+     "ttft": null,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": "x",
+     "ttft": null,
+     "result": {
+      "thermal_pressure": "moderate",
+      "thermal_pressure_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": "x",
+     "ttft": -1.0,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": "x",
+     "ttft": -1.0,
+     "result": {
+      "thermal_pressure": "moderate",
+      "thermal_pressure_max": "unavailable",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": "x",
+     "ttft": 0.0,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": "x",
+     "ttft": 0.0,
+     "result": {
+      "thermal_pressure": "moderate",
+      "thermal_pressure_max": "unavailable",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": "x",
+     "ttft": 0.5,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": "x",
+     "ttft": 0.5,
+     "result": {
+      "thermal_pressure": "moderate",
+      "thermal_pressure_max": "unavailable",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": "x",
+     "ttft": 2.0,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": "x",
+     "ttft": 2.0,
+     "result": {
+      "thermal_pressure": "moderate",
+      "thermal_pressure_max": "unavailable",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": "x",
+     "ttft": 10.0,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": "x",
+     "ttft": 10.0,
+     "result": {
+      "thermal_pressure": "moderate",
+      "thermal_pressure_max": "unavailable",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": "x",
+     "ttft": "1.5",
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": "x",
+     "ttft": "1.5",
+     "result": {
+      "thermal_pressure": "moderate",
+      "thermal_pressure_max": "unavailable",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": "x",
+     "ttft": "x",
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": "x",
+     "ttft": "x",
+     "result": {
+      "thermal_pressure": "moderate",
+      "thermal_pressure_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 9.0,
+     "ttft": null,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": 9.0,
+     "ttft": null,
+     "result": {
+      "thermal_pressure": "moderate",
+      "thermal_pressure_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 9.0,
+     "ttft": -1.0,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": 9.0,
+     "ttft": -1.0,
+     "result": {
+      "thermal_pressure": "moderate",
+      "thermal_pressure_max": "unavailable",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 9.0,
+     "ttft": 0.0,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": 9.0,
+     "ttft": 0.0,
+     "result": {
+      "thermal_pressure": "moderate",
+      "thermal_pressure_max": "unavailable",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 9.0,
+     "ttft": 0.5,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": 9.0,
+     "ttft": 0.5,
+     "result": {
+      "thermal_pressure": "moderate",
+      "thermal_pressure_max": "unavailable",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 9.0,
+     "ttft": 2.0,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": 9.0,
+     "ttft": 2.0,
+     "result": {
+      "thermal_pressure": "moderate",
+      "thermal_pressure_max": "unavailable",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 9.0,
+     "ttft": 10.0,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": 9.0,
+     "ttft": 10.0,
+     "result": {
+      "thermal_pressure": "moderate",
+      "thermal_pressure_max": "unavailable",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 9.0,
+     "ttft": "1.5",
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": 9.0,
+     "ttft": "1.5",
+     "result": {
+      "thermal_pressure": "moderate",
+      "thermal_pressure_max": "unavailable",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 9.0,
+     "ttft": "x",
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": 9.0,
+     "ttft": "x",
+     "result": {
+      "thermal_pressure": "moderate",
+      "thermal_pressure_max": "unavailable"
+     }
+    }
+   ],
+   "no_sampler": {
+    "receipt": {
+     "thermal_pressure": "unavailable",
+     "thermal_pressure_max": "unavailable"
+    },
+    "prefill": "unavailable"
+   }
+  },
+  {
+   "name": "unknown_levels",
+   "reader": true,
+   "history": 512,
+   "interval_s": 2.0,
+   "reads": [
+    5,
+    -1,
+    9,
+    4
+   ],
+   "clock": [
+    1.0,
+    2.0,
+    3.0,
+    4.0,
+    3.0
+   ],
+   "steps": [
+    {
+     "op": "current",
+     "result": "unavailable"
+    },
+    {
+     "op": "sample",
+     "result": "level_5",
+     "current": "level_5",
+     "read_errors": 0,
+     "last_error": null
+    },
+    {
+     "op": "sample",
+     "result": "level_-1",
+     "current": "level_-1",
+     "read_errors": 0,
+     "last_error": null
+    },
+    {
+     "op": "sample",
+     "result": "level_9",
+     "current": "level_9",
+     "read_errors": 0,
+     "last_error": null
+    },
+    {
+     "op": "sample",
+     "result": "sleeping",
+     "current": "sleeping",
+     "read_errors": 0,
+     "last_error": null
+    },
+    {
+     "op": "health",
+     "result": {
+      "level": "sleeping",
+      "available": true,
+      "sampled_age_s": "0.0",
+      "interval_s": "2.0",
+      "read_errors": 0,
+      "last_error": null
+     }
+    },
+    {
+     "op": "worst",
+     "since": null,
+     "now": null,
+     "result": "sleeping"
+    },
+    {
+     "op": "worst",
+     "since": null,
+     "now": "1.0",
+     "result": "sleeping"
+    },
+    {
+     "op": "worst",
+     "since": null,
+     "now": "2.0",
+     "result": "sleeping"
+    },
+    {
+     "op": "worst",
+     "since": null,
+     "now": "3.0",
+     "result": "sleeping"
+    },
+    {
+     "op": "worst",
+     "since": null,
+     "now": "4.5",
+     "result": "sleeping"
+    },
+    {
+     "op": "worst",
+     "since": null,
+     "now": "9.0",
+     "result": "sleeping"
+    },
+    {
+     "op": "worst",
+     "since": null,
+     "now": "12.5",
+     "result": "sleeping"
+    },
+    {
+     "op": "worst",
+     "since": 0.0,
+     "now": null,
+     "result": "level_9"
+    },
+    {
+     "op": "worst",
+     "since": 0.0,
+     "now": "1.0",
+     "result": "level_5"
+    },
+    {
+     "op": "worst",
+     "since": 0.0,
+     "now": "2.0",
+     "result": "level_5"
+    },
+    {
+     "op": "worst",
+     "since": 0.0,
+     "now": "3.0",
+     "result": "level_9"
+    },
+    {
+     "op": "worst",
+     "since": 0.0,
+     "now": "4.5",
+     "result": "level_9"
+    },
+    {
+     "op": "worst",
+     "since": 0.0,
+     "now": "9.0",
+     "result": "level_9"
+    },
+    {
+     "op": "worst",
+     "since": 0.0,
+     "now": "12.5",
+     "result": "level_9"
+    },
+    {
+     "op": "worst",
+     "since": 1.0,
+     "now": null,
+     "result": "level_9"
+    },
+    {
+     "op": "worst",
+     "since": 1.0,
+     "now": "1.0",
+     "result": "level_5"
+    },
+    {
+     "op": "worst",
+     "since": 1.0,
+     "now": "2.0",
+     "result": "level_5"
+    },
+    {
+     "op": "worst",
+     "since": 1.0,
+     "now": "3.0",
+     "result": "level_9"
+    },
+    {
+     "op": "worst",
+     "since": 1.0,
+     "now": "4.5",
+     "result": "level_9"
+    },
+    {
+     "op": "worst",
+     "since": 1.0,
+     "now": "9.0",
+     "result": "level_9"
+    },
+    {
+     "op": "worst",
+     "since": 1.0,
+     "now": "12.5",
+     "result": "level_9"
+    },
+    {
+     "op": "worst",
+     "since": 1.5,
+     "now": null,
+     "result": "level_9"
+    },
+    {
+     "op": "worst",
+     "since": 1.5,
+     "now": "1.0",
+     "result": "level_5"
+    },
+    {
+     "op": "worst",
+     "since": 1.5,
+     "now": "2.0",
+     "result": "level_5"
+    },
+    {
+     "op": "worst",
+     "since": 1.5,
+     "now": "3.0",
+     "result": "level_9"
+    },
+    {
+     "op": "worst",
+     "since": 1.5,
+     "now": "4.5",
+     "result": "level_9"
+    },
+    {
+     "op": "worst",
+     "since": 1.5,
+     "now": "9.0",
+     "result": "level_9"
+    },
+    {
+     "op": "worst",
+     "since": 1.5,
+     "now": "12.5",
+     "result": "level_9"
+    },
+    {
+     "op": "worst",
+     "since": 2.0,
+     "now": null,
+     "result": "level_9"
+    },
+    {
+     "op": "worst",
+     "since": 2.0,
+     "now": "1.0",
+     "result": "level_-1"
+    },
+    {
+     "op": "worst",
+     "since": 2.0,
+     "now": "2.0",
+     "result": "level_-1"
+    },
+    {
+     "op": "worst",
+     "since": 2.0,
+     "now": "3.0",
+     "result": "level_9"
+    },
+    {
+     "op": "worst",
+     "since": 2.0,
+     "now": "4.5",
+     "result": "level_9"
+    },
+    {
+     "op": "worst",
+     "since": 2.0,
+     "now": "9.0",
+     "result": "level_9"
+    },
+    {
+     "op": "worst",
+     "since": 2.0,
+     "now": "12.5",
+     "result": "level_9"
+    },
+    {
+     "op": "worst",
+     "since": 3.0,
+     "now": null,
+     "result": "level_9"
+    },
+    {
+     "op": "worst",
+     "since": 3.0,
+     "now": "1.0",
+     "result": "level_9"
+    },
+    {
+     "op": "worst",
+     "since": 3.0,
+     "now": "2.0",
+     "result": "level_9"
+    },
+    {
+     "op": "worst",
+     "since": 3.0,
+     "now": "3.0",
+     "result": "level_9"
+    },
+    {
+     "op": "worst",
+     "since": 3.0,
+     "now": "4.5",
+     "result": "level_9"
+    },
+    {
+     "op": "worst",
+     "since": 3.0,
+     "now": "9.0",
+     "result": "level_9"
+    },
+    {
+     "op": "worst",
+     "since": 3.0,
+     "now": "12.5",
+     "result": "level_9"
+    },
+    {
+     "op": "worst",
+     "since": 4.0,
+     "now": null,
+     "result": "sleeping"
+    },
+    {
+     "op": "worst",
+     "since": 4.0,
+     "now": "1.0",
+     "result": "sleeping"
+    },
+    {
+     "op": "worst",
+     "since": 4.0,
+     "now": "2.0",
+     "result": "sleeping"
+    },
+    {
+     "op": "worst",
+     "since": 4.0,
+     "now": "3.0",
+     "result": "sleeping"
+    },
+    {
+     "op": "worst",
+     "since": 4.0,
+     "now": "4.5",
+     "result": "sleeping"
+    },
+    {
+     "op": "worst",
+     "since": 4.0,
+     "now": "9.0",
+     "result": "sleeping"
+    },
+    {
+     "op": "worst",
+     "since": 4.0,
+     "now": "12.5",
+     "result": "sleeping"
+    },
+    {
+     "op": "worst",
+     "since": 9.0,
+     "now": null,
+     "result": "sleeping"
+    },
+    {
+     "op": "worst",
+     "since": 9.0,
+     "now": "1.0",
+     "result": "sleeping"
+    },
+    {
+     "op": "worst",
+     "since": 9.0,
+     "now": "2.0",
+     "result": "sleeping"
+    },
+    {
+     "op": "worst",
+     "since": 9.0,
+     "now": "3.0",
+     "result": "sleeping"
+    },
+    {
+     "op": "worst",
+     "since": 9.0,
+     "now": "4.5",
+     "result": "sleeping"
+    },
+    {
+     "op": "worst",
+     "since": 9.0,
+     "now": "9.0",
+     "result": "sleeping"
+    },
+    {
+     "op": "worst",
+     "since": 9.0,
+     "now": "12.5",
+     "result": "sleeping"
+    },
+    {
+     "op": "worst",
+     "since": 100.0,
+     "now": null,
+     "result": "sleeping"
+    },
+    {
+     "op": "worst",
+     "since": 100.0,
+     "now": "1.0",
+     "result": "sleeping"
+    },
+    {
+     "op": "worst",
+     "since": 100.0,
+     "now": "2.0",
+     "result": "sleeping"
+    },
+    {
+     "op": "worst",
+     "since": 100.0,
+     "now": "3.0",
+     "result": "sleeping"
+    },
+    {
+     "op": "worst",
+     "since": 100.0,
+     "now": "4.5",
+     "result": "sleeping"
+    },
+    {
+     "op": "worst",
+     "since": 100.0,
+     "now": "9.0",
+     "result": "sleeping"
+    },
+    {
+     "op": "worst",
+     "since": 100.0,
+     "now": "12.5",
+     "result": "sleeping"
+    },
+    {
+     "op": "worst",
+     "since": "2.5",
+     "now": null,
+     "result": "level_9"
+    },
+    {
+     "op": "worst",
+     "since": "2.5",
+     "now": "1.0",
+     "result": "level_-1"
+    },
+    {
+     "op": "worst",
+     "since": "2.5",
+     "now": "2.0",
+     "result": "level_-1"
+    },
+    {
+     "op": "worst",
+     "since": "2.5",
+     "now": "3.0",
+     "result": "level_9"
+    },
+    {
+     "op": "worst",
+     "since": "2.5",
+     "now": "4.5",
+     "result": "level_9"
+    },
+    {
+     "op": "worst",
+     "since": "2.5",
+     "now": "9.0",
+     "result": "level_9"
+    },
+    {
+     "op": "worst",
+     "since": "2.5",
+     "now": "12.5",
+     "result": "level_9"
+    },
+    {
+     "op": "worst",
+     "since": "x",
+     "now": null,
+     "result": "sleeping"
+    },
+    {
+     "op": "worst",
+     "since": "x",
+     "now": "1.0",
+     "result": "sleeping"
+    },
+    {
+     "op": "worst",
+     "since": "x",
+     "now": "2.0",
+     "result": "sleeping"
+    },
+    {
+     "op": "worst",
+     "since": "x",
+     "now": "3.0",
+     "result": "sleeping"
+    },
+    {
+     "op": "worst",
+     "since": "x",
+     "now": "4.5",
+     "result": "sleeping"
+    },
+    {
+     "op": "worst",
+     "since": "x",
+     "now": "9.0",
+     "result": "sleeping"
+    },
+    {
+     "op": "worst",
+     "since": "x",
+     "now": "12.5",
+     "result": "sleeping"
+    },
+    {
+     "op": "prefill",
+     "since": null,
+     "ttft": null,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": null,
+     "ttft": null,
+     "result": {
+      "thermal_pressure": "sleeping",
+      "thermal_pressure_max": "sleeping"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": null,
+     "ttft": -1.0,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": null,
+     "ttft": -1.0,
+     "result": {
+      "thermal_pressure": "sleeping",
+      "thermal_pressure_max": "sleeping",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": null,
+     "ttft": 0.0,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": null,
+     "ttft": 0.0,
+     "result": {
+      "thermal_pressure": "sleeping",
+      "thermal_pressure_max": "sleeping",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": null,
+     "ttft": 0.5,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": null,
+     "ttft": 0.5,
+     "result": {
+      "thermal_pressure": "sleeping",
+      "thermal_pressure_max": "sleeping",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": null,
+     "ttft": 2.0,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": null,
+     "ttft": 2.0,
+     "result": {
+      "thermal_pressure": "sleeping",
+      "thermal_pressure_max": "sleeping",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": null,
+     "ttft": 10.0,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": null,
+     "ttft": 10.0,
+     "result": {
+      "thermal_pressure": "sleeping",
+      "thermal_pressure_max": "sleeping",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": null,
+     "ttft": "1.5",
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": null,
+     "ttft": "1.5",
+     "result": {
+      "thermal_pressure": "sleeping",
+      "thermal_pressure_max": "sleeping",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": null,
+     "ttft": "x",
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": null,
+     "ttft": "x",
+     "result": {
+      "thermal_pressure": "sleeping",
+      "thermal_pressure_max": "sleeping"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 1.0,
+     "ttft": null,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": 1.0,
+     "ttft": null,
+     "result": {
+      "thermal_pressure": "sleeping",
+      "thermal_pressure_max": "level_9"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 1.0,
+     "ttft": -1.0,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": 1.0,
+     "ttft": -1.0,
+     "result": {
+      "thermal_pressure": "sleeping",
+      "thermal_pressure_max": "level_9",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 1.0,
+     "ttft": 0.0,
+     "result": "level_5"
+    },
+    {
+     "op": "receipt",
+     "since": 1.0,
+     "ttft": 0.0,
+     "result": {
+      "thermal_pressure": "sleeping",
+      "thermal_pressure_max": "level_9",
+      "thermal_pressure_prefill_max": "level_5"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 1.0,
+     "ttft": 0.5,
+     "result": "level_5"
+    },
+    {
+     "op": "receipt",
+     "since": 1.0,
+     "ttft": 0.5,
+     "result": {
+      "thermal_pressure": "sleeping",
+      "thermal_pressure_max": "level_9",
+      "thermal_pressure_prefill_max": "level_5"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 1.0,
+     "ttft": 2.0,
+     "result": "level_9"
+    },
+    {
+     "op": "receipt",
+     "since": 1.0,
+     "ttft": 2.0,
+     "result": {
+      "thermal_pressure": "sleeping",
+      "thermal_pressure_max": "level_9",
+      "thermal_pressure_prefill_max": "level_9"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 1.0,
+     "ttft": 10.0,
+     "result": "level_9"
+    },
+    {
+     "op": "receipt",
+     "since": 1.0,
+     "ttft": 10.0,
+     "result": {
+      "thermal_pressure": "sleeping",
+      "thermal_pressure_max": "level_9",
+      "thermal_pressure_prefill_max": "level_9"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 1.0,
+     "ttft": "1.5",
+     "result": "level_5"
+    },
+    {
+     "op": "receipt",
+     "since": 1.0,
+     "ttft": "1.5",
+     "result": {
+      "thermal_pressure": "sleeping",
+      "thermal_pressure_max": "level_9",
+      "thermal_pressure_prefill_max": "level_5"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 1.0,
+     "ttft": "x",
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": 1.0,
+     "ttft": "x",
+     "result": {
+      "thermal_pressure": "sleeping",
+      "thermal_pressure_max": "level_9"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 2.5,
+     "ttft": null,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": 2.5,
+     "ttft": null,
+     "result": {
+      "thermal_pressure": "sleeping",
+      "thermal_pressure_max": "level_9"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 2.5,
+     "ttft": -1.0,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": 2.5,
+     "ttft": -1.0,
+     "result": {
+      "thermal_pressure": "sleeping",
+      "thermal_pressure_max": "level_9",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 2.5,
+     "ttft": 0.0,
+     "result": "level_-1"
+    },
+    {
+     "op": "receipt",
+     "since": 2.5,
+     "ttft": 0.0,
+     "result": {
+      "thermal_pressure": "sleeping",
+      "thermal_pressure_max": "level_9",
+      "thermal_pressure_prefill_max": "level_-1"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 2.5,
+     "ttft": 0.5,
+     "result": "level_9"
+    },
+    {
+     "op": "receipt",
+     "since": 2.5,
+     "ttft": 0.5,
+     "result": {
+      "thermal_pressure": "sleeping",
+      "thermal_pressure_max": "level_9",
+      "thermal_pressure_prefill_max": "level_9"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 2.5,
+     "ttft": 2.0,
+     "result": "level_9"
+    },
+    {
+     "op": "receipt",
+     "since": 2.5,
+     "ttft": 2.0,
+     "result": {
+      "thermal_pressure": "sleeping",
+      "thermal_pressure_max": "level_9",
+      "thermal_pressure_prefill_max": "level_9"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 2.5,
+     "ttft": 10.0,
+     "result": "level_9"
+    },
+    {
+     "op": "receipt",
+     "since": 2.5,
+     "ttft": 10.0,
+     "result": {
+      "thermal_pressure": "sleeping",
+      "thermal_pressure_max": "level_9",
+      "thermal_pressure_prefill_max": "level_9"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 2.5,
+     "ttft": "1.5",
+     "result": "level_9"
+    },
+    {
+     "op": "receipt",
+     "since": 2.5,
+     "ttft": "1.5",
+     "result": {
+      "thermal_pressure": "sleeping",
+      "thermal_pressure_max": "level_9",
+      "thermal_pressure_prefill_max": "level_9"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 2.5,
+     "ttft": "x",
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": 2.5,
+     "ttft": "x",
+     "result": {
+      "thermal_pressure": "sleeping",
+      "thermal_pressure_max": "level_9"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": "2.5",
+     "ttft": null,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": "2.5",
+     "ttft": null,
+     "result": {
+      "thermal_pressure": "sleeping",
+      "thermal_pressure_max": "level_9"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": "2.5",
+     "ttft": -1.0,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": "2.5",
+     "ttft": -1.0,
+     "result": {
+      "thermal_pressure": "sleeping",
+      "thermal_pressure_max": "level_9",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": "2.5",
+     "ttft": 0.0,
+     "result": "level_-1"
+    },
+    {
+     "op": "receipt",
+     "since": "2.5",
+     "ttft": 0.0,
+     "result": {
+      "thermal_pressure": "sleeping",
+      "thermal_pressure_max": "level_9",
+      "thermal_pressure_prefill_max": "level_-1"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": "2.5",
+     "ttft": 0.5,
+     "result": "level_9"
+    },
+    {
+     "op": "receipt",
+     "since": "2.5",
+     "ttft": 0.5,
+     "result": {
+      "thermal_pressure": "sleeping",
+      "thermal_pressure_max": "level_9",
+      "thermal_pressure_prefill_max": "level_9"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": "2.5",
+     "ttft": 2.0,
+     "result": "level_9"
+    },
+    {
+     "op": "receipt",
+     "since": "2.5",
+     "ttft": 2.0,
+     "result": {
+      "thermal_pressure": "sleeping",
+      "thermal_pressure_max": "level_9",
+      "thermal_pressure_prefill_max": "level_9"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": "2.5",
+     "ttft": 10.0,
+     "result": "level_9"
+    },
+    {
+     "op": "receipt",
+     "since": "2.5",
+     "ttft": 10.0,
+     "result": {
+      "thermal_pressure": "sleeping",
+      "thermal_pressure_max": "level_9",
+      "thermal_pressure_prefill_max": "level_9"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": "2.5",
+     "ttft": "1.5",
+     "result": "level_9"
+    },
+    {
+     "op": "receipt",
+     "since": "2.5",
+     "ttft": "1.5",
+     "result": {
+      "thermal_pressure": "sleeping",
+      "thermal_pressure_max": "level_9",
+      "thermal_pressure_prefill_max": "level_9"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": "2.5",
+     "ttft": "x",
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": "2.5",
+     "ttft": "x",
+     "result": {
+      "thermal_pressure": "sleeping",
+      "thermal_pressure_max": "level_9"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": "x",
+     "ttft": null,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": "x",
+     "ttft": null,
+     "result": {
+      "thermal_pressure": "sleeping",
+      "thermal_pressure_max": "sleeping"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": "x",
+     "ttft": -1.0,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": "x",
+     "ttft": -1.0,
+     "result": {
+      "thermal_pressure": "sleeping",
+      "thermal_pressure_max": "sleeping",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": "x",
+     "ttft": 0.0,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": "x",
+     "ttft": 0.0,
+     "result": {
+      "thermal_pressure": "sleeping",
+      "thermal_pressure_max": "sleeping",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": "x",
+     "ttft": 0.5,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": "x",
+     "ttft": 0.5,
+     "result": {
+      "thermal_pressure": "sleeping",
+      "thermal_pressure_max": "sleeping",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": "x",
+     "ttft": 2.0,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": "x",
+     "ttft": 2.0,
+     "result": {
+      "thermal_pressure": "sleeping",
+      "thermal_pressure_max": "sleeping",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": "x",
+     "ttft": 10.0,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": "x",
+     "ttft": 10.0,
+     "result": {
+      "thermal_pressure": "sleeping",
+      "thermal_pressure_max": "sleeping",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": "x",
+     "ttft": "1.5",
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": "x",
+     "ttft": "1.5",
+     "result": {
+      "thermal_pressure": "sleeping",
+      "thermal_pressure_max": "sleeping",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": "x",
+     "ttft": "x",
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": "x",
+     "ttft": "x",
+     "result": {
+      "thermal_pressure": "sleeping",
+      "thermal_pressure_max": "sleeping"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 9.0,
+     "ttft": null,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": 9.0,
+     "ttft": null,
+     "result": {
+      "thermal_pressure": "sleeping",
+      "thermal_pressure_max": "sleeping"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 9.0,
+     "ttft": -1.0,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": 9.0,
+     "ttft": -1.0,
+     "result": {
+      "thermal_pressure": "sleeping",
+      "thermal_pressure_max": "sleeping",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 9.0,
+     "ttft": 0.0,
+     "result": "sleeping"
+    },
+    {
+     "op": "receipt",
+     "since": 9.0,
+     "ttft": 0.0,
+     "result": {
+      "thermal_pressure": "sleeping",
+      "thermal_pressure_max": "sleeping",
+      "thermal_pressure_prefill_max": "sleeping"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 9.0,
+     "ttft": 0.5,
+     "result": "sleeping"
+    },
+    {
+     "op": "receipt",
+     "since": 9.0,
+     "ttft": 0.5,
+     "result": {
+      "thermal_pressure": "sleeping",
+      "thermal_pressure_max": "sleeping",
+      "thermal_pressure_prefill_max": "sleeping"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 9.0,
+     "ttft": 2.0,
+     "result": "sleeping"
+    },
+    {
+     "op": "receipt",
+     "since": 9.0,
+     "ttft": 2.0,
+     "result": {
+      "thermal_pressure": "sleeping",
+      "thermal_pressure_max": "sleeping",
+      "thermal_pressure_prefill_max": "sleeping"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 9.0,
+     "ttft": 10.0,
+     "result": "sleeping"
+    },
+    {
+     "op": "receipt",
+     "since": 9.0,
+     "ttft": 10.0,
+     "result": {
+      "thermal_pressure": "sleeping",
+      "thermal_pressure_max": "sleeping",
+      "thermal_pressure_prefill_max": "sleeping"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 9.0,
+     "ttft": "1.5",
+     "result": "sleeping"
+    },
+    {
+     "op": "receipt",
+     "since": 9.0,
+     "ttft": "1.5",
+     "result": {
+      "thermal_pressure": "sleeping",
+      "thermal_pressure_max": "sleeping",
+      "thermal_pressure_prefill_max": "sleeping"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 9.0,
+     "ttft": "x",
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": 9.0,
+     "ttft": "x",
+     "result": {
+      "thermal_pressure": "sleeping",
+      "thermal_pressure_max": "sleeping"
+     }
+    }
+   ],
+   "no_sampler": {
+    "receipt": {
+     "thermal_pressure": "unavailable",
+     "thermal_pressure_max": "unavailable"
+    },
+    "prefill": "unavailable"
+   }
+  },
+  {
+   "name": "errors_first",
+   "reader": true,
+   "history": 512,
+   "interval_s": 2.0,
+   "reads": [
+    {
+     "error": "notify_get_state returned 1"
+    },
+    {
+     "error": "again"
+    },
+    0
+   ],
+   "clock": [
+    10.0,
+    10.25
+   ],
+   "steps": [
+    {
+     "op": "current",
+     "result": "unavailable"
+    },
+    {
+     "op": "sample",
+     "result": "unavailable",
+     "current": "unavailable",
+     "read_errors": 1,
+     "last_error": "OSError: notify_get_state returned 1"
+    },
+    {
+     "op": "sample",
+     "result": "unavailable",
+     "current": "unavailable",
+     "read_errors": 2,
+     "last_error": "OSError: again"
+    },
+    {
+     "op": "sample",
+     "result": "nominal",
+     "current": "nominal",
+     "read_errors": 2,
+     "last_error": "OSError: again"
+    },
+    {
+     "op": "health",
+     "result": {
+      "level": "nominal",
+      "available": true,
+      "sampled_age_s": "0.25",
+      "interval_s": "2.0",
+      "read_errors": 2,
+      "last_error": "OSError: again"
+     }
+    },
+    {
+     "op": "worst",
+     "since": null,
+     "now": null,
+     "result": "nominal"
+    },
+    {
+     "op": "worst",
+     "since": null,
+     "now": "1.0",
+     "result": "nominal"
+    },
+    {
+     "op": "worst",
+     "since": null,
+     "now": "2.0",
+     "result": "nominal"
+    },
+    {
+     "op": "worst",
+     "since": null,
+     "now": "3.0",
+     "result": "nominal"
+    },
+    {
+     "op": "worst",
+     "since": null,
+     "now": "4.5",
+     "result": "nominal"
+    },
+    {
+     "op": "worst",
+     "since": null,
+     "now": "9.0",
+     "result": "nominal"
+    },
+    {
+     "op": "worst",
+     "since": null,
+     "now": "12.5",
+     "result": "nominal"
+    },
+    {
+     "op": "worst",
+     "since": 0.0,
+     "now": null,
+     "result": "nominal"
+    },
+    {
+     "op": "worst",
+     "since": 0.0,
+     "now": "1.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 0.0,
+     "now": "2.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 0.0,
+     "now": "3.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 0.0,
+     "now": "4.5",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 0.0,
+     "now": "9.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 0.0,
+     "now": "12.5",
+     "result": "nominal"
+    },
+    {
+     "op": "worst",
+     "since": 1.0,
+     "now": null,
+     "result": "nominal"
+    },
+    {
+     "op": "worst",
+     "since": 1.0,
+     "now": "1.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 1.0,
+     "now": "2.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 1.0,
+     "now": "3.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 1.0,
+     "now": "4.5",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 1.0,
+     "now": "9.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 1.0,
+     "now": "12.5",
+     "result": "nominal"
+    },
+    {
+     "op": "worst",
+     "since": 1.5,
+     "now": null,
+     "result": "nominal"
+    },
+    {
+     "op": "worst",
+     "since": 1.5,
+     "now": "1.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 1.5,
+     "now": "2.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 1.5,
+     "now": "3.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 1.5,
+     "now": "4.5",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 1.5,
+     "now": "9.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 1.5,
+     "now": "12.5",
+     "result": "nominal"
+    },
+    {
+     "op": "worst",
+     "since": 2.0,
+     "now": null,
+     "result": "nominal"
+    },
+    {
+     "op": "worst",
+     "since": 2.0,
+     "now": "1.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 2.0,
+     "now": "2.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 2.0,
+     "now": "3.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 2.0,
+     "now": "4.5",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 2.0,
+     "now": "9.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 2.0,
+     "now": "12.5",
+     "result": "nominal"
+    },
+    {
+     "op": "worst",
+     "since": 3.0,
+     "now": null,
+     "result": "nominal"
+    },
+    {
+     "op": "worst",
+     "since": 3.0,
+     "now": "1.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 3.0,
+     "now": "2.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 3.0,
+     "now": "3.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 3.0,
+     "now": "4.5",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 3.0,
+     "now": "9.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 3.0,
+     "now": "12.5",
+     "result": "nominal"
+    },
+    {
+     "op": "worst",
+     "since": 4.0,
+     "now": null,
+     "result": "nominal"
+    },
+    {
+     "op": "worst",
+     "since": 4.0,
+     "now": "1.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 4.0,
+     "now": "2.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 4.0,
+     "now": "3.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 4.0,
+     "now": "4.5",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 4.0,
+     "now": "9.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 4.0,
+     "now": "12.5",
+     "result": "nominal"
+    },
+    {
+     "op": "worst",
+     "since": 9.0,
+     "now": null,
+     "result": "nominal"
+    },
+    {
+     "op": "worst",
+     "since": 9.0,
+     "now": "1.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 9.0,
+     "now": "2.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 9.0,
+     "now": "3.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 9.0,
+     "now": "4.5",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 9.0,
+     "now": "9.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 9.0,
+     "now": "12.5",
+     "result": "nominal"
+    },
+    {
+     "op": "worst",
+     "since": 100.0,
+     "now": null,
+     "result": "nominal"
+    },
+    {
+     "op": "worst",
+     "since": 100.0,
+     "now": "1.0",
+     "result": "nominal"
+    },
+    {
+     "op": "worst",
+     "since": 100.0,
+     "now": "2.0",
+     "result": "nominal"
+    },
+    {
+     "op": "worst",
+     "since": 100.0,
+     "now": "3.0",
+     "result": "nominal"
+    },
+    {
+     "op": "worst",
+     "since": 100.0,
+     "now": "4.5",
+     "result": "nominal"
+    },
+    {
+     "op": "worst",
+     "since": 100.0,
+     "now": "9.0",
+     "result": "nominal"
+    },
+    {
+     "op": "worst",
+     "since": 100.0,
+     "now": "12.5",
+     "result": "nominal"
+    },
+    {
+     "op": "worst",
+     "since": "2.5",
+     "now": null,
+     "result": "nominal"
+    },
+    {
+     "op": "worst",
+     "since": "2.5",
+     "now": "1.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": "2.5",
+     "now": "2.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": "2.5",
+     "now": "3.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": "2.5",
+     "now": "4.5",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": "2.5",
+     "now": "9.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": "2.5",
+     "now": "12.5",
+     "result": "nominal"
+    },
+    {
+     "op": "worst",
+     "since": "x",
+     "now": null,
+     "result": "nominal"
+    },
+    {
+     "op": "worst",
+     "since": "x",
+     "now": "1.0",
+     "result": "nominal"
+    },
+    {
+     "op": "worst",
+     "since": "x",
+     "now": "2.0",
+     "result": "nominal"
+    },
+    {
+     "op": "worst",
+     "since": "x",
+     "now": "3.0",
+     "result": "nominal"
+    },
+    {
+     "op": "worst",
+     "since": "x",
+     "now": "4.5",
+     "result": "nominal"
+    },
+    {
+     "op": "worst",
+     "since": "x",
+     "now": "9.0",
+     "result": "nominal"
+    },
+    {
+     "op": "worst",
+     "since": "x",
+     "now": "12.5",
+     "result": "nominal"
+    },
+    {
+     "op": "prefill",
+     "since": null,
+     "ttft": null,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": null,
+     "ttft": null,
+     "result": {
+      "thermal_pressure": "nominal",
+      "thermal_pressure_max": "nominal"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": null,
+     "ttft": -1.0,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": null,
+     "ttft": -1.0,
+     "result": {
+      "thermal_pressure": "nominal",
+      "thermal_pressure_max": "nominal",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": null,
+     "ttft": 0.0,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": null,
+     "ttft": 0.0,
+     "result": {
+      "thermal_pressure": "nominal",
+      "thermal_pressure_max": "nominal",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": null,
+     "ttft": 0.5,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": null,
+     "ttft": 0.5,
+     "result": {
+      "thermal_pressure": "nominal",
+      "thermal_pressure_max": "nominal",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": null,
+     "ttft": 2.0,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": null,
+     "ttft": 2.0,
+     "result": {
+      "thermal_pressure": "nominal",
+      "thermal_pressure_max": "nominal",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": null,
+     "ttft": 10.0,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": null,
+     "ttft": 10.0,
+     "result": {
+      "thermal_pressure": "nominal",
+      "thermal_pressure_max": "nominal",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": null,
+     "ttft": "1.5",
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": null,
+     "ttft": "1.5",
+     "result": {
+      "thermal_pressure": "nominal",
+      "thermal_pressure_max": "nominal",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": null,
+     "ttft": "x",
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": null,
+     "ttft": "x",
+     "result": {
+      "thermal_pressure": "nominal",
+      "thermal_pressure_max": "nominal"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 1.0,
+     "ttft": null,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": 1.0,
+     "ttft": null,
+     "result": {
+      "thermal_pressure": "nominal",
+      "thermal_pressure_max": "nominal"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 1.0,
+     "ttft": -1.0,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": 1.0,
+     "ttft": -1.0,
+     "result": {
+      "thermal_pressure": "nominal",
+      "thermal_pressure_max": "nominal",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 1.0,
+     "ttft": 0.0,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": 1.0,
+     "ttft": 0.0,
+     "result": {
+      "thermal_pressure": "nominal",
+      "thermal_pressure_max": "nominal",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 1.0,
+     "ttft": 0.5,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": 1.0,
+     "ttft": 0.5,
+     "result": {
+      "thermal_pressure": "nominal",
+      "thermal_pressure_max": "nominal",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 1.0,
+     "ttft": 2.0,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": 1.0,
+     "ttft": 2.0,
+     "result": {
+      "thermal_pressure": "nominal",
+      "thermal_pressure_max": "nominal",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 1.0,
+     "ttft": 10.0,
+     "result": "nominal"
+    },
+    {
+     "op": "receipt",
+     "since": 1.0,
+     "ttft": 10.0,
+     "result": {
+      "thermal_pressure": "nominal",
+      "thermal_pressure_max": "nominal",
+      "thermal_pressure_prefill_max": "nominal"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 1.0,
+     "ttft": "1.5",
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": 1.0,
+     "ttft": "1.5",
+     "result": {
+      "thermal_pressure": "nominal",
+      "thermal_pressure_max": "nominal",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 1.0,
+     "ttft": "x",
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": 1.0,
+     "ttft": "x",
+     "result": {
+      "thermal_pressure": "nominal",
+      "thermal_pressure_max": "nominal"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 2.5,
+     "ttft": null,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": 2.5,
+     "ttft": null,
+     "result": {
+      "thermal_pressure": "nominal",
+      "thermal_pressure_max": "nominal"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 2.5,
+     "ttft": -1.0,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": 2.5,
+     "ttft": -1.0,
+     "result": {
+      "thermal_pressure": "nominal",
+      "thermal_pressure_max": "nominal",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 2.5,
+     "ttft": 0.0,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": 2.5,
+     "ttft": 0.0,
+     "result": {
+      "thermal_pressure": "nominal",
+      "thermal_pressure_max": "nominal",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 2.5,
+     "ttft": 0.5,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": 2.5,
+     "ttft": 0.5,
+     "result": {
+      "thermal_pressure": "nominal",
+      "thermal_pressure_max": "nominal",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 2.5,
+     "ttft": 2.0,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": 2.5,
+     "ttft": 2.0,
+     "result": {
+      "thermal_pressure": "nominal",
+      "thermal_pressure_max": "nominal",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 2.5,
+     "ttft": 10.0,
+     "result": "nominal"
+    },
+    {
+     "op": "receipt",
+     "since": 2.5,
+     "ttft": 10.0,
+     "result": {
+      "thermal_pressure": "nominal",
+      "thermal_pressure_max": "nominal",
+      "thermal_pressure_prefill_max": "nominal"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 2.5,
+     "ttft": "1.5",
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": 2.5,
+     "ttft": "1.5",
+     "result": {
+      "thermal_pressure": "nominal",
+      "thermal_pressure_max": "nominal",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 2.5,
+     "ttft": "x",
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": 2.5,
+     "ttft": "x",
+     "result": {
+      "thermal_pressure": "nominal",
+      "thermal_pressure_max": "nominal"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": "2.5",
+     "ttft": null,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": "2.5",
+     "ttft": null,
+     "result": {
+      "thermal_pressure": "nominal",
+      "thermal_pressure_max": "nominal"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": "2.5",
+     "ttft": -1.0,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": "2.5",
+     "ttft": -1.0,
+     "result": {
+      "thermal_pressure": "nominal",
+      "thermal_pressure_max": "nominal",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": "2.5",
+     "ttft": 0.0,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": "2.5",
+     "ttft": 0.0,
+     "result": {
+      "thermal_pressure": "nominal",
+      "thermal_pressure_max": "nominal",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": "2.5",
+     "ttft": 0.5,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": "2.5",
+     "ttft": 0.5,
+     "result": {
+      "thermal_pressure": "nominal",
+      "thermal_pressure_max": "nominal",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": "2.5",
+     "ttft": 2.0,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": "2.5",
+     "ttft": 2.0,
+     "result": {
+      "thermal_pressure": "nominal",
+      "thermal_pressure_max": "nominal",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": "2.5",
+     "ttft": 10.0,
+     "result": "nominal"
+    },
+    {
+     "op": "receipt",
+     "since": "2.5",
+     "ttft": 10.0,
+     "result": {
+      "thermal_pressure": "nominal",
+      "thermal_pressure_max": "nominal",
+      "thermal_pressure_prefill_max": "nominal"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": "2.5",
+     "ttft": "1.5",
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": "2.5",
+     "ttft": "1.5",
+     "result": {
+      "thermal_pressure": "nominal",
+      "thermal_pressure_max": "nominal",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": "2.5",
+     "ttft": "x",
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": "2.5",
+     "ttft": "x",
+     "result": {
+      "thermal_pressure": "nominal",
+      "thermal_pressure_max": "nominal"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": "x",
+     "ttft": null,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": "x",
+     "ttft": null,
+     "result": {
+      "thermal_pressure": "nominal",
+      "thermal_pressure_max": "nominal"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": "x",
+     "ttft": -1.0,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": "x",
+     "ttft": -1.0,
+     "result": {
+      "thermal_pressure": "nominal",
+      "thermal_pressure_max": "nominal",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": "x",
+     "ttft": 0.0,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": "x",
+     "ttft": 0.0,
+     "result": {
+      "thermal_pressure": "nominal",
+      "thermal_pressure_max": "nominal",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": "x",
+     "ttft": 0.5,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": "x",
+     "ttft": 0.5,
+     "result": {
+      "thermal_pressure": "nominal",
+      "thermal_pressure_max": "nominal",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": "x",
+     "ttft": 2.0,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": "x",
+     "ttft": 2.0,
+     "result": {
+      "thermal_pressure": "nominal",
+      "thermal_pressure_max": "nominal",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": "x",
+     "ttft": 10.0,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": "x",
+     "ttft": 10.0,
+     "result": {
+      "thermal_pressure": "nominal",
+      "thermal_pressure_max": "nominal",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": "x",
+     "ttft": "1.5",
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": "x",
+     "ttft": "1.5",
+     "result": {
+      "thermal_pressure": "nominal",
+      "thermal_pressure_max": "nominal",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": "x",
+     "ttft": "x",
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": "x",
+     "ttft": "x",
+     "result": {
+      "thermal_pressure": "nominal",
+      "thermal_pressure_max": "nominal"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 9.0,
+     "ttft": null,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": 9.0,
+     "ttft": null,
+     "result": {
+      "thermal_pressure": "nominal",
+      "thermal_pressure_max": "nominal"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 9.0,
+     "ttft": -1.0,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": 9.0,
+     "ttft": -1.0,
+     "result": {
+      "thermal_pressure": "nominal",
+      "thermal_pressure_max": "nominal",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 9.0,
+     "ttft": 0.0,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": 9.0,
+     "ttft": 0.0,
+     "result": {
+      "thermal_pressure": "nominal",
+      "thermal_pressure_max": "nominal",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 9.0,
+     "ttft": 0.5,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": 9.0,
+     "ttft": 0.5,
+     "result": {
+      "thermal_pressure": "nominal",
+      "thermal_pressure_max": "nominal",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 9.0,
+     "ttft": 2.0,
+     "result": "nominal"
+    },
+    {
+     "op": "receipt",
+     "since": 9.0,
+     "ttft": 2.0,
+     "result": {
+      "thermal_pressure": "nominal",
+      "thermal_pressure_max": "nominal",
+      "thermal_pressure_prefill_max": "nominal"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 9.0,
+     "ttft": 10.0,
+     "result": "nominal"
+    },
+    {
+     "op": "receipt",
+     "since": 9.0,
+     "ttft": 10.0,
+     "result": {
+      "thermal_pressure": "nominal",
+      "thermal_pressure_max": "nominal",
+      "thermal_pressure_prefill_max": "nominal"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 9.0,
+     "ttft": "1.5",
+     "result": "nominal"
+    },
+    {
+     "op": "receipt",
+     "since": 9.0,
+     "ttft": "1.5",
+     "result": {
+      "thermal_pressure": "nominal",
+      "thermal_pressure_max": "nominal",
+      "thermal_pressure_prefill_max": "nominal"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 9.0,
+     "ttft": "x",
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": 9.0,
+     "ttft": "x",
+     "result": {
+      "thermal_pressure": "nominal",
+      "thermal_pressure_max": "nominal"
+     }
+    }
+   ],
+   "no_sampler": {
+    "receipt": {
+     "thermal_pressure": "unavailable",
+     "thermal_pressure_max": "unavailable"
+    },
+    "prefill": "unavailable"
+   }
+  },
+  {
+   "name": "no_reader",
+   "reader": false,
+   "history": 512,
+   "interval_s": 2.0,
+   "reads": [],
+   "clock": [
+    1.0
+   ],
+   "steps": [
+    {
+     "op": "current",
+     "result": "unavailable"
+    },
+    {
+     "op": "sample",
+     "result": "unavailable",
+     "current": "unavailable",
+     "read_errors": 0,
+     "last_error": null
+    },
+    {
+     "op": "health",
+     "result": {
+      "level": "unavailable",
+      "available": false,
+      "sampled_age_s": null,
+      "interval_s": "2.0",
+      "read_errors": 0,
+      "last_error": null
+     }
+    },
+    {
+     "op": "worst",
+     "since": null,
+     "now": null,
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": null,
+     "now": "1.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": null,
+     "now": "2.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": null,
+     "now": "3.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": null,
+     "now": "4.5",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": null,
+     "now": "9.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": null,
+     "now": "12.5",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 0.0,
+     "now": null,
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 0.0,
+     "now": "1.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 0.0,
+     "now": "2.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 0.0,
+     "now": "3.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 0.0,
+     "now": "4.5",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 0.0,
+     "now": "9.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 0.0,
+     "now": "12.5",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 1.0,
+     "now": null,
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 1.0,
+     "now": "1.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 1.0,
+     "now": "2.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 1.0,
+     "now": "3.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 1.0,
+     "now": "4.5",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 1.0,
+     "now": "9.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 1.0,
+     "now": "12.5",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 1.5,
+     "now": null,
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 1.5,
+     "now": "1.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 1.5,
+     "now": "2.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 1.5,
+     "now": "3.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 1.5,
+     "now": "4.5",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 1.5,
+     "now": "9.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 1.5,
+     "now": "12.5",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 2.0,
+     "now": null,
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 2.0,
+     "now": "1.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 2.0,
+     "now": "2.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 2.0,
+     "now": "3.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 2.0,
+     "now": "4.5",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 2.0,
+     "now": "9.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 2.0,
+     "now": "12.5",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 3.0,
+     "now": null,
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 3.0,
+     "now": "1.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 3.0,
+     "now": "2.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 3.0,
+     "now": "3.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 3.0,
+     "now": "4.5",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 3.0,
+     "now": "9.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 3.0,
+     "now": "12.5",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 4.0,
+     "now": null,
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 4.0,
+     "now": "1.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 4.0,
+     "now": "2.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 4.0,
+     "now": "3.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 4.0,
+     "now": "4.5",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 4.0,
+     "now": "9.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 4.0,
+     "now": "12.5",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 9.0,
+     "now": null,
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 9.0,
+     "now": "1.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 9.0,
+     "now": "2.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 9.0,
+     "now": "3.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 9.0,
+     "now": "4.5",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 9.0,
+     "now": "9.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 9.0,
+     "now": "12.5",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 100.0,
+     "now": null,
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 100.0,
+     "now": "1.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 100.0,
+     "now": "2.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 100.0,
+     "now": "3.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 100.0,
+     "now": "4.5",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 100.0,
+     "now": "9.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": 100.0,
+     "now": "12.5",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": "2.5",
+     "now": null,
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": "2.5",
+     "now": "1.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": "2.5",
+     "now": "2.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": "2.5",
+     "now": "3.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": "2.5",
+     "now": "4.5",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": "2.5",
+     "now": "9.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": "2.5",
+     "now": "12.5",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": "x",
+     "now": null,
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": "x",
+     "now": "1.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": "x",
+     "now": "2.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": "x",
+     "now": "3.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": "x",
+     "now": "4.5",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": "x",
+     "now": "9.0",
+     "result": "unavailable"
+    },
+    {
+     "op": "worst",
+     "since": "x",
+     "now": "12.5",
+     "result": "unavailable"
+    },
+    {
+     "op": "prefill",
+     "since": null,
+     "ttft": null,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": null,
+     "ttft": null,
+     "result": {
+      "thermal_pressure": "unavailable",
+      "thermal_pressure_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": null,
+     "ttft": -1.0,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": null,
+     "ttft": -1.0,
+     "result": {
+      "thermal_pressure": "unavailable",
+      "thermal_pressure_max": "unavailable",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": null,
+     "ttft": 0.0,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": null,
+     "ttft": 0.0,
+     "result": {
+      "thermal_pressure": "unavailable",
+      "thermal_pressure_max": "unavailable",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": null,
+     "ttft": 0.5,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": null,
+     "ttft": 0.5,
+     "result": {
+      "thermal_pressure": "unavailable",
+      "thermal_pressure_max": "unavailable",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": null,
+     "ttft": 2.0,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": null,
+     "ttft": 2.0,
+     "result": {
+      "thermal_pressure": "unavailable",
+      "thermal_pressure_max": "unavailable",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": null,
+     "ttft": 10.0,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": null,
+     "ttft": 10.0,
+     "result": {
+      "thermal_pressure": "unavailable",
+      "thermal_pressure_max": "unavailable",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": null,
+     "ttft": "1.5",
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": null,
+     "ttft": "1.5",
+     "result": {
+      "thermal_pressure": "unavailable",
+      "thermal_pressure_max": "unavailable",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": null,
+     "ttft": "x",
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": null,
+     "ttft": "x",
+     "result": {
+      "thermal_pressure": "unavailable",
+      "thermal_pressure_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 1.0,
+     "ttft": null,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": 1.0,
+     "ttft": null,
+     "result": {
+      "thermal_pressure": "unavailable",
+      "thermal_pressure_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 1.0,
+     "ttft": -1.0,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": 1.0,
+     "ttft": -1.0,
+     "result": {
+      "thermal_pressure": "unavailable",
+      "thermal_pressure_max": "unavailable",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 1.0,
+     "ttft": 0.0,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": 1.0,
+     "ttft": 0.0,
+     "result": {
+      "thermal_pressure": "unavailable",
+      "thermal_pressure_max": "unavailable",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 1.0,
+     "ttft": 0.5,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": 1.0,
+     "ttft": 0.5,
+     "result": {
+      "thermal_pressure": "unavailable",
+      "thermal_pressure_max": "unavailable",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 1.0,
+     "ttft": 2.0,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": 1.0,
+     "ttft": 2.0,
+     "result": {
+      "thermal_pressure": "unavailable",
+      "thermal_pressure_max": "unavailable",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 1.0,
+     "ttft": 10.0,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": 1.0,
+     "ttft": 10.0,
+     "result": {
+      "thermal_pressure": "unavailable",
+      "thermal_pressure_max": "unavailable",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 1.0,
+     "ttft": "1.5",
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": 1.0,
+     "ttft": "1.5",
+     "result": {
+      "thermal_pressure": "unavailable",
+      "thermal_pressure_max": "unavailable",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 1.0,
+     "ttft": "x",
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": 1.0,
+     "ttft": "x",
+     "result": {
+      "thermal_pressure": "unavailable",
+      "thermal_pressure_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 2.5,
+     "ttft": null,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": 2.5,
+     "ttft": null,
+     "result": {
+      "thermal_pressure": "unavailable",
+      "thermal_pressure_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 2.5,
+     "ttft": -1.0,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": 2.5,
+     "ttft": -1.0,
+     "result": {
+      "thermal_pressure": "unavailable",
+      "thermal_pressure_max": "unavailable",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 2.5,
+     "ttft": 0.0,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": 2.5,
+     "ttft": 0.0,
+     "result": {
+      "thermal_pressure": "unavailable",
+      "thermal_pressure_max": "unavailable",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 2.5,
+     "ttft": 0.5,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": 2.5,
+     "ttft": 0.5,
+     "result": {
+      "thermal_pressure": "unavailable",
+      "thermal_pressure_max": "unavailable",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 2.5,
+     "ttft": 2.0,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": 2.5,
+     "ttft": 2.0,
+     "result": {
+      "thermal_pressure": "unavailable",
+      "thermal_pressure_max": "unavailable",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 2.5,
+     "ttft": 10.0,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": 2.5,
+     "ttft": 10.0,
+     "result": {
+      "thermal_pressure": "unavailable",
+      "thermal_pressure_max": "unavailable",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 2.5,
+     "ttft": "1.5",
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": 2.5,
+     "ttft": "1.5",
+     "result": {
+      "thermal_pressure": "unavailable",
+      "thermal_pressure_max": "unavailable",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 2.5,
+     "ttft": "x",
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": 2.5,
+     "ttft": "x",
+     "result": {
+      "thermal_pressure": "unavailable",
+      "thermal_pressure_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": "2.5",
+     "ttft": null,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": "2.5",
+     "ttft": null,
+     "result": {
+      "thermal_pressure": "unavailable",
+      "thermal_pressure_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": "2.5",
+     "ttft": -1.0,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": "2.5",
+     "ttft": -1.0,
+     "result": {
+      "thermal_pressure": "unavailable",
+      "thermal_pressure_max": "unavailable",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": "2.5",
+     "ttft": 0.0,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": "2.5",
+     "ttft": 0.0,
+     "result": {
+      "thermal_pressure": "unavailable",
+      "thermal_pressure_max": "unavailable",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": "2.5",
+     "ttft": 0.5,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": "2.5",
+     "ttft": 0.5,
+     "result": {
+      "thermal_pressure": "unavailable",
+      "thermal_pressure_max": "unavailable",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": "2.5",
+     "ttft": 2.0,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": "2.5",
+     "ttft": 2.0,
+     "result": {
+      "thermal_pressure": "unavailable",
+      "thermal_pressure_max": "unavailable",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": "2.5",
+     "ttft": 10.0,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": "2.5",
+     "ttft": 10.0,
+     "result": {
+      "thermal_pressure": "unavailable",
+      "thermal_pressure_max": "unavailable",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": "2.5",
+     "ttft": "1.5",
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": "2.5",
+     "ttft": "1.5",
+     "result": {
+      "thermal_pressure": "unavailable",
+      "thermal_pressure_max": "unavailable",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": "2.5",
+     "ttft": "x",
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": "2.5",
+     "ttft": "x",
+     "result": {
+      "thermal_pressure": "unavailable",
+      "thermal_pressure_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": "x",
+     "ttft": null,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": "x",
+     "ttft": null,
+     "result": {
+      "thermal_pressure": "unavailable",
+      "thermal_pressure_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": "x",
+     "ttft": -1.0,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": "x",
+     "ttft": -1.0,
+     "result": {
+      "thermal_pressure": "unavailable",
+      "thermal_pressure_max": "unavailable",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": "x",
+     "ttft": 0.0,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": "x",
+     "ttft": 0.0,
+     "result": {
+      "thermal_pressure": "unavailable",
+      "thermal_pressure_max": "unavailable",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": "x",
+     "ttft": 0.5,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": "x",
+     "ttft": 0.5,
+     "result": {
+      "thermal_pressure": "unavailable",
+      "thermal_pressure_max": "unavailable",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": "x",
+     "ttft": 2.0,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": "x",
+     "ttft": 2.0,
+     "result": {
+      "thermal_pressure": "unavailable",
+      "thermal_pressure_max": "unavailable",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": "x",
+     "ttft": 10.0,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": "x",
+     "ttft": 10.0,
+     "result": {
+      "thermal_pressure": "unavailable",
+      "thermal_pressure_max": "unavailable",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": "x",
+     "ttft": "1.5",
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": "x",
+     "ttft": "1.5",
+     "result": {
+      "thermal_pressure": "unavailable",
+      "thermal_pressure_max": "unavailable",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": "x",
+     "ttft": "x",
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": "x",
+     "ttft": "x",
+     "result": {
+      "thermal_pressure": "unavailable",
+      "thermal_pressure_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 9.0,
+     "ttft": null,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": 9.0,
+     "ttft": null,
+     "result": {
+      "thermal_pressure": "unavailable",
+      "thermal_pressure_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 9.0,
+     "ttft": -1.0,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": 9.0,
+     "ttft": -1.0,
+     "result": {
+      "thermal_pressure": "unavailable",
+      "thermal_pressure_max": "unavailable",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 9.0,
+     "ttft": 0.0,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": 9.0,
+     "ttft": 0.0,
+     "result": {
+      "thermal_pressure": "unavailable",
+      "thermal_pressure_max": "unavailable",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 9.0,
+     "ttft": 0.5,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": 9.0,
+     "ttft": 0.5,
+     "result": {
+      "thermal_pressure": "unavailable",
+      "thermal_pressure_max": "unavailable",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 9.0,
+     "ttft": 2.0,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": 9.0,
+     "ttft": 2.0,
+     "result": {
+      "thermal_pressure": "unavailable",
+      "thermal_pressure_max": "unavailable",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 9.0,
+     "ttft": 10.0,
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": 9.0,
+     "ttft": 10.0,
+     "result": {
+      "thermal_pressure": "unavailable",
+      "thermal_pressure_max": "unavailable",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 9.0,
+     "ttft": "1.5",
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": 9.0,
+     "ttft": "1.5",
+     "result": {
+      "thermal_pressure": "unavailable",
+      "thermal_pressure_max": "unavailable",
+      "thermal_pressure_prefill_max": "unavailable"
+     }
+    },
+    {
+     "op": "prefill",
+     "since": 9.0,
+     "ttft": "x",
+     "result": "unavailable"
+    },
+    {
+     "op": "receipt",
+     "since": 9.0,
+     "ttft": "x",
+     "result": {
+      "thermal_pressure": "unavailable",
+      "thermal_pressure_max": "unavailable"
+     }
+    }
+   ],
+   "no_sampler": {
+    "receipt": {
+     "thermal_pressure": "unavailable",
+     "thermal_pressure_max": "unavailable"
+    },
+    "prefill": "unavailable"
+   }
+  }
+ ]
+}
