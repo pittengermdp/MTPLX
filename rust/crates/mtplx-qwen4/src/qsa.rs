@@ -23,9 +23,9 @@ use mtplx_mlx::{QuantizedLinear, RowStable, narrow};
 
 use crate::attention::{Rope, apply_partial_rope};
 use crate::qsa_lanes::{self, Blocks};
-use crate::qsa_sparse;
 use crate::weights::Weights;
 use crate::{Error, Result};
+use crate::{qsa_dump, qsa_sparse};
 
 /// Rows the indexer's buffers grow by: `QSACache.step`.
 const QSA_STEP: i32 = 256;
@@ -489,19 +489,27 @@ impl QsaIndexer {
         {
             return Ok(None);
         }
-        if qsa_lanes::switches().attention
+        let chosen = if qsa_lanes::switches().attention
             && self.sparse_attention
             && qsa_lanes::attention_serves(rows)
             && qsa_lanes::ready()
         {
-            let blocks = self.flash_blocks(q, start, cache, total)?;
-            return Ok(Some((blocks, Tier::Flash)));
+            Some((self.flash_blocks(q, start, cache, total)?, Tier::Flash))
+        } else if self.direct_attention && qsa_sparse::serves(start, rows) && qsa_sparse::ready() {
+            Some((self.eager_blocks(q, start, cache, total)?, Tier::Direct))
+        } else {
+            None
+        };
+        if qsa_dump::armed() {
+            // Diagnostic only: with no tier, the selection the oracle's mask is built from.
+            if let Some((blocks, _)) = &chosen {
+                qsa_dump::write(blocks, start, rows, total)?;
+            } else {
+                let top = self.eager_top(q, start, cache, total)?;
+                qsa_dump::write(&blocks_of(&top.top, &top.valid)?, start, rows, total)?;
+            }
         }
-        if self.direct_attention && qsa_sparse::serves(start, rows) && qsa_sparse::ready() {
-            let blocks = self.eager_blocks(q, start, cache, total)?;
-            return Ok(Some((blocks, Tier::Direct)));
-        }
-        Ok(None)
+        Ok(chosen)
     }
 
     /// The flash tier's selection: the Metal selector where it serves, else
