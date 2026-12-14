@@ -4154,3 +4154,19 @@ instead, and approved by the lead (2026-12-14):
 - A unit test on the pure key function covers an M5 Max at 128 GiB (lifted), an M5 Max at
   64 GiB, an M5 Pro and an M2 Max (MLX's rule).
 - It is built only if window 2 shows M5 winning.
+
+**Window 2, part 1: correctness (MP-M5, 2026-12-14 00:39–01:25, `3b7c095f`).** Quality pack,
+one copy at a time, MLX limit 41 GiB, wired limit 1 byte, keepalive off.
+- **The in-process set takes effect.** A traced 128-token AR step with
+  `MTPLX_DECODE_BUFFER_RULE=lifted` ran 54.9–55.9 command buffers. MLX's rule gives 162
+  (window 1), and the variable set from outside gave 54.8–55.7. `/health` shows
+  `engine.memory_caps.command_buffer = {"value_mb": 1048576, "source": "decode_rule:lifted"}`,
+  and `metal_memory_caps` keeps Python's keys.
+- **Exact.** `mtplx-rs parity`, lifted against `mlx`, was identical in 6 of 6 cases for AR
+  and 6 of 6 for MTP2. The cases are the GDN references' stock prompts, 230 to 22,577 tokens
+  with 64 out, so prefill under the lifted rule is covered at 22.5K.
+- **Against Python.** With `stock.env` and `gdn-recurrence.env` sourced (the six-case lane
+  arm), AR lifted against `py-lanes.json` was identical in 6 of 6. GDN calls were wide 90
+  and WY-NAX 630, with no fallbacks.
+- **Contract.** On a lifted server with the SSD session bank, the live contract matched 30 of
+  30 (23 match Python's server and 7 the stock graph) and the admin check passed 7 of 7.
