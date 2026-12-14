@@ -415,12 +415,17 @@ mod tests {
     ///   and largest KL of the lane's rows from the stock rows, top-1
     ///   agreement and each arm's next-token accuracy on the text.
     /// - **Verify-step timing.** Milliseconds per greedy verify forward at 3,
-    ///   5 and 8 rows and four history lengths, the arms interleaved (the
+    ///   5 and 8 rows and five history lengths, the arms interleaved (the
     ///   order swapping each round): the forward under
     ///   [`super::row_stable_verify`], then its argmaxes and the cache
     ///   evaluated, as a verify runs it. The commit of the round's first row
     ///   after each forward is evaluated off the clock, so the cache stays a
-    ///   prefix of the text.
+    ///   prefix of the text. Each row count starts from a fresh prefill, so a
+    ///   history drifts by at most the 80 forwards of its rounds: 1,960
+    ///   stays dense (QSA masks start past about 2,051 tokens) and 4,100 and
+    ///   8,100 run QSA's row masks. Prints each arm's min and median and the
+    ///   median of the rounds' paired differences (stock minus lane, the two
+    ///   forwards of a round one position apart) with its quartiles.
     ///
     /// A measuring instrument, not a check; it loads the pack, so it runs only
     /// by hand, under the machine's test-copy rules:
@@ -454,7 +459,7 @@ mod tests {
             "lane after the text: {:?}",
             mtplx_qwen4::gqa_verify::stats()
         );
-        for history in [300_usize, 1500, 2040, 8100] {
+        for history in [300_usize, 1500, 1960, 4100, 8100] {
             step_timing(model, &ids, history)?;
         }
         eprintln!("lane: {:?}", mtplx_qwen4::gqa_verify::stats());
@@ -555,12 +560,15 @@ mod tests {
     fn step_timing(model: &mtplx_qwen4::Model, ids: &[i64], history: usize) -> Outcome {
         use mtplx_mlx::mlx_rs::ops::indexing::argmax_axis;
         use std::time::Instant;
-        let mut cache = prefilled(model, ids, history)?;
-        let mut position = history;
+        const ROUNDS: usize = 40;
+        const WARMUP: usize = 6;
+        let quantile = |sorted: &[f64], q: usize| sorted[(sorted.len() - 1) * q / 4];
         for rows in [3_usize, 5, 8] {
             let width = i32::try_from(rows)?;
+            let mut cache = prefilled(model, ids, history)?;
+            let mut position = history;
             let mut millis = [Vec::new(), Vec::new()];
-            for round in 0..30 {
+            for round in 0..ROUNDS {
                 let order = if round % 2 == 0 {
                     [true, false]
                 } else {
@@ -578,23 +586,34 @@ mod tests {
                     model.commit(&mut cache, 1, width)?;
                     cache.eval()?;
                     position += 1;
-                    if round >= 6 {
+                    if round >= WARMUP {
                         millis[usize::from(!lane)].push(elapsed);
                     }
                 }
             }
+            let mut gains: Vec<f64> = millis[1]
+                .iter()
+                .zip(&millis[0])
+                .map(|(stock, lane)| stock - lane)
+                .collect();
+            gains.sort_by(f64::total_cmp);
+            let faster = gains.iter().filter(|&&gain| gain > 0.0).count();
             let [lane, stock] = millis.map(|mut times| {
                 times.sort_by(f64::total_cmp);
-                (times[0], times[times.len() / 2])
+                (times[0], quantile(&times, 2))
             });
             eprintln!(
                 "{rows} rows at {history}: lane {:.3} / {:.3} ms, stock {:.3} / {:.3} ms \
-                 (min / median), median gain {:.3} ms",
+                 (min / median); paired gain {:.3} ms (quartiles {:.3} to {:.3}), lane \
+                 faster in {faster} of {}",
                 lane.0,
                 lane.1,
                 stock.0,
                 stock.1,
-                stock.1 - lane.1
+                quantile(&gains, 2),
+                quantile(&gains, 1),
+                quantile(&gains, 3),
+                gains.len()
             );
         }
         Ok(())

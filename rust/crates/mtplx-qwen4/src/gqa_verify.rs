@@ -829,7 +829,7 @@ mod tests {
     use crate::{Error, Result};
     use mtplx_mlx::mlx_rs::fast::{ScaledDotProductAttentionMask, scaled_dot_product_attention};
     use mtplx_mlx::mlx_rs::ops::indexing::IndexOp;
-    use mtplx_mlx::mlx_rs::ops::{arange, concatenate, le, logical_or};
+    use mtplx_mlx::mlx_rs::ops::{arange, broadcast_to, concatenate, le, logical_or, repeat_axis};
     use mtplx_mlx::mlx_rs::{Array, Dtype, random, transforms};
     use mtplx_mlx::narrow;
     use std::sync::PoisonError;
@@ -1191,9 +1191,13 @@ mod tests {
     fn stock_rows(call: &VerifyCall) -> Result<Array> {
         let rows = call.q.shape()[2];
         let total = call.start + rows;
-        let qpos = arange::<_, i32>(call.start, total, 1)?.expand_dims(-1)?;
-        let tpos = arange::<_, i32>(0, total, 1)?.expand_dims(0)?;
-        let mask = le(&tpos, &qpos)?.expand_dims(0)?.expand_dims(0)?;
+        let mask = if call.row_masks.is_some() {
+            call.mask_rows(0..rows)?.reshape(&[1, 1, rows, total])?
+        } else {
+            let qpos = arange::<_, i32>(call.start, total, 1)?.expand_dims(-1)?;
+            let tpos = arange::<_, i32>(0, total, 1)?.expand_dims(0)?;
+            le(&tpos, &qpos)?.expand_dims(0)?.expand_dims(0)?
+        };
         Ok(scaled_dot_product_attention(
             call.q,
             call.keys.index((.., .., ..total)),
@@ -1262,88 +1266,161 @@ mod tests {
         Ok(())
     }
 
-    /// Minimum and p25 microseconds per verify step's attention: ten layers'
-    /// calls (the Quality pack's ten full-attention layers, each with its own
-    /// queries and cache; 16 query and 2 KV heads of 256, bf16) evaluated
-    /// together, as the model's one graph runs them, the paths interleaved:
-    /// the lane, MLX's grouped calls (`row_stable` grouping, as
-    /// `attention::grouped_attention` makes them), one call per row, and the
-    /// stock multi-row call. A measuring instrument, not a check
-    /// (`--ignored`, in release, on an idle GPU):
-    /// `cargo test --release -p mtplx-qwen4 gqa_verify::tests::sdpa_timing -- --ignored --nocapture`
+    /// QSA-like row masks past its dense limit: each row attends to about
+    /// 512 complete 4-key blocks of its own (`shared`: the same blocks for
+    /// every row) plus its open tail; a row within the limit has none.
+    fn qsa_like_masks(start: i32, rows: i32, shared: bool) -> Result<Vec<Option<Array>>> {
+        const RATIO: i32 = 4;
+        const TOPK: i32 = 512;
+        let first_blocks = (start + 1) / RATIO;
+        (0..rows)
+            .map(|row| {
+                let width = start + row + 1;
+                let blocks = if shared { first_blocks } else { width / RATIO };
+                if width / RATIO <= TOPK {
+                    return Ok(None);
+                }
+                let seed = 7_000
+                    + if shared {
+                        0
+                    } else {
+                        u64::try_from(row).unwrap_or(0)
+                    };
+                let keep: f32 = narrow(f64::from(TOPK) / f64::from(blocks));
+                let chosen =
+                    random::uniform::<_, f32>(0.0, 1.0, &[blocks], Some(&random::key(seed)?))?
+                        .lt(Array::from_f32(keep))?;
+                let tail = broadcast_to(Array::from_bool(true), &[width - blocks * RATIO])?;
+                Ok(Some(
+                    concatenate(&[&repeat_axis::<bool>(chosen, RATIO, 0)?, &tail], 0)?
+                        .reshape(&[1, 1, 1, width])?,
+                ))
+            })
+            .collect()
+    }
+
+    /// The microbench's QSA-like masks, shared by the rows or not, keep each
+    /// row bit-identical to its one-row call.
+    #[test]
+    fn qsa_like_masked_rows_equal_one_row_calls() -> Result<()> {
+        for (start, rows, shared) in [(4100, 8, true), (4100, 8, false), (2049, 5, false)] {
+            let (q, keys, values) = inputs(start, rows, Dtype::Float16)?;
+            let masks = qsa_like_masks(start, rows, shared)?;
+            let call = VerifyCall {
+                q: &q,
+                keys: &keys,
+                values: &values,
+                scale: scale(),
+                start,
+                row_masks: Some(&masks),
+            };
+            let got = serve(&call)?.ok_or_else(|| Error::Config("not served".into()))?;
+            assert!(
+                same_bits(&got, &per_row(&call)?)?,
+                "{start}+{rows} shared {shared}"
+            );
+        }
+        Ok(())
+    }
+
+    /// Ten layers' verify attention per step, in microseconds (min and
+    /// first quartile of 30 rounds): the lane, the row-stable groups it
+    /// replaces, one-row calls and the stock multi-row call, in bf16 and
+    /// fp16, without masks and with QSA-like ones shared by the rows or
+    /// independent (the bounds of real rows, which share most blocks).
+    /// `parallel` evaluates the ten layers together, as independent work;
+    /// `chained` feeds each layer's output to the next as its query, so the
+    /// calls run one after another, as a forward runs them. A measuring
+    /// instrument, not a check: run it by hand on an idle GPU.
     #[test]
     #[ignore = "timing; run by hand on an idle GPU"]
     fn sdpa_timing() -> Result<()> {
         use mtplx_mlx::mlx_rs::transforms::eval;
         use std::time::Instant;
         const LAYERS: u64 = 10;
+        const PATHS: [&str; 4] = ["lane", "grouped", "per-row", "stock"];
+        let run = |name: &str, call: &VerifyCall| -> Result<Array> {
+            match name {
+                "lane" => serve(call)?.ok_or_else(|| Error::Config("not served".into())),
+                "grouped" => crate::attention::tests::grouped(call),
+                "per-row" => per_row(call),
+                _ => stock_rows(call),
+            }
+        };
         eprintln!("GPU class: {}", char::from(device_class()));
-        for (start, rows) in [
-            (61, 3),
-            (61, 5),
-            (61, 8),
+        let dense = [
             (1021, 3),
-            (1540, 3),
-            (1540, 5),
             (1540, 8),
             (2045, 3),
             (2043, 5),
             (2040, 8),
+            (2032, 16),
             (8184, 8),
-        ] {
-            let layers = (0..LAYERS)
-                .map(|layer| {
-                    seeded_inputs(
-                        start,
-                        rows,
-                        Dtype::Bfloat16,
-                        1000 * layer + seed_of(start, rows)?,
-                    )
-                })
-                .collect::<Result<Vec<_>>>()?;
-            let calls: Vec<VerifyCall> = layers
-                .iter()
-                .map(|(q, keys, values)| VerifyCall {
-                    q,
-                    keys,
-                    values,
-                    scale: scale(),
-                    start,
-                    row_masks: None,
-                })
-                .collect();
-            eval(layers.iter().flat_map(|(q, k, v)| [q, k, v]))?;
-            let paths = ["lane", "grouped", "per-row", "stock"];
-            let mut micros = vec![Vec::new(); paths.len()];
-            for round in 0..60 {
-                for (index, name) in paths.iter().enumerate() {
-                    let started = Instant::now();
-                    let outs = calls
+        ]
+        .map(|(start, rows)| (start, rows, "none"));
+        let masked = [(4100, 8), (8184, 3), (8184, 5), (8184, 8)]
+            .into_iter()
+            .flat_map(|(start, rows)| [(start, rows, "shared"), (start, rows, "independent")]);
+        for dtype in [Dtype::Bfloat16, Dtype::Float16] {
+            for (start, rows, masks) in dense.into_iter().chain(masked.clone()) {
+                let layers = (0..LAYERS)
+                    .map(|layer| {
+                        seeded_inputs(start, rows, dtype, 1000 * layer + seed_of(start, rows)?)
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                let row_masks = match masks {
+                    "none" => None,
+                    kind => Some(qsa_like_masks(start, rows, kind == "shared")?),
+                };
+                eval(
+                    layers
                         .iter()
-                        .map(|call| match *name {
-                            "lane" => {
-                                serve(call)?.ok_or_else(|| Error::Config("not served".into()))
+                        .flat_map(|(q, k, v)| [q, k, v])
+                        .chain(row_masks.iter().flatten().flatten()),
+                )?;
+                for chained in [false, true] {
+                    let mut micros = vec![Vec::new(); PATHS.len()];
+                    for round in 0..40 {
+                        for (index, name) in PATHS.iter().enumerate() {
+                            let started = Instant::now();
+                            let mut outs: Vec<Array> = Vec::new();
+                            for (q, keys, values) in &layers {
+                                let q = match outs.last() {
+                                    Some(previous) if chained => previous,
+                                    _ => q,
+                                };
+                                let call = VerifyCall {
+                                    q,
+                                    keys,
+                                    values,
+                                    scale: scale(),
+                                    start,
+                                    row_masks: row_masks.as_deref(),
+                                };
+                                let out = run(name, &call)?;
+                                outs.push(out);
                             }
-                            "grouped" => crate::attention::tests::grouped(call),
-                            "per-row" => per_row(call),
-                            _ => stock_rows(call),
-                        })
-                        .collect::<Result<Vec<_>>>()?;
-                    eval(&outs)?;
-                    if round >= 10 {
-                        micros[index].push(started.elapsed().as_secs_f64() * 1e6);
+                            eval(&outs)?;
+                            if round >= 10 {
+                                micros[index].push(started.elapsed().as_secs_f64() * 1e6);
+                            }
+                        }
                     }
+                    let line: Vec<String> = PATHS
+                        .iter()
+                        .zip(&mut micros)
+                        .map(|(name, times)| {
+                            times.sort_by(f64::total_cmp);
+                            format!("{name} {:.0} / {:.0}", times[0], times[times.len() / 4])
+                        })
+                        .collect();
+                    eprintln!(
+                        "{dtype:?} {} masks {masks}, {rows} rows at {start}: {} µs",
+                        if chained { "chained" } else { "parallel" },
+                        line.join(", ")
+                    );
                 }
             }
-            let line: Vec<String> = paths
-                .iter()
-                .zip(&mut micros)
-                .map(|(name, times)| {
-                    times.sort_by(f64::total_cmp);
-                    format!("{name} {:.0} / {:.0}", times[0], times[times.len() / 4])
-                })
-                .collect();
-            eprintln!("{rows} rows at {start}: {} µs", line.join(", "));
         }
         Ok(())
     }
