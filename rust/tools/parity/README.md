@@ -426,6 +426,28 @@ MTPLX_QWEN4_CAUSAL_SDPA=1 "$B" parity --pack "$P" --reference "$O/py-stock.json"
 "$B" compare --reference "$O/py-stock.json" --candidate "$O/rs-causal.json"
 ```
 
+## `quantized_matmul` padded to 16 rows (phase 5 item 11)
+
+`MTPLX_QMM_PAD16=1` pads a stock `quantized_matmul` of 6 to 12 rows with zero
+rows to 16 where MLX would run `qmv_wide` and 16 rows reach its `qmm`
+(`mtplx_mlx::qmm_pad`): on a tensor-unit GPU, projections whose K or N is past
+4,096. `stock.env` sets it to `0`. Python never pads. The lane never reaches a
+row-stable forward, so greedy verify keeps its one-row bits; with the default
+settings it serves the block drafter's head, MLP and tap projection, and
+prefill forwards of 6 to 12 rows. None of the parity cases has such a prefill
+forward, so parity with the switch on must give the stock references' tokens in
+every mode. Block-8's acceptance can move, because the drafts change. The class C
+gate is the natural-text KL check of "The KL gate past the first chunk" in the
+port plan, on prefixes whose last chunk has 6 to 12 rows. Measured on M5 it slows
+block-8 decoding and stays off by default; the port plan's item 11 has the
+results.
+
+```bash
+MTPLX_QMM_PAD16=1 "$B" parity --pack "$P" --reference "$O/py-stock.json" \
+    --out "$O/rs-pad16-block8.json" --max-tokens 128 --block-width 8
+"$B" compare --reference "$O/py-stock.json" --candidate "$O/rs-pad16-block8.json"
+```
+
 ## Finding where two runs part
 
 Record per-layer dumps of the first forwards of one case on both sides, then

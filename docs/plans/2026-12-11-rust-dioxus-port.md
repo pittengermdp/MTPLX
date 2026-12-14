@@ -1206,6 +1206,151 @@ own switch.
     1.47 ms, and the `in_proj` concat at 9–12 rows 40–70 µs faster. It is class C (qmm
     and qmv round differently), so its gate is the KL and greedy check, as for items 8
     and 9.
+
+    Built on `feat/rust-port-qmm-pad16` (2026-12-13), **off by default**: an opt-in
+    switch. On M5 it slows block-8 decoding where it reaches, it cannot reach MTP3, and
+    past the first chunk its next-token accuracy is one token under stock's.
+    - `MTPLX_QMM_PAD16` (`mtplx-mlx/src/qmm_pad.rs`) pads a stock `quantized_matmul` of 6
+      to 12 rows with zero rows to 16, runs it, and keeps the first rows.
+      `QuantizedLinear::matmul` asks it first. It acts where MLX 0.32.2's
+      `get_qmv_batch_limit(K, N)` puts the rows on `qmv_wide` and 16 rows on `qmm`: on a GPU
+      with tensor units (`mtplx_mlx::tensor_units()`), generation 17 or later, a limit of 16
+      or less, and K above 128 (`qmv_quad` takes K of 64 and 128). On M5 that is 13 where K
+      or N is above 4,096, so it pads only the wide projections. On the two-die `d` class it
+      follows MLX's table for that class (12). `QmmPad16::force` sets it for one thread;
+      `padded_calls()` counts the calls it padded.
+    - It leaves every row-stable forward alone (greedy verify runs one-row arithmetic), the
+      one-row decode, and every projection whose limit is above 16.
+    - Where it reaches with the shipped defaults, on M5 with the Quality pack:
+      - the trunk's attention `q_proj` with its gate and GDN `in_proj_qkv` (N 8,192) in a
+        prefill forward of 6 to 12 rows: a short prompt of that length, or a chunk's tail
+        or a warm suffix of that width;
+      - block-8's drafter: `lm_head` on 7 rows in `block_propose`, the drafter's gate/up
+        (N 6,144) and down (K 6,144) at 8 rows in each of 5 layers, and its `fc`
+        (K 10,240) at 6 to 8 rows when it observes. These change drafts, not the greedy
+        tokens.
+      - Not MTP3: verify is row-stable, decode is one row, and the MTP head runs 1 to 3
+        rows. Not `in_proj_z`, `o_proj`/`out_proj`, the drafter's q/o, k/v, the shared
+        expert or the router: their limit is 25 or more.
+      - None of the parity cases reaches it in the trunk: the short prompts are 34 to 45
+        tokens, and the long cases' tails are 31 to 48 rows.
+    - `tools/parity/stock.env` sets `MTPLX_QMM_PAD16=0`; Python never pads
+      `quantized_matmul`.
+
+    Gates:
+    - fmt; clippy `-D warnings -D clippy::pedantic` clean; `cargo test --workspace` 362
+      passed, 0 failed (on the merge of `53bd7292`).
+    - Unit, M5 (7 tests): a padded call equals a hand-padded 16-row call bit for bit in both
+      leading layouts; the forward pads exactly where the rule says, within max|y|/64 of
+      the plain call, and elsewhere gives the plain call's bits; row-stable rows are never
+      padded; the architecture table and switch values.
+    - MP-M2 (M2 Max, `applegpu_g14s`, the MP-M2 test session, `f26c96c9`): the 7 tests
+      pass and the rule pads nothing. MLX gives generation 13 and 14 a limit of 6 on wide
+      shapes, so 6 to 12 rows already run `qmm` there. Forced padding never won: in fp16
+      +0.3% to +25% at 6 to 13 rows (0 of 63 rows faster), in bf16 −0.4% to +33%; even
+      `in_proj_z` and `o_proj` at 6 to 9 rows, which run `qmv`, got slower (`o_proj` at 6
+      rows 0.200 → 0.250 ms). M2 needs no rule of its own.
+
+    Correctness on MP-M5 (Quality pack, binaries of `f04b936e`, 2026-12-13 23:40 to
+    2026-12-14 00:05):
+    - Greedy parity with the switch on, against the stock references: the short cases 3 of
+      3 identical in one-token, MTP3 and block-8 decoding; the long cases (4K, 8K, 22.5K)
+      3 of 3 identical in one-token. Block-8 with the switch off: 3 of 3. Block-8's
+      acceptance went from 192 of 776 drafts (24.7%) off to 191 of 783 (24.4%) on: the
+      drafts move, the tokens do not.
+    - The noise-floor gate past the first chunk. QSA's KL harness (item 7) ran on nat-8k
+      cut at 6,152 tokens (3 × 2,048 + 8) and nat-22k at 12,299 (6 × 2,048 + 11), so the
+      lane serves the 8- and 11-row tail chunks: 40 padded calls a prompt, `q_proj` or
+      `in_proj_qkv` in each of the 40 layers. 12,348 teacher-forced positions, MLX's
+      buffer cache capped at 2 GiB. Stock accumulates these calls in float32 and rounds
+      once to bf16, so the floor is a ±2^-20 nudge to stock's float32 result on exactly
+      the lane's calls (a scratch build). Stock against itself gave KL 0 and 100% top-1.
+
+      | arm, against stock | mean KL | top-1 | next-token accuracy on the text |
+      |---|---|---|---|
+      | lane | 9.839e-3 | 96.28% | 75.89% (9,371) |
+      | nudge + | 9.353e-3 | 96.31% | 75.91% (9,373) |
+      | nudge − | 1.008e-2 | 96.26% | 75.74% (9,352) |
+      | stock | — | — | 75.90% (9,372) |
+
+      - Mean KL: 1.05× the plus floor and 0.98× the minus floor (the gate allows 1.5×).
+        Top-1: 0.02 points under the plus floor and 0.02 over the minus floor. Both pass.
+      - Next-token accuracy: one token under stock's, so "no lower than stock's" fails
+        as written. It is not one flip. Against stock, by bucket of positions after the
+        prefix:
+
+        | prompt (positions) | [0,64) | [64,512) | [512,2048) | [2048,end) | total |
+        |---|---:|---:|---:|---:|---:|
+        | nat-8k at 6,152 (2,071) | −1 | 0 | +2 | 0 | +1 |
+        | nat-22k at 12,299 (10,277) | 0 | +1 | −7 | +4 | −2 |
+
+        Top-1 differs from stock at 459 positions (61 and 398), the only places where
+        rightness can change; the harness counts by bucket, not by position. The floors'
+        own totals move +1 and −20 from stock's.
+    - The short prompt: nat-8k's first 12 tokens in one 12-row forward (40 padded calls),
+      then 8,211 teacher-forced positions. Its floor ran first in the timing window
+      (00:18–00:23), against the same stock dump.
+
+      | arm, against stock | mean KL | top-1 | next-token accuracy on the text |
+      |---|---|---|---|
+      | lane | 1.431e-2 | 96.08% | 74.60% (6,125) |
+      | nudge + | 1.349e-2 | 96.10% | 74.56% (6,122) |
+      | nudge − | 1.370e-2 | 96.07% | 74.51% (6,118) |
+      | stock | — | — | 74.47% (6,115) |
+
+      - The lane misses the absolute bounds: mean KL 7.2× the 0.002 allowed, top-1 2.42
+        points under 98.5%. The rounding-size nudge on the same 40 calls misses them as
+        far (6.7× and 6.9×; 2.40 and 2.43 points). So once 8,192 positions are measured
+        after the first chunk, those bounds cannot be met by a lane that only changes
+        rounding in it.
+      - Against the floor the lane passes: 1.06× and 1.04× its KL, top-1 within 0.02
+        points. It gets 10 more of the text's tokens right than stock.
+
+    Speed on MP-M5, bf16, one evaluated call (p25 ms, plain → padded,
+    `qmm_pad::tests::timing`, 2026-12-14 00:23):
+
+    | shape | 6 rows | 7 | 8 | 9 | 10 | 11 | 12 |
+    |---|---|---|---|---|---|---|---|
+    | `lm_head` q8 (K 2,048, N 248,320) | 1.412 → 1.602 | 1.497 → 1.481 | 1.510 → 1.504 | 1.709 → 1.497 | 1.719 → 1.493 | 2.184 → 1.490 | 2.214 → 1.495 |
+    | `q_proj` / `in_proj_qkv` q8 (N 8,192) | 0.169 → 0.231 | 0.169 → 0.243 | 0.173 → 0.252 | 0.179 → 0.252 | 0.179 → 0.251 | 0.193 → 0.253 | 0.193 → 0.254 |
+    | drafter gate/up q4 (N 6,144) | 0.151 → 0.210 | 0.158 → 0.208 | 0.157 → 0.209 | 0.162 → 0.206 | 0.161 → 0.208 | 0.169 → 0.210 | 0.169 → 0.199 |
+    | drafter down q4 (K 6,144) | 0.155 → 0.206 | 0.158 → 0.204 | 0.157 → 0.206 | 0.166 → 0.208 | 0.163 → 0.207 | 0.173 → 0.209 | 0.174 → 0.207 |
+    | drafter `fc` q4 (K 10,240) | 0.172 → 0.250 | 0.181 → 0.250 | 0.182 → 0.250 | 0.189 → 0.248 | 0.190 → 0.250 | 0.216 → 0.255 | 0.212 → 0.252 |
+
+    - `lm_head` gains 12–32% at 9 to 12 rows, breaks even at 7 and 8, and loses 13% at 6.
+      The study's 8-row gain (1.95 → 1.47 ms) does not reproduce: at 8 rows `qmv_wide` is
+      already 1.51 ms here.
+    - The 8,192-wide trunk projections lose 31–46% and the drafter's 18–45%. At 13 rows,
+      where MLX itself runs `qmm`, the N 8,192 call costs 0.250 ms plain, as much as the
+      padded call: for these shapes `qmm` is slower than `qmv_wide`, the pad's own two
+      small kernels aside, and MLX's crossover at 13 fits them. fp16 gives the same
+      picture.
+
+    End to end on MP-M5 (`scripts/bench/qwen4_port/bench_port_fixes.py`, 5 rounds
+    rotating the arm order, a 61-token prompt with 512 tokens out and a 1,548-token
+    prompt with 384 out, 2026-12-14 00:23–00:38). Median ms per decoded token; every arm
+    gave the same text.
+
+    | arm | short | long | acceptance, short / long |
+    |---|---:|---:|---|
+    | MTP3, off | 12.760 | 9.844 | 38.8% / 62.5% |
+    | MTP3, on | 12.566 | 9.718 | 38.8% / 62.5% |
+    | block-8, off | 12.551 | 7.247 | 26.2% / 58.4% |
+    | block-8, on | 13.312 (+6.1%) | 7.351 (+1.4%) | 26.2% / 59.4% |
+
+    - Block-8 is slower with the switch on, in 4 of 5 paired rounds on each prompt
+      (median +0.81 and +0.16 ms per token).
+    - MTP3 cannot reach the lane: none of its calls has 6 to 12 rows, and its acceptance
+      with the switch on equals the off arm's to the last digit, where block-8's moved.
+      So its 1.3–1.5% is not the lane's; its off arm also had one slow round (14.4 and
+      11.1 ms).
+
+    Decision (the integration owner, 2026-12-14): off by default, kept as an opt-in
+    switch. It is slower where the shipped defaults reach it, it cannot reach MTP3, and
+    the floor gate does not allow next-token accuracy under stock's; a default-on would
+    need the user's call on that margin. The pad pays only on `lm_head` at 9 to 12 rows,
+    which no shipped path reaches: greedy verify is row-stable, and the drafter's
+    `lm_head` runs 7 rows.
 12. **The three C++ MLX primitives: `fast::MetalKernel` first (A), a shim only where A
     fails (B).** The user's decision (2026-12-12): "Try A and if not successful then do B."
     - `Qwen4QSASparseGQAPrimitive` (`native_extensions/qsa_kernels/`, 262 lines of C++

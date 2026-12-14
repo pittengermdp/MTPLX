@@ -138,7 +138,9 @@ pub struct QuantizedLinear {
 
 impl QuantizedLinear {
     /// `mx.quantized_matmul(x, w, scales, biases, transpose=True, ...)`, the
-    /// stock call of `QuantizedLinear.__call__`; under [`RowStable`], the
+    /// stock call of `QuantizedLinear.__call__` (6 to 12 rows of a wide
+    /// projection padded to 16 while [`crate::QmmPad16`] is on); under
+    /// [`RowStable`], the
     /// row-stable `qmv` and `qproduct` kernels, proven per shape at first use
     /// to equal one-row calls bit for bit, else one call per row
     /// (`_row_by_row_fallback`), concatenated.
@@ -153,7 +155,17 @@ impl QuantizedLinear {
         project_rows(x, self.out_features(), |rows| self.matmul(rows))
     }
 
+    /// The stock call, or with [`crate::QmmPad16`] on, its rows padded to
+    /// 16 where MLX would run `qmv_wide` and 16 rows reach `qmm`
+    /// ([`crate::qmm_pad`]).
     fn matmul(&self, x: &Array) -> Result<Array> {
+        if let Some(out) = crate::qmm_pad::padded(x, self.out_features(), |x| self.call(x))? {
+            return Ok(out);
+        }
+        self.call(x)
+    }
+
+    fn call(&self, x: &Array) -> Result<Array> {
         Ok(quantized_matmul(
             x,
             &self.weight,
