@@ -1995,7 +1995,8 @@ before Python is removed, so Python is still there to measure against.
      production pause there. Run on MP-M2 on 2026-12-13/14: "MP-M2 at 6b984dda" in
      section 7.
 2. **Rank the hot spots** by their share of wall time in those profiles, and write the
-   ranked list into this document before changing any code. Re-score the study's ranked
+   ranked list into this document before changing any code. (Done on MP-M5, 2026-12-13: §7, "Phase 8 profiles: the workload set
+   and the ranked hot spots".) Re-score the study's ranked
    list (its section 5) against these profiles too: most of it was measured on a
    synthetic trunk at fixed commits, not on the port as it then stands.
    - GPU: kernel time, launches per step, idle gaps between command buffers.
@@ -4757,6 +4758,616 @@ barrier, a write past a window.
 a round trip (array to `MTLBuffer` and back); the recorder on a small mlx-rs graph, diffed
 against Python's trace; seal and replay of the selftest cases with the bit check; then the
 sites, smallest first: `qwen4.mtp_advance`, `qwen4.draft`, `qwen4.verify`.
+
+### Phase 8 profiles: the workload set and the ranked hot spots (MP-M5, 2026-12-13)
+
+Phase 8 steps 1 and 2 on the integration head `6b984dda` (mlx-rs `553f4adc`), built as
+`550687ee` with `CARGO_PROFILE_RELEASE_DEBUG=line-tables-only`. No code changed before this
+list. MP-M2's profiles of the same set are pending in the MP-M2 test session and will be
+folded in when they arrive.
+
+**The workload set.** `scripts/profile/phase8_workloads.py` (usage in
+`scripts/profile/README.md`, "Phase 8: the workload set"). Each unit starts one
+`mtplx-rs serve` copy and sends 20 requests:
+- a 32-token warm-up;
+- a cold send and a warm repeat at 128, 2,048, 8,192 and 22,528 tokens. Cold means text the
+  process has not seen; warm repeats it with its own opening line, so no session cache
+  serves it;
+- one stream;
+- one sampled request at production's settings (temperature 1.0, top_p 0.95, top_k 20);
+- 2, 3 and 4 concurrent streams, each group released together.
+
+Every request has 128 output tokens. The units are `ar`, `mtp` (`--mtp-depth 2`, as
+production), `block` (`--block-width 8`), and `ar_buf`, which is `ar` with MLX's 50 MiB
+per-command-buffer rule lifted process-wide (`MLX_MAX_MB_PER_BUFFER=1048576`). The MP-M5 trace
+pass:
+
+```bash
+ML=MTPLX_MEMORY_LIMIT_BYTES=44023414784
+"$PY" scripts/profile/phase8_workloads.py --profile trace --lengths 128,2048,8192 \
+  --pack ~/.mtplx/models/Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality \
+  --out "$OUT" --state "$STATE" --owner "$SESSION" --port 8096 \
+  --unit "ar=$BIN::$ML" --unit "mtp=$BIN::$ML --mtp-depth 2" \
+  --unit "block=$BIN::$ML --block-width 8" --unit "ar_buf=$BIN::$ML MLX_MAX_MB_PER_BUFFER=1048576"
+python3 scripts/bench/replay/trace_split.py "$OUT/r0-<unit>-trace"
+```
+
+MP-M2 runs the same units with `--no-gate` on its own pack, with `--block-width 4`.
+
+**What ran, and what did not.**
+- The Quality pack, not the pack production serves. The port cannot load the
+  Optimized-Speed pack (lut4 experts, §5d). The first attempt voided at load, and the driver
+  sat on the failed engine for 10 minutes. Since `656228e0` it voids such a unit at once.
+- The MLX memory limit was 41 GiB in every unit. At 50 GiB the guard stopped the AR unit at
+  24% free memory during the 8K prefill: production held 48 GB and the system was 18 GB into
+  swap. At 41 GiB, free memory bottomed at 25%. MLX's peak at ready was 37.7 GB (AR) and
+  38.7 GB (MTP).
+- 22.5K was left out, because a void unit drops all its rows. It needs its own pass.
+- Load 4.9–7.9 across the requests, under the gate's 8. Production was idle 75–100 minutes.
+- **Every number below is traced.** samply and the Metal System Trace add about 2–4 ms per
+  token (§7, item 13). The untraced timing pass (`--profile none`, 5 interleaved rounds) and
+  the heap pass (`--profile dhat`) have not been run yet. Shares and per-step splits come
+  from these traces; keep/revert decisions will use the untraced runs.
+
+**Per step, single stream, ms (traced).** "Step" is one token for AR and one verify round
+for MTP and block. Idle is the step less GPU busy. Gaps are the step's GPU gaps of 1 ms or
+more: its host turn.
+
+| Unit, request | ms/token | step | GPU busy | GPU idle | gaps ≥1 ms | command buffers |
+|---|---:|---:|---:|---:|---:|---:|
+| ar, warm 2K | 16.33 | 16.33 | 12.59 | 3.74 | 3.14 | 164 |
+| ar, warm 8K | 18.07 | 18.07 | 12.90 | 5.17 | 3.36 | 164 |
+| ar, one stream | 17.51 | 17.51 | 11.97 | 5.54 | 3.64 | 162 |
+| ar_buf, warm 2K | 16.09 | 16.09 | 12.47 | 3.62 | 3.49 | 63 |
+| ar_buf, warm 8K | 16.90 | 16.90 | 12.71 | 4.19 | 3.90 | 63 |
+| ar_buf, one stream | 15.25 | 15.25 | 11.65 | 3.61 | 3.52 | 55 |
+| mtp, warm 8K (acceptance 0.71) | 11.60 | 27.78 | 20.13 | 7.65 | 5.74 | 199 |
+| mtp, one stream (0.66) | 10.59 | 24.45 | 18.06 | 6.39 | 5.06 | 181 |
+| block, warm 8K (0.27) | 15.43 | 44.54 | 33.00 | 11.54 | 9.29 | 237 |
+| block, one stream (0.34) | 11.71 | 38.15 | 27.46 | 10.69 | 7.73 | 192 |
+
+Over the eight single-stream AR requests, decode wall time was 17.45 s: GPU busy 71.9%, idle
+28.1%. Lifting the buffer rule took it to 16.28 s (−6.7%), with GPU busy 75.9% and idle 24.1%.
+
+**The engine thread in an AR step** (samply, warm 8K, 18.07 ms per step traced):
+- MLX's encode and commit inside `async_eval`: 14.8 ms.
+  - The trace's own `__kdebug_trace64` is 19% of the thread's samples, about 3.5 ms.
+  - Command-buffer churn: `get_command_encoder` 2.09 ms, `commit` 0.79, `end_encoding` 0.63.
+  - Per-launch encode: `dispatch_threads` 2.32, `dispatch_threadgroups` 1.16,
+    `maybeInsertBarrier` 1.73.
+  - Copy dispatches: the `copy_gpu` family, about 1.3 ms. 0.57 ms of it comes from
+    `ensure_row_contiguous_matrix` in quantized matmul, plus `contiguous_copy_gpu`.
+- Graph build (`forward_observed`): 2.0 ms. The layers' own `forward` frames hold 0.53 ms of
+  self time; the observe closure's `format!` is under 0.13 ms.
+- Reading the token (`Sampler::sample` → `array::eval` → `Event::wait`): 1.23 ms, waiting on
+  the GPU.
+
+With the rule lifted, `async_eval` falls to 12.6 ms and `get_command_encoder` to 0.85. The
+token wait rises to 2.0 ms: the host now reaches the read before the GPU finishes.
+
+The host's encode grows with context: 8.3 ms per step at 128 tokens, 9.1 at 2K and 10.7 at
+8K. Over the same range GPU busy grows by only 1.0 ms. The cause is not traced yet; QSA
+dispatch past 2,048 tokens, or allocator waits under the 41 GiB cap, are the candidates.
+
+**Concurrency** (aggregate tok/s of the group; traced):
+
+| Streams | ar | ar_buf | mtp | block |
+|---:|---:|---:|---:|---:|
+| 1 | 57.1 | 65.6 | 94.4 | 85.4 |
+| 2 | 69.4 | 78.0 | 94.2 | 80.0 |
+| 3 | 90.4 | 103.5 | 115.8 | 82.4 |
+| 4 | 107.5 | 115.4 | 131.7 | 68.8 |
+
+- **AR at 4 streams:** a step takes 31.5–35.7 ms. The GPU idles 11.6–12.1 ms of it (34–37%),
+  with 9.6–10.1 ms of gaps of 1 ms or more. In `step_batch` the engine thread spends:
+  - 8.6 ms in a blocking `eval`, under `forward_lanes`;
+  - 2.1 ms sampling lane by lane (`sample_lane`);
+  - 1.7 ms concatenating GDN state (`concatenate_gpu`).
+- **MTP at 4 streams:** rounds of 56–61 ms, with 16.7–17.0 ms GPU idle.
+- **Block does not batch.** At 2, 3 and 4 streams its command buffers per round are 348–380,
+  513–568 and 659–747, and its GPU busy is 52–56, 80–87 and 97–116 ms: about N times one
+  stream's 192 command buffers and 27.5 ms. Four streams give less throughput than two.
+
+**Sampled requests run AR.** The port speculates only for greedy requests:
+
+| Unit | Sampled, ms/token | Greedy one stream, same prompt size |
+|---|---:|---:|
+| mtp | 16.20 | 10.59 |
+| block | 19.27 | 11.71 |
+
+Production's traffic is sampled, at MTP depth 2. On the host, sampling costs 0.3–1.1 ms more
+graph build per token than greedy. The Criterion bench gives 0.89 ms at production's
+settings: a full-vocabulary exp, a select and a sort.
+
+**First token.** Prefill is GPU-bound: GPU busy is 94–97% of every prefill window (warm 8K:
+2,156 of 2,277 ms). A cold send costs more than its warm repeat:
+- at 2K, 0.23–0.61 s more, with 55–61K page-ins;
+- at 8K, 0.32–0.38 s more, with 96–154K page-ins.
+
+The server's HTTP threads sit parked over 99% of the time; SSE and JSON are not on the
+critical path.
+
+**The ranked list** (share of single-stream decode wall time, traced, AR unless noted;
+owners per the lead's rules):
+
+| # | Hot spot | Share and evidence | Change | Exact? | Files (owner) |
+|---|---|---|---|---|---|
+| 1 | GPU kernel time | 72% of the decode wall; 11.9–12.9 ms per one-token step (Python: 10.5, traced, item 13). Prefill is 94–97% GPU | Kernel and fusion tracks already open: items 7, 9 and the WY recurrence for prefill; 8 and 11 for verify; 10 for decode. Phase 8 re-measures after each lands, and does not duplicate them | — | other sessions' items |
+| 2 | Command-buffer churn (proposed item 14: Python's decode buffer rule) | 162 command buffers per one-token step, 181–199 per MTP round, 192–237 per block round. Lifting the rule process-wide: 55–63 per step, encode −2.2 ms per step, single-stream decode wall −6.7%, 4-stream AR +7%, traced. Untraced (window 2, item 14): −1 to −2% single-stream decode, +1% at 3–4 streams, +2.8 GiB of MLX peak, so the default stays MLX's rule | Lift MLX's per-buffer size rule inside decode and verify only, as Python's `buffer_limits.py` does; prefill keeps it for its peak memory | yes (same kernels) | `mtplx-mlx` (a limit setter), engine decode entry and exit (lead) |
+| 3 | The per-step host turn: build and encode wait for the token | GPU gaps of 1 ms or more: 3.1–3.6 ms per one-token step (19–21%), 5.1–5.7 per MTP round, 7.7–9.3 per block round. Build 2.0–2.3 ms; token read 1.2–2.0 ms | Build and launch step N+1 from the lazy argmax before reading token N, with the argmax inside the step's own `async_eval`. For a stop, trim the extra position | yes, greedy | `mtplx-engine` `lane.rs` `one_token_step`, `lib.rs` `Engine::step` (lead) |
+| 4 | Speculation for sampled requests | Sampled traffic decodes 53% (MTP) to 65% (block) slower per token than greedy | Speculative sampling (rejection sampling against the draft's probabilities) for MTP | no: lossless in distribution, needs a statistical gate | engine and MTP (lead); likely its own item |
+| 5 | The batched step's host turn | 4-stream AR: 34–37% GPU idle; a blocking 8.6 ms `eval`, 2.1 ms of per-lane sampling and 1.7 ms of GDN concatenation per step | One argmax and one read for all lanes; no blocking eval inside `step_batch`; persistent per-lane GDN rows (zero-copy candidate 2) | yes | engine `step_batch`, `sample_lane`; `mtplx-qwen4` model lanes (lead) |
+| 6 | Block rounds do not batch | GPU busy and command buffers scale N× with streams; at 4 streams the aggregate falls to 68.8 tok/s | Batched block rounds (phase 3a) | yes | engine and block (lead) |
+| 7 | Copy dispatches in the decode graph | About 1.3 ms of encode per AR step, plus their GPU time. 0.57 ms is quantized matmul's row-contiguity copy | Find the producers of non-contiguous inputs and remove the copies | yes | `mtplx-mlx`, `mtplx-qwen4` (lead) |
+| 8 | Encode grows with context | +2.4 ms per step from 128 to 8K tokens, against +1.0 ms of GPU | Trace it first (QSA dispatch, allocator waits) | — | — |
+| 9 | Cold first touch | +0.23–0.61 s TTFT at 2K, +0.32–0.38 s at 8K | Split page-ins between the n-gram table and the weights, then decide | — | `mtplx-qwen4` `ple` (lead) |
+| 10 | The host sampler | 0.3–1.1 ms per sampled token | top_k on the GPU in the step's graph, top_p over the k survivors on the host | the same distribution; bit-equal draws if the probabilities match | `mtplx-engine` `sampling.rs` (lead) |
+| 11 | Per-launch encode | `dispatch_*` and barriers, about 5.2 ms per step for about 2,400 launches | Fewer launches (item 10's fusions); the replay engine (item 13) only if the GPU still idles over 10% | — | — |
+| 12 | Prefill chunk width (the lead and QSA, 2026-12-14; time to first token, M2-2 included) | The port cuts every prompt at a fixed 2,048 rows (`PREFILL_CHUNK_ROWS`, `mtplx-engine` `lib.rs`; `lane.rs` and `bank.rs` use it). Production Python pins a 2,048 base (`profiles.py`: `MTPLX_PREFILL_CHUNK_SIZE=auto`, dense and repage 2048) and folds a last remainder of 1–512 rows into the chunk before it (`_build_prefill_chunk_spans`). On MP-M5 it also grants Qwen4 MoE 4,096-row chunks per request (`prefill_wide_chunk_tokens`, `settle_wide_prefill_chunk`), half the MoE weight passes on long prompts; a refused grant falls back to the merged 2,048 plan. By that rule a 2,105-token prompt would be one chunk in Python, where the port runs two; neither the merge's handling of the held-back last token nor the cost is checked yet | The same rule and switches: the per-request wide grant on GPUs with tensor units, the tail merge otherwise, both off when `MTPLX_PREFILL_CHUNK_SIZE` is a number, so `stock.env`'s 2048 keeps today's chunks. Price the 4,096-row peak; the bank's checkpoint positions move with the width | at a pinned width, yes; a new width changes prefill's grouping, so it is compared with a Python reference at the same width | `mtplx-engine` `lane.rs`, `bank.rs` (lead) |
+| — | Not worth it | The observe closure's `format!` (under 0.13 ms per step); SSE and JSON (threads parked); n-gram `gather` (0.04 ms) and `advise` (0.05 ms) per step | — | — | — |
+
+**The M2 target (MP-M2, M2 Max, ranked 2026-12-13 at the lead's ask).**
+
+The source is the MP-M2 tests' pause 2c: 6b984dda, the Quality pack in fp16, against
+Python's production overlay, 3 rounds (`m2-tests/pause2c/speed-table.txt` in the shared
+notes). On M2, one-token decode is level with Python (−1.7% to +1.4%), and speculation is
+what falls behind.
+
+| Rank | Hot spot | Evidence (pause 2c) | First step |
+|---|---|---|---|
+| M2-1 | The multi-row verify round | Short prompt: MTP3 46.9 against Python's 65.7 tok/s, block 4 52.4 against 79.3. An MTP3 round is about 49 ms against about 35 for Python, assuming the equal acceptance pause 2c reports (Rust 0.429; 21.31 and 15.23 ms per token, times 2.29 tokens a round). The verify step alone (`verify_step_timing`, 300-token context) is 36.5 ms at 3 rows, 43.9 at 5 and 56.4 at 8, against 24 ms for a one-token step; 40.6, 51.1 and 66.0 at 8,100. | A traced verify step on MP-M2, port against Python at 4 rows (MTP3) and 8 (block 8): GPU busy against idle per round, command buffers per round. That decides between host and GPU. Traced in pause 2e: GPU work, not the host (below). |
+| M2-2 | First-token time | 6–17% slower than Python at 2K–22.5K warm (2.05 against 1.76 s at 2K, 7.93 against 7.22 at 8K, 24.7 against 23.1 at 22.5K); the first cold 2K send is 2.90 against 1.77 s | Prefill trace in the same pause |
+| M2-3 | One-token decode | Level; every exact glue group gives 3.4–4.9% with identical tokens (`e7c99f92` turns them on for M2 Max fp16) | Profile on a build with `e7c99f92` |
+
+M2-1's candidates, in the order the trace can rule them out:
+- **The host's turn per round.** Python records an MTP round into one command buffer
+  (`mtplx/qwen4_round_program.py`), and M2's CPU makes encode weigh more than on M5. If
+  idle time is a large share of the round, this is the cause.
+- **Weight reads that scale with rows.** Greedy verify runs Python's row-stable `qmv` and
+  `qproduct` kernels (one-row numerics for every row) and one unsorted `gather_qmm` over
+  the union of the rows' experts, on a GPU with no tensor units. Item 11's forced
+  pad-to-16 never wins on M2. If GPU busy grows with rows, timing the row-stable switches
+  off (`MTPLX_ROW_STABLE_QPRODUCT=0`, then `MTPLX_ROW_STABLE_GREEDY_VERIFY=0`) prices
+  them. Turning them off changes rounding against AR, so it could only be an M2 lane
+  behind the natural-text gate.
+- **Attention.** Item 8's GQA-sharing SDPA lane moved the M2 verify step by 1 ms or less
+  (paired gains of −0.6 to +0.95 ms at 3–8 rows, `m2-tests/pause2c/item8-c-verify-step.log`).
+  So the choice of attention kernel is not the gap, though attention's own share is
+  unmeasured.
+
+The traces need an MP-M2 production pause, which needs the user's own yes. The MP-M2
+test session holds that and runs the pauses, so phase 8 sends it the commands.
+
+**MP-M2's workload set (pause 2d, 2026-12-13 23:21 to 2026-12-14 00:23).**
+
+Run by the MP-M2 test session; files in `m2-tests/phase8-m2/` in the shared notes.
+- Setup: 6b984dda, on production's pack (`Experts5g64-FP16`), on an M2 Max (`applegpu_g14s`).
+- Passes: trace (one round), untraced (3 interleaved rounds) and dhat.
+- Units: ar, MTP depth 2, block width 4, and ar_buf (`MLX_MAX_MB_PER_BUFFER=1048576` from
+  outside).
+- Conditions: load 1.6–6.3 before each pass, free memory 94%.
+- The traced MTP and block units voided on load (10.2 and 8.6, over the 8.0 ceiling, right
+  after the ar unit's profiler teardown), so they rerun in pause 2e.
+
+| | 128 | 2K | 8K | 22.5K |
+|---|---|---|---|---|
+| AR, ms per token (untraced, median) | 23.3 | 24.8 | 25.4 | 26.0 |
+| MTP2, ms per token [acceptance] | 18.2 [0.63] | 19.7 [0.64] | 19.2 [0.71] | 19.9 [0.73] |
+| Block 4, ms per token [acceptance] | 16.5 [0.65] | 20.3 [0.56] | 21.6 [0.53] | 22.7 [0.53] |
+| AR step, traced: GPU busy + idle, ms | 19.6 + 3.7 | 20.8 + 4.1 | 21.4 + 4.2 | 21.9 + 4.4 |
+| Command buffers per AR step: MLX's rule / lifted | 125.5 / 81.7 | 136.3 / 90.4 | 136.3 / 90.7 | 136.3 / 90.7 |
+
+What M2 adds to the ranking:
+- **One-token decode is GPU-bound on M2:** busy is 84% of the step, against 72% on M5. The
+  engine thread's split per step:
+  - encode and commit (`async_eval`) 10.1–12.0 ms;
+  - waiting on the GPU inside it 4.8–5.3;
+  - the sampler's wait 2.4–2.7;
+  - build 2.1–2.6;
+  - trace overhead 3.2–4.0.
+- **Item 14 on M2: small gain, real memory cost.** Lifting the rule cut command buffers by a
+  third and left the traced step and its idle time unchanged. Untraced it was 0.5–1.2%
+  faster per token at every length, and 1.9% faster to the first token at 22.5K. MLX's run
+  peak (`health_end.json`) rose from 33.01 to 35.80 GiB, the same in all 3 rounds, and the
+  peak footprint from about 48 to about 51 GiB. So a default has to weigh about 2.8 GiB of
+  prefill peak against about 1% on M2, and the M5 window decides M5. Keying the default on
+  the GPU, as `e7c99f92` does for glue, is an option.
+- **Hot spot 6 holds on M2:** block rounds do not batch. Aggregate tok/s at 2, 3 and 4
+  streams is 48.5, 49.1 and 49.9 for block, against 53.4, 66.0 and 75.8 for AR and 67.6,
+  74.8 and 79.6 for MTP2. With 4 AR streams the GPU idles 9.0–9.4 ms per step.
+- **Hot spot 4 holds:** the sampled request runs AR in every unit (24.2 ms per token),
+  against 18–20 for greedy MTP2.
+- **The host heap is not a hot spot.** dhat counts 1.68 GiB (AR) and 1.74 GiB (MTP) in
+  17–19M blocks over the whole set, with a 270 MiB peak.
+  - The largest byte counts are the n-gram prefetch's page runs, built per prompt
+    (`ple.rs` `row_runs`: 859 calls, about 155 KB each), the tokenizer's construction
+    (`mtplx-pack` `encoder.rs`, 18 blocks) and the n-gram `gather`. Each is microseconds
+    beside the prefill it serves.
+  - The largest block count is `row_stable.rs:383`, about 2.3K blocks a second and 3.3 MiB
+    in all, which is microseconds of allocator time.
+
+**M2-1 traced: the verify round is GPU-bound (MP-M2, pause 2e, 2026-12-14 01:22–01:44).**
+
+Run by the MP-M2 test session; files in `m2-tests/phase8-m2/verify/` in the shared notes.
+- Setup: `e7c99f92` with line tables, against Python's production overlay with its default lanes,
+  on the Quality pack in fp16.
+- Passes: one traced round with no gate, at 128 and 2,048 tokens and 2 streams, one unit per
+  call, load under 3 at each start.
+- The port decodes a sampled request in AR, so its sampled rows carry no speculation.
+
+Per step at 128 tokens, warm, port / Python. A step is an AR token or a verify round.
+
+| | Step, ms | GPU busy | GPU idle | Command buffers |
+|---|---|---|---|---|
+| AR | 23.6 / 23.3 | 19.6 / 18.3 | 4.1 / 5.0 | 163 / 27 |
+| MTP3 round | 45.8 / 42.7 | 38.4 / 30.1 | 7.4 / 12.6 | 192 / 182 |
+| Block 8 round | 64.0 / 53.3 | 54.8 / 44.9 | 9.2 / 8.4 | 204 / 198 |
+
+- **The host's turn is ruled out.** The port idles less per MTP3 round than Python and launches
+  about as many command buffers, yet its GPU is busy 28% longer (block 8: 22%; AR: 7%). At 2K,
+  warm, busy is 41.7 against 32.2 ms (MTP3) and 61.1 against 47.3 (block 8). The servers' own
+  counts agree: verify 39.4 against 30.5 ms per MTP3 round and 55.0 against 44.0 per block-8
+  round, drafting 7.1 against 4.7 and 9.2 against 6.4.
+- **Pricing the row-stable switches.** `verify_step_timing` on item 8's tree (stock column, 300
+  tokens; the defaults were 36.9, 43.9 and 57.2 ms at 3, 5 and 8 rows):
+  - `MTPLX_ROW_STABLE_GREEDY_VERIFY=0` gives 33.6, 42.1 and 50.9: 6.3 ms less at 8 rows.
+  - `MTPLX_ROW_STABLE_QPRODUCT=0` gives 37.5, 51.8 and 66.3, so the row-stable qproduct is the
+    faster path on M2.
+  - Both change rounding, so they are timings only. With greedy verify off, a 3-row verify
+    still takes 33.6 ms, against 24 for an AR step.
+- **What the traces cannot say.** They split GPU time per command buffer, not per kernel, so
+  which kernels carry the extra 8–10 ms per round is the next measurement for M2-1.
+- **Pause 2d's reruns** (`m2-tests/phase8-m2/trace-redo/`, Experts5g64-FP16 at `6b984dda`).
+  - Block width 4 is traced: rounds of 49–59 ms, with busy 41–49, idle 8–10 and 163–197 command
+    buffers. At 2, 3 and 4 streams a round is 100–103, 149–155 and 173–210 ms, so hot spot 6
+    (block rounds do not batch) holds there too.
+  - The MTP unit's GPU split was lost: xctrace did not finish saving its 8 GB bundle. Its host
+    side (samply) is intact, and pause 2e's MTP3 unit covers the GPU split.
+
+**The study's §5 list, re-scored.**
+- Rows 2 and 3 are in: helpers compiled once, one `async_eval` per step. Row 3's "next step
+  started before streaming" is only half there: the next step's build waits for the token
+  read, which is hot spot 3.
+- Row 4 (step-grown KV) is in. Decode still climbs with context, by 2.35 ms per token from
+  128 to 8K (warm). Of that, GPU busy is 1.0 ms and the rest is host encode (hot spot 8), so
+  KV donation is not the suspect.
+- Rows 5–8 and 11 are item 10. GPU busy per one-token step at 8K fell from 13.8 ms (item 13's
+  trace, `ec5d7a3b`) to 12.9 ms here; Python's is 10.5.
+- Row 10 (PLE prefetch) is item 3: `advise` shows at 0.05 ms per step. A cold send still costs
+  0.2–0.6 s (hot spot 9).
+- Rows 14 and 20 (pad16 qmm, row-stable verify) are items 11 and 6. Row-stable's host frames
+  are 0.42–0.48 ms per token in MTP and block. Quantized matmul's contiguity copy is hot
+  spot 7.
+- Rows 1, 12, 13 and 15 are items 9, 1, 2 and 8: GPU kernel work, hot spot 1.
+- Rows 9, 16, 17, 18 and 19 stay rejected; nothing here argues for them.
+
+**The zero-copy candidates, re-scored.**
+1. *Session restore from SSD:* not exercised. Every request opens with its own line, so the
+   bank never restores. It needs a resumed-session workload before it can be scored.
+2. *Batched decode, GDN stack and split:* confirmed. 1.7 ms per step of `concatenate_gpu`
+   encode at 4 streams, plus its GPU time. It is part of hot spot 5.
+3. *Weight load:* 2.7–4.9 s to load the Quality pack. Off the decode path. MLX's peak at
+   ready (37.7–38.7 GB) matters only to the free-memory guard.
+4. *N-gram gather:* 0.04 ms per step. Not worth it, as predicted.
+5. *Block window concatenation:* not visible in the profile. Not worth it.
+
+**Next, in order.**
+1. Hot spot 2 (item 14), then 3 and 5, each behind the lead's agreement on the shared files.
+   Each change is timed untraced, interleaved with the baseline, at least 5 rounds, with
+   `mtplx-rs parity` and `mtplx-rs concurrency`.
+2. The untraced, dhat and 22.5K passes.
+3. MP-M2's numbers.
+4. Phase 7's families once they land.
+5. Python last.
+
+**Ownership (the lead, 2026-12-13 21:50).**
+- Item 14's design A is approved, placed as below.
+- Hot spots 3 and 5 wait for api-gaps to land, since that branch rewrites `lane.rs` and
+  changes `lib.rs`, `sampling.rs`, `policy.rs`, `mtp.rs` and `handle.rs`. Each will be
+  rebased on its merge.
+- Lut4 experts (the Speed pack) belong to phase 7's models track.
+- Hot spot 4, speculation for sampled requests, is phase 8's after api-gaps lands.
+  - Today `Handle::mode` sends a sampled request (temperature above 0, or logprobs) to
+    one-token decoding.
+  - The sampled lane must ask `request.policy` the way the greedy lanes do.
+  - The first check is whether the port's sampler and Python's draw from MLX's random
+    numbers with the same key and in the same order. If they do, a fixed seed can give
+    identical tokens. If not, the gate compares distributions, and the scope has to say
+    so before any code.
+
+### Item 14: the decode buffer rule, design A (phase 8)
+
+**What MLX does.** MLX closes its open command buffer whenever the buffers it has bound add
+up to more than `MLX_MAX_MB_PER_BUFFER` MiB (50 on a Max). It reads that limit once, when it
+creates its Metal device.
+
+**Why it matters.** A decode step binds whole expert and head tensors, so the rule closes a
+buffer after nearly every launch. The phase 8 profile counted 158–164 command buffers per
+one-token step.
+
+**The probe.** With the variable set from outside, the count fell to 55–63 and encode to
+12.6 from 14.8 ms per step. Single-stream decode wall time dropped 6.7%.
+
+**What Python does.** It lifts the rule for decode and keeps MLX's limit for prefill. That
+is phase-scoped and needs a native shim that writes MLX's private device fields
+(`native/engine/limits.mm`). The port has no C++ build step.
+
+**Design A, the port's version: lift the rule for the whole process.**
+
+- **Where it is decided.** `mtplx_engine::memory::plan_command_buffer` decides, and
+  `apply_command_buffer_rule` sets the variable. That function is `unsafe`: `set_var` is
+  sound only while one thread exists. It runs as the first statement of `mtplx-cli`'s
+  `main()`, before the heap profiler, the logger and tokio start.
+- **Precedence.**
+  1. The operator's `MLX_MAX_MB_PER_BUFFER` stands.
+  2. Then Python's `MTPLX_MLX_COMMAND_BUFFER_MB`: a number of MiB, or `mlx` / `0` / `off`
+     for MLX's own limit.
+  3. Then the switch `MTPLX_DECODE_BUFFER_RULE`: `mlx` (or `0`, `off`, `false`) keeps
+     MLX's limit, and `lifted` (or `1`, `on`, `true`) sets 2^20 MiB, Python's
+     `LIFTED_MB`.
+  4. An unset switch keeps MLX's limit (`LIFT_BY_DEFAULT` is false) until the window below.
+- **Receipt.** The source (`operator:…`, `override:…`, `rollback:…`, `decode_rule:lifted`,
+  `default:…`, `unset`) and the MiB value go into the startup "metal memory caps" log line,
+  and into `/health` as `engine.memory_caps.command_buffer`, an extra field. Python's
+  receipt keys in `metal_memory_caps` are unchanged.
+- **Prefill.** The lift is process-wide, so prefill runs without MLX's limit too. Python
+  measured that cost on Flash-Next (`mtplx/mlx_process_env.py`, 2026-09-20): the process
+  peak rose from 92.0 to 103.7 GB at 16K, and from 95.6 to 103.9 GB at 64K. Lifting is
+  exact: which command buffer carries a launch changes no value (Python's class A). The
+  window checks that with parity anyway.
+
+**The window that decides the default** (MP-M5, Quality pack, one binary, the switch's two
+values):
+1. A traced 128-token unit with `lifted`. It proves the in-process set takes effect, with
+   command buffers per step at about 60 rather than about 160.
+2. `mtplx-rs parity` on the encode-ref cases, AR and MTP2, `mlx` against `lifted`, then
+   `mtplx-rs compare`.
+3. The live contract (30 of 30) and the admin check (7 of 7) on a `lifted` server.
+4. Untraced AR against AR-lifted: 5 interleaved rounds, 128 to 8K tokens, 1–4 streams.
+5. 22.5K alone, with MLX's run peak (`health_end.json`) and time to first token.
+
+The default turns on only if decode is faster beyond noise and the prefill peak and time to
+first token at 8K and 22.5K hold. If the prefill peak is bad, a phase-scoped shim like
+Python's comes next, with the lead's agreement first. The results go here.
+
+**A default keyed per machine (the lead, 2026-12-14).** MP-M2 measured about 1% for 2.8 GiB
+of MLX peak. So if M5 wins clearly and M2 doesn't, the default lifts the rule only on the
+machine where it was measured, and keeps MLX's rule everywhere else. The rollback
+(`MTPLX_DECODE_BUFFER_RULE=mlx`) and the `/health` receipt stay. Window 2 records the
+memory cost beside the speed gain: MLX's run peak (`health_end.json`), max RSS and peak
+footprint (`time -l`), lifted against MLX's rule. B1's peak is the 8K peak, and B2's is
+the 22.5K peak.
+
+The key cannot come from `mtplx_mlx::gpu_architecture`: it asks MLX for device info,
+which creates MLX's Metal device, and that is when MLX reads the variable. Proposed
+instead, and approved by the lead (2026-12-14):
+- Read `sysctlbyname("machdep.cpu.brand_string")` and `("hw.memsize")` before the
+  variable is set. That needs no MLX and no Metal, starts no threads, and adds no crate.
+- MP-M5 reports `Apple M5 Max`, 137,438,953,472 bytes, `Mac17,6`. The rule would be
+  lifted where both match: that brand and at least 128 GiB.
+- The architecture name (`applegpu_g17s`) is logged beside the key once the device exists.
+- The read uses the `libc` crate's `sysctlbyname` (libc 0.2.191 is already in `Cargo.lock`,
+  so this adds an edge and no download). The receipt names the brand and RAM that matched.
+- A unit test on the pure key function covers an M5 Max at 128 GiB (lifted), an M5 Max at
+  64 GiB, an M5 Pro and an M2 Max (MLX's rule).
+- It is built only if window 2 shows M5 winning.
+
+**Window 2, part 1: correctness (MP-M5, 2026-12-14 00:39–01:25, `3b7c095f`).** Quality pack,
+one copy at a time, MLX limit 41 GiB, wired limit 1 byte, keepalive off.
+- **The in-process set takes effect.** A traced 128-token AR step with
+  `MTPLX_DECODE_BUFFER_RULE=lifted` ran 54.9–55.9 command buffers. MLX's rule gives 162
+  (window 1), and the variable set from outside gave 54.8–55.7. `/health` shows
+  `engine.memory_caps.command_buffer = {"value_mb": 1048576, "source": "decode_rule:lifted"}`,
+  and `metal_memory_caps` keeps Python's keys.
+- **Exact.** `mtplx-rs parity`, lifted against `mlx`, was identical in 6 of 6 cases for AR
+  and 6 of 6 for MTP2. The cases are the GDN references' stock prompts, 230 to 22,577 tokens
+  with 64 out, so prefill under the lifted rule is covered at 22.5K.
+- **Against Python.** With `stock.env` and `gdn-recurrence.env` sourced (the six-case lane
+  arm), AR lifted against `py-lanes.json` was identical in 6 of 6. GDN calls were wide 90
+  and WY-NAX 630, with no fallbacks.
+- **Contract.** On a lifted server with the SSD session bank, the live contract matched 30 of
+  30 (23 match Python's server and 7 the stock graph) and the admin check passed 7 of 7.
+
+**Window 2, part 2: timing and memory (MP-M5, 2026-12-14 01:53–02:37, `3b7c095f`).** Untraced
+(`time -l`), Quality pack, one copy at a time, wired limit 1 byte, keepalive off. Each row is the
+median of the paired per-round deltas, `lifted` against `mlx` in the same round. Five rounds
+interleave the two arms, odd rounds reversed. One unit was voided (round 3 `lifted` of B1, at load
+8.67 from processes outside MTPLX) and run again after B2. The concurrent groups are compared by
+their mean step time and their last first token, because a stream's index is its admission order.
+
+| Workload (MLX limit 41 GiB) | Decode ms/token | Time to first token |
+|---|---|---|
+| 128, cold / warm | −1.3% / −1.9% | −3.8% / −4.4% |
+| 2K, cold / warm | −1.4% / −0.5% | −2.6% / −0.4% |
+| 8K, cold / warm | −1.0% / −0.6% | −1.8% / +0.7% |
+| 22.5K, cold / warm (B2) | −0.7% / −0.3% | −2.2% / +1.1% |
+| one stream (B1 / B2) | −1.2% / −1.9% | −3.0% / −5.9% |
+| sampled (B1 / B2) | −0.4% / −1.5% | −2.0% / −4.8% |
+| 2 streams (B1 / B2) | −0.8% / −1.2% | −4.2% / −3.4% |
+| 3 streams | +1.1% | −4.3% |
+| 4 streams | +0.9% | −2.7% |
+
+**Memory.** At the 41 GiB limit the `lifted` arm's MLX run peak sat on the limit: 41.05 GiB at
+8K and 41.06 at 22.5K, against 38.50 and 39.27 for `mlx`. The limit was holding it there. Two
+more rounds at a 48 GiB limit (8K and 22.5K, one stream) priced it unclamped:
+
+| 48 GiB limit, median of 2 | `mlx` | `lifted` | change |
+|---|---|---|---|
+| MLX run peak | 40.55 GiB | 43.38 GiB | +2.83 GiB |
+| peak footprint (`time -l`) | 45.24 GiB | 48.51 GiB | +3.27 GiB |
+| max RSS | 40.09 GiB | 40.18 GiB | +0.09 GiB |
+| decode, 22.5K cold / warm | | | −0.6% / −1.3% |
+| first token, 22.5K cold / warm | | | −2.3% / −3.3% |
+
+This matches MP-M2's +2.8 GiB (pause 2d). These runs don't separate how much of the extra peak
+is prefill's and how much decode's.
+
+**Decision: the default stays MLX's rule, on every machine.** The lifted rule is exact (part 1)
+and a little faster on one stream: about 1–2% per decoded token and 2–6% on first token for short
+prompts, with nearly every round on the same side. It is flat at 8K–22.5K and about 1% slower at
+3–4 streams, and it costs 2.8 GiB of MLX peak. That is not the clear M5 win the per-machine
+default needed, so the `sysctl` key is not built. `MTPLX_DECODE_BUFFER_RULE=lifted` stays as an
+operator switch, and `/health` reports which rule is in force.
+
+The traced probe's −6.7% came from the Metal System Trace, which multiplies the host cost of each
+command buffer. A phase-scoped lift like Python's (decode only) would need a native shim. It would
+be worth the lead's agreement only if a decode-only peak measurement shows that prefill carries the
+2.8 GiB. At 1–2% it ranks below items 3, 5 and 12.
+
+### Item 12: prefill chunk width (phase 8, agreed with the lead 2026-12-14)
+
+**The gap.** The port cuts every prompt body into fixed 2,048-row chunks. Production Python
+cuts the same 2,048-row chunks, but it folds a final remainder of 1–512 rows into the chunk
+before it (`_build_prefill_chunk_spans`), when 1 GiB, or 1 MiB a row, of headroom is free. On
+MP-M5 it also grants Qwen4 MoE 4,096-row chunks per request. A 2,105-token prompt is one forward
+in Python and two in the port. Pause 2e's launch counts (340 in Python against 380 in the port)
+are that difference.
+
+**Two changes, one window each.** 12a is the span rule with the tail merge and Python's switches.
+12b is the per-request 4,096-row grant: Python prices it with an itemized bill
+(`_qwen4_wide_prefill_need`), so it is a separate change. Under 12b the request's width must be
+settled before the bank lookup, because the restore grid takes the width.
+
+**12a, the design.**
+- **One rule.** `mtplx_bank::spans` holds the pure rule, so the bank's restore grid and the
+  engine share one implementation. It is tested against a fixture Python generated
+  (`rust/tools/parity/prefill_spans_truth.py`: 12 knob settings by 33 token counts). The engine
+  reads the environment.
+- **Switches, as in Python.** A numeric `MTPLX_PREFILL_CHUNK_SIZE`, or a layout width other
+  than 2048, pins the width and turns the merge off, so `stock.env` keeps today's chunks
+  exactly. `MTPLX_PREFILL_TAIL_COALESCE=off` turns the merge off.
+- **One deliberate difference.** An unset `MTPLX_PREFILL_CHUNK_SIZE` resolves like the
+  production profile's `auto` (2,048 and the merge). Python's bare environment takes a RAM-aware
+  width instead, and the port has no profile layer.
+- **Headroom.** A lane merges only when Python's test passes: 1 GiB, or 1 MiB per merged row,
+  free between the engine's envelope (`usable_engine_bytes`, at most the RAM) and MLX's active
+  memory. A refused merge records its checkpoint as unmerged.
+  - The port's envelope is the 75% rule.
+  - Below 128 GiB, Python also honours a user-raised `iogpu.wired_limit_mb`, which the port does
+    not read. So on such a Mac the port can refuse a merge that Python grants.
+- **Other users of the width.** The `kl` subcommand cuts its prefill like a lane, from the same
+  variables. Under `stock.env` (pinned 2,048) its numbers are unchanged; unpinned runs now follow
+  the serving plan. `/health` reports the width at `engine.prefill_width`.
+- **Exactness of a restore.** Each checkpoint records how its producer chunked,
+  `RanPlan { chunk, merged }`. `merged` is true only for a producer's body checkpoint whose last
+  span merged. `ran_spans(position, ran)` regenerates the producer's forward ends through the
+  checkpoint. A restore is exact only when the position ends the restoring request's cold plan
+  and both plans' ends agree up to it. The cases:
+  - A refused merge records `merged: false`.
+  - An inherited checkpoint keeps its own record.
+  - A 4,096-row producer (12b) never matches a 2,048-row restore.
+  - Today's SSD entries carry no record and load as `(2048, unmerged)`, which is what they
+    are. Their body checkpoints with tails of 1–512 rows are then never admitted as exact for a
+    merged prompt of the same length.
+- **Layout.** `restore_cache` lays out the KV by the producer's own ends, `ran_spans(at, ran)`.
+- **Rollback.** A build from before 12a would ignore the new record, read a merged body
+  checkpoint as unmerged and admit it as exact. The store's format therefore moves to 3:
+  - 12a's build still opens a format-2 store, whose entries read as 2,048 rows unmerged.
+  - It writes format 3, and an entry without a record keeps its id.
+  - A build from before 12a reads only format 2 and archives any other on open. Rolling back
+    past 12a thus moves the bank aside instead of misreading it.
+- **Proof.**
+  - The `stock.env` parity is unchanged.
+  - A merged-2,048 arm (`auto`, dense and repage 2048, wide chunk off) against Python at the
+    same settings: on MP-M5, and on MP-M2 through an m2-tests pause.
+  - The MP-M2 arm includes merged tails past 32K, such as pause 2e's 65,590-token body, because
+    there the merged spans reach QSA's direct tier past 2,048 rows, which has no kernel case yet.
+    If that arm cannot run before 12a is ready, 12a lands with the merge on for GPUs with tensor
+    units only, and widens once M2 passes.
+  - `bank_parity` under both arms, and a warm restore of an SSD entry written by today's build.
+  - The peak and time to first token at 8K and 22.5K. QSA's eager selection holds about 1.1,
+    1.4 and 2.2 GB of scores at 64K for 2,048, 2,560 and 4,096 rows, as Python does.
+
+**Where 12a stands (2026-12-14).** The code is in, as local commits on
+`feat/rust-port-phase8-hotspots`, not yet pushed:
+- `f651020b` is the span rule, `mtplx_bank::spans`, tested against a fixture that Python's own
+  `_iter_prefill_chunk_spans` wrote.
+- `2bded5ef` is the bank: per-checkpoint records, the grid that compares plans, store format 3.
+- `543fd363` is the engine: lanes, `kl` and the restore layout follow the width, and `/health`
+  reports it.
+
+The merge is on in this build when the knobs are unset, but it is not shipped until the window
+proves it: the merged arm against Python on MP-M5, and the MP-M2 arm (or the tensor-unit-only
+fallback above). `stock.env` pins both sides at 2,048 rows with no merge, so the existing parity
+numbers keep their meaning. `bank-parity` gains `--first-tail` so its first turn can end in a
+tail that merges: at `--first-tail 256` the body of 4,351 rows runs as `[2048, 4351]`. Its
+expected resume positions follow the engine's width, computed from `spans`, not from the grid
+under test. Its default keeps today's prompts and expectations exactly.
+
+**12a's window: MP-M5, 2026-12-14 03:52–04:42, on `1421958a`.** Quality pack, a 41 GiB
+limit for the port. The long ledger cases have bodies of 4,130, 8,223 and 22,576 tokens, whose
+tails of 34, 31 and 48 rows all merge.
+- **Parity, 64 traced tokens a case.**
+  - `stock.env`: Python, today's build (`3b7c095f`) and 12a are identical on 3 of 3, with a
+    top-1 logit gap of 0.0000. The pinned path is unchanged.
+  - `stock.env` + `prefill-merged.env`: Python and 12a are identical on 3 of 3, gap 0.0000.
+  - The same with `qsa-lanes.env`: identical on 3 of 3, gap 0.0000. Here the merged chunks
+    of 2,079 to 2,096 rows went through the sparse prefill lane; this arm differs from the
+    oracle arm by up to 10.1 logits, so the lane did serve.
+  - MTP3 at the merged width matches the port's own one-token run on 3 of 3.
+  - Python's own runs at the two widths diverge at near-tied steps on the 8K and 22.5K cases.
+    Both give the right codes. So the merge changes the computation, and the port reproduces
+    it bit for bit.
+- **`bank-parity`.** One-token decoding, both widths, today's first turn and a 256-row
+  `--first-tail`, plus MTP3 at the merged width and a 256-row tail. Every check passed.
+  - At the merged width with a 256-row tail, the first turn's 4,351-row body runs as
+    `[2048, 4351]`. The next turn resumes at 2,048, the same prompt asked again at 4,351, the
+    two diverging prompts at 2,048 and 0, and the third turn at 4,096 from SSD.
+  - Pinned, the next turn resumes at 4,096 instead.
+- **An SSD bank today's build wrote.** `3b7c095f` served two first turns into a format-2 store,
+  with checkpoints at 2,048, 4,096 and each body. 12a opened it without archiving it.
+  - Merged: the turn with a 4,292-row body (a tail of 196 rows) is asked again and resumes at
+    2,048, not at its body. The other conversation's next turn resumes at 4,096 from SSD.
+  - Pinned: the asked-again turn resumes at 4,292.
+  - In every restore the text equals the cold run's, and the manifest reads 2, then 3.
+- **Time to first token and peak, on the shipped lanes.** Merged against pinned (an explicit
+  `MTPLX_PREFILL_CHUNK_SIZE=2048`), three loads per arm in ABBA order; each figure is the
+  median of each load's fastest of three sends.
+
+  | Prompt | Merged | Pinned | Change |
+  |---|---|---|---|
+  | 4,131 tokens | 0.993 s | 1.042 s | −4.7% |
+  | 8,224 tokens | 2.086 s | 2.134 s | −2.2% |
+  | 22,577 tokens | 5.844 s | 6.113 s | −4.4% |
+  | MLX peak | 37.39 GiB | 37.34 GiB | +0.05 GiB |
+
+  A single pair of loads first showed +1.5% at 22.5K. That was noise between loads: the
+  pinned arm alone ran from 5.94 to 6.20 s.
+
+The merge is exact against Python and faster on MP-M5. What remains before it ships beyond GPUs
+with tensor units is the MP-M2 arm, sent to the m2-tests session (`phase8-12a` in the shared
+notes): the eager parity on both widths, the direct tier at merged widths on 22.5K and on a 64K
+ledger (a 65,560-row body, whose merged chunk is 2,072 rows), and the peak at 64K.
+The lead's rule for the push (2026-12-14): hold the branch until MP-M2 reports. If the user
+approves a push before then, a gate goes in first: it keeps the tail merge off on GPUs without
+tensor units unless the knob is set, so M1–M4 do not get a default that is not yet proven there.
+The gate comes out when the MP-M2 arm passes.
+The direct tier's kernel at merged widths now has fixtures: phase 5 item 7's session recorded
+s2049 at a start of 32,768 and s2560 at 65,536, in bf16 and fp16, from Python's
+`native_extensions/qsa_kernels` on MP-M5. The port's kernel is bit-identical to Python's on all
+four (`64e1ba96` on `feat/rust-port-qsa-direct-merged-cases`, not yet merged). The MP-M2 arm
+still decides the default there, since it runs the whole engine end to end.
+
+**12a's MP-M2 arm: passed (pause 2f, 2026-12-14 08:16–08:42, on `1421958a`).** M2 Max, Quality
+FP16 pack. The port was built on MP-M2. Python was the 12a checkout's source (byte-identical to
+production's `overlay-hol` package) with the overlay's extensions, on MLX 0.32.2.
+- **Eager oracle, 64 traced tokens** (4K, 8K, 22.5K, 64K): the port matches Python in 4 of 4
+  cases, top-1 gap 0.0000, under `stock.env` and under `stock.env` plus the merged plan.
+- **Merged against stock, on each side:** 2 of 4 identical. 4K and 8K are identical (gaps 1.34
+  and 1.33); 22.5K and 64K change, the same way on both sides, as on MP-M5.
+- **Direct tier** (port `MTPLX_QWEN4_QSA_SPARSE_GQA=1`, Python `MTPLX_QSA_PREFILL=1`; 22.5K and
+  64K): the port matches Python in 2 of 2 cases, gap 0.0000, unmerged and merged.
+  - Both sides count 160 direct-kernel forwards at 64K in both arms.
+  - Merged, that is 15 chunks of 2,048 plus the 2,072-row chunk at 63,488, so the merged chunk
+    took the direct kernel on both sides.
+- **Peak at 64K:**
+  - the port's server: 46.11 GB stock against 46.42 GB merged (+0.31 GB);
+  - Python's MLX peak, oracle: 45.37 against 45.15 GB.
+- **`bank-parity`** (AR, SSD): every check passed in both arms. The merged arm resumes at 2,048
+  where stock resumes at 4,096, as the restore grid intends.
+
+So the tail merge is proven on GPUs without tensor units as well, and needs no tensor-unit gate.
+Results: the shared notes' `phase8-12a/m2-results/`.
 
 ### MP-M2 at 6b984dda (M2 Max, FP16 packs, 2026-12-13/14)
 

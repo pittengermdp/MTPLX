@@ -199,3 +199,84 @@ MTPLX_TRACE=mtplx_engine=debug,mtplx_server=debug "$BIN" serve --pack "$PACK" --
 
 With it unset, no subscriber is installed. Use `tokio-console` only if the spans show a stall
 in the async lanes.
+
+## Phase 8: the workload set
+
+`scripts/profile/phase8_workloads.py` runs phase 8's fixed workload set
+(`docs/plans/2026-12-11-rust-dioxus-port.md`, phase 8 step 1) against one or more
+`mtplx-rs serve` copies, one model copy at a time, under the same gates as
+`scripts/bench/replay/replay_window.py`: before a unit, production idle 10 minutes
+(`prod_watch.py`'s state file) and the machine quiet for 60 s (GPU, memory level, no other
+model copy or benchmark, load at most `--max-load`); while a unit runs, a new production
+event or under 25% free memory unloads the copy at once, and a unit that ran above
+`--max-load` is void, so it runs again in a later window. It imports those helpers, plus
+`first_touch_probe.py`'s page-in and CPU counters; nothing is copied.
+
+Each unit (`--unit LABEL=BINARY[::ARGS]`, repeatable; after `::`, `KEY=VALUE` tokens are
+environment variables and the rest are `serve` arguments) starts its own server with
+`MLX_ENABLE_TF32` removed and `MTPLX_WIRED_LIMIT_BYTES=1 MTPLX_GPU_KEEPALIVE=0` set, and
+sends, in order: a 32-token warm-up; for each length (128, 2048, 8192 and 22528 by
+default) one cold send of fresh text of that length and then the same text again warm; one
+single stream prompt; one sampled request at production's sampling settings (temperature
+1.0, top_p 0.95, top_k 20), which the Rust server samples on the host; then 2, 3 and 4
+concurrent streams (by default), each group's requests released together by a barrier.
+Every prompt is a disjoint slice of one token stream cut from the repository's Python
+sources and docs, so a cold send is text the process has never seen
+and no two requests of a run share text. Every request opens with
+its own line, so no session cache serves one request from another. `--rounds` runs the set
+again, odd rounds reversed; a `(round, unit, profile)` already `done` in `<out>/units.jsonl`
+is skipped, so a stopped run resumes.
+
+It needs two things first, both per "Before loading a model on MP-M5" above:
+
+1. the lock `~/.mtplx/locks/m5-model-load` with its `owner` file naming `--owner`;
+2. `python3 scripts/bench/replay/prod_watch.py --state <dir>` running, so the idle gate
+   has a state file to read; pass the same `<dir>` as `--state`.
+
+On MP-M2 `--no-gate` replaces the lock and `prod_watch.py`: its production is paused by its
+operator, so there is no production event to gate on, and the ledger's `gate` field reads
+`{"no_gate": true, ...}` with the readings instead. The script writes a no-event state file
+under `<out>/no-gate-state/` and points every guard at it, so the 25% free-memory check
+still runs:
+
+```bash
+"$PY" scripts/profile/phase8_workloads.py --no-gate \
+  --pack "$PACK" --out "$SCRATCH/phase8" --port 8096 \
+  --unit "ar=$BIN" --unit "mtp=$BIN::--mtp-depth 2" --unit "block=$BIN::--block-width 4"
+```
+
+A `--profile trace` run of the three decoding modes on the Optimized-Speed pack; every
+unit gets a samply profile and a Metal System Trace:
+
+```bash
+SPEED=~/.mtplx/models/Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Speed
+STATE=~/.mtplx/prod-state   # prod_watch.py's --state dir
+"$PY" scripts/profile/phase8_workloads.py --profile trace \
+  --pack "$SPEED" --out "$SCRATCH/phase8" --state "$STATE" --owner "$SESSION" \
+  --unit "ar=$BIN" --unit "mtp=$BIN::--mtp-depth 2" --unit "block=$BIN::--block-width 8"
+```
+
+`--profile none` (the default) wraps the server in `/usr/bin/time -l`, and `--profile
+dhat` runs a dhat build bare, so `dhat-heap.json` lands in the unit's directory. Before a
+real run, check the plan:
+
+```bash
+"$PY" scripts/profile/phase8_workloads.py --dry-run --pack "$SPEED" \
+  --out "$SCRATCH/phase8" --state "$STATE" --owner "$SESSION" \
+  --unit "ar=$BIN" --unit "mtp=$BIN::--mtp-depth 2"
+```
+
+`--dry-run` prints one JSON line per request (`unit`, `round`, `name`, `group`, `slice` as
+token offsets, `max_tokens`, `extra`, `opening`) and starts nothing, touches no lock and
+reads no state.
+
+Output: `<out>/units.jsonl`, one row per unit (round, unit, profile, status, the gate
+readings, ended), and one directory per unit, `<out>/r<round>-<unit>-<profile>/`, with
+`requests.jsonl` (one row per request of a unit that finished: the replay harness's timing
+fields plus `mode`, `acceptance`, load, free memory, GPU and the page-in/CPU counter
+deltas; concurrent groups also carry `group_t0`, `group_t1` and `group_tok_s`),
+`server.log`, `health.json` (at ready), `health_end.json` (after the last request, with MLX's
+peak in `engine.mlx_peak_bytes`), `server.pid`, and the profile's files: `time.txt` (none),
+`samply.json.gz` and `metal.trace` (trace), `dhat-heap.json` (dhat).
+`scripts/bench/replay/trace_split.py <unit dir>` reads a trace unit's directory: GPU busy
+and idle gaps per request from `metal.trace`, host time from `samply.json.gz`.

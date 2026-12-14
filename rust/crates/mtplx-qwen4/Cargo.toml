@@ -21,6 +21,11 @@ thiserror.workspace = true
 criterion.workspace = true
 sha2.workspace = true
 
+[features]
+# `model::class_timing`, M2-1's per-class verify timing: only the engine's
+# `verify_class_timing` test uses it (enabled from mtplx-engine's dev-dependencies).
+class-timing = []
+
 [[bench]]
 name = "ple"
 harness = false
