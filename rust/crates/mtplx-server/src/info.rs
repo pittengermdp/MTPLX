@@ -17,16 +17,18 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use axum::Json;
 use axum::extract::{Path, Query, State};
-use axum::http::{HeaderMap, header};
+use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Response};
 use mtplx_api::ApiError;
-use mtplx_api::settings::{LiveSettings, MUTABLE_KEYS, RESTART_REQUIRED_KEYS, validate_update};
+use mtplx_api::settings::{MUTABLE_KEYS, RESTART_REQUIRED_KEYS, validate_update};
 use mtplx_api::sse::SseFrame;
+use mtplx_api::thinking_budget::ClientBudget;
 use mtplx_engine::{EngineState, EngineStatus};
 use serde_json::{Map, Value, json};
 
 use crate::AppState;
 use crate::generate::Ended;
+use crate::guard::Resolved;
 use crate::http::{self, error_response, event_stream, json_body};
 
 /// Finished-request rows kept for `/metrics` and the snapshot.
@@ -172,6 +174,8 @@ pub(crate) struct Ticket {
     started: Instant,
     endpoint: &'static str,
     prompt_tokens: usize,
+    /// The thinking cap the client sent, for the recent row.
+    thinking_budget: Option<ClientBudget>,
 }
 
 impl Ticket {
@@ -207,7 +211,14 @@ impl Ticket {
             started,
             endpoint,
             prompt_tokens,
+            thinking_budget: None,
         }
+    }
+
+    /// Record `client`, the thinking cap the request sent, in its row.
+    pub(crate) fn with_thinking_budget(mut self, client: Option<ClientBudget>) -> Self {
+        self.thinking_budget = client;
+        self
     }
 
     /// The flag `/v1/mtplx/cancel/{id}` sets; the engine reads it before
@@ -229,7 +240,7 @@ impl Ticket {
         let cancelled = self.cancel.load(Ordering::Relaxed);
         let prefill_tok_s = rate(prompt, ended.prefill_seconds);
         let decode_tok_s = rate(completion_tokens, ended.decode_seconds);
-        let row = json!({
+        let mut row = json!({
             "request_id": self.id,
             "endpoint": self.endpoint,
             "session_id": null,
@@ -258,6 +269,12 @@ impl Ticket {
             "context_len": prompt + completion_tokens,
             "warmup": false,
         });
+        if let Value::Object(fields) = &mut row {
+            fields.extend(Resolved::row_keys(
+                self.thinking_budget,
+                ended.thinking_guard.clone(),
+            ));
+        }
         let prefill = json!({
             "t": now,
             "session_id": null,
@@ -331,7 +348,7 @@ pub(crate) fn chat_preview(body: &Value) -> String {
     }
 }
 
-fn generation_mode(state: &AppState) -> &'static str {
+pub(crate) fn generation_mode(state: &AppState) -> &'static str {
     let status = state.backend.status();
     if status.mtp_depth.is_some() {
         "mtp"
@@ -342,102 +359,10 @@ fn generation_mode(state: &AppState) -> &'static str {
     }
 }
 
-/// The settings record the snapshot carries: the live values, else the
-/// server's defaults.
-fn settings(state: &AppState) -> Value {
-    let status = state.backend.status();
-    let live = state.live_settings();
-    json!({
-        "generation_mode": live.generation_mode.as_deref().unwrap_or(generation_mode(state)),
-        "depth": live.depth.map_or(json!(status.mtp_depth), |d| json!(d)),
-        "temperature": live.temperature.map_or(json!(wide(state.defaults.temperature)), |t| json!(t)),
-        "top_p": live.top_p.map_or(json!(wide(state.defaults.top_p)), |p| json!(p)),
-        "top_k": live.top_k.map_or(json!(state.defaults.top_k), |k| json!(k)),
-        "max_response_tokens": live.max_response_tokens,
-        "enable_thinking": live.enable_thinking.unwrap_or(true),
-        "reasoning_parser": live.reasoning_parser.as_deref().unwrap_or("qwen4"),
-        "reasoning_effort": live.reasoning_effort.as_deref().unwrap_or(mtplx_pack::DEFAULT_EFFORT),
-        "managed_client_controls": live.managed_client_controls.as_deref().unwrap_or("client"),
-    })
-}
-
 /// An `f32` sampling value as the `f64` its shortest text names, so 0.95
 /// reads 0.95 and not 0.949999988079071.
-fn wide(value: f32) -> f64 {
+pub(crate) fn wide(value: f32) -> f64 {
     value.to_string().parse().unwrap_or(f64::from(value))
-}
-
-/// The effort the live settings resolve to on Qwen4's ladder.
-fn resolved_effort(live: &LiveSettings) -> &'static str {
-    let effort = live
-        .reasoning_effort
-        .as_deref()
-        .unwrap_or(mtplx_pack::DEFAULT_EFFORT);
-    mtplx_pack::resolve_effort(Some(effort), live.enable_thinking)
-        .map_or(mtplx_pack::DEFAULT_EFFORT, |resolved| resolved.level)
-}
-
-/// `GET /v1/mtplx/settings`'s body (Python's `_server_settings_payload`):
-/// the keys the clients read, each the live value or the server's default.
-fn settings_body(state: &AppState) -> Map<String, Value> {
-    let status = state.backend.status();
-    let live = state.live_settings();
-    let defaults = state.defaults;
-    let body = json!({
-        "ok": true,
-        "reasoning": live.reasoning.as_deref().unwrap_or("auto"),
-        "enable_thinking": live.enable_thinking.unwrap_or(true),
-        "reasoning_parser": live.reasoning_parser.as_deref().unwrap_or("qwen4"),
-        "generation_mode": live.generation_mode.as_deref().unwrap_or(generation_mode(state)),
-        "depth": live.depth.map_or_else(|| json!(status.mtp_depth.unwrap_or(1)), |d| json!(d)),
-        "model": state.model_id,
-        "depth_max": status.mtp_depth.unwrap_or(1),
-        "adaptive_policy": live.adaptive_policy.as_deref().unwrap_or("none"),
-        "adaptive_depth_supported": false,
-        "backend_id": "qwen3_next",
-        "architecture_id": "qwen3-next-mtp",
-        "model_family": "qwen4_moe",
-        "support_level": "rust_port",
-        "reasoning_policy": {
-            "supported": true,
-            "parser": "qwen4",
-            "display_name": "Qwen4 compact think tags",
-            "modes": ["auto", "on", "off"],
-            "default_mode": "auto",
-            "default": "auto",
-            "history_policy": "preserve_when_enabled",
-            "effort_levels": ["xhigh", "high", "low", "off"],
-            "default_effort": mtplx_pack::DEFAULT_EFFORT,
-        },
-        "sampling_defaults": {
-            "temperature": wide(defaults.temperature),
-            "top_p": wide(defaults.top_p),
-            "top_k": defaults.top_k,
-            "family_default_reason": "the pack's generation_config.json",
-        },
-        "temperature": live.temperature.map_or(json!(wide(defaults.temperature)), |t| json!(t)),
-        "top_p": live.top_p.map_or(json!(wide(defaults.top_p)), |p| json!(p)),
-        "top_k": live.top_k.map_or(json!(defaults.top_k), |k| json!(k)),
-        "presence_penalty": live.presence_penalty.unwrap_or(0.0),
-        "frequency_penalty": live.frequency_penalty.unwrap_or(0.0),
-        "max_response_tokens": live.max_response_tokens,
-        "stream_interval": live.stream_interval.unwrap_or(1),
-        "api_key_required": false,
-        "api_key_source": "none",
-        "reasoning_effort": live.reasoning_effort.as_deref().unwrap_or(mtplx_pack::DEFAULT_EFFORT),
-        "resolved_reasoning_effort": resolved_effort(&live),
-        "managed_client_controls": live.managed_client_controls.as_deref().unwrap_or("auto"),
-        "draft_temperature": live.draft_temperature,
-        "draft_top_p": live.draft_top_p,
-        "draft_top_k": live.draft_top_k,
-        "prefill_chunk_tokens": live.prefill_chunk_tokens,
-        "prefill_chunk_tokens_default": 2048,
-        "restart_required_settings": ["model", "backend_id", "context_window"],
-    });
-    match body {
-        Value::Object(map) => map,
-        _ => Map::new(),
-    }
 }
 
 /// The engine-dependent refusals Python makes after coercion
@@ -485,7 +410,7 @@ fn engine_refusal(state: &AppState, updates: &[(String, Value)]) -> Option<ApiEr
 
 /// `GET /v1/mtplx/settings` (and `/mtplx/settings`).
 pub(crate) async fn settings_get(State(state): State<Arc<AppState>>) -> Json<Value> {
-    Json(Value::Object(settings_body(&state)))
+    Json(Value::Object(crate::settings_view::body(&state)))
 }
 
 /// `POST /v1/mtplx/settings` (and `/mtplx/settings`): validate a partial
@@ -519,7 +444,7 @@ pub(crate) async fn settings_post(
         Err(error) => return error_response(&error),
     };
     let applied = state.update_settings(&updates);
-    let mut answer = settings_body(&state);
+    let mut answer = crate::settings_view::body(&state);
     if !applied.is_empty() {
         answer.insert("applied".into(), Value::Object(applied));
     }
@@ -565,6 +490,9 @@ pub(crate) async fn health(State(state): State<Arc<AppState>>) -> Json<Value> {
     };
     let telemetry = &state.telemetry;
     let window = engine.context_limit.unwrap_or(0);
+    let gate = state.gate();
+    let security = gate.config();
+    let key_required = security.api_key.is_some();
     let mut body = Map::new();
     body.insert("ok".into(), json!(status != "error"));
     body.insert("status".into(), json!(status));
@@ -585,6 +513,12 @@ pub(crate) async fn health(State(state): State<Arc<AppState>>) -> Json<Value> {
         json!({"tokens": window, "basis": "engine_context_limit"}),
     );
     body.insert("max_response_tokens".into(), Value::Null);
+    body.insert("api_key_required".into(), json!(key_required));
+    body.insert("api_key_source".into(), json!(security.api_key_source));
+    body.insert(
+        "rate_limit_per_minute".into(),
+        json!(security.rate_limit_per_minute),
+    );
     body.insert("vision".into(), json!({"enabled": false, "formats": []}));
     body.insert("anthropic_tool_search".into(), json!(true));
     body.insert("enable_thinking".into(), json!(true));
@@ -601,7 +535,9 @@ pub(crate) async fn health(State(state): State<Arc<AppState>>) -> Json<Value> {
             "started_at": telemetry.started_s,
             "model_id": state.model_id,
             "model_path": telemetry.model_path,
-            "api_key_required": false,
+            "api_key_required": key_required,
+            "api_key_source": security.api_key_source,
+            "model_controls": crate::settings_view::model_controls(&state),
         }),
     );
     body.insert(
@@ -659,7 +595,7 @@ fn warmup_receipt(engine: &EngineStatus) -> Value {
 /// set, as in Python's receipt, and an unapplied one says why under
 /// `reason`. Before the engine has applied any it is Python's own fallback,
 /// `{"applied": false, "reason": "unavailable"}`.
-fn memory_caps_receipt(engine: &EngineStatus) -> Value {
+pub(crate) fn memory_caps_receipt(engine: &EngineStatus) -> Value {
     let Some(caps) = &engine.memory_caps else {
         return json!({"applied": false, "reason": "unavailable"});
     };
@@ -698,12 +634,13 @@ pub(crate) async fn models(State(state): State<Arc<AppState>>) -> Json<Value> {
 
 /// `GET /v1`: where to point an `OpenAI` client.
 pub(crate) async fn root(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Json<Value> {
-    let host = headers
-        .get(header::HOST)
-        .and_then(|h| h.to_str().ok())
-        .unwrap_or("127.0.0.1");
-    let origin = format!("http://{host}");
+    let origin = crate::chat_ui::request_origin(&headers);
     let base = format!("{origin}/v1");
+    let api_key = if state.gate().config().api_key.is_some() {
+        "use the API key you started MTPLX with"
+    } else {
+        "leave blank for localhost"
+    };
     Json(json!({
         "ok": true,
         "name": "MTPLX OpenAI-compatible API (Rust port)",
@@ -713,7 +650,7 @@ pub(crate) async fn root(State(state): State<Arc<AppState>>, headers: HeaderMap)
         "openwebui": {
             "where": "Open WebUI -> Settings -> Connections -> OpenAI-compatible connection",
             "base_url": base,
-            "api_key": "leave blank for localhost",
+            "api_key": api_key,
             "model": state.model_id,
         },
         "endpoints": {
@@ -855,7 +792,7 @@ async fn snapshot(state: &AppState) -> Value {
         "sessions": sessions,
         "session_bank": session_bank,
         "mem": memory(state),
-        "settings": settings(state),
+        "settings": crate::settings_view::current(state),
         "machine": telemetry.machine,
         "thermal": null,
         "scheduler": state.backend.status().scheduler,

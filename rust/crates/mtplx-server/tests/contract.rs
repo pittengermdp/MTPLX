@@ -17,6 +17,14 @@
 //! session bank and checks each answer against
 //! `rust/tools/contract/admin-shapes.json`.
 //!
+//! A fourth runs the thinking-budget guard through the chat route on the
+//! fake backend, which writes a forced token in place of the script's.
+//!
+//! A third replays `tests/fixtures/scoring/`, Python's prompt-scoring
+//! answers to fixed engine scores (`rust/tools/contract/record_scoring.py`):
+//! the fake backend returns the same scores, and the Rust body must match
+//! key for key.
+//!
 //! The tests need a Qwen4 pack's tokenizer and chat template:
 //! `MTPLX_PARITY_PACK`, or the Optimized-Quality pack under `~/.mtplx/models`.
 //! Without one it says so and passes.
@@ -26,8 +34,8 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use mtplx_engine::{FinishReason, FirstLogprobs, SessionOutcome};
-use mtplx_server::{AppState, FakeBackend, Script};
+use mtplx_engine::{FinishReason, FirstLogprobs, PromptScores, SessionOutcome};
+use mtplx_server::{AppState, FakeBackend, Script, SecurityConfig, Steered};
 use serde_json::{Map, Value, json};
 use tokenizers::Tokenizer;
 
@@ -76,6 +84,70 @@ macro_rules! settings_keys {
             "/prefill_chunk_tokens",
             "/prefill_chunk_tokens_default",
             "/restart_required_settings",
+            "/restart_required_settings/4",
+            "/preserve_thinking",
+            "/preserve_thinking_effective",
+            "/reasoning_history_mode",
+            "/compute_mode",
+            "/compute_mode_immutable",
+            "/profile_digest",
+            "/metal_memory_caps/applied",
+            "/tool_prompt_mode",
+            "/tool_contract_active",
+            "/tool_contract_policy_version",
+            "/chat_template_profile",
+            "/chat_template_hash",
+            "/adaptive_policy_effective",
+            "/adaptive_policy_reason",
+            "/draft_control/supported",
+            "/draft_control/request_field",
+            "/draft_control/display_label",
+            "/draft_control/default",
+            "/draft_control/minimum",
+            "/draft_control/maximum",
+            "/draft_control/unit",
+            "/draft_control/value_labels/0",
+            "/model_controls/schema_version",
+            "/model_controls/model_ref",
+            "/model_controls/model_family",
+            "/model_controls/backend_id",
+            "/model_controls/architecture_id",
+            "/model_controls/support_level",
+            "/model_controls/display_name",
+            "/model_controls/draft_control/maximum",
+            "/model_controls/sampling/temperature",
+            "/model_controls/reasoning/effort_levels",
+            "/model_controls/tune/supported",
+            "/model_controls/kv_quant/modes",
+            "/model_controls/context_window/maximum",
+            "/kv_quant_policy/supported",
+            "/kv_quant_policy/modes",
+            "/kv_quant_policy/restart_required",
+            "/kv_quant_policy/proof_level",
+            "/kv_quant_policy/disabled_reason",
+            "/tune_policy/supported",
+            "/tune_policy/supported_families",
+            "/tune_policy/control_field",
+            "/tune_policy/candidates",
+            "/tune_policy/unsupported_reason",
+            "/context_window_policy/supported",
+            "/context_window_policy/minimum",
+            "/context_window_policy/maximum",
+            "/context_window_policy/default",
+            "/context_window_policy/step",
+            "/context_window_policy/source",
+            "/context_window_policy/unit",
+            "/api_key_source",
+            "/ssd_session_cache",
+            "/ssd_session_cache_dir",
+            "/ssd_session_cache_max_size",
+            "/ssd_session_cache_min_prefix_tokens",
+            "/paged_kv_quantization",
+            "/ram_session_cache_policy",
+            "/ram_session_block_prefix_restore",
+            "/ram_session_cache_max_entries",
+            "/ram_session_cache_max_size",
+            "/ram_session_cache_per_session_max_size",
             $($extra),*
         ]
     };
@@ -89,6 +161,15 @@ const SETTINGS_APPLIED_KEYS: &[&str] = settings_keys!(
     "/applied/top_k",
     "/applied/prefill_chunk_tokens"
 );
+
+/// The objects whose keys must come in Python's order: the settings body
+/// (63 keys) and the snapshot's settings (54).
+const ORDERED: &[(&str, &str)] = &[
+    ("settings-get", ""),
+    ("settings-get-after", ""),
+    ("settings-read-only-echo", ""),
+    ("snapshot", "/settings"),
+];
 
 /// The info routes, compared by the JSON pointers clients read: each must be
 /// present in both answers with the same JSON type.
@@ -118,6 +199,11 @@ const KEYED: &[(&str, &[&str])] = &[
             "/startup/launch_id",
             "/startup/started_at",
             "/startup/model_id",
+            "/startup/model_controls/schema_version",
+            "/startup/model_controls/model_family",
+            "/startup/model_controls/draft_control/maximum",
+            "/startup/model_controls/reasoning/effort_levels",
+            "/startup/model_controls/context_window/maximum",
             "/chip",
             "/machine_model",
             "/unified_memory_bytes",
@@ -206,6 +292,10 @@ const KEYED: &[(&str, &[&str])] = &[
             "/session_bank",
             "/mem/ok",
             "/settings",
+            "/settings/managed_client_controls",
+            "/settings/model_controls/draft_control/maximum",
+            "/settings/context_window_policy/maximum",
+            "/settings/restart_required_settings/4",
             "/machine/chip",
             "/machine/machine_model",
             "/machine/unified_memory_bytes",
@@ -902,6 +992,21 @@ fn compare(case: &Case, answer: &Answer) -> Result<(), String> {
             answer.text.clone().map_or(Value::Null, Value::String),
         )
     };
+    if let Some((_, pointer)) = ORDERED.iter().find(|(name, _)| *name == case.name) {
+        let keys = |value: &Value| {
+            value
+                .pointer(pointer)
+                .and_then(Value::as_object)
+                .map(|object| object.keys().cloned().collect::<Vec<_>>())
+        };
+        if keys(&python) != keys(&rust) {
+            return Err(format!(
+                "{pointer}: keys differ in name or order: Python {:?} | Rust {:?}",
+                keys(&python),
+                keys(&rust)
+            ));
+        }
+    }
     if let Some((_, pointers)) = KEYED.iter().find(|(name, _)| *name == case.name) {
         for pointer in *pointers {
             let theirs = python
@@ -1281,4 +1386,452 @@ async fn the_banked_admin_routes_answer_with_pythons_shapes() {
         "/admin/cache/ssd/archive"
     );
     assert_eq!(capabilities["features"]["ssd_session_cache"], false);
+}
+
+/// `GET /` serves Python's chat page with this server's values, and `HEAD /`
+/// answers 200 with no body and no content type, as Python does. The page's
+/// bytes are checked against Python's own render in `chat_ui`'s unit tests.
+#[tokio::test]
+async fn the_chat_page_is_served_at_the_root() {
+    let Some(pack) = pack() else {
+        eprintln!("skipped: no Qwen4 pack (set MTPLX_PARITY_PACK)");
+        return;
+    };
+    let tokenizer =
+        Arc::new(mtplx_engine::load_tokenizer(&pack).expect("the pack's tokenizer loads"));
+    let backend = Arc::new(FakeBackend::new(tokenizer, &pack));
+    let state = AppState::with_backend(&pack, Some("qwen4-page".to_owned()), backend)
+        .expect("the server state builds");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("a port");
+    let base = format!("http://{}", listener.local_addr().expect("an address"));
+    tokio::spawn(mtplx_server::serve(listener, state, std::future::pending()));
+    let client = reqwest::Client::new();
+
+    let response = client.get(format!("{base}/")).send().await.expect("GET /");
+    assert_eq!(response.status(), 200);
+    assert_eq!(
+        response.headers()["content-type"],
+        "text/html; charset=utf-8"
+    );
+    let page = response.text().await.expect("the page");
+    assert!(page.contains(r#"const MODEL_ID = "qwen4-page";"#));
+    assert!(page.contains(r#"<div class="mp-model">qwen4-page</div>"#));
+    assert!(page.contains("<span class=\"dim\">local · no API key</span>"));
+    assert!(page.contains(&format!("<span class=\"dim\">{base}/v1</span>")));
+    assert!(!page.contains("__"), "every placeholder is filled");
+
+    // The controls start from what the settings route reports.
+    let (_, settings) = get_json(&client, &format!("{base}/v1/mtplx/settings")).await;
+    let defaults = page
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("const DEFAULTS = "))
+        .and_then(|rest| rest.strip_suffix(';'))
+        .expect("the page names its defaults");
+    let defaults: Value = serde_json::from_str(defaults).expect("the defaults are JSON");
+    for key in ["temperature", "top_p", "top_k", "depth"] {
+        assert_eq!(defaults[key], settings[key], "{key}");
+    }
+    assert_eq!(defaults["reasoning"], "auto");
+    assert_eq!(
+        defaults["mtp_enabled"],
+        json!(settings["generation_mode"] == "mtp")
+    );
+
+    let response = client
+        .head(format!("{base}/"))
+        .send()
+        .await
+        .expect("HEAD /");
+    assert_eq!(response.status(), 200);
+    assert!(response.headers().get("content-type").is_none());
+    assert_eq!(response.text().await.expect("no body"), "");
+}
+
+/// What `/health`, the settings, `/v1` and the chat page report about the
+/// API key, read with `bearer` (when given).
+async fn auth_report(
+    client: &reqwest::Client,
+    base: &str,
+    bearer: Option<&str>,
+) -> (Value, Value, Value, String) {
+    let get = |path: &str| {
+        let request = client.get(format!("{base}{path}"));
+        match bearer {
+            Some(key) => request.bearer_auth(key),
+            None => request,
+        }
+    };
+    let health = get("/health").send().await.expect("GET /health");
+    assert_eq!(health.status(), 200);
+    let health: Value = health.json().await.expect("the health JSON");
+    let settings = get("/v1/mtplx/settings")
+        .send()
+        .await
+        .expect("the settings");
+    assert_eq!(settings.status(), 200);
+    let settings: Value = settings.json().await.expect("the settings JSON");
+    let root = get("/v1").send().await.expect("GET /v1");
+    assert_eq!(root.status(), 200);
+    let root: Value = root.json().await.expect("the /v1 JSON");
+    let page = get("/").send().await.expect("GET /");
+    assert_eq!(page.status(), 200);
+    let page = page.text().await.expect("the page");
+    (health, settings, root, page)
+}
+
+/// `/health`, the settings, `/v1` and the chat page report the gate's
+/// policy as Python reports its flags: whether a key is required and where
+/// it came from, and `/health` the rate limit. The key itself never shows.
+#[tokio::test]
+async fn the_answers_report_the_api_key_policy() {
+    let Some(pack) = pack() else {
+        eprintln!("skipped: no Qwen4 pack (set MTPLX_PARITY_PACK)");
+        return;
+    };
+    let tokenizer =
+        Arc::new(mtplx_engine::load_tokenizer(&pack).expect("the pack's tokenizer loads"));
+    let backend = Arc::new(FakeBackend::new(tokenizer, &pack));
+    let state = AppState::with_backend(&pack, Some("qwen4-auth".to_owned()), backend)
+        .expect("the server state builds");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("a port");
+    let base = format!("http://{}", listener.local_addr().expect("an address"));
+    tokio::spawn(mtplx_server::serve(
+        listener,
+        Arc::clone(&state),
+        std::future::pending(),
+    ));
+    let client = reqwest::Client::new();
+
+    let (health, settings, root, page) = auth_report(&client, &base, None).await;
+    assert_eq!(health["api_key_required"], false);
+    assert_eq!(health["api_key_source"], "none");
+    assert_eq!(health["rate_limit_per_minute"], 0);
+    assert_eq!(health["startup"]["api_key_required"], false);
+    assert_eq!(health["startup"]["api_key_source"], "none");
+    assert_eq!(settings["api_key_required"], false);
+    assert_eq!(settings["api_key_source"], "none");
+    assert_eq!(root["openwebui"]["api_key"], "leave blank for localhost");
+    assert!(page.contains("<span class=\"dim\">local · no API key</span>"));
+    let keys: Vec<&str> = health
+        .as_object()
+        .expect("an object")
+        .keys()
+        .map(String::as_str)
+        .collect();
+    let at = keys
+        .iter()
+        .position(|&key| key == "max_response_tokens")
+        .expect("max_response_tokens");
+    assert_eq!(
+        keys[at..at + 4],
+        [
+            "max_response_tokens",
+            "api_key_required",
+            "api_key_source",
+            "rate_limit_per_minute"
+        ]
+    );
+
+    let secret = "k1-never-shown";
+    state.set_security(SecurityConfig {
+        api_key: Some(secret.to_owned()),
+        api_key_source: "flag".to_owned(),
+        rate_limit_per_minute: 7,
+        cors_origins: Vec::new(),
+    });
+    let (health, settings, root, page) = auth_report(&client, &base, Some(secret)).await;
+    assert_eq!(health["api_key_required"], true);
+    assert_eq!(health["api_key_source"], "flag");
+    assert_eq!(health["rate_limit_per_minute"], 7);
+    assert_eq!(health["startup"]["api_key_required"], true);
+    assert_eq!(health["startup"]["api_key_source"], "flag");
+    assert!(health["startup"].get("rate_limit_per_minute").is_none());
+    assert_eq!(settings["api_key_required"], true);
+    assert_eq!(settings["api_key_source"], "flag");
+    assert_eq!(
+        root["openwebui"]["api_key"],
+        "use the API key you started MTPLX with"
+    );
+    assert!(page.contains("<span class=\"dim\">API key required</span>"));
+    assert!(!page.contains("local · no API key"));
+    for answer in [
+        &health.to_string(),
+        &settings.to_string(),
+        &root.to_string(),
+        &page,
+    ] {
+        assert!(
+            !answer.contains(secret),
+            "the key stays out of every answer"
+        );
+    }
+}
+
+/// The prompt-scoring cases `record_scoring.py` recorded, in its order.
+fn scoring_cases() -> Vec<Value> {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/scoring");
+    read(&fixtures.join("index.json"))["cases"]
+        .as_array()
+        .expect("the index lists the cases")
+        .iter()
+        .map(|name| {
+            let name = name.as_str().expect("a case name");
+            read(&fixtures.join(format!("{name}.json")))
+        })
+        .collect()
+}
+
+/// A body as text, its key order kept, with the id and creation time a
+/// fresh request draws set to `reference`'s.
+fn scoring_text(body: &Value, reference: &Value) -> String {
+    let mut body = body.clone();
+    for key in ["id", "created"] {
+        body[key] = reference[key].clone();
+    }
+    serde_json::to_string(&body).expect("JSON")
+}
+
+/// Python's `_prompt_scoring_response`, given fixed scores, against the
+/// Rust route given the same scores: the same body key for key (the id and
+/// time aside), and the same two 400s in Python's words and envelope.
+/// `stream` and an absent `max_tokens` change nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn prompt_scoring_answers_like_python() {
+    let Some(pack) = pack() else {
+        eprintln!("skipped: no Qwen4 pack (set MTPLX_PARITY_PACK)");
+        return;
+    };
+    let cases = scoring_cases();
+    let tokenizer =
+        Arc::new(mtplx_engine::load_tokenizer(&pack).expect("the pack's tokenizer loads"));
+    let backend = Arc::new(FakeBackend::new(tokenizer, &pack));
+    let model = cases
+        .iter()
+        .find_map(|case| case["response"]["body"]["model"].as_str())
+        .map(str::to_owned);
+    let state = AppState::with_backend(&pack, model, Arc::clone(&backend) as Arc<_>)
+        .expect("the server state builds");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("a port");
+    let url = format!(
+        "http://{}/v1/completions",
+        listener.local_addr().expect("an address")
+    );
+    tokio::spawn(mtplx_server::serve(listener, state, std::future::pending()));
+    let client = reqwest::Client::new();
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let envelope = read(&manifest.join("tests/fixtures/python/cmpl-negative-logprobs.json"))
+        ["response"]["body"]["error"]
+        .clone();
+
+    assert!(cases.len() >= 9, "every recorded case is listed");
+    for case in &cases {
+        let name = case["name"].as_str().expect("a case name");
+        let request = &case["request"]["body"];
+        let prompt: Vec<i64> = request["prompt"]
+            .as_array()
+            .expect("a token-id prompt")
+            .iter()
+            .map(|id| id.as_i64().expect("an id"))
+            .collect();
+        if let Some(scores) = case.get("scores") {
+            let scores: PromptScores =
+                serde_json::from_value(scores.clone()).expect("the scores read");
+            let mut script = Script::new(Vec::new(), FinishReason::Length);
+            script.prompt_scores = Some(scores);
+            backend.script(prompt, script);
+        }
+        let (status, body) = post_json(&client, &url, &[], Some(request)).await;
+        let expected = &case["response"];
+        assert_eq!(json!(status), expected["status"], "{name}: {body}");
+        if let Some(detail) = expected.get("detail") {
+            let mut error = envelope.clone();
+            error["message"] = detail.clone();
+            assert_eq!(body, json!({ "error": error }), "{name}");
+        } else {
+            let expected = &expected["body"];
+            assert!(
+                body["id"]
+                    .as_str()
+                    .is_some_and(|id| id.starts_with("cmpl-")),
+                "{name}: {body}"
+            );
+            assert_eq!(
+                scoring_text(&body, expected),
+                scoring_text(expected, expected),
+                "{name}"
+            );
+            let mut streamed = request.clone();
+            streamed["stream"] = json!(true);
+            streamed
+                .as_object_mut()
+                .expect("an object body")
+                .remove("max_tokens");
+            let (status, again) = post_json(&client, &url, &[], Some(&streamed)).await;
+            assert_eq!(status, 200, "{name} streamed: {again}");
+            assert_eq!(
+                scoring_text(&again, expected),
+                scoring_text(expected, expected),
+                "{name} streamed"
+            );
+        }
+    }
+}
+
+/// The ids `text` encodes to, without special tokens.
+fn ids_of(tokenizer: &Tokenizer, text: &str) -> Vec<i64> {
+    tokenizer
+        .encode(text, false)
+        .expect("the text encodes")
+        .get_ids()
+        .iter()
+        .map(|&id| i64::from(id))
+        .collect()
+}
+
+/// The guard test's chat request, with `extra`'s fields.
+fn guard_chat(extra: &Value) -> Value {
+    let mut body = json!({
+        "messages": [{"role": "user", "content": "What is 2 + 2?"}],
+        "max_tokens": 200,
+        "temperature": 0,
+        "reasoning_effort": "high",
+    });
+    body.as_object_mut()
+        .expect("an object")
+        .extend(extra.as_object().expect("an object").clone());
+    body
+}
+
+/// The positions one guarded request overlays: `forced` (the bridge and
+/// `</think>`) from `budget` on, then `<think>` banned for three positions,
+/// where the script's thought goes on.
+fn guard_steps(forced: &[i64], open: i64, thought: &[i64], budget: usize) -> Vec<Steered> {
+    let mut steps: Vec<Steered> = forced
+        .iter()
+        .enumerate()
+        .map(|(i, &id)| Steered {
+            position: budget + i,
+            overlay: vec![(id, mtplx_api::thinking_guard::FORCE_BOOST)],
+            emitted: id,
+        })
+        .collect();
+    for i in 0..3 {
+        steps.push(Steered {
+            position: budget + forced.len() + i,
+            overlay: vec![(open, mtplx_api::thinking_guard::REENTRY_BAN)],
+            emitted: thought[budget + i],
+        });
+    }
+    steps
+}
+
+/// A chat request's thinking budget through the route: the guard forces
+/// its bridge and `</think>` where the budget runs out, bans `<think>` for
+/// its re-entry window, and the recent row carries its summary and the
+/// client's cap. An operator budget applies to a request with tools, and a
+/// request with neither runs unguarded.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_thinking_budget_closes_the_thought_where_it_runs_out() {
+    let Some(pack) = pack() else {
+        eprintln!("skipped: no Qwen4 pack (set MTPLX_PARITY_PACK)");
+        return;
+    };
+    let tokenizer =
+        Arc::new(mtplx_engine::load_tokenizer(&pack).expect("the pack's tokenizer loads"));
+    let stop_id = mtplx_engine::default_stop_ids(&pack, &tokenizer)
+        .expect("the pack names its stop ids")
+        .into_iter()
+        .next()
+        .expect("a stop id");
+    let backend = Arc::new(FakeBackend::new(Arc::clone(&tokenizer), &pack));
+    let state = AppState::with_backend(
+        &pack,
+        Some("qwen4-guard".to_owned()),
+        Arc::clone(&backend) as Arc<_>,
+    )
+    .expect("the server state builds");
+    state.set_guard_env(Arc::new(|name: &str| {
+        (name == "MTPLX_THINKING_REENTRY_BAN").then(|| "3".to_owned())
+    }));
+    state.set_agent_thinking_budget("4");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("a port");
+    let base = format!("http://{}", listener.local_addr().expect("an address"));
+    tokio::spawn(mtplx_server::serve(listener, state, std::future::pending()));
+    let client = reqwest::Client::new();
+
+    let thought =
+        "Let me think about this carefully, one small step after another, before I answer.";
+    let answer = " The answer is four.";
+    let mut script_ids = ids_of(&tokenizer, thought);
+    script_ids.extend(ids_of(&tokenizer, answer));
+    script_ids.push(stop_id);
+    backend.fallback(Script::new(script_ids, FinishReason::Stop));
+    let bridge = ids_of(&tokenizer, mtplx_api::thinking_guard::DEFAULT_BRIDGE);
+    let open = ids_of(&tokenizer, "<think>")[0];
+    let close = ids_of(&tokenizer, "</think>")[0];
+    let mut forced = bridge.clone();
+    forced.push(close);
+
+    let thought_ids = ids_of(&tokenizer, thought);
+    let expected_steps = |budget: usize| guard_steps(&forced, open, &thought_ids, budget);
+    let latest = |client: reqwest::Client, base: String| async move {
+        get_json(&client, &format!("{base}/metrics")).await.1["latest"].clone()
+    };
+
+    // A client cap of 6.
+    let url = format!("{base}/v1/chat/completions");
+    let (status, body) = post_json(
+        &client,
+        &url,
+        &[],
+        Some(&guard_chat(&json!({"thinking_budget": 6}))),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    let message = &body["choices"][0]["message"];
+    let reasoning = message["reasoning_content"].as_str().expect("reasoning");
+    let content = message["content"].as_str().expect("content");
+    let bridge_text = mtplx_api::thinking_guard::DEFAULT_BRIDGE.trim();
+    assert!(reasoning.contains(bridge_text), "{reasoning:?}");
+    assert!(!content.contains(bridge_text), "{content:?}");
+    assert!(content.ends_with("The answer is four."), "{content:?}");
+    assert_eq!(backend.steered(), expected_steps(6));
+    let row = latest(client.clone(), base.clone()).await;
+    assert_eq!(
+        row["thinking_guard"],
+        json!({"enabled": true, "budget_tokens": 6, "think_tokens": 6 + bridge.len(),
+               "engaged": "budget", "forced_emitted": forced.len(), "closed_at": 6 + forced.len(),
+               "dormant": true, "natural_closes": 1, "reopens": 0, "novelty_close": false,
+               "reentry_banned_positions": 3})
+    );
+    assert_eq!(row["request_thinking_budget"], 6);
+    assert_eq!(row["request_thinking_budget_field"], "thinking_budget");
+
+    // No cap and no tools: no guard, an empty summary, no cap keys.
+    let before = backend.steered().len();
+    let (status, body) = post_json(&client, &url, &[], Some(&guard_chat(&json!({})))).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(backend.steered().len(), before);
+    let row = latest(client.clone(), base.clone()).await;
+    assert_eq!(row["thinking_guard"], json!({}));
+    assert!(row.get("request_thinking_budget").is_none(), "{row}");
+
+    // Tools and no cap: the operator's budget of 4.
+    let tools = json!({"tools": [{"type": "function", "function": {
+        "name": "get_weather", "description": "Weather by city",
+        "parameters": {"type": "object", "properties": {"city": {"type": "string"}}}}}]});
+    let (status, body) = post_json(&client, &url, &[], Some(&guard_chat(&tools))).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(backend.steered()[before..], expected_steps(4)[..]);
+    let row = latest(client, base).await;
+    assert_eq!(row["thinking_guard"]["budget_tokens"], 4);
+    assert!(row.get("request_thinking_budget").is_none(), "{row}");
 }

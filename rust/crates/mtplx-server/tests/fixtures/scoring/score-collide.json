@@ -1,0 +1,141 @@
+{
+ "name": "score-collide",
+ "request": {
+  "method": "POST",
+  "path": "/v1/completions",
+  "body": {
+   "prompt": [
+    9419,
+    172,
+    279,
+    162
+   ],
+   "echo": true,
+   "logprobs": 3,
+   "max_tokens": 0
+  }
+ },
+ "scores": {
+  "rows": [
+   {
+    "logprob": -2.5,
+    "top": [
+     [
+      162,
+      -0.5
+     ],
+     [
+      11,
+      -1.25
+     ],
+     [
+      172,
+      -2.5
+     ]
+    ]
+   },
+   {
+    "logprob": -0.75,
+    "top": [
+     [
+      279,
+      -0.75
+     ],
+     [
+      172,
+      -1.0
+     ],
+     [
+      162,
+      -1.0
+     ]
+    ]
+   },
+   {
+    "logprob": -6.0,
+    "top": [
+     [
+      172,
+      -0.25
+     ],
+     [
+      11,
+      -3.0
+     ]
+    ]
+   }
+  ],
+  "chunk_rows": 256,
+  "seconds": 0.042
+ },
+ "response": {
+  "status": 200,
+  "body": {
+   "id": "cmpl-recorded",
+   "object": "text_completion",
+   "created": 1765000000,
+   "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+   "choices": [
+    {
+     "index": 0,
+     "text": "Hello� the�",
+     "finish_reason": "length",
+     "logprobs": {
+      "tokens": [
+       "Hello",
+       "�",
+       " the",
+       "�"
+      ],
+      "token_logprobs": [
+       null,
+       -2.5,
+       -0.75,
+       -6.0
+      ],
+      "top_logprobs": [
+       {},
+       {
+        "�": -2.5,
+        ",": -1.25
+       },
+       {
+        " the": -0.75,
+        "�": -1.0
+       },
+       {
+        "�": -6.0,
+        ",": -3.0
+       }
+      ],
+      "text_offset": [
+       0,
+       5,
+       6,
+       10
+      ],
+      "token_ids": [
+       9419,
+       172,
+       279,
+       162
+      ]
+     }
+    }
+   ],
+   "usage": {
+    "prompt_tokens": 4,
+    "completion_tokens": 0,
+    "total_tokens": 4
+   },
+   "mtplx_stats": {
+    "mode": "prompt_scoring",
+    "prefill_chunk_tokens": 256,
+    "prompt_tokens": 4,
+    "scored_positions": 3,
+    "top_k": 3,
+    "prompt_eval_time_s": 0.042
+   }
+  }
+ }
+}

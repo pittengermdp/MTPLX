@@ -1978,6 +1978,11 @@ and the lookup chain off (`rust/tools/parity/stock-mtp.env`) every round is:
    kept rows (the verify captured its inputs); PLE layers rebuild their conv tail and
    n-gram history. No repair forward. The head's cache is cut back to the round's
    authoritative row and gains the trunk hidden of each accepted draft's position.
+   A round that drafts nothing (`k = 0`: at the context's end, or before a position a
+   token policy overlays) still runs that authoritative row, alone or in a batched
+   round, so the head stays one row behind the trunk and a bank commit can publish
+   the turn's end. A real-model test checks the offset (`#[ignore]`, run by hand under
+   the model-load lock); it passed on MP-M5 on the Quality pack (2026-12-13).
 4. The argmax of the last kept row (the correction, or the bonus when every draft
    held) is the next round's first token.
 
@@ -3367,7 +3372,7 @@ by `EngineHandle`. The contract tests swap in a fake that replays token ids.
 | Route | Python | Port |
 |---|---|---|
 | `POST /v1/chat/completions` | `openai.py:56152` | phase 1, plus tools, logprobs, reasoning-effort spellings, live settings defaults |
-| `POST /v1/completions` | `:61857` | string, token-id list or string list (joined with `\n`), stream and JSON, first-token logprobs. Echo with logprobs (prompt scoring) answers 400 for now |
+| `POST /v1/completions` | `:61857` | string, token-id list or string list (joined with `\n`), stream and JSON, first-token logprobs, and prompt scoring (echo with logprobs and `max_tokens` 0 or absent), answered as one JSON body whatever `stream` says |
 | `POST /v1/responses` | `:61618`, `responses.py` | `translate_request`'s validation and messages, `payload_from_chat`, the 9-step event sequence with `sequence_number`. Python emits no reasoning items, so the port emits none |
 | `POST /v1/messages` | `:61740` | `_anthropic_to_chat_request`, thinking, text and `tool_use` blocks, `signature: "mtplx-reasoning"`, the keep-alive thinking deltas, stop-reason order |
 | `POST /v1/messages/count_tokens` | `:61788` | `{"input_tokens": n}` from the chat encoder |
@@ -3380,7 +3385,7 @@ by `EngineHandle`. The contract tests swap in a fake that replays token ids.
 | `/admin/sessions`, `/admin/sessions/{id}/clear`, `/admin/cache/clear`, `/admin/cache/ssd`, `/admin/cache/ssd/archive` | `:55841` | over a `SessionAdmin` trait: `BankAdmin` answers from the engine's bank in Python's shapes, and `NoSessionBank`, for a server without one, returns Python's no-bank bodies |
 | `GET /health` | `:54281` | the Rust keys stay (`status`, `engine`, ...), and Python's core keys are added (`ok`, `model`, `context_window`, `generation_mode`, `active_requests`, `requests_completed`, `api_key_required`, `chip`, ...). `warmup` and `metal_memory_caps` use Python's receipt shapes, built from the engine's `warmup` and `memory_caps`. Not yet: the warm-up's `tok_s` (the engine reports no decode rate for it) and `gpu_keepalive` (the engine does not publish its keepalive). |
 | `GET /v1/models` | `:55925` | Python's chat entry and the `capability` filter |
-| `GET /v1`, `GET /` | `:54252`, `:54219` | the landing JSON. `/` serves a short HTML page linking the API, not Python's chat page |
+| `GET /v1`, `GET /` | `:54252`, `:54219` | the landing JSON. `/` serves Python's chat page (`chat_ui.rs`, phase 7) |
 
 Errors use Python's body, `{"error": {"message", "type", "code", "param"}}`, with
 `_openai_error_type`'s mapping from the status. Authentication follows `_request_api_key`: a
@@ -3403,8 +3408,47 @@ Errors use Python's body, `{"error": {"message", "type", "code", "param"}}`, wit
   `chat_template_kwargs.reasoning_effort`, then `enable_thinking`. Responses reads `reasoning.effort`
   (`off`/`none` → off, `minimal` → low, `max` → xhigh). Messages reads a flat `reasoning_effort`, then
   `output_config.effort`, then `thinking.type`. All of them resolve through `mtplx-pack`'s ladder (off, low, high, xhigh).
-- **The thinking budget is not in phase 6.** Python's thinking guard (`thinking_guard.py`) forces a bridge text and `</think>` once a client's `thinking_budget` is spent. That needs forced tokens in the engine, so phase 6 does not include it.
-- **Logprobs are first-token only, as in Python.** They are served with `max_tokens` 1, no streaming and no stop strings, and K is at most 128. Chat answers `choices[0].logprobs.content[]` with `token`, `logprob`, `bytes` and `top_logprobs`. Completions answers `tokens`, `token_logprobs`, `top_logprobs`, `text_offset` and `token_ids`. The values are a plain float32 log-softmax of the raw logits row, before temperature, top-k or top-p, as Python's `first_token_logprobs` takes them. The engine computes them (`first_logprobs` in `mtplx-engine`, the interface agreed with the lead: `Request.logprobs_top_k`, `Generation.first_token_logprobs`) at a lane's first sample. A logprobs request always runs as a one-token lane, never drafting, so that sample comes from its own solo row, and only such a request reads the row back to the host. Chat's `bytes` are the token's own bytes through the `ByteLevel` table, `null` where Python's rule gives none.
+- **The thinking budget is served on the chat routes** (chat, and Responses and Messages through their chat translation). Python's thinking guard (`thinking_guard.py`) forces a bridge text and `</think>` once a request's budget is spent, then bans `<think>` for a re-entry window. Phase 6 left it out because it needs forced tokens in the engine; phase 7 adds it. The parts that need no engine are in `mtplx-api`:
+  - `thinking_guard.rs`: the state machine and its env config, including Python's quirks (no re-close once dormant; the forced `</think>` counts as a natural close);
+  - `thinking_budget.rs`: the four client spellings and the operator budget, with Python's precedence.
+
+  Their tests use vectors measured on Python's own code. `quiet_for` lets a speculative lane commit several tokens between two observes and still engage where the token-by-token lane would; a test checks this.
+
+  The route side (`mtplx-server/src/guard.rs`):
+  - The chat route resolves the budget once the prompt is encoded: the client's cap (read only when the request thinks and its thinking controls apply, as Python's request policy reads it), else the operator's `--agent-thinking-budget` (`off` by default, `auto` or a number) for a request that declares tools, or for every thinking request under `MTPLX_THINKING_GUARD_SCOPE=all`, then the `MTPLX_THINKING_*` variables. The variables are read on each request, as Python reads them; tests give the state their own (`AppState::set_guard_env`). The markers and the bridge are encoded once per text.
+  - A guarded request carries a `TokenPolicy` over the guard (`Job.policy`). It observes when the engine asks about the next position: while quiet it answers `Free(quiet_for)`, while steering the forced id or the `<think>` ban, one position at a time (`Free(1)` where a ban is suppressed inside a tool call). Transitions are logged under `mtplx::thinking_guard`.
+  - When the generation ends, the relay observes up to the token before the last (Python's loop never observes the last token) and reads the summary. It never observes backwards: after a stop string the policy may have seen more tokens than the client got.
+  - The recent row (`/metrics`, the snapshot) carries `thinking_guard`, the summary or `{}` on every request, and `request_thinking_budget` and `request_thinking_budget_field` when the client sent a cap and thought, even when the environment switched the guard off. The client's `mtplx_stats` gets neither, as in Python.
+  - The fake backend asks a request's policy as the engine does and writes a forced id in place of the script's next token, logging every overlaid position (`FakeBackend::steered`). A contract test runs a client cap, no cap and an operator budget with tools through the chat route: the forced positions, the bans, the reasoning and content split and the recent row.
+  - Where the port differs from Python, on purpose:
+    - Guarded output on the MTP and block lanes follows Python's one-token cadence. Python's MTP lane engages up to `depth + 1` tokens late, and counts `reentry_banned_positions` once per verify row.
+    - `MTPLX_THINKING_BUDGET=none` is ignored, as Python's config path ignores it (its routing helper reads it as off).
+    - Integers in the variables and the flag parse as Rust's `i64`; Python's `int()` also takes underscores and non-ASCII digits.
+    - A client budget past `u64` counts as no budget (serde_json reads it as a float); Python honours it as an int.
+    - Python's module docstring promises a re-close after dormancy; its code and tests do not, and neither does the port.
+  - Not yet checked against Python's own answers: guarded chat recordings need a Python copy in an MP-M5 window, and so does a live check of the real engine on all three lanes.
+
+  The engine hook is in, with the interface agreed with the lead (`mtplx-engine/src/policy.rs`):
+  - `Request.policy` is a per-request `TokenPolicy`. The engine asks it before each sampled position, and it answers `Free(n)` (no overlay for the next `n` positions) or `Overlay`, a sparse change to that position's raw logits.
+  - `Sampler::sample_with` subtracts the overlay before temperature, top-k and top-p, as Python's `penalty_overlay`. Greedy takes the first maximum of the f32 row, the lowest id on a tie as `argmax`. The first token's logprobs and the trace still read the raw row.
+  - Without a policy nothing is called and `sample_with(row, None)` runs the old path op for op.
+  - Each position is asked once: a lane keeps the answer for its next position, which the handle asks for before it forms a decode round.
+  - Speculative lanes keep drafting. After `Free(n)` a round drafts at most `n - 1` tokens, so every row it verifies is free. After `Overlay` it drafts nothing, verifies row 0 alone (the head still gets its row, see §5b) and takes that row's overlaid argmax, as a one-token lane would; the first token is re-taken the same way.
+  - An overlaid MTP lane sits out the batched round that step and runs alone; free lanes batch with their drafts capped. So greedy output with a policy is the same on one-token, MTP and block lanes, which a real-model test checks (`#[ignore]`, run by hand under the model-load lock). It passed on MP-M5 on the Quality pack (2026-12-13), solo and batched, and in the same window short stock parity (128 tokens, one-token, MTP3 and block 8) stayed 3 of 3 identical to Python's stock reference, so the policy step leaves output without a policy unchanged. Python's MTP lane engages up to `depth + 1` tokens late; the port follows Python's token-by-token cadence on every lane.
+- **Logprobs are first-token only, as in Python.** They are served with `max_tokens` 1, no streaming and no stop strings, and K is at most `MTPLX_PROMPT_LOGPROBS_MAX` (128 when unset, blank or 0), read on each request as Python's `_logprobs_top_k_limit` reads it and shared with prompt scoring. Chat answers `choices[0].logprobs.content[]` with `token`, `logprob`, `bytes` and `top_logprobs`. Completions answers `tokens`, `token_logprobs`, `top_logprobs`, `text_offset` and `token_ids`. The values are a plain float32 log-softmax of the raw logits row, before temperature, top-k or top-p, as Python's `first_token_logprobs` takes them. The engine computes them (`first_logprobs` in `mtplx-engine`, the interface agreed with the lead: `Request.logprobs_top_k`, `Generation.first_token_logprobs`) at a lane's first sample. A logprobs request always runs as a one-token lane, never drafting, so that sample comes from its own solo row, and only such a request reads the row back to the host. Chat's `bytes` are the token's own bytes through the `ByteLevel` table, `null` where Python's rule gives none.
+- **Prompt scoring is served** on `/v1/completions` (`echo` with `logprobs`, `max_tokens` 0 or absent), as Python's `_prompt_scoring_response` answers it.
+  - The route checks the context first (only the prompt has to fit, since nothing is generated), then the sampler fields, then K against the shared logprobs cap (`logprobs={k} exceeds the prompt-scoring limit of {max} (MTPLX_PROMPT_LOGPROBS_MAX)`), then the length against `MTPLX_PROMPT_SCORE_MAX_TOKENS` (8,192 when unset, blank or 0). Both variables are read on each request, as Python reads them.
+  - `stream`, `stop`, `temperature` and the other generation fields change nothing; the answer is one JSON body. `echo` without `logprobs` still generates.
+  - The body has Python's keys in Python's order and no `timings`: the echoed text as the concatenation of each token decoded alone, `tokens`, `token_logprobs` and `top_logprobs` (index 0 `null` and `{}`), code-point `text_offset`, `token_ids`, the prompt-only `usage`, and `mtplx_stats` with `mode: prompt_scoring`, `prefill_chunk_tokens`, `prompt_tokens`, `scored_positions`, `top_k` and `prompt_eval_time_s`. A row keys alternatives by text: the best of colliding texts keeps the key, and the actual token's own value is written over it in place (byte pieces that decode to U+FFFD collide). Each distinct id is decoded once.
+  - Python writes no metrics row for a scored prompt, so neither does the port. The request is listed in flight while it runs, and `/v1/mtplx/cancel/{id}` stops it between chunks.
+  - The engine's design (`Request.score_top_k`, `Generation.prompt_scores`, `mtplx-engine/src/score.rs`):
+    - A scoring request runs as its own lane from a cold cache: no bank lookup, no restore, no commit.
+    - Each scheduler step runs one 256-row chunk of the whole prompt (Python's `PROMPT_SCORING_CHUNK_SIZE`, for the same GEMM shapes), so other lanes decode between chunks and a cancel takes effect between them.
+    - Each chunk's logits are reduced on the device and dropped before the next forward: an f32 `logsumexp`, the top K through Python's block-64 prefilter (`_exact_top_k_ids`), and the next prompt token's logprob. Only `[rows, K]` ids and values and `[rows]` logprobs are read back, then sorted on the host by descending logprob and ascending id.
+    - So one chunk's logits exist at a time, never the 22 GB a whole 22K-row prompt's f32 logits would take. A test scores 8,192 rows and bounds the peak. A real-model test (`#[ignore]`, run by hand under the model-load lock) requires that a 600-row prompt's lane scores equal, bit for bit, the same 256-, 256- and 88-row forwards called directly on one cache, and that 8,192 rows at K 128 peak no higher than a plain prefill of the same prompt plus 0.8 GB. It reports the distance from one forward over the whole prompt chunk by chunk without gating it, so a state lost at a chunk boundary would still show as later chunks far from it and the first close. That was the first oracle, and on MP-M5 (2026-12-13) the chunks sat a mean 0.21 nats (max 2.14) and 72.8% top-1 from it on the synthetic prompt. The 600-row forward and the chunks take different GDN recurrence lanes and GEMM shapes, and on this model rounding-size differences move scores that far (the KL gate past the first chunk, phase 5). The test in this form passed on MP-M5 (2026-12-14, Quality pack). The lane equalled its chunk forwards bit for bit, and 8,192 rows at K 128 peaked at 1.08 GB against a plain prefill's 2.44 GB, in 4.7 s. Against one forward, chunk 1 sat farthest (mean 0.251 nats, 72.3% top-1) and chunks 2 and 3 closer (0.175 and 0.160; 74.2% and 70.1%), so no state is lost across chunks.
+    - The lane ends after its last chunk, before any decode. It sends no token, and only a lane that ran every chunk returns scores. A cancelled one ends without them, and the route answers 500.
+  - Scoring runs between other lanes' decode steps, where Python serialises it under its lock. The values are the same; the timings differ. Ties at the K-th entry are unspecified in both.
+  - Not yet checked: the scores against Python's own on the same prompts (live recordings and `check_live.py` in an MP-M5 window), which chunk the same way and are the real oracle.
 
 ### CLI
 
@@ -3414,9 +3458,11 @@ Errors use Python's body, `{"error": {"message", "type", "code", "param"}}`, wit
 |---|---|
 | `mtplx-rs pull <model> [--model-dir] [--revision] [--endpoint]` | Resolves a catalog name or alias, `Owner/Repo` or a Hub URL (`mtplx_models::resolve::repo_id_from_ref`), lists the repository tree and downloads every missing file into `<root>/<Owner>--<Repo>` behind `.mtplx-transfer.json`. Each file streams to `<name>.part` with HTTP `Range` resume, its length and LFS `sha256` are checked before the rename, and a failed request or body retries from the `.part` up to three attempts. Ends by writing `.mtplx-source.json`. Progress goes to stderr, the pack's path to stdout. Not yet: `--json`, `--progress-json` (the Swift downloader's NDJSON) and `--no-drafter`. A pull of a pack already present re-hashes its LFS files to prove them |
 | `mtplx-rs list [--model-dir] [--json]` | The packs under the model root (`MTPLX_MODEL_DIR`, else `~/.mtplx/models`): name, size, complete or partial, catalog name. Not yet: `--model-search-dir`, `-a`, the app's hidden list and order |
-| `mtplx-rs settings [get\|set\|key=value…] [--url \| --host --port] [--json]` | An HTTP client of `/v1/mtplx/settings` with Python's `key=value` parsing (JSON, else text), its output lines and its `restart_required` and `unknown_settings` messages. The port defaults to 8091 instead of probing for a server, and there is no `--api-key` until the server has keys. For a 422 it prints the server's message and exits 2, where Python prints a generic failure and exits 1 |
-| `mtplx-rs doctor [--url \| --host --port] [--json]` | A subset of `build_diagnostic_checks`: the chip (arm64), macOS (14 or later), memory (total and reclaimable), free disk at the model root (a warning under 50 GiB), the server's `/health`, `powermetrics` and `smc`. Exits 1 on a failed check; `--json` exits 0 as in Python. Not yet: the model-cache, port, low-power, thermal-pressure and last-failed-start checks |
-| `mtplx-rs serve --pack <dir, catalog name, repo or URL> [--model-dir]` | `--pack` resolves through `mtplx_models::resolve::resolve_pack`, so a pulled model serves by name. With `MTPLX_APP_PARENT_PID` set (the app sets it to its own pid), the server stops within a second or two of that process going away, as Python's watchdog does (`ps -o stat=`, a zombie counts as gone). Not yet: `--api-key`/`--api-key-file` and the localhost rule |
+| `mtplx-rs settings [get\|set\|key=value…] [--url \| --host --port] [--api-key \| --api-key-file] [--json]` | An HTTP client of `/v1/mtplx/settings` with Python's `key=value` parsing (JSON, else text), its output lines and its `restart_required` and `unknown_settings` messages. Without `--port` it finds the server as Python does (`cli_support::discover`). It probes the app's persisted port, then 8091 (Rust's default), 8000, 18083 and 18085. `set` refuses when more than one server answers. The key comes from `--api-key`, `--api-key-file`, `MTPLX_API_KEY` or `MTPLX_AUTH` (`cli_support::api_key`). It goes only to a server whose keyless `/health` or 401 proves it is MTPLX. A 401 or 403 prints Python's `Authentication required` line and exits 1. For a 422 it prints the server's message and exits 2, where Python prints a generic failure and exits 1 |
+| `mtplx-rs doctor [--url \| --host --port] [--api-key \| --api-key-file] [--model-dir] [--summary \| --json]` | A subset of `build_diagnostic_checks`: the chip (arm64), macOS (14 or later), memory (total and reclaimable), free disk at the model root (a warning under 50 GiB), `model.cache` (a warning when the model root, `--model-dir` else `MTPLX_MODEL_DIR` else `~/.mtplx/models`, holds no complete pack; Python asks only for its default model), the server's `/health` (which also covers Python's `port.mtplx_server`), `power.low_power_mode` and `power.thermal_pressure` (`pmset -g`, `pmset -g therm`, read as Python reads them), `app.last_failed_start` (the app's report, `MTPLX_START_FAILURE_REPORT` else `~/.mtplx/logs/last-failed-start.log`: a warning when under 14 days old, with its header and last 60 lines under `observed`), `powermetrics` and `smc`. Checks Python also has carry its ids. `--summary` prints Python's short report (`MTPLX doctor: <verdict>`, `PASS|WARN|FAIL <id>: ...`, the fix under each that did not pass). It finds the server and sends the key as `settings` does; a refused key is a warning. Text output exits 1 on a failed check, where Python always exits 0; `--json` exits 0 as in Python |
+| `mtplx-rs status [--url \| --host --port] [--api-key \| --api-key-file] [--model-dir] [--json]` | Python's `mtplx status` lines for the Rust port: this binary (Python prints its interpreter), the platform, the working directory, the model root and its complete packs, the Hub token `mtplx-rs pull` would send (`HF_TOKEN` or `HUGGING_FACE_HUB_TOKEN`; it does not read `hf auth login`'s), the `smc` fan tool, and the server's `/health`, which Python's text leaves out. `--json` names Python's `huggingface` and `thermal_control` sections. It exits 0 except for a bad API-key flag (2), as Python's does |
+| `mtplx-rs stop [--host] [--port] [--api-key \| --api-key-file] [--grace-seconds] [--json]` | Python's `mtplx stop` (`ops::stop`). Without `--port` it finds the server as `settings` does and refuses when more than one answers. It signals only the pid the server's `/health` reports (`jit.router_pid`, else `startup.pid`), and only after `lsof` shows that pid owns the listening socket for the host. It sends SIGTERM, then SIGKILL after the grace (10 s), and SIGKILL only when the socket has not moved and `ps` shows the same start time and command. It refuses a non-loopback `--host`, a port held by something that is not MTPLX, and a gate it cannot confirm as MTPLX; the texts, JSON results and exit codes are Python's. Not ported: the 15 s grace Python gives a JIT router, and its app launch-id check, since the Rust server has neither. `--url` is refused |
+| `mtplx-rs serve --pack <dir, catalog name, repo or URL> [--model-dir]` | `--pack` resolves through `mtplx_models::resolve::resolve_pack`, so a pulled model serves by name. With `MTPLX_APP_PARENT_PID` set (the app sets it to its own pid), the server stops within a second or two of that process going away, as Python's watchdog does (`ps -o stat=`, a zombie counts as gone). `--api-key`, `--api-key-file`, `--no-auth`, `--trust-network`, `--rate-limit` and `--cors-origin` resolve as Python's `mtplx serve` resolves them (`serve_auth.rs`). A missing key file is created with a fresh `mtplx-` key (mode 0600), and the key is printed once. The source is `flag`, `file`, `env:MTPLX_API_KEY`, `env:MTPLX_AUTH`, `none` or `disabled_by_no_auth_flag`. A keyless bind off localhost is refused with Python's lines and exit 2 before anything loads, unless `--no-auth --trust-network`. After the ready line it prints Python's `Chat UI` (through the browser sign-in when a key is set), `API key` and `Health check` lines. All of this goes to stderr, where Python's CLI prints to stdout. `--agent-thinking-budget` (`off`, `auto` or a number, with Python's help text) sets the operator's thinking budget for agent requests (§5f) |
 | `mtplx-rs encode --pack P --request R` | Prints a chat request's prompt ids. The contract recorder uses it |
 
 ### App
@@ -3456,6 +3502,7 @@ benchmark, Hermes, client integrations, onboarding, fan control.
   - A listed set of Python-only extension keys is allowed to be missing.
   - The Responses and Messages encoders are also fed the recorded chat events directly, and their output is compared with Python's recorded Responses and Messages streams.
 - **With a model**, in a lock window, `rust/tools/contract/check_live.py` sends the same requests to a live `mtplx-rs serve` (AR, greedy) and compares the texts too.
+- **Prompt scoring** has fixtures of its own in `rust/crates/mtplx-server/tests/fixtures/scoring/`, recorded without a model by `rust/tools/contract/record_scoring.py`. It calls Python's `_prompt_scoring_response` with the pack's tokenizer (loaded as the runtime loads it) and a stand-in scorer that returns fixed scores. Each case holds the request, those scores in the engine's `PromptScores` shape, and Python's body, or the `detail` of its 400. The Rust test gives the fake backend the same scores and requires the same body key for key (the id and time aside), with `stream: true` and without `max_tokens` too. The cases cover one token, K 0, 3 and 5, multibyte text, U+FFFD collisions, tied values, K 129 and an 8,193-token prompt.
 
 ### Results (2026-12-12)
 
@@ -3574,18 +3621,67 @@ Quality pack's tokenizer (`MTPLX_PARITY_PACK` names another pack).
 
 ### Where the build differs from this design
 
-- **Not routed yet:** `GET /`, which falls through to the 404 body.
+- **The chat page at `/`** (phase 7, `chat_ui.rs`): Python's template is embedded unchanged (`assets/chat_ui.html`, taken from `_chat_ui_html` with its escapes evaluated). It is filled by Python's eight sequential replaces, and two unit tests check it byte for byte against Python's render for the same values. The controls start from the values the settings route reports. `HEAD /` answers 200 with no body. The API-key note reads "API key required" when the gate holds a key, else "local · no API key", as Python's does.
 - **Session admin:** the `/admin/sessions*` and `/admin/cache/*` routes, and the snapshot's
   `sessions` and `session_bank`, read a `SessionAdmin` trait object. Its methods return boxed
   futures, because the bank answers from the engine thread. With the bank on, `BankAdmin` gives
   Python's shapes with the simplifications listed under Results above. Without it, `NoSessionBank` gives
   Python's no-bank bodies, including `{enabled: false}` and `ssd_cache_disabled` for the SSD tier.
-- **Settings body:** the GET answers 34 top-level keys, the ones the clients read (Python answers 63), with
-  `depth_max` the depth the engine runs at, `support_level` `rust_port` and no `model_controls`,
-  `draft_control`, `kv_quant_policy`, `tune_policy` or `context_window_policy`, all optional in
-  the Swift app. `managed_client_controls` is stored but does not yet override a client's own
-  values. Authentication (`Bearer`/`X-API-Key`, the non-localhost rule) is not built: the
-  server binds 127.0.0.1 and has no key.
+- **Settings body** (`settings_view.rs`, built after phase 6): the GET answers Python's 63 top-level keys in
+  Python's order. The snapshot's `settings` carries the same builder's 54 keys, and `/health`'s
+  `startup.model_controls` the same `model_controls`. Each value says what this server does:
+  - compute mode `lossless`;
+  - tool prompt mode `native`, with no hybrid tool contract, so `tool_contract_active` is false and
+    the policy version is `native_template_tools:rust:v1`;
+  - template profile `tokenizer`, with the hash of the pack's `chat_template.jinja` as Python's text mode
+    reads it;
+  - `depth_max` is the pack's `mtp_depth_max` (3 on the Qwen4 pack; Python's descriptor says 5);
+  - no quantized KV and no adaptive policy;
+  - the SSD tier and RAM limits come from the session bank's report;
+  - `ram_session_block_prefix_restore` is false, because inexact restores are opt-in per request;
+  - `ssd_session_cache_min_prefix_tokens` is 0, because no prompt is skipped for length;
+  - `profile_digest` hashes the Rust engine's own profile, so it never equals a Python digest;
+  - `support_level` stays `rust_port`.
+
+  The contract test checks every key's type and the key order against the recorded Python answers.
+  The request gate (`gate.rs`, phase 7) is Python's two middlewares, outermost first:
+  - the origin policy: no `Origin` passes, the request's own origin passes with nothing added, an
+    allowlisted origin gets the CORS headers and a merged `Vary` but never the same-origin-only
+    paths, every other origin is refused 403, and a preflight is answered before the key check;
+  - the API key (`Bearer`, `X-API-Key` or the sign-in cookie) on every path but the dashboard bundle
+    and `/mtplx/browser-auth`, then the 60-second sliding-window rate limit, keyed by the key's digest
+    or the peer address.
+
+  `/mtplx/browser-auth` (GET with the key or a one-use ticket, POST with the key in the body) sets the
+  `HttpOnly` cookie, and `/mtplx/browser-auth/ticket` mints the ticket URL. Every 401 carries
+  `WWW-Authenticate: Bearer realm="mtplx"`, and every 401 and 403 carries `X-MTPLX-Server: 1`. Its
+  building blocks are in `security.rs`, each tested against vectors measured with Python's own
+  functions. The policy is set with `AppState::set_security`, and every answer that reports it reads it
+  from the gate: `/health`'s `api_key_required`, `api_key_source` and `rate_limit_per_minute` (and the
+  first two in `startup`), the settings' `api_key_required` and `api_key_source`, `/v1`'s Open WebUI hint
+  and the chat page's note. The key itself appears in no answer. `mtplx-rs serve` sets the policy from
+  its flags (`serve_auth.rs`, in the CLI table).
+- **Client controls** (`client_controls.rs`, built after phase 6): requests are gated as Python's
+  `_client_controls_allowed` and `_client_thinking_controls_allowed` gate them. The client hint
+  comes from `X-MTPLX-Client`, `X-Client-Name`, `metadata.client` or `metadata.client_label`, then the
+  user agent or Open WebUI's `x-openwebui-*` headers, never from the launch environment. For the four
+  connected clients (Pi, OpenCode, Hermes, Open WebUI), `managed_client_controls` decides: under `app` the
+  request's sampler and thinking fields are ignored; under `auto` only its sampler fields; under
+  `client` neither. MTPLX's other surfaces keep the server's sampler and their own effort. Anonymous
+  callers are honoured unless `MTPLX_CLIENT_CONTROLS_DEFAULT=hints`, where only
+  `X-MTPLX-Allow-Client-Controls` or `metadata.allow_client_controls` opts in. Under a live setting the
+  policy falls back to `MTPLX_MANAGED_CLIENT_CONTROLS`; that variable and `MTPLX_CLIENT` are read once
+  at start. Ignored fields are dropped unchecked, as Python drops them.
+  - Chat, Responses and Messages apply both gates, completions the sampler gate,
+    `/v1/messages/count_tokens` the thinking gate.
+  - Chat strips the `max_tokens` that hermes-agent, OpenCode and DeepSeek Harness inject, and uses the
+    served window for OpenCode's reserve.
+  - `mtplx_stats` carries Python's public ownership keys: owner, allowed flag, ignored lists,
+    `request_*` and `effective_*` sampler values, reasoning mode, and the resolved effort.
+  - Penalties, `logit_bias`, `min_p` and `repetition_penalty` are still not applied by the engine; they
+    show up only in the ignored lists.
+  - The rules are tested against Python's own unit tests and measured edge cases, not yet against
+    Python-recorded chat answers, which need a model run.
 - **Model store:** a partial download is `<name>.part`, not Python's `.incomplete`, and the root
   flag is `--model-dir` (Python's `--cache-dir` and `--model-search-dir` are not ported).
 - **Streaming detokenizer:** rewritten for cost (see the results below). It still emits text only
@@ -3594,14 +3690,8 @@ Quality pack's tokenizer (`MTPLX_PARITY_PACK` names another pack).
 
 ### Not in phase 6
 
-- prompt scoring (echo with logprobs), for phase 7. It needs the logits of every prompt row:
-  22K rows of a 248K vocabulary in float32 are about 22 GB, so it has to be computed chunk by
-  chunk, a design of its own. Until then `/v1/completions` answers it with a 400;
-- the thinking-budget guard;
 - retrieval models;
 - fan control;
-- Python's chat page at `/`;
-- browser-auth cookies and the rate limiter;
 - the Swift app's Forge, benchmark, Hermes and client-integration surfaces.
 
 Each answers a clear error or is absent, and is listed with the phase it belongs to.

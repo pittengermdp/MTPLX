@@ -2,7 +2,9 @@
 //! prompt (text encoded with the tokenizer's special tokens, a list of
 //! strings joined by newlines, or token ids), its text generated as it is,
 //! no reasoning split. A stream sends text chunks and a final chunk with the
-//! totals, then `[DONE]`.
+//! totals, then `[DONE]`. `echo` with `logprobs` and no tokens to generate
+//! scores the prompt instead, answered as one JSON body whatever `stream`
+//! says (`_prompt_scoring_response`).
 
 use std::sync::Arc;
 
@@ -12,15 +14,24 @@ use axum::extract::State;
 use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Response};
 use mtplx_api::chat::ChatMeta;
-use mtplx_api::encode::{completion, completion_chunk, completion_final_chunk};
-use mtplx_api::request::{CompletionKind, CompletionParams, Prompt};
+use mtplx_api::encode::{
+    ScoringTotals, Totals, completion, completion_chunk, completion_final_chunk,
+    prompt_scoring_body,
+};
+use mtplx_api::request::{
+    CompletionKind, CompletionParams, Prompt, check_prompt_scoring, logprobs_top_k_limit,
+    prompt_score_max_tokens,
+};
 use mtplx_api::sse::SseFrame;
 use mtplx_api::{ApiError, ids};
+use mtplx_engine::{Event, FinishReason};
+use serde_json::{Map, Value};
 use tokenizers::Tokenizer;
 
-use crate::generate::{self, Job, Relay, Step, totals};
+use crate::client_controls;
+use crate::generate::{self, Ended, Job, Relay, Step};
 use crate::http::{self, error_response, event_stream, json_body};
-use crate::info::Ticket;
+use crate::info::{Ticket, wide};
 use crate::{AppState, DeltaDecoder, request_priority};
 
 struct Prepared {
@@ -29,10 +40,37 @@ struct Prepared {
     stop: Vec<String>,
     /// The request asked for the first token's logprobs.
     logprobs: bool,
+    /// The request's control-ownership telemetry.
+    stats: Map<String, Value>,
 }
 
-fn prepare(state: &AppState, headers: &HeaderMap, bytes: &[u8]) -> Result<Prepared, ApiError> {
-    let params = CompletionParams::parse(&json_body(bytes)?)?;
+/// A scoring request: its job and the alternatives it asked for.
+struct Scoring {
+    job: Job,
+    top_k: usize,
+}
+
+/// What the route runs for a request.
+enum Plan {
+    Generate(Prepared),
+    Score(Scoring),
+}
+
+/// The closing totals, with the request's own `mtplx_stats` keys.
+fn totals(
+    prompt_tokens: usize,
+    ended: &Ended,
+    completion_tokens: usize,
+    stats: &Map<String, Value>,
+) -> Totals {
+    let mut totals = generate::totals(prompt_tokens, ended, completion_tokens, None);
+    generate::merge_stats(&mut totals.stats, stats);
+    totals
+}
+
+fn prepare(state: &AppState, headers: &HeaderMap, bytes: &[u8]) -> Result<Plan, ApiError> {
+    let body = json_body(bytes)?;
+    let params = CompletionParams::parse(&body)?;
     let prompt: Vec<i64> = match &params.prompt {
         Prompt::Ids(ids) => ids.clone(),
         Prompt::Text(text) if text.is_empty() => Vec::new(),
@@ -46,38 +84,74 @@ fn prepare(state: &AppState, headers: &HeaderMap, bytes: &[u8]) -> Result<Prepar
             .map(|&id| i64::from(id))
             .collect(),
     };
-    let logprobs_top_k = match params.check(prompt.len())? {
-        CompletionKind::Generate => None,
+    let kind = params.check(prompt.len())?;
+    let logprobs_top_k = match kind {
         CompletionKind::FirstTokenLogprobs(top_k) => Some(top_k),
-        // Scoring every prompt row needs each row's logits, a design of its
-        // own (plan section 5f); until then the request is refused.
-        CompletionKind::PromptScoring(_) => {
-            return Err(ApiError::bad_request(
-                "prompt scoring (echo with logprobs) is not served by the MTPLX Rust port yet",
-            ));
-        }
+        CompletionKind::Generate | CompletionKind::PromptScoring(_) => None,
     };
-    let max_tokens = generate::token_budget(state, prompt.len(), params.max_tokens)?;
-    let sampling = generate::sampling(
-        state,
-        params.temperature,
-        params.top_p,
-        params.top_k,
-        params.seed,
-    )?;
-    Ok(Prepared {
+    // Scoring generates nothing, so only the context applies to it.
+    let max_tokens = if matches!(kind, CompletionKind::PromptScoring(_)) {
+        generate::context_fits(state, prompt.len())?;
+        0
+    } else {
+        generate::token_budget(state, prompt.len(), params.max_tokens)?
+    };
+    // The sampler fields follow the client-controls gate; completions have
+    // no thinking fields.
+    let controls = state.request_controls(headers, params.metadata.as_ref());
+    let (temperature, top_p, top_k) = if controls.sampler {
+        (params.temperature, params.top_p, params.top_k)
+    } else {
+        (None, None, None)
+    };
+    let sampling = generate::sampling(state, temperature, top_p, top_k, params.seed)?;
+    let priority = request_priority(headers, params.metadata.as_ref());
+    if let CompletionKind::PromptScoring(top_k) = kind {
+        check_prompt_scoring(
+            top_k,
+            prompt.len(),
+            logprobs_top_k_limit(),
+            prompt_score_max_tokens(),
+        )?;
+        return Ok(Plan::Score(Scoring {
+            job: Job {
+                session: None,
+                prompt,
+                max_tokens,
+                sampling,
+                priority,
+                logprobs_top_k: None,
+                score_top_k: Some(top_k),
+                policy: None,
+            },
+            top_k,
+        }));
+    }
+    let report = client_controls::SamplerReport {
+        requested: (params.temperature, params.top_p, params.top_k),
+        effective: (
+            wide(sampling.temperature),
+            wide(sampling.top_p),
+            sampling.top_k,
+        ),
+    };
+    let telemetry = client_controls::ownership_stats(&body, &controls, &report);
+    Ok(Plan::Generate(Prepared {
         job: Job {
             session: None,
             prompt,
             max_tokens,
             sampling,
-            priority: request_priority(headers, params.metadata.as_ref()),
+            priority,
             logprobs_top_k,
+            score_top_k: None,
+            policy: None,
         },
         stream: params.stream,
         stop: params.stop,
         logprobs: logprobs_top_k.is_some(),
-    })
+        stats: telemetry,
+    }))
 }
 
 /// The route.
@@ -86,14 +160,18 @@ pub async fn completions(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let prepared = match prepare(&state, &headers, &body) {
-        Ok(prepared) => prepared,
+    let plan = match prepare(&state, &headers, &body) {
+        Ok(plan) => plan,
         Err(error) => return error_response(&error),
     };
     let meta = ChatMeta {
         id: ids::uuid_hex("cmpl-"),
         created: ids::unix_now(),
         model: state.model_id.clone(),
+    };
+    let prepared = match plan {
+        Plan::Generate(prepared) => prepared,
+        Plan::Score(scoring) => return score(&state, &meta, scoring).await,
     };
     let prompt_tokens = prepared.job.prompt.len();
     let ticket = Ticket::open(&state, &meta.id, "completions", prompt_tokens, "");
@@ -112,16 +190,84 @@ pub async fn completions(
     .with_special_tokens();
     let relay = Relay::new(run, decoder);
     if prepared.stream {
-        stream(meta, prompt_tokens, relay, ticket)
+        stream(meta, prompt_tokens, relay, ticket, prepared.stats)
     } else {
         let tokenizer = prepared
             .logprobs
             .then(|| Arc::clone(state.encoder.tokenizer()));
-        collect(meta, prompt_tokens, relay, ticket, tokenizer).await
+        collect(
+            meta,
+            prompt_tokens,
+            relay,
+            ticket,
+            tokenizer,
+            prepared.stats,
+        )
+        .await
     }
 }
 
-fn stream(meta: ChatMeta, prompt_tokens: usize, mut relay: Relay, ticket: Ticket) -> Response {
+/// Score the prompt and answer one JSON body. Python writes no metrics row
+/// for a scored prompt, so neither does this route; the request is listed in
+/// flight while it runs, and `/v1/mtplx/cancel/{id}` stops it between
+/// chunks.
+async fn score(state: &Arc<AppState>, meta: &ChatMeta, scoring: Scoring) -> Response {
+    let Scoring { job, top_k } = scoring;
+    let prompt = job.prompt.clone();
+    let ticket = Ticket::open(state, &meta.id, "completions", prompt.len(), "");
+    let mut run = match generate::submit_with(state, job, ticket.cancel_flag()) {
+        Ok(run) => run,
+        Err(error) => return error_response(&error),
+    };
+    let generation = loop {
+        match run.next().await {
+            Some(Event::Done(generation)) => break generation,
+            Some(Event::Token(_)) => {}
+            Some(Event::Failed(message)) => {
+                return error_response(&ApiError::server(message).with_kind("server_error"));
+            }
+            None => {
+                return error_response(
+                    &ApiError::server("the engine dropped the prompt-scoring request")
+                        .with_kind("server_error"),
+                );
+            }
+        }
+    };
+    let Some(scores) = generation.prompt_scores else {
+        let message = if matches!(generation.finish_reason, FinishReason::Cancelled) {
+            "prompt scoring was cancelled before its last position"
+        } else {
+            "the engine returned no prompt scores"
+        };
+        return error_response(&ApiError::server(message).with_kind("server_error"));
+    };
+    let answer =
+        crate::logprobs::prompt_scoring(state.encoder.tokenizer(), &prompt, &scores, top_k);
+    let totals = ScoringTotals {
+        prompt_tokens: prompt.len(),
+        scored_positions: scores.rows.len(),
+        top_k,
+        chunk_rows: scores.chunk_rows,
+        seconds: scores.seconds,
+    };
+    drop(ticket);
+    Json(prompt_scoring_body(
+        meta,
+        &answer.text,
+        answer.logprobs,
+        &totals,
+    ))
+    .into_response()
+}
+
+fn stream(
+    meta: ChatMeta,
+    prompt_tokens: usize,
+    mut relay: Relay,
+    ticket: Ticket,
+    stats: Map<String, Value>,
+) -> Response {
     let (frames, response) = event_stream();
     tokio::spawn(async move {
         let ended = loop {
@@ -152,7 +298,7 @@ fn stream(meta: ChatMeta, prompt_tokens: usize, mut relay: Relay, ticket: Ticket
             }
         };
         ticket.finish(&ended, relay.completion_tokens(), ended.reason);
-        let totals = totals(prompt_tokens, &ended, relay.completion_tokens(), None);
+        let totals = totals(prompt_tokens, &ended, relay.completion_tokens(), &stats);
         let last = completion_final_chunk(&meta, ended.reason, totals);
         if http::send(&frames, &SseFrame::json(&last)).await {
             http::send(&frames, &SseFrame::done()).await;
@@ -169,6 +315,7 @@ async fn collect(
     mut relay: Relay,
     ticket: Ticket,
     logprobs: Option<Arc<Tokenizer>>,
+    stats: Map<String, Value>,
 ) -> Response {
     let mut text = String::new();
     let ended = loop {
@@ -195,6 +342,6 @@ async fn collect(
         None => None,
     };
     ticket.finish(&ended, relay.completion_tokens(), ended.reason);
-    let totals = totals(prompt_tokens, &ended, relay.completion_tokens(), None);
+    let totals = totals(prompt_tokens, &ended, relay.completion_tokens(), &stats);
     Json(completion(&meta, &text, ended.reason, logprobs, totals)).into_response()
 }

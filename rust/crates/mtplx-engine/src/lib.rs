@@ -15,8 +15,10 @@ mod handle;
 mod lane;
 pub mod memory;
 mod mtp;
+pub mod policy;
 mod sampling;
 pub mod scheduler;
+pub mod score;
 mod ssd;
 
 pub use bank::{
@@ -36,8 +38,10 @@ pub use mtplx_qwen4::recurrence::{
     RecurrenceStats, Verdict as RecurrenceVerdict, stats as recurrence_stats,
     verdicts as recurrence_verdicts,
 };
+pub use policy::{Overlay, Steer, TokenPolicy};
 pub use sampling::{Sampler, SamplingParams};
 pub use scheduler::Priority;
+pub use score::{PROMPT_SCORING_CHUNK_ROWS, PromptScores, ScoredRow};
 pub use ssd::{SsdAdmin, SsdArchived, SsdDescription, SsdOptions, SsdStats};
 
 use std::collections::BTreeSet;
@@ -112,6 +116,10 @@ pub struct Generation {
     /// What the session bank did, for a request that named a session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<Box<SessionOutcome>>,
+    /// The scores of a scoring request ([`Request::score_top_k`]) that ran
+    /// to its end (`finish_reason` length).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_scores: Option<Box<PromptScores>>,
 }
 
 /// The raw distribution behind a generation's first token (Python's
