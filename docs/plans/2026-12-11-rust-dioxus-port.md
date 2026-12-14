@@ -1445,6 +1445,11 @@ and the lookup chain off (`rust/tools/parity/stock-mtp.env`) every round is:
    kept rows (the verify captured its inputs); PLE layers rebuild their conv tail and
    n-gram history. No repair forward. The head's cache is cut back to the round's
    authoritative row and gains the trunk hidden of each accepted draft's position.
+   A round that drafts nothing (`k = 0`: at the context's end, or before a position a
+   token policy overlays) still runs that authoritative row, alone or in a batched
+   round, so the head stays one row behind the trunk and a bank commit can publish
+   the turn's end. A real-model test checks the offset (`#[ignore]`, run by hand under
+   the model-load lock).
 4. The argmax of the last kept row (the correction, or the bonus when every draft
    held) is the next round's first token.
 

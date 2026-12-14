@@ -1178,6 +1178,13 @@ impl Engine {
             .iter()
             .map(|plan| id_array(&[plan.primary]))
             .collect::<Result<Vec<_>>>()?;
+        // A lane that drafts nothing this round still gives its head the
+        // round's row, as its solo round does; the wait below covers it.
+        for (lane, plan) in lanes.iter_mut().zip(plans) {
+            if plan.k == 0 {
+                self.head_row(plan.primary, round_of_mut(lane)?)?;
+            }
+        }
         let mut depths: Vec<(Vec<usize>, Array)> = Vec::new();
         let deepest = plans.iter().map(|plan| plan.k).max().unwrap_or(0);
         for depth in 0..deepest {
@@ -1511,10 +1518,84 @@ impl RoundState {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+    use std::path::PathBuf;
     use std::sync::{Arc, Mutex};
 
-    use super::steer_overlay;
+    use mtplx_mlx::mlx_rs::Array;
+
+    use super::{Lane, LaneMode, Path, steer_overlay, turn_end_of};
+    use crate::Engine;
     use crate::policy::{Overlay, Steer, TokenPolicy};
+
+    /// The pack the real-model tests load: `MTPLX_PARITY_PACK`, else the
+    /// default Qwen4 pack.
+    fn pack() -> PathBuf {
+        std::env::var_os("MTPLX_PARITY_PACK").map_or_else(
+            || {
+                PathBuf::from(std::env::var_os("HOME").unwrap_or_default())
+                    .join(".mtplx/models/Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality")
+            },
+            PathBuf::from,
+        )
+    }
+
+    /// How many rows the head's cache trails the trunk's on an MTP lane.
+    fn head_lag(lane: &Lane) -> i32 {
+        let Path::Mtp { round, .. } = &lane.path else {
+            panic!("not an MTP lane");
+        };
+        round.cache.offset() - round.mtp_cache.offset()
+    }
+
+    #[test]
+    #[ignore = "loads the Qwen4 model: run by hand on MP-M5 under the model-load lock"]
+    fn a_round_that_drafts_nothing_keeps_the_head_one_row_behind() {
+        let mut engine = Engine::load(&pack()).expect("the model loads");
+        engine.enable_mtp().expect("the head loads");
+        let prompt: Vec<i64> = (1_000..1_040).collect();
+        let stops = BTreeSet::new();
+        let mut lane = engine
+            .start_lane(&prompt, 16, stops.clone(), false, LaneMode::Mtp(3))
+            .expect("a lane");
+        let mut sink = |_| true;
+        let mut observe = |_: &str, _: &Array| {};
+        while lane.generated() == 0 {
+            engine
+                .lane_step(&mut lane, &mut sink, &mut observe)
+                .expect("a step");
+        }
+        assert_eq!(head_lag(&lane), 1, "after the first token");
+        // A round with no draft, as at the context's end or before an
+        // overlaid position.
+        let next = {
+            let Path::Mtp { round, primary, .. } = &mut lane.path else {
+                panic!("not an MTP lane");
+            };
+            let cycle = round.mtp_cache.offset();
+            let drafts = engine.draft(*primary, 0, round).expect("no draft");
+            assert!(drafts.is_empty());
+            let (targets, accepted, _) = engine
+                .verify(*primary, &drafts, &stops, round, &mut observe)
+                .expect("a verify");
+            engine
+                .commit_round(&[], cycle, false, round)
+                .expect("a commit");
+            *primary = targets[accepted];
+            targets[accepted]
+        };
+        lane.tokens.push(next);
+        assert_eq!(head_lag(&lane), 1, "after a round with no draft");
+        engine
+            .lane_step(&mut lane, &mut sink, &mut observe)
+            .expect("a drafting round");
+        assert_eq!(head_lag(&lane), 1, "after a drafting round");
+        let committed = lane.prompt.len() + lane.tokens.len();
+        assert!(
+            turn_end_of(&lane.path, committed).is_some(),
+            "the bank can publish the turn's end"
+        );
+    }
 
     /// Frees the first two positions, then forces id 9, recording the
     /// position of each call.
