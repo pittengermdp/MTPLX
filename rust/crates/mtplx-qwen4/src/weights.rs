@@ -32,6 +32,20 @@ impl Weights {
     ///
     /// Fails when the shard index is missing or a shard cannot be loaded.
     pub fn load(pack: &Path, config: Config) -> Result<Self> {
+        Self::load_matching(pack, config, |_| true)
+    }
+
+    /// [`Weights::load`] for the text tensors `keep` accepts, by name without
+    /// the `language_model.` prefix (`model.layers.1.mlp.switch_mlp.gate_proj.scales`,
+    /// say). Only the shards that hold one are opened, and only the kept
+    /// tensors are read: MLX reads a loaded tensor's bytes when it is
+    /// evaluated.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the shard index is missing or a shard cannot be loaded.
+    pub fn load_matching(pack: &Path, config: Config, keep: impl Fn(&str) -> bool) -> Result<Self> {
+        let kept_name = |name: &str| name.strip_prefix(TEXT_PREFIX).is_some_and(&keep);
         let index_path = pack.join("model.safetensors.index.json");
         let text = std::fs::read_to_string(&index_path).map_err(|source| Error::Io {
             path: index_path.display().to_string(),
@@ -47,7 +61,7 @@ impl Weights {
             })?;
         let mut shards: Vec<&str> = map
             .iter()
-            .filter(|(name, _)| name.starts_with(TEXT_PREFIX))
+            .filter(|(name, _)| kept_name(name))
             .filter_map(|(_, file)| file.as_str())
             .collect();
         shards.sort_unstable();
@@ -59,13 +73,15 @@ impl Weights {
                 .map_err(|e| Error::Config(format!("{}: {e}", path.display())))?;
             let kept: Vec<(String, Array)> = loaded
                 .into_iter()
+                .filter(|(name, _)| kept_name(name))
                 .filter_map(|(name, array)| {
                     name.strip_prefix(TEXT_PREFIX)
                         .map(|rest| (rest.to_owned(), array))
                 })
                 .collect();
-            // Read the shard now, as the Python loader does, so a loaded model
-            // is resident and the first request does not pay for the reads.
+            // Read the kept tensors now, as the Python loader reads a shard, so a
+            // loaded model is resident and the first request does not pay for
+            // the reads. Tensors not kept are never read.
             mtplx_mlx::mlx_rs::transforms::eval(kept.iter().map(|(_, a)| a))?;
             tensors.extend(kept);
         }

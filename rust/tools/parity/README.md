@@ -29,6 +29,8 @@ does and compare the Rust port with it.
 | `lut4-mm-ref.json` | What `lut4_mm_ref.py` recorded. |
 | `lut4_kernel_ref.py` | Runs Python's `lut4_lm` kernels (the FWHT32 and NAX tile kernels of `prefill_moe_tiles`, through `Lut4SwitchLinear`) on seeded inputs and writes `lut4-kernel-ref.json`: input digests, the tile plan, the SHA-256 of the Metal text and of every case's output bits, for `cargo test -p mtplx-mlx lut4`. Needs a GPU with tensor units. Loads no model and reads no pack. |
 | `lut4-kernel-ref.json` | What `lut4_kernel_ref.py` recorded. |
+| `lut4_layer_ref.py` | Runs Python's `lut4_lm` kernels and float32 reference on one layer's experts from the Optimized-Speed pack (layer 1, 453 MB, read in an MP-M5 window) and writes `lut4-layer-ref.json`: the tensors' and inputs' digests, each call's tile plan and output bits, and the canary measures. For `cargo test --release -p mtplx-qwen4 --test lut4_layer -- --ignored`. |
+| `lut4-layer-ref.json` | What `lut4_layer_ref.py` recorded. |
 
 The Rust side is `mtplx-rs parity` (run the cases, write results) and
 `mtplx-rs compare` (report identical tokens, the first divergence and its logit
@@ -501,6 +503,58 @@ rotation rounded once. A pair's bits do not depend on its call (alone or among
 bf16 operands' products, summed in float64 and rounded once, within float32
 accumulation's error. The outputs also meet Python's first-use canary against
 the float32 reference.
+
+## The LUT4 kernels on a layer of the pack (Optimized-Speed pack)
+
+The kernel gate of the port plan's LUT4 step 4 runs the kernels on real codes:
+layer 1's three `lut4_lm` projections (gate and up, 2,048 inputs; down, 512),
+256 experts each, read from the pack. `lut4_layer_ref.py` records Python's
+`Lut4SwitchLinear` there, under `stock.env`'s arm, with seeded rows and router
+choices (each token's 8 experts distinct, as a router's are). Each projection
+is called at 1, 4, 8, 9, 64, 1,535, 1,536 and 2,048 tokens (8 to 16,384 pairs,
+either side of 12,288, where `plan` widens the tiles), unsorted as `SwitchGLU`
+calls it and sorted with the rows copied in expert order. Every call takes the
+first tokens of one draw. Python's float32 reference also runs on the CPU at 1,
+4 and 9 tokens. On the M5 GPU a float32 matmul of two or more rows is not
+float32, so the gate's reference runs on the CPU, the port's too.
+
+`crates/mtplx-qwen4/tests/lut4_layer.rs` reads the layer through
+`Weights::load_matching` (only the shards that hold one of its tensors, and
+only its tensors) and `Weights::switch`. It requires:
+
+- the nine tensors and the inputs to be the ones recorded (SHA-256);
+- Python's tile plan and bits at every call, all finite;
+- a pair's output to be the same at every width, sorted or not;
+- Python's bits from the CPU reference, and the kernel within the
+  thresholds of Python's first-use canary against it (cosine at least
+  0.9995, relative L2 at most 0.03), over every output rather than the
+  canary's sample;
+- MLX's peak memory under 1 GiB: the layer (453 MB) and the calls' arrays,
+  with no room for a second layer's experts or a whole shard.
+
+The recorder holds Python's own outputs to the same finiteness, call
+independence and canary. When they fail, it writes the file and then fails,
+so a failure there is Python's, not the port's.
+
+On another MLX release it fails, asking for a re-recording. It is ignored by
+default, because it reads the pack. With `--ignored` and no `MTPLX_LUT4_PACK`
+it says so and passes, unless `MTPLX_KERNEL_FIXTURES_REQUIRED` is true (`1`,
+`true`, `yes` or `on`).
+
+Run both in one MP-M5 window, as for any model load: queue the window in
+`~/.mtplx/locks/m5-window-queued/`, and wait outside the lock until the
+5-minute load average is under 8 and production has been idle for 10 minutes.
+Then take `~/.mtplx/locks/m5-model-load`. Build the test binary beforehand,
+while the lock is free. The window takes about a minute, and nothing runs on
+MP-M2.
+
+```bash
+P=~/.mtplx/models/Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Speed
+PY="$HOME/Library/Application Support/MTPLX/runtime-venv/bin/python"
+PYTHONPATH=$PWD "$PY" rust/tools/parity/lut4_layer_ref.py --pack "$P"   # rewrites lut4-layer-ref.json
+(cd rust && MTPLX_LUT4_PACK="$P" MTPLX_KERNEL_FIXTURES_REQUIRED=1 \
+    cargo test --release -p mtplx-qwen4 --test lut4_layer -- --ignored --nocapture)
+```
 
 ## `quantized_matmul` padded to 16 rows (phase 5 item 11)
 
