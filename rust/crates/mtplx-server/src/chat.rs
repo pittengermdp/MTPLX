@@ -780,7 +780,7 @@ mod tests {
 
     /// An image part reaches the engine as its pads, one per tower row
     /// (Python's grid for this 40 x 30 PNG is 1 x 14 x 20: 70 rows), with
-    /// its patches; the bank is left out even with a session asked for.
+    /// its patches, also in a named session.
     #[tokio::test]
     async fn an_image_part_expands_to_its_rows() {
         use base64::Engine as _;

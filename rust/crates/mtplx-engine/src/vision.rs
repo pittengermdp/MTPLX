@@ -13,6 +13,7 @@ use std::rc::Rc;
 use mtplx_mlx::mlx_rs::Array;
 use mtplx_mlx::mlx_rs::ops::concatenate;
 use mtplx_qwen4::VisionPrompt;
+use mtplx_vision::keys::{KeyedImage, bank_key_ids};
 use mtplx_vision::mrope::build_mrope_positions;
 use mtplx_vision::{RowCache, Tower, VisionInput, VisionSpec};
 
@@ -40,6 +41,17 @@ impl Default for Vision {
             rows: RowCache::new(mtplx_vision::cache::MAX_ROWS),
         }
     }
+}
+
+/// An image lane's state: what its forwards read, and its prompt as the
+/// session bank sees it.
+pub(crate) struct VisionLane {
+    /// The rows, their pads and the positions the lane's forwards read.
+    pub(crate) prompt: Rc<VisionPrompt>,
+    /// The prompt in the bank's keyed view (`vision_bank_key_ids`): each
+    /// image's pads replaced by surrogates of its content, grid and position
+    /// scheme, so a later prompt matches an image only by what it shows.
+    pub(crate) keyed: Vec<i64>,
 }
 
 /// An error of the vision crate, as the request's.
@@ -72,20 +84,22 @@ impl Engine {
     }
 
     /// The image state of a lane running `prompt` (its image pads already
-    /// expanded, one per tower row) for `input`'s images.
+    /// expanded, one per tower row) for `input`'s images, and the prompt's
+    /// keyed view for the bank.
     ///
     /// Every image's rows come from the row cache or the tower, one image a
     /// call as Python runs it; this prompt's images are never evicted while
     /// it is built. The prompt's positions are `build_mrope_positions`' when
     /// the model rotates image rows by M-RoPE and the pads fit the grids,
-    /// else the row index on every axis (Python's sequential fallback).
+    /// else the row index on every axis (Python's sequential fallback); the
+    /// keyed view salts each image's surrogates by that choice and its grid.
     ///
     /// # Errors
     ///
     /// Fails for a pack without a tower, pads that do not number the
     /// images' rows, patches that do not fill an image's grid, or when the
     /// tower fails to load or run.
-    pub fn vision_prompt(&self, prompt: &[i64], input: &VisionInput) -> Result<Rc<VisionPrompt>> {
+    pub(crate) fn vision_prompt(&self, prompt: &[i64], input: &VisionInput) -> Result<VisionLane> {
         let spec = self
             .vision_spec()?
             .ok_or_else(|| Error::Request("this pack has no vision tower".into()))?;
@@ -131,6 +145,7 @@ impl Engine {
         } else {
             None
         };
+        let mrope = built.is_some();
         let (table, delta) = if let Some(built) = built {
             built
         } else {
@@ -138,12 +153,27 @@ impl Engine {
                 .map_err(|_| Error::Request("a prompt past the positions a cache counts".into()))?;
             ((0..rows).map(|row| [row; 3]).collect(), 0)
         };
-        Ok(Rc::new(VisionPrompt::new(
-            rows,
-            pad_positions,
-            table,
-            delta,
-        )?))
+        let keyed_images = input
+            .images
+            .iter()
+            .map(|image| {
+                let pads = usize::try_from(spec.pad_count(image.grid))
+                    .map_err(|_| Error::Request(format!("an image grid of {:?}", image.grid)))?;
+                Ok(KeyedImage {
+                    digest: image.digest,
+                    pads,
+                    grid: image.grid,
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let keyed =
+            bank_key_ids(prompt, spec.image_token_id, &keyed_images, mrope).ok_or_else(|| {
+                Error::Request("image pads that do not number the images' rows".into())
+            })?;
+        Ok(VisionLane {
+            prompt: Rc::new(VisionPrompt::new(rows, pad_positions, table, delta)?),
+            keyed,
+        })
     }
 
     /// One image's merged rows: the cache's, else the tower's (loaded now if
