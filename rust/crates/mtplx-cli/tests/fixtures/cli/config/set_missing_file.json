@@ -1,0 +1,14 @@
+{
+  "argv": [
+    "config",
+    "set",
+    "reasoning",
+    "on",
+    "--config",
+    "$TMP/config.toml"
+  ],
+  "config_after": "# MTPLX user configuration\nreasoning = \"on\"\n",
+  "exit_code": 0,
+  "stderr": "",
+  "stdout": "Set reasoning = \"on\" in $TMP/config.toml\n"
+}

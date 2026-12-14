@@ -1,0 +1,12 @@
+{
+  "argv": [
+    "models",
+    "unhide",
+    "nothing-here",
+    "--json"
+  ],
+  "exit_code": 1,
+  "settings_after": null,
+  "stderr": "",
+  "stdout": "{\n  \"action\": \"unhide\",\n  \"detail\": \"model not found: 'nothing-here'; available: EmptyDir, Forge-Build, Owner/Complete\",\n  \"error\": \"model_not_found\",\n  \"model\": \"nothing-here\",\n  \"suggestions\": [\n    \"EmptyDir\",\n    \"Forge-Build\",\n    \"Owner/Complete\"\n  ]\n}\n"
+}

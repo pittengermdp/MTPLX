@@ -1,0 +1,12 @@
+{
+  "argv": [
+    "models",
+    "reorder",
+    "--reset",
+    "--json"
+  ],
+  "exit_code": 1,
+  "settings_after": null,
+  "stderr": "",
+  "stdout": "{\n  \"action\": \"reorder\",\n  \"detail\": \"refusing to overwrite non-object settings file $TMP/settings.json\",\n  \"error\": \"settings_write_failed\"\n}\n"
+}

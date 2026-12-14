@@ -1,0 +1,13 @@
+{
+  "argv": [
+    "config",
+    "reset",
+    "--yes",
+    "--config",
+    "$TMP/config.toml"
+  ],
+  "config_after": null,
+  "exit_code": 0,
+  "stderr": "",
+  "stdout": "Reset $TMP/config.toml (deleted config file)\n"
+}

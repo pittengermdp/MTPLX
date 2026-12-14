@@ -1,0 +1,1282 @@
+{
+  "cases": [
+    {
+      "argv": [
+        "models",
+        "--check"
+      ],
+      "file": "none_text.json",
+      "name": "none_text",
+      "setup": "none"
+    },
+    {
+      "argv": [
+        "models",
+        "--check",
+        "--json"
+      ],
+      "file": "none_json.json",
+      "name": "none_json",
+      "setup": "none"
+    },
+    {
+      "argv": [
+        "models",
+        "--check"
+      ],
+      "file": "untracked_only_text.json",
+      "name": "untracked_only_text",
+      "setup": "untracked_only"
+    },
+    {
+      "argv": [
+        "models",
+        "--check"
+      ],
+      "file": "mixed_text.json",
+      "name": "mixed_text",
+      "setup": "mixed"
+    },
+    {
+      "argv": [
+        "models",
+        "--check",
+        "--json"
+      ],
+      "file": "mixed_json.json",
+      "name": "mixed_json",
+      "setup": "mixed"
+    },
+    {
+      "argv": [
+        "models",
+        "--check"
+      ],
+      "file": "current_text.json",
+      "name": "current_text",
+      "setup": "current"
+    },
+    {
+      "argv": [
+        "models",
+        "--json",
+        "--check"
+      ],
+      "file": "current_json.json",
+      "name": "current_json",
+      "setup": "current"
+    },
+    {
+      "argv": [
+        "models",
+        "--check",
+        "list"
+      ],
+      "file": "current_list_text.json",
+      "name": "current_list_text",
+      "setup": "current"
+    },
+    {
+      "argv": [
+        "models",
+        "--check"
+      ],
+      "file": "hub_fallback_text.json",
+      "name": "hub_fallback_text",
+      "setup": "hub_fallback"
+    },
+    {
+      "argv": [
+        "models",
+        "--check",
+        "--json"
+      ],
+      "file": "hub_fallback_json.json",
+      "name": "hub_fallback_json",
+      "setup": "hub_fallback"
+    },
+    {
+      "argv": [
+        "models",
+        "--check"
+      ],
+      "file": "bad_schema_text.json",
+      "name": "bad_schema_text",
+      "setup": "bad_schema"
+    },
+    {
+      "argv": [
+        "models",
+        "--check",
+        "--model-search-dir",
+        "$TMP/extra"
+      ],
+      "file": "search_root_text.json",
+      "name": "search_root_text",
+      "setup": "search_root"
+    },
+    {
+      "argv": [
+        "models",
+        "--check",
+        "--json",
+        "--model-search-dir",
+        "$TMP/extra"
+      ],
+      "file": "search_root_json.json",
+      "name": "search_root_json",
+      "setup": "search_root"
+    },
+    {
+      "argv": [
+        "models",
+        "--check",
+        "--cache-dir",
+        "$TMP/extra"
+      ],
+      "file": "cache_dir_text.json",
+      "name": "cache_dir_text",
+      "setup": "search_root"
+    },
+    {
+      "argv": [
+        "models",
+        "--check"
+      ],
+      "file": "drafter_cache_text.json",
+      "name": "drafter_cache_text",
+      "setup": "drafter_cache"
+    },
+    {
+      "argv": [
+        "models",
+        "--check",
+        "--json"
+      ],
+      "file": "drafter_cache_json.json",
+      "name": "drafter_cache_json",
+      "setup": "drafter_cache"
+    }
+  ],
+  "engine_version": "3.0.0",
+  "manifest_path": "/releases/models.json",
+  "python_package": "mtplx (this checkout)",
+  "setups": {
+    "bad_schema": {
+      "files": {
+        "models/Owner--Current/.gitattributes": "*.safetensors filter=lfs diff=lfs merge=lfs -text\n",
+        "models/Owner--Current/.mtplx-source.json": "{\"engine_version\": \"3.0.0\", \"files\": {\".gitattributes\": {\"blob_id\": \"580d310c2d211aca166288a207e972ced9bb0100\", \"size\": 50}, \"config.json\": {\"blob_id\": \"32c212d82b1d092f7f0490ae00dd6a574ba2d27d\", \"size\": 26}, \"model.safetensors\": {\"blob_id\": \"05424f2a4c8a54450a2dcca24ca1f089332afa91\", \"sha256\": \"1b465fa6b6bcbc06a3199e3d2d8aec35d37494a712f888b6d5536684dd89d0f0\", \"size\": 8}, \"model.safetensors.index.json\": {\"blob_id\": \"00eea8ca6c8d60c9ef49ed39a5867e327e07fb38\", \"size\": 56}, \"mtp.safetensors\": {\"blob_id\": \"815c06672c1a028c5685a47b071373236d3e6211\", \"sha256\": \"d73e63a0f248483a7a8caee341b145ee22ae83c155eee89e13cd09b358c28bb4\", \"size\": 4}, \"mtplx_runtime.json\": {\"blob_id\": \"70613f547c8c42b6da4116190766eb1e9336306e\", \"size\": 23}, \"tokenizer.json\": {\"blob_id\": \"92bdb0aff34a95a7c00546c3d608c984294164ed\", \"size\": 19}}, \"pulled_at\": \"2026-12-01T00:00:00Z\", \"repo_id\": \"Owner/Current\", \"resolved_sha\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"revision\": \"main\"}\n",
+        "models/Owner--Current/config.json": "{\"model_type\": \"qwen3_5\"}\n",
+        "models/Owner--Current/model.safetensors": "weights\n",
+        "models/Owner--Current/model.safetensors.index.json": "{\"weight_map\": {\"lm_head.weight\": \"model.safetensors\"}}\n",
+        "models/Owner--Current/mtp.safetensors": "mtp\n",
+        "models/Owner--Current/mtplx_runtime.json": "{\"arch_id\": \"qwen3_5\"}\n",
+        "models/Owner--Current/tokenizer.json": "{\"version\": \"1.0\"}\n",
+        "models/Owner--Gone/.gitattributes": "*.safetensors filter=lfs diff=lfs merge=lfs -text\n",
+        "models/Owner--Gone/.mtplx-source.json": "{\"engine_version\": \"3.0.0\", \"files\": {\".gitattributes\": {\"blob_id\": \"580d310c2d211aca166288a207e972ced9bb0100\", \"size\": 50}, \"config.json\": {\"blob_id\": \"32c212d82b1d092f7f0490ae00dd6a574ba2d27d\", \"size\": 26}, \"model.safetensors\": {\"blob_id\": \"05424f2a4c8a54450a2dcca24ca1f089332afa91\", \"sha256\": \"1b465fa6b6bcbc06a3199e3d2d8aec35d37494a712f888b6d5536684dd89d0f0\", \"size\": 8}, \"model.safetensors.index.json\": {\"blob_id\": \"00eea8ca6c8d60c9ef49ed39a5867e327e07fb38\", \"size\": 56}, \"mtp.safetensors\": {\"blob_id\": \"815c06672c1a028c5685a47b071373236d3e6211\", \"sha256\": \"d73e63a0f248483a7a8caee341b145ee22ae83c155eee89e13cd09b358c28bb4\", \"size\": 4}, \"mtplx_runtime.json\": {\"blob_id\": \"70613f547c8c42b6da4116190766eb1e9336306e\", \"size\": 23}, \"tokenizer.json\": {\"blob_id\": \"92bdb0aff34a95a7c00546c3d608c984294164ed\", \"size\": 19}}, \"pulled_at\": \"2026-12-01T00:00:00Z\", \"repo_id\": \"Owner/Gone\", \"resolved_sha\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"revision\": \"main\"}\n",
+        "models/Owner--Gone/config.json": "{\"model_type\": \"qwen3_5\"}\n",
+        "models/Owner--Gone/model.safetensors": "weights\n",
+        "models/Owner--Gone/model.safetensors.index.json": "{\"weight_map\": {\"lm_head.weight\": \"model.safetensors\"}}\n",
+        "models/Owner--Gone/mtp.safetensors": "mtp\n",
+        "models/Owner--Gone/mtplx_runtime.json": "{\"arch_id\": \"qwen3_5\"}\n",
+        "models/Owner--Gone/tokenizer.json": "{\"version\": \"1.0\"}\n",
+        "models/Owner--Stale/.gitattributes": "*.safetensors filter=lfs diff=lfs merge=lfs -text\n",
+        "models/Owner--Stale/.mtplx-source.json": "{\"engine_version\": \"3.0.0\", \"files\": {\".gitattributes\": {\"blob_id\": \"580d310c2d211aca166288a207e972ced9bb0100\", \"size\": 50}, \"config.json\": {\"blob_id\": \"32c212d82b1d092f7f0490ae00dd6a574ba2d27d\", \"size\": 26}, \"model.safetensors\": {\"blob_id\": \"05424f2a4c8a54450a2dcca24ca1f089332afa91\", \"sha256\": \"1b465fa6b6bcbc06a3199e3d2d8aec35d37494a712f888b6d5536684dd89d0f0\", \"size\": 8}, \"model.safetensors.index.json\": {\"blob_id\": \"00eea8ca6c8d60c9ef49ed39a5867e327e07fb38\", \"size\": 56}, \"mtp.safetensors\": {\"blob_id\": \"815c06672c1a028c5685a47b071373236d3e6211\", \"sha256\": \"d73e63a0f248483a7a8caee341b145ee22ae83c155eee89e13cd09b358c28bb4\", \"size\": 4}, \"mtplx_runtime.json\": {\"blob_id\": \"70613f547c8c42b6da4116190766eb1e9336306e\", \"size\": 23}, \"tokenizer.json\": {\"blob_id\": \"92bdb0aff34a95a7c00546c3d608c984294164ed\", \"size\": 19}}, \"pulled_at\": \"2026-12-01T00:00:00Z\", \"repo_id\": \"Owner/Stale\", \"resolved_sha\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"revision\": \"main\"}\n",
+        "models/Owner--Stale/config.json": "{\"model_type\": \"qwen3_5\"}\n",
+        "models/Owner--Stale/model.safetensors": "weights\n",
+        "models/Owner--Stale/model.safetensors.index.json": "{\"weight_map\": {\"lm_head.weight\": \"model.safetensors\"}}\n",
+        "models/Owner--Stale/mtp.safetensors": "mtp\n",
+        "models/Owner--Stale/mtplx_runtime.json": "{\"arch_id\": \"qwen3_5\"}\n",
+        "models/Owner--Stale/tokenizer.json": "{\"version\": \"1.0\"}\n",
+        "models/Owner--Untracked/.gitattributes": "*.safetensors filter=lfs diff=lfs merge=lfs -text\n",
+        "models/Owner--Untracked/config.json": "{\"model_type\": \"qwen3_5\"}\n",
+        "models/Owner--Untracked/model.safetensors": "weights\n",
+        "models/Owner--Untracked/model.safetensors.index.json": "{\"weight_map\": {\"lm_head.weight\": \"model.safetensors\"}}\n",
+        "models/Owner--Untracked/mtp.safetensors": "mtp\n",
+        "models/Owner--Untracked/mtplx_runtime.json": "{\"arch_id\": \"qwen3_5\"}\n",
+        "models/Owner--Untracked/tokenizer.json": "{\"version\": \"1.0\"}\n"
+      },
+      "hub": {
+        "Owner/Current": {
+          "main": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "revisions": {
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": [
+              {
+                "blobId": "580d310c2d211aca166288a207e972ced9bb0100",
+                "rfilename": ".gitattributes",
+                "size": 50
+              },
+              {
+                "blobId": "32c212d82b1d092f7f0490ae00dd6a574ba2d27d",
+                "rfilename": "config.json",
+                "size": 26
+              },
+              {
+                "blobId": "05424f2a4c8a54450a2dcca24ca1f089332afa91",
+                "lfs": {
+                  "pointerSize": 134,
+                  "sha256": "1b465fa6b6bcbc06a3199e3d2d8aec35d37494a712f888b6d5536684dd89d0f0",
+                  "size": 8
+                },
+                "rfilename": "model.safetensors",
+                "size": 8
+              },
+              {
+                "blobId": "00eea8ca6c8d60c9ef49ed39a5867e327e07fb38",
+                "rfilename": "model.safetensors.index.json",
+                "size": 56
+              },
+              {
+                "blobId": "815c06672c1a028c5685a47b071373236d3e6211",
+                "lfs": {
+                  "pointerSize": 134,
+                  "sha256": "d73e63a0f248483a7a8caee341b145ee22ae83c155eee89e13cd09b358c28bb4",
+                  "size": 4
+                },
+                "rfilename": "mtp.safetensors",
+                "size": 4
+              },
+              {
+                "blobId": "70613f547c8c42b6da4116190766eb1e9336306e",
+                "rfilename": "mtplx_runtime.json",
+                "size": 23
+              },
+              {
+                "blobId": "92bdb0aff34a95a7c00546c3d608c984294164ed",
+                "rfilename": "tokenizer.json",
+                "size": 19
+              }
+            ]
+          }
+        },
+        "Owner/Stale": {
+          "main": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "revisions": {
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": [
+              {
+                "blobId": "580d310c2d211aca166288a207e972ced9bb0100",
+                "rfilename": ".gitattributes",
+                "size": 50
+              },
+              {
+                "blobId": "32c212d82b1d092f7f0490ae00dd6a574ba2d27d",
+                "rfilename": "config.json",
+                "size": 26
+              },
+              {
+                "blobId": "05424f2a4c8a54450a2dcca24ca1f089332afa91",
+                "lfs": {
+                  "pointerSize": 134,
+                  "sha256": "1b465fa6b6bcbc06a3199e3d2d8aec35d37494a712f888b6d5536684dd89d0f0",
+                  "size": 8
+                },
+                "rfilename": "model.safetensors",
+                "size": 8
+              },
+              {
+                "blobId": "00eea8ca6c8d60c9ef49ed39a5867e327e07fb38",
+                "rfilename": "model.safetensors.index.json",
+                "size": 56
+              },
+              {
+                "blobId": "815c06672c1a028c5685a47b071373236d3e6211",
+                "lfs": {
+                  "pointerSize": 134,
+                  "sha256": "d73e63a0f248483a7a8caee341b145ee22ae83c155eee89e13cd09b358c28bb4",
+                  "size": 4
+                },
+                "rfilename": "mtp.safetensors",
+                "size": 4
+              },
+              {
+                "blobId": "70613f547c8c42b6da4116190766eb1e9336306e",
+                "rfilename": "mtplx_runtime.json",
+                "size": 23
+              },
+              {
+                "blobId": "92bdb0aff34a95a7c00546c3d608c984294164ed",
+                "rfilename": "tokenizer.json",
+                "size": 19
+              }
+            ],
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb": [
+              {
+                "blobId": "580d310c2d211aca166288a207e972ced9bb0100",
+                "rfilename": ".gitattributes",
+                "size": 50
+              },
+              {
+                "blobId": "32c212d82b1d092f7f0490ae00dd6a574ba2d27d",
+                "rfilename": "config.json",
+                "size": 26
+              },
+              {
+                "blobId": "d88d90f2a6922850979056616469ff15c3aab7dc",
+                "rfilename": "generation_config.json",
+                "size": 21
+              },
+              {
+                "blobId": "b437ccf9db2dca921ff7863e04c34b9629e3fd99",
+                "lfs": {
+                  "pointerSize": 134,
+                  "sha256": "1b6249c6ae300e3b78ae47b73ee855f4d6d229d70fe056774a0e96f3964d5f76",
+                  "size": 11
+                },
+                "rfilename": "model.safetensors",
+                "size": 11
+              },
+              {
+                "blobId": "00eea8ca6c8d60c9ef49ed39a5867e327e07fb38",
+                "rfilename": "model.safetensors.index.json",
+                "size": 56
+              },
+              {
+                "blobId": "c5dae0e013ddc0727e2b374fff33176faabd9e7e",
+                "lfs": {
+                  "pointerSize": 134,
+                  "sha256": "afbfc7111b1f3f0161867c47c1a905e8a29dd50b8d8823e99aea930153acff68",
+                  "size": 7
+                },
+                "rfilename": "mtp.safetensors",
+                "size": 7
+              },
+              {
+                "blobId": "70613f547c8c42b6da4116190766eb1e9336306e",
+                "rfilename": "mtplx_runtime.json",
+                "size": 23
+              },
+              {
+                "blobId": "92bdb0aff34a95a7c00546c3d608c984294164ed",
+                "rfilename": "tokenizer.json",
+                "size": 19
+              }
+            ]
+          }
+        },
+        "Owner/Untracked": {
+          "main": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "revisions": {
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb": [
+              {
+                "blobId": "580d310c2d211aca166288a207e972ced9bb0100",
+                "rfilename": ".gitattributes",
+                "size": 50
+              },
+              {
+                "blobId": "32c212d82b1d092f7f0490ae00dd6a574ba2d27d",
+                "rfilename": "config.json",
+                "size": 26
+              },
+              {
+                "blobId": "d88d90f2a6922850979056616469ff15c3aab7dc",
+                "rfilename": "generation_config.json",
+                "size": 21
+              },
+              {
+                "blobId": "b437ccf9db2dca921ff7863e04c34b9629e3fd99",
+                "lfs": {
+                  "pointerSize": 134,
+                  "sha256": "1b6249c6ae300e3b78ae47b73ee855f4d6d229d70fe056774a0e96f3964d5f76",
+                  "size": 11
+                },
+                "rfilename": "model.safetensors",
+                "size": 11
+              },
+              {
+                "blobId": "00eea8ca6c8d60c9ef49ed39a5867e327e07fb38",
+                "rfilename": "model.safetensors.index.json",
+                "size": 56
+              },
+              {
+                "blobId": "c5dae0e013ddc0727e2b374fff33176faabd9e7e",
+                "lfs": {
+                  "pointerSize": 134,
+                  "sha256": "afbfc7111b1f3f0161867c47c1a905e8a29dd50b8d8823e99aea930153acff68",
+                  "size": 7
+                },
+                "rfilename": "mtp.safetensors",
+                "size": 7
+              },
+              {
+                "blobId": "70613f547c8c42b6da4116190766eb1e9336306e",
+                "rfilename": "mtplx_runtime.json",
+                "size": 23
+              },
+              {
+                "blobId": "92bdb0aff34a95a7c00546c3d608c984294164ed",
+                "rfilename": "tokenizer.json",
+                "size": 19
+              }
+            ]
+          }
+        }
+      },
+      "manifest": {
+        "models": {
+          "Owner/Current": {
+            "revision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          }
+        },
+        "schema": 2
+      },
+      "manifest_status": 200,
+      "symlinks": {}
+    },
+    "current": {
+      "files": {
+        "models/Owner--Current/.gitattributes": "*.safetensors filter=lfs diff=lfs merge=lfs -text\n",
+        "models/Owner--Current/.mtplx-source.json": "{\"engine_version\": \"3.0.0\", \"files\": {\".gitattributes\": {\"blob_id\": \"580d310c2d211aca166288a207e972ced9bb0100\", \"size\": 50}, \"config.json\": {\"blob_id\": \"32c212d82b1d092f7f0490ae00dd6a574ba2d27d\", \"size\": 26}, \"model.safetensors\": {\"blob_id\": \"05424f2a4c8a54450a2dcca24ca1f089332afa91\", \"sha256\": \"1b465fa6b6bcbc06a3199e3d2d8aec35d37494a712f888b6d5536684dd89d0f0\", \"size\": 8}, \"model.safetensors.index.json\": {\"blob_id\": \"00eea8ca6c8d60c9ef49ed39a5867e327e07fb38\", \"size\": 56}, \"mtp.safetensors\": {\"blob_id\": \"815c06672c1a028c5685a47b071373236d3e6211\", \"sha256\": \"d73e63a0f248483a7a8caee341b145ee22ae83c155eee89e13cd09b358c28bb4\", \"size\": 4}, \"mtplx_runtime.json\": {\"blob_id\": \"70613f547c8c42b6da4116190766eb1e9336306e\", \"size\": 23}, \"tokenizer.json\": {\"blob_id\": \"92bdb0aff34a95a7c00546c3d608c984294164ed\", \"size\": 19}}, \"pulled_at\": \"2026-12-01T00:00:00Z\", \"repo_id\": \"Owner/Current\", \"resolved_sha\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"revision\": \"main\"}\n",
+        "models/Owner--Current/config.json": "{\"model_type\": \"qwen3_5\"}\n",
+        "models/Owner--Current/model.safetensors": "weights\n",
+        "models/Owner--Current/model.safetensors.index.json": "{\"weight_map\": {\"lm_head.weight\": \"model.safetensors\"}}\n",
+        "models/Owner--Current/mtp.safetensors": "mtp\n",
+        "models/Owner--Current/mtplx_runtime.json": "{\"arch_id\": \"qwen3_5\"}\n",
+        "models/Owner--Current/tokenizer.json": "{\"version\": \"1.0\"}\n",
+        "models/Owner--Other/.gitattributes": "*.safetensors filter=lfs diff=lfs merge=lfs -text\n",
+        "models/Owner--Other/.mtplx-source.json": "{\"engine_version\": \"3.0.0\", \"files\": {\".gitattributes\": {\"blob_id\": \"580d310c2d211aca166288a207e972ced9bb0100\", \"size\": 50}, \"config.json\": {\"blob_id\": \"32c212d82b1d092f7f0490ae00dd6a574ba2d27d\", \"size\": 26}, \"model.safetensors\": {\"blob_id\": \"05424f2a4c8a54450a2dcca24ca1f089332afa91\", \"sha256\": \"1b465fa6b6bcbc06a3199e3d2d8aec35d37494a712f888b6d5536684dd89d0f0\", \"size\": 8}, \"model.safetensors.index.json\": {\"blob_id\": \"00eea8ca6c8d60c9ef49ed39a5867e327e07fb38\", \"size\": 56}, \"mtp.safetensors\": {\"blob_id\": \"815c06672c1a028c5685a47b071373236d3e6211\", \"sha256\": \"d73e63a0f248483a7a8caee341b145ee22ae83c155eee89e13cd09b358c28bb4\", \"size\": 4}, \"mtplx_runtime.json\": {\"blob_id\": \"70613f547c8c42b6da4116190766eb1e9336306e\", \"size\": 23}, \"tokenizer.json\": {\"blob_id\": \"92bdb0aff34a95a7c00546c3d608c984294164ed\", \"size\": 19}}, \"pulled_at\": \"2026-12-01T00:00:00Z\", \"repo_id\": \"Owner/Other\", \"resolved_sha\": \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\", \"revision\": \"main\"}\n",
+        "models/Owner--Other/config.json": "{\"model_type\": \"qwen3_5\"}\n",
+        "models/Owner--Other/model.safetensors": "weights\n",
+        "models/Owner--Other/model.safetensors.index.json": "{\"weight_map\": {\"lm_head.weight\": \"model.safetensors\"}}\n",
+        "models/Owner--Other/mtp.safetensors": "mtp\n",
+        "models/Owner--Other/mtplx_runtime.json": "{\"arch_id\": \"qwen3_5\"}\n",
+        "models/Owner--Other/tokenizer.json": "{\"version\": \"1.0\"}\n"
+      },
+      "hub": {},
+      "manifest": {
+        "models": {
+          "Owner/Current": {
+            "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          },
+          "Owner/Other": {
+            "revision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          }
+        },
+        "schema": 1
+      },
+      "manifest_status": 200,
+      "symlinks": {}
+    },
+    "drafter_cache": {
+      "files": {
+        ".mtplx/models/RadixArk--Qwen4-35B-A3B-Dflash2/config.json": "{\"model_type\": \"dflash2\"}\n",
+        ".mtplx/models/RadixArk--Qwen4-35B-A3B-Dflash2/model.safetensors": "drafter\n",
+        "models/Owner--Qwen4-35B-A3B-Cached/.gitattributes": "*.safetensors filter=lfs diff=lfs merge=lfs -text\n",
+        "models/Owner--Qwen4-35B-A3B-Cached/.mtplx-source.json": "{\"engine_version\": \"3.0.0\", \"files\": {\".gitattributes\": {\"blob_id\": \"580d310c2d211aca166288a207e972ced9bb0100\", \"size\": 50}, \"config.json\": {\"blob_id\": \"acf8ad080ecf3f60e6828308ca94ad364349ccbc\", \"size\": 28}, \"model.safetensors\": {\"blob_id\": \"05424f2a4c8a54450a2dcca24ca1f089332afa91\", \"sha256\": \"1b465fa6b6bcbc06a3199e3d2d8aec35d37494a712f888b6d5536684dd89d0f0\", \"size\": 8}, \"model.safetensors.index.json\": {\"blob_id\": \"00eea8ca6c8d60c9ef49ed39a5867e327e07fb38\", \"size\": 56}, \"mtp.safetensors\": {\"blob_id\": \"815c06672c1a028c5685a47b071373236d3e6211\", \"sha256\": \"d73e63a0f248483a7a8caee341b145ee22ae83c155eee89e13cd09b358c28bb4\", \"size\": 4}, \"mtplx_runtime.json\": {\"blob_id\": \"70613f547c8c42b6da4116190766eb1e9336306e\", \"size\": 23}, \"tokenizer.json\": {\"blob_id\": \"92bdb0aff34a95a7c00546c3d608c984294164ed\", \"size\": 19}}, \"pulled_at\": \"2026-12-01T00:00:00Z\", \"repo_id\": \"Owner/Qwen4-35B-A3B-Cached\", \"resolved_sha\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"revision\": \"main\"}\n",
+        "models/Owner--Qwen4-35B-A3B-Cached/config.json": "{\"model_type\": \"qwen4_moe\"}\n",
+        "models/Owner--Qwen4-35B-A3B-Cached/model.safetensors": "weights\n",
+        "models/Owner--Qwen4-35B-A3B-Cached/model.safetensors.index.json": "{\"weight_map\": {\"lm_head.weight\": \"model.safetensors\"}}\n",
+        "models/Owner--Qwen4-35B-A3B-Cached/mtp.safetensors": "mtp\n",
+        "models/Owner--Qwen4-35B-A3B-Cached/mtplx_runtime.json": "{\"arch_id\": \"qwen3_5\"}\n",
+        "models/Owner--Qwen4-35B-A3B-Cached/tokenizer.json": "{\"version\": \"1.0\"}\n"
+      },
+      "hub": {},
+      "manifest": {
+        "models": {
+          "Owner/Qwen4-35B-A3B-Cached": {
+            "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          }
+        },
+        "schema": 1
+      },
+      "manifest_status": 200,
+      "symlinks": {}
+    },
+    "hub_fallback": {
+      "files": {
+        "models/Owner--Current/.gitattributes": "*.safetensors filter=lfs diff=lfs merge=lfs -text\n",
+        "models/Owner--Current/.mtplx-source.json": "{\"engine_version\": \"3.0.0\", \"files\": {\".gitattributes\": {\"blob_id\": \"580d310c2d211aca166288a207e972ced9bb0100\", \"size\": 50}, \"config.json\": {\"blob_id\": \"32c212d82b1d092f7f0490ae00dd6a574ba2d27d\", \"size\": 26}, \"model.safetensors\": {\"blob_id\": \"05424f2a4c8a54450a2dcca24ca1f089332afa91\", \"sha256\": \"1b465fa6b6bcbc06a3199e3d2d8aec35d37494a712f888b6d5536684dd89d0f0\", \"size\": 8}, \"model.safetensors.index.json\": {\"blob_id\": \"00eea8ca6c8d60c9ef49ed39a5867e327e07fb38\", \"size\": 56}, \"mtp.safetensors\": {\"blob_id\": \"815c06672c1a028c5685a47b071373236d3e6211\", \"sha256\": \"d73e63a0f248483a7a8caee341b145ee22ae83c155eee89e13cd09b358c28bb4\", \"size\": 4}, \"mtplx_runtime.json\": {\"blob_id\": \"70613f547c8c42b6da4116190766eb1e9336306e\", \"size\": 23}, \"tokenizer.json\": {\"blob_id\": \"92bdb0aff34a95a7c00546c3d608c984294164ed\", \"size\": 19}}, \"pulled_at\": \"2026-12-01T00:00:00Z\", \"repo_id\": \"Owner/Current\", \"resolved_sha\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"revision\": \"main\"}\n",
+        "models/Owner--Current/config.json": "{\"model_type\": \"qwen3_5\"}\n",
+        "models/Owner--Current/model.safetensors": "weights\n",
+        "models/Owner--Current/model.safetensors.index.json": "{\"weight_map\": {\"lm_head.weight\": \"model.safetensors\"}}\n",
+        "models/Owner--Current/mtp.safetensors": "mtp\n",
+        "models/Owner--Current/mtplx_runtime.json": "{\"arch_id\": \"qwen3_5\"}\n",
+        "models/Owner--Current/tokenizer.json": "{\"version\": \"1.0\"}\n",
+        "models/Owner--Gone/.gitattributes": "*.safetensors filter=lfs diff=lfs merge=lfs -text\n",
+        "models/Owner--Gone/.mtplx-source.json": "{\"engine_version\": \"3.0.0\", \"files\": {\".gitattributes\": {\"blob_id\": \"580d310c2d211aca166288a207e972ced9bb0100\", \"size\": 50}, \"config.json\": {\"blob_id\": \"32c212d82b1d092f7f0490ae00dd6a574ba2d27d\", \"size\": 26}, \"model.safetensors\": {\"blob_id\": \"05424f2a4c8a54450a2dcca24ca1f089332afa91\", \"sha256\": \"1b465fa6b6bcbc06a3199e3d2d8aec35d37494a712f888b6d5536684dd89d0f0\", \"size\": 8}, \"model.safetensors.index.json\": {\"blob_id\": \"00eea8ca6c8d60c9ef49ed39a5867e327e07fb38\", \"size\": 56}, \"mtp.safetensors\": {\"blob_id\": \"815c06672c1a028c5685a47b071373236d3e6211\", \"sha256\": \"d73e63a0f248483a7a8caee341b145ee22ae83c155eee89e13cd09b358c28bb4\", \"size\": 4}, \"mtplx_runtime.json\": {\"blob_id\": \"70613f547c8c42b6da4116190766eb1e9336306e\", \"size\": 23}, \"tokenizer.json\": {\"blob_id\": \"92bdb0aff34a95a7c00546c3d608c984294164ed\", \"size\": 19}}, \"pulled_at\": \"2026-12-01T00:00:00Z\", \"repo_id\": \"Owner/Gone\", \"resolved_sha\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"revision\": \"main\"}\n",
+        "models/Owner--Gone/config.json": "{\"model_type\": \"qwen3_5\"}\n",
+        "models/Owner--Gone/model.safetensors": "weights\n",
+        "models/Owner--Gone/model.safetensors.index.json": "{\"weight_map\": {\"lm_head.weight\": \"model.safetensors\"}}\n",
+        "models/Owner--Gone/mtp.safetensors": "mtp\n",
+        "models/Owner--Gone/mtplx_runtime.json": "{\"arch_id\": \"qwen3_5\"}\n",
+        "models/Owner--Gone/tokenizer.json": "{\"version\": \"1.0\"}\n",
+        "models/Owner--Stale/.gitattributes": "*.safetensors filter=lfs diff=lfs merge=lfs -text\n",
+        "models/Owner--Stale/.mtplx-source.json": "{\"engine_version\": \"3.0.0\", \"files\": {\".gitattributes\": {\"blob_id\": \"580d310c2d211aca166288a207e972ced9bb0100\", \"size\": 50}, \"config.json\": {\"blob_id\": \"32c212d82b1d092f7f0490ae00dd6a574ba2d27d\", \"size\": 26}, \"model.safetensors\": {\"blob_id\": \"05424f2a4c8a54450a2dcca24ca1f089332afa91\", \"sha256\": \"1b465fa6b6bcbc06a3199e3d2d8aec35d37494a712f888b6d5536684dd89d0f0\", \"size\": 8}, \"model.safetensors.index.json\": {\"blob_id\": \"00eea8ca6c8d60c9ef49ed39a5867e327e07fb38\", \"size\": 56}, \"mtp.safetensors\": {\"blob_id\": \"815c06672c1a028c5685a47b071373236d3e6211\", \"sha256\": \"d73e63a0f248483a7a8caee341b145ee22ae83c155eee89e13cd09b358c28bb4\", \"size\": 4}, \"mtplx_runtime.json\": {\"blob_id\": \"70613f547c8c42b6da4116190766eb1e9336306e\", \"size\": 23}, \"tokenizer.json\": {\"blob_id\": \"92bdb0aff34a95a7c00546c3d608c984294164ed\", \"size\": 19}}, \"pulled_at\": \"2026-12-01T00:00:00Z\", \"repo_id\": \"Owner/Stale\", \"resolved_sha\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"revision\": \"main\"}\n",
+        "models/Owner--Stale/config.json": "{\"model_type\": \"qwen3_5\"}\n",
+        "models/Owner--Stale/model.safetensors": "weights\n",
+        "models/Owner--Stale/model.safetensors.index.json": "{\"weight_map\": {\"lm_head.weight\": \"model.safetensors\"}}\n",
+        "models/Owner--Stale/mtp.safetensors": "mtp\n",
+        "models/Owner--Stale/mtplx_runtime.json": "{\"arch_id\": \"qwen3_5\"}\n",
+        "models/Owner--Stale/tokenizer.json": "{\"version\": \"1.0\"}\n",
+        "models/Owner--Untracked/.gitattributes": "*.safetensors filter=lfs diff=lfs merge=lfs -text\n",
+        "models/Owner--Untracked/config.json": "{\"model_type\": \"qwen3_5\"}\n",
+        "models/Owner--Untracked/model.safetensors": "weights\n",
+        "models/Owner--Untracked/model.safetensors.index.json": "{\"weight_map\": {\"lm_head.weight\": \"model.safetensors\"}}\n",
+        "models/Owner--Untracked/mtp.safetensors": "mtp\n",
+        "models/Owner--Untracked/mtplx_runtime.json": "{\"arch_id\": \"qwen3_5\"}\n",
+        "models/Owner--Untracked/tokenizer.json": "{\"version\": \"1.0\"}\n"
+      },
+      "hub": {
+        "Owner/Current": {
+          "main": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "revisions": {
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": [
+              {
+                "blobId": "580d310c2d211aca166288a207e972ced9bb0100",
+                "rfilename": ".gitattributes",
+                "size": 50
+              },
+              {
+                "blobId": "32c212d82b1d092f7f0490ae00dd6a574ba2d27d",
+                "rfilename": "config.json",
+                "size": 26
+              },
+              {
+                "blobId": "05424f2a4c8a54450a2dcca24ca1f089332afa91",
+                "lfs": {
+                  "pointerSize": 134,
+                  "sha256": "1b465fa6b6bcbc06a3199e3d2d8aec35d37494a712f888b6d5536684dd89d0f0",
+                  "size": 8
+                },
+                "rfilename": "model.safetensors",
+                "size": 8
+              },
+              {
+                "blobId": "00eea8ca6c8d60c9ef49ed39a5867e327e07fb38",
+                "rfilename": "model.safetensors.index.json",
+                "size": 56
+              },
+              {
+                "blobId": "815c06672c1a028c5685a47b071373236d3e6211",
+                "lfs": {
+                  "pointerSize": 134,
+                  "sha256": "d73e63a0f248483a7a8caee341b145ee22ae83c155eee89e13cd09b358c28bb4",
+                  "size": 4
+                },
+                "rfilename": "mtp.safetensors",
+                "size": 4
+              },
+              {
+                "blobId": "70613f547c8c42b6da4116190766eb1e9336306e",
+                "rfilename": "mtplx_runtime.json",
+                "size": 23
+              },
+              {
+                "blobId": "92bdb0aff34a95a7c00546c3d608c984294164ed",
+                "rfilename": "tokenizer.json",
+                "size": 19
+              }
+            ]
+          }
+        },
+        "Owner/Stale": {
+          "main": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "revisions": {
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": [
+              {
+                "blobId": "580d310c2d211aca166288a207e972ced9bb0100",
+                "rfilename": ".gitattributes",
+                "size": 50
+              },
+              {
+                "blobId": "32c212d82b1d092f7f0490ae00dd6a574ba2d27d",
+                "rfilename": "config.json",
+                "size": 26
+              },
+              {
+                "blobId": "05424f2a4c8a54450a2dcca24ca1f089332afa91",
+                "lfs": {
+                  "pointerSize": 134,
+                  "sha256": "1b465fa6b6bcbc06a3199e3d2d8aec35d37494a712f888b6d5536684dd89d0f0",
+                  "size": 8
+                },
+                "rfilename": "model.safetensors",
+                "size": 8
+              },
+              {
+                "blobId": "00eea8ca6c8d60c9ef49ed39a5867e327e07fb38",
+                "rfilename": "model.safetensors.index.json",
+                "size": 56
+              },
+              {
+                "blobId": "815c06672c1a028c5685a47b071373236d3e6211",
+                "lfs": {
+                  "pointerSize": 134,
+                  "sha256": "d73e63a0f248483a7a8caee341b145ee22ae83c155eee89e13cd09b358c28bb4",
+                  "size": 4
+                },
+                "rfilename": "mtp.safetensors",
+                "size": 4
+              },
+              {
+                "blobId": "70613f547c8c42b6da4116190766eb1e9336306e",
+                "rfilename": "mtplx_runtime.json",
+                "size": 23
+              },
+              {
+                "blobId": "92bdb0aff34a95a7c00546c3d608c984294164ed",
+                "rfilename": "tokenizer.json",
+                "size": 19
+              }
+            ],
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb": [
+              {
+                "blobId": "580d310c2d211aca166288a207e972ced9bb0100",
+                "rfilename": ".gitattributes",
+                "size": 50
+              },
+              {
+                "blobId": "32c212d82b1d092f7f0490ae00dd6a574ba2d27d",
+                "rfilename": "config.json",
+                "size": 26
+              },
+              {
+                "blobId": "d88d90f2a6922850979056616469ff15c3aab7dc",
+                "rfilename": "generation_config.json",
+                "size": 21
+              },
+              {
+                "blobId": "b437ccf9db2dca921ff7863e04c34b9629e3fd99",
+                "lfs": {
+                  "pointerSize": 134,
+                  "sha256": "1b6249c6ae300e3b78ae47b73ee855f4d6d229d70fe056774a0e96f3964d5f76",
+                  "size": 11
+                },
+                "rfilename": "model.safetensors",
+                "size": 11
+              },
+              {
+                "blobId": "00eea8ca6c8d60c9ef49ed39a5867e327e07fb38",
+                "rfilename": "model.safetensors.index.json",
+                "size": 56
+              },
+              {
+                "blobId": "c5dae0e013ddc0727e2b374fff33176faabd9e7e",
+                "lfs": {
+                  "pointerSize": 134,
+                  "sha256": "afbfc7111b1f3f0161867c47c1a905e8a29dd50b8d8823e99aea930153acff68",
+                  "size": 7
+                },
+                "rfilename": "mtp.safetensors",
+                "size": 7
+              },
+              {
+                "blobId": "70613f547c8c42b6da4116190766eb1e9336306e",
+                "rfilename": "mtplx_runtime.json",
+                "size": 23
+              },
+              {
+                "blobId": "92bdb0aff34a95a7c00546c3d608c984294164ed",
+                "rfilename": "tokenizer.json",
+                "size": 19
+              }
+            ]
+          }
+        },
+        "Owner/Untracked": {
+          "main": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "revisions": {
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb": [
+              {
+                "blobId": "580d310c2d211aca166288a207e972ced9bb0100",
+                "rfilename": ".gitattributes",
+                "size": 50
+              },
+              {
+                "blobId": "32c212d82b1d092f7f0490ae00dd6a574ba2d27d",
+                "rfilename": "config.json",
+                "size": 26
+              },
+              {
+                "blobId": "d88d90f2a6922850979056616469ff15c3aab7dc",
+                "rfilename": "generation_config.json",
+                "size": 21
+              },
+              {
+                "blobId": "b437ccf9db2dca921ff7863e04c34b9629e3fd99",
+                "lfs": {
+                  "pointerSize": 134,
+                  "sha256": "1b6249c6ae300e3b78ae47b73ee855f4d6d229d70fe056774a0e96f3964d5f76",
+                  "size": 11
+                },
+                "rfilename": "model.safetensors",
+                "size": 11
+              },
+              {
+                "blobId": "00eea8ca6c8d60c9ef49ed39a5867e327e07fb38",
+                "rfilename": "model.safetensors.index.json",
+                "size": 56
+              },
+              {
+                "blobId": "c5dae0e013ddc0727e2b374fff33176faabd9e7e",
+                "lfs": {
+                  "pointerSize": 134,
+                  "sha256": "afbfc7111b1f3f0161867c47c1a905e8a29dd50b8d8823e99aea930153acff68",
+                  "size": 7
+                },
+                "rfilename": "mtp.safetensors",
+                "size": 7
+              },
+              {
+                "blobId": "70613f547c8c42b6da4116190766eb1e9336306e",
+                "rfilename": "mtplx_runtime.json",
+                "size": 23
+              },
+              {
+                "blobId": "92bdb0aff34a95a7c00546c3d608c984294164ed",
+                "rfilename": "tokenizer.json",
+                "size": 19
+              }
+            ]
+          }
+        }
+      },
+      "manifest": null,
+      "manifest_status": 503,
+      "symlinks": {}
+    },
+    "mixed": {
+      "files": {
+        "models/.hidden--Pack/.gitattributes": "*.safetensors filter=lfs diff=lfs merge=lfs -text\n",
+        "models/.hidden--Pack/config.json": "{\"model_type\": \"qwen3_5\"}\n",
+        "models/.hidden--Pack/model.safetensors": "weights\n",
+        "models/.hidden--Pack/model.safetensors.index.json": "{\"weight_map\": {\"lm_head.weight\": \"model.safetensors\"}}\n",
+        "models/.hidden--Pack/mtp.safetensors": "mtp\n",
+        "models/.hidden--Pack/mtplx_runtime.json": "{\"arch_id\": \"qwen3_5\"}\n",
+        "models/.hidden--Pack/tokenizer.json": "{\"version\": \"1.0\"}\n",
+        "models/Owner--Broken/.gitattributes": "*.safetensors filter=lfs diff=lfs merge=lfs -text\n",
+        "models/Owner--Broken/.mtplx-source.json": "{\"engine_version\": \"3.0.0\", \"files\": {\".gitattributes\": {\"blob_id\": \"580d310c2d211aca166288a207e972ced9bb0100\", \"size\": 50}, \"config.json\": {\"blob_id\": \"32c212d82b1d092f7f0490ae00dd6a574ba2d27d\", \"size\": 26}, \"model.safetensors\": {\"blob_id\": \"05424f2a4c8a54450a2dcca24ca1f089332afa91\", \"sha256\": \"1b465fa6b6bcbc06a3199e3d2d8aec35d37494a712f888b6d5536684dd89d0f0\", \"size\": 8}, \"model.safetensors.index.json\": {\"blob_id\": \"00eea8ca6c8d60c9ef49ed39a5867e327e07fb38\", \"size\": 56}, \"mtp.safetensors\": {\"blob_id\": \"815c06672c1a028c5685a47b071373236d3e6211\", \"sha256\": \"d73e63a0f248483a7a8caee341b145ee22ae83c155eee89e13cd09b358c28bb4\", \"size\": 4}, \"mtplx_runtime.json\": {\"blob_id\": \"70613f547c8c42b6da4116190766eb1e9336306e\", \"size\": 23}, \"tokenizer.json\": {\"blob_id\": \"92bdb0aff34a95a7c00546c3d608c984294164ed\", \"size\": 19}}, \"pulled_at\": \"2026-12-01T00:00:00Z\", \"repo_id\": \"Owner/Broken\", \"resolved_sha\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"revision\": \"main\"}\n",
+        "models/Owner--Broken/config.json": "{\"model_type\": \"qwen3_5\"}\n",
+        "models/Owner--Broken/model.safetensors.index.json": "{\"weight_map\": {\"lm_head.weight\": \"model.safetensors\"}}\n",
+        "models/Owner--Broken/mtp.safetensors": "mtp\n",
+        "models/Owner--Broken/mtplx_runtime.json": "{\"arch_id\": \"qwen3_5\"}\n",
+        "models/Owner--Broken/tokenizer.json": "{\"version\": \"1.0\", \"longer\": true}\n",
+        "models/Owner--Current/.gitattributes": "*.safetensors filter=lfs diff=lfs merge=lfs -text\n",
+        "models/Owner--Current/.mtplx-source.json": "{\"engine_version\": \"3.0.0\", \"files\": {\".gitattributes\": {\"blob_id\": \"580d310c2d211aca166288a207e972ced9bb0100\", \"size\": 50}, \"config.json\": {\"blob_id\": \"32c212d82b1d092f7f0490ae00dd6a574ba2d27d\", \"size\": 26}, \"model.safetensors\": {\"blob_id\": \"05424f2a4c8a54450a2dcca24ca1f089332afa91\", \"sha256\": \"1b465fa6b6bcbc06a3199e3d2d8aec35d37494a712f888b6d5536684dd89d0f0\", \"size\": 8}, \"model.safetensors.index.json\": {\"blob_id\": \"00eea8ca6c8d60c9ef49ed39a5867e327e07fb38\", \"size\": 56}, \"mtp.safetensors\": {\"blob_id\": \"815c06672c1a028c5685a47b071373236d3e6211\", \"sha256\": \"d73e63a0f248483a7a8caee341b145ee22ae83c155eee89e13cd09b358c28bb4\", \"size\": 4}, \"mtplx_runtime.json\": {\"blob_id\": \"70613f547c8c42b6da4116190766eb1e9336306e\", \"size\": 23}, \"tokenizer.json\": {\"blob_id\": \"92bdb0aff34a95a7c00546c3d608c984294164ed\", \"size\": 19}}, \"pulled_at\": \"2026-12-01T00:00:00Z\", \"repo_id\": \"Owner/Current\", \"resolved_sha\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"revision\": \"main\"}\n",
+        "models/Owner--Current/config.json": "{\"model_type\": \"qwen3_5\"}\n",
+        "models/Owner--Current/model.safetensors": "weights\n",
+        "models/Owner--Current/model.safetensors.index.json": "{\"weight_map\": {\"lm_head.weight\": \"model.safetensors\"}}\n",
+        "models/Owner--Current/mtp.safetensors": "mtp\n",
+        "models/Owner--Current/mtplx_runtime.json": "{\"arch_id\": \"qwen3_5\"}\n",
+        "models/Owner--Current/tokenizer.json": "{\"version\": \"1.0\"}\n",
+        "models/Owner--Future/.gitattributes": "*.safetensors filter=lfs diff=lfs merge=lfs -text\n",
+        "models/Owner--Future/.mtplx-source.json": "{\"engine_version\": \"3.0.0\", \"files\": {\".gitattributes\": {\"blob_id\": \"580d310c2d211aca166288a207e972ced9bb0100\", \"size\": 50}, \"config.json\": {\"blob_id\": \"32c212d82b1d092f7f0490ae00dd6a574ba2d27d\", \"size\": 26}, \"model.safetensors\": {\"blob_id\": \"05424f2a4c8a54450a2dcca24ca1f089332afa91\", \"sha256\": \"1b465fa6b6bcbc06a3199e3d2d8aec35d37494a712f888b6d5536684dd89d0f0\", \"size\": 8}, \"model.safetensors.index.json\": {\"blob_id\": \"00eea8ca6c8d60c9ef49ed39a5867e327e07fb38\", \"size\": 56}, \"mtp.safetensors\": {\"blob_id\": \"815c06672c1a028c5685a47b071373236d3e6211\", \"sha256\": \"d73e63a0f248483a7a8caee341b145ee22ae83c155eee89e13cd09b358c28bb4\", \"size\": 4}, \"mtplx_runtime.json\": {\"blob_id\": \"70613f547c8c42b6da4116190766eb1e9336306e\", \"size\": 23}, \"tokenizer.json\": {\"blob_id\": \"92bdb0aff34a95a7c00546c3d608c984294164ed\", \"size\": 19}}, \"pulled_at\": \"2026-12-01T00:00:00Z\", \"repo_id\": \"Owner/Future\", \"resolved_sha\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"revision\": \"main\"}\n",
+        "models/Owner--Future/config.json": "{\"model_type\": \"qwen3_5\"}\n",
+        "models/Owner--Future/model.safetensors": "weights\n",
+        "models/Owner--Future/model.safetensors.index.json": "{\"weight_map\": {\"lm_head.weight\": \"model.safetensors\"}}\n",
+        "models/Owner--Future/mtp.safetensors": "mtp\n",
+        "models/Owner--Future/mtplx_runtime.json": "{\"arch_id\": \"qwen3_5\"}\n",
+        "models/Owner--Future/tokenizer.json": "{\"version\": \"1.0\"}\n",
+        "models/Owner--Inkling-2-Mini-Test/.gitattributes": "*.safetensors filter=lfs diff=lfs merge=lfs -text\n",
+        "models/Owner--Inkling-2-Mini-Test/.mtplx-source.json": "{\"engine_version\": \"3.0.0\", \"files\": {\".gitattributes\": {\"blob_id\": \"580d310c2d211aca166288a207e972ced9bb0100\", \"size\": 50}, \"config.json\": {\"blob_id\": \"bc6ed990753cfdb19e7d729c03bf88076f5fabc9\", \"size\": 32}, \"model.safetensors\": {\"blob_id\": \"05424f2a4c8a54450a2dcca24ca1f089332afa91\", \"sha256\": \"1b465fa6b6bcbc06a3199e3d2d8aec35d37494a712f888b6d5536684dd89d0f0\", \"size\": 8}, \"model.safetensors.index.json\": {\"blob_id\": \"00eea8ca6c8d60c9ef49ed39a5867e327e07fb38\", \"size\": 56}, \"mtp.safetensors\": {\"blob_id\": \"815c06672c1a028c5685a47b071373236d3e6211\", \"sha256\": \"d73e63a0f248483a7a8caee341b145ee22ae83c155eee89e13cd09b358c28bb4\", \"size\": 4}, \"mtplx_runtime.json\": {\"blob_id\": \"70613f547c8c42b6da4116190766eb1e9336306e\", \"size\": 23}, \"tokenizer.json\": {\"blob_id\": \"92bdb0aff34a95a7c00546c3d608c984294164ed\", \"size\": 19}}, \"pulled_at\": \"2026-12-01T00:00:00Z\", \"repo_id\": \"Owner/Inkling-2-Mini-Test\", \"resolved_sha\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"revision\": \"main\"}\n",
+        "models/Owner--Inkling-2-Mini-Test/config.json": "{\"model_type\": \"inkling2_loop\"}\n",
+        "models/Owner--Inkling-2-Mini-Test/drafter/config.json": "{\"model_type\": \"dflash2\"}\n",
+        "models/Owner--Inkling-2-Mini-Test/drafter/model.safetensors": "drafter\n",
+        "models/Owner--Inkling-2-Mini-Test/model.safetensors": "weights\n",
+        "models/Owner--Inkling-2-Mini-Test/model.safetensors.index.json": "{\"weight_map\": {\"lm_head.weight\": \"model.safetensors\"}}\n",
+        "models/Owner--Inkling-2-Mini-Test/mtp.safetensors": "mtp\n",
+        "models/Owner--Inkling-2-Mini-Test/mtplx_runtime.json": "{\"arch_id\": \"qwen3_5\"}\n",
+        "models/Owner--Inkling-2-Mini-Test/tokenizer.json": "{\"version\": \"1.0\"}\n",
+        "models/Owner--Legacy/.gitattributes": "*.safetensors filter=lfs diff=lfs merge=lfs -text\n",
+        "models/Owner--Legacy/config.json": "{\"model_type\": \"qwen3_5\"}\n",
+        "models/Owner--Legacy/model.safetensors": "weights\n",
+        "models/Owner--Legacy/model.safetensors.index.json": "{\"weight_map\": {\"lm_head.weight\": \"model.safetensors\"}}\n",
+        "models/Owner--Legacy/mtp.safetensors": "mtp\n",
+        "models/Owner--Legacy/mtplx_runtime.json": "{\"arch_id\": \"qwen3_5\"}\n",
+        "models/Owner--Legacy/tokenizer.json": "{\"version\": \"1.0\"}\n",
+        "models/Owner--OldRust/.gitattributes": "*.safetensors filter=lfs diff=lfs merge=lfs -text\n",
+        "models/Owner--OldRust/.mtplx-source.json": "{\"files\":{\"config.json\":\"26\",\"model.safetensors\":\"1b465fa6b6bcbc06a3199e3d2d8aec35d37494a712f888b6d5536684dd89d0f0\"},\"repo_id\":\"Owner/OldRust\",\"revision\":\"main\"}\n",
+        "models/Owner--OldRust/config.json": "{\"model_type\": \"qwen3_5\"}\n",
+        "models/Owner--OldRust/model.safetensors": "weights\n",
+        "models/Owner--OldRust/model.safetensors.index.json": "{\"weight_map\": {\"lm_head.weight\": \"model.safetensors\"}}\n",
+        "models/Owner--OldRust/mtp.safetensors": "mtp\n",
+        "models/Owner--OldRust/mtplx_runtime.json": "{\"arch_id\": \"qwen3_5\"}\n",
+        "models/Owner--OldRust/tokenizer.json": "{\"version\": \"1.0\"}\n",
+        "models/Owner--Qwen4-35B-A3B-Half/.gitattributes": "*.safetensors filter=lfs diff=lfs merge=lfs -text\n",
+        "models/Owner--Qwen4-35B-A3B-Half/block_drafter/config.json": "{\"model_type\": \"dflash2\"}\n",
+        "models/Owner--Qwen4-35B-A3B-Half/config.json": "{\"model_type\": \"qwen4_moe\"}\n",
+        "models/Owner--Qwen4-35B-A3B-Half/model.safetensors": "weights\n",
+        "models/Owner--Qwen4-35B-A3B-Half/model.safetensors.index.json": "{\"weight_map\": {\"lm_head.weight\": \"model.safetensors\"}}\n",
+        "models/Owner--Qwen4-35B-A3B-Half/mtp.safetensors": "mtp\n",
+        "models/Owner--Qwen4-35B-A3B-Half/mtplx_runtime.json": "{\"arch_id\": \"qwen3_5\"}\n",
+        "models/Owner--Qwen4-35B-A3B-Half/tokenizer.json": "{\"version\": \"1.0\"}\n",
+        "models/Owner--Shardless/.gitattributes": "*.safetensors filter=lfs diff=lfs merge=lfs -text\n",
+        "models/Owner--Shardless/.mtplx-source.json": "{\"engine_version\": \"3.0.0\", \"files\": {\".gitattributes\": {\"blob_id\": \"580d310c2d211aca166288a207e972ced9bb0100\", \"size\": 50}, \"config.json\": {\"blob_id\": \"32c212d82b1d092f7f0490ae00dd6a574ba2d27d\", \"size\": 26}, \"model.safetensors\": {\"blob_id\": \"05424f2a4c8a54450a2dcca24ca1f089332afa91\", \"sha256\": \"1b465fa6b6bcbc06a3199e3d2d8aec35d37494a712f888b6d5536684dd89d0f0\", \"size\": 8}, \"model.safetensors.index.json\": {\"blob_id\": \"bef43227f2ea4f593f9afa0c1990a2100173c3cf\", \"size\": 75}, \"mtp.safetensors\": {\"blob_id\": \"815c06672c1a028c5685a47b071373236d3e6211\", \"sha256\": \"d73e63a0f248483a7a8caee341b145ee22ae83c155eee89e13cd09b358c28bb4\", \"size\": 4}, \"mtplx_runtime.json\": {\"blob_id\": \"70613f547c8c42b6da4116190766eb1e9336306e\", \"size\": 23}, \"tokenizer.json\": {\"blob_id\": \"92bdb0aff34a95a7c00546c3d608c984294164ed\", \"size\": 19}}, \"pulled_at\": \"2026-12-01T00:00:00Z\", \"repo_id\": \"Owner/Shardless\", \"resolved_sha\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"revision\": \"main\"}\n",
+        "models/Owner--Shardless/config.json": "{\"model_type\": \"qwen3_5\"}\n",
+        "models/Owner--Shardless/model.safetensors": "weights\n",
+        "models/Owner--Shardless/model.safetensors.index.json": "{\"weight_map\": {\"a\": \"model.safetensors\", \"b\": \"model-00002.safetensors\"}}\n",
+        "models/Owner--Shardless/mtp.safetensors": "mtp\n",
+        "models/Owner--Shardless/mtplx_runtime.json": "{\"arch_id\": \"qwen3_5\"}\n",
+        "models/Owner--Shardless/tokenizer.json": "{\"version\": \"1.0\"}\n",
+        "models/Owner--Stale/.gitattributes": "*.safetensors filter=lfs diff=lfs merge=lfs -text\n",
+        "models/Owner--Stale/.mtplx-source.json": "{\"engine_version\": \"3.0.0\", \"files\": {\".gitattributes\": {\"blob_id\": \"580d310c2d211aca166288a207e972ced9bb0100\", \"size\": 50}, \"config.json\": {\"blob_id\": \"32c212d82b1d092f7f0490ae00dd6a574ba2d27d\", \"size\": 26}, \"model.safetensors\": {\"blob_id\": \"05424f2a4c8a54450a2dcca24ca1f089332afa91\", \"sha256\": \"1b465fa6b6bcbc06a3199e3d2d8aec35d37494a712f888b6d5536684dd89d0f0\", \"size\": 8}, \"model.safetensors.index.json\": {\"blob_id\": \"00eea8ca6c8d60c9ef49ed39a5867e327e07fb38\", \"size\": 56}, \"mtp.safetensors\": {\"blob_id\": \"815c06672c1a028c5685a47b071373236d3e6211\", \"sha256\": \"d73e63a0f248483a7a8caee341b145ee22ae83c155eee89e13cd09b358c28bb4\", \"size\": 4}, \"mtplx_runtime.json\": {\"blob_id\": \"70613f547c8c42b6da4116190766eb1e9336306e\", \"size\": 23}, \"tokenizer.json\": {\"blob_id\": \"92bdb0aff34a95a7c00546c3d608c984294164ed\", \"size\": 19}}, \"pulled_at\": \"2026-12-01T00:00:00Z\", \"repo_id\": \"Owner/Stale\", \"resolved_sha\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"revision\": \"main\"}\n",
+        "models/Owner--Stale/config.json": "{\"model_type\": \"qwen3_5\"}\n",
+        "models/Owner--Stale/model.safetensors": "weights\n",
+        "models/Owner--Stale/model.safetensors.index.json": "{\"weight_map\": {\"lm_head.weight\": \"model.safetensors\"}}\n",
+        "models/Owner--Stale/mtp.safetensors": "mtp\n",
+        "models/Owner--Stale/mtplx_runtime.json": "{\"arch_id\": \"qwen3_5\"}\n",
+        "models/Owner--Stale/tokenizer.json": "{\"version\": \"1.0\"}\n",
+        "models/Owner--Untracked/.gitattributes": "*.safetensors filter=lfs diff=lfs merge=lfs -text\n",
+        "models/Owner--Untracked/config.json": "{\"model_type\": \"qwen3_5\"}\n",
+        "models/Owner--Untracked/model.safetensors": "weights\n",
+        "models/Owner--Untracked/model.safetensors.index.json": "{\"weight_map\": {\"lm_head.weight\": \"model.safetensors\"}}\n",
+        "models/Owner--Untracked/mtp.safetensors": "mtp\n",
+        "models/Owner--Untracked/mtplx_runtime.json": "{\"arch_id\": \"qwen3_5\"}\n",
+        "models/Owner--Untracked/tokenizer.json": "{\"version\": \"1.0\"}\n",
+        "models/Qwen3.5-4B-MTPLX-Optimized-Speed/.gitattributes": "*.safetensors filter=lfs diff=lfs merge=lfs -text\n",
+        "models/Qwen3.5-4B-MTPLX-Optimized-Speed/config.json": "{\"model_type\": \"qwen3_5\"}\n",
+        "models/Qwen3.5-4B-MTPLX-Optimized-Speed/model.safetensors": "weights\n",
+        "models/Qwen3.5-4B-MTPLX-Optimized-Speed/model.safetensors.index.json": "{\"weight_map\": {\"lm_head.weight\": \"model.safetensors\"}}\n",
+        "models/Qwen3.5-4B-MTPLX-Optimized-Speed/mtp.safetensors": "mtp\n",
+        "models/Qwen3.5-4B-MTPLX-Optimized-Speed/mtplx_runtime.json": "{\"arch_id\": \"qwen3_5\"}\n",
+        "models/Qwen3.5-4B-MTPLX-Optimized-Speed/tokenizer.json": "{\"version\": \"1.0\"}\n",
+        "models/RadixArk--Qwen4-35B-A3B-Test/.gitattributes": "*.safetensors filter=lfs diff=lfs merge=lfs -text\n",
+        "models/RadixArk--Qwen4-35B-A3B-Test/.mtplx-source.json": "{\"engine_version\": \"3.0.0\", \"files\": {\".gitattributes\": {\"blob_id\": \"580d310c2d211aca166288a207e972ced9bb0100\", \"size\": 50}, \"config.json\": {\"blob_id\": \"acf8ad080ecf3f60e6828308ca94ad364349ccbc\", \"size\": 28}, \"model.safetensors\": {\"blob_id\": \"05424f2a4c8a54450a2dcca24ca1f089332afa91\", \"sha256\": \"1b465fa6b6bcbc06a3199e3d2d8aec35d37494a712f888b6d5536684dd89d0f0\", \"size\": 8}, \"model.safetensors.index.json\": {\"blob_id\": \"00eea8ca6c8d60c9ef49ed39a5867e327e07fb38\", \"size\": 56}, \"mtp.safetensors\": {\"blob_id\": \"815c06672c1a028c5685a47b071373236d3e6211\", \"sha256\": \"d73e63a0f248483a7a8caee341b145ee22ae83c155eee89e13cd09b358c28bb4\", \"size\": 4}, \"mtplx_runtime.json\": {\"blob_id\": \"70613f547c8c42b6da4116190766eb1e9336306e\", \"size\": 23}, \"tokenizer.json\": {\"blob_id\": \"92bdb0aff34a95a7c00546c3d608c984294164ed\", \"size\": 19}}, \"pulled_at\": \"2026-12-01T00:00:00Z\", \"repo_id\": \"RadixArk/Qwen4-35B-A3B-Test\", \"resolved_sha\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"revision\": \"main\"}\n",
+        "models/RadixArk--Qwen4-35B-A3B-Test/config.json": "{\"model_type\": \"qwen4_moe\"}\n",
+        "models/RadixArk--Qwen4-35B-A3B-Test/model.safetensors": "weights\n",
+        "models/RadixArk--Qwen4-35B-A3B-Test/model.safetensors.index.json": "{\"weight_map\": {\"lm_head.weight\": \"model.safetensors\"}}\n",
+        "models/RadixArk--Qwen4-35B-A3B-Test/mtp.safetensors": "mtp\n",
+        "models/RadixArk--Qwen4-35B-A3B-Test/mtplx_runtime.json": "{\"arch_id\": \"qwen3_5\"}\n",
+        "models/RadixArk--Qwen4-35B-A3B-Test/tokenizer.json": "{\"version\": \"1.0\"}\n",
+        "models/a--b--c/.gitattributes": "*.safetensors filter=lfs diff=lfs merge=lfs -text\n",
+        "models/a--b--c/config.json": "{\"model_type\": \"qwen3_5\"}\n",
+        "models/a--b--c/model.safetensors": "weights\n",
+        "models/a--b--c/model.safetensors.index.json": "{\"weight_map\": {\"lm_head.weight\": \"model.safetensors\"}}\n",
+        "models/a--b--c/mtp.safetensors": "mtp\n",
+        "models/a--b--c/mtplx_runtime.json": "{\"arch_id\": \"qwen3_5\"}\n",
+        "models/a--b--c/tokenizer.json": "{\"version\": \"1.0\"}\n",
+        "models/notes.txt": "not a pack\n"
+      },
+      "hub": {
+        "Owner/Legacy": {
+          "main": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "revisions": {
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb": [
+              {
+                "blobId": "580d310c2d211aca166288a207e972ced9bb0100",
+                "rfilename": ".gitattributes",
+                "size": 50
+              },
+              {
+                "blobId": "32c212d82b1d092f7f0490ae00dd6a574ba2d27d",
+                "rfilename": "config.json",
+                "size": 26
+              },
+              {
+                "blobId": "d88d90f2a6922850979056616469ff15c3aab7dc",
+                "rfilename": "generation_config.json",
+                "size": 21
+              },
+              {
+                "blobId": "b437ccf9db2dca921ff7863e04c34b9629e3fd99",
+                "lfs": {
+                  "pointerSize": 134,
+                  "sha256": "1b6249c6ae300e3b78ae47b73ee855f4d6d229d70fe056774a0e96f3964d5f76",
+                  "size": 11
+                },
+                "rfilename": "model.safetensors",
+                "size": 11
+              },
+              {
+                "blobId": "00eea8ca6c8d60c9ef49ed39a5867e327e07fb38",
+                "rfilename": "model.safetensors.index.json",
+                "size": 56
+              },
+              {
+                "blobId": "c5dae0e013ddc0727e2b374fff33176faabd9e7e",
+                "lfs": {
+                  "pointerSize": 134,
+                  "sha256": "afbfc7111b1f3f0161867c47c1a905e8a29dd50b8d8823e99aea930153acff68",
+                  "size": 7
+                },
+                "rfilename": "mtp.safetensors",
+                "size": 7
+              },
+              {
+                "blobId": "70613f547c8c42b6da4116190766eb1e9336306e",
+                "rfilename": "mtplx_runtime.json",
+                "size": 23
+              },
+              {
+                "blobId": "92bdb0aff34a95a7c00546c3d608c984294164ed",
+                "rfilename": "tokenizer.json",
+                "size": 19
+              }
+            ]
+          }
+        },
+        "Owner/Shardless": {
+          "main": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "revisions": {
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": [
+              {
+                "blobId": "580d310c2d211aca166288a207e972ced9bb0100",
+                "rfilename": ".gitattributes",
+                "size": 50
+              },
+              {
+                "blobId": "32c212d82b1d092f7f0490ae00dd6a574ba2d27d",
+                "rfilename": "config.json",
+                "size": 26
+              },
+              {
+                "blobId": "7b2972a6c9de598002c72a54e6877e47352a1330",
+                "rfilename": "model-00002.safetensors",
+                "size": 10
+              },
+              {
+                "blobId": "05424f2a4c8a54450a2dcca24ca1f089332afa91",
+                "lfs": {
+                  "pointerSize": 134,
+                  "sha256": "1b465fa6b6bcbc06a3199e3d2d8aec35d37494a712f888b6d5536684dd89d0f0",
+                  "size": 8
+                },
+                "rfilename": "model.safetensors",
+                "size": 8
+              },
+              {
+                "blobId": "bef43227f2ea4f593f9afa0c1990a2100173c3cf",
+                "rfilename": "model.safetensors.index.json",
+                "size": 75
+              },
+              {
+                "blobId": "815c06672c1a028c5685a47b071373236d3e6211",
+                "lfs": {
+                  "pointerSize": 134,
+                  "sha256": "d73e63a0f248483a7a8caee341b145ee22ae83c155eee89e13cd09b358c28bb4",
+                  "size": 4
+                },
+                "rfilename": "mtp.safetensors",
+                "size": 4
+              },
+              {
+                "blobId": "70613f547c8c42b6da4116190766eb1e9336306e",
+                "rfilename": "mtplx_runtime.json",
+                "size": 23
+              },
+              {
+                "blobId": "92bdb0aff34a95a7c00546c3d608c984294164ed",
+                "rfilename": "tokenizer.json",
+                "size": 19
+              }
+            ]
+          }
+        },
+        "Owner/Stale": {
+          "main": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "revisions": {
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": [
+              {
+                "blobId": "580d310c2d211aca166288a207e972ced9bb0100",
+                "rfilename": ".gitattributes",
+                "size": 50
+              },
+              {
+                "blobId": "32c212d82b1d092f7f0490ae00dd6a574ba2d27d",
+                "rfilename": "config.json",
+                "size": 26
+              },
+              {
+                "blobId": "05424f2a4c8a54450a2dcca24ca1f089332afa91",
+                "lfs": {
+                  "pointerSize": 134,
+                  "sha256": "1b465fa6b6bcbc06a3199e3d2d8aec35d37494a712f888b6d5536684dd89d0f0",
+                  "size": 8
+                },
+                "rfilename": "model.safetensors",
+                "size": 8
+              },
+              {
+                "blobId": "00eea8ca6c8d60c9ef49ed39a5867e327e07fb38",
+                "rfilename": "model.safetensors.index.json",
+                "size": 56
+              },
+              {
+                "blobId": "815c06672c1a028c5685a47b071373236d3e6211",
+                "lfs": {
+                  "pointerSize": 134,
+                  "sha256": "d73e63a0f248483a7a8caee341b145ee22ae83c155eee89e13cd09b358c28bb4",
+                  "size": 4
+                },
+                "rfilename": "mtp.safetensors",
+                "size": 4
+              },
+              {
+                "blobId": "70613f547c8c42b6da4116190766eb1e9336306e",
+                "rfilename": "mtplx_runtime.json",
+                "size": 23
+              },
+              {
+                "blobId": "92bdb0aff34a95a7c00546c3d608c984294164ed",
+                "rfilename": "tokenizer.json",
+                "size": 19
+              }
+            ],
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb": [
+              {
+                "blobId": "580d310c2d211aca166288a207e972ced9bb0100",
+                "rfilename": ".gitattributes",
+                "size": 50
+              },
+              {
+                "blobId": "32c212d82b1d092f7f0490ae00dd6a574ba2d27d",
+                "rfilename": "config.json",
+                "size": 26
+              },
+              {
+                "blobId": "d88d90f2a6922850979056616469ff15c3aab7dc",
+                "rfilename": "generation_config.json",
+                "size": 21
+              },
+              {
+                "blobId": "b437ccf9db2dca921ff7863e04c34b9629e3fd99",
+                "lfs": {
+                  "pointerSize": 134,
+                  "sha256": "1b6249c6ae300e3b78ae47b73ee855f4d6d229d70fe056774a0e96f3964d5f76",
+                  "size": 11
+                },
+                "rfilename": "model.safetensors",
+                "size": 11
+              },
+              {
+                "blobId": "00eea8ca6c8d60c9ef49ed39a5867e327e07fb38",
+                "rfilename": "model.safetensors.index.json",
+                "size": 56
+              },
+              {
+                "blobId": "c5dae0e013ddc0727e2b374fff33176faabd9e7e",
+                "lfs": {
+                  "pointerSize": 134,
+                  "sha256": "afbfc7111b1f3f0161867c47c1a905e8a29dd50b8d8823e99aea930153acff68",
+                  "size": 7
+                },
+                "rfilename": "mtp.safetensors",
+                "size": 7
+              },
+              {
+                "blobId": "70613f547c8c42b6da4116190766eb1e9336306e",
+                "rfilename": "mtplx_runtime.json",
+                "size": 23
+              },
+              {
+                "blobId": "92bdb0aff34a95a7c00546c3d608c984294164ed",
+                "rfilename": "tokenizer.json",
+                "size": 19
+              }
+            ]
+          }
+        }
+      },
+      "manifest": {
+        "models": {
+          "Owner/Broken": {
+            "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          },
+          "Owner/Future": {
+            "min_engine_version": "9.1.0",
+            "note": "needs a newer loader",
+            "revision": "cccccccccccccccccccccccccccccccccccccccc"
+          },
+          "Owner/Inkling-2-Mini-Test": {
+            "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          },
+          "Owner/Legacy": {
+            "revision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          },
+          "Owner/NotCached": {
+            "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          },
+          "Owner/OldRust": {
+            "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          },
+          "Owner/Shardless": {
+            "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          },
+          "Owner/Stale": {
+            "revision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          },
+          "RadixArk/Qwen4-35B-A3B-Test": {
+            "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          },
+          "Youssofal/Qwen3.5-4B-MTPLX-Optimized-Speed": {
+            "min_engine_version": "3.0",
+            "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          },
+          "owner/current": {
+            "note": "Caf\u00e9 re-published \u2615",
+            "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          }
+        },
+        "schema": 1
+      },
+      "manifest_status": 200,
+      "symlinks": {
+        "models/Linked--Pack": "Owner--Current"
+      }
+    },
+    "none": {
+      "files": {},
+      "hub": {},
+      "manifest": {
+        "models": {},
+        "schema": 1
+      },
+      "manifest_status": 200,
+      "symlinks": {}
+    },
+    "search_root": {
+      "files": {
+        "extra/Owner--Stale/.gitattributes": "*.safetensors filter=lfs diff=lfs merge=lfs -text\n",
+        "extra/Owner--Stale/.mtplx-source.json": "{\"engine_version\": \"3.0.0\", \"files\": {\".gitattributes\": {\"blob_id\": \"580d310c2d211aca166288a207e972ced9bb0100\", \"size\": 50}, \"config.json\": {\"blob_id\": \"32c212d82b1d092f7f0490ae00dd6a574ba2d27d\", \"size\": 26}, \"model.safetensors\": {\"blob_id\": \"05424f2a4c8a54450a2dcca24ca1f089332afa91\", \"sha256\": \"1b465fa6b6bcbc06a3199e3d2d8aec35d37494a712f888b6d5536684dd89d0f0\", \"size\": 8}, \"model.safetensors.index.json\": {\"blob_id\": \"00eea8ca6c8d60c9ef49ed39a5867e327e07fb38\", \"size\": 56}, \"mtp.safetensors\": {\"blob_id\": \"815c06672c1a028c5685a47b071373236d3e6211\", \"sha256\": \"d73e63a0f248483a7a8caee341b145ee22ae83c155eee89e13cd09b358c28bb4\", \"size\": 4}, \"mtplx_runtime.json\": {\"blob_id\": \"70613f547c8c42b6da4116190766eb1e9336306e\", \"size\": 23}, \"tokenizer.json\": {\"blob_id\": \"92bdb0aff34a95a7c00546c3d608c984294164ed\", \"size\": 19}}, \"pulled_at\": \"2026-12-01T00:00:00Z\", \"repo_id\": \"Owner/Stale\", \"resolved_sha\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"revision\": \"main\"}\n",
+        "extra/Owner--Stale/config.json": "{\"model_type\": \"qwen3_5\"}\n",
+        "extra/Owner--Stale/model.safetensors": "weights\n",
+        "extra/Owner--Stale/model.safetensors.index.json": "{\"weight_map\": {\"lm_head.weight\": \"model.safetensors\"}}\n",
+        "extra/Owner--Stale/mtp.safetensors": "mtp\n",
+        "extra/Owner--Stale/mtplx_runtime.json": "{\"arch_id\": \"qwen3_5\"}\n",
+        "extra/Owner--Stale/tokenizer.json": "{\"version\": \"1.0\"}\n",
+        "models/Owner--Current/.gitattributes": "*.safetensors filter=lfs diff=lfs merge=lfs -text\n",
+        "models/Owner--Current/.mtplx-source.json": "{\"engine_version\": \"3.0.0\", \"files\": {\".gitattributes\": {\"blob_id\": \"580d310c2d211aca166288a207e972ced9bb0100\", \"size\": 50}, \"config.json\": {\"blob_id\": \"32c212d82b1d092f7f0490ae00dd6a574ba2d27d\", \"size\": 26}, \"model.safetensors\": {\"blob_id\": \"05424f2a4c8a54450a2dcca24ca1f089332afa91\", \"sha256\": \"1b465fa6b6bcbc06a3199e3d2d8aec35d37494a712f888b6d5536684dd89d0f0\", \"size\": 8}, \"model.safetensors.index.json\": {\"blob_id\": \"00eea8ca6c8d60c9ef49ed39a5867e327e07fb38\", \"size\": 56}, \"mtp.safetensors\": {\"blob_id\": \"815c06672c1a028c5685a47b071373236d3e6211\", \"sha256\": \"d73e63a0f248483a7a8caee341b145ee22ae83c155eee89e13cd09b358c28bb4\", \"size\": 4}, \"mtplx_runtime.json\": {\"blob_id\": \"70613f547c8c42b6da4116190766eb1e9336306e\", \"size\": 23}, \"tokenizer.json\": {\"blob_id\": \"92bdb0aff34a95a7c00546c3d608c984294164ed\", \"size\": 19}}, \"pulled_at\": \"2026-12-01T00:00:00Z\", \"repo_id\": \"Owner/Current\", \"resolved_sha\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"revision\": \"main\"}\n",
+        "models/Owner--Current/config.json": "{\"model_type\": \"qwen3_5\"}\n",
+        "models/Owner--Current/model.safetensors": "weights\n",
+        "models/Owner--Current/model.safetensors.index.json": "{\"weight_map\": {\"lm_head.weight\": \"model.safetensors\"}}\n",
+        "models/Owner--Current/mtp.safetensors": "mtp\n",
+        "models/Owner--Current/mtplx_runtime.json": "{\"arch_id\": \"qwen3_5\"}\n",
+        "models/Owner--Current/tokenizer.json": "{\"version\": \"1.0\"}\n"
+      },
+      "hub": {
+        "Owner/Stale": {
+          "main": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "revisions": {
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": [
+              {
+                "blobId": "580d310c2d211aca166288a207e972ced9bb0100",
+                "rfilename": ".gitattributes",
+                "size": 50
+              },
+              {
+                "blobId": "32c212d82b1d092f7f0490ae00dd6a574ba2d27d",
+                "rfilename": "config.json",
+                "size": 26
+              },
+              {
+                "blobId": "05424f2a4c8a54450a2dcca24ca1f089332afa91",
+                "lfs": {
+                  "pointerSize": 134,
+                  "sha256": "1b465fa6b6bcbc06a3199e3d2d8aec35d37494a712f888b6d5536684dd89d0f0",
+                  "size": 8
+                },
+                "rfilename": "model.safetensors",
+                "size": 8
+              },
+              {
+                "blobId": "00eea8ca6c8d60c9ef49ed39a5867e327e07fb38",
+                "rfilename": "model.safetensors.index.json",
+                "size": 56
+              },
+              {
+                "blobId": "815c06672c1a028c5685a47b071373236d3e6211",
+                "lfs": {
+                  "pointerSize": 134,
+                  "sha256": "d73e63a0f248483a7a8caee341b145ee22ae83c155eee89e13cd09b358c28bb4",
+                  "size": 4
+                },
+                "rfilename": "mtp.safetensors",
+                "size": 4
+              },
+              {
+                "blobId": "70613f547c8c42b6da4116190766eb1e9336306e",
+                "rfilename": "mtplx_runtime.json",
+                "size": 23
+              },
+              {
+                "blobId": "92bdb0aff34a95a7c00546c3d608c984294164ed",
+                "rfilename": "tokenizer.json",
+                "size": 19
+              }
+            ],
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb": [
+              {
+                "blobId": "580d310c2d211aca166288a207e972ced9bb0100",
+                "rfilename": ".gitattributes",
+                "size": 50
+              },
+              {
+                "blobId": "32c212d82b1d092f7f0490ae00dd6a574ba2d27d",
+                "rfilename": "config.json",
+                "size": 26
+              },
+              {
+                "blobId": "d88d90f2a6922850979056616469ff15c3aab7dc",
+                "rfilename": "generation_config.json",
+                "size": 21
+              },
+              {
+                "blobId": "b437ccf9db2dca921ff7863e04c34b9629e3fd99",
+                "lfs": {
+                  "pointerSize": 134,
+                  "sha256": "1b6249c6ae300e3b78ae47b73ee855f4d6d229d70fe056774a0e96f3964d5f76",
+                  "size": 11
+                },
+                "rfilename": "model.safetensors",
+                "size": 11
+              },
+              {
+                "blobId": "00eea8ca6c8d60c9ef49ed39a5867e327e07fb38",
+                "rfilename": "model.safetensors.index.json",
+                "size": 56
+              },
+              {
+                "blobId": "c5dae0e013ddc0727e2b374fff33176faabd9e7e",
+                "lfs": {
+                  "pointerSize": 134,
+                  "sha256": "afbfc7111b1f3f0161867c47c1a905e8a29dd50b8d8823e99aea930153acff68",
+                  "size": 7
+                },
+                "rfilename": "mtp.safetensors",
+                "size": 7
+              },
+              {
+                "blobId": "70613f547c8c42b6da4116190766eb1e9336306e",
+                "rfilename": "mtplx_runtime.json",
+                "size": 23
+              },
+              {
+                "blobId": "92bdb0aff34a95a7c00546c3d608c984294164ed",
+                "rfilename": "tokenizer.json",
+                "size": 19
+              }
+            ]
+          }
+        }
+      },
+      "manifest": {
+        "models": {
+          "Owner/Current": {
+            "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          },
+          "Owner/Stale": {
+            "revision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          }
+        },
+        "schema": 1
+      },
+      "manifest_status": 200,
+      "symlinks": {}
+    },
+    "untracked_only": {
+      "files": {
+        "models/EmptyDir/.keep": "",
+        "models/a--b--c/.gitattributes": "*.safetensors filter=lfs diff=lfs merge=lfs -text\n",
+        "models/a--b--c/config.json": "{\"model_type\": \"qwen3_5\"}\n",
+        "models/a--b--c/model.safetensors": "weights\n",
+        "models/a--b--c/model.safetensors.index.json": "{\"weight_map\": {\"lm_head.weight\": \"model.safetensors\"}}\n",
+        "models/a--b--c/mtp.safetensors": "mtp\n",
+        "models/a--b--c/mtplx_runtime.json": "{\"arch_id\": \"qwen3_5\"}\n",
+        "models/a--b--c/tokenizer.json": "{\"version\": \"1.0\"}\n"
+      },
+      "hub": {},
+      "manifest": null,
+      "manifest_status": 404,
+      "symlinks": {}
+    }
+  }
+}

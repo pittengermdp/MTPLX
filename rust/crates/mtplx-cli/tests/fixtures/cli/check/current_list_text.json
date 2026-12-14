@@ -1,0 +1,17 @@
+{
+  "argv": [
+    "models",
+    "--check",
+    "list"
+  ],
+  "exit_code": 0,
+  "requests": [
+    {
+      "method": "GET",
+      "path": "/releases/models.json",
+      "query": ""
+    }
+  ],
+  "stderr": "",
+  "stdout": "MTPLX model updates\ncache: $TMP/models\n- Owner/Current  current  aaaaaaaaaa -> aaaaaaaaaa\n- Owner/Other  current  bbbbbbbbbb -> bbbbbbbbbb\nall tracked packs are current\n"
+}

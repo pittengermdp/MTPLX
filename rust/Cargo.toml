@@ -31,6 +31,7 @@ sha2 = "0.10"
 thiserror = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "signal", "time"] }
 tokio-stream = "0.1"
+toml_edit = "0.25"
 tokenizers = { version = "=0.22.2", default-features = false, features = ["onig"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["env-filter", "fmt", "std"] }
@@ -41,6 +42,7 @@ criterion = { version = "0.8", default-features = false, features = ["cargo_benc
 dhat = "0.3"
 
 mtplx-api = { path = "crates/mtplx-api" }
+mtplx-bench = { path = "crates/mtplx-bench" }
 mtplx-mlx = { path = "crates/mtplx-mlx" }
 mtplx-models = { path = "crates/mtplx-models" }
 mtplx-pack = { path = "crates/mtplx-pack" }

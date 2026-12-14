@@ -1,0 +1,76 @@
+{
+  "argv": [
+    "models",
+    "--install-drafter",
+    "$TMP/models/Owner--Qwen4-35B-A3B-Test"
+  ],
+  "exit_code": 0,
+  "requests": [
+    {
+      "method": "GET",
+      "path": "/releases/models.json",
+      "query": ""
+    },
+    {
+      "method": "GET",
+      "path": "/api/models/RadixArk/Qwen4-35B-A3B-Dflash2/revision/162f0a55c9d0649a91eaf7d4514df15f6c5c95c8",
+      "query": "blobs=true"
+    },
+    {
+      "method": "GET",
+      "path": "/api/models/RadixArk/Qwen4-35B-A3B-Dflash2/revision/162f0a55c9d0649a91eaf7d4514df15f6c5c95c8",
+      "query": "blobs=true"
+    },
+    {
+      "method": "GET",
+      "path": "/RadixArk/Qwen4-35B-A3B-Dflash2/resolve/162f0a55c9d0649a91eaf7d4514df15f6c5c95c8/config.json",
+      "query": ""
+    },
+    {
+      "method": "GET",
+      "path": "/RadixArk/Qwen4-35B-A3B-Dflash2/resolve/162f0a55c9d0649a91eaf7d4514df15f6c5c95c8/model.safetensors",
+      "query": ""
+    }
+  ],
+  "stderr": "",
+  "stdout": "$PROGRESS\nInstalled optional block_drafter drafter (RadixArk/Qwen4-35B-A3B-Dflash2)\ndestination: $TMP/models/Owner--Qwen4-35B-A3B-Test/block_drafter\nsize: 60 B\n",
+  "tree": {
+    "models/.Owner--Qwen4-35B-A3B-Test.update.lock": "",
+    "models/Linked--Qwen4": "-> Owner--Qwen4-35B-A3B-Test",
+    "models/Owner--Plain/.gitattributes": "*.safetensors filter=lfs diff=lfs merge=lfs -text\n",
+    "models/Owner--Plain/.mtplx-source.json": "{\"engine_version\": \"3.0.0\", \"files\": {\".gitattributes\": {\"blob_id\": \"580d310c2d211aca166288a207e972ced9bb0100\", \"size\": 50}, \"config.json\": {\"blob_id\": \"32c212d82b1d092f7f0490ae00dd6a574ba2d27d\", \"size\": 26}, \"model.safetensors\": {\"blob_id\": \"05424f2a4c8a54450a2dcca24ca1f089332afa91\", \"sha256\": \"1b465fa6b6bcbc06a3199e3d2d8aec35d37494a712f888b6d5536684dd89d0f0\", \"size\": 8}, \"model.safetensors.index.json\": {\"blob_id\": \"00eea8ca6c8d60c9ef49ed39a5867e327e07fb38\", \"size\": 56}, \"mtp.safetensors\": {\"blob_id\": \"815c06672c1a028c5685a47b071373236d3e6211\", \"sha256\": \"d73e63a0f248483a7a8caee341b145ee22ae83c155eee89e13cd09b358c28bb4\", \"size\": 4}, \"mtplx_runtime.json\": {\"blob_id\": \"70613f547c8c42b6da4116190766eb1e9336306e\", \"size\": 23}, \"notes.md\": {\"blob_id\": \"d3146d0c7996eacbbbe92127f6276a0bbc82d717\", \"size\": 20}, \"tokenizer.json\": {\"blob_id\": \"92bdb0aff34a95a7c00546c3d608c984294164ed\", \"size\": 19}}, \"pulled_at\": \"$TIME\", \"repo_id\": \"Owner/Plain\", \"resolved_sha\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"revision\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}\n",
+    "models/Owner--Plain/config.json": "{\"model_type\": \"qwen3_5\"}\n",
+    "models/Owner--Plain/model.safetensors": "weights\n",
+    "models/Owner--Plain/model.safetensors.index.json": "{\"weight_map\": {\"lm_head.weight\": \"model.safetensors\"}}\n",
+    "models/Owner--Plain/mtp.safetensors": "mtp\n",
+    "models/Owner--Plain/mtplx_runtime.json": "{\"arch_id\": \"qwen3_5\"}\n",
+    "models/Owner--Plain/notes.md": "first revision only\n",
+    "models/Owner--Plain/tokenizer.json": "{\"version\": \"1.0\"}\n",
+    "models/Owner--Qwen4-35B-A3B-Done/.gitattributes": "*.safetensors filter=lfs diff=lfs merge=lfs -text\n",
+    "models/Owner--Qwen4-35B-A3B-Done/.mtplx-source.json": "{\"engine_version\": \"3.0.0\", \"files\": {\".gitattributes\": {\"blob_id\": \"580d310c2d211aca166288a207e972ced9bb0100\", \"size\": 50}, \"config.json\": {\"blob_id\": \"acf8ad080ecf3f60e6828308ca94ad364349ccbc\", \"size\": 28}, \"model.safetensors\": {\"blob_id\": \"05424f2a4c8a54450a2dcca24ca1f089332afa91\", \"sha256\": \"1b465fa6b6bcbc06a3199e3d2d8aec35d37494a712f888b6d5536684dd89d0f0\", \"size\": 8}, \"model.safetensors.index.json\": {\"blob_id\": \"00eea8ca6c8d60c9ef49ed39a5867e327e07fb38\", \"size\": 56}, \"mtp.safetensors\": {\"blob_id\": \"815c06672c1a028c5685a47b071373236d3e6211\", \"sha256\": \"d73e63a0f248483a7a8caee341b145ee22ae83c155eee89e13cd09b358c28bb4\", \"size\": 4}, \"mtplx_runtime.json\": {\"blob_id\": \"70613f547c8c42b6da4116190766eb1e9336306e\", \"size\": 23}, \"notes.md\": {\"blob_id\": \"d3146d0c7996eacbbbe92127f6276a0bbc82d717\", \"size\": 20}, \"tokenizer.json\": {\"blob_id\": \"92bdb0aff34a95a7c00546c3d608c984294164ed\", \"size\": 19}}, \"pulled_at\": \"$TIME\", \"repo_id\": \"Owner/Qwen4-35B-A3B-Done\", \"resolved_sha\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"revision\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}\n",
+    "models/Owner--Qwen4-35B-A3B-Done/block_drafter/config.json": "{\"model_type\": \"dflash2\", \"block_size\": 16}\n",
+    "models/Owner--Qwen4-35B-A3B-Done/block_drafter/model.safetensors": "drafter weights\n",
+    "models/Owner--Qwen4-35B-A3B-Done/config.json": "{\"model_type\": \"qwen4_moe\"}\n",
+    "models/Owner--Qwen4-35B-A3B-Done/model.safetensors": "weights\n",
+    "models/Owner--Qwen4-35B-A3B-Done/model.safetensors.index.json": "{\"weight_map\": {\"lm_head.weight\": \"model.safetensors\"}}\n",
+    "models/Owner--Qwen4-35B-A3B-Done/mtp.safetensors": "mtp\n",
+    "models/Owner--Qwen4-35B-A3B-Done/mtplx_runtime.json": "{\"arch_id\": \"qwen3_5\"}\n",
+    "models/Owner--Qwen4-35B-A3B-Done/notes.md": "first revision only\n",
+    "models/Owner--Qwen4-35B-A3B-Done/tokenizer.json": "{\"version\": \"1.0\"}\n",
+    "models/Owner--Qwen4-35B-A3B-Test/.block_drafter.lock": "",
+    "models/Owner--Qwen4-35B-A3B-Test/.block_drafter.staging.lock": "",
+    "models/Owner--Qwen4-35B-A3B-Test/.gitattributes": "*.safetensors filter=lfs diff=lfs merge=lfs -text\n",
+    "models/Owner--Qwen4-35B-A3B-Test/.mtplx-source.json": "{\"engine_version\": \"3.0.0\", \"files\": {\".gitattributes\": {\"blob_id\": \"580d310c2d211aca166288a207e972ced9bb0100\", \"size\": 50}, \"config.json\": {\"blob_id\": \"acf8ad080ecf3f60e6828308ca94ad364349ccbc\", \"size\": 28}, \"model.safetensors\": {\"blob_id\": \"05424f2a4c8a54450a2dcca24ca1f089332afa91\", \"sha256\": \"1b465fa6b6bcbc06a3199e3d2d8aec35d37494a712f888b6d5536684dd89d0f0\", \"size\": 8}, \"model.safetensors.index.json\": {\"blob_id\": \"00eea8ca6c8d60c9ef49ed39a5867e327e07fb38\", \"size\": 56}, \"mtp.safetensors\": {\"blob_id\": \"815c06672c1a028c5685a47b071373236d3e6211\", \"sha256\": \"d73e63a0f248483a7a8caee341b145ee22ae83c155eee89e13cd09b358c28bb4\", \"size\": 4}, \"mtplx_runtime.json\": {\"blob_id\": \"70613f547c8c42b6da4116190766eb1e9336306e\", \"size\": 23}, \"notes.md\": {\"blob_id\": \"d3146d0c7996eacbbbe92127f6276a0bbc82d717\", \"size\": 20}, \"tokenizer.json\": {\"blob_id\": \"92bdb0aff34a95a7c00546c3d608c984294164ed\", \"size\": 19}}, \"pulled_at\": \"$TIME\", \"repo_id\": \"Owner/Qwen4-35B-A3B-Test\", \"resolved_sha\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"revision\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}\n",
+    "models/Owner--Qwen4-35B-A3B-Test/block_drafter/.mtplx-source.json": "{\"engine_version\": \"3.0.0\", \"files\": {\"config.json\": {\"blob_id\": \"8e1f7daa3cce9d3cc95349749d0eafca14c33d17\", \"size\": 44}, \"model.safetensors\": {\"blob_id\": \"95c3b046306ba030ef617623c371c0a446b8cafa\", \"sha256\": \"e8629e78f6fd46d4374c92a39228b7618d3923ca0cce2bfc790dd134f417d6b9\", \"size\": 16}}, \"pulled_at\": \"$TIME\", \"repo_id\": \"RadixArk/Qwen4-35B-A3B-Dflash2\", \"resolved_sha\": \"162f0a55c9d0649a91eaf7d4514df15f6c5c95c8\", \"revision\": \"162f0a55c9d0649a91eaf7d4514df15f6c5c95c8\"}\n",
+    "models/Owner--Qwen4-35B-A3B-Test/block_drafter/config.json": "{\"model_type\": \"dflash2\", \"block_size\": 16}\n",
+    "models/Owner--Qwen4-35B-A3B-Test/block_drafter/model.safetensors": "drafter weights\n",
+    "models/Owner--Qwen4-35B-A3B-Test/config.json": "{\"model_type\": \"qwen4_moe\"}\n",
+    "models/Owner--Qwen4-35B-A3B-Test/model.safetensors": "weights\n",
+    "models/Owner--Qwen4-35B-A3B-Test/model.safetensors.index.json": "{\"weight_map\": {\"lm_head.weight\": \"model.safetensors\"}}\n",
+    "models/Owner--Qwen4-35B-A3B-Test/mtp.safetensors": "mtp\n",
+    "models/Owner--Qwen4-35B-A3B-Test/mtplx_runtime.json": "{\"arch_id\": \"qwen3_5\"}\n",
+    "models/Owner--Qwen4-35B-A3B-Test/notes.md": "first revision only\n",
+    "models/Owner--Qwen4-35B-A3B-Test/tokenizer.json": "{\"version\": \"1.0\"}\n",
+    "models/not-a-pack.txt": "a plain file\n"
+  }
+}

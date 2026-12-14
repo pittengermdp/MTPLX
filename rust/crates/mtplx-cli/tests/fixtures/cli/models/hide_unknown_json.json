@@ -1,0 +1,12 @@
+{
+  "argv": [
+    "models",
+    "hide",
+    "Owner/Complet",
+    "--json"
+  ],
+  "exit_code": 1,
+  "settings_after": null,
+  "stderr": "",
+  "stdout": "{\n  \"action\": \"hide\",\n  \"detail\": \"model not found: 'Owner/Complet'; did you mean 'Owner/Complete'?\",\n  \"error\": \"model_not_found\",\n  \"model\": \"Owner/Complet\",\n  \"suggestions\": [\n    \"Owner/Complete\"\n  ]\n}\n"
+}

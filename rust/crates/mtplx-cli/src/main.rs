@@ -1,20 +1,26 @@
 //! `mtplx-rs`: greedy generation and parity checks against the Python runtime.
 
 mod bank_parity;
+mod bench;
 mod cli_support;
 mod client;
 mod concurrency;
+mod config;
 mod doctor;
 mod encode;
 mod forge;
 mod kl;
+mod listing;
 mod models;
 mod ops;
 mod parity;
+mod remove;
 mod serve_auth;
 mod settings;
 mod smode;
+mod toml_lines;
 mod tools;
+mod user_config;
 mod watchdog;
 
 use std::collections::BTreeSet;
@@ -153,10 +159,16 @@ enum Command {
     Encode(encode::EncodeArgs),
     /// Download a model pack from Hugging Face, resuming and verifying.
     Pull(models::PullArgs),
-    /// List the model packs under the model root.
-    List(models::ListArgs),
+    /// List the cached model packs, as `mtplx list` does.
+    List(listing::ListArgs),
+    /// Delete one cached model pack from the primary model root.
+    Remove(remove::RemoveArgs),
+    /// List, hide, unhide, reorder or delete local model packs.
+    Models(listing::ModelsArgs),
     /// Read or change a running server's live settings.
     Settings(settings::SettingsArgs),
+    /// Show or edit the MTPLX user config (~/.mtplx/config.toml).
+    Config(config::ConfigArgs),
     /// Check this Mac, the model store and a running server.
     Doctor(doctor::DoctorArgs),
     /// Forge an Optimized-Quality pack from a BF16 checkpoint, and inspect,
@@ -165,6 +177,9 @@ enum Command {
     /// Check that requests restored from the session bank get their cold
     /// tokens, in one decoding mode.
     BankParity(bank_parity::BankParityArgs),
+    /// The `mtplx bench` actions: compare run envelopes, run a prompt suite
+    /// or the AIME benchmark against a running server, smoke-check a server.
+    Bench(bench::BenchArgs),
     #[command(flatten)]
     Ops(ops::OpsCommand),
     /// Fan control, and later forge and benchmarks (`src/tools/`).
@@ -308,12 +323,16 @@ fn main() -> Result<ExitCode> {
         Command::Kl(args) => kl::run(&args),
         Command::Concurrency(args) => concurrency::run(&args),
         Command::Encode(args) => encode::run(&args),
-        Command::Pull(args) => models::pull_run(&args),
-        Command::List(args) => models::list_run(&args),
+        Command::Pull(args) => return models::pull_run(&args),
+        Command::List(args) => return listing::list_run(&args),
+        Command::Remove(args) => return remove::remove_run(&args),
+        Command::Models(args) => return listing::models_run(&args),
         Command::Settings(args) => return settings::run(&args),
+        Command::Config(args) => return config::config_run(&args),
         Command::Doctor(args) => return doctor::run(&args),
         Command::Forge(args) => return Ok(forge::run(args)),
         Command::BankParity(args) => bank_parity::run(&args),
+        Command::Bench(args) => return Ok(bench::run(&args)),
         Command::Ops(command) => return ops::run(command),
         Command::Tools(command) => return Ok(tools::run(command)),
     };

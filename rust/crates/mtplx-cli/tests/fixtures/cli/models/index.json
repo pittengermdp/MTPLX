@@ -1,0 +1,507 @@
+{
+  "cases": [
+    {
+      "argv": [
+        "list"
+      ],
+      "file": "none_list.json",
+      "name": "none_list",
+      "setup": "none"
+    },
+    {
+      "argv": [
+        "list"
+      ],
+      "file": "empty_list.json",
+      "name": "empty_list",
+      "setup": "empty"
+    },
+    {
+      "argv": [
+        "list",
+        "--json"
+      ],
+      "file": "empty_list_json.json",
+      "name": "empty_list_json",
+      "setup": "empty"
+    },
+    {
+      "argv": [
+        "list"
+      ],
+      "file": "packs_list.json",
+      "name": "packs_list",
+      "setup": "packs"
+    },
+    {
+      "argv": [
+        "list",
+        "--json"
+      ],
+      "file": "packs_list_json.json",
+      "name": "packs_list_json",
+      "setup": "packs"
+    },
+    {
+      "argv": [
+        "list",
+        "--model-search-dir",
+        "$TMP/extra",
+        "--model-search-dir",
+        "$TMP/missing",
+        "--model-search-dir",
+        "$TMP/models/../models"
+      ],
+      "file": "search_dirs_list.json",
+      "name": "search_dirs_list",
+      "setup": "packs"
+    },
+    {
+      "argv": [
+        "list",
+        "--json",
+        "--model-search-dir",
+        "$TMP/extra",
+        "--model-search-dir",
+        "$TMP/missing"
+      ],
+      "file": "search_dirs_list_json.json",
+      "name": "search_dirs_list_json",
+      "setup": "packs"
+    },
+    {
+      "argv": [
+        "list",
+        "--cache-dir",
+        "$TMP/extra",
+        "--json"
+      ],
+      "file": "cache_dir_list_json.json",
+      "name": "cache_dir_list_json",
+      "setup": "packs"
+    },
+    {
+      "argv": [
+        "list"
+      ],
+      "file": "settings_list.json",
+      "name": "settings_list",
+      "setup": "settings"
+    },
+    {
+      "argv": [
+        "list",
+        "-a"
+      ],
+      "file": "settings_list_all.json",
+      "name": "settings_list_all",
+      "setup": "settings"
+    },
+    {
+      "argv": [
+        "list",
+        "--json"
+      ],
+      "file": "settings_list_json.json",
+      "name": "settings_list_json",
+      "setup": "settings"
+    },
+    {
+      "argv": [
+        "list",
+        "-a",
+        "--json"
+      ],
+      "file": "settings_list_all_json.json",
+      "name": "settings_list_all_json",
+      "setup": "settings"
+    },
+    {
+      "argv": [
+        "models"
+      ],
+      "file": "models_text.json",
+      "name": "models_text",
+      "setup": "settings"
+    },
+    {
+      "argv": [
+        "models",
+        "--json"
+      ],
+      "file": "models_json.json",
+      "name": "models_json",
+      "setup": "settings"
+    },
+    {
+      "argv": [
+        "models",
+        "list",
+        "-a"
+      ],
+      "file": "models_list_all.json",
+      "name": "models_list_all",
+      "setup": "settings"
+    },
+    {
+      "argv": [
+        "models",
+        "-a",
+        "list",
+        "--json"
+      ],
+      "file": "models_top_all_list_json.json",
+      "name": "models_top_all_list_json",
+      "setup": "settings"
+    },
+    {
+      "argv": [
+        "models",
+        "hide",
+        "Owner/Complete",
+        "--json"
+      ],
+      "file": "hide_json.json",
+      "name": "hide_json",
+      "setup": "settings"
+    },
+    {
+      "argv": [
+        "models",
+        "hide",
+        "Owner--Complete"
+      ],
+      "file": "hide_text.json",
+      "name": "hide_text",
+      "setup": "settings"
+    },
+    {
+      "argv": [
+        "models",
+        "--json",
+        "hide",
+        "complete"
+      ],
+      "file": "hide_top_json.json",
+      "name": "hide_top_json",
+      "setup": "settings"
+    },
+    {
+      "argv": [
+        "models",
+        "hide",
+        "qwen4-35b-a3b-optimized-quality",
+        "--json"
+      ],
+      "file": "hide_catalog_json.json",
+      "name": "hide_catalog_json",
+      "setup": "settings"
+    },
+    {
+      "argv": [
+        "models",
+        "hide",
+        "optimized-speed"
+      ],
+      "file": "hide_catalog_text.json",
+      "name": "hide_catalog_text",
+      "setup": "settings"
+    },
+    {
+      "argv": [
+        "models",
+        "hide",
+        "models--Owner--HubModel",
+        "--json"
+      ],
+      "file": "hide_hub_json.json",
+      "name": "hide_hub_json",
+      "setup": "settings"
+    },
+    {
+      "argv": [
+        "models",
+        "hide",
+        "owner/partial"
+      ],
+      "file": "hide_already_hidden.json",
+      "name": "hide_already_hidden",
+      "setup": "settings"
+    },
+    {
+      "argv": [
+        "models",
+        "hide",
+        "Owner/Partial",
+        "--json"
+      ],
+      "file": "hide_already_hidden_json.json",
+      "name": "hide_already_hidden_json",
+      "setup": "settings"
+    },
+    {
+      "argv": [
+        "models",
+        "hide",
+        "nosuch-model"
+      ],
+      "file": "hide_unknown.json",
+      "name": "hide_unknown",
+      "setup": "settings"
+    },
+    {
+      "argv": [
+        "models",
+        "hide",
+        "Owner/Complet",
+        "--json"
+      ],
+      "file": "hide_unknown_json.json",
+      "name": "hide_unknown_json",
+      "setup": "settings"
+    },
+    {
+      "argv": [
+        "models",
+        "hide",
+        " ",
+        "--json"
+      ],
+      "file": "hide_empty_json.json",
+      "name": "hide_empty_json",
+      "setup": "settings"
+    },
+    {
+      "argv": [
+        "models",
+        "hide",
+        "complete",
+        "--model-search-dir",
+        "$TMP/extra",
+        "--json"
+      ],
+      "file": "hide_ambiguous_json.json",
+      "name": "hide_ambiguous_json",
+      "setup": "settings"
+    },
+    {
+      "argv": [
+        "models",
+        "hide",
+        "Forge-Build"
+      ],
+      "file": "hide_no_settings.json",
+      "name": "hide_no_settings",
+      "setup": "packs"
+    },
+    {
+      "argv": [
+        "models",
+        "hide",
+        "Owner/Complete"
+      ],
+      "file": "hide_bad_settings.json",
+      "name": "hide_bad_settings",
+      "setup": "bad_settings"
+    },
+    {
+      "argv": [
+        "models",
+        "hide",
+        "Owner/Complete",
+        "--json"
+      ],
+      "file": "hide_bad_settings_json.json",
+      "name": "hide_bad_settings_json",
+      "setup": "bad_settings"
+    },
+    {
+      "argv": [
+        "list"
+      ],
+      "file": "bad_settings_list.json",
+      "name": "bad_settings_list",
+      "setup": "bad_settings"
+    },
+    {
+      "argv": [
+        "models",
+        "unhide",
+        "Owner/Partial"
+      ],
+      "file": "unhide_text.json",
+      "name": "unhide_text",
+      "setup": "settings"
+    },
+    {
+      "argv": [
+        "models",
+        "unhide",
+        "owner--partial",
+        "--json"
+      ],
+      "file": "unhide_json.json",
+      "name": "unhide_json",
+      "setup": "settings"
+    },
+    {
+      "argv": [
+        "models",
+        "unhide",
+        "gone/model",
+        "--json"
+      ],
+      "file": "unhide_stale_json.json",
+      "name": "unhide_stale_json",
+      "setup": "settings"
+    },
+    {
+      "argv": [
+        "models",
+        "unhide",
+        "Owner/Complete"
+      ],
+      "file": "unhide_not_hidden.json",
+      "name": "unhide_not_hidden",
+      "setup": "settings"
+    },
+    {
+      "argv": [
+        "models",
+        "unhide",
+        "Owner/Complete",
+        "--json"
+      ],
+      "file": "unhide_not_hidden_json.json",
+      "name": "unhide_not_hidden_json",
+      "setup": "settings"
+    },
+    {
+      "argv": [
+        "models",
+        "unhide",
+        "nothing-here",
+        "--json"
+      ],
+      "file": "unhide_unknown_json.json",
+      "name": "unhide_unknown_json",
+      "setup": "settings"
+    },
+    {
+      "argv": [
+        "models",
+        "reorder",
+        "Owner/Complete",
+        "Forge-Build",
+        "--json"
+      ],
+      "file": "reorder_json.json",
+      "name": "reorder_json",
+      "setup": "settings"
+    },
+    {
+      "argv": [
+        "models",
+        "reorder",
+        "Owner/HubModel",
+        "Owner/Complete",
+        "owner--complete"
+      ],
+      "file": "reorder_text.json",
+      "name": "reorder_text",
+      "setup": "settings"
+    },
+    {
+      "argv": [
+        "models",
+        "reorder",
+        "--reset",
+        "--json"
+      ],
+      "file": "reorder_reset_json.json",
+      "name": "reorder_reset_json",
+      "setup": "settings"
+    },
+    {
+      "argv": [
+        "models",
+        "reorder",
+        "--reset"
+      ],
+      "file": "reorder_reset_text.json",
+      "name": "reorder_reset_text",
+      "setup": "empty"
+    },
+    {
+      "argv": [
+        "models",
+        "reorder"
+      ],
+      "file": "reorder_nothing.json",
+      "name": "reorder_nothing",
+      "setup": "settings"
+    },
+    {
+      "argv": [
+        "models",
+        "reorder",
+        "--json"
+      ],
+      "file": "reorder_nothing_json.json",
+      "name": "reorder_nothing_json",
+      "setup": "settings"
+    },
+    {
+      "argv": [
+        "models",
+        "reorder",
+        "--reset",
+        "Owner/Complete",
+        "--json"
+      ],
+      "file": "reorder_reset_and_names_json.json",
+      "name": "reorder_reset_and_names_json",
+      "setup": "settings"
+    },
+    {
+      "argv": [
+        "models",
+        "reorder",
+        "Owner/Complete",
+        "nosuch"
+      ],
+      "file": "reorder_unknown.json",
+      "name": "reorder_unknown",
+      "setup": "settings"
+    },
+    {
+      "argv": [
+        "models",
+        "reorder",
+        "--reset",
+        "--json"
+      ],
+      "file": "reorder_bad_settings_json.json",
+      "name": "reorder_bad_settings_json",
+      "setup": "bad_settings"
+    },
+    {
+      "argv": [
+        "list",
+        "--json"
+      ],
+      "file": "catalog_list_json.json",
+      "name": "catalog_list_json",
+      "setup": "catalog"
+    },
+    {
+      "argv": [
+        "list"
+      ],
+      "file": "catalog_list.json",
+      "name": "catalog_list",
+      "setup": "catalog"
+    }
+  ],
+  "python_package": "mtplx (this checkout)"
+}

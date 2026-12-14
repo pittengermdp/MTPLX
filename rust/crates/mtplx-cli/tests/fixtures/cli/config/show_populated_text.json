@@ -1,0 +1,12 @@
+{
+  "argv": [
+    "config",
+    "show",
+    "--config",
+    "$TMP/config.toml"
+  ],
+  "config_after": "# my config\nmodel = \"mtplx/Some-Model\"   # the model\nmodel_dirs = [\"/a\", \"/b\"]\nprofile = \"turbo\"\nmax_active_requests = 4\nbatch_wait_ms = 12\ntemperature = 0.7\nallow_swap = true\nembedding_models = \"solo-embed\"\nunknown_key = \"kept\"\n\n[custom]\n# a comment in the table\nnote = \"hello\"\n",
+  "exit_code": 0,
+  "stderr": "",
+  "stdout": "path: $TMP/config.toml\nexists: True\nmodel: mtplx/Some-Model\nmodel_dir: None\nmodel_dirs: ('/a', '/b')\nprofile: turbo\nthermal_control: None\npaged_kv_quantization: None\nscheduler_mode: None\nbatching_preset: None\nmtp_batch_numerics: None\nmax_active_requests: 4\ndecode_batch_max: None\nbatch_wait_ms: 12.0\nprefill_chunk_tokens: None\nexperimental_mtp_cohorts: None\nssd_session_cache: None\nssd_session_cache_dir: None\nssd_session_cache_max_size: None\nssd_session_cache_min_prefix_tokens: None\nram_session_cache_policy: None\nram_session_cache_max_entries: None\nram_session_cache_max_size: None\nram_session_cache_per_session_max_size: None\nram_session_block_prefix_restore: None\ncontext_window: None\nallow_swap: True\nreasoning: None\nreasoning_effort: None\nprecision: None\ntemperature: 0.7\ntop_p: None\ntop_k: None\napi_key_file: None\nembedding_models: ('solo-embed',)\nreranker_models: ()\nretrieval_max_resident: None\nretrieval_max_tokens: None\nretrieval_idle_timeout: None\nretrieval_trust_remote_code: None\npi_opens_in: None\nopencode_opens_in: None\nhermes_opens_in: None\nclaude_code_opens_in: None\ncodex_opens_in: None\ndeepseek_harness_opens_in: None\n"
+}

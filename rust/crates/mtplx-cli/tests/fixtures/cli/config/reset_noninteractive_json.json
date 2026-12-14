@@ -1,0 +1,13 @@
+{
+  "argv": [
+    "config",
+    "reset",
+    "--json",
+    "--config",
+    "$TMP/config.toml"
+  ],
+  "config_after": "# my config\nmodel = \"mtplx/Some-Model\"   # the model\nmodel_dirs = [\"/a\", \"/b\"]\nprofile = \"turbo\"\nmax_active_requests = 4\nbatch_wait_ms = 12\ntemperature = 0.7\nallow_swap = true\nembedding_models = \"solo-embed\"\nunknown_key = \"kept\"\n\n[custom]\n# a comment in the table\nnote = \"hello\"\n",
+  "exit_code": 2,
+  "stderr": "",
+  "stdout": "{\n  \"config_path\": \"$TMP/config.toml\",\n  \"error\": \"confirmation_required\",\n  \"message\": \"Refusing to delete $TMP/config.toml without --yes in non-interactive mode. Pass --yes to confirm.\",\n  \"ok\": false\n}\n"
+}

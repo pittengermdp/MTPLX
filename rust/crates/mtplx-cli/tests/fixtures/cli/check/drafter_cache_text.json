@@ -1,0 +1,16 @@
+{
+  "argv": [
+    "models",
+    "--check"
+  ],
+  "exit_code": 0,
+  "requests": [
+    {
+      "method": "GET",
+      "path": "/releases/models.json",
+      "query": ""
+    }
+  ],
+  "stderr": "",
+  "stdout": "MTPLX model updates\ncache: $TMP/models\n- Owner/Qwen4-35B-A3B-Cached  current  aaaaaaaaaa -> aaaaaaaaaa\n  optional drafter (block_drafter): installed\nall tracked packs are current\n"
+}

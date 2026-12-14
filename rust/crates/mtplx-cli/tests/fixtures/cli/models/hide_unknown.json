@@ -1,0 +1,11 @@
+{
+  "argv": [
+    "models",
+    "hide",
+    "nosuch-model"
+  ],
+  "exit_code": 1,
+  "settings_after": null,
+  "stderr": "mtplx models hide: model not found: 'nosuch-model'; did you mean 'Owner/HubModel'?\n",
+  "stdout": ""
+}

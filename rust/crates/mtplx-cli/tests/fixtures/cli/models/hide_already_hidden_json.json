@@ -1,0 +1,12 @@
+{
+  "argv": [
+    "models",
+    "hide",
+    "Owner/Partial",
+    "--json"
+  ],
+  "exit_code": 0,
+  "settings_after": null,
+  "stderr": "",
+  "stdout": "{\n  \"action\": \"hide\",\n  \"already_hidden\": true,\n  \"hidden\": true,\n  \"hidden_models\": [\n    \"Owner/Partial\",\n    \"gone/model\"\n  ],\n  \"id\": \"Owner/Partial\",\n  \"installed\": true,\n  \"name\": \"Owner/Partial\",\n  \"settings_path\": \"$TMP/settings.json\"\n}\n"
+}

@@ -1,0 +1,9 @@
+{
+  "argv": [
+    "list"
+  ],
+  "exit_code": 0,
+  "settings_after": null,
+  "stderr": "",
+  "stdout": "MTPLX models\ncache: $TMP/models\ndownloads  ~/models  (missing)\nno cached models\n"
+}

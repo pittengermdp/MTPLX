@@ -1,0 +1,12 @@
+{
+  "argv": [
+    "models",
+    "hide",
+    "models--Owner--HubModel",
+    "--json"
+  ],
+  "exit_code": 1,
+  "settings_after": null,
+  "stderr": "",
+  "stdout": "{\n  \"action\": \"hide\",\n  \"detail\": \"model not found: 'models--Owner--HubModel'; did you mean 'Owner/HubModel'?\",\n  \"error\": \"model_not_found\",\n  \"model\": \"models--Owner--HubModel\",\n  \"suggestions\": [\n    \"Owner/HubModel\",\n    \"Owner/Complete\"\n  ]\n}\n"
+}
