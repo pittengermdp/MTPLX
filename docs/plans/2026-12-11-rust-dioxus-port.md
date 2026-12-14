@@ -3979,6 +3979,54 @@ M2-1's candidates, in the order the trace can rule them out:
 The traces need an MP-M2 production pause, which needs the user's own yes. The MP-M2
 test session holds that and runs the pauses, so phase 8 sends it the commands.
 
+**MP-M2's workload set (pause 2d, 2026-12-13 23:21 to 2026-12-14 00:23).**
+
+Run by the MP-M2 test session; files in `m2-tests/phase8-m2/` in the shared notes.
+- Setup: 6b984dda, on production's pack (`Experts5g64-FP16`), on an M2 Max (`applegpu_g14s`).
+- Passes: trace (one round), untraced (3 interleaved rounds) and dhat.
+- Units: ar, MTP depth 2, block width 4, and ar_buf (`MLX_MAX_MB_PER_BUFFER=1048576` from
+  outside).
+- Conditions: load 1.6–6.3 before each pass, free memory 94%.
+- The traced MTP and block units voided on load (10.2 and 8.6, over the 8.0 ceiling, right
+  after the ar unit's profiler teardown), so they rerun in pause 2e.
+
+| | 128 | 2K | 8K | 22.5K |
+|---|---|---|---|---|
+| AR, ms per token (untraced, median) | 23.3 | 24.8 | 25.4 | 26.0 |
+| MTP2, ms per token [acceptance] | 18.2 [0.63] | 19.7 [0.64] | 19.2 [0.71] | 19.9 [0.73] |
+| Block 4, ms per token [acceptance] | 16.5 [0.65] | 20.3 [0.56] | 21.6 [0.53] | 22.7 [0.53] |
+| AR step, traced: GPU busy + idle, ms | 19.6 + 3.7 | 20.8 + 4.1 | 21.4 + 4.2 | 21.9 + 4.4 |
+| Command buffers per AR step: MLX's rule / lifted | 125.5 / 81.7 | 136.3 / 90.4 | 136.3 / 90.7 | 136.3 / 90.7 |
+
+What M2 adds to the ranking:
+- **One-token decode is GPU-bound on M2:** busy is 84% of the step, against 72% on M5. The
+  engine thread's split per step:
+  - encode and commit (`async_eval`) 10.1–12.0 ms;
+  - waiting on the GPU inside it 4.8–5.3;
+  - the sampler's wait 2.4–2.7;
+  - build 2.1–2.6;
+  - trace overhead 3.2–4.0.
+- **Item 14 on M2: small gain, real memory cost.** Lifting the rule cut command buffers by a
+  third and left the traced step and its idle time unchanged. Untraced it was 0.5–1.2%
+  faster per token at every length, and 1.9% faster to the first token at 22.5K. MLX's run
+  peak (`health_end.json`) rose from 33.01 to 35.80 GiB, the same in all 3 rounds, and the
+  peak footprint from about 48 to about 51 GiB. So a default has to weigh about 2.8 GiB of
+  prefill peak against about 1% on M2, and the M5 window decides M5. Keying the default on
+  the GPU, as `e7c99f92` does for glue, is an option.
+- **Hot spot 6 holds on M2:** block rounds do not batch. Aggregate tok/s at 2, 3 and 4
+  streams is 48.5, 49.1 and 49.9 for block, against 53.4, 66.0 and 75.8 for AR and 67.6,
+  74.8 and 79.6 for MTP2. With 4 AR streams the GPU idles 9.0–9.4 ms per step.
+- **Hot spot 4 holds:** the sampled request runs AR in every unit (24.2 ms per token),
+  against 18–20 for greedy MTP2.
+- **The host heap is not a hot spot.** dhat counts 1.68 GiB (AR) and 1.74 GiB (MTP) in
+  17–19M blocks over the whole set, with a 270 MiB peak.
+  - The largest byte counts are the n-gram prefetch's page runs, built per prompt
+    (`ple.rs` `row_runs`: 859 calls, about 155 KB each), the tokenizer's construction
+    (`mtplx-pack` `encoder.rs`, 18 blocks) and the n-gram `gather`. Each is microseconds
+    beside the prefill it serves.
+  - The largest block count is `row_stable.rs:383`, about 2.3K blocks a second and 3.3 MiB
+    in all, which is microseconds of allocator time.
+
 **The study's §5 list, re-scored.**
 - Rows 2 and 3 are in: helpers compiled once, one `async_eval` per step. Row 3's "next step
   started before streaming" is only half there: the next step's build waits for the token
