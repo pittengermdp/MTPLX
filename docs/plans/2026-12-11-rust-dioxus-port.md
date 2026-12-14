@@ -1036,6 +1036,15 @@ own switch.
           that was measured.
         - Other M1–M4 GPUs and dtypes keep the stock step until measured.
         - The table keys on `mtplx_mlx::gpu_architecture`.
+        - Checked on MP-M2 at `e7c99f92` (pause 2e, 2026-12-14), against Python's stock
+          references, `stock.env` sourced, no glue switch set:
+          - the read returns `applegpu_g14s`, and the default logs `exact glue: hc gdn
+            attn moe-join moe-renorm`;
+          - Quality fp16: short 10 of 10 and long 3 of 3 identical, the same tokens
+            as the all-five run at `6b984dda`;
+          - production's 5g64 pack takes the fp16 default too: one-token short 10 of 10
+            and long 3 of 3, block 4 short 10 of 10 and long 3 of 3 (acceptance 80.4%
+            long), against Python references recorded fresh for it.
     - Unit tests: each group is bit-identical to its stock spelling on the Quality pack's
       shapes, at 1, 3, 4, 8 and 16 rows, in lanes, plain and row-stable.
     - Joins: a joined projection runs as one call at one row and under `RowStable`, which
