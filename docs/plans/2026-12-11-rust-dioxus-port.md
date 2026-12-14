@@ -1284,6 +1284,131 @@ Qwen4-35B-A3B.
   - **Prompts.** Every family except Qwen4 and Gemma4 formats prompts with the pack's
     Jinja template, and `mtplx-pack` has no Jinja engine yet.
 
+**The Optimized-Speed pack's LUT4 experts (scoped 2026-12-13).** Production serves the
+Optimized-Speed pack, and the port loads only Optimized-Quality. The load stops at layer 0
+with "missing tensor ...gate_proj.weight" (`moe.rs:51`, `weights.rs:152`; the gap is noted in
+§5d's Steel tier merge window). Until this lands, the port cannot replace production. This
+scope was read from the pack's safetensors headers, its `config.json`, the Python fork and
+the workspace; nothing was loaded.
+- **What the pack stores.**
+  - The routed `gate_proj` and `up_proj` in all 40 layers are `lut4_lm`.
+  - `down_proj` is `lut4_lm` in 21 layers (1, 3, 5–7, 9, 14, 16–18, 20, 21, 24, 25, 29, 30
+    and 35–39).
+  - Each `lut4_lm` tensor has a `lut4_weight` U32 `[256, out, in/8]`, `scales` F16
+    `[256, out, in/32]` and `hadamard_in_signs` I8 `[in]`, with no biases.
+  - The other 19 `down_proj` are affine 8-bit group 64, as in Quality, so the expert type
+    is picked per tensor. (`mtplx_runtime.json`'s `forge_recipe.dn8_layers` lists 8 layers,
+    against 19 in `config.json` and the headers, so the reader never reads that field.)
+  - Every other tensor of the text model matches Quality's format and has an explicit
+    per-module entry in `quantization`.
+- **The format** (`qwen4_exp.py:3142-3290`; `config.json` `hadamard`; `mtplx_runtime.json`
+  `lut4_lm`):
+  - Codes are nibbles, 8 to a word: element j of a word is `(w >> 4j) & 0xF`, so input k
+    is word k/8, nibble k%8.
+  - Bit 3 of a code is the sign, and bits 0–2 index 8 Lloyd-Max magnitudes held as f16
+    (`_LM4_MAG_EXACT`, :3142). The weight is level × scale, with one scale per 32 inputs
+    and no offset.
+  - The weights are stored rotated, and the input is rotated to match: `x_rot = H32(s ⊙ x)`
+    per 32-wide block (`sign_mode` "pre"). The transform is Sylvester order, butterfly
+    strides 1 to 16, then × 1/√32 (:3197).
+  - Python's reference does all of this in float32. The kernels round `x_rot` (the FWHT
+    output, `prefill_moe_tiles.py:2030`) and the dequantized weights to bf16.
+  - Gate and up carry byte-identical signs. Python checks that only on its fused path
+    (:3174, called from :5555), so the stock arm never runs the check. Each LUT4 `down_proj`
+    has its own signs over its 512 inputs.
+- **The reader** (small: about 400–600 lines with tests).
+  - `quantization_for` (`config.rs:224`) reads only `bits` and `group_size`. It also needs
+    `mode`, `weight_key`, `hadamard_block` and `sign_mode`.
+  - A `Lut4Switch` beside `QuantizedSwitch` (`mtplx-mlx/src/linear.rs:232`) holds the
+    weight, scales and signs. An `ExpertSwitch` enum of the two fills `SparseMoe`'s three
+    projections (`moe.rs:26-28`). `Weights` picks the variant by which tensor the pack has,
+    as `_install_lut4_switch_linears` does (`qwen4_exp.py:5360`).
+  - It mirrors Python's load checks (:5360-5432, :3157), plus the fused path's sign check:
+    - no `.weight` or `.biases` beside `lut4_weight`;
+    - a 3-D u32 weight and 3-D f16 or bf16 scales with matching leading dims;
+    - group 32 or 64, bits 4, `sign_mode` "pre", and `hadamard_block` 0 or 32;
+    - int8 signs of length `in`, each ±1, with gate and up byte-identical.
+- **A second load bug, in the MTP sidecar** (small). `contract_group_size`
+  (`mtp.rs:70-102`) returns 32 for this pack, and `Weights::load_mtp` (`weights.rs:86-105`)
+  applies it to every module. Only the sidecar's routed experts are 4-bit group 32. Its
+  attention, router and shared expert are 8-bit group 64, so bits come out as 16. Bits and
+  group size have to come per module from the shapes. The sidecar's experts are affine.
+- **The kernels Python's stock arm runs.**
+  - `Lut4SwitchLinear` never calls `gather_qmm`, and it raises rather than fall back to it
+    (`qwen4_exp.py:3408-3475`).
+  - `stock.env` sets `MTPLX_FUSED_GATE_UP=0`, `MTPLX_QWEN4_MOE_COALESCED=0` and
+    `MTPLX_PREFILL_MOE_FUSED_OUT_H32=0`. So the three projections stay unfused, and every
+    call goes through `prefill_moe_tiles.down` or `switch_down` (`prefill_moe_tiles.py:2613`,
+    `:3729`), one-token decode included.
+  - Each call runs the FWHT32 kernel (`mtplx_prefill_fwht32_vec`, :1971, via
+    `_rotate_lut4_input`, :1980), then a per-expert tile kernel chosen by `_path()`. On M5
+    that is the NAX source (:565, about 490 MSL lines, plans from `plan()` at :505). On M1–M4
+    it is the simdgroup source (:1058, about 250).
+  - So for LUT4 the stock arm is not plain MLX, and identical tokens need those kernels.
+  - The calls count rows in routed pairs (tokens × top-8). Decode is 8 pairs and an MTP3
+    verify 32, and both go unsorted with a row map. A block-8 verify is 64 or 72 pairs,
+    and it goes sorted through `switch_down`, as prefill does. Sorting starts at 64 pairs,
+    and `plan()` switches tiling at 12,288 pairs.
+- **The first kernel path** (medium: about 600–900 lines of Rust, about 660 lines of copied
+  MSL and about 2,900 lines of vendored MLX headers).
+  - Port the stock arm's chain with `fast::MetalKernel`, item 12's rule.
+  - The chain is the FWHT32 kernel, the NAX tile kernel with `_LUT4_HEADER` (:210), and
+    the row sort and unsort around them, behind `Lut4Switch::forward(x, indices, sorted)`.
+  - The launch has to match Python's exactly:
+    - `plan()`'s tile plans, which depend on the pair count, the GPU core count (dual-die
+      plans at 65 cores or more, :496) and the `MTPLX_QWEN4_PREFILL_MOE_TILE_PLAN*`
+      overrides;
+    - the `_schedule` prefix sums (:1746) and the grid with its swizzle (:1813);
+    - the `ST` template parameter, which is the scale dtype (F16, so the dequantizer's float
+      branch, :249), not the activation dtype.
+  - The NAX source needs MLX's NAX headers, which Python takes from its MLX install
+    (`moe_sorted_gather_nax._mlx_headers`, `moe_sorted_gather_nax.py:206`): `gemm_nax.h`
+    (with `nax.h` and `transforms.h`), `quantized_utils.h` and `quantized_nax.h`, plus two
+    functors from `unary_ops.h` and `binary_ops.h`. `mtplx-mlx/metal/` vendors only the
+    steel and attention headers, so these are vendored from MLX 0.32.2 and inlined through
+    `metal.rs::inline_headers`.
+  - That one path serves decode, MTP, verify and prefill, as in the stock arm. The
+    simdgroup source for M1–M4 follows once the gate passes on M5.
+- **Production's chain, later** (large: more than 3,000 MSL lines).
+  - Production sets no `MTPLX_` switch, so it fuses gate and up and takes the coalesced
+    kernels:
+    - decode: the folded route-GLU, then the fused down (`moe_grouped_verify.py:4646`,
+      `:5337`);
+    - verify of 4–16 rows: the grouped kernels (:3879, :5962), or staged-NAX at 5–16 rows
+      under S-Mode (`moe_staged_nax.py`);
+    - prefill: the tile kernel with down's FWHT fused into the gate/up epilogue
+      (`out_h32`).
+  - Python accepts these against its float32 reference by tolerance, not bit for bit:
+    cosine at least 0.9995 and relative L2 at most 0.03 in bf16 (`moe_grouped_verify.py:7495`).
+  - So each lands after the first path as its own phase 5-style lane, with its own gate.
+- **The identity gate.**
+  1. Kernels, on one layer's LUT4 experts from the pack with fixed random inputs:
+     - `Lut4Switch::forward` equals Python's `down`/`switch_down` bit for bit.
+     - Cases: gate/up (2,048 inputs) and down (512), sorted and unsorted, at 8, 32, 64, 72,
+       512, 12,280, 12,288 and 16,384 pairs (decode, MTP3, block-8, either side of the plan
+       switch, and a 2,048-token chunk).
+     - A pair's output is the same at every width, and the same sorted (copied rows) as
+       unsorted (row map). The port's `RowStable` mode runs the unsorted call at every
+       width (`moe.rs:117`), and verify rows must equal decode rows (§5b).
+     - A Rust float32 reference (dequant, FWHT, matmul) stays within about one bf16 ulp of
+       `_lut4_indexed_mm_ref`. The kernel against either reference meets Python's canary
+       tolerances (`_checked_lut4`, `prefill_moe_tiles.py:2393`).
+  2. Tokens, on the Optimized-Speed pack: identical to the Python stock arm on the parity
+     cases in one-token, MTP3 and block-8 decoding. `reference.py` and the Rust `parity`
+     command already take `--pack`. A later lane that changes the kernels gates as class C
+     (the KL gate in phase 5).
+- **Runs.**
+  - The kernel check reads one layer's LUT4 tensors (0.45 GB). The token gate needs a test
+    copy of the pack (38.3 GB on disk).
+  - Both run on MP-M5 under the load lock and the window queue, and nothing loads on MP-M2.
+- **Order.**
+  1. The reader and the MTP fix.
+  2. The float32 reference.
+  3. The vendored MLX headers, then the FWHT32 and NAX tile kernels.
+  4. The kernel gate.
+  5. The token gate on the Optimized-Speed pack.
+  6. The simdgroup source, then production's lanes, one at a time.
+
 ### Phase 8 — profile-driven optimization of all the port's code
 
 The last stage covers every crate: `mtplx-mlx`, `mtplx-qwen4`, `mtplx-engine`,
