@@ -19,6 +19,7 @@ mod completions;
 mod decode;
 mod gate;
 mod generate;
+mod guard;
 mod http;
 mod info;
 mod logprobs;
@@ -31,8 +32,9 @@ pub mod session;
 mod settings_view;
 
 pub use admin::{AdminFuture, NoSessionBank, SessionAdmin};
-pub use backend::{Backend, FakeBackend, Script};
+pub use backend::{Backend, FakeBackend, Script, Steered};
 pub use decode::{Delta, DeltaDecoder, Part, TextEnd};
+pub use guard::GuardEnv;
 pub use security::SecurityConfig;
 
 use std::collections::BTreeSet;
@@ -85,6 +87,11 @@ pub struct AppState {
     controls_env: client_controls::ControlsEnv,
     /// What the settings record reads from the pack.
     pack_facts: settings_view::PackFacts,
+    /// What the thinking guard's resolution reads: the operator budget and
+    /// the environment.
+    guard_settings: RwLock<guard::GuardSettings>,
+    /// The guard's markers and bridge, encoded once.
+    guard_encodings: guard::Encodings,
 }
 
 impl AppState {
@@ -185,7 +192,39 @@ impl AppState {
             sessions: Mutex::new(banking::Sessions::default()),
             controls_env: client_controls::ControlsEnv::from_env(),
             pack_facts: settings_view::PackFacts::read(pack),
+            guard_settings: RwLock::new(guard::GuardSettings::default()),
+            guard_encodings: guard::Encodings::default(),
         }))
+    }
+
+    /// The operator's thinking budget for agent requests
+    /// (`--agent-thinking-budget`): `off` (the default), `auto` (by the
+    /// resolved effort) or a number of tokens.
+    pub fn set_agent_thinking_budget(&self, budget: &str) {
+        budget.clone_into(
+            &mut self
+                .guard_settings
+                .write()
+                .unwrap_or_else(PoisonError::into_inner)
+                .agent_thinking_budget,
+        );
+    }
+
+    /// Read the thinking guard's variables (`MTPLX_THINKING_*`) from `env`
+    /// instead of the process environment.
+    pub fn set_guard_env(&self, env: GuardEnv) {
+        self.guard_settings
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .env = env;
+    }
+
+    /// What the thinking guard's resolution reads now.
+    pub(crate) fn guard_settings(&self) -> guard::GuardSettings {
+        self.guard_settings
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     /// Answer the session admin routes, and the snapshot's session fields,

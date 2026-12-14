@@ -22,11 +22,13 @@ use axum::response::{IntoResponse, Response};
 use mtplx_api::ApiError;
 use mtplx_api::settings::{MUTABLE_KEYS, RESTART_REQUIRED_KEYS, validate_update};
 use mtplx_api::sse::SseFrame;
+use mtplx_api::thinking_budget::ClientBudget;
 use mtplx_engine::{EngineState, EngineStatus};
 use serde_json::{Map, Value, json};
 
 use crate::AppState;
 use crate::generate::Ended;
+use crate::guard::Resolved;
 use crate::http::{self, error_response, event_stream, json_body};
 
 /// Finished-request rows kept for `/metrics` and the snapshot.
@@ -172,6 +174,8 @@ pub(crate) struct Ticket {
     started: Instant,
     endpoint: &'static str,
     prompt_tokens: usize,
+    /// The thinking cap the client sent, for the recent row.
+    thinking_budget: Option<ClientBudget>,
 }
 
 impl Ticket {
@@ -207,7 +211,14 @@ impl Ticket {
             started,
             endpoint,
             prompt_tokens,
+            thinking_budget: None,
         }
+    }
+
+    /// Record `client`, the thinking cap the request sent, in its row.
+    pub(crate) fn with_thinking_budget(mut self, client: Option<ClientBudget>) -> Self {
+        self.thinking_budget = client;
+        self
     }
 
     /// The flag `/v1/mtplx/cancel/{id}` sets; the engine reads it before
@@ -229,7 +240,7 @@ impl Ticket {
         let cancelled = self.cancel.load(Ordering::Relaxed);
         let prefill_tok_s = rate(prompt, ended.prefill_seconds);
         let decode_tok_s = rate(completion_tokens, ended.decode_seconds);
-        let row = json!({
+        let mut row = json!({
             "request_id": self.id,
             "endpoint": self.endpoint,
             "session_id": null,
@@ -258,6 +269,12 @@ impl Ticket {
             "context_len": prompt + completion_tokens,
             "warmup": false,
         });
+        if let Value::Object(fields) = &mut row {
+            fields.extend(Resolved::row_keys(
+                self.thinking_budget,
+                ended.thinking_guard.clone(),
+            ));
+        }
         let prefill = json!({
             "t": now,
             "session_id": null,

@@ -32,6 +32,7 @@ use tracing::Instrument as _;
 use crate::banking::{self, Asked};
 use crate::client_controls;
 use crate::generate::{self, BankRelay, Job, Relay, Step, totals};
+use crate::guard::{self, GuardRequest};
 use crate::http::{self, error_response, event_stream, json_body};
 use crate::info::{Ticket, chat_preview, wide};
 use crate::session::BodyIds;
@@ -49,6 +50,8 @@ struct Prepared {
     tools: ToolSpecs,
     /// The request's control-ownership and thinking telemetry.
     stats: Map<String, Value>,
+    /// The thinking guard it runs under, and the cap the client sent.
+    guard: guard::Resolved,
 }
 
 /// The prompt a chat request encodes to. `deferred` names tools the
@@ -169,6 +172,19 @@ fn prepare(
     };
     let sampling = generate::sampling(state, temperature, top_p, top_k, params.seed)?;
     let thinking = encoded.effort.level != "off";
+    let resolved = guard::resolve(
+        &GuardRequest {
+            body,
+            thinking_controls: controls.thinking,
+            thinking,
+            effort_level: encoded.effort.level,
+            tool_count: params.tools.len(),
+            prompt: &prompt,
+        },
+        &state.guard_settings(),
+        &state.guard_encodings,
+        state.encoder.tokenizer(),
+    );
     let report = client_controls::SamplerReport {
         requested: (params.temperature, params.top_p, params.top_k),
         effective: (
@@ -200,6 +216,7 @@ fn prepare(
             priority: request_priority(headers, params.metadata.as_ref()),
             logprobs_top_k: params.logprobs_top_k,
             score_top_k: None,
+            policy: None,
         },
         stream: params.stream,
         stop: params.stop,
@@ -211,6 +228,7 @@ fn prepare(
             ToolSpecs::new(&params.tools)
         },
         stats: telemetry,
+        guard: resolved,
     })
 }
 
@@ -253,7 +271,10 @@ pub(crate) fn start(
         endpoint,
         prompt_tokens,
         &chat_preview(body),
-    );
+    )
+    .with_thinking_budget(prepared.guard.client);
+    let guard = prepared.guard.guard;
+    prepared.job.policy = guard.as_ref().map(|guard| guard.policy(&meta.id));
     let run = generate::submit_with(state, prepared.job, ticket.cancel_flag())?;
     let decoder = DeltaDecoder::new(
         Arc::clone(state.encoder.tokenizer()),
@@ -261,7 +282,7 @@ pub(crate) fn start(
         state.stop_ids.clone(),
         prepared.stop,
     );
-    let relay = Relay::new(run, decoder).with_bank(bank);
+    let relay = Relay::new(run, decoder).with_bank(bank).with_guard(guard);
     let relay = if prepared.stream && !prepared.tools.is_empty() {
         relay.with_tool_blocks()
     } else {

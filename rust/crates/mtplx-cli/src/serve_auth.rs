@@ -1,7 +1,8 @@
-//! `mtplx-rs serve`'s API-key, rate-limit and CORS flags, resolved as
-//! Python's `mtplx serve` resolves them (`_resolve_runtime_options_on_args`,
-//! its non-localhost refusal and `validate_server_security_args`), and the
-//! startup lines that report the result.
+//! `mtplx-rs serve`'s request-policy flags: the API key, rate limit and CORS
+//! origins, resolved as Python's `mtplx serve` resolves them
+//! (`_resolve_runtime_options_on_args`, its non-localhost refusal and
+//! `validate_server_security_args`), the startup lines that report the
+//! result, and the operator's thinking budget for agent requests.
 
 use std::fmt::Write as _;
 use std::fs::OpenOptions;
@@ -44,6 +45,18 @@ pub struct ServeAuthArgs {
     /// only.
     #[arg(long = "cors-origin", value_name = "ORIGIN")]
     pub cors_origins: Vec<String>,
+    /// Reasoning-token budget per agent (tool-loop) turn. OFF by default:
+    /// generation is never steered unless an operator opts in. 'auto' maps
+    /// reasoning effort low/medium/high to 1536/3072/6144; an integer sets
+    /// the budget directly. At the budget the reasoning segment is
+    /// force-closed with a short bridge so the turn proceeds to its
+    /// answer/tool call; every engagement is surfaced in telemetry
+    /// (`thinking_guard`). Applies only to requests that carry tools AND have
+    /// thinking enabled; plain chat is never touched. Env opt-in/override:
+    /// `MTPLX_THINKING_BUDGET` (an int enables and sets the budget even when
+    /// this flag is off; 'off' disables).
+    #[arg(long, default_value = "off")]
+    pub agent_thinking_budget: String,
 }
 
 /// Why `serve` stops before loading anything: the lines to print, then

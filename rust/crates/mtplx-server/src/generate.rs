@@ -9,11 +9,13 @@ use mtplx_api::chat::{Timings, Usage};
 use mtplx_api::encode::Totals;
 use mtplx_engine::{
     Event, FinishReason, FirstLogprobs, Generation, Priority, Request, SamplingParams, SessionKey,
+    TokenPolicy,
 };
 use serde_json::{Map, Value, json};
 use tokio::sync::mpsc;
 
 use crate::banking::Banking;
+use crate::guard::Guard;
 use crate::{AppState, Delta, DeltaDecoder, Part, TextEnd};
 
 /// One generation to run.
@@ -34,6 +36,9 @@ pub struct Job {
     /// Score the prompt instead of generating, with this many alternatives
     /// at each position (`/v1/completions` echo with logprobs).
     pub score_top_k: Option<usize>,
+    /// The sampling policy the engine asks before each position (the
+    /// thinking guard).
+    pub policy: Option<Box<dyn TokenPolicy>>,
 }
 
 /// A submitted generation's events. Dropping it, or [`Run::cancel`],
@@ -86,7 +91,7 @@ pub fn submit_with(state: &AppState, job: Job, cancel: Arc<AtomicBool>) -> Resul
             priority: job.priority,
             logprobs_top_k: job.logprobs_top_k,
             session: job.session,
-            policy: None,
+            policy: job.policy,
             score_top_k: job.score_top_k,
             sink: Box::new(move |event| events.send(event).is_ok()),
             cancelled: Box::new(move || {
@@ -119,6 +124,8 @@ pub struct Ended {
     pub first_logprobs: Option<FirstLogprobs>,
     /// Prompt tokens the session bank restored, once it reported.
     pub cached_tokens: Option<usize>,
+    /// The thinking guard's summary, for a request that ran under one.
+    pub thinking_guard: Option<Map<String, Value>>,
 }
 
 impl Ended {
@@ -133,6 +140,7 @@ impl Ended {
             stats: json!({"server": "mtplx-rs", "finish_reason": "stop", "stop_string": true}),
             first_logprobs: None,
             cached_tokens: None,
+            thinking_guard: None,
         }
     }
 
@@ -159,6 +167,7 @@ impl Ended {
             }),
             first_logprobs: generation.first_token_logprobs.as_deref().cloned(),
             cached_tokens: None,
+            thinking_guard: None,
         }
     }
 }
@@ -272,6 +281,7 @@ pub struct Relay {
     ids: Vec<i64>,
     tool_blocks: Option<ToolBlocks>,
     bank: Option<BankRelay>,
+    guard: Option<Guard>,
 }
 
 impl Relay {
@@ -284,7 +294,15 @@ impl Relay {
             ids: Vec::new(),
             tool_blocks: None,
             bank: None,
+            guard: None,
         }
+    }
+
+    /// Report `guard`'s summary when the generation ends.
+    #[must_use]
+    pub(crate) fn with_guard(mut self, guard: Option<Guard>) -> Self {
+        self.guard = guard;
+        self
     }
 
     /// Report the session bank's part in the generation, and remember the
@@ -352,6 +370,7 @@ impl Relay {
                 let (deltas, end) = self.decoder.push(id);
                 if end == TextEnd::StopString {
                     let mut ended = Ended::stop_string();
+                    ended.thinking_guard = self.guard.as_ref().map(|guard| guard.finish(&self.ids));
                     if let Some(bank) = self.bank.take() {
                         // The engine ends the generation at its next step;
                         // its last event carries what the bank did.
@@ -389,6 +408,10 @@ impl Relay {
                     });
                 }
                 let mut ended = Ended::from_generation(&generation);
+                ended.thinking_guard = self
+                    .guard
+                    .as_ref()
+                    .map(|guard| guard.finish(&generation.tokens));
                 if let Some(bank) = self.bank.take() {
                     bank.settle(&generation, &mut ended);
                 }

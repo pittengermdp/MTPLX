@@ -17,6 +17,9 @@
 //! session bank and checks each answer against
 //! `rust/tools/contract/admin-shapes.json`.
 //!
+//! A fourth runs the thinking-budget guard through the chat route on the
+//! fake backend, which writes a forced token in place of the script's.
+//!
 //! A third replays `tests/fixtures/scoring/`, Python's prompt-scoring
 //! answers to fixed engine scores (`rust/tools/contract/record_scoring.py`):
 //! the fake backend returns the same scores, and the Rust body must match
@@ -32,7 +35,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use mtplx_engine::{FinishReason, FirstLogprobs, PromptScores, SessionOutcome};
-use mtplx_server::{AppState, FakeBackend, Script, SecurityConfig};
+use mtplx_server::{AppState, FakeBackend, Script, SecurityConfig, Steered};
 use serde_json::{Map, Value, json};
 use tokenizers::Tokenizer;
 
@@ -1678,4 +1681,157 @@ async fn prompt_scoring_answers_like_python() {
             );
         }
     }
+}
+
+/// The ids `text` encodes to, without special tokens.
+fn ids_of(tokenizer: &Tokenizer, text: &str) -> Vec<i64> {
+    tokenizer
+        .encode(text, false)
+        .expect("the text encodes")
+        .get_ids()
+        .iter()
+        .map(|&id| i64::from(id))
+        .collect()
+}
+
+/// The guard test's chat request, with `extra`'s fields.
+fn guard_chat(extra: &Value) -> Value {
+    let mut body = json!({
+        "messages": [{"role": "user", "content": "What is 2 + 2?"}],
+        "max_tokens": 200,
+        "temperature": 0,
+        "reasoning_effort": "high",
+    });
+    body.as_object_mut()
+        .expect("an object")
+        .extend(extra.as_object().expect("an object").clone());
+    body
+}
+
+/// The positions one guarded request overlays: `forced` (the bridge and
+/// `</think>`) from `budget` on, then `<think>` banned for three positions,
+/// where the script's thought goes on.
+fn guard_steps(forced: &[i64], open: i64, thought: &[i64], budget: usize) -> Vec<Steered> {
+    let mut steps: Vec<Steered> = forced
+        .iter()
+        .enumerate()
+        .map(|(i, &id)| Steered {
+            position: budget + i,
+            overlay: vec![(id, mtplx_api::thinking_guard::FORCE_BOOST)],
+            emitted: id,
+        })
+        .collect();
+    for i in 0..3 {
+        steps.push(Steered {
+            position: budget + forced.len() + i,
+            overlay: vec![(open, mtplx_api::thinking_guard::REENTRY_BAN)],
+            emitted: thought[budget + i],
+        });
+    }
+    steps
+}
+
+/// A chat request's thinking budget through the route: the guard forces
+/// its bridge and `</think>` where the budget runs out, bans `<think>` for
+/// its re-entry window, and the recent row carries its summary and the
+/// client's cap. An operator budget applies to a request with tools, and a
+/// request with neither runs unguarded.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_thinking_budget_closes_the_thought_where_it_runs_out() {
+    let Some(pack) = pack() else {
+        eprintln!("skipped: no Qwen4 pack (set MTPLX_PARITY_PACK)");
+        return;
+    };
+    let tokenizer =
+        Arc::new(mtplx_engine::load_tokenizer(&pack).expect("the pack's tokenizer loads"));
+    let stop_id = mtplx_engine::default_stop_ids(&pack, &tokenizer)
+        .expect("the pack names its stop ids")
+        .into_iter()
+        .next()
+        .expect("a stop id");
+    let backend = Arc::new(FakeBackend::new(Arc::clone(&tokenizer), &pack));
+    let state = AppState::with_backend(
+        &pack,
+        Some("qwen4-guard".to_owned()),
+        Arc::clone(&backend) as Arc<_>,
+    )
+    .expect("the server state builds");
+    state.set_guard_env(Arc::new(|name: &str| {
+        (name == "MTPLX_THINKING_REENTRY_BAN").then(|| "3".to_owned())
+    }));
+    state.set_agent_thinking_budget("4");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("a port");
+    let base = format!("http://{}", listener.local_addr().expect("an address"));
+    tokio::spawn(mtplx_server::serve(listener, state, std::future::pending()));
+    let client = reqwest::Client::new();
+
+    let thought =
+        "Let me think about this carefully, one small step after another, before I answer.";
+    let answer = " The answer is four.";
+    let mut script_ids = ids_of(&tokenizer, thought);
+    script_ids.extend(ids_of(&tokenizer, answer));
+    script_ids.push(stop_id);
+    backend.fallback(Script::new(script_ids, FinishReason::Stop));
+    let bridge = ids_of(&tokenizer, mtplx_api::thinking_guard::DEFAULT_BRIDGE);
+    let open = ids_of(&tokenizer, "<think>")[0];
+    let close = ids_of(&tokenizer, "</think>")[0];
+    let mut forced = bridge.clone();
+    forced.push(close);
+
+    let thought_ids = ids_of(&tokenizer, thought);
+    let expected_steps = |budget: usize| guard_steps(&forced, open, &thought_ids, budget);
+    let latest = |client: reqwest::Client, base: String| async move {
+        get_json(&client, &format!("{base}/metrics")).await.1["latest"].clone()
+    };
+
+    // A client cap of 6.
+    let url = format!("{base}/v1/chat/completions");
+    let (status, body) = post_json(
+        &client,
+        &url,
+        &[],
+        Some(&guard_chat(&json!({"thinking_budget": 6}))),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    let message = &body["choices"][0]["message"];
+    let reasoning = message["reasoning_content"].as_str().expect("reasoning");
+    let content = message["content"].as_str().expect("content");
+    let bridge_text = mtplx_api::thinking_guard::DEFAULT_BRIDGE.trim();
+    assert!(reasoning.contains(bridge_text), "{reasoning:?}");
+    assert!(!content.contains(bridge_text), "{content:?}");
+    assert!(content.ends_with("The answer is four."), "{content:?}");
+    assert_eq!(backend.steered(), expected_steps(6));
+    let row = latest(client.clone(), base.clone()).await;
+    assert_eq!(
+        row["thinking_guard"],
+        json!({"enabled": true, "budget_tokens": 6, "think_tokens": 6 + bridge.len(),
+               "engaged": "budget", "forced_emitted": forced.len(), "closed_at": 6 + forced.len(),
+               "dormant": true, "natural_closes": 1, "reopens": 0, "novelty_close": false,
+               "reentry_banned_positions": 3})
+    );
+    assert_eq!(row["request_thinking_budget"], 6);
+    assert_eq!(row["request_thinking_budget_field"], "thinking_budget");
+
+    // No cap and no tools: no guard, an empty summary, no cap keys.
+    let before = backend.steered().len();
+    let (status, body) = post_json(&client, &url, &[], Some(&guard_chat(&json!({})))).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(backend.steered().len(), before);
+    let row = latest(client.clone(), base.clone()).await;
+    assert_eq!(row["thinking_guard"], json!({}));
+    assert!(row.get("request_thinking_budget").is_none(), "{row}");
+
+    // Tools and no cap: the operator's budget of 4.
+    let tools = json!({"tools": [{"type": "function", "function": {
+        "name": "get_weather", "description": "Weather by city",
+        "parameters": {"type": "object", "properties": {"city": {"type": "string"}}}}}]});
+    let (status, body) = post_json(&client, &url, &[], Some(&guard_chat(&tools))).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(backend.steered()[before..], expected_steps(4)[..]);
+    let row = latest(client, base).await;
+    assert_eq!(row["thinking_guard"]["budget_tokens"], 4);
+    assert!(row.get("request_thinking_budget").is_none(), "{row}");
 }

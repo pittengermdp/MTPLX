@@ -353,6 +353,7 @@ fn serve(
         let state = mtplx_server::AppState::start_banked(pack, model_id, config, bank)
             .with_context(|| format!("starting the engine for {}", pack.display()))?;
         state.set_security(security);
+        state.set_agent_thinking_budget(&auth.agent_thinking_budget);
         let listener = tokio::net::TcpListener::bind((host, port))
             .await
             .with_context(|| format!("listening on {host}:{port}"))?;

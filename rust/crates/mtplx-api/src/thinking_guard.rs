@@ -355,6 +355,12 @@ impl ThinkingGuard {
         &self.config
     }
 
+    /// How many completion tokens it has observed.
+    #[must_use]
+    pub fn observed(&self) -> usize {
+        self.state.count
+    }
+
     /// Python's `observe`: advance to the committed completion `tokens`. A
     /// shorter list than last time is replayed from the start.
     pub fn observe(&mut self, tokens: &[i64]) -> Option<Transition> {
