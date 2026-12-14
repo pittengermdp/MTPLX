@@ -21,6 +21,7 @@ mtplx-engine.workspace = true
 mtplx-mlx.workspace = true
 mtplx-models.workspace = true
 mtplx-api.workspace = true
+mtplx-bench.workspace = true
 mtplx-pack.workspace = true
 mtplx-qwen4.workspace = true
 mtplx-server.workspace = true

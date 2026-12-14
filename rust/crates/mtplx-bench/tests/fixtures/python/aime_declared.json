@@ -1,0 +1,2100 @@
+{
+ "cases": [
+  {
+   "text": "The final answer is 42.",
+   "declared": 42,
+   "declared_stable": 42,
+   "final_visible": [
+    42,
+    "answer_declared_final"
+   ],
+   "helpers": {
+    "count_summary_answer": null,
+    "count_total_walkdown_answer": null,
+    "count_arithmetic_confirmation_answer": null,
+    "total_desired_arithmetic_answer": null,
+    "divisor_count_answer": null,
+    "set_cardinality_answer": null,
+    "final_count_scalar_answer": null
+   }
+  },
+  {
+   "text": "final answer is 42",
+   "declared": 42,
+   "declared_stable": null,
+   "final_visible": [
+    42,
+    "answer_declared_final"
+   ],
+   "helpers": {
+    "count_summary_answer": null,
+    "count_total_walkdown_answer": null,
+    "count_arithmetic_confirmation_answer": null,
+    "total_desired_arithmetic_answer": null,
+    "divisor_count_answer": null,
+    "set_cardinality_answer": null,
+    "final_count_scalar_answer": null
+   }
+  },
+  {
+   "text": "answer = 7",
+   "declared": 7,
+   "declared_stable": null,
+   "final_visible": [
+    7,
+    "answer_declared_final"
+   ],
+   "helpers": {
+    "count_summary_answer": null,
+    "count_total_walkdown_answer": null,
+    "count_arithmetic_confirmation_answer": null,
+    "total_desired_arithmetic_answer": null,
+    "divisor_count_answer": null,
+    "set_cardinality_answer": null,
+    "final_count_scalar_answer": null
+   }
+  },
+  {
+   "text": "Answer: \\boxed{12}",
+   "declared": 12,
+   "declared_stable": 12,
+   "final_visible": [
+    12,
+    "answer_boxed"
+   ],
+   "helpers": {
+    "count_summary_answer": null,
+    "count_total_walkdown_answer": null,
+    "count_arithmetic_confirmation_answer": null,
+    "total_desired_arithmetic_answer": null,
+    "divisor_count_answer": null,
+    "set_cardinality_answer": null,
+    "final_count_scalar_answer": null
+   }
+  },
+  {
+   "text": "the answer is -5.",
+   "declared": -5,
+   "declared_stable": -5,
+   "final_visible": [
+    -5,
+    "answer_declared_final"
+   ],
+   "helpers": {
+    "count_summary_answer": null,
+    "count_total_walkdown_answer": null,
+    "count_arithmetic_confirmation_answer": null,
+    "total_desired_arithmetic_answer": null,
+    "divisor_count_answer": null,
+    "set_cardinality_answer": null,
+    "final_count_scalar_answer": null
+   }
+  },
+  {
+   "text": "Final answer: 033",
+   "declared": 33,
+   "declared_stable": null,
+   "final_visible": [
+    33,
+    "answer_declared_final"
+   ],
+   "helpers": {
+    "count_summary_answer": null,
+    "count_total_walkdown_answer": null,
+    "count_arithmetic_confirmation_answer": null,
+    "total_desired_arithmetic_answer": null,
+    "divisor_count_answer": null,
+    "set_cardinality_answer": null,
+    "final_count_scalar_answer": null
+   }
+  },
+  {
+   "text": "Thus the answer: 9$",
+   "declared": 9,
+   "declared_stable": 9,
+   "final_visible": [
+    9,
+    "answer_declared_final"
+   ],
+   "helpers": {
+    "count_summary_answer": null,
+    "count_total_walkdown_answer": null,
+    "count_arithmetic_confirmation_answer": null,
+    "total_desired_arithmetic_answer": null,
+    "divisor_count_answer": null,
+    "set_cardinality_answer": null,
+    "final_count_scalar_answer": null
+   }
+  },
+  {
+   "text": "the answers are 5",
+   "declared": null,
+   "declared_stable": null,
+   "final_visible": null,
+   "helpers": {
+    "count_summary_answer": null,
+    "count_total_walkdown_answer": null,
+    "count_arithmetic_confirmation_answer": null,
+    "total_desired_arithmetic_answer": null,
+    "divisor_count_answer": null,
+    "set_cardinality_answer": null,
+    "final_count_scalar_answer": null
+   }
+  },
+  {
+   "text": "My answer is 12 and the final answer is 13.",
+   "declared": 13,
+   "declared_stable": 13,
+   "final_visible": [
+    13,
+    "answer_declared_final"
+   ],
+   "helpers": {
+    "count_summary_answer": null,
+    "count_total_walkdown_answer": null,
+    "count_arithmetic_confirmation_answer": null,
+    "total_desired_arithmetic_answer": null,
+    "divisor_count_answer": null,
+    "set_cardinality_answer": null,
+    "final_count_scalar_answer": null
+   }
+  },
+  {
+   "text": "answer is 12345",
+   "declared": null,
+   "declared_stable": null,
+   "final_visible": [
+    1234,
+    "answer_validator_fallback_final"
+   ],
+   "helpers": {
+    "count_summary_answer": null,
+    "count_total_walkdown_answer": null,
+    "count_arithmetic_confirmation_answer": null,
+    "total_desired_arithmetic_answer": null,
+    "divisor_count_answer": null,
+    "set_cardinality_answer": null,
+    "final_count_scalar_answer": null
+   }
+  },
+  {
+   "text": "So m + n = 3 + 4 = 7.",
+   "declared": 7,
+   "declared_stable": 7,
+   "final_visible": [
+    7,
+    "answer_declared_final"
+   ],
+   "helpers": {
+    "count_summary_answer": null,
+    "count_total_walkdown_answer": null,
+    "count_arithmetic_confirmation_answer": null,
+    "total_desired_arithmetic_answer": null,
+    "divisor_count_answer": null,
+    "set_cardinality_answer": null,
+    "final_count_scalar_answer": null
+   }
+  },
+  {
+   "text": "p+q = 10 + 5 + 1 = 16",
+   "declared": 16,
+   "declared_stable": null,
+   "final_visible": [
+    16,
+    "answer_declared_final"
+   ],
+   "helpers": {
+    "count_summary_answer": null,
+    "count_total_walkdown_answer": null,
+    "count_arithmetic_confirmation_answer": null,
+    "total_desired_arithmetic_answer": null,
+    "divisor_count_answer": null,
+    "set_cardinality_answer": null,
+    "final_count_scalar_answer": null
+   }
+  },
+  {
+   "text": "m+n = 7",
+   "declared": null,
+   "declared_stable": null,
+   "final_visible": null,
+   "helpers": {
+    "count_summary_answer": null,
+    "count_total_walkdown_answer": null,
+    "count_arithmetic_confirmation_answer": null,
+    "total_desired_arithmetic_answer": null,
+    "divisor_count_answer": null,
+    "set_cardinality_answer": null,
+    "final_count_scalar_answer": null
+   }
+  },
+  {
+   "text": "So m + n = $3 + 4 = 7$.",
+   "declared": 7,
+   "declared_stable": 7,
+   "final_visible": [
+    7,
+    "answer_declared_final"
+   ],
+   "helpers": {
+    "count_summary_answer": null,
+    "count_total_walkdown_answer": null,
+    "count_arithmetic_confirmation_answer": null,
+    "total_desired_arithmetic_answer": null,
+    "divisor_count_answer": null,
+    "set_cardinality_answer": null,
+    "final_count_scalar_answer": null
+   }
+  },
+  {
+   "text": "Total count = 5 + 6 + 7 = 18.",
+   "declared": 18,
+   "declared_stable": 18,
+   "final_visible": [
+    18,
+    "answer_declared_final"
+   ],
+   "helpers": {
+    "count_summary_answer": null,
+    "count_total_walkdown_answer": null,
+    "count_arithmetic_confirmation_answer": null,
+    "total_desired_arithmetic_answer": null,
+    "divisor_count_answer": null,
+    "set_cardinality_answer": null,
+    "final_count_scalar_answer": null
+   }
+  },
+  {
+   "text": "  the total count is 1 + 2 = 3$",
+   "declared": 3,
+   "declared_stable": 3,
+   "final_visible": [
+    3,
+    "answer_declared_final"
+   ],
+   "helpers": {
+    "count_summary_answer": null,
+    "count_total_walkdown_answer": null,
+    "count_arithmetic_confirmation_answer": null,
+    "total_desired_arithmetic_answer": null,
+    "divisor_count_answer": null,
+    "set_cardinality_answer": null,
+    "final_count_scalar_answer": null
+   }
+  },
+  {
+   "text": "Total count = 5 + 6 = 11",
+   "declared": null,
+   "declared_stable": null,
+   "final_visible": null,
+   "helpers": {
+    "count_summary_answer": null,
+    "count_total_walkdown_answer": null,
+    "count_arithmetic_confirmation_answer": null,
+    "total_desired_arithmetic_answer": null,
+    "divisor_count_answer": null,
+    "set_cardinality_answer": null,
+    "final_count_scalar_answer": null
+   }
+  },
+  {
+   "text": "Therefore the total number of ways is 120.",
+   "declared": 120,
+   "declared_stable": 120,
+   "final_visible": [
+    120,
+    "answer_declared_final"
+   ],
+   "helpers": {
+    "count_summary_answer": null,
+    "count_total_walkdown_answer": null,
+    "count_arithmetic_confirmation_answer": null,
+    "total_desired_arithmetic_answer": null,
+    "divisor_count_answer": null,
+    "set_cardinality_answer": null,
+    "final_count_scalar_answer": null
+   }
+  },
+  {
+   "text": "So the final total number of valid pairs = $56$.",
+   "declared": null,
+   "declared_stable": null,
+   "final_visible": null,
+   "helpers": {
+    "count_summary_answer": null,
+    "count_total_walkdown_answer": null,
+    "count_arithmetic_confirmation_answer": null,
+    "total_desired_arithmetic_answer": null,
+    "divisor_count_answer": null,
+    "set_cardinality_answer": null,
+    "final_count_scalar_answer": null
+   }
+  },
+  {
+   "text": "total number of ways is 120",
+   "declared": null,
+   "declared_stable": null,
+   "final_visible": null,
+   "helpers": {
+    "count_summary_answer": null,
+    "count_total_walkdown_answer": null,
+    "count_arithmetic_confirmation_answer": null,
+    "total_desired_arithmetic_answer": null,
+    "divisor_count_answer": null,
+    "set_cardinality_answer": null,
+    "final_count_scalar_answer": null
+   }
+  },
+  {
+   "text": "Hence total number of x. is 5.",
+   "declared": null,
+   "declared_stable": null,
+   "final_visible": null,
+   "helpers": {
+    "count_summary_answer": null,
+    "count_total_walkdown_answer": null,
+    "count_arithmetic_confirmation_answer": null,
+    "total_desired_arithmetic_answer": null,
+    "divisor_count_answer": null,
+    "set_cardinality_answer": null,
+    "final_count_scalar_answer": null
+   }
+  },
+  {
+   "text": "The counts are:\nCase 1: 5\nCase 2: 6\nCase 3: 7\nTotal = 18.",
+   "declared": 18,
+   "declared_stable": 18,
+   "final_visible": [
+    18,
+    "answer_declared_final"
+   ],
+   "helpers": {
+    "count_summary_answer": [
+     46,
+     "18",
+     57
+    ],
+    "count_total_walkdown_answer": null,
+    "count_arithmetic_confirmation_answer": null,
+    "total_desired_arithmetic_answer": null,
+    "divisor_count_answer": null,
+    "set_cardinality_answer": null,
+    "final_count_scalar_answer": null
+   }
+  },
+  {
+   "text": "The counts are:\nCase 1: 5\nCase 2: 6\nTotal = 11.",
+   "declared": null,
+   "declared_stable": null,
+   "final_visible": null,
+   "helpers": {
+    "count_summary_answer": null,
+    "count_total_walkdown_answer": null,
+    "count_arithmetic_confirmation_answer": null,
+    "total_desired_arithmetic_answer": null,
+    "divisor_count_answer": null,
+    "set_cardinality_answer": null,
+    "final_count_scalar_answer": null
+   }
+  },
+  {
+   "text": "So the final cases are:\n\nA: 1\nB: 2\nC: 3\nD: 4\nSum: 1 + 2 + 3 + 4 = 10\nthen more",
+   "declared": 10,
+   "declared_stable": 10,
+   "final_visible": [
+    10,
+    "answer_declared_final"
+   ],
+   "helpers": {
+    "count_summary_answer": [
+     45,
+     "10",
+     68
+    ],
+    "count_total_walkdown_answer": null,
+    "count_arithmetic_confirmation_answer": null,
+    "total_desired_arithmetic_answer": null,
+    "divisor_count_answer": null,
+    "set_cardinality_answer": null,
+    "final_count_scalar_answer": null
+   }
+  },
+  {
+   "text": "Contributions are:\nx: 1\ny: 2\nz: 3\nwhat now\nSum = 6.",
+   "declared": null,
+   "declared_stable": null,
+   "final_visible": null,
+   "helpers": {
+    "count_summary_answer": null,
+    "count_total_walkdown_answer": null,
+    "count_arithmetic_confirmation_answer": null,
+    "total_desired_arithmetic_answer": null,
+    "divisor_count_answer": null,
+    "set_cardinality_answer": null,
+    "final_count_scalar_answer": null
+   }
+  },
+  {
+   "text": "Total count is sum over all k.\nk=1: 2\nk=2: 3\nk=3: 4\nTotal is 9",
+   "declared": 9,
+   "declared_stable": null,
+   "final_visible": [
+    9,
+    "answer_declared_final"
+   ],
+   "helpers": {
+    "count_summary_answer": [
+     52,
+     "9",
+     62
+    ],
+    "count_total_walkdown_answer": null,
+    "count_arithmetic_confirmation_answer": null,
+    "total_desired_arithmetic_answer": null,
+    "divisor_count_answer": null,
+    "set_cardinality_answer": null,
+    "final_count_scalar_answer": null
+   }
+  },
+  {
+   "text": "Let's sum the counts.\nTotal = 32 + 16 + 8 + 4 + 2.\n32 + 16 = 48.\n48 + 8 = 56.\n56 + 4 = 60.\n60 + 2 = 62.",
+   "declared": 62,
+   "declared_stable": 62,
+   "final_visible": [
+    62,
+    "answer_declared_final"
+   ],
+   "helpers": {
+    "count_summary_answer": null,
+    "count_total_walkdown_answer": [
+     91,
+     "62",
+     103
+    ],
+    "count_arithmetic_confirmation_answer": null,
+    "total_desired_arithmetic_answer": null,
+    "divisor_count_answer": null,
+    "set_cardinality_answer": null,
+    "final_count_scalar_answer": null
+   }
+  },
+  {
+   "text": "Total sum = 1 + 2 + 3 + 4 + 5\n1 + 2 = 3\n3 + 3 = 6\n6 + 4 = 10\n10 + 5 = 15",
+   "declared": 15,
+   "declared_stable": null,
+   "final_visible": [
+    15,
+    "answer_declared_final"
+   ],
+   "helpers": {
+    "count_summary_answer": null,
+    "count_total_walkdown_answer": [
+     61,
+     "15",
+     72
+    ],
+    "count_arithmetic_confirmation_answer": null,
+    "total_desired_arithmetic_answer": null,
+    "divisor_count_answer": null,
+    "set_cardinality_answer": null,
+    "final_count_scalar_answer": null
+   }
+  },
+  {
+   "text": "Total sum = 1 + 2 + 3\n1 + 2 = 3\n3 + 3 = 6",
+   "declared": null,
+   "declared_stable": null,
+   "final_visible": null,
+   "helpers": {
+    "count_summary_answer": null,
+    "count_total_walkdown_answer": null,
+    "count_arithmetic_confirmation_answer": null,
+    "total_desired_arithmetic_answer": null,
+    "divisor_count_answer": null,
+    "set_cardinality_answer": null,
+    "final_count_scalar_answer": null
+   }
+  },
+  {
+   "text": "Sum the counts:\nTotal = 10 + 20\n\n10 + 20 = 31\n10 + 20 = 30",
+   "declared": 30,
+   "declared_stable": null,
+   "final_visible": [
+    30,
+    "answer_declared_final"
+   ],
+   "helpers": {
+    "count_summary_answer": null,
+    "count_total_walkdown_answer": [
+     46,
+     "30",
+     58
+    ],
+    "count_arithmetic_confirmation_answer": null,
+    "total_desired_arithmetic_answer": null,
+    "divisor_count_answer": null,
+    "set_cardinality_answer": null,
+    "final_count_scalar_answer": null
+   }
+  },
+  {
+   "text": "Count the cases.\nTotal = 10 + 20\nsomething\n10 + 20 = 30",
+   "declared": 30,
+   "declared_stable": null,
+   "final_visible": [
+    30,
+    "answer_declared_final"
+   ],
+   "helpers": {
+    "count_summary_answer": null,
+    "count_total_walkdown_answer": [
+     43,
+     "30",
+     55
+    ],
+    "count_arithmetic_confirmation_answer": null,
+    "total_desired_arithmetic_answer": null,
+    "divisor_count_answer": null,
+    "set_cardinality_answer": null,
+    "final_count_scalar_answer": null
+   }
+  },
+  {
+   "text": "Count the cases.\nTotal = 10 + 20\n10 + 20 = 30.\n",
+   "declared": 30,
+   "declared_stable": 30,
+   "final_visible": [
+    30,
+    "answer_declared_final"
+   ],
+   "helpers": {
+    "count_summary_answer": null,
+    "count_total_walkdown_answer": [
+     33,
+     "30",
+     46
+    ],
+    "count_arithmetic_confirmation_answer": null,
+    "total_desired_arithmetic_answer": null,
+    "divisor_count_answer": null,
+    "set_cardinality_answer": null,
+    "final_count_scalar_answer": null
+   }
+  },
+  {
+   "text": "We have the cases.\nSo the calculation $5 + 15 + 20 + 15 + 6 + 1 = 62$ is correct.",
+   "declared": 62,
+   "declared_stable": 62,
+   "final_visible": [
+    62,
+    "answer_declared_final"
+   ],
+   "helpers": {
+    "count_summary_answer": null,
+    "count_total_walkdown_answer": null,
+    "count_arithmetic_confirmation_answer": [
+     19,
+     "62",
+     81
+    ],
+    "total_desired_arithmetic_answer": null,
+    "divisor_count_answer": null,
+    "set_cardinality_answer": null,
+    "final_count_scalar_answer": null
+   }
+  },
+  {
+   "text": "We count solutions.\nsum is 1 + 2 + (3 - 1) = 5.",
+   "declared": 5,
+   "declared_stable": 5,
+   "final_visible": [
+    5,
+    "answer_declared_final"
+   ],
+   "helpers": {
+    "count_summary_answer": null,
+    "count_total_walkdown_answer": null,
+    "count_arithmetic_confirmation_answer": [
+     20,
+     "5",
+     47
+    ],
+    "total_desired_arithmetic_answer": null,
+    "divisor_count_answer": null,
+    "set_cardinality_answer": null,
+    "final_count_scalar_answer": null
+   }
+  },
+  {
+   "text": "We count solutions.\nsum gives 1 + 2 = 4.",
+   "declared": null,
+   "declared_stable": null,
+   "final_visible": null,
+   "helpers": {
+    "count_summary_answer": null,
+    "count_total_walkdown_answer": null,
+    "count_arithmetic_confirmation_answer": null,
+    "total_desired_arithmetic_answer": null,
+    "divisor_count_answer": null,
+    "set_cardinality_answer": null,
+    "final_count_scalar_answer": null
+   }
+  },
+  {
+   "text": "Nothing relevant here.\nThe calculation 1 + 2 = 3 is correct.",
+   "declared": null,
+   "declared_stable": null,
+   "final_visible": null,
+   "helpers": {
+    "count_summary_answer": null,
+    "count_total_walkdown_answer": null,
+    "count_arithmetic_confirmation_answer": null,
+    "total_desired_arithmetic_answer": null,
+    "divisor_count_answer": null,
+    "set_cardinality_answer": null,
+    "final_count_scalar_answer": null
+   }
+  },
+  {
+   "text": "We count solutions.\nThe calculation 007 + 1 = 8.",
+   "declared": null,
+   "declared_stable": null,
+   "final_visible": null,
+   "helpers": {
+    "count_summary_answer": null,
+    "count_total_walkdown_answer": null,
+    "count_arithmetic_confirmation_answer": null,
+    "total_desired_arithmetic_answer": null,
+    "divisor_count_answer": null,
+    "set_cardinality_answer": null,
+    "final_count_scalar_answer": null
+   }
+  },
+  {
+   "text": "Total good = 98 - 28 = 70.",
+   "declared": 70,
+   "declared_stable": 70,
+   "final_visible": [
+    70,
+    "answer_declared_final"
+   ],
+   "helpers": {
+    "count_summary_answer": null,
+    "count_total_walkdown_answer": null,
+    "count_arithmetic_confirmation_answer": null,
+    "total_desired_arithmetic_answer": [
+     0,
+     "70",
+     26
+    ],
+    "divisor_count_answer": null,
+    "set_cardinality_answer": null,
+    "final_count_scalar_answer": null
+   }
+  },
+  {
+   "text": "So total valid values: 100 - 30 - 1 = 69$",
+   "declared": 69,
+   "declared_stable": 69,
+   "final_visible": [
+    69,
+    "answer_declared_final"
+   ],
+   "helpers": {
+    "count_summary_answer": null,
+    "count_total_walkdown_answer": null,
+    "count_arithmetic_confirmation_answer": null,
+    "total_desired_arithmetic_answer": [
+     0,
+     "69",
+     41
+    ],
+    "divisor_count_answer": null,
+    "set_cardinality_answer": null,
+    "final_count_scalar_answer": null
+   }
+  },
+  {
+   "text": "Total good = 98 - 28 = 71.",
+   "declared": null,
+   "declared_stable": null,
+   "final_visible": null,
+   "helpers": {
+    "count_summary_answer": null,
+    "count_total_walkdown_answer": null,
+    "count_arithmetic_confirmation_answer": null,
+    "total_desired_arithmetic_answer": null,
+    "divisor_count_answer": null,
+    "set_cardinality_answer": null,
+    "final_count_scalar_answer": null
+   }
+  },
+  {
+   "text": "The product of all possible positive values is N.\nThe number of positive divisors of N is 24.",
+   "declared": 24,
+   "declared_stable": 24,
+   "final_visible": [
+    24,
+    "answer_declared_final"
+   ],
+   "helpers": {
+    "count_summary_answer": null,
+    "count_total_walkdown_answer": null,
+    "count_arithmetic_confirmation_answer": null,
+    "total_desired_arithmetic_answer": null,
+    "divisor_count_answer": [
+     50,
+     "24",
+     93
+    ],
+    "set_cardinality_answer": null,
+    "final_count_scalar_answer": null
+   }
+  },
+  {
+   "text": "We need product P = 2^3 3^2.\nNumber of divisors of P (3+1)(2+1) = 12.",
+   "declared": 12,
+   "declared_stable": 12,
+   "final_visible": [
+    12,
+    "answer_declared_final"
+   ],
+   "helpers": {
+    "count_summary_answer": null,
+    "count_total_walkdown_answer": null,
+    "count_arithmetic_confirmation_answer": null,
+    "total_desired_arithmetic_answer": null,
+    "divisor_count_answer": [
+     29,
+     "12",
+     69
+    ],
+    "set_cardinality_answer": null,
+    "final_count_scalar_answer": null
+   }
+  },
+  {
+   "text": "The number of positive divisors of N is 24.",
+   "declared": null,
+   "declared_stable": null,
+   "final_visible": null,
+   "helpers": {
+    "count_summary_answer": null,
+    "count_total_walkdown_answer": null,
+    "count_arithmetic_confirmation_answer": null,
+    "total_desired_arithmetic_answer": null,
+    "divisor_count_answer": null,
+    "set_cardinality_answer": null,
+    "final_count_scalar_answer": null
+   }
+  },
+  {
+   "text": "The set of valid integers is {1, 2, 3}.\nSo the size of this set is 3.",
+   "declared": 3,
+   "declared_stable": 3,
+   "final_visible": [
+    3,
+    "answer_declared_final"
+   ],
+   "helpers": {
+    "count_summary_answer": null,
+    "count_total_walkdown_answer": null,
+    "count_arithmetic_confirmation_answer": null,
+    "total_desired_arithmetic_answer": null,
+    "divisor_count_answer": null,
+    "set_cardinality_answer": [
+     40,
+     "3",
+     69
+    ],
+    "final_count_scalar_answer": null
+   }
+  },
+  {
+   "text": "Some text.\nThe size of the set is 4.",
+   "declared": null,
+   "declared_stable": null,
+   "final_visible": null,
+   "helpers": {
+    "count_summary_answer": null,
+    "count_total_walkdown_answer": null,
+    "count_arithmetic_confirmation_answer": null,
+    "total_desired_arithmetic_answer": null,
+    "divisor_count_answer": null,
+    "set_cardinality_answer": null,
+    "final_count_scalar_answer": null
+   }
+  },
+  {
+   "text": "The set of valid N has these members.\nTherefore\nCount = 12.",
+   "declared": 12,
+   "declared_stable": 12,
+   "final_visible": [
+    12,
+    "answer_declared_final"
+   ],
+   "helpers": {
+    "count_summary_answer": null,
+    "count_total_walkdown_answer": null,
+    "count_arithmetic_confirmation_answer": null,
+    "total_desired_arithmetic_answer": null,
+    "divisor_count_answer": null,
+    "set_cardinality_answer": null,
+    "final_count_scalar_answer": [
+     48,
+     "12",
+     59
+    ]
+   }
+  },
+  {
+   "text": "The valid values are listed.\nHence\nfor k = 3 we get\nCount = 5.",
+   "declared": null,
+   "declared_stable": null,
+   "final_visible": null,
+   "helpers": {
+    "count_summary_answer": null,
+    "count_total_walkdown_answer": null,
+    "count_arithmetic_confirmation_answer": null,
+    "total_desired_arithmetic_answer": null,
+    "divisor_count_answer": null,
+    "set_cardinality_answer": null,
+    "final_count_scalar_answer": null
+   }
+  },
+  {
+   "text": "The valid values are listed.\nCount = 5.",
+   "declared": null,
+   "declared_stable": null,
+   "final_visible": null,
+   "helpers": {
+    "count_summary_answer": null,
+    "count_total_walkdown_answer": null,
+    "count_arithmetic_confirmation_answer": null,
+    "total_desired_arithmetic_answer": null,
+    "divisor_count_answer": null,
+    "set_cardinality_answer": null,
+    "final_count_scalar_answer": null
+   }
+  },
+  {
+   "text": "Prime squares are excluded, no other cases.\nThe final count is 17",
+   "declared": 17,
+   "declared_stable": null,
+   "final_visible": [
+    17,
+    "answer_declared_final"
+   ],
+   "helpers": {
+    "count_summary_answer": null,
+    "count_total_walkdown_answer": null,
+    "count_arithmetic_confirmation_answer": null,
+    "total_desired_arithmetic_answer": null,
+    "divisor_count_answer": null,
+    "set_cardinality_answer": null,
+    "final_count_scalar_answer": [
+     44,
+     "17",
+     65
+    ]
+   }
+  },
+  {
+   "text": "answer = 1\r\nThe counts are:\r\nA: 1\r\nB: 2\r\nC: 3\r\nTotal = 6.",
+   "declared": 6,
+   "declared_stable": 1,
+   "final_visible": [
+    6,
+    "answer_declared_final"
+   ],
+   "helpers": {
+    "count_summary_answer": [
+     42,
+     "6",
+     52
+    ],
+    "count_total_walkdown_answer": null,
+    "count_arithmetic_confirmation_answer": null,
+    "total_desired_arithmetic_answer": null,
+    "divisor_count_answer": null,
+    "set_cardinality_answer": null,
+    "final_count_scalar_answer": null
+   }
+  },
+  {
+   "text": "final answer is 5\u001cTotal good = 9 - 1 = 8.",
+   "declared": 8,
+   "declared_stable": 8,
+   "final_visible": [
+    8,
+    "answer_declared_final"
+   ],
+   "helpers": {
+    "count_summary_answer": null,
+    "count_total_walkdown_answer": null,
+    "count_arithmetic_confirmation_answer": null,
+    "total_desired_arithmetic_answer": [
+     18,
+     "8",
+     41
+    ],
+    "divisor_count_answer": null,
+    "set_cardinality_answer": null,
+    "final_count_scalar_answer": null
+   }
+  },
+  {
+   "text": "answer is ٣٣.",
+   "declared": 33,
+   "declared_stable": 33,
+   "final_visible": [
+    33,
+    "answer_declared_final"
+   ],
+   "helpers": {
+    "count_summary_answer": null,
+    "count_total_walkdown_answer": null,
+    "count_arithmetic_confirmation_answer": null,
+    "total_desired_arithmetic_answer": null,
+    "divisor_count_answer": null,
+    "set_cardinality_answer": null,
+    "final_count_scalar_answer": null
+   }
+  },
+  {
+   "text": "answer = 4 answer = 5",
+   "declared": 5,
+   "declared_stable": null,
+   "final_visible": [
+    5,
+    "answer_declared_final"
+   ],
+   "helpers": {
+    "count_summary_answer": null,
+    "count_total_walkdown_answer": null,
+    "count_arithmetic_confirmation_answer": null,
+    "total_desired_arithmetic_answer": null,
+    "divisor_count_answer": null,
+    "set_cardinality_answer": null,
+    "final_count_scalar_answer": null
+   }
+  },
+  {
+   "text": "The final answer is 42 and then \\boxed{41}",
+   "declared": 42,
+   "declared_stable": null,
+   "final_visible": [
+    41,
+    "answer_boxed"
+   ],
+   "helpers": {
+    "count_summary_answer": null,
+    "count_total_walkdown_answer": null,
+    "count_arithmetic_confirmation_answer": null,
+    "total_desired_arithmetic_answer": null,
+    "divisor_count_answer": null,
+    "set_cardinality_answer": null,
+    "final_count_scalar_answer": null
+   }
+  },
+  {
+   "text": "candidate_answer=17\nThe final answer is 18.",
+   "declared": 18,
+   "declared_stable": 18,
+   "final_visible": [
+    17,
+    "answer_candidate_answer"
+   ],
+   "helpers": {
+    "count_summary_answer": null,
+    "count_total_walkdown_answer": null,
+    "count_arithmetic_confirmation_answer": null,
+    "total_desired_arithmetic_answer": null,
+    "divisor_count_answer": null,
+    "set_cardinality_answer": null,
+    "final_count_scalar_answer": null
+   }
+  },
+  {
+   "text": "Total good = 9 - 1 = 8.\nThe final answer is 7.",
+   "declared": 7,
+   "declared_stable": 7,
+   "final_visible": [
+    7,
+    "answer_declared_final"
+   ],
+   "helpers": {
+    "count_summary_answer": null,
+    "count_total_walkdown_answer": null,
+    "count_arithmetic_confirmation_answer": null,
+    "total_desired_arithmetic_answer": [
+     0,
+     "8",
+     23
+    ],
+    "divisor_count_answer": null,
+    "set_cardinality_answer": null,
+    "final_count_scalar_answer": null
+   }
+  },
+  {
+   "text": "The final answer is 7.\nTotal good = 9 - 1 = 8.",
+   "declared": 8,
+   "declared_stable": 8,
+   "final_visible": [
+    8,
+    "answer_declared_final"
+   ],
+   "helpers": {
+    "count_summary_answer": null,
+    "count_total_walkdown_answer": null,
+    "count_arithmetic_confirmation_answer": null,
+    "total_desired_arithmetic_answer": [
+     23,
+     "8",
+     46
+    ],
+    "divisor_count_answer": null,
+    "set_cardinality_answer": null,
+    "final_count_scalar_answer": null
+   }
+  },
+  {
+   "text": "",
+   "declared": null,
+   "declared_stable": null,
+   "final_visible": null,
+   "helpers": {
+    "count_summary_answer": null,
+    "count_total_walkdown_answer": null,
+    "count_arithmetic_confirmation_answer": null,
+    "total_desired_arithmetic_answer": null,
+    "divisor_count_answer": null,
+    "set_cardinality_answer": null,
+    "final_count_scalar_answer": null
+   }
+  },
+  {
+   "text": "\\boxed{247}",
+   "declared": null,
+   "declared_stable": null,
+   "final_visible": [
+    247,
+    "answer_boxed"
+   ],
+   "helpers": {
+    "count_summary_answer": null,
+    "count_total_walkdown_answer": null,
+    "count_arithmetic_confirmation_answer": null,
+    "total_desired_arithmetic_answer": null,
+    "divisor_count_answer": null,
+    "set_cardinality_answer": null,
+    "final_count_scalar_answer": null
+   }
+  },
+  {
+   "text": "\\boxed{ 247 }",
+   "declared": null,
+   "declared_stable": null,
+   "final_visible": [
+    247,
+    "answer_boxed"
+   ],
+   "helpers": {
+    "count_summary_answer": null,
+    "count_total_walkdown_answer": null,
+    "count_arithmetic_confirmation_answer": null,
+    "total_desired_arithmetic_answer": null,
+    "divisor_count_answer": null,
+    "set_cardinality_answer": null,
+    "final_count_scalar_answer": null
+   }
+  },
+  {
+   "text": "\\boxed{\\,247\\,}",
+   "declared": null,
+   "declared_stable": null,
+   "final_visible": [
+    247,
+    "answer_boxed"
+   ],
+   "helpers": {
+    "count_summary_answer": null,
+    "count_total_walkdown_answer": null,
+    "count_arithmetic_confirmation_answer": null,
+    "total_desired_arithmetic_answer": null,
+    "divisor_count_answer": null,
+    "set_cardinality_answer": null,
+    "final_count_scalar_answer": null
+   }
+  },
+  {
+   "text": "\\BOXED{12}",
+   "declared": null,
+   "declared_stable": null,
+   "final_visible": [
+    12,
+    "answer_boxed"
+   ],
+   "helpers": {
+    "count_summary_answer": null,
+    "count_total_walkdown_answer": null,
+    "count_arithmetic_confirmation_answer": null,
+    "total_desired_arithmetic_answer": null,
+    "divisor_count_answer": null,
+    "set_cardinality_answer": null,
+    "final_count_scalar_answer": null
+   }
+  },
+  {
+   "text": "\\boxed {12}",
+   "declared": null,
+   "declared_stable": null,
+   "final_visible": [
+    12,
+    "answer_boxed"
+   ],
+   "helpers": {
+    "count_summary_answer": null,
+    "count_total_walkdown_answer": null,
+    "count_arithmetic_confirmation_answer": null,
+    "total_desired_arithmetic_answer": null,
+    "divisor_count_answer": null,
+    "set_cardinality_answer": null,
+    "final_count_scalar_answer": null
+   }
+  },
+  {
+   "text": "\\boxed{x+1}",
+   "declared": null,
+   "declared_stable": null,
+   "final_visible": null,
+   "helpers": {
+    "count_summary_answer": null,
+    "count_total_walkdown_answer": null,
+    "count_arithmetic_confirmation_answer": null,
+    "total_desired_arithmetic_answer": null,
+    "divisor_count_answer": null,
+    "set_cardinality_answer": null,
+    "final_count_scalar_answer": null
+   }
+  },
+  {
+   "text": "\\boxed{12} then \\boxed{13}",
+   "declared": null,
+   "declared_stable": null,
+   "final_visible": [
+    13,
+    "answer_boxed"
+   ],
+   "helpers": {
+    "count_summary_answer": null,
+    "count_total_walkdown_answer": null,
+    "count_arithmetic_confirmation_answer": null,
+    "total_desired_arithmetic_answer": null,
+    "divisor_count_answer": null,
+    "set_cardinality_answer": null,
+    "final_count_scalar_answer": null
+   }
+  },
+  {
+   "text": "\\boxed{-5}",
+   "declared": null,
+   "declared_stable": null,
+   "final_visible": [
+    -5,
+    "answer_boxed"
+   ],
+   "helpers": {
+    "count_summary_answer": null,
+    "count_total_walkdown_answer": null,
+    "count_arithmetic_confirmation_answer": null,
+    "total_desired_arithmetic_answer": null,
+    "divisor_count_answer": null,
+    "set_cardinality_answer": null,
+    "final_count_scalar_answer": null
+   }
+  },
+  {
+   "text": "\\boxed{12345}",
+   "declared": null,
+   "declared_stable": null,
+   "final_visible": null,
+   "helpers": {
+    "count_summary_answer": null,
+    "count_total_walkdown_answer": null,
+    "count_arithmetic_confirmation_answer": null,
+    "total_desired_arithmetic_answer": null,
+    "divisor_count_answer": null,
+    "set_cardinality_answer": null,
+    "final_count_scalar_answer": null
+   }
+  },
+  {
+   "text": "\\boxed{1487}",
+   "declared": null,
+   "declared_stable": null,
+   "final_visible": [
+    1487,
+    "answer_boxed"
+   ],
+   "helpers": {
+    "count_summary_answer": null,
+    "count_total_walkdown_answer": null,
+    "count_arithmetic_confirmation_answer": null,
+    "total_desired_arithmetic_answer": null,
+    "divisor_count_answer": null,
+    "set_cardinality_answer": null,
+    "final_count_scalar_answer": null
+   }
+  },
+  {
+   "text": "\\boxed{007}",
+   "declared": null,
+   "declared_stable": null,
+   "final_visible": [
+    7,
+    "answer_boxed"
+   ],
+   "helpers": {
+    "count_summary_answer": null,
+    "count_total_walkdown_answer": null,
+    "count_arithmetic_confirmation_answer": null,
+    "total_desired_arithmetic_answer": null,
+    "divisor_count_answer": null,
+    "set_cardinality_answer": null,
+    "final_count_scalar_answer": null
+   }
+  },
+  {
+   "text": "final answer is 42",
+   "declared": 42,
+   "declared_stable": null,
+   "final_visible": [
+    42,
+    "answer_declared_final"
+   ],
+   "helpers": {
+    "count_summary_answer": null,
+    "count_total_walkdown_answer": null,
+    "count_arithmetic_confirmation_answer": null,
+    "total_desired_arithmetic_answer": null,
+    "divisor_count_answer": null,
+    "set_cardinality_answer": null,
+    "final_count_scalar_answer": null
+   }
+  },
+  {
+   "text": "The answer is: 42",
+   "declared": null,
+   "declared_stable": null,
+   "final_visible": null,
+   "helpers": {
+    "count_summary_answer": null,
+    "count_total_walkdown_answer": null,
+    "count_arithmetic_confirmation_answer": null,
+    "total_desired_arithmetic_answer": null,
+    "divisor_count_answer": null,
+    "set_cardinality_answer": null,
+    "final_count_scalar_answer": null
+   }
+  },
+  {
+   "text": "answer = 7",
+   "declared": 7,
+   "declared_stable": null,
+   "final_visible": [
+    7,
+    "answer_declared_final"
+   ],
+   "helpers": {
+    "count_summary_answer": null,
+    "count_total_walkdown_answer": null,
+    "count_arithmetic_confirmation_answer": null,
+    "total_desired_arithmetic_answer": null,
+    "divisor_count_answer": null,
+    "set_cardinality_answer": null,
+    "final_count_scalar_answer": null
+   }
+  },
+  {
+   "text": "answer: 7.",
+   "declared": 7,
+   "declared_stable": 7,
+   "final_visible": [
+    7,
+    "answer_declared_final"
+   ],
+   "helpers": {
+    "count_summary_answer": null,
+    "count_total_walkdown_answer": null,
+    "count_arithmetic_confirmation_answer": null,
+    "total_desired_arithmetic_answer": null,
+    "divisor_count_answer": null,
+    "set_cardinality_answer": null,
+    "final_count_scalar_answer": null
+   }
+  },
+  {
+   "text": "the final answer is $42$",
+   "declared": null,
+   "declared_stable": null,
+   "final_visible": [
+    42,
+    "answer_validator_fallback_final"
+   ],
+   "helpers": {
+    "count_summary_answer": null,
+    "count_total_walkdown_answer": null,
+    "count_arithmetic_confirmation_answer": null,
+    "total_desired_arithmetic_answer": null,
+    "divisor_count_answer": null,
+    "set_cardinality_answer": null,
+    "final_count_scalar_answer": null
+   }
+  },
+  {
+   "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx final answer is 42",
+   "declared": 42,
+   "declared_stable": null,
+   "final_visible": [
+    42,
+    "answer_declared_final"
+   ],
+   "helpers": {
+    "count_summary_answer": null,
+    "count_total_walkdown_answer": null,
+    "count_arithmetic_confirmation_answer": null,
+    "total_desired_arithmetic_answer": null,
+    "divisor_count_answer": null,
+    "set_cardinality_answer": null,
+    "final_count_scalar_answer": null
+   }
+  },
+  {
+   "text": "final answer is 42 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+   "declared": 42,
+   "declared_stable": null,
+   "final_visible": [
+    42,
+    "answer_declared_final"
+   ],
+   "helpers": {
+    "count_summary_answer": null,
+    "count_total_walkdown_answer": null,
+    "count_arithmetic_confirmation_answer": null,
+    "total_desired_arithmetic_answer": null,
+    "divisor_count_answer": null,
+    "set_cardinality_answer": null,
+    "final_count_scalar_answer": null
+   }
+  },
+  {
+   "text": "final answer is 42 yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
+   "declared": 42,
+   "declared_stable": null,
+   "final_visible": [
+    42,
+    "answer_declared_final"
+   ],
+   "helpers": {
+    "count_summary_answer": null,
+    "count_total_walkdown_answer": null,
+    "count_arithmetic_confirmation_answer": null,
+    "total_desired_arithmetic_answer": null,
+    "divisor_count_answer": null,
+    "set_cardinality_answer": null,
+    "final_count_scalar_answer": null
+   }
+  },
+  {
+   "text": "candidate_answer=17",
+   "declared": null,
+   "declared_stable": null,
+   "final_visible": [
+    17,
+    "answer_candidate_answer"
+   ],
+   "helpers": {
+    "count_summary_answer": null,
+    "count_total_walkdown_answer": null,
+    "count_arithmetic_confirmation_answer": null,
+    "total_desired_arithmetic_answer": null,
+    "divisor_count_answer": null,
+    "set_cardinality_answer": null,
+    "final_count_scalar_answer": null
+   }
+  },
+  {
+   "text": "candidate_answer: 17.",
+   "declared": null,
+   "declared_stable": null,
+   "final_visible": [
+    17,
+    "answer_candidate_answer"
+   ],
+   "helpers": {
+    "count_summary_answer": null,
+    "count_total_walkdown_answer": null,
+    "count_arithmetic_confirmation_answer": null,
+    "total_desired_arithmetic_answer": null,
+    "divisor_count_answer": null,
+    "set_cardinality_answer": null,
+    "final_count_scalar_answer": null
+   }
+  },
+  {
+   "text": "candidate_answer=17\n\\boxed{17}",
+   "declared": null,
+   "declared_stable": null,
+   "final_visible": [
+    17,
+    "answer_boxed"
+   ],
+   "helpers": {
+    "count_summary_answer": null,
+    "count_total_walkdown_answer": null,
+    "count_arithmetic_confirmation_answer": null,
+    "total_desired_arithmetic_answer": null,
+    "divisor_count_answer": null,
+    "set_cardinality_answer": null,
+    "final_count_scalar_answer": null
+   }
+  },
+  {
+   "text": "candidate_answer=1234567",
+   "declared": null,
+   "declared_stable": null,
+   "final_visible": [
+    1234,
+    "answer_validator_fallback_final"
+   ],
+   "helpers": {
+    "count_summary_answer": null,
+    "count_total_walkdown_answer": null,
+    "count_arithmetic_confirmation_answer": null,
+    "total_desired_arithmetic_answer": null,
+    "divisor_count_answer": null,
+    "set_cardinality_answer": null,
+    "final_count_scalar_answer": null
+   }
+  },
+  {
+   "text": "CANDIDATE_ANSWER = 9\n",
+   "declared": null,
+   "declared_stable": null,
+   "final_visible": [
+    9,
+    "answer_candidate_answer"
+   ],
+   "helpers": {
+    "count_summary_answer": null,
+    "count_total_walkdown_answer": null,
+    "count_arithmetic_confirmation_answer": null,
+    "total_desired_arithmetic_answer": null,
+    "divisor_count_answer": null,
+    "set_cardinality_answer": null,
+    "final_count_scalar_answer": null
+   }
+  },
+  {
+   "text": "my_candidate_answer=3.",
+   "declared": null,
+   "declared_stable": null,
+   "final_visible": [
+    3,
+    "answer_validator_fallback_final"
+   ],
+   "helpers": {
+    "count_summary_answer": null,
+    "count_total_walkdown_answer": null,
+    "count_arithmetic_confirmation_answer": null,
+    "total_desired_arithmetic_answer": null,
+    "divisor_count_answer": null,
+    "set_cardinality_answer": null,
+    "final_count_scalar_answer": null
+   }
+  },
+  {
+   "text": "\\boxed{17}.",
+   "declared": null,
+   "declared_stable": null,
+   "final_visible": [
+    17,
+    "answer_boxed"
+   ],
+   "helpers": {
+    "count_summary_answer": null,
+    "count_total_walkdown_answer": null,
+    "count_arithmetic_confirmation_answer": null,
+    "total_desired_arithmetic_answer": null,
+    "divisor_count_answer": null,
+    "set_cardinality_answer": null,
+    "final_count_scalar_answer": null
+   }
+  },
+  {
+   "text": "\\boxed{17}",
+   "declared": null,
+   "declared_stable": null,
+   "final_visible": [
+    17,
+    "answer_boxed"
+   ],
+   "helpers": {
+    "count_summary_answer": null,
+    "count_total_walkdown_answer": null,
+    "count_arithmetic_confirmation_answer": null,
+    "total_desired_arithmetic_answer": null,
+    "divisor_count_answer": null,
+    "set_cardinality_answer": null,
+    "final_count_scalar_answer": null
+   }
+  },
+  {
+   "text": "\\boxed{17} more text",
+   "declared": null,
+   "declared_stable": null,
+   "final_visible": [
+    17,
+    "answer_boxed"
+   ],
+   "helpers": {
+    "count_summary_answer": null,
+    "count_total_walkdown_answer": null,
+    "count_arithmetic_confirmation_answer": null,
+    "total_desired_arithmetic_answer": null,
+    "divisor_count_answer": null,
+    "set_cardinality_answer": null,
+    "final_count_scalar_answer": null
+   }
+  },
+  {
+   "text": "\\boxed{17}x",
+   "declared": null,
+   "declared_stable": null,
+   "final_visible": [
+    17,
+    "answer_boxed"
+   ],
+   "helpers": {
+    "count_summary_answer": null,
+    "count_total_walkdown_answer": null,
+    "count_arithmetic_confirmation_answer": null,
+    "total_desired_arithmetic_answer": null,
+    "divisor_count_answer": null,
+    "set_cardinality_answer": null,
+    "final_count_scalar_answer": null
+   }
+  },
+  {
+   "text": "candidate_answer=17 and",
+   "declared": null,
+   "declared_stable": null,
+   "final_visible": [
+    17,
+    "answer_candidate_answer"
+   ],
+   "helpers": {
+    "count_summary_answer": null,
+    "count_total_walkdown_answer": null,
+    "count_arithmetic_confirmation_answer": null,
+    "total_desired_arithmetic_answer": null,
+    "divisor_count_answer": null,
+    "set_cardinality_answer": null,
+    "final_count_scalar_answer": null
+   }
+  },
+  {
+   "text": "candidate_answer=17</think>",
+   "declared": null,
+   "declared_stable": null,
+   "final_visible": [
+    17,
+    "answer_candidate_answer"
+   ],
+   "helpers": {
+    "count_summary_answer": null,
+    "count_total_walkdown_answer": null,
+    "count_arithmetic_confirmation_answer": null,
+    "total_desired_arithmetic_answer": null,
+    "divisor_count_answer": null,
+    "set_cardinality_answer": null,
+    "final_count_scalar_answer": null
+   }
+  },
+  {
+   "text": "candidate_answer=17$",
+   "declared": null,
+   "declared_stable": null,
+   "final_visible": [
+    17,
+    "answer_candidate_answer"
+   ],
+   "helpers": {
+    "count_summary_answer": null,
+    "count_total_walkdown_answer": null,
+    "count_arithmetic_confirmation_answer": null,
+    "total_desired_arithmetic_answer": null,
+    "divisor_count_answer": null,
+    "set_cardinality_answer": null,
+    "final_count_scalar_answer": null
+   }
+  },
+  {
+   "text": "candidate_answer=17\\boxed{17}",
+   "declared": null,
+   "declared_stable": null,
+   "final_visible": [
+    17,
+    "answer_boxed"
+   ],
+   "helpers": {
+    "count_summary_answer": null,
+    "count_total_walkdown_answer": null,
+    "count_arithmetic_confirmation_answer": null,
+    "total_desired_arithmetic_answer": null,
+    "divisor_count_answer": null,
+    "set_cardinality_answer": null,
+    "final_count_scalar_answer": null
+   }
+  },
+  {
+   "text": "candidate_answer=17\n",
+   "declared": null,
+   "declared_stable": null,
+   "final_visible": [
+    17,
+    "answer_candidate_answer"
+   ],
+   "helpers": {
+    "count_summary_answer": null,
+    "count_total_walkdown_answer": null,
+    "count_arithmetic_confirmation_answer": null,
+    "total_desired_arithmetic_answer": null,
+    "divisor_count_answer": null,
+    "set_cardinality_answer": null,
+    "final_count_scalar_answer": null
+   }
+  },
+  {
+   "text": "\\boxed{١٢}",
+   "declared": null,
+   "declared_stable": null,
+   "final_visible": [
+    12,
+    "answer_boxed"
+   ],
+   "helpers": {
+    "count_summary_answer": null,
+    "count_total_walkdown_answer": null,
+    "count_arithmetic_confirmation_answer": null,
+    "total_desired_arithmetic_answer": null,
+    "divisor_count_answer": null,
+    "set_cardinality_answer": null,
+    "final_count_scalar_answer": null
+   }
+  },
+  {
+   "text": "\\boxed{１２}",
+   "declared": null,
+   "declared_stable": null,
+   "final_visible": [
+    12,
+    "answer_boxed"
+   ],
+   "helpers": {
+    "count_summary_answer": null,
+    "count_total_walkdown_answer": null,
+    "count_arithmetic_confirmation_answer": null,
+    "total_desired_arithmetic_answer": null,
+    "divisor_count_answer": null,
+    "set_cardinality_answer": null,
+    "final_count_scalar_answer": null
+   }
+  },
+  {
+   "text": "answer is ٣",
+   "declared": 3,
+   "declared_stable": null,
+   "final_visible": [
+    3,
+    "answer_declared_final"
+   ],
+   "helpers": {
+    "count_summary_answer": null,
+    "count_total_walkdown_answer": null,
+    "count_arithmetic_confirmation_answer": null,
+    "total_desired_arithmetic_answer": null,
+    "divisor_count_answer": null,
+    "set_cardinality_answer": null,
+    "final_count_scalar_answer": null
+   }
+  },
+  {
+   "text": "So m+n = 3 + 4 = 7.",
+   "declared": 7,
+   "declared_stable": 7,
+   "final_visible": [
+    7,
+    "answer_declared_final"
+   ],
+   "helpers": {
+    "count_summary_answer": null,
+    "count_total_walkdown_answer": null,
+    "count_arithmetic_confirmation_answer": null,
+    "total_desired_arithmetic_answer": null,
+    "divisor_count_answer": null,
+    "set_cardinality_answer": null,
+    "final_count_scalar_answer": null
+   }
+  },
+  {
+   "text": "Therefore the final answer is 204.",
+   "declared": 204,
+   "declared_stable": 204,
+   "final_visible": [
+    204,
+    "answer_declared_final"
+   ],
+   "helpers": {
+    "count_summary_answer": null,
+    "count_total_walkdown_answer": null,
+    "count_arithmetic_confirmation_answer": null,
+    "total_desired_arithmetic_answer": null,
+    "divisor_count_answer": null,
+    "set_cardinality_answer": null,
+    "final_count_scalar_answer": null
+   }
+  },
+  {
+   "text": "The answer is \\boxed{88}",
+   "declared": 88,
+   "declared_stable": 88,
+   "final_visible": [
+    88,
+    "answer_boxed"
+   ],
+   "helpers": {
+    "count_summary_answer": null,
+    "count_total_walkdown_answer": null,
+    "count_arithmetic_confirmation_answer": null,
+    "total_desired_arithmetic_answer": null,
+    "divisor_count_answer": null,
+    "set_cardinality_answer": null,
+    "final_count_scalar_answer": null
+   }
+  },
+  {
+   "text": "answer=12\n\\boxed{13}",
+   "declared": 12,
+   "declared_stable": 12,
+   "final_visible": [
+    13,
+    "answer_boxed"
+   ],
+   "helpers": {
+    "count_summary_answer": null,
+    "count_total_walkdown_answer": null,
+    "count_arithmetic_confirmation_answer": null,
+    "total_desired_arithmetic_answer": null,
+    "divisor_count_answer": null,
+    "set_cardinality_answer": null,
+    "final_count_scalar_answer": null
+   }
+  },
+  {
+   "text": "candidate_answer=5\ncandidate_answer=6.",
+   "declared": null,
+   "declared_stable": null,
+   "final_visible": [
+    6,
+    "answer_candidate_answer"
+   ],
+   "helpers": {
+    "count_summary_answer": null,
+    "count_total_walkdown_answer": null,
+    "count_arithmetic_confirmation_answer": null,
+    "total_desired_arithmetic_answer": null,
+    "divisor_count_answer": null,
+    "set_cardinality_answer": null,
+    "final_count_scalar_answer": null
+   }
+  },
+  {
+   "text": "\\boxed{5}\\boxed{6}",
+   "declared": null,
+   "declared_stable": null,
+   "final_visible": [
+    6,
+    "answer_boxed"
+   ],
+   "helpers": {
+    "count_summary_answer": null,
+    "count_total_walkdown_answer": null,
+    "count_arithmetic_confirmation_answer": null,
+    "total_desired_arithmetic_answer": null,
+    "divisor_count_answer": null,
+    "set_cardinality_answer": null,
+    "final_count_scalar_answer": null
+   }
+  },
+  {
+   "text": "\\boxed{ -0 }",
+   "declared": null,
+   "declared_stable": null,
+   "final_visible": [
+    0,
+    "answer_boxed"
+   ],
+   "helpers": {
+    "count_summary_answer": null,
+    "count_total_walkdown_answer": null,
+    "count_arithmetic_confirmation_answer": null,
+    "total_desired_arithmetic_answer": null,
+    "divisor_count_answer": null,
+    "set_cardinality_answer": null,
+    "final_count_scalar_answer": null
+   }
+  },
+  {
+   "text": "Answer: 033",
+   "declared": 33,
+   "declared_stable": null,
+   "final_visible": [
+    33,
+    "answer_declared_final"
+   ],
+   "helpers": {
+    "count_summary_answer": null,
+    "count_total_walkdown_answer": null,
+    "count_arithmetic_confirmation_answer": null,
+    "total_desired_arithmetic_answer": null,
+    "divisor_count_answer": null,
+    "set_cardinality_answer": null,
+    "final_count_scalar_answer": null
+   }
+  },
+  {
+   "text": "answer:\n 44",
+   "declared": 44,
+   "declared_stable": null,
+   "final_visible": [
+    44,
+    "answer_declared_final"
+   ],
+   "helpers": {
+    "count_summary_answer": null,
+    "count_total_walkdown_answer": null,
+    "count_arithmetic_confirmation_answer": null,
+    "total_desired_arithmetic_answer": null,
+    "divisor_count_answer": null,
+    "set_cardinality_answer": null,
+    "final_count_scalar_answer": null
+   }
+  },
+  {
+   "text": "the answer is -12",
+   "declared": -12,
+   "declared_stable": null,
+   "final_visible": [
+    -12,
+    "answer_declared_final"
+   ],
+   "helpers": {
+    "count_summary_answer": null,
+    "count_total_walkdown_answer": null,
+    "count_arithmetic_confirmation_answer": null,
+    "total_desired_arithmetic_answer": null,
+    "divisor_count_answer": null,
+    "set_cardinality_answer": null,
+    "final_count_scalar_answer": null
+   }
+  },
+  {
+   "text": "answer is 12345",
+   "declared": null,
+   "declared_stable": null,
+   "final_visible": [
+    1234,
+    "answer_validator_fallback_final"
+   ],
+   "helpers": {
+    "count_summary_answer": null,
+    "count_total_walkdown_answer": null,
+    "count_arithmetic_confirmation_answer": null,
+    "total_desired_arithmetic_answer": null,
+    "divisor_count_answer": null,
+    "set_cardinality_answer": null,
+    "final_count_scalar_answer": null
+   }
+  }
+ ],
+ "arithmetic": [
+  {
+   "text": " 5 + 3",
+   "value": null
+  },
+  {
+   "text": "5 + 3 ",
+   "value": 8
+  },
+  {
+   "text": "007 + 1",
+   "value": null
+  },
+  {
+   "text": "00 + 1",
+   "value": 1
+  },
+  {
+   "text": "0 + 1",
+   "value": 1
+  },
+  {
+   "text": "5 - - 3",
+   "value": 8
+  },
+  {
+   "text": "--3",
+   "value": 3
+  },
+  {
+   "text": "+3",
+   "value": 3
+  },
+  {
+   "text": "(5)",
+   "value": 5
+  },
+  {
+   "text": "()",
+   "value": null
+  },
+  {
+   "text": "5 3",
+   "value": null
+  },
+  {
+   "text": "5(3)",
+   "value": null
+  },
+  {
+   "text": "(5\t+3)",
+   "value": 8
+  },
+  {
+   "text": "5\f+ 3",
+   "value": 8
+  },
+  {
+   "text": "5\u000b+3",
+   "value": null
+  },
+  {
+   "text": "5\u001f+3",
+   "value": null
+  },
+  {
+   "text": "5 +3",
+   "value": null
+  },
+  {
+   "text": "1-(2-3)",
+   "value": 2
+  },
+  {
+   "text": "((1))",
+   "value": 1
+  },
+  {
+   "text": "(",
+   "value": null
+  },
+  {
+   "text": "1+",
+   "value": null
+  },
+  {
+   "text": "5)",
+   "value": null
+  },
+  {
+   "text": "\t5+3",
+   "value": null
+  },
+  {
+   "text": "\f5+3",
+   "value": 8
+  },
+  {
+   "text": "12 - 30",
+   "value": -18
+  },
+  {
+   "text": "",
+   "value": null
+  },
+  {
+   "text": "  ",
+   "value": null
+  },
+  {
+   "text": "1 - -(-(2))",
+   "value": -1
+  },
+  {
+   "text": "9999999999 + 1",
+   "value": 10000000000
+  }
+ ],
+ "splitlines": [
+  {
+   "text": "a\r\nb\rc\nd",
+   "lines": [
+    "a",
+    "b",
+    "c",
+    "d"
+   ]
+  },
+  {
+   "text": "a\u000bb\fc\u001cd\u001de\u001ef\u001fg",
+   "lines": [
+    "a",
+    "b",
+    "c",
+    "d",
+    "e",
+    "f\u001fg"
+   ]
+  },
+  {
+   "text": "ab c d",
+   "lines": [
+    "a",
+    "b",
+    "c",
+    "d"
+   ]
+  },
+  {
+   "text": "",
+   "lines": []
+  },
+  {
+   "text": "\n",
+   "lines": [
+    ""
+   ]
+  },
+  {
+   "text": "a\n\nb\n",
+   "lines": [
+    "a",
+    "",
+    "b"
+   ]
+  }
+ ]
+}

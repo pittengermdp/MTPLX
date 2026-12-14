@@ -1,6 +1,7 @@
 //! `mtplx-rs`: greedy generation and parity checks against the Python runtime.
 
 mod bank_parity;
+mod bench;
 mod client;
 mod concurrency;
 mod doctor;
@@ -142,6 +143,8 @@ enum Command {
     /// Check that requests restored from the session bank get their cold
     /// tokens, in one decoding mode.
     BankParity(bank_parity::BankParityArgs),
+    /// The `mtplx bench` actions: compare run envelopes.
+    Bench(bench::BenchArgs),
 }
 
 /// Whether the session bank uses an SSD tier.
@@ -275,6 +278,7 @@ fn main() -> Result<ExitCode> {
         Command::Settings(args) => return settings::run(&args),
         Command::Doctor(args) => return doctor::run(&args),
         Command::BankParity(args) => bank_parity::run(&args),
+        Command::Bench(args) => return Ok(bench::run(&args)),
     };
     done.map(|()| ExitCode::SUCCESS)
 }

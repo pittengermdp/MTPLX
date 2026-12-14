@@ -1,0 +1,18 @@
+{
+ "python": "3.14.5",
+ "commit": "44295076ec504b698e791ae4e7ea67baa76fdf9b",
+ "recorded_at": "2026-12-14T15:16:15Z",
+ "areas": [
+  "aime_declared",
+  "aime_format",
+  "aime_grade",
+  "aime_runner",
+  "compare",
+  "envelope",
+  "jsoncheck",
+  "pyjson",
+  "quality",
+  "suites",
+  "validators"
+ ]
+}

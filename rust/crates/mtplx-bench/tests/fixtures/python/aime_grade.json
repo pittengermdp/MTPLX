@@ -1,0 +1,797 @@
+{
+ "cases": [
+  {
+   "text": "",
+   "extract_boxed": null,
+   "candidate": null,
+   "candidate_stable": null,
+   "boxed_submission": null,
+   "boxed_submission_stable": null,
+   "stream_commit": null,
+   "final_visible": null,
+   "declared": null
+  },
+  {
+   "text": "\\boxed{247}",
+   "extract_boxed": 247,
+   "candidate": null,
+   "candidate_stable": null,
+   "boxed_submission": 247,
+   "boxed_submission_stable": 247,
+   "stream_commit": [
+    247,
+    "boxed"
+   ],
+   "final_visible": [
+    247,
+    "answer_boxed"
+   ],
+   "declared": null
+  },
+  {
+   "text": "\\boxed{ 247 }",
+   "extract_boxed": 247,
+   "candidate": null,
+   "candidate_stable": null,
+   "boxed_submission": 247,
+   "boxed_submission_stable": 247,
+   "stream_commit": [
+    247,
+    "boxed"
+   ],
+   "final_visible": [
+    247,
+    "answer_boxed"
+   ],
+   "declared": null
+  },
+  {
+   "text": "\\boxed{\\,247\\,}",
+   "extract_boxed": 247,
+   "candidate": null,
+   "candidate_stable": null,
+   "boxed_submission": 247,
+   "boxed_submission_stable": 247,
+   "stream_commit": [
+    247,
+    "boxed"
+   ],
+   "final_visible": [
+    247,
+    "answer_boxed"
+   ],
+   "declared": null
+  },
+  {
+   "text": "\\BOXED{12}",
+   "extract_boxed": 12,
+   "candidate": null,
+   "candidate_stable": null,
+   "boxed_submission": 12,
+   "boxed_submission_stable": 12,
+   "stream_commit": [
+    12,
+    "boxed"
+   ],
+   "final_visible": [
+    12,
+    "answer_boxed"
+   ],
+   "declared": null
+  },
+  {
+   "text": "\\boxed {12}",
+   "extract_boxed": 12,
+   "candidate": null,
+   "candidate_stable": null,
+   "boxed_submission": 12,
+   "boxed_submission_stable": 12,
+   "stream_commit": [
+    12,
+    "boxed"
+   ],
+   "final_visible": [
+    12,
+    "answer_boxed"
+   ],
+   "declared": null
+  },
+  {
+   "text": "\\boxed{x+1}",
+   "extract_boxed": null,
+   "candidate": null,
+   "candidate_stable": null,
+   "boxed_submission": null,
+   "boxed_submission_stable": null,
+   "stream_commit": null,
+   "final_visible": null,
+   "declared": null
+  },
+  {
+   "text": "\\boxed{12} then \\boxed{13}",
+   "extract_boxed": 13,
+   "candidate": null,
+   "candidate_stable": null,
+   "boxed_submission": 13,
+   "boxed_submission_stable": 13,
+   "stream_commit": [
+    13,
+    "boxed"
+   ],
+   "final_visible": [
+    13,
+    "answer_boxed"
+   ],
+   "declared": null
+  },
+  {
+   "text": "\\boxed{-5}",
+   "extract_boxed": -5,
+   "candidate": null,
+   "candidate_stable": null,
+   "boxed_submission": -5,
+   "boxed_submission_stable": -5,
+   "stream_commit": [
+    -5,
+    "boxed"
+   ],
+   "final_visible": [
+    -5,
+    "answer_boxed"
+   ],
+   "declared": null
+  },
+  {
+   "text": "\\boxed{12345}",
+   "extract_boxed": null,
+   "candidate": null,
+   "candidate_stable": null,
+   "boxed_submission": null,
+   "boxed_submission_stable": null,
+   "stream_commit": null,
+   "final_visible": null,
+   "declared": null
+  },
+  {
+   "text": "\\boxed{1487}",
+   "extract_boxed": 1487,
+   "candidate": null,
+   "candidate_stable": null,
+   "boxed_submission": 1487,
+   "boxed_submission_stable": 1487,
+   "stream_commit": [
+    1487,
+    "boxed"
+   ],
+   "final_visible": [
+    1487,
+    "answer_boxed"
+   ],
+   "declared": null
+  },
+  {
+   "text": "\\boxed{007}",
+   "extract_boxed": 7,
+   "candidate": null,
+   "candidate_stable": null,
+   "boxed_submission": 7,
+   "boxed_submission_stable": 7,
+   "stream_commit": [
+    7,
+    "boxed"
+   ],
+   "final_visible": [
+    7,
+    "answer_boxed"
+   ],
+   "declared": null
+  },
+  {
+   "text": "final answer is 42",
+   "extract_boxed": 42,
+   "candidate": null,
+   "candidate_stable": null,
+   "boxed_submission": null,
+   "boxed_submission_stable": null,
+   "stream_commit": null,
+   "final_visible": [
+    42,
+    "answer_declared_final"
+   ],
+   "declared": 42
+  },
+  {
+   "text": "The answer is: 42",
+   "extract_boxed": null,
+   "candidate": null,
+   "candidate_stable": null,
+   "boxed_submission": null,
+   "boxed_submission_stable": null,
+   "stream_commit": null,
+   "final_visible": null,
+   "declared": null
+  },
+  {
+   "text": "answer = 7",
+   "extract_boxed": 7,
+   "candidate": null,
+   "candidate_stable": null,
+   "boxed_submission": null,
+   "boxed_submission_stable": null,
+   "stream_commit": null,
+   "final_visible": [
+    7,
+    "answer_declared_final"
+   ],
+   "declared": 7
+  },
+  {
+   "text": "answer: 7.",
+   "extract_boxed": 7,
+   "candidate": null,
+   "candidate_stable": null,
+   "boxed_submission": null,
+   "boxed_submission_stable": null,
+   "stream_commit": null,
+   "final_visible": [
+    7,
+    "answer_declared_final"
+   ],
+   "declared": 7
+  },
+  {
+   "text": "the final answer is $42$",
+   "extract_boxed": 42,
+   "candidate": null,
+   "candidate_stable": null,
+   "boxed_submission": null,
+   "boxed_submission_stable": null,
+   "stream_commit": null,
+   "final_visible": [
+    42,
+    "answer_validator_fallback_final"
+   ],
+   "declared": null
+  },
+  {
+   "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx final answer is 42",
+   "extract_boxed": 42,
+   "candidate": null,
+   "candidate_stable": null,
+   "boxed_submission": null,
+   "boxed_submission_stable": null,
+   "stream_commit": null,
+   "final_visible": [
+    42,
+    "answer_declared_final"
+   ],
+   "declared": 42
+  },
+  {
+   "text": "final answer is 42 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+   "extract_boxed": null,
+   "candidate": null,
+   "candidate_stable": null,
+   "boxed_submission": null,
+   "boxed_submission_stable": null,
+   "stream_commit": null,
+   "final_visible": [
+    42,
+    "answer_declared_final"
+   ],
+   "declared": 42
+  },
+  {
+   "text": "final answer is 42 yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
+   "extract_boxed": 42,
+   "candidate": null,
+   "candidate_stable": null,
+   "boxed_submission": null,
+   "boxed_submission_stable": null,
+   "stream_commit": null,
+   "final_visible": [
+    42,
+    "answer_declared_final"
+   ],
+   "declared": 42
+  },
+  {
+   "text": "candidate_answer=17",
+   "extract_boxed": 17,
+   "candidate": 17,
+   "candidate_stable": null,
+   "boxed_submission": null,
+   "boxed_submission_stable": null,
+   "stream_commit": null,
+   "final_visible": [
+    17,
+    "answer_candidate_answer"
+   ],
+   "declared": null
+  },
+  {
+   "text": "candidate_answer: 17.",
+   "extract_boxed": 17,
+   "candidate": 17,
+   "candidate_stable": 17,
+   "boxed_submission": null,
+   "boxed_submission_stable": null,
+   "stream_commit": [
+    17,
+    "candidate_answer"
+   ],
+   "final_visible": [
+    17,
+    "answer_candidate_answer"
+   ],
+   "declared": null
+  },
+  {
+   "text": "candidate_answer=17\n\\boxed{17}",
+   "extract_boxed": 17,
+   "candidate": 17,
+   "candidate_stable": 17,
+   "boxed_submission": 17,
+   "boxed_submission_stable": 17,
+   "stream_commit": [
+    17,
+    "candidate_answer"
+   ],
+   "final_visible": [
+    17,
+    "answer_boxed"
+   ],
+   "declared": null
+  },
+  {
+   "text": "candidate_answer=1234567",
+   "extract_boxed": 1234,
+   "candidate": null,
+   "candidate_stable": null,
+   "boxed_submission": null,
+   "boxed_submission_stable": null,
+   "stream_commit": null,
+   "final_visible": [
+    1234,
+    "answer_validator_fallback_final"
+   ],
+   "declared": null
+  },
+  {
+   "text": "CANDIDATE_ANSWER = 9\n",
+   "extract_boxed": 9,
+   "candidate": 9,
+   "candidate_stable": 9,
+   "boxed_submission": null,
+   "boxed_submission_stable": null,
+   "stream_commit": [
+    9,
+    "candidate_answer"
+   ],
+   "final_visible": [
+    9,
+    "answer_candidate_answer"
+   ],
+   "declared": null
+  },
+  {
+   "text": "my_candidate_answer=3.",
+   "extract_boxed": 3,
+   "candidate": null,
+   "candidate_stable": null,
+   "boxed_submission": null,
+   "boxed_submission_stable": null,
+   "stream_commit": null,
+   "final_visible": [
+    3,
+    "answer_validator_fallback_final"
+   ],
+   "declared": null
+  },
+  {
+   "text": "\\boxed{17}.",
+   "extract_boxed": 17,
+   "candidate": null,
+   "candidate_stable": null,
+   "boxed_submission": 17,
+   "boxed_submission_stable": 17,
+   "stream_commit": [
+    17,
+    "boxed"
+   ],
+   "final_visible": [
+    17,
+    "answer_boxed"
+   ],
+   "declared": null
+  },
+  {
+   "text": "\\boxed{17}",
+   "extract_boxed": 17,
+   "candidate": null,
+   "candidate_stable": null,
+   "boxed_submission": 17,
+   "boxed_submission_stable": 17,
+   "stream_commit": [
+    17,
+    "boxed"
+   ],
+   "final_visible": [
+    17,
+    "answer_boxed"
+   ],
+   "declared": null
+  },
+  {
+   "text": "\\boxed{17} more text",
+   "extract_boxed": 17,
+   "candidate": null,
+   "candidate_stable": null,
+   "boxed_submission": 17,
+   "boxed_submission_stable": 17,
+   "stream_commit": [
+    17,
+    "boxed"
+   ],
+   "final_visible": [
+    17,
+    "answer_boxed"
+   ],
+   "declared": null
+  },
+  {
+   "text": "\\boxed{17}x",
+   "extract_boxed": 17,
+   "candidate": null,
+   "candidate_stable": null,
+   "boxed_submission": 17,
+   "boxed_submission_stable": 17,
+   "stream_commit": [
+    17,
+    "boxed"
+   ],
+   "final_visible": [
+    17,
+    "answer_boxed"
+   ],
+   "declared": null
+  },
+  {
+   "text": "candidate_answer=17 and",
+   "extract_boxed": 17,
+   "candidate": 17,
+   "candidate_stable": null,
+   "boxed_submission": null,
+   "boxed_submission_stable": null,
+   "stream_commit": null,
+   "final_visible": [
+    17,
+    "answer_candidate_answer"
+   ],
+   "declared": null
+  },
+  {
+   "text": "candidate_answer=17</think>",
+   "extract_boxed": 17,
+   "candidate": 17,
+   "candidate_stable": 17,
+   "boxed_submission": null,
+   "boxed_submission_stable": null,
+   "stream_commit": [
+    17,
+    "candidate_answer"
+   ],
+   "final_visible": [
+    17,
+    "answer_candidate_answer"
+   ],
+   "declared": null
+  },
+  {
+   "text": "candidate_answer=17$",
+   "extract_boxed": 17,
+   "candidate": 17,
+   "candidate_stable": 17,
+   "boxed_submission": null,
+   "boxed_submission_stable": null,
+   "stream_commit": [
+    17,
+    "candidate_answer"
+   ],
+   "final_visible": [
+    17,
+    "answer_candidate_answer"
+   ],
+   "declared": null
+  },
+  {
+   "text": "candidate_answer=17\\boxed{17}",
+   "extract_boxed": 17,
+   "candidate": 17,
+   "candidate_stable": 17,
+   "boxed_submission": 17,
+   "boxed_submission_stable": 17,
+   "stream_commit": [
+    17,
+    "candidate_answer"
+   ],
+   "final_visible": [
+    17,
+    "answer_boxed"
+   ],
+   "declared": null
+  },
+  {
+   "text": "candidate_answer=17\n",
+   "extract_boxed": 17,
+   "candidate": 17,
+   "candidate_stable": 17,
+   "boxed_submission": null,
+   "boxed_submission_stable": null,
+   "stream_commit": [
+    17,
+    "candidate_answer"
+   ],
+   "final_visible": [
+    17,
+    "answer_candidate_answer"
+   ],
+   "declared": null
+  },
+  {
+   "text": "\\boxed{١٢}",
+   "extract_boxed": 12,
+   "candidate": null,
+   "candidate_stable": null,
+   "boxed_submission": 12,
+   "boxed_submission_stable": 12,
+   "stream_commit": [
+    12,
+    "boxed"
+   ],
+   "final_visible": [
+    12,
+    "answer_boxed"
+   ],
+   "declared": null
+  },
+  {
+   "text": "\\boxed{１２}",
+   "extract_boxed": 12,
+   "candidate": null,
+   "candidate_stable": null,
+   "boxed_submission": 12,
+   "boxed_submission_stable": 12,
+   "stream_commit": [
+    12,
+    "boxed"
+   ],
+   "final_visible": [
+    12,
+    "answer_boxed"
+   ],
+   "declared": null
+  },
+  {
+   "text": "answer is ٣",
+   "extract_boxed": 3,
+   "candidate": null,
+   "candidate_stable": null,
+   "boxed_submission": null,
+   "boxed_submission_stable": null,
+   "stream_commit": null,
+   "final_visible": [
+    3,
+    "answer_declared_final"
+   ],
+   "declared": 3
+  },
+  {
+   "text": "So m+n = 3 + 4 = 7.",
+   "extract_boxed": null,
+   "candidate": null,
+   "candidate_stable": null,
+   "boxed_submission": null,
+   "boxed_submission_stable": null,
+   "stream_commit": null,
+   "final_visible": [
+    7,
+    "answer_declared_final"
+   ],
+   "declared": 7
+  },
+  {
+   "text": "Therefore the final answer is 204.",
+   "extract_boxed": 204,
+   "candidate": null,
+   "candidate_stable": null,
+   "boxed_submission": null,
+   "boxed_submission_stable": null,
+   "stream_commit": null,
+   "final_visible": [
+    204,
+    "answer_declared_final"
+   ],
+   "declared": 204
+  },
+  {
+   "text": "The answer is \\boxed{88}",
+   "extract_boxed": 88,
+   "candidate": null,
+   "candidate_stable": null,
+   "boxed_submission": 88,
+   "boxed_submission_stable": 88,
+   "stream_commit": [
+    88,
+    "boxed"
+   ],
+   "final_visible": [
+    88,
+    "answer_boxed"
+   ],
+   "declared": 88
+  },
+  {
+   "text": "answer=12\n\\boxed{13}",
+   "extract_boxed": 13,
+   "candidate": null,
+   "candidate_stable": null,
+   "boxed_submission": 13,
+   "boxed_submission_stable": 13,
+   "stream_commit": [
+    13,
+    "boxed"
+   ],
+   "final_visible": [
+    13,
+    "answer_boxed"
+   ],
+   "declared": 12
+  },
+  {
+   "text": "candidate_answer=5\ncandidate_answer=6.",
+   "extract_boxed": 6,
+   "candidate": 6,
+   "candidate_stable": 6,
+   "boxed_submission": null,
+   "boxed_submission_stable": null,
+   "stream_commit": [
+    6,
+    "candidate_answer"
+   ],
+   "final_visible": [
+    6,
+    "answer_candidate_answer"
+   ],
+   "declared": null
+  },
+  {
+   "text": "\\boxed{5}\\boxed{6}",
+   "extract_boxed": 6,
+   "candidate": null,
+   "candidate_stable": null,
+   "boxed_submission": 6,
+   "boxed_submission_stable": 6,
+   "stream_commit": [
+    6,
+    "boxed"
+   ],
+   "final_visible": [
+    6,
+    "answer_boxed"
+   ],
+   "declared": null
+  },
+  {
+   "text": "\\boxed{ -0 }",
+   "extract_boxed": 0,
+   "candidate": null,
+   "candidate_stable": null,
+   "boxed_submission": 0,
+   "boxed_submission_stable": 0,
+   "stream_commit": [
+    0,
+    "boxed"
+   ],
+   "final_visible": [
+    0,
+    "answer_boxed"
+   ],
+   "declared": null
+  },
+  {
+   "text": "Answer: 033",
+   "extract_boxed": 33,
+   "candidate": null,
+   "candidate_stable": null,
+   "boxed_submission": null,
+   "boxed_submission_stable": null,
+   "stream_commit": null,
+   "final_visible": [
+    33,
+    "answer_declared_final"
+   ],
+   "declared": 33
+  },
+  {
+   "text": "answer:\n 44",
+   "extract_boxed": 44,
+   "candidate": null,
+   "candidate_stable": null,
+   "boxed_submission": null,
+   "boxed_submission_stable": null,
+   "stream_commit": null,
+   "final_visible": [
+    44,
+    "answer_declared_final"
+   ],
+   "declared": 44
+  },
+  {
+   "text": "the answer is -12",
+   "extract_boxed": -12,
+   "candidate": null,
+   "candidate_stable": null,
+   "boxed_submission": null,
+   "boxed_submission_stable": null,
+   "stream_commit": null,
+   "final_visible": [
+    -12,
+    "answer_declared_final"
+   ],
+   "declared": -12
+  },
+  {
+   "text": "answer is 12345",
+   "extract_boxed": 1234,
+   "candidate": null,
+   "candidate_stable": null,
+   "boxed_submission": null,
+   "boxed_submission_stable": null,
+   "stream_commit": null,
+   "final_visible": [
+    1234,
+    "answer_validator_fallback_final"
+   ],
+   "declared": null
+  }
+ ],
+ "grades": [
+  {
+   "extracted": null,
+   "expected": 5,
+   "status": "abstain"
+  },
+  {
+   "extracted": 5,
+   "expected": 5,
+   "status": "correct"
+  },
+  {
+   "extracted": 6,
+   "expected": 5,
+   "status": "wrong"
+  },
+  {
+   "extracted": 1487,
+   "expected": 487,
+   "status": "wrong"
+  },
+  {
+   "extracted": -5,
+   "expected": 5,
+   "status": "wrong"
+  },
+  {
+   "extracted": 0,
+   "expected": 0,
+   "status": "correct"
+  },
+  {
+   "extracted": null,
+   "expected": 0,
+   "status": "abstain"
+  }
+ ],
+ "fallback_tail_chars": 400
+}
