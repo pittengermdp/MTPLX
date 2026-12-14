@@ -2955,8 +2955,11 @@ Quality pack's tokenizer (`MTPLX_PARITY_PACK` names another pack).
   - `support_level` stays `rust_port`.
 
   The contract test checks every key's type and the key order against the recorded Python answers.
-  Authentication (`Bearer`/`X-API-Key`, the non-localhost rule) is not built: the server binds 127.0.0.1
-  and has no key, so `api_key_required` is false.
+  Authentication (`Bearer`/`X-API-Key`, the non-localhost rule) is not wired yet: the server binds 127.0.0.1
+  and has no key, so `api_key_required` is false. Its building blocks are in `security.rs` (phase 7):
+  the key a request carries, a constant-time compare, the rate limiter, one-use browser sign-in
+  tickets, the sign-in cookie and ports of `http.cookies`' quote and unquote, each tested against
+  vectors measured with Python's own functions.
 - **Client controls** (`client_controls.rs`, built after phase 6): requests are gated as Python's
   `_client_controls_allowed` and `_client_thinking_controls_allowed` gate them. The client hint
   comes from `X-MTPLX-Client`, `X-Client-Name`, `metadata.client` or `metadata.client_label`, then the
@@ -2992,7 +2995,7 @@ Quality pack's tokenizer (`MTPLX_PARITY_PACK` names another pack).
 - the thinking-budget guard, whose state machine and budget resolution are ported but not wired (see §5f);
 - retrieval models;
 - fan control;
-- browser-auth cookies and the rate limiter;
+- browser-auth cookies and the rate limiter, whose building blocks are in `security.rs` but not wired;
 - the Swift app's Forge, benchmark, Hermes and client-integration surfaces.
 
 Each answers a clear error or is absent, and is listed with the phase it belongs to.

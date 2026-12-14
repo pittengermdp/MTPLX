@@ -3118,8 +3118,10 @@ name = "mtplx-server"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "base64 0.22.1",
  "criterion",
  "dhat",
+ "getrandom 0.3.4",
  "mlx-sys",
  "mtplx-api",
  "mtplx-engine",
@@ -3128,6 +3130,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "subtle",
  "thiserror 2.0.21",
  "tokenizers",
  "tokio",

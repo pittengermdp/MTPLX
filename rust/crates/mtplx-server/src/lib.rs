@@ -25,12 +25,14 @@ mod messages;
 pub mod origin;
 mod responses;
 mod retrieval;
+pub mod security;
 pub mod session;
 mod settings_view;
 
 pub use admin::{AdminFuture, NoSessionBank, SessionAdmin};
 pub use backend::{Backend, FakeBackend, Script};
 pub use decode::{Delta, DeltaDecoder, Part, TextEnd};
+pub use security::SecurityConfig;
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
