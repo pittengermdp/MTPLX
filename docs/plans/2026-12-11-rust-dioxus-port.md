@@ -1299,7 +1299,8 @@ before Python is removed, so Python is still there to measure against.
    - MP-M5 with the BF16 pack. MP-M2 with its FP16 pack, only when the user allows a
      production pause there.
 2. **Rank the hot spots** by their share of wall time in those profiles, and write the
-   ranked list into this document before changing any code. Re-score the study's ranked
+   ranked list into this document before changing any code. (Done on MP-M5, 2026-12-13: §7, "Phase 8 profiles: the workload set
+   and the ranked hot spots".) Re-score the study's ranked
    list (its section 5) against these profiles too: most of it was measured on a
    synthetic trunk at fixed commits, not on the port as it then stands.
    - GPU: kernel time, launches per step, idle gaps between command buffers.
@@ -3799,3 +3800,185 @@ barrier, a write past a window.
 a round trip (array to `MTLBuffer` and back); the recorder on a small mlx-rs graph, diffed
 against Python's trace; seal and replay of the selftest cases with the bit check; then the
 sites, smallest first: `qwen4.mtp_advance`, `qwen4.draft`, `qwen4.verify`.
+
+### Phase 8 profiles: the workload set and the ranked hot spots (MP-M5, 2026-12-13)
+
+Phase 8 steps 1 and 2 on the integration head `6b984dda` (mlx-rs `553f4adc`), built as
+`550687ee` with `CARGO_PROFILE_RELEASE_DEBUG=line-tables-only`. No code changed before this
+list. MP-M2's profiles of the same set are pending in the MP-M2 test session and will be
+folded in when they arrive.
+
+**The workload set.** `scripts/profile/phase8_workloads.py` (usage in
+`scripts/profile/README.md`, "Phase 8: the workload set"). Each unit starts one
+`mtplx-rs serve` copy and sends 20 requests:
+- a 32-token warm-up;
+- a cold send and a warm repeat at 128, 2,048, 8,192 and 22,528 tokens. Cold means text the
+  process has not seen; warm repeats it with its own opening line, so no session cache
+  serves it;
+- one stream;
+- one sampled request at production's settings (temperature 1.0, top_p 0.95, top_k 20);
+- 2, 3 and 4 concurrent streams, each group released together.
+
+Every request has 128 output tokens. The units are `ar`, `mtp` (`--mtp-depth 2`, as
+production), `block` (`--block-width 8`), and `ar_buf`, which is `ar` with MLX's 50 MiB
+per-command-buffer rule lifted process-wide (`MLX_MAX_MB_PER_BUFFER=1048576`). The MP-M5 trace
+pass:
+
+```bash
+ML=MTPLX_MEMORY_LIMIT_BYTES=44023414784
+"$PY" scripts/profile/phase8_workloads.py --profile trace --lengths 128,2048,8192 \
+  --pack ~/.mtplx/models/Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality \
+  --out "$OUT" --state "$STATE" --owner "$SESSION" --port 8096 \
+  --unit "ar=$BIN::$ML" --unit "mtp=$BIN::$ML --mtp-depth 2" \
+  --unit "block=$BIN::$ML --block-width 8" --unit "ar_buf=$BIN::$ML MLX_MAX_MB_PER_BUFFER=1048576"
+python3 scripts/bench/replay/trace_split.py "$OUT/r0-<unit>-trace"
+```
+
+MP-M2 runs the same units with `--no-gate` on its own pack, with `--block-width 4`.
+
+**What ran, and what did not.**
+- The Quality pack, not the pack production serves. The port cannot load the
+  Optimized-Speed pack (lut4 experts, §5d). The first attempt voided at load, and the driver
+  sat on the failed engine for 10 minutes. Since `656228e0` it voids such a unit at once.
+- The MLX memory limit was 41 GiB in every unit. At 50 GiB the guard stopped the AR unit at
+  24% free memory during the 8K prefill: production held 48 GB and the system was 18 GB into
+  swap. At 41 GiB, free memory bottomed at 25%. MLX's peak at ready was 37.7 GB (AR) and
+  38.7 GB (MTP).
+- 22.5K was left out, because a void unit drops all its rows. It needs its own pass.
+- Load 4.9–7.9 across the requests, under the gate's 8. Production was idle 75–100 minutes.
+- **Every number below is traced.** samply and the Metal System Trace add about 2–4 ms per
+  token (§7, item 13). The untraced timing pass (`--profile none`, 5 interleaved rounds) and
+  the heap pass (`--profile dhat`) have not been run yet. Shares and per-step splits come
+  from these traces; keep/revert decisions will use the untraced runs.
+
+**Per step, single stream, ms (traced).** "Step" is one token for AR and one verify round
+for MTP and block. Idle is the step less GPU busy. Gaps are the step's GPU gaps of 1 ms or
+more: its host turn.
+
+| Unit, request | ms/token | step | GPU busy | GPU idle | gaps ≥1 ms | command buffers |
+|---|---:|---:|---:|---:|---:|---:|
+| ar, warm 2K | 16.33 | 16.33 | 12.59 | 3.74 | 3.14 | 164 |
+| ar, warm 8K | 18.07 | 18.07 | 12.90 | 5.17 | 3.36 | 164 |
+| ar, one stream | 17.51 | 17.51 | 11.97 | 5.54 | 3.64 | 162 |
+| ar_buf, warm 2K | 16.09 | 16.09 | 12.47 | 3.62 | 3.49 | 63 |
+| ar_buf, warm 8K | 16.90 | 16.90 | 12.71 | 4.19 | 3.90 | 63 |
+| ar_buf, one stream | 15.25 | 15.25 | 11.65 | 3.61 | 3.52 | 55 |
+| mtp, warm 8K (acceptance 0.71) | 11.60 | 27.78 | 20.13 | 7.65 | 5.74 | 199 |
+| mtp, one stream (0.66) | 10.59 | 24.45 | 18.06 | 6.39 | 5.06 | 181 |
+| block, warm 8K (0.27) | 15.43 | 44.54 | 33.00 | 11.54 | 9.29 | 237 |
+| block, one stream (0.34) | 11.71 | 38.15 | 27.46 | 10.69 | 7.73 | 192 |
+
+Over the eight single-stream AR requests, decode wall time was 17.45 s: GPU busy 71.9%, idle
+28.1%. Lifting the buffer rule took it to 16.28 s (−6.7%), with GPU busy 75.9% and idle 24.1%.
+
+**The engine thread in an AR step** (samply, warm 8K, 18.07 ms per step traced):
+- MLX's encode and commit inside `async_eval`: 14.8 ms.
+  - The trace's own `__kdebug_trace64` is 19% of the thread's samples, about 3.5 ms.
+  - Command-buffer churn: `get_command_encoder` 2.09 ms, `commit` 0.79, `end_encoding` 0.63.
+  - Per-launch encode: `dispatch_threads` 2.32, `dispatch_threadgroups` 1.16,
+    `maybeInsertBarrier` 1.73.
+  - Copy dispatches: the `copy_gpu` family, about 1.3 ms. 0.57 ms of it comes from
+    `ensure_row_contiguous_matrix` in quantized matmul, plus `contiguous_copy_gpu`.
+- Graph build (`forward_observed`): 2.0 ms. The layers' own `forward` frames hold 0.53 ms of
+  self time; the observe closure's `format!` is under 0.13 ms.
+- Reading the token (`Sampler::sample` → `array::eval` → `Event::wait`): 1.23 ms, waiting on
+  the GPU.
+
+With the rule lifted, `async_eval` falls to 12.6 ms and `get_command_encoder` to 0.85. The
+token wait rises to 2.0 ms: the host now reaches the read before the GPU finishes.
+
+The host's encode grows with context: 8.3 ms per step at 128 tokens, 9.1 at 2K and 10.7 at
+8K. Over the same range GPU busy grows by only 1.0 ms. The cause is not traced yet; QSA
+dispatch past 2,048 tokens, or allocator waits under the 41 GiB cap, are the candidates.
+
+**Concurrency** (aggregate tok/s of the group; traced):
+
+| Streams | ar | ar_buf | mtp | block |
+|---:|---:|---:|---:|---:|
+| 1 | 57.1 | 65.6 | 94.4 | 85.4 |
+| 2 | 69.4 | 78.0 | 94.2 | 80.0 |
+| 3 | 90.4 | 103.5 | 115.8 | 82.4 |
+| 4 | 107.5 | 115.4 | 131.7 | 68.8 |
+
+- **AR at 4 streams:** a step takes 31.5–35.7 ms. The GPU idles 11.6–12.1 ms of it (34–37%),
+  with 9.6–10.1 ms of gaps of 1 ms or more. In `step_batch` the engine thread spends:
+  - 8.6 ms in a blocking `eval`, under `forward_lanes`;
+  - 2.1 ms sampling lane by lane (`sample_lane`);
+  - 1.7 ms concatenating GDN state (`concatenate_gpu`).
+- **MTP at 4 streams:** rounds of 56–61 ms, with 16.7–17.0 ms GPU idle.
+- **Block does not batch.** At 2, 3 and 4 streams its command buffers per round are 348–380,
+  513–568 and 659–747, and its GPU busy is 52–56, 80–87 and 97–116 ms: about N times one
+  stream's 192 command buffers and 27.5 ms. Four streams give less throughput than two.
+
+**Sampled requests run AR.** The port speculates only for greedy requests:
+
+| Unit | Sampled, ms/token | Greedy one stream, same prompt size |
+|---|---:|---:|
+| mtp | 16.20 | 10.59 |
+| block | 19.27 | 11.71 |
+
+Production's traffic is sampled, at MTP depth 2. On the host, sampling costs 0.3–1.1 ms more
+graph build per token than greedy. The Criterion bench gives 0.89 ms at production's
+settings: a full-vocabulary exp, a select and a sort.
+
+**First token.** Prefill is GPU-bound: GPU busy is 94–97% of every prefill window (warm 8K:
+2,156 of 2,277 ms). A cold send costs more than its warm repeat:
+- at 2K, 0.23–0.61 s more, with 55–61K page-ins;
+- at 8K, 0.32–0.38 s more, with 96–154K page-ins.
+
+The server's HTTP threads sit parked over 99% of the time; SSE and JSON are not on the
+critical path.
+
+**The ranked list** (share of single-stream decode wall time, traced, AR unless noted;
+owners per the lead's rules):
+
+| # | Hot spot | Share and evidence | Change | Exact? | Files (owner) |
+|---|---|---|---|---|---|
+| 1 | GPU kernel time | 72% of the decode wall; 11.9–12.9 ms per one-token step (Python: 10.5, traced, item 13). Prefill is 94–97% GPU | Kernel and fusion tracks already open: items 7, 9 and the WY recurrence for prefill; 8 and 11 for verify; 10 for decode. Phase 8 re-measures after each lands, and does not duplicate them | — | other sessions' items |
+| 2 | Command-buffer churn (proposed item 14: Python's decode buffer rule) | 162 command buffers per one-token step, 181–199 per MTP round, 192–237 per block round. Lifting the rule process-wide: 55–63 per step, encode −2.2 ms per step, single-stream decode wall −6.7%, 4-stream AR +7% | Lift MLX's per-buffer size rule inside decode and verify only, as Python's `buffer_limits.py` does; prefill keeps it for its peak memory | yes (same kernels) | `mtplx-mlx` (a limit setter), engine decode entry and exit (lead) |
+| 3 | The per-step host turn: build and encode wait for the token | GPU gaps of 1 ms or more: 3.1–3.6 ms per one-token step (19–21%), 5.1–5.7 per MTP round, 7.7–9.3 per block round. Build 2.0–2.3 ms; token read 1.2–2.0 ms | Build and launch step N+1 from the lazy argmax before reading token N, with the argmax inside the step's own `async_eval`. For a stop, trim the extra position | yes, greedy | `mtplx-engine` `lane.rs` `one_token_step`, `lib.rs` `Engine::step` (lead) |
+| 4 | Speculation for sampled requests | Sampled traffic decodes 53% (MTP) to 65% (block) slower per token than greedy | Speculative sampling (rejection sampling against the draft's probabilities) for MTP | no: lossless in distribution, needs a statistical gate | engine and MTP (lead); likely its own item |
+| 5 | The batched step's host turn | 4-stream AR: 34–37% GPU idle; a blocking 8.6 ms `eval`, 2.1 ms of per-lane sampling and 1.7 ms of GDN concatenation per step | One argmax and one read for all lanes; no blocking eval inside `step_batch`; persistent per-lane GDN rows (zero-copy candidate 2) | yes | engine `step_batch`, `sample_lane`; `mtplx-qwen4` model lanes (lead) |
+| 6 | Block rounds do not batch | GPU busy and command buffers scale N× with streams; at 4 streams the aggregate falls to 68.8 tok/s | Batched block rounds (phase 3a) | yes | engine and block (lead) |
+| 7 | Copy dispatches in the decode graph | About 1.3 ms of encode per AR step, plus their GPU time. 0.57 ms is quantized matmul's row-contiguity copy | Find the producers of non-contiguous inputs and remove the copies | yes | `mtplx-mlx`, `mtplx-qwen4` (lead) |
+| 8 | Encode grows with context | +2.4 ms per step from 128 to 8K tokens, against +1.0 ms of GPU | Trace it first (QSA dispatch, allocator waits) | — | — |
+| 9 | Cold first touch | +0.23–0.61 s TTFT at 2K, +0.32–0.38 s at 8K | Split page-ins between the n-gram table and the weights, then decide | — | `mtplx-qwen4` `ple` (lead) |
+| 10 | The host sampler | 0.3–1.1 ms per sampled token | top_k on the GPU in the step's graph, top_p over the k survivors on the host | the same distribution; bit-equal draws if the probabilities match | `mtplx-engine` `sampling.rs` (lead) |
+| 11 | Per-launch encode | `dispatch_*` and barriers, about 5.2 ms per step for about 2,400 launches | Fewer launches (item 10's fusions); the replay engine (item 13) only if the GPU still idles over 10% | — | — |
+| — | Not worth it | The observe closure's `format!` (under 0.13 ms per step); SSE and JSON (threads parked); n-gram `gather` (0.04 ms) and `advise` (0.05 ms) per step | — | — | — |
+
+**The study's §5 list, re-scored.**
+- Rows 2 and 3 are in: helpers compiled once, one `async_eval` per step. Row 3's "next step
+  started before streaming" is only half there: the next step's build waits for the token
+  read, which is hot spot 3.
+- Row 4 (step-grown KV) is in. Decode still climbs with context, by 2.35 ms per token from
+  128 to 8K (warm). Of that, GPU busy is 1.0 ms and the rest is host encode (hot spot 8), so
+  KV donation is not the suspect.
+- Rows 5–8 and 11 are item 10. GPU busy per one-token step at 8K fell from 13.8 ms (item 13's
+  trace, `ec5d7a3b`) to 12.9 ms here; Python's is 10.5.
+- Row 10 (PLE prefetch) is item 3: `advise` shows at 0.05 ms per step. A cold send still costs
+  0.2–0.6 s (hot spot 9).
+- Rows 14 and 20 (pad16 qmm, row-stable verify) are items 11 and 6. Row-stable's host frames
+  are 0.42–0.48 ms per token in MTP and block. Quantized matmul's contiguity copy is hot
+  spot 7.
+- Rows 1, 12, 13 and 15 are items 9, 1, 2 and 8: GPU kernel work, hot spot 1.
+- Rows 9, 16, 17, 18 and 19 stay rejected; nothing here argues for them.
+
+**The zero-copy candidates, re-scored.**
+1. *Session restore from SSD:* not exercised. Every request opens with its own line, so the
+   bank never restores. It needs a resumed-session workload before it can be scored.
+2. *Batched decode, GDN stack and split:* confirmed. 1.7 ms per step of `concatenate_gpu`
+   encode at 4 streams, plus its GPU time. It is part of hot spot 5.
+3. *Weight load:* 2.7–4.9 s to load the Quality pack. Off the decode path. MLX's peak at
+   ready (37.7–38.7 GB) matters only to the free-memory guard.
+4. *N-gram gather:* 0.04 ms per step. Not worth it, as predicted.
+5. *Block window concatenation:* not visible in the profile. Not worth it.
+
+**Next, in order.**
+1. Hot spot 2 (item 14), then 3 and 5, each behind the lead's agreement on the shared files.
+   Each change is timed untraced, interleaved with the baseline, at least 5 rounds, with
+   `mtplx-rs parity` and `mtplx-rs concurrency`.
+2. The untraced, dhat and 22.5K passes.
+3. MP-M2's numbers.
+4. Phase 7's families once they land.
+5. Python last.
