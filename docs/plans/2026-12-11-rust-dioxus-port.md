@@ -2757,6 +2757,11 @@ Errors use Python's body, `{"error": {"message", "type", "code", "param"}}`, wit
   (`off`/`none` → off, `minimal` → low, `max` → xhigh). Messages reads a flat `reasoning_effort`, then
   `output_config.effort`, then `thinking.type`. All of them resolve through `mtplx-pack`'s ladder (off, low, high, xhigh).
 - **The thinking budget is not in phase 6.** Python's thinking guard (`thinking_guard.py`) forces a bridge text and `</think>` once a client's `thinking_budget` is spent. That needs forced tokens in the engine, so phase 6 does not include it.
+  Phase 7 has ported the parts that need no engine, in `mtplx-api`:
+  - `thinking_guard.rs`: the state machine and its env config, including Python's quirks (no re-close once dormant; the forced `</think>` counts as a natural close);
+  - `thinking_budget.rs`: the four client spellings and the operator budget, with Python's precedence.
+
+  Their tests use vectors measured on Python's own code. `quiet_for` lets a speculative lane commit several tokens between two observes and still engage where the token-by-token lane would; a test checks this. Neither module is wired into a route yet: the engine hook (a per-request token policy, and the head's history at `k = 0`) waits on the lead's agreement.
 - **Logprobs are first-token only, as in Python.** They are served with `max_tokens` 1, no streaming and no stop strings, and K is at most 128. Chat answers `choices[0].logprobs.content[]` with `token`, `logprob`, `bytes` and `top_logprobs`. Completions answers `tokens`, `token_logprobs`, `top_logprobs`, `text_offset` and `token_ids`. The values are a plain float32 log-softmax of the raw logits row, before temperature, top-k or top-p, as Python's `first_token_logprobs` takes them. The engine computes them (`first_logprobs` in `mtplx-engine`, the interface agreed with the lead: `Request.logprobs_top_k`, `Generation.first_token_logprobs`) at a lane's first sample. A logprobs request always runs as a one-token lane, never drafting, so that sample comes from its own solo row, and only such a request reads the row back to the host. Chat's `bytes` are the token's own bytes through the `ByteLevel` table, `null` where Python's rule gives none.
 
 ### CLI
@@ -2984,7 +2989,7 @@ Quality pack's tokenizer (`MTPLX_PARITY_PACK` names another pack).
 - prompt scoring (echo with logprobs), for phase 7. It needs the logits of every prompt row:
   22K rows of a 248K vocabulary in float32 are about 22 GB, so it has to be computed chunk by
   chunk, a design of its own. Until then `/v1/completions` answers it with a 400;
-- the thinking-budget guard;
+- the thinking-budget guard, whose state machine and budget resolution are ported but not wired (see §5f);
 - retrieval models;
 - fan control;
 - Python's chat page at `/`;
