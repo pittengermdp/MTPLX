@@ -479,3 +479,29 @@ layer by layer on less memory, slice the pack and run the same steps on the slic
 ```bash
 python rust/tools/parity/slice_pack.py --pack "$P" --layers 4 --out "$O/pack-l4"
 ```
+
+## S-Mode's 8-bit hyper-connection verify read
+
+`MTPLX_QWEN4_HC_VERIFY_Q8=1` (also `true`, `yes`, `on`; anything else is off)
+gives every trunk hyper-connection and the final mixer an 8-bit pack at load
+(`mtplx_qwen4::hc_q8`, Python's `mtplx/kernels/hc_verify_read_q8.py`), and
+verify forwards of 2 to 16 rows read through it, the attention block's write
+folded into the expert read. The MTP head, one-token and batched one-token
+decode, and prefill keep the bf16 read. The lane is lossy, so it gives up
+`RowStable`'s verify-row-equals-decode-row bits; the gate for a model run is
+a KL and greedy check, not identity. Without a model, the kernels are held to
+Python's: `hc_verify_q8_ref.py` records the pack and every route's launches
+and outputs on seeded Qwen4-35B-A3B-shaped weights (rows 2 to 16, read and
+final mix, with and without the pending write, and rows 7 to 16 again on the
+portable kernels a GPU without tensor units takes), and `cargo test -p
+mtplx-qwen4 hc_q8` checks the Rust pack, kernel sources, grids and every
+output bit for bit. `hyper::tests` check the switch-off identity, that the
+lane writes the stock write's bits, and the lane's error against a float32
+read on the CPU beside the bf16 read's (`--nocapture` prints the table).
+
+```bash
+PYTHONPATH=. "<runtime-venv>/bin/python" rust/tools/parity/hc_verify_q8_ref.py
+cargo test -p mtplx-qwen4 hc_q8
+cargo test -p mtplx-qwen4 the_lane_read_is_close -- --nocapture
+cargo test --release -p mtplx-qwen4 hc_q8_read_timing -- --ignored --nocapture
+```

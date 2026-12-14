@@ -13,6 +13,7 @@ pub mod config;
 pub mod gdn;
 pub mod glue;
 pub mod gqa_verify;
+pub mod hc_q8;
 pub mod hyper;
 pub mod model;
 pub mod moe;
