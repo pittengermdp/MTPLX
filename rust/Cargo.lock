@@ -3030,6 +3030,7 @@ dependencies = [
  "anyhow",
  "clap",
  "dhat",
+ "libc",
  "mlx-sys",
  "mtplx-api",
  "mtplx-engine",

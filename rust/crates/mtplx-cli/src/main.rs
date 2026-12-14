@@ -8,6 +8,7 @@ mod doctor;
 mod encode;
 mod kl;
 mod models;
+mod ops;
 mod parity;
 mod settings;
 mod watchdog;
@@ -143,6 +144,8 @@ enum Command {
     /// Check that requests restored from the session bank get their cold
     /// tokens, in one decoding mode.
     BankParity(bank_parity::BankParityArgs),
+    #[command(flatten)]
+    Ops(ops::OpsCommand),
 }
 
 /// Whether the session bank uses an SSD tier.
@@ -276,6 +279,7 @@ fn main() -> Result<ExitCode> {
         Command::Settings(args) => return settings::run(&args),
         Command::Doctor(args) => return doctor::run(&args),
         Command::BankParity(args) => bank_parity::run(&args),
+        Command::Ops(command) => return ops::run(command),
     };
     done.map(|()| ExitCode::SUCCESS)
 }

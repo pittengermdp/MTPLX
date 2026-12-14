@@ -2,7 +2,7 @@
 //! finds one: probe a list of ports, ask each `/health` without a key, and
 //! send a key only to a server that has proved it is MTPLX.
 
-use std::net::{TcpStream, ToSocketAddrs as _};
+use std::net::{IpAddr, TcpStream, ToSocketAddrs as _};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -43,6 +43,26 @@ fn unbracket(host: &str) -> &str {
         .strip_prefix('[')
         .and_then(|h| h.strip_suffix(']'))
         .unwrap_or(clean)
+}
+
+/// Whether `host` names this machine, Python's `is_loopback_host`:
+/// `localhost`, the wildcard binds, a loopback address, or an IPv4-mapped
+/// loopback address; brackets and surrounding blanks are ignored.
+pub fn is_loopback_host(host: &str) -> bool {
+    let raw = unbracket(host).to_lowercase();
+    if raw.is_empty() {
+        return false;
+    }
+    if matches!(raw.as_str(), "localhost" | "0.0.0.0" | "::") {
+        return true;
+    }
+    match raw.parse::<IpAddr>() {
+        Ok(IpAddr::V4(addr)) => addr.is_loopback(),
+        Ok(IpAddr::V6(addr)) => {
+            addr.is_loopback() || addr.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback())
+        }
+        Err(_) => false,
+    }
 }
 
 /// The address to connect to for a bind address, Python's
@@ -195,22 +215,70 @@ pub(crate) async fn dashboard_identity(client: &reqwest::Client, base: &str) -> 
     }
 }
 
+/// A healthy MTPLX server, from its `/health` (Python's `RunningDaemon`).
+#[derive(Clone, Debug)]
+pub struct Daemon {
+    pub port: u16,
+    /// `model` when set, else `jit.loaded_model`.
+    pub model: Option<String>,
+    /// `startup.launch_id`, else `jit.launch_id`: set when the app started it.
+    pub launch_id: Option<String>,
+    /// `jit.router_pid` when a JIT router fronts the model, else
+    /// `startup.pid`; integers only.
+    pub pid: Option<i64>,
+}
+
+/// `section[key]`, for a section that may be absent.
+fn field<'a>(section: Option<&'a Value>, key: &str) -> Option<&'a Value> {
+    section.and_then(|s| s.get(key))
+}
+
+impl Daemon {
+    fn from_health(port: u16, health: &Value) -> Self {
+        let startup = health.get("startup").filter(|s| s.is_object());
+        let jit = health.get("jit").filter(|j| j.is_object());
+        Self {
+            port,
+            model: truthy_text(health.get("model"))
+                .or_else(|| truthy_text(field(jit, "loaded_model"))),
+            launch_id: truthy_text(field(startup, "launch_id"))
+                .or_else(|| truthy_text(field(jit, "launch_id"))),
+            pid: field(jit, "router_pid")
+                .and_then(Value::as_i64)
+                .or_else(|| field(startup, "pid").and_then(Value::as_i64)),
+        }
+    }
+
+    /// Who started it, Python's `owner_label`.
+    pub const fn owner_label(&self) -> &'static str {
+        if self.launch_id.is_some() {
+            "the MTPLX app"
+        } else {
+            "another MTPLX server"
+        }
+    }
+}
+
 /// What a `/health` probe found (Python's `_HealthProbeResult`).
 #[derive(Debug, Default)]
 pub struct Probe {
-    /// It answered with MTPLX's `/health`.
-    pub healthy: bool,
+    /// The server, when it answered with MTPLX's `/health`.
+    pub daemon: Option<Daemon>,
     pub auth_required: bool,
     pub mtplx_confirmed: bool,
+    /// The 401 or 403 when the server refused.
+    pub auth_status: Option<u16>,
 }
 
 impl Probe {
-    fn from_health(body: &[u8]) -> Self {
-        let healthy = serde_json::from_slice::<Value>(body).is_ok_and(|v| is_mtplx_health(&v));
-        Self {
-            healthy,
-            mtplx_confirmed: healthy,
-            auth_required: false,
+    fn from_health(port: u16, body: &[u8]) -> Self {
+        match serde_json::from_slice::<Value>(body) {
+            Ok(payload) if is_mtplx_health(&payload) => Self {
+                daemon: Some(Daemon::from_health(port, &payload)),
+                mtplx_confirmed: true,
+                ..Self::default()
+            },
+            _ => Self::default(),
         }
     }
 }
@@ -219,11 +287,18 @@ impl Probe {
 /// first. A 401 or 403 is MTPLX's only by [`is_mtplx_auth_challenge`] or
 /// [`dashboard_identity`]; only then, and only with a key, is `/health`
 /// asked again with `Authorization: Bearer`.
-pub(crate) async fn probe_health(client: &reqwest::Client, base: &str, key: Option<&str>) -> Probe {
+pub(crate) async fn probe_health(
+    client: &reqwest::Client,
+    base: &str,
+    port: u16,
+    key: Option<&str>,
+) -> Probe {
     let url = format!("{base}/health");
     let first = client::fetch(client.get(&url)).await;
     let status = match first.status {
-        Some(status) if (200..300).contains(&status) => return Probe::from_health(&first.body),
+        Some(status) if (200..300).contains(&status) => {
+            return Probe::from_health(port, &first.body);
+        }
         Some(status @ (401 | 403)) => status,
         _ => return Probe::default(),
     };
@@ -231,19 +306,24 @@ pub(crate) async fn probe_health(client: &reqwest::Client, base: &str, key: Opti
         || dashboard_identity(client, base).await;
     let Some(key) = key.filter(|_| confirmed) else {
         return Probe {
-            healthy: false,
+            daemon: None,
             auth_required: true,
             mtplx_confirmed: confirmed,
+            auth_status: Some(status),
         };
     };
     let second = client::fetch(client.get(&url).bearer_auth(key)).await;
     match second.status {
-        Some(status) if (200..300).contains(&status) => Probe::from_health(&second.body),
-        Some(status) => Probe {
-            healthy: false,
-            auth_required: matches!(status, 401 | 403),
-            mtplx_confirmed: true,
-        },
+        Some(status) if (200..300).contains(&status) => Probe::from_health(port, &second.body),
+        Some(status) => {
+            let refused = matches!(status, 401 | 403);
+            Probe {
+                daemon: None,
+                auth_required: refused,
+                mtplx_confirmed: true,
+                auth_status: refused.then_some(status),
+            }
+        }
         None => Probe::default(),
     }
 }
@@ -306,11 +386,11 @@ pub fn probe_ports() -> Vec<u16> {
     probe_ports_with(app_port_from(&app_settings_path()))
 }
 
-/// The ports of healthy MTPLX servers and the ports a confirmed MTPLX
-/// gate refused, in probe order (Python's `_discover_live_server_candidates`).
+/// The healthy MTPLX servers and the ports a confirmed MTPLX gate
+/// refused, in probe order (Python's `_discover_live_server_candidates`).
 #[derive(Debug, Default)]
 pub struct Candidates {
-    pub healthy: Vec<u16>,
+    pub daemons: Vec<Daemon>,
     pub auth_ports: Vec<u16>,
 }
 
@@ -318,10 +398,10 @@ impl Candidates {
     /// Every candidate port, sorted, once each.
     pub fn ports(&self) -> Vec<u16> {
         let mut ports: Vec<u16> = self
-            .healthy
+            .daemons
             .iter()
-            .chain(&self.auth_ports)
-            .copied()
+            .map(|d| d.port)
+            .chain(self.auth_ports.iter().copied())
             .collect();
         ports.sort_unstable();
         ports.dedup();
@@ -330,10 +410,10 @@ impl Candidates {
 
     /// The first healthy server's port, else the first gated port.
     pub fn first_port(&self) -> Option<u16> {
-        self.healthy
+        self.daemons
             .first()
-            .or_else(|| self.auth_ports.first())
-            .copied()
+            .map(|d| d.port)
+            .or_else(|| self.auth_ports.first().copied())
     }
 }
 
@@ -346,9 +426,9 @@ pub fn candidates(host: &str, key: Option<&str>, ports: &[u16]) -> Result<Candid
         if !port_is_open(host, port) {
             continue;
         }
-        let probe = runtime.block_on(probe_health(&http, &server_url(host, port), key));
-        if probe.healthy {
-            found.healthy.push(port);
+        let probe = runtime.block_on(probe_health(&http, &server_url(host, port), port, key));
+        if let Some(daemon) = probe.daemon {
+            found.daemons.push(daemon);
         } else if probe.auth_required && probe.mtplx_confirmed {
             found.auth_ports.push(port);
         }
@@ -373,10 +453,39 @@ mod tests {
     use serde_json::json;
 
     use super::{
-        app_port_from, candidates, has_mtplx_realm, is_mtplx_auth_challenge, is_mtplx_health,
-        probe_ports_with, server_url,
+        app_port_from, candidates, has_mtplx_realm, is_loopback_host, is_mtplx_auth_challenge,
+        is_mtplx_health, probe_ports_with, server_url,
     };
     use crate::cli_support::test_server::{HEALTH, closed_port, http, serve};
+
+    /// Python's `is_loopback_host` on the same hosts (measured).
+    #[test]
+    fn loopback_hosts_match_python() {
+        let cases = [
+            ("127.0.0.1", true),
+            ("127.8.9.1", true),
+            ("localhost", true),
+            ("LOCALHOST", true),
+            ("0.0.0.0", true),
+            ("::", true),
+            ("::1", true),
+            ("[::1]", true),
+            ("[::]", true),
+            ("::ffff:127.0.0.1", true),
+            ("::ffff:10.0.0.1", false),
+            ("10.0.0.1", false),
+            ("example.com", false),
+            ("", false),
+            (" 127.0.0.1 ", true),
+            ("[127.0.0.1]", true),
+            ("0:0:0:0:0:0:0:1", true),
+            ("localhost.", false),
+            ("127.1", false),
+        ];
+        for (host, want) in cases {
+            assert_eq!(is_loopback_host(host), want, "{host:?}");
+        }
+    }
 
     /// Python's `local_url_for_bind(host, 8091)` (measured).
     #[test]
@@ -568,7 +677,12 @@ mod tests {
         let gate = gated("k1");
         let closed = closed_port();
         let found = candidates("127.0.0.1", None, &[closed, gate.port, healthy.port]).unwrap();
-        assert_eq!(found.healthy, [healthy.port]);
+        assert_eq!(found.daemons.len(), 1);
+        let daemon = &found.daemons[0];
+        assert_eq!(daemon.port, healthy.port);
+        assert_eq!(daemon.pid, Some(4242));
+        assert_eq!(daemon.model.as_deref(), Some("qwen4-test"));
+        assert_eq!(daemon.owner_label(), "another MTPLX server");
         assert_eq!(found.auth_ports, [gate.port]);
         assert_eq!(found.first_port(), Some(healthy.port));
         let mut both = [gate.port, healthy.port];
@@ -580,14 +694,14 @@ mod tests {
     fn a_gated_server_gets_the_key_only_after_it_proves_itself() {
         let gate = gated("k1");
         let found = candidates("127.0.0.1", Some("k1"), &[gate.port]).unwrap();
-        assert_eq!(found.healthy, [gate.port], "the key opened it");
+        assert_eq!(found.daemons.len(), 1, "the key opened it");
         let seen = gate.seen();
         assert_eq!(seen.len(), 2, "{seen:?}");
         assert!(!seen[0].contains("authorization"), "first probe is keyless");
         assert!(seen[1].contains("authorization: bearer k1"));
 
         let wrong = candidates("127.0.0.1", Some("nope"), &[gate.port]).unwrap();
-        assert!(wrong.healthy.is_empty());
+        assert!(wrong.daemons.is_empty());
         assert_eq!(wrong.auth_ports, [gate.port]);
     }
 
@@ -601,7 +715,7 @@ mod tests {
             )
         });
         let found = candidates("127.0.0.1", Some("k1"), &[foreign.port]).unwrap();
-        assert!(found.healthy.is_empty());
+        assert!(found.daemons.is_empty());
         assert!(found.auth_ports.is_empty(), "not confirmed as MTPLX");
         let seen = foreign.seen();
         assert!(!seen.is_empty());
@@ -616,6 +730,6 @@ mod tests {
     fn a_foreign_server_is_not_a_daemon() {
         let foreign = serve(|_| http("200 OK", &[], r#"{"ok":true,"status":"up"}"#));
         let found = candidates("127.0.0.1", None, &[foreign.port]).unwrap();
-        assert!(found.healthy.is_empty() && found.auth_ports.is_empty());
+        assert!(found.daemons.is_empty() && found.auth_ports.is_empty());
     }
 }
