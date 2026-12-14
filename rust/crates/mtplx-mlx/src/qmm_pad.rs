@@ -7,13 +7,17 @@
 //! below the limit `qmv_wide` (affine, Apple GPU generation 15 and later),
 //! from it `qmm`. On a tensor-unit GPU (M5 class, generation 17, not the
 //! two-die `d` class) the limit is 33 where K and N are both at most 2,048,
-//! 25 where both are at most 4,096, and 13 otherwise. At 6 to 12 rows of a
-//! wide projection `qmv_wide` is slower than a 16-row `qmm`: the study
-//! measured the 248,320-row vocabulary head at 8 rows 1.95 → 1.47 ms padded,
-//! and at 11–12 rows 3.5 → 1.6 ms. Below 6 rows `qmv_wide` is faster, and
-//! where the limit is above 16 padding keeps `qmv_wide` and only costs (the
-//! study's `o_proj`), so the lane pads only rows in `6..limit` with a limit
-//! of 16 or less.
+//! 25 where both are at most 4,096, and 13 otherwise. The study measured
+//! `qmv_wide` slower than a 16-row `qmm` at 6 to 12 rows of a wide
+//! projection: the 248,320-row vocabulary head at 8 rows 1.95 → 1.47 ms
+//! padded, and at 11–12 rows 3.5 → 1.6 ms. Below 6 rows `qmv_wide` is
+//! faster, and where the limit is above 16 padding keeps `qmv_wide` and only
+//! costs (the study's `o_proj`), so the lane pads only rows in `6..limit`
+//! with a limit of 16 or less. On M5 with this MLX the pad pays only on the
+//! vocabulary head at 9 to 12 rows (p25 1.71–2.21 → 1.49–1.50 ms); the
+//! 8,192-wide trunk projections and the block drafter's MLP and `fc` get
+//! 18–46% slower padded, and block-8 decoding slower end to end, so the lane
+//! is off by default (port plan, phase 5 item 11).
 //!
 //! Every output row is still computed from its own input row alone, so the
 //! zero rows change nothing but the kernel; `qmm` accumulates in another

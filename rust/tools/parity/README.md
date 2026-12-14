@@ -438,7 +438,9 @@ prefill forwards of 6 to 12 rows. None of the parity cases has such a prefill
 forward, so parity with the switch on must give the stock references' tokens in
 every mode. Block-8's acceptance can move, because the drafts change. The class C
 gate is the natural-text KL check of "The KL gate past the first chunk" in the
-port plan, on prefixes whose last chunk has 6 to 12 rows.
+port plan, on prefixes whose last chunk has 6 to 12 rows. Measured on M5 it slows
+block-8 decoding and stays off by default; the port plan's item 11 has the
+results.
 
 ```bash
 MTPLX_QMM_PAD16=1 "$B" parity --pack "$P" --reference "$O/py-stock.json" \
