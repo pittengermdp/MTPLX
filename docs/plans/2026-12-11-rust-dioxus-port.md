@@ -4525,3 +4525,7 @@ The merge is exact against Python and faster on MP-M5. What remains before it sh
 with tensor units is the MP-M2 arm, sent to the m2-tests session (`phase8-12a` in the shared
 notes): the eager parity on both widths, the direct tier at merged widths on 22.5K and on a 64K
 ledger (a 65,560-row body, whose merged chunk is 2,072 rows), and the peak at 64K.
+The lead's rule for the push (2026-12-14): hold the branch until MP-M2 reports. If the user
+approves a push before then, a gate goes in first: it keeps the tail merge off on GPUs without
+tensor units unless the knob is set, so M1–M4 do not get a default that is not yet proven there.
+The gate comes out when the MP-M2 arm passes.
