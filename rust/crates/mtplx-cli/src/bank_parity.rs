@@ -3,12 +3,17 @@
 //!
 //! Prompts are cut from one long text's token ids, so they share prefixes of
 //! chosen lengths (in units of the prefill chunk, [`PREFILL_CHUNK_ROWS`]): a
-//! first turn, its continuation (the next turn of the conversation), the
-//! first turn asked again, a prompt that diverges past the first chunk, one
-//! that diverges inside it, and the continuation and the divergent prompt
-//! served together. Each runs cold first (no session), then in a session;
-//! the banked run must give the cold run's tokens and resume where the
-//! bank's grid allows.
+//! first turn ending `--first-tail` rows past two chunks (its prompt is
+//! `2 * chunk + first_tail` tokens), its continuation (the next turn of the
+//! conversation), the first turn asked again, a prompt that diverges past the
+//! first chunk, one that diverges inside it, and the continuation and the
+//! divergent prompt served together. Each runs cold first (no session), then
+//! in a session; the banked run must give the cold run's tokens and resume
+//! where the bank's grid allows. Each case's expected resume position follows
+//! the width the engine's prefill actually runs at: it is computed from
+//! `mtplx_bank::spans`' plan for the two prompts' bodies, so a first tail the
+//! engine merges into the chunk before it is expected where the merged grid
+//! resumes, not at a plain chunk boundary.
 //!
 //! It also times a long prefill with and without the bank taking
 //! checkpoints, and with `--ssd-dir` it restarts the engine on the SSD tier
@@ -17,12 +22,14 @@
 //! With `--restore inexact` it turns inexact restores on and serves the
 //! conversations of [`inexact`] instead.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, bail, ensure};
 use clap::{Args, ValueEnum};
+use mtplx_bank::common_prefix;
+use mtplx_bank::spans::{PrefillWidth, ends_agree_through, spans};
 use mtplx_engine::{
     BankOptions, EngineConfig, EngineHandle, EngineState, EntryBytes, Event, Generation, Identity,
     PREFILL_CHUNK_ROWS, Priority, Request, SamplingParams, SessionKey, SessionOutcome, SsdOptions,
@@ -66,6 +73,12 @@ pub struct BankParityArgs {
     /// prefill chunks: 8704 tokens at 2048-row chunks).
     #[arg(long)]
     text: PathBuf,
+    /// Rows past two prefill chunks the first turn ends at (its prompt is
+    /// `2 * chunk + first_tail` tokens). The default, half a chunk, never
+    /// merges; 1 to 512 rows past two 2,048-row chunks make a body whose tail
+    /// the engine's prefill merges into the chunk before it.
+    #[arg(long, default_value_t = PREFILL_CHUNK_ROWS / 2)]
+    first_tail: usize,
     /// The decoding mode.
     #[arg(long, value_enum)]
     mode: Mode,
@@ -159,6 +172,10 @@ struct Prefill {
 struct Report {
     mode: Mode,
     chunk_rows: usize,
+    /// Rows past two chunks the first turn ends at (`--first-tail`).
+    first_tail: usize,
+    /// The width the engine's prefill runs at.
+    prefill_width: PrefillWidth,
     load_seconds: f64,
     /// The entry the first turn committed.
     first_turn_entry: Option<EntryBytes>,
@@ -181,10 +198,11 @@ struct Case {
     reason: Option<&'static str>,
 }
 
-/// The cases' lengths, in units of the prefill chunk `c`.
+/// The cases' lengths: the first turn is two chunks and `first_tail` rows,
+/// the rest in units of the prefill chunk `c`.
 struct Sizes {
     c: usize,
-    /// The first turn: two chunks and a half.
+    /// The first turn: two chunks and `first_tail` rows.
     first: usize,
     /// New tokens each later turn adds.
     added: usize,
@@ -193,10 +211,10 @@ struct Sizes {
 }
 
 impl Sizes {
-    fn new(c: usize) -> Self {
+    fn new(c: usize, first_tail: usize) -> Self {
         Self {
             c,
-            first: 2 * c + c / 2,
+            first: 2 * c + first_tail,
             added: c / 8,
             other: 3 * c + c / 2,
         }
@@ -206,6 +224,27 @@ impl Sizes {
     fn needed(&self) -> usize {
         (self.other + self.c * 3 / 4).max(self.first + 2 * self.added)
     }
+}
+
+/// A prompt's body: its length minus one, the token position a full restore
+/// of it reaches.
+fn body(prompt: &[i64]) -> usize {
+    prompt.len() - 1
+}
+
+/// Where a banked run of the later prompt resumes from checkpoints the
+/// earlier prompt's prefill left at its own forward ends: the largest end `e`
+/// of `spans(later_body, width)` with `e <= matched` and
+/// `ends_agree_through` on the two bodies' spans, or 0 when there is none.
+fn resume_at(width: PrefillWidth, earlier_body: usize, later_body: usize, matched: usize) -> usize {
+    let earlier = spans(earlier_body, width);
+    let later = spans(later_body, width);
+    later
+        .iter()
+        .map(|&(_, end)| end)
+        .filter(|&end| end <= matched && ends_agree_through(&earlier, &later, end))
+        .max()
+        .unwrap_or(0)
 }
 
 /// What the run served, checked and found wrong so far.
@@ -405,32 +444,46 @@ fn served_together(
     Ok(())
 }
 
-/// Stop the first engine once its entries are staged, start a second on
-/// the SSD tier it wrote, and check a third turn (the next turn, its reply
-/// and `added`) restores from disk: the SSD tier when the first engine
-/// stopped, and the second engine's load time.
-fn ssd_restart(
+/// Stop the first engine once its entries are staged, and start a second on
+/// the SSD tier it wrote: the SSD tier when the first engine stopped, and the
+/// second engine's load time.
+fn restart_on_ssd(
     args: &BankParityArgs,
     handle: EngineHandle,
     ssd: SsdOptions,
-    next: &Case,
-    added: &[i64],
-    tally: &mut Tally,
-) -> Result<(Option<SsdStats>, f64)> {
+) -> Result<(Option<SsdStats>, f64, EngineHandle)> {
     let stats = wait_for_staging(&handle)?;
     handle.shutdown().context("stopping the first engine")?;
     mtplx_mlx::mlx_rs::memory::clear_cache().context("clearing MLX's cache")?;
     let (handle, load) = spawn(args, Some(ssd))?;
-    let next_reply = banked_tokens(&tally.served, next.name)?;
+    Ok((stats, load, handle))
+}
+
+/// Check a third turn (the next turn, its reply and `added`) on the engine
+/// restarted on the SSD tier restores from disk. The third turn continues the
+/// next turn's stored entry, its prompt and its reply; the expected resume
+/// follows the engine's grid over the two prompts' bodies.
+fn ssd_restart(
+    args: &BankParityArgs,
+    handle: &EngineHandle,
+    next: &Case,
+    next_reply: &[i64],
+    added: &[i64],
+    width: PrefillWidth,
+    tally: &mut Tally,
+) -> Result<()> {
+    let third_prompt = [next.prompt.as_slice(), next_reply, added].concat();
+    let stored = [next.prompt.as_slice(), next_reply].concat();
+    let matched = common_prefix(&stored, &third_prompt);
+    let third_body = body(&third_prompt);
     let third = Case {
         name: "third-turn-from-ssd",
-        prompt: [next.prompt.as_slice(), &next_reply, added].concat(),
-        cached: 2 * PREFILL_CHUNK_ROWS,
+        prompt: third_prompt,
+        cached: resume_at(width, body(&next.prompt), third_body, matched),
         source: "ssd",
         reason: None,
     };
-    cold_then_banked(&handle, &third, args.max_tokens, tally)?;
-    Ok((stats, load))
+    cold_then_banked(handle, &third, args.max_tokens, tally)
 }
 
 /// Start the engine for `args.mode` with the bank on (and the SSD tier in
@@ -478,32 +531,56 @@ fn token_ids(handle: &EngineHandle, args: &BankParityArgs) -> Result<Vec<i64>> {
     Ok(encoding.get_ids().iter().map(|&id| i64::from(id)).collect())
 }
 
-/// The cases after the first turn, given its prompt and the next turn's.
-fn later_cases(ids: &[i64], sizes: &Sizes, first: &[i64], continued: Vec<i64>) -> [Case; 4] {
+/// The cases after the first turn, given its prompt, the reply its banked
+/// run generated, the next turn's prompt and the width the engine's prefill
+/// runs at. The expected resumes follow `resume_at` over the bodies' spans,
+/// except `diverges-early`, which matches no stored prompt's grid.
+fn later_cases(
+    ids: &[i64],
+    sizes: &Sizes,
+    width: PrefillWidth,
+    first: &[i64],
+    continued: Vec<i64>,
+    reply: &[i64],
+) -> [Case; 4] {
     let c = sizes.c;
     let other = &ids[sizes.other..];
+    // The first turn's stored entry: its prompt and the reply it generated.
+    let stored = [first, reply].concat();
+    // The next turn continues the stored entry, so the two prompts match for
+    // the entry's whole length; the expected resume is where the engine's
+    // grid allows within the matched prefix.
+    let matched = common_prefix(&stored, &continued);
+    let next_body = body(&continued);
+    // Asked again: the same prompt resumes at its body, which the grid agrees
+    // with.
+    let again = body(first);
+    assert_eq!(resume_at(width, again, again, first.len()), again);
+    // Shares a chunk and a half, then other text: resumes at a chunk, which
+    // the grid agrees with.
+    let diverges_mid = [&ids[..c + c / 2], &other[..c * 3 / 4]].concat();
+    assert_eq!(
+        resume_at(width, body(first), body(&diverges_mid), c + c / 2),
+        c
+    );
     [
-        // The first turn's body ends no forward of the next turn's cold
-        // prefill, so it resumes at the last chunk boundary.
         Case {
             name: "next-turn",
             prompt: continued,
-            cached: 2 * c,
+            cached: resume_at(width, body(first), next_body, matched),
             source: "ram",
             reason: None,
         },
-        // Asked again: the same prompt resumes at its body.
         Case {
             name: "asked-again",
             prompt: first.to_vec(),
-            cached: first.len() - 1,
+            cached: again,
             source: "ram",
             reason: None,
         },
-        // Shares a chunk and a half, then other text: resumes at a chunk.
         Case {
             name: "diverges-mid",
-            prompt: [&ids[..c + c / 2], &other[..c * 3 / 4]].concat(),
+            prompt: diverges_mid,
             cached: c,
             source: "ram",
             reason: None,
@@ -594,28 +671,65 @@ fn wait_for_staging(handle: &EngineHandle) -> Result<Option<SsdStats>> {
     }
 }
 
+/// The SSD tier `--ssd-dir` names, when given: its directory must be new or
+/// empty, so the restart reads only what this run writes.
+fn ssd_options(dir: Option<&Path>) -> Result<Option<SsdOptions>> {
+    let Some(dir) = dir else {
+        return Ok(None);
+    };
+    let empty = !dir.exists() || dir.read_dir()?.next().is_none();
+    ensure!(empty, "--ssd-dir {} is not empty", dir.display());
+    Ok(Some(SsdOptions {
+        dir: dir.to_path_buf(),
+        write_only: false,
+    }))
+}
+
+/// The first turn served cold, then in the parity session against the empty
+/// bank: its case, the entry the banked run committed, and the tokens that
+/// run generated.
+fn first_turn(
+    handle: &EngineHandle,
+    ids: &[i64],
+    sizes: &Sizes,
+    max_tokens: usize,
+    tally: &mut Tally,
+) -> Result<(Case, Option<EntryBytes>, Vec<i64>)> {
+    let first = Case {
+        name: "first-turn",
+        prompt: ids[..sizes.first].to_vec(),
+        cached: 0,
+        source: "none",
+        reason: Some("new_session"),
+    };
+    cold_then_banked(handle, &first, max_tokens, tally)?;
+    let entry = last_entry(handle)?;
+    let reply = banked_tokens(&tally.served, first.name)?;
+    Ok((first, entry, reply))
+}
+
 /// Run the check.
 ///
 /// # Errors
 ///
 /// When the model fails to load, a request fails, or a check fails.
 pub fn run(args: &BankParityArgs) -> Result<()> {
-    let sizes = Sizes::new(PREFILL_CHUNK_ROWS);
-    let ssd = match &args.ssd_dir {
-        Some(dir) => {
-            let empty = !dir.exists() || dir.read_dir()?.next().is_none();
-            ensure!(empty, "--ssd-dir {} is not empty", dir.display());
-            Some(SsdOptions {
-                dir: dir.clone(),
-                write_only: false,
-            })
-        }
-        None => None,
-    };
+    ensure!(
+        (1..PREFILL_CHUNK_ROWS).contains(&args.first_tail),
+        "--first-tail must be from 1 to {}, got {}",
+        PREFILL_CHUNK_ROWS - 1,
+        args.first_tail
+    );
+    let sizes = Sizes::new(PREFILL_CHUNK_ROWS, args.first_tail);
+    let ssd = ssd_options(args.ssd_dir.as_deref())?;
     if args.restore == RestoreMode::Inexact {
         return inexact::run(args, ssd);
     }
     let (handle, load_seconds) = spawn(args, ssd.clone())?;
+    let width = handle
+        .status()
+        .prefill_width
+        .context("the engine did not report its prefill width")?;
     let ids = token_ids(&handle, args)?;
     ensure!(
         ids.len() >= sizes.needed(),
@@ -627,21 +741,13 @@ pub fn run(args: &BankParityArgs) -> Result<()> {
     let mut tally = Tally::default();
 
     // Turn 1: the bank is empty.
-    let first = Case {
-        name: "first-turn",
-        prompt: ids[..sizes.first].to_vec(),
-        cached: 0,
-        source: "none",
-        reason: Some("new_session"),
-    };
-    cold_then_banked(&handle, &first, args.max_tokens, &mut tally)?;
-    let first_turn_entry = last_entry(&handle)?;
-    let reply = banked_tokens(&tally.served, first.name)?;
+    let (first, first_turn_entry, reply) =
+        first_turn(&handle, &ids, &sizes, args.max_tokens, &mut tally)?;
 
     // The next turn: the first turn, its reply and new tokens.
     let added = sizes.first..sizes.first + sizes.added;
     let continued = [first.prompt.as_slice(), &reply, &ids[added]].concat();
-    let cases = later_cases(&ids, &sizes, &first.prompt, continued);
+    let cases = later_cases(&ids, &sizes, width, &first.prompt, continued, &reply);
     for case in &cases {
         cold_then_banked(&handle, case, args.max_tokens, &mut tally)?;
     }
@@ -658,16 +764,28 @@ pub fn run(args: &BankParityArgs) -> Result<()> {
     let (ssd_stats, ssd_load_seconds) = match ssd {
         Some(ssd) => {
             let added = &ids[sizes.first + sizes.added..sizes.first + 2 * sizes.added];
-            let (stats, load) = ssd_restart(args, handle, ssd, &cases[0], added, &mut tally)?;
+            let next_reply = banked_tokens(&tally.served, cases[0].name)?;
+            let (stats, load, handle) = restart_on_ssd(args, handle, ssd)?;
+            ssd_restart(
+                args,
+                &handle,
+                &cases[0],
+                &next_reply,
+                added,
+                width,
+                &mut tally,
+            )?;
             (stats, Some(load))
         }
         None => (None, None),
     };
 
-    print_checks(args.mode, load_seconds, &tally.checks, &prefills);
+    print_checks(args.mode, load_seconds, width, &tally.checks, &prefills);
     let report = Report {
         mode: args.mode,
         chunk_rows: sizes.c,
+        first_tail: args.first_tail,
+        prefill_width: width,
         load_seconds,
         first_turn_entry,
         checks: tally.checks,
@@ -701,8 +819,17 @@ fn banked_tokens(served: &[Served], case: &str) -> Result<Vec<i64>> {
         .with_context(|| format!("the banked run of {case}"))
 }
 
-fn print_checks(mode: Mode, load_seconds: f64, checks: &[Check], prefills: &[Prefill]) {
-    println!("mode {mode:?}: loaded in {load_seconds:.1}s");
+fn print_checks(
+    mode: Mode,
+    load_seconds: f64,
+    width: PrefillWidth,
+    checks: &[Check],
+    prefills: &[Prefill],
+) {
+    println!(
+        "mode {mode:?}: loaded in {load_seconds:.1}s; prefill width {} rows (pinned: {}, coalesce: {})",
+        width.chunk, width.pinned, width.coalesce
+    );
     println!(
         "  {:<20} {:>5} {:>4} {:>7} {:>8} {:>6} {:>10} {:>10} {:>9} {:>8} {:>8}  reason",
         "case",
@@ -739,5 +866,93 @@ fn print_checks(mode: Mode, load_seconds: f64, checks: &[Check], prefills: &[Pre
             "  {:<20} {} tokens: cold {:.1}ms, banked {:.1}ms, same {}",
             p.case, p.prompt_tokens, p.cold_first_token_ms, p.banked_first_token_ms, p.same_tokens
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A width that holds its chunk: a pinned knob refuses the tail merge.
+    fn pinned() -> PrefillWidth {
+        PrefillWidth {
+            chunk: PREFILL_CHUNK_ROWS,
+            pinned: true,
+            coalesce: true,
+        }
+    }
+
+    /// Today's sizes at the default width: plain chunks, so the next turn
+    /// resumes at two chunks, as it always expected.
+    #[test]
+    fn default_first_tail_resumes_at_two_chunks() {
+        let width = PrefillWidth::default();
+        let sizes = Sizes::new(PREFILL_CHUNK_ROWS, PREFILL_CHUNK_ROWS / 2);
+        assert_eq!(sizes.first, 5120);
+        let first_body = 5119;
+        let next_body = 5119 + 64 + 256;
+        let matched = 5184;
+        assert_eq!(sizes.first - 1, first_body);
+        assert_eq!(sizes.added, 256);
+        assert_eq!(next_body, 5439);
+        assert_eq!(matched, 5184);
+        assert_eq!(
+            resume_at(width, first_body, next_body, matched),
+            2 * PREFILL_CHUNK_ROWS
+        );
+    }
+
+    /// A first tail the default width merges into the chunk before it: the
+    /// next turn's grid stops at the first chunk, while a pinned width's
+    /// plain chunks reach the second.
+    #[test]
+    fn merged_first_tail_changes_where_the_grid_resumes() {
+        let sizes = Sizes::new(PREFILL_CHUNK_ROWS, 256);
+        let first_body = sizes.first - 1;
+        assert_eq!(first_body, 4351);
+        let width = PrefillWidth::default();
+        // The merged body's spans end 2048 and 4351.
+        let ends: Vec<usize> = spans(first_body, width)
+            .into_iter()
+            .map(|(_, end)| end)
+            .collect();
+        assert_eq!(ends, vec![2048, 4351]);
+        let next_body = first_body + 64 + sizes.added;
+        let matched = sizes.first + 64;
+        assert_eq!(next_body, 4671);
+        assert_eq!(matched, 4416);
+        // The next body's spans end 2048, 4096 and 4671.
+        let ends: Vec<usize> = spans(next_body, width)
+            .into_iter()
+            .map(|(_, end)| end)
+            .collect();
+        assert_eq!(ends, vec![2048, 4096, 4671]);
+        // The earlier body's second forward ends at 4351, not 4096, so the
+        // grid agrees only through 2048.
+        assert_eq!(resume_at(width, first_body, next_body, matched), 2048);
+        // A pinned width refuses the merge, so both bodies' spans end 2048,
+        // 4096 and 4351, and the grid reaches 4096.
+        let ends: Vec<usize> = spans(first_body, pinned())
+            .into_iter()
+            .map(|(_, end)| end)
+            .collect();
+        assert_eq!(ends, vec![2048, 4096, 4351]);
+        assert_eq!(resume_at(pinned(), first_body, next_body, matched), 4096);
+    }
+
+    /// Asked again with a merged first tail: the whole prompt matches, so
+    /// both widths resume at the body's end.
+    #[test]
+    fn asked_again_with_merged_first_tail() {
+        assert_eq!(resume_at(PrefillWidth::default(), 4351, 4351, 4352), 4351);
+        assert_eq!(resume_at(pinned(), 4351, 4351, 4352), 4351);
+    }
+
+    /// The diverges-early shape with a merged first tail: the later body's
+    /// first span end lies past the matched prefix, so nothing resumes.
+    #[test]
+    fn diverges_early_with_merged_first_tail() {
+        assert_eq!(resume_at(PrefillWidth::default(), 4351, 2559, 1536), 0);
+        assert_eq!(resume_at(pinned(), 4351, 2559, 1536), 0);
     }
 }

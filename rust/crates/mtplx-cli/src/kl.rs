@@ -2,10 +2,11 @@
 //! boolean mask array (the stock arm), in one process on one loaded model.
 //!
 //! For each prompt of a results file both arms prefill in the engine's
-//! chunks ([`PREFILL_CHUNK_ROWS`] rows, the last prompt token held back), each
-//! in its own cache: the stock arm under `CausalSdpa::force(false)`, the
-//! causal arm under `CausalSdpa::force(true)`, which takes `causal` wherever
-//! this GPU's rule (`mtplx_qwen4::causal`) allows. The stock arm then decodes
+//! chunks (at their prefill width [`Engine::prefill_width`], the last prompt
+//! token held back), each in its own cache: the stock arm under
+//! `CausalSdpa::force(false)`, the causal arm under `CausalSdpa::force(true)`,
+//! which takes `causal` wherever this GPU's rule (`mtplx_qwen4::causal`)
+//! allows. The stock arm then decodes
 //! greedily and the causal arm is fed the stock arm's tokens, so every step
 //! compares the two arms' next-token distributions on the same context:
 //! KL(stock ‖ causal) in float32 over the whole vocabulary, and whether the
@@ -26,7 +27,7 @@ use std::time::Instant;
 use anyhow::{Context as _, Result, bail};
 use clap::Args;
 use mtplx_engine::memory::parse_size;
-use mtplx_engine::{Engine, PREFILL_CHUNK_ROWS};
+use mtplx_engine::{Engine, next_end, prefill_width_from_env};
 use mtplx_mlx::mlx_rs::memory::{memory_limit, set_memory_limit, set_wired_limit};
 use mtplx_mlx::mlx_rs::nn::log_softmax;
 use mtplx_mlx::mlx_rs::ops::indexing::{argmax, topk};
@@ -170,15 +171,17 @@ fn arm<T>(on: bool, f: impl FnOnce() -> Result<T>) -> Result<T> {
 /// chunk's n-gram rows load while this chunk runs), evaluating each chunk;
 /// return each chunk's seconds.
 fn prefill(model: &Model, prompt: &[i64], cache: &mut Cache) -> Result<Vec<f64>> {
+    let width = prefill_width_from_env();
     let body = prompt.len() - 1;
     let mut seconds = Vec::new();
     let mut start = 0;
     while start < body {
-        let end = (start + PREFILL_CHUNK_ROWS).min(body);
+        let end = next_end(start, body, width, |_| true).end;
         if start == 0 {
             model.prefetch_ple(&[], &prompt[..end]);
         }
-        let ahead = (end + PREFILL_CHUNK_ROWS).min(prompt.len());
+        let ahead = next_end(end, body, width, |_| true).end;
+        let ahead = if ahead == body { prompt.len() } else { ahead };
         model.prefetch_ple(&prompt[..end], &prompt[end..ahead]);
         let started = Instant::now();
         model.forward(&[prompt[start..end].to_vec()], cache, None)?;

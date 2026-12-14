@@ -9,6 +9,7 @@
 //! the [`EntryId`] the [`Index`] hands out.
 
 mod index;
+pub mod spans;
 mod store;
 mod writer;
 

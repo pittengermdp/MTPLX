@@ -14,6 +14,7 @@
 use std::collections::BTreeSet;
 use std::time::Instant;
 
+use mtplx_bank::spans::{RanPlan, next_end};
 use mtplx_mlx::RowStable;
 use mtplx_mlx::mlx_rs::Array;
 use mtplx_mlx::mlx_rs::ops::indexing::{IndexOp, argmax_axis};
@@ -27,8 +28,8 @@ use crate::policy::{Overlay, Steer, TokenPolicy};
 use crate::sampling::greedy_overlaid;
 use crate::score::Scorer;
 use crate::{
-    Engine, Error, FinishReason, FirstLogprobs, Generation, PREFILL_CHUNK_ROWS, Result, Sampler,
-    SpecStats, TopLogits, first_logprobs, row_top_logits, top_logits,
+    Engine, Error, FinishReason, FirstLogprobs, Generation, Result, Sampler, SpecStats, TopLogits,
+    first_logprobs, merge_fits, row_top_logits, top_logits,
 };
 
 /// How a decode round runs the forwards of its one-token lanes and its MTP
@@ -455,7 +456,8 @@ impl Engine {
         // A restored lane starts at `prefilled > 0`, so `lane_step` never
         // prefetches its first chunk's PLE rows: issue that here.
         if prefilled > 0 && ple_lookahead() {
-            let first_end = (prefilled + PREFILL_CHUNK_ROWS).min(prompt.len() - 1);
+            let first_end =
+                next_end(prefilled, prompt.len() - 1, self.prefill_width(), |_| true).end;
             self.model
                 .prefetch_ple(&prompt[..prefilled], &prompt[prefilled..first_end]);
         }
@@ -609,13 +611,21 @@ impl Engine {
         }
         let body = lane.prompt.len() - 1;
         if lane.prefilled < body {
-            let end = (lane.prefilled + PREFILL_CHUNK_ROWS).min(body);
+            let width = self.prefill_width();
+            // A small final remainder merges into the chunk before it, if the headroom fits.
+            let next = next_end(lane.prefilled, body, width, merge_fits);
+            let end = next.end;
             if ple_lookahead() {
                 if lane.prefilled == 0 {
                     self.model.prefetch_ple(&[], &lane.prompt[..end]);
                 }
                 // The next chunk's rows load while this chunk runs on the GPU.
-                let ahead = (end + PREFILL_CHUNK_ROWS).min(lane.prompt.len());
+                let ahead = next_end(end, body, width, |_| true).end;
+                let ahead = if ahead == body {
+                    lane.prompt.len()
+                } else {
+                    ahead
+                };
                 self.model
                     .prefetch_ple(&lane.prompt[..end], &lane.prompt[end..ahead]);
             }
@@ -630,8 +640,12 @@ impl Engine {
             }
             lane.prefilled = end;
             if let Some(saved) = lane.saved.as_mut() {
-                saved.push(checkpoint_of(&lane.path, lane.exact_prefill)?);
-                retain(saved, body, checkpoint_budget());
+                let ran = RanPlan {
+                    chunk: width.chunk.max(1),
+                    merged: next.merged,
+                };
+                saved.push(checkpoint_of(&lane.path, lane.exact_prefill, ran)?);
+                retain(saved, body, checkpoint_budget(), width.chunk.max(1));
             }
             return Ok(());
         }
@@ -1407,14 +1421,15 @@ fn mtp_plan(lane: &Lane, limit: usize) -> Result<MtpPlan> {
 
 /// A checkpoint of the trunk right after a prefill chunk, with the chunk's
 /// last hidden row on an MTP lane. `exact` says whether the state is a cold
-/// prefill's.
-fn checkpoint_of(path: &Path, exact: bool) -> Result<Saved> {
+/// prefill's; `ran`, how the prefill that produced it chunked.
+fn checkpoint_of(path: &Path, exact: bool, ran: RanPlan) -> Result<Saved> {
     Ok(match path {
         Path::Score { .. } => return Err(Error::Request("a scoring lane".into())),
         Path::OneToken { cache, .. } | Path::Block { cache, .. } => Saved {
             checkpoint: cache.checkpoint()?,
             hidden: None,
             exact,
+            ran,
         },
         Path::Mtp {
             round, body_hidden, ..
@@ -1426,6 +1441,7 @@ fn checkpoint_of(path: &Path, exact: bool) -> Result<Saved> {
                 checkpoint: round.cache.checkpoint()?,
                 hidden: Some(own_last_row(hidden)?),
                 exact,
+                ran,
             }
         }
     })
@@ -1464,6 +1480,9 @@ fn turn_end_of(path: &Path, committed: usize) -> Option<Saved> {
         checkpoint: trunk.checkpoint().ok()?,
         hidden,
         exact: false,
+        // A turn's end is never an exact restore; the default plan keeps
+        // its restore layout as it is today.
+        ran: RanPlan::default(),
     })
 }
 

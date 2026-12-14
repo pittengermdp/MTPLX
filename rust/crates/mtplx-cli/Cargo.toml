@@ -19,6 +19,7 @@ clap = { workspace = true, features = ["env"] }
 dhat = { workspace = true, optional = true }
 libc = "0.2"
 mlx-sys.workspace = true
+mtplx-bank = { path = "../mtplx-bank" }
 mtplx-engine.workspace = true
 mtplx-forge.workspace = true
 mtplx-mlx.workspace = true

@@ -155,7 +155,7 @@ impl SparseMoe {
     /// computes every (row, expert) pair on its own, as a one-row decode does,
     /// where the expert-sorted call (from 64 routes, the block drafter's 8-row
     /// verify) multiplies the rows of an expert together.
-    fn switch_glu(&self, x: &Array, indices: &Array) -> Result<Array> {
+    pub(crate) fn switch_glu(&self, x: &Array, indices: &Array) -> Result<Array> {
         let x = x.expand_dims(-2)?.expand_dims(-3)?;
         let routes = indices.size();
         if routes < SORT_MIN_ROUTES || RowStable::active() {

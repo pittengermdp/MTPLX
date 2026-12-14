@@ -19,11 +19,14 @@ use sha2::{Digest, Sha256};
 use xxhash_rust::xxh3::xxh3_64;
 
 use crate::index::{CONTINUE_GAP, Grid, Identity, IndexConfig, common_prefix};
+use crate::spans::{RanPlan, ran_at};
 
-/// The on-disk format version a [`Store`] reads and writes. Format 2 adds
-/// each entry's `inexact` checkpoints; a store of another format is archived
-/// on open.
-pub const STORE_FORMAT: u32 = 2;
+/// The on-disk format version a [`Store`] reads and writes. Format 3 adds each
+/// checkpoint's prefill plan; a format-2 store still opens (its entries carry
+/// no plans, which is what they ran) and is written back as format 3. Any
+/// other format is archived on open, so a build that reads only format 2
+/// archives a format-3 store instead of misreading its merged checkpoints.
+pub const STORE_FORMAT: u32 = 3;
 
 /// The store's directory name under `~/.mtplx`.
 pub const STORE_DIR_NAME: &str = "rust-session-bank";
@@ -113,6 +116,12 @@ pub struct EntryMeta {
     /// restore resumes from them.
     #[serde(default)]
     pub inexact: Vec<usize>,
+    /// The plan each checkpoint's prefill ran, for the checkpoints whose plan
+    /// is not [`RanPlan::default`]. An entry written before format 3 has none,
+    /// which is what it ran; an entry without plans serializes exactly as it
+    /// did in format 2.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub plans: Vec<(usize, RanPlan)>,
     /// What a restore must match.
     pub identity: Identity,
     /// The session the turn ran in, if it had one.
@@ -121,8 +130,10 @@ pub struct EntryMeta {
 
 /// The entry's id: lowercase hex of the first 16 bytes of SHA-256 over each
 /// token as 8-byte little-endian, then the identity's JSON, then each
-/// checkpoint as 8-byte little-endian, and, when there are any, the bytes
-/// `inexact` and each inexact checkpoint as 8-byte little-endian.
+/// checkpoint as 8-byte little-endian; and, when there are any, the bytes
+/// `inexact` and each inexact checkpoint as 8-byte little-endian, then the
+/// bytes `plans` and, per plan, its position and chunk as 8-byte
+/// little-endian and whether its last span was a merge as one byte.
 #[must_use]
 pub fn entry_id(meta: &EntryMeta) -> String {
     let mut hasher = Sha256::new();
@@ -144,6 +155,16 @@ pub fn entry_id(meta: &EntryMeta) -> String {
         for position in &meta.inexact {
             let value = u64::try_from(*position).unwrap_or_default();
             hasher.update(value.to_le_bytes());
+        }
+    }
+    if !meta.plans.is_empty() {
+        hasher.update(b"plans");
+        for (position, ran) in &meta.plans {
+            let value = u64::try_from(*position).unwrap_or_default();
+            hasher.update(value.to_le_bytes());
+            let chunk = u64::try_from(ran.chunk).unwrap_or_default();
+            hasher.update(chunk.to_le_bytes());
+            hasher.update([u8::from(ran.merged)]);
         }
     }
     hex(&hasher.finalize()[..16])
@@ -682,7 +703,15 @@ impl Store {
             Ok(text) => {
                 let parsed = serde_json::from_str::<Manifest>(&text)
                     .ok()
-                    .filter(|manifest| manifest.format == STORE_FORMAT);
+                    .filter(|manifest| manifest.format == 2 || manifest.format == STORE_FORMAT)
+                    .map(|mut manifest| {
+                        // A format-2 store opens: its entries carry no plans,
+                        // which is what they ran. It is written back as format
+                        // 3 the next time its manifest is written; no write is
+                        // forced for the version alone.
+                        manifest.format = STORE_FORMAT;
+                        manifest
+                    });
                 if let Some(manifest) = parsed {
                     manifest
                 } else {
@@ -827,6 +856,7 @@ impl Store {
         if self.manifest.entries.is_empty() {
             return SsdLookup::Miss("ssd_empty_lookup");
         }
+        let target = grid.target(prompt.len());
         let mut best: Option<(usize, bool, usize, u64, std::cmp::Reverse<&String>)> = None;
         let mut continued = false;
         for (id, row) in &self.manifest.entries {
@@ -845,7 +875,8 @@ impl Store {
                 .filter(|&position| position <= matched)
                 .filter_map(|position| {
                     let cold = !row.meta.inexact.contains(&position);
-                    grid.admits(prompt.len(), position, cold)
+                    target
+                        .admits(position, cold, ran_at(&row.meta.plans, position))
                         .map(|exact| (position, exact))
                 })
                 .max();
@@ -1144,6 +1175,7 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::spans::PrefillWidth;
     use std::cell::Cell;
 
     const HUGE_FREE: fn(&Path) -> std::io::Result<u64> = |_| Ok(1u64 << 40);
@@ -1195,6 +1227,7 @@ mod tests {
             prompt_len,
             checkpoints: checkpoints.to_vec(),
             inexact: Vec::new(),
+            plans: Vec::new(),
             identity: base_identity(),
             session_id: None,
         }
@@ -1250,8 +1283,17 @@ mod tests {
         count
     }
 
-    const GRID: Grid = Grid {
+    const FOUR: RanPlan = RanPlan {
         chunk: 4,
+        merged: false,
+    };
+
+    const GRID: Grid = Grid {
+        width: PrefillWidth {
+            chunk: 4,
+            pinned: true,
+            coalesce: true,
+        },
         inexact: false,
     };
 
@@ -1328,7 +1370,10 @@ mod tests {
 
     #[test]
     fn entry_id_is_stable_and_sensitive() {
+        // The id the rule gives an entry without plans: plans hash in only
+        // when held, so every entry written before format 3 keeps its id.
         let a = meta(vec![1, 2, 3], 3, &[1]);
+        assert_eq!(entry_id(&a), "073a47ae06957e7b2a1badefc365d5ea");
         let b = meta(vec![1, 2, 3], 3, &[1]);
         assert_eq!(entry_id(&a), entry_id(&b));
         let mut c = a.clone();
@@ -1337,6 +1382,15 @@ mod tests {
         let mut d = a.clone();
         d.inexact = vec![1];
         assert_ne!(entry_id(&a), entry_id(&d));
+        let plain = entry_id(&d);
+        d.plans = vec![(
+            1,
+            RanPlan {
+                chunk: 2048,
+                merged: true,
+            },
+        )];
+        assert_ne!(plain, entry_id(&d));
     }
 
     #[test]
@@ -1406,12 +1460,16 @@ mod tests {
     fn lookup_finds_the_largest_usable_checkpoint() {
         let dir = tempfile::tempdir().expect("tempdir");
         let mut store = open_store(dir.path(), None, 1024, HUGE_FREE);
-        let m = meta((1..=10).collect(), 10, &[4, 8]);
+        // Both checkpoints were produced by the grid's own cold prefill, so
+        // the row records the plan that ran them; a planless checkpoint at 8
+        // would read as the pre-recording plan and drop off the grid.
+        let mut m = meta((1..=10).collect(), 10, &[4, 8]);
+        m.plans = vec![(4, FOUR), (8, FOUR)];
+        let id = entry_id(&m);
         let t = tensor("k", Dtype::Uint8, vec![1], None, vec![0]);
         store.put(m, vec![t], 1000).expect("put");
         let identity = base_identity();
         let prompt: Vec<i64> = (1..=12).collect();
-        let id = entry_id(&meta((1..=10).collect(), 10, &[4, 8]));
         assert_eq!(
             store.lookup(&prompt, &identity, GRID, 0),
             SsdLookup::Hit {
@@ -1450,7 +1508,11 @@ mod tests {
             }
         );
         let inexact = Grid {
-            chunk: 4,
+            width: PrefillWidth {
+                chunk: 4,
+                pinned: true,
+                coalesce: true,
+            },
             inexact: true,
         };
         assert_eq!(
@@ -1460,6 +1522,61 @@ mod tests {
                 position: 9,
                 matched: 10,
                 exact: false
+            }
+        );
+    }
+
+    #[test]
+    fn lookup_follows_the_checkpoints_plans() {
+        let grid = Grid {
+            width: PrefillWidth::default(),
+            inexact: false,
+        };
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        let prompt: Vec<i64> = (1..=4397).collect();
+        let identity = base_identity();
+        // The body is 4,396 = 2 × 2,048 + 300, whose tail the default width
+        // merges: its cold spans end at 2,048 and 4,396.
+        {
+            let mut store = open_store(root, None, 1024, HUGE_FREE);
+            let m = meta((1..=4500).collect(), 4397, &[2048, 4396]);
+            let t = tensor("k", Dtype::Uint8, vec![1], None, vec![0]);
+            store.put(m.clone(), vec![t], 1000).expect("put");
+            // A row written before format 3 carries no plans: the merged
+            // forward at 4,396 is not the plan the default reads as, so only
+            // 2,048 — where the plans do agree — is a hit.
+            assert_eq!(
+                store.lookup(&prompt, &identity, grid, 0),
+                SsdLookup::Hit {
+                    id: entry_id(&m),
+                    position: 2048,
+                    matched: 4397,
+                    exact: true
+                }
+            );
+        }
+        // The same entry with the merged plan recorded resumes at the body.
+        let mut planned = meta((1..=4500).collect(), 4397, &[2048, 4396]);
+        planned.plans = vec![(
+            4396,
+            RanPlan {
+                chunk: 2048,
+                merged: true,
+            },
+        )];
+        let mut store = open_store(root, None, 1024, HUGE_FREE);
+        let t = tensor("k", Dtype::Uint8, vec![1], None, vec![0]);
+        store
+            .put(planned.clone(), vec![t], 1001)
+            .expect("put planned");
+        assert_eq!(
+            store.lookup(&prompt, &identity, grid, 0),
+            SsdLookup::Hit {
+                id: entry_id(&planned),
+                position: 4396,
+                matched: 4397,
+                exact: true
             }
         );
     }
@@ -1688,6 +1805,59 @@ mod tests {
         assert!(archive.join("blobs").is_dir());
         assert!(root.join("blobs").is_dir());
         assert_eq!(store.stats().entries, 0);
+    }
+
+    #[test]
+    fn a_format_two_store_opens_and_is_written_as_three() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        let m = meta(vec![1, 2, 3], 3, &[2]);
+        {
+            let mut store = open_store(root, None, 1024, HUGE_FREE);
+            let t = tensor("k", Dtype::Uint8, vec![4], None, vec![9, 8, 7, 6]);
+            store.put(m.clone(), vec![t], 1000).expect("put");
+        }
+        // Rewind the manifest to format 2, the way a pre-format-3 build wrote
+        // it: its row carries no plans, which is what it ran.
+        let manifest_path = root.join("manifest.json");
+        let mut json: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&manifest_path).expect("read"))
+                .expect("manifest parses");
+        let row = json["entries"].as_object().expect("entries object");
+        let row = row.values().next().expect("one row");
+        assert!(row["meta"].get("plans").is_none());
+        json["format"] = serde_json::json!(2);
+        std::fs::write(
+            &manifest_path,
+            serde_json::to_vec(&json).expect("serialize"),
+        )
+        .expect("rewrite manifest");
+        let config = store_config(root.to_path_buf(), None, 1024);
+        let (mut store, report) = Store::open_with(config, 1001, HUGE_FREE).expect("open");
+        assert_eq!(report.archived, None);
+        let loaded = store.load(&entry_id(&m), 1002).expect("load");
+        assert_eq!(loaded.meta, m);
+        // A merged entry written into it makes the manifest format 3, so a
+        // build that reads only format 2 archives the store instead of
+        // reading that checkpoint as unmerged.
+        let mut second = meta(vec![4, 5, 6], 3, &[2]);
+        second.plans = vec![(
+            2,
+            RanPlan {
+                chunk: 2048,
+                merged: true,
+            },
+        )];
+        let t = tensor("k", Dtype::Uint8, vec![4], None, vec![1, 2, 3, 4]);
+        store
+            .put(second.clone(), vec![t], 1003)
+            .expect("put second");
+        let json: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&manifest_path).expect("read"))
+                .expect("manifest parses");
+        assert_eq!(json["format"], 3);
+        let loaded = store.load(&entry_id(&second), 1004).expect("load second");
+        assert_eq!(loaded.meta.plans, second.plans);
     }
 
     #[test]
