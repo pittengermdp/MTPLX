@@ -1,0 +1,22 @@
+{
+ "model-00001-of-00005.safetensors": {
+  "bytes": 240456,
+  "sha256": "507bb12fecd29a71de0770ab09d0062a55df7071bab59f13d85016fc1f1746e4"
+ },
+ "model-00002-of-00005.safetensors": {
+  "bytes": 117628,
+  "sha256": "c6d46eaee4af8654e4f6b61bfc5874169a9b77f6c9118f4a0c52141c782f786e"
+ },
+ "model-00003-of-00005.safetensors": {
+  "bytes": 263820,
+  "sha256": "22af617c96502381185b76741af1ec7da5ba792f7eb09cd6b2674eee3f66f9ad"
+ },
+ "model-00004-of-00005.safetensors": {
+  "bytes": 252841,
+  "sha256": "46a4017c9cbd6320e2695bdd3c4b2f79031b390347905038d34d2f0bbba4715d"
+ },
+ "model-00005-of-00005.safetensors": {
+  "bytes": 99795,
+  "sha256": "0e2dc9b3658074f364e0bb0ee65991607dd07fe101f7787e0aefdb7f103be282"
+ }
+}

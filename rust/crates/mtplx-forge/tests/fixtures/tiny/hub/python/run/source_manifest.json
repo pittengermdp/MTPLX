@@ -1,0 +1,13 @@
+{
+  "content_sha256": "45b37a188a3a9d6b63bf7fdb726a55cc6e8c0b4f8e0842ab46f8c83fe02ce612",
+  "files": {
+    "config.json": "5a7f3edacc0dea8a109246acf7af29ed75387de4d219774fe6509c4816b1d398",
+    "model-00001-of-00003.safetensors": "1fb2b8e33c25eac78d7c82716f9fee1e88fe9bb98214ac7872f28d926e2d8170",
+    "model-00002-of-00003.safetensors": "a0da2098689fb44e4f47550a0bf3c4558d8e70d9e10f5ffd81eb9c5af3ea516e",
+    "model-00003-of-00003.safetensors": "df2a168b2a97170598b92ec0ca417fe5c4b8e57858ac5848bcb219a5a0f320fa",
+    "model.safetensors.index.json": "857b9799f58b20f1fcb1dd0c669bf0ee82133b90b474fbcdf1e8b861060d37d8"
+  },
+  "repo": null,
+  "revision": "sha256:45b37a188a3a9d6b63bf7fdb726a55cc6e8c0b4f8e0842ab46f8c83fe02ce612",
+  "revision_kind": "local-content-sha256"
+}

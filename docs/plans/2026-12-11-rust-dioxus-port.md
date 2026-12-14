@@ -1782,10 +1782,133 @@ the workspace; nothing was loaded.
      so Python's "exact float32" reference is not exact there, and the port's matches it.
      Step 4 decides which device the kernel gate's reference runs on; the canary
      tolerances leave room for either.
-  3. The vendored MLX headers, then the FWHT32 and NAX tile kernels.
+  3. The vendored MLX headers, then the FWHT32 and NAX tile kernels. Done 2026-12-14:
+     `mtplx_mlx::lut4::kernels` builds Python's two kernels from Python's Metal text, byte
+     for byte by SHA-256: both bodies, `_LUT4_HEADER`, and MLX's headers as `_mlx_headers`
+     assembles them, for which seven more headers are vendored. `plan`, `_schedule`, the
+     launch sizes and the 22 template arguments are Python's.
+     - `Lut4Switch::forward` is the stock arm of `Lut4SwitchLinear.__call__`: sorted, and
+       unsorted with `sort_rows`'s row map. Unaligned projections and work off the GPU
+       take the float32 reference. `ExpertSwitch::forward` now runs `lut4_lm` experts.
+     - That arm is the one `stock.env`, the parity reference, selects
+       (`MTPLX_FUSED_GATE_UP=0`, `MTPLX_PREFILL_MOE_FUSED_OUT_H32=0`). Python's default for
+       a `lut4_lm` pack fuses gate and up into one paired launch (`PAIR`, its own paired
+       plan, sorted at every width) and the down rotation into the launch before it
+       (`OUT_H32`). Those are production's lanes (step 6), and nothing yet shows them
+       bit-equal to the unfused arm.
+     - It gives Python's kernels' bits on all 20 cases `lut4_kernel_ref.py` records
+       (`lut4-kernel-ref.json`, 48.3M outputs). Fourteen run on 64 experts at narrowed
+       widths: gate and down, one token, MTP3, block-8, 3,064 and 3,072 pairs (either
+       side of the wide tile plan), unsorted and sorted, signless, unrotated, groups of
+       64, and f16 rows. Six run at the pack's shapes: 256 experts, gate 2,048 to 512 and
+       down 512 to 2,048, from one token to 12,280, 12,288 and 16,384 pairs.
+     - A pair's bits do not depend on its call (1 to 384 tokens, both plans, sorted or
+       not), so an expert block's sorted call gives its row-stable call's bits.
+     - Each output is its bf16 operands' products, summed in float64 and rounded once,
+       within float32 accumulation's error. Python's first-use canary passes (cos
+       0.999995, rel L2 0.0032), but it is not run per call as `_checked_lut4` does.
+     - On a GPU without tensor units the forward refuses (step 6). It also refuses token
+       rows that are not one for every `k` routes, and a projection whose public fields no
+       longer agree, both of which the kernels would read past. Python's kernel path does
+       not check the rows. A forced plan whose launch passes `i32` is refused too, where Python
+       raises at launch.
+     - Not yet done: speed, and the real pack's tensors (steps 4 and 5).
   4. The kernel gate.
   5. The token gate on the Optimized-Speed pack.
   6. The simdgroup source, then production's lanes, one at a time.
+
+Progress (2026-12-13, section 5g): S-Mode's surface and thermal/fan control are ported
+on `feat/rust-port-tools`, each checked against recorded Python output. Smart fans,
+the Overdrive governor, the max-session lifecycle and the fan installers, forge,
+benchmarks and S-Mode's kernel lanes are left for sessions of their own.
+
+**Forge (built 2026-12-14).** `rust/crates/mtplx-forge` and `mtplx-rs forge` build the
+Optimized-Quality pack from a BF16 Qwen4 checkpoint with streaming verification
+(`mtplx forge build --recipe qwen4-optimized-quality --verification streaming`), and carry the
+file-only commands. Everything else refuses before it writes, with a diagnostic naming the gap.
+- **What is ported.**
+  - `probe` for local folders.
+  - The recipe table and `--dry-run` plan (`resolve_forge_recipe`, `dry_run_payload`,
+    `format_dry_run_plan`).
+  - `cancel` (the marker file a build polls).
+  - `inspect` of a pack's `mtplx_runtime.json`.
+  - `verify`'s file checks: the checksums `quality_pack` records, and every shard's header,
+    extents and index.
+  - The build itself, `_cmd_build`'s streaming path with `run_lane`:
+    - the n-gram sidecar, 4-bit g32, written in place shard by shard;
+    - the trunk: `Model.sanitize`, then `quantize_model`'s predicate with the QSA 8-bit
+      overrides, 8-bit g64 affine, in 4 GiB shards with `model.safetensors.index.json`;
+    - the MTP head, 8-bit g64 with the +1 norm shift;
+    - the config patch, the tokenizer assets, and the checksums;
+    - `audit_pack`, the streaming audit;
+    - `mtplx_quality`, `mtplx_runtime.json`, and the run's files (`download`, `convert`,
+      `source_manifest`, `converted_checksums`, `calibrate`, `streaming_audit`, `brand`,
+      `forge`).
+- **How it is checked: against Python, byte for byte.**
+  - `rust/tools/forge/record.py` records the fixtures under
+    `crates/mtplx-forge/tests/fixtures` (MLX 0.32.2, mlx_lm 0.31.3, about 20 s). It runs
+    Python's forge on two synthetic Qwen4 checkpoints:
+    - `hub`: packed `gate_up_proj` experts in `hf_linear` layout;
+    - `bmm`: the transposed layout.
+    Both have two n-gram shards and an MTP head with fused experts.
+  - The recordings also include:
+    - a golden `mx.quantize`, and MLX's save layout (sorted header, insertion-order data);
+    - the 35B pack's module tree;
+    - the refusals, 10 probe cases and a 15-case `resolve_body_mode` table.
+  - `cargo test -p mtplx-forge` (24 tests) checks the Rust build against them:
+    - **Byte-identical (SHA-256):** `model.safetensors`, `mtp.safetensors`,
+      `ngram-table.safetensors` and the copied assets.
+    - **Identical after paths and times are normalized:** `config.json`, the index,
+      `mtplx_runtime.json`, `streaming_audit.json` and every run file.
+    - **Also checked:** the build's stdout, a 256 KiB-shard split, probe and dry-run output
+      as text and JSON, `inspect`, `cancel` and a cancelled build, and six refusals:
+      - no MTP head;
+      - a quantized source;
+      - an F32 tensor;
+      - a tensor the model lacks (MLX's strict-load message, whole);
+      - an overridden Quality recipe;
+      - an 8-bit n-gram table.
+    - **Damage `verify` and `audit_pack` must name:** a flipped byte, an index entry with
+      no tensor, a truncated shard, and a wrong checksum.
+    - **The 35B pack's plan, from its config alone:** the trunk's 2058 stored tensors, in
+      order and with their shapes, and the 285 `quantization` entries, as `quantize_model`
+      makes them.
+    - **Gap refusals:** the port's own refusals open no run directory and write no pack.
+  - Every test writes under Cargo's scratch directory and passes `--model-root` and the
+    cancel directory, so nothing touches `~/.mtplx`.
+- **Not run on a real checkpoint yet.** The build holds one output shard (at most 4 GiB) and
+  its quantized pieces in memory at a time. A 35B build needs the BF16 source (about
+  70 GB) and a model root that is not production's.
+- **Differences from Python.**
+  - stdout carries only the JSON. Python's mlx_lm prints
+    `[INFO] Quantized model with X bits per weight.` ahead of it.
+  - `verify` prints its own document (`checksums`, `inventory`, `loaded_model_verify`) and
+    exits 0. Python's prints verification rows from a loaded model.
+  - `recipes` is new: Python has no command that lists the presets.
+  - A bare model name counts as a Hub reference, because the catalog Python resolves it
+    through is not carried.
+- **Gaps, each refused by name** (`rust_port_gap:<name>` in the message or `diagnostic`):
+  - Recipes:
+    - `recipe`: every recipe but the two Optimized-Quality ones, so the Hadamard `lut4_lm`
+      Speed packs too;
+    - `fp16_body`: fp16 bodies for M1/M2;
+    - `reuse_ngram`: reusing an n-gram sidecar.
+  - Verification:
+    - `full_load_verify`: full-load verification and `--verify-existing`, which load the
+      model, as calibration does;
+    - `loaded_model_verify`: `verify --stamp`.
+  - Sources:
+    - `vision`: the vision-tower graft;
+    - `hub_source` and `file_source`: Hub and single-file sources;
+    - `already_mtplx` and `mtp_sidecar`: packs already forged or with an MTP sidecar
+      (Python verifies and restamps them);
+    - `architecture`: non-Qwen4 checkpoints, since `inspect_model`'s compatibility registry
+      is not ported;
+    - `inspect_model`: `inspect` of a folder with no runtime file.
+  - The module tree refuses `split_vocab`, `hadamard` and `attention_bias` configs.
+  - Shapes come from the source. Python also checks them against the instantiated model.
+  - Not subcommands: `publish`, `discover`, `census`, `day-zero`, `inkling`,
+    `inkling-native` and the fp16 sibling.
 
 ### Phase 8 — profile-driven optimization of all the port's code
 
@@ -3389,7 +3512,7 @@ by `EngineHandle`. The contract tests swap in a fake that replays token ids.
 | `GET /v1/mtplx/snapshot`, `GET /v1/mtplx/metrics/stream`, `GET /metrics`, `GET /v1/mtplx/prefill_history`, `GET /v1/mtplx/flight` | `:54656` to `:55839` | from a dashboard state the server keeps: in-flight registry, rolling decode rates, lifetime counters, recent request rows, a broadcast bus for `progress`, `prefill`, `completed`, `cancelled`, `request_error` and `new_max_tps`. `/metrics` is JSON in Python too |
 | `POST /v1/mtplx/cancel/{id}` | `:54684` | trips the request's cancel flag, which the engine polls before every step. An unknown id is 200 with `ok: false`, as in Python |
 | `GET /v1/mtplx/app/capabilities` | `:54726` | Python's keys, with the port's mutable-settings list |
-| `GET /v1/mtplx/thermal/status` | `:55109` | read-only, from `thermalforge status` when the helper is installed, else Python's `ok: false` body. `POST /v1/mtplx/thermal/fan_mode` validates as Python does and answers `verified: false` with an error naming phase 7 |
+| `GET /v1/mtplx/thermal/status` | `:55109` | built in phase 7 (section 5g, "Thermal and fan control"): the status from `mtplx-thermal`, and `POST /v1/mtplx/thermal/fan_mode` runs the verified Max and restore. In phase 6 it was a read-only stub, and the fan-mode route answered `verified: false` |
 | `/admin/sessions`, `/admin/sessions/{id}/clear`, `/admin/cache/clear`, `/admin/cache/ssd`, `/admin/cache/ssd/archive` | `:55841` | over a `SessionAdmin` trait: `BankAdmin` answers from the engine's bank in Python's shapes, and `NoSessionBank`, for a server without one, returns Python's no-bank bodies |
 | `GET /health` | `:54281` | the Rust keys stay (`status`, `engine`, ...), and Python's core keys are added (`ok`, `model`, `context_window`, `generation_mode`, `active_requests`, `requests_completed`, `api_key_required`, `chip`, ...). `warmup` and `metal_memory_caps` use Python's receipt shapes, built from the engine's `warmup` and `memory_caps`. Not yet: the warm-up's `tok_s` (the engine reports no decode rate for it) and `gpu_keepalive` (the engine does not publish its keepalive). |
 | `GET /v1/models` | `:55925` | Python's chat entry and the `capability` filter |
@@ -3472,6 +3595,13 @@ Errors use Python's body, `{"error": {"message", "type", "code", "param"}}`, wit
 | `mtplx-rs stop [--host] [--port] [--api-key \| --api-key-file] [--grace-seconds] [--json]` | Python's `mtplx stop` (`ops::stop`). Without `--port` it finds the server as `settings` does and refuses when more than one answers. It signals only the pid the server's `/health` reports (`jit.router_pid`, else `startup.pid`), and only after `lsof` shows that pid owns the listening socket for the host. It sends SIGTERM, then SIGKILL after the grace (10 s), and SIGKILL only when the socket has not moved and `ps` shows the same start time and command. It refuses a non-loopback `--host`, a port held by something that is not MTPLX, and a gate it cannot confirm as MTPLX; the texts, JSON results and exit codes are Python's. Not ported: the 15 s grace Python gives a JIT router, and its app launch-id check, since the Rust server has neither. `--url` is refused |
 | `mtplx-rs serve --pack <dir, catalog name, repo or URL> [--model-dir]` | `--pack` resolves through `mtplx_models::resolve::resolve_pack`, so a pulled model serves by name. With `MTPLX_APP_PARENT_PID` set (the app sets it to its own pid), the server stops within a second or two of that process going away, as Python's watchdog does (`ps -o stat=`, a zombie counts as gone). `--api-key`, `--api-key-file`, `--no-auth`, `--trust-network`, `--rate-limit` and `--cors-origin` resolve as Python's `mtplx serve` resolves them (`serve_auth.rs`). A missing key file is created with a fresh `mtplx-` key (mode 0600), and the key is printed once. The source is `flag`, `file`, `env:MTPLX_API_KEY`, `env:MTPLX_AUTH`, `none` or `disabled_by_no_auth_flag`. A keyless bind off localhost is refused with Python's lines and exit 2 before anything loads, unless `--no-auth --trust-network`. After the ready line it prints Python's `Chat UI` (through the browser sign-in when a key is set), `API key` and `Health check` lines. All of this goes to stderr, where Python's CLI prints to stdout. `--agent-thinking-budget` (`off`, `auto` or a number, with Python's help text) sets the operator's thinking budget for agent requests (§5f) |
 | `mtplx-rs encode --pack P --request R` | Prints a chat request's prompt ids. The contract recorder uses it |
+| `mtplx-rs max --on\|--max\|--off\|--status [--json] [--dry-run]` | Phase 7 (section 5g): Python's `mtplx max`, with its output lines, its sorted `--json` and its exit codes. `--status` first restores fans a dead max session left pinned. Not yet: `--install`, `--grant-sudo`, `--revoke-sudo` and `--no-daemon` |
+| `mtplx-rs forge probe <dir> [--json]` | `probe_source` for local folders, the same JSON and message as `mtplx forge probe` for Qwen4 checkpoints, GGUF, config-only and unrecognized sources. Hub ids, single files, forged or MTP-sidecar packs and other architectures fail closed with `rust_port_gap:<name>` (phase 7, Forge) |
+| `mtplx-rs forge build --repo <dir> --recipe qwen4-optimized-quality --verification streaming --out O --run-id R --branded-name N [--model-root] [--json] [--dry-run]` | The Optimized-Quality build with streaming verification, byte-identical to Python's on the contract checkpoints, and the `--dry-run` plan for any recipe. Other recipes, full-load verification, `--verify-existing`, fp16 bodies and vision grafts refuse before writing. stdout has no mlx_lm `[INFO]` line |
+| `mtplx-rs forge inspect <pack> [--json]` | Prints the pack's `mtplx_runtime.json` (indent 2, sorted). A folder without one refuses (`rust_port_gap:inspect_model`) |
+| `mtplx-rs forge verify <pack> [--json]` | File checks only: the `quality_pack` checksums and every shard's header, extents and index; prints `checksums`, `inventory` and `loaded_model_verify`. `--stamp` refuses |
+| `mtplx-rs forge cancel <run-id>` | Writes the cancel marker (`$MTPLX_FORGE_CANCEL_DIR`, else `~/.mtplx/forge-cancel`) that a running build checks before and after converting; the build then exits 130 |
+| `mtplx-rs forge recipes [--json]` | New: the named recipes `--recipe` accepts, marking the two the Rust build runs |
 
 ### App
 
@@ -3494,10 +3624,13 @@ beside it, in a minimal `MTPLX.app` so the window has a bundle id.
   fan state, from `/v1/mtplx/snapshot` and `/health` polled every second.
 - **Settings:** temperature, top p, top k, the response cap, thinking and effort (the route's auto, low, medium, high, xhigh),
   sent as only the changed keys to `POST /v1/mtplx/settings`.
+- **Fans** (phase 7, section 5g): the fan tool, each fan's actual and target speed and mode,
+  from `/v1/mtplx/thermal/status`, and Max and Default buttons that call
+  `/v1/mtplx/thermal/fan_mode` and report a change only when it was verified.
 
 Not yet: the metrics SSE stream (the window polls), parameter controls in Chat, launch settings
 kept in the app's own file, and a fit badge per catalog model. Not in phase 6: Forge, the AIME
-benchmark, Hermes, client integrations, onboarding, fan control.
+benchmark, Hermes, client integrations, onboarding, fan control (added in phase 7: the Fans tab).
 
 ### Contract tests
 
@@ -3648,7 +3781,8 @@ Quality pack's tokenizer (`MTPLX_PARITY_PACK` names another pack).
   - the SSD tier and RAM limits come from the session bank's report;
   - `ram_session_block_prefix_restore` is false, because inexact restores are opt-in per request;
   - `ssd_session_cache_min_prefix_tokens` is 0, because no prompt is skipped for length;
-  - `profile_digest` hashes the Rust engine's own profile, so it never equals a Python digest;
+  - `profile_digest` is Python's `execution_profile_digest`, the one `/health` and the text routes'
+    receipts carry (`mtplx_api::compute_mode::profile_digest`);
   - `support_level` stays `rust_port`.
 
   The contract test checks every key's type and the key order against the recorded Python answers.
@@ -3699,10 +3833,137 @@ Quality pack's tokenizer (`MTPLX_PARITY_PACK` names another pack).
 ### Not in phase 6
 
 - retrieval models;
-- fan control;
+- fan control (ported in phase 7, section 5g);
 - the Swift app's Forge, benchmark, Hermes and client-integration surfaces.
 
 Each answers a clear error or is absent, and is listed with the phase it belongs to.
+
+## 5g. Phase 7 tools: thermal, S-Mode, forge and benchmarks
+
+Written 2026-12-13 by the phase 7 tools session (rust-port-phase7-tools), on
+`feat/rust-port-tools`. Each piece is checked against output recorded from the
+Python code, as phase 6 did (section 5f).
+
+Benchmarks (`mtplx bench`) and forge (`mtplx forge`) each run as a session of
+their own, on `feat/rust-port-bench` and the forge session's branch.
+
+### S-Mode
+
+S-Mode is Python's opt-in lossy compute mode: S-Mode Standard (`smode_std`) and S-Mode
+Extreme (`smode_extreme`) quantize attention and KV and change the drafting lane. It
+is bound at load: `--s-mode[=extreme]`, else `MTPLX_COMPUTE_MODE`, else lossless
+(`_resolve_server_compute_mode`). Its kernels are Metal lanes of their own, so they
+belong with the phase 5 lanes. This piece ports S-Mode's surface, so that every client
+sees what the Rust server serves:
+
+- `mtplx_api::compute_mode`: `ComputeMode`, with Python's names and parsing
+  (`_parse_s_mode_flag_value` and `parse_compute_mode`, `ValueError` texts included).
+  It also holds the per-request check (`_reject_per_request_compute_mode_mutation`),
+  `default_smode_runtime` and the profile digest (`_compute_server_profile_digest`).
+  `SERVED` is lossless.
+- The check runs on the chat, completions, Messages, `count_tokens` and Responses
+  routes at Python's point in each:
+  - chat and Messages: after `messages must not be empty`;
+  - completions: after `prompt must not be empty`;
+  - Responses: after the type checks and before the unsupported-field refusal.
+  A value that does not parse answers Python's 400 `invalid_compute_mode`. Another mode
+  answers the 400 `compute_mode_immutable`. The loaded mode passes, with Python's
+  warning on stderr.
+- `/health` reports:
+  - `compute_mode` (lossless) and `profile_digest`;
+  - `smode_runtime`: the drafting lane loaded (`off` in AR), exact attention, no KV
+    quantization, and the n-gram table on `ssd` when the pack has one;
+  - `smode_pipelines_built` (0).
+  The settings carry `compute_mode`, `compute_mode_immutable` and `profile_digest`.
+  The capabilities say `compute_mode_immutable: true` and `s_mode_toggle: false`: the
+  Rust server has no S-Mode to switch to.
+- The digest uses Python's recipe with Python's inputs for a Qwen4 load. The runtime
+  has no backend id, so it binds `""`, with exact attention, KV `off` and `quality`.
+  The Rust server therefore reports the digest Python reports for the same pack: the
+  contract test checks it against the recorded `health` fixture.
+- `mtplx-rs serve --s-mode[=MODE]` (alias `--shit-mode`) and `MTPLX_COMPUTE_MODE` are
+  read as Python reads them. Any S-Mode is refused at startup, with a message that
+  sends the user to the Python server. `--s-mode=off` is lossless.
+
+Checks: `rust/tools/contract/smode/record.py` records the fixture without a model (41
+parse, 69 request, 9 `smode_runtime` and 15 digest cases). `smode_contract.rs` replays
+it. The server contract test sends the 14 refusals a lossless load records to each of
+the five text routes (70 requests), and checks the order against the empty-input
+refusals and the lossless receipts.
+
+Not in this piece: S-Mode's kernels and policy (`mtplx/smode/`, the attention and KV
+quantization, the Flash-Next pipelines). They are the S-Mode kernel-lanes session's
+work, and the digest's S-Mode keys come with them.
+
+### Thermal and fan control
+
+Python's fan control is `mtplx/thermal.py` (5,081 lines). Under it is
+ThermalForge, a root daemon that holds the fans, with its CLI, plus TG Pro as a
+fallback. This piece ports what the two server routes, `/health` and the CLI's
+`max` command need, as the new crate `mtplx-thermal`:
+
+- `Config`: every environment variable Python reads, collected once. Every function
+  takes the `Config` instead of reading the environment, so a test points the whole
+  crate at a sandbox.
+- `probe`: the subprocess runner (`_run_probe`) and the live-control guard
+  (`MTPLX_THERMALFORGE_FORBID_LIVE`).
+- `audit`: the JSONL fan audit log, the nested-audit flag and the hardware-op fence.
+- `socket`: the daemon client.
+  - The framed v1 protocol: a 4-byte big-endian length, then a compact JSON body.
+  - The v0.1 newline protocol, and the fallback to it when a text answer comes back
+    on the framed socket.
+  - The root-owned socket inode check, version parsing and v0.2 daemon detection.
+- `detect` and `status`: tool detection (cached as Python's `lru_cache` caches it),
+  `thermal_status`, `fan_summary` and `soc_temperature_c`.
+- `control`: `set_thermal_profile`, which tries the daemon socket, then
+  `sudo -n thermalforge`, then `thermalforge`. Also the fan-row checks and the
+  external fan lock.
+- `verified`: `set_thermal_profile_verified` and `restore_thermal_profile_verified`.
+  They never trust an exit status: they read the fans before and after a command.
+- `rpm`: `set_fan_rpm`. When a write is accepted but never verified, it rolls back
+  to Apple's curve.
+- `marker`: the max marker (`~/.mtplx/max-active.json`) and
+  `check_and_recover_stale_max`.
+
+The server:
+
+- `GET /v1/mtplx/thermal/status` (and `/mtplx/thermal/status`) answers what
+  Python's route answers.
+- `POST /v1/mtplx/thermal/fan_mode` checks the body as Python's model does.
+  - `max` runs the verified Max, honouring `require_actual_ramp` and `timeout_s`.
+  - `default` (or `auto`) runs the verified restore.
+  - The answer's `verified` is the verified result's `ok`.
+- `smart` answers `verified: false` and leaves the fans alone: the
+  SmartFanController is not ported.
+- `overdrive` answers Python's no-governor result ("Overdrive governor is
+  unavailable."), also without touching the fans. Python first pins Max and then
+  restores; the Rust server skips that pair of writes.
+- `/health` reports `fan_mode` and Python's `thermal` object
+  (`_thermal_health_payload`). That object includes the launcher's `MTPLX_MAX_*`
+  receipt.
+- `AppState::set_fans` points the routes at another `Fans`. The server tests use it,
+  so no test runs the Mac's real `thermalforge`.
+
+`mtplx-rs max --on|--max|--off|--status [--json] [--dry-run]` is Python's `mtplx max`.
+`--status` first restores fans that a dead max session left pinned, then reports. The
+app has a Fans tab: the tool, each fan's speed, and the Max and Default buttons.
+
+Checks: `rust/tools/contract/thermal/record.py` runs Python's functions against a stub
+`thermalforge`, a stub `sudo` and a fake daemon socket. It records 33 scenarios, plus
+the pure functions. `mtplx-thermal/tests/contract.rs` replays every scenario against
+the port, in a sandbox like the recording's, and compares four things: each call's
+result, the audit log, the daemon frames and the stub's calls. All 75 recorded calls
+match, and the harness fails if a recorded function is left unported. The server
+contract test reads the thermal routes from a forbid-live sandbox.
+
+Not run yet: a live fan write on this Mac. The write path (`max`, then `default`)
+waits for the user's go-ahead, and the mode is put back afterwards.
+
+Not in this piece; they are left for a smart-fans session of their own:
+- the SmartFanController (lines 3167-4419);
+- the Overdrive governor (`mtplx/overdrive.py`);
+- the max-session lifecycle (`MaxSession`, the sidecar, the reload handoff);
+- the installers (`--install`, `--grant-sudo`, `--revoke-sudo`).
 
 ## 6. Operating rules for the port
 

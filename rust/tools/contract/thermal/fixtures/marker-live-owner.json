@@ -1,0 +1,69 @@
+{
+ "name": "marker-live-owner",
+ "note": "",
+ "setup": {
+  "cli": true,
+  "files": {
+   "status.json": {
+    "fans": [
+     {
+      "actual_rpm": 5200,
+      "index": 0,
+      "max_rpm": 5349,
+      "min_rpm": 1350,
+      "mode": "manual",
+      "target_rpm": 5349
+     },
+     {
+      "actual_rpm": 5150,
+      "index": 1,
+      "max_rpm": 5349,
+      "min_rpm": 1350,
+      "mode": "manual",
+      "target_rpm": 5349
+     }
+    ],
+    "temperatures": {
+     "TCMb": 71,
+     "TCMz": 74.5,
+     "Tp01": 80,
+     "TG0p": 66
+    }
+   }
+  },
+  "sudo": "deny",
+  "env": {},
+  "hold_lock": false,
+  "marker": {
+   "pid": "$SELF_PID",
+   "owner_token": "abc",
+   "started_at": 1.5,
+   "binary": "$CLI"
+  },
+  "daemon": null
+ },
+ "calls": [
+  {
+   "fn": "check_and_recover_stale_max",
+   "args": {},
+   "result": {
+    "recovered": false,
+    "stale_pid": "$SELF_PID",
+    "still_running": true
+   },
+   "stub_calls": [],
+   "audit_log": [],
+   "frames": [],
+   "elapsed_s": 0.0
+  },
+  {
+   "fn": "marker_exists",
+   "args": {},
+   "result": true,
+   "stub_calls": [],
+   "audit_log": [],
+   "frames": [],
+   "elapsed_s": 0.0
+  }
+ ]
+}

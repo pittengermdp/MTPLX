@@ -20,6 +20,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Response};
 use mtplx_api::ApiError;
+use mtplx_api::compute_mode::{self, ProfileIdentity};
 use mtplx_api::settings::{MUTABLE_KEYS, RESTART_REQUIRED_KEYS, validate_update};
 use mtplx_api::sse::SseFrame;
 use mtplx_api::thinking_budget::ClientBudget;
@@ -137,6 +138,11 @@ struct Inner {
 pub(crate) struct Telemetry {
     started_s: f64,
     model_path: String,
+    /// Python's `execution_profile_digest` for this load.
+    pub(crate) profile_digest: String,
+    /// Where the pack's n-gram table lives: `ssd` (the memory-mapped
+    /// `ngram-table.safetensors`), or `off` for a pack without one.
+    ngram_table: &'static str,
     machine: Value,
     inner: Mutex<Inner>,
 }
@@ -144,9 +150,25 @@ pub(crate) struct Telemetry {
 impl Telemetry {
     /// Telemetry for the pack at `pack`, from now.
     pub(crate) fn new(pack: &std::path::Path) -> Self {
+        let model_path = pack.display().to_string();
+        let profile_digest = compute_mode::profile_digest(&ProfileIdentity {
+            model_path: &model_path,
+            // Python's Qwen4 runtime has no backend id, so its digest binds "".
+            backend_id: "",
+            compute_mode: compute_mode::SERVED,
+            paged_kv_quantization: "off",
+            precision: "quality",
+            attention_quant: "exact",
+        });
         Self {
             started_s: unix_seconds(),
-            model_path: pack.display().to_string(),
+            model_path,
+            profile_digest,
+            ngram_table: if pack.join("ngram-table.safetensors").is_file() {
+                "ssd"
+            } else {
+                "off"
+            },
             machine: machine(),
             inner: Mutex::new(Inner::default()),
         }
@@ -476,10 +498,6 @@ fn memory(state: &AppState) -> Value {
     })
 }
 
-fn fan_summary() -> Value {
-    json!({"ok": false, "fans": [], "error": "fan control is not served by the Rust port"})
-}
-
 /// `GET /health`.
 pub(crate) async fn health(State(state): State<Arc<AppState>>) -> Json<Value> {
     let engine = state.backend.status();
@@ -522,7 +540,8 @@ pub(crate) async fn health(State(state): State<Arc<AppState>>) -> Json<Value> {
     body.insert("vision".into(), json!({"enabled": false, "formats": []}));
     body.insert("anthropic_tool_search".into(), json!(true));
     body.insert("enable_thinking".into(), json!(true));
-    body.insert("fan_mode".into(), json!("default"));
+    let fans = state.fans();
+    body.insert("fan_mode".into(), json!(fans.mode().as_str()));
     body.insert("fan_boost_active".into(), json!(false));
     for key in ["chip", "machine_model", "unified_memory_bytes"] {
         body.insert(key.into(), telemetry.machine[key].clone());
@@ -540,10 +559,7 @@ pub(crate) async fn health(State(state): State<Arc<AppState>>) -> Json<Value> {
             "model_controls": crate::settings_view::model_controls(&state),
         }),
     );
-    body.insert(
-        "thermal".into(),
-        json!({"max_requested": false, "max_verified": false, "actual_ramp_verified": false, "fan_summary": fan_summary()}),
-    );
+    body.insert("thermal".into(), fans.health_payload());
     body.insert(
         "thermal_pressure".into(),
         json!({"level": "unknown", "available": false}),
@@ -554,8 +570,32 @@ pub(crate) async fn health(State(state): State<Arc<AppState>>) -> Json<Value> {
     );
     body.insert("warmup".into(), warmup_receipt(&engine));
     body.insert("metal_memory_caps".into(), memory_caps_receipt(&engine));
+    body.insert(
+        "compute_mode".into(),
+        json!(compute_mode::SERVED.wire_name()),
+    );
+    body.insert("profile_digest".into(), json!(telemetry.profile_digest));
+    body.insert("smode_runtime".into(), smode_runtime(&state));
+    body.insert("smode_pipelines_built".into(), json!(0));
     body.insert("engine".into(), json!(engine));
     Json(Value::Object(body))
+}
+
+/// Python's `/health` `smode_runtime`: the served compute mode (lossless),
+/// the speculation lane the engine loaded (`off` in AR), exact attention, no
+/// KV quantization, and where the n-gram table lives.
+fn smode_runtime(state: &AppState) -> Value {
+    let speculation = match generation_mode(state) {
+        "ar" => "off",
+        lane => lane,
+    };
+    compute_mode::smode_runtime(
+        compute_mode::SERVED,
+        Some(speculation),
+        Some("exact"),
+        "off",
+        state.telemetry.ngram_table,
+    )
 }
 
 /// Python's `/health` `warmup`: the startup warm-up's receipt. A report means
@@ -711,6 +751,9 @@ pub(crate) async fn capabilities(State(state): State<Arc<AppState>>) -> Json<Val
             "ssd_session_cache": ssd,
             "ssd_cache_archive": ssd,
             "structured_tool_parser": true,
+            // The Rust engine serves lossless only: no S-Mode to switch to.
+            "s_mode_toggle": false,
+            "compute_mode_immutable": true,
         },
         "scheduler": state.backend.status().scheduler,
     }))
@@ -850,58 +893,6 @@ pub(crate) async fn flight(State(state): State<Arc<AppState>>) -> Json<Value> {
         "recent": inner.recent,
         "scheduler": state.backend.status().scheduler,
     }))
-}
-
-/// `GET /v1/mtplx/thermal/status`.
-pub(crate) async fn thermal_status() -> Json<Value> {
-    Json(json!({
-        "ok": true,
-        "detection": {
-            "available": false,
-            "selected": null,
-            "tools": [],
-            "instructions": "Fan control is not served by the MTPLX Rust port.",
-        },
-        "current_mode": "default",
-        "smart": {"active": false, "active_count": 0, "active_requests": []},
-        "thermal_status": null,
-        "fan_summary": fan_summary(),
-    }))
-}
-
-/// `POST /v1/mtplx/thermal/fan_mode`: the mode checked as Python's model
-/// checks it; only `default` (nothing to change) is honoured.
-pub(crate) async fn fan_mode(body: axum::body::Bytes) -> Response {
-    let mode = match json_body(&body).and_then(|body| {
-        let mode = body.get("mode").cloned().unwrap_or(Value::Null);
-        let Some(text) = mode.as_str() else {
-            return Err(ApiError::validation(
-                "Input should be a valid string",
-                Some("body.mode".into()),
-            ));
-        };
-        if ["default", "smart", "max", "overdrive", "auto"].contains(&text) {
-            Ok(text.to_owned())
-        } else {
-            Err(ApiError::validation(
-                "String should match pattern '^(default|smart|max|overdrive|auto)$'",
-                Some("body.mode".into()),
-            ))
-        }
-    }) {
-        Ok(mode) => mode,
-        Err(error) => return error_response(&error),
-    };
-    let verified = mode == "default";
-    Json(json!({
-        "ok": verified,
-        "verified": verified,
-        "requested_mode": mode,
-        "current_mode": "default",
-        "fan_summary": fan_summary(),
-        "result": {"supported": false, "reason": "fan control is not served by the MTPLX Rust port"},
-    }))
-    .into_response()
 }
 
 /// `POST /v1/mtplx/cancel/{request_id}`.

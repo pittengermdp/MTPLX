@@ -31,15 +31,13 @@ impl ExpertSwitch {
     ///
     /// # Errors
     ///
-    /// Fails when MLX rejects the shapes, and for a `lut4_lm` projection,
-    /// whose kernels (the FWHT32 and tile kernels Python's stock arm runs)
-    /// are step 3 of the plan's LUT4 work and not ported yet.
+    /// Fails when MLX rejects the shapes, and for a `lut4_lm` projection on
+    /// a GPU without tensor units, whose kernel is not ported
+    /// ([`Lut4Switch::forward`]).
     pub fn forward(&self, x: &Array, indices: &Array, sorted: bool) -> Result<Array> {
         match self {
             Self::Affine(switch) => Ok(switch.forward(x, indices, sorted)?),
-            Self::Lut4(_) => Err(Error::Unsupported(
-                "lut4_lm experts: their FWHT32 and tile kernels are not ported yet".into(),
-            )),
+            Self::Lut4(switch) => Ok(switch.forward(x, indices, sorted)?),
         }
     }
 
@@ -349,19 +347,86 @@ mod tests {
         Ok(())
     }
 
-    /// A `lut4_lm` forward says its kernels are not ported yet.
+    /// Random `±1` signs of `width`, as `int8`.
+    fn random_signs(width: i32, seed: u64) -> Result<mtplx_mlx::mlx_rs::Array> {
+        use mtplx_mlx::mlx_rs::{Array, Dtype, random};
+        Ok(
+            random::randint::<_, i32>(0, 2, &[width], &random::key(seed)?)?
+                .multiply(Array::from_int(2))?
+                .subtract(Array::from_int(1))?
+                .as_dtype(Dtype::Int8)?,
+        )
+    }
+
+    /// `lut4_lm` experts, 64 of them, `outputs` by `inputs` in groups of 32
+    /// rotated with `signs`, with random codes and scales.
+    fn lut4_experts(
+        outputs: i32,
+        inputs: i32,
+        signs: mtplx_mlx::mlx_rs::Array,
+        seed: u64,
+    ) -> Result<super::ExpertSwitch> {
+        use mtplx_mlx::Lut4Switch;
+        use mtplx_mlx::mlx_rs::{Array, Dtype, random};
+        let key = |offset: u64| random::key(seed + offset);
+        let nibbles = random::randint::<_, u32>(0, 16, &[64, outputs, inputs / 8, 8], &key(0)?)?;
+        let shifts = Array::from_slice(&[0_u32, 4, 8, 12, 16, 20, 24, 28], &[8]);
+        let codes = nibbles.left_shift(&shifts)?.sum_axis(-1, false)?;
+        let scales =
+            random::uniform::<_, f32>(0.01_f32, 0.04_f32, &[64, outputs, inputs / 32], &key(1)?)?
+                .as_dtype(Dtype::Float16)?;
+        Ok(super::ExpertSwitch::Lut4(Lut4Switch::new(
+            "test",
+            codes,
+            scales,
+            Some(signs),
+            Some(32),
+            32,
+        )?))
+    }
+
+    /// An expert block on `lut4_lm` experts, on the kernels: the
+    /// expert-sorted call of 64 routes (an 8-row verify) gives the bits of
+    /// the unsorted call that row-stable mode keeps, so sorting the routes
+    /// moves no token's output.
     #[test]
-    fn a_lut4_forward_is_unsupported_until_its_kernels_land() -> Result<()> {
+    fn a_lut4_blocks_sorted_call_equals_its_row_stable_call() -> Result<()> {
+        use mtplx_mlx::RowStable;
+        use mtplx_mlx::mlx_rs::{Dtype, random};
+        if !mtplx_mlx::tensor_units() {
+            eprintln!("skipped: this GPU has no tensor units");
+            return Ok(());
+        }
+        let shared = random_signs(HIDDEN, 810)?;
+        let mut block = quality(false, false)?;
+        block.gate_proj = lut4_experts(64, HIDDEN, shared.clone(), 811)?;
+        block.up_proj = lut4_experts(64, HIDDEN, shared, 812)?;
+        block.down_proj = lut4_experts(HIDDEN, 64, random_signs(64, 813)?, 814)?;
+        let x = bf16_normal(&[1, 8, HIDDEN], 815)?;
+        let indices = random::randint::<_, i32>(0, 64, &[1, 8, 8], &random::key(816)?)?
+            .as_dtype(Dtype::Uint32)?;
+        let sorted = block.switch_glu(&x, &indices)?;
+        let stable = {
+            let _row_stable = RowStable::enter();
+            block.switch_glu(&x, &indices)?
+        };
+        assert_eq!(sorted.shape(), [1, 8, 8, HIDDEN]);
+        assert_eq!(sorted.dtype(), Dtype::Bfloat16);
+        assert!(same_bits(&sorted, &stable)?);
+        Ok(())
+    }
+
+    /// A `lut4_lm` forward runs: these 8 outputs are no multiple of 64, so
+    /// the float32 reference serves, as in Python, in `gather_qmm`'s shape.
+    #[test]
+    fn a_lut4_forward_runs_on_the_reference_when_the_kernels_do_not_fit() -> Result<()> {
         use mtplx_mlx::mlx_rs::Dtype;
         use mtplx_mlx::mlx_rs::ops::zeros_dtype;
         let x = zeros_dtype(&[1, 1, 1, 1, 64], Dtype::Bfloat16)?;
         let indices = zeros_dtype(&[1, 1, 8], Dtype::Uint32)?;
-        let out = lut4(Some(|i| i % 2 == 0))?.forward(&x, &indices, false);
-        assert!(
-            matches!(&out, Err(crate::Error::Unsupported(m)) if m.contains("lut4_lm")),
-            "{:?}",
-            out.err()
-        );
+        let out = lut4(Some(|i| i % 2 == 0))?.forward(&x, &indices, false)?;
+        assert_eq!(out.shape(), [1, 1, 8, 1, 8]);
+        assert_eq!(out.dtype(), Dtype::Bfloat16);
         Ok(())
     }
 }

@@ -1,0 +1,55 @@
+#!/bin/sh
+# Test stand-in for the ThermalForge CLI. It never touches fans: every answer
+# comes from files in its state directory, named by the stub-state-dir file
+# beside it.
+#   status          prints status.json (status.err to stderr), exits status.rc
+#   max|auto        exit <verb>.rc (stderr <verb>.err); on 0, after-<verb>.json
+#                   becomes status.json
+#   set RPM         as max, but after-set.tmpl with @RPM@ replaced
+#   setfan FAN RPM  as set, with RPM the second argument
+#   --version, version, --help
+#                   print 0.1.0 (or usage) unless <name>.rc is non-zero
+# Every call is appended to calls.log.
+here=$(cd "$(dirname "$0")" && pwd)
+state=$(cat "$here/stub-state-dir")
+printf '%s\n' "$*" >> "$state/calls.log"
+
+rc_of() {
+    if [ -f "$state/$1.rc" ]; then cat "$state/$1.rc"; else echo 0; fi
+}
+
+verb=${1:-}
+case "$verb" in
+    --version | version | --help)
+        name=$(printf '%s' "$verb" | tr -d -)
+        rc=$(rc_of "$name")
+        if [ "$rc" = 0 ]; then
+            if [ "$verb" = --help ]; then echo "usage: thermalforge <command>"; else echo "0.1.0"; fi
+        else
+            echo "error: unsupported $verb" >&2
+        fi
+        exit "$rc"
+        ;;
+    status)
+        [ -f "$state/status.err" ] && cat "$state/status.err" >&2
+        [ -f "$state/status.json" ] && cat "$state/status.json"
+        exit "$(rc_of status)"
+        ;;
+    max | auto | set | setfan)
+        rc=$(rc_of "$verb")
+        [ -f "$state/$verb.err" ] && cat "$state/$verb.err" >&2
+        if [ "$rc" = 0 ]; then
+            if [ -f "$state/after-$verb.json" ]; then
+                cp "$state/after-$verb.json" "$state/status.json"
+            elif [ -f "$state/after-set.tmpl" ] && [ "$verb" != max ] && [ "$verb" != auto ]; then
+                if [ "$verb" = set ]; then rpm=${2:-0}; else rpm=${3:-0}; fi
+                sed "s/@RPM@/$rpm/g" "$state/after-set.tmpl" > "$state/status.json"
+            fi
+        fi
+        exit "$rc"
+        ;;
+    *)
+        echo "unknown command: $verb" >&2
+        exit 64
+        ;;
+esac

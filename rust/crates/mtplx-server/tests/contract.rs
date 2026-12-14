@@ -17,13 +17,17 @@
 //! session bank and checks each answer against
 //! `rust/tools/contract/admin-shapes.json`.
 //!
-//! A fourth runs the thinking-budget guard through the chat route on the
-//! fake backend, which writes a forced token in place of the script's.
-//!
 //! A third replays `tests/fixtures/scoring/`, Python's prompt-scoring
 //! answers to fixed engine scores (`rust/tools/contract/record_scoring.py`):
 //! the fake backend returns the same scores, and the Rust body must match
 //! key for key.
+//!
+//! A fourth runs the thinking-budget guard through the chat route on the
+//! fake backend, which writes a forced token in place of the script's.
+//!
+//! A fifth sends every request that Python's compute-mode check refuses
+//! (`rust/tools/contract/smode/fixtures/smode.json`, recorded without a model)
+//! to each text route, and checks the server's lossless receipts.
 //!
 //! The tests need a Qwen4 pack's tokenizer and chat template:
 //! `MTPLX_PARITY_PACK`, or the Optimized-Quality pack under `~/.mtplx/models`.
@@ -218,6 +222,14 @@ const KEYED: &[(&str, &[&str])] = &[
             "/warmup/elapsed_s",
             "/warmup/error",
             "/metal_memory_caps/applied",
+            "/compute_mode",
+            "/profile_digest",
+            "/smode_runtime/mode",
+            "/smode_runtime/speculation_active",
+            "/smode_runtime/attention_quant_active",
+            "/smode_runtime/kv_quant_active",
+            "/smode_runtime/ngram_table_active",
+            "/smode_pipelines_built",
         ],
     ),
     (
@@ -260,6 +272,8 @@ const KEYED: &[(&str, &[&str])] = &[
             "/features/request_cancel",
             "/features/cache_clear",
             "/features/session_clear",
+            "/features/s_mode_toggle",
+            "/features/compute_mode_immutable",
         ],
     ),
     (
@@ -1049,6 +1063,16 @@ async fn the_rust_server_answers_like_python() {
         .map(str::to_owned);
     let state = AppState::with_backend(&pack, model_id, Arc::clone(&backend) as Arc<_>)
         .expect("the server state builds");
+    // The thermal routes read a sandbox: an empty home and PATH, and live
+    // ThermalForge forbidden, so no case reads or changes the real fans.
+    let fan_home = tempfile::tempdir().expect("a fan sandbox");
+    let fan_home_text = fan_home.path().to_string_lossy().into_owned();
+    state.set_fans(mtplx_server::thermal::Fans::from_lookup(|key| match key {
+        "HOME" => Some(fan_home_text.clone()),
+        "PATH" => Some(String::new()),
+        "MTPLX_THERMALFORGE_FORBID_LIVE" => Some("1".to_owned()),
+        _ => None,
+    }));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .expect("a port");
@@ -1834,4 +1858,124 @@ async fn a_thinking_budget_closes_the_thought_where_it_runs_out() {
     let row = latest(client, base).await;
     assert_eq!(row["thinking_guard"]["budget_tokens"], 4);
     assert!(row.get("request_thinking_budget").is_none(), "{row}");
+}
+
+/// A valid body for each text route, to carry the compute-mode fields.
+fn route_bodies() -> [(&'static str, Value); 5] {
+    let messages = json!([{"role": "user", "content": "hi"}]);
+    [
+        (
+            "/v1/chat/completions",
+            json!({"messages": messages, "max_tokens": 1}),
+        ),
+        ("/v1/completions", json!({"prompt": "hi", "max_tokens": 1})),
+        (
+            "/v1/messages",
+            json!({"model": "m", "max_tokens": 1, "messages": messages}),
+        ),
+        (
+            "/v1/messages/count_tokens",
+            json!({"model": "m", "messages": messages}),
+        ),
+        (
+            "/v1/responses",
+            json!({"input": "hi", "max_output_tokens": 1}),
+        ),
+    ]
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn compute_mode_answers_like_python() {
+    let Some(pack) = pack() else {
+        eprintln!("skipped: no Qwen4 pack (set MTPLX_PARITY_PACK)");
+        return;
+    };
+    let tokenizer =
+        Arc::new(mtplx_engine::load_tokenizer(&pack).expect("the pack's tokenizer loads"));
+    let backend = Arc::new(FakeBackend::new(Arc::clone(&tokenizer), &pack));
+    let state = AppState::with_backend(&pack, None, backend as Arc<_>).expect("the state builds");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("a port");
+    let base = format!("http://{}", listener.local_addr().expect("an address"));
+    tokio::spawn(mtplx_server::serve(listener, state, std::future::pending()));
+    let client = reqwest::Client::new();
+
+    // Every refusal Python records for a lossless load, on every text route.
+    // The fixture's case with an empty `messages` checks the order below.
+    let fixture = read(
+        &Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tools/contract/smode/fixtures/smode.json"),
+    );
+    let refused: Vec<&Value> = fixture["requests"]
+        .as_array()
+        .expect("request cases")
+        .iter()
+        .filter(|case| case["loaded"] == "lossless" && case["status"] == 400)
+        .filter(|case| case["body"].get("messages").is_none())
+        .collect();
+    assert!(refused.len() >= 10, "{} refused cases", refused.len());
+    let mut sent = 0;
+    for case in &refused {
+        for (path, base_body) in route_bodies() {
+            let mut body = base_body;
+            for (key, value) in case["body"].as_object().expect("an object body") {
+                body[key.as_str()] = value.clone();
+            }
+            let (status, answer) =
+                post_json(&client, &format!("{base}{path}"), &[], Some(&body)).await;
+            assert_eq!((status, &answer), (400, &case["response"]), "{path} {body}");
+            sent += 1;
+        }
+    }
+    eprintln!("compute mode: {sent} refusals answered like Python");
+
+    // Python checks the compute mode after `messages must not be empty`, and
+    // before the Responses route refuses fields it does not declare.
+    for path in ["/v1/chat/completions", "/v1/messages"] {
+        let body = json!({"model": "m", "max_tokens": 1, "messages": [], "s_mode": true});
+        let (status, answer) = post_json(&client, &format!("{base}{path}"), &[], Some(&body)).await;
+        assert_eq!(status, 400, "{path}");
+        assert_eq!(
+            answer["error"]["message"], "messages must not be empty",
+            "{path}"
+        );
+    }
+    let body = json!({"input": "hi", "compute_mode": "lossless"});
+    let (status, answer) =
+        post_json(&client, &format!("{base}/v1/responses"), &[], Some(&body)).await;
+    assert_eq!(status, 400);
+    let message = answer["error"]["message"].as_str().unwrap_or_default();
+    assert!(
+        message.contains("unsupported field(s): compute_mode"),
+        "{answer}"
+    );
+
+    // The receipts: lossless, and Python's profile digest when Python's
+    // recording served this same pack.
+    let (_, health) = get_json(&client, &format!("{base}/health")).await;
+    assert_eq!(health["compute_mode"], "lossless");
+    assert_eq!(health["smode_runtime"]["mode"], "lossless");
+    assert_eq!(health["smode_runtime"]["attention_quant_active"], "exact");
+    let python =
+        read(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/python/health.json"));
+    let python = &python["response"]["body"];
+    let python_path = python["model_path"].as_str().unwrap_or_default();
+    let home = std::env::var("HOME").unwrap_or_default();
+    let python_path = python_path
+        .strip_prefix('~')
+        .map_or_else(|| python_path.to_owned(), |rest| format!("{home}{rest}"));
+    if Path::new(&python_path) == pack {
+        assert_eq!(health["profile_digest"], python["profile_digest"]);
+        assert_eq!(health["smode_runtime"], python["smode_runtime"]);
+    } else {
+        eprintln!("profile digest: Python recorded another pack ({python_path}), not compared");
+    }
+    let (_, settings) = get_json(&client, &format!("{base}/v1/mtplx/settings")).await;
+    assert_eq!(settings["compute_mode"], "lossless");
+    assert_eq!(settings["compute_mode_immutable"], true);
+    assert_eq!(settings["profile_digest"], health["profile_digest"]);
+    let (_, capabilities) = get_json(&client, &format!("{base}/v1/mtplx/app/capabilities")).await;
+    assert_eq!(capabilities["features"]["s_mode_toggle"], false);
+    assert_eq!(capabilities["features"]["compute_mode_immutable"], true);
 }

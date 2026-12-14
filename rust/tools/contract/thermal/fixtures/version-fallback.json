@@ -1,0 +1,94 @@
+{
+ "name": "version-fallback",
+ "note": "--version fails, version fails, --help answers",
+ "setup": {
+  "cli": true,
+  "files": {
+   "status.json": {
+    "fans": [
+     {
+      "actual_rpm": 2315,
+      "index": 0,
+      "max_rpm": 5349,
+      "min_rpm": 1350,
+      "mode": "auto",
+      "target_rpm": 2317
+     },
+     {
+      "actual_rpm": 2290,
+      "index": 1,
+      "max_rpm": 5349,
+      "min_rpm": 1350,
+      "mode": "auto",
+      "target_rpm": 2317
+     }
+    ],
+    "temperatures": {
+     "TCMb": 71,
+     "TCMz": 74.5,
+     "Tp01": 80,
+     "TG0p": 66
+    }
+   },
+   "version.rc": "2",
+   "help.rc": "0"
+  },
+  "sudo": "deny",
+  "env": {},
+  "hold_lock": false,
+  "marker": null,
+  "daemon": null
+ },
+ "calls": [
+  {
+   "fn": "detect_thermal_control",
+   "args": {},
+   "result": {
+    "available": true,
+    "selected": {
+     "kind": "thermalforge",
+     "path": "$T/home/.mtplx/bin/thermalforge",
+     "supports_max_hold": true,
+     "version": {
+      "command": [
+       "$T/home/.mtplx/bin/thermalforge",
+       "--help"
+      ],
+      "returncode": 0,
+      "stdout": "usage: thermalforge <command>",
+      "stderr": "",
+      "ok": true
+     }
+    },
+    "tools": [
+     {
+      "kind": "thermalforge",
+      "path": "$T/home/.mtplx/bin/thermalforge",
+      "supports_max_hold": true,
+      "version": {
+       "command": [
+        "$T/home/.mtplx/bin/thermalforge",
+        "--help"
+       ],
+       "returncode": 0,
+       "stdout": "usage: thermalforge <command>",
+       "stderr": "",
+       "ok": true
+      }
+     }
+    ],
+    "instructions": "Install ThermalForge and ensure the thermalforge CLI is on PATH.",
+    "clock_anchor_enabled": false,
+    "clock_anchor_policy": "explicit experimental only; never used for product claims"
+   },
+   "stub_calls": [
+    "--version",
+    "version",
+    "--help"
+   ],
+   "audit_log": [],
+   "frames": [],
+   "elapsed_s": 0.06
+  }
+ ]
+}
