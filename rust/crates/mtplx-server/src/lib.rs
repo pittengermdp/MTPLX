@@ -180,6 +180,8 @@ impl AppState {
             pack.file_name()
                 .map_or_else(|| "mtplx".to_owned(), |n| n.to_string_lossy().into_owned())
         });
+        let fans = thermal::Fans::from_env();
+        fans.watch_backend(Arc::clone(&backend));
         Ok(Arc::new(Self {
             backend,
             encoder,
@@ -197,7 +199,7 @@ impl AppState {
             pack_facts: settings_view::PackFacts::read(pack),
             guard_settings: RwLock::new(guard::GuardSettings::default()),
             guard_encodings: guard::Encodings::default(),
-            fans: RwLock::new(Arc::new(thermal::Fans::from_env())),
+            fans: RwLock::new(Arc::new(fans)),
         }))
     }
 
@@ -256,7 +258,15 @@ impl AppState {
     /// Read and command the fans through `fans` instead of the fan state
     /// the process environment gives (tests point it at a sandbox).
     pub fn set_fans(&self, fans: thermal::Fans) {
+        fans.watch_backend(Arc::clone(&self.backend));
         *self.fans.write().unwrap_or_else(PoisonError::into_inner) = Arc::new(fans);
+    }
+
+    /// Start Python's `--enable-thermal-poll` loop: read the fans every
+    /// second for the snapshot and the metrics stream. Call it inside the
+    /// runtime; it runs until the runtime ends.
+    pub fn start_thermal_poll(self: &Arc<Self>) {
+        tokio::spawn(thermal::poll_fans(Arc::clone(self)));
     }
 
     /// The fan state, taken out of the lock.
@@ -400,7 +410,13 @@ pub fn router(state: Arc<AppState>) -> Router {
         // The last layer runs first: the origin policy is outermost, so a
         // foreign origin is refused before it spends a key check or a
         // rate-limit slot, and a preflight is answered before the key gate
-        // would 401 it. Both wrap the fallbacks too.
+        // would 401 it. Both wrap the fallbacks too. The smart fan lease is
+        // innermost, as Python adds its middleware first, so a refused request
+        // never boosts the fans.
+        .layer(axum::middleware::from_fn_with_state(
+            Arc::clone(&state),
+            thermal::smart_fan_arrival,
+        ))
         .layer(axum::middleware::from_fn_with_state(
             Arc::clone(&state),
             gate::auth_rate_limit,
@@ -424,12 +440,31 @@ pub async fn serve(
     state: Arc<AppState>,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> Result<(), Error> {
-    axum::serve(
+    let fans = state.fans();
+    // Python's lifespan: the thermal-pressure sampler and the Overdrive
+    // governor start before the first request and stop after the last; the
+    // governor gives back what it changed.
+    let starting = Arc::clone(&fans);
+    let _ = tokio::task::spawn_blocking(move || {
+        let _ = mtplx_thermal::thermal_pressure::start_process_sampler();
+        starting.start_overdrive();
+    })
+    .await;
+    let served = axum::serve(
         listener,
         router(state).into_make_service_with_connect_info::<std::net::SocketAddr>(),
     )
     .with_graceful_shutdown(shutdown)
-    .await?;
+    .await;
+    // Stop the smart fan worker so no boost starts after the last request;
+    // the exit cleanups give boosted fans back.
+    let _ = tokio::task::spawn_blocking(move || {
+        mtplx_thermal::thermal_pressure::process_sampler().stop(1.0);
+        fans.stop_overdrive("server_shutdown");
+        fans.shutdown_smart();
+    })
+    .await;
+    served?;
     Ok(())
 }
 

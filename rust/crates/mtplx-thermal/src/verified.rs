@@ -140,6 +140,108 @@ fn fan_state(fan: &Value) -> String {
     )
 }
 
+/// The audit caller of a verified change.
+const VERIFIED_CALLER: &str = "thermal.set_thermal_profile_verified";
+
+/// Python's `_rpm_range` of the target and of the actual speeds.
+fn target_and_actual_ranges(after: &Value) -> (String, String) {
+    (
+        rpm_range(
+            field(after, "target_min_rpm"),
+            field(after, "target_max_rpm"),
+        ),
+        rpm_range(
+            field(after, "actual_min_rpm"),
+            field(after, "actual_max_rpm"),
+        ),
+    )
+}
+
+/// Python's `is_live_thermalforge_forbidden` branch: the refusal, wrapping
+/// the refusal `set_thermal_profile` would give.
+fn forbidden_verified(profile: Profile) -> Value {
+    let blocked = forbidden_receipt(fields(vec![
+        ("profile", json!(profile.as_str())),
+        ("dry_run", json!(false)),
+        ("attempts", json!([])),
+    ]));
+    forbidden_receipt(fields(vec![
+        ("baseline", Value::Null),
+        ("after", Value::Null),
+        ("profile", json!(profile.as_str())),
+        ("set_result", blocked),
+    ]))
+}
+
+/// Python's `if not detection.get("available")` branch: no fan controller.
+fn no_fan_controller(profile: Profile, detection: &Value) -> Value {
+    let instructions = field(detection, "instructions");
+    let message = if py_truthy(instructions) {
+        instructions.clone()
+    } else {
+        json!("no fan controller installed")
+    };
+    object(vec![
+        ("ok", json!(false)),
+        ("baseline", Value::Null),
+        ("after", Value::Null),
+        ("profile", json!(profile.as_str())),
+        ("set_result", json!({"ok": false, "detection": detection})),
+        ("message", message),
+        (
+            "actionable",
+            json!("run `mtplx max --install` to auto-install ThermalForge"),
+        ),
+    ])
+}
+
+/// The locals Python's `set_thermal_profile_verified` carries from the
+/// command to its answer.
+struct VerifiedChange<'a> {
+    /// The profile commanded.
+    profile: Profile,
+    /// The caller's log, one line per diagnostic step.
+    log: Option<&'a dyn Fn(&str)>,
+    /// The fan tool's kind, as the messages name it.
+    tool_kind: String,
+    /// The audit action: `auto` for `silent`, else `max`.
+    action: &'static str,
+    /// The fans before the command.
+    baseline: Value,
+    /// The baseline's rpm, for the audit line.
+    rpm_before: Option<i64>,
+    /// `set_thermal_profile`'s answer.
+    set_result: Value,
+    /// Whether that command ran under `sudo`, and its return code.
+    receipt: (bool, Option<i64>),
+}
+
+impl VerifiedChange<'_> {
+    /// Python's `_emit`: one line to the caller's log, if any.
+    fn emit(&self, line: &str) {
+        if let Some(log) = self.log {
+            log(line);
+        }
+    }
+
+    /// Python's answer dict: `ok`, `baseline`, `after`, `profile`,
+    /// `set_result` and `message`, then `actionable` when there is one.
+    fn answer(self, ok: bool, after: Value, message: String, actionable: Option<&str>) -> Value {
+        let mut pairs = vec![
+            ("ok", json!(ok)),
+            ("baseline", self.baseline),
+            ("after", after),
+            ("profile", json!(self.profile.as_str())),
+            ("set_result", self.set_result),
+            ("message", Value::String(message)),
+        ];
+        if let Some(actionable) = actionable {
+            pairs.push(("actionable", json!(actionable)));
+        }
+        object(pairs)
+    }
+}
+
 impl Thermal {
     /// One audit line for a verified change.
     fn audit_verified(
@@ -170,57 +272,62 @@ impl Thermal {
     /// Python's `set_thermal_profile_verified`: command `profile` and prove
     /// it. `silent` is not verified (fans may ease off slowly).
     #[must_use]
-    #[expect(
-        clippy::too_many_lines,
-        reason = "Python's set_thermal_profile_verified, branch for branch"
-    )]
     pub fn set_thermal_profile_verified(
         &self,
         profile: Profile,
         opts: &VerifyOptions,
         log: Option<&dyn Fn(&str)>,
     ) -> Value {
-        const CALLER: &str = "thermal.set_thermal_profile_verified";
+        if self.config.forbid_live {
+            return forbidden_verified(profile);
+        }
+        let detection = self.resolve_live_detection(self.detect());
+        if !py_truthy(field(&detection, "available")) {
+            return no_fan_controller(profile, &detection);
+        }
+        let change = self.command_verified_change(profile, &detection, log);
+        if !py_truthy(field(&change.set_result, "ok")) {
+            return self.command_refused(change);
+        }
+
+        if profile == Profile::Silent {
+            return self.silent_restored(change);
+        }
+
+        if !opts.settle.is_zero() {
+            change.emit(&format!(
+                "[max] waiting {:.1}s for the daemon to update target RPM...",
+                opts.settle.as_secs_f64()
+            ));
+            thread::sleep(opts.settle);
+        }
+        let after = self.fan_summary();
+        if !summary_indicates_max(&after) {
+            return self.not_commanding_max(change, after);
+        }
+
+        if opts.require_actual_ramp {
+            return self.await_actual_ramp(change, opts, after);
+        }
+
+        self.commanded_max(change, after)
+    }
+
+    /// Python's steps from the tool line to the command: log the tool and the
+    /// baseline fans, then run `set_thermal_profile` with its own audit lines
+    /// suppressed.
+    fn command_verified_change<'a>(
+        &self,
+        profile: Profile,
+        detection: &Value,
+        log: Option<&'a dyn Fn(&str)>,
+    ) -> VerifiedChange<'a> {
         let emit = |line: &str| {
             if let Some(log) = log {
                 log(line);
             }
         };
-        if self.config.forbid_live {
-            let blocked = forbidden_receipt(fields(vec![
-                ("profile", json!(profile.as_str())),
-                ("dry_run", json!(false)),
-                ("attempts", json!([])),
-            ]));
-            return forbidden_receipt(fields(vec![
-                ("baseline", Value::Null),
-                ("after", Value::Null),
-                ("profile", json!(profile.as_str())),
-                ("set_result", blocked),
-            ]));
-        }
-        let detection = self.resolve_live_detection(self.detect());
-        if !py_truthy(field(&detection, "available")) {
-            let instructions = field(&detection, "instructions");
-            let message = if py_truthy(instructions) {
-                instructions.clone()
-            } else {
-                json!("no fan controller installed")
-            };
-            return object(vec![
-                ("ok", json!(false)),
-                ("baseline", Value::Null),
-                ("after", Value::Null),
-                ("profile", json!(profile.as_str())),
-                ("set_result", json!({"ok": false, "detection": detection})),
-                ("message", message),
-                (
-                    "actionable",
-                    json!("run `mtplx max --install` to auto-install ThermalForge"),
-                ),
-            ]);
-        }
-        let selected = field(&detection, "selected");
+        let selected = field(detection, "selected");
         let tool_kind = py_str(field(selected, "kind"));
         let tool_path = ["path", "socket_path"]
             .iter()
@@ -248,194 +355,143 @@ impl Thermal {
         emit(&format!("[max] running `{tool_kind} {action}`..."));
         let set_result = suppress_nested_audit(|| self.set_thermal_profile(profile, false));
         let receipt = command_receipt(&set_result);
-        if !py_truthy(field(&set_result, "ok")) {
-            if !py_truthy(field(&set_result, "forbidden"))
-                && !py_truthy(field(&set_result, "cancelled"))
-            {
-                self.audit_verified(CALLER, action, receipt, rpm_before, None, None);
-            }
-            let stderr = match field(&set_result, "attempts") {
-                Value::Array(attempts) if !attempts.is_empty() => attempts
-                    .last()
-                    .and_then(|last| last.get("stderr"))
-                    .map_or_else(String::new, py_str),
-                _ => String::new(),
-            };
-            return object(vec![
-                ("ok", json!(false)),
-                ("baseline", baseline),
-                ("after", Value::Null),
-                ("profile", json!(profile.as_str())),
-                ("set_result", set_result),
-                (
-                    "message",
-                    json!(format!(
-                        "`{tool_kind}` did not accept the command. stderr: {stderr}"
-                    )),
-                ),
-                ("actionable", json!(NOT_ACCEPTED_ACTION)),
-            ]);
-        }
-
-        if profile == Profile::Silent {
-            let after = self.fan_summary();
-            let (rpm_after, mode_after) = summary_rpm_and_mode(Some(&after));
-            self.audit_verified(
-                CALLER,
-                action,
-                receipt,
-                rpm_before,
-                rpm_after,
-                mode_after.as_deref(),
-            );
-            return object(vec![
-                ("ok", json!(true)),
-                ("baseline", baseline),
-                ("after", after),
-                ("profile", json!(profile.as_str())),
-                ("set_result", set_result),
-                ("message", json!("fan profile restored")),
-            ]);
-        }
-
-        if !opts.settle.is_zero() {
-            emit(&format!(
-                "[max] waiting {:.1}s for the daemon to update target RPM...",
-                opts.settle.as_secs_f64()
-            ));
-            thread::sleep(opts.settle);
-        }
-        let mut after = self.fan_summary();
-        let ranges = |after: &Value| {
-            (
-                rpm_range(
-                    field(after, "target_min_rpm"),
-                    field(after, "target_max_rpm"),
-                ),
-                rpm_range(
-                    field(after, "actual_min_rpm"),
-                    field(after, "actual_max_rpm"),
-                ),
-            )
-        };
-        if !summary_indicates_max(&after) {
-            let (rpm_after, mode_after) = summary_rpm_and_mode(Some(&after));
-            self.audit_verified(
-                CALLER,
-                action,
-                receipt,
-                rpm_before,
-                rpm_after,
-                mode_after.as_deref(),
-            );
-            let state = match field(&after, "fans") {
-                Value::Array(fans) if !fans.is_empty() => {
-                    fans.iter().map(fan_state).collect::<Vec<_>>().join(", ")
-                }
-                _ => "no fan readings".to_owned(),
-            };
-            return object(vec![
-                ("ok", json!(false)),
-                ("baseline", baseline),
-                ("after", after),
-                ("profile", json!(profile.as_str())),
-                ("set_result", set_result),
-                (
-                    "message",
-                    json!(format!(
-                        "`{tool_kind} {}` was accepted but the fan daemon is not commanding max. \
-                         State: {state}",
-                        profile.as_str()
-                    )),
-                ),
-                ("actionable", json!(NOT_MAX_ACTION)),
-            ]);
-        }
-
-        if opts.require_actual_ramp {
-            let (target_label, _) = ranges(&after);
-            emit(&format!(
-                "[max] target accepted: {target_label}; waiting for actual fans to ramp..."
-            ));
-            let deadline = Instant::now() + opts.actual_ramp_timeout;
-            while !summary_indicates_actual_ramp(&after, opts.actual_ramp_fraction) {
-                if Instant::now() >= deadline {
-                    break;
-                }
-                thread::sleep(opts.actual_ramp_poll.max(Duration::from_millis(100)));
-                after = self.fan_summary();
-            }
-            let (rpm_after, mode_after) = summary_rpm_and_mode(Some(&after));
-            self.audit_verified(
-                CALLER,
-                action,
-                receipt,
-                rpm_before,
-                rpm_after,
-                mode_after.as_deref(),
-            );
-            let (target_label, actual_label) = ranges(&after);
-            if !summary_indicates_actual_ramp(&after, opts.actual_ramp_fraction) {
-                return object(vec![
-                    ("ok", json!(false)),
-                    ("baseline", baseline),
-                    ("after", after),
-                    ("profile", json!(profile.as_str())),
-                    ("set_result", set_result),
-                    (
-                        "message",
-                        json!(format!(
-                            "`{tool_kind} {}` was accepted and target is {target_label}, \
-                             but actual fan RPM did not ramp before timeout. Actual: {actual_label}",
-                            profile.as_str()
-                        )),
-                    ),
-                    ("actionable", json!(NO_RAMP_ACTION)),
-                ]);
-            }
-            emit(&format!(
-                "[max] fans ramped: actual {actual_label}; target {target_label}"
-            ));
-            return object(vec![
-                ("ok", json!(true)),
-                ("baseline", baseline),
-                ("after", after),
-                ("profile", json!(profile.as_str())),
-                ("set_result", set_result),
-                (
-                    "message",
-                    json!(format!(
-                        "fans ramped to max (actual {actual_label}; target {target_label})"
-                    )),
-                ),
-            ]);
-        }
-
-        let (rpm_after, mode_after) = summary_rpm_and_mode(Some(&after));
-        self.audit_verified(
-            CALLER,
+        VerifiedChange {
+            profile,
+            log,
+            tool_kind,
             action,
-            receipt,
+            baseline,
             rpm_before,
+            set_result,
+            receipt,
+        }
+    }
+
+    /// The audit line of a change whose fans now read `after`.
+    fn audit_change(&self, change: &VerifiedChange<'_>, after: &Value) {
+        let (rpm_after, mode_after) = summary_rpm_and_mode(Some(after));
+        self.audit_verified(
+            VERIFIED_CALLER,
+            change.action,
+            change.receipt,
+            change.rpm_before,
             rpm_after,
             mode_after.as_deref(),
         );
-        let (target_label, actual_label) = ranges(&after);
-        emit(&format!(
+    }
+
+    /// Python's `if not set_result.get("ok")` branch: the command was
+    /// refused, audited unless it was forbidden or cancelled.
+    fn command_refused(&self, change: VerifiedChange<'_>) -> Value {
+        let set_result = &change.set_result;
+        if !py_truthy(field(set_result, "forbidden")) && !py_truthy(field(set_result, "cancelled"))
+        {
+            self.audit_verified(
+                VERIFIED_CALLER,
+                change.action,
+                change.receipt,
+                change.rpm_before,
+                None,
+                None,
+            );
+        }
+        let stderr = match field(set_result, "attempts") {
+            Value::Array(attempts) if !attempts.is_empty() => attempts
+                .last()
+                .and_then(|last| last.get("stderr"))
+                .map_or_else(String::new, py_str),
+            _ => String::new(),
+        };
+        let message = format!(
+            "`{}` did not accept the command. stderr: {stderr}",
+            change.tool_kind
+        );
+        change.answer(false, Value::Null, message, Some(NOT_ACCEPTED_ACTION))
+    }
+
+    /// Python's `if profile == "silent"` branch: the fans are read and
+    /// audited, not verified (they may ease off slowly).
+    fn silent_restored(&self, change: VerifiedChange<'_>) -> Value {
+        let after = self.fan_summary();
+        self.audit_change(&change, &after);
+        change.answer(true, after, "fan profile restored".to_owned(), None)
+    }
+
+    /// Python's `if not _summary_indicates_max(after)` branch: the failure
+    /// names every fan's target and mode.
+    fn not_commanding_max(&self, change: VerifiedChange<'_>, after: Value) -> Value {
+        self.audit_change(&change, &after);
+        let state = match field(&after, "fans") {
+            Value::Array(fans) if !fans.is_empty() => {
+                fans.iter().map(fan_state).collect::<Vec<_>>().join(", ")
+            }
+            _ => "no fan readings".to_owned(),
+        };
+        let message = format!(
+            "`{} {}` was accepted but the fan daemon is not commanding max. State: {state}",
+            change.tool_kind,
+            change.profile.as_str()
+        );
+        change.answer(false, after, message, Some(NOT_MAX_ACTION))
+    }
+
+    /// Python's `if require_actual_ramp` branch: poll until every fan's
+    /// actual speed reaches the fraction, or the timeout passes.
+    fn await_actual_ramp(
+        &self,
+        change: VerifiedChange<'_>,
+        opts: &VerifyOptions,
+        mut after: Value,
+    ) -> Value {
+        let (target_label, _) = target_and_actual_ranges(&after);
+        change.emit(&format!(
+            "[max] target accepted: {target_label}; waiting for actual fans to ramp..."
+        ));
+        let deadline = Instant::now() + opts.actual_ramp_timeout;
+        while !summary_indicates_actual_ramp(&after, opts.actual_ramp_fraction) {
+            if Instant::now() >= deadline {
+                break;
+            }
+            thread::sleep(opts.actual_ramp_poll.max(Duration::from_millis(100)));
+            after = self.fan_summary();
+        }
+        self.audit_change(&change, &after);
+        let (target_label, actual_label) = target_and_actual_ranges(&after);
+        if !summary_indicates_actual_ramp(&after, opts.actual_ramp_fraction) {
+            let message = format!(
+                "`{} {}` was accepted and target is {target_label}, \
+                 but actual fan RPM did not ramp before timeout. Actual: {actual_label}",
+                change.tool_kind,
+                change.profile.as_str()
+            );
+            return change.answer(false, after, message, Some(NO_RAMP_ACTION));
+        }
+        change.emit(&format!(
+            "[max] fans ramped: actual {actual_label}; target {target_label}"
+        ));
+        change.answer(
+            true,
+            after,
+            format!("fans ramped to max (actual {actual_label}; target {target_label})"),
+            None,
+        )
+    }
+
+    /// Python's closing step: every fan's target is Max; the actual speed
+    /// catches up over ~15 s.
+    fn commanded_max(&self, change: VerifiedChange<'_>, after: Value) -> Value {
+        self.audit_change(&change, &after);
+        let (target_label, actual_label) = target_and_actual_ranges(&after);
+        change.emit(&format!(
             "[max] fans commanded: target {target_label} (actual will catch up over ~15s); \
              current actual {actual_label}"
         ));
-        object(vec![
-            ("ok", json!(true)),
-            ("baseline", baseline),
-            ("after", after),
-            ("profile", json!(profile.as_str())),
-            ("set_result", set_result),
-            (
-                "message",
-                json!(format!("fans commanded to max ({target_label} target)")),
-            ),
-        ])
+        change.answer(
+            true,
+            after,
+            format!("fans commanded to max ({target_label} target)"),
+            None,
+        )
     }
 
     /// Python's `restore_thermal_profile_verified`: give the fans back to

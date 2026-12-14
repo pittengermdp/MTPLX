@@ -166,6 +166,18 @@ const SETTINGS_APPLIED_KEYS: &[&str] = settings_keys!(
     "/applied/prefill_chunk_tokens"
 );
 
+/// Point the server's fans at a sandbox: no home, no `PATH`, live
+/// `ThermalForge` forbidden, so serving neither reads nor changes the real
+/// fans or `pmset` state.
+fn sandbox_fans(state: &AppState) {
+    state.set_fans(mtplx_server::thermal::Fans::from_lookup(|key| match key {
+        "HOME" => Some("/nonexistent".to_owned()),
+        "PATH" => Some(String::new()),
+        "MTPLX_THERMALFORGE_FORBID_LIVE" => Some("1".to_owned()),
+        _ => None,
+    }));
+}
+
 /// The objects whose keys must come in Python's order: the settings body
 /// (63 keys) and the snapshot's settings (54).
 const ORDERED: &[(&str, &str)] = &[
@@ -214,7 +226,22 @@ const KEYED: &[(&str, &[&str])] = &[
             "/anthropic_tool_search",
             "/fan_mode",
             "/thermal",
-            "/thermal_pressure",
+            "/thermal_pressure/level",
+            "/thermal_pressure/available",
+            "/thermal_pressure/interval_s",
+            "/thermal_pressure/read_errors",
+            "/overdrive/mode",
+            "/overdrive/active_tier",
+            "/overdrive/thermal_guard_state",
+            "/overdrive/guard_level",
+            "/overdrive/guard_status_label",
+            "/overdrive/clock_control",
+            "/overdrive/control_mode",
+            "/overdrive/chassis_class",
+            "/overdrive/supported",
+            "/overdrive/transition_count",
+            "/overdrive/pacing_enabled",
+            "/overdrive/pacing_delay_ms",
             "/enable_thinking",
             "/warmup/enabled",
             "/warmup/ran",
@@ -1236,6 +1263,7 @@ async fn serve_banked(pack: &Path) -> String {
     backend.fallback(script);
     let state = AppState::with_banked_backend(pack, None, backend as Arc<_>)
         .expect("the server state builds");
+    sandbox_fans(&state);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .expect("a port");
@@ -1894,6 +1922,7 @@ async fn compute_mode_answers_like_python() {
         Arc::new(mtplx_engine::load_tokenizer(&pack).expect("the pack's tokenizer loads"));
     let backend = Arc::new(FakeBackend::new(Arc::clone(&tokenizer), &pack));
     let state = AppState::with_backend(&pack, None, backend as Arc<_>).expect("the state builds");
+    sandbox_fans(&state);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .expect("a port");

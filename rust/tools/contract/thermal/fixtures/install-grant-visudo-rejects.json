@@ -1,0 +1,80 @@
+{
+ "name": "install-grant-visudo-rejects",
+ "note": "nothing privileged runs",
+ "setup": {
+  "cli": true,
+  "files": {
+   "visudo.rc": "1",
+   "visudo.err": ">>> syntax error near line 1 <<<\n"
+  },
+  "sudo": "deny",
+  "env": {
+   "PATH": "$T/bin:$T/tools:$T/sysbin",
+   "TMPDIR": "$T/tmp",
+   "USER": "tester"
+  },
+  "hold_lock": false,
+  "marker": null,
+  "daemon": null
+ },
+ "calls": [
+  {
+   "fn": "install_prepare",
+   "args": {},
+   "result": {
+    "isolated": true
+   },
+   "stub_calls": [],
+   "audit_log": [],
+   "frames": [],
+   "elapsed_s": 0.0
+  },
+  {
+   "fn": "install_passwordless_sudoers_rule",
+   "args": {
+    "tty": false
+   },
+   "result": {
+    "ok": false,
+    "step": "visudo_check",
+    "binary_path": "$T/home/.mtplx/bin/thermalforge",
+    "rule": "tester ALL=(root) NOPASSWD: $T/home/.mtplx/bin/thermalforge",
+    "message": "Passwordless sudo was not configured: visudo rejected the rule, so nothing was installed. >>> syntax error near line 1 <<<",
+    "steps": [
+     {
+      "command": [
+       "$T/tools/visudo",
+       "-c",
+       "-f",
+       "$T/tmp/mtplx-sudoers-$RANDOM.check"
+      ],
+      "returncode": 1,
+      "stdout": "",
+      "stderr": ">>> syntax error near line 1 <<<",
+      "ok": false,
+      "step": "visudo_check"
+     }
+    ]
+   },
+   "stub_calls": [
+    "visudo -c -f $T/tmp/mtplx-sudoers-$RANDOM.check",
+    "visudo read: tester ALL=(root) NOPASSWD: $T/home/.mtplx/bin/thermalforge"
+   ],
+   "audit_log": [],
+   "frames": [],
+   "elapsed_s": 0.05
+  },
+  {
+   "fn": "install_tree",
+   "args": {},
+   "result": [
+    "$T/home/.mtplx/bin/stub-state-dir",
+    "$T/home/.mtplx/bin/thermalforge"
+   ],
+   "stub_calls": [],
+   "audit_log": [],
+   "frames": [],
+   "elapsed_s": 0.0
+  }
+ ]
+}

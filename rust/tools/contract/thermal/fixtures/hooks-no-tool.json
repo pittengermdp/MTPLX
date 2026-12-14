@@ -1,0 +1,108 @@
+{
+ "name": "hooks-no-tool",
+ "note": "",
+ "setup": {
+  "cli": false,
+  "files": {},
+  "sudo": "deny",
+  "env": {},
+  "hold_lock": false,
+  "marker": null,
+  "daemon": null
+ },
+ "calls": [
+  {
+   "fn": "install_max_lifecycle_hooks",
+   "args": {},
+   "result": {
+    "owner_token": "$TOKEN",
+    "sidecar": []
+   },
+   "stub_calls": [],
+   "audit_log": [],
+   "frames": [],
+   "elapsed_s": 0.0
+  },
+  {
+   "fn": "read_max_marker",
+   "args": {},
+   "result": {
+    "pid": "$SELF_PID",
+    "owner_token": "$TOKEN",
+    "started_at": "$STARTED",
+    "binary": null
+   },
+   "stub_calls": [],
+   "audit_log": [],
+   "frames": [],
+   "elapsed_s": 0.0
+  },
+  {
+   "fn": "lifecycle_cleanup",
+   "args": {},
+   "result": {
+    "ok": false,
+    "profile": "silent",
+    "set_result": {
+     "ok": false,
+     "profile": "silent",
+     "dry_run": false,
+     "detection": {
+      "available": false,
+      "selected": null,
+      "tools": [],
+      "instructions": "Run `mtplx max --install` to install ThermalForge automatically, or install TG Pro manually if you prefer. MTPLX will continue without fan control when --max is requested and no supported tool is present.",
+      "clock_anchor_enabled": false,
+      "clock_anchor_policy": "explicit experimental only; never used for product claims"
+     },
+     "attempts": [],
+     "message": "Run `mtplx max --install` to install ThermalForge automatically, or install TG Pro manually if you prefer. MTPLX will continue without fan control when --max is requested and no supported tool is present."
+    },
+    "after": {
+     "ok": false,
+     "min_rpm": null,
+     "max_rpm": null,
+     "fans": [],
+     "raw": {
+      "ok": false,
+      "detection": {
+       "available": false,
+       "selected": null,
+       "tools": [],
+       "instructions": "Run `mtplx max --install` to install ThermalForge automatically, or install TG Pro manually if you prefer. MTPLX will continue without fan control when --max is requested and no supported tool is present.",
+       "clock_anchor_enabled": false,
+       "clock_anchor_policy": "explicit experimental only; never used for product claims"
+      },
+      "status": null
+     }
+    },
+    "message": "fan restore was attempted but not verified"
+   },
+   "stub_calls": [],
+   "audit_log": [
+    {
+     "ts_utc": "$TS",
+     "caller": "thermal.restore_thermal_profile_verified",
+     "action": "auto",
+     "use_sudo": false,
+     "rc": null,
+     "rpm_before": null,
+     "rpm_after": null,
+     "temp_c": null,
+     "mode_after": null
+    }
+   ],
+   "frames": [],
+   "elapsed_s": 0.0
+  },
+  {
+   "fn": "marker_exists",
+   "args": {},
+   "result": true,
+   "stub_calls": [],
+   "audit_log": [],
+   "frames": [],
+   "elapsed_s": 0.0
+  }
+ ]
+}

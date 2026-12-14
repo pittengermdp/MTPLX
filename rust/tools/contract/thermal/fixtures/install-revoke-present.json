@@ -1,0 +1,72 @@
+{
+ "name": "install-revoke-present",
+ "note": "",
+ "setup": {
+  "cli": false,
+  "files": {
+   "sudo-rm.rc": "0"
+  },
+  "sudo": "deny",
+  "env": {
+   "PATH": "$T/bin:$T/tools:$T/sysbin",
+   "TMPDIR": "$T/tmp",
+   "USER": "tester"
+  },
+  "hold_lock": false,
+  "marker": null,
+  "daemon": null
+ },
+ "calls": [
+  {
+   "fn": "install_prepare",
+   "args": {
+    "sudoers_present": true
+   },
+   "result": {
+    "isolated": true
+   },
+   "stub_calls": [],
+   "audit_log": [],
+   "frames": [],
+   "elapsed_s": 0.0
+  },
+  {
+   "fn": "remove_passwordless_sudoers_rule",
+   "args": {
+    "streaming": true
+   },
+   "result": {
+    "ok": true,
+    "message": "removed $T/sudoers.d/mtplx-thermalforge",
+    "result": {
+     "command": [
+      "sudo",
+      "rm",
+      "-f",
+      "$T/sudoers.d/mtplx-thermalforge"
+     ],
+     "returncode": 0,
+     "ok": true
+    }
+   },
+   "stub_calls": [
+    "sudo rm -f $T/sudoers.d/mtplx-thermalforge"
+   ],
+   "audit_log": [],
+   "frames": [],
+   "elapsed_s": 0.01
+  },
+  {
+   "fn": "install_tree",
+   "args": {},
+   "result": [
+    "$T/home/.mtplx/bin/stub-state-dir",
+    "$T/sudoers.d/mtplx-thermalforge"
+   ],
+   "stub_calls": [],
+   "audit_log": [],
+   "frames": [],
+   "elapsed_s": 0.0
+  }
+ ]
+}

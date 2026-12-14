@@ -1,0 +1,83 @@
+{
+ "name": "journal-corrupt",
+ "options": {
+  "mode": "off",
+  "backup_text": "{not json"
+ },
+ "hw": {
+  "telemetry": {
+   "die_temp_c": 70.0,
+   "fan_rpm": 2000,
+   "fan_count": 2,
+   "fan_min_rpm": 1350,
+   "fan_max_rpm": 5349,
+   "fan_mode": "auto",
+   "temp_sensor": "Tp01",
+   "source": "fake",
+   "gpu_temp_avg_c": 65.25,
+   "gpu_power_w": null,
+   "soc_hotspot_temp_c": null,
+   "soc_hotspot_sensor": null,
+   "tcmb_c": null,
+   "package_w": null
+  },
+  "pressure": "nominal",
+  "freq": 1200,
+  "gpu_w": 21.456,
+  "pkg_w": 35.0,
+  "cltm": [
+   0.0,
+   null
+  ],
+  "fan_ok": true,
+  "auto_ok": true,
+  "sampler": {
+   "freq": 1300,
+   "ratio": 0.42,
+   "cltm": [
+    null,
+    null
+   ]
+  },
+  "pmset": {
+   "cap": true,
+   "custom_ok": true,
+   "ac": 0,
+   "battery": 1,
+   "write_ok": true,
+   "battery_write_ok": true,
+   "source": "ac",
+   "iokit": [
+    0,
+    1
+   ]
+  }
+ },
+ "steps": [
+  {
+   "op": "journal"
+  }
+ ],
+ "results": [
+  {
+   "op": "init",
+   "result": null,
+   "fans": [],
+   "pmset": [],
+   "logs": [],
+   "restores": [],
+   "pacing": 0.0
+  },
+  {
+   "op": "journal",
+   "result": null,
+   "fans": [],
+   "pmset": [],
+   "logs": [],
+   "restores": [],
+   "pacing": 0.0
+  }
+ ],
+ "audit": [],
+ "python_head": "6d45f9cd97dad94e3de3490b358cc901fe2103ed"
+}

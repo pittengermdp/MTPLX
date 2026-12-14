@@ -1,0 +1,474 @@
+{
+ "name": "pacing-ladder",
+ "options": {
+  "mode": "max",
+  "pacing": {
+   "enabled": true,
+   "target_temp_c": 82.0,
+   "target_gpu_w": 40.0,
+   "max_ms": 18.0
+  },
+  "chassis_class": "macbook_pro",
+  "fan_controller_available": true
+ },
+ "hw": {
+  "telemetry": {
+   "die_temp_c": 70.0,
+   "fan_rpm": 5200,
+   "fan_count": 2,
+   "fan_min_rpm": 1350,
+   "fan_max_rpm": 5349,
+   "fan_mode": "manual",
+   "temp_sensor": "Tp01",
+   "source": "fake",
+   "gpu_temp_avg_c": 65.25,
+   "gpu_power_w": null,
+   "soc_hotspot_temp_c": null,
+   "soc_hotspot_sensor": null,
+   "tcmb_c": null,
+   "package_w": null
+  },
+  "pressure": "nominal",
+  "freq": 1200,
+  "gpu_w": 21.456,
+  "pkg_w": 35.0,
+  "cltm": [
+   0.0,
+   null
+  ],
+  "fan_ok": true,
+  "auto_ok": true,
+  "sampler": {
+   "freq": 1300,
+   "ratio": 0.42,
+   "cltm": [
+    null,
+    null
+   ]
+  },
+  "pmset": {
+   "cap": true,
+   "custom_ok": true,
+   "ac": 0,
+   "battery": 1,
+   "write_ok": true,
+   "battery_write_ok": true,
+   "source": "ac",
+   "iokit": [
+    0,
+    1
+   ]
+  }
+ },
+ "steps": [
+  {
+   "op": "start"
+  },
+  {
+   "op": "evaluate",
+   "temp": 84.0
+  },
+  {
+   "op": "evaluate",
+   "temp": 95.0
+  },
+  {
+   "op": "evaluate",
+   "temp": 95.0
+  },
+  {
+   "op": "evaluate",
+   "temp": 89.0
+  },
+  {
+   "op": "evaluate",
+   "temp": 86.0
+  },
+  {
+   "op": "evaluate",
+   "temp": 84.0
+  },
+  {
+   "op": "evaluate",
+   "temp": 82.0,
+   "pressure": "moderate"
+  },
+  {
+   "op": "evaluate",
+   "temp": 79.0,
+   "pressure": "heavy"
+  },
+  {
+   "op": "evaluate",
+   "temp": 70.0,
+   "pressure": "nominal",
+   "power": 60.0
+  },
+  {
+   "op": "evaluate",
+   "temp": 70.0,
+   "power": 20.0
+  },
+  {
+   "op": "evaluate",
+   "temp": 60.0,
+   "power": 10.0
+  },
+  {
+   "op": "pace",
+   "ms": 7.5
+  },
+  {
+   "op": "evaluate",
+   "temp": 95.0
+  },
+  {
+   "op": "pace",
+   "ms": 0.0
+  },
+  {
+   "op": "evaluate",
+   "temp": 95.0
+  },
+  {
+   "op": "pace",
+   "ms": 999.0
+  },
+  {
+   "op": "pace",
+   "ms": -1.0
+  },
+  {
+   "op": "health",
+   "refresh": false
+  },
+  {
+   "op": "stop"
+  }
+ ],
+ "results": [
+  {
+   "op": "init",
+   "result": null,
+   "fans": [],
+   "pmset": [],
+   "logs": [],
+   "restores": [],
+   "pacing": 0.0
+  },
+  {
+   "op": "start",
+   "result": true,
+   "fans": [
+    "max"
+   ],
+   "pmset": [
+    [
+     "/usr/bin/pmset",
+     "-g",
+     "cap"
+    ],
+    [
+     "/usr/bin/pmset",
+     "-g",
+     "custom"
+    ],
+    [
+     "sudo",
+     "-n",
+     "/usr/bin/pmset",
+     "-c",
+     "powermode",
+     "2"
+    ]
+   ],
+   "logs": [
+    "[overdrive] thermal guard transition off -> active (ema=70.0 C, raw=70.0 C, pressure=nominal, active_tier=max)",
+    "[overdrive] AC High Power Mode enabled (saved prior powermode=0)",
+    "[overdrive] started mode=max chassis=macbook_pro ladder=None/None/None MHz"
+   ],
+   "restores": [],
+   "pacing": 0.0
+  },
+  {
+   "op": "evaluate",
+   "result": "active",
+   "fans": [],
+   "pmset": [],
+   "logs": [],
+   "restores": [],
+   "pacing": 0.0
+  },
+  {
+   "op": "evaluate",
+   "result": "active",
+   "fans": [],
+   "pmset": [],
+   "logs": [],
+   "restores": [],
+   "pacing": 0.0
+  },
+  {
+   "op": "evaluate",
+   "result": "active",
+   "fans": [],
+   "pmset": [],
+   "logs": [],
+   "restores": [],
+   "pacing": 2.0
+  },
+  {
+   "op": "evaluate",
+   "result": "active",
+   "fans": [],
+   "pmset": [],
+   "logs": [],
+   "restores": [],
+   "pacing": 6.0
+  },
+  {
+   "op": "evaluate",
+   "result": "active",
+   "fans": [],
+   "pmset": [],
+   "logs": [],
+   "restores": [],
+   "pacing": 6.0
+  },
+  {
+   "op": "evaluate",
+   "result": "active",
+   "fans": [],
+   "pmset": [],
+   "logs": [],
+   "restores": [],
+   "pacing": 6.0
+  },
+  {
+   "op": "evaluate",
+   "result": "cltm_clamped",
+   "fans": [],
+   "pmset": [],
+   "logs": [
+    "[overdrive] thermal guard transition active -> cltm_clamped (ema=84.4 C, raw=82.0 C, pressure=moderate, active_tier=max)"
+   ],
+   "restores": [],
+   "pacing": 6.0
+  },
+  {
+   "op": "evaluate",
+   "result": "cltm_clamped",
+   "fans": [],
+   "pmset": [],
+   "logs": [],
+   "restores": [],
+   "pacing": 6.0
+  },
+  {
+   "op": "evaluate",
+   "result": "active",
+   "fans": [],
+   "pmset": [],
+   "logs": [
+    "[overdrive] thermal guard transition cltm_clamped -> active (ema=78.9 C, raw=70.0 C, pressure=nominal, active_tier=max)"
+   ],
+   "restores": [],
+   "pacing": 18.0
+  },
+  {
+   "op": "evaluate",
+   "result": "active",
+   "fans": [],
+   "pmset": [],
+   "logs": [],
+   "restores": [],
+   "pacing": 0.0
+  },
+  {
+   "op": "evaluate",
+   "result": "active",
+   "fans": [],
+   "pmset": [],
+   "logs": [],
+   "restores": [],
+   "pacing": 0.0
+  },
+  {
+   "op": "pace",
+   "result": [
+    7.5,
+    7.5
+   ],
+   "fans": [],
+   "pmset": [],
+   "logs": [],
+   "restores": [],
+   "pacing": 7.5
+  },
+  {
+   "op": "evaluate",
+   "result": "active",
+   "fans": [],
+   "pmset": [],
+   "logs": [],
+   "restores": [],
+   "pacing": 7.5
+  },
+  {
+   "op": "pace",
+   "result": [
+    0.0,
+    0.0
+   ],
+   "fans": [],
+   "pmset": [],
+   "logs": [],
+   "restores": [],
+   "pacing": 0.0
+  },
+  {
+   "op": "evaluate",
+   "result": "active",
+   "fans": [],
+   "pmset": [],
+   "logs": [],
+   "restores": [],
+   "pacing": 2.0
+  },
+  {
+   "op": "pace",
+   "result": [
+    250.0,
+    250.0
+   ],
+   "fans": [],
+   "pmset": [],
+   "logs": [],
+   "restores": [],
+   "pacing": 250.0
+  },
+  {
+   "op": "pace",
+   "result": [
+    0.0,
+    0.0
+   ],
+   "fans": [],
+   "pmset": [],
+   "logs": [],
+   "restores": [],
+   "pacing": 0.0
+  },
+  {
+   "op": "health",
+   "result": {
+    "mode": "max",
+    "active_tier": "max",
+    "gpu_freq_mhz": 1200,
+    "max_freq_mhz": null,
+    "mid_freq_mhz": null,
+    "floor_freq_mhz": null,
+    "cltm_floor_freq_mhz": null,
+    "min_freq_mhz": null,
+    "die_temp_c": 95.0,
+    "die_temp_ema_c": 83.4,
+    "gpu_temp_avg_c": 65.2,
+    "gpu_die_c": 65.2,
+    "soc_hotspot_temp_c": null,
+    "soc_hotspot_sensor": null,
+    "tcmb_c": null,
+    "temp_sensor": "Tp01",
+    "gpu_active_residency_pct": null,
+    "gpu_power_w": 10.0,
+    "gpu_w": 10.0,
+    "package_w": 35.0,
+    "gpu_cltm_clamped_pct": 0.0,
+    "gpu_cltm_pstate": null,
+    "fan_rpm": 5200,
+    "fan_max_rpm": 5349,
+    "fan_mode": "manual",
+    "fans_pinned_max": true,
+    "last_fan_reassert_age_s": 0.0,
+    "thermal_guard_state": "active",
+    "guard_level": "nominal",
+    "guard_status_label": "Active",
+    "emergency_cause": null,
+    "recovery_countdown_s": null,
+    "thermal_pressure": "nominal",
+    "live_powermode": 2,
+    "live_ac_powermode": 2,
+    "live_battery_powermode": 1,
+    "power_source": null,
+    "high_power_mode_supported": true,
+    "powermode_paused_by_guard": false,
+    "thermal_throttling_source": "none",
+    "high_power_mode_active": true,
+    "clock_control": "read_only_os_managed",
+    "control_mode": "thermal_headroom",
+    "chassis_class": "macbook_pro",
+    "supported": true,
+    "reason": null,
+    "last_transition": {
+     "from": "cltm_clamped",
+     "to": "active",
+     "at": 1000.0,
+     "raw_temp_c": 70.0,
+     "ema_temp_c": 78.95,
+     "cause": "apple_cltm_cleared",
+     "fans_pinned_max": true,
+     "thermal_pressure": "nominal"
+    },
+    "transition_count": 3,
+    "pacing_enabled": true,
+    "pacing_delay_ms": 0.0,
+    "pacing_engaged_count": 10
+   },
+   "fans": [],
+   "pmset": [],
+   "logs": [],
+   "restores": [],
+   "pacing": 0.0
+  },
+  {
+   "op": "stop",
+   "result": null,
+   "fans": [
+    "auto"
+   ],
+   "pmset": [
+    [
+     "sudo",
+     "-n",
+     "/usr/bin/pmset",
+     "-c",
+     "powermode",
+     "0"
+    ]
+   ],
+   "logs": [
+    "[overdrive] restored AC powermode=0"
+   ],
+   "restores": [
+    "stop"
+   ],
+   "pacing": 0.0
+  }
+ ],
+ "audit": [
+  {
+   "caller": "overdrive.power_mode",
+   "action": "pmset_ac_powermode:2",
+   "use_sudo": true,
+   "rc": 0,
+   "mode_after": "powermode_2"
+  },
+  {
+   "caller": "overdrive.power_mode",
+   "action": "pmset_ac_powermode:0",
+   "use_sudo": true,
+   "rc": 0,
+   "mode_after": "powermode_0"
+  }
+ ],
+ "python_head": "6d45f9cd97dad94e3de3490b358cc901fe2103ed"
+}

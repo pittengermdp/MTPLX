@@ -1,8 +1,16 @@
 //! The max-session marker: the port of `mtplx/thermal.py`'s
 //! `_atomic_write_marker_unlocked`, `reload_handoff_remaining_s`,
 //! `has_active_overdrive_fan_owner`, `has_active_reload_handoff`,
-//! `_max_marker_lock`, `_write_max_marker`, `_read_max_marker`,
+//! `set_overdrive_fan_owner`, `clear_overdrive_fan_owner`,
+//! `arm_max_reload_handoff`, `clear_max_reload_handoff`, `_max_marker_lock`,
+//! `_max_marker_owned_by`, `_write_max_marker`, `_read_max_marker`,
 //! `_clear_max_marker` and `check_and_recover_stale_max`.
+//!
+//! The marker also carries two leases besides the max owner: an overdrive
+//! governor's fan lease (`overdrive_owner_*`), which stops a max session's
+//! re-assert loop from doubling the governor's own writes, and a reload
+//! handoff (`reload_handoff`), which keeps the fans pinned through a reload
+//! that pins them again at once.
 //!
 //! When MTPLX pins the fans at Max it writes `~/.mtplx/max-active.json`
 //! (pid, owner token, start time, binary). If that process dies, the next
@@ -24,6 +32,16 @@ use crate::{Thermal, py_str, py_truthy};
 
 /// The next modes a reload handoff keeps the fans pinned for.
 const HOLD_HANDOFF_MODES: [&str; 3] = ["max", "overdrive", "performance"];
+
+/// How long an overdrive governor's fan lease lasts unless renewed.
+pub const DEFAULT_OVERDRIVE_FAN_LEASE_TTL_S: f64 = 150.0;
+
+/// A reload handoff's grace when the caller names none.
+pub const DEFAULT_RELOAD_HANDOFF_GRACE_S: f64 = 15.0;
+
+/// The longest grace a reload handoff gets, so a reload that crashes still
+/// gives the fans back soon after.
+pub const MAX_RELOAD_HANDOFF_GRACE_S: f64 = 60.0;
 
 /// Whether `pid` names a live process this user may signal: `kill(pid, 0)`.
 /// Any error, `EPERM` included (a reused pid owned by another user), means
@@ -96,14 +114,14 @@ pub fn has_active_overdrive_fan_owner(marker: &Value, now: f64) -> bool {
 }
 
 /// Seconds since the Unix epoch, as Python's `time.time()`.
-fn unix_now() -> f64 {
+pub(crate) fn unix_now() -> f64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0.0, |elapsed| elapsed.as_secs_f64())
 }
 
 /// `count` random bytes from `/dev/urandom`, as lowercase hex.
-fn random_hex(count: usize) -> Option<String> {
+pub(crate) fn random_hex(count: usize) -> Option<String> {
     let mut bytes = vec![0_u8; count];
     File::open("/dev/urandom")
         .and_then(|mut source| source.read_exact(&mut bytes))
@@ -128,10 +146,10 @@ fn lock_path(marker: &Path) -> PathBuf {
 /// The marker lock, held until dropped. A lock that cannot be opened or
 /// taken is skipped: the marker is crash safety, not a reason to refuse to
 /// run.
-struct MarkerLock(Option<File>);
+pub(crate) struct MarkerLock(Option<File>);
 
 impl MarkerLock {
-    fn take(marker: &Path) -> Self {
+    pub(crate) fn take(marker: &Path) -> Self {
         let path = lock_path(marker);
         let file = path
             .parent()
@@ -153,7 +171,7 @@ impl Drop for MarkerLock {
 
 /// Write `payload` to `target` through a temporary file in the same
 /// directory and a rename, so a reader never sees half a marker.
-fn atomic_write(target: &Path, payload: &Value) -> Option<()> {
+pub(crate) fn atomic_write(target: &Path, payload: &Value) -> Option<()> {
     let parent = target.parent()?;
     fs::create_dir_all(parent).ok()?;
     let name = target.file_name()?.to_string_lossy();
@@ -177,11 +195,223 @@ fn atomic_write(target: &Path, payload: &Value) -> Option<()> {
 
 /// The marker's JSON object, or `None` when it is missing, unreadable, not
 /// JSON or not an object.
-fn read_unlocked(marker: &Path) -> Option<Value> {
+pub(crate) fn read_unlocked(marker: &Path) -> Option<Value> {
     let text = fs::read_to_string(marker).ok()?;
     serde_json::from_str::<Value>(&text)
         .ok()
         .filter(Value::is_object)
+}
+
+/// Python's `int(x)` of a marker's pid field for the comparison
+/// `clear_overdrive_fan_owner` makes: an integer, a float truncated toward
+/// zero, or a string of an integer; `None` where Python raises (a
+/// non-numeric string, a container, `null`).
+fn py_int(value: &Value) -> Option<i64> {
+    match value {
+        Value::Number(number) => number.as_i64().or_else(|| {
+            number
+                .as_f64()
+                .filter(|raw| raw.is_finite())
+                .map(crate::audit::trunc_i64)
+        }),
+        Value::Bool(flag) => Some(i64::from(*flag)),
+        Value::String(text) => text.trim().parse().ok(),
+        _ => None,
+    }
+}
+
+/// Removes `key`, keeping the other keys in order (Python's `dict.pop`).
+fn pop(map: &mut Map<String, Value>, key: &str) {
+    map.shift_remove(key);
+}
+
+/// Python's `set_overdrive_fan_owner`: record `owner_pid` as the overdrive
+/// governor holding the fans until `now + ttl` (a ttl that is not a finite
+/// positive number gets the default). Whether the marker was written.
+#[must_use]
+pub fn set_overdrive_fan_owner(
+    marker: &Path,
+    owner_pid: u32,
+    owner_token: Option<&str>,
+    ttl_seconds: f64,
+    now: f64,
+) -> bool {
+    let ttl = if ttl_seconds.is_finite() && ttl_seconds > 0.0 {
+        ttl_seconds
+    } else {
+        DEFAULT_OVERDRIVE_FAN_LEASE_TTL_S
+    };
+    let _lock = MarkerLock::take(marker);
+    let mut existing = match read_unlocked(marker) {
+        Some(Value::Object(map)) => map,
+        _ => Map::new(),
+    };
+    existing.insert("overdrive_owner_pid".to_owned(), json!(owner_pid));
+    existing.insert("overdrive_owner_expires_at".to_owned(), json!(now + ttl));
+    match owner_token {
+        Some(token) => {
+            existing.insert("overdrive_owner_token".to_owned(), json!(token));
+        }
+        None => pop(&mut existing, "overdrive_owner_token"),
+    }
+    atomic_write(marker, &Value::Object(existing)).is_some()
+}
+
+/// Python's `clear_overdrive_fan_owner`: drop the overdrive lease when
+/// `owner_pid` (and `owner_token`, when given) hold it; the marker goes
+/// when nothing else is left in it. Whether a lease was cleared.
+#[must_use]
+pub fn clear_overdrive_fan_owner(marker: &Path, owner_pid: u32, owner_token: Option<&str>) -> bool {
+    let _lock = MarkerLock::take(marker);
+    if !marker.exists() {
+        return false;
+    }
+    let Some(Value::Object(existing)) = read_unlocked(marker) else {
+        return false;
+    };
+    let current = match existing.get("overdrive_owner_pid") {
+        None | Some(Value::Null | Value::Bool(_)) => return false,
+        Some(value) => value,
+    };
+    if py_int(current) != Some(i64::from(owner_pid)) {
+        return false;
+    }
+    if let Some(token) = owner_token
+        && existing.get("overdrive_owner_token") != Some(&json!(token))
+    {
+        return false;
+    }
+    let mut updated = existing;
+    for key in [
+        "overdrive_owner_pid",
+        "overdrive_owner_token",
+        "overdrive_owner_expires_at",
+    ] {
+        pop(&mut updated, key);
+    }
+    if updated.is_empty() {
+        let _ = fs::remove_file(marker);
+        true
+    } else {
+        atomic_write(marker, &Value::Object(updated)).is_some()
+    }
+}
+
+/// [`has_active_overdrive_fan_owner`] for the marker file at `marker`
+/// (false when it is missing or not a JSON object).
+#[must_use]
+pub fn has_active_overdrive_fan_owner_at(marker: &Path, now: f64) -> bool {
+    read_unlocked(marker).is_some_and(|loaded| has_active_overdrive_fan_owner(&loaded, now))
+}
+
+/// [`reload_handoff_remaining_s`] for the marker file at `marker`.
+#[must_use]
+pub fn reload_handoff_remaining_at(marker: &Path, now: f64) -> f64 {
+    read_unlocked(marker).map_or(0.0, |loaded| reload_handoff_remaining_s(&loaded, now))
+}
+
+/// Python's `arm_max_reload_handoff`: record in the marker that a reload is
+/// about to pin the fans again as `next_mode`, so nothing gives them back
+/// to Apple's curve for the next `grace_seconds` (at most
+/// [`MAX_RELOAD_HANDOFF_GRACE_S`]). An empty token gets a random one.
+///
+/// # Errors
+///
+/// Python's `ValueError` message when `next_mode` does not hold max or the
+/// grace is not a finite positive number.
+pub fn arm_max_reload_handoff(
+    marker: &Path,
+    next_mode: &str,
+    grace_seconds: f64,
+    handoff_token: Option<&str>,
+    now: f64,
+) -> Result<Value, String> {
+    let normalized = next_mode.trim().to_lowercase();
+    if !HOLD_HANDOFF_MODES.contains(&normalized.as_str()) {
+        return Err(format!(
+            "reload handoff next_mode must be one of ['max', 'overdrive', 'performance'], got {}",
+            crate::py_repr(&json!(next_mode))
+        ));
+    }
+    if !grace_seconds.is_finite() || grace_seconds <= 0.0 {
+        return Err("grace_seconds must be a finite positive number".to_owned());
+    }
+    let grace = grace_seconds.min(MAX_RELOAD_HANDOFF_GRACE_S);
+    let token = match handoff_token.filter(|token| !token.is_empty()) {
+        Some(token) => token.trim().to_owned(),
+        None => random_hex(16).unwrap_or_default(),
+    };
+    let expires_at = now + grace;
+    let handoff = json!({
+        "token": token,
+        "next_mode": normalized,
+        "armed_at": now,
+        "expires_at": expires_at,
+        "armed_by_pid": std::process::id(),
+    });
+    {
+        let _lock = MarkerLock::take(marker);
+        let mut existing = match read_unlocked(marker) {
+            Some(Value::Object(map)) => map,
+            _ => Map::new(),
+        };
+        existing.insert("reload_handoff".to_owned(), handoff);
+        if atomic_write(marker, &Value::Object(existing)).is_none() {
+            return Err(format!("could not write {}", marker.display()));
+        }
+    }
+    Ok(json!({
+        "ok": true,
+        "token": token,
+        "next_mode": normalized,
+        "armed_at": now,
+        "expires_at": expires_at,
+        "grace_seconds": grace,
+        "marker_path": marker.to_string_lossy(),
+    }))
+}
+
+/// Python's `clear_max_reload_handoff`: remove the marker's reload handoff
+/// (only the one armed with `handoff_token`, when given); the marker goes
+/// when nothing else is left in it. Whether a handoff was removed.
+#[must_use]
+pub fn clear_max_reload_handoff(marker: &Path, handoff_token: Option<&str>) -> bool {
+    let _lock = MarkerLock::take(marker);
+    if !marker.exists() {
+        return false;
+    }
+    let Some(Value::Object(existing)) = read_unlocked(marker) else {
+        return false;
+    };
+    let Some(Value::Object(handoff)) = existing.get("reload_handoff") else {
+        return false;
+    };
+    if let Some(token) = handoff_token
+        && handoff.get("token") != Some(&json!(token))
+    {
+        return false;
+    }
+    let mut updated = existing;
+    pop(&mut updated, "reload_handoff");
+    if updated.is_empty() {
+        fs::remove_file(marker).is_ok()
+    } else {
+        atomic_write(marker, &Value::Object(updated)).is_some()
+    }
+}
+
+/// Python's `_max_marker_owned_by`: true for a caller without a token (a
+/// legacy sidecar), else whether the marker at `marker` still carries that
+/// owner token. Call it under the marker lock.
+#[must_use]
+pub fn max_marker_owned_by(marker: Option<&Path>, owner_token: Option<&str>) -> bool {
+    let Some(token) = owner_token.filter(|token| !token.is_empty()) else {
+        return true;
+    };
+    let Some(marker) = marker else {
+        return false;
+    };
+    read_unlocked(marker).is_some_and(|loaded| loaded.get("owner_token") == Some(&json!(token)))
 }
 
 impl Thermal {

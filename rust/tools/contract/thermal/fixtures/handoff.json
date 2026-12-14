@@ -1,0 +1,290 @@
+{
+ "name": "handoff",
+ "note": "",
+ "setup": {
+  "cli": true,
+  "files": {
+   "status.json": {
+    "fans": [
+     {
+      "actual_rpm": 2315,
+      "index": 0,
+      "max_rpm": 5349,
+      "min_rpm": 1350,
+      "mode": "auto",
+      "target_rpm": 2317
+     },
+     {
+      "actual_rpm": 2290,
+      "index": 1,
+      "max_rpm": 5349,
+      "min_rpm": 1350,
+      "mode": "auto",
+      "target_rpm": 2317
+     }
+    ],
+    "temperatures": {
+     "TCMb": 71,
+     "TCMz": 74.5,
+     "Tp01": 80,
+     "TG0p": 66
+    }
+   }
+  },
+  "sudo": "deny",
+  "env": {},
+  "hold_lock": false,
+  "marker": null,
+  "daemon": null
+ },
+ "calls": [
+  {
+   "fn": "arm_max_reload_handoff",
+   "args": {
+    "next_mode": "Overdrive ",
+    "grace_seconds": 120.0,
+    "handoff_token": "t1",
+    "now": 1000.0
+   },
+   "result": {
+    "ok": true,
+    "token": "t1",
+    "next_mode": "overdrive",
+    "armed_at": 1000.0,
+    "expires_at": 1060.0,
+    "grace_seconds": 60.0,
+    "marker_path": "$T/home/.mtplx/max-active.json"
+   },
+   "stub_calls": [],
+   "audit_log": [],
+   "frames": [],
+   "elapsed_s": 0.0
+  },
+  {
+   "fn": "marker_raw",
+   "args": {},
+   "result": {
+    "reload_handoff": {
+     "token": "t1",
+     "next_mode": "overdrive",
+     "armed_at": 1000.0,
+     "expires_at": 1060.0,
+     "armed_by_pid": "$SELF_PID"
+    }
+   },
+   "stub_calls": [],
+   "audit_log": [],
+   "frames": [],
+   "elapsed_s": 0.0
+  },
+  {
+   "fn": "reload_handoff_remaining_s",
+   "args": {
+    "now": 1030.0
+   },
+   "result": 30.0,
+   "stub_calls": [],
+   "audit_log": [],
+   "frames": [],
+   "elapsed_s": 0.0
+  },
+  {
+   "fn": "has_active_reload_handoff",
+   "args": {
+    "now": 1030.0
+   },
+   "result": true,
+   "stub_calls": [],
+   "audit_log": [],
+   "frames": [],
+   "elapsed_s": 0.0
+  },
+  {
+   "fn": "has_active_reload_handoff",
+   "args": {
+    "now": 1061.0
+   },
+   "result": false,
+   "stub_calls": [],
+   "audit_log": [],
+   "frames": [],
+   "elapsed_s": 0.0
+  },
+  {
+   "fn": "clear_max_reload_handoff",
+   "args": {
+    "handoff_token": "wrong"
+   },
+   "result": false,
+   "stub_calls": [],
+   "audit_log": [],
+   "frames": [],
+   "elapsed_s": 0.0
+  },
+  {
+   "fn": "clear_max_reload_handoff",
+   "args": {
+    "handoff_token": "t1"
+   },
+   "result": true,
+   "stub_calls": [],
+   "audit_log": [],
+   "frames": [],
+   "elapsed_s": 0.0
+  },
+  {
+   "fn": "marker_exists",
+   "args": {},
+   "result": false,
+   "stub_calls": [],
+   "audit_log": [],
+   "frames": [],
+   "elapsed_s": 0.0
+  },
+  {
+   "fn": "clear_max_reload_handoff",
+   "args": {},
+   "result": false,
+   "stub_calls": [],
+   "audit_log": [],
+   "frames": [],
+   "elapsed_s": 0.0
+  },
+  {
+   "fn": "arm_max_reload_handoff",
+   "args": {
+    "next_mode": "default",
+    "now": 1000.0
+   },
+   "result": {
+    "error": "reload handoff next_mode must be one of ['max', 'overdrive', 'performance'], got 'default'"
+   },
+   "stub_calls": [],
+   "audit_log": [],
+   "frames": [],
+   "elapsed_s": 0.0
+  },
+  {
+   "fn": "arm_max_reload_handoff",
+   "args": {
+    "next_mode": "",
+    "now": 1000.0
+   },
+   "result": {
+    "error": "reload handoff next_mode must be one of ['max', 'overdrive', 'performance'], got ''"
+   },
+   "stub_calls": [],
+   "audit_log": [],
+   "frames": [],
+   "elapsed_s": 0.0
+  },
+  {
+   "fn": "arm_max_reload_handoff",
+   "args": {
+    "next_mode": "max",
+    "grace_seconds": 0.0,
+    "now": 1000.0
+   },
+   "result": {
+    "error": "grace_seconds must be a finite positive number"
+   },
+   "stub_calls": [],
+   "audit_log": [],
+   "frames": [],
+   "elapsed_s": 0.0
+  },
+  {
+   "fn": "arm_max_reload_handoff",
+   "args": {
+    "next_mode": "max",
+    "grace_seconds": -5.0,
+    "now": 1000.0
+   },
+   "result": {
+    "error": "grace_seconds must be a finite positive number"
+   },
+   "stub_calls": [],
+   "audit_log": [],
+   "frames": [],
+   "elapsed_s": 0.0
+  },
+  {
+   "fn": "arm_max_reload_handoff",
+   "args": {
+    "next_mode": "performance",
+    "grace_seconds": 5.0,
+    "handoff_token": "  t2  ",
+    "now": 2000.0
+   },
+   "result": {
+    "ok": true,
+    "token": "t2",
+    "next_mode": "performance",
+    "armed_at": 2000.0,
+    "expires_at": 2005.0,
+    "grace_seconds": 5.0,
+    "marker_path": "$T/home/.mtplx/max-active.json"
+   },
+   "stub_calls": [],
+   "audit_log": [],
+   "frames": [],
+   "elapsed_s": 0.0
+  },
+  {
+   "fn": "arm_max_reload_handoff",
+   "args": {
+    "next_mode": "MAX",
+    "handoff_token": "",
+    "now": 3000.0
+   },
+   "result": {
+    "ok": true,
+    "token": "$RANDOM",
+    "next_mode": "max",
+    "armed_at": 3000.0,
+    "expires_at": 3015.0,
+    "grace_seconds": 15.0,
+    "marker_path": "$T/home/.mtplx/max-active.json"
+   },
+   "stub_calls": [],
+   "audit_log": [],
+   "frames": [],
+   "elapsed_s": 0.0
+  },
+  {
+   "fn": "marker_raw",
+   "args": {},
+   "result": {
+    "reload_handoff": {
+     "token": "$RANDOM",
+     "next_mode": "max",
+     "armed_at": 3000.0,
+     "expires_at": 3015.0,
+     "armed_by_pid": "$SELF_PID"
+    }
+   },
+   "stub_calls": [],
+   "audit_log": [],
+   "frames": [],
+   "elapsed_s": 0.0
+  },
+  {
+   "fn": "clear_max_reload_handoff",
+   "args": {},
+   "result": true,
+   "stub_calls": [],
+   "audit_log": [],
+   "frames": [],
+   "elapsed_s": 0.0
+  },
+  {
+   "fn": "marker_exists",
+   "args": {},
+   "result": false,
+   "stub_calls": [],
+   "audit_log": [],
+   "frames": [],
+   "elapsed_s": 0.0
+  }
+ ]
+}

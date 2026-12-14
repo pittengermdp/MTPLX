@@ -1,0 +1,386 @@
+{
+ "name": "route-no-tool",
+ "note": "",
+ "setup": {
+  "cli": false,
+  "files": {},
+  "sudo": "deny",
+  "env": {},
+  "hold_lock": false,
+  "marker": null,
+  "daemon": null
+ },
+ "calls": [
+  {
+   "fn": "smart_new",
+   "args": {
+    "restore_delay_s": 0.0
+   },
+   "result": {
+    "active": false,
+    "active_count": 0,
+    "active_requests": [],
+    "requested_level": 0,
+    "current_level": 0,
+    "current_target_rpm": null,
+    "profile_kind": "laptop",
+    "active_temp_c": null,
+    "commanded_max": false,
+    "target_verified": false,
+    "actual_ramp_verified": false,
+    "ramp_latency_s": null,
+    "actual_ramp_latency_s": null,
+    "ramp_attempts": 0,
+    "last_transition_at": null,
+    "last_error": null,
+    "last_result": null,
+    "restore_verified": true,
+    "restore_failures": 0,
+    "stale_leases_reconciled": 0,
+    "soak_release_temp_c": 75.0,
+    "soak_hold_cap_s": 180.0,
+    "soak_holding": false,
+    "soak_holds": 0,
+    "soak_last_temp_c": null,
+    "soak_last_sensor": null,
+    "soak_release_reason": null
+   },
+   "stub_calls": [],
+   "audit_log": [],
+   "frames": [],
+   "elapsed_s": 0.0
+  },
+  {
+   "fn": "route_new",
+   "args": {},
+   "result": "default",
+   "stub_calls": [],
+   "audit_log": [],
+   "frames": [],
+   "elapsed_s": 0.01
+  },
+  {
+   "fn": "route_run",
+   "args": {
+    "steps": [
+     {
+      "op": "fan_mode",
+      "body": {
+       "mode": "smart"
+      }
+     },
+     {
+      "op": "mode"
+     },
+     {
+      "op": "fenced"
+     },
+     {
+      "op": "boost"
+     },
+     {
+      "op": "fan_mode",
+      "body": {
+       "mode": "max"
+      }
+     },
+     {
+      "op": "mode"
+     },
+     {
+      "op": "fenced"
+     },
+     {
+      "op": "boost"
+     },
+     {
+      "op": "fan_mode",
+      "body": {
+       "mode": "default"
+      }
+     },
+     {
+      "op": "mode"
+     },
+     {
+      "op": "fenced"
+     },
+     {
+      "op": "boost"
+     }
+    ]
+   },
+   "result": [
+    {
+     "verified": true,
+     "current_mode": "smart",
+     "result": {
+      "ok": true,
+      "profile": "smart",
+      "message": "smart fan mode enabled",
+      "smart": {
+       "active": false,
+       "active_count": 0,
+       "active_requests": [],
+       "requested_level": 0,
+       "current_level": 0,
+       "current_target_rpm": null,
+       "profile_kind": "laptop",
+       "active_temp_c": null,
+       "commanded_max": false,
+       "target_verified": false,
+       "actual_ramp_verified": false,
+       "ramp_latency_s": null,
+       "actual_ramp_latency_s": null,
+       "ramp_attempts": 0,
+       "last_transition_at": null,
+       "last_error": null,
+       "last_result": null,
+       "restore_verified": true,
+       "restore_failures": 0,
+       "stale_leases_reconciled": 0,
+       "soak_release_temp_c": 75.0,
+       "soak_hold_cap_s": 180.0,
+       "soak_holding": false,
+       "soak_holds": 0,
+       "soak_last_temp_c": null,
+       "soak_last_sensor": null,
+       "soak_release_reason": null
+      }
+     },
+     "smart": {
+      "active": false,
+      "active_count": 0,
+      "active_requests": [],
+      "requested_level": 0,
+      "current_level": 0,
+      "current_target_rpm": null,
+      "profile_kind": "laptop",
+      "active_temp_c": null,
+      "commanded_max": false,
+      "target_verified": false,
+      "actual_ramp_verified": false,
+      "ramp_latency_s": null,
+      "actual_ramp_latency_s": null,
+      "ramp_attempts": 0,
+      "last_transition_at": null,
+      "last_error": null,
+      "last_result": null,
+      "restore_verified": true,
+      "restore_failures": 0,
+      "stale_leases_reconciled": 0,
+      "soak_release_temp_c": 75.0,
+      "soak_hold_cap_s": 180.0,
+      "soak_holding": false,
+      "soak_holds": 0,
+      "soak_last_temp_c": null,
+      "soak_last_sensor": null,
+      "soak_release_reason": null
+     },
+     "fan_summary": {
+      "ok": false,
+      "min_rpm": null,
+      "max_rpm": null,
+      "fans": [],
+      "raw": {
+       "ok": false,
+       "detection": {
+        "available": false,
+        "selected": null,
+        "tools": [],
+        "instructions": "Run `mtplx max --install` to install ThermalForge automatically, or install TG Pro manually if you prefer. MTPLX will continue without fan control when --max is requested and no supported tool is present.",
+        "clock_anchor_enabled": false,
+        "clock_anchor_policy": "explicit experimental only; never used for product claims"
+       },
+       "status": null
+      }
+     }
+    },
+    "smart",
+    false,
+    false,
+    {
+     "verified": false,
+     "current_mode": null,
+     "result": {
+      "ok": false,
+      "baseline": null,
+      "after": null,
+      "profile": "performance",
+      "set_result": {
+       "ok": false,
+       "detection": {
+        "available": false,
+        "selected": null,
+        "tools": [],
+        "instructions": "Run `mtplx max --install` to install ThermalForge automatically, or install TG Pro manually if you prefer. MTPLX will continue without fan control when --max is requested and no supported tool is present.",
+        "clock_anchor_enabled": false,
+        "clock_anchor_policy": "explicit experimental only; never used for product claims"
+       }
+      },
+      "message": "Run `mtplx max --install` to install ThermalForge automatically, or install TG Pro manually if you prefer. MTPLX will continue without fan control when --max is requested and no supported tool is present.",
+      "actionable": "run `mtplx max --install` to auto-install ThermalForge"
+     },
+     "smart": {
+      "active": false,
+      "active_count": 0,
+      "active_requests": [],
+      "requested_level": 0,
+      "current_level": 0,
+      "current_target_rpm": null,
+      "profile_kind": "laptop",
+      "active_temp_c": null,
+      "commanded_max": false,
+      "target_verified": false,
+      "actual_ramp_verified": false,
+      "ramp_latency_s": null,
+      "actual_ramp_latency_s": null,
+      "ramp_attempts": 0,
+      "last_transition_at": null,
+      "last_error": null,
+      "last_result": null,
+      "restore_verified": true,
+      "restore_failures": 0,
+      "stale_leases_reconciled": 0,
+      "soak_release_temp_c": 75.0,
+      "soak_hold_cap_s": 180.0,
+      "soak_holding": false,
+      "soak_holds": 0,
+      "soak_last_temp_c": null,
+      "soak_last_sensor": null,
+      "soak_release_reason": null
+     },
+     "fan_summary": {
+      "ok": false,
+      "min_rpm": null,
+      "max_rpm": null,
+      "fans": [],
+      "raw": {
+       "ok": false,
+       "detection": {
+        "available": false,
+        "selected": null,
+        "tools": [],
+        "instructions": "Run `mtplx max --install` to install ThermalForge automatically, or install TG Pro manually if you prefer. MTPLX will continue without fan control when --max is requested and no supported tool is present.",
+        "clock_anchor_enabled": false,
+        "clock_anchor_policy": "explicit experimental only; never used for product claims"
+       },
+       "status": null
+      }
+     }
+    },
+    "smart",
+    false,
+    false,
+    {
+     "verified": false,
+     "current_mode": null,
+     "result": {
+      "ok": false,
+      "profile": "silent",
+      "set_result": {
+       "ok": false,
+       "profile": "silent",
+       "dry_run": false,
+       "detection": {
+        "available": false,
+        "selected": null,
+        "tools": [],
+        "instructions": "Run `mtplx max --install` to install ThermalForge automatically, or install TG Pro manually if you prefer. MTPLX will continue without fan control when --max is requested and no supported tool is present.",
+        "clock_anchor_enabled": false,
+        "clock_anchor_policy": "explicit experimental only; never used for product claims"
+       },
+       "attempts": [],
+       "message": "Run `mtplx max --install` to install ThermalForge automatically, or install TG Pro manually if you prefer. MTPLX will continue without fan control when --max is requested and no supported tool is present."
+      },
+      "after": {
+       "ok": false,
+       "min_rpm": null,
+       "max_rpm": null,
+       "fans": [],
+       "raw": {
+        "ok": false,
+        "detection": {
+         "available": false,
+         "selected": null,
+         "tools": [],
+         "instructions": "Run `mtplx max --install` to install ThermalForge automatically, or install TG Pro manually if you prefer. MTPLX will continue without fan control when --max is requested and no supported tool is present.",
+         "clock_anchor_enabled": false,
+         "clock_anchor_policy": "explicit experimental only; never used for product claims"
+        },
+        "status": null
+       }
+      },
+      "message": "fan restore was attempted but not verified"
+     },
+     "smart": {
+      "active": false,
+      "active_count": 0,
+      "active_requests": [],
+      "requested_level": 0,
+      "current_level": 0,
+      "current_target_rpm": null,
+      "profile_kind": "laptop",
+      "active_temp_c": null,
+      "commanded_max": false,
+      "target_verified": false,
+      "actual_ramp_verified": false,
+      "ramp_latency_s": null,
+      "actual_ramp_latency_s": null,
+      "ramp_attempts": 0,
+      "last_transition_at": null,
+      "last_error": null,
+      "last_result": null,
+      "restore_verified": true,
+      "restore_failures": 0,
+      "stale_leases_reconciled": 0,
+      "soak_release_temp_c": 75.0,
+      "soak_hold_cap_s": 180.0,
+      "soak_holding": false,
+      "soak_holds": 0,
+      "soak_last_temp_c": null,
+      "soak_last_sensor": null,
+      "soak_release_reason": null
+     },
+     "fan_summary": {
+      "ok": false,
+      "min_rpm": null,
+      "max_rpm": null,
+      "fans": [],
+      "raw": {
+       "ok": false,
+       "detection": {
+        "available": false,
+        "selected": null,
+        "tools": [],
+        "instructions": "Run `mtplx max --install` to install ThermalForge automatically, or install TG Pro manually if you prefer. MTPLX will continue without fan control when --max is requested and no supported tool is present.",
+        "clock_anchor_enabled": false,
+        "clock_anchor_policy": "explicit experimental only; never used for product claims"
+       },
+       "status": null
+      }
+     }
+    },
+    "smart",
+    false,
+    false
+   ],
+   "stub_calls": [],
+   "audit_log": [
+    {
+     "ts_utc": "$TS",
+     "caller": "thermal.restore_thermal_profile_verified",
+     "action": "auto",
+     "use_sudo": false,
+     "rc": null,
+     "rpm_before": null,
+     "rpm_after": null,
+     "temp_c": null,
+     "mode_after": null
+    }
+   ],
+   "frames": [],
+   "elapsed_s": 0.0
+  }
+ ]
+}

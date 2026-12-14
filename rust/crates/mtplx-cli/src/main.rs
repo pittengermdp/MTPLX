@@ -32,6 +32,7 @@ use std::time::Instant;
 use anyhow::{Context as _, Result, bail};
 use clap::{Parser, Subcommand};
 use mtplx_engine::Engine;
+use tokio::signal::unix::SignalKind;
 
 /// Heap profiling (`--features dhat-heap`): every allocation goes through
 /// dhat, which writes `dhat-heap.json` to the working directory on exit.
@@ -143,6 +144,11 @@ enum Command {
             default_missing_value = "smode_std"
         )]
         s_mode: Option<String>,
+        /// Read the fans once a second for the snapshot's `thermal` field and
+        /// the metrics stream's `thermal` events (the app's live fan panel).
+        /// Off by default: each read runs `thermalforge status`.
+        #[arg(long)]
+        enable_thermal_poll: bool,
     },
     /// Decode the prompts of a Python reference file and write the results
     /// in the same layout.
@@ -290,15 +296,16 @@ fn main() -> Result<ExitCode> {
             session_bank_restore,
             auth,
             s_mode: _,
-        } => serve(
-            &mtplx_models::resolve::resolve_pack(
+            enable_thermal_poll,
+        } => serve(ServeOptions {
+            pack: &mtplx_models::resolve::resolve_pack(
                 &pack,
                 &mtplx_models::local::model_root(model_dir.as_deref()),
             )?,
-            &host,
+            host: &host,
             port,
             model_id,
-            mtplx_engine::BankOptions {
+            bank: mtplx_engine::BankOptions {
                 enabled: !no_session_bank,
                 ssd: ssd_options(ssd_session_cache, session_bank_dir)?,
                 inexact: restore_inexact(
@@ -308,7 +315,7 @@ fn main() -> Result<ExitCode> {
                         .as_deref(),
                 )?,
             },
-            mtplx_engine::EngineConfig {
+            config: mtplx_engine::EngineConfig {
                 mtp_depth,
                 block_width,
                 warmup_tokens,
@@ -318,8 +325,9 @@ fn main() -> Result<ExitCode> {
                     ..mtplx_engine::scheduler::SchedulerConfig::default()
                 },
             },
-            &auth,
-        ),
+            thermal_poll: enable_thermal_poll,
+            auth: &auth,
+        }),
         Command::Parity(args) => parity::run(&args),
         Command::Compare(args) => parity::compare(&args),
         Command::Kl(args) => kl::run(&args),
@@ -376,15 +384,31 @@ fn non_negative(text: &str) -> std::result::Result<f64, String> {
     }
 }
 
-fn serve(
-    pack: &std::path::Path,
-    host: &str,
+/// What `serve` starts, from the Serve command's flags: the resolved pack,
+/// where to listen, the session bank and engine settings, the fan poll and
+/// the auth flags.
+struct ServeOptions<'a> {
+    pack: &'a std::path::Path,
+    host: &'a str,
     port: u16,
     model_id: Option<String>,
     bank: mtplx_engine::BankOptions,
     config: mtplx_engine::EngineConfig,
-    auth: &serve_auth::ServeAuthArgs,
-) -> Result<()> {
+    thermal_poll: bool,
+    auth: &'a serve_auth::ServeAuthArgs,
+}
+
+fn serve(options: ServeOptions<'_>) -> Result<()> {
+    let ServeOptions {
+        pack,
+        host,
+        port,
+        model_id,
+        bank,
+        config,
+        thermal_poll,
+        auth,
+    } = options;
     // A keyless network bind, or a bad key, rate or origin, stops here with
     // exit 2, before anything loads or starts, as Python's `mtplx serve` does.
     let env = |name: &str| std::env::var(name).ok();
@@ -397,15 +421,23 @@ fn serve(
             std::process::exit(2)
         });
     let startup = serve_auth::startup_lines(host, port, &security);
+    // A max-fan lease (smart fan mode takes one per busy stretch) starts
+    // this binary's `thermal-sidecar` to restore the fans if this process dies.
+    if let Some(spawner) = tools::sidecar::spawner() {
+        mtplx_thermal::lifecycle::set_default_sidecar(spawner);
+    }
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
         .context("starting the async runtime")?;
-    runtime.block_on(async {
+    let served = runtime.block_on(async {
         let state = mtplx_server::AppState::start_banked(pack, model_id, config, bank)
             .with_context(|| format!("starting the engine for {}", pack.display()))?;
         state.set_security(security);
         state.set_agent_thinking_budget(&auth.agent_thinking_budget);
+        if thermal_poll {
+            state.start_thermal_poll();
+        }
         let listener = tokio::net::TcpListener::bind((host, port))
             .await
             .with_context(|| format!("listening on {host}:{port}"))?;
@@ -427,12 +459,28 @@ fn serve(
             };
             tokio::select! {
                 _ = tokio::signal::ctrl_c() => {}
+                () = signal(SignalKind::terminate()) => {}
+                () = signal(SignalKind::hangup()) => {}
                 () = parent_gone => {}
             }
         };
         mtplx_server::serve(listener, state, shutdown).await?;
         Ok(())
-    })
+    });
+    // Python's atexit and signal handlers: end every max lease this process
+    // still holds (each gives the fans back unless a newer lease owns them).
+    mtplx_thermal::run_exit_cleanups();
+    served
+}
+
+/// Resolves when `kind` arrives; never, when it cannot be watched.
+async fn signal(kind: tokio::signal::unix::SignalKind) {
+    match tokio::signal::unix::signal(kind) {
+        Ok(mut stream) => {
+            stream.recv().await;
+        }
+        Err(_) => std::future::pending().await,
+    }
 }
 
 fn generate(

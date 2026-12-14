@@ -1,0 +1,16 @@
+#!/bin/sh
+# Test stand-in for macOS's security tool. It never asks for authorization
+# and never runs the program it is handed: it logs its arguments and answers
+# from its state directory:
+#   security.rc   exit code (0 when missing)
+#   security.out  printed to stdout
+#   security.err  printed to stderr
+# Every call is appended to calls.log.
+here=$(cd "$(dirname "$0")" && pwd)
+state=$(cat "$here/stub-state-dir")
+printf 'security %s\n' "$*" >> "$state/calls.log"
+[ -f "$state/security.out" ] && cat "$state/security.out"
+[ -f "$state/security.err" ] && cat "$state/security.err" >&2
+rc=0
+[ -f "$state/security.rc" ] && rc=$(cat "$state/security.rc")
+exit "$rc"

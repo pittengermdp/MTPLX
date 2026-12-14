@@ -7,8 +7,9 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+libc = "0.2"
 regex.workspace = true
-rustix = { version = "1", features = ["process"] }
+rustix = { version = "1", features = ["process", "stdio"] }
 serde_json.workspace = true
 
 [dev-dependencies]

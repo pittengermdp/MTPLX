@@ -1,0 +1,119 @@
+{
+ "name": "owned-by",
+ "note": "",
+ "setup": {
+  "cli": true,
+  "files": {
+   "status.json": {
+    "fans": [
+     {
+      "actual_rpm": 2315,
+      "index": 0,
+      "max_rpm": 5349,
+      "min_rpm": 1350,
+      "mode": "auto",
+      "target_rpm": 2317
+     },
+     {
+      "actual_rpm": 2290,
+      "index": 1,
+      "max_rpm": 5349,
+      "min_rpm": 1350,
+      "mode": "auto",
+      "target_rpm": 2317
+     }
+    ],
+    "temperatures": {
+     "TCMb": 71,
+     "TCMz": 74.5,
+     "Tp01": 80,
+     "TG0p": 66
+    }
+   }
+  },
+  "sudo": "deny",
+  "env": {},
+  "hold_lock": false,
+  "marker": {
+   "pid": "$SELF_PID",
+   "owner_token": "abc",
+   "started_at": 1.5,
+   "binary": "$CLI"
+  },
+  "daemon": null
+ },
+ "calls": [
+  {
+   "fn": "max_marker_owned_by",
+   "args": {
+    "marker": "default",
+    "owner_token": null
+   },
+   "result": true,
+   "stub_calls": [],
+   "audit_log": [],
+   "frames": [],
+   "elapsed_s": 0.0
+  },
+  {
+   "fn": "max_marker_owned_by",
+   "args": {
+    "marker": "default",
+    "owner_token": "abc"
+   },
+   "result": true,
+   "stub_calls": [],
+   "audit_log": [],
+   "frames": [],
+   "elapsed_s": 0.0
+  },
+  {
+   "fn": "max_marker_owned_by",
+   "args": {
+    "marker": "default",
+    "owner_token": "zzz"
+   },
+   "result": false,
+   "stub_calls": [],
+   "audit_log": [],
+   "frames": [],
+   "elapsed_s": 0.0
+  },
+  {
+   "fn": "max_marker_owned_by",
+   "args": {
+    "marker": "none",
+    "owner_token": "abc"
+   },
+   "result": false,
+   "stub_calls": [],
+   "audit_log": [],
+   "frames": [],
+   "elapsed_s": 0.0
+  },
+  {
+   "fn": "max_marker_owned_by",
+   "args": {
+    "marker": "missing",
+    "owner_token": "abc"
+   },
+   "result": false,
+   "stub_calls": [],
+   "audit_log": [],
+   "frames": [],
+   "elapsed_s": 0.0
+  },
+  {
+   "fn": "max_marker_owned_by",
+   "args": {
+    "marker": "none",
+    "owner_token": ""
+   },
+   "result": true,
+   "stub_calls": [],
+   "audit_log": [],
+   "frames": [],
+   "elapsed_s": 0.0
+  }
+ ]
+}
