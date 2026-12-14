@@ -148,8 +148,9 @@ def mode_of(unit_args: list[str]) -> str:
 
 
 def wait_ready(server: Server, port: int) -> None:
-    """Poll /health once a second until it says ok, with a 900 s limit; a guard abort or a
-    dead child raises at once."""
+    """Poll /health once a second until it says ok, with a 900 s limit; a guard abort, a
+    dead child or an engine whose load failed (the Rust server keeps serving /health with
+    `engine.state` "failed") raises at once."""
     deadline = time.time() + 900
     while True:
         if server.abort:
@@ -159,8 +160,12 @@ def wait_ready(server: Server, port: int) -> None:
         if time.time() > deadline:
             raise TimeoutError("server not ready after 900 s")
         try:
-            if health(port).get("status") == "ok":
+            body = health(port)
+            if body.get("status") == "ok":
                 return
+            engine = body.get("engine") or {}
+            if engine.get("state") == "failed":
+                raise RuntimeError(f"engine load failed: {engine.get('detail')}")
         except (ConnectionError, OSError, http.client.HTTPException, json.JSONDecodeError):
             pass
         time.sleep(1)
