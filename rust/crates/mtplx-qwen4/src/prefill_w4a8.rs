@@ -521,7 +521,7 @@ enum Kernel {
 fn spec(kernel: Kernel, mpp: bool) -> Spec {
     type Names = &'static [&'static str];
     let tag = if mpp { "mpp" } else { "simd" };
-    let header = format!("{}\n{SHADER_HEADER}", rot8::common_header_for(mpp));
+    let header = format!("{}\n{SHADER_HEADER}", rot8::v3_common_header(mpp));
     let (name, inputs, outputs, source): (&str, Names, Names, &'static str) = match kernel {
         Kernel::QuantAct => (
             "mtplx_smode_quant_act_int8",

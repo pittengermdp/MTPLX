@@ -542,3 +542,27 @@ cargo test -p mtplx-qwen4 hc_q8
 cargo test -p mtplx-qwen4 the_lane_read_is_close -- --nocapture
 cargo test --release -p mtplx-qwen4 hc_q8_read_timing -- --ignored --nocapture
 ```
+
+## S-Mode's INT8 KV cache (`MTPLX_QSA_KV_INT8`)
+
+`qsa_kv_int8_ref.py` records Python's symmetric INT8 KV lane
+(`mtplx/kernels/kv_int8_nax_attend.py`) on seeded inputs into
+`qsa-kv-int8-ref.json`: the 16 kernels Python builds (names, inputs, outputs,
+row-contiguity, source and header hashes), the split tables, and every launch
+(grid, threadgroup, output shapes, `params` words) and output digest of the
+quantizer, the dense reader (one split and split with the combine, 1 to 16
+rows, with and without the fused gate) and the token reader over
+`_select_eager`'s rows-gather lists. With `--write-sources` it also writes the
+14 source pieces the port vendors in `crates/mtplx-qwen4/src/kv_int8/`.
+
+```bash
+PYTHONPATH=$PWD "$HOME/Library/Application Support/MTPLX/runtime-venv/bin/python" \
+    rust/tools/parity/qsa_kv_int8_ref.py --write-sources rust/crates/mtplx-qwen4/src/kv_int8
+cd rust && cargo test -p mtplx-qwen4 kv_int8
+cargo test --release -p mtplx-qwen4 kv_int8_timing -- --ignored --nocapture
+```
+
+The port passes offsets as integers, as Python's eager calls do. The recorder's
+`dynamic_checks` also run Python's serving form (offsets as arrays): it gives
+the same bits for token calls, but splits a dense call by the cache's capacity.
+The port's results equal the integer form.
