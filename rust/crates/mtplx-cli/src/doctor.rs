@@ -213,8 +213,20 @@ fn disk(root: &Path) -> Check {
     }
 }
 
-fn server(base: &str) -> Result<(Check, Option<Value>)> {
-    let reply = client::get(&format!("{base}/health"), Duration::from_secs(3))?;
+fn server(base: &str, key: Option<&str>) -> Result<(Check, Option<Value>)> {
+    let reply = client::get(&format!("{base}/health"), Duration::from_secs(3), key)?;
+    if reply.auth_required() {
+        return Ok((
+            Check {
+                name: "server",
+                status: Status::Warn,
+                detail: format!(
+                    "authentication required at {base} (pass --api-key or --api-key-file)"
+                ),
+            },
+            None,
+        ));
+    }
     if !reply.ok() {
         let why = reply.error.map_or_else(
             || format!("HTTP {}", reply.status.unwrap_or(0)),
@@ -281,9 +293,16 @@ fn on_path(name: &str) -> Vec<PathBuf> {
 }
 
 pub fn run(args: &DoctorArgs) -> Result<ExitCode> {
-    let base = args.server.base();
+    let key = match args.server.api_key() {
+        Ok(key) => key,
+        Err(error) => {
+            println!("error: {error}");
+            return Ok(ExitCode::from(2));
+        }
+    };
+    let base = args.server.base(key.as_deref())?;
     let model_root = home().join(".mtplx/models");
-    let (server_check, health) = server(&base)?;
+    let (server_check, health) = server(&base, key.as_deref())?;
     let mut smc: Vec<PathBuf> = std::env::var_os("MTPLX_SMC_PATH")
         .map(PathBuf::from)
         .into_iter()

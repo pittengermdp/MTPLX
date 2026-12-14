@@ -1,6 +1,7 @@
 //! `mtplx-rs`: greedy generation and parity checks against the Python runtime.
 
 mod bank_parity;
+mod cli_support;
 mod client;
 mod concurrency;
 mod doctor;
