@@ -1,0 +1,75 @@
+{
+ "name": "install-source-no-git",
+ "note": "",
+ "setup": {
+  "cli": false,
+  "files": {},
+  "sudo": "deny",
+  "env": {
+   "PATH": "$T/bin:$T/tools:$T/sysbin",
+   "TMPDIR": "$T/tmp",
+   "USER": "tester"
+  },
+  "hold_lock": false,
+  "marker": null,
+  "daemon": null
+ },
+ "calls": [
+  {
+   "fn": "install_prepare",
+   "args": {
+    "tools": [
+     "visudo",
+     "security",
+     "swift"
+    ]
+   },
+   "result": {
+    "isolated": true
+   },
+   "stub_calls": [],
+   "audit_log": [],
+   "frames": [],
+   "elapsed_s": 0.0
+  },
+  {
+   "fn": "install_thermal_control",
+   "args": {
+    "method": "auto",
+    "install_daemon": true,
+    "streaming": true,
+    "tty": false
+   },
+   "result": {
+    "ok": false,
+    "step": "prereq_git",
+    "needs_prereq": "git",
+    "message": "git is required to clone ThermalForge. Install it with:\n  xcode-select --install\nThen re-run `mtplx max --install`.",
+    "steps": [],
+    "detection": {
+     "available": false,
+     "selected": null,
+     "tools": [],
+     "instructions": "Run `mtplx max --install` to install ThermalForge automatically, or install TG Pro manually if you prefer. MTPLX will continue without fan control when --max is requested and no supported tool is present.",
+     "clock_anchor_enabled": false,
+     "clock_anchor_policy": "explicit experimental only; never used for product claims"
+    }
+   },
+   "stub_calls": [],
+   "audit_log": [],
+   "frames": [],
+   "elapsed_s": 0.0
+  },
+  {
+   "fn": "install_tree",
+   "args": {},
+   "result": [
+    "$T/home/.mtplx/bin/stub-state-dir"
+   ],
+   "stub_calls": [],
+   "audit_log": [],
+   "frames": [],
+   "elapsed_s": 0.0
+  }
+ ]
+}

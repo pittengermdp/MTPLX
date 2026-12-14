@@ -1,0 +1,231 @@
+{
+ "name": "smart-cool",
+ "note": "",
+ "setup": {
+  "cli": true,
+  "files": {
+   "status.json": {
+    "fans": [
+     {
+      "actual_rpm": 2315,
+      "index": 0,
+      "max_rpm": 5349,
+      "min_rpm": 1350,
+      "mode": "auto",
+      "target_rpm": 2317
+     },
+     {
+      "actual_rpm": 2290,
+      "index": 1,
+      "max_rpm": 5349,
+      "min_rpm": 1350,
+      "mode": "auto",
+      "target_rpm": 2317
+     }
+    ],
+    "temperatures": {
+     "TCMz": 60.0
+    }
+   }
+  },
+  "sudo": "deny",
+  "env": {},
+  "hold_lock": false,
+  "marker": null,
+  "daemon": null
+ },
+ "calls": [
+  {
+   "fn": "smart_new",
+   "args": {},
+   "result": {
+    "active": false,
+    "active_count": 0,
+    "active_requests": [],
+    "requested_level": 0,
+    "current_level": 0,
+    "current_target_rpm": null,
+    "profile_kind": "laptop",
+    "active_temp_c": null,
+    "commanded_max": false,
+    "target_verified": false,
+    "actual_ramp_verified": false,
+    "ramp_latency_s": null,
+    "actual_ramp_latency_s": null,
+    "ramp_attempts": 0,
+    "last_transition_at": null,
+    "last_error": null,
+    "last_result": null,
+    "restore_verified": true,
+    "restore_failures": 0,
+    "stale_leases_reconciled": 0,
+    "soak_release_temp_c": 75.0,
+    "soak_hold_cap_s": 180.0,
+    "soak_holding": false,
+    "soak_holds": 0,
+    "soak_last_temp_c": null,
+    "soak_last_sensor": null,
+    "soak_release_reason": null
+   },
+   "stub_calls": [],
+   "audit_log": [],
+   "frames": [],
+   "elapsed_s": 0.0
+  },
+  {
+   "fn": "smart_run",
+   "args": {
+    "steps": [
+     {
+      "op": "begin",
+      "request_id": "r1"
+     },
+     {
+      "op": "wait_for_step",
+      "timeout_s": 10.0
+     },
+     {
+      "op": "status"
+     }
+    ]
+   },
+   "result": [
+    {
+     "active": false,
+     "active_count": 1,
+     "active_requests": [
+      "r1"
+     ],
+     "requested_level": 0,
+     "current_level": 0,
+     "current_target_rpm": null,
+     "profile_kind": "laptop",
+     "active_temp_c": null,
+     "commanded_max": false,
+     "target_verified": false,
+     "actual_ramp_verified": false,
+     "ramp_latency_s": null,
+     "actual_ramp_latency_s": null,
+     "ramp_attempts": 0,
+     "last_transition_at": null,
+     "last_error": null,
+     "last_result": null,
+     "restore_verified": true,
+     "restore_failures": 0,
+     "stale_leases_reconciled": 0,
+     "soak_release_temp_c": 75.0,
+     "soak_hold_cap_s": 180.0,
+     "soak_holding": false,
+     "soak_holds": 0,
+     "soak_last_temp_c": null,
+     "soak_last_sensor": null,
+     "soak_release_reason": null
+    },
+    0,
+    {
+     "active": false,
+     "active_count": 1,
+     "active_requests": [
+      "r1"
+     ],
+     "requested_level": 0,
+     "current_level": 0,
+     "current_target_rpm": null,
+     "profile_kind": "laptop",
+     "active_temp_c": 60.0,
+     "commanded_max": false,
+     "target_verified": false,
+     "actual_ramp_verified": false,
+     "ramp_latency_s": null,
+     "actual_ramp_latency_s": null,
+     "ramp_attempts": 0,
+     "last_transition_at": null,
+     "last_error": null,
+     "last_result": null,
+     "restore_verified": true,
+     "restore_failures": 0,
+     "stale_leases_reconciled": 0,
+     "soak_release_temp_c": 75.0,
+     "soak_hold_cap_s": 180.0,
+     "soak_holding": false,
+     "soak_holds": 0,
+     "soak_last_temp_c": null,
+     "soak_last_sensor": null,
+     "soak_release_reason": null
+    }
+   ],
+   "stub_calls": [
+    "--version",
+    "status"
+   ],
+   "audit_log": [],
+   "frames": [],
+   "elapsed_s": 0.04
+  },
+  {
+   "fn": "smart_run",
+   "args": {
+    "steps": [
+     {
+      "op": "end",
+      "request_id": "r1",
+      "wait_for_restore": true
+     }
+    ]
+   },
+   "result": [
+    {
+     "active": false,
+     "active_count": 0,
+     "active_requests": [],
+     "requested_level": 0,
+     "current_level": 0,
+     "current_target_rpm": null,
+     "profile_kind": "laptop",
+     "active_temp_c": 60.0,
+     "commanded_max": false,
+     "target_verified": false,
+     "actual_ramp_verified": false,
+     "ramp_latency_s": null,
+     "actual_ramp_latency_s": null,
+     "ramp_attempts": 0,
+     "last_transition_at": null,
+     "last_error": null,
+     "last_result": null,
+     "restore_verified": true,
+     "restore_failures": 0,
+     "stale_leases_reconciled": 0,
+     "soak_release_temp_c": 75.0,
+     "soak_hold_cap_s": 180.0,
+     "soak_holding": false,
+     "soak_holds": 0,
+     "soak_last_temp_c": null,
+     "soak_last_sensor": null,
+     "soak_release_reason": null
+    }
+   ],
+   "stub_calls": [],
+   "audit_log": [],
+   "frames": [],
+   "elapsed_s": 0.0
+  },
+  {
+   "fn": "marker_exists",
+   "args": {},
+   "result": false,
+   "stub_calls": [],
+   "audit_log": [],
+   "frames": [],
+   "elapsed_s": 0.0
+  },
+  {
+   "fn": "smart_log",
+   "args": {},
+   "result": [],
+   "stub_calls": [],
+   "audit_log": [],
+   "frames": [],
+   "elapsed_s": 0.0
+  }
+ ]
+}

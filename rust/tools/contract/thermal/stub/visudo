@@ -1,0 +1,22 @@
+#!/bin/sh
+# Test stand-in for visudo. It never reads or writes a real sudoers file:
+# `-c -f FILE` logs FILE's lines and answers from its state directory:
+#   visudo.rc   exit code (0 when missing); on 0 it prints "FILE: parsed OK"
+#   visudo.err  printed to stderr
+# Every call, and each line of the checked file as "visudo read: LINE", is
+# appended to calls.log.
+here=$(cd "$(dirname "$0")" && pwd)
+state=$(cat "$here/stub-state-dir")
+printf 'visudo %s\n' "$*" >> "$state/calls.log"
+file=
+for arg; do file=$arg; done
+if [ -f "$file" ]; then
+    while IFS= read -r line || [ -n "$line" ]; do
+        printf 'visudo read: %s\n' "$line" >> "$state/calls.log"
+    done < "$file"
+fi
+rc=0
+[ -f "$state/visudo.rc" ] && rc=$(cat "$state/visudo.rc")
+[ -f "$state/visudo.err" ] && cat "$state/visudo.err" >&2
+[ "$rc" = 0 ] && printf '%s: parsed OK\n' "$file"
+exit "$rc"

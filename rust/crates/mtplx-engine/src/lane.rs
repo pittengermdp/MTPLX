@@ -630,6 +630,10 @@ impl Engine {
                     .prefetch_ple(&lane.prompt[..end], &lane.prompt[end..ahead]);
             }
             let chunk = lane.prompt[lane.prefilled..end].to_vec();
+            // S-Mode's dense prefill W4A8 lane, when it is on, serves this
+            // chunk's trunk projections (`prefill_w4a8_scope`); the last
+            // prompt token, the MTP head and the drafter stay off it.
+            let w4a8 = mtplx_qwen4::prefill_w4a8::Scope::enter(lane.prompt.len());
             match &mut lane.path {
                 Path::OneToken { cache, .. } => self.prefill_chunk(chunk, cache, observe)?,
                 Path::Mtp {
@@ -638,6 +642,7 @@ impl Engine {
                 Path::Block { cache, taps, .. } => self.block_prefill_chunk(chunk, cache, taps)?,
                 Path::Score { .. } => return Err(Error::Request("a scoring lane".into())),
             }
+            drop(w4a8);
             lane.prefilled = end;
             if let Some(saved) = lane.saved.as_mut() {
                 let ran = RanPlan {

@@ -66,14 +66,7 @@ fn int_of_float(text: &str) -> Option<i64> {
     if !value.is_finite() {
         return None;
     }
-    let truncated = value.trunc();
-    // `as` saturates; a fan rpm is far inside i64.
-    #[expect(
-        clippy::cast_possible_truncation,
-        reason = "the value is already truncated and finite"
-    )]
-    let rpm = truncated as i64;
-    Some(rpm)
+    Some(crate::f64_to_i64(value.trunc()))
 }
 
 /// The framed request a command string asks for (`_build_framed_request`):

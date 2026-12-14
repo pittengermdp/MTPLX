@@ -32,6 +32,7 @@ use serde::Deserialize;
 
 use crate::attention::KvCache;
 use crate::gdn::inv_sqrt;
+use crate::kv_int8::Mirror;
 use crate::model::NamedArray;
 use crate::qsa::QsaCache;
 use crate::{Error, Result};
@@ -452,6 +453,7 @@ impl DraftRing {
                     values: kv.values.clone(),
                     offset: kv.offset,
                     qsa: QsaCache::default(),
+                    int8: Mirror::new(),
                 })
                 .collect(),
             end: self.end,

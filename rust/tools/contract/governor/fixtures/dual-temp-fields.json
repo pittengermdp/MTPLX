@@ -1,0 +1,439 @@
+{
+ "name": "dual-temp-fields",
+ "options": {
+  "mode": "off"
+ },
+ "hw": {
+  "telemetry": {
+   "die_temp_c": 70.0,
+   "fan_rpm": 2000,
+   "fan_count": 2,
+   "fan_min_rpm": 1350,
+   "fan_max_rpm": 5349,
+   "fan_mode": "auto",
+   "temp_sensor": "Tp01",
+   "source": "fake",
+   "gpu_temp_avg_c": 65.25,
+   "gpu_power_w": null,
+   "soc_hotspot_temp_c": 80.04,
+   "soc_hotspot_sensor": "Tp0T",
+   "tcmb_c": null,
+   "package_w": null
+  },
+  "pressure": "nominal",
+  "freq": 1200,
+  "gpu_w": 21.456,
+  "pkg_w": 35.0,
+  "cltm": [
+   0.0,
+   null
+  ],
+  "fan_ok": true,
+  "auto_ok": true,
+  "sampler": {
+   "freq": 1300,
+   "ratio": 0.42,
+   "cltm": [
+    null,
+    null
+   ]
+  },
+  "pmset": {
+   "cap": true,
+   "custom_ok": true,
+   "ac": 0,
+   "battery": 1,
+   "write_ok": true,
+   "battery_write_ok": true,
+   "source": "ac",
+   "iokit": [
+    0,
+    1
+   ]
+  }
+ },
+ "steps": [
+  {
+   "op": "health",
+   "refresh": false
+  },
+  {
+   "op": "set",
+   "telemetry": {
+    "soc_hotspot_temp_c": null,
+    "tcmb_c": 74.5
+   }
+  },
+  {
+   "op": "tick",
+   "dt": 3.0
+  },
+  {
+   "op": "health",
+   "refresh": true
+  },
+  {
+   "op": "set",
+   "telemetry": {
+    "tcmb_c": null,
+    "temp_sensor": "TCMb",
+    "die_temp_c": 73.0
+   }
+  },
+  {
+   "op": "tick",
+   "dt": 3.0
+  },
+  {
+   "op": "health",
+   "refresh": true
+  },
+  {
+   "op": "set",
+   "telemetry": {
+    "temp_sensor": "Tp01",
+    "gpu_power_w": -1.0,
+    "package_w": 12.345
+   }
+  },
+  {
+   "op": "set",
+   "gpu_w": null,
+   "pkg_w": "nan"
+  },
+  {
+   "op": "tick",
+   "dt": 3.0
+  },
+  {
+   "op": "health",
+   "refresh": true
+  }
+ ],
+ "results": [
+  {
+   "op": "init",
+   "result": null,
+   "fans": [],
+   "pmset": [],
+   "logs": [],
+   "restores": [],
+   "pacing": 0.0
+  },
+  {
+   "op": "health",
+   "result": {
+    "mode": "off",
+    "active_tier": "stock",
+    "gpu_freq_mhz": null,
+    "max_freq_mhz": null,
+    "mid_freq_mhz": null,
+    "floor_freq_mhz": null,
+    "cltm_floor_freq_mhz": null,
+    "min_freq_mhz": null,
+    "die_temp_c": 70.0,
+    "die_temp_ema_c": null,
+    "gpu_temp_avg_c": 65.2,
+    "gpu_die_c": 65.2,
+    "soc_hotspot_temp_c": 80.0,
+    "soc_hotspot_sensor": "Tp0T",
+    "tcmb_c": null,
+    "temp_sensor": "Tp01",
+    "gpu_active_residency_pct": null,
+    "gpu_power_w": null,
+    "gpu_w": null,
+    "package_w": null,
+    "gpu_cltm_clamped_pct": null,
+    "gpu_cltm_pstate": null,
+    "fan_rpm": 2000,
+    "fan_max_rpm": 5349,
+    "fan_mode": "auto",
+    "fans_pinned_max": false,
+    "last_fan_reassert_age_s": null,
+    "thermal_guard_state": "off",
+    "guard_level": "inactive",
+    "guard_status_label": "Off",
+    "emergency_cause": null,
+    "recovery_countdown_s": null,
+    "thermal_pressure": "nominal",
+    "live_powermode": 0,
+    "live_ac_powermode": 0,
+    "live_battery_powermode": 1,
+    "power_source": "ac",
+    "high_power_mode_supported": true,
+    "powermode_paused_by_guard": false,
+    "thermal_throttling_source": "none",
+    "high_power_mode_active": false,
+    "clock_control": "read_only_os_managed",
+    "control_mode": "telemetry_only",
+    "chassis_class": "macbook_pro",
+    "supported": false,
+    "reason": "Fan controller (ThermalForge) is not available; running in telemetry-only mode.",
+    "last_transition": null,
+    "transition_count": 0,
+    "pacing_enabled": false,
+    "pacing_delay_ms": 0.0,
+    "pacing_engaged_count": 0
+   },
+   "fans": [],
+   "pmset": [
+    [
+     "/usr/bin/pmset",
+     "-g",
+     "cap"
+    ]
+   ],
+   "logs": [],
+   "restores": [],
+   "pacing": 0.0
+  },
+  {
+   "op": "set",
+   "result": null,
+   "fans": [],
+   "pmset": [],
+   "logs": [],
+   "restores": [],
+   "pacing": 0.0
+  },
+  {
+   "op": "tick",
+   "result": null,
+   "fans": [],
+   "pmset": [],
+   "logs": [],
+   "restores": [],
+   "pacing": 0.0
+  },
+  {
+   "op": "health",
+   "result": {
+    "mode": "off",
+    "active_tier": "stock",
+    "gpu_freq_mhz": 1200,
+    "max_freq_mhz": null,
+    "mid_freq_mhz": null,
+    "floor_freq_mhz": null,
+    "cltm_floor_freq_mhz": null,
+    "min_freq_mhz": null,
+    "die_temp_c": 70.0,
+    "die_temp_ema_c": null,
+    "gpu_temp_avg_c": 65.2,
+    "gpu_die_c": 65.2,
+    "soc_hotspot_temp_c": 74.5,
+    "soc_hotspot_sensor": "TCMb",
+    "tcmb_c": 74.5,
+    "temp_sensor": "Tp01",
+    "gpu_active_residency_pct": null,
+    "gpu_power_w": 21.46,
+    "gpu_w": 21.46,
+    "package_w": 35.0,
+    "gpu_cltm_clamped_pct": 0.0,
+    "gpu_cltm_pstate": null,
+    "fan_rpm": 2000,
+    "fan_max_rpm": 5349,
+    "fan_mode": "auto",
+    "fans_pinned_max": false,
+    "last_fan_reassert_age_s": null,
+    "thermal_guard_state": "off",
+    "guard_level": "inactive",
+    "guard_status_label": "Off",
+    "emergency_cause": null,
+    "recovery_countdown_s": null,
+    "thermal_pressure": "nominal",
+    "live_powermode": 0,
+    "live_ac_powermode": 0,
+    "live_battery_powermode": 1,
+    "power_source": "ac",
+    "high_power_mode_supported": true,
+    "powermode_paused_by_guard": false,
+    "thermal_throttling_source": "none",
+    "high_power_mode_active": false,
+    "clock_control": "read_only_os_managed",
+    "control_mode": "telemetry_only",
+    "chassis_class": "macbook_pro",
+    "supported": false,
+    "reason": "Fan controller (ThermalForge) is not available; running in telemetry-only mode.",
+    "last_transition": null,
+    "transition_count": 0,
+    "pacing_enabled": false,
+    "pacing_delay_ms": 0.0,
+    "pacing_engaged_count": 0
+   },
+   "fans": [],
+   "pmset": [],
+   "logs": [],
+   "restores": [],
+   "pacing": 0.0
+  },
+  {
+   "op": "set",
+   "result": null,
+   "fans": [],
+   "pmset": [],
+   "logs": [],
+   "restores": [],
+   "pacing": 0.0
+  },
+  {
+   "op": "tick",
+   "result": null,
+   "fans": [],
+   "pmset": [],
+   "logs": [],
+   "restores": [],
+   "pacing": 0.0
+  },
+  {
+   "op": "health",
+   "result": {
+    "mode": "off",
+    "active_tier": "stock",
+    "gpu_freq_mhz": 1200,
+    "max_freq_mhz": null,
+    "mid_freq_mhz": null,
+    "floor_freq_mhz": null,
+    "cltm_floor_freq_mhz": null,
+    "min_freq_mhz": null,
+    "die_temp_c": 73.0,
+    "die_temp_ema_c": null,
+    "gpu_temp_avg_c": 65.2,
+    "gpu_die_c": 65.2,
+    "soc_hotspot_temp_c": 73.0,
+    "soc_hotspot_sensor": "TCMb",
+    "tcmb_c": 73.0,
+    "temp_sensor": "TCMb",
+    "gpu_active_residency_pct": null,
+    "gpu_power_w": 21.46,
+    "gpu_w": 21.46,
+    "package_w": 35.0,
+    "gpu_cltm_clamped_pct": 0.0,
+    "gpu_cltm_pstate": null,
+    "fan_rpm": 2000,
+    "fan_max_rpm": 5349,
+    "fan_mode": "auto",
+    "fans_pinned_max": false,
+    "last_fan_reassert_age_s": null,
+    "thermal_guard_state": "off",
+    "guard_level": "inactive",
+    "guard_status_label": "Off",
+    "emergency_cause": null,
+    "recovery_countdown_s": null,
+    "thermal_pressure": "nominal",
+    "live_powermode": 0,
+    "live_ac_powermode": 0,
+    "live_battery_powermode": 1,
+    "power_source": "ac",
+    "high_power_mode_supported": true,
+    "powermode_paused_by_guard": false,
+    "thermal_throttling_source": "none",
+    "high_power_mode_active": false,
+    "clock_control": "read_only_os_managed",
+    "control_mode": "telemetry_only",
+    "chassis_class": "macbook_pro",
+    "supported": false,
+    "reason": "Fan controller (ThermalForge) is not available; running in telemetry-only mode.",
+    "last_transition": null,
+    "transition_count": 0,
+    "pacing_enabled": false,
+    "pacing_delay_ms": 0.0,
+    "pacing_engaged_count": 0
+   },
+   "fans": [],
+   "pmset": [],
+   "logs": [],
+   "restores": [],
+   "pacing": 0.0
+  },
+  {
+   "op": "set",
+   "result": null,
+   "fans": [],
+   "pmset": [],
+   "logs": [],
+   "restores": [],
+   "pacing": 0.0
+  },
+  {
+   "op": "set",
+   "result": null,
+   "fans": [],
+   "pmset": [],
+   "logs": [],
+   "restores": [],
+   "pacing": 0.0
+  },
+  {
+   "op": "tick",
+   "result": null,
+   "fans": [],
+   "pmset": [],
+   "logs": [],
+   "restores": [],
+   "pacing": 0.0
+  },
+  {
+   "op": "health",
+   "result": {
+    "mode": "off",
+    "active_tier": "stock",
+    "gpu_freq_mhz": 1200,
+    "max_freq_mhz": null,
+    "mid_freq_mhz": null,
+    "floor_freq_mhz": null,
+    "cltm_floor_freq_mhz": null,
+    "min_freq_mhz": null,
+    "die_temp_c": 73.0,
+    "die_temp_ema_c": null,
+    "gpu_temp_avg_c": 65.2,
+    "gpu_die_c": 65.2,
+    "soc_hotspot_temp_c": null,
+    "soc_hotspot_sensor": "Tp0T",
+    "tcmb_c": null,
+    "temp_sensor": "Tp01",
+    "gpu_active_residency_pct": null,
+    "gpu_power_w": 21.46,
+    "gpu_w": 21.46,
+    "package_w": 12.35,
+    "gpu_cltm_clamped_pct": 0.0,
+    "gpu_cltm_pstate": null,
+    "fan_rpm": 2000,
+    "fan_max_rpm": 5349,
+    "fan_mode": "auto",
+    "fans_pinned_max": false,
+    "last_fan_reassert_age_s": null,
+    "thermal_guard_state": "off",
+    "guard_level": "inactive",
+    "guard_status_label": "Off",
+    "emergency_cause": null,
+    "recovery_countdown_s": null,
+    "thermal_pressure": "nominal",
+    "live_powermode": 0,
+    "live_ac_powermode": 0,
+    "live_battery_powermode": 1,
+    "power_source": "ac",
+    "high_power_mode_supported": true,
+    "powermode_paused_by_guard": false,
+    "thermal_throttling_source": "none",
+    "high_power_mode_active": false,
+    "clock_control": "read_only_os_managed",
+    "control_mode": "telemetry_only",
+    "chassis_class": "macbook_pro",
+    "supported": false,
+    "reason": "Fan controller (ThermalForge) is not available; running in telemetry-only mode.",
+    "last_transition": null,
+    "transition_count": 0,
+    "pacing_enabled": false,
+    "pacing_delay_ms": 0.0,
+    "pacing_engaged_count": 0
+   },
+   "fans": [],
+   "pmset": [],
+   "logs": [],
+   "restores": [],
+   "pacing": 0.0
+  }
+ ],
+ "audit": [],
+ "python_head": "6d45f9cd97dad94e3de3490b358cc901fe2103ed"
+}

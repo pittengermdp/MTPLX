@@ -1,0 +1,221 @@
+{
+ "name": "session-no-tool",
+ "note": "",
+ "setup": {
+  "cli": false,
+  "files": {},
+  "sudo": "deny",
+  "env": {},
+  "hold_lock": false,
+  "marker": null,
+  "daemon": null
+ },
+ "calls": [
+  {
+   "fn": "max_session_start",
+   "args": {
+    "require_actual_ramp": true,
+    "actual_ramp_timeout_s": 0.3
+   },
+   "result": {
+    "started": false,
+    "active": false,
+    "owner_token": null,
+    "reassert_count": 0,
+    "thermal": {
+     "enabled": false,
+     "start": {
+      "ok": false,
+      "detection": {
+       "available": false,
+       "selected": null,
+       "tools": [],
+       "instructions": "Run `mtplx max --install` to install ThermalForge automatically, or install TG Pro manually if you prefer. MTPLX will continue without fan control when --max is requested and no supported tool is present.",
+       "clock_anchor_enabled": false,
+       "clock_anchor_policy": "explicit experimental only; never used for product claims"
+      }
+     },
+     "verified": {
+      "ok": false,
+      "baseline": null,
+      "after": null,
+      "profile": "performance",
+      "set_result": {
+       "ok": false,
+       "detection": {
+        "available": false,
+        "selected": null,
+        "tools": [],
+        "instructions": "Run `mtplx max --install` to install ThermalForge automatically, or install TG Pro manually if you prefer. MTPLX will continue without fan control when --max is requested and no supported tool is present.",
+        "clock_anchor_enabled": false,
+        "clock_anchor_policy": "explicit experimental only; never used for product claims"
+       }
+      },
+      "message": "Run `mtplx max --install` to install ThermalForge automatically, or install TG Pro manually if you prefer. MTPLX will continue without fan control when --max is requested and no supported tool is present.",
+      "actionable": "run `mtplx max --install` to auto-install ThermalForge"
+     },
+     "restore": null,
+     "reassert_count": 0,
+     "last_reassert_at": null,
+     "recovery": {
+      "recovered": false,
+      "stale_pid": null,
+      "still_running": false
+     }
+    },
+    "log": [],
+    "sidecar": []
+   },
+   "stub_calls": [],
+   "audit_log": [],
+   "frames": [],
+   "elapsed_s": 0.0
+  },
+  {
+   "fn": "max_session_stop",
+   "args": {},
+   "result": {
+    "result": {
+     "ok": false,
+     "profile": "silent",
+     "set_result": {
+      "ok": false,
+      "profile": "silent",
+      "dry_run": false,
+      "detection": {
+       "available": false,
+       "selected": null,
+       "tools": [],
+       "instructions": "Run `mtplx max --install` to install ThermalForge automatically, or install TG Pro manually if you prefer. MTPLX will continue without fan control when --max is requested and no supported tool is present.",
+       "clock_anchor_enabled": false,
+       "clock_anchor_policy": "explicit experimental only; never used for product claims"
+      },
+      "attempts": [],
+      "message": "Run `mtplx max --install` to install ThermalForge automatically, or install TG Pro manually if you prefer. MTPLX will continue without fan control when --max is requested and no supported tool is present."
+     },
+     "after": {
+      "ok": false,
+      "min_rpm": null,
+      "max_rpm": null,
+      "fans": [],
+      "raw": {
+       "ok": false,
+       "detection": {
+        "available": false,
+        "selected": null,
+        "tools": [],
+        "instructions": "Run `mtplx max --install` to install ThermalForge automatically, or install TG Pro manually if you prefer. MTPLX will continue without fan control when --max is requested and no supported tool is present.",
+        "clock_anchor_enabled": false,
+        "clock_anchor_policy": "explicit experimental only; never used for product claims"
+       },
+       "status": null
+      }
+     },
+     "message": "fan restore was attempted but not verified"
+    },
+    "active": false,
+    "owner_token": null,
+    "reassert_count": 0,
+    "thermal": {
+     "enabled": false,
+     "start": {
+      "ok": false,
+      "detection": {
+       "available": false,
+       "selected": null,
+       "tools": [],
+       "instructions": "Run `mtplx max --install` to install ThermalForge automatically, or install TG Pro manually if you prefer. MTPLX will continue without fan control when --max is requested and no supported tool is present.",
+       "clock_anchor_enabled": false,
+       "clock_anchor_policy": "explicit experimental only; never used for product claims"
+      }
+     },
+     "verified": {
+      "ok": false,
+      "baseline": null,
+      "after": null,
+      "profile": "performance",
+      "set_result": {
+       "ok": false,
+       "detection": {
+        "available": false,
+        "selected": null,
+        "tools": [],
+        "instructions": "Run `mtplx max --install` to install ThermalForge automatically, or install TG Pro manually if you prefer. MTPLX will continue without fan control when --max is requested and no supported tool is present.",
+        "clock_anchor_enabled": false,
+        "clock_anchor_policy": "explicit experimental only; never used for product claims"
+       }
+      },
+      "message": "Run `mtplx max --install` to install ThermalForge automatically, or install TG Pro manually if you prefer. MTPLX will continue without fan control when --max is requested and no supported tool is present.",
+      "actionable": "run `mtplx max --install` to auto-install ThermalForge"
+     },
+     "restore": {
+      "ok": false,
+      "profile": "silent",
+      "set_result": {
+       "ok": false,
+       "profile": "silent",
+       "dry_run": false,
+       "detection": {
+        "available": false,
+        "selected": null,
+        "tools": [],
+        "instructions": "Run `mtplx max --install` to install ThermalForge automatically, or install TG Pro manually if you prefer. MTPLX will continue without fan control when --max is requested and no supported tool is present.",
+        "clock_anchor_enabled": false,
+        "clock_anchor_policy": "explicit experimental only; never used for product claims"
+       },
+       "attempts": [],
+       "message": "Run `mtplx max --install` to install ThermalForge automatically, or install TG Pro manually if you prefer. MTPLX will continue without fan control when --max is requested and no supported tool is present."
+      },
+      "after": {
+       "ok": false,
+       "min_rpm": null,
+       "max_rpm": null,
+       "fans": [],
+       "raw": {
+        "ok": false,
+        "detection": {
+         "available": false,
+         "selected": null,
+         "tools": [],
+         "instructions": "Run `mtplx max --install` to install ThermalForge automatically, or install TG Pro manually if you prefer. MTPLX will continue without fan control when --max is requested and no supported tool is present.",
+         "clock_anchor_enabled": false,
+         "clock_anchor_policy": "explicit experimental only; never used for product claims"
+        },
+        "status": null
+       }
+      },
+      "message": "fan restore was attempted but not verified"
+     },
+     "reassert_count": 0,
+     "last_reassert_at": null,
+     "recovery": {
+      "recovered": false,
+      "stale_pid": null,
+      "still_running": false
+     }
+    },
+    "log": [
+     "[max] restoring fans to Apple auto curve...",
+     "[max] WARNING: fan restore was attempted but not verified"
+    ],
+    "sidecar": []
+   },
+   "stub_calls": [],
+   "audit_log": [
+    {
+     "ts_utc": "$TS",
+     "caller": "thermal.restore_thermal_profile_verified",
+     "action": "auto",
+     "use_sudo": false,
+     "rc": null,
+     "rpm_before": null,
+     "rpm_after": null,
+     "temp_c": null,
+     "mode_after": null
+    }
+   ],
+   "frames": [],
+   "elapsed_s": 0.0
+  }
+ ]
+}

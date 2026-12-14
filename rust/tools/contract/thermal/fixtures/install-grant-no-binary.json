@@ -1,0 +1,56 @@
+{
+ "name": "install-grant-no-binary",
+ "note": "no thermalforge anywhere: nothing runs",
+ "setup": {
+  "cli": false,
+  "files": {},
+  "sudo": "deny",
+  "env": {
+   "PATH": "$T/bin:$T/tools:$T/sysbin",
+   "TMPDIR": "$T/tmp",
+   "USER": "tester"
+  },
+  "hold_lock": false,
+  "marker": null,
+  "daemon": null
+ },
+ "calls": [
+  {
+   "fn": "install_prepare",
+   "args": {},
+   "result": {
+    "isolated": true
+   },
+   "stub_calls": [],
+   "audit_log": [],
+   "frames": [],
+   "elapsed_s": 0.0
+  },
+  {
+   "fn": "install_passwordless_sudoers_rule",
+   "args": {
+    "tty": false
+   },
+   "result": {
+    "ok": false,
+    "step": "locate_thermalforge",
+    "message": "ThermalForge is not installed. Run `mtplx max --install` first."
+   },
+   "stub_calls": [],
+   "audit_log": [],
+   "frames": [],
+   "elapsed_s": 0.0
+  },
+  {
+   "fn": "install_tree",
+   "args": {},
+   "result": [
+    "$T/home/.mtplx/bin/stub-state-dir"
+   ],
+   "stub_calls": [],
+   "audit_log": [],
+   "frames": [],
+   "elapsed_s": 0.0
+  }
+ ]
+}

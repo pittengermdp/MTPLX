@@ -1,0 +1,137 @@
+{
+ "name": "sidecar-daemon-refuses",
+ "note": "",
+ "setup": {
+  "cli": true,
+  "files": {
+   "status.json": {
+    "fans": [
+     {
+      "actual_rpm": 5200,
+      "index": 0,
+      "max_rpm": 5349,
+      "min_rpm": 1350,
+      "mode": "manual",
+      "target_rpm": 5349
+     },
+     {
+      "actual_rpm": 5150,
+      "index": 1,
+      "max_rpm": 5349,
+      "min_rpm": 1350,
+      "mode": "manual",
+      "target_rpm": 5349
+     }
+    ],
+    "temperatures": {
+     "TCMb": 71,
+     "TCMz": 74.5,
+     "Tp01": 80,
+     "TG0p": 66
+    }
+   },
+   "after-auto.json": {
+    "fans": [
+     {
+      "actual_rpm": 2315,
+      "index": 0,
+      "max_rpm": 5349,
+      "min_rpm": 1350,
+      "mode": "auto",
+      "target_rpm": 2317
+     },
+     {
+      "actual_rpm": 2290,
+      "index": 1,
+      "max_rpm": 5349,
+      "min_rpm": 1350,
+      "mode": "auto",
+      "target_rpm": 2317
+     }
+    ],
+    "temperatures": {
+     "TCMb": 71,
+     "TCMz": 74.5,
+     "Tp01": 80,
+     "TG0p": 66
+    }
+   }
+  },
+  "sudo": "allow",
+  "env": {},
+  "hold_lock": false,
+  "marker": {
+   "pid": 99999,
+   "owner_token": "abc",
+   "started_at": 1.5,
+   "binary": "$CLI"
+  },
+  "daemon": {
+   "replies": {
+    "auto": {
+     "ok": false,
+     "error": "denied"
+    }
+   },
+   "after": {}
+  }
+ },
+ "calls": [
+  {
+   "fn": "sidecar_main",
+   "args": {
+    "owner_token": "abc"
+   },
+   "result": {
+    "rc": 0,
+    "log": [
+     "$STAMP pid=$PID fans restored to auto via sudo -n $T/home/.mtplx/bin/thermalforge auto; marker cleared"
+    ]
+   },
+   "stub_calls": [
+    "sudo -n $T/home/.mtplx/bin/thermalforge auto",
+    "auto",
+    "--version",
+    "status"
+   ],
+   "audit_log": [
+    {
+     "ts_utc": "$TS",
+     "caller": "thermal_sidecar",
+     "action": "auto",
+     "use_sudo": false,
+     "rc": 1,
+     "rpm_before": null,
+     "rpm_after": null,
+     "temp_c": null,
+     "mode_after": null
+    },
+    {
+     "ts_utc": "$TS",
+     "caller": "thermal_sidecar",
+     "action": "auto",
+     "use_sudo": true,
+     "rc": 0,
+     "rpm_before": null,
+     "rpm_after": null,
+     "temp_c": null,
+     "mode_after": "auto"
+    }
+   ],
+   "frames": [
+    "{\"v\":1,\"verb\":\"auto\",\"oneshot\":false}",
+    "{\"v\":1,\"verb\":\"status\",\"oneshot\":false}"
+   ],
+   "elapsed_s": 0.07
+  },
+  {
+   "fn": "marker_exists",
+   "args": {},
+   "result": false,
+   "stub_calls": [],
+   "audit_log": [],
+   "frames": [],
+   "elapsed_s": 0.0
+  }
+ ]
+}

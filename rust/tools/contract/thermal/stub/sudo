@@ -3,9 +3,19 @@
 # `sudo -n` does without a sudoers rule. With sudo.mode set to "allow" it runs
 # `-n PROGRAM ARGS` as the current user, and only when PROGRAM is a stub that
 # shares this stub's state directory, so it can never reach a real binary.
+# When the state directory holds sudo-NAME.rc, NAME being PROGRAM's file name
+# (after an optional -n), it runs nothing and answers from that file instead:
+# sudo-NAME.err to stderr, then exit with the code sudo-NAME.rc holds.
 here=$(cd "$(dirname "$0")" && pwd)
 state=$(cat "$here/stub-state-dir")
 printf 'sudo %s\n' "$*" >> "$state/calls.log"
+program=${1:-}
+[ "$program" = -n ] && program=${2:-}
+name=${program##*/}
+if [ -n "$name" ] && [ -f "$state/sudo-$name.rc" ]; then
+    [ -f "$state/sudo-$name.err" ] && cat "$state/sudo-$name.err" >&2
+    exit "$(cat "$state/sudo-$name.rc")"
+fi
 mode=deny
 [ -f "$state/sudo.mode" ] && mode=$(cat "$state/sudo.mode")
 if [ "$mode" = allow ] && [ "${1:-}" = -n ] && [ -n "${2:-}" ]; then

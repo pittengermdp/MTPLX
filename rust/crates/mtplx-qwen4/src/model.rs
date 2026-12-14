@@ -14,7 +14,9 @@ use crate::block::{BlockDrafter, DraftRing};
 use crate::config::{Config, LayerType};
 use crate::gdn::{GatedDeltaNet, GdnCache};
 use crate::glue::{Fusion, Glue};
+use crate::hc_q8;
 use crate::hyper::GatedResidual;
+use crate::kv_int8;
 use crate::moe::SparseMoe;
 use crate::mtp::{MtpCache, MtpHead};
 use crate::ple::{NgramTable, Ple, PleCache};
@@ -77,6 +79,7 @@ impl LayerCache {
         .into_iter()
         .flatten()
         .chain(self.kv.qsa.arrays())
+        .chain(self.kv.int8.arrays())
     }
 }
 
@@ -98,6 +101,13 @@ impl Cache {
         for layer in &mut self.layers {
             layer.set_capture(on);
         }
+    }
+
+    /// Whether the next forwards capture for a commit ([`Cache::set_capture`]):
+    /// the forward is a verify.
+    #[must_use]
+    pub fn capturing(&self) -> bool {
+        self.layers.first().is_some_and(|layer| layer.gdn.capture)
     }
 
     /// Every array the cache holds, to evaluate with others.
@@ -179,6 +189,9 @@ pub struct Model {
     decode_prefetch: bool,
     /// The exact fusions the model was laid out for, kept for the MTP head.
     glue: Glue,
+    /// Whether the trunk's hyper-connections carry S-Mode's 8-bit verify
+    /// packs ([`crate::hc_q8`]).
+    hc_q8: bool,
 }
 
 /// The caches one forward reads and writes: one sequence's, or one new row
@@ -186,6 +199,29 @@ pub struct Model {
 enum Caches<'a, 'b> {
     One(&'a mut Cache),
     Lanes(&'a mut [&'b mut Cache]),
+}
+
+impl Caches<'_, '_> {
+    /// Whether the forward is a verify: its caches capture for a commit
+    /// (every lane's, for lanes).
+    fn capturing(&self) -> bool {
+        match self {
+            Self::One(cache) => cache.capturing(),
+            Self::Lanes(lanes) => !lanes.is_empty() && lanes.iter().all(|lane| lane.capturing()),
+        }
+    }
+}
+
+/// Whether a forward of `positions` rows in all (batch times rows) takes
+/// S-Mode's 8-bit verify read ([`crate::hc_q8`]): the model carries the packs
+/// (`hc_q8`), the forward is a verify (`capturing`), and it has 2 to 16 rows.
+/// A one-row forward, a batched one-token decode (which does not capture), a
+/// prefill and the MTP head keep the bf16 read.
+fn verify_lane(hc_q8: bool, capturing: bool, positions: usize) -> bool {
+    hc_q8
+        && capturing
+        && i32::try_from(positions)
+            .is_ok_and(|rows| (hc_q8::MIN_VERIFY_ROWS..=hc_q8::MAX_ROWS).contains(&rows))
 }
 
 /// [`Caches`] at one layer.
@@ -214,7 +250,9 @@ impl Model {
 
     /// Load the text model of the pack at `pack`, laid out for the exact
     /// fusions `glue` picks from the pack's weight dtype (its embedding
-    /// scales'); the rest keep the stock tensors and spelling.
+    /// scales'); the rest keep the stock tensors and spelling. With S-Mode's
+    /// `MTPLX_QWEN4_HC_VERIFY_Q8` on ([`crate::hc_q8::enabled`]), the trunk's
+    /// hyper-connections and final mixer also get 8-bit verify packs.
     ///
     /// # Errors
     ///
@@ -228,6 +266,10 @@ impl Model {
         let mut weights = Weights::load(pack, config.clone())?;
         let embed = Embedding(weights.quantized("model.embed_tokens")?);
         let glue = glue(embed.0.scales.dtype());
+        let hc_q8 = hc_q8::enabled();
+        let hyper = |weights: &mut Weights, module: &str, with_inject: bool| {
+            GatedResidual::load(weights, module, with_inject, glue.has(Fusion::Hyper), hc_q8)
+        };
         let mut layers = Vec::with_capacity(text.num_hidden_layers);
         for index in 0..text.num_hidden_layers {
             let base = format!("model.layers.{index}");
@@ -255,19 +297,9 @@ impl Model {
             };
             layers.push(Layer {
                 ple,
-                attn_hc: GatedResidual::load(
-                    &mut weights,
-                    &format!("{base}.attn_hyper_connection"),
-                    true,
-                    glue.has(Fusion::Hyper),
-                )?,
+                attn_hc: hyper(&mut weights, &format!("{base}.attn_hyper_connection"), true)?,
                 mixer,
-                mlp_hc: GatedResidual::load(
-                    &mut weights,
-                    &format!("{base}.mlp_hyper_connection"),
-                    true,
-                    glue.has(Fusion::Hyper),
-                )?,
+                mlp_hc: hyper(&mut weights, &format!("{base}.mlp_hyper_connection"), true)?,
                 moe: SparseMoe::load(
                     &mut weights,
                     &format!("{base}.mlp"),
@@ -276,12 +308,11 @@ impl Model {
                 )?,
             });
         }
-        let final_mixer = GatedResidual::load(
-            &mut weights,
-            "model.hyper_connection_mixer",
-            false,
-            glue.has(Fusion::Hyper),
-        )?;
+        let final_mixer = hyper(&mut weights, "model.hyper_connection_mixer", false)?;
+        let hc_q8 = final_mixer.has_verify_pack()
+            && layers
+                .iter()
+                .all(|layer| layer.attn_hc.has_verify_pack() && layer.mlp_hc.has_verify_pack());
         let lm_head = weights.quantized("lm_head")?;
         let rope = Rope::new(
             text.rope_parameters.rope_theta,
@@ -310,6 +341,7 @@ impl Model {
                 drafter: None,
                 decode_prefetch: true,
                 glue,
+                hc_q8,
             },
             report,
         ))
@@ -563,6 +595,7 @@ impl Model {
             &head.layer,
             fused,
             &[],
+            false,
             LayerCaches::One(&mut cache.layer),
             &mut |_, _| {},
         )?;
@@ -610,6 +643,7 @@ impl Model {
             &head.layer,
             fused,
             &[],
+            false,
             LayerCaches::Lanes(&mut layers),
             &mut |_, _| {},
         )?;
@@ -650,6 +684,14 @@ impl Model {
     #[must_use]
     pub const fn glue(&self) -> Glue {
         self.glue
+    }
+
+    /// Whether verify forwards of 2 to 16 rows take S-Mode's 8-bit
+    /// hyper-connection read ([`crate::hc_q8`]): its switch was on at load
+    /// and every trunk module got a pack. Lossy, and not row-stable.
+    #[must_use]
+    pub const fn hc_verify_q8(&self) -> bool {
+        self.hc_q8
     }
 
     /// The pack's config.
@@ -857,7 +899,11 @@ impl Model {
             i32::try_from(batch).map_err(|_| Error::Config("batch".into()))?,
             i32::try_from(rows).map_err(|_| Error::Config("rows".into()))?,
         ];
+        let q8 = verify_lane(self.hc_q8, caches.capturing(), batch * rows);
         let token_array = Array::from_slice(&flat, &shape);
+        // The INT8 KV lane serves the forwards that emit logits (decode steps
+        // and verifies), never a prefill chunk.
+        let _serving = kv_int8::Serving::enter(logits_keep.is_some());
         observe("input_ids", &token_array);
         let embedded = self.embed.forward(&token_array)?;
         let mut hidden = tile(&embedded, &[1, 1, self.config.text.hc_count])?;
@@ -879,7 +925,7 @@ impl Model {
                 }
             };
             let (next, mixed) =
-                self.layer_forward(layer, hidden, ids, layer_caches, &mut |name, array| {
+                self.layer_forward(layer, hidden, ids, q8, layer_caches, &mut |name, array| {
                     observe(&format!("layer_{index:02}.{name}"), array);
                 })?;
             if let Some(tap) = index.checked_sub(1).filter(|tap| tap_layers.contains(tap)) {
@@ -890,10 +936,12 @@ impl Model {
         }
         let last = self.layers.len().saturating_sub(1);
         let tap_last = tap_layers.contains(&last);
-        let mixed = if logits_keep.is_some() || tap_last {
-            Some(self.final_mixer.mix_only(&hidden)?)
-        } else {
+        let mixed = if !(logits_keep.is_some() || tap_last) {
             None
+        } else if q8 {
+            Some(self.final_mixer.verify_mix_only(&hidden)?)
+        } else {
+            Some(self.final_mixer.mix_only(&hidden)?)
         };
         if let (true, Some(mixed)) = (tap_last, &mixed) {
             tapped.push((last, mixed.clone()));
@@ -921,12 +969,15 @@ impl Model {
     /// its token mixer (the drafter's tap of the layer before). `observe` gets
     /// the token mixer's input and output (`mixer_in`, `mixer`), the expert
     /// block's (`moe_in`, `moe`) and what [`SparseMoe::forward_observed`]
-    /// hands out.
+    /// hands out. With `q8` (a verify forward, [`verify_lane`]) both reads
+    /// take S-Mode's 8-bit read, the attention block's write folded into the
+    /// expert read; the layer's last write stays its own.
     fn layer_forward(
         &self,
         layer: &Layer,
         hidden: Array,
         ids: &[Vec<i64>],
+        q8: bool,
         mut caches: LayerCaches<'_, '_>,
         observe: &mut dyn FnMut(&str, &Array),
     ) -> Result<(Array, Array)> {
@@ -942,7 +993,11 @@ impl Model {
             }
             _ => hidden,
         };
-        let read = layer.attn_hc.read(hidden)?;
+        let read = if q8 {
+            layer.attn_hc.verify_read(hidden)?
+        } else {
+            layer.attn_hc.read(hidden)?
+        };
         observe("mixer_in", &read.mixed);
         let block = match (&layer.mixer, &mut caches) {
             (Mixer::Linear(gdn), LayerCaches::One(cache)) => {
@@ -965,8 +1020,14 @@ impl Model {
         };
         observe("mixer", &block);
         let mixed = read.mixed.clone();
-        let streams = layer.attn_hc.write(&read, &block)?;
-        let read = layer.mlp_hc.read(streams)?;
+        let read = if q8 {
+            layer
+                .mlp_hc
+                .verify_read_after(&layer.attn_hc, &read, &block)?
+        } else {
+            let streams = layer.attn_hc.write(&read, &block)?;
+            layer.mlp_hc.read(streams)?
+        };
         observe("moe_in", &read.mixed);
         let block = layer.moe.forward_observed(&read.mixed, observe)?;
         observe("moe", &block);
@@ -999,4 +1060,38 @@ fn gather_taps(tap_layers: &[usize], tapped: &[(usize, Array)]) -> Result<Option
         })
         .collect::<Result<Vec<_>>>()?;
     Ok(Some(concatenate(&ordered, -1)?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Cache, Caches, LayerCache, verify_lane};
+
+    fn cache(layers: usize) -> Cache {
+        Cache {
+            layers: (0..layers).map(|_| LayerCache::default()).collect(),
+        }
+    }
+
+    /// S-Mode's 8-bit hyper-connection read takes a forward only when the
+    /// model carries the packs, the forward captures for a commit (a verify)
+    /// and it has 2 to 16 rows in all.
+    #[test]
+    fn only_verify_forwards_of_two_to_sixteen_rows_take_the_q8_read() {
+        for positions in 0..=20 {
+            let want = (2..=16).contains(&positions);
+            assert_eq!(verify_lane(true, true, positions), want, "{positions}");
+            assert!(!verify_lane(false, true, positions));
+            assert!(!verify_lane(true, false, positions));
+        }
+        let (mut a, mut b) = (cache(3), cache(3));
+        assert!(!a.capturing() && !cache(0).capturing());
+        a.set_capture(true);
+        assert!(a.capturing() && Caches::One(&mut a).capturing());
+        assert!(!Caches::Lanes(&mut [&mut a, &mut b]).capturing());
+        b.set_capture(true);
+        assert!(Caches::Lanes(&mut [&mut a, &mut b]).capturing());
+        assert!(!Caches::Lanes(&mut []).capturing());
+        a.set_capture(false);
+        assert!(!a.capturing());
+    }
 }

@@ -1,0 +1,161 @@
+{
+ "platform": "darwin",
+ "hw_model": "Mac17,6",
+ "sysctl": [
+  [
+   "hw.model",
+   "Mac17,6"
+  ],
+  [
+   "hw.machine",
+   "arm64"
+  ],
+  [
+   "kern.ostype",
+   "Darwin"
+  ],
+  [
+   "machdep.cpu.brand_string",
+   "Apple M5 Max"
+  ],
+  [
+   "mtplx.no.such.sysctl",
+   ""
+  ]
+ ],
+ "pstates": {
+  "pstates": [
+   [
+    1,
+    338,
+    590
+   ],
+   [
+    2,
+    486,
+    625
+   ],
+   [
+    3,
+    636,
+    680
+   ],
+   [
+    4,
+    796,
+    735
+   ],
+   [
+    5,
+    888,
+    760
+   ],
+   [
+    6,
+    988,
+    785
+   ],
+   [
+    7,
+    1084,
+    810
+   ],
+   [
+    8,
+    1182,
+    830
+   ],
+   [
+    9,
+    1278,
+    865
+   ],
+   [
+    10,
+    1374,
+    905
+   ],
+   [
+    11,
+    1470,
+    950
+   ],
+   [
+    12,
+    1578,
+    1025
+   ],
+   [
+    13,
+    1620,
+    1065
+   ]
+  ],
+  "floor_freq_mhz": 636,
+  "mid_freq_mhz": 1278,
+  "max_freq_mhz": 1620,
+  "source_property": "voltage-states9",
+  "min_freq_mhz": 338,
+  "cltm_floor_freq_mhz": 636,
+  "available": true,
+  "resolved_min_freq_mhz": 338,
+  "resolved_cltm_floor_freq_mhz": 636,
+  "as_pairs": [
+   [
+    338,
+    590
+   ],
+   [
+    486,
+    625
+   ],
+   [
+    636,
+    680
+   ],
+   [
+    796,
+    735
+   ],
+   [
+    888,
+    760
+   ],
+   [
+    988,
+    785
+   ],
+   [
+    1084,
+    810
+   ],
+   [
+    1182,
+    830
+   ],
+   [
+    1278,
+    865
+   ],
+   [
+    1374,
+    905
+   ],
+   [
+    1470,
+    950
+   ],
+   [
+    1578,
+    1025
+   ],
+   [
+    1620,
+    1065
+   ]
+  ]
+ },
+ "fan_count": 2,
+ "chassis": "macbook_pro",
+ "has_battery": true
+}

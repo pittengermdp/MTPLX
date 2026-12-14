@@ -1,71 +1,67 @@
 //! Fan control: `GET /v1/mtplx/thermal/status`, `POST
-//! /v1/mtplx/thermal/fan_mode` and the health report's `thermal` object, the
-//! port of Python's routes over the `mtplx-thermal` crate.
+//! /v1/mtplx/thermal/fan_mode`, the health report's `thermal` object, Smart
+//! mode's request leases and the optional fan poll, the port of Python's
+//! routes over the `mtplx-thermal` crate.
 //!
-//! `max` and `default` command the fans and prove the change, as Python's
-//! `set_thermal_profile_verified("performance")` and
-//! `restore_thermal_profile_verified()` do. Python's `smart` mode needs its
-//! `SmartFanController` and `overdrive` its Overdrive governor; neither is
-//! ported, so both answer `verified: false` without touching the fans.
+//! The switches themselves are [`FanModes::change`]: `max` and `default`
+//! detach the smart controller and prove the change, `smart` hands the fans
+//! to the [`SmartFanController`], and `overdrive` starts a new Overdrive
+//! governor in `max`, which then holds the fans. Every generation request
+//! holds a smart lease from its arrival until its response body is sent,
+//! and the controller boosts the fans while leases are held.
+//!
+//! The server has a governor once it serves, as Python's `ServerState`
+//! does: in the mode `MTPLX_OVERDRIVE_MODE` names, or `max` for the
+//! `overdrive` fan mode, else `off`. [`Fans::start_overdrive`] builds and
+//! starts it as the server starts serving (building one recovers an
+//! orphaned `pmset` journal, so no state built only for a test does), and
+//! the server stops it as it stops.
 
-use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use axum::Json;
-use axum::extract::State;
+use axum::body::Body;
+use axum::extract::{Request, State};
+use axum::http::{HeaderMap, Method};
+use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use mtplx_api::ApiError;
-use mtplx_thermal::{Config, Profile, RestoreOptions, Thermal, VerifyOptions};
+use mtplx_thermal::energy::IoReportLivePowerReader;
+use mtplx_thermal::{
+    ActivityProbe, Config, FanModeChange, FanModes, GovernorFactory, GovernorOptions,
+    OverdriveGovernor, OverdriveMode, SmartFanController, SmartFanOptions, SmartLease, Thermal,
+    py_float, resolve_overdrive_mode,
+};
+pub use mtplx_thermal::{FanMode, OVERDRIVE_UNAVAILABLE, smart_boost_active};
 use serde_json::{Map, Value, json};
+use tokio::sync::watch;
 
 use crate::AppState;
+use crate::backend::Backend;
 use crate::http::{error_response, json_body};
 
-/// What `smart` answers until the smart fan controller is ported.
-pub const SMART_NOT_PORTED: &str = "Smart fan mode is not served by the MTPLX Rust server yet \
-     (its SmartFanController is not ported); use max or default, or the Python server.";
+/// The routes whose requests hold a smart fan lease from their arrival
+/// (Python's `_SMART_FAN_ARRIVAL_PATHS`).
+const ARRIVAL_PATHS: [&str; 4] = [
+    "/v1/chat/completions",
+    "/v1/completions",
+    "/v1/messages",
+    "/v1/responses",
+];
 
-/// What `overdrive` answers: Python's message when it has no governor.
-pub const OVERDRIVE_UNAVAILABLE: &str = "Overdrive governor is unavailable.";
+/// Python's `FOREGROUND_STALL_DEADLINE_DEFAULT_S`: how long the engine's
+/// progress may stand still before held work stops counting as activity.
+const STALL_DEADLINE_DEFAULT_S: f64 = 180.0;
 
-/// The server's fan modes (Python's `FAN_MODE_*`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FanMode {
-    /// Apple's automatic fan curve.
-    Default,
-    /// Request-scoped boosts (not ported).
-    Smart,
-    /// Every fan pinned at its maximum.
-    Max,
-    /// Max fans plus the power governor (not ported).
-    Overdrive,
-}
+/// How recently a request must have started or finished to count as
+/// activity.
+const RECENT_REQUEST_S: f64 = 30.0;
 
-impl FanMode {
-    /// The wire name.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Default => "default",
-            Self::Smart => "smart",
-            Self::Max => "max",
-            Self::Overdrive => "overdrive",
-        }
-    }
-
-    /// Python's `_normalize_server_fan_mode`: trimmed, lowercased, with its
-    /// aliases. `None` where Python raises.
-    #[must_use]
-    pub fn normalize(raw: &str) -> Option<Self> {
-        match raw.trim().to_lowercase().as_str() {
-            "" | "default" | "auto" | "apple" | "apple-default" | "system" => Some(Self::Default),
-            "smart" | "request" | "request-scoped" => Some(Self::Smart),
-            "max" | "maximum" | "performance" | "sustained-max" => Some(Self::Max),
-            "overdrive" | "od" => Some(Self::Overdrive),
-            _ => None,
-        }
-    }
-}
+/// How often the optional fan poll reads the fans (Python's
+/// `_thermal_poll_loop` interval).
+pub const THERMAL_POLL_INTERVAL: Duration = Duration::from_secs(1);
 
 /// What the launcher left in the environment about a Max it verified before
 /// the server started (`MTPLX_MAX_*`), read once.
@@ -89,20 +85,154 @@ fn truthy(value: &Value) -> bool {
     }
 }
 
-/// The fan state the routes share: the thermal controller, the current mode,
-/// and the lock one mode change holds from its first command to its last
-/// check.
+/// `value[key]` by Python truthiness.
+fn truthy_at(value: &Value, key: &str) -> bool {
+    value.get(key).is_some_and(truthy)
+}
+
+/// How far the engine has got: its stall watch and the last request.
+struct Activity {
+    backend: RwLock<Option<Arc<dyn Backend>>>,
+    last_request: Mutex<Option<Instant>>,
+    stall: Mutex<Option<(u64, Instant)>>,
+    stall_deadline_s: f64,
+}
+
+impl Activity {
+    fn new(stall_deadline_s: f64) -> Self {
+        Self {
+            backend: RwLock::new(None),
+            last_request: Mutex::new(None),
+            stall: Mutex::new(None),
+            stall_deadline_s,
+        }
+    }
+
+    fn touch(&self) {
+        *self
+            .last_request
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(Instant::now());
+    }
+
+    /// Python's `_smart_fan_activity_probe`: busy while the engine holds or
+    /// queues work and its progress moved within the stall deadline, or
+    /// while a request started or finished in the last 30 s. Work whose
+    /// progress has stood still past the deadline reads as idle, so a
+    /// wedged request cannot pin the fans forever.
+    fn busy(&self) -> bool {
+        let backend = self
+            .backend
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        if let Some(backend) = backend {
+            let status = backend.status();
+            if status.active_requests + status.queued_requests > 0 {
+                let heartbeat = status.scheduler.prefill_chunks
+                    + status.scheduler.decode_rounds
+                    + status.scheduler.admitted;
+                return !self.stalled(heartbeat);
+            }
+            *self.stall.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        }
+        self.last_request
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_some_and(|at| at.elapsed().as_secs_f64() < RECENT_REQUEST_S)
+    }
+
+    /// Whether `heartbeat` has stood still for the stall deadline (never,
+    /// with a deadline of 0).
+    fn stalled(&self, heartbeat: u64) -> bool {
+        if self.stall_deadline_s <= 0.0 {
+            return false;
+        }
+        let now = Instant::now();
+        let mut stall = self.stall.lock().unwrap_or_else(PoisonError::into_inner);
+        match *stall {
+            Some((value, since)) if value == heartbeat => {
+                now.duration_since(since).as_secs_f64() >= self.stall_deadline_s
+            }
+            _ => {
+                *stall = Some((heartbeat, now));
+                false
+            }
+        }
+    }
+}
+
+/// One generation request from its arrival until its response body is
+/// done: its start and its end count as recent activity (Python's
+/// `last_request_started_at` and `last_request_at`), and it holds its smart
+/// lease, if it took one, until then.
+struct Arrival {
+    activity: Arc<Activity>,
+    _lease: Option<SmartLease>,
+}
+
+impl Drop for Arrival {
+    fn drop(&mut self) {
+        self.activity.touch();
+    }
+}
+
+/// A fresh lease id: `prefix-` and 32 hex digits, as Python's uuid4 hex.
+fn lease_id(prefix: &str) -> String {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.subsec_nanos());
+    let count = NEXT.fetch_add(1, Ordering::Relaxed);
+    format!(
+        "{prefix}-{:016x}{count:016x}",
+        u64::from(nanos) ^ u64::from(std::process::id()) << 32
+    )
+}
+
+/// The governors the server builds, at startup and for each `overdrive`
+/// switch: Python's `OverdriveGovernor(mode=..., pin_max_fans=...,
+/// gpu_power_reader=..., package_power_reader=...,
+/// manage_battery_powermode=True, log=LOGGER.info)`. Every governor shares
+/// one `IOReport` power reader (Python's `state._overdrive_power_reader`),
+/// made with the first governor.
+fn governor_factory(thermal: &Arc<Thermal>) -> GovernorFactory {
+    let thermal = Arc::clone(thermal);
+    let power: Arc<OnceLock<Arc<IoReportLivePowerReader>>> = Arc::default();
+    Arc::new(move |mode: OverdriveMode, pin_max_fans: bool| {
+        let reader = Arc::clone(power.get_or_init(|| Arc::new(IoReportLivePowerReader::new())));
+        let package = Arc::clone(&reader);
+        Arc::new(OverdriveGovernor::new(
+            mode,
+            Arc::clone(&thermal),
+            GovernorOptions {
+                gpu_power_reader: Some(Arc::new(move || reader.read_gpu_w())),
+                package_power_reader: Some(Arc::new(move || package.read_package_w())),
+                log: Some(Arc::new(|line: &str| tracing::info!("{line}"))),
+                manage_battery_powermode: true,
+                pin_max_fans,
+                ..GovernorOptions::default()
+            },
+        ))
+    })
+}
+
+/// The fan state the routes share: the fan modes and smart controller, the
+/// launcher's Max receipt, the engine activity the controller reads, and the
+/// latest fan poll.
 pub struct Fans {
-    thermal: Thermal,
-    mode: Mutex<FanMode>,
-    transition: Mutex<()>,
+    modes: Arc<FanModes>,
+    overdrive_mode: OverdriveMode,
+    make_governor: GovernorFactory,
     launch: LaunchReceipt,
+    activity: Arc<Activity>,
+    samples: watch::Sender<Option<Value>>,
 }
 
 impl Fans {
     /// Fans read through `lookup`, the environment: the thermal config, the
-    /// starting mode (`MTPLX_FAN_MODE`, else `default`) and the launcher's
-    /// Max receipt.
+    /// starting mode (`MTPLX_FAN_MODE`, else `default`), the launcher's Max
+    /// receipt and the stall deadline (`MTPLX_FOREGROUND_STALL_DEADLINE_S`).
     #[must_use]
     pub fn from_lookup(lookup: impl Fn(&str) -> Option<String>) -> Self {
         let mode = lookup("MTPLX_FAN_MODE")
@@ -121,11 +251,35 @@ impl Fans {
             max_requested: lookup("MTPLX_MAX_REQUESTED").as_deref() == Some("1"),
             verified_at: lookup("MTPLX_MAX_VERIFIED_AT"),
         };
+        let stall_deadline_s = lookup("MTPLX_FOREGROUND_STALL_DEADLINE_S")
+            .filter(|raw| !raw.trim().is_empty())
+            .and_then(|raw| py_float(&raw))
+            .map_or(STALL_DEADLINE_DEFAULT_S, |seconds| seconds.max(0.0));
+        let thermal = Arc::new(Thermal::new(Config::from_lookup(&lookup)));
+        let activity = Arc::new(Activity::new(stall_deadline_s));
+        let probe_activity = Arc::clone(&activity);
+        let probe: ActivityProbe = Arc::new(move || probe_activity.busy());
+        let smart = SmartFanController::new(
+            Arc::clone(&thermal),
+            SmartFanOptions {
+                log: Some(Arc::new(|line: &str| tracing::info!("{line}"))),
+                activity_probe: Some(probe),
+                ..SmartFanOptions::default()
+            },
+        );
+        // Python's ServerState: no --overdrive flag reaches the Rust server, so
+        // the environment and the fan mode decide, never strictly.
+        let overdrive_mode =
+            resolve_overdrive_mode(None, &|key| lookup(key), false, Some(mode.as_str()))
+                .unwrap_or(OverdriveMode::Off);
+        let make_governor = governor_factory(&thermal);
         Self {
-            thermal: Thermal::new(Config::from_lookup(&lookup)),
-            mode: Mutex::new(mode),
-            transition: Mutex::new(()),
+            modes: Arc::new(FanModes::new(thermal, smart, mode)),
+            overdrive_mode,
+            make_governor,
             launch,
+            activity,
+            samples: watch::Sender::new(None),
         }
     }
 
@@ -135,26 +289,91 @@ impl Fans {
         Self::from_lookup(|key| std::env::var(key).ok())
     }
 
+    /// Let the smart controller's activity probe read `backend`'s progress.
+    pub(crate) fn watch_backend(&self, backend: Arc<dyn Backend>) {
+        *self
+            .activity
+            .backend
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = Some(backend);
+    }
+
     /// The current fan mode.
     #[must_use]
     pub fn mode(&self) -> FanMode {
-        *self.mode.lock().unwrap_or_else(PoisonError::into_inner)
+        self.modes.mode()
     }
 
-    fn set_mode(&self, mode: FanMode) {
-        *self.mode.lock().unwrap_or_else(PoisonError::into_inner) = mode;
+    /// Python's `_smart_fan_status`: the controller's status.
+    #[must_use]
+    pub fn smart_status(&self) -> Value {
+        self.modes.smart_status()
     }
 
-    /// Python's `_smart_fan_status` with no controller.
-    fn smart_status() -> Value {
-        json!({"active": false, "active_count": 0, "commanded_max": false})
+    /// Whether the fans are boosted: pinned by the mode, or by a verified
+    /// smart boost (the health report's `fan_boost_active`).
+    #[must_use]
+    pub fn boost_active(&self) -> bool {
+        self.modes.boost_active()
+    }
+
+    /// Stop the smart controller's worker (at server shutdown; the max
+    /// lifecycle's exit cleanup gives boosted fans back).
+    pub fn shutdown_smart(&self) {
+        self.modes.smart().shutdown();
+    }
+
+    /// Build and start the Overdrive governor (Python's `ServerState` and
+    /// lifespan startup), pinning max fans when the fan mode does. It may
+    /// command the fans and `pmset`, so call it off the async runtime.
+    pub fn start_overdrive(&self) {
+        if self.modes.overdrive().is_none() {
+            let governor = (self.make_governor)(self.overdrive_mode, self.modes.mode().pins());
+            self.modes
+                .install_overdrive(governor, Arc::clone(&self.make_governor));
+        }
+        self.modes.start_overdrive();
+    }
+
+    /// Stop the Overdrive governor with `reason` (`server_shutdown` at the
+    /// lifespan's end); it gives back what it changed.
+    pub fn stop_overdrive(&self, reason: &str) {
+        self.modes.stop_overdrive(reason);
+    }
+
+    /// The health report's `overdrive` object.
+    #[must_use]
+    pub fn overdrive_health(&self) -> Value {
+        self.modes.overdrive_health()
+    }
+
+    /// The latest fan poll, `{"thermal": summary, "when_s": seconds}`, or
+    /// `None` before the first.
+    #[must_use]
+    pub fn last_sample(&self) -> Option<Value> {
+        self.samples.borrow().clone()
+    }
+
+    /// Wake on each new fan poll.
+    #[must_use]
+    pub fn subscribe_samples(&self) -> watch::Receiver<Option<Value>> {
+        self.samples.subscribe()
+    }
+
+    /// Record one fan poll (Python's `dashboard.last_thermal`).
+    pub(crate) fn record_sample(&self, summary: &Value) {
+        let when_s = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0.0, |elapsed| elapsed.as_secs_f64());
+        self.samples
+            .send_replace(Some(json!({"thermal": summary, "when_s": when_s})));
     }
 
     /// The health report's `thermal` object (`_thermal_health_payload`).
     #[must_use]
     pub fn health_payload(&self) -> Value {
         let mode = self.mode();
-        let pinned = matches!(mode, FanMode::Max | FanMode::Overdrive);
+        let smart = self.smart_status();
         let verified = self.launch.verified.as_ref();
         let fan_summary = verified
             .and_then(|map| map.get("after"))
@@ -162,11 +381,13 @@ impl Fans {
             .cloned()
             .unwrap_or(Value::Null);
         json!({
-            "max_requested": pinned || self.launch.max_requested,
-            "max_verified": pinned
+            "max_requested": mode.pins()
+                || smart_boost_active(mode, &smart)
+                || self.launch.max_requested,
+            "max_verified": mode.pins()
                 && verified.is_none_or(|map| map.get("ok").is_none_or(truthy)),
             "actual_ramp_verified": self.launch.actual_ramp_verified,
-            "smart": Self::smart_status(),
+            "smart": smart,
             "fan_summary": fan_summary,
             "verified_at": self.launch.verified_at,
             "verified": verified,
@@ -175,77 +396,20 @@ impl Fans {
 
     /// The status route's answer.
     fn status_body(&self) -> Value {
-        let detection = self.thermal.detect();
-        let status = self.thermal.thermal_status();
-        let summary = self.thermal.fan_summary();
-        let ok =
-            status.get("ok").is_some_and(truthy) || detection.get("available").is_some_and(truthy);
+        let thermal = self.modes.thermal();
+        let detection = thermal.detect();
+        let status = thermal.thermal_status();
+        let summary = thermal.fan_summary();
+        let ok = truthy_at(&status, "ok") || truthy_at(&detection, "available");
         json!({
             "ok": ok,
             "detection": detection,
             "current_mode": self.mode().as_str(),
-            "smart": Self::smart_status(),
+            "smart": self.smart_status(),
             "thermal_status": status,
             "fan_summary": summary,
         })
     }
-
-    /// One mode change, Python's route body with no smart controller and no
-    /// Overdrive governor.
-    fn change(&self, request: &FanModeRequest) -> Value {
-        let _transition = self
-            .transition
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let previous = self.mode();
-        let result = match request.mode {
-            FanMode::Max => {
-                let mut options = VerifyOptions {
-                    require_actual_ramp: request.require_actual_ramp,
-                    ..VerifyOptions::default()
-                };
-                if let Some(timeout) = request.timeout_s {
-                    options.actual_ramp_timeout = Duration::from_secs_f64(timeout);
-                }
-                self.thermal
-                    .set_thermal_profile_verified(Profile::Performance, &options, None)
-            }
-            FanMode::Default => self
-                .thermal
-                .restore_thermal_profile_verified(&RestoreOptions::default(), None),
-            FanMode::Overdrive => json!({
-                "ok": false,
-                "profile": previous.as_str(),
-                "overdrive_mode": "off",
-                "overdrive_started": false,
-                "message": OVERDRIVE_UNAVAILABLE,
-            }),
-            FanMode::Smart => json!({
-                "ok": false,
-                "profile": "smart",
-                "message": SMART_NOT_PORTED,
-            }),
-        };
-        let ok = result.get("ok").is_some_and(truthy);
-        if ok {
-            self.set_mode(request.mode);
-        }
-        json!({
-            "verified": ok,
-            "current_mode": if ok { Value::from(request.mode.as_str()) } else { Value::Null },
-            "result": result,
-            "smart": Self::smart_status(),
-            "fan_summary": self.thermal.fan_summary(),
-        })
-    }
-}
-
-/// A checked `FanModeRequest` body.
-#[derive(Debug, Clone, PartialEq)]
-struct FanModeRequest {
-    mode: FanMode,
-    require_actual_ramp: bool,
-    timeout_s: Option<f64>,
 }
 
 /// Pydantic's lax boolean.
@@ -288,7 +452,7 @@ fn timeout_seconds(value: &Value) -> Result<Option<f64>, &'static str> {
 
 /// Check the body as Python's `FanModeRequest` model does, first problem
 /// first.
-fn parse_request(body: &[u8]) -> Result<FanModeRequest, ApiError> {
+fn parse_request(body: &[u8]) -> Result<FanModeChange, ApiError> {
     let body = json_body(body)?;
     let field = |name: &str| body.get(name).cloned();
     let mode = match field("mode") {
@@ -328,7 +492,7 @@ fn parse_request(body: &[u8]) -> Result<FanModeRequest, ApiError> {
         Some(value) => timeout_seconds(&value)
             .map_err(|message| ApiError::validation(message, Some("body.timeout_s".into())))?,
     };
-    Ok(FanModeRequest {
+    Ok(FanModeChange {
         mode,
         require_actual_ramp,
         timeout_s,
@@ -366,12 +530,13 @@ pub(crate) async fn fan_mode(
     };
     let fans = state.fans();
     let summary_fans = Arc::clone(&fans);
-    match tokio::task::spawn_blocking(move || fans.change(&request)).await {
+    match tokio::task::spawn_blocking(move || fans.modes.change(&request)).await {
         Ok(body) => Json(body).into_response(),
         Err(error) => {
-            let summary = tokio::task::spawn_blocking(move || summary_fans.thermal.fan_summary())
-                .await
-                .unwrap_or(Value::Null);
+            let summary =
+                tokio::task::spawn_blocking(move || summary_fans.modes.thermal().fan_summary())
+                    .await
+                    .unwrap_or(Value::Null);
             Json(json!({
                 "verified": false,
                 "current_mode": null,
@@ -383,24 +548,107 @@ pub(crate) async fn fan_mode(
     }
 }
 
+/// Whether a request is a generation request: a POST to one of the
+/// generation routes.
+fn generation_request(method: &Method, path: &str) -> bool {
+    method == Method::POST && ARRIVAL_PATHS.contains(&path)
+}
+
+/// Whether a request calls itself background work, which takes no smart
+/// lease: `x-openwebui-task`, or an `x-mtplx-request-kind` of `title` or
+/// `background`.
+fn background_request(headers: &HeaderMap) -> bool {
+    headers.iter().any(|(name, value)| {
+        name == "x-openwebui-task"
+            || (name == "x-mtplx-request-kind"
+                && matches!(
+                    value
+                        .as_bytes()
+                        .trim_ascii()
+                        .to_ascii_lowercase()
+                        .as_slice(),
+                    b"title" | b"background"
+                ))
+    })
+}
+
+/// A response body stream that holds its request's [`Arrival`] until it is
+/// dropped, which is once the body has been sent or the client went away.
+struct Held<S> {
+    inner: S,
+    _arrival: Arrival,
+}
+
+impl<S: tokio_stream::Stream + Unpin> tokio_stream::Stream for Held<S> {
+    type Item = S::Item;
+
+    fn poll_next(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Self::Item>> {
+        std::pin::Pin::new(&mut self.inner).poll_next(cx)
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.inner.size_hint()
+    }
+}
+
+/// Python's `_SmartFanArrivalMiddleware`: lease the fans the moment a
+/// generation request arrives (before its body is read, its prompt encoded
+/// or it waits for a lane, the prefill lead-in users hear on quiet fans)
+/// and release the lease once the response, stream included, has been
+/// sent. Taking the lease does not block.
+pub(crate) async fn smart_fan_arrival(
+    State(state): State<Arc<AppState>>,
+    request: Request,
+    next: Next,
+) -> Response {
+    hold_arrival(state.fans(), request, next).await
+}
+
+/// [`smart_fan_arrival`] over `fans`.
+async fn hold_arrival(fans: Arc<Fans>, request: Request, next: Next) -> Response {
+    if !generation_request(request.method(), request.uri().path()) {
+        return next.run(request).await;
+    }
+    fans.activity.touch();
+    let lease = if background_request(request.headers()) {
+        None
+    } else {
+        fans.modes.begin_lease(&lease_id("http-arrival"))
+    };
+    let arrival = Arrival {
+        activity: Arc::clone(&fans.activity),
+        _lease: lease,
+    };
+    let response = next.run(request).await;
+    let (parts, body) = response.into_parts();
+    let stream = Held {
+        inner: body.into_data_stream(),
+        _arrival: arrival,
+    };
+    Response::from_parts(parts, Body::from_stream(stream))
+}
+
+/// Python's `_thermal_poll_loop` (`--enable-thermal-poll`): read the fans,
+/// publish the reading to the snapshot and the metrics stream, wait a
+/// second, again.
+pub async fn poll_fans(state: Arc<AppState>) {
+    loop {
+        let fans = state.fans();
+        let reader = Arc::clone(&fans);
+        let summary = tokio::task::spawn_blocking(move || reader.modes.thermal().fan_summary())
+            .await
+            .unwrap_or_else(|_| json!({"ok": false, "fans": [], "error": "fan_summary_failed"}));
+        fans.record_sample(&summary);
+        tokio::time::sleep(THERMAL_POLL_INTERVAL).await;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn modes_normalize_as_python() {
-        for (raw, mode) in [
-            ("", Some(FanMode::Default)),
-            (" Auto ", Some(FanMode::Default)),
-            ("apple-default", Some(FanMode::Default)),
-            ("request-scoped", Some(FanMode::Smart)),
-            ("PERFORMANCE", Some(FanMode::Max)),
-            ("od", Some(FanMode::Overdrive)),
-            ("turbo", None),
-        ] {
-            assert_eq!(FanMode::normalize(raw), mode, "{raw:?}");
-        }
-    }
 
     #[test]
     fn requests_validate_as_pydantic() {
@@ -408,7 +656,7 @@ mod tests {
         assert_eq!(
             parse(r#"{"mode":"auto","require_actual_ramp":"yes","timeout_s":"7.5"}"#)
                 .expect("a valid body"),
-            FanModeRequest {
+            FanModeChange {
                 mode: FanMode::Default,
                 require_actual_ramp: true,
                 timeout_s: Some(7.5),
@@ -460,7 +708,7 @@ mod tests {
                 "max_requested": false,
                 "max_verified": false,
                 "actual_ramp_verified": false,
-                "smart": {"active": false, "active_count": 0, "commanded_max": false},
+                "smart": idle.smart_status(),
                 "fan_summary": null,
                 "verified_at": null,
                 "verified": null,
@@ -485,24 +733,106 @@ mod tests {
         assert_eq!(health["verified_at"], "2026-12-13T00:00:00Z");
     }
 
-    #[test]
-    fn smart_and_overdrive_leave_the_fans_alone() {
-        let fans = Fans::from_lookup(|key| match key {
+    fn sandbox() -> Fans {
+        Fans::from_lookup(|key| match key {
             "HOME" => Some("/nonexistent".to_owned()),
             "PATH" => Some(String::new()),
             "MTPLX_THERMALFORGE_FORBID_LIVE" => Some("1".to_owned()),
+            "MTPLX_DESKTOP_MAC" => Some("0".to_owned()),
             _ => None,
-        });
-        for mode in [FanMode::Smart, FanMode::Overdrive] {
-            let answer = fans.change(&FanModeRequest {
-                mode,
-                require_actual_ramp: false,
-                timeout_s: None,
-            });
-            assert_eq!(answer["verified"], false);
-            assert_eq!(answer["current_mode"], Value::Null);
-            assert_eq!(answer["result"]["ok"], false);
-            assert_eq!(fans.mode(), FanMode::Default);
+        })
+    }
+
+    fn request(mode: FanMode) -> FanModeChange {
+        FanModeChange {
+            mode,
+            require_actual_ramp: false,
+            timeout_s: None,
         }
+    }
+
+    #[test]
+    fn arrival_leases_skip_other_routes_and_background_jobs() {
+        assert!(generation_request(&Method::POST, "/v1/messages"));
+        assert!(!generation_request(&Method::GET, "/v1/messages"));
+        assert!(!generation_request(&Method::POST, "/v1/embeddings"));
+        let mut headers = HeaderMap::new();
+        assert!(!background_request(&headers));
+        headers.insert("x-mtplx-request-kind", " Title ".parse().expect("a header"));
+        assert!(background_request(&headers));
+        headers.insert("x-mtplx-request-kind", "chat".parse().expect("a header"));
+        assert!(!background_request(&headers));
+        headers.insert("x-openwebui-task", "".parse().expect("a header"));
+        assert!(background_request(&headers));
+    }
+
+    #[tokio::test]
+    async fn a_lease_lasts_until_the_response_body_is_sent() {
+        type Chunks = tokio::sync::mpsc::Receiver<Result<&'static str, std::io::Error>>;
+        let fans = Arc::new(sandbox());
+        fans.modes.change(&request(FanMode::Smart));
+        let (chunks, receiver) = tokio::sync::mpsc::channel(1);
+        let receiver: Arc<Mutex<Option<Chunks>>> = Arc::new(Mutex::new(Some(receiver)));
+        let layer_fans = Arc::clone(&fans);
+        let app = axum::Router::new()
+            .route(
+                "/v1/messages",
+                axum::routing::post(move || {
+                    let receiver = receiver.lock().expect("the receiver").take();
+                    async move {
+                        Body::from_stream(tokio_stream::wrappers::ReceiverStream::new(
+                            receiver.expect("one request"),
+                        ))
+                    }
+                }),
+            )
+            .layer(axum::middleware::from_fn(move |request, next| {
+                hold_arrival(Arc::clone(&layer_fans), request, next)
+            }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("a port");
+        let address = listener.local_addr().expect("an address");
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        let active = || fans.smart_status()["active_count"].clone();
+
+        let mut response = reqwest::Client::new()
+            .post(format!("http://{address}/v1/messages"))
+            .send()
+            .await
+            .expect("the response head");
+        assert_eq!(active(), 1, "leased from the arrival");
+        chunks.send(Ok("hello")).await.expect("a chunk");
+        let chunk = response.chunk().await.expect("a chunk");
+        assert_eq!(chunk.as_deref(), Some(&b"hello"[..]));
+        assert_eq!(active(), 1, "still leased while the body streams");
+        drop(chunks);
+        assert_eq!(response.chunk().await.expect("the end"), None);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while active() != 0 && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(active(), 0, "released once the body was sent");
+        assert!(fans.activity.busy(), "the request counts as recent");
+        tokio::task::spawn_blocking(move || fans.shutdown_smart())
+            .await
+            .expect("the worker stops");
+    }
+
+    #[test]
+    fn stalled_work_stops_counting_as_activity() {
+        let activity = Activity::new(0.05);
+        assert!(!activity.stalled(7));
+        assert!(!activity.stalled(7), "inside the deadline");
+        std::thread::sleep(Duration::from_millis(80));
+        assert!(activity.stalled(7));
+        assert!(!activity.stalled(8), "progress resets the watch");
+        assert!(
+            !Activity::new(0.0).stalled(1),
+            "a deadline of 0 never stalls"
+        );
+        assert!(!activity.busy(), "no backend and no request yet");
+        activity.touch();
+        assert!(activity.busy(), "a request just arrived");
     }
 }

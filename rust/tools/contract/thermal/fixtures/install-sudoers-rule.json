@@ -1,0 +1,259 @@
+{
+ "name": "install-sudoers-rule",
+ "note": "the rule text, its escapes, and every refusal",
+ "setup": {
+  "cli": false,
+  "files": {},
+  "sudo": "deny",
+  "env": {},
+  "hold_lock": false,
+  "marker": null,
+  "daemon": null
+ },
+ "calls": [
+  {
+   "fn": "sudoers_rules",
+   "args": {
+    "cases": [
+     [
+      "tester",
+      "/Users/tester/.mtplx/bin/thermalforge"
+     ],
+     [
+      "test.user-2",
+      "/Volumes/My Drive/.mtplx/bin/thermalforge"
+     ],
+     [
+      "_svc",
+      "/tmp/a=b,c:d#e/thermalforge"
+     ],
+     [
+      "u",
+      "/Users/josé/café/😀/thermalforge"
+     ],
+     [
+      "u",
+      "/"
+     ],
+     [
+      "",
+      "/x"
+     ],
+     [
+      "-root",
+      "/x"
+     ],
+     [
+      "bad user",
+      "/x"
+     ],
+     [
+      "it's",
+      "/x"
+     ],
+     [
+      "%admin",
+      "/x"
+     ],
+     [
+      "#0",
+      "/x"
+     ],
+     [
+      "bob\n",
+      "/x"
+     ],
+     [
+      "jürgen",
+      "/x"
+     ],
+     [
+      "u",
+      "relative/thermalforge"
+     ],
+     [
+      "u",
+      ""
+     ],
+     [
+      "u",
+      "/tmp/x\nroot ALL=(ALL) NOPASSWD: ALL"
+     ],
+     [
+      "u",
+      "/tmp/thermal\rforge"
+     ],
+     [
+      "u",
+      "/tmp/tab\tdir/thermalforge"
+     ],
+     [
+      "u",
+      "/tmp/vt\u000b"
+     ],
+     [
+      "u",
+      "/tmp/del"
+     ],
+     [
+      "u",
+      "/tmp/my \"quoted\" dir/thermalforge"
+     ],
+     [
+      "u",
+      "/tmp/it's/thermalforge"
+     ],
+     [
+      "u",
+      "/tmp/mtplx-bin/*"
+     ],
+     [
+      "u",
+      "/tmp/what?/thermalforge"
+     ],
+     [
+      "u",
+      "/tmp/[bin]/thermalforge"
+     ],
+     [
+      "u",
+      "/tmp/back\\slash/thermalforge"
+     ],
+     [
+      "u",
+      "/tmp/nb sp"
+     ],
+     [
+      "u",
+      "/tmp/ideographic　space"
+     ],
+     [
+      "u",
+      "/tmp/line separator"
+     ],
+     [
+      "u",
+      "/tmp/zero​width"
+     ],
+     [
+      "u",
+      "/tmp/privateuse"
+     ],
+     [
+      "u",
+      "/tmp/tag󠁁"
+     ],
+     [
+      "u",
+      "/tmp/nonchar🿾"
+     ]
+    ]
+   },
+   "result": [
+    {
+     "rule": "tester ALL=(root) NOPASSWD: /Users/tester/.mtplx/bin/thermalforge"
+    },
+    {
+     "rule": "test.user-2 ALL=(root) NOPASSWD: /Volumes/My\\ Drive/.mtplx/bin/thermalforge"
+    },
+    {
+     "rule": "_svc ALL=(root) NOPASSWD: /tmp/a\\=b\\,c\\:d\\#e/thermalforge"
+    },
+    {
+     "rule": "u ALL=(root) NOPASSWD: /Users/josé/café/😀/thermalforge"
+    },
+    {
+     "rule": "u ALL=(root) NOPASSWD: /"
+    },
+    {
+     "error": "the user name '' cannot be written to a sudoers rule"
+    },
+    {
+     "error": "the user name '-root' cannot be written to a sudoers rule"
+    },
+    {
+     "error": "the user name 'bad user' cannot be written to a sudoers rule"
+    },
+    {
+     "error": "the user name \"it's\" cannot be written to a sudoers rule"
+    },
+    {
+     "error": "the user name '%admin' cannot be written to a sudoers rule"
+    },
+    {
+     "error": "the user name '#0' cannot be written to a sudoers rule"
+    },
+    {
+     "error": "the user name 'bob\\n' cannot be written to a sudoers rule"
+    },
+    {
+     "error": "the user name 'jürgen' cannot be written to a sudoers rule"
+    },
+    {
+     "error": "the thermalforge path must be absolute"
+    },
+    {
+     "error": "the thermalforge path must be absolute"
+    },
+    {
+     "error": "the thermalforge path '/tmp/x\\nroot ALL=(ALL) NOPASSWD: ALL' contains a character that cannot be written to a sudoers rule"
+    },
+    {
+     "error": "the thermalforge path '/tmp/thermal\\rforge' contains a character that cannot be written to a sudoers rule"
+    },
+    {
+     "error": "the thermalforge path '/tmp/tab\\tdir/thermalforge' contains a character that cannot be written to a sudoers rule"
+    },
+    {
+     "error": "the thermalforge path '/tmp/vt\\x0b' contains a character that cannot be written to a sudoers rule"
+    },
+    {
+     "error": "the thermalforge path '/tmp/del\\x7f' contains a character that cannot be written to a sudoers rule"
+    },
+    {
+     "error": "the thermalforge path '/tmp/my \"quoted\" dir/thermalforge' contains a character that cannot be written to a sudoers rule"
+    },
+    {
+     "error": "the thermalforge path \"/tmp/it's/thermalforge\" contains a character that cannot be written to a sudoers rule"
+    },
+    {
+     "error": "the thermalforge path '/tmp/mtplx-bin/*' contains a character that cannot be written to a sudoers rule"
+    },
+    {
+     "error": "the thermalforge path '/tmp/what?/thermalforge' contains a character that cannot be written to a sudoers rule"
+    },
+    {
+     "error": "the thermalforge path '/tmp/[bin]/thermalforge' contains a character that cannot be written to a sudoers rule"
+    },
+    {
+     "error": "the thermalforge path '/tmp/back\\\\slash/thermalforge' contains a character that cannot be written to a sudoers rule"
+    },
+    {
+     "error": "the thermalforge path '/tmp/nb\\xa0sp' contains a character that cannot be written to a sudoers rule"
+    },
+    {
+     "error": "the thermalforge path '/tmp/ideographic\\u3000space' contains a character that cannot be written to a sudoers rule"
+    },
+    {
+     "error": "the thermalforge path '/tmp/line\\u2028separator' contains a character that cannot be written to a sudoers rule"
+    },
+    {
+     "error": "the thermalforge path '/tmp/zero\\u200bwidth' contains a character that cannot be written to a sudoers rule"
+    },
+    {
+     "error": "the thermalforge path '/tmp/private\\ue000use' contains a character that cannot be written to a sudoers rule"
+    },
+    {
+     "error": "the thermalforge path '/tmp/tag\\U000e0041' contains a character that cannot be written to a sudoers rule"
+    },
+    {
+     "error": "the thermalforge path '/tmp/nonchar\\U0001fffe' contains a character that cannot be written to a sudoers rule"
+    }
+   ],
+   "stub_calls": [],
+   "audit_log": [],
+   "frames": [],
+   "elapsed_s": 0.0
+  }
+ ]
+}

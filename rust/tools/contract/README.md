@@ -137,10 +137,138 @@ plus `index.json`. Each fixture records:
 Paths under the temporary directory are written `$T`, timestamps `$TS`, and the max
 marker's token and start time `$TOKEN` and `$STARTED`.
 
+Four groups of scenarios carry state over several calls or need more stubs:
+
+- The max-fan lifecycle (`owner-lease*`, `handoff*`, `owned-by`, `hooks-*`,
+  `session-*`, `sidecar-*`) covers the marker's overdrive lease and reload handoff,
+  the cleanup hooks, `MaxSession` and the sidecar watchdog. The recorder swaps the
+  module's `subprocess`, `atexit` and `signal`, so a sidecar launch is recorded as
+  its argv rather than run, and no exit hook is left behind.
+- The Smart controller (`smart-*`) runs its worker thread. Each `smart_run` call is
+  one stretch of lease calls and waits, ending where the worker has settled, and
+  its stub calls are compared as one block. The order in which the worker's steps
+  interleave with the caller's therefore does not change the fixture. Latencies in
+  the log read `$Ns`; the status's timings read `$SET`.
+- The fan-mode route (`route-*`) calls the server's `POST
+  /v1/mtplx/thermal/fan_mode` endpoint, taken from `create_app` over a fake server
+  state that holds a mode, the scenario's Smart controller and no Overdrive
+  governor. Each `route_run` switches modes, takes and ends smart leases as the
+  arrival middleware does, and reads the mode, the lease fence and the health
+  report's boost flag. The Rust side is `mtplx_thermal::FanModes`, which the
+  server's route calls. The Overdrive branches are tested in
+  `mtplx-thermal/tests/overdrive_route.rs` instead (see the next section).
+- The installers (`install-*`) run the sudoers rule, `--grant-sudo`,
+  `--revoke-sudo` and `--install` against the stubs `visudo`, `security`, `git`,
+  `swift` and `brew`. `stub/sudo` answers from `sudo-NAME.rc` when that file
+  exists.
+  - `PATH` holds only sandbox directories, with links to `cat`, `cp`, `sed` and
+    the other tools the installers call.
+  - The sudoers fragment, the temporary directory and `/usr/bin/security` all
+    point into the sandbox.
+  - A guard on `subprocess.run` stops the recording if a program or working
+    directory falls outside the sandbox.
+
+`thermal/fixtures/pure.json` holds the pure cases: fan-mode names, and Smart's step
+policy (the level for each temperature, the rpm of each level, the initial status).
+`contract.rs` checks the Smart cases in `smart_policy_matches_python`.
+
+The route scenarios import `mtplx.server.openai` (FastAPI, MLX), so record the full
+set with the MTPLX runtime venv's Python; any Python 3.11+ records the others
+(`--only <name>...`):
+
 ```bash
-python3 -I rust/tools/contract/thermal/record.py
+PY="$HOME/Library/Application Support/MTPLX/runtime-venv/bin/python"
+"$PY" -I rust/tools/contract/thermal/record.py
 ```
 
 `rust/crates/mtplx-thermal/tests/contract.rs` rebuilds each scenario's sandbox and
 replays it against the port, comparing all four records. Recording again is needed
 only when `mtplx/thermal.py` changes.
+
+## Overdrive's hardware readers
+
+`overdrive/record.py` records what Overdrive's read-only readers answer.
+- The pure parts are called directly: P-state parsing and tiers, residency
+  weighting, the CLTM clamp, SMC decoding, the dual temperatures, ThermalForge
+  status parsing, the reader order, `pmset` and IOKit power-mode decoding, chassis
+  class from explicit hints, and the thermal-pressure sampler.
+- The parts that call the OS run over fakes: the `IOReport` channel walk and
+  energy loop over fake CF and `IOReport` objects, the `IOHID` choice over a fake
+  `ctypes.CDLL`, and the live power reader over a scripted sampler and clock.
+
+This Mac's own read-only answers go to `live.json`: sysctls, the `pmgr` P-state
+ladder, the SMC fan count and `pmset -g batt`. The Rust side compares them only on
+the same model.
+
+Before `mtplx` is imported, the recorder points `HOME` at a fresh temporary
+directory and sets `MTPLX_THERMALFORGE_FORBID_LIVE=1`. It refuses every subprocess
+but `pmset -g` and `git rev-parse`. It needs Python 3.12+, whose float `sum` is
+compensated:
+
+```bash
+PY="$HOME/Library/Application Support/MTPLX/runtime-venv/bin/python"
+"$PY" -I rust/tools/contract/overdrive/record.py
+```
+
+`mtplx-thermal/tests/gpu_contract.rs` and `readers_contract.rs` replay the
+fixtures, comparing floats as Python `repr` strings.
+
+## The Overdrive governor
+
+`governor/record.py` records what Python's `mtplx.overdrive.OverdriveGovernor` and
+`PowerModeController` do, on fake hardware, without a model. Before it imports
+`mtplx`, it sets up a sandbox:
+
+- `HOME` and `PATH` point at fresh temporary directories.
+- The live-guard and Overdrive variables are cleared.
+- `subprocess.run` is replaced by a fake `pmset`, which answers `pmset -g cap` and
+  `pmset -g custom` and applies `sudo -n /usr/bin/pmset -c|-b powermode N` to the
+  scenario's state.
+- `subprocess.Popen` and `os.system` raise.
+- The governor module's IOKit power readers and IOReport GPU sampler are fakes.
+- Both modules' clocks read a fixed wall time.
+
+It refuses to run if the sandbox does not hold. Each scenario gives the governor:
+
+- injected telemetry, a fan writer, a monotonic clock, thermal pressure, GPU and
+  package power, GPU frequency and CLTM readers (or a fake sampler);
+- a real `PowerModeController` whose journal lives in the sandbox home.
+
+Each step records:
+
+- its answer;
+- the fan commands;
+- the `pmset` commands;
+- the log lines and restore hooks;
+- the process-wide pacing delay.
+
+The audit log is recorded once per scenario. The temporary root is written `$T`,
+this process's pid `$SELF_PID`, and the journal's `updated_at` and the marker's
+owner token are written as placeholders.
+
+The scenarios cover:
+
+- an `off` governor and unsupported Macs;
+- Max engaging and restoring, with High Power Mode already on, battery mode
+  managed, and `pmset` refusing or lacking the capability;
+- a tachometer stall and failed fan writes;
+- sensor failure and recovery, and critical thermal pressure;
+- the CLTM clamp;
+- Balanced's max pin and the pacing ladder;
+- the launcher's Max receipt;
+- marker leases, reload and mode-change handoffs, and the external fan lock;
+- journal recovery (orphaned, owned by a live process, corrupt, failing);
+- the GPU sampler and the dual temperature fields.
+
+Any Python 3.11+ records them:
+
+```bash
+python3 -I rust/tools/contract/governor/record.py
+```
+
+`rust/crates/mtplx-thermal/tests/governor_contract.rs` replays every step against
+the Rust governor, with the same fakes: an in-process `pmset` runner, the same
+clocks, and the journal and marker in a temporary home. It compares every record and
+prints how many steps it compared. The route's Overdrive branches are tested in
+`overdrive_route.rs`, which ports Python's route tests over real governors and the
+stub `thermalforge`.

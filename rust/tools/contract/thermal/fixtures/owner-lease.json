@@ -1,0 +1,147 @@
+{
+ "name": "owner-lease",
+ "note": "",
+ "setup": {
+  "cli": true,
+  "files": {
+   "status.json": {
+    "fans": [
+     {
+      "actual_rpm": 2315,
+      "index": 0,
+      "max_rpm": 5349,
+      "min_rpm": 1350,
+      "mode": "auto",
+      "target_rpm": 2317
+     },
+     {
+      "actual_rpm": 2290,
+      "index": 1,
+      "max_rpm": 5349,
+      "min_rpm": 1350,
+      "mode": "auto",
+      "target_rpm": 2317
+     }
+    ],
+    "temperatures": {
+     "TCMb": 71,
+     "TCMz": 74.5,
+     "Tp01": 80,
+     "TG0p": 66
+    }
+   }
+  },
+  "sudo": "deny",
+  "env": {},
+  "hold_lock": false,
+  "marker": null,
+  "daemon": null
+ },
+ "calls": [
+  {
+   "fn": "set_overdrive_fan_owner",
+   "args": {
+    "owner_pid": "$SELF_PID",
+    "owner_token": "od1",
+    "ttl_seconds": 150.0,
+    "now": 1000.0
+   },
+   "result": true,
+   "stub_calls": [],
+   "audit_log": [],
+   "frames": [],
+   "elapsed_s": 0.0
+  },
+  {
+   "fn": "marker_raw",
+   "args": {},
+   "result": {
+    "overdrive_owner_pid": "$SELF_PID",
+    "overdrive_owner_expires_at": 1150.0,
+    "overdrive_owner_token": "od1"
+   },
+   "stub_calls": [],
+   "audit_log": [],
+   "frames": [],
+   "elapsed_s": 0.0
+  },
+  {
+   "fn": "has_active_overdrive_fan_owner",
+   "args": {
+    "now": 1100.0
+   },
+   "result": true,
+   "stub_calls": [],
+   "audit_log": [],
+   "frames": [],
+   "elapsed_s": 0.0
+  },
+  {
+   "fn": "has_active_overdrive_fan_owner",
+   "args": {
+    "now": 1200.0
+   },
+   "result": false,
+   "stub_calls": [],
+   "audit_log": [],
+   "frames": [],
+   "elapsed_s": 0.0
+  },
+  {
+   "fn": "clear_overdrive_fan_owner",
+   "args": {
+    "owner_pid": "$SELF_PID",
+    "owner_token": "other"
+   },
+   "result": false,
+   "stub_calls": [],
+   "audit_log": [],
+   "frames": [],
+   "elapsed_s": 0.0
+  },
+  {
+   "fn": "clear_overdrive_fan_owner",
+   "args": {
+    "owner_pid": 99999,
+    "owner_token": "od1"
+   },
+   "result": false,
+   "stub_calls": [],
+   "audit_log": [],
+   "frames": [],
+   "elapsed_s": 0.0
+  },
+  {
+   "fn": "clear_overdrive_fan_owner",
+   "args": {
+    "owner_pid": "$SELF_PID",
+    "owner_token": "od1"
+   },
+   "result": true,
+   "stub_calls": [],
+   "audit_log": [],
+   "frames": [],
+   "elapsed_s": 0.0
+  },
+  {
+   "fn": "marker_exists",
+   "args": {},
+   "result": false,
+   "stub_calls": [],
+   "audit_log": [],
+   "frames": [],
+   "elapsed_s": 0.0
+  },
+  {
+   "fn": "clear_overdrive_fan_owner",
+   "args": {
+    "owner_pid": "$SELF_PID"
+   },
+   "result": false,
+   "stub_calls": [],
+   "audit_log": [],
+   "frames": [],
+   "elapsed_s": 0.0
+  }
+ ]
+}
