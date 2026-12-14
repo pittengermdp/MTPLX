@@ -4529,3 +4529,8 @@ The lead's rule for the push (2026-12-14): hold the branch until MP-M2 reports. 
 approves a push before then, a gate goes in first: it keeps the tail merge off on GPUs without
 tensor units unless the knob is set, so M1–M4 do not get a default that is not yet proven there.
 The gate comes out when the MP-M2 arm passes.
+The direct tier's kernel at merged widths now has fixtures: phase 5 item 7's session recorded
+s2049 at a start of 32,768 and s2560 at 65,536, in bf16 and fp16, from Python's
+`native_extensions/qsa_kernels` on MP-M5. The port's kernel is bit-identical to Python's on all
+four (`64e1ba96` on `feat/rust-port-qsa-direct-merged-cases`, not yet merged). The MP-M2 arm
+still decides the default there, since it runs the whole engine end to end.
