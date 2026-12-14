@@ -15,6 +15,7 @@ use std::collections::HashMap;
 use std::hash::{BuildHasher, Hasher};
 use std::time::Instant;
 
+use mtplx_bank::spans::PrefillWidth;
 use mtplx_bank::{Decision, EntryId, EntryInfo, Grid, Identity, Index, IndexConfig, MissReason};
 use mtplx_mlx::mlx_rs::{Array, Device, DeviceInfoValue};
 use mtplx_qwen4::{Cache, Checkpoint, DraftRing, MtpCache, Positional};
@@ -294,12 +295,16 @@ impl Bank {
         identity
     }
 
-    /// The restore grid: a cold prefill's forwards end at multiples of
-    /// [`PREFILL_CHUNK_ROWS`] and at the prompt's body; anywhere within the
-    /// body for an `inexact` request.
+    /// The restore grid: a cold prefill's forwards are plain
+    /// [`PREFILL_CHUNK_ROWS`]-row chunks, ending at their multiples and at
+    /// the prompt's body; anywhere within the body for an `inexact` request.
     fn grid(inexact: bool) -> Grid {
         Grid {
-            chunk: PREFILL_CHUNK_ROWS,
+            width: PrefillWidth {
+                chunk: PREFILL_CHUNK_ROWS,
+                pinned: true,
+                coalesce: false,
+            },
             inexact,
         }
     }
@@ -449,6 +454,7 @@ impl Bank {
             prompt_len: commit.prompt_len,
             checkpoints: commit.checkpoints.iter().map(Saved::position).collect(),
             inexact: inexact_positions(&commit.checkpoints),
+            plans: Vec::new(),
             identity,
             session_id: Some(session_id.to_owned()),
             bytes,

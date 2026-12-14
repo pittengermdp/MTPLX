@@ -352,6 +352,17 @@ pub fn ran_spans(token_count: usize, ran: RanPlan) -> Vec<(usize, usize)> {
     spans
 }
 
+/// The plan listed for `position` in `plans`, else [`RanPlan::default`]: the
+/// plan a checkpoint recorded, or the one every prefill ran before plans were
+/// recorded.
+#[must_use]
+pub fn ran_at(plans: &[(usize, RanPlan)], position: usize) -> RanPlan {
+    plans
+        .iter()
+        .find(|&&(listed, _)| listed == position)
+        .map_or(RanPlan::default(), |&(_, ran)| ran)
+}
+
 /// Whether `position` is the end of a span in both `a` and `b`, and the spans
 /// ending at or below `position` are the same list in both — what the restore
 /// grid needs to know before it may call a checkpoint's state what the
@@ -555,6 +566,30 @@ mod tests {
         assert!(ends_agree_through(&old, &new, 2048));
         assert!(!ends_agree_through(&old, &new, 4396));
         assert!(!ends_agree_through(&old, &new, 4096));
+    }
+
+    #[test]
+    fn ran_at_reads_the_listed_plan_or_the_default() {
+        let plans = [
+            (
+                4,
+                RanPlan {
+                    chunk: 8,
+                    merged: true,
+                },
+            ),
+            (8, RanPlan::default()),
+        ];
+        assert_eq!(
+            ran_at(&plans, 4),
+            RanPlan {
+                chunk: 8,
+                merged: true
+            }
+        );
+        assert_eq!(ran_at(&plans, 8), RanPlan::default());
+        assert_eq!(ran_at(&plans, 12), RanPlan::default());
+        assert_eq!(ran_at(&[], 4), RanPlan::default());
     }
 
     #[test]

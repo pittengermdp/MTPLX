@@ -205,6 +205,7 @@ impl Cold {
                                 prompt_len: info.prompt_len,
                                 checkpoints: payload.positions(),
                                 inexact: inexact_positions(&payload.checkpoints),
+                                plans: Vec::new(),
                                 identity: info.identity.clone(),
                                 session_id: info.session_id.clone(),
                             },
