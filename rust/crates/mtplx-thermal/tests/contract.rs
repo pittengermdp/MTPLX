@@ -27,7 +27,15 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use mtplx_thermal::{Config, Profile, RestoreOptions, RpmOptions, Thermal, VerifyOptions};
+use mtplx_thermal::marker::{
+    arm_max_reload_handoff, clear_max_reload_handoff, clear_overdrive_fan_owner,
+    has_active_overdrive_fan_owner_at, max_marker_owned_by, reload_handoff_remaining_at,
+    set_overdrive_fan_owner,
+};
+use mtplx_thermal::{
+    Config, MaxLifecycle, MaxSession, MaxSessionOptions, Profile, RestoreOptions, RpmOptions,
+    SidecarArgs, Thermal, VerifyOptions,
+};
 use serde_json::{Map, Value, json};
 
 /// The fixture functions this harness calls. Every other function stops its
@@ -46,7 +54,27 @@ const PORTED: &[&str] = &[
     "marker_exists",
     "write_max_marker",
     "read_max_marker",
+    "marker_raw",
+    "clear_max_marker",
+    "set_overdrive_fan_owner",
+    "clear_overdrive_fan_owner",
+    "has_active_overdrive_fan_owner",
+    "reload_handoff_remaining_s",
+    "has_active_reload_handoff",
+    "arm_max_reload_handoff",
+    "clear_max_reload_handoff",
+    "max_marker_owned_by",
+    "install_max_lifecycle_hooks",
+    "lifecycle_cleanup",
+    "max_session_start",
+    "max_session_reassert_once",
+    "max_session_suspend",
+    "max_session_stop",
+    "sidecar_main",
 ];
+
+/// The recorder's dead pid: above macOS's `pid_max`, never a live process.
+const DEAD_PID: i64 = 99_999;
 
 /// True once every fixture function is ported: then no call may be skipped.
 const EXPECT_COMPLETE: bool = true;
@@ -77,9 +105,284 @@ fn mask_marker(mut marker: Value) -> Value {
     marker
 }
 
+/// A scenario's lifecycle objects: the installed lease, the max session, the
+/// session's log lines and the sidecar launches the spawner recorded.
+#[derive(Default)]
+struct Lifecycle {
+    cleanup: Option<Arc<MaxLifecycle>>,
+    session: Option<MaxSession>,
+    log: Arc<Mutex<Vec<String>>>,
+    spawned: Arc<Mutex<Vec<Vec<String>>>>,
+}
+
+impl Lifecycle {
+    /// The recorded sidecar argvs, with this process's pid and the owner
+    /// token masked as the fixtures mask them.
+    fn take_spawned(&self) -> Value {
+        let mut spawned = self.spawned.lock().unwrap_or_else(PoisonError::into_inner);
+        let me = std::process::id().to_string();
+        let argvs: Vec<Value> = spawned
+            .drain(..)
+            .map(|mut args| {
+                for index in 1..args.len() {
+                    if args[index - 1] == "--owner-token" {
+                        "$TOKEN".clone_into(&mut args[index]);
+                    } else if args[index - 1] == "--parent-pid" && args[index] == me {
+                        "$SELF_PID".clone_into(&mut args[index]);
+                    }
+                }
+                json!(args)
+            })
+            .collect();
+        Value::Array(argvs)
+    }
+
+    fn session(&self) -> &MaxSession {
+        self.session.as_ref().expect("a max session was started")
+    }
+
+    fn session_options(&self, args: &Value) -> MaxSessionOptions {
+        let log = Arc::clone(&self.log);
+        MaxSessionOptions {
+            log: Some(Arc::new(move |line: &str| {
+                log.lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push(line.to_owned());
+            })),
+            retry_open_app: false,
+            require_actual_ramp: args["require_actual_ramp"].as_bool().unwrap_or(true),
+            actual_ramp_timeout: seconds(args, "actual_ramp_timeout_s", 25.0),
+            reassert_interval: Duration::ZERO,
+            reassert_suspended: args["reassert_suspended"].as_bool().unwrap_or(false),
+            clock: Arc::new(|| 42.0),
+            ..MaxSessionOptions::default()
+        }
+    }
+
+    /// The recorder's `session_view`: the call's answer, then the session's
+    /// state, record, log lines and sidecar launches.
+    fn session_view(&self, head: Value) -> Value {
+        let session = self.session();
+        let Value::Object(mut out) = head else {
+            unreachable!("the head is an object")
+        };
+        out.insert("active".into(), json!(session.active()));
+        out.insert(
+            "owner_token".into(),
+            if session.owner_token().is_some_and(|token| !token.is_empty()) {
+                json!("$TOKEN")
+            } else {
+                Value::Null
+            },
+        );
+        out.insert("reassert_count".into(), json!(session.reassert_count()));
+        out.insert("thermal".into(), session.thermal_record());
+        let lines: Vec<String> = self
+            .log
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .drain(..)
+            .collect();
+        out.insert("log".into(), json!(lines));
+        out.insert("sidecar".into(), self.take_spawned());
+        Value::Object(out)
+    }
+}
+
+/// A fixture pid argument: `$SELF_PID` is this process.
+fn pid_arg(value: &Value) -> u32 {
+    if value.as_str() == Some("$SELF_PID") {
+        std::process::id()
+    } else {
+        u32::try_from(value.as_u64().expect("a pid")).expect("a pid fits u32")
+    }
+}
+
+/// A fixture `now`, or the wall clock when the call gave none.
+fn now_arg(args: &Value) -> f64 {
+    args["now"].as_f64().unwrap_or_else(|| {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("after the epoch")
+            .as_secs_f64()
+    })
+}
+
+/// The recorder's `marker_raw`: the marker file as JSON, its owner token,
+/// start time and any random handoff token masked.
+fn marker_raw(path: &Path) -> Value {
+    let Ok(text) = fs::read_to_string(path) else {
+        return Value::Null;
+    };
+    let mut raw: Value = serde_json::from_str(&text).expect("the marker is JSON");
+    for (key, mask) in [("owner_token", "$TOKEN"), ("started_at", "$STARTED")] {
+        let truthy = raw.get(key).is_some_and(|value| match value {
+            Value::Null | Value::Bool(false) => false,
+            Value::String(text) => !text.is_empty(),
+            Value::Number(number) => number.as_f64() != Some(0.0),
+            _ => true,
+        });
+        if truthy {
+            raw[key] = json!(mask);
+        }
+    }
+    if let Some(handoff) = raw.get_mut("reload_handoff").and_then(Value::as_object_mut)
+        && handoff
+            .get("token")
+            .and_then(Value::as_str)
+            .is_some_and(|token| token.chars().count() == 32)
+    {
+        handoff.insert("token".into(), json!("$RANDOM"));
+    }
+    raw
+}
+
+/// Calls one lifecycle fixture function, or `None` for any other.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one arm per recorder function, as record.py's lifecycle_call"
+)]
+fn dispatch_lifecycle(
+    thermal: &Arc<Thermal>,
+    sandbox: &Sandbox,
+    state: &mut Lifecycle,
+    name: &str,
+    args: &Value,
+) -> Option<Value> {
+    let marker = thermal.config().max_marker_path();
+    let token = |key: &str| args[key].as_str();
+    let result = match name {
+        "marker_raw" => marker_raw(&marker),
+        "clear_max_marker" => {
+            thermal.clear_max_marker();
+            Value::Null
+        }
+        "set_overdrive_fan_owner" => json!(set_overdrive_fan_owner(
+            &marker,
+            pid_arg(&args["owner_pid"]),
+            token("owner_token"),
+            args["ttl_seconds"].as_f64().unwrap_or(150.0),
+            now_arg(args),
+        )),
+        "clear_overdrive_fan_owner" => json!(clear_overdrive_fan_owner(
+            &marker,
+            pid_arg(&args["owner_pid"]),
+            token("owner_token"),
+        )),
+        "has_active_overdrive_fan_owner" => {
+            json!(has_active_overdrive_fan_owner_at(&marker, now_arg(args)))
+        }
+        "reload_handoff_remaining_s" => json!(reload_handoff_remaining_at(&marker, now_arg(args))),
+        "has_active_reload_handoff" => {
+            json!(reload_handoff_remaining_at(&marker, now_arg(args)) > 0.0)
+        }
+        "clear_max_reload_handoff" => {
+            json!(clear_max_reload_handoff(&marker, token("handoff_token")))
+        }
+        "arm_max_reload_handoff" => match arm_max_reload_handoff(
+            &marker,
+            args["next_mode"].as_str().unwrap_or("max"),
+            args["grace_seconds"].as_f64().unwrap_or(15.0),
+            token("handoff_token"),
+            now_arg(args),
+        ) {
+            Ok(mut armed) => {
+                if token("handoff_token").is_none_or(str::is_empty) {
+                    armed["token"] = json!("$RANDOM");
+                }
+                if args.get("now").is_none() {
+                    armed["armed_at"] = json!("$NOW");
+                    armed["expires_at"] = json!("$NOW");
+                }
+                armed
+            }
+            Err(error) => json!({"error": error}),
+        },
+        "max_marker_owned_by" => {
+            let missing = sandbox.root.join("missing.json");
+            let path = match args["marker"].as_str().expect("marker") {
+                "default" => Some(marker.as_path()),
+                "missing" => Some(missing.as_path()),
+                _ => None,
+            };
+            json!(max_marker_owned_by(path, token("owner_token")))
+        }
+        "install_max_lifecycle_hooks" => {
+            let hook = MaxLifecycle::install(thermal);
+            let owner = hook
+                .owner_token()
+                .filter(|token| !token.is_empty())
+                .map_or(Value::Null, |_| json!("$TOKEN"));
+            state.cleanup = Some(hook);
+            json!({"owner_token": owner, "sidecar": state.take_spawned()})
+        }
+        "lifecycle_cleanup" => state.cleanup.as_ref().expect("hooks installed").cleanup(),
+        "max_session_start" => {
+            let session = MaxSession::new(Arc::clone(thermal), state.session_options(args));
+            let started = session.start();
+            state.session = Some(session);
+            state.session_view(json!({"started": started}))
+        }
+        "max_session_reassert_once" => {
+            let result = state.session().reassert_once();
+            state.session_view(json!({"result": result}))
+        }
+        "max_session_suspend" => {
+            state
+                .session()
+                .suspend_reassert(args["suspended"].as_bool().expect("suspended"));
+            Value::Null
+        }
+        "max_session_stop" => {
+            if state.session.is_none() {
+                let options = state.session_options(&json!({}));
+                state.session = Some(MaxSession::new(Arc::clone(thermal), options));
+            }
+            let result = state.session().stop();
+            state.session_view(json!({"result": result}))
+        }
+        "sidecar_main" => {
+            let parent = if args.get("parent_pid").is_some() {
+                i64::from(pid_arg(&args["parent_pid"]))
+            } else {
+                DEAD_PID
+            };
+            let mut sidecar = SidecarArgs::new(parent, Sandbox::text(&sandbox.cli));
+            if args.get("marker").is_none() {
+                sidecar.marker = Some(marker.clone());
+            }
+            sidecar.owner_token = token("owner_token").map(str::to_owned);
+            sidecar.poll_seconds = 0.1;
+            if let Some(lifetime) = args["max_lifetime_seconds"].as_f64() {
+                sidecar.max_lifetime_seconds = lifetime;
+            }
+            let rc = thermal.run_sidecar(&sidecar);
+            let log: Vec<Value> = Sandbox::drain(&thermal.sidecar_log_path())
+                .iter()
+                .map(|line| {
+                    let message = line.splitn(3, ' ').nth(2).unwrap_or_default();
+                    json!(format!("$STAMP pid=$PID {message}"))
+                })
+                .collect();
+            json!({"rc": rc, "log": log})
+        }
+        _ => return None,
+    };
+    Some(result)
+}
+
 /// Calls one fixture function on the Rust port, or `None` when it is not
 /// ported yet.
-fn dispatch(thermal: &Thermal, _sandbox: &Sandbox, name: &str, args: &Value) -> Option<Value> {
+fn dispatch(
+    thermal: &Arc<Thermal>,
+    sandbox: &Sandbox,
+    state: &mut Lifecycle,
+    name: &str,
+    args: &Value,
+) -> Option<Value> {
+    if let Some(result) = dispatch_lifecycle(thermal, sandbox, state, name, args) {
+        return Some(result);
+    }
     let result = match name {
         "detect_thermal_control" => thermal.detect(),
         "thermal_status" => thermal.thermal_status(),
@@ -300,7 +603,8 @@ impl Sandbox {
             fs::remove_dir_all(cli_dir).expect("remove cli directory");
         }
         let marker = self.home.join(".mtplx/max-active.json");
-        for path in [&self.log, &marker] {
+        let sidecar_log = self.home.join(".mtplx/logs/thermal-sidecar.log");
+        for path in [&self.log, &marker, &sidecar_log] {
             if path.exists() {
                 fs::remove_file(path).expect("remove leftover");
             }
@@ -362,8 +666,10 @@ impl Sandbox {
                 map.into_iter()
                     .map(|(key, item)| {
                         let pid = u64::from(std::process::id());
-                        let item = if matches!(key.as_str(), "pid" | "stale_pid")
-                            && item.as_u64() == Some(pid)
+                        let item = if matches!(
+                            key.as_str(),
+                            "pid" | "stale_pid" | "armed_by_pid" | "overdrive_owner_pid"
+                        ) && item.as_u64() == Some(pid)
                         {
                             json!("$SELF_PID")
                         } else {
@@ -546,7 +852,17 @@ fn run_scenario(sandbox: &Sandbox, fixture: &Value, tally: &mut Tally) {
         setup["env"].as_object().expect("env"),
         !daemon_spec.is_null(),
     );
-    let thermal = Thermal::new(config);
+    let mut state = Lifecycle::default();
+    let spawned = Arc::clone(&state.spawned);
+    let thermal = Arc::new(Thermal::new(config).with_sidecar(Arc::new(
+        move |args: &[String]| {
+            spawned
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(args.to_vec());
+            true
+        },
+    )));
     let lock = setup["hold_lock"].as_bool().expect("hold_lock").then(|| {
         let file = File::create(&sandbox.lock).expect("fan lock file");
         file.try_lock().expect("hold the external fan lock");
@@ -561,7 +877,7 @@ fn run_scenario(sandbox: &Sandbox, fixture: &Value, tally: &mut Tally) {
     let calls = fixture["calls"].as_array().expect("calls");
     for (index, call) in calls.iter().enumerate() {
         let function = call["fn"].as_str().expect("fn");
-        let Some(result) = dispatch(&thermal, sandbox, function, &call["args"]) else {
+        let Some(result) = dispatch(&thermal, sandbox, &mut state, function, &call["args"]) else {
             assert!(
                 !PORTED.contains(&function),
                 "{function} is in PORTED but dispatch skipped it"
@@ -601,6 +917,7 @@ fn run_scenario(sandbox: &Sandbox, fixture: &Value, tally: &mut Tally) {
             ));
         }
     }
+    drop(state);
     drop(daemon);
     if let Some(file) = lock {
         file.unlock().expect("release the fan lock");

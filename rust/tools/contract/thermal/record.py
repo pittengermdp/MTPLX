@@ -27,6 +27,7 @@ import fcntl
 import json
 import os
 import shutil
+import signal
 import socket
 import struct
 import subprocess
@@ -34,6 +35,7 @@ import sys
 import tempfile
 import threading
 import time
+import types
 from pathlib import Path
 from typing import Any, Callable
 
@@ -104,6 +106,34 @@ def dumps(value: Any) -> str:
     return json.dumps(value, indent=1, sort_keys=False, ensure_ascii=False)
 
 
+class SubprocessSpy:
+    """``mtplx.thermal``'s view of ``subprocess``: ``Popen`` (only the sidecar
+    spawn uses it) records its argv and starts nothing; the rest is the real
+    module."""
+
+    def __init__(self, real: Any) -> None:
+        self.real = real
+        self.popens: list[list[str]] = []
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.real, name)
+
+    def Popen(self, cmd: list[str], **_kwargs: Any) -> None:  # noqa: N802
+        self.popens.append([str(part) for part in cmd])
+
+    def take(self) -> list[list[str]]:
+        """The spawned argvs after the interpreter and ``-m <module>``, with
+        the owner token masked."""
+        out = []
+        for cmd in self.popens:
+            args = cmd[3:]
+            if "--owner-token" in args:
+                args[args.index("--owner-token") + 1] = "$TOKEN"
+            out.append(args)
+        self.popens.clear()
+        return out
+
+
 class Recorder:
     """The temporary home, the stubs and the imported ``mtplx.thermal``."""
 
@@ -135,6 +165,19 @@ class Recorder:
         self.thermal = thermal
         thermal.THERMALFORGE_DAEMON_SOCKET = str(self.root / "no-daemon.sock")
         thermal.THERMALFORGE_LEGACY_DAEMON_SOCKET = str(self.root / "no-legacy.sock")
+        # The lifecycle hooks spawn a sidecar and install atexit and signal
+        # handlers. Here they spawn nothing: the spy keeps the sidecar's
+        # argv, and the handlers are never installed in this process.
+        self.spy = SubprocessSpy(subprocess)
+        thermal.subprocess = self.spy
+        thermal.atexit = types.SimpleNamespace(register=lambda _func: None)
+        thermal.signal = types.SimpleNamespace(
+            SIGINT=signal.SIGINT, SIGTERM=signal.SIGTERM, SIGHUP=signal.SIGHUP,
+            SIG_DFL=signal.SIG_DFL, signal=lambda _sig, _handler: None,
+        )
+        self.cleanup: Any = None
+        self.session: Any = None
+        self.session_log: list[str] = []
         self.check_isolated()
 
     def check_isolated(self) -> None:
@@ -173,10 +216,26 @@ class Recorder:
             (self.cli.parent / "stub-state-dir").write_text(str(self.state))
         elif self.cli.parent.exists():
             shutil.rmtree(self.cli.parent)
-        for path in (self.log, self.thermal.MAX_MARKER_FILE):
+        for path in (self.log, self.thermal.MAX_MARKER_FILE, self.sidecar_log):
             if Path(path).exists():
                 Path(path).unlink()
         self.thermal.detect_thermal_control.cache_clear()
+        self.cleanup = None
+        self.session = None
+        self.session_log.clear()
+        self.spy.popens.clear()
+
+    @property
+    def sidecar_log(self) -> Path:
+        return self.home / ".mtplx" / "logs" / "thermal-sidecar.log"
+
+    def sidecar_lines(self) -> list[str]:
+        """The sidecar log's lines with the local timestamp and pid masked."""
+        out = []
+        for line in self.drain(self.sidecar_log):
+            _stamp, _pid, message = line.split(" ", 2)
+            out.append(f"$STAMP pid=$PID {message}")
+        return out
 
     def drain(self, path: Path) -> list[str]:
         if not path.exists():
@@ -468,20 +527,382 @@ def scenarios() -> list[dict[str, Any]]:
     ]
 
 
+FAR_FUTURE = 4102444800.0  # 2100-01-01T00:00:00Z
+MAX_MARKER = {"pid": DEAD_PID, "owner_token": "abc", "started_at": 1.5, "binary": "$CLI"}
+LIVE_MARKER = {"pid": "$SELF_PID", "owner_token": "abc", "started_at": 1.5, "binary": "$CLI"}
+SESSION_RAMP = {"require_actual_ramp": True, "actual_ramp_timeout_s": 0.3}
+
+
+def lifecycle_scenarios() -> list[dict[str, Any]]:
+    """The max-session lifecycle: marker leases, reload handoffs, the cleanup
+    hooks, ``MaxSession`` and the sidecar."""
+    restores = {"status.json": MAX_RAMPED, "after-auto.json": AUTO}
+    session_files = {"status.json": AUTO, "after-max.json": MAX_RAMPED, "after-auto.json": AUTO}
+    me = "$SELF_PID"
+    return [
+        scenario("owner-lease", files={"status.json": AUTO}, calls=[
+            ("set_overdrive_fan_owner", {"owner_pid": me, "owner_token": "od1",
+                                         "ttl_seconds": 150.0, "now": 1000.0}),
+            ("marker_raw", {}),
+            ("has_active_overdrive_fan_owner", {"now": 1100.0}),
+            ("has_active_overdrive_fan_owner", {"now": 1200.0}),
+            ("clear_overdrive_fan_owner", {"owner_pid": me, "owner_token": "other"}),
+            ("clear_overdrive_fan_owner", {"owner_pid": DEAD_PID, "owner_token": "od1"}),
+            ("clear_overdrive_fan_owner", {"owner_pid": me, "owner_token": "od1"}),
+            ("marker_exists", {}),
+            ("clear_overdrive_fan_owner", {"owner_pid": me}),
+        ]),
+        scenario("owner-lease-over-max", files={"status.json": AUTO}, marker=LIVE_MARKER, calls=[
+            ("set_overdrive_fan_owner", {"owner_pid": DEAD_PID, "ttl_seconds": 0.0,
+                                         "now": 1000.0}),
+            ("marker_raw", {}),
+            ("has_active_overdrive_fan_owner", {"now": 1000.0}),
+            ("set_overdrive_fan_owner", {"owner_pid": me, "owner_token": "od2",
+                                         "ttl_seconds": -1.0, "now": 1000.0}),
+            ("set_overdrive_fan_owner", {"owner_pid": me, "ttl_seconds": 30.0, "now": 1000.0}),
+            ("marker_raw", {}),
+            ("has_active_overdrive_fan_owner", {"now": 1000.0}),
+            ("clear_overdrive_fan_owner", {"owner_pid": me}),
+            ("marker_raw", {}),
+        ]),
+        scenario("owner-lease-odd-pids", files={"status.json": AUTO}, marker={
+            "overdrive_owner_pid": float(DEAD_PID), "overdrive_owner_expires_at": 5000.5,
+            "note": "x",
+        }, calls=[
+            ("has_active_overdrive_fan_owner", {"now": 1000.0}),
+            ("clear_overdrive_fan_owner", {"owner_pid": me}),
+            ("clear_overdrive_fan_owner", {"owner_pid": DEAD_PID}),
+            ("marker_raw", {}),
+        ]),
+        scenario("owner-lease-bool-pid", files={"status.json": AUTO}, marker={
+            "overdrive_owner_pid": True, "overdrive_owner_expires_at": FAR_FUTURE,
+        }, calls=[
+            ("has_active_overdrive_fan_owner", {"now": 1000.0}),
+            ("clear_overdrive_fan_owner", {"owner_pid": 1}),
+            ("marker_raw", {}),
+        ]),
+        scenario("handoff", files={"status.json": AUTO}, calls=[
+            ("arm_max_reload_handoff", {"next_mode": "Overdrive ", "grace_seconds": 120.0,
+                                        "handoff_token": "t1", "now": 1000.0}),
+            ("marker_raw", {}),
+            ("reload_handoff_remaining_s", {"now": 1030.0}),
+            ("has_active_reload_handoff", {"now": 1030.0}),
+            ("has_active_reload_handoff", {"now": 1061.0}),
+            ("clear_max_reload_handoff", {"handoff_token": "wrong"}),
+            ("clear_max_reload_handoff", {"handoff_token": "t1"}),
+            ("marker_exists", {}),
+            ("clear_max_reload_handoff", {}),
+            ("arm_max_reload_handoff", {"next_mode": "default", "now": 1000.0}),
+            ("arm_max_reload_handoff", {"next_mode": "", "now": 1000.0}),
+            ("arm_max_reload_handoff", {"next_mode": "max", "grace_seconds": 0.0,
+                                        "now": 1000.0}),
+            ("arm_max_reload_handoff", {"next_mode": "max", "grace_seconds": -5.0,
+                                        "now": 1000.0}),
+            ("arm_max_reload_handoff", {"next_mode": "performance", "grace_seconds": 5.0,
+                                        "handoff_token": "  t2  ", "now": 2000.0}),
+            ("arm_max_reload_handoff", {"next_mode": "MAX", "handoff_token": "",
+                                        "now": 3000.0}),
+            ("marker_raw", {}),
+            ("clear_max_reload_handoff", {}),
+            ("marker_exists", {}),
+        ]),
+        scenario("handoff-over-max", files=restores, marker=MAX_MARKER, calls=[
+            ("arm_max_reload_handoff", {"next_mode": "max", "grace_seconds": 30.0,
+                                        "handoff_token": "t3"}),
+            ("check_and_recover_stale_max", {}),
+            ("marker_exists", {}),
+            ("clear_max_reload_handoff", {"handoff_token": "t3"}),
+            ("marker_raw", {}),
+            ("check_and_recover_stale_max", {}),
+            ("marker_exists", {}),
+        ]),
+        scenario("owned-by", files={"status.json": AUTO}, marker=LIVE_MARKER, calls=[
+            ("max_marker_owned_by", {"marker": "default", "owner_token": None}),
+            ("max_marker_owned_by", {"marker": "default", "owner_token": "abc"}),
+            ("max_marker_owned_by", {"marker": "default", "owner_token": "zzz"}),
+            ("max_marker_owned_by", {"marker": "none", "owner_token": "abc"}),
+            ("max_marker_owned_by", {"marker": "missing", "owner_token": "abc"}),
+            ("max_marker_owned_by", {"marker": "none", "owner_token": ""}),
+        ]),
+        scenario("hooks-restore", files=restores, calls=[
+            ("install_max_lifecycle_hooks", {}),
+            ("read_max_marker", {}),
+            ("lifecycle_cleanup", {}),
+            ("marker_exists", {}),
+            ("lifecycle_cleanup", {}),
+        ]),
+        scenario("hooks-owner-changed", files=restores, calls=[
+            ("install_max_lifecycle_hooks", {}),
+            ("write_max_marker", {}),
+            ("lifecycle_cleanup", {}),
+            ("marker_exists", {}),
+        ]),
+        scenario("hooks-marker-gone", files=restores, calls=[
+            ("install_max_lifecycle_hooks", {}),
+            ("clear_max_marker", {}),
+            ("lifecycle_cleanup", {}),
+        ]),
+        scenario("hooks-handoff", files=restores, calls=[
+            ("install_max_lifecycle_hooks", {}),
+            ("arm_max_reload_handoff", {"next_mode": "max", "grace_seconds": 30.0,
+                                        "handoff_token": "t4"}),
+            ("lifecycle_cleanup", {}),
+            ("marker_exists", {}),
+        ]),
+        scenario("hooks-restore-rejected", files={
+            "status.json": MAX_RAMPED, "auto.rc": "3", "auto.err": "error: busy",
+        }, calls=[
+            ("install_max_lifecycle_hooks", {}),
+            ("lifecycle_cleanup", {}),
+            ("marker_exists", {}),
+        ]),
+        scenario("hooks-no-tool", cli=False, calls=[
+            ("install_max_lifecycle_hooks", {}),
+            ("read_max_marker", {}),
+            ("lifecycle_cleanup", {}),
+            ("marker_exists", {}),
+        ]),
+        scenario("hooks-forbidden", files=restores,
+                 env={"MTPLX_THERMALFORGE_FORBID_LIVE": "1"}, calls=[
+            ("install_max_lifecycle_hooks", {}),
+            ("lifecycle_cleanup", {}),
+            ("marker_exists", {}),
+        ]),
+        scenario("session-ok", files=session_files, calls=[
+            ("max_session_start", SESSION_RAMP),
+            ("max_session_reassert_once", {}),
+            ("max_session_suspend", {"suspended": True}),
+            ("max_session_reassert_once", {}),
+            ("max_session_suspend", {"suspended": False}),
+            ("max_session_stop", {}),
+            ("marker_exists", {}),
+            ("max_session_reassert_once", {}),
+        ]),
+        scenario("session-suspended-start", files=session_files, calls=[
+            ("max_session_start", {**SESSION_RAMP, "reassert_suspended": True}),
+            ("max_session_reassert_once", {}),
+            ("max_session_stop", {}),
+        ]),
+        scenario("session-max-rejected", files={
+            "status.json": AUTO, "max.rc": "1", "max.err": "error: SMC write failed",
+        }, calls=[
+            ("max_session_start", SESSION_RAMP),
+            ("marker_exists", {}),
+            ("max_session_stop", {}),
+        ]),
+        scenario("session-no-tool", cli=False, calls=[
+            ("max_session_start", SESSION_RAMP),
+            ("max_session_stop", {}),
+        ]),
+        scenario("session-reassert-skips", files=session_files, calls=[
+            ("max_session_start", SESSION_RAMP),
+            ("set_overdrive_fan_owner", {"owner_pid": me, "owner_token": "od"}),
+            ("max_session_reassert_once", {}),
+            ("clear_overdrive_fan_owner", {"owner_pid": me, "owner_token": "od"}),
+            ("write_max_marker", {}),
+            ("max_session_reassert_once", {}),
+            ("max_session_stop", {}),
+            ("marker_exists", {}),
+        ]),
+        scenario("session-external-lock", files=session_files, hold_lock=True, calls=[
+            ("max_session_start", SESSION_RAMP),
+            ("max_session_reassert_once", {}),
+            ("max_session_stop", {}),
+        ]),
+        scenario("session-stale-recovery", files={
+            "status.json": MAX_RAMPED, "after-auto.json": AUTO, "after-max.json": MAX_RAMPED,
+        }, marker=MAX_MARKER, calls=[
+            ("max_session_start", SESSION_RAMP),
+            ("max_session_stop", {}),
+        ]),
+        scenario("session-handoff-adopt", files=session_files, marker={
+            **MAX_MARKER,
+            "reload_handoff": {"token": "h", "next_mode": "max", "expires_at": FAR_FUTURE},
+        }, calls=[
+            ("max_session_start", SESSION_RAMP),
+            ("read_max_marker", {}),
+            ("max_session_stop", {}),
+        ]),
+        scenario("session-stop-unstarted", files=restores, marker={
+            **MAX_MARKER,
+            "reload_handoff": {"token": "h", "next_mode": "max", "expires_at": FAR_FUTURE},
+        }, calls=[
+            ("max_session_stop", {}),
+            ("clear_max_reload_handoff", {}),
+            ("max_session_stop", {}),
+            ("marker_exists", {}),
+        ]),
+        scenario("sidecar-daemon", cli=True, files=restores, marker=MAX_MARKER,
+                 daemon={"replies": {"auto": {"ok": True}, "status": {"ok": True}},
+                         "after": {"auto": AUTO}},
+                 calls=[("sidecar_main", {"owner_token": "abc"}), ("marker_exists", {})]),
+        scenario("sidecar-daemon-refuses", files=restores, marker=MAX_MARKER, sudo="allow",
+                 daemon={"replies": {"auto": {"ok": False, "error": "denied"}}, "after": {}},
+                 calls=[("sidecar_main", {"owner_token": "abc"}), ("marker_exists", {})]),
+        scenario("sidecar-sudo", files=restores, marker=MAX_MARKER, sudo="allow",
+                 calls=[("sidecar_main", {"owner_token": "abc"}), ("marker_exists", {})]),
+        scenario("sidecar-sudo-denied", files=restores, marker=MAX_MARKER,
+                 calls=[("sidecar_main", {"owner_token": "abc"}), ("marker_exists", {})]),
+        scenario("sidecar-sudo-fails", files={
+            "status.json": MAX_RAMPED, "auto.rc": "3", "auto.err": "error: busy",
+        }, marker=MAX_MARKER, sudo="allow",
+                 calls=[("sidecar_main", {"owner_token": "abc"}), ("marker_exists", {})]),
+        scenario("sidecar-unverified", files={
+            "status.json": MAX_RAMPED, "after-auto.json": LOW_MANUAL,
+        }, marker=MAX_MARKER, sudo="allow",
+                 calls=[("sidecar_main", {"owner_token": "abc"}), ("marker_exists", {})]),
+        scenario("sidecar-not-owner", files=restores, marker=MAX_MARKER, sudo="allow",
+                 calls=[("sidecar_main", {"owner_token": "newer"}), ("marker_exists", {})]),
+        scenario("sidecar-expired-handoff", files=restores, sudo="allow", marker={
+            **MAX_MARKER,
+            "reload_handoff": {"token": "h", "next_mode": "max", "expires_at": 10.0},
+        }, calls=[("sidecar_main", {"owner_token": "abc"}), ("marker_exists", {})]),
+        scenario("sidecar-lease-over", files=restores, marker=MAX_MARKER, sudo="allow",
+                 calls=[("sidecar_main", {"parent_pid": me, "owner_token": "newer"}),
+                        ("marker_exists", {})]),
+        scenario("sidecar-lifetime", files=restores, marker=MAX_MARKER, sudo="allow",
+                 calls=[("sidecar_main", {"parent_pid": me, "owner_token": "abc",
+                                          "max_lifetime_seconds": 0.0}),
+                        ("marker_exists", {})]),
+        scenario("sidecar-legacy", files=restores, sudo="allow",
+                 calls=[("sidecar_main", {}), ("marker_exists", {})]),
+        scenario("sidecar-no-marker", files=restores,
+                 calls=[("sidecar_main", {"marker": None})]),
+        scenario("sidecar-forbidden", files=restores, marker=MAX_MARKER, sudo="allow",
+                 env={"MTPLX_THERMALFORGE_FORBID_LIVE": "1"},
+                 calls=[("sidecar_main", {"owner_token": "abc"}), ("marker_exists", {})]),
+        scenario("sidecar-external-lock", files=restores, marker=MAX_MARKER, hold_lock=True,
+                 calls=[("sidecar_main", {"owner_token": "abc"}), ("marker_exists", {})]),
+    ]
+
+
+def pid_arg(value: Any) -> Any:
+    return os.getpid() if value == "$SELF_PID" else value
+
+
+def mask_marker(marker: Any) -> Any:
+    if isinstance(marker, dict):
+        marker = dict(marker)
+        marker["owner_token"] = "$TOKEN" if marker.get("owner_token") else None
+        marker["started_at"] = "$STARTED" if marker.get("started_at") else None
+    return marker
+
+
+def lifecycle_call(rec: Recorder, fn: str, args: dict[str, Any]) -> tuple[bool, Any]:
+    """The lifecycle fixture functions; ``(False, None)`` for any other."""
+    t = rec.thermal
+    marker_file = Path(t.MAX_MARKER_FILE)
+    if fn == "marker_raw":
+        if not marker_file.exists():
+            return True, None
+        raw = json.loads(marker_file.read_text())
+        if raw.get("owner_token"):
+            raw["owner_token"] = "$TOKEN"
+        if raw.get("started_at"):
+            raw["started_at"] = "$STARTED"
+        handoff = raw.get("reload_handoff")
+        if isinstance(handoff, dict) and len(str(handoff.get("token"))) == 32:
+            handoff["token"] = "$RANDOM"
+        return True, raw
+    if fn == "clear_max_marker":
+        t._clear_max_marker()
+        return True, None
+    if fn == "set_overdrive_fan_owner":
+        kwargs = dict(args)
+        kwargs["owner_pid"] = pid_arg(kwargs.get("owner_pid"))
+        return True, t.set_overdrive_fan_owner(**kwargs)
+    if fn == "clear_overdrive_fan_owner":
+        kwargs = dict(args)
+        kwargs["owner_pid"] = pid_arg(kwargs.get("owner_pid"))
+        return True, t.clear_overdrive_fan_owner(**kwargs)
+    if fn in ("has_active_overdrive_fan_owner", "reload_handoff_remaining_s",
+              "has_active_reload_handoff", "clear_max_reload_handoff"):
+        return True, getattr(t, fn)(**args)
+    if fn == "arm_max_reload_handoff":
+        try:
+            result = t.arm_max_reload_handoff(**args)
+        except ValueError as exc:
+            return True, {"error": str(exc)}
+        if not args.get("handoff_token"):
+            result["token"] = "$RANDOM"
+        if "now" not in args:
+            result["armed_at"] = "$NOW"
+            result["expires_at"] = "$NOW"
+        return True, result
+    if fn == "max_marker_owned_by":
+        where = {"default": marker_file, "none": None,
+                 "missing": rec.root / "missing.json"}[args["marker"]]
+        return True, t._max_marker_owned_by(where, args["owner_token"])
+    if fn == "install_max_lifecycle_hooks":
+        rec.cleanup = t.install_max_lifecycle_hooks()
+        token = getattr(rec.cleanup, "owner_token", None)
+        return True, {"owner_token": "$TOKEN" if token else None, "sidecar": rec.spy.take()}
+    if fn == "lifecycle_cleanup":
+        return True, rec.cleanup()
+    if fn == "max_session_start":
+        rec.session = t.MaxSession(
+            log=rec.session_log.append, retry_open_app=False, reassert_interval_s=0.0,
+            clock=lambda: 42.0, **args,
+        )
+        started = rec.session.start()
+        return True, session_view(rec, {"started": started})
+    if fn == "max_session_reassert_once":
+        return True, session_view(rec, {"result": rec.session.reassert_once()})
+    if fn == "max_session_suspend":
+        rec.session.suspend_reassert(args["suspended"])
+        return True, None
+    if fn == "max_session_stop":
+        if rec.session is None:
+            rec.session = t.MaxSession(
+                log=rec.session_log.append, retry_open_app=False, reassert_interval_s=0.0,
+                clock=lambda: 42.0,
+            )
+        return True, session_view(rec, {"result": rec.session.stop()})
+    if fn == "sidecar_main":
+        import mtplx.thermal_sidecar as sidecar  # noqa: PLC0415
+
+        sidecar._detach_from_terminal = lambda: None
+        argv = ["--parent-pid", str(pid_arg(args.get("parent_pid", DEAD_PID))),
+                "--binary", str(rec.cli), "--poll-seconds", "0.1"]
+        marker = args.get("marker", "default")
+        if marker == "default":
+            argv += ["--marker", str(marker_file)]
+        if args.get("owner_token"):
+            argv += ["--owner-token", args["owner_token"]]
+        if "max_lifetime_seconds" in args:
+            argv += ["--max-lifetime-seconds", str(args["max_lifetime_seconds"])]
+        rc = sidecar.main(argv)
+        return True, {"rc": rc, "log": rec.sidecar_lines()}
+    return False, None
+
+
+def session_view(rec: Recorder, head: dict[str, Any]) -> dict[str, Any]:
+    """What a ``MaxSession`` call leaves: its answer, the session's ``thermal``
+    record, its log lines and any sidecar it spawned."""
+    session = rec.session
+    out = dict(head)
+    out["active"] = session.active
+    out["owner_token"] = "$TOKEN" if session.owner_token else None
+    out["reassert_count"] = session.reassert_count
+    out["thermal"] = session.thermal
+    out["log"] = list(rec.session_log)
+    out["sidecar"] = rec.spy.take()
+    rec.session_log.clear()
+    return out
+
+
 def call(rec: Recorder, fn: str, args: dict[str, Any]) -> Any:
     t = rec.thermal
+    handled, result = lifecycle_call(rec, fn, args)
+    if handled:
+        return result
     if fn == "marker_exists":
         return Path(t.MAX_MARKER_FILE).exists()
     if fn == "write_max_marker":
         token = t._write_max_marker()
         return {"token_written": token is not None}
     if fn == "read_max_marker":
-        marker = t._read_max_marker()
-        if isinstance(marker, dict):
-            marker = dict(marker)
-            marker["owner_token"] = "$TOKEN" if marker.get("owner_token") else None
-            marker["started_at"] = "$STARTED" if marker.get("started_at") else None
-        return marker
+        return mask_marker(t._read_max_marker())
     func: Callable[..., Any] = getattr(t, fn)
     return func(**args)
 
@@ -597,7 +1018,7 @@ def main() -> int:
     args.out.mkdir(parents=True, exist_ok=True)
     names = []
     try:
-        for spec in scenarios():
+        for spec in scenarios() + lifecycle_scenarios():
             if args.only and spec["name"] not in args.only:
                 continue
             fixture = run_scenario(rec, spec)

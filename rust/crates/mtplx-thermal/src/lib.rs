@@ -9,21 +9,32 @@
 //! [`audit`] holds the JSONL audit log, the UTC timestamp, the nested-audit
 //! suppression flag and the hardware-op fence; [`probe`] holds the
 //! live-control guard and the subprocess probe runner.
+//!
+//! The max-fan lifecycle: [`marker`] is the ownership file and its leases,
+//! [`lifecycle`] the per-lease cleanup and watchdog launch, [`sidecar`] the
+//! watchdog itself and [`max_session`] the verified, re-asserted max hold
+//! the launchers use.
 
 pub mod audit;
 pub mod control;
 pub mod detect;
+pub mod lifecycle;
 pub mod marker;
+pub mod max_session;
 pub mod probe;
 pub mod rpm;
+pub mod sidecar;
 pub mod socket;
 pub mod status;
 pub mod verified;
 
 pub use audit::{AuditEntry, FencePredicate};
 pub use control::Profile;
+pub use lifecycle::{MaxLifecycle, SidecarSpawner, run_exit_cleanups};
+pub use max_session::{MaxSession, MaxSessionOptions};
 pub use probe::{FORBID_LIVE_ENV, forbidden_receipt, is_live_binary_command, run_probe};
 pub use rpm::RpmOptions;
+pub use sidecar::SidecarArgs;
 pub use verified::{RestoreOptions, VerifyOptions};
 
 use std::path::{Path, PathBuf};
@@ -327,16 +338,27 @@ impl Config {
 pub struct Thermal {
     config: Config,
     detection: Mutex<Option<Value>>,
+    sidecar: Option<lifecycle::SidecarSpawner>,
 }
 
 impl Thermal {
-    /// A thermal controller with an empty detection cache.
+    /// A thermal controller with an empty detection cache and no sidecar
+    /// launcher (a max lease then has no watchdog process).
     #[must_use]
     pub fn new(config: Config) -> Self {
         Self {
             config,
             detection: Mutex::new(None),
+            sidecar: None,
         }
+    }
+
+    /// The same controller, starting each max lease's fan-restore sidecar
+    /// through `spawner` (see [`lifecycle::command_spawner`]).
+    #[must_use]
+    pub fn with_sidecar(mut self, spawner: lifecycle::SidecarSpawner) -> Self {
+        self.sidecar = Some(spawner);
+        self
     }
 
     /// The config every probe and log call takes.

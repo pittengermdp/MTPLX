@@ -22,6 +22,7 @@ use std::time::Instant;
 use anyhow::{Context as _, Result, bail};
 use clap::{Parser, Subcommand};
 use mtplx_engine::Engine;
+use tokio::signal::unix::SignalKind;
 
 /// Heap profiling (`--features dhat-heap`): every allocation goes through
 /// dhat, which writes `dhat-heap.json` to the working directory on exit.
@@ -348,11 +349,16 @@ fn serve(
     bank: mtplx_engine::BankOptions,
     config: mtplx_engine::EngineConfig,
 ) -> Result<()> {
+    // A max-fan lease (smart fan mode takes one per busy stretch) starts
+    // this binary's `thermal-sidecar` to restore the fans if this process dies.
+    if let Some(spawner) = tools::sidecar::spawner() {
+        mtplx_thermal::lifecycle::set_default_sidecar(spawner);
+    }
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
         .context("starting the async runtime")?;
-    runtime.block_on(async {
+    let served = runtime.block_on(async {
         let state = mtplx_server::AppState::start_banked(pack, model_id, config, bank)
             .with_context(|| format!("starting the engine for {}", pack.display()))?;
         let listener = tokio::net::TcpListener::bind((host, port))
@@ -373,12 +379,28 @@ fn serve(
             };
             tokio::select! {
                 _ = tokio::signal::ctrl_c() => {}
+                () = signal(SignalKind::terminate()) => {}
+                () = signal(SignalKind::hangup()) => {}
                 () = parent_gone => {}
             }
         };
         mtplx_server::serve(listener, state, shutdown).await?;
         Ok(())
-    })
+    });
+    // Python's atexit and signal handlers: end every max lease this process
+    // still holds (each gives the fans back unless a newer lease owns them).
+    mtplx_thermal::run_exit_cleanups();
+    served
+}
+
+/// Resolves when `kind` arrives; never, when it cannot be watched.
+async fn signal(kind: tokio::signal::unix::SignalKind) {
+    match tokio::signal::unix::signal(kind) {
+        Ok(mut stream) => {
+            stream.recv().await;
+        }
+        Err(_) => std::future::pending().await,
+    }
 }
 
 fn generate(
