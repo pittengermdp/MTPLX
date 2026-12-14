@@ -1,0 +1,60 @@
+{
+ "name": "temps-pinned-missing",
+ "note": "",
+ "setup": {
+  "cli": true,
+  "files": {
+   "status.json": {
+    "fans": [
+     {
+      "actual_rpm": 2315,
+      "index": 0,
+      "max_rpm": 5349,
+      "min_rpm": 1350,
+      "mode": "auto",
+      "target_rpm": 2317
+     },
+     {
+      "actual_rpm": 2290,
+      "index": 1,
+      "max_rpm": 5349,
+      "min_rpm": 1350,
+      "mode": "auto",
+      "target_rpm": 2317
+     }
+    ],
+    "temperatures": {
+     "TCMb": 71,
+     "TCMz": 74.5,
+     "Tp01": 80,
+     "TG0p": 66
+    }
+   }
+  },
+  "sudo": "deny",
+  "env": {
+   "MTPLX_SMART_FAN_SOAK_SENSOR": "TZZZ"
+  },
+  "hold_lock": false,
+  "marker": null,
+  "daemon": null
+ },
+ "calls": [
+  {
+   "fn": "soc_temperature_c",
+   "args": {},
+   "result": {
+    "ok": false,
+    "celsius": null,
+    "sensor": null
+   },
+   "stub_calls": [
+    "--version",
+    "status"
+   ],
+   "audit_log": [],
+   "frames": [],
+   "elapsed_s": 0.04
+  }
+ ]
+}

@@ -3039,6 +3039,7 @@ dependencies = [
  "mtplx-pack",
  "mtplx-qwen4",
  "mtplx-server",
+ "mtplx-thermal",
  "reqwest",
  "serde",
  "serde_json",
@@ -3129,16 +3130,28 @@ dependencies = [
  "mtplx-api",
  "mtplx-engine",
  "mtplx-pack",
+ "mtplx-thermal",
  "reqwest",
  "serde",
  "serde_json",
  "sha2",
  "subtle",
+ "tempfile",
  "thiserror 2.0.21",
  "tokenizers",
  "tokio",
  "tokio-stream",
  "tracing",
+]
+
+[[package]]
+name = "mtplx-thermal"
+version = "0.1.0"
+dependencies = [
+ "regex",
+ "rustix",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]

@@ -10,6 +10,7 @@
 use std::fmt::Write as _;
 use std::path::Path;
 
+use mtplx_api::compute_mode;
 use mtplx_api::settings::LiveSettings;
 use mtplx_engine::EngineStatus;
 use serde_json::{Map, Value, json};
@@ -51,8 +52,6 @@ pub(crate) struct PackFacts {
     pub(crate) chat_template_hash: Option<String>,
     /// The pack's path, with the home directory written `~`.
     pub(crate) model_ref: String,
-    /// The SHA-256 of this server's execution profile.
-    pub(crate) profile_digest: String,
 }
 
 impl PackFacts {
@@ -79,13 +78,11 @@ impl PackFacts {
             .ok()
             .map(|bytes| template_hash(&bytes));
         let model_ref = tilde(pack);
-        let profile_digest = profile_digest(&pack.display().to_string());
         Self {
             depth_max,
             max_position_embeddings,
             chat_template_hash,
             model_ref,
-            profile_digest,
         }
     }
 }
@@ -116,21 +113,6 @@ fn template_hash(bytes: &[u8]) -> String {
         at += 1;
     }
     hex(&Sha256::digest(&text))[..16].to_owned()
-}
-
-/// The SHA-256 of this server's execution profile, over compact JSON with
-/// sorted keys. It names the Rust engine, so it never equals a Python
-/// digest, whose profile names other things.
-fn profile_digest(model_path: &str) -> String {
-    let profile = json!({
-        "backend_id": "qwen3_next",
-        "compute_mode": "lossless",
-        "engine": "mtplx-rs",
-        "model_path": model_path,
-        "paged_kv_quantization": "off",
-        "version": env!("CARGO_PKG_VERSION"),
-    });
-    hex(&Sha256::digest(profile.to_string().as_bytes()))
 }
 
 /// `path` with the home directory written `~`, as Python's model refs are.
@@ -495,7 +477,6 @@ fn put_caches(out: &mut Map<String, Value>, state: &AppState) {
 /// as Python's `dict.update` does.
 pub(crate) fn body(state: &AppState) -> Map<String, Value> {
     let status = state.backend.status();
-    let facts = &state.pack_facts;
     let mut out = Map::new();
     for key in [
         "ok",
@@ -520,9 +501,16 @@ pub(crate) fn body(state: &AppState) -> Map<String, Value> {
     out.insert("preserve_thinking_effective".into(), json!(true));
     out.insert("reasoning_history_mode".into(), json!("preserve"));
     out.insert("model".into(), json!(state.model_id));
-    out.insert("compute_mode".into(), json!("lossless"));
+    out.insert(
+        "compute_mode".into(),
+        json!(compute_mode::SERVED.wire_name()),
+    );
     out.insert("compute_mode_immutable".into(), json!(true));
-    out.insert("profile_digest".into(), json!(facts.profile_digest));
+    // Python's digest, the one `/health` and the text routes' receipts carry.
+    out.insert(
+        "profile_digest".into(),
+        json!(state.telemetry.profile_digest),
+    );
     out.insert("metal_memory_caps".into(), memory_caps_receipt(&status));
     for (key, value) in current(state) {
         out.insert(key, value);
@@ -534,7 +522,7 @@ pub(crate) fn body(state: &AppState) -> Map<String, Value> {
 mod tests {
     use std::path::Path;
 
-    use super::{gibibytes, profile_digest, template_hash, tilde};
+    use super::{gibibytes, template_hash, tilde};
 
     #[test]
     fn template_hashes_read_line_ends_as_python_text_mode_does() {
@@ -558,7 +546,5 @@ mod tests {
             );
         }
         assert_eq!(tilde(Path::new("/opt/x")), "/opt/x");
-        assert_eq!(profile_digest("/p").len(), 64);
-        assert_ne!(profile_digest("/p"), profile_digest("/q"));
     }
 }

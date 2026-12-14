@@ -47,6 +47,7 @@ mtplx-pack = { path = "crates/mtplx-pack" }
 mtplx-qwen4 = { path = "crates/mtplx-qwen4" }
 mtplx-engine = { path = "crates/mtplx-engine" }
 mtplx-server = { path = "crates/mtplx-server" }
+mtplx-thermal = { path = "crates/mtplx-thermal" }
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
