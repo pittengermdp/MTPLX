@@ -23,6 +23,8 @@ does and compare the Rust port with it.
 | `gdn_recurrence_ref.py` | Records Python's GDN recurrence lanes (chunked-WY on NAX and `wide`) on seeded inputs: kernel source digests and input, gate and output digests, written to `gdn-recurrence-ref.json` for `cargo test -p mtplx-qwen4 recurrence`. Needs an M5; loads no model. |
 | `gdn-recurrence.env` | Sourced after `stock.env`: turns on the GDN recurrence lanes on both sides (Python's production lanes and the port's). |
 | `compare_kl.py` | KL divergence (a lower bound over the shared top five plus the rest) and top-1 agreement between two traced Rust runs of the same cases, over the steps where both still share their context: the gate of a lane that changes rounding. |
+| `lut4_mm_ref.py` | Runs Python's float32 `lut4_lm` reference (`_lut4_indexed_mm_ref`) on seeded inputs and writes `lut4-mm-ref.json`: input digests and every output's bf16 bits, for `cargo test -p mtplx-mlx lut4`. Loads no model and reads no pack. |
+| `lut4-mm-ref.json` | What `lut4_mm_ref.py` recorded. |
 
 The Rust side is `mtplx-rs parity` (run the cases, write results) and
 `mtplx-rs compare` (report identical tokens, the first divergence and its logit
@@ -425,6 +427,32 @@ MTPLX_QWEN4_CAUSAL_SDPA=1 "$B" parity --pack "$P" --reference "$O/py-stock.json"
     --out "$O/rs-causal.json" --max-tokens 128
 "$B" compare --reference "$O/py-stock.json" --candidate "$O/rs-causal.json"
 ```
+
+## The LUT4 experts' float32 reference (Optimized-Speed pack)
+
+The Optimized-Speed pack's routed experts are `lut4_lm`: 4-bit Lloyd-Max codes
+over inputs rotated by a 32-wide Hadamard transform. `mtplx_mlx::lut4` holds
+the port's float32 reference of one such projection over routed pairs
+(`Lut4Switch::reference`), op for op as Python's `_lut4_indexed_mm_ref`: the
+oracle the port's LUT4 kernels are checked against. Python's outputs on seeded
+inputs are recorded in `lut4-mm-ref.json`. The test requires Python's bits at
+every output while both sides run the MLX release the file records (0.32.2), and
+allows one bf16 step on another release; failing there means re-recording on
+that release. On an M5 both references' matmuls of two or more rows run at the
+GPU's reduced float32 precision (up to 3e-4 of the sum of the terms'
+magnitudes, against 1e-7 on the CPU), so neither is float32 throughout there;
+the port's is on the CPU (`mlx_rs::with_device`).
+Re-record them (no model, no lock; not during another holder's timing
+run), then run the test:
+
+```bash
+PY="$HOME/Library/Application Support/MTPLX/runtime-venv/bin/python"
+PYTHONPATH=$PWD "$PY" rust/tools/parity/lut4_mm_ref.py   # rewrites lut4-mm-ref.json
+(cd rust && cargo test -p mtplx-mlx lut4 -- --nocapture)
+```
+
+`--nocapture` prints, per case, how many outputs are Python's bits and the worst
+distance.
 
 ## Finding where two runs part
 

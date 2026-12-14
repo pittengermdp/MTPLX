@@ -1412,7 +1412,15 @@ the workspace; nothing was loaded.
      without `bits` or `group_size` (4 bits, the group from the shapes), and gate and up of
      different formats. The Speed pack still does not load end to end, since step 3 has to
      land before a forward runs.
-  2. The float32 reference.
+  2. The float32 reference. Done 2026-12-14: `mtplx_mlx::lut4` (`Lut4Switch::reference`,
+     `fwht32`, `dequantize`) mirrors `_lut4_indexed_mm_ref` op for op and gives Python's
+     bits on all eight cases `lut4_mm_ref.py` records (`lut4-mm-ref.json`: gate and down
+     widths, one token, MTP3, a sorted block-8 batch, signless, unrotated, groups of 64).
+     Finding: on the M5 GPU, MLX's float32 matmul of two or more rows runs at reduced
+     precision (up to 3e-4 of the sum of the terms' magnitudes, against 1e-7 on the CPU),
+     so Python's "exact float32" reference is not exact there, and the port's matches it.
+     Step 4 decides which device the kernel gate's reference runs on; the canary
+     tolerances leave room for either.
   3. The vendored MLX headers, then the FWHT32 and NAX tile kernels.
   4. The kernel gate.
   5. The token gate on the Optimized-Speed pack.
