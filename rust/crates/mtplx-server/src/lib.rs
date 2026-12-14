@@ -159,6 +159,8 @@ impl AppState {
             pack.file_name()
                 .map_or_else(|| "mtplx".to_owned(), |n| n.to_string_lossy().into_owned())
         });
+        let fans = thermal::Fans::from_env();
+        fans.watch_backend(Arc::clone(&backend));
         Ok(Arc::new(Self {
             backend,
             encoder,
@@ -171,7 +173,7 @@ impl AppState {
             admin: RwLock::new(Arc::new(NoSessionBank)),
             banked,
             sessions: Mutex::new(banking::Sessions::default()),
-            fans: RwLock::new(Arc::new(thermal::Fans::from_env())),
+            fans: RwLock::new(Arc::new(fans)),
         }))
     }
 
@@ -185,7 +187,15 @@ impl AppState {
     /// Read and command the fans through `fans` instead of the fan state
     /// the process environment gives (tests point it at a sandbox).
     pub fn set_fans(&self, fans: thermal::Fans) {
+        fans.watch_backend(Arc::clone(&self.backend));
         *self.fans.write().unwrap_or_else(PoisonError::into_inner) = Arc::new(fans);
+    }
+
+    /// Start Python's `--enable-thermal-poll` loop: read the fans every
+    /// second for the snapshot and the metrics stream. Call it inside the
+    /// runtime; it runs until the runtime ends.
+    pub fn start_thermal_poll(self: &Arc<Self>) {
+        tokio::spawn(thermal::poll_fans(Arc::clone(self)));
     }
 
     /// The fan state, taken out of the lock.
@@ -294,6 +304,10 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/v1/rerank", post(retrieval::rerank))
         .fallback(http::not_found)
         .method_not_allowed_fallback(http::method_not_allowed)
+        .layer(axum::middleware::from_fn_with_state(
+            Arc::clone(&state),
+            thermal::smart_fan_arrival,
+        ))
         .with_state(state)
 }
 
@@ -307,9 +321,14 @@ pub async fn serve(
     state: Arc<AppState>,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> Result<(), Error> {
-    axum::serve(listener, router(state))
+    let fans = state.fans();
+    let served = axum::serve(listener, router(state))
         .with_graceful_shutdown(shutdown)
-        .await?;
+        .await;
+    // Stop the smart fan worker so no boost starts after the last request;
+    // the exit cleanups give boosted fans back.
+    let _ = tokio::task::spawn_blocking(move || fans.shutdown_smart()).await;
+    served?;
     Ok(())
 }
 

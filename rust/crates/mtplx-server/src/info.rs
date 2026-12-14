@@ -611,7 +611,7 @@ pub(crate) async fn health(State(state): State<Arc<AppState>>) -> Json<Value> {
     body.insert("enable_thinking".into(), json!(true));
     let fans = state.fans();
     body.insert("fan_mode".into(), json!(fans.mode().as_str()));
-    body.insert("fan_boost_active".into(), json!(false));
+    body.insert("fan_boost_active".into(), json!(fans.boost_active()));
     for key in ["chip", "machine_model", "unified_memory_bytes"] {
         body.insert(key.into(), telemetry.machine[key].clone());
     }
@@ -813,7 +813,7 @@ pub(crate) async fn capabilities(State(state): State<Arc<AppState>>) -> Json<Val
             "session_clear": true,
             "prefill_history": true,
             "settings_mutation": true,
-            "thermal_polling": false,
+            "thermal_polling": true,
             "ssd_session_cache": ssd,
             "ssd_cache_archive": ssd,
             "structured_tool_parser": true,
@@ -903,7 +903,10 @@ async fn snapshot(state: &AppState) -> Value {
         "mem": memory(state),
         "settings": settings(state),
         "machine": telemetry.machine,
-        "thermal": null,
+        "thermal": state
+            .fans()
+            .last_sample()
+            .map_or(Value::Null, |sample| sample["thermal"].clone()),
         "scheduler": state.backend.status().scheduler,
     })
 }
@@ -1024,9 +1027,38 @@ pub(crate) async fn metrics_stream(
     let (frames, response) = event_stream();
     tokio::spawn(async move {
         let mut ticker = tokio::time::interval(Duration::from_millis(interval_ms));
+        // Fan polls (`--enable-thermal-poll`) go out as `thermal` events as
+        // they arrive, as Python's dashboard bus sends them.
+        let mut samples = Some(state.fans().subscribe_samples());
+        if let Some(samples) = samples.as_mut() {
+            samples.mark_unchanged();
+        }
         loop {
-            ticker.tick().await;
-            let frame = SseFrame::named("snapshot", &snapshot(&state).await);
+            let frame = tokio::select! {
+                _ = ticker.tick() => SseFrame::named("snapshot", &snapshot(&state).await),
+                changed = async {
+                    match samples.as_mut() {
+                        Some(samples) => samples.changed().await.is_ok(),
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    let sample = if changed {
+                        samples.as_mut().and_then(|samples| samples.borrow_and_update().clone())
+                    } else {
+                        samples = None;
+                        None
+                    };
+                    let Some(sample) = sample else { continue };
+                    SseFrame::named(
+                        "thermal",
+                        &json!({
+                            "kind": "thermal",
+                            "thermal": sample["thermal"],
+                            "when_s": sample["when_s"],
+                        }),
+                    )
+                }
+            };
             if !http::send(&frames, &frame).await {
                 return;
             }
@@ -1130,5 +1162,95 @@ mod tests {
             memory_caps_receipt(&status(&json!({}))),
             json!({"applied": false, "reason": "unavailable"})
         );
+    }
+
+    /// A server over the fake backend with sandboxed fans, or `None`
+    /// without the pack.
+    fn fan_state() -> Option<std::sync::Arc<crate::AppState>> {
+        let pack = std::env::var_os("MTPLX_PARITY_PACK").map_or_else(
+            || {
+                std::path::Path::new(&std::env::var_os("HOME").unwrap_or_default())
+                    .join(".mtplx/models/Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality")
+            },
+            std::path::PathBuf::from,
+        );
+        if mtplx_pack::tokenizer_json_path(&pack).is_err() {
+            eprintln!("skipped: no Qwen4 pack (set MTPLX_PARITY_PACK)");
+            return None;
+        }
+        let tokenizer =
+            std::sync::Arc::new(mtplx_engine::load_tokenizer(&pack).expect("the tokenizer loads"));
+        let backend = std::sync::Arc::new(crate::FakeBackend::new(tokenizer, &pack));
+        let state = crate::AppState::with_backend(&pack, None, backend).expect("the state builds");
+        state.set_fans(crate::thermal::Fans::from_lookup(|key| match key {
+            "HOME" => Some("/nonexistent".to_owned()),
+            "PATH" => Some(String::new()),
+            "MTPLX_THERMALFORGE_FORBID_LIVE" => Some("1".to_owned()),
+            _ => None,
+        }));
+        Some(state)
+    }
+
+    #[tokio::test]
+    async fn fan_polls_reach_the_snapshot_and_the_metrics_stream() {
+        let Some(state) = fan_state() else { return };
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("a port");
+        let base = format!("http://{}", listener.local_addr().expect("an address"));
+        let fans = state.fans();
+        tokio::spawn(crate::serve(listener, state, std::future::pending()));
+        let client = reqwest::Client::new();
+        let snapshot = |client: reqwest::Client| {
+            let url = format!("{base}/v1/mtplx/snapshot");
+            async move {
+                let body: Value = client
+                    .get(url)
+                    .send()
+                    .await
+                    .expect("a snapshot")
+                    .json()
+                    .await
+                    .expect("JSON");
+                body["thermal"].clone()
+            }
+        };
+        assert_eq!(snapshot(client.clone()).await, Value::Null, "no poll yet");
+
+        let mut stream = client
+            .get(format!("{base}/v1/mtplx/metrics/stream?interval_ms=5000"))
+            .send()
+            .await
+            .expect("the stream");
+        let mut text = String::new();
+        while !text.contains("event: snapshot") {
+            let chunk = stream.chunk().await.expect("a frame").expect("more frames");
+            text.push_str(&String::from_utf8_lossy(&chunk));
+        }
+        let reading = json!({"ok": true, "fans": [{"id": 0, "rpm": 2317}]});
+        fans.record_sample(&reading);
+        let mut text = String::new();
+        let frame = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            loop {
+                let chunk = stream.chunk().await.expect("a frame").expect("more frames");
+                text.push_str(&String::from_utf8_lossy(&chunk));
+                if let Some(start) = text.find("event: thermal\n")
+                    && let Some(end) = text[start..].find("\n\n")
+                {
+                    return text[start..start + end].to_owned();
+                }
+            }
+        })
+        .await
+        .expect("a thermal event before the next snapshot");
+        let data = frame
+            .lines()
+            .find_map(|line| line.strip_prefix("data: "))
+            .expect("a data line");
+        let event: Value = serde_json::from_str(data).expect("JSON data");
+        assert_eq!(event["kind"], "thermal");
+        assert_eq!(event["thermal"], reading);
+        assert!(event["when_s"].as_f64().is_some_and(|when| when > 0.0));
+        assert_eq!(snapshot(client).await, reading);
     }
 }

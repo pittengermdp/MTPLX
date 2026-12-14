@@ -132,6 +132,11 @@ enum Command {
             default_missing_value = "smode_std"
         )]
         s_mode: Option<String>,
+        /// Read the fans once a second for the snapshot's `thermal` field and
+        /// the metrics stream's `thermal` events (the app's live fan panel).
+        /// Off by default: each read runs `thermalforge status`.
+        #[arg(long)]
+        enable_thermal_poll: bool,
     },
     /// Decode the prompts of a Python reference file and write the results
     /// in the same layout.
@@ -262,6 +267,7 @@ fn main() -> Result<ExitCode> {
             session_bank_dir,
             session_bank_restore,
             s_mode: _,
+            enable_thermal_poll,
         } => serve(
             &mtplx_models::resolve::resolve_pack(
                 &pack,
@@ -290,6 +296,7 @@ fn main() -> Result<ExitCode> {
                     ..mtplx_engine::scheduler::SchedulerConfig::default()
                 },
             },
+            enable_thermal_poll,
         ),
         Command::Parity(args) => parity::run(&args),
         Command::Compare(args) => parity::compare(&args),
@@ -348,6 +355,7 @@ fn serve(
     model_id: Option<String>,
     bank: mtplx_engine::BankOptions,
     config: mtplx_engine::EngineConfig,
+    thermal_poll: bool,
 ) -> Result<()> {
     // A max-fan lease (smart fan mode takes one per busy stretch) starts
     // this binary's `thermal-sidecar` to restore the fans if this process dies.
@@ -361,6 +369,9 @@ fn serve(
     let served = runtime.block_on(async {
         let state = mtplx_server::AppState::start_banked(pack, model_id, config, bank)
             .with_context(|| format!("starting the engine for {}", pack.display()))?;
+        if thermal_poll {
+            state.start_thermal_poll();
+        }
         let listener = tokio::net::TcpListener::bind((host, port))
             .await
             .with_context(|| format!("listening on {host}:{port}"))?;
