@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use mtplx_thermal::overdrive::{FanSetter, GovernorHook};
 use mtplx_thermal::power_mode::PmsetRunner;
 use mtplx_thermal::{
     Config, FanTarget, GovernorOptions, GpuPState, GpuPStateTable, GpuSampler, OverdriveGovernor,
@@ -176,6 +177,191 @@ impl GpuSampler for FakeSampler {
     }
 }
 
+/// The recorder's journal seed: a `backup` record (with `$SELF_PID` as this
+/// process) or raw `backup_text`, written before the controller is built.
+fn seed_backup(backup: &Path, options: &Value) {
+    if let Some(record) = options.get("backup") {
+        let mut record = record.clone();
+        for value in record
+            .as_object_mut()
+            .into_iter()
+            .flat_map(|map| map.values_mut())
+        {
+            if value == "$SELF_PID" {
+                *value = json!(std::process::id());
+            }
+        }
+        fs::create_dir_all(backup.parent().expect("parent")).expect("mkdir");
+        fs::write(backup, record.to_string()).expect("backup");
+    }
+    if let Some(raw) = options["backup_text"].as_str() {
+        fs::create_dir_all(backup.parent().expect("parent")).expect("mkdir");
+        fs::write(backup, raw).expect("backup");
+    }
+}
+
+/// The fake hardware, the test clock, and what the fakes record.
+struct Fakes {
+    hw: Shared<Value>,
+    now: Shared<f64>,
+    fans: Shared<Vec<Value>>,
+    pmset: Shared<Vec<Value>>,
+    logs: Shared<Vec<Value>>,
+    restores: Shared<Vec<Value>>,
+}
+
+impl Fakes {
+    /// The recorder's fakes over a scenario's starting hardware.
+    fn new(hw: &Value) -> Self {
+        Self {
+            hw: Arc::new(Mutex::new(hw.clone())),
+            now: Arc::new(Mutex::new(CLOCK_START)),
+            fans: Arc::default(),
+            pmset: Arc::default(),
+            logs: Arc::default(),
+            restores: Arc::default(),
+        }
+    }
+
+    /// A log sink that records each line.
+    fn log_sink(&self) -> GovernorHook {
+        let logs = Arc::clone(&self.logs);
+        Arc::new(move |line: &str| lock(&logs).push(json!(line)))
+    }
+
+    /// The recorder's `PowerModeController`: `pmset` and the `IOKit` reads
+    /// answered from the fake hardware, the journal at `backup`.
+    fn power_controller(
+        &self,
+        config: Config,
+        backup: PathBuf,
+        manage_battery: bool,
+        log: GovernorHook,
+    ) -> Arc<PowerModeController> {
+        let iokit_hw = Arc::clone(&self.hw);
+        let source_hw = Arc::clone(&self.hw);
+        Arc::new(PowerModeController::new(
+            Arc::new(config),
+            PowerModeOptions {
+                log: Some(log),
+                backup_path: Some(backup),
+                recover_on_init: true,
+                manage_battery,
+                iokit_powermodes: Some(Arc::new(move || {
+                    let hw = lock(&iokit_hw);
+                    (
+                        hw["pmset"]["iokit"][0].as_i64(),
+                        hw["pmset"]["iokit"][1].as_i64(),
+                    )
+                })),
+                power_source: Some(Arc::new(move || text(&lock(&source_hw)["pmset"]["source"]))),
+                runner: Some(pmset_runner(&self.hw, &self.pmset)),
+                ..PowerModeOptions::default()
+            },
+        ))
+    }
+
+    /// The recorder's fan writer: records each command and answers from
+    /// the hardware's `fan_ok` (or `auto_ok`).
+    fn fan_setter(&self) -> FanSetter {
+        let hw = Arc::clone(&self.hw);
+        let fans = Arc::clone(&self.fans);
+        Arc::new(move |target: FanTarget| {
+            let (name, key) = match target {
+                FanTarget::Max => (json!("max"), "fan_ok"),
+                FanTarget::Auto => (json!("auto"), "auto_ok"),
+                FanTarget::Rpm(rpm) => (json!(rpm), "fan_ok"),
+            };
+            lock(&fans).push(name);
+            lock(&hw)[key].as_bool().unwrap_or(false)
+        })
+    }
+
+    /// The recorder's governor keywords: every reader, the fan writer, the
+    /// clocks, the GPU clock source and the pacing knobs, over the fakes.
+    fn governor_options(
+        &self,
+        options: &Value,
+        power: Arc<PowerModeController>,
+        log: GovernorHook,
+    ) -> GovernorOptions {
+        let reader = |key: &'static str| {
+            let hw = Arc::clone(&self.hw);
+            Arc::new(move || number(&lock(&hw)[key])) as Arc<dyn Fn() -> Option<f64> + Send + Sync>
+        };
+        let mut opts = GovernorOptions {
+            pstates: Some(pstates_from(&options["pstates"])),
+            chassis_class: Some(
+                options["chassis_class"]
+                    .as_str()
+                    .unwrap_or("macbook_pro")
+                    .to_owned(),
+            ),
+            fan_controller_available: Some(
+                options["fan_controller_available"]
+                    .as_bool()
+                    .unwrap_or(false),
+            ),
+            telemetry_reader: Some({
+                let hw = Arc::clone(&self.hw);
+                Arc::new(move || telemetry_from(&lock(&hw)["telemetry"]))
+            }),
+            fan_setter: Some(self.fan_setter()),
+            power_mode: Some(power),
+            clock: Some({
+                let now = Arc::clone(&self.now);
+                Arc::new(move || *lock(&now))
+            }),
+            wall_clock: Some(Arc::new(|| WALL)),
+            poll_interval_s: 3600.0,
+            thermal_pressure_reader: Some({
+                let hw = Arc::clone(&self.hw);
+                Arc::new(move || text(&lock(&hw)["pressure"]).unwrap_or_default())
+            }),
+            gpu_power_reader: Some(reader("gpu_w")),
+            package_power_reader: Some(reader("pkg_w")),
+            manage_battery_powermode: options["manage_battery"].as_bool().unwrap_or(false),
+            env: Some({
+                let env: HashMap<String, String> = options["env"]
+                    .as_object()
+                    .into_iter()
+                    .flatten()
+                    .map(|(key, value)| {
+                        (key.clone(), value.as_str().unwrap_or_default().to_owned())
+                    })
+                    .collect();
+                Arc::new(move |key: &str| env.get(key).cloned())
+            }),
+            on_restore: Some({
+                let restores = Arc::clone(&self.restores);
+                Arc::new(move |cause: &str| lock(&restores).push(json!(cause)))
+            }),
+            log: Some(log),
+            platform: Some(options["platform"].as_str().unwrap_or("darwin").to_owned()),
+            pin_max_fans: options["pin_max_fans"].as_bool().unwrap_or(false),
+            ..GovernorOptions::default()
+        };
+        if options["sampler"].as_bool().unwrap_or(false) {
+            opts.gpu_sampler = Some(Arc::new(FakeSampler(Arc::clone(&self.hw))));
+        } else {
+            let freq_hw = Arc::clone(&self.hw);
+            opts.freq_reader = Some(Arc::new(move || lock(&freq_hw)["freq"].as_i64()));
+            let cltm_hw = Arc::clone(&self.hw);
+            opts.cltm_reader = Some(Arc::new(move || {
+                let hw = lock(&cltm_hw);
+                (number(&hw["cltm"][0]), text(&hw["cltm"][1]))
+            }));
+        }
+        if let Some(pacing) = options.get("pacing") {
+            opts.pacing_enabled = pacing["enabled"].as_bool();
+            opts.pacing_target_temp_c = number(&pacing["target_temp_c"]);
+            opts.pacing_target_gpu_w = number(&pacing["target_gpu_w"]);
+            opts.pacing_max_ms = number(&pacing["max_ms"]);
+        }
+        opts
+    }
+}
+
 /// One scenario's governor and fake hardware.
 struct Run {
     root: tempfile::TempDir,
@@ -208,7 +394,8 @@ impl Run {
         self.root.path().join("fan.lock")
     }
 
-    #[expect(clippy::too_many_lines, reason = "mirrors the recorder's Run.__init__")]
+    /// The recorder's `Run.__init__`: a sandboxed home, the fake hardware
+    /// and its recorders, then the governor over them.
     fn new(spec: &Value) -> Self {
         let root = tempfile::tempdir().expect("tempdir");
         let home = root.path().join("home");
@@ -227,147 +414,26 @@ impl Run {
         let config = Config::from_lookup(|key| env.get(key).cloned());
         let thermal = Arc::new(Thermal::new(config.clone()));
         let options = &spec["options"];
-        let hw: Shared<Value> = Arc::new(Mutex::new(spec["hw"].clone()));
-        let now = Arc::new(Mutex::new(CLOCK_START));
-        let fans: Shared<Vec<Value>> = Arc::default();
-        let pmset: Shared<Vec<Value>> = Arc::default();
-        let logs: Shared<Vec<Value>> = Arc::default();
-        let restores: Shared<Vec<Value>> = Arc::default();
+        let fakes = Fakes::new(&spec["hw"]);
         let backup = home.join(".mtplx").join("overdrive-power-backup.json");
-        if let Some(record) = options.get("backup") {
-            let mut record = record.clone();
-            for value in record
-                .as_object_mut()
-                .into_iter()
-                .flat_map(|map| map.values_mut())
-            {
-                if value == "$SELF_PID" {
-                    *value = json!(std::process::id());
-                }
-            }
-            fs::create_dir_all(backup.parent().expect("parent")).expect("mkdir");
-            fs::write(&backup, record.to_string()).expect("backup");
-        }
-        if let Some(raw) = options["backup_text"].as_str() {
-            fs::create_dir_all(backup.parent().expect("parent")).expect("mkdir");
-            fs::write(&backup, raw).expect("backup");
-        }
-        let log_sink = {
-            let logs = Arc::clone(&logs);
-            Arc::new(move |line: &str| lock(&logs).push(json!(line)))
-        };
+        seed_backup(&backup, options);
+        let log_sink = fakes.log_sink();
         let manage_battery = options["manage_battery"].as_bool().unwrap_or(false);
-        let iokit_hw = Arc::clone(&hw);
-        let source_hw = Arc::clone(&hw);
-        let power = Arc::new(PowerModeController::new(
-            Arc::new(config),
-            PowerModeOptions {
-                log: Some(log_sink.clone()),
-                backup_path: Some(backup),
-                recover_on_init: true,
-                manage_battery,
-                iokit_powermodes: Some(Arc::new(move || {
-                    let hw = lock(&iokit_hw);
-                    (
-                        hw["pmset"]["iokit"][0].as_i64(),
-                        hw["pmset"]["iokit"][1].as_i64(),
-                    )
-                })),
-                power_source: Some(Arc::new(move || text(&lock(&source_hw)["pmset"]["source"]))),
-                runner: Some(pmset_runner(&hw, &pmset)),
-                ..PowerModeOptions::default()
-            },
-        ));
-        let reader = |key: &'static str| {
-            let hw = Arc::clone(&hw);
-            Arc::new(move || number(&lock(&hw)[key])) as Arc<dyn Fn() -> Option<f64> + Send + Sync>
-        };
-        let mut opts = GovernorOptions {
-            pstates: Some(pstates_from(&options["pstates"])),
-            chassis_class: Some(
-                options["chassis_class"]
-                    .as_str()
-                    .unwrap_or("macbook_pro")
-                    .to_owned(),
-            ),
-            fan_controller_available: Some(
-                options["fan_controller_available"]
-                    .as_bool()
-                    .unwrap_or(false),
-            ),
-            telemetry_reader: Some({
-                let hw = Arc::clone(&hw);
-                Arc::new(move || telemetry_from(&lock(&hw)["telemetry"]))
-            }),
-            fan_setter: Some({
-                let hw = Arc::clone(&hw);
-                let fans = Arc::clone(&fans);
-                Arc::new(move |target: FanTarget| {
-                    let (name, key) = match target {
-                        FanTarget::Max => (json!("max"), "fan_ok"),
-                        FanTarget::Auto => (json!("auto"), "auto_ok"),
-                        FanTarget::Rpm(rpm) => (json!(rpm), "fan_ok"),
-                    };
-                    lock(&fans).push(name);
-                    lock(&hw)[key].as_bool().unwrap_or(false)
-                })
-            }),
-            power_mode: Some(power),
-            clock: Some({
-                let now = Arc::clone(&now);
-                Arc::new(move || *lock(&now))
-            }),
-            wall_clock: Some(Arc::new(|| WALL)),
-            poll_interval_s: 3600.0,
-            thermal_pressure_reader: Some({
-                let hw = Arc::clone(&hw);
-                Arc::new(move || text(&lock(&hw)["pressure"]).unwrap_or_default())
-            }),
-            gpu_power_reader: Some(reader("gpu_w")),
-            package_power_reader: Some(reader("pkg_w")),
-            manage_battery_powermode: manage_battery,
-            env: Some({
-                let env: HashMap<String, String> = options["env"]
-                    .as_object()
-                    .into_iter()
-                    .flatten()
-                    .map(|(key, value)| {
-                        (key.clone(), value.as_str().unwrap_or_default().to_owned())
-                    })
-                    .collect();
-                Arc::new(move |key: &str| env.get(key).cloned())
-            }),
-            on_restore: Some({
-                let restores = Arc::clone(&restores);
-                Arc::new(move |cause: &str| lock(&restores).push(json!(cause)))
-            }),
-            log: Some(log_sink),
-            platform: Some(options["platform"].as_str().unwrap_or("darwin").to_owned()),
-            pin_max_fans: options["pin_max_fans"].as_bool().unwrap_or(false),
-            ..GovernorOptions::default()
-        };
-        if options["sampler"].as_bool().unwrap_or(false) {
-            opts.gpu_sampler = Some(Arc::new(FakeSampler(Arc::clone(&hw))));
-        } else {
-            let freq_hw = Arc::clone(&hw);
-            opts.freq_reader = Some(Arc::new(move || lock(&freq_hw)["freq"].as_i64()));
-            let cltm_hw = Arc::clone(&hw);
-            opts.cltm_reader = Some(Arc::new(move || {
-                let hw = lock(&cltm_hw);
-                (number(&hw["cltm"][0]), text(&hw["cltm"][1]))
-            }));
-        }
-        if let Some(pacing) = options.get("pacing") {
-            opts.pacing_enabled = pacing["enabled"].as_bool();
-            opts.pacing_target_temp_c = number(&pacing["target_temp_c"]);
-            opts.pacing_target_gpu_w = number(&pacing["target_gpu_w"]);
-            opts.pacing_max_ms = number(&pacing["max_ms"]);
-        }
+        let power = fakes.power_controller(config, backup, manage_battery, log_sink.clone());
+        let mut opts = fakes.governor_options(options, power, log_sink);
         if options["marker"].as_bool().unwrap_or(false) {
             opts.marker_path = Some(home.join(".mtplx").join("max-active.json"));
         }
         let mode = OverdriveMode::normalize(options["mode"].as_str());
         let gov = Arc::new(OverdriveGovernor::new(mode, thermal, opts));
+        let Fakes {
+            hw,
+            now,
+            fans,
+            pmset,
+            logs,
+            restores,
+        } = fakes;
         Self {
             root,
             hw,

@@ -547,20 +547,112 @@ fn default_fan_set(thermal: &Thermal, target: FanTarget) -> bool {
     }
 }
 
+/// Python's `__init__` sampler pick: when `wanted` (no clock reader, on a
+/// Mac) and the P-state ladder is known, the injected sampler or an
+/// `IOReport` one, primed at once.
+fn primed_gpu_sampler(
+    injected: Option<Arc<dyn GpuSampler>>,
+    wanted: bool,
+    pstates: &GpuPStateTable,
+) -> Option<Arc<dyn GpuSampler>> {
+    let sampler = if wanted && pstates.available() {
+        injected.or_else(|| {
+            Some(
+                Arc::new(crate::gpu::IoReportGpuSampler::new(Some(pstates.clone())))
+                    as Arc<dyn GpuSampler>,
+            )
+        })
+    } else {
+        None
+    };
+    if let Some(sampler) = &sampler {
+        sampler.prime();
+    }
+    sampler
+}
+
+/// Python's `__init__` power mode pick: the injected controller, else one
+/// over `thermal`'s config that logs through the governor's sink (and
+/// recovers an orphaned journal as it is built).
+fn injected_or_default_power_mode(
+    injected: Option<Arc<PowerModeController>>,
+    thermal: &Thermal,
+    log: Option<&GovernorHook>,
+    manage_battery: bool,
+    iokit_powermodes: Option<PowerModesReader>,
+    power_source: Option<PowerSourceReader>,
+) -> Arc<PowerModeController> {
+    injected.unwrap_or_else(|| {
+        Arc::new(PowerModeController::new(
+            Arc::new(thermal.config().clone()),
+            PowerModeOptions {
+                log: log.cloned(),
+                manage_battery,
+                iokit_powermodes,
+                power_source,
+                ..PowerModeOptions::default()
+            },
+        ))
+    })
+}
+
+/// Python's `__init__` telemetry reader: the injected one; else on a Mac
+/// the default SMC read (`None` here), elsewhere an unavailable reading.
+fn telemetry_reader_for(
+    injected: Option<TelemetryReader>,
+    darwin: bool,
+) -> Option<TelemetryReader> {
+    if darwin {
+        injected
+    } else {
+        injected.or_else(|| Some(Arc::new(ThermalTelemetry::unavailable) as TelemetryReader))
+    }
+}
+
 // ---------------------------------------------------------------------------
 // The governor
 // ---------------------------------------------------------------------------
 
+/// Where the governor is in a run.
+#[derive(Default)]
+struct Lifecycle {
+    /// `start` ran and `stop` has not (Python's `_started`).
+    started: bool,
+    /// A poll thread ticks the governor (Python's `_polling`).
+    polling: bool,
+    /// The restore hook fired in this run (Python's `_restore_invoked`).
+    restore_invoked: bool,
+}
+
+/// What the governor holds on the fans.
+#[derive(Default)]
+struct FanHold {
+    /// A fan command other than `auto` was accepted and not undone
+    /// (Python's `_hw_mutated`).
+    hw_mutated: bool,
+    /// The tachometer confirmed cooling before High Power Mode (Python's
+    /// `_cooling_verified`).
+    cooling_verified: bool,
+    /// This governor holds the max-session marker's fan lease (Python's
+    /// `_owns_marker_fan_lease`).
+    owns_marker_fan_lease: bool,
+}
+
+/// The governor's view of High Power Mode.
+#[derive(Default)]
+struct HighPower {
+    /// High Power Mode is on (Python's `_high_power_active`).
+    active: bool,
+    /// The guard paused the High Power Mode this governor turned on
+    /// (Python's `_powermode_paused_by_guard`).
+    paused_by_guard: bool,
+}
+
 /// The governor's mutable state, under its lock.
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "Python's governor keeps these flags side by side"
-)]
 struct GovState {
     reason: Option<String>,
     pin_max_fans: bool,
-    started: bool,
-    polling: bool,
+    lifecycle: Lifecycle,
     die_temp_c: Option<f64>,
     temp_ema_c: Option<f64>,
     gpu_temp_avg_c: Option<f64>,
@@ -586,14 +678,10 @@ struct GovState {
     emergency_cause: Option<&'static str>,
     sensor_failure_since: Option<f64>,
     sensor_valid_since: Option<f64>,
-    hw_mutated: bool,
+    fan_hold: FanHold,
     last_fan_command: Option<FanTarget>,
     last_fan_applied_at: Option<f64>,
-    cooling_verified: bool,
-    high_power_active: bool,
-    powermode_paused_by_guard: bool,
-    owns_marker_fan_lease: bool,
-    restore_invoked: bool,
+    high_power: HighPower,
     last_transition: Option<Map<String, Value>>,
     transition_count: u64,
     last_eval_ts: Option<f64>,
@@ -602,12 +690,138 @@ struct GovState {
     manual_pacing_override: bool,
 }
 
+impl GovState {
+    /// Python's `__init__` state before the first reading: nothing read,
+    /// nothing held, the guard off.
+    fn new(pin_max_fans: bool) -> Self {
+        Self {
+            reason: None,
+            pin_max_fans,
+            lifecycle: Lifecycle::default(),
+            die_temp_c: None,
+            temp_ema_c: None,
+            gpu_temp_avg_c: None,
+            soc_hotspot_temp_c: None,
+            soc_hotspot_sensor: None,
+            tcmb_c: None,
+            gpu_power_w: None,
+            package_w: None,
+            temp_sensor: None,
+            fan_rpm: None,
+            fan_count: None,
+            fan_min_rpm: None,
+            fan_max_rpm: None,
+            fan_mode: None,
+            gpu_freq_mhz: None,
+            gpu_active_ratio: None,
+            gpu_cltm_clamped_pct: None,
+            gpu_cltm_pstate: None,
+            thermal_pressure: String::new(),
+            last_telemetry_at: None,
+            guard_state: GUARD_STATE_OFF,
+            active_tier: ACTIVE_TIER_STOCK,
+            emergency_cause: None,
+            sensor_failure_since: None,
+            sensor_valid_since: None,
+            fan_hold: FanHold::default(),
+            last_fan_command: None,
+            last_fan_applied_at: None,
+            high_power: HighPower::default(),
+            last_transition: None,
+            transition_count: 0,
+            last_eval_ts: None,
+            pacing_rung: 0,
+            pacing_engaged_count: 0,
+            manual_pacing_override: false,
+        }
+    }
+}
+
+/// Python's pacing knobs: each an explicit option, else its environment
+/// variable, clamped.
+struct PacingSettings {
+    enabled: bool,
+    target_temp_c: f64,
+    target_gpu_w: f64,
+    max_ms: f64,
+}
+
+impl PacingSettings {
+    /// Python's `__init__` pacing block: `thermal_pacing`,
+    /// `pacing_target_temp_c`, `pacing_target_gpu_w` and `pacing_max_ms`.
+    fn resolve(
+        env: &EnvLookup,
+        enabled: Option<bool>,
+        target_temp_c: Option<f64>,
+        target_gpu_w: Option<f64>,
+        max_ms: Option<f64>,
+    ) -> Self {
+        let enabled = enabled.unwrap_or_else(|| env_bool(env, THERMAL_PACING_ENV, false));
+        let target_temp_c = target_temp_c.map_or_else(
+            || {
+                env_float(
+                    env,
+                    THERMAL_PACING_TARGET_TEMP_ENV,
+                    DEFAULT_PACING_TARGET_TEMP_C,
+                    40.0,
+                    95.0,
+                )
+            },
+            |value| py_max(40.0, py_min(95.0, value)),
+        );
+        let target_gpu_w = target_gpu_w.map_or_else(
+            || {
+                env_float(
+                    env,
+                    THERMAL_PACING_TARGET_GPU_W_ENV,
+                    DEFAULT_PACING_TARGET_GPU_W,
+                    0.0,
+                    200.0,
+                )
+            },
+            |value| py_max(0.0, py_min(200.0, value)),
+        );
+        let max_ms = max_ms.map_or_else(
+            || {
+                env_float(
+                    env,
+                    THERMAL_PACING_MAX_MS_ENV,
+                    DEFAULT_PACING_MAX_MS,
+                    0.0,
+                    MAX_PACING_DELAY_MS_HARD_CAP,
+                )
+            },
+            |value| clamp_pacing_ms(value, MAX_PACING_DELAY_MS_HARD_CAP),
+        );
+        Self {
+            enabled,
+            target_temp_c,
+            target_gpu_w,
+            max_ms,
+        }
+    }
+}
+
 /// What `evaluate_temperature` is handed.
 struct Reading<'a> {
     die_temp_c: Option<f64>,
     now: Option<f64>,
     gpu_power_w: Option<f64>,
     thermal_pressure: Option<&'a str>,
+}
+
+/// One `evaluate_temperature` tick as its steps see it.
+struct Tick<'a> {
+    /// The tick's time.
+    ts: f64,
+    /// The thermal pressure level, trimmed and lowercased.
+    pressure: &'a str,
+    /// The GPU power the governor holds after this reading.
+    power: Option<f64>,
+    /// The die temperature, if finite and within 0..=150 C.
+    valid_temp: Option<f64>,
+    /// Whether the pressure is critical (`trapping` or `sleeping`).
+    critical: bool,
 }
 
 /// The poll thread's stop flag.
@@ -681,7 +895,6 @@ impl OverdriveGovernor {
     /// A governor in `mode` over `thermal` (the fan controller, the live
     /// guard, the marker). Reads the hardware once; never writes it.
     #[must_use]
-    #[expect(clippy::too_many_lines, reason = "Python's __init__, field for field")]
     pub fn new(mode: OverdriveMode, thermal: Arc<Thermal>, options: GovernorOptions) -> Self {
         let env: EnvLookup = options
             .env
@@ -695,83 +908,33 @@ impl OverdriveGovernor {
             .to_owned()
         });
         let alpha = options.temp_ema_alpha;
-        let pacing_enabled = options
-            .pacing_enabled
-            .unwrap_or_else(|| env_bool(&env, THERMAL_PACING_ENV, false));
-        let pacing_target_temp_c = options.pacing_target_temp_c.map_or_else(
-            || {
-                env_float(
-                    &env,
-                    THERMAL_PACING_TARGET_TEMP_ENV,
-                    DEFAULT_PACING_TARGET_TEMP_C,
-                    40.0,
-                    95.0,
-                )
-            },
-            |value| py_max(40.0, py_min(95.0, value)),
-        );
-        let pacing_target_gpu_w = options.pacing_target_gpu_w.map_or_else(
-            || {
-                env_float(
-                    &env,
-                    THERMAL_PACING_TARGET_GPU_W_ENV,
-                    DEFAULT_PACING_TARGET_GPU_W,
-                    0.0,
-                    200.0,
-                )
-            },
-            |value| py_max(0.0, py_min(200.0, value)),
-        );
-        let pacing_max_ms = options.pacing_max_ms.map_or_else(
-            || {
-                env_float(
-                    &env,
-                    THERMAL_PACING_MAX_MS_ENV,
-                    DEFAULT_PACING_MAX_MS,
-                    0.0,
-                    MAX_PACING_DELAY_MS_HARD_CAP,
-                )
-            },
-            |value| clamp_pacing_ms(value, MAX_PACING_DELAY_MS_HARD_CAP),
+        let pacing = PacingSettings::resolve(
+            &env,
+            options.pacing_enabled,
+            options.pacing_target_temp_c,
+            options.pacing_target_gpu_w,
+            options.pacing_max_ms,
         );
         let darwin = platform == "darwin";
         // Python: hardware discovery is read-only and never fails.
         let pstates = options
             .pstates
             .unwrap_or_else(|| crate::gpu::discover_gpu_pstates_on(Some(&platform)));
-        let gpu_sampler = if options.freq_reader.is_none() && darwin && pstates.available() {
-            options.gpu_sampler.or_else(|| {
-                Some(
-                    Arc::new(crate::gpu::IoReportGpuSampler::new(Some(pstates.clone())))
-                        as Arc<dyn GpuSampler>,
-                )
-            })
-        } else {
-            None
-        };
-        if let Some(sampler) = &gpu_sampler {
-            sampler.prime();
-        }
+        let gpu_sampler = primed_gpu_sampler(
+            options.gpu_sampler,
+            options.freq_reader.is_none() && darwin,
+            &pstates,
+        );
         let log = options.log;
-        let power_mode = options.power_mode.unwrap_or_else(|| {
-            Arc::new(PowerModeController::new(
-                Arc::new(thermal.config().clone()),
-                PowerModeOptions {
-                    log: log.clone(),
-                    manage_battery: options.manage_battery_powermode,
-                    iokit_powermodes: options.iokit_powermodes,
-                    power_source: options.power_source,
-                    ..PowerModeOptions::default()
-                },
-            ))
-        });
-        let telemetry_reader = if darwin {
-            options.telemetry_reader
-        } else {
-            options
-                .telemetry_reader
-                .or_else(|| Some(Arc::new(ThermalTelemetry::unavailable) as TelemetryReader))
-        };
+        let power_mode = injected_or_default_power_mode(
+            options.power_mode,
+            &thermal,
+            log.as_ref(),
+            options.manage_battery_powermode,
+            options.iokit_powermodes,
+            options.power_source,
+        );
+        let telemetry_reader = telemetry_reader_for(options.telemetry_reader, darwin);
         let mut governor = Self {
             id: NEXT_GOVERNOR_ID.fetch_add(1, Ordering::Relaxed),
             thermal,
@@ -796,10 +959,10 @@ impl OverdriveGovernor {
             gpu_power_reader: options.gpu_power_reader,
             package_power_reader: options.package_power_reader,
             cltm_reader: options.cltm_reader,
-            pacing_enabled,
-            pacing_target_temp_c,
-            pacing_target_gpu_w,
-            pacing_max_ms,
+            pacing_enabled: pacing.enabled,
+            pacing_target_temp_c: pacing.target_temp_c,
+            pacing_target_gpu_w: pacing.target_gpu_w,
+            pacing_max_ms: pacing.max_ms,
             marker_path: options.marker_path,
             env,
             on_restore: options.on_restore,
@@ -811,94 +974,63 @@ impl OverdriveGovernor {
             control_mode: CONTROL_MODE_TELEMETRY_ONLY,
             marker_owner_token: marker::random_hex(8).unwrap_or_default(),
             pacing_delay_bits: AtomicU64::new(0),
-            state: Mutex::new(GovState {
-                reason: None,
-                pin_max_fans: options.pin_max_fans,
-                started: false,
-                polling: false,
-                die_temp_c: None,
-                temp_ema_c: None,
-                gpu_temp_avg_c: None,
-                soc_hotspot_temp_c: None,
-                soc_hotspot_sensor: None,
-                tcmb_c: None,
-                gpu_power_w: None,
-                package_w: None,
-                temp_sensor: None,
-                fan_rpm: None,
-                fan_count: None,
-                fan_min_rpm: None,
-                fan_max_rpm: None,
-                fan_mode: None,
-                gpu_freq_mhz: None,
-                gpu_active_ratio: None,
-                gpu_cltm_clamped_pct: None,
-                gpu_cltm_pstate: None,
-                thermal_pressure: String::new(),
-                last_telemetry_at: None,
-                guard_state: GUARD_STATE_OFF,
-                active_tier: ACTIVE_TIER_STOCK,
-                emergency_cause: None,
-                sensor_failure_since: None,
-                sensor_valid_since: None,
-                hw_mutated: false,
-                last_fan_command: None,
-                last_fan_applied_at: None,
-                cooling_verified: false,
-                high_power_active: false,
-                powermode_paused_by_guard: false,
-                owns_marker_fan_lease: false,
-                restore_invoked: false,
-                last_transition: None,
-                transition_count: 0,
-                last_eval_ts: None,
-                pacing_rung: 0,
-                pacing_engaged_count: 0,
-                manual_pacing_override: false,
-            }),
+            state: Mutex::new(GovState::new(options.pin_max_fans)),
             poll: Mutex::new(None),
         };
         governor.refresh_passive_powermode();
-        let initial = governor.safe_read_telemetry();
-        {
-            let thermal_pressure = governor.safe_read_thermal_pressure();
-            let now = (governor.clock)();
-            let st = governor
-                .state
-                .get_mut()
-                .unwrap_or_else(PoisonError::into_inner);
-            st.die_temp_c = initial.die_temp_c;
-            st.gpu_temp_avg_c = initial.gpu_temp_avg_c;
-            sync_dual_temp_fields(st, &initial);
-            st.gpu_power_w = initial.gpu_power_w;
-            st.package_w = initial.package_w;
-            st.temp_sensor.clone_from(&initial.temp_sensor);
-            st.fan_rpm = initial.fan_rpm;
-            st.fan_count = initial.fan_count;
-            st.fan_min_rpm = initial.fan_min_rpm;
-            st.fan_max_rpm = initial.fan_max_rpm;
-            st.fan_mode.clone_from(&initial.fan_mode);
-            st.thermal_pressure = thermal_pressure;
-            st.last_telemetry_at = Some(now);
-        }
-        let fan_count = initial.fan_count;
-        let chassis_class = options
-            .chassis_class
-            .unwrap_or_else(|| defaults::chassis_class(&governor, fan_count));
-        governor.chassis_class = chassis_class;
-        let fan_controller_available = options
-            .fan_controller_available
-            .unwrap_or_else(|| defaults::fan_controller_available(&governor));
-        let (supported, control_mode, reason) =
-            governor.assess_capability(fan_count, fan_controller_available);
-        governor.supported = supported;
-        governor.control_mode = control_mode;
+        let fan_count = governor.seed_initial_readings();
+        governor.assess_hardware(
+            options.chassis_class,
+            options.fan_controller_available,
+            fan_count,
+        );
         governor
-            .state
+    }
+
+    /// Python's `__init__` first reading: temperatures, fans, power and
+    /// thermal pressure, stamped with the clock. The fan count it read.
+    fn seed_initial_readings(&mut self) -> Option<i64> {
+        let initial = self.safe_read_telemetry();
+        let thermal_pressure = self.safe_read_thermal_pressure();
+        let now = (self.clock)();
+        let st = self.state.get_mut().unwrap_or_else(PoisonError::into_inner);
+        st.die_temp_c = initial.die_temp_c;
+        st.gpu_temp_avg_c = initial.gpu_temp_avg_c;
+        sync_dual_temp_fields(st, &initial);
+        st.gpu_power_w = initial.gpu_power_w;
+        st.package_w = initial.package_w;
+        st.temp_sensor.clone_from(&initial.temp_sensor);
+        st.fan_rpm = initial.fan_rpm;
+        st.fan_count = initial.fan_count;
+        st.fan_min_rpm = initial.fan_min_rpm;
+        st.fan_max_rpm = initial.fan_max_rpm;
+        st.fan_mode.clone_from(&initial.fan_mode);
+        st.thermal_pressure = thermal_pressure;
+        st.last_telemetry_at = Some(now);
+        initial.fan_count
+    }
+
+    /// Python's `__init__` capability step: the chassis class and the fan
+    /// controller (given, else detected), then `_assess_capability`.
+    fn assess_hardware(
+        &mut self,
+        chassis_class: Option<String>,
+        fan_controller_available: Option<bool>,
+        fan_count: Option<i64>,
+    ) {
+        let chassis_class =
+            chassis_class.unwrap_or_else(|| defaults::chassis_class(self, fan_count));
+        self.chassis_class = chassis_class;
+        let fan_controller_available =
+            fan_controller_available.unwrap_or_else(|| defaults::fan_controller_available(self));
+        let (supported, control_mode, reason) =
+            self.assess_capability(fan_count, fan_controller_available);
+        self.supported = supported;
+        self.control_mode = control_mode;
+        self.state
             .get_mut()
             .unwrap_or_else(PoisonError::into_inner)
             .reason = reason;
-        governor
     }
 
     fn lock(&self) -> MutexGuard<'_, GovState> {
@@ -1042,15 +1174,15 @@ impl OverdriveGovernor {
         let ok = self.power_mode.restore();
         if guard_pause {
             if ok && was_mutated {
-                st.powermode_paused_by_guard = true;
-            } else if !was_mutated && !st.powermode_paused_by_guard {
-                st.powermode_paused_by_guard = false;
+                st.high_power.paused_by_guard = true;
+            } else if !was_mutated && !st.high_power.paused_by_guard {
+                st.high_power.paused_by_guard = false;
             }
         } else {
-            st.powermode_paused_by_guard = false;
+            st.high_power.paused_by_guard = false;
         }
         let live = self.power_mode.live_powermode();
-        st.high_power_active = if !was_mutated && live == Some(2) {
+        st.high_power.active = if !was_mutated && live == Some(2) {
             true
         } else {
             ok && live == Some(2)
@@ -1064,7 +1196,7 @@ impl OverdriveGovernor {
     }
 
     fn thermal_throttling_source(st: &GovState) -> &'static str {
-        if st.powermode_paused_by_guard {
+        if st.high_power.paused_by_guard {
             "mtplx_paused"
         } else if Self::is_cltm_clamped(st, &st.thermal_pressure) {
             "apple_cltm"
@@ -1120,10 +1252,8 @@ impl OverdriveGovernor {
         clamped
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "Python's _apply_auto_pacing_locked, branch for branch"
-    )]
+    /// Python's `_apply_auto_pacing_locked`: this tick's stepped pacing
+    /// delay, published process-wide.
     fn apply_auto_pacing_locked(
         &self,
         st: &mut GovState,
@@ -1135,14 +1265,7 @@ impl OverdriveGovernor {
         if st.manual_pacing_override {
             return self.pacing_delay_ms();
         }
-        if !self.pacing_enabled
-            || self.pacing_max_ms <= 0.0
-            || self.mode == OverdriveMode::Off
-            || !self.supported
-            || guard_state == GUARD_STATE_OFF
-            || (guard_state == GUARD_STATE_EMERGENCY_RELEASED
-                && st.emergency_cause == Some(CAUSE_SENSOR_FAILURE))
-        {
+        if self.pacing_held_off(st, guard_state) {
             st.pacing_rung = 0;
             self.set_pacing(0.0);
             if self.mode != OverdriveMode::Off {
@@ -1163,9 +1286,55 @@ impl OverdriveGovernor {
         {
             st.pacing_rung = 0;
             self.set_pacing(0.0);
-            publish_active_pacing(self.id, 0.0, st.started);
+            publish_active_pacing(self.id, 0.0, st.lifecycle.started);
             return 0.0;
         }
+        let temp_rung = self.pacing_temp_rung(st, smoothed_temp_c, guard_state);
+        let pressure_rung = self.pacing_pressure_rung(smoothed_temp_c, pressure);
+        let power_rung = self.pacing_power_rung(gpu_power_w);
+        let desired_rung = temp_rung.max(pressure_rung).max(power_rung);
+        let next_rung = self.pacing_next_rung(
+            st.pacing_rung,
+            desired_rung,
+            smoothed_temp_c,
+            pressure_rung,
+            power_rung,
+        );
+        st.pacing_rung = next_rung;
+        let raw_ms = py_round(self.pacing_max_ms * PACING_RUNG_FRACTIONS[next_rung], 2);
+        let delay_ms = clamp_pacing_ms(raw_ms, self.pacing_max_ms);
+        self.set_pacing(delay_ms);
+        if delay_ms > 0.0 {
+            st.pacing_engaged_count += 1;
+        }
+        publish_active_pacing(self.id, delay_ms, st.lifecycle.started || delay_ms > 0.0);
+        delay_ms
+    }
+
+    /// Python's `_apply_auto_pacing_locked` off switch: pacing disabled or
+    /// capped at zero, no governed mode, the guard off, or a sensor-failure
+    /// release.
+    fn pacing_held_off(&self, st: &GovState, guard_state: &str) -> bool {
+        !self.pacing_enabled
+            || self.pacing_max_ms <= 0.0
+            || self.mode == OverdriveMode::Off
+            || !self.supported
+            || guard_state == GUARD_STATE_OFF
+            || (guard_state == GUARD_STATE_EMERGENCY_RELEASED
+                && st.emergency_cause == Some(CAUSE_SENSOR_FAILURE))
+    }
+
+    /// Python's `_apply_auto_pacing_locked` temperature rung: the top rung
+    /// in a critical-pressure release that has not cooled, else the highest
+    /// offset over the target the temperature reaches.
+    fn pacing_temp_rung(
+        &self,
+        st: &GovState,
+        smoothed_temp_c: Option<f64>,
+        guard_state: &str,
+    ) -> usize {
+        let target_c = self.pacing_target_temp_c;
+        let release_c = target_c - PACING_RELEASE_HYSTERESIS_C;
         let mut temp_rung = 0;
         if guard_state == GUARD_STATE_EMERGENCY_RELEASED
             && st.emergency_cause == Some(CAUSE_CRITICAL_PRESSURE)
@@ -1181,8 +1350,17 @@ impl OverdriveGovernor {
                 }
             }
         }
+        temp_rung
+    }
+
+    /// Python's `_apply_auto_pacing_locked` pressure rung: the top rung on
+    /// critical pressure, 2 on `heavy` until cooled, 1 on `moderate` near
+    /// the target.
+    fn pacing_pressure_rung(&self, smoothed_temp_c: Option<f64>, pressure: &str) -> usize {
+        let target_c = self.pacing_target_temp_c;
+        let release_c = target_c - PACING_RELEASE_HYSTERESIS_C;
         let mut pressure_rung = 0;
-        if pressure_critical {
+        if CRITICAL_THERMAL_PRESSURE_LEVELS.contains(&pressure) {
             pressure_rung = 4;
         } else if pressure == "heavy" {
             if smoothed_temp_c.is_none_or(|temp| temp > release_c) {
@@ -1193,6 +1371,13 @@ impl OverdriveGovernor {
         {
             pressure_rung = 1;
         }
+        pressure_rung
+    }
+
+    /// Python's `_apply_auto_pacing_locked` power rung: the highest offset
+    /// the GPU power exceeds its target by.
+    fn pacing_power_rung(&self, gpu_power_w: Option<f64>) -> usize {
+        let target_w = self.pacing_target_gpu_w;
         let mut power_rung = 0;
         if target_w > 0.0
             && let Some(watts) = gpu_power_w
@@ -1206,33 +1391,36 @@ impl OverdriveGovernor {
                 }
             }
         }
-        let desired_rung = temp_rung.max(pressure_rung).max(power_rung);
-        let prev_rung = st.pacing_rung;
-        let next_rung = if desired_rung >= prev_rung {
-            desired_rung
-        } else {
-            let mut next = prev_rung;
-            while next > desired_rung {
-                let entry_c = target_c + PACING_TEMP_OFFSETS_C[next - 1];
-                let temp_below = smoothed_temp_c
-                    .is_none_or(|temp| temp <= entry_c - PACING_STEP_DOWN_HYSTERESIS_C);
-                if temp_below && pressure_rung < next && power_rung < next {
-                    next -= 1;
-                } else {
-                    break;
-                }
-            }
-            next
-        };
-        st.pacing_rung = next_rung;
-        let raw_ms = py_round(self.pacing_max_ms * PACING_RUNG_FRACTIONS[next_rung], 2);
-        let delay_ms = clamp_pacing_ms(raw_ms, self.pacing_max_ms);
-        self.set_pacing(delay_ms);
-        if delay_ms > 0.0 {
-            st.pacing_engaged_count += 1;
+        power_rung
+    }
+
+    /// Python's `_apply_auto_pacing_locked` hysteresis: climb to the
+    /// desired rung at once; step down one rung at a time, and only once
+    /// the temperature is below that rung's entry and nothing else holds it.
+    fn pacing_next_rung(
+        &self,
+        prev_rung: usize,
+        desired_rung: usize,
+        smoothed_temp_c: Option<f64>,
+        pressure_rung: usize,
+        power_rung: usize,
+    ) -> usize {
+        if desired_rung >= prev_rung {
+            return desired_rung;
         }
-        publish_active_pacing(self.id, delay_ms, st.started || delay_ms > 0.0);
-        delay_ms
+        let target_c = self.pacing_target_temp_c;
+        let mut next = prev_rung;
+        while next > desired_rung {
+            let entry_c = target_c + PACING_TEMP_OFFSETS_C[next - 1];
+            let temp_below =
+                smoothed_temp_c.is_none_or(|temp| temp <= entry_c - PACING_STEP_DOWN_HYSTERESIS_C);
+            if temp_below && pressure_rung < next && power_rung < next {
+                next -= 1;
+            } else {
+                break;
+            }
+        }
+        next
     }
 
     fn fans_pinned_max(st: &GovState) -> bool {
@@ -1261,7 +1449,7 @@ impl OverdriveGovernor {
             }
             GUARD_STATE_ACTIVE => pair("nominal", "Active"),
             GUARD_STATE_CLTM_CLAMPED => {
-                if st.powermode_paused_by_guard {
+                if st.high_power.paused_by_guard {
                     pair(
                         "high_power_paused_max_fans",
                         "High Power paused - Fans holding Max",
@@ -1279,7 +1467,7 @@ impl OverdriveGovernor {
             GUARD_STATE_EMERGENCY_RELEASED => {
                 if st.emergency_cause == Some(CAUSE_SENSOR_FAILURE) {
                     pair("tripped", "Sensor timeout - Back on Apple's defaults")
-                } else if st.powermode_paused_by_guard {
+                } else if st.high_power.paused_by_guard {
                     if fans_pinned_max {
                         pair(
                             "high_power_paused_max_fans",
@@ -1467,7 +1655,7 @@ impl OverdriveGovernor {
             (self.wall_clock)(),
         );
         if ok {
-            st.owns_marker_fan_lease = true;
+            st.fan_hold.owns_marker_fan_lease = true;
         }
         ok
     }
@@ -1503,9 +1691,9 @@ impl OverdriveGovernor {
             if target == FanTarget::Auto {
                 st.fan_mode = Some("auto".to_owned());
             } else {
-                st.hw_mutated = true;
+                st.fan_hold.hw_mutated = true;
                 st.fan_mode = Some("manual".to_owned());
-                if st.started || st.owns_marker_fan_lease {
+                if st.lifecycle.started || st.fan_hold.owns_marker_fan_lease {
                     self.refresh_marker_fan_lease_locked(st);
                 }
             }
@@ -1590,24 +1778,24 @@ impl OverdriveGovernor {
         }
         if self.mode == OverdriveMode::Max {
             if !self.apply_fan_target_locked(st, FanTarget::Max, now, false) {
-                st.cooling_verified = false;
+                st.fan_hold.cooling_verified = false;
                 self.restore_power_mode_locked(st, true);
                 st.reason = Some("Fan max command failed; withheld AC High Power Mode.".to_owned());
                 return;
             }
             let (cooling_ok, cooling_reason) = self.verify_cooling_active_locked(st);
             if !cooling_ok {
-                st.cooling_verified = false;
+                st.fan_hold.cooling_verified = false;
                 self.restore_power_mode_locked(st, true);
                 self.emit(&format!("[overdrive] {cooling_reason}"));
                 st.reason = Some(cooling_reason);
                 return;
             }
-            st.cooling_verified = true;
+            st.fan_hold.cooling_verified = true;
             let pm_ok = self.power_mode.enable_high_power_mode();
-            st.high_power_active = pm_ok;
+            st.high_power.active = pm_ok;
             if pm_ok {
-                st.powermode_paused_by_guard = false;
+                st.high_power.paused_by_guard = false;
             }
             let pm_err = self.power_mode.last_error().filter(|err| !err.is_empty());
             if !pm_ok && pm_err.is_some() {
@@ -1626,12 +1814,12 @@ impl OverdriveGovernor {
                 st.reason = None;
             }
         } else if st.pin_max_fans {
-            st.high_power_active = false;
+            st.high_power.active = false;
             if !self.apply_fan_target_locked(st, FanTarget::Max, now, false) {
                 st.reason = Some("Fan max command failed.".to_owned());
             }
         } else {
-            st.high_power_active = false;
+            st.high_power.active = false;
             let rpm = Self::balanced_rpm_for_fraction(st, BALANCED_NORMAL_FAN_FRACTION);
             if !self.apply_fan_target_locked(st, FanTarget::Rpm(rpm), now, false) {
                 st.reason = Some(format!("Balanced fan command ({rpm} RPM) failed."));
@@ -1656,7 +1844,7 @@ impl OverdriveGovernor {
         restore_fans: bool,
         guard_pause: bool,
     ) {
-        st.cooling_verified = false;
+        st.fan_hold.cooling_verified = false;
         let skip_fans_for_lock = restore_fans && self.thermal.has_external_fan_lock();
         if skip_fans_for_lock {
             self.emit(&format!(
@@ -1665,7 +1853,7 @@ impl OverdriveGovernor {
         }
         if restore_fans
             && !skip_fans_for_lock
-            && (st.hw_mutated
+            && (st.fan_hold.hw_mutated
                 || emergency
                 || st
                     .last_fan_command
@@ -1674,7 +1862,7 @@ impl OverdriveGovernor {
             if self.set_fans(FanTarget::Auto) {
                 st.last_fan_command = Some(FanTarget::Auto);
                 st.last_fan_applied_at = None;
-                st.hw_mutated = false;
+                st.fan_hold.hw_mutated = false;
                 st.fan_mode = Some("auto".to_owned());
             } else {
                 // Keep the state so a later stop or retry re-sends auto.
@@ -1693,8 +1881,8 @@ impl OverdriveGovernor {
                 &format!("AC power mode restore failed ({cause}); retry required."),
             );
         }
-        if !st.restore_invoked {
-            st.restore_invoked = true;
+        if !st.lifecycle.restore_invoked {
+            st.lifecycle.restore_invoked = true;
             if let Some(hook) = &self.on_restore {
                 hook(cause);
             }
@@ -1703,14 +1891,13 @@ impl OverdriveGovernor {
 
     /// Start governing: writes hardware only in `balanced` or `max` on a
     /// supported Mac. Whether it governs.
-    #[expect(clippy::too_many_lines, reason = "Python's start, branch for branch")]
     pub fn start(self: &Arc<Self>) -> bool {
         let mut st = self.lock();
-        if st.started {
+        if st.lifecycle.started {
             return self.owns_fans();
         }
-        st.started = true;
-        st.restore_invoked = false;
+        st.lifecycle.started = true;
+        st.lifecycle.restore_invoked = false;
         self.refresh_passive_locked(&mut st);
         if self.mode == OverdriveMode::Off {
             st.guard_state = GUARD_STATE_OFF;
@@ -1727,43 +1914,11 @@ impl OverdriveGovernor {
             ));
             return false;
         }
-        st.guard_state = GUARD_STATE_OFF;
-        st.active_tier = ACTIVE_TIER_STOCK;
-        st.emergency_cause = None;
-        st.sensor_failure_since = None;
-        st.sensor_valid_since = None;
-        st.temp_ema_c = None;
-        st.cooling_verified = false;
-        st.high_power_active = false;
-        st.powermode_paused_by_guard = false;
-        self.set_pacing(0.0);
-        st.pacing_rung = 0;
-        st.manual_pacing_override = false;
-        publish_active_pacing(self.id, 0.0, true);
-        st.reason = None;
+        self.reset_for_start_locked(&mut st);
 
         let now = (self.clock)();
-        // A max session that verified the fans moments ago seeds the
-        // re-assert timer, so start does not send a second max.
-        let verified_flag =
-            (self.env)("MTPLX_MAX_ACTUAL_RAMP_VERIFIED").is_some_and(|flag| flag.trim() == "1");
-        if self.mode == OverdriveMode::Max
-            && verified_flag
-            && st.fan_mode.as_deref() == Some("manual")
-            && st
-                .fan_rpm
-                .is_some_and(|rpm| rpm >= Self::cooling_rpm_floor(&st))
-        {
-            let raw = (self.env)("MTPLX_MAX_VERIFIED_AT").unwrap_or_default();
-            let verified_age =
-                py_float(raw.trim()).map_or(f64::INFINITY, |at| (self.wall_clock)() - at);
-            if (0.0..self.fan_reassert_interval_s).contains(&verified_age) {
-                st.last_fan_command = Some(FanTarget::Max);
-                st.last_fan_applied_at = Some(now - verified_age);
-                st.hw_mutated = true;
-            }
-        }
-        st.owns_marker_fan_lease = self.refresh_marker_fan_lease_locked(&mut st);
+        self.seed_verified_max_locked(&mut st, now);
+        st.fan_hold.owns_marker_fan_lease = self.refresh_marker_fan_lease_locked(&mut st);
 
         let die_temp_c = st.die_temp_c;
         self.evaluate_locked(
@@ -1788,6 +1943,58 @@ impl OverdriveGovernor {
             self.apply_controls_for_state_locked(&mut st, initial, Some(now));
         }
 
+        self.spawn_poll_thread_locked(&mut st);
+        self.emit_started();
+        true
+    }
+
+    /// Python's `start` reset before the first evaluation: the guard off, no
+    /// emergency or smoothing, cooling unverified, High Power Mode off and
+    /// unpaused, pacing zeroed and claimed, no reason.
+    fn reset_for_start_locked(&self, st: &mut GovState) {
+        st.guard_state = GUARD_STATE_OFF;
+        st.active_tier = ACTIVE_TIER_STOCK;
+        st.emergency_cause = None;
+        st.sensor_failure_since = None;
+        st.sensor_valid_since = None;
+        st.temp_ema_c = None;
+        st.fan_hold.cooling_verified = false;
+        st.high_power.active = false;
+        st.high_power.paused_by_guard = false;
+        self.set_pacing(0.0);
+        st.pacing_rung = 0;
+        st.manual_pacing_override = false;
+        publish_active_pacing(self.id, 0.0, true);
+        st.reason = None;
+    }
+
+    /// Python's `start` max-session seed: a max session that verified the
+    /// fans moments ago seeds the re-assert timer, so start does not send a
+    /// second max.
+    fn seed_verified_max_locked(&self, st: &mut GovState, now: f64) {
+        let verified_flag =
+            (self.env)("MTPLX_MAX_ACTUAL_RAMP_VERIFIED").is_some_and(|flag| flag.trim() == "1");
+        if self.mode == OverdriveMode::Max
+            && verified_flag
+            && st.fan_mode.as_deref() == Some("manual")
+            && st
+                .fan_rpm
+                .is_some_and(|rpm| rpm >= Self::cooling_rpm_floor(st))
+        {
+            let raw = (self.env)("MTPLX_MAX_VERIFIED_AT").unwrap_or_default();
+            let verified_age =
+                py_float(raw.trim()).map_or(f64::INFINITY, |at| (self.wall_clock)() - at);
+            if (0.0..self.fan_reassert_interval_s).contains(&verified_age) {
+                st.last_fan_command = Some(FanTarget::Max);
+                st.last_fan_applied_at = Some(now - verified_age);
+                st.fan_hold.hw_mutated = true;
+            }
+        }
+    }
+
+    /// Python's `start` poll thread: spawned on a weak handle, recorded so
+    /// `stop` can wake and join it.
+    fn spawn_poll_thread_locked(self: &Arc<Self>, st: &mut GovState) {
         let control = Arc::new(PollControl::default());
         let weak = Arc::downgrade(self);
         let interval = Duration::from_secs_f64(self.poll_interval_s);
@@ -1797,13 +2004,18 @@ impl OverdriveGovernor {
             .spawn(move || poll_loop(&weak, &thread_control, interval));
         if let Ok(handle) = spawned {
             let id = handle.thread().id();
-            st.polling = true;
+            st.lifecycle.polling = true;
             *self.poll.lock().unwrap_or_else(PoisonError::into_inner) = Some(PollThread {
                 control,
                 handle,
                 id,
             });
         }
+    }
+
+    /// Python's `start` closing log line: the mode, chassis and P-state
+    /// ladder.
+    fn emit_started(&self) {
         let ladder =
             |value: Option<u32>| value.map_or_else(|| "None".to_owned(), |v| v.to_string());
         self.emit(&format!(
@@ -1814,7 +2026,6 @@ impl OverdriveGovernor {
             ladder(self.pstates.mid_freq_mhz),
             ladder(self.pstates.max_freq_mhz),
         ));
-        true
     }
 
     fn should_preserve_fans_for_reload(
@@ -1839,7 +2050,7 @@ impl OverdriveGovernor {
     /// a replacement governor takes over (`mode_change` with
     /// `preserve_max_fans`).
     pub fn stop(&self, reason: &str, preserve_max_fans: Option<bool>) {
-        self.lock().polling = false;
+        self.lock().lifecycle.polling = false;
         let poll = self
             .poll
             .lock()
@@ -1877,7 +2088,7 @@ impl OverdriveGovernor {
             self.emit(&format!(
                 "[overdrive] preserving max fans and power mode across replacement handoff ({reason})"
             ));
-        } else if st.hw_mutated
+        } else if st.fan_hold.hw_mutated
             || st
                 .last_fan_command
                 .is_some_and(|command| command != FanTarget::Auto)
@@ -1893,7 +2104,7 @@ impl OverdriveGovernor {
         } else {
             self.restore_power_mode_locked(&mut st, false);
         }
-        if st.owns_marker_fan_lease {
+        if st.fan_hold.owns_marker_fan_lease {
             if !handoff_to_replacement {
                 let _ = marker::clear_overdrive_fan_owner(
                     &self.marker_target(),
@@ -1901,15 +2112,15 @@ impl OverdriveGovernor {
                     Some(&self.marker_owner_token),
                 );
             }
-            st.owns_marker_fan_lease = false;
+            st.fan_hold.owns_marker_fan_lease = false;
         }
-        st.cooling_verified = false;
-        st.powermode_paused_by_guard = false;
+        st.fan_hold.cooling_verified = false;
+        st.high_power.paused_by_guard = false;
         if st.guard_state != GUARD_STATE_EMERGENCY_RELEASED {
             st.guard_state = GUARD_STATE_OFF;
             st.active_tier = ACTIVE_TIER_STOCK;
         }
-        st.started = false;
+        st.lifecycle.started = false;
         if let Some(sampler) = &self.gpu_sampler {
             sampler.close();
         }
@@ -1994,10 +2205,8 @@ impl OverdriveGovernor {
         )
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "Python's evaluate_temperature, branch for branch"
-    )]
+    /// Python's `evaluate_temperature`, under the lock: the guard state after
+    /// one reading.
     fn evaluate_locked(&self, st: &mut GovState, reading: &Reading<'_>) -> &'static str {
         let ts = reading.now.unwrap_or_else(|| (self.clock)());
         st.last_eval_ts = Some(ts);
@@ -2015,177 +2224,31 @@ impl OverdriveGovernor {
         if let Some(watts) = valid_power(reading.gpu_power_w) {
             st.gpu_power_w = Some(watts);
         }
-        let power = st.gpu_power_w;
-        let valid_temp = reading
-            .die_temp_c
-            .filter(|temp| temp.is_finite() && (0.0..=150.0).contains(temp));
-        let critical = CRITICAL_THERMAL_PRESSURE_LEVELS.contains(&pressure.as_str());
+        let tick = Tick {
+            ts,
+            pressure: &pressure,
+            power: st.gpu_power_w,
+            valid_temp: reading
+                .die_temp_c
+                .filter(|temp| temp.is_finite() && (0.0..=150.0).contains(temp)),
+            critical: CRITICAL_THERMAL_PRESSURE_LEVELS.contains(&pressure.as_str()),
+        };
 
         if st.guard_state == GUARD_STATE_EMERGENCY_RELEASED {
             st.active_tier = ACTIVE_TIER_STOCK;
             let cause = st.emergency_cause;
-            match cause {
-                Some(CAUSE_CRITICAL_PRESSURE) => {
-                    self.restore_power_mode_locked(st, true);
-                    if let Some(raw_temp) = valid_temp {
-                        st.die_temp_c = Some(raw_temp);
-                        st.sensor_failure_since = None;
-                        self.update_ema(st, raw_temp);
-                        if critical {
-                            let needs_reassert = st.last_fan_command != Some(FanTarget::Max)
-                                || st.last_fan_applied_at.is_none_or(|applied| {
-                                    ts - applied >= self.fan_reassert_interval_s
-                                });
-                            if needs_reassert {
-                                self.apply_fan_target_locked(st, FanTarget::Max, Some(ts), false);
-                            }
-                            let ema = st.temp_ema_c;
-                            self.apply_auto_pacing_locked(
-                                st,
-                                ema,
-                                power,
-                                &pressure,
-                                GUARD_STATE_EMERGENCY_RELEASED,
-                            );
-                            return st.guard_state;
-                        }
-                        st.emergency_cause = None;
-                        st.restore_invoked = false;
-                        st.reason = None;
-                        self.emit(&format!(
-                            "[overdrive] critical thermal pressure cleared ({pressure}); \
-                             re-entering active governance"
-                        ));
-                    } else {
-                        st.die_temp_c = None;
-                        match st.sensor_failure_since {
-                            None => st.sensor_failure_since = Some(ts),
-                            Some(since) if ts - since > self.sensor_failure_timeout_s => {
-                                st.emergency_cause = Some(CAUSE_SENSOR_FAILURE);
-                                st.temp_ema_c = None;
-                                st.sensor_valid_since = None;
-                                let reason = self.sensor_timeout_reason();
-                                self.emit(&format!(
-                                    "[overdrive] EMERGENCY SENSOR TIMEOUT: {reason}"
-                                ));
-                                st.reason = Some(reason);
-                                st.restore_invoked = false;
-                                self.execute_restore_locked(
-                                    st,
-                                    CAUSE_SENSOR_FAILURE,
-                                    true,
-                                    true,
-                                    true,
-                                );
-                                Self::record_transition_locked(
-                                    st,
-                                    GUARD_STATE_EMERGENCY_RELEASED,
-                                    GUARD_STATE_EMERGENCY_RELEASED,
-                                    ts,
-                                    None,
-                                    CAUSE_SENSOR_FAILURE,
-                                    &pressure,
-                                );
-                                self.apply_auto_pacing_locked(
-                                    st,
-                                    None,
-                                    power,
-                                    &pressure,
-                                    GUARD_STATE_EMERGENCY_RELEASED,
-                                );
-                                return st.guard_state;
-                            }
-                            Some(_) => {}
-                        }
-                    }
-                    if st.emergency_cause == Some(CAUSE_CRITICAL_PRESSURE) {
-                        let ema = st.temp_ema_c;
-                        self.apply_auto_pacing_locked(
-                            st,
-                            ema,
-                            power,
-                            &pressure,
-                            GUARD_STATE_EMERGENCY_RELEASED,
-                        );
-                        return st.guard_state;
-                    }
-                }
-                Some(CAUSE_SENSOR_FAILURE) => {
-                    self.apply_auto_pacing_locked(
-                        st,
-                        None,
-                        power,
-                        &pressure,
-                        GUARD_STATE_EMERGENCY_RELEASED,
-                    );
-                    let Some(raw_temp) = valid_temp else {
-                        st.die_temp_c = None;
-                        st.sensor_valid_since = None;
-                        return st.guard_state;
-                    };
-                    st.die_temp_c = Some(raw_temp);
-                    let Some(since) = st.sensor_valid_since else {
-                        st.sensor_valid_since = Some(ts);
-                        return st.guard_state;
-                    };
-                    if ts - since < self.sensor_recovery_hold_s {
-                        return st.guard_state;
-                    }
-                    // Valid readings for the whole hold: re-arm.
-                    st.emergency_cause = None;
-                    st.sensor_valid_since = None;
-                    st.sensor_failure_since = None;
-                    st.restore_invoked = false;
-                    st.temp_ema_c = None;
-                    st.reason = None;
-                    self.emit(&format!(
-                        "[overdrive] sensor recovered after {}s; re-entering closed-loop control \
-                         (raw={raw_temp:.1} C)",
-                        py_g(self.sensor_recovery_hold_s)
-                    ));
-                }
-                _ => return st.guard_state,
+            let settled = match cause {
+                Some(CAUSE_CRITICAL_PRESSURE) => self.evaluate_pressure_release_locked(st, &tick),
+                Some(CAUSE_SENSOR_FAILURE) => self.evaluate_sensor_release_locked(st, &tick),
+                _ => Some(st.guard_state),
+            };
+            if let Some(state) = settled {
+                return state;
             }
         }
 
-        let Some(raw_temp) = valid_temp else {
-            st.die_temp_c = None;
-            match st.sensor_failure_since {
-                None => {
-                    st.sensor_failure_since = Some(ts);
-                    self.emit("[overdrive] thermal sensor read missing; starting fail-safe timer");
-                }
-                Some(since) if ts - since > self.sensor_failure_timeout_s => {
-                    let prev = st.guard_state;
-                    st.guard_state = GUARD_STATE_EMERGENCY_RELEASED;
-                    st.active_tier = ACTIVE_TIER_STOCK;
-                    st.emergency_cause = Some(CAUSE_SENSOR_FAILURE);
-                    st.sensor_valid_since = None;
-                    st.temp_ema_c = None;
-                    let reason = self.sensor_timeout_reason();
-                    self.emit(&format!("[overdrive] EMERGENCY RELEASE: {reason}"));
-                    st.reason = Some(reason);
-                    self.execute_restore_locked(st, CAUSE_SENSOR_FAILURE, true, true, true);
-                    Self::record_transition_locked(
-                        st,
-                        prev,
-                        GUARD_STATE_EMERGENCY_RELEASED,
-                        ts,
-                        None,
-                        CAUSE_SENSOR_FAILURE,
-                        &pressure,
-                    );
-                    self.apply_auto_pacing_locked(
-                        st,
-                        None,
-                        power,
-                        &pressure,
-                        GUARD_STATE_EMERGENCY_RELEASED,
-                    );
-                }
-                Some(_) => {}
-            }
-            return st.guard_state;
+        let Some(raw_temp) = tick.valid_temp else {
+            return self.evaluate_missing_reading_locked(st, &tick);
         };
 
         st.die_temp_c = Some(raw_temp);
@@ -2193,47 +2256,290 @@ impl OverdriveGovernor {
         let smoothed = self.update_ema(st, raw_temp);
         let raw_prev_state = st.guard_state;
 
-        if critical {
-            // Keep the fans at max; release High Power Mode only if MTPLX
-            // changed it.
-            st.guard_state = GUARD_STATE_EMERGENCY_RELEASED;
-            st.active_tier = ACTIVE_TIER_STOCK;
-            st.emergency_cause = Some(CAUSE_CRITICAL_PRESSURE);
-            self.apply_fan_target_locked(st, FanTarget::Max, Some(ts), false);
-            self.execute_restore_locked(st, CAUSE_CRITICAL_PRESSURE, true, false, true);
-            let reason = if st.powermode_paused_by_guard {
-                format!(
-                    "Critical thermal pressure ({pressure}); High Power Mode paused, fans holding max."
-                )
-            } else {
-                format!(
-                    "Critical thermal pressure ({pressure}); macOS throttling active, fans holding max."
-                )
-            };
-            self.emit(&format!("[overdrive] EMERGENCY RELEASE: {reason}"));
-            st.reason = Some(reason);
-            Self::record_transition_locked(
+        if tick.critical {
+            return self.enter_pressure_release_locked(
                 st,
+                &tick,
+                raw_temp,
+                smoothed,
                 raw_prev_state,
-                GUARD_STATE_EMERGENCY_RELEASED,
-                ts,
-                Some(raw_temp),
-                CAUSE_CRITICAL_PRESSURE,
-                &pressure,
             );
-            self.apply_auto_pacing_locked(
-                st,
-                Some(smoothed),
-                power,
-                &pressure,
-                GUARD_STATE_EMERGENCY_RELEASED,
-            );
-            return st.guard_state;
         }
+        self.hold_overdrive_locked(st, &tick, raw_temp, smoothed, raw_prev_state)
+    }
 
+    /// Python's `evaluate_temperature` in a critical-pressure release: keep
+    /// High Power Mode paused, hold max fans while the pressure stays
+    /// critical, re-arm once it clears, and time out a missing sensor.
+    /// `Some` guard state when the tick ends here; `None` re-enters active
+    /// governance.
+    fn evaluate_pressure_release_locked(
+        &self,
+        st: &mut GovState,
+        tick: &Tick<'_>,
+    ) -> Option<&'static str> {
+        let Tick {
+            ts,
+            pressure,
+            power,
+            ..
+        } = *tick;
+        self.restore_power_mode_locked(st, true);
+        if let Some(raw_temp) = tick.valid_temp {
+            st.die_temp_c = Some(raw_temp);
+            st.sensor_failure_since = None;
+            self.update_ema(st, raw_temp);
+            if tick.critical {
+                let needs_reassert = st.last_fan_command != Some(FanTarget::Max)
+                    || st
+                        .last_fan_applied_at
+                        .is_none_or(|applied| ts - applied >= self.fan_reassert_interval_s);
+                if needs_reassert {
+                    self.apply_fan_target_locked(st, FanTarget::Max, Some(ts), false);
+                }
+                let ema = st.temp_ema_c;
+                self.apply_auto_pacing_locked(
+                    st,
+                    ema,
+                    power,
+                    pressure,
+                    GUARD_STATE_EMERGENCY_RELEASED,
+                );
+                return Some(st.guard_state);
+            }
+            st.emergency_cause = None;
+            st.lifecycle.restore_invoked = false;
+            st.reason = None;
+            self.emit(&format!(
+                "[overdrive] critical thermal pressure cleared ({pressure}); \
+                 re-entering active governance"
+            ));
+        } else if self.time_out_sensor_in_pressure_release_locked(st, tick) {
+            return Some(st.guard_state);
+        }
+        if st.emergency_cause == Some(CAUSE_CRITICAL_PRESSURE) {
+            let ema = st.temp_ema_c;
+            self.apply_auto_pacing_locked(st, ema, power, pressure, GUARD_STATE_EMERGENCY_RELEASED);
+            return Some(st.guard_state);
+        }
+        None
+    }
+
+    /// Python's `evaluate_temperature` sensor timer inside a critical-pressure
+    /// release: start it on a missing reading, and past the timeout turn the
+    /// release into a sensor failure and restore Apple's defaults. Whether it
+    /// timed out.
+    fn time_out_sensor_in_pressure_release_locked(
+        &self,
+        st: &mut GovState,
+        tick: &Tick<'_>,
+    ) -> bool {
+        let Tick {
+            ts,
+            pressure,
+            power,
+            ..
+        } = *tick;
+        st.die_temp_c = None;
+        match st.sensor_failure_since {
+            None => st.sensor_failure_since = Some(ts),
+            Some(since) if ts - since > self.sensor_failure_timeout_s => {
+                st.emergency_cause = Some(CAUSE_SENSOR_FAILURE);
+                st.temp_ema_c = None;
+                st.sensor_valid_since = None;
+                let reason = self.sensor_timeout_reason();
+                self.emit(&format!("[overdrive] EMERGENCY SENSOR TIMEOUT: {reason}"));
+                st.reason = Some(reason);
+                st.lifecycle.restore_invoked = false;
+                self.execute_restore_locked(st, CAUSE_SENSOR_FAILURE, true, true, true);
+                Self::record_transition_locked(
+                    st,
+                    GUARD_STATE_EMERGENCY_RELEASED,
+                    GUARD_STATE_EMERGENCY_RELEASED,
+                    ts,
+                    None,
+                    CAUSE_SENSOR_FAILURE,
+                    pressure,
+                );
+                self.apply_auto_pacing_locked(
+                    st,
+                    None,
+                    power,
+                    pressure,
+                    GUARD_STATE_EMERGENCY_RELEASED,
+                );
+                return true;
+            }
+            Some(_) => {}
+        }
+        false
+    }
+
+    /// Python's `evaluate_temperature` in a sensor-failure release: pace as
+    /// released, and re-arm only after valid readings for the whole recovery
+    /// hold. `Some` guard state when the tick ends here; `None` re-enters
+    /// closed-loop control.
+    fn evaluate_sensor_release_locked(
+        &self,
+        st: &mut GovState,
+        tick: &Tick<'_>,
+    ) -> Option<&'static str> {
+        let Tick {
+            ts,
+            pressure,
+            power,
+            ..
+        } = *tick;
+        self.apply_auto_pacing_locked(st, None, power, pressure, GUARD_STATE_EMERGENCY_RELEASED);
+        let Some(raw_temp) = tick.valid_temp else {
+            st.die_temp_c = None;
+            st.sensor_valid_since = None;
+            return Some(st.guard_state);
+        };
+        st.die_temp_c = Some(raw_temp);
+        let Some(since) = st.sensor_valid_since else {
+            st.sensor_valid_since = Some(ts);
+            return Some(st.guard_state);
+        };
+        if ts - since < self.sensor_recovery_hold_s {
+            return Some(st.guard_state);
+        }
+        // Valid readings for the whole hold: re-arm.
+        st.emergency_cause = None;
+        st.sensor_valid_since = None;
+        st.sensor_failure_since = None;
+        st.lifecycle.restore_invoked = false;
+        st.temp_ema_c = None;
+        st.reason = None;
+        self.emit(&format!(
+            "[overdrive] sensor recovered after {}s; re-entering closed-loop control \
+             (raw={raw_temp:.1} C)",
+            py_g(self.sensor_recovery_hold_s)
+        ));
+        None
+    }
+
+    /// Python's `evaluate_temperature` on a missing reading: start the
+    /// fail-safe timer, and past the timeout release to Apple's defaults.
+    fn evaluate_missing_reading_locked(&self, st: &mut GovState, tick: &Tick<'_>) -> &'static str {
+        let Tick {
+            ts,
+            pressure,
+            power,
+            ..
+        } = *tick;
+        st.die_temp_c = None;
+        match st.sensor_failure_since {
+            None => {
+                st.sensor_failure_since = Some(ts);
+                self.emit("[overdrive] thermal sensor read missing; starting fail-safe timer");
+            }
+            Some(since) if ts - since > self.sensor_failure_timeout_s => {
+                let prev = st.guard_state;
+                st.guard_state = GUARD_STATE_EMERGENCY_RELEASED;
+                st.active_tier = ACTIVE_TIER_STOCK;
+                st.emergency_cause = Some(CAUSE_SENSOR_FAILURE);
+                st.sensor_valid_since = None;
+                st.temp_ema_c = None;
+                let reason = self.sensor_timeout_reason();
+                self.emit(&format!("[overdrive] EMERGENCY RELEASE: {reason}"));
+                st.reason = Some(reason);
+                self.execute_restore_locked(st, CAUSE_SENSOR_FAILURE, true, true, true);
+                Self::record_transition_locked(
+                    st,
+                    prev,
+                    GUARD_STATE_EMERGENCY_RELEASED,
+                    ts,
+                    None,
+                    CAUSE_SENSOR_FAILURE,
+                    pressure,
+                );
+                self.apply_auto_pacing_locked(
+                    st,
+                    None,
+                    power,
+                    pressure,
+                    GUARD_STATE_EMERGENCY_RELEASED,
+                );
+            }
+            Some(_) => {}
+        }
+        st.guard_state
+    }
+
+    /// Python's `evaluate_temperature` on critical pressure: release to
+    /// Apple's throttling with the fans held at max.
+    fn enter_pressure_release_locked(
+        &self,
+        st: &mut GovState,
+        tick: &Tick<'_>,
+        raw_temp: f64,
+        smoothed: f64,
+        raw_prev_state: &str,
+    ) -> &'static str {
+        let Tick {
+            ts,
+            pressure,
+            power,
+            ..
+        } = *tick;
+        // Keep the fans at max; release High Power Mode only if MTPLX
+        // changed it.
+        st.guard_state = GUARD_STATE_EMERGENCY_RELEASED;
+        st.active_tier = ACTIVE_TIER_STOCK;
+        st.emergency_cause = Some(CAUSE_CRITICAL_PRESSURE);
+        self.apply_fan_target_locked(st, FanTarget::Max, Some(ts), false);
+        self.execute_restore_locked(st, CAUSE_CRITICAL_PRESSURE, true, false, true);
+        let reason = if st.high_power.paused_by_guard {
+            format!(
+                "Critical thermal pressure ({pressure}); High Power Mode paused, fans holding max."
+            )
+        } else {
+            format!(
+                "Critical thermal pressure ({pressure}); macOS throttling active, fans holding max."
+            )
+        };
+        self.emit(&format!("[overdrive] EMERGENCY RELEASE: {reason}"));
+        st.reason = Some(reason);
+        Self::record_transition_locked(
+            st,
+            raw_prev_state,
+            GUARD_STATE_EMERGENCY_RELEASED,
+            ts,
+            Some(raw_temp),
+            CAUSE_CRITICAL_PRESSURE,
+            pressure,
+        );
+        self.apply_auto_pacing_locked(
+            st,
+            Some(smoothed),
+            power,
+            pressure,
+            GUARD_STATE_EMERGENCY_RELEASED,
+        );
+        st.guard_state
+    }
+
+    /// Python's `evaluate_temperature` hold: active Overdrive whatever the
+    /// temperature, with the controls applied on a transition and kept up
+    /// in a steady state.
+    fn hold_overdrive_locked(
+        &self,
+        st: &mut GovState,
+        tick: &Tick<'_>,
+        raw_temp: f64,
+        smoothed: f64,
+        raw_prev_state: &str,
+    ) -> &'static str {
+        let Tick {
+            ts,
+            pressure,
+            power,
+            ..
+        } = *tick;
         // Otherwise hold Overdrive whatever the temperature, telling Apple's
         // CLTM clamping apart from the plain active state.
-        let next_state = if Self::is_cltm_clamped(st, &pressure) {
+        let next_state = if Self::is_cltm_clamped(st, pressure) {
             GUARD_STATE_CLTM_CLAMPED
         } else {
             GUARD_STATE_ACTIVE
@@ -2241,23 +2547,7 @@ impl OverdriveGovernor {
         st.guard_state = next_state;
         st.active_tier = self.tier_for_guard_state(next_state);
         if next_state == raw_prev_state {
-            let due = st
-                .last_fan_applied_at
-                .is_some_and(|applied| ts - applied >= self.fan_reassert_interval_s);
-            let unheld = st
-                .last_fan_command
-                .is_none_or(|command| command == FanTarget::Auto);
-            let max_needs_controls = self.mode == OverdriveMode::Max
-                && (!st.cooling_verified
-                    || st
-                        .fan_rpm
-                        .is_none_or(|rpm| rpm < Self::cooling_rpm_floor(st))
-                    || due);
-            if unheld || max_needs_controls {
-                self.apply_controls_for_state_locked(st, next_state, Some(ts));
-            } else if due && let Some(command) = st.last_fan_command {
-                self.apply_fan_target_locked(st, command, Some(ts), false);
-            }
+            self.keep_controls_locked(st, next_state, ts);
         } else {
             self.emit(&format!(
                 "[overdrive] thermal guard transition {raw_prev_state} -> {next_state} \
@@ -2281,11 +2571,34 @@ impl OverdriveGovernor {
                 ts,
                 Some(raw_temp),
                 cause,
-                &pressure,
+                pressure,
             );
         }
-        self.apply_auto_pacing_locked(st, Some(smoothed), power, &pressure, next_state);
+        self.apply_auto_pacing_locked(st, Some(smoothed), power, pressure, next_state);
         st.guard_state
+    }
+
+    /// Python's `evaluate_temperature` steady state: apply the controls when
+    /// the fans are unheld, or in `max` without verified cooling or when due;
+    /// else re-send the held fan command once the re-assert interval passes.
+    fn keep_controls_locked(&self, st: &mut GovState, guard_state: &str, ts: f64) {
+        let due = st
+            .last_fan_applied_at
+            .is_some_and(|applied| ts - applied >= self.fan_reassert_interval_s);
+        let unheld = st
+            .last_fan_command
+            .is_none_or(|command| command == FanTarget::Auto);
+        let max_needs_controls = self.mode == OverdriveMode::Max
+            && (!st.fan_hold.cooling_verified
+                || st
+                    .fan_rpm
+                    .is_none_or(|rpm| rpm < Self::cooling_rpm_floor(st))
+                || due);
+        if unheld || max_needs_controls {
+            self.apply_controls_for_state_locked(st, guard_state, Some(ts));
+        } else if due && let Some(command) = st.last_fan_command {
+            self.apply_fan_target_locked(st, command, Some(ts), false);
+        }
     }
 
     /// A cached thermal and clock snapshot for request receipts; never
@@ -2293,7 +2606,7 @@ impl OverdriveGovernor {
     #[must_use]
     pub fn cached_telemetry_snapshot(&self) -> Value {
         let mut st = self.lock();
-        if !st.polling
+        if !st.lifecycle.polling
             && self.gpu_sampler.is_some()
             && let Some(freq) = self.sample_gpu_freq_nonblocking(&mut st)
         {
@@ -2341,48 +2654,35 @@ impl OverdriveGovernor {
         self.health_locked(&mut st, refresh_if_stale)
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "Python's health_payload, key for key"
-    )]
+    /// Python's `health_payload`, under the lock, key for key.
     fn health_locked(&self, st: &mut GovState, refresh_if_stale: bool) -> Value {
         let now = (self.clock)();
-        if refresh_if_stale && !st.polling {
-            let stale = match st.last_telemetry_at {
-                None => true,
-                Some(at) => {
-                    now - at >= PASSIVE_TELEMETRY_TTL_S
-                        || (st.gpu_freq_mhz.is_none()
-                            && self.gpu_sampler.is_some()
-                            && now - at >= 0.05)
-                }
-            };
-            if stale {
-                self.refresh_passive_locked(st);
-            }
+        if refresh_if_stale && !st.lifecycle.polling {
+            self.refresh_stale_passive_locked(st, now);
         }
-        let fans_pinned_max = Self::fans_pinned_max(st);
-        let (guard_level, guard_status_label) = self.guard_level_and_label(st, fans_pinned_max);
-        let reassert_age_s = st
-            .last_fan_applied_at
-            .map(|applied| py_max(0.0, now - applied));
-        let active_pm = self.power_mode.active_live_powermode();
-        let live_ac_pm = self.power_mode.live_powermode();
-        let live_pm = active_pm.or(live_ac_pm);
-        let hp_supported = if !self.darwin()
-            || self.chassis_class == CHASSIS_MACBOOK_AIR
-            || st.fan_count == Some(0)
-        {
-            false
-        } else {
-            self.power_mode.supports_high_power_mode()
+        let mut payload = self.health_reading_keys(st);
+        self.put_health_guard_keys(&mut payload, st, now);
+        Value::Object(payload)
+    }
+
+    /// Python's `health_payload` staleness check: refresh a passive reading
+    /// older than the TTL, or one still missing the GPU clock a sampler can
+    /// give.
+    fn refresh_stale_passive_locked(&self, st: &mut GovState, now: f64) {
+        let stale = match st.last_telemetry_at {
+            None => true,
+            Some(at) => {
+                now - at >= PASSIVE_TELEMETRY_TTL_S
+                    || (st.gpu_freq_mhz.is_none() && self.gpu_sampler.is_some() && now - at >= 0.05)
+            }
         };
-        let high_power_live = (st.high_power_active
-            && matches!(
-                st.guard_state,
-                GUARD_STATE_ACTIVE | GUARD_STATE_CLTM_CLAMPED
-            ))
-            || (live_pm == Some(2) && !st.powermode_paused_by_guard);
+        if stale {
+            self.refresh_passive_locked(st);
+        }
+    }
+
+    /// Python's `health_payload` reading keys, `mode` through `fan_mode`.
+    fn health_reading_keys(&self, st: &GovState) -> Map<String, Value> {
         let gpu_temp = rounded(st.gpu_temp_avg_c, 1);
         let gpu_w = rounded(st.gpu_power_w, 2);
         let mut payload = Map::new();
@@ -2420,6 +2720,37 @@ impl OverdriveGovernor {
         put("fan_rpm", json!(st.fan_rpm));
         put("fan_max_rpm", json!(st.fan_max_rpm));
         put("fan_mode", json!(st.fan_mode));
+        payload
+    }
+
+    /// Python's `health_payload` guard, power and pacing keys,
+    /// `fans_pinned_max` through `pacing_engaged_count`.
+    fn put_health_guard_keys(&self, payload: &mut Map<String, Value>, st: &GovState, now: f64) {
+        let fans_pinned_max = Self::fans_pinned_max(st);
+        let (guard_level, guard_status_label) = self.guard_level_and_label(st, fans_pinned_max);
+        let reassert_age_s = st
+            .last_fan_applied_at
+            .map(|applied| py_max(0.0, now - applied));
+        let active_pm = self.power_mode.active_live_powermode();
+        let live_ac_pm = self.power_mode.live_powermode();
+        let live_pm = active_pm.or(live_ac_pm);
+        let hp_supported = if !self.darwin()
+            || self.chassis_class == CHASSIS_MACBOOK_AIR
+            || st.fan_count == Some(0)
+        {
+            false
+        } else {
+            self.power_mode.supports_high_power_mode()
+        };
+        let high_power_live = (st.high_power.active
+            && matches!(
+                st.guard_state,
+                GUARD_STATE_ACTIVE | GUARD_STATE_CLTM_CLAMPED
+            ))
+            || (live_pm == Some(2) && !st.high_power.paused_by_guard);
+        let mut put = |key: &str, value: Value| {
+            payload.insert(key.to_owned(), value);
+        };
         put("fans_pinned_max", json!(fans_pinned_max));
         put("last_fan_reassert_age_s", rounded(reassert_age_s, 1));
         put("thermal_guard_state", json!(st.guard_state));
@@ -2441,7 +2772,7 @@ impl OverdriveGovernor {
         put("high_power_mode_supported", json!(hp_supported));
         put(
             "powermode_paused_by_guard",
-            json!(st.powermode_paused_by_guard),
+            json!(st.high_power.paused_by_guard),
         );
         put(
             "thermal_throttling_source",
@@ -2466,7 +2797,6 @@ impl OverdriveGovernor {
             json!(py_round(self.pacing_delay_ms(), 3)),
         );
         put("pacing_engaged_count", json!(st.pacing_engaged_count));
-        Value::Object(payload)
     }
 }
 

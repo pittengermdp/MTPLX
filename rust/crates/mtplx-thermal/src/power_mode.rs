@@ -79,18 +79,22 @@ impl Default for PowerModeOptions {
     }
 }
 
+/// Which power modes this controller changed and has not restored yet.
+#[derive(Debug, Default)]
+struct Mutated {
+    /// The AC power mode (Python's `_mutated`).
+    ac: bool,
+    /// The battery's power mode (Python's `_mutated_battery`).
+    battery: bool,
+}
+
 /// The controller's state, under its lock.
 #[derive(Debug, Default)]
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "Python's controller keeps these flags side by side"
-)]
 struct PowerState {
     supported: Option<bool>,
     saved_ac_powermode: Option<i64>,
     saved_battery_powermode: Option<i64>,
-    mutated: bool,
-    mutated_battery: bool,
+    mutated: Mutated,
     live_powermode: Option<i64>,
     live_battery_powermode: Option<i64>,
     live_power_source: Option<String>,
@@ -177,7 +181,7 @@ impl PowerModeController {
     #[must_use]
     pub fn mutated(&self) -> bool {
         let state = self.lock();
-        state.mutated || state.mutated_battery
+        state.mutated.ac || state.mutated.battery
     }
 
     /// The AC power mode last read or set.
@@ -509,8 +513,8 @@ impl PowerModeController {
             (Some("battery"), Some(mode)) => Some(mode),
             _ => state.live_powermode,
         };
-        if !state.mutated
-            && !state.mutated_battery
+        if !state.mutated.ac
+            && !state.mutated.battery
             && let Some(active) = active
         {
             state.high_power_active = active == 2;
@@ -537,9 +541,9 @@ impl PowerModeController {
         let mut state = self.lock();
         state.last_error = None;
         state.paused_by_guard = false;
-        if state.mutated
+        if state.mutated.ac
             && (!self.manage_battery
-                || state.mutated_battery
+                || state.mutated.battery
                 || state.live_battery_powermode == Some(2))
         {
             state.high_power_active = true;
@@ -552,10 +556,10 @@ impl PowerModeController {
         if current_battery.is_some() {
             state.live_battery_powermode = current_battery;
         }
-        let need_ac = current.is_some_and(|mode| mode != 2) && !state.mutated;
+        let need_ac = current.is_some_and(|mode| mode != 2) && !state.mutated.ac;
         let need_battery = self.manage_battery
             && current_battery.is_some_and(|mode| mode != 2)
-            && !state.mutated_battery;
+            && !state.mutated.battery;
         if current == Some(2) && !need_battery {
             // High Power Mode was already on: leave it on at exit.
             state.high_power_active = true;
@@ -565,14 +569,14 @@ impl PowerModeController {
         if current.is_none() && !need_battery {
             return false;
         }
-        let saved_ac = if state.mutated {
+        let saved_ac = if state.mutated.ac {
             state.saved_ac_powermode
         } else if need_ac {
             current
         } else {
             None
         };
-        let saved_battery = if state.mutated_battery {
+        let saved_battery = if state.mutated.battery {
             state.saved_battery_powermode
         } else if need_battery {
             current_battery
@@ -584,7 +588,7 @@ impl PowerModeController {
         }
         if need_ac {
             if !self.apply_pmset_powermode_locked(&mut state, "-c", 2) {
-                if !state.mutated_battery {
+                if !state.mutated.battery {
                     self.remove_backup();
                 }
                 self.emit(
@@ -593,7 +597,7 @@ impl PowerModeController {
                 return false;
             }
             state.saved_ac_powermode = current;
-            state.mutated = true;
+            state.mutated.ac = true;
             state.live_powermode = Some(2);
             self.emit(&format!(
                 "[overdrive] AC High Power Mode enabled (saved prior powermode={})",
@@ -603,7 +607,7 @@ impl PowerModeController {
         if need_battery {
             if self.apply_pmset_powermode_locked(&mut state, "-b", 2) {
                 state.saved_battery_powermode = current_battery;
-                state.mutated_battery = true;
+                state.mutated.battery = true;
                 state.live_battery_powermode = Some(2);
                 self.emit(&format!(
                     "[overdrive] Battery High Power Mode enabled (saved prior powermode={})",
@@ -611,7 +615,7 @@ impl PowerModeController {
                 ));
             } else {
                 // Keep the journal true to what was changed.
-                if state.mutated && state.saved_ac_powermode.is_some() {
+                if state.mutated.ac && state.saved_ac_powermode.is_some() {
                     let saved = state.saved_ac_powermode;
                     self.write_backup_locked(&mut state, saved, None);
                 } else {
@@ -620,7 +624,7 @@ impl PowerModeController {
                 self.emit(
                     "[overdrive] Battery High Power Mode not applied (passwordless pmset unavailable)",
                 );
-                if current != Some(2) && !state.mutated {
+                if current != Some(2) && !state.mutated.ac {
                     return false;
                 }
             }
@@ -635,8 +639,8 @@ impl PowerModeController {
     /// journal's); `false` keeps the journal for a retry.
     pub fn restore(&self) -> bool {
         let mut state = self.lock();
-        let has_ac = state.mutated && state.saved_ac_powermode.is_some();
-        let has_battery = state.mutated_battery && state.saved_battery_powermode.is_some();
+        let has_ac = state.mutated.ac && state.saved_ac_powermode.is_some();
+        let has_battery = state.mutated.battery && state.saved_battery_powermode.is_some();
         if !has_ac && !has_battery {
             // Never changed: report the live mode, not a pause.
             state.paused_by_guard = false;
@@ -650,7 +654,7 @@ impl PowerModeController {
         if has_ac && let Some(target) = state.saved_ac_powermode {
             if self.apply_pmset_powermode_locked(&mut state, "-c", target) {
                 self.emit(&format!("[overdrive] restored AC powermode={target}"));
-                state.mutated = false;
+                state.mutated.ac = false;
                 state.live_powermode = Some(target);
                 state.high_power_active = target == 2;
                 state.saved_ac_powermode = None;
@@ -661,7 +665,7 @@ impl PowerModeController {
         if has_battery && let Some(target) = state.saved_battery_powermode {
             if self.apply_pmset_powermode_locked(&mut state, "-b", target) {
                 self.emit(&format!("[overdrive] restored battery powermode={target}"));
-                state.mutated_battery = false;
+                state.mutated.battery = false;
                 state.live_battery_powermode = Some(target);
                 state.saved_battery_powermode = None;
             } else {
@@ -670,10 +674,15 @@ impl PowerModeController {
         }
         if ok {
             self.remove_backup();
-        } else if state.mutated || state.mutated_battery {
-            let saved_ac = state.mutated.then_some(state.saved_ac_powermode).flatten();
+        } else if state.mutated.ac || state.mutated.battery {
+            let saved_ac = state
+                .mutated
+                .ac
+                .then_some(state.saved_ac_powermode)
+                .flatten();
             let saved_battery = state
-                .mutated_battery
+                .mutated
+                .battery
                 .then_some(state.saved_battery_powermode)
                 .flatten();
             self.write_backup_locked(&mut state, saved_ac, saved_battery);
