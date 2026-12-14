@@ -218,7 +218,13 @@ pub fn score_grid(blocks: i32, rows: i32) -> Result<(Dims, Dims)> {
 
 /// `load_v3_common_header(force_simd=False)` on this GPU.
 fn common_header() -> String {
-    if tensor_units() {
+    common_header_for(tensor_units())
+}
+
+/// `load_v3_common_header`: the tensor-unit build of `mtplx_v3_common.h`, or
+/// with `tensor_units` unset the portable SIMD one (`_effective_force_simd`).
+pub(crate) fn common_header_for(tensor_units: bool) -> String {
+    if tensor_units {
         COMMON_HEADER.to_owned()
     } else {
         COMMON_HEADER.replacen(TENSOR_GUARD, "#if 0", 1)
@@ -265,9 +271,11 @@ pub(crate) fn score_spec(dim: i32, chunk: i32, int8_dot: bool) -> Spec {
     }
 }
 
-type Built = std::result::Result<MetalKernel, String>;
+/// A kernel built from its [`Spec`], or why MLX refused it.
+pub(crate) type Built = std::result::Result<MetalKernel, String>;
 
-fn build(spec: &Spec) -> Built {
+/// `mx.fast.metal_kernel(..., ensure_row_contiguous=True)` of `spec`.
+pub(crate) fn build(spec: &Spec) -> Built {
     MetalKernel::new(
         &spec.name,
         spec.inputs,
@@ -305,7 +313,7 @@ fn dtype_code(dtype: Dtype) -> Result<u32> {
 }
 
 /// `_pack_u32_meta`: `values` padded with zeros to 16 words.
-fn meta(values: &[u32]) -> Array {
+pub(crate) fn meta(values: &[u32]) -> Array {
     let mut words = [0_u32; META_WIDTH];
     words[..values.len()].copy_from_slice(values);
     Array::from_slice(&words, &[16])
@@ -313,15 +321,15 @@ fn meta(values: &[u32]) -> Array {
 
 /// `_dummy_buffers`: what the kernels bind in place of the input form they
 /// do not read.
-fn dummy(dtype: Dtype) -> Result<Array> {
+pub(crate) fn dummy(dtype: Dtype) -> Result<Array> {
     Ok(zeros_dtype(&[32], dtype)?)
 }
 
 /// `_ensure_device_min_size`: arrays of fewer than 16 elements flattened and
 /// padded with zeros to 16.
-fn device_min_size(array: &Array) -> Result<Array> {
-    let size =
-        i32::try_from(array.size()).map_err(|_| Error::Config("a rot8 operand past i32".into()))?;
+pub(crate) fn device_min_size(array: &Array) -> Result<Array> {
+    let size = i32::try_from(array.size())
+        .map_err(|_| Error::Config("a kernel operand past i32".into()))?;
     if size >= MIN_DEVICE_ELEMS {
         return Ok(array.clone());
     }

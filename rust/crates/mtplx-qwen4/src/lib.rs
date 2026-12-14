@@ -18,6 +18,7 @@ pub mod model;
 pub mod moe;
 pub mod mtp;
 pub mod ple;
+pub mod prefill_w4a8;
 pub mod qsa;
 mod qsa_dump;
 pub mod qsa_lanes;

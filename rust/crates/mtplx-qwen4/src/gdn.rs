@@ -12,9 +12,9 @@ use mtplx_mlx::mlx_rs::{Array, Dtype};
 use mtplx_mlx::{QuantizedLinear, gated_delta_g, scalar_like, silu};
 
 use crate::glue::{self, Projections};
-use crate::recurrence;
 use crate::weights::Weights;
 use crate::{Error, Result};
+use crate::{prefill_w4a8, recurrence};
 
 /// The recurrent state a GDN layer carries between forwards.
 #[derive(Default)]
@@ -200,9 +200,17 @@ impl GatedDeltaNet {
     /// Fails when MLX rejects a shape or the kernel cannot be built.
     pub fn forward(&self, input: &Array, cache: &mut GdnCache) -> Result<Array> {
         let (batch, rows) = (input.shape()[0], input.shape()[1]);
-        let [qkv, z, beta_logits, decay_logits] =
-            <[Array; 4]>::try_from(self.in_proj.forward(input)?)
-                .map_err(|parts| Error::Config(format!("{} GDN input projections", parts.len())))?;
+        // `in_proj_qkv` and `in_proj_z` are S-Mode's prefill W4A8
+        // projections; `in_proj_b` and `in_proj_a` are not.
+        let parts = self.in_proj.forward_with(input, |index, part| {
+            if index < 2 {
+                prefill_w4a8::project(part, input)
+            } else {
+                Ok(part.forward(input)?)
+            }
+        })?;
+        let [qkv, z, beta_logits, decay_logits] = <[Array; 4]>::try_from(parts)
+            .map_err(|parts| Error::Config(format!("{} GDN input projections", parts.len())))?;
         let z_gate = z.reshape(&[batch, rows, self.value_heads, self.value_dim])?;
 
         let conv_state = match cache.conv.take() {
@@ -280,7 +288,7 @@ impl GatedDeltaNet {
             gate.multiply(normed.as_dtype(Dtype::Float32)?)?
                 .as_dtype(out.dtype())?
         };
-        Ok(self.out_proj.forward(&gated.reshape(&[batch, rows, -1])?)?)
+        prefill_w4a8::project(&self.out_proj, &gated.reshape(&[batch, rows, -1])?)
     }
 }
 
@@ -778,6 +786,42 @@ mod tests {
             }
             Ok(())
         })
+    }
+
+    /// Inside a scope that is on, S-Mode's prefill W4A8 lane serves a
+    /// prefill-wide forward's `in_proj_qkv`, `in_proj_z` and `out_proj`, and
+    /// the block stays within the lane's error of the stock block; inside a
+    /// scope that is off, the block is the stock block bit for bit. Joined
+    /// and separate inputs alike.
+    #[test]
+    fn prefill_w4a8_serves_the_block_inside_its_scope() -> Result<()> {
+        use crate::glue::tests::{HIDDEN, same_bits};
+        use crate::prefill_w4a8::tests::{ON, relative_rms};
+        use crate::prefill_w4a8::{Scope, counts};
+        use crate::qsa::tests::bf16_normal;
+        for glue in [false, true] {
+            let block = quality(glue)?;
+            let x = bf16_normal(&[1, 100, HIDDEN], 410)?;
+            let stock = block.forward(&x, &mut GdnCache::default())?;
+            let off = {
+                let _off = Scope::enter_with(None, 4096);
+                block.forward(&x, &mut GdnCache::default())?
+            };
+            assert!(same_bits(&off, &stock)?, "glue {glue}: lane off");
+            let before = counts().calls;
+            let lane = {
+                let _on = Scope::enter_with(Some(ON), 4096);
+                block.forward(&x, &mut GdnCache::default())?
+            };
+            assert!(
+                counts().calls >= before + 3,
+                "glue {glue}: three projections"
+            );
+            let error = relative_rms(&lane, &stock)?;
+            println!("GDN glue {glue}: the lane's block output within {error:.5} rms of stock");
+            assert!(error > 0.0 && error < 0.05, "glue {glue}: {error}");
+        }
+        Ok(())
     }
 
     /// The compiled l2 norm, with and without its scale, equals the stock

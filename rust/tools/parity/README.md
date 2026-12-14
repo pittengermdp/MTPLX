@@ -479,3 +479,39 @@ layer by layer on less memory, slice the pack and run the same steps on the slic
 ```bash
 python rust/tools/parity/slice_pack.py --pack "$P" --layers 4 --out "$O/pack-l4"
 ```
+
+## S-Mode prefill W4A8 (lossy, off by default)
+
+`crates/mtplx-qwen4/src/prefill_w4a8.rs` ports Python's dense prefill W8A8/W4A8
+lane (`mtplx/smode/prefill_w4a8.py`, served by `prefill_w4a8_scope` in
+`mtplx/generation.py`): each row's activations quantized to INT8, an int8 GEMM
+against the pack's own 8-bit codes, and a split-K reduction where the tiles
+alone do not fill the GPU. The three Metal kernels are Python's source byte for
+byte (`src/prefill_w4a8/`). It serves `linear_attn.in_proj_qkv`, `in_proj_z`
+and `out_proj` and `self_attn.o_proj`, on prefill chunks only, from 16 rows to
+511 (Python's dequantize-and-GEMM lane takes 512 and up on an M5). It is on only
+for `MTPLX_SMODE_PREFILL_W4A8_FORCE_NAX=1` on a tensor-unit GPU, for prompts of
+at least `MTPLX_SMODE_PREFILL_W4A8_MIN_PROMPT_LEN` tokens (default 2,048);
+`MTPLX_QWEN4_PREFILL_DQ_GEMM=0` lifts the 512-row ceiling, as it does in Python.
+
+`prefill_w4a8_ref.py` records Python's lane on seeded inputs (an M5, no model)
+into `prefill-w4a8-ref.json`: the kernels' source and header digests, each
+case's launches and the digest of every stage (the served shapes at 16, 22,
+100, 511 and 2,048 rows, 4-bit packs at groups 64 and 32, float16 and float32
+inputs, and NaN and zero rows through both epilogues), and Python's split-K
+choice over 1,456 shapes. The tests require those bits, measure the lane
+against stock `quantized_matmul` (both against a float32 oracle on the CPU),
+and check that with the lane off every projection is the stock call's bits:
+
+```bash
+PYTHONPATH=$PWD "$PY" rust/tools/parity/prefill_w4a8_ref.py
+(cd rust && cargo test -p mtplx-qwen4 prefill_w4a8 -- --nocapture)
+(cd rust && cargo test --release -p mtplx-qwen4 w4a8_timing -- --ignored --nocapture)
+```
+
+Measured on the M5 Max: the lane is within about 0.85% rms of the float32
+oracle where the stock call is within 0.17 to 0.30%; through a GDN block that
+is 3.0% rms of the stock block's output, and 1.35% through an attention layer.
+It is also about ten times slower than the stock call at every served shape,
+100 to 2,048 rows, and Python's own lane, timed the same way, is as slow. The
+model-level KL gate has not been run.

@@ -22,7 +22,7 @@ use crate::glue::{self, Projections};
 use crate::gqa_verify;
 use crate::qsa::{QsaCache, QsaIndexer, Selection, Tier};
 use crate::weights::Weights;
-use crate::{Error, Result};
+use crate::{Error, Result, prefill_w4a8};
 
 /// Rows a KV buffer grows by: mlx-lm's `KVCache.step`.
 pub const KV_STEP: i32 = 256;
@@ -526,7 +526,7 @@ impl Attention {
             out.reshape(&[batch, rows, -1])?
                 .multiply(sigmoid(gate.reshape(&[batch, rows, -1])?)?)?
         };
-        self.o_proj.forward(&out).map_err(Into::into)
+        prefill_w4a8::project(&self.o_proj, &out)
     }
 }
 
@@ -1036,6 +1036,39 @@ pub(crate) mod tests {
             }
             Ok(())
         })
+    }
+
+    /// Inside a scope that is on, S-Mode's prefill W4A8 lane serves a
+    /// prefill-wide forward's `o_proj`, and the layer stays within the lane's
+    /// error of the stock layer; inside a scope that is off, the layer is the
+    /// stock layer bit for bit.
+    #[test]
+    fn prefill_w4a8_serves_o_proj_inside_its_scope() -> Result<()> {
+        use crate::glue::tests::{HIDDEN, same_bits};
+        use crate::prefill_w4a8::tests::{ON, relative_rms};
+        use crate::prefill_w4a8::{Scope, counts};
+        use crate::qsa::tests::bf16_normal;
+        for glue in [false, true] {
+            let layer = quality(glue)?;
+            let rope = Rope::new(10_000_000.0, "default", 64)?.tabled(glue);
+            let x = bf16_normal(&[1, 100, HIDDEN], 610)?;
+            let stock = layer.forward(&x, &rope, &mut KvCache::default())?;
+            let off = {
+                let _off = Scope::enter_with(None, 4096);
+                layer.forward(&x, &rope, &mut KvCache::default())?
+            };
+            assert!(same_bits(&off, &stock)?, "glue {glue}: lane off");
+            let before = counts().calls;
+            let lane = {
+                let _on = Scope::enter_with(Some(ON), 4096);
+                layer.forward(&x, &rope, &mut KvCache::default())?
+            };
+            assert!(counts().calls > before, "glue {glue}: o_proj");
+            let error = relative_rms(&lane, &stock)?;
+            println!("attention glue {glue}: the lane's output within {error:.5} rms of stock");
+            assert!(error > 0.0 && error < 0.05, "glue {glue}: {error}");
+        }
+        Ok(())
     }
 
     /// [`super::row_groups`] keeps a group inside the call's `32 / gqa` row
