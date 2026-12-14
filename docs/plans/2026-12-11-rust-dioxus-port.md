@@ -2398,9 +2398,10 @@ headers (`crates/mtplx-mlx/metal/`), as one `fast::MetalKernel` launch.
     next merge window, on the Quality pack.
   - The port cannot load the Optimized-Speed pack, the one production serves: "missing
     tensor model.layers.0.mlp.switch_mlp.gate_proj.weight". That pack stores the
-    experts' `gate_proj` and `up_proj` as 4-bit lookup tables over Hadamard-rotated
-    inputs (`lut4_weight`, `hadamard_in_signs`, `scales`), a format the port does not
-    read. Every port result so far is on the Optimized-Quality pack.
+    experts' `gate_proj` and `up_proj` in all 40 layers, and `down_proj` in 21, as 4-bit
+    lookup tables over Hadamard-rotated inputs (`lut4_weight`, `hadamard_in_signs`,
+    `scales`), a format the port does not read. Every port result so far is on the
+    Optimized-Quality pack.
 
 ## 5e. Phase 4 design
 
