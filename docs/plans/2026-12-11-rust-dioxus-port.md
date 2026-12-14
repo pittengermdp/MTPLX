@@ -4480,3 +4480,48 @@ numbers keep their meaning. `bank-parity` gains `--first-tail` so its first turn
 tail that merges: at `--first-tail 256` the body of 4,351 rows runs as `[2048, 4351]`. Its
 expected resume positions follow the engine's width, computed from `spans`, not from the grid
 under test. Its default keeps today's prompts and expectations exactly.
+
+**12a's window: MP-M5, 2026-12-14 03:52–04:42, on `1421958a`.** Quality pack, a 41 GiB
+limit for the port. The long ledger cases have bodies of 4,130, 8,223 and 22,576 tokens, whose
+tails of 34, 31 and 48 rows all merge.
+- **Parity, 64 traced tokens a case.**
+  - `stock.env`: Python, today's build (`3b7c095f`) and 12a are identical on 3 of 3, with a
+    top-1 logit gap of 0.0000. The pinned path is unchanged.
+  - `stock.env` + `prefill-merged.env`: Python and 12a are identical on 3 of 3, gap 0.0000.
+  - The same with `qsa-lanes.env`: identical on 3 of 3, gap 0.0000. Here the merged chunks
+    of 2,079 to 2,096 rows went through the sparse prefill lane; this arm differs from the
+    oracle arm by up to 10.1 logits, so the lane did serve.
+  - MTP3 at the merged width matches the port's own one-token run on 3 of 3.
+  - Python's own runs at the two widths diverge at near-tied steps on the 8K and 22.5K cases.
+    Both give the right codes. So the merge changes the computation, and the port reproduces
+    it bit for bit.
+- **`bank-parity`.** One-token decoding, both widths, today's first turn and a 256-row
+  `--first-tail`, plus MTP3 at the merged width and a 256-row tail. Every check passed.
+  - At the merged width with a 256-row tail, the first turn's 4,351-row body runs as
+    `[2048, 4351]`. The next turn resumes at 2,048, the same prompt asked again at 4,351, the
+    two diverging prompts at 2,048 and 0, and the third turn at 4,096 from SSD.
+  - Pinned, the next turn resumes at 4,096 instead.
+- **An SSD bank today's build wrote.** `3b7c095f` served two first turns into a format-2 store,
+  with checkpoints at 2,048, 4,096 and each body. 12a opened it without archiving it.
+  - Merged: the turn with a 4,292-row body (a tail of 196 rows) is asked again and resumes at
+    2,048, not at its body. The other conversation's next turn resumes at 4,096 from SSD.
+  - Pinned: the asked-again turn resumes at 4,292.
+  - In every restore the text equals the cold run's, and the manifest reads 2, then 3.
+- **Time to first token and peak, on the shipped lanes.** Merged against pinned (an explicit
+  `MTPLX_PREFILL_CHUNK_SIZE=2048`), three loads per arm in ABBA order; each figure is the
+  median of each load's fastest of three sends.
+
+  | Prompt | Merged | Pinned | Change |
+  |---|---|---|---|
+  | 4,131 tokens | 0.993 s | 1.042 s | −4.7% |
+  | 8,224 tokens | 2.086 s | 2.134 s | −2.2% |
+  | 22,577 tokens | 5.844 s | 6.113 s | −4.4% |
+  | MLX peak | 37.39 GiB | 37.34 GiB | +0.05 GiB |
+
+  A single pair of loads first showed +1.5% at 22.5K. That was noise between loads: the
+  pinned arm alone ran from 5.94 to 6.20 s.
+
+The merge is exact against Python and faster on MP-M5. What remains before it ships beyond GPUs
+with tensor units is the MP-M2 arm, sent to the m2-tests session (`phase8-12a` in the shared
+notes): the eager parity on both widths, the direct tier at merged widths on 22.5K and on a 64K
+ledger (a 65,560-row body, whose merged chunk is 2,072 rows), and the peak at 64K.
