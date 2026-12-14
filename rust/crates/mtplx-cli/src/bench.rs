@@ -6,7 +6,7 @@ use std::process::ExitCode;
 
 use mtplx_bench::compare::{CompareArgs, compare_envelopes};
 use mtplx_bench::run::{Plan, RunOptions};
-use mtplx_bench::{pyjson, serve};
+use mtplx_bench::{aime_report, aime_run, pyjson, serve};
 
 use crate::client::ServerArgs;
 
@@ -30,6 +30,11 @@ enum BenchAction {
     /// Smoke-check a running server: `GET /health` and `GET /metrics`.
     /// Exits 5 unless /health answers ok.
     Serve(ServeCli),
+    /// Run the AIME 2026 benchmark against a running server from this
+    /// process: the 30 questions one at a time with thinking on, each graded
+    /// on its visible answer. Rows and the summary go to
+    /// `~/.mtplx/benchmarks/aime/<run_id>.jsonl`; Ctrl-C cancels.
+    Aime(AimeCli),
 }
 
 /// `bench run --harness`: Python's `depth-sweep` and `direct-http` load the
@@ -134,6 +139,24 @@ struct ServeCli {
 }
 
 #[derive(clap::Args)]
+struct AimeCli {
+    #[command(flatten)]
+    server: ServerArgs,
+    /// A key for an authenticated server, sent as a bearer token.
+    #[arg(long)]
+    api_key: Option<String>,
+    /// Read the key from this file instead.
+    #[arg(long)]
+    api_key_file: Option<PathBuf>,
+    /// Run the first 5 questions only.
+    #[arg(long)]
+    quick: bool,
+    /// Also print the summary as JSON.
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(clap::Args)]
 struct CompareCli {
     /// Baseline envelope or nightly summary.
     #[arg(long)]
@@ -165,6 +188,7 @@ pub fn run(args: &BenchArgs) -> ExitCode {
         BenchAction::Compare(cli) => compare(cli),
         BenchAction::Run(cli) => bench_run(cli),
         BenchAction::Serve(cli) => bench_serve(cli),
+        BenchAction::Aime(cli) => bench_aime(cli),
     }
 }
 
@@ -174,11 +198,12 @@ fn fail(message: &str) -> ExitCode {
     ExitCode::from(1)
 }
 
-fn api_key(cli: &RunCli) -> Result<Option<String>, String> {
-    if cli.api_key.is_some() {
-        return Ok(cli.api_key.clone());
+/// `--api-key`, else the key in `--api-key-file`.
+fn api_key(key: Option<&String>, file: Option<&PathBuf>) -> Result<Option<String>, String> {
+    if key.is_some() {
+        return Ok(key.cloned());
     }
-    let Some(path) = &cli.api_key_file else {
+    let Some(path) = file else {
         return Ok(None);
     };
     let text =
@@ -188,7 +213,7 @@ fn api_key(cli: &RunCli) -> Result<Option<String>, String> {
 
 fn bench_run(cli: &RunCli) -> ExitCode {
     let _ = (cli.harness, cli.fan.no_fanmax);
-    let api_key = match api_key(cli) {
+    let api_key = match api_key(cli.api_key.as_ref(), cli.api_key_file.as_ref()) {
         Ok(key) => key,
         Err(message) => return fail(&message),
     };
@@ -236,6 +261,39 @@ fn bench_serve(cli: &ServeCli) -> ExitCode {
         }
         Err(message) => fail(&message),
     }
+}
+
+fn bench_aime(cli: &AimeCli) -> ExitCode {
+    let api_key = match api_key(cli.api_key.as_ref(), cli.api_key_file.as_ref()) {
+        Ok(key) => key,
+        Err(message) => {
+            println!("error: {message}");
+            return ExitCode::from(2);
+        }
+    };
+    let runtime = match mtplx_bench::http::runtime() {
+        Ok(runtime) => runtime,
+        Err(message) => return fail(&message),
+    };
+    let request = aime_report::Request {
+        base: cli.server.base(),
+        api_key,
+        quick: cli.quick,
+        json: cli.json,
+        persist_dir: aime_run::default_persist_dir(),
+    };
+    let cancel = async {
+        if tokio::signal::ctrl_c().await.is_err() {
+            std::future::pending::<()>().await;
+        }
+        println!();
+        println!("Cancelling the run...");
+    };
+    let status = runtime.block_on(aime_report::bench_aime(request, cancel, &mut |text| {
+        print!("{text}");
+        let _ = std::io::Write::flush(&mut std::io::stdout());
+    }));
+    ExitCode::from(status)
 }
 
 fn compare(cli: &CompareCli) -> ExitCode {

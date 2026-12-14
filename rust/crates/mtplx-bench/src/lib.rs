@@ -6,6 +6,8 @@
 //! `tests/fixtures/python/`.
 
 pub mod aime;
+pub mod aime_report;
+pub mod aime_run;
 pub mod compare;
 pub mod declared;
 pub mod envelope;
