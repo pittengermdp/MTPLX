@@ -132,6 +132,16 @@ pub(crate) fn round_i64(value: f64) -> i64 {
     value.round_ties_even() as i64
 }
 
+/// Python's `int(value)` for a finite `value`: toward zero. A value past
+/// `i64` saturates, where Python's integer would grow.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "fan rpm values are far inside i64; `as` saturates past it"
+)]
+pub(crate) fn trunc_i64(value: f64) -> i64 {
+    value.trunc() as i64
+}
+
 /// Python's `float(n)` of an integer: the nearest `f64`.
 #[expect(
     clippy::cast_precision_loss,

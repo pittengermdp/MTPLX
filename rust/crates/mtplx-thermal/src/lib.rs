@@ -11,13 +11,17 @@
 //! live-control guard and the subprocess probe runner.
 
 pub mod audit;
+pub mod control;
 pub mod detect;
 pub mod probe;
 pub mod socket;
 pub mod status;
+pub mod verified;
 
 pub use audit::{AuditEntry, FencePredicate};
+pub use control::Profile;
 pub use probe::{FORBID_LIVE_ENV, forbidden_receipt, is_live_binary_command, run_probe};
+pub use verified::{RestoreOptions, VerifyOptions};
 
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};

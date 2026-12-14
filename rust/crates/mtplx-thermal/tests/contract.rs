@@ -27,7 +27,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use mtplx_thermal::{Config, Thermal};
+use mtplx_thermal::{Config, Profile, RestoreOptions, Thermal, VerifyOptions};
 use serde_json::{Map, Value, json};
 
 /// The fixture functions this harness calls. Every other function stops its
@@ -37,19 +37,51 @@ const PORTED: &[&str] = &[
     "thermal_status",
     "fan_summary",
     "soc_temperature_c",
+    "set_thermal_profile",
+    "has_external_fan_lock",
+    "set_thermal_profile_verified",
+    "restore_thermal_profile_verified",
 ];
 
 /// True once every fixture function is ported: then no call may be skipped.
 const EXPECT_COMPLETE: bool = false;
 
+/// A fixture argument in seconds, or Python's default.
+fn seconds(args: &Value, key: &str, default: f64) -> Duration {
+    Duration::from_secs_f64(args[key].as_f64().unwrap_or(default))
+}
+
 /// Calls one fixture function on the Rust port, or `None` when it is not
 /// ported yet.
-fn dispatch(thermal: &Thermal, _sandbox: &Sandbox, name: &str, _args: &Value) -> Option<Value> {
+fn dispatch(thermal: &Thermal, _sandbox: &Sandbox, name: &str, args: &Value) -> Option<Value> {
     let result = match name {
         "detect_thermal_control" => thermal.detect(),
         "thermal_status" => thermal.thermal_status(),
         "fan_summary" => thermal.fan_summary(),
         "soc_temperature_c" => thermal.soc_temperature_c(),
+        "set_thermal_profile" => thermal.set_thermal_profile(
+            Profile::parse(args["profile"].as_str().unwrap_or_default()).expect("known profile"),
+            args["dry_run"].as_bool().unwrap_or(false),
+        ),
+        "has_external_fan_lock" => json!(thermal.has_external_fan_lock()),
+        "set_thermal_profile_verified" => thermal.set_thermal_profile_verified(
+            Profile::parse(args["profile"].as_str().unwrap_or_default()).expect("known profile"),
+            &VerifyOptions {
+                settle: seconds(args, "settle_seconds", 1.0),
+                require_actual_ramp: args["require_actual_ramp"].as_bool().unwrap_or(false),
+                actual_ramp_timeout: seconds(args, "actual_ramp_timeout_s", 20.0),
+                actual_ramp_poll: seconds(args, "actual_ramp_poll_interval_s", 1.0),
+                ..VerifyOptions::default()
+            },
+            None,
+        ),
+        "restore_thermal_profile_verified" => thermal.restore_thermal_profile_verified(
+            &RestoreOptions {
+                settle_timeout: seconds(args, "settle_timeout_s", 12.0),
+                poll: seconds(args, "poll_interval_s", 1.0),
+            },
+            None,
+        ),
         _ => return None,
     };
     Some(result)
