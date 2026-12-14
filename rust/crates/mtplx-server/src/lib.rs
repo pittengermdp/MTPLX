@@ -17,6 +17,7 @@ mod chat_ui;
 pub mod client_controls;
 mod completions;
 mod decode;
+mod gate;
 mod generate;
 mod http;
 mod info;
@@ -41,7 +42,7 @@ use std::time::Instant;
 
 use axum::Router;
 use axum::http::HeaderMap;
-use axum::routing::{get, post};
+use axum::routing::{MethodFilter, get, on, post};
 use mtplx_api::settings::LiveSettings;
 use mtplx_engine::{BankOptions, EngineConfig, EngineHandle, Priority, SamplingParams};
 use mtplx_pack::ChatEncoder;
@@ -74,6 +75,9 @@ pub struct AppState {
     settings: Mutex<LiveSettings>,
     /// What the session admin routes read: no bank until one is set.
     admin: RwLock<Arc<dyn SessionAdmin>>,
+    /// The gate every request passes: the origin policy, the API key and
+    /// the rate limiter, and the browser sign-in's tickets.
+    gate: RwLock<Arc<gate::Gate>>,
     /// Whether the engine keeps a session bank.
     banked: bool,
     sessions: Mutex<banking::Sessions>,
@@ -176,6 +180,7 @@ impl AppState {
             telemetry: info::Telemetry::new(pack),
             settings: Mutex::new(LiveSettings::default()),
             admin: RwLock::new(Arc::new(NoSessionBank)),
+            gate: RwLock::new(Arc::new(gate::Gate::new(SecurityConfig::default()))),
             banked,
             sessions: Mutex::new(banking::Sessions::default()),
             controls_env: client_controls::ControlsEnv::from_env(),
@@ -188,6 +193,21 @@ impl AppState {
     /// answers of a server without one.
     pub fn set_session_admin(&self, admin: Arc<dyn SessionAdmin>) {
         *self.admin.write().unwrap_or_else(PoisonError::into_inner) = admin;
+    }
+
+    /// The security policy the gate enforces, swapped the way
+    /// [`Self::set_session_admin`] swaps the session admin: a deployment
+    /// sets its API key, rate limit and CORS origins once at startup, and
+    /// tests swap it per case. The rate limiter and the ticket store are
+    /// new with the policy.
+    pub fn set_security(&self, config: SecurityConfig) {
+        *self.gate.write().unwrap_or_else(PoisonError::into_inner) =
+            Arc::new(gate::Gate::new(config));
+    }
+
+    /// The gate, taken out of the lock so an answer can wait.
+    pub(crate) fn gate(&self) -> Arc<gate::Gate> {
+        Arc::clone(&self.gate.read().unwrap_or_else(PoisonError::into_inner))
     }
 
     /// The session admin, taken out of the lock so an answer can wait.
@@ -296,6 +316,14 @@ pub fn router(state: Arc<AppState>) -> Router {
             "/mtplx/settings",
             get(info::settings_get).post(info::settings_post),
         )
+        .route(
+            security::BROWSER_AUTH_PATH,
+            on(MethodFilter::GET, gate::browser_auth_get).post(gate::browser_auth_post),
+        )
+        .route(
+            security::BROWSER_AUTH_TICKET_PATH,
+            post(gate::browser_auth_ticket),
+        )
         .route("/admin/sessions", get(info::admin_sessions))
         .route(
             "/admin/sessions/{session_id}/clear",
@@ -313,10 +341,24 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/v1/rerank", post(retrieval::rerank))
         .fallback(http::not_found)
         .method_not_allowed_fallback(http::method_not_allowed)
+        // The last layer runs first: the origin policy is outermost, so a
+        // foreign origin is refused before it spends a key check or a
+        // rate-limit slot, and a preflight is answered before the key gate
+        // would 401 it. Both wrap the fallbacks too.
+        .layer(axum::middleware::from_fn_with_state(
+            Arc::clone(&state),
+            gate::auth_rate_limit,
+        ))
+        .layer(axum::middleware::from_fn_with_state(
+            Arc::clone(&state),
+            gate::origin_policy,
+        ))
         .with_state(state)
 }
 
-/// Serve on `listener` until `shutdown` resolves.
+/// Serve on `listener` until `shutdown` resolves. Every request carries
+/// the peer's address as a `ConnectInfo` extension, the rate limiter's
+/// bucket.
 ///
 /// # Errors
 ///
@@ -326,9 +368,12 @@ pub async fn serve(
     state: Arc<AppState>,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> Result<(), Error> {
-    axum::serve(listener, router(state))
-        .with_graceful_shutdown(shutdown)
-        .await?;
+    axum::serve(
+        listener,
+        router(state).into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .with_graceful_shutdown(shutdown)
+    .await?;
     Ok(())
 }
 

@@ -2957,11 +2957,20 @@ Quality pack's tokenizer (`MTPLX_PARITY_PACK` names another pack).
   - `support_level` stays `rust_port`.
 
   The contract test checks every key's type and the key order against the recorded Python answers.
-  Authentication (`Bearer`/`X-API-Key`, the non-localhost rule) is not wired yet: the server binds 127.0.0.1
-  and has no key, so `api_key_required` is false. Its building blocks are in `security.rs` (phase 7):
-  the key a request carries, a constant-time compare, the rate limiter, one-use browser sign-in
-  tickets, the sign-in cookie and ports of `http.cookies`' quote and unquote, each tested against
-  vectors measured with Python's own functions.
+  The request gate (`gate.rs`, phase 7) is Python's two middlewares, outermost first:
+  - the origin policy: no `Origin` passes, the request's own origin passes with nothing added, an
+    allowlisted origin gets the CORS headers and a merged `Vary` but never the same-origin-only
+    paths, every other origin is refused 403, and a preflight is answered before the key check;
+  - the API key (`Bearer`, `X-API-Key` or the sign-in cookie) on every path but the dashboard bundle
+    and `/mtplx/browser-auth`, then the 60-second sliding-window rate limit, keyed by the key's digest
+    or the peer address.
+
+  `/mtplx/browser-auth` (GET with the key or a one-use ticket, POST with the key in the body) sets the
+  `HttpOnly` cookie, and `/mtplx/browser-auth/ticket` mints the ticket URL. Every 401 carries
+  `WWW-Authenticate: Bearer realm="mtplx"`, and every 401 and 403 carries `X-MTPLX-Server: 1`. Its
+  building blocks are in `security.rs`, each tested against vectors measured with Python's own
+  functions. The policy is set with `AppState::set_security`, but `mtplx-rs serve` has no key, rate-limit
+  or CORS flags yet, so the server still runs keyless on 127.0.0.1 and `api_key_required` stays false.
 - **Client controls** (`client_controls.rs`, built after phase 6): requests are gated as Python's
   `_client_controls_allowed` and `_client_thinking_controls_allowed` gate them. The client hint
   comes from `X-MTPLX-Client`, `X-Client-Name`, `metadata.client` or `metadata.client_label`, then the
@@ -2997,7 +3006,8 @@ Quality pack's tokenizer (`MTPLX_PARITY_PACK` names another pack).
 - the thinking-budget guard, whose state machine and budget resolution are ported but not wired (see §5f);
 - retrieval models;
 - fan control;
-- browser-auth cookies and the rate limiter, whose building blocks are in `security.rs` but not wired;
+- the API-key, rate-limit and CORS flags of `mtplx-rs serve`, and the auth fields of `/health` and the settings:
+  the gate is wired (`gate.rs`), but nothing sets a key yet;
 - the Swift app's Forge, benchmark, Hermes and client-integration surfaces.
 
 Each answers a clear error or is absent, and is listed with the phase it belongs to.

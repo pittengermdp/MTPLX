@@ -3122,6 +3122,7 @@ dependencies = [
  "base64 0.22.1",
  "criterion",
  "dhat",
+ "form_urlencoded",
  "getrandom 0.3.4",
  "mlx-sys",
  "mtplx-api",
