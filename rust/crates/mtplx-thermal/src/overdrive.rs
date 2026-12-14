@@ -20,7 +20,7 @@
 use std::fmt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::thread::{self, JoinHandle, ThreadId};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -2510,6 +2510,45 @@ fn poll_loop(governor: &Weak<OverdriveGovernor>, control: &PollControl, interval
     }
     control.lock().done = true;
     control.wake.notify_all();
+}
+
+/// The process-wide `off` governor behind [`passive_health_payload`].
+static PASSIVE_GOVERNOR: OnceLock<Arc<OverdriveGovernor>> = OnceLock::new();
+
+/// Python's `passive_health_payload`: the `/health` `overdrive` object with
+/// no governor running, from one process-wide `off` governor, with `mode`
+/// standing in for its own when it is not `off`.
+///
+/// Python's docstring promises no side effects, but its passive governor's
+/// default `PowerModeController` recovers an orphaned `pmset` journal when
+/// built. This one keeps the promise: its controller does not recover. The
+/// server's own governor, built at startup, still does.
+#[must_use]
+pub fn passive_health_payload(thermal: &Arc<Thermal>, mode: OverdriveMode) -> Value {
+    let governor = PASSIVE_GOVERNOR.get_or_init(|| {
+        let power_mode = PowerModeController::new(
+            Arc::new(thermal.config().clone()),
+            PowerModeOptions {
+                recover_on_init: false,
+                ..PowerModeOptions::default()
+            },
+        );
+        Arc::new(OverdriveGovernor::new(
+            OverdriveMode::Off,
+            Arc::clone(thermal),
+            GovernorOptions {
+                power_mode: Some(Arc::new(power_mode)),
+                ..GovernorOptions::default()
+            },
+        ))
+    });
+    let mut payload = governor.health_payload(true);
+    if mode != OverdriveMode::Off
+        && let Value::Object(map) = &mut payload
+    {
+        map.insert("mode".to_owned(), json!(mode.as_str()));
+    }
+    payload
 }
 
 /// The readers Python builds when none is injected.

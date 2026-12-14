@@ -631,6 +631,7 @@ pub(crate) async fn health(State(state): State<Arc<AppState>>) -> Json<Value> {
         "thermal_pressure".into(),
         json!({"level": "unknown", "available": false}),
     );
+    body.insert("overdrive".into(), fans.overdrive_health());
     body.insert(
         "uptime_seconds".into(),
         json!(state.started.elapsed().as_secs_f64()),

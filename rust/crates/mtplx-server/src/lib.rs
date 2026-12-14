@@ -322,12 +322,20 @@ pub async fn serve(
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> Result<(), Error> {
     let fans = state.fans();
+    // Python's lifespan: the Overdrive governor starts before the first
+    // request and stops after the last, giving back what it changed.
+    let starting = Arc::clone(&fans);
+    let _ = tokio::task::spawn_blocking(move || starting.start_overdrive()).await;
     let served = axum::serve(listener, router(state))
         .with_graceful_shutdown(shutdown)
         .await;
     // Stop the smart fan worker so no boost starts after the last request;
     // the exit cleanups give boosted fans back.
-    let _ = tokio::task::spawn_blocking(move || fans.shutdown_smart()).await;
+    let _ = tokio::task::spawn_blocking(move || {
+        fans.stop_overdrive("server_shutdown");
+        fans.shutdown_smart();
+    })
+    .await;
     served?;
     Ok(())
 }

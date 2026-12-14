@@ -5,10 +5,17 @@
 //!
 //! The switches themselves are [`FanModes::change`]: `max` and `default`
 //! detach the smart controller and prove the change, `smart` hands the fans
-//! to the [`SmartFanController`], and `overdrive` needs the Overdrive
-//! governor, which is not ported. Every generation request holds a smart
-//! lease from its arrival until its response body is sent, and the
-//! controller boosts the fans while leases are held.
+//! to the [`SmartFanController`], and `overdrive` starts a new Overdrive
+//! governor in `max`, which then holds the fans. Every generation request
+//! holds a smart lease from its arrival until its response body is sent,
+//! and the controller boosts the fans while leases are held.
+//!
+//! The server has a governor once it serves, as Python's `ServerState`
+//! does: in the mode `MTPLX_OVERDRIVE_MODE` names, or `max` for the
+//! `overdrive` fan mode, else `off`. [`Fans::start_overdrive`] builds and
+//! starts it as the server starts serving (building one recovers an
+//! orphaned `pmset` journal, so no state built only for a test does), and
+//! the server stops it as it stops.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
@@ -22,8 +29,9 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use mtplx_api::ApiError;
 use mtplx_thermal::{
-    ActivityProbe, Config, FanModeChange, FanModes, SmartFanController, SmartFanOptions,
-    SmartLease, Thermal, py_float,
+    ActivityProbe, Config, FanModeChange, FanModes, GovernorFactory, GovernorOptions,
+    OverdriveGovernor, OverdriveMode, SmartFanController, SmartFanOptions, SmartLease, Thermal,
+    py_float, resolve_overdrive_mode,
 };
 pub use mtplx_thermal::{FanMode, OVERDRIVE_UNAVAILABLE, smart_boost_active};
 use serde_json::{Map, Value, json};
@@ -181,11 +189,33 @@ fn lease_id(prefix: &str) -> String {
     )
 }
 
+/// The governors the server builds, at startup and for each `overdrive`
+/// switch: Python's `OverdriveGovernor(mode=..., pin_max_fans=...,
+/// manage_battery_powermode=True, log=LOGGER.info)`, over the default
+/// readers.
+fn governor_factory(thermal: &Arc<Thermal>) -> GovernorFactory {
+    let thermal = Arc::clone(thermal);
+    Arc::new(move |mode: OverdriveMode, pin_max_fans: bool| {
+        Arc::new(OverdriveGovernor::new(
+            mode,
+            Arc::clone(&thermal),
+            GovernorOptions {
+                log: Some(Arc::new(|line: &str| tracing::info!("{line}"))),
+                manage_battery_powermode: true,
+                pin_max_fans,
+                ..GovernorOptions::default()
+            },
+        ))
+    })
+}
+
 /// The fan state the routes share: the fan modes and smart controller, the
 /// launcher's Max receipt, the engine activity the controller reads, and the
 /// latest fan poll.
 pub struct Fans {
     modes: Arc<FanModes>,
+    overdrive_mode: OverdriveMode,
+    make_governor: GovernorFactory,
     launch: LaunchReceipt,
     activity: Arc<Activity>,
     samples: watch::Sender<Option<Value>>,
@@ -229,8 +259,16 @@ impl Fans {
                 ..SmartFanOptions::default()
             },
         );
+        // Python's ServerState: no --overdrive flag reaches the Rust server, so
+        // the environment and the fan mode decide, never strictly.
+        let overdrive_mode =
+            resolve_overdrive_mode(None, &|key| lookup(key), false, Some(mode.as_str()))
+                .unwrap_or(OverdriveMode::Off);
+        let make_governor = governor_factory(&thermal);
         Self {
             modes: Arc::new(FanModes::new(thermal, smart, mode)),
+            overdrive_mode,
+            make_governor,
             launch,
             activity,
             samples: watch::Sender::new(None),
@@ -275,6 +313,30 @@ impl Fans {
     /// lifecycle's exit cleanup gives boosted fans back).
     pub fn shutdown_smart(&self) {
         self.modes.smart().shutdown();
+    }
+
+    /// Build and start the Overdrive governor (Python's `ServerState` and
+    /// lifespan startup), pinning max fans when the fan mode does. It may
+    /// command the fans and `pmset`, so call it off the async runtime.
+    pub fn start_overdrive(&self) {
+        if self.modes.overdrive().is_none() {
+            let governor = (self.make_governor)(self.overdrive_mode, self.modes.mode().pins());
+            self.modes
+                .install_overdrive(governor, Arc::clone(&self.make_governor));
+        }
+        self.modes.start_overdrive();
+    }
+
+    /// Stop the Overdrive governor with `reason` (`server_shutdown` at the
+    /// lifespan's end); it gives back what it changed.
+    pub fn stop_overdrive(&self, reason: &str) {
+        self.modes.stop_overdrive(reason);
+    }
+
+    /// The health report's `overdrive` object.
+    #[must_use]
+    pub fn overdrive_health(&self) -> Value {
+        self.modes.overdrive_health()
     }
 
     /// The latest fan poll, `{"thermal": summary, "when_s": seconds}`, or

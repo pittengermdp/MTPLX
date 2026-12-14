@@ -43,7 +43,8 @@ pub use gpu::{GpuPState, GpuPStateTable};
 pub use lifecycle::{MaxLifecycle, SidecarSpawner, run_exit_cleanups};
 pub use max_session::{MaxSession, MaxSessionOptions};
 pub use modes::{
-    FanMode, FanModeChange, FanModes, OVERDRIVE_UNAVAILABLE, SmartLease, smart_boost_active,
+    FanMode, FanModeChange, FanModes, GovernorFactory, OVERDRIVE_UNAVAILABLE, SmartLease,
+    smart_boost_active,
 };
 pub use overdrive::{
     FanTarget, GovernorOptions, GpuSampler, OverdriveGovernor, OverdriveMode,
