@@ -148,7 +148,10 @@ impl GpuArchitecture {
     /// MLX's `get_qmv_batch_limit(K, N)` on a tensor-unit GPU (generation
     /// 17 or later): the first row count of a transposed `quantized_matmul`
     /// that runs `qmm`. `None` on an older generation, where the lane does
-    /// not act.
+    /// not act: generations 15 and 16 (M3, M4) also switch wide shapes at 13
+    /// rows, but nobody has timed the pad there, and generations 13 and 14
+    /// (M1, M2) already run `qmm` from 6 rows on wide shapes (12 on a
+    /// two-die Ultra).
     #[must_use]
     pub fn qmm_from_rows(self, k: i32, n: i32) -> Option<i32> {
         if self.generation < 17 {
