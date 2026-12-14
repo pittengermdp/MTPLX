@@ -1,10 +1,11 @@
-//! The live-control guard and the subprocess probe runner: Python's
-//! `_is_thermalforge_or_sudo_command`, `_forbidden_receipt` and `_run_probe`.
+//! The live-control guard and the subprocess runners: Python's
+//! `_is_thermalforge_or_sudo_command`, `_forbidden_receipt`, `_run_probe` and
+//! `_run_streaming`.
 //!
-//! [`run_probe`] never reads the process environment: the guard comes from
-//! [`Config::forbid_live`] and program lookup from [`Config::which`], so a
-//! test's search path decides which program runs. The command recorded in a
-//! result stays exactly what the caller passed.
+//! [`run_probe`] and [`run_streaming`] never read the process environment:
+//! the guard comes from [`Config::forbid_live`] and program lookup from
+//! [`Config::which`], so a test's search path decides which program runs.
+//! The command recorded in a result stays exactly what the caller passed.
 
 use std::io::{ErrorKind, Read};
 use std::os::unix::process::ExitStatusExt as _;
@@ -15,7 +16,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Map, Number, Value};
 
-use crate::Config;
+use crate::{Config, py_str_repr};
 
 /// The environment guard that refuses live fan control, as Python's
 /// `THERMALFORGE_FORBID_LIVE_ENV`.
@@ -71,23 +72,59 @@ pub fn forbidden_receipt(fields: Map<String, Value>) -> Value {
     Value::Object(receipt)
 }
 
-/// Python's `_run_probe` with the live-control guard first: nothing spawns
-/// when the guard refuses, and every result keeps the command as the caller
-/// passed it.
-#[must_use]
-pub fn run_probe(config: &Config, command: &[String], timeout: Duration) -> Value {
-    if config.forbid_live && is_live_binary_command(command) {
-        return forbidden_receipt(forbidden_fields(
-            command,
-            &format!("blocked by {FORBID_LIVE_ENV}"),
-        ));
+/// How a command run through [`run_command`] ended.
+pub(crate) enum Ran {
+    /// The child exited: its exit code (minus the signal number when a signal
+    /// ended it) and, when its output was captured, both streams.
+    Exited {
+        returncode: i64,
+        stdout: Vec<u8>,
+        stderr: Vec<u8>,
+    },
+    /// What Python's `subprocess.run` would have raised: the exception's type
+    /// name and its `str()`.
+    Raised { kind: &'static str, text: String },
+}
+
+impl Ran {
+    /// Whether this is Python's `TimeoutExpired`.
+    pub(crate) fn timed_out(&self) -> bool {
+        matches!(self, Self::Raised { kind, .. } if *kind == TIMEOUT_EXPIRED)
     }
+}
+
+/// The type name of Python's timeout exception.
+const TIMEOUT_EXPIRED: &str = "TimeoutExpired";
+
+/// What a run does with the child's standard streams.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Streams {
+    /// Stdin from `/dev/null`, stdout and stderr read back (`run_probe`).
+    Captured,
+    /// Stdin shared with this process, stdout and stderr read back (Python's
+    /// `subprocess.run(..., stdout=PIPE, stderr=PIPE)`).
+    CapturedSharedStdin,
+    /// All three shared with this process, so a password prompt or download
+    /// progress reaches the terminal (`_run_streaming`).
+    Inherited,
+}
+
+/// Run `command` the way Python's `subprocess.run` does: a bare program name
+/// found through [`Config::which`], `cwd` as the working directory, and the
+/// child killed once `timeout` passes. Nothing here checks the live-control
+/// guard; callers do.
+pub(crate) fn run_command(
+    config: &Config,
+    command: &[String],
+    timeout: Option<Duration>,
+    cwd: Option<&Path>,
+    streams: Streams,
+) -> Ran {
     let Some(program_arg) = command.first() else {
-        return failed_receipt(
-            &[],
-            Value::Null,
-            "IndexError: list index out of range".to_string(),
-        );
+        return Ran::Raised {
+            kind: "IndexError",
+            text: "list index out of range".to_string(),
+        };
     };
     let program = if program_arg.contains('/') {
         Path::new(program_arg).to_path_buf()
@@ -95,38 +132,72 @@ pub fn run_probe(config: &Config, command: &[String], timeout: Duration) -> Valu
         match config.which(program_arg) {
             Some(path) => path,
             None => {
-                return failed_receipt(
-                    command,
-                    Value::Null,
-                    format!(
-                        "FileNotFoundError: [Errno 2] No such file or directory: '{program_arg}'"
-                    ),
-                );
+                return Ran::Raised {
+                    kind: "FileNotFoundError",
+                    text: format!("[Errno 2] No such file or directory: '{program_arg}'"),
+                };
             }
         }
     };
-    spawn_probe(command, &program, timeout)
+    if let Some(dir) = cwd
+        && !dir.is_dir()
+    {
+        // Python reports the directory it could not change into.
+        return Ran::Raised {
+            kind: "FileNotFoundError",
+            text: format!(
+                "[Errno 2] No such file or directory: {}",
+                py_str_repr(&dir.to_string_lossy())
+            ),
+        };
+    }
+    spawn_and_wait(command, &program, timeout, cwd, streams)
 }
 
-/// Spawn `program` with `command[1..]` as arguments, read both pipes on their
-/// own thread and poll [`Child::try_wait`] every 10 ms until the child exits
-/// or `timeout` passes.
-fn spawn_probe(command: &[String], program: &Path, timeout: Duration) -> Value {
-    let mut child = match Command::new(program)
-        .args(command[1..].iter())
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-    {
+/// Spawn `program` with `command[1..]` as arguments, read captured pipes on
+/// their own threads and poll [`Child::try_wait`] every 10 ms until the child
+/// exits or `timeout` passes.
+fn spawn_and_wait(
+    command: &[String],
+    program: &Path,
+    timeout: Option<Duration>,
+    cwd: Option<&Path>,
+    streams: Streams,
+) -> Ran {
+    let mut builder = Command::new(program);
+    builder.args(command[1..].iter());
+    if let Some(dir) = cwd {
+        builder.current_dir(dir);
+    }
+    match streams {
+        Streams::Captured => {
+            builder
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+        }
+        Streams::CapturedSharedStdin => {
+            builder
+                .stdin(Stdio::inherit())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+        }
+        Streams::Inherited => {
+            builder
+                .stdin(Stdio::inherit())
+                .stdout(Stdio::inherit())
+                .stderr(Stdio::inherit());
+        }
+    }
+    let mut child = match builder.spawn() {
         Ok(child) => child,
-        Err(error) => return spawn_error_receipt(command, program, &error),
+        Err(error) => return spawn_error(program, &error),
     };
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
     let out_handle = thread::spawn(move || read_pipe(stdout));
     let err_handle = thread::spawn(move || read_pipe(stderr));
-    let deadline = Instant::now() + timeout;
+    let deadline = timeout.map(|timeout| Instant::now() + timeout);
     let Some(status) = wait_with_timeout(&mut child, deadline) else {
         // Python's `subprocess.run` kills and waits, and never drains the
         // pipes after a timeout: a grandchild may hold them open. The reader
@@ -134,24 +205,104 @@ fn spawn_probe(command: &[String], program: &Path, timeout: Duration) -> Value {
         let _ = child.kill();
         let _ = child.wait();
         drop((out_handle, err_handle));
-        return failed_receipt(
-            command,
-            Value::Null,
-            format!(
-                "TimeoutExpired: Command '{}' timed out after {:?} seconds",
+        return Ran::Raised {
+            kind: TIMEOUT_EXPIRED,
+            text: format!(
+                "Command '{}' timed out after {:?} seconds",
                 python_list_repr(command),
-                timeout.as_secs_f64()
+                timeout.unwrap_or_default().as_secs_f64()
             ),
-        );
+        };
     };
-    let out = out_handle.join().unwrap_or_default();
-    let err = err_handle.join().unwrap_or_default();
-    exit_receipt(command, status, &out, &err)
+    let stdout = out_handle.join().unwrap_or_default();
+    let stderr = err_handle.join().unwrap_or_default();
+    let returncode = status
+        .code()
+        .unwrap_or_else(|| status.signal().map_or(0, |signal| -signal));
+    Ran::Exited {
+        returncode: i64::from(returncode),
+        stdout,
+        stderr,
+    }
+}
+
+/// Python's `_run_probe` with the live-control guard first: nothing spawns
+/// when the guard refuses, and every result keeps the command as the caller
+/// passed it.
+#[must_use]
+pub fn run_probe(config: &Config, command: &[String], timeout: Duration) -> Value {
+    run_probe_in(config, command, timeout, None)
+}
+
+/// [`run_probe`] with a working directory (which Python's `_run_probe`
+/// cannot take; see [`crate::install`]).
+pub(crate) fn run_probe_in(
+    config: &Config,
+    command: &[String],
+    timeout: Duration,
+    cwd: Option<&Path>,
+) -> Value {
+    if config.forbid_live && is_live_binary_command(command) {
+        return forbidden_receipt(forbidden_fields(
+            command,
+            &format!("blocked by {FORBID_LIVE_ENV}"),
+        ));
+    }
+    match run_command(config, command, Some(timeout), cwd, Streams::Captured) {
+        Ran::Exited {
+            returncode,
+            stdout,
+            stderr,
+        } => exit_receipt(command, returncode, &stdout, &stderr),
+        Ran::Raised { kind, text } => {
+            failed_receipt(command, Value::Null, format!("{kind}: {text}"))
+        }
+    }
+}
+
+/// Python's `_run_streaming`: run `command` with this process's terminal as
+/// its stdin, stdout and stderr, so `git`, `brew` and `sudo` can show
+/// progress and ask for a password. The answer is `command`, `returncode`
+/// and `ok`, or a null `returncode` and the exception's text as `error`; the
+/// live-control guard refuses `sudo` and `thermalforge` first.
+#[must_use]
+pub fn run_streaming(
+    config: &Config,
+    command: &[String],
+    timeout: Option<Duration>,
+    cwd: Option<&Path>,
+) -> Value {
+    if config.forbid_live && is_live_binary_command(command) {
+        return forbidden_receipt(Map::from_iter([
+            ("command".to_string(), command_value(command)),
+            ("returncode".to_string(), Value::Null),
+        ]));
+    }
+    match run_command(config, command, timeout, cwd, Streams::Inherited) {
+        Ran::Exited { returncode, .. } => Value::Object(Map::from_iter([
+            ("command".to_string(), command_value(command)),
+            (
+                "returncode".to_string(),
+                Value::Number(Number::from(returncode)),
+            ),
+            ("ok".to_string(), Value::Bool(returncode == 0)),
+        ])),
+        Ran::Raised { text, .. } => Value::Object(Map::from_iter([
+            ("command".to_string(), command_value(command)),
+            ("returncode".to_string(), Value::Null),
+            ("ok".to_string(), Value::Bool(false)),
+            ("error".to_string(), Value::String(text)),
+        ])),
+    }
 }
 
 /// Poll [`Child::try_wait`] every 10 ms until the child exits or `deadline`
-/// passes; `None` means the timeout came first.
-fn wait_with_timeout(child: &mut Child, deadline: Instant) -> Option<ExitStatus> {
+/// passes; `None` means the timeout came first. No deadline waits as long
+/// as the child runs.
+fn wait_with_timeout(child: &mut Child, deadline: Option<Instant>) -> Option<ExitStatus> {
+    let Some(deadline) = deadline else {
+        return child.wait().ok();
+    };
     loop {
         match child.try_wait() {
             Ok(Some(status)) => return Some(status),
@@ -197,28 +348,61 @@ fn forbidden_fields(command: &[String], stderr: &str) -> Map<String, Value> {
     ])
 }
 
-/// The spawn failure Python's `subprocess.run` would have raised.
-fn spawn_error_receipt(command: &[String], program: &Path, error: &std::io::Error) -> Value {
-    let stderr = match error.kind() {
-        ErrorKind::NotFound => format!(
-            "FileNotFoundError: [Errno 2] No such file or directory: '{}'",
-            program.display()
-        ),
-        ErrorKind::PermissionDenied => format!(
-            "PermissionError: [Errno 13] Permission denied: '{}'",
-            program.display()
-        ),
-        _ => format!("OSError: {error}"),
+/// The name of the `OSError` subclass Python raises for `error`'s errno.
+pub(crate) fn os_error_kind(error: &std::io::Error) -> &'static str {
+    match error.raw_os_error() {
+        Some(libc::ENOENT) => "FileNotFoundError",
+        Some(libc::EACCES | libc::EPERM) => "PermissionError",
+        Some(libc::EEXIST) => "FileExistsError",
+        Some(libc::EISDIR) => "IsADirectoryError",
+        Some(libc::ENOTDIR) => "NotADirectoryError",
+        _ => "OSError",
+    }
+}
+
+/// Python's `str()` of the `OSError` for `error`: `[Errno N] <strerror>`,
+/// then `: '<path>'` when the failing call named a path.
+pub(crate) fn os_error_text(error: &std::io::Error, path: Option<&Path>) -> String {
+    let Some(code) = error.raw_os_error() else {
+        return error.to_string();
     };
-    failed_receipt(command, Value::Null, stderr)
+    let full = error.to_string();
+    let strerror = full
+        .strip_suffix(&format!(" (os error {code})"))
+        .unwrap_or(&full);
+    match path {
+        Some(path) => format!(
+            "[Errno {code}] {strerror}: {}",
+            py_str_repr(&path.to_string_lossy())
+        ),
+        None => format!("[Errno {code}] {strerror}"),
+    }
+}
+
+/// The spawn failure Python's `subprocess.run` would have raised.
+fn spawn_error(program: &Path, error: &std::io::Error) -> Ran {
+    match error.kind() {
+        ErrorKind::NotFound => Ran::Raised {
+            kind: "FileNotFoundError",
+            text: format!(
+                "[Errno 2] No such file or directory: '{}'",
+                program.display()
+            ),
+        },
+        ErrorKind::PermissionDenied => Ran::Raised {
+            kind: "PermissionError",
+            text: format!("[Errno 13] Permission denied: '{}'", program.display()),
+        },
+        _ => Ran::Raised {
+            kind: "OSError",
+            text: error.to_string(),
+        },
+    }
 }
 
 /// A result for a child that exited: its exit code, or minus the signal
 /// number when a signal ended it, with trimmed output.
-fn exit_receipt(command: &[String], status: ExitStatus, out: &[u8], err: &[u8]) -> Value {
-    let returncode = status
-        .code()
-        .unwrap_or_else(|| status.signal().map_or(0, |signal| -signal));
+fn exit_receipt(command: &[String], returncode: i64, out: &[u8], err: &[u8]) -> Value {
     Value::Object(Map::from_iter([
         ("command".to_string(), command_value(command)),
         (
@@ -247,25 +431,10 @@ fn command_value(command: &[String]) -> Value {
     )
 }
 
-/// Python's `repr` of a list of strings: items in single quotes, a backslash
-/// or a single quote inside an item escaped with a backslash, joined by `, `,
-/// in square brackets.
-fn python_list_repr(items: &[String]) -> String {
-    let quoted: Vec<String> = items
-        .iter()
-        .map(|item| {
-            let mut quoted = String::with_capacity(item.len() + 2);
-            quoted.push('\'');
-            for ch in item.chars() {
-                if ch == '\\' || ch == '\'' {
-                    quoted.push('\\');
-                }
-                quoted.push(ch);
-            }
-            quoted.push('\'');
-            quoted
-        })
-        .collect();
+/// Python's `repr` of a list of strings: each item as Python's `repr`
+/// writes it, joined by `, `, in square brackets.
+pub(crate) fn python_list_repr(items: &[String]) -> String {
+    let quoted: Vec<String> = items.iter().map(|item| py_str_repr(item)).collect();
     format!("[{}]", quoted.join(", "))
 }
 
@@ -468,6 +637,86 @@ mod tests {
             result["stderr"],
             json!(format!("blocked by {FORBID_LIVE_ENV}"))
         );
+        assert!(!marker.exists(), "the guard must not spawn anything");
+    }
+
+    #[test]
+    fn streaming_reports_the_exit_and_runs_in_the_working_directory() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = dir.path().join("work");
+        std::fs::create_dir(&work).expect("work dir");
+        let script = write_script(dir.path(), "tool", "pwd -P > where\nexit 4\n");
+        let config = config_from(&[("HOME", dir.path().to_str().expect("utf-8"))]);
+        let command = vec![script.clone()];
+        let result = super::run_streaming(&config, &command, None, Some(&work));
+        assert_eq!(
+            result,
+            json!({"command": [script], "returncode": 4, "ok": false})
+        );
+        let written = std::fs::read_to_string(work.join("where")).expect("where");
+        assert_eq!(
+            std::path::Path::new(written.trim()),
+            std::fs::canonicalize(&work).expect("canonical")
+        );
+    }
+
+    #[test]
+    fn streaming_failures_carry_the_exception_text() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let script = write_script(dir.path(), "sleepy", "sleep 5\n");
+        let config = config_from(&[
+            ("HOME", dir.path().to_str().expect("utf-8")),
+            ("PATH", dir.path().to_str().expect("utf-8")),
+        ]);
+        let result = super::run_streaming(
+            &config,
+            &[script.clone(), "it's".to_string()],
+            Some(Duration::from_millis(200)),
+            None,
+        );
+        assert_eq!(
+            result["error"],
+            json!(format!(
+                "Command '['{script}', \"it's\"]' timed out after 0.2 seconds"
+            ))
+        );
+        assert_eq!(result["returncode"], Value::Null);
+        let missing = super::run_streaming(&config, &["no-such-tool".to_string()], None, None);
+        assert_eq!(
+            missing,
+            json!({
+                "command": ["no-such-tool"],
+                "returncode": null,
+                "ok": false,
+                "error": "[Errno 2] No such file or directory: 'no-such-tool'",
+            })
+        );
+        let nowhere = dir.path().join("nowhere");
+        let no_dir = super::run_streaming(&config, &[script], None, Some(&nowhere));
+        assert_eq!(
+            no_dir["error"],
+            json!(format!(
+                "[Errno 2] No such file or directory: '{}'",
+                nowhere.display()
+            ))
+        );
+    }
+
+    #[test]
+    fn streaming_guard_refuses_sudo_without_spawning() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let marker = dir.path().join("was-run");
+        write_script(dir.path(), "sudo", &format!("touch {}\n", marker.display()));
+        let config = config_from(&[
+            ("HOME", dir.path().to_str().expect("utf-8")),
+            ("PATH", dir.path().to_str().expect("utf-8")),
+            ("MTPLX_NO_LIVE_THERMALFORGE", "1"),
+        ]);
+        let command = vec!["sudo".to_string(), "rm".to_string()];
+        let result = super::run_streaming(&config, &command, None, None);
+        assert_eq!(result["forbidden"], json!(true));
+        assert_eq!(result["command"], json!(["sudo", "rm"]));
+        assert_eq!(result["returncode"], Value::Null);
         assert!(!marker.exists(), "the guard must not spawn anything");
     }
 
