@@ -4910,6 +4910,27 @@ s2049 at a start of 32,768 and s2560 at 65,536, in bf16 and fp16, from Python's
 four (`64e1ba96` on `feat/rust-port-qsa-direct-merged-cases`, not yet merged). The MP-M2 arm
 still decides the default there, since it runs the whole engine end to end.
 
+**12a's MP-M2 arm: passed (pause 2f, 2026-12-14 08:16–08:42, on `1421958a`).** M2 Max, Quality
+FP16 pack. The port was built on MP-M2. Python was the 12a checkout's source (byte-identical to
+production's `overlay-hol` package) with the overlay's extensions, on MLX 0.32.2.
+- **Eager oracle, 64 traced tokens** (4K, 8K, 22.5K, 64K): the port matches Python in 4 of 4
+  cases, top-1 gap 0.0000, under `stock.env` and under `stock.env` plus the merged plan.
+- **Merged against stock, on each side:** 2 of 4 identical. 4K and 8K are identical (gaps 1.34
+  and 1.33); 22.5K and 64K change, the same way on both sides, as on MP-M5.
+- **Direct tier** (port `MTPLX_QWEN4_QSA_SPARSE_GQA=1`, Python `MTPLX_QSA_PREFILL=1`; 22.5K and
+  64K): the port matches Python in 2 of 2 cases, gap 0.0000, unmerged and merged.
+  - Both sides count 160 direct-kernel forwards at 64K in both arms.
+  - Merged, that is 15 chunks of 2,048 plus the 2,072-row chunk at 63,488, so the merged chunk
+    took the direct kernel on both sides.
+- **Peak at 64K:**
+  - the port's server: 46.11 GB stock against 46.42 GB merged (+0.31 GB);
+  - Python's MLX peak, oracle: 45.37 against 45.15 GB.
+- **`bank-parity`** (AR, SSD): every check passed in both arms. The merged arm resumes at 2,048
+  where stock resumes at 4,096, as the restore grid intends.
+
+So the tail merge is proven on GPUs without tensor units as well, and needs no tensor-unit gate.
+Results: the shared notes' `phase8-12a/m2-results/`.
+
 ### MP-M2 at 6b984dda (M2 Max, FP16 packs, 2026-12-13/14)
 
 The M1–M4 side of phases 5 and 8 and of item 7's stage 2, measured on MP-M2 during six short production pauses
