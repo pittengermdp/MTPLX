@@ -1,0 +1,14 @@
+{
+ "python_commit": "c301696b1c3b1cef4c807fe9172ae212f2e34561",
+ "python_version": "3.14.5",
+ "recorded_at": "2026-12-14T16:22:37Z",
+ "files": [
+  "pstates",
+  "gpu_sampling",
+  "telemetry",
+  "machine",
+  "thermal_pressure",
+  "energy",
+  "live"
+ ]
+}

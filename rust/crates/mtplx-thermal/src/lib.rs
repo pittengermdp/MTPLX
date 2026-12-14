@@ -22,13 +22,22 @@
 //! source build or Homebrew, each ending in [`sudoers`]' passwordless rule
 //! for exactly MTPLX's `thermalforge` (`--grant-sudo` and `--revoke-sudo` on
 //! their own).
+//! Overdrive's unprivileged, read-only hardware readers: [`gpu`] (P-states,
+//! `IOReport` clock and CLTM residency), [`energy`] (`IOReport` GPU and package
+//! power), [`telemetry`] (`AppleSMC`, `ThermalForge` and `IOHID` temperatures
+//! and fans), [`machine`] (model, chassis, battery and power modes) and
+//! [`thermal_pressure`] (the kernel's pressure level); their system calls
+//! live in the private `iokit` module.
 
 pub mod audit;
 pub mod control;
 pub mod detect;
+pub mod energy;
 pub mod gpu;
 pub mod install;
+mod iokit;
 pub mod lifecycle;
+pub mod machine;
 pub mod marker;
 pub mod max_session;
 pub mod modes;
@@ -42,6 +51,7 @@ pub mod socket;
 pub mod status;
 pub mod sudoers;
 pub mod telemetry;
+pub mod thermal_pressure;
 pub mod verified;
 
 pub use audit::{AuditEntry, FencePredicate};
@@ -350,6 +360,116 @@ pub fn py_float(raw: &str) -> Option<f64> {
     cleaned.parse::<f64>().ok()
 }
 
+/// Python's `str.isspace` for one character: Unicode white space plus the
+/// separators `\x1c`..`\x1f`, which Python also counts.
+pub(crate) fn py_isspace(ch: char) -> bool {
+    ch.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&ch)
+}
+
+/// Python's `str.strip()`.
+pub(crate) fn py_strip(text: &str) -> &str {
+    text.trim_matches(py_isspace)
+}
+
+/// Python's `str.split()`: runs of white space separate, and none is empty.
+pub(crate) fn py_split(text: &str) -> Vec<&str> {
+    text.split(py_isspace)
+        .filter(|part| !part.is_empty())
+        .collect()
+}
+
+/// Python's `str.splitlines()`: lines end at `\n`, `\r`, `\r\n`, `\v`,
+/// `\f`, `\x1c`, `\x1d`, `\x1e`, `\x85`, ` ` or ` `, and a final
+/// line without an ending still counts.
+pub(crate) fn py_splitlines(text: &str) -> Vec<&str> {
+    let is_boundary = |ch: char| {
+        matches!(
+            ch,
+            '\n' | '\r'
+                | '\u{0b}'
+                | '\u{0c}'
+                | '\u{1c}'
+                | '\u{1d}'
+                | '\u{1e}'
+                | '\u{85}'
+                | '\u{2028}'
+                | '\u{2029}'
+        )
+    };
+    let mut lines = Vec::new();
+    let mut start = 0;
+    let mut chars = text.char_indices().peekable();
+    while let Some((index, ch)) = chars.next() {
+        if !is_boundary(ch) {
+            continue;
+        }
+        lines.push(&text[start..index]);
+        start = index + ch.len_utf8();
+        if ch == '\r' && chars.peek().is_some_and(|&(_, next)| next == '\n') {
+            chars.next();
+            start += 1;
+        }
+    }
+    if start < text.len() {
+        lines.push(&text[start..]);
+    }
+    lines
+}
+
+/// Python's `round(value, ndigits)` for a float: the exact binary value
+/// rounded to `ndigits` decimals, ties to even. Formatting with a precision
+/// rounds exactly that way, and parsing the digits back gives the nearest
+/// float, as Python does.
+pub(crate) fn py_round(value: f64, ndigits: usize) -> f64 {
+    format!("{value:.ndigits$}").parse().unwrap_or(value)
+}
+
+/// Python 3.12+'s built-in `sum()` of floats from its start value `0`: the
+/// first float added to the integer 0, then Neumaier's compensated sum, the
+/// compensation added at the end when it is finite and non-zero.
+pub(crate) fn py_sum(values: &[f64]) -> f64 {
+    let Some((first, rest)) = values.split_first() else {
+        return 0.0;
+    };
+    let mut total = 0.0 + first;
+    let mut compensation = 0.0;
+    for &value in rest {
+        let next = total + value;
+        if total.abs() >= value.abs() {
+            compensation += (total - next) + value;
+        } else {
+            compensation += (value - next) + total;
+        }
+        total = next;
+    }
+    if compensation != 0.0 && compensation.is_finite() {
+        total += compensation;
+    }
+    total
+}
+
+/// Python's `float(n)` of an integer (or `int / int` operand): the nearest
+/// `f64`, ties to even.
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "Python's int-to-float conversion rounds to the nearest float the same way"
+)]
+pub(crate) fn wide_f64(value: i128) -> f64 {
+    value as f64
+}
+
+/// Python's `max(0.0, value)`: `value` when it is above 0, else `0.0` (a NaN
+/// and `-0.0` included).
+pub(crate) fn py_max0(value: f64) -> f64 {
+    if value > 0.0 { value } else { 0.0 }
+}
+
+/// Python's `bytes.decode("utf-8", errors="ignore")`: invalid sequences are
+/// dropped.
+pub(crate) fn decode_utf8_ignore(bytes: &[u8]) -> String {
+    bytes.utf8_chunks().map(|chunk| chunk.valid()).collect()
+}
+
 /// `lookup(key)` read by Python's `float()`, or `default` when missing or
 /// unreadable.
 fn env_float(lookup: &impl Fn(&str) -> Option<String>, key: &str, default: f64) -> f64 {
@@ -601,7 +721,57 @@ mod tests {
     use std::os::unix::fs::PermissionsExt as _;
     use std::path::PathBuf;
 
-    use super::{Config, env_falsy, env_truthy, py_float};
+    use super::{
+        Config, decode_utf8_ignore, env_falsy, env_truthy, py_float, py_max0, py_round, py_split,
+        py_splitlines, py_strip, py_sum,
+    };
+
+    #[test]
+    #[expect(clippy::float_cmp, reason = "Python's results compare exactly")]
+    fn py_round_rounds_like_python() {
+        // Each value is what Python 3.14's `round(value, ndigits)` gives.
+        for (value, ndigits, want) in [
+            (0.125, 2, 0.12),
+            (0.375, 2, 0.38),
+            (0.25, 1, 0.2),
+            (2.5, 0, 2.0),
+            (0.5, 0, 0.0),
+            (1.005, 2, 1.0),
+            (2.675, 2, 2.67),
+            (-0.125, 2, -0.12),
+            (12.345, 2, 12.35),
+            (0.0625, 3, 0.062),
+        ] {
+            assert_eq!(py_round(value, ndigits), want, "round({value}, {ndigits})");
+        }
+        assert!(py_round(f64::NAN, 2).is_nan());
+        assert_eq!(py_round(f64::INFINITY, 2), f64::INFINITY);
+    }
+
+    #[test]
+    #[expect(clippy::float_cmp, reason = "Python's results compare exactly")]
+    fn py_sum_is_compensated_like_python_312() {
+        // Python 3.14: sum([0.1] * 10) == 1.0 and sum([1e16, 1.0, -1e16]) == 1.0.
+        assert_eq!(py_sum(&[0.1; 10]), 1.0);
+        assert_eq!(py_sum(&[1e16, 1.0, -1e16]), 1.0);
+        assert_eq!(py_sum(&[]), 0.0);
+        assert_eq!(py_sum(&[-0.0]).to_bits(), 0.0_f64.to_bits());
+        assert_eq!(py_max0(-0.0).to_bits(), 0.0_f64.to_bits());
+        assert_eq!(py_max0(f64::NAN), 0.0);
+    }
+
+    #[test]
+    fn python_text_helpers_split_like_python() {
+        assert_eq!(py_strip("\u{1c} a b \u{a0}"), "a b");
+        assert_eq!(py_split(" a \u{1f}b\t c "), ["a", "b", "c"]);
+        assert_eq!(
+            py_splitlines("a\r\nb\rc\u{0b}d\u{1e}e\n\nf"),
+            ["a", "b", "c", "d", "e", "", "f"]
+        );
+        assert_eq!(py_splitlines("x\n"), ["x"]);
+        assert!(py_splitlines("").is_empty());
+        assert_eq!(decode_utf8_ignore(b"Mac\xff17,7\xc3"), "Mac17,7");
+    }
 
     fn config_from(entries: &[(&str, &str)]) -> Config {
         let map: HashMap<String, String> = entries

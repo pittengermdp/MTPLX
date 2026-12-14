@@ -1,0 +1,4562 @@
+{
+ "totals": [
+  {
+   "deltas": [
+    [
+     {
+      "name": "CPU Energy",
+      "unit": "mJ",
+      "value": 1500
+     },
+     {
+      "name": "GPU Energy",
+      "unit": "mJ",
+      "value": 2000
+     }
+    ],
+    [
+     {
+      "name": "GPU Energy",
+      "unit": " nJ ",
+      "value": 3
+     },
+     {
+      "name": "ANE0",
+      "unit": "uJ",
+      "value": 7
+     },
+     {
+      "name": "DRAM0",
+      "unit": "J",
+      "value": 2
+     },
+     {
+      "name": "GPU0",
+      "unit": "mJ",
+      "value": 999
+     },
+     {
+      "name": "EACC_CPU",
+      "unit": "mJ",
+      "value": 9
+     }
+    ],
+    [
+     {
+      "name": "GPU Energy",
+      "unit": "kJ",
+      "value": 5
+     },
+     {
+      "name": "CPU Energy",
+      "unit": "mJ",
+      "value": -5
+     },
+     {
+      "name": "GPU Energy",
+      "unit": "mJ",
+      "value": 0
+     }
+    ],
+    [],
+    [
+     {
+      "name": "CPU Energy",
+      "unit": "",
+      "value": 5
+     },
+     {
+      "name": "cpu energy",
+      "unit": "mJ",
+      "value": 5
+     }
+    ]
+   ],
+   "results": [
+    [
+     true,
+     "2.0",
+     "3.5"
+    ],
+    [
+     true,
+     "2.0",
+     "5.500007"
+    ],
+    [
+     true,
+     "2.0",
+     "5.500007"
+    ],
+    [
+     true,
+     "2.0",
+     "5.500007"
+    ],
+    [
+     true,
+     "2.0",
+     "5.500007"
+    ]
+   ]
+  },
+  {
+   "deltas": [
+    [
+     {
+      "name": "EACC_CPU",
+      "unit": "nJ",
+      "value": 374596
+     },
+     {
+      "name": "CPU Energy",
+      "unit": "uJ",
+      "value": 37913
+     }
+    ],
+    [
+     {
+      "name": "GPU0",
+      "unit": "nJ",
+      "value": -597
+     },
+     {
+      "name": "PCPU0",
+      "unit": "uJ",
+      "value": 407053
+     },
+     {
+      "name": "CPU Energy",
+      "unit": "mJ",
+      "value": 595317203722
+     },
+     {
+      "name": "ANE0",
+      "unit": "mJ",
+      "value": -29
+     }
+    ],
+    [
+     {
+      "name": "PCPU0",
+      "unit": "mJ",
+      "value": 502518296074
+     },
+     {
+      "name": "ANE0",
+      "unit": "mJ",
+      "value": 177386189315
+     },
+     {
+      "name": "ANE0",
+      "unit": "mJ ",
+      "value": 0
+     },
+     {
+      "name": "PCPU0",
+      "unit": "uJ",
+      "value": 813833396121
+     },
+     {
+      "name": "GPU Energy",
+      "unit": "mJ",
+      "value": 0
+     },
+     {
+      "name": "GPU Energy",
+      "unit": " mJ",
+      "value": 955391948575
+     }
+    ],
+    [
+     {
+      "name": "ANE0",
+      "unit": "MJ",
+      "value": 826341532927
+     },
+     {
+      "name": "ANE0",
+      "unit": "mJ",
+      "value": 870134329781
+     },
+     {
+      "name": "DRAM0",
+      "unit": "",
+      "value": -516
+     },
+     {
+      "name": "ANE0",
+      "unit": " mJ",
+      "value": 0
+     },
+     {
+      "name": "EACC_CPU",
+      "unit": "kJ",
+      "value": 0
+     },
+     {
+      "name": "CPU Energy",
+      "unit": "mJ ",
+      "value": 0
+     },
+     {
+      "name": "EACC_CPU",
+      "unit": " mJ",
+      "value": -234
+     }
+    ],
+    [
+     {
+      "name": "ANE0",
+      "unit": "mJ",
+      "value": 0
+     },
+     {
+      "name": "PCPU0",
+      "unit": "mJ",
+      "value": 695427193295
+     }
+    ],
+    [
+     {
+      "name": "EACC_CPU",
+      "unit": "",
+      "value": 631806309633
+     },
+     {
+      "name": "GPU0",
+      "unit": "J",
+      "value": -39
+     },
+     {
+      "name": "CPU Energy",
+      "unit": "MJ",
+      "value": 875975
+     },
+     {
+      "name": "DRAM0",
+      "unit": "kJ",
+      "value": -400
+     },
+     {
+      "name": "DRAM0",
+      "unit": "J",
+      "value": 276361
+     },
+     {
+      "name": "EACC_CPU",
+      "unit": " mJ",
+      "value": -70
+     },
+     {
+      "name": "EACC_CPU",
+      "unit": "mJ",
+      "value": 742802296390
+     },
+     {
+      "name": "ANE0",
+      "unit": "mJ ",
+      "value": 0
+     }
+    ]
+   ],
+   "results": [
+    [
+     true,
+     "0.0",
+     "0.037913"
+    ],
+    [
+     true,
+     "0.0",
+     "595317203.759913"
+    ],
+    [
+     true,
+     "955391948.575",
+     "1728095341.649913"
+    ],
+    [
+     true,
+     "955391948.575",
+     "2598229671.430913"
+    ],
+    [
+     true,
+     "955391948.575",
+     "2598229671.430913"
+    ],
+    [
+     true,
+     "955391948.575",
+     "2598506032.430913"
+    ]
+   ]
+  },
+  {
+   "deltas": [
+    [
+     {
+      "name": "EACC_CPU",
+      "unit": "nJ",
+      "value": 0
+     },
+     {
+      "name": "ANE0",
+      "unit": "MJ",
+      "value": 535368
+     }
+    ],
+    [
+     {
+      "name": "ANE0",
+      "unit": "mJ ",
+      "value": 245302146062
+     },
+     {
+      "name": "GPU Energy",
+      "unit": "kJ",
+      "value": 0
+     }
+    ],
+    [
+     {
+      "name": "EACC_CPU",
+      "unit": "kJ",
+      "value": 84037
+     },
+     {
+      "name": "EACC_CPU",
+      "unit": "",
+      "value": 511289
+     },
+     {
+      "name": "CPU Energy",
+      "unit": "J",
+      "value": 472580
+     },
+     {
+      "name": "PCPU0",
+      "unit": "nJ",
+      "value": 0
+     },
+     {
+      "name": "PCPU0",
+      "unit": "MJ",
+      "value": 939120
+     },
+     {
+      "name": "GPU0",
+      "unit": "J",
+      "value": 926096471595
+     },
+     {
+      "name": "GPU0",
+      "unit": "nJ",
+      "value": 308264
+     }
+    ],
+    [
+     {
+      "name": "GPU Energy",
+      "unit": "mJ",
+      "value": -98
+     },
+     {
+      "name": "CPU Energy",
+      "unit": "J",
+      "value": 496770369836
+     },
+     {
+      "name": "DRAM0",
+      "unit": "kJ",
+      "value": 465023
+     },
+     {
+      "name": "ANE0",
+      "unit": " mJ",
+      "value": 0
+     },
+     {
+      "name": "EACC_CPU",
+      "unit": "uJ",
+      "value": 108632
+     },
+     {
+      "name": "DRAM0",
+      "unit": "mJ",
+      "value": 636234
+     },
+     {
+      "name": "EACC_CPU",
+      "unit": "mJ",
+      "value": 807277
+     },
+     {
+      "name": "GPU Energy",
+      "unit": "kJ",
+      "value": 551494138870
+     }
+    ],
+    [
+     {
+      "name": "ANE0",
+      "unit": "mJ",
+      "value": 915884281443
+     }
+    ],
+    [
+     {
+      "name": "EACC_CPU",
+      "unit": " mJ",
+      "value": -667
+     },
+     {
+      "name": "ANE0",
+      "unit": "uJ",
+      "value": 637745
+     },
+     {
+      "name": "EACC_CPU",
+      "unit": "",
+      "value": 340912
+     },
+     {
+      "name": "EACC_CPU",
+      "unit": "nJ",
+      "value": 0
+     }
+    ]
+   ],
+   "results": [
+    [
+     true,
+     "0.0",
+     "0.0"
+    ],
+    [
+     true,
+     "0.0",
+     "245302146.062"
+    ],
+    [
+     true,
+     "0.0",
+     "245774726.062"
+    ],
+    [
+     true,
+     "0.0",
+     "497016145198.296"
+    ],
+    [
+     true,
+     "0.0",
+     "497932029479.739"
+    ],
+    [
+     true,
+     "0.0",
+     "497932029480.3768"
+    ]
+   ]
+  },
+  {
+   "deltas": [
+    [
+     {
+      "name": "GPU Energy",
+      "unit": "mJ",
+      "value": 447525
+     }
+    ],
+    [
+     {
+      "name": "DRAM0",
+      "unit": "uJ",
+      "value": 744421
+     },
+     {
+      "name": "GPU0",
+      "unit": " mJ",
+      "value": 232855674587
+     },
+     {
+      "name": "DRAM0",
+      "unit": " mJ",
+      "value": 981313
+     },
+     {
+      "name": "EACC_CPU",
+      "unit": "mJ",
+      "value": 0
+     },
+     {
+      "name": "DRAM0",
+      "unit": " mJ",
+      "value": 126887
+     },
+     {
+      "name": "DRAM0",
+      "unit": "J",
+      "value": 776214
+     }
+    ],
+    [
+     {
+      "name": "GPU0",
+      "unit": " mJ",
+      "value": 939119286567
+     },
+     {
+      "name": "ANE0",
+      "unit": "mJ ",
+      "value": 0
+     }
+    ],
+    [
+     {
+      "name": "GPU Energy",
+      "unit": "MJ",
+      "value": 475620797574
+     }
+    ]
+   ],
+   "results": [
+    [
+     true,
+     "447.525",
+     "447.525"
+    ],
+    [
+     true,
+     "447.525",
+     "777770.469421"
+    ],
+    [
+     true,
+     "447.525",
+     "777770.469421"
+    ],
+    [
+     true,
+     "447.525",
+     "777770.469421"
+    ]
+   ]
+  },
+  {
+   "deltas": [
+    [
+     {
+      "name": "PCPU0",
+      "unit": "J",
+      "value": 0
+     }
+    ],
+    [
+     {
+      "name": "GPU Energy",
+      "unit": "MJ",
+      "value": 610925
+     },
+     {
+      "name": "EACC_CPU",
+      "unit": "kJ",
+      "value": 0
+     }
+    ],
+    [
+     {
+      "name": "ANE0",
+      "unit": "J",
+      "value": 0
+     },
+     {
+      "name": "ANE0",
+      "unit": " mJ",
+      "value": 0
+     },
+     {
+      "name": "EACC_CPU",
+      "unit": " mJ",
+      "value": 853200652237
+     },
+     {
+      "name": "GPU0",
+      "unit": "",
+      "value": 0
+     },
+     {
+      "name": "PCPU0",
+      "unit": " mJ",
+      "value": 252027212580
+     },
+     {
+      "name": "ANE0",
+      "unit": "J",
+      "value": 916999
+     }
+    ],
+    [
+     {
+      "name": "EACC_CPU",
+      "unit": "MJ",
+      "value": 346449
+     },
+     {
+      "name": "PCPU0",
+      "unit": "mJ",
+      "value": 0
+     },
+     {
+      "name": "DRAM0",
+      "unit": "kJ",
+      "value": 0
+     },
+     {
+      "name": "ANE0",
+      "unit": "MJ",
+      "value": -776
+     },
+     {
+      "name": "GPU0",
+      "unit": "MJ",
+      "value": 797742
+     },
+     {
+      "name": "DRAM0",
+      "unit": "uJ",
+      "value": -737
+     },
+     {
+      "name": "CPU Energy",
+      "unit": " mJ",
+      "value": 0
+     }
+    ],
+    [
+     {
+      "name": "DRAM0",
+      "unit": "kJ",
+      "value": 713611
+     },
+     {
+      "name": "CPU Energy",
+      "unit": "J",
+      "value": 218249900218
+     },
+     {
+      "name": "ANE0",
+      "unit": "",
+      "value": -352
+     }
+    ],
+    [
+     {
+      "name": "EACC_CPU",
+      "unit": "mJ ",
+      "value": 0
+     },
+     {
+      "name": "DRAM0",
+      "unit": "",
+      "value": 0
+     },
+     {
+      "name": "CPU Energy",
+      "unit": " mJ",
+      "value": 758332
+     },
+     {
+      "name": "ANE0",
+      "unit": "",
+      "value": 123371
+     }
+    ]
+   ],
+   "results": [
+    [
+     true,
+     "0.0",
+     "0.0"
+    ],
+    [
+     true,
+     "0.0",
+     "0.0"
+    ],
+    [
+     true,
+     "0.0",
+     "916999.0"
+    ],
+    [
+     true,
+     "0.0",
+     "916999.0"
+    ],
+    [
+     true,
+     "0.0",
+     "218250817217.0"
+    ],
+    [
+     true,
+     "0.0",
+     "218250817975.332"
+    ]
+   ]
+  },
+  {
+   "deltas": [
+    [
+     {
+      "name": "DRAM0",
+      "unit": "mJ",
+      "value": 0
+     },
+     {
+      "name": "GPU Energy",
+      "unit": "mJ",
+      "value": 357721
+     },
+     {
+      "name": "GPU Energy",
+      "unit": "mJ",
+      "value": -743
+     },
+     {
+      "name": "DRAM0",
+      "unit": "J",
+      "value": 259292
+     },
+     {
+      "name": "GPU0",
+      "unit": "J",
+      "value": 0
+     },
+     {
+      "name": "GPU Energy",
+      "unit": "",
+      "value": 343006
+     },
+     {
+      "name": "GPU Energy",
+      "unit": " mJ",
+      "value": 0
+     },
+     {
+      "name": "GPU0",
+      "unit": "uJ",
+      "value": 890691
+     }
+    ],
+    [
+     {
+      "name": "PCPU0",
+      "unit": " mJ",
+      "value": -708
+     },
+     {
+      "name": "GPU Energy",
+      "unit": "",
+      "value": 414271773409
+     }
+    ],
+    [
+     {
+      "name": "GPU Energy",
+      "unit": "uJ",
+      "value": -43
+     },
+     {
+      "name": "DRAM0",
+      "unit": "MJ",
+      "value": 910592
+     },
+     {
+      "name": "ANE0",
+      "unit": "uJ",
+      "value": 841740217236
+     },
+     {
+      "name": "DRAM0",
+      "unit": "J",
+      "value": 924154152927
+     },
+     {
+      "name": "CPU Energy",
+      "unit": "kJ",
+      "value": 0
+     }
+    ],
+    [
+     {
+      "name": "GPU Energy",
+      "unit": "MJ",
+      "value": 744084481711
+     },
+     {
+      "name": "GPU0",
+      "unit": "mJ",
+      "value": 5869904014
+     },
+     {
+      "name": "DRAM0",
+      "unit": "J",
+      "value": 0
+     },
+     {
+      "name": "DRAM0",
+      "unit": "MJ",
+      "value": 0
+     },
+     {
+      "name": "DRAM0",
+      "unit": "",
+      "value": 421589
+     }
+    ],
+    [
+     {
+      "name": "PCPU0",
+      "unit": "",
+      "value": 0
+     },
+     {
+      "name": "PCPU0",
+      "unit": "J",
+      "value": 651805
+     },
+     {
+      "name": "GPU Energy",
+      "unit": "mJ ",
+      "value": 422126165631
+     },
+     {
+      "name": "ANE0",
+      "unit": "mJ ",
+      "value": 59970
+     },
+     {
+      "name": "DRAM0",
+      "unit": "mJ ",
+      "value": -366
+     },
+     {
+      "name": "CPU Energy",
+      "unit": "mJ",
+      "value": 134328
+     },
+     {
+      "name": "PCPU0",
+      "unit": "",
+      "value": 0
+     }
+    ]
+   ],
+   "results": [
+    [
+     true,
+     "357.721",
+     "259649.721"
+    ],
+    [
+     true,
+     "357.721",
+     "259649.721"
+    ],
+    [
+     true,
+     "357.721",
+     "924155254316.9382"
+    ],
+    [
+     true,
+     "357.721",
+     "924155254316.9382"
+    ],
+    [
+     true,
+     "422126523.352",
+     "924577380676.8672"
+    ]
+   ]
+  },
+  {
+   "deltas": [
+    [
+     {
+      "name": "GPU0",
+      "unit": "nJ",
+      "value": 0
+     },
+     {
+      "name": "GPU0",
+      "unit": "J",
+      "value": 747827064525
+     },
+     {
+      "name": "CPU Energy",
+      "unit": "",
+      "value": -234
+     },
+     {
+      "name": "DRAM0",
+      "unit": " mJ",
+      "value": 578973
+     }
+    ],
+    [
+     {
+      "name": "GPU Energy",
+      "unit": "mJ ",
+      "value": -902
+     },
+     {
+      "name": "PCPU0",
+      "unit": "",
+      "value": 814637
+     },
+     {
+      "name": "ANE0",
+      "unit": "kJ",
+      "value": 0
+     },
+     {
+      "name": "CPU Energy",
+      "unit": "mJ ",
+      "value": 0
+     }
+    ],
+    [
+     {
+      "name": "ANE0",
+      "unit": "mJ",
+      "value": 0
+     },
+     {
+      "name": "DRAM0",
+      "unit": "kJ",
+      "value": 880632
+     },
+     {
+      "name": "CPU Energy",
+      "unit": "J",
+      "value": 0
+     },
+     {
+      "name": "GPU0",
+      "unit": "mJ",
+      "value": -879
+     },
+     {
+      "name": "DRAM0",
+      "unit": "nJ",
+      "value": 484632298578
+     },
+     {
+      "name": "EACC_CPU",
+      "unit": "mJ ",
+      "value": 0
+     }
+    ],
+    [
+     {
+      "name": "DRAM0",
+      "unit": "mJ ",
+      "value": 736198
+     },
+     {
+      "name": "PCPU0",
+      "unit": "",
+      "value": 0
+     },
+     {
+      "name": "PCPU0",
+      "unit": "kJ",
+      "value": 0
+     },
+     {
+      "name": "DRAM0",
+      "unit": "MJ",
+      "value": 157881
+     }
+    ]
+   ],
+   "results": [
+    [
+     true,
+     "0.0",
+     "578.973"
+    ],
+    [
+     true,
+     "0.0",
+     "578.973"
+    ],
+    [
+     true,
+     "0.0",
+     "1063.605299"
+    ],
+    [
+     true,
+     "0.0",
+     "1799.803299"
+    ]
+   ]
+  },
+  {
+   "deltas": [
+    [
+     {
+      "name": "GPU Energy",
+      "unit": "",
+      "value": 736939
+     },
+     {
+      "name": "PCPU0",
+      "unit": "J",
+      "value": 482972471202
+     },
+     {
+      "name": "EACC_CPU",
+      "unit": "MJ",
+      "value": 0
+     },
+     {
+      "name": "GPU Energy",
+      "unit": "nJ",
+      "value": 0
+     }
+    ],
+    [
+     {
+      "name": "ANE0",
+      "unit": "J",
+      "value": 384666
+     },
+     {
+      "name": "GPU0",
+      "unit": "mJ ",
+      "value": 892457218200
+     },
+     {
+      "name": "PCPU0",
+      "unit": " mJ",
+      "value": 0
+     },
+     {
+      "name": "ANE0",
+      "unit": "kJ",
+      "value": 185294842081
+     },
+     {
+      "name": "GPU0",
+      "unit": "",
+      "value": 656519
+     },
+     {
+      "name": "EACC_CPU",
+      "unit": "kJ",
+      "value": 0
+     },
+     {
+      "name": "PCPU0",
+      "unit": "MJ",
+      "value": 437837
+     }
+    ],
+    [
+     {
+      "name": "CPU Energy",
+      "unit": "kJ",
+      "value": -364
+     },
+     {
+      "name": "PCPU0",
+      "unit": "J",
+      "value": 247969
+     }
+    ]
+   ],
+   "results": [
+    [
+     true,
+     "0.0",
+     "0.0"
+    ],
+    [
+     true,
+     "0.0",
+     "384666.0"
+    ],
+    [
+     true,
+     "0.0",
+     "384666.0"
+    ]
+   ]
+  },
+  {
+   "deltas": [
+    [
+     {
+      "name": "EACC_CPU",
+      "unit": "nJ",
+      "value": 0
+     }
+    ]
+   ],
+   "results": [
+    [
+     true,
+     "0.0",
+     "0.0"
+    ]
+   ]
+  },
+  {
+   "deltas": [
+    [
+     {
+      "name": "DRAM0",
+      "unit": "nJ",
+      "value": 721684
+     },
+     {
+      "name": "GPU0",
+      "unit": " mJ",
+      "value": 0
+     },
+     {
+      "name": "GPU Energy",
+      "unit": "mJ",
+      "value": 0
+     },
+     {
+      "name": "GPU Energy",
+      "unit": "mJ",
+      "value": 704493
+     }
+    ],
+    [
+     {
+      "name": "DRAM0",
+      "unit": "",
+      "value": 0
+     },
+     {
+      "name": "PCPU0",
+      "unit": "mJ ",
+      "value": 0
+     },
+     {
+      "name": "PCPU0",
+      "unit": "",
+      "value": -539
+     },
+     {
+      "name": "GPU Energy",
+      "unit": "mJ ",
+      "value": -90
+     },
+     {
+      "name": "GPU0",
+      "unit": "kJ",
+      "value": 276641484555
+     },
+     {
+      "name": "DRAM0",
+      "unit": "mJ ",
+      "value": 303570216830
+     },
+     {
+      "name": "EACC_CPU",
+      "unit": "uJ",
+      "value": -404
+     }
+    ],
+    [],
+    [
+     {
+      "name": "DRAM0",
+      "unit": "",
+      "value": 0
+     },
+     {
+      "name": "CPU Energy",
+      "unit": "MJ",
+      "value": -767
+     },
+     {
+      "name": "PCPU0",
+      "unit": "uJ",
+      "value": 319504088183
+     },
+     {
+      "name": "GPU0",
+      "unit": "nJ",
+      "value": 324862473822
+     },
+     {
+      "name": "GPU Energy",
+      "unit": "MJ",
+      "value": 115570220493
+     },
+     {
+      "name": "ANE0",
+      "unit": "nJ",
+      "value": -795
+     },
+     {
+      "name": "GPU Energy",
+      "unit": "kJ",
+      "value": 0
+     }
+    ],
+    [
+     {
+      "name": "GPU Energy",
+      "unit": " mJ",
+      "value": 2624313458
+     },
+     {
+      "name": "CPU Energy",
+      "unit": "mJ ",
+      "value": -421
+     },
+     {
+      "name": "GPU0",
+      "unit": " mJ",
+      "value": 0
+     },
+     {
+      "name": "GPU0",
+      "unit": "uJ",
+      "value": -809
+     },
+     {
+      "name": "PCPU0",
+      "unit": "J",
+      "value": 420670
+     },
+     {
+      "name": "DRAM0",
+      "unit": "uJ",
+      "value": 82037290441
+     }
+    ],
+    [
+     {
+      "name": "PCPU0",
+      "unit": " mJ",
+      "value": -20
+     },
+     {
+      "name": "PCPU0",
+      "unit": "mJ",
+      "value": 0
+     },
+     {
+      "name": "DRAM0",
+      "unit": "kJ",
+      "value": 694101
+     },
+     {
+      "name": "GPU Energy",
+      "unit": "J",
+      "value": -145
+     },
+     {
+      "name": "CPU Energy",
+      "unit": "mJ ",
+      "value": 420127853940
+     }
+    ]
+   ],
+   "results": [
+    [
+     true,
+     "704.493",
+     "704.493722"
+    ],
+    [
+     true,
+     "704.493",
+     "303570921.323722"
+    ],
+    [
+     true,
+     "704.493",
+     "303570921.323722"
+    ],
+    [
+     true,
+     "704.493",
+     "303570921.323722"
+    ],
+    [
+     true,
+     "2625017.951",
+     "306277272.072163"
+    ],
+    [
+     true,
+     "2625017.951",
+     "726405126.012163"
+    ]
+   ]
+  },
+  {
+   "deltas": [
+    [
+     {
+      "name": "CPU Energy",
+      "unit": "uJ",
+      "value": 0
+     },
+     {
+      "name": "ANE0",
+      "unit": "nJ",
+      "value": 204701
+     }
+    ],
+    [
+     {
+      "name": "GPU Energy",
+      "unit": "uJ",
+      "value": 27735483145
+     },
+     {
+      "name": "CPU Energy",
+      "unit": "uJ",
+      "value": 790558
+     },
+     {
+      "name": "CPU Energy",
+      "unit": "",
+      "value": -81
+     },
+     {
+      "name": "PCPU0",
+      "unit": "mJ ",
+      "value": 131872
+     },
+     {
+      "name": "CPU Energy",
+      "unit": "mJ",
+      "value": 935641654668
+     },
+     {
+      "name": "GPU Energy",
+      "unit": "",
+      "value": 419324543797
+     },
+     {
+      "name": "PCPU0",
+      "unit": "mJ ",
+      "value": 0
+     },
+     {
+      "name": "ANE0",
+      "unit": "nJ",
+      "value": 668392040063
+     }
+    ],
+    [
+     {
+      "name": "DRAM0",
+      "unit": "J",
+      "value": -750
+     },
+     {
+      "name": "ANE0",
+      "unit": "mJ",
+      "value": -832
+     },
+     {
+      "name": "DRAM0",
+      "unit": "",
+      "value": 0
+     }
+    ],
+    [],
+    [
+     {
+      "name": "CPU Energy",
+      "unit": "mJ",
+      "value": 0
+     },
+     {
+      "name": "ANE0",
+      "unit": "MJ",
+      "value": 509821853156
+     },
+     {
+      "name": "DRAM0",
+      "unit": "mJ",
+      "value": 0
+     },
+     {
+      "name": "PCPU0",
+      "unit": "uJ",
+      "value": -442
+     },
+     {
+      "name": "GPU Energy",
+      "unit": "kJ",
+      "value": 234491
+     }
+    ]
+   ],
+   "results": [
+    [
+     true,
+     "0.0",
+     "0.000205"
+    ],
+    [
+     true,
+     "27735.483145",
+     "935670059.333948"
+    ],
+    [
+     true,
+     "27735.483145",
+     "935670059.333948"
+    ],
+    [
+     true,
+     "27735.483145",
+     "935670059.333948"
+    ],
+    [
+     true,
+     "27735.483145",
+     "935670059.333948"
+    ]
+   ]
+  },
+  {
+   "deltas": [
+    []
+   ],
+   "results": [
+    [
+     true,
+     "0.0",
+     "0.0"
+    ]
+   ]
+  },
+  {
+   "deltas": [
+    [
+     {
+      "name": "PCPU0",
+      "unit": "mJ ",
+      "value": -266
+     }
+    ]
+   ],
+   "results": [
+    [
+     true,
+     "0.0",
+     "0.0"
+    ]
+   ]
+  },
+  {
+   "deltas": [
+    []
+   ],
+   "results": [
+    [
+     true,
+     "0.0",
+     "0.0"
+    ]
+   ]
+  },
+  {
+   "deltas": [
+    [],
+    [
+     {
+      "name": "CPU Energy",
+      "unit": "nJ",
+      "value": 0
+     },
+     {
+      "name": "EACC_CPU",
+      "unit": "mJ ",
+      "value": 986304
+     },
+     {
+      "name": "GPU Energy",
+      "unit": "J",
+      "value": 0
+     },
+     {
+      "name": "EACC_CPU",
+      "unit": "mJ ",
+      "value": 0
+     },
+     {
+      "name": "ANE0",
+      "unit": "uJ",
+      "value": -647
+     }
+    ],
+    [
+     {
+      "name": "GPU0",
+      "unit": " mJ",
+      "value": 0
+     },
+     {
+      "name": "GPU0",
+      "unit": "J",
+      "value": -47
+     },
+     {
+      "name": "GPU0",
+      "unit": "uJ",
+      "value": -617
+     },
+     {
+      "name": "ANE0",
+      "unit": "J",
+      "value": 453938
+     },
+     {
+      "name": "GPU Energy",
+      "unit": "mJ ",
+      "value": -58
+     },
+     {
+      "name": "ANE0",
+      "unit": "J",
+      "value": 918809
+     }
+    ],
+    [
+     {
+      "name": "CPU Energy",
+      "unit": " mJ",
+      "value": 0
+     },
+     {
+      "name": "GPU0",
+      "unit": " mJ",
+      "value": 682523
+     }
+    ],
+    [
+     {
+      "name": "PCPU0",
+      "unit": " mJ",
+      "value": 527200
+     },
+     {
+      "name": "GPU Energy",
+      "unit": "uJ",
+      "value": 215821048373
+     }
+    ],
+    []
+   ],
+   "results": [
+    [
+     true,
+     "0.0",
+     "0.0"
+    ],
+    [
+     true,
+     "0.0",
+     "0.0"
+    ],
+    [
+     true,
+     "0.0",
+     "1372747.0"
+    ],
+    [
+     true,
+     "0.0",
+     "1372747.0"
+    ],
+    [
+     true,
+     "215821.048373",
+     "1588568.048373"
+    ],
+    [
+     true,
+     "215821.048373",
+     "1588568.048373"
+    ]
+   ]
+  },
+  {
+   "deltas": [
+    [
+     {
+      "name": "ANE0",
+      "unit": " mJ",
+      "value": 431482299178
+     },
+     {
+      "name": "EACC_CPU",
+      "unit": "J",
+      "value": 100034780102
+     }
+    ],
+    [
+     {
+      "name": "PCPU0",
+      "unit": "mJ",
+      "value": 344349
+     },
+     {
+      "name": "PCPU0",
+      "unit": "mJ",
+      "value": 0
+     },
+     {
+      "name": "DRAM0",
+      "unit": "nJ",
+      "value": 0
+     },
+     {
+      "name": "GPU0",
+      "unit": "kJ",
+      "value": 146875
+     },
+     {
+      "name": "PCPU0",
+      "unit": "mJ ",
+      "value": 0
+     }
+    ],
+    [
+     {
+      "name": "DRAM0",
+      "unit": "",
+      "value": 0
+     },
+     {
+      "name": "DRAM0",
+      "unit": "",
+      "value": 352670
+     },
+     {
+      "name": "GPU Energy",
+      "unit": "mJ",
+      "value": 985500424334
+     }
+    ],
+    [
+     {
+      "name": "GPU Energy",
+      "unit": "MJ",
+      "value": 0
+     }
+    ],
+    []
+   ],
+   "results": [
+    [
+     true,
+     "0.0",
+     "431482299.178"
+    ],
+    [
+     true,
+     "0.0",
+     "431482299.178"
+    ],
+    [
+     true,
+     "985500424.334",
+     "1416982723.512"
+    ],
+    [
+     true,
+     "985500424.334",
+     "1416982723.512"
+    ],
+    [
+     true,
+     "985500424.334",
+     "1416982723.512"
+    ]
+   ]
+  },
+  {
+   "deltas": [
+    [
+     {
+      "name": "GPU0",
+      "unit": "mJ ",
+      "value": 693786299312
+     },
+     {
+      "name": "DRAM0",
+      "unit": "",
+      "value": 523448
+     },
+     {
+      "name": "GPU Energy",
+      "unit": "nJ",
+      "value": -283
+     },
+     {
+      "name": "DRAM0",
+      "unit": "kJ",
+      "value": 179350693217
+     },
+     {
+      "name": "DRAM0",
+      "unit": "J",
+      "value": 277275826708
+     },
+     {
+      "name": "CPU Energy",
+      "unit": "mJ",
+      "value": -11
+     },
+     {
+      "name": "CPU Energy",
+      "unit": "mJ ",
+      "value": -123
+     },
+     {
+      "name": "DRAM0",
+      "unit": "mJ ",
+      "value": 218462503208
+     }
+    ]
+   ],
+   "results": [
+    [
+     true,
+     "0.0",
+     "277494289211.208"
+    ]
+   ]
+  },
+  {
+   "deltas": [
+    [
+     {
+      "name": "GPU Energy",
+      "unit": "J",
+      "value": 371284
+     },
+     {
+      "name": "GPU Energy",
+      "unit": "kJ",
+      "value": 393736589993
+     }
+    ],
+    [],
+    [
+     {
+      "name": "CPU Energy",
+      "unit": " mJ",
+      "value": 600307470469
+     },
+     {
+      "name": "CPU Energy",
+      "unit": "mJ",
+      "value": 495425
+     },
+     {
+      "name": "CPU Energy",
+      "unit": "MJ",
+      "value": 0
+     },
+     {
+      "name": "GPU Energy",
+      "unit": "uJ",
+      "value": 352419
+     },
+     {
+      "name": "DRAM0",
+      "unit": "kJ",
+      "value": 846513
+     },
+     {
+      "name": "EACC_CPU",
+      "unit": " mJ",
+      "value": 910597348165
+     }
+    ]
+   ],
+   "results": [
+    [
+     true,
+     "371284.0",
+     "371284.0"
+    ],
+    [
+     true,
+     "371284.0",
+     "371284.0"
+    ],
+    [
+     true,
+     "371284.352419",
+     "600679250.246419"
+    ]
+   ]
+  },
+  {
+   "deltas": [
+    [],
+    [
+     {
+      "name": "CPU Energy",
+      "unit": "mJ",
+      "value": 0
+     }
+    ],
+    [
+     {
+      "name": "GPU0",
+      "unit": "nJ",
+      "value": 0
+     },
+     {
+      "name": "ANE0",
+      "unit": "nJ",
+      "value": 0
+     },
+     {
+      "name": "ANE0",
+      "unit": "J",
+      "value": 0
+     },
+     {
+      "name": "GPU0",
+      "unit": "kJ",
+      "value": 95434258835
+     },
+     {
+      "name": "PCPU0",
+      "unit": "nJ",
+      "value": 0
+     },
+     {
+      "name": "CPU Energy",
+      "unit": "nJ",
+      "value": 661375
+     },
+     {
+      "name": "EACC_CPU",
+      "unit": "mJ ",
+      "value": 0
+     }
+    ]
+   ],
+   "results": [
+    [
+     true,
+     "0.0",
+     "0.0"
+    ],
+    [
+     true,
+     "0.0",
+     "0.0"
+    ],
+    [
+     true,
+     "0.0",
+     "0.000661"
+    ]
+   ]
+  },
+  {
+   "deltas": [
+    [
+     {
+      "name": "CPU Energy",
+      "unit": "MJ",
+      "value": 903613420482
+     },
+     {
+      "name": "GPU Energy",
+      "unit": "J",
+      "value": -136
+     },
+     {
+      "name": "GPU Energy",
+      "unit": "",
+      "value": -965
+     },
+     {
+      "name": "EACC_CPU",
+      "unit": "MJ",
+      "value": 644101711555
+     },
+     {
+      "name": "GPU0",
+      "unit": "kJ",
+      "value": -163
+     },
+     {
+      "name": "GPU Energy",
+      "unit": "mJ ",
+      "value": 0
+     }
+    ],
+    [
+     {
+      "name": "PCPU0",
+      "unit": "MJ",
+      "value": -583
+     },
+     {
+      "name": "CPU Energy",
+      "unit": "",
+      "value": 856677
+     }
+    ],
+    [
+     {
+      "name": "GPU0",
+      "unit": "MJ",
+      "value": -724
+     },
+     {
+      "name": "GPU Energy",
+      "unit": "kJ",
+      "value": 695872312984
+     },
+     {
+      "name": "GPU0",
+      "unit": "MJ",
+      "value": 0
+     }
+    ],
+    [
+     {
+      "name": "GPU0",
+      "unit": "mJ",
+      "value": 0
+     },
+     {
+      "name": "PCPU0",
+      "unit": "uJ",
+      "value": 703195636129
+     },
+     {
+      "name": "EACC_CPU",
+      "unit": "mJ ",
+      "value": 907132702860
+     },
+     {
+      "name": "PCPU0",
+      "unit": "mJ",
+      "value": 300537
+     }
+    ],
+    [
+     {
+      "name": "ANE0",
+      "unit": "MJ",
+      "value": 28520
+     },
+     {
+      "name": "DRAM0",
+      "unit": " mJ",
+      "value": 19004574859
+     },
+     {
+      "name": "ANE0",
+      "unit": "",
+      "value": 0
+     },
+     {
+      "name": "GPU Energy",
+      "unit": "MJ",
+      "value": -460
+     },
+     {
+      "name": "EACC_CPU",
+      "unit": "nJ",
+      "value": 606714
+     }
+    ],
+    [
+     {
+      "name": "PCPU0",
+      "unit": " mJ",
+      "value": 0
+     },
+     {
+      "name": "DRAM0",
+      "unit": "uJ",
+      "value": -937
+     },
+     {
+      "name": "GPU Energy",
+      "unit": "J",
+      "value": 0
+     }
+    ]
+   ],
+   "results": [
+    [
+     true,
+     "0.0",
+     "0.0"
+    ],
+    [
+     true,
+     "0.0",
+     "0.0"
+    ],
+    [
+     true,
+     "0.0",
+     "0.0"
+    ],
+    [
+     true,
+     "0.0",
+     "0.0"
+    ],
+    [
+     true,
+     "0.0",
+     "19004574.859"
+    ],
+    [
+     true,
+     "0.0",
+     "19004574.859"
+    ]
+   ]
+  },
+  {
+   "deltas": [
+    [
+     {
+      "name": "PCPU0",
+      "unit": "nJ",
+      "value": -678
+     },
+     {
+      "name": "DRAM0",
+      "unit": "MJ",
+      "value": 0
+     },
+     {
+      "name": "GPU0",
+      "unit": "mJ ",
+      "value": 35232575824
+     }
+    ],
+    [
+     {
+      "name": "DRAM0",
+      "unit": "kJ",
+      "value": 254883371405
+     },
+     {
+      "name": "DRAM0",
+      "unit": "uJ",
+      "value": 0
+     },
+     {
+      "name": "GPU Energy",
+      "unit": "mJ",
+      "value": 308323584835
+     },
+     {
+      "name": "CPU Energy",
+      "unit": "J",
+      "value": 303108
+     },
+     {
+      "name": "GPU0",
+      "unit": "J",
+      "value": 77665499238
+     },
+     {
+      "name": "EACC_CPU",
+      "unit": "mJ ",
+      "value": 0
+     },
+     {
+      "name": "PCPU0",
+      "unit": "J",
+      "value": 0
+     },
+     {
+      "name": "EACC_CPU",
+      "unit": "mJ ",
+      "value": 0
+     }
+    ]
+   ],
+   "results": [
+    [
+     true,
+     "0.0",
+     "0.0"
+    ],
+    [
+     true,
+     "308323584.835",
+     "308626692.835"
+    ]
+   ]
+  },
+  {
+   "deltas": [
+    [
+     {
+      "name": "PCPU0",
+      "unit": " mJ",
+      "value": 728727225286
+     },
+     {
+      "name": "EACC_CPU",
+      "unit": "uJ",
+      "value": 703468379114
+     },
+     {
+      "name": "CPU Energy",
+      "unit": "",
+      "value": 0
+     }
+    ]
+   ],
+   "results": [
+    [
+     true,
+     "0.0",
+     "0.0"
+    ]
+   ]
+  },
+  {
+   "deltas": [
+    [
+     {
+      "name": "ANE0",
+      "unit": "kJ",
+      "value": 741643
+     },
+     {
+      "name": "EACC_CPU",
+      "unit": " mJ",
+      "value": 0
+     },
+     {
+      "name": "GPU0",
+      "unit": "uJ",
+      "value": 706705
+     },
+     {
+      "name": "PCPU0",
+      "unit": "J",
+      "value": 941578114003
+     },
+     {
+      "name": "ANE0",
+      "unit": "mJ",
+      "value": 0
+     }
+    ],
+    [
+     {
+      "name": "GPU0",
+      "unit": " mJ",
+      "value": 188326895333
+     },
+     {
+      "name": "CPU Energy",
+      "unit": "MJ",
+      "value": 551494
+     },
+     {
+      "name": "ANE0",
+      "unit": "mJ ",
+      "value": 974927612909
+     }
+    ],
+    [
+     {
+      "name": "CPU Energy",
+      "unit": "",
+      "value": 269832290899
+     },
+     {
+      "name": "CPU Energy",
+      "unit": "nJ",
+      "value": 945486
+     },
+     {
+      "name": "EACC_CPU",
+      "unit": "J",
+      "value": 696825
+     },
+     {
+      "name": "GPU0",
+      "unit": "kJ",
+      "value": 164920
+     }
+    ],
+    [
+     {
+      "name": "PCPU0",
+      "unit": "J",
+      "value": -749
+     },
+     {
+      "name": "ANE0",
+      "unit": "J",
+      "value": 0
+     },
+     {
+      "name": "CPU Energy",
+      "unit": "MJ",
+      "value": 0
+     },
+     {
+      "name": "ANE0",
+      "unit": "uJ",
+      "value": 360659
+     },
+     {
+      "name": "GPU Energy",
+      "unit": "nJ",
+      "value": 976339
+     },
+     {
+      "name": "GPU Energy",
+      "unit": "mJ ",
+      "value": 538181363792
+     },
+     {
+      "name": "GPU Energy",
+      "unit": " mJ",
+      "value": 814584
+     }
+    ],
+    [
+     {
+      "name": "ANE0",
+      "unit": "nJ",
+      "value": -367
+     },
+     {
+      "name": "CPU Energy",
+      "unit": "kJ",
+      "value": 0
+     },
+     {
+      "name": "EACC_CPU",
+      "unit": "J",
+      "value": 794742859888
+     },
+     {
+      "name": "GPU Energy",
+      "unit": "kJ",
+      "value": 0
+     },
+     {
+      "name": "EACC_CPU",
+      "unit": "nJ",
+      "value": -76
+     },
+     {
+      "name": "CPU Energy",
+      "unit": "MJ",
+      "value": -286
+     },
+     {
+      "name": "EACC_CPU",
+      "unit": "J",
+      "value": 227952
+     },
+     {
+      "name": "EACC_CPU",
+      "unit": "J",
+      "value": 0
+     }
+    ],
+    []
+   ],
+   "results": [
+    [
+     true,
+     "0.0",
+     "0.0"
+    ],
+    [
+     true,
+     "0.0",
+     "974927612.909"
+    ],
+    [
+     true,
+     "0.0",
+     "974927612.909945"
+    ],
+    [
+     true,
+     "538182178.376976",
+     "1513109791.647581"
+    ],
+    [
+     true,
+     "538182178.376976",
+     "1513109791.647581"
+    ],
+    [
+     true,
+     "538182178.376976",
+     "1513109791.647581"
+    ]
+   ]
+  },
+  {
+   "deltas": [
+    [
+     {
+      "name": "EACC_CPU",
+      "unit": " mJ",
+      "value": -164
+     },
+     {
+      "name": "DRAM0",
+      "unit": "mJ",
+      "value": 0
+     },
+     {
+      "name": "EACC_CPU",
+      "unit": "mJ ",
+      "value": 859521345184
+     },
+     {
+      "name": "CPU Energy",
+      "unit": "nJ",
+      "value": -392
+     },
+     {
+      "name": "PCPU0",
+      "unit": "mJ ",
+      "value": 143855
+     },
+     {
+      "name": "DRAM0",
+      "unit": "J",
+      "value": 644442940191
+     },
+     {
+      "name": "GPU Energy",
+      "unit": "uJ",
+      "value": 0
+     },
+     {
+      "name": "GPU Energy",
+      "unit": "uJ",
+      "value": -671
+     }
+    ]
+   ],
+   "results": [
+    [
+     true,
+     "0.0",
+     "644442940191.0"
+    ]
+   ]
+  },
+  {
+   "deltas": [
+    [
+     {
+      "name": "ANE0",
+      "unit": "nJ",
+      "value": 211990687202
+     },
+     {
+      "name": "EACC_CPU",
+      "unit": "J",
+      "value": 9505
+     },
+     {
+      "name": "PCPU0",
+      "unit": "mJ ",
+      "value": 787261
+     },
+     {
+      "name": "PCPU0",
+      "unit": "mJ ",
+      "value": 0
+     },
+     {
+      "name": "PCPU0",
+      "unit": "kJ",
+      "value": 824859377884
+     },
+     {
+      "name": "EACC_CPU",
+      "unit": "mJ",
+      "value": 0
+     },
+     {
+      "name": "GPU0",
+      "unit": "mJ ",
+      "value": -393
+     }
+    ],
+    [
+     {
+      "name": "EACC_CPU",
+      "unit": "nJ",
+      "value": 0
+     },
+     {
+      "name": "DRAM0",
+      "unit": "",
+      "value": 342022996945
+     },
+     {
+      "name": "GPU0",
+      "unit": "nJ",
+      "value": 420336771080
+     }
+    ],
+    [
+     {
+      "name": "ANE0",
+      "unit": "",
+      "value": 36301
+     },
+     {
+      "name": "PCPU0",
+      "unit": "nJ",
+      "value": -826
+     },
+     {
+      "name": "DRAM0",
+      "unit": "mJ",
+      "value": 0
+     },
+     {
+      "name": "EACC_CPU",
+      "unit": "nJ",
+      "value": 38610
+     },
+     {
+      "name": "GPU Energy",
+      "unit": "",
+      "value": -973
+     },
+     {
+      "name": "GPU0",
+      "unit": " mJ",
+      "value": 0
+     },
+     {
+      "name": "GPU0",
+      "unit": "kJ",
+      "value": 0
+     },
+     {
+      "name": "GPU0",
+      "unit": "mJ ",
+      "value": 0
+     }
+    ]
+   ],
+   "results": [
+    [
+     true,
+     "0.0",
+     "211.990687"
+    ],
+    [
+     true,
+     "0.0",
+     "211.990687"
+    ],
+    [
+     true,
+     "0.0",
+     "211.990687"
+    ]
+   ]
+  },
+  {
+   "deltas": [
+    [
+     {
+      "name": "EACC_CPU",
+      "unit": "mJ ",
+      "value": -790
+     },
+     {
+      "name": "ANE0",
+      "unit": "mJ ",
+      "value": 215007793470
+     },
+     {
+      "name": "PCPU0",
+      "unit": "uJ",
+      "value": 709769
+     },
+     {
+      "name": "PCPU0",
+      "unit": " mJ",
+      "value": -21
+     },
+     {
+      "name": "EACC_CPU",
+      "unit": "J",
+      "value": -53
+     },
+     {
+      "name": "EACC_CPU",
+      "unit": "MJ",
+      "value": 370810
+     },
+     {
+      "name": "PCPU0",
+      "unit": "uJ",
+      "value": 0
+     },
+     {
+      "name": "GPU0",
+      "unit": " mJ",
+      "value": -597
+     }
+    ],
+    [
+     {
+      "name": "DRAM0",
+      "unit": "mJ ",
+      "value": 236701
+     },
+     {
+      "name": "GPU0",
+      "unit": " mJ",
+      "value": 522749379725
+     },
+     {
+      "name": "EACC_CPU",
+      "unit": "J",
+      "value": 103913
+     },
+     {
+      "name": "EACC_CPU",
+      "unit": "kJ",
+      "value": 0
+     },
+     {
+      "name": "GPU0",
+      "unit": " mJ",
+      "value": 920575
+     },
+     {
+      "name": "GPU0",
+      "unit": "mJ ",
+      "value": 0
+     },
+     {
+      "name": "ANE0",
+      "unit": "mJ",
+      "value": 857039
+     }
+    ],
+    [
+     {
+      "name": "DRAM0",
+      "unit": "mJ",
+      "value": 634106
+     },
+     {
+      "name": "ANE0",
+      "unit": "J",
+      "value": 179400
+     },
+     {
+      "name": "EACC_CPU",
+      "unit": "mJ ",
+      "value": 0
+     },
+     {
+      "name": "ANE0",
+      "unit": " mJ",
+      "value": 204991
+     },
+     {
+      "name": "PCPU0",
+      "unit": "J",
+      "value": 782830607064
+     }
+    ],
+    [
+     {
+      "name": "ANE0",
+      "unit": "",
+      "value": 343496
+     },
+     {
+      "name": "CPU Energy",
+      "unit": "MJ",
+      "value": 600500
+     },
+     {
+      "name": "DRAM0",
+      "unit": "mJ ",
+      "value": 45980
+     },
+     {
+      "name": "EACC_CPU",
+      "unit": "mJ",
+      "value": -219
+     },
+     {
+      "name": "GPU0",
+      "unit": "",
+      "value": 278680
+     },
+     {
+      "name": "EACC_CPU",
+      "unit": " mJ",
+      "value": 781099
+     },
+     {
+      "name": "PCPU0",
+      "unit": "uJ",
+      "value": -49
+     }
+    ],
+    [],
+    [
+     {
+      "name": "PCPU0",
+      "unit": "",
+      "value": 542126266336
+     }
+    ]
+   ],
+   "results": [
+    [
+     true,
+     "0.0",
+     "215007793.47"
+    ],
+    [
+     true,
+     "0.0",
+     "215008887.21"
+    ],
+    [
+     true,
+     "0.0",
+     "215189126.307"
+    ],
+    [
+     true,
+     "0.0",
+     "215189172.287"
+    ],
+    [
+     true,
+     "0.0",
+     "215189172.287"
+    ],
+    [
+     true,
+     "0.0",
+     "215189172.287"
+    ]
+   ]
+  },
+  {
+   "deltas": [
+    [
+     {
+      "name": "GPU Energy",
+      "unit": "",
+      "value": 862569735713
+     },
+     {
+      "name": "PCPU0",
+      "unit": "kJ",
+      "value": -291
+     }
+    ]
+   ],
+   "results": [
+    [
+     true,
+     "0.0",
+     "0.0"
+    ]
+   ]
+  },
+  {
+   "deltas": [
+    [
+     {
+      "name": "DRAM0",
+      "unit": "mJ",
+      "value": -501
+     },
+     {
+      "name": "PCPU0",
+      "unit": " mJ",
+      "value": 513810
+     },
+     {
+      "name": "ANE0",
+      "unit": "kJ",
+      "value": 0
+     },
+     {
+      "name": "CPU Energy",
+      "unit": "J",
+      "value": 0
+     },
+     {
+      "name": "EACC_CPU",
+      "unit": "mJ ",
+      "value": 373342
+     },
+     {
+      "name": "GPU Energy",
+      "unit": "nJ",
+      "value": 0
+     },
+     {
+      "name": "DRAM0",
+      "unit": "mJ ",
+      "value": 0
+     },
+     {
+      "name": "GPU0",
+      "unit": "uJ",
+      "value": 618076
+     }
+    ],
+    [
+     {
+      "name": "EACC_CPU",
+      "unit": "mJ",
+      "value": 0
+     },
+     {
+      "name": "EACC_CPU",
+      "unit": "uJ",
+      "value": 0
+     },
+     {
+      "name": "ANE0",
+      "unit": "kJ",
+      "value": 902488993110
+     },
+     {
+      "name": "GPU Energy",
+      "unit": "uJ",
+      "value": 0
+     },
+     {
+      "name": "GPU0",
+      "unit": "J",
+      "value": -133
+     },
+     {
+      "name": "CPU Energy",
+      "unit": "MJ",
+      "value": -225
+     }
+    ]
+   ],
+   "results": [
+    [
+     true,
+     "0.0",
+     "0.0"
+    ],
+    [
+     true,
+     "0.0",
+     "0.0"
+    ]
+   ]
+  },
+  {
+   "deltas": [
+    [
+     {
+      "name": "GPU0",
+      "unit": "",
+      "value": 0
+     },
+     {
+      "name": "ANE0",
+      "unit": "nJ",
+      "value": 0
+     },
+     {
+      "name": "CPU Energy",
+      "unit": "mJ ",
+      "value": 604929628682
+     },
+     {
+      "name": "CPU Energy",
+      "unit": "",
+      "value": 565199182834
+     },
+     {
+      "name": "PCPU0",
+      "unit": "",
+      "value": 13882
+     },
+     {
+      "name": "ANE0",
+      "unit": "J",
+      "value": 0
+     },
+     {
+      "name": "EACC_CPU",
+      "unit": "mJ ",
+      "value": 0
+     }
+    ],
+    [
+     {
+      "name": "DRAM0",
+      "unit": "nJ",
+      "value": -366
+     }
+    ],
+    [
+     {
+      "name": "GPU0",
+      "unit": "kJ",
+      "value": 882172
+     },
+     {
+      "name": "DRAM0",
+      "unit": "uJ",
+      "value": -537
+     },
+     {
+      "name": "DRAM0",
+      "unit": "kJ",
+      "value": 396285552495
+     },
+     {
+      "name": "CPU Energy",
+      "unit": "kJ",
+      "value": 19076
+     },
+     {
+      "name": "CPU Energy",
+      "unit": " mJ",
+      "value": 993673
+     },
+     {
+      "name": "ANE0",
+      "unit": "uJ",
+      "value": 0
+     },
+     {
+      "name": "CPU Energy",
+      "unit": "mJ",
+      "value": 367597
+     },
+     {
+      "name": "GPU0",
+      "unit": "J",
+      "value": 930797946033
+     }
+    ],
+    [
+     {
+      "name": "DRAM0",
+      "unit": "",
+      "value": 0
+     },
+     {
+      "name": "EACC_CPU",
+      "unit": "uJ",
+      "value": 545165701972
+     },
+     {
+      "name": "PCPU0",
+      "unit": "mJ ",
+      "value": 0
+     }
+    ],
+    [
+     {
+      "name": "GPU0",
+      "unit": "J",
+      "value": 0
+     }
+    ]
+   ],
+   "results": [
+    [
+     true,
+     "0.0",
+     "604929628.682"
+    ],
+    [
+     true,
+     "0.0",
+     "604929628.682"
+    ],
+    [
+     true,
+     "0.0",
+     "604930989.952"
+    ],
+    [
+     true,
+     "0.0",
+     "604930989.952"
+    ],
+    [
+     true,
+     "0.0",
+     "604930989.952"
+    ]
+   ]
+  },
+  {
+   "deltas": [
+    [
+     {
+      "name": "EACC_CPU",
+      "unit": "mJ",
+      "value": 713190
+     },
+     {
+      "name": "CPU Energy",
+      "unit": "mJ ",
+      "value": 225151
+     },
+     {
+      "name": "CPU Energy",
+      "unit": "",
+      "value": 25146
+     }
+    ],
+    [
+     {
+      "name": "GPU0",
+      "unit": "kJ",
+      "value": -331
+     },
+     {
+      "name": "PCPU0",
+      "unit": "kJ",
+      "value": 0
+     },
+     {
+      "name": "GPU0",
+      "unit": " mJ",
+      "value": -186
+     },
+     {
+      "name": "ANE0",
+      "unit": "MJ",
+      "value": -20
+     },
+     {
+      "name": "PCPU0",
+      "unit": "mJ ",
+      "value": -162
+     },
+     {
+      "name": "GPU0",
+      "unit": "J",
+      "value": 0
+     },
+     {
+      "name": "DRAM0",
+      "unit": "uJ",
+      "value": -617
+     },
+     {
+      "name": "GPU Energy",
+      "unit": "mJ ",
+      "value": -522
+     }
+    ],
+    [
+     {
+      "name": "EACC_CPU",
+      "unit": "nJ",
+      "value": 0
+     },
+     {
+      "name": "EACC_CPU",
+      "unit": "",
+      "value": 107794
+     },
+     {
+      "name": "PCPU0",
+      "unit": "MJ",
+      "value": 26556302019
+     }
+    ],
+    [
+     {
+      "name": "PCPU0",
+      "unit": " mJ",
+      "value": -365
+     },
+     {
+      "name": "GPU0",
+      "unit": "uJ",
+      "value": 0
+     },
+     {
+      "name": "DRAM0",
+      "unit": "J",
+      "value": 44450
+     },
+     {
+      "name": "EACC_CPU",
+      "unit": "",
+      "value": 402604717734
+     },
+     {
+      "name": "PCPU0",
+      "unit": "MJ",
+      "value": 966865809960
+     },
+     {
+      "name": "GPU0",
+      "unit": "nJ",
+      "value": 0
+     },
+     {
+      "name": "GPU0",
+      "unit": "MJ",
+      "value": 943694059482
+     },
+     {
+      "name": "ANE0",
+      "unit": "nJ",
+      "value": 995467
+     }
+    ],
+    []
+   ],
+   "results": [
+    [
+     true,
+     "0.0",
+     "225.151"
+    ],
+    [
+     true,
+     "0.0",
+     "225.151"
+    ],
+    [
+     true,
+     "0.0",
+     "225.151"
+    ],
+    [
+     true,
+     "0.0",
+     "44675.151995"
+    ],
+    [
+     true,
+     "0.0",
+     "44675.151995"
+    ]
+   ]
+  },
+  {
+   "deltas": [
+    [
+     {
+      "name": "GPU0",
+      "unit": "",
+      "value": 210884360777
+     },
+     {
+      "name": "DRAM0",
+      "unit": "",
+      "value": -627
+     },
+     {
+      "name": "GPU Energy",
+      "unit": "kJ",
+      "value": 49551
+     },
+     {
+      "name": "GPU Energy",
+      "unit": "uJ",
+      "value": 31501593074
+     },
+     {
+      "name": "CPU Energy",
+      "unit": "mJ ",
+      "value": 253877
+     },
+     {
+      "name": "GPU Energy",
+      "unit": "mJ ",
+      "value": -420
+     },
+     {
+      "name": "DRAM0",
+      "unit": "J",
+      "value": 898241481875
+     }
+    ],
+    []
+   ],
+   "results": [
+    [
+     true,
+     "31501.593074",
+     "898241513630.4701"
+    ],
+    [
+     true,
+     "31501.593074",
+     "898241513630.4701"
+    ]
+   ]
+  }
+ ],
+ "reader": [
+  {
+   "min_window_s": "0.05",
+   "samples": [
+    [
+     true,
+     "1.0",
+     "2.0"
+    ],
+    [
+     true,
+     "1.5",
+     "2.5"
+    ],
+    [
+     true,
+     "3.0",
+     "9.0"
+    ],
+    [
+     true,
+     "2.0",
+     "9.5"
+    ],
+    [
+     false,
+     null,
+     null
+    ],
+    [
+     true,
+     null,
+     "1.0"
+    ],
+    [
+     true,
+     "4.123456",
+     "20.0"
+    ]
+   ],
+   "steps": [
+    {
+     "clock": "0.0",
+     "op": "gpu",
+     "result": null,
+     "sampler_calls": 1
+    },
+    {
+     "clock": "0.02",
+     "op": "pkg",
+     "result": null,
+     "sampler_calls": 2
+    },
+    {
+     "clock": "0.1",
+     "op": "gpu",
+     "result": "20.0",
+     "sampler_calls": 3
+    },
+    {
+     "clock": "0.12",
+     "op": "pkg",
+     "result": "70.0",
+     "sampler_calls": 3
+    },
+    {
+     "clock": "0.2",
+     "op": "pkg",
+     "result": "5.0",
+     "sampler_calls": 4
+    },
+    {
+     "clock": "0.3",
+     "op": "gpu",
+     "result": "0.0",
+     "sampler_calls": 5
+    },
+    {
+     "clock": "0.4",
+     "op": "gpu",
+     "result": "0.0",
+     "sampler_calls": 6
+    },
+    {
+     "clock": "1.4",
+     "op": "pkg",
+     "result": "8.75",
+     "sampler_calls": 7
+    }
+   ]
+  },
+  {
+   "min_window_s": "0.0",
+   "samples": [
+    [
+     true,
+     "0.0",
+     "0.0"
+    ],
+    [
+     true,
+     "1.0",
+     "1.0"
+    ],
+    [
+     true,
+     "1.0",
+     "1.0"
+    ],
+    [
+     true,
+     "1.004999",
+     "1.005"
+    ]
+   ],
+   "steps": [
+    {
+     "clock": "5.0",
+     "op": "gpu",
+     "result": null,
+     "sampler_calls": 1
+    },
+    {
+     "clock": "5.005",
+     "op": "gpu",
+     "result": null,
+     "sampler_calls": 2
+    },
+    {
+     "clock": "5.01",
+     "op": "pkg",
+     "result": null,
+     "sampler_calls": 3
+    },
+    {
+     "clock": "5.02",
+     "op": "gpu",
+     "result": "50.25",
+     "sampler_calls": 4
+    }
+   ]
+  },
+  {
+   "min_window_s": "1.0",
+   "samples": [
+    [
+     false,
+     null,
+     null
+    ],
+    [
+     true,
+     "10.0",
+     "20.0"
+    ],
+    [
+     true,
+     "11.0",
+     "21.0"
+    ],
+    [
+     true,
+     "12.0",
+     "23.0"
+    ],
+    [
+     true,
+     "12.5",
+     "23.0"
+    ],
+    [
+     true,
+     "12.5",
+     "22.0"
+    ]
+   ],
+   "steps": [
+    {
+     "clock": "0.0",
+     "op": "pkg",
+     "result": null,
+     "sampler_calls": 1
+    },
+    {
+     "clock": "0.5",
+     "op": "pkg",
+     "result": null,
+     "sampler_calls": 2
+    },
+    {
+     "clock": "1.0",
+     "op": "pkg",
+     "result": null,
+     "sampler_calls": 3
+    },
+    {
+     "clock": "1.6",
+     "op": "gpu",
+     "result": "1.82",
+     "sampler_calls": 4
+    },
+    {
+     "clock": "2.0",
+     "op": "gpu",
+     "result": "1.82",
+     "sampler_calls": 4
+    },
+    {
+     "clock": "2.7",
+     "op": "pkg",
+     "result": "0.0",
+     "sampler_calls": 5
+    }
+   ]
+  },
+  {
+   "min_window_s": "0.01",
+   "samples": [
+    [
+     true,
+     "28.009552",
+     "25.032205"
+    ],
+    [
+     true,
+     null,
+     "61.756123"
+    ],
+    [
+     true,
+     "84.17632",
+     "72.981689"
+    ]
+   ],
+   "steps": [
+    {
+     "clock": "0.37",
+     "op": "gpu",
+     "result": null,
+     "sampler_calls": 1
+    },
+    {
+     "clock": "1.37",
+     "op": "pkg",
+     "result": null,
+     "sampler_calls": 2
+    },
+    {
+     "clock": "1.375",
+     "op": "gpu",
+     "result": "55.89",
+     "sampler_calls": 3
+    }
+   ]
+  },
+  {
+   "min_window_s": "0.01",
+   "samples": [
+    [
+     true,
+     "7.25794",
+     "1.929375"
+    ],
+    [
+     false,
+     null,
+     null
+    ]
+   ],
+   "steps": [
+    {
+     "clock": "0.0",
+     "op": "gpu",
+     "result": null,
+     "sampler_calls": 1
+    },
+    {
+     "clock": "0.05",
+     "op": "gpu",
+     "result": null,
+     "sampler_calls": 2
+    }
+   ]
+  },
+  {
+   "min_window_s": "0.2",
+   "samples": [
+    [
+     true,
+     null,
+     "9.793646"
+    ],
+    [
+     true,
+     "26.884574",
+     "11.433467"
+    ],
+    [
+     true,
+     "49.886025",
+     "52.573244"
+    ],
+    [
+     true,
+     null,
+     "109.165936"
+    ]
+   ],
+   "steps": [
+    {
+     "clock": "0.03",
+     "op": "pkg",
+     "result": null,
+     "sampler_calls": 1
+    },
+    {
+     "clock": "0.03",
+     "op": "gpu",
+     "result": null,
+     "sampler_calls": 2
+    },
+    {
+     "clock": "0.03",
+     "op": "pkg",
+     "result": null,
+     "sampler_calls": 3
+    },
+    {
+     "clock": "0.035",
+     "op": "gpu",
+     "result": null,
+     "sampler_calls": 4
+    }
+   ]
+  },
+  {
+   "min_window_s": "0.01",
+   "samples": [
+    [
+     true,
+     "1.779449",
+     "3.730112"
+    ],
+    [
+     true,
+     "21.206433",
+     "38.09521"
+    ],
+    [
+     true,
+     "32.483445",
+     "57.71038"
+    ],
+    [
+     true,
+     null,
+     "78.226314"
+    ],
+    [
+     true,
+     "73.818164",
+     "114.485639"
+    ],
+    [
+     true,
+     "84.766082",
+     "155.539562"
+    ]
+   ],
+   "steps": [
+    {
+     "clock": "1.0",
+     "op": "gpu",
+     "result": null,
+     "sampler_calls": 1
+    },
+    {
+     "clock": "1.005",
+     "op": "pkg",
+     "result": null,
+     "sampler_calls": 2
+    },
+    {
+     "clock": "1.01",
+     "op": "gpu",
+     "result": "3070.4",
+     "sampler_calls": 3
+    },
+    {
+     "clock": "2.01",
+     "op": "gpu",
+     "result": "3070.4",
+     "sampler_calls": 4
+    },
+    {
+     "clock": "3.01",
+     "op": "pkg",
+     "result": "28.39",
+     "sampler_calls": 5
+    },
+    {
+     "clock": "3.38",
+     "op": "pkg",
+     "result": "110.96",
+     "sampler_calls": 6
+    }
+   ]
+  },
+  {
+   "min_window_s": "0.01",
+   "samples": [
+    [
+     true,
+     "15.979741",
+     "19.097597"
+    ],
+    [
+     false,
+     null,
+     null
+    ]
+   ],
+   "steps": [
+    {
+     "clock": "0.005",
+     "op": "gpu",
+     "result": null,
+     "sampler_calls": 1
+    },
+    {
+     "clock": "0.375",
+     "op": "gpu",
+     "result": null,
+     "sampler_calls": 2
+    }
+   ]
+  },
+  {
+   "min_window_s": "0.05",
+   "samples": [
+    [
+     false,
+     null,
+     null
+    ],
+    [
+     false,
+     null,
+     null
+    ],
+    [
+     false,
+     null,
+     null
+    ],
+    [
+     true,
+     "83.016677",
+     "39.509969"
+    ],
+    [
+     true,
+     "107.234021",
+     "78.773981"
+    ]
+   ],
+   "steps": [
+    {
+     "clock": "0.37",
+     "op": "gpu",
+     "result": null,
+     "sampler_calls": 1
+    },
+    {
+     "clock": "0.47",
+     "op": "gpu",
+     "result": null,
+     "sampler_calls": 2
+    },
+    {
+     "clock": "0.47",
+     "op": "gpu",
+     "result": null,
+     "sampler_calls": 3
+    },
+    {
+     "clock": "0.5",
+     "op": "gpu",
+     "result": null,
+     "sampler_calls": 4
+    },
+    {
+     "clock": "0.53",
+     "op": "pkg",
+     "result": null,
+     "sampler_calls": 5
+    }
+   ]
+  },
+  {
+   "min_window_s": "0.01",
+   "samples": [
+    [
+     true,
+     "24.73833",
+     "18.482374"
+    ],
+    [
+     true,
+     "50.122907",
+     "21.535614"
+    ],
+    [
+     true,
+     "73.838137",
+     "63.578339"
+    ],
+    [
+     true,
+     "102.583446",
+     "107.216616"
+    ]
+   ],
+   "steps": [
+    {
+     "clock": "0.005",
+     "op": "pkg",
+     "result": null,
+     "sampler_calls": 1
+    },
+    {
+     "clock": "0.055",
+     "op": "gpu",
+     "result": "507.69",
+     "sampler_calls": 2
+    },
+    {
+     "clock": "0.155",
+     "op": "pkg",
+     "result": "420.43",
+     "sampler_calls": 3
+    },
+    {
+     "clock": "0.155",
+     "op": "pkg",
+     "result": "420.43",
+     "sampler_calls": 3
+    }
+   ]
+  },
+  {
+   "min_window_s": "0.01",
+   "samples": [
+    [
+     true,
+     null,
+     "24.151079"
+    ],
+    [
+     true,
+     "4.591048",
+     "82.365432"
+    ],
+    [
+     false,
+     null,
+     null
+    ]
+   ],
+   "steps": [
+    {
+     "clock": "0.005",
+     "op": "pkg",
+     "result": null,
+     "sampler_calls": 1
+    },
+    {
+     "clock": "0.375",
+     "op": "pkg",
+     "result": null,
+     "sampler_calls": 2
+    },
+    {
+     "clock": "0.405",
+     "op": "gpu",
+     "result": null,
+     "sampler_calls": 3
+    }
+   ]
+  },
+  {
+   "min_window_s": "0.2",
+   "samples": [
+    [
+     false,
+     null,
+     null
+    ],
+    [
+     true,
+     "38.755711",
+     "65.695289"
+    ],
+    [
+     true,
+     "60.976787",
+     "112.559685"
+    ],
+    [
+     true,
+     "89.273602",
+     "133.280555"
+    ],
+    [
+     true,
+     "100.586536",
+     "160.872714"
+    ],
+    [
+     true,
+     "107.098049",
+     "173.496378"
+    ]
+   ],
+   "steps": [
+    {
+     "clock": "0.0",
+     "op": "pkg",
+     "result": null,
+     "sampler_calls": 1
+    },
+    {
+     "clock": "0.05",
+     "op": "pkg",
+     "result": null,
+     "sampler_calls": 2
+    },
+    {
+     "clock": "0.15",
+     "op": "gpu",
+     "result": null,
+     "sampler_calls": 3
+    },
+    {
+     "clock": "1.15",
+     "op": "gpu",
+     "result": "45.93",
+     "sampler_calls": 4
+    },
+    {
+     "clock": "1.52",
+     "op": "pkg",
+     "result": "74.57",
+     "sampler_calls": 5
+    },
+    {
+     "clock": "1.57",
+     "op": "pkg",
+     "result": "74.57",
+     "sampler_calls": 5
+    }
+   ]
+  },
+  {
+   "min_window_s": "0.2",
+   "samples": [
+    [
+     true,
+     "13.081779",
+     "5.066453"
+    ],
+    [
+     true,
+     "39.226462",
+     "49.348231"
+    ],
+    [
+     true,
+     "42.797708",
+     "68.767667"
+    ],
+    [
+     true,
+     "46.296098",
+     "115.399374"
+    ],
+    [
+     true,
+     "46.237628",
+     "145.488437"
+    ],
+    [
+     true,
+     "57.74556",
+     "198.124322"
+    ],
+    [
+     true,
+     "62.171964",
+     "200.574214"
+    ],
+    [
+     true,
+     "66.503758",
+     "240.815109"
+    ]
+   ],
+   "steps": [
+    {
+     "clock": "0.37",
+     "op": "pkg",
+     "result": null,
+     "sampler_calls": 1
+    },
+    {
+     "clock": "0.47",
+     "op": "gpu",
+     "result": null,
+     "sampler_calls": 2
+    },
+    {
+     "clock": "0.47",
+     "op": "pkg",
+     "result": null,
+     "sampler_calls": 3
+    },
+    {
+     "clock": "0.52",
+     "op": "gpu",
+     "result": null,
+     "sampler_calls": 4
+    },
+    {
+     "clock": "1.52",
+     "op": "pkg",
+     "result": "122.11",
+     "sampler_calls": 5
+    },
+    {
+     "clock": "1.62",
+     "op": "gpu",
+     "result": "28.83",
+     "sampler_calls": 5
+    },
+    {
+     "clock": "1.72",
+     "op": "gpu",
+     "result": "28.83",
+     "sampler_calls": 5
+    },
+    {
+     "clock": "1.75",
+     "op": "gpu",
+     "result": "50.03",
+     "sampler_calls": 6
+    }
+   ]
+  },
+  {
+   "min_window_s": "0.01",
+   "samples": [
+    [
+     true,
+     "20.359441",
+     "50.435547"
+    ],
+    [
+     true,
+     "35.751935",
+     "94.318783"
+    ],
+    [
+     true,
+     "45.119366",
+     "137.122354"
+    ],
+    [
+     true,
+     "48.594158",
+     "139.145599"
+    ]
+   ],
+   "steps": [
+    {
+     "clock": "0.1",
+     "op": "gpu",
+     "result": null,
+     "sampler_calls": 1
+    },
+    {
+     "clock": "0.105",
+     "op": "gpu",
+     "result": null,
+     "sampler_calls": 2
+    },
+    {
+     "clock": "0.105",
+     "op": "gpu",
+     "result": null,
+     "sampler_calls": 3
+    },
+    {
+     "clock": "0.135",
+     "op": "gpu",
+     "result": "806.71",
+     "sampler_calls": 4
+    }
+   ]
+  },
+  {
+   "min_window_s": "0.05",
+   "samples": [
+    [
+     false,
+     null,
+     null
+    ],
+    [
+     true,
+     "17.521311",
+     "24.686394"
+    ],
+    [
+     true,
+     null,
+     "53.850138"
+    ],
+    [
+     true,
+     "43.191152",
+     "70.621843"
+    ],
+    [
+     true,
+     "53.71313",
+     "117.682356"
+    ],
+    [
+     true,
+     "78.157546",
+     "141.928869"
+    ],
+    [
+     true,
+     "102.27706",
+     "158.691239"
+    ]
+   ],
+   "steps": [
+    {
+     "clock": "0.005",
+     "op": "pkg",
+     "result": null,
+     "sampler_calls": 1
+    },
+    {
+     "clock": "0.055",
+     "op": "gpu",
+     "result": null,
+     "sampler_calls": 2
+    },
+    {
+     "clock": "1.055",
+     "op": "pkg",
+     "result": null,
+     "sampler_calls": 3
+    },
+    {
+     "clock": "1.105",
+     "op": "gpu",
+     "result": "24.45",
+     "sampler_calls": 4
+    },
+    {
+     "clock": "2.105",
+     "op": "gpu",
+     "result": "10.52",
+     "sampler_calls": 5
+    },
+    {
+     "clock": "2.475",
+     "op": "gpu",
+     "result": "66.07",
+     "sampler_calls": 6
+    },
+    {
+     "clock": "2.48",
+     "op": "gpu",
+     "result": "66.07",
+     "sampler_calls": 6
+    }
+   ]
+  },
+  {
+   "min_window_s": "0.05",
+   "samples": [
+    [
+     false,
+     null,
+     null
+    ],
+    [
+     false,
+     null,
+     null
+    ],
+    [
+     true,
+     null,
+     "92.70645"
+    ],
+    [
+     true,
+     "61.254588",
+     "102.732925"
+    ],
+    [
+     false,
+     null,
+     null
+    ],
+    [
+     true,
+     null,
+     "164.956482"
+    ],
+    [
+     true,
+     "119.16178",
+     "198.899485"
+    ],
+    [
+     true,
+     "129.629109",
+     "233.896901"
+    ],
+    [
+     true,
+     "144.571037",
+     "276.917701"
+    ],
+    [
+     false,
+     null,
+     null
+    ]
+   ],
+   "steps": [
+    {
+     "clock": "0.03",
+     "op": "gpu",
+     "result": null,
+     "sampler_calls": 1
+    },
+    {
+     "clock": "0.13",
+     "op": "gpu",
+     "result": null,
+     "sampler_calls": 2
+    },
+    {
+     "clock": "0.5",
+     "op": "gpu",
+     "result": null,
+     "sampler_calls": 3
+    },
+    {
+     "clock": "0.87",
+     "op": "pkg",
+     "result": null,
+     "sampler_calls": 4
+    },
+    {
+     "clock": "1.87",
+     "op": "gpu",
+     "result": null,
+     "sampler_calls": 5
+    },
+    {
+     "clock": "1.97",
+     "op": "gpu",
+     "result": null,
+     "sampler_calls": 6
+    },
+    {
+     "clock": "2.0",
+     "op": "gpu",
+     "result": "51.25",
+     "sampler_calls": 7
+    },
+    {
+     "clock": "2.37",
+     "op": "gpu",
+     "result": "28.29",
+     "sampler_calls": 8
+    },
+    {
+     "clock": "2.375",
+     "op": "gpu",
+     "result": "28.29",
+     "sampler_calls": 8
+    },
+    {
+     "clock": "2.38",
+     "op": "pkg",
+     "result": "94.59",
+     "sampler_calls": 8
+    }
+   ]
+  },
+  {
+   "min_window_s": "0.05",
+   "samples": [
+    [
+     true,
+     "29.866337",
+     "28.29585"
+    ],
+    [
+     true,
+     "31.694321",
+     "72.059857"
+    ],
+    [
+     true,
+     "39.572423",
+     "96.416074"
+    ],
+    [
+     false,
+     null,
+     null
+    ],
+    [
+     true,
+     "67.265616",
+     "174.176778"
+    ],
+    [
+     true,
+     "84.217579",
+     "207.892821"
+    ],
+    [
+     true,
+     "105.731209",
+     "234.438605"
+    ]
+   ],
+   "steps": [
+    {
+     "clock": "0.37",
+     "op": "pkg",
+     "result": null,
+     "sampler_calls": 1
+    },
+    {
+     "clock": "1.37",
+     "op": "gpu",
+     "result": "1.83",
+     "sampler_calls": 2
+    },
+    {
+     "clock": "1.4",
+     "op": "pkg",
+     "result": "43.76",
+     "sampler_calls": 2
+    },
+    {
+     "clock": "1.45",
+     "op": "pkg",
+     "result": "304.45",
+     "sampler_calls": 3
+    },
+    {
+     "clock": "1.55",
+     "op": "pkg",
+     "result": "304.45",
+     "sampler_calls": 4
+    },
+    {
+     "clock": "1.6",
+     "op": "gpu",
+     "result": "184.62",
+     "sampler_calls": 5
+    },
+    {
+     "clock": "1.65",
+     "op": "gpu",
+     "result": "184.62",
+     "sampler_calls": 5
+    }
+   ]
+  },
+  {
+   "min_window_s": "0.2",
+   "samples": [
+    [
+     true,
+     "15.575375",
+     "36.236144"
+    ],
+    [
+     true,
+     "30.84351",
+     "57.80753"
+    ]
+   ],
+   "steps": [
+    {
+     "clock": "0.05",
+     "op": "pkg",
+     "result": null,
+     "sampler_calls": 1
+    },
+    {
+     "clock": "0.05",
+     "op": "gpu",
+     "result": null,
+     "sampler_calls": 2
+    }
+   ]
+  },
+  {
+   "min_window_s": "0.01",
+   "samples": [
+    [
+     true,
+     "4.939548",
+     "49.326428"
+    ],
+    [
+     true,
+     "13.183132",
+     "93.025415"
+    ],
+    [
+     true,
+     null,
+     "146.958799"
+    ],
+    [
+     true,
+     "30.948596",
+     "206.326295"
+    ]
+   ],
+   "steps": [
+    {
+     "clock": "1.0",
+     "op": "gpu",
+     "result": null,
+     "sampler_calls": 1
+    },
+    {
+     "clock": "1.005",
+     "op": "gpu",
+     "result": null,
+     "sampler_calls": 2
+    },
+    {
+     "clock": "1.055",
+     "op": "pkg",
+     "result": null,
+     "sampler_calls": 3
+    },
+    {
+     "clock": "1.105",
+     "op": "pkg",
+     "result": "1495.24",
+     "sampler_calls": 4
+    }
+   ]
+  },
+  {
+   "min_window_s": "0.05",
+   "samples": [
+    [
+     true,
+     "11.700917",
+     "57.250836"
+    ],
+    [
+     true,
+     null,
+     "80.704621"
+    ],
+    [
+     false,
+     null,
+     null
+    ],
+    [
+     true,
+     "33.5631",
+     "140.027529"
+    ]
+   ],
+   "steps": [
+    {
+     "clock": "0.05",
+     "op": "gpu",
+     "result": null,
+     "sampler_calls": 1
+    },
+    {
+     "clock": "0.42",
+     "op": "gpu",
+     "result": null,
+     "sampler_calls": 2
+    },
+    {
+     "clock": "0.79",
+     "op": "gpu",
+     "result": null,
+     "sampler_calls": 3
+    },
+    {
+     "clock": "0.795",
+     "op": "gpu",
+     "result": "29.35",
+     "sampler_calls": 4
+    }
+   ]
+  },
+  {
+   "min_window_s": "0.05",
+   "samples": [
+    [
+     true,
+     "25.967013",
+     "35.668248"
+    ],
+    [
+     true,
+     null,
+     "89.515156"
+    ],
+    [
+     true,
+     "49.538815",
+     "100.025675"
+    ],
+    [
+     true,
+     null,
+     "104.179484"
+    ]
+   ],
+   "steps": [
+    {
+     "clock": "0.03",
+     "op": "gpu",
+     "result": null,
+     "sampler_calls": 1
+    },
+    {
+     "clock": "0.03",
+     "op": "pkg",
+     "result": null,
+     "sampler_calls": 2
+    },
+    {
+     "clock": "0.035",
+     "op": "gpu",
+     "result": null,
+     "sampler_calls": 3
+    },
+    {
+     "clock": "0.04",
+     "op": "pkg",
+     "result": null,
+     "sampler_calls": 4
+    }
+   ]
+  },
+  {
+   "min_window_s": "0.05",
+   "samples": [
+    [
+     true,
+     "22.074154",
+     "31.529529"
+    ],
+    [
+     true,
+     null,
+     "84.522662"
+    ]
+   ],
+   "steps": [
+    {
+     "clock": "0.37",
+     "op": "gpu",
+     "result": null,
+     "sampler_calls": 1
+    },
+    {
+     "clock": "0.42",
+     "op": "pkg",
+     "result": null,
+     "sampler_calls": 2
+    }
+   ]
+  },
+  {
+   "min_window_s": "0.05",
+   "samples": [
+    [
+     true,
+     "18.722005",
+     "46.928894"
+    ],
+    [
+     true,
+     "36.677203",
+     "94.463537"
+    ],
+    [
+     true,
+     null,
+     "124.005926"
+    ],
+    [
+     true,
+     "85.508096",
+     "146.549733"
+    ],
+    [
+     true,
+     "114.408295",
+     "149.079535"
+    ],
+    [
+     true,
+     null,
+     "168.982471"
+    ],
+    [
+     true,
+     "121.74289",
+     "215.707516"
+    ],
+    [
+     true,
+     null,
+     "224.76388"
+    ],
+    [
+     true,
+     "172.216759",
+     "264.551241"
+    ]
+   ],
+   "steps": [
+    {
+     "clock": "0.37",
+     "op": "gpu",
+     "result": null,
+     "sampler_calls": 1
+    },
+    {
+     "clock": "0.4",
+     "op": "pkg",
+     "result": null,
+     "sampler_calls": 2
+    },
+    {
+     "clock": "0.43",
+     "op": "pkg",
+     "result": null,
+     "sampler_calls": 3
+    },
+    {
+     "clock": "0.43",
+     "op": "pkg",
+     "result": "1660.35",
+     "sampler_calls": 4
+    },
+    {
+     "clock": "0.48",
+     "op": "gpu",
+     "result": "1113.1",
+     "sampler_calls": 4
+    },
+    {
+     "clock": "0.58",
+     "op": "pkg",
+     "result": "16.87",
+     "sampler_calls": 5
+    },
+    {
+     "clock": "0.61",
+     "op": "gpu",
+     "result": "192.67",
+     "sampler_calls": 5
+    },
+    {
+     "clock": "0.71",
+     "op": "pkg",
+     "result": "16.87",
+     "sampler_calls": 6
+    },
+    {
+     "clock": "0.74",
+     "op": "gpu",
+     "result": "45.84",
+     "sampler_calls": 7
+    }
+   ]
+  }
+ ]
+}
