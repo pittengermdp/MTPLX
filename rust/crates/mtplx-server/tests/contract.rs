@@ -1968,6 +1968,7 @@ async fn compute_mode_answers_like_python() {
     if Path::new(&python_path) == pack {
         assert_eq!(health["profile_digest"], python["profile_digest"]);
         assert_eq!(health["smode_runtime"], python["smode_runtime"]);
+        assert_eq!(health["vision"], python["vision"]);
     } else {
         eprintln!("profile digest: Python recorded another pack ({python_path}), not compared");
     }
