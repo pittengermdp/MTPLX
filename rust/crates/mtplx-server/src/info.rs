@@ -17,7 +17,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use axum::Json;
 use axum::extract::{Path, Query, State};
-use axum::http::{HeaderMap, header};
+use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Response};
 use mtplx_api::ApiError;
 use mtplx_api::settings::{MUTABLE_KEYS, RESTART_REQUIRED_KEYS, validate_update};
@@ -607,11 +607,7 @@ pub(crate) async fn models(State(state): State<Arc<AppState>>) -> Json<Value> {
 
 /// `GET /v1`: where to point an `OpenAI` client.
 pub(crate) async fn root(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Json<Value> {
-    let host = headers
-        .get(header::HOST)
-        .and_then(|h| h.to_str().ok())
-        .unwrap_or("127.0.0.1");
-    let origin = format!("http://{host}");
+    let origin = crate::chat_ui::request_origin(&headers);
     let base = format!("{origin}/v1");
     Json(json!({
         "ok": true,

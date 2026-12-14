@@ -1379,3 +1379,64 @@ async fn the_banked_admin_routes_answer_with_pythons_shapes() {
     );
     assert_eq!(capabilities["features"]["ssd_session_cache"], false);
 }
+
+/// `GET /` serves Python's chat page with this server's values, and `HEAD /`
+/// answers 200 with no body and no content type, as Python does. The page's
+/// bytes are checked against Python's own render in `chat_ui`'s unit tests.
+#[tokio::test]
+async fn the_chat_page_is_served_at_the_root() {
+    let Some(pack) = pack() else {
+        eprintln!("skipped: no Qwen4 pack (set MTPLX_PARITY_PACK)");
+        return;
+    };
+    let tokenizer =
+        Arc::new(mtplx_engine::load_tokenizer(&pack).expect("the pack's tokenizer loads"));
+    let backend = Arc::new(FakeBackend::new(tokenizer, &pack));
+    let state = AppState::with_backend(&pack, Some("qwen4-page".to_owned()), backend)
+        .expect("the server state builds");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("a port");
+    let base = format!("http://{}", listener.local_addr().expect("an address"));
+    tokio::spawn(mtplx_server::serve(listener, state, std::future::pending()));
+    let client = reqwest::Client::new();
+
+    let response = client.get(format!("{base}/")).send().await.expect("GET /");
+    assert_eq!(response.status(), 200);
+    assert_eq!(
+        response.headers()["content-type"],
+        "text/html; charset=utf-8"
+    );
+    let page = response.text().await.expect("the page");
+    assert!(page.contains(r#"const MODEL_ID = "qwen4-page";"#));
+    assert!(page.contains(r#"<div class="mp-model">qwen4-page</div>"#));
+    assert!(page.contains("<span class=\"dim\">local · no API key</span>"));
+    assert!(page.contains(&format!("<span class=\"dim\">{base}/v1</span>")));
+    assert!(!page.contains("__"), "every placeholder is filled");
+
+    // The controls start from what the settings route reports.
+    let (_, settings) = get_json(&client, &format!("{base}/v1/mtplx/settings")).await;
+    let defaults = page
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("const DEFAULTS = "))
+        .and_then(|rest| rest.strip_suffix(';'))
+        .expect("the page names its defaults");
+    let defaults: Value = serde_json::from_str(defaults).expect("the defaults are JSON");
+    for key in ["temperature", "top_p", "top_k", "depth"] {
+        assert_eq!(defaults[key], settings[key], "{key}");
+    }
+    assert_eq!(defaults["reasoning"], "auto");
+    assert_eq!(
+        defaults["mtp_enabled"],
+        json!(settings["generation_mode"] == "mtp")
+    );
+
+    let response = client
+        .head(format!("{base}/"))
+        .send()
+        .await
+        .expect("HEAD /");
+    assert_eq!(response.status(), 200);
+    assert!(response.headers().get("content-type").is_none());
+    assert_eq!(response.text().await.expect("no body"), "");
+}

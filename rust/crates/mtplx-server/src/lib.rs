@@ -13,6 +13,7 @@ pub mod admin;
 pub mod backend;
 mod banking;
 mod chat;
+mod chat_ui;
 pub mod client_controls;
 mod completions;
 mod decode;
@@ -272,6 +273,7 @@ fn generation_defaults(pack: &Path) -> SamplingParams {
 /// The routes.
 pub fn router(state: Arc<AppState>) -> Router {
     Router::new()
+        .route("/", get(chat_ui::page).head(chat_ui::head))
         .route("/health", get(info::health))
         .route("/v1/models", get(info::models))
         .route("/v1", get(info::root))

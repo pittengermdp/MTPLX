@@ -2733,7 +2733,7 @@ by `EngineHandle`. The contract tests swap in a fake that replays token ids.
 | `/admin/sessions`, `/admin/sessions/{id}/clear`, `/admin/cache/clear`, `/admin/cache/ssd`, `/admin/cache/ssd/archive` | `:55841` | over a `SessionAdmin` trait: `BankAdmin` answers from the engine's bank in Python's shapes, and `NoSessionBank`, for a server without one, returns Python's no-bank bodies |
 | `GET /health` | `:54281` | the Rust keys stay (`status`, `engine`, ...), and Python's core keys are added (`ok`, `model`, `context_window`, `generation_mode`, `active_requests`, `requests_completed`, `api_key_required`, `chip`, ...). `warmup` and `metal_memory_caps` use Python's receipt shapes, built from the engine's `warmup` and `memory_caps`. Not yet: the warm-up's `tok_s` (the engine reports no decode rate for it) and `gpu_keepalive` (the engine does not publish its keepalive). |
 | `GET /v1/models` | `:55925` | Python's chat entry and the `capability` filter |
-| `GET /v1`, `GET /` | `:54252`, `:54219` | the landing JSON. `/` serves a short HTML page linking the API, not Python's chat page |
+| `GET /v1`, `GET /` | `:54252`, `:54219` | the landing JSON. `/` serves Python's chat page (`chat_ui.rs`, phase 7) |
 
 Errors use Python's body, `{"error": {"message", "type", "code", "param"}}`, with
 `_openai_error_type`'s mapping from the status. Authentication follows `_request_api_key`: a
@@ -2932,7 +2932,7 @@ Quality pack's tokenizer (`MTPLX_PARITY_PACK` names another pack).
 
 ### Where the build differs from this design
 
-- **Not routed yet:** `GET /`, which falls through to the 404 body.
+- **The chat page at `/`** (phase 7, `chat_ui.rs`): Python's template is embedded unchanged (`assets/chat_ui.html`, taken from `_chat_ui_html` with its escapes evaluated). It is filled by Python's eight sequential replaces, and two unit tests check it byte for byte against Python's render for the same values. The controls start from the values the settings route reports. `HEAD /` answers 200 with no body. The note always reads "local · no API key" until the API-key gate is built.
 - **Session admin:** the `/admin/sessions*` and `/admin/cache/*` routes, and the snapshot's
   `sessions` and `session_bank`, read a `SessionAdmin` trait object. Its methods return boxed
   futures, because the bank answers from the engine thread. With the bank on, `BankAdmin` gives
@@ -2992,7 +2992,6 @@ Quality pack's tokenizer (`MTPLX_PARITY_PACK` names another pack).
 - the thinking-budget guard, whose state machine and budget resolution are ported but not wired (see §5f);
 - retrieval models;
 - fan control;
-- Python's chat page at `/`;
 - browser-auth cookies and the rate limiter;
 - the Swift app's Forge, benchmark, Hermes and client-integration surfaces.
 
