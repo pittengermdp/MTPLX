@@ -14,6 +14,7 @@ pub mod gdn;
 pub mod glue;
 pub mod gqa_verify;
 pub mod hyper;
+pub mod kv_int8;
 pub mod model;
 pub mod moe;
 pub mod mtp;

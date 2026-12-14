@@ -4,6 +4,10 @@
 //! passes its budget (`T // 4 > 512`); below that the layer attends densely.
 //! The pack gives one to each trunk full-attention layer and to the MTP head's
 //! layer, as Python builds one in every `Attention`.
+//!
+//! With S-Mode's INT8 KV lane on ([`crate::kv_int8`], `MTPLX_QSA_KV_INT8`), a
+//! layer with an indexer attends its decode and verify rows over an INT8 copy
+//! of its cache, kept beside the bfloat16 one ([`KvCache::int8`]).
 
 use std::cell::RefCell;
 
@@ -19,10 +23,10 @@ use mtplx_mlx::{QuantizedLinear, RowStable, narrow, scalar_of};
 use crate::causal::Causal;
 use crate::gdn::inv_sqrt;
 use crate::glue::{self, Projections};
-use crate::gqa_verify;
 use crate::qsa::{QsaCache, QsaIndexer, Selection, Tier};
 use crate::weights::Weights;
 use crate::{Error, Result};
+use crate::{gqa_verify, kv_int8};
 
 /// Rows a KV buffer grows by: mlx-lm's `KVCache.step`.
 pub const KV_STEP: i32 = 256;
@@ -43,6 +47,12 @@ pub struct KvCache {
     /// The layer's QSA indexer state (empty for a layer without one), its
     /// rows in step with `offset`.
     pub qsa: QsaCache,
+    /// The INT8 copy of the first rows of `keys` and `values` that the INT8
+    /// KV lane attends over ([`kv_int8`]): empty until the lane serves the
+    /// layer, then synced from the buffers before each forward it serves, and
+    /// cut back by [`KvCache::trim`]. A cache built over restored buffers
+    /// starts it empty, and the next served forward rebuilds it.
+    pub int8: kv_int8::Mirror,
 }
 
 impl KvCache {
@@ -96,6 +106,7 @@ impl KvCache {
     pub fn trim(&mut self, n: i32) -> i32 {
         let n = n.clamp(0, self.offset);
         self.offset -= n;
+        self.int8.truncate(self.offset);
         n
     }
 }
@@ -238,6 +249,9 @@ pub struct Attention {
     head_dim: i32,
     /// The QSA indexer, for a layer whose weights carry one.
     indexer: Option<QsaIndexer>,
+    /// S-Mode's INT8 KV lane ([`kv_int8`]), when it is on and the layer has
+    /// an indexer and heads its kernels serve.
+    kv8: Option<kv_int8::Settings>,
 }
 
 impl Attention {
@@ -260,6 +274,14 @@ impl Attention {
             .iter()
             .map(|part| weights.quantized(&format!("{module}.{part}_proj")))
             .collect::<Result<Vec<_>>>()?;
+        let kv8 = kv_int8::settings().filter(|_| {
+            indexer.is_some()
+                && kv_int8::serves(
+                    text.num_attention_heads,
+                    text.num_key_value_heads,
+                    text.head_dim,
+                )
+        });
         Ok(Self {
             qkv: Projections::new(qkv, glue)?,
             glue,
@@ -271,6 +293,7 @@ impl Attention {
             kv_heads: text.num_key_value_heads,
             head_dim: text.head_dim,
             indexer,
+            kv8,
         })
     }
 
@@ -281,7 +304,8 @@ impl Attention {
     }
 
     /// `Attention.__call__(x, cache)` on the stock path: the indexer's
-    /// selection, then attention over the keys it allows.
+    /// selection, then attention over the keys it allows (through the INT8 KV
+    /// lane where it serves the forward, [`kv_int8`]).
     ///
     /// # Errors
     ///
@@ -292,6 +316,7 @@ impl Attention {
     pub fn forward(&self, x: &Array, rope: &Rope, cache: &mut KvCache) -> Result<Array> {
         let (batch, rows) = (x.shape()[0], x.shape()[1]);
         let start = cache.offset;
+        let int8 = self.int8_lane(batch, rows, x.dtype());
         let selection = match &self.indexer {
             Some(_) if batch != 1 => {
                 return Err(Error::Unsupported(format!(
@@ -300,7 +325,12 @@ impl Attention {
                 )));
             }
             Some(indexer) => {
-                indexer.select(&indexer.project(x)?, rope, &mut cache.qsa, start, rows)?
+                let qk = indexer.project(x)?;
+                if int8.is_some() {
+                    indexer.select_tokens(&qk, rope, &mut cache.qsa, start, rows)?
+                } else {
+                    indexer.select(&qk, rope, &mut cache.qsa, start, rows)?
+                }
             }
             None => Selection::Dense,
         };
@@ -311,8 +341,86 @@ impl Attention {
         let v = v.transpose_axes(&[0, 2, 1, 3])?;
 
         let (keys, values) = cache.update_and_fetch(&k, &v)?;
+        if let Some(settings) = int8 {
+            let out = self.int8_attend(&q, &gate, cache, start, &selection, settings)?;
+            return self.gated_output(&out, batch, rows);
+        }
         let out = self.attend(&q, &keys, &values, start, rows, &selection)?;
         self.output(&out, &gate, batch, rows)
+    }
+
+    /// Whether S-Mode's INT8 KV lane serves a forward of `batch` sequences
+    /// of `rows` rows of `dtype`, and its settings when it does: on for the
+    /// layer, a forward it may serve ([`kv_int8::serving`]), one sequence of
+    /// 1 to 16 rows (Python's `S <= MTPLX_QSA_GATHER_MAX_ROWS`), bfloat16, a
+    /// token list the split token kernel serves at these rows and at one, and
+    /// kernels that build and run here ([`kv_int8::ready`]). A servable
+    /// forward it does not serve counts as a decline and keeps the stock
+    /// attention.
+    fn int8_lane(&self, batch: i32, rows: i32, dtype: Dtype) -> Option<kv_int8::Settings> {
+        let settings = self.kv8?;
+        let indexer = self.indexer.as_ref()?;
+        if !kv_int8::serving() {
+            return None;
+        }
+        let serves = batch == 1
+            && (1..=kv_int8::MAX_ROWS).contains(&rows)
+            && dtype == Dtype::Bfloat16
+            && kv_int8::tokens_split(self.heads, self.kv_heads, rows, indexer.token_width())
+            && kv_int8::ready();
+        if !serves {
+            kv_int8::note_decline();
+        }
+        serves.then_some(settings)
+    }
+
+    /// The INT8 KV lane's attention of one sequence's `q` (`[1, heads, rows,
+    /// head_dim]`, the positions `start..start + rows`, already written to
+    /// `cache`) under `selection`, gated by `gate` (`[1, rows, heads,
+    /// head_dim]`): `[1, rows, heads, head_dim]`. The cache's INT8 mirror is
+    /// brought up to its rows first.
+    fn int8_attend(
+        &self,
+        q: &Array,
+        gate: &Array,
+        cache: &mut KvCache,
+        start: i32,
+        selection: &Selection,
+        settings: kv_int8::Settings,
+    ) -> Result<Array> {
+        let (Some(keys), Some(values)) = (&cache.keys, &cache.values) else {
+            return Err(Error::Config(
+                "an INT8 KV lane forward without KV buffers".into(),
+            ));
+        };
+        cache.int8.sync(keys, values, cache.offset)?;
+        let plan = match selection {
+            Selection::Dense => kv_int8::Plan::Dense,
+            Selection::Tokens(lists) => kv_int8::Plan::Tokens(lists),
+            Selection::TokenRows(lists) => kv_int8::Plan::Rows(lists),
+            Selection::Mask(_) | Selection::Rows(_) | Selection::Blocks(..) => {
+                return Err(Error::Config(
+                    "the INT8 KV lane attends over token lists".into(),
+                ));
+            }
+        };
+        let scale = narrow(inv_sqrt(self.head_dim));
+        kv_int8::attend(
+            q,
+            gate,
+            &cache.int8,
+            start,
+            &plan,
+            (scale, settings, RowStable::active()),
+        )
+    }
+
+    /// The INT8 KV lane's gated attention `[B, rows, heads, head_dim]`, its
+    /// heads merged and projected.
+    fn gated_output(&self, out: &Array, batch: i32, rows: i32) -> Result<Array> {
+        self.o_proj
+            .forward(&out.reshape(&[batch, rows, -1])?)
+            .map_err(Into::into)
     }
 
     /// `rows` new rows of each lane: `x` is `[lanes, rows, hidden]`, batch
@@ -341,6 +449,9 @@ impl Attention {
             )));
         }
         let offsets: Vec<i32> = caches.iter().map(|cache| cache.offset).collect();
+        // Each lane is one sequence: the INT8 lane serves the lanes as it
+        // serves each lane's own forward.
+        let int8 = self.int8_lane(1, rows, x.dtype());
         let index_rows = match &self.indexer {
             Some(indexer) => Some(indexer.project(x)?),
             None => None,
@@ -363,28 +474,36 @@ impl Attention {
             .zip(&offsets)
             .map(|((cache, lane), &start)| {
                 let selection = match (&self.indexer, &index_rows) {
-                    (Some(indexer), Some(qk)) => indexer.select(
-                        &qk.index(lane..lane + 1),
-                        rope,
-                        &mut cache.qsa,
-                        start,
-                        rows,
-                    )?,
+                    (Some(indexer), Some(qk)) => {
+                        let qk = qk.index(lane..lane + 1);
+                        if int8.is_some() {
+                            indexer.select_tokens(&qk, rope, &mut cache.qsa, start, rows)?
+                        } else {
+                            indexer.select(&qk, rope, &mut cache.qsa, start, rows)?
+                        }
+                    }
                     _ => Selection::Dense,
                 };
                 let (keys, values) =
                     cache.update_and_fetch(&k.index(lane..lane + 1), &v.index(lane..lane + 1))?;
-                self.attend(
-                    &q.index(lane..lane + 1),
-                    &keys,
-                    &values,
-                    start,
-                    rows,
-                    &selection,
-                )
+                let q = q.index(lane..lane + 1);
+                match int8 {
+                    Some(settings) => self.int8_attend(
+                        &q,
+                        &gate.index(lane..lane + 1),
+                        cache,
+                        start,
+                        &selection,
+                        settings,
+                    ),
+                    None => self.attend(&q, &keys, &values, start, rows, &selection),
+                }
             })
             .collect::<Result<Vec<_>>>()?;
         let out = concatenate(&per_lane.iter().collect::<Vec<_>>(), 0)?;
+        if int8.is_some() {
+            return self.gated_output(&out, batch, rows);
+        }
         self.output(&out, &gate, batch, rows)
     }
 
@@ -407,6 +526,11 @@ impl Attention {
         rows: i32,
         selection: &Selection,
     ) -> Result<Array> {
+        if matches!(selection, Selection::Tokens(_) | Selection::TokenRows(_)) {
+            return Err(Error::Config(
+                "token lists go to the INT8 KV lane, not the stock attention".into(),
+            ));
+        }
         let total = keys.shape()[2];
         let scale = narrow(inv_sqrt(self.head_dim));
         let row_masks = match selection {
@@ -794,6 +918,7 @@ pub(crate) mod tests {
             kv_heads: 1,
             head_dim: 128,
             indexer: Some(indexer(4)?),
+            kv8: None,
         })
     }
 
@@ -985,6 +1110,7 @@ pub(crate) mod tests {
             kv_heads: 2,
             head_dim: 256,
             indexer: None,
+            kv8: None,
         })
     }
 
@@ -1239,6 +1365,224 @@ pub(crate) mod tests {
                 outs[0].eq_exact(&outs[1])?,
                 "{history}+{rows}, row-stable {row_stable}"
             );
+        }
+        Ok(())
+    }
+
+    /// [`quality`] with an indexer over its hidden state (`block_topk`
+    /// blocks, Qwen4's 4 heads of 128 and blocks of 4) and S-Mode's INT8 KV
+    /// lane on (`lane`) or off.
+    fn quality_qsa(block_topk: i32, lane: bool) -> Result<super::Attention> {
+        use crate::glue::tests::HIDDEN;
+        use crate::qsa::QsaIndexer;
+        use crate::qsa::tests::projection;
+        let mut attention = quality(true)?;
+        attention.indexer = Some(QsaIndexer::for_test(
+            projection(5 * 128, HIDDEN, 3)?,
+            block_topk,
+        )?);
+        attention.kv8 = lane.then_some(crate::kv_int8::Settings { nontemporal: None });
+        Ok(attention)
+    }
+
+    /// A cache after a prompt of `rows` rows, prefilled outside the lane in
+    /// chunks of up to 2,048 rows, as the engine prefills.
+    fn prefilled(attention: &super::Attention, rope: &Rope, prompt: &Array) -> Result<KvCache> {
+        let mut cache = KvCache::default();
+        let rows = prompt.shape()[1];
+        let mut start = 0;
+        while start < rows {
+            let chunk = 2048.min(rows - start);
+            attention.forward(&prompt.index((.., start..start + chunk)), rope, &mut cache)?;
+            start += chunk;
+        }
+        Ok(cache)
+    }
+
+    /// With the INT8 lane on, forwards it may not serve (outside
+    /// [`crate::kv_int8::Serving`], a prefill's) and ones it declines (17
+    /// rows) give the stock layer's bits, and leave the mirror alone; a
+    /// served decode fills the mirror to the cache's rows.
+    #[test]
+    fn int8_lane_off_keeps_the_stock_bits() -> Result<()> {
+        use crate::glue::tests::HIDDEN;
+        use crate::kv_int8::{self, Serving};
+        use crate::qsa::tests::{bf16_normal, rope};
+        let (stock, lane) = (quality_qsa(512, false)?, quality_qsa(512, true)?);
+        let rope = rope()?;
+        let prompt = bf16_normal(&[1, 2100, HIDDEN], 110)?;
+        let (mut stock_cache, mut lane_cache) = (
+            prefilled(&stock, &rope, &prompt)?,
+            prefilled(&lane, &rope, &prompt)?,
+        );
+        assert!(lane_cache.int8.is_empty());
+        let x = bf16_normal(&[1, 17, HIDDEN], 111)?;
+        let want = stock.forward(&x.index((.., ..1)), &rope, &mut stock_cache)?;
+        let got = lane.forward(&x.index((.., ..1)), &rope, &mut lane_cache)?;
+        assert!(got.eq_exact(&want)?, "a forward outside the serving scope");
+        assert!(lane_cache.int8.is_empty());
+        let declines = kv_int8::counts().declines;
+        let _serving = Serving::enter(true);
+        let want = stock.forward(&x, &rope, &mut stock_cache)?;
+        let got = lane.forward(&x, &rope, &mut lane_cache)?;
+        assert!(got.eq_exact(&want)?, "a declined forward");
+        assert!(lane_cache.int8.is_empty());
+        assert!(kv_int8::counts().declines > declines);
+        let tokens = kv_int8::counts().tokens;
+        lane.forward(&bf16_normal(&[1, 1, HIDDEN], 112)?, &rope, &mut lane_cache)?
+            .eval()?;
+        assert_eq!(lane_cache.int8.len(), lane_cache.offset);
+        assert!(kv_int8::counts().tokens > tokens);
+        Ok(())
+    }
+
+    /// Under row-stable mode with the INT8 lane serving, a verify gives each
+    /// row the output of a one-token decode at its position, bit for bit:
+    /// rows crossing from the dense regime into the selected one (each row its
+    /// own call), rows all past it (one token launch at a one-row call's
+    /// split count), and rows all dense.
+    #[test]
+    fn int8_row_stable_verify_rows_equal_stepped_decodes() -> Result<()> {
+        use crate::glue::tests::HIDDEN;
+        use crate::kv_int8::Serving;
+        use crate::qsa::tests::{bf16_normal, rope};
+        use mtplx_mlx::RowStable;
+        let attention = quality_qsa(512, true)?;
+        let rope = rope()?;
+        for (history, rows, seed) in [(2040, 16, 120), (4096, 8, 122), (1000, 4, 124)] {
+            let prompt = bf16_normal(&[1, history, HIDDEN], seed)?;
+            let x = bf16_normal(&[1, rows, HIDDEN], seed + 1)?;
+            let mut verify = prefilled(&attention, &rope, &prompt)?;
+            let mut stepped = prefilled(&attention, &rope, &prompt)?;
+            let _serving = Serving::enter(true);
+            let together = {
+                let _row_stable = RowStable::enter();
+                attention.forward(&x, &rope, &mut verify)?
+            };
+            for row in 0..rows {
+                let alone = attention.forward(&x.index((.., row..row + 1)), &rope, &mut stepped)?;
+                assert!(
+                    together.index((.., row..row + 1)).eq_exact(&alone)?,
+                    "{history}+{rows}: row {row}"
+                );
+            }
+            assert_eq!(verify.int8.len(), stepped.int8.len());
+        }
+        Ok(())
+    }
+
+    /// With the INT8 lane serving, lanes of different histories (dense and
+    /// selected) stepped as one lanes forward give each lane its own
+    /// forward's output, bit for bit: a decode round and a row-stable verify
+    /// round.
+    #[test]
+    fn int8_lanes_equal_each_lanes_own_forward() -> Result<()> {
+        use crate::glue::tests::HIDDEN;
+        use crate::kv_int8::Serving;
+        use crate::qsa::tests::{bf16_normal, rope};
+        use mtplx_mlx::RowStable;
+        let attention = quality_qsa(512, true)?;
+        let rope = rope()?;
+        let histories = [2100, 1500, 2060];
+        let fill = || -> Result<Vec<KvCache>> {
+            histories
+                .iter()
+                .zip(130u64..)
+                .map(|(&rows, seed)| {
+                    prefilled(&attention, &rope, &bf16_normal(&[1, rows, HIDDEN], seed)?)
+                })
+                .collect()
+        };
+        let (mut solo, mut lanes) = (fill()?, fill()?);
+        let _serving = Serving::enter(true);
+        for (rows, row_stable, seed) in [(1, false, 140), (3, true, 141)] {
+            let x = bf16_normal(&[3, rows, HIDDEN], seed)?;
+            let together = {
+                let _row_stable = RowStable::enter();
+                let mut caches: Vec<&mut KvCache> = lanes.iter_mut().collect();
+                attention.forward_lanes(&x, &rope, &mut caches)?
+            };
+            for (lane, cache) in (0i32..).zip(solo.iter_mut()) {
+                let alone = {
+                    let _row_stable = row_stable.then(RowStable::enter);
+                    attention.forward(&x.index(lane..lane + 1), &rope, cache)?
+                };
+                assert!(
+                    together.index(lane..lane + 1).eq_exact(&alone)?,
+                    "lane {lane}, {rows} rows"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// A served verify trimmed back (its mirror cut with the cache) decodes
+    /// as a cache restored over the same buffers, whose mirror the decode
+    /// rebuilds: the same output and mirror rows, bit for bit.
+    #[test]
+    fn int8_trimmed_cache_decodes_as_a_restored_one() -> Result<()> {
+        use crate::glue::tests::{HIDDEN, same_bits};
+        use crate::kv_int8::Serving;
+        use crate::qsa::QsaCache;
+        use crate::qsa::tests::{bf16_normal, rope};
+        let attention = quality_qsa(512, true)?;
+        let rope = rope()?;
+        let mut cache = prefilled(&attention, &rope, &bf16_normal(&[1, 2100, HIDDEN], 150)?)?;
+        let _serving = Serving::enter(true);
+        attention
+            .forward(&bf16_normal(&[1, 8, HIDDEN], 151)?, &rope, &mut cache)?
+            .eval()?;
+        assert_eq!(cache.int8.len(), 2108);
+        assert_eq!(cache.trim(5), 5);
+        assert_eq!(cache.int8.len(), 2103);
+        let (raw, pooled, pooled_len) = cache.qsa.buffers();
+        let mut restored = KvCache {
+            keys: cache.keys.clone(),
+            values: cache.values.clone(),
+            offset: cache.offset,
+            qsa: QsaCache::from_buffers(raw.cloned(), pooled.cloned(), pooled_len),
+            int8: crate::kv_int8::Mirror::new(),
+        };
+        let x = bf16_normal(&[1, 1, HIDDEN], 152)?;
+        let trimmed = attention.forward(&x, &rope, &mut cache)?;
+        let rebuilt = attention.forward(&x, &rope, &mut restored)?;
+        assert!(trimmed.eq_exact(&rebuilt)?);
+        assert_eq!(cache.int8.len(), restored.int8.len());
+        let rows = cache.int8.len();
+        for (a, b) in cache.int8.arrays().zip(restored.int8.arrays()) {
+            assert!(same_bits(&a.index((.., ..rows)), &b.index((.., ..rows)))?);
+        }
+        Ok(())
+    }
+
+    /// The layer's output with the INT8 lane against the stock layer's over
+    /// the same caches: dense decodes and verifies, and selected ones.
+    #[test]
+    fn int8_layer_error_against_the_stock_layer() -> Result<()> {
+        use crate::glue::tests::HIDDEN;
+        use crate::kv_int8::Serving;
+        use crate::kv_int8::tests::gap;
+        use crate::qsa::tests::{bf16_normal, rope};
+        let (stock, lane) = (quality_qsa(512, false)?, quality_qsa(512, true)?);
+        let rope = rope()?;
+        for (history, seed) in [(1500, 160), (3000, 170)] {
+            let prompt = bf16_normal(&[1, history, HIDDEN], seed)?;
+            let (mut stock_cache, mut lane_cache) = (
+                prefilled(&stock, &rope, &prompt)?,
+                prefilled(&lane, &rope, &prompt)?,
+            );
+            let _serving = Serving::enter(true);
+            for rows in [1, 4, 8] {
+                let x = bf16_normal(&[1, rows, HIDDEN], seed + u64::try_from(rows).unwrap_or(0))?;
+                let want = stock.forward(&x, &rope, &mut stock_cache)?;
+                let got = lane.forward(&x, &rope, &mut lane_cache)?;
+                let gap = gap(&got, &want)?;
+                println!(
+                    "layer at {history}+{rows}: lane vs stock max abs {:.2e} (rel {:.2e}, L2 {:.2e})",
+                    gap.max_abs, gap.max_rel, gap.rel_l2
+                );
+                assert!(gap.rel_l2 < 0.05, "{gap:?}");
+            }
         }
         Ok(())
     }

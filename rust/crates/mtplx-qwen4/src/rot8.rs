@@ -218,7 +218,15 @@ pub fn score_grid(blocks: i32, rows: i32) -> Result<(Dims, Dims)> {
 
 /// `load_v3_common_header(force_simd=False)` on this GPU.
 fn common_header() -> String {
-    if tensor_units() {
+    v3_common_header(tensor_units())
+}
+
+/// `mtplx_v3_common.h` as Python's builders take it: whole with `mpp` (the
+/// tensor-unit build), else with its tensor guard turned into `#if 0`
+/// (`load_v3_common_header(force_simd=True)`, `_v3_preamble(use_mpp=False)`).
+/// [`crate::kv_int8`] builds its headers on it too.
+pub(crate) fn v3_common_header(mpp: bool) -> String {
+    if mpp {
         COMMON_HEADER.to_owned()
     } else {
         COMMON_HEADER.replacen(TENSOR_GUARD, "#if 0", 1)

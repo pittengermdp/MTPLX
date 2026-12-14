@@ -11,6 +11,9 @@
 //! (`T // 4 <= 512`, about 2,051 tokens) every block is selected and attention
 //! stays dense; past that each query attends to its `block_topk` best-scoring
 //! complete blocks plus its open tail, through a boolean mask on the SDPA.
+//! Where S-Mode's INT8 KV lane serves a forward ([`crate::kv_int8`]), the
+//! selection comes as each row's token list instead
+//! ([`QsaIndexer::select_tokens`]).
 
 use mtplx_mlx::mlx_rs::fast::rms_norm;
 use mtplx_mlx::mlx_rs::ops::indexing::{IndexOp, TryIndexUpdateOp, UpdateMode};
@@ -25,7 +28,7 @@ use crate::attention::{Rope, apply_partial_rope};
 use crate::qsa_lanes::{self, Blocks};
 use crate::weights::Weights;
 use crate::{Error, Result};
-use crate::{qsa_dump, qsa_sparse, rot8};
+use crate::{kv_int8, qsa_dump, qsa_sparse, rot8};
 
 /// Rows the indexer's buffers grow by: `QSACache.step`.
 const QSA_STEP: i32 = 256;
@@ -328,6 +331,22 @@ pub enum Selection {
     /// (Python's `("flash_prefill", ids, valid)`), and the tier whose kernel
     /// attends over them.
     Blocks(Blocks, Tier),
+    /// [`Selection::Mask`] as the INT8 KV lane takes it: each row's token
+    /// list (Python's rows-gather lists), its blocks ascending.
+    Tokens(kv_int8::TokenLists),
+    /// [`Selection::Rows`] as the INT8 KV lane takes it: each row's token
+    /// list as a one-token decode at its position makes it (`None` where that
+    /// decode is dense).
+    TokenRows(Vec<Option<kv_int8::TokenLists>>),
+}
+
+/// The form a sparse selection takes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Want {
+    /// Boolean masks over the keys (the stock attention's).
+    Masks,
+    /// Token lists (the INT8 KV lane's).
+    Tokens,
 }
 
 /// The kernel that attends over a [`Selection::Blocks`]: the consumer
@@ -437,18 +456,59 @@ impl QsaIndexer {
         start: i32,
         rows: i32,
     ) -> Result<Selection> {
+        self.select_as(qk, rope, cache, start, rows, Want::Masks)
+    }
+
+    /// [`QsaIndexer::select`] for a forward the INT8 KV lane serves: the same
+    /// steps and selection, each mask given as the token lists of Python's
+    /// rows-gather lane ([`Selection::Tokens`], [`Selection::TokenRows`]),
+    /// and never a prefill chunk's blocks.
+    ///
+    /// # Errors
+    ///
+    /// Fails when MLX rejects the shapes.
+    pub fn select_tokens(
+        &self,
+        qk: &Array,
+        rope: &Rope,
+        cache: &mut QsaCache,
+        start: i32,
+        rows: i32,
+    ) -> Result<Selection> {
+        self.select_as(qk, rope, cache, start, rows, Want::Tokens)
+    }
+
+    /// Slots of a row's token list once the indexer selects: `block_topk`
+    /// blocks of `ratio` keys and a tail of `ratio`.
+    #[must_use]
+    pub fn token_width(&self) -> i32 {
+        self.block_topk * self.ratio + self.ratio
+    }
+
+    fn select_as(
+        &self,
+        qk: &Array,
+        rope: &Rope,
+        cache: &mut QsaCache,
+        start: i32,
+        rows: i32,
+        want: Want,
+    ) -> Result<Selection> {
         let (q, k) = self.queries_and_keys(qk, rope, start, rows)?;
 
         // A forward that failed after pooling left the count past its keys.
         cache.pooled_len = cache.pooled_len.min(start / self.ratio);
         if rows > 1 && RowStable::active() {
-            return self.select_rows(&q, &k, rope, cache, start);
+            return self.select_rows(&q, &k, rope, cache, start, want);
         }
         cache.write_raw(&k, start)?;
         let total = start + rows;
         self.extend_pooled(rope, cache, total)?;
         if total / self.ratio <= self.block_topk {
             return Ok(Selection::Dense);
+        }
+        if want == Want::Tokens {
+            return Ok(Selection::Tokens(self.tokens(&q, start, cache, total)?));
         }
         if let Some((blocks, tier)) = self.sparse_blocks(&q, start, cache, total)? {
             return Ok(Selection::Blocks(blocks, tier));
@@ -550,7 +610,7 @@ impl QsaIndexer {
     /// one-token decode at that row's position takes (write its key, pool the
     /// block it completes, select), so the cache passes through the very
     /// states, buffer growths and mirror layouts included, a run of decodes
-    /// would, and each row's mask is its decode's mask.
+    /// would, and each row's mask (or token list) is its decode's.
     fn select_rows(
         &self,
         q: &Array,
@@ -558,25 +618,38 @@ impl QsaIndexer {
         rope: &Rope,
         cache: &mut QsaCache,
         start: i32,
+        want: Want,
     ) -> Result<Selection> {
         let rows = q.shape()[1];
-        let mut masks = Vec::with_capacity(usize::try_from(rows).unwrap_or(0));
+        let capacity = usize::try_from(rows).unwrap_or(0);
+        let mut masks = Vec::with_capacity(capacity);
+        let mut lists = Vec::with_capacity(capacity);
         for row in 0..rows {
             let position = start + row;
             cache.write_raw(&k.index((.., row..row + 1)), position)?;
             self.extend_pooled(rope, cache, position + 1)?;
-            masks.push(if (position + 1) / self.ratio <= self.block_topk {
-                None
-            } else {
-                let q_row = q.index((.., row..row + 1));
-                Some(self.mask(&q_row, position, cache, position + 1)?)
-            });
+            let sparse = (position + 1) / self.ratio > self.block_topk;
+            let q_row = q.index((.., row..row + 1));
+            match want {
+                Want::Masks if sparse => {
+                    masks.push(Some(self.mask(&q_row, position, cache, position + 1)?));
+                }
+                Want::Tokens if sparse => {
+                    lists.push(Some(self.tokens(&q_row, position, cache, position + 1)?));
+                }
+                Want::Masks => masks.push(None),
+                Want::Tokens => lists.push(None),
+            }
         }
-        Ok(if masks.iter().all(Option::is_none) {
-            Selection::Dense
-        } else {
-            Selection::Rows(masks)
-        })
+        Ok(
+            if masks.iter().all(Option::is_none) && lists.iter().all(Option::is_none) {
+                Selection::Dense
+            } else if want == Want::Tokens {
+                Selection::TokenRows(lists)
+            } else {
+                Selection::Rows(masks)
+            },
+        )
     }
 
     /// `_extend_pooled(cache, total)`: pool the blocks of `ratio` raw keys
@@ -636,6 +709,25 @@ impl QsaIndexer {
         let causal = le(&tpos, &top.qpos)?;
         let mask = logical_and(&logical_or(&tokens, &tail)?, &causal)?;
         Ok(mask.expand_dims(0)?.expand_dims(0)?)
+    }
+
+    /// `_select_eager`'s rows-gather token lists for prepared queries `q`
+    /// over a context of `total` keys: [`QsaIndexer::mask`]'s selection, each
+    /// row's selected blocks' keys in ascending block order and its open tail
+    /// ([`kv_int8::token_lists`]).
+    fn tokens(
+        &self,
+        q: &Array,
+        start: i32,
+        cache: &mut QsaCache,
+        total: i32,
+    ) -> Result<kv_int8::TokenLists> {
+        let nb_total = total / self.ratio;
+        let lane = self
+            .rot8
+            .filter(|settings| settings.serves(nb_total, self.head_dim));
+        let top = self.eager_top(q, start, cache, total, lane)?;
+        kv_int8::token_lists(&top.top, &top.valid, &top.qpos, &top.nb_q, self.ratio, true)
     }
 
     /// `_select_eager`'s large-prefill return: the eager selection of
@@ -909,6 +1001,9 @@ pub(crate) mod tests {
             Selection::Dense => Err(Error::Config("dense, not a mask".into())),
             Selection::Rows(_) => Err(Error::Config("rows, not a mask".into())),
             Selection::Blocks(..) => Err(Error::Config("blocks, not a mask".into())),
+            Selection::Tokens(_) | Selection::TokenRows(_) => {
+                Err(Error::Config("token lists, not a mask".into()))
+            }
         }
     }
 

@@ -15,6 +15,7 @@ use crate::config::{Config, LayerType};
 use crate::gdn::{GatedDeltaNet, GdnCache};
 use crate::glue::{Fusion, Glue};
 use crate::hyper::GatedResidual;
+use crate::kv_int8;
 use crate::moe::SparseMoe;
 use crate::mtp::{MtpCache, MtpHead};
 use crate::ple::{NgramTable, Ple, PleCache};
@@ -75,6 +76,7 @@ impl LayerCache {
         .into_iter()
         .flatten()
         .chain(self.kv.qsa.arrays())
+        .chain(self.kv.int8.arrays())
     }
 }
 
@@ -856,6 +858,9 @@ impl Model {
             i32::try_from(rows).map_err(|_| Error::Config("rows".into()))?,
         ];
         let token_array = Array::from_slice(&flat, &shape);
+        // The INT8 KV lane serves the forwards that emit logits (decode steps
+        // and verifies), never a prefill chunk.
+        let _serving = kv_int8::Serving::enter(logits_keep.is_some());
         observe("input_ids", &token_array);
         let embedded = self.embed.forward(&token_array)?;
         let mut hidden = tile(&embedded, &[1, 1, self.config.text.hc_count])?;
