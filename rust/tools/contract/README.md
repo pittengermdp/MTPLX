@@ -137,7 +137,7 @@ plus `index.json`. Each fixture records:
 Paths under the temporary directory are written `$T`, timestamps `$TS`, and the max
 marker's token and start time `$TOKEN` and `$STARTED`.
 
-Two groups of scenarios carry state over several calls:
+Three groups of scenarios carry state over several calls:
 
 - The max-fan lifecycle (`owner-lease*`, `handoff*`, `owned-by`, `hooks-*`,
   `session-*`, `sidecar-*`) covers the marker's overdrive lease and reload handoff,
@@ -149,13 +149,25 @@ Two groups of scenarios carry state over several calls:
   its stub calls are compared as one block. The order in which the worker's steps
   interleave with the caller's therefore does not change the fixture. Latencies in
   the log read `$Ns`; the status's timings read `$SET`.
+- The fan-mode route (`route-*`) calls the server's `POST
+  /v1/mtplx/thermal/fan_mode` endpoint, taken from `create_app` over a fake server
+  state that holds a mode, the scenario's Smart controller and no Overdrive
+  governor. Each `route_run` switches modes, takes and ends smart leases as the
+  arrival middleware does, and reads the mode, the lease fence and the health
+  report's boost flag. The Rust side is `mtplx_thermal::FanModes`, which the
+  server's route calls. Overdrive switches wait for the governor's port.
 
 `thermal/fixtures/pure.json` holds the pure cases: fan-mode names, and Smart's step
 policy (the level for each temperature, the rpm of each level, the initial status).
 `contract.rs` checks the Smart cases in `smart_policy_matches_python`.
 
+The route scenarios import `mtplx.server.openai` (FastAPI, MLX), so record the full
+set with the MTPLX runtime venv's Python; any Python 3.11+ records the others
+(`--only <name>...`):
+
 ```bash
-python3 -I rust/tools/contract/thermal/record.py
+PY="$HOME/Library/Application Support/MTPLX/runtime-venv/bin/python"
+"$PY" -I rust/tools/contract/thermal/record.py
 ```
 
 `rust/crates/mtplx-thermal/tests/contract.rs` rebuilds each scenario's sandbox and

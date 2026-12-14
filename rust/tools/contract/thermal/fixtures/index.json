@@ -86,6 +86,11 @@
   "smart-soak-hold-cap",
   "smart-stale-lease",
   "smart-overlap",
-  "smart-env"
+  "smart-env",
+  "route-smart-lease",
+  "route-max-and-back",
+  "route-max-fails",
+  "route-smart-restore-fails",
+  "route-no-tool"
  ]
 }

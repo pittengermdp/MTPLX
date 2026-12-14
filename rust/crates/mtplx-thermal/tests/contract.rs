@@ -33,8 +33,9 @@ use mtplx_thermal::marker::{
     set_overdrive_fan_owner,
 };
 use mtplx_thermal::{
-    Config, MaxLifecycle, MaxSession, MaxSessionOptions, Profile, RestoreOptions, RpmOptions,
-    SidecarArgs, SmartFanController, SmartFanOptions, Thermal, VerifyOptions,
+    Config, FanMode, FanModeChange, FanModes, MaxLifecycle, MaxSession, MaxSessionOptions, Profile,
+    RestoreOptions, RpmOptions, SidecarArgs, SmartFanController, SmartFanOptions, SmartLease,
+    Thermal, VerifyOptions, smart_boost_active,
 };
 use serde_json::{Map, Value, json};
 
@@ -75,6 +76,8 @@ const PORTED: &[&str] = &[
     "smart_run",
     "smart_log",
     "smart_sidecars",
+    "route_new",
+    "route_run",
 ];
 
 /// The recorder's dead pid: above macOS's `pid_max`, never a live process.
@@ -117,6 +120,8 @@ struct Lifecycle {
     cleanup: Option<Arc<MaxLifecycle>>,
     session: Option<MaxSession>,
     smart: Option<SmartFanController>,
+    modes: Option<Arc<FanModes>>,
+    leases: HashMap<String, SmartLease>,
     log: Arc<Mutex<Vec<String>>>,
     spawned: Arc<Mutex<Vec<Vec<String>>>>,
 }
@@ -128,10 +133,19 @@ impl Lifecycle {
         if let Some(smart) = self.smart.take() {
             smart.shutdown();
         }
+        if let Some(modes) = self.modes.take() {
+            modes.smart().shutdown();
+        }
+        self.leases.clear();
     }
 
+    /// The scenario's smart controller: its own, or the one its fan modes
+    /// took over.
     fn smart(&self) -> &SmartFanController {
-        self.smart.as_ref().expect("a smart controller was made")
+        match &self.modes {
+            Some(modes) => modes.smart(),
+            None => self.smart.as_ref().expect("a smart controller was made"),
+        }
     }
 
     /// The log's lines so far, emptied, with latencies masked as the
@@ -323,6 +337,78 @@ fn dispatch_smart(
         }
         "smart_log" => state.take_log(),
         "smart_sidecars" => state.take_spawned(),
+        _ => return None,
+    };
+    Some(result)
+}
+
+/// The route's answer with the smart statuses' timings masked, as the
+/// recorder's `mask_route`.
+fn mask_route(mut answer: Value) -> Value {
+    if answer["smart"].is_object() {
+        answer["smart"] = mask_smart(answer["smart"].take());
+    }
+    if answer["result"].is_object() {
+        answer["result"] = mask_route(answer["result"].take());
+    }
+    answer
+}
+
+/// One step of a `route_run`, as the recorder's `route_step`.
+fn route_step(state: &mut Lifecycle, step: &Value) -> Value {
+    let modes = Arc::clone(state.modes.as_ref().expect("route_new ran"));
+    let id = || step["request_id"].as_str().expect("request_id").to_owned();
+    match step["op"].as_str().expect("op") {
+        "fan_mode" => {
+            let body = &step["body"];
+            let mode = FanMode::normalize(body["mode"].as_str().expect("mode")).expect("a mode");
+            mask_route(modes.change(&FanModeChange {
+                mode,
+                require_actual_ramp: body["require_actual_ramp"].as_bool().unwrap_or(false),
+                timeout_s: body["timeout_s"].as_f64(),
+            }))
+        }
+        "lease_begin" => match modes.begin_lease(&id()) {
+            Some(lease) => {
+                let id = lease.id().to_owned();
+                state.leases.insert(id.clone(), lease);
+                json!(id)
+            }
+            None => Value::Null,
+        },
+        "lease_end" => {
+            state.leases.remove(&id());
+            Value::Null
+        }
+        "mode" => json!(modes.mode().as_str()),
+        "fenced" => json!(modes.smart_fenced()),
+        "boost" => {
+            let mode = modes.mode();
+            json!(mode.pins() || smart_boost_active(mode, &modes.smart_status()))
+        }
+        _ => smart_step(modes.smart(), step),
+    }
+}
+
+/// The route fixture functions, as the recorder's `route_call`.
+fn dispatch_route(
+    thermal: &Arc<Thermal>,
+    state: &mut Lifecycle,
+    name: &str,
+    args: &Value,
+) -> Option<Value> {
+    let result = match name {
+        "route_new" => {
+            let mode =
+                FanMode::normalize(args["mode"].as_str().unwrap_or("default")).expect("a fan mode");
+            let smart = state.smart.take().expect("smart_new ran");
+            state.modes = Some(Arc::new(FanModes::new(Arc::clone(thermal), smart, mode)));
+            json!(mode.as_str())
+        }
+        "route_run" => {
+            let steps = args["steps"].as_array().expect("steps");
+            Value::Array(steps.iter().map(|step| route_step(state, step)).collect())
+        }
         _ => return None,
     };
     Some(result)
@@ -523,6 +609,9 @@ fn dispatch(
         return Some(result);
     }
     if let Some(result) = dispatch_smart(thermal, state, name, args) {
+        return Some(result);
+    }
+    if let Some(result) = dispatch_route(thermal, state, name, args) {
         return Some(result);
     }
     let result = match name {

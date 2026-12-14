@@ -13,6 +13,12 @@ Run from the repository root with any Python 3.11+ (stdlib only):
 
     python3 -I rust/tools/contract/thermal/record.py
 
+except for the ``route-*`` scenarios, which call the server's
+``POST /v1/mtplx/thermal/fan_mode`` endpoint over a fake server state and so
+import ``mtplx.server.openai``: record those, and the full set, with the MTPLX
+runtime venv's Python (``"$HOME/Library/Application
+Support/MTPLX/runtime-venv/bin/python" -I ...``).
+
 It writes one JSON file per scenario into ``fixtures/`` beside this script,
 plus ``index.json``. Paths under the temporary directory are written as
 ``$T``, audit-log timestamps as ``$TS``, the recorder's own pid as
@@ -179,6 +185,7 @@ class Recorder:
         self.cleanup: Any = None
         self.session: Any = None
         self.smart: Any = None
+        self.route: Any = None
         self.session_log: list[str] = []
         self.check_isolated()
 
@@ -186,6 +193,7 @@ class Recorder:
         """End a scenario's smart-fan worker so it cannot act in the next one."""
         ctl = self.smart
         self.smart = None
+        self.route = None
         if ctl is None:
             return
         with ctl._cond:
@@ -1019,6 +1027,159 @@ def smart_call(rec: Recorder, fn: str, args: dict[str, Any]) -> tuple[bool, Any]
     raise SystemExit(f"unknown smart fixture function {fn}")
 
 
+def route_scenarios() -> list[dict[str, Any]]:
+    """The server's fan_mode route and smart leases, over a fake server state.
+
+    ``route_new`` builds the state ``ServerState`` would hold (its mode, the
+    scenario's smart controller, no Overdrive governor); ``route_run`` steps
+    switch modes through the route's own endpoint, take and end leases the
+    way the arrival middleware does, and read the mode, the lease fence and
+    the health report's boost flag."""
+    cooled = {
+        "status.json": with_temps(AUTO, HOT),
+        "after-max.json": with_temps(MAX_RAMPED, {"TCMz": 70.0}),
+        "after-auto.json": with_temps(AUTO, COOL),
+    }
+    quick = ("smart_new", {"restore_delay_s": 0.0})
+
+    def run(*steps: dict[str, Any]) -> Call:
+        return ("route_run", {"steps": list(steps)})
+
+    def switch(mode: str, **extra: Any) -> dict[str, Any]:
+        return {"op": "fan_mode", "body": {"mode": mode, **extra}}
+
+    look = [{"op": "mode"}, {"op": "fenced"}, {"op": "boost"}]
+    ramped = [
+        {"op": "lease_begin", "request_id": "r1"},
+        {"op": "wait_for_ramp", "timeout_s": 10.0},
+        {"op": "wait_until", "field": "actual_ramp_verified", "value": True, "timeout_s": 10.0},
+    ]
+    settle = {"op": "wait_until", "field": "current_level", "value": 0, "timeout_s": 20.0}
+    return [
+        scenario("route-smart-lease", files=cooled, calls=[
+            quick,
+            ("route_new", {}),
+            run({"op": "lease_begin", "request_id": "r0"}, switch("smart"), *look, *ramped,
+                {"op": "boost"}, {"op": "status"}),
+            run({"op": "lease_end", "request_id": "r1"}, settle, *look, {"op": "status"}),
+            ("marker_exists", {}),
+            ("smart_log", {}),
+        ]),
+        scenario("route-max-and-back", files=cooled, calls=[
+            quick,
+            ("route_new", {}),
+            run(switch("smart"), *ramped),
+            run(switch("max"), *look, {"op": "lease_begin", "request_id": "r2"},
+                {"op": "status"}),
+            ("marker_exists", {}),
+            run(switch("smart"), *look, {"op": "status"}),
+            run(switch("default"), *look),
+            ("smart_log", {}),
+        ]),
+        scenario("route-max-fails", files={
+            "status.json": with_temps(AUTO, COOL),
+            "max.rc": "1", "max.err": "error: SMC write failed",
+        }, calls=[
+            quick,
+            ("route_new", {"mode": "smart"}),
+            run(switch("max", require_actual_ramp=True, timeout_s=0.5), *look,
+                {"op": "lease_begin", "request_id": "r1"}, {"op": "status"},
+                {"op": "lease_end", "request_id": "r1"}, settle),
+        ]),
+        scenario("route-smart-restore-fails", files={
+            "status.json": MAX_RAMPED, "auto.rc": "3", "auto.err": "error: busy",
+        }, calls=[
+            quick,
+            ("route_new", {"mode": "max"}),
+            run(switch("smart"), *look),
+            run(switch("default"), *look),
+        ]),
+        scenario("route-no-tool", cli=False, calls=[
+            quick,
+            ("route_new", {}),
+            run(switch("smart"), *look, switch("max"), *look, switch("default"), *look),
+        ]),
+    ]
+
+
+def route_state(rec: Recorder, mode: str) -> Any:
+    """The fake server state and the fan_mode endpoint, as ``ServerState``
+    holds them: ``fan_mode``, ``smart_fans`` and an empty Overdrive slot."""
+    try:
+        from mtplx.profiles import get_profile  # noqa: PLC0415
+        from mtplx.server import openai  # noqa: PLC0415
+        from mtplx.server.dashboard_state import DashboardState  # noqa: PLC0415
+    except ImportError as exc:
+        raise SystemExit(
+            f"the route-* scenarios import the server ({exc}); run them with the MTPLX "
+            "runtime venv's Python"
+        ) from exc
+    args = openai.parse_args(["--warmup-tokens", "0"])
+    args.fan_mode = mode
+    state = types.SimpleNamespace(
+        args=args,
+        model_id="mtplx-test-model",
+        lock=threading.Lock(),
+        runtime=types.SimpleNamespace(model_path=Path("models/example"), mtp_enabled=True),
+        profile=get_profile(args.profile),
+        context_window=4096,
+        dashboard=DashboardState(),
+        fan_mode=mode,
+        smart_fans=rec.smart,
+        overdrive=None,
+    )
+    app = openai.create_app(state)
+    endpoint = next(
+        route.endpoint for route in app.routes
+        if getattr(route, "path", None) == "/v1/mtplx/thermal/fan_mode"
+    )
+    return types.SimpleNamespace(state=state, endpoint=endpoint, openai=openai)
+
+
+def mask_route(answer: Any) -> Any:
+    """The route's answer with the smart statuses' timings masked."""
+    if not isinstance(answer, dict):
+        return answer
+    out = dict(answer)
+    if isinstance(out.get("smart"), dict):
+        out["smart"] = mask_smart(out["smart"])
+    if isinstance(out.get("result"), dict):
+        out["result"] = mask_route(out["result"])
+    return out
+
+
+def route_step(rec: Recorder, step: dict[str, Any]) -> Any:
+    route = rec.route
+    state = route.state
+    openai = route.openai
+    op = step["op"]
+    if op == "fan_mode":
+        return mask_route(route.endpoint(openai.FanModeRequest(**step["body"])))
+    if op == "lease_begin":
+        return openai._begin_smart_fan_request(state, request_id=step["request_id"])
+    if op == "lease_end":
+        return openai._end_smart_fan_request(state, step["request_id"])
+    if op == "mode":
+        return state.fan_mode
+    if op == "fenced":
+        return bool(getattr(state, "_smart_fan_fenced", False))
+    if op == "boost":
+        return state.fan_mode in (openai.FAN_MODE_MAX, openai.FAN_MODE_OVERDRIVE) or (
+            openai._smart_fan_boost_active(state.fan_mode, openai._smart_fan_status(state))
+        )
+    return smart_step(rec.smart, step)
+
+
+def route_call(rec: Recorder, fn: str, args: dict[str, Any]) -> tuple[bool, Any]:
+    """The route fixture functions; ``(False, None)`` for any other."""
+    if fn == "route_new":
+        rec.route = route_state(rec, args.get("mode", "default"))
+        return True, rec.route.state.fan_mode
+    if fn == "route_run":
+        return True, [route_step(rec, step) for step in args["steps"]]
+    return False, None
+
+
 def pid_arg(value: Any) -> Any:
     return os.getpid() if value == "$SELF_PID" else value
 
@@ -1140,6 +1301,9 @@ def call(rec: Recorder, fn: str, args: dict[str, Any]) -> Any:
     if handled:
         return result
     handled, result = smart_call(rec, fn, args)
+    if handled:
+        return result
+    handled, result = route_call(rec, fn, args)
     if handled:
         return result
     if fn == "marker_exists":
@@ -1265,7 +1429,7 @@ def main() -> int:
     args.out.mkdir(parents=True, exist_ok=True)
     names = []
     try:
-        for spec in scenarios() + lifecycle_scenarios() + smart_scenarios():
+        for spec in scenarios() + lifecycle_scenarios() + smart_scenarios() + route_scenarios():
             if args.only and spec["name"] not in args.only:
                 continue
             fixture = run_scenario(rec, spec)

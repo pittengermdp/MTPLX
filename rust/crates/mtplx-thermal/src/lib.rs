@@ -24,6 +24,7 @@ pub mod detect;
 pub mod lifecycle;
 pub mod marker;
 pub mod max_session;
+pub mod modes;
 pub mod probe;
 pub mod rpm;
 pub mod sidecar;
@@ -36,6 +37,9 @@ pub use audit::{AuditEntry, FencePredicate};
 pub use control::Profile;
 pub use lifecycle::{MaxLifecycle, SidecarSpawner, run_exit_cleanups};
 pub use max_session::{MaxSession, MaxSessionOptions};
+pub use modes::{
+    FanMode, FanModeChange, FanModes, OVERDRIVE_UNAVAILABLE, SmartLease, smart_boost_active,
+};
 pub use probe::{FORBID_LIVE_ENV, forbidden_receipt, is_live_binary_command, run_probe};
 pub use rpm::RpmOptions;
 pub use sidecar::SidecarArgs;
