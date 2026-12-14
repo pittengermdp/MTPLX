@@ -3034,6 +3034,7 @@ dependencies = [
  "mlx-sys",
  "mtplx-api",
  "mtplx-engine",
+ "mtplx-forge",
  "mtplx-mlx",
  "mtplx-models",
  "mtplx-pack",
@@ -3061,6 +3062,17 @@ dependencies = [
  "thiserror 2.0.21",
  "tokenizers",
  "tracing",
+]
+
+[[package]]
+name = "mtplx-forge"
+version = "0.1.0"
+dependencies = [
+ "memmap2",
+ "mlx-rs",
+ "mlx-sys",
+ "serde_json",
+ "sha2",
 ]
 
 [[package]]

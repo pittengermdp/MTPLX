@@ -1,0 +1,957 @@
+{
+  "files": {
+    "model.safetensors": {
+      "bytes": 974689,
+      "metadata": {
+        "format": "mlx"
+      },
+      "sha256": "c64cab8fd9327300b3cac36b188ef3ba31c23a21ec14f2eb323da5247a72de26",
+      "tensors": 222
+    },
+    "mtp.safetensors": {
+      "bytes": 201156,
+      "metadata": {
+        "format": "mlx"
+      },
+      "sha256": "357f54113a0cb3b6dfd7b151cd9cc72a2fc7cc66270699c681e4f152f623bed0",
+      "tensors": 58
+    },
+    "ngram-table.safetensors": {
+      "bytes": 5112,
+      "metadata": {
+        "dim": "160",
+        "ngram_bits": "4",
+        "ngram_group_size": "32",
+        "rows": "48"
+      },
+      "sha256": "c40dbe7eb7b0d5d98e85ce95744d90037c0b6d22381efbc0d4d81930eea895ac",
+      "tensors": 3
+    }
+  },
+  "method": "headers-sha256-source-samples",
+  "passed": true,
+  "quantized_error_bound": "one quantization step + (2*group_absmax + group_range)/128 for BF16 rounding",
+  "sample_policy": "first/last tensor per class; first/middle/last row; every n-gram shard edge",
+  "samples": {
+    "attention": [
+      {
+        "max_abs_error": 0.00726318359375,
+        "rows": [
+          [
+            0
+          ],
+          [
+            16
+          ],
+          [
+            31
+          ]
+        ],
+        "tensor": "language_model.model.layers.3.self_attn.k_proj.weight"
+      },
+      {
+        "max_abs_error": 0.00732421875,
+        "rows": [
+          [
+            0
+          ],
+          [
+            16
+          ],
+          [
+            31
+          ]
+        ],
+        "tensor": "language_model.model.layers.3.self_attn.v_proj.weight"
+      }
+    ],
+    "embeddings": [
+      {
+        "max_abs_error": 0.00677490234375,
+        "rows": [
+          [
+            0
+          ],
+          [
+            64
+          ],
+          [
+            127
+          ]
+        ],
+        "tensor": "language_model.model.embed_tokens.weight"
+      }
+    ],
+    "gdn_A_log": [
+      {
+        "max_abs_error": 0.0,
+        "rows": [
+          []
+        ],
+        "tensor": "language_model.model.layers.0.linear_attn.A_log"
+      },
+      {
+        "max_abs_error": 0.0,
+        "rows": [
+          []
+        ],
+        "tensor": "language_model.model.layers.2.linear_attn.A_log"
+      }
+    ],
+    "gdn_conv": [
+      {
+        "max_abs_error": 0.0,
+        "rows": [
+          [
+            0,
+            0
+          ],
+          [
+            64,
+            0
+          ],
+          [
+            127,
+            3
+          ]
+        ],
+        "tensor": "language_model.model.layers.0.linear_attn.conv1d.weight"
+      },
+      {
+        "max_abs_error": 0.0,
+        "rows": [
+          [
+            0,
+            0
+          ],
+          [
+            64,
+            0
+          ],
+          [
+            127,
+            3
+          ]
+        ],
+        "tensor": "language_model.model.layers.2.linear_attn.conv1d.weight"
+      }
+    ],
+    "gdn_dt_bias": [
+      {
+        "max_abs_error": 0.0,
+        "rows": [
+          []
+        ],
+        "tensor": "language_model.model.layers.0.linear_attn.dt_bias"
+      },
+      {
+        "max_abs_error": 0.0,
+        "rows": [
+          []
+        ],
+        "tensor": "language_model.model.layers.2.linear_attn.dt_bias"
+      }
+    ],
+    "gdn_projections": [
+      {
+        "max_abs_error": 0.007110595703125,
+        "rows": [
+          [
+            0
+          ],
+          [
+            2
+          ],
+          [
+            3
+          ]
+        ],
+        "tensor": "language_model.model.layers.0.linear_attn.in_proj_a.weight"
+      },
+      {
+        "max_abs_error": 0.0049285888671875,
+        "rows": [
+          [
+            0
+          ],
+          [
+            32
+          ],
+          [
+            63
+          ]
+        ],
+        "tensor": "language_model.model.layers.2.linear_attn.out_proj.weight"
+      }
+    ],
+    "hyper_connections": [
+      {
+        "max_abs_error": 0.0,
+        "rows": [
+          [
+            0
+          ],
+          [
+            8
+          ],
+          [
+            15
+          ]
+        ],
+        "tensor": "language_model.model.hyper_connection_mixer.input_mix_weight_down.weight"
+      },
+      {
+        "max_abs_error": 0.0,
+        "rows": [
+          [
+            0
+          ],
+          [
+            64
+          ],
+          [
+            127
+          ]
+        ],
+        "tensor": "language_model.model.layers.3.mlp_hyper_connection.input_mix_weight_up.weight"
+      }
+    ],
+    "lm_head": [
+      {
+        "max_abs_error": 0.00762939453125,
+        "rows": [
+          [
+            0
+          ],
+          [
+            64
+          ],
+          [
+            127
+          ]
+        ],
+        "tensor": "language_model.lm_head.weight"
+      }
+    ],
+    "mtp_attention": [
+      {
+        "max_abs_error": 0.0052490234375,
+        "rows": [
+          [
+            0
+          ],
+          [
+            16
+          ],
+          [
+            31
+          ]
+        ],
+        "tensor": "mtp.layers.0.self_attn.k_proj.weight"
+      },
+      {
+        "max_abs_error": 0.00762939453125,
+        "rows": [
+          [
+            0
+          ],
+          [
+            16
+          ],
+          [
+            31
+          ]
+        ],
+        "tensor": "mtp.layers.0.self_attn.v_proj.weight"
+      }
+    ],
+    "mtp_fc": [
+      {
+        "max_abs_error": 0.0,
+        "rows": [
+          [
+            0
+          ],
+          [
+            32
+          ],
+          [
+            63
+          ]
+        ],
+        "tensor": "mtp.fc_embedding.weight"
+      },
+      {
+        "max_abs_error": 0.0,
+        "rows": [
+          [
+            0
+          ],
+          [
+            32
+          ],
+          [
+            63
+          ]
+        ],
+        "tensor": "mtp.fc_hidden.weight"
+      }
+    ],
+    "mtp_hyper_connections": [
+      {
+        "max_abs_error": 0.0,
+        "rows": [
+          [
+            0
+          ],
+          [
+            8
+          ],
+          [
+            15
+          ]
+        ],
+        "tensor": "mtp.hyper_connection_mixer.input_mix_weight_down.weight"
+      },
+      {
+        "max_abs_error": 0.0,
+        "rows": [
+          [
+            0
+          ],
+          [
+            64
+          ],
+          [
+            127
+          ]
+        ],
+        "tensor": "mtp.layers.0.mlp_hyper_connection.input_mix_weight_up.weight"
+      }
+    ],
+    "mtp_norms": [
+      {
+        "max_abs_error": 0.0,
+        "rows": [
+          []
+        ],
+        "tensor": "mtp.hyper_connection_mixer.hc_norm.weight"
+      },
+      {
+        "max_abs_error": 0.0,
+        "rows": [
+          []
+        ],
+        "tensor": "mtp.pre_fc_norm_hidden.weight"
+      }
+    ],
+    "mtp_qsa_indexer": [
+      {
+        "max_abs_error": 0.00537109375,
+        "rows": [
+          [
+            0
+          ],
+          [
+            24
+          ],
+          [
+            47
+          ]
+        ],
+        "tensor": "mtp.layers.0.self_attn.indexer.index_qk_proj.weight"
+      }
+    ],
+    "mtp_routed_experts": [
+      {
+        "max_abs_error": 0.0054931640625,
+        "rows": [
+          [
+            0,
+            0
+          ],
+          [
+            2,
+            0
+          ],
+          [
+            3,
+            63
+          ]
+        ],
+        "tensor": "mtp.layers.0.mlp.switch_mlp.down_proj.weight"
+      },
+      {
+        "max_abs_error": 0.0052337646484375,
+        "rows": [
+          [
+            0,
+            0
+          ],
+          [
+            2,
+            0
+          ],
+          [
+            3,
+            127
+          ]
+        ],
+        "tensor": "mtp.layers.0.mlp.switch_mlp.up_proj.weight"
+      }
+    ],
+    "mtp_router": [
+      {
+        "max_abs_error": 0.004638671875,
+        "rows": [
+          [
+            0
+          ],
+          [
+            2
+          ],
+          [
+            3
+          ]
+        ],
+        "tensor": "mtp.layers.0.mlp.gate.weight"
+      },
+      {
+        "max_abs_error": 0.004150390625,
+        "rows": [
+          [
+            0
+          ]
+        ],
+        "tensor": "mtp.layers.0.mlp.shared_expert_gate.weight"
+      }
+    ],
+    "mtp_shared_expert": [
+      {
+        "max_abs_error": 0.0048828125,
+        "rows": [
+          [
+            0
+          ],
+          [
+            32
+          ],
+          [
+            63
+          ]
+        ],
+        "tensor": "mtp.layers.0.mlp.shared_expert.down_proj.weight"
+      },
+      {
+        "max_abs_error": 0.005340576171875,
+        "rows": [
+          [
+            0
+          ],
+          [
+            64
+          ],
+          [
+            127
+          ]
+        ],
+        "tensor": "mtp.layers.0.mlp.shared_expert.up_proj.weight"
+      }
+    ],
+    "ngram_table": [
+      {
+        "max_abs_error": 0.1181640625,
+        "rows": [
+          [
+            0
+          ],
+          [
+            23
+          ],
+          [
+            24
+          ],
+          [
+            47
+          ]
+        ],
+        "tensor": "ngram.weight"
+      }
+    ],
+    "norms": [
+      {
+        "max_abs_error": 0.0,
+        "rows": [
+          []
+        ],
+        "tensor": "language_model.model.hyper_connection_mixer.hc_norm.weight"
+      },
+      {
+        "max_abs_error": 0.0,
+        "rows": [
+          []
+        ],
+        "tensor": "language_model.model.layers.3.self_attn.q_norm.weight"
+      }
+    ],
+    "ple_integer_buffers": [
+      {
+        "max_abs_error": 0.0,
+        "rows": [
+          []
+        ],
+        "tensor": "language_model.model.layers.1.ple.ple_embedding.layer_multipliers"
+      },
+      {
+        "max_abs_error": 0.0,
+        "rows": [
+          []
+        ],
+        "tensor": "language_model.model.layers.1.ple.ple_embedding.ngram_heads_vocab_sizes"
+      }
+    ],
+    "ple_projections_and_conv": [
+      {
+        "max_abs_error": 0.0,
+        "rows": [
+          [
+            0,
+            0
+          ],
+          [
+            64,
+            0
+          ],
+          [
+            127,
+            3
+          ]
+        ],
+        "tensor": "language_model.model.layers.1.ple.conv_weight"
+      },
+      {
+        "max_abs_error": 0.0,
+        "rows": [
+          [
+            0
+          ],
+          [
+            32
+          ],
+          [
+            63
+          ]
+        ],
+        "tensor": "language_model.model.layers.1.ple.value_proj.weight"
+      }
+    ],
+    "qsa_indexer": [
+      {
+        "max_abs_error": 0.00469970703125,
+        "rows": [
+          [
+            0
+          ],
+          [
+            24
+          ],
+          [
+            47
+          ]
+        ],
+        "tensor": "language_model.model.layers.3.self_attn.indexer.index_qk_proj.weight"
+      }
+    ],
+    "routed_experts": [
+      {
+        "max_abs_error": 0.006072998046875,
+        "rows": [
+          [
+            0,
+            0
+          ],
+          [
+            2,
+            0
+          ],
+          [
+            3,
+            63
+          ]
+        ],
+        "tensor": "language_model.model.layers.0.mlp.switch_mlp.down_proj.weight"
+      },
+      {
+        "max_abs_error": 0.005401611328125,
+        "rows": [
+          [
+            0,
+            0
+          ],
+          [
+            2,
+            0
+          ],
+          [
+            3,
+            127
+          ]
+        ],
+        "tensor": "language_model.model.layers.3.mlp.switch_mlp.up_proj.weight"
+      }
+    ],
+    "router": [
+      {
+        "max_abs_error": 0.006744384765625,
+        "rows": [
+          [
+            0
+          ],
+          [
+            2
+          ],
+          [
+            3
+          ]
+        ],
+        "tensor": "language_model.model.layers.0.mlp.gate.weight"
+      },
+      {
+        "max_abs_error": 0.0037841796875,
+        "rows": [
+          [
+            0
+          ]
+        ],
+        "tensor": "language_model.model.layers.3.mlp.shared_expert_gate.weight"
+      }
+    ],
+    "shared_expert": [
+      {
+        "max_abs_error": 0.005462646484375,
+        "rows": [
+          [
+            0
+          ],
+          [
+            32
+          ],
+          [
+            63
+          ]
+        ],
+        "tensor": "language_model.model.layers.0.mlp.shared_expert.down_proj.weight"
+      },
+      {
+        "max_abs_error": 0.0048828125,
+        "rows": [
+          [
+            0
+          ],
+          [
+            64
+          ],
+          [
+            127
+          ]
+        ],
+        "tensor": "language_model.model.layers.3.mlp.shared_expert.up_proj.weight"
+      }
+    ]
+  },
+  "stored_precision": {
+    "attention": {
+      "bytes": 17408,
+      "stored_precision": "Q8/g64 affine; BF16 scales and biases",
+      "tensors": [
+        "language_model.model.layers.3.self_attn.k_proj.weight",
+        "language_model.model.layers.3.self_attn.o_proj.weight",
+        "language_model.model.layers.3.self_attn.q_proj.weight",
+        "language_model.model.layers.3.self_attn.v_proj.weight"
+      ]
+    },
+    "embeddings": {
+      "bytes": 8704,
+      "stored_precision": "Q8/g64 affine; BF16 scales and biases",
+      "tensors": [
+        "language_model.model.embed_tokens.weight"
+      ]
+    },
+    "gdn_A_log": {
+      "bytes": 24,
+      "stored_precision": "BF16",
+      "tensors": [
+        "language_model.model.layers.0.linear_attn.A_log",
+        "language_model.model.layers.1.linear_attn.A_log",
+        "language_model.model.layers.2.linear_attn.A_log"
+      ]
+    },
+    "gdn_conv": {
+      "bytes": 3072,
+      "stored_precision": "BF16",
+      "tensors": [
+        "language_model.model.layers.0.linear_attn.conv1d.weight",
+        "language_model.model.layers.1.linear_attn.conv1d.weight",
+        "language_model.model.layers.2.linear_attn.conv1d.weight"
+      ]
+    },
+    "gdn_dt_bias": {
+      "bytes": 24,
+      "stored_precision": "BF16",
+      "tensors": [
+        "language_model.model.layers.0.linear_attn.dt_bias",
+        "language_model.model.layers.1.linear_attn.dt_bias",
+        "language_model.model.layers.2.linear_attn.dt_bias"
+      ]
+    },
+    "gdn_projections": {
+      "bytes": 53856,
+      "stored_precision": "Q8/g64 affine; BF16 scales and biases",
+      "tensors": [
+        "language_model.model.layers.0.linear_attn.in_proj_a.weight",
+        "language_model.model.layers.0.linear_attn.in_proj_b.weight",
+        "language_model.model.layers.0.linear_attn.in_proj_qkv.weight",
+        "language_model.model.layers.0.linear_attn.in_proj_z.weight",
+        "language_model.model.layers.0.linear_attn.out_proj.weight",
+        "language_model.model.layers.1.linear_attn.in_proj_a.weight",
+        "language_model.model.layers.1.linear_attn.in_proj_b.weight",
+        "language_model.model.layers.1.linear_attn.in_proj_qkv.weight",
+        "language_model.model.layers.1.linear_attn.in_proj_z.weight",
+        "language_model.model.layers.1.linear_attn.out_proj.weight",
+        "language_model.model.layers.2.linear_attn.in_proj_a.weight",
+        "language_model.model.layers.2.linear_attn.in_proj_b.weight",
+        "language_model.model.layers.2.linear_attn.in_proj_qkv.weight",
+        "language_model.model.layers.2.linear_attn.in_proj_z.weight",
+        "language_model.model.layers.2.linear_attn.out_proj.weight"
+      ]
+    },
+    "hyper_connections": {
+      "bytes": 77824,
+      "stored_precision": "BF16",
+      "tensors": [
+        "language_model.model.hyper_connection_mixer.input_mix_weight_down.weight",
+        "language_model.model.hyper_connection_mixer.input_mix_weight_up.weight",
+        "language_model.model.layers.0.attn_hyper_connection.block_inject_weight.weight",
+        "language_model.model.layers.0.attn_hyper_connection.input_mix_weight_down.weight",
+        "language_model.model.layers.0.attn_hyper_connection.input_mix_weight_up.weight",
+        "language_model.model.layers.0.mlp_hyper_connection.block_inject_weight.weight",
+        "language_model.model.layers.0.mlp_hyper_connection.input_mix_weight_down.weight",
+        "language_model.model.layers.0.mlp_hyper_connection.input_mix_weight_up.weight",
+        "language_model.model.layers.1.attn_hyper_connection.block_inject_weight.weight",
+        "language_model.model.layers.1.attn_hyper_connection.input_mix_weight_down.weight",
+        "language_model.model.layers.1.attn_hyper_connection.input_mix_weight_up.weight",
+        "language_model.model.layers.1.mlp_hyper_connection.block_inject_weight.weight",
+        "language_model.model.layers.1.mlp_hyper_connection.input_mix_weight_down.weight",
+        "language_model.model.layers.1.mlp_hyper_connection.input_mix_weight_up.weight",
+        "language_model.model.layers.2.attn_hyper_connection.block_inject_weight.weight",
+        "language_model.model.layers.2.attn_hyper_connection.input_mix_weight_down.weight",
+        "language_model.model.layers.2.attn_hyper_connection.input_mix_weight_up.weight",
+        "language_model.model.layers.2.mlp_hyper_connection.block_inject_weight.weight",
+        "language_model.model.layers.2.mlp_hyper_connection.input_mix_weight_down.weight",
+        "language_model.model.layers.2.mlp_hyper_connection.input_mix_weight_up.weight",
+        "language_model.model.layers.3.attn_hyper_connection.block_inject_weight.weight",
+        "language_model.model.layers.3.attn_hyper_connection.input_mix_weight_down.weight",
+        "language_model.model.layers.3.attn_hyper_connection.input_mix_weight_up.weight",
+        "language_model.model.layers.3.mlp_hyper_connection.block_inject_weight.weight",
+        "language_model.model.layers.3.mlp_hyper_connection.input_mix_weight_down.weight",
+        "language_model.model.layers.3.mlp_hyper_connection.input_mix_weight_up.weight"
+      ]
+    },
+    "lm_head": {
+      "bytes": 8704,
+      "stored_precision": "Q8/g64 affine; BF16 scales and biases",
+      "tensors": [
+        "language_model.lm_head.weight"
+      ]
+    },
+    "mtp_attention": {
+      "bytes": 17408,
+      "stored_precision": "Q8/g64 affine; BF16 scales and biases",
+      "tensors": [
+        "mtp.layers.0.self_attn.k_proj.weight",
+        "mtp.layers.0.self_attn.o_proj.weight",
+        "mtp.layers.0.self_attn.q_proj.weight",
+        "mtp.layers.0.self_attn.v_proj.weight"
+      ]
+    },
+    "mtp_fc": {
+      "bytes": 16384,
+      "stored_precision": "BF16",
+      "tensors": [
+        "mtp.fc_embedding.weight",
+        "mtp.fc_hidden.weight"
+      ]
+    },
+    "mtp_hyper_connections": {
+      "bytes": 25600,
+      "stored_precision": "BF16",
+      "tensors": [
+        "mtp.hyper_connection_mixer.input_mix_weight_down.weight",
+        "mtp.hyper_connection_mixer.input_mix_weight_up.weight",
+        "mtp.layers.0.attn_hyper_connection.block_inject_weight.weight",
+        "mtp.layers.0.attn_hyper_connection.input_mix_weight_down.weight",
+        "mtp.layers.0.attn_hyper_connection.input_mix_weight_up.weight",
+        "mtp.layers.0.mlp_hyper_connection.block_inject_weight.weight",
+        "mtp.layers.0.mlp_hyper_connection.input_mix_weight_down.weight",
+        "mtp.layers.0.mlp_hyper_connection.input_mix_weight_up.weight"
+      ]
+    },
+    "mtp_norms": {
+      "bytes": 1280,
+      "stored_precision": "BF16",
+      "tensors": [
+        "mtp.hyper_connection_mixer.hc_norm.weight",
+        "mtp.layers.0.attn_hyper_connection.hc_norm.weight",
+        "mtp.layers.0.mlp_hyper_connection.hc_norm.weight",
+        "mtp.layers.0.self_attn.indexer.k_layernorm.weight",
+        "mtp.layers.0.self_attn.indexer.q_layernorm.weight",
+        "mtp.layers.0.self_attn.k_norm.weight",
+        "mtp.layers.0.self_attn.q_norm.weight",
+        "mtp.pre_fc_norm_embedding.weight",
+        "mtp.pre_fc_norm_hidden.weight"
+      ]
+    },
+    "mtp_qsa_indexer": {
+      "bytes": 3264,
+      "stored_precision": "Q8/g64 affine; BF16 scales and biases",
+      "tensors": [
+        "mtp.layers.0.self_attn.indexer.index_qk_proj.weight"
+      ]
+    },
+    "mtp_routed_experts": {
+      "bytes": 104448,
+      "stored_precision": "Q8/g64 affine; BF16 scales and biases",
+      "tensors": [
+        "mtp.layers.0.mlp.switch_mlp.down_proj.weight",
+        "mtp.layers.0.mlp.switch_mlp.gate_proj.weight",
+        "mtp.layers.0.mlp.switch_mlp.up_proj.weight"
+      ]
+    },
+    "mtp_router": {
+      "bytes": 340,
+      "stored_precision": "Q8/g64 affine; BF16 scales and biases",
+      "tensors": [
+        "mtp.layers.0.mlp.gate.weight",
+        "mtp.layers.0.mlp.shared_expert_gate.weight"
+      ]
+    },
+    "mtp_shared_expert": {
+      "bytes": 26112,
+      "stored_precision": "Q8/g64 affine; BF16 scales and biases",
+      "tensors": [
+        "mtp.layers.0.mlp.shared_expert.down_proj.weight",
+        "mtp.layers.0.mlp.shared_expert.gate_proj.weight",
+        "mtp.layers.0.mlp.shared_expert.up_proj.weight"
+      ]
+    },
+    "ngram_table": {
+      "bytes": 4800,
+      "stored_precision": "Q4/g32 affine; BF16 scales and biases",
+      "tensors": [
+        "ngram.weight"
+      ]
+    },
+    "norms": {
+      "bytes": 3296,
+      "stored_precision": "BF16",
+      "tensors": [
+        "language_model.model.hyper_connection_mixer.hc_norm.weight",
+        "language_model.model.layers.0.attn_hyper_connection.hc_norm.weight",
+        "language_model.model.layers.0.linear_attn.norm.weight",
+        "language_model.model.layers.0.mlp_hyper_connection.hc_norm.weight",
+        "language_model.model.layers.1.attn_hyper_connection.hc_norm.weight",
+        "language_model.model.layers.1.linear_attn.norm.weight",
+        "language_model.model.layers.1.mlp_hyper_connection.hc_norm.weight",
+        "language_model.model.layers.1.ple.norm_conv.weight",
+        "language_model.model.layers.1.ple.norm_key.weight",
+        "language_model.model.layers.1.ple.norm_query.weight",
+        "language_model.model.layers.2.attn_hyper_connection.hc_norm.weight",
+        "language_model.model.layers.2.linear_attn.norm.weight",
+        "language_model.model.layers.2.mlp_hyper_connection.hc_norm.weight",
+        "language_model.model.layers.3.attn_hyper_connection.hc_norm.weight",
+        "language_model.model.layers.3.mlp_hyper_connection.hc_norm.weight",
+        "language_model.model.layers.3.self_attn.indexer.k_layernorm.weight",
+        "language_model.model.layers.3.self_attn.indexer.q_layernorm.weight",
+        "language_model.model.layers.3.self_attn.k_norm.weight",
+        "language_model.model.layers.3.self_attn.q_norm.weight"
+      ]
+    },
+    "ple_integer_buffers": {
+      "bytes": 88,
+      "stored_precision": "I64",
+      "tensors": [
+        "language_model.model.layers.1.ple.ple_embedding.layer_multipliers",
+        "language_model.model.layers.1.ple.ple_embedding.ngram_heads_offsets",
+        "language_model.model.layers.1.ple.ple_embedding.ngram_heads_vocab_sizes"
+      ]
+    },
+    "ple_projections_and_conv": {
+      "bytes": 246784,
+      "stored_precision": "BF16",
+      "tensors": [
+        "language_model.model.layers.1.ple.conv_weight",
+        "language_model.model.layers.1.ple.key_proj.weight",
+        "language_model.model.layers.1.ple.value_proj.weight"
+      ]
+    },
+    "qsa_indexer": {
+      "bytes": 3264,
+      "stored_precision": "Q8/g64 affine; BF16 scales and biases",
+      "tensors": [
+        "language_model.model.layers.3.self_attn.indexer.index_qk_proj.weight"
+      ]
+    },
+    "routed_experts": {
+      "bytes": 417792,
+      "stored_precision": "Q8/g64 affine; BF16 scales and biases",
+      "tensors": [
+        "language_model.model.layers.0.mlp.switch_mlp.down_proj.weight",
+        "language_model.model.layers.0.mlp.switch_mlp.gate_proj.weight",
+        "language_model.model.layers.0.mlp.switch_mlp.up_proj.weight",
+        "language_model.model.layers.1.mlp.switch_mlp.down_proj.weight",
+        "language_model.model.layers.1.mlp.switch_mlp.gate_proj.weight",
+        "language_model.model.layers.1.mlp.switch_mlp.up_proj.weight",
+        "language_model.model.layers.2.mlp.switch_mlp.down_proj.weight",
+        "language_model.model.layers.2.mlp.switch_mlp.gate_proj.weight",
+        "language_model.model.layers.2.mlp.switch_mlp.up_proj.weight",
+        "language_model.model.layers.3.mlp.switch_mlp.down_proj.weight",
+        "language_model.model.layers.3.mlp.switch_mlp.gate_proj.weight",
+        "language_model.model.layers.3.mlp.switch_mlp.up_proj.weight"
+      ]
+    },
+    "router": {
+      "bytes": 1360,
+      "stored_precision": "Q8/g64 affine; BF16 scales and biases",
+      "tensors": [
+        "language_model.model.layers.0.mlp.gate.weight",
+        "language_model.model.layers.0.mlp.shared_expert_gate.weight",
+        "language_model.model.layers.1.mlp.gate.weight",
+        "language_model.model.layers.1.mlp.shared_expert_gate.weight",
+        "language_model.model.layers.2.mlp.gate.weight",
+        "language_model.model.layers.2.mlp.shared_expert_gate.weight",
+        "language_model.model.layers.3.mlp.gate.weight",
+        "language_model.model.layers.3.mlp.shared_expert_gate.weight"
+      ]
+    },
+    "shared_expert": {
+      "bytes": 104448,
+      "stored_precision": "Q8/g64 affine; BF16 scales and biases",
+      "tensors": [
+        "language_model.model.layers.0.mlp.shared_expert.down_proj.weight",
+        "language_model.model.layers.0.mlp.shared_expert.gate_proj.weight",
+        "language_model.model.layers.0.mlp.shared_expert.up_proj.weight",
+        "language_model.model.layers.1.mlp.shared_expert.down_proj.weight",
+        "language_model.model.layers.1.mlp.shared_expert.gate_proj.weight",
+        "language_model.model.layers.1.mlp.shared_expert.up_proj.weight",
+        "language_model.model.layers.2.mlp.shared_expert.down_proj.weight",
+        "language_model.model.layers.2.mlp.shared_expert.gate_proj.weight",
+        "language_model.model.layers.2.mlp.shared_expert.up_proj.weight",
+        "language_model.model.layers.3.mlp.shared_expert.down_proj.weight",
+        "language_model.model.layers.3.mlp.shared_expert.gate_proj.weight",
+        "language_model.model.layers.3.mlp.shared_expert.up_proj.weight"
+      ]
+    }
+  },
+  "tensor_count": 283,
+  "tensor_payload_bytes": 1146284
+}
