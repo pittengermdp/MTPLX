@@ -305,6 +305,33 @@ PYTHONPATH=$PWD "$PY" rust/tools/parity/qsa_lanes_ref.py   # rewrites qsa-lanes-
 (cd rust && cargo test -p mtplx-qwen4 qsa_lanes)
 ```
 
+#### Block selection, block for block
+
+Both sides can write the blocks each sparse prefill chunk selected, one file per attention layer,
+in the same form. `MTPLX_QWEN4_QSA_SELECTION_DUMP=<dir>` arms the port
+(`crates/mtplx-qwen4/src/qsa_dump.rs`). `selection_dump_ref.py` arms Python: it runs
+`reference.py` through the hook behind `MTPLX_QWEN4_PREFILL_SELECT_STATS`, which sees every
+selection before a tier consumes it.
+
+Python selects blocks only where its sparse lane is on. Without tensor units that means
+`MTPLX_QSA_PREFILL=1`, which `stock.env` turns off. The port writes whatever a forward attends
+over: a tier's blocks, or the eager selection behind the oracle's mask. Give each run its own
+directory, run one case per run, and use the same settings on both sides:
+
+```bash
+set -a; . rust/tools/parity/stock.env; set +a
+MTPLX_QSA_PREFILL=1 MTPLX_QWEN4_QSA_SELECTION_DUMP=$O/sel-py PYTHONPATH=$PWD \
+  "$PY" rust/tools/parity/selection_dump_ref.py --pack "$P" --cases "$O/case.json" --out "$O/py.json"
+MTPLX_QWEN4_QSA_SPARSE_GQA=1 MTPLX_QWEN4_QSA_SELECTION_DUMP=$O/sel-rs \
+  "$B" parity --pack "$P" --reference "$O/py.json" --out "$O/rs.json"
+"$PY" rust/tools/parity/compare_selection.py "$O/sel-py" "$O/sel-rs" --json "$O/selection.json"
+```
+
+`compare_selection.py` prints, per chunk, the share of rows whose selected blocks are the same
+set and the rows' mean and lowest overlap. It also lists any call only one side made, which means
+the two sides' sparse-lane gates disagreed there. Each call brings the selection to the host
+mid-forward, so a dump run is not a speed measurement.
+
 ## GDN recurrence lanes (phase 5 items 1 and 2)
 
 Python's production runs two recurrence kernels on a prefill chunk with no

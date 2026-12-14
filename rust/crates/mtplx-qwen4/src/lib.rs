@@ -18,6 +18,7 @@ pub mod moe;
 pub mod mtp;
 pub mod ple;
 pub mod qsa;
+mod qsa_dump;
 pub mod qsa_lanes;
 pub mod qsa_sparse;
 pub mod recurrence;
