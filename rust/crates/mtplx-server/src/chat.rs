@@ -91,10 +91,18 @@ fn encode(
         tools: prompt_tools,
         ..ChatOptions::default()
     };
-    state
+    let encoded = state
         .encoder
         .encode(&params.messages, &options)
-        .map_err(|error| ApiError::bad_request(error.to_string()))
+        .map_err(|error| ApiError::bad_request(error.to_string()))?;
+    // The encoder lays out image pads; the server does not yet fetch and
+    // preprocess the images they stand for.
+    if !encoded.images.is_empty() {
+        return Err(ApiError::bad_request(
+            "image input is not supported by the Rust port yet",
+        ));
+    }
+    Ok(encoded)
 }
 
 /// The number of prompt tokens a chat request body encodes to, as
