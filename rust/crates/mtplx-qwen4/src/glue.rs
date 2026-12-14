@@ -25,8 +25,9 @@
 //! Each fusion group ([`Fusion`]) has its own switch, read once at load into a
 //! [`Glue`]; the two expert pieces also answer to a shared switch. A group
 //! whose switches are unset is on only where it was measured exact and faster:
-//! a GPU with tensor units (M5 class) and bf16 weights, and not the expert
-//! join, which is exact but no faster there ([`Glue::measured`]).
+//! a GPU with tensor units (M5 class) and bf16 weights, but not the expert
+//! join, which is exact but no faster there; and every group on an M2 Max with
+//! fp16 weights ([`Glue::measured`]).
 
 use std::fmt;
 
@@ -37,7 +38,7 @@ use mtplx_mlx::mlx_rs::transforms::eval;
 use mtplx_mlx::mlx_rs::{Array, Dtype};
 use mtplx_mlx::{
     Binary, DenseLinear, Many, QuantizedLinear, RowStable, Ternary, Unary, cached_compile,
-    scalar_like, tensor_unit_hardware,
+    gpu_architecture, scalar_like, tensor_unit_hardware,
 };
 
 use crate::Result;
@@ -165,6 +166,9 @@ impl Glue {
     }
 }
 
+/// The architecture MLX reports for the M2 Max the fp16 row was measured on.
+const M2_MAX: &str = "applegpu_g14s";
+
 impl Glue {
     /// The fusions measured bit-identical and faster for weights of `dtype`
     /// on this Mac, each group's default: on a GPU with tensor units (M5
@@ -181,13 +185,26 @@ impl Glue {
     /// The study measured identity per (GPU, dtype, rows) (section 3): on M2
     /// the GDN input join differs at 6–32 rows, and in fp16 the 1/4 fold and
     /// a fused gated-norm sigmoid differ. This code avoids those spellings
-    /// (joins run as one-row calls only, no fused sigmoid, no fold in fp16),
-    /// but its identity tests ran on an M5 with bf16 only, so other machines
-    /// and dtypes keep the stock path unless a switch turns a group on.
+    /// (joins run as one-row calls only, no fused sigmoid, no fold in fp16).
+    ///
+    /// On an M2 Max (`applegpu_g14s`) with fp16 weights every group is on:
+    /// the Quality pack gave Python's stock tokens with each group alone and
+    /// with all five, in one-token, MTP3 and block 8, and all five decoded
+    /// 3.4–4.9% faster than none (MP-M2, 2026-12-13, at `6b984dda`). Other
+    /// machines and dtypes keep the stock path unless a switch turns a group
+    /// on.
     #[must_use]
     pub fn measured(dtype: Dtype) -> Self {
-        if dtype == Dtype::Bfloat16 && tensor_unit_hardware() {
+        Self::measured_on(dtype, tensor_unit_hardware(), gpu_architecture())
+    }
+
+    /// [`Glue::measured`] for a GPU that has tensor units or not and reports
+    /// `architecture`.
+    fn measured_on(dtype: Dtype, tensor_units: bool, architecture: Option<&str>) -> Self {
+        if dtype == Dtype::Bfloat16 && tensor_units {
             Self::ALL.with(Fusion::MoeJoin, false)
+        } else if dtype == Dtype::Float16 && !tensor_units && architecture == Some(M2_MAX) {
+            Self::ALL
         } else {
             Self::STOCK
         }
@@ -655,12 +672,35 @@ pub(crate) mod tests {
     /// each decode call shape, plain and row-stable.
 
     #[test]
-    fn only_bf16_weights_default_to_the_glue() {
-        for dtype in [Dtype::Float16, Dtype::Float32] {
-            assert_eq!(Glue::measured(dtype), Glue::STOCK);
+    fn the_glue_defaults_where_it_was_measured() {
+        let m5 = Glue::ALL.with(Fusion::MoeJoin, false);
+        let m5_arch = Some("applegpu_g17s");
+        assert_eq!(Glue::measured_on(Dtype::Bfloat16, true, m5_arch), m5);
+        assert_eq!(
+            Glue::measured_on(Dtype::Float16, true, m5_arch),
+            Glue::STOCK
+        );
+        assert_eq!(
+            Glue::measured_on(Dtype::Float16, false, Some(super::M2_MAX)),
+            Glue::ALL
+        );
+        for (dtype, architecture) in [
+            (Dtype::Bfloat16, Some(super::M2_MAX)),
+            (Dtype::Float32, Some(super::M2_MAX)),
+            (Dtype::Float16, Some("applegpu_g14g")),
+            (Dtype::Float16, Some("applegpu_g13s")),
+            (Dtype::Float16, Some("applegpu_g15s")),
+            (Dtype::Float16, None),
+            (Dtype::Bfloat16, None),
+        ] {
+            assert_eq!(
+                Glue::measured_on(dtype, false, architecture),
+                Glue::STOCK,
+                "{dtype:?} {architecture:?}"
+            );
         }
-        let bf16 = Glue::measured(Dtype::Bfloat16);
-        assert!(bf16 == Glue::ALL.with(Fusion::MoeJoin, false) || bf16 == Glue::STOCK);
+        let here = Glue::measured(Dtype::Bfloat16);
+        assert!(here == m5 || here == Glue::STOCK);
         assert_eq!(Glue::STOCK.to_string(), "none");
         assert_eq!(Glue::ALL.to_string(), "hc gdn attn moe-join moe-renorm");
         assert_eq!(

@@ -9,6 +9,7 @@
 //! The head's attention cache holds one row per position `t`: the trunk
 //! hidden at `t` paired with the token at `t + 1`, roped at `t`.
 
+use std::collections::HashMap;
 use std::path::Path;
 
 use mtplx_mlx::mlx_rs::fast::rms_norm;
@@ -18,6 +19,7 @@ use mtplx_mlx::mlx_rs::{Array, Dtype};
 use mtplx_mlx::{DenseLinear, RowStable};
 
 use crate::attention::{Attention, KvCache};
+use crate::config::TextConfig;
 use crate::glue::{Fusion, Glue};
 use crate::hyper::GatedResidual;
 use crate::model::{Layer, LayerCache, Mixer};
@@ -67,9 +69,12 @@ impl MtpCache {
     }
 }
 
-/// `mtp_contract.mtp_quant_group_size` of `mtplx_runtime.json`, with the
-/// checks `attach_mtp` makes.
-fn contract_group_size(pack: &Path) -> Result<i32> {
+/// The checks `attach_mtp` makes of `mtp_contract` in `mtplx_runtime.json`:
+/// affine quantization and cached positions. The contract's
+/// `mtp_quant_group_size` is not the group of every module (the
+/// Optimized-Speed pack's is 32, the group of its sidecar's experts only),
+/// so the head reads each module's group off its shapes ([`head_inputs`]).
+fn check_contract(pack: &Path) -> Result<()> {
     let path = pack.join("mtplx_runtime.json");
     let text = std::fs::read_to_string(&path).map_err(|source| Error::Io {
         path: path.display().to_string(),
@@ -94,11 +99,39 @@ fn contract_group_size(pack: &Path) -> Result<i32> {
     if position != "cache" {
         return Err(Error::Unsupported(format!("MTP position mode {position}")));
     }
-    contract
-        .get("mtp_quant_group_size")
-        .and_then(serde_json::Value::as_i64)
-        .and_then(|v| i32::try_from(v).ok())
-        .ok_or_else(|| Error::Config("mtp_contract has no mtp_quant_group_size".into()))
+    Ok(())
+}
+
+/// The input width of each quantized module of the head, which
+/// `attach_mtp` reads off the unquantized module before it infers bits and
+/// group size from the packed shapes (`qwen4_exp.py:15473-15486`).
+pub(crate) fn head_inputs(text: &TextConfig) -> HashMap<String, i32> {
+    let hidden = text.hidden_size;
+    let attention = text.num_attention_heads * text.head_dim;
+    [
+        ("layers.0.self_attn.q_proj", hidden),
+        ("layers.0.self_attn.k_proj", hidden),
+        ("layers.0.self_attn.v_proj", hidden),
+        ("layers.0.self_attn.o_proj", attention),
+        ("layers.0.self_attn.indexer.index_qk_proj", hidden),
+        ("layers.0.mlp.gate", hidden),
+        ("layers.0.mlp.shared_expert.gate_proj", hidden),
+        ("layers.0.mlp.shared_expert.up_proj", hidden),
+        (
+            "layers.0.mlp.shared_expert.down_proj",
+            text.shared_expert_intermediate_size,
+        ),
+        ("layers.0.mlp.shared_expert_gate", hidden),
+        ("layers.0.mlp.switch_mlp.gate_proj", hidden),
+        ("layers.0.mlp.switch_mlp.up_proj", hidden),
+        (
+            "layers.0.mlp.switch_mlp.down_proj",
+            text.moe_intermediate_size,
+        ),
+    ]
+    .into_iter()
+    .map(|(module, width)| (module.to_owned(), width))
+    .collect()
 }
 
 /// `(w.astype(float32) + 1.0).astype(w.dtype)`.
@@ -120,9 +153,9 @@ impl MtpHead {
         weights_config: crate::config::Config,
         glue: Glue,
     ) -> Result<(Self, Vec<String>)> {
-        let group_size = contract_group_size(pack)?;
+        check_contract(pack)?;
         let text = weights_config.text.clone();
-        let mut weights = Weights::load_mtp(pack, weights_config, group_size)?;
+        let mut weights = Weights::load_mtp(pack, weights_config, head_inputs(&text))?;
         let hyper = glue.has(Fusion::Hyper);
         let layer = Layer {
             ple: None,
@@ -209,12 +242,83 @@ fn project_positions(linear: &DenseLinear, x: &Array) -> Result<Array> {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use mtplx_mlx::mlx_rs::ops::arange;
     use mtplx_mlx::mlx_rs::ops::indexing::IndexOp;
     use mtplx_mlx::mlx_rs::{Array, Dtype};
-    use mtplx_mlx::{DenseLinear, RowStable};
+    use mtplx_mlx::{DenseLinear, RowStable, SafetensorsHeader};
 
-    use crate::Result;
+    use super::head_inputs;
+    use crate::config::Config;
+    use crate::config::tests::{quality_pack, speed_pack};
+    use crate::weights::infer_quantization;
+    use crate::{Error, Result};
+
+    /// Every quantized module of the pack's MTP sidecar has an input width
+    /// in [`head_inputs`], every width a module, and each module reads as
+    /// `want(module)` gives `(bits, group_size)`. Reads the config and the
+    /// sidecar's safetensors header, never a tensor.
+    fn sidecar_reads(pack: &Path, want: impl Fn(&str) -> (i32, i32)) -> Result<()> {
+        let inputs = head_inputs(&Config::read(pack)?.text);
+        let header = SafetensorsHeader::read(&pack.join("mtp.safetensors"))?;
+        let last = |name: &str| -> Result<i32> {
+            let entry = header
+                .tensors
+                .get(name)
+                .ok_or_else(|| Error::MissingTensor(name.to_owned()))?;
+            let width = entry.shape.last().copied().unwrap_or(0);
+            i32::try_from(width).map_err(|_| Error::Config(format!("{name}: width {width}")))
+        };
+        let mut seen = 0;
+        for name in header.tensors.keys() {
+            let Some(module) = name
+                .strip_prefix("mtp.")
+                .and_then(|rest| rest.strip_suffix(".scales"))
+            else {
+                continue;
+            };
+            let width = *inputs
+                .get(module)
+                .ok_or_else(|| Error::Config(format!("{module}: no input width")))?;
+            let q = infer_quantization(
+                module,
+                width,
+                last(&format!("mtp.{module}.weight"))?,
+                last(name)?,
+            )?;
+            assert_eq!((q.bits, q.group_size), want(module), "{module}");
+            seen += 1;
+        }
+        assert_eq!(seen, inputs.len(), "modules with an input width");
+        Ok(())
+    }
+
+    /// The Optimized-Speed sidecar: 4-bit routed experts in groups of 32,
+    /// every other module 8-bit in groups of 64.
+    #[test]
+    fn the_speed_sidecar_reads_per_module() -> Result<()> {
+        let Some(pack) = speed_pack() else {
+            return Ok(());
+        };
+        sidecar_reads(&pack, |module| {
+            if module.contains(".switch_mlp.") {
+                (4, 32)
+            } else {
+                (8, 64)
+            }
+        })
+    }
+
+    /// The Optimized-Quality sidecar: every module 8-bit in groups of 64,
+    /// as the contract's group of 64 gave it before.
+    #[test]
+    fn the_quality_sidecar_reads_as_before() -> Result<()> {
+        let Some(pack) = quality_pack() else {
+            return Ok(());
+        };
+        sidecar_reads(&pack, |_| (8, 64))
+    }
 
     /// `[shape]` bf16 values `scale * sin(0.618 * i + phase)`.
     fn wave(shape: &[i32], phase: f32, scale: f32) -> Result<Array> {
