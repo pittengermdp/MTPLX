@@ -14,12 +14,13 @@ use std::process::ExitCode;
 use anyhow::{Context as _, Result};
 use mtplx_models::local::model_root;
 use mtplx_models::pull::{PullFailure, PullOptions, pull_to};
+use mtplx_models::pyjson;
 use mtplx_models::resolve::repo_id_from_ref;
 use serde_json::Value;
 
 use super::events::{self, Events, Failure, Transfer};
 use super::report::{PullFacts, pull_result};
-use super::{PullArgs, drafter, pyjson};
+use super::{PullArgs, drafter};
 
 /// Python's exit code for an interrupted pull.
 const CANCELLED_EXIT: u8 = 130;
@@ -151,6 +152,7 @@ async fn fetch(
         dest: &dest,
         root,
         revision: &args.revision,
+        resolved_sha: summary.resolved_sha.as_deref(),
         reused: stream.reused(),
         started_bytes: summary.present_bytes,
         model_bytes: summary.total_bytes,

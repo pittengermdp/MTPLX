@@ -1,0 +1,32 @@
+{
+  "argv": [
+    "models",
+    "--check",
+    "--json"
+  ],
+  "exit_code": 0,
+  "requests": [
+    {
+      "method": "GET",
+      "path": "/releases/models.json",
+      "query": ""
+    },
+    {
+      "method": "GET",
+      "path": "/api/models/Owner/Current",
+      "query": "blobs=true"
+    },
+    {
+      "method": "GET",
+      "path": "/api/models/Owner/Gone",
+      "query": "blobs=true"
+    },
+    {
+      "method": "GET",
+      "path": "/api/models/Owner/Stale",
+      "query": "blobs=true"
+    }
+  ],
+  "stderr": "",
+  "stdout": "{\n  \"automatic_repairs_needed\": 0,\n  \"automatic_updates_available\": 1,\n  \"cache_dir\": \"$TMP/models\",\n  \"engine_version\": \"3.0.0\",\n  \"model_roots\": [\n    \"$TMP/models\"\n  ],\n  \"models\": [\n    {\n      \"changed_files\": [],\n      \"is_primary\": true,\n      \"local_revision\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n      \"min_engine_version\": null,\n      \"missing_files\": [],\n      \"note\": null,\n      \"optional_drafter\": null,\n      \"path\": \"$TMP/models/Owner--Current\",\n      \"remote_revision\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n      \"repo_id\": \"Owner/Current\",\n      \"root\": \"$TMP/models\",\n      \"root_index\": 0,\n      \"source\": \"hub\",\n      \"state\": \"current\",\n      \"update_bytes\": null,\n      \"wrong_size_files\": []\n    },\n    {\n      \"changed_files\": [],\n      \"is_primary\": true,\n      \"local_revision\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n      \"min_engine_version\": null,\n      \"missing_files\": [],\n      \"note\": null,\n      \"optional_drafter\": null,\n      \"path\": \"$TMP/models/Owner--Gone\",\n      \"remote_revision\": null,\n      \"repo_id\": \"Owner/Gone\",\n      \"root\": \"$TMP/models\",\n      \"root_index\": 0,\n      \"source\": \"none\",\n      \"state\": \"unknown\",\n      \"update_bytes\": null,\n      \"wrong_size_files\": []\n    },\n    {\n      \"changed_files\": [\n        \"generation_config.json\",\n        \"model.safetensors\",\n        \"mtp.safetensors\"\n      ],\n      \"is_primary\": true,\n      \"local_revision\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n      \"min_engine_version\": null,\n      \"missing_files\": [],\n      \"note\": null,\n      \"optional_drafter\": null,\n      \"path\": \"$TMP/models/Owner--Stale\",\n      \"remote_revision\": \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\n      \"repo_id\": \"Owner/Stale\",\n      \"root\": \"$TMP/models\",\n      \"root_index\": 0,\n      \"source\": \"hub\",\n      \"state\": \"update-available\",\n      \"update_bytes\": 39,\n      \"wrong_size_files\": []\n    },\n    {\n      \"changed_files\": [],\n      \"is_primary\": true,\n      \"local_revision\": null,\n      \"min_engine_version\": null,\n      \"missing_files\": [],\n      \"note\": null,\n      \"optional_drafter\": null,\n      \"path\": \"$TMP/models/Owner--Untracked\",\n      \"remote_revision\": null,\n      \"repo_id\": \"Owner/Untracked\",\n      \"root\": \"$TMP/models\",\n      \"root_index\": 0,\n      \"source\": \"none\",\n      \"state\": \"unknown\",\n      \"update_bytes\": null,\n      \"wrong_size_files\": []\n    }\n  ],\n  \"repairs_needed\": 0,\n  \"updates_available\": 1\n}\n"
+}

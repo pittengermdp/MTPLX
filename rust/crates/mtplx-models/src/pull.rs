@@ -1,13 +1,16 @@
 //! Hugging Face downloads with resume and verification (`mtplx pull`).
 //!
-//! A pull lists the repository's file tree, downloads every file that is
-//! not already present into `root/<safe name>` behind a
-//! [`TRANSFER_MARKER_FILE`], verifies each download's length and, for LFS
-//! files, its `sha256`, and writes a [`SOURCE_MARKER_FILE`] when every file
-//! has landed. A failed request or body retries — resuming from the `.part`
-//! file — up to three attempts in all.
+//! A pull first resolves the revision to its commit (the Hub's model-info
+//! route, as Python's `_query_repo_snapshot`), then lists the repository's
+//! file tree at that commit, downloads every file that is not already
+//! present into `root/<safe name>` behind a [`TRANSFER_MARKER_FILE`] (every
+//! file from the one commit), verifies each download's length and, for LFS
+//! files, its `sha256`, and writes Python's [`SOURCE_MARKER_FILE`] when
+//! every file has landed. When the commit cannot be resolved the pull goes
+//! on at the named revision and the marker records no commit, as Python's.
+//! A failed request or body retries — resuming from the `.part` file — up
+//! to three attempts in all.
 
-use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -16,6 +19,7 @@ use futures_util::StreamExt;
 use sha2::{Digest, Sha256};
 
 use crate::local::{SOURCE_MARKER_FILE, TRANSFER_MARKER_FILE, safe_model_name};
+use crate::updates::{HUB_TIMEOUT, Hub, PYTHON_ENGINE_VERSION, query_repo_snapshot};
 use crate::{Error, Result};
 
 /// One file the Hub's tree route lists.
@@ -27,6 +31,8 @@ pub struct RemoteFile {
     pub size: u64,
     /// Its `sha256`, for LFS files; `None` for plain files.
     pub sha256: Option<String>,
+    /// Its git blob id (the tree entry's `oid`), when the Hub gives one.
+    pub blob_id: Option<String>,
 }
 
 /// Where a pull reads from.
@@ -51,7 +57,8 @@ impl Default for PullOptions {
 }
 
 /// The token from `HF_TOKEN`, else `HUGGING_FACE_HUB_TOKEN`, else `None`.
-fn env_token() -> Option<String> {
+#[must_use]
+pub fn env_token() -> Option<String> {
     ["HF_TOKEN", "HUGGING_FACE_HUB_TOKEN"]
         .iter()
         .find_map(|name| std::env::var(name).ok().filter(|value| !value.is_empty()))
@@ -138,6 +145,8 @@ pub struct PullSummary {
     pub present_bytes: u64,
     /// Bytes downloaded during this pull.
     pub downloaded_bytes: u64,
+    /// The commit every file came from, when the Hub resolved the revision.
+    pub resolved_sha: Option<String>,
 }
 
 /// The number of attempts a file's request and body get in all.
@@ -200,10 +209,16 @@ pub fn parse_tree(tree: &serde_json::Value) -> Result<Vec<RemoteFile>> {
                 Some(stripped) => stripped.to_string(),
                 None => oid.to_string(),
             });
+        let blob_id = entry
+            .get("oid")
+            .and_then(serde_json::Value::as_str)
+            .filter(|oid| !oid.is_empty())
+            .map(str::to_string);
         files.push(RemoteFile {
             path: path.to_string(),
             size,
             sha256,
+            blob_id,
         });
     }
     Ok(files)
@@ -256,13 +271,24 @@ pub async fn pull_to(
         .build()
         .map_err(|error| Error::Network(error.to_string()))
         .map_err(phase_only("metadata"))?;
+    // Every file comes from the commit the revision resolves to now; when
+    // the Hub does not say, from the revision itself.
+    let named_revision = options.revision.as_str();
+    let resolved_sha = resolve_commit(repo_id, options).await;
+    let pinned = PullOptions {
+        revision: resolved_sha
+            .clone()
+            .unwrap_or_else(|| options.revision.clone()),
+        ..options.clone()
+    };
+    let options = &pinned;
     let files = list_remote(&client, repo_id, options)
         .await
         .map_err(phase_only("metadata"))?;
     std::fs::create_dir_all(dest)
         .map_err(|error| io_error(dest, error))
         .map_err(phase_only("download"))?;
-    let transfer = serde_json::json!({ "repo_id": repo_id, "revision": options.revision });
+    let transfer = serde_json::json!({ "repo_id": repo_id, "revision": named_revision });
     write_json(&dest.join(TRANSFER_MARKER_FILE), &transfer, false)
         .map_err(phase_only("download"))?;
     let present: Vec<bool> = files.iter().map(|file| is_present(dest, file)).collect();
@@ -289,7 +315,13 @@ pub async fn pull_to(
             .map_err(phase_only("download"))?;
     }
     progress(Progress::Verifying);
-    write_source_marker(dest, repo_id, &options.revision, &files).map_err(phase_only("verify"))?;
+    let marker = SourceMarker {
+        repo_id,
+        revision: named_revision,
+        resolved_sha: resolved_sha.as_deref(),
+        files: &files,
+    };
+    write_source_marker(dest, &marker, unix_now()).map_err(phase_only("verify"))?;
     std::fs::remove_file(dest.join(TRANSFER_MARKER_FILE))
         .map_err(|error| io_error(dest, error))
         .map_err(phase_only("verify"))?;
@@ -299,7 +331,26 @@ pub async fn pull_to(
         total_bytes,
         present_bytes,
         downloaded_bytes,
+        resolved_sha,
     })
+}
+
+/// The commit `options.revision` names now, from the Hub's model-info
+/// route (`_query_repo_snapshot`); `None` on any failure, including no
+/// answer within [`HUB_TIMEOUT`] (Python sets no limit).
+async fn resolve_commit(repo_id: &str, options: &PullOptions) -> Option<String> {
+    let client = reqwest::Client::builder()
+        .timeout(HUB_TIMEOUT)
+        .build()
+        .ok()?;
+    let hub = Hub {
+        client: &client,
+        endpoint: &options.endpoint,
+        token: options.token.as_deref(),
+    };
+    query_repo_snapshot(&hub, repo_id, Some(&options.revision))
+        .await
+        .sha
 }
 
 /// The tree route's file list for `repo_id`.
@@ -622,42 +673,94 @@ fn hex_encode(bytes: &[u8]) -> String {
     out
 }
 
-/// The `{"files": …, "repo_id": …, "revision": …}` document a finished
-/// pull leaves: every file's `sha256` (LFS) or size as a string, keys
-/// sorted, with a trailing newline.
-fn write_source_marker(
-    dest: &Path,
-    repo_id: &str,
-    revision: &str,
-    files: &[RemoteFile],
-) -> Result<()> {
-    let mut sorted = BTreeMap::new();
-    for file in files {
-        let value = match &file.sha256 {
-            Some(sha256) => sha256.clone(),
-            None => file.size.to_string(),
-        };
-        sorted.insert(file.path.clone(), value);
+/// What a finished pull records in its [`SOURCE_MARKER_FILE`].
+#[derive(Debug, Clone, Copy)]
+pub struct SourceMarker<'a> {
+    /// The repository pulled.
+    pub repo_id: &'a str,
+    /// The revision asked for (a branch, tag or commit).
+    pub revision: &'a str,
+    /// The commit every file came from, when the Hub resolved it.
+    pub resolved_sha: Option<&'a str>,
+    /// The files pulled.
+    pub files: &'a [RemoteFile],
+}
+
+impl SourceMarker<'_> {
+    /// Python's `_write_source_marker` payload at `now` (Unix seconds):
+    /// `repo_id` and `revision`, and with a commit also `resolved_sha`,
+    /// `pulled_at`, `engine_version` and (when there are files) `files`,
+    /// each `{size, blob_id, sha256}` with only the known keys.
+    #[must_use]
+    pub fn payload(&self, now: u64) -> serde_json::Value {
+        use serde_json::Value;
+        let mut payload = serde_json::Map::new();
+        payload.insert("repo_id".into(), Value::from(self.repo_id));
+        payload.insert("revision".into(), Value::from(self.revision));
+        if let Some(sha) = self.resolved_sha.filter(|sha| !sha.is_empty()) {
+            payload.insert("resolved_sha".into(), Value::from(sha));
+            payload.insert("pulled_at".into(), Value::from(utc_timestamp(now)));
+            payload.insert("engine_version".into(), Value::from(PYTHON_ENGINE_VERSION));
+            let mut files = serde_json::Map::new();
+            for file in self.files {
+                let mut entry = serde_json::Map::new();
+                entry.insert("size".into(), Value::from(file.size));
+                if let Some(blob_id) = &file.blob_id {
+                    entry.insert("blob_id".into(), Value::from(blob_id.clone()));
+                }
+                if let Some(sha256) = &file.sha256 {
+                    entry.insert("sha256".into(), Value::from(sha256.clone()));
+                }
+                files.insert(file.path.clone(), Value::Object(entry));
+            }
+            if !files.is_empty() {
+                payload.insert("files".into(), Value::Object(files));
+            }
+        }
+        Value::Object(payload)
     }
-    let mut file_entries = serde_json::Map::new();
-    for (path, value) in sorted {
-        file_entries.insert(path, serde_json::Value::String(value));
-    }
-    let mut document = serde_json::Map::new();
-    document.insert("files".to_string(), serde_json::Value::Object(file_entries));
-    document.insert(
-        "repo_id".to_string(),
-        serde_json::Value::String(repo_id.to_string()),
-    );
-    document.insert(
-        "revision".to_string(),
-        serde_json::Value::String(revision.to_string()),
-    );
-    write_json(
-        &dest.join(SOURCE_MARKER_FILE),
-        &serde_json::Value::Object(document),
-        true,
+}
+
+/// The seconds since the Unix epoch.
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs())
+}
+
+/// `time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(secs))`.
+#[must_use]
+pub fn utc_timestamp(secs: u64) -> String {
+    let (days, rest) = (secs / 86_400, secs % 86_400);
+    // Howard Hinnant's civil-from-days, for days after 1970-01-01.
+    let shifted = days + 719_468;
+    let era = shifted / 146_097;
+    let day_of_era = shifted % 146_097;
+    let year_of_era =
+        (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_index = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * month_index + 2) / 5 + 1;
+    let month = if month_index < 10 {
+        month_index + 3
+    } else {
+        month_index - 9
+    };
+    let year = year_of_era + era * 400 + u64::from(month <= 2);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
+        rest / 3600,
+        rest % 3600 / 60,
+        rest % 60
     )
+}
+
+/// Python's `json.dumps(payload, sort_keys=True) + "\n"` of the marker.
+fn write_source_marker(dest: &Path, marker: &SourceMarker<'_>, now: u64) -> Result<()> {
+    let path = dest.join(SOURCE_MARKER_FILE);
+    let mut text = crate::pyjson::compact(&marker.payload(now));
+    text.push('\n');
+    std::fs::write(&path, text).map_err(|error| io_error(&path, error))
 }
 
 /// `value` as compact JSON at `path`, with a trailing newline when asked.
@@ -681,16 +784,16 @@ fn io_error(path: &Path, source: std::io::Error) -> Error {
 
 #[cfg(test)]
 mod tests {
-    use super::{RemoteFile, parse_tree};
+    use super::{RemoteFile, SourceMarker, parse_tree, utc_timestamp};
     use crate::Error;
     use serde_json::json;
 
     #[test]
     fn parse_tree_keeps_files_and_strips_the_lfs_prefix() {
         let tree = json!([
-            { "type": "file", "path": "config.json", "size": 2 },
+            { "type": "file", "path": "config.json", "size": 2, "oid": "b1" },
             { "type": "directory", "path": "sub", "size": 0 },
-            { "type": "file", "path": "sub/x.bin", "size": 4, "lfs": { "oid": "sha256:abc" } },
+            { "type": "file", "path": "sub/x.bin", "size": 4, "oid": "", "lfs": { "oid": "sha256:abc" } },
         ]);
         let files = parse_tree(&tree).expect("the tree parses");
         assert_eq!(
@@ -700,13 +803,55 @@ mod tests {
                     path: "config.json".to_string(),
                     size: 2,
                     sha256: None,
+                    blob_id: Some("b1".to_string()),
                 },
                 RemoteFile {
                     path: "sub/x.bin".to_string(),
                     size: 4,
                     sha256: Some("abc".to_string()),
+                    blob_id: None,
                 },
             ]
+        );
+    }
+
+    #[test]
+    fn timestamps_match_strftime_on_gmtime() {
+        assert_eq!(utc_timestamp(0), "1970-01-01T00:00:00Z");
+        assert_eq!(utc_timestamp(951_782_400), "2000-02-29T00:00:00Z");
+        assert_eq!(utc_timestamp(1_700_000_000), "2023-11-14T22:13:20Z");
+        assert_eq!(utc_timestamp(4_107_542_399), "2100-02-28T23:59:59Z");
+    }
+
+    #[test]
+    fn the_marker_records_a_commit_only_when_known() {
+        let files = [RemoteFile {
+            path: "w.safetensors".to_string(),
+            size: 3,
+            sha256: Some("s".to_string()),
+            blob_id: Some("b".to_string()),
+        }];
+        let marker = SourceMarker {
+            repo_id: "A/B",
+            revision: "main",
+            resolved_sha: None,
+            files: &files,
+        };
+        assert_eq!(
+            crate::pyjson::compact(&marker.payload(0)),
+            r#"{"repo_id": "A/B", "revision": "main"}"#
+        );
+        let pinned = SourceMarker {
+            resolved_sha: Some("c0ffee"),
+            ..marker
+        };
+        assert_eq!(
+            crate::pyjson::compact(&pinned.payload(0)),
+            concat!(
+                r#"{"engine_version": "3.0.0", "files": {"w.safetensors": "#,
+                r#"{"blob_id": "b", "sha256": "s", "size": 3}}, "pulled_at": "1970-01-01T00:00:00Z", "#,
+                r#""repo_id": "A/B", "resolved_sha": "c0ffee", "revision": "main"}"#
+            )
         );
     }
 

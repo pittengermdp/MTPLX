@@ -47,14 +47,14 @@ const TOKENIZER_FILENAMES: [&str; 7] = [
     "sentencepiece.bpe.model",
     "vocab.json",
 ];
-const INDEX_NAMES: [&str; 2] = [
+pub(crate) const INDEX_NAMES: [&str; 2] = [
     "model.safetensors.index.json",
     "pytorch_model.bin.index.json",
 ];
-const NGRAM_TABLE: &str = "ngram-table.safetensors";
+pub(crate) const NGRAM_TABLE: &str = "ngram-table.safetensors";
 const NGRAM_SHARD_PREFIX: &str = "ngram-table-shard-";
 const NGRAM_LAYER_PREFIX: &str = "ngram-table-layer-";
-const PAIR_FILE: &str = "mtplx_pair.json";
+pub(crate) const PAIR_FILE: &str = "mtplx_pair.json";
 const PACK_MARKERS: [&str; 2] = ["config.json", PAIR_FILE];
 
 const LAGUNA_REPO_ID: &str = "mlx-community/Laguna-S-2.1-oQ4e";
@@ -342,7 +342,7 @@ fn walkable(component: Component<'_>) -> Option<OsString> {
 
 /// The entries of `dir`, sorted by name (`sorted(dir.iterdir())`); none when
 /// it cannot be read.
-fn sorted_children(dir: &Path) -> Vec<PathBuf> {
+pub(crate) fn sorted_children(dir: &Path) -> Vec<PathBuf> {
     let mut children: Vec<PathBuf> = std::fs::read_dir(dir)
         .map(|entries| entries.flatten().map(|entry| entry.path()).collect())
         .unwrap_or_default();
@@ -361,7 +361,7 @@ fn listed_names(dir: &Path) -> Option<Vec<String>> {
     })
 }
 
-fn is_nonzero_file(path: &Path) -> bool {
+pub(crate) fn is_nonzero_file(path: &Path) -> bool {
     std::fs::metadata(path).is_ok_and(|metadata| metadata.is_file() && metadata.len() > 0)
 }
 
@@ -371,7 +371,7 @@ fn read_json(path: &Path) -> Option<Value> {
 }
 
 /// `_read_json_dict`: the file's object, or `None`.
-fn read_json_dict(path: &Path) -> Option<Map<String, Value>> {
+pub(crate) fn read_json_dict(path: &Path) -> Option<Map<String, Value>> {
     match read_json(path)? {
         Value::Object(map) => Some(map),
         _ => None,
@@ -576,7 +576,7 @@ fn iter_hf_cache_models(hub: &Path) -> Vec<(String, PathBuf)> {
 /// `_configured_mtp_file`: `mlx_lm_extra_tensors.mtp_file` of the config,
 /// then of the contract, then the contract's `mtp_file` or
 /// `mtp_sidecar_file`.
-fn configured_mtp_file(
+pub(crate) fn configured_mtp_file(
     contract: Option<&Map<String, Value>>,
     config: Option<&Map<String, Value>>,
 ) -> Option<String> {
@@ -600,7 +600,10 @@ fn configured_mtp_file(
 }
 
 /// `_mtp_sidecar_candidates`: the configured MTP file, then the fallbacks.
-fn mtp_sidecar_candidates(path: &Path, contract: Option<&Map<String, Value>>) -> Vec<String> {
+pub(crate) fn mtp_sidecar_candidates(
+    path: &Path,
+    contract: Option<&Map<String, Value>>,
+) -> Vec<String> {
     let config_path = path.join("config.json");
     let config = if config_path.exists() {
         read_json_dict(&config_path)
@@ -627,7 +630,7 @@ fn mtp_sidecar_exists(path: &Path, contract: Option<&Map<String, Value>>) -> boo
 
 /// `declared_ngram_sidecar_paths`: the declared n-gram file (first of
 /// `config.json`, `mtplx_runtime.json`) and whether either requires one.
-fn declared_ngram_sidecar_paths(path: &Path) -> (Option<String>, bool) {
+pub(crate) fn declared_ngram_sidecar_paths(path: &Path) -> (Option<String>, bool) {
     let mut declared: Option<String> = None;
     let mut required = false;
     for filename in ["config.json", "mtplx_runtime.json"] {
@@ -730,7 +733,7 @@ fn layer_shard(rest: &str) -> Option<(u64, String)> {
 
 /// `missing_ngram_sidecar_files`: the n-gram table files a pack declares but
 /// lacks, sorted.
-fn missing_ngram_sidecar_files(path: &Path) -> Vec<String> {
+pub(crate) fn missing_ngram_sidecar_files(path: &Path) -> Vec<String> {
     let (declared, required) = declared_ngram_sidecar_paths(path);
     if declared.is_none() && !required {
         return Vec::new();
@@ -861,7 +864,7 @@ fn complete_unindexed_weights(path: &Path) -> bool {
 
 /// `_indexed_weight_files`: the files the weight index needs (itself
 /// included), or `None` without an index.
-fn indexed_weight_files(path: &Path) -> Option<HashSet<String>> {
+pub(crate) fn indexed_weight_files(path: &Path) -> Option<HashSet<String>> {
     let index_name = INDEX_NAMES
         .into_iter()
         .find(|name| path.join(name).is_file())?;
@@ -938,7 +941,7 @@ fn has_incomplete_transfers(path: &Path) -> bool {
 }
 
 /// `_index_contains_embedded_mtp`: the weight index maps an MTP tensor.
-fn index_contains_embedded_mtp(path: &Path) -> bool {
+pub(crate) fn index_contains_embedded_mtp(path: &Path) -> bool {
     let index = path.join("model.safetensors.index.json");
     let data = if index.is_file() {
         read_json_dict(&index)
@@ -957,7 +960,7 @@ fn index_contains_embedded_mtp(path: &Path) -> bool {
 }
 
 /// `_pack_declares_mtp_sidecar`.
-fn pack_declares_mtp_sidecar(path: &Path) -> bool {
+pub(crate) fn pack_declares_mtp_sidecar(path: &Path) -> bool {
     let config = read_json_dict(&path.join("config.json"));
     let contract = read_json_dict(&path.join("mtplx_runtime.json"));
     if configured_mtp_file(contract.as_ref(), config.as_ref()).is_some() {
@@ -981,7 +984,7 @@ fn pack_declares_mtp_sidecar(path: &Path) -> bool {
 
 /// `resolve_gemma4_pair_paths`: an assistant-pair bundle's target and
 /// assistant folders, when the marker parses and both hold `config.json`.
-fn gemma4_pair_paths(root: &Path) -> Option<(PathBuf, PathBuf)> {
+pub(crate) fn gemma4_pair_paths(root: &Path) -> Option<(PathBuf, PathBuf)> {
     let root = expand_user(root);
     let marker = root.join(PAIR_FILE);
     if !marker.is_file() {

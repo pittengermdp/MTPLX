@@ -18,7 +18,6 @@ use mtplx_models::resolve::repo_id_from_ref;
 
 mod drafter;
 mod events;
-mod pyjson;
 mod report;
 mod structured;
 
@@ -33,8 +32,9 @@ pub struct PullArgs {
     /// The revision to pull: a branch, tag or commit.
     #[arg(long, default_value = "main")]
     revision: String,
-    /// The Hub's base URL.
-    #[arg(long, default_value = "https://huggingface.co")]
+    /// The Hub's base URL: `HF_ENDPOINT`, else the public Hub (as Python's
+    /// Hub client).
+    #[arg(long, env = "HF_ENDPOINT", default_value = "https://huggingface.co")]
     endpoint: String,
     /// Skip automatic best-effort download of the optional block drafter.
     #[arg(long)]

@@ -1,0 +1,16 @@
+{
+  "argv": [
+    "models",
+    "--check"
+  ],
+  "exit_code": 0,
+  "requests": [
+    {
+      "method": "GET",
+      "path": "/releases/models.json",
+      "query": ""
+    }
+  ],
+  "stderr": "",
+  "stdout": "MTPLX model updates\ncache: $TMP/models\nno tracked models (pull a model to start update tracking)\n"
+}

@@ -1,0 +1,23 @@
+{
+  "argv": [
+    "models",
+    "--check",
+    "--cache-dir",
+    "$TMP/extra"
+  ],
+  "exit_code": 0,
+  "requests": [
+    {
+      "method": "GET",
+      "path": "/releases/models.json",
+      "query": ""
+    },
+    {
+      "method": "GET",
+      "path": "/api/models/Owner/Stale/revision/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "query": "blobs=true"
+    }
+  ],
+  "stderr": "",
+  "stdout": "MTPLX model updates\ncache: $TMP/extra\n- Owner/Stale  update-available  aaaaaaaaaa -> bbbbbbbbbb  (39 B)\nupdates available: 1; run: mtplx models --update\n"
+}

@@ -245,6 +245,8 @@ pub struct PullFacts<'a> {
     pub root: &'a Path,
     /// The revision asked for.
     pub revision: &'a str,
+    /// The commit the pull resolved the revision to, when the Hub said.
+    pub resolved_sha: Option<&'a str>,
     /// Whether every file was already present.
     pub reused: bool,
     /// The bytes present before the pull.
@@ -261,8 +263,7 @@ pub fn pull_result(facts: &PullFacts<'_>) -> Value {
         "path": facts.dest.display().to_string(),
         "cache_dir": facts.root.display().to_string(),
         "revision": facts.revision,
-        // The tree route does not answer a commit sha.
-        "resolved_sha": Value::Null,
+        "resolved_sha": facts.resolved_sha,
         "reused_existing": facts.reused,
         "resumed_existing": !facts.reused && facts.started_bytes > 0,
         "started_size_bytes": facts.started_bytes,

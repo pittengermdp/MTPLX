@@ -9,6 +9,8 @@
 //! mtplx-rs models reorder MODEL...         show these first, in this order
 //! mtplx-rs models reorder --reset          back to the default order
 //! mtplx-rs models delete|rm MODEL          delete one cached pack (see `remove`)
+//! mtplx-rs models --check [--json]         cached packs against their
+//!                                          published revisions (network)
 //! ```
 //!
 //! Hidden models and the order live in the app's `settings.json`
@@ -34,6 +36,8 @@ use mtplx_models::library::{
 };
 use serde_json::{Map, Value, json};
 
+mod check;
+
 #[derive(clap::Args)]
 pub struct ListArgs {
     /// The download folder; defaults to `MTPLX_MODEL_DIR`, else
@@ -57,6 +61,13 @@ pub struct ModelsArgs {
     action: Option<ModelsAction>,
     #[command(flatten)]
     list: ListArgs,
+    /// Compare cached packs against published revisions (network).
+    #[arg(long)]
+    check: bool,
+    /// The Hub `--check` asks: `HF_ENDPOINT`, else the public Hub (as
+    /// Python's Hub client).
+    #[arg(long, env = "HF_ENDPOINT", default_value = "https://huggingface.co")]
+    endpoint: String,
 }
 
 #[derive(clap::Subcommand)]
@@ -172,6 +183,17 @@ pub fn list_run(args: &ListArgs) -> Result<ExitCode> {
 /// cannot be written are printed and set the exit code instead.
 pub fn models_run(args: &ModelsArgs) -> Result<ExitCode> {
     let top = &args.list;
+    // Python's `cmd_list_public` takes `--check` after the subcommands that
+    // act, so only a listing (no subcommand, or `list`) becomes the check.
+    if args.check {
+        match &args.action {
+            None => return check::run(&Options::new(top, None, false), &args.endpoint),
+            Some(ModelsAction::List(sub)) => {
+                return check::run(&Options::new(top, Some(&sub.shared), false), &args.endpoint);
+            }
+            Some(_) => {}
+        }
+    }
     let code = match &args.action {
         None => list(&Options::new(top, None, false)),
         Some(ModelsAction::List(sub)) => list(&Options::new(top, Some(&sub.shared), sub.all)),

@@ -7,6 +7,7 @@ use std::fmt::Write as _;
 use serde_json::Value;
 
 /// `json.dumps(value, sort_keys=True)`: one line, `", "` and `": "`.
+#[must_use]
 pub fn compact(value: &Value) -> String {
     let mut out = String::new();
     write_value(value, None, 0, &mut out);
@@ -14,6 +15,7 @@ pub fn compact(value: &Value) -> String {
 }
 
 /// `json.dumps(value, indent=2, sort_keys=True)`.
+#[must_use]
 pub fn pretty(value: &Value) -> String {
     let mut out = String::new();
     write_value(value, Some(2), 0, &mut out);
