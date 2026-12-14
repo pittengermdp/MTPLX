@@ -270,7 +270,8 @@ readings, ended), and one directory per unit, `<out>/r<round>-<unit>-<profile>/`
 `requests.jsonl` (one row per request of a unit that finished: the replay harness's timing
 fields plus `mode`, `acceptance`, load, free memory, GPU and the page-in/CPU counter
 deltas; concurrent groups also carry `group_t0`, `group_t1` and `group_tok_s`),
-`server.log`, `health.json`, `server.pid`, and the profile's files: `time.txt` (none),
+`server.log`, `health.json` (at ready), `health_end.json` (after the last request, with MLX's
+peak in `engine.mlx_peak_bytes`), `server.pid`, and the profile's files: `time.txt` (none),
 `samply.json.gz` and `metal.trace` (trace), `dhat-heap.json` (dhat).
 `scripts/bench/replay/trace_split.py <unit dir>` reads a trace unit's directory: GPU busy
 and idle gaps per request from `metal.trace`, host time from `samply.json.gz`.

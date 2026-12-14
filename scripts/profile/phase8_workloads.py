@@ -30,7 +30,8 @@ lands in the unit directory).
 Output: `<out>/units.jsonl`, one row per unit (round, unit, profile, status, the gate
 readings, ended), and one directory per unit, `<out>/r<round>-<unit>-<profile>/`, with
 `requests.jsonl` (one row per request of a unit that finished), `server.log`,
-`health.json`, `server.pid`, and the profile's files (`time.txt`, `samply.json.gz` and
+`health.json`, `health_end.json` (the server's counters after the last request, MLX's peak
+included), `server.pid`, and the profile's files (`time.txt`, `samply.json.gz` and
 `metal.trace`, `dhat-heap.json`). `trace_split.py` reads a trace unit's directory.
 
     python scripts/profile/phase8_workloads.py --profile trace \
@@ -298,6 +299,10 @@ def run_unit(label: str, binary: str, unit_args: list[str], unit_env: dict, rnd:
                     f"{row['decode_ms_per_token']} ms/token, {row['completion_tokens']} tokens"
                     + (f", acceptance {row['acceptance']}"
                        if row["acceptance"] is not None else ""))
+        # The server's own counters after the last request: MLX's peak (`engine.mlx_peak_bytes`)
+        # is the unit's peak, where health.json above holds only the load's.
+        (unit_dir / "health_end.json").write_text(json.dumps(health(args.port), indent=1,
+                                                             default=str))
         if server.abort:
             raise RuntimeError(server.abort)
         high = max((r["load1"] for r in rows), default=0.0)
