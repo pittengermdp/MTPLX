@@ -61,11 +61,17 @@ def _post(base_url: str, body: dict, timeout: float) -> dict:
         return json.loads(response.read())
 
 
+def _model_id(base_url: str, timeout: float) -> str:
+    with urllib.request.urlopen(f"{base_url}/v1/models", timeout=timeout) as response:
+        return json.loads(response.read())["data"][0]["id"]
+
+
 def run(args: argparse.Namespace) -> int:
+    model = args.model or _model_id(args.base_url, args.timeout)
     answers = []
     for name, files, question in REQUESTS:
         body: dict = {
-            "model": args.model,
+            "model": model,
             "messages": [{"role": "user", "content": _content(args.images, files, question)}],
             "max_tokens": args.max_tokens,
             "temperature": 0,
@@ -99,7 +105,9 @@ def run(args: argparse.Namespace) -> int:
             f"{record['finish_reason']}, {record['seconds']}s: {str(record['content'])[:80]!r}",
             flush=True,
         )
-    args.out.write_text(json.dumps({"base_url": args.base_url, "answers": answers}, indent=1) + "\n")
+    args.out.write_text(
+        json.dumps({"base_url": args.base_url, "model": model, "answers": answers}, indent=1) + "\n"
+    )
     return 0 if all("error" not in a for a in answers) else 1
 
 
@@ -138,7 +146,7 @@ def main() -> int:
     parser.add_argument("--base-url")
     parser.add_argument("--images", type=Path)
     parser.add_argument("--out", type=Path)
-    parser.add_argument("--model", default="default")
+    parser.add_argument("--model", help="the model id to send (default: the server's first)")
     parser.add_argument("--max-tokens", type=int, default=64)
     parser.add_argument("--timeout", type=float, default=600.0)
     parser.add_argument("--python-ar", action="store_true")
