@@ -15,6 +15,7 @@ pub use mlx_rs;
 
 mod dense_rows;
 mod linear;
+pub mod metal;
 mod nax;
 pub mod qmm_pad;
 mod row_stable;
@@ -23,7 +24,7 @@ mod safetensors;
 pub use linear::{
     DenseLinear, QuantizedLinear, QuantizedRows, QuantizedSwitch, RowStable, RowStableKernels,
 };
-pub use nax::{FORCE_FALLBACK, tensor_unit_hardware, tensor_units, tensor_units_for};
+pub use nax::{FORCE_FALLBACK, tensor_unit_hardware, tensor_units};
 pub use qmm_pad::QmmPad16;
 pub use row_stable::{RowStableStats, lane_vpt, qmv, qproduct, row_stable_stats};
 pub use safetensors::{SafetensorsHeader, TensorEntry};
