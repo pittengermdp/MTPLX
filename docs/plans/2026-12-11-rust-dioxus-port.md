@@ -1023,9 +1023,19 @@ own switch.
       `1` turns a group on and `0` turns it off. Unset follows `Glue::measured`: on only
       for bf16 weights on a GPU with tensor units (MLX's NAX rule, in
       `mtplx_mlx::tensor_unit_hardware`), and there every group except MoE's, which was
-      measured slower (below). M2 and the fp16 pack keep the stock step until their
-      identity lists are measured. `parity` prints the set (`exact glue: hc gdn attn` by
+      measured slower (below). `parity` prints the set (`exact glue: hc gdn attn` by
       default on M5; `hc gdn attn moe-renorm` since the MoE split).
+      - M2 Max with fp16 weights (MLX architecture `applegpu_g14s`): every group on by
+        default, all five, since 2026-12-13. The MP-M2 tests at `6b984dda` measured it
+        on the Quality pack in fp16 against Python's production overlay.
+        - Each group alone, and all five, gave Python's stock tokens in one-token, MTP3
+          and block 8.
+        - All five decoded 3.4–4.9% faster than none, about 1 ms per token. That put
+          Rust's one-token decode 2.4–5.3% ahead of Python's on every prompt.
+        - The join was not timed apart from the renorm on M2, so it stays in the set
+          that was measured.
+        - Other M1–M4 GPUs and dtypes keep the stock step until measured.
+        - The table keys on `mtplx_mlx::gpu_architecture`.
     - Unit tests: each group is bit-identical to its stock spelling on the Quality pack's
       shapes, at 1, 3, 4, 8 and 16 rows, in lanes, plain and row-stable.
     - Joins: a joined projection runs as one call at one row and under `RowStable`, which
