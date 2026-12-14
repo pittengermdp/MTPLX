@@ -783,6 +783,120 @@ own switch.
 8. **GQA-sharing decode SDPA for verify rows**: load each K/V block once for all query
    rows of its KV group. Estimated −1 ms per 8-row verify at the 2K budget on M5, and
    −2.5 ms on M2. Python has no such kernel; it changes the reduction order.
+
+   Built on `feat/rust-port-gqa-verify-sdpa`, off by default (2026-12-13):
+   - `MTPLX_QWEN4_GQA_VERIFY_SDPA=1` (`gqa_verify.rs`) serves the row-stable verify
+     attention that item 6's groups serve, at 2–16 rows with B=1, through three
+     `MetalKernel` sources copied from MLX 0.32.2's `sdpa_vector.h`. That is one launch
+     on MLX's one-pass path and two on its 2-pass path, with every query vector computed
+     with MLX's one-row arithmetic:
+     - the one-pass kernel per (head, row);
+     - the 2-pass first kernel per (KV head, block) for all GQA × rows vectors of the KV
+       head, so each K/V block is loaded once per KV group;
+     - MLX's `2pass_2` for every row.
+   - Each row takes the pass and block count MLX picks for it alone, and rows that
+     straddle a boundary go in runs. MLX's `_gqa` 2-pass variant (head dim 64/128, GQA 8,
+     8,192 keys, no mask) is not copied, and those calls stay on the groups.
+   - So the change is exact, not a new reduction order: each launch shape is proven
+     bit-identical to the one-row SDPA calls at first use, and a shape whose proof fails
+     or that MLX rejects stays on the groups.
+   - On MP-M2 the first kernel's widest threadgroup is over the pipeline's limit (640
+     threads at 2 vectors per simdgroup, 448 at 4). The proof steps down to groups of 16
+     or 8 simdgroups (a KV group in 2–4 threadgroups), which changes no bits.
+   - QSA's per-row masks pass through: a masked key is skipped as MLX skips it. QSA
+     stage 2's block tiers route ahead of the lane, unchanged.
+
+   Gate, MP-M5 and MP-M2 (GPU class `s` on both), Quality pack:
+   - unit tests: bit-identical to one-row calls at 2–16 rows, bf16 and fp16, on both
+     passes at every block count, with QSA masks and in every layout;
+   - for the record, `rms_rel` against MLX's multi-row SDPA (the call a non-row-stable
+     verify makes): 0 at 2–4 rows; at 5–16 rows, where MLX takes its composed fallback,
+     4.0–5.0e-3 in bf16 and 5.0–6.5e-4 in fp16;
+   - natural text: verify forwards of 2–16 rows over the README from 200, 1,000, 6,144 and
+     12,288 tokens. 940 of 940 rows were bit-identical on M5 (bf16) and on M2 (fp16):
+     KL 0, top-1 agreement 100%, next-token accuracy equal;
+   - `mtplx-rs parity` on M5, with `stock.env` and `gdn-recurrence.env` sourced: MTP3
+     (acceptance 60.3%) and block-8 (70.8%) with the lane were identical to Python's
+     references in all 6 ledger cases (4K to 22.5K included), and to the lane-off runs;
+   - `mtplx-rs concurrency` (MTP3, the lane on): 6 of 6 requests got their solo tokens.
+
+   Speed, MP-M5, 2026-12-13 21:46–21:56. Production was idle, with one test copy
+   (keepalive off, wired limit 1 byte, MLX limit 50 GB) and 1-minute load averages of
+   4–11.
+
+   SDPA microbench, ten layers chained as a forward runs them (each layer's output is the
+   next one's query), first quartile of 30 rounds, µs. Chained, bf16 and fp16 agree
+   within 5%.
+   "Masked" rows each have QSA-like masks (512 four-key blocks plus the open tail):
+
+   | rows, keys | lane | item 6's groups | lane − groups |
+   |---|---|---|---|
+   | 3, 1,021 (one-pass) | 816 | 675 | +0.14 ms |
+   | 5, 2,043 | 844 | 1,102 | −0.26 ms |
+   | 8, 2,040 | 1,248 | 1,459 | −0.21 ms |
+   | 16, 2,032 | 4,367 | 2,967 | +1.40 ms |
+   | 8, 8,184 | 3,143 | 3,546 | −0.40 ms |
+   | 8, 4,100, masked | 1,798 | 1,647 | +0.15 ms |
+   | 8, 8,184, masked | 2,446 | 2,144 | +0.30 ms |
+
+   Greedy verify forward (`verify_step_timing`). Each row count starts from a fresh
+   prefill, and the arms alternate. The table gives the median of 34 paired differences
+   (groups minus lane, ms; positive means the lane is faster), with how often the lane
+   was faster. A forward takes 19–36 ms:
+
+   | rows | 300 | 1,500 | 1,960 | 4,100 (QSA masks) | 8,100 (QSA masks) |
+   |---|---|---|---|---|---|
+   | 3 | +0.26 (24/34) | +0.30 (28/34) | +0.37 (32/34) | +0.17 (21/34) | +0.08 (20/34) |
+   | 5 | −0.21 (14/34) | −0.36 (11/34) | −0.11 (13/34) | −0.55 (5/34) | −0.22 (10/34) |
+   | 8 | +0.17 (22/34) | +0.23 (23/34) | +0.25 (26/34) | −0.14 (11/34) | −0.40 (7/34) |
+
+   `bench_port_fixes.py`, decode ms per token, medians of 3 interleaved rounds (ranges in
+   brackets). Every run's text was the same in all four variants. The long prompt decodes
+   past QSA's dense limit, so its verify rows carry masks:
+
+   | ms per token | short (61-token prompt, 256 tokens) | long (2,096-token prompt, 256 tokens) |
+   |---|---|---|
+   | MTP3, lane off | 11.77 (11.49–11.90) | 10.90 (10.71–10.94) |
+   | MTP3, lane on | 11.57 (11.53–11.65), −1.7% | 10.64 (10.59–10.74), −2.4% |
+   | Block-8, lane off | 10.67 (10.65–10.68) | 9.45 (9.42–9.46) |
+   | Block-8, lane on | 10.48 (10.48–10.53), −1.8% | 9.59 (9.50–9.82), +1.5% |
+
+   The estimate does not hold on M5. MLX's 2-pass kernel already runs a KV head's GQA
+   query heads in one threadgroup, so a K/V block was already loaded once per head group
+   for each row. The lane adds only sharing across rows, and fewer launches. Under QSA's
+   masks each row reads a different quarter of the keys, and the lane's 1,024-thread
+   groups lose to MLX's 256-thread ones. At 16 rows (four vectors per simdgroup) the lane
+   is slower even without masks.
+
+   MP-M2 (M2 Max, fp16 Quality pack, at `513fd180`, production paused; logs in
+   `m2-tests/pause2c/` of the shared notes):
+   - Natural text: 940 of 940 rows bit-identical, KL 0. The lane made 7,400 calls with
+     0 fallbacks and passed 31 proofs.
+   - Microbench, fp16, layers evaluated together, µs. Without masks the lane beats the
+     groups at 8 rows: 1,926 against 2,643 at 2,040 keys, and 5,507 against 6,526 at
+     8,184. With masks at 8,184 keys the groups win: 2,461 against 3,238 at 5 rows, and
+     3,753 against 4,382 at 8 rows.
+   - Verify forward, paired gain at 8 rows (a forward takes 56–66 ms): +0.95 ms at 300
+     keys, +0.84 at 1,500, +0.57 at 1,960, −0.20 at 4,100 and −0.60 at 8,100. At 3 rows
+     the gain is within ±0.2 past 300 keys, and at 5 rows −0.1 to −0.4.
+   - End to end, decode ms per token, lane off → on, medians of 3 rounds, tokens identical:
+
+     | | short | 2K | 8K | 22.5K |
+     |---|---|---|---|---|
+     | MTP3 | 21.16 → 20.99 | 20.62 → 20.77 | 21.17 → 21.31 | 22.79 → 23.01 |
+     | Block-8 | 20.38 → 20.28 | 22.21 → 22.25 | 23.28 → 23.46 | 25.08 → 25.73 |
+
+     That is no gain on M2, and block-8 at 22.5K is 2.6% slower.
+
+   The lane stays off by default. End to end on M5 it was faster only for MTP3 (about 2%,
+   in overlapping ranges) and for block-8 on the short prompt. It was slower for block-8
+   under QSA's masks, on both Macs, and showed no gain on M2. A lane limited to the shapes it wins (verify rows of 4 or fewer, or rows
+   without masks) needs its own end-to-end check before it could default on.
+
+   MLX 0.32.4 changes `sdpa_vector.h` (97 diff lines against 0.32.2). The `mlx-rs` pin
+   `553f4adc` still builds 0.32.2. A move to 0.32.4 needs the copied kernels resynced
+   against its `sdpa_vector.h` before their proofs can hold; until then a failing proof
+   leaves each shape on item 6's groups.
 9. **`mask="causal"` SDPA**, plus Python's pad16 rule for 5–15 verify rows on NAX. This is
    MLX's NAX attention kernel: prefill attention 1.5–2.6× faster on M5, rms_rel 4e-3.
    - Python's Qwen4 path also uses a mask array, so this changes both runtimes.
