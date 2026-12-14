@@ -157,6 +157,12 @@ stay the user's decisions. Neither has been done.
     `steel_attention.h` (148 lines);
   - 0.32.4 also changes `quantized.h`, `fp_quantized*.h` and `gemv_masked.h`, and adds
     gated-delta kernels.
+- Decision (the user, 2026-12-14): wait, and move both sides together. The port stays
+  pinned to MLX 0.32.2 (mlx-rs `553f4adc`), and no fork-main build enters
+  `feat/rust-dioxus-port` until then.
+  - 0.32.4 moves later, with production, in one combined move: once the native engine
+    uses the new allocator API and `mtplx_qsa_kernels` drops its `mlx==0.32.2` pin.
+  - The exact references are reset once, on both sides, as part of that move.
 
 ### Server: axum 0.8 + tokio
 
