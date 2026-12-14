@@ -3947,6 +3947,38 @@ owners per the lead's rules):
 | 11 | Per-launch encode | `dispatch_*` and barriers, about 5.2 ms per step for about 2,400 launches | Fewer launches (item 10's fusions); the replay engine (item 13) only if the GPU still idles over 10% | — | — |
 | — | Not worth it | The observe closure's `format!` (under 0.13 ms per step); SSE and JSON (threads parked); n-gram `gather` (0.04 ms) and `advise` (0.05 ms) per step | — | — | — |
 
+**The M2 target (MP-M2, M2 Max, ranked 2026-12-13 at the lead's ask).**
+
+The source is the MP-M2 tests' pause 2c: 6b984dda, the Quality pack in fp16, against
+Python's production overlay, 3 rounds (`m2-tests/pause2c/speed-table.txt` in the shared
+notes). On M2, one-token decode is level with Python (−1.7% to +1.4%), and speculation is
+what falls behind.
+
+| Rank | Hot spot | Evidence (pause 2c) | First step |
+|---|---|---|---|
+| M2-1 | The multi-row verify round | Short prompt: MTP3 46.9 against Python's 65.7 tok/s, block 4 52.4 against 79.3. An MTP3 round is about 49 ms against about 35 for Python, assuming the equal acceptance pause 2c reports (Rust 0.429; 21.31 and 15.23 ms per token, times 2.29 tokens a round). The verify step alone (`verify_step_timing`, 300-token context) is 36.5 ms at 3 rows, 43.9 at 5 and 56.4 at 8, against 24 ms for a one-token step; 40.6, 51.1 and 66.0 at 8,100. | A traced verify step on MP-M2, port against Python at 4 rows (MTP3) and 8 (block 8): GPU busy against idle per round, command buffers per round. That decides between host and GPU. |
+| M2-2 | First-token time | 6–17% slower than Python at 2K–22.5K warm (2.05 against 1.76 s at 2K, 7.93 against 7.22 at 8K, 24.7 against 23.1 at 22.5K); the first cold 2K send is 2.90 against 1.77 s | Prefill trace in the same pause |
+| M2-3 | One-token decode | Level; every exact glue group gives 3.4–4.9% with identical tokens (`e7c99f92` turns them on for M2 Max fp16) | Profile on a build with `e7c99f92` |
+
+M2-1's candidates, in the order the trace can rule them out:
+- **The host's turn per round.** Python records an MTP round into one command buffer
+  (`mtplx/qwen4_round_program.py`), and M2's CPU makes encode weigh more than on M5. If
+  idle time is a large share of the round, this is the cause.
+- **Weight reads that scale with rows.** Greedy verify runs Python's row-stable `qmv` and
+  `qproduct` kernels (one-row numerics for every row) and one unsorted `gather_qmm` over
+  the union of the rows' experts, on a GPU with no tensor units. Item 11's forced
+  pad-to-16 never wins on M2. If GPU busy grows with rows, timing the row-stable switches
+  off (`MTPLX_ROW_STABLE_QPRODUCT=0`, then `MTPLX_ROW_STABLE_GREEDY_VERIFY=0`) prices
+  them. Turning them off changes rounding against AR, so it could only be an M2 lane
+  behind the natural-text gate.
+- **Attention.** Item 8's GQA-sharing SDPA lane moved the M2 verify step by 1 ms or less
+  (paired gains of −0.6 to +0.95 ms at 3–8 rows, `m2-tests/pause2c/item8-c-verify-step.log`).
+  So the choice of attention kernel is not the gap, though attention's own share is
+  unmeasured.
+
+The traces need an MP-M2 production pause, which needs the user's own yes. The MP-M2
+test session holds that and runs the pauses, so phase 8 sends it the commands.
+
 **The study's §5 list, re-scored.**
 - Rows 2 and 3 are in: helpers compiled once, one `async_eval` per step. Row 3's "next step
   started before streaming" is only half there: the next step's build waits for the token
