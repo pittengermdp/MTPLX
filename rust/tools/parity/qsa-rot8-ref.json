@@ -1,0 +1,572 @@
+{
+ "kernels": {
+  "mtplx_smode_qsa_mirror_quant_rot8": {
+   "ensure_row_contiguous": true,
+   "header_sha256": "727df71447d257bd6bbbb800e52ea26e00af87823e2053423096920231c4f9c0",
+   "input_names": [
+    "pooled_f32",
+    "pooled_u16",
+    "meta_u32"
+   ],
+   "output_names": [
+    "k_rot_i8",
+    "k_scales_f16"
+   ],
+   "source_sha256": "34cfdd6b4b0670b6667ab3c4b510daa979c3699b1dcf867bb7b7d5c43214a895"
+  },
+  "mtplx_smode_qsa_score_rot8_d128_h4_h4": {
+   "ensure_row_contiguous": true,
+   "header_sha256": "efe4550d9fff7c381e6b167c09ecf28b69eb28c9fbacb3d9499c4d1abf36109c",
+   "input_names": [
+    "q_f32",
+    "q_u16",
+    "k_rot_i8",
+    "k_scales_f16",
+    "causal_max_block",
+    "meta_u32"
+   ],
+   "output_names": [
+    "scores"
+   ],
+   "source_sha256": "37834a5ea7db7fa7bda02f4a263cc2e5391b704964c144c13be329cb34209202"
+  },
+  "mtplx_smode_qsa_score_rot8_d128_h4_i8x4": {
+   "ensure_row_contiguous": true,
+   "header_sha256": "efe4550d9fff7c381e6b167c09ecf28b69eb28c9fbacb3d9499c4d1abf36109c",
+   "input_names": [
+    "q_f32",
+    "q_u16",
+    "k_rot_i8",
+    "k_scales_f16",
+    "causal_max_block",
+    "meta_u32"
+   ],
+   "output_names": [
+    "scores"
+   ],
+   "source_sha256": "37834a5ea7db7fa7bda02f4a263cc2e5391b704964c144c13be329cb34209202"
+  },
+  "mtplx_smode_qsa_score_rot8_d256_h16_h4": {
+   "ensure_row_contiguous": true,
+   "header_sha256": "efe4550d9fff7c381e6b167c09ecf28b69eb28c9fbacb3d9499c4d1abf36109c",
+   "input_names": [
+    "q_f32",
+    "q_u16",
+    "k_rot_i8",
+    "k_scales_f16",
+    "causal_max_block",
+    "meta_u32"
+   ],
+   "output_names": [
+    "scores"
+   ],
+   "source_sha256": "37834a5ea7db7fa7bda02f4a263cc2e5391b704964c144c13be329cb34209202"
+  },
+  "mtplx_smode_qsa_score_rot8_d256_h16_i8x4": {
+   "ensure_row_contiguous": true,
+   "header_sha256": "efe4550d9fff7c381e6b167c09ecf28b69eb28c9fbacb3d9499c4d1abf36109c",
+   "input_names": [
+    "q_f32",
+    "q_u16",
+    "k_rot_i8",
+    "k_scales_f16",
+    "causal_max_block",
+    "meta_u32"
+   ],
+   "output_names": [
+    "scores"
+   ],
+   "source_sha256": "37834a5ea7db7fa7bda02f4a263cc2e5391b704964c144c13be329cb34209202"
+  }
+ },
+ "mirror_cases": [
+  {
+   "blocks": 1500,
+   "dim": 128,
+   "dtype": "bfloat16",
+   "grid": [
+    48000,
+    1,
+    1
+   ],
+   "inputs": {
+    "pooled": "35e1b6077187930dc4dd8c9fa293aede3989b8f25946dbae3b59066117356b18"
+   },
+   "nan_block": null,
+   "outputs": {
+    "k_rot_i8": "56a6849ba381496fa62896e2480f34d88407455da9cee46b7a9b97b82dd1b341",
+    "k_scales_f16": "8d9e7fcb9c159128c95244cf71768c9a32129102fdf8547c526b87075baaee7b"
+   },
+   "threadgroup": [
+    32,
+    1,
+    1
+   ]
+  },
+  {
+   "blocks": 777,
+   "dim": 256,
+   "dtype": "bfloat16",
+   "grid": [
+    24864,
+    1,
+    1
+   ],
+   "inputs": {
+    "pooled": "b5d783fd0b2a691f516420df8e17842264d66d4764a9551dd3070c61d8e4c328"
+   },
+   "nan_block": null,
+   "outputs": {
+    "k_rot_i8": "f1257db0bd40765c47c86ac6a026f6f1684ba9df4681e23800766482ebe3a535",
+    "k_scales_f16": "83644a094b9df39f72d26301af582b0550ae799495dd6259683fa0a36575267e"
+   },
+   "threadgroup": [
+    32,
+    1,
+    1
+   ]
+  },
+  {
+   "blocks": 600,
+   "dim": 128,
+   "dtype": "float32",
+   "grid": [
+    19200,
+    1,
+    1
+   ],
+   "inputs": {
+    "pooled": "a483febe70eea95cb0e8573215a9b24bc5ada9d10d96efeeab9b7c6b1ea504d0"
+   },
+   "nan_block": null,
+   "outputs": {
+    "k_rot_i8": "61ba5c6f41b12bd61ed4d368746660878bf073d8c1f338bd1e92bf49185c15c1",
+    "k_scales_f16": "5e815a5310b0a25efc79a5817c4a234962fbf724029f0855f3e350020a3b1999"
+   },
+   "threadgroup": [
+    32,
+    1,
+    1
+   ]
+  },
+  {
+   "blocks": 640,
+   "dim": 128,
+   "dtype": "bfloat16",
+   "grid": [
+    20480,
+    1,
+    1
+   ],
+   "inputs": {
+    "pooled": "3ff6f6d1670bec4ea5a0257c6a87f4b15a2dd1cfab408a9fb789da9d19d46c9d"
+   },
+   "nan_block": 7,
+   "outputs": {
+    "k_rot_i8": "be6c5fcd833e0df429dc3c4ab73b6e4b4bf272cea2b940984998dab743ccb79e",
+    "k_scales_f16": "fd0afd7b2e305ff55cb3f3082225d779c88dbdc4e17933bfb1ab66c1a36139f8"
+   },
+   "threadgroup": [
+    32,
+    1,
+    1
+   ]
+  },
+  {
+   "blocks": 40000,
+   "dim": 128,
+   "dtype": "bfloat16",
+   "grid": [
+    1048576,
+    2,
+    1
+   ],
+   "inputs": {
+    "pooled": "026e506c1d4762d00bc6fb18205ba25cd3582e056ca71681dcf64f4e93d29367"
+   },
+   "nan_block": null,
+   "outputs": {
+    "k_rot_i8": "c8474f0a7df2adee3af32a3bda8cdae1b982b27c50818e6db86620489c269e0c",
+    "k_scales_f16": "d34c87fc7e0d8240f0eae666d477e31a05f89bf0d423485288be1d4a3b2c4b3e"
+   },
+   "threadgroup": [
+    32,
+    1,
+    1
+   ]
+  }
+ ],
+ "mlx": "0.32.2",
+ "receipt_cases": [
+  {
+   "blocks": 5644,
+   "dim": 128,
+   "heads": 4,
+   "inputs": {
+    "pooled": "e1fbc63bef2379cb743e33480e04fa347aca65ed1f87101353071aaef0c1039e",
+    "q": "bac5122ac6185efd438e4dd938235e548aa94faa176dfec266da8bf7dc444530"
+   },
+   "receipt": {
+    "attention_kl_nats": 4.2670064890845555e-05,
+    "fp32_mirror_bytes": 2889728,
+    "head_dim": 128,
+    "memory_reduction_ratio": 3.764705882352941,
+    "num_heads": 4,
+    "num_pooled_blocks": 5644,
+    "rot8_mirror_bytes": 767584,
+    "score_max_abs_err": 0.036867499351501465,
+    "topk": 512,
+    "topk_jaccard_mean": 0.9912583215546986,
+    "topk_recall_mean": 0.99560546875
+   },
+   "reference_scores": "16f0b4c1c226ad7abe5da68f5630fa3e31af3f29631d2efd914fe2e581243b26",
+   "rows": 4
+  },
+  {
+   "blocks": 2056,
+   "dim": 128,
+   "heads": 4,
+   "inputs": {
+    "pooled": "3d0580315b18bb4e3f03f7e1eb920c2cd314145eb3c29eee5b392fe2f97659ff",
+    "q": "e21dbbb6617b3201c3e47a1636664b3a7a3bad35174571cb4fc7bc7af17e37a3"
+   },
+   "receipt": {
+    "attention_kl_nats": 4.4002636415601665e-05,
+    "fp32_mirror_bytes": 1052672,
+    "head_dim": 128,
+    "memory_reduction_ratio": 3.764705882352941,
+    "num_heads": 4,
+    "num_pooled_blocks": 2056,
+    "rot8_mirror_bytes": 279616,
+    "score_max_abs_err": 0.05003643035888672,
+    "topk": 512,
+    "topk_jaccard_mean": 0.9936798650448543,
+    "topk_recall_mean": 0.996826171875
+   },
+   "reference_scores": "25ad5184933c13bbf3764852a4a76d7081279112a22f87b905c28d24caa29e64",
+   "rows": 16
+  }
+ ],
+ "score_cases": [
+  {
+   "dim": 128,
+   "grid": [
+    5760,
+    1,
+    1
+   ],
+   "heads": 4,
+   "inputs": {
+    "pooled": "193a570a63aa2756dc607ed1abab298ce446f329a00c51a1589fcc652a48ccf8",
+    "q": "22878faee11d896461cadc7eced580b4a4d5561a1c6f60e74e6575e373e6eb79"
+   },
+   "int8_dot": 1,
+   "logical": 5644,
+   "outputs": {
+    "causal_max_block": "86b3bdc8b1d7a6cbd171a1d96b91e90ffc4b5ffd0b4cc8206fe8cb8e3880e2eb",
+    "scores": "25d999eaf28504f48b4656a99fc24ad57af9257a05d35525ea673bc84e93aae2"
+   },
+   "pos_start": 22576,
+   "rows": 1,
+   "template": [
+    [
+     "HEAD_DIM",
+     128
+    ],
+    [
+     "MAX_H_CHUNK",
+     4
+    ],
+    [
+     "INT8_DOT",
+     1
+    ]
+   ],
+   "threadgroup": [
+    128,
+    1,
+    1
+   ]
+  },
+  {
+   "dim": 128,
+   "grid": [
+    5760,
+    1,
+    1
+   ],
+   "heads": 4,
+   "inputs": {
+    "pooled": "193a570a63aa2756dc607ed1abab298ce446f329a00c51a1589fcc652a48ccf8",
+    "q": "22878faee11d896461cadc7eced580b4a4d5561a1c6f60e74e6575e373e6eb79"
+   },
+   "int8_dot": 0,
+   "logical": 5644,
+   "outputs": {
+    "causal_max_block": "86b3bdc8b1d7a6cbd171a1d96b91e90ffc4b5ffd0b4cc8206fe8cb8e3880e2eb",
+    "scores": "513db3df1755af32e2570417f3850af51e77c2a0bc7431cbc1b945d1cb1682b8"
+   },
+   "pos_start": 22576,
+   "rows": 1,
+   "template": [
+    [
+     "HEAD_DIM",
+     128
+    ],
+    [
+     "MAX_H_CHUNK",
+     4
+    ],
+    [
+     "INT8_DOT",
+     0
+    ]
+   ],
+   "threadgroup": [
+    128,
+    1,
+    1
+   ]
+  },
+  {
+   "dim": 128,
+   "grid": [
+    2176,
+    4,
+    1
+   ],
+   "heads": 4,
+   "inputs": {
+    "pooled": "6a35110edb1a872b91bc9cb81201a0ea8a898d51ec5c33b4e8115ebd88ebb13b",
+    "q": "63084c055905158e4a41044420c8a8f6f18fcc2a0d9d8291979015c5b6a808cb"
+   },
+   "int8_dot": 1,
+   "logical": 2056,
+   "outputs": {
+    "causal_max_block": "66417afef6ae4963d5b3c6b566cbb93dd7830afe579c25c3834918a4e0a7759a",
+    "scores": "447c1478eeb3af4fe03d889bf99f1cee6e2042e1919ce893139ccc79ae49fbd6"
+   },
+   "pos_start": 8220,
+   "rows": 4,
+   "template": [
+    [
+     "HEAD_DIM",
+     128
+    ],
+    [
+     "MAX_H_CHUNK",
+     4
+    ],
+    [
+     "INT8_DOT",
+     1
+    ]
+   ],
+   "threadgroup": [
+    128,
+    1,
+    1
+   ]
+  },
+  {
+   "dim": 128,
+   "grid": [
+    2176,
+    8,
+    1
+   ],
+   "heads": 4,
+   "inputs": {
+    "pooled": "6a35110edb1a872b91bc9cb81201a0ea8a898d51ec5c33b4e8115ebd88ebb13b",
+    "q": "896ab7b90c177c36541afd26a0a0d118dc5ab5f9a898ce3f50fb596de8d71261"
+   },
+   "int8_dot": 0,
+   "logical": 2056,
+   "outputs": {
+    "causal_max_block": "6627647e71bd02a07a4775b6693770ed887b37e6c9d0b6ab7bd44412de092b09",
+    "scores": "104036a24ecaacb3a9b9dbff39dc1eb8e294a94c1e6c361d323f76b0df7ee964"
+   },
+   "pos_start": 8216,
+   "rows": 8,
+   "template": [
+    [
+     "HEAD_DIM",
+     128
+    ],
+    [
+     "MAX_H_CHUNK",
+     4
+    ],
+    [
+     "INT8_DOT",
+     0
+    ]
+   ],
+   "threadgroup": [
+    128,
+    1,
+    1
+   ]
+  },
+  {
+   "dim": 128,
+   "grid": [
+    640,
+    33,
+    1
+   ],
+   "heads": 4,
+   "inputs": {
+    "pooled": "8b27c2086ec631e719102b9783bf86b90f6df85915769a4bc36f5703b8b7de26",
+    "q": "079e293820d6cd31ecf5458c848919047bbb29a0fa92997e2a10c2c16d4d1392"
+   },
+   "int8_dot": 1,
+   "logical": 533,
+   "outputs": {
+    "causal_max_block": "c32ebc6ee6ca6f3494852ade5f75edca3817ed4b19be5a86e2439dad3d222c53",
+    "scores": "88a1f59e9d8d8bb902ae1aa986e57c0ec703d6073293dbf13c4e71ca838a1eac"
+   },
+   "pos_start": 2100,
+   "rows": 33,
+   "template": [
+    [
+     "HEAD_DIM",
+     128
+    ],
+    [
+     "MAX_H_CHUNK",
+     4
+    ],
+    [
+     "INT8_DOT",
+     1
+    ]
+   ],
+   "threadgroup": [
+    128,
+    1,
+    1
+   ]
+  },
+  {
+   "dim": 128,
+   "grid": [
+    1152,
+    3,
+    1
+   ],
+   "heads": 4,
+   "inputs": {
+    "pooled": "3fa98b47f1e83e6cd57d6de238c1aeec5ab9a9a0d3253b9a84bb4455a44b41bf",
+    "q": "57ff0f828033ff3e9394d501a9f09de11c90b122f4abe0ec43bdfdaf9fc722ad"
+   },
+   "int8_dot": 1,
+   "logical": 1026,
+   "outputs": {
+    "causal_max_block": "3d8121e812dc37d2474f793aca8bd0a43de3106cbb14222dbf6b1b5afb445b9c",
+    "scores": "6baa998c9530cfcc592225ce0a77421a2bd453fdb8f887133d4442b7dc46c43c"
+   },
+   "pos_start": 4100,
+   "rows": 3,
+   "template": [
+    [
+     "HEAD_DIM",
+     128
+    ],
+    [
+     "MAX_H_CHUNK",
+     4
+    ],
+    [
+     "INT8_DOT",
+     1
+    ]
+   ],
+   "threadgroup": [
+    128,
+    1,
+    1
+   ]
+  },
+  {
+   "dim": 256,
+   "grid": [
+    768,
+    2,
+    1
+   ],
+   "heads": 16,
+   "inputs": {
+    "pooled": "a2a7dd1cc99c3a396bde275b8f731c2cdbd98e3844aac2c58b7255365f1d9a9a",
+    "q": "8872bc7de6ef950389a0fe73550a2c91191fda2d2430e0cf47ca24beaa670e10"
+   },
+   "int8_dot": 0,
+   "logical": 750,
+   "outputs": {
+    "causal_max_block": "445706ae449eb5fdd26a1bd28ac29aaf288d3915c4d5f682c32dafb340d96ca8",
+    "scores": "463f8cf5c1a387b6126d3ce541f7c2661809beade28ff012a7bb21b8bcf5a16c"
+   },
+   "pos_start": 3000,
+   "rows": 2,
+   "template": [
+    [
+     "HEAD_DIM",
+     256
+    ],
+    [
+     "MAX_H_CHUNK",
+     16
+    ],
+    [
+     "INT8_DOT",
+     0
+    ]
+   ],
+   "threadgroup": [
+    128,
+    1,
+    1
+   ]
+  },
+  {
+   "dim": 256,
+   "grid": [
+    768,
+    2,
+    1
+   ],
+   "heads": 16,
+   "inputs": {
+    "pooled": "a2a7dd1cc99c3a396bde275b8f731c2cdbd98e3844aac2c58b7255365f1d9a9a",
+    "q": "8872bc7de6ef950389a0fe73550a2c91191fda2d2430e0cf47ca24beaa670e10"
+   },
+   "int8_dot": 1,
+   "logical": 750,
+   "outputs": {
+    "causal_max_block": "445706ae449eb5fdd26a1bd28ac29aaf288d3915c4d5f682c32dafb340d96ca8",
+    "scores": "2b93ba041259677660d5d6b6302545950b5f997257a9852fbaf8bce09e7d921d"
+   },
+   "pos_start": 3000,
+   "rows": 2,
+   "template": [
+    [
+     "HEAD_DIM",
+     256
+    ],
+    [
+     "MAX_H_CHUNK",
+     16
+    ],
+    [
+     "INT8_DOT",
+     1
+    ]
+   ],
+   "threadgroup": [
+    128,
+    1,
+    1
+   ]
+  }
+ ]
+}

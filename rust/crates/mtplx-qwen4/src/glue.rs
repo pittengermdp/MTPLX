@@ -414,13 +414,30 @@ impl<P: Joinable> Projections<P> {
     ///
     /// Fails when MLX rejects the shapes.
     pub(crate) fn forward(&self, x: &Array) -> Result<Vec<Array>> {
+        self.forward_with(x, |_, part| part.project(x))
+    }
+
+    /// [`Projections::forward`] with `project(index, part)` in place of a
+    /// part's own call wherever the parts run apart; a call of one-row calls
+    /// still runs the joined projection once.
+    ///
+    /// # Errors
+    ///
+    /// Fails when MLX rejects the shapes or `project` fails.
+    pub(crate) fn forward_with(
+        &self,
+        x: &Array,
+        mut project: impl FnMut(usize, &P) -> Result<Array>,
+    ) -> Result<Vec<Array>> {
         match self {
             Self::Joined { joined, splits, .. } if one_row_calls(x) => {
                 Ok(split_at_indices(&joined.project(x)?, splits, -1)?)
             }
-            Self::Joined { parts, .. } | Self::Separate(parts) => {
-                parts.iter().map(|part| part.project(x)).collect()
-            }
+            Self::Joined { parts, .. } | Self::Separate(parts) => parts
+                .iter()
+                .enumerate()
+                .map(|(index, part)| project(index, part))
+                .collect(),
         }
     }
 

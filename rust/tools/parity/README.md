@@ -606,3 +606,90 @@ layer by layer on less memory, slice the pack and run the same steps on the slic
 ```bash
 python rust/tools/parity/slice_pack.py --pack "$P" --layers 4 --out "$O/pack-l4"
 ```
+
+## S-Mode prefill W4A8 (lossy, off by default)
+
+`crates/mtplx-qwen4/src/prefill_w4a8.rs` ports Python's dense prefill W8A8/W4A8
+lane (`mtplx/smode/prefill_w4a8.py`, served by `prefill_w4a8_scope` in
+`mtplx/generation.py`): each row's activations quantized to INT8, an int8 GEMM
+against the pack's own 8-bit codes, and a split-K reduction where the tiles
+alone do not fill the GPU. The three Metal kernels are Python's source byte for
+byte (`src/prefill_w4a8/`). It serves `linear_attn.in_proj_qkv`, `in_proj_z`
+and `out_proj` and `self_attn.o_proj`, on prefill chunks only, from 16 rows to
+511 (Python's dequantize-and-GEMM lane takes 512 and up on an M5). It is on only
+for `MTPLX_SMODE_PREFILL_W4A8_FORCE_NAX=1` on a tensor-unit GPU, for prompts of
+at least `MTPLX_SMODE_PREFILL_W4A8_MIN_PROMPT_LEN` tokens (default 2,048);
+`MTPLX_QWEN4_PREFILL_DQ_GEMM=0` lifts the 512-row ceiling, as it does in Python.
+
+`prefill_w4a8_ref.py` records Python's lane on seeded inputs (an M5, no model)
+into `prefill-w4a8-ref.json`: the kernels' source and header digests, each
+case's launches and the digest of every stage (the served shapes at 16, 22,
+100, 511 and 2,048 rows, 4-bit packs at groups 64 and 32, float16 and float32
+inputs, and NaN and zero rows through both epilogues), and Python's split-K
+choice over 1,456 shapes. The tests require those bits, measure the lane
+against stock `quantized_matmul` (both against a float32 oracle on the CPU),
+and check that with the lane off every projection is the stock call's bits:
+
+```bash
+PYTHONPATH=$PWD "$PY" rust/tools/parity/prefill_w4a8_ref.py
+(cd rust && cargo test -p mtplx-qwen4 prefill_w4a8 -- --nocapture)
+(cd rust && cargo test --release -p mtplx-qwen4 w4a8_timing -- --ignored --nocapture)
+```
+
+Measured on the M5 Max: the lane is within about 0.85% rms of the float32
+oracle where the stock call is within 0.17 to 0.30%; through a GDN block that
+is 3.0% rms of the stock block's output, and 1.35% through an attention layer.
+It is also about ten times slower than the stock call at every served shape,
+100 to 2,048 rows, and Python's own lane, timed the same way, is as slow. The
+model-level KL gate has not been run.
+||||||| 22d4ff52
+
+## S-Mode's 8-bit hyper-connection verify read
+
+`MTPLX_QWEN4_HC_VERIFY_Q8=1` (also `true`, `yes`, `on`; anything else is off)
+gives every trunk hyper-connection and the final mixer an 8-bit pack at load
+(`mtplx_qwen4::hc_q8`, Python's `mtplx/kernels/hc_verify_read_q8.py`), and
+verify forwards of 2 to 16 rows read through it, the attention block's write
+folded into the expert read. The MTP head, one-token and batched one-token
+decode, and prefill keep the bf16 read. The lane is lossy, so it gives up
+`RowStable`'s verify-row-equals-decode-row bits; the gate for a model run is
+a KL and greedy check, not identity. Without a model, the kernels are held to
+Python's: `hc_verify_q8_ref.py` records the pack and every route's launches
+and outputs on seeded Qwen4-35B-A3B-shaped weights (rows 2 to 16, read and
+final mix, with and without the pending write, and rows 7 to 16 again on the
+portable kernels a GPU without tensor units takes), and `cargo test -p
+mtplx-qwen4 hc_q8` checks the Rust pack, kernel sources, grids and every
+output bit for bit. `hyper::tests` check the switch-off identity, that the
+lane writes the stock write's bits, and the lane's error against a float32
+read on the CPU beside the bf16 read's (`--nocapture` prints the table).
+
+```bash
+PYTHONPATH=. "<runtime-venv>/bin/python" rust/tools/parity/hc_verify_q8_ref.py
+cargo test -p mtplx-qwen4 hc_q8
+cargo test -p mtplx-qwen4 the_lane_read_is_close -- --nocapture
+cargo test --release -p mtplx-qwen4 hc_q8_read_timing -- --ignored --nocapture
+```
+
+## S-Mode's INT8 KV cache (`MTPLX_QSA_KV_INT8`)
+
+`qsa_kv_int8_ref.py` records Python's symmetric INT8 KV lane
+(`mtplx/kernels/kv_int8_nax_attend.py`) on seeded inputs into
+`qsa-kv-int8-ref.json`: the 16 kernels Python builds (names, inputs, outputs,
+row-contiguity, source and header hashes), the split tables, and every launch
+(grid, threadgroup, output shapes, `params` words) and output digest of the
+quantizer, the dense reader (one split and split with the combine, 1 to 16
+rows, with and without the fused gate) and the token reader over
+`_select_eager`'s rows-gather lists. With `--write-sources` it also writes the
+14 source pieces the port vendors in `crates/mtplx-qwen4/src/kv_int8/`.
+
+```bash
+PYTHONPATH=$PWD "$HOME/Library/Application Support/MTPLX/runtime-venv/bin/python" \
+    rust/tools/parity/qsa_kv_int8_ref.py --write-sources rust/crates/mtplx-qwen4/src/kv_int8
+cd rust && cargo test -p mtplx-qwen4 kv_int8
+cargo test --release -p mtplx-qwen4 kv_int8_timing -- --ignored --nocapture
+```
+
+The port passes offsets as integers, as Python's eager calls do. The recorder's
+`dynamic_checks` also run Python's serving form (offsets as arrays): it gives
+the same bits for token calls, but splits a dense call by the cache's capacity.
+The port's results equal the integer form.

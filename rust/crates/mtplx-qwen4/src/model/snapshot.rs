@@ -26,6 +26,7 @@ use mtplx_mlx::mlx_rs::ops::zeros_dtype;
 use super::{Cache, LayerCache, Model};
 use crate::attention::{KV_STEP, KvCache};
 use crate::gdn::GdnCache;
+use crate::kv_int8::Mirror;
 use crate::mtp::MtpCache;
 use crate::ple::PleCache;
 use crate::qsa::QsaCache;
@@ -281,6 +282,7 @@ impl PositionalLayer {
                 self.qsa_pooled.clone(),
                 self.qsa_pooled_len,
             ),
+            int8: Mirror::new(),
         }
     }
 
@@ -312,6 +314,7 @@ impl PositionalLayer {
             values: Some(rebuilt(values)?),
             offset: position,
             qsa,
+            int8: Mirror::new(),
         })
     }
 }

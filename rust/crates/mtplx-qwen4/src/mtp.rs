@@ -164,6 +164,7 @@ impl MtpHead {
                 "layers.0.attn_hyper_connection",
                 true,
                 hyper,
+                false,
             )?,
             mixer: Mixer::Full(Attention::load(
                 &mut weights,
@@ -175,6 +176,7 @@ impl MtpHead {
                 "layers.0.mlp_hyper_connection",
                 true,
                 hyper,
+                false,
             )?,
             moe: SparseMoe::load(
                 &mut weights,
@@ -189,7 +191,13 @@ impl MtpHead {
             fc_embedding: weights.dense("fc_embedding")?,
             fc_hidden: weights.dense("fc_hidden")?,
             layer,
-            mixer: GatedResidual::load(&mut weights, "hyper_connection_mixer", false, hyper)?,
+            mixer: GatedResidual::load(
+                &mut weights,
+                "hyper_connection_mixer",
+                false,
+                hyper,
+                false,
+            )?,
             hc_count: text.hc_count,
             eps: mtplx_mlx::narrow(text.rms_norm_eps),
         };

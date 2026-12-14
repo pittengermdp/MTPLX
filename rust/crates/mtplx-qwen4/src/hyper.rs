@@ -11,9 +11,10 @@ use mtplx_mlx::mlx_rs::transforms::eval;
 use mtplx_mlx::mlx_rs::{Array, Dtype};
 use mtplx_mlx::{DenseLinear, scalar_like, silu};
 
-use crate::Result;
 use crate::glue::{Projections, hc_write};
+use crate::hc_q8::{self, Pending};
 use crate::weights::Weights;
+use crate::{Error, Result};
 
 /// `GroupedRMSNorm`: RMS norm over each `group` features, then a full-width weight.
 #[derive(Debug, Clone)]
@@ -54,23 +55,39 @@ pub struct GatedResidual {
     hc_count: i32,
     hc_scale: f64,
     hidden: i32,
+    /// S-Mode's 8-bit verify read ([`crate::hc_q8`]): the pack, built at load
+    /// when asked for and the module's sizes and dtype allow it.
+    q8: Option<hc_q8::Pack>,
+}
+
+/// How a [`Read`]'s inject weights are spelled.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Gate {
+    /// `2 * sigmoid(..)`: the stock read's, and the 8-bit verify read's.
+    Doubled,
+    /// The sigmoid alone: the glue's read, whose write doubles it.
+    Sigmoid,
 }
 
 /// What a read with a block-inject head returns.
+#[derive(Clone)]
 pub struct Read {
     /// The mixed block input `[.., hidden]`.
     pub mixed: Array,
     /// The streams the read was taken from `[.., hc * hidden]`.
     pub streams: Array,
     /// Per-stream write weights `[.., hc]`: `2 * sigmoid(..)` on the stock
-    /// path; the sigmoid alone under the glue, whose write doubles it.
+    /// path and from the 8-bit verify read; the sigmoid alone under the
+    /// glue, whose write doubles it.
     pub inject: Array,
+    gate: Gate,
 }
 
 impl GatedResidual {
     /// Take the weights of the `GatedResidual` at `module` (with its
     /// block-inject head when `with_inject`), laid out for the exact glue
-    /// when `glue` is set ([`GatedResidual::new`]).
+    /// when `glue` is set and with the 8-bit verify pack when `q8` is
+    /// ([`GatedResidual::new`]).
     ///
     /// # Errors
     ///
@@ -80,6 +97,7 @@ impl GatedResidual {
         module: &str,
         with_inject: bool,
         glue: bool,
+        q8: bool,
     ) -> Result<Self> {
         let text = &weights.config().text;
         let (hc_count, hidden, eps) = (text.hc_count, text.hidden_size, text.rms_norm_eps);
@@ -95,13 +113,15 @@ impl GatedResidual {
         } else {
             None
         };
-        Self::new(norm, down, inject, up, hc_count, glue)
+        Self::new(norm, down, inject, up, hc_count, glue, q8)
     }
 
     /// A `GatedResidual` of `hc_count` streams of `norm.group` features. With
     /// `glue`, four streams and bf16 or f32 weights (where scaling by 1/4 is
     /// exact), its weights are laid out for the fused read: the down and
-    /// inject weights joined, the norm weight times 1/4.
+    /// inject weights joined, the norm weight times 1/4. With `q8`, and
+    /// sizes and a dtype the 8-bit verify read serves, its pack is built from
+    /// the same weights, which stay ([`crate::hc_q8::Pack::quantize`]).
     ///
     /// # Errors
     ///
@@ -114,11 +134,27 @@ impl GatedResidual {
         up: DenseLinear,
         hc_count: i32,
         glue: bool,
+        q8: bool,
     ) -> Result<Self> {
         let hc_scale = i16::try_from(hc_count)
             .map(f64::from)
             .map_err(|_| crate::Error::Config(format!("hc_count {hc_count} out of range")))?;
         let with_inject = inject.is_some();
+        let geometry = hc_q8::Geometry {
+            hc: hc_count,
+            hidden: norm.group,
+            lowrank: down.weight.shape()[0],
+        };
+        let q8 = if q8 && hc_q8::Pack::admits(geometry, down.weight.dtype()) {
+            Some(hc_q8::Pack::quantize(
+                &down.weight,
+                inject.as_ref().map(|inject| &inject.weight),
+                &up.weight,
+                hc_count,
+            )?)
+        } else {
+            None
+        };
         let heads: Vec<DenseLinear> = std::iter::once(down).chain(inject).collect();
         let exact_quarter = |a: &Array| matches!(a.dtype(), Dtype::Bfloat16 | Dtype::Float32);
         let fold = glue
@@ -142,6 +178,7 @@ impl GatedResidual {
             hc_count,
             hc_scale,
             hidden,
+            q8,
         })
     }
 
@@ -214,6 +251,7 @@ impl GatedResidual {
                 mixed,
                 streams,
                 inject,
+                gate: Gate::Sigmoid,
             });
         }
         let normed = self.norm.forward(&streams)?;
@@ -227,6 +265,7 @@ impl GatedResidual {
             mixed,
             streams,
             inject,
+            gate: Gate::Doubled,
         })
     }
 
@@ -244,16 +283,139 @@ impl GatedResidual {
         self.mix(&normed, &down)
     }
 
+    /// Whether this module has an 8-bit verify pack: it was asked for at
+    /// load, and the module's sizes and dtype allow it.
+    #[must_use]
+    pub const fn has_verify_pack(&self) -> bool {
+        self.q8.is_some()
+    }
+
+    /// The pack, when it serves a read of the streams `x` (`[.., hc *
+    /// hidden]`): rows and dtype the kernels take.
+    fn verify_pack(&self, x: &Array) -> Option<&hc_q8::Pack> {
+        let rows: i32 = x.shape()[..x.ndim().saturating_sub(1)].iter().product();
+        let pack = self.q8.as_ref()?;
+        if pack.serves(rows, x.dtype()) {
+            Some(pack)
+        } else {
+            hc_q8::note_fallback();
+            None
+        }
+    }
+
+    /// The read of a layer in a verify forward: S-Mode's 8-bit read
+    /// ([`crate::hc_q8::read`]) where this module has a pack that serves the
+    /// rows, else [`GatedResidual::read`]. Not row-stable: see
+    /// [`crate::hc_q8`].
+    ///
+    /// # Errors
+    ///
+    /// As [`GatedResidual::read`].
+    pub fn verify_read(&self, streams: Array) -> Result<Read> {
+        match self.verify_pack(&streams) {
+            Some(pack) if self.with_inject => self.q8_read(pack, streams, None),
+            _ => self.read(streams),
+        }
+    }
+
+    /// In a verify forward, the read of the streams `previous` (`writer`'s
+    /// read of the block before) leaves once `block` (`[.., hidden]`) is
+    /// written into them. Where this module's 8-bit read serves, `previous`'s
+    /// inject weights come doubled (an 8-bit or a stock read's) and `block`
+    /// and they are in the stream dtype, the write is folded into the read's
+    /// first pass (Python's `pending`), which writes the stock write's bits;
+    /// otherwise `writer` writes ([`GatedResidual::write`]) and this module
+    /// reads ([`GatedResidual::verify_read`]).
+    ///
+    /// # Errors
+    ///
+    /// As [`GatedResidual::read`].
+    pub fn verify_read_after(&self, writer: &Self, previous: &Read, block: &Array) -> Result<Read> {
+        let lead = &previous.streams.shape()[..previous.streams.ndim().saturating_sub(1)];
+        let fits = |array: &Array, last: i32| {
+            array.dtype() == previous.streams.dtype()
+                && array.shape().split_last() == Some((&last, lead))
+        };
+        let foldable = self.with_inject
+            && previous.gate == Gate::Doubled
+            && fits(block, self.hidden)
+            && fits(&previous.inject, self.hc_count);
+        if foldable && let Some(pack) = self.verify_pack(&previous.streams) {
+            let pending = Pending {
+                block,
+                inject: &previous.inject,
+            };
+            return self.q8_read(pack, previous.streams.clone(), Some(pending));
+        }
+        let streams = writer.write(previous, block)?;
+        self.verify_read(streams)
+    }
+
+    /// The final mixer's read in a verify forward: the 8-bit read without
+    /// inject (`hc_final_mix_q8`) where this module has a pack that serves
+    /// the rows, else [`GatedResidual::mix_only`].
+    ///
+    /// # Errors
+    ///
+    /// As [`GatedResidual::mix_only`].
+    pub fn verify_mix_only(&self, streams: &Array) -> Result<Array> {
+        match self.verify_pack(streams) {
+            Some(pack) => Ok(hc_q8::read(
+                streams,
+                &self.norm.weight,
+                pack,
+                self.norm.eps,
+                None,
+                false,
+                &hc_q8::settings(),
+            )?
+            .mixed),
+            None => self.mix_only(streams),
+        }
+    }
+
+    /// The 8-bit read of `streams`, with `pending` folded in.
+    fn q8_read(
+        &self,
+        pack: &hc_q8::Pack,
+        streams: Array,
+        pending: Option<Pending<'_>>,
+    ) -> Result<Read> {
+        let out = hc_q8::read(
+            &streams,
+            &self.norm.weight,
+            pack,
+            self.norm.eps,
+            pending,
+            true,
+            &hc_q8::settings(),
+        )?;
+        let inject = out
+            .inject
+            .ok_or_else(|| Error::Config("an 8-bit read without inject".into()))?;
+        Ok(Read {
+            mixed: out.mixed,
+            streams: out.written.unwrap_or(streams),
+            inject,
+            gate: Gate::Doubled,
+        })
+    }
+
     /// Write `block` (`[.., hidden]`) into the streams of `read`, each with
     /// its inject weight: [`residual_write`] on the stock path, one compiled
-    /// launch under the glue.
+    /// launch under the glue (for an 8-bit verify read, whose weights come
+    /// doubled, [`crate::hc_q8::write_doubled`]).
     ///
     /// # Errors
     ///
     /// Fails when MLX rejects the shapes.
     pub fn write(&self, read: &Read, block: &Array) -> Result<Array> {
-        if self.quarter_norm.is_none() {
-            return residual_write(&read.streams, block, &read.inject);
+        if read.gate == Gate::Doubled {
+            return if self.quarter_norm.is_none() {
+                residual_write(&read.streams, block, &read.inject)
+            } else {
+                hc_q8::write_doubled(&read.streams, block, &read.inject)
+            };
         }
         let shape = read.streams.shape();
         let out = hc_write(
@@ -282,15 +444,26 @@ pub fn residual_write(streams: &Array, block: &Array, inject: &Array) -> Result<
 
 #[cfg(test)]
 mod tests {
-    use super::{GatedResidual, GroupedRmsNorm};
-    use crate::Result;
+    use mtplx_mlx::mlx_rs::ops::{matmul, mean_axis, rsqrt, sigmoid};
+    use mtplx_mlx::mlx_rs::transforms::eval;
+    use mtplx_mlx::mlx_rs::{Array, Dtype, Stream, with_stream};
+
+    use super::{GatedResidual, GroupedRmsNorm, Read, residual_write};
     use crate::glue::tests::{HIDDEN, dense, each_call, norm, same_bits};
+    use crate::glue::{Fusion, Glue};
+    use crate::hc_q8::{self, Route};
     use crate::qsa::tests::bf16_normal;
+    use crate::{Error, Result};
 
     /// A `GatedResidual` of the Quality pack's shapes (four streams of 2048,
     /// a 256-wide down projection), random bf16 weights; the same weights
     /// for any `glue`.
     fn residual(with_inject: bool, glue: bool) -> Result<GatedResidual> {
+        residual_with(with_inject, glue, false)
+    }
+
+    /// [`residual`], with S-Mode's 8-bit verify pack when `q8`.
+    fn residual_with(with_inject: bool, glue: bool, q8: bool) -> Result<GatedResidual> {
         let norm = GroupedRmsNorm {
             weight: norm(4 * HIDDEN, 1)?,
             group: HIDDEN,
@@ -308,6 +481,7 @@ mod tests {
             dense(4 * HIDDEN, 256, 4, 0.05)?,
             4,
             glue,
+            q8,
         )
     }
 
@@ -334,5 +508,351 @@ mod tests {
             assert!(same_bits(&got, &want)?, "mixer {batch}x{rows}");
             Ok(())
         })
+    }
+
+    /// Whether two reads have the same bits in every output.
+    fn same_read(a: &Read, b: &Read) -> Result<bool> {
+        Ok(a.gate == b.gate
+            && same_bits(&a.mixed, &b.mixed)?
+            && same_bits(&a.inject, &b.inject)?
+            && same_bits(&a.streams, &b.streams)?)
+    }
+
+    /// With the switch off a module has no pack, and its verify reads are
+    /// its stock reads; a module with a pack reads and writes as one without
+    /// outside a verify. Plain and fused, at every decode call shape.
+    #[test]
+    fn without_the_switch_verify_reads_are_the_stock_ones() -> Result<()> {
+        for glue in [false, true] {
+            let (plain, packed) = (residual(true, glue)?, residual_with(true, glue, true)?);
+            let (final_plain, final_packed) =
+                (residual(false, glue)?, residual_with(false, glue, true)?);
+            assert!(!plain.has_verify_pack() && !final_plain.has_verify_pack());
+            assert!(packed.has_verify_pack() && final_packed.has_verify_pack());
+            each_call(|batch, rows, seed| {
+                let label = format!("glue {glue}, {batch}x{rows}");
+                let streams = bf16_normal(&[batch, rows, 4 * HIDDEN], seed)?;
+                let block = bf16_normal(&[batch, rows, HIDDEN], seed + 500)?;
+                let stock = plain.read(streams.clone())?;
+                let verify = plain.verify_read(streams.clone())?;
+                assert!(same_read(&verify, &stock)?, "read {label}");
+                assert!(
+                    same_read(&packed.read(streams.clone())?, &stock)?,
+                    "{label}"
+                );
+                let written = plain.write(&stock, &block)?;
+                assert!(same_bits(&packed.write(&stock, &block)?, &written)?);
+                let after = plain.verify_read_after(&plain, &verify, &block)?;
+                assert!(same_read(&after, &plain.read(written)?)?, "after {label}");
+                let mixed = final_plain.mix_only(&streams)?;
+                assert!(same_bits(&final_plain.verify_mix_only(&streams)?, &mixed)?);
+                assert!(same_bits(&final_packed.mix_only(&streams)?, &mixed)?);
+                Ok(())
+            })?;
+        }
+        Ok(())
+    }
+
+    /// The lane's write is the stock write: the streams a pending read writes
+    /// and the write after an 8-bit read (compiled under the glue) both equal
+    /// `_hyper_residual_write` of the lane's gates, bit for bit; and the
+    /// folded read equals the 8-bit read of those streams, so folding the
+    /// write in changes no bit.
+    #[test]
+    fn the_lane_writes_the_stock_write() -> Result<()> {
+        for glue in [false, true] {
+            let lane = residual_with(true, glue, true)?;
+            for (batch, rows) in
+                (2..=16_i32)
+                    .map(|rows| (1_i32, rows))
+                    .chain([(2, 2), (2, 4), (4, 4)])
+            {
+                let label = format!("glue {glue}, {batch}x{rows}");
+                let seed = 900 + u64::from((batch * 100 + rows).unsigned_abs());
+                let streams = bf16_normal(&[batch, rows, 4 * HIDDEN], seed)?;
+                let block = bf16_normal(&[batch, rows, HIDDEN], seed + 1)?;
+                let first = lane.verify_read(streams)?;
+                let want = residual_write(&first.streams, &block, &first.inject)?;
+                assert!(same_bits(&lane.write(&first, &block)?, &want)?, "{label}");
+                let folded = lane.verify_read_after(&lane, &first, &block)?;
+                assert!(same_bits(&folded.streams, &want)?, "pending write {label}");
+                let unfolded = lane.verify_read(want)?;
+                assert!(same_read(&folded, &unfolded)?, "folded read {label}");
+            }
+        }
+        Ok(())
+    }
+
+    /// A verify read wider than the kernels serve (17 or 32 rows) is the
+    /// stock read, and counts as a fallback. (The model sends the lane only
+    /// verify forwards of 2 to 16 rows; the kernels also serve one.)
+    #[test]
+    fn reads_the_lane_does_not_serve_stay_stock() -> Result<()> {
+        let (plain, lane) = (residual(true, true)?, residual_with(true, true, true)?);
+        let (final_plain, final_lane) = (residual(false, true)?, residual_with(false, true, true)?);
+        for rows in [17, 32] {
+            let streams = bf16_normal(&[1, rows, 4 * HIDDEN], 40 + u64::from(rows.unsigned_abs()))?;
+            let before = hc_q8::counts().fallbacks;
+            let got = lane.verify_read(streams.clone())?;
+            assert!(
+                same_read(&got, &plain.read(streams.clone())?)?,
+                "{rows} rows"
+            );
+            let mixed = final_lane.verify_mix_only(&streams)?;
+            assert!(same_bits(&mixed, &final_plain.mix_only(&streams)?)?);
+            assert!(hc_q8::counts().fallbacks >= before + 2);
+        }
+        Ok(())
+    }
+
+    /// The float32 read of `streams` (`[.., 4 * HIDDEN]`) through the
+    /// weights of [`residual_with`], on the CPU (the M5 GPU's float32 matmul
+    /// of two or more rows is reduced precision): the mixed input and, for a
+    /// layer's read, the doubled inject gates.
+    fn float32_read(streams: &Array, with_inject: bool) -> Result<(Array, Option<Array>)> {
+        let f32 = |a: Array| -> Result<Array> { Ok(a.as_dtype(Dtype::Float32)?) };
+        let gamma = f32(norm(4 * HIDDEN, 1)?)?;
+        let down = f32(dense(256, 4 * HIDDEN, 2, 0.02)?.weight)?;
+        let inject = f32(dense(4, 4 * HIDDEN, 3, 0.02)?.weight)?;
+        let up = f32(dense(4 * HIDDEN, 256, 4, 0.05)?.weight)?;
+        let x = f32(streams.clone())?;
+        eval([&gamma, &down, &inject, &up, &x])?;
+        with_stream(&Stream::cpu(), || -> Result<(Array, Option<Array>)> {
+            let shape = x.shape().to_vec();
+            let mut grouped = shape[..shape.len() - 1].to_vec();
+            grouped.extend([4, HIDDEN]);
+            let x = x.reshape(&grouped)?;
+            let ms = mean_axis(&x.multiply(&x)?, -1, true)?;
+            let normed = x
+                .multiply(rsqrt(&ms.add(Array::from_f32(1e-6))?)?)?
+                .reshape(&shape)?
+                .multiply(&gamma)?;
+            let quarter = Array::from_f32(0.25);
+            let down = matmul(&normed, down.t())?.multiply(&quarter)?;
+            let silu = down.multiply(sigmoid(&down)?)?;
+            let mix = sigmoid(matmul(&silu, up.t())?)?.reshape(&grouped)?;
+            let mixed = mean_axis(&mix.multiply(normed.reshape(&grouped)?)?, -2, false)?;
+            let gates = if with_inject {
+                let logits = matmul(&normed, inject.t())?.multiply(&quarter)?;
+                Some(sigmoid(&logits)?.multiply(Array::from_f32(2.0))?)
+            } else {
+                None
+            };
+            eval(std::iter::once(&mixed).chain(gates.as_ref()))?;
+            Ok((mixed, gates))
+        })
+    }
+
+    /// `got` against the float32 `want`: the relative RMS error
+    /// (`rms(got - want) / rms(want)`, Python's probe measure) and the
+    /// largest absolute error.
+    fn error(got: &Array, want: &Array) -> Result<(f64, f64)> {
+        let got = got.as_dtype(Dtype::Float32)?;
+        got.eval()?;
+        want.eval()?;
+        if got.shape() != want.shape() {
+            return Err(Error::Config(format!(
+                "{:?} against {:?}",
+                got.shape(),
+                want.shape()
+            )));
+        }
+        let (mut diff, mut base, mut max) = (0.0_f64, 0.0_f64, 0.0_f64);
+        for (&g, &w) in got.as_slice::<f32>().iter().zip(want.as_slice::<f32>()) {
+            let d = f64::from(g) - f64::from(w);
+            diff += d * d;
+            base += f64::from(w) * f64::from(w);
+            max = max.max(d.abs());
+        }
+        Ok(((diff / base.max(1e-30)).sqrt(), max))
+    }
+
+    /// Python's probe bound on the lane's relative RMS error
+    /// (`_Q8_PROBE_REL_RMS_BOUND`).
+    const REL_RMS_BOUND: f64 = 0.025;
+
+    /// The lane's read against the float32 read, beside the bf16 read's
+    /// error, at every verify width: mixed input, inject gates and the final
+    /// mixer. The lane stays within Python's probe bound. Run with
+    /// `--nocapture` for the table.
+    #[test]
+    fn the_lane_read_is_close_to_the_float32_read() -> Result<()> {
+        let glue = Glue::measured(Dtype::Bfloat16).has(Fusion::Hyper);
+        let (stock, lane) = (residual(true, glue)?, residual_with(true, glue, true)?);
+        let (stock_mixer, lane_mixer) = (residual(false, glue)?, residual_with(false, glue, true)?);
+        let route = hc_q8::settings();
+        println!(
+            "rows route    | mixed rel-rms q8 / bf16   max-abs q8 / bf16 | inject rel-rms q8 / bf16   max-abs q8 / bf16 | mixer rel-rms q8 / bf16"
+        );
+        let mut worst = [0.0_f64; 3];
+        for rows in hc_q8::MIN_VERIFY_ROWS..=hc_q8::MAX_ROWS {
+            let streams = bf16_normal(&[1, rows, 4 * HIDDEN], 60 + u64::from(rows.unsigned_abs()))?;
+            let (want_mixed, want_inject) = float32_read(&streams, true)?;
+            let want_inject = want_inject.ok_or_else(|| Error::Config("no gates".into()))?;
+            let (q8, bf16) = (
+                lane.verify_read(streams.clone())?,
+                stock.read(streams.clone())?,
+            );
+            // The glue's read returns the sigmoid alone; its write doubles it.
+            let bf16_inject = if glue {
+                bf16.inject.multiply(Array::from_f32(2.0))?
+            } else {
+                bf16.inject.clone()
+            };
+            let mixed_err = (
+                error(&q8.mixed, &want_mixed)?,
+                error(&bf16.mixed, &want_mixed)?,
+            );
+            let inject_err = (
+                error(&q8.inject, &want_inject)?,
+                error(&bf16_inject, &want_inject)?,
+            );
+            let final_err = (
+                error(&lane_mixer.verify_mix_only(&streams)?, &want_mixed)?,
+                error(&stock_mixer.mix_only(&streams)?, &want_mixed)?,
+            );
+            let name = match route.route(rows) {
+                Route::Fused => "fused",
+                Route::Portable => "portable",
+                Route::NaxUp => "nax-up",
+                Route::Nax => "nax",
+            };
+            println!(
+                "{rows:>4} {name:<8} | {:.2e} / {:.2e}   {:.2e} / {:.2e} | {:.2e} / {:.2e}   {:.2e} / {:.2e} | {:.2e} / {:.2e}",
+                mixed_err.0.0,
+                mixed_err.1.0,
+                mixed_err.0.1,
+                mixed_err.1.1,
+                inject_err.0.0,
+                inject_err.1.0,
+                inject_err.0.1,
+                inject_err.1.1,
+                final_err.0.0,
+                final_err.1.0
+            );
+            for (slot, value) in
+                worst
+                    .iter_mut()
+                    .zip([mixed_err.0.0, inject_err.0.0, final_err.0.0])
+            {
+                *slot = slot.max(value);
+            }
+        }
+        println!(
+            "worst lane rel-rms: mixed {:.2e}, inject {:.2e}, mixer {:.2e}",
+            worst[0], worst[1], worst[2]
+        );
+        assert!(worst.iter().all(|&e| e <= REL_RMS_BOUND), "{worst:?}");
+        Ok(())
+    }
+
+    /// The lane's read against the port's stock bf16 read (glue as measured
+    /// on this Mac), and the in-layer fold (the expert read with the
+    /// attention write pending) against the stock write then read: 81 calls
+    /// per evaluation, as a verify forward's 40 layers and final mixer have
+    /// reads, arms interleaved, medians of seven, microseconds a call. Run
+    /// with `cargo test --release -p mtplx-qwen4 hc_q8_read_timing --
+    /// --ignored --nocapture`.
+    #[test]
+    #[ignore = "timing harness, not a check"]
+    fn hc_q8_read_timing() -> Result<()> {
+        use std::time::Instant;
+
+        type Arm<'a> = Box<dyn Fn() -> Result<Vec<Array>> + 'a>;
+        const CALLS: usize = 81;
+        const ROUNDS: usize = 7;
+        let glue = Glue::measured(Dtype::Bfloat16).has(Fusion::Hyper);
+        let (stock, lane) = (residual(true, glue)?, residual_with(true, glue, true)?);
+        println!("glue {glue}, tensor units {}", mtplx_mlx::tensor_units());
+        let time = |arms: &[(&str, Arm<'_>)], rows: i32, what: &str| -> Result<()> {
+            // Warm up: every kernel built, the GPU out of idle.
+            for _ in 0..2 {
+                for (_, arm) in arms {
+                    let mut outputs = Vec::with_capacity(CALLS * 3);
+                    for _ in 0..CALLS {
+                        outputs.extend(arm()?);
+                    }
+                    eval(&outputs)?;
+                }
+            }
+            let mut times = vec![Vec::new(); arms.len()];
+            for round in 0..ROUNDS {
+                for step in 0..arms.len() {
+                    let index = if round % 2 == 0 {
+                        step
+                    } else {
+                        arms.len() - 1 - step
+                    };
+                    let began = Instant::now();
+                    let mut outputs = Vec::with_capacity(CALLS * 3);
+                    for _ in 0..CALLS {
+                        outputs.extend(arms[index].1()?);
+                    }
+                    eval(&outputs)?;
+                    let calls = f64::from(u32::try_from(CALLS).unwrap_or(1));
+                    times[index].push(began.elapsed().as_secs_f64() * 1e6 / calls);
+                }
+            }
+            for ((name, _), slot) in arms.iter().zip(&mut times) {
+                slot.sort_by(f64::total_cmp);
+                println!(
+                    "{what} rows {rows:>2} {name:<14}: median {:>6.1} us (min {:>6.1})",
+                    slot[ROUNDS / 2],
+                    slot[0]
+                );
+            }
+            Ok(())
+        };
+        for rows in [2, 4, 8, 16] {
+            let streams = bf16_normal(&[1, rows, 4 * HIDDEN], 70)?;
+            let block = bf16_normal(&[1, rows, HIDDEN], 71)?;
+            eval([&streams, &block])?;
+            let arms: Vec<(&str, Arm<'_>)> = vec![
+                (
+                    "bf16 read",
+                    Box::new(|| {
+                        let read = stock.read(streams.clone())?;
+                        Ok(vec![read.mixed, read.inject])
+                    }),
+                ),
+                (
+                    "q8 read",
+                    Box::new(|| {
+                        let read = lane.verify_read(streams.clone())?;
+                        Ok(vec![read.mixed, read.inject])
+                    }),
+                ),
+            ];
+            time(&arms, rows, "read")?;
+            let (stock_prev, lane_prev) = (
+                stock.read(streams.clone())?,
+                lane.verify_read(streams.clone())?,
+            );
+            eval([
+                &stock_prev.mixed,
+                &stock_prev.inject,
+                &lane_prev.mixed,
+                &lane_prev.inject,
+            ])?;
+            let arms: Vec<(&str, Arm<'_>)> = vec![
+                (
+                    "bf16 write+read",
+                    Box::new(|| {
+                        let written = stock.write(&stock_prev, &block)?;
+                        let read = stock.read(written)?;
+                        Ok(vec![read.mixed, read.inject, read.streams])
+                    }),
+                ),
+                (
+                    "q8 pending",
+                    Box::new(|| {
+                        let read = lane.verify_read_after(&lane, &lane_prev, &block)?;
+                        Ok(vec![read.mixed, read.inject, read.streams])
+                    }),
+                ),
+            ];
+            time(&arms, rows, "fold")?;
+        }
+        Ok(())
     }
 }
