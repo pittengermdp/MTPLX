@@ -1414,8 +1414,10 @@ the workspace; nothing was loaded.
     `mode`, `weight_key`, `hadamard_block` and `sign_mode`.
   - A `Lut4Switch` beside `QuantizedSwitch` (`mtplx-mlx/src/linear.rs:232`) holds the
     weight, scales and signs. An `ExpertSwitch` enum of the two fills `SparseMoe`'s three
-    projections (`moe.rs:26-28`). `Weights` picks the variant by which tensor the pack has,
-    as `_install_lut4_switch_linears` does (`qwen4_exp.py:5360`).
+    projections (`moe.rs:26-28`). `Weights` picks the variant by the module's quantization
+    entry and requires the tensor to agree. Python picks by the tensor and falls back to the
+    pack's `hadamard` section (`_install_lut4_switch_linears`, `qwen4_exp.py:5360`); neither
+    Qwen4-35B-A3B pack needs that fallback.
   - It mirrors Python's load checks (:5360-5432, :3157), plus the fused path's sign check:
     - no `.weight` or `.biases` beside `lut4_weight`;
     - a 3-D u32 weight and 3-D f16 or bf16 scales with matching leading dims;
@@ -1495,7 +1497,14 @@ the workspace; nothing was loaded.
     copy of the pack (38.3 GB on disk).
   - Both run on MP-M5 under the load lock and the window queue, and nothing loads on MP-M2.
 - **Order.**
-  1. The reader and the MTP fix.
+  1. The reader and the MTP fix. Done 2026-12-13. Unit tests read the Speed pack's
+     `config.json` (gate and up `lut4_lm` in all 40 layers, `down_proj` in the 21) and both
+     packs' MTP sidecar headers (Speed's experts 4-bit group 32, everything else 8-bit
+     group 64), without loading tensors. A LUT4 forward returns `Unsupported` until step 3. Beyond the checks listed, it accepts
+     what Python accepts: a 32-block with no signs (a signless rotation), a `lut4_lm` entry
+     without `bits` or `group_size` (4 bits, the group from the shapes), and gate and up of
+     different formats. The Speed pack still does not load end to end, since step 3 has to
+     land before a forward runs.
   2. The float32 reference.
   3. The vendored MLX headers, then the FWHT32 and NAX tile kernels.
   4. The kernel gate.
