@@ -8,6 +8,7 @@
 //! answer; `verified` is where the fans are read before and after.
 
 use std::fs::{File, TryLockError};
+use std::ops::ControlFlow;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -294,6 +295,95 @@ fn accepted(profile: Profile, detection: &Value, command: Value, attempts: &[Val
     ])
 }
 
+/// `max` for a Max profile, else `auto`: the verb, the audit action and the
+/// daemon command.
+const fn profile_verb(profile: Profile) -> &'static str {
+    if profile.is_max() { "max" } else { "auto" }
+}
+
+/// Python's `is_live_thermalforge_forbidden` branch: the refusal a live
+/// change gives under `MTPLX_THERMALFORGE_FORBID_LIVE`.
+fn forbidden_change(profile: Profile) -> Value {
+    forbidden_receipt(
+        [
+            ("profile".to_owned(), json!(profile.as_str())),
+            ("dry_run".to_owned(), json!(false)),
+            ("detection".to_owned(), Value::Null),
+            ("attempts".to_owned(), json!([])),
+        ]
+        .into_iter()
+        .collect(),
+    )
+}
+
+/// Python's `has_external_fan_lock` branch: a restore that keeps the fans at
+/// Max for the lock's holder.
+fn preserved_for_external_lock() -> Value {
+    object(vec![
+        ("ok", json!(true)),
+        ("preserved", json!(true)),
+        ("external_fan_lock", json!(true)),
+        ("profile", json!("performance")),
+        ("dry_run", json!(false)),
+        ("detection", Value::Null),
+        ("attempts", json!([])),
+        (
+            "message",
+            json!("external thermalforge-max.lock held; fans kept at max"),
+        ),
+    ])
+}
+
+/// Python's `if not selected` branch: no fan tool, so the detection's
+/// instructions are the message.
+fn no_tool_selected(profile: Profile, dry_run: bool, detection: Value) -> Value {
+    let message = field(&detection, "instructions").clone();
+    object(vec![
+        ("ok", json!(false)),
+        ("profile", json!(profile.as_str())),
+        ("dry_run", json!(dry_run)),
+        ("detection", detection),
+        ("attempts", json!([])),
+        ("message", message),
+    ])
+}
+
+/// Python's `if dry_run` branch: the first CLI candidate, else the daemon
+/// socket command for `ThermalForge`, else `None`.
+fn dry_run_answer(
+    profile: Profile,
+    detection: Value,
+    commands: &[Vec<String>],
+    thermalforge: bool,
+) -> Value {
+    let command = match commands.first() {
+        Some(command) => json!(command),
+        None if thermalforge => json!([socket::DAEMON_COMMAND_LABEL, profile_verb(profile)]),
+        None => Value::Null,
+    };
+    object(vec![
+        ("ok", json!(true)),
+        ("profile", json!(profile.as_str())),
+        ("dry_run", json!(true)),
+        ("detection", detection),
+        ("command", command),
+        ("attempts", json!([])),
+    ])
+}
+
+/// Python's closing return: neither the daemon nor any CLI candidate
+/// accepted the change.
+fn switch_failed(profile: Profile, detection: Value, attempts: Vec<Value>) -> Value {
+    object(vec![
+        ("ok", json!(false)),
+        ("profile", json!(profile.as_str())),
+        ("dry_run", json!(false)),
+        ("detection", detection),
+        ("attempts", Value::Array(attempts)),
+        ("message", json!(SWITCH_FAILED)),
+    ])
+}
+
 impl Thermal {
     /// Poll the fan rows until every one reports the automatic curve, or
     /// `timeout` passes (or a detach fences hardware work). A daemon `ok` is
@@ -366,70 +456,22 @@ impl Thermal {
     /// socket, then the CLI candidates, and report the first that answers
     /// ok. A dry run reports the command it would send.
     #[must_use]
-    #[expect(
-        clippy::too_many_lines,
-        reason = "Python's set_thermal_profile, branch for branch"
-    )]
     pub fn set_thermal_profile(&self, profile: Profile, dry_run: bool) -> Value {
         if !dry_run && self.config.forbid_live {
-            return forbidden_receipt(
-                [
-                    ("profile".to_owned(), json!(profile.as_str())),
-                    ("dry_run".to_owned(), json!(false)),
-                    ("detection".to_owned(), Value::Null),
-                    ("attempts".to_owned(), json!([])),
-                ]
-                .into_iter()
-                .collect(),
-            );
+            return forbidden_change(profile);
         }
         if !dry_run && !profile.is_max() && self.has_external_fan_lock() {
-            return object(vec![
-                ("ok", json!(true)),
-                ("preserved", json!(true)),
-                ("external_fan_lock", json!(true)),
-                ("profile", json!("performance")),
-                ("dry_run", json!(false)),
-                ("detection", Value::Null),
-                ("attempts", json!([])),
-                (
-                    "message",
-                    json!("external thermalforge-max.lock held; fans kept at max"),
-                ),
-            ]);
+            return preserved_for_external_lock();
         }
         let detection = self.resolve_live_detection(self.detect());
         let selected = field(&detection, "selected").clone();
         if !py_truthy(&selected) {
-            let message = field(&detection, "instructions").clone();
-            return object(vec![
-                ("ok", json!(false)),
-                ("profile", json!(profile.as_str())),
-                ("dry_run", json!(dry_run)),
-                ("detection", detection),
-                ("attempts", json!([])),
-                ("message", message),
-            ]);
+            return no_tool_selected(profile, dry_run, detection);
         }
         let commands = profile_command_candidates(&selected, profile);
         let thermalforge = py_str(field(&selected, "kind")) == "thermalforge";
         if dry_run {
-            let command = match commands.first() {
-                Some(command) => json!(command),
-                None if thermalforge => json!([
-                    socket::DAEMON_COMMAND_LABEL,
-                    if profile.is_max() { "max" } else { "auto" }
-                ]),
-                None => Value::Null,
-            };
-            return object(vec![
-                ("ok", json!(true)),
-                ("profile", json!(profile.as_str())),
-                ("dry_run", json!(true)),
-                ("detection", detection),
-                ("command", command),
-                ("attempts", json!([])),
-            ]);
+            return dry_run_answer(profile, detection, &commands, thermalforge);
         }
         let mut attempts: Vec<Value> = Vec::new();
         if hw_op_fenced() {
@@ -440,6 +482,40 @@ impl Thermal {
                 "thermal profile change cancelled after detach",
             );
         }
+        if let ControlFlow::Break(answer) =
+            self.try_daemon_profile(profile, &detection, thermalforge, &mut attempts)
+        {
+            return answer;
+        }
+        if let ControlFlow::Break(answer) =
+            self.try_cli_profile(profile, &detection, &commands, &mut attempts)
+        {
+            return answer;
+        }
+        if let Some(last) = attempts.last()
+            && !audit_suppressed()
+            && !(last.is_object() && py_truthy(field(last, "forbidden")))
+        {
+            self.audit(
+                profile_verb(profile),
+                command_uses_sudo(field(last, "command")),
+                attempt_rc(Some(last), false),
+                None,
+            );
+        }
+        switch_failed(profile, detection, attempts)
+    }
+
+    /// Python's daemon socket step, `ThermalForge` only: `max` is accepted
+    /// unless the daemon speaks the legacy protocol; `auto` only once the fan
+    /// rows show the automatic curve. Every answer joins `attempts`.
+    fn try_daemon_profile(
+        &self,
+        profile: Profile,
+        detection: &Value,
+        thermalforge: bool,
+        attempts: &mut Vec<Value>,
+    ) -> ControlFlow<Value> {
         if profile.is_max()
             && thermalforge
             && let Some(ramp) = socket::send(&self.config, "max", SOCKET_TIMEOUT)
@@ -447,12 +523,12 @@ impl Thermal {
             attempts.push(ramp.clone());
             if py_truthy(field(&ramp, "ok")) && field(&ramp, "protocol") != "legacy" {
                 self.audit("max", false, Some(0), Some("manual"));
-                return accepted(
+                return ControlFlow::Break(accepted(
                     profile,
-                    &detection,
+                    detection,
                     field(&ramp, "command").clone(),
-                    &attempts,
-                );
+                    attempts,
+                ));
             }
         }
         if profile == Profile::Silent
@@ -464,12 +540,12 @@ impl Thermal {
             attempts.push(reset);
             if ok {
                 if hw_op_fenced() {
-                    return cancelled(
+                    return ControlFlow::Break(cancelled(
                         profile,
-                        &detection,
-                        &attempts,
+                        detection,
+                        attempts,
                         "thermal profile verification cancelled after detach",
-                    );
+                    ));
                 }
                 let verified =
                     self.wait_for_auto_fans(FAN_RESTORE_VERIFY_TIMEOUT, Duration::from_millis(500));
@@ -478,19 +554,30 @@ impl Thermal {
                 }
                 if verified {
                     self.audit("auto", false, Some(0), Some("auto"));
-                    return accepted(profile, &detection, command, &attempts);
+                    return ControlFlow::Break(accepted(profile, detection, command, attempts));
                 }
             }
         }
-        let action = if profile.is_max() { "max" } else { "auto" };
-        for command in &commands {
+        ControlFlow::Continue(())
+    }
+
+    /// Python's CLI retry loop: each candidate command in turn, the first that
+    /// answers ok audited and accepted. Every answer joins `attempts`.
+    fn try_cli_profile(
+        &self,
+        profile: Profile,
+        detection: &Value,
+        commands: &[Vec<String>],
+        attempts: &mut Vec<Value>,
+    ) -> ControlFlow<Value> {
+        for command in commands {
             if hw_op_fenced() {
-                return cancelled(
+                return ControlFlow::Break(cancelled(
                     profile,
-                    &detection,
-                    &attempts,
+                    detection,
+                    attempts,
                     "thermal profile retry cancelled after detach",
-                );
+                ));
             }
             let result = run_probe(&self.config, command, CLI_TIMEOUT);
             let ok = py_truthy(field(&result, "ok"));
@@ -498,33 +585,15 @@ impl Thermal {
             if ok {
                 let command_value = json!(command);
                 self.audit(
-                    action,
+                    profile_verb(profile),
                     command_uses_sudo(&command_value),
                     attempt_rc(attempts.last(), true),
                     Some(if profile.is_max() { "manual" } else { "auto" }),
                 );
-                return accepted(profile, &detection, command_value, &attempts);
+                return ControlFlow::Break(accepted(profile, detection, command_value, attempts));
             }
         }
-        if let Some(last) = attempts.last()
-            && !audit_suppressed()
-            && !(last.is_object() && py_truthy(field(last, "forbidden")))
-        {
-            self.audit(
-                action,
-                command_uses_sudo(field(last, "command")),
-                attempt_rc(Some(last), false),
-                None,
-            );
-        }
-        object(vec![
-            ("ok", json!(false)),
-            ("profile", json!(profile.as_str())),
-            ("dry_run", json!(false)),
-            ("detection", detection),
-            ("attempts", Value::Array(attempts)),
-            ("message", json!(SWITCH_FAILED)),
-        ])
+        ControlFlow::Continue(())
     }
 }
 

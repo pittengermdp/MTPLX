@@ -8,6 +8,7 @@
 //! accepted but never verified, it rolls the fans back to Apple's curve, so
 //! they are never left pinned in manual mode.
 
+use std::ops::ControlFlow;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -122,6 +123,160 @@ pub fn verify_rpm_target(summary: &Value, target_rpm: i64) -> bool {
     })
 }
 
+/// Python's `is_live_thermalforge_forbidden` branch: the refusal a live write
+/// gives under `MTPLX_THERMALFORGE_FORBID_LIVE`.
+fn forbidden_write(target_rpm: i64) -> Value {
+    forbidden_receipt(
+        [
+            ("rpm", json!(target_rpm)),
+            ("dry_run", json!(false)),
+            ("hw_mutated", json!(false)),
+            ("restore", Value::Null),
+            ("restore_verified", json!(true)),
+            ("detection", Value::Null),
+            ("attempts", json!([])),
+        ]
+        .into_iter()
+        .map(|(key, value)| (key.to_owned(), value))
+        .collect(),
+    )
+}
+
+/// Python's `has_external_fan_lock` branch: the fans stay at Max for the
+/// lock's holder.
+fn preserved_for_external_lock(target_rpm: i64) -> Value {
+    object(vec![
+        ("ok", json!(true)),
+        ("preserved", json!(true)),
+        ("external_fan_lock", json!(true)),
+        ("rpm", json!(target_rpm)),
+        ("dry_run", json!(false)),
+        ("hw_mutated", json!(false)),
+        ("restore", Value::Null),
+        ("restore_verified", json!(true)),
+        ("detection", Value::Null),
+        ("attempts", json!([])),
+        (
+            "message",
+            json!("external thermalforge-max.lock held; fans kept at max"),
+        ),
+    ])
+}
+
+/// Python's `str(selected.get("kind")) != "thermalforge"` branch: only
+/// `ThermalForge` sets an intermediate speed.
+fn unsupported_controller(target_rpm: i64, dry_run: bool, detection: Value) -> Value {
+    object(vec![
+        ("ok", json!(false)),
+        ("unsupported_controller", json!(true)),
+        ("rpm", json!(target_rpm)),
+        ("dry_run", json!(dry_run)),
+        ("hw_mutated", json!(false)),
+        ("restore", Value::Null),
+        ("restore_verified", json!(true)),
+        ("detection", detection),
+        ("attempts", json!([])),
+        (
+            "message",
+            json!("ThermalForge is required to set intermediate fan RPM."),
+        ),
+    ])
+}
+
+/// Python's `commands`: `sudo -n <path> set <rpm>` before the plain CLI, none
+/// when the tool has no path.
+fn rpm_command_candidates(selected: &Value, target_rpm: i64) -> Vec<Vec<String>> {
+    let path_value = field(selected, "path");
+    let path = if py_truthy(path_value) {
+        py_str(path_value).trim().to_owned()
+    } else {
+        String::new()
+    };
+    let rpm_text = target_rpm.to_string();
+    if path.is_empty() {
+        Vec::new()
+    } else {
+        vec![
+            vec![
+                "sudo".to_owned(),
+                "-n".to_owned(),
+                path.clone(),
+                "set".to_owned(),
+                rpm_text.clone(),
+            ],
+            vec![path, "set".to_owned(), rpm_text],
+        ]
+    }
+}
+
+/// Python's `if dry_run` branch: the first CLI candidate, else the daemon
+/// socket command.
+fn dry_run_answer(target_rpm: i64, detection: Value, commands: &[Vec<String>]) -> Value {
+    let command = commands.first().map_or_else(
+        || json!([socket::DAEMON_COMMAND_LABEL, format!("set {target_rpm}")]),
+        |command| json!(command),
+    );
+    object(vec![
+        ("ok", json!(true)),
+        ("rpm", json!(target_rpm)),
+        ("dry_run", json!(true)),
+        ("hw_mutated", json!(false)),
+        ("restore", Value::Null),
+        ("restore_verified", json!(true)),
+        ("detection", detection),
+        ("command", command),
+        ("attempts", json!([])),
+    ])
+}
+
+/// The locals Python's `set_fan_rpm` carries from the first write to its
+/// answer.
+struct RpmWrite {
+    /// The clamped target.
+    target_rpm: i64,
+    /// The detection every answer reports.
+    detection: Value,
+    /// The audit action, `set:<rpm>`.
+    action: String,
+    /// Every daemon and CLI answer, in order.
+    attempts: Vec<Value>,
+    /// Whether any write reached the controller.
+    wrote_manual: bool,
+}
+
+impl RpmWrite {
+    /// Python's `cancelled` answer once a detach fences hardware work.
+    fn cancelled(&self, message: &str) -> Value {
+        object(vec![
+            ("ok", json!(false)),
+            ("cancelled", json!(true)),
+            ("rpm", json!(self.target_rpm)),
+            ("dry_run", json!(false)),
+            ("hw_mutated", json!(self.wrote_manual)),
+            ("restore", Value::Null),
+            ("restore_verified", json!(false)),
+            ("detection", self.detection.clone()),
+            ("attempts", Value::Array(self.attempts.clone())),
+            ("message", json!(message)),
+        ])
+    }
+
+    /// Python's answer for a write the fan rows verified.
+    fn verified(&self, command: Value) -> Value {
+        object(vec![
+            ("ok", json!(true)),
+            ("rpm", json!(self.target_rpm)),
+            ("dry_run", json!(false)),
+            ("hw_mutated", json!(true)),
+            ("restore", Value::Null),
+            ("restore_verified", json!(false)),
+            ("detection", self.detection.clone()),
+            ("command", command),
+            ("attempts", Value::Array(self.attempts.clone())),
+        ])
+    }
+}
+
 impl Thermal {
     /// Poll the fan rows until every fan shows `target_rpm` in manual mode,
     /// or `timeout` passes (or a detach fences hardware work).
@@ -172,209 +327,128 @@ impl Thermal {
     /// verify it, rolling back to Apple's curve when a write was accepted
     /// but never verified.
     #[must_use]
-    #[expect(
-        clippy::too_many_lines,
-        reason = "Python's set_fan_rpm, branch for branch"
-    )]
     pub fn set_fan_rpm(&self, rpm: i64, opts: &RpmOptions) -> Value {
         let target_rpm = MIN_TARGET_RPM.max(rpm);
         if !opts.dry_run && self.config.forbid_live {
-            return forbidden_receipt(
-                [
-                    ("rpm", json!(target_rpm)),
-                    ("dry_run", json!(false)),
-                    ("hw_mutated", json!(false)),
-                    ("restore", Value::Null),
-                    ("restore_verified", json!(true)),
-                    ("detection", Value::Null),
-                    ("attempts", json!([])),
-                ]
-                .into_iter()
-                .map(|(key, value)| (key.to_owned(), value))
-                .collect(),
-            );
+            return forbidden_write(target_rpm);
         }
         if !opts.dry_run && self.has_external_fan_lock() {
-            return object(vec![
-                ("ok", json!(true)),
-                ("preserved", json!(true)),
-                ("external_fan_lock", json!(true)),
-                ("rpm", json!(target_rpm)),
-                ("dry_run", json!(false)),
-                ("hw_mutated", json!(false)),
-                ("restore", Value::Null),
-                ("restore_verified", json!(true)),
-                ("detection", Value::Null),
-                ("attempts", json!([])),
-                (
-                    "message",
-                    json!("external thermalforge-max.lock held; fans kept at max"),
-                ),
-            ]);
+            return preserved_for_external_lock(target_rpm);
         }
         let detection = self.resolve_live_detection(self.detect());
         let selected = field(&detection, "selected").clone();
         if !py_truthy(&selected) || py_str(field(&selected, "kind")) != "thermalforge" {
-            return object(vec![
-                ("ok", json!(false)),
-                ("unsupported_controller", json!(true)),
-                ("rpm", json!(target_rpm)),
-                ("dry_run", json!(opts.dry_run)),
-                ("hw_mutated", json!(false)),
-                ("restore", Value::Null),
-                ("restore_verified", json!(true)),
-                ("detection", detection),
-                ("attempts", json!([])),
-                (
-                    "message",
-                    json!("ThermalForge is required to set intermediate fan RPM."),
-                ),
-            ]);
+            return unsupported_controller(target_rpm, opts.dry_run, detection);
         }
-        let path_value = field(&selected, "path");
-        let path = if py_truthy(path_value) {
-            py_str(path_value).trim().to_owned()
-        } else {
-            String::new()
-        };
-        let rpm_text = target_rpm.to_string();
-        let commands: Vec<Vec<String>> = if path.is_empty() {
-            Vec::new()
-        } else {
-            vec![
-                vec![
-                    "sudo".to_owned(),
-                    "-n".to_owned(),
-                    path.clone(),
-                    "set".to_owned(),
-                    rpm_text.clone(),
-                ],
-                vec![path, "set".to_owned(), rpm_text],
-            ]
-        };
+        let commands = rpm_command_candidates(&selected, target_rpm);
         if opts.dry_run {
-            let command = commands.first().map_or_else(
-                || json!([socket::DAEMON_COMMAND_LABEL, format!("set {target_rpm}")]),
-                |command| json!(command),
-            );
-            return object(vec![
-                ("ok", json!(true)),
-                ("rpm", json!(target_rpm)),
-                ("dry_run", json!(true)),
-                ("hw_mutated", json!(false)),
-                ("restore", Value::Null),
-                ("restore_verified", json!(true)),
-                ("detection", detection),
-                ("command", command),
-                ("attempts", json!([])),
-            ]);
+            return dry_run_answer(target_rpm, detection, &commands);
         }
-        let cancelled = |mutated: bool, attempts: &[Value], message: &str| {
-            object(vec![
-                ("ok", json!(false)),
-                ("cancelled", json!(true)),
-                ("rpm", json!(target_rpm)),
-                ("dry_run", json!(false)),
-                ("hw_mutated", json!(mutated)),
-                ("restore", Value::Null),
-                ("restore_verified", json!(false)),
-                ("detection", detection.clone()),
-                ("attempts", Value::Array(attempts.to_vec())),
-                ("message", json!(message)),
-            ])
+        let mut write = RpmWrite {
+            target_rpm,
+            detection,
+            action: format!("set:{target_rpm}"),
+            attempts: Vec::new(),
+            wrote_manual: false,
         };
-        let verified_answer = |command: Value, attempts: &[Value]| {
-            object(vec![
-                ("ok", json!(true)),
-                ("rpm", json!(target_rpm)),
-                ("dry_run", json!(false)),
-                ("hw_mutated", json!(true)),
-                ("restore", Value::Null),
-                ("restore_verified", json!(false)),
-                ("detection", detection.clone()),
-                ("command", command),
-                ("attempts", Value::Array(attempts.to_vec())),
-            ])
-        };
-        let action = format!("set:{target_rpm}");
-        let mut attempts: Vec<Value> = Vec::new();
-        let mut wrote_manual = false;
         if hw_op_fenced() {
-            return cancelled(false, &attempts, "fan RPM write cancelled after detach");
+            return write.cancelled("fan RPM write cancelled after detach");
         }
-        if let Some(sock_res) =
-            socket::send(&self.config, &format!("set {target_rpm}"), SOCKET_TIMEOUT)
-        {
-            let ok = py_truthy(field(&sock_res, "ok"));
-            let command = field(&sock_res, "command").clone();
-            attempts.push(sock_res);
-            if ok {
-                wrote_manual = true;
-                if hw_op_fenced() {
-                    return cancelled(
-                        wrote_manual,
-                        &attempts,
-                        "fan RPM verification cancelled after detach",
-                    );
-                }
-                let verified =
-                    self.wait_for_rpm_target(target_rpm, opts.verify_timeout, opts.verify_poll);
-                if let Some(Value::Object(last)) = attempts.last_mut() {
-                    last.insert("verified".to_owned(), json!(verified));
-                }
-                if verified {
-                    self.audit_rpm(&action, false, Some(0), Some(target_rpm), Some("manual"));
-                    return verified_answer(command, &attempts);
-                }
-            }
+        if let ControlFlow::Break(answer) = self.try_rpm_socket(&mut write, opts) {
+            return answer;
         }
-        for command in &commands {
+        if let ControlFlow::Break(answer) = self.try_rpm_cli(&mut write, opts, &commands) {
+            return answer;
+        }
+        self.fail_rpm_write(write, opts)
+    }
+
+    /// Python's check after an accepted write: mark the fans as written,
+    /// stop on a detach, wait for every fan to show the target and record
+    /// `verified` on the last attempt.
+    fn verify_rpm_write(
+        &self,
+        write: &mut RpmWrite,
+        opts: &RpmOptions,
+    ) -> ControlFlow<Value, bool> {
+        write.wrote_manual = true;
+        if hw_op_fenced() {
+            return ControlFlow::Break(
+                write.cancelled("fan RPM verification cancelled after detach"),
+            );
+        }
+        let verified =
+            self.wait_for_rpm_target(write.target_rpm, opts.verify_timeout, opts.verify_poll);
+        if let Some(Value::Object(last)) = write.attempts.last_mut() {
+            last.insert("verified".to_owned(), json!(verified));
+        }
+        ControlFlow::Continue(verified)
+    }
+
+    /// Python's daemon socket step: `set <rpm>` through the socket, accepted
+    /// once the fan rows verify it.
+    fn try_rpm_socket(&self, write: &mut RpmWrite, opts: &RpmOptions) -> ControlFlow<Value> {
+        let Some(sock_res) = socket::send(
+            &self.config,
+            &format!("set {}", write.target_rpm),
+            SOCKET_TIMEOUT,
+        ) else {
+            return ControlFlow::Continue(());
+        };
+        let ok = py_truthy(field(&sock_res, "ok"));
+        let command = field(&sock_res, "command").clone();
+        write.attempts.push(sock_res);
+        if ok && self.verify_rpm_write(write, opts)? {
+            self.audit_rpm(
+                &write.action,
+                false,
+                Some(0),
+                Some(write.target_rpm),
+                Some("manual"),
+            );
+            return ControlFlow::Break(write.verified(command));
+        }
+        ControlFlow::Continue(())
+    }
+
+    /// Python's CLI retry loop: each candidate in turn, the first write the
+    /// fan rows verify audited and accepted.
+    fn try_rpm_cli(
+        &self,
+        write: &mut RpmWrite,
+        opts: &RpmOptions,
+        commands: &[Vec<String>],
+    ) -> ControlFlow<Value> {
+        for command in commands {
             if hw_op_fenced() {
-                return cancelled(
-                    wrote_manual,
-                    &attempts,
-                    "fan RPM retry cancelled after detach",
-                );
+                return ControlFlow::Break(write.cancelled("fan RPM retry cancelled after detach"));
             }
             let result = run_probe(&self.config, command, CLI_TIMEOUT);
             let ok = py_truthy(field(&result, "ok"));
-            attempts.push(result);
-            if ok {
-                wrote_manual = true;
-                if hw_op_fenced() {
-                    return cancelled(
-                        wrote_manual,
-                        &attempts,
-                        "fan RPM verification cancelled after detach",
-                    );
-                }
-                let verified =
-                    self.wait_for_rpm_target(target_rpm, opts.verify_timeout, opts.verify_poll);
-                if let Some(Value::Object(last)) = attempts.last_mut() {
-                    last.insert("verified".to_owned(), json!(verified));
-                }
-                if verified {
-                    let command_value = json!(command);
-                    self.audit_rpm(
-                        &action,
-                        command_uses_sudo(&command_value),
-                        attempt_rc(attempts.last(), true),
-                        Some(target_rpm),
-                        Some("manual"),
-                    );
-                    return verified_answer(command_value, &attempts);
-                }
+            write.attempts.push(result);
+            if ok && self.verify_rpm_write(write, opts)? {
+                let command_value = json!(command);
+                self.audit_rpm(
+                    &write.action,
+                    command_uses_sudo(&command_value),
+                    attempt_rc(write.attempts.last(), true),
+                    Some(write.target_rpm),
+                    Some("manual"),
+                );
+                return ControlFlow::Break(write.verified(command_value));
             }
         }
+        ControlFlow::Continue(())
+    }
+
+    /// Python's closing step: roll an accepted but unverified write back to
+    /// Apple's curve, audit the last attempt and report the failure.
+    fn fail_rpm_write(&self, write: RpmWrite, opts: &RpmOptions) -> Value {
         let mut restore = Value::Null;
-        let mut restore_verified = !wrote_manual;
-        if wrote_manual {
+        let mut restore_verified = !write.wrote_manual;
+        if write.wrote_manual {
             if hw_op_fenced() {
-                return cancelled(
-                    wrote_manual,
-                    &attempts,
-                    "fan RPM fallback auto restore cancelled after detach",
-                );
+                return write.cancelled("fan RPM fallback auto restore cancelled after detach");
             }
             let settle_timeout = FAN_RESTORE_VERIFY_TIMEOUT
                 .min(Duration::from_millis(500).max(opts.verify_timeout * 2));
@@ -387,29 +461,30 @@ impl Thermal {
             );
             restore_verified = py_truthy(field(&restore, "ok"));
         }
-        if let Some(last) = attempts.last() {
+        if let Some(last) = write.attempts.last() {
             let command = if last.is_object() {
                 field(last, "command")
             } else {
                 &Value::Null
             };
             self.audit_rpm(
-                &action,
+                &write.action,
                 command_uses_sudo(command),
                 attempt_rc(Some(last), false),
                 None,
-                (wrote_manual && restore_verified).then_some("auto"),
+                (write.wrote_manual && restore_verified).then_some("auto"),
             );
         }
+        let target_rpm = write.target_rpm;
         object(vec![
             ("ok", json!(false)),
             ("rpm", json!(target_rpm)),
             ("dry_run", json!(false)),
-            ("hw_mutated", json!(wrote_manual)),
+            ("hw_mutated", json!(write.wrote_manual)),
             ("restore", restore),
             ("restore_verified", json!(restore_verified)),
-            ("detection", detection),
-            ("attempts", Value::Array(attempts)),
+            ("detection", write.detection),
+            ("attempts", Value::Array(write.attempts)),
             (
                 "message",
                 json!(format!(

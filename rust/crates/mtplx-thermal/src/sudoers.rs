@@ -479,36 +479,55 @@ fn install_with_security(config: &Config, rule_line: &str, binary_path: &str) ->
 /// unless `stdin_tty`), falling back to the macOS admin dialog, and finally
 /// proven with `sudo -n <binary> status`.
 #[must_use]
-#[expect(
-    clippy::too_many_lines,
-    reason = "Python's install_passwordless_sudoers_rule, branch for branch"
-)]
 pub fn install_passwordless_sudoers_rule(
     config: &Config,
     binary_path: Option<&str>,
     stdin_tty: bool,
 ) -> Value {
-    let binary_path = match binary_path {
-        Some(path) => path.to_owned(),
-        None => match find_thermalforge(config) {
-            Some(path) => text(&path),
-            None => {
-                return object(vec![
-                    ("ok", json!(false)),
-                    ("step", json!("locate_thermalforge")),
-                    (
-                        "message",
-                        json!("ThermalForge is not installed. Run `mtplx max --install` first."),
-                    ),
-                ]);
-            }
-        },
+    let binary_path = match locate_rule_binary(config, binary_path) {
+        Ok(binary_path) => binary_path,
+        Err(failure) => return failure,
     };
+    let (rule_line, check) = match checked_rule(config, &binary_path) {
+        Ok(checked) => checked,
+        Err(failure) => return failure,
+    };
+    let mut steps = vec![check];
+    let method = match install_rule(config, &rule_line, &binary_path, stdin_tty, &mut steps) {
+        Ok(method) => method,
+        Err(failure) => return failure,
+    };
+    verify_passwordless(config, method, &binary_path, &rule_line, steps)
+}
+
+/// `install_passwordless_sudoers_rule`'s `binary_path or _find_thermalforge()`
+/// step: the binary the rule names, or the failure result when there is none.
+fn locate_rule_binary(config: &Config, binary_path: Option<&str>) -> Result<String, Value> {
+    match binary_path {
+        Some(path) => Ok(path.to_owned()),
+        None => match find_thermalforge(config) {
+            Some(path) => Ok(text(&path)),
+            None => Err(object(vec![
+                ("ok", json!(false)),
+                ("step", json!("locate_thermalforge")),
+                (
+                    "message",
+                    json!("ThermalForge is not installed. Run `mtplx max --install` first."),
+                ),
+            ])),
+        },
+    }
+}
+
+/// `install_passwordless_sudoers_rule`'s `sudoers_rule_for` and
+/// `_visudo_check_rule` steps: the rule line and visudo's passing check, or
+/// the failure result. Nothing privileged has run yet.
+fn checked_rule(config: &Config, binary_path: &str) -> Result<(String, Value), Value> {
     let user = current_user(config);
-    let rule_line = match sudoers_rule_for(&user, &binary_path) {
+    let rule_line = match sudoers_rule_for(&user, binary_path) {
         Ok(rule) => rule,
         Err(error) => {
-            return object(vec![
+            return Err(object(vec![
                 ("ok", json!(false)),
                 ("step", json!("build_rule")),
                 ("binary_path", json!(binary_path)),
@@ -516,7 +535,7 @@ pub fn install_passwordless_sudoers_rule(
                     "message",
                     json!(format!("Passwordless sudo was not configured: {error}.")),
                 ),
-            ]);
+            ]));
         }
     };
 
@@ -527,63 +546,81 @@ pub fn install_passwordless_sudoers_rule(
         let message = format!(
             "Passwordless sudo was not configured: visudo rejected the rule, so nothing was installed. {said}"
         );
-        return object(vec![
+        return Err(object(vec![
             ("ok", json!(false)),
             ("step", json!("visudo_check")),
             ("binary_path", json!(binary_path)),
             ("rule", json!(rule_line)),
             ("message", json!(message.trim())),
             ("steps", json!([check])),
-        ]);
+        ]));
     }
+    Ok((rule_line, check))
+}
 
-    let mut steps = vec![check];
-    let interactive = stdin_tty;
-    let install = install_with_sudo(config, &rule_line, &binary_path, interactive);
+/// `install_passwordless_sudoers_rule`'s install step: through `sudo` (`-n`
+/// unless `interactive`), falling back to the macOS admin dialog. The method
+/// that worked, or the failure result.
+fn install_rule(
+    config: &Config,
+    rule_line: &str,
+    binary_path: &str,
+    interactive: bool,
+    steps: &mut Vec<Value>,
+) -> Result<&'static str, Value> {
+    let install = install_with_sudo(config, rule_line, binary_path, interactive);
     let install_ok = install.get("ok").is_some_and(py_truthy);
     let sudo_said = str_field(&install, "stderr").trim().to_owned();
     steps.push(install);
-    let mut method = "sudo";
-    if !install_ok {
-        // No terminal to type a password into (the GUI app, a piped or
-        // background start), or sudo refused: ask through macOS's admin
-        // dialog instead of hanging on a prompt.
-        let security = install_with_security(config, &rule_line, &binary_path);
-        let security_ok = security.get("ok").is_some_and(py_truthy);
-        let security_message = security
-            .get("message")
-            .filter(|message| py_truthy(message))
-            .map(py_str);
-        steps.push(security);
-        method = STEP_SECURITY;
-        if !security_ok {
-            let mut parts = vec![format!("Could not write {}.", text(&config.sudoers_file))];
-            if !sudo_said.is_empty() {
-                parts.push(format!("sudo said: {sudo_said}."));
-            }
-            if let Some(message) = security_message {
-                parts.push(message);
-            }
-            if !interactive {
-                parts.push(
-                    "Run `mtplx max --grant-sudo` in a terminal to enter your password.".to_owned(),
-                );
-            }
-            return object(vec![
-                ("ok", json!(false)),
-                ("step", json!(STEP_SUDO)),
-                ("binary_path", json!(binary_path)),
-                ("message", json!(parts.join(" "))),
-                ("steps", Value::Array(steps)),
-            ]);
-        }
+    if install_ok {
+        return Ok("sudo");
     }
+    // No terminal to type a password into (the GUI app, a piped or
+    // background start), or sudo refused: ask through macOS's admin dialog
+    // instead of hanging on a prompt.
+    let security = install_with_security(config, rule_line, binary_path);
+    let security_ok = security.get("ok").is_some_and(py_truthy);
+    let security_message = security
+        .get("message")
+        .filter(|message| py_truthy(message))
+        .map(py_str);
+    steps.push(security);
+    if security_ok {
+        return Ok(STEP_SECURITY);
+    }
+    let mut parts = vec![format!("Could not write {}.", text(&config.sudoers_file))];
+    if !sudo_said.is_empty() {
+        parts.push(format!("sudo said: {sudo_said}."));
+    }
+    if let Some(message) = security_message {
+        parts.push(message);
+    }
+    if !interactive {
+        parts.push("Run `mtplx max --grant-sudo` in a terminal to enter your password.".to_owned());
+    }
+    Err(object(vec![
+        ("ok", json!(false)),
+        ("step", json!(STEP_SUDO)),
+        ("binary_path", json!(binary_path)),
+        ("message", json!(parts.join(" "))),
+        ("steps", Value::Array(std::mem::take(steps))),
+    ]))
+}
 
+/// `install_passwordless_sudoers_rule`'s final sanity check: `sudo -n
+/// <binary> status` must now run without a password.
+fn verify_passwordless(
+    config: &Config,
+    method: &str,
+    binary_path: &str,
+    rule_line: &str,
+    mut steps: Vec<Value>,
+) -> Value {
     // Final sanity: passwordless sudo should now work for this exact binary.
     let probe_command = [
         "sudo".to_owned(),
         "-n".to_owned(),
-        binary_path.clone(),
+        binary_path.to_owned(),
         "status".to_owned(),
     ];
     let probe = run_probe(config, &probe_command, VERIFY_TIMEOUT);

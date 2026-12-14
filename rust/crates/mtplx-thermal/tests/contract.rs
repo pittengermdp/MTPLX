@@ -530,15 +530,12 @@ fn marker_raw(path: &Path) -> Value {
     raw
 }
 
-/// Calls one lifecycle fixture function, or `None` for any other.
-#[expect(
-    clippy::too_many_lines,
-    reason = "one arm per recorder function, as record.py's lifecycle_call"
-)]
-fn dispatch_lifecycle(
+/// Calls one marker fixture function (the marker file, the overdrive fan
+/// owner and the reload handoff: the first half of `record.py`'s
+/// `lifecycle_call`), or `None` for any other.
+fn dispatch_marker(
     thermal: &Arc<Thermal>,
     sandbox: &Sandbox,
-    state: &mut Lifecycle,
     name: &str,
     args: &Value,
 ) -> Option<Value> {
@@ -600,6 +597,22 @@ fn dispatch_lifecycle(
             };
             json!(max_marker_owned_by(path, token("owner_token")))
         }
+        _ => return None,
+    };
+    Some(result)
+}
+
+/// Calls one lifecycle fixture function (the exit hooks, `MaxSession` and the
+/// sidecar: the second half of `record.py`'s `lifecycle_call`), or `None` for
+/// any other.
+fn dispatch_lifecycle(
+    thermal: &Arc<Thermal>,
+    sandbox: &Sandbox,
+    state: &mut Lifecycle,
+    name: &str,
+    args: &Value,
+) -> Option<Value> {
+    let result = match name {
         "install_max_lifecycle_hooks" => {
             let hook = MaxLifecycle::install(thermal);
             let owner = hook
@@ -634,34 +647,38 @@ fn dispatch_lifecycle(
             let result = state.session().stop();
             state.session_view(json!({"result": result}))
         }
-        "sidecar_main" => {
-            let parent = if args.get("parent_pid").is_some() {
-                i64::from(pid_arg(&args["parent_pid"]))
-            } else {
-                DEAD_PID
-            };
-            let mut sidecar = SidecarArgs::new(parent, Sandbox::text(&sandbox.cli));
-            if args.get("marker").is_none() {
-                sidecar.marker = Some(marker.clone());
-            }
-            sidecar.owner_token = token("owner_token").map(str::to_owned);
-            sidecar.poll_seconds = 0.1;
-            if let Some(lifetime) = args["max_lifetime_seconds"].as_f64() {
-                sidecar.max_lifetime_seconds = lifetime;
-            }
-            let rc = thermal.run_sidecar(&sidecar);
-            let log: Vec<Value> = Sandbox::drain(&thermal.sidecar_log_path())
-                .iter()
-                .map(|line| {
-                    let message = line.splitn(3, ' ').nth(2).unwrap_or_default();
-                    json!(format!("$STAMP pid=$PID {message}"))
-                })
-                .collect();
-            json!({"rc": rc, "log": log})
-        }
+        "sidecar_main" => sidecar_main(thermal, sandbox, args),
         _ => return None,
     };
     Some(result)
+}
+
+/// The recorder's `sidecar_main` call: the sidecar run in this process
+/// against the sandbox's stub, its log lines with the stamp and pid masked.
+fn sidecar_main(thermal: &Thermal, sandbox: &Sandbox, args: &Value) -> Value {
+    let parent = if args.get("parent_pid").is_some() {
+        i64::from(pid_arg(&args["parent_pid"]))
+    } else {
+        DEAD_PID
+    };
+    let mut sidecar = SidecarArgs::new(parent, Sandbox::text(&sandbox.cli));
+    if args.get("marker").is_none() {
+        sidecar.marker = Some(thermal.config().max_marker_path());
+    }
+    sidecar.owner_token = args["owner_token"].as_str().map(str::to_owned);
+    sidecar.poll_seconds = 0.1;
+    if let Some(lifetime) = args["max_lifetime_seconds"].as_f64() {
+        sidecar.max_lifetime_seconds = lifetime;
+    }
+    let rc = thermal.run_sidecar(&sidecar);
+    let log: Vec<Value> = Sandbox::drain(&thermal.sidecar_log_path())
+        .iter()
+        .map(|line| {
+            let message = line.splitn(3, ' ').nth(2).unwrap_or_default();
+            json!(format!("$STAMP pid=$PID {message}"))
+        })
+        .collect();
+    json!({"rc": rc, "log": log})
 }
 
 /// Calls one fixture function on the Rust port, or `None` when it is not
@@ -673,6 +690,9 @@ fn dispatch(
     name: &str,
     args: &Value,
 ) -> Option<Value> {
+    if let Some(result) = dispatch_marker(thermal, sandbox, name, args) {
+        return Some(result);
+    }
     if let Some(result) = dispatch_lifecycle(thermal, sandbox, state, name, args) {
         return Some(result);
     }

@@ -452,10 +452,6 @@ impl Thermal {
     /// `~/.mtplx/build`, the binary copied to `~/.mtplx/bin`. Upstream's
     /// installer is never run: it would install into `/usr/local/bin` and
     /// lock a launchd daemon to that path.
-    #[expect(
-        clippy::too_many_lines,
-        reason = "Python's _install_from_source, branch for branch"
-    )]
     fn install_from_source(&self, options: InstallOptions) -> Value {
         let mut steps: Vec<Value> = Vec::new();
 
@@ -470,91 +466,18 @@ impl Thermal {
         };
 
         let build_dir = self.config.thermalforge_build_dir();
-        let build_text = text(&build_dir);
         if let Some(parent) = build_dir.parent() {
             // Python's `os.makedirs` raises here; a failure shows in the
             // clone instead.
             let _ = fs::create_dir_all(parent);
         }
 
-        if build_dir.join(".git").is_dir() {
-            let command = [
-                text(&git),
-                "-C".to_owned(),
-                build_text.clone(),
-                "pull".to_owned(),
-                "--ff-only".to_owned(),
-            ];
-            let pull = self.run_step(options, &command, GIT_PULL_TIMEOUT, None, "git_pull");
-            let pulled = truthy_field(&pull, "ok");
-            steps.push(pull);
-            if !pulled {
-                // The working tree may be dirty: wipe it and clone again.
-                let _ = fs::remove_dir_all(&build_dir);
-            }
+        if let Err(failure) = self.checkout_thermalforge(options, &git, &build_dir, &mut steps) {
+            return failure;
         }
-
-        if !build_dir.join(".git").is_dir() {
-            let command = [
-                text(&git),
-                "clone".to_owned(),
-                "--depth".to_owned(),
-                "1".to_owned(),
-                THERMALFORGE_GIT_URL.to_owned(),
-                build_text.clone(),
-            ];
-            let clone = self.run_step(options, &command, GIT_CLONE_TIMEOUT, None, "git_clone");
-            let cloned = truthy_field(&clone, "ok");
-            steps.push(clone);
-            if !cloned {
-                return self.step_failure(
-                    "git_clone",
-                    &format!(
-                        "git clone of {THERMALFORGE_GIT_URL} failed. Check your network \
-                         connection and re-run `mtplx max --install`."
-                    ),
-                    steps,
-                );
-            }
-        }
-
-        let command = [
-            text(&swift),
-            "build".to_owned(),
-            "-c".to_owned(),
-            "release".to_owned(),
-        ];
-        let swift_build = self.run_step(
-            options,
-            &command,
-            SWIFT_BUILD_TIMEOUT,
-            Some(&build_dir),
-            "swift_build",
-        );
-        let swift_ok = truthy_field(&swift_build, "ok");
-        steps.push(swift_build);
-        if !swift_ok {
-            return self.step_failure(
-                "swift_build",
-                "swift build failed. The most common cause is incomplete Xcode command-line \
-                 tools. Run `xcode-select --install` and re-run `mtplx max --install`.",
-                steps,
-            );
-        }
-
-        let Some(built_binary) = BUILT_BINARY_CANDIDATES
-            .iter()
-            .map(|candidate| build_dir.join(candidate))
-            .find(|candidate| candidate.is_file())
-        else {
-            return self.step_failure(
-                "post_build_locate",
-                &format!(
-                    "swift build reported success but no thermalforge binary was produced. \
-                     Re-run `mtplx max --install` after deleting {build_text}."
-                ),
-                steps,
-            );
+        let built_binary = match self.build_thermalforge(options, &swift, &build_dir, &mut steps) {
+            Ok(built_binary) => built_binary,
+            Err(failure) => return failure,
         };
 
         if let Some(mut failure) =
@@ -574,13 +497,114 @@ impl Thermal {
         )
     }
 
+    /// `_install_from_source`'s checkout: `git pull --ff-only` an existing
+    /// clone (wiped when the pull fails), then `git clone --depth 1` when
+    /// there is none. The failure result when the clone fails.
+    fn checkout_thermalforge(
+        &self,
+        options: InstallOptions,
+        git: &Path,
+        build_dir: &Path,
+        steps: &mut Vec<Value>,
+    ) -> Result<(), Value> {
+        let build_text = text(build_dir);
+        if build_dir.join(".git").is_dir() {
+            let command = [
+                text(git),
+                "-C".to_owned(),
+                build_text.clone(),
+                "pull".to_owned(),
+                "--ff-only".to_owned(),
+            ];
+            let pull = self.run_step(options, &command, GIT_PULL_TIMEOUT, None, "git_pull");
+            let pulled = truthy_field(&pull, "ok");
+            steps.push(pull);
+            if !pulled {
+                // The working tree may be dirty: wipe it and clone again.
+                let _ = fs::remove_dir_all(build_dir);
+            }
+        }
+
+        if !build_dir.join(".git").is_dir() {
+            let command = [
+                text(git),
+                "clone".to_owned(),
+                "--depth".to_owned(),
+                "1".to_owned(),
+                THERMALFORGE_GIT_URL.to_owned(),
+                build_text,
+            ];
+            let clone = self.run_step(options, &command, GIT_CLONE_TIMEOUT, None, "git_clone");
+            let cloned = truthy_field(&clone, "ok");
+            steps.push(clone);
+            if !cloned {
+                return Err(self.step_failure(
+                    "git_clone",
+                    &format!(
+                        "git clone of {THERMALFORGE_GIT_URL} failed. Check your network \
+                         connection and re-run `mtplx max --install`."
+                    ),
+                    std::mem::take(steps),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// `_install_from_source`'s build: `swift build -c release` in the
+    /// checkout, then the first built binary candidate that exists. The
+    /// failure result when the build fails or leaves no binary.
+    fn build_thermalforge(
+        &self,
+        options: InstallOptions,
+        swift: &Path,
+        build_dir: &Path,
+        steps: &mut Vec<Value>,
+    ) -> Result<PathBuf, Value> {
+        let command = [
+            text(swift),
+            "build".to_owned(),
+            "-c".to_owned(),
+            "release".to_owned(),
+        ];
+        let swift_build = self.run_step(
+            options,
+            &command,
+            SWIFT_BUILD_TIMEOUT,
+            Some(build_dir),
+            "swift_build",
+        );
+        let swift_ok = truthy_field(&swift_build, "ok");
+        steps.push(swift_build);
+        if !swift_ok {
+            return Err(self.step_failure(
+                "swift_build",
+                "swift build failed. The most common cause is incomplete Xcode command-line \
+                 tools. Run `xcode-select --install` and re-run `mtplx max --install`.",
+                std::mem::take(steps),
+            ));
+        }
+
+        BUILT_BINARY_CANDIDATES
+            .iter()
+            .map(|candidate| build_dir.join(candidate))
+            .find(|candidate| candidate.is_file())
+            .ok_or_else(|| {
+                self.step_failure(
+                    "post_build_locate",
+                    &format!(
+                        "swift build reported success but no thermalforge binary was produced. \
+                         Re-run `mtplx max --install` after deleting {}.",
+                        text(build_dir)
+                    ),
+                    std::mem::take(steps),
+                )
+            })
+    }
+
     /// Python's `_install_from_homebrew`: `brew install` the tap, then (unless
     /// `install_daemon` is off) `sudo thermalforge install`. A daemon that
     /// does not install still leaves a working CLI, so that is `ok`.
-    #[expect(
-        clippy::too_many_lines,
-        reason = "Python's _install_from_homebrew, branch for branch"
-    )]
     fn install_from_homebrew(&self, options: InstallOptions) -> Value {
         let mut steps: Vec<Value> = Vec::new();
         let Some(brew) = self.config.which("brew") else {
@@ -647,6 +671,18 @@ impl Thermal {
             ]);
         }
 
+        self.install_homebrew_daemon(options, steps, detection)
+    }
+
+    /// `_install_from_homebrew`'s daemon step: `sudo <thermalforge> install`.
+    /// A daemon that does not install still leaves a working CLI, so both
+    /// results are `ok`; `daemon_ok` tells them apart.
+    fn install_homebrew_daemon(
+        &self,
+        options: InstallOptions,
+        mut steps: Vec<Value>,
+        detection: Value,
+    ) -> Value {
         let daemon_path = detection
             .get("selected")
             .filter(|selected| py_truthy(selected))
