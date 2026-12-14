@@ -99,7 +99,10 @@ def main() -> int:
         from mtplx.runtime import load
 
         started = time.perf_counter()
-        runtime = load(args.pack, mtp=bool(args.mtp_depth))
+        # Python splices image rows only through the MTP-patched runtime
+        # (forward_ar refuses input embeddings otherwise), so both arms load
+        # it; the one-token arm then decodes without the head.
+        runtime = load(args.pack, mtp=True)
         print(f"loaded in {time.perf_counter() - started:.1f}s", file=sys.stderr)
         tokenizer = runtime.tokenizer
         reports = reference._installed_reports(runtime)
