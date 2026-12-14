@@ -1,0 +1,245 @@
+[
+ {
+  "error": null,
+  "file": "rgb.png",
+  "height": 30,
+  "name": "rgb.png",
+  "ok": true,
+  "rgb": "rgb_png.rgb",
+  "width": 40
+ },
+ {
+  "error": null,
+  "file": "rgba.png",
+  "height": 30,
+  "name": "rgba.png",
+  "ok": true,
+  "rgb": "rgba_png.rgb",
+  "width": 40
+ },
+ {
+  "error": null,
+  "file": "palette.png",
+  "height": 30,
+  "name": "palette.png",
+  "ok": true,
+  "rgb": "palette_png.rgb",
+  "width": 40
+ },
+ {
+  "error": null,
+  "file": "palette_trns.png",
+  "height": 30,
+  "name": "palette_trns.png",
+  "ok": true,
+  "rgb": "palette_trns_png.rgb",
+  "width": 40
+ },
+ {
+  "error": null,
+  "file": "gray.png",
+  "height": 30,
+  "name": "gray.png",
+  "ok": true,
+  "rgb": "gray_png.rgb",
+  "width": 40
+ },
+ {
+  "error": null,
+  "file": "gray_alpha.png",
+  "height": 30,
+  "name": "gray_alpha.png",
+  "ok": true,
+  "rgb": "gray_alpha_png.rgb",
+  "width": 40
+ },
+ {
+  "error": null,
+  "file": "rgb16.png",
+  "height": 30,
+  "name": "rgb16.png",
+  "ok": true,
+  "rgb": "rgb16_png.rgb",
+  "width": 40
+ },
+ {
+  "error": null,
+  "file": "gray16.png",
+  "height": 30,
+  "name": "gray16.png",
+  "ok": true,
+  "rgb": "gray16_png.rgb",
+  "width": 40
+ },
+ {
+  "error": null,
+  "file": "baseline.jpg",
+  "height": 30,
+  "name": "baseline.jpg",
+  "ok": true,
+  "rgb": "baseline_jpg.rgb",
+  "width": 40
+ },
+ {
+  "error": null,
+  "file": "progressive.jpg",
+  "height": 30,
+  "name": "progressive.jpg",
+  "ok": true,
+  "rgb": "progressive_jpg.rgb",
+  "width": 40
+ },
+ {
+  "error": null,
+  "file": "gray.jpg",
+  "height": 30,
+  "name": "gray.jpg",
+  "ok": true,
+  "rgb": "gray_jpg.rgb",
+  "width": 40
+ },
+ {
+  "error": null,
+  "file": "cmyk.jpg",
+  "height": 30,
+  "name": "cmyk.jpg",
+  "ok": true,
+  "rgb": "cmyk_jpg.rgb",
+  "width": 40
+ },
+ {
+  "error": null,
+  "file": "orient2.jpg",
+  "height": 30,
+  "name": "orient2.jpg",
+  "ok": true,
+  "rgb": "orient2_jpg.rgb",
+  "width": 40
+ },
+ {
+  "error": null,
+  "file": "orient3.jpg",
+  "height": 30,
+  "name": "orient3.jpg",
+  "ok": true,
+  "rgb": "orient3_jpg.rgb",
+  "width": 40
+ },
+ {
+  "error": null,
+  "file": "orient4.jpg",
+  "height": 30,
+  "name": "orient4.jpg",
+  "ok": true,
+  "rgb": "orient4_jpg.rgb",
+  "width": 40
+ },
+ {
+  "error": null,
+  "file": "orient5.jpg",
+  "height": 40,
+  "name": "orient5.jpg",
+  "ok": true,
+  "rgb": "orient5_jpg.rgb",
+  "width": 30
+ },
+ {
+  "error": null,
+  "file": "orient6.jpg",
+  "height": 40,
+  "name": "orient6.jpg",
+  "ok": true,
+  "rgb": "orient6_jpg.rgb",
+  "width": 30
+ },
+ {
+  "error": null,
+  "file": "orient7.jpg",
+  "height": 40,
+  "name": "orient7.jpg",
+  "ok": true,
+  "rgb": "orient7_jpg.rgb",
+  "width": 30
+ },
+ {
+  "error": null,
+  "file": "orient8.jpg",
+  "height": 40,
+  "name": "orient8.jpg",
+  "ok": true,
+  "rgb": "orient8_jpg.rgb",
+  "width": 30
+ },
+ {
+  "error": null,
+  "file": "orient6.png",
+  "height": 40,
+  "name": "orient6.png",
+  "ok": true,
+  "rgb": "orient6_png.rgb",
+  "width": 30
+ },
+ {
+  "error": null,
+  "file": "still.gif",
+  "height": 30,
+  "name": "still.gif",
+  "ok": true,
+  "rgb": "still_gif.rgb",
+  "width": 40
+ },
+ {
+  "error": null,
+  "file": "anim.gif",
+  "height": 30,
+  "name": "anim.gif",
+  "ok": true,
+  "rgb": "anim_gif.rgb",
+  "width": 40
+ },
+ {
+  "error": null,
+  "file": "lossless.webp",
+  "height": 30,
+  "name": "lossless.webp",
+  "ok": true,
+  "rgb": "lossless_webp.rgb",
+  "width": 40
+ },
+ {
+  "error": null,
+  "file": "lossy.webp",
+  "height": 30,
+  "name": "lossy.webp",
+  "ok": true,
+  "rgb": "lossy_webp.rgb",
+  "width": 40
+ },
+ {
+  "error": null,
+  "file": "rgb.bmp",
+  "height": 30,
+  "name": "rgb.bmp",
+  "ok": true,
+  "rgb": "rgb_bmp.rgb",
+  "width": 40
+ },
+ {
+  "error": "decode",
+  "file": "garbage.bin",
+  "height": null,
+  "name": "garbage.bin",
+  "ok": false,
+  "rgb": null,
+  "width": null
+ },
+ {
+  "error": "dims",
+  "file": "wide.png",
+  "height": null,
+  "name": "wide.png",
+  "ok": false,
+  "rgb": null,
+  "width": null
+ }
+]
