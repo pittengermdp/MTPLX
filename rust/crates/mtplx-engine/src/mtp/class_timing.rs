@@ -330,7 +330,9 @@ fn prefill(model: &Model, history: &[i64]) -> Result<Cache> {
 }
 
 /// Check that every replay reproduces the forward's own arrays bit for bit,
-/// and one whole forward the capture's logits; each leaves the cache restored.
+/// and one whole forward the capture's logits. Each starts from the cache
+/// restored to `snap` (the capture leaves it where its forward did), and the
+/// cache is left restored.
 fn exactness(
     model: &Model,
     captured: &Captured,
@@ -340,6 +342,7 @@ fn exactness(
     rows: i32,
 ) -> Result<()> {
     for class in Class::ALL {
+        model.restore(cache, snap)?;
         let replay = model.replay(class, captured, cache)?;
         let expected = model.expected(class, captured);
         if replay.outputs.len() != expected.len() {
@@ -359,8 +362,8 @@ fn exactness(
                 )));
             }
         }
-        model.restore(cache, snap)?;
     }
+    model.restore(cache, snap)?;
     let logits = whole_logits(model, verify, rows, cache)?;
     if !same_bits(&logits, captured.logits())? {
         return Err(Error::Request(
