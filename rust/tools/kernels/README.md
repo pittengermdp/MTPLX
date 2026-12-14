@@ -42,3 +42,7 @@ cargo test --release -p mtplx-qwen4 qsa_sparse -- --ignored --nocapture
 The first is the bit-identity test. It skips, and says so, when the fixtures are absent. The
 second times the Rust kernel at each case beside the manifest's Python median. Run it on a quiet
 GPU, interleaved with `--time` re-recordings.
+
+Set `MTPLX_KERNEL_FIXTURES_REQUIRED=1` (or `true`, `yes`, `on`) where a pass must mean the kernel
+was compared, such as a gate run before a push. Then a missing or partial fixture set fails both
+tests, naming the missing cases, instead of skipping them. Unset, the default, they skip as above.
