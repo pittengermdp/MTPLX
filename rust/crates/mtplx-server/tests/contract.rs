@@ -27,7 +27,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use mtplx_engine::{FinishReason, FirstLogprobs, SessionOutcome};
-use mtplx_server::{AppState, FakeBackend, Script};
+use mtplx_server::{AppState, FakeBackend, Script, SecurityConfig};
 use serde_json::{Map, Value, json};
 use tokenizers::Tokenizer;
 
@@ -1439,4 +1439,126 @@ async fn the_chat_page_is_served_at_the_root() {
     assert_eq!(response.status(), 200);
     assert!(response.headers().get("content-type").is_none());
     assert_eq!(response.text().await.expect("no body"), "");
+}
+
+/// What `/health`, the settings, `/v1` and the chat page report about the
+/// API key, read with `bearer` (when given).
+async fn auth_report(
+    client: &reqwest::Client,
+    base: &str,
+    bearer: Option<&str>,
+) -> (Value, Value, Value, String) {
+    let get = |path: &str| {
+        let request = client.get(format!("{base}{path}"));
+        match bearer {
+            Some(key) => request.bearer_auth(key),
+            None => request,
+        }
+    };
+    let health = get("/health").send().await.expect("GET /health");
+    assert_eq!(health.status(), 200);
+    let health: Value = health.json().await.expect("the health JSON");
+    let settings = get("/v1/mtplx/settings")
+        .send()
+        .await
+        .expect("the settings");
+    assert_eq!(settings.status(), 200);
+    let settings: Value = settings.json().await.expect("the settings JSON");
+    let root = get("/v1").send().await.expect("GET /v1");
+    assert_eq!(root.status(), 200);
+    let root: Value = root.json().await.expect("the /v1 JSON");
+    let page = get("/").send().await.expect("GET /");
+    assert_eq!(page.status(), 200);
+    let page = page.text().await.expect("the page");
+    (health, settings, root, page)
+}
+
+/// `/health`, the settings, `/v1` and the chat page report the gate's
+/// policy as Python reports its flags: whether a key is required and where
+/// it came from, and `/health` the rate limit. The key itself never shows.
+#[tokio::test]
+async fn the_answers_report_the_api_key_policy() {
+    let Some(pack) = pack() else {
+        eprintln!("skipped: no Qwen4 pack (set MTPLX_PARITY_PACK)");
+        return;
+    };
+    let tokenizer =
+        Arc::new(mtplx_engine::load_tokenizer(&pack).expect("the pack's tokenizer loads"));
+    let backend = Arc::new(FakeBackend::new(tokenizer, &pack));
+    let state = AppState::with_backend(&pack, Some("qwen4-auth".to_owned()), backend)
+        .expect("the server state builds");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("a port");
+    let base = format!("http://{}", listener.local_addr().expect("an address"));
+    tokio::spawn(mtplx_server::serve(
+        listener,
+        Arc::clone(&state),
+        std::future::pending(),
+    ));
+    let client = reqwest::Client::new();
+
+    let (health, settings, root, page) = auth_report(&client, &base, None).await;
+    assert_eq!(health["api_key_required"], false);
+    assert_eq!(health["api_key_source"], "none");
+    assert_eq!(health["rate_limit_per_minute"], 0);
+    assert_eq!(health["startup"]["api_key_required"], false);
+    assert_eq!(health["startup"]["api_key_source"], "none");
+    assert_eq!(settings["api_key_required"], false);
+    assert_eq!(settings["api_key_source"], "none");
+    assert_eq!(root["openwebui"]["api_key"], "leave blank for localhost");
+    assert!(page.contains("<span class=\"dim\">local · no API key</span>"));
+    let keys: Vec<&str> = health
+        .as_object()
+        .expect("an object")
+        .keys()
+        .map(String::as_str)
+        .collect();
+    let at = keys
+        .iter()
+        .position(|&key| key == "max_response_tokens")
+        .expect("max_response_tokens");
+    assert_eq!(
+        keys[at..at + 4],
+        [
+            "max_response_tokens",
+            "api_key_required",
+            "api_key_source",
+            "rate_limit_per_minute"
+        ]
+    );
+
+    let secret = "k1-never-shown";
+    state.set_security(SecurityConfig {
+        api_key: Some(secret.to_owned()),
+        api_key_source: "flag".to_owned(),
+        rate_limit_per_minute: 7,
+        cors_origins: Vec::new(),
+    });
+    let (health, settings, root, page) = auth_report(&client, &base, Some(secret)).await;
+    assert_eq!(health["api_key_required"], true);
+    assert_eq!(health["api_key_source"], "flag");
+    assert_eq!(health["rate_limit_per_minute"], 7);
+    assert_eq!(health["startup"]["api_key_required"], true);
+    assert_eq!(health["startup"]["api_key_source"], "flag");
+    assert!(health["startup"].get("rate_limit_per_minute").is_none());
+    assert_eq!(settings["api_key_required"], true);
+    assert_eq!(settings["api_key_source"], "flag");
+    assert_eq!(
+        root["openwebui"]["api_key"],
+        "use the API key you started MTPLX with"
+    );
+    assert!(page.contains("<span class=\"dim\">API key required</span>"));
+    assert!(!page.contains("local · no API key"));
+    for answer in [
+        &health.to_string(),
+        &settings.to_string(),
+        &root.to_string(),
+        &page,
+    ] {
+        assert!(
+            !answer.contains(secret),
+            "the key stays out of every answer"
+        );
+    }
 }

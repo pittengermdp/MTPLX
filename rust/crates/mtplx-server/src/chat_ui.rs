@@ -145,11 +145,12 @@ pub(crate) fn request_origin(headers: &HeaderMap) -> String {
 
 /// `GET /`: the chat page.
 pub(crate) async fn page(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Html<String> {
-    // The API-key gate is not built yet, so no key is ever required.
+    // The note says whether the gate asks for a key, as Python's does.
+    let api_key_required = state.gate().config().api_key.is_some();
     Html(render(
         &state.model_id,
         &request_origin(&headers),
-        false,
+        api_key_required,
         &page_defaults(&state),
         false,
     ))

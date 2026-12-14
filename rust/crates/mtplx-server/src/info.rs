@@ -473,6 +473,9 @@ pub(crate) async fn health(State(state): State<Arc<AppState>>) -> Json<Value> {
     };
     let telemetry = &state.telemetry;
     let window = engine.context_limit.unwrap_or(0);
+    let gate = state.gate();
+    let security = gate.config();
+    let key_required = security.api_key.is_some();
     let mut body = Map::new();
     body.insert("ok".into(), json!(status != "error"));
     body.insert("status".into(), json!(status));
@@ -493,6 +496,12 @@ pub(crate) async fn health(State(state): State<Arc<AppState>>) -> Json<Value> {
         json!({"tokens": window, "basis": "engine_context_limit"}),
     );
     body.insert("max_response_tokens".into(), Value::Null);
+    body.insert("api_key_required".into(), json!(key_required));
+    body.insert("api_key_source".into(), json!(security.api_key_source));
+    body.insert(
+        "rate_limit_per_minute".into(),
+        json!(security.rate_limit_per_minute),
+    );
     body.insert("vision".into(), json!({"enabled": false, "formats": []}));
     body.insert("anthropic_tool_search".into(), json!(true));
     body.insert("enable_thinking".into(), json!(true));
@@ -509,7 +518,8 @@ pub(crate) async fn health(State(state): State<Arc<AppState>>) -> Json<Value> {
             "started_at": telemetry.started_s,
             "model_id": state.model_id,
             "model_path": telemetry.model_path,
-            "api_key_required": false,
+            "api_key_required": key_required,
+            "api_key_source": security.api_key_source,
             "model_controls": crate::settings_view::model_controls(&state),
         }),
     );
@@ -609,6 +619,11 @@ pub(crate) async fn models(State(state): State<Arc<AppState>>) -> Json<Value> {
 pub(crate) async fn root(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Json<Value> {
     let origin = crate::chat_ui::request_origin(&headers);
     let base = format!("{origin}/v1");
+    let api_key = if state.gate().config().api_key.is_some() {
+        "use the API key you started MTPLX with"
+    } else {
+        "leave blank for localhost"
+    };
     Json(json!({
         "ok": true,
         "name": "MTPLX OpenAI-compatible API (Rust port)",
@@ -618,7 +633,7 @@ pub(crate) async fn root(State(state): State<Arc<AppState>>, headers: HeaderMap)
         "openwebui": {
             "where": "Open WebUI -> Settings -> Connections -> OpenAI-compatible connection",
             "base_url": base,
-            "api_key": "leave blank for localhost",
+            "api_key": api_key,
             "model": state.model_id,
         },
         "endpoints": {

@@ -409,8 +409,13 @@ fn put_sampler(out: &mut Map<String, Value>, state: &AppState) {
         "enable_thinking",
         json!(live.enable_thinking.unwrap_or(true)),
     );
-    put(out, "api_key_required", json!(false));
-    put(out, "api_key_source", json!("none"));
+    let gate = state.gate();
+    put(
+        out,
+        "api_key_required",
+        json!(gate.config().api_key.is_some()),
+    );
+    put(out, "api_key_source", json!(gate.config().api_key_source));
     put(
         out,
         "reasoning_parser",

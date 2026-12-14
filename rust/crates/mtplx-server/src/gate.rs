@@ -79,6 +79,13 @@ impl Gate {
             tickets,
         }
     }
+
+    /// The policy this gate enforces, for the answers that report it
+    /// (`/health`, the settings, `/v1` and the chat page). Never the key
+    /// itself: callers read `api_key.is_some()` and `api_key_source`.
+    pub(crate) fn config(&self) -> &SecurityConfig {
+        &self.config
+    }
 }
 
 /// The 401 both gates answer a request without the configured key with:

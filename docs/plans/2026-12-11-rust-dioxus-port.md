@@ -2947,7 +2947,7 @@ Quality pack's tokenizer (`MTPLX_PARITY_PACK` names another pack).
 
 ### Where the build differs from this design
 
-- **The chat page at `/`** (phase 7, `chat_ui.rs`): Python's template is embedded unchanged (`assets/chat_ui.html`, taken from `_chat_ui_html` with its escapes evaluated). It is filled by Python's eight sequential replaces, and two unit tests check it byte for byte against Python's render for the same values. The controls start from the values the settings route reports. `HEAD /` answers 200 with no body. The note always reads "local · no API key" until the API-key gate is built.
+- **The chat page at `/`** (phase 7, `chat_ui.rs`): Python's template is embedded unchanged (`assets/chat_ui.html`, taken from `_chat_ui_html` with its escapes evaluated). It is filled by Python's eight sequential replaces, and two unit tests check it byte for byte against Python's render for the same values. The controls start from the values the settings route reports. `HEAD /` answers 200 with no body. The API-key note reads "API key required" when the gate holds a key, else "local · no API key", as Python's does.
 - **Session admin:** the `/admin/sessions*` and `/admin/cache/*` routes, and the snapshot's
   `sessions` and `session_bank`, read a `SessionAdmin` trait object. Its methods return boxed
   futures, because the bank answers from the engine thread. With the bank on, `BankAdmin` gives
@@ -2982,8 +2982,11 @@ Quality pack's tokenizer (`MTPLX_PARITY_PACK` names another pack).
   `HttpOnly` cookie, and `/mtplx/browser-auth/ticket` mints the ticket URL. Every 401 carries
   `WWW-Authenticate: Bearer realm="mtplx"`, and every 401 and 403 carries `X-MTPLX-Server: 1`. Its
   building blocks are in `security.rs`, each tested against vectors measured with Python's own
-  functions. The policy is set with `AppState::set_security`, but `mtplx-rs serve` has no key, rate-limit
-  or CORS flags yet, so the server still runs keyless on 127.0.0.1 and `api_key_required` stays false.
+  functions. The policy is set with `AppState::set_security`, and every answer that reports it reads it
+  from the gate: `/health`'s `api_key_required`, `api_key_source` and `rate_limit_per_minute` (and the
+  first two in `startup`), the settings' `api_key_required` and `api_key_source`, `/v1`'s Open WebUI hint
+  and the chat page's note. The key itself appears in no answer. `mtplx-rs serve` has no key,
+  rate-limit or CORS flags yet, so the server still runs keyless on 127.0.0.1.
 - **Client controls** (`client_controls.rs`, built after phase 6): requests are gated as Python's
   `_client_controls_allowed` and `_client_thinking_controls_allowed` gate them. The client hint
   comes from `X-MTPLX-Client`, `X-Client-Name`, `metadata.client` or `metadata.client_label`, then the
@@ -3023,8 +3026,8 @@ Quality pack's tokenizer (`MTPLX_PARITY_PACK` names another pack).
 - the thinking-budget guard: its state machine, budget resolution and the engine's policy hook are in, but no route attaches it (see §5f);
 - retrieval models;
 - fan control;
-- the API-key, rate-limit and CORS flags of `mtplx-rs serve`, and the auth fields of `/health` and the settings:
-  the gate is wired (`gate.rs`), but nothing sets a key yet;
+- the API-key, rate-limit and CORS flags of `mtplx-rs serve`: the gate is wired (`gate.rs`) and the
+  answers report its policy, but nothing sets a key yet;
 - the Swift app's Forge, benchmark, Hermes and client-integration surfaces.
 
 Each answers a clear error or is absent, and is listed with the phase it belongs to.
