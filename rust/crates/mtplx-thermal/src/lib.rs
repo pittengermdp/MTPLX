@@ -21,6 +21,7 @@
 pub mod audit;
 pub mod control;
 pub mod detect;
+pub mod gpu;
 pub mod lifecycle;
 pub mod marker;
 pub mod max_session;
@@ -31,10 +32,12 @@ pub mod sidecar;
 pub mod smart;
 pub mod socket;
 pub mod status;
+pub mod telemetry;
 pub mod verified;
 
 pub use audit::{AuditEntry, FencePredicate};
 pub use control::Profile;
+pub use gpu::{GpuPState, GpuPStateTable};
 pub use lifecycle::{MaxLifecycle, SidecarSpawner, run_exit_cleanups};
 pub use max_session::{MaxSession, MaxSessionOptions};
 pub use modes::{
@@ -44,6 +47,7 @@ pub use probe::{FORBID_LIVE_ENV, forbidden_receipt, is_live_binary_command, run_
 pub use rpm::RpmOptions;
 pub use sidecar::SidecarArgs;
 pub use smart::{ActivityProbe, SmartFanController, SmartFanOptions, SmartLog};
+pub use telemetry::ThermalTelemetry;
 pub use verified::{RestoreOptions, VerifyOptions};
 
 use std::path::{Path, PathBuf};
