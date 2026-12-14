@@ -8,6 +8,7 @@
 //! mtplx-rs models unhide MODEL             show it again
 //! mtplx-rs models reorder MODEL...         show these first, in this order
 //! mtplx-rs models reorder --reset          back to the default order
+//! mtplx-rs models delete|rm MODEL          delete one cached pack (see `remove`)
 //! ```
 //!
 //! Hidden models and the order live in the app's `settings.json`
@@ -20,6 +21,7 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use crate::remove::{self, RemoveArgs};
 use anyhow::Result;
 use mtplx_api::pyjson::{ascii_escaped, sorted};
 use mtplx_api::request::py_repr;
@@ -67,6 +69,9 @@ enum ModelsAction {
     Unhide(SelectorArgs),
     /// Show these models first, in this order (or `--reset` the order).
     Reorder(ReorderArgs),
+    /// Delete one cached model pack from the primary model root.
+    #[command(alias = "rm")]
+    Delete(RemoveArgs),
 }
 
 /// The folder and output flags every `models` subcommand takes; given
@@ -181,6 +186,11 @@ pub fn models_run(args: &ModelsArgs) -> Result<ExitCode> {
             &sub.models,
             sub.reset,
         ),
+        Some(ModelsAction::Delete(sub)) => {
+            let options = Options::new(top, None, false);
+            let merged = sub.merged_over(options.cache_dir, options.search_dirs, options.json);
+            return remove::delete_cached_model(&merged, "mtplx models delete");
+        }
     }?;
     Ok(code)
 }
@@ -192,9 +202,10 @@ macro_rules! say {
         writeln!(std::io::stdout().lock(), $($arg)*)
     };
 }
+pub(crate) use say;
 
 /// `_print`: `json.dumps(value, indent=2, sort_keys=True)` on stdout.
-fn print_json(value: &Value) -> io::Result<()> {
+pub(crate) fn print_json(value: &Value) -> io::Result<()> {
     let text = serde_json::to_string_pretty(&sorted(value)).unwrap_or_default();
     say!("{}", ascii_escaped(&text))
 }
@@ -291,7 +302,7 @@ fn print_row(row: &Map<String, Value>) -> io::Result<()> {
 
 /// `_format_bytes`: whole bytes below 1000, else KB, MB, GB or TB (powers
 /// of 1000) with one decimal.
-fn format_bytes(size_bytes: Option<&Value>) -> String {
+pub(crate) fn format_bytes(size_bytes: Option<&Value>) -> String {
     let Some(number) = size_bytes.filter(|value| value.is_number()) else {
         return "unknown size".to_owned();
     };
@@ -380,7 +391,7 @@ fn shell_quote(text: &str) -> String {
 }
 
 /// The error object `_resolve_model_selector` returns.
-fn selector_error_payload(error: &SelectorError) -> Map<String, Value> {
+pub(crate) fn selector_error_payload(error: &SelectorError) -> Map<String, Value> {
     let (code, model, detail, suggestions) = match error {
         SelectorError::Empty { model } => (
             "invalid_model",

@@ -10,6 +10,7 @@
 //! same directory, `fsync`, rename) in Python's `json.dumps(indent=2,
 //! ensure_ascii=False)` layout.
 
+use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write as _};
@@ -29,7 +30,8 @@ const MODEL_ID_LIST_KEYS: [&str; 2] = ["hidden_models", "model_order"];
 
 /// Python's `str.strip()`: Unicode whitespace and the four ASCII information
 /// separators (`\x1c`..`\x1f`), which Python also counts as space.
-pub(crate) fn py_strip(text: &str) -> &str {
+#[must_use]
+pub fn py_strip(text: &str) -> &str {
     text.trim_matches(|c: char| c.is_whitespace() || ('\x1c'..='\x1f').contains(&c))
 }
 
@@ -189,6 +191,124 @@ fn write_model_id_list(key: &str, ids: &[String]) -> io::Result<Vec<String>> {
     updates.insert(key.to_owned(), Value::from(normalized.clone()));
     update_app_settings(updates)?;
     Ok(normalized)
+}
+
+/// `_normalized_id_key`: trimmed, lower case, `\` and `--` as `/`.
+fn normalized_id_key(value: &str) -> String {
+    py_strip(value)
+        .to_lowercase()
+        .replace('\\', "/")
+        .replace("--", "/")
+}
+
+/// The spellings a model answers to, as `settings.json` entries are matched
+/// against them: an entry matches when its trimmed lower-case form, or its
+/// normalized form, is one of them.
+struct IdentifierKeys {
+    exact: HashSet<String>,
+    normalized: HashSet<String>,
+}
+
+impl IdentifierKeys {
+    fn new(identifiers: &[String]) -> Self {
+        let mut keys = Self {
+            exact: HashSet::new(),
+            normalized: HashSet::new(),
+        };
+        for identifier in identifiers {
+            let cleaned = py_strip(identifier);
+            if !cleaned.is_empty() {
+                keys.exact.insert(cleaned.to_lowercase());
+                keys.normalized.insert(normalized_id_key(cleaned));
+            }
+        }
+        keys
+    }
+
+    fn matches(&self, entry: &str) -> bool {
+        self.exact.contains(&py_strip(entry).to_lowercase())
+            || self.normalized.contains(&normalized_id_key(entry))
+    }
+
+    fn hits(&self, entries: &[String]) -> Vec<String> {
+        entries
+            .iter()
+            .filter(|entry| self.matches(entry))
+            .cloned()
+            .collect()
+    }
+}
+
+/// The `hidden_models` and `model_order` entries that [`remove_model_from_settings`]
+/// would remove for `identifiers`, without writing anything (a missing or
+/// unreadable settings file has none).
+#[must_use]
+pub fn model_settings_hits(identifiers: &[String]) -> (Vec<String>, Vec<String>) {
+    let keys = IdentifierKeys::new(identifiers);
+    (
+        keys.hits(&read_hidden_models()),
+        keys.hits(&read_model_order()),
+    )
+}
+
+fn nothing_removed() -> Map<String, Value> {
+    settings_cleanup(false, Vec::new(), Vec::new())
+}
+
+fn settings_cleanup(
+    updated: bool,
+    removed_from_hidden: Vec<String>,
+    removed_from_order: Vec<String>,
+) -> Map<String, Value> {
+    let mut result = Map::new();
+    result.insert("updated".into(), Value::Bool(updated));
+    result.insert(
+        "removed_from_hidden".into(),
+        Value::from(removed_from_hidden),
+    );
+    result.insert("removed_from_order".into(), Value::from(removed_from_order));
+    result
+}
+
+/// `remove_model_from_settings`: drops every `hidden_models` and `model_order`
+/// entry that names one of `identifiers` (see [`model_settings_hits`]), and
+/// reports `updated`, `removed_from_hidden` and `removed_from_order`.
+///
+/// Nothing is written, and no file is created, when the settings file is
+/// missing or unreadable or holds no matching entry.
+///
+/// # Errors
+///
+/// As [`update_app_settings`].
+pub fn remove_model_from_settings(identifiers: &[String]) -> io::Result<Map<String, Value>> {
+    let path = app_settings_path();
+    if !path.exists() {
+        return Ok(nothing_removed());
+    }
+    let keys = IdentifierKeys::new(identifiers);
+    let settings = read_app_settings_at(&path);
+    let old_hidden = normalized_key(&settings, "hidden_models");
+    let old_order = normalized_key(&settings, "model_order");
+    let removed_hidden = keys.hits(&old_hidden);
+    let removed_order = keys.hits(&old_order);
+    if removed_hidden.is_empty() && removed_order.is_empty() {
+        return Ok(nothing_removed());
+    }
+    let mut updates = Map::new();
+    let kept = |old: &[String]| -> Vec<String> {
+        old.iter()
+            .filter(|entry| !keys.matches(entry))
+            .cloned()
+            .collect()
+    };
+    if !removed_hidden.is_empty() {
+        updates.insert("hidden_models".into(), Value::from(kept(&old_hidden)));
+    }
+    if !removed_order.is_empty() {
+        updates.insert("model_order".into(), Value::from(kept(&old_order)));
+    }
+    update_app_settings_at(&path, updates)?;
+    Ok(settings_cleanup(true, removed_hidden, removed_order))
 }
 
 /// Python's `str()` of an `OSError` about `path`:

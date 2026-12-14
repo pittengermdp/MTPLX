@@ -1873,7 +1873,8 @@ fn size_gb(size_bytes: u64) -> f64 {
 
 /// `directory_size_bytes`: every file and symlink under `path` (a symlink at
 /// its target's size; a broken one not at all), folders not themselves.
-fn directory_size_bytes(path: &Path) -> u64 {
+#[must_use]
+pub fn directory_size_bytes(path: &Path) -> u64 {
     let mut total = 0u64;
     if !path.exists() {
         return total;
@@ -1960,6 +1961,212 @@ pub fn list_cached_models(cache_dir: Option<&Path>, search_dirs: &[PathBuf]) -> 
         }
     }
     rows
+}
+
+// ---------------------------------------------------------------------------
+// Removing a cached pack (`mtplx/hf_loader.py`)
+// ---------------------------------------------------------------------------
+
+/// `_names_existing_cache_entry`: `name` is exactly one existing direct child
+/// of `root` (a symlink, even a dangling one, counts), and not a hidden name.
+fn names_existing_cache_entry(name: &str, root: &Path) -> bool {
+    if name.is_empty()
+        || name == "."
+        || name == ".."
+        || name.contains('/')
+        || name.contains('\\')
+        || name.starts_with('.')
+    {
+        return false;
+    }
+    std::fs::symlink_metadata(root.join(name)).is_ok()
+}
+
+/// `_hf_repo_id_from_ref` (`repo_id_from_model_ref`): the repository a ref
+/// names. A ref that is, or starts like, a local path is none: `resolve`'s
+/// version knows the leading `/`, `./`, `../` and `~`; Python also counts a
+/// ref that names something that exists (relative to the working directory)
+/// and one whose first segment is `models`, `outputs`, `RESEARCH:PLANS` or
+/// `REFERENCES:TOOLS`, and a delete must not read those as repositories.
+fn repo_id_from_model_ref(text: &str) -> Option<String> {
+    let text = py_strip(text);
+    if text.is_empty() {
+        return None;
+    }
+    let first = text.split('/').next().unwrap_or("");
+    if LOCAL_PATH_PREFIXES.contains(&first) || expand_user(Path::new(text)).exists() {
+        return None;
+    }
+    crate::resolve::repo_id_from_ref(text)
+}
+
+/// `resolve_cached_model_target`: the repository and the folder `model_ref`
+/// names in the download root, without touching anything. The folder need not
+/// exist (the default `<root>/<Owner--Name>` then).
+///
+/// `explicit_root` means the caller named `cache_dir` on purpose (and no
+/// search folders): that folder alone is searched, so copies in other roots
+/// cannot make the ref ambiguous. Otherwise a ref that names an entry of
+/// several roots, or one of a read-only search root, is refused.
+///
+/// # Errors
+///
+/// Python's `ValueError` text: the ref is not a cached model name (it holds a
+/// path separator or `.` / `..` segments), it names a folder outside the
+/// root, several copies, or a copy in a search-only root.
+pub fn resolve_cached_model_target(
+    model_ref: &str,
+    cache_dir: Option<&Path>,
+    search_dirs: &[PathBuf],
+    explicit_root: bool,
+) -> Result<(String, PathBuf), String> {
+    let raw_ref = py_strip(model_ref);
+    let mut roots = model_library_roots(cache_dir, search_dirs);
+    if explicit_root {
+        roots.truncate(1);
+    }
+    let invalid = || {
+        format!(
+            "refusing to remove model ref {}: invalid cached model reference",
+            py_str_repr(model_ref)
+        )
+    };
+    // A ref that spells an existing entry's folder name means that entry,
+    // whatever the public-id alias table would make of it.
+    let literal_entry = roots
+        .iter()
+        .any(|root| names_existing_cache_entry(raw_ref, root));
+    let named = if literal_entry {
+        None
+    } else {
+        repo_id_from_model_ref(raw_ref)
+    };
+    let repo_id = match named {
+        Some(repo_id) => repo_id,
+        None if raw_ref.is_empty() || raw_ref.contains('/') || raw_ref.contains('\\') => {
+            return Err(invalid());
+        }
+        None => raw_ref.replace("--", "/"),
+    };
+    if repo_id
+        .split('/')
+        .any(|segment| segment.is_empty() || segment == "." || segment == "..")
+    {
+        return Err(invalid());
+    }
+    let matches = matching_entries(model_ref, raw_ref, &repo_id, literal_entry, &roots)?;
+    let Some(primary) = roots.first() else {
+        return Err("no model folder is configured".to_owned());
+    };
+    if matches.len() > 1 {
+        let paths: Vec<String> = matches.iter().map(|(_, path)| path_text(path)).collect();
+        return Err(format!(
+            "multiple installed copies match {repo_id}: {}; select one root explicitly with --cache-dir",
+            paths.join(", ")
+        ));
+    }
+    match matches.into_iter().next() {
+        None => Ok((repo_id.clone(), primary.join(safe_model_name(&repo_id)))),
+        Some((root_index, path)) if root_index != 0 => Err(format!(
+            "model is installed in discovery-only root {}; select that root explicitly with --cache-dir to remove it",
+            path.parent().map(path_text).unwrap_or_default()
+        )),
+        Some((_, path)) => Ok((repo_id, path)),
+    }
+}
+
+/// The existing entries (and their root's index) `repo_id` can name in
+/// `roots`: the folder `Owner--Name`, and the part after `/` as a bare name.
+fn matching_entries(
+    model_ref: &str,
+    raw_ref: &str,
+    repo_id: &str,
+    literal_entry: bool,
+    roots: &[PathBuf],
+) -> Result<Vec<(usize, PathBuf)>, String> {
+    let mut matches: Vec<(usize, PathBuf)> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    for (root_index, root) in roots.iter().enumerate() {
+        let mut names = vec![if literal_entry {
+            raw_ref.to_owned()
+        } else {
+            safe_model_name(repo_id)
+        }];
+        if !literal_entry && let Some((_, rest)) = repo_id.split_once('/') {
+            names.push(rest.to_owned());
+        }
+        for name in names {
+            let path = root.join(&name);
+            let parent_is_root = path
+                .parent()
+                .is_some_and(|parent| resolve_lenient(parent) == resolve_lenient(root));
+            if path == *root || !parent_is_root {
+                return Err(format!(
+                    "refusing to remove {}: model ref {} does not name a model directory inside {}",
+                    path_text(&path),
+                    py_str_repr(model_ref),
+                    path_text(root)
+                ));
+            }
+            let key = path_text(&path);
+            let exists = path.exists()
+                || std::fs::symlink_metadata(&path)
+                    .is_ok_and(|metadata| metadata.file_type().is_symlink());
+            if seen.contains(&key) || !exists {
+                continue;
+            }
+            seen.insert(key);
+            matches.push((root_index, path));
+        }
+    }
+    Ok(matches)
+}
+
+/// `remove_cached_model`: removes the folder [`resolve_cached_model_target`]
+/// names, and reports `repo_id`, `path`, `removed` and `size_bytes_removed`.
+///
+/// A symlink is unlinked and never followed; a folder is removed with
+/// everything in it, links inside it unlinked likewise; a file is refused.
+///
+/// # Errors
+///
+/// Python's `ValueError` or `OSError` text: the target cannot be resolved, is
+/// not a folder, or could not be removed.
+pub fn remove_cached_model(
+    model_ref: &str,
+    cache_dir: Option<&Path>,
+    search_dirs: &[PathBuf],
+    explicit_root: bool,
+) -> Result<Map<String, Value>, String> {
+    let (repo_id, path) =
+        resolve_cached_model_target(model_ref, cache_dir, search_dirs, explicit_root)?;
+    let kind = std::fs::symlink_metadata(&path)
+        .ok()
+        .map(|metadata| metadata.file_type());
+    let (removed, size) = match kind {
+        None => (false, 0),
+        Some(kind) if kind.is_symlink() => {
+            std::fs::remove_file(&path).map_err(|error| py_os_error(&error, &path))?;
+            (true, 0)
+        }
+        Some(kind) if kind.is_dir() => {
+            let size = directory_size_bytes(&path);
+            std::fs::remove_dir_all(&path).map_err(|error| py_os_error(&error, &path))?;
+            (true, size)
+        }
+        Some(_) => {
+            return Err(format!(
+                "cached model entry is not a directory: {}",
+                path_text(&path)
+            ));
+        }
+    };
+    let mut result = Map::new();
+    result.insert("repo_id".into(), Value::from(repo_id));
+    result.insert("path".into(), Value::from(path_text(&path)));
+    result.insert("removed".into(), Value::Bool(removed));
+    result.insert("size_bytes_removed".into(), Value::from(size));
+    Ok(result)
 }
 
 // ---------------------------------------------------------------------------
@@ -2239,9 +2446,18 @@ pub struct ModelIdentity {
     exact_keys: HashSet<String>,
     norm_keys: HashSet<String>,
     short_keys: BTreeSet<String>,
+    cleanup_identifiers: Vec<String>,
 }
 
 impl ModelIdentity {
+    /// `identity["cleanup_identifiers"]`: every spelling the row answers to
+    /// (as written, repeats and blanks dropped), the tokens `settings.json`
+    /// may hold for it.
+    #[must_use]
+    pub fn cleanup_identifiers(&self) -> &[String] {
+        &self.cleanup_identifiers
+    }
+
     /// `_identity_matches_token`: the trimmed token, lower-cased, is an exact
     /// key, or its normalized form a normalized key.
     #[must_use]
@@ -2268,6 +2484,7 @@ impl ModelIdentity {
             norm_keys: exact.iter().map(|key| normalize_model_key(key)).collect(),
             exact_keys: exact,
             short_keys: BTreeSet::new(),
+            cleanup_identifiers: vec![model.id.clone(), model.hf_model_id.clone()],
         }
     }
 
@@ -2282,6 +2499,7 @@ impl ModelIdentity {
             exact_keys: HashSet::from([token.to_lowercase()]),
             norm_keys: HashSet::from([normalize_model_key(token)]),
             short_keys: BTreeSet::new(),
+            cleanup_identifiers: vec![token.to_owned()],
         }
     }
 }
@@ -2391,6 +2609,12 @@ pub fn model_row_identity(row: &Map<String, Value>) -> ModelIdentity {
         short_keys.insert(py_strip(tail).to_lowercase());
     }
     short_keys.remove("");
+    let mut cleanup_identifiers: Vec<String> = Vec::new();
+    for item in &primary {
+        if !py_strip(item).is_empty() && !cleanup_identifiers.contains(item) {
+            cleanup_identifiers.push(item.clone());
+        }
+    }
     ModelIdentity {
         id,
         name,
@@ -2401,6 +2625,7 @@ pub fn model_row_identity(row: &Map<String, Value>) -> ModelIdentity {
         exact_keys,
         norm_keys,
         short_keys,
+        cleanup_identifiers,
     }
 }
 
@@ -2748,7 +2973,8 @@ fn find_longest_match(
 mod tests {
     use super::{
         get_close_matches, has_shard_marker, missing_shards, public_model_id_from_name,
-        py_path_name, ref_name_components, sanitize_public_model_id, size_gb,
+        py_path_name, ref_name_components, remove_cached_model, resolve_cached_model_target,
+        sanitize_public_model_id, size_gb,
     };
 
     fn owned(items: &[&str]) -> Vec<String> {
@@ -2818,5 +3044,116 @@ mod tests {
             ["p-00002-of-00003.safetensors"]
         );
         assert_eq!(missing_shards(&owned(&["x"]), "p-", "whole"), ["whole"]);
+    }
+
+    /// A scratch folder, removed (links unlinked, never followed) on drop.
+    struct Scratch(std::path::PathBuf);
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn scratch(name: &str) -> Scratch {
+        let path =
+            std::env::temp_dir().join(format!("mtplx-models-remove-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&path);
+        std::fs::create_dir_all(&path).expect("create the scratch folder");
+        Scratch(
+            path.canonicalize()
+                .expect("canonicalize the scratch folder"),
+        )
+    }
+
+    #[test]
+    fn refs_that_are_not_cached_names_are_refused() {
+        let scratch = scratch("refs");
+        let root = scratch.0.join("models");
+        std::fs::create_dir_all(&root).expect("create the root");
+        for model_ref in [
+            "../outside",
+            "a/../../b",
+            "..",
+            ".",
+            "",
+            "Owner\\X",
+            "a/b/c",
+        ] {
+            let error = resolve_cached_model_target(model_ref, Some(&root), &[], true)
+                .expect_err(model_ref);
+            assert!(
+                error.starts_with("refusing to remove model ref ")
+                    && error.ends_with(": invalid cached model reference"),
+                "{model_ref:?}: {error}"
+            );
+        }
+        let (repo_id, path) =
+            resolve_cached_model_target("Owner/Name", Some(&root), &[], true).expect("a name");
+        assert_eq!(repo_id, "Owner/Name");
+        assert_eq!(path, root.join("Owner--Name"));
+    }
+
+    #[test]
+    fn a_pack_in_two_roots_or_only_a_search_root_is_refused() {
+        let scratch = scratch("roots");
+        let (root, extra) = (scratch.0.join("models"), scratch.0.join("extra"));
+        for folder in [
+            root.join("A--B"),
+            extra.join("A--B"),
+            extra.join("Only--Extra"),
+        ] {
+            std::fs::create_dir_all(folder).expect("create the pack");
+        }
+        let search = [extra.clone()];
+        let both = resolve_cached_model_target("A/B", Some(&root), &search, false)
+            .expect_err("two copies");
+        assert!(
+            both.starts_with("multiple installed copies match A/B: "),
+            "{both}"
+        );
+        let only = resolve_cached_model_target("Only--Extra", Some(&root), &search, false)
+            .expect_err("a discovery-only root");
+        assert!(
+            only.starts_with("model is installed in discovery-only root "),
+            "{only}"
+        );
+        // Naming the root makes it the only one searched.
+        let (_, path) = resolve_cached_model_target("A/B", Some(&root), &[], true)
+            .expect("the named root alone");
+        assert_eq!(path, root.join("A--B"));
+    }
+
+    #[test]
+    fn removal_unlinks_links_and_removes_folders_but_not_files() {
+        let scratch = scratch("remove");
+        let root = scratch.0.join("models");
+        let outside = scratch.0.join("outside");
+        std::fs::create_dir_all(root.join("Pack--One")).expect("create the pack");
+        std::fs::write(root.join("Pack--One").join("config.json"), "{}").expect("write config");
+        std::fs::create_dir_all(&outside).expect("create outside");
+        std::fs::write(outside.join("sentinel.txt"), "keep").expect("write the sentinel");
+        std::os::unix::fs::symlink(&outside, root.join("Pack--One").join("out")).expect("link");
+        std::os::unix::fs::symlink(&outside, root.join("Linked")).expect("link the pack");
+        std::fs::write(root.join("notes.txt"), "x").expect("write a file");
+
+        let linked = remove_cached_model("Linked", Some(&root), &[], true).expect("unlink");
+        assert_eq!(linked["removed"], true);
+        assert_eq!(linked["size_bytes_removed"], 0);
+        let pack = remove_cached_model("Pack/One", Some(&root), &[], true).expect("remove");
+        assert_eq!(pack["removed"], true);
+        let file = remove_cached_model("notes.txt", Some(&root), &[], true).expect_err("a file");
+        assert!(
+            file.starts_with("cached model entry is not a directory: "),
+            "{file}"
+        );
+        let absent = remove_cached_model("Not/There", Some(&root), &[], true).expect("absent");
+        assert_eq!(absent["removed"], false);
+        assert!(!root.join("Linked").exists() && !root.join("Pack--One").exists());
+        assert!(root.join("notes.txt").exists());
+        assert_eq!(
+            std::fs::read_to_string(outside.join("sentinel.txt")).expect("the sentinel"),
+            "keep"
+        );
     }
 }

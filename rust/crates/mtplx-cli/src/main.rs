@@ -12,6 +12,7 @@ mod listing;
 mod models;
 mod ops;
 mod parity;
+mod remove;
 mod serve_auth;
 mod settings;
 mod toml_lines;
@@ -144,7 +145,9 @@ enum Command {
     Pull(models::PullArgs),
     /// List the cached model packs, as `mtplx list` does.
     List(listing::ListArgs),
-    /// List, hide, unhide or reorder local model packs.
+    /// Delete one cached model pack from the primary model root.
+    Remove(remove::RemoveArgs),
+    /// List, hide, unhide, reorder or delete local model packs.
     Models(listing::ModelsArgs),
     /// Read or change a running server's live settings.
     Settings(settings::SettingsArgs),
@@ -289,6 +292,7 @@ fn main() -> Result<ExitCode> {
         Command::Encode(args) => encode::run(&args),
         Command::Pull(args) => return models::pull_run(&args),
         Command::List(args) => return listing::list_run(&args),
+        Command::Remove(args) => return remove::remove_run(&args),
         Command::Models(args) => return listing::models_run(&args),
         Command::Settings(args) => return settings::run(&args),
         Command::Config(args) => return config::config_run(&args),
