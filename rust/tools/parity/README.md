@@ -22,6 +22,8 @@ does and compare the Rust port with it.
 | `bank_reasons.py` | Runs a scripted multi-turn conversation against a server and records what its session bank did each turn (hit, miss reason, session source); `--compare` lines the Python server's record up with the Rust port's. |
 | `gdn_recurrence_ref.py` | Records Python's GDN recurrence lanes (chunked-WY on NAX and `wide`) on seeded inputs: kernel source digests and input, gate and output digests, written to `gdn-recurrence-ref.json` for `cargo test -p mtplx-qwen4 recurrence`. Needs an M5; loads no model. |
 | `gdn-recurrence.env` | Sourced after `stock.env`: turns on the GDN recurrence lanes on both sides (Python's production lanes and the port's). |
+| `prefill-merged.env` | Sourced after `stock.env`: production's prefill width on both sides, 2,048-row chunks with a final remainder of 1 to 512 rows merged into the chunk before it, the 4,096-row grant off. |
+| `prefill_spans_truth.py` | Writes the spans Python's `_build_prefill_chunk_spans` cuts for 12 settings of the width knobs and 33 token counts, the fixture of `cargo test -p mtplx-bank spans`. |
 | `compare_kl.py` | KL divergence (a lower bound over the shared top five plus the rest) and top-1 agreement between two traced Rust runs of the same cases, over the steps where both still share their context: the gate of a lane that changes rounding. |
 
 The Rust side is `mtplx-rs parity` (run the cases, write results) and
