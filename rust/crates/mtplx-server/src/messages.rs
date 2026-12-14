@@ -137,12 +137,16 @@ pub async fn messages(
 
 /// `POST /v1/messages/count_tokens`: the prompt the chat pipeline would
 /// encode for the request, counted.
-pub async fn count_tokens(State(state): State<Arc<AppState>>, body: Bytes) -> Response {
+pub async fn count_tokens(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
     let counted =
         json_body(&body)
             .and_then(|body| translate(&body))
             .and_then(|(translation, _)| {
-                chat::prompt_tokens(&state, &translation.chat, &translation.deferred)
+                chat::prompt_tokens(&state, &headers, &translation.chat, &translation.deferred)
             });
     match counted {
         Ok(count) => Json(json!({"input_tokens": count})).into_response(),
