@@ -8,6 +8,7 @@ mod config;
 mod doctor;
 mod encode;
 mod kl;
+mod listing;
 mod models;
 mod ops;
 mod parity;
@@ -141,8 +142,10 @@ enum Command {
     Encode(encode::EncodeArgs),
     /// Download a model pack from Hugging Face, resuming and verifying.
     Pull(models::PullArgs),
-    /// List the model packs under the model root.
-    List(models::ListArgs),
+    /// List the cached model packs, as `mtplx list` does.
+    List(listing::ListArgs),
+    /// List, hide, unhide or reorder local model packs.
+    Models(listing::ModelsArgs),
     /// Read or change a running server's live settings.
     Settings(settings::SettingsArgs),
     /// Show or edit the MTPLX user config (~/.mtplx/config.toml).
@@ -285,7 +288,8 @@ fn main() -> Result<ExitCode> {
         Command::Concurrency(args) => concurrency::run(&args),
         Command::Encode(args) => encode::run(&args),
         Command::Pull(args) => return models::pull_run(&args),
-        Command::List(args) => models::list_run(&args),
+        Command::List(args) => return listing::list_run(&args),
+        Command::Models(args) => return listing::models_run(&args),
         Command::Settings(args) => return settings::run(&args),
         Command::Config(args) => return config::config_run(&args),
         Command::Doctor(args) => return doctor::run(&args),

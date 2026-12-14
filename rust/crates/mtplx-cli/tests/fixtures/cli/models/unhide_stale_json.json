@@ -1,0 +1,12 @@
+{
+  "argv": [
+    "models",
+    "unhide",
+    "gone/model",
+    "--json"
+  ],
+  "exit_code": 0,
+  "settings_after": "{\n  \"fan_mode\": \"max\",\n  \"hidden_models\": [\n    \"Owner/Partial\"\n  ],\n  \"someFutureKey\": {\n    \"a\": 1,\n    \"list\": [\n      1,\n      2.5,\n      \"x\",\n      null,\n      true\n    ]\n  },\n  \"model_order\": [\n    \"Forge-Build\",\n    \"owner--hubmodel\",\n    \"nope\"\n  ],\n  \"onboarding_completed_at\": 787654321.5,\n  \"label\": \"Caf\u00e9 \u2615\",\n  \"port\": 8091\n}\n",
+  "stderr": "",
+  "stdout": "{\n  \"action\": \"unhide\",\n  \"hidden\": false,\n  \"hidden_models\": [\n    \"Owner/Partial\"\n  ],\n  \"id\": \"gone/model\",\n  \"name\": \"gone/model\",\n  \"settings_path\": \"$TMP/settings.json\",\n  \"was_hidden\": true\n}\n"
+}

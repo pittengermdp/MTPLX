@@ -1,0 +1,9 @@
+{
+  "argv": [
+    "list"
+  ],
+  "exit_code": 0,
+  "settings_after": null,
+  "stderr": "",
+  "stdout": "MTPLX models\ncache: $TMP/models\n- EmptyDir  0 B  contract=false\n  $TMP/models/EmptyDir\n- Forge-Build  212 B  contract=true\n  $TMP/models/Forge-Build\n- Owner/Complete  136 B  contract=true\n  $TMP/models/Owner--Complete\n- Owner/Ngram  212 B  contract=true\n  $TMP/models/Owner--Ngram\n- Owner/Partial  26 B  contract=false\n  $TMP/models/Owner--Partial\n- Youssofal/Qwen3.6-27B-MTPLX-Optimized-Speed  (optimized-speed)  136 B  contract=true\n  $TMP/models/Youssofal--Qwen3.6-27B-MTPLX-Optimized-Speed\n- Owner/RootHub  93 B  contract=false\n  $TMP/models/models--Owner--RootHub/snapshots/1111111111111111111111111111111111111111\n- Owner/HubModel  109 B  contract=false\n  $TMP/.cache/huggingface/hub/models--Owner--HubModel/snapshots/2222222222222222222222222222222222222222\n"
+}

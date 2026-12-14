@@ -1,0 +1,12 @@
+{
+  "argv": [
+    "list",
+    "--cache-dir",
+    "$TMP/extra",
+    "--json"
+  ],
+  "exit_code": 0,
+  "settings_after": null,
+  "stderr": "",
+  "stdout": "{\n  \"cache_dir\": \"$TMP/extra\",\n  \"hidden_count\": 0,\n  \"hidden_models\": [],\n  \"model_folders\": [\n    {\n      \"available\": true,\n      \"packs\": 1,\n      \"path\": \"$TMP/extra\",\n      \"reason\": null,\n      \"role\": \"downloads\",\n      \"volume\": null\n    }\n  ],\n  \"model_order\": [],\n  \"model_roots\": [\n    \"$TMP/extra\"\n  ],\n  \"models\": [\n    {\n      \"delete_command\": \"mtplx remove Other/Complete\",\n      \"has_config\": true,\n      \"has_runtime_contract\": true,\n      \"hidden\": false,\n      \"id\": \"Other/Complete\",\n      \"is_primary\": true,\n      \"name\": \"Other/Complete\",\n      \"order_index\": null,\n      \"path\": \"$TMP/extra/Other--Complete\",\n      \"recommended_profile\": \"sustained\",\n      \"repo_id\": \"Other/Complete\",\n      \"root\": \"$TMP/extra\",\n      \"root_index\": 0,\n      \"size_bytes\": 136,\n      \"size_gb\": 0.0,\n      \"validation\": {\n        \"contract_arch_id\": \"qwen3_5\",\n        \"contract_error\": null,\n        \"contract_present\": true,\n        \"missing_files\": [],\n        \"mtp_sidecar_candidates\": [\n          \"mtp.safetensors\",\n          \"mtp/weights.safetensors\",\n          \"model-mtp.safetensors\"\n        ],\n        \"ok\": true,\n        \"required_files\": [\n          \"config.json\",\n          \"tokenizer.json\",\n          \"model.safetensors.index.json\",\n          \"mtplx_runtime.json\",\n          \"mtp.safetensors\"\n        ]\n      }\n    }\n  ],\n  \"showing_all\": false\n}\n"
+}

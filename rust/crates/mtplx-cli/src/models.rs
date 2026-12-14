@@ -1,10 +1,10 @@
-//! `mtplx-rs pull` and `mtplx-rs list`: the model store from the command
-//! line.
+//! `mtplx-rs pull`: the model store from the command line (`list` and
+//! `models` are in `listing`).
 //!
 //! ```text
 //! mtplx-rs pull qwen4-35b-quality          a catalog name, a repository
 //! mtplx-rs pull Owner/Repo                 or a Hub URL; resumes a broken
-//! mtplx-rs list [--json]                   pull and verifies every file
+//!                                          pull and verifies every file
 //! ```
 
 use std::io::{IsTerminal as _, Write as _};
@@ -12,10 +12,9 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use anyhow::{Context as _, Result, anyhow};
-use mtplx_models::local::{list_packs, model_root, safe_model_name};
+use mtplx_models::local::{model_root, safe_model_name};
 use mtplx_models::pull::{Progress, PullOptions, pull_to};
 use mtplx_models::resolve::repo_id_from_ref;
-use serde_json::json;
 
 mod drafter;
 mod events;
@@ -46,16 +45,6 @@ pub struct PullArgs {
     /// Emit newline-delimited JSON progress events.
     #[arg(long)]
     progress_json: bool,
-}
-
-#[derive(clap::Args)]
-pub struct ListArgs {
-    /// The model root; defaults to `MTPLX_MODEL_DIR`, else `~/.mtplx/models`.
-    #[arg(long)]
-    model_dir: Option<PathBuf>,
-    /// Print one JSON document.
-    #[arg(long)]
-    json: bool,
 }
 
 /// Bytes as GiB (or MiB below one GiB) with one decimal.
@@ -151,41 +140,6 @@ fn pull_human(args: &PullArgs) -> Result<()> {
         runtime.block_on(drafter::auto_fetch(&request, &mut |_| {}));
     }
     println!("{}", dest.display());
-    Ok(())
-}
-
-pub fn list_run(args: &ListArgs) -> Result<()> {
-    let root = model_root(args.model_dir.as_deref());
-    let packs = list_packs(&root).with_context(|| format!("listing {}", root.display()))?;
-    if args.json {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&json!({"root": root, "packs": packs}))?
-        );
-        return Ok(());
-    }
-    if packs.is_empty() {
-        println!(
-            "No packs under {}. Pull one with: mtplx-rs pull <model>",
-            root.display()
-        );
-        return Ok(());
-    }
-    println!("{}", root.display());
-    let width = packs.iter().map(|p| p.name.len()).max().unwrap_or(4).max(4);
-    println!(
-        "  {:<width$}  {:>10}  {:<8}  CATALOG",
-        "NAME", "SIZE", "STATE"
-    );
-    for pack in &packs {
-        println!(
-            "  {:<width$}  {:>10}  {:<8}  {}",
-            pack.name,
-            size(pack.size_bytes),
-            if pack.complete { "complete" } else { "partial" },
-            pack.display_name.as_deref().unwrap_or("–")
-        );
-    }
     Ok(())
 }
 

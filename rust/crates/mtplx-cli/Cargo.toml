@@ -36,7 +36,7 @@ tracing-subscriber.workspace = true
 [dev-dependencies]
 axum.workspace = true
 futures-util.workspace = true
-tempfile = "3"
+tempfile = "3.27"
 
 [features]
 # Heap profiling with dhat-rs (plan section 7): a dhat global allocator and
