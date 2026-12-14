@@ -735,9 +735,17 @@ impl OverdriveGovernor {
             |value| clamp_pacing_ms(value, MAX_PACING_DELAY_MS_HARD_CAP),
         );
         let darwin = platform == "darwin";
-        let pstates = options.pstates.unwrap_or_default();
+        // Python: hardware discovery is read-only and never fails.
+        let pstates = options
+            .pstates
+            .unwrap_or_else(|| crate::gpu::discover_gpu_pstates_on(Some(&platform)));
         let gpu_sampler = if options.freq_reader.is_none() && darwin && pstates.available() {
-            options.gpu_sampler
+            options.gpu_sampler.or_else(|| {
+                Some(
+                    Arc::new(crate::gpu::IoReportGpuSampler::new(Some(pstates.clone())))
+                        as Arc<dyn GpuSampler>,
+                )
+            })
         } else {
             None
         };
@@ -2553,26 +2561,65 @@ pub fn passive_health_payload(thermal: &Arc<Thermal>, mode: OverdriveMode) -> Va
 
 /// The readers Python builds when none is injected.
 mod defaults {
-    use super::{OverdriveGovernor, ThermalTelemetry};
+    use super::{OverdriveGovernor, OverdriveMode, ThermalTelemetry};
+    use crate::machine::{ChassisHints, default_fan_controller_available, detect_chassis_class};
 
-    /// Python's `read_thermal_telemetry` default.
-    pub(super) fn telemetry(_governor: &OverdriveGovernor) -> ThermalTelemetry {
-        ThermalTelemetry::unavailable()
+    /// Python's `read_thermal_telemetry` default: only the unprivileged
+    /// `AppleSMC` and `IOHID` reads in `off`, so `/health` never spawns
+    /// `thermalforge`.
+    pub(super) fn telemetry(governor: &OverdriveGovernor) -> ThermalTelemetry {
+        crate::telemetry::read_thermal_telemetry(
+            &governor.thermal,
+            governor.mode != OverdriveMode::Off,
+        )
     }
 
-    /// Python's `_read_cached_thermal_pressure`.
+    /// Python's `_read_cached_thermal_pressure`: the process sampler's level.
     pub(super) fn thermal_pressure() -> String {
-        "unavailable".to_owned()
+        crate::thermal_pressure::current_level()
     }
 
-    /// Python's `detect_chassis_class` default.
-    pub(super) fn chassis_class(_governor: &OverdriveGovernor, _fan_count: Option<i64>) -> String {
-        "unknown".to_owned()
+    /// Python's `detect_chassis_class(platform=..., fan_count=...,
+    /// allow_subprocess=mode != off)`.
+    pub(super) fn chassis_class(governor: &OverdriveGovernor, fan_count: Option<i64>) -> String {
+        detect_chassis_class(
+            &governor.thermal,
+            &ChassisHints {
+                platform: Some(governor.platform.clone()),
+                fan_count,
+                allow_subprocess: governor.mode != OverdriveMode::Off,
+                ..ChassisHints::default()
+            },
+        )
+        .to_owned()
     }
 
-    /// Python's `_default_fan_controller_available`.
-    pub(super) fn fan_controller_available(_governor: &OverdriveGovernor) -> bool {
-        false
+    /// Python's `_default_fan_controller_available(allow_subprocess=mode !=
+    /// off)`.
+    pub(super) fn fan_controller_available(governor: &OverdriveGovernor) -> bool {
+        default_fan_controller_available(&governor.thermal, governor.mode != OverdriveMode::Off)
+    }
+}
+
+/// Python's `IOReportGPUSampler`, as the governor samples it.
+impl GpuSampler for crate::gpu::IoReportGpuSampler {
+    /// Python reads `available` eagerly so the first `/health` poll has a
+    /// real residency window.
+    fn prime(&self) {
+        let _ = self.available();
+    }
+
+    fn sample_since_last(&self, pstates: &GpuPStateTable) -> (Option<i64>, Option<f64>) {
+        let (freq, active) = Self::sample_since_last(self, Some(pstates));
+        (freq.map(i64::from), active)
+    }
+
+    fn sample_cltm_since_last(&self) -> (Option<f64>, Option<String>) {
+        Self::sample_cltm_since_last(self)
+    }
+
+    fn close(&self) {
+        Self::close(self);
     }
 }
 

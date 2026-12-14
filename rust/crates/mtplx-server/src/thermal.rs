@@ -18,7 +18,7 @@
 //! the server stops it as it stops.
 
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use axum::Json;
@@ -28,6 +28,7 @@ use axum::http::{HeaderMap, Method};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use mtplx_api::ApiError;
+use mtplx_thermal::energy::IoReportLivePowerReader;
 use mtplx_thermal::{
     ActivityProbe, Config, FanModeChange, FanModes, GovernorFactory, GovernorOptions,
     OverdriveGovernor, OverdriveMode, SmartFanController, SmartFanOptions, SmartLease, Thermal,
@@ -191,15 +192,22 @@ fn lease_id(prefix: &str) -> String {
 
 /// The governors the server builds, at startup and for each `overdrive`
 /// switch: Python's `OverdriveGovernor(mode=..., pin_max_fans=...,
-/// manage_battery_powermode=True, log=LOGGER.info)`, over the default
-/// readers.
+/// gpu_power_reader=..., package_power_reader=...,
+/// manage_battery_powermode=True, log=LOGGER.info)`. Every governor shares
+/// one `IOReport` power reader (Python's `state._overdrive_power_reader`),
+/// made with the first governor.
 fn governor_factory(thermal: &Arc<Thermal>) -> GovernorFactory {
     let thermal = Arc::clone(thermal);
+    let power: Arc<OnceLock<Arc<IoReportLivePowerReader>>> = Arc::default();
     Arc::new(move |mode: OverdriveMode, pin_max_fans: bool| {
+        let reader = Arc::clone(power.get_or_init(|| Arc::new(IoReportLivePowerReader::new())));
+        let package = Arc::clone(&reader);
         Arc::new(OverdriveGovernor::new(
             mode,
             Arc::clone(&thermal),
             GovernorOptions {
+                gpu_power_reader: Some(Arc::new(move || reader.read_gpu_w())),
+                package_power_reader: Some(Arc::new(move || package.read_package_w())),
                 log: Some(Arc::new(|line: &str| tracing::info!("{line}"))),
                 manage_battery_powermode: true,
                 pin_max_fans,

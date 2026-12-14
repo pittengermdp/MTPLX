@@ -629,7 +629,7 @@ pub(crate) async fn health(State(state): State<Arc<AppState>>) -> Json<Value> {
     body.insert("thermal".into(), fans.health_payload());
     body.insert(
         "thermal_pressure".into(),
-        json!({"level": "unknown", "available": false}),
+        mtplx_thermal::thermal_pressure::process_sampler().health_payload(),
     );
     body.insert("overdrive".into(), fans.overdrive_health());
     body.insert(

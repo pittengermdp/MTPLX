@@ -141,8 +141,13 @@ impl PowerModeController {
             backup_path,
             manage_battery: options.manage_battery,
             pmset: options.pmset,
-            iokit_powermodes: options.iokit_powermodes,
-            power_source: options.power_source,
+            // Python's defaults: the unprivileged IOKit reads.
+            iokit_powermodes: options.iokit_powermodes.or_else(|| {
+                Some(Arc::new(crate::machine::read_powermodes_iokit) as PowerModesReader)
+            }),
+            power_source: options.power_source.or_else(|| {
+                Some(Arc::new(crate::machine::read_active_power_source_iokit) as PowerSourceReader)
+            }),
             runner: options.runner,
             state: Mutex::new(PowerState::default()),
         };
