@@ -3174,10 +3174,13 @@ dependencies = [
 name = "mtplx-vision"
 version = "0.1.0"
 dependencies = [
+ "gif",
  "half",
  "image",
  "mlx-sys",
  "mtplx-mlx",
+ "num-traits",
+ "png",
  "serde",
  "serde_json",
  "sha2",

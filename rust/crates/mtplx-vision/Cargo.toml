@@ -9,12 +9,17 @@ rust-version.workspace = true
 build = "../mlx-rpath.rs"
 
 [dependencies]
+gif = "0.14"
 half.workspace = true
 # PNG, GIF, WebP and BMP. JPEG goes through libjpeg-turbo (below), which decodes as
 # Pillow's wheel does.
 image = { version = "0.25.10", default-features = false, features = ["png", "gif", "webp", "bmp"] }
 mlx-sys.workspace = true
 mtplx-mlx.workspace = true
+num-traits = "0.2"
+# PNG directly (not through `image`), to see each file's source color type and
+# bit depth as Pillow's PNG modes do.
+png = "0.18"
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

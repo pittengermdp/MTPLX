@@ -17,6 +17,8 @@ pub mod spec;
 pub mod tower;
 
 pub use cache::RowCache;
+pub use decode::decode_image;
+pub use preprocess::{PreprocessConfig, preprocess_image};
 pub use spec::VisionSpec;
 pub use tower::Tower;
 
@@ -47,6 +49,18 @@ pub enum Error {
 
 /// The crate's result.
 pub type Result<T> = std::result::Result<T, Error>;
+
+/// An 8-bit RGB picture: row-major, 3 bytes a pixel (`Image.tobytes()` of an
+/// RGB image).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RgbImage {
+    /// Columns.
+    pub width: u32,
+    /// Rows.
+    pub height: u32,
+    /// `width * height * 3` bytes.
+    pub pixels: Vec<u8>,
+}
 
 /// One image of a request, preprocessed: what the engine's tower reads.
 #[derive(Debug, Clone, PartialEq)]
