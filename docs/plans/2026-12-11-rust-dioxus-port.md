@@ -3957,7 +3957,7 @@ what falls behind.
 
 | Rank | Hot spot | Evidence (pause 2c) | First step |
 |---|---|---|---|
-| M2-1 | The multi-row verify round | Short prompt: MTP3 46.9 against Python's 65.7 tok/s, block 4 52.4 against 79.3. An MTP3 round is about 49 ms against about 35 for Python, assuming the equal acceptance pause 2c reports (Rust 0.429; 21.31 and 15.23 ms per token, times 2.29 tokens a round). The verify step alone (`verify_step_timing`, 300-token context) is 36.5 ms at 3 rows, 43.9 at 5 and 56.4 at 8, against 24 ms for a one-token step; 40.6, 51.1 and 66.0 at 8,100. | A traced verify step on MP-M2, port against Python at 4 rows (MTP3) and 8 (block 8): GPU busy against idle per round, command buffers per round. That decides between host and GPU. |
+| M2-1 | The multi-row verify round | Short prompt: MTP3 46.9 against Python's 65.7 tok/s, block 4 52.4 against 79.3. An MTP3 round is about 49 ms against about 35 for Python, assuming the equal acceptance pause 2c reports (Rust 0.429; 21.31 and 15.23 ms per token, times 2.29 tokens a round). The verify step alone (`verify_step_timing`, 300-token context) is 36.5 ms at 3 rows, 43.9 at 5 and 56.4 at 8, against 24 ms for a one-token step; 40.6, 51.1 and 66.0 at 8,100. | A traced verify step on MP-M2, port against Python at 4 rows (MTP3) and 8 (block 8): GPU busy against idle per round, command buffers per round. That decides between host and GPU. Traced in pause 2e: GPU work, not the host (below). |
 | M2-2 | First-token time | 6–17% slower than Python at 2K–22.5K warm (2.05 against 1.76 s at 2K, 7.93 against 7.22 at 8K, 24.7 against 23.1 at 22.5K); the first cold 2K send is 2.90 against 1.77 s | Prefill trace in the same pause |
 | M2-3 | One-token decode | Level; every exact glue group gives 3.4–4.9% with identical tokens (`e7c99f92` turns them on for M2 Max fp16) | Profile on a build with `e7c99f92` |
 
@@ -4027,6 +4027,44 @@ What M2 adds to the ranking:
     beside the prefill it serves.
   - The largest block count is `row_stable.rs:383`, about 2.3K blocks a second and 3.3 MiB
     in all, which is microseconds of allocator time.
+
+**M2-1 traced: the verify round is GPU-bound (MP-M2, pause 2e, 2026-12-14 01:22–01:44).**
+
+Run by the MP-M2 test session; files in `m2-tests/phase8-m2/verify/` in the shared notes.
+- Setup: `e7c99f92` with line tables, against Python's production overlay with its default lanes,
+  on the Quality pack in fp16.
+- Passes: one traced round with no gate, at 128 and 2,048 tokens and 2 streams, one unit per
+  call, load under 3 at each start.
+- The port decodes a sampled request in AR, so its sampled rows carry no speculation.
+
+Per step at 128 tokens, warm, port / Python. A step is an AR token or a verify round.
+
+| | Step, ms | GPU busy | GPU idle | Command buffers |
+|---|---|---|---|---|
+| AR | 23.6 / 23.3 | 19.6 / 18.3 | 4.1 / 5.0 | 163 / 27 |
+| MTP3 round | 45.8 / 42.7 | 38.4 / 30.1 | 7.4 / 12.6 | 192 / 182 |
+| Block 8 round | 64.0 / 53.3 | 54.8 / 44.9 | 9.2 / 8.4 | 204 / 198 |
+
+- **The host's turn is ruled out.** The port idles less per MTP3 round than Python and launches
+  about as many command buffers, yet its GPU is busy 28% longer (block 8: 22%; AR: 7%). At 2K,
+  warm, busy is 41.7 against 32.2 ms (MTP3) and 61.1 against 47.3 (block 8). The servers' own
+  counts agree: verify 39.4 against 30.5 ms per MTP3 round and 55.0 against 44.0 per block-8
+  round, drafting 7.1 against 4.7 and 9.2 against 6.4.
+- **Pricing the row-stable switches.** `verify_step_timing` on item 8's tree (stock column, 300
+  tokens; the defaults were 36.9, 43.9 and 57.2 ms at 3, 5 and 8 rows):
+  - `MTPLX_ROW_STABLE_GREEDY_VERIFY=0` gives 33.6, 42.1 and 50.9: 6.3 ms less at 8 rows.
+  - `MTPLX_ROW_STABLE_QPRODUCT=0` gives 37.5, 51.8 and 66.3, so the row-stable qproduct is the
+    faster path on M2.
+  - Both change rounding, so they are timings only. With greedy verify off, a 3-row verify
+    still takes 33.6 ms, against 24 for an AR step.
+- **What the traces cannot say.** They split GPU time per command buffer, not per kernel, so
+  which kernels carry the extra 8–10 ms per round is the next measurement for M2-1.
+- **Pause 2d's reruns** (`m2-tests/phase8-m2/trace-redo/`, Experts5g64-FP16 at `6b984dda`).
+  - Block width 4 is traced: rounds of 49–59 ms, with busy 41–49, idle 8–10 and 163–197 command
+    buffers. At 2, 3 and 4 streams a round is 100–103, 149–155 and 173–210 ms, so hot spot 6
+    (block rounds do not batch) holds there too.
+  - The MTP unit's GPU split was lost: xctrace did not finish saving its 8 GB bundle. Its host
+    side (samply) is intact, and pause 2e's MTP3 unit covers the GPU split.
 
 **The study's §5 list, re-scored.**
 - Rows 2 and 3 are in: helpers compiled once, one `async_eval` per step. Row 3's "next step
@@ -4243,6 +4281,15 @@ settled before the bank lookup, because the restore grid takes the width.
 - **One deliberate difference.** An unset `MTPLX_PREFILL_CHUNK_SIZE` resolves like the
   production profile's `auto` (2,048 and the merge). Python's bare environment takes a RAM-aware
   width instead, and the port has no profile layer.
+- **Headroom.** A lane merges only when Python's test passes: 1 GiB, or 1 MiB per merged row,
+  free between the engine's envelope (`usable_engine_bytes`, at most the RAM) and MLX's active
+  memory. A refused merge records its checkpoint as unmerged.
+  - The port's envelope is the 75% rule.
+  - Below 128 GiB, Python also honours a user-raised `iogpu.wired_limit_mb`, which the port does
+    not read. So on such a Mac the port can refuse a merge that Python grants.
+- **Other users of the width.** The `kl` subcommand cuts its prefill like a lane, from the same
+  variables. Under `stock.env` (pinned 2,048) its numbers are unchanged; unpinned runs now follow
+  the serving plan. `/health` reports the width at `engine.prefill_width`.
 - **Exactness of a restore.** Each checkpoint records how its producer chunked,
   `RanPlan { chunk, merged }`. `merged` is true only for a producer's body checkpoint whose last
   span merged. `ran_spans(position, ran)` regenerates the producer's forward ends through the
@@ -4255,9 +4302,12 @@ settled before the bank lookup, because the restore grid takes the width.
     are. Their body checkpoints with tails of 1–512 rows are then never admitted as exact for a
     merged prompt of the same length.
 - **Layout.** `restore_cache` lays out the KV by the producer's own ends, `ran_spans(at, ran)`.
-- **Rollback.** A build from before 12a ignores the new record, so it would read a merged body
-  checkpoint as unmerged and admit it as exact. Rolling the port back past 12a needs the SSD
-  bank cleared, unless the store's format number keeps old builds from reading new entries.
+- **Rollback.** A build from before 12a would ignore the new record, read a merged body
+  checkpoint as unmerged and admit it as exact. The store's format therefore moves to 3:
+  - 12a's build still opens a format-2 store, whose entries read as 2,048 rows unmerged.
+  - It writes format 3, and an entry without a record keeps its id.
+  - A build from before 12a reads only format 2 and archives any other on open. Rolling back
+    past 12a thus moves the bank aside instead of misreading it.
 - **Proof.**
   - The `stock.env` parity is unchanged.
   - A merged-2,048 arm (`auto`, dense and repage 2048, wide chunk off) against Python at the
