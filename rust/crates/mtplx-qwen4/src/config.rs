@@ -27,6 +27,13 @@ pub struct RopeParameters {
     /// Fraction of the head dimension that is rotated.
     #[serde(default)]
     pub partial_rotary_factor: Option<f64>,
+    /// `mrope_section`: the frequency pairs of the t, h and w axes an image
+    /// row rotates by (empty: image rows rotate as text).
+    #[serde(default)]
+    pub mrope_section: Vec<i32>,
+    /// Whether the axes take the pairs in turn (`mrope_interleaved`).
+    #[serde(default)]
+    pub mrope_interleaved: bool,
 }
 
 fn default_rope_type() -> String {

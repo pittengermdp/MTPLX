@@ -452,6 +452,7 @@ impl DraftRing {
                     values: kv.values.clone(),
                     offset: kv.offset,
                     qsa: QsaCache::default(),
+                    vision: None,
                 })
                 .collect(),
             end: self.end,

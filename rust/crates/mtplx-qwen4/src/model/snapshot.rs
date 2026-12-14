@@ -281,6 +281,7 @@ impl PositionalLayer {
                 self.qsa_pooled.clone(),
                 self.qsa_pooled_len,
             ),
+            vision: None,
         }
     }
 
@@ -312,6 +313,7 @@ impl PositionalLayer {
             values: Some(rebuilt(values)?),
             offset: position,
             qsa,
+            vision: None,
         })
     }
 }
@@ -461,7 +463,10 @@ impl Model {
                 })
             })
             .collect::<Result<Vec<_>>>()?;
-        Ok(Cache { layers: restored })
+        Ok(Cache {
+            layers: restored,
+            vision: None,
+        })
     }
 }
 

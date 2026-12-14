@@ -11,6 +11,7 @@
 
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::Arc;
 
 use mtplx_mlx::mlx_rs::fast::rms_norm;
 use mtplx_mlx::mlx_rs::ops::concatenate;
@@ -24,6 +25,7 @@ use crate::glue::{Fusion, Glue};
 use crate::hyper::GatedResidual;
 use crate::model::{Layer, LayerCache, Mixer};
 use crate::moe::SparseMoe;
+use crate::vision::VisionPrompt;
 use crate::weights::Weights;
 use crate::{Error, Result};
 
@@ -54,6 +56,14 @@ impl MtpCache {
     #[must_use]
     pub fn offset(&self) -> i32 {
         self.layer.kv().offset
+    }
+
+    /// Have the head's rows rotate at `vision`'s positions and its window
+    /// take the tower rows of the image pads it pairs with, as Python's
+    /// history appends inside an image request's scope do; `None` (its
+    /// decode forwards) rotates them as text at their index.
+    pub fn set_vision(&mut self, vision: Option<Arc<VisionPrompt>>) {
+        self.layer.kv_mut().vision = vision;
     }
 
     /// Forget the rows past `offset` (`_rollback_mtp_cache`).

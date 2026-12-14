@@ -23,6 +23,7 @@ mod qsa_dump;
 pub mod qsa_lanes;
 pub mod qsa_sparse;
 pub mod recurrence;
+pub mod vision;
 pub mod weights;
 
 pub use block::{BlockSpec, DraftRing};
@@ -31,6 +32,7 @@ pub use glue::{Fusion, Glue};
 pub use gqa_verify::GqaVerifySdpa;
 pub use model::{Cache, Checkpoint, LoadReport, Model, NamedArray, Positional};
 pub use mtp::MtpCache;
+pub use vision::VisionPrompt;
 
 use mtplx_mlx::mlx_rs::error::Exception;
 
