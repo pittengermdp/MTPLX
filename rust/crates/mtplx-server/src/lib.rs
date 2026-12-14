@@ -446,7 +446,7 @@ pub async fn serve(
     // governor gives back what it changed.
     let starting = Arc::clone(&fans);
     let _ = tokio::task::spawn_blocking(move || {
-        mtplx_thermal::thermal_pressure::start_process_sampler();
+        let _ = mtplx_thermal::thermal_pressure::start_process_sampler();
         starting.start_overdrive();
     })
     .await;

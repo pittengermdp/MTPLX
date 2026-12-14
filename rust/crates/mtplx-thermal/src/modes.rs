@@ -132,7 +132,7 @@ impl SmartLease {
 
 impl Drop for SmartLease {
     fn drop(&mut self) {
-        self.modes.smart.end_request(&self.id, false);
+        let _ = self.modes.smart.end_request(&self.id, false);
     }
 }
 
@@ -315,7 +315,7 @@ impl FanModes {
         if state.smart_fenced || state.mode != FanMode::Smart {
             return None;
         }
-        self.smart.begin_request(id);
+        let _ = self.smart.begin_request(id);
         Some(SmartLease {
             modes: Arc::clone(self),
             id: id.to_owned(),

@@ -194,10 +194,6 @@ enum Soak {
 
 /// Everything behind the controller's lock.
 #[derive(Default)]
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "Python's controller state, field for field"
-)]
 struct State {
     active_requests: BTreeSet<String>,
     cleanup: Option<Arc<MaxLifecycle>>,
@@ -219,9 +215,7 @@ struct State {
     step_failed_level: Option<u8>,
     step_failure_count: u64,
     step_retry_at: Option<f64>,
-    commanded_max: bool,
-    target_verified: bool,
-    actual_ramp_verified: bool,
+    ramp: RampState,
     ramp_requested_at: Option<f64>,
     ramp_latency_s: Option<f64>,
     actual_ramp_latency_s: Option<f64>,
@@ -233,23 +227,54 @@ struct State {
     last_transition_at: Option<f64>,
     last_result: Value,
     last_error: Option<String>,
-    restore_unverified: bool,
-    restore_retry_at: Option<f64>,
-    restore_failures: u64,
+    restore: RestoreState,
     engine_idle_since: Option<f64>,
     next_activity_probe_at: Option<f64>,
     stale_leases_reconciled: u64,
-    soak_bypass: bool,
-    soak_probe_failed: bool,
-    soak_holding: bool,
-    soak_holds: u64,
-    soak_last_temp_c: Option<f64>,
-    soak_last_sensor: Value,
-    soak_next_probe_at: Option<f64>,
-    soak_release_reason: Option<&'static str>,
+    soak: SoakState,
     worker: Option<JoinHandle<()>>,
     shutdown: bool,
     detaching_waiters: u32,
+}
+
+/// One temperature reading and the level it asks for (Python's
+/// `temp_c`, `sensor` and `desired` locals in `_do_step_active`).
+struct LevelReading {
+    temp_c: f64,
+    sensor: Value,
+    desired: u8,
+}
+
+/// The max ramp: commanded, then verified by its target, then by the fans'
+/// actual speed (Python's `_commanded_max`, `_target_verified`,
+/// `_actual_ramp_verified`).
+#[derive(Default)]
+struct RampState {
+    commanded_max: bool,
+    target_verified: bool,
+    actual_ramp_verified: bool,
+}
+
+/// The restore to auto that has not verified yet, and its retries (Python's
+/// `_restore_unverified`, `_restore_retry_at`, `_restore_failures`).
+#[derive(Default)]
+struct RestoreState {
+    unverified: bool,
+    retry_at: Option<f64>,
+    failures: u64,
+}
+
+/// The post-run soak hold (Python's `_soak_*` fields).
+#[derive(Default)]
+struct SoakState {
+    bypass: bool,
+    probe_failed: bool,
+    holding: bool,
+    holds: u64,
+    last_temp_c: Option<f64>,
+    last_sensor: Value,
+    next_probe_at: Option<f64>,
+    release_reason: Option<&'static str>,
 }
 
 impl State {
@@ -310,7 +335,7 @@ impl State {
     }
 
     fn holds_hardware(&self) -> bool {
-        self.commanded_max || self.current_level > 0 || self.cleanup.is_some() || self.hw_dirty
+        self.ramp.commanded_max || self.current_level > 0 || self.cleanup.is_some() || self.hw_dirty
     }
 }
 
@@ -346,10 +371,6 @@ pub struct SmartFanController {
     inner: Arc<Inner>,
 }
 
-#[expect(
-    clippy::must_use_candidate,
-    reason = "the lease calls are made for their effect; the status they answer is optional"
-)]
 impl SmartFanController {
     /// A controller over `thermal`, idle until the first lease.
     #[must_use]
@@ -382,6 +403,7 @@ impl SmartFanController {
 
     /// Python's `begin_request`: take a lease for `request_id` (empty means
     /// `request`) and wake the worker. A lease already held changes nothing.
+    #[must_use]
     pub fn begin_request(&self, request_id: &str) -> Value {
         self.inner.begin_request(request_id)
     }
@@ -389,17 +411,20 @@ impl SmartFanController {
     /// Python's `end_request`: drop the lease. With `wait_for_restore` the
     /// restore delay and the heat-soak hold are skipped and the call waits
     /// (up to 30 s) until the fans are restored.
+    #[must_use]
     pub fn end_request(&self, request_id: &str, wait_for_restore: bool) -> Value {
         self.inner.end_request(request_id, wait_for_restore)
     }
 
     /// Python's `restore_now`: drop every lease and restore at once,
     /// waiting (up to 30 s) when `wait` is set.
+    #[must_use]
     pub fn restore_now(&self, wait: bool) -> Value {
         self.inner.restore_now(wait)
     }
 
     /// Python's `detach()`: [`Self::detach_within`] the default 20 s.
+    #[must_use]
     pub fn detach(&self) -> bool {
         self.inner.detach(DETACH_DRAIN_TIMEOUT)
     }
@@ -409,6 +434,7 @@ impl SmartFanController {
     /// an in-flight write on another thread. `true` only when no write is
     /// still in flight; otherwise the controller keeps its cleanup armed and
     /// restores the fans once that write ends.
+    #[must_use]
     pub fn detach_within(&self, drain: Duration) -> bool {
         self.inner.detach(drain)
     }
@@ -568,7 +594,7 @@ impl Inner {
 
     fn status_of(&self, state: &State) -> Value {
         let boost_active =
-            (state.commanded_max || state.current_level > 0) && state.target_verified;
+            (state.ramp.commanded_max || state.current_level > 0) && state.ramp.target_verified;
         json!({
             "active": boost_active,
             "active_count": state.active_requests.len(),
@@ -578,25 +604,25 @@ impl Inner {
             "current_target_rpm": state.current_target_rpm,
             "profile_kind": if self.desktop_mac { "desktop" } else { "laptop" },
             "active_temp_c": state.last_active_temp_c,
-            "commanded_max": state.commanded_max,
-            "target_verified": state.target_verified,
-            "actual_ramp_verified": state.actual_ramp_verified,
+            "commanded_max": state.ramp.commanded_max,
+            "target_verified": state.ramp.target_verified,
+            "actual_ramp_verified": state.ramp.actual_ramp_verified,
             "ramp_latency_s": state.ramp_latency_s,
             "actual_ramp_latency_s": state.actual_ramp_latency_s,
             "ramp_attempts": state.ramp_attempts,
             "last_transition_at": state.last_transition_at,
             "last_error": state.last_error,
             "last_result": state.last_result,
-            "restore_verified": !state.restore_unverified,
-            "restore_failures": state.restore_failures,
+            "restore_verified": !state.restore.unverified,
+            "restore_failures": state.restore.failures,
             "stale_leases_reconciled": state.stale_leases_reconciled,
             "soak_release_temp_c": self.soak_release_temp_c,
             "soak_hold_cap_s": self.soak_hold_cap_s,
-            "soak_holding": state.soak_holding,
-            "soak_holds": state.soak_holds,
-            "soak_last_temp_c": state.soak_last_temp_c,
-            "soak_last_sensor": state.soak_last_sensor,
-            "soak_release_reason": state.soak_release_reason,
+            "soak_holding": state.soak.holding,
+            "soak_holds": state.soak.holds,
+            "soak_last_temp_c": state.soak.last_temp_c,
+            "soak_last_sensor": state.soak.last_sensor,
+            "soak_release_reason": state.soak.release_reason,
         })
     }
 
@@ -640,14 +666,14 @@ impl Inner {
             state.clear_step_failure();
         }
         state.next_temp_probe_at = Some(0.0);
-        state.soak_bypass = false;
-        state.soak_probe_failed = false;
-        state.soak_holding = false;
-        state.soak_last_temp_c = None;
-        state.soak_last_sensor = Value::Null;
-        state.soak_next_probe_at = None;
-        state.soak_release_reason = None;
-        if !state.commanded_max && state.ramp_requested_at.is_none() {
+        state.soak.bypass = false;
+        state.soak.probe_failed = false;
+        state.soak.holding = false;
+        state.soak.last_temp_c = None;
+        state.soak.last_sensor = Value::Null;
+        state.soak.next_probe_at = None;
+        state.soak.release_reason = None;
+        if !state.ramp.commanded_max && state.ramp_requested_at.is_none() {
             state.ramp_requested_at = Some(now);
         }
         self.ensure_worker(&mut state);
@@ -670,7 +696,7 @@ impl Inner {
                 let mut idle_since = mono();
                 if wait_for_restore {
                     idle_since -= self.restore_delay_s;
-                    state.soak_bypass = true;
+                    state.soak.bypass = true;
                 }
                 state.idle_since = Some(idle_since);
             }
@@ -692,7 +718,7 @@ impl Inner {
             state.active_requests.clear();
             state.generation += 1;
             state.idle_since = Some(mono() - self.restore_delay_s);
-            state.soak_bypass = true;
+            state.soak.bypass = true;
             self.ensure_worker(&mut state);
             self.cond.notify_all();
         }
@@ -713,25 +739,25 @@ impl Inner {
         state.current_target_rpm = None;
         state.active_started_at = None;
         state.next_temp_probe_at = None;
-        state.commanded_max = false;
-        state.target_verified = false;
-        state.actual_ramp_verified = false;
+        state.ramp.commanded_max = false;
+        state.ramp.target_verified = false;
+        state.ramp.actual_ramp_verified = false;
         state.clear_step_failure();
         state.ramp_requested_at = None;
         state.actual_poll_deadline = None;
         state.next_actual_probe_at = None;
         state.idle_since = None;
-        state.restore_unverified = false;
-        state.restore_retry_at = None;
-        state.restore_failures = 0;
+        state.restore.unverified = false;
+        state.restore.retry_at = None;
+        state.restore.failures = 0;
         state.engine_idle_since = None;
-        state.soak_bypass = false;
-        state.soak_probe_failed = false;
-        state.soak_holding = false;
-        state.soak_last_temp_c = None;
-        state.soak_last_sensor = Value::Null;
-        state.soak_next_probe_at = None;
-        state.soak_release_reason = None;
+        state.soak.bypass = false;
+        state.soak.probe_failed = false;
+        state.soak.holding = false;
+        state.soak.last_temp_c = None;
+        state.soak.last_sensor = Value::Null;
+        state.soak.next_probe_at = None;
+        state.soak.release_reason = None;
         // The cleanup and the dirty flag stay until the drain completes; the
         // worker pauses meanwhile so a finishing write is not followed by a
         // restore before the drain sees the depth reach zero.
@@ -767,7 +793,7 @@ impl Inner {
         let deadline = mono() + timeout.as_secs_f64();
         let mut state = self.lock();
         loop {
-            if state.commanded_max || state.current_level > 0 {
+            if state.ramp.commanded_max || state.current_level > 0 {
                 return true;
             }
             if state.ramp_failed_generation == Some(state.generation)
@@ -777,7 +803,7 @@ impl Inner {
             }
             let remaining = deadline - mono();
             if remaining <= 0.0 {
-                return state.commanded_max || state.current_level > 0;
+                return state.ramp.commanded_max || state.current_level > 0;
             }
             state = self.wait(state, Some(remaining));
         }
@@ -835,11 +861,11 @@ impl Inner {
     }
 
     fn soak_decision(&self, state: &mut State, now: f64) -> Soak {
-        if !state.commanded_max && state.current_level == 0 {
+        if !state.ramp.commanded_max && state.current_level == 0 {
             return Soak::Restore;
         }
-        if state.soak_bypass
-            || state.soak_probe_failed
+        if state.soak.bypass
+            || state.soak.probe_failed
             || self.soak_release_temp_c <= 0.0
             || self.soak_hold_cap_s <= 0.0
         {
@@ -849,17 +875,18 @@ impl Inner {
             .idle_since
             .is_some_and(|idle| now >= idle + self.soak_hold_cap_s)
         {
-            state.soak_release_reason = Some("hold_cap");
+            state.soak.release_reason = Some("hold_cap");
             return Soak::Restore;
         }
         if state
-            .soak_last_temp_c
+            .soak
+            .last_temp_c
             .is_some_and(|temp| temp <= self.soak_release_temp_c)
         {
-            state.soak_release_reason = Some("cooled");
+            state.soak.release_reason = Some("cooled");
             return Soak::Restore;
         }
-        if now >= or_f(state.soak_next_probe_at, 0.0) {
+        if now >= or_f(state.soak.next_probe_at, 0.0) {
             return Soak::Probe;
         }
         Soak::Hold
@@ -891,8 +918,8 @@ impl Inner {
                 if now >= next_temp {
                     return Some((Action::StepActive, epoch));
                 }
-                let probing = state.commanded_max
-                    && !state.actual_ramp_verified
+                let probing = state.ramp.commanded_max
+                    && !state.ramp.actual_ramp_verified
                     && state.actual_poll_deadline.is_some();
                 if probing && now >= or_f(state.next_actual_probe_at, 0.0) {
                     return Some((Action::ProbeActual, epoch));
@@ -913,13 +940,13 @@ impl Inner {
                     Soak::Probe => return Some((Action::ProbeSoak, epoch)),
                     Soak::Restore => return Some((Action::Restore, epoch)),
                     Soak::Hold => {
-                        let hold_until = or_f(state.soak_next_probe_at, now)
+                        let hold_until = or_f(state.soak.next_probe_at, now)
                             .min(idle_since + self.soak_hold_cap_s);
                         state = self.wait(state, Some((hold_until - now).max(0.05)));
                     }
                 }
-            } else if state.restore_unverified {
-                let retry_in = or_f(state.restore_retry_at, now) - now;
+            } else if state.restore.unverified {
+                let retry_in = or_f(state.restore.retry_at, now) - now;
                 if retry_in <= 0.0 {
                     return Some((Action::Restore, epoch));
                 }
@@ -1057,7 +1084,12 @@ impl Inner {
             return;
         }
         if target > 0 {
-            self.step_intermediate(generation, epoch, target, desired, temp_c, sensor, now);
+            let reading = LevelReading {
+                temp_c,
+                sensor,
+                desired,
+            };
+            self.step_intermediate(generation, epoch, target, reading, now);
             return;
         }
         self.step_down(generation, epoch, desired, temp_c, sensor);
@@ -1092,18 +1124,16 @@ impl Inner {
     }
 
     /// Step to intermediate level `target` (1 or 2) with a manual rpm.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "one call site; the arguments are Python's locals"
-    )]
     fn step_intermediate(
         self: &Arc<Self>,
         generation: u64,
         epoch: u64,
         target: u8,
-        desired: u8,
-        temp_c: f64,
-        sensor: Value,
+        LevelReading {
+            temp_c,
+            sensor,
+            desired,
+        }: LevelReading,
         now: f64,
     ) {
         let initial_try = {
@@ -1171,8 +1201,8 @@ impl Inner {
             state.last_transition_at = Some(unix_now());
             state.current_level = target;
             state.current_target_rpm = Some(rpm);
-            state.commanded_max = false;
-            state.target_verified = true;
+            state.ramp.commanded_max = false;
+            state.ramp.target_verified = true;
             state.hw_dirty = false;
             state.last_error = None;
             state.clear_step_failure();
@@ -1192,8 +1222,8 @@ impl Inner {
                 state.hw_dirty = !restore_verified;
                 state.current_level = 0;
                 state.current_target_rpm = None;
-                state.commanded_max = false;
-                state.target_verified = false;
+                state.ramp.commanded_max = false;
+                state.ramp.target_verified = false;
             }
             None | Some(Value::Null) if !restore_verified => {
                 // Unknown whether the hardware was touched: keep the cleanup.
@@ -1269,9 +1299,9 @@ impl Inner {
         if truthy(&result, "ok") && verified_auto {
             state.current_level = 0;
             state.current_target_rpm = None;
-            state.commanded_max = false;
-            state.target_verified = false;
-            state.actual_ramp_verified = false;
+            state.ramp.commanded_max = false;
+            state.ramp.target_verified = false;
+            state.ramp.actual_ramp_verified = false;
             state.hw_dirty = false;
             state.last_error = None;
             state.clear_step_failure();
@@ -1355,24 +1385,24 @@ impl Inner {
         state.last_transition_at = Some(unix_now());
         if ok {
             let latency = now - requested_at;
-            state.commanded_max = true;
-            state.target_verified = true;
+            state.ramp.commanded_max = true;
+            state.ramp.target_verified = true;
             state.current_level = 3;
             state.current_target_rpm = None;
             state.hw_dirty = false;
             state.last_error = None;
             state.clear_step_failure();
             state.ramp_latency_s = Some(latency);
-            state.actual_ramp_verified = false;
+            state.ramp.actual_ramp_verified = false;
             state.actual_poll_deadline = Some(now + ACTUAL_RAMP_TIMEOUT_S);
             state.next_actual_probe_at = Some(now);
             self.emit(&format!(
                 "[smart-fan] max commanded and target verified in {latency:.2}s (attempt {attempts})"
             ));
         } else {
-            state.commanded_max = false;
+            state.ramp.commanded_max = false;
             if wrote_max || matches!(state.current_level, 0 | 3) {
-                state.target_verified = false;
+                state.ramp.target_verified = false;
                 if wrote_max {
                     state.current_level = 0;
                     state.current_target_rpm = None;
@@ -1403,11 +1433,14 @@ impl Inner {
             return;
         }
         state.next_actual_probe_at = Some(now + ACTUAL_RAMP_POLL_INTERVAL_S);
-        let Some(deadline) = state.actual_poll_deadline.filter(|_| state.commanded_max) else {
+        let Some(deadline) = state
+            .actual_poll_deadline
+            .filter(|_| state.ramp.commanded_max)
+        else {
             return;
         };
         if ramped {
-            state.actual_ramp_verified = true;
+            state.ramp.actual_ramp_verified = true;
             state.actual_poll_deadline = None;
             if let Some(requested_at) = state.ramp_requested_at {
                 let latency = now - requested_at;
@@ -1489,26 +1522,26 @@ impl Inner {
         if let Some(temp) = reading_celsius(&reading) {
             let sensor = field(&reading, "sensor").clone();
             let name = py_str(&sensor);
-            state.soak_last_temp_c = Some(temp);
-            state.soak_last_sensor = sensor;
+            state.soak.last_temp_c = Some(temp);
+            state.soak.last_sensor = sensor;
             let release = self.soak_release_temp_c;
-            if temp > release && !state.soak_holding {
-                state.soak_holding = true;
-                state.soak_holds += 1;
+            if temp > release && !state.soak.holding {
+                state.soak.holding = true;
+                state.soak.holds += 1;
                 self.emit(&format!(
                     "[smart-fan] heat-soak hold: {name} {temp:.1}C is above the {release:.1}C \
                      release threshold — holding max fans until the die cools (#227)"
                 ));
-            } else if temp <= release && state.soak_holding {
-                state.soak_holding = false;
+            } else if temp <= release && state.soak.holding {
+                state.soak.holding = false;
                 self.emit(&format!(
                     "[smart-fan] heat-soak drained: {name} {temp:.1}C — releasing"
                 ));
             }
         } else {
-            state.soak_probe_failed = true;
+            state.soak.probe_failed = true;
         }
-        state.soak_next_probe_at = Some(now + SOAK_PROBE_INTERVAL_S);
+        state.soak.next_probe_at = Some(now + SOAK_PROBE_INTERVAL_S);
         self.cond.notify_all();
     }
 
@@ -1521,7 +1554,7 @@ impl Inner {
             if !state.active_requests.is_empty() || state.is_detached(epoch) {
                 return;
             }
-            if !(state.holds_hardware() || state.restore_unverified) {
+            if !(state.holds_hardware() || state.restore.unverified) {
                 return;
             }
             let cleanup = state.cleanup.take();
@@ -1561,18 +1594,18 @@ impl Inner {
         state.current_target_rpm = None;
         state.active_started_at = None;
         state.next_temp_probe_at = None;
-        state.commanded_max = false;
-        state.target_verified = false;
-        state.actual_ramp_verified = false;
+        state.ramp.commanded_max = false;
+        state.ramp.target_verified = false;
+        state.ramp.actual_ramp_verified = false;
         state.hw_dirty = false;
         state.ramp_requested_at = None;
         state.actual_poll_deadline = None;
         if let Some(error) = error {
-            state.restore_unverified = true;
-            state.restore_failures += 1;
-            let failures = state.restore_failures;
+            state.restore.unverified = true;
+            state.restore.failures += 1;
+            let failures = state.restore.failures;
             let wait = backoff(&RESTORE_RETRY_BACKOFF_S, failures);
-            state.restore_retry_at = Some(mono() + wait);
+            state.restore.retry_at = Some(mono() + wait);
             if failures <= 3 || failures.is_multiple_of(5) {
                 self.emit(&format!(
                     "[smart-fan] restore FAILED (attempt {failures}): {error} — retrying in \
@@ -1583,16 +1616,16 @@ impl Inner {
         } else {
             state.clear_step_failure();
             state.last_error = None;
-            if state.restore_unverified {
+            if state.restore.unverified {
                 self.emit(&format!(
                     "[smart-fan] fans verified back on the Apple auto curve after {} failed \
                      restore attempt(s)",
-                    state.restore_failures
+                    state.restore.failures
                 ));
             }
-            state.restore_unverified = false;
-            state.restore_retry_at = None;
-            state.restore_failures = 0;
+            state.restore.unverified = false;
+            state.restore.retry_at = None;
+            state.restore.failures = 0;
         }
         self.cond.notify_all();
     }
@@ -1712,19 +1745,26 @@ mod tests {
     }
 
     #[test]
-    #[expect(clippy::float_cmp, reason = "the values are copied, never computed")]
     fn python_or_treats_zero_as_missing() {
-        assert_eq!(or_f(None, 3.0), 3.0);
-        assert_eq!(or_f(Some(0.0), 3.0), 3.0);
-        assert_eq!(or_f(Some(1.5), 3.0), 1.5);
+        assert_eq!(or_f(None, 3.0).to_bits(), 3.0_f64.to_bits());
+        assert_eq!(or_f(Some(0.0), 3.0).to_bits(), 3.0_f64.to_bits());
+        assert_eq!(or_f(Some(1.5), 3.0).to_bits(), 1.5_f64.to_bits());
     }
 
     #[test]
-    #[expect(clippy::float_cmp, reason = "the values are copied, never computed")]
     fn backoff_saturates_at_the_last_entry() {
-        assert_eq!(backoff(&STEP_RETRY_BACKOFF_S, 1), 5.0);
-        assert_eq!(backoff(&STEP_RETRY_BACKOFF_S, 4), 60.0);
-        assert_eq!(backoff(&STEP_RETRY_BACKOFF_S, 40), 60.0);
+        assert_eq!(
+            backoff(&STEP_RETRY_BACKOFF_S, 1).to_bits(),
+            5.0_f64.to_bits()
+        );
+        assert_eq!(
+            backoff(&STEP_RETRY_BACKOFF_S, 4).to_bits(),
+            60.0_f64.to_bits()
+        );
+        assert_eq!(
+            backoff(&STEP_RETRY_BACKOFF_S, 40).to_bits(),
+            60.0_f64.to_bits()
+        );
     }
 
     #[test]

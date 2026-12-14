@@ -257,10 +257,7 @@ impl ThermalPressureSampler {
     /// Python's `sample_once`: read the level and record it when it
     /// changed; a failed read is counted and the last level kept.
     /// `unavailable` without a source.
-    #[expect(
-        clippy::must_use_candidate,
-        reason = "Python's callers sample for the side effect and drop the name"
-    )]
+    #[must_use]
     pub fn sample_once(&self) -> String {
         self.inner.sample_once()
     }
@@ -400,13 +397,10 @@ pub fn process_sampler() -> &'static ThermalPressureSampler {
 
 /// Python's `start_process_sampler`: sample once now, then start the
 /// thread.
-#[expect(
-    clippy::must_use_candidate,
-    reason = "Python's callers start the sampler for the side effect"
-)]
+#[must_use]
 pub fn start_process_sampler() -> &'static ThermalPressureSampler {
     let sampler = process_sampler();
-    sampler.sample_once();
+    let _ = sampler.sample_once();
     sampler.start();
     sampler
 }
@@ -559,7 +553,7 @@ mod tests {
             2,
         );
         for _ in 0..3 {
-            sampler.sample_once();
+            let _ = sampler.sample_once();
         }
         // The trapping change at t=1 fell out of the window.
         assert_eq!(sampler.worst_since(Some(0.0), None), "moderate");
@@ -574,7 +568,7 @@ mod tests {
             512,
         );
         for _ in 0..3 {
-            sampler.sample_once();
+            let _ = sampler.sample_once();
         }
         assert_eq!(
             prefill_level_with(Some(&sampler), Some(15.0), Some(-1.0)),

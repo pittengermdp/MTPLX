@@ -449,13 +449,65 @@ pub(crate) fn py_sum(values: &[f64]) -> f64 {
 }
 
 /// Python's `float(n)` of an integer (or `int / int` operand): the nearest
-/// `f64`, ties to even.
-#[expect(
-    clippy::cast_precision_loss,
-    reason = "Python's int-to-float conversion rounds to the nearest float the same way"
-)]
+/// `f64`, ties to even, assembled from the integer's bits.
 pub(crate) fn wide_f64(value: i128) -> f64 {
-    value as f64
+    /// The significand's width, the hidden bit included.
+    const SIGNIFICAND: u32 = f64::MANTISSA_DIGITS;
+    let magnitude = value.unsigned_abs();
+    if magnitude == 0 {
+        return 0.0;
+    }
+    let width = u128::BITS - magnitude.leading_zeros();
+    let mut exponent = width - 1;
+    let mut significand = if width <= SIGNIFICAND {
+        magnitude << (SIGNIFICAND - width)
+    } else {
+        // Drop the low bits, rounding half to even.
+        let dropped = width - SIGNIFICAND;
+        let kept = magnitude >> dropped;
+        let rest = magnitude & ((1_u128 << dropped) - 1);
+        let half = 1_u128 << (dropped - 1);
+        kept + u128::from(rest > half || (rest == half && kept & 1 == 1))
+    };
+    if significand >> SIGNIFICAND != 0 {
+        // Rounding carried into a new top bit.
+        significand >>= 1;
+        exponent += 1;
+    }
+    let fraction = u64::try_from(significand & ((1_u128 << (SIGNIFICAND - 1)) - 1)).unwrap_or(0);
+    let sign = u64::from(value < 0) << 63;
+    f64::from_bits(sign | (u64::from(exponent + 1023) << (SIGNIFICAND - 1)) | fraction)
+}
+
+/// `value` as an `i64` the way `value as i64` converts it: toward zero,
+/// saturating past the range, and 0 for NaN, decoded from the float's bits.
+pub(crate) fn f64_to_i64(value: f64) -> i64 {
+    /// 2^63, the first magnitude past `i64`.
+    const LIMIT: f64 = 9_223_372_036_854_775_808.0;
+    if value.is_nan() {
+        return 0;
+    }
+    if value >= LIMIT {
+        return i64::MAX;
+    }
+    if value <= -LIMIT {
+        return i64::MIN;
+    }
+    let bits = value.abs().to_bits();
+    let biased = (bits >> 52) & 0x7ff;
+    if biased < 1023 {
+        // |value| < 1, subnormals and zero included.
+        return 0;
+    }
+    let power = biased - 1023;
+    let significand = (bits & ((1_u64 << 52) - 1)) | (1_u64 << 52);
+    let magnitude = if power >= 52 {
+        significand << (power - 52)
+    } else {
+        significand >> (52 - power)
+    };
+    let magnitude = i64::try_from(magnitude).unwrap_or(i64::MAX);
+    if value < 0.0 { -magnitude } else { magnitude }
 }
 
 /// Python's `max(0.0, value)`: `value` when it is above 0, else `0.0` (a NaN
@@ -722,12 +774,11 @@ mod tests {
     use std::path::PathBuf;
 
     use super::{
-        Config, decode_utf8_ignore, env_falsy, env_truthy, py_float, py_max0, py_round, py_split,
-        py_splitlines, py_strip, py_sum,
+        Config, decode_utf8_ignore, env_falsy, env_truthy, f64_to_i64, py_float, py_max0, py_round,
+        py_split, py_splitlines, py_strip, py_sum, wide_f64,
     };
 
     #[test]
-    #[expect(clippy::float_cmp, reason = "Python's results compare exactly")]
     fn py_round_rounds_like_python() {
         // Each value is what Python 3.14's `round(value, ndigits)` gives.
         for (value, ndigits, want) in [
@@ -742,22 +793,63 @@ mod tests {
             (12.345, 2, 12.35),
             (0.0625, 3, 0.062),
         ] {
-            assert_eq!(py_round(value, ndigits), want, "round({value}, {ndigits})");
+            assert_eq!(
+                py_round(value, ndigits).to_bits(),
+                f64::to_bits(want),
+                "round({value}, {ndigits})"
+            );
         }
         assert!(py_round(f64::NAN, 2).is_nan());
-        assert_eq!(py_round(f64::INFINITY, 2), f64::INFINITY);
+        assert_eq!(
+            py_round(f64::INFINITY, 2).to_bits(),
+            f64::INFINITY.to_bits()
+        );
     }
 
     #[test]
-    #[expect(clippy::float_cmp, reason = "Python's results compare exactly")]
     fn py_sum_is_compensated_like_python_312() {
         // Python 3.14: sum([0.1] * 10) == 1.0 and sum([1e16, 1.0, -1e16]) == 1.0.
-        assert_eq!(py_sum(&[0.1; 10]), 1.0);
-        assert_eq!(py_sum(&[1e16, 1.0, -1e16]), 1.0);
-        assert_eq!(py_sum(&[]), 0.0);
+        assert_eq!(py_sum(&[0.1; 10]).to_bits(), 1.0_f64.to_bits());
+        assert_eq!(py_sum(&[1e16, 1.0, -1e16]).to_bits(), 1.0_f64.to_bits());
+        assert_eq!(py_sum(&[]).to_bits(), 0.0_f64.to_bits());
         assert_eq!(py_sum(&[-0.0]).to_bits(), 0.0_f64.to_bits());
         assert_eq!(py_max0(-0.0).to_bits(), 0.0_f64.to_bits());
-        assert_eq!(py_max0(f64::NAN), 0.0);
+        assert_eq!(py_max0(f64::NAN).to_bits(), 0.0_f64.to_bits());
+    }
+
+    #[test]
+    fn integer_float_conversions_round_like_as() {
+        let two = 2.0_f64;
+        // The nearest float, ties to even, as `as f64` gives.
+        for (value, want) in [
+            (0_i128, 0.0),
+            (1, 1.0),
+            (-1, -1.0),
+            (9_007_199_254_740_993, two.powi(53)),
+            (9_007_199_254_740_995, two.powi(53) + 4.0),
+            (9_007_199_254_740_997, two.powi(53) + 4.0),
+            (-(1_i128 << 60) - 1, -two.powi(60)),
+            (i128::from(i64::MAX), two.powi(63)),
+            (i128::MIN, -two.powi(127)),
+        ] {
+            assert_eq!(wide_f64(value).to_bits(), want.to_bits(), "{value}");
+        }
+        // Toward zero, saturating, NaN to 0, as `as i64` gives.
+        for (value, want) in [
+            (2.9, 2),
+            (-2.9, -2),
+            (0.5, 0),
+            (-0.0, 0),
+            (f64::NAN, 0),
+            (1e300, i64::MAX),
+            (-1e300, i64::MIN),
+            (f64::INFINITY, i64::MAX),
+            (two.powi(52) + 1.0, 4_503_599_627_370_497),
+            (two.powi(63) - 1024.0, 9_223_372_036_854_774_784),
+            (-two.powi(63), i64::MIN),
+        ] {
+            assert_eq!(f64_to_i64(value), want, "{value}");
+        }
     }
 
     #[test]
@@ -830,21 +922,20 @@ mod tests {
     }
 
     #[test]
-    #[expect(clippy::float_cmp, reason = "parsed literals compare exactly")]
     fn smart_fan_settings_default_and_clamp() {
         let config = config_from(&[]);
-        assert_eq!(config.smart_sensorless_delay_s, 8.0);
-        assert_eq!(config.smart_stale_lease_s, 120.0);
-        assert_eq!(config.smart_soak_release_c, 75.0);
-        assert_eq!(config.smart_soak_hold_cap_s, 180.0);
+        assert_eq!(config.smart_sensorless_delay_s.to_bits(), 8.0_f64.to_bits());
+        assert_eq!(config.smart_stale_lease_s.to_bits(), 120.0_f64.to_bits());
+        assert_eq!(config.smart_soak_release_c.to_bits(), 75.0_f64.to_bits());
+        assert_eq!(config.smart_soak_hold_cap_s.to_bits(), 180.0_f64.to_bits());
         let config = config_from(&[
             ("MTPLX_SMART_FAN_STALE_LEASE_S", "-1"),
             ("MTPLX_SMART_FAN_SOAK_HOLD_CAP_S", "oops"),
             ("MTPLX_SMART_FAN_SOAK_RELEASE_C", "-4"),
         ]);
-        assert_eq!(config.smart_stale_lease_s, 0.0);
-        assert_eq!(config.smart_soak_hold_cap_s, 180.0);
-        assert_eq!(config.smart_soak_release_c, -4.0);
+        assert_eq!(config.smart_stale_lease_s.to_bits(), 0.0_f64.to_bits());
+        assert_eq!(config.smart_soak_hold_cap_s.to_bits(), 180.0_f64.to_bits());
+        assert_eq!(config.smart_soak_release_c.to_bits(), (-4.0_f64).to_bits());
     }
 
     #[test]

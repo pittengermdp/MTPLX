@@ -124,31 +124,19 @@ pub fn append_control_log(config: &Config, entry: &AuditEntry<'_>) -> bool {
 
 /// Python's `int(round(value))` for a finite `value`: ties to even. A value
 /// past `i64` saturates, where Python's integer would grow.
-#[expect(
-    clippy::cast_possible_truncation,
-    reason = "rpm values are far inside i64; `as` saturates past it"
-)]
 pub(crate) fn round_i64(value: f64) -> i64 {
-    value.round_ties_even() as i64
+    crate::f64_to_i64(value.round_ties_even())
 }
 
 /// Python's `int(value)` for a finite `value`: toward zero. A value past
 /// `i64` saturates, where Python's integer would grow.
-#[expect(
-    clippy::cast_possible_truncation,
-    reason = "fan rpm values are far inside i64; `as` saturates past it"
-)]
 pub(crate) fn trunc_i64(value: f64) -> i64 {
-    value.trunc() as i64
+    crate::f64_to_i64(value.trunc())
 }
 
-/// Python's `float(n)` of an integer: the nearest `f64`.
-#[expect(
-    clippy::cast_precision_loss,
-    reason = "Python's float() rounds a large integer the same way"
-)]
+/// Python's `float(n)` of an integer: the nearest `f64`, ties to even.
 pub(crate) fn int_f64(value: i64) -> f64 {
-    value as f64
+    crate::wide_f64(i128::from(value))
 }
 
 /// Python's `int(round(float(rpm)))` for a finite value, else `null`.

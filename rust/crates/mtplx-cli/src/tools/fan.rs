@@ -20,38 +20,10 @@ use mtplx_thermal::{
 use serde_json::{Map, Value};
 
 #[derive(clap::Args)]
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "Python's flags: one action, plus --json, --dry-run and --no-daemon"
-)]
-#[command(group = clap::ArgGroup::new("action").required(true).multiple(false))]
 pub struct MaxArgs {
-    /// Set the Performance fan profile.
-    #[arg(long, group = "action")]
-    on: bool,
-    /// Set the Max fan profile.
-    #[arg(long, group = "action")]
-    max: bool,
-    /// Restore the Silent fan profile (Apple's automatic curve).
-    #[arg(long, group = "action")]
-    off: bool,
-    /// Show thermal-control status.
-    #[arg(long, group = "action")]
-    status: bool,
-    // Python's help text, without the backticks a doc comment would need.
-    #[arg(
-        long,
-        group = "action",
-        help = "Auto-install MTPLX's private ThermalForge source build"
-    )]
-    install: bool,
-    /// Install the passwordless sudoers rule for thermalforge (run once if
-    /// --install was done before this feature existed).
-    #[arg(long, group = "action")]
-    grant_sudo: bool,
-    /// Remove the mtplx-thermalforge sudoers rule.
-    #[arg(long, group = "action")]
-    revoke_sudo: bool,
+    /// The one action Python's mutually exclusive flags name.
+    #[command(flatten)]
+    action: ActionFlag,
     /// Emit machine-readable JSON.
     #[arg(long)]
     json: bool,
@@ -61,6 +33,83 @@ pub struct MaxArgs {
     /// Skip the one-time `sudo thermalforge install` daemon setup.
     #[arg(long)]
     no_daemon: bool,
+}
+
+/// Python's action flags, in its order: each flag's name, its help text and
+/// the action it asks for. Exactly one is required.
+const ACTION_FLAGS: [(&str, &str, Action); 7] = [
+    (
+        "on",
+        "Set the Performance fan profile",
+        Action::Set(Profile::Performance),
+    ),
+    ("max", "Set the Max fan profile", Action::Set(Profile::Max)),
+    (
+        "off",
+        "Restore the Silent fan profile (Apple's automatic curve)",
+        Action::Set(Profile::Silent),
+    ),
+    ("status", "Show thermal-control status", Action::Status),
+    (
+        "install",
+        "Auto-install MTPLX's private ThermalForge source build",
+        Action::Install,
+    ),
+    (
+        "grant-sudo",
+        "Install the passwordless sudoers rule for thermalforge (run once if --install was done before this feature existed)",
+        Action::GrantSudo,
+    ),
+    (
+        "revoke-sudo",
+        "Remove the mtplx-thermalforge sudoers rule",
+        Action::RevokeSudo,
+    ),
+];
+
+/// The action flag given, parsed straight into its [`Action`].
+#[derive(Debug, Clone, Copy)]
+struct ActionFlag(Action);
+
+impl clap::FromArgMatches for ActionFlag {
+    fn from_arg_matches(matches: &clap::ArgMatches) -> Result<Self, clap::Error> {
+        ACTION_FLAGS
+            .iter()
+            .find(|(name, _, _)| matches.get_flag(name))
+            .map(|&(_, _, action)| Self(action))
+            .ok_or_else(|| {
+                clap::Error::raw(
+                    clap::error::ErrorKind::MissingRequiredArgument,
+                    "one action flag is required\n",
+                )
+            })
+    }
+
+    fn update_from_arg_matches(&mut self, matches: &clap::ArgMatches) -> Result<(), clap::Error> {
+        *self = Self::from_arg_matches(matches)?;
+        Ok(())
+    }
+}
+
+impl clap::Args for ActionFlag {
+    fn augment_args(command: clap::Command) -> clap::Command {
+        ACTION_FLAGS
+            .iter()
+            .fold(command, |command, &(name, help, _)| {
+                command.arg(
+                    clap::Arg::new(name)
+                        .long(name)
+                        .help(help)
+                        .action(clap::ArgAction::SetTrue)
+                        .group("action"),
+                )
+            })
+            .group(clap::ArgGroup::new("action").required(true).multiple(false))
+    }
+
+    fn augment_args_for_update(command: clap::Command) -> clap::Command {
+        Self::augment_args(command)
+    }
 }
 
 /// What one invocation asks for.
@@ -86,22 +135,8 @@ impl Action {
 }
 
 impl MaxArgs {
-    fn action(&self) -> Action {
-        if self.install {
-            Action::Install
-        } else if self.grant_sudo {
-            Action::GrantSudo
-        } else if self.revoke_sudo {
-            Action::RevokeSudo
-        } else if self.status {
-            Action::Status
-        } else if self.off {
-            Action::Set(Profile::Silent)
-        } else if self.max {
-            Action::Set(Profile::Max)
-        } else {
-            Action::Set(Profile::Performance)
-        }
+    const fn action(&self) -> Action {
+        self.action.0
     }
 }
 

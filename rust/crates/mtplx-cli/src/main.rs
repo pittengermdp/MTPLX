@@ -280,15 +280,15 @@ fn main() -> Result<ExitCode> {
             auth,
             s_mode: _,
             enable_thermal_poll,
-        } => serve(
-            &mtplx_models::resolve::resolve_pack(
+        } => serve(ServeOptions {
+            pack: &mtplx_models::resolve::resolve_pack(
                 &pack,
                 &mtplx_models::local::model_root(model_dir.as_deref()),
             )?,
-            &host,
+            host: &host,
             port,
             model_id,
-            mtplx_engine::BankOptions {
+            bank: mtplx_engine::BankOptions {
                 enabled: !no_session_bank,
                 ssd: ssd_options(ssd_session_cache, session_bank_dir)?,
                 inexact: restore_inexact(
@@ -298,7 +298,7 @@ fn main() -> Result<ExitCode> {
                         .as_deref(),
                 )?,
             },
-            mtplx_engine::EngineConfig {
+            config: mtplx_engine::EngineConfig {
                 mtp_depth,
                 block_width,
                 warmup_tokens,
@@ -308,9 +308,9 @@ fn main() -> Result<ExitCode> {
                     ..mtplx_engine::scheduler::SchedulerConfig::default()
                 },
             },
-            enable_thermal_poll,
-            &auth,
-        ),
+            thermal_poll: enable_thermal_poll,
+            auth: &auth,
+        }),
         Command::Parity(args) => parity::run(&args),
         Command::Compare(args) => parity::compare(&args),
         Command::Kl(args) => kl::run(&args),
@@ -363,20 +363,31 @@ fn non_negative(text: &str) -> std::result::Result<f64, String> {
     }
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "each is one of the Serve command's own flags, passed straight through"
-)]
-fn serve(
-    pack: &std::path::Path,
-    host: &str,
+/// What `serve` starts, from the Serve command's flags: the resolved pack,
+/// where to listen, the session bank and engine settings, the fan poll and
+/// the auth flags.
+struct ServeOptions<'a> {
+    pack: &'a std::path::Path,
+    host: &'a str,
     port: u16,
     model_id: Option<String>,
     bank: mtplx_engine::BankOptions,
     config: mtplx_engine::EngineConfig,
     thermal_poll: bool,
-    auth: &serve_auth::ServeAuthArgs,
-) -> Result<()> {
+    auth: &'a serve_auth::ServeAuthArgs,
+}
+
+fn serve(options: ServeOptions<'_>) -> Result<()> {
+    let ServeOptions {
+        pack,
+        host,
+        port,
+        model_id,
+        bank,
+        config,
+        thermal_poll,
+        auth,
+    } = options;
     // A keyless network bind, or a bad key, rate or origin, stops here with
     // exit 2, before anything loads or starts, as Python's `mtplx serve` does.
     let env = |name: &str| std::env::var(name).ok();
