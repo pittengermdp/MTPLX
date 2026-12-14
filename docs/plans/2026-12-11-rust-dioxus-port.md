@@ -4143,9 +4143,14 @@ the 22.5K peak.
 
 The key cannot come from `mtplx_mlx::gpu_architecture`: it asks MLX for device info,
 which creates MLX's Metal device, and that is when MLX reads the variable. Proposed
-instead (pending the lead's answer):
+instead, and approved by the lead (2026-12-14):
 - Read `sysctlbyname("machdep.cpu.brand_string")` and `("hw.memsize")` before the
   variable is set. That needs no MLX and no Metal, starts no threads, and adds no crate.
 - MP-M5 reports `Apple M5 Max`, 137,438,953,472 bytes, `Mac17,6`. The rule would be
   lifted where both match: that brand and at least 128 GiB.
 - The architecture name (`applegpu_g17s`) is logged beside the key once the device exists.
+- The read uses the `libc` crate's `sysctlbyname` (libc 0.2.191 is already in `Cargo.lock`,
+  so this adds an edge and no download). The receipt names the brand and RAM that matched.
+- A unit test on the pure key function covers an M5 Max at 128 GiB (lifted), an M5 Max at
+  64 GiB, an M5 Pro and an M2 Max (MLX's rule).
+- It is built only if window 2 shows M5 winning.
