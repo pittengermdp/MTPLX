@@ -9,11 +9,13 @@ use mtplx_api::chat::{Timings, Usage};
 use mtplx_api::encode::Totals;
 use mtplx_engine::{
     Event, FinishReason, FirstLogprobs, Generation, Priority, Request, SamplingParams, SessionKey,
+    TokenPolicy,
 };
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use tokio::sync::mpsc;
 
 use crate::banking::Banking;
+use crate::guard::Guard;
 use crate::{AppState, Delta, DeltaDecoder, Part, TextEnd};
 
 /// One generation to run.
@@ -31,6 +33,12 @@ pub struct Job {
     pub logprobs_top_k: Option<usize>,
     /// The session the bank runs it in; `None` leaves the bank alone.
     pub session: Option<SessionKey>,
+    /// Score the prompt instead of generating, with this many alternatives
+    /// at each position (`/v1/completions` echo with logprobs).
+    pub score_top_k: Option<usize>,
+    /// The sampling policy the engine asks before each position (the
+    /// thinking guard).
+    pub policy: Option<Box<dyn TokenPolicy>>,
 }
 
 /// A submitted generation's events. Dropping it, or [`Run::cancel`],
@@ -83,6 +91,8 @@ pub fn submit_with(state: &AppState, job: Job, cancel: Arc<AtomicBool>) -> Resul
             priority: job.priority,
             logprobs_top_k: job.logprobs_top_k,
             session: job.session,
+            policy: job.policy,
+            score_top_k: job.score_top_k,
             sink: Box::new(move |event| events.send(event).is_ok()),
             cancelled: Box::new(move || {
                 probe.is_closed()
@@ -114,6 +124,8 @@ pub struct Ended {
     pub first_logprobs: Option<FirstLogprobs>,
     /// Prompt tokens the session bank restored, once it reported.
     pub cached_tokens: Option<usize>,
+    /// The thinking guard's summary, for a request that ran under one.
+    pub thinking_guard: Option<Map<String, Value>>,
 }
 
 impl Ended {
@@ -128,6 +140,7 @@ impl Ended {
             stats: json!({"server": "mtplx-rs", "finish_reason": "stop", "stop_string": true}),
             first_logprobs: None,
             cached_tokens: None,
+            thinking_guard: None,
         }
     }
 
@@ -154,6 +167,7 @@ impl Ended {
             }),
             first_logprobs: generation.first_token_logprobs.as_deref().cloned(),
             cached_tokens: None,
+            thinking_guard: None,
         }
     }
 }
@@ -228,6 +242,16 @@ pub fn totals(
     }
 }
 
+/// Add a request's own `mtplx_stats` keys to the engine's; a key the
+/// engine reported keeps the engine's value.
+pub fn merge_stats(stats: &mut Value, extra: &Map<String, Value>) {
+    if let Value::Object(fields) = stats {
+        for (key, value) in extra {
+            fields.entry(key.clone()).or_insert_with(|| value.clone());
+        }
+    }
+}
+
 /// What one engine event turned into.
 pub enum Step {
     /// Text the decoder released.
@@ -257,6 +281,7 @@ pub struct Relay {
     ids: Vec<i64>,
     tool_blocks: Option<ToolBlocks>,
     bank: Option<BankRelay>,
+    guard: Option<Guard>,
 }
 
 impl Relay {
@@ -269,7 +294,15 @@ impl Relay {
             ids: Vec::new(),
             tool_blocks: None,
             bank: None,
+            guard: None,
         }
+    }
+
+    /// Report `guard`'s summary when the generation ends.
+    #[must_use]
+    pub(crate) fn with_guard(mut self, guard: Option<Guard>) -> Self {
+        self.guard = guard;
+        self
     }
 
     /// Report the session bank's part in the generation, and remember the
@@ -337,6 +370,7 @@ impl Relay {
                 let (deltas, end) = self.decoder.push(id);
                 if end == TextEnd::StopString {
                     let mut ended = Ended::stop_string();
+                    ended.thinking_guard = self.guard.as_ref().map(|guard| guard.finish(&self.ids));
                     if let Some(bank) = self.bank.take() {
                         // The engine ends the generation at its next step;
                         // its last event carries what the bank did.
@@ -374,6 +408,10 @@ impl Relay {
                     });
                 }
                 let mut ended = Ended::from_generation(&generation);
+                ended.thinking_guard = self
+                    .guard
+                    .as_ref()
+                    .map(|guard| guard.finish(&generation.tokens));
                 if let Some(bank) = self.bank.take() {
                     bank.settle(&generation, &mut ended);
                 }
@@ -462,6 +500,21 @@ pub fn sampling(
     Ok(sampling)
 }
 
+/// The served context window, once a prompt of `prompt_tokens` fits it.
+///
+/// # Errors
+///
+/// A 400 when the prompt does not fit.
+pub fn context_fits(state: &AppState, prompt_tokens: usize) -> Result<usize, ApiError> {
+    let limit = state.backend.status().context_limit.unwrap_or(usize::MAX);
+    if prompt_tokens > limit {
+        return Err(ApiError::bad_request(format!(
+            "the prompt has {prompt_tokens} tokens; this server serves contexts up to {limit}"
+        )));
+    }
+    Ok(limit)
+}
+
 /// How many tokens a request may generate: what it asked for, within the
 /// room the context leaves after the prompt and the live
 /// `max_response_tokens` cap (Python caps every request with it).
@@ -475,12 +528,7 @@ pub fn token_budget(
     prompt_tokens: usize,
     requested: Option<i64>,
 ) -> Result<usize, ApiError> {
-    let limit = state.backend.status().context_limit.unwrap_or(usize::MAX);
-    if prompt_tokens > limit {
-        return Err(ApiError::bad_request(format!(
-            "the prompt has {prompt_tokens} tokens; this server serves contexts up to {limit}"
-        )));
-    }
+    let limit = context_fits(state, prompt_tokens)?;
     let room = limit.saturating_add(1).saturating_sub(prompt_tokens);
     let mut budget = match requested {
         None => room,
@@ -547,7 +595,10 @@ mod tests {
     #[test]
     fn thinking_and_effort_follow_the_live_settings() {
         let Some(state) = state() else { return };
-        let prompt = |body: &Value| crate::chat::prompt_tokens(&state, body, &[]).expect("encodes");
+        let prompt = |body: &Value| {
+            crate::chat::prompt_tokens(&state, &axum::http::HeaderMap::new(), body, &[])
+                .expect("encodes")
+        };
         let plain = json!({"messages": [{"role": "user", "content": "Hi"}]});
         let off =
             json!({"messages": [{"role": "user", "content": "Hi"}], "enable_thinking": false});

@@ -3261,6 +3261,7 @@ dependencies = [
  "anyhow",
  "clap",
  "dhat",
+ "libc",
  "mlx-sys",
  "mtplx-api",
  "mtplx-bench",
@@ -3301,6 +3302,7 @@ dependencies = [
  "mlx-sys",
  "serde",
  "serde_json",
+ "sha2",
  "thiserror 2.0.21",
 ]
 
@@ -3350,8 +3352,11 @@ name = "mtplx-server"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "base64 0.22.1",
  "criterion",
  "dhat",
+ "form_urlencoded",
+ "getrandom 0.3.4",
  "mlx-sys",
  "mtplx-api",
  "mtplx-engine",
@@ -3359,6 +3364,8 @@ dependencies = [
  "reqwest",
  "serde",
  "serde_json",
+ "sha2",
+ "subtle",
  "thiserror 2.0.21",
  "tokenizers",
  "tokio",

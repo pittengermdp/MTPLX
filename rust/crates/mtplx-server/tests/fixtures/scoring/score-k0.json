@@ -1,0 +1,151 @@
+{
+ "name": "score-k0",
+ "request": {
+  "method": "POST",
+  "path": "/v1/completions",
+  "body": {
+   "prompt": [
+    9419,
+    1814,
+    0,
+    2500,
+    513,
+    488,
+    3242,
+    30
+   ],
+   "echo": true,
+   "logprobs": 0,
+   "max_tokens": 0
+  }
+ },
+ "scores": {
+  "rows": [
+   {
+    "logprob": -3.3125,
+    "top": []
+   },
+   {
+    "logprob": -3.3125,
+    "top": []
+   },
+   {
+    "logprob": -3.3125,
+    "top": []
+   },
+   {
+    "logprob": -3.3125,
+    "top": []
+   },
+   {
+    "logprob": -3.3125,
+    "top": []
+   },
+   {
+    "logprob": -3.3125,
+    "top": []
+   },
+   {
+    "logprob": -3.3125,
+    "top": []
+   }
+  ],
+  "chunk_rows": 256,
+  "seconds": 0.042
+ },
+ "response": {
+  "status": 200,
+  "body": {
+   "id": "cmpl-recorded",
+   "object": "text_completion",
+   "created": 1765000000,
+   "model": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+   "choices": [
+    {
+     "index": 0,
+     "text": "Hello world! How are you today?",
+     "finish_reason": "length",
+     "logprobs": {
+      "tokens": [
+       "Hello",
+       " world",
+       "!",
+       " How",
+       " are",
+       " you",
+       " today",
+       "?"
+      ],
+      "token_logprobs": [
+       null,
+       -3.3125,
+       -3.3125,
+       -3.3125,
+       -3.3125,
+       -3.3125,
+       -3.3125,
+       -3.3125
+      ],
+      "top_logprobs": [
+       {},
+       {
+        " world": -3.3125
+       },
+       {
+        "!": -3.3125
+       },
+       {
+        " How": -3.3125
+       },
+       {
+        " are": -3.3125
+       },
+       {
+        " you": -3.3125
+       },
+       {
+        " today": -3.3125
+       },
+       {
+        "?": -3.3125
+       }
+      ],
+      "text_offset": [
+       0,
+       5,
+       11,
+       12,
+       16,
+       20,
+       24,
+       30
+      ],
+      "token_ids": [
+       9419,
+       1814,
+       0,
+       2500,
+       513,
+       488,
+       3242,
+       30
+      ]
+     }
+    }
+   ],
+   "usage": {
+    "prompt_tokens": 8,
+    "completion_tokens": 0,
+    "total_tokens": 8
+   },
+   "mtplx_stats": {
+    "mode": "prompt_scoring",
+    "prefill_chunk_tokens": 256,
+    "prompt_tokens": 8,
+    "scored_positions": 7,
+    "top_k": 0,
+    "prompt_eval_time_s": 0.042
+   }
+  }
+ }
+}

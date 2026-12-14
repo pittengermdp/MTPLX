@@ -8,6 +8,7 @@ use mtplx_bench::compare::{CompareArgs, compare_envelopes};
 use mtplx_bench::run::{Plan, RunOptions};
 use mtplx_bench::{aime_report, aime_run, pyjson, serve};
 
+use crate::cli_support::discover;
 use crate::client::ServerArgs;
 
 #[derive(clap::Args)]
@@ -51,12 +52,6 @@ enum Harness {
 struct RunCli {
     #[command(flatten)]
     server: ServerArgs,
-    /// A key for an authenticated server, sent as a bearer token.
-    #[arg(long)]
-    api_key: Option<String>,
-    /// Read the key from this file instead.
-    #[arg(long)]
-    api_key_file: Option<PathBuf>,
     /// The benchmark harness.
     #[arg(long, value_enum, default_value = "auto")]
     harness: Harness,
@@ -142,12 +137,6 @@ struct ServeCli {
 struct AimeCli {
     #[command(flatten)]
     server: ServerArgs,
-    /// A key for an authenticated server, sent as a bearer token.
-    #[arg(long)]
-    api_key: Option<String>,
-    /// Read the key from this file instead.
-    #[arg(long)]
-    api_key_file: Option<PathBuf>,
     /// Run the first 5 questions only.
     #[arg(long)]
     quick: bool,
@@ -198,27 +187,51 @@ fn fail(message: &str) -> ExitCode {
     ExitCode::from(1)
 }
 
-/// `--api-key`, else the key in `--api-key-file`.
-fn api_key(key: Option<&String>, file: Option<&PathBuf>) -> Result<Option<String>, String> {
-    if key.is_some() {
-        return Ok(key.cloned());
+/// The key and base URL of the server the flags name, else the one the
+/// server discovery finds, as the other commands find it.
+fn key_and_base(server: &ServerArgs) -> Result<(Option<String>, String), ExitCode> {
+    let key = server.api_key().map_err(|message| fail(&message))?;
+    let base = server
+        .base(key.as_deref())
+        .map_err(|error| fail(&format!("{error:#}")))?;
+    Ok((key, base))
+}
+
+/// The server `bench aime` runs against, picked as `_cmd_bench_aime` picks
+/// it: the one the flags name; else the one server found, or the first
+/// probe port when none is. More than one found is refused with status 2.
+fn aime_base(server: &ServerArgs, key: Option<&str>) -> Result<String, ExitCode> {
+    if let Some(base) = server.given_base() {
+        return Ok(base);
     }
-    let Some(path) = file else {
-        return Ok(None);
-    };
-    let text =
-        std::fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))?;
-    Ok(Some(text.trim().to_owned()).filter(|key| !key.is_empty()))
+    let ports = discover::probe_ports();
+    let found = discover::candidates(&server.host, key, &ports)
+        .map_err(|error| fail(&format!("{error:#}")))?;
+    let running = found.ports();
+    if running.len() > 1 {
+        let listed: Vec<String> = running.iter().map(u16::to_string).collect();
+        println!(
+            "Multiple MTPLX servers are running on ports: {}",
+            listed.join(", ")
+        );
+        println!("Pick one with: mtplx-rs bench aime --port <port>");
+        return Err(ExitCode::from(2));
+    }
+    let port = found
+        .first_port()
+        .or_else(|| ports.first().copied())
+        .unwrap_or(discover::PROBE_PORTS[0]);
+    Ok(discover::server_url(&server.host, port))
 }
 
 fn bench_run(cli: &RunCli) -> ExitCode {
     let _ = (cli.harness, cli.fan.no_fanmax);
-    let api_key = match api_key(cli.api_key.as_ref(), cli.api_key_file.as_ref()) {
-        Ok(key) => key,
-        Err(message) => return fail(&message),
+    let (api_key, base) = match key_and_base(&cli.server) {
+        Ok(found) => found,
+        Err(status) => return status,
     };
     let options = RunOptions {
-        base: cli.server.base(),
+        base,
         api_key,
         model: cli.model.clone(),
         suite: cli.suite.clone(),
@@ -254,7 +267,11 @@ fn bench_run(cli: &RunCli) -> ExitCode {
 }
 
 fn bench_serve(cli: &ServeCli) -> ExitCode {
-    match serve::serve(&cli.server.base(), cli.suite.as_deref(), cli.turns) {
+    let base = match key_and_base(&cli.server) {
+        Ok((_, base)) => base,
+        Err(status) => return status,
+    };
+    match serve::serve(&base, cli.suite.as_deref(), cli.turns) {
         Ok(report) => {
             println!("{}", pyjson::pretty(&report.report));
             ExitCode::from(report.exit)
@@ -264,19 +281,23 @@ fn bench_serve(cli: &ServeCli) -> ExitCode {
 }
 
 fn bench_aime(cli: &AimeCli) -> ExitCode {
-    let api_key = match api_key(cli.api_key.as_ref(), cli.api_key_file.as_ref()) {
+    let api_key = match cli.server.api_key() {
         Ok(key) => key,
         Err(message) => {
             println!("error: {message}");
             return ExitCode::from(2);
         }
     };
+    let base = match aime_base(&cli.server, api_key.as_deref()) {
+        Ok(base) => base,
+        Err(status) => return status,
+    };
     let runtime = match mtplx_bench::http::runtime() {
         Ok(runtime) => runtime,
         Err(message) => return fail(&message),
     };
     let request = aime_report::Request {
-        base: cli.server.base(),
+        base,
         api_key,
         quick: cli.quick,
         json: cli.json,
@@ -316,5 +337,62 @@ fn compare(cli: &CompareCli) -> ExitCode {
             eprintln!("{message}");
             ExitCode::from(1)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::{Args, FromArgMatches};
+
+    use super::{BenchAction, BenchArgs, aime_base};
+
+    fn command() -> clap::Command {
+        BenchArgs::augment_args(clap::Command::new("bench"))
+    }
+
+    fn parse(argv: &[&str]) -> BenchArgs {
+        let matches = command()
+            .try_get_matches_from(argv)
+            .unwrap_or_else(|error| panic!("{argv:?}: {error}"));
+        BenchArgs::from_arg_matches(&matches).unwrap_or_else(|error| panic!("{argv:?}: {error}"))
+    }
+
+    /// Every action's flags, the shared server flags among them, have
+    /// distinct ids and names.
+    #[test]
+    fn the_flags_are_well_formed() {
+        command().debug_assert();
+    }
+
+    /// The server's key flags come from the shared server flags, once.
+    #[test]
+    fn run_and_aime_take_the_shared_key_flags() {
+        let run = parse(&[
+            "bench",
+            "run",
+            "--port",
+            "8091",
+            "--api-key",
+            "k",
+            "--dry-run",
+        ]);
+        let BenchAction::Run(run) = run.action else {
+            panic!("not run");
+        };
+        assert_eq!(run.server.api_key().ok().flatten().as_deref(), Some("k"));
+        assert_eq!(
+            run.server.given_base().as_deref(),
+            Some("http://127.0.0.1:8091")
+        );
+        let aime = parse(&["bench", "aime", "--url", "http://127.0.0.1:9/", "--quick"]);
+        let BenchAction::Aime(aime) = aime.action else {
+            panic!("not aime");
+        };
+        assert!(aime.quick);
+        // The flags name the server, so nothing is probed.
+        assert_eq!(
+            aime_base(&aime.server, None).ok().as_deref(),
+            Some("http://127.0.0.1:9")
+        );
     }
 }

@@ -1,0 +1,885 @@
+//! The float32 reference of a `lut4_lm` expert projection: Python's
+//! `_lut4_fwht32_f32`, `_lut4_dequant_f32` and `_lut4_indexed_mm_ref`
+//! (`mtplx/models/qwen4_exp.py:3197-3290`), op for op.
+//!
+//! It is the oracle the projection's Metal kernels are checked against, as
+//! Python checks its own (`_checked_lut4`, `prefill_moe_tiles.py:2393`). It
+//! runs Python's arithmetic operations in Python's order, in float32 on the
+//! default device: the same 16-entry table, the same five butterfly stages, and
+//! one matmul per expert over that expert's rows, with experts dequantized eight
+//! at a time. Only the data movement between them differs (a split and a
+//! concatenation where Python indexes and stacks). On the inputs
+//! `lut4_mm_ref.py` records (`tools/parity/lut4-mm-ref.json`) every output is
+//! Python's bits, which the test requires while both sides run the same MLX
+//! release.
+//!
+//! "Float32" holds for the dequantized weights, the rotation and one-row
+//! products, not for every product: on a tensor-unit GPU (M5), MLX's float32
+//! matmul of two or more rows runs at reduced precision, measured at up to
+//! 3e-4 of the sum of the terms' magnitudes against 1e-7 on the CPU. Python's
+//! reference shares that, and this one matches it; run it inside
+//! `mlx_rs::with_device(Device::cpu(), ..)` for float32 throughout.
+
+use std::collections::BTreeMap;
+
+use mlx_rs::ops::indexing::IndexOp;
+use mlx_rs::ops::{concatenate, zeros_dtype};
+use mlx_rs::{Array, Dtype};
+
+use crate::{Error, Lut4Switch, Result};
+
+/// The eight Lloyd-Max magnitudes a code's low three bits index, as Python
+/// holds them (`_LM4_MAG_EXACT`, `qwen4_exp.py:3142`): float16 values, so
+/// exact in float32.
+pub const MAGNITUDES: [f32; 8] = [
+    0.128_417_97,
+    0.387_939_45,
+    0.656_738_3,
+    0.942_382_8,
+    1.255_859_4,
+    1.618_164_1,
+    2.068_359_4,
+    2.732_421_9,
+];
+
+/// `1 / sqrt(32)` rounded to float32, as MLX rounds Python's
+/// `1.0 / math.sqrt(32.0)` when it multiplies a float32 array.
+const NORM: f32 = 0.176_776_69;
+
+/// Experts dequantized per batch, as `_lut4_indexed_mm_ref`'s `expert_chunk`.
+const EXPERT_CHUNK: usize = 8;
+
+/// The orthonormal 32-wide Walsh-Hadamard transform of each 32-column block
+/// of `x`'s last axis, in float32, after multiplying by `signs` when given
+/// (`_lut4_fwht32_f32` with `sign_mode` "pre"): Sylvester order, butterfly
+/// strides 1 to 16, then a multiply by `1 / sqrt(32)`.
+///
+/// # Errors
+///
+/// Fails when the last axis is not a whole number of 32-blocks, when `signs`
+/// is not one value per column, or when MLX rejects an operation.
+pub fn fwht32(x: &Array, signs: Option<&Array>) -> Result<Array> {
+    let Some(&width) = x.shape().last() else {
+        return Err(Error::Format("fwht32: a scalar input".into()));
+    };
+    if width == 0 || width % 32 != 0 {
+        return Err(Error::Format(format!(
+            "fwht32: a last axis of {width}, not whole 32-blocks"
+        )));
+    }
+    let mut y = x.as_dtype(Dtype::Float32)?;
+    if let Some(signs) = signs {
+        if signs.shape() != [width] {
+            return Err(Error::Format(format!(
+                "fwht32: signs {:?} for a last axis of {width}",
+                signs.shape()
+            )));
+        }
+        y = y.multiply(signs.as_dtype(Dtype::Float32)?)?;
+    }
+    let mut stride = 1;
+    while stride < 32 {
+        let halves = y
+            .reshape(&[-1, 32 / (2 * stride), 2, stride])?
+            .split_equal(2, 2)?;
+        let (left, right) = (&halves[0], &halves[1]);
+        y = concatenate(&[left.add(right)?, left.subtract(right)?], 2)?.reshape(&[-1, 32])?;
+        stride *= 2;
+    }
+    Ok(y.reshape(x.shape())?.multiply(Array::from_f32(NORM))?)
+}
+
+/// The float32 weights `[..., out, in]` of packed codes `weight`
+/// (`uint32 [..., out, in / 8]`) and their `scales`
+/// (`[..., out, in / group_size]`), still in the rotated basis
+/// (`_lut4_dequant_f32` without `unrotate`): input `k` of a row is nibble
+/// `k % 8` of word `k / 8`; its low three bits index [`MAGNITUDES`], bit 3
+/// negates, and the group's scale multiplies.
+///
+/// # Errors
+///
+/// Fails when the shapes disagree with `group_size` or MLX rejects an
+/// operation.
+pub fn dequantize(weight: &Array, scales: &Array, group_size: i32) -> Result<Array> {
+    let shape = weight.shape();
+    let Some((&words, lead)) = shape.split_last() else {
+        return Err(Error::Format("dequantize: scalar codes".into()));
+    };
+    let inputs = words * 8;
+    if group_size <= 0
+        || inputs % group_size != 0
+        || scales.shape().split_last() != Some((&(inputs / group_size), lead))
+    {
+        return Err(Error::Format(format!(
+            "dequantize: codes {shape:?} and scales {:?} do not make groups of {group_size}",
+            scales.shape()
+        )));
+    }
+    let mut table = MAGNITUDES.to_vec();
+    table.extend(MAGNITUDES.iter().map(|m| -m));
+    let table = Array::from_slice(&table, &[16]);
+    let shifts = Array::from_slice(&[0_u32, 4, 8, 12, 16, 20, 24, 28], &[8]);
+    let mut spread = lead.to_vec();
+    spread.extend([words, 1]);
+    let codes = mlx_rs::ops::bitwise_and(
+        weight.reshape(&spread)?.right_shift(&shifts)?,
+        Array::from_slice(&[0xF_u32], &[1]),
+    )?
+    .as_dtype(Dtype::Int32)?;
+    let mut flat = lead.to_vec();
+    flat.push(inputs);
+    let mut grouped = lead.to_vec();
+    grouped.extend([inputs / group_size, group_size]);
+    let mut per_scale = lead.to_vec();
+    per_scale.extend([inputs / group_size, 1]);
+    let levels = table.take_axis(codes.reshape(&flat)?, 0)?;
+    Ok(levels
+        .reshape(&grouped)?
+        .multiply(scales.as_dtype(Dtype::Float32)?.reshape(&per_scale)?)?
+        .reshape(&flat)?)
+}
+
+/// The integer values of a 1-D array, on the host.
+fn host_ints(what: &str, values: &Array) -> Result<Vec<i32>> {
+    let integer = matches!(
+        values.dtype(),
+        Dtype::Int8
+            | Dtype::Int16
+            | Dtype::Int32
+            | Dtype::Int64
+            | Dtype::Uint8
+            | Dtype::Uint16
+            | Dtype::Uint32
+            | Dtype::Uint64
+    );
+    if !integer || values.ndim() != 1 {
+        return Err(Error::Format(format!(
+            "lut4_lm reference: {what} are {:?} {:?}, not a 1-D integer array",
+            values.dtype(),
+            values.shape()
+        )));
+    }
+    if values.size() == 0 {
+        return Ok(Vec::new());
+    }
+    // `as_dtype` keeps a strided view strided when the dtype already fits;
+    // the host copy needs row-major data.
+    let wide = values.as_dtype(Dtype::Int32)?.contiguous()?;
+    wide.eval()?;
+    let host = wide
+        .try_as_slice::<i32>()
+        .map_err(|e| Error::Format(format!("lut4_lm reference: {what}: {e:?}")))?;
+    Ok(host.to_vec())
+}
+
+/// An `i32` length of a host list.
+fn length(what: &str, n: usize) -> Result<i32> {
+    i32::try_from(n).map_err(|_| Error::Format(format!("lut4_lm reference: {n} {what}")))
+}
+
+impl Lut4Switch {
+    /// The float32 reference of this projection over routed pairs
+    /// (`_lut4_indexed_mm_ref`): row `p` of the result is input row
+    /// `row_map[p]` (`p` without a map), rotated as the projection's block
+    /// and signs say, times expert `indices[p]`'s dequantized weights, in
+    /// float32 and then rounded to `x`'s dtype. `x` is `[rows, in]`;
+    /// `indices` and `row_map` are 1-D integer arrays of one entry per pair.
+    ///
+    /// # Errors
+    ///
+    /// Fails when `x` is not `[rows, in]` for this projection's `in`; when
+    /// `indices` or `row_map` is not a 1-D integer array, or they differ in
+    /// length; when an index names no expert or a map entry no row; or when
+    /// MLX rejects an operation.
+    pub fn reference(&self, x: &Array, indices: &Array, row_map: Option<&Array>) -> Result<Array> {
+        let bad = |what: String| Err(Error::Format(format!("lut4_lm reference: {what}")));
+        let inputs = self.input_dims();
+        if x.ndim() != 2 || x.shape()[1] != inputs {
+            return bad(format!("x is {:?}, not [rows, {inputs}]", x.shape()));
+        }
+        let rows = x.shape()[0];
+        let experts = self.experts();
+        let eids = host_ints("indices", indices)?;
+        let rmap = match row_map {
+            Some(map) => host_ints("row_map entries", map)?,
+            None => (0..length("pairs", eids.len())?).collect(),
+        };
+        // Python returns before it reads the map when there are no pairs.
+        if eids.is_empty() {
+            return Ok(zeros_dtype(&[0, self.output_dims()], x.dtype())?);
+        }
+        if rmap.len() != eids.len() {
+            return bad(format!(
+                "{} row_map entries for {} indices",
+                rmap.len(),
+                eids.len()
+            ));
+        }
+        if let Some(e) = eids.iter().find(|&&e| e < 0 || e >= experts) {
+            return bad(format!("expert {e} of {experts}"));
+        }
+        if let Some(r) = rmap.iter().find(|&&r| r < 0 || r >= rows) {
+            return bad(format!("row {r} of {rows}"));
+        }
+        let x_rot = if self.hadamard_block == 32 {
+            fwht32(x, self.signs.as_ref())?
+        } else {
+            x.as_dtype(Dtype::Float32)?
+        };
+        // Python's `by_expert`: each expert's pairs in pair order, experts
+        // taken in ascending order.
+        let mut by_expert: BTreeMap<i32, Vec<usize>> = BTreeMap::new();
+        for (p, &e) in eids.iter().enumerate() {
+            by_expert.entry(e).or_default().push(p);
+        }
+        let uniq: Vec<i32> = by_expert.keys().copied().collect();
+        let mut parts = Vec::with_capacity(uniq.len());
+        let mut order = Vec::with_capacity(eids.len());
+        for chunk in uniq.chunks(EXPERT_CHUNK) {
+            let picked = Array::from_slice(chunk, &[length("experts", chunk.len())?]);
+            let w_sub = dequantize(
+                &self.weight.take_axis(&picked, 0)?,
+                &self.scales.take_axis(&picked, 0)?,
+                self.group_size,
+            )?;
+            for (li, e) in chunk.iter().enumerate() {
+                let pairs = &by_expert[e];
+                let toks: Vec<i32> = pairs.iter().map(|&p| rmap[p]).collect();
+                let toks = Array::from_slice(&toks, &[length("pairs", toks.len())?]);
+                let w = w_sub.index(length("experts", li)?);
+                parts.push(
+                    x_rot
+                        .take_axis(&toks, 0)?
+                        .matmul(w.transpose()?)?
+                        .as_dtype(x.dtype())?,
+                );
+                order.extend_from_slice(pairs);
+            }
+        }
+        // Back to pair order: pair `p` sits at `position[p]` of the
+        // expert-grouped rows.
+        let mut position = vec![0; order.len()];
+        for (i, &p) in order.iter().enumerate() {
+            position[p] = length("pairs", i)?;
+        }
+        let position = Array::from_slice(&position, &[length("pairs", order.len())?]);
+        Ok(concatenate(&parts, 0)?.take_axis(&position, 0)?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use mlx_rs::random;
+    use mlx_rs::{Array, Dtype};
+    use serde_json::Value;
+    use sha2::{Digest, Sha256};
+
+    use super::{MAGNITUDES, NORM, dequantize, fwht32};
+    use crate::{Error, Lut4Switch, Result};
+
+    /// Python's `_LM4_MAG_EXACT`, as written there.
+    const PYTHON_MAGNITUDES: [f64; 8] = [
+        0.128_417_968_75,
+        0.387_939_453_125,
+        0.656_738_281_25,
+        0.942_382_812_5,
+        1.255_859_375,
+        1.618_164_062_5,
+        2.068_359_375,
+        2.732_421_875,
+    ];
+
+    /// `n` deterministic values in `[-1, 1)` (a 32-bit LCG).
+    fn wave(n: usize, seed: u32) -> Vec<f32> {
+        let mut state = seed;
+        (0..n)
+            .map(|_| {
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                f32::from(u16::try_from(state >> 16).unwrap_or(0)) / 32_768.0 - 1.0
+            })
+            .collect()
+    }
+
+    /// `n` deterministic words of packed codes.
+    fn words(n: usize, seed: u32) -> Vec<u32> {
+        let mut state = seed;
+        (0..n)
+            .map(|_| {
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                state ^ (state >> 13)
+            })
+            .collect()
+    }
+
+    fn host_f32(x: &Array) -> Result<Vec<f32>> {
+        let wide = x.as_dtype(Dtype::Float32)?;
+        wide.eval()?;
+        Ok(wide.as_slice::<f32>().to_vec())
+    }
+
+    fn ints(values: &[i32]) -> Array {
+        Array::from_slice(values, &[i32::try_from(values.len()).unwrap_or(0)])
+    }
+
+    /// A projection of 4 experts, 8 rows and 64 inputs in groups of 32.
+    const E: i32 = 4;
+    const OUT: i32 = 8;
+    const IN: i32 = 64;
+
+    /// The small projection's tensors, rotated by `block` with `signs`.
+    fn small(block: i32, signs: Option<&[f32]>) -> Result<Lut4Switch> {
+        let codes = words(usize::try_from(E * OUT * IN / 8).unwrap_or(0), 7);
+        let scales: Vec<f32> = wave(usize::try_from(E * OUT * IN / 32).unwrap_or(0), 11)
+            .iter()
+            .map(|v| 0.02 + 0.01 * v)
+            .collect();
+        Lut4Switch::new(
+            "test",
+            Array::from_slice(&codes, &[E, OUT, IN / 8]),
+            Array::from_slice(&scales, &[E, OUT, IN / 32]).as_dtype(Dtype::Float16)?,
+            signs
+                .map(|s| Array::from_slice(s, &[IN]).as_dtype(Dtype::Int8))
+                .transpose()?,
+            Some(32),
+            block,
+        )
+    }
+
+    /// `f` with MLX's operations on the CPU, where a float32 matmul of many
+    /// rows is float32 (the module documentation says why that matters).
+    fn on_cpu<T>(f: impl FnOnce() -> T) -> T {
+        mlx_rs::with_device(mlx_rs::Device::cpu(), f)
+    }
+
+    fn alternating() -> Vec<f32> {
+        (0..IN)
+            .map(|i| if i % 3 == 0 { -1.0 } else { 1.0 })
+            .collect()
+    }
+
+    /// `[rows, IN]` bf16 inputs.
+    fn inputs(rows: i32, seed: u32) -> Result<Array> {
+        let values = wave(usize::try_from(rows * IN).unwrap_or(0), seed);
+        Ok(Array::from_slice(&values, &[rows, IN]).as_dtype(Dtype::Bfloat16)?)
+    }
+
+    /// The projection over the pairs in float64 on the host, from the
+    /// format's definition: the weight of input `k` of row `o` of expert `e`
+    /// is the code's magnitude, negated by bit 3, times its group's scale;
+    /// the input is `H32(signs * x)` with `H[i][j] = (-1)^popcount(i & j) /
+    /// sqrt(32)` when `rotate`. Each output comes with a bound on the
+    /// magnitudes float32 rounds against: the sum over inputs of the weight's
+    /// magnitude times the largest the rotated input can be (its block's
+    /// magnitudes over `sqrt(32)`, or its own without rotation).
+    fn exact(
+        switch: &Lut4Switch,
+        x: &Array,
+        indices: &[i32],
+        rows: &[i32],
+        rotate: bool,
+    ) -> Result<Vec<(f64, f64)>> {
+        switch.weight.eval()?;
+        let codes = switch.weight.as_slice::<u32>().to_vec();
+        let scales = host_f32(&switch.scales)?;
+        let signs = match &switch.signs {
+            Some(s) => host_f32(s)?,
+            None => vec![1.0; usize::try_from(IN).unwrap_or(0)],
+        };
+        let values = host_f32(x)?;
+        let width = usize::try_from(IN).unwrap_or(0);
+        let outputs = usize::try_from(OUT).unwrap_or(0);
+        let group = usize::try_from(switch.group_size).unwrap_or(1);
+        let mut result = Vec::new();
+        for (&expert, &source) in indices.iter().zip(rows) {
+            let expert = usize::try_from(expert).unwrap_or(0);
+            let source = usize::try_from(source).unwrap_or(0);
+            let signed: Vec<f64> = (0..width)
+                .map(|col| f64::from(values[source * width + col]) * f64::from(signs[col]))
+                .collect();
+            let block_sum = |col: usize| {
+                let start = col / 32 * 32;
+                signed[start..start + 32]
+                    .iter()
+                    .map(|v| v.abs())
+                    .sum::<f64>()
+                    / 32.0_f64.sqrt()
+            };
+            let (rotated, reach): (Vec<f64>, Vec<f64>) = if rotate {
+                (0..width)
+                    .map(|col| {
+                        let (start, within) = (col / 32 * 32, col % 32);
+                        let value = (0..32)
+                            .map(|other| {
+                                let parity = (within & other).count_ones() % 2;
+                                let sign = if parity == 0 { 1.0 } else { -1.0 };
+                                sign * signed[start + other]
+                            })
+                            .sum::<f64>()
+                            / 32.0_f64.sqrt();
+                        (value, block_sum(col))
+                    })
+                    .unzip()
+            } else {
+                signed.iter().map(|v| (*v, v.abs())).unzip()
+            };
+            for output in 0..outputs {
+                let row = expert * outputs + output;
+                let (dot, bound) = (0..width)
+                    .map(|col| {
+                        let code = (codes[(row * width + col) / 8] >> (4 * (col % 8))) & 0xF;
+                        let magnitude =
+                            f64::from(MAGNITUDES[usize::try_from(code & 7).unwrap_or(0)]);
+                        let level = if code & 8 == 0 { magnitude } else { -magnitude };
+                        let weight = level * f64::from(scales[row * (width / group) + col / group]);
+                        (weight * rotated[col], weight.abs() * reach[col])
+                    })
+                    .fold((0.0, 0.0), |(d, b), (t, m)| (d + t, b + m));
+                result.push((dot, bound));
+            }
+        }
+        Ok(result)
+    }
+
+    /// Half a bf16 step at `v`'s binade: the most rounding to bf16 moves it.
+    fn half_bf16_step(v: f64) -> f64 {
+        if v == 0.0 {
+            0.0
+        } else {
+            (v.abs().log2().floor() - 8.0).exp2()
+        }
+    }
+
+    /// Each output is its float64 value rounded once to bf16, after float32
+    /// arithmetic that moves it by at most `2^-16` of its bound (two hundred
+    /// float32 roundings of every term, far past the CPU's; a wrong code,
+    /// sign, scale or rotation moves it by a share of the bound itself).
+    /// Holds for the reference on the CPU ([`on_cpu`]), where its matmul is
+    /// float32.
+    fn near(got: &[f32], want: &[(f64, f64)]) {
+        assert_eq!(got.len(), want.len());
+        for (i, (&g, &(w, bound))) in got.iter().zip(want).enumerate() {
+            let float32 = bound * (-16.0_f64).exp2();
+            let tolerance = half_bf16_step(w.abs() + float32) + float32;
+            assert!(
+                (f64::from(g) - w).abs() <= tolerance,
+                "output {i}: {g} against {w} (tolerance {tolerance:e})"
+            );
+        }
+    }
+
+    /// The table holds Python's float16 magnitudes, and the norm is
+    /// `1 / sqrt(32)` rounded to float32.
+    #[test]
+    fn the_constants_are_pythons() {
+        for (m, p) in MAGNITUDES.iter().zip(PYTHON_MAGNITUDES) {
+            assert_eq!(f64::from(*m).to_bits(), p.to_bits(), "{m} against {p}");
+        }
+        assert_eq!(NORM.to_bits(), 0x3E35_04F3);
+        let exact = 32.0_f64.sqrt().recip();
+        assert!((f64::from(NORM) - exact).abs() <= exact * f64::from(f32::EPSILON) / 2.0);
+    }
+
+    /// Input `k` reads nibble `k % 8` of word `k / 8`; codes 0 to 7 are the
+    /// magnitudes and 8 to 15 their negations, each times its group's scale.
+    #[test]
+    fn codes_read_by_nibble_and_scale_by_group() -> Result<()> {
+        let weight = Array::from_slice(&[0x7654_3210_u32, 0xFEDC_BA98, 0, 0], &[1, 1, 4]);
+        let scales = Array::from_slice(&[0.5_f32, 2.0], &[1, 1, 2]).as_dtype(Dtype::Float16)?;
+        let w = host_f32(&dequantize(&weight, &scales, 16)?)?;
+        assert_eq!(w.len(), 32);
+        for j in 0..8 {
+            assert_eq!(w[j].to_bits(), (MAGNITUDES[j] * 0.5).to_bits(), "code {j}");
+            let negated = -MAGNITUDES[j] * 0.5;
+            assert_eq!(w[8 + j].to_bits(), negated.to_bits(), "code {}", 8 + j);
+        }
+        for (k, v) in w.iter().enumerate().skip(16) {
+            assert_eq!(v.to_bits(), (MAGNITUDES[0] * 2.0).to_bits(), "input {k}");
+        }
+        Ok(())
+    }
+
+    /// Codes and scales whose shapes do not make the group are refused.
+    #[test]
+    fn dequantize_refuses_misfit_groups() -> Result<()> {
+        let weight = Array::from_slice(&[0_u32; 8], &[1, 1, 8]);
+        let scales = Array::from_slice(&[1.0_f32; 3], &[1, 1, 3]).as_dtype(Dtype::Float16)?;
+        assert!(matches!(
+            dequantize(&weight, &scales, 32),
+            Err(Error::Format(_))
+        ));
+        assert!(matches!(
+            dequantize(&weight, &scales, 0),
+            Err(Error::Format(_))
+        ));
+        Ok(())
+    }
+
+    /// The transform of basis vector `j` is row `j` of Sylvester's
+    /// Hadamard matrix times `1 / sqrt(32)`, exactly.
+    #[test]
+    fn fwht32_of_a_basis_vector_is_a_sylvester_row() -> Result<()> {
+        let identity: Vec<f32> = (0..32 * 32)
+            .map(|n| if n / 32 == n % 32 { 1.0 } else { 0.0 })
+            .collect();
+        let h = host_f32(&fwht32(&Array::from_slice(&identity, &[32, 32]), None)?)?;
+        for (n, v) in h.iter().enumerate() {
+            let (j, i) = (n / 32, n % 32);
+            let want = if (i & j).count_ones() % 2 == 0 {
+                NORM
+            } else {
+                -NORM
+            };
+            assert_eq!(v.to_bits(), want.to_bits(), "H[{j}][{i}] = {v}");
+        }
+        Ok(())
+    }
+
+    /// The transform is its own inverse, to float32 rounding.
+    #[test]
+    fn fwht32_twice_is_the_identity() -> Result<()> {
+        let x = wave(3 * 64, 5);
+        let back = host_f32(&fwht32(
+            &fwht32(&Array::from_slice(&x, &[3, 64]), None)?,
+            None,
+        )?)?;
+        for (a, b) in x.iter().zip(&back) {
+            assert!((a - b).abs() <= 1e-6, "{a} came back as {b}");
+        }
+        Ok(())
+    }
+
+    /// Signs multiply the input before the transform.
+    #[test]
+    fn fwht32_signs_multiply_first() -> Result<()> {
+        let x = wave(2 * 64, 9);
+        let signs = alternating();
+        let flipped: Vec<f32> = x
+            .iter()
+            .zip(signs.iter().cycle())
+            .map(|(v, s)| v * s)
+            .collect();
+        let s = Array::from_slice(&signs, &[64]).as_dtype(Dtype::Int8)?;
+        let with = host_f32(&fwht32(&Array::from_slice(&x, &[2, 64]), Some(&s))?)?;
+        let without = host_f32(&fwht32(&Array::from_slice(&flipped, &[2, 64]), None)?)?;
+        assert_eq!(with, without);
+        Ok(())
+    }
+
+    /// A width that is not whole 32-blocks, or signs of another width, are
+    /// refused.
+    #[test]
+    fn fwht32_refuses_misfits() {
+        let x = Array::from_slice(&[0.0_f32; 48], &[1, 48]);
+        assert!(matches!(fwht32(&x, None), Err(Error::Format(_))));
+        let x = Array::from_slice(&[0.0_f32; 64], &[1, 64]);
+        let s = Array::from_slice(&[1_i8; 32], &[32]);
+        assert!(matches!(fwht32(&x, Some(&s)), Err(Error::Format(_))));
+    }
+
+    /// Row `p` of the reference is expert `indices[p]` over input row
+    /// `row_map[p]`, as the format defines it in float64, rounded to the
+    /// input's dtype (on the CPU).
+    #[test]
+    fn the_reference_is_the_format_rounded_once() -> Result<()> {
+        let signs = alternating();
+        let switch = small(32, Some(&signs))?;
+        let x = inputs(3, 21)?;
+        let (idx, rows) = ([2, 0, 3, 2, 1, 2, 0], [0, 0, 1, 1, 2, 2, 2]);
+        let out = on_cpu(|| switch.reference(&x, &ints(&idx), Some(&ints(&rows))))?;
+        assert_eq!(out.dtype(), Dtype::Bfloat16);
+        assert_eq!(out.shape(), &[7, OUT]);
+        near(&host_f32(&out)?, &exact(&switch, &x, &idx, &rows, true)?);
+        Ok(())
+    }
+
+    /// Without a map, pair `p` reads row `p`, as with the identity map.
+    #[test]
+    fn no_row_map_reads_row_p() -> Result<()> {
+        let signs = alternating();
+        let switch = small(32, Some(&signs))?;
+        let x = inputs(4, 23)?;
+        let idx = ints(&[1, 3, 1, 0]);
+        let plain = host_f32(&switch.reference(&x, &idx, None)?)?;
+        let mapped = host_f32(&switch.reference(&x, &idx, Some(&ints(&[0, 1, 2, 3])))?)?;
+        assert_eq!(plain, mapped);
+        Ok(())
+    }
+
+    /// Reordering the pairs reorders the output rows and changes no value.
+    #[test]
+    fn reordering_pairs_reorders_rows() -> Result<()> {
+        let signs = alternating();
+        let switch = small(32, Some(&signs))?;
+        let x = inputs(3, 25)?;
+        let (idx, rows) = ([2, 0, 3, 2, 1, 2, 0], [0, 0, 1, 1, 2, 2, 2]);
+        let perm = [6, 2, 0, 5, 3, 1, 4];
+        let first = host_f32(&switch.reference(&x, &ints(&idx), Some(&ints(&rows)))?)?;
+        let moved_experts: Vec<i32> = perm.iter().map(|&p| idx[p]).collect();
+        let moved_rows: Vec<i32> = perm.iter().map(|&p| rows[p]).collect();
+        let second =
+            host_f32(&switch.reference(&x, &ints(&moved_experts), Some(&ints(&moved_rows)))?)?;
+        let width = usize::try_from(OUT).unwrap_or(0);
+        for (i, &p) in perm.iter().enumerate() {
+            assert_eq!(
+                second[i * width..(i + 1) * width],
+                first[p * width..(p + 1) * width],
+                "pair {p}"
+            );
+        }
+        Ok(())
+    }
+
+    /// Block 0 multiplies the raw input; block 32 without signs rotates it
+    /// unsigned (on the CPU).
+    #[test]
+    fn the_block_and_signs_choose_the_rotation() -> Result<()> {
+        let x = inputs(2, 27)?;
+        let (idx, rows) = ([3, 1, 0], [0, 1, 1]);
+        let plain = small(0, None)?;
+        let out = on_cpu(|| plain.reference(&x, &ints(&idx), Some(&ints(&rows))))?;
+        near(&host_f32(&out)?, &exact(&plain, &x, &idx, &rows, false)?);
+        let signless = small(32, None)?;
+        let out = on_cpu(|| signless.reference(&x, &ints(&idx), Some(&ints(&rows))))?;
+        near(&host_f32(&out)?, &exact(&signless, &x, &idx, &rows, true)?);
+        Ok(())
+    }
+
+    /// No pairs give an empty `[0, out]` of the input's dtype.
+    #[test]
+    fn no_pairs_give_no_rows() -> Result<()> {
+        let switch = small(32, Some(&alternating()))?;
+        let out = switch.reference(&inputs(1, 29)?, &ints(&[]), None)?;
+        assert_eq!(out.shape(), &[0, OUT]);
+        assert_eq!(out.dtype(), Dtype::Bfloat16);
+        Ok(())
+    }
+
+    /// Inputs of another width, an index past the experts, a map entry past
+    /// the rows, a map of another length, and float indices are refused.
+    #[test]
+    fn the_reference_refuses_misfits() -> Result<()> {
+        let switch = small(32, Some(&alternating()))?;
+        let x = inputs(2, 31)?;
+        let refused = |out: Result<Array>, want: &str| match out {
+            Err(Error::Format(m)) => assert!(m.contains(want), "{m:?} lacks {want:?}"),
+            other => panic!("expected a refusal containing {want:?}, got {other:?}"),
+        };
+        let narrow = Array::from_slice(&[0.0_f32; 32], &[1, 32]);
+        refused(
+            switch.reference(&narrow, &ints(&[0]), None),
+            "not [rows, 64]",
+        );
+        refused(switch.reference(&x, &ints(&[0, 4]), None), "expert 4 of 4");
+        refused(
+            switch.reference(&x, &ints(&[0, -1]), None),
+            "expert -1 of 4",
+        );
+        refused(
+            switch.reference(&x, &ints(&[0, 1]), Some(&ints(&[0, 2]))),
+            "row 2 of 2",
+        );
+        refused(
+            switch.reference(&x, &ints(&[0, 1]), Some(&ints(&[0]))),
+            "1 row_map entries for 2 indices",
+        );
+        let floats = Array::from_slice(&[0.0_f32], &[1]);
+        refused(
+            switch.reference(&x, &floats, None),
+            "not a 1-D integer array",
+        );
+        Ok(())
+    }
+
+    /// `rust/tools/parity/lut4-mm-ref.json`, written by `lut4_mm_ref.py`
+    /// beside it from Python's `_lut4_indexed_mm_ref`.
+    fn python() -> Value {
+        let path =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/parity/lut4-mm-ref.json");
+        let text =
+            std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        serde_json::from_str(&text).expect("lut4-mm-ref.json parses")
+    }
+
+    /// The reference's digest of an array: its little-endian bytes in
+    /// row-major order, floating types widened to float32, integers at their
+    /// own width.
+    fn digest(x: &Array) -> Result<String> {
+        let flat = x.reshape(&[-1])?;
+        flat.eval()?;
+        let bytes: Vec<u8> = match x.dtype() {
+            Dtype::Float16 | Dtype::Bfloat16 | Dtype::Float32 => host_f32(&flat)?
+                .iter()
+                .flat_map(|v| v.to_le_bytes())
+                .collect(),
+            Dtype::Int8 => flat
+                .as_slice::<i8>()
+                .iter()
+                .flat_map(|v| v.to_le_bytes())
+                .collect(),
+            Dtype::Int32 => flat
+                .as_slice::<i32>()
+                .iter()
+                .flat_map(|v| v.to_le_bytes())
+                .collect(),
+            Dtype::Uint32 => flat
+                .as_slice::<u32>()
+                .iter()
+                .flat_map(|v| v.to_le_bytes())
+                .collect(),
+            other => return Err(Error::Format(format!("no digest for {other:?}"))),
+        };
+        Ok(format!("{:x}", Sha256::digest(&bytes)))
+    }
+
+    fn int(case: &Value, key: &str) -> i32 {
+        case[key]
+            .as_i64()
+            .and_then(|v| i32::try_from(v).ok())
+            .unwrap_or_else(|| panic!("{key} in {case}"))
+    }
+
+    /// A case's inputs, drawn from MLX's seeded generator as
+    /// `lut4_mm_ref.py` draws them: codes, scales, signs, `x` and the
+    /// drawn expert indices.
+    fn draw(case: &Value, experts: i32, top_k: i32) -> Result<[Array; 5]> {
+        let seed = u64::try_from(int(case, "seed")).unwrap_or(0);
+        let (inputs, outputs) = (int(case, "inputs"), int(case, "outputs"));
+        let (group, pairs) = (int(case, "group_size"), int(case, "pairs"));
+        let key = |offset: u64| random::key(seed + offset);
+        let nibbles =
+            random::randint::<_, u32>(0, 16, &[experts, outputs, inputs / 8, 8], &key(0)?)?;
+        let shifts = Array::from_slice(&[0_u32, 4, 8, 12, 16, 20, 24, 28], &[8]);
+        let weight = nibbles.left_shift(&shifts)?.sum_axis(-1, false)?;
+        let scales = random::uniform::<_, f32>(
+            0.01_f32,
+            0.04_f32,
+            &[experts, outputs, inputs / group],
+            &key(1)?,
+        )?
+        .as_dtype(Dtype::Float16)?;
+        let signs = random::randint::<_, i32>(0, 2, &[inputs], &key(2)?)?
+            .multiply(Array::from_int(2))?
+            .subtract(Array::from_int(1))?
+            .as_dtype(Dtype::Int8)?;
+        let rows = if case["rows"] == "pair" {
+            pairs
+        } else {
+            pairs / top_k
+        };
+        let x = random::normal::<f32>(&[rows, inputs], None, None, &key(3)?)?
+            .as_dtype(Dtype::Bfloat16)?;
+        let indices = random::randint::<_, i32>(0, experts, &[pairs], &key(4)?)?;
+        Ok([weight, scales, signs, x, indices])
+    }
+
+    /// The distance in bf16 steps between two bf16 bit patterns.
+    fn ulps(a: u16, b: u16) -> i32 {
+        let ordered = |v: u16| {
+            let magnitude = i32::from(v & 0x7FFF);
+            if v & 0x8000 == 0 {
+                magnitude
+            } else {
+                -magnitude
+            }
+        };
+        (ordered(a) - ordered(b)).abs()
+    }
+
+    /// The reference on the seeded inputs of every case `lut4_mm_ref.py`
+    /// recorded gives Python's `_lut4_indexed_mm_ref` bits at every output
+    /// on the MLX release Python ran (one bf16 step on another): gate and up
+    /// widths (2,048 inputs) and down's (512),
+    /// one token, MTP3 and a sorted block-8 batch with its row map, groups of
+    /// 32 and 64, and rotations with signs, without and none.
+    #[test]
+    fn the_reference_matches_pythons() -> Result<()> {
+        let python = python();
+        let experts = int(&python, "experts");
+        let top_k = int(&python, "top_k");
+        let cases = python["cases"].as_array().expect("cases");
+        // The same MLX release runs the same kernels: Python's bits. Another
+        // release may sum the matmul in another order: one bf16 step, and a
+        // failure there asks for a re-recording on that release.
+        let mlx = mlx_rs::mlx_version()?;
+        let allowed = i32::from(python["mlx"] != mlx.as_str());
+        eprintln!(
+            "MLX {mlx} here, {} recorded: {allowed} bf16 steps allowed",
+            python["mlx"].as_str().unwrap_or("no release")
+        );
+        assert!(cases.len() >= 8, "{} cases", cases.len());
+        for case in cases {
+            let name = case["name"].as_str().expect("name");
+            let [weight, scales, signs, x, indices] = draw(case, experts, top_k)?;
+            for (array, key) in [
+                (&weight, "weight"),
+                (&scales, "scales"),
+                (&signs, "signs"),
+                (&x, "x"),
+                (&indices, "indices"),
+            ] {
+                assert_eq!(
+                    digest(array)?,
+                    case["digests"][key].as_str().expect("digest"),
+                    "{name}: {key} drawn otherwise than Python's"
+                );
+            }
+            let block = int(case, "hadamard_block");
+            let with_signs = case["signs"].as_bool().expect("signs");
+            let switch = Lut4Switch::new(
+                name,
+                weight,
+                scales,
+                with_signs.then_some(signs),
+                Some(int(case, "group_size")),
+                block,
+            )?;
+            indices.eval()?;
+            let drawn = indices.as_slice::<i32>().to_vec();
+            let pairs: Vec<i32> = (0..int(case, "pairs")).collect();
+            let (idx, map) = match case["rows"].as_str().expect("rows") {
+                "pair" => (drawn, None),
+                "token" => (
+                    drawn,
+                    Some(pairs.iter().map(|p| p / top_k).collect::<Vec<_>>()),
+                ),
+                "sorted" => {
+                    let mut order = pairs.clone();
+                    order.sort_by_key(|&p| (drawn[usize::try_from(p).unwrap_or(0)], p));
+                    let idx = order
+                        .iter()
+                        .map(|&p| drawn[usize::try_from(p).unwrap_or(0)])
+                        .collect();
+                    (idx, Some(order.iter().map(|p| p / top_k).collect()))
+                }
+                other => panic!("{name}: rows {other}"),
+            };
+            let out = switch.reference(&x, &ints(&idx), map.as_deref().map(ints).as_ref())?;
+            let bits: Vec<u16> = host_f32(&out)?
+                .iter()
+                .map(|v| u16::try_from(v.to_bits() >> 16).unwrap_or(0))
+                .collect();
+            let want = case["out"].as_str().expect("out");
+            assert_eq!(want.len(), bits.len() * 4, "{name}: output size");
+            let mut worst = 0;
+            let mut identical = 0;
+            for (i, got) in bits.iter().enumerate() {
+                let want = u16::from_str_radix(&want[i * 4..i * 4 + 4], 16).expect("hex");
+                let d = ulps(*got, want);
+                worst = worst.max(d);
+                identical += usize::from(d == 0);
+            }
+            eprintln!(
+                "{name}: {identical} of {} outputs Python's bits, worst {worst} ulp",
+                bits.len()
+            );
+            assert!(
+                worst <= allowed,
+                "{name}: an output {worst} bf16 steps from Python's (MLX {mlx} here, {} there)",
+                python["mlx"].as_str().unwrap_or("no release")
+            );
+        }
+        Ok(())
+    }
+}

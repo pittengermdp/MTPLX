@@ -13,7 +13,11 @@ use std::time::Duration;
 use anyhow::Result;
 use serde_json::{Map, Value};
 
+use crate::cli_support::discover;
 use crate::client::{self, ServerArgs};
+
+/// Python's `_AUTH_REQUIRED_MESSAGE`.
+const AUTH_REQUIRED: &str = "Authentication required — pass --api-key or --api-key-file";
 
 #[derive(clap::Args)]
 pub struct SettingsArgs {
@@ -62,6 +66,47 @@ fn plan(action: Option<&str>, pairs: &[String]) -> (bool, Vec<String>) {
 
 fn shown(value: &Value) -> String {
     serde_json::to_string(value).unwrap_or_default()
+}
+
+/// Python's refusal to guess which server to change.
+fn multiple_servers(ports: &[u16], json: bool) -> Result<ExitCode> {
+    if json {
+        let report = serde_json::json!({
+            "error": "Multiple MTPLX servers are running; pass --port <port>.",
+            "ok": false,
+            "ports": ports,
+            "reason": "multiple_servers",
+        });
+        println!("{}", serde_json::to_string_pretty(&report)?);
+    } else {
+        let listed: Vec<String> = ports.iter().map(u16::to_string).collect();
+        println!(
+            "Multiple MTPLX servers are running on ports: {}",
+            listed.join(", ")
+        );
+        println!("Pick one with: mtplx-rs settings set --port <port> ...");
+    }
+    Ok(ExitCode::from(2))
+}
+
+/// The server to change: the one the flags name; else, when exactly one
+/// is found, that one, and when none, the first probe port. More than one
+/// found is `Err` with their ports.
+fn base_to_change(server: &ServerArgs, key: Option<&str>) -> Result<Result<String, Vec<u16>>> {
+    if let Some(base) = server.given_base() {
+        return Ok(Ok(base));
+    }
+    let ports = discover::probe_ports();
+    let found = discover::candidates(&server.host, key, &ports)?;
+    let candidates = found.ports();
+    if candidates.len() > 1 {
+        return Ok(Err(candidates));
+    }
+    let port = found
+        .first_port()
+        .or_else(|| ports.first().copied())
+        .unwrap_or(discover::PROBE_PORTS[0]);
+    Ok(Ok(discover::server_url(&server.host, port)))
 }
 
 fn unreachable(base: &str) -> ExitCode {
@@ -116,12 +161,31 @@ fn explain_error(body: &Value) -> Option<(ExitCode, Vec<String>)> {
 }
 
 pub fn run(args: &SettingsArgs) -> Result<ExitCode> {
-    let base = args.server.base();
-    let url = format!("{base}/v1/mtplx/settings");
+    let key = match args.server.api_key() {
+        Ok(key) => key,
+        Err(error) => {
+            println!("error: {error}");
+            return Ok(ExitCode::from(2));
+        }
+    };
+    let key = key.as_deref();
     let (set, pairs) = plan(args.action.as_deref(), &args.pairs);
+    let base = if set {
+        match base_to_change(&args.server, key)? {
+            Ok(base) => base,
+            Err(ports) => return multiple_servers(&ports, args.json),
+        }
+    } else {
+        args.server.base(key)?
+    };
+    let url = format!("{base}/v1/mtplx/settings");
     if !set {
-        let reply = client::get(&url, Duration::from_secs(5))?;
+        let reply = client::get(&url, Duration::from_secs(5), key)?;
         if !reply.ok() {
+            if reply.auth_required() {
+                println!("{AUTH_REQUIRED}");
+                return Ok(ExitCode::from(1));
+            }
             if reply.status.is_none() {
                 return Ok(unreachable(&base));
             }
@@ -159,7 +223,7 @@ pub fn run(args: &SettingsArgs) -> Result<ExitCode> {
         }
         return Ok(ExitCode::from(2));
     }
-    let reply = client::post(&url, &Value::Object(update), Duration::from_secs(10))?;
+    let reply = client::post(&url, &Value::Object(update), Duration::from_secs(10), key)?;
     if reply.ok() {
         if args.json {
             println!("{}", serde_json::to_string_pretty(&reply.body)?);
@@ -176,6 +240,10 @@ pub fn run(args: &SettingsArgs) -> Result<ExitCode> {
             _ => println!("nothing to apply"),
         }
         return Ok(ExitCode::SUCCESS);
+    }
+    if reply.auth_required() {
+        println!("{AUTH_REQUIRED}");
+        return Ok(ExitCode::from(1));
     }
     let Some(status) = reply.status else {
         return Ok(unreachable(&base));
