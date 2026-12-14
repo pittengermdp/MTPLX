@@ -23,9 +23,28 @@ impl Fake {
     }
 }
 
+/// Ports [`closed_port`] handed out. [`serve`] never listens on one, so a
+/// test running in parallel cannot open a port another test counts on
+/// being closed (the kernel may hand a just-released port out again).
+static CLOSED: Mutex<Vec<u16>> = Mutex::new(Vec::new());
+
+/// A listener on a free port that no test was promised as closed.
+fn bind_open() -> TcpListener {
+    // Held until a port is found, so each new bind gets another one.
+    let mut refused = Vec::new();
+    loop {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        if !CLOSED.lock().unwrap().contains(&port) {
+            return listener;
+        }
+        refused.push(listener);
+    }
+}
+
 /// Serves `answer(request head)` to every connection, on a free port.
 pub fn serve(answer: impl Fn(&str) -> String + Send + 'static) -> Fake {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let listener = bind_open();
     let port = listener.local_addr().unwrap().port();
     let seen = Arc::new(Mutex::new(Vec::new()));
     let log = Arc::clone(&seen);
@@ -83,7 +102,10 @@ pub fn http(status: &str, headers: &[(&str, &str)], body: &str) -> String {
 /// A port nothing listens on (bound, then released).
 pub fn closed_port() -> u16 {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    listener.local_addr().unwrap().port()
+    let port = listener.local_addr().unwrap().port();
+    // Recorded before the listener closes, so `serve` already skips it.
+    CLOSED.lock().unwrap().push(port);
+    port
 }
 
 /// A `/health` body Python's identity check accepts.

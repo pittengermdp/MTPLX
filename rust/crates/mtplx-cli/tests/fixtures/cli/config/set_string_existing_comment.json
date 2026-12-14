@@ -1,0 +1,14 @@
+{
+  "argv": [
+    "config",
+    "set",
+    "model",
+    "org/New-Model",
+    "--config",
+    "$TMP/config.toml"
+  ],
+  "config_after": "# MTPLX user configuration\n# the model to serve\nmodel = \"org/New-Model\"\n# profile comment\nprofile = \"stable\"\n\n[custom]\nmodel = 'table key stays'\n",
+  "exit_code": 0,
+  "stderr": "",
+  "stdout": "Set model = \"org/New-Model\" in $TMP/config.toml\n"
+}

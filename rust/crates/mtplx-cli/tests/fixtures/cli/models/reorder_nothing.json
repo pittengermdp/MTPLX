@@ -1,0 +1,10 @@
+{
+  "argv": [
+    "models",
+    "reorder"
+  ],
+  "exit_code": 2,
+  "settings_after": null,
+  "stderr": "mtplx models reorder: pass one or more model ids, or --reset to clear custom order\n",
+  "stdout": ""
+}

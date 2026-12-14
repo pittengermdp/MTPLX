@@ -4,14 +4,26 @@
 //!   by `rust/tools/catalog/export_catalog.py` into `catalog.json`;
 //! - [`local`]: model roots and the local pack listing;
 //! - [`resolve`]: a model name, alias, repo or URL to a repository;
-//! - [`pull`]: downloads with resume and verification.
+//! - [`pull`]: downloads with resume and verification;
+//! - [`app_settings`]: the app's `settings.json` (hidden models, model order);
+//! - [`library`]: the cached-model library of `mtplx list` and `mtplx models`;
+//! - [`drafter`]: the optional block drafter a pack's family pairs with;
+//! - [`updates`]: update checks against the models manifest and the Hub
+//!   (`mtplx models --check`);
+//! - [`pyjson`]: Python's `json.dumps(…, sort_keys=True)` bytes.
 //!
-//! The CLI (`mtplx-rs pull`, `list`, `doctor`) and the app share this crate.
+//! The CLI (`mtplx-rs pull`, `list`, `models`, `doctor`) and the app share
+//! this crate.
 
+pub mod app_settings;
 pub mod catalog;
+pub mod drafter;
+pub mod library;
 pub mod local;
 pub mod pull;
+pub mod pyjson;
 pub mod resolve;
+pub mod updates;
 
 pub use catalog::{CatalogModel, catalog};
 

@@ -1,0 +1,14 @@
+{
+  "argv": [
+    "config",
+    "set",
+    "model",
+    "m",
+    "--config",
+    "$TMP/config.toml"
+  ],
+  "config_after": "model = \"a\"\nmodel = \"b\"\n",
+  "exit_code": 1,
+  "stderr": "cannot safely edit malformed TOML in $TMP/config.toml: Cannot overwrite a value (at line 2, column 12); fix the file manually or run `mtplx config reset --yes`\n",
+  "stdout": ""
+}

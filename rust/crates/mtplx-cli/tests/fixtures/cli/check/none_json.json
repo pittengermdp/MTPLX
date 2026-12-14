@@ -1,0 +1,17 @@
+{
+  "argv": [
+    "models",
+    "--check",
+    "--json"
+  ],
+  "exit_code": 0,
+  "requests": [
+    {
+      "method": "GET",
+      "path": "/releases/models.json",
+      "query": ""
+    }
+  ],
+  "stderr": "",
+  "stdout": "{\n  \"automatic_repairs_needed\": 0,\n  \"automatic_updates_available\": 0,\n  \"cache_dir\": \"$TMP/models\",\n  \"engine_version\": \"3.0.0\",\n  \"model_roots\": [\n    \"$TMP/models\"\n  ],\n  \"models\": [],\n  \"repairs_needed\": 0,\n  \"updates_available\": 0\n}\n"
+}

@@ -1,0 +1,11 @@
+{
+  "argv": [
+    "models",
+    "unhide",
+    "Owner/Complete"
+  ],
+  "exit_code": 0,
+  "settings_after": null,
+  "stderr": "",
+  "stdout": "Not hidden: Owner/Complete\n"
+}

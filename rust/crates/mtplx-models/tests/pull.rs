@@ -1,13 +1,14 @@
-//! `pull` against a local axum server that speaks the Hub's tree and
-//! resolve routes: a fresh pull, a resume, a verification failure and an
-//! unsafe tree path. The server binds 127.0.0.1:0; nothing leaves the
-//! machine.
+//! `pull` against a local axum server that speaks the Hub's model-info,
+//! tree and resolve routes: a fresh pull pinned to the commit the Hub
+//! names, one the Hub names no commit for, a resume, a verification failure
+//! and an unsafe tree path. The server binds 127.0.0.1:0; nothing leaves
+//! the machine.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 use axum::Router;
 use axum::extract::{Request, State};
@@ -19,23 +20,53 @@ use sha2::{Digest, Sha256};
 
 use mtplx_models::Error;
 use mtplx_models::local::{SOURCE_MARKER_FILE, TRANSFER_MARKER_FILE};
-use mtplx_models::pull::{Progress, PullOptions, pull};
+use mtplx_models::pull::{Progress, PullOptions, pull, pull_to};
 
-/// The fake Hub: file contents by path, LFS oids by path, and whether a
-/// resolve request ever carried a `Range` header.
+/// The fake Hub: file contents by path, LFS oids by path, the commit the
+/// model-info route names (none: that route answers 404), the revisions
+/// the tree and resolve requests named, and whether a resolve request ever
+/// carried a `Range` header.
 struct Hub {
     files: BTreeMap<String, Vec<u8>>,
     oids: BTreeMap<String, String>,
+    commit: Option<String>,
+    revisions: Mutex<Vec<String>>,
     saw_range: AtomicBool,
 }
 
 impl Hub {
     fn new(files: Vec<(String, Vec<u8>)>, oids: Vec<(String, String)>) -> Arc<Self> {
+        Self::at_commit(files, oids, None)
+    }
+
+    fn at_commit(
+        files: Vec<(String, Vec<u8>)>,
+        oids: Vec<(String, String)>,
+        commit: Option<&str>,
+    ) -> Arc<Self> {
         Arc::new(Self {
             files: files.into_iter().collect(),
             oids: oids.into_iter().collect(),
+            commit: commit.map(str::to_string),
+            revisions: Mutex::new(Vec::new()),
             saw_range: AtomicBool::new(false),
         })
+    }
+
+    /// A made-up git blob id for `file` (the tree's `oid`).
+    fn blob_id(file: &str) -> String {
+        format!("blob-{file}")
+    }
+
+    fn saw(&self, revision: &str) {
+        self.revisions
+            .lock()
+            .expect("the revision log")
+            .push(revision.to_string());
+    }
+
+    fn revisions(&self) -> Vec<String> {
+        self.revisions.lock().expect("the revision log").clone()
     }
 }
 
@@ -54,17 +85,36 @@ async fn spawn_hub(hub: Arc<Hub>) -> String {
     format!("http://{addr}")
 }
 
-/// Dispatch on the request path: `api/models/{owner}/{repo}/tree/{rev}`
-/// lists, `{owner}/{repo}/resolve/{rev}/{file}` downloads.
+/// Dispatch on the request path: `api/models/{owner}/{repo}/revision/{rev}`
+/// names the commit, `api/models/{owner}/{repo}/tree/{rev}` lists,
+/// `{owner}/{repo}/resolve/{rev}/{file}` downloads.
 async fn handle(State(hub): State<Arc<Hub>>, request: Request) -> Response {
     let path = request.uri().path().trim_start_matches('/').to_string();
     let parts: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
+    if parts.len() == 6 && parts[0] == "api" && parts[1] == "models" && parts[4] == "revision" {
+        let Some(commit) = &hub.commit else {
+            return StatusCode::NOT_FOUND.into_response();
+        };
+        let siblings: Vec<Value> = hub
+            .files
+            .keys()
+            .map(|file| json!({ "rfilename": file, "blobId": Hub::blob_id(file) }))
+            .collect();
+        return axum::Json(json!({ "id": "A/B", "sha": commit, "siblings": siblings }))
+            .into_response();
+    }
     if parts.len() >= 6 && parts[0] == "api" && parts[1] == "models" && parts[4] == "tree" {
+        hub.saw(parts[5]);
         let entries: Vec<Value> = hub
             .files
             .iter()
             .map(|(file, content)| {
-                let mut entry = json!({ "type": "file", "path": file, "size": content.len() });
+                let mut entry = json!({
+                    "type": "file",
+                    "path": file,
+                    "size": content.len(),
+                    "oid": Hub::blob_id(file),
+                });
                 if let Some(oid) = hub.oids.get(file) {
                     entry["lfs"] = json!({ "oid": oid });
                 }
@@ -74,6 +124,7 @@ async fn handle(State(hub): State<Arc<Hub>>, request: Request) -> Response {
         return axum::Json(entries).into_response();
     }
     if parts.len() >= 5 && parts[2] == "resolve" {
+        hub.saw(parts[3]);
         let file = parts[4..].join("/");
         return resolve_response(&hub, &file, request.headers());
     }
@@ -137,19 +188,22 @@ fn options(endpoint: String) -> PullOptions {
     }
 }
 
+const COMMIT: &str = "c0ffee0000000000000000000000000000000001";
+
 #[tokio::test]
 async fn a_fresh_pull_writes_files_and_markers() {
     let config = b"{\"model_type\": \"test\"}".to_vec();
     let weights = b"the quick brown fox".to_vec();
     let weights_sha = sha256_hex(&weights);
-    let hub = Hub::new(
+    let hub = Hub::at_commit(
         vec![
             ("config.json".to_string(), config.clone()),
             ("model.safetensors".to_string(), weights.clone()),
         ],
         vec![("model.safetensors".to_string(), weights_sha.clone())],
+        Some(COMMIT),
     );
-    let endpoint = spawn_hub(hub).await;
+    let endpoint = spawn_hub(Arc::clone(&hub)).await;
     let root = temp_root("pull-fresh");
     let total = (config.len() + weights.len()) as u64;
 
@@ -161,6 +215,8 @@ async fn a_fresh_pull_writes_files_and_markers() {
     .expect("the pull succeeds");
 
     assert_eq!(dest, root.0.join("A--B"));
+    // The listing and every download name the commit, not the branch.
+    assert_eq!(hub.revisions(), vec![COMMIT.to_string(); 3]);
     assert_eq!(
         std::fs::read(dest.join("config.json")).expect("read config"),
         config
@@ -173,15 +229,40 @@ async fn a_fresh_pull_writes_files_and_markers() {
         &std::fs::read_to_string(dest.join(SOURCE_MARKER_FILE)).expect("read the marker"),
     )
     .expect("the marker parses");
+    // Python's `_write_source_marker` payload.
+    let keys: Vec<&String> = marker.as_object().expect("an object").keys().collect();
+    assert_eq!(
+        keys,
+        [
+            "engine_version",
+            "files",
+            "pulled_at",
+            "repo_id",
+            "resolved_sha",
+            "revision"
+        ]
+    );
     assert_eq!(marker["repo_id"], json!("A/B"));
     assert_eq!(marker["revision"], json!("main"));
-    assert_eq!(marker["files"]["model.safetensors"], json!(weights_sha));
+    assert_eq!(marker["resolved_sha"], json!(COMMIT));
+    assert_eq!(marker["engine_version"], json!("3.0.0"));
     assert_eq!(
-        marker["files"]["config.json"],
-        json!(config.len().to_string())
+        marker["files"],
+        json!({
+            "config.json": { "size": config.len(), "blob_id": "blob-config.json" },
+            "model.safetensors": {
+                "size": weights.len(),
+                "blob_id": "blob-model.safetensors",
+                "sha256": weights_sha,
+            },
+        })
     );
     let text = std::fs::read_to_string(dest.join(SOURCE_MARKER_FILE)).expect("read the marker");
-    assert!(text.ends_with('\n'), "the marker ends with a newline");
+    assert!(text.ends_with("}\n"), "the marker ends with a newline");
+    assert!(
+        text.contains(r#""blob_id": "blob-config.json", "size": "#),
+        "Python's separators and sorted keys: {text}"
+    );
     assert!(
         !dest.join(TRANSFER_MARKER_FILE).exists(),
         "the transfer marker is gone"
@@ -210,6 +291,28 @@ async fn a_fresh_pull_writes_files_and_markers() {
             |event| matches!(event, Progress::File { path, .. } if path == "model.safetensors")
         ),
         "each download reports File: {events:?}"
+    );
+}
+
+#[tokio::test]
+async fn without_a_commit_the_pull_goes_on_at_the_revision() {
+    let hub = Hub::new(
+        vec![("config.json".to_string(), b"{}".to_vec())],
+        Vec::new(),
+    );
+    let endpoint = spawn_hub(Arc::clone(&hub)).await;
+    let root = temp_root("pull-no-commit");
+    let dest = root.0.join("A--B");
+
+    let summary = pull_to("A/B", &dest, &options(endpoint), |_| {})
+        .await
+        .expect("the pull succeeds");
+
+    assert_eq!(summary.resolved_sha, None);
+    assert_eq!(hub.revisions(), vec!["main".to_string(); 2]);
+    assert_eq!(
+        std::fs::read_to_string(dest.join(SOURCE_MARKER_FILE)).expect("read the marker"),
+        "{\"repo_id\": \"A/B\", \"revision\": \"main\"}\n"
     );
 }
 

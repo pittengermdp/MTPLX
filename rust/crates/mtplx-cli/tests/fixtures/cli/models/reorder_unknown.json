@@ -1,0 +1,12 @@
+{
+  "argv": [
+    "models",
+    "reorder",
+    "Owner/Complete",
+    "nosuch"
+  ],
+  "exit_code": 1,
+  "settings_after": null,
+  "stderr": "mtplx models reorder: model not found: 'nosuch'; available: EmptyDir, Forge-Build, Owner/Complete\n",
+  "stdout": ""
+}

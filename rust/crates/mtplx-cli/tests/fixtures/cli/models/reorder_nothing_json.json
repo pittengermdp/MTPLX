@@ -1,0 +1,11 @@
+{
+  "argv": [
+    "models",
+    "reorder",
+    "--json"
+  ],
+  "exit_code": 2,
+  "settings_after": null,
+  "stderr": "",
+  "stdout": "{\n  \"action\": \"reorder\",\n  \"detail\": \"pass one or more model ids, or --reset to clear custom order\",\n  \"error\": \"invalid_arguments\"\n}\n"
+}

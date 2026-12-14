@@ -1,0 +1,12 @@
+{
+  "argv": [
+    "models",
+    "unhide",
+    "Owner/Complete",
+    "--json"
+  ],
+  "exit_code": 0,
+  "settings_after": null,
+  "stderr": "",
+  "stdout": "{\n  \"action\": \"unhide\",\n  \"hidden\": false,\n  \"hidden_models\": [\n    \"Owner/Partial\",\n    \"gone/model\"\n  ],\n  \"id\": \"Owner/Complete\",\n  \"name\": \"Owner/Complete\",\n  \"settings_path\": \"$TMP/settings.json\",\n  \"was_hidden\": false\n}\n"
+}

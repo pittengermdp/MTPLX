@@ -1,0 +1,11 @@
+{
+  "argv": [
+    "models",
+    "hide",
+    "Forge-Build"
+  ],
+  "exit_code": 0,
+  "settings_after": "{\n  \"hidden_models\": [\n    \"Forge-Build\"\n  ]\n}\n",
+  "stderr": "",
+  "stdout": "Hidden Forge-Build (Forge-Build). Run `mtplx models unhide Forge-Build` to show it again.\n"
+}
