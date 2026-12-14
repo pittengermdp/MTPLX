@@ -14,6 +14,9 @@
 //! [`lifecycle`] the per-lease cleanup and watchdog launch, [`sidecar`] the
 //! watchdog itself and [`max_session`] the verified, re-asserted max hold
 //! the launchers use.
+//!
+//! [`smart`] is Smart mode's request-scoped controller: leases, temperature
+//! steps, heat-soak release and verified restores on a worker thread.
 
 pub mod audit;
 pub mod control;
@@ -24,6 +27,7 @@ pub mod max_session;
 pub mod probe;
 pub mod rpm;
 pub mod sidecar;
+pub mod smart;
 pub mod socket;
 pub mod status;
 pub mod verified;
@@ -35,6 +39,7 @@ pub use max_session::{MaxSession, MaxSessionOptions};
 pub use probe::{FORBID_LIVE_ENV, forbidden_receipt, is_live_binary_command, run_probe};
 pub use rpm::RpmOptions;
 pub use sidecar::SidecarArgs;
+pub use smart::{ActivityProbe, SmartFanController, SmartFanOptions, SmartLog};
 pub use verified::{RestoreOptions, VerifyOptions};
 
 use std::path::{Path, PathBuf};
@@ -146,7 +151,7 @@ pub(crate) fn py_repr(value: &Value) -> String {
 /// The environment the whole crate reads, collected once: Python's scattered
 /// `os.environ.get` calls become fields, and every function takes a `&Config`
 /// instead of touching the process environment.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Config {
     /// `HOME`; missing or empty gives `/`.
     pub home: PathBuf,
@@ -178,6 +183,47 @@ pub struct Config {
     /// `MTPLX_DESKTOP_MAC`: `Some(true)` when `env_truthy`, `Some(false)`
     /// when `env_falsy`, else `None`.
     pub desktop_mac_override: Option<bool>,
+    /// `MTPLX_SMART_FAN_SENSORLESS_DELAY_S` as Python's `float()` reads it,
+    /// 8 when missing or unreadable (the controller clamps it at 0).
+    pub smart_sensorless_delay_s: f64,
+    /// `MTPLX_SMART_FAN_STALE_LEASE_S`, 120 when missing or unreadable,
+    /// clamped at 0.
+    pub smart_stale_lease_s: f64,
+    /// `MTPLX_SMART_FAN_SOAK_RELEASE_C`, 75 when missing or unreadable.
+    pub smart_soak_release_c: f64,
+    /// `MTPLX_SMART_FAN_SOAK_HOLD_CAP_S`, 180 when missing or unreadable,
+    /// clamped at 0.
+    pub smart_soak_hold_cap_s: f64,
+}
+
+/// Python's `float()` of a string: surrounding whitespace ignored, `_`
+/// allowed only between two digits, `inf` and `nan` read; anything else is
+/// `None` (Python's `ValueError`).
+#[must_use]
+pub fn py_float(raw: &str) -> Option<f64> {
+    let text = raw.trim();
+    let bytes = text.as_bytes();
+    let mut cleaned = String::with_capacity(text.len());
+    for (index, ch) in text.char_indices() {
+        if ch == '_' {
+            let digit_before = index > 0 && bytes[index - 1].is_ascii_digit();
+            let digit_after = bytes.get(index + 1).is_some_and(u8::is_ascii_digit);
+            if !(digit_before && digit_after) {
+                return None;
+            }
+        } else {
+            cleaned.push(ch);
+        }
+    }
+    cleaned.parse::<f64>().ok()
+}
+
+/// `lookup(key)` read by Python's `float()`, or `default` when missing or
+/// unreadable.
+fn env_float(lookup: &impl Fn(&str) -> Option<String>, key: &str, default: f64) -> f64 {
+    lookup(key)
+        .and_then(|raw| py_float(&raw))
+        .unwrap_or(default)
 }
 
 /// `~` becomes `home`; a value starting `~/` becomes `home` joined with the
@@ -267,6 +313,12 @@ impl Config {
                     None
                 }
             }),
+            smart_sensorless_delay_s: env_float(&lookup, "MTPLX_SMART_FAN_SENSORLESS_DELAY_S", 8.0),
+            smart_stale_lease_s: env_float(&lookup, "MTPLX_SMART_FAN_STALE_LEASE_S", 120.0)
+                .max(0.0),
+            smart_soak_release_c: env_float(&lookup, "MTPLX_SMART_FAN_SOAK_RELEASE_C", 75.0),
+            smart_soak_hold_cap_s: env_float(&lookup, "MTPLX_SMART_FAN_SOAK_HOLD_CAP_S", 180.0)
+                .max(0.0),
         }
     }
 
@@ -392,7 +444,7 @@ mod tests {
     use std::os::unix::fs::PermissionsExt as _;
     use std::path::PathBuf;
 
-    use super::{Config, env_falsy, env_truthy};
+    use super::{Config, env_falsy, env_truthy, py_float};
 
     fn config_from(entries: &[(&str, &str)]) -> Config {
         let map: HashMap<String, String> = entries
@@ -435,6 +487,37 @@ mod tests {
             config.fan_lock_override,
             Some(PathBuf::from("/abs/fan.lock"))
         );
+    }
+
+    #[test]
+    fn py_float_reads_what_python_float_reads() {
+        assert_eq!(py_float(" 80.5 "), Some(80.5));
+        assert_eq!(py_float("1e1"), Some(10.0));
+        assert_eq!(py_float("-3"), Some(-3.0));
+        assert_eq!(py_float("1_000.5"), Some(1000.5));
+        assert_eq!(py_float("+inf"), Some(f64::INFINITY));
+        assert!(py_float("NaN").is_some_and(f64::is_nan));
+        for bad in ["", "bogus", "_1", "1_", "1__0", "1._5", "0x10", "1 0"] {
+            assert_eq!(py_float(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    #[expect(clippy::float_cmp, reason = "parsed literals compare exactly")]
+    fn smart_fan_settings_default_and_clamp() {
+        let config = config_from(&[]);
+        assert_eq!(config.smart_sensorless_delay_s, 8.0);
+        assert_eq!(config.smart_stale_lease_s, 120.0);
+        assert_eq!(config.smart_soak_release_c, 75.0);
+        assert_eq!(config.smart_soak_hold_cap_s, 180.0);
+        let config = config_from(&[
+            ("MTPLX_SMART_FAN_STALE_LEASE_S", "-1"),
+            ("MTPLX_SMART_FAN_SOAK_HOLD_CAP_S", "oops"),
+            ("MTPLX_SMART_FAN_SOAK_RELEASE_C", "-4"),
+        ]);
+        assert_eq!(config.smart_stale_lease_s, 0.0);
+        assert_eq!(config.smart_soak_hold_cap_s, 180.0);
+        assert_eq!(config.smart_soak_release_c, -4.0);
     }
 
     #[test]

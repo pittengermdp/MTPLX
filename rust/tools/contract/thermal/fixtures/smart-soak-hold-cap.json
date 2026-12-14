@@ -1,0 +1,474 @@
+{
+ "name": "smart-soak-hold-cap",
+ "note": "",
+ "setup": {
+  "cli": true,
+  "files": {
+   "status.json": {
+    "fans": [
+     {
+      "actual_rpm": 2315,
+      "index": 0,
+      "max_rpm": 5349,
+      "min_rpm": 1350,
+      "mode": "auto",
+      "target_rpm": 2317
+     },
+     {
+      "actual_rpm": 2290,
+      "index": 1,
+      "max_rpm": 5349,
+      "min_rpm": 1350,
+      "mode": "auto",
+      "target_rpm": 2317
+     }
+    ],
+    "temperatures": {
+     "TCMz": 95.0
+    }
+   },
+   "after-max.json": {
+    "fans": [
+     {
+      "actual_rpm": 5200,
+      "index": 0,
+      "max_rpm": 5349,
+      "min_rpm": 1350,
+      "mode": "manual",
+      "target_rpm": 5349
+     },
+     {
+      "actual_rpm": 5150,
+      "index": 1,
+      "max_rpm": 5349,
+      "min_rpm": 1350,
+      "mode": "manual",
+      "target_rpm": 5349
+     }
+    ],
+    "temperatures": {
+     "TCMz": 95.0
+    }
+   },
+   "after-auto.json": {
+    "fans": [
+     {
+      "actual_rpm": 2315,
+      "index": 0,
+      "max_rpm": 5349,
+      "min_rpm": 1350,
+      "mode": "auto",
+      "target_rpm": 2317
+     },
+     {
+      "actual_rpm": 2290,
+      "index": 1,
+      "max_rpm": 5349,
+      "min_rpm": 1350,
+      "mode": "auto",
+      "target_rpm": 2317
+     }
+    ],
+    "temperatures": {
+     "TCMz": 60.0
+    }
+   }
+  },
+  "sudo": "deny",
+  "env": {
+   "MTPLX_SMART_FAN_SOAK_HOLD_CAP_S": "1.5"
+  },
+  "hold_lock": false,
+  "marker": null,
+  "daemon": null
+ },
+ "calls": [
+  {
+   "fn": "smart_new",
+   "args": {
+    "restore_delay_s": 0.0
+   },
+   "result": {
+    "active": false,
+    "active_count": 0,
+    "active_requests": [],
+    "requested_level": 0,
+    "current_level": 0,
+    "current_target_rpm": null,
+    "profile_kind": "laptop",
+    "active_temp_c": null,
+    "commanded_max": false,
+    "target_verified": false,
+    "actual_ramp_verified": false,
+    "ramp_latency_s": null,
+    "actual_ramp_latency_s": null,
+    "ramp_attempts": 0,
+    "last_transition_at": null,
+    "last_error": null,
+    "last_result": null,
+    "restore_verified": true,
+    "restore_failures": 0,
+    "stale_leases_reconciled": 0,
+    "soak_release_temp_c": 75.0,
+    "soak_hold_cap_s": 1.5,
+    "soak_holding": false,
+    "soak_holds": 0,
+    "soak_last_temp_c": null,
+    "soak_last_sensor": null,
+    "soak_release_reason": null
+   },
+   "stub_calls": [],
+   "audit_log": [],
+   "frames": [],
+   "elapsed_s": 0.0
+  },
+  {
+   "fn": "smart_run",
+   "args": {
+    "steps": [
+     {
+      "op": "begin",
+      "request_id": "r1"
+     },
+     {
+      "op": "wait_for_ramp",
+      "timeout_s": 10.0
+     },
+     {
+      "op": "wait_until",
+      "field": "actual_ramp_verified",
+      "value": true,
+      "timeout_s": 10.0
+     }
+    ]
+   },
+   "result": [
+    {
+     "active": false,
+     "active_count": 1,
+     "active_requests": [
+      "r1"
+     ],
+     "requested_level": 0,
+     "current_level": 0,
+     "current_target_rpm": null,
+     "profile_kind": "laptop",
+     "active_temp_c": null,
+     "commanded_max": false,
+     "target_verified": false,
+     "actual_ramp_verified": false,
+     "ramp_latency_s": null,
+     "actual_ramp_latency_s": null,
+     "ramp_attempts": 0,
+     "last_transition_at": null,
+     "last_error": null,
+     "last_result": null,
+     "restore_verified": true,
+     "restore_failures": 0,
+     "stale_leases_reconciled": 0,
+     "soak_release_temp_c": 75.0,
+     "soak_hold_cap_s": 1.5,
+     "soak_holding": false,
+     "soak_holds": 0,
+     "soak_last_temp_c": null,
+     "soak_last_sensor": null,
+     "soak_release_reason": null
+    },
+    true,
+    true
+   ],
+   "stub_calls": [
+    "--version",
+    "status",
+    "sudo -n $T/home/.mtplx/bin/thermalforge max",
+    "max",
+    "status",
+    "status"
+   ],
+   "audit_log": [
+    {
+     "ts_utc": "$TS",
+     "caller": "thermal.set_thermal_profile",
+     "action": "max",
+     "use_sudo": false,
+     "rc": 0,
+     "rpm_before": null,
+     "rpm_after": null,
+     "temp_c": null,
+     "mode_after": "manual"
+    }
+   ],
+   "frames": [],
+   "elapsed_s": 0.1
+  },
+  {
+   "fn": "smart_run",
+   "args": {
+    "steps": [
+     {
+      "op": "end",
+      "request_id": "r1",
+      "wait_for_restore": false
+     },
+     {
+      "op": "wait_until",
+      "field": "current_level",
+      "value": 0,
+      "timeout_s": 20.0
+     },
+     {
+      "op": "status"
+     }
+    ]
+   },
+   "result": [
+    null,
+    true,
+    {
+     "active": false,
+     "active_count": 0,
+     "active_requests": [],
+     "requested_level": 0,
+     "current_level": 0,
+     "current_target_rpm": null,
+     "profile_kind": "laptop",
+     "active_temp_c": 95.0,
+     "commanded_max": false,
+     "target_verified": false,
+     "actual_ramp_verified": false,
+     "ramp_latency_s": "$SET",
+     "actual_ramp_latency_s": "$SET",
+     "ramp_attempts": 1,
+     "last_transition_at": "$SET",
+     "last_error": null,
+     "last_result": {
+      "ok": true,
+      "profile": "silent",
+      "set_result": {
+       "ok": true,
+       "profile": "silent",
+       "dry_run": false,
+       "detection": {
+        "available": true,
+        "selected": {
+         "kind": "thermalforge",
+         "path": "$T/home/.mtplx/bin/thermalforge",
+         "supports_max_hold": true,
+         "version": {
+          "command": [
+           "$T/home/.mtplx/bin/thermalforge",
+           "--version"
+          ],
+          "returncode": 0,
+          "stdout": "0.1.0",
+          "stderr": "",
+          "ok": true
+         }
+        },
+        "tools": [
+         {
+          "kind": "thermalforge",
+          "path": "$T/home/.mtplx/bin/thermalforge",
+          "supports_max_hold": true,
+          "version": {
+           "command": [
+            "$T/home/.mtplx/bin/thermalforge",
+            "--version"
+           ],
+           "returncode": 0,
+           "stdout": "0.1.0",
+           "stderr": "",
+           "ok": true
+          }
+         }
+        ],
+        "instructions": "Install ThermalForge and ensure the thermalforge CLI is on PATH.",
+        "clock_anchor_enabled": false,
+        "clock_anchor_policy": "explicit experimental only; never used for product claims"
+       },
+       "command": [
+        "$T/home/.mtplx/bin/thermalforge",
+        "auto"
+       ],
+       "attempts": [
+        {
+         "command": [
+          "sudo",
+          "-n",
+          "$T/home/.mtplx/bin/thermalforge",
+          "auto"
+         ],
+         "returncode": 1,
+         "stdout": "",
+         "stderr": "sudo: a password is required",
+         "ok": false
+        },
+        {
+         "command": [
+          "$T/home/.mtplx/bin/thermalforge",
+          "auto"
+         ],
+         "returncode": 0,
+         "stdout": "",
+         "stderr": "",
+         "ok": true
+        }
+       ]
+      },
+      "after": {
+       "ok": true,
+       "min_rpm": 2290,
+       "max_rpm": 2315,
+       "actual_min_rpm": 2290,
+       "actual_max_rpm": 2315,
+       "target_min_rpm": 2317,
+       "target_max_rpm": 2317,
+       "capacity_min_rpm": 5349,
+       "capacity_max_rpm": 5349,
+       "fans": [
+        {
+         "rpm": 2315,
+         "target_rpm": 2317,
+         "actual_rpm": 2315,
+         "max_capacity_rpm": 5349,
+         "mode": "auto",
+         "raw": {
+          "actual_rpm": 2315,
+          "index": 0,
+          "max_rpm": 5349,
+          "min_rpm": 1350,
+          "mode": "auto",
+          "target_rpm": 2317
+         }
+        },
+        {
+         "rpm": 2290,
+         "target_rpm": 2317,
+         "actual_rpm": 2290,
+         "max_capacity_rpm": 5349,
+         "mode": "auto",
+         "raw": {
+          "actual_rpm": 2290,
+          "index": 1,
+          "max_rpm": 5349,
+          "min_rpm": 1350,
+          "mode": "auto",
+          "target_rpm": 2317
+         }
+        }
+       ],
+       "raw": {
+        "ok": true,
+        "detection": {
+         "available": true,
+         "selected": {
+          "kind": "thermalforge",
+          "path": "$T/home/.mtplx/bin/thermalforge",
+          "supports_max_hold": true,
+          "version": {
+           "command": [
+            "$T/home/.mtplx/bin/thermalforge",
+            "--version"
+           ],
+           "returncode": 0,
+           "stdout": "0.1.0",
+           "stderr": "",
+           "ok": true
+          }
+         },
+         "tools": [
+          {
+           "kind": "thermalforge",
+           "path": "$T/home/.mtplx/bin/thermalforge",
+           "supports_max_hold": true,
+           "version": {
+            "command": [
+             "$T/home/.mtplx/bin/thermalforge",
+             "--version"
+            ],
+            "returncode": 0,
+            "stdout": "0.1.0",
+            "stderr": "",
+            "ok": true
+           }
+          }
+         ],
+         "instructions": "Install ThermalForge and ensure the thermalforge CLI is on PATH.",
+         "clock_anchor_enabled": false,
+         "clock_anchor_policy": "explicit experimental only; never used for product claims"
+        },
+        "status": {
+         "command": [
+          "$T/home/.mtplx/bin/thermalforge",
+          "status"
+         ],
+         "returncode": 0,
+         "stdout": "{\"fans\": [{\"actual_rpm\": 2315, \"index\": 0, \"max_rpm\": 5349, \"min_rpm\": 1350, \"mode\": \"auto\", \"target_rpm\": 2317}, {\"actual_rpm\": 2290, \"index\": 1, \"max_rpm\": 5349, \"min_rpm\": 1350, \"mode\": \"auto\", \"target_rpm\": 2317}], \"temperatures\": {\"TCMz\": 60.0}}",
+         "stderr": "",
+         "ok": true
+        },
+        "attempts": [
+         {
+          "command": [
+           "$T/home/.mtplx/bin/thermalforge",
+           "status"
+          ],
+          "returncode": 0,
+          "stdout": "{\"fans\": [{\"actual_rpm\": 2315, \"index\": 0, \"max_rpm\": 5349, \"min_rpm\": 1350, \"mode\": \"auto\", \"target_rpm\": 2317}, {\"actual_rpm\": 2290, \"index\": 1, \"max_rpm\": 5349, \"min_rpm\": 1350, \"mode\": \"auto\", \"target_rpm\": 2317}], \"temperatures\": {\"TCMz\": 60.0}}",
+          "stderr": "",
+          "ok": true
+         }
+        ]
+       }
+      },
+      "message": "fan profile restored"
+     },
+     "restore_verified": true,
+     "restore_failures": 0,
+     "stale_leases_reconciled": 0,
+     "soak_release_temp_c": 75.0,
+     "soak_hold_cap_s": 1.5,
+     "soak_holding": true,
+     "soak_holds": 1,
+     "soak_last_temp_c": 95.0,
+     "soak_last_sensor": "TCMz",
+     "soak_release_reason": "hold_cap"
+    }
+   ],
+   "stub_calls": [
+    "status",
+    "sudo -n $T/home/.mtplx/bin/thermalforge auto",
+    "auto",
+    "status"
+   ],
+   "audit_log": [
+    {
+     "ts_utc": "$TS",
+     "caller": "thermal.restore_thermal_profile_verified",
+     "action": "auto",
+     "use_sudo": false,
+     "rc": 0,
+     "rpm_before": null,
+     "rpm_after": 2302,
+     "temp_c": null,
+     "mode_after": "auto"
+    }
+   ],
+   "frames": [],
+   "elapsed_s": 1.57
+  },
+  {
+   "fn": "smart_log",
+   "args": {},
+   "result": [
+    "[smart-fan] max commanded and target verified in $Ns (attempt 1)",
+    "[smart-fan] actual fan RPM ramp verified in $Ns",
+    "[smart-fan] heat-soak hold: TCMz 95.0C is above the 75.0C release threshold — holding max fans until the die cools (#227)"
+   ],
+   "stub_calls": [],
+   "audit_log": [],
+   "frames": [],
+   "elapsed_s": 0.0
+  }
+ ]
+}

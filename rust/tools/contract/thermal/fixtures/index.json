@@ -71,6 +71,21 @@
   "sidecar-legacy",
   "sidecar-no-marker",
   "sidecar-forbidden",
-  "sidecar-external-lock"
+  "sidecar-external-lock",
+  "smart-hot-ramp",
+  "smart-cool",
+  "smart-warm-step",
+  "smart-step-fails",
+  "smart-sensorless-now",
+  "smart-sensorless-wait",
+  "smart-ramp-fails",
+  "smart-detach",
+  "smart-restore-now",
+  "smart-restore-fails",
+  "smart-soak-cooled",
+  "smart-soak-hold-cap",
+  "smart-stale-lease",
+  "smart-overlap",
+  "smart-env"
  ]
 }

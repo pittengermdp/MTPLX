@@ -137,6 +137,23 @@ plus `index.json`. Each fixture records:
 Paths under the temporary directory are written `$T`, timestamps `$TS`, and the max
 marker's token and start time `$TOKEN` and `$STARTED`.
 
+Two groups of scenarios carry state over several calls:
+
+- The max-fan lifecycle (`owner-lease*`, `handoff*`, `owned-by`, `hooks-*`,
+  `session-*`, `sidecar-*`) covers the marker's overdrive lease and reload handoff,
+  the cleanup hooks, `MaxSession` and the sidecar watchdog. The recorder swaps the
+  module's `subprocess`, `atexit` and `signal`, so a sidecar launch is recorded as
+  its argv rather than run, and no exit hook is left behind.
+- The Smart controller (`smart-*`) runs its worker thread. Each `smart_run` call is
+  one stretch of lease calls and waits, ending where the worker has settled, and
+  its stub calls are compared as one block. The order in which the worker's steps
+  interleave with the caller's therefore does not change the fixture. Latencies in
+  the log read `$Ns`; the status's timings read `$SET`.
+
+`thermal/fixtures/pure.json` holds the pure cases: fan-mode names, and Smart's step
+policy (the level for each temperature, the rpm of each level, the initial status).
+`contract.rs` checks the Smart cases in `smart_policy_matches_python`.
+
 ```bash
 python3 -I rust/tools/contract/thermal/record.py
 ```

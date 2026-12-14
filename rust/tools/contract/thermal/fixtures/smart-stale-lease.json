@@ -1,0 +1,183 @@
+{
+ "name": "smart-stale-lease",
+ "note": "",
+ "setup": {
+  "cli": true,
+  "files": {
+   "status.json": {
+    "fans": [
+     {
+      "actual_rpm": 2315,
+      "index": 0,
+      "max_rpm": 5349,
+      "min_rpm": 1350,
+      "mode": "auto",
+      "target_rpm": 2317
+     },
+     {
+      "actual_rpm": 2290,
+      "index": 1,
+      "max_rpm": 5349,
+      "min_rpm": 1350,
+      "mode": "auto",
+      "target_rpm": 2317
+     }
+    ],
+    "temperatures": {
+     "TCMz": 60.0
+    }
+   }
+  },
+  "sudo": "deny",
+  "env": {
+   "MTPLX_SMART_FAN_STALE_LEASE_S": "0.01"
+  },
+  "hold_lock": false,
+  "marker": null,
+  "daemon": null
+ },
+ "calls": [
+  {
+   "fn": "smart_new",
+   "args": {
+    "activity_probe": "idle"
+   },
+   "result": {
+    "active": false,
+    "active_count": 0,
+    "active_requests": [],
+    "requested_level": 0,
+    "current_level": 0,
+    "current_target_rpm": null,
+    "profile_kind": "laptop",
+    "active_temp_c": null,
+    "commanded_max": false,
+    "target_verified": false,
+    "actual_ramp_verified": false,
+    "ramp_latency_s": null,
+    "actual_ramp_latency_s": null,
+    "ramp_attempts": 0,
+    "last_transition_at": null,
+    "last_error": null,
+    "last_result": null,
+    "restore_verified": true,
+    "restore_failures": 0,
+    "stale_leases_reconciled": 0,
+    "soak_release_temp_c": 75.0,
+    "soak_hold_cap_s": 180.0,
+    "soak_holding": false,
+    "soak_holds": 0,
+    "soak_last_temp_c": null,
+    "soak_last_sensor": null,
+    "soak_release_reason": null
+   },
+   "stub_calls": [],
+   "audit_log": [],
+   "frames": [],
+   "elapsed_s": 0.0
+  },
+  {
+   "fn": "smart_run",
+   "args": {
+    "steps": [
+     {
+      "op": "begin",
+      "request_id": "leaky"
+     },
+     {
+      "op": "wait_until",
+      "field": "stale_leases_reconciled",
+      "value": 1,
+      "timeout_s": 30.0
+     },
+     {
+      "op": "status"
+     }
+    ]
+   },
+   "result": [
+    {
+     "active": false,
+     "active_count": 1,
+     "active_requests": [
+      "leaky"
+     ],
+     "requested_level": 0,
+     "current_level": 0,
+     "current_target_rpm": null,
+     "profile_kind": "laptop",
+     "active_temp_c": null,
+     "commanded_max": false,
+     "target_verified": false,
+     "actual_ramp_verified": false,
+     "ramp_latency_s": null,
+     "actual_ramp_latency_s": null,
+     "ramp_attempts": 0,
+     "last_transition_at": null,
+     "last_error": null,
+     "last_result": null,
+     "restore_verified": true,
+     "restore_failures": 0,
+     "stale_leases_reconciled": 0,
+     "soak_release_temp_c": 75.0,
+     "soak_hold_cap_s": 180.0,
+     "soak_holding": false,
+     "soak_holds": 0,
+     "soak_last_temp_c": null,
+     "soak_last_sensor": null,
+     "soak_release_reason": null
+    },
+    true,
+    {
+     "active": false,
+     "active_count": 0,
+     "active_requests": [],
+     "requested_level": 0,
+     "current_level": 0,
+     "current_target_rpm": null,
+     "profile_kind": "laptop",
+     "active_temp_c": 60.0,
+     "commanded_max": false,
+     "target_verified": false,
+     "actual_ramp_verified": false,
+     "ramp_latency_s": null,
+     "actual_ramp_latency_s": null,
+     "ramp_attempts": 0,
+     "last_transition_at": null,
+     "last_error": null,
+     "last_result": null,
+     "restore_verified": true,
+     "restore_failures": 0,
+     "stale_leases_reconciled": 1,
+     "soak_release_temp_c": 75.0,
+     "soak_hold_cap_s": 180.0,
+     "soak_holding": false,
+     "soak_holds": 0,
+     "soak_last_temp_c": null,
+     "soak_last_sensor": null,
+     "soak_release_reason": null
+    }
+   ],
+   "stub_calls": [
+    "--version",
+    "status",
+    "status",
+    "status"
+   ],
+   "audit_log": [],
+   "frames": [],
+   "elapsed_s": 5.01
+  },
+  {
+   "fn": "smart_log",
+   "args": {},
+   "result": [
+    "[smart-fan] WARNING: dropped 1 stale fan lease(s) held while the engine was idle for 0s (leaky) — restoring fans. A request path leaked its lease; please report this log line on GitHub issue #201."
+   ],
+   "stub_calls": [],
+   "audit_log": [],
+   "frames": [],
+   "elapsed_s": 0.0
+  }
+ ]
+}

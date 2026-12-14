@@ -34,7 +34,7 @@ use mtplx_thermal::marker::{
 };
 use mtplx_thermal::{
     Config, MaxLifecycle, MaxSession, MaxSessionOptions, Profile, RestoreOptions, RpmOptions,
-    SidecarArgs, Thermal, VerifyOptions,
+    SidecarArgs, SmartFanController, SmartFanOptions, Thermal, VerifyOptions,
 };
 use serde_json::{Map, Value, json};
 
@@ -71,6 +71,10 @@ const PORTED: &[&str] = &[
     "max_session_suspend",
     "max_session_stop",
     "sidecar_main",
+    "smart_new",
+    "smart_run",
+    "smart_log",
+    "smart_sidecars",
 ];
 
 /// The recorder's dead pid: above macOS's `pid_max`, never a live process.
@@ -106,16 +110,46 @@ fn mask_marker(mut marker: Value) -> Value {
 }
 
 /// A scenario's lifecycle objects: the installed lease, the max session, the
-/// session's log lines and the sidecar launches the spawner recorded.
+/// smart fan controller, the log lines of the session and the controller,
+/// and the sidecar launches the spawner recorded.
 #[derive(Default)]
 struct Lifecycle {
     cleanup: Option<Arc<MaxLifecycle>>,
     session: Option<MaxSession>,
+    smart: Option<SmartFanController>,
     log: Arc<Mutex<Vec<String>>>,
     spawned: Arc<Mutex<Vec<Vec<String>>>>,
 }
 
 impl Lifecycle {
+    /// The recorder's `stop_smart`: end the controller's worker so it cannot
+    /// act in the next scenario.
+    fn stop_smart(&mut self) {
+        if let Some(smart) = self.smart.take() {
+            smart.shutdown();
+        }
+    }
+
+    fn smart(&self) -> &SmartFanController {
+        self.smart.as_ref().expect("a smart controller was made")
+    }
+
+    /// The log's lines so far, emptied, with latencies masked as the
+    /// recorder's `LATENCY` masks them.
+    fn take_log(&self) -> Value {
+        static LATENCY: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+        let latency =
+            LATENCY.get_or_init(|| regex::Regex::new(r"\d+\.\d+s\b").expect("latency pattern"));
+        let lines: Vec<String> = self
+            .log
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .drain(..)
+            .map(|line| latency.replace_all(&line, "$$Ns").into_owned())
+            .collect();
+        json!(lines)
+    }
+
     /// The recorded sidecar argvs, with this process's pid and the owner
     /// token masked as the fixtures mask them.
     fn take_spawned(&self) -> Value {
@@ -187,6 +221,111 @@ impl Lifecycle {
         out.insert("sidecar".into(), self.take_spawned());
         Value::Object(out)
     }
+}
+
+/// The recorder's `mask_smart`: the timings that differ from run to run.
+fn mask_smart(mut status: Value) -> Value {
+    for key in [
+        "ramp_latency_s",
+        "actual_ramp_latency_s",
+        "last_transition_at",
+    ] {
+        if !status[key].is_null() {
+            status[key] = json!("$SET");
+        }
+    }
+    status
+}
+
+/// One step of a `smart_run`, as the recorder's `smart_step`.
+fn smart_step(smart: &SmartFanController, step: &Value) -> Value {
+    let timeout = || seconds(step, "timeout_s", 10.0);
+    match step["op"].as_str().expect("op") {
+        "begin" => mask_smart(smart.begin_request(step["request_id"].as_str().expect("id"))),
+        "end" => {
+            let wait = step["wait_for_restore"]
+                .as_bool()
+                .expect("wait_for_restore");
+            let result = smart.end_request(step["request_id"].as_str().expect("id"), wait);
+            if wait {
+                mask_smart(result)
+            } else {
+                Value::Null
+            }
+        }
+        "wait_for_ramp" => json!(smart.wait_for_ramp(timeout())),
+        "wait_for_step" => json!(smart.wait_for_step(timeout())),
+        "wait_until" => {
+            let deadline = std::time::Instant::now() + timeout();
+            let field = step["field"].as_str().expect("field");
+            while std::time::Instant::now() < deadline {
+                if smart.status()[field] == step["value"] {
+                    return json!(true);
+                }
+                thread::sleep(Duration::from_millis(20));
+            }
+            json!(false)
+        }
+        "status" => mask_smart(smart.status()),
+        "detach" => json!(smart.detach()),
+        "restore_now" => {
+            let wait = step["wait"].as_bool().expect("wait");
+            let result = smart.restore_now(wait);
+            if wait {
+                mask_smart(result)
+            } else {
+                Value::Null
+            }
+        }
+        other => panic!("unknown smart step {other}"),
+    }
+}
+
+/// The smart-fan fixture functions, as the recorder's `smart_call`.
+fn dispatch_smart(
+    thermal: &Arc<Thermal>,
+    state: &mut Lifecycle,
+    name: &str,
+    args: &Value,
+) -> Option<Value> {
+    let result = match name {
+        "smart_new" => {
+            let busy = match args["activity_probe"].as_str() {
+                Some("idle") => Some(false),
+                Some("busy") => Some(true),
+                _ => None,
+            };
+            let log = Arc::clone(&state.log);
+            let options = SmartFanOptions {
+                log: Some(Arc::new(move |line: &str| {
+                    log.lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .push(line.to_owned());
+                })),
+                restore_delay_s: args["restore_delay_s"].as_f64().unwrap_or(2.0),
+                activity_probe: busy.map(|busy| {
+                    let probe: mtplx_thermal::ActivityProbe = Arc::new(move || busy);
+                    probe
+                }),
+                sensorless_delay_s: None,
+                desktop: Some(false),
+            };
+            state.stop_smart();
+            let smart = SmartFanController::new(Arc::clone(thermal), options);
+            let status = mask_smart(smart.status());
+            state.smart = Some(smart);
+            status
+        }
+        "smart_run" => {
+            let smart = state.smart();
+            let steps = args["steps"].as_array().expect("steps");
+            Value::Array(steps.iter().map(|step| smart_step(smart, step)).collect())
+        }
+        "smart_log" => state.take_log(),
+        "smart_sidecars" => state.take_spawned(),
+        _ => return None,
+    };
+    Some(result)
 }
 
 /// A fixture pid argument: `$SELF_PID` is this process.
@@ -381,6 +520,9 @@ fn dispatch(
     args: &Value,
 ) -> Option<Value> {
     if let Some(result) = dispatch_lifecycle(thermal, sandbox, state, name, args) {
+        return Some(result);
+    }
+    if let Some(result) = dispatch_smart(thermal, state, name, args) {
         return Some(result);
     }
     let result = match name {
@@ -917,6 +1059,7 @@ fn run_scenario(sandbox: &Sandbox, fixture: &Value, tally: &mut Tally) {
             ));
         }
     }
+    state.stop_smart();
     drop(state);
     drop(daemon);
     if let Some(file) = lock {
@@ -981,4 +1124,48 @@ fn thermal_matches_python_fixtures() {
     if EXPECT_COMPLETE {
         assert_eq!(tally.skipped, 0, "every fixture function is ported");
     }
+}
+
+#[test]
+fn smart_policy_matches_python() {
+    let pure = read_json(&tools_dir().join("fixtures/pure.json"));
+    let sandbox = Sandbox::new();
+    let status_json = &pure["smart_target_rpm"]["status_json"];
+    sandbox.reset(&json!({
+        "files": {"status.json": status_json},
+        "sudo": "deny",
+        "cli": true,
+    }));
+    let thermal = Arc::new(Thermal::new(sandbox.config(&Map::new(), false)));
+    let controller = |desktop: bool| {
+        SmartFanController::new(
+            Arc::clone(&thermal),
+            SmartFanOptions {
+                desktop: Some(desktop),
+                ..SmartFanOptions::default()
+            },
+        )
+    };
+    for case in pure["smart_levels"].as_array().expect("smart_levels") {
+        let smart = controller(case["desktop"].as_bool().expect("desktop"));
+        let current = u8::try_from(case["current_level"].as_u64().expect("level")).expect("u8");
+        let levels: Vec<u8> = (600_u32..=1000)
+            .step_by(5)
+            .map(|temp10| smart.desired_level_for_temp(f64::from(temp10) / 10.0, current))
+            .collect();
+        assert_eq!(json!(levels), case["levels"], "{case}");
+    }
+    for case in pure["smart_target_rpm"]["cases"].as_array().expect("cases") {
+        let smart = controller(case["desktop"].as_bool().expect("desktop"));
+        let level = u8::try_from(case["level"].as_u64().expect("level")).expect("u8");
+        assert_eq!(
+            json!(smart.target_rpm_for_level(level)),
+            case["rpm"],
+            "{case}"
+        );
+    }
+    assert_eq!(
+        sandbox.normalize(controller(false).status()),
+        pure["smart_initial_status"]
+    );
 }

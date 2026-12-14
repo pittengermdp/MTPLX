@@ -26,6 +26,7 @@ import argparse
 import fcntl
 import json
 import os
+import re
 import shutil
 import signal
 import socket
@@ -177,8 +178,21 @@ class Recorder:
         )
         self.cleanup: Any = None
         self.session: Any = None
+        self.smart: Any = None
         self.session_log: list[str] = []
         self.check_isolated()
+
+    def stop_smart(self) -> None:
+        """End a scenario's smart-fan worker so it cannot act in the next one."""
+        ctl = self.smart
+        self.smart = None
+        if ctl is None:
+            return
+        with ctl._cond:
+            ctl._shutdown = True
+            ctl._cond.notify_all()
+        if ctl._worker is not None:
+            ctl._worker.join(timeout=60)
 
     def check_isolated(self) -> None:
         """Refuse to go on unless every fan-control path is inside the temp dir."""
@@ -776,6 +790,235 @@ def lifecycle_scenarios() -> list[dict[str, Any]]:
     ]
 
 
+def with_temps(base: dict[str, Any], temps: dict[str, float] | None) -> dict[str, Any]:
+    out = {"fans": base["fans"]}
+    if temps is not None:
+        out["temperatures"] = temps
+    return out
+
+
+HOT = {"TCMz": 95.0}
+WARM = {"TCMz": 75.0}
+COOL = {"TCMz": 60.0}
+
+
+def smart_scenarios() -> list[dict[str, Any]]:
+    """The smart fan controller, driven like the server drives it.
+
+    Each ``smart_run`` is one stretch of steps whose stub calls are drained
+    together, ending where the worker has settled, so the comparison never
+    depends on how the worker's steps interleave with the caller's."""
+    hot = {
+        "status.json": with_temps(AUTO, HOT),
+        "after-max.json": with_temps(MAX_RAMPED, HOT),
+        "after-auto.json": with_temps(AUTO, COOL),
+    }
+    begin = {"op": "begin", "request_id": "r1"}
+    ramped = [
+        begin,
+        {"op": "wait_for_ramp", "timeout_s": 10.0},
+        {"op": "wait_until", "field": "actual_ramp_verified", "value": True, "timeout_s": 10.0},
+    ]
+    stepped = [begin, {"op": "wait_for_step", "timeout_s": 10.0}, {"op": "status"}]
+    end_wait = {"op": "end", "request_id": "r1", "wait_for_restore": True}
+    settle = {"op": "wait_until", "field": "current_level", "value": 0, "timeout_s": 20.0}
+
+    def run(*steps: dict[str, Any]) -> Call:
+        return ("smart_run", {"steps": list(steps)})
+
+    quick = ("smart_new", {"restore_delay_s": 0.0})
+    return [
+        scenario("smart-hot-ramp", files=hot, calls=[
+            quick,
+            run(*ramped, {"op": "status"}),
+            run(end_wait),
+            ("marker_exists", {}),
+            ("smart_log", {}),
+            ("smart_sidecars", {}),
+        ]),
+        scenario("smart-cool", files={"status.json": with_temps(AUTO, COOL)}, calls=[
+            ("smart_new", {}),
+            run(*stepped),
+            run(end_wait),
+            ("marker_exists", {}),
+            ("smart_log", {}),
+        ]),
+        scenario("smart-warm-step", files={
+            "status.json": with_temps(AUTO, WARM),
+            "after-set.tmpl": SET_TEMPLATE,
+            "after-auto.json": with_temps(AUTO, COOL),
+        }, calls=[
+            quick,
+            run(*stepped),
+            run(end_wait),
+            ("marker_exists", {}),
+            ("smart_log", {}),
+        ]),
+        scenario("smart-step-fails", files={
+            "status.json": with_temps(AUTO, WARM),
+            "set.rc": "1", "set.err": "error: SMC write failed",
+            "after-auto.json": with_temps(AUTO, COOL),
+        }, calls=[
+            quick,
+            run(*stepped),
+            run(end_wait),
+            ("marker_exists", {}),
+            ("smart_log", {}),
+        ]),
+        scenario("smart-sensorless-now", files={
+            "status.json": with_temps(AUTO, None),
+            "after-max.json": with_temps(MAX_RAMPED, None),
+            "after-auto.json": with_temps(AUTO, None),
+        }, env={"MTPLX_SMART_FAN_SENSORLESS_DELAY_S": "0"}, calls=[
+            quick,
+            run(*ramped),
+            run(end_wait),
+            ("smart_log", {}),
+        ]),
+        scenario("smart-sensorless-wait", files={"status.json": with_temps(AUTO, None)}, calls=[
+            ("smart_new", {}),
+            run(*stepped),
+            run(end_wait),
+        ]),
+        scenario("smart-ramp-fails", files={
+            "status.json": with_temps(AUTO, HOT),
+            "max.rc": "1", "max.err": "error: SMC write failed",
+            "after-auto.json": with_temps(AUTO, COOL),
+        }, calls=[
+            quick,
+            run(begin, {"op": "wait_for_ramp", "timeout_s": 10.0}, {"op": "status"}),
+            run(end_wait),
+            ("marker_exists", {}),
+            ("smart_log", {}),
+        ]),
+        scenario("smart-detach", files=hot, calls=[
+            quick,
+            run(*ramped),
+            run({"op": "detach"}, {"op": "status"}),
+            ("marker_exists", {}),
+            run({"op": "restore_now", "wait": True}),
+            ("smart_log", {}),
+        ]),
+        scenario("smart-restore-now", files=hot, calls=[
+            quick,
+            run(*ramped),
+            run({"op": "restore_now", "wait": True}),
+            ("marker_exists", {}),
+            ("smart_log", {}),
+        ]),
+        scenario("smart-restore-fails", files={
+            **hot, "auto.rc": "3", "auto.err": "error: busy",
+        }, calls=[
+            quick,
+            run(*ramped),
+            run(end_wait),
+            ("marker_exists", {}),
+            ("smart_log", {}),
+        ]),
+        scenario("smart-soak-cooled", files={
+            **hot, "after-max.json": with_temps(MAX_RAMPED, {"TCMz": 70.0}),
+        }, calls=[
+            quick,
+            run(*ramped),
+            run({"op": "end", "request_id": "r1", "wait_for_restore": False}, settle,
+                {"op": "status"}),
+            ("smart_log", {}),
+        ]),
+        scenario("smart-soak-hold-cap", files=hot,
+                 env={"MTPLX_SMART_FAN_SOAK_HOLD_CAP_S": "1.5"}, calls=[
+            quick,
+            run(*ramped),
+            run({"op": "end", "request_id": "r1", "wait_for_restore": False}, settle,
+                {"op": "status"}),
+            ("smart_log", {}),
+        ]),
+        scenario("smart-stale-lease", files={"status.json": with_temps(AUTO, COOL)},
+                 env={"MTPLX_SMART_FAN_STALE_LEASE_S": "0.01"}, calls=[
+            ("smart_new", {"activity_probe": "idle"}),
+            run({"op": "begin", "request_id": "leaky"},
+                {"op": "wait_until", "field": "stale_leases_reconciled", "value": 1,
+                 "timeout_s": 30.0},
+                {"op": "status"}),
+            ("smart_log", {}),
+        ]),
+        scenario("smart-overlap", files={"status.json": with_temps(AUTO, COOL)}, calls=[
+            ("smart_new", {}),
+            run(begin, begin, {"op": "begin", "request_id": "r2"},
+                {"op": "end", "request_id": "r1", "wait_for_restore": False},
+                {"op": "wait_for_step", "timeout_s": 10.0}, {"op": "status"}),
+            run({"op": "end", "request_id": "r2", "wait_for_restore": True},
+                {"op": "end", "request_id": "", "wait_for_restore": True}),
+        ]),
+        scenario("smart-env", files={"status.json": with_temps(AUTO, COOL)}, env={
+            "MTPLX_SMART_FAN_SOAK_RELEASE_C": " 80.5 ",
+            "MTPLX_SMART_FAN_SOAK_HOLD_CAP_S": "-3",
+            "MTPLX_SMART_FAN_STALE_LEASE_S": "bogus",
+            "MTPLX_SMART_FAN_SENSORLESS_DELAY_S": "1e1",
+        }, calls=[("smart_new", {})]),
+    ]
+
+
+LATENCY = re.compile(r"\d+\.\d+s\b")
+
+
+def mask_smart(status: dict[str, Any]) -> dict[str, Any]:
+    out = dict(status)
+    for key in ("ramp_latency_s", "actual_ramp_latency_s", "last_transition_at"):
+        if out.get(key) is not None:
+            out[key] = "$SET"
+    return out
+
+
+def smart_step(ctl: Any, step: dict[str, Any]) -> Any:
+    op = step["op"]
+    if op == "begin":
+        return mask_smart(ctl.begin_request(step["request_id"]))
+    if op == "end":
+        result = ctl.end_request(step["request_id"], wait_for_restore=step["wait_for_restore"])
+        return mask_smart(result) if step["wait_for_restore"] else None
+    if op == "wait_for_ramp":
+        return ctl.wait_for_ramp(step["timeout_s"])
+    if op == "wait_for_step":
+        return ctl.wait_for_step(step["timeout_s"])
+    if op == "wait_until":
+        deadline = time.monotonic() + step["timeout_s"]
+        while time.monotonic() < deadline:
+            if ctl.status().get(step["field"]) == step["value"]:
+                return True
+            time.sleep(0.02)
+        return False
+    if op == "status":
+        return mask_smart(ctl.status())
+    if op == "detach":
+        return ctl.detach()
+    if op == "restore_now":
+        result = ctl.restore_now(wait=step["wait"])
+        return mask_smart(result) if step["wait"] else None
+    raise SystemExit(f"unknown smart step {op}")
+
+
+def smart_call(rec: Recorder, fn: str, args: dict[str, Any]) -> tuple[bool, Any]:
+    """The smart-fan fixture functions; ``(False, None)`` for any other."""
+    if not fn.startswith("smart_"):
+        return False, None
+    if fn == "smart_new":
+        probe = {"idle": lambda: False, "busy": lambda: True}.get(args.get("activity_probe"))
+        kwargs = {key: value for key, value in args.items() if key != "activity_probe"}
+        rec.smart = rec.thermal.SmartFanController(
+            log=rec.session_log.append, activity_probe=probe, desktop=False, **kwargs,
+        )
+        return True, mask_smart(rec.smart.status())
+    if fn == "smart_run":
+        return True, [smart_step(rec.smart, step) for step in args["steps"]]
+    if fn == "smart_log":
+        lines = [LATENCY.sub("$Ns", line) for line in rec.session_log]
+        rec.session_log.clear()
+        return True, lines
+    if fn == "smart_sidecars":
+        return True, rec.spy.take()
+    raise SystemExit(f"unknown smart fixture function {fn}")
+
+
 def pid_arg(value: Any) -> Any:
     return os.getpid() if value == "$SELF_PID" else value
 
@@ -896,6 +1139,9 @@ def call(rec: Recorder, fn: str, args: dict[str, Any]) -> Any:
     handled, result = lifecycle_call(rec, fn, args)
     if handled:
         return result
+    handled, result = smart_call(rec, fn, args)
+    if handled:
+        return result
     if fn == "marker_exists":
         return Path(t.MAX_MARKER_FILE).exists()
     if fn == "write_max_marker":
@@ -947,6 +1193,7 @@ def run_scenario(rec: Recorder, spec: dict[str, Any]) -> dict[str, Any]:
             if daemon:
                 daemon.frames.clear()
     finally:
+        rec.stop_smart()
         if daemon:
             daemon.close()
             rec.thermal.THERMALFORGE_DAEMON_SOCKET = str(rec.root / "no-daemon.sock")
@@ -1018,7 +1265,7 @@ def main() -> int:
     args.out.mkdir(parents=True, exist_ok=True)
     names = []
     try:
-        for spec in scenarios() + lifecycle_scenarios():
+        for spec in scenarios() + lifecycle_scenarios() + smart_scenarios():
             if args.only and spec["name"] not in args.only:
                 continue
             fixture = run_scenario(rec, spec)
