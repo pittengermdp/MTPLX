@@ -1,0 +1,51 @@
+{
+ "name": "temps-no-cpu",
+ "note": "",
+ "setup": {
+  "cli": true,
+  "files": {
+   "status.json": {
+    "fans": [
+     {
+      "actual_rpm": 2315,
+      "index": 0,
+      "max_rpm": 5349,
+      "min_rpm": 1350,
+      "mode": "auto",
+      "target_rpm": 2317
+     }
+    ],
+    "temperatures": {
+     "Tp01": 62.25,
+     "TG0p": "70.5",
+     "Tx": 0,
+     "Ty": 400,
+     "Tz": "n/a"
+    }
+   }
+  },
+  "sudo": "deny",
+  "env": {},
+  "hold_lock": false,
+  "marker": null,
+  "daemon": null
+ },
+ "calls": [
+  {
+   "fn": "soc_temperature_c",
+   "args": {},
+   "result": {
+    "ok": true,
+    "celsius": 70.5,
+    "sensor": "TG0p"
+   },
+   "stub_calls": [
+    "--version",
+    "status"
+   ],
+   "audit_log": [],
+   "frames": [],
+   "elapsed_s": 0.04
+  }
+ ]
+}

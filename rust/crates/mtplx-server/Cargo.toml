@@ -17,6 +17,7 @@ mlx-sys.workspace = true
 mtplx-api.workspace = true
 mtplx-engine.workspace = true
 mtplx-pack.workspace = true
+mtplx-thermal.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
@@ -31,6 +32,7 @@ tracing.workspace = true
 criterion.workspace = true
 dhat.workspace = true
 reqwest.workspace = true
+tempfile = "3"
 
 [[bench]]
 name = "routes"

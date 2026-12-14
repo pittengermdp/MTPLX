@@ -1,0 +1,155 @@
+{
+ "flash-next-optimized-speed": {
+  "name": "flash-next-optimized-speed",
+  "body_bits": 4,
+  "body_group_size": 32,
+  "body_mode": "hadamard",
+  "ngram": {
+   "bits": 4,
+   "group_size": 32
+  },
+  "qwen4_mtp_bits": 4,
+  "qwen4_qsa_8bit": true
+ },
+ "flash-next-optimized-quality": {
+  "name": "flash-next-optimized-quality",
+  "body_bits": 8,
+  "body_group_size": 64,
+  "body_mode": "affine",
+  "ngram": {
+   "bits": 4,
+   "group_size": 32
+  },
+  "qwen4_mtp_bits": 8,
+  "qwen4_qsa_8bit": true
+ },
+ "qwen4-bare-speed": {
+  "name": "qwen4-bare-speed",
+  "body_bits": 4,
+  "body_group_size": 32,
+  "body_mode": "hadamard",
+  "ngram": {
+   "bits": 4,
+   "group_size": 32
+  },
+  "qwen4_mtp_bits": 4,
+  "qwen4_mtp_group_size": 32,
+  "qwen4_qsa_8bit": false,
+  "bare_speed": true
+ },
+ "qwen4-optimized-speed": {
+  "name": "qwen4-optimized-speed",
+  "body_bits": 4,
+  "body_group_size": 32,
+  "body_mode": "hadamard",
+  "ngram": {
+   "bits": 4,
+   "group_size": 32
+  },
+  "qwen4_mtp_bits": 4,
+  "qwen4_qsa_8bit": true
+ },
+ "qwen4-optimized-speed-gdn16": {
+  "name": "qwen4-optimized-speed-gdn16",
+  "body_bits": 4,
+  "body_group_size": 32,
+  "body_mode": "hadamard",
+  "ngram": {
+   "bits": 4,
+   "group_size": 32
+  },
+  "qwen4_mtp_bits": 4,
+  "qwen4_qsa_8bit": true,
+  "module_overrides": [
+   {
+    "suffix": "linear_attn.in_proj_qkv",
+    "quantize": false
+   },
+   {
+    "suffix": "linear_attn.in_proj_qkvz",
+    "quantize": false
+   },
+   {
+    "suffix": "linear_attn.in_proj_z",
+    "quantize": false
+   },
+   {
+    "suffix": "linear_attn.in_proj_ba",
+    "quantize": false
+   },
+   {
+    "suffix": "linear_attn.in_proj_b",
+    "quantize": false
+   },
+   {
+    "suffix": "linear_attn.in_proj_a",
+    "quantize": false
+   },
+   {
+    "suffix": "linear_attn.out_proj",
+    "quantize": false
+   }
+  ]
+ },
+ "qwen4-optimized-speed-gdn8": {
+  "name": "qwen4-optimized-speed-gdn8",
+  "body_bits": 4,
+  "body_group_size": 32,
+  "body_mode": "hadamard",
+  "ngram": {
+   "bits": 4,
+   "group_size": 32
+  },
+  "qwen4_mtp_bits": 4,
+  "qwen4_qsa_8bit": true,
+  "module_overrides": [
+   {
+    "suffix": "linear_attn.in_proj_qkv",
+    "bits": 8,
+    "group_size": 64
+   },
+   {
+    "suffix": "linear_attn.in_proj_qkvz",
+    "bits": 8,
+    "group_size": 64
+   },
+   {
+    "suffix": "linear_attn.in_proj_z",
+    "bits": 8,
+    "group_size": 64
+   },
+   {
+    "suffix": "linear_attn.in_proj_ba",
+    "bits": 8,
+    "group_size": 64
+   },
+   {
+    "suffix": "linear_attn.in_proj_b",
+    "bits": 8,
+    "group_size": 64
+   },
+   {
+    "suffix": "linear_attn.in_proj_a",
+    "bits": 8,
+    "group_size": 64
+   },
+   {
+    "suffix": "linear_attn.out_proj",
+    "bits": 8,
+    "group_size": 64
+   }
+  ]
+ },
+ "qwen4-optimized-quality": {
+  "name": "qwen4-optimized-quality",
+  "body_bits": 8,
+  "body_group_size": 64,
+  "body_mode": "affine",
+  "ngram": {
+   "bits": 4,
+   "group_size": 32
+  },
+  "qwen4_mtp_bits": 8,
+  "qwen4_qsa_8bit": true
+ }
+}

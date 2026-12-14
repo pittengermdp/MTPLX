@@ -20,12 +20,14 @@ dhat = { workspace = true, optional = true }
 libc = "0.2"
 mlx-sys.workspace = true
 mtplx-engine.workspace = true
+mtplx-forge.workspace = true
 mtplx-mlx.workspace = true
 mtplx-models.workspace = true
 mtplx-api.workspace = true
 mtplx-pack.workspace = true
 mtplx-qwen4.workspace = true
 mtplx-server.workspace = true
+mtplx-thermal.workspace = true
 regex.workspace = true
 reqwest.workspace = true
 serde.workspace = true
