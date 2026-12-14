@@ -1,0 +1,122 @@
+{
+ "missing": {
+  "json": {
+   "exit": 1,
+   "stdout": "{\n  \"diagnostic\": \"unrecognized_source_ref\",\n  \"estimated_peak_gib\": null,\n  \"estimated_size_bytes\": null,\n  \"forgeable\": false,\n  \"has_mtp_weights\": false,\n  \"hf_repo\": \"<PROBE>\",\n  \"message\": \"Source must be a local path, Hugging Face repo id, or Hugging Face URL.\",\n  \"source\": \"<PROBE>\",\n  \"source_format\": \"unknown\",\n  \"supported\": false,\n  \"verdict\": \"probe_failed\"\n}\n",
+   "stderr_last": ""
+  },
+  "text": {
+   "exit": 1,
+   "stdout": "Source must be a local path, Hugging Face repo id, or Hugging Face URL.\n",
+   "stderr_last": ""
+  }
+ },
+ "empty": {
+  "json": {
+   "exit": 0,
+   "stdout": "{\n  \"architecture_id\": null,\n  \"architecture_recognized\": false,\n  \"backend_status\": \"unsupported\",\n  \"diagnostic\": \"unsupported\",\n  \"estimated_peak_gib\": null,\n  \"estimated_size_bytes\": 0,\n  \"forgeable\": false,\n  \"has_mtp_weights\": false,\n  \"hf_repo\": \"<PROBE>\",\n  \"message\": \"Source is config-only \\u2014 no model weights (*.safetensors) are present, so there is nothing to forge. Download or point Forge at the full checkpoint.\",\n  \"recommended_backend\": null,\n  \"runtime_compatibility\": \"unsupported\",\n  \"source\": \"<PROBE>\",\n  \"source_format\": \"unknown\",\n  \"source_sha\": null,\n  \"support_level\": \"unsupported\",\n  \"supported\": false,\n  \"verdict\": \"no_mtp_heads\"\n}\n",
+   "stderr_last": ""
+  },
+  "text": {
+   "exit": 0,
+   "stdout": "Source is config-only \u2014 no model weights (*.safetensors) are present, so there is nothing to forge. Download or point Forge at the full checkpoint.\n",
+   "stderr_last": ""
+  }
+ },
+ "config_only": {
+  "json": {
+   "exit": 0,
+   "stdout": "{\n  \"architecture_id\": \"qwen4-next\",\n  \"architecture_recognized\": true,\n  \"backend_status\": \"needs-contract\",\n  \"diagnostic\": \"needs-contract\",\n  \"estimated_peak_gib\": 0.0,\n  \"estimated_size_bytes\": 1804,\n  \"forgeable\": false,\n  \"has_mtp_weights\": false,\n  \"hf_repo\": \"<PROBE>\",\n  \"message\": \"Source is config-only \\u2014 no model weights (*.safetensors) are present, so there is nothing to forge. Download or point Forge at the full checkpoint.\",\n  \"recommended_backend\": \"qwen4_exp\",\n  \"runtime_compatibility\": \"needs-contract\",\n  \"source\": \"<PROBE>\",\n  \"source_format\": \"bf16_native\",\n  \"source_sha\": null,\n  \"support_level\": \"experimental-native-contract-gated\",\n  \"supported\": false,\n  \"verdict\": \"no_mtp_heads\"\n}\n",
+   "stderr_last": ""
+  },
+  "text": {
+   "exit": 0,
+   "stdout": "Source is config-only \u2014 no model weights (*.safetensors) are present, so there is nothing to forge. Download or point Forge at the full checkpoint.\n",
+   "stderr_last": ""
+  }
+ },
+ "gguf": {
+  "json": {
+   "exit": 0,
+   "stdout": "{\n  \"diagnostic\": \"gguf_unsupported_v1\",\n  \"estimated_peak_gib\": null,\n  \"estimated_size_bytes\": 0,\n  \"forgeable\": false,\n  \"has_mtp_weights\": false,\n  \"hf_repo\": \"<PROBE>\",\n  \"message\": \"GGUF sources are detected but Forge V1 builds MLX/safetensors artifacts only.\",\n  \"source\": \"<PROBE>\",\n  \"source_format\": \"unknown\",\n  \"source_sha\": null,\n  \"supported\": false,\n  \"verdict\": \"unsupported_source\"\n}\n",
+   "stderr_last": ""
+  },
+  "text": {
+   "exit": 0,
+   "stdout": "GGUF sources are detected but Forge V1 builds MLX/safetensors artifacts only.\n",
+   "stderr_last": ""
+  }
+ },
+ "llama": {
+  "json": {
+   "exit": 0,
+   "stdout": "{\n  \"already_mtplx\": false,\n  \"architecture_id\": \"llama-ar\",\n  \"architecture_recognized\": true,\n  \"backend_status\": \"native-family-gated\",\n  \"diagnostic\": null,\n  \"estimated_peak_gib\": 0.0,\n  \"estimated_size_bytes\": 1881848,\n  \"forgeable\": true,\n  \"has_mtp_weights\": true,\n  \"hf_repo\": \"<PROBE>\",\n  \"message\": \"Hugging Face safetensors MTP source detected; Forge will attempt MLX conversion.\",\n  \"recommended_backend\": \"mlx_lm_ar\",\n  \"runtime_compatibility\": \"native-family-gated\",\n  \"source\": \"<PROBE>\",\n  \"source_format\": \"hf_safetensors\",\n  \"source_sha\": null,\n  \"support_level\": \"native-family-auto-smoke\",\n  \"supported\": true,\n  \"verdict\": \"forgeable\"\n}\n",
+   "stderr_last": ""
+  },
+  "text": {
+   "exit": 0,
+   "stdout": "Hugging Face safetensors MTP source detected; Forge will attempt MLX conversion.\n",
+   "stderr_last": ""
+  }
+ },
+ "autoawq": {
+  "json": {
+   "exit": 0,
+   "stdout": "{\n  \"already_mtplx\": false,\n  \"architecture_id\": \"qwen4-next\",\n  \"architecture_recognized\": true,\n  \"backend_status\": \"native-ar-only-mtp-unsupported\",\n  \"diagnostic\": null,\n  \"estimated_peak_gib\": 0.0,\n  \"estimated_size_bytes\": 1883658,\n  \"forgeable\": true,\n  \"has_mtp_weights\": true,\n  \"hf_repo\": \"<PROBE>\",\n  \"message\": \"AutoAWQ MTP source detected; Forge will convert packed INT4 weights to MLX affine.\",\n  \"recommended_backend\": \"qwen4_exp\",\n  \"runtime_compatibility\": \"native-ar-only-mtp-unsupported\",\n  \"source\": \"<PROBE>\",\n  \"source_format\": \"autoawq\",\n  \"source_sha\": null,\n  \"support_level\": \"experimental-native-contract-gated\",\n  \"supported\": true,\n  \"verdict\": \"forgeable\"\n}\n",
+   "stderr_last": ""
+  },
+  "text": {
+   "exit": 0,
+   "stdout": "AutoAWQ MTP source detected; Forge will convert packed INT4 weights to MLX affine.\n",
+   "stderr_last": ""
+  }
+ },
+ "ct_awq": {
+  "json": {
+   "exit": 0,
+   "stdout": "{\n  \"already_mtplx\": false,\n  \"architecture_id\": \"qwen4-next\",\n  \"architecture_recognized\": true,\n  \"backend_status\": \"native-ar-only-mtp-unsupported\",\n  \"diagnostic\": null,\n  \"estimated_peak_gib\": 0.0,\n  \"estimated_size_bytes\": 1883727,\n  \"forgeable\": true,\n  \"has_mtp_weights\": true,\n  \"hf_repo\": \"<PROBE>\",\n  \"message\": \"Compressed-tensors/AWQ source detected; Forge will attempt MLX conversion.\",\n  \"recommended_backend\": \"qwen4_exp\",\n  \"runtime_compatibility\": \"native-ar-only-mtp-unsupported\",\n  \"source\": \"<PROBE>\",\n  \"source_format\": \"compressed_tensors_awq\",\n  \"source_sha\": null,\n  \"support_level\": \"experimental-native-contract-gated\",\n  \"supported\": true,\n  \"verdict\": \"forgeable\"\n}\n",
+   "stderr_last": ""
+  },
+  "text": {
+   "exit": 0,
+   "stdout": "Compressed-tensors/AWQ source detected; Forge will attempt MLX conversion.\n",
+   "stderr_last": ""
+  }
+ },
+ "ct_nvfp4": {
+  "json": {
+   "exit": 0,
+   "stdout": "{\n  \"already_mtplx\": false,\n  \"architecture_id\": \"qwen4-next\",\n  \"architecture_recognized\": true,\n  \"backend_status\": \"native-ar-only-mtp-unsupported\",\n  \"diagnostic\": null,\n  \"estimated_peak_gib\": 0.0,\n  \"estimated_size_bytes\": 1883729,\n  \"forgeable\": true,\n  \"has_mtp_weights\": true,\n  \"hf_repo\": \"<PROBE>\",\n  \"message\": \"Compressed-tensors NVFP4 MTP source detected; Forge will convert FP4 weights to MLX affine and verify.\",\n  \"recommended_backend\": \"qwen4_exp\",\n  \"runtime_compatibility\": \"native-ar-only-mtp-unsupported\",\n  \"source\": \"<PROBE>\",\n  \"source_format\": \"compressed_tensors_nvfp4\",\n  \"source_sha\": null,\n  \"support_level\": \"experimental-native-contract-gated\",\n  \"supported\": true,\n  \"verdict\": \"forgeable\"\n}\n",
+   "stderr_last": ""
+  },
+  "text": {
+   "exit": 0,
+   "stdout": "Compressed-tensors NVFP4 MTP source detected; Forge will convert FP4 weights to MLX affine and verify.\n",
+   "stderr_last": ""
+  }
+ },
+ "mlx_pack": {
+  "json": {
+   "exit": 0,
+   "stdout": "{\n  \"already_mtplx\": false,\n  \"architecture_id\": \"qwen4-next\",\n  \"architecture_recognized\": true,\n  \"backend_status\": \"native-family-gated\",\n  \"diagnostic\": null,\n  \"estimated_peak_gib\": 0.0,\n  \"estimated_size_bytes\": 1225514,\n  \"forgeable\": true,\n  \"has_mtp_weights\": true,\n  \"hf_repo\": \"<PROBE>\",\n  \"message\": \"MLX affine source with MTP sidecar detected; Forge can verify and brand it.\",\n  \"recommended_backend\": \"qwen4_exp\",\n  \"runtime_compatibility\": \"native-family-gated\",\n  \"source\": \"<PROBE>\",\n  \"source_format\": \"mlx_affine_with_mtp\",\n  \"source_sha\": null,\n  \"support_level\": \"native-family-auto-smoke\",\n  \"supported\": true,\n  \"verdict\": \"forgeable\"\n}\n",
+   "stderr_last": ""
+  },
+  "text": {
+   "exit": 0,
+   "stdout": "MLX affine source with MTP sidecar detected; Forge can verify and brand it.\n",
+   "stderr_last": ""
+  }
+ },
+ "mlx_pack_no_mtp": {
+  "json": {
+   "exit": 0,
+   "stdout": "{\n  \"architecture_id\": \"qwen4-next\",\n  \"architecture_recognized\": true,\n  \"backend_status\": \"native-ar-only-mtp-unsupported\",\n  \"diagnostic\": \"native-ar-only-mtp-unsupported\",\n  \"estimated_peak_gib\": 0.0,\n  \"estimated_size_bytes\": 1024325,\n  \"forgeable\": false,\n  \"has_mtp_weights\": false,\n  \"hf_repo\": \"<PROBE>\",\n  \"message\": \"Source has no MTP head, and Forge currently builds speculative MTP artifacts only; it cannot create missing trained MTP weights. AR-only Forge conversion/quantization is not supported yet. For runtime-compatible checkpoints, use `mtplx serve --generation-mode ar` (or `--no-mtp`).\",\n  \"recommended_backend\": \"qwen4_exp\",\n  \"runtime_compatibility\": \"native-ar-only-mtp-unsupported\",\n  \"source\": \"<PROBE>\",\n  \"source_format\": \"mlx_affine\",\n  \"source_sha\": null,\n  \"support_level\": \"experimental-native-contract-gated\",\n  \"supported\": false,\n  \"verdict\": \"no_mtp_heads\"\n}\n",
+   "stderr_last": ""
+  },
+  "text": {
+   "exit": 0,
+   "stdout": "Source has no MTP head, and Forge currently builds speculative MTP artifacts only; it cannot create missing trained MTP weights. AR-only Forge conversion/quantization is not supported yet. For runtime-compatible checkpoints, use `mtplx serve --generation-mode ar` (or `--no-mtp`).\n",
+   "stderr_last": ""
+  }
+ }
+}

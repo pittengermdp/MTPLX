@@ -1,0 +1,131 @@
+[
+ {
+  "recipe": {},
+  "body_bits": null,
+  "body_group": null,
+  "mode": "hadamard"
+ },
+ {
+  "recipe": {
+   "body_bits": 8
+  },
+  "body_bits": null,
+  "body_group": null,
+  "mode": "affine"
+ },
+ {
+  "recipe": {
+   "body_bits": 4,
+   "body_group_size": 64
+  },
+  "body_bits": null,
+  "body_group": null,
+  "mode": "hadamard"
+ },
+ {
+  "recipe": {
+   "body_bits": 4,
+   "body_group_size": 128
+  },
+  "body_bits": null,
+  "body_group": null,
+  "mode": "affine"
+ },
+ {
+  "recipe": {
+   "body_bits": 3
+  },
+  "body_bits": null,
+  "body_group": null,
+  "mode": "affine"
+ },
+ {
+  "recipe": {
+   "body_mode": "auto",
+   "body_bits": 4
+  },
+  "body_bits": null,
+  "body_group": null,
+  "mode": "hadamard"
+ },
+ {
+  "recipe": {
+   "body_mode": " Affine ",
+   "body_bits": 4
+  },
+  "body_bits": null,
+  "body_group": null,
+  "mode": "affine"
+ },
+ {
+  "recipe": {
+   "body_mode": "hadamard",
+   "body_bits": 4,
+   "body_group_size": 64
+  },
+  "body_bits": null,
+  "body_group": null,
+  "mode": "hadamard"
+ },
+ {
+  "recipe": {
+   "body_mode": "hadamard",
+   "body_bits": 8
+  },
+  "body_bits": null,
+  "body_group": null,
+  "error": "qwen4_exp Hadamard rotation (lut4_lm) supports 4-bit only, got 8-bit; use body_mode 'affine' for non-4-bit builds"
+ },
+ {
+  "recipe": {
+   "body_mode": "hadamard",
+   "body_bits": 4,
+   "body_group_size": 128
+  },
+  "body_bits": null,
+  "body_group": null,
+  "error": "qwen4_exp Hadamard rotation (lut4_lm) supports group_size 32 or 64 only, got 128"
+ },
+ {
+  "recipe": {
+   "body_mode": "lut4"
+  },
+  "body_bits": null,
+  "body_group": null,
+  "error": "qwen4_exp lane supports body_mode 'hadamard' or 'affine' only, got 'lut4'"
+ },
+ {
+  "recipe": {
+   "body_mode": null,
+   "body_bits": null
+  },
+  "body_bits": null,
+  "body_group": null,
+  "mode": "hadamard"
+ },
+ {
+  "recipe": {
+   "body_bits": 4
+  },
+  "body_bits": 8,
+  "body_group": 64,
+  "mode": "affine"
+ },
+ {
+  "recipe": {
+   "body_mode": "hadamard"
+  },
+  "body_bits": 4,
+  "body_group": 64,
+  "mode": "hadamard"
+ },
+ {
+  "recipe": {
+   "body_mode": "hadamard",
+   "body_bits": 4
+  },
+  "body_bits": null,
+  "body_group": 16,
+  "error": "qwen4_exp Hadamard rotation (lut4_lm) supports group_size 32 or 64 only, got 16"
+ }
+]

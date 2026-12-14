@@ -77,11 +77,21 @@ impl Api {
 
     /// `POST path` with a JSON body.
     pub async fn post(&self, path: &str, body: &Value) -> Result<Value, String> {
+        self.post_for(path, body, Duration::from_secs(10)).await
+    }
+
+    /// `POST path` with a JSON body, waiting up to `timeout` for the answer.
+    pub async fn post_for(
+        &self,
+        path: &str,
+        body: &Value,
+        timeout: Duration,
+    ) -> Result<Value, String> {
         let response = self
             .client
             .post(self.url(path))
             .json(body)
-            .timeout(Duration::from_secs(10))
+            .timeout(timeout)
             .send()
             .await
             .map_err(|e| e.to_string())?;

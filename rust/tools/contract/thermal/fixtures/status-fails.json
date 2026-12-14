@@ -1,0 +1,215 @@
+{
+ "name": "status-fails",
+ "note": "",
+ "setup": {
+  "cli": true,
+  "files": {
+   "status.rc": "1",
+   "status.err": "error: SMC unavailable"
+  },
+  "sudo": "deny",
+  "env": {},
+  "hold_lock": false,
+  "marker": null,
+  "daemon": null
+ },
+ "calls": [
+  {
+   "fn": "detect_thermal_control",
+   "args": {},
+   "result": {
+    "available": true,
+    "selected": {
+     "kind": "thermalforge",
+     "path": "$T/home/.mtplx/bin/thermalforge",
+     "supports_max_hold": true,
+     "version": {
+      "command": [
+       "$T/home/.mtplx/bin/thermalforge",
+       "--version"
+      ],
+      "returncode": 0,
+      "stdout": "0.1.0",
+      "stderr": "",
+      "ok": true
+     }
+    },
+    "tools": [
+     {
+      "kind": "thermalforge",
+      "path": "$T/home/.mtplx/bin/thermalforge",
+      "supports_max_hold": true,
+      "version": {
+       "command": [
+        "$T/home/.mtplx/bin/thermalforge",
+        "--version"
+       ],
+       "returncode": 0,
+       "stdout": "0.1.0",
+       "stderr": "",
+       "ok": true
+      }
+     }
+    ],
+    "instructions": "Install ThermalForge and ensure the thermalforge CLI is on PATH.",
+    "clock_anchor_enabled": false,
+    "clock_anchor_policy": "explicit experimental only; never used for product claims"
+   },
+   "stub_calls": [
+    "--version"
+   ],
+   "audit_log": [],
+   "frames": [],
+   "elapsed_s": 0.02
+  },
+  {
+   "fn": "thermal_status",
+   "args": {},
+   "result": {
+    "ok": false,
+    "detection": {
+     "available": true,
+     "selected": {
+      "kind": "thermalforge",
+      "path": "$T/home/.mtplx/bin/thermalforge",
+      "supports_max_hold": true,
+      "version": {
+       "command": [
+        "$T/home/.mtplx/bin/thermalforge",
+        "--version"
+       ],
+       "returncode": 0,
+       "stdout": "0.1.0",
+       "stderr": "",
+       "ok": true
+      }
+     },
+     "tools": [
+      {
+       "kind": "thermalforge",
+       "path": "$T/home/.mtplx/bin/thermalforge",
+       "supports_max_hold": true,
+       "version": {
+        "command": [
+         "$T/home/.mtplx/bin/thermalforge",
+         "--version"
+        ],
+        "returncode": 0,
+        "stdout": "0.1.0",
+        "stderr": "",
+        "ok": true
+       }
+      }
+     ],
+     "instructions": "Install ThermalForge and ensure the thermalforge CLI is on PATH.",
+     "clock_anchor_enabled": false,
+     "clock_anchor_policy": "explicit experimental only; never used for product claims"
+    },
+    "status": null,
+    "attempts": [
+     {
+      "command": [
+       "$T/home/.mtplx/bin/thermalforge",
+       "status"
+      ],
+      "returncode": 1,
+      "stdout": "",
+      "stderr": "error: SMC unavailable",
+      "ok": false
+     }
+    ]
+   },
+   "stub_calls": [
+    "status"
+   ],
+   "audit_log": [],
+   "frames": [],
+   "elapsed_s": 0.02
+  },
+  {
+   "fn": "fan_summary",
+   "args": {},
+   "result": {
+    "ok": false,
+    "min_rpm": null,
+    "max_rpm": null,
+    "fans": [],
+    "raw": {
+     "ok": false,
+     "detection": {
+      "available": true,
+      "selected": {
+       "kind": "thermalforge",
+       "path": "$T/home/.mtplx/bin/thermalforge",
+       "supports_max_hold": true,
+       "version": {
+        "command": [
+         "$T/home/.mtplx/bin/thermalforge",
+         "--version"
+        ],
+        "returncode": 0,
+        "stdout": "0.1.0",
+        "stderr": "",
+        "ok": true
+       }
+      },
+      "tools": [
+       {
+        "kind": "thermalforge",
+        "path": "$T/home/.mtplx/bin/thermalforge",
+        "supports_max_hold": true,
+        "version": {
+         "command": [
+          "$T/home/.mtplx/bin/thermalforge",
+          "--version"
+         ],
+         "returncode": 0,
+         "stdout": "0.1.0",
+         "stderr": "",
+         "ok": true
+        }
+       }
+      ],
+      "instructions": "Install ThermalForge and ensure the thermalforge CLI is on PATH.",
+      "clock_anchor_enabled": false,
+      "clock_anchor_policy": "explicit experimental only; never used for product claims"
+     },
+     "status": null,
+     "attempts": [
+      {
+       "command": [
+        "$T/home/.mtplx/bin/thermalforge",
+        "status"
+       ],
+       "returncode": 1,
+       "stdout": "",
+       "stderr": "error: SMC unavailable",
+       "ok": false
+      }
+     ]
+    }
+   },
+   "stub_calls": [
+    "status"
+   ],
+   "audit_log": [],
+   "frames": [],
+   "elapsed_s": 0.02
+  },
+  {
+   "fn": "soc_temperature_c",
+   "args": {},
+   "result": {
+    "ok": false,
+    "celsius": null,
+    "sensor": null
+   },
+   "stub_calls": [
+    "status"
+   ],
+   "audit_log": [],
+   "frames": [],
+   "elapsed_s": 0.02
+  }
+ ]
+}

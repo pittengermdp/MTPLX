@@ -25,6 +25,8 @@ does and compare the Rust port with it.
 | `compare_kl.py` | KL divergence (a lower bound over the shared top five plus the rest) and top-1 agreement between two traced Rust runs of the same cases, over the steps where both still share their context: the gate of a lane that changes rounding. |
 | `lut4_mm_ref.py` | Runs Python's float32 `lut4_lm` reference (`_lut4_indexed_mm_ref`) on seeded inputs and writes `lut4-mm-ref.json`: input digests and every output's bf16 bits, for `cargo test -p mtplx-mlx lut4`. Loads no model and reads no pack. |
 | `lut4-mm-ref.json` | What `lut4_mm_ref.py` recorded. |
+| `lut4_kernel_ref.py` | Runs Python's `lut4_lm` kernels (the FWHT32 and NAX tile kernels of `prefill_moe_tiles`, through `Lut4SwitchLinear`) on seeded inputs and writes `lut4-kernel-ref.json`: input digests, the tile plan, the SHA-256 of the Metal text and of every case's output bits, for `cargo test -p mtplx-mlx lut4`. Needs a GPU with tensor units. Loads no model and reads no pack. |
+| `lut4-kernel-ref.json` | What `lut4_kernel_ref.py` recorded. |
 
 The Rust side is `mtplx-rs parity` (run the cases, write results) and
 `mtplx-rs compare` (report identical tokens, the first divergence and its logit
@@ -456,6 +458,44 @@ PYTHONPATH=$PWD "$PY" rust/tools/parity/lut4_mm_ref.py   # rewrites lut4-mm-ref.
 
 `--nocapture` prints, per case, how many outputs are Python's bits and the worst
 distance.
+
+## The LUT4 experts' kernels (Optimized-Speed pack)
+
+On a GPU with tensor units (M5), `Lut4Switch::forward` runs Python's stock arm
+of `Lut4SwitchLinear`: the FWHT32 kernel rotates the rows, then the NAX tile
+kernel of `prefill_moe_tiles` multiplies them by the routed experts' codes
+(`mtplx_mlx::lut4::kernels`). The Metal text is Python's byte for byte: both
+kernel bodies, `_LUT4_HEADER`, and MLX's headers as `_mlx_headers` assembles
+them (seven more of them are vendored for this). Unaligned projections, and
+work off the GPU, take the float32 reference, as in Python. On a GPU without
+tensor units the forward refuses: Python's simdgroup kernel is not ported.
+This is Python's arm under `stock.env` (`MTPLX_FUSED_GATE_UP=0`,
+`MTPLX_PREFILL_MOE_FUSED_OUT_H32=0`). For a `lut4_lm` pack, production instead
+fuses gate and up into one paired launch and the down rotation into the launch
+before it. Those lanes are not ported.
+`lut4-kernel-ref.json` records the outputs of Python's kernels on 20 seeded
+cases. Fourteen use 64 experts at narrowed widths: gate and up width and down's,
+one token, MTP3, block-8, 3,064 and 3,072 pairs (either side of where `plan`
+widens the tiles), unsorted and sorted, no signs, no rotation, groups of 64, and
+f16 rows. Six use the pack's shapes: 256 experts, 2,048 to 512 and 512 to
+2,048, from one token to 16,384 pairs. The test requires Python's bits at every
+output. The Metal text is vendored, so another MLX release changes none of it.
+A failure on another release means re-recording on that release; the test fails
+rather than skips. Re-record on an M5 (no model, no lock; not during another
+holder's timing run), then run the tests:
+
+```bash
+PY="$HOME/Library/Application Support/MTPLX/runtime-venv/bin/python"
+PYTHONPATH=$PWD "$PY" rust/tools/parity/lut4_kernel_ref.py   # rewrites lut4-kernel-ref.json
+(cd rust && cargo test -p mtplx-mlx lut4 -- --nocapture)
+```
+
+The other kernel tests need no recording. The FWHT32 kernel gives the float32
+rotation rounded once. A pair's bits do not depend on its call (alone or among
+3,072 pairs, under either tile plan, sorted or not). Each output is the kernel's
+bf16 operands' products, summed in float64 and rounded once, within float32
+accumulation's error. The outputs also meet Python's first-use canary against
+the float32 reference.
 
 ## `quantized_matmul` padded to 16 rows (phase 5 item 11)
 

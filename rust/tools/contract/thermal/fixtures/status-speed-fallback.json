@@ -1,0 +1,136 @@
+{
+ "name": "status-speed-fallback",
+ "note": "",
+ "setup": {
+  "cli": true,
+  "files": {
+   "status.json": {
+    "fans": [
+     {
+      "speed": 1800
+     },
+     {
+      "target_rpm": 2500,
+      "max_rpm": "5000"
+     },
+     "junk"
+    ]
+   }
+  },
+  "sudo": "deny",
+  "env": {},
+  "hold_lock": false,
+  "marker": null,
+  "daemon": null
+ },
+ "calls": [
+  {
+   "fn": "fan_summary",
+   "args": {},
+   "result": {
+    "ok": true,
+    "min_rpm": 1800,
+    "max_rpm": 2500,
+    "actual_min_rpm": null,
+    "actual_max_rpm": null,
+    "target_min_rpm": 2500,
+    "target_max_rpm": 2500,
+    "capacity_min_rpm": 5000,
+    "capacity_max_rpm": 5000,
+    "fans": [
+     {
+      "rpm": 1800,
+      "target_rpm": null,
+      "actual_rpm": null,
+      "max_capacity_rpm": null,
+      "mode": null,
+      "raw": {
+       "speed": 1800
+      }
+     },
+     {
+      "rpm": 2500,
+      "target_rpm": 2500,
+      "actual_rpm": null,
+      "max_capacity_rpm": 5000,
+      "mode": null,
+      "raw": {
+       "target_rpm": 2500,
+       "max_rpm": "5000"
+      }
+     }
+    ],
+    "raw": {
+     "ok": true,
+     "detection": {
+      "available": true,
+      "selected": {
+       "kind": "thermalforge",
+       "path": "$T/home/.mtplx/bin/thermalforge",
+       "supports_max_hold": true,
+       "version": {
+        "command": [
+         "$T/home/.mtplx/bin/thermalforge",
+         "--version"
+        ],
+        "returncode": 0,
+        "stdout": "0.1.0",
+        "stderr": "",
+        "ok": true
+       }
+      },
+      "tools": [
+       {
+        "kind": "thermalforge",
+        "path": "$T/home/.mtplx/bin/thermalforge",
+        "supports_max_hold": true,
+        "version": {
+         "command": [
+          "$T/home/.mtplx/bin/thermalforge",
+          "--version"
+         ],
+         "returncode": 0,
+         "stdout": "0.1.0",
+         "stderr": "",
+         "ok": true
+        }
+       }
+      ],
+      "instructions": "Install ThermalForge and ensure the thermalforge CLI is on PATH.",
+      "clock_anchor_enabled": false,
+      "clock_anchor_policy": "explicit experimental only; never used for product claims"
+     },
+     "status": {
+      "command": [
+       "$T/home/.mtplx/bin/thermalforge",
+       "status"
+      ],
+      "returncode": 0,
+      "stdout": "{\"fans\": [{\"speed\": 1800}, {\"target_rpm\": 2500, \"max_rpm\": \"5000\"}, \"junk\"]}",
+      "stderr": "",
+      "ok": true
+     },
+     "attempts": [
+      {
+       "command": [
+        "$T/home/.mtplx/bin/thermalforge",
+        "status"
+       ],
+       "returncode": 0,
+       "stdout": "{\"fans\": [{\"speed\": 1800}, {\"target_rpm\": 2500, \"max_rpm\": \"5000\"}, \"junk\"]}",
+       "stderr": "",
+       "ok": true
+      }
+     ]
+    }
+   },
+   "stub_calls": [
+    "--version",
+    "status"
+   ],
+   "audit_log": [],
+   "frames": [],
+   "elapsed_s": 0.04
+  }
+ ]
+}

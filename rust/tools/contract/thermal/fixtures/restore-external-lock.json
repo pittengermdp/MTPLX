@@ -1,0 +1,142 @@
+{
+ "name": "restore-external-lock",
+ "note": "",
+ "setup": {
+  "cli": true,
+  "files": {
+   "status.json": {
+    "fans": [
+     {
+      "actual_rpm": 5200,
+      "index": 0,
+      "max_rpm": 5349,
+      "min_rpm": 1350,
+      "mode": "manual",
+      "target_rpm": 5349
+     },
+     {
+      "actual_rpm": 5150,
+      "index": 1,
+      "max_rpm": 5349,
+      "min_rpm": 1350,
+      "mode": "manual",
+      "target_rpm": 5349
+     }
+    ],
+    "temperatures": {
+     "TCMb": 71,
+     "TCMz": 74.5,
+     "Tp01": 80,
+     "TG0p": 66
+    }
+   },
+   "after-auto.json": {
+    "fans": [
+     {
+      "actual_rpm": 2315,
+      "index": 0,
+      "max_rpm": 5349,
+      "min_rpm": 1350,
+      "mode": "auto",
+      "target_rpm": 2317
+     },
+     {
+      "actual_rpm": 2290,
+      "index": 1,
+      "max_rpm": 5349,
+      "min_rpm": 1350,
+      "mode": "auto",
+      "target_rpm": 2317
+     }
+    ],
+    "temperatures": {
+     "TCMb": 71,
+     "TCMz": 74.5,
+     "Tp01": 80,
+     "TG0p": 66
+    }
+   }
+  },
+  "sudo": "deny",
+  "env": {},
+  "hold_lock": true,
+  "marker": null,
+  "daemon": null
+ },
+ "calls": [
+  {
+   "fn": "has_external_fan_lock",
+   "args": {},
+   "result": true,
+   "stub_calls": [],
+   "audit_log": [],
+   "frames": [],
+   "elapsed_s": 0.0
+  },
+  {
+   "fn": "restore_thermal_profile_verified",
+   "args": {
+    "settle_timeout_s": 0.3,
+    "poll_interval_s": 0.1
+   },
+   "result": {
+    "ok": true,
+    "preserved": true,
+    "external_fan_lock": true,
+    "profile": "performance",
+    "set_result": null,
+    "after": null,
+    "message": "external thermalforge-max.lock held; fans kept at max"
+   },
+   "stub_calls": [],
+   "audit_log": [],
+   "frames": [],
+   "elapsed_s": 0.0
+  },
+  {
+   "fn": "set_thermal_profile",
+   "args": {
+    "profile": "silent"
+   },
+   "result": {
+    "ok": true,
+    "preserved": true,
+    "external_fan_lock": true,
+    "profile": "performance",
+    "dry_run": false,
+    "detection": null,
+    "attempts": [],
+    "message": "external thermalforge-max.lock held; fans kept at max"
+   },
+   "stub_calls": [],
+   "audit_log": [],
+   "frames": [],
+   "elapsed_s": 0.0
+  },
+  {
+   "fn": "set_fan_rpm",
+   "args": {
+    "rpm": 3000,
+    "verify_timeout_s": 0.3,
+    "verify_poll_interval_s": 0.1
+   },
+   "result": {
+    "ok": true,
+    "preserved": true,
+    "external_fan_lock": true,
+    "rpm": 3000,
+    "dry_run": false,
+    "hw_mutated": false,
+    "restore": null,
+    "restore_verified": true,
+    "detection": null,
+    "attempts": [],
+    "message": "external thermalforge-max.lock held; fans kept at max"
+   },
+   "stub_calls": [],
+   "audit_log": [],
+   "frames": [],
+   "elapsed_s": 0.0
+  }
+ ]
+}

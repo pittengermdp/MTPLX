@@ -3266,11 +3266,13 @@ dependencies = [
  "mtplx-api",
  "mtplx-bench",
  "mtplx-engine",
+ "mtplx-forge",
  "mtplx-mlx",
  "mtplx-models",
  "mtplx-pack",
  "mtplx-qwen4",
  "mtplx-server",
+ "mtplx-thermal",
  "reqwest",
  "serde",
  "serde_json",
@@ -3292,6 +3294,17 @@ dependencies = [
  "thiserror 2.0.21",
  "tokenizers",
  "tracing",
+]
+
+[[package]]
+name = "mtplx-forge"
+version = "0.1.0"
+dependencies = [
+ "memmap2",
+ "mlx-rs",
+ "mlx-sys",
+ "serde_json",
+ "sha2",
 ]
 
 [[package]]
@@ -3361,16 +3374,28 @@ dependencies = [
  "mtplx-api",
  "mtplx-engine",
  "mtplx-pack",
+ "mtplx-thermal",
  "reqwest",
  "serde",
  "serde_json",
  "sha2",
  "subtle",
+ "tempfile",
  "thiserror 2.0.21",
  "tokenizers",
  "tokio",
  "tokio-stream",
  "tracing",
+]
+
+[[package]]
+name = "mtplx-thermal"
+version = "0.1.0"
+dependencies = [
+ "regex",
+ "rustix",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]
