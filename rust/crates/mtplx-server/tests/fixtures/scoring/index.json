@@ -1,0 +1,17 @@
+{
+ "recorded_at": "2026-12-14T03:32:20+00:00",
+ "python_commit": "722a0ed217f21af2f4c02ed916a3fd9708856214",
+ "python_package": "mtplx 3.0.0 (installed)",
+ "pack": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+ "cases": [
+  "score-one-token",
+  "score-k0",
+  "score-k3",
+  "score-k5-text",
+  "score-multibyte",
+  "score-collide",
+  "score-ties",
+  "score-k129",
+  "score-too-long"
+ ]
+}

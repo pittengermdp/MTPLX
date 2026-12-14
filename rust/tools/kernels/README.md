@@ -1,7 +1,7 @@
 # Kernel fixtures
 
 Recorded inputs and outputs of Python's native primitives, for the Rust kernels' bit-identity
-tests. The tensors live outside the repository (566 MB for the QSA cases). The manifest beside each
+tests. The tensors live outside the repository (1.1 GB for the QSA cases). The manifest beside each
 script is checked in. It holds every tensor's SHA-256, the MLX version, the device and Python's
 timing. A test checks each fixture against the manifest before it compares anything.
 
@@ -42,3 +42,7 @@ cargo test --release -p mtplx-qwen4 qsa_sparse -- --ignored --nocapture
 The first is the bit-identity test. It skips, and says so, when the fixtures are absent. The
 second times the Rust kernel at each case beside the manifest's Python median. Run it on a quiet
 GPU, interleaved with `--time` re-recordings.
+
+Set `MTPLX_KERNEL_FIXTURES_REQUIRED=1` (or `true`, `yes`, `on`) where a pass must mean the kernel
+was compared, such as a gate run before a push. Then a missing or partial fixture set fails both
+tests, naming the missing cases, instead of skipping them. Unset, the default, they skip as above.

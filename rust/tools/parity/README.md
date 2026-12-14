@@ -23,6 +23,10 @@ does and compare the Rust port with it.
 | `gdn_recurrence_ref.py` | Records Python's GDN recurrence lanes (chunked-WY on NAX and `wide`) on seeded inputs: kernel source digests and input, gate and output digests, written to `gdn-recurrence-ref.json` for `cargo test -p mtplx-qwen4 recurrence`. Needs an M5; loads no model. |
 | `gdn-recurrence.env` | Sourced after `stock.env`: turns on the GDN recurrence lanes on both sides (Python's production lanes and the port's). |
 | `compare_kl.py` | KL divergence (a lower bound over the shared top five plus the rest) and top-1 agreement between two traced Rust runs of the same cases, over the steps where both still share their context: the gate of a lane that changes rounding. |
+| `lut4_mm_ref.py` | Runs Python's float32 `lut4_lm` reference (`_lut4_indexed_mm_ref`) on seeded inputs and writes `lut4-mm-ref.json`: input digests and every output's bf16 bits, for `cargo test -p mtplx-mlx lut4`. Loads no model and reads no pack. |
+| `lut4-mm-ref.json` | What `lut4_mm_ref.py` recorded. |
+| `lut4_kernel_ref.py` | Runs Python's `lut4_lm` kernels (the FWHT32 and NAX tile kernels of `prefill_moe_tiles`, through `Lut4SwitchLinear`) on seeded inputs and writes `lut4-kernel-ref.json`: input digests, the tile plan, the SHA-256 of the Metal text and of every case's output bits, for `cargo test -p mtplx-mlx lut4`. Needs a GPU with tensor units. Loads no model and reads no pack. |
+| `lut4-kernel-ref.json` | What `lut4_kernel_ref.py` recorded. |
 
 The Rust side is `mtplx-rs parity` (run the cases, write results) and
 `mtplx-rs compare` (report identical tokens, the first divergence and its logit
@@ -116,7 +120,10 @@ computes each row alone. `MTPLX_ROW_STABLE_QMV=0`, `MTPLX_ROW_STABLE_QPRODUCT=0`
 `MTPLX_ROW_STABLE_DENSE_GEMV=0` and `MTPLX_ROW_STABLE_ATTENTION_GROUPS=0` turn
 one piece back to one call per row (`QPRODUCT=0` keeps `qmv`);
 `MTPLX_ROW_STABLE_GREEDY_VERIFY=0` turns the whole mode off, as it turns off
-Python's row-stable quantized projections. The Rust runs
+Python's row-stable quantized projections. `MTPLX_QWEN4_GQA_VERIFY_SDPA=1` (phase 5 item 8, off
+by default) serves the attention groups in one or two launches that read each
+key and value block once per KV group, still with MLX's one-row arithmetic and
+proven bit-identical to the one-row calls per shape at first use. The Rust runs
 read the stock arm's AR file for prompts and stop ids, so `compare` against it
 shows where a run leaves the one-token output, and against the Python
 speculative file it also reports acceptance and tokens per second side by side.
@@ -303,6 +310,33 @@ PYTHONPATH=$PWD "$PY" rust/tools/parity/qsa_lanes_ref.py   # rewrites qsa-lanes-
 (cd rust && cargo test -p mtplx-qwen4 qsa_lanes)
 ```
 
+#### Block selection, block for block
+
+Both sides can write the blocks each sparse prefill chunk selected, one file per attention layer,
+in the same form. `MTPLX_QWEN4_QSA_SELECTION_DUMP=<dir>` arms the port
+(`crates/mtplx-qwen4/src/qsa_dump.rs`). `selection_dump_ref.py` arms Python: it runs
+`reference.py` through the hook behind `MTPLX_QWEN4_PREFILL_SELECT_STATS`, which sees every
+selection before a tier consumes it.
+
+Python selects blocks only where its sparse lane is on. Without tensor units that means
+`MTPLX_QSA_PREFILL=1`, which `stock.env` turns off. The port writes whatever a forward attends
+over: a tier's blocks, or the eager selection behind the oracle's mask. Give each run its own
+directory, run one case per run, and use the same settings on both sides:
+
+```bash
+set -a; . rust/tools/parity/stock.env; set +a
+MTPLX_QSA_PREFILL=1 MTPLX_QWEN4_QSA_SELECTION_DUMP=$O/sel-py PYTHONPATH=$PWD \
+  "$PY" rust/tools/parity/selection_dump_ref.py --pack "$P" --cases "$O/case.json" --out "$O/py.json"
+MTPLX_QWEN4_QSA_SPARSE_GQA=1 MTPLX_QWEN4_QSA_SELECTION_DUMP=$O/sel-rs \
+  "$B" parity --pack "$P" --reference "$O/py.json" --out "$O/rs.json"
+"$PY" rust/tools/parity/compare_selection.py "$O/sel-py" "$O/sel-rs" --json "$O/selection.json"
+```
+
+`compare_selection.py` prints, per chunk, the share of rows whose selected blocks are the same
+set and the rows' mean and lowest overlap. It also lists any call only one side made, which means
+the two sides' sparse-lane gates disagreed there. Each call brings the selection to the host
+mid-forward, so a dump run is not a speed measurement.
+
 ## GDN recurrence lanes (phase 5 items 1 and 2)
 
 Python's production runs two recurrence kernels on a prefill chunk with no
@@ -397,6 +431,92 @@ the switch on, compared against the stock references.
 MTPLX_QWEN4_CAUSAL_SDPA=1 "$B" parity --pack "$P" --reference "$O/py-stock.json" \
     --out "$O/rs-causal.json" --max-tokens 128
 "$B" compare --reference "$O/py-stock.json" --candidate "$O/rs-causal.json"
+```
+
+## The LUT4 experts' float32 reference (Optimized-Speed pack)
+
+The Optimized-Speed pack's routed experts are `lut4_lm`: 4-bit Lloyd-Max codes
+over inputs rotated by a 32-wide Hadamard transform. `mtplx_mlx::lut4` holds
+the port's float32 reference of one such projection over routed pairs
+(`Lut4Switch::reference`), op for op as Python's `_lut4_indexed_mm_ref`: the
+oracle the port's LUT4 kernels are checked against. Python's outputs on seeded
+inputs are recorded in `lut4-mm-ref.json`. The test requires Python's bits at
+every output while both sides run the MLX release the file records (0.32.2), and
+allows one bf16 step on another release; failing there means re-recording on
+that release. On an M5 both references' matmuls of two or more rows run at the
+GPU's reduced float32 precision (up to 3e-4 of the sum of the terms'
+magnitudes, against 1e-7 on the CPU), so neither is float32 throughout there;
+the port's is on the CPU (`mlx_rs::with_device`).
+Re-record them (no model, no lock; not during another holder's timing
+run), then run the test:
+
+```bash
+PY="$HOME/Library/Application Support/MTPLX/runtime-venv/bin/python"
+PYTHONPATH=$PWD "$PY" rust/tools/parity/lut4_mm_ref.py   # rewrites lut4-mm-ref.json
+(cd rust && cargo test -p mtplx-mlx lut4 -- --nocapture)
+```
+
+`--nocapture` prints, per case, how many outputs are Python's bits and the worst
+distance.
+
+## The LUT4 experts' kernels (Optimized-Speed pack)
+
+On a GPU with tensor units (M5), `Lut4Switch::forward` runs Python's stock arm
+of `Lut4SwitchLinear`: the FWHT32 kernel rotates the rows, then the NAX tile
+kernel of `prefill_moe_tiles` multiplies them by the routed experts' codes
+(`mtplx_mlx::lut4::kernels`). The Metal text is Python's byte for byte: both
+kernel bodies, `_LUT4_HEADER`, and MLX's headers as `_mlx_headers` assembles
+them (seven more of them are vendored for this). Unaligned projections, and
+work off the GPU, take the float32 reference, as in Python. On a GPU without
+tensor units the forward refuses: Python's simdgroup kernel is not ported.
+This is Python's arm under `stock.env` (`MTPLX_FUSED_GATE_UP=0`,
+`MTPLX_PREFILL_MOE_FUSED_OUT_H32=0`). For a `lut4_lm` pack, production instead
+fuses gate and up into one paired launch and the down rotation into the launch
+before it. Those lanes are not ported.
+`lut4-kernel-ref.json` records the outputs of Python's kernels on 20 seeded
+cases. Fourteen use 64 experts at narrowed widths: gate and up width and down's,
+one token, MTP3, block-8, 3,064 and 3,072 pairs (either side of where `plan`
+widens the tiles), unsorted and sorted, no signs, no rotation, groups of 64, and
+f16 rows. Six use the pack's shapes: 256 experts, 2,048 to 512 and 512 to
+2,048, from one token to 16,384 pairs. The test requires Python's bits at every
+output. The Metal text is vendored, so another MLX release changes none of it.
+A failure on another release means re-recording on that release; the test fails
+rather than skips. Re-record on an M5 (no model, no lock; not during another
+holder's timing run), then run the tests:
+
+```bash
+PY="$HOME/Library/Application Support/MTPLX/runtime-venv/bin/python"
+PYTHONPATH=$PWD "$PY" rust/tools/parity/lut4_kernel_ref.py   # rewrites lut4-kernel-ref.json
+(cd rust && cargo test -p mtplx-mlx lut4 -- --nocapture)
+```
+
+The other kernel tests need no recording. The FWHT32 kernel gives the float32
+rotation rounded once. A pair's bits do not depend on its call (alone or among
+3,072 pairs, under either tile plan, sorted or not). Each output is the kernel's
+bf16 operands' products, summed in float64 and rounded once, within float32
+accumulation's error. The outputs also meet Python's first-use canary against
+the float32 reference.
+
+## `quantized_matmul` padded to 16 rows (phase 5 item 11)
+
+`MTPLX_QMM_PAD16=1` pads a stock `quantized_matmul` of 6 to 12 rows with zero
+rows to 16 where MLX would run `qmv_wide` and 16 rows reach its `qmm`
+(`mtplx_mlx::qmm_pad`): on a tensor-unit GPU, projections whose K or N is past
+4,096. `stock.env` sets it to `0`. Python never pads. The lane never reaches a
+row-stable forward, so greedy verify keeps its one-row bits; with the default
+settings it serves the block drafter's head, MLP and tap projection, and
+prefill forwards of 6 to 12 rows. None of the parity cases has such a prefill
+forward, so parity with the switch on must give the stock references' tokens in
+every mode. Block-8's acceptance can move, because the drafts change. The class C
+gate is the natural-text KL check of "The KL gate past the first chunk" in the
+port plan, on prefixes whose last chunk has 6 to 12 rows. Measured on M5 it slows
+block-8 decoding and stays off by default; the port plan's item 11 has the
+results.
+
+```bash
+MTPLX_QMM_PAD16=1 "$B" parity --pack "$P" --reference "$O/py-stock.json" \
+    --out "$O/rs-pad16-block8.json" --max-tokens 128 --block-width 8
+"$B" compare --reference "$O/py-stock.json" --candidate "$O/rs-pad16-block8.json"
 ```
 
 ## Finding where two runs part

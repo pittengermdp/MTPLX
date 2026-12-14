@@ -1,7 +1,7 @@
 {
   "mlx": "0.32.2",
   "extension": {
-    "module": "/private/tmp/claude-501/s/405343648211/scratchpad/qsa-ext/out/mtplx_qsa_kernels",
+    "module": "/private/tmp/claude-501/s/069949867445/scratchpad/qsa-ext/pkg/mtplx_qsa_kernels",
     "built_against_mlx": "0.32.2"
   },
   "device": "Apple M5 Max",
@@ -210,6 +210,98 @@
         "median_ms": 1.1845829722005874,
         "p10_ms": 1.1501249973662198,
         "p90_ms": 1.2019169516861439,
+        "reps": 30
+      }
+    },
+    "bf16_s2049_t34817_merged": {
+      "dtype": "bfloat16",
+      "query_heads": 16,
+      "rows": 2049,
+      "start": 32768,
+      "total": 34817,
+      "capacity": 35328,
+      "seed": 10,
+      "sha256": {
+        "q_bshd": "defea8b4fdf5241f373828d3c78b892d4360205b41d04b839aa8f763a3ff5c0e",
+        "k_buf": "4b847d7dfd3fe85ad0cb448760e99232b02e23df9785e1ce73fbe9ee86535430",
+        "v_buf": "a472b7087f7d7a4add88b17cc1be1a1de2ada6d7bd4968d97c0d9a0cf6e3b270",
+        "top": "386be93477284ec94fc632931fab6625b336c6aaf7e2ef44bfaf5e11ed231d35",
+        "selected": "f985dee70bf6e45a4ab75907f9a8bb3245c3d23324cea45f742b70e26093cbd9",
+        "out": "7112c2148cbac374dddb6cbd4532f34bf4e30ccffb7141fdc2e4789df571daf7"
+      },
+      "python_timing": {
+        "median_ms": 14.713874988956377,
+        "p10_ms": 14.683625020552427,
+        "p90_ms": 15.100749966222793,
+        "reps": 30
+      }
+    },
+    "fp16_s2049_t34817_merged": {
+      "dtype": "float16",
+      "query_heads": 16,
+      "rows": 2049,
+      "start": 32768,
+      "total": 34817,
+      "capacity": 35328,
+      "seed": 11,
+      "sha256": {
+        "q_bshd": "35cff9fbd5437e09e1e06d5eae23b99aa74ba46e45a4f5e77fe1132b5a7917d2",
+        "k_buf": "1153c63fa56568943e4dee82a4460c61af97290e179ae4fee96a9326beff54bb",
+        "v_buf": "449f1dbbdecff153fb15f3f4e826dad60da210b78f28df4bd4a7426e32a80f3e",
+        "top": "bc9848bd03d38e1006b0e8c7618a718a64deac2eaefb3a3f92a37dfafa48ab7f",
+        "selected": "f1e9f7e931ea866d24f6d70830f2986e50e803ea9f89b34fba1055ab55b777f1",
+        "out": "d1f39590644d0dbf388a460635e385ab11b35a4ac10af886f131fd321fa9b2cb"
+      },
+      "python_timing": {
+        "median_ms": 14.768208493478596,
+        "p10_ms": 14.69358301255852,
+        "p90_ms": 15.455540968105197,
+        "reps": 30
+      }
+    },
+    "bf16_s2560_t68096_merged": {
+      "dtype": "bfloat16",
+      "query_heads": 16,
+      "rows": 2560,
+      "start": 65536,
+      "total": 68096,
+      "capacity": 68352,
+      "seed": 12,
+      "sha256": {
+        "q_bshd": "0dbf0bf4586a771449015fed2658f20988a42473e60824e46f11e2e8c93826a4",
+        "k_buf": "58ead58686f9f3db37069468f5f4eec81d52fc0d042737011b58f7d70969b360",
+        "v_buf": "59f11b997642167b5b0769feed304fe060a95d6fe30cec176576ef973b79983b",
+        "top": "db6d5a8594f35ab6982018fd19fb56e3407cbb02b797b9ac8288733050430d81",
+        "selected": "f8d0fb9c7896aba50f4d1bbdef3786f8e96c419078cc4f8b811a530dfedc2ee6",
+        "out": "06d9f3f8d28f377964c5ba997bc2c166e8e16530e685fafa7a155e76d521aa68"
+      },
+      "python_timing": {
+        "median_ms": 19.73793751676567,
+        "p10_ms": 19.62637499673292,
+        "p90_ms": 20.437082974240184,
+        "reps": 30
+      }
+    },
+    "fp16_s2560_t68096_merged": {
+      "dtype": "float16",
+      "query_heads": 16,
+      "rows": 2560,
+      "start": 65536,
+      "total": 68096,
+      "capacity": 68352,
+      "seed": 13,
+      "sha256": {
+        "q_bshd": "367222792cf594a5c2a13418fc7f88e35f024e370b2ca7bef519845d47de7214",
+        "k_buf": "0034773323a223617e29c4ecd4485a24f7295ea3d2480caa09a601df2ea171fb",
+        "v_buf": "4040ea2e684b8c853b237796b8f5a5ea0de5b6ed863998c3a16727060638b56b",
+        "top": "02840e676c6e686518b6471fdb06f922d138d776afdfb9b13db4574d3792f12a",
+        "selected": "c02eafea9b73cc826abaf1db5b233a5d975cb0914816592c742e16e439d425f0",
+        "out": "87de9e2523a8ae954e9e55c3b2c84837e0a147f5055d80d8958a91c74625c050"
+      },
+      "python_timing": {
+        "median_ms": 19.71758299623616,
+        "p10_ms": 19.602834014222026,
+        "p90_ms": 20.585833000950515,
         "reps": 30
       }
     }

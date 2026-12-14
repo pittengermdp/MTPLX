@@ -14,7 +14,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use mtplx_engine::{
     BankAnswer, BankCommand, BankEntryReport, BankLimits, BankReport, BankStats, EngineHandle,
     EngineStatus, Event, FinishReason, FirstLogprobs, Generation, LastLookup, MlxCacheCleanup,
-    Request, SessionOutcome,
+    PromptScores, Request, SessionOutcome, Steer,
 };
 use serde_json::json;
 use tokenizers::Tokenizer;
@@ -81,6 +81,9 @@ pub struct Script {
     /// What the session bank did, reported to a request that names a
     /// session.
     pub session: Option<SessionOutcome>,
+    /// The prompt's scores, reported to a scoring request
+    /// ([`Request::score_top_k`]) in place of tokens.
+    pub prompt_scores: Option<PromptScores>,
 }
 
 impl Script {
@@ -95,6 +98,7 @@ impl Script {
             decode_seconds: 0.2,
             first_logprobs: None,
             session: None,
+            prompt_scores: None,
         }
     }
 }
@@ -253,6 +257,18 @@ pub struct FakeBackend {
     fallback: Mutex<Option<Script>>,
     prompts: Mutex<Vec<Vec<i64>>>,
     bank: Option<Arc<Mutex<FakeBank>>>,
+    steered: Arc<Mutex<Vec<Steered>>>,
+}
+
+/// One position a request's policy overlaid, as the fake played it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Steered {
+    /// The completion position (tokens generated before it).
+    pub position: usize,
+    /// The overlay's entries.
+    pub overlay: Vec<(i64, f32)>,
+    /// The id the fake emitted there.
+    pub emitted: i64,
 }
 
 impl FakeBackend {
@@ -276,6 +292,7 @@ impl FakeBackend {
             fallback: Mutex::new(None),
             prompts: Mutex::new(Vec::new()),
             bank: None,
+            steered: Arc::default(),
         }
     }
 
@@ -306,6 +323,12 @@ impl FakeBackend {
     pub fn prompts(&self) -> Vec<Vec<i64>> {
         lock(&self.prompts).clone()
     }
+
+    /// The positions requests' policies overlaid so far, in order.
+    #[must_use]
+    pub fn steered(&self) -> Vec<Steered> {
+        lock(&self.steered).clone()
+    }
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -320,7 +343,8 @@ impl Backend for FakeBackend {
             .cloned()
             .or_else(|| lock(&self.fallback).clone());
         let bank = self.bank.clone();
-        std::thread::spawn(move || play(request, script, bank));
+        let steered = Arc::clone(&self.steered);
+        std::thread::spawn(move || play(request, script, bank, &steered));
         Ok(())
     }
 
@@ -349,7 +373,17 @@ impl Backend for FakeBackend {
 /// token, then `Done`; a cancelled request or a sink that went away ends it.
 /// A request that names a session commits its turn to `bank` when the
 /// script's outcome and the finish reason say it does.
-fn play(mut request: Request, script: Option<Script>, bank: Option<Arc<Mutex<FakeBank>>>) {
+///
+/// A request with a policy asks it as the engine does: once per position
+/// while it overlays, else after the free positions it promised. A position
+/// whose overlay boosts an id (a negative value) emits that id in place of
+/// the script's next token; every overlaid position goes to `steered`.
+fn play(
+    mut request: Request,
+    script: Option<Script>,
+    bank: Option<Arc<Mutex<FakeBank>>>,
+    steered: &Mutex<Vec<Steered>>,
+) {
     let Some(script) = script else {
         (request.sink)(Event::Failed(format!(
             "the fake backend has no script for this {}-token prompt",
@@ -357,18 +391,66 @@ fn play(mut request: Request, script: Option<Script>, bank: Option<Arc<Mutex<Fak
         )));
         return;
     };
+    if request.score_top_k.is_some() {
+        // A scoring request runs no decode: it ends with the scores, or
+        // cancelled without them.
+        let cancelled = (request.cancelled)();
+        (request.sink)(Event::Done(Generation {
+            tokens: Vec::new(),
+            finish_reason: if cancelled {
+                FinishReason::Cancelled
+            } else {
+                FinishReason::Length
+            },
+            prefill_seconds: script.prefill_seconds,
+            decode_seconds: 0.0,
+            trace: Vec::new(),
+            speculation: None,
+            first_token_logprobs: None,
+            session: None,
+            prompt_scores: script.prompt_scores.filter(|_| !cancelled).map(Box::new),
+        }));
+        return;
+    }
     let mut tokens = Vec::new();
     let mut finish = script.finish;
-    for &token in &script.tokens {
+    let mut policy = request.policy.take();
+    let mut free = 0_usize;
+    let mut next = 0;
+    while let Some(&scripted) = script.tokens.get(next) {
         if tokens.len() == request.max_tokens {
             finish = FinishReason::Length;
             break;
+        }
+        let mut token = scripted;
+        let mut forced = false;
+        if let Some(policy) = policy.as_mut() {
+            if free == 0 {
+                match policy.steer(&tokens) {
+                    Steer::Free(n) => free = n.max(1),
+                    Steer::Overlay(overlay) => {
+                        if let Some(&(id, _)) = overlay.0.iter().find(|(_, value)| *value < 0.0) {
+                            token = id;
+                            forced = true;
+                        }
+                        lock(steered).push(Steered {
+                            position: tokens.len(),
+                            overlay: overlay.0,
+                            emitted: token,
+                        });
+                    }
+                }
+            }
+            free = free.saturating_sub(1);
         }
         if (request.cancelled)() || !(request.sink)(Event::Token(token)) {
             finish = FinishReason::Cancelled;
             break;
         }
         tokens.push(token);
+        if !forced {
+            next += 1;
+        }
     }
     if request.session.is_some()
         && let (Some(bank), Some(outcome)) = (bank, script.session.as_ref())
@@ -397,6 +479,7 @@ fn play(mut request: Request, script: Option<Script>, bank: Option<Arc<Mutex<Fak
             .then_some(script.session)
             .flatten()
             .map(Box::new),
+        prompt_scores: None,
     }));
 }
 

@@ -21,6 +21,8 @@
 //! - [`reasoning`]: the thinking-off strip and the template-sentinel strip;
 //! - [`request`]: what the chat route does to a request before encoding;
 //! - [`settings`]: live server settings;
+//! - [`thinking_guard`]: the thinking-budget guard's state machine;
+//! - [`thinking_budget`]: which thinking budget a request gets;
 //! - [`tools`]: the tool-call parser.
 //!
 //! Nothing in this crate loads a model or a tokenizer, so every encoder can be
@@ -40,6 +42,8 @@ pub mod request;
 pub mod responses;
 pub mod settings;
 pub mod sse;
+pub mod thinking_budget;
+pub mod thinking_guard;
 pub mod tools;
 
 pub use chat::{ChatEvent, ChatMeta, Finish, FinishReason, Timings, Usage};

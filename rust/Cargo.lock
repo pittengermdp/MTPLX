@@ -3030,9 +3030,11 @@ dependencies = [
  "anyhow",
  "clap",
  "dhat",
+ "libc",
  "mlx-sys",
  "mtplx-api",
  "mtplx-engine",
+ "mtplx-forge",
  "mtplx-mlx",
  "mtplx-models",
  "mtplx-pack",
@@ -3063,6 +3065,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "mtplx-forge"
+version = "0.1.0"
+dependencies = [
+ "memmap2",
+ "mlx-rs",
+ "mlx-sys",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
 name = "mtplx-mlx"
 version = "0.1.0"
 dependencies = [
@@ -3070,6 +3083,7 @@ dependencies = [
  "mlx-sys",
  "serde",
  "serde_json",
+ "sha2",
  "thiserror 2.0.21",
 ]
 
@@ -3119,8 +3133,11 @@ name = "mtplx-server"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "base64 0.22.1",
  "criterion",
  "dhat",
+ "form_urlencoded",
+ "getrandom 0.3.4",
  "mlx-sys",
  "mtplx-api",
  "mtplx-engine",
@@ -3129,6 +3146,8 @@ dependencies = [
  "reqwest",
  "serde",
  "serde_json",
+ "sha2",
+ "subtle",
  "tempfile",
  "thiserror 2.0.21",
  "tokenizers",

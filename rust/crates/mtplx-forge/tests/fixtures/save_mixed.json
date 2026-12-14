@@ -1,0 +1,52 @@
+{
+ "insertion": [
+  {
+   "key": "zeta.bf16",
+   "dtype": "BF16",
+   "shape": [
+    2,
+    3
+   ],
+   "hex": "7dbc5d3ce83e5a3df73e3b3b"
+  },
+  {
+   "key": "alpha.f32",
+   "dtype": "F32",
+   "shape": [
+    3
+   ],
+   "hex": "0000003f0000a0bf00004040"
+  },
+  {
+   "key": "mid.u32",
+   "dtype": "U32",
+   "shape": [
+    2,
+    2
+   ],
+   "hex": "010000000200000003000000ffffffff"
+  },
+  {
+   "key": "beta.i64",
+   "dtype": "I64",
+   "shape": [
+    2
+   ],
+   "hex": "fdffffffffffffff0700000000000000"
+  },
+  {
+   "key": "gamma.u8",
+   "dtype": "U8",
+   "shape": [
+    1
+   ],
+   "hex": "09"
+  }
+ ],
+ "metadata": {
+  "format": "mlx"
+ },
+ "header": "{\"__metadata__\":{\"format\":\"mlx\"},\"alpha.f32\":{\"data_offsets\":[17,29],\"dtype\":\"F32\",\"shape\":[3]},\"beta.i64\":{\"data_offsets\":[29,45],\"dtype\":\"I64\",\"shape\":[2]},\"gamma.u8\":{\"data_offsets\":[0,1],\"dtype\":\"U8\",\"shape\":[1]},\"mid.u32\":{\"data_offsets\":[1,17],\"dtype\":\"U32\",\"shape\":[2,2]},\"zeta.bf16\":{\"data_offsets\":[45,57],\"dtype\":\"BF16\",\"shape\":[2,3]}}",
+ "bytes": 410,
+ "sha256": "6a2672ea147ab738502c3b285f428dfdddf4cd083e83a748c1f7262bcb8cde20"
+}

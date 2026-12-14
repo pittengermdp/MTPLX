@@ -16,8 +16,10 @@ path = "src/main.rs"
 anyhow.workspace = true
 clap.workspace = true
 dhat = { workspace = true, optional = true }
+libc = "0.2"
 mlx-sys.workspace = true
 mtplx-engine.workspace = true
+mtplx-forge.workspace = true
 mtplx-mlx.workspace = true
 mtplx-models.workspace = true
 mtplx-api.workspace = true

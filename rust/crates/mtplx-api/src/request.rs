@@ -14,6 +14,72 @@ use crate::compute_mode;
 /// (`MTPLX_PROMPT_LOGPROBS_MAX`'s default).
 pub const LOGPROBS_TOP_K_LIMIT: i64 = 128;
 
+/// The most prompt tokens a scoring request may send
+/// (`MTPLX_PROMPT_SCORE_MAX_TOKENS`'s default).
+pub const PROMPT_SCORE_MAX_TOKENS: i64 = 8192;
+
+/// Python's `_env_int(name, default) or default`: the variable's value as
+/// an integer, or `default` when it is unset, blank, not an integer or 0. A
+/// negative value stays, as it does in Python.
+#[must_use]
+pub fn env_limit(raw: Option<&str>, default: i64) -> i64 {
+    match raw.and_then(|raw| raw.trim().parse::<i64>().ok()) {
+        None | Some(0) => default,
+        Some(limit) => limit,
+    }
+}
+
+/// `_logprobs_top_k_limit`: the top-K cap prompt scoring and first-token
+/// logprobs share, read from `MTPLX_PROMPT_LOGPROBS_MAX` on each request as
+/// Python reads it.
+#[must_use]
+pub fn logprobs_top_k_limit() -> i64 {
+    env_limit(
+        std::env::var("MTPLX_PROMPT_LOGPROBS_MAX").ok().as_deref(),
+        LOGPROBS_TOP_K_LIMIT,
+    )
+}
+
+/// The prompt-scoring length cap, read from `MTPLX_PROMPT_SCORE_MAX_TOKENS`
+/// on each request as Python reads it.
+#[must_use]
+pub fn prompt_score_max_tokens() -> i64 {
+    env_limit(
+        std::env::var("MTPLX_PROMPT_SCORE_MAX_TOKENS")
+            .ok()
+            .as_deref(),
+        PROMPT_SCORE_MAX_TOKENS,
+    )
+}
+
+/// `_prompt_scoring_response`'s two 400s, in its order: `top_k` over the
+/// shared logprobs cap `top_k_limit`, then a prompt of `prompt_tokens` over
+/// `max_positions`.
+///
+/// # Errors
+///
+/// The 400 Python answers.
+pub fn check_prompt_scoring(
+    top_k: usize,
+    prompt_tokens: usize,
+    top_k_limit: i64,
+    max_positions: i64,
+) -> Result<(), ApiError> {
+    if !i64::try_from(top_k).is_ok_and(|k| k <= top_k_limit) {
+        return Err(ApiError::bad_request(format!(
+            "logprobs={top_k} exceeds the prompt-scoring limit of {top_k_limit} \
+             (MTPLX_PROMPT_LOGPROBS_MAX)"
+        )));
+    }
+    if !i64::try_from(prompt_tokens).is_ok_and(|n| n <= max_positions) {
+        return Err(ApiError::bad_request(format!(
+            "prompt has {prompt_tokens} tokens; prompt scoring is limited to {max_positions} \
+             (MTPLX_PROMPT_SCORE_MAX_TOKENS)"
+        )));
+    }
+    Ok(())
+}
+
 /// Python's `repr()` of a string: single quotes, or double quotes when the
 /// text holds a single quote and no double quote; backslashes, the quote and
 /// control characters escaped.
@@ -502,9 +568,10 @@ pub fn reject_unservable_logprobs(
             "{field} must be >= 0, got {top_k}"
         )));
     }
-    if top_k > LOGPROBS_TOP_K_LIMIT {
+    let limit = logprobs_top_k_limit();
+    if top_k > limit {
         return Err(ApiError::bad_request(format!(
-            "{field}={top_k} exceeds the logprobs limit of {LOGPROBS_TOP_K_LIMIT} \
+            "{field}={top_k} exceeds the logprobs limit of {limit} \
              (MTPLX_PROMPT_LOGPROBS_MAX)"
         )));
     }
@@ -595,8 +662,8 @@ mod tests {
     use serde_json::json;
 
     use super::{
-        ChatParams, CompletionKind, CompletionParams, Prompt, normalize_tool_specs, py_repr,
-        sort_keys, stop_sequences,
+        ChatParams, CompletionKind, CompletionParams, Prompt, check_prompt_scoring, env_limit,
+        normalize_tool_specs, py_repr, sort_keys, stop_sequences,
     };
 
     #[test]
@@ -737,5 +804,40 @@ mod tests {
             CompletionKind::PromptScoring(3)
         );
         assert_eq!(kind(json!({"max_tokens": 9})), CompletionKind::Generate);
+        // An absent max_tokens scores, as 0 does (`int(max_tokens or 0)`).
+        assert_eq!(
+            kind(json!({"echo": true, "logprobs": 0})),
+            CompletionKind::PromptScoring(0)
+        );
+    }
+
+    /// `_env_int(name, default) or default`, and scoring's two 400s in
+    /// Python's order and words.
+    #[test]
+    fn scoring_limits_read_as_python_reads_them() {
+        assert_eq!(env_limit(None, 128), 128);
+        assert_eq!(env_limit(Some(""), 128), 128);
+        assert_eq!(env_limit(Some(" 64 "), 128), 64);
+        assert_eq!(env_limit(Some("0"), 128), 128);
+        assert_eq!(env_limit(Some("-3"), 128), -3);
+        assert_eq!(env_limit(Some("12x"), 128), 128);
+
+        assert!(check_prompt_scoring(128, 8192, 128, 8192).is_ok());
+        let message = |top_k, n, limit, max| {
+            check_prompt_scoring(top_k, n, limit, max)
+                .unwrap_err()
+                .message
+        };
+        assert_eq!(
+            message(129, 9000, 128, 8192),
+            "logprobs=129 exceeds the prompt-scoring limit of 128 (MTPLX_PROMPT_LOGPROBS_MAX)"
+        );
+        assert_eq!(
+            message(5, 8193, 128, 8192),
+            "prompt has 8193 tokens; prompt scoring is limited to 8192 \
+             (MTPLX_PROMPT_SCORE_MAX_TOKENS)"
+        );
+        // A negative limit refuses every request, as Python's does.
+        assert!(message(0, 1, -1, 8192).starts_with("logprobs=0 exceeds"));
     }
 }

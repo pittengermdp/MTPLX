@@ -10,6 +10,7 @@ use mtplx_mlx::mlx_rs::ops::indexing::argmax_axis;
 use mtplx_mlx::mlx_rs::{Array, Dtype};
 use serde::{Deserialize, Serialize};
 
+use crate::policy::Overlay;
 use crate::{Error, Result};
 
 /// The sampling settings of a request.
@@ -96,8 +97,26 @@ impl Sampler {
     ///
     /// Fails when MLX fails or the logits are not finite.
     pub fn sample(&mut self, logits: &Array) -> Result<i64> {
+        self.sample_with(logits, None)
+    }
+
+    /// Choose the next token from logits `[.., vocab]` (the last row), with
+    /// `overlay` subtracted from the raw row first. Without one it runs
+    /// exactly the path [`Sampler::sample`] always ran. With one, greedy reads
+    /// the row to the host as f32, subtracts and takes the first maximum (the
+    /// lowest id on a tie, as `argmax` does); sampled subtracts before the
+    /// temperature step.
+    ///
+    /// # Errors
+    ///
+    /// Fails when MLX fails, the logits are not finite, or the overlay names
+    /// an id outside the vocabulary.
+    pub fn sample_with(&mut self, logits: &Array, overlay: Option<&Overlay>) -> Result<i64> {
         if self.is_greedy() {
-            return greedy(logits);
+            return match overlay {
+                None => greedy(logits),
+                Some(overlay) => greedy_overlaid(logits, overlay),
+            };
         }
         let vocab = logits.shape()[logits.ndim() - 1];
         let rows = logits.reshape(&[-1, vocab])?;
@@ -105,7 +124,15 @@ impl Sampler {
             .take_axis(Array::from_int(rows.shape()[0] - 1), 0)?
             .as_dtype(Dtype::Float32)?;
         last.eval()?;
-        let values: &[f32] = last.as_slice();
+        let raw: &[f32] = last.as_slice();
+        let overlaid;
+        let values: &[f32] = match overlay {
+            None => raw,
+            Some(overlay) => {
+                overlaid = overlaid_row(raw, overlay)?;
+                &overlaid
+            }
+        };
         let max = values.iter().copied().fold(f32::NEG_INFINITY, f32::max);
         if !max.is_finite() {
             return Err(Error::Request("non-finite logits".into()));
@@ -152,6 +179,39 @@ impl Sampler {
     }
 }
 
+/// A host copy of `row` with `overlay` subtracted.
+fn overlaid_row(row: &[f32], overlay: &Overlay) -> Result<Vec<f32>> {
+    let mut row = row.to_vec();
+    overlay.apply(&mut row).map_err(Error::Request)?;
+    Ok(row)
+}
+
+/// The first maximum of the last row of `logits` after `overlay`, in f32.
+pub(crate) fn greedy_overlaid(logits: &Array, overlay: &Overlay) -> Result<i64> {
+    let vocab = logits.shape()[logits.ndim() - 1];
+    let rows = logits.reshape(&[-1, vocab])?;
+    let last = rows
+        .take_axis(Array::from_int(rows.shape()[0] - 1), 0)?
+        .as_dtype(Dtype::Float32)?;
+    last.eval()?;
+    let row = overlaid_row(last.as_slice(), overlay)?;
+    first_max(&row)
+}
+
+/// The id of the first largest value, as `argmax` picks it.
+fn first_max(row: &[f32]) -> Result<i64> {
+    let Some(&first) = row.first() else {
+        return Err(Error::Request("an empty logits row".into()));
+    };
+    let mut best = (0, first);
+    for (id, &value) in row.iter().enumerate().skip(1) {
+        if value > best.1 {
+            best = (id, value);
+        }
+    }
+    i64::try_from(best.0).map_err(|e| Error::Request(format!("token id: {e}")))
+}
+
 /// `mx.argmax(logits, axis=-1)` of a `[1, 1, vocab]` row.
 pub(crate) fn greedy(logits: &Array) -> Result<i64> {
     let chosen = argmax_axis(logits, -1, None)?;
@@ -171,7 +231,73 @@ pub(crate) fn greedy(logits: &Array) -> Result<i64> {
 #[cfg(test)]
 mod tests {
     use super::{Sampler, SamplingParams};
-    use mtplx_mlx::mlx_rs::Array;
+    use crate::policy::Overlay;
+    use mtplx_mlx::mlx_rs::{Array, Dtype};
+
+    fn greedy() -> Sampler {
+        Sampler::new(SamplingParams::greedy())
+    }
+
+    #[test]
+    fn greedy_with_no_overlay_is_argmax() {
+        let logits = Array::from_slice(&[0.5f32, 3.0, 3.0, -1.0], &[1, 1, 4]);
+        assert_eq!(greedy().sample_with(&logits, None).ok(), Some(1));
+        assert_eq!(greedy().sample(&logits).ok(), Some(1));
+    }
+
+    #[test]
+    fn an_overlay_forces_and_bans_greedy_picks() {
+        let logits = Array::from_slice(&[0.5f32, 3.0, 2.0, -1.0], &[1, 1, 4]);
+        let force = Overlay(vec![(3, -1e4)]);
+        assert_eq!(greedy().sample_with(&logits, Some(&force)).ok(), Some(3));
+        let ban = Overlay(vec![(1, 1e4)]);
+        assert_eq!(greedy().sample_with(&logits, Some(&ban)).ok(), Some(2));
+        // A tie after the overlay goes to the lower id, as argmax does.
+        let tie = Overlay(vec![(2, -1.0)]);
+        assert_eq!(greedy().sample_with(&logits, Some(&tie)).ok(), Some(1));
+        let outside = Overlay(vec![(4, 1.0)]);
+        assert!(greedy().sample_with(&logits, Some(&outside)).is_err());
+        // An infinite boost forces too, as argmax would take it.
+        let infinite = Overlay(vec![(0, f32::NEG_INFINITY)]);
+        assert_eq!(greedy().sample_with(&logits, Some(&infinite)).ok(), Some(0));
+    }
+
+    #[test]
+    fn an_overlay_reads_the_last_row_in_bfloat16_too() {
+        let logits = Array::from_slice(&[9.0f32, 0.0, 1.0, 5.0, 2.0, 0.0], &[1, 2, 3])
+            .as_dtype(Dtype::Bfloat16)
+            .unwrap();
+        // The last row is [5, 2, 0]; banning 0 of it leaves 1.
+        let ban = Overlay(vec![(0, 1e4)]);
+        assert_eq!(greedy().sample_with(&logits, Some(&ban)).ok(), Some(1));
+    }
+
+    #[test]
+    fn a_sampled_overlay_applies_before_temperature_and_top_k() {
+        let logits = Array::from_slice(&[10.0f32, 9.0, 0.0, -5.0], &[1, 1, 4]);
+        let params = SamplingParams {
+            temperature: 0.7,
+            top_p: 1.0,
+            top_k: 1,
+            seed: Some(11),
+        };
+        let force = Overlay(vec![(3, -1e4)]);
+        let ban = Overlay(vec![(0, 1e4)]);
+        let mut sampler = Sampler::new(params);
+        for _ in 0..8 {
+            assert_eq!(sampler.sample_with(&logits, Some(&force)).ok(), Some(3));
+            assert_eq!(sampler.sample_with(&logits, Some(&ban)).ok(), Some(1));
+        }
+        // With top-p and no top-k a forced token holds all the mass.
+        let mut nucleus = Sampler::new(SamplingParams {
+            top_k: 0,
+            top_p: 0.9,
+            ..params
+        });
+        for _ in 0..8 {
+            assert_eq!(nucleus.sample_with(&logits, Some(&force)).ok(), Some(3));
+        }
+    }
 
     #[test]
     fn top_k_one_is_greedy_and_seed_repeats() {

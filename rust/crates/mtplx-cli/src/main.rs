@@ -1,13 +1,17 @@
 //! `mtplx-rs`: greedy generation and parity checks against the Python runtime.
 
 mod bank_parity;
+mod cli_support;
 mod client;
 mod concurrency;
 mod doctor;
 mod encode;
+mod forge;
 mod kl;
 mod models;
+mod ops;
 mod parity;
+mod serve_auth;
 mod settings;
 mod smode;
 mod tools;
@@ -120,6 +124,8 @@ enum Command {
         /// else `exact`.
         #[arg(long, value_enum)]
         session_bank_restore: Option<BankRestore>,
+        #[command(flatten)]
+        auth: serve_auth::ServeAuthArgs,
         /// S-Mode, Python's opt-in lossy compute mode: `--s-mode` is Standard,
         /// `--s-mode=extreme` Extreme (alias `--shit-mode`). The Rust engine
         /// serves lossless only, so an S-Mode is refused; `--s-mode=off` is
@@ -159,9 +165,14 @@ enum Command {
     Settings(settings::SettingsArgs),
     /// Check this Mac, the model store and a running server.
     Doctor(doctor::DoctorArgs),
+    /// Forge an Optimized-Quality pack from a BF16 checkpoint, and inspect,
+    /// verify (files only) or cancel forged packs.
+    Forge(forge::ForgeArgs),
     /// Check that requests restored from the session bank get their cold
     /// tokens, in one decoding mode.
     BankParity(bank_parity::BankParityArgs),
+    #[command(flatten)]
+    Ops(ops::OpsCommand),
     /// Fan control, and later forge and benchmarks (`src/tools/`).
     #[command(flatten)]
     Tools(tools::ToolsCommand),
@@ -266,6 +277,7 @@ fn main() -> Result<ExitCode> {
             ssd_session_cache,
             session_bank_dir,
             session_bank_restore,
+            auth,
             s_mode: _,
             enable_thermal_poll,
         } => serve(
@@ -297,6 +309,7 @@ fn main() -> Result<ExitCode> {
                 },
             },
             enable_thermal_poll,
+            &auth,
         ),
         Command::Parity(args) => parity::run(&args),
         Command::Compare(args) => parity::compare(&args),
@@ -307,7 +320,9 @@ fn main() -> Result<ExitCode> {
         Command::List(args) => models::list_run(&args),
         Command::Settings(args) => return settings::run(&args),
         Command::Doctor(args) => return doctor::run(&args),
+        Command::Forge(args) => return Ok(forge::run(args)),
         Command::BankParity(args) => bank_parity::run(&args),
+        Command::Ops(command) => return ops::run(command),
         Command::Tools(command) => return Ok(tools::run(command)),
     };
     done.map(|()| ExitCode::SUCCESS)
@@ -348,6 +363,10 @@ fn non_negative(text: &str) -> std::result::Result<f64, String> {
     }
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each is one of the Serve command's own flags, passed straight through"
+)]
 fn serve(
     pack: &std::path::Path,
     host: &str,
@@ -356,7 +375,20 @@ fn serve(
     bank: mtplx_engine::BankOptions,
     config: mtplx_engine::EngineConfig,
     thermal_poll: bool,
+    auth: &serve_auth::ServeAuthArgs,
 ) -> Result<()> {
+    // A keyless network bind, or a bad key, rate or origin, stops here with
+    // exit 2, before anything loads or starts, as Python's `mtplx serve` does.
+    let env = |name: &str| std::env::var(name).ok();
+    let security = auth
+        .security_config(host, &env, &mut |line| eprintln!("{line}"))
+        .unwrap_or_else(|refusal| {
+            for line in refusal.lines {
+                eprintln!("{line}");
+            }
+            std::process::exit(2)
+        });
+    let startup = serve_auth::startup_lines(host, port, &security);
     // A max-fan lease (smart fan mode takes one per busy stretch) starts
     // this binary's `thermal-sidecar` to restore the fans if this process dies.
     if let Some(spawner) = tools::sidecar::spawner() {
@@ -369,6 +401,8 @@ fn serve(
     let served = runtime.block_on(async {
         let state = mtplx_server::AppState::start_banked(pack, model_id, config, bank)
             .with_context(|| format!("starting the engine for {}", pack.display()))?;
+        state.set_security(security);
+        state.set_agent_thinking_budget(&auth.agent_thinking_budget);
         if thermal_poll {
             state.start_thermal_poll();
         }
@@ -380,6 +414,9 @@ fn serve(
             pack.display(),
             listener.local_addr()?
         );
+        for line in &startup {
+            eprintln!("{line}");
+        }
         let parent = watchdog::app_parent_pid();
         let shutdown = async move {
             let parent_gone = async {

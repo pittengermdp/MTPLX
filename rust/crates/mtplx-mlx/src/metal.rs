@@ -43,6 +43,15 @@ const VENDORED: &[(&str, &str)] = vendored![
     "mlx/backend/metal/kernels/steel/attn/transforms.h",
     "mlx/backend/metal/kernels/steel/attn/kernels/steel_attention.h",
     "mlx/backend/metal/kernels/steel/gemm/params.h",
+    "mlx/backend/metal/kernels/steel/gemm/nax.h",
+    "mlx/backend/metal/kernels/steel/gemm/transforms.h",
+    "mlx/backend/metal/kernels/steel/gemm/gemm_nax.h",
+    "mlx/backend/metal/kernels/quantized_utils.h",
+    "mlx/backend/metal/kernels/quantized_nax.h",
+    // Read for their `Sigmoid` and `Multiply` functors only
+    // (`lut4::kernels::tile_header`), never inlined whole.
+    "mlx/backend/metal/kernels/unary_ops.h",
+    "mlx/backend/metal/kernels/binary_ops.h",
 ];
 
 /// One vendored header's text, by its include path.

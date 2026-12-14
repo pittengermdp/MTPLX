@@ -389,9 +389,11 @@ def run_python_server(spec: str, pack: Path, port: int, prompts: list[dict],
     env = {k: v for k, v in os.environ.items() if k != "MLX_ENABLE_TF32"}
     read_env_file(Path(env_file), env)
     args = split_extra(extra, env)
-    env["PYTHONPATH"] = str(REPO)
+    python_path = os.environ.get("BENCH_PYTHON_PATH")  # e.g. a production overlay
+    env["PYTHONPATH"] = python_path or str(REPO)
     claim_port(port)
-    command = [sys.executable, "-m", "mtplx.server.openai", "--model", str(pack),
+    safe = ["-P"] if python_path else []  # keep the checkout off sys.path
+    command = [sys.executable, *safe, "-m", "mtplx.server.openai", "--model", str(pack),
                "--host", "127.0.0.1", "--port", str(port), "--no-auth",
                "--ssd-session-cache", "off", *args]
     server = Guarded(command, log, env=env, cwd=REPO)
