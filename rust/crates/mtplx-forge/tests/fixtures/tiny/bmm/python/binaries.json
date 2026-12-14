@@ -1,0 +1,26 @@
+{
+ "README.md": {
+  "bytes": 5,
+  "sha256": "36d25d3d80f8431614deece844a6def69fb24b92310156ce7847ba1d9595db57"
+ },
+ "chat_template.jinja": {
+  "bytes": 15,
+  "sha256": "7f3de14b4a359865a98f84be7a9314754b7e14e8e23524e2553e4effaa9d18e1"
+ },
+ "model.safetensors": {
+  "bytes": 974689,
+  "sha256": "21256bfc9ca5c769b5d0ba001baf110a4fd19f48d857bc95e5c5c1d3b92277a8"
+ },
+ "mtp.safetensors": {
+  "bytes": 201156,
+  "sha256": "8553dcf06d490b2f852b4d4c36bf2b1022c40a2c4cc80d6b53da65e9ab7ff65d"
+ },
+ "ngram-table.safetensors": {
+  "bytes": 5112,
+  "sha256": "c40dbe7eb7b0d5d98e85ce95744d90037c0b6d22381efbc0d4d81930eea895ac"
+ },
+ "tiktoken/vocab.txt": {
+  "bytes": 4,
+  "sha256": "911169ddaaf146aff539f58c26c489af3b892dff0fe283c1c264c65ae5aa59a2"
+ }
+}

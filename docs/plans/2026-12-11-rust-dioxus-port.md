@@ -1779,6 +1779,94 @@ the workspace; nothing was loaded.
   5. The token gate on the Optimized-Speed pack.
   6. The simdgroup source, then production's lanes, one at a time.
 
+**Forge (built 2026-12-14).** `rust/crates/mtplx-forge` and `mtplx-rs forge` build the
+Optimized-Quality pack from a BF16 Qwen4 checkpoint with streaming verification
+(`mtplx forge build --recipe qwen4-optimized-quality --verification streaming`), and carry the
+file-only commands. Everything else refuses before it writes, with a diagnostic naming the gap.
+- **What is ported.**
+  - `probe` for local folders.
+  - The recipe table and `--dry-run` plan (`resolve_forge_recipe`, `dry_run_payload`,
+    `format_dry_run_plan`).
+  - `cancel` (the marker file a build polls).
+  - `inspect` of a pack's `mtplx_runtime.json`.
+  - `verify`'s file checks: the checksums `quality_pack` records, and every shard's header,
+    extents and index.
+  - The build itself, `_cmd_build`'s streaming path with `run_lane`:
+    - the n-gram sidecar, 4-bit g32, written in place shard by shard;
+    - the trunk: `Model.sanitize`, then `quantize_model`'s predicate with the QSA 8-bit
+      overrides, 8-bit g64 affine, in 4 GiB shards with `model.safetensors.index.json`;
+    - the MTP head, 8-bit g64 with the +1 norm shift;
+    - the config patch, the tokenizer assets, and the checksums;
+    - `audit_pack`, the streaming audit;
+    - `mtplx_quality`, `mtplx_runtime.json`, and the run's files (`download`, `convert`,
+      `source_manifest`, `converted_checksums`, `calibrate`, `streaming_audit`, `brand`,
+      `forge`).
+- **How it is checked: against Python, byte for byte.**
+  - `rust/tools/forge/record.py` records the fixtures under
+    `crates/mtplx-forge/tests/fixtures` (MLX 0.32.2, mlx_lm 0.31.3, about 20 s). It runs
+    Python's forge on two synthetic Qwen4 checkpoints:
+    - `hub`: packed `gate_up_proj` experts in `hf_linear` layout;
+    - `bmm`: the transposed layout.
+    Both have two n-gram shards and an MTP head with fused experts.
+  - The recordings also include:
+    - a golden `mx.quantize`, and MLX's save layout (sorted header, insertion-order data);
+    - the 35B pack's module tree;
+    - the refusals, 10 probe cases and a 15-case `resolve_body_mode` table.
+  - `cargo test -p mtplx-forge` (24 tests) checks the Rust build against them:
+    - **Byte-identical (SHA-256):** `model.safetensors`, `mtp.safetensors`,
+      `ngram-table.safetensors` and the copied assets.
+    - **Identical after paths and times are normalized:** `config.json`, the index,
+      `mtplx_runtime.json`, `streaming_audit.json` and every run file.
+    - **Also checked:** the build's stdout, a 256 KiB-shard split, probe and dry-run output
+      as text and JSON, `inspect`, `cancel` and a cancelled build, and six refusals:
+      - no MTP head;
+      - a quantized source;
+      - an F32 tensor;
+      - a tensor the model lacks (MLX's strict-load message, whole);
+      - an overridden Quality recipe;
+      - an 8-bit n-gram table.
+    - **Damage `verify` and `audit_pack` must name:** a flipped byte, an index entry with
+      no tensor, a truncated shard, and a wrong checksum.
+    - **The 35B pack's plan, from its config alone:** the trunk's 2058 stored tensors, in
+      order and with their shapes, and the 285 `quantization` entries, as `quantize_model`
+      makes them.
+    - **Gap refusals:** the port's own refusals open no run directory and write no pack.
+  - Every test writes under Cargo's scratch directory and passes `--model-root` and the
+    cancel directory, so nothing touches `~/.mtplx`.
+- **Not run on a real checkpoint yet.** The build holds one output shard (at most 4 GiB) and
+  its quantized pieces in memory at a time. A 35B build needs the BF16 source (about
+  70 GB) and a model root that is not production's.
+- **Differences from Python.**
+  - stdout carries only the JSON. Python's mlx_lm prints
+    `[INFO] Quantized model with X bits per weight.` ahead of it.
+  - `verify` prints its own document (`checksums`, `inventory`, `loaded_model_verify`) and
+    exits 0. Python's prints verification rows from a loaded model.
+  - `recipes` is new: Python has no command that lists the presets.
+  - A bare model name counts as a Hub reference, because the catalog Python resolves it
+    through is not carried.
+- **Gaps, each refused by name** (`rust_port_gap:<name>` in the message or `diagnostic`):
+  - Recipes:
+    - `recipe`: every recipe but the two Optimized-Quality ones, so the Hadamard `lut4_lm`
+      Speed packs too;
+    - `fp16_body`: fp16 bodies for M1/M2;
+    - `reuse_ngram`: reusing an n-gram sidecar.
+  - Verification:
+    - `full_load_verify`: full-load verification and `--verify-existing`, which load the
+      model, as calibration does;
+    - `loaded_model_verify`: `verify --stamp`.
+  - Sources:
+    - `vision`: the vision-tower graft;
+    - `hub_source` and `file_source`: Hub and single-file sources;
+    - `already_mtplx` and `mtp_sidecar`: packs already forged or with an MTP sidecar
+      (Python verifies and restamps them);
+    - `architecture`: non-Qwen4 checkpoints, since `inspect_model`'s compatibility registry
+      is not ported;
+    - `inspect_model`: `inspect` of a folder with no runtime file.
+  - The module tree refuses `split_vocab`, `hadamard` and `attention_bias` configs.
+  - Shapes come from the source. Python also checks them against the instantiated model.
+  - Not subcommands: `publish`, `discover`, `census`, `day-zero`, `inkling`,
+    `inkling-native` and the fp16 sibling.
+
 ### Phase 8 — profile-driven optimization of all the port's code
 
 The last stage covers every crate: `mtplx-mlx`, `mtplx-qwen4`, `mtplx-engine`,
@@ -3418,6 +3506,12 @@ Errors use Python's body, `{"error": {"message", "type", "code", "param"}}`, wit
 | `mtplx-rs doctor [--url \| --host --port] [--json]` | A subset of `build_diagnostic_checks`: the chip (arm64), macOS (14 or later), memory (total and reclaimable), free disk at the model root (a warning under 50 GiB), the server's `/health`, `powermetrics` and `smc`. Exits 1 on a failed check; `--json` exits 0 as in Python. Not yet: the model-cache, port, low-power, thermal-pressure and last-failed-start checks |
 | `mtplx-rs serve --pack <dir, catalog name, repo or URL> [--model-dir]` | `--pack` resolves through `mtplx_models::resolve::resolve_pack`, so a pulled model serves by name. With `MTPLX_APP_PARENT_PID` set (the app sets it to its own pid), the server stops within a second or two of that process going away, as Python's watchdog does (`ps -o stat=`, a zombie counts as gone). Not yet: `--api-key`/`--api-key-file` and the localhost rule |
 | `mtplx-rs encode --pack P --request R` | Prints a chat request's prompt ids. The contract recorder uses it |
+| `mtplx-rs forge probe <dir> [--json]` | `probe_source` for local folders, the same JSON and message as `mtplx forge probe` for Qwen4 checkpoints, GGUF, config-only and unrecognized sources. Hub ids, single files, forged or MTP-sidecar packs and other architectures fail closed with `rust_port_gap:<name>` (phase 7, Forge) |
+| `mtplx-rs forge build --repo <dir> --recipe qwen4-optimized-quality --verification streaming --out O --run-id R --branded-name N [--model-root] [--json] [--dry-run]` | The Optimized-Quality build with streaming verification, byte-identical to Python's on the contract checkpoints, and the `--dry-run` plan for any recipe. Other recipes, full-load verification, `--verify-existing`, fp16 bodies and vision grafts refuse before writing. stdout has no mlx_lm `[INFO]` line |
+| `mtplx-rs forge inspect <pack> [--json]` | Prints the pack's `mtplx_runtime.json` (indent 2, sorted). A folder without one refuses (`rust_port_gap:inspect_model`) |
+| `mtplx-rs forge verify <pack> [--json]` | File checks only: the `quality_pack` checksums and every shard's header, extents and index; prints `checksums`, `inventory` and `loaded_model_verify`. `--stamp` refuses |
+| `mtplx-rs forge cancel <run-id>` | Writes the cancel marker (`$MTPLX_FORGE_CANCEL_DIR`, else `~/.mtplx/forge-cancel`) that a running build checks before and after converting; the build then exits 130 |
+| `mtplx-rs forge recipes [--json]` | New: the named recipes `--recipe` accepts, marking the two the Rust build runs |
 
 ### App
 

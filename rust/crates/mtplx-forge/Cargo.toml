@@ -1,0 +1,19 @@
+[package]
+name = "mtplx-forge"
+description = "MTPLX forge: build and check MTPLX model packs."
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+rust-version.workspace = true
+# Adds the prebuilt MLX's directory to the rpath (needs the direct mlx-sys dependency).
+build = "../mlx-rpath.rs"
+
+[dependencies]
+memmap2.workspace = true
+mlx-rs.workspace = true
+mlx-sys.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+
+[lints]
+workspace = true

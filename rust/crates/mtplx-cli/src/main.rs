@@ -5,6 +5,7 @@ mod client;
 mod concurrency;
 mod doctor;
 mod encode;
+mod forge;
 mod kl;
 mod models;
 mod parity;
@@ -139,6 +140,9 @@ enum Command {
     Settings(settings::SettingsArgs),
     /// Check this Mac, the model store and a running server.
     Doctor(doctor::DoctorArgs),
+    /// Forge an Optimized-Quality pack from a BF16 checkpoint, and inspect,
+    /// verify (files only) or cancel forged packs.
+    Forge(forge::ForgeArgs),
     /// Check that requests restored from the session bank get their cold
     /// tokens, in one decoding mode.
     BankParity(bank_parity::BankParityArgs),
@@ -274,6 +278,7 @@ fn main() -> Result<ExitCode> {
         Command::List(args) => models::list_run(&args),
         Command::Settings(args) => return settings::run(&args),
         Command::Doctor(args) => return doctor::run(&args),
+        Command::Forge(args) => return Ok(forge::run(args)),
         Command::BankParity(args) => bank_parity::run(&args),
     };
     done.map(|()| ExitCode::SUCCESS)

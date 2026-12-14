@@ -1,0 +1,11 @@
+{
+ "README.md": "36d25d3d80f8431614deece844a6def69fb24b92310156ce7847ba1d9595db57",
+ "chat_template.jinja": "7f3de14b4a359865a98f84be7a9314754b7e14e8e23524e2553e4effaa9d18e1",
+ "config.json": "5a7f3edacc0dea8a109246acf7af29ed75387de4d219774fe6509c4816b1d398",
+ "model-00001-of-00003.safetensors": "4e6eca8646d2767fc168a389c53392d7c8364ff68c499b6a50afeffb77c729ed",
+ "model-00002-of-00003.safetensors": "5fa4fe7a11a516bd68b0f146c02b74e59de7bed99f34be77e105ac62439c905e",
+ "model-00003-of-00003.safetensors": "68faa52c846f2eb7adabab4bb243cb0a4a7dd534d74090578a0facdf09a48333",
+ "model.safetensors.index.json": "857b9799f58b20f1fcb1dd0c669bf0ee82133b90b474fbcdf1e8b861060d37d8",
+ "tiktoken/vocab.txt": "911169ddaaf146aff539f58c26c489af3b892dff0fe283c1c264c65ae5aa59a2",
+ "tokenizer_config.json": "13c71b044f09b7b841c8ffde58803cc2d185d2a99777bc21622595e1e3fc282e"
+}
