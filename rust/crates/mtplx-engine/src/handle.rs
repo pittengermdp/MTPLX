@@ -69,6 +69,13 @@ pub struct Request {
     /// The request's session, for the session bank; `None` leaves the bank
     /// out (no lookup, no commit, no [`Generation::session`]).
     pub session: Option<SessionKey>,
+    /// An image request's preprocessed images, in prompt order (`None`:
+    /// text); `prompt` holds each image's pads, one per tower row. The
+    /// engine runs the tower (or its row cache) and the lane's forwards
+    /// take the rows for the pads and rotate every row at the prompt's
+    /// M-RoPE positions. Until the bank keys image prompts by their
+    /// content, an image request leaves the bank out.
+    pub vision: Option<Arc<mtplx_vision::VisionInput>>,
 }
 
 /// Where the engine thread is.
@@ -144,6 +151,10 @@ pub struct EngineStatus {
     /// The most bytes MLX has held since start.
     #[serde(default)]
     pub mlx_peak_bytes: Option<usize>,
+    /// Bytes the image path holds (the vision tower's weights and its
+    /// cached rows), once an image request has loaded the tower.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vision_resident_bytes: Option<u64>,
     /// Most MTP drafts per round of a greedy request, when the head is loaded.
     #[serde(default)]
     pub mtp_depth: Option<usize>,
@@ -381,6 +392,7 @@ impl EngineHandle {
             context_limit: None,
             mlx_active_bytes: None,
             mlx_peak_bytes: None,
+            vision_resident_bytes: None,
             mtp_depth: None,
             block_width: None,
             last_acceptance_rate: None,
@@ -962,18 +974,33 @@ impl<'a> Serving<'a> {
                 .take()
                 .unwrap_or_else(|| self.engine.stop_ids().clone());
             let mode = self.mode(request.sampling, request.logprobs_top_k.is_some());
-            let (banking, session) =
-                self.bank_lookup(&request.prompt, request.session.take(), &mode);
-            let started = self
-                .engine
-                .start_lane_banked(
-                    &request.prompt,
-                    request.max_tokens,
-                    stop_ids,
-                    lane_trace(),
-                    mode,
-                    banking,
-                )
+            let vision = request
+                .vision
+                .take()
+                .map(|input| self.engine.vision_prompt(&request.prompt, &input))
+                .transpose();
+            if let Ok(Some(_)) = &vision {
+                let resident = self.engine.vision_resident_bytes();
+                update(self.status, |s| s.vision_resident_bytes = Some(resident));
+            }
+            // The bank keys prompts by their token ids, which every image pad
+            // shares: an image request leaves it out.
+            let image = !matches!(vision, Ok(None));
+            let session = request.session.take().filter(|_| !image);
+            let (banking, session) = self.bank_lookup(&request.prompt, session, &mode);
+            let started = vision
+                .and_then(|vision| {
+                    self.engine
+                        .start_lane_banked(
+                            &request.prompt,
+                            request.max_tokens,
+                            stop_ids,
+                            lane_trace(),
+                            mode,
+                            banking,
+                        )
+                        .and_then(|lane| lane.with_vision(vision))
+                })
                 .map(|lane| lane.with_first_logprobs(request.logprobs_top_k));
             match started {
                 Ok(lane) => {

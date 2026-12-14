@@ -11,7 +11,7 @@
 
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::Arc;
+use std::rc::Rc;
 
 use mtplx_mlx::mlx_rs::fast::rms_norm;
 use mtplx_mlx::mlx_rs::ops::concatenate;
@@ -62,7 +62,7 @@ impl MtpCache {
     /// take the tower rows of the image pads it pairs with, as Python's
     /// history appends inside an image request's scope do; `None` (its
     /// decode forwards) rotates them as text at their index.
-    pub fn set_vision(&mut self, vision: Option<Arc<VisionPrompt>>) {
+    pub fn set_vision(&mut self, vision: Option<Rc<VisionPrompt>>) {
         self.layer.kv_mut().vision = vision;
     }
 

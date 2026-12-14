@@ -6,7 +6,7 @@
 //! layer, as Python builds one in every `Attention`.
 
 use std::cell::RefCell;
-use std::sync::Arc;
+use std::rc::Rc;
 
 use mtplx_mlx::mlx_rs::fast::{
     ScaledDotProductAttentionMask, rms_norm, scaled_dot_product_attention,
@@ -47,7 +47,7 @@ pub struct KvCache {
     pub qsa: QsaCache,
     /// The image request's positions, when its rows rotate at them (see
     /// [`crate::Cache::set_vision`]); `None` for text.
-    pub vision: Option<Arc<VisionPrompt>>,
+    pub vision: Option<Rc<VisionPrompt>>,
 }
 
 impl KvCache {

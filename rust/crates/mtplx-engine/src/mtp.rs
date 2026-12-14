@@ -210,8 +210,14 @@ impl Engine {
                     ids.len()
                 )));
             }
-            self.model
-                .mtp_forward(&history, &id_array(ids)?, &mut state.mtp_cache, false)?;
+            // Python appends the prefill history inside an image request's
+            // position scope and the decode rows outside it.
+            state.mtp_cache.set_vision(state.cache.vision().cloned());
+            let appended =
+                self.model
+                    .mtp_forward(&history, &id_array(ids)?, &mut state.mtp_cache, false);
+            state.mtp_cache.set_vision(None);
+            appended?;
         }
         let first = argmax_axis(&logits, -1, None)?;
         state.cache.async_eval_with(

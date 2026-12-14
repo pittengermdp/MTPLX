@@ -7,12 +7,18 @@
 //! (`mrope.build_mrope_positions`) and the content-keyed bank ids of an image
 //! prompt (`splice.vision_bank_key_ids` and its readers).
 
+pub mod cache;
 pub mod decode;
 pub mod keys;
 pub mod mrope;
 pub mod preprocess;
 pub mod resample;
+pub mod spec;
 pub mod tower;
+
+pub use cache::RowCache;
+pub use spec::VisionSpec;
+pub use tower::Tower;
 
 use mtplx_mlx::mlx_rs::error::Exception;
 
@@ -41,6 +47,27 @@ pub enum Error {
 
 /// The crate's result.
 pub type Result<T> = std::result::Result<T, Error>;
+
+/// One image of a request, preprocessed: what the engine's tower reads.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ImageInput {
+    /// [`keys::image_digest`] of the image's file bytes: the key of its
+    /// tower rows in the engine's [`RowCache`] and of its bank surrogates.
+    pub digest: u64,
+    /// The image's patch grid.
+    pub grid: Grid,
+    /// `preprocess_images`' float32 patches, `[grid.patches(), C * T * P *
+    /// P]` row-major.
+    pub patches: Vec<f32>,
+}
+
+/// An image request's images, in prompt order: host data, so it travels
+/// with a request to the engine thread, which runs the tower.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct VisionInput {
+    /// The images, in the order their pads appear in the prompt.
+    pub images: Vec<ImageInput>,
+}
 
 /// One image's patch grid, `(t, h, w)` in Python: frames, then patch rows and
 /// patch columns before the 2 x 2 merge.

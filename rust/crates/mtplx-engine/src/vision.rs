@@ -1,0 +1,188 @@
+//! An image request's state, built on the engine thread
+//! (`_materialize_vision_splice` of `server/openai.py`).
+//!
+//! A request carries its images preprocessed ([`VisionInput`]). Here each
+//! image's merged tower rows come from the row cache by content digest, or
+//! from the tower, loaded on the first image the engine sees. The pads'
+//! positions and the prompt's M-RoPE table and delta are computed from the
+//! prompt the lane runs, so the rows and positions cannot drift from the ids.
+
+use std::collections::BTreeSet;
+use std::rc::Rc;
+
+use mtplx_mlx::mlx_rs::Array;
+use mtplx_mlx::mlx_rs::ops::concatenate;
+use mtplx_qwen4::VisionPrompt;
+use mtplx_vision::mrope::build_mrope_positions;
+use mtplx_vision::{RowCache, Tower, VisionInput, VisionSpec};
+
+use crate::{Engine, Error, Result};
+
+/// The pack's vision contract, once read.
+enum Spec {
+    Unread,
+    Read(Option<VisionSpec>),
+}
+
+/// The engine's image state: the pack's vision contract (read once), the
+/// tower once an image needs it, and the tower-row cache.
+pub(crate) struct Vision {
+    spec: Spec,
+    tower: Option<Tower>,
+    rows: RowCache,
+}
+
+impl Default for Vision {
+    fn default() -> Self {
+        Self {
+            spec: Spec::Unread,
+            tower: None,
+            rows: RowCache::new(mtplx_vision::cache::MAX_ROWS),
+        }
+    }
+}
+
+/// An error of the vision crate, as the request's.
+fn image_error(error: &mtplx_vision::Error) -> Error {
+    Error::Request(format!("image: {error}"))
+}
+
+impl Engine {
+    /// The pack's vision contract; `None` for a text-only pack.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the pack's config or shard index cannot be read.
+    pub fn vision_spec(&self) -> Result<Option<VisionSpec>> {
+        let mut vision = self.vision.borrow_mut();
+        if let Spec::Read(spec) = &vision.spec {
+            return Ok(spec.clone());
+        }
+        let spec = VisionSpec::for_pack(&self.pack).map_err(|e| image_error(&e))?;
+        vision.spec = Spec::Read(spec.clone());
+        Ok(spec)
+    }
+
+    /// Bytes the image path holds: the tower's weights once loaded, and the
+    /// cached tower rows. Zero until the first image.
+    #[must_use]
+    pub fn vision_resident_bytes(&self) -> u64 {
+        let vision = self.vision.borrow();
+        vision.tower.as_ref().map_or(0, Tower::resident_bytes) + vision.rows.resident_bytes()
+    }
+
+    /// The image state of a lane running `prompt` (its image pads already
+    /// expanded, one per tower row) for `input`'s images.
+    ///
+    /// Every image's rows come from the row cache or the tower, one image a
+    /// call as Python runs it; this prompt's images are never evicted while
+    /// it is built. The prompt's positions are `build_mrope_positions`' when
+    /// the model rotates image rows by M-RoPE and the pads fit the grids,
+    /// else the row index on every axis (Python's sequential fallback).
+    ///
+    /// # Errors
+    ///
+    /// Fails for a pack without a tower, pads that do not number the
+    /// images' rows, patches that do not fill an image's grid, or when the
+    /// tower fails to load or run.
+    pub fn vision_prompt(&self, prompt: &[i64], input: &VisionInput) -> Result<Rc<VisionPrompt>> {
+        let spec = self
+            .vision_spec()?
+            .ok_or_else(|| Error::Request("this pack has no vision tower".into()))?;
+        let pad_positions: Vec<i32> = prompt
+            .iter()
+            .enumerate()
+            .filter(|&(_, &id)| id == spec.image_token_id)
+            .map(|(position, _)| i32::try_from(position))
+            .collect::<std::result::Result<_, _>>()
+            .map_err(|_| Error::Request("a prompt past the positions a cache counts".into()))?;
+        let wanted: u64 = input
+            .images
+            .iter()
+            .map(|image| spec.pad_count(image.grid))
+            .sum();
+        if input.images.is_empty() || pad_positions.len() as u64 != wanted {
+            return Err(Error::Request(format!(
+                "{} image pads in the prompt for {} images of {wanted} rows",
+                pad_positions.len(),
+                input.images.len()
+            )));
+        }
+        let pinned: BTreeSet<u64> = input.images.iter().map(|image| image.digest).collect();
+        let mut blocks = Vec::with_capacity(input.images.len());
+        for image in &input.images {
+            blocks.push(self.image_rows(image, &pinned)?);
+        }
+        let rows = if blocks.len() == 1 {
+            blocks.remove(0)
+        } else {
+            concatenate(&blocks, 0)?
+        };
+        let grids: Vec<mtplx_vision::Grid> = input.images.iter().map(|image| image.grid).collect();
+        let built = if self.model.rope_has_mrope() {
+            build_mrope_positions(
+                prompt,
+                spec.image_token_id,
+                Some(spec.video_token_id),
+                &grids,
+                spec.spatial_merge_size,
+                0,
+            )
+        } else {
+            None
+        };
+        let (table, delta) = if let Some(built) = built {
+            built
+        } else {
+            let rows = i32::try_from(prompt.len())
+                .map_err(|_| Error::Request("a prompt past the positions a cache counts".into()))?;
+            ((0..rows).map(|row| [row; 3]).collect(), 0)
+        };
+        Ok(Rc::new(VisionPrompt::new(
+            rows,
+            pad_positions,
+            table,
+            delta,
+        )?))
+    }
+
+    /// One image's merged rows: the cache's, else the tower's (loaded now if
+    /// this is the engine's first image), evaluated and cached.
+    fn image_rows(
+        &self,
+        image: &mtplx_vision::ImageInput,
+        pinned: &BTreeSet<u64>,
+    ) -> Result<Array> {
+        let mut vision = self.vision.borrow_mut();
+        if let Some(rows) = vision.rows.get(image.digest) {
+            return Ok(rows);
+        }
+        if vision.tower.is_none() {
+            vision.tower = Some(Tower::load(&self.pack).map_err(|e| image_error(&e))?);
+        }
+        let tower = vision
+            .tower
+            .as_ref()
+            .ok_or_else(|| Error::Request("the vision tower did not load".into()))?;
+        let config = tower.config();
+        let width =
+            config.in_channels * config.temporal_patch_size * config.patch_size * config.patch_size;
+        let patches = i32::try_from(image.grid.patches())
+            .map_err(|_| Error::Request(format!("an image grid of {:?}", image.grid)))?;
+        if i64::from(patches) * i64::from(width) != i64::try_from(image.patches.len()).unwrap_or(-1)
+        {
+            return Err(Error::Request(format!(
+                "{} patch values for an image grid of {:?}",
+                image.patches.len(),
+                image.grid
+            )));
+        }
+        let pixels = Array::from_slice(&image.patches, &[patches, width]);
+        let rows = tower
+            .forward(&pixels, &[image.grid])
+            .map_err(|e| image_error(&e))?;
+        rows.eval()?;
+        vision.rows.insert(image.digest, rows.clone(), pinned);
+        Ok(rows)
+    }
+}

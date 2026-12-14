@@ -89,6 +89,7 @@ pub fn submit_with(state: &AppState, job: Job, cancel: Arc<AtomicBool>) -> Resul
                     || cancel.load(Ordering::Relaxed)
                     || stopping.load(Ordering::Relaxed)
             }),
+            vision: None,
         })
         .map_err(|error| ApiError::http(503, error.to_string()).with_kind("server_error"))?;
     Ok(Run { receiver, stop })

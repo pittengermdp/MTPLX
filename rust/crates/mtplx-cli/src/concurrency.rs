@@ -182,6 +182,7 @@ fn serve(
                     sink: Box::new(move |event| sender.send((index, event)).is_ok()),
                     cancelled: Box::new(|| false),
                     session: session_of(plan[index].prompt, banked),
+                    vision: None,
                 })
                 .context("submitting a request")?;
             next += 1;

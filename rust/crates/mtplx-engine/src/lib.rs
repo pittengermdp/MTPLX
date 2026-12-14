@@ -18,6 +18,7 @@ mod mtp;
 mod sampling;
 pub mod scheduler;
 mod ssd;
+mod vision;
 
 pub use bank::{
     BankEntryReport, BankLimits, BankOptions, BankReport, BankStats, EntryBytes, LastLookup,
@@ -164,6 +165,8 @@ pub struct Engine {
     pack: PathBuf,
     context_limit: usize,
     unread: Vec<String>,
+    /// The image path: the vision contract, the lazy tower and its row cache.
+    vision: std::cell::RefCell<vision::Vision>,
 }
 
 /// The context limit when `MTPLX_CONTEXT_LIMIT` does not set one: room for the
@@ -256,6 +259,7 @@ impl Engine {
             pack: pack.to_path_buf(),
             context_limit,
             unread: report.unused,
+            vision: std::cell::RefCell::default(),
         })
     }
 

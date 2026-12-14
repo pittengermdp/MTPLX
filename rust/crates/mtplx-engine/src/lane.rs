@@ -8,6 +8,7 @@
 //! so its tokens do not depend on what other lanes run between its steps.
 
 use std::collections::BTreeSet;
+use std::rc::Rc;
 use std::time::Instant;
 
 use mtplx_mlx::RowStable;
@@ -15,7 +16,7 @@ use mtplx_mlx::mlx_rs::Array;
 use mtplx_mlx::mlx_rs::ops::indexing::{IndexOp, argmax_axis};
 use mtplx_mlx::mlx_rs::ops::{concatenate, multiply};
 use mtplx_mlx::mlx_rs::transforms::{async_eval, eval};
-use mtplx_qwen4::{Cache, DraftRing, MtpCache};
+use mtplx_qwen4::{Cache, DraftRing, MtpCache, VisionPrompt};
 
 use crate::bank::{Commit, Restore, Saved, checkpoint_budget, retain};
 use crate::mtp::{RoundState, accept, host_ids, id_array, row_stable_kernels, row_stable_verify};
@@ -185,6 +186,35 @@ impl Lane {
     pub fn with_first_logprobs(mut self, top_k: Option<usize>) -> Self {
         self.logprobs = top_k;
         self
+    }
+
+    /// This lane as an image request's (`None` leaves it text): its trunk
+    /// cache takes `vision` ([`Cache::set_vision`]), so every trunk forward
+    /// of the lane embeds the tower rows for the image pads and rotates its
+    /// rows at the request's positions. The MTP head takes it for its
+    /// prefill history only; the block drafter rotates at sequence indices.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the image's position table does not cover the prompt row
+    /// for row.
+    pub fn with_vision(mut self, vision: Option<Rc<VisionPrompt>>) -> Result<Self> {
+        let Some(vision) = vision else {
+            return Ok(self);
+        };
+        if usize::try_from(vision.table_len()).ok() != Some(self.prompt.len()) {
+            return Err(Error::Request(format!(
+                "an M-RoPE table of {} rows for a prompt of {}",
+                vision.table_len(),
+                self.prompt.len()
+            )));
+        }
+        let cache = match &mut self.path {
+            Path::OneToken { cache, .. } | Path::Block { cache, .. } => cache,
+            Path::Mtp { round, .. } => &mut round.cache,
+        };
+        cache.set_vision(Some(vision));
+        Ok(self)
     }
 
     /// End the lane now, unless it has ended.

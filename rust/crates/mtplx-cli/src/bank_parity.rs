@@ -259,6 +259,7 @@ fn serve_keyed(
                 sink: Box::new(move |event| sender.send((index, event)).is_ok()),
                 cancelled: Box::new(|| false),
                 session: session.cloned(),
+                vision: None,
             })
             .context("submitting a request")?;
     }

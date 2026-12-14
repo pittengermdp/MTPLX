@@ -381,6 +381,15 @@ impl Tower {
         &self.config
     }
 
+    /// Bytes the tower's weights hold.
+    #[must_use]
+    pub fn resident_bytes(&self) -> u64 {
+        self.parameters()
+            .iter()
+            .map(|array| array.nbytes() as u64)
+            .sum()
+    }
+
     /// Every tensor of the tower.
     fn parameters(&self) -> Vec<&Array> {
         let mut out = vec![&self.patch_weight, &self.patch_bias, &self.pos_embed];
@@ -757,6 +766,18 @@ fn gelu_tanh(x: &Array) -> std::result::Result<Array, Exception> {
         half_x.multiply(tanh.add(scalar_like(1.0, x)?)?)
     };
     cached_compile!(Unary, f, x)
+}
+
+/// Whether the pack holds tower tensors under one of the tower's prefixes.
+///
+/// # Errors
+///
+/// Fails when the pack's index or shard headers cannot be read.
+pub fn pack_has_tower(pack: &Path) -> Result<bool> {
+    let weight_map = weight_map(pack)?;
+    Ok(PREFIXES
+        .iter()
+        .any(|p| weight_map.keys().any(|k| k.starts_with(*p))))
 }
 
 /// Every tensor of the pack's tower, named without its prefix.

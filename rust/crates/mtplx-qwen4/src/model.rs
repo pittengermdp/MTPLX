@@ -2,7 +2,7 @@
 //! the stock path (no deferred combine, no compiled decode runs).
 
 use std::path::Path;
-use std::sync::Arc;
+use std::rc::Rc;
 
 use mtplx_mlx::QuantizedLinear;
 use mtplx_mlx::mlx_rs::ops::indexing::{IndexOp, take_axis};
@@ -84,7 +84,7 @@ impl LayerCache {
 pub struct Cache {
     layers: Vec<LayerCache>,
     /// The image request's tower rows and positions ([`Cache::set_vision`]).
-    vision: Option<Arc<VisionPrompt>>,
+    vision: Option<Rc<VisionPrompt>>,
 }
 
 impl Cache {
@@ -94,7 +94,7 @@ impl Cache {
     /// inside its M-RoPE table at their `(t, h, w)` positions and rows past
     /// it at `index + delta` (Python's `vision_rope` scope over every trunk
     /// forward of the request). A restored cache starts as text.
-    pub fn set_vision(&mut self, vision: Option<Arc<VisionPrompt>>) {
+    pub fn set_vision(&mut self, vision: Option<Rc<VisionPrompt>>) {
         for layer in &mut self.layers {
             layer.kv.vision.clone_from(&vision);
         }
@@ -103,7 +103,7 @@ impl Cache {
 
     /// The image request's state, when [`Cache::set_vision`] gave one.
     #[must_use]
-    pub fn vision(&self) -> Option<&Arc<VisionPrompt>> {
+    pub fn vision(&self) -> Option<&Rc<VisionPrompt>> {
         self.vision.as_ref()
     }
 
@@ -385,6 +385,13 @@ impl Model {
         let (head, unused) = MtpHead::load(pack, self.config.clone(), self.glue)?;
         self.mtp = Some(head);
         Ok(unused)
+    }
+
+    /// Whether the model rotates image rows at three-axis M-RoPE positions
+    /// (the pack's `mrope_section` fits its rotated pairs).
+    #[must_use]
+    pub fn rope_has_mrope(&self) -> bool {
+        self.rope.has_mrope()
     }
 
     /// Whether the MTP head is loaded.

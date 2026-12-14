@@ -3089,6 +3089,7 @@ dependencies = [
  "mtplx-bank",
  "mtplx-mlx",
  "mtplx-qwen4",
+ "mtplx-vision",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
