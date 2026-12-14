@@ -4464,3 +4464,19 @@ settled before the bank lookup, because the restore grid takes the width.
   - `bank_parity` under both arms, and a warm restore of an SSD entry written by today's build.
   - The peak and time to first token at 8K and 22.5K. QSA's eager selection holds about 1.1,
     1.4 and 2.2 GB of scores at 64K for 2,048, 2,560 and 4,096 rows, as Python does.
+
+**Where 12a stands (2026-12-14).** The code is in, as local commits on
+`feat/rust-port-phase8-hotspots`, not yet pushed:
+- `f651020b` is the span rule, `mtplx_bank::spans`, tested against a fixture that Python's own
+  `_iter_prefill_chunk_spans` wrote.
+- `2bded5ef` is the bank: per-checkpoint records, the grid that compares plans, store format 3.
+- `543fd363` is the engine: lanes, `kl` and the restore layout follow the width, and `/health`
+  reports it.
+
+The merge is on in this build when the knobs are unset, but it is not shipped until the window
+proves it: the merged arm against Python on MP-M5, and the MP-M2 arm (or the tensor-unit-only
+fallback above). `stock.env` pins both sides at 2,048 rows with no merge, so the existing parity
+numbers keep their meaning. `bank-parity` gains `--first-tail` so its first turn can end in a
+tail that merges: at `--first-tail 256` the body of 4,351 rows runs as `[2048, 4351]`. Its
+expected resume positions follow the engine's width, computed from `spans`, not from the grid
+under test. Its default keeps today's prompts and expectations exactly.
