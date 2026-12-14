@@ -1,0 +1,13 @@
+{
+  "argv": [
+    "config",
+    "unset",
+    "model",
+    "--config",
+    "$TMP/config.toml"
+  ],
+  "config_after": null,
+  "exit_code": 0,
+  "stderr": "",
+  "stdout": "Removed model from $TMP/config.toml\n"
+}

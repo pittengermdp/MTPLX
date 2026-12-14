@@ -1,0 +1,15 @@
+{
+  "argv": [
+    "config",
+    "set",
+    "model",
+    "m",
+    "--dry-run",
+    "--config",
+    "$TMP/config.toml"
+  ],
+  "config_after": "[unclosed\n",
+  "exit_code": 1,
+  "stderr": "cannot safely edit malformed TOML in $TMP/config.toml: Expected ']' at the end of a table declaration (at line 1, column 10); fix the file manually or run `mtplx config reset --yes`\n",
+  "stdout": ""
+}

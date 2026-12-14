@@ -1,0 +1,14 @@
+{
+  "argv": [
+    "config",
+    "set",
+    "model",
+    "m",
+    "--config",
+    "$TMP/config.toml"
+  ],
+  "config_after": "model = \"m\"\n# c\n",
+  "exit_code": 0,
+  "stderr": "",
+  "stdout": "Set model = \"m\" in $TMP/config.toml\n"
+}

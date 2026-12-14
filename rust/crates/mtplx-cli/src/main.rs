@@ -4,6 +4,7 @@ mod bank_parity;
 mod cli_support;
 mod client;
 mod concurrency;
+mod config;
 mod doctor;
 mod encode;
 mod kl;
@@ -12,6 +13,8 @@ mod ops;
 mod parity;
 mod serve_auth;
 mod settings;
+mod toml_lines;
+mod user_config;
 mod watchdog;
 
 use std::collections::BTreeSet;
@@ -142,6 +145,8 @@ enum Command {
     List(models::ListArgs),
     /// Read or change a running server's live settings.
     Settings(settings::SettingsArgs),
+    /// Show or edit the MTPLX user config (~/.mtplx/config.toml).
+    Config(config::ConfigArgs),
     /// Check this Mac, the model store and a running server.
     Doctor(doctor::DoctorArgs),
     /// Check that requests restored from the session bank get their cold
@@ -282,6 +287,7 @@ fn main() -> Result<ExitCode> {
         Command::Pull(args) => return models::pull_run(&args),
         Command::List(args) => models::list_run(&args),
         Command::Settings(args) => return settings::run(&args),
+        Command::Config(args) => return config::config_run(&args),
         Command::Doctor(args) => return doctor::run(&args),
         Command::BankParity(args) => bank_parity::run(&args),
         Command::Ops(command) => return ops::run(command),

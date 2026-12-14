@@ -1,0 +1,13 @@
+{
+  "argv": [
+    "config",
+    "unset",
+    "model_dirs",
+    "--config",
+    "$TMP/config.toml"
+  ],
+  "config_after": "# keep me\nnote = \"\"\"\ntwo\nlines\"\"\"\ncontext_window = 8192\n\n[[array_table]]\nx = 1\n",
+  "exit_code": 0,
+  "stderr": "",
+  "stdout": "Removed model_dirs from $TMP/config.toml\n"
+}
