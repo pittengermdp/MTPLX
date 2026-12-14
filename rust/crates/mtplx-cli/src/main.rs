@@ -143,7 +143,8 @@ enum Command {
     /// Check that requests restored from the session bank get their cold
     /// tokens, in one decoding mode.
     BankParity(bank_parity::BankParityArgs),
-    /// The `mtplx bench` actions: compare run envelopes.
+    /// The `mtplx bench` actions: compare run envelopes, run a prompt suite
+    /// against a running server, smoke-check a server.
     Bench(bench::BenchArgs),
 }
 

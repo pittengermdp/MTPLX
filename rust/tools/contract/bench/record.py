@@ -977,6 +977,78 @@ def record_aime_runner(out: Path) -> None:
 
 # --------------------------------------------------------------------------- main
 
+SERVE_ROUTES: dict[str, tuple[int, str, str]] = {
+    "/ok/health": (200, "application/json", '{"ok": true, "status": "ok", "model": "m"}'),
+    "/ok/metrics": (200, "application/json", '{"requests_total": 3, "decode_tok_s": 55.5}'),
+    "/down/health": (200, "application/json", '{"ok": false, "status": "loading"}'),
+    "/down/metrics": (404, "application/json", '{"error": "no metrics"}'),
+    "/text/health": (200, "text/plain", "fine"),
+    "/text/metrics": (500, "text/plain", "boom"),
+    "/auth/health": (401, "application/json", '{"error": "auth"}'),
+    "/auth/metrics": (403, "application/json", '{"error": "auth"}'),
+    "/zero/health": (200, "application/json", '{"ok": 0}'),
+    "/zero/metrics": (200, "application/json", "[1, 2.5, null]"),
+}
+
+SERVE_CASES = [
+    ("ok", None, 5),
+    ("ok", "flappy", 3),
+    ("down", None, 5),
+    ("text", None, 5),
+    ("auth", "multiturn-flappy", 0),
+    ("zero", None, 5),
+    ("closed", None, 5),
+]
+
+
+def record_serve(out: Path) -> None:
+    """`bench serve` against a local server whose routes are SERVE_ROUTES."""
+    import http.server
+    import socket
+    import threading
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self) -> None:  # noqa: N802 - the stdlib's name
+            status, kind, body = SERVE_ROUTES.get(self.path, (404, "text/plain", "missing"))
+            data = body.encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", kind)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def log_message(self, *args: Any) -> None:
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        closed_port = probe.getsockname()[1]
+    port = server.server_address[1]
+    cases = []
+    try:
+        for prefix, suite, turns in SERVE_CASES:
+            base = f"http://127.0.0.1:{closed_port}" if prefix == "closed" else f"http://127.0.0.1:{port}/{prefix}"
+            args = types.SimpleNamespace(url=base + "/", suite=suite, turns=turns)
+            stdout = io.StringIO()
+            with contextlib.redirect_stdout(stdout):
+                code = public._cmd_bench_serve(args)
+            cases.append(
+                {
+                    "prefix": prefix,
+                    "suite": suite,
+                    "turns": turns,
+                    "stdout": stdout.getvalue().replace(base, "{base}"),
+                    "exit": code,
+                }
+            )
+    finally:
+        server.shutdown()
+    write(out, "serve", {"routes": SERVE_ROUTES, "cases": cases})
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--out", type=Path, default=DEFAULT_OUT)
@@ -995,6 +1067,7 @@ def main() -> int:
         "compare": record_compare,
         "aime_format": record_aime_format,
         "aime_runner": record_aime_runner,
+        "serve": record_serve,
     }
     for name, fn in areas.items():
         if args.only and name not in args.only:
