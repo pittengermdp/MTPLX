@@ -83,6 +83,8 @@ pub fn submit_with(state: &AppState, job: Job, cancel: Arc<AtomicBool>) -> Resul
             priority: job.priority,
             logprobs_top_k: job.logprobs_top_k,
             session: job.session,
+            policy: None,
+            score_top_k: None,
             sink: Box::new(move |event| events.send(event).is_ok()),
             cancelled: Box::new(move || {
                 probe.is_closed()

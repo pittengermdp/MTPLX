@@ -2761,7 +2761,13 @@ Errors use Python's body, `{"error": {"message", "type", "code", "param"}}`, wit
   - `thinking_guard.rs`: the state machine and its env config, including Python's quirks (no re-close once dormant; the forced `</think>` counts as a natural close);
   - `thinking_budget.rs`: the four client spellings and the operator budget, with Python's precedence.
 
-  Their tests use vectors measured on Python's own code. `quiet_for` lets a speculative lane commit several tokens between two observes and still engage where the token-by-token lane would; a test checks this. Neither module is wired into a route yet: the engine hook (a per-request token policy, and the head's history at `k = 0`) waits on the lead's agreement.
+  Their tests use vectors measured on Python's own code. `quiet_for` lets a speculative lane commit several tokens between two observes and still engage where the token-by-token lane would; a test checks this. Neither module is wired into a route yet.
+
+  The engine hook is in, with the interface agreed with the lead (`mtplx-engine/src/policy.rs`):
+  - `Request.policy` is a per-request `TokenPolicy`. The engine asks it before each sampled position, and it answers `Free(n)` (no overlay for the next `n` positions) or `Overlay`, a sparse change to that position's raw logits.
+  - `Sampler::sample_with` subtracts the overlay before temperature, top-k and top-p, as Python's `penalty_overlay`. Greedy takes the first maximum of the f32 row, the lowest id on a tie as `argmax`. The first token's logprobs and the trace still read the raw row.
+  - Without a policy nothing is called and `sample_with(row, None)` runs the old path op for op.
+  - For now a request with a policy runs as a one-token lane (`mode()`), so it never drafts. The speculative lanes come next: drafts capped at the policy's free positions, the overlaid argmax of a round's row 0, and the head's history at `k = 0`.
 - **Logprobs are first-token only, as in Python.** They are served with `max_tokens` 1, no streaming and no stop strings, and K is at most 128. Chat answers `choices[0].logprobs.content[]` with `token`, `logprob`, `bytes` and `top_logprobs`. Completions answers `tokens`, `token_logprobs`, `top_logprobs`, `text_offset` and `token_ids`. The values are a plain float32 log-softmax of the raw logits row, before temperature, top-k or top-p, as Python's `first_token_logprobs` takes them. The engine computes them (`first_logprobs` in `mtplx-engine`, the interface agreed with the lead: `Request.logprobs_top_k`, `Generation.first_token_logprobs`) at a lane's first sample. A logprobs request always runs as a one-token lane, never drafting, so that sample comes from its own solo row, and only such a request reads the row back to the host. Chat's `bytes` are the token's own bytes through the `ByteLevel` table, `null` where Python's rule gives none.
 
 ### CLI
@@ -3000,10 +3006,14 @@ Quality pack's tokenizer (`MTPLX_PARITY_PACK` names another pack).
 
 ### Not in phase 6
 
-- prompt scoring (echo with logprobs), for phase 7. It needs the logits of every prompt row:
-  22K rows of a 248K vocabulary in float32 are about 22 GB, so it has to be computed chunk by
-  chunk, a design of its own. Until then `/v1/completions` answers it with a 400;
-- the thinking-budget guard, whose state machine and budget resolution are ported but not wired (see §5f);
+- prompt scoring (echo with logprobs) on `/v1/completions`, which still answers it with a 400. The
+  engine can score (`Request.score_top_k`, `Generation.prompt_scores`, `mtplx-engine/src/score.rs`), but the server's encoder is not built. The engine's design:
+  - A scoring request runs as its own lane from a cold cache: no bank lookup, no restore, no commit.
+  - Each scheduler step runs one 256-row chunk of the whole prompt (Python's `PROMPT_SCORING_CHUNK_SIZE`, for the same GEMM shapes), so other lanes decode between chunks and a cancel takes effect between them.
+  - Each chunk's logits are reduced on the device and dropped before the next forward: an f32 `logsumexp`, the top K through Python's block-64 prefilter (`_exact_top_k_ids`), and the next prompt token's logprob. Only `[rows, K]` ids and values and `[rows]` logprobs are read back, then sorted on the host by descending logprob and ascending id.
+  - So one chunk's logits exist at a time, never the 22 GB a whole 22K-row prompt's f32 logits would take. A test scores 8,192 rows and bounds the peak.
+  - The lane ends after its last chunk, before any decode. It sends no token, and only a lane that ran every chunk returns scores;
+- the thinking-budget guard: its state machine, budget resolution and the engine's policy hook are in, but no route attaches it (see §5f);
 - retrieval models;
 - fan control;
 - the API-key, rate-limit and CORS flags of `mtplx-rs serve`, and the auth fields of `/health` and the settings:

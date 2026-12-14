@@ -397,6 +397,7 @@ fn play(mut request: Request, script: Option<Script>, bank: Option<Arc<Mutex<Fak
             .then_some(script.session)
             .flatten()
             .map(Box::new),
+        prompt_scores: None,
     }));
 }
 

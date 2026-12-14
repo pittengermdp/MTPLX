@@ -69,6 +69,17 @@ pub struct Request {
     /// The request's session, for the session bank; `None` leaves the bank
     /// out (no lookup, no commit, no [`Generation::session`]).
     pub session: Option<SessionKey>,
+    /// The request's sampling policy (the thinking-budget guard), asked
+    /// before each sampling point; `None` samples the raw logits, exactly as
+    /// before policies existed.
+    pub policy: Option<Box<dyn crate::TokenPolicy>>,
+    /// Score the prompt instead of generating: the logprob of every prompt
+    /// token after the first and the top `K` alternatives at each position
+    /// (`Some(0)`: the logprobs alone). No token is sent, and the result is
+    /// [`Generation::prompt_scores`]. `max_tokens`, `sampling`, `stop_ids`,
+    /// `logprobs_top_k`, `policy` and `session` are ignored: scoring starts
+    /// from a cold cache and banks nothing.
+    pub score_top_k: Option<usize>,
 }
 
 /// Where the engine thread is.
@@ -266,7 +277,8 @@ pub struct EngineConfig {
 }
 
 enum Job {
-    Generate(Request),
+    /// Boxed: a request is several times the size of a bank command.
+    Generate(Box<Request>),
     Bank(BankCommand, mpsc::SyncSender<BankWork>),
 }
 
@@ -413,12 +425,14 @@ impl EngineHandle {
     /// Fails when the engine thread has exited.
     pub fn submit(&self, request: Request) -> Result<()> {
         update(&self.status, |s| s.queued_requests += 1);
-        self.jobs.send(Job::Generate(request)).map_err(|_| {
-            update(&self.status, |s| {
-                s.queued_requests = s.queued_requests.saturating_sub(1);
-            });
-            Error::Stopped
-        })
+        self.jobs
+            .send(Job::Generate(Box::new(request)))
+            .map_err(|_| {
+                update(&self.status, |s| {
+                    s.queued_requests = s.queued_requests.saturating_sub(1);
+                });
+                Error::Stopped
+            })
     }
 
     /// Run `command` against the engine's session bank, between its scheduler
@@ -826,7 +840,7 @@ impl<'a> Serving<'a> {
                 self.next_id += 1;
                 self.policy
                     .submit(id, request.priority, request.prompt.len(), self.now());
-                self.waiting.insert(id, request);
+                self.waiting.insert(id, *request);
             }
             Job::Bank(command, reply) => {
                 let work = self.bank_command(command);
@@ -961,9 +975,13 @@ impl<'a> Serving<'a> {
                 .stop_ids
                 .take()
                 .unwrap_or_else(|| self.engine.stop_ids().clone());
-            let mode = self.mode(request.sampling, request.logprobs_top_k.is_some());
-            let (banking, session) =
-                self.bank_lookup(&request.prompt, request.session.take(), &mode);
+            let mode = self.mode(&request);
+            let (banking, session) = if request.score_top_k.is_some() {
+                (Banking::default(), None)
+            } else {
+                self.bank_lookup(&request.prompt, request.session.take(), &mode)
+            };
+            let policy = request.policy.take();
             let started = self
                 .engine
                 .start_lane_banked(
@@ -974,7 +992,10 @@ impl<'a> Serving<'a> {
                     mode,
                     banking,
                 )
-                .map(|lane| lane.with_first_logprobs(request.logprobs_top_k));
+                .map(|lane| {
+                    lane.with_first_logprobs(request.logprobs_top_k)
+                        .with_policy(policy)
+                });
             match started {
                 Ok(lane) => {
                     self.running.insert(
@@ -1030,6 +1051,8 @@ impl<'a> Serving<'a> {
             LaneMode::OneToken(_) => Needs::Trunk,
             LaneMode::Mtp(_) => Needs::Head,
             LaneMode::Block(_) => Needs::Ring,
+            // Scoring starts cold and banks nothing.
+            LaneMode::Score(_) => return (Banking::default(), None),
         };
         let inexact = bank.inexact_for(&key);
         let (restore, outcome) = bank.lookup(self.engine, prompt, &key, needs);
@@ -1048,11 +1071,17 @@ impl<'a> Serving<'a> {
         )
     }
 
-    /// Greedy requests draft with the loaded drafter; sampled ones, and any
-    /// that asked for logprobs, decode one token at a time.
-    fn mode(&self, sampling: SamplingParams, logprobs: bool) -> LaneMode {
-        let sampler = Sampler::new(sampling);
-        if sampler.is_greedy() && !logprobs {
+    /// A scoring request scores; greedy requests draft with the loaded
+    /// drafter; sampled ones, any that asked for logprobs, and (until the
+    /// speculative lanes cap their drafts at a policy's free positions) any
+    /// with a sampling policy decode one token at a time.
+    fn mode(&self, request: &Request) -> LaneMode {
+        if let Some(top_k) = request.score_top_k {
+            return LaneMode::Score(top_k);
+        }
+        let sampler = Sampler::new(request.sampling);
+        let logprobs = request.logprobs_top_k.is_some();
+        if sampler.is_greedy() && !logprobs && request.policy.is_none() {
             if self.config.block_width > 0 && self.engine.block_size().is_some() {
                 return LaneMode::Block(self.config.block_width);
             }
@@ -1290,6 +1319,7 @@ fn cancelled_before_start() -> Generation {
         speculation: None,
         first_token_logprobs: None,
         session: None,
+        prompt_scores: None,
     }
 }
 

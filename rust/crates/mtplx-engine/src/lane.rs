@@ -6,6 +6,10 @@
 //! one decode step: one token, or one speculative round. A lane runs the
 //! forwards its path runs as one loop, in the same order and on its own cache,
 //! so its tokens do not depend on what other lanes run between its steps.
+//!
+//! A scoring lane ([`LaneMode::Score`]) is prefill only: each step runs one
+//! [`crate::PROMPT_SCORING_CHUNK_ROWS`]-row chunk of the whole prompt for its
+//! logits and reduces them, and the lane ends after the last chunk.
 
 use std::collections::BTreeSet;
 use std::time::Instant;
@@ -19,6 +23,8 @@ use mtplx_qwen4::{Cache, DraftRing, MtpCache};
 
 use crate::bank::{Commit, Restore, Saved, checkpoint_budget, retain};
 use crate::mtp::{RoundState, accept, host_ids, id_array, row_stable_kernels, row_stable_verify};
+use crate::policy::{Overlay, Steer, TokenPolicy};
+use crate::score::Scorer;
 use crate::{
     Engine, Error, FinishReason, FirstLogprobs, Generation, PREFILL_CHUNK_ROWS, Result, Sampler,
     SpecStats, TopLogits, first_logprobs, row_top_logits, top_logits,
@@ -81,6 +87,10 @@ pub enum LaneMode {
     Mtp(usize),
     /// Greedy, with block-drafter rounds that verify this many rows.
     Block(usize),
+    /// Score the prompt, reporting this many alternatives at each position;
+    /// generates nothing. It starts cold, never restores or banks, and never
+    /// batches.
+    Score(usize),
 }
 
 /// One generation in progress.
@@ -108,6 +118,8 @@ pub struct Lane {
     exact_prefill: bool,
     /// Add a checkpoint at the cache's end when the lane commits.
     turn_end: bool,
+    /// The request's sampling policy, asked before each sampled position.
+    policy: Option<Box<dyn TokenPolicy>>,
 }
 
 /// How a lane takes part in the session bank.
@@ -146,6 +158,10 @@ enum Path {
         ring: DraftRing,
         taps: Vec<Array>,
         anchor: i64,
+    },
+    Score {
+        cache: Cache,
+        scorer: Scorer,
     },
 }
 
@@ -187,6 +203,16 @@ impl Lane {
         self
     }
 
+    /// Ask `policy` before each sampled position. A one-token lane hands
+    /// the overlay it asks for to the sampler; speculative lanes are not
+    /// given one yet (the handle runs a request with a policy one token at a
+    /// time).
+    #[must_use]
+    pub fn with_policy(mut self, policy: Option<Box<dyn TokenPolicy>>) -> Self {
+        self.policy = policy;
+        self
+    }
+
     /// End the lane now, unless it has ended.
     pub fn cancel(&mut self) {
         self.finish.get_or_insert(FinishReason::Cancelled);
@@ -198,19 +224,37 @@ impl Lane {
         let first = self.first_token_at.unwrap_or_else(Instant::now);
         let mut tops = self.tops;
         tops.truncate(self.tokens.len());
+        let finish_reason = self.finish.unwrap_or(FinishReason::Cancelled);
         let speculation = match self.path {
             Path::OneToken { .. } => None,
             Path::Mtp { stats, .. } | Path::Block { stats, .. } => Some(stats),
+            Path::Score { scorer, .. } => {
+                // Only a scoring lane that ran every chunk has scores.
+                let scores = scorer.into_scores();
+                return Generation {
+                    tokens: Vec::new(),
+                    finish_reason,
+                    prefill_seconds: scores.seconds,
+                    decode_seconds: 0.0,
+                    trace: Vec::new(),
+                    speculation: None,
+                    first_token_logprobs: None,
+                    session: None,
+                    prompt_scores: (finish_reason == FinishReason::Length)
+                        .then(|| Box::new(scores)),
+                };
+            }
         };
         Generation {
             tokens: self.tokens,
-            finish_reason: self.finish.unwrap_or(FinishReason::Cancelled),
+            finish_reason,
             prefill_seconds: first.duration_since(self.started).as_secs_f64(),
             decode_seconds: first.elapsed().as_secs_f64(),
             trace: tops,
             speculation,
             first_token_logprobs: self.first_logprobs.map(Box::new),
             session: None,
+            prompt_scores: None,
         }
     }
 
@@ -262,6 +306,7 @@ impl Lane {
             }
         }
         let (positional, head, ring) = match &self.path {
+            Path::Score { .. } => return None,
             Path::OneToken { cache, .. } => (cache.positional(), None, None),
             Path::Mtp { round, .. } => (
                 round.cache.positional(),
@@ -396,6 +441,7 @@ impl Engine {
             saved: keep.then_some(inherited),
             exact_prefill,
             turn_end: keep && inexact,
+            policy: None,
         })
     }
 
@@ -473,6 +519,15 @@ impl Engine {
                     anchor: 0,
                 }
             }
+            LaneMode::Score(top_k) => {
+                if restored {
+                    return Err(Error::Request("a scoring lane starts cold".into()));
+                }
+                Path::Score {
+                    cache,
+                    scorer: Scorer::new(top_k),
+                }
+            }
         };
         Ok((path, inherited))
     }
@@ -510,6 +565,9 @@ impl Engine {
         if lane.finish.is_some() {
             return Ok(());
         }
+        if let Path::Score { .. } = lane.path {
+            return self.score_step(lane, observe);
+        }
         let body = lane.prompt.len() - 1;
         if lane.prefilled < body {
             let end = (lane.prefilled + PREFILL_CHUNK_ROWS).min(body);
@@ -529,6 +587,7 @@ impl Engine {
                     round, body_hidden, ..
                 } => self.mtp_prefill_chunk(chunk, round, body_hidden, observe)?,
                 Path::Block { cache, taps, .. } => self.block_prefill_chunk(chunk, cache, taps)?,
+                Path::Score { .. } => return Err(Error::Request("a scoring lane".into())),
             }
             lane.prefilled = end;
             if let Some(saved) = lane.saved.as_mut() {
@@ -542,7 +601,43 @@ impl Engine {
             Path::OneToken { .. } => self.one_token_step(lane, first, on_token, observe),
             Path::Mtp { .. } => self.mtp_step(lane, first, on_token, observe),
             Path::Block { .. } => self.block_step(lane, first, on_token),
+            Path::Score { .. } => Err(Error::Request("a scoring lane".into())),
         }
+    }
+
+    /// A scoring lane's step: the next chunk of the prompt, every row's
+    /// logits reduced to its scores, then the lane ends after the last
+    /// chunk, before any decode. The next chunk's PLE rows load meanwhile,
+    /// as a prefill's do.
+    fn score_step(&self, lane: &mut Lane, observe: &mut dyn FnMut(&str, &Array)) -> Result<()> {
+        let Path::Score { cache, scorer } = &mut lane.path else {
+            return Err(Error::Request("not a scoring lane".into()));
+        };
+        let prompt = &lane.prompt;
+        let start = scorer.rows_done();
+        let done = scorer.step(prompt, |chunk| {
+            let end = start + chunk.len();
+            if ple_lookahead() {
+                if start == 0 {
+                    self.model.prefetch_ple(&[], &prompt[..end]);
+                }
+                let ahead = (end + crate::PROMPT_SCORING_CHUNK_ROWS).min(prompt.len());
+                self.model.prefetch_ple(&prompt[..end], &prompt[end..ahead]);
+            }
+            let rows = i32::try_from(chunk.len())
+                .map_err(|_| Error::Request("a scoring chunk's rows".into()))?;
+            let logits = self
+                .model
+                .forward_observed(&[chunk.to_vec()], cache, Some(rows), observe)?
+                .ok_or_else(|| Error::Request("the model returned no logits".into()))?;
+            cache.async_eval_with([&logits])?;
+            Ok(logits)
+        })?;
+        lane.prefilled = scorer.rows_done();
+        if done {
+            lane.finish = Some(FinishReason::Length);
+        }
+        Ok(())
     }
 
     /// The one-token loop's body: sample the logits in flight, start the
@@ -575,7 +670,8 @@ impl Engine {
         if lane.trace {
             lane.tops.push(top_logits(&current)?);
         }
-        let token = sampler.sample(&current)?;
+        let overlay = steer_overlay(&mut lane.policy, &lane.tokens);
+        let token = sampler.sample_with(&current, overlay.as_ref())?;
         if let Some(first) = first_logprobs_at(lane.logprobs, &lane.tokens, &current, token)? {
             lane.first_logprobs = Some(first);
         }
@@ -1239,6 +1335,7 @@ fn mtp_plan(lane: &Lane, limit: usize) -> Result<MtpPlan> {
 /// prefill's.
 fn checkpoint_of(path: &Path, exact: bool) -> Result<Saved> {
     Ok(match path {
+        Path::Score { .. } => return Err(Error::Request("a scoring lane".into())),
         Path::OneToken { cache, .. } | Path::Block { cache, .. } => Saved {
             checkpoint: cache.checkpoint()?,
             hidden: None,
@@ -1267,6 +1364,7 @@ fn checkpoint_of(path: &Path, exact: bool) -> Result<Saved> {
 /// ring lacks the rows up to the end, or when MLX fails.
 fn turn_end_of(path: &Path, committed: usize) -> Option<Saved> {
     let (trunk, hidden) = match path {
+        Path::Score { .. } => return None,
         Path::OneToken { cache, .. } => (cache, None),
         Path::Block { cache, ring, .. } => {
             if ring.end() < cache.offset() {
@@ -1335,7 +1433,8 @@ fn sample_lane(lane: &mut Lane) -> Result<(i64, bool, bool)> {
     if lane.trace {
         lane.tops.push(top_logits(&current)?);
     }
-    let token = sampler.sample(&current)?;
+    let overlay = steer_overlay(&mut lane.policy, &lane.tokens);
+    let token = sampler.sample_with(&current, overlay.as_ref())?;
     if let Some(first) = first_logprobs_at(lane.logprobs, &lane.tokens, &current, token)? {
         lane.first_logprobs = Some(first);
     }
@@ -1344,6 +1443,16 @@ fn sample_lane(lane: &mut Lane) -> Result<(i64, bool, bool)> {
     let stop = lane.stop_ids.contains(&token);
     let full = lane.tokens.len() >= lane.budget;
     Ok((token, stop, full))
+}
+
+/// The overlay `policy` asks for at position `tokens.len()`: `None` without
+/// a policy (nothing is called), or when it answers `Free`. A one-token lane
+/// asks at every position, which keeps `Free(n)`'s promise.
+fn steer_overlay(policy: &mut Option<Box<dyn TokenPolicy>>, tokens: &[i64]) -> Option<Overlay> {
+    match policy.as_mut()?.steer(tokens) {
+        Steer::Overlay(overlay) => Some(overlay),
+        Steer::Free(_) => None,
+    }
 }
 
 /// At a lane's first sample (`tokens` still empty), the logprobs of `token`
@@ -1397,5 +1506,44 @@ impl RoundState {
             mtp_cache: MtpCache::default(),
             hidden: Array::from_int(0),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use super::steer_overlay;
+    use crate::policy::{Overlay, Steer, TokenPolicy};
+
+    /// Frees the first two positions, then forces id 9, recording the
+    /// position of each call.
+    struct Stub(Arc<Mutex<Vec<usize>>>);
+
+    impl TokenPolicy for Stub {
+        fn steer(&mut self, tokens: &[i64]) -> Steer {
+            self.0.lock().unwrap().push(tokens.len());
+            if tokens.len() < 2 {
+                Steer::Free(2 - tokens.len())
+            } else {
+                Steer::Overlay(Overlay(vec![(9, -1e9)]))
+            }
+        }
+    }
+
+    #[test]
+    fn the_hook_asks_the_policy_once_per_position() {
+        assert_eq!(steer_overlay(&mut None, &[1, 2, 3]), None);
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let mut policy: Option<Box<dyn TokenPolicy>> = Some(Box::new(Stub(Arc::clone(&calls))));
+        let mut tokens = Vec::new();
+        let mut overlays = Vec::new();
+        for token in 0..4 {
+            overlays.push(steer_overlay(&mut policy, &tokens));
+            tokens.push(token);
+        }
+        let force = Some(Overlay(vec![(9, -1e9)]));
+        assert_eq!(overlays, [None, None, force.clone(), force]);
+        assert_eq!(*calls.lock().unwrap(), [0, 1, 2, 3]);
     }
 }
