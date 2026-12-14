@@ -235,8 +235,13 @@ def compiling() -> str | None:
     out = subprocess.run(["pgrep", "-lx", "rustc|cc1plus|clang|cmake|ninja|swift-frontend"],
                          capture_output=True, text=True, check=False).stdout.strip()
     if not out:  # `cargo test` runs test binaries (some on the GPU) with no compiler up
-        out = subprocess.run(["pgrep", "-fl", "cargo (build|test|bench|clippy|run|nextest)"],
-                             capture_output=True, text=True, check=False).stdout.strip()
+        found = subprocess.run(["pgrep", "-fl", "cargo (build|test|bench|clippy|run|nextest)"],
+                               capture_output=True, text=True, check=False).stdout
+        # A shell whose command text only names cargo (another session's wrapper, waiting)
+        # compiles nothing; a cargo it starts is its own process and matches here.
+        out = "\n".join(line for line in found.splitlines()
+                        if len(line.split()) > 1
+                        and os.path.basename(line.split()[1]) not in ("bash", "zsh", "sh"))
     return out.splitlines()[0][:60] if out else None
 
 
