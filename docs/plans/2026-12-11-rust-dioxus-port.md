@@ -4132,3 +4132,20 @@ values):
 The default turns on only if decode is faster beyond noise and the prefill peak and time to
 first token at 8K and 22.5K hold. If the prefill peak is bad, a phase-scoped shim like
 Python's comes next, with the lead's agreement first. The results go here.
+
+**A default keyed per machine (the lead, 2026-12-14).** MP-M2 measured about 1% for 2.8 GiB
+of MLX peak. So if M5 wins clearly and M2 doesn't, the default lifts the rule only on the
+machine where it was measured, and keeps MLX's rule everywhere else. The rollback
+(`MTPLX_DECODE_BUFFER_RULE=mlx`) and the `/health` receipt stay. Window 2 records the
+memory cost beside the speed gain: MLX's run peak (`health_end.json`), max RSS and peak
+footprint (`time -l`), lifted against MLX's rule. B1's peak is the 8K peak, and B2's is
+the 22.5K peak.
+
+The key cannot come from `mtplx_mlx::gpu_architecture`: it asks MLX for device info,
+which creates MLX's Metal device, and that is when MLX reads the variable. Proposed
+instead (pending the lead's answer):
+- Read `sysctlbyname("machdep.cpu.brand_string")` and `("hw.memsize")` before the
+  variable is set. That needs no MLX and no Metal, starts no threads, and adds no crate.
+- MP-M5 reports `Apple M5 Max`, 137,438,953,472 bytes, `Mac17,6`. The rule would be
+  lifted where both match: that brand and at least 128 GiB.
+- The architecture name (`applegpu_g17s`) is logged beside the key once the device exists.
