@@ -23,6 +23,7 @@ mod messages;
 mod responses;
 mod retrieval;
 pub mod session;
+mod vision;
 
 pub use admin::{AdminFuture, NoSessionBank, SessionAdmin};
 pub use backend::{Backend, FakeBackend, Script};
@@ -71,6 +72,8 @@ pub struct AppState {
     /// Whether the engine keeps a session bank.
     banked: bool,
     sessions: Mutex<banking::Sessions>,
+    /// The pack's image contract; `None` for a text-only pack.
+    vision: Option<vision::Vision>,
 }
 
 impl AppState {
@@ -168,6 +171,7 @@ impl AppState {
             admin: RwLock::new(Arc::new(NoSessionBank)),
             banked,
             sessions: Mutex::new(banking::Sessions::default()),
+            vision: vision::Vision::for_pack(pack),
         }))
     }
 

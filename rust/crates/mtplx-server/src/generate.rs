@@ -31,6 +31,8 @@ pub struct Job {
     pub logprobs_top_k: Option<usize>,
     /// The session the bank runs it in; `None` leaves the bank alone.
     pub session: Option<SessionKey>,
+    /// An image request's preprocessed images, in pad order (`None`: text).
+    pub vision: Option<Arc<mtplx_vision::VisionInput>>,
 }
 
 /// A submitted generation's events. Dropping it, or [`Run::cancel`],
@@ -89,7 +91,7 @@ pub fn submit_with(state: &AppState, job: Job, cancel: Arc<AtomicBool>) -> Resul
                     || cancel.load(Ordering::Relaxed)
                     || stopping.load(Ordering::Relaxed)
             }),
-            vision: None,
+            vision: job.vision,
         })
         .map_err(|error| ApiError::http(503, error.to_string()).with_kind("server_error"))?;
     Ok(Run { receiver, stop })

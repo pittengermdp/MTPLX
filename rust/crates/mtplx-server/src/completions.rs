@@ -73,6 +73,7 @@ fn prepare(state: &AppState, headers: &HeaderMap, bytes: &[u8]) -> Result<Prepar
             sampling,
             priority: request_priority(headers, params.metadata.as_ref()),
             logprobs_top_k,
+            vision: None,
         },
         stream: params.stream,
         stop: params.stop,

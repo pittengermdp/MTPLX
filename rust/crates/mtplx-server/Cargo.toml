@@ -10,10 +10,13 @@ build = "../mlx-rpath.rs"
 
 [dependencies]
 axum.workspace = true
+base64 = "0.22"
 mlx-sys.workspace = true
 mtplx-api.workspace = true
 mtplx-engine.workspace = true
 mtplx-pack.workspace = true
+mtplx-vision.workspace = true
+reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
@@ -25,7 +28,6 @@ tracing.workspace = true
 [dev-dependencies]
 criterion.workspace = true
 dhat.workspace = true
-reqwest.workspace = true
 
 [[bench]]
 name = "routes"

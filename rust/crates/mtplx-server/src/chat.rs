@@ -91,18 +91,10 @@ fn encode(
         tools: prompt_tools,
         ..ChatOptions::default()
     };
-    let encoded = state
+    state
         .encoder
         .encode(&params.messages, &options)
-        .map_err(|error| ApiError::bad_request(error.to_string()))?;
-    // The encoder lays out image pads; the server does not yet fetch and
-    // preprocess the images they stand for.
-    if !encoded.images.is_empty() {
-        return Err(ApiError::bad_request(
-            "image input is not supported by the Rust port yet",
-        ));
-    }
-    Ok(encoded)
+        .map_err(|error| ApiError::bad_request(error.to_string()))
 }
 
 /// The number of prompt tokens a chat request body encodes to, as
@@ -113,7 +105,11 @@ pub(crate) fn prompt_tokens(
     deferred: &[String],
 ) -> Result<usize, ApiError> {
     let params = ChatParams::parse(body)?;
-    Ok(encode(state, &params, deferred)?.token_ids.len())
+    let encoded = encode(state, &params, deferred)?;
+    // Python fetches the images (a URL it cannot read is a 400) and counts
+    // one pad per image.
+    crate::vision::check_images(&encoded.images)?;
+    Ok(encoded.token_ids.len())
 }
 
 fn prepare(
@@ -124,7 +120,20 @@ fn prepare(
 ) -> Result<Prepared, ApiError> {
     let params = ChatParams::parse(body)?;
     let encoded = encode(state, &params, deferred)?;
-    let prompt: Vec<i64> = encoded.token_ids.iter().map(|&id| i64::from(id)).collect();
+    let mut prompt: Vec<i64> = encoded.token_ids.iter().map(|&id| i64::from(id)).collect();
+    // An image's one pad becomes its tower rows; the engine takes the
+    // preprocessed images with the prompt.
+    let vision = if encoded.images.is_empty() {
+        None
+    } else {
+        let vision = state
+            .vision
+            .as_ref()
+            .ok_or_else(|| ApiError::bad_request("model has no vision tower"))?;
+        let (expanded, images) = vision.prepare(&prompt, &encoded.images)?;
+        prompt = expanded;
+        Some(Arc::new(images))
+    };
     let max_tokens = generate::token_budget(state, prompt.len(), params.max_tokens)?;
     let sampling = generate::sampling(
         state,
@@ -141,6 +150,7 @@ fn prepare(
             sampling,
             priority: request_priority(headers, params.metadata.as_ref()),
             logprobs_top_k: params.logprobs_top_k,
+            vision,
         },
         stream: params.stream,
         stop: params.stop,
@@ -174,7 +184,9 @@ pub(crate) fn start(
     let span = tracing::debug_span!("http.prepare", endpoint, stream = tracing::field::Empty);
     let mut prepared = span.in_scope(|| prepare(state, headers, body, deferred))?;
     span.record("stream", prepared.stream);
-    let bank = state.banked.then(|| BankRelay {
+    // The bank keys prompts by token ids, which image pads share: an image
+    // request leaves it out.
+    let bank = (state.banked && prepared.job.vision.is_none()).then(|| BankRelay {
         banking: banking::plan(&state.sessions, &asked(headers, body), &prepared.job.prompt),
         prompt: prepared.job.prompt.clone(),
         state: Arc::clone(state),
@@ -667,6 +679,58 @@ mod tests {
         let backend: Arc<dyn Backend> = Arc::clone(&fake) as Arc<dyn Backend>;
         let state = AppState::with_banked_backend(&pack, None, backend).expect("the state builds");
         Some((state, fake))
+    }
+
+    /// An image part reaches the engine as its pads, one per tower row
+    /// (Python's grid for this 40 x 30 PNG is 1 x 14 x 20: 70 rows), with
+    /// its patches; the bank is left out even with a session asked for.
+    #[tokio::test]
+    async fn an_image_part_expands_to_its_rows() {
+        use base64::Engine as _;
+        let Some((state, fake)) = banked() else {
+            return;
+        };
+        let png = std::fs::read(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../mtplx-vision/tests/fixtures/decode/rgb.png"),
+        )
+        .expect("the fixture PNG");
+        let url = format!(
+            "data:image/png;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(&png)
+        );
+        fake.fallback(Script::new(Vec::new(), FinishReason::Stop));
+        let mut headers = HeaderMap::new();
+        headers.insert("x-mtplx-session-id", HeaderValue::from_static("chat-img"));
+        let body = json!({
+            "messages": [{"role": "user", "content": [
+                {"type": "text", "text": "What is this?"},
+                {"type": "image_url", "image_url": {"url": url}},
+            ]}],
+            "max_tokens": 4,
+            "temperature": 0,
+        });
+        let started = start(&state, &headers, &body, &[], "chat").expect("starts");
+        started
+            .answer
+            .collect(started.relay)
+            .await
+            .expect("answers");
+        let prompts = fake.prompts();
+        let prompt = prompts.last().expect("a prompt reached the backend");
+        let pads = prompt.iter().filter(|&&id| id == 248_056).count();
+        assert_eq!(pads, 70);
+        let first = prompt.iter().position(|&id| id == 248_056).expect("pads");
+        assert_eq!(prompt[first - 1], 248_053, "vision_start before the rows");
+        assert_eq!(prompt[first + 70], 248_054, "vision_end after them");
+        // A URL that is not data: or http(s) is the client's error.
+        let body = json!({
+            "messages": [{"role": "user", "content": [
+                {"type": "image_url", "image_url": {"url": "file:///etc/hosts"}},
+            ]}],
+        });
+        let refused = start(&state, &HeaderMap::new(), &body, &[], "chat").err();
+        assert!(refused.is_some_and(|e| e.to_string().contains("data: URL")));
     }
 
     /// A turn in a named session reports the bank's outcome in
