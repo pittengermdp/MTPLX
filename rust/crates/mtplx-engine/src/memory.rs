@@ -13,6 +13,7 @@
 //! is `total / 4 * 3` and 60% is `total * 3 / 5`, the form that gives
 //! 82,463,372,083 for 128 GiB of RAM.
 
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use mtplx_mlx::mlx_rs::{self, Array, Device, DeviceInfoValue};
@@ -143,6 +144,165 @@ pub struct MemoryCaps {
     pub system_wired_limit_bytes: Option<u64>,
     /// Why nothing was applied: `ram_unknown`, or the cap call's error.
     pub error: Option<String>,
+    /// MLX's command-buffer size rule, as `main` set it before MLX's device
+    /// existed ([`apply_command_buffer_rule`]). Not one of Python's receipt
+    /// keys; `None` in a status written before the field existed.
+    #[serde(default)]
+    pub command_buffer: Option<CommandBufferRule>,
+}
+
+/// MLX's command-buffer size variable. MLX reads it once, when it creates its
+/// Metal device, and from then on closes the open command buffer whenever the
+/// buffers it has bound add up to more than that many MiB.
+pub const MLX_BUFFER_ENV: &str = "MLX_MAX_MB_PER_BUFFER";
+
+/// Python's operator setting for the same limit (`mtplx/mlx_process_env.py`):
+/// a number of MiB, or `mlx`, `0`, `off`, `false`, `no` or `default` for MLX's
+/// own limit.
+pub const OVERRIDE_BUFFER_ENV: &str = "MTPLX_MLX_COMMAND_BUFFER_MB";
+
+/// The decode buffer rule's switch, Python's rollback name: `mlx` (or `0`,
+/// `off`, `false`) keeps MLX's limit, and `lifted` (or `1`, `on`, `true`)
+/// lifts it for the whole process.
+pub const DECODE_BUFFER_RULE_ENV: &str = "MTPLX_DECODE_BUFFER_RULE";
+
+/// The lifted limit in MLX's unit, Python's `LIFTED_MB`: no set of arrays a
+/// decode step binds reaches it.
+pub const LIFTED_BUFFER_MB: u64 = 1 << 20;
+
+/// Whether an unset [`DECODE_BUFFER_RULE_ENV`] lifts the limit. The lift is
+/// process-wide, so it also reaches prefill. It stays off until prefill's
+/// peak memory and time to first token are measured at 8K and 22.5K.
+const LIFT_BY_DEFAULT: bool = false;
+
+/// The `MTPLX_MLX_COMMAND_BUFFER_MB` values that leave MLX's limit alone.
+const LEAVE_ALONE: [&str; 6] = ["0", "off", "false", "no", "mlx", "default"];
+
+/// What the process told MLX about its command-buffer size limit, in the
+/// shape of Python's `mlx_command_buffer_mb` receipt.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommandBufferRule {
+    /// The limit in MiB, `None` for MLX's own (50 on a Max).
+    pub value_mb: Option<u64>,
+    /// Where it came from:
+    /// - `operator:MLX_MAX_MB_PER_BUFFER` (`:unparsed` when it is not a
+    ///   number): the operator set MLX's variable, and it stands;
+    /// - `override:MTPLX_MLX_COMMAND_BUFFER_MB`, or `override:mlx_default`;
+    /// - `rollback:MTPLX_DECODE_BUFFER_RULE`: the switch asked for MLX's limit;
+    /// - `decode_rule:lifted`: the switch lifted it;
+    /// - `default:lifted` or `default:mlx_default`: the switch is unset;
+    /// - `unset`: nothing applied the rule in this process.
+    pub source: String,
+}
+
+impl CommandBufferRule {
+    fn new(value_mb: Option<u64>, source: &str) -> Self {
+        Self {
+            value_mb,
+            source: source.to_owned(),
+        }
+    }
+}
+
+/// The command-buffer rule for the raw `MLX_MAX_MB_PER_BUFFER`,
+/// `MTPLX_MLX_COMMAND_BUFFER_MB` and `MTPLX_DECODE_BUFFER_RULE` values, in
+/// that order of precedence, with `lift_by_default` deciding an unset switch.
+/// The operator's values come first, as in Python's `buffer_limits.enable`.
+#[must_use]
+pub fn plan_command_buffer(
+    mlx_env: Option<&str>,
+    override_env: Option<&str>,
+    rule_env: Option<&str>,
+    lift_by_default: bool,
+) -> CommandBufferRule {
+    if let Some(direct) = mlx_env.map(str::trim).filter(|raw| !raw.is_empty()) {
+        return match direct.parse::<u64>() {
+            Ok(mb) => CommandBufferRule::new(Some(mb), "operator:MLX_MAX_MB_PER_BUFFER"),
+            Err(_) => CommandBufferRule::new(None, "operator:MLX_MAX_MB_PER_BUFFER:unparsed"),
+        };
+    }
+    let wanted = override_env
+        .map(|raw| raw.trim().to_lowercase())
+        .filter(|raw| !raw.is_empty());
+    if let Some(raw) = wanted {
+        if LEAVE_ALONE.contains(&raw.as_str()) {
+            return CommandBufferRule::new(None, "override:mlx_default");
+        }
+        // A number that does not parse is no choice: the switch decides.
+        if let Ok(mb) = raw.parse::<i64>() {
+            return match u64::try_from(mb) {
+                Ok(mb) if mb > 0 => {
+                    CommandBufferRule::new(Some(mb), "override:MTPLX_MLX_COMMAND_BUFFER_MB")
+                }
+                _ => CommandBufferRule::new(None, "override:mlx_default"),
+            };
+        }
+    }
+    match rule_env.map(|raw| raw.trim().to_lowercase()).as_deref() {
+        Some("mlx" | "0" | "off" | "false") => {
+            CommandBufferRule::new(None, "rollback:MTPLX_DECODE_BUFFER_RULE")
+        }
+        Some("lifted" | "1" | "on" | "true") => {
+            CommandBufferRule::new(Some(LIFTED_BUFFER_MB), "decode_rule:lifted")
+        }
+        _ if lift_by_default => CommandBufferRule::new(Some(LIFTED_BUFFER_MB), "default:lifted"),
+        _ => CommandBufferRule::new(None, "default:mlx_default"),
+    }
+}
+
+/// The rule [`apply_command_buffer_rule`] put in place.
+static COMMAND_BUFFER_RULE: OnceLock<CommandBufferRule> = OnceLock::new();
+
+/// Decide MLX's command-buffer size rule from the environment
+/// ([`plan_command_buffer`]) and, when it is this process's choice, put it in
+/// `MLX_MAX_MB_PER_BUFFER` for MLX to read when it creates its Metal device.
+/// MLX reads the variable only then, so a call after the first MLX call does
+/// nothing. A second call keeps the first one's rule.
+///
+/// # Safety
+///
+/// It writes the process environment, which is sound only while no other
+/// thread exists (another thread could read the environment at the same
+/// time). Call it as the first statement of `main`, before any runtime,
+/// profiler or logger starts a thread.
+pub unsafe fn apply_command_buffer_rule() {
+    if COMMAND_BUFFER_RULE.get().is_some() {
+        return;
+    }
+    let read = |key: &str| std::env::var(key).ok();
+    let rule = plan_command_buffer(
+        read(MLX_BUFFER_ENV).as_deref(),
+        read(OVERRIDE_BUFFER_ENV).as_deref(),
+        read(DECODE_BUFFER_RULE_ENV).as_deref(),
+        LIFT_BY_DEFAULT,
+    );
+    if let Some(mb) = rule.value_mb
+        && !rule.source.starts_with("operator:")
+    {
+        // SAFETY: the caller guarantees this thread is the only one, so no
+        // other thread reads the environment while it changes.
+        unsafe { std::env::set_var(MLX_BUFFER_ENV, mb.to_string()) };
+    }
+    // Only this thread exists, so the cell is still empty.
+    let _ = COMMAND_BUFFER_RULE.set(rule);
+}
+
+/// The command-buffer rule this process runs under: the one
+/// [`apply_command_buffer_rule`] put in place, else the operator's
+/// `MLX_MAX_MB_PER_BUFFER`, else `unset` (MLX's own limit).
+#[must_use]
+pub fn command_buffer_rule() -> CommandBufferRule {
+    COMMAND_BUFFER_RULE.get().cloned().unwrap_or_else(|| {
+        match plan_command_buffer(
+            std::env::var(MLX_BUFFER_ENV).ok().as_deref(),
+            None,
+            None,
+            false,
+        ) {
+            operator if operator.source.starts_with("operator:") => operator,
+            _ => CommandBufferRule::new(None, "unset"),
+        }
+    })
 }
 
 /// The caps for a machine of `total` bytes with the recommended working set
@@ -187,6 +347,7 @@ pub fn plan(
         wired_limit_requested_bytes: requested,
         system_wired_limit_bytes: system,
         error: (!applied).then(|| "ram_unknown".to_owned()),
+        command_buffer: None,
     }
 }
 
@@ -241,6 +402,7 @@ pub fn apply() -> MemoryCaps {
             caps.error = Some(errors.join("; "));
         }
     }
+    let command_buffer = command_buffer_rule();
     tracing::info!(
         applied = caps.applied,
         total_ram_bytes = caps.total_ram_bytes,
@@ -248,8 +410,11 @@ pub fn apply() -> MemoryCaps {
         memory_limit_source = %caps.memory_limit_source,
         wired_limit_bytes = caps.wired_limit_bytes,
         error = caps.error.as_deref(),
+        command_buffer_mb = command_buffer.value_mb,
+        command_buffer_source = %command_buffer.source,
         "metal memory caps"
     );
+    caps.command_buffer = Some(command_buffer);
     caps
 }
 
@@ -339,7 +504,10 @@ fn seconds_env(name: &str) -> Option<Duration> {
 mod tests {
     use std::time::{Duration, Instant};
 
-    use super::{GIB, Keepalive, default_wired, parse_size, plan, usable_engine_bytes};
+    use super::{
+        GIB, Keepalive, LIFTED_BUFFER_MB, default_wired, parse_size, plan, plan_command_buffer,
+        usable_engine_bytes,
+    };
 
     /// The 75% rule, the desktop headroom from 128 GiB up, and a raised
     /// working set inside the OS margin.
@@ -437,5 +605,66 @@ mod tests {
         if let Some(finished) = now.checked_sub(Duration::from_secs(601)) {
             assert_eq!(armed.wait(Some(finished), now), None);
         }
+    }
+
+    /// The operator's MLX variable stands over everything; Python's override
+    /// comes next; then the switch, and an unset switch follows the default.
+    #[test]
+    fn command_buffer_rule_takes_the_operator_then_the_override_then_the_switch() {
+        let rule = |mlx, over, switch, default| {
+            let planned = plan_command_buffer(mlx, over, switch, default);
+            (planned.value_mb, planned.source)
+        };
+        let lifted = Some(LIFTED_BUFFER_MB);
+        let operator = "operator:MLX_MAX_MB_PER_BUFFER".to_owned();
+        assert_eq!(
+            rule(Some(" 64 "), Some("8"), Some("lifted"), true),
+            (Some(64), operator.clone())
+        );
+        assert_eq!(
+            rule(Some("big"), None, Some("lifted"), true),
+            (None, format!("{operator}:unparsed"))
+        );
+        assert_eq!(
+            rule(Some(""), Some("256"), Some("lifted"), false),
+            (Some(256), "override:MTPLX_MLX_COMMAND_BUFFER_MB".to_owned())
+        );
+        for leave in ["mlx", "0", "OFF", "-5", "default"] {
+            assert_eq!(
+                rule(None, Some(leave), Some("lifted"), true),
+                (None, "override:mlx_default".to_owned()),
+                "{leave}"
+            );
+        }
+        assert_eq!(
+            rule(None, Some("lots"), Some("on"), false),
+            (lifted, "decode_rule:lifted".to_owned())
+        );
+        for back in ["mlx", "0", "off", " False "] {
+            assert_eq!(
+                rule(None, None, Some(back), true),
+                (None, "rollback:MTPLX_DECODE_BUFFER_RULE".to_owned()),
+                "{back}"
+            );
+        }
+        for on in ["lifted", "1", "ON", "true"] {
+            assert_eq!(
+                rule(None, None, Some(on), false),
+                (lifted, "decode_rule:lifted".to_owned()),
+                "{on}"
+            );
+        }
+        assert_eq!(
+            rule(None, None, None, true),
+            (lifted, "default:lifted".to_owned())
+        );
+        assert_eq!(
+            rule(None, None, Some("maybe"), true),
+            (lifted, "default:lifted".to_owned())
+        );
+        assert_eq!(
+            rule(None, None, None, false),
+            (None, "default:mlx_default".to_owned())
+        );
     }
 }

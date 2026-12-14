@@ -201,6 +201,8 @@ fn restore_inexact(flag: Option<BankRestore>, env: Option<&str>) -> Result<bool>
 }
 
 fn main() -> Result<ExitCode> {
+    // SAFETY: the first statement of `main`, while this is the only thread.
+    unsafe { mtplx_engine::memory::apply_command_buffer_rule() };
     // Dropped when `main` returns: for `serve` that is after Ctrl-C (SIGINT);
     // a SIGTERM ends the process before the profile is written.
     #[cfg(feature = "dhat-heap")]

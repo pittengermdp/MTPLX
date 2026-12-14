@@ -3982,3 +3982,73 @@ owners per the lead's rules):
 3. MP-M2's numbers.
 4. Phase 7's families once they land.
 5. Python last.
+
+**Ownership (the lead, 2026-12-13 21:50).**
+- Item 14's design A is approved, placed as below.
+- Hot spots 3 and 5 wait for api-gaps to land, since that branch rewrites `lane.rs` and
+  changes `lib.rs`, `sampling.rs`, `policy.rs`, `mtp.rs` and `handle.rs`. Each will be
+  rebased on its merge.
+- Lut4 experts (the Speed pack) belong to phase 7's models track.
+- Hot spot 4, speculation for sampled requests, is phase 8's after api-gaps lands.
+  - Today `Handle::mode` sends a sampled request (temperature above 0, or logprobs) to
+    one-token decoding.
+  - The sampled lane must ask `request.policy` the way the greedy lanes do.
+  - The first check is whether the port's sampler and Python's draw from MLX's random
+    numbers with the same key and in the same order. If they do, a fixed seed can give
+    identical tokens. If not, the gate compares distributions, and the scope has to say
+    so before any code.
+
+### Item 14: the decode buffer rule, design A (phase 8)
+
+**What MLX does.** MLX closes its open command buffer whenever the buffers it has bound add
+up to more than `MLX_MAX_MB_PER_BUFFER` MiB (50 on a Max). It reads that limit once, when it
+creates its Metal device.
+
+**Why it matters.** A decode step binds whole expert and head tensors, so the rule closes a
+buffer after nearly every launch. The phase 8 profile counted 158–164 command buffers per
+one-token step.
+
+**The probe.** With the variable set from outside, the count fell to 55–63 and encode to
+12.6 from 14.8 ms per step. Single-stream decode wall time dropped 6.7%.
+
+**What Python does.** It lifts the rule for decode and keeps MLX's limit for prefill. That
+is phase-scoped and needs a native shim that writes MLX's private device fields
+(`native/engine/limits.mm`). The port has no C++ build step.
+
+**Design A, the port's version: lift the rule for the whole process.**
+
+- **Where it is decided.** `mtplx_engine::memory::plan_command_buffer` decides, and
+  `apply_command_buffer_rule` sets the variable. That function is `unsafe`: `set_var` is
+  sound only while one thread exists. It runs as the first statement of `mtplx-cli`'s
+  `main()`, before the heap profiler, the logger and tokio start.
+- **Precedence.**
+  1. The operator's `MLX_MAX_MB_PER_BUFFER` stands.
+  2. Then Python's `MTPLX_MLX_COMMAND_BUFFER_MB`: a number of MiB, or `mlx` / `0` / `off`
+     for MLX's own limit.
+  3. Then the switch `MTPLX_DECODE_BUFFER_RULE`: `mlx` (or `0`, `off`, `false`) keeps
+     MLX's limit, and `lifted` (or `1`, `on`, `true`) sets 2^20 MiB, Python's
+     `LIFTED_MB`.
+  4. An unset switch keeps MLX's limit (`LIFT_BY_DEFAULT` is false) until the window below.
+- **Receipt.** The source (`operator:…`, `override:…`, `rollback:…`, `decode_rule:lifted`,
+  `default:…`, `unset`) and the MiB value go into the startup "metal memory caps" log line,
+  and into `/health` as `engine.memory_caps.command_buffer`, an extra field. Python's
+  receipt keys in `metal_memory_caps` are unchanged.
+- **Prefill.** The lift is process-wide, so prefill runs without MLX's limit too. Python
+  measured that cost on Flash-Next (`mtplx/mlx_process_env.py`, 2026-09-20): the process
+  peak rose from 92.0 to 103.7 GB at 16K, and from 95.6 to 103.9 GB at 64K. Lifting is
+  exact: which command buffer carries a launch changes no value (Python's class A). The
+  window checks that with parity anyway.
+
+**The window that decides the default** (MP-M5, Quality pack, one binary, the switch's two
+values):
+1. A traced 128-token unit with `lifted`. It proves the in-process set takes effect, with
+   command buffers per step at about 60 rather than about 160.
+2. `mtplx-rs parity` on the encode-ref cases, AR and MTP2, `mlx` against `lifted`, then
+   `mtplx-rs compare`.
+3. The live contract (30 of 30) and the admin check (7 of 7) on a `lifted` server.
+4. Untraced AR against AR-lifted: 5 interleaved rounds, 128 to 8K tokens, 1–4 streams.
+5. 22.5K alone, with MLX's run peak (`health_end.json`) and time to first token.
+
+The default turns on only if decode is faster beyond noise and the prefill peak and time to
+first token at 8K and 22.5K hold. If the prefill peak is bad, a phase-scoped shim like
+Python's comes next, with the lead's agreement first. The results go here.
