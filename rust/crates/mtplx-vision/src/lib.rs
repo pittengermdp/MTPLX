@@ -41,3 +41,29 @@ pub enum Error {
 
 /// The crate's result.
 pub type Result<T> = std::result::Result<T, Error>;
+
+/// One image's patch grid, `(t, h, w)` in Python: frames, then patch rows and
+/// patch columns before the 2 x 2 merge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Deserialize, serde::Serialize)]
+pub struct Grid {
+    /// Frames: 1 for an image.
+    pub t: u32,
+    /// Patch rows.
+    pub h: u32,
+    /// Patch columns.
+    pub w: u32,
+}
+
+impl Grid {
+    /// The grid `(t, h, w)`.
+    #[must_use]
+    pub const fn new(t: u32, h: u32, w: u32) -> Self {
+        Self { t, h, w }
+    }
+
+    /// Patches in the grid: `t * h * w`, the tower's input rows.
+    #[must_use]
+    pub fn patches(self) -> u64 {
+        u64::from(self.t) * u64::from(self.h) * u64::from(self.w)
+    }
+}
