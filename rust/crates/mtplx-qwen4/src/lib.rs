@@ -12,6 +12,7 @@ pub mod causal;
 pub mod config;
 pub mod gdn;
 pub mod glue;
+pub mod gqa_verify;
 pub mod hyper;
 pub mod model;
 pub mod moe;
@@ -25,6 +26,7 @@ pub mod weights;
 pub use block::{BlockSpec, DraftRing};
 pub use causal::CausalSdpa;
 pub use glue::{Fusion, Glue};
+pub use gqa_verify::GqaVerifySdpa;
 pub use model::{Cache, Checkpoint, LoadReport, Model, NamedArray, Positional};
 pub use mtp::MtpCache;
 
