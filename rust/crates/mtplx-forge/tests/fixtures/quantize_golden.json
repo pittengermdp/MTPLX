@@ -1,0 +1,69 @@
+{
+ "mlx_version": "0.32.2",
+ "input": {
+  "key": "golden.quantize",
+  "dtype": "BF16",
+  "shape": [
+   16,
+   256
+  ]
+ },
+ "cases": [
+  {
+   "bits": 8,
+   "group_size": 64,
+   "weight": {
+    "dtype": "U32",
+    "shape": [
+     16,
+     64
+    ],
+    "sha256": "5f98527288887693cc218379c4f11ce5c12e9789af14d620c3cf6ee09bd75615"
+   },
+   "scales": {
+    "dtype": "BF16",
+    "shape": [
+     16,
+     4
+    ],
+    "sha256": "a41c5aec5f0d408a195b06443c6364a9fd35d9063d5a531caca29c9d315b5347"
+   },
+   "biases": {
+    "dtype": "BF16",
+    "shape": [
+     16,
+     4
+    ],
+    "sha256": "fda95f116c4ffff90b55f636b706c8e9e25b5c9e11f1af39b148c075f7ba0ef0"
+   }
+  },
+  {
+   "bits": 4,
+   "group_size": 32,
+   "weight": {
+    "dtype": "U32",
+    "shape": [
+     16,
+     32
+    ],
+    "sha256": "c6cfadf691119bcd142456db5110c8befd733e4d52ed5a4c43a28332cf4fb0d1"
+   },
+   "scales": {
+    "dtype": "BF16",
+    "shape": [
+     16,
+     8
+    ],
+    "sha256": "6cce0cb5e2c084115e1c512cd8d960395c70826c0ac702df6ac007a6be36decb"
+   },
+   "biases": {
+    "dtype": "BF16",
+    "shape": [
+     16,
+     8
+    ],
+    "sha256": "828655466200592c4673d723f34568759bc52ace3b0ec63f1acb038cfc45a81a"
+   }
+  }
+ ]
+}

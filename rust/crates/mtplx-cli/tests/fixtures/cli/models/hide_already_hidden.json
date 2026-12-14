@@ -1,0 +1,11 @@
+{
+  "argv": [
+    "models",
+    "hide",
+    "owner/partial"
+  ],
+  "exit_code": 0,
+  "settings_after": null,
+  "stderr": "",
+  "stdout": "Already hidden: Owner/Partial\n"
+}

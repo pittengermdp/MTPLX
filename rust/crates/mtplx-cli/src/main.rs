@@ -1,14 +1,26 @@
 //! `mtplx-rs`: greedy generation and parity checks against the Python runtime.
 
 mod bank_parity;
+mod bench;
+mod cli_support;
 mod client;
 mod concurrency;
+mod config;
 mod doctor;
 mod encode;
+mod forge;
 mod kl;
+mod listing;
 mod models;
+mod ops;
 mod parity;
+mod remove;
+mod serve_auth;
 mod settings;
+mod smode;
+mod toml_lines;
+mod tools;
+mod user_config;
 mod watchdog;
 
 use std::collections::BTreeSet;
@@ -117,6 +129,20 @@ enum Command {
         /// else `exact`.
         #[arg(long, value_enum)]
         session_bank_restore: Option<BankRestore>,
+        #[command(flatten)]
+        auth: serve_auth::ServeAuthArgs,
+        /// S-Mode, Python's opt-in lossy compute mode: `--s-mode` is Standard,
+        /// `--s-mode=extreme` Extreme (alias `--shit-mode`). The Rust engine
+        /// serves lossless only, so an S-Mode is refused; `--s-mode=off` is
+        /// lossless. Without the flag, `MTPLX_COMPUTE_MODE` is read the same way.
+        #[arg(
+            long,
+            alias = "shit-mode",
+            value_name = "MODE",
+            num_args = 0..=1,
+            default_missing_value = "smode_std"
+        )]
+        s_mode: Option<String>,
     },
     /// Decode the prompts of a Python reference file and write the results
     /// in the same layout.
@@ -133,15 +159,32 @@ enum Command {
     Encode(encode::EncodeArgs),
     /// Download a model pack from Hugging Face, resuming and verifying.
     Pull(models::PullArgs),
-    /// List the model packs under the model root.
-    List(models::ListArgs),
+    /// List the cached model packs, as `mtplx list` does.
+    List(listing::ListArgs),
+    /// Delete one cached model pack from the primary model root.
+    Remove(remove::RemoveArgs),
+    /// List, hide, unhide, reorder or delete local model packs.
+    Models(listing::ModelsArgs),
     /// Read or change a running server's live settings.
     Settings(settings::SettingsArgs),
+    /// Show or edit the MTPLX user config (~/.mtplx/config.toml).
+    Config(config::ConfigArgs),
     /// Check this Mac, the model store and a running server.
     Doctor(doctor::DoctorArgs),
+    /// Forge an Optimized-Quality pack from a BF16 checkpoint, and inspect,
+    /// verify (files only) or cancel forged packs.
+    Forge(forge::ForgeArgs),
     /// Check that requests restored from the session bank get their cold
     /// tokens, in one decoding mode.
     BankParity(bank_parity::BankParityArgs),
+    /// The `mtplx bench` actions: compare run envelopes, run a prompt suite
+    /// or the AIME benchmark against a running server, smoke-check a server.
+    Bench(bench::BenchArgs),
+    #[command(flatten)]
+    Ops(ops::OpsCommand),
+    /// Fan control, and later forge and benchmarks (`src/tools/`).
+    #[command(flatten)]
+    Tools(tools::ToolsCommand),
 }
 
 /// Whether the session bank uses an SSD tier.
@@ -206,7 +249,14 @@ fn main() -> Result<ExitCode> {
     #[cfg(feature = "dhat-heap")]
     let _heap_profiler = dhat::Profiler::new_heap();
     init_tracing();
-    let done = match Cli::parse().command {
+    let cli = Cli::parse();
+    if let Command::Serve { s_mode, .. } = &cli.command {
+        smode::check_compute_mode(
+            s_mode.as_deref(),
+            std::env::var("MTPLX_COMPUTE_MODE").ok().as_deref(),
+        )?;
+    }
+    let done = match cli.command {
         Command::Generate {
             pack,
             ids,
@@ -236,6 +286,8 @@ fn main() -> Result<ExitCode> {
             ssd_session_cache,
             session_bank_dir,
             session_bank_restore,
+            auth,
+            s_mode: _,
         } => serve(
             &mtplx_models::resolve::resolve_pack(
                 &pack,
@@ -264,17 +316,25 @@ fn main() -> Result<ExitCode> {
                     ..mtplx_engine::scheduler::SchedulerConfig::default()
                 },
             },
+            &auth,
         ),
         Command::Parity(args) => parity::run(&args),
         Command::Compare(args) => parity::compare(&args),
         Command::Kl(args) => kl::run(&args),
         Command::Concurrency(args) => concurrency::run(&args),
         Command::Encode(args) => encode::run(&args),
-        Command::Pull(args) => models::pull_run(&args),
-        Command::List(args) => models::list_run(&args),
+        Command::Pull(args) => return models::pull_run(&args),
+        Command::List(args) => return listing::list_run(&args),
+        Command::Remove(args) => return remove::remove_run(&args),
+        Command::Models(args) => return listing::models_run(&args),
         Command::Settings(args) => return settings::run(&args),
+        Command::Config(args) => return config::config_run(&args),
         Command::Doctor(args) => return doctor::run(&args),
+        Command::Forge(args) => return Ok(forge::run(args)),
         Command::BankParity(args) => bank_parity::run(&args),
+        Command::Bench(args) => return Ok(bench::run(&args)),
+        Command::Ops(command) => return ops::run(command),
+        Command::Tools(command) => return Ok(tools::run(command)),
     };
     done.map(|()| ExitCode::SUCCESS)
 }
@@ -321,7 +381,20 @@ fn serve(
     model_id: Option<String>,
     bank: mtplx_engine::BankOptions,
     config: mtplx_engine::EngineConfig,
+    auth: &serve_auth::ServeAuthArgs,
 ) -> Result<()> {
+    // A keyless network bind, or a bad key, rate or origin, stops here with
+    // exit 2, before anything loads or starts, as Python's `mtplx serve` does.
+    let env = |name: &str| std::env::var(name).ok();
+    let security = auth
+        .security_config(host, &env, &mut |line| eprintln!("{line}"))
+        .unwrap_or_else(|refusal| {
+            for line in refusal.lines {
+                eprintln!("{line}");
+            }
+            std::process::exit(2)
+        });
+    let startup = serve_auth::startup_lines(host, port, &security);
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -329,6 +402,8 @@ fn serve(
     runtime.block_on(async {
         let state = mtplx_server::AppState::start_banked(pack, model_id, config, bank)
             .with_context(|| format!("starting the engine for {}", pack.display()))?;
+        state.set_security(security);
+        state.set_agent_thinking_budget(&auth.agent_thinking_budget);
         let listener = tokio::net::TcpListener::bind((host, port))
             .await
             .with_context(|| format!("listening on {host}:{port}"))?;
@@ -337,6 +412,9 @@ fn serve(
             pack.display(),
             listener.local_addr()?
         );
+        for line in &startup {
+            eprintln!("{line}");
+        }
         let parent = watchdog::app_parent_pid();
         let shutdown = async move {
             let parent_gone = async {

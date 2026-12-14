@@ -1,9 +1,10 @@
-//! First-token logprobs on the chat and completions routes: each token's
-//! text and bytes from the tokenizer, around `mtplx_api::logprobs`'s shapes.
+//! Logprobs on the chat and completions routes, first-token and prompt
+//! scoring: each token's text and bytes from the tokenizer, around
+//! `mtplx_api::logprobs`'s shapes.
 
 use mtplx_api::ApiError;
-use mtplx_api::logprobs::{self, FirstToken};
-use mtplx_engine::FirstLogprobs;
+use mtplx_api::logprobs::{self, FirstToken, PromptScoring, ScoredRowView};
+use mtplx_engine::{FirstLogprobs, PromptScores};
 use serde_json::Value;
 use tokenizers::Tokenizer;
 use tokenizers::decoders::DecoderWrapper;
@@ -34,6 +35,25 @@ pub(crate) fn chat(tokenizer: &Tokenizer, first: &FirstToken<'_>) -> Value {
 /// `/v1/completions` `choices[0].logprobs`.
 pub(crate) fn completion(tokenizer: &Tokenizer, first: &FirstToken<'_>) -> Value {
     logprobs::completion(first, |id| token_text(tokenizer, id))
+}
+
+/// `/v1/completions` prompt scoring's echoed text and `choices[0].logprobs`
+/// for `prompt` and the engine's `scores` of it.
+pub(crate) fn prompt_scoring(
+    tokenizer: &Tokenizer,
+    prompt: &[i64],
+    scores: &PromptScores,
+    top_k: usize,
+) -> PromptScoring {
+    let rows: Vec<ScoredRowView<'_>> = scores
+        .rows
+        .iter()
+        .map(|row| ScoredRowView {
+            logprob: row.logprob,
+            top: &row.top,
+        })
+        .collect();
+    logprobs::prompt_scoring(prompt, &rows, top_k, |id| token_text(tokenizer, id))
 }
 
 /// One token decoded alone, special tokens kept (`tokenizer.decode([id])`).

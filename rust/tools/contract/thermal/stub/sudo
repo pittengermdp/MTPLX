@@ -1,0 +1,19 @@
+#!/bin/sh
+# Test stand-in for sudo. It never escalates. By default it refuses, as
+# `sudo -n` does without a sudoers rule. With sudo.mode set to "allow" it runs
+# `-n PROGRAM ARGS` as the current user, and only when PROGRAM is a stub that
+# shares this stub's state directory, so it can never reach a real binary.
+here=$(cd "$(dirname "$0")" && pwd)
+state=$(cat "$here/stub-state-dir")
+printf 'sudo %s\n' "$*" >> "$state/calls.log"
+mode=deny
+[ -f "$state/sudo.mode" ] && mode=$(cat "$state/sudo.mode")
+if [ "$mode" = allow ] && [ "${1:-}" = -n ] && [ -n "${2:-}" ]; then
+    shift
+    target_state=$(cat "$(dirname "$1")/stub-state-dir" 2> /dev/null)
+    if [ "$target_state" = "$state" ]; then
+        exec "$@"
+    fi
+fi
+echo "sudo: a password is required" >&2
+exit 1

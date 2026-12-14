@@ -163,7 +163,7 @@ fn string_repr(text: &str) -> String {
 /// Python's `repr()` of a float: the shortest round-trip digits, fixed
 /// notation for decimal exponents `-4..=15`, scientific notation outside it
 /// with a signed exponent of at least two digits.
-fn py_float_repr(value: f64) -> String {
+pub(crate) fn py_float_repr(value: f64) -> String {
     if value.is_nan() {
         return "nan".to_owned();
     }
@@ -221,7 +221,7 @@ fn number_repr(number: &Number) -> String {
 
 /// Python's `repr()` of a JSON value: strings quoted, `true`/`false`/`null`
 /// as `True`/`False`/`None`, arrays and objects with their elements.
-fn py_repr(value: &Value) -> String {
+pub(crate) fn py_repr(value: &Value) -> String {
     match value {
         Value::Null => "None".to_owned(),
         Value::Bool(true) => "True".to_owned(),

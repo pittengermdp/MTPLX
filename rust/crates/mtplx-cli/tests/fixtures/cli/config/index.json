@@ -1,0 +1,1028 @@
+{
+  "cases": [
+    {
+      "argv": [
+        "config",
+        "show",
+        "--config",
+        "$TMP/config.toml"
+      ],
+      "config_before": null,
+      "file": "config.toml",
+      "name": "show_missing_text"
+    },
+    {
+      "argv": [
+        "config",
+        "show",
+        "--json",
+        "--config",
+        "$TMP/config.toml"
+      ],
+      "config_before": null,
+      "file": "config.toml",
+      "name": "show_missing_json"
+    },
+    {
+      "argv": [
+        "config",
+        "show",
+        "--config",
+        "$TMP/config.toml"
+      ],
+      "config_before": "# my config\nmodel = \"mtplx/Some-Model\"   # the model\nmodel_dirs = [\"/a\", \"/b\"]\nprofile = \"turbo\"\nmax_active_requests = 4\nbatch_wait_ms = 12\ntemperature = 0.7\nallow_swap = true\nembedding_models = \"solo-embed\"\nunknown_key = \"kept\"\n\n[custom]\n# a comment in the table\nnote = \"hello\"\n",
+      "file": "config.toml",
+      "name": "show_populated_text"
+    },
+    {
+      "argv": [
+        "config",
+        "show",
+        "--json",
+        "--config",
+        "$TMP/config.toml"
+      ],
+      "config_before": "# my config\nmodel = \"mtplx/Some-Model\"   # the model\nmodel_dirs = [\"/a\", \"/b\"]\nprofile = \"turbo\"\nmax_active_requests = 4\nbatch_wait_ms = 12\ntemperature = 0.7\nallow_swap = true\nembedding_models = \"solo-embed\"\nunknown_key = \"kept\"\n\n[custom]\n# a comment in the table\nnote = \"hello\"\n",
+      "file": "config.toml",
+      "name": "show_populated_json"
+    },
+    {
+      "argv": [
+        "config",
+        "show",
+        "--config",
+        "$TMP/config.toml"
+      ],
+      "config_before": "profile = \"SAFE\"\ncontext_window = \"64k\"\nallow_swap = 1\ntop_p = 3\nthermal_control = \"\"\nreasoning = 5\nembedding_models = [\"a\", \" \", 7]\npaged_kv_quantization = \"8bit\"\nreranker_models = \"r\"\n",
+      "file": "config.toml",
+      "name": "show_coerced_values"
+    },
+    {
+      "argv": [
+        "config",
+        "show",
+        "--json",
+        "--config",
+        "$TMP/config.toml"
+      ],
+      "config_before": "profile = \"nope\"\n",
+      "file": "config.toml",
+      "name": "show_bad_profile_kept"
+    },
+    {
+      "argv": [
+        "config",
+        "show",
+        "--config",
+        "$TMP/config.toml"
+      ],
+      "config_before": "model = \n",
+      "file": "config.toml",
+      "name": "show_malformed"
+    },
+    {
+      "argv": [
+        "config",
+        "set",
+        "model",
+        "org/New-Model",
+        "--config",
+        "$TMP/config.toml"
+      ],
+      "config_before": "# MTPLX user configuration\n# the model to serve\nmodel = \"old/Model\"\n# profile comment\nprofile = \"stable\"\n\n[custom]\nmodel = 'table key stays'\n",
+      "file": "config.toml",
+      "name": "set_string_existing_comment"
+    },
+    {
+      "argv": [
+        "config",
+        "set",
+        "model",
+        "org/New-Model",
+        "--json",
+        "--config",
+        "$TMP/config.toml"
+      ],
+      "config_before": "# MTPLX user configuration\n# the model to serve\nmodel = \"old/Model\"\n# profile comment\nprofile = \"stable\"\n\n[custom]\nmodel = 'table key stays'\n",
+      "file": "config.toml",
+      "name": "set_string_json"
+    },
+    {
+      "argv": [
+        "config",
+        "set",
+        "model_dir",
+        "/Users/mod\u00e8le/\ud83d\ude00 dir",
+        "--config",
+        "$TMP/config.toml"
+      ],
+      "config_before": "# MTPLX user configuration\n# the model to serve\nmodel = \"old/Model\"\n# profile comment\nprofile = \"stable\"\n\n[custom]\nmodel = 'table key stays'\n",
+      "file": "config.toml",
+      "name": "set_string_unicode"
+    },
+    {
+      "argv": [
+        "config",
+        "set",
+        "model",
+        "a\"b\\c\td",
+        "--config",
+        "$TMP/config.toml"
+      ],
+      "config_before": null,
+      "file": "config.toml",
+      "name": "set_string_quote_backslash"
+    },
+    {
+      "argv": [
+        "config",
+        "set",
+        "reasoning",
+        "on",
+        "--config",
+        "$TMP/config.toml"
+      ],
+      "config_before": null,
+      "file": "config.toml",
+      "name": "set_missing_file"
+    },
+    {
+      "argv": [
+        "config",
+        "set",
+        "allow_swap",
+        "true",
+        "--config",
+        "$TMP/config.toml"
+      ],
+      "config_before": "# my config\nmodel = \"mtplx/Some-Model\"   # the model\nmodel_dirs = [\"/a\", \"/b\"]\nprofile = \"turbo\"\nmax_active_requests = 4\nbatch_wait_ms = 12\ntemperature = 0.7\nallow_swap = true\nembedding_models = \"solo-embed\"\nunknown_key = \"kept\"\n\n[custom]\n# a comment in the table\nnote = \"hello\"\n",
+      "file": "config.toml",
+      "name": "set_bool_true"
+    },
+    {
+      "argv": [
+        "config",
+        "set",
+        "experimental_mtp_cohorts",
+        "Yes",
+        "--config",
+        "$TMP/config.toml"
+      ],
+      "config_before": "# my config\nmodel = \"mtplx/Some-Model\"   # the model\nmodel_dirs = [\"/a\", \"/b\"]\nprofile = \"turbo\"\nmax_active_requests = 4\nbatch_wait_ms = 12\ntemperature = 0.7\nallow_swap = true\nembedding_models = \"solo-embed\"\nunknown_key = \"kept\"\n\n[custom]\n# a comment in the table\nnote = \"hello\"\n",
+      "file": "config.toml",
+      "name": "set_bool_yes"
+    },
+    {
+      "argv": [
+        "config",
+        "set",
+        "retrieval_trust_remote_code",
+        "0",
+        "--config",
+        "$TMP/config.toml"
+      ],
+      "config_before": "# my config\nmodel = \"mtplx/Some-Model\"   # the model\nmodel_dirs = [\"/a\", \"/b\"]\nprofile = \"turbo\"\nmax_active_requests = 4\nbatch_wait_ms = 12\ntemperature = 0.7\nallow_swap = true\nembedding_models = \"solo-embed\"\nunknown_key = \"kept\"\n\n[custom]\n# a comment in the table\nnote = \"hello\"\n",
+      "file": "config.toml",
+      "name": "set_bool_zero"
+    },
+    {
+      "argv": [
+        "config",
+        "set",
+        "allow_swap",
+        "maybe",
+        "--config",
+        "$TMP/config.toml"
+      ],
+      "config_before": "# my config\nmodel = \"mtplx/Some-Model\"   # the model\nmodel_dirs = [\"/a\", \"/b\"]\nprofile = \"turbo\"\nmax_active_requests = 4\nbatch_wait_ms = 12\ntemperature = 0.7\nallow_swap = true\nembedding_models = \"solo-embed\"\nunknown_key = \"kept\"\n\n[custom]\n# a comment in the table\nnote = \"hello\"\n",
+      "file": "config.toml",
+      "name": "set_bool_bad"
+    },
+    {
+      "argv": [
+        "config",
+        "set",
+        "max_active_requests",
+        "8",
+        "--config",
+        "$TMP/config.toml"
+      ],
+      "config_before": "# my config\nmodel = \"mtplx/Some-Model\"   # the model\nmodel_dirs = [\"/a\", \"/b\"]\nprofile = \"turbo\"\nmax_active_requests = 4\nbatch_wait_ms = 12\ntemperature = 0.7\nallow_swap = true\nembedding_models = \"solo-embed\"\nunknown_key = \"kept\"\n\n[custom]\n# a comment in the table\nnote = \"hello\"\n",
+      "file": "config.toml",
+      "name": "set_int"
+    },
+    {
+      "argv": [
+        "config",
+        "set",
+        "context_window",
+        "1_000",
+        "--config",
+        "$TMP/config.toml"
+      ],
+      "config_before": "# my config\nmodel = \"mtplx/Some-Model\"   # the model\nmodel_dirs = [\"/a\", \"/b\"]\nprofile = \"turbo\"\nmax_active_requests = 4\nbatch_wait_ms = 12\ntemperature = 0.7\nallow_swap = true\nembedding_models = \"solo-embed\"\nunknown_key = \"kept\"\n\n[custom]\n# a comment in the table\nnote = \"hello\"\n",
+      "file": "config.toml",
+      "name": "set_int_underscore"
+    },
+    {
+      "argv": [
+        "config",
+        "set",
+        "context_window",
+        "64k",
+        "--config",
+        "$TMP/config.toml"
+      ],
+      "config_before": "# my config\nmodel = \"mtplx/Some-Model\"   # the model\nmodel_dirs = [\"/a\", \"/b\"]\nprofile = \"turbo\"\nmax_active_requests = 4\nbatch_wait_ms = 12\ntemperature = 0.7\nallow_swap = true\nembedding_models = \"solo-embed\"\nunknown_key = \"kept\"\n\n[custom]\n# a comment in the table\nnote = \"hello\"\n",
+      "file": "config.toml",
+      "name": "set_int_bad"
+    },
+    {
+      "argv": [
+        "config",
+        "set",
+        "top_k",
+        "0",
+        "--config",
+        "$TMP/config.toml"
+      ],
+      "config_before": "# my config\nmodel = \"mtplx/Some-Model\"   # the model\nmodel_dirs = [\"/a\", \"/b\"]\nprofile = \"turbo\"\nmax_active_requests = 4\nbatch_wait_ms = 12\ntemperature = 0.7\nallow_swap = true\nembedding_models = \"solo-embed\"\nunknown_key = \"kept\"\n\n[custom]\n# a comment in the table\nnote = \"hello\"\n",
+      "file": "config.toml",
+      "name": "set_int_low"
+    },
+    {
+      "argv": [
+        "config",
+        "set",
+        "retrieval_max_tokens",
+        "0",
+        "--config",
+        "$TMP/config.toml"
+      ],
+      "config_before": "# my config\nmodel = \"mtplx/Some-Model\"   # the model\nmodel_dirs = [\"/a\", \"/b\"]\nprofile = \"turbo\"\nmax_active_requests = 4\nbatch_wait_ms = 12\ntemperature = 0.7\nallow_swap = true\nembedding_models = \"solo-embed\"\nunknown_key = \"kept\"\n\n[custom]\n# a comment in the table\nnote = \"hello\"\n",
+      "file": "config.toml",
+      "name": "set_int_zero_ok"
+    },
+    {
+      "argv": [
+        "config",
+        "set",
+        "retrieval_max_tokens",
+        "-5",
+        "--config",
+        "$TMP/config.toml"
+      ],
+      "config_before": "# my config\nmodel = \"mtplx/Some-Model\"   # the model\nmodel_dirs = [\"/a\", \"/b\"]\nprofile = \"turbo\"\nmax_active_requests = 4\nbatch_wait_ms = 12\ntemperature = 0.7\nallow_swap = true\nembedding_models = \"solo-embed\"\nunknown_key = \"kept\"\n\n[custom]\n# a comment in the table\nnote = \"hello\"\n",
+      "file": "config.toml",
+      "name": "set_int_negative"
+    },
+    {
+      "argv": [
+        "config",
+        "set",
+        "temperature",
+        "0.25",
+        "--config",
+        "$TMP/config.toml"
+      ],
+      "config_before": "# my config\nmodel = \"mtplx/Some-Model\"   # the model\nmodel_dirs = [\"/a\", \"/b\"]\nprofile = \"turbo\"\nmax_active_requests = 4\nbatch_wait_ms = 12\ntemperature = 0.7\nallow_swap = true\nembedding_models = \"solo-embed\"\nunknown_key = \"kept\"\n\n[custom]\n# a comment in the table\nnote = \"hello\"\n",
+      "file": "config.toml",
+      "name": "set_float"
+    },
+    {
+      "argv": [
+        "config",
+        "set",
+        "batch_wait_ms",
+        "100",
+        "--config",
+        "$TMP/config.toml"
+      ],
+      "config_before": "# my config\nmodel = \"mtplx/Some-Model\"   # the model\nmodel_dirs = [\"/a\", \"/b\"]\nprofile = \"turbo\"\nmax_active_requests = 4\nbatch_wait_ms = 12\ntemperature = 0.7\nallow_swap = true\nembedding_models = \"solo-embed\"\nunknown_key = \"kept\"\n\n[custom]\n# a comment in the table\nnote = \"hello\"\n",
+      "file": "config.toml",
+      "name": "set_float_integral"
+    },
+    {
+      "argv": [
+        "config",
+        "set",
+        "top_p",
+        "1e-5",
+        "--config",
+        "$TMP/config.toml"
+      ],
+      "config_before": "# my config\nmodel = \"mtplx/Some-Model\"   # the model\nmodel_dirs = [\"/a\", \"/b\"]\nprofile = \"turbo\"\nmax_active_requests = 4\nbatch_wait_ms = 12\ntemperature = 0.7\nallow_swap = true\nembedding_models = \"solo-embed\"\nunknown_key = \"kept\"\n\n[custom]\n# a comment in the table\nnote = \"hello\"\n",
+      "file": "config.toml",
+      "name": "set_float_exponent"
+    },
+    {
+      "argv": [
+        "config",
+        "set",
+        "retrieval_idle_timeout",
+        "1e16",
+        "--config",
+        "$TMP/config.toml"
+      ],
+      "config_before": "# my config\nmodel = \"mtplx/Some-Model\"   # the model\nmodel_dirs = [\"/a\", \"/b\"]\nprofile = \"turbo\"\nmax_active_requests = 4\nbatch_wait_ms = 12\ntemperature = 0.7\nallow_swap = true\nembedding_models = \"solo-embed\"\nunknown_key = \"kept\"\n\n[custom]\n# a comment in the table\nnote = \"hello\"\n",
+      "file": "config.toml",
+      "name": "set_float_big_exponent"
+    },
+    {
+      "argv": [
+        "config",
+        "set",
+        "temperature",
+        "nan",
+        "--config",
+        "$TMP/config.toml"
+      ],
+      "config_before": "# my config\nmodel = \"mtplx/Some-Model\"   # the model\nmodel_dirs = [\"/a\", \"/b\"]\nprofile = \"turbo\"\nmax_active_requests = 4\nbatch_wait_ms = 12\ntemperature = 0.7\nallow_swap = true\nembedding_models = \"solo-embed\"\nunknown_key = \"kept\"\n\n[custom]\n# a comment in the table\nnote = \"hello\"\n",
+      "file": "config.toml",
+      "name": "set_float_nan"
+    },
+    {
+      "argv": [
+        "config",
+        "set",
+        "temperature",
+        "inf",
+        "--config",
+        "$TMP/config.toml"
+      ],
+      "config_before": "# my config\nmodel = \"mtplx/Some-Model\"   # the model\nmodel_dirs = [\"/a\", \"/b\"]\nprofile = \"turbo\"\nmax_active_requests = 4\nbatch_wait_ms = 12\ntemperature = 0.7\nallow_swap = true\nembedding_models = \"solo-embed\"\nunknown_key = \"kept\"\n\n[custom]\n# a comment in the table\nnote = \"hello\"\n",
+      "file": "config.toml",
+      "name": "set_float_inf"
+    },
+    {
+      "argv": [
+        "config",
+        "set",
+        "top_p",
+        "warm",
+        "--config",
+        "$TMP/config.toml"
+      ],
+      "config_before": "# my config\nmodel = \"mtplx/Some-Model\"   # the model\nmodel_dirs = [\"/a\", \"/b\"]\nprofile = \"turbo\"\nmax_active_requests = 4\nbatch_wait_ms = 12\ntemperature = 0.7\nallow_swap = true\nembedding_models = \"solo-embed\"\nunknown_key = \"kept\"\n\n[custom]\n# a comment in the table\nnote = \"hello\"\n",
+      "file": "config.toml",
+      "name": "set_float_bad"
+    },
+    {
+      "argv": [
+        "config",
+        "set",
+        "retrieval_idle_timeout",
+        "-1",
+        "--config",
+        "$TMP/config.toml"
+      ],
+      "config_before": "# my config\nmodel = \"mtplx/Some-Model\"   # the model\nmodel_dirs = [\"/a\", \"/b\"]\nprofile = \"turbo\"\nmax_active_requests = 4\nbatch_wait_ms = 12\ntemperature = 0.7\nallow_swap = true\nembedding_models = \"solo-embed\"\nunknown_key = \"kept\"\n\n[custom]\n# a comment in the table\nnote = \"hello\"\n",
+      "file": "config.toml",
+      "name": "set_float_negative_timeout"
+    },
+    {
+      "argv": [
+        "config",
+        "set",
+        "model_dirs",
+        "[\"/x\", \" /y \"]",
+        "--config",
+        "$TMP/config.toml"
+      ],
+      "config_before": "# my config\nmodel = \"mtplx/Some-Model\"   # the model\nmodel_dirs = [\"/a\", \"/b\"]\nprofile = \"turbo\"\nmax_active_requests = 4\nbatch_wait_ms = 12\ntemperature = 0.7\nallow_swap = true\nembedding_models = \"solo-embed\"\nunknown_key = \"kept\"\n\n[custom]\n# a comment in the table\nnote = \"hello\"\n",
+      "file": "config.toml",
+      "name": "set_list"
+    },
+    {
+      "argv": [
+        "config",
+        "set",
+        "model_dirs",
+        "[]",
+        "--config",
+        "$TMP/config.toml"
+      ],
+      "config_before": "# my config\nmodel = \"mtplx/Some-Model\"   # the model\nmodel_dirs = [\"/a\", \"/b\"]\nprofile = \"turbo\"\nmax_active_requests = 4\nbatch_wait_ms = 12\ntemperature = 0.7\nallow_swap = true\nembedding_models = \"solo-embed\"\nunknown_key = \"kept\"\n\n[custom]\n# a comment in the table\nnote = \"hello\"\n",
+      "file": "config.toml",
+      "name": "set_list_empty"
+    },
+    {
+      "argv": [
+        "config",
+        "set",
+        "model_dirs",
+        "/x",
+        "--config",
+        "$TMP/config.toml"
+      ],
+      "config_before": "# my config\nmodel = \"mtplx/Some-Model\"   # the model\nmodel_dirs = [\"/a\", \"/b\"]\nprofile = \"turbo\"\nmax_active_requests = 4\nbatch_wait_ms = 12\ntemperature = 0.7\nallow_swap = true\nembedding_models = \"solo-embed\"\nunknown_key = \"kept\"\n\n[custom]\n# a comment in the table\nnote = \"hello\"\n",
+      "file": "config.toml",
+      "name": "set_list_bad_json"
+    },
+    {
+      "argv": [
+        "config",
+        "set",
+        "model_dirs",
+        "[\"/x\", \"\"]",
+        "--config",
+        "$TMP/config.toml"
+      ],
+      "config_before": "# my config\nmodel = \"mtplx/Some-Model\"   # the model\nmodel_dirs = [\"/a\", \"/b\"]\nprofile = \"turbo\"\nmax_active_requests = 4\nbatch_wait_ms = 12\ntemperature = 0.7\nallow_swap = true\nembedding_models = \"solo-embed\"\nunknown_key = \"kept\"\n\n[custom]\n# a comment in the table\nnote = \"hello\"\n",
+      "file": "config.toml",
+      "name": "set_list_bad_item"
+    },
+    {
+      "argv": [
+        "config",
+        "set",
+        "model_dirs",
+        "[\"/new\"]",
+        "--config",
+        "$TMP/config.toml"
+      ],
+      "config_before": "# keep me\nmodel_dirs = [\n  \"/one\",  # first\n  \"/two\",\n]\nnote = \"\"\"\ntwo\nlines\"\"\"\ncontext_window = 8192\n\n[[array_table]]\nx = 1\n",
+      "file": "config.toml",
+      "name": "set_list_multiline_replace"
+    },
+    {
+      "argv": [
+        "config",
+        "set",
+        "profile",
+        "Turbo",
+        "--config",
+        "$TMP/config.toml"
+      ],
+      "config_before": "# my config\nmodel = \"mtplx/Some-Model\"   # the model\nmodel_dirs = [\"/a\", \"/b\"]\nprofile = \"turbo\"\nmax_active_requests = 4\nbatch_wait_ms = 12\ntemperature = 0.7\nallow_swap = true\nembedding_models = \"solo-embed\"\nunknown_key = \"kept\"\n\n[custom]\n# a comment in the table\nnote = \"hello\"\n",
+      "file": "config.toml",
+      "name": "set_profile"
+    },
+    {
+      "argv": [
+        "config",
+        "set",
+        "profile",
+        "safe",
+        "--config",
+        "$TMP/config.toml"
+      ],
+      "config_before": "# my config\nmodel = \"mtplx/Some-Model\"   # the model\nmodel_dirs = [\"/a\", \"/b\"]\nprofile = \"turbo\"\nmax_active_requests = 4\nbatch_wait_ms = 12\ntemperature = 0.7\nallow_swap = true\nembedding_models = \"solo-embed\"\nunknown_key = \"kept\"\n\n[custom]\n# a comment in the table\nnote = \"hello\"\n",
+      "file": "config.toml",
+      "name": "set_profile_alias"
+    },
+    {
+      "argv": [
+        "config",
+        "set",
+        "profile",
+        " AUTO ",
+        "--config",
+        "$TMP/config.toml"
+      ],
+      "config_before": "# my config\nmodel = \"mtplx/Some-Model\"   # the model\nmodel_dirs = [\"/a\", \"/b\"]\nprofile = \"turbo\"\nmax_active_requests = 4\nbatch_wait_ms = 12\ntemperature = 0.7\nallow_swap = true\nembedding_models = \"solo-embed\"\nunknown_key = \"kept\"\n\n[custom]\n# a comment in the table\nnote = \"hello\"\n",
+      "file": "config.toml",
+      "name": "set_profile_auto"
+    },
+    {
+      "argv": [
+        "config",
+        "set",
+        "profile",
+        "warp",
+        "--config",
+        "$TMP/config.toml"
+      ],
+      "config_before": "# my config\nmodel = \"mtplx/Some-Model\"   # the model\nmodel_dirs = [\"/a\", \"/b\"]\nprofile = \"turbo\"\nmax_active_requests = 4\nbatch_wait_ms = 12\ntemperature = 0.7\nallow_swap = true\nembedding_models = \"solo-embed\"\nunknown_key = \"kept\"\n\n[custom]\n# a comment in the table\nnote = \"hello\"\n",
+      "file": "config.toml",
+      "name": "set_profile_bad"
+    },
+    {
+      "argv": [
+        "config",
+        "set",
+        "thermal_control",
+        "hot",
+        "--config",
+        "$TMP/config.toml"
+      ],
+      "config_before": "# my config\nmodel = \"mtplx/Some-Model\"   # the model\nmodel_dirs = [\"/a\", \"/b\"]\nprofile = \"turbo\"\nmax_active_requests = 4\nbatch_wait_ms = 12\ntemperature = 0.7\nallow_swap = true\nembedding_models = \"solo-embed\"\nunknown_key = \"kept\"\n\n[custom]\n# a comment in the table\nnote = \"hello\"\n",
+      "file": "config.toml",
+      "name": "set_thermal_bad"
+    },
+    {
+      "argv": [
+        "config",
+        "set",
+        "paged_kv_quantization",
+        "8bit",
+        "--config",
+        "$TMP/config.toml"
+      ],
+      "config_before": "# my config\nmodel = \"mtplx/Some-Model\"   # the model\nmodel_dirs = [\"/a\", \"/b\"]\nprofile = \"turbo\"\nmax_active_requests = 4\nbatch_wait_ms = 12\ntemperature = 0.7\nallow_swap = true\nembedding_models = \"solo-embed\"\nunknown_key = \"kept\"\n\n[custom]\n# a comment in the table\nnote = \"hello\"\n",
+      "file": "config.toml",
+      "name": "set_paged_kv"
+    },
+    {
+      "argv": [
+        "config",
+        "set",
+        "paged_kv_quantization",
+        "q3",
+        "--config",
+        "$TMP/config.toml"
+      ],
+      "config_before": "# my config\nmodel = \"mtplx/Some-Model\"   # the model\nmodel_dirs = [\"/a\", \"/b\"]\nprofile = \"turbo\"\nmax_active_requests = 4\nbatch_wait_ms = 12\ntemperature = 0.7\nallow_swap = true\nembedding_models = \"solo-embed\"\nunknown_key = \"kept\"\n\n[custom]\n# a comment in the table\nnote = \"hello\"\n",
+      "file": "config.toml",
+      "name": "set_paged_kv_bad"
+    },
+    {
+      "argv": [
+        "config",
+        "set",
+        "scheduler_mode",
+        "fast",
+        "--config",
+        "$TMP/config.toml"
+      ],
+      "config_before": "# my config\nmodel = \"mtplx/Some-Model\"   # the model\nmodel_dirs = [\"/a\", \"/b\"]\nprofile = \"turbo\"\nmax_active_requests = 4\nbatch_wait_ms = 12\ntemperature = 0.7\nallow_swap = true\nembedding_models = \"solo-embed\"\nunknown_key = \"kept\"\n\n[custom]\n# a comment in the table\nnote = \"hello\"\n",
+      "file": "config.toml",
+      "name": "set_scheduler_bad"
+    },
+    {
+      "argv": [
+        "config",
+        "set",
+        "scheduler_mode",
+        "mtp_batch",
+        "--config",
+        "$TMP/config.toml"
+      ],
+      "config_before": "# my config\nmodel = \"mtplx/Some-Model\"   # the model\nmodel_dirs = [\"/a\", \"/b\"]\nprofile = \"turbo\"\nmax_active_requests = 4\nbatch_wait_ms = 12\ntemperature = 0.7\nallow_swap = true\nembedding_models = \"solo-embed\"\nunknown_key = \"kept\"\n\n[custom]\n# a comment in the table\nnote = \"hello\"\n",
+      "file": "config.toml",
+      "name": "set_scheduler"
+    },
+    {
+      "argv": [
+        "config",
+        "set",
+        "batching_preset",
+        "x",
+        "--config",
+        "$TMP/config.toml"
+      ],
+      "config_before": "# my config\nmodel = \"mtplx/Some-Model\"   # the model\nmodel_dirs = [\"/a\", \"/b\"]\nprofile = \"turbo\"\nmax_active_requests = 4\nbatch_wait_ms = 12\ntemperature = 0.7\nallow_swap = true\nembedding_models = \"solo-embed\"\nunknown_key = \"kept\"\n\n[custom]\n# a comment in the table\nnote = \"hello\"\n",
+      "file": "config.toml",
+      "name": "set_batching_bad"
+    },
+    {
+      "argv": [
+        "config",
+        "set",
+        "ssd_session_cache",
+        "maybe",
+        "--config",
+        "$TMP/config.toml"
+      ],
+      "config_before": "# my config\nmodel = \"mtplx/Some-Model\"   # the model\nmodel_dirs = [\"/a\", \"/b\"]\nprofile = \"turbo\"\nmax_active_requests = 4\nbatch_wait_ms = 12\ntemperature = 0.7\nallow_swap = true\nembedding_models = \"solo-embed\"\nunknown_key = \"kept\"\n\n[custom]\n# a comment in the table\nnote = \"hello\"\n",
+      "file": "config.toml",
+      "name": "set_ssd_bad"
+    },
+    {
+      "argv": [
+        "config",
+        "set",
+        "ram_session_cache_policy",
+        "huge",
+        "--config",
+        "$TMP/config.toml"
+      ],
+      "config_before": "# my config\nmodel = \"mtplx/Some-Model\"   # the model\nmodel_dirs = [\"/a\", \"/b\"]\nprofile = \"turbo\"\nmax_active_requests = 4\nbatch_wait_ms = 12\ntemperature = 0.7\nallow_swap = true\nembedding_models = \"solo-embed\"\nunknown_key = \"kept\"\n\n[custom]\n# a comment in the table\nnote = \"hello\"\n",
+      "file": "config.toml",
+      "name": "set_ram_policy_bad"
+    },
+    {
+      "argv": [
+        "config",
+        "set",
+        "reasoning",
+        "maybe",
+        "--config",
+        "$TMP/config.toml"
+      ],
+      "config_before": "# my config\nmodel = \"mtplx/Some-Model\"   # the model\nmodel_dirs = [\"/a\", \"/b\"]\nprofile = \"turbo\"\nmax_active_requests = 4\nbatch_wait_ms = 12\ntemperature = 0.7\nallow_swap = true\nembedding_models = \"solo-embed\"\nunknown_key = \"kept\"\n\n[custom]\n# a comment in the table\nnote = \"hello\"\n",
+      "file": "config.toml",
+      "name": "set_reasoning_bad"
+    },
+    {
+      "argv": [
+        "config",
+        "set",
+        "precision",
+        "fine",
+        "--config",
+        "$TMP/config.toml"
+      ],
+      "config_before": "# my config\nmodel = \"mtplx/Some-Model\"   # the model\nmodel_dirs = [\"/a\", \"/b\"]\nprofile = \"turbo\"\nmax_active_requests = 4\nbatch_wait_ms = 12\ntemperature = 0.7\nallow_swap = true\nembedding_models = \"solo-embed\"\nunknown_key = \"kept\"\n\n[custom]\n# a comment in the table\nnote = \"hello\"\n",
+      "file": "config.toml",
+      "name": "set_precision_bad"
+    },
+    {
+      "argv": [
+        "config",
+        "set",
+        "reasoning_effort",
+        "xhigh",
+        "--config",
+        "$TMP/config.toml"
+      ],
+      "config_before": "# my config\nmodel = \"mtplx/Some-Model\"   # the model\nmodel_dirs = [\"/a\", \"/b\"]\nprofile = \"turbo\"\nmax_active_requests = 4\nbatch_wait_ms = 12\ntemperature = 0.7\nallow_swap = true\nembedding_models = \"solo-embed\"\nunknown_key = \"kept\"\n\n[custom]\n# a comment in the table\nnote = \"hello\"\n",
+      "file": "config.toml",
+      "name": "set_reasoning_effort"
+    },
+    {
+      "argv": [
+        "config",
+        "set",
+        "reasoning_effort",
+        "max",
+        "--config",
+        "$TMP/config.toml"
+      ],
+      "config_before": "# my config\nmodel = \"mtplx/Some-Model\"   # the model\nmodel_dirs = [\"/a\", \"/b\"]\nprofile = \"turbo\"\nmax_active_requests = 4\nbatch_wait_ms = 12\ntemperature = 0.7\nallow_swap = true\nembedding_models = \"solo-embed\"\nunknown_key = \"kept\"\n\n[custom]\n# a comment in the table\nnote = \"hello\"\n",
+      "file": "config.toml",
+      "name": "set_reasoning_effort_bad"
+    },
+    {
+      "argv": [
+        "config",
+        "set",
+        "pi_opens_in",
+        "terminal",
+        "--config",
+        "$TMP/config.toml"
+      ],
+      "config_before": "# my config\nmodel = \"mtplx/Some-Model\"   # the model\nmodel_dirs = [\"/a\", \"/b\"]\nprofile = \"turbo\"\nmax_active_requests = 4\nbatch_wait_ms = 12\ntemperature = 0.7\nallow_swap = true\nembedding_models = \"solo-embed\"\nunknown_key = \"kept\"\n\n[custom]\n# a comment in the table\nnote = \"hello\"\n",
+      "file": "config.toml",
+      "name": "set_client_terminal"
+    },
+    {
+      "argv": [
+        "config",
+        "set",
+        "codex_opens_in",
+        "mtplx-app",
+        "--config",
+        "$TMP/config.toml"
+      ],
+      "config_before": "# my config\nmodel = \"mtplx/Some-Model\"   # the model\nmodel_dirs = [\"/a\", \"/b\"]\nprofile = \"turbo\"\nmax_active_requests = 4\nbatch_wait_ms = 12\ntemperature = 0.7\nallow_swap = true\nembedding_models = \"solo-embed\"\nunknown_key = \"kept\"\n\n[custom]\n# a comment in the table\nnote = \"hello\"\n",
+      "file": "config.toml",
+      "name": "set_client_app"
+    },
+    {
+      "argv": [
+        "config",
+        "set",
+        "model",
+        "m",
+        "--config",
+        "$TMP/config.toml"
+      ],
+      "config_before": "model = \"a\"\nmodel = \"b\"\n",
+      "file": "config.toml",
+      "name": "set_duplicate_key_refused"
+    },
+    {
+      "argv": [
+        "config",
+        "set",
+        "context_window",
+        "4096",
+        "--config",
+        "$TMP/config.toml"
+      ],
+      "config_before": "# keep me\nmodel_dirs = [\n  \"/one\",  # first\n  \"/two\",\n]\nnote = \"\"\"\ntwo\nlines\"\"\"\ncontext_window = 8192\n\n[[array_table]]\nx = 1\n",
+      "file": "config.toml",
+      "name": "set_multiline_file_scalar"
+    },
+    {
+      "argv": [
+        "config",
+        "set",
+        "top_p",
+        "0.9",
+        "--config",
+        "$TMP/config.toml"
+      ],
+      "config_before": "a = 1\n\n\n[t]\nb = 2\n",
+      "file": "config.toml",
+      "name": "set_new_key_before_table"
+    },
+    {
+      "argv": [
+        "config",
+        "set",
+        "model",
+        "m",
+        "--config",
+        "$TMP/config.toml"
+      ],
+      "config_before": "model = \"x\"\r\n# c\r\n",
+      "file": "config.toml",
+      "name": "set_crlf_file"
+    },
+    {
+      "argv": [
+        "config",
+        "set",
+        "model",
+        "dry/Run",
+        "--dry-run",
+        "--config",
+        "$TMP/config.toml"
+      ],
+      "config_before": "# my config\nmodel = \"mtplx/Some-Model\"   # the model\nmodel_dirs = [\"/a\", \"/b\"]\nprofile = \"turbo\"\nmax_active_requests = 4\nbatch_wait_ms = 12\ntemperature = 0.7\nallow_swap = true\nembedding_models = \"solo-embed\"\nunknown_key = \"kept\"\n\n[custom]\n# a comment in the table\nnote = \"hello\"\n",
+      "file": "config.toml",
+      "name": "set_dry_run"
+    },
+    {
+      "argv": [
+        "config",
+        "set",
+        "top_k",
+        "5",
+        "--dry-run",
+        "--json",
+        "--config",
+        "$TMP/config.toml"
+      ],
+      "config_before": "# my config\nmodel = \"mtplx/Some-Model\"   # the model\nmodel_dirs = [\"/a\", \"/b\"]\nprofile = \"turbo\"\nmax_active_requests = 4\nbatch_wait_ms = 12\ntemperature = 0.7\nallow_swap = true\nembedding_models = \"solo-embed\"\nunknown_key = \"kept\"\n\n[custom]\n# a comment in the table\nnote = \"hello\"\n",
+      "file": "config.toml",
+      "name": "set_dry_run_json"
+    },
+    {
+      "argv": [
+        "config",
+        "set",
+        "nonsense",
+        "1",
+        "--config",
+        "$TMP/config.toml"
+      ],
+      "config_before": "# my config\nmodel = \"mtplx/Some-Model\"   # the model\nmodel_dirs = [\"/a\", \"/b\"]\nprofile = \"turbo\"\nmax_active_requests = 4\nbatch_wait_ms = 12\ntemperature = 0.7\nallow_swap = true\nembedding_models = \"solo-embed\"\nunknown_key = \"kept\"\n\n[custom]\n# a comment in the table\nnote = \"hello\"\n",
+      "file": "config.toml",
+      "name": "set_unknown_key"
+    },
+    {
+      "argv": [
+        "config",
+        "set",
+        " model ",
+        " padded ",
+        "--config",
+        "$TMP/config.toml"
+      ],
+      "config_before": "# my config\nmodel = \"mtplx/Some-Model\"   # the model\nmodel_dirs = [\"/a\", \"/b\"]\nprofile = \"turbo\"\nmax_active_requests = 4\nbatch_wait_ms = 12\ntemperature = 0.7\nallow_swap = true\nembedding_models = \"solo-embed\"\nunknown_key = \"kept\"\n\n[custom]\n# a comment in the table\nnote = \"hello\"\n",
+      "file": "config.toml",
+      "name": "set_key_padded"
+    },
+    {
+      "argv": [
+        "config",
+        "set",
+        "model",
+        "m",
+        "--config",
+        "$TMP/config.toml"
+      ],
+      "config_before": "model = \n",
+      "file": "config.toml",
+      "name": "set_malformed"
+    },
+    {
+      "argv": [
+        "config",
+        "set",
+        "model",
+        "m",
+        "--dry-run",
+        "--config",
+        "$TMP/config.toml"
+      ],
+      "config_before": "[unclosed\n",
+      "file": "config.toml",
+      "name": "set_malformed_dry_run"
+    },
+    {
+      "argv": [
+        "config",
+        "unset",
+        "model",
+        "--config",
+        "$TMP/config.toml"
+      ],
+      "config_before": "# my config\nmodel = \"mtplx/Some-Model\"   # the model\nmodel_dirs = [\"/a\", \"/b\"]\nprofile = \"turbo\"\nmax_active_requests = 4\nbatch_wait_ms = 12\ntemperature = 0.7\nallow_swap = true\nembedding_models = \"solo-embed\"\nunknown_key = \"kept\"\n\n[custom]\n# a comment in the table\nnote = \"hello\"\n",
+      "file": "config.toml",
+      "name": "unset_set_key"
+    },
+    {
+      "argv": [
+        "config",
+        "unset",
+        "model_dirs",
+        "--json",
+        "--config",
+        "$TMP/config.toml"
+      ],
+      "config_before": "# my config\nmodel = \"mtplx/Some-Model\"   # the model\nmodel_dirs = [\"/a\", \"/b\"]\nprofile = \"turbo\"\nmax_active_requests = 4\nbatch_wait_ms = 12\ntemperature = 0.7\nallow_swap = true\nembedding_models = \"solo-embed\"\nunknown_key = \"kept\"\n\n[custom]\n# a comment in the table\nnote = \"hello\"\n",
+      "file": "config.toml",
+      "name": "unset_set_key_json"
+    },
+    {
+      "argv": [
+        "config",
+        "unset",
+        "model_dirs",
+        "--config",
+        "$TMP/config.toml"
+      ],
+      "config_before": "# keep me\nmodel_dirs = [\n  \"/one\",  # first\n  \"/two\",\n]\nnote = \"\"\"\ntwo\nlines\"\"\"\ncontext_window = 8192\n\n[[array_table]]\nx = 1\n",
+      "file": "config.toml",
+      "name": "unset_multiline_key"
+    },
+    {
+      "argv": [
+        "config",
+        "unset",
+        "top_k",
+        "--config",
+        "$TMP/config.toml"
+      ],
+      "config_before": "# my config\nmodel = \"mtplx/Some-Model\"   # the model\nmodel_dirs = [\"/a\", \"/b\"]\nprofile = \"turbo\"\nmax_active_requests = 4\nbatch_wait_ms = 12\ntemperature = 0.7\nallow_swap = true\nembedding_models = \"solo-embed\"\nunknown_key = \"kept\"\n\n[custom]\n# a comment in the table\nnote = \"hello\"\n",
+      "file": "config.toml",
+      "name": "unset_unset_key"
+    },
+    {
+      "argv": [
+        "config",
+        "unset",
+        "top_k",
+        "--json",
+        "--config",
+        "$TMP/config.toml"
+      ],
+      "config_before": "# my config\nmodel = \"mtplx/Some-Model\"   # the model\nmodel_dirs = [\"/a\", \"/b\"]\nprofile = \"turbo\"\nmax_active_requests = 4\nbatch_wait_ms = 12\ntemperature = 0.7\nallow_swap = true\nembedding_models = \"solo-embed\"\nunknown_key = \"kept\"\n\n[custom]\n# a comment in the table\nnote = \"hello\"\n",
+      "file": "config.toml",
+      "name": "unset_unset_key_json"
+    },
+    {
+      "argv": [
+        "config",
+        "unset",
+        "model",
+        "--config",
+        "$TMP/config.toml"
+      ],
+      "config_before": null,
+      "file": "config.toml",
+      "name": "unset_missing_file"
+    },
+    {
+      "argv": [
+        "config",
+        "unset",
+        "model",
+        "--dry-run",
+        "--config",
+        "$TMP/config.toml"
+      ],
+      "config_before": "# my config\nmodel = \"mtplx/Some-Model\"   # the model\nmodel_dirs = [\"/a\", \"/b\"]\nprofile = \"turbo\"\nmax_active_requests = 4\nbatch_wait_ms = 12\ntemperature = 0.7\nallow_swap = true\nembedding_models = \"solo-embed\"\nunknown_key = \"kept\"\n\n[custom]\n# a comment in the table\nnote = \"hello\"\n",
+      "file": "config.toml",
+      "name": "unset_dry_run"
+    },
+    {
+      "argv": [
+        "config",
+        "unset",
+        "model",
+        "--dry-run",
+        "--json",
+        "--config",
+        "$TMP/config.toml"
+      ],
+      "config_before": "# my config\nmodel = \"mtplx/Some-Model\"   # the model\nmodel_dirs = [\"/a\", \"/b\"]\nprofile = \"turbo\"\nmax_active_requests = 4\nbatch_wait_ms = 12\ntemperature = 0.7\nallow_swap = true\nembedding_models = \"solo-embed\"\nunknown_key = \"kept\"\n\n[custom]\n# a comment in the table\nnote = \"hello\"\n",
+      "file": "config.toml",
+      "name": "unset_dry_run_json"
+    },
+    {
+      "argv": [
+        "config",
+        "unset",
+        "nonsense",
+        "--config",
+        "$TMP/config.toml"
+      ],
+      "config_before": "# my config\nmodel = \"mtplx/Some-Model\"   # the model\nmodel_dirs = [\"/a\", \"/b\"]\nprofile = \"turbo\"\nmax_active_requests = 4\nbatch_wait_ms = 12\ntemperature = 0.7\nallow_swap = true\nembedding_models = \"solo-embed\"\nunknown_key = \"kept\"\n\n[custom]\n# a comment in the table\nnote = \"hello\"\n",
+      "file": "config.toml",
+      "name": "unset_unknown_key"
+    },
+    {
+      "argv": [
+        "config",
+        "unset",
+        "model",
+        "--config",
+        "$TMP/config.toml"
+      ],
+      "config_before": "model = \n",
+      "file": "config.toml",
+      "name": "unset_malformed"
+    },
+    {
+      "argv": [
+        "config",
+        "reset",
+        "--yes",
+        "--config",
+        "$TMP/config.toml"
+      ],
+      "config_before": "# my config\nmodel = \"mtplx/Some-Model\"   # the model\nmodel_dirs = [\"/a\", \"/b\"]\nprofile = \"turbo\"\nmax_active_requests = 4\nbatch_wait_ms = 12\ntemperature = 0.7\nallow_swap = true\nembedding_models = \"solo-embed\"\nunknown_key = \"kept\"\n\n[custom]\n# a comment in the table\nnote = \"hello\"\n",
+      "file": "config.toml",
+      "name": "reset_yes"
+    },
+    {
+      "argv": [
+        "config",
+        "reset",
+        "--yes",
+        "--json",
+        "--config",
+        "$TMP/config.toml"
+      ],
+      "config_before": "# my config\nmodel = \"mtplx/Some-Model\"   # the model\nmodel_dirs = [\"/a\", \"/b\"]\nprofile = \"turbo\"\nmax_active_requests = 4\nbatch_wait_ms = 12\ntemperature = 0.7\nallow_swap = true\nembedding_models = \"solo-embed\"\nunknown_key = \"kept\"\n\n[custom]\n# a comment in the table\nnote = \"hello\"\n",
+      "file": "config.toml",
+      "name": "reset_yes_json"
+    },
+    {
+      "argv": [
+        "config",
+        "reset",
+        "--yes",
+        "--config",
+        "$TMP/config.toml"
+      ],
+      "config_before": null,
+      "file": "config.toml",
+      "name": "reset_yes_missing"
+    },
+    {
+      "argv": [
+        "config",
+        "reset",
+        "--dry-run",
+        "--config",
+        "$TMP/config.toml"
+      ],
+      "config_before": "# my config\nmodel = \"mtplx/Some-Model\"   # the model\nmodel_dirs = [\"/a\", \"/b\"]\nprofile = \"turbo\"\nmax_active_requests = 4\nbatch_wait_ms = 12\ntemperature = 0.7\nallow_swap = true\nembedding_models = \"solo-embed\"\nunknown_key = \"kept\"\n\n[custom]\n# a comment in the table\nnote = \"hello\"\n",
+      "file": "config.toml",
+      "name": "reset_dry_run"
+    },
+    {
+      "argv": [
+        "config",
+        "reset",
+        "--dry-run",
+        "--json",
+        "--config",
+        "$TMP/config.toml"
+      ],
+      "config_before": "# my config\nmodel = \"mtplx/Some-Model\"   # the model\nmodel_dirs = [\"/a\", \"/b\"]\nprofile = \"turbo\"\nmax_active_requests = 4\nbatch_wait_ms = 12\ntemperature = 0.7\nallow_swap = true\nembedding_models = \"solo-embed\"\nunknown_key = \"kept\"\n\n[custom]\n# a comment in the table\nnote = \"hello\"\n",
+      "file": "config.toml",
+      "name": "reset_dry_run_json"
+    },
+    {
+      "argv": [
+        "config",
+        "reset",
+        "--config",
+        "$TMP/config.toml"
+      ],
+      "config_before": "# my config\nmodel = \"mtplx/Some-Model\"   # the model\nmodel_dirs = [\"/a\", \"/b\"]\nprofile = \"turbo\"\nmax_active_requests = 4\nbatch_wait_ms = 12\ntemperature = 0.7\nallow_swap = true\nembedding_models = \"solo-embed\"\nunknown_key = \"kept\"\n\n[custom]\n# a comment in the table\nnote = \"hello\"\n",
+      "file": "config.toml",
+      "name": "reset_noninteractive"
+    },
+    {
+      "argv": [
+        "config",
+        "reset",
+        "--json",
+        "--config",
+        "$TMP/config.toml"
+      ],
+      "config_before": "# my config\nmodel = \"mtplx/Some-Model\"   # the model\nmodel_dirs = [\"/a\", \"/b\"]\nprofile = \"turbo\"\nmax_active_requests = 4\nbatch_wait_ms = 12\ntemperature = 0.7\nallow_swap = true\nembedding_models = \"solo-embed\"\nunknown_key = \"kept\"\n\n[custom]\n# a comment in the table\nnote = \"hello\"\n",
+      "file": "config.toml",
+      "name": "reset_noninteractive_json"
+    }
+  ],
+  "python_package": "mtplx (this checkout)"
+}

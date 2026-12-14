@@ -1,0 +1,386 @@
+{
+ "name": "max-not-max",
+ "note": "",
+ "setup": {
+  "cli": true,
+  "files": {
+   "status.json": {
+    "fans": [
+     {
+      "actual_rpm": 2315,
+      "index": 0,
+      "max_rpm": 5349,
+      "min_rpm": 1350,
+      "mode": "auto",
+      "target_rpm": 2317
+     },
+     {
+      "actual_rpm": 2290,
+      "index": 1,
+      "max_rpm": 5349,
+      "min_rpm": 1350,
+      "mode": "auto",
+      "target_rpm": 2317
+     }
+    ],
+    "temperatures": {
+     "TCMb": 71,
+     "TCMz": 74.5,
+     "Tp01": 80,
+     "TG0p": 66
+    }
+   },
+   "after-max.json": {
+    "fans": [
+     {
+      "actual_rpm": 2500,
+      "index": 0,
+      "max_rpm": 5349,
+      "min_rpm": 1350,
+      "mode": "manual",
+      "target_rpm": 2500
+     },
+     {
+      "actual_rpm": 2500,
+      "index": 1,
+      "max_rpm": 5349,
+      "min_rpm": 1350,
+      "mode": "manual",
+      "target_rpm": 2500
+     }
+    ],
+    "temperatures": {
+     "TCMb": 71,
+     "TCMz": 74.5,
+     "Tp01": 80,
+     "TG0p": 66
+    }
+   }
+  },
+  "sudo": "deny",
+  "env": {},
+  "hold_lock": false,
+  "marker": null,
+  "daemon": null
+ },
+ "calls": [
+  {
+   "fn": "set_thermal_profile_verified",
+   "args": {
+    "profile": "performance",
+    "settle_seconds": 0.0
+   },
+   "result": {
+    "ok": false,
+    "baseline": {
+     "ok": true,
+     "min_rpm": 2290,
+     "max_rpm": 2315,
+     "actual_min_rpm": 2290,
+     "actual_max_rpm": 2315,
+     "target_min_rpm": 2317,
+     "target_max_rpm": 2317,
+     "capacity_min_rpm": 5349,
+     "capacity_max_rpm": 5349,
+     "fans": [
+      {
+       "rpm": 2315,
+       "target_rpm": 2317,
+       "actual_rpm": 2315,
+       "max_capacity_rpm": 5349,
+       "mode": "auto",
+       "raw": {
+        "actual_rpm": 2315,
+        "index": 0,
+        "max_rpm": 5349,
+        "min_rpm": 1350,
+        "mode": "auto",
+        "target_rpm": 2317
+       }
+      },
+      {
+       "rpm": 2290,
+       "target_rpm": 2317,
+       "actual_rpm": 2290,
+       "max_capacity_rpm": 5349,
+       "mode": "auto",
+       "raw": {
+        "actual_rpm": 2290,
+        "index": 1,
+        "max_rpm": 5349,
+        "min_rpm": 1350,
+        "mode": "auto",
+        "target_rpm": 2317
+       }
+      }
+     ],
+     "raw": {
+      "ok": true,
+      "detection": {
+       "available": true,
+       "selected": {
+        "kind": "thermalforge",
+        "path": "$T/home/.mtplx/bin/thermalforge",
+        "supports_max_hold": true,
+        "version": {
+         "command": [
+          "$T/home/.mtplx/bin/thermalforge",
+          "--version"
+         ],
+         "returncode": 0,
+         "stdout": "0.1.0",
+         "stderr": "",
+         "ok": true
+        }
+       },
+       "tools": [
+        {
+         "kind": "thermalforge",
+         "path": "$T/home/.mtplx/bin/thermalforge",
+         "supports_max_hold": true,
+         "version": {
+          "command": [
+           "$T/home/.mtplx/bin/thermalforge",
+           "--version"
+          ],
+          "returncode": 0,
+          "stdout": "0.1.0",
+          "stderr": "",
+          "ok": true
+         }
+        }
+       ],
+       "instructions": "Install ThermalForge and ensure the thermalforge CLI is on PATH.",
+       "clock_anchor_enabled": false,
+       "clock_anchor_policy": "explicit experimental only; never used for product claims"
+      },
+      "status": {
+       "command": [
+        "$T/home/.mtplx/bin/thermalforge",
+        "status"
+       ],
+       "returncode": 0,
+       "stdout": "{\"fans\": [{\"actual_rpm\": 2315, \"index\": 0, \"max_rpm\": 5349, \"min_rpm\": 1350, \"mode\": \"auto\", \"target_rpm\": 2317}, {\"actual_rpm\": 2290, \"index\": 1, \"max_rpm\": 5349, \"min_rpm\": 1350, \"mode\": \"auto\", \"target_rpm\": 2317}], \"temperatures\": {\"TCMb\": 71, \"TCMz\": 74.5, \"Tp01\": 80, \"TG0p\": 66}}",
+       "stderr": "",
+       "ok": true
+      },
+      "attempts": [
+       {
+        "command": [
+         "$T/home/.mtplx/bin/thermalforge",
+         "status"
+        ],
+        "returncode": 0,
+        "stdout": "{\"fans\": [{\"actual_rpm\": 2315, \"index\": 0, \"max_rpm\": 5349, \"min_rpm\": 1350, \"mode\": \"auto\", \"target_rpm\": 2317}, {\"actual_rpm\": 2290, \"index\": 1, \"max_rpm\": 5349, \"min_rpm\": 1350, \"mode\": \"auto\", \"target_rpm\": 2317}], \"temperatures\": {\"TCMb\": 71, \"TCMz\": 74.5, \"Tp01\": 80, \"TG0p\": 66}}",
+        "stderr": "",
+        "ok": true
+       }
+      ]
+     }
+    },
+    "after": {
+     "ok": true,
+     "min_rpm": 2500,
+     "max_rpm": 2500,
+     "actual_min_rpm": 2500,
+     "actual_max_rpm": 2500,
+     "target_min_rpm": 2500,
+     "target_max_rpm": 2500,
+     "capacity_min_rpm": 5349,
+     "capacity_max_rpm": 5349,
+     "fans": [
+      {
+       "rpm": 2500,
+       "target_rpm": 2500,
+       "actual_rpm": 2500,
+       "max_capacity_rpm": 5349,
+       "mode": "manual",
+       "raw": {
+        "actual_rpm": 2500,
+        "index": 0,
+        "max_rpm": 5349,
+        "min_rpm": 1350,
+        "mode": "manual",
+        "target_rpm": 2500
+       }
+      },
+      {
+       "rpm": 2500,
+       "target_rpm": 2500,
+       "actual_rpm": 2500,
+       "max_capacity_rpm": 5349,
+       "mode": "manual",
+       "raw": {
+        "actual_rpm": 2500,
+        "index": 1,
+        "max_rpm": 5349,
+        "min_rpm": 1350,
+        "mode": "manual",
+        "target_rpm": 2500
+       }
+      }
+     ],
+     "raw": {
+      "ok": true,
+      "detection": {
+       "available": true,
+       "selected": {
+        "kind": "thermalforge",
+        "path": "$T/home/.mtplx/bin/thermalforge",
+        "supports_max_hold": true,
+        "version": {
+         "command": [
+          "$T/home/.mtplx/bin/thermalforge",
+          "--version"
+         ],
+         "returncode": 0,
+         "stdout": "0.1.0",
+         "stderr": "",
+         "ok": true
+        }
+       },
+       "tools": [
+        {
+         "kind": "thermalforge",
+         "path": "$T/home/.mtplx/bin/thermalforge",
+         "supports_max_hold": true,
+         "version": {
+          "command": [
+           "$T/home/.mtplx/bin/thermalforge",
+           "--version"
+          ],
+          "returncode": 0,
+          "stdout": "0.1.0",
+          "stderr": "",
+          "ok": true
+         }
+        }
+       ],
+       "instructions": "Install ThermalForge and ensure the thermalforge CLI is on PATH.",
+       "clock_anchor_enabled": false,
+       "clock_anchor_policy": "explicit experimental only; never used for product claims"
+      },
+      "status": {
+       "command": [
+        "$T/home/.mtplx/bin/thermalforge",
+        "status"
+       ],
+       "returncode": 0,
+       "stdout": "{\"fans\": [{\"actual_rpm\": 2500, \"index\": 0, \"max_rpm\": 5349, \"min_rpm\": 1350, \"mode\": \"manual\", \"target_rpm\": 2500}, {\"actual_rpm\": 2500, \"index\": 1, \"max_rpm\": 5349, \"min_rpm\": 1350, \"mode\": \"manual\", \"target_rpm\": 2500}], \"temperatures\": {\"TCMb\": 71, \"TCMz\": 74.5, \"Tp01\": 80, \"TG0p\": 66}}",
+       "stderr": "",
+       "ok": true
+      },
+      "attempts": [
+       {
+        "command": [
+         "$T/home/.mtplx/bin/thermalforge",
+         "status"
+        ],
+        "returncode": 0,
+        "stdout": "{\"fans\": [{\"actual_rpm\": 2500, \"index\": 0, \"max_rpm\": 5349, \"min_rpm\": 1350, \"mode\": \"manual\", \"target_rpm\": 2500}, {\"actual_rpm\": 2500, \"index\": 1, \"max_rpm\": 5349, \"min_rpm\": 1350, \"mode\": \"manual\", \"target_rpm\": 2500}], \"temperatures\": {\"TCMb\": 71, \"TCMz\": 74.5, \"Tp01\": 80, \"TG0p\": 66}}",
+        "stderr": "",
+        "ok": true
+       }
+      ]
+     }
+    },
+    "profile": "performance",
+    "set_result": {
+     "ok": true,
+     "profile": "performance",
+     "dry_run": false,
+     "detection": {
+      "available": true,
+      "selected": {
+       "kind": "thermalforge",
+       "path": "$T/home/.mtplx/bin/thermalforge",
+       "supports_max_hold": true,
+       "version": {
+        "command": [
+         "$T/home/.mtplx/bin/thermalforge",
+         "--version"
+        ],
+        "returncode": 0,
+        "stdout": "0.1.0",
+        "stderr": "",
+        "ok": true
+       }
+      },
+      "tools": [
+       {
+        "kind": "thermalforge",
+        "path": "$T/home/.mtplx/bin/thermalforge",
+        "supports_max_hold": true,
+        "version": {
+         "command": [
+          "$T/home/.mtplx/bin/thermalforge",
+          "--version"
+         ],
+         "returncode": 0,
+         "stdout": "0.1.0",
+         "stderr": "",
+         "ok": true
+        }
+       }
+      ],
+      "instructions": "Install ThermalForge and ensure the thermalforge CLI is on PATH.",
+      "clock_anchor_enabled": false,
+      "clock_anchor_policy": "explicit experimental only; never used for product claims"
+     },
+     "command": [
+      "$T/home/.mtplx/bin/thermalforge",
+      "max"
+     ],
+     "attempts": [
+      {
+       "command": [
+        "sudo",
+        "-n",
+        "$T/home/.mtplx/bin/thermalforge",
+        "max"
+       ],
+       "returncode": 1,
+       "stdout": "",
+       "stderr": "sudo: a password is required",
+       "ok": false
+      },
+      {
+       "command": [
+        "$T/home/.mtplx/bin/thermalforge",
+        "max"
+       ],
+       "returncode": 0,
+       "stdout": "",
+       "stderr": "",
+       "ok": true
+      }
+     ]
+    },
+    "message": "`thermalforge performance` was accepted but the fan daemon is not commanding max. State: fan0: target=2500 mode=manual, fan1: target=2500 mode=manual",
+    "actionable": "open /Applications/ThermalForge.app once (this wakes the menu-bar app and confirms the daemon is talking), then re-run."
+   },
+   "stub_calls": [
+    "--version",
+    "status",
+    "sudo -n $T/home/.mtplx/bin/thermalforge max",
+    "max",
+    "status"
+   ],
+   "audit_log": [
+    {
+     "ts_utc": "$TS",
+     "caller": "thermal.set_thermal_profile_verified",
+     "action": "max",
+     "use_sudo": false,
+     "rc": 0,
+     "rpm_before": 2302,
+     "rpm_after": 2500,
+     "temp_c": null,
+     "mode_after": "manual"
+    }
+   ],
+   "frames": [],
+   "elapsed_s": 0.09
+  }
+ ]
+}

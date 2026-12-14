@@ -1,0 +1,69 @@
+{
+ "name": "marker-write",
+ "note": "",
+ "setup": {
+  "cli": true,
+  "files": {
+   "status.json": {
+    "fans": [
+     {
+      "actual_rpm": 2315,
+      "index": 0,
+      "max_rpm": 5349,
+      "min_rpm": 1350,
+      "mode": "auto",
+      "target_rpm": 2317
+     },
+     {
+      "actual_rpm": 2290,
+      "index": 1,
+      "max_rpm": 5349,
+      "min_rpm": 1350,
+      "mode": "auto",
+      "target_rpm": 2317
+     }
+    ],
+    "temperatures": {
+     "TCMb": 71,
+     "TCMz": 74.5,
+     "Tp01": 80,
+     "TG0p": 66
+    }
+   }
+  },
+  "sudo": "deny",
+  "env": {},
+  "hold_lock": false,
+  "marker": null,
+  "daemon": null
+ },
+ "calls": [
+  {
+   "fn": "write_max_marker",
+   "args": {},
+   "result": {
+    "token_written": true
+   },
+   "stub_calls": [
+    "--version"
+   ],
+   "audit_log": [],
+   "frames": [],
+   "elapsed_s": 0.02
+  },
+  {
+   "fn": "read_max_marker",
+   "args": {},
+   "result": {
+    "pid": "$SELF_PID",
+    "owner_token": "$TOKEN",
+    "started_at": "$STARTED",
+    "binary": "$T/home/.mtplx/bin/thermalforge"
+   },
+   "stub_calls": [],
+   "audit_log": [],
+   "frames": [],
+   "elapsed_s": 0.0
+  }
+ ]
+}

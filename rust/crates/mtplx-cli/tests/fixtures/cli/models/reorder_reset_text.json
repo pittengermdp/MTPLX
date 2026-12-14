@@ -1,0 +1,11 @@
+{
+  "argv": [
+    "models",
+    "reorder",
+    "--reset"
+  ],
+  "exit_code": 0,
+  "settings_after": "{\n  \"model_order\": []\n}\n",
+  "stderr": "",
+  "stdout": "Cleared custom model order.\n"
+}

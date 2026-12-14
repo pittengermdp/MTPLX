@@ -1,0 +1,14 @@
+{
+  "argv": [
+    "config",
+    "set",
+    "experimental_mtp_cohorts",
+    "Yes",
+    "--config",
+    "$TMP/config.toml"
+  ],
+  "config_after": "# my config\nmodel = \"mtplx/Some-Model\"   # the model\nmodel_dirs = [\"/a\", \"/b\"]\nprofile = \"turbo\"\nmax_active_requests = 4\nbatch_wait_ms = 12\ntemperature = 0.7\nallow_swap = true\nembedding_models = \"solo-embed\"\nunknown_key = \"kept\"\nexperimental_mtp_cohorts = true\n\n[custom]\n# a comment in the table\nnote = \"hello\"\n",
+  "exit_code": 0,
+  "stderr": "",
+  "stdout": "Set experimental_mtp_cohorts = true in $TMP/config.toml\n"
+}

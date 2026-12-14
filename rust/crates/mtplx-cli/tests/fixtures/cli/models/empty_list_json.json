@@ -1,0 +1,10 @@
+{
+  "argv": [
+    "list",
+    "--json"
+  ],
+  "exit_code": 0,
+  "settings_after": null,
+  "stderr": "",
+  "stdout": "{\n  \"cache_dir\": \"$TMP/models\",\n  \"hidden_count\": 0,\n  \"hidden_models\": [],\n  \"model_folders\": [\n    {\n      \"available\": true,\n      \"packs\": 0,\n      \"path\": \"$TMP/models\",\n      \"reason\": null,\n      \"role\": \"downloads\",\n      \"volume\": null\n    }\n  ],\n  \"model_order\": [],\n  \"model_roots\": [\n    \"$TMP/models\"\n  ],\n  \"models\": [],\n  \"showing_all\": false\n}\n"
+}

@@ -1,0 +1,18 @@
+[package]
+name = "mtplx-thermal"
+description = "MTPLX fan control: ThermalForge detection, status, verified fan writes and the smart fan controller."
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+regex.workspace = true
+rustix = { version = "1", features = ["process"] }
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true

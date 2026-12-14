@@ -1,0 +1,11 @@
+{
+  "argv": [
+    "models",
+    "hide",
+    "Owner/Complete"
+  ],
+  "exit_code": 1,
+  "settings_after": null,
+  "stderr": "mtplx models hide: refusing to overwrite non-object settings file $TMP/settings.json\n",
+  "stdout": ""
+}

@@ -1,0 +1,12 @@
+{
+  "argv": [
+    "config",
+    "show",
+    "--config",
+    "$TMP/config.toml"
+  ],
+  "config_after": "profile = \"SAFE\"\ncontext_window = \"64k\"\nallow_swap = 1\ntop_p = 3\nthermal_control = \"\"\nreasoning = 5\nembedding_models = [\"a\", \" \", 7]\npaged_kv_quantization = \"8bit\"\nreranker_models = \"r\"\n",
+  "exit_code": 0,
+  "stderr": "mtplx: ignoring context_window in $TMP/config.toml: expected a whole number, got '64k'; fix or remove that line; `mtplx config show` prints the active config\n",
+  "stdout": "path: $TMP/config.toml\nexists: True\nmodel: None\nmodel_dir: None\nmodel_dirs: ()\nprofile: stable\nthermal_control: None\npaged_kv_quantization: q8\nscheduler_mode: None\nbatching_preset: None\nmtp_batch_numerics: None\nmax_active_requests: None\ndecode_batch_max: None\nbatch_wait_ms: None\nprefill_chunk_tokens: None\nexperimental_mtp_cohorts: None\nssd_session_cache: None\nssd_session_cache_dir: None\nssd_session_cache_max_size: None\nssd_session_cache_min_prefix_tokens: None\nram_session_cache_policy: None\nram_session_cache_max_entries: None\nram_session_cache_max_size: None\nram_session_cache_per_session_max_size: None\nram_session_block_prefix_restore: None\ncontext_window: None\nallow_swap: True\nreasoning: 5\nreasoning_effort: None\nprecision: None\ntemperature: None\ntop_p: 3.0\ntop_k: None\napi_key_file: None\nembedding_models: ('a', '7')\nreranker_models: ('r',)\nretrieval_max_resident: None\nretrieval_max_tokens: None\nretrieval_idle_timeout: None\nretrieval_trust_remote_code: None\npi_opens_in: None\nopencode_opens_in: None\nhermes_opens_in: None\nclaude_code_opens_in: None\ncodex_opens_in: None\ndeepseek_harness_opens_in: None\n"
+}

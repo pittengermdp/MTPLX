@@ -1,0 +1,12 @@
+{
+  "argv": [
+    "models",
+    "hide",
+    " ",
+    "--json"
+  ],
+  "exit_code": 1,
+  "settings_after": null,
+  "stderr": "",
+  "stdout": "{\n  \"action\": \"hide\",\n  \"detail\": \"model identifier must not be empty\",\n  \"error\": \"invalid_model\",\n  \"model\": \" \",\n  \"suggestions\": []\n}\n"
+}

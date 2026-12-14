@@ -1,0 +1,5 @@
+{
+  "model.safetensors": "21256bfc9ca5c769b5d0ba001baf110a4fd19f48d857bc95e5c5c1d3b92277a8",
+  "mtp.safetensors": "8553dcf06d490b2f852b4d4c36bf2b1022c40a2c4cc80d6b53da65e9ab7ff65d",
+  "ngram-table.safetensors": "c40dbe7eb7b0d5d98e85ce95744d90037c0b6d22381efbc0d4d81930eea895ac"
+}

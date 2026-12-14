@@ -1,0 +1,12 @@
+{
+  "argv": [
+    "models",
+    "hide",
+    "qwen4-35b-a3b-optimized-quality",
+    "--json"
+  ],
+  "exit_code": 0,
+  "settings_after": "{\n  \"fan_mode\": \"max\",\n  \"hidden_models\": [\n    \"Owner/Partial\",\n    \"gone/model\",\n    \"qwen4-35b-a3b-optimized-quality\"\n  ],\n  \"someFutureKey\": {\n    \"a\": 1,\n    \"list\": [\n      1,\n      2.5,\n      \"x\",\n      null,\n      true\n    ]\n  },\n  \"model_order\": [\n    \"Forge-Build\",\n    \"owner--hubmodel\",\n    \"nope\"\n  ],\n  \"onboarding_completed_at\": 787654321.5,\n  \"label\": \"Caf\u00e9 \u2615\",\n  \"port\": 8091\n}\n",
+  "stderr": "",
+  "stdout": "{\n  \"action\": \"hide\",\n  \"already_hidden\": false,\n  \"hidden\": true,\n  \"hidden_models\": [\n    \"Owner/Partial\",\n    \"gone/model\",\n    \"qwen4-35b-a3b-optimized-quality\"\n  ],\n  \"id\": \"qwen4-35b-a3b-optimized-quality\",\n  \"installed\": false,\n  \"name\": \"Qwen 4 35B-A3B Optimized Quality\",\n  \"settings_path\": \"$TMP/settings.json\"\n}\n"
+}
