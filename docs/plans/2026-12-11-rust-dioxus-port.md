@@ -1645,6 +1645,214 @@ Qwen4-35B-A3B.
   - **Prompts.** Every family except Qwen4 and Gemma4 formats prompts with the pack's
     Jinja template, and `mtplx-pack` has no Jinja engine yet.
 
+**S-Mode's lossy kernel lanes (measured 2026-12-14, `feat/rust-port-smode-kernels`).**
+Python's `qwen4_moe` recipe (`mtplx/smode/profile.py`) turns on four GPU lanes that change
+bits: the rot8 QSA indexer, the QSA INT8 KV cache, the hyper-connection verify read in Q8
+and dense prefill W4A8. The port runs each by path A behind its own switch, off by default,
+until S-Mode's policy (`ComputeMode`, `--s-mode`) can turn them on. A lane defaults on only
+if it is measured faster than the stock path and passes the noise-floor gate (phase 5, "The
+KL gate past the first chunk"). None does both, so all four stay off.
+
+| Lane | Switch | Model gate | Whole forwards on the model | Default |
+|---|---|---|---|---|
+| rot8 indexer | `MTPLX_SMODE_QSA_ROT8` | fails: top-1 0.48 points under the floor | level at decode, 1 to 3% slower at 4 and 8-row verifies | off |
+| QSA INT8 KV | `MTPLX_QSA_KV_INT8` | passes | decode level to 3% slower; 4K verifies level; 4 to 9% faster at 20K verifies | off |
+| HC verify Q8 | `MTPLX_QWEN4_HC_VERIFY_Q8` | fails: top-1 0.34 to 0.36 points under the floor | 6 to 9% faster at 4 and 8-row verifies | off |
+| Dense prefill W4A8 | `MTPLX_SMODE_PREFILL_W4A8_FORCE_NAX` | not run | 9 to 14 times slower a projection | off |
+
+- **How the model gate ran.**
+  - Two pause windows on MP-M5 under the load lock (10:42 to 11:03 and 13:01 to 13:45; a
+    window at 11:17 was stopped by the memory guard in its timing step), each loading the
+    Optimized-Quality pack beside idle production.
+  - Teacher-forced natural text: nat-8k past a 6,144-token prefix and nat-22k past 12,288
+    tokens, 12,360 scored rows (12,367 in the first window), each past a prefix the lanes
+    serve. Every arm is compared row by row with one stock decode dump: mean KL, top-1
+    agreement, and accuracy on the text (stock 75.78%).
+  - Each floor changes exactly the calls its lane replaces. INT8 KV: the attention in
+    float32, rounded once. HC Q8: the hyper-connection reads in float32, rounded once.
+    rot8, whose stock scorer is already float32: each score times 1 ± 2^-20, the sign
+    alternating along the blocks, both phases. A uniform nudge was tried first and measures
+    nothing: it keeps the scores' order, so top-k picks the same blocks.
+  - Verify arms run 4 and 8-row teacher-forced verifies under `RowStable`. Stock run that
+    way equals the decode dump exactly (KL 0, top-1 100%), so one dump serves every width.
+  - The scratch harness and its switches were never committed.
+- **Quality.**
+
+  | Arm | Rows a forward | Mean KL | Top-1 | Text |
+  |---|---|---|---|---|
+  | INT8 KV | 1 | 8.99e-3 | 96.21% | 75.95% |
+  | float32 attention (floor) | 1 | 8.96e-3 | 96.15% | 75.73% |
+  | rot8 | 1 | 9.33e-3 | 96.11% | 75.82% |
+  | nudged scores (floor, + / −) | 1 | 7.54e-3 / 7.61e-3 | 96.58% / 96.59% | 75.71% / 76.00% |
+  | HC Q8 | 4 / 8 | 1.13e-2 / 1.13e-2 | 95.89% / 95.91% | 75.90% / 75.91% |
+  | float32 HC reads (floor) | 4 / 8 | 1.03e-2 / 1.03e-2 | 96.25% / 96.25% | 75.80% / 75.80% |
+
+  The floors themselves sit near 1e-2: on this text, any rounding change in attention, the
+  indexer or the hyper-connection reads moves 3.4 to 3.9% of top-1 choices. INT8 KV is 1.00
+  times its floor's KL and 0.06 points above its top-1. HC Q8 is 1.11 times and 0.34 to
+  0.36 points under (508 against 463 disagreeing rows at 4 wide). rot8 is 1.23 times and
+  0.48 points under (481 against 422). Every arm's accuracy on the text is at or above
+  stock's.
+- **Speed** (ms a forward, median of 5 interleaved bursts of 16 forwards, one cache an arm;
+  widths over 1 are captured verifies under `RowStable`):
+
+  | Context | Rows | Stock | INT8 KV | HC Q8 | Both |
+  |---|---|---|---|---|---|
+  | 4K | 1 | 15.61 | 16.09 | 15.61 | 15.65 |
+  | 4K | 4 | 23.89 | 23.56 | 22.00 | 22.50 |
+  | 4K | 8 | 33.59 | 34.26 | 31.17 | 31.89 |
+  | 8K | 1 | 16.06 | 16.12 | 16.38 | 15.99 |
+  | 8K | 4 | 25.22 | 25.27 | 22.86 | 23.24 |
+  | 8K | 8 | 36.84 | 35.80 | 34.68 | 33.93 |
+  | 20K | 1 | 16.17 | 16.19 | 16.37 | 16.42 |
+  | 20K | 4 | 26.10 | 25.03 | 24.00 | 22.93 |
+  | 20K | 8 | 40.12 | 36.66 | 36.48 | 35.46 |
+
+  HC Q8 does not serve one-row forwards: its 1-row column is stock arithmetic in an arm of
+  its own, and shows the noise between arms (up to 2%). rot8 against stock,
+  stock / rot8 at 1, 4 and 8 rows: 4K 15.89 / 15.81, 24.71 / 25.45, 35.17 / 36.08; 8K
+  16.36 / 16.46, 25.29 / 25.98, 37.19 / 38.04; 20K 16.57 / 16.54, 25.65 / 26.30, 39.25 /
+  39.56. The first window's 4K and 8K rot8 rounds overlapped another session's build and
+  were run again.
+- **rot8 indexer** (`crates/mtplx-qwen4/src/rot8.rs`, `MTPLX_SMODE_QSA_ROT8`; `9af8d34c`,
+  `22d4ff52`). A mirror of each QSA layer's pooled indexer keys, WHT-rotated and stored
+  as block-32 symmetric INT8 with f16 scales, scored by Python's fused kernel (rotated
+  queries, packed int8 dot on tensor-unit GPUs, relu head sum, causal frontier,
+  tie-break). It replaces the eager scorer where Python's does: decode, verify and
+  narrow mask forwards whose context holds more than `block_topk` complete blocks and at
+  least `MTPLX_SMODE_QSA_ROT8_MIN_BLOCKS` (512); never the large-prefill selectors.
+  The mirror syncs lazily from the pooled keys, drops blocks on a trim, and a trimmed
+  mirror equals a rebuilt one.
+  - Kernel level: both kernels and their header are Python's bytes, launched with
+    Python's grids and template arguments; the mirror and the scorer (half4 and int8x4,
+    with and without the frontier, 1 to 33 rows, 128 and 256-wide keys, up to 40,000
+    blocks) give Python's bits on recorded inputs (`tools/parity/qsa_rot8_ref.py`).
+    `measure_qsa_rot8_quality`'s receipt matches Python's: at 5,644 blocks KL 4.27e-5,
+    Jaccard 0.9913, recall 0.9956; at 2,056 blocks KL 4.40e-5, Jaccard 0.9937.
+  - Without a model (release, load 8 to 12 beside production), ms a forward of one
+    indexer layer, mirror upkeep included, stock against rot8:
+
+    | context | 1 row | 4 rows | 8 rows |
+    |---|---|---|---|
+    | 4K | 0.212 / 0.210 | 0.265 / 0.302 | 0.273 / 0.315 |
+    | 8K | 0.195 / 0.195 | 0.273 / 0.311 | 0.292 / 0.312 |
+    | 22.5K | 0.225 / 0.222 | 0.361 / 0.397 | 0.358 / 0.397 |
+
+    The scorer alone (µs a scoring, eager / rot8): 1,024 blocks 46 / 33 at 1 row and
+    61 / 43 at 8; 5,632 blocks 39 / 33 at 1 row, 57 / 67 at 8, 67 / 98 at 16; 16,384
+    blocks 47 / 41, 84 / 133, 112 / 229. The port's eager scorer is one float32 GEMM
+    over the pooled keys, which MLX amortizes over rows; the rot8 kernel rotates the
+    queries in every threadgroup and launches a threadgroup row per query row, so it
+    wins at one row and loses from 8 rows on long contexts.
+  - On the model it fails both halves: 1 to 3% slower than stock at 4 and 8-row verifies
+    and level at decode, and top-1 0.48 points under its floor. It stays off.
+- **QSA symmetric INT8 KV cache** (`crates/mtplx-qwen4/src/kv_int8.rs`,
+  `MTPLX_QSA_KV_INT8`, `auto` meaning a GPU with tensor units; `28f27d7b`, merged
+  `64f9f019`). Each QSA layer's KV cache gets an INT8 mirror (symmetric, per-token and
+  head scales), synced from the bf16 buffers on first use, appended each forward,
+  truncated on a trim and rebuilt after a restore. Decode steps and verifies of 1 to 16
+  rows (forwards that emit logits, one sequence, bf16) attend over it with Python's
+  kernels: dense attend (direct, or split and combine) while the context fits
+  `block_topk`, then the split token attend over the indexer's selected blocks plus the
+  open tail, the output gate fused. Prefill chunks, the MTP head and the block drafter
+  stay on the stock path. With rot8 on, the token lists come from rot8's scores.
+  - Kernel level: all 16 kernels and their headers are Python's bytes; 7 quantize, 32
+    dense and 22 token cases give Python's bits with Python's launches
+    (`tools/parity/qsa_kv_int8_ref.py`). Under `RowStable` the lane forces the one-row
+    split count, so verify rows equal their one-token decodes bit for bit (Python's
+    split count by rows does not: 8 of 8 and 16 of 16 rows differ).
+  - Error against a CPU float32 oracle on real indexer selections: the lane's attention
+    1.25 to 1.30% relative L2 (stock bf16 0.38 to 0.54%); after `o_proj` the lane is
+    1.25 to 1.36% off stock.
+  - Without a model (release, ms a forward of one attention layer, stock SDPA under the
+    selection mask plus the gate / the lane, mirror append alone):
+
+    | context | 1 row | 4 rows | 8 rows | append |
+    |---|---|---|---|---|
+    | 4K | 0.050 / 0.033 | 0.081 / 0.053 | 0.255 / 0.082 | 0.020 |
+    | 8K | 0.060 / 0.031 | 0.123 / 0.057 | 0.496 / 0.084 | 0.020 |
+    | 22.5K | 0.085 / 0.034 | 0.201 / 0.057 | 1.178 / 0.093 | 0.022 |
+
+  - The port keeps the bf16 cache beside the mirror (about 1,040 bytes a token a QSA
+    layer, 51% on top of those layers' KV); Python drops its bf16 copy. Token lists are
+    ascending where Python's are in argpartition order.
+  - On the model it passes the gate (KL 1.00 times its floor, top-1 0.06 points above).
+    Whole forwards are level to 3% slower at decode and level at 4K verifies, 3% faster at
+    8K and 8 rows, and 4 and 9%
+    faster at 20K and 4 and 8 rows: far less than the layer timing promised, since attention
+    is a small part of a forward. It stays off by default, as it is faster only on long
+    contexts' verifies and costs the mirror's memory; S-Mode's policy is where a context
+    threshold for it belongs, after a measurement past 20K.
+- **Hyper-connection verify read in Q8** (`crates/mtplx-qwen4/src/hc_q8.rs`,
+  `MTPLX_QWEN4_HC_VERIFY_Q8`; `beee5a4e`, merged `c3b862f6`). Every trunk read (attention
+  and expert) and the final mixer of a verify forward of 2 to 16 rows read the streams
+  through an 8-bit affine pack (group 64) of the down, inject and up weights, built at
+  load from the bf16 weights only when the switch is on (about 0.36 GB). A forward is a
+  verify when its cache captures (`Cache::capturing`: every verify sets capture, commit
+  clears it). Within a layer the attention write folds into the expert read, as Python
+  does; Python's cross-layer deferred combine is not ported, so each layer's last write
+  stays its own launch. Python's routes on M5: rows 1 to 2 fused (2 launches), 3 to 6
+  portable (3), 7 to 8 tensor-unit up (3), 9 to 16 tensor-unit down and up (4).
+  - Kernel level: 100 cases (rows 2 to 16, read and final mix, with and without the
+    pending write, default and portable routing) give Python's bits, with Python's
+    kernels, grids, threadgroups and template arguments
+    (`tools/parity/hc_verify_q8_ref.py`).
+    Off, or on any forward it does not serve, reads and writes are stock bits.
+  - Error against a CPU float32 oracle (random Qwen4-shaped weights, glue on): the lane's
+    mixed input 2.1 to 3.3e-3 relative rms, stock bf16 5.1 to 5.3e-3; inject 2.2 to
+    2.5e-3 against 2.6 to 2.9e-3. The kernels accumulate in float32 where the stock read
+    rounds intermediates to bf16.
+  - Without a model (81 independent calls an eval, µs a call, bf16 / Q8 read): 2 rows
+    32 / 19 to 30, 4 rows 28 to 31 / 18 to 19, 8 rows 30 to 35 / 20 to 21, 16 rows 160 /
+    23 to 24. The folded read costs about 0.6 of a write and read. The stock read at 16
+    rows (160 µs, five times its 8-row cost) is a slow MLX path of its own.
+  - With the switch on a verify row no longer equals its one-token decode under
+    `RowStable`, so greedy MTP output can part from one-token output. The MTP head's
+    hyper-connections and batched one-token decode stay bf16 (Python serves both).
+  - On the model it is 6 to 9% faster at every verify width and context measured, and its
+    KL is 1.11 times its floor, but its top-1 is 0.34 to 0.36 points under the floor's,
+    past the 0.25-point bound (about 1.4 standard deviations on 12,360 rows). It stays off.
+    A larger text sample would show whether the top-1 gap is real.
+- **Dense prefill W4A8** (`crates/mtplx-qwen4/src/prefill_w4a8.rs`,
+  `MTPLX_SMODE_PREFILL_W4A8_FORCE_NAX=1`, `MTPLX_SMODE_PREFILL_W4A8_MIN_PROMPT_LEN`
+  default 2048; `a0dae989`). Python's three kernels (int8 activation quantizer, the
+  tensor-unit GEMM, split-K reduce) with Python's grids and split-K table, behind a
+  thread-local scope the engine enters around each prompt chunk's forward only (the
+  last prompt token, the MTP head and the block drafter stay off it).
+  - What it serves on Qwen4-35B-A3B, as Python does: `in_proj_qkv` (8192×2048) and
+    `in_proj_z` (4096×2048) of the 30 GDN layers, their `out_proj` (2048×4096) and the
+    10 attention layers' `o_proj` (2048×4096). All four are 8-bit group 64, so it runs
+    W8A8 without requantizing; q/k/v are fused and the MoE has no dense projections.
+    On M5, Python's `_linear` sends prefill projections of 512 rows or more to
+    dequantize-and-matmul first (`MTPLX_QWEN4_PREFILL_DQ_GEMM` unset), so the lane only
+    sees forwards of 16 to 511 rows: a prompt's ragged last chunk. The port copies that
+    floor.
+  - Kernel level: Python's bits at every stage of 21 cases (the served shapes at 16,
+    22, 100, 511 and 2,048 rows with split-K 2 and 3, 4-bit g64 and g32, f16 and f32
+    inputs, NaN and zero rows), the whole split-K table on one die and two, and
+    Python's launch geometry (`tools/parity/prefill_w4a8_ref.py`). Off, the GDN block,
+    the attention layer and every projection give stock bits.
+  - Error against a CPU float32 oracle: the lane 0.81 to 0.90% relative rms (max
+    error 0.037 to 0.049 of the oracle's rms), stock 0.17 to 0.30%. Through whole
+    blocks at 100 rows the lane is 3.03% rms off the stock GDN block, 1.35% off
+    attention.
+  - **It is 9 to 14 times slower than stock `quantized_matmul`** (µs a call, release,
+    medians of 7, interleaved, stock / lane):
+
+    | projection | 100 rows | 256 rows | 511 rows | 2,048 rows |
+    |---|---|---|---|---|
+    | `in_proj_qkv` 8192×2048 | 104 / 1,338 | 178 / 1,817 | 398 / 3,630 | 1,347 / 13,522 |
+    | `in_proj_z` 4096×2048 | 85 / 1,178 | 140 / 1,571 | 217 / 2,072 | 721 / 6,944 |
+    | `out_proj`, `o_proj` 2048×4096 | 215 / 1,933 | 122 / 1,671 | 206 / 2,101 | 691 / 6,805 |
+
+    Python's own lane, timed the same way, is 7.3 to 13.8 times slower than stock (its
+    portable build 11 to 20 times), and the port's launch costs what Python's does (100
+    rows of `in_proj_qkv`: 1,338 against 1,355 µs). The lane stays off, and no model
+    gate was run for it: it fails the speed half of the rule at every width.
+  - Python's S-Mode stamps `FORCE_NAX=1` on M5, so its prefill tails of 16 to 511 rows
+    pay this: about 140 ms more for a 100-row tail across the 40 layers. That is
+    Python's default, for the Python side to take up.
+
 **The Optimized-Speed pack's LUT4 experts (scoped 2026-12-13).** Production serves the
 Optimized-Speed pack, and the port loads only Optimized-Quality. The load stops at layer 0
 with "missing tensor ...gate_proj.weight" (`moe.rs:51`, `weights.rs:152`; the gap is noted in
