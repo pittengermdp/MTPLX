@@ -116,7 +116,10 @@ computes each row alone. `MTPLX_ROW_STABLE_QMV=0`, `MTPLX_ROW_STABLE_QPRODUCT=0`
 `MTPLX_ROW_STABLE_DENSE_GEMV=0` and `MTPLX_ROW_STABLE_ATTENTION_GROUPS=0` turn
 one piece back to one call per row (`QPRODUCT=0` keeps `qmv`);
 `MTPLX_ROW_STABLE_GREEDY_VERIFY=0` turns the whole mode off, as it turns off
-Python's row-stable quantized projections. The Rust runs
+Python's row-stable quantized projections. `MTPLX_QWEN4_GQA_VERIFY_SDPA=1` (phase 5 item 8, off
+by default) serves the attention groups in one or two launches that read each
+key and value block once per KV group, still with MLX's one-row arithmetic and
+proven bit-identical to the one-row calls per shape at first use. The Rust runs
 read the stock arm's AR file for prompts and stop ids, so `compare` against it
 shows where a run leaves the one-token output, and against the Python
 speculative file it also reports acceptance and tokens per second side by side.
