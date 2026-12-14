@@ -11,8 +11,10 @@
 //! live-control guard and the subprocess probe runner.
 
 pub mod audit;
+pub mod detect;
 pub mod probe;
 pub mod socket;
+pub mod status;
 
 pub use audit::{AuditEntry, FencePredicate};
 pub use probe::{FORBID_LIVE_ENV, forbidden_receipt, is_live_binary_command, run_probe};
