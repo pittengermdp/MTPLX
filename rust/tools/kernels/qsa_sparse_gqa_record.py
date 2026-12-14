@@ -50,6 +50,10 @@ SCALE = 0.0625
 # chunk past Python's 32,768-token crossover on MP-M2's FP16 pack, a chunk
 # straddling the dense/sparse step (rows with fewer than 512 complete blocks),
 # the 4K case's 13-row tail (T not a multiple of 4) and one decode-shaped row.
+# Then the merged plan's widest forwards (Python's tail coalescing folds a
+# body tail of up to 512 rows into the 2,048-row chunk before it): its
+# narrowest, an odd 2,049 rows from 32,768 tokens of history, and its widest,
+# 2,560 rows from 65,536. Seeds follow list order, so cases are only appended.
 CASES = [
     ("bf16_s2048_t4096", "bfloat16", 16, 2048, 2048),
     ("bf16_s2048_t8192", "bfloat16", 16, 2048, 6144),
@@ -60,6 +64,10 @@ CASES = [
     ("bf16_s2048_t3048_partial", "bfloat16", 16, 2048, 1000),
     ("bf16_s13_t4109_tail", "bfloat16", 16, 13, 4096),
     ("fp16_s1_t40001_row", "float16", 16, 1, 40000),
+    ("bf16_s2049_t34817_merged", "bfloat16", 16, 2049, 32768),
+    ("fp16_s2049_t34817_merged", "float16", 16, 2049, 32768),
+    ("bf16_s2560_t68096_merged", "bfloat16", 16, 2560, 65536),
+    ("fp16_s2560_t68096_merged", "float16", 16, 2560, 65536),
 ]
 
 

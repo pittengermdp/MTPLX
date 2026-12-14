@@ -1,7 +1,7 @@
 # Kernel fixtures
 
 Recorded inputs and outputs of Python's native primitives, for the Rust kernels' bit-identity
-tests. The tensors live outside the repository (566 MB for the QSA cases). The manifest beside each
+tests. The tensors live outside the repository (1.1 GB for the QSA cases). The manifest beside each
 script is checked in. It holds every tensor's SHA-256, the MLX version, the device and Python's
 timing. A test checks each fixture against the manifest before it compares anything.
 
