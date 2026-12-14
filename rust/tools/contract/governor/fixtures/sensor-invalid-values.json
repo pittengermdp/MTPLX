@@ -1,0 +1,293 @@
+{
+ "name": "sensor-invalid-values",
+ "options": {
+  "mode": "max",
+  "chassis_class": "macbook_pro",
+  "fan_controller_available": true
+ },
+ "hw": {
+  "telemetry": {
+   "die_temp_c": 70.0,
+   "fan_rpm": 5200,
+   "fan_count": 2,
+   "fan_min_rpm": 1350,
+   "fan_max_rpm": 5349,
+   "fan_mode": "manual",
+   "temp_sensor": "Tp01",
+   "source": "fake",
+   "gpu_temp_avg_c": 65.25,
+   "gpu_power_w": null,
+   "soc_hotspot_temp_c": null,
+   "soc_hotspot_sensor": null,
+   "tcmb_c": null,
+   "package_w": null
+  },
+  "pressure": "nominal",
+  "freq": 1200,
+  "gpu_w": 21.456,
+  "pkg_w": 35.0,
+  "cltm": [
+   0.0,
+   null
+  ],
+  "fan_ok": true,
+  "auto_ok": true,
+  "sampler": {
+   "freq": 1300,
+   "ratio": 0.42,
+   "cltm": [
+    null,
+    null
+   ]
+  },
+  "pmset": {
+   "cap": true,
+   "custom_ok": true,
+   "ac": 0,
+   "battery": 1,
+   "write_ok": true,
+   "battery_write_ok": true,
+   "source": "ac",
+   "iokit": [
+    0,
+    1
+   ]
+  }
+ },
+ "steps": [
+  {
+   "op": "start"
+  },
+  {
+   "op": "evaluate",
+   "temp": 151.0
+  },
+  {
+   "op": "evaluate",
+   "temp": -1.0
+  },
+  {
+   "op": "evaluate",
+   "temp": "nan"
+  },
+  {
+   "op": "tick",
+   "dt": 11.0
+  },
+  {
+   "op": "evaluate",
+   "temp": "inf"
+  },
+  {
+   "op": "health",
+   "refresh": false
+  },
+  {
+   "op": "stop"
+  }
+ ],
+ "results": [
+  {
+   "op": "init",
+   "result": null,
+   "fans": [],
+   "pmset": [],
+   "logs": [],
+   "restores": [],
+   "pacing": 0.0
+  },
+  {
+   "op": "start",
+   "result": true,
+   "fans": [
+    "max"
+   ],
+   "pmset": [
+    [
+     "/usr/bin/pmset",
+     "-g",
+     "cap"
+    ],
+    [
+     "/usr/bin/pmset",
+     "-g",
+     "custom"
+    ],
+    [
+     "sudo",
+     "-n",
+     "/usr/bin/pmset",
+     "-c",
+     "powermode",
+     "2"
+    ]
+   ],
+   "logs": [
+    "[overdrive] thermal guard transition off -> active (ema=70.0 C, raw=70.0 C, pressure=nominal, active_tier=max)",
+    "[overdrive] AC High Power Mode enabled (saved prior powermode=0)",
+    "[overdrive] started mode=max chassis=macbook_pro ladder=None/None/None MHz"
+   ],
+   "restores": [],
+   "pacing": 0.0
+  },
+  {
+   "op": "evaluate",
+   "result": "active",
+   "fans": [],
+   "pmset": [],
+   "logs": [
+    "[overdrive] thermal sensor read missing; starting fail-safe timer"
+   ],
+   "restores": [],
+   "pacing": 0.0
+  },
+  {
+   "op": "evaluate",
+   "result": "active",
+   "fans": [],
+   "pmset": [],
+   "logs": [],
+   "restores": [],
+   "pacing": 0.0
+  },
+  {
+   "op": "evaluate",
+   "result": "active",
+   "fans": [],
+   "pmset": [],
+   "logs": [],
+   "restores": [],
+   "pacing": 0.0
+  },
+  {
+   "op": "tick",
+   "result": null,
+   "fans": [],
+   "pmset": [],
+   "logs": [],
+   "restores": [],
+   "pacing": 0.0
+  },
+  {
+   "op": "evaluate",
+   "result": "emergency_released",
+   "fans": [
+    "auto"
+   ],
+   "pmset": [
+    [
+     "sudo",
+     "-n",
+     "/usr/bin/pmset",
+     "-c",
+     "powermode",
+     "0"
+    ]
+   ],
+   "logs": [
+    "[overdrive] EMERGENCY RELEASE: Thermal sensor read failure exceeded 10s; restored Apple default thermal control.",
+    "[overdrive] restored AC powermode=0"
+   ],
+   "restores": [
+    "sensor_failure"
+   ],
+   "pacing": 0.0
+  },
+  {
+   "op": "health",
+   "result": {
+    "mode": "max",
+    "active_tier": "stock",
+    "gpu_freq_mhz": 1200,
+    "max_freq_mhz": null,
+    "mid_freq_mhz": null,
+    "floor_freq_mhz": null,
+    "cltm_floor_freq_mhz": null,
+    "min_freq_mhz": null,
+    "die_temp_c": null,
+    "die_temp_ema_c": null,
+    "gpu_temp_avg_c": 65.2,
+    "gpu_die_c": 65.2,
+    "soc_hotspot_temp_c": null,
+    "soc_hotspot_sensor": null,
+    "tcmb_c": null,
+    "temp_sensor": "Tp01",
+    "gpu_active_residency_pct": null,
+    "gpu_power_w": 21.46,
+    "gpu_w": 21.46,
+    "package_w": 35.0,
+    "gpu_cltm_clamped_pct": 0.0,
+    "gpu_cltm_pstate": null,
+    "fan_rpm": 5200,
+    "fan_max_rpm": 5349,
+    "fan_mode": "auto",
+    "fans_pinned_max": false,
+    "last_fan_reassert_age_s": null,
+    "thermal_guard_state": "emergency_released",
+    "guard_level": "tripped",
+    "guard_status_label": "Sensor timeout - Back on Apple's defaults",
+    "emergency_cause": "sensor_failure",
+    "recovery_countdown_s": null,
+    "thermal_pressure": "nominal",
+    "live_powermode": 0,
+    "live_ac_powermode": 0,
+    "live_battery_powermode": 1,
+    "power_source": null,
+    "high_power_mode_supported": true,
+    "powermode_paused_by_guard": true,
+    "thermal_throttling_source": "mtplx_paused",
+    "high_power_mode_active": false,
+    "clock_control": "read_only_os_managed",
+    "control_mode": "thermal_headroom",
+    "chassis_class": "macbook_pro",
+    "supported": true,
+    "reason": "Thermal sensor read failure exceeded 10s; restored Apple default thermal control.",
+    "last_transition": {
+     "from": "active",
+     "to": "emergency_released",
+     "at": 1011.0,
+     "raw_temp_c": null,
+     "ema_temp_c": null,
+     "cause": "sensor_failure",
+     "fans_pinned_max": false,
+     "thermal_pressure": "nominal"
+    },
+    "transition_count": 2,
+    "pacing_enabled": false,
+    "pacing_delay_ms": 0.0,
+    "pacing_engaged_count": 0
+   },
+   "fans": [],
+   "pmset": [],
+   "logs": [],
+   "restores": [],
+   "pacing": 0.0
+  },
+  {
+   "op": "stop",
+   "result": null,
+   "fans": [],
+   "pmset": [],
+   "logs": [],
+   "restores": [],
+   "pacing": 0.0
+  }
+ ],
+ "audit": [
+  {
+   "caller": "overdrive.power_mode",
+   "action": "pmset_ac_powermode:2",
+   "use_sudo": true,
+   "rc": 0,
+   "mode_after": "powermode_2"
+  },
+  {
+   "caller": "overdrive.power_mode",
+   "action": "pmset_ac_powermode:0",
+   "use_sudo": true,
+   "rc": 0,
+   "mode_after": "powermode_0"
+  }
+ ],
+ "python_head": "6d45f9cd97dad94e3de3490b358cc901fe2103ed"
+}

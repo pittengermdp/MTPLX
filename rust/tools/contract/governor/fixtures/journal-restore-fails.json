@@ -1,0 +1,182 @@
+{
+ "name": "journal-restore-fails",
+ "options": {
+  "mode": "max",
+  "backup": {
+   "pid": 99999,
+   "saved_ac_powermode": 1
+  },
+  "chassis_class": "macbook_pro",
+  "fan_controller_available": true
+ },
+ "hw": {
+  "telemetry": {
+   "die_temp_c": 70.0,
+   "fan_rpm": 5200,
+   "fan_count": 2,
+   "fan_min_rpm": 1350,
+   "fan_max_rpm": 5349,
+   "fan_mode": "manual",
+   "temp_sensor": "Tp01",
+   "source": "fake",
+   "gpu_temp_avg_c": 65.25,
+   "gpu_power_w": null,
+   "soc_hotspot_temp_c": null,
+   "soc_hotspot_sensor": null,
+   "tcmb_c": null,
+   "package_w": null
+  },
+  "pressure": "nominal",
+  "freq": 1200,
+  "gpu_w": 21.456,
+  "pkg_w": 35.0,
+  "cltm": [
+   0.0,
+   null
+  ],
+  "fan_ok": true,
+  "auto_ok": true,
+  "sampler": {
+   "freq": 1300,
+   "ratio": 0.42,
+   "cltm": [
+    null,
+    null
+   ]
+  },
+  "pmset": {
+   "cap": true,
+   "custom_ok": true,
+   "ac": 0,
+   "battery": 1,
+   "write_ok": false,
+   "battery_write_ok": true,
+   "source": "ac",
+   "iokit": [
+    0,
+    1
+   ]
+  }
+ },
+ "steps": [
+  {
+   "op": "journal"
+  },
+  {
+   "op": "start"
+  },
+  {
+   "op": "stop"
+  },
+  {
+   "op": "journal"
+  }
+ ],
+ "results": [
+  {
+   "op": "init",
+   "result": null,
+   "fans": [],
+   "pmset": [
+    [
+     "sudo",
+     "-n",
+     "/usr/bin/pmset",
+     "-c",
+     "powermode",
+     "1"
+    ]
+   ],
+   "logs": [
+    "[overdrive] failed to restore orphaned AC powermode=1; keeping backup for retry"
+   ],
+   "restores": [],
+   "pacing": 0.0
+  },
+  {
+   "op": "journal",
+   "result": {
+    "pid": 99999,
+    "saved_ac_powermode": 1
+   },
+   "fans": [],
+   "pmset": [],
+   "logs": [],
+   "restores": [],
+   "pacing": 0.0
+  },
+  {
+   "op": "start",
+   "result": true,
+   "fans": [
+    "max"
+   ],
+   "pmset": [
+    [
+     "/usr/bin/pmset",
+     "-g",
+     "cap"
+    ],
+    [
+     "/usr/bin/pmset",
+     "-g",
+     "custom"
+    ],
+    [
+     "sudo",
+     "-n",
+     "/usr/bin/pmset",
+     "-c",
+     "powermode",
+     "2"
+    ]
+   ],
+   "logs": [
+    "[overdrive] thermal guard transition off -> active (ema=70.0 C, raw=70.0 C, pressure=nominal, active_tier=max)",
+    "[overdrive] AC High Power Mode not applied (passwordless pmset unavailable)",
+    "[overdrive] started mode=max chassis=macbook_pro ladder=None/None/None MHz"
+   ],
+   "restores": [],
+   "pacing": 0.0
+  },
+  {
+   "op": "stop",
+   "result": null,
+   "fans": [
+    "auto"
+   ],
+   "pmset": [],
+   "logs": [],
+   "restores": [
+    "stop"
+   ],
+   "pacing": 0.0
+  },
+  {
+   "op": "journal",
+   "result": null,
+   "fans": [],
+   "pmset": [],
+   "logs": [],
+   "restores": [],
+   "pacing": 0.0
+  }
+ ],
+ "audit": [
+  {
+   "caller": "overdrive.power_mode",
+   "action": "pmset_ac_powermode:1",
+   "use_sudo": true,
+   "rc": 1,
+   "mode_after": null
+  },
+  {
+   "caller": "overdrive.power_mode",
+   "action": "pmset_ac_powermode:2",
+   "use_sudo": true,
+   "rc": 1,
+   "mode_after": null
+  }
+ ],
+ "python_head": "6d45f9cd97dad94e3de3490b358cc901fe2103ed"
+}

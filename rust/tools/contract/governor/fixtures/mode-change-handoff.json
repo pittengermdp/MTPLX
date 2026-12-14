@@ -1,0 +1,189 @@
+{
+ "name": "mode-change-handoff",
+ "options": {
+  "mode": "max",
+  "marker": true,
+  "chassis_class": "macbook_pro",
+  "fan_controller_available": true
+ },
+ "hw": {
+  "telemetry": {
+   "die_temp_c": 70.0,
+   "fan_rpm": 5200,
+   "fan_count": 2,
+   "fan_min_rpm": 1350,
+   "fan_max_rpm": 5349,
+   "fan_mode": "manual",
+   "temp_sensor": "Tp01",
+   "source": "fake",
+   "gpu_temp_avg_c": 65.25,
+   "gpu_power_w": null,
+   "soc_hotspot_temp_c": null,
+   "soc_hotspot_sensor": null,
+   "tcmb_c": null,
+   "package_w": null
+  },
+  "pressure": "nominal",
+  "freq": 1200,
+  "gpu_w": 21.456,
+  "pkg_w": 35.0,
+  "cltm": [
+   0.0,
+   null
+  ],
+  "fan_ok": true,
+  "auto_ok": true,
+  "sampler": {
+   "freq": 1300,
+   "ratio": 0.42,
+   "cltm": [
+    null,
+    null
+   ]
+  },
+  "pmset": {
+   "cap": true,
+   "custom_ok": true,
+   "ac": 0,
+   "battery": 1,
+   "write_ok": true,
+   "battery_write_ok": true,
+   "source": "ac",
+   "iokit": [
+    0,
+    1
+   ]
+  }
+ },
+ "steps": [
+  {
+   "op": "start"
+  },
+  {
+   "op": "marker"
+  },
+  {
+   "op": "stop",
+   "reason": "mode_change",
+   "preserve": true
+  },
+  {
+   "op": "marker"
+  },
+  {
+   "op": "journal"
+  }
+ ],
+ "results": [
+  {
+   "op": "init",
+   "result": null,
+   "fans": [],
+   "pmset": [],
+   "logs": [],
+   "restores": [],
+   "pacing": 0.0
+  },
+  {
+   "op": "start",
+   "result": true,
+   "fans": [
+    "max"
+   ],
+   "pmset": [
+    [
+     "/usr/bin/pmset",
+     "-g",
+     "cap"
+    ],
+    [
+     "/usr/bin/pmset",
+     "-g",
+     "custom"
+    ],
+    [
+     "sudo",
+     "-n",
+     "/usr/bin/pmset",
+     "-c",
+     "powermode",
+     "2"
+    ]
+   ],
+   "logs": [
+    "[overdrive] thermal guard transition off -> active (ema=70.0 C, raw=70.0 C, pressure=nominal, active_tier=max)",
+    "[overdrive] AC High Power Mode enabled (saved prior powermode=0)",
+    "[overdrive] started mode=max chassis=macbook_pro ladder=None/None/None MHz"
+   ],
+   "restores": [],
+   "pacing": 0.0
+  },
+  {
+   "op": "marker",
+   "result": {
+    "overdrive_owner_pid": "$SELF_PID",
+    "overdrive_owner_expires_at": 1800000150.0,
+    "overdrive_owner_token": "$OVERDRIVE_OWNER_TOKEN"
+   },
+   "fans": [],
+   "pmset": [],
+   "logs": [],
+   "restores": [],
+   "pacing": 0.0
+  },
+  {
+   "op": "stop",
+   "result": null,
+   "fans": [],
+   "pmset": [],
+   "logs": [
+    "[overdrive] preserving max fans and power mode across replacement handoff (mode_change)"
+   ],
+   "restores": [],
+   "pacing": 0.0
+  },
+  {
+   "op": "marker",
+   "result": {
+    "overdrive_owner_pid": "$SELF_PID",
+    "overdrive_owner_expires_at": 1800000150.0,
+    "overdrive_owner_token": "$OVERDRIVE_OWNER_TOKEN"
+   },
+   "fans": [],
+   "pmset": [],
+   "logs": [],
+   "restores": [],
+   "pacing": 0.0
+  },
+  {
+   "op": "journal",
+   "result": {
+    "pid": "$SELF_PID",
+    "saved_ac_powermode": 0,
+    "updated_at": "$UPDATED_AT"
+   },
+   "fans": [],
+   "pmset": [],
+   "logs": [],
+   "restores": [],
+   "pacing": 0.0
+  }
+ ],
+ "audit": [
+  {
+   "caller": "overdrive.power_mode",
+   "action": "pmset_ac_powermode:2",
+   "use_sudo": true,
+   "rc": 0,
+   "mode_after": "powermode_2"
+  },
+  {
+   "caller": "overdrive.power_mode",
+   "action": "pmset_ac_powermode:0",
+   "use_sudo": true,
+   "rc": 0,
+   "mode_after": "powermode_0"
+  }
+ ],
+ "python_head": "6d45f9cd97dad94e3de3490b358cc901fe2103ed"
+}

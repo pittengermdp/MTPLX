@@ -26,6 +26,8 @@ pub mod lifecycle;
 pub mod marker;
 pub mod max_session;
 pub mod modes;
+pub mod overdrive;
+pub mod power_mode;
 pub mod probe;
 pub mod rpm;
 pub mod sidecar;
@@ -43,6 +45,11 @@ pub use max_session::{MaxSession, MaxSessionOptions};
 pub use modes::{
     FanMode, FanModeChange, FanModes, OVERDRIVE_UNAVAILABLE, SmartLease, smart_boost_active,
 };
+pub use overdrive::{
+    FanTarget, GovernorOptions, GpuSampler, OverdriveGovernor, OverdriveMode,
+    active_pacing_delay_ms, resolve_overdrive_mode,
+};
+pub use power_mode::{PowerModeController, PowerModeOptions};
 pub use probe::{FORBID_LIVE_ENV, forbidden_receipt, is_live_binary_command, run_probe};
 pub use rpm::RpmOptions;
 pub use sidecar::SidecarArgs;
