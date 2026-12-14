@@ -1,0 +1,394 @@
+//! MTPLX fan control: the port of Python's `mtplx/thermal.py`.
+//!
+//! Every function takes a [`Config`] instead of reading the process
+//! environment: [`Config::from_env`] is the one place the crate looks at
+//! `std::env`, and tests build a `Config` with [`Config::from_lookup`] over a
+//! map. Results are `serde_json::Value` objects whose keys come in the same
+//! order as Python's dicts.
+//!
+//! [`audit`] holds the JSONL audit log, the UTC timestamp, the nested-audit
+//! suppression flag and the hardware-op fence; [`probe`] holds the
+//! live-control guard and the subprocess probe runner.
+
+pub mod audit;
+pub mod probe;
+
+pub use audit::{AuditEntry, FencePredicate};
+pub use probe::{FORBID_LIVE_ENV, forbidden_receipt, is_live_binary_command, run_probe};
+
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
+
+use serde_json::Value;
+
+/// The Unix socket the `ThermalForge` v0.2+ privileged daemon listens on.
+pub const DEFAULT_DAEMON_SOCKET: &str = "/var/run/thermalforge.sock";
+
+/// The Unix socket the `ThermalForge` v0.1.x daemon listened on.
+pub const LEGACY_DAEMON_SOCKET: &str = "/tmp/thermalforge.sock";
+
+/// Python's truthy environment check: `raw.trim().lower()` is one of `1`,
+/// `true`, `yes`, `on`.
+#[must_use]
+pub fn env_truthy(raw: &str) -> bool {
+    matches!(
+        raw.trim().to_lowercase().as_str(),
+        "1" | "true" | "yes" | "on"
+    )
+}
+
+/// Python's falsy environment check: `raw.trim().lower()` is one of `0`,
+/// `false`, `no`, `off`.
+#[must_use]
+pub fn env_falsy(raw: &str) -> bool {
+    matches!(
+        raw.trim().to_lowercase().as_str(),
+        "0" | "false" | "no" | "off"
+    )
+}
+
+/// The environment the whole crate reads, collected once: Python's scattered
+/// `os.environ.get` calls become fields, and every function takes a `&Config`
+/// instead of touching the process environment.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Config {
+    /// `HOME`; missing or empty gives `/`.
+    pub home: PathBuf,
+    /// `PATH` split on `:`, empty entries dropped; a missing `PATH` gives
+    /// `/bin` and `/usr/bin` (Python's `os.defpath`).
+    pub search_path: Vec<PathBuf>,
+    /// The `ThermalForge` daemon socket (Python's
+    /// `THERMALFORGE_DAEMON_SOCKET`).
+    pub daemon_socket: PathBuf,
+    /// The legacy `ThermalForge` daemon socket (Python's
+    /// `THERMALFORGE_LEGACY_DAEMON_SOCKET`).
+    pub legacy_daemon_socket: PathBuf,
+    /// `MTPLX_THERMAL_CONTROL_LOG`, trimmed, `None` when empty, `~` expanded.
+    pub control_log_override: Option<PathBuf>,
+    /// The first non-empty (trimmed) of `MTPLX_FAN_LOCK_PATH` and
+    /// `MTPLX_EXTERNAL_FAN_LOCK_PATH`, `~` expanded.
+    pub fan_lock_override: Option<PathBuf>,
+    /// `env_truthy(MTPLX_IGNORE_EXTERNAL_FAN_LOCK)`.
+    pub ignore_external_fan_lock: bool,
+    /// `env_truthy` of `MTPLX_THERMALFORGE_FORBID_LIVE` or of
+    /// `MTPLX_NO_LIVE_THERMALFORGE`.
+    pub forbid_live: bool,
+    /// `MTPLX_BUNDLED_THERMALFORGE`, trimmed, `None` when empty.
+    pub bundled_thermalforge: Option<String>,
+    /// `MTPLX_GPU_CLOCK_ANCHOR` is exactly `"1"` (no trim, as Python).
+    pub clock_anchor_enabled: bool,
+    /// `MTPLX_SMART_FAN_SOAK_SENSOR`, trimmed, `None` when empty.
+    pub soak_sensor: Option<String>,
+    /// `MTPLX_DESKTOP_MAC`: `Some(true)` when `env_truthy`, `Some(false)`
+    /// when `env_falsy`, else `None`.
+    pub desktop_mac_override: Option<bool>,
+}
+
+/// `~` becomes `home`; a value starting `~/` becomes `home` joined with the
+/// rest; anything else is used as given.
+fn expand_tilde(home: &Path, raw: &str) -> PathBuf {
+    if raw == "~" {
+        home.to_path_buf()
+    } else if let Some(rest) = raw.strip_prefix("~/") {
+        home.join(rest)
+    } else {
+        PathBuf::from(raw)
+    }
+}
+
+/// The first non-empty (trimmed) lookup over `keys`, `~` expanded under
+/// `home` — Python's `or`-chains over `os.environ.get`.
+fn first_expanded_override(
+    lookup: &impl Fn(&str) -> Option<String>,
+    keys: &[&str],
+    home: &Path,
+) -> Option<PathBuf> {
+    for key in keys {
+        if let Some(raw) = lookup(key) {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() {
+                return Some(expand_tilde(home, trimmed));
+            }
+        }
+    }
+    None
+}
+
+impl Config {
+    /// Build every field from `lookup`, the environment lookup the crate
+    /// performs nowhere else.
+    #[must_use]
+    pub fn from_lookup(lookup: impl Fn(&str) -> Option<String>) -> Self {
+        let home_raw = lookup("HOME").unwrap_or_default();
+        let home = if home_raw.is_empty() {
+            PathBuf::from("/")
+        } else {
+            PathBuf::from(home_raw)
+        };
+        let search_path = match lookup("PATH") {
+            Some(path) => path
+                .split(':')
+                .filter(|entry| !entry.is_empty())
+                .map(PathBuf::from)
+                .collect(),
+            None => vec![PathBuf::from("/bin"), PathBuf::from("/usr/bin")],
+        };
+        let control_log_override =
+            first_expanded_override(&lookup, &["MTPLX_THERMAL_CONTROL_LOG"], &home);
+        let fan_lock_override = first_expanded_override(
+            &lookup,
+            &["MTPLX_FAN_LOCK_PATH", "MTPLX_EXTERNAL_FAN_LOCK_PATH"],
+            &home,
+        );
+        Self {
+            home,
+            search_path,
+            daemon_socket: PathBuf::from(DEFAULT_DAEMON_SOCKET),
+            legacy_daemon_socket: PathBuf::from(LEGACY_DAEMON_SOCKET),
+            control_log_override,
+            fan_lock_override,
+            ignore_external_fan_lock: lookup("MTPLX_IGNORE_EXTERNAL_FAN_LOCK")
+                .is_some_and(|raw| env_truthy(&raw)),
+            forbid_live: [
+                "MTPLX_THERMALFORGE_FORBID_LIVE",
+                "MTPLX_NO_LIVE_THERMALFORGE",
+            ]
+            .into_iter()
+            .any(|key| lookup(key).is_some_and(|raw| env_truthy(&raw))),
+            bundled_thermalforge: lookup("MTPLX_BUNDLED_THERMALFORGE")
+                .map(|raw| raw.trim().to_string())
+                .filter(|value| !value.is_empty()),
+            clock_anchor_enabled: lookup("MTPLX_GPU_CLOCK_ANCHOR").is_some_and(|raw| raw == "1"),
+            soak_sensor: lookup("MTPLX_SMART_FAN_SOAK_SENSOR")
+                .map(|raw| raw.trim().to_string())
+                .filter(|value| !value.is_empty()),
+            desktop_mac_override: lookup("MTPLX_DESKTOP_MAC").and_then(|raw| {
+                if env_truthy(&raw) {
+                    Some(true)
+                } else if env_falsy(&raw) {
+                    Some(false)
+                } else {
+                    None
+                }
+            }),
+        }
+    }
+
+    /// The only place the crate reads the process environment.
+    #[must_use]
+    pub fn from_env() -> Self {
+        Self::from_lookup(|key| std::env::var(key).ok())
+    }
+
+    /// `~/.mtplx/bin/thermalforge`: the copy MTPLX owns and installs.
+    #[must_use]
+    pub fn thermalforge_path(&self) -> PathBuf {
+        self.home.join(".mtplx").join("bin").join("thermalforge")
+    }
+
+    /// `~/.mtplx/max-active.json`, the max-session marker.
+    #[must_use]
+    pub fn max_marker_path(&self) -> PathBuf {
+        self.home.join(".mtplx").join("max-active.json")
+    }
+
+    /// `(path, redirected)` for the JSONL fan audit log: the override when
+    /// set, else `~/.mtplx/logs/thermal-control.log`.
+    #[must_use]
+    pub fn control_log_path(&self) -> (PathBuf, bool) {
+        match &self.control_log_override {
+            Some(path) => (path.clone(), true),
+            None => (
+                self.home
+                    .join(".mtplx")
+                    .join("logs")
+                    .join("thermal-control.log"),
+                false,
+            ),
+        }
+    }
+
+    /// `fan_lock_override`, else
+    /// `~/.mtplx/locks/thermalforge-max.lock`.
+    #[must_use]
+    pub fn fan_lock_path(&self) -> PathBuf {
+        self.fan_lock_override.clone().unwrap_or_else(|| {
+            self.home
+                .join(".mtplx")
+                .join("locks")
+                .join("thermalforge-max.lock")
+        })
+    }
+
+    /// The first `dir.join(name)` over `search_path` that is a regular file
+    /// (following symlinks) with any execute bit set — Python's
+    /// `shutil.which`.
+    #[must_use]
+    pub fn which(&self, name: &str) -> Option<PathBuf> {
+        use std::os::unix::fs::PermissionsExt;
+        self.search_path
+            .iter()
+            .map(|dir| dir.join(name))
+            .find(|path| {
+                path.metadata()
+                    .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+            })
+    }
+}
+
+/// The thermal control state: the [`Config`] every later call takes, plus the
+/// cached detection result Python's `detect_thermal_control` keeps in its
+/// `lru_cache`.
+pub struct Thermal {
+    config: Config,
+    detection: Mutex<Option<Value>>,
+}
+
+impl Thermal {
+    /// A thermal controller with an empty detection cache.
+    #[must_use]
+    pub fn new(config: Config) -> Self {
+        Self {
+            config,
+            detection: Mutex::new(None),
+        }
+    }
+
+    /// The config every probe and log call takes.
+    #[must_use]
+    pub fn config(&self) -> &Config {
+        &self.config
+    }
+
+    /// A clone of the cached detection result, if detection ran.
+    #[must_use]
+    pub fn cached_detection(&self) -> Option<Value> {
+        self.detection
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Drop the cached detection result: Python's
+    /// `detect_thermal_control.cache_clear()`.
+    pub fn clear_detection_cache(&self) {
+        *self
+            .detection
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+    use std::os::unix::fs::PermissionsExt as _;
+    use std::path::PathBuf;
+
+    use super::{Config, env_falsy, env_truthy};
+
+    fn config_from(entries: &[(&str, &str)]) -> Config {
+        let map: HashMap<String, String> = entries
+            .iter()
+            .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
+            .collect();
+        Config::from_lookup(|key| map.get(key).cloned())
+    }
+
+    #[test]
+    fn forbid_live_reads_either_env_key() {
+        assert!(config_from(&[("MTPLX_NO_LIVE_THERMALFORGE", " ON ")]).forbid_live);
+        assert!(config_from(&[("MTPLX_THERMALFORGE_FORBID_LIVE", "yes")]).forbid_live);
+        assert!(!config_from(&[("MTPLX_NO_LIVE_THERMALFORGE", "off")]).forbid_live);
+        assert!(!config_from(&[]).forbid_live);
+    }
+
+    #[test]
+    fn tilde_overrides_expand_under_home() {
+        let config = config_from(&[
+            ("HOME", "/tmp/home-x"),
+            ("MTPLX_THERMAL_CONTROL_LOG", "~/x"),
+            ("MTPLX_FAN_LOCK_PATH", "~/locks/fan.lock"),
+        ]);
+        assert_eq!(
+            config.control_log_override,
+            Some(PathBuf::from("/tmp/home-x/x"))
+        );
+        assert_eq!(
+            config.fan_lock_override,
+            Some(PathBuf::from("/tmp/home-x/locks/fan.lock"))
+        );
+        // The first non-empty key wins; an empty first key falls through.
+        let config = config_from(&[
+            ("HOME", "/tmp/home-x"),
+            ("MTPLX_FAN_LOCK_PATH", "  "),
+            ("MTPLX_EXTERNAL_FAN_LOCK_PATH", "/abs/fan.lock"),
+        ]);
+        assert_eq!(
+            config.fan_lock_override,
+            Some(PathBuf::from("/abs/fan.lock"))
+        );
+    }
+
+    #[test]
+    fn desktop_mac_override_is_tristate() {
+        assert_eq!(
+            config_from(&[("MTPLX_DESKTOP_MAC", "yes")]).desktop_mac_override,
+            Some(true)
+        );
+        assert_eq!(
+            config_from(&[("MTPLX_DESKTOP_MAC", "off")]).desktop_mac_override,
+            Some(false)
+        );
+        assert_eq!(
+            config_from(&[("MTPLX_DESKTOP_MAC", "maybe")]).desktop_mac_override,
+            None
+        );
+    }
+
+    #[test]
+    fn path_split_drops_empty_entries() {
+        let config = config_from(&[("PATH", "/a::/b")]);
+        assert_eq!(
+            config.search_path,
+            vec![PathBuf::from("/a"), PathBuf::from("/b")]
+        );
+        // A missing PATH gives Python's os.defpath.
+        let config = config_from(&[]);
+        assert_eq!(
+            config.search_path,
+            vec![PathBuf::from("/bin"), PathBuf::from("/usr/bin")]
+        );
+    }
+
+    #[test]
+    fn which_skips_a_non_executable_file_of_the_same_name() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let first = dir.path().join("first");
+        let second = dir.path().join("second");
+        std::fs::create_dir(&first).expect("mkdir first");
+        std::fs::create_dir(&second).expect("mkdir second");
+        let quiet = first.join("tool");
+        std::fs::write(&quiet, b"#!/bin/sh\n").expect("write quiet");
+        std::fs::set_permissions(&quiet, std::fs::Permissions::from_mode(0o644))
+            .expect("chmod quiet");
+        let loud = second.join("tool");
+        std::fs::write(&loud, b"#!/bin/sh\n").expect("write loud");
+        std::fs::set_permissions(&loud, std::fs::Permissions::from_mode(0o755))
+            .expect("chmod loud");
+        let config = Config::from_lookup(|key| match key {
+            "PATH" => Some(format!("{}:{}", first.display(), second.display())),
+            _ => None,
+        });
+        assert_eq!(config.which("tool"), Some(loud));
+        assert_eq!(config.which("missing-tool"), None);
+    }
+
+    #[test]
+    fn env_helpers_match_python_sets() {
+        assert!(env_truthy("1") && env_truthy("TRUE") && env_truthy(" yes ") && env_truthy("on"));
+        assert!(!env_truthy("0") && !env_truthy("") && !env_truthy("maybe"));
+        assert!(env_falsy("0") && env_falsy("False") && env_falsy(" no") && env_falsy("OFF "));
+        assert!(!env_falsy("1") && !env_falsy("") && !env_falsy("maybe"));
+    }
+}

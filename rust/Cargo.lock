@@ -3135,6 +3135,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "mtplx-thermal"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "muda"
 version = "0.21.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
