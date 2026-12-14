@@ -4217,3 +4217,55 @@ The traced probe's −6.7% came from the Metal System Trace, which multiplies th
 command buffer. A phase-scoped lift like Python's (decode only) would need a native shim. It would
 be worth the lead's agreement only if a decode-only peak measurement shows that prefill carries the
 2.8 GiB. At 1–2% it ranks below items 3, 5 and 12.
+
+### Item 12: prefill chunk width (phase 8, agreed with the lead 2026-12-14)
+
+**The gap.** The port cuts every prompt body into fixed 2,048-row chunks. Production Python
+cuts the same 2,048-row chunks, but it folds a final remainder of 1–512 rows into the chunk
+before it (`_build_prefill_chunk_spans`), when 1 GiB, or 1 MiB a row, of headroom is free. On
+MP-M5 it also grants Qwen4 MoE 4,096-row chunks per request. A 2,105-token prompt is one forward
+in Python and two in the port. Pause 2e's launch counts (340 in Python against 380 in the port)
+are that difference.
+
+**Two changes, one window each.** 12a is the span rule with the tail merge and Python's switches.
+12b is the per-request 4,096-row grant: Python prices it with an itemized bill
+(`_qwen4_wide_prefill_need`), so it is a separate change. Under 12b the request's width must be
+settled before the bank lookup, because the restore grid takes the width.
+
+**12a, the design.**
+- **One rule.** `mtplx_bank::spans` holds the pure rule, so the bank's restore grid and the
+  engine share one implementation. It is tested against a fixture Python generated
+  (`rust/tools/parity/prefill_spans_truth.py`: 12 knob settings by 33 token counts). The engine
+  reads the environment.
+- **Switches, as in Python.** A numeric `MTPLX_PREFILL_CHUNK_SIZE`, or a layout width other
+  than 2048, pins the width and turns the merge off, so `stock.env` keeps today's chunks
+  exactly. `MTPLX_PREFILL_TAIL_COALESCE=off` turns the merge off.
+- **One deliberate difference.** An unset `MTPLX_PREFILL_CHUNK_SIZE` resolves like the
+  production profile's `auto` (2,048 and the merge). Python's bare environment takes a RAM-aware
+  width instead, and the port has no profile layer.
+- **Exactness of a restore.** Each checkpoint records how its producer chunked,
+  `RanPlan { chunk, merged }`. `merged` is true only for a producer's body checkpoint whose last
+  span merged. `ran_spans(position, ran)` regenerates the producer's forward ends through the
+  checkpoint. A restore is exact only when the position ends the restoring request's cold plan
+  and both plans' ends agree up to it. The cases:
+  - A refused merge records `merged: false`.
+  - An inherited checkpoint keeps its own record.
+  - A 4,096-row producer (12b) never matches a 2,048-row restore.
+  - Today's SSD entries carry no record and load as `(2048, unmerged)`, which is what they
+    are. Their body checkpoints with tails of 1–512 rows are then never admitted as exact for a
+    merged prompt of the same length.
+- **Layout.** `restore_cache` lays out the KV by the producer's own ends, `ran_spans(at, ran)`.
+- **Rollback.** A build from before 12a ignores the new record, so it would read a merged body
+  checkpoint as unmerged and admit it as exact. Rolling the port back past 12a needs the SSD
+  bank cleared, unless the store's format number keeps old builds from reading new entries.
+- **Proof.**
+  - The `stock.env` parity is unchanged.
+  - A merged-2,048 arm (`auto`, dense and repage 2048, wide chunk off) against Python at the
+    same settings: on MP-M5, and on MP-M2 through an m2-tests pause.
+  - The MP-M2 arm includes merged tails past 32K, such as pause 2e's 65,590-token body, because
+    there the merged spans reach QSA's direct tier past 2,048 rows, which has no kernel case yet.
+    If that arm cannot run before 12a is ready, 12a lands with the merge on for GPUs with tensor
+    units only, and widens once M2 passes.
+  - `bank_parity` under both arms, and a warm restore of an SSD entry written by today's build.
+  - The peak and time to first token at 8K and 22.5K. QSA's eager selection holds about 1.1,
+    1.4 and 2.2 GB of scores at 64K for 2,048, 2,560 and 4,096 rows, as Python does.
