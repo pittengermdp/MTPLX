@@ -1,0 +1,218 @@
+{
+ "name": "install-grant-tty",
+ "note": "sudo may prompt; the rule verifies",
+ "setup": {
+  "cli": true,
+  "files": {
+   "status.json": {
+    "fans": [
+     {
+      "actual_rpm": 2315,
+      "index": 0,
+      "max_rpm": 5349,
+      "min_rpm": 1350,
+      "mode": "auto",
+      "target_rpm": 2317
+     },
+     {
+      "actual_rpm": 2290,
+      "index": 1,
+      "max_rpm": 5349,
+      "min_rpm": 1350,
+      "mode": "auto",
+      "target_rpm": 2317
+     }
+    ],
+    "temperatures": {
+     "TCMb": 71,
+     "TCMz": 74.5,
+     "Tp01": 80,
+     "TG0p": 66
+    }
+   },
+   "after-max.json": {
+    "fans": [
+     {
+      "actual_rpm": 2400,
+      "index": 0,
+      "max_rpm": 5349,
+      "min_rpm": 1350,
+      "mode": "manual",
+      "target_rpm": 5349
+     },
+     {
+      "actual_rpm": 2380,
+      "index": 1,
+      "max_rpm": 5349,
+      "min_rpm": 1350,
+      "mode": "manual",
+      "target_rpm": 5349
+     }
+    ],
+    "temperatures": {
+     "TCMb": 71,
+     "TCMz": 74.5,
+     "Tp01": 80,
+     "TG0p": 66
+    }
+   },
+   "after-auto.json": {
+    "fans": [
+     {
+      "actual_rpm": 2315,
+      "index": 0,
+      "max_rpm": 5349,
+      "min_rpm": 1350,
+      "mode": "auto",
+      "target_rpm": 2317
+     },
+     {
+      "actual_rpm": 2290,
+      "index": 1,
+      "max_rpm": 5349,
+      "min_rpm": 1350,
+      "mode": "auto",
+      "target_rpm": 2317
+     }
+    ],
+    "temperatures": {
+     "TCMb": 71,
+     "TCMz": 74.5,
+     "Tp01": 80,
+     "TG0p": 66
+    }
+   },
+   "sudo-sh.rc": "0"
+  },
+  "sudo": "allow",
+  "env": {
+   "PATH": "$T/bin:$T/tools:$T/sysbin",
+   "TMPDIR": "$T/tmp",
+   "USER": "tester"
+  },
+  "hold_lock": false,
+  "marker": null,
+  "daemon": null
+ },
+ "calls": [
+  {
+   "fn": "install_prepare",
+   "args": {},
+   "result": {
+    "isolated": true
+   },
+   "stub_calls": [],
+   "audit_log": [],
+   "frames": [],
+   "elapsed_s": 0.0
+  },
+  {
+   "fn": "install_passwordless_sudoers_rule",
+   "args": {
+    "tty": true
+   },
+   "result": {
+    "ok": true,
+    "step": "verify_passwordless",
+    "method": "sudo",
+    "binary_path": "$T/home/.mtplx/bin/thermalforge",
+    "rule": "tester ALL=(root) NOPASSWD: $T/home/.mtplx/bin/thermalforge",
+    "message": "Passwordless sudo for thermalforge is configured.",
+    "steps": [
+     {
+      "command": [
+       "$T/tools/visudo",
+       "-c",
+       "-f",
+       "$T/tmp/mtplx-sudoers-$RANDOM.check"
+      ],
+      "returncode": 0,
+      "stdout": "$T/tmp/mtplx-sudoers-$RANDOM.check: parsed OK",
+      "stderr": "",
+      "ok": true,
+      "step": "visudo_check"
+     },
+     {
+      "ok": true,
+      "step": "sudo_install",
+      "command": [
+       "sudo",
+       "/bin/sh",
+       "-c",
+       "..."
+      ],
+      "returncode": 0,
+      "stdout": "",
+      "stderr": ""
+     },
+     {
+      "command": [
+       "sudo",
+       "-n",
+       "$T/home/.mtplx/bin/thermalforge",
+       "status"
+      ],
+      "returncode": 0,
+      "stdout": "{\"fans\": [{\"actual_rpm\": 2315, \"index\": 0, \"max_rpm\": 5349, \"min_rpm\": 1350, \"mode\": \"auto\", \"target_rpm\": 2317}, {\"actual_rpm\": 2290, \"index\": 1, \"max_rpm\": 5349, \"min_rpm\": 1350, \"mode\": \"auto\", \"target_rpm\": 2317}], \"temperatures\": {\"TCMb\": 71, \"TCMz\": 74.5, \"Tp01\": 80, \"TG0p\": 66}}",
+      "stderr": "",
+      "ok": true,
+      "step": "verify"
+     }
+    ]
+   },
+   "stub_calls": [
+    "visudo -c -f $T/tmp/mtplx-sudoers-$RANDOM.check",
+    "visudo read: tester ALL=(root) NOPASSWD: $T/home/.mtplx/bin/thermalforge",
+    "sudo /bin/sh -c ",
+    "set -eu",
+    "sudoers_file=\"$1\"",
+    "rule_line=\"$2\"",
+    "binary_path=\"$3\"",
+    "",
+    "case \"$sudoers_file\" in",
+    "  /etc/sudoers.d/*) ;;",
+    "  *) echo \"refusing to write outside /etc/sudoers.d\" >&2; exit 64 ;;",
+    "esac",
+    "",
+    "case \"$binary_path\" in",
+    "  /*) ;;",
+    "  *) echo \"thermalforge path must be absolute\" >&2; exit 64 ;;",
+    "esac",
+    "",
+    "if [ ! -x \"$binary_path\" ]; then",
+    "  echo \"thermalforge binary is not executable: $binary_path\" >&2",
+    "  exit 65",
+    "fi",
+    "",
+    "tmp_file=\"${sudoers_file}.tmp.$$\"",
+    "trap 'rm -f \"$tmp_file\"' EXIT",
+    "",
+    "umask 077",
+    "printf '%s\\n' \"$rule_line\" > \"$tmp_file\"",
+    "chown root:wheel \"$tmp_file\"",
+    "chmod 440 \"$tmp_file\"",
+    "/usr/sbin/visudo -c -f \"$tmp_file\" >/dev/null",
+    "mv \"$tmp_file\" \"$sudoers_file\"",
+    "trap - EXIT",
+    " sh $T/sudoers.d/mtplx-thermalforge tester ALL=(root) NOPASSWD: $T/home/.mtplx/bin/thermalforge $T/home/.mtplx/bin/thermalforge",
+    "sudo -n $T/home/.mtplx/bin/thermalforge status",
+    "status"
+   ],
+   "audit_log": [],
+   "frames": [],
+   "elapsed_s": 0.08
+  },
+  {
+   "fn": "install_tree",
+   "args": {},
+   "result": [
+    "$T/home/.mtplx/bin/stub-state-dir",
+    "$T/home/.mtplx/bin/thermalforge"
+   ],
+   "stub_calls": [],
+   "audit_log": [],
+   "frames": [],
+   "elapsed_s": 0.0
+  }
+ ]
+}

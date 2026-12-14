@@ -3141,6 +3141,7 @@ dependencies = [
 name = "mtplx-thermal"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "regex",
  "rustix",
  "serde_json",

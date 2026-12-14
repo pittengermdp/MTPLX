@@ -17,11 +17,17 @@
 //!
 //! [`smart`] is Smart mode's request-scoped controller: leases, temperature
 //! steps, heat-soak release and verified restores on a worker thread.
+//!
+//! [`install`] is `mtplx max --install`: the app-bundled helper, the private
+//! source build or Homebrew, each ending in [`sudoers`]' passwordless rule
+//! for exactly MTPLX's `thermalforge` (`--grant-sudo` and `--revoke-sudo` on
+//! their own).
 
 pub mod audit;
 pub mod control;
 pub mod detect;
 pub mod gpu;
+pub mod install;
 pub mod lifecycle;
 pub mod marker;
 pub mod max_session;
@@ -34,12 +40,14 @@ pub mod sidecar;
 pub mod smart;
 pub mod socket;
 pub mod status;
+pub mod sudoers;
 pub mod telemetry;
 pub mod verified;
 
 pub use audit::{AuditEntry, FencePredicate};
 pub use control::Profile;
 pub use gpu::{GpuPState, GpuPStateTable};
+pub use install::{InstallMethod, InstallOptions};
 pub use lifecycle::{MaxLifecycle, SidecarSpawner, run_exit_cleanups};
 pub use max_session::{MaxSession, MaxSessionOptions};
 pub use modes::{
@@ -51,10 +59,16 @@ pub use overdrive::{
     active_pacing_delay_ms, resolve_overdrive_mode,
 };
 pub use power_mode::{PowerModeController, PowerModeOptions};
-pub use probe::{FORBID_LIVE_ENV, forbidden_receipt, is_live_binary_command, run_probe};
+pub use probe::{
+    FORBID_LIVE_ENV, forbidden_receipt, is_live_binary_command, run_probe, run_streaming,
+};
 pub use rpm::RpmOptions;
 pub use sidecar::SidecarArgs;
 pub use smart::{ActivityProbe, SmartFanController, SmartFanOptions, SmartLog};
+pub use sudoers::{
+    install_passwordless_sudoers_rule, remove_passwordless_sudoers_rule, stdin_is_tty,
+    sudoers_rule_for,
+};
 pub use telemetry::ThermalTelemetry;
 pub use verified::{RestoreOptions, VerifyOptions};
 
@@ -68,6 +82,16 @@ pub const DEFAULT_DAEMON_SOCKET: &str = "/var/run/thermalforge.sock";
 
 /// The Unix socket the `ThermalForge` v0.1.x daemon listened on.
 pub const LEGACY_DAEMON_SOCKET: &str = "/tmp/thermalforge.sock";
+
+/// The sudoers fragment `mtplx max --grant-sudo` installs (Python's
+/// `SUDOERS_FILE`).
+pub const SUDOERS_FILE: &str = "/etc/sudoers.d/mtplx-thermalforge";
+
+/// `visudo` where macOS keeps it, used when it is not on the search path.
+pub const VISUDO_FALLBACK: &str = "/usr/sbin/visudo";
+
+/// macOS's `security` tool, used when it is not on the search path.
+pub const SECURITY_FALLBACK: &str = "/usr/bin/security";
 
 /// Python's truthy environment check: `raw.trim().lower()` is one of `1`,
 /// `true`, `yes`, `on`.
@@ -111,39 +135,115 @@ pub(crate) fn py_str(value: &Value) -> String {
     }
 }
 
-/// Python's `repr()` of a JSON value (strings single-quoted unless they hold
-/// a single quote and no double quote; backslash, the quote, newline,
-/// carriage return and tab escaped).
+/// Python's `str.isprintable` for one character: false for the general
+/// categories Python counts as unprintable (Cc, Cf, Co, Cs, Zl, Zp, and Zs
+/// other than the ASCII space) and for unassigned code points (Cn). Cn is
+/// matched for the noncharacters and the ranges no Unicode version up to 16
+/// has assigned; any other unassigned code point counts as printable.
+pub(crate) fn py_isprintable(c: char) -> bool {
+    const UNPRINTABLE: &[(u32, u32)] = &[
+        // Cc
+        (0x00, 0x1F),
+        (0x7F, 0x9F),
+        // Zs (U+0020 is printable), Zl and Zp
+        (0xA0, 0xA0),
+        (0x1680, 0x1680),
+        (0x2000, 0x200A),
+        (0x2028, 0x2029),
+        (0x202F, 0x202F),
+        (0x205F, 0x205F),
+        (0x3000, 0x3000),
+        // Cf
+        (0xAD, 0xAD),
+        (0x600, 0x605),
+        (0x61C, 0x61C),
+        (0x6DD, 0x6DD),
+        (0x70F, 0x70F),
+        (0x890, 0x891),
+        (0x8E2, 0x8E2),
+        (0x180E, 0x180E),
+        (0x200B, 0x200F),
+        (0x202A, 0x202E),
+        (0x2060, 0x2064),
+        (0x2066, 0x206F),
+        (0xFEFF, 0xFEFF),
+        (0xFFF9, 0xFFFB),
+        (0x110BD, 0x110BD),
+        (0x110CD, 0x110CD),
+        (0x13430, 0x1343F),
+        (0x1BCA0, 0x1BCA3),
+        (0x1D173, 0x1D17A),
+        // Co
+        (0xE000, 0xF8FF),
+        (0xF0000, 0xFFFFD),
+        (0x0010_0000, 0x0010_FFFD),
+        // Cn: the noncharacters U+FDD0..U+FDEF and unassigned stretches;
+        // U+E0000..U+E00FF mixes Cn with the Cf tag characters.
+        (0xFDD0, 0xFDEF),
+        (0x323B0, 0x3FFFF),
+        (0x40000, 0xDFFFF),
+        (0xE0000, 0xE00FF),
+        (0xE01F0, 0xEFFFF),
+    ];
+    let code = u32::from(c);
+    // U+xxFFFE and U+xxFFFF are noncharacters in every plane.
+    if code & 0xFFFE == 0xFFFE {
+        return false;
+    }
+    !UNPRINTABLE
+        .iter()
+        .any(|&(low, high)| (low..=high).contains(&code))
+}
+
+/// Python's `repr()` of a string: single-quoted unless it holds a single
+/// quote and no double quote; the backslash and the quote escaped, `\t`,
+/// `\n` and `\r` by name, and any other unprintable character as `\xhh`,
+/// `\uhhhh` or `\Uhhhhhhhh`.
+pub(crate) fn py_str_repr(text: &str) -> String {
+    use std::fmt::Write as _;
+    let quote = if text.contains('\'') && !text.contains('"') {
+        '"'
+    } else {
+        '\''
+    };
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push(quote);
+    for c in text.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if c == quote => {
+                out.push('\\');
+                out.push(c);
+            }
+            c if py_isprintable(c) => out.push(c),
+            c => {
+                let code = u32::from(c);
+                let _ = if code <= 0xFF {
+                    write!(out, "\\x{code:02x}")
+                } else if code <= 0xFFFF {
+                    write!(out, "\\u{code:04x}")
+                } else {
+                    write!(out, "\\U{code:08x}")
+                };
+            }
+        }
+    }
+    out.push(quote);
+    out
+}
+
+/// Python's `repr()` of a JSON value (a string as [`py_str_repr`] writes
+/// it).
 pub(crate) fn py_repr(value: &Value) -> String {
     match value {
         Value::Null => "None".to_owned(),
         Value::Bool(true) => "True".to_owned(),
         Value::Bool(false) => "False".to_owned(),
         Value::Number(number) => number.to_string(),
-        Value::String(text) => {
-            let quote = if text.contains('\'') && !text.contains('"') {
-                '"'
-            } else {
-                '\''
-            };
-            let mut out = String::with_capacity(text.len() + 2);
-            out.push(quote);
-            for c in text.chars() {
-                match c {
-                    '\\' => out.push_str("\\\\"),
-                    '\n' => out.push_str("\\n"),
-                    '\r' => out.push_str("\\r"),
-                    '\t' => out.push_str("\\t"),
-                    c if c == quote => {
-                        out.push('\\');
-                        out.push(c);
-                    }
-                    c => out.push(c),
-                }
-            }
-            out.push(quote);
-            out
-        }
+        Value::String(text) => py_str_repr(text),
         Value::Array(items) => {
             let parts: Vec<String> = items.iter().map(py_repr).collect();
             format!("[{}]", parts.join(", "))
@@ -210,6 +310,22 @@ pub struct Config {
     /// `MTPLX_SMART_FAN_SOAK_HOLD_CAP_S`, 180 when missing or unreadable,
     /// clamped at 0.
     pub smart_soak_hold_cap_s: f64,
+    /// The first non-empty (trimmed) of `USER` and `LOGNAME`: the account
+    /// Python's `_current_user` names before it asks the password database.
+    pub user: Option<String>,
+    /// Where temporary files go, as Python's `tempfile.gettempdir` picks it
+    /// from the environment: the first non-empty of `TMPDIR`, `TEMP` and
+    /// `TMP`, else `/tmp`.
+    pub temp_dir: PathBuf,
+    /// The sudoers fragment `--grant-sudo` installs and `--revoke-sudo`
+    /// removes ([`SUDOERS_FILE`]).
+    pub sudoers_file: PathBuf,
+    /// The `visudo` to run when none is on the search path
+    /// ([`VISUDO_FALLBACK`]).
+    pub visudo_fallback: PathBuf,
+    /// The `security` tool to run when none is on the search path and this
+    /// one exists ([`SECURITY_FALLBACK`]).
+    pub security_fallback: PathBuf,
 }
 
 /// Python's `float()` of a string: surrounding whitespace ignored, `_`
@@ -335,6 +451,18 @@ impl Config {
             smart_soak_release_c: env_float(&lookup, "MTPLX_SMART_FAN_SOAK_RELEASE_C", 75.0),
             smart_soak_hold_cap_s: env_float(&lookup, "MTPLX_SMART_FAN_SOAK_HOLD_CAP_S", 180.0)
                 .max(0.0),
+            user: ["USER", "LOGNAME"].into_iter().find_map(|key| {
+                lookup(key)
+                    .map(|raw| raw.trim().to_owned())
+                    .filter(|value| !value.is_empty())
+            }),
+            temp_dir: ["TMPDIR", "TEMP", "TMP"]
+                .into_iter()
+                .find_map(|key| lookup(key).filter(|value| !value.is_empty()))
+                .map_or_else(|| PathBuf::from("/tmp"), PathBuf::from),
+            sudoers_file: PathBuf::from(SUDOERS_FILE),
+            visudo_fallback: PathBuf::from(VISUDO_FALLBACK),
+            security_fallback: PathBuf::from(SECURITY_FALLBACK),
         }
     }
 
@@ -344,10 +472,23 @@ impl Config {
         Self::from_lookup(|key| std::env::var(key).ok())
     }
 
+    /// `~/.mtplx/bin`, where MTPLX installs its own `thermalforge`.
+    #[must_use]
+    pub fn thermalforge_dir(&self) -> PathBuf {
+        self.home.join(".mtplx").join("bin")
+    }
+
     /// `~/.mtplx/bin/thermalforge`: the copy MTPLX owns and installs.
     #[must_use]
     pub fn thermalforge_path(&self) -> PathBuf {
-        self.home.join(".mtplx").join("bin").join("thermalforge")
+        self.thermalforge_dir().join("thermalforge")
+    }
+
+    /// `~/.mtplx/build/ThermalForge`, the source checkout `--install`
+    /// builds (Python's `THERMALFORGE_BUILD_DIR`).
+    #[must_use]
+    pub fn thermalforge_build_dir(&self) -> PathBuf {
+        self.home.join(".mtplx").join("build").join("ThermalForge")
     }
 
     /// `~/.mtplx/max-active.json`, the max-session marker.
@@ -588,6 +729,38 @@ mod tests {
         });
         assert_eq!(config.which("tool"), Some(loud));
         assert_eq!(config.which("missing-tool"), None);
+    }
+
+    #[test]
+    fn user_and_temp_dir_read_python_order() {
+        let config = config_from(&[("USER", "  "), ("LOGNAME", " log.name ")]);
+        assert_eq!(config.user.as_deref(), Some("log.name"));
+        assert_eq!(config_from(&[]).user, None);
+        let config = config_from(&[("TMPDIR", ""), ("TEMP", "/t/temp"), ("TMP", "/t/tmp")]);
+        assert_eq!(config.temp_dir, PathBuf::from("/t/temp"));
+        assert_eq!(config_from(&[]).temp_dir, PathBuf::from("/tmp"));
+        let config = config_from(&[("HOME", "/h")]);
+        assert_eq!(
+            config.sudoers_file,
+            PathBuf::from("/etc/sudoers.d/mtplx-thermalforge")
+        );
+        assert_eq!(
+            config.thermalforge_build_dir(),
+            PathBuf::from("/h/.mtplx/build/ThermalForge")
+        );
+    }
+
+    #[test]
+    fn str_repr_matches_python() {
+        use super::py_str_repr;
+        assert_eq!(py_str_repr("plain"), "'plain'");
+        assert_eq!(py_str_repr("it's"), r#""it's""#);
+        assert_eq!(py_str_repr(r#"a'b"c"#), r#"'a\'b"c'"#);
+        assert_eq!(py_str_repr("t\tn\nr\rb\\"), r"'t\tn\nr\rb\\'");
+        assert_eq!(
+            py_str_repr("\u{b}\u{7f}\u{a0}\u{200b}\u{e000}\u{10fffd}\u{e9} "),
+            "'\\x0b\\x7f\\xa0\\u200b\\ue000\\U0010fffd\u{e9} '"
+        );
     }
 
     #[test]

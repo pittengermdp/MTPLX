@@ -1,0 +1,41 @@
+#!/bin/sh
+# Test stand-in for git. It never touches the network or a real repository:
+#   clone ... DIR     exits git-clone.rc (git-clone.err to stderr); on 0 it
+#                     creates DIR/.git
+#   -C DIR pull ...   exits git-pull.rc (git-pull.err to stderr)
+# A missing .rc file means 0. It refuses (exit 70) to create anything outside
+# the sandbox, the directory holding the stub's own directory. Every call is
+# appended to calls.log.
+here=$(cd "$(dirname "$0")" && pwd)
+root=$(dirname "$here")
+state=$(cat "$here/stub-state-dir")
+printf 'git %s\n' "$*" >> "$state/calls.log"
+
+rc_of() {
+    if [ -f "$state/$1.rc" ]; then cat "$state/$1.rc"; else echo 0; fi
+}
+
+[ "${1:-}" = -C ] && shift 2
+case "${1:-}" in
+    clone)
+        dir=
+        for arg; do dir=$arg; done
+        case "$dir" in
+            "$root"/*) ;;
+            *) echo "stub git: refusing to clone outside $root: $dir" >&2; exit 70 ;;
+        esac
+        rc=$(rc_of git-clone)
+        [ -f "$state/git-clone.err" ] && cat "$state/git-clone.err" >&2
+        [ "$rc" = 0 ] && mkdir -p "$dir/.git"
+        exit "$rc"
+        ;;
+    pull)
+        rc=$(rc_of git-pull)
+        [ -f "$state/git-pull.err" ] && cat "$state/git-pull.err" >&2
+        exit "$rc"
+        ;;
+    *)
+        echo "stub git: unsupported: $*" >&2
+        exit 64
+        ;;
+esac
