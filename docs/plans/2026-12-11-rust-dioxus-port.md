@@ -1807,7 +1807,25 @@ the workspace; nothing was loaded.
        not check the rows. A forced plan whose launch passes `i32` is refused too, where Python
        raises at launch.
      - Not yet done: speed, and the real pack's tensors (steps 4 and 5).
-  4. The kernel gate.
+  4. The kernel gate. Done 2026-12-14, on layer 1 of the Speed pack: gate, up and down all
+     `lut4_lm`, 256 experts, 453 MB. It ran in a 15-second MP-M5 window under the load lock.
+     - `Lut4Switch::forward` gives the bits of Python's `Lut4SwitchLinear` (the stock arm) in
+       all 48 calls `lut4_layer_ref.py` records (`lut4-layer-ref.json`, 255.8M outputs):
+       gate, up and down at 8, 32, 64, 72, 512, 12,280, 12,288 and 16,384 pairs, unsorted
+       and sorted, on seeded rows and distinct router choices per token. Every call's tile
+       plan is Python's: (2,2,2) up to 12,280 pairs, (2,4,4) from 12,288.
+     - A pair's output is the same at every width, sorted or not, on both sides.
+     - The reference's device is the CPU, where MLX's float32 matmul is float32. There the
+       port's reference gives Python's bits at 1, 4 and 9 tokens. Against it, the kernel is
+       within the thresholds of Python's canary over every output (worst cos 0.999995, rel
+       L2 0.0032).
+     - The test is `mtplx-qwen4`'s `tests/lut4_layer.rs`, ignored by default and pointed at
+       the pack by `MTPLX_LUT4_PACK`. It checks the nine tensors' SHA-256 and reads the
+       layer through `Weights::load_matching`, which opens only the shards that hold a kept
+       tensor and reads only those tensors: MLX's peak was 745 MB. The recorder holds
+       Python's own outputs to the same checks.
+     - Not yet done: the other 39 layers and the whole model (step 5's token gate), and
+       production's fused lanes (step 6).
   5. The token gate on the Optimized-Speed pack.
   6. The simdgroup source, then production's lanes, one at a time.
 
