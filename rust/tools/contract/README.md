@@ -185,6 +185,34 @@ PY="$HOME/Library/Application Support/MTPLX/runtime-venv/bin/python"
 replays it against the port, comparing all four records. Recording again is needed
 only when `mtplx/thermal.py` changes.
 
+## Overdrive's hardware readers
+
+`overdrive/record.py` records what Overdrive's read-only readers answer.
+- The pure parts are called directly: P-state parsing and tiers, residency
+  weighting, the CLTM clamp, SMC decoding, the dual temperatures, ThermalForge
+  status parsing, the reader order, `pmset` and IOKit power-mode decoding, chassis
+  class from explicit hints, and the thermal-pressure sampler.
+- The parts that call the OS run over fakes: the `IOReport` channel walk and
+  energy loop over fake CF and `IOReport` objects, the `IOHID` choice over a fake
+  `ctypes.CDLL`, and the live power reader over a scripted sampler and clock.
+
+This Mac's own read-only answers go to `live.json`: sysctls, the `pmgr` P-state
+ladder, the SMC fan count and `pmset -g batt`. The Rust side compares them only on
+the same model.
+
+Before `mtplx` is imported, the recorder points `HOME` at a fresh temporary
+directory and sets `MTPLX_THERMALFORGE_FORBID_LIVE=1`. It refuses every subprocess
+but `pmset -g` and `git rev-parse`. It needs Python 3.12+, whose float `sum` is
+compensated:
+
+```bash
+PY="$HOME/Library/Application Support/MTPLX/runtime-venv/bin/python"
+"$PY" -I rust/tools/contract/overdrive/record.py
+```
+
+`mtplx-thermal/tests/gpu_contract.rs` and `readers_contract.rs` replay the
+fixtures, comparing floats as Python `repr` strings.
+
 ## The Overdrive governor
 
 `governor/record.py` records what Python's `mtplx.overdrive.OverdriveGovernor` and

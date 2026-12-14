@@ -1288,9 +1288,9 @@ Progress (2026-12-13, section 5g): S-Mode's surface and thermal/fan control are 
 on `feat/rust-port-tools`, each checked against recorded Python output. Forge,
 benchmarks and S-Mode's kernel lanes are left for sessions of their own.
 
-Progress (2026-12-14, section 5g): smart fans, the max-fan lifecycle and the Overdrive
-governor are ported on `feat/rust-port-smartfans`, each checked against recorded Python
-output.
+Progress (2026-12-14, section 5g): smart fans, the max-fan lifecycle, the Overdrive
+governor with its hardware readers, and the ThermalForge installers are ported on
+`feat/rust-port-smartfans`, each checked against recorded Python output.
 
 ### Phase 8 — profile-driven optimization of all the port's code
 
@@ -3263,6 +3263,19 @@ Overdrive (`mtplx/overdrive.py`):
     handoffs, and the `/health` payload.
   - Every reader and the fan writer can be injected (`GovernorOptions`).
   - `active_pacing_delay_ms()` is the process-wide pacing delay.
+- Its default readers are Python's, read-only and unprivileged:
+  - `gpu`: the P-state ladder from the `pmgr` registry node, and the `IOReport`
+    GPU clock and CLTM residency sampler;
+  - `energy`: `IOReport` GPU and package power;
+  - `telemetry`: `AppleSMC`, `IOHID` and (outside `off`) ThermalForge
+    temperatures and fans;
+  - `machine`: model, chassis class, battery, fan controller, and the IOKit power
+    modes and power source;
+  - `thermal_pressure`: the kernel's pressure level, from a process-wide
+    sampler.
+  Their system calls are all in the private `iokit` module, the crate's only
+  `unsafe` code. Its SMC command set can only read keys, and its sysctl calls
+  always pass a null new value.
 - The route follows Python's branches:
   - `overdrive` starts a new governor in `max` and hands over from the old one. If
     the new one does not start, the route stops it, puts the fans back and says why
@@ -3273,7 +3286,9 @@ Overdrive (`mtplx/overdrive.py`):
   - Every other switch is refused, with smart leases fenced off.
   - `max` with no governor holding the fans turns Overdrive off.
 - The server builds its governor when it starts serving, starts it, and stops it
-  with `server_shutdown`. It is built at serve time, not with `AppState`, because
+  with `server_shutdown`. Every governor shares one `IOReport` power reader. The
+  thermal-pressure sampler starts and stops with the server, and `/health` reports
+  it. It is built at serve time, not with `AppState`, because
   building one recovers an orphaned `pmset` journal, and states built only for a
   test must not.
 
@@ -3310,6 +3325,13 @@ Where the port differs from Python:
 - The passive `/health` governor does not recover the journal, keeping the promise
   of Python's docstring ("zero-side-effect"), which Python's code breaks.
 - The Rust engine does not read the pacing delay yet. Pacing is off by default.
+- `discover_gpu_pstates` reads the registry in-process only. Python's
+  `/usr/sbin/ioreg` fallback is not ported, so a failed read gives the empty
+  table.
+- ThermalForge's JSON with `NaN`, `Infinity` or `1e400` temperatures: Python skips
+  the readings, serde_json fails the whole read.
+- `pmset` numbers are ASCII digits within `i64`; Python's `int()` takes Unicode
+  digits and big numbers.
 
 Checks:
 - The smart, route, lifecycle and installer scenarios join the thermal recorder:
@@ -3332,6 +3354,16 @@ Checks:
   - the audit log.
 - `overdrive_route.rs` ports Python's route tests over real governors and the stub
   CLI.
+- `rust/tools/contract/overdrive/record.py` records the readers' pure parts and
+  runs the OS-facing ones over fakes. `gpu_contract.rs` and `readers_contract.rs`
+  compare them, with floats compared as Python `repr` strings.
+  - The pure parts: P-state parsing and tiers, residency weighting, the CLTM
+    clamp, SMC decoding, the dual temperatures, ThermalForge status, `pmset` and
+    IOKit decoding, chassis class, and the pressure sampler.
+  - The OS-facing parts run over fakes: the `IOReport` walk and energy loop, the
+    `IOHID` choice and the live power reader.
+  - `live.json` holds this Mac's read-only answers (sysctls, the P-state ladder,
+    the fan count, the chassis). It is compared only on the same Mac.
 - The server contract compares the `/health` `overdrive` keys with Python's.
 
 ## 6. Operating rules for the port
