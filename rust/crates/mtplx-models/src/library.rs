@@ -1002,7 +1002,7 @@ pub(crate) fn gemma4_pair_paths(root: &Path) -> Option<(PathBuf, PathBuf)> {
 }
 
 /// `cached_model_is_complete`: a folder ready to run.
-fn cached_model_is_complete(path: &Path) -> bool {
+pub(crate) fn cached_model_is_complete(path: &Path) -> bool {
     if !path.is_dir() || has_incomplete_transfers(path) {
         return false;
     }
@@ -1153,7 +1153,7 @@ fn laguna_files_intact(path: &Path) -> bool {
 /// and MTP sidecar when a hub snapshot needs them, a consistent source
 /// marker, Laguna's pinned files, a valid MTPLX payload for the Qwen 3.x
 /// MTPLX repos, and the pack identity the catalog pins.
-fn cached_model_ready_for_repo(path: &Path, repo_id: &str) -> bool {
+pub(crate) fn cached_model_ready_for_repo(path: &Path, repo_id: &str) -> bool {
     if !cached_model_is_complete(path) {
         return false;
     }
@@ -1991,7 +1991,7 @@ fn names_existing_cache_entry(name: &str, root: &Path) -> bool {
 /// ref that names something that exists (relative to the working directory)
 /// and one whose first segment is `models`, `outputs`, `RESEARCH:PLANS` or
 /// `REFERENCES:TOOLS`, and a delete must not read those as repositories.
-fn repo_id_from_model_ref(text: &str) -> Option<String> {
+pub(crate) fn repo_id_from_model_ref(text: &str) -> Option<String> {
     let text = py_strip(text);
     if text.is_empty() {
         return None;

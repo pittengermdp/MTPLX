@@ -11,6 +11,11 @@
 //! mtplx-rs models delete|rm MODEL          delete one cached pack (see `remove`)
 //! mtplx-rs models --check [--json]         cached packs against their
 //!                                          published revisions (network)
+//! mtplx-rs models --update [REPO...]       update installed packs (staged,
+//!   [--installed-path DIR]                 verified, swapped in whole)
+//!   [--json | --progress-json]
+//! mtplx-rs models --install-drafter REPO_OR_DIR [--dry-run]
+//!   [--json | --progress-json]             the optional drafter only
 //! ```
 //!
 //! Hidden models and the order live in the app's `settings.json`
@@ -37,6 +42,8 @@ use mtplx_models::library::{
 use serde_json::{Map, Value, json};
 
 mod check;
+mod install_drafter;
+mod update;
 
 #[derive(clap::Args)]
 pub struct ListArgs {
@@ -64,10 +71,38 @@ pub struct ModelsArgs {
     /// Compare cached packs against published revisions (network).
     #[arg(long)]
     check: bool,
-    /// The Hub `--check` asks: `HF_ENDPOINT`, else the public Hub (as
-    /// Python's Hub client).
+    /// Update installed packs to their published revision: every pack in
+    /// the download root that needs it, or these REPOs.
+    #[arg(long, num_args = 0.., value_name = "REPO")]
+    update: Option<Vec<String>>,
+    /// Install only the optional S-Mode drafter into a cached pack (a repo
+    /// id or a local model folder), without re-downloading the trunk.
+    #[arg(long, value_name = "REPO_OR_DIR")]
+    install_drafter: Option<String>,
+    /// With --install-drafter: preview the install plan without
+    /// downloading.
+    #[arg(long)]
+    dry_run: bool,
+    /// With --update or --install-drafter: emit pull-style JSON progress
+    /// events (one per line).
+    #[arg(long)]
+    progress_json: bool,
+    /// With one --update REPO: update this exact installed pack folder.
+    #[arg(long, value_name = "DIR")]
+    installed_path: Option<PathBuf>,
+    /// The Hub `--check`, `--update` and `--install-drafter` ask:
+    /// `HF_ENDPOINT`, else the public Hub (as Python's Hub client).
     #[arg(long, env = "HF_ENDPOINT", default_value = "https://huggingface.co")]
     endpoint: String,
+}
+
+/// What `--update` and `--install-drafter` read beyond the folders.
+struct ActionFlags<'a> {
+    /// The Hub's base URL, without a trailing `/`.
+    endpoint: &'a str,
+    progress_json: bool,
+    dry_run: bool,
+    installed_path: Option<&'a Path>,
 }
 
 #[derive(clap::Subcommand)]
@@ -183,15 +218,29 @@ pub fn list_run(args: &ListArgs) -> Result<ExitCode> {
 /// cannot be written are printed and set the exit code instead.
 pub fn models_run(args: &ModelsArgs) -> Result<ExitCode> {
     let top = &args.list;
-    // Python's `cmd_list_public` takes `--check` after the subcommands that
-    // act, so only a listing (no subcommand, or `list`) becomes the check.
-    if args.check {
-        match &args.action {
-            None => return check::run(&Options::new(top, None, false), &args.endpoint),
-            Some(ModelsAction::List(sub)) => {
-                return check::run(&Options::new(top, Some(&sub.shared), false), &args.endpoint);
-            }
-            Some(_) => {}
+    // Python's `cmd_list_public` takes the subcommands that act first, then
+    // `--install-drafter`, `--update` and `--check`, in that order: only a
+    // listing (no subcommand, or `list`) becomes one of them.
+    let listing = match &args.action {
+        None => Some(Options::new(top, None, false)),
+        Some(ModelsAction::List(sub)) => Some(Options::new(top, Some(&sub.shared), false)),
+        Some(_) => None,
+    };
+    if let Some(options) = listing {
+        let flags = ActionFlags {
+            endpoint: args.endpoint.trim_end_matches('/'),
+            progress_json: args.progress_json,
+            dry_run: args.dry_run,
+            installed_path: args.installed_path.as_deref(),
+        };
+        if let Some(target) = &args.install_drafter {
+            return install_drafter::run(&options, target, &flags);
+        }
+        if let Some(targets) = &args.update {
+            return update::run(&options, targets, &flags);
+        }
+        if args.check {
+            return check::run(&options, &args.endpoint);
         }
     }
     let code = match &args.action {

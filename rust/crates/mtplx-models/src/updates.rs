@@ -6,9 +6,17 @@
 //! Offline-first, as Python's: a manifest or Hub failure is "no update
 //! information", never an error. `mtplx-rs models --check` prints the rows
 //! [`check_model_updates`] returns.
+//!
+//! The actions that change installed packs stage, verify and swap
+//! (`apply`: [`update_cached_model`] for `models --update`; `component`:
+//! [`pull_optional_component`] for `models --install-drafter`), so a
+//! failure never leaves a half-updated pack.
 
+mod apply;
+mod component;
 mod hub;
 mod required;
+mod stage;
 
 use std::cmp::Ordering;
 use std::path::{Path, PathBuf};
@@ -16,6 +24,11 @@ use std::time::Duration;
 
 use serde_json::{Map, Value};
 
+pub use apply::{
+    UpdateFailure, UpdateRequest, recover_stale_copies, update_cached_model, update_destination,
+    update_target_revision,
+};
+pub use component::{ComponentRequest, component_destination, pull_optional_component};
 pub use hub::{Hub, Snapshot, SnapshotFile, SnapshotFiles, query_repo_snapshot};
 pub use required::{Required, inspect as inspect_required_pack_files};
 

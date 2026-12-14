@@ -1,13 +1,19 @@
 //! The optional block drafter a pull fetches after the pack, as Python's
 //! `_maybe_auto_fetch_optional_drafter` does: best effort, never a failure,
-//! skipped by `--no-drafter`. Which drafter, and whether it is installed
-//! (in the pack or a local cache), is `mtplx_models::drafter::status`.
+//! skipped by `--no-drafter`; and the explicit install `models
+//! --install-drafter` runs ([`install_optional_drafter`]). Which drafter,
+//! and whether it is installed (in the pack or a local cache), is
+//! `mtplx_models::drafter::status`.
 
 use std::path::{Path, PathBuf};
 
 use mtplx_models::drafter::{has_weights, status};
-use mtplx_models::pull::{Progress, PullOptions, pull_to};
-use serde_json::{Value, json};
+use mtplx_models::pull::{Progress, PullOptions, env_token, pull_to};
+use mtplx_models::updates::{
+    ComponentRequest, UpdateFailure, component_destination, fetch_models_manifest, manifest_entry,
+    pull_optional_component,
+};
+use serde_json::{Map, Value, json};
 
 use super::events::{Events, Transfer};
 use super::report::is_nonzero_file;
@@ -215,6 +221,114 @@ pub async fn auto_fetch(
         "fallback": "mtp",
         "error": failure,
     }))
+}
+
+/// A refusal before any transfer: Python's default phase, `download`.
+fn refusal(message: String) -> UpdateFailure {
+    UpdateFailure {
+        message,
+        phase: "download",
+        file: None,
+        http_status: None,
+    }
+}
+
+/// `install_optional_drafter` (`mtplx/model_updates.py:390-490`): fetch
+/// only the optional drafter of the pack at `pack` into its folder inside
+/// the pack (the trunk is never downloaded or changed), staged and swapped
+/// in as a whole. `model_ref` is what the caller named (`model_ref` in the
+/// result) and `model_repo_id` the pack's repository, when known. With
+/// `dry_run`, nothing is fetched (not even the models manifest) and the
+/// result is the plan. The drafter's events go through `progress`.
+///
+/// # Errors
+///
+/// Python's refusals (no drafter registered for the pack, none published,
+/// a folder that would leave the pack) and the transfer's failure, with its
+/// phase, file and HTTP status.
+pub async fn install_optional_drafter(
+    pack: &Path,
+    model_ref: &str,
+    model_repo_id: Option<&str>,
+    endpoint: &str,
+    dry_run: bool,
+    progress: &mut (impl FnMut(Value) + Send),
+) -> Result<Map<String, Value>, UpdateFailure> {
+    let manifest = if dry_run {
+        None
+    } else {
+        fetch_models_manifest(None).await
+    };
+    let entry = model_repo_id.and_then(|repo| manifest_entry(manifest.as_ref(), repo));
+    let Some(found) = status(pack, model_repo_id, entry, true) else {
+        let suffix = model_repo_id
+            .map(|repo| format!(" ({repo})"))
+            .unwrap_or_default();
+        return Err(refusal(format!(
+            "No optional drafter is registered for model at {}{suffix}.",
+            pack.display()
+        )));
+    };
+    let Some(drafter_repo) = found.repo_id.clone() else {
+        return Err(refusal(format!(
+            "No published optional {} repository is registered yet for {}.",
+            found.kind,
+            model_repo_id.map_or_else(|| pack.display().to_string(), str::to_owned)
+        )));
+    };
+    if !is_inside_pack(&found.target_subdir) {
+        return Err(refusal(format!(
+            "unsafe file path in Hugging Face repo: {}",
+            found.target_subdir
+        )));
+    }
+    let dest = component_destination(pack, &found.target_subdir)?;
+    let mut result = Map::new();
+    result.insert("action".into(), json!("install_drafter"));
+    result.insert("dry_run".into(), json!(dry_run));
+    result.insert("model_ref".into(), json!(model_ref));
+    result.insert("model_repo_id".into(), json!(model_repo_id));
+    result.insert("model_path".into(), json!(pack.display().to_string()));
+    result.insert("kind".into(), json!(found.kind));
+    result.insert("revision".into(), json!(found.revision));
+    result.insert("target_subdir".into(), json!(found.target_subdir));
+    result.insert("trunk_redownload".into(), json!(false));
+    if dry_run {
+        result.insert("drafter_repo_id".into(), json!(drafter_repo));
+        result.insert("destination".into(), json!(dest.display().to_string()));
+        result.insert("approx_bytes".into(), json!(found.approx_bytes));
+        result.insert(
+            "already_installed".into(),
+            json!(found.location == Some("pack_subdir")),
+        );
+        result.insert("config_only".into(), json!(found.config_only));
+        return Ok(result);
+    }
+    let token = env_token();
+    let request = ComponentRequest {
+        repo_id: &drafter_repo,
+        destination: &dest,
+        endpoint,
+        token: token.as_deref(),
+        revision: found.revision.as_deref(),
+    };
+    let pulled = pull_optional_component(&request, progress).await?;
+    for (from, to) in [
+        ("repo_id", "drafter_repo_id"),
+        ("resolved_sha", "resolved_sha"),
+        ("path", "destination"),
+        ("size_bytes", "size_bytes"),
+        ("delta_bytes", "delta_bytes"),
+        ("resumed_existing", "resumed_existing"),
+    ] {
+        result.insert(to.into(), pulled.get(from).cloned().unwrap_or(Value::Null));
+    }
+    let after = status(pack, model_repo_id, entry, true);
+    result.insert(
+        "optional_drafter".into(),
+        after.map_or(Value::Null, |after| after.to_value()),
+    );
+    Ok(result)
 }
 
 /// The check Python makes before it swaps a drafter in.

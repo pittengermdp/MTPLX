@@ -16,8 +16,8 @@ use mtplx_models::local::{model_root, safe_model_name};
 use mtplx_models::pull::{Progress, PullOptions, pull_to};
 use mtplx_models::resolve::repo_id_from_ref;
 
-mod drafter;
-mod events;
+pub(crate) mod drafter;
+pub(crate) mod events;
 mod report;
 mod structured;
 

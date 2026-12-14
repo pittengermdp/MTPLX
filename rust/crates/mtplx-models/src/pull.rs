@@ -11,6 +11,8 @@
 //! A failed request or body retries — resuming from the `.part` file — up
 //! to three attempts in all.
 
+pub mod events;
+
 use std::fmt::Write as _;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};

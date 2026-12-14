@@ -459,6 +459,91 @@ pub fn status(
     })
 }
 
+/// `_resolve_drafter_target_pack`: the pack `target` names — a local
+/// folder (resolved), or the cached pack of the repository it names in
+/// `roots` — and that pack's repository, when known.
+///
+/// A repository resolves as Python's `resolve_model_path` does in MTPLX's
+/// own roots: `<root>/<Owner--Name>` when it is ready for the repository,
+/// else the bare `<root>/<Name>` when it is ready and its pull marker names
+/// the repository. Python also looks in Hugging Face hub caches; a drafter
+/// is not installed into a hub cache snapshot here.
+///
+/// # Errors
+///
+/// Python's messages: an empty target, a symlinked or non-folder target,
+/// a target that names no repository, or a repository not cached.
+pub fn resolve_drafter_target_pack(
+    target: &str,
+    roots: &[PathBuf],
+) -> Result<(PathBuf, Option<String>), String> {
+    let raw = target.trim();
+    if raw.is_empty() {
+        return Err(
+            "--install-drafter requires a cached repo id or local model directory".to_owned(),
+        );
+    }
+    let refuse_symlink = |path: &Path| {
+        format!(
+            "refusing to install drafter through top-level symlink: {}",
+            path_text(path)
+        )
+    };
+    let local = crate::local::expand_user(Path::new(raw));
+    if local.exists() {
+        if local.is_symlink() {
+            return Err(refuse_symlink(&local));
+        }
+        if !local.is_dir() {
+            return Err(format!(
+                "model target is not a directory: {}",
+                path_text(&local)
+            ));
+        }
+        let resolved = crate::library::resolve_lenient(&local);
+        return Ok((resolved, crate::updates::cached_pack_repo_id(&local)));
+    }
+    let Some(repo_id) = crate::library::repo_id_from_model_ref(raw) else {
+        return Err(format!(
+            "Model path is not available locally: {}",
+            path_text(&local)
+        ));
+    };
+    let pack = cached_pack(&repo_id, roots)
+        .ok_or_else(|| format!("Model {repo_id} is not cached. Run: mtplx pull {repo_id}"))?;
+    if pack.is_symlink() {
+        return Err(refuse_symlink(&pack));
+    }
+    Ok((pack, Some(repo_id)))
+}
+
+/// The ready pack of `repo_id` in `roots`, by its `Owner--Name` folder or
+/// its bare name with a marker naming it.
+fn cached_pack(repo_id: &str, roots: &[PathBuf]) -> Option<PathBuf> {
+    let names_repo = |folder: &Path| {
+        read_json_object(&folder.join(SOURCE_MARKER_FILE))
+            .and_then(|marker| {
+                marker
+                    .get("repo_id")
+                    .and_then(Value::as_str)
+                    .map(str::to_lowercase)
+            })
+            .is_some_and(|named| named == repo_id.to_lowercase())
+    };
+    roots.iter().find_map(|root| {
+        let cached = root.join(crate::local::safe_model_name(repo_id));
+        if crate::library::cached_model_ready_for_repo(&cached, repo_id) {
+            return Some(cached);
+        }
+        let (_, basename) = repo_id.split_once('/')?;
+        let branded = root.join(basename);
+        (branded != cached
+            && crate::library::cached_model_ready_for_repo(&branded, repo_id)
+            && names_repo(&branded))
+        .then_some(branded)
+    })
+}
+
 /// `shlex.quote`.
 fn shell_quote(text: &str) -> String {
     if text.is_empty() {

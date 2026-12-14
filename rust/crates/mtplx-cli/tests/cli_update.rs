@@ -1,0 +1,1189 @@
+//! `mtplx-rs models --update` and `--install-drafter` against Python's
+//! answers, recorded by `rust/tools/contract/record_cli_update.py`, plus the
+//! safety the port must keep: an update that fails or is interrupted leaves
+//! the installed pack byte-identical.
+//!
+//! Each case builds the recorder's setup (stored whole in `index.json`) in a
+//! fresh temporary directory, serves the same manifest and Hub routes from a
+//! fake server on 127.0.0.1, runs the built `mtplx-rs` there with the
+//! recorder's environment (and nothing else from the real one), and
+//! compares the exit code, stdout, stderr, the files fetched and the files
+//! left behind.
+//!
+//! Where the port differs from Python on purpose, the comparison says so
+//! (see [`Deviations`]): it takes no Hub metadata request into account,
+//! drops a `start` event's `disk_bytes` and Python's progress bar, and for
+//! `--json` updates (which Python runs through
+//! `huggingface_hub.snapshot_download`) checks that the port fetched only
+//! files Python fetched, with the failure Python's structured path reports.
+//! The lock files left behind are compared as they are: both keep theirs,
+//! at the same names.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::{Arc, Mutex};
+
+use axum::Router;
+use axum::body::{Body, Bytes};
+use axum::extract::{Request, State};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use futures_util::StreamExt as _;
+use serde_json::{Map, Value, json};
+
+const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/cli/update");
+/// The timing fields the recorder writes as `"$TIME"`.
+const TIMING_KEYS: [&str; 3] = ["rate_bps", "elapsed_s", "interval_s"];
+
+fn read_json(path: &Path) -> Value {
+    let text = std::fs::read_to_string(path).expect("read the fixture");
+    serde_json::from_str(&text).expect("the fixture is JSON")
+}
+
+fn index() -> Value {
+    read_json(&Path::new(FIXTURES).join("index.json"))
+}
+
+fn fixture(name: &str) -> Value {
+    read_json(&Path::new(FIXTURES).join(format!("{name}.json")))
+}
+
+fn text<'a>(value: &'a Value, what: &str) -> &'a str {
+    value
+        .as_str()
+        .unwrap_or_else(|| panic!("{what} is a string"))
+}
+
+// ---- The fake server ------------------------------------------------------
+
+/// The recorder's `FakeServer`: the manifest and the Hub's model-info, tree
+/// and resolve routes, with a request log.
+struct Fake {
+    setup: Value,
+    manifest_path: String,
+    /// `(method, path, range)` per request.
+    requests: Mutex<Vec<(String, String, Option<String>)>>,
+    /// `Owner/Name/file`s whose body breaks after three bytes, every time.
+    torn: BTreeSet<String>,
+    /// `Owner/Name/file`s whose resolve route stalls for a minute.
+    slow: BTreeSet<String>,
+}
+
+impl Fake {
+    fn json(status: u16, body: String) -> Response {
+        let status = StatusCode::from_u16(status).expect("a valid status");
+        (status, [("Content-Type", "application/json")], body).into_response()
+    }
+
+    fn missing() -> Response {
+        Self::json(404, r#"{"error": "Repository not found"}"#.to_owned())
+    }
+
+    /// `main` names the repository's head; any other revision must be one.
+    fn revision<'a>(repo: &'a Value, revision: &'a str) -> Option<&'a str> {
+        let sha = if revision == "main" {
+            text(&repo["main"], "main")
+        } else {
+            revision
+        };
+        repo["revisions"].get(sha).map(|_| sha)
+    }
+
+    async fn answer(&self, path: &str, range: Option<&str>) -> Response {
+        if path == self.manifest_path {
+            let status = self.setup["manifest_status"]
+                .as_u64()
+                .and_then(|status| u16::try_from(status).ok())
+                .expect("a manifest status");
+            return Self::json(status, self.setup["manifest"].to_string());
+        }
+        let parts: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
+        if parts.len() >= 4 && parts[..2] == ["api", "models"] {
+            return self.api(&parts);
+        }
+        if parts.len() >= 5 && parts[2] == "resolve" {
+            return self.resolve(&parts, range).await;
+        }
+        Self::missing()
+    }
+
+    /// `api/models/{repo}[/revision/{rev}]` and `api/models/{repo}/tree/{rev}`.
+    fn api(&self, parts: &[&str]) -> Response {
+        let repo_id = format!("{}/{}", parts[2], parts[3]);
+        let Some(repo) = self.setup["hub"].get(&repo_id) else {
+            return Self::missing();
+        };
+        if parts.len() == 4 || (parts.len() == 6 && parts[4] == "revision") {
+            let Some(sha) = Self::revision(repo, parts.get(5).copied().unwrap_or("main")) else {
+                return Self::missing();
+            };
+            let info = json!({"id": repo_id, "sha": sha, "siblings": repo["revisions"][sha]});
+            return Self::json(200, info.to_string());
+        }
+        if parts.len() == 6 && parts[4] == "tree" {
+            let Some(sha) = Self::revision(repo, parts[5]) else {
+                return Self::missing();
+            };
+            let entries: Vec<Value> = repo["revisions"][sha]
+                .as_array()
+                .expect("siblings")
+                .iter()
+                .map(|sibling| {
+                    let mut entry = json!({
+                        "type": "file",
+                        "path": sibling["rfilename"],
+                        "size": sibling["size"],
+                        "oid": sibling["blobId"],
+                    });
+                    if let Some(lfs) = sibling.get("lfs") {
+                        entry["lfs"] = json!({
+                            "oid": lfs["sha256"],
+                            "size": lfs["size"],
+                            "pointerSize": lfs["pointerSize"],
+                        });
+                    }
+                    entry
+                })
+                .collect();
+            return Self::json(200, Value::from(entries).to_string());
+        }
+        Self::missing()
+    }
+
+    /// `{repo}/resolve/{rev}/{file}`: the file's bytes, or the recorder's
+    /// "Entry not found" for a broken one.
+    async fn resolve(&self, parts: &[&str], range: Option<&str>) -> Response {
+        let repo_id = format!("{}/{}", parts[0], parts[1]);
+        let Some(repo) = self.setup["hub"].get(&repo_id) else {
+            return Self::missing();
+        };
+        let Some(sha) = Self::revision(repo, parts[3]) else {
+            return Self::missing();
+        };
+        let name = parts[4..].join("/");
+        let key = format!("{repo_id}/{name}");
+        let broken = self.setup["broken"]
+            .as_array()
+            .is_some_and(|broken| broken.iter().any(|entry| entry == key.as_str()));
+        let Some(content) = repo["contents"][sha].get(&name).and_then(Value::as_str) else {
+            return Self::json(404, r#"{"error": "Entry not found"}"#.to_owned());
+        };
+        if broken {
+            return Self::json(404, r#"{"error": "Entry not found"}"#.to_owned());
+        }
+        if self.slow.contains(&key) {
+            tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+        }
+        let bytes = content.as_bytes();
+        let start = range
+            .and_then(|range| range.strip_prefix("bytes="))
+            .and_then(|spec| spec.split('-').next())
+            .and_then(|start| start.parse::<usize>().ok());
+        let status = if start.is_some() {
+            StatusCode::PARTIAL_CONTENT
+        } else {
+            StatusCode::OK
+        };
+        let body = &bytes[start.unwrap_or(0).min(bytes.len())..];
+        if self.torn.contains(&key) {
+            // Three bytes, a pause (so they reach the client), then the
+            // connection breaks: a body error.
+            let first = Bytes::copy_from_slice(&body[..body.len().min(3)]);
+            let chunks = futures_util::stream::once(async move { Ok(first) }).chain(
+                futures_util::stream::once(async {
+                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                    Err(std::io::Error::other("the fake Hub broke the body"))
+                }),
+            );
+            return (status, Body::from_stream(chunks)).into_response();
+        }
+        (status, body.to_vec()).into_response()
+    }
+
+    /// The files fetched: `GET` resolve paths, sorted.
+    fn fetched(&self) -> Vec<String> {
+        let mut fetched: Vec<String> = self
+            .requests
+            .lock()
+            .expect("the request log")
+            .iter()
+            .filter(|(method, path, _)| method == "GET" && path.contains("/resolve/"))
+            .map(|(_, path, _)| path.clone())
+            .collect();
+        fetched.sort();
+        fetched
+    }
+
+    /// The ranges each resolve request asked for.
+    fn ranges(&self) -> Vec<(String, Option<String>)> {
+        self.requests
+            .lock()
+            .expect("the request log")
+            .iter()
+            .filter(|(_, path, _)| path.contains("/resolve/"))
+            .map(|(_, path, range)| (path.clone(), range.clone()))
+            .collect()
+    }
+
+    fn manifest_requests(&self) -> usize {
+        self.requests
+            .lock()
+            .expect("the request log")
+            .iter()
+            .filter(|(_, path, _)| *path == self.manifest_path)
+            .count()
+    }
+}
+
+async fn handle(State(fake): State<Arc<Fake>>, request: Request) -> Response {
+    let path = request.uri().path().to_owned();
+    let range = request
+        .headers()
+        .get("range")
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned);
+    fake.requests.lock().expect("the request log").push((
+        request.method().as_str().to_owned(),
+        path.clone(),
+        range.clone(),
+    ));
+    fake.answer(&path, range.as_deref()).await
+}
+
+/// What a test changes about the recorder's server.
+#[derive(Default)]
+struct Faults {
+    torn: &'static [&'static str],
+    slow: &'static [&'static str],
+}
+
+/// Serve `setup` on 127.0.0.1; the base URL and the shared state.
+async fn serve(setup: &Value, faults: &Faults) -> (String, Arc<Fake>) {
+    let fake = Arc::new(Fake {
+        setup: setup.clone(),
+        manifest_path: text(&index()["manifest_path"], "manifest_path").to_owned(),
+        requests: Mutex::new(Vec::new()),
+        torn: faults.torn.iter().map(|key| (*key).to_owned()).collect(),
+        slow: faults.slow.iter().map(|key| (*key).to_owned()).collect(),
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind the fake server");
+    let addr = listener.local_addr().expect("the local address");
+    let app = Router::new().fallback(handle).with_state(Arc::clone(&fake));
+    tokio::spawn(async move {
+        axum::serve(listener, app)
+            .await
+            .expect("the fake server serves");
+    });
+    (format!("http://{addr}"), fake)
+}
+
+// ---- The setup and the run ------------------------------------------------
+
+/// The recorder's `build`: the setup's files and symlinks under `tmp`.
+fn build(tmp: &Path, setup: &Value) {
+    for (rel, content) in setup["files"].as_object().expect("files") {
+        let path = tmp.join(rel);
+        std::fs::create_dir_all(path.parent().expect("a parent")).expect("create the parent");
+        std::fs::write(&path, text(content, rel)).expect("write the file");
+    }
+    for (rel, target) in setup["symlinks"].as_object().expect("symlinks") {
+        let path = tmp.join(rel);
+        std::fs::create_dir_all(path.parent().expect("a parent")).expect("create the parent");
+        std::os::unix::fs::symlink(text(target, rel), &path).expect("make the symlink");
+    }
+}
+
+/// A fresh temporary directory, by its real path (as the recorder's
+/// `Path.resolve()`).
+fn temp_dir() -> (tempfile::TempDir, PathBuf) {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let real = dir.path().canonicalize().expect("the real path");
+    (dir, real)
+}
+
+/// The run's environment: the recorder's, and nothing from the real one.
+fn command(tmp: &Path, server: &str) -> Command {
+    let manifest_url = format!(
+        "{server}{}",
+        text(&index()["manifest_path"], "manifest_path")
+    );
+    let mut command = Command::new(env!("CARGO_BIN_EXE_mtplx-rs"));
+    command
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("HOME", tmp)
+        .env("MTPLX_APP_SETTINGS_PATH", tmp.join("settings.json"))
+        .env("MTPLX_MODEL_DIR", tmp.join("models"))
+        .env("HF_ENDPOINT", server)
+        .env("MTPLX_MODELS_MANIFEST_URL", manifest_url)
+        .env("NO_PROXY", "127.0.0.1,localhost")
+        .env("no_proxy", "127.0.0.1,localhost")
+        .env("COLUMNS", "100")
+        .current_dir(tmp);
+    command
+}
+
+struct Run {
+    code: i32,
+    stdout: String,
+    stderr: String,
+}
+
+impl Run {
+    fn events(&self) -> Vec<Value> {
+        self.stdout
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("every stdout line is JSON"))
+            .collect()
+    }
+}
+
+/// Run `mtplx-rs <argv>` (`$TMP` replaced by `tmp`) against `server`.
+async fn run(tmp: &Path, server: &str, argv: &[&str]) -> Run {
+    let tmp_text = tmp.to_string_lossy().into_owned();
+    let argv: Vec<String> = argv
+        .iter()
+        .map(|arg| arg.replace("$TMP", &tmp_text))
+        .collect();
+    let mut command = command(tmp, server);
+    tokio::task::spawn_blocking(move || {
+        let output = command.args(&argv).output().expect("run mtplx-rs");
+        Run {
+            code: output.status.code().expect("exited normally"),
+            stdout: String::from_utf8(output.stdout).expect("UTF-8 stdout"),
+            stderr: String::from_utf8(output.stderr).expect("UTF-8 stderr"),
+        }
+    })
+    .await
+    .expect("the run finishes")
+}
+
+/// The recorder's `snapshot`: every file (its text, `pulled_at` as
+/// `$TIME`) and symlink under `models` and `extra`, by its path in `tmp`.
+fn snapshot(tmp: &Path) -> BTreeMap<String, String> {
+    fn walk(tmp: &Path, dir: &Path, out: &mut BTreeMap<String, String>) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries {
+            let path = entry.expect("a directory entry").path();
+            let rel = path
+                .strip_prefix(tmp)
+                .expect("inside tmp")
+                .to_string_lossy()
+                .into_owned();
+            let kind = std::fs::symlink_metadata(&path).expect("metadata");
+            if kind.file_type().is_symlink() {
+                let target = std::fs::read_link(&path).expect("a link target");
+                out.insert(rel, format!("-> {}", target.display()));
+            } else if kind.is_dir() {
+                walk(tmp, &path, out);
+            } else {
+                let bytes = std::fs::read(&path).expect("read a file");
+                out.insert(rel, scrub_pulled_at(&String::from_utf8_lossy(&bytes)));
+            }
+        }
+    }
+    let mut out = BTreeMap::new();
+    for top in ["models", "extra"] {
+        walk(tmp, &tmp.join(top), &mut out);
+    }
+    out
+}
+
+fn scrub_pulled_at(text: &str) -> String {
+    match text.find("\"pulled_at\": \"") {
+        Some(start) => {
+            let value = start + "\"pulled_at\": \"".len();
+            let end = text[value..]
+                .find('"')
+                .map_or(text.len(), |end| value + end);
+            format!("{}$TIME{}", &text[..value], &text[end..])
+        }
+        None => text.to_owned(),
+    }
+}
+
+/// A hidden `.<name>.lock` file.
+fn is_lock(rel: &str) -> bool {
+    let name = Path::new(rel);
+    name.file_name()
+        .is_some_and(|name| name.to_string_lossy().starts_with('.'))
+        && name
+            .extension()
+            .is_some_and(|extension| extension == "lock")
+}
+
+// ---- The comparison -------------------------------------------------------
+
+/// Where the port differs from Python on purpose, per case.
+struct Deviations {
+    /// A `--json` update: Python fetches through `snapshot_download`, the
+    /// port through the staged delta.
+    snapshot_download: bool,
+}
+
+impl Deviations {
+    fn of(argv: &[&str]) -> Self {
+        Self {
+            snapshot_download: argv.contains(&"--update") && argv.contains(&"--json"),
+        }
+    }
+}
+
+/// One `--progress-json` line as compared: the timing fields as `$TIME`,
+/// a failure's `elapsed_since_last_bytes_s` (Python's seconds, the port's
+/// `null`) as `null`, and no `disk_bytes` on `start`/`resume` (the staging
+/// folder's transfer marker is the port's own).
+fn comparable_event(mut event: Value) -> Value {
+    let Some(map) = event.as_object_mut() else {
+        return event;
+    };
+    for key in TIMING_KEYS {
+        if map.contains_key(key) {
+            map.insert(key.to_owned(), json!("$TIME"));
+        }
+    }
+    if map.contains_key("elapsed_since_last_bytes_s") {
+        map.insert("elapsed_since_last_bytes_s".to_owned(), Value::Null);
+    }
+    if matches!(
+        map.get("event").and_then(Value::as_str),
+        Some("start" | "resume")
+    ) {
+        map.remove("disk_bytes");
+    }
+    event
+}
+
+/// Stdout as compared: events through [`comparable_event`] (Python's
+/// `start` before the Hub answered, `total_bytes` `null`, dropped: the
+/// port's pull announces nothing it has not listed), Python's progress bar
+/// line (`$PROGRESS`) dropped, a pretty document's elapsed seconds `null`.
+fn comparable_stdout(stdout: &str) -> Vec<String> {
+    let mut lines = Vec::new();
+    for line in stdout.lines() {
+        if line == "$PROGRESS" {
+            continue;
+        }
+        if line.starts_with('{')
+            && line.ends_with('}')
+            && let Ok(event) = serde_json::from_str::<Value>(line)
+        {
+            if event["event"] != "start" || !event["total_bytes"].is_null() {
+                lines.push(comparable_event(event).to_string());
+            }
+            continue;
+        }
+        match line.split_once("\"elapsed_since_last_bytes_s\": ") {
+            Some((head, _)) if !line.ends_with("null,") && !line.ends_with("null") => {
+                lines.push(format!("{head}\"elapsed_since_last_bytes_s\": null,"));
+            }
+            _ => lines.push(line.to_owned()),
+        }
+    }
+    lines
+}
+
+/// Python's `snapshot_download` progress (`Fetching N files: $TQDM`) is
+/// not the port's.
+fn comparable_stderr(stderr: &str) -> String {
+    if !stderr.contains("$TQDM") {
+        return stderr.to_owned();
+    }
+    let mut kept = String::new();
+    for line in stderr.lines() {
+        if !line.is_empty() && !line.contains("$TQDM") {
+            kept.push_str(line);
+            kept.push('\n');
+        }
+    }
+    kept
+}
+
+/// The `--json` update failure the port reports: the `failed` event of
+/// Python's structured path (the `_progress` twin of the case), when the
+/// recorder has one. A refusal before any transfer has none: Python's
+/// `--json` row is the port's.
+fn structured_failure(name: &str) -> Option<Value> {
+    let twin_name = name.replace("_json", "_progress");
+    if !Path::new(FIXTURES)
+        .join(format!("{twin_name}.json"))
+        .is_file()
+    {
+        return None;
+    }
+    let twin = fixture(&twin_name);
+    let events = text(&twin["stdout"], "stdout");
+    let failed = events
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .find(|event| event["event"] == "failed")?;
+    Some(json!({
+        "repo_id": failed["model"],
+        "error": failed["detail"],
+        "phase": failed["phase"],
+        "file": failed["file"],
+        "elapsed_since_last_bytes_s": null,
+        "http_status": failed["http_status"],
+        "cancel_origin": failed["cancel_origin"],
+    }))
+}
+
+/// The differences of a `--json` update's document from Python's: the
+/// successes as Python's, a failure as Python's structured path words it.
+fn snapshot_download_document(name: &str, expected: &str, actual: &str) -> Vec<String> {
+    let expected: Value = serde_json::from_str(expected).expect("Python's document");
+    let actual: Value = serde_json::from_str(actual).expect("the port's document");
+    let mut want = expected.clone();
+    if let (Some(rows), Some(failure)) = (want["updated"].as_array_mut(), structured_failure(name))
+    {
+        for row in rows.iter_mut().filter(|row| row.get("error").is_some()) {
+            row.clone_from(&failure);
+        }
+    }
+    if want == actual {
+        Vec::new()
+    } else {
+        vec![format!(
+            "{name}: the --json document\n--- want\n{want:#}\n--- got\n{actual:#}"
+        )]
+    }
+}
+
+/// One recorded case, run; the differences from Python's answer.
+async fn check_case(index: &Value, case: &Value) -> Vec<String> {
+    let name = text(&case["name"], "name");
+    let setup = &index["setups"][text(&case["setup"], "setup")];
+    let expected = fixture(name);
+    let argv: Vec<&str> = case["argv"]
+        .as_array()
+        .expect("argv")
+        .iter()
+        .map(|arg| text(arg, "an argument"))
+        .collect();
+    let deviations = Deviations::of(&argv);
+    let (_dir, tmp) = temp_dir();
+    build(&tmp, setup);
+    let (server, fake) = serve(setup, &Faults::default()).await;
+    let done = run(&tmp, &server, &argv).await;
+    let tmp_text = tmp.to_string_lossy().into_owned();
+    let scrub = |out: &str| out.replace(&tmp_text, "$TMP").replace(&server, "$SERVER");
+    let differ = |what: &str, want: String, got: String| {
+        (want != got).then(|| format!("{name}: {what}\n--- Python\n{want}\n--- Rust\n{got}"))
+    };
+    let mut differences: Vec<String> = Vec::new();
+    differences.extend(differ(
+        "exit code",
+        expected["exit_code"].to_string(),
+        done.code.to_string(),
+    ));
+    let (want_out, got_out) = (text(&expected["stdout"], "stdout"), scrub(&done.stdout));
+    if deviations.snapshot_download && want_out.contains("\"error\"") {
+        differences.extend(snapshot_download_document(name, want_out, &got_out));
+    } else {
+        differences.extend(differ(
+            "stdout",
+            comparable_stdout(want_out).join("\n"),
+            comparable_stdout(&got_out).join("\n"),
+        ));
+    }
+    differences.extend(differ(
+        "stderr",
+        comparable_stderr(text(&expected["stderr"], "stderr")),
+        scrub(&done.stderr),
+    ));
+    differences.extend(compare_requests(name, &expected, &fake, &deviations));
+    differences.extend(compare_tree(name, &expected, &tmp, &scrub));
+    differences
+}
+
+/// The manifest fetches, and the files fetched: Python's exactly, or for a
+/// `--json` update only files Python fetched too.
+fn compare_requests(
+    name: &str,
+    expected: &Value,
+    fake: &Fake,
+    deviations: &Deviations,
+) -> Vec<String> {
+    let recorded = expected["requests"].as_array().expect("requests");
+    let manifest = recorded
+        .iter()
+        .filter(|request| request["path"] == fake.manifest_path.as_str())
+        .count();
+    // `snapshot_download` asks (`HEAD`) for every file before it fetches;
+    // a file it was refused, it never fetches.
+    let mut want: Vec<String> = recorded
+        .iter()
+        .filter(|request| deviations.snapshot_download || request["method"] == "GET")
+        .map(|request| text(&request["path"], "path").to_owned())
+        .filter(|path| path.contains("/resolve/"))
+        .collect();
+    want.sort();
+    let got = fake.fetched();
+    let mut differences = Vec::new();
+    if fake.manifest_requests() != manifest {
+        differences.push(format!(
+            "{name}: {} manifest requests, Python made {manifest}",
+            fake.manifest_requests()
+        ));
+    }
+    let fetched_ok = if deviations.snapshot_download {
+        got.iter().all(|path| want.contains(path))
+    } else {
+        got == want
+    };
+    if !fetched_ok {
+        differences.push(format!(
+            "{name}: files fetched\n--- Python\n{}\n--- Rust\n{}",
+            want.join("\n"),
+            got.join("\n")
+        ));
+    }
+    differences
+}
+
+/// The files left behind, lock files included: Python's, without its
+/// `snapshot_download` cache.
+fn compare_tree(
+    name: &str,
+    expected: &Value,
+    tmp: &Path,
+    scrub: &impl Fn(&str) -> String,
+) -> Vec<String> {
+    let want: BTreeMap<String, String> = expected["tree"]
+        .as_object()
+        .expect("tree")
+        .iter()
+        .filter(|(_, content)| *content != "$HF_CACHE")
+        .map(|(rel, content)| (rel.clone(), text(content, rel).to_owned()))
+        .collect();
+    let got: BTreeMap<String, String> = snapshot(tmp)
+        .into_iter()
+        .map(|(rel, content)| (rel, scrub(&content)))
+        .collect();
+    if want == got {
+        Vec::new()
+    } else {
+        vec![format!(
+            "{name}: tree\n--- Python\n{want:#?}\n--- Rust\n{got:#?}"
+        )]
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn update_and_install_drafter_match_python() {
+    let index = index();
+    assert_eq!(index["python_package"], "mtplx (this checkout)");
+    let cases = index["cases"].as_array().expect("cases");
+    assert!(cases.len() >= 48, "the recorder's cases are all there");
+    let mut differences = Vec::new();
+    for case in cases {
+        differences.extend(check_case(&index, case).await);
+    }
+    assert!(differences.is_empty(), "{}", differences.join("\n\n"));
+}
+
+// ---- The Swift reader -----------------------------------------------------
+
+/// How the Swift reader takes a key's value (`int64` and `double` in
+/// `ModelDownloader.swift:620-645` take numbers and numeric strings).
+#[derive(Clone, Copy)]
+enum Swift {
+    Text,
+    Number,
+}
+
+/// Every key `ModelDownloader.swift:495-610` reads from an event of this
+/// kind (as `tests/cli_pull.rs`).
+fn swift_reads(kind: &str) -> Vec<(&'static str, Swift)> {
+    let mut reads = vec![
+        ("path", Swift::Text),
+        ("downloaded_bytes", Swift::Number),
+        ("size_bytes", Swift::Number),
+        ("bytes_on_disk", Swift::Number),
+        ("bytes", Swift::Number),
+        ("total_bytes", Swift::Number),
+    ];
+    match kind {
+        "progress" => {
+            reads.push(("rate_bps", Swift::Number));
+            reads.push(("stalled_s", Swift::Number));
+        }
+        "result" => reads.push(("ok", Swift::Number)),
+        "failed" => {
+            reads.push(("message", Swift::Text));
+            reads.push(("detail", Swift::Text));
+            reads.push(("error", Swift::Text));
+        }
+        _ => {}
+    }
+    reads
+}
+
+/// Assert the port's `event` has exactly the keys of Python's, and that
+/// each key the Swift reader takes has the type it takes.
+fn check_swift(event: &Value, python: &Value) {
+    let keys = |value: &Value| -> BTreeSet<String> {
+        value
+            .as_object()
+            .expect("an event is an object")
+            .keys()
+            .cloned()
+            .collect()
+    };
+    assert_eq!(keys(event), keys(python), "the keys of {event}");
+    let kind = event["event"].as_str().expect("an event names its kind");
+    for (key, how) in swift_reads(kind) {
+        let Some(value) = event.get(key) else {
+            continue;
+        };
+        match how {
+            Swift::Text => assert!(
+                value.as_str().is_some_and(|text| !text.is_empty()),
+                "{kind}.{key} must be a non-empty string: {event}"
+            ),
+            Swift::Number => assert!(
+                value.is_number() || value.is_null(),
+                "{kind}.{key} must be a number (or null, which Swift skips): {event}"
+            ),
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn progress_json_keys_are_pythons_and_the_swift_reader_takes_them() {
+    let index = index();
+    for name in [
+        "update_stale_progress",
+        "update_current_progress",
+        "update_broken_progress",
+        "update_none_progress",
+        "drafter_install_progress",
+        "drafter_broken_progress",
+    ] {
+        let case = index["cases"]
+            .as_array()
+            .expect("cases")
+            .iter()
+            .find(|case| case["name"] == name)
+            .expect("a recorded case");
+        let argv: Vec<&str> = case["argv"]
+            .as_array()
+            .expect("argv")
+            .iter()
+            .map(|arg| text(arg, "an argument"))
+            .collect();
+        let setup = &index["setups"][text(&case["setup"], "setup")];
+        let (_dir, tmp) = temp_dir();
+        build(&tmp, setup);
+        let (server, _fake) = serve(setup, &Faults::default()).await;
+        let done = run(&tmp, &server, &argv).await;
+        let python: Vec<Value> = text(&fixture(name)["stdout"], "stdout")
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("Python's line is JSON"))
+            .collect();
+        let events = done.events();
+        assert_eq!(events.len(), python.len(), "{name}: {}", done.stdout);
+        for (event, python) in events.iter().zip(&python) {
+            check_swift(event, python);
+        }
+    }
+}
+
+// ---- The pack's safety ----------------------------------------------------
+
+/// The setup's files of the pack `folder` (under `models/`), as bytes.
+fn setup_pack(setup: &Value, folder: &str) -> BTreeMap<String, Vec<u8>> {
+    let prefix = format!("models/{folder}/");
+    setup["files"]
+        .as_object()
+        .expect("files")
+        .iter()
+        .filter_map(|(rel, content)| {
+            let rel = rel.strip_prefix(&prefix)?;
+            Some((rel.to_owned(), text(content, rel).as_bytes().to_vec()))
+        })
+        .collect()
+}
+
+/// The pack's files on disk, as bytes (it holds no symlinks or folders in
+/// these setups).
+fn disk_pack(pack: &Path) -> BTreeMap<String, Vec<u8>> {
+    let mut files = BTreeMap::new();
+    for entry in std::fs::read_dir(pack).expect("the pack") {
+        let path = entry.expect("an entry").path();
+        let name = path
+            .file_name()
+            .expect("a name")
+            .to_string_lossy()
+            .into_owned();
+        assert!(path.is_file(), "{name} is a plain file");
+        files.insert(name, std::fs::read(&path).expect("read"));
+    }
+    files
+}
+
+/// The hidden entries of `dir`, sorted.
+fn hidden(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .expect("a folder")
+        .map(|entry| {
+            entry
+                .expect("an entry")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .filter(|name| name.starts_with('.'))
+        .collect();
+    names.sort();
+    names
+}
+
+/// The entries of `models/` beside the packs other than lock files: the
+/// staging and backup folders.
+fn beside(tmp: &Path) -> Vec<String> {
+    hidden(&tmp.join("models"))
+        .into_iter()
+        .filter(|name| !is_lock(name))
+        .collect()
+}
+
+/// Assert the lock files in `tmp/<folder>` are ones Python's run of `case`
+/// left there too (both keep their lock files, at the same names).
+fn assert_locks_as_python(tmp: &Path, folder: &str, case: &str) {
+    let prefix = format!("{folder}/");
+    let python: BTreeSet<String> = fixture(case)["tree"]
+        .as_object()
+        .expect("tree")
+        .keys()
+        .filter_map(|rel| rel.strip_prefix(&prefix))
+        .filter(|name| !name.contains('/') && is_lock(name))
+        .map(str::to_owned)
+        .collect();
+    assert!(!python.is_empty(), "{case}: Python left lock files");
+    let locks: Vec<String> = hidden(&tmp.join(folder))
+        .into_iter()
+        .filter(|name| is_lock(name))
+        .collect();
+    assert!(
+        locks.iter().all(|lock| python.contains(lock)),
+        "{folder}: lock files {locks:?}, Python's {python:?}"
+    );
+}
+
+fn stale_setup() -> Value {
+    index()["setups"]["stale"].clone()
+}
+
+const STALE_ARGS: [&str; 4] = ["models", "--update", "Owner/Stale", "--progress-json"];
+
+#[tokio::test(flavor = "multi_thread")]
+async fn updating_a_current_pack_fetches_nothing_and_changes_nothing() {
+    let setup = index()["setups"]["current"].clone();
+    let (_dir, tmp) = temp_dir();
+    build(&tmp, &setup);
+    let (server, fake) = serve(&setup, &Faults::default()).await;
+    let done = run(
+        &tmp,
+        &server,
+        &["models", "--update", "Owner/Current", "--json"],
+    )
+    .await;
+    assert_eq!(done.code, 0, "{}{}", done.stdout, done.stderr);
+    assert!(fake.fetched().is_empty(), "{:?}", fake.fetched());
+    let mut before = setup_pack(&setup, "Owner--Current");
+    let after = disk_pack(&tmp.join("models/Owner--Current"));
+    // The marker is rewritten (its `pulled_at`); every other byte stays.
+    before.remove(".mtplx-source.json");
+    let after: BTreeMap<_, _> = after
+        .into_iter()
+        .filter(|(name, _)| name != ".mtplx-source.json")
+        .collect();
+    assert_eq!(after, before);
+    assert!(beside(&tmp).is_empty(), "{:?}", beside(&tmp));
+    assert_locks_as_python(&tmp, "models", "update_current_json");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn updating_a_stale_pack_fetches_only_the_changed_files() {
+    let setup = stale_setup();
+    let (_dir, tmp) = temp_dir();
+    build(&tmp, &setup);
+    let (server, fake) = serve(&setup, &Faults::default()).await;
+    let done = run(&tmp, &server, &STALE_ARGS).await;
+    assert_eq!(done.code, 0, "{}{}", done.stdout, done.stderr);
+    let head = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    let changed = [
+        "generation_config.json",
+        "model.safetensors",
+        "mtp.safetensors",
+        "tokenizer.json",
+    ];
+    let want: Vec<String> = changed
+        .iter()
+        .map(|file| format!("/Owner/Stale/resolve/{head}/{file}"))
+        .collect();
+    assert_eq!(fake.fetched(), want);
+    let contents = setup["hub"]["Owner/Stale"]["contents"][head]
+        .as_object()
+        .expect("the new revision");
+    let pack = disk_pack(&tmp.join("models/Owner--Stale"));
+    for (file, content) in contents {
+        assert_eq!(pack[file], text(content, file).as_bytes(), "{file}");
+    }
+    assert!(
+        !pack.contains_key("notes.md"),
+        "a file the revision dropped goes"
+    );
+    let last = done.events().pop().expect("a result");
+    assert_eq!(last["event"], "result");
+    assert_eq!(last["delta_bytes"], 58);
+    assert_eq!(last["downloaded_bytes"], 58);
+    assert!(beside(&tmp).is_empty(), "{:?}", beside(&tmp));
+    assert_locks_as_python(&tmp, "models", "update_stale_progress");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_the_hub_refuses_mid_update_leaves_the_pack_byte_identical() {
+    let setup = index()["setups"]["stale_broken"].clone();
+    let (_dir, tmp) = temp_dir();
+    build(&tmp, &setup);
+    let (server, fake) = serve(&setup, &Faults::default()).await;
+    let done = run(&tmp, &server, &STALE_ARGS).await;
+    assert_eq!(done.code, 1, "{}{}", done.stdout, done.stderr);
+    let failed = done.events().pop().expect("a failure");
+    assert_eq!(failed["event"], "failed");
+    assert_eq!(failed["file"], "tokenizer.json");
+    assert_eq!(failed["http_status"], 404);
+    assert_eq!(
+        fake.fetched().len(),
+        4,
+        "three files landed in staging before the fourth failed"
+    );
+    assert_eq!(
+        disk_pack(&tmp.join("models/Owner--Stale")),
+        setup_pack(&setup, "Owner--Stale")
+    );
+    assert!(
+        beside(&tmp).is_empty(),
+        "no staging or backup: {:?}",
+        beside(&tmp)
+    );
+    assert_locks_as_python(&tmp, "models", "update_broken_progress");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_body_that_breaks_mid_update_leaves_the_pack_and_a_resumable_stage() {
+    let setup = stale_setup();
+    let (_dir, tmp) = temp_dir();
+    build(&tmp, &setup);
+    let faults = Faults {
+        torn: &["Owner/Stale/tokenizer.json"],
+        slow: &[],
+    };
+    let (server, _fake) = serve(&setup, &faults).await;
+    let done = run(&tmp, &server, &STALE_ARGS).await;
+    assert_eq!(done.code, 1, "{}{}", done.stdout, done.stderr);
+    let failed = done.events().pop().expect("a failure");
+    assert_eq!(failed["event"], "failed");
+    assert_eq!(failed["file"], "tokenizer.json");
+    assert_eq!(
+        disk_pack(&tmp.join("models/Owner--Stale")),
+        setup_pack(&setup, "Owner--Stale")
+    );
+    // As Python keeps a staging folder with a partial download: the next
+    // update resumes it. No backup stays; the lock files are Python's.
+    assert_eq!(
+        beside(&tmp),
+        [".Owner--Stale.update-staging"],
+        "{}",
+        done.stdout
+    );
+    assert_locks_as_python(&tmp, "models", "update_broken_progress");
+    let partial = tmp.join("models/.Owner--Stale.update-staging/tokenizer.json.part");
+    assert!(std::fs::metadata(&partial).is_ok_and(|meta| meta.len() > 0));
+
+    let (server, fake) = serve(&setup, &Faults::default()).await;
+    let done = run(&tmp, &server, &STALE_ARGS).await;
+    assert_eq!(done.code, 0, "{}{}", done.stdout, done.stderr);
+    let ranges = fake.ranges();
+    assert_eq!(
+        ranges.len(),
+        1,
+        "only the partial file is fetched: {ranges:?}"
+    );
+    assert!(ranges[0].0.ends_with("/tokenizer.json"));
+    assert!(
+        ranges[0]
+            .1
+            .as_deref()
+            .is_some_and(|range| range.starts_with("bytes="))
+    );
+    assert!(beside(&tmp).is_empty(), "{:?}", beside(&tmp));
+    assert_locks_as_python(&tmp, "models", "update_stale_progress");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sigint_mid_update_ends_cancelled_with_the_pack_byte_identical() {
+    use std::io::{BufRead, BufReader};
+    use std::process::Stdio;
+
+    let setup = stale_setup();
+    let (_dir, tmp) = temp_dir();
+    build(&tmp, &setup);
+    let faults = Faults {
+        torn: &[],
+        slow: &["Owner/Stale/tokenizer.json"],
+    };
+    let (server, _fake) = serve(&setup, &faults).await;
+    let mut command = command(&tmp, &server);
+    let (code, lines) = tokio::task::spawn_blocking(move || {
+        let mut child = command
+            .args(STALE_ARGS)
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("spawn mtplx-rs");
+        let mut reader = BufReader::new(child.stdout.take().expect("piped stdout"));
+        let mut lines = Vec::new();
+        loop {
+            let mut line = String::new();
+            assert!(
+                reader.read_line(&mut line).expect("read a line") > 0,
+                "{lines:?}"
+            );
+            let third = line.contains("\"file\": \"mtp.safetensors\"");
+            lines.push(line);
+            if third {
+                break;
+            }
+        }
+        let pid = i32::try_from(child.id()).expect("a pid");
+        // SAFETY: `kill` takes a pid and a signal number and touches no memory.
+        assert_eq!(unsafe { libc::kill(pid, libc::SIGINT) }, 0);
+        for line in reader.lines() {
+            lines.push(line.expect("read a line"));
+        }
+        (child.wait().expect("the child exits").code(), lines)
+    })
+    .await
+    .expect("the run finishes");
+    assert_eq!(code, Some(130));
+    let last: Value = serde_json::from_str(lines.last().expect("a last line")).expect("JSON");
+    let want: Map<String, Value> = serde_json::from_value(json!({
+        "event": "cancelled",
+        "model": "Owner/Stale",
+        "phase": "download",
+        "file": null,
+        "elapsed_since_last_bytes_s": null,
+        "http_status": null,
+        "cancel_origin": "signal_or_interrupt",
+    }))
+    .expect("an object");
+    assert_eq!(last, Value::Object(want));
+    assert_eq!(
+        disk_pack(&tmp.join("models/Owner--Stale")),
+        setup_pack(&setup, "Owner--Stale")
+    );
+    assert!(beside(&tmp).is_empty(), "{:?}", beside(&tmp));
+    assert_locks_as_python(&tmp, "models", "update_stale_progress");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn installed_path_updates_that_folder() {
+    let setup = stale_setup();
+    let (_dir, tmp) = temp_dir();
+    build(&tmp, &setup);
+    let (server, fake) = serve(&setup, &Faults::default()).await;
+    let argv = [
+        "models",
+        "--update",
+        "Owner/Stale",
+        "--installed-path",
+        "$TMP/models/Owner--Stale",
+        "--json",
+    ];
+    let done = run(&tmp, &server, &argv).await;
+    assert_eq!(done.code, 0, "{}{}", done.stdout, done.stderr);
+    let document: Value = serde_json::from_str(&done.stdout).expect("a document");
+    let pack = tmp.join("models/Owner--Stale");
+    assert_eq!(
+        document["updated"][0]["path"],
+        pack.to_string_lossy().as_ref()
+    );
+    assert_eq!(fake.fetched().len(), 4, "the delta only");
+    assert!(disk_pack(&pack).contains_key("generation_config.json"));
+}
+
+const DRAFTER_PACK: &str = "models/Owner--Qwen4-35B-A3B-Test";
+
+#[tokio::test(flavor = "multi_thread")]
+async fn install_drafter_fetches_only_the_drafter_and_keeps_the_trunk() {
+    let setup = index()["setups"]["drafter"].clone();
+    let (_dir, tmp) = temp_dir();
+    build(&tmp, &setup);
+    let (server, fake) = serve(&setup, &Faults::default()).await;
+    let argv = [
+        "models",
+        "--install-drafter",
+        "Owner/Qwen4-35B-A3B-Test",
+        "--json",
+    ];
+    let done = run(&tmp, &server, &argv).await;
+    assert_eq!(done.code, 0, "{}{}", done.stdout, done.stderr);
+    let fetched = fake.fetched();
+    assert!(!fetched.is_empty());
+    assert!(
+        fetched
+            .iter()
+            .all(|path| path.starts_with("/RadixArk/Qwen4-35B-A3B-Dflash2/resolve/")),
+        "only the drafter's files: {fetched:?}"
+    );
+    let trunk = setup_pack(&setup, "Owner--Qwen4-35B-A3B-Test");
+    let pack = tmp.join(DRAFTER_PACK);
+    for (name, bytes) in &trunk {
+        assert_eq!(
+            &std::fs::read(pack.join(name)).expect("read"),
+            bytes,
+            "{name}"
+        );
+    }
+    assert!(pack.join("block_drafter/config.json").is_file());
+    assert!(pack.join("block_drafter/model.safetensors").is_file());
+    let left: Vec<String> = hidden(&pack)
+        .into_iter()
+        .filter(|name| name.starts_with(".block_drafter") && !is_lock(name))
+        .collect();
+    assert!(left.is_empty(), "no staging or backup: {left:?}");
+    assert_locks_as_python(&tmp, DRAFTER_PACK, "drafter_install_json");
+    assert_locks_as_python(&tmp, "models", "drafter_install_json");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn install_drafter_dry_run_fetches_nothing() {
+    let setup = index()["setups"]["drafter"].clone();
+    let (_dir, tmp) = temp_dir();
+    build(&tmp, &setup);
+    let (server, fake) = serve(&setup, &Faults::default()).await;
+    let argv = [
+        "models",
+        "--install-drafter",
+        "Owner/Qwen4-35B-A3B-Test",
+        "--dry-run",
+        "--json",
+    ];
+    let done = run(&tmp, &server, &argv).await;
+    assert_eq!(done.code, 0, "{}{}", done.stdout, done.stderr);
+    assert!(
+        fake.requests.lock().expect("the log").is_empty(),
+        "not even the manifest"
+    );
+    let plan: Value = serde_json::from_str(&done.stdout).expect("a plan");
+    assert_eq!(plan["dry_run"], true);
+    assert_eq!(plan["trunk_redownload"], false);
+    assert!(!tmp.join(DRAFTER_PACK).join("block_drafter").exists());
+}

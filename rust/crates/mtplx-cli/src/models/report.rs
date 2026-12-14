@@ -3,6 +3,7 @@
 
 use std::path::Path;
 
+use mtplx_models::pull::events::{directory_size, stale_transients};
 use serde_json::{Value, json};
 
 /// `hf_loader.REQUIRED_MTPLX_MODEL_FILES`.
@@ -31,44 +32,6 @@ pub fn read_json_object(path: &Path) -> Option<serde_json::Map<String, Value>> {
         Value::Object(map) => Some(map),
         _ => None,
     }
-}
-
-/// The bytes of every regular file under `path` (`directory_size_bytes`).
-pub fn directory_size(path: &Path) -> u64 {
-    let Ok(entries) = std::fs::read_dir(path) else {
-        return 0;
-    };
-    entries
-        .flatten()
-        .map(|entry| match entry.file_type() {
-            Ok(kind) if kind.is_dir() => directory_size(&entry.path()),
-            Ok(_) => entry.metadata().map_or(0, |metadata| metadata.len()),
-            Err(_) => 0,
-        })
-        .fold(0, u64::saturating_add)
-}
-
-/// The leftovers of earlier transfers under `path` as (bytes, files): the
-/// `.part` files Rust's pull resumes from (`stale_transient_bytes`).
-pub fn stale_transients(path: &Path) -> (u64, u64) {
-    let Ok(entries) = std::fs::read_dir(path) else {
-        return (0, 0);
-    };
-    let mut total = (0u64, 0u64);
-    for entry in entries.flatten() {
-        let Ok(kind) = entry.file_type() else {
-            continue;
-        };
-        let (bytes, files) = if kind.is_dir() {
-            stale_transients(&entry.path())
-        } else if entry.file_name().to_string_lossy().ends_with(".part") {
-            (entry.metadata().map_or(0, |metadata| metadata.len()), 1)
-        } else {
-            (0, 0)
-        };
-        total = (total.0.saturating_add(bytes), total.1.saturating_add(files));
-    }
-    total
 }
 
 /// `_configured_mtp_file`: the sidecar `config.json` or the contract names.
