@@ -23,6 +23,7 @@ mod qsa_dump;
 pub mod qsa_lanes;
 pub mod qsa_sparse;
 pub mod recurrence;
+pub mod rot8;
 pub mod weights;
 
 pub use block::{BlockSpec, DraftRing};

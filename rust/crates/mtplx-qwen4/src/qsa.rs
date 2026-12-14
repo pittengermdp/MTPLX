@@ -25,7 +25,7 @@ use crate::attention::{Rope, apply_partial_rope};
 use crate::qsa_lanes::{self, Blocks};
 use crate::weights::Weights;
 use crate::{Error, Result};
-use crate::{qsa_dump, qsa_sparse};
+use crate::{qsa_dump, qsa_sparse, rot8};
 
 /// Rows the indexer's buffers grow by: `QSACache.step`.
 const QSA_STEP: i32 = 256;
@@ -47,6 +47,9 @@ pub struct QsaCache {
     /// capacity_blocks]`, the operand the block scores read, kept in the
     /// layout Python keeps it in (MLX picks its GEMM by operand layout).
     pooled_f32_t: Option<Array>,
+    /// S-Mode's rotated INT8 mirror of the pooled blocks ([`rot8`]): empty
+    /// unless the lane scores this cache.
+    rot8: rot8::Mirror,
 }
 
 impl QsaCache {
@@ -59,6 +62,7 @@ impl QsaCache {
         ]
         .into_iter()
         .flatten()
+        .chain(self.rot8.arrays())
     }
 
     /// The raw-key buffer, the pooled-block buffer and the count of valid
@@ -71,8 +75,8 @@ impl QsaCache {
         )
     }
 
-    /// A cache over these buffers (a snapshot's), without the float32
-    /// mirror, which the next pooled write or block score rebuilds.
+    /// A cache over these buffers (a snapshot's), without the float32 or
+    /// rot8 mirror, which the next pooled write or block score rebuilds.
     pub(crate) const fn from_buffers(
         raw_keys: Option<Array>,
         pooled: Option<Array>,
@@ -83,6 +87,7 @@ impl QsaCache {
             pooled,
             pooled_len,
             pooled_f32_t: None,
+            rot8: rot8::Mirror::new(),
         }
     }
 
@@ -173,6 +178,7 @@ impl QsaCache {
             pooled,
             pooled_len,
             pooled_f32_t,
+            rot8: rot8::Mirror::new(),
         })
     }
 
@@ -189,6 +195,8 @@ impl QsaCache {
     /// `write_pooled(blocks, nb_start, nb_total)` with Python's float32
     /// mirror (the pooled-direct scorer off, as on the stock arm).
     fn write_pooled(&mut self, blocks: &Array, nb_start: i32, nb_total: i32) -> Result<()> {
+        // `_invalidate_rot8_adapters(from_block=nb_start)`.
+        self.rot8.truncate(nb_start);
         let buffer = grown(self.pooled.take(), nb_total, blocks)?;
         let pooled =
             buffer.try_index_update((.., nb_start..nb_total, ..), blocks, UpdateMode::Replace)?;
@@ -350,6 +358,8 @@ pub struct QsaIndexer {
     /// Whether it has the geometry of the Steel kernel's specializations
     /// ([`qsa_sparse::attention_fits`]).
     direct_attention: bool,
+    /// S-Mode's rotated INT8 scorer for masks ([`rot8`]), when it is on.
+    rot8: Option<rot8::Settings>,
 }
 
 impl QsaIndexer {
@@ -394,6 +404,7 @@ impl QsaIndexer {
                 text.num_key_value_heads,
                 text.head_dim,
             ),
+            rot8: rot8::settings(),
         })
     }
 
@@ -505,7 +516,7 @@ impl QsaIndexer {
             if let Some((blocks, _)) = &chosen {
                 qsa_dump::write(blocks, start, rows, total)?;
             } else {
-                let top = self.eager_top(q, start, cache, total)?;
+                let top = self.eager_top(q, start, cache, total, None)?;
                 qsa_dump::write(&blocks_of(&top.top, &top.valid)?, start, rows, total)?;
             }
         }
@@ -605,7 +616,10 @@ impl QsaIndexer {
     fn mask(&self, q: &Array, start: i32, cache: &mut QsaCache, total: i32) -> Result<Array> {
         let rows = q.shape()[1];
         let nb_total = total / self.ratio;
-        let top = self.eager_top(q, start, cache, total)?;
+        let lane = self
+            .rot8
+            .filter(|settings| settings.serves(nb_total, self.head_dim));
+        let top = self.eager_top(q, start, cache, total, lane)?;
         let selected = zeros_dtype(&[rows, nb_total], Dtype::Bool)?.put_along_axis(
             &top.top.as_dtype(Dtype::Int64)?,
             Array::from_bool(true),
@@ -634,7 +648,7 @@ impl QsaIndexer {
         cache: &mut QsaCache,
         total: i32,
     ) -> Result<Blocks> {
-        let top = self.eager_top(q, start, cache, total)?;
+        let top = self.eager_top(q, start, cache, total, None)?;
         let blocks = blocks_of(&top.top, &top.valid)?;
         qsa_lanes::note_eager_selection();
         Ok(blocks)
@@ -645,36 +659,45 @@ impl QsaIndexer {
     /// `total` keys: each row's `block_topk` best complete blocks by
     /// relu-summed score (unordered, padding past a row's visible blocks),
     /// which blocks each row sees, and the rows' positions and visible block
-    /// counts `[S, 1]`.
+    /// counts `[S, 1]`. With `rot8`, the scores come from S-Mode's rotated
+    /// INT8 mirror (Python's v3 selector under S-Mode) where its kernels
+    /// serve; the top-k over them is the same.
     fn eager_top(
         &self,
         q: &Array,
         start: i32,
         cache: &mut QsaCache,
         total: i32,
+        rot8: Option<rot8::Settings>,
     ) -> Result<EagerTop> {
         let rows = q.shape()[1];
         let nb_total = total / self.ratio;
         let k_eff = self.block_topk.min(nb_total);
-        let pooled_t = cache.pooled_f32_view(nb_total)?;
-        let scores = matmul(&q.as_dtype(Dtype::Float32)?, &pooled_t)?;
-        let divisor = Array::from_f32(narrow(f64::from(self.head_dim).sqrt()));
-        let scores = sum_axis(&maximum(&scores, Array::from_f32(0.0))?, 2, false)?
-            .divide(&divisor)?
-            .index(0);
         let positions: Vec<i32> = (start..start + rows).collect();
         let visible: Vec<i32> = positions.iter().map(|&p| (p + 1) / self.ratio).collect();
         let qpos = Array::from_slice(&positions, &[rows, 1]);
         let nb_q = Array::from_slice(&visible, &[rows, 1]);
         let blk = arange::<_, i32>(0, nb_total, 1)?.expand_dims(0)?;
         let valid = lt(&blk, &nb_q)?;
-        let masked = select(&valid, &scores, Array::from_f32(f32::NEG_INFINITY))?;
-        // torch.topk's tie-break: a block whose every head-dot is negative
-        // scores exactly 0.0, and the lowest such block wins.
-        let masked = masked.subtract(
-            blk.as_dtype(Dtype::Float32)?
-                .multiply(Array::from_f32(1e-12))?,
-        )?;
+        let lane = rot8.and_then(|settings| self.rot8_scores(q, start, cache, nb_total, settings));
+        let masked = if let Some(scores) = lane {
+            // The kernel masks past each row's frontier and tie-breaks.
+            scores
+        } else {
+            let pooled_t = cache.pooled_f32_view(nb_total)?;
+            let scores = matmul(&q.as_dtype(Dtype::Float32)?, &pooled_t)?;
+            let divisor = Array::from_f32(narrow(f64::from(self.head_dim).sqrt()));
+            let scores = sum_axis(&maximum(&scores, Array::from_f32(0.0))?, 2, false)?
+                .divide(&divisor)?
+                .index(0);
+            let masked = select(&valid, &scores, Array::from_f32(f32::NEG_INFINITY))?;
+            // torch.topk's tie-break: a block whose every head-dot is
+            // negative scores exactly 0.0, and the lowest such block wins.
+            masked.subtract(
+                blk.as_dtype(Dtype::Float32)?
+                    .multiply(Array::from_f32(1e-12))?,
+            )?
+        };
         let top = argpartition_axis(&masked, nb_total - k_eff, -1)?.index((.., nb_total - k_eff..));
         Ok(EagerTop {
             top,
@@ -682,6 +705,33 @@ impl QsaIndexer {
             qpos,
             nb_q,
         })
+    }
+}
+
+impl QsaIndexer {
+    /// The rot8 lane's scores `[S, nb_total]` for prepared queries `q`, the
+    /// mirror first brought up to `nb_total` blocks; `None` (the eager
+    /// scorer serves) where the kernels decline, as Python falls back.
+    fn rot8_scores(
+        &self,
+        q: &Array,
+        start: i32,
+        cache: &mut QsaCache,
+        nb_total: i32,
+        settings: rot8::Settings,
+    ) -> Option<Array> {
+        let lane_scores = (|| -> Result<Array> {
+            let pooled = cache
+                .pooled
+                .as_ref()
+                .ok_or_else(|| Error::Config("no pooled QSA blocks to mirror".into()))?;
+            cache.rot8.sync(pooled, nb_total)?;
+            cache.rot8.score(q, start, self.ratio, settings)
+        })();
+        if lane_scores.is_err() {
+            rot8::note_decline();
+        }
+        lane_scores.ok()
     }
 }
 
@@ -713,6 +763,7 @@ impl QsaIndexer {
             eps: 1e-6,
             sparse_attention: false,
             direct_attention: false,
+            rot8: None,
         })
     }
 }
@@ -726,7 +777,7 @@ pub(crate) mod tests {
 
     use super::{QsaCache, QsaIndexer, Selection, Tier};
     use crate::attention::Rope;
-    use crate::{Error, Result};
+    use crate::{Error, Result, rot8};
 
     pub fn bf16_normal(shape: &[i32], seed: u64) -> Result<Array> {
         let key = random::key(seed)?;
@@ -1427,6 +1478,174 @@ pub(crate) mod tests {
                 "{history}+{rows}: buffer layout"
             );
         }
+        Ok(())
+    }
+
+    /// An indexer with S-Mode's rot8 lane on from `min_blocks` blocks.
+    fn rot8_indexer(block_topk: i32, min_blocks: i32) -> Result<QsaIndexer> {
+        let mut indexer = indexer(block_topk)?;
+        indexer.rot8 = Some(rot8::Settings {
+            int8_dot: true,
+            min_blocks,
+        });
+        Ok(indexer)
+    }
+
+    /// The blocks a mask row selects (complete blocks below the row's open
+    /// tail whose first key it sees), ascending.
+    fn chosen_blocks(mask: &[bool], visible: usize) -> Vec<usize> {
+        (0..visible).filter(|&b| mask[b * 4]).collect()
+    }
+
+    /// Each row's `k` best visible blocks by `scores` (`[rows, blocks]`),
+    /// ascending.
+    fn host_top(scores: &[f32], blocks: usize, row: usize, visible: usize, k: usize) -> Vec<usize> {
+        let row_scores = &scores[row * blocks..row * blocks + visible];
+        let mut order: Vec<usize> = (0..visible).collect();
+        order.sort_by(|&a, &b| row_scores[b].total_cmp(&row_scores[a]));
+        order.truncate(k);
+        order.sort_unstable();
+        order
+    }
+
+    /// With the rot8 lane on, a decode and a several-row forward past its
+    /// floor build their masks from the mirror's scores (each row's `k` best
+    /// visible blocks by the lane's own scores, its open tail, causal), the
+    /// mirror following the pooled blocks through a trim; below the floor,
+    /// and with the lane off, the masks are the oracle's.
+    #[test]
+    fn rot8_masks_take_the_mirrors_scores() -> Result<()> {
+        let (topk, history) = (5, 120);
+        let lane = rot8_indexer(topk, 8)?;
+        let oracle = indexer(topk)?;
+        let rope = rope()?;
+        let hidden = bf16_normal(&[1, history + 9, 256], 23)?;
+        let qk = qk_of(&lane, &hidden)?;
+        let mut cache = QsaCache::default();
+        let mut stock = QsaCache::default();
+        let before = rot8::counts().scorings;
+        lane.select(&qk.index((.., ..history)), &rope, &mut cache, 0, history)?;
+        oracle.select(&qk.index((.., ..history)), &rope, &mut stock, 0, history)?;
+        assert_eq!(cache.rot8.len(), history / 4);
+
+        for (start, rows) in [(history, 1), (history + 1, 8), (history + 3, 1)] {
+            // The last forward follows a trim of the eight-row one to three.
+            let chunk = qk.index((.., start..start + rows));
+            let mask = mask_of(lane.select(&chunk, &rope, &mut cache, start, rows)?)?;
+            let total = start + rows;
+            assert_eq!(cache.rot8.len(), total / 4, "mirror at {start}+{rows}");
+            let (q, _) = lane.queries_and_keys(&chunk, &rope, start, rows)?;
+            let scores = cache.rot8.score(
+                &q,
+                start,
+                4,
+                lane.rot8.ok_or_else(|| Error::Config("on".into()))?,
+            )?;
+            let host = host_f32(&scores)?;
+            let got = host_bools(&mask)?;
+            let total_u = usize::try_from(total).unwrap_or(0);
+            let blocks = total_u / 4;
+            for row in 0..usize::try_from(rows).unwrap_or(0) {
+                let position = usize::try_from(start).unwrap_or(0) + row;
+                let visible = (position + 1) / 4;
+                let row_mask = &got[row * total_u..(row + 1) * total_u];
+                let chosen = chosen_blocks(row_mask, visible);
+                assert_eq!(
+                    chosen,
+                    host_top(&host, blocks, row, visible, 5),
+                    "{start}+{rows}, row {row}"
+                );
+                for (key, &seen) in row_mask.iter().enumerate() {
+                    let expected =
+                        key <= position && (key >= visible * 4 || chosen.contains(&(key / 4)));
+                    assert_eq!(seen, expected, "{start}+{rows}, row {row}, key {key}");
+                }
+            }
+        }
+        // The mirror after the trim equals one built over the same blocks.
+        let pooled = cache
+            .pooled
+            .as_ref()
+            .ok_or_else(|| Error::Config("pooled".into()))?;
+        let mut fresh = rot8::Mirror::new();
+        fresh.sync(pooled, cache.pooled_len)?;
+        let ((codes, scales), (fresh_codes, fresh_scales)) = (cache.rot8.valid()?, fresh.valid()?);
+        assert!(codes.eq_exact(&fresh_codes)?);
+        assert!(scales.eq_exact(&fresh_scales)?);
+        assert!(rot8::counts().scorings >= before + 4);
+
+        // Below the floor the lane keeps the oracle's mask.
+        let high = rot8_indexer(topk, 1_000)?;
+        let mut capped = QsaCache::default();
+        high.select(&qk.index((.., ..history)), &rope, &mut capped, 0, history)?;
+        let chunk = qk.index((.., history..history + 1));
+        let ours = mask_of(high.select(&chunk, &rope, &mut capped, history, 1)?)?;
+        let theirs = mask_of(oracle.select(&chunk, &rope, &mut stock, history, 1)?)?;
+        assert!(ours.eq_exact(&theirs)?);
+        assert!(capped.rot8.is_empty());
+        Ok(())
+    }
+
+    /// A cache restored from a snapshot's buffers has no mirror; its next
+    /// mask rebuilds one over the pooled blocks and equals the mask of the
+    /// cache that kept its mirror.
+    #[test]
+    fn a_restored_cache_rebuilds_its_rot8_mirror() -> Result<()> {
+        let lane = rot8_indexer(5, 8)?;
+        let rope = rope()?;
+        let hidden = bf16_normal(&[1, 101, 256], 29)?;
+        let qk = qk_of(&lane, &hidden)?;
+        let mut kept = QsaCache::default();
+        lane.select(&qk.index((.., ..100)), &rope, &mut kept, 0, 100)?;
+        let (raw, pooled, len) = kept.buffers();
+        let mut restored = QsaCache::from_buffers(raw.cloned(), pooled.cloned(), len);
+        assert!(restored.rot8.is_empty());
+        let chunk = qk.index((.., 100..101));
+        let ours = mask_of(lane.select(&chunk, &rope, &mut restored, 100, 1)?)?;
+        let theirs = mask_of(lane.select(&chunk, &rope, &mut kept, 100, 1)?)?;
+        assert_eq!(restored.rot8.len(), 25);
+        assert!(ours.eq_exact(&theirs)?);
+        Ok(())
+    }
+
+    /// Under row-stable mode with the rot8 lane on, each row's mask is the
+    /// mask its one-token step gets.
+    #[test]
+    fn rot8_row_stable_rows_equal_stepped_decodes() -> Result<()> {
+        let lane = rot8_indexer(5, 8)?;
+        let rope = rope()?;
+        let (history, rows) = (60, 8);
+        let hidden = bf16_normal(&[1, history + rows, 256], 37)?;
+        let qk = qk_of(&lane, &hidden)?;
+        let mut verify = QsaCache::default();
+        let mut stepped = QsaCache::default();
+        lane.select(&qk.index((.., ..history)), &rope, &mut verify, 0, history)?;
+        lane.select(&qk.index((.., ..history)), &rope, &mut stepped, 0, history)?;
+        let Selection::Rows(masks) = ({
+            let _row_stable = RowStable::enter();
+            lane.select(
+                &qk.index((.., history..)),
+                &rope,
+                &mut verify,
+                history,
+                rows,
+            )?
+        }) else {
+            return Err(Error::Config("expected one mask per row".into()));
+        };
+        for (row, mask) in (0..rows).zip(&masks) {
+            let position = history + row;
+            let step = mask_of(lane.select(
+                &qk.index((.., position..position + 1)),
+                &rope,
+                &mut stepped,
+                position,
+                1,
+            )?)?;
+            let mask = mask.as_ref().ok_or_else(|| Error::Config("dense".into()))?;
+            assert!(mask.eq_exact(&step)?, "row {row}");
+        }
+        assert_eq!(verify.rot8.len(), stepped.rot8.len());
         Ok(())
     }
 }
