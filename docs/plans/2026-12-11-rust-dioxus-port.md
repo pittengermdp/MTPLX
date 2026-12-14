@@ -1247,6 +1247,11 @@ verify primitives Qwen4 does not run, `GateUpSwiGLU` (4-bit `Qwen3NextMLP`) and
 removed only when every family the user serves has passed its parity phase and phase 8
 has recorded its last comparison against Python.
 
+Progress (2026-12-13, section 5g): S-Mode's surface and thermal/fan control are ported
+on `feat/rust-port-tools`, each checked against recorded Python output. Smart fans,
+the Overdrive governor, the max-session lifecycle and the fan installers, forge,
+benchmarks and S-Mode's kernel lanes are left for sessions of their own.
+
 ### Phase 8 — profile-driven optimization of all the port's code
 
 The last stage covers every crate: `mtplx-mlx`, `mtplx-qwen4`, `mtplx-engine`,
@@ -2729,7 +2734,7 @@ by `EngineHandle`. The contract tests swap in a fake that replays token ids.
 | `GET /v1/mtplx/snapshot`, `GET /v1/mtplx/metrics/stream`, `GET /metrics`, `GET /v1/mtplx/prefill_history`, `GET /v1/mtplx/flight` | `:54656` to `:55839` | from a dashboard state the server keeps: in-flight registry, rolling decode rates, lifetime counters, recent request rows, a broadcast bus for `progress`, `prefill`, `completed`, `cancelled`, `request_error` and `new_max_tps`. `/metrics` is JSON in Python too |
 | `POST /v1/mtplx/cancel/{id}` | `:54684` | trips the request's cancel flag, which the engine polls before every step. An unknown id is 200 with `ok: false`, as in Python |
 | `GET /v1/mtplx/app/capabilities` | `:54726` | Python's keys, with the port's mutable-settings list |
-| `GET /v1/mtplx/thermal/status` | `:55109` | read-only, from `thermalforge status` when the helper is installed, else Python's `ok: false` body. `POST /v1/mtplx/thermal/fan_mode` validates as Python does and answers `verified: false` with an error naming phase 7 |
+| `GET /v1/mtplx/thermal/status` | `:55109` | built in phase 7 (section 5g, "Thermal and fan control"): the status from `mtplx-thermal`, and `POST /v1/mtplx/thermal/fan_mode` runs the verified Max and restore. In phase 6 it was a read-only stub, and the fan-mode route answered `verified: false` |
 | `/admin/sessions`, `/admin/sessions/{id}/clear`, `/admin/cache/clear`, `/admin/cache/ssd`, `/admin/cache/ssd/archive` | `:55841` | over a `SessionAdmin` trait: `BankAdmin` answers from the engine's bank in Python's shapes, and `NoSessionBank`, for a server without one, returns Python's no-bank bodies |
 | `GET /health` | `:54281` | the Rust keys stay (`status`, `engine`, ...), and Python's core keys are added (`ok`, `model`, `context_window`, `generation_mode`, `active_requests`, `requests_completed`, `api_key_required`, `chip`, ...). `warmup` and `metal_memory_caps` use Python's receipt shapes, built from the engine's `warmup` and `memory_caps`. Not yet: the warm-up's `tok_s` (the engine reports no decode rate for it) and `gpu_keepalive` (the engine does not publish its keepalive). |
 | `GET /v1/models` | `:55925` | Python's chat entry and the `capability` filter |
@@ -2771,6 +2776,7 @@ Errors use Python's body, `{"error": {"message", "type", "code", "param"}}`, wit
 | `mtplx-rs doctor [--url \| --host --port] [--json]` | A subset of `build_diagnostic_checks`: the chip (arm64), macOS (14 or later), memory (total and reclaimable), free disk at the model root (a warning under 50 GiB), the server's `/health`, `powermetrics` and `smc`. Exits 1 on a failed check; `--json` exits 0 as in Python. Not yet: the model-cache, port, low-power, thermal-pressure and last-failed-start checks |
 | `mtplx-rs serve --pack <dir, catalog name, repo or URL> [--model-dir]` | `--pack` resolves through `mtplx_models::resolve::resolve_pack`, so a pulled model serves by name. With `MTPLX_APP_PARENT_PID` set (the app sets it to its own pid), the server stops within a second or two of that process going away, as Python's watchdog does (`ps -o stat=`, a zombie counts as gone). Not yet: `--api-key`/`--api-key-file` and the localhost rule |
 | `mtplx-rs encode --pack P --request R` | Prints a chat request's prompt ids. The contract recorder uses it |
+| `mtplx-rs max --on\|--max\|--off\|--status [--json] [--dry-run]` | Phase 7 (section 5g): Python's `mtplx max`, with its output lines, its sorted `--json` and its exit codes. `--status` first restores fans a dead max session left pinned. Not yet: `--install`, `--grant-sudo`, `--revoke-sudo` and `--no-daemon` |
 
 ### App
 
@@ -2793,10 +2799,13 @@ beside it, in a minimal `MTPLX.app` so the window has a bundle id.
   fan state, from `/v1/mtplx/snapshot` and `/health` polled every second.
 - **Settings:** temperature, top p, top k, the response cap, thinking and effort (the route's auto, low, medium, high, xhigh),
   sent as only the changed keys to `POST /v1/mtplx/settings`.
+- **Fans** (phase 7, section 5g): the fan tool, each fan's actual and target speed and mode,
+  from `/v1/mtplx/thermal/status`, and Max and Default buttons that call
+  `/v1/mtplx/thermal/fan_mode` and report a change only when it was verified.
 
 Not yet: the metrics SSE stream (the window polls), parameter controls in Chat, launch settings
 kept in the app's own file, and a fit badge per catalog model. Not in phase 6: Forge, the AIME
-benchmark, Hermes, client integrations, onboarding, fan control.
+benchmark, Hermes, client integrations, onboarding, fan control (added in phase 7: the Fans tab).
 
 ### Contract tests
 
@@ -2952,7 +2961,7 @@ Quality pack's tokenizer (`MTPLX_PARITY_PACK` names another pack).
   chunk, a design of its own. Until then `/v1/completions` answers it with a 400;
 - the thinking-budget guard;
 - retrieval models;
-- fan control;
+- fan control (ported in phase 7, section 5g);
 - Python's chat page at `/`;
 - browser-auth cookies and the rate limiter;
 - the Swift app's Forge, benchmark, Hermes and client-integration surfaces.
@@ -3015,6 +3024,76 @@ refusals and the lossless receipts.
 Not in this piece: S-Mode's kernels and policy (`mtplx/smode/`, the attention and KV
 quantization, the Flash-Next pipelines). They are the S-Mode kernel-lanes session's
 work, and the digest's S-Mode keys come with them.
+
+### Thermal and fan control
+
+Python's fan control is `mtplx/thermal.py` (5,081 lines). Under it is
+ThermalForge, a root daemon that holds the fans, with its CLI, plus TG Pro as a
+fallback. This piece ports what the two server routes, `/health` and the CLI's
+`max` command need, as the new crate `mtplx-thermal`:
+
+- `Config`: every environment variable Python reads, collected once. Every function
+  takes the `Config` instead of reading the environment, so a test points the whole
+  crate at a sandbox.
+- `probe`: the subprocess runner (`_run_probe`) and the live-control guard
+  (`MTPLX_THERMALFORGE_FORBID_LIVE`).
+- `audit`: the JSONL fan audit log, the nested-audit flag and the hardware-op fence.
+- `socket`: the daemon client.
+  - The framed v1 protocol: a 4-byte big-endian length, then a compact JSON body.
+  - The v0.1 newline protocol, and the fallback to it when a text answer comes back
+    on the framed socket.
+  - The root-owned socket inode check, version parsing and v0.2 daemon detection.
+- `detect` and `status`: tool detection (cached as Python's `lru_cache` caches it),
+  `thermal_status`, `fan_summary` and `soc_temperature_c`.
+- `control`: `set_thermal_profile`, which tries the daemon socket, then
+  `sudo -n thermalforge`, then `thermalforge`. Also the fan-row checks and the
+  external fan lock.
+- `verified`: `set_thermal_profile_verified` and `restore_thermal_profile_verified`.
+  They never trust an exit status: they read the fans before and after a command.
+- `rpm`: `set_fan_rpm`. When a write is accepted but never verified, it rolls back
+  to Apple's curve.
+- `marker`: the max marker (`~/.mtplx/max-active.json`) and
+  `check_and_recover_stale_max`.
+
+The server:
+
+- `GET /v1/mtplx/thermal/status` (and `/mtplx/thermal/status`) answers what
+  Python's route answers.
+- `POST /v1/mtplx/thermal/fan_mode` checks the body as Python's model does.
+  - `max` runs the verified Max, honouring `require_actual_ramp` and `timeout_s`.
+  - `default` (or `auto`) runs the verified restore.
+  - The answer's `verified` is the verified result's `ok`.
+- `smart` answers `verified: false` and leaves the fans alone: the
+  SmartFanController is not ported.
+- `overdrive` answers Python's no-governor result ("Overdrive governor is
+  unavailable."), also without touching the fans. Python first pins Max and then
+  restores; the Rust server skips that pair of writes.
+- `/health` reports `fan_mode` and Python's `thermal` object
+  (`_thermal_health_payload`). That object includes the launcher's `MTPLX_MAX_*`
+  receipt.
+- `AppState::set_fans` points the routes at another `Fans`. The server tests use it,
+  so no test runs the Mac's real `thermalforge`.
+
+`mtplx-rs max --on|--max|--off|--status [--json] [--dry-run]` is Python's `mtplx max`.
+`--status` first restores fans that a dead max session left pinned, then reports. The
+app has a Fans tab: the tool, each fan's speed, and the Max and Default buttons.
+
+Checks: `rust/tools/contract/thermal/record.py` runs Python's functions against a stub
+`thermalforge`, a stub `sudo` and a fake daemon socket. It records 33 scenarios, plus
+the pure functions. `mtplx-thermal/tests/contract.rs` replays every scenario against
+the port, in a sandbox like the recording's, and compares four things: each call's
+result, the audit log, the daemon frames and the stub's calls. All 75 recorded calls
+match, and the harness fails if a recorded function is left unported. The server
+contract test reads the thermal routes from a forbid-live sandbox.
+
+Not run yet: a live fan write on this Mac. The write path (`max`, then `default`)
+waits for the user's go-ahead, and the mode is put back afterwards.
+
+Not in this piece; they are left for a smart-fans session of their own:
+- the SmartFanController (lines 3167-4419);
+- the Overdrive governor (`mtplx/overdrive.py`);
+- the max-session lifecycle (`MaxSession`, the sidecar, the reload handoff);
+- the installers (`--install`, `--grant-sudo`, `--revoke-sudo`).
 
 ## 6. Operating rules for the port
 

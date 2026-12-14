@@ -113,3 +113,34 @@ PY="$HOME/Library/Application Support/MTPLX/runtime-venv/bin/python"
 lossless load refuses to each text route, and checks that `/health`, the
 settings and the capabilities report lossless. When Python's `health` fixture
 served the same pack, it also checks that the profile digest is Python's.
+
+## Thermal and fan control
+
+`thermal/record.py` records what Python's `mtplx.thermal` answers, without a model
+and without the real fans. Before it imports the module, it moves three things into
+a fresh temporary directory:
+
+- `HOME`, so `~/.mtplx/bin/thermalforge` is the stub in `thermal/stub/`;
+- `PATH` (the stub directory, then `/usr/bin:/bin`), so `sudo` is the stub;
+- the daemon socket paths.
+
+It refuses to run if any of that does not hold. Each scenario sets the stub's fan
+readings and answers, starts a fake daemon when the scenario needs one, and calls the
+functions under test. It writes one fixture per scenario into `thermal/fixtures/`,
+plus `index.json`. Each fixture records:
+
+- each call's result;
+- the JSONL audit log;
+- the frames the fake daemon received;
+- the stub's calls.
+
+Paths under the temporary directory are written `$T`, timestamps `$TS`, and the max
+marker's token and start time `$TOKEN` and `$STARTED`.
+
+```bash
+python3 -I rust/tools/contract/thermal/record.py
+```
+
+`rust/crates/mtplx-thermal/tests/contract.rs` rebuilds each scenario's sandbox and
+replays it against the port, comparing all four records. Recording again is needed
+only when `mtplx/thermal.py` changes.
