@@ -35,6 +35,9 @@ fn bad(error: &mtplx_vision::Error) -> ApiError {
 pub(crate) struct Vision {
     spec: VisionSpec,
     config: PreprocessConfig,
+    /// Whether the pack rotates image rows at three-axis positions, which
+    /// salts the bank's keyed view.
+    axes: bool,
 }
 
 impl Vision {
@@ -48,13 +51,28 @@ impl Vision {
                 return None;
             }
         };
-        match PreprocessConfig::for_pack(pack) {
-            Ok(config) => Some(Self { spec, config }),
+        let config = match PreprocessConfig::for_pack(pack) {
+            Ok(config) => config,
             Err(error) => {
                 tracing::warn!(%error, "image input is off: the pack's preprocessor config");
+                return None;
+            }
+        };
+        match mtplx_engine::pack_rotates_image_rows(pack) {
+            Ok(axes) => Some(Self { spec, config, axes }),
+            Err(error) => {
+                tracing::warn!(%error, "image input is off: the pack's text config");
                 None
             }
         }
+    }
+
+    /// `prompt` (its pads expanded) in the session bank's keyed view, as the
+    /// engine keys it: what the server picks and records sessions by.
+    /// `None` when the pads do not number the images' rows (the request then
+    /// leaves the bank out, as Python's does).
+    pub(crate) fn bank_view(&self, prompt: &[i64], input: &VisionInput) -> Option<Vec<i64>> {
+        mtplx_engine::bank_view(prompt, &self.spec, input, self.axes).ok()
     }
 
     /// `prompt` (one pad per image) with each image's pad expanded to its

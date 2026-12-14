@@ -268,11 +268,20 @@ pub(crate) fn start(
     let span = tracing::debug_span!("http.prepare", endpoint, stream = tracing::field::Empty);
     let mut prepared = span.in_scope(|| prepare(state, headers, body, deferred))?;
     span.record("stream", prepared.stream);
-    // The bank keys prompts by token ids, which image pads share: an image
-    // request leaves it out.
-    let bank = (state.banked && prepared.job.vision.is_none()).then(|| BankRelay {
-        banking: banking::plan(&state.sessions, &asked(headers, body), &prepared.job.prompt),
-        prompt: prepared.job.prompt.clone(),
+    // Image pads share one id, so sessions are picked and recorded by the
+    // prompt's keyed view, the one the engine banks it by; an image request
+    // without one leaves the bank out.
+    let keyed = match &prepared.job.vision {
+        _ if !state.banked => None,
+        None => Some(prepared.job.prompt.clone()),
+        Some(input) => state
+            .vision
+            .as_ref()
+            .and_then(|vision| vision.bank_view(&prepared.job.prompt, input)),
+    };
+    let bank = keyed.map(|keyed| BankRelay {
+        banking: banking::plan(&state.sessions, &asked(headers, body), &keyed),
+        prompt: keyed,
         state: Arc::clone(state),
     });
     prepared.job.session = bank.as_ref().and_then(|bank| bank.banking.key.clone());
@@ -828,6 +837,109 @@ mod tests {
         });
         let refused = start(&state, &HeaderMap::new(), &body, &[], "chat").err();
         assert!(refused.is_some_and(|e| e.to_string().contains("data: URL")));
+    }
+
+    /// An image turn in a named session reaches the bank: the engine gets
+    /// the session and the server remembers the prompt's keyed view, each
+    /// image's rows keyed by what it shows (`vision_bank_key_ids`), so two
+    /// images of one grid never share a prefix past their first row.
+    #[tokio::test]
+    async fn an_image_turn_is_banked_by_what_the_image_shows() {
+        use base64::Engine as _;
+        let Some((state, fake)) = banked() else {
+            return;
+        };
+        let tokenizer = state.encoder.tokenizer();
+        let reply: Vec<i64> = [
+            tokenizer.token_to_id("Hi").expect("a token"),
+            tokenizer.token_to_id("<|im_end|>").expect("the stop token"),
+        ]
+        .into_iter()
+        .map(i64::from)
+        .collect();
+        let fixtures =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../mtplx-vision/tests/fixtures/decode");
+        let mut keyed = Vec::new();
+        // Both fixtures are 40 x 30: one grid, 70 rows each.
+        for (session, file, mime) in [
+            ("chat-img", "rgb.png", "image/png"),
+            ("chat-img-2", "baseline.jpg", "image/jpeg"),
+        ] {
+            let mut script = Script::new(reply.clone(), FinishReason::Stop);
+            script.session = Some(SessionOutcome {
+                session_id: session.to_owned(),
+                session_source: "header.x-mtplx-session-id".to_owned(),
+                hit: false,
+                miss_reason: Some("new_session".to_owned()),
+                cached_tokens: 0,
+                new_prefill_tokens: 0,
+                source: "none".to_owned(),
+                restore_seconds: 0.0,
+                precision: None,
+            });
+            fake.fallback(script);
+            let raw = std::fs::read(fixtures.join(file)).expect("the fixture image");
+            let url = format!(
+                "data:{mime};base64,{}",
+                base64::engine::general_purpose::STANDARD.encode(&raw)
+            );
+            let mut headers = HeaderMap::new();
+            headers.insert(
+                "x-mtplx-session-id",
+                HeaderValue::from_str(session).expect("a header value"),
+            );
+            let body = json!({
+                "messages": [{"role": "user", "content": [
+                    {"type": "text", "text": "What is this?"},
+                    {"type": "image_url", "image_url": {"url": url}},
+                ]}],
+                "max_tokens": 4,
+                "temperature": 0,
+            });
+            let started = start(&state, &headers, &body, &[], "chat").expect("starts");
+            let answer = started
+                .answer
+                .collect(started.relay)
+                .await
+                .expect("answers");
+            assert_eq!(
+                answer["mtplx_stats"]["session_id"], session,
+                "the engine got the session"
+            );
+            assert_eq!(answer["mtplx_stats"]["session_cache_hit"], false);
+            let prompt = fake.prompts().pop().expect("a prompt reached the backend");
+            let sessions = state.sessions.lock().expect("the sessions");
+            let committed = sessions
+                .committed_ids(session)
+                .expect("the turn committed")
+                .to_vec();
+            drop(sessions);
+            assert_eq!(committed.len(), prompt.len() + reply.len());
+            assert!(!committed.contains(&248_056), "no raw pad is remembered");
+            let rows: Vec<usize> = committed
+                .iter()
+                .enumerate()
+                .filter(|&(_, &id)| mtplx_vision::keys::is_image_key(id))
+                .map(|(at, _)| at)
+                .collect();
+            let pads: Vec<usize> = prompt
+                .iter()
+                .enumerate()
+                .filter(|&(_, &id)| id == 248_056)
+                .map(|(at, _)| at)
+                .collect();
+            assert_eq!(rows, pads, "each pad is keyed in place");
+            keyed.push((committed, pads[0]));
+        }
+        let (first, start) = &keyed[0];
+        let (second, _) = &keyed[1];
+        assert_eq!(first.len(), second.len());
+        assert_eq!(
+            first[..*start],
+            second[..*start],
+            "the text before the image"
+        );
+        assert_ne!(first[*start], second[*start], "two images, two keys");
     }
 
     /// A turn in a named session reports the bank's outcome in

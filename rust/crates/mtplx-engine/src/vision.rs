@@ -59,6 +59,87 @@ fn image_error(error: &mtplx_vision::Error) -> Error {
     Error::Request(format!("image: {error}"))
 }
 
+/// Whether the pack at `pack` rotates image rows at three-axis positions
+/// (its `mrope_section`, read as the model reads it), for a caller that
+/// keys image prompts without the model.
+///
+/// # Errors
+///
+/// Fails when the pack's `config.json` cannot be read.
+pub fn pack_rotates_image_rows(pack: &std::path::Path) -> Result<bool> {
+    Ok(mtplx_qwen4::config::Config::read(pack)?
+        .text
+        .rotates_image_rows())
+}
+
+/// `prompt`'s M-RoPE table and delta when the pack rotates image rows at
+/// three-axis positions (`axes`) and the pads fit the images' grids; `None`
+/// otherwise (Python's `mrope_rope_state`: the rows then rotate as text).
+fn mrope_table(
+    prompt: &[i64],
+    spec: &VisionSpec,
+    grids: &[mtplx_vision::Grid],
+    axes: bool,
+) -> Option<(Vec<[i32; 3]>, i32)> {
+    axes.then(|| {
+        build_mrope_positions(
+            prompt,
+            spec.image_token_id,
+            Some(spec.video_token_id),
+            grids,
+            spec.spatial_merge_size,
+            0,
+        )
+    })
+    .flatten()
+}
+
+/// `prompt` with each image's pads replaced by its content-keyed rows,
+/// salted on whether a table positions them (`mrope`).
+fn keyed_view(
+    prompt: &[i64],
+    spec: &VisionSpec,
+    input: &VisionInput,
+    mrope: bool,
+) -> Result<Vec<i64>> {
+    let images = input
+        .images
+        .iter()
+        .map(|image| {
+            let pads = usize::try_from(spec.pad_count(image.grid))
+                .map_err(|_| Error::Request(format!("an image grid of {:?}", image.grid)))?;
+            Ok(KeyedImage {
+                digest: image.digest,
+                pads,
+                grid: image.grid,
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    bank_key_ids(prompt, spec.image_token_id, &images, mrope)
+        .ok_or_else(|| Error::Request("image pads that do not number the images' rows".into()))
+}
+
+/// `vision_bank_key_ids(prompt, splice)` before the engine runs: `prompt`
+/// (its image pads expanded) in the session bank's keyed view, as the lane
+/// that serves it will key it, for a pack that rotates image rows at
+/// three-axis positions when `axes` ([`pack_rotates_image_rows`]). The server
+/// picks and records sessions by this view, as Python's does.
+///
+/// # Errors
+///
+/// Fails for an image grid past the positions a prompt counts, or pads that
+/// do not number the images' rows.
+pub fn bank_view(
+    prompt: &[i64],
+    spec: &VisionSpec,
+    input: &VisionInput,
+    axes: bool,
+) -> Result<Vec<i64>> {
+    let grids: Vec<mtplx_vision::Grid> = input.images.iter().map(|image| image.grid).collect();
+    let mrope = mrope_table(prompt, spec, &grids, axes).is_some();
+    keyed_view(prompt, spec, input, mrope)
+}
+
 impl Engine {
     /// The pack's vision contract; `None` for a text-only pack.
     ///
@@ -133,19 +214,8 @@ impl Engine {
             concatenate(&blocks, 0)?
         };
         let grids: Vec<mtplx_vision::Grid> = input.images.iter().map(|image| image.grid).collect();
-        let built = if self.model.rope_has_mrope() {
-            build_mrope_positions(
-                prompt,
-                spec.image_token_id,
-                Some(spec.video_token_id),
-                &grids,
-                spec.spatial_merge_size,
-                0,
-            )
-        } else {
-            None
-        };
-        let mrope = built.is_some();
+        let built = mrope_table(prompt, &spec, &grids, self.model.rope_has_mrope());
+        let keyed = keyed_view(prompt, &spec, input, built.is_some())?;
         let (table, delta) = if let Some(built) = built {
             built
         } else {
@@ -153,23 +223,6 @@ impl Engine {
                 .map_err(|_| Error::Request("a prompt past the positions a cache counts".into()))?;
             ((0..rows).map(|row| [row; 3]).collect(), 0)
         };
-        let keyed_images = input
-            .images
-            .iter()
-            .map(|image| {
-                let pads = usize::try_from(spec.pad_count(image.grid))
-                    .map_err(|_| Error::Request(format!("an image grid of {:?}", image.grid)))?;
-                Ok(KeyedImage {
-                    digest: image.digest,
-                    pads,
-                    grid: image.grid,
-                })
-            })
-            .collect::<Result<Vec<_>>>()?;
-        let keyed =
-            bank_key_ids(prompt, spec.image_token_id, &keyed_images, mrope).ok_or_else(|| {
-                Error::Request("image pads that do not number the images' rows".into())
-            })?;
         Ok(VisionLane {
             prompt: Rc::new(VisionPrompt::new(rows, pad_positions, table, delta)?),
             keyed,

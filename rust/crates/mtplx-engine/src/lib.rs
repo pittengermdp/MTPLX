@@ -50,6 +50,7 @@ pub use sampling::{Sampler, SamplingParams};
 pub use scheduler::Priority;
 pub use score::{PROMPT_SCORING_CHUNK_ROWS, PromptScores, ScoredRow};
 pub use ssd::{SsdAdmin, SsdArchived, SsdDescription, SsdOptions, SsdStats};
+pub use vision::{bank_view, pack_rotates_image_rows};
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};

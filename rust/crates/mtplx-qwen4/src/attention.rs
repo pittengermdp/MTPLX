@@ -146,14 +146,13 @@ impl Rope {
         })
     }
 
-    /// This embedding with the M-RoPE axes of `section` (`mrope_section`):
-    /// Python builds them when the section is not empty and its pairs fit
-    /// the rotated ones, and rotates image rows by them; otherwise image
-    /// rows rotate as text.
+    /// This embedding with the M-RoPE axes of `section` (`mrope_section`)
+    /// when [`crate::config::rotates_image_rows`]; image rows then rotate by
+    /// them, otherwise as text.
     #[must_use]
     pub fn with_mrope(mut self, section: &[i32], interleaved: bool) -> Self {
         let pairs = self.inv_freq.shape()[0];
-        self.axes = (!section.is_empty() && section.iter().sum::<i32>() <= pairs)
+        self.axes = crate::config::rotates_image_rows(section, pairs)
             .then(|| mrope_axes(section, interleaved, pairs));
         self
     }
