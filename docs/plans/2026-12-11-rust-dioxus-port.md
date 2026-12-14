@@ -3935,7 +3935,7 @@ owners per the lead's rules):
 | # | Hot spot | Share and evidence | Change | Exact? | Files (owner) |
 |---|---|---|---|---|---|
 | 1 | GPU kernel time | 72% of the decode wall; 11.9–12.9 ms per one-token step (Python: 10.5, traced, item 13). Prefill is 94–97% GPU | Kernel and fusion tracks already open: items 7, 9 and the WY recurrence for prefill; 8 and 11 for verify; 10 for decode. Phase 8 re-measures after each lands, and does not duplicate them | — | other sessions' items |
-| 2 | Command-buffer churn (proposed item 14: Python's decode buffer rule) | 162 command buffers per one-token step, 181–199 per MTP round, 192–237 per block round. Lifting the rule process-wide: 55–63 per step, encode −2.2 ms per step, single-stream decode wall −6.7%, 4-stream AR +7% | Lift MLX's per-buffer size rule inside decode and verify only, as Python's `buffer_limits.py` does; prefill keeps it for its peak memory | yes (same kernels) | `mtplx-mlx` (a limit setter), engine decode entry and exit (lead) |
+| 2 | Command-buffer churn (proposed item 14: Python's decode buffer rule) | 162 command buffers per one-token step, 181–199 per MTP round, 192–237 per block round. Lifting the rule process-wide: 55–63 per step, encode −2.2 ms per step, single-stream decode wall −6.7%, 4-stream AR +7%, traced. Untraced (window 2, item 14): −1 to −2% single-stream decode, +1% at 3–4 streams, +2.8 GiB of MLX peak, so the default stays MLX's rule | Lift MLX's per-buffer size rule inside decode and verify only, as Python's `buffer_limits.py` does; prefill keeps it for its peak memory | yes (same kernels) | `mtplx-mlx` (a limit setter), engine decode entry and exit (lead) |
 | 3 | The per-step host turn: build and encode wait for the token | GPU gaps of 1 ms or more: 3.1–3.6 ms per one-token step (19–21%), 5.1–5.7 per MTP round, 7.7–9.3 per block round. Build 2.0–2.3 ms; token read 1.2–2.0 ms | Build and launch step N+1 from the lazy argmax before reading token N, with the argmax inside the step's own `async_eval`. For a stop, trim the extra position | yes, greedy | `mtplx-engine` `lane.rs` `one_token_step`, `lib.rs` `Engine::step` (lead) |
 | 4 | Speculation for sampled requests | Sampled traffic decodes 53% (MTP) to 65% (block) slower per token than greedy | Speculative sampling (rejection sampling against the draft's probabilities) for MTP | no: lossless in distribution, needs a statistical gate | engine and MTP (lead); likely its own item |
 | 5 | The batched step's host turn | 4-stream AR: 34–37% GPU idle; a blocking 8.6 ms `eval`, 2.1 ms of per-lane sampling and 1.7 ms of GDN concatenation per step | One argmax and one read for all lanes; no blocking eval inside `step_batch`; persistent per-lane GDN rows (zero-copy candidate 2) | yes | engine `step_batch`, `sample_lane`; `mtplx-qwen4` model lanes (lead) |
@@ -3945,6 +3945,7 @@ owners per the lead's rules):
 | 9 | Cold first touch | +0.23–0.61 s TTFT at 2K, +0.32–0.38 s at 8K | Split page-ins between the n-gram table and the weights, then decide | — | `mtplx-qwen4` `ple` (lead) |
 | 10 | The host sampler | 0.3–1.1 ms per sampled token | top_k on the GPU in the step's graph, top_p over the k survivors on the host | the same distribution; bit-equal draws if the probabilities match | `mtplx-engine` `sampling.rs` (lead) |
 | 11 | Per-launch encode | `dispatch_*` and barriers, about 5.2 ms per step for about 2,400 launches | Fewer launches (item 10's fusions); the replay engine (item 13) only if the GPU still idles over 10% | — | — |
+| 12 | Prefill chunk width (the lead and QSA, 2026-12-14; time to first token, M2-2 included) | The port cuts every prompt at a fixed 2,048 rows (`PREFILL_CHUNK_ROWS`, `mtplx-engine` `lib.rs`; `lane.rs` and `bank.rs` use it). Production Python pins a 2,048 base (`profiles.py`: `MTPLX_PREFILL_CHUNK_SIZE=auto`, dense and repage 2048) and folds a last remainder of 1–512 rows into the chunk before it (`_build_prefill_chunk_spans`). On MP-M5 it also grants Qwen4 MoE 4,096-row chunks per request (`prefill_wide_chunk_tokens`, `settle_wide_prefill_chunk`), half the MoE weight passes on long prompts; a refused grant falls back to the merged 2,048 plan. By that rule a 2,105-token prompt would be one chunk in Python, where the port runs two; neither the merge's handling of the held-back last token nor the cost is checked yet | The same rule and switches: the per-request wide grant on GPUs with tensor units, the tail merge otherwise, both off when `MTPLX_PREFILL_CHUNK_SIZE` is a number, so `stock.env`'s 2048 keeps today's chunks. Price the 4,096-row peak; the bank's checkpoint positions move with the width | at a pinned width, yes; a new width changes prefill's grouping, so it is compared with a Python reference at the same width | `mtplx-engine` `lane.rs`, `bank.rs` (lead) |
 | — | Not worth it | The observe closure's `format!` (under 0.13 ms per step); SSE and JSON (threads parked); n-gram `gather` (0.04 ms) and `advise` (0.05 ms) per step | — | — | — |
 
 **The M2 target (MP-M2, M2 Max, ranked 2026-12-13 at the lead's ask).**
@@ -4170,3 +4171,49 @@ one copy at a time, MLX limit 41 GiB, wired limit 1 byte, keepalive off.
   and WY-NAX 630, with no fallbacks.
 - **Contract.** On a lifted server with the SSD session bank, the live contract matched 30 of
   30 (23 match Python's server and 7 the stock graph) and the admin check passed 7 of 7.
+
+**Window 2, part 2: timing and memory (MP-M5, 2026-12-14 01:53–02:37, `3b7c095f`).** Untraced
+(`time -l`), Quality pack, one copy at a time, wired limit 1 byte, keepalive off. Each row is the
+median of the paired per-round deltas, `lifted` against `mlx` in the same round. Five rounds
+interleave the two arms, odd rounds reversed. One unit was voided (round 3 `lifted` of B1, at load
+8.67 from processes outside MTPLX) and run again after B2. The concurrent groups are compared by
+their mean step time and their last first token, because a stream's index is its admission order.
+
+| Workload (MLX limit 41 GiB) | Decode ms/token | Time to first token |
+|---|---|---|
+| 128, cold / warm | −1.3% / −1.9% | −3.8% / −4.4% |
+| 2K, cold / warm | −1.4% / −0.5% | −2.6% / −0.4% |
+| 8K, cold / warm | −1.0% / −0.6% | −1.8% / +0.7% |
+| 22.5K, cold / warm (B2) | −0.7% / −0.3% | −2.2% / +1.1% |
+| one stream (B1 / B2) | −1.2% / −1.9% | −3.0% / −5.9% |
+| sampled (B1 / B2) | −0.4% / −1.5% | −2.0% / −4.8% |
+| 2 streams (B1 / B2) | −0.8% / −1.2% | −4.2% / −3.4% |
+| 3 streams | +1.1% | −4.3% |
+| 4 streams | +0.9% | −2.7% |
+
+**Memory.** At the 41 GiB limit the `lifted` arm's MLX run peak sat on the limit: 41.05 GiB at
+8K and 41.06 at 22.5K, against 38.50 and 39.27 for `mlx`. The limit was holding it there. Two
+more rounds at a 48 GiB limit (8K and 22.5K, one stream) priced it unclamped:
+
+| 48 GiB limit, median of 2 | `mlx` | `lifted` | change |
+|---|---|---|---|
+| MLX run peak | 40.55 GiB | 43.38 GiB | +2.83 GiB |
+| peak footprint (`time -l`) | 45.24 GiB | 48.51 GiB | +3.27 GiB |
+| max RSS | 40.09 GiB | 40.18 GiB | +0.09 GiB |
+| decode, 22.5K cold / warm | | | −0.6% / −1.3% |
+| first token, 22.5K cold / warm | | | −2.3% / −3.3% |
+
+This matches MP-M2's +2.8 GiB (pause 2d). These runs don't separate how much of the extra peak
+is prefill's and how much decode's.
+
+**Decision: the default stays MLX's rule, on every machine.** The lifted rule is exact (part 1)
+and a little faster on one stream: about 1–2% per decoded token and 2–6% on first token for short
+prompts, with nearly every round on the same side. It is flat at 8K–22.5K and about 1% slower at
+3–4 streams, and it costs 2.8 GiB of MLX peak. That is not the clear M5 win the per-machine
+default needed, so the `sysctl` key is not built. `MTPLX_DECODE_BUFFER_RULE=lifted` stays as an
+operator switch, and `/health` reports which rule is in force.
+
+The traced probe's −6.7% came from the Metal System Trace, which multiplies the host cost of each
+command buffer. A phase-scoped lift like Python's (decode only) would need a native shim. It would
+be worth the lead's agreement only if a decode-only peak measurement shows that prefill carries the
+2.8 GiB. At 1–2% it ranks below items 3, 5 and 12.
