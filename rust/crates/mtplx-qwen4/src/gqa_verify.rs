@@ -46,8 +46,7 @@ use mtplx_mlx::mlx_rs::fast::{
 };
 use mtplx_mlx::mlx_rs::ops::indexing::IndexOp;
 use mtplx_mlx::mlx_rs::ops::{arange, concatenate, le, zeros_dtype};
-use mtplx_mlx::mlx_rs::transforms::eval;
-use mtplx_mlx::mlx_rs::{Array, Device, DeviceInfoValue, Dtype};
+use mtplx_mlx::mlx_rs::{Array, Device, DeviceInfoValue, Dtype, transforms};
 
 use crate::gdn::dims4;
 use crate::{Error, Result};
@@ -86,8 +85,9 @@ static BLOCKS_OVERRIDE: LazyLock<Option<i32>> = LazyLock::new(|| {
 static CALLS: AtomicU64 = AtomicU64::new(0);
 static FALLBACKS: AtomicU64 = AtomicU64::new(0);
 
-/// Each launch shape's proof verdict.
-static PROOFS: LazyLock<Mutex<HashMap<ProofKey, bool>>> =
+/// Each launch shape's proof verdict: the layout it serves with, or `None`
+/// when its proof failed.
+static PROOFS: LazyLock<Mutex<HashMap<ProofKey, Option<Layout>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// The switch's reading of `raw`: on for `1`, `true`, `yes` or `on`, off for
@@ -148,7 +148,7 @@ pub struct GqaVerifyStats {
 #[must_use]
 pub fn stats() -> GqaVerifyStats {
     let proofs = PROOFS.lock().unwrap_or_else(PoisonError::into_inner);
-    let passed = proofs.values().filter(|&&proven| proven).count();
+    let passed = proofs.values().filter(|verdict| verdict.is_some()).count();
     GqaVerifyStats {
         calls: CALLS.load(Ordering::Relaxed),
         fallbacks: FALLBACKS.load(Ordering::Relaxed),
@@ -251,10 +251,54 @@ struct ProofKey {
     masked: bool,
 }
 
-/// The default vectors per simdgroup of the 2-pass first kernel: the fewest
-/// that keep a threadgroup at 32 simdgroups or fewer.
-fn default_vps(gqa: i32, rows: i32) -> i32 {
-    (gqa * rows + 31) / 32
+/// How a launch lays out the 2-pass first kernel's `vectors` query vectors
+/// of a KV head: `vps` per simdgroup, `simdgroups` per threadgroup, `chunks`
+/// threadgroups per KV head and block. The one-pass kernel has one layout,
+/// the default. A vector's arithmetic is the same in every layout.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+struct Layout {
+    vps: i32,
+    simdgroups: i32,
+    chunks: i32,
+}
+
+impl Layout {
+    /// `vectors` in threadgroups of at most `simdgroups` simdgroups of `vps`
+    /// vectors each, spread evenly over the fewest threadgroups.
+    fn new(vectors: i32, simdgroups: i32, vps: i32) -> Self {
+        let chunks = (vectors + simdgroups * vps - 1) / (simdgroups * vps);
+        let per_chunk = (vectors + chunks - 1) / chunks;
+        Self {
+            vps,
+            simdgroups: (per_chunk + vps - 1) / vps,
+            chunks,
+        }
+    }
+
+    /// The layouts a 2-pass launch tries, widest first, each one the proof
+    /// takes when MLX rejects the one before (a GPU allows fewer threads in
+    /// a group than the kernel's registers need, as MP-M2 does at 1,024):
+    /// every vector of a KV head in one group of at most 32 simdgroups, then
+    /// groups of 16 simdgroups of up to 2 vectors, then of 8 simdgroups of
+    /// one vector (MLX's own size for one row at GQA 8).
+    fn candidates(vectors: i32) -> Vec<Self> {
+        let mut layouts = vec![
+            Self::new(vectors, 32, (vectors + 31) / 32),
+            Self::new(vectors, 16, ((vectors + 15) / 16).min(2)),
+            Self::new(vectors, 8, 1),
+        ];
+        layouts.dedup();
+        layouts
+    }
+
+    /// The layouts kernel `pass` tries for `vectors` query vectors per KV
+    /// head: the one-pass kernel's one, or the 2-pass candidates.
+    fn for_pass(pass: Pass, vectors: i32) -> Vec<Self> {
+        match pass {
+            Pass::One => vec![Self::default()],
+            Pass::Two { .. } => Self::candidates(vectors),
+        }
+    }
 }
 
 /// The lane's kernels.
@@ -283,7 +327,7 @@ impl Kernel {
             ),
             Self::TwoPass2 => (
                 "mtplx_gqa_verify_sdpa_2pass_2",
-                &["partials", "sums", "maxs"],
+                &["partials", "sums", "maxs", "blocks"],
                 &["out"],
                 include_str!("gqa_verify/two_pass_2.metal"),
             ),
@@ -424,16 +468,19 @@ impl Launch<'_> {
         )
     }
 
-    /// The 2-pass launches at `blocks` blocks, `vps` query vectors per
-    /// simdgroup in the first.
-    fn two_pass(&self, blocks: i32, vps: i32) -> Result<Array> {
+    /// The 2-pass launches at `blocks` blocks, the first in `layout`.
+    fn two_pass(&self, blocks: i32, layout: Layout) -> Result<Array> {
         let (heads, kv_heads, rows, head_dim) = self.dims();
         let gqa = heads / kv_heads;
         let dtype = self.q.dtype();
         let params = self.params();
         let no_mask = NO_MASK.with(Array::clone);
         let mask = self.mask.unwrap_or(&no_mask);
-        let simdgroups = (gqa * rows + vps - 1) / vps;
+        let Layout {
+            vps,
+            simdgroups,
+            chunks,
+        } = layout;
         let partial_outputs = [
             MetalKernelOutput {
                 shape: vec![1, heads, rows, blocks, head_dim],
@@ -448,15 +495,16 @@ impl Launch<'_> {
                 dtype: Dtype::Float32,
             },
         ];
-        // SAFETY: threadgroup (KV head, block) reads its group's query rows,
-        // the keys and values of its KV head below `first + rows`, and mask
-        // rows below each row's count; every (vector, block) slot of the
-        // three outputs is written by exactly one simdgroup.
+        // SAFETY: threadgroup (KV head and chunk, block) reads its vectors'
+        // query rows, the keys and values of its KV head below
+        // `first + rows`, and mask rows below each row's count; every
+        // (vector, block) slot of the three outputs is written by exactly one
+        // simdgroup.
         let partials = unsafe {
             Kernel::TwoPass1.launch(
                 &[self.q, self.keys, self.values, mask, &params],
                 &partial_outputs,
-                (32 * simdgroups, kv_heads, blocks),
+                (32 * simdgroups, kv_heads * chunks, blocks),
                 (32 * simdgroups, 1, 1),
                 &[
                     ("T", TemplateArg::Dtype(dtype)),
@@ -464,6 +512,8 @@ impl Launch<'_> {
                     ("GQA", TemplateArg::Int(gqa)),
                     ("R", TemplateArg::Int(rows)),
                     ("VPS", TemplateArg::Int(vps)),
+                    ("SG", TemplateArg::Int(simdgroups)),
+                    ("CHUNKS", TemplateArg::Int(chunks)),
                     ("BLOCKS", TemplateArg::Int(blocks)),
                     ("HAS_MASK", TemplateArg::Bool(self.mask.is_some())),
                 ],
@@ -475,13 +525,20 @@ impl Launch<'_> {
         // vector's `blocks` partials, sums and maxs.
         self.rows_out(
             Kernel::TwoPass2,
-            &[&partials, &sums, &maxs],
+            &[&partials, &sums, &maxs, &Array::from_int(blocks)],
             &[
                 ("T", TemplateArg::Dtype(dtype)),
                 ("D", TemplateArg::Int(head_dim)),
-                ("BLOCKS", TemplateArg::Int(blocks)),
             ],
         )
+    }
+
+    /// The launch of kernel `pass`, the 2-pass first kernel in `layout`.
+    fn run(&self, pass: Pass, layout: Layout) -> Result<Array> {
+        match pass {
+            Pass::One => self.one_pass(),
+            Pass::Two { blocks } => self.two_pass(blocks, layout),
+        }
     }
 }
 
@@ -603,11 +660,20 @@ impl VerifyCall<'_> {
         Ok(concatenate(&rows.iter().collect::<Vec<_>>(), 0)?)
     }
 
-    /// Whether every row of `out` (the launch of verify rows `run`) equals
-    /// its one-row SDPA call bit for bit, recorded as `key`'s verdict. A
-    /// launch MLX cannot run (a threadgroup wider than the GPU allows the
-    /// kernel) fails its proof rather than the forward.
-    fn prove(&self, out: &Array, run: Range<i32>, key: ProofKey) -> Result<bool> {
+    /// The first use of launch shape `key` (verify rows `run`, kernel
+    /// `pass`): its output in the first of `layouts` MLX runs, if that gives
+    /// every row bit-identical to its one-row SDPA call, recorded as `key`'s
+    /// verdict. A layout MLX rejects (a threadgroup wider than the GPU allows
+    /// the kernel) passes to the next; a layout whose bits differ, or no
+    /// layout that runs, fails the shape.
+    fn prove(
+        &self,
+        launch: &Launch,
+        pass: Pass,
+        run: Range<i32>,
+        key: ProofKey,
+        layouts: &[Layout],
+    ) -> Result<Option<Array>> {
         let refs = run
             .map(|row| {
                 one_row_call(
@@ -622,24 +688,37 @@ impl VerifyCall<'_> {
             })
             .collect::<Result<Vec<_>>>()?;
         let reference = concatenate(&refs.iter().collect::<Vec<_>>(), 2)?;
-        let proven = match eval([out, &reference]) {
-            Ok(()) => same_bits(out, &reference)?,
-            Err(error) => {
-                eprintln!("[mtplx-qwen4] GQA verify SDPA: {key:?} did not run: {error}");
-                false
+        // The launch's inputs are evaluated before any layout runs, so a
+        // launch MLX rejects mid-graph leaves none of them half scheduled for
+        // the next layout to read.
+        let mut ready = vec![&reference, launch.q, launch.keys, launch.values];
+        ready.extend(launch.mask);
+        transforms::eval(ready)?;
+        let mut verdict = None;
+        for &layout in layouts {
+            let out = launch.run(pass, layout)?;
+            if let Err(error) = out.eval() {
+                eprintln!(
+                    "[mtplx-qwen4] GQA verify SDPA: {key:?} in {layout:?} did not run: {error}"
+                );
+                continue;
             }
-        };
+            if same_bits(&out, &reference)? {
+                verdict = Some((layout, out));
+            }
+            break;
+        }
         PROOFS
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .insert(key, proven);
-        if !proven {
+            .insert(key, verdict.as_ref().map(|(layout, _)| *layout));
+        if verdict.is_none() {
             eprintln!(
-                "[mtplx-qwen4] GQA verify SDPA: {key:?} differs from one-row SDPA calls; \
-                 that shape stays on the caller's path"
+                "[mtplx-qwen4] GQA verify SDPA: {key:?} differs from one-row SDPA calls or \
+                 does not run; that shape stays on the caller's path"
             );
         }
-        Ok(proven)
+        Ok(verdict.map(|(_, out)| out))
     }
 }
 
@@ -701,7 +780,7 @@ fn serve(call: &VerifyCall) -> Result<Option<Array>> {
             .unwrap_or_else(PoisonError::into_inner)
             .get(&key)
             .copied();
-        if verdict == Some(false) {
+        if verdict == Some(None) {
             return Ok(None);
         }
         let mask = masked.then(|| call.mask_rows(run.clone())).transpose()?;
@@ -718,13 +797,19 @@ fn serve(call: &VerifyCall) -> Result<Option<Array>> {
             first: call.start + run.start,
             scale: call.scale,
         };
-        let out = match pass {
-            Pass::One => launch.one_pass()?,
-            Pass::Two { blocks } => launch.two_pass(blocks, default_vps(gqa, run_rows))?,
+        let out = match verdict {
+            Some(Some(layout)) => launch.run(pass, layout)?,
+            _ => match call.prove(
+                &launch,
+                pass,
+                run,
+                key,
+                &Layout::for_pass(pass, gqa * run_rows),
+            )? {
+                Some(out) => out,
+                None => return Ok(None),
+            },
         };
-        if verdict.is_none() && !call.prove(&out, run, key)? {
-            return Ok(None);
-        }
         outputs.push(out);
     }
     Ok(Some(match <[Array; 1]>::try_from(outputs) {
@@ -736,8 +821,8 @@ fn serve(call: &VerifyCall) -> Result<Option<Array>> {
 #[cfg(test)]
 mod tests {
     use super::{
-        Launch, MAX_ROWS, Pass, VerifyCall, device_class, one_row_call, one_row_pass, same_bits,
-        serve, switch_value,
+        Launch, Layout, MAX_ROWS, PROOFS, Pass, ProofKey, VerifyCall, device_class, one_row_call,
+        one_row_pass, same_bits, serve, switch_value,
     };
     use crate::gdn::inv_sqrt;
     use crate::qsa::tests::bf16_normal;
@@ -745,8 +830,9 @@ mod tests {
     use mtplx_mlx::mlx_rs::fast::{ScaledDotProductAttentionMask, scaled_dot_product_attention};
     use mtplx_mlx::mlx_rs::ops::indexing::IndexOp;
     use mtplx_mlx::mlx_rs::ops::{arange, concatenate, le, logical_or};
-    use mtplx_mlx::mlx_rs::{Array, Dtype, random};
+    use mtplx_mlx::mlx_rs::{Array, Dtype, random, transforms};
     use mtplx_mlx::narrow;
+    use std::sync::PoisonError;
 
     /// The Quality pack's attention geometry: 16 query heads, 2 KV heads,
     /// head dim 256.
@@ -856,12 +942,13 @@ mod tests {
         Ok(())
     }
 
-    /// The 2-pass first kernel gives the same bits at every number of query
-    /// vectors per simdgroup (one simdgroup per vector, as MLX launches it,
-    /// up to eight vectors each), where MLX's one-row calls take the 2-pass
-    /// kernel at one block count for every row.
+    /// The 2-pass first kernel gives the same bits in every layout: each of
+    /// the proof's candidates, and one threadgroup per KV head at 1 to 8
+    /// vectors per simdgroup, where MLX's one-row calls take the 2-pass
+    /// kernel at one block count for every row. A layout this GPU rejects is
+    /// skipped, but the narrowest candidate must run.
     #[test]
-    fn two_pass_rows_equal_one_row_calls_at_each_vps() -> Result<()> {
+    fn two_pass_rows_equal_one_row_calls_in_every_layout() -> Result<()> {
         let (gqa, class) = (HEADS / KV_HEADS, device_class());
         for (start, rows) in [
             (2045, 3),
@@ -889,6 +976,8 @@ mod tests {
                 row_masks: None,
             };
             let want = per_row(&call)?;
+            // Evaluated first, so a layout MLX rejects leaves them whole.
+            transforms::eval([&q, &keys, &values, &want])?;
             let launch = Launch {
                 q: &q,
                 keys: &keys,
@@ -897,17 +986,84 @@ mod tests {
                 first: start,
                 scale: scale(),
             };
-            for vps in [1, 2, 3, 4, 8] {
-                if (gqa * rows + vps - 1) / vps > 32 {
-                    continue;
+            let vectors = gqa * rows;
+            let candidates = Layout::candidates(vectors);
+            let narrowest = candidates[candidates.len() - 1];
+            let wide = [1, 2, 3, 4, 8]
+                .into_iter()
+                .filter(|vps| (vectors + vps - 1) / vps <= 32)
+                .map(|vps| Layout::new(vectors, 32, vps));
+            for layout in candidates.iter().copied().chain(wide) {
+                let got = launch.two_pass(blocks, layout)?;
+                match got.eval() {
+                    Ok(()) => assert!(
+                        same_bits(&got, &want)?,
+                        "start {start}, {rows} rows, {layout:?}"
+                    ),
+                    Err(error) if layout != narrowest => {
+                        eprintln!("start {start}, {rows} rows, {layout:?} does not run: {error}");
+                    }
+                    Err(error) => return Err(error.into()),
                 }
-                let got = launch.two_pass(blocks, vps)?;
-                assert!(
-                    same_bits(&got, &want)?,
-                    "start {start}, {rows} rows, vps {vps}"
-                );
             }
         }
+        Ok(())
+    }
+
+    /// A layout MLX rejects passes the proof to the next one, and the
+    /// rejected launch leaves MLX able to run it: 2,048 threads in a group
+    /// is past every Apple GPU's limit.
+    #[test]
+    fn a_rejected_layout_passes_to_the_next() -> Result<()> {
+        let (gqa, class, start, rows) = (HEADS / KV_HEADS, device_class(), 5000, 7);
+        let pass = one_row_pass(start + 1, gqa, class);
+        assert!(matches!(pass, Pass::Two { .. }), "{pass:?}");
+        assert_eq!(one_row_pass(start + rows, gqa, class), pass);
+        let (q, keys, values) = inputs(start, rows, Dtype::Float16)?;
+        let call = VerifyCall {
+            q: &q,
+            keys: &keys,
+            values: &values,
+            scale: scale(),
+            start,
+            row_masks: None,
+        };
+        let launch = Launch {
+            q: &q,
+            keys: &keys,
+            values: &values,
+            mask: None,
+            first: start,
+            scale: scale(),
+        };
+        let key = ProofKey {
+            dtype: Dtype::Float16,
+            head_dim: DIM,
+            gqa,
+            rows,
+            pass,
+            masked: false,
+        };
+        let vectors = gqa * rows;
+        let too_wide = Layout {
+            vps: 1,
+            simdgroups: 64,
+            chunks: 1,
+        };
+        assert!(launch.run(pass, too_wide)?.eval().is_err());
+        let narrowest = *Layout::candidates(vectors).last().expect("a layout");
+        let out = call
+            .prove(&launch, pass, 0..rows, key, &[too_wide, narrowest])?
+            .expect("served in the next layout");
+        assert!(same_bits(&out, &per_row(&call)?)?);
+        assert_eq!(
+            PROOFS
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get(&key)
+                .copied(),
+            Some(Some(narrowest))
+        );
         Ok(())
     }
 

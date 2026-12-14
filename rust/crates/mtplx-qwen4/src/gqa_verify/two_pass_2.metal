@@ -1,7 +1,9 @@
   // MLX 0.32.2's `sdpa_vector_2pass_2` (sdpa_vector.h) as it stands, for
-  // every row of every head: threadgroup (head, row), BLOCKS blocks, the
-  // partials in the first kernel's `[1, heads, rows, BLOCKS]` layout, the
-  // output `[1, rows, heads, D]`.
+  // every row of every head: threadgroup (head, row), `blocks` blocks (read
+  // at run time, as MLX reads it: a constant count lets the compiler unroll
+  // the block loops into more registers than a 1,024-thread group has on
+  // some GPUs), the partials in the first kernel's
+  // `[1, heads, rows, blocks]` layout, the output `[1, rows, heads, D]`.
   constexpr int BN = 32;
   constexpr int BD = 32;
   constexpr int elem_per_thread = D / BD;
@@ -19,10 +21,10 @@
   const int heads = threadgroups_per_grid.x;
   const int rows = threadgroups_per_grid.y;
   const int q_offset = head_idx * rows + q_seq_idx;
-  const device T* partials_ = partials + q_offset * BLOCKS * D + simd_gid * D +
+  const device T* partials_ = partials + q_offset * blocks * D + simd_gid * D +
       simd_lid * elem_per_thread;
-  const device float* sums_ = sums + q_offset * BLOCKS;
-  const device float* maxs_ = maxs + q_offset * BLOCKS;
+  const device float* sums_ = sums + q_offset * blocks;
+  const device float* maxs_ = maxs + q_offset * blocks;
   device T* out_ = out + (q_seq_idx * heads + head_idx) * D + simd_gid * elem_per_thread;
 
   // Set defaults
@@ -30,20 +32,20 @@
   U max_score = Limits<U>::finite_min;
 
   // Reduce the max
-  for (int b = 0; b < BLOCKS / BN; ++b) {
+  for (int b = 0; b < blocks / BN; ++b) {
     max_score = max(max_score, maxs_[simd_lid + BN * b]);
   }
   max_score = simd_max(max_score);
 
   // Reduce the d
-  for (int b = 0; b < BLOCKS / BN; ++b) {
+  for (int b = 0; b < blocks / BN; ++b) {
     U factor = fast::exp(maxs_[simd_lid + BN * b] - max_score);
     sum_exp_score += factor * sums_[simd_lid + BN * b];
   }
   sum_exp_score = simd_sum(sum_exp_score);
 
   // Reduce the sum exp and partials
-  for (int b = 0; b < BLOCKS / BN; ++b) {
+  for (int b = 0; b < blocks / BN; ++b) {
     U factor = fast::exp(maxs_[simd_gid] - max_score);
 
     // Update the output accumulator

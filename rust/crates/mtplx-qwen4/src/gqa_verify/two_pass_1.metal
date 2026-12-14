@@ -1,14 +1,16 @@
   // MLX 0.32.2's `sdpa_vector_2pass_1` (sdpa_vector.h) for every verify row in
-  // one launch, with each threadgroup serving all GQA * R query vectors of
-  // its KV head: threadgroup (KV head, block), VPS vectors per simdgroup.
-  // A simdgroup reads each of its keys and values once into registers for its
-  // VPS vectors, and the threadgroup's simdgroups read the same key together,
-  // so a K/V block is loaded once for the whole group. Each vector's
-  // arithmetic is MLX's for a one-row decode over the keys below
-  // `params[0] + row + 1` (and, with HAS_MASK, its row of `mask`, row stride
-  // `params[1]`), and the partials, sums and maxs land in MLX's layout for
-  // `sdpa_vector_2pass_2` at BLOCKS blocks. `params[2]` holds the scale's
-  // bits. As in MLX, a key no vector of the simdgroup uses is not loaded.
+  // one launch, with each threadgroup serving SG * VPS of the GQA * R query
+  // vectors of its KV head: threadgroup (KV head and chunk, block), SG
+  // simdgroups of VPS vectors each, CHUNKS threadgroups per KV head and
+  // block. A simdgroup reads each of its keys and values once into registers
+  // for its VPS vectors, and the threadgroup's simdgroups read the same key
+  // together, so a K/V block is loaded once per chunk (once per KV group at
+  // one chunk). Each vector's arithmetic is MLX's for a one-row decode over
+  // the keys below `params[0] + row + 1` (and, with HAS_MASK, its row of
+  // `mask`, row stride `params[1]`), and the partials, sums and maxs land in
+  // MLX's layout for `sdpa_vector_2pass_2` at BLOCKS blocks. `params[2]`
+  // holds the scale's bits. As in MLX, a key no vector of the simdgroup uses
+  // is not loaded.
   constexpr int BD = 32;
   constexpr int qk_per_thread = D / BD;
   constexpr int v_per_thread = D / BD;
@@ -18,7 +20,8 @@
 
   const int sg = simdgroup_index_in_threadgroup;
   const int simd_lid = thread_index_in_simdgroup;
-  const int kv_head = threadgroup_position_in_grid.y;
+  const int kv_head = threadgroup_position_in_grid.y / CHUNKS;
+  const int base = ((threadgroup_position_in_grid.y % CHUNKS) * SG + sg) * VPS;
   const int block_idx = threadgroup_position_in_grid.z;
   const int first = params[0];
   const float scale = as_type<float>(params[2]);
@@ -35,7 +38,7 @@
 
   int n_max = 0;
   for (int j = 0; j < VPS; j++) {
-    const int vec = sg * VPS + j;
+    const int vec = base + j;
     const int r = min(vec / GQA, R - 1);
     rows_[j] = r;
     heads_[j] = kv_head * GQA + vec % GQA;
@@ -112,7 +115,7 @@
 
   // Write the sum and max and outputs
   for (int j = 0; j < VPS; j++) {
-    if (sg * VPS + j < NV) {
+    if (base + j < NV) {
       const int o_offset = heads_[j] * R + rows_[j];
       if (simd_lid == 0) {
         sums[o_offset * BLOCKS + block_idx] = sum_exp_score[j];
