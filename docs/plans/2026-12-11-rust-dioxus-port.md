@@ -69,8 +69,9 @@ now calls. The crate versions stay 0.34.0 / 0.7.0. The fork's `main` (`22890aba`
 MLX 0.32.4 / mlx-c v0.8.0. Against the runtime venv's MLX its mlx-sys build stops
 ("MLX_SYS_PREBUILT holds MLX 0.32.2, but mlx-c requires MLX 0.32.4"), and linking an
 MLX 0.32.4 would leave the MLX Python runs, so the pin stays on the 0.32.2 line until
-the Python runtime moves. The audit also found two defaults that differ from Python's
-and must be set at every call site: `QuantizedMatmulOptions { transpose: true }` and
+the Python runtime moves. The test of MLX 0.32.4 is recorded in the next subsection. The
+audit also found two defaults that differ from Python's and must be set at every call
+site: `QuantizedMatmulOptions { transpose: true }` and
 `MetalKernelOptions { ensure_row_contiguous: true }` (unless the Python site passes
 False). `MLX_ENABLE_TF32` changes f32 matmul results on M5, so both runtimes must see
 the same value in a parity run.
@@ -83,6 +84,79 @@ against the MLX headers mlx-sys builds and linked into the same static libmlx) i
 taken only for a primitive where A fails. It only subclasses `Primitive` and dispatches;
 all logic stays in Rust. Phase 5 item 12 says when A fails and records the path each
 primitive took. Phase 1 needs none.
+
+### The MLX 0.32.4 test (2026-12-13, MP-M5)
+
+The user asked for MLX 0.32.4 to be tested against the 0.32.2 pair the port and
+production run. Moving the port to the fork's `main`, and production Python to 0.32.4,
+stay the user's decisions. Neither has been done.
+
+- Setup.
+  - Python 0.32.4 ran in a scratch venv: the runtime venv's packages, `mlx` and
+    `mlx-metal` 0.32.4, and `mtplx_qsa_kernels` rebuilt against 0.32.4 headers. Its
+    pyproject pins `mlx==0.32.2`, so the build needs `--no-deps`.
+  - Both Python versions ran production's package (the overlay copy) with the native
+    engine off. `mtplx._engine` does not compile against 0.32.4, because MLX's
+    allocator API changed: `allocator::free` is gone, `malloc` returns `Data`, and
+    `set_data` takes a new signature. That gives 12 errors in `executor.mm`,
+    `executor.h`, `v3_metal_registry.mm` and `history_rows.cpp`.
+  - The port was built at `d1dd1344` with the pin moved to `22890aba` (MLX 0.32.4,
+    mlx-c v0.8.0). No source changed.
+  - Two unit tests fail on 0.32.4, out of 352 passed and 2 ignored:
+    - `row_stable::kernels_cover_four_bits_groups_and_fp16`. 0.32.4's `load_vector`
+      sums 2–6-bit inputs in float32 instead of the input type. So the row-stable
+      4-bit one-row kernels, copied from 0.32.2, no longer equal MLX's qmv: all 36
+      4-bit cases differ, plus 6 odd-shape fp16 8-bit cases. Every Qwen4 layer the
+      port reads is 8-bit group 64, and the Qwen4-shape test passes.
+    - `qsa::a_rebuilt_cache_equals_the_cold_prefills`. A pooled key cache now comes
+      out of a cold prefill row-contiguous, while the rebuilt view keeps its old
+      strides. The values and the selections are equal.
+- Correctness, Optimized-Quality pack, under the load lock (22:10–22:38). The guard
+  never fired.
+  - Python 0.32.4 against Python 0.32.2, natural-text gate, 12,367 positions:
+    - mean KL 1.25e-2 and top-1 96.22%;
+    - text accuracy 75.94%, against 75.75% on 0.32.2;
+    - that is within the noise-floor gate. The control, 0.32.2 against itself,
+      gives KL 0 and 100% top-1.
+    - On the Optimized-Speed pack the same comparison gives KL 1.24e-2, top-1 96.02%
+      and text 75.93% against 75.78%.
+  - Python's own greedy tokens move: 9 of the 15 reference cases change against the
+    0.32.2 references, between tokens 5 and 24 (long 2 of 3, short 3 of 3, QSA lanes
+    1 of 3, the six GDN cases 3 of 6).
+  - The port on 0.32.4 against Python on 0.32.4 is identical on every arm:
+    - stock long 3 of 3, short 3 of 3, MTP3 3 of 3 (acceptance 38.7%) and block 8
+      3 of 3 (25.0%);
+    - QSA lanes 3 of 3; GDN WY-NAX 3 of 3; both GDN lanes 6 of 6, with the lane
+      counts of 0.32.2 and no fallback;
+    - concurrency, one-token, MTP3 and the bank: every request got its solo tokens.
+- Timing, Optimized-Quality pack (22:50–23:12). `bench_port_fixes`, three rounds,
+  variants interleaved; medians of 0.32.4 against 0.32.2.
+
+  | Variant | Decode short | Decode 1.5K | Decode 8K | First token short | 1.5K | 8K |
+  |---|---|---|---|---|---|---|
+  | Port, one-token | −1.3% | −2.3% | −0.9% | −4.7% | −6.0% | −9.0% |
+  | Port, MTP3 | −0.1% | +3.7% | −3.8% | −5.9% | −7.7% | −9.1% |
+  | Port, block 8 | +9.6% | +3.8% | −7.3% | −5.2% | −5.9% | −10.2% |
+  | Python, one-token | −1.2% | −0.9% | −0.3% | −7.1% | +0.5% | −5.9% |
+
+  - One-token decode is 14.56 against 14.75 ms per token short, 14.50 against 14.84 at
+    1.5K, and 15.71 against 15.85 at 8K. Only at 1.5K do the round ranges not
+    overlap.
+  - The MTP3 and block 8 decode figures follow acceptance, not kernel speed, because
+    0.32.4 writes different tokens. Block 8 short accepts 0.226 against 0.262 and is
+    9.6% slower. At 8K it accepts 0.454 against 0.41 and is 7.3% faster.
+  - Python's figures are with the native engine off on both versions, so they are
+    not production's speed.
+- Reading. 0.32.4 passes the correctness gates. It is faster in prefill (first token
+  5–10% sooner in the port) and slightly faster in one-token decode (1–2%).
+- Before either side could move:
+  - production's native engine must be ported to the new allocator API;
+  - `mtplx_qsa_kernels` must drop its `mlx==0.32.2` pin;
+  - the port's copies of 0.32.2 kernels must be brought to 0.32.4: the row-stable
+    4-bit qmv, item 8's `sdpa_vector` (97 lines differ) and the Steel tier's
+    `steel_attention.h` (148 lines);
+  - 0.32.4 also changes `quantized.h`, `fp_quantized*.h` and `gemv_masked.h`, and adds
+    gated-delta kernels.
 
 ### Server: axum 0.8 + tokio
 
