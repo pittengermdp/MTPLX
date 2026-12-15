@@ -658,6 +658,79 @@ async fn a_missing_repository_fails_in_both_modes() {
     assert!(!root.exists(), "a missing repository leaves no folder");
 }
 
+/// A `models/Foo` argument is a folder in the working tree, not a repository:
+/// Python's `pull_model` refuses it before it makes any request at all
+/// (`mtplx/hf_loader.py:4400-4402`).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_local_folder_refuses_to_pull_in_every_mode() {
+    let endpoint = spawn_hub(hub(vec![("Acme/Plain-Model", plain_repo())], &[])).await;
+    let home = tempfile::tempdir().expect("a temporary HOME");
+    let root = home.path().join("models");
+    let root_arg = root.to_str().expect("UTF-8 path");
+    let detail = "pull requires a Hugging Face repo id or URL, got: models/Foo";
+
+    let run = pull(
+        home.path(),
+        &endpoint,
+        &["models/Foo", "--model-dir", root_arg],
+    )
+    .await;
+    assert_eq!(run.code, 1, "a refusal is a failed pull");
+    assert_eq!(run.stdout, "");
+    assert!(
+        run.stderr.contains(detail),
+        "the human path says what Python says: {}",
+        run.stderr
+    );
+    assert!(
+        !run.stderr.contains("pulling "),
+        "the refusal comes before any transfer note: {}",
+        run.stderr
+    );
+
+    let run = pull(
+        home.path(),
+        &endpoint,
+        &["models/Foo", "--json", "--model-dir", root_arg],
+    )
+    .await;
+    assert_eq!(run.code, 1);
+    assert_eq!(run.stderr, "");
+    let document: Value = serde_json::from_str(&run.stdout).expect("one JSON document");
+    expect_keys(&document, FAILED_DOCUMENT, "--json refusal");
+    assert_eq!(document["error"], "pull failed");
+    assert_eq!(document["model"], "models/Foo");
+    assert_eq!(document["detail"], detail);
+    assert_eq!(document["phase"], "download");
+    assert_eq!(document["http_status"], Value::Null);
+    assert!(
+        document.get("hint").is_none(),
+        "a refusal is not a network failure"
+    );
+
+    let run = pull(
+        home.path(),
+        &endpoint,
+        &["models/Foo", "--progress-json", "--model-dir", root_arg],
+    )
+    .await;
+    assert_eq!(run.code, 1);
+    assert_eq!(run.stderr, "");
+    let events = run.lines();
+    assert_eq!(kinds(&events), ["resolving", "failed"]);
+    assert_eq!(events[0]["repo_id"], "models/Foo");
+    expect_keys(&events[1], FAILED, "failed");
+    assert_eq!(events[1]["error"], "pull_failed");
+    assert_eq!(events[1]["message"], detail);
+    assert_eq!(events[1]["detail"], detail);
+
+    assert!(!root.exists(), "a refused pull creates no model root");
+    assert!(
+        !home.path().join("unused-models").exists(),
+        "and writes nothing through the default one"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_failing_file_names_its_phase_and_file() {
     // The tree lists a file the resolve route then refuses.

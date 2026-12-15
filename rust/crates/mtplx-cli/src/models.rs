@@ -79,8 +79,9 @@ pub fn pull_run(args: &PullArgs) -> Result<ExitCode> {
 }
 
 fn pull_human(args: &PullArgs) -> Result<()> {
-    let repo = repo_id_from_ref(&args.model)
-        .ok_or_else(|| anyhow!("{:?} names no Hugging Face repository", args.model))?;
+    let model = args.model.trim();
+    let repo = repo_id_from_ref(model)
+        .ok_or_else(|| anyhow!("pull requires a Hugging Face repo id or URL, got: {model}"))?;
     let root = model_root(args.model_dir.as_deref());
     let options = PullOptions {
         endpoint: args.endpoint.trim_end_matches('/').to_owned(),
