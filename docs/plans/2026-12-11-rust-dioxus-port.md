@@ -6125,3 +6125,81 @@ free.
     - `MTPLX_ROW_STABLE_GREEDY_VERIFY=0` takes a verify of 3, 5 and 8 rows at 300 tokens from 36.9, 43.9 and
       57.2 ms to 33.6, 42.1 and 50.9 ms;
     - `MTPLX_ROW_STABLE_QPRODUCT=0` makes them slower, at 37.5, 51.8 and 66.3 ms.
+
+### Merged tip 94f97b4d on MP-M5, production's Speed pack (2026-12-15)
+
+**What this is, and what it is not.** `scripts/bench/qwen4_port/bench_port_fixes.py` ran here: the
+head-to-head decode harness of the `ea7e34f0` baseline, this time at a merged head and on the pack
+production actually serves. **This is not phase 8's fixed workload set.** That set is
+`scripts/profile/phase8_workloads.py`, which additionally sends a 128-token prompt, cold and warm
+text cut into disjoint slices so no two requests share content, **one sampled request at
+production's settings** (temperature 1.0, top_p 0.95, top_k 20), and 2, 3 and 4 concurrent streams
+released by a barrier, with each unit voided if it ran above the load ceiling. None of that is
+measured at a merged head yet, so phase 8's step 1 and step 4 gate both stay open. MP-M2 has not
+been measured at any merged head at all.
+
+Run: MP-M5, `Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Speed`, one copy at a time under the load
+lock, window 09:59:22–10:54:20 (3,298 s), min free 56.9 GiB, **no guard abort**, no production event
+during it. 3 rounds, order rotated per round, `--short-tokens 256 --long-tokens 16`,
+`--long-prompt-tokens 2048,8192,22528 --warm-repeat --warm-hit`, quiet gates load 10 / gpu 15 / 60 s,
+per-variant load ceiling 10. Port binary `mtplx-rs-a10296a4`, sha256 `57662ed2e3073446`, built at
+a10296a4; trunk at 94f97b4d differs from it only in the plan doc and `scripts/bench/replay/`, no Rust.
+Python arms ran production's installed overlay through `BENCH_PYTHON_PATH`. 180 rows:
+`scripts/bench/qwen4_port/results/MP-M5-tip-speedpack-94f97b4d.json`.
+
+**Decode, ms a token (median of 3 rounds).**
+
+| arm | short | 2K | 8K | 22.5K |
+|---|---:|---:|---:|---:|
+| port one-token | 19.47 | 18.97 | 19.49 | 19.61 |
+| port MTP3 | 13.04 | 11.74 | 14.43 | 15.32 |
+| port block 8 | 11.52 | 14.32 | 14.60 | 13.99 |
+| Python server, its defaults | 7.28 | 20.48 | 16.83 | 19.78 |
+| Python server, `--generation-mode ar` | 13.62 | 17.59 | 16.90 | 18.70 |
+| Python in-process stock `generate_ar` | 25.05 | 28.37 | 30.73 | 28.87 |
+
+**Head to head, short prompt, tokens a second.**
+
+| comparison | port | Python | port as % of Python |
+|---|---:|---:|---:|
+| one-token vs Python's AR | 51.4 | 73.4 | **69.9%** |
+| block 8 vs Python's default | 86.8 | 137.5 | **63.2%** |
+| MTP3 vs Python's default | 76.7 | 137.5 | 55.8% |
+
+Acceptance on the short prompt: MTP3 0.489, block 8 0.335. Python's default arm reaches 137.5 here
+against 109.7 at `ea7e34f0` on the Quality pack, so the yardstick has not moved — the port's
+one-token arm is 66.28–67.86 tok/s at §5h's measurement, and this server-level run puts it at 51.4
+on the Speed pack, which is the number that matters because it is the pack in service.
+
+**Time to first token, seconds.**
+
+| arm | 2K cold | 8K | 22.5K | 2K warm-hit |
+|---|---:|---:|---:|---:|
+| port one-token | 0.70 | 2.05 | 5.94 | **0.04** |
+| port MTP3 | 0.72 | 2.22 | 6.94 | 0.03 |
+| port block 8 | 0.70 | 2.39 | 6.53 | 0.03 |
+| Python server, defaults | 0.47 | 2.12 | 5.45 | 0.52 |
+| Python server, AR | 0.48 | 1.61 | 4.86 | 0.48 |
+
+Cold prefill is 1.35–1.46× Python's at 2K and 1.13–1.35× at 22.5K. The warm-hit column favours the
+port by 12–16×, **but it is not yet a like-for-like measurement**: the driver starts Python with
+`--ssd-session-cache off` while the port ran its own defaults, so part of that ratio is configuration.
+It needs a matched bank arm before it is recorded as a win.
+
+**Losslessness holds at server level on this pack.** Across all 10 prompts, each of the three Rust
+variants returned one identical `text_sha` per prompt — AR, MTP depth 3 and block width 8 agree on
+every response, 10 of 10 prompts. §5b's condition is met end to end on `lut4_lm` experts, not only
+through `reference.py`.
+
+**The one cell I do not trust.** Python's default arm measures 20.48 ms a token at 2K against 7.28 at
+short and 16.83 at 8K — non-monotonic, and the same shape appeared in the 2-round cut of this run
+(25.84). Either the server switches a lane at that length or the first send of the length absorbs a
+cost the others do not. It is excluded from every ratio above; the 8K and 22.5K cells are used
+instead. It is worth one targeted look because it is Python, not the port.
+
+**Consequence for the gap list.** The deficit here is 6.9 ms a token at one-token against Python's
+own AR arm, and Python's advantage grows with its speculative default. Neither is explained by
+drafting quality — acceptance is the port's own. The unported fused LUT4 lanes (§5d, step 6 and
+"Production's chain, later") are the leading candidate for the MoE share and are inventory-graded at
+~500–700 lines for PAIR and ~150–250 for OUT_H32, both claimed bit-identical to the stock chain and
+therefore gateable on fixtures alone.
