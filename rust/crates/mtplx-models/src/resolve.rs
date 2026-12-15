@@ -9,8 +9,11 @@ use crate::local::{SOURCE_MARKER_FILE, expand_user, is_complete, safe_model_name
 use crate::{Error, Result};
 
 /// The first `/`-separated segments that make a reference a working folder
-/// rather than a repository (`mtplx/artifacts.py:1065-1066`); `/models/` and
-/// `outputs/` are the download and forge trees this repository ignores.
+/// rather than a repository (`mtplx/artifacts.py:1065-1066`).
+///
+/// `models` and `outputs` are the download and forge trees, both ignored by
+/// this repository's own `.gitignore`. Python compares all four exactly, so a
+/// capitalised `Models/Repo` stays a repository.
 pub(crate) const LOCAL_PATH_PREFIXES: [&str; 4] =
     ["models", "outputs", "RESEARCH:PLANS", "REFERENCES:TOOLS"];
 
@@ -70,10 +73,13 @@ pub fn repo_id_from_ref(text: &str) -> Option<String> {
 }
 
 /// Whether `text` names a local path instead of a repository
-/// (`_is_local_like_model_ref`, `mtplx/artifacts.py:1059-1066`), in Python's
-/// order: something that exists relative to the working directory — a file
-/// as much as a folder; a leading `/`, `./`, `../` or `~`; or a first segment
-/// of [`LOCAL_PATH_PREFIXES`], present or not.
+/// (`_is_local_like_model_ref`, `mtplx/artifacts.py:1059-1066`), tested in
+/// Python's order.
+///
+/// True when the ref exists relative to the working directory — a file as
+/// much as a folder —, when it starts with `/`, `./`, `../` or `~`, or when
+/// its first segment is in [`LOCAL_PATH_PREFIXES`] whether or not that folder
+/// is there.
 fn is_local_like_model_ref(text: &str) -> bool {
     expand_user(Path::new(text)).exists()
         || text.starts_with('/')
