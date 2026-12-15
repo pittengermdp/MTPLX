@@ -2,10 +2,11 @@
 //! the stock path (no deferred combine, no compiled decode runs).
 
 use std::path::Path;
+use std::rc::Rc;
 
 use mtplx_mlx::QuantizedLinear;
 use mtplx_mlx::mlx_rs::ops::indexing::{IndexOp, take_axis};
-use mtplx_mlx::mlx_rs::ops::{DequantizeOptions, concatenate, dequantize, tile};
+use mtplx_mlx::mlx_rs::ops::{DequantizeOptions, concatenate, dequantize, stack, tile};
 use mtplx_mlx::mlx_rs::transforms::{async_eval, eval};
 use mtplx_mlx::mlx_rs::{Array, Dtype};
 
@@ -20,6 +21,7 @@ use crate::kv_int8;
 use crate::moe::SparseMoe;
 use crate::mtp::{MtpCache, MtpHead};
 use crate::ple::{NgramTable, Ple, PleCache};
+use crate::vision::VisionPrompt;
 use crate::weights::Weights;
 use crate::{Error, Result};
 
@@ -86,9 +88,30 @@ impl LayerCache {
 /// The per-request state of the whole model.
 pub struct Cache {
     layers: Vec<LayerCache>,
+    /// The image request's tower rows and positions ([`Cache::set_vision`]).
+    vision: Option<Rc<VisionPrompt>>,
 }
 
 impl Cache {
+    /// Make the cache an image request's (`None`: text): its forwards take
+    /// the tower rows of `vision` for the image pads in their rows, and its
+    /// attention layers rotate every row at the request's positions, rows
+    /// inside its M-RoPE table at their `(t, h, w)` positions and rows past
+    /// it at `index + delta` (Python's `vision_rope` scope over every trunk
+    /// forward of the request). A restored cache starts as text.
+    pub fn set_vision(&mut self, vision: Option<Rc<VisionPrompt>>) {
+        for layer in &mut self.layers {
+            layer.kv.vision.clone_from(&vision);
+        }
+        self.vision = vision;
+    }
+
+    /// The image request's state, when [`Cache::set_vision`] gave one.
+    #[must_use]
+    pub fn vision(&self) -> Option<&Rc<VisionPrompt>> {
+        self.vision.as_ref()
+    }
+
     /// Tokens the attention layers have seen.
     #[must_use]
     pub fn offset(&self) -> i32 {
@@ -142,6 +165,39 @@ impl Cache {
                 .chain(self.layers.iter().flat_map(LayerCache::arrays)),
         )?;
         Ok(())
+    }
+}
+
+/// `embedded` (`[batch, rows, hidden]`) with each batch row's image pad rows
+/// replaced by their tower rows (`_splice_rows_into_embedded`): batch row `b`
+/// holds the rows from sequence index `rows[b].1` of a sequence with image
+/// state `rows[b].0`. Unchanged when no pad falls in the rows.
+fn spliced(embedded: Array, rows: &[(Option<&VisionPrompt>, i32)]) -> Result<Array> {
+    if rows.iter().all(|(vision, _)| vision.is_none()) {
+        return Ok(embedded);
+    }
+    let mut out = Vec::with_capacity(rows.len());
+    let mut changed = false;
+    for (index, &(vision, start)) in rows.iter().enumerate() {
+        let batch =
+            i32::try_from(index).map_err(|_| Error::Config(format!("batch row {index}")))?;
+        let row = embedded.index(batch);
+        match vision
+            .map(|vision| vision.splice(&row, start))
+            .transpose()?
+            .flatten()
+        {
+            Some(spliced) => {
+                changed = true;
+                out.push(spliced);
+            }
+            None => out.push(row),
+        }
+    }
+    if changed {
+        Ok(stack(&out, 0)?)
+    } else {
+        Ok(embedded)
     }
 }
 
@@ -319,7 +375,11 @@ impl Model {
             &text.rope_parameters.rope_type,
             text.rotary_dim(),
         )?
-        .tabled(glue.has(Fusion::Attention));
+        .tabled(glue.has(Fusion::Attention))
+        .with_mrope(
+            &text.rope_parameters.mrope_section,
+            text.rope_parameters.mrope_interleaved,
+        );
         let table = if layers.iter().any(|l| l.ple.is_some()) {
             Some(NgramTable::open(pack)?)
         } else {
@@ -359,6 +419,13 @@ impl Model {
         let (head, unused) = MtpHead::load(pack, self.config.clone(), self.glue)?;
         self.mtp = Some(head);
         Ok(unused)
+    }
+
+    /// Whether the model rotates image rows at three-axis M-RoPE positions
+    /// (the pack's `mrope_section` fits its rotated pairs).
+    #[must_use]
+    pub fn rope_has_mrope(&self) -> bool {
+        self.rope.has_mrope()
     }
 
     /// Whether the MTP head is loaded.
@@ -589,7 +656,12 @@ impl Model {
             .mtp
             .as_ref()
             .ok_or_else(|| Error::Config("the MTP head is not loaded".into()))?;
-        let embedded = self.embed.forward(tokens)?;
+        // Row `r` pairs the trunk's row at `offset + r` with the token at
+        // `offset + r + 1` (`spliced_embeddings_for_window`).
+        let embedded = spliced(
+            self.embed.forward(tokens)?,
+            &[(cache.layer.kv.vision.as_deref(), cache.offset() + 1)],
+        )?;
         let fused = head.fuse(widened, &embedded)?;
         let (stream, _) = self.layer_forward(
             &head.layer,
@@ -635,7 +707,13 @@ impl Model {
                 caches.len()
             )));
         }
-        let embedded = self.embed.forward(tokens)?;
+        let embedded = spliced(
+            self.embed.forward(tokens)?,
+            &caches
+                .iter()
+                .map(|cache| (cache.layer.kv.vision.as_deref(), cache.offset() + 1))
+                .collect::<Vec<_>>(),
+        )?;
         let fused = head.fuse(widened, &embedded)?;
         let mut layers: Vec<&mut LayerCache> =
             caches.iter_mut().map(|cache| &mut cache.layer).collect();
@@ -705,6 +783,7 @@ impl Model {
     pub fn new_cache(&self) -> Cache {
         Cache {
             layers: self.layers.iter().map(|_| LayerCache::default()).collect(),
+            vision: None,
         }
     }
 
@@ -906,6 +985,16 @@ impl Model {
         let _serving = kv_int8::Serving::enter(logits_keep.is_some());
         observe("input_ids", &token_array);
         let embedded = self.embed.forward(&token_array)?;
+        let embedded = match caches {
+            Caches::One(cache) => spliced(embedded, &[(cache.vision.as_deref(), cache.offset())])?,
+            Caches::Lanes(lanes) => spliced(
+                embedded,
+                &lanes
+                    .iter()
+                    .map(|cache| (cache.vision.as_deref(), cache.offset()))
+                    .collect::<Vec<_>>(),
+            )?,
+        };
         let mut hidden = tile(&embedded, &[1, 1, self.config.text.hc_count])?;
         observe("layer_in_0", &hidden);
         let mut tapped: Vec<(usize, Array)> = Vec::new();
@@ -1069,6 +1158,7 @@ mod tests {
     fn cache(layers: usize) -> Cache {
         Cache {
             layers: (0..layers).map(|_| LayerCache::default()).collect(),
+            vision: None,
         }
     }
 

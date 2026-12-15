@@ -23,6 +23,7 @@ mod sampling;
 pub mod scheduler;
 pub mod score;
 mod ssd;
+mod vision;
 
 pub use bank::{
     BankEntryReport, BankLimits, BankOptions, BankReport, BankStats, EntryBytes, LastLookup,
@@ -49,6 +50,7 @@ pub use sampling::{Sampler, SamplingParams};
 pub use scheduler::Priority;
 pub use score::{PROMPT_SCORING_CHUNK_ROWS, PromptScores, ScoredRow};
 pub use ssd::{SsdAdmin, SsdArchived, SsdDescription, SsdOptions, SsdStats};
+pub use vision::{bank_view, pack_rotates_image_rows};
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -209,6 +211,8 @@ pub struct Engine {
     context_limit: usize,
     prefill_width: PrefillWidth,
     unread: Vec<String>,
+    /// The image path: the vision contract, the lazy tower and its row cache.
+    vision: std::cell::RefCell<vision::Vision>,
 }
 
 /// The context limit when `MTPLX_CONTEXT_LIMIT` does not set one: room for the
@@ -303,6 +307,7 @@ impl Engine {
             context_limit,
             prefill_width,
             unread: report.unused,
+            vision: std::cell::RefCell::default(),
         })
     }
 

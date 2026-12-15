@@ -4415,6 +4415,118 @@ Checks:
     the fan count, the chassis). It is compared only on the same Mac.
 - The server contract compares the `/health` `overdrive` keys with Python's.
 
+## 5h. Phase 7: image input
+
+Written 2026-12-14 by the vision session (rust-port-vision), branch `feat/rust-port-vision`, built on
+integration ef32e2d9 and merged with integration 6c7a73e4 (12a) at 4253478a. Python's path, which the port follows: `mtplx/vision/` (decode, `smart_resize`,
+`preprocess_images`, the Qwen3-VL tower and merger, the digest row cache), the Qwen4 encoder's
+vision segments, `_vision_rows_for_image`, `build_mrope_positions` and `_vision_chunk_cos_sin`,
+the QSA indexer's `_vision_position_cos_sin`, and the bank's `vision_bank_key_ids` /
+`image_safe_restore_len`.
+
+### Shape
+
+| Where | What changed |
+|---|---|
+| `mtplx-vision` (new) | `decode` (size and pixel limits, EXIF transpose, RGB; JPEG through vendored libjpeg-turbo, PNG, GIF, WebP, BMP), `resample` (a port of Pillow 13.0.0's `Resample.c` bicubic, 8-bit two-pass fixed point), `preprocess` (`smart_resize`, normalisation, patch layout), `tower` (the Qwen3-VL tower and merger in BF16, the same MLX ops as Python's ops path), `cache` (rows by image digest, least recently used past 32,768 rows, never an image of the prompt being built), `mrope` (`build_mrope_positions`: the `[3, N]` table and its delta), `keys` (the bank's keyed view: digest surrogates, image spans, the restore clamp), `spec` (the pack's vision config) |
+| `mtplx-pack` encoder | An image part emits `<\|vision_start\|><\|image_pad\|><\|vision_end\|>` as Python's `_append_content_segments` does; `EncodedPrompt.images` lists each image's URL in `_qwen4_extract_images_ordered`'s order. Video and audio parts are still refused |
+| `mtplx-qwen4` | `VisionPrompt` (the rows, the pad positions, the table and delta), set on the trunk `Cache` and the `MtpCache` at lane start. `Model::run` and `mtp_forward` overwrite pad rows of the embedding by pad rank; attention rotates each row at its 3-axis position (table rows inside the table, `index + delta` on every axis past it); the QSA indexer's queries and pooled keys rotate the same way. A cache with no vision state computes what it computed before |
+| `mtplx-engine` | `Request.vision: Option<Arc<VisionInput>>`, last field (`None` for every text request). The engine thread loads the tower on the first image, runs it (or reads the row cache), builds the `VisionPrompt` and the prompt's keyed view, and starts the lane through `start_lane_banked` like text. Status gains `vision_resident_bytes` (skipped when `None`) |
+| Session bank | An image prompt is looked up and kept in its keyed view (`vision_bank_key_ids`: each image's pads replaced by surrogates of its digest, grid and position scheme), as the lookup prompt and `EntryInfo.tokens`; format 3 and `Identity` unchanged. Before `insert`, `key_images` drops every checkpoint inside an image, and with it its `plans` and `inexact` entries (both read from the checkpoints kept). A debug assertion after `lookup` checks that `image_safe_restore_len` would move nothing. Image prefill is cut by the same `spans::plan` as text (the splice runs inside each chunk's forward), so `Plan::ran` describes what ran. The server picks and records sessions by the same keyed view (`mtplx_engine::bank_view`, the lane's own function), as Python's server does; whether the pack rotates image rows at three-axis positions, which salts the keys, is one rule (`config::rotates_image_rows`) that `Rope::with_mrope` and the server both read. A request whose view cannot be built leaves the bank out |
+| `mtplx-server` | Image parts on the chat routes, so also on `/v1/responses` (`input_image`) and `/v1/messages` (`image` blocks), which translate to chat `image_url` parts and run through `chat::start`. Bytes come from a `data:` URL (lenient base64) or an http(s) URL (10 s connect and read timeouts, 50 MB cap); anything else is refused with Python's message. Pads expand per image with Python's two error messages; a pack without `model-vision.safetensors` answers 400 "model has no vision tower". `/v1/completions` takes no images. `/health` reports `vision: {enabled, formats}` as Python does (formats png, jpeg, webp whether or not the pack has a tower) |
+
+### Results (2026-12-14)
+
+**Offline, against fixtures recorded from the Python runtime** (`rust/tools/vision/make_fixtures.py`,
+`crates/mtplx-vision/tests/fixtures`):
+
+| Step | Cases | Result |
+|---|---|---|
+| Decode | 27 files: PNG (RGB, RGBA, palette, palette with tRNS, grey, grey with alpha, 16-bit RGB and grey), JPEG (baseline, progressive, grey, CMYK, EXIF orientations 2–8), an orientation-6 PNG, still and animated GIF, lossless and lossy WebP, BMP, and two refusals (bytes no decoder reads; a PNG past the dimension limit) | same RGB bytes, same refusals |
+| Bicubic resample | 9 fixtures (up, down by 2×, fractional, wide, one axis only, a single row and column) | identical |
+| `smart_resize` | 516 sizes, 5 bound cases | identical |
+| Preprocessed patches | 6 images (tiny, an exact multiple, clipped mean, raw, packed, packed wide) | f32 bytes identical |
+| M-RoPE table and delta | 11 prompts: text only, one image, two, an image first, an image last, a start offset of 100, a large grid, extra pads, a short block, pads with no image, a video pad | identical |
+| Keyed view | digest, bank keys under both schemes, spans, clamp, safe restore length, runs, unkeyed prompts | identical |
+| Encoder and pad expansion | 3 encoder cases, 5 expansion cases | identical ids |
+| Bank keying (`an_image_entry_keeps_no_checkpoint_inside_an_image`) | a committed image entry: checkpoints before, inside, at the end of the image and at the turn's end | the entry holds the keyed tokens; the checkpoint inside the image is gone with its `plans` and `inexact` entries, every kept checkpoint keeps its plan |
+| Prompts of the 7 image requests below | `image_reference.py --encode-only` (Python's `encode_qwen4_chat`, thinking off) against `mtplx-rs encode` | 7 of 7 identical ids; expanded lengths 331, 437, 104, 101, 102, 732, 34, as the Rust server reports |
+
+Decoders: libjpeg-turbo 3.1.0 (`turbojpeg` 1.6.0 with `turbojpeg-sys` 1.2.0, built from vendored
+source); Pillow 13.0.0 bundles libjpeg-turbo 3.2.0, and the bytes still match on every fixture. PNG
+`png` 0.18.1, GIF `gif` 0.14.2, WebP `image-webp` 0.2.5 (Pillow: libwebp 1.6.0), BMP `image` 0.25.10.
+Resize: the Pillow port above, which takes the vertical pass first when the height shrinks more than
+twice as much as the width, as Pillow does.
+
+**On MP-M5, Quality pack** (`rust/tools/vision`), one copy at a time under the lock, Rust copies with
+`MTPLX_WIRED_LIMIT_BYTES=1 MTPLX_GPU_KEEPALIVE=0`. Swap stood near 29.5 of 30.7 GB in the morning
+window; two parity runs stalled 10 and 6 min outside their timed load and cases, which the
+comparisons do not depend on.
+
+1. *Tower rows.* `tower_rows_ref.py` ran Python's `decode_image` → `preprocess_images` → tower on a
+   recorded image set (`make_image_set.py`: a 640×480 drawing, 300 pads; an 800×500 bar chart,
+   400 pads; three 70-pad images, one EXIF-rotated and one CMYK JPEG). `tests/real_tower.rs` ran the
+   Rust tower on Python's patches: **0 of 1,863,680 BF16 elements differ** across the 5 images.
+   The tower loads lazily in about 0.1 s and holds 893,142,496 bytes.
+2. *Text parity, stock.env*, integration's binary and the branch's, each compared with the other and
+   with Python's reference: long (3 cases), short (3), MTP3 (3), block 8 (3), the QSA lanes (3), the
+   six-case GDN lanes and WY-NAX only (3). **Every case identical both ways** (24 cases). After the merge with 6c7a73e4 (binary at f20e3ad0), the short, MTP3 and block 8 arms against Python's reference: **3 of 3 identical each**.
+3. *Decode timing*, shipped defaults, paired ABBA boots, 3 boots per arm with a warm-up and 3 × 256
+   tokens each:
+
+   | Mode | Integration mean (tok/s) | Vision mean (tok/s) | Runs |
+   |---|---|---|---|
+   | One-token | 66.28 | 67.86 | 60.6–69.9 |
+   | MTP3 | 64.64 | 64.18 | 56.0–76.0 |
+
+   Every MTP3 run of both binaries drafted 390 tokens and accepted 125. The load average stood near 7
+   (other sessions' processes), and both differences sit inside the spread.
+4. *Image answers*, stock.env, greedy, thinking off, 64 tokens: photo, chart, small, EXIF-rotated,
+   CMYK, two images in one message, and a text-only control (`image_chat.py`). Rust one-token and
+   MTP3: 7 of 7 answers identical, prompt tokens 331, 437, 104, 101, 102, 732 and 34.
+   The follow-up window (2026-12-14 20:21, merged binary at 86fa7d1a) scored both arms against
+   Python's one-token reference — `generate_ar`, 64 tokens, through the MTP-patched runtime, which
+   Python's splice needs: **7 of 7 answers identical** in each, prompt and completion token counts
+   equal (`window/out-1214-2008/cmp-images-ar-vs-ref-ar.txt`, `cmp-images-mtp3-vs-ref-ar.txt`). The
+   earlier window had scored 1 of 7, and had to: its reference was Python's speculative MTP3 run,
+   which differs from Python's own one-token answer even on the text control.
+5. *Head-of-line*: one image request sent while 3 greedy text streams decode (`hol.py`), on a fresh
+   server; the longest gap between text tokens from the image's send to its first token + 0.5 s.
+
+   | Server | Phase | Image first token (s) | Longest text gap (s) | Gaps before: median, longest (s) |
+   |---|---|---|---|---|
+   | Rust (shipped defaults, one-token) | cold: tower load + forward + prefill | 0.52 | 0.32 | 0.023, 0.20 |
+   | | warm: new image, forward + prefill | 0.43 | 0.44 | 0.025, 0.25 |
+   | | cached: rows from the cache, prefill | 0.32 | 0.32 | 0.027, 0.24 |
+   | Python (its image mode: MTP depth 3, serial scheduler, latency preset; SSD session cache off) | cold: first image | 0.37 | 0.22 | 0.029, 0.63 |
+   | | warm: new image | 0.50 | 0.37 | 0.034, 0.25 |
+   | | cached: rows from its cache | 0.25 | 0.26 | 0.031, 0.22 |
+
+   The cold load costs the streams no more than a warm forward does, so the tower stays on the
+   engine thread. Python's server answers an image only in MTP mode, so its rows are MTP3 and Rust's one-token: they compare the shape of the stall (0.22–0.37 s for Python, 0.32–0.44 s for Rust), not the decode speed.
+6. *Session bank with images* (`bank_image.py`), stock.env, greedy, 32 tokens, a RAM-only bank
+   (exact restores), the same 20:22 window: **5 of 5 steps as expected for both the one-token and
+   the MTP3 server** (`window/out-1214-2008/cmp-bank-ar.txt`, `cmp-bank-mtp3.txt`). The repeated
+   turns restore past their images — 103 of 104 tokens cached for the small one, 330 of 331 for
+   the photo — the CMYK step, whose token ids equal the rgb one's, misses with
+   `prefix_divergence_at_token` (the keyed view, not the ids, tells the images apart), first turns
+   miss with `new_session`, and all five answers are byte-equal to the no-bank run. Before the
+   server fix, image turns never reached the bank and the same check scored 3 of 5.
+
+The Python servers ran with `MTPLX_WIRED_LIMIT_BYTES=45900000000` and `--ssd-session-cache off`:
+Python's qwen4 check refuses a wired cap below the pack's resident floor (weight files
+39,395,204,875 bytes + 6 GiB = 45,837,655,819). The Python reference scripts, which load the runtime
+without a server, ran with the Rust copies' 1-byte cap.
+
+### Not in this phase
+
+- **Memory-priced admission.** Integration's admission does not price memory yet, and the bank sizes
+  its budget at load, before the tower exists. The tower's and the row cache's bytes are in engine
+  status (`vision_resident_bytes`) for whichever admission or grant prices memory first (12b's).
+- **Decode on a cache hit.** The server decodes and preprocesses every image before the engine looks
+  up its rows; Python skips decoding on a digest hit.
+- Video and audio parts.
+
 ## 6. Operating rules for the port
 
 - Parity runs load one extra copy of a model on MP-M5 at a time, only with the user's

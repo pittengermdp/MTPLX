@@ -1,0 +1,196 @@
+[
+ {
+  "cols": 1536,
+  "config": {
+   "size": {
+    "longest_edge": 16384,
+    "shortest_edge": 1024
+   }
+  },
+  "grid": [
+   1,
+   2,
+   4
+  ],
+  "in_h": 45,
+  "in_w": 70,
+  "input": "tiny.rgb",
+  "name": "tiny",
+  "pad_count": 2,
+  "patches": "tiny.f32",
+  "patches_sha256": "d7680b70e6e26c816e63917ac15da46c62aa804727d4393f5a452c939ab07c44",
+  "resized": [
+   64,
+   32
+  ],
+  "rows": 8
+ },
+ {
+  "cols": 1536,
+  "config": {
+   "size": {
+    "longest_edge": 16384,
+    "shortest_edge": 1024
+   }
+  },
+  "grid": [
+   1,
+   6,
+   4
+  ],
+  "in_h": 96,
+  "in_w": 64,
+  "input": "exact.rgb",
+  "name": "exact",
+  "pad_count": 6,
+  "patches": "exact.f32",
+  "patches_sha256": "720335534884c647c780d0195f4d0e35d3055a541407884b6dcab46f59cc537e",
+  "resized": [
+   64,
+   96
+  ],
+  "rows": 24
+ },
+ {
+  "cols": 1536,
+  "config": {
+   "image_mean": [
+    0.48145466,
+    0.4578275,
+    0.40821073
+   ],
+   "image_std": [
+    0.26862954,
+    0.26130258,
+    0.27577711
+   ],
+   "size": {
+    "longest_edge": 16384,
+    "shortest_edge": 1024
+   }
+  },
+  "grid": [
+   1,
+   2,
+   4
+  ],
+  "in_h": 45,
+  "in_w": 70,
+  "input": "clip_mean.rgb",
+  "name": "clip_mean",
+  "pad_count": 2,
+  "patches": "clip_mean.f32",
+  "patches_sha256": "50b639cd6f97bf341d71e05b6d804415030f26987bae7ef8faf97ac16a23d26a",
+  "resized": [
+   64,
+   32
+  ],
+  "rows": 8
+ },
+ {
+  "cols": 1536,
+  "config": {
+   "do_normalize": false,
+   "do_rescale": false,
+   "size": {
+    "longest_edge": 16384,
+    "shortest_edge": 1024
+   }
+  },
+  "grid": [
+   1,
+   4,
+   4
+  ],
+  "in_h": 64,
+  "in_w": 64,
+  "input": "raw.rgb",
+  "name": "raw",
+  "pad_count": 4,
+  "patches": "raw.f32",
+  "patches_sha256": "0a797ed7c89910e538ce4963e5e9d77b6447d17b22e8e2df3520ab373fbb2e85",
+  "resized": [
+   64,
+   64
+  ],
+  "rows": 16
+ },
+ {
+  "cols": 1536,
+  "config": {
+   "image_mean": [
+    0.5,
+    0.5,
+    0.5
+   ],
+   "image_std": [
+    0.5,
+    0.5,
+    0.5
+   ],
+   "merge_size": 2,
+   "patch_size": 16,
+   "size": {
+    "longest_edge": 16777216,
+    "shortest_edge": 65536
+   },
+   "temporal_patch_size": 2
+  },
+  "grid": [
+   1,
+   14,
+   20
+  ],
+  "in_h": 200,
+  "in_w": 300,
+  "input": "pack.rgb",
+  "name": "pack",
+  "pad_count": 70,
+  "patches": null,
+  "patches_sha256": "eded9c02908c56e4b944bd52d683a539fa4f74f96f241315b28a18b0a0f4b707",
+  "resized": [
+   320,
+   224
+  ],
+  "rows": 280
+ },
+ {
+  "cols": 1536,
+  "config": {
+   "image_mean": [
+    0.5,
+    0.5,
+    0.5
+   ],
+   "image_std": [
+    0.5,
+    0.5,
+    0.5
+   ],
+   "merge_size": 2,
+   "patch_size": 16,
+   "size": {
+    "longest_edge": 16777216,
+    "shortest_edge": 65536
+   },
+   "temporal_patch_size": 2
+  },
+  "grid": [
+   1,
+   8,
+   62
+  ],
+  "in_h": 120,
+  "in_w": 1000,
+  "input": "pack_wide.rgb",
+  "name": "pack_wide",
+  "pad_count": 124,
+  "patches": null,
+  "patches_sha256": "71114a1df30f0bd9272c047793d5d7b47a695148d8431074fed3f2532e0c9365",
+  "resized": [
+   992,
+   128
+  ],
+  "rows": 496
+ }
+]

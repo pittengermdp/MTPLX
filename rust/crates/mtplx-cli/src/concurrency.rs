@@ -184,6 +184,7 @@ fn serve(
                     session: session_of(plan[index].prompt, banked),
                     policy: None,
                     score_top_k: None,
+                    vision: None,
                 })
                 .context("submitting a request")?;
             next += 1;

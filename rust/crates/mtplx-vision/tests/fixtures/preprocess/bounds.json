@@ -1,0 +1,60 @@
+[
+ {
+  "config": {},
+  "max_pixels": 1003520,
+  "min_pixels": 3136
+ },
+ {
+  "config": {
+   "size": {
+    "longest_edge": 16384,
+    "shortest_edge": 1024
+   }
+  },
+  "max_pixels": 16384,
+  "min_pixels": 1024
+ },
+ {
+  "config": {
+   "max_pixels": 65536,
+   "min_pixels": 4096
+  },
+  "max_pixels": 65536,
+  "min_pixels": 4096
+ },
+ {
+  "config": {
+   "max_pixels": 8192,
+   "min_pixels": 2048,
+   "size": {
+    "longest_edge": 16384,
+    "shortest_edge": 1024
+   }
+  },
+  "max_pixels": 8192,
+  "min_pixels": 2048
+ },
+ {
+  "config": {
+   "image_mean": [
+    0.5,
+    0.5,
+    0.5
+   ],
+   "image_std": [
+    0.5,
+    0.5,
+    0.5
+   ],
+   "merge_size": 2,
+   "patch_size": 16,
+   "size": {
+    "longest_edge": 16777216,
+    "shortest_edge": 65536
+   },
+   "temporal_patch_size": 2
+  },
+  "max_pixels": 16777216,
+  "min_pixels": 65536
+ }
+]

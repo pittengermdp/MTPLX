@@ -27,10 +27,26 @@ pub struct RopeParameters {
     /// Fraction of the head dimension that is rotated.
     #[serde(default)]
     pub partial_rotary_factor: Option<f64>,
+    /// `mrope_section`: the frequency pairs of the t, h and w axes an image
+    /// row rotates by (empty: image rows rotate as text).
+    #[serde(default)]
+    pub mrope_section: Vec<i32>,
+    /// Whether the axes take the pairs in turn (`mrope_interleaved`).
+    #[serde(default)]
+    pub mrope_interleaved: bool,
 }
 
 fn default_rope_type() -> String {
     "default".to_owned()
+}
+
+/// Whether a rotary embedding of `pairs` rotated pairs rotates image rows
+/// at three-axis positions by `section` (`mrope_section`): Python builds the
+/// M-RoPE axes when the section is not empty and its pairs fit the rotated
+/// ones; otherwise image rows rotate as text.
+#[must_use]
+pub fn rotates_image_rows(section: &[i32], pairs: i32) -> bool {
+    !section.is_empty() && section.iter().sum::<i32>() <= pairs
 }
 
 /// `text_config` of the pack.
@@ -151,6 +167,14 @@ impl TextConfig {
             rotary += 2;
         }
         rotary
+    }
+
+    /// Whether image rows rotate at three-axis positions
+    /// ([`rotates_image_rows`] of the pack's `mrope_section` and rotated
+    /// pairs), read from the config alone.
+    #[must_use]
+    pub fn rotates_image_rows(&self) -> bool {
+        rotates_image_rows(&self.rope_parameters.mrope_section, self.rotary_dim() / 2)
     }
 
     /// Whether the zero-based layer `index` carries a PLE block.

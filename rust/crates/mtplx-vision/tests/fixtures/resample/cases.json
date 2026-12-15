@@ -1,0 +1,83 @@
+[
+ {
+  "in_h": 48,
+  "in_w": 64,
+  "input": "down2x_in.rgb",
+  "name": "down2x",
+  "out_h": 24,
+  "out_w": 32,
+  "output": "down2x_out.rgb"
+ },
+ {
+  "in_h": 48,
+  "in_w": 64,
+  "input": "down_frac_in.rgb",
+  "name": "down_frac",
+  "out_h": 29,
+  "out_w": 37,
+  "output": "down_frac_out.rgb"
+ },
+ {
+  "in_h": 30,
+  "in_w": 50,
+  "input": "up_smooth_in.rgb",
+  "name": "up_smooth",
+  "out_h": 96,
+  "out_w": 128,
+  "output": "up_smooth_out.rgb"
+ },
+ {
+  "in_h": 17,
+  "in_w": 31,
+  "input": "h_only_in.rgb",
+  "name": "h_only",
+  "out_h": 17,
+  "out_w": 64,
+  "output": "h_only_out.rgb"
+ },
+ {
+  "in_h": 17,
+  "in_w": 31,
+  "input": "v_only_in.rgb",
+  "name": "v_only",
+  "out_h": 40,
+  "out_w": 31,
+  "output": "v_only_out.rgb"
+ },
+ {
+  "in_h": 150,
+  "in_w": 200,
+  "input": "down_wide_in.rgb",
+  "name": "down_wide",
+  "out_h": 25,
+  "out_w": 33,
+  "output": "down_wide_out.rgb"
+ },
+ {
+  "in_h": 5,
+  "in_w": 7,
+  "input": "up_tiny_in.rgb",
+  "name": "up_tiny",
+  "out_h": 32,
+  "out_w": 32,
+  "output": "up_tiny_out.rgb"
+ },
+ {
+  "in_h": 1,
+  "in_w": 100,
+  "input": "row_in.rgb",
+  "name": "row",
+  "out_h": 1,
+  "out_w": 40,
+  "output": "row_out.rgb"
+ },
+ {
+  "in_h": 100,
+  "in_w": 1,
+  "input": "column_in.rgb",
+  "name": "column",
+  "out_h": 33,
+  "out_w": 1,
+  "output": "column_out.rgb"
+ }
+]

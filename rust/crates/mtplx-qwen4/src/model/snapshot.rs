@@ -283,6 +283,7 @@ impl PositionalLayer {
                 self.qsa_pooled_len,
             ),
             int8: Mirror::new(),
+            vision: None,
         }
     }
 
@@ -315,6 +316,7 @@ impl PositionalLayer {
             offset: position,
             qsa,
             int8: Mirror::new(),
+            vision: None,
         })
     }
 }
@@ -464,7 +466,10 @@ impl Model {
                 })
             })
             .collect::<Result<Vec<_>>>()?;
-        Ok(Cache { layers: restored })
+        Ok(Cache {
+            layers: restored,
+            vision: None,
+        })
     }
 }
 
