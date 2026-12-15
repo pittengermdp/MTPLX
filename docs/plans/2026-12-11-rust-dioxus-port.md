@@ -1957,6 +1957,28 @@ the workspace; nothing was loaded.
   - Python accepts these against its float32 reference by tolerance, not bit for bit:
     cosine at least 0.9995 and relative L2 at most 0.03 in bf16 (`moe_grouped_verify.py:7495`).
   - So each lands after the first path as its own phase 5-style lane, with its own gate.
+  - **Lane inventory (2026-12-15), with the card order adopted.** Read from Python's kernels and
+    confirmed at runtime by the production-arm reference load that step 5's attribution window
+    captured (`production-arm-lane-log.txt`; its own startup names the lanes it turns on):
+
+    | lane | launches replaced vs stock | bits changed? | gate | est. lines |
+    |---|---|---|---|---|
+    | PAIR, fused gate+up tile launch | 6 → 2 per gate/up call | unproven; MSL claims stock's rounding | identity on recorded fixtures; KL only if it fails | ~500–700 Rust, MSL already vendored, ~250 recorder |
+    | OUT_H32, down's FWHT in the epilogue | down's FWHT32 launch → 0 | claimed bit-identical, unproven | same identity gate as PAIR (one card) | ~150–250 plus `out_signs` plumbing |
+    | Coalesced decode, M ≤ 3 | stock's ≥8 → 3 whole-trunk launches | yes | class C: fixture bits against the recorded **production arm**, the token gate against a production-arm `reference.py`, noise-floor KL past the first chunk, then speed | ~1,300–1,800 (≈1,100 MSL vendored, 500–700 Rust) |
+    | Grouped verify, M 4–10 and 11–16 | → 4 and 5 | yes | class C at verify widths, plus §5b row-stability (verify rows equal decode rows) | ~1,200–1,600 |
+    | Staged NAX, M 5–8 and 9–16 under S-Mode | → 4 and 5, no per-row weight re-dequant | yes | class C, and only after S-Mode's port scope lands | ~1,800–2,400 |
+
+    First card is **PAIR plus OUT_H32**: the cheapest two, both *claimed* bit-identical to the stock
+    chain, so they are gateable on fixtures with no quality risk, and if that holds the cutover-parity
+    question reduces to "port the fusions and nothing changes but speed".
+
+    The runtime load confirms the split the pack advertises: production prints `sanitize fused
+    gate+up: 80 modules` and `sanitize installed Lut4SwitchLinear: 21 modules`, where the stock arm
+    installs **101** — 80 plus 21, matching this section's count of `down_proj` being `lut4_lm` in
+    exactly 21 layers. Production's fused arm therefore replaces 80 of the 101 module launches with
+    pairs and keeps the 21 downs, which is the arithmetic behind the ~500–700-line estimate for PAIR
+    and why it is the first card rather than the coalesced decode path.
 - **The identity gate.**
   1. Kernels, on one layer's LUT4 experts from the pack with fixed random inputs:
      - `Lut4Switch::forward` equals Python's `down`/`switch_down` bit for bit.
@@ -2250,6 +2272,24 @@ what each fixture holds.
     (rejected) — roughly 600–1200 lines across 2–3 crates including the SSE controls. The
     open design question (which crate owns the run state machine) must be answered before
     coding; t5's stop report carries the full route table with file:line schemas.
+  - **Answered 2026-12-15: `mtplx-bench` owns the run state machine.** Extend its `Runner` with the
+    control plane and add the registry hub there; `mtplx-server` contributes the nine routes and
+    holds one `Arc<AimeRuns>` in `AppState`, driving the runner over loopback HTTP exactly as
+    Python's in-server runner does. The three constraints that decide it: a run must survive the
+    client disconnecting (the hub spawns the detached task and treats subscribers as optional, so a
+    disconnect only unsubscribes); the CLI must not duplicate the lifecycle (both entry points call
+    the same `Runner`); and `mtplx-bench` stays MLX-free because it gains no dependency — it is
+    already an HTTP client, `axum` remains a dev-dependency, and the server-hosted runner reaches
+    generation through its own chat route rather than through engine types. Rejected: **server owns
+    it** (relocates ~1,300 contract-tested lines, breaks `cargo test -p mtplx-bench`'s model-free
+    fixture harness, makes `bench aime` require the routes on the target when today it works against
+    any OpenAI endpoint, and contradicts the CLI decision above — at least 1,600 lines of churn);
+    **engine owns it** (the machine is prompts, grading, JSONL and an HTTP client, none of it
+    scheduler domain, ~1,000 lines of dataset and validator assets dragged into `mtplx-engine`, and
+    an in-process submit escapes the loopback shape the fixtures replay); **a new `mtplx-aime`
+    crate** (~80 lines of packaging that buys nothing). Priority sits below the speed work: the
+    rescue pass and per-request ids completed the CLI path, so what the routes still buy is the
+    app's benchmark tab and attaching to a run another client started.
 
 ### Phase 8 — profile-driven optimization of all the port's code
 
