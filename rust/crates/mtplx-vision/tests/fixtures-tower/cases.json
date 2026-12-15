@@ -1,0 +1,367 @@
+{
+ "cases": [
+  {
+   "grids": [
+    [
+     1,
+     6,
+     4
+    ]
+   ],
+   "input_index": 0,
+   "name": "one",
+   "output": "one.bf16",
+   "output_dtype": "mlx.core.bfloat16",
+   "output_shape": [
+    6,
+    64
+   ],
+   "rows": 24,
+   "sha256": "28a666554b2bca8b436d4cc6d8a622d8172e0810b41a55d07db25c9e46f7a423"
+  },
+  {
+   "grids": [
+    [
+     1,
+     4,
+     6
+    ],
+    [
+     1,
+     2,
+     2
+    ]
+   ],
+   "input_index": 1,
+   "name": "two",
+   "output": "two.bf16",
+   "output_dtype": "mlx.core.bfloat16",
+   "output_shape": [
+    7,
+    64
+   ],
+   "rows": 28,
+   "sha256": "4a593b2af4dc163f1cbc0097238eb2ef18b6f843981a717f17cb23b39b3f3c50"
+  },
+  {
+   "grids": [
+    [
+     2,
+     4,
+     4
+    ]
+   ],
+   "input_index": 2,
+   "name": "frames",
+   "output": "frames.bf16",
+   "output_dtype": "mlx.core.bfloat16",
+   "output_shape": [
+    8,
+    64
+   ],
+   "rows": 32,
+   "sha256": "5971f01effdf65545dc4cd62f0c9d986672e96a2bcabf345aaa9a7b708989d3d"
+  },
+  {
+   "grids": [
+    [
+     1,
+     20,
+     14
+    ]
+   ],
+   "input_index": 3,
+   "name": "large",
+   "output": "large.bf16",
+   "output_dtype": "mlx.core.bfloat16",
+   "output_shape": [
+    70,
+    64
+   ],
+   "rows": 280,
+   "sha256": "70c8fbbfad8fcd531e1b5639b63dc770b9250f04d42b7b23a56f6ba4a55f6d2b"
+  }
+ ],
+ "generator": "rust/tools/vision/make_tower_fixture.py",
+ "input_high": 1.0,
+ "input_low": -1.0,
+ "input_seed": 20261215,
+ "mlx": "0.32.2",
+ "scales": {
+  "bias": [
+   0.02,
+   0.0
+  ],
+  "matrix": [
+   0.05,
+   0.0
+  ],
+  "norm": [
+   0.1,
+   1.0
+  ]
+ },
+ "tensors": [
+  {
+   "kind": "bias",
+   "name": "blocks.0.attn.proj.bias",
+   "shape": [
+    144
+   ]
+  },
+  {
+   "kind": "matrix",
+   "name": "blocks.0.attn.proj.weight",
+   "shape": [
+    144,
+    144
+   ]
+  },
+  {
+   "kind": "bias",
+   "name": "blocks.0.attn.qkv.bias",
+   "shape": [
+    432
+   ]
+  },
+  {
+   "kind": "matrix",
+   "name": "blocks.0.attn.qkv.weight",
+   "shape": [
+    432,
+    144
+   ]
+  },
+  {
+   "kind": "bias",
+   "name": "blocks.0.mlp.linear_fc1.bias",
+   "shape": [
+    176
+   ]
+  },
+  {
+   "kind": "matrix",
+   "name": "blocks.0.mlp.linear_fc1.weight",
+   "shape": [
+    176,
+    144
+   ]
+  },
+  {
+   "kind": "bias",
+   "name": "blocks.0.mlp.linear_fc2.bias",
+   "shape": [
+    144
+   ]
+  },
+  {
+   "kind": "matrix",
+   "name": "blocks.0.mlp.linear_fc2.weight",
+   "shape": [
+    144,
+    176
+   ]
+  },
+  {
+   "kind": "bias",
+   "name": "blocks.0.norm1.bias",
+   "shape": [
+    144
+   ]
+  },
+  {
+   "kind": "norm",
+   "name": "blocks.0.norm1.weight",
+   "shape": [
+    144
+   ]
+  },
+  {
+   "kind": "bias",
+   "name": "blocks.0.norm2.bias",
+   "shape": [
+    144
+   ]
+  },
+  {
+   "kind": "norm",
+   "name": "blocks.0.norm2.weight",
+   "shape": [
+    144
+   ]
+  },
+  {
+   "kind": "bias",
+   "name": "blocks.1.attn.proj.bias",
+   "shape": [
+    144
+   ]
+  },
+  {
+   "kind": "matrix",
+   "name": "blocks.1.attn.proj.weight",
+   "shape": [
+    144,
+    144
+   ]
+  },
+  {
+   "kind": "bias",
+   "name": "blocks.1.attn.qkv.bias",
+   "shape": [
+    432
+   ]
+  },
+  {
+   "kind": "matrix",
+   "name": "blocks.1.attn.qkv.weight",
+   "shape": [
+    432,
+    144
+   ]
+  },
+  {
+   "kind": "bias",
+   "name": "blocks.1.mlp.linear_fc1.bias",
+   "shape": [
+    176
+   ]
+  },
+  {
+   "kind": "matrix",
+   "name": "blocks.1.mlp.linear_fc1.weight",
+   "shape": [
+    176,
+    144
+   ]
+  },
+  {
+   "kind": "bias",
+   "name": "blocks.1.mlp.linear_fc2.bias",
+   "shape": [
+    144
+   ]
+  },
+  {
+   "kind": "matrix",
+   "name": "blocks.1.mlp.linear_fc2.weight",
+   "shape": [
+    144,
+    176
+   ]
+  },
+  {
+   "kind": "bias",
+   "name": "blocks.1.norm1.bias",
+   "shape": [
+    144
+   ]
+  },
+  {
+   "kind": "norm",
+   "name": "blocks.1.norm1.weight",
+   "shape": [
+    144
+   ]
+  },
+  {
+   "kind": "bias",
+   "name": "blocks.1.norm2.bias",
+   "shape": [
+    144
+   ]
+  },
+  {
+   "kind": "norm",
+   "name": "blocks.1.norm2.weight",
+   "shape": [
+    144
+   ]
+  },
+  {
+   "kind": "bias",
+   "name": "merger.linear_fc1.bias",
+   "shape": [
+    576
+   ]
+  },
+  {
+   "kind": "matrix",
+   "name": "merger.linear_fc1.weight",
+   "shape": [
+    576,
+    576
+   ]
+  },
+  {
+   "kind": "bias",
+   "name": "merger.linear_fc2.bias",
+   "shape": [
+    64
+   ]
+  },
+  {
+   "kind": "matrix",
+   "name": "merger.linear_fc2.weight",
+   "shape": [
+    64,
+    576
+   ]
+  },
+  {
+   "kind": "bias",
+   "name": "merger.norm.bias",
+   "shape": [
+    144
+   ]
+  },
+  {
+   "kind": "norm",
+   "name": "merger.norm.weight",
+   "shape": [
+    144
+   ]
+  },
+  {
+   "kind": "bias",
+   "name": "patch_embed.proj.bias",
+   "shape": [
+    144
+   ]
+  },
+  {
+   "kind": "matrix",
+   "name": "patch_embed.proj.weight",
+   "shape": [
+    144,
+    3,
+    2,
+    16,
+    16
+   ]
+  },
+  {
+   "kind": "matrix",
+   "name": "pos_embed.weight",
+   "shape": [
+    64,
+    144
+   ]
+  }
+ ],
+ "vision_config": {
+  "deepstack_visual_indexes": [],
+  "depth": 2,
+  "hidden_size": 144,
+  "in_channels": 3,
+  "intermediate_size": 176,
+  "model_type": "qwen3_5",
+  "num_heads": 2,
+  "num_position_embeddings": 64,
+  "out_hidden_size": 64,
+  "patch_size": 16,
+  "spatial_merge_size": 2,
+  "temporal_patch_size": 2
+ },
+ "weight_seed": 20261214
+}

@@ -31,6 +31,7 @@ pub mod security;
 pub mod session;
 mod settings_view;
 pub mod thermal;
+mod vision;
 
 pub use admin::{AdminFuture, NoSessionBank, SessionAdmin};
 pub use backend::{Backend, FakeBackend, Script, Steered};
@@ -95,6 +96,8 @@ pub struct AppState {
     guard_encodings: guard::Encodings,
     /// The fan state the thermal routes and `/health` read.
     fans: RwLock<Arc<thermal::Fans>>,
+    /// The pack's image contract; `None` for a text-only pack.
+    vision: Option<vision::Vision>,
 }
 
 impl AppState {
@@ -200,6 +203,7 @@ impl AppState {
             guard_settings: RwLock::new(guard::GuardSettings::default()),
             guard_encodings: guard::Encodings::default(),
             fans: RwLock::new(Arc::new(fans)),
+            vision: vision::Vision::for_pack(pack),
         }))
     }
 

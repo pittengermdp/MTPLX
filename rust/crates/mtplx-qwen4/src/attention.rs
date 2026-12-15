@@ -10,6 +10,7 @@
 //! of its cache, kept beside the bfloat16 one ([`KvCache::int8`]).
 
 use std::cell::RefCell;
+use std::rc::Rc;
 
 use mtplx_mlx::mlx_rs::fast::{
     ScaledDotProductAttentionMask, rms_norm, scaled_dot_product_attention,
@@ -24,6 +25,7 @@ use crate::causal::Causal;
 use crate::gdn::inv_sqrt;
 use crate::glue::{self, Projections};
 use crate::qsa::{QsaCache, QsaIndexer, Selection, Tier};
+use crate::vision::{VisionPrompt, mrope_axes};
 use crate::weights::Weights;
 use crate::{Error, Result, prefill_w4a8};
 use crate::{gqa_verify, kv_int8};
@@ -53,6 +55,9 @@ pub struct KvCache {
     /// cut back by [`KvCache::trim`]. A cache built over restored buffers
     /// starts it empty, and the next served forward rebuilds it.
     pub int8: kv_int8::Mirror,
+    /// The image request's positions, when its rows rotate at them (see
+    /// [`crate::Cache::set_vision`]); `None` for text.
+    pub vision: Option<Rc<VisionPrompt>>,
 }
 
 impl KvCache {
@@ -122,6 +127,9 @@ pub struct Rope {
     /// spelling and grown by doubling, so a step slices its rows instead of
     /// computing them. The model runs on one thread.
     table: Option<RefCell<Option<(Array, Array)>>>,
+    /// The M-RoPE axis (0 t, 1 h, 2 w) of each frequency, when the pack
+    /// rotates image rows at three-axis positions (`_mrope_axes`).
+    axes: Option<Vec<usize>>,
 }
 
 impl Rope {
@@ -145,7 +153,84 @@ impl Rope {
         Ok(Self {
             inv_freq,
             table: None,
+            axes: None,
         })
+    }
+
+    /// This embedding with the M-RoPE axes of `section` (`mrope_section`)
+    /// when [`crate::config::rotates_image_rows`]; image rows then rotate by
+    /// them, otherwise as text.
+    #[must_use]
+    pub fn with_mrope(mut self, section: &[i32], interleaved: bool) -> Self {
+        let pairs = self.inv_freq.shape()[0];
+        self.axes = crate::config::rotates_image_rows(section, pairs)
+            .then(|| mrope_axes(section, interleaved, pairs));
+        self
+    }
+
+    /// Whether image rows rotate at three-axis positions.
+    #[must_use]
+    pub fn has_mrope(&self) -> bool {
+        self.axes.is_some()
+    }
+
+    /// `_mrope_cos_sin(positions3, inv_freq, axes)`: frequency `f` of row `s`
+    /// rotates by `float32(positions[s][axes[f]]) * inv_freq[f]`.
+    fn mrope_cos_sin(&self, axes: &[usize], positions: &[[i32; 3]]) -> Result<(Array, Array)> {
+        let rows = i32::try_from(positions.len())
+            .map_err(|_| Error::Config(format!("{} positions", positions.len())))?;
+        let pairs = i32::try_from(axes.len())
+            .map_err(|_| Error::Config(format!("{} M-RoPE axes", axes.len())))?;
+        let picked: Vec<i32> = positions
+            .iter()
+            .flat_map(|position| axes.iter().map(move |&axis| position[axis]))
+            .collect();
+        let angles = Array::from_slice(&picked, &[rows, pairs])
+            .as_dtype(Dtype::Float32)?
+            .multiply(self.inv_freq.expand_dims(0)?)?;
+        let emb = concatenate(&[&angles, &angles], -1)?;
+        Ok((emb.cos()?, emb.sin()?))
+    }
+
+    /// The tables of `rows` rows from sequence index `start` of a sequence
+    /// whose rows rotate at `vision`'s positions (`_vision_chunk_cos_sin`):
+    /// the rows inside its table at their table positions, the rows past it
+    /// as plain rows at `index + delta`. Without M-RoPE axes or an image,
+    /// [`Rope::cos_sin`].
+    pub(crate) fn chunk_cos_sin(
+        &self,
+        vision: Option<&VisionPrompt>,
+        start: i32,
+        rows: i32,
+    ) -> Result<(Array, Array)> {
+        let (Some(vision), Some(axes)) = (vision, &self.axes) else {
+            return self.cos_sin(start, rows);
+        };
+        let inside = ((start + rows).min(vision.table_len()) - start).clamp(0, rows);
+        if inside == 0 {
+            return self.cos_sin(start + vision.delta(), rows);
+        }
+        let positions: Vec<[i32; 3]> = (start..start + inside)
+            .map(|index| vision.position3(index))
+            .collect();
+        let (cos_in, sin_in) = self.mrope_cos_sin(axes, &positions)?;
+        if inside == rows {
+            return Ok((cos_in, sin_in));
+        }
+        let (cos_past, sin_past) = self.cos_sin(start + inside + vision.delta(), rows - inside)?;
+        Ok((
+            concatenate(&[&cos_in, &cos_past], 0)?,
+            concatenate(&[&sin_in, &sin_past], 0)?,
+        ))
+    }
+
+    /// The tables of rows at the `(t, h, w)` `positions`, one row each
+    /// (`_mrope_cos_sin`); `None` without M-RoPE axes.
+    pub(crate) fn mrope_table(&self, positions: &[[i32; 3]]) -> Result<Option<(Array, Array)>> {
+        self.axes
+            .as_deref()
+            .map(|axes| self.mrope_cos_sin(axes, positions))
+            .transpose()
     }
 
     /// This embedding with its rows read from a table (`tabled`) or computed
@@ -327,15 +412,29 @@ impl Attention {
             Some(indexer) => {
                 let qk = indexer.project(x)?;
                 if int8.is_some() {
-                    indexer.select_tokens(&qk, rope, &mut cache.qsa, start, rows)?
+                    indexer.select_tokens_at(
+                        &qk,
+                        rope,
+                        &mut cache.qsa,
+                        start,
+                        rows,
+                        cache.vision.as_deref(),
+                    )?
                 } else {
-                    indexer.select(&qk, rope, &mut cache.qsa, start, rows)?
+                    indexer.select_at(
+                        &qk,
+                        rope,
+                        &mut cache.qsa,
+                        start,
+                        rows,
+                        cache.vision.as_deref(),
+                    )?
                 }
             }
             None => Selection::Dense,
         };
         let (q, gate, k, v) = self.project(x)?;
-        let (cos, sin) = rope.cos_sin(start, rows)?;
+        let (cos, sin) = rope.chunk_cos_sin(cache.vision.as_deref(), start, rows)?;
         let (cos, sin) = (cos.expand_dims(1)?, sin.expand_dims(1)?);
         let (q, k) = self.rotate(&q, &k, &cos, &sin)?;
         let v = v.transpose_axes(&[0, 2, 1, 3])?;
@@ -457,11 +556,23 @@ impl Attention {
             None => None,
         };
         let (q, gate, k, v) = self.project(x)?;
-        let positions: Vec<i32> = offsets
-            .iter()
-            .flat_map(|&offset| offset..offset + rows)
-            .collect();
-        let (cos, sin) = rope.cos_sin_at(&positions)?;
+        let (cos, sin) = if caches.iter().any(|cache| cache.vision.is_some()) && rope.has_mrope() {
+            // A lane of an image request: each lane's rows as its own
+            // forward rotates them, joined in lane order.
+            let tables = caches
+                .iter()
+                .zip(&offsets)
+                .map(|(cache, &start)| rope.chunk_cos_sin(cache.vision.as_deref(), start, rows))
+                .collect::<Result<Vec<_>>>()?;
+            let (cos, sin): (Vec<Array>, Vec<Array>) = tables.into_iter().unzip();
+            (concatenate(&cos, 0)?, concatenate(&sin, 0)?)
+        } else {
+            let positions: Vec<i32> = offsets
+                .iter()
+                .flat_map(|&offset| offset..offset + rows)
+                .collect();
+            rope.cos_sin_at(&positions)?
+        };
         let (cos, sin) = (
             cos.reshape(&[batch, rows, 1, -1])?,
             sin.reshape(&[batch, rows, 1, -1])?,
@@ -477,9 +588,23 @@ impl Attention {
                     (Some(indexer), Some(qk)) => {
                         let qk = qk.index(lane..lane + 1);
                         if int8.is_some() {
-                            indexer.select_tokens(&qk, rope, &mut cache.qsa, start, rows)?
+                            indexer.select_tokens_at(
+                                &qk,
+                                rope,
+                                &mut cache.qsa,
+                                start,
+                                rows,
+                                cache.vision.as_deref(),
+                            )?
                         } else {
-                            indexer.select(&qk, rope, &mut cache.qsa, start, rows)?
+                            indexer.select_at(
+                                &qk,
+                                rope,
+                                &mut cache.qsa,
+                                start,
+                                rows,
+                                cache.vision.as_deref(),
+                            )?
                         }
                     }
                     _ => Selection::Dense,
@@ -803,6 +928,150 @@ pub(crate) mod tests {
     use mtplx_mlx::mlx_rs::Array;
     use mtplx_mlx::mlx_rs::ops::indexing::IndexOp;
     use mtplx_mlx::mlx_rs::ops::{arange, concatenate};
+
+    /// The bits of a float32 table, row-major.
+    fn bits(table: &Array) -> Result<Vec<u32>> {
+        let table = table.as_dtype(mtplx_mlx::mlx_rs::Dtype::Float32)?;
+        table.eval()?;
+        Ok(table
+            .as_slice::<f32>()
+            .iter()
+            .map(|v| v.to_bits())
+            .collect())
+    }
+
+    /// The bits of a fixture file of little-endian float32 values.
+    fn fixture_bits(path: &std::path::Path) -> Vec<u32> {
+        let bytes = std::fs::read(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        bytes
+            .chunks_exact(4)
+            .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+            .collect()
+    }
+
+    fn mrope_fixture() -> serde_json::Value {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures-mrope/cases.json"
+        );
+        let text = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{path}: {e}"));
+        serde_json::from_str(&text).unwrap_or_else(|e| panic!("{path}: {e}"))
+    }
+
+    fn ints(value: &serde_json::Value) -> Vec<i32> {
+        value
+            .as_array()
+            .unwrap_or_else(|| panic!("not a list: {value}"))
+            .iter()
+            .map(|v| i32::try_from(v.as_i64().expect("an integer")).expect("an i32"))
+            .collect()
+    }
+
+    /// The trunk's chunk tables and the indexer's per-row tables of an
+    /// image request equal Python's (`rust/tools/vision/make_mrope_fixture.py`)
+    /// bit for bit: chunks inside the M-RoPE table, straddling its end and
+    /// past it, with and without the cached text table.
+    #[test]
+    fn mrope_tables_equal_python_bit_for_bit() -> Result<()> {
+        let fixture = mrope_fixture();
+        let section = ints(&fixture["mrope_section"]);
+        let rotary =
+            i32::try_from(fixture["rotary_dim"].as_i64().expect("rotary_dim")).expect("an i32");
+        assert_eq!(
+            crate::vision::mrope_axes(&section, true, rotary / 2),
+            ints(&fixture["axes"])
+                .into_iter()
+                .map(|a| usize::try_from(a).expect("an axis"))
+                .collect::<Vec<_>>()
+        );
+        let table: Vec<[i32; 3]> = fixture["table"]
+            .as_array()
+            .expect("table")
+            .iter()
+            .map(|row| {
+                let row = ints(row);
+                [row[0], row[1], row[2]]
+            })
+            .collect();
+        let delta = i32::try_from(fixture["delta"].as_i64().expect("delta")).expect("an i32");
+        let vision = crate::vision::VisionPrompt::new(
+            Array::zeros::<f32>(&[0, 4])?,
+            Vec::new(),
+            table,
+            delta,
+        )?;
+        let dir =
+            std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures-mrope"));
+        for tabled in [false, true] {
+            let rope = Rope::new(
+                fixture["rope_theta"].as_f64().expect("theta"),
+                "default",
+                rotary,
+            )?
+            .tabled(tabled)
+            .with_mrope(&section, true);
+            for case in fixture["cases"].as_array().expect("cases") {
+                let name = case["name"].as_str().expect("name");
+                let (cos, sin) = match case["kind"].as_str() {
+                    Some("chunk") => {
+                        let at = |key: &str| {
+                            i32::try_from(case[key].as_i64().expect(key)).expect("an i32")
+                        };
+                        rope.chunk_cos_sin(Some(&vision), at("start"), at("rows"))?
+                    }
+                    Some("points") => {
+                        let positions: Vec<[i32; 3]> = ints(&case["positions"])
+                            .into_iter()
+                            .map(|p| vision.position3(p))
+                            .collect();
+                        rope.mrope_table(&positions)?.expect("M-RoPE axes")
+                    }
+                    other => panic!("{name}: kind {other:?}"),
+                };
+                for (kind, got) in [("cos", &cos), ("sin", &sin)] {
+                    let want = fixture_bits(&dir.join(format!("{name}.{kind}.f32")));
+                    let got = bits(got)?;
+                    assert_eq!(got.len(), want.len(), "{name}.{kind} (tabled {tabled})");
+                    let differ = got.iter().zip(&want).filter(|(a, b)| a != b).count();
+                    assert_eq!(
+                        differ, 0,
+                        "{name}.{kind}: {differ} values differ (tabled {tabled})"
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// With equal axes the M-RoPE table of a position is its plain table,
+    /// bit for bit, so rows past an image's table may take the text table;
+    /// and without an image the chunk tables are the text ones.
+    #[test]
+    fn equal_axes_mrope_is_plain_rope() -> Result<()> {
+        for tabled in [false, true] {
+            let rope = Rope::new(10_000_000.0, "default", 64)?
+                .tabled(tabled)
+                .with_mrope(&[11, 11, 10], true);
+            for start in [0, 17, 4093, 131_071, 262_000] {
+                let rows = 9;
+                let positions: Vec<[i32; 3]> = (start..start + rows).map(|p| [p; 3]).collect();
+                let (cos, sin) = rope.mrope_table(&positions)?.expect("M-RoPE axes");
+                let (plain_cos, plain_sin) = rope.cos_sin(start, rows)?;
+                assert_eq!(bits(&cos)?, bits(&plain_cos)?, "cos at {start}");
+                assert_eq!(bits(&sin)?, bits(&plain_sin)?, "sin at {start}");
+                let (text_cos, text_sin) = rope.chunk_cos_sin(None, start, rows)?;
+                assert_eq!(bits(&text_cos)?, bits(&plain_cos)?, "text cos at {start}");
+                assert_eq!(bits(&text_sin)?, bits(&plain_sin)?, "text sin at {start}");
+            }
+        }
+        let plain = Rope::new(10_000_000.0, "default", 64)?;
+        assert!(!plain.has_mrope());
+        assert!(plain.mrope_table(&[[1, 2, 3]])?.is_none());
+        // A section wider than the rotated pairs leaves image rows as text.
+        let wide = Rope::new(10_000_000.0, "default", 64)?.with_mrope(&[20, 20, 20], true);
+        assert!(!wide.has_mrope());
+        Ok(())
+    }
 
     /// Rows of several lanes rotated at `offset_b + r` equal each lane's
     /// own rows rotated as one sequence, bit for bit: one row per lane (a
@@ -1575,6 +1844,7 @@ pub(crate) mod tests {
             offset: cache.offset,
             qsa: QsaCache::from_buffers(raw.cloned(), pooled.cloned(), pooled_len),
             int8: crate::kv_int8::Mirror::new(),
+            vision: None,
         };
         let x = bf16_normal(&[1, 1, HIDDEN], 152)?;
         let trimmed = attention.forward(&x, &rope, &mut cache)?;

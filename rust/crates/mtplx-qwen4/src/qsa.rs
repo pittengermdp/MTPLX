@@ -26,6 +26,7 @@ use mtplx_mlx::{QuantizedLinear, RowStable, narrow};
 
 use crate::attention::{Rope, apply_partial_rope};
 use crate::qsa_lanes::{self, Blocks};
+use crate::vision::VisionPrompt;
 use crate::weights::Weights;
 use crate::{Error, Result};
 use crate::{kv_int8, qsa_dump, qsa_sparse, rot8};
@@ -53,6 +54,10 @@ pub struct QsaCache {
     /// S-Mode's rotated INT8 mirror of the pooled blocks ([`rot8`]): empty
     /// unless the lane scores this cache.
     rot8: rot8::Mirror,
+    /// `position_ids`: the `(t, h, w)` position each raw key was written at
+    /// (`record_position_ids`), kept from an image request's first write on;
+    /// `None` for text. Pooled blocks rotate at their first row's.
+    positions: Option<Vec<[i32; 3]>>,
 }
 
 impl QsaCache {
@@ -91,6 +96,7 @@ impl QsaCache {
             pooled_len,
             pooled_f32_t: None,
             rot8: rot8::Mirror::new(),
+            positions: None,
         }
     }
 
@@ -182,17 +188,46 @@ impl QsaCache {
             pooled_len,
             pooled_f32_t,
             rot8: rot8::Mirror::new(),
+            positions: None,
         })
     }
 
     /// `write_raw(keys)`: store `keys` (`[1, rows, head_dim]`) at
-    /// `start..start + rows`, growing the buffer as Python does.
-    fn write_raw(&mut self, keys: &Array, start: i32) -> Result<()> {
+    /// `start..start + rows`, growing the buffer as Python does, and record
+    /// their positions.
+    fn write_raw(&mut self, keys: &Array, start: i32, vision: Option<&VisionPrompt>) -> Result<()> {
         let end = start + keys.shape()[1];
         let buffer = grown(self.raw_keys.take(), end, keys)?;
         self.raw_keys =
             Some(buffer.try_index_update((.., start..end, ..), keys, UpdateMode::Replace)?);
+        self.record_positions(vision, start, end);
         Ok(())
+    }
+
+    /// `record_position_ids(start, length)`: inside an image request's
+    /// scope the rows `start..end` hold their `(t, h, w)` positions, the
+    /// rows before a first record their positions under the same request;
+    /// outside it, once positions are kept, the rows hold their index on
+    /// every axis. A text cache keeps none.
+    fn record_positions(&mut self, vision: Option<&VisionPrompt>, start: i32, end: i32) {
+        if start >= end || (vision.is_none() && self.positions.is_none()) {
+            return;
+        }
+        let at = |index: i32| vision.map_or([index; 3], |vision| vision.position3(index));
+        let positions = self.positions.get_or_insert_with(Vec::new);
+        let held = i32::try_from(positions.len()).unwrap_or(i32::MAX);
+        for index in held..start {
+            positions.push(at(index));
+        }
+        for index in start..end {
+            let Ok(slot) = usize::try_from(index) else {
+                continue;
+            };
+            match positions.get_mut(slot) {
+                Some(position) => *position = at(index),
+                None => positions.push(at(index)),
+            }
+        }
     }
 
     /// `write_pooled(blocks, nb_start, nb_total)` with Python's float32
@@ -340,6 +375,16 @@ pub enum Selection {
     TokenRows(Vec<Option<kv_int8::TokenLists>>),
 }
 
+/// What a selection call rotates by and returns: the image request's vision
+/// state (`None`: text) and the output form (masks for the stock arm, token
+/// lists for the INT8 KV lane). Grouped so the shared inner steps stay under
+/// the argument limit.
+#[derive(Clone, Copy)]
+struct Sel<'a> {
+    vision: Option<&'a VisionPrompt>,
+    want: Want,
+}
+
 /// The form a sparse selection takes.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Want {
@@ -456,13 +501,51 @@ impl QsaIndexer {
         start: i32,
         rows: i32,
     ) -> Result<Selection> {
-        self.select_as(qk, rope, cache, start, rows, Want::Masks)
+        self.select_as(
+            qk,
+            rope,
+            cache,
+            start,
+            rows,
+            Sel {
+                vision: None,
+                want: Want::Masks,
+            },
+        )
+    }
+
+    /// [`QsaIndexer::select`] for a sequence whose rows rotate at `vision`'s
+    /// positions (`None`: text).
+    ///
+    /// # Errors
+    ///
+    /// Fails when MLX rejects the shapes.
+    pub fn select_at(
+        &self,
+        qk: &Array,
+        rope: &Rope,
+        cache: &mut QsaCache,
+        start: i32,
+        rows: i32,
+        vision: Option<&VisionPrompt>,
+    ) -> Result<Selection> {
+        self.select_as(
+            qk,
+            rope,
+            cache,
+            start,
+            rows,
+            Sel {
+                vision,
+                want: Want::Masks,
+            },
+        )
     }
 
     /// [`QsaIndexer::select`] for a forward the INT8 KV lane serves: the same
     /// steps and selection, each mask given as the token lists of Python's
-    /// rows-gather lane ([`Selection::Tokens`], [`Selection::TokenRows`]),
-    /// and never a prefill chunk's blocks.
+    /// rows-gather lane ([`Selection::Tokens`], [`Selection::TokenRows`]), and
+    /// never a prefill chunk's blocks.
     ///
     /// # Errors
     ///
@@ -475,7 +558,34 @@ impl QsaIndexer {
         start: i32,
         rows: i32,
     ) -> Result<Selection> {
-        self.select_as(qk, rope, cache, start, rows, Want::Tokens)
+        self.select_tokens_at(qk, rope, cache, start, rows, None)
+    }
+
+    /// [`QsaIndexer::select_at`] for a forward the INT8 KV lane serves.
+    ///
+    /// # Errors
+    ///
+    /// Fails when MLX rejects the shapes.
+    pub fn select_tokens_at(
+        &self,
+        qk: &Array,
+        rope: &Rope,
+        cache: &mut QsaCache,
+        start: i32,
+        rows: i32,
+        vision: Option<&VisionPrompt>,
+    ) -> Result<Selection> {
+        self.select_as(
+            qk,
+            rope,
+            cache,
+            start,
+            rows,
+            Sel {
+                vision,
+                want: Want::Tokens,
+            },
+        )
     }
 
     /// Slots of a row's token list once the indexer selects: `block_topk`
@@ -492,16 +602,16 @@ impl QsaIndexer {
         cache: &mut QsaCache,
         start: i32,
         rows: i32,
-        want: Want,
+        sel: Sel<'_>,
     ) -> Result<Selection> {
-        let (q, k) = self.queries_and_keys(qk, rope, start, rows)?;
-
+        let Sel { vision, want } = sel;
+        let (q, k) = self.queries_and_keys(qk, rope, start, rows, vision)?;
         // A forward that failed after pooling left the count past its keys.
         cache.pooled_len = cache.pooled_len.min(start / self.ratio);
         if rows > 1 && RowStable::active() {
-            return self.select_rows(&q, &k, rope, cache, start, want);
+            return self.select_rows(&q, &k, rope, cache, start, sel);
         }
-        cache.write_raw(&k, start)?;
+        cache.write_raw(&k, start, vision)?;
         let total = start + rows;
         self.extend_pooled(rope, cache, total)?;
         if total / self.ratio <= self.block_topk {
@@ -518,12 +628,17 @@ impl QsaIndexer {
 
     /// `qk`'s prepared queries `[1, rows, heads, head_dim]` (`q_layernorm`,
     /// rotated at their positions) and its raw keys `[1, rows, head_dim]`.
+    ///
+    /// The queries of an image request (`_prepare_queries_eager`) rotate
+    /// row by row at their `(t, h, w)` positions when the forward starts
+    /// inside its table, else as text at `start + delta`.
     fn queries_and_keys(
         &self,
         qk: &Array,
         rope: &Rope,
         start: i32,
         rows: i32,
+        vision: Option<&VisionPrompt>,
     ) -> Result<(Array, Array)> {
         let query_width = self.heads * self.head_dim;
         let q = qk
@@ -533,7 +648,17 @@ impl QsaIndexer {
             .index((.., .., query_width..))
             .reshape(&[1, rows, self.head_dim])?;
         let q = rms_norm(q, Some(&self.q_norm), self.eps)?;
-        let (cos, sin) = rope.cos_sin(start, rows)?;
+        let (cos, sin) = match vision.filter(|_| rope.has_mrope()) {
+            Some(vision) if start < vision.table_len() => {
+                let positions: Vec<[i32; 3]> = (start..start + rows)
+                    .map(|index| vision.position3(index))
+                    .collect();
+                rope.mrope_table(&positions)?
+                    .ok_or_else(|| Error::Config("M-RoPE axes vanished".into()))?
+            }
+            Some(vision) => rope.cos_sin(start + vision.delta(), rows)?,
+            None => rope.cos_sin(start, rows)?,
+        };
         let q = apply_partial_rope(&q, &cos.expand_dims(1)?, &sin.expand_dims(1)?)?;
         Ok((q, k))
     }
@@ -618,15 +743,16 @@ impl QsaIndexer {
         rope: &Rope,
         cache: &mut QsaCache,
         start: i32,
-        want: Want,
+        sel: Sel<'_>,
     ) -> Result<Selection> {
+        let Sel { vision, want } = sel;
         let rows = q.shape()[1];
         let capacity = usize::try_from(rows).unwrap_or(0);
         let mut masks = Vec::with_capacity(capacity);
         let mut lists = Vec::with_capacity(capacity);
         for row in 0..rows {
             let position = start + row;
-            cache.write_raw(&k.index((.., row..row + 1)), position)?;
+            cache.write_raw(&k.index((.., row..row + 1)), position, vision)?;
             self.extend_pooled(rope, cache, position + 1)?;
             let sparse = (position + 1) / self.ratio > self.block_topk;
             let q_row = q.index((.., row..row + 1));
@@ -653,7 +779,9 @@ impl QsaIndexer {
     }
 
     /// `_extend_pooled(cache, total)`: pool the blocks of `ratio` raw keys
-    /// completed since the last pooled one (`_pool_keys_eager`).
+    /// completed since the last pooled one (`_pool_keys_eager`). A block
+    /// rotates at the position its first row was written at, when the cache
+    /// keeps positions.
     fn extend_pooled(&self, rope: &Rope, cache: &mut QsaCache, total: i32) -> Result<()> {
         let nb_total = total / self.ratio;
         let nb_old = cache.pooled_len.min(nb_total);
@@ -670,9 +798,29 @@ impl QsaIndexer {
         let pooled =
             mean_axis(&fresh.as_dtype(Dtype::Float32)?, 2, false)?.as_dtype(raw.dtype())?;
         let pooled = rms_norm(&pooled, Some(&self.k_norm), self.eps)?;
-        let starts =
-            arange::<_, i32>(nb_old, nb_total, 1)?.multiply(Array::from_int(self.ratio))?;
-        let (cos, sin) = rope.cos_sin_of(&starts)?;
+        let kept = match &cache.positions {
+            Some(positions) if rope.has_mrope() => {
+                let at = (nb_old..nb_total)
+                    .map(|block| {
+                        usize::try_from(block * self.ratio)
+                            .ok()
+                            .and_then(|row| positions.get(row))
+                            .copied()
+                            .ok_or_else(|| {
+                                Error::Config(format!("no position for QSA block {block}"))
+                            })
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                rope.mrope_table(&at)?
+            }
+            _ => None,
+        };
+        let (cos, sin) = match kept {
+            Some(tables) => tables,
+            None => rope.cos_sin_of(
+                &arange::<_, i32>(nb_old, nb_total, 1)?.multiply(Array::from_int(self.ratio))?,
+            )?,
+        };
         let rotated = apply_partial_rope(
             &pooled.expand_dims(2)?,
             &cos.expand_dims(1)?,
@@ -1134,7 +1282,7 @@ pub(crate) mod tests {
             let chunk = qk.index((.., history..));
             let mask = mask_of(indexer.select(&chunk, &rope, &mut cache, history, rows)?)?;
             let total = history + rows;
-            let (q, _) = indexer.queries_and_keys(&chunk, &rope, history, rows)?;
+            let (q, _) = indexer.queries_and_keys(&chunk, &rope, history, rows, None)?;
             let blocks = indexer.eager_blocks(&q, history, &mut cache, total)?;
             let k = topk.min(total / 4);
             assert_eq!(blocks.ids.shape(), &[rows, k]);
@@ -1215,7 +1363,7 @@ pub(crate) mod tests {
         assert!(!after.unavailable);
 
         // Against the oracle's own block form for the same rows.
-        let (q, _) = lane.queries_and_keys(&chunk, &rope, 2048, 2048)?;
+        let (q, _) = lane.queries_and_keys(&chunk, &rope, 2048, 2048, None)?;
         let eager = lane.eager_blocks(&q, 2048, &mut cache, 4096)?;
         let same = |a: &Array, b: &Array| -> Result<Vec<bool>> {
             let eq = a.eq(b)?.all_axis(-1, false)?;
@@ -1291,7 +1439,7 @@ pub(crate) mod tests {
             ));
         };
         let chunk = qk.index((.., history..));
-        let (q, _) = direct.queries_and_keys(&chunk, &rope, history, rows)?;
+        let (q, _) = direct.queries_and_keys(&chunk, &rope, history, rows, None)?;
         let eager = direct.eager_blocks(&q, history, &mut cache, total)?;
         assert!(
             same_bits(&blocks.ids, &eager.ids)?,
@@ -1629,7 +1777,7 @@ pub(crate) mod tests {
             let mask = mask_of(lane.select(&chunk, &rope, &mut cache, start, rows)?)?;
             let total = start + rows;
             assert_eq!(cache.rot8.len(), total / 4, "mirror at {start}+{rows}");
-            let (q, _) = lane.queries_and_keys(&chunk, &rope, start, rows)?;
+            let (q, _) = lane.queries_and_keys(&chunk, &rope, start, rows, None)?;
             let scores = cache.rot8.score(
                 &q,
                 start,

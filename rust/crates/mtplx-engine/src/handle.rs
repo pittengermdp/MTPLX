@@ -18,10 +18,11 @@ use serde::{Deserialize, Serialize};
 use tokenizers::Tokenizer;
 
 use mtplx_mlx::mlx_rs;
+use mtplx_vision::keys::image_safe_restore_len;
 
 use crate::bank::{
     Bank, BankOptions, BankReport, BankStats, LastLookup, Needs, RamCleared, SessionKey,
-    SessionOutcome,
+    SessionOutcome, key_images,
 };
 use crate::lane::Banking;
 use crate::memory;
@@ -80,6 +81,13 @@ pub struct Request {
     /// `logprobs_top_k`, `policy` and `session` are ignored: scoring starts
     /// from a cold cache and banks nothing.
     pub score_top_k: Option<usize>,
+    /// An image request's preprocessed images, in prompt order (`None`:
+    /// text); `prompt` holds each image's pads, one per tower row. The
+    /// engine runs the tower (or its row cache) and the lane's forwards
+    /// take the rows for the pads and rotate every row at the prompt's
+    /// M-RoPE positions. The bank looks the prompt up, and keeps it, in its
+    /// keyed view, where each image's pads stand for the image's content.
+    pub vision: Option<Arc<mtplx_vision::VisionInput>>,
 }
 
 /// Where the engine thread is.
@@ -159,6 +167,10 @@ pub struct EngineStatus {
     /// The most bytes MLX has held since start.
     #[serde(default)]
     pub mlx_peak_bytes: Option<usize>,
+    /// Bytes the image path holds (the vision tower's weights and its
+    /// cached rows), once an image request has loaded the tower.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vision_resident_bytes: Option<u64>,
     /// Most MTP drafts per round of a greedy request, when the head is loaded.
     #[serde(default)]
     pub mtp_depth: Option<usize>,
@@ -398,6 +410,7 @@ impl EngineHandle {
             prefill_width: None,
             mlx_active_bytes: None,
             mlx_peak_bytes: None,
+            vision_resident_bytes: None,
             mtp_depth: None,
             block_width: None,
             last_acceptance_rate: None,
@@ -783,6 +796,8 @@ struct Running {
     cancelled: Box<dyn Fn() -> bool + Send>,
     /// The request's session and what the bank did for it.
     session: Option<(SessionKey, SessionOutcome)>,
+    /// An image request's prompt in the bank's keyed view; `None` for text.
+    keyed: Option<Vec<i64>>,
 }
 
 /// The engine thread's requests and the policy that orders their steps.
@@ -989,22 +1004,42 @@ impl<'a> Serving<'a> {
                 .take()
                 .unwrap_or_else(|| self.engine.stop_ids().clone());
             let mode = self.mode(&request);
-            let (banking, session) = if request.score_top_k.is_some() {
+            let vision = request
+                .vision
+                .take()
+                .map(|input| self.engine.vision_prompt(&request.prompt, &input))
+                .transpose();
+            let (vision, keyed) = match vision {
+                Ok(Some(lane)) => {
+                    let resident = self.engine.vision_resident_bytes();
+                    update(self.status, |s| s.vision_resident_bytes = Some(resident));
+                    (Ok(Some(lane.prompt)), Some(lane.keyed))
+                }
+                Ok(None) => (Ok(None), None),
+                Err(error) => (Err(error), None),
+            };
+            // Every image pad has one id, so the bank matches an image prompt
+            // in its keyed view, by the images' content.
+            let (banking, session) = if request.score_top_k.is_some() || vision.is_err() {
                 (Banking::default(), None)
             } else {
-                self.bank_lookup(&request.prompt, request.session.take(), &mode)
+                let lookup = keyed.as_deref().unwrap_or(&request.prompt);
+                self.bank_lookup(lookup, request.session.take(), &mode)
             };
             let policy = request.policy.take();
-            let started = self
-                .engine
-                .start_lane_banked(
-                    &request.prompt,
-                    request.max_tokens,
-                    stop_ids,
-                    lane_trace(),
-                    mode,
-                    banking,
-                )
+            let started = vision
+                .and_then(|vision| {
+                    self.engine
+                        .start_lane_banked(
+                            &request.prompt,
+                            request.max_tokens,
+                            stop_ids,
+                            lane_trace(),
+                            mode,
+                            banking,
+                        )
+                        .and_then(|lane| lane.with_vision(vision))
+                })
                 .map(|lane| {
                     lane.with_first_logprobs(request.logprobs_top_k)
                         .with_policy(policy)
@@ -1018,6 +1053,7 @@ impl<'a> Serving<'a> {
                             sink: request.sink,
                             cancelled: request.cancelled,
                             session,
+                            keyed,
                         },
                     );
                 }
@@ -1069,6 +1105,12 @@ impl<'a> Serving<'a> {
         };
         let inexact = bank.inexact_for(&key);
         let (restore, outcome) = bank.lookup(self.engine, prompt, &key, needs);
+        // The bank keeps no checkpoint inside an image (`key_images`), so no
+        // restore cuts one. A checkpoint holds the recurrent state, so the
+        // restored lane re-forwards nothing.
+        debug_assert!(restore.as_ref().is_none_or(|restore| {
+            image_safe_restore_len(prompt, restore.position, false) == restore.position
+        }));
         self.last_lookup = self
             .bank
             .as_ref()
@@ -1227,13 +1269,17 @@ impl<'a> Serving<'a> {
             mut lane,
             mut sink,
             session,
+            keyed,
             ..
         } = running;
         let prompt_len = lane.prompt_len();
         // The commit moves handles only, so no stream waits behind it.
         if let (Some(bank), Some((key, outcome))) = (self.bank.as_mut(), session.as_ref())
-            && let Some(commit) = lane.take_commit()
+            && let Some(mut commit) = lane.take_commit()
         {
+            if let Some(keyed) = &keyed {
+                key_images(&mut commit, keyed);
+            }
             bank.commit(commit, key, &outcome.session_id);
             self.bank_dirty.set(true);
         }

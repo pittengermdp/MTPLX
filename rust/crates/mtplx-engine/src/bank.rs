@@ -223,6 +223,27 @@ pub(crate) struct Commit {
     pub(crate) ring: Option<DraftRing>,
 }
 
+/// An image lane's commit in the bank's keyed view ([`Commit::tokens`]
+/// begins with `keyed`, the lane's prompt in `vision_bank_key_ids`' view),
+/// so a later prompt matches its images by their content. Every checkpoint
+/// inside an image goes, and with it its `plans` and `inexact` entries,
+/// which [`Bank::commit`] reads from the checkpoints kept; a restore then
+/// never cuts an image (`image_safe_restore_len`).
+pub(crate) fn key_images(commit: &mut Commit, keyed: &[i64]) {
+    debug_assert_eq!(
+        keyed.len(),
+        commit.prompt_len,
+        "a keyed view of another prompt"
+    );
+    if let Some(prompt) = commit.tokens.get_mut(..keyed.len()) {
+        prompt.copy_from_slice(keyed);
+    }
+    let tokens = &commit.tokens;
+    commit
+        .checkpoints
+        .retain(|saved| !mtplx_vision::keys::inside_image(tokens, saved.position()));
+}
+
 /// What a restored lane starts from.
 pub(crate) struct Restore {
     /// Prompt rows already in the state.
@@ -722,6 +743,75 @@ mod tests {
             ),
             vec![4096, 8192]
         );
+    }
+
+    /// A checkpoint at `position` of a prefill that ran `ran`, exact or not:
+    /// no arrays, which the index never reads.
+    fn saved(position: i32, exact: bool, ran: RanPlan) -> Saved {
+        Saved {
+            checkpoint: Checkpoint::from_arrays(position, 0, std::collections::BTreeMap::new())
+                .expect("an empty checkpoint"),
+            hidden: None,
+            exact,
+            ran,
+        }
+    }
+
+    #[test]
+    fn an_image_entry_keeps_no_checkpoint_inside_an_image() {
+        let pad = 248_056;
+        let rows = mtplx_vision::keys::image_row_keys(7, 0, 6);
+        // Text 0..3, the image's six rows 3..9, text 9..12, two replies.
+        let mut keyed = vec![1, 2, 3];
+        keyed.extend_from_slice(&rows);
+        keyed.extend_from_slice(&[4, 5, 6]);
+        let mut tokens = vec![1, 2, 3, pad, pad, pad, pad, pad, pad, 4, 5, 6];
+        tokens.extend_from_slice(&[7, 8]);
+        let merged = RanPlan {
+            chunk: 4,
+            merged: true,
+        };
+        let split = RanPlan {
+            chunk: 4,
+            merged: false,
+        };
+        let mut commit = Commit {
+            tokens,
+            prompt_len: 12,
+            checkpoints: vec![
+                saved(2, true, merged),
+                saved(5, false, split),
+                saved(9, true, split),
+                saved(14, false, RanPlan::default()),
+            ],
+            positional: Positional::from_arrays(14, 0, std::collections::BTreeMap::new())
+                .expect("empty buffers"),
+            head: None,
+            ring: None,
+        };
+        key_images(&mut commit, &keyed);
+        let mut bank = Bank::new(
+            IndexConfig::from_vars(128 << 30, 40 << 30, |_| None),
+            "qwen4".into(),
+        );
+        let key = SessionKey {
+            named: Some(("chat-img".into(), "header.x-mtplx-session-id".into())),
+            identity: Identity::new(),
+            bypass: None,
+            inexact: None,
+        };
+        bank.commit(commit, &key, "chat-img");
+        let ids = bank.index.ids();
+        assert_eq!(ids.len(), 1);
+        let info = bank.index.get(ids[0]).expect("the entry");
+        let mut want = keyed;
+        want.extend_from_slice(&[7, 8]);
+        assert_eq!(info.tokens, want);
+        assert_eq!(info.checkpoints, vec![2, 9, 14]);
+        assert_eq!(info.inexact, vec![14]);
+        assert_eq!(info.plans, vec![(2, merged), (9, split)]);
+        let payload = bank.payloads.get(&ids[0]).expect("the arrays");
+        assert_eq!(payload.positions(), vec![2, 9, 14]);
     }
 
     #[test]

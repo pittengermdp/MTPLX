@@ -78,11 +78,33 @@ pub struct EncodedPrompt {
     pub effort: Effort,
     /// Whether the generation prompt leaves a `<think>` block open.
     pub thinking_open: bool,
+    /// Each image part's URL (a `data:` or http(s) URL), in the order of
+    /// the image pads in `token_ids` (`_qwen4_extract_images_ordered`).
+    pub images: Vec<String>,
 }
 
 enum Segment {
     Control(&'static str),
     Text(String),
+    /// An image part: `<|vision_start|>`, one `<|image_pad|>` and
+    /// `<|vision_end|>`, and the image's URL.
+    Image(String),
+}
+
+/// The image part's URL, as `_qwen4_extract_images_ordered` reads it: the
+/// `image_url` key if present, else `image`, either a string or an object
+/// with a `url`.
+fn image_url(part: &Map<String, Value>) -> Option<String> {
+    let raw = if part.contains_key("image_url") {
+        part.get("image_url")
+    } else {
+        part.get("image")
+    }?;
+    let url = match raw {
+        Value::Object(inner) => inner.get("url")?,
+        other => other,
+    };
+    url.as_str().filter(|u| !u.is_empty()).map(str::to_owned)
 }
 
 /// The Qwen4 chat encoder of a pack.
@@ -170,20 +192,29 @@ impl ChatEncoder {
     ///
     /// # Errors
     ///
-    /// Fails for an unknown reasoning effort, a message with media (no vision
-    /// tower in this port yet), or when the tokenizer fails.
+    /// Fails for an unknown reasoning effort, a video or audio part (the port
+    /// serves images only), an image part without a URL, or when the
+    /// tokenizer fails.
     pub fn encode(&self, messages: &[Value], options: &ChatOptions) -> Result<EncodedPrompt> {
         let effort = resolve_effort(options.reasoning_effort.as_deref(), options.enable_thinking)?;
         let ordered = order_tool_results(messages);
         let segments = build_segments(&ordered, &effort, options)?;
         let mut token_ids = Vec::new();
-        for segment in &segments {
+        let mut images = Vec::new();
+        let control = |token: &str| {
+            self.control_id(token)
+                .ok_or_else(|| Error::Tokenizer(format!("no id for {token}")))
+        };
+        for segment in segments {
             match segment {
-                Segment::Control(token) => token_ids.push(
-                    self.control_id(token)
-                        .ok_or_else(|| Error::Tokenizer(format!("no id for {token}")))?,
-                ),
-                Segment::Text(text) => token_ids.extend(self.encode_text(text)?),
+                Segment::Control(token) => token_ids.push(control(token)?),
+                Segment::Text(text) => token_ids.extend(self.encode_text(&text)?),
+                Segment::Image(url) => {
+                    for token in ["<|vision_start|>", "<|image_pad|>", "<|vision_end|>"] {
+                        token_ids.push(control(token)?);
+                    }
+                    images.push(url);
+                }
             }
         }
         let thinking_open = options.add_generation_prompt
@@ -193,6 +224,7 @@ impl ChatEncoder {
             token_ids,
             effort,
             thinking_open,
+            images,
         })
     }
 
@@ -366,7 +398,8 @@ fn media_kind(part: &Map<String, Value>) -> Option<&'static str> {
     }
 }
 
-/// `_append_content_segments`, text only.
+/// `_append_content_segments`: text, and image parts (video and audio are
+/// refused: the port's tower serves images only).
 fn push_content(segments: &mut Vec<Segment>, content: Option<&Value>) -> Result<()> {
     let push = |segments: &mut Vec<Segment>, text: String| {
         if !text.is_empty() {
@@ -381,10 +414,20 @@ fn push_content(segments: &mut Vec<Segment>, content: Option<&Value>) -> Result<
                 match part {
                     Value::String(text) => push(segments, text.clone()),
                     Value::Object(part) => {
-                        if let Some(kind) = media_kind(part) {
-                            return Err(Error::Request(format!(
-                                "{kind} input is not supported by the Rust port yet"
-                            )));
+                        match media_kind(part) {
+                            Some("image") => {
+                                let url = image_url(part).ok_or_else(|| {
+                                    Error::Request("an image part without a URL".into())
+                                })?;
+                                segments.push(Segment::Image(url));
+                                continue;
+                            }
+                            Some(kind) => {
+                                return Err(Error::Request(format!(
+                                    "{kind} input is not supported by the Rust port"
+                                )));
+                            }
+                            None => {}
                         }
                         if let Some(text) = part.get("text").filter(|t| !t.is_null()) {
                             push(segments, python_str(text));

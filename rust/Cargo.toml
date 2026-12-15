@@ -51,6 +51,7 @@ mtplx-engine = { path = "crates/mtplx-engine" }
 mtplx-forge = { path = "crates/mtplx-forge" }
 mtplx-server = { path = "crates/mtplx-server" }
 mtplx-thermal = { path = "crates/mtplx-thermal" }
+mtplx-vision = { path = "crates/mtplx-vision" }
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

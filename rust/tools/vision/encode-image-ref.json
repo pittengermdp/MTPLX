@@ -1,0 +1,298 @@
+{
+ "results": [
+  {
+   "name": "one-image",
+   "messages": [
+    {
+     "role": "user",
+     "content": [
+      {
+       "type": "text",
+       "text": "What is in this picture?"
+      },
+      {
+       "type": "image_url",
+       "image_url": {
+        "url": "data:image/png;base64,aW1hZ2UtYQ=="
+       }
+      }
+     ]
+    }
+   ],
+   "urls": [
+    "data:image/png;base64,aW1hZ2UtYQ=="
+   ],
+   "prompt_ids": [
+    248045,
+    8678,
+    198,
+    24342,
+    286,
+    4879,
+    369,
+    716,
+    310,
+    1496,
+    13,
+    248046,
+    198,
+    248045,
+    846,
+    198,
+    3710,
+    369,
+    303,
+    411,
+    6588,
+    30,
+    248053,
+    248056,
+    248054,
+    248046,
+    198,
+    248045,
+    74455,
+    198,
+    248068
+   ],
+   "image_order": [
+    0
+   ]
+  },
+  {
+   "name": "two-images-plain-keys",
+   "messages": [
+    {
+     "role": "system",
+     "content": "Be brief."
+    },
+    {
+     "role": "user",
+     "content": [
+      {
+       "type": "image",
+       "image": "data:image/png;base64,aW1hZ2UtYQ=="
+      },
+      "Compare it with",
+      {
+       "image_url": "data:image/png;base64,aW1hZ2UtYg=="
+      }
+     ]
+    }
+   ],
+   "urls": [
+    "data:image/png;base64,aW1hZ2UtYQ==",
+    "data:image/png;base64,aW1hZ2UtYg=="
+   ],
+   "prompt_ids": [
+    248045,
+    8678,
+    198,
+    24342,
+    286,
+    4879,
+    369,
+    716,
+    310,
+    1496,
+    13,
+    248046,
+    198,
+    248045,
+    8678,
+    198,
+    3320,
+    9522,
+    13,
+    248046,
+    198,
+    248045,
+    846,
+    198,
+    248053,
+    248056,
+    248054,
+    26487,
+    424,
+    440,
+    248053,
+    248056,
+    248054,
+    248046,
+    198,
+    248045,
+    74455,
+    198,
+    248068
+   ],
+   "image_order": [
+    0,
+    1
+   ]
+  },
+  {
+   "name": "tool-results-out-of-order",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Take both screenshots."
+    },
+    {
+     "role": "assistant",
+     "content": "",
+     "tool_calls": [
+      {
+       "id": "call_a",
+       "type": "function",
+       "function": {
+        "name": "shot",
+        "arguments": "{}"
+       }
+      },
+      {
+       "id": "call_b",
+       "type": "function",
+       "function": {
+        "name": "shot",
+        "arguments": "{}"
+       }
+      }
+     ]
+    },
+    {
+     "role": "tool",
+     "tool_call_id": "call_b",
+     "content": [
+      {
+       "type": "image_url",
+       "image_url": {
+        "url": "data:image/png;base64,aW1hZ2UtYg=="
+       }
+      }
+     ]
+    },
+    {
+     "role": "tool",
+     "tool_call_id": "call_a",
+     "content": [
+      {
+       "type": "image_url",
+       "image_url": {
+        "url": "data:image/png;base64,aW1hZ2UtYQ=="
+       }
+      }
+     ]
+    },
+    {
+     "role": "user",
+     "content": [
+      {
+       "type": "input_image",
+       "image_url": "data:image/png;base64,aW1hZ2UtYw=="
+      },
+      "and this"
+     ]
+    }
+   ],
+   "urls": [
+    "data:image/png;base64,aW1hZ2UtYQ==",
+    "data:image/png;base64,aW1hZ2UtYg==",
+    "data:image/png;base64,aW1hZ2UtYw=="
+   ],
+   "prompt_ids": [
+    248045,
+    8678,
+    198,
+    24342,
+    286,
+    4879,
+    369,
+    716,
+    310,
+    1496,
+    13,
+    248046,
+    198,
+    248045,
+    846,
+    198,
+    17283,
+    2107,
+    47094,
+    13,
+    248046,
+    198,
+    248045,
+    74455,
+    198,
+    248068,
+    248069,
+    248058,
+    198,
+    27,
+    1628,
+    28,
+    6139,
+    29,
+    198,
+    510,
+    1628,
+    29,
+    198,
+    248059,
+    248058,
+    198,
+    27,
+    1628,
+    28,
+    6139,
+    29,
+    198,
+    510,
+    1628,
+    29,
+    198,
+    248059,
+    248046,
+    198,
+    248045,
+    13766,
+    198,
+    248053,
+    248056,
+    248054,
+    198,
+    248046,
+    198,
+    248045,
+    13766,
+    198,
+    248053,
+    248056,
+    248054,
+    198,
+    248046,
+    198,
+    248045,
+    846,
+    198,
+    248053,
+    248056,
+    248054,
+    429,
+    411,
+    248046,
+    198,
+    248045,
+    74455,
+    198,
+    248068
+   ],
+   "image_order": [
+    0,
+    1,
+    2
+   ]
+  }
+ ]
+}

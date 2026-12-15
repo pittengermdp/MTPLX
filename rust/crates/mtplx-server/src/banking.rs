@@ -139,6 +139,12 @@ impl Sessions {
         count
     }
 
+    /// The ids `session` committed last.
+    #[cfg(test)]
+    pub(crate) fn committed_ids(&self, session: &str) -> Option<&[i64]> {
+        self.committed.get(session).map(Vec::as_slice)
+    }
+
     /// The session whose committed ids are the longest prefix of `prompt`.
     fn longest_prefix(&self, prompt: &[i64]) -> Option<String> {
         self.committed

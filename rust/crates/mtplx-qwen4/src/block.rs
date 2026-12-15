@@ -454,6 +454,7 @@ impl DraftRing {
                     offset: kv.offset,
                     qsa: QsaCache::default(),
                     int8: Mirror::new(),
+                    vision: None,
                 })
                 .collect(),
             end: self.end,

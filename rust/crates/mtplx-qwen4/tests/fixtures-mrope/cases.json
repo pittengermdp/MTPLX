@@ -1,0 +1,302 @@
+{
+ "rotary_dim": 64,
+ "rope_theta": 10000000.0,
+ "mrope_section": [
+  11,
+  11,
+  10
+ ],
+ "mrope_interleaved": true,
+ "axes": [
+  0,
+  1,
+  2,
+  0,
+  1,
+  2,
+  0,
+  1,
+  2,
+  0,
+  1,
+  2,
+  0,
+  1,
+  2,
+  0,
+  1,
+  2,
+  0,
+  1,
+  2,
+  0,
+  1,
+  2,
+  0,
+  1,
+  2,
+  0,
+  1,
+  2,
+  0,
+  1
+ ],
+ "table": [
+  [
+   0,
+   0,
+   0
+  ],
+  [
+   1,
+   1,
+   1
+  ],
+  [
+   2,
+   2,
+   2
+  ],
+  [
+   3,
+   3,
+   3
+  ],
+  [
+   4,
+   4,
+   4
+  ],
+  [
+   5,
+   5,
+   5
+  ],
+  [
+   5,
+   5,
+   6
+  ],
+  [
+   5,
+   5,
+   7
+  ],
+  [
+   5,
+   5,
+   8
+  ],
+  [
+   5,
+   5,
+   9
+  ],
+  [
+   5,
+   5,
+   10
+  ],
+  [
+   5,
+   6,
+   5
+  ],
+  [
+   5,
+   6,
+   6
+  ],
+  [
+   5,
+   6,
+   7
+  ],
+  [
+   5,
+   6,
+   8
+  ],
+  [
+   5,
+   6,
+   9
+  ],
+  [
+   5,
+   6,
+   10
+  ],
+  [
+   5,
+   7,
+   5
+  ],
+  [
+   5,
+   7,
+   6
+  ],
+  [
+   5,
+   7,
+   7
+  ],
+  [
+   5,
+   7,
+   8
+  ],
+  [
+   5,
+   7,
+   9
+  ],
+  [
+   5,
+   7,
+   10
+  ],
+  [
+   5,
+   8,
+   5
+  ],
+  [
+   5,
+   8,
+   6
+  ],
+  [
+   5,
+   8,
+   7
+  ],
+  [
+   5,
+   8,
+   8
+  ],
+  [
+   5,
+   8,
+   9
+  ],
+  [
+   5,
+   8,
+   10
+  ],
+  [
+   11,
+   11,
+   11
+  ],
+  [
+   12,
+   12,
+   12
+  ],
+  [
+   13,
+   13,
+   13
+  ]
+ ],
+ "delta": -18,
+ "mlx": "0.32.2",
+ "cases": [
+  {
+   "shape": [
+    32,
+    64
+   ],
+   "cos_sha256": "e63c6224b57e2de5742cffff7d6b34ea8561efe010ca8da863855377ba5cfcd2",
+   "sin_sha256": "23b5a82addcbe0a96cd13b99c0020e19ec4e8d142d8a8ab54066c51b7f19b630",
+   "name": "chunk-whole",
+   "kind": "chunk",
+   "start": 0,
+   "rows": 32
+  },
+  {
+   "shape": [
+    10,
+    64
+   ],
+   "cos_sha256": "589894bce2598cefcf11fd795e05868e8436c08ec3a2953b16026bc3d2cf0dec",
+   "sin_sha256": "748c21764fae62f0df8ff2adbffde58d57e07ac29d6bc3c706f7af5f6bb8ab74",
+   "name": "chunk-inside",
+   "kind": "chunk",
+   "start": 3,
+   "rows": 10
+  },
+  {
+   "shape": [
+    9,
+    64
+   ],
+   "cos_sha256": "bc4cb3c1975dce0ceaa9a48a9610b7177513ae917044918689ee0f8a16349dbd",
+   "sin_sha256": "aaf0692fbb553e8a54dac3ccbe06534493fca1e77f0e9dbefe5ff06f1d253b8c",
+   "name": "chunk-straddle",
+   "kind": "chunk",
+   "start": 28,
+   "rows": 9
+  },
+  {
+   "shape": [
+    6,
+    64
+   ],
+   "cos_sha256": "15803b848de7f946fcb38ff19f9f63710223dff638f23d79e06264cd8b1846ff",
+   "sin_sha256": "1a7d5e29049aa80b1d89dc9306cd8c519d4c808851c9283e3f90bb45b4c363ca",
+   "name": "chunk-past",
+   "kind": "chunk",
+   "start": 37,
+   "rows": 6
+  },
+  {
+   "shape": [
+    10,
+    64
+   ],
+   "cos_sha256": "df081b1529c9c9ab7c63c49915179833fa213656cbad5c43fcff0b6ef887612f",
+   "sin_sha256": "074056e88eda238f263cbbdf9822a87cc553c18d5ec4e64dc6a0e61ff2b50a4e",
+   "name": "points-queries",
+   "kind": "points",
+   "positions": [
+    26,
+    27,
+    28,
+    29,
+    30,
+    31,
+    32,
+    33,
+    34,
+    35
+   ]
+  },
+  {
+   "shape": [
+    10,
+    64
+   ],
+   "cos_sha256": "3d698578f09795e4395304e3ef944e267f983eedc8755a25d6a76be983068865",
+   "sin_sha256": "ba71f90077c5cbbf3f5fd5c95dd434baab638a91dddc2ce9f9402b4951f4dd42",
+   "name": "points-blocks",
+   "kind": "points",
+   "positions": [
+    0,
+    4,
+    8,
+    12,
+    16,
+    20,
+    24,
+    28,
+    32,
+    36
+   ]
+  }
+ ]
+}

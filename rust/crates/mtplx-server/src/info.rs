@@ -537,7 +537,11 @@ pub(crate) async fn health(State(state): State<Arc<AppState>>) -> Json<Value> {
         "rate_limit_per_minute".into(),
         json!(security.rate_limit_per_minute),
     );
-    body.insert("vision".into(), json!({"enabled": false, "formats": []}));
+    // Python lists the same formats whether or not the pack has a tower.
+    body.insert(
+        "vision".into(),
+        json!({"enabled": state.vision.is_some(), "formats": ["png", "jpeg", "webp"]}),
+    );
     body.insert("anthropic_tool_search".into(), json!(true));
     body.insert("enable_thinking".into(), json!(true));
     let fans = state.fans();

@@ -300,6 +300,7 @@ fn serve_keyed(
                 session: session.cloned(),
                 policy: None,
                 score_top_k: None,
+                vision: None,
             })
             .context("submitting a request")?;
     }
