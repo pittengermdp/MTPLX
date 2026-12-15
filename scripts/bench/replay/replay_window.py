@@ -221,7 +221,9 @@ def foreign_busy(mine: set[int]) -> str | None:
     for pid, (ppid, command) in procs.items():
         # A shell that only names a binary (another session's window script waiting for the
         # lock) holds no model; a copy it starts is its own process and matches here.
-        if os.path.basename(command.split(None, 1)[0]) in ("bash", "zsh", "sh"):
+        # An ssh client likewise only names its remote command's text (a ticket prompt
+        # carrying these very keywords); the remote copy is another Mac's process.
+        if os.path.basename(command.split(None, 1)[0]) in ("bash", "zsh", "sh", "ssh"):
             continue
         if FOREIGN.search(command) and not production(pid) and not production(ppid) \
                 and pid not in mine and ppid not in mine:
@@ -238,10 +240,15 @@ def compiling() -> str | None:
         found = subprocess.run(["pgrep", "-fl", "cargo (build|test|bench|clippy|run|nextest)"],
                                capture_output=True, text=True, check=False).stdout
         # A shell whose command text only names cargo (another session's wrapper, waiting)
-        # compiles nothing; a cargo it starts is its own process and matches here.
+        # compiles nothing; a cargo it starts is its own process and matches here. Count a
+        # line only when the process IS cargo: argv reads cargo <subcommand>. Any wrapper
+        # (shells, ssh, node/dsh runners) quoting the prompt text matches pgrep but builds
+        # nothing on this Mac.
         out = "\n".join(line for line in found.splitlines()
-                        if len(line.split()) > 1
-                        and os.path.basename(line.split()[1]) not in ("bash", "zsh", "sh"))
+                        if len(line.split()) > 2
+                        and os.path.basename(line.split()[1]) == "cargo"
+                        and line.split()[2] in ("build", "test", "bench", "clippy",
+                                                "run", "nextest"))
     return out.splitlines()[0][:60] if out else None
 
 
