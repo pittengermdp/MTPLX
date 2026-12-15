@@ -534,6 +534,15 @@ pub struct Runner {
     state: State,
     started_at: Option<DateTime<Utc>>,
     ended_at: Option<DateTime<Utc>>,
+    /// Python's `current_idx`, `_current_attempt` and `_current_request_id`:
+    /// the question the runner is on and the id of its request. Python sets
+    /// them when a question starts and resets them in `_on_done`, which runs
+    /// after the cancel route has already answered with a snapshot — the
+    /// summary `bench aime` prints and `--json` dumps for a cancelled run —
+    /// so the port keeps the last question's values once the run ends.
+    current_idx: i64,
+    current_attempt: i64,
+    current_request_id: Option<String>,
 }
 
 impl Runner {
@@ -566,6 +575,9 @@ impl Runner {
             state: State::Idle,
             started_at: None,
             ended_at: None,
+            current_idx: 0,
+            current_attempt: 0,
+            current_request_id: None,
         })
     }
 
@@ -631,7 +643,8 @@ impl Runner {
         })
     }
 
-    /// `snapshot()`: the run as `GET .../{run_id}` shows it, once it ended.
+    /// `snapshot()`: the run as `GET .../{run_id}` shows it: its state, its
+    /// questions and the request it is on, `current_request_id` included.
     #[must_use]
     pub fn snapshot(&self) -> Value {
         let epoch = |at: Option<DateTime<Utc>>| {
@@ -671,9 +684,12 @@ impl Runner {
             "total": self.total(),
             "score": self.score(),
             "accuracy": self.accuracy(),
-            "current_idx": 0,
-            "current_attempt": 0,
-            "current_request_id": null,
+            "current_idx": self.current_idx,
+            "current_attempt": self.current_attempt,
+            "current_request_id": self
+                .current_request_id
+                .as_ref()
+                .map_or(Value::Null, |id| json!(id)),
             "started_at": epoch(self.started_at),
             "ended_at": epoch(self.ended_at),
             "elapsed_ms": self.elapsed_ms(),
@@ -801,6 +817,9 @@ impl Runner {
         question.reset();
         question.started_at = Some(now());
         let request_id = request_id(&self.options.run_id, idx, attempt);
+        self.current_idx = count(idx);
+        self.current_attempt = attempt;
+        self.current_request_id = Some(request_id.clone());
         on_event(&json!({
             "event": "question_started",
             "run_id": self.options.run_id,
@@ -1384,7 +1403,7 @@ mod tests {
 
     use super::{
         Question, dataset, int_stat, iso, millis_between, nested_int_stat, new_run_id,
-        prompt_messages,
+        prompt_messages, request_id,
     };
 
     fn fixture() -> Value {
@@ -1441,6 +1460,20 @@ mod tests {
         assert_eq!(
             millis_between(at, at + chrono::Duration::microseconds(3499)),
             3
+        );
+    }
+
+    /// `request_id_for`: the id the runner stamps on every question request,
+    /// as the recorded Python calls carry it.
+    #[test]
+    fn request_ids_read_as_python_writes_them() {
+        assert_eq!(
+            request_id("aime-2026-20261214T150000Z-abc123", 1, 1),
+            "chatcmpl-aime-2026-20261214T150000Z-abc123-q1-a1"
+        );
+        assert_eq!(
+            request_id("aime-2026-20261214T150000Z-abc123", 30, 2),
+            "chatcmpl-aime-2026-20261214T150000Z-abc123-q30-a2"
         );
     }
 

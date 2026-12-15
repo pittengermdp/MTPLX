@@ -323,6 +323,80 @@ fn a_cancelled_run_keeps_the_partial_row_and_closes_the_file() {
     let snapshot = runner.snapshot();
     assert_eq!(snapshot["state"], "cancelled");
     assert_eq!(snapshot["per_question"].as_array().unwrap().len(), 3);
+    // The snapshot Python's cancel route answers with, before `_on_done`
+    // resets it: the cancelled question's request.
+    assert_eq!(snapshot["current_idx"], 1);
+    assert_eq!(snapshot["current_attempt"], 1);
+    assert_eq!(snapshot["current_request_id"], "chatcmpl-aime-2026-x-q1-a1");
+}
+
+/// The per-request id, generated once per question and carried everywhere
+/// Python carries it: the request's `x-mtplx-request-id` header and
+/// `metadata.mtplx_request_id`, the cancel's URL, the run file's row and the
+/// snapshot's `current_request_id` — the same
+/// `chatcmpl-{run_id}-q{idx}-a{attempt}` the recorded calls hold.
+#[test]
+fn the_request_id_runs_through_every_surface() {
+    let streams =
+        json!([["data: {\"choices\": [{\"delta\": {\"content\": \"So \\\\boxed{17}.\"}}]}",]]);
+    let fake: Shared = Arc::new(Mutex::new(Fake {
+        streams: streams.as_array().unwrap().iter().cloned().collect(),
+        calls: Vec::new(),
+    }));
+    let router = Router::new()
+        .route("/v1/chat/completions", post(chat))
+        .route("/v1/mtplx/cancel/{request_id}", post(cancel))
+        .with_state(Arc::clone(&fake));
+    let base = spawn(router);
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("aime/request-id");
+    let _ = std::fs::remove_dir_all(&dir);
+    let run_id = "aime-2026-x";
+    let expected = format!("chatcmpl-{run_id}-q1-a1");
+    let problems = aime_run::dataset().unwrap()[..1].to_vec();
+    let mut runner = Runner::new(Options {
+        base,
+        api_key: None,
+        model: "m".into(),
+        run_id: run_id.into(),
+        persist_dir: dir.clone(),
+        problems,
+    })
+    .unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let state = runtime.block_on(runner.run(std::future::pending(), &mut |_| {}));
+    assert_eq!(state, RunState::Done);
+    let calls = fake.lock().unwrap().calls.clone();
+    assert_eq!(calls.len(), 2, "{calls:?}");
+    assert_eq!(calls[0]["kind"], "stream");
+    assert_eq!(
+        calls[0]["headers"]["x-mtplx-request-id"],
+        json!(expected),
+        "the request carries the id"
+    );
+    assert_eq!(
+        calls[0]["json"]["metadata"]["mtplx_request_id"],
+        json!(expected),
+        "the payload metadata carries the id"
+    );
+    assert_eq!(
+        calls[1]["url"],
+        json!(format!("/v1/mtplx/cancel/{expected}")),
+        "the cancel names the request"
+    );
+    let text = std::fs::read_to_string(dir.join(format!("{run_id}.jsonl"))).unwrap();
+    let row: Value = serde_json::from_str(text.lines().next().unwrap()).unwrap();
+    assert_eq!(row["request_id"], json!(expected), "the row keeps the id");
+    let snapshot = runner.snapshot();
+    assert_eq!(snapshot["current_idx"], 1);
+    assert_eq!(snapshot["current_attempt"], 1);
+    assert_eq!(
+        snapshot["current_request_id"],
+        json!(expected),
+        "the snapshot reports the request"
+    );
 }
 
 /// `bench aime` against a fake server answering `/health` with `health`.
