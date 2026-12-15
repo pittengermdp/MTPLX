@@ -26,6 +26,7 @@ use sha2::{Digest as _, Sha256};
 use crate::app_settings::{py_os_error, py_strip, python_float_repr};
 use crate::catalog::{CatalogModel, catalog};
 use crate::local::{SOURCE_MARKER_FILE, expand_user, model_root, safe_model_name};
+use crate::resolve::LOCAL_PATH_PREFIXES;
 
 const REQUIRED_MTPLX_MODEL_FILES: [&str; 4] = [
     "config.json",
@@ -147,7 +148,6 @@ const PACK_IDENTITIES: [(&str, &str, &str, Option<&str>); 6] = [
     ),
 ];
 const INKLING_SOURCE: &str = "thinkingmachines/Inkling-2-Mini";
-const LOCAL_PATH_PREFIXES: [&str; 4] = ["models", "outputs", "RESEARCH:PLANS", "REFERENCES:TOOLS"];
 
 // ---------------------------------------------------------------------------
 // Small Python equivalents
@@ -1986,21 +1986,15 @@ fn names_existing_cache_entry(name: &str, root: &Path) -> bool {
 }
 
 /// `_hf_repo_id_from_ref` (`repo_id_from_model_ref`): the repository a ref
-/// names. A ref that is, or starts like, a local path is none: `resolve`'s
-/// version knows the leading `/`, `./`, `../` and `~`; Python also counts a
-/// ref that names something that exists (relative to the working directory)
-/// and one whose first segment is `models`, `outputs`, `RESEARCH:PLANS` or
-/// `REFERENCES:TOOLS`, and a delete must not read those as repositories.
+/// names, `None` for a local path. [`crate::resolve::repo_id_from_ref`]
+/// carries Python's whole local-path rule (`mtplx/artifacts.py:1059-1066`): a
+/// ref that exists relative to the working directory, one starting `/`, `./`,
+/// `../` or `~`, or one whose first segment is a [`LOCAL_PATH_PREFIXES`]
+/// entry — so a delete never reads a working folder as a repository. Python
+/// opens with `str.strip()`, which also drops the `\x1c`-`\x1f` separators
+/// Rust's `trim` keeps, hence the strip here rather than at the call sites.
 pub(crate) fn repo_id_from_model_ref(text: &str) -> Option<String> {
-    let text = py_strip(text);
-    if text.is_empty() {
-        return None;
-    }
-    let first = text.split('/').next().unwrap_or("");
-    if LOCAL_PATH_PREFIXES.contains(&first) || expand_user(Path::new(text)).exists() {
-        return None;
-    }
-    crate::resolve::repo_id_from_ref(text)
+    crate::resolve::repo_id_from_ref(py_strip(text))
 }
 
 /// `resolve_cached_model_target`: the repository and the folder `model_ref`
