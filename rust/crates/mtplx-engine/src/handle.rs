@@ -951,6 +951,18 @@ impl<'a> Serving<'a> {
                     self.step_lane(id);
                 }
                 self.policy.decode_ran(&ids, started.elapsed(), self.now());
+                // Python paces each request's round tail: after a round's
+                // tokens go out, before the next round (`generation.py` calls
+                // `_apply_thermal_pacing_delay` there). This step's tail is
+                // the round tail here, and it paces only while a lane the
+                // step decoded still runs. The abort check wakes the pause
+                // when every running lane is cancelled; the pause is inert
+                // unless a governor publishes a delay.
+                if ids.iter().any(|id| self.running.contains_key(id)) {
+                    let running = &self.running;
+                    let abort = || running.values().all(|r| (r.cancelled)());
+                    crate::pacing::pace_decode_round(Some(&abort));
+                }
             }
         }
         self.publish();

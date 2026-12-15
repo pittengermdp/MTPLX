@@ -1,0 +1,24 @@
+{
+ "name": "abort-mid-clamp",
+ "pacing": {
+  "kind": "value",
+  "ms": "300.0"
+ },
+ "abort": {
+  "kind": "after",
+  "calls": 5
+ },
+ "caps": {
+  "max_ms": "250.0",
+  "slice_s": "0.01"
+ },
+ "sleeps": [
+  "0.01",
+  "0.01",
+  "0.01",
+  "0.01",
+  "0.01"
+ ],
+ "returned": "250.0",
+ "python_head": "a91926a4a01b9311e08eff53e029978e3c3a50a6"
+}

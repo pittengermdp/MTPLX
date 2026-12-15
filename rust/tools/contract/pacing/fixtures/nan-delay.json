@@ -1,0 +1,17 @@
+{
+ "name": "nan-delay",
+ "pacing": {
+  "kind": "value",
+  "ms": "nan"
+ },
+ "abort": {
+  "kind": "never"
+ },
+ "caps": {
+  "max_ms": "250.0",
+  "slice_s": "0.01"
+ },
+ "sleeps": [],
+ "returned": "0.0",
+ "python_head": "a91926a4a01b9311e08eff53e029978e3c3a50a6"
+}
