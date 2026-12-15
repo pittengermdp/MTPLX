@@ -364,6 +364,7 @@ fn the_request_id_runs_through_every_surface() {
         run_id: run_id.into(),
         persist_dir: dir.clone(),
         problems,
+        visible_submission: false,
     })
     .unwrap();
     let runtime = tokio::runtime::Builder::new_current_thread()
