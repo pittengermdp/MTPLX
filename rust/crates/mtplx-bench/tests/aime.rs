@@ -164,6 +164,8 @@ fn replay(scenario: &Value, python: &Value) -> (RunState, Vec<Value>, Vec<Value>
         run_id: run_id.clone(),
         persist_dir: dir.clone(),
         problems,
+        // The recorder ran Python with the rescue pass disabled.
+        visible_submission: false,
     })
     .unwrap();
     let mut events = Vec::new();
@@ -278,6 +280,8 @@ fn a_cancelled_run_keeps_the_partial_row_and_closes_the_file() {
         run_id: "aime-2026-x".into(),
         persist_dir: dir.clone(),
         problems,
+        // The run is cancelled mid-stream, before any rescue pass.
+        visible_submission: false,
     })
     .unwrap();
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -323,6 +327,568 @@ fn a_cancelled_run_keeps_the_partial_row_and_closes_the_file() {
     let snapshot = runner.snapshot();
     assert_eq!(snapshot["state"], "cancelled");
     assert_eq!(snapshot["per_question"].as_array().unwrap().len(), 3);
+    // The snapshot Python's cancel route answers with, before `_on_done`
+    // resets it: the cancelled question's request.
+    assert_eq!(snapshot["current_idx"], 1);
+    assert_eq!(snapshot["current_attempt"], 1);
+    assert_eq!(snapshot["current_request_id"], "chatcmpl-aime-2026-x-q1-a1");
+}
+
+/// The per-request id, generated once per question and carried everywhere
+/// Python carries it: the request's `x-mtplx-request-id` header and
+/// `metadata.mtplx_request_id`, the cancel's URL, the run file's row and the
+/// snapshot's `current_request_id` — the same
+/// `chatcmpl-{run_id}-q{idx}-a{attempt}` the recorded calls hold.
+#[test]
+fn the_request_id_runs_through_every_surface() {
+    let streams =
+        json!([["data: {\"choices\": [{\"delta\": {\"content\": \"So \\\\boxed{17}.\"}}]}",]]);
+    let fake: Shared = Arc::new(Mutex::new(Fake {
+        streams: streams.as_array().unwrap().iter().cloned().collect(),
+        calls: Vec::new(),
+    }));
+    let router = Router::new()
+        .route("/v1/chat/completions", post(chat))
+        .route("/v1/mtplx/cancel/{request_id}", post(cancel))
+        .with_state(Arc::clone(&fake));
+    let base = spawn(router);
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("aime/request-id");
+    let _ = std::fs::remove_dir_all(&dir);
+    let run_id = "aime-2026-x";
+    let expected = format!("chatcmpl-{run_id}-q1-a1");
+    let problems = aime_run::dataset().unwrap()[..1].to_vec();
+    let mut runner = Runner::new(Options {
+        base,
+        api_key: None,
+        model: "m".into(),
+        run_id: run_id.into(),
+        persist_dir: dir.clone(),
+        problems,
+        visible_submission: false,
+    })
+    .unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let state = runtime.block_on(runner.run(std::future::pending(), &mut |_| {}));
+    assert_eq!(state, RunState::Done);
+    let calls = fake.lock().unwrap().calls.clone();
+    assert_eq!(calls.len(), 2, "{calls:?}");
+    assert_eq!(calls[0]["kind"], "stream");
+    assert_eq!(
+        calls[0]["headers"]["x-mtplx-request-id"],
+        json!(expected),
+        "the request carries the id"
+    );
+    assert_eq!(
+        calls[0]["json"]["metadata"]["mtplx_request_id"],
+        json!(expected),
+        "the payload metadata carries the id"
+    );
+    assert_eq!(
+        calls[1]["url"],
+        json!(format!("/v1/mtplx/cancel/{expected}")),
+        "the cancel names the request"
+    );
+    let text = std::fs::read_to_string(dir.join(format!("{run_id}.jsonl"))).unwrap();
+    let row: Value = serde_json::from_str(text.lines().next().unwrap()).unwrap();
+    assert_eq!(row["request_id"], json!(expected), "the row keeps the id");
+    let snapshot = runner.snapshot();
+    assert_eq!(snapshot["current_idx"], 1);
+    assert_eq!(snapshot["current_attempt"], 1);
+    assert_eq!(
+        snapshot["current_request_id"],
+        json!(expected),
+        "the snapshot reports the request"
+    );
+}
+
+/// One `data:` line of a rescue stream chunk: the deltas, the finish reason
+/// and the usage and stats the chunk carries.
+fn rescue_line(
+    delta: &Value,
+    finish: Option<&str>,
+    usage: Option<&Value>,
+    stats: Option<&Value>,
+) -> String {
+    let mut body = json!({
+        "id": "chatcmpl-x",
+        "object": "chat.completion.chunk",
+        "choices": [{"index": 0, "delta": delta, "finish_reason": finish}],
+    });
+    if let Some(usage) = usage {
+        body["usage"] = usage.clone();
+    }
+    if let Some(stats) = stats {
+        body["mtplx_stats"] = stats.clone();
+    }
+    format!("data: {}", pyjson::line_raw(&body))
+}
+
+/// The first pass the rescue pass answers: reasoning only, cut off at the
+/// token cap (`finish_reason: "length"`), never a visible answer.
+fn capped_first_stream() -> Vec<String> {
+    vec![
+        rescue_line(
+            &json!({"reasoning_content": "Case one gives 17. "}),
+            None,
+            None,
+            None,
+        ),
+        rescue_line(
+            &json!({"reasoning_content": "The total is 17."}),
+            None,
+            None,
+            None,
+        ),
+        rescue_line(
+            &json!({}),
+            Some("length"),
+            None,
+            Some(&json!({
+                "completion_tokens": 2048,
+                "reasoning_tokens": 2048,
+                "request_session_bank_bypass": true,
+            })),
+        ),
+        "data: [DONE]".to_owned(),
+    ]
+}
+
+/// The rescue run: `streams` are served in request order, `visible_submission`
+/// is the runner's flag. Returns the state, the calls, the events and the
+/// file's parsed lines.
+fn rescue_run(
+    name: &str,
+    streams: Vec<Value>,
+    visible_submission: bool,
+    problem_count: usize,
+) -> (RunState, Vec<Value>, Vec<Value>, Vec<Value>) {
+    let fake: Shared = Arc::new(Mutex::new(Fake {
+        streams: streams.into_iter().collect(),
+        calls: Vec::new(),
+    }));
+    let router = Router::new()
+        .route("/v1/chat/completions", post(chat))
+        .route("/v1/mtplx/cancel/{request_id}", post(cancel))
+        .with_state(Arc::clone(&fake));
+    let base = spawn(router);
+    let problems = aime_run::dataset().unwrap()[..problem_count].to_vec();
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join("aime")
+        .join(name);
+    let _ = std::fs::remove_dir_all(&dir);
+    let run_id = "aime-2026-rescue";
+    let mut runner = Runner::new(Options {
+        base,
+        api_key: None,
+        model: "Qwen4-35B-A3B-MTPLX-Optimized-Quality".into(),
+        run_id: run_id.into(),
+        persist_dir: dir.clone(),
+        problems,
+        visible_submission,
+    })
+    .unwrap();
+    let mut events = Vec::new();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let state = runtime.block_on(runner.run(std::future::pending(), &mut |event: &Value| {
+        events.push(event.clone());
+    }));
+    let text = std::fs::read_to_string(dir.join(format!("{run_id}.jsonl"))).unwrap();
+    let rows: Vec<Value> = text
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let calls = fake.lock().unwrap().calls.clone();
+    (state, calls, events, rows)
+}
+
+/// The submission request's user message, as Python builds it from the
+/// problem and the first pass's text.
+fn submission_user_content(problem: &aime_run::Problem, scratch: &str, visible: &str) -> String {
+    let section = if visible.is_empty() {
+        String::new()
+    } else {
+        format!("\n\nPrevious visible content, untrusted:\n{visible}")
+    };
+    format!(
+        "{}\n\nPrevious hidden scratch, untrusted:\n{scratch}{section}\n\nSubmit the requested AIME integer visibly now. Do not use the official answer key. Do not restart the solution. Do not enumerate cases again. If the scratch is reliable, submit from it; if it is incomplete, finish only the missing arithmetic. Keep reasoning enabled and end with exactly candidate_answer=N and \\boxed{{N}}.",
+        problem.problem
+    )
+}
+
+/// The boxed-submission scenario: the capped first pass, then the rescue
+/// pass that submits `\boxed{277}`. Every run gets a fresh directory, so the
+/// tests sharing it can run in parallel.
+fn boxed_rescue_run(name: &str) -> (Vec<Value>, Vec<Value>, Vec<Value>) {
+    let (state, calls, events, rows) = rescue_run(
+        name,
+        vec![
+            json!(capped_first_stream()),
+            json!([
+                rescue_line(
+                    &json!({"reasoning_content": "Submit from the scratch."}),
+                    None,
+                    None,
+                    None,
+                ),
+                rescue_line(
+                    &json!({"content": "The scratch gives 277.\ncandidate_answer=277\n\\boxed{277}"}),
+                    None,
+                    None,
+                    None,
+                ),
+                rescue_line(
+                    &json!({}),
+                    Some("stop"),
+                    Some(
+                        &json!({"prompt_tokens": 300, "completion_tokens": 20, "total_tokens": 320})
+                    ),
+                    Some(&json!({
+                        "prompt_tokens": 300,
+                        "completion_tokens": 20,
+                        "decode_tok_s": 33.0,
+                        "request_tok_s": 31.0,
+                        "request_enable_thinking": true,
+                    })),
+                ),
+                "data: [DONE]".to_owned(),
+            ]),
+        ],
+        true,
+        1,
+    );
+    assert_eq!(state, RunState::Done);
+    (calls, events, rows)
+}
+
+#[test]
+fn a_capped_reasoning_only_row_runs_the_visible_submission() {
+    let (calls, events, _rows) = boxed_rescue_run("rescue-boxed-requests");
+    // The capped first pass and the rescue pass, and nothing else.
+    assert_eq!(calls.len(), 2);
+    assert!(calls.iter().all(|call| call["kind"] == "stream"));
+    // The rescue request, as Python's factory sends it.
+    let problem = &aime_run::dataset().unwrap()[0];
+    let request_id = "chatcmpl-aime-2026-rescue-q1-a1";
+    assert_eq!(
+        calls[1]["json"],
+        json!({
+            "model": "Qwen4-35B-A3B-MTPLX-Optimized-Quality",
+            "stream": true,
+            "stream_options": {"include_usage": true},
+            "messages": [
+                {"role": "system", "content": aime_run::VISIBLE_SUBMISSION_SYSTEM_PROMPT},
+                {"role": "user", "content": submission_user_content(
+                    problem,
+                    "Case one gives 17. The total is 17.",
+                    "",
+                )},
+            ],
+            "enable_thinking": true,
+            "metadata": {
+                "client": "aime",
+                "phase": "visible_submission",
+                "benchmark": "aime_2026",
+                "run_id": "aime-2026-rescue",
+                "question_idx": 1,
+                "attempt": 1,
+                "cache_mode": "bypass",
+                "primary_request_id": request_id,
+                "mtplx_request_id": format!("{request_id}-submit1"),
+                "enable_thinking": true,
+            },
+        }),
+        "the rescue request's payload"
+    );
+    assert_eq!(
+        calls[1]["headers"]["x-mtplx-request-id"],
+        format!("{request_id}-submit1")
+    );
+    // The rescue events sit between the question's start and its done.
+    let kinds: Vec<&str> = events
+        .iter()
+        .map(|event| event["event"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            "run_started",
+            "question_started",
+            "visible_submission_started",
+            "visible_submission_done",
+            "question_done",
+            "run_done",
+        ]
+    );
+    let started = events[2].clone();
+    assert_eq!(started["request_id"], format!("{request_id}-submit1"));
+    assert_eq!(started["primary_request_id"], request_id);
+    assert_eq!(started["idx"], 1);
+    assert_eq!(started["attempt"], 1);
+    let done = events[3].clone();
+    assert_eq!(done["extracted"], 277);
+    assert_eq!(done["commit_source"], "answer_boxed");
+    assert!(done["duration_ms"].as_i64().is_some());
+    // The question is graded on the rescue pass's answer.
+    let question_done = events[4].clone();
+    assert_eq!(question_done["extracted"], 277);
+    assert_eq!(question_done["status"], "correct");
+    assert_eq!(
+        question_done["commit_source"],
+        "visible_submission_answer_boxed"
+    );
+}
+
+#[test]
+fn the_rescue_row_records_the_pass_and_its_texts() {
+    let (_calls, _events, rows) = boxed_rescue_run("rescue-boxed-row");
+    // The row records the pass and the texts it left behind.
+    let row = &rows[0];
+    assert_eq!(row["extracted"], 277);
+    assert_eq!(row["status"], "correct");
+    assert_eq!(row["commit_source"], "visible_submission_answer_boxed");
+    assert_eq!(row["reasoning_finalizer_handoff"], true);
+    assert_eq!(row["reasoning_finalizer_trigger_answer"], Value::Null);
+    assert_eq!(
+        row["reasoning_finalizer_trigger_source"],
+        "reasoning_only_no_visible_answer"
+    );
+    assert_eq!(row["reasoning_finalizer_trigger_completion_tokens"], 2048);
+    assert_eq!(row["reasoning_finalizer_grace_tokens"], 0);
+    assert_eq!(row["visible_submission_mode"], "visible_submission");
+    assert_eq!(
+        row["visible_submission_request_id"],
+        "chatcmpl-aime-2026-rescue-q1-a1-submit1"
+    );
+    assert_eq!(row["visible_submission_extracted"], 277);
+    assert_eq!(row["visible_submission_commit_source"], "answer_boxed");
+    assert!(row["visible_submission_duration_ms"].as_i64().is_some());
+    assert_eq!(row["visible_submission_prompt_tokens"], 300);
+    assert_eq!(row["visible_submission_completion_tokens"], 20);
+    assert_eq!(row["visible_submission_decode_tok_s"], 33.0);
+    assert_eq!(row["visible_submission_request_tok_s"], 31.0);
+    assert_eq!(row["visible_submission_display_decode_tok_s"], Value::Null);
+    assert_eq!(row["visible_submission_request_enable_thinking"], true);
+    assert_eq!(
+        row["visible_submission_request_reasoning_parser"],
+        Value::Null
+    );
+    assert_eq!(
+        row["visible_submission_stats"],
+        json!({
+            "prompt_tokens": 300,
+            "completion_tokens": 20,
+            "decode_tok_s": 33.0,
+            "request_tok_s": 31.0,
+            "request_enable_thinking": true,
+        })
+    );
+    assert_eq!(
+        row["visible_submission_answer_text_tail_500"],
+        "The scratch gives 277.\ncandidate_answer=277\n\\boxed{277}"
+    );
+    assert_eq!(
+        row["reasoning_text_tail_500"],
+        "Case one gives 17. The total is 17.Submit from the scratch."
+    );
+    assert_eq!(
+        row["answer_text_tail_500"],
+        "The scratch gives 277.\ncandidate_answer=277\n\\boxed{277}"
+    );
+    assert_eq!(row["reasoning_token_count"], 2048);
+    assert_eq!(row["answer_token_count"], 20);
+    assert_eq!(row["error"], Value::Null);
+    // Cap recovery and answer verification stay off, and the run's rescue
+    // policy does not count the visible submission.
+    assert_eq!(row["cap_recovery_mode"], Value::Null);
+    assert_eq!(row["answer_verification_mode"], "off");
+    assert_eq!(rows[1]["summary"]["rescue_policy"]["active"], false);
+}
+
+#[test]
+fn the_disabled_rescue_flag_keeps_the_capped_row_an_abstain() {
+    let (state, calls, events, rows) = rescue_run(
+        "rescue-disabled",
+        vec![json!(capped_first_stream())],
+        false,
+        1,
+    );
+    assert_eq!(state, RunState::Done);
+    // The capped first pass and nothing else: no rescue request.
+    assert_eq!(calls.len(), 1);
+    assert!(
+        events
+            .iter()
+            .all(|event| event["event"] != "visible_submission_started")
+    );
+    let row = &rows[0];
+    assert_eq!(row["extracted"], Value::Null);
+    assert_eq!(row["status"], "abstain");
+    assert_eq!(row["commit_source"], Value::Null);
+    assert_eq!(row["reasoning_finalizer_handoff"], false);
+    assert_eq!(row["reasoning_finalizer_trigger_source"], Value::Null);
+    assert_eq!(
+        row["reasoning_finalizer_trigger_completion_tokens"],
+        Value::Null
+    );
+    assert_eq!(row["visible_submission_mode"], Value::Null);
+    assert_eq!(row["visible_submission_stats"], json!({}));
+    assert_eq!(row["visible_submission_answer_text_tail_500"], "");
+    assert_eq!(row["error"], Value::Null);
+    assert_eq!(row["completion_tokens"], 2048);
+}
+
+#[test]
+fn the_submission_answer_marks_match_python() {
+    // The submission answers Python's parser reads, in its order: the boxed
+    // submission, the candidate marker, a declared final answer, the
+    // validator's prose fallback, and no answer at all.
+    let marks = [
+        (
+            17,
+            "answer_boxed",
+            "The scratch gives it.\ncandidate_answer=17\n\\boxed{17}",
+        ),
+        (123, "answer_candidate_answer", "candidate_answer=123\n"),
+        (
+            42,
+            "answer_declared_final",
+            "I count 6 cases.\nThe final answer is 42.",
+        ),
+        (42, "answer_validator_fallback_final", "The answer is $42."),
+    ];
+    let count = marks.len() + 1;
+    let mut streams = Vec::new();
+    // Each question gets its capped first pass and then its submission, in
+    // request order: the four marks Python's parser reads, and no answer.
+    for answer in marks
+        .iter()
+        .map(|(_, _, answer)| *answer)
+        .chain(["No conclusion."])
+    {
+        streams.push(json!(capped_first_stream()));
+        streams.push(json!([
+            rescue_line(&json!({"content": answer}), None, None, None),
+            "data: [DONE]".to_owned(),
+        ]));
+    }
+    let (state, calls, _events, rows) = rescue_run("rescue-marks", streams, true, count);
+    assert_eq!(state, RunState::Done);
+    assert_eq!(calls.len(), 2 * count);
+    let problems = aime_run::dataset().unwrap();
+    for (index, row) in rows.iter().take(count).enumerate() {
+        if let Some((answer, source, _)) = marks.get(index) {
+            assert_eq!(row["extracted"], *answer, "q{}", index + 1);
+            assert_eq!(
+                row["status"],
+                if problems[index].answer == *answer {
+                    "correct"
+                } else {
+                    "wrong"
+                },
+                "q{}",
+                index + 1
+            );
+            assert_eq!(
+                row["commit_source"],
+                format!("visible_submission_{source}"),
+                "q{}",
+                index + 1
+            );
+            assert_eq!(
+                row["visible_submission_extracted"],
+                *answer,
+                "q{}",
+                index + 1
+            );
+            assert_eq!(
+                row["visible_submission_commit_source"],
+                *source,
+                "q{}",
+                index + 1
+            );
+        } else {
+            assert_eq!(row["extracted"], Value::Null, "q{}", index + 1);
+            assert_eq!(row["status"], "abstain", "q{}", index + 1);
+            assert_eq!(
+                row["commit_source"],
+                "visible_submission_no_answer",
+                "q{}",
+                index + 1
+            );
+            assert_eq!(
+                row["visible_submission_extracted"],
+                Value::Null,
+                "q{}",
+                index + 1
+            );
+            assert_eq!(
+                row["visible_submission_commit_source"],
+                Value::Null,
+                "q{}",
+                index + 1
+            );
+            assert_eq!(
+                row["visible_submission_mode"],
+                "visible_submission",
+                "q{}",
+                index + 1
+            );
+        }
+    }
+}
+
+#[test]
+fn a_failed_submission_keeps_the_first_pass_and_an_error() {
+    let (state, calls, events, rows) = rescue_run(
+        "rescue-failed",
+        vec![
+            json!(capped_first_stream()),
+            json!({"status": 500, "body": "{\"error\": {\"message\": \"engine failed\"}}"}),
+        ],
+        true,
+        1,
+    );
+    assert_eq!(state, RunState::Done);
+    assert_eq!(calls.len(), 2);
+    let kinds: Vec<&str> = events
+        .iter()
+        .map(|event| event["event"].as_str().unwrap())
+        .collect();
+    assert!(kinds.contains(&"visible_submission_started"));
+    assert!(!kinds.contains(&"visible_submission_done"));
+    // The first pass stays visible, ungraded, with the pass's failure named.
+    let row = &rows[0];
+    assert_eq!(
+        row["error"],
+        "visible_submission_failed: visible submission failed 500: {\"error\": {\"message\": \"engine failed\"}}"
+    );
+    assert_eq!(row["extracted"], Value::Null);
+    assert_eq!(row["status"], "abstain");
+    assert_eq!(row["commit_source"], Value::Null);
+    assert_eq!(row["reasoning_finalizer_handoff"], true);
+    assert_eq!(
+        row["reasoning_finalizer_trigger_source"],
+        "reasoning_only_no_visible_answer"
+    );
+    assert_eq!(row["reasoning_finalizer_trigger_completion_tokens"], 2048);
+    assert_eq!(row["visible_submission_mode"], Value::Null);
+    assert_eq!(
+        row["visible_submission_request_enable_thinking"],
+        Value::Null
+    );
+    assert_eq!(row["visible_submission_stats"], json!({}));
+    assert_eq!(row["visible_submission_answer_text_tail_500"], "");
+    assert_eq!(
+        row["reasoning_text_tail_500"],
+        "Case one gives 17. The total is 17."
+    );
+    assert_eq!(row["answer_text_tail_500"], "");
 }
 
 /// `bench aime` against a fake server answering `/health` with `health`.

@@ -8,9 +8,12 @@
 //! request on the server and grades. Rows and the closing summary line go to
 //! `~/.mtplx/benchmarks/aime/<run_id>.jsonl` in Python's shape and key order.
 //!
-//! The rescue passes Python can add after a reasoning-only or capped answer
-//! (visible submission, cap recovery, answer verification) are not made: a
-//! row records them as absent, as Python records them when they are off.
+//! The rescue pass Python adds after a reasoning-only or capped answer is
+//! the visible submission: a second request (`-submit1`) that forces a
+//! visible answer, graded on top of the first pass. Cap recovery and answer
+//! verification only run with thinking off or an explicit policy, which this
+//! runner never sets, so their rows stay recorded as absent, as Python
+//! records them when they are off.
 
 use std::fs::OpenOptions;
 use std::future::Future;
@@ -57,6 +60,17 @@ pub const FAST_SYSTEM_PROMPT: &str = concat!(
 pub const FAST_USER_PROMPT_SUFFIX: &str = concat!(
     "\n\nWhen the requested integer N is determined, end with exactly ",
     "candidate_answer=N and \\boxed{N}."
+);
+/// `VISIBLE_SUBMISSION_SYSTEM_PROMPT`: the prompt of the rescue pass a
+/// reasoning-only first pass gets.
+pub const VISIBLE_SUBMISSION_SYSTEM_PROMPT: &str = concat!(
+    "You are continuing a reasoning-enabled AIME attempt for a live local ",
+    "benchmark. You are not given the official answer key. The previous ",
+    "assistant response produced hidden scratch but did not submit visible ",
+    "answer content. Keep reasoning enabled. Continue naturally from the prior ",
+    "scratch if it is useful, correct it if it is wrong, and submit the ",
+    "answer visibly as candidate_answer=N and \\boxed{N}. The runner scores ",
+    "only visible content from this pass, never hidden reasoning."
 );
 
 /// `PROGRESS_TRACE_MILESTONES`.
@@ -164,6 +178,29 @@ pub fn prompt_messages(problem: &Problem, thinking: bool) -> Value {
     json!([
         {"role": "system", "content": system},
         {"role": "user", "content": format!("{}{suffix}", problem.problem)},
+    ])
+}
+
+/// `aime_visible_submission_messages`: the rescue pass's messages. The full
+/// prior scratch goes in as untrusted working notes; whatever visible content
+/// the first pass left behind goes in as well, and the pass has to end with
+/// the submission lines.
+#[must_use]
+pub fn visible_submission_messages(problem: &Problem, reasoning: &str, answer: &str) -> Value {
+    let visible_section = if answer.is_empty() {
+        String::new()
+    } else {
+        format!("\n\nPrevious visible content, untrusted:\n{answer}")
+    };
+    json!([
+        {"role": "system", "content": VISIBLE_SUBMISSION_SYSTEM_PROMPT},
+        {
+            "role": "user",
+            "content": format!(
+                "{}\n\nPrevious hidden scratch, untrusted:\n{reasoning}{visible_section}\n\nSubmit the requested AIME integer visibly now. Do not use the official answer key. Do not restart the solution. Do not enumerate cases again. If the scratch is reliable, submit from it; if it is incomplete, finish only the missing arithmetic. Keep reasoning enabled and end with exactly candidate_answer=N and \\boxed{{N}}.",
+                problem.problem
+            ),
+        },
     ])
 }
 
@@ -327,6 +364,20 @@ impl State {
     }
 }
 
+/// `AIMEVisibleSubmission`: the second pass's evidence, kept as the row
+/// reads it. Its mode is always `visible_submission`.
+#[derive(Default)]
+struct Submission {
+    request_id: String,
+    final_answer: Option<i64>,
+    commit_source: Option<&'static str>,
+    reasoning: String,
+    answer: String,
+    usage: Map<String, Value>,
+    stats: Map<String, Value>,
+    duration_ms: i64,
+}
+
 /// One question's outcome, as `QuestionResult` keeps it.
 #[derive(Default)]
 struct Question {
@@ -344,6 +395,13 @@ struct Question {
     answer_chars: i64,
     progress_events: i64,
     milestones: Map<String, Value>,
+    /// `reasoning_finalizer_handoff` and its trigger: set when the rescue
+    /// pass starts, kept when the pass fails.
+    finalizer_handoff: bool,
+    finalizer_trigger_source: Option<&'static str>,
+    finalizer_trigger_completion_tokens: Option<i64>,
+    /// The rescue pass's evidence, when it ran.
+    submission: Option<Submission>,
     error: Option<String>,
     attempts: i64,
 }
@@ -417,6 +475,29 @@ impl Question {
         }
         self.reasoning_tokens = reasoning.unwrap_or(0);
         self.answer_tokens = answer.unwrap_or(0);
+    }
+
+    /// The rescue pass's answer, graded on top of the first pass: the texts
+    /// and the token counts merge, and the answer the pass ended with becomes
+    /// the question's. Returns the commit source naming the pass that
+    /// answered.
+    fn absorb_submission(&mut self, submission: Submission) -> String {
+        self.reasoning.push_str(&submission.reasoning);
+        self.answer.push_str(&submission.answer);
+        self.reasoning_tokens += submission_reasoning_tokens(&submission.usage, &submission.stats);
+        self.answer_tokens += submission_answer_tokens(&submission.usage, &submission.stats);
+        let source = match submission.final_answer {
+            Some(answer) => {
+                self.extracted = Some(answer);
+                match submission.commit_source {
+                    Some(source) => format!("visible_submission_{source}"),
+                    None => "visible_submission_answer".to_owned(),
+                }
+            }
+            None => "visible_submission_no_answer".to_owned(),
+        };
+        self.submission = Some(submission);
+        source
     }
 }
 
@@ -517,6 +598,10 @@ pub struct Options {
     /// Where `<run_id>.jsonl` goes.
     pub persist_dir: PathBuf,
     pub problems: Vec<Problem>,
+    /// `_visible_submission_enabled`: make the rescue pass Python's
+    /// production runner makes when a question ends in reasoning with no
+    /// visible answer. The recorded scenarios ran with it off.
+    pub visible_submission: bool,
 }
 
 /// What a question ended in.
@@ -534,6 +619,15 @@ pub struct Runner {
     state: State,
     started_at: Option<DateTime<Utc>>,
     ended_at: Option<DateTime<Utc>>,
+    /// Python's `current_idx`, `_current_attempt` and `_current_request_id`:
+    /// the question the runner is on and the id of its request. Python sets
+    /// them when a question starts and resets them in `_on_done`, which runs
+    /// after the cancel route has already answered with a snapshot — the
+    /// summary `bench aime` prints and `--json` dumps for a cancelled run —
+    /// so the port keeps the last question's values once the run ends.
+    current_idx: i64,
+    current_attempt: i64,
+    current_request_id: Option<String>,
 }
 
 impl Runner {
@@ -566,6 +660,9 @@ impl Runner {
             state: State::Idle,
             started_at: None,
             ended_at: None,
+            current_idx: 0,
+            current_attempt: 0,
+            current_request_id: None,
         })
     }
 
@@ -631,7 +728,8 @@ impl Runner {
         })
     }
 
-    /// `snapshot()`: the run as `GET .../{run_id}` shows it, once it ended.
+    /// `snapshot()`: the run as `GET .../{run_id}` shows it: its state, its
+    /// questions and the request it is on, `current_request_id` included.
     #[must_use]
     pub fn snapshot(&self) -> Value {
         let epoch = |at: Option<DateTime<Utc>>| {
@@ -671,9 +769,12 @@ impl Runner {
             "total": self.total(),
             "score": self.score(),
             "accuracy": self.accuracy(),
-            "current_idx": 0,
-            "current_attempt": 0,
-            "current_request_id": null,
+            "current_idx": self.current_idx,
+            "current_attempt": self.current_attempt,
+            "current_request_id": self
+                .current_request_id
+                .as_ref()
+                .map_or(Value::Null, |id| json!(id)),
             "started_at": epoch(self.started_at),
             "ended_at": epoch(self.ended_at),
             "elapsed_ms": self.elapsed_ms(),
@@ -733,9 +834,11 @@ impl Runner {
     }
 
     /// Run every question, telling `on_event` what Python's runner pushes
-    /// (`run_started`, `question_started`, `question_done`, then `run_done`,
-    /// `run_cancelled` or `error`), until the questions end or `cancel`
-    /// resolves. The summary line closes the file however it ends.
+    /// (`run_started`, `question_started`, the rescue pass's
+    /// `visible_submission_started` and `visible_submission_done` when it
+    /// runs, `question_done`, then `run_done`, `run_cancelled` or `error`),
+    /// until the questions end or `cancel` resolves. The summary line closes
+    /// the file however it ends.
     pub async fn run(
         &mut self,
         cancel: impl Future<Output = ()>,
@@ -801,6 +904,9 @@ impl Runner {
         question.reset();
         question.started_at = Some(now());
         let request_id = request_id(&self.options.run_id, idx, attempt);
+        self.current_idx = count(idx);
+        self.current_attempt = attempt;
+        self.current_request_id = Some(request_id.clone());
         on_event(&json!({
             "event": "question_started",
             "run_id": self.options.run_id,
@@ -836,22 +942,22 @@ impl Runner {
             return Ok(Step::Cancelled);
         };
         let stats = result?;
+        let mut commit_source = self.count_and_extract(idx, &live.usage, &stats, live.commit);
+        // The rescue pass for a first pass that left no visible answer.
+        let step = self
+            .rescue(
+                (idx, attempt, &request_id),
+                &live.usage,
+                &stats,
+                &mut commit_source,
+                cancel,
+                on_event,
+            )
+            .await?;
+        if let Step::Cancelled = step {
+            return Ok(Step::Cancelled);
+        }
         let question = &mut self.questions[idx - 1];
-        question.count_tokens(&live.usage, &stats);
-        let commit_source = match declared::final_visible_answer(&question.answer) {
-            None => {
-                question.extracted = live.commit.map(|(value, _)| value);
-                live.commit
-                    .map(|(_, source)| format!("visible_stream_{source}"))
-            }
-            Some((value, source)) => {
-                question.extracted = Some(value);
-                Some(live.commit.map_or_else(
-                    || source.to_owned(),
-                    |(_, stream)| format!("visible_stream_{stream}"),
-                ))
-            }
-        };
         question.ended_at = Some(now());
         question.status = Some(aime::grade(question.extracted, problem.answer));
         on_event(&json!({
@@ -877,6 +983,102 @@ impl Runner {
             &stats,
             commit_source.as_deref(),
         );
+        Ok(Step::Next)
+    }
+
+    /// The first pass's grading: the tokens its stream and the metrics
+    /// counted, and the answer its visible text ends with, if any. Returns
+    /// the commit source naming the stream that committed, if any.
+    fn count_and_extract(
+        &mut self,
+        idx: usize,
+        usage: &Map<String, Value>,
+        stats: &Map<String, Value>,
+        commit: Option<(i64, &'static str)>,
+    ) -> Option<String> {
+        let question = &mut self.questions[idx - 1];
+        question.count_tokens(usage, stats);
+        match declared::final_visible_answer(&question.answer) {
+            None => {
+                question.extracted = commit.map(|(value, _)| value);
+                commit.map(|(_, source)| format!("visible_stream_{source}"))
+            }
+            Some((value, source)) => {
+                question.extracted = Some(value);
+                Some(commit.map_or_else(
+                    || source.to_owned(),
+                    |(_, stream)| format!("visible_stream_{stream}"),
+                ))
+            }
+        }
+    }
+
+    /// `_should_run_visible_submission` and the pass it runs: a first pass
+    /// that left no visible answer gets the rescue request, and its answer is
+    /// graded on top. The handoff fields are set before the request; a failed
+    /// pass keeps the first pass and the row's error names the failure; a
+    /// cancelled rescue keeps it ungraded and ends the run. Does nothing when
+    /// the flag is off or the first pass already answered.
+    async fn rescue(
+        &mut self,
+        (idx, attempt, request_id): (usize, i64, &str),
+        usage: &Map<String, Value>,
+        stats: &Map<String, Value>,
+        commit_source: &mut Option<String>,
+        cancel: &mut std::pin::Pin<&mut impl Future<Output = ()>>,
+        on_event: &mut impl FnMut(&Value),
+    ) -> Result<Step, String> {
+        let question = &mut self.questions[idx - 1];
+        if !self.options.visible_submission
+            || question.extracted.is_some()
+            || question.reasoning.trim().is_empty()
+        {
+            return Ok(Step::Next);
+        }
+        question.finalizer_handoff = true;
+        question.finalizer_trigger_source = Some("reasoning_only_no_visible_answer");
+        question.finalizer_trigger_completion_tokens =
+            int_stat(stats, usage, &["completion_tokens", "answer_tokens"]);
+        let problem = &self.options.problems[idx - 1];
+        let rescue = visible_submission(
+            &self.client,
+            &self.options,
+            problem,
+            (idx, attempt, request_id),
+            question,
+            on_event,
+        );
+        let outcome = {
+            tokio::select! {
+                biased;
+                () = cancel.as_mut() => None,
+                result = rescue => Some(result),
+            }
+        };
+        let Some(outcome) = outcome else {
+            // Cancelled mid-rescue: Python keeps the first pass, ungraded,
+            // with the run ending cancelled.
+            question.ended_at = Some(now());
+            question.status = None;
+            question.error = Some("cancelled".to_owned());
+            self.persist_question(
+                idx,
+                attempt,
+                request_id,
+                usage,
+                stats,
+                commit_source.as_deref(),
+            );
+            return Ok(Step::Cancelled);
+        };
+        match outcome {
+            Ok(submission) => {
+                *commit_source = Some(question.absorb_submission(submission));
+            }
+            Err(message) => {
+                question.error = Some(format!("visible_submission_failed: {message}"));
+            }
+        }
         Ok(Step::Next)
     }
 
@@ -1048,6 +1250,227 @@ async fn stream(
     }
 }
 
+/// `default_visible_submission_factory`: the rescue request a reasoning-only
+/// first pass gets. It streams to its end — no early commit, no cancel — and
+/// the answer it ends with is graded on top of the first pass.
+async fn visible_submission(
+    client: &reqwest::Client,
+    options: &Options,
+    problem: &Problem,
+    (idx, attempt, request_id): (usize, i64, &str),
+    question: &Question,
+    on_event: &mut impl FnMut(&Value),
+) -> Result<Submission, String> {
+    let submission_request_id = format!("{request_id}-submit1");
+    let payload = json!({
+        "model": options.model,
+        "stream": true,
+        "stream_options": {"include_usage": true},
+        "messages": visible_submission_messages(problem, &question.reasoning, &question.answer),
+        "enable_thinking": true,
+        "metadata": {
+            "client": "aime",
+            "phase": "visible_submission",
+            "benchmark": format!("aime_{YEAR}"),
+            "run_id": options.run_id,
+            "question_idx": idx,
+            "attempt": attempt,
+            "cache_mode": "bypass",
+            "primary_request_id": request_id,
+            "mtplx_request_id": submission_request_id.clone(),
+            "enable_thinking": true,
+        },
+    });
+    on_event(&json!({
+        "event": "visible_submission_started",
+        "run_id": options.run_id,
+        "idx": idx,
+        "attempt": attempt,
+        "request_id": submission_request_id,
+        "primary_request_id": request_id,
+    }));
+    let started = now();
+    let mut submission = Submission {
+        request_id: submission_request_id.clone(),
+        ..Submission::default()
+    };
+    submission_pass(
+        client,
+        options,
+        &payload,
+        &submission_request_id,
+        &mut submission,
+    )
+    .await?;
+    // The pass's own metrics when its stream carried none.
+    if submission.stats.is_empty() {
+        submission.stats = metrics_row(client, options, &submission.request_id)
+            .await
+            .unwrap_or_default();
+    }
+    if let Some((answer, source)) = declared::final_visible_answer(&submission.answer) {
+        submission.final_answer = Some(answer);
+        submission.commit_source = Some(source);
+    }
+    submission.duration_ms = millis_between(started, now());
+    on_event(&json!({
+        "event": "visible_submission_done",
+        "run_id": options.run_id,
+        "idx": idx,
+        "attempt": attempt,
+        "request_id": submission.request_id,
+        "extracted": submission.final_answer,
+        "commit_source": submission.commit_source,
+        "duration_ms": submission.duration_ms,
+    }));
+    Ok(submission)
+}
+
+/// The rescue request itself: sent and streamed to its end, without the
+/// early commit and the cancel of the first pass. A status of 400 or more is
+/// the pass's failure, carrying the server's first 500 characters.
+async fn submission_pass(
+    client: &reqwest::Client,
+    options: &Options,
+    payload: &Value,
+    request_id: &str,
+    submission: &mut Submission,
+) -> Result<(), String> {
+    let mut request = client
+        .post(format!("{}/v1/chat/completions", options.base))
+        .header("Accept", "text/event-stream")
+        .header("x-mtplx-client", "aime")
+        .header("x-mtplx-cache-mode", "bypass")
+        .header("x-mtplx-request-id", request_id);
+    if let Some(key) = &options.api_key {
+        request = request.header("Authorization", format!("Bearer {key}"));
+    }
+    let mut response = request
+        .json(payload)
+        .send()
+        .await
+        .map_err(|error| send_error(&error))?;
+    let status = response.status().as_u16();
+    if status >= 400 {
+        let body = response.bytes().await.unwrap_or_default();
+        let text: String = String::from_utf8_lossy(&body).chars().take(500).collect();
+        return Err(format!("visible submission failed {status}: {text}"));
+    }
+    let mut buffer: Vec<u8> = Vec::new();
+    loop {
+        let piece = response.chunk().await.map_err(|error| error.to_string())?;
+        let done = piece.is_none();
+        if let Some(piece) = piece {
+            buffer.extend_from_slice(&piece);
+        } else if !buffer.is_empty() {
+            buffer.push(b'\n');
+        }
+        while let Some(end) = buffer.iter().position(|&b| b == b'\n') {
+            let raw: Vec<u8> = buffer.drain(..=end).collect();
+            let Some(chunk) = chunk_of(&raw) else {
+                continue;
+            };
+            absorb_rescue_chunk(&chunk, submission);
+        }
+        if done {
+            return Ok(());
+        }
+    }
+}
+
+/// One chunk of the rescue stream: the deltas it carries and its usage and
+/// stats. No commit and no progress — the pass streams to its end.
+fn absorb_rescue_chunk(chunk: &Map<String, Value>, submission: &mut Submission) {
+    if let Some(choices) = chunk.get("choices").and_then(Value::as_array) {
+        for choice in choices {
+            let Some(delta) = choice.get("delta").and_then(Value::as_object) else {
+                continue;
+            };
+            let text_of = |key: &str| {
+                delta
+                    .get(key)
+                    .and_then(Value::as_str)
+                    .filter(|text| !text.is_empty())
+            };
+            if let Some(text) = text_of("reasoning_content") {
+                submission.reasoning.push_str(text);
+            }
+            if let Some(text) = text_of("content") {
+                submission.answer.push_str(text);
+            }
+        }
+    }
+    let truthy = |key: &str| {
+        chunk
+            .get(key)
+            .filter(|v| mtplx_api::request::truthy(v))
+            .map(|v| v.as_object().cloned().unwrap_or_default())
+    };
+    if let Some(usage) = truthy("usage") {
+        submission.usage = usage;
+    }
+    if let Some(stats) = truthy("mtplx_stats") {
+        submission.stats = stats;
+    }
+}
+
+/// A value of the submission's usage or stats as the runner's `or` chain
+/// keeps it: present, truthy and an integer.
+fn truthy_int(value: Option<&Value>) -> Option<i64> {
+    let value = value?;
+    if !mtplx_api::request::truthy(value) {
+        return None;
+    }
+    int_value(value)
+}
+
+/// `source[outer][inner]`, as a value.
+fn nested_value<'v>(source: &'v Map<String, Value>, outer: &str, inner: &str) -> Option<&'v Value> {
+    source
+        .get(outer)
+        .and_then(Value::as_object)
+        .and_then(|object| object.get(inner))
+}
+
+/// The submission's reasoning tokens, as the runner adds them to the first
+/// pass's count: the first truthy of the usage, its details, the stats and
+/// the stats' details, else 0.
+fn submission_reasoning_tokens(usage: &Map<String, Value>, stats: &Map<String, Value>) -> i64 {
+    [
+        truthy_int(usage.get("reasoning_tokens")),
+        truthy_int(nested_value(
+            usage,
+            "completion_tokens_details",
+            "reasoning_tokens",
+        )),
+        truthy_int(stats.get("reasoning_tokens")),
+        truthy_int(nested_value(
+            stats,
+            "completion_tokens_details",
+            "reasoning_tokens",
+        )),
+    ]
+    .into_iter()
+    .flatten()
+    .next()
+    .unwrap_or(0)
+}
+
+/// The submission's answer tokens: the first truthy of the usage's and the
+/// stats' `answer_tokens`, then their `completion_tokens`, else 0.
+fn submission_answer_tokens(usage: &Map<String, Value>, stats: &Map<String, Value>) -> i64 {
+    [
+        truthy_int(usage.get("answer_tokens")),
+        truthy_int(stats.get("answer_tokens")),
+        truthy_int(usage.get("completion_tokens")),
+        truthy_int(stats.get("completion_tokens")),
+    ]
+    .into_iter()
+    .flatten()
+    .next()
+    .unwrap_or(0)
+}
+
 /// `default_chat_cancel_factory`: ask the server to stop the request; best
 /// effort.
 async fn cancel_request(client: &reqwest::Client, options: &Options, request_id: &str) {
@@ -1202,8 +1625,9 @@ const STATS_CAPS: [&str; 8] = [
     "server_cap_applied",
     "context_cap_applied",
 ];
-/// The fields of a rescue pass that did not run, `visible_submission_*` and
-/// `cap_recovery_*` alike; cap recovery adds [`RECOVERY_EXTRA`].
+/// The fields both rescue passes carry, `visible_submission_*` and
+/// `cap_recovery_*` alike; cap recovery adds [`RECOVERY_EXTRA`]. Cap recovery
+/// never runs here, so only the visible submission's are ever filled.
 const PASS_FIELDS: [&str; 24] = [
     "mode",
     "request_id",
@@ -1329,10 +1753,18 @@ impl Row<'_> {
                 "stream_progress_milestones",
                 Value::Object(q.milestones.clone()),
             ),
-            ("reasoning_finalizer_handoff", json!(false)),
+            ("reasoning_finalizer_handoff", json!(q.finalizer_handoff)),
+            // `reasoning_finalizer_trigger_answer` is never set: the handoff
+            // is triggered by the missing answer, not by one.
             ("reasoning_finalizer_trigger_answer", Value::Null),
-            ("reasoning_finalizer_trigger_source", Value::Null),
-            ("reasoning_finalizer_trigger_completion_tokens", Value::Null),
+            (
+                "reasoning_finalizer_trigger_source",
+                json!(q.finalizer_trigger_source),
+            ),
+            (
+                "reasoning_finalizer_trigger_completion_tokens",
+                json!(q.finalizer_trigger_completion_tokens),
+            ),
             ("reasoning_finalizer_grace_tokens", json!(0)),
         ];
         for (key, value) in fields {
@@ -1340,13 +1772,54 @@ impl Row<'_> {
         }
     }
 
-    /// The rescue passes, none of which ran, then the texts and the error.
+    /// The rescue passes: the visible submission when it ran, cap recovery
+    /// and answer verification never (the run's policy keeps them off), then
+    /// the texts and the error.
     fn pass_fields(&self, row: &mut Map<String, Value>) {
+        let submission = self.question.submission.as_ref();
+        let submission_stat = |keys: &[&str]| -> Value {
+            let Some(submission) = submission else {
+                return Value::Null;
+            };
+            for key in keys {
+                if let Some(value) = submission.stats.get(*key) {
+                    return value.clone();
+                }
+                if let Some(value) = submission.usage.get(*key) {
+                    return value.clone();
+                }
+            }
+            Value::Null
+        };
         for field in PASS_FIELDS {
-            row.insert(format!("visible_submission_{field}"), Value::Null);
+            let value = match submission {
+                Some(submission) => match field {
+                    "mode" => json!("visible_submission"),
+                    "request_id" => json!(submission.request_id),
+                    "extracted" => json!(submission.final_answer),
+                    "commit_source" => json!(submission.commit_source),
+                    "duration_ms" => json!(submission.duration_ms),
+                    "display_decode_tok_s" => {
+                        submission_stat(&["display_decode_tok_s", "server_tok_s", "tok_s"])
+                    }
+                    "request_enable_thinking" => {
+                        let value = submission_stat(&["request_enable_thinking"]);
+                        if value.is_null() { json!(true) } else { value }
+                    }
+                    _ => submission_stat(&[field]),
+                },
+                None => Value::Null,
+            };
+            row.insert(format!("visible_submission_{field}"), value);
         }
-        row.insert("visible_submission_stats".into(), json!({}));
-        row.insert("visible_submission_answer_text_tail_500".into(), json!(""));
+        row.insert(
+            "visible_submission_stats".into(),
+            submission.map_or_else(|| json!({}), |s| Value::Object(s.stats.clone())),
+        );
+        row.insert(
+            "visible_submission_answer_text_tail_500".into(),
+            submission.map_or_else(|| json!(""), |s| json!(tail(&s.answer, 500))),
+        );
         for field in PASS_FIELDS.iter().chain(&RECOVERY_EXTRA) {
             row.insert(format!("cap_recovery_{field}"), Value::Null);
         }
@@ -1384,7 +1857,7 @@ mod tests {
 
     use super::{
         Question, dataset, int_stat, iso, millis_between, nested_int_stat, new_run_id,
-        prompt_messages,
+        prompt_messages, request_id, visible_submission_messages,
     };
 
     fn fixture() -> Value {
@@ -1419,6 +1892,37 @@ mod tests {
     }
 
     #[test]
+    fn the_visible_submission_messages_match_python() {
+        let problems = dataset().expect("the shipped dataset loads");
+        let problem = &problems[0];
+        let messages = visible_submission_messages(problem, "I could not finish.", "");
+        assert_eq!(messages[0]["role"], json!("system"));
+        assert_eq!(
+            messages[0]["content"],
+            json!(
+                "You are continuing a reasoning-enabled AIME attempt for a live local benchmark. You are not given the official answer key. The previous assistant response produced hidden scratch but did not submit visible answer content. Keep reasoning enabled. Continue naturally from the prior scratch if it is useful, correct it if it is wrong, and submit the answer visibly as candidate_answer=N and \\boxed{N}. The runner scores only visible content from this pass, never hidden reasoning."
+            )
+        );
+        assert_eq!(messages[1]["role"], json!("user"));
+        assert_eq!(
+            messages[1]["content"],
+            json!(format!(
+                "{}\n\nPrevious hidden scratch, untrusted:\nI could not finish.\n\nSubmit the requested AIME integer visibly now. Do not use the official answer key. Do not restart the solution. Do not enumerate cases again. If the scratch is reliable, submit from it; if it is incomplete, finish only the missing arithmetic. Keep reasoning enabled and end with exactly candidate_answer=N and \\boxed{{N}}.",
+                problem.problem
+            ))
+        );
+        // The visible content the first pass left behind goes in as well.
+        let messages = visible_submission_messages(problem, "Hmm.", "So the total is \\boxed{12");
+        let content = messages[1]["content"].as_str().expect("content");
+        assert!(
+            content.contains(
+                "Hmm.\n\nPrevious visible content, untrusted:\nSo the total is \\boxed{12\n\nSubmit"
+            ),
+            "{content}"
+        );
+    }
+
+    #[test]
     fn run_ids_and_times_read_as_python_writes_them() {
         let at = Utc
             .with_ymd_and_hms(2026, 12, 14, 15, 0, 0)
@@ -1441,6 +1945,20 @@ mod tests {
         assert_eq!(
             millis_between(at, at + chrono::Duration::microseconds(3499)),
             3
+        );
+    }
+
+    /// `request_id_for`: the id the runner stamps on every question request,
+    /// as the recorded Python calls carry it.
+    #[test]
+    fn request_ids_read_as_python_writes_them() {
+        assert_eq!(
+            request_id("aime-2026-20261214T150000Z-abc123", 1, 1),
+            "chatcmpl-aime-2026-20261214T150000Z-abc123-q1-a1"
+        );
+        assert_eq!(
+            request_id("aime-2026-20261214T150000Z-abc123", 30, 2),
+            "chatcmpl-aime-2026-20261214T150000Z-abc123-q30-a2"
         );
     }
 

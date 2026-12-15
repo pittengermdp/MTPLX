@@ -268,6 +268,8 @@ pub async fn bench_aime(
         run_id: run_id.clone(),
         persist_dir: request.persist_dir.clone(),
         problems,
+        // Python's production runner makes the rescue pass; the CLI does.
+        visible_submission: true,
     };
     let mut runner = match Runner::new(options) {
         Ok(runner) => runner,
