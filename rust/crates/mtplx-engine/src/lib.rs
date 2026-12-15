@@ -10,7 +10,9 @@
 //!
 //! MLX arrays are not `Send`, so a model lives on the thread that loaded it.
 //! [`EngineHandle`] owns that thread (as the Python `ModelWorkScheduler` owns
-//! its worker) and takes requests over a channel.
+//! its worker) and takes requests over a channel. Every decode round ends at
+//! the thermal pacing hook ([`pace_decode_round`]), inert unless an Overdrive
+//! governor publishes a delay.
 
 mod bank;
 mod block;
@@ -18,6 +20,7 @@ mod handle;
 mod lane;
 pub mod memory;
 mod mtp;
+mod pacing;
 pub mod policy;
 mod sampling;
 pub mod scheduler;
@@ -44,6 +47,13 @@ pub use mtplx_bank::{Identity, MissReason};
 pub use mtplx_qwen4::recurrence::{
     RecurrenceStats, Verdict as RecurrenceVerdict, stats as recurrence_stats,
     verdicts as recurrence_verdicts,
+};
+/// The decode round's thermal pacing hook and its caps: Python's
+/// `_apply_thermal_pacing_delay` over the delay
+/// [`mtplx_thermal::active_pacing_delay_ms`] publishes.
+pub use pacing::{
+    MAX_THERMAL_PACING_DELAY_MS, THERMAL_PACING_ABORT_SLICE_S, apply_thermal_pacing_delay,
+    pace_decode_round,
 };
 pub use policy::{Overlay, Steer, TokenPolicy};
 pub use sampling::{Sampler, SamplingParams};
