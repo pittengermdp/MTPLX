@@ -1853,10 +1853,15 @@ KL gate past the first chunk"). None does both, so all four stay off.
     pay this: about 140 ms more for a 100-row tail across the 40 layers. That is
     Python's default, for the Python side to take up.
 
-**The Optimized-Speed pack's LUT4 experts (scoped 2026-12-13).** Production serves the
-Optimized-Speed pack, and the port loads only Optimized-Quality. The load stops at layer 0
-with "missing tensor ...gate_proj.weight" (`moe.rs:51`, `weights.rs:152`; the gap is noted in
-§5d's Steel tier merge window). Until this lands, the port cannot replace production. This
+**The Optimized-Speed pack's LUT4 experts (scoped 2026-12-13; steps 1–5 done 2026-12-15).**
+Production serves the Optimized-Speed pack, and when this was scoped the port loaded only
+Optimized-Quality: the load stopped at layer 0 with "missing tensor ...gate_proj.weight"
+(`moe.rs:51`, `weights.rs:152`; the gap is noted in §5d's Steel tier merge window). **That
+blocker is closed on MP-M5.** Steps 1–5 are done: the pack loads whole, a forward runs through
+all 40 layers, and the port's tokens equal Python's on every decode arm (step 5's record below).
+What still keeps the port off production's pack is step 6 — a GPU without tensor units cannot run
+`lut4_lm` at all, and production's fused lanes are unported — although neither MP-M2 pack stores
+`lut4_lm` (0 of 285 and 0 of 386 `quantization` entries), so no pack served there needs it. This
 scope was read from the pack's safetensors headers, its `config.json`, the Python fork and
 the workspace; nothing was loaded.
 - **What the pack stores.**
@@ -2040,7 +2045,34 @@ the workspace; nothing was loaded.
        Python's own outputs to the same checks.
      - Not yet done: the other 39 layers and the whole model (step 5's token gate), and
        production's fused lanes (step 6).
-  5. The token gate on the Optimized-Speed pack.
+  5. The token gate on the Optimized-Speed pack. **Done 2026-12-15, passed.** MP-M5 window
+     09:22:40–09:24:17 under the load lock, one model copy at a time, `stock.env` both sides,
+     the port's binary built at a10296a4 (sha256 57662ed2e3073446). `reference.py --pack` gave
+     Python's one-token reference on the ten model cases of `cases.json`; `mtplx-rs parity` then
+     ran the same cases in **one-token, `--mtp-depth 3` and `--block-width 8`** arms against that
+     one reference: **10 of 10 cases identical in each arm.** The routed experts went through the
+     step 3 kernel arm, and the engine's counters say the stock recurrence throughout (28,530 /
+     12,420 / 8,730 stock calls, wide 0, WY-NAX 0, no fallbacks), so this is the stock arm
+     against the stock arm. Acceptance over all cases: 46.0% (541/1,175) in MTP3, 35.7%
+     (666/1,867) in block 8.
+     - The whole-model load passed on its own first, in the same hour: `cargo test --release
+       -p mtplx-qwen4 --test lut4_speed_all -- --ignored` opened every shard, read all 40 layers'
+       `lut4_lm` experts and ran a forward through the model — 248,320 logits, 10.81 s, a 13 s
+       window step, 27.0 GiB minimum free.
+     - **Wall tok/s in these steps is against Python's in-process `generate_ar`, not its server**,
+       so it is not phase 8's speed gate: 31.4 → 47.8 and 35.8 → 50.5 one-token, 35.8 → 69.8 in
+       MTP3, 35.8 → 80.9 in block 8. The server-vs-server run on this pack is still owed.
+     - **`lut4_token_gate.py`'s verdict was an arm mismatch, not a numerics result, and the script
+       needs fixing before it is trusted.** Run on the same pack at 09:06 it reported 0 of 3
+       identical, because its runner starts both servers without pinning a generation mode and
+       records neither: Python came up on "Sustained MTP runtime" with the block drafter loaded
+       while the port took its own `serve` default — and §5h already documents that Python's
+       speculative answer differs from Python's own one-token answer on near ties. Prompt ids
+       matched exactly (34 / 44 / 45), so the encoder was never in question. Pin both sides and
+       record each mode, or score against `reference.py` as above.
+     - Not settled here: step 6 (the simdgroup source, so a GPU without tensor units can run
+       `lut4_lm` at all) and production's fused lanes (`PAIR`, `OUT_H32`, the grouped and
+       coalesced kernels), both still unported.
   6. The simdgroup source, then production's lanes, one at a time.
 
 Progress (2026-12-13, section 5g): S-Mode's surface and thermal/fan control are ported
