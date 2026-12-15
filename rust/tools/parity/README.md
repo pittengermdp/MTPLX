@@ -31,6 +31,7 @@ does and compare the Rust port with it.
 | `lut4-kernel-ref.json` | What `lut4_kernel_ref.py` recorded. |
 | `lut4_layer_ref.py` | Runs Python's `lut4_lm` kernels and float32 reference on one layer's experts from the Optimized-Speed pack (layer 1, 453 MB, read in an MP-M5 window) and writes `lut4-layer-ref.json`: the tensors' and inputs' digests, each call's tile plan and output bits, and the canary measures. For `cargo test --release -p mtplx-qwen4 --test lut4_layer -- --ignored`. |
 | `lut4-layer-ref.json` | What `lut4_layer_ref.py` recorded. |
+| `lut4_token_gate.py` | Step 5's token-gate runner: serves the parity prompts past Python's stock arm and `mtplx-rs serve` in turn (one model copy at a time) and records both sides' exact outputs in one JSON file. Needs `MTPLX_LUT4_PACK` and an explicit free port, never 8000 or 8003, takes no lock; `--dry-run` prints the plan. Loads the model, in an MP-M5 window. |
 
 The Rust side is `mtplx-rs parity` (run the cases, write results) and
 `mtplx-rs compare` (report identical tokens, the first divergence and its logit
@@ -555,6 +556,33 @@ PYTHONPATH=$PWD "$PY" rust/tools/parity/lut4_layer_ref.py --pack "$P"   # rewrit
 (cd rust && MTPLX_LUT4_PACK="$P" MTPLX_KERNEL_FIXTURES_REQUIRED=1 \
     cargo test --release -p mtplx-qwen4 --test lut4_layer -- --ignored --nocapture)
 ```
+
+## The LUT4 token gate (step 5's window)
+
+`lut4_token_gate.py` runs the pack's token gate in one window: the parity
+prompts past Python's stock arm (`stock.env`, whose `MTPLX_FUSED_GATE_UP`,
+`MTPLX_QWEN4_MOE_COALESCED` and `MTPLX_PREFILL_MOE_FUSED_OUT_H32` are the
+plan's three), then past `mtplx-rs serve`, one model copy at a time, both
+sides' exact outputs recorded in one JSON file. It refuses to run unless
+`MTPLX_LUT4_PACK` names the pack and `--port` gives an explicit free port,
+never touches 8000 or 8003, and takes no lock — the window's lock is the
+coordinator's, taken as above. The prompts are the three `"model": true`
+cases of `cases.json`; `--case NAME` runs any case, `--dry-run` checks every
+refusal and prints the plan. Build `mtplx-rs` first, then, in the window:
+
+```bash
+P=~/.mtplx/models/Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Speed
+PY="$HOME/Library/Application Support/MTPLX/runtime-venv/bin/python"
+B="$(cd rust && cargo build --release -p mtplx-cli >&2 && cargo metadata --format-version 1 --no-deps | python3 -c 'import json, sys; print(json.load(sys.stdin)["target_directory"])')/release/mtplx-rs"
+MTPLX_LUT4_PACK="$P" "$PY" rust/tools/parity/lut4_token_gate.py --dry-run --port 8123
+MTPLX_LUT4_PACK="$P" "$PY" rust/tools/parity/lut4_token_gate.py --port 8123 --rust-bin "$B" --out "$O/lut4-token-gate.json"
+```
+
+`results[*].identical` in the record is the gate's reading: the plan wants
+it on every prompt. The whole-model forward itself is
+`crates/mtplx-qwen4/tests/lut4_speed_all.rs` (ignored by default, same
+variable), and the 40 layers' headers with the sidecar's are checked without
+loading by `the_speed_pack_headers_agree_with_its_config` (`weights.rs`).
 
 ## `quantized_matmul` padded to 16 rows (phase 5 item 11)
 

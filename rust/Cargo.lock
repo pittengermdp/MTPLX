@@ -3330,6 +3330,7 @@ dependencies = [
  "mtplx-bank",
  "mtplx-mlx",
  "mtplx-qwen4",
+ "mtplx-thermal",
  "mtplx-vision",
  "serde",
  "serde_json",

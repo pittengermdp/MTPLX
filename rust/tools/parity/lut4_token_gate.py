@@ -1,0 +1,385 @@
+#!/usr/bin/env python3
+"""LUT4 step 5's token gate: the Optimized-Speed pack's parity prompts, past
+both runtimes, in one MP-M5 window.
+
+It starts Python's server on the stock arm (`stock.env`, whose
+``MTPLX_FUSED_GATE_UP``, ``MTPLX_QWEN4_MOE_COALESCED`` and
+``MTPLX_PREFILL_MOE_FUSED_OUT_H32`` are the plan's three), serves the parity
+prompts of ``cases.json``, stops it, then serves the same prompts with
+``mtplx-rs serve``, and records both sides' exact outputs in one JSON file.
+One model copy is resident at a time — the Python server runs to completion
+and stops before the Rust one starts — as the parity README's memory rule
+requires.
+
+It refuses to run unless ``MTPLX_LUT4_PACK`` names the pack and ``--port``
+gives an explicit free port, and it never touches ports 8000 or 8003, where
+production runs. It takes no lock under ``~/.mtplx/locks``: the window's
+lock is the coordinator's, taken before the run as the README says.
+
+The prompts are the parity cases the existing parity tooling decodes: the
+``"model": true`` cases of ``cases.json`` (``reference.py --only-model-cases``
+runs those). ``--case NAME`` runs any case by name instead.
+
+``--dry-run`` runs every refusal check and prints the plan — the pack, the
+port, the prompts, both servers' commands — without loading or starting
+anything. The only files a real run writes are ``--out`` and its two
+``.<side>.log`` server logs, beside it.
+
+Usage (from the repository root, in the window)::
+
+    MTPLX_LUT4_PACK="$P" "$PY" rust/tools/parity/lut4_token_gate.py \\
+        --dry-run --port 8123                      # the plan, nothing loaded
+    MTPLX_LUT4_PACK="$P" "$PY" rust/tools/parity/lut4_token_gate.py \\
+        --port 8123 --rust-bin "$B" --out "$O/lut4-token-gate.json"
+"""
+
+from __future__ import annotations
+
+import argparse
+import http.client
+import json
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+HERE = Path(__file__).resolve().parent
+REPO = HERE.parents[2]
+DEFAULT_CASES = HERE / "cases.json"
+STOCK_ENV = HERE / "stock.env"
+DEFAULT_PYTHON = (
+    Path.home() / "Library/Application Support/MTPLX/runtime-venv/bin/python"
+)
+PRODUCTION_PORTS = (8000, 8003)  # MP-M2's and MP-M5's production servers: never ours
+# The stock arm's three LUT4 lanes, as the plan names them; `stock.env` sets
+# them (and the runtime's other lanes) to 0.
+STOCK_ARM = (
+    "MTPLX_FUSED_GATE_UP",
+    "MTPLX_QWEN4_MOE_COALESCED",
+    "MTPLX_PREFILL_MOE_FUSED_OUT_H32",
+)
+
+
+def refuse(message: str) -> None:
+    """A refusal: say it, and exit as the refusals do."""
+    print(f"refusing: {message}", file=sys.stderr)
+    raise SystemExit(2)
+
+
+def port_taken(port: int) -> bool:
+    """Something already listens on `port`: a server there would be someone else's."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        probe.settimeout(1)
+        return probe.connect_ex(("127.0.0.1", port)) == 0
+
+
+def port_free(port: int) -> bool:
+    """Nothing listens on `port`, and we could bind it."""
+    if port_taken(port):
+        return False
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+            probe.bind(("127.0.0.1", port))
+        return True
+    except OSError:
+        return False
+
+
+def read_env_file(path: Path) -> dict[str, str]:
+    env = {}
+    for line in path.read_text().splitlines():
+        if line.strip() and not line.startswith("#"):
+            key, value = line.split("=", 1)
+            env[key.strip()] = value.strip()
+    return env
+
+
+def health(port: int) -> dict[str, Any]:
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+    try:
+        conn.request("GET", "/health")
+        return json.loads(conn.getresponse().read())
+    finally:
+        conn.close()
+
+
+def chat(port: int, model: str, messages: list[dict], max_tokens: int) -> dict[str, Any]:
+    """One greedy chat completion: the exact text, the finish reason, the usage."""
+    body = json.dumps(
+        {
+            "model": model,
+            "messages": messages,
+            "temperature": 0,
+            "max_tokens": max_tokens,
+            "stream": False,
+        }
+    ).encode()
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=3600)
+    try:
+        conn.request(
+            "POST", "/v1/chat/completions", body, {"Content-Type": "application/json"}
+        )
+        response = conn.getresponse()
+        payload = json.loads(response.read())
+        if response.status != 200:
+            raise RuntimeError(f"HTTP {response.status}: {json.dumps(payload)[:300]}")
+        choice = payload["choices"][0]
+        return {
+            "text": choice["message"].get("content"),
+            "finish_reason": choice.get("finish_reason"),
+            "usage": payload.get("usage"),
+        }
+    finally:
+        conn.close()
+
+
+def wait_ready(
+    port: int, proc: subprocess.Popen, ready: Any, timeout: float, what: str
+) -> float:
+    """Wait until `ready` accepts the port's health, or fail; return the seconds."""
+    started = time.time()
+    while True:
+        if proc.poll() is not None:
+            raise RuntimeError(
+                f"the {what} server exited with {proc.returncode}; see its log"
+            )
+        if time.time() - started > timeout:
+            raise TimeoutError(f"the {what} server is not ready after {timeout:.0f} s")
+        try:
+            body = health(port)
+        except (ConnectionError, OSError, json.JSONDecodeError, http.client.HTTPException):
+            body = None
+        if body is not None and ready(body):
+            return time.time() - started
+        time.sleep(1)
+
+
+def stop(proc: subprocess.Popen) -> None:
+    proc.terminate()
+    try:
+        proc.wait(timeout=30)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait(timeout=30)
+
+
+def wait_port_free(port: int, timeout: float = 60.0) -> None:
+    """The port the first server held, released before the second takes it."""
+    deadline = time.time() + timeout
+    while port_taken(port):
+        if time.time() > deadline:
+            raise TimeoutError(
+                f"port {port} is still in use after the first server stopped"
+            )
+        time.sleep(1)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument(
+        "--out", type=Path, required=True, help="where to write the JSON record"
+    )
+    parser.add_argument(
+        "--port",
+        type=int,
+        required=True,
+        help="the explicit port both servers take in turn; never 8000 or 8003",
+    )
+    parser.add_argument(
+        "--cases", type=Path, default=DEFAULT_CASES, help="the case file (default: cases.json)"
+    )
+    parser.add_argument(
+        "--case",
+        action="append",
+        default=[],
+        help='a case name to run (repeatable); default: the "model": true cases',
+    )
+    parser.add_argument("--max-tokens", type=int, default=128, help="greedy tokens per prompt")
+    parser.add_argument("--python", type=Path, default=DEFAULT_PYTHON, help="the runtime venv's python")
+    parser.add_argument(
+        "--rust-bin", type=Path, help="the mtplx-rs binary; default: the first on PATH"
+    )
+    parser.add_argument(
+        "--serve-timeout",
+        type=float,
+        default=1800.0,
+        help="seconds to wait for each server to load the pack",
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="run every refusal check and print the plan; load and start nothing",
+    )
+    args = parser.parse_args(argv)
+
+    # The refusals, in every mode, dry-run included.
+    pack_value = os.environ.get("MTPLX_LUT4_PACK")
+    if not pack_value:
+        refuse("MTPLX_LUT4_PACK is unset: it names the Optimized-Speed pack the gate runs on")
+    pack = Path(pack_value)
+    if not pack.is_dir():
+        refuse(f"MTPLX_LUT4_PACK={pack} is not a directory")
+    for needed in ("config.json", "model.safetensors.index.json", "mtp.safetensors"):
+        if not (pack / needed).is_file():
+            refuse(f"{pack} has no {needed}")
+    if args.port in PRODUCTION_PORTS:
+        refuse(f"port {args.port} is a production server's; the gate never touches 8000 or 8003")
+    if not 1024 <= args.port <= 65535:
+        refuse(f"port {args.port} is outside 1024-65535")
+    if not port_free(args.port):
+        refuse(f"port {args.port} is not free")
+    if not args.cases.is_file():
+        refuse(f"{args.cases} does not exist")
+    document = json.loads(args.cases.read_text())
+    cases = document.get("cases") or []
+    known = {case["name"]: case for case in cases}
+    if args.case:
+        for name in args.case:
+            if name not in known:
+                refuse(f"--case {name}: {args.cases} has no such case")
+        prompts = [known[name] for name in args.case]
+    else:
+        prompts = [case for case in cases if case.get("model")]
+    if not prompts:
+        refuse(f"{args.cases} holds no case to run (name one with --case, or mark one \"model\": true)")
+
+    # The stock arm's environment, as the plan names it; MLX_ENABLE_TF32 out of
+    # both sides' way, as the parity README requires.
+    if not STOCK_ENV.is_file():
+        refuse(f"{STOCK_ENV} does not exist")
+    stock = read_env_file(STOCK_ENV)
+    for key in STOCK_ARM:
+        if stock.get(key) != "0":
+            refuse(f"{STOCK_ENV} does not set {key}=0: the gate needs the stock arm")
+    env = {key: value for key, value in os.environ.items() if key != "MLX_ENABLE_TF32"}
+    env.update(stock)
+    env["PYTHONPATH"] = str(REPO)
+
+    python_command = [
+        str(args.python),
+        "-m",
+        "mtplx.server.openai",
+        "--model",
+        str(pack),
+        "--host",
+        "127.0.0.1",
+        "--port",
+        str(args.port),
+        "--no-auth",
+        "--ssd-session-cache",
+        "off",
+    ]
+    rust_bin = args.rust_bin or shutil.which("mtplx-rs")
+    # A dry run is the plan's review, which comes before the window's build:
+    # missing tools warn there, and refuse a real run.
+    missing = []
+    if not args.python.is_file():
+        missing.append(f"--python {args.python} does not exist")
+    if not rust_bin:
+        missing.append(
+            "no mtplx-rs on PATH: pass --rust-bin with the binary built for this window"
+        )
+    elif not Path(rust_bin).is_file():
+        missing.append(f"--rust-bin {rust_bin} does not exist")
+    if missing:
+        if args.dry_run:
+            for line in missing:
+                print(f"warning: {line}", file=sys.stderr)
+        else:
+            for line in missing:
+                refuse(line)
+    rust_command = [
+        str(rust_bin) if rust_bin else "mtplx-rs",
+        "serve",
+        "--pack",
+        str(pack),
+        "--port",
+        str(args.port),
+        # Every request prefills cold and nothing is written to the shared
+        # bank: the gate's tokens are the one-token path's.
+        "--no-session-bank",
+    ]
+
+    plan = {
+        "pack": str(pack),
+        "port": args.port,
+        "max_tokens": args.max_tokens,
+        "prompts": [
+            {"name": prompt["name"], "messages": prompt["messages"]} for prompt in prompts
+        ],
+        "python": python_command,
+        "rust": rust_command,
+        "stock_arm": {key: stock[key] for key in STOCK_ARM},
+    }
+    if args.dry_run:
+        print(json.dumps(plan, indent=1))
+        print("dry run: nothing loaded, no server started", file=sys.stderr)
+        return 0
+
+    # One copy at a time: Python first, to completion and stopped; then Rust.
+    answers: dict[str, dict[str, Any]] = {}
+    for side, command, ready, cwd in (
+        ("python", python_command, lambda body: body.get("ok") is True, REPO),
+        ("rust", rust_command, lambda body: body.get("status") == "ok", None),
+    ):
+        log_path = args.out.with_name(f"{args.out.name}.{side}.log")
+        with log_path.open("w") as log:
+            proc = subprocess.Popen(
+                command, cwd=cwd, env=env, stdout=log, stderr=subprocess.STDOUT
+            )
+            try:
+                load_s = wait_ready(args.port, proc, ready, args.serve_timeout, side)
+                print(
+                    f"the {side} server is ready in {load_s:.0f} s (log: {log_path})",
+                    file=sys.stderr,
+                )
+                for prompt in prompts:
+                    answer = chat(args.port, pack.name, prompt["messages"], args.max_tokens)
+                    row = answers.setdefault(
+                        prompt["name"],
+                        {"name": prompt["name"], "messages": prompt["messages"]},
+                    )
+                    row[side] = answer
+                    print(f"{prompt['name']}: the {side} side answered", file=sys.stderr)
+            finally:
+                stop(proc)
+        wait_port_free(args.port)
+
+    rows = []
+    for prompt in prompts:
+        row = answers[prompt["name"]]
+        row["identical"] = (
+            row["python"]["text"] == row["rust"]["text"]
+            and row["python"]["finish_reason"] == row["rust"]["finish_reason"]
+        )
+        rows.append(row)
+    record = {
+        "pack": str(pack),
+        "pack_name": pack.name,
+        "port": args.port,
+        "max_tokens": args.max_tokens,
+        "stock_arm_environment": {key: stock[key] for key in STOCK_ARM},
+        "results": rows,
+        "summary": {
+            "prompts": len(rows),
+            "identical": sum(1 for row in rows if row["identical"]),
+        },
+    }
+    args.out.write_text(json.dumps(record, indent=1) + "\n")
+    print(
+        f"{record['summary']['identical']} of {len(rows)} prompts gave the same output "
+        f"on both sides; recorded in {args.out}"
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        raise SystemExit(main())
+    except (RuntimeError, TimeoutError, OSError) as error:
+        print(f"the gate failed: {error}", file=sys.stderr)
+        raise SystemExit(1)

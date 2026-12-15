@@ -272,3 +272,37 @@ clocks, and the journal and marker in a temporary home. It compares every record
 prints how many steps it compared. The route's Overdrive branches are tested in
 `overdrive_route.rs`, which ports Python's route tests over real governors and the
 stub `thermalforge`.
+
+## Thermal pacing in the engine
+
+`pacing/record.py` records what Python's `mtplx/generation.py`
+`_apply_thermal_pacing_delay` does — the decode round's tail pause that reads
+the delay `mtplx.overdrive.active_pacing_delay_ms` publishes — over a virtual
+clock: `generation`'s `time` is replaced by a fake whose `sleep` records the
+stretch asked for and advances the clock by exactly the double it was given,
+and each scenario's pacing reader and abort check are the scenario's own.
+`subprocess.run` and `subprocess.Popen` are replaced before anything imports,
+`HOME` points at a fresh temporary directory, and
+`MTPLX_THERMALFORGE_FORBID_LIVE=1` is set before `mtplx` is imported: nothing
+here can touch hardware or run sudo. `mtplx.generation` imports `mlx`, so it
+records with the MTPLX runtime venv's Python:
+
+```bash
+env -i MTPLX_THERMALFORGE_FORBID_LIVE=1 \
+  "$HOME/Library/Application Support/MTPLX/runtime-venv/bin/python" -I \
+  rust/tools/contract/pacing/record.py
+```
+
+It writes one JSON file per scenario into `pacing/fixtures/` beside the
+script, plus `index.json`. Floats are Python `repr` strings, as the other
+contract fixtures write them; the recorded slices carry the clock's own
+rounding through the slice arithmetic. The scenarios cover the inert default
+(the real resolver over an unconfigured overdrive), the missing reader, the
+delays that sleep nothing, the slice arithmetic (under, on and just past one
+slice), the hard cap, the plain sleep without an abort check, and the abort
+waking the sleep.
+
+`rust/crates/mtplx-engine/tests/pacing_contract.rs` replays every scenario
+against the Rust hook over the same virtual clock, comparing the sleeps and
+the returned delay repr for repr and the two caps against the port's
+constants, and prints how many scenarios it compared.

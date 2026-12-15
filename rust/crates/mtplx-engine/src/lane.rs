@@ -605,7 +605,9 @@ impl Engine {
         Ok((path, inherited))
     }
 
-    /// Run `lane` to its end, as the one-loop paths did.
+    /// Run `lane` to its end, as the one-loop paths did. Every decode step's
+    /// tail passes the thermal pacing hook, as Python's generation loops do;
+    /// prefill chunks and scoring passes are not paced.
     ///
     /// # Errors
     ///
@@ -617,7 +619,12 @@ impl Engine {
         observe: &mut dyn FnMut(&str, &Array),
     ) -> Result<()> {
         while lane.finished().is_none() {
+            let decode = !matches!(lane.path, Path::Score { .. })
+                && lane.prompt_tokens_done() >= lane.prompt_len().saturating_sub(1);
             self.lane_step(lane, on_token, observe)?;
+            if decode && lane.finished().is_none() {
+                crate::pacing::pace_decode_round(None);
+            }
         }
         Ok(())
     }

@@ -1,0 +1,17 @@
+[
+ "inert-default",
+ "missing-reader",
+ "zero-delay",
+ "negative-delay",
+ "nan-delay",
+ "inf-delay",
+ "sub-slice",
+ "one-slice",
+ "slice-plus-remainder",
+ "just-past-slice",
+ "over-cap-clamp",
+ "single-sleep-no-abort",
+ "abort-before-first-slice",
+ "abort-after-one-slice",
+ "abort-mid-clamp"
+]

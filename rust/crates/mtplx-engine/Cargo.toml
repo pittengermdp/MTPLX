@@ -13,6 +13,7 @@ mlx-sys.workspace = true
 mtplx-bank = { path = "../mtplx-bank" }
 mtplx-mlx.workspace = true
 mtplx-qwen4.workspace = true
+mtplx-thermal.workspace = true
 mtplx-vision.workspace = true
 serde.workspace = true
 serde_json.workspace = true

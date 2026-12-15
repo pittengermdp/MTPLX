@@ -1,0 +1,20 @@
+{
+ "name": "just-past-slice",
+ "pacing": {
+  "kind": "value",
+  "ms": "10.5"
+ },
+ "abort": {
+  "kind": "never"
+ },
+ "caps": {
+  "max_ms": "250.0",
+  "slice_s": "0.01"
+ },
+ "sleeps": [
+  "0.01",
+  "0.0004999999999881766"
+ ],
+ "returned": "10.5",
+ "python_head": "a91926a4a01b9311e08eff53e029978e3c3a50a6"
+}
