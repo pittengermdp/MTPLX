@@ -3884,6 +3884,17 @@ Errors use Python's body, `{"error": {"message", "type", "code", "param"}}`, wit
 
 `mtplx-rs` keeps its name, so it never shadows Python's `mtplx` on `PATH`. As built:
 
+- Decisions (the user, 2026-12-14):
+  - `pull` and `serve` read a local-like ref (`models/Foo`, a first segment `models`,
+    `outputs`, the plan/tool prefixes, an existing relative path) as a local folder, as
+    Python's `_is_local_like_model_ref` does, and only fix it in the shared
+    `mtplx_models::resolve::repo_id_from_ref`: parity work on its own branch, not deferred.
+  - Bare `mtplx-rs` and `bench` commands keep Python's server discovery
+    (`cli_support::discover`: the persisted app port, then 8091, 8000, 18083, 18085).
+    No guard is added. Windows and farm scripts keep passing an explicit `--port`, and a
+    missing one is a script bug, not a discovery bug.
+
+
 | Command | What it does, and how it differs from Python |
 |---|---|
 | `mtplx-rs pull <model> [--model-dir \| --cache-dir] [--revision] [--endpoint] [--no-drafter] [--json] [--progress-json]` | Resolves a catalog name or alias, `Owner/Repo` or a Hub URL (`mtplx_models::resolve::repo_id_from_ref`), asks the Hub which commit the revision names now (the model-info route Python's `_query_repo_snapshot` calls), lists the repository tree at that commit and downloads every missing file from it into `<root>/<Owner>--<Repo>` behind `.mtplx-transfer.json`. When the Hub does not name a commit, the pull goes on at the revision itself, as Python's does. Each file streams to `<name>.part` with HTTP `Range` resume, its length and LFS `sha256` are checked before the rename, and a failed request or body retries from the `.part` up to three attempts. Ends by writing Python's `.mtplx-source.json`: `repo_id` and `revision`, and with a commit also `resolved_sha`, `pulled_at`, `engine_version` (3.0.0, the Python version the port matches) and each file's `size`, `blob_id` and LFS `sha256`, the bytes Python's `_write_source_marker` writes. The result's `resolved_sha` is that commit. Python records `"revision": null` when no `--revision` is given; `mtplx-rs pull` asks for `main` by default and records `"main"`. `--endpoint` defaults to `HF_ENDPOINT`, else the public Hub. Progress goes to stderr, the pack's path to stdout. `--progress-json` prints Python's events, one compact JSON object per line on stdout (`resolving`, `start` or `resume`, `progress`, `retrying`, `verifying`, `complete`, then `result`, or `failed` or `cancelled` on a failure or SIGINT, exit 1 or 130), with the keys the Swift downloader reads; `--json` prints the result (or Python's error payload) as one `indent=2, sort_keys` document; neither writes to stderr, and `--progress-json` wins when both are given. After the pack, a pack whose family has a registered drafter (Qwen4 35B-A3B, Inkling 2 Mini) and a host with the memory floor (36 or 32 GiB, after `MTPLX_MEMORY_BUDGET`) gets the drafter pulled into its `block_drafter` or `drafter` folder at the pinned revision, best effort; `--no-drafter`, `HF_HUB_OFFLINE`, `MTPLX_OFFLINE` or `MTPLX_AUTO_FETCH_DRAFTER=0` skip it, and an attempt adds `optional_drafter` to the result. A drafter folder a pack's own JSON names (`optional_drafter.target_subdir`) must be plain names inside the pack, or nothing is fetched: Python joins it unchecked. Not yet: a default model when none is named, the Hugging Face cache scan, `--download-backend`, backoff between retries. A pull of a pack already present re-hashes its LFS files to prove them |
