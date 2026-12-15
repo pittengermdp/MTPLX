@@ -5616,6 +5616,20 @@ Per step at 128 tokens, warm, port / Python. A step is an AR token or a verify r
     numbers with the same key and in the same order. If they do, a fixed seed can give
     identical tokens. If not, the gate compares distributions, and the scope has to say
     so before any code.
+  - **That check ran on 2026-12-15, and its premise is wrong: neither side samples from
+    MLX's RNG on the decode path.** The port draws on the host from splitmix64
+    (`mtplx-engine/src/sampling.rs:79-86`, with the one 32-bit word per draw at `:90` and
+    the top-p mass in host f64-over-f32 at `:143-159`); a grep for `make_prng_key`,
+    `prng` or an MLX RNG in that file returns nothing. Python threads a
+    `np.random.Generator` (`generation.py:11146`) into `sample_from_distribution`, which
+    defaults it to `np.random.default_rng()` (`sampling.py:448-449`, again at `:470`) —
+    numpy's PCG64 bit generator, an inverse-CDF draw, and a full-vocabulary softmax
+    log-normaliser for the temperature/top-p pass (`generation.py:11352-11367`). Different
+    algorithms, different key representations, different draw widths and different ordering,
+    so `seed` is not a common handle and no seed can align them.
+    **Consequence: hot spot 4 is gated distributionally, not by identical tokens.** The
+    natural-text KL gate phase 5 defines (the noise-floor gate past the first chunk) is the
+    acceptance mechanism, and the scope must say so before any code, as this item requires.
 
 ### Item 14: the decode buffer rule, design A (phase 8)
 
