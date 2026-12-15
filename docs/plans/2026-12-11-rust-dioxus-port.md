@@ -1957,6 +1957,28 @@ the workspace; nothing was loaded.
   - Python accepts these against its float32 reference by tolerance, not bit for bit:
     cosine at least 0.9995 and relative L2 at most 0.03 in bf16 (`moe_grouped_verify.py:7495`).
   - So each lands after the first path as its own phase 5-style lane, with its own gate.
+  - **Lane inventory (2026-12-15), with the card order adopted.** Read from Python's kernels and
+    confirmed at runtime by the production-arm reference load that step 5's attribution window
+    captured (`production-arm-lane-log.txt`; its own startup names the lanes it turns on):
+
+    | lane | launches replaced vs stock | bits changed? | gate | est. lines |
+    |---|---|---|---|---|
+    | PAIR, fused gate+up tile launch | 6 → 2 per gate/up call | unproven; MSL claims stock's rounding | identity on recorded fixtures; KL only if it fails | ~500–700 Rust, MSL already vendored, ~250 recorder |
+    | OUT_H32, down's FWHT in the epilogue | down's FWHT32 launch → 0 | claimed bit-identical, unproven | same identity gate as PAIR (one card) | ~150–250 plus `out_signs` plumbing |
+    | Coalesced decode, M ≤ 3 | stock's ≥8 → 3 whole-trunk launches | yes | class C: fixture bits against the recorded **production arm**, the token gate against a production-arm `reference.py`, noise-floor KL past the first chunk, then speed | ~1,300–1,800 (≈1,100 MSL vendored, 500–700 Rust) |
+    | Grouped verify, M 4–10 and 11–16 | → 4 and 5 | yes | class C at verify widths, plus §5b row-stability (verify rows equal decode rows) | ~1,200–1,600 |
+    | Staged NAX, M 5–8 and 9–16 under S-Mode | → 4 and 5, no per-row weight re-dequant | yes | class C, and only after S-Mode's port scope lands | ~1,800–2,400 |
+
+    First card is **PAIR plus OUT_H32**: the cheapest two, both *claimed* bit-identical to the stock
+    chain, so they are gateable on fixtures with no quality risk, and if that holds the cutover-parity
+    question reduces to "port the fusions and nothing changes but speed".
+
+    The runtime load confirms the split the pack advertises: production prints `sanitize fused
+    gate+up: 80 modules` and `sanitize installed Lut4SwitchLinear: 21 modules`, where the stock arm
+    installs **101** — 80 plus 21, matching this section's count of `down_proj` being `lut4_lm` in
+    exactly 21 layers. Production's fused arm therefore replaces 80 of the 101 module launches with
+    pairs and keeps the 21 downs, which is the arithmetic behind the ~500–700-line estimate for PAIR
+    and why it is the first card rather than the coalesced decode path.
 - **The identity gate.**
   1. Kernels, on one layer's LUT4 experts from the pack with fixed random inputs:
      - `Lut4Switch::forward` equals Python's `down`/`switch_down` bit for bit.
@@ -2250,6 +2272,24 @@ what each fixture holds.
     (rejected) — roughly 600–1200 lines across 2–3 crates including the SSE controls. The
     open design question (which crate owns the run state machine) must be answered before
     coding; t5's stop report carries the full route table with file:line schemas.
+  - **Answered 2026-12-15: `mtplx-bench` owns the run state machine.** Extend its `Runner` with the
+    control plane and add the registry hub there; `mtplx-server` contributes the nine routes and
+    holds one `Arc<AimeRuns>` in `AppState`, driving the runner over loopback HTTP exactly as
+    Python's in-server runner does. The three constraints that decide it: a run must survive the
+    client disconnecting (the hub spawns the detached task and treats subscribers as optional, so a
+    disconnect only unsubscribes); the CLI must not duplicate the lifecycle (both entry points call
+    the same `Runner`); and `mtplx-bench` stays MLX-free because it gains no dependency — it is
+    already an HTTP client, `axum` remains a dev-dependency, and the server-hosted runner reaches
+    generation through its own chat route rather than through engine types. Rejected: **server owns
+    it** (relocates ~1,300 contract-tested lines, breaks `cargo test -p mtplx-bench`'s model-free
+    fixture harness, makes `bench aime` require the routes on the target when today it works against
+    any OpenAI endpoint, and contradicts the CLI decision above — at least 1,600 lines of churn);
+    **engine owns it** (the machine is prompts, grading, JSONL and an HTTP client, none of it
+    scheduler domain, ~1,000 lines of dataset and validator assets dragged into `mtplx-engine`, and
+    an in-process submit escapes the loopback shape the fixtures replay); **a new `mtplx-aime`
+    crate** (~80 lines of packaging that buys nothing). Priority sits below the speed work: the
+    rescue pass and per-request ids completed the CLI path, so what the routes still buy is the
+    app's benchmark tab and attaching to a run another client started.
 
 ### Phase 8 — profile-driven optimization of all the port's code
 
@@ -5616,6 +5656,20 @@ Per step at 128 tokens, warm, port / Python. A step is an AR token or a verify r
     numbers with the same key and in the same order. If they do, a fixed seed can give
     identical tokens. If not, the gate compares distributions, and the scope has to say
     so before any code.
+  - **That check ran on 2026-12-15, and its premise is wrong: neither side samples from
+    MLX's RNG on the decode path.** The port draws on the host from splitmix64
+    (`mtplx-engine/src/sampling.rs:79-86`, with the one 32-bit word per draw at `:90` and
+    the top-p mass in host f64-over-f32 at `:143-159`); a grep for `make_prng_key`,
+    `prng` or an MLX RNG in that file returns nothing. Python threads a
+    `np.random.Generator` (`generation.py:11146`) into `sample_from_distribution`, which
+    defaults it to `np.random.default_rng()` (`sampling.py:448-449`, again at `:470`) —
+    numpy's PCG64 bit generator, an inverse-CDF draw, and a full-vocabulary softmax
+    log-normaliser for the temperature/top-p pass (`generation.py:11352-11367`). Different
+    algorithms, different key representations, different draw widths and different ordering,
+    so `seed` is not a common handle and no seed can align them.
+    **Consequence: hot spot 4 is gated distributionally, not by identical tokens.** The
+    natural-text KL gate phase 5 defines (the noise-floor gate past the first chunk) is the
+    acceptance mechanism, and the scope must say so before any code, as this item requires.
 
 ### Item 14: the decode buffer rule, design A (phase 8)
 
@@ -6111,3 +6165,81 @@ free.
     - `MTPLX_ROW_STABLE_GREEDY_VERIFY=0` takes a verify of 3, 5 and 8 rows at 300 tokens from 36.9, 43.9 and
       57.2 ms to 33.6, 42.1 and 50.9 ms;
     - `MTPLX_ROW_STABLE_QPRODUCT=0` makes them slower, at 37.5, 51.8 and 66.3 ms.
+
+### Merged tip 94f97b4d on MP-M5, production's Speed pack (2026-12-15)
+
+**What this is, and what it is not.** `scripts/bench/qwen4_port/bench_port_fixes.py` ran here: the
+head-to-head decode harness of the `ea7e34f0` baseline, this time at a merged head and on the pack
+production actually serves. **This is not phase 8's fixed workload set.** That set is
+`scripts/profile/phase8_workloads.py`, which additionally sends a 128-token prompt, cold and warm
+text cut into disjoint slices so no two requests share content, **one sampled request at
+production's settings** (temperature 1.0, top_p 0.95, top_k 20), and 2, 3 and 4 concurrent streams
+released by a barrier, with each unit voided if it ran above the load ceiling. None of that is
+measured at a merged head yet, so phase 8's step 1 and step 4 gate both stay open. MP-M2 has not
+been measured at any merged head at all.
+
+Run: MP-M5, `Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Speed`, one copy at a time under the load
+lock, window 09:59:22–10:54:20 (3,298 s), min free 56.9 GiB, **no guard abort**, no production event
+during it. 3 rounds, order rotated per round, `--short-tokens 256 --long-tokens 16`,
+`--long-prompt-tokens 2048,8192,22528 --warm-repeat --warm-hit`, quiet gates load 10 / gpu 15 / 60 s,
+per-variant load ceiling 10. Port binary `mtplx-rs-a10296a4`, sha256 `57662ed2e3073446`, built at
+a10296a4; trunk at 94f97b4d differs from it only in the plan doc and `scripts/bench/replay/`, no Rust.
+Python arms ran production's installed overlay through `BENCH_PYTHON_PATH`. 180 rows:
+`scripts/bench/qwen4_port/results/MP-M5-tip-speedpack-94f97b4d.json`.
+
+**Decode, ms a token (median of 3 rounds).**
+
+| arm | short | 2K | 8K | 22.5K |
+|---|---:|---:|---:|---:|
+| port one-token | 19.47 | 18.97 | 19.49 | 19.61 |
+| port MTP3 | 13.04 | 11.74 | 14.43 | 15.32 |
+| port block 8 | 11.52 | 14.32 | 14.60 | 13.99 |
+| Python server, its defaults | 7.28 | 20.48 | 16.83 | 19.78 |
+| Python server, `--generation-mode ar` | 13.62 | 17.59 | 16.90 | 18.70 |
+| Python in-process stock `generate_ar` | 25.05 | 28.37 | 30.73 | 28.87 |
+
+**Head to head, short prompt, tokens a second.**
+
+| comparison | port | Python | port as % of Python |
+|---|---:|---:|---:|
+| one-token vs Python's AR | 51.4 | 73.4 | **69.9%** |
+| block 8 vs Python's default | 86.8 | 137.5 | **63.2%** |
+| MTP3 vs Python's default | 76.7 | 137.5 | 55.8% |
+
+Acceptance on the short prompt: MTP3 0.489, block 8 0.335. Python's default arm reaches 137.5 here
+against 109.7 at `ea7e34f0` on the Quality pack, so the yardstick has not moved — the port's
+one-token arm is 66.28–67.86 tok/s at §5h's measurement, and this server-level run puts it at 51.4
+on the Speed pack, which is the number that matters because it is the pack in service.
+
+**Time to first token, seconds.**
+
+| arm | 2K cold | 8K | 22.5K | 2K warm-hit |
+|---|---:|---:|---:|---:|
+| port one-token | 0.70 | 2.05 | 5.94 | **0.04** |
+| port MTP3 | 0.72 | 2.22 | 6.94 | 0.03 |
+| port block 8 | 0.70 | 2.39 | 6.53 | 0.03 |
+| Python server, defaults | 0.47 | 2.12 | 5.45 | 0.52 |
+| Python server, AR | 0.48 | 1.61 | 4.86 | 0.48 |
+
+Cold prefill is 1.35–1.46× Python's at 2K and 1.13–1.35× at 22.5K. The warm-hit column favours the
+port by 12–16×, **but it is not yet a like-for-like measurement**: the driver starts Python with
+`--ssd-session-cache off` while the port ran its own defaults, so part of that ratio is configuration.
+It needs a matched bank arm before it is recorded as a win.
+
+**Losslessness holds at server level on this pack.** Across all 10 prompts, each of the three Rust
+variants returned one identical `text_sha` per prompt — AR, MTP depth 3 and block width 8 agree on
+every response, 10 of 10 prompts. §5b's condition is met end to end on `lut4_lm` experts, not only
+through `reference.py`.
+
+**The one cell I do not trust.** Python's default arm measures 20.48 ms a token at 2K against 7.28 at
+short and 16.83 at 8K — non-monotonic, and the same shape appeared in the 2-round cut of this run
+(25.84). Either the server switches a lane at that length or the first send of the length absorbs a
+cost the others do not. It is excluded from every ratio above; the 8K and 22.5K cells are used
+instead. It is worth one targeted look because it is Python, not the port.
+
+**Consequence for the gap list.** The deficit here is 6.9 ms a token at one-token against Python's
+own AR arm, and Python's advantage grows with its speculative default. Neither is explained by
+drafting quality — acceptance is the port's own. The unported fused LUT4 lanes (§5d, step 6 and
+"Production's chain, later") are the leading candidate for the MoE share and are inventory-graded at
+~500–700 lines for PAIR and ~150–250 for OUT_H32, both claimed bit-identical to the stock chain and
+therefore gateable on fixtures alone.
