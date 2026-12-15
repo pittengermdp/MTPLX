@@ -8,6 +8,15 @@ use crate::catalog::{CatalogModel, catalog};
 use crate::local::{SOURCE_MARKER_FILE, expand_user, is_complete, safe_model_name};
 use crate::{Error, Result};
 
+/// The first `/`-separated segments that make a reference a working folder
+/// rather than a repository (`mtplx/artifacts.py:1065-1066`).
+///
+/// `models` and `outputs` are the download and forge trees, both ignored by
+/// this repository's own `.gitignore`. Python compares all four exactly, so a
+/// capitalised `Models/Repo` stays a repository.
+pub(crate) const LOCAL_PATH_PREFIXES: [&str; 4] =
+    ["models", "outputs", "RESEARCH:PLANS", "REFERENCES:TOOLS"];
+
 /// The catalog model whose `id`, `hf_model_id`, `display_name` or one of
 /// its `aliases` equals `text`, ignoring ASCII case and surrounding white
 /// space.
@@ -35,7 +44,7 @@ fn trimmed_eq_ignore_ascii_case(left: &str, right: &str) -> bool {
 #[must_use]
 pub fn repo_id_from_ref(text: &str) -> Option<String> {
     let text = text.trim();
-    if text.is_empty() || is_local_like(text) {
+    if text.is_empty() || is_local_like_model_ref(text) {
         return None;
     }
     if let Some(repo) = huggingface_repo(text) {
@@ -63,13 +72,21 @@ pub fn repo_id_from_ref(text: &str) -> Option<String> {
     None
 }
 
-/// The repository a local path or relative reference names: a leading `/`,
-/// `./`, `../` or `~` marks it as a path, not a repository.
-fn is_local_like(text: &str) -> bool {
-    text.starts_with('/')
+/// Whether `text` names a local path instead of a repository
+/// (`_is_local_like_model_ref`, `mtplx/artifacts.py:1059-1066`), tested in
+/// Python's order.
+///
+/// True when the ref exists relative to the working directory — a file as
+/// much as a folder —, when it starts with `/`, `./`, `../` or `~`, or when
+/// its first segment is in [`LOCAL_PATH_PREFIXES`] whether or not that folder
+/// is there.
+fn is_local_like_model_ref(text: &str) -> bool {
+    expand_user(Path::new(text)).exists()
+        || text.starts_with('/')
         || text.starts_with("./")
         || text.starts_with("../")
         || text.starts_with('~')
+        || LOCAL_PATH_PREFIXES.contains(&text.split('/').next().unwrap_or_default())
 }
 
 /// The `Owner/Repo` of a `huggingface.co` URL, canonicalised; `None` for
@@ -138,7 +155,8 @@ pub fn resolve_pack(reference: &str, root: &Path) -> Result<PathBuf> {
     }
     let Some(repo) = repo_id_from_ref(reference) else {
         return Err(Error::Resolve(format!(
-            "Model path is not available locally: {reference}"
+            "Model path is not available locally: {}",
+            local.display()
         )));
     };
     let cached = root.join(safe_model_name(&repo));
@@ -178,7 +196,7 @@ mod tests {
     use super::{catalog_match, repo_id_from_ref, resolve_pack};
     use crate::catalog::catalog;
     use crate::{Error, local::SOURCE_MARKER_FILE};
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
     /// A temporary test root, removed when the guard drops.
     struct TempRoot(PathBuf);
@@ -210,6 +228,65 @@ mod tests {
         assert_eq!(repo_id_from_ref("  "), None);
         assert_eq!(repo_id_from_ref("/abs/path"), None);
         assert_eq!(repo_id_from_ref("Owner\\Repo"), None);
+    }
+
+    /// Python's `tests/test_artifacts.py:2976-2983`, plus the two rules this
+    /// port was missing: a path that exists, and a reserved first segment.
+    #[test]
+    fn repo_id_from_ref_rejects_local_path_forms() {
+        for reference in [
+            "/tmp/Youssofal--Qwen3.8-27B-MTPLX-Optimized-Speed",
+            "./Qwen3.6-27B-MTPLX-Optimized-Quality",
+            "./inkling2-mini-bare-speed",
+            "~/models/qwen38-27b-optimized-speed",
+            "../Qwen3.6-27B-MTPLX-Optimized-Quality",
+            "models/laguna-s21-oq4e",
+            "models/Foo",
+            "outputs/Foo",
+            "RESEARCH:PLANS/foo",
+            "REFERENCES:TOOLS/foo",
+            "models",
+            "outputs",
+            "foo/bar/qwen38-27b-optimized-speed",
+        ] {
+            assert_eq!(
+                repo_id_from_ref(reference),
+                None,
+                "{reference} names a local path, not a repository"
+            );
+        }
+    }
+
+    #[test]
+    fn repo_id_from_ref_rejects_a_relative_path_that_exists() {
+        assert!(
+            Path::new("src/lib.rs").exists(),
+            "cargo runs a test binary from the crate root"
+        );
+        // Two parts, no reserved segment, no path prefix: on disk it is a path.
+        assert_eq!(repo_id_from_ref("src/lib.rs"), None);
+        // The same shape with nothing behind it stays a repository.
+        assert_eq!(
+            repo_id_from_ref("src/no-such-pack.rs"),
+            Some("src/no-such-pack.rs".to_owned())
+        );
+    }
+
+    #[test]
+    fn repo_id_from_ref_keeps_genuine_repo_ids() {
+        assert_eq!(
+            repo_id_from_ref("Owner/Repo").as_deref(),
+            Some("Owner/Repo")
+        );
+        // The reserved segments match case-sensitively, as in Python.
+        assert_eq!(
+            repo_id_from_ref("Models/Repo").as_deref(),
+            Some("Models/Repo")
+        );
+        assert_eq!(
+            repo_id_from_ref("Outputs/Repo").as_deref(),
+            Some("Outputs/Repo")
+        );
     }
 
     #[test]
@@ -269,6 +346,55 @@ mod tests {
             ),
             other => panic!("expected Error::Resolve, got {other:?}"),
         }
+    }
+
+    /// A `models/Foo` that is not on disk is a missing path, not a repository
+    /// to download (`mtplx/hf_loader.py:1984-1986`).
+    #[test]
+    fn resolve_pack_reports_a_local_ref_as_a_path() {
+        let root = temp_root("resolve-pack-local");
+        for reference in ["models/Foo", "outputs/Foo"] {
+            match resolve_pack(reference, &root.0) {
+                Err(Error::Resolve(message)) => assert!(
+                    message.starts_with("Model path is not available locally: "),
+                    "{reference} should report an unavailable path: {message}"
+                ),
+                other => panic!("expected Error::Resolve, got {other:?}"),
+            }
+        }
+        // The message names the expanded path, as Python's does.
+        let expanded = crate::local::expand_user(Path::new("~/mtplx-no-such-pack"));
+        match resolve_pack("~/mtplx-no-such-pack", &root.0) {
+            Err(Error::Resolve(message)) => assert!(
+                message.ends_with(&expanded.display().to_string()),
+                "the message carries the expanded path: {message}"
+            ),
+            other => panic!("expected Error::Resolve, got {other:?}"),
+        }
+        // A relative folder that exists answers itself before any cache probe.
+        assert_eq!(
+            resolve_pack("src", &root.0).expect("the crate's src folder is here"),
+            PathBuf::from("src")
+        );
+        // So does an existing weights file: a path, and not a pack either.
+        let pack = root.0.join("Owner--Pack");
+        std::fs::create_dir_all(&pack).expect("create the folder");
+        let weights = pack.join("model.safetensors");
+        std::fs::write(&weights, b"weights").expect("write weights");
+        assert_eq!(
+            resolve_pack(weights.to_str().expect("utf-8 path"), &root.0)
+                .expect("an existing file is its own path"),
+            weights
+        );
+        // A genuine repository still resolves to its cached pack.
+        let cached = root.0.join("Acme--Served");
+        std::fs::create_dir_all(&cached).expect("create the pack");
+        std::fs::write(cached.join("config.json"), b"{}").expect("write config");
+        std::fs::write(cached.join("x.safetensors"), b"weights").expect("write weights");
+        assert_eq!(
+            resolve_pack("Acme/Served", &root.0).expect("Acme/Served resolves"),
+            cached
+        );
     }
 
     #[test]
