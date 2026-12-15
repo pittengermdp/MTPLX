@@ -2205,8 +2205,19 @@ what each fixture holds.
     events, and the same file lines, all but the clock. It also covers a cancelled run, the
     command's output, and its two refusals.
 - **Not ported (later cards).** The in-server AIME routes and an app benchmark tab, `bench tune`,
-  `bench nightly` and `bench suite`, the quality suite (it executes Python in a sandbox), the
-  prefill ladder, and the AIME rescue passes.
+  `bench nightly` and `bench suite`, the quality suite (it executes Python in a sandbox), and
+  the prefill ladder. The AIME rescue passes ARE ported (this run's bench commits): a capped,
+  reasoning-only first pass gets Python's `visible_submission_messages` request, graded on top
+  of the first pass, with the first pass kept when the rescue fails.
+  - The in-server routes card was scoped (2026-12-15, ticket t5 of followups-1214): nine
+    routes over an in-server runner (`start`, `active`, `history`, per-run detail, `pause`,
+    `resume`, `skip`, `cancel`, `stream`), with NO engine concept — Python's runner drives
+    the server's own HTTP chat API (`mtplx/benchmarks/runners/aime.py`, registered at
+    `mtplx/server/openai.py:55146+`). Any faithful port needs a new cross-crate interface —
+    a public runner module in `mtplx-bench` consumed by `mtplx-server`, or duplication
+    (rejected) — roughly 600–1200 lines across 2–3 crates including the SSE controls. The
+    open design question (which crate owns the run state machine) must be answered before
+    coding; t5's stop report carries the full route table with file:line schemas.
 
 ### Phase 8 — profile-driven optimization of all the port's code
 
