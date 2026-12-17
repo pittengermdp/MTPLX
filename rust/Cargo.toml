@@ -20,6 +20,7 @@ mlx-sys = { git = "https://github.com/pittengermdp/mlx-rs", rev = "553f4adc977c0
 anyhow = "1"
 axum = "0.8"
 clap = { version = "4", features = ["derive"] }
+flate2 = "1"
 futures-util = "0.3"
 half = "2"
 memmap2 = "0.9"

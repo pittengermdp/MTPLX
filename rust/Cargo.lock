@@ -3343,9 +3343,11 @@ dependencies = [
 name = "mtplx-forge"
 version = "0.1.0"
 dependencies = [
+ "flate2",
  "memmap2",
  "mlx-rs",
  "mlx-sys",
+ "serde",
  "serde_json",
  "sha2",
 ]

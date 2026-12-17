@@ -9,11 +9,19 @@ rust-version.workspace = true
 build = "../mlx-rpath.rs"
 
 [dependencies]
+flate2.workspace = true
 memmap2.workspace = true
 mlx-rs.workspace = true
 mlx-sys.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+
+# The merge-loss probe (see `src/merge_probe.rs`): a measurement instrument over a
+# sidecar and a pack, not part of the served path.
+[[bin]]
+name = "mtplx-merge-probe"
+path = "src/bin/merge_probe.rs"
 
 [lints]
 workspace = true

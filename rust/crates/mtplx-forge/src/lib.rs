@@ -11,6 +11,7 @@ pub mod audit;
 pub mod body;
 pub mod build;
 pub mod commands;
+pub mod merge_probe;
 pub mod mtp;
 pub mod ngram;
 pub mod plan;
