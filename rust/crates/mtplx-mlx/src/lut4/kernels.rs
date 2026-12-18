@@ -414,6 +414,23 @@ pub type Launch = ((i32, i32, i32), (i32, i32, i32));
 /// width can), where Python's launch fails.
 #[must_use]
 pub fn tile_launch(rows: i32, experts: i32, out_cols: i32, plan: Plan) -> Option<Launch> {
+    tile_launch_for(rows, experts, out_cols, plan, false)
+}
+
+/// The launch as Python's `_launch` sizes it for either pairing.
+///
+/// A paired threadgroup consumes `BN` weight rows to write `BN / 2` columns,
+/// because each column takes one gate row and one up row, so Python divides the
+/// output width by `BN // 2` there instead of `BN` and the grid doubles in
+/// width. The tile count is unchanged: it is still one partial tile per expert.
+#[must_use]
+pub fn tile_launch_for(
+    rows: i32,
+    experts: i32,
+    out_cols: i32,
+    plan: Plan,
+    paired: bool,
+) -> Option<Launch> {
     if !plan.valid() {
         return None;
     }
@@ -424,7 +441,7 @@ pub fn tile_launch(rows: i32, experts: i32, out_cols: i32, plan: Plan) -> Option
         .checked_add(bm - 1)?
         .checked_div(bm)?
         .checked_add(experts)?;
-    let cols = out_cols / BN;
+    let cols = out_cols / if paired { BN / 2 } else { BN };
     let grid = if plan.tx > 0 {
         let swizzled = tiles.checked_add(plan.tx - 1)? / plan.tx;
         (
@@ -596,8 +613,13 @@ pub fn fwht32(x: &Array, signs: Option<&Array>) -> Result<Array> {
     })
 }
 
-/// The template arguments of an unpaired `lut4_lm` tile launch, in Python's
-/// order (`_launch`'s `template=`).
+/// The template arguments of a `lut4_lm` tile launch, in Python's order
+/// (`_launch`'s `template=`).
+///
+/// `n` is the buffer's row count, which for a paired module is both projections'
+/// rows; `UD` is Python's `up_rows`, equal to `n` whether paired (the same fused
+/// buffer, read from `UOFF`) or not. `OUT_H32` stays false: the epilogue rotation
+/// needs `out_signs`, which is not plumbed yet.
 fn tile_template_args(
     x_dtype: Dtype,
     switch: &Lut4Switch,
@@ -616,10 +638,10 @@ fn tile_template_args(
         int("KD", switch.input_dims()),
         int("ND", n),
         int("UD", n),
-        int("UOFF", 0),
-        int("OUTC", n),
+        int("UOFF", switch.up_offset()),
+        int("OUTC", switch.output_cols()),
         int("ED", switch.experts()),
-        flag("PAIR", false),
+        flag("PAIR", switch.paired),
         flag("MAPPED", mapped),
         flag("LUT4", true),
         flag("OUT_H32", false),
@@ -637,7 +659,9 @@ fn tile_template_args(
 /// as `[rows, 1, out]` in `x`'s dtype: row `i` is expert `indices[i]` times
 /// row `row_map[i]` of `x` (`[n, 1, in]` or `[n, in]`, already rotated), or
 /// row `i` without a map. `indices` (`[rows]`, `uint32`) must be sorted by
-/// expert. Python's `_launch` with `lut4=True`, unpaired.
+/// expert. Python's `_launch` with `lut4=True`; `out` is the width the module
+/// writes, which for a paired gate+up buffer is half its rows, since the kernel
+/// emits `silu(gate) * up` for each column in its epilogue.
 ///
 /// Every index must name one of the experts and every row map entry a row
 /// of `x`, as every MLX gather requires of its indices: the kernel reads
@@ -667,7 +691,7 @@ pub(crate) fn tiles(
     let rows = indices.shape().first().copied().unwrap_or(0);
     let experts = switch.experts();
     let k = switch.input_dims();
-    let n = switch.output_dims();
+    let out_cols = switch.output_cols();
     let fits = indices.ndim() == 1
         && x.shape().last() == Some(&k)
         && match row_map {
@@ -683,7 +707,8 @@ pub(crate) fn tiles(
         )));
     }
     let (tile_start, row_start) = schedule(indices, experts, plan.tile_rows())?;
-    let (grid, group) = tile_launch(rows, experts, n, plan).ok_or_else(|| {
+    let (grid, group) =
+        tile_launch_for(rows, experts, out_cols, plan, switch.paired).ok_or_else(|| {
         Error::Format(format!(
             "lut4_lm tiles: {rows} rows over {experts} experts with {plan:?} pass a launch's i32 sizes"
         ))
@@ -696,7 +721,7 @@ pub(crate) fn tiles(
     let flat = x.reshape(&[-1, k])?;
     let template_args = tile_template_args(x.dtype(), switch, row_map.is_some(), plan);
     let output = MetalKernelOutput {
-        shape: vec![rows, n],
+        shape: vec![rows, out_cols],
         dtype: x.dtype(),
     };
     let y = with_kernel(&TILES_KERNEL, build_tiles, |kernel| {
@@ -705,8 +730,9 @@ pub(crate) fn tiles(
         // in / group]`, and the rows of `x` that `row_map` (or the sorted
         // position) names for the rows of its tile, which `tile_start` and
         // `row_start` bound to the routed rows; threadgroups past the last
-        // tile return. It writes only its tile's rows of its 64 columns, so
-        // each element of `[rows, out]` is written once.
+        // tile return. It writes only its tile's rows of its columns — 64
+        // unpaired, 32 when paired, where it reads the up half from `UOFF` —
+        // so each element of `[rows, out]` is written once.
         let outputs = unsafe {
             kernel.apply(
                 &[
@@ -736,7 +762,7 @@ pub(crate) fn tiles(
             .next()
             .ok_or_else(|| Error::Format("the tile kernel returned no output".into()))
     })?;
-    Ok(y.reshape(&[rows, 1, n])?)
+    Ok(y.reshape(&[rows, 1, out_cols])?)
 }
 
 #[cfg(test)]
@@ -749,10 +775,12 @@ mod tests {
 
     use super::{
         FWHT32_SOURCE, LUT4_HEADER, Plan, TILES_SOURCE, cores_by_architecture, fwht32_launch,
-        parse_plan, plan, python_int, schedule, tile_header, tile_launch, tile_template_args,
+        parse_plan, plan, python_int, schedule, tile_header, tile_launch, tile_launch_for,
+        tile_template_args,
     };
     use crate::lut4::tests::{digest, host_f32, int};
-    use crate::{Lut4Switch, Result};
+    use crate::{Lut4Half, Lut4Switch, Result};
+    use mlx_rs::fast::TemplateArg;
 
     const TOP_K: i32 = 8;
 
@@ -1479,6 +1507,81 @@ mod tests {
         assert_eq!(fwht32_launch(3, 512), (192, 192));
         assert_eq!(fwht32_launch(72, 512), (4_608, 256));
         assert_eq!(fwht32_launch(5, 2_048), (1_280, 256));
+    }
+
+    /// A paired threadgroup writes `BN / 2` columns, so Python halves the divisor
+    /// there: one paired kernel spans the tiles two unpaired launches would have
+    /// covered, and the row tile count — which is about rows, not columns — holds.
+    #[test]
+    fn a_paired_launch_spans_both_projections() {
+        // `tx` 0 keeps the grid's first extent a plain column count.
+        let plan = p(2, 2, 3, 0);
+        let single = tile_launch(8, 256, 512, plan).expect("a valid plan");
+        let paired = tile_launch_for(8, 256, 512, plan, true).expect("a valid plan");
+        assert_eq!(paired.0.0, single.0.0 * 2, "the column tiles double");
+        assert_eq!(paired.0.1, single.0.1, "the tiles follow the rows");
+        assert_eq!(paired.1, single.1, "the threadgroup is the pairing's own");
+    }
+
+    /// The paired template values are Python's `_launch` for `paired=True,
+    /// up=None`: `ND` and `UD` the whole buffer, `UOFF` and `OUTC` half of it,
+    /// `PAIR` set, and the epilogue rotation still off.
+    #[test]
+    fn a_paired_switch_launches_with_pythons_paired_arguments() -> Result<()> {
+        let codes = |rows: i32| {
+            Array::from_slice(
+                &vec![1_u32; usize::try_from(2 * rows * 8).unwrap_or(0)],
+                &[2, rows, 8],
+            )
+        };
+        let scales = |rows: i32| -> Result<Array> {
+            Ok(Array::from_slice(
+                &vec![0.01_f32; usize::try_from(2 * rows).unwrap_or(0)],
+                &[2, rows, 1],
+            )
+            .as_dtype(Dtype::Float16)?)
+        };
+        let signs = Array::from_slice(&[1_i8; 64], &[64]).as_dtype(Dtype::Int8)?;
+        let fused = Lut4Switch::paired_from(
+            "switch_mlp",
+            Lut4Half {
+                weight: codes(4),
+                scales: scales(4)?,
+                signs: Some(signs.clone()),
+            },
+            Lut4Half {
+                weight: codes(4),
+                scales: scales(4)?,
+                signs: Some(signs),
+            },
+            None,
+            32,
+        )?;
+        let args = tile_template_args(Dtype::Bfloat16, &fused, true, p(2, 2, 3, 0));
+        let ints = |name: &str| {
+            args.iter()
+                .find_map(|(key, value)| match (key.as_str(), value) {
+                    (want, TemplateArg::Int(v)) if want == name => Some(*v),
+                    _ => None,
+                })
+        };
+        let flags = |name: &str| {
+            args.iter()
+                .find_map(|(key, value)| match (key.as_str(), value) {
+                    (want, TemplateArg::Bool(v)) if want == name => Some(*v),
+                    _ => None,
+                })
+        };
+        assert_eq!(ints("ND"), Some(8), "the buffer holds both projections");
+        assert_eq!(ints("UD"), Some(8), "the up half is read at UOFF");
+        assert_eq!(ints("UOFF"), Some(4));
+        assert_eq!(ints("OUTC"), Some(4), "one column is one gate/up pair");
+        assert_eq!(flags("PAIR"), Some(true));
+        assert_eq!(flags("OUT_H32"), Some(false), "out_signs are not plumbed");
+        assert_eq!(flags("HAS_OUT_SIGNS"), Some(false));
+        assert_eq!(ints("GS"), Some(64), "concatenating rows keeps the group");
+        assert_eq!(ints("KD"), Some(64));
+        Ok(())
     }
 
     /// The core count is the first positive `"gpu-core-count"` in `ioreg`'s

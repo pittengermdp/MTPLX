@@ -4,7 +4,7 @@
 use mtplx_mlx::mlx_rs::Array;
 use mtplx_mlx::mlx_rs::ops::indexing::{IndexOp, take_along_axis, take_axis};
 use mtplx_mlx::mlx_rs::ops::{argpartition_axis, argsort_axis, sigmoid, softmax_axis, sum_axis};
-use mtplx_mlx::{Lut4Switch, QuantizedLinear, QuantizedSwitch, RowStable, swiglu};
+use mtplx_mlx::{Lut4Half, Lut4Switch, QuantizedLinear, QuantizedSwitch, RowStable, swiglu};
 
 use crate::glue::{self, Projections};
 use crate::weights::Weights;
@@ -48,6 +48,74 @@ impl ExpertSwitch {
             Self::Lut4(switch) => switch.signs.as_ref(),
         }
     }
+
+    /// Python's fused gate+up module for two `lut4_lm` halves, as
+    /// `_fuse_gate_up_sanitize` builds it. `None` when either half is affine,
+    /// which is the case Python runs as two separate projections.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the halves rotate with different Hadamard blocks, or when
+    /// [`Lut4Switch::paired_from`] refuses the halves.
+    pub fn pair(module: &str, gate: &Self, up: &Self) -> Result<Option<Self>> {
+        let (Self::Lut4(g), Self::Lut4(u)) = (gate, up) else {
+            return Ok(None);
+        };
+        if g.hadamard_block != u.hadamard_block {
+            return Err(Error::Config(format!(
+                "{module}: gate_proj rotates in blocks of {}, up_proj in {}",
+                g.hadamard_block, u.hadamard_block
+            )));
+        }
+        let fused = Lut4Switch::paired_from(
+            module,
+            Lut4Half {
+                weight: g.weight.clone(),
+                scales: g.scales.clone(),
+                signs: g.signs.clone(),
+            },
+            Lut4Half {
+                weight: u.weight.clone(),
+                scales: u.scales.clone(),
+                signs: u.signs.clone(),
+            },
+            Some(g.group_size),
+            g.hadamard_block,
+        )?;
+        Ok(Some(Self::Lut4(fused)))
+    }
+}
+
+/// How one block computes `silu(gate) * up` for its routed experts.
+///
+/// Python's stock arm runs the two projections apart; its default for a
+/// `lut4_lm` pack builds one fused `[gate | up]` buffer and takes the product in
+/// the tile kernel's epilogue (`MTPLX_FUSED_GATE_UP`,
+/// `_fuse_gate_up_sanitize`). Either way the down projection still rotates its
+/// own input, so pairing changes only the gate/up launches.
+enum GateUp {
+    /// Two projections and an elementwise product: three launches.
+    Apart {
+        gate: ExpertSwitch,
+        up: ExpertSwitch,
+    },
+    /// One fused buffer writing `out / 2` columns: a single launch, and no
+    /// separate product.
+    Paired(ExpertSwitch),
+}
+
+impl GateUp {
+    /// `silu(gate) * up` for the rows of `x` at `indices`.
+    fn forward(&self, x: &Array, indices: &Array, sorted: bool) -> Result<Array> {
+        match self {
+            Self::Paired(fused) => fused.forward(x, indices, sorted),
+            Self::Apart { gate, up } => {
+                let up = up.forward(x, indices, sorted)?;
+                let gate = gate.forward(x, indices, sorted)?;
+                Ok(swiglu(&gate, &up)?)
+            }
+        }
+    }
 }
 
 /// One mixture-of-experts block: a router, 256 routed experts and a gated
@@ -60,8 +128,9 @@ pub struct SparseMoe {
     /// Whether the router's renorm runs compiled
     /// ([`crate::Fusion::MoeRenorm`]).
     renorm: bool,
-    gate_proj: ExpertSwitch,
-    up_proj: ExpertSwitch,
+    /// The routed gate and up: two projections and a product, or Python's one
+    /// fused `[gate | up]` buffer when pairing is on.
+    gate_up: GateUp,
     down_proj: ExpertSwitch,
     shared_down_proj: QuantizedLinear,
     shared_expert_gate: QuantizedLinear,
@@ -88,11 +157,23 @@ impl SparseMoe {
         let gate_proj = weights.switch(&format!("{module}.switch_mlp.gate_proj"))?;
         let up_proj = weights.switch(&format!("{module}.switch_mlp.up_proj"))?;
         same_signs(module, &gate_proj, &up_proj)?;
+        // Pairing is attempted only when the switch is on, so an affine pack is
+        // never concatenated and then thrown away.
+        let paired = fused_gate_up_enabled()
+            .then(|| ExpertSwitch::pair("switch_mlp", &gate_proj, &up_proj))
+            .transpose()?
+            .flatten();
+        let gate_up = paired.map_or_else(
+            || GateUp::Apart {
+                gate: gate_proj,
+                up: up_proj,
+            },
+            GateUp::Paired,
+        );
         Ok(Self {
             inputs: Projections::new(inputs, join)?,
             renorm,
-            gate_proj,
-            up_proj,
+            gate_up,
             down_proj: weights.switch(&format!("{module}.switch_mlp.down_proj"))?,
             shared_down_proj: weights.quantized(&format!("{module}.shared_expert.down_proj"))?,
             shared_expert_gate: weights.quantized(&format!("{module}.shared_expert_gate"))?,
@@ -159,11 +240,8 @@ impl SparseMoe {
         let x = x.expand_dims(-2)?.expand_dims(-3)?;
         let routes = indices.size();
         if routes < SORT_MIN_ROUTES || RowStable::active() {
-            let up = self.up_proj.forward(&x, indices, false)?;
-            let gate = self.gate_proj.forward(&x, indices, false)?;
-            let out = self
-                .down_proj
-                .forward(&swiglu(&gate, &up)?, indices, false)?;
+            let gated = self.gate_up.forward(&x, indices, false)?;
+            let out = self.down_proj.forward(&gated, indices, false)?;
             return Ok(out.squeeze_axes(&[-2])?);
         }
         // `_gather_sort`: rows ordered by expert, then `_scatter_unsort`.
@@ -179,16 +257,39 @@ impl SparseMoe {
         let per_row = Array::from_int(per_row).as_dtype(order.dtype())?;
         let sorted_x = take_axis(&rows, order.floor_divide(&per_row)?, 0)?;
         let sorted_idx = take_axis(&flat, &order, 0)?;
-        let up = self.up_proj.forward(&sorted_x, &sorted_idx, true)?;
-        let gate = self.gate_proj.forward(&sorted_x, &sorted_idx, true)?;
-        let out = self
-            .down_proj
-            .forward(&swiglu(&gate, &up)?, &sorted_idx, true)?;
+        let gated = self.gate_up.forward(&sorted_x, &sorted_idx, true)?;
+        let out = self.down_proj.forward(&gated, &sorted_idx, true)?;
         let out = take_axis(&out, &inv_order, 0)?;
         let mut unflat = shape;
         unflat.extend_from_slice(&out.shape()[1..]);
         Ok(out.reshape(&unflat)?.squeeze_axes(&[-2])?)
     }
+}
+
+/// `MTPLX_FUSED_GATE_UP`, read as Python's `_fused_gate_up_enabled` reads it
+/// (`qwen4_exp.py:4278`): stripped, lowercased, and one of `1`, `true`, `yes`,
+/// `on`, with `0` the default.
+///
+/// Python does more than this: `_fuse_gate_up_sanitize` pairs any pack that
+/// carries `lut4_lm` keys unless the variable explicitly says off, so production's
+/// default arm is paired. The port's default stays the stock arm until the paired
+/// arm's token gate is recorded against Python's fused arm
+/// (`rust/tools/parity/README.md`), because the fused kernel takes the product in
+/// its epilogue and that numerics claim is what the gate exists to settle. Flip the
+/// default here once it passes.
+fn fused_gate_up_enabled() -> bool {
+    gate_up_switch(std::env::var("MTPLX_FUSED_GATE_UP").ok().as_deref())
+}
+
+/// The switch's reading of one value, split out so the spellings are testable
+/// without mutating this process's environment.
+fn gate_up_switch(raw: Option<&str>) -> bool {
+    raw.is_some_and(|value| {
+        matches!(
+            value.trim().to_lowercase().as_str(),
+            "1" | "true" | "yes" | "on"
+        )
+    })
 }
 
 /// When `gate` and `up` are both `lut4_lm`, their input signs are
@@ -236,8 +337,10 @@ mod tests {
         Ok(SparseMoe {
             inputs: Projections::new(inputs, join)?,
             renorm,
-            gate_proj: super::ExpertSwitch::Affine(switch(256, 64, HIDDEN, 703)?),
-            up_proj: super::ExpertSwitch::Affine(switch(256, 64, HIDDEN, 704)?),
+            gate_up: super::GateUp::Apart {
+                gate: super::ExpertSwitch::Affine(switch(256, 64, HIDDEN, 703)?),
+                up: super::ExpertSwitch::Affine(switch(256, 64, HIDDEN, 704)?),
+            },
             down_proj: super::ExpertSwitch::Affine(switch(256, HIDDEN, 64, 705)?),
             shared_down_proj: quantized(HIDDEN, 512, 706)?,
             shared_expert_gate: quantized(1, HIDDEN, 707)?,
@@ -399,8 +502,10 @@ mod tests {
         }
         let shared = random_signs(HIDDEN, 810)?;
         let mut block = quality(false, false)?;
-        block.gate_proj = lut4_experts(64, HIDDEN, shared.clone(), 811)?;
-        block.up_proj = lut4_experts(64, HIDDEN, shared, 812)?;
+        block.gate_up = super::GateUp::Apart {
+            gate: lut4_experts(64, HIDDEN, shared.clone(), 811)?,
+            up: lut4_experts(64, HIDDEN, shared, 812)?,
+        };
         block.down_proj = lut4_experts(HIDDEN, 64, random_signs(64, 813)?, 814)?;
         let x = bf16_normal(&[1, 8, HIDDEN], 815)?;
         let indices = random::randint::<_, i32>(0, 64, &[1, 8, 8], &random::key(816)?)?
@@ -428,5 +533,46 @@ mod tests {
         assert_eq!(out.shape(), [1, 1, 8, 1, 8]);
         assert_eq!(out.dtype(), Dtype::Bfloat16);
         Ok(())
+    }
+
+    /// Pairing two `lut4_lm` halves gives Python's fused buffer: both halves' rows
+    /// in one module, and one launch writing the product. An affine half returns
+    /// `None`, which is why an affine pack runs the two projections apart.
+    #[test]
+    fn pairing_two_lut4_halves_fuses_their_rows() -> Result<()> {
+        let shared = random_signs(HIDDEN, 820)?;
+        let gate = lut4_experts(64, HIDDEN, shared.clone(), 821)?;
+        let up = lut4_experts(64, HIDDEN, shared, 822)?;
+        let pair = super::ExpertSwitch::pair("switch_mlp", &gate, &up)?
+            .ok_or_else(|| crate::Error::Config("two lut4 halves were expected to pair".into()))?;
+        let super::ExpertSwitch::Lut4(fused) = &pair else {
+            return Err(crate::Error::Config(
+                "a paired switch is not lut4_lm".into(),
+            ));
+        };
+        assert!(fused.paired);
+        assert_eq!(fused.output_dims(), 128, "both halves' rows");
+        assert_eq!(fused.output_cols(), 64, "one column is one gate/up pair");
+        assert_eq!(fused.up_offset(), 64, "the up half follows the gate rows");
+        Ok(())
+    }
+
+    /// The switch accepts exactly Python's spellings and nothing else, so an
+    /// unset or empty variable keeps the stock arm.
+    #[test]
+    fn the_fused_switch_reads_pythons_spellings() {
+        for on in ["1", "true", "TRUE", " yes ", "On"] {
+            assert!(super::gate_up_switch(Some(on)), "{on:?} must pair");
+        }
+        for off in [
+            None,
+            Some("0"),
+            Some("false"),
+            Some("no"),
+            Some("off"),
+            Some(""),
+        ] {
+            assert!(!super::gate_up_switch(off), "{off:?} must not pair");
+        }
     }
 }

@@ -280,6 +280,19 @@ impl QuantizedSwitch {
     }
 }
 
+/// One `lut4_lm` projection's tensors as the pack stores them, before pairing.
+///
+/// Grouped with [`Lut4Switch::paired_from`] so a caller hands over a half rather
+/// than six arguments.
+pub struct Lut4Half {
+    /// Packed codes `[experts, out, in / 8]`, `uint32`.
+    pub weight: Array,
+    /// Per-group scales `[experts, out, in / group]`, f16 or bf16.
+    pub scales: Array,
+    /// The input signs `[in]`, each ±1, for a module that rotates its input.
+    pub signs: Option<Array>,
+}
+
 /// A `lut4_lm` `SwitchLinear` (`Lut4SwitchLinear`, `qwen4_exp.py:3291`):
 /// one matrix per expert in 4-bit Lloyd-Max codes with one scale per group
 /// and no biases, stored in the basis of a Hadamard transform of
@@ -304,6 +317,10 @@ pub struct Lut4Switch {
     pub group_size: i32,
     /// Columns per Hadamard block: 32, or 0 for no rotation.
     pub hadamard_block: i32,
+    /// Whether `weight` is Python's fused `[gate | up]` buffer rather than one
+    /// projection. A paired module writes half its own row count and the tile
+    /// kernel takes `PAIR`, `UOFF` and the wider grid from this.
+    pub paired: bool,
 }
 
 impl Lut4Switch {
@@ -393,7 +410,135 @@ impl Lut4Switch {
             signs,
             group_size: shape_group,
             hadamard_block,
+            paired: false,
         })
+    }
+
+    /// The paired gate+up module `_fuse_gate_up_sanitize` builds for a
+    /// `lut4_lm` pack (`qwen4_exp.py:5484`, the `has_lut4_keys` branch): both
+    /// projections' codes concatenated along the row axis into one
+    /// `[experts, 2 * out, in / 8]` buffer, their scales the same way, and one
+    /// shared `hadamard_in_signs`.
+    ///
+    /// The concatenated buffer keeps each projection's input width, so the group
+    /// size the shapes give is unchanged and the module is validated by
+    /// [`Lut4Switch::new`] afterwards. Python refuses a pack whose two
+    /// projections differ in shape or dtype, or whose signs differ by a single
+    /// byte, and so does this: the kernel addresses the up half at `UOFF`, so
+    /// unequal halves would read the wrong rows.
+    ///
+    /// # Errors
+    ///
+    /// Fails, naming `module`, when the two halves differ in rank, shape,
+    /// experts or dtype, when either half fails [`Lut4Switch::new`] on its own,
+    /// or when both carry signs that are not byte-identical.
+    pub fn paired_from(
+        module: &str,
+        gate: Lut4Half,
+        up: Lut4Half,
+        group_size: Option<i32>,
+        hadamard_block: i32,
+    ) -> Result<Self> {
+        let bad = |what: String| Err(crate::Error::Format(format!("{module}: {what}")));
+        let Lut4Half {
+            weight: gate_weight,
+            scales: gate_scales,
+            signs: gate_signs,
+        } = gate;
+        let Lut4Half {
+            weight: up_weight,
+            scales: up_scales,
+            signs: up_signs,
+        } = up;
+        if gate_weight.ndim() != 3 || up_weight.ndim() != 3 {
+            return bad(format!(
+                "gate {:?} and up {:?} are not both 3-D lut4 buffers",
+                gate_weight.shape(),
+                up_weight.shape()
+            ));
+        }
+        if gate_weight.shape() != up_weight.shape() {
+            return bad(format!(
+                "gate_proj {:?} and up_proj {:?} differ in shape",
+                gate_weight.shape(),
+                up_weight.shape()
+            ));
+        }
+        if gate_scales.shape() != up_scales.shape() {
+            return bad(format!(
+                "gate_proj scales {:?} and up_proj scales {:?} differ in shape",
+                gate_scales.shape(),
+                up_scales.shape()
+            ));
+        }
+        if gate_scales.dtype() != up_scales.dtype() {
+            return bad(format!(
+                "gate_proj scales are {:?} but up_proj scales are {:?}",
+                gate_scales.dtype(),
+                up_scales.dtype()
+            ));
+        }
+        if gate_weight.dtype() != up_weight.dtype() {
+            return bad(format!(
+                "gate_proj codes are {:?} but up_proj codes are {:?}",
+                gate_weight.dtype(),
+                up_weight.dtype()
+            ));
+        }
+        let shared_signs = match (&gate_signs, &up_signs) {
+            (None, None) => None,
+            (Some(g), Some(u)) => {
+                // `_assert_lut4_signs_equal`: the fused module keeps one sign
+                // vector, so the two must be the same bytes.
+                let same = g
+                    .try_as_slice::<i8>()
+                    .ok()
+                    .zip(u.try_as_slice::<i8>().ok())
+                    .is_some_and(|(left, right)| left == right);
+                if !same {
+                    return bad("gate_proj and up_proj hadamard_in_signs differ".into());
+                }
+                gate_signs.clone()
+            }
+            _ => return bad("one projection carries hadamard_in_signs, the other does not".into()),
+        };
+        let weight = concatenate(&[gate_weight, up_weight], 1)
+            .map_err(|e| crate::Error::Format(format!("{module}: concatenating codes: {e:?}")))?;
+        let scales = concatenate(&[gate_scales, up_scales], 1)
+            .map_err(|e| crate::Error::Format(format!("{module}: concatenating scales: {e:?}")))?;
+        let mut fused = Self::new(
+            module,
+            weight,
+            scales,
+            shared_signs,
+            group_size,
+            hadamard_block,
+        )?;
+        fused.paired = true;
+        Ok(fused)
+    }
+
+    /// Columns one launch writes: `out` unpaired, `out / 2` paired, because a
+    /// paired buffer holds gate rows then up rows and the kernel emits their
+    /// product (`_launch`'s `out_cols = n // 2` when paired).
+    #[must_use]
+    pub fn output_cols(&self) -> i32 {
+        if self.paired {
+            self.output_dims() / 2
+        } else {
+            self.output_dims()
+        }
+    }
+
+    /// Where the up half begins within a paired buffer: `_launch`'s `UOFF`,
+    /// zero when unpaired.
+    #[must_use]
+    pub fn up_offset(&self) -> i32 {
+        if self.paired {
+            self.output_dims() / 2
+        } else {
+            0
+        }
     }
 
     /// Input width.
@@ -438,11 +583,161 @@ fn check_signs(module: &str, signs: &Array, inputs: i32) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{DenseLinear, QuantizedLinear, RowStable, RowStableKernels};
+    use super::{DenseLinear, Lut4Half, Lut4Switch, QuantizedLinear, RowStable, RowStableKernels};
     use crate::{Error, Result};
     use mlx_rs::ops::indexing::IndexOp;
     use mlx_rs::ops::{QuantizationMode, QuantizeOptions, concatenate, quantize};
     use mlx_rs::{Array, Dtype, random};
+
+    /// One half as `paired_from` takes it.
+    fn half(weight: Array, scales: Array, signs: Option<Array>) -> Lut4Half {
+        Lut4Half {
+            weight,
+            scales,
+            signs,
+        }
+    }
+
+    /// A `lut4_lm` half: codes `[experts, out, inputs / 8]` `uint32`, scales
+    /// `[experts, out, inputs / group]` f16, and `inputs` signs of +1.
+    fn lut4_half(experts: i32, out: i32, inputs: i32, group: i32) -> Result<(Array, Array, Array)> {
+        let codes = Array::from_slice(
+            &vec![1_u32; usize::try_from(experts * out * (inputs / 8)).unwrap_or(0)],
+            &[experts, out, inputs / 8],
+        );
+        let scales = Array::from_slice(
+            &vec![0.01_f32; usize::try_from(experts * out * (inputs / group)).unwrap_or(0)],
+            &[experts, out, inputs / group],
+        )
+        .as_dtype(Dtype::Float16)?;
+        let signs = Array::from_slice(&vec![1_i8; usize::try_from(inputs).unwrap_or(0)], &[inputs])
+            .as_dtype(Dtype::Int8)?;
+        Ok((codes, scales, signs))
+    }
+
+    /// A paired module is Python's `[experts, 2 * out, in / 8]` buffer: rows
+    /// concatenate, the input width and so the group size do not move, and one
+    /// sign vector serves both halves.
+    #[test]
+    fn pairing_concatenates_rows_and_keeps_the_group() -> Result<()> {
+        let (gw, gs, signs) = lut4_half(2, 4, 64, 64)?;
+        let (uw, us, _) = lut4_half(2, 4, 64, 64)?;
+        let fused = Lut4Switch::paired_from(
+            "switch_mlp",
+            half(gw, gs, Some(signs.clone())),
+            half(uw, us, Some(signs)),
+            None,
+            32,
+        )?;
+        assert!(fused.paired);
+        assert_eq!(fused.weight.shape(), [2, 8, 8]);
+        assert_eq!(fused.scales.shape(), [2, 8, 1]);
+        assert_eq!(fused.group_size, 64, "concatenating rows keeps the group");
+        assert_eq!(fused.input_dims(), 64);
+        assert_eq!(fused.output_dims(), 8, "the buffer holds both halves");
+        assert_eq!(fused.output_cols(), 4, "one launch writes one projection");
+        assert_eq!(
+            fused.up_offset(),
+            4,
+            "the up half begins after the gate rows"
+        );
+        Ok(())
+    }
+
+    /// An unpaired module writes its whole width from offset zero.
+    #[test]
+    fn an_unpaired_module_writes_its_own_rows() -> Result<()> {
+        let (w, s, signs) = lut4_half(2, 4, 64, 64)?;
+        let one = Lut4Switch::new("switch_mlp", w, s, Some(signs), None, 32)?;
+        assert!(!one.paired);
+        assert_eq!(one.output_cols(), one.output_dims());
+        assert_eq!(one.up_offset(), 0);
+        Ok(())
+    }
+
+    /// The kernel addresses the up half at `UOFF`, so halves that differ would
+    /// read the wrong rows; Python refuses them and so does this.
+    #[test]
+    fn pairing_refuses_halves_the_pack_disagrees_about() -> Result<()> {
+        let (gw, gs, signs) = lut4_half(2, 4, 64, 64)?;
+        let cases: Vec<(&str, Array, Array, Option<Array>)> = {
+            let (bad_rows, bad_scales, _) = lut4_half(2, 6, 64, 64)?;
+            let (narrow, narrow_scales, _) = lut4_half(2, 4, 32, 32)?;
+            vec![
+                ("differing rows", bad_rows, bad_scales, Some(signs.clone())),
+                (
+                    "differing width",
+                    narrow,
+                    narrow_scales,
+                    Some(signs.clone()),
+                ),
+            ]
+        };
+        for (what, uw, us, up_signs) in cases {
+            let error = Lut4Switch::paired_from(
+                "switch_mlp",
+                half(gw.clone(), gs.clone(), Some(signs.clone())),
+                half(uw, us, up_signs),
+                None,
+                32,
+            )
+            .expect_err("halves that differ must not pair");
+            assert!(error.to_string().contains("switch_mlp"), "{what}: {error}");
+        }
+        Ok(())
+    }
+
+    /// `_assert_lut4_signs_equal`: the fused module keeps one vector, so signs
+    /// that differ by one byte, or present on only one side, are refused.
+    #[test]
+    fn pairing_refuses_signs_that_are_not_the_same_bytes() -> Result<()> {
+        let (gw, gs, signs) = lut4_half(2, 4, 64, 64)?;
+        let (uw, us, _) = lut4_half(2, 4, 64, 64)?;
+        let other = Array::from_slice(&[-1_i8; 64], &[64]).as_dtype(Dtype::Int8)?;
+        let differing = Lut4Switch::paired_from(
+            "switch_mlp",
+            half(gw.clone(), gs.clone(), Some(signs.clone())),
+            half(uw.clone(), us.clone(), Some(other)),
+            None,
+            32,
+        )
+        .expect_err("differing signs must not pair");
+        assert!(
+            differing.to_string().contains("hadamard_in_signs"),
+            "{differing}"
+        );
+        let one_sided = Lut4Switch::paired_from(
+            "switch_mlp",
+            half(gw, gs, Some(signs)),
+            half(uw, us, None),
+            None,
+            32,
+        )
+        .expect_err("one sided signs must not pair");
+        assert!(
+            one_sided.to_string().contains("the other does not"),
+            "{one_sided}"
+        );
+        Ok(())
+    }
+
+    /// Both halves without rotation pair cleanly, and keep `hadamard_block` 0.
+    #[test]
+    fn pairing_both_unsigned_is_allowed() -> Result<()> {
+        let (gw, gs, _) = lut4_half(2, 4, 64, 64)?;
+        let (uw, us, _) = lut4_half(2, 4, 64, 64)?;
+        let fused = Lut4Switch::paired_from(
+            "shared_expert",
+            half(gw, gs, None),
+            half(uw, us, None),
+            None,
+            0,
+        )?;
+        assert!(fused.paired);
+        assert!(fused.signs.is_none());
+        assert_eq!(fused.output_cols(), 4);
+        Ok(())
+    }
 
     fn bf16_normal(shape: &[i32], seed: u64) -> Result<Array> {
         let key = random::key(seed)?;

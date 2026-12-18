@@ -23,7 +23,7 @@ mod row_stable;
 mod safetensors;
 
 pub use linear::{
-    DenseLinear, Lut4Switch, QuantizedLinear, QuantizedRows, QuantizedSwitch, RowStable,
+    DenseLinear, Lut4Half, Lut4Switch, QuantizedLinear, QuantizedRows, QuantizedSwitch, RowStable,
     RowStableKernels,
 };
 pub use nax::{FORCE_FALLBACK, gpu_architecture, tensor_unit_hardware, tensor_units};
