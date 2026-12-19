@@ -9,11 +9,13 @@ mod effort;
 mod encoder;
 mod pyjson;
 mod reasoning;
+mod template;
 
 pub use effort::{DEFAULT_EFFORT, Effort, resolve_effort};
 pub use encoder::{ChatEncoder, ChatOptions, EncodedPrompt};
 pub use pyjson::dumps as python_json_dumps;
 pub use reasoning::{ReasoningParts, split_reasoning};
+pub use template::ChatTemplate;
 
 use std::path::{Path, PathBuf};
 
@@ -34,6 +36,16 @@ pub enum Error {
     /// The request cannot be encoded.
     #[error("{0}")]
     Request(String),
+    /// The pack's Jinja chat template cannot be used, or the template rejected
+    /// the conversation.
+    ///
+    /// Both arrive here because transformers does: `raise_exception` inside a
+    /// template becomes a `TemplateError`, so a message such as
+    /// `No user query found in messages.` is the template declining a request in
+    /// the same words Python would return. A caller that maps this to an HTTP
+    /// status must not read it as a port gap.
+    #[error("chat template: {0}")]
+    Template(String),
 }
 
 /// Result alias for this crate.

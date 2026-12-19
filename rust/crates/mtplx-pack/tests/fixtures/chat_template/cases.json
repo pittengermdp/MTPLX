@@ -1,0 +1,1615 @@
+[
+ {
+  "name": "user-only-generation-on",
+  "kwargs": {
+   "add_generation_prompt": true
+  },
+  "messages": [
+   {
+    "role": "user",
+    "content": "Hello there"
+   }
+  ]
+ },
+ {
+  "name": "system-then-user",
+  "kwargs": {
+   "add_generation_prompt": true
+  },
+  "messages": [
+   {
+    "role": "system",
+    "content": "You are terse."
+   },
+   {
+    "role": "user",
+    "content": "Capital of France?"
+   }
+  ]
+ },
+ {
+  "name": "no-generation-prompt",
+  "kwargs": {
+   "add_generation_prompt": false
+  },
+  "messages": [
+   {
+    "role": "user",
+    "content": "hi"
+   }
+  ]
+ },
+ {
+  "name": "enable-thinking-false",
+  "kwargs": {
+   "add_generation_prompt": true,
+   "enable_thinking": false
+  },
+  "messages": [
+   {
+    "role": "user",
+    "content": "hi"
+   }
+  ]
+ },
+ {
+  "name": "effort-low",
+  "kwargs": {
+   "add_generation_prompt": true,
+   "reasoning_effort": "low"
+  },
+  "messages": [
+   {
+    "role": "user",
+    "content": "hi"
+   }
+  ]
+ },
+ {
+  "name": "effort-medium",
+  "kwargs": {
+   "add_generation_prompt": true,
+   "reasoning_effort": "medium"
+  },
+  "messages": [
+   {
+    "role": "user",
+    "content": "hi"
+   }
+  ]
+ },
+ {
+  "name": "effort-xhigh",
+  "kwargs": {
+   "add_generation_prompt": true,
+   "reasoning_effort": "xhigh"
+  },
+  "messages": [
+   {
+    "role": "user",
+    "content": "hi"
+   }
+  ]
+ },
+ {
+  "name": "effort-invalid-raises",
+  "kwargs": {
+   "add_generation_prompt": true,
+   "reasoning_effort": "ultra"
+  },
+  "messages": [
+   {
+    "role": "user",
+    "content": "hi"
+   }
+  ]
+ },
+ {
+  "name": "thinking-off-with-effort",
+  "kwargs": {
+   "add_generation_prompt": true,
+   "enable_thinking": false,
+   "reasoning_effort": "low"
+  },
+  "messages": [
+   {
+    "role": "user",
+    "content": "hi"
+   }
+  ]
+ },
+ {
+  "name": "empty-messages-raises",
+  "kwargs": {
+   "add_generation_prompt": true
+  },
+  "messages": []
+ },
+ {
+  "name": "no-user-query-raises",
+  "kwargs": {
+   "add_generation_prompt": true
+  },
+  "messages": [
+   {
+    "role": "assistant",
+    "content": "no user here"
+   }
+  ]
+ },
+ {
+  "name": "system-not-first-raises",
+  "kwargs": {
+   "add_generation_prompt": true
+  },
+  "messages": [
+   {
+    "role": "user",
+    "content": "q"
+   },
+   {
+    "role": "system",
+    "content": "late system"
+   }
+  ]
+ },
+ {
+  "name": "assistant-with-reasoning-preserve",
+  "kwargs": {
+   "add_generation_prompt": true,
+   "preserve_thinking": true
+  },
+  "messages": [
+   {
+    "role": "user",
+    "content": "q"
+   },
+   {
+    "role": "assistant",
+    "content": "answer",
+    "reasoning_content": "  because  "
+   },
+   {
+    "role": "user",
+    "content": "again"
+   }
+  ]
+ },
+ {
+  "name": "assistant-with-reasoning-strip",
+  "kwargs": {
+   "add_generation_prompt": true,
+   "preserve_thinking": false
+  },
+  "messages": [
+   {
+    "role": "user",
+    "content": "q"
+   },
+   {
+    "role": "assistant",
+    "content": "answer",
+    "reasoning_content": "hidden thought"
+   },
+   {
+    "role": "user",
+    "content": "again"
+   }
+  ]
+ },
+ {
+  "name": "assistant-plain",
+  "kwargs": {
+   "add_generation_prompt": true
+  },
+  "messages": [
+   {
+    "role": "user",
+    "content": "q"
+   },
+   {
+    "role": "assistant",
+    "content": "plain answer"
+   },
+   {
+    "role": "user",
+    "content": "next"
+   }
+  ]
+ },
+ {
+  "name": "tools-with-system-first",
+  "kwargs": {
+   "add_generation_prompt": true
+  },
+  "messages": [
+   {
+    "role": "system",
+    "content": "Be helpful."
+   },
+   {
+    "role": "user",
+    "content": "Weather in Paris?"
+   }
+  ],
+  "tools": [
+   {
+    "type": "function",
+    "function": {
+     "name": "get_weather",
+     "description": "Get <weather> & facts",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "city": {
+        "type": "string",
+        "description": "City name"
+       },
+       "units": {
+        "type": "string",
+        "enum": [
+         "c",
+         "f"
+        ]
+       }
+      },
+      "required": [
+       "city"
+      ]
+     }
+    }
+   },
+   {
+    "type": "function",
+    "function": {
+     "name": "sum",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "xs": {
+        "type": "array",
+        "items": {
+         "type": "number"
+        }
+       }
+      }
+     }
+    }
+   }
+  ]
+ },
+ {
+  "name": "tools-without-system",
+  "kwargs": {
+   "add_generation_prompt": true
+  },
+  "messages": [
+   {
+    "role": "user",
+    "content": "Weather in Paris?"
+   }
+  ],
+  "tools": [
+   {
+    "type": "function",
+    "function": {
+     "name": "get_weather",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "city": {
+        "type": "string"
+       }
+      }
+     }
+    }
+   }
+  ]
+ },
+ {
+  "name": "tool-calls-dict-arguments",
+  "kwargs": {
+   "add_generation_prompt": true
+  },
+  "messages": [
+   {
+    "role": "user",
+    "content": "Weather in Paris?"
+   },
+   {
+    "role": "assistant",
+    "content": null,
+    "tool_calls": [
+     {
+      "id": "call_1",
+      "type": "function",
+      "function": {
+       "name": "get_weather",
+       "arguments": {
+        "city": "Paris",
+        "days": 3,
+        "metric": true,
+        "extra": null
+       }
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call_1",
+    "content": "sunny, 21C"
+   }
+  ]
+ },
+ {
+  "name": "tool-calls-flat-and-content",
+  "kwargs": {
+   "add_generation_prompt": true
+  },
+  "messages": [
+   {
+    "role": "user",
+    "content": "Weather in Paris?"
+   },
+   {
+    "role": "assistant",
+    "content": "Let me look.",
+    "tool_calls": [
+     {
+      "name": "get_weather",
+      "arguments": {
+       "city": "Paris"
+      }
+     },
+     {
+      "name": "sum",
+      "arguments": {
+       "xs": [
+        1,
+        2,
+        3
+       ]
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "content": "sunny"
+   },
+   {
+    "role": "tool",
+    "content": "6"
+   }
+  ]
+ },
+ {
+  "name": "tool-calls-nonstring-and-unicode",
+  "kwargs": {
+   "add_generation_prompt": true
+  },
+  "messages": [
+   {
+    "role": "user",
+    "content": "Weather in Paris?"
+   },
+   {
+    "role": "assistant",
+    "content": "",
+    "tool_calls": [
+     {
+      "id": "c",
+      "type": "function",
+      "function": {
+       "name": "f",
+       "arguments": {
+        "nested": {
+         "a": [
+          1,
+          {
+           "b": "c"
+          }
+         ]
+        },
+        "text": "héllo\nworld"
+       }
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "content": "ok"
+   }
+  ]
+ },
+ {
+  "name": "tool-calls-empty-arguments",
+  "kwargs": {
+   "add_generation_prompt": true
+  },
+  "messages": [
+   {
+    "role": "user",
+    "content": "go"
+   },
+   {
+    "role": "assistant",
+    "content": null,
+    "tool_calls": [
+     {
+      "id": "c1",
+      "type": "function",
+      "function": {
+       "name": "noop",
+       "arguments": {}
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "content": "done"
+   }
+  ]
+ },
+ {
+  "name": "tool-after-assistant-non-tool",
+  "kwargs": {
+   "add_generation_prompt": true
+  },
+  "messages": [
+   {
+    "role": "user",
+    "content": "go"
+   },
+   {
+    "role": "assistant",
+    "content": "thinking"
+   },
+   {
+    "role": "tool",
+    "content": "r1"
+   },
+   {
+    "role": "user",
+    "content": "and now?"
+   }
+  ]
+ },
+ {
+  "name": "tool-run-ends-transcript",
+  "kwargs": {
+   "add_generation_prompt": false
+  },
+  "messages": [
+   {
+    "role": "user",
+    "content": "go"
+   },
+   {
+    "role": "tool",
+    "content": "r1"
+   },
+   {
+    "role": "tool",
+    "content": "r2"
+   }
+  ]
+ },
+ {
+  "name": "content-parts-text",
+  "kwargs": {
+   "add_generation_prompt": true
+  },
+  "messages": [
+   {
+    "role": "user",
+    "content": [
+     {
+      "type": "text",
+      "text": "part one"
+     },
+     {
+      "type": "text",
+      "text": "part two"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "name": "content-parts-image",
+  "kwargs": {
+   "add_generation_prompt": true
+  },
+  "messages": [
+   {
+    "role": "user",
+    "content": [
+     {
+      "type": "text",
+      "text": "what is in this?"
+     },
+     {
+      "type": "image_url",
+      "image_url": {
+       "url": "data:image/png;base64,AAA"
+      }
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "name": "content-parts-image-vision-id",
+  "kwargs": {
+   "add_generation_prompt": true,
+   "add_vision_id": true
+  },
+  "messages": [
+   {
+    "role": "user",
+    "content": [
+     {
+      "type": "image_url",
+      "image_url": {
+       "url": "http://x/y.png"
+      }
+     },
+     {
+      "type": "image_url",
+      "image_url": {
+       "url": "http://x/z.png"
+      }
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "name": "content-parts-video-vision-id",
+  "kwargs": {
+   "add_generation_prompt": true,
+   "add_vision_id": true
+  },
+  "messages": [
+   {
+    "role": "user",
+    "content": [
+     {
+      "type": "video"
+     },
+     {
+      "type": "video"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "name": "system-with-image-raises",
+  "kwargs": {
+   "add_generation_prompt": true
+  },
+  "messages": [
+   {
+    "role": "system",
+    "content": [
+     {
+      "type": "image",
+      "image": "x.png"
+     }
+    ]
+   },
+   {
+    "role": "user",
+    "content": "hi"
+   }
+  ]
+ },
+ {
+  "name": "bad-content-item-raises",
+  "kwargs": {
+   "add_generation_prompt": true
+  },
+  "messages": [
+   {
+    "role": "user",
+    "content": [
+     {
+      "type": "audio",
+      "audio": "x"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "name": "content-null",
+  "kwargs": {
+   "add_generation_prompt": true
+  },
+  "messages": [
+   {
+    "role": "user",
+    "content": null
+   }
+  ]
+ },
+ {
+  "name": "unexpected-role-raises",
+  "kwargs": {
+   "add_generation_prompt": true
+  },
+  "messages": [
+   {
+    "role": "developer",
+    "content": "hi"
+   }
+  ]
+ },
+ {
+  "name": "tools-empty-list",
+  "kwargs": {
+   "add_generation_prompt": true,
+   "tools": []
+  },
+  "messages": [
+   {
+    "role": "user",
+    "content": "hi"
+   }
+  ]
+ },
+ {
+  "name": "whitespace-heavy",
+  "kwargs": {
+   "add_generation_prompt": true
+  },
+  "messages": [
+   {
+    "role": "system",
+    "content": "\n\n  padded system  \n\n"
+   },
+   {
+    "role": "user",
+    "content": "  padded user \t "
+   }
+  ]
+ },
+ {
+  "name": "tool-string-arguments",
+  "kwargs": {
+   "add_generation_prompt": true
+  },
+  "messages": [
+   {
+    "role": "user",
+    "content": "go"
+   },
+   {
+    "role": "assistant",
+    "content": null,
+    "tool_calls": [
+     {
+      "id": "c",
+      "type": "function",
+      "function": {
+       "name": "f",
+       "arguments": {
+        "k": "v"
+       }
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "content": ""
+   }
+  ]
+ },
+ {
+  "name": "float-half",
+  "kwargs": {
+   "add_generation_prompt": true
+  },
+  "messages": [
+   {
+    "role": "user",
+    "content": "go"
+   },
+   {
+    "role": "assistant",
+    "content": null,
+    "tool_calls": [
+     {
+      "id": "c",
+      "type": "function",
+      "function": {
+       "name": "f",
+       "arguments": {
+        "v": 0.5
+       }
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "content": "x"
+   }
+  ]
+ },
+ {
+  "name": "float-integral",
+  "kwargs": {
+   "add_generation_prompt": true
+  },
+  "messages": [
+   {
+    "role": "user",
+    "content": "go"
+   },
+   {
+    "role": "assistant",
+    "content": null,
+    "tool_calls": [
+     {
+      "id": "c",
+      "type": "function",
+      "function": {
+       "name": "f",
+       "arguments": {
+        "v": 3.0
+       }
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "content": "x"
+   }
+  ]
+ },
+ {
+  "name": "float-big-exponent",
+  "kwargs": {
+   "add_generation_prompt": true
+  },
+  "messages": [
+   {
+    "role": "user",
+    "content": "go"
+   },
+   {
+    "role": "assistant",
+    "content": "a",
+    "tool_calls": [
+     {
+      "id": "c",
+      "type": "function",
+      "function": {
+       "name": "f",
+       "arguments": {
+        "v": 1e+30
+       }
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "content": "x"
+   }
+  ]
+ },
+ {
+  "name": "float-tiny",
+  "kwargs": {
+   "add_generation_prompt": true
+  },
+  "messages": [
+   {
+    "role": "user",
+    "content": "go"
+   },
+   {
+    "role": "assistant",
+    "content": "a",
+    "tool_calls": [
+     {
+      "id": "c",
+      "type": "function",
+      "function": {
+       "name": "f",
+       "arguments": {
+        "v": 1e-07
+       }
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "content": "x"
+   }
+  ]
+ },
+ {
+  "name": "float-negative-zero",
+  "kwargs": {
+   "add_generation_prompt": true
+  },
+  "messages": [
+   {
+    "role": "user",
+    "content": "go"
+   },
+   {
+    "role": "assistant",
+    "content": "a",
+    "tool_calls": [
+     {
+      "id": "c",
+      "type": "function",
+      "function": {
+       "name": "f",
+       "arguments": {
+        "v": -0.0
+       }
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "content": "x"
+   }
+  ]
+ },
+ {
+  "name": "float-third",
+  "kwargs": {
+   "add_generation_prompt": true
+  },
+  "messages": [
+   {
+    "role": "user",
+    "content": "go"
+   },
+   {
+    "role": "assistant",
+    "content": "a",
+    "tool_calls": [
+     {
+      "id": "c",
+      "type": "function",
+      "function": {
+       "name": "f",
+       "arguments": {
+        "v": 0.1,
+        "w": 0.3333333333333333,
+        "z": 1234567890.123456
+       }
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "content": "x"
+   }
+  ]
+ },
+ {
+  "name": "int-big",
+  "kwargs": {
+   "add_generation_prompt": true
+  },
+  "messages": [
+   {
+    "role": "user",
+    "content": "go"
+   },
+   {
+    "role": "assistant",
+    "content": "a",
+    "tool_calls": [
+     {
+      "id": "c",
+      "type": "function",
+      "function": {
+       "name": "f",
+       "arguments": {
+        "v": 9007199254740993
+       }
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "content": "x"
+   }
+  ]
+ },
+ {
+  "name": "tojson-control-chars",
+  "kwargs": {
+   "add_generation_prompt": true
+  },
+  "messages": [
+   {
+    "role": "user",
+    "content": "go"
+   },
+   {
+    "role": "assistant",
+    "content": "a",
+    "tool_calls": [
+     {
+      "id": "c",
+      "type": "function",
+      "function": {
+       "name": "f",
+       "arguments": {
+        "v": "a\tb\rc\u0000d\u001feg"
+       }
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "content": "x"
+   }
+  ]
+ },
+ {
+  "name": "tojson-quotes-slashes",
+  "kwargs": {
+   "add_generation_prompt": true
+  },
+  "messages": [
+   {
+    "role": "user",
+    "content": "go"
+   },
+   {
+    "role": "assistant",
+    "content": "a",
+    "tool_calls": [
+     {
+      "id": "c",
+      "type": "function",
+      "function": {
+       "name": "f",
+       "arguments": {
+        "v": "quote:\" back:\\ slash:/ angle:<>&' "
+       }
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "content": "x"
+   }
+  ]
+ },
+ {
+  "name": "tojson-emoji-script",
+  "kwargs": {
+   "add_generation_prompt": true
+  },
+  "messages": [
+   {
+    "role": "user",
+    "content": "go"
+   },
+   {
+    "role": "assistant",
+    "content": "a",
+    "tool_calls": [
+     {
+      "id": "c",
+      "type": "function",
+      "function": {
+       "name": "f",
+       "arguments": {
+        "v": "🎉日本語עברית"
+       }
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "content": "x"
+   }
+  ]
+ },
+ {
+  "name": "tojson-nested-empty",
+  "kwargs": {
+   "add_generation_prompt": true
+  },
+  "messages": [
+   {
+    "role": "user",
+    "content": "go"
+   },
+   {
+    "role": "assistant",
+    "content": "a",
+    "tool_calls": [
+     {
+      "id": "c",
+      "type": "function",
+      "function": {
+       "name": "f",
+       "arguments": {
+        "a": {},
+        "b": [],
+        "c": {
+         "d": {
+          "e": [
+           1,
+           [
+            2,
+            {
+             "f": null
+            }
+           ]
+          ]
+         }
+        }
+       }
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "content": "x"
+   }
+  ]
+ },
+ {
+  "name": "tool-schema-unicode-description",
+  "kwargs": {
+   "add_generation_prompt": true
+  },
+  "messages": [
+   {
+    "role": "user",
+    "content": "hi"
+   }
+  ],
+  "tools": [
+   {
+    "type": "function",
+    "function": {
+     "name": "ü",
+     "description": "escapes \" and <html> & 'x'",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "k": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "k"
+      ],
+      "additionalProperties": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "name": "tool-as-string",
+  "kwargs": {
+   "add_generation_prompt": true
+  },
+  "messages": [
+   {
+    "role": "user",
+    "content": "hi"
+   }
+  ],
+  "tools": [
+   "not-an-object"
+  ]
+ },
+ {
+  "name": "trim-unicode-spaces",
+  "kwargs": {
+   "add_generation_prompt": true
+  },
+  "messages": [
+   {
+    "role": "user",
+    "content": " 　  ﻿ hello  "
+   }
+  ]
+ },
+ {
+  "name": "trim-vertical-tab",
+  "kwargs": {
+   "add_generation_prompt": true
+  },
+  "messages": [
+   {
+    "role": "user",
+    "content": "\u000b\f hello \u000b"
+   }
+  ]
+ },
+ {
+  "name": "content-zero-number",
+  "kwargs": {
+   "add_generation_prompt": true
+  },
+  "messages": [
+   {
+    "role": "user",
+    "content": 0
+   }
+  ]
+ },
+ {
+  "name": "content-false",
+  "kwargs": {
+   "add_generation_prompt": true
+  },
+  "messages": [
+   {
+    "role": "user",
+    "content": false
+   }
+  ]
+ },
+ {
+  "name": "content-empty-string",
+  "kwargs": {
+   "add_generation_prompt": true
+  },
+  "messages": [
+   {
+    "role": "user",
+    "content": ""
+   }
+  ]
+ },
+ {
+  "name": "content-list-empty",
+  "kwargs": {
+   "add_generation_prompt": true
+  },
+  "messages": [
+   {
+    "role": "user",
+    "content": []
+   }
+  ]
+ },
+ {
+  "name": "system-empty-then-user",
+  "kwargs": {
+   "add_generation_prompt": true
+  },
+  "messages": [
+   {
+    "role": "system",
+    "content": "   "
+   },
+   {
+    "role": "user",
+    "content": "hi"
+   }
+  ]
+ },
+ {
+  "name": "assistant-no-content-only-calls",
+  "kwargs": {
+   "add_generation_prompt": true
+  },
+  "messages": [
+   {
+    "role": "user",
+    "content": "q"
+   },
+   {
+    "role": "assistant",
+    "tool_calls": [
+     {
+      "id": "a",
+      "type": "function",
+      "function": {
+       "name": "n",
+       "arguments": {
+        "k": "v"
+       }
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "content": "r"
+   }
+  ]
+ },
+ {
+  "name": "reasoning-content-nonstring",
+  "kwargs": {
+   "add_generation_prompt": true
+  },
+  "messages": [
+   {
+    "role": "user",
+    "content": "q"
+   },
+   {
+    "role": "assistant",
+    "content": "a",
+    "reasoning_content": 123
+   },
+   {
+    "role": "user",
+    "content": "n"
+   }
+  ]
+ },
+ {
+  "name": "role-case-and-spaces",
+  "kwargs": {
+   "add_generation_prompt": true
+  },
+  "messages": [
+   {
+    "role": "USER",
+    "content": "q"
+   }
+  ]
+ },
+ {
+  "name": "tool-arguments-as-string",
+  "kwargs": {
+   "add_generation_prompt": true
+  },
+  "messages": [
+   {
+    "role": "user",
+    "content": "q"
+   },
+   {
+    "role": "assistant",
+    "content": "a",
+    "tool_calls": [
+     {
+      "id": "c",
+      "type": "function",
+      "function": {
+       "name": "f",
+       "arguments": "{\"k\": \"v\"}"
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "content": "r"
+   }
+  ]
+ },
+ {
+  "name": "tool-arguments-null",
+  "kwargs": {
+   "add_generation_prompt": true
+  },
+  "messages": [
+   {
+    "role": "user",
+    "content": "q"
+   },
+   {
+    "role": "assistant",
+    "content": "a",
+    "tool_calls": [
+     {
+      "id": "c",
+      "type": "function",
+      "function": {
+       "name": "f",
+       "arguments": null
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "content": "r"
+   }
+  ]
+ },
+ {
+  "name": "tools-given-as-mapping",
+  "kwargs": {
+   "add_generation_prompt": true,
+   "tools": {
+    "a": 1
+   }
+  },
+  "messages": [
+   {
+    "role": "user",
+    "content": "hi"
+   }
+  ]
+ },
+ {
+  "name": "enable-thinking-true-explicit",
+  "kwargs": {
+   "add_generation_prompt": true,
+   "enable_thinking": true
+  },
+  "messages": [
+   {
+    "role": "user",
+    "content": "hi"
+   }
+  ]
+ },
+ {
+  "name": "preserve-thinking-true-explicit",
+  "kwargs": {
+   "add_generation_prompt": true,
+   "preserve_thinking": true
+  },
+  "messages": [
+   {
+    "role": "user",
+    "content": "q"
+   },
+   {
+    "role": "assistant",
+    "content": "a",
+    "reasoning_content": "t"
+   },
+   {
+    "role": "user",
+    "content": "n"
+   }
+  ]
+ },
+ {
+  "name": "long-many-turns",
+  "kwargs": {
+   "add_generation_prompt": true
+  },
+  "messages": [
+   {
+    "role": "user",
+    "content": "t0"
+   },
+   {
+    "role": "assistant",
+    "content": "r0"
+   },
+   {
+    "role": "user",
+    "content": "t1"
+   },
+   {
+    "role": "assistant",
+    "content": "r1",
+    "reasoning_content": "x1"
+   },
+   {
+    "role": "user",
+    "content": "t2"
+   },
+   {
+    "role": "assistant",
+    "content": "r2"
+   },
+   {
+    "role": "tool",
+    "content": "tr2"
+   },
+   {
+    "role": "user",
+    "content": "t3"
+   }
+  ]
+ },
+ {
+  "name": "tool-run-middle-then-tool",
+  "kwargs": {
+   "add_generation_prompt": true
+  },
+  "messages": [
+   {
+    "role": "user",
+    "content": "q"
+   },
+   {
+    "role": "tool",
+    "content": "a"
+   },
+   {
+    "role": "assistant",
+    "content": "b"
+   },
+   {
+    "role": "tool",
+    "content": "c"
+   },
+   {
+    "role": "tool",
+    "content": "d"
+   }
+  ]
+ },
+ {
+  "name": "all-tool-messages",
+  "kwargs": {
+   "add_generation_prompt": true
+  },
+  "messages": [
+   {
+    "role": "tool",
+    "content": "only"
+   }
+  ]
+ },
+ {
+  "name": "system-only-then-tool",
+  "kwargs": {
+   "add_generation_prompt": true
+  },
+  "messages": [
+   {
+    "role": "system",
+    "content": "s"
+   },
+   {
+    "role": "tool",
+    "content": "t"
+   }
+  ]
+ },
+ {
+  "name": "reasoning-effort-null",
+  "kwargs": {
+   "add_generation_prompt": true,
+   "reasoning_effort": null
+  },
+  "messages": [
+   {
+    "role": "user",
+    "content": "hi"
+   }
+  ]
+ },
+ {
+  "name": "image-key-not-image-url",
+  "kwargs": {
+   "add_generation_prompt": true
+  },
+  "messages": [
+   {
+    "role": "user",
+    "content": [
+     {
+      "image": "a.png"
+     },
+     {
+      "text": "look"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "name": "type-image-with-image-key",
+  "kwargs": {
+   "add_generation_prompt": true
+  },
+  "messages": [
+   {
+    "role": "user",
+    "content": [
+     {
+      "type": "image",
+      "image": {
+       "url": "u"
+      }
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "name": "video-key-form",
+  "kwargs": {
+   "add_generation_prompt": true
+  },
+  "messages": [
+   {
+    "role": "user",
+    "content": [
+     {
+      "video": "v.mp4"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "name": "content-part-number",
+  "kwargs": {
+   "add_generation_prompt": true
+  },
+  "messages": [
+   {
+    "role": "user",
+    "content": [
+     5
+    ]
+   }
+  ]
+ },
+ {
+  "name": "system-content-parts-text",
+  "kwargs": {
+   "add_generation_prompt": true
+  },
+  "messages": [
+   {
+    "role": "system",
+    "content": [
+     {
+      "type": "text",
+      "text": "sys part"
+     }
+    ]
+   },
+   {
+    "role": "user",
+    "content": "hi"
+   }
+  ]
+ },
+ {
+  "name": "trim-separator-chars",
+  "kwargs": {
+   "add_generation_prompt": true
+  },
+  "messages": [
+   {
+    "role": "user",
+    "content": "\u001c\u001d\u001e\u001f hello \u001f"
+   }
+  ]
+ },
+ {
+  "name": "trim-nel-nbsp-zwsp-bom",
+  "kwargs": {
+   "add_generation_prompt": true
+  },
+  "messages": [
+   {
+    "role": "user",
+    "content": " ​﻿ hello 　"
+   }
+  ]
+ }
+]

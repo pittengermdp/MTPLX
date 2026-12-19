@@ -1,13 +1,16 @@
 [package]
 name = "mtplx-pack"
-description = "MTPLX pack assets: the tokenizer and the Qwen4 chat encoder."
+description = "MTPLX pack assets: the tokenizer, the Qwen4 chat encoder and the pack's Jinja chat template."
 edition.workspace = true
 version.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+minijinja.workspace = true
+minijinja-contrib.workspace = true
 regex.workspace = true
+ryu.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
