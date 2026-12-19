@@ -2,35 +2,34 @@
 """LUT4 step 5's token gate: the Optimized-Speed pack's parity prompts, past
 both runtimes, in one MP-M5 window.
 
-It starts Python's server on the stock arm (`stock.env`, whose
-``MTPLX_FUSED_GATE_UP``, ``MTPLX_QWEN4_MOE_COALESCED`` and
-``MTPLX_PREFILL_MOE_FUSED_OUT_H32`` are the plan's three), serves the parity
-prompts of ``cases.json``, stops it, then serves the same prompts with
-``mtplx-rs serve``, and records both sides' exact outputs in one JSON file.
-One model copy is resident at a time — the Python server runs to completion
-and stops before the Rust one starts — as the parity README's memory rule
-requires.
+For each **arm** it starts Python's server, serves the parity prompts of
+``cases.json``, stops it, then serves the same prompts with ``mtplx-rs serve``,
+and records both sides' exact outputs in one JSON file. The arms are ``stock``
+(no fusion, the arm ``stock.env`` selects), ``paired`` (gate and up in one
+launch) and ``paired_h32`` (that plus the down rotation folded into the epilogue,
+which is what production serves). Every arm names every lane explicitly for both
+sides, because Python's fused gates are on unless explicitly falsy while this
+port's are off unless explicitly truthy — leaving one unset would compare
+Python's fused arm against the port's stock arm and report the mismatch as a
+numerics failure. ``--arm`` selects a subset; the default runs all three, which
+settles pairing and the fold in one window instead of two.
+
+One model copy is resident at a time: each server runs to completion and stops
+before the next starts, so three arms mean six pack loads.
 
 It refuses to run unless ``MTPLX_LUT4_PACK`` names the pack and ``--port``
 gives an explicit free port, and it never touches ports 8000 or 8003, where
-production runs. It takes no lock under ``~/.mtplx/locks``: the window's
-lock is the coordinator's, taken before the run as the README says.
+production runs. It takes no lock under ``~/.mtplx/locks``: the window's lock is
+the coordinator's, taken before the run as the README says.
 
 The prompts are the parity cases the existing parity tooling decodes: the
 ``"model": true`` cases of ``cases.json`` (``reference.py --only-model-cases``
 runs those). ``--case NAME`` runs any case by name instead.
 
-``--dry-run`` runs every refusal check and prints the plan — the pack, the
-port, the prompts, both servers' commands — without loading or starting
-anything. The only files a real run writes are ``--out`` and its two
-``.<side>.log`` server logs, beside it.
-
-Usage (from the repository root, in the window)::
-
-    MTPLX_LUT4_PACK="$P" "$PY" rust/tools/parity/lut4_token_gate.py \\
-        --dry-run --port 8123                      # the plan, nothing loaded
-    MTPLX_LUT4_PACK="$P" "$PY" rust/tools/parity/lut4_token_gate.py \\
-        --port 8123 --rust-bin "$B" --out "$O/lut4-token-gate.json"
+``--dry-run`` runs every refusal check and prints the plan — the pack, the port,
+the prompts, each arm's lane values, both servers' commands — without loading or
+starting anything. A real run writes ``--out`` and, beside it, one
+``.<arm>.<side>.log`` per server.
 """
 
 from __future__ import annotations
@@ -62,6 +61,35 @@ STOCK_ARM = (
     "MTPLX_QWEN4_MOE_COALESCED",
     "MTPLX_PREFILL_MOE_FUSED_OUT_H32",
 )
+
+# The lane configurations one window can settle, in the order it should run them.
+# Each names every lane in STOCK_ARM for BOTH sides, which is what makes the two
+# sides comparable: Python's fused gates are on unless explicitly falsy, and this
+# port's are off unless explicitly truthy, so an arm that left a lane unset would
+# compare Python's fused arm against the port's stock arm and report the mismatch
+# as a numerics failure.
+#
+#   stock        neither fusion; the arm this gate has always run, and the port's
+#                default
+#   paired       gate+up in one launch (PR #8), down rotation left standalone
+#   paired_h32   both, which is what production serves today
+#
+# MTPLX_QWEN4_MOE_COALESCED stays 0 in every arm: the port does not implement it,
+# so an arm that turned it on would only measure a known gap.
+ARMS: dict[str, dict[str, str]] = {
+    "stock": {key: "0" for key in STOCK_ARM},
+    "paired": {
+        "MTPLX_FUSED_GATE_UP": "1",
+        "MTPLX_PREFILL_MOE_FUSED_OUT_H32": "0",
+        "MTPLX_QWEN4_MOE_COALESCED": "0",
+    },
+    "paired_h32": {
+        "MTPLX_FUSED_GATE_UP": "1",
+        "MTPLX_PREFILL_MOE_FUSED_OUT_H32": "1",
+        "MTPLX_QWEN4_MOE_COALESCED": "0",
+    },
+}
+ARM_ORDER = ("stock", "paired", "paired_h32")
 
 
 def refuse(message: str) -> None:
@@ -95,6 +123,19 @@ def read_env_file(path: Path) -> dict[str, str]:
         if line.strip() and not line.startswith("#"):
             key, value = line.split("=", 1)
             env[key.strip()] = value.strip()
+    return env
+
+
+def arm_environment(base: dict[str, str], stock: dict[str, str], arm: str) -> dict[str, str]:
+    """`stock.env` with one arm's lane values written over it.
+
+    The arm's values win, so an arm naming a lane `1` reaches both sides as `1`
+    whatever `stock.env` says about it.
+    """
+    env = {key: value for key, value in base.items() if key != "MLX_ENABLE_TF32"}
+    env.update(stock)
+    env.update(ARMS[arm])
+    env["PYTHONPATH"] = str(REPO)
     return env
 
 
@@ -198,6 +239,12 @@ def main(argv: list[str] | None = None) -> int:
         default=[],
         help='a case name to run (repeatable); default: the "model": true cases',
     )
+    parser.add_argument(
+        "--arm",
+        action="append",
+        default=[],
+        help=f"a lane configuration to run, repeatable; default: all of {', '.join(ARM_ORDER)}",
+    )
     parser.add_argument("--max-tokens", type=int, default=128, help="greedy tokens per prompt")
     parser.add_argument("--python", type=Path, default=DEFAULT_PYTHON, help="the runtime venv's python")
     parser.add_argument(
@@ -232,6 +279,12 @@ def main(argv: list[str] | None = None) -> int:
         refuse(f"port {args.port} is outside 1024-65535")
     if not port_free(args.port):
         refuse(f"port {args.port} is not free")
+    arms = list(args.arm) or list(ARM_ORDER)
+    for name in arms:
+        if name not in ARMS:
+            refuse(f"--arm {name}: known arms are {', '.join(ARM_ORDER)}")
+    if len(arms) != len(set(arms)):
+        refuse("--arm given twice for one name")
     if not args.cases.is_file():
         refuse(f"{args.cases} does not exist")
     document = json.loads(args.cases.read_text())
@@ -255,9 +308,6 @@ def main(argv: list[str] | None = None) -> int:
     for key in STOCK_ARM:
         if stock.get(key) != "0":
             refuse(f"{STOCK_ENV} does not set {key}=0: the gate needs the stock arm")
-    env = {key: value for key, value in os.environ.items() if key != "MLX_ENABLE_TF32"}
-    env.update(stock)
-    env["PYTHONPATH"] = str(REPO)
 
     python_command = [
         str(args.python),
@@ -313,66 +363,91 @@ def main(argv: list[str] | None = None) -> int:
         ],
         "python": python_command,
         "rust": rust_command,
-        "stock_arm": {key: stock[key] for key in STOCK_ARM},
+        "arms": {name: {key: ARMS[name][key] for key in STOCK_ARM} for name in arms},
     }
     if args.dry_run:
         print(json.dumps(plan, indent=1))
         print("dry run: nothing loaded, no server started", file=sys.stderr)
         return 0
 
-    # One copy at a time: Python first, to completion and stopped; then Rust.
-    answers: dict[str, dict[str, Any]] = {}
-    for side, command, ready, cwd in (
-        ("python", python_command, lambda body: body.get("ok") is True, REPO),
-        ("rust", rust_command, lambda body: body.get("status") == "ok", None),
-    ):
-        log_path = args.out.with_name(f"{args.out.name}.{side}.log")
-        with log_path.open("w") as log:
-            proc = subprocess.Popen(
-                command, cwd=cwd, env=env, stdout=log, stderr=subprocess.STDOUT
-            )
-            try:
-                load_s = wait_ready(args.port, proc, ready, args.serve_timeout, side)
-                print(
-                    f"the {side} server is ready in {load_s:.0f} s (log: {log_path})",
-                    file=sys.stderr,
+    # One copy resident at a time, and one arm at a time: for each arm, Python to
+    # completion and stopped, then Rust. Three arms means six pack loads, which is
+    # the price of settling pairing and the fold in a single window instead of
+    # waiting for two.
+    rows: list[dict[str, Any]] = []
+    for arm in arms:
+        env = arm_environment(dict(os.environ), stock, arm)
+        answers: dict[str, dict[str, Any]] = {}
+        for side, command, ready, cwd in (
+            ("python", python_command, lambda body: body.get("ok") is True, REPO),
+            ("rust", rust_command, lambda body: body.get("status") == "ok", None),
+        ):
+            log_path = args.out.with_name(f"{args.out.name}.{arm}.{side}.log")
+            with log_path.open("w") as log:
+                proc = subprocess.Popen(
+                    command, cwd=cwd, env=env, stdout=log, stderr=subprocess.STDOUT
                 )
-                for prompt in prompts:
-                    answer = chat(args.port, pack.name, prompt["messages"], args.max_tokens)
-                    row = answers.setdefault(
-                        prompt["name"],
-                        {"name": prompt["name"], "messages": prompt["messages"]},
+                try:
+                    load_s = wait_ready(args.port, proc, ready, args.serve_timeout, f"{arm}/{side}")
+                    print(
+                        f"[{arm}] the {side} server is ready in {load_s:.0f} s (log: {log_path})",
+                        file=sys.stderr,
                     )
-                    row[side] = answer
-                    print(f"{prompt['name']}: the {side} side answered", file=sys.stderr)
-            finally:
-                stop(proc)
-        wait_port_free(args.port)
+                    for prompt in prompts:
+                        answer = chat(args.port, pack.name, prompt["messages"], args.max_tokens)
+                        row = answers.setdefault(
+                            prompt["name"],
+                            {"name": prompt["name"], "messages": prompt["messages"]},
+                        )
+                        row[side] = answer
+                        print(
+                            f"[{arm}] {prompt['name']}: the {side} side answered",
+                            file=sys.stderr,
+                        )
+                finally:
+                    stop(proc)
+            wait_port_free(args.port)
 
-    rows = []
-    for prompt in prompts:
-        row = answers[prompt["name"]]
-        row["identical"] = (
-            row["python"]["text"] == row["rust"]["text"]
-            and row["python"]["finish_reason"] == row["rust"]["finish_reason"]
-        )
-        rows.append(row)
+        for prompt in prompts:
+            row = answers[prompt["name"]]
+            row["arm"] = arm
+            row["lanes"] = {key: ARMS[arm][key] for key in STOCK_ARM}
+            row["identical"] = (
+                row["python"]["text"] == row["rust"]["text"]
+                and row["python"]["finish_reason"] == row["rust"]["finish_reason"]
+            )
+            rows.append(row)
+
+    per_arm = {
+        name: {
+            "prompts": sum(1 for row in rows if row["arm"] == name),
+            "identical": sum(1 for row in rows if row["arm"] == name and row["identical"]),
+        }
+        for name in arms
+    }
     record = {
         "pack": str(pack),
         "pack_name": pack.name,
         "port": args.port,
         "max_tokens": args.max_tokens,
-        "stock_arm_environment": {key: stock[key] for key in STOCK_ARM},
+        "arms_run": arms,
+        "arm_environments": {name: {key: ARMS[name][key] for key in STOCK_ARM} for name in arms},
         "results": rows,
         "summary": {
             "prompts": len(rows),
             "identical": sum(1 for row in rows if row["identical"]),
+            "per_arm": per_arm,
         },
     }
     args.out.write_text(json.dumps(record, indent=1) + "\n")
+    for name in arms:
+        print(
+            f"[{name}] {per_arm[name]['identical']} of {per_arm[name]['prompts']} prompts "
+            "gave the same output on both sides"
+        )
     print(
-        f"{record['summary']['identical']} of {len(rows)} prompts gave the same output "
-        f"on both sides; recorded in {args.out}"
+        f"overall {record['summary']['identical']} of {len(rows)} arm-prompt pairs agree; "
+        f"recorded in {args.out}"
     )
     return 0
 
