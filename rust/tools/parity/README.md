@@ -566,7 +566,21 @@ plan's three), then past `mtplx-rs serve`, one model copy at a time, both
 sides' exact outputs recorded in one JSON file. It refuses to run unless
 `MTPLX_LUT4_PACK` names the pack and `--port` gives an explicit free port,
 never touches 8000 or 8003, and takes no lock — the window's lock is the
-coordinator's, taken as above. The prompts are the three `"model": true`
+coordinator's, taken as above.
+
+Two things it pins, because both sides' defaults disagree. **The lane arm**:
+`--arm stock|paired|paired_h32` writes the three LUT4 lane values *after*
+`stock.env`, and every arm names every lane, because Python's fused gates are on
+unless explicitly falsy while the port's are off unless explicitly truthy.
+**The generation arm**: `--generation-mode` (default `ar`) is passed to both
+servers, because Python's server defaults to `mtp` and `mtplx-rs serve` defaults
+to one token at a time — an unpinned gate compares speculative against AR and
+scores the difference as a numerics failure, which is what the first run of this
+gate did. Each side's `/health` `generation_mode` is read back and the run refuses
+if it is not what was pinned, so the record proves the arm rather than asserting it.
+
+Passing `--block-width` alongside `--mtp-depth` is a clap conflict even at 0, so the
+gate names only `--mtp-depth`. The prompts are the three `"model": true`
 cases of `cases.json`; `--case NAME` runs any case, `--dry-run` checks every
 refusal and prints the plan. Build `mtplx-rs` first, then, in the window:
 
