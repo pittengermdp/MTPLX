@@ -199,6 +199,16 @@ impl Lut4Switch {
     /// length; when an index names no expert or a map entry no row; or when
     /// MLX rejects an operation.
     pub fn reference(&self, x: &Array, indices: &Array, row_map: Option<&Array>) -> Result<Array> {
+        self.reference_as(x, indices, row_map, false)
+    }
+
+    fn reference_as(
+        &self,
+        x: &Array,
+        indices: &Array,
+        row_map: Option<&Array>,
+        pre_rotated: bool,
+    ) -> Result<Array> {
         let bad = |what: String| Err(Error::Format(format!("lut4_lm reference: {what}")));
         let inputs = self.input_dims();
         if x.ndim() != 2 || x.shape()[1] != inputs {
@@ -228,7 +238,12 @@ impl Lut4Switch {
         if let Some(r) = rmap.iter().find(|&&r| r < 0 || r >= rows) {
             return bad(format!("row {r} of {rows}"));
         }
-        let x_rot = if self.hadamard_block == 32 {
+        // `pre_rotated` arrives from a paired gate+up launch that already folded
+        // this projection's block-32 rotation into its epilogue, so rotating
+        // again would apply the transform twice. The rows are in the activation
+        // dtype, which is what the kernel wrote, and the reference works in
+        // float32 either way.
+        let x_rot = if self.hadamard_block == 32 && !pre_rotated {
             fwht32(x, self.signs.as_ref())?
         } else {
             x.as_dtype(Dtype::Float32)?
@@ -309,6 +324,46 @@ impl Lut4Switch {
     /// when the shapes do not fit the projection; or when MLX rejects an
     /// operation or a launch.
     pub fn forward(&self, x: &Array, indices: &Array, sorted: bool) -> Result<Array> {
+        self.forward_as(x, indices, sorted, false).map(|(y, _)| y)
+    }
+
+    /// `forward`, plus whether the result carries this module's folded
+    /// `OUT_H32` rotation, which is true only when the tile kernel actually ran.
+    ///
+    /// The flag exists because the fold is a property of the launch, not of the
+    /// module: when the shapes or the device push a call onto the float32
+    /// reference there is no epilogue to fold into, and the next projection must
+    /// still rotate its own input. Reporting it keeps that decision with the call
+    /// that made it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Lut4Switch::forward`].
+    pub fn forward_folded(&self, x: &Array, indices: &Array, sorted: bool) -> Result<(Array, bool)> {
+        self.forward_as(x, indices, sorted, false)
+    }
+
+    /// `forward` for rows whose block-32 rotation a paired gate+up launch already
+    /// applied in its epilogue, so this projection must not apply its own.
+    ///
+    /// Only valid immediately after such a launch: pair it with
+    /// [`Lut4Switch::rotates_down_input`], which is what tells the caller the
+    /// fold happened.
+    ///
+    /// # Errors
+    ///
+    /// As [`Lut4Switch::forward`].
+    pub fn forward_pre_rotated(&self, x: &Array, indices: &Array, sorted: bool) -> Result<Array> {
+        self.forward_as(x, indices, sorted, true).map(|(y, _)| y)
+    }
+
+    fn forward_as(
+        &self,
+        x: &Array,
+        indices: &Array,
+        sorted: bool,
+        pre_rotated: bool,
+    ) -> Result<(Array, bool)> {
         if !self.holds_its_shapes() {
             return Err(Error::Format(
                 "lut4_lm: the projection's fields no longer agree".into(),
@@ -319,7 +374,8 @@ impl Lut4Switch {
             && inputs % kernels::BK == 0
             && matches!(x.dtype(), Dtype::Bfloat16 | Dtype::Float16);
         if indices.size() == 0 || !aligned || !on_gpu()? {
-            return self.forward_reference(x, indices, sorted);
+            let y = self.forward_reference(x, indices, sorted, pre_rotated)?;
+            return Ok((y, false));
         }
         if !crate::tensor_units() {
             return Err(Error::Format(
@@ -336,8 +392,12 @@ impl Lut4Switch {
                 )));
             }
             let rows = indices.shape()[0];
-            let y = self.project(&x.reshape(&[rows, 1, inputs])?, &as_u32(indices)?, None)?;
-            return Ok(y.reshape(&with_last(x.shape(), self.output_dims()))?);
+            let y =
+                self.project(&x.reshape(&[rows, 1, inputs])?, &as_u32(indices)?, None, pre_rotated)?;
+            return Ok((
+                y.reshape(&with_last(x.shape(), self.output_dims()))?,
+                self.out_h32,
+            ));
         }
         let flat = indices.flatten(None, None)?;
         let order = argsort_axis(&flat, 0)?;
@@ -365,10 +425,10 @@ impl Lut4Switch {
                 order.floor_divide(&per_token)?.as_dtype(Dtype::Uint32)?,
             )
         };
-        let y = self.project(&tokens, &sorted_idx, Some(&row_map))?;
+        let y = self.project(&tokens, &sorted_idx, Some(&row_map), pre_rotated)?;
         let mut shape = indices.shape().to_vec();
         shape.extend([1, self.output_dims()]);
-        Ok(take_axis(&y, &inv_order, 0)?.reshape(&shape)?)
+        Ok((take_axis(&y, &inv_order, 0)?.reshape(&shape)?, self.out_h32))
     }
 
     /// Whether the fields, which are public, still agree as
@@ -405,15 +465,25 @@ impl Lut4Switch {
     /// Python's `down` for a `lut4_lm` projection: `rows` (`[n, 1, in]`)
     /// rotated by the FWHT32 kernel when the block is 32, then the tile
     /// kernel over the sorted pairs.
-    fn project(&self, rows: &Array, indices: &Array, row_map: Option<&Array>) -> Result<Array> {
-        let rotated = match (self.hadamard_block, &self.signs) {
-            (32, signs) => kernels::fwht32(rows, signs.as_ref())?,
-            (0, None) => rows.clone(),
-            (block, signs) => {
-                return Err(Error::Format(format!(
-                    "lut4_lm hadamard_block {block} with signs: {}",
-                    signs.is_some()
-                )));
+    fn project(
+        &self,
+        rows: &Array,
+        indices: &Array,
+        row_map: Option<&Array>,
+        pre_rotated: bool,
+    ) -> Result<Array> {
+        let rotated = if pre_rotated {
+            rows.clone()
+        } else {
+            match (self.hadamard_block, &self.signs) {
+                (32, signs) => kernels::fwht32(rows, signs.as_ref())?,
+                (0, None) => rows.clone(),
+                (block, signs) => {
+                    return Err(Error::Format(format!(
+                        "lut4_lm hadamard_block {block} with signs: {}",
+                        signs.is_some()
+                    )));
+                }
             }
         };
         let plan = kernels::plan(indices.shape()[0], self.experts(), false, 4, None);
@@ -423,12 +493,18 @@ impl Lut4Switch {
     /// `Lut4SwitchLinear.__call__` off its kernel path: the float32
     /// reference over the pairs, with token rows mapped by repetition
     /// (`mx.repeat(arange(rows), k)`) when there are fewer rows than pairs.
-    fn forward_reference(&self, x: &Array, indices: &Array, sorted: bool) -> Result<Array> {
+    fn forward_reference(
+        &self,
+        x: &Array,
+        indices: &Array,
+        sorted: bool,
+        pre_rotated: bool,
+    ) -> Result<Array> {
         let inputs = self.input_dims();
         let x_flat = x.reshape(&[-1, inputs])?;
         let flat = indices.flatten(None, None)?;
         if sorted {
-            let y = self.reference(&x_flat, &flat, None)?;
+            let y = self.reference_as(&x_flat, &flat, None, pre_rotated)?;
             return Ok(y.reshape(&with_last(x.shape(), self.output_dims()))?);
         }
         let rows = x_flat.shape()[0];
@@ -447,7 +523,7 @@ impl Lut4Switch {
                 .collect();
             Some(Array::from_slice(&map, &[rows * k]))
         };
-        let y = self.reference(&x_flat, &flat, row_map.as_ref())?;
+        let y = self.reference_as(&x_flat, &flat, row_map.as_ref(), pre_rotated)?;
         let mut shape = indices.shape().to_vec();
         shape.extend([1, self.output_dims()]);
         Ok(y.reshape(&shape)?)

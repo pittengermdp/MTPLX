@@ -241,6 +241,20 @@ impl Weights {
         } else {
             None
         };
+        // The fused epilogue takes its signs from `down_proj`'s own input signs
+        // (`_down_proj_h32_spec` hands back `dp.hadamard_in_signs`), so a pack
+        // that ships a separate output-sign tensor means a rotation this port
+        // would silently drop. No pack seen here carries one; refusing beats
+        // reading the model with an ignored weight.
+        for part in ["hadamard_out_signs", "out_signs", "hadamard_out_in_signs"] {
+            let name = format!("{module}.{part}");
+            if self.contains(&name) {
+                return Err(Error::Config(format!(
+                    "{module}: ships {part}, which the ported fused lanes do not consume \
+                     (rust_port_gap:out_signs)"
+                )));
+            }
+        }
         let block = hadamard_block.unwrap_or(if signs.is_some() { 32 } else { 0 });
         Ok(ExpertSwitch::Lut4(Lut4Switch::new(
             module, weight, scales, signs, group_size, block,

@@ -321,6 +321,20 @@ pub struct Lut4Switch {
     /// projection. A paired module writes half its own row count and the tile
     /// kernel takes `PAIR`, `UOFF` and the wider grid from this.
     pub paired: bool,
+    /// Whether this paired module's `SwiGLU` epilogue also applies
+    /// `down_proj`'s block-32 input rotation (`OUT_H32`), so `down_proj` must not
+    /// apply it a second time. Only a paired module can carry it, because the shader's
+    /// branch is `PAIR && OUT_H32`.
+    ///
+    /// Fusing changes the dispatch count, not the arithmetic: Python documents
+    /// the epilogue as "bit-identical to a standalone FWHT-32 pass"
+    /// (`prefill_moe_tiles.gate_up`).
+    pub out_h32: bool,
+    /// The epilogue's signs. These are `down_proj`'s own `hadamard_in_signs`,
+    /// which `_down_proj_h32_spec` hands back as `out_signs` — the rotation that
+    /// opens `down_proj` is the one its input already carries. `None` binds
+    /// Python's `_no_signs()` and rotates unsigned.
+    pub out_signs: Option<Array>,
 }
 
 impl Lut4Switch {
@@ -411,6 +425,8 @@ impl Lut4Switch {
             group_size: shape_group,
             hadamard_block,
             paired: false,
+            out_h32: false,
+            out_signs: None,
         })
     }
 
@@ -539,6 +555,67 @@ impl Lut4Switch {
         } else {
             0
         }
+    }
+
+    /// Take `down_proj`'s block-32 input rotation into this paired module's
+    /// epilogue, as `switch_gate_up` does through `_down_proj_h32_spec`.
+    ///
+    /// `None` means the spec declines and the two launches each do their own
+    /// work — always correct, one dispatch slower. Python declines rather than
+    /// failing for each condition below, so this does too: a pack whose
+    /// `down_proj` is not a compatible `lut4_lm` module simply keeps the
+    /// standalone FWHT-32 pass, and the standalone pass is what the epilogue is
+    /// bit-identical to.
+    ///
+    /// `x_dtype` is not checked here: the tile kernel only runs for bf16 or f16
+    /// activations, and a call that falls back to the float32 reference reports
+    /// that it folded nothing, so the dtype condition is enforced by the launch.
+    #[must_use]
+    pub fn with_down_rotation(&self, down: &Self) -> Option<Self> {
+        use crate::lut4::kernels::{BN, BK};
+        // The shader's branch is `PAIR && OUT_H32`, so an unpaired module cannot
+        // carry the fold at all.
+        if !self.paired {
+            return None;
+        }
+        let out_cols = self.output_cols();
+        let eligible =
+            // `_down_proj_h32_spec`: only a lut4_lm down module rotating its
+            // input in blocks of 32 with sign_mode "pre". This port's
+            // `Lut4Switch` has no biases field at all, because
+            // `Lut4SwitchLinear` rejects biases for `lut4_lm`, so Python's two
+            // bias checks and its bits == 4 check hold by construction.
+            down.hadamard_block == 32
+            && Self::GROUP_SIZES.contains(&down.group_size)
+            && out_cols % down.group_size == 0
+            && down.experts() == self.experts()
+            // The epilogue's output IS down_proj's input.
+            && down.input_dims() == out_cols
+            && down.output_dims() % BN == 0
+            // `_validate_out_h32`.
+            && out_cols % BK == 0
+            && out_cols % 32 == 0
+            && down.holds_its_shapes();
+        if !eligible {
+            return None;
+        }
+        // Python declines when the signs are present but do not fit.
+        if let Some(signs) = &down.signs
+            && (signs.shape() != [out_cols] || signs.dtype() != Dtype::Int8)
+        {
+            return None;
+        }
+        let mut folded = self.clone();
+        folded.out_h32 = true;
+        folded.out_signs.clone_from(&down.signs);
+        Some(folded)
+    }
+
+    /// Whether `down` must skip its own input rotation because this module's
+    /// epilogue already applied it.
+    #[must_use]
+    pub fn rotates_down_input(&self) -> bool {
+        self.out_h32
     }
 
     /// Input width.
