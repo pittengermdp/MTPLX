@@ -26,7 +26,7 @@ use mtplx_qwen4::{Cache, DraftRing, MtpCache, VisionPrompt};
 use crate::bank::{Commit, Restore, Saved, checkpoint_budget, retain};
 use crate::mtp::{RoundState, accept, host_ids, id_array, row_stable_kernels, row_stable_verify};
 use crate::policy::{Overlay, Steer, TokenPolicy};
-use crate::sampling::greedy_overlaid;
+use crate::sampling::{accept_chain, greedy_overlaid};
 use crate::score::Scorer;
 use crate::{
     Engine, Error, FinishReason, FirstLogprobs, Generation, Result, Sampler, SpecStats, TopLogits,
@@ -82,14 +82,32 @@ impl DecodeBatching {
     }
 }
 
+impl LaneMode {
+    /// Greedy block-drafter rounds verifying `width` rows.
+    #[must_use]
+    pub fn block_greedy(width: usize) -> Self {
+        Self::Block {
+            width,
+            sampler: None,
+            draft_temperature: 1.0,
+        }
+    }
+}
+
 /// How a lane chooses its tokens.
 pub enum LaneMode {
     /// One token a forward, chosen by the sampler.
     OneToken(Sampler),
     /// Greedy, with MTP drafts of up to this many tokens a round.
     Mtp(usize),
-    /// Greedy, with block-drafter rounds that verify this many rows.
-    Block(usize),
+    /// Block-drafter rounds that verify this many rows. Greedy when `sampler`
+    /// is none; otherwise each round drafts by sampling the proposal's
+    /// transition rows and chain-rejects them against the target.
+    Block {
+        width: usize,
+        sampler: Option<Sampler>,
+        draft_temperature: f64,
+    },
     /// Score the prompt, reporting this many alternatives at each position;
     /// generates nothing. It starts cold, never restores or banks, and never
     /// batches.
@@ -164,6 +182,10 @@ enum Path {
         ring: DraftRing,
         taps: Vec<Array>,
         anchor: i64,
+        /// The sampled round's request sampler; none drafts greedily.
+        sampler: Option<Sampler>,
+        /// The draft sampler's temperature, which shapes each `q` row.
+        draft_temperature: f64,
     },
     Score {
         cache: Cache,
@@ -564,7 +586,11 @@ impl Engine {
                     seed_hidden: hidden,
                 }
             }
-            LaneMode::Block(width) => {
+            LaneMode::Block {
+                width,
+                sampler,
+                draft_temperature,
+            } => {
                 let block_size = self
                     .model
                     .block_size()
@@ -590,6 +616,8 @@ impl Engine {
                     ring,
                     taps: Vec::new(),
                     anchor: 0,
+                    sampler,
+                    draft_temperature,
                 }
             }
             LaneMode::Score(top_k) => {
@@ -891,6 +919,8 @@ impl Engine {
             ring,
             taps,
             anchor,
+            sampler,
+            draft_temperature,
         } = &mut lane.path
         else {
             return Err(Error::Request("not a block lane".into()));
@@ -898,7 +928,17 @@ impl Engine {
         if first {
             let (mut token, first_logits) =
                 self.block_prefill_finish(last, cache, ring, std::mem::take(taps))?;
-            if let Some(overlay) = &overlay {
+            if let Some(sampler) = sampler.as_mut() {
+                // The round's anchor comes from the request's own distribution,
+                // not from the argmax, or the chain would be seeded with a token
+                // the sampled lane would not have drawn.
+                token = match &overlay {
+                    None => sampler.sample(&first_logits)?,
+                    Some(overlay) => sampler
+                        .distribution_of_row(&first_logits, Some(overlay))?
+                        .draw(sampler.uniform()),
+                };
+            } else if let Some(overlay) = &overlay {
                 token = greedy_overlaid(&first_logits, overlay)?;
             }
             *anchor = token;
@@ -917,20 +957,44 @@ impl Engine {
             .min(room)
             .min(free.saturating_sub(1));
         let drafting = Instant::now();
-        let mut drafts = if k > 0 {
-            self.model.block_propose(ring, *anchor)?
+        let (mut drafts, mut q_rows) = if k == 0 {
+            (Vec::new(), Vec::new())
+        } else if let Some(sampler) = sampler.as_mut() {
+            self.model
+                .block_propose_sampled(ring, *anchor, *draft_temperature, &mut || {
+                    sampler.uniform()
+                })?
         } else {
-            Vec::new()
+            (self.model.block_propose(ring, *anchor)?, Vec::new())
         };
         drafts.truncate(k);
+        q_rows.truncate(k);
         let verifying = Instant::now();
-        let (mut targets, accepted, logits) =
-            self.block_verify(*anchor, &drafts, &lane.stop_ids, cache, ring)?;
-        if let Some(overlay) = &overlay {
-            // No draft: the width-1 verify ran row 0 alone, the overlaid
-            // position, and still observed the anchor's taps.
-            targets[0] = greedy_overlaid(&logits, overlay)?;
-        }
+        let (accepted, next, logits) = match sampler.as_mut() {
+            None => {
+                let (mut targets, accepted, logits) =
+                    self.block_verify(*anchor, &drafts, &lane.stop_ids, cache, ring)?;
+                if let Some(overlay) = &overlay {
+                    // No draft: the width-1 verify ran row 0 alone, the overlaid
+                    // position, and still observed the anchor's taps.
+                    targets[0] = greedy_overlaid(&logits, overlay)?;
+                }
+                (accepted, targets[accepted], logits)
+            }
+            Some(sampler) => {
+                let (logits, taps, rows, position) = self.block_forward(*anchor, &drafts, cache)?;
+                let p_rows = match &overlay {
+                    // A steered position runs alone, so its one row is the
+                    // overlaid one; the device cut cannot subtract a sparse
+                    // overlay from a row it never reads whole.
+                    Some(overlay) => vec![sampler.distribution_of_row(&logits, Some(overlay))?],
+                    None => sampler.row_distributions(&logits, drafts.len() + 1)?,
+                };
+                let outcome = accept_chain(&drafts, &q_rows, &p_rows, &mut || sampler.uniform());
+                self.block_commit(outcome.accepted, rows, &taps, position, cache, ring)?;
+                (outcome.accepted, outcome.next_token, logits)
+            }
+        };
         stats.draft_seconds += verifying.duration_since(drafting).as_secs_f64();
         stats.verify_seconds += verifying.elapsed().as_secs_f64();
         if k > 0 {
@@ -944,7 +1008,6 @@ impl Engine {
                     .collect(),
             );
         }
-        let next = targets[accepted];
         *anchor = next;
         finish_round(lane, &drafts[..accepted], next, on_token);
         Ok(())
@@ -1890,7 +1953,10 @@ mod tests {
             plain
         );
         assert_eq!(
-            run(&engine, lane(&engine, &prompt, LaneMode::Block(8), None)),
+            run(
+                &engine,
+                lane(&engine, &prompt, LaneMode::block_greedy(8), None),
+            ),
             plain
         );
 
@@ -1912,7 +1978,7 @@ mod tests {
         assert_ne!(expected[20], first[20], "the ban changed position 20");
         asked_once(&reference);
 
-        for mode in [LaneMode::Mtp(3), LaneMode::Block(8)] {
+        for mode in [LaneMode::Mtp(3), LaneMode::block_greedy(8)] {
             let policy = scripted(overlays.clone());
             assert_eq!(
                 run(&engine, lane(&engine, &prompt, mode, Some(&policy))),

@@ -30,7 +30,7 @@ pub mod rot8;
 pub mod vision;
 pub mod weights;
 
-pub use block::{BlockSpec, DraftRing};
+pub use block::{BlockSpec, DraftRing, DraftRow};
 pub use causal::CausalSdpa;
 pub use glue::{Fusion, Glue};
 pub use gqa_verify::GqaVerifySdpa;

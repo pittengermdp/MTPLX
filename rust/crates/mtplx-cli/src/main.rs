@@ -98,6 +98,19 @@ enum Command {
         /// Python server's width on M5-class Macs, 4 on others; 0 leaves it off.
         #[arg(long, default_value_t = 0, conflicts_with = "mtp_depth")]
         block_width: usize,
+        /// Also draft for sampled requests instead of decoding them one token
+        /// at a time, chain-rejecting each draft against the target's processed
+        /// row. The output is then the target's distribution rather than the
+        /// one-token lane's own draw, so it is gated by a KL run and not by the
+        /// token table. Needs a drafter: `--block-width` or `--mtp-depth`.
+        #[arg(long, default_value_t = false)]
+        sampled_speculation: bool,
+        /// The draft sampler's temperature. A pairwise block drafter's proposal
+        /// rows are softmaxed at this and nothing else, so it is the one knob
+        /// the draft distribution has; Python reads `--draft-temperature` and
+        /// production serves 1.0.
+        #[arg(long, default_value_t = 1.0, value_parser = positive)]
+        draft_temperature: f64,
         /// Startup warm-up generation length, run before the server reports
         /// ready. Use 0 to disable.
         #[arg(long, default_value_t = warmup_tokens_default())]
@@ -288,6 +301,8 @@ fn main() -> Result<ExitCode> {
             model_id,
             mtp_depth,
             block_width,
+            sampled_speculation,
+            draft_temperature,
             warmup_tokens,
             decode_per_prefill,
             no_session_bank,
@@ -318,6 +333,8 @@ fn main() -> Result<ExitCode> {
             config: mtplx_engine::EngineConfig {
                 mtp_depth,
                 block_width,
+                sampled_speculation,
+                draft_temperature,
                 warmup_tokens,
                 batching: mtplx_engine::DecodeBatching::from_env(),
                 scheduler: mtplx_engine::scheduler::SchedulerConfig {
@@ -381,6 +398,15 @@ fn non_negative(text: &str) -> std::result::Result<f64, String> {
     match text.trim().parse::<f64>() {
         Ok(value) if value.is_finite() && value >= 0.0 => Ok(value),
         _ => Err(format!("{text:?} is not a number of at least 0")),
+    }
+}
+
+/// A number strictly above zero, for knobs where a 0 would mean an infinite
+/// softmax rather than a distribution.
+fn positive(text: &str) -> std::result::Result<f64, String> {
+    match text.trim().parse::<f64>() {
+        Ok(value) if value.is_finite() && value > 0.0 => Ok(value),
+        _ => Err(format!("{text:?} is not a number above 0")),
     }
 }
 
