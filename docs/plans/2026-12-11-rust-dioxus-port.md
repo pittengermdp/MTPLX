@@ -6497,3 +6497,83 @@ Two dead ends worth recording so they are not retried: bisecting production's 7 
 against a stock.env-sourced baseline is vacuous (the baseline already dominates), and the
 first version of that bisect reported exactly the baseline value for all seven probes,
 which is the tell that the wrong axis was being measured.
+
+### Five lanes carry the whole gap, and row 20 was already landed (MP-M5, 2026-12-19)
+
+The bisect the previous section left open, done. `rust/tools/parity/kl_bisect.py` probes
+every name `stock.env` pins, one process per configuration, and decides "does this lane
+change anything" by **exact equality of a digest over the model's numbers** -- token ids,
+each step's top-5 ids/logits/logsumexp, every forward row. No threshold is chosen and no
+tolerance is involved, which is the only way an attribution over 49 variables stays honest.
+
+**One process per configuration is the measurement, not a precaution.** `MTPLX_FUSED_GATE_UP`
+is consulted inside `_fuse_gate_up_sanitize` (`mtplx/models/qwen4_exp.py:5494`), which swaps
+the modules themselves while the weights load. A flip after `mtplx.runtime.load` returns is
+ignored, so a single-process sweep would report exactly those lanes inert.
+
+**Why a slice.** `slice_pack.py --layers 4` gives a 3.2 GiB pack carrying every layer kind --
+GDN, the PLE layer, full attention, MoE -- that loads beside production in seconds. No window,
+no eviction, and a configuration costs 4 s instead of 90 s. **What that buys and what it costs:**
+the same 44-lane difference measures 2.09e-07 on 4 layers against 3.438e-02 on the 48-layer pack,
+so a shallow pack *detects* a lane and cannot *rank* one. That was established before any
+conclusion was drawn from it, by re-running the known 2x2 on the slice and watching the bare cell
+fail to reproduce.
+
+**Two arms, because one prompt length hides lanes.** The first census ran the four h2h prompts
+(~10 tokens) and found three movers. Re-run on prompts of 8,101 and 2,721 tokens -- past the
+2,048 prefill-chunk width and past the QSA sparse threshold -- it found two more. `MTPLX_GDN_WIDE_RECURRENCE`
+and `MTPLX_GDN_CHUNKED_WY_NAX` are bit-identical to bare on a short prompt and move the numbers
+on a long one. A short-prompt-only census under-reports.
+
+| configuration | short-arm digest | vs |
+|---|---|---|
+| bare Python | `f6b72d1485e9a2a9` | |
+| all 49 pins | `1f95a1c14b4f585c` | |
+| **only the 5 movers off** | `1f95a1c14b4f585c` | **identical to all 49** |
+| **only the other 44 off** | `f6b72d1485e9a2a9` | **identical to bare** |
+
+On the short arm the attribution is therefore complete and closed: five variables account for
+100% of the difference and forty-four account for exactly nothing, in both directions, by digest
+equality. `compare_kl` independently gives those five 4-of-4 identical streams and mean KL
+**exactly 0.000e+00** over 96 steps against the stock arm, and **4.9e-17** against the port.
+
+The union of movers, with where each one lives:
+
+| variable | what it is | short | long |
+|---|---|---|---|
+| `MTPLX_QWEN4_MOE_COALESCED` | `moe_grouped_verify`: reads each unique active expert once across M in [2,16] rows, 1.32-1.38x on the MoE | moves | moves |
+| `MTPLX_FUSED_GATE_UP` | sanitize-time gate+up fusion | moves | moves |
+| `MTPLX_GDN_CHUNKED_WY_NAX` | chunked-WY GDN recurrence on NAX | inert | **moves** |
+| `MTPLX_GDN_WIDE_RECURRENCE` | wide GDN recurrence kernel | inert | **moves** |
+| `MTPLX_FUSED_QSA_QKV` | sanitize-time QSA q/k/v fusion | moves | inert |
+
+**Two limits that the design cannot cross, stated rather than smoothed.** On the long arm the
+5-lane union is *not* digest-identical to all 49, while the other 44 are still inert as a group:
+some pin among the 44 changes numbers only in combination with a mover. It is unattributed, and
+the window's `rest` probe is the instrument that tests whether it survives to 48 layers. And no
+slice can reach the verify path at all: the block drafter's taps sit at layers 19-35, so
+`check_target` refuses with "tap layers [19, 23, 27, 31, 35] exceed target layer count 4". Every
+`*_VERIFY_*` pin is therefore still unexercised, which matters because production serves
+block-drafted traffic.
+
+**A correction, against a note I wrote earlier today.** The previous section lists "the row-stable
+verify in one launch per op (row 20, worth 3.5-4.5 ms a token on the drafted path)" among what has
+*not* been ported. That is wrong. Row 20's three parts landed on `cc06420d`, which `git
+merge-base --is-ancestor` confirms is an ancestor of `origin/main`: quantized projections
+(`mtplx-mlx/src/row_stable.rs`, 931 lines), dense projections (`dense_rows.rs`) and grouped verify
+attention (`mtplx-qwen4/src/attention.rs`), each behind a `switch_on` helper that **defaults true**
+(`mtplx-engine/src/lib.rs:505`). The guard is installed at `mtplx-engine/src/block.rs:154`, inside
+`block_forward`, which since PR #19 is the function *both* the greedy and the sampled chain round
+call -- so the drafted path has it. `compare_dumps`-class measurement of the round is the next step
+instead of a port: `verify_class_timing` already refuses to report a timing unless the kernels
+actually ran (it asserts `kernel_calls` rose and `row_fallbacks` and `proofs_failed` did not), so it
+answers whether row-stable engages on the Speed pack's shapes rather than assuming it from config.
+
+**And a trap this tool caught in itself.** The first digest covered every recorded field, and
+`MTPLX_SUSTAINED_PREFILL` -- which makes the prefill forwards skip logits nothing reads -- flipped
+`prefill_logit_forwards` from 1 to 0. Numerically the run was unchanged: mean KL exactly 0.0 over 96
+steps, 4-of-4 identical. A single digest would have reported a bookkeeping counter as a numerics
+change, which is the precise error this whole exercise exists to avoid. `fingerprints()` therefore
+returns two digests and only the numbers one decides `moved`; a `mean_kl` of `None` now means "no
+comparable step" rather than "no divergence", because reporting an empty comparison as a zero is how
+a gate passes on degenerate data.
