@@ -155,6 +155,15 @@ print(round(free * page / 2**30, 1))')"
     # once starved a window for its whole ceiling on 2026-12-15, so say so.
     pid="$(pgrep -f "mtplx.*serve" | head -1 || true)"
     if [[ -z "$pid" ]]; then
+        # Fail closed by default: an absent pid once starved a window for its whole
+        # ceiling. But an operator who deliberately evicted production to make room
+        # says so, and then "is production idle" is true by definition — there is no
+        # process to be busy. Without this, evicting to satisfy the memory floor
+        # deadlocks the window on the serve term it was meant to relieve.
+        if [[ "${MTPLX_WINDOW_SERVE_EVICTED:-0}" == "1" ]]; then
+            say "proceeding: production serve evicted by the operator (MTPLX_WINDOW_SERVE_EVICTED=1)"
+            break
+        fi
         say "waiting: no production serve pid found (refusing to assume idle)"
         sleep "$POLL"; continue
     fi
