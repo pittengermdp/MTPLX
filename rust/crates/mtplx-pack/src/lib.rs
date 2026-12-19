@@ -7,12 +7,14 @@
 
 mod effort;
 mod encoder;
+mod markers;
 mod pyjson;
 mod reasoning;
 mod template;
 
 pub use effort::{DEFAULT_EFFORT, Effort, resolve_effort};
 pub use encoder::{ChatEncoder, ChatOptions, EncodedPrompt};
+pub use markers::{ControlMarkers, MarkerHit};
 pub use pyjson::dumps as python_json_dumps;
 pub use reasoning::{ReasoningParts, split_reasoning};
 pub use template::ChatTemplate;
