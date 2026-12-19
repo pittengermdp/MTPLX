@@ -490,6 +490,14 @@ verdict, measured 2026-12-19, is that only one of them matches Python:
 | `MTPLX_FUSED_GATE_UP=1` | **0 of 3** — diverges at tokens 52, 8, 39 |
 | both lanes on | 0 of 3, at those same tokens |
 
+The server-vs-server gate above (`lut4_token_gate.py --arm paired --arm paired_h32`,
+`generation_mode=ar` read back from both servers' `/health`) reached the same verdict
+independently: 0 of 3 in `paired` and 0 of 3 in `paired_h32`. Two harnesses agreeing —
+one that imports Python's generation functions in-process, one that talks to two running
+servers over HTTP — rules out a harness artifact as the explanation for the pairing
+divergence, and their agreement that the fold changes nothing is the stronger form of
+that claim.
+
 The four-way breakdown locates the disagreement but not its cause. Port stock equals
 port paired, so the port's pairing changes no numbers; Python stock does *not* equal
 Python paired, so Python's fused lane genuinely changes them; prompts match in every
