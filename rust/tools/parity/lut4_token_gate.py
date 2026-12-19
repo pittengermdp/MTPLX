@@ -245,6 +245,23 @@ def main(argv: list[str] | None = None) -> int:
         default=[],
         help=f"a lane configuration to run, repeatable; default: all of {', '.join(ARM_ORDER)}",
     )
+    parser.add_argument(
+        "--generation-mode",
+        choices=("ar", "mtp"),
+        default="ar",
+        help=(
+            "the generation arm both servers must run. Python's server defaults to mtp and "
+            "mtplx-rs serve defaults to one token at a time, so an unpinned gate compares "
+            "speculative against AR and reports the arm difference as a numerics failure. "
+            "block-drafter is not offered: it is a third arm on each side."
+        ),
+    )
+    parser.add_argument(
+        "--mtp-depth",
+        type=int,
+        default=0,
+        help="with --generation-mode mtp, the draft depth both sides must use",
+    )
     parser.add_argument("--max-tokens", type=int, default=128, help="greedy tokens per prompt")
     parser.add_argument("--python", type=Path, default=DEFAULT_PYTHON, help="the runtime venv's python")
     parser.add_argument(
@@ -279,6 +296,10 @@ def main(argv: list[str] | None = None) -> int:
         refuse(f"port {args.port} is outside 1024-65535")
     if not port_free(args.port):
         refuse(f"port {args.port} is not free")
+    if args.generation_mode == "mtp" and args.mtp_depth <= 0:
+        refuse("--generation-mode mtp needs --mtp-depth greater than 0")
+    if args.generation_mode == "ar" and args.mtp_depth != 0:
+        refuse("--generation-mode ar means no drafting: drop --mtp-depth")
     arms = list(args.arm) or list(ARM_ORDER)
     for name in arms:
         if name not in ARMS:
@@ -322,7 +343,11 @@ def main(argv: list[str] | None = None) -> int:
         "--no-auth",
         "--ssd-session-cache",
         "off",
+        "--generation-mode",
+        args.generation_mode,
     ]
+    if args.generation_mode == "mtp":
+        python_command += ["--depth", str(args.mtp_depth)]
     rust_bin = args.rust_bin or shutil.which("mtplx-rs")
     # A dry run is the plan's review, which comes before the window's build:
     # missing tools warn there, and refuse a real run.
@@ -352,6 +377,13 @@ def main(argv: list[str] | None = None) -> int:
         # Every request prefills cold and nothing is written to the shared
         # bank: the gate's tokens are the one-token path's.
         "--no-session-bank",
+        # The depth is named explicitly even at 0, so the record shows the arm was
+        # asked for rather than left to chance. `--block-width` is deliberately
+        # absent: clap treats its mere presence as a conflict with `--mtp-depth`,
+        # even at 0, so passing both fails the launch. Its default is 0, and the
+        # health check below is what proves no drafter engaged.
+        "--mtp-depth",
+        str(args.mtp_depth),
     ]
 
     plan = {
@@ -364,6 +396,8 @@ def main(argv: list[str] | None = None) -> int:
         "python": python_command,
         "rust": rust_command,
         "arms": {name: {key: ARMS[name][key] for key in STOCK_ARM} for name in arms},
+        "generation_mode": args.generation_mode,
+        "mtp_depth": args.mtp_depth,
     }
     if args.dry_run:
         print(json.dumps(plan, indent=1))
@@ -375,9 +409,12 @@ def main(argv: list[str] | None = None) -> int:
     # the price of settling pairing and the fold in a single window instead of
     # waiting for two.
     rows: list[dict[str, Any]] = []
+    reported_modes: dict[str, dict[str, str]] = {}
     for arm in arms:
         env = arm_environment(dict(os.environ), stock, arm)
         answers: dict[str, dict[str, Any]] = {}
+        modes: dict[str, str] = {}
+        reported_modes[arm] = modes
         for side, command, ready, cwd in (
             ("python", python_command, lambda body: body.get("ok") is True, REPO),
             ("rust", rust_command, lambda body: body.get("status") == "ok", None),
@@ -389,8 +426,25 @@ def main(argv: list[str] | None = None) -> int:
                 )
                 try:
                     load_s = wait_ready(args.port, proc, ready, args.serve_timeout, f"{arm}/{side}")
+                    # The arm is what the whole record is only worth if both sides
+                    # actually ran it, so ask each server rather than trusting the
+                    # flags: Python reports `generation_mode` on /health, and so
+                    # does mtplx-rs serve. An unpinned gate compared Python's
+                    # speculative default against the port's one-token default and
+                    # scored the difference as a numerics failure.
+                    try:
+                        reported = health(args.port).get("generation_mode")
+                    except (ConnectionError, OSError, ValueError, http.client.HTTPException) as exc:
+                        refuse(f"the {side} server is ready but its health has no generation_mode: {exc}")
+                    if reported != args.generation_mode:
+                        refuse(
+                            f"the {side} server reports generation_mode={reported!r}, not the "
+                            f"pinned {args.generation_mode!r}: the two sides would not be comparable"
+                        )
+                    modes[side] = reported
                     print(
-                        f"[{arm}] the {side} server is ready in {load_s:.0f} s (log: {log_path})",
+                        f"[{arm}] the {side} server is ready in {load_s:.0f} s, "
+                        f"generation_mode={reported} (log: {log_path})",
                         file=sys.stderr,
                     )
                     for prompt in prompts:
@@ -412,6 +466,7 @@ def main(argv: list[str] | None = None) -> int:
             row = answers[prompt["name"]]
             row["arm"] = arm
             row["lanes"] = {key: ARMS[arm][key] for key in STOCK_ARM}
+            row["generation_mode"] = args.generation_mode
             row["identical"] = (
                 row["python"]["text"] == row["rust"]["text"]
                 and row["python"]["finish_reason"] == row["rust"]["finish_reason"]
@@ -432,6 +487,9 @@ def main(argv: list[str] | None = None) -> int:
         "max_tokens": args.max_tokens,
         "arms_run": arms,
         "arm_environments": {name: {key: ARMS[name][key] for key in STOCK_ARM} for name in arms},
+        "generation_mode": args.generation_mode,
+        "mtp_depth": args.mtp_depth,
+        "generation_mode_reported": reported_modes,
         "results": rows,
         "summary": {
             "prompts": len(rows),
