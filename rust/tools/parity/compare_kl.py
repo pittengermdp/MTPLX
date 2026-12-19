@@ -121,10 +121,18 @@ def main() -> int:
         "max_kl": max(all_kls) if all_kls else None,
         "top1_agreement": top1 / steps if steps else None,
     }
+    # The roll-up needs the same None guard the per-case rows have. A speculative run
+    # records per-forward rows without a logsumexp, so every step count is zero and the
+    # summary is None rather than 0.0; formatting it crashed the block-arm cell of
+    # fullpack_attribution_window.sh on 2026-12-19 instead of reporting the arm it cannot
+    # score. "no comparable steps" is a different answer from "zero divergence".
+    mean = "-" if summary["mean_kl"] is None else f"{summary['mean_kl']:.3e}"
+    peak = "-" if summary["max_kl"] is None else f"{summary['max_kl']:.3e}"
+    agree = "-" if summary["top1_agreement"] is None else f"{summary['top1_agreement']:.4f}"
+    note = "" if steps else " (no comparable steps: a trace needs a logsumexp per step)"
     print(
         f"all: {summary['identical']} of {summary['cases']} identical, {steps} steps, "
-        f"mean KL {summary['mean_kl']:.3e}, max {summary['max_kl']:.3e}, "
-        f"top-1 {summary['top1_agreement']:.4f}"
+        f"mean KL {mean}, max {peak}, top-1 {agree}{note}"
     )
     if args.json_out:
         args.json_out.write_text(

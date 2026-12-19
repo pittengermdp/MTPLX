@@ -1,0 +1,131 @@
+#!/bin/bash
+# Measure the port's marginal cost per verify row on a full pack.
+#
+# Why this is the number that matters. On served sampled traffic the port decodes 12.287 ms
+# a token against Python's 6.863, and its acceptance is already close (42.3% and 2.25 tokens a
+# round against 47.2% and 2.51). So the deficit is the round, not the drafter: the port's round
+# costs about 27.7 ms for five rows while its own single-row decode costs about 10.5 ms, which
+# is roughly 4.3 ms for each extra row. Python's equivalent marginal row is under 1 ms. Either
+# that figure is right and the trunk is not sharing its weight reads across rows, or the bench
+# number was inflated by a loaded machine -- and this instrument is what separates them, because
+# it times the round directly at rows 1, 2, 4, 8 and 16 rather than inferring it from a server.
+#
+# `verify_class_timing` is used rather than a new harness because it already refuses to report a
+# number unless the row-stable kernels actually ran (kernel_calls up, row_fallbacks and
+# proofs_failed flat), so a passing run also proves the lane engaged. On 2026-12-19 it did on the
+# Optimized-Speed pack's shapes through a 4-layer slice: +300 kernel calls, +0 fallbacks.
+#
+# cargo runs from `rust/`, not the worktree root: `rust/.cargo/config.toml` carries the
+# prebuilt-MLX settings, and from the root cargo cannot find a manifest at all -- which is what
+# made the same step in fullpack_attribution_window.sh exit 101 in no time at all on 2026-12-19.
+#
+# Takes the MP-M5 model-load lock, evicts production under the standing grant, restores it in an
+# EXIT trap. Waits for the lock rather than contending, and names the term it is waiting on.
+#
+#   bash rust/tools/parity/class_timing_window.sh [rows] [histories] [rounds]
+
+set -uo pipefail
+
+REPO="${REPO:-$HOME/development/MTPLX}"
+WORKTREE="${WORKTREE:-$REPO/.qwen/worktrees/perf}"
+PACK="${PACK:-$HOME/.mtplx/models/Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Speed}"
+LOCK="$HOME/.mtplx/locks/m5-model-load"
+QUEUED="$HOME/.mtplx/locks/m5-window-queued"
+PRIORITY="$HOME/.mtplx/locks/m5-window-priority"
+SERVE_LABEL="com.pittengermdp.mtplx-qwen4-serve"
+SERVE_PLIST="$HOME/Library/LaunchAgents/$SERVE_LABEL.plist"
+ROWS="${1:-1,2,4,8,16}"
+HISTORIES="${2:-128,2048}"
+ROUNDS="${3:-25}"
+STAMP="$(date +%Y%m%d-%H%M%S)"
+OUT_DIR="${OUT_DIR:-$WORKTREE/rust/tools/parity/results/class-timing-$STAMP}"
+LOG="$OUT_DIR/window.log"
+MIN_FREE_GIB="${MIN_FREE_GIB:-30}"
+
+mkdir -p "$OUT_DIR"
+exec >>"$LOG" 2>&1
+say() { printf '%s %s\n' "$(date '+%H:%M:%S')" "$*"; }
+say "=== class-timing window $STAMP: rows $ROWS, histories $HISTORIES, rounds $ROUNDS ==="
+
+free_gib() {
+    vm_stat | python3 -c '
+import re, sys
+page, pages = 4096, {}
+for line in sys.stdin:
+    head, _, tail = line.partition(":")
+    if not tail.strip():
+        continue
+    hit = re.search(r"(\d+)", line if "page size of" in line else tail)
+    if hit:
+        if "page size of" in line:
+            page = int(hit.group())
+        else:
+            pages[head.strip()] = int(hit.group())
+usable = sum(pages.get(k, 0) for k in ("Pages free", "Pages speculative", "Pages inactive"))
+print(round(usable * page / 2**30, 1))'
+}
+
+# Queue visibly, then wait for the lock. An empty lock is not an empty queue.
+: > "$QUEUED/class-timing-$$"
+trap 'rm -f "$QUEUED/class-timing-$$"' EXIT
+start="$(date +%s)"
+while :; do
+    if [[ -d "$LOCK" ]]; then
+        say "waiting: lock held by $(cat "$LOCK/owner" 2>/dev/null || echo unknown)"
+    elif [[ -d "$PRIORITY" ]] && [[ -n "$(ls -A "$PRIORITY" 2>/dev/null)" ]]; then
+        say "waiting: priority flag present ($(ls "$PRIORITY" | tr '\n' ' '))"
+    elif (( $(date +%s) - start > 21600 )); then
+        say "give up: six hours waiting for the lock"
+        exit 1
+    elif python3 -c 'import sys; sys.exit(0 if float(sys.argv[1]) >= float(sys.argv[2]) else 1)' \
+        "$(free_gib)" "$MIN_FREE_GIB"; then
+        break
+    else
+        say "waiting: free $(free_gib) GiB < ${MIN_FREE_GIB} GiB"
+    fi
+    sleep 30
+done
+mkdir -p "$LOCK" && printf 'class-timing %s pid %s\n' "$(date +%Y%m%d-%H%M%S)" "$$" >"$LOCK/owner"
+say "lock taken as $(cat "$LOCK/owner")"
+
+restore() {
+    if [[ -d "$LOCK" ]] && grep -q "pid $$" "$LOCK/owner" 2>/dev/null; then
+        rm -f "$LOCK/owner"; rmdir "$LOCK" 2>/dev/null; say "lock released"
+    fi
+    if ! curl -s -m 5 http://127.0.0.1:8003/health >/dev/null 2>&1; then
+        say "restoring production serve"
+        launchctl bootstrap "gui/$(id -u)" "$SERVE_PLIST" >/dev/null 2>&1
+        for _ in $(seq 1 90); do
+            curl -s -m 5 http://127.0.0.1:8003/health 2>/dev/null | grep -q '"ok":true' && break
+            sleep 10
+        done
+        say "production: $(curl -s -m 5 http://127.0.0.1:8003/health 2>/dev/null | head -c 140)"
+    fi
+    rm -f "$QUEUED/class-timing-$$"
+}
+trap restore EXIT
+
+unset MTPLX_MAX_POWER MTPLX_MAX_FANS MTPLX_FAN_MODE MTPLX_MAX_GPU_FREQ 2>/dev/null || true
+launchctl bootout "gui/$(id -u)/$SERVE_LABEL" >/dev/null 2>&1
+for _ in $(seq 1 30); do pgrep -f "mtplx.server.openai" >/dev/null || break; sleep 2; done
+sleep 5
+say "production evicted; free $(free_gib) GiB"
+
+# The build must be from rust/. Recording the toolchain so a later reader can tell which
+# cargo produced it: the Homebrew cargo is stable and ignores rust-toolchain.toml.
+cd "$WORKTREE/rust" || exit 1
+export PATH="$HOME/.cargo/bin:$PATH"
+say "cargo: $(command -v cargo) $($HOME/.cargo/bin/cargo --version 2>&1)"
+
+MTPLX_CLASS_TIMING_PACK="$PACK" \
+    MTPLX_CLASS_TIMING_HISTORY="$HISTORIES" \
+    MTPLX_CLASS_TIMING_ROWS="$ROWS" \
+    MTPLX_CLASS_TIMING_ROUNDS="$ROUNDS" \
+    MTPLX_CLASS_TIMING_JSON="$OUT_DIR/class-timing.json" \
+    ~/.cargo/bin/cargo test --release -p mtplx-engine verify_class_timing \
+    -- --ignored --nocapture >"$OUT_DIR/class-timing.log" 2>&1
+say "class timing rc=$?"
+say "report: $(grep -cE '^[0-9]+ rows at' "$OUT_DIR/class-timing.log" 2>/dev/null) row/history blocks"
+grep -E "row-stable:|^[0-9]+ rows at|sum of the five|test result|panicked|error:" \
+    "$OUT_DIR/class-timing.log" 2>/dev/null | head -60
+say "=== done, $OUT_DIR ==="

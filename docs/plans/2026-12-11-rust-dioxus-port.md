@@ -6514,7 +6514,7 @@ ignored, so a single-process sweep would report exactly those lanes inert.
 **Why a slice.** `slice_pack.py --layers 4` gives a 3.2 GiB pack carrying every layer kind --
 GDN, the PLE layer, full attention, MoE -- that loads beside production in seconds. No window,
 no eviction, and a configuration costs 4 s instead of 90 s. **What that buys and what it costs:**
-the same 44-lane difference measures 2.09e-07 on 4 layers against 3.438e-02 on the 48-layer pack,
+the same 44-lane difference measures 2.09e-07 on 4 layers against 3.438e-02 on the 40-layer pack,
 so a shallow pack *detects* a lane and cannot *rank* one. That was established before any
 conclusion was drawn from it, by re-running the known 2x2 on the slice and watching the bare cell
 fail to reproduce.
@@ -6550,7 +6550,7 @@ The union of movers, with where each one lives:
 **Two limits that the design cannot cross, stated rather than smoothed.** On the long arm the
 5-lane union is *not* digest-identical to all 49, while the other 44 are still inert as a group:
 some pin among the 44 changes numbers only in combination with a mover. It is unattributed, and
-the window's `rest` probe is the instrument that tests whether it survives to 48 layers. And no
+the window's `rest` probe is the instrument that tests whether it survives to the full 40 layers. And no
 slice can reach the verify path at all: the block drafter's taps sit at layers 19-35, so
 `check_target` refuses with "tap layers [19, 23, 27, 31, 35] exceed target layer count 4". Every
 `*_VERIFY_*` pin is therefore still unexercised, which matters because production serves
@@ -6577,3 +6577,76 @@ change, which is the precise error this whole exercise exists to avoid. `fingerp
 returns two digests and only the numbers one decides `moved`; a `mean_kl` of `None` now means "no
 comparable step" rather than "no divergence", because reporting an empty comparison as a zero is how
 a gate passes on degenerate data.
+
+### The attribution closes on short prompts and does not close on the served arm (MP-M5, 2026-12-19)
+
+`fullpack_attribution_window.sh` re-ran the census on the 40-layer Optimized-Speed pack in three
+arms, production evicted once, every configuration its own process. Detection is digest equality
+over the model's numbers; the reference is the port's own `parity --trace`.
+
+| arm | 5 known lanes off == all 49 pins | other 44 off == bare | verdict |
+|---|---|---|---|
+| `ar-short` (4 h2h prompts, 24 steps) | **True** (`f5ad87f2e272c357`) | **True** (`c8a8ac8fc4e7c56a`) | **attribution complete** |
+| `ar-long` (8,101 and 2,721 tokens, 8 steps) | False | **True** | five sufficient but not necessary: an interaction |
+| `block4` (block-drafter width 4, 16 steps) | False | **False** | unresolved, and this is the served arm |
+
+Per-arm movers at full depth:
+
+| variable | ar-short | ar-long | block4 |
+|---|---|---|---|
+| `MTPLX_QWEN4_MOE_COALESCED` | 1.960e-02 | 6.448e-04 | moves |
+| `MTPLX_FUSED_GATE_UP` | 1.805e-02 | 6.448e-04 | moves |
+| `MTPLX_FUSED_QSA_QKV` | **5.655e-02** | inert | moves |
+| `MTPLX_GDN_CHUNKED_WY_NAX` | inert | **3.885e-02** | inert |
+| `MTPLX_GDN_WIDE_RECURRENCE` | inert | 7.313e-03 | inert |
+
+The short-prompt ordering is worth stating plainly because it is the opposite of the intuition:
+`MTPLX_FUSED_QSA_QKV` alone carries **5.655e-02**, more than the whole five-lane group on the long
+arm. A QSA q/k/v weight fusion that nobody would guess at dominates the short-prompt logit gap,
+while the two GDN recurrence lanes -- the ones the parity README calls the port's own phase 5 items
+1 and 2 -- carry nothing there and 3.9e-02 at 8K. **There is no single "the" lever; the answer is a
+function of prompt length and of which decoding arm runs.**
+
+**Three corrections, two of them to text I wrote earlier the same day.**
+
+1. *Production's environment does overlap `stock.env`.* The previous section says production sets
+   seven `MTPLX_*` variables, "none of them in it". Wrong: the window captured
+   `MTPLX_PLE_GPU=0` from the live serve's environment before evicting it, and that name is
+   `stock.env`'s tenth line. It happens not to matter -- `MTPLX_PLE_GPU` probes inert on all three
+   arms -- but the claim was false and the capture-before-eviction step is what caught it.
+2. *The pack has 40 layers, not 48.* `config.json` `num_hidden_layers = 40`, attention every fourth
+   layer, which is the 10 full-attention / 30 GDN split the optimization plan already carries.
+3. *`num_experts = 256`, `num_experts_per_tok = 8`, `moe_intermediate_size = 512`,
+   `vocab_size = 248,320`, drafter `block_size = 8`* -- read from the pack rather than from memory.
+
+**The ~1e-7 agreement holds only on short prompts, and that is a new limit.** The window recorded
+the stock cell for each arm instead of carrying a number forward:
+
+| arm | python stock vs port |
+|---|---|
+| `ar-short` | 4 of 4 identical, 76 steps, mean KL **2.581e-07**, top-1 1.0000 |
+| `ar-long` | 2 of 2 identical, 16 steps, mean KL **1.709e-02**, max 1.592e-01, top-1 1.0000 |
+
+The `ar-short` cell reproduces the recorded figure exactly, which is the control that says the
+instrument still works. The `ar-long` cell does not: **greedy tokens and top-1 agreement are
+perfect while the distributions are 1.7e-02 nats apart.** Every parity claim of "identical at 4K,
+8K and 22K" in this plan is token parity, scored on the greedy arm, and it is silent about the
+sampled distribution at those lengths. Since the reason to prefer the port's sampler is that it
+distributes like Python's, this is the number that bears on the cutover, and it was never measured
+before. It is also consistent with the head-to-head failure in the section above it, and it is
+*not* explained by the five lanes -- those are pinned off on both sides in this cell.
+
+**The throughput comparison was not like-for-like.** The 1.79x figure pits the port at
+`--block-width 4` against the live production serve. Production sets no `MTPLX_BLOCK_DRAFT_WIDTH`,
+and on M5+ NAX a lossless greedy drafter stays at `M = block_size` -- which is 8 for this pack --
+so the two sides were drafting different widths. Given that the port's marginal verify row appears
+several times Python's, a narrower block is plausibly the port's best answer and a wider one
+Python's, which means the ratio measures an arm choice as much as an engine. `width_sweep_window.sh`
+sweeps the port at widths 2, 3, 4, 6 and 8 with every arm read back from `/health`, and adds a
+width-8 greedy arm to separate a slow trunk row from a slow chain path.
+
+**What was ruled out, by measurement rather than by argument.** Row-stable is not silently falling
+back: `verify_class_timing` on the Speed pack's shapes reports `kernel_calls +300, row_fallbacks +0,
+proofs_failed +0` at rows 4 and 8, and it errors rather than reporting a timing when the kernels do
+not run. `MTPLX_QMM_PAD16` is not the missed win either -- its own source says row-stable forwards
+never reach it, so it cannot affect the drafted path, and it pads only at 6 or more rows.

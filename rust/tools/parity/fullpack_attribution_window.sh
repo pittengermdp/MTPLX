@@ -89,12 +89,19 @@ print(round(usable * page / 2**30, 1))'
 }
 
 # The mover list is data, not a guess: read it out of the census that found them.
+# Deduplicated in first-seen order, because a census file merged from two prompt lengths
+# reports the same variable once per arm and a repeat would re-load the pack for it.
 read -r -a MOVERS < <(python3 - "$CENSUS" <<'EOF'
 import json, sys
+seen, order = set(), []
 for line in open(sys.argv[1]):
     row = json.loads(line)
     if row.get("moved") and not row["label"].split(":", 1)[1].startswith("group-"):
-        print(row["variable"], end=" ")
+        name = row["variable"]
+        if name not in seen:
+            seen.add(name)
+            order.append(name)
+print(*order)
 EOF
 )
 say "census $CENSUS reports ${#MOVERS[@]} movers: ${MOVERS[*]}"
@@ -179,13 +186,21 @@ cp "$LONG_CASES" "$OUT_DIR/cases-long.json"
 say "--- 1/5 verify_class_timing: the greedy verify round, by class ---"
 say "    (it refuses to report a number unless row-stable kernels ran: kernel_calls up,"
 say "     row_fallbacks and proofs_failed flat)"
-MTPLX_CLASS_TIMING_PACK="$PACK" \
-    MTPLX_CLASS_TIMING_HISTORY="128,2048" \
-    MTPLX_CLASS_TIMING_ROWS="4,8" \
-    MTPLX_CLASS_TIMING_ROUNDS="20" \
-    MTPLX_CLASS_TIMING_JSON="$OUT_DIR/class-timing.json" \
-    PATH="$HOME/.cargo/bin:$PATH" ~/.cargo/bin/cargo test --release -p mtplx-engine \
-    verify_class_timing -- --ignored --nocapture >"$OUT_DIR/class-timing.log" 2>&1
+# cargo must run from `rust/`: that is where `.cargo/config.toml` carries the prebuilt-MLX
+# settings, and from the worktree root there is no manifest at all. On 2026-12-19 this step
+# exited 101 in no time flat with "could not find Cargo.toml", and the window carried on
+# because the bisect arms do not need cargo.
+(
+    cd "$WORKTREE/rust" || exit 1
+    export PATH="$HOME/.cargo/bin:$PATH"
+    MTPLX_CLASS_TIMING_PACK="$PACK" \
+        MTPLX_CLASS_TIMING_HISTORY="128,2048" \
+        MTPLX_CLASS_TIMING_ROWS="4,8" \
+        MTPLX_CLASS_TIMING_ROUNDS="20" \
+        MTPLX_CLASS_TIMING_JSON="$OUT_DIR/class-timing.json" \
+        ~/.cargo/bin/cargo test --release -p mtplx-engine \
+        verify_class_timing -- --ignored --nocapture
+) >"$OUT_DIR/class-timing.log" 2>&1
 say "class timing rc=$? -> $OUT_DIR/class-timing.json"
 
 # ---------------------------------------------------------------- short AR arm
