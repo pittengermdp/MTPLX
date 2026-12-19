@@ -41,6 +41,57 @@ impl ExpertSwitch {
         }
     }
 
+    /// `forward`, reporting whether the result carries a folded `OUT_H32`
+    /// rotation. An affine projection never folds one, and only a paired
+    /// `lut4_lm` module can.
+    ///
+    /// # Errors
+    ///
+    /// As [`ExpertSwitch::forward`].
+    pub fn forward_folded(
+        &self,
+        x: &Array,
+        indices: &Array,
+        sorted: bool,
+    ) -> Result<(Array, bool)> {
+        match self {
+            Self::Affine(switch) => Ok((switch.forward(x, indices, sorted)?, false)),
+            Self::Lut4(switch) => Ok(switch.forward_folded(x, indices, sorted)?),
+        }
+    }
+
+    /// `forward` for rows whose block-32 rotation the preceding launch folded
+    /// into its own epilogue. Reach it only from a `true` report, which by
+    /// construction means the preceding module was a paired `lut4_lm` switch and
+    /// this one is the `down_proj` its spec was read from.
+    ///
+    /// # Errors
+    ///
+    /// As [`ExpertSwitch::forward`].
+    pub fn forward_pre_rotated(&self, x: &Array, indices: &Array, sorted: bool) -> Result<Array> {
+        match self {
+            Self::Affine(switch) => Ok(switch.forward(x, indices, sorted)?),
+            Self::Lut4(switch) => Ok(switch.forward_pre_rotated(x, indices, sorted)?),
+        }
+    }
+
+    /// Take `down`'s input rotation into this module's epilogue when
+    /// `_down_proj_h32_spec` allows it, leaving the module as it was when the
+    /// spec declines.
+    #[must_use]
+    pub fn with_down_rotation(self, down: &Self) -> Self {
+        let Self::Lut4(dp) = down else {
+            return self;
+        };
+        match self {
+            Self::Lut4(fused) => match fused.with_down_rotation(dp) {
+                Some(folded) => Self::Lut4(folded),
+                None => Self::Lut4(fused),
+            },
+            other @ Self::Affine(_) => other,
+        }
+    }
+
     /// The input signs of a `lut4_lm` projection that rotates its input.
     fn signs(&self) -> Option<&Array> {
         match self {
@@ -105,14 +156,17 @@ enum GateUp {
 }
 
 impl GateUp {
-    /// `silu(gate) * up` for the rows of `x` at `indices`.
-    fn forward(&self, x: &Array, indices: &Array, sorted: bool) -> Result<Array> {
+    /// `silu(gate) * up` for the rows of `x` at `indices`, and whether the
+    /// product already carries `down_proj`'s block-32 rotation. The pair is
+    /// `(product, false)` for every arm but a paired `lut4_lm` launch that
+    /// folded the rotation into its epilogue.
+    fn forward(&self, x: &Array, indices: &Array, sorted: bool) -> Result<(Array, bool)> {
         match self {
-            Self::Paired(fused) => fused.forward(x, indices, sorted),
+            Self::Paired(fused) => fused.forward_folded(x, indices, sorted),
             Self::Apart { gate, up } => {
                 let up = up.forward(x, indices, sorted)?;
                 let gate = gate.forward(x, indices, sorted)?;
-                Ok(swiglu(&gate, &up)?)
+                Ok((swiglu(&gate, &up)?, false))
             }
         }
     }
@@ -159,10 +213,21 @@ impl SparseMoe {
         same_signs(module, &gate_proj, &up_proj)?;
         // Pairing is attempted only when the switch is on, so an affine pack is
         // never concatenated and then thrown away.
+        // `down_proj` is loaded before the gate/up pair is built, because the
+        // fused lane reads the down module's own rotation to decide the fold
+        // (`_down_proj_h32_spec` takes `module.down_proj`).
+        let down_proj = weights.switch(&format!("{module}.switch_mlp.down_proj"))?;
         let paired = fused_gate_up_enabled()
             .then(|| ExpertSwitch::pair("switch_mlp", &gate_proj, &up_proj))
             .transpose()?
-            .flatten();
+            .flatten()
+            .map(|fused| {
+                if fused_out_h32_enabled() {
+                    fused.with_down_rotation(&down_proj)
+                } else {
+                    fused
+                }
+            });
         let gate_up = paired.map_or_else(
             || GateUp::Apart {
                 gate: gate_proj,
@@ -174,7 +239,7 @@ impl SparseMoe {
             inputs: Projections::new(inputs, join)?,
             renorm,
             gate_up,
-            down_proj: weights.switch(&format!("{module}.switch_mlp.down_proj"))?,
+            down_proj,
             shared_down_proj: weights.quantized(&format!("{module}.shared_expert.down_proj"))?,
             shared_expert_gate: weights.quantized(&format!("{module}.shared_expert_gate"))?,
             top_k,
@@ -240,8 +305,12 @@ impl SparseMoe {
         let x = x.expand_dims(-2)?.expand_dims(-3)?;
         let routes = indices.size();
         if routes < SORT_MIN_ROUTES || RowStable::active() {
-            let gated = self.gate_up.forward(&x, indices, false)?;
-            let out = self.down_proj.forward(&gated, indices, false)?;
+            let (gated, folded) = self.gate_up.forward(&x, indices, false)?;
+            let out = if folded {
+                self.down_proj.forward_pre_rotated(&gated, indices, false)?
+            } else {
+                self.down_proj.forward(&gated, indices, false)?
+            };
             return Ok(out.squeeze_axes(&[-2])?);
         }
         // `_gather_sort`: rows ordered by expert, then `_scatter_unsort`.
@@ -257,13 +326,29 @@ impl SparseMoe {
         let per_row = Array::from_int(per_row).as_dtype(order.dtype())?;
         let sorted_x = take_axis(&rows, order.floor_divide(&per_row)?, 0)?;
         let sorted_idx = take_axis(&flat, &order, 0)?;
-        let gated = self.gate_up.forward(&sorted_x, &sorted_idx, true)?;
-        let out = self.down_proj.forward(&gated, &sorted_idx, true)?;
+        let (gated, folded) = self.gate_up.forward(&sorted_x, &sorted_idx, true)?;
+        let out = if folded {
+            self.down_proj.forward_pre_rotated(&gated, &sorted_idx, true)?
+        } else {
+            self.down_proj.forward(&gated, &sorted_idx, true)?
+        };
         let out = take_axis(&out, &inv_order, 0)?;
         let mut unflat = shape;
         unflat.extend_from_slice(&out.shape()[1..]);
         Ok(out.reshape(&unflat)?.squeeze_axes(&[-2])?)
     }
+}
+
+/// `MTPLX_PREFILL_MOE_FUSED_OUT_H32`, the fold of `down_proj`'s block-32 input
+/// rotation into the paired gate/up epilogue.
+///
+/// Read with the same truthiness as [`fused_gate_up_enabled`], and deliberately
+/// **off by default here** even though Python's `fused_out_h32_enabled` is on
+/// unless the value is explicitly falsy: production takes that lane today, and
+/// the port does not claim it until a token gate shows the fused arm producing
+/// Python's tokens. Setting the variable to `1` selects it.
+fn fused_out_h32_enabled() -> bool {
+    gate_up_switch(std::env::var("MTPLX_PREFILL_MOE_FUSED_OUT_H32").ok().as_deref())
 }
 
 /// `MTPLX_FUSED_GATE_UP`, read as Python's `_fused_gate_up_enabled` reads it

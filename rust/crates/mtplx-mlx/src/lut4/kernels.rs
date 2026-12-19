@@ -21,14 +21,16 @@
 //! Parts of the tile source are adapted from MLX (Copyright (c) 2024 Apple
 //! Inc., MIT), as Python's file states.
 //!
-//! Only the launch Python's unfused stock arm makes is here: one projection,
-//! not gate and up paired (`PAIR`), and no rotation fused into the epilogue
-//! (`OUT_H32`). Those branches of the tile source compile away. That arm is
-//! the one `stock.env`, the port's parity reference, selects
-//! (`MTPLX_FUSED_GATE_UP=0`, `MTPLX_PREFILL_MOE_FUSED_OUT_H32=0`); Python's
-//! default for a `lut4_lm` pack fuses both, a production lane not ported
-//! here. The simdgroup source that M1 to M4 run (`_SIMD_SOURCE`, :1058) is
-//! not ported.
+//! The stock launch is the port's reference arm and the one that is always
+//! available: one projection (`PAIR` off) and no rotation in the epilogue
+//! (`OUT_H32` off), which is what `stock.env` selects
+//! (`MTPLX_FUSED_GATE_UP=0`, `MTPLX_PREFILL_MOE_FUSED_OUT_H32=0`). Python's
+//! default for a `lut4_lm` pack fuses both, so the same source also carries the
+//! `PAIR` and `OUT_H32` branches; those are reachable here through
+//! [`Lut4Switch::paired_from`] and [`Lut4Switch::with_down_rotation`], each
+//! behind its own switch and off by default until a token gate shows the fused
+//! arm matches Python's tokens. The simdgroup source that M1 to M4 run
+//! (`_SIMD_SOURCE`, :1058) is not ported.
 
 use std::cell::RefCell;
 use std::process::Command;
@@ -618,8 +620,11 @@ pub fn fwht32(x: &Array, signs: Option<&Array>) -> Result<Array> {
 ///
 /// `n` is the buffer's row count, which for a paired module is both projections'
 /// rows; `UD` is Python's `up_rows`, equal to `n` whether paired (the same fused
-/// buffer, read from `UOFF`) or not. `OUT_H32` stays false: the epilogue rotation
-/// needs `out_signs`, which is not plumbed yet.
+/// buffer, read from `UOFF`) or not. `OUT_H32` follows the module's folded
+/// down-projection rotation, and `HAS_OUT_SIGNS` only when that fold actually
+/// carries signs: without them the epilogue binds `_no_signs()` and Python's
+/// `out_sign_mode="pre"` transform runs unsigned. `OST` is the bound buffer's
+/// dtype, `int8` in both the absent case and every pack seen here.
 fn tile_template_args(
     x_dtype: Dtype,
     switch: &Lut4Switch,
@@ -629,10 +634,13 @@ fn tile_template_args(
     let n = switch.output_dims();
     let int = |name: &str, v: i32| (name.to_owned(), TemplateArg::Int(v));
     let flag = |name: &str, v: bool| (name.to_owned(), TemplateArg::Bool(v));
+    let out_signs = switch.out_h32.then_some(switch.out_signs.as_ref()).flatten();
     vec![
         ("T".to_owned(), TemplateArg::Dtype(x_dtype)),
         ("ST".to_owned(), TemplateArg::Dtype(switch.scales.dtype())),
-        ("OST".to_owned(), TemplateArg::Dtype(Dtype::Int8)),
+        ("OST".to_owned(), TemplateArg::Dtype(
+            out_signs.map_or(Dtype::Int8, Array::dtype),
+        )),
         int("GS", switch.group_size),
         int("BITS", 4),
         int("KD", switch.input_dims()),
@@ -644,8 +652,8 @@ fn tile_template_args(
         flag("PAIR", switch.paired),
         flag("MAPPED", mapped),
         flag("LUT4", true),
-        flag("OUT_H32", false),
-        flag("HAS_OUT_SIGNS", false),
+        flag("OUT_H32", switch.out_h32),
+        flag("HAS_OUT_SIGNS", out_signs.is_some()),
         int("TMF", plan.tm),
         int("TNF", plan.tn),
         int("RG", plan.rg),
@@ -714,10 +722,15 @@ pub(crate) fn tiles(
         ))
     })?;
     // Bound where `LUT4` is true and never read (`_no_bias`), as are the
-    // absent row map (`_no_map`) and output signs (`_no_signs`).
+    // absent row map (`_no_map`) and output signs (`_no_signs`). The signs are
+    // real only when this module folds `down_proj`'s rotation into its epilogue.
     let no_bias = zeros_dtype(&[1], x.dtype())?;
     let no_map = zeros_dtype(&[16], Dtype::Uint32)?;
-    let out_signs = no_signs()?;
+    let placeholder = no_signs()?;
+    let out_signs = match (&switch.out_signs, switch.out_h32) {
+        (Some(signs), true) => signs,
+        _ => &placeholder,
+    };
     let flat = x.reshape(&[-1, k])?;
     let template_args = tile_template_args(x.dtype(), switch, row_map.is_some(), plan);
     let output = MetalKernelOutput {
@@ -746,7 +759,7 @@ pub(crate) fn tiles(
                     &tile_start,
                     &row_start,
                     row_map.unwrap_or(&no_map),
-                    &out_signs,
+                    out_signs,
                 ],
                 &[output],
                 grid,
@@ -1525,7 +1538,8 @@ mod tests {
 
     /// The paired template values are Python's `_launch` for `paired=True,
     /// up=None`: `ND` and `UD` the whole buffer, `UOFF` and `OUTC` half of it,
-    /// `PAIR` set, and the epilogue rotation still off.
+    /// `PAIR` set, and the epilogue rotation off because no down module was
+    /// folded in — pairing and folding are separate switches.
     #[test]
     fn a_paired_switch_launches_with_pythons_paired_arguments() -> Result<()> {
         let codes = |rows: i32| {
@@ -1577,10 +1591,164 @@ mod tests {
         assert_eq!(ints("UOFF"), Some(4));
         assert_eq!(ints("OUTC"), Some(4), "one column is one gate/up pair");
         assert_eq!(flags("PAIR"), Some(true));
-        assert_eq!(flags("OUT_H32"), Some(false), "out_signs are not plumbed");
+        assert_eq!(
+            flags("OUT_H32"),
+            Some(false),
+            "pairing alone does not fold the rotation"
+        );
         assert_eq!(flags("HAS_OUT_SIGNS"), Some(false));
         assert_eq!(ints("GS"), Some(64), "concatenating rows keeps the group");
         assert_eq!(ints("KD"), Some(64));
+        Ok(())
+    }
+
+    /// A module's stacked codes, scales and input signs at one geometry:
+    /// `[experts, out, in / 8]` `uint32`, `[experts, out, in / group]` f16, and
+    /// `[in]` `int8` signs when asked for. `block` is the Hadamard block, kept
+    /// separate from the signs because a module may rotate unsigned, exactly as
+    /// `Lut4SwitchLinear(has_signs=False)` does.
+    fn module(
+        experts: i32,
+        out: i32,
+        inputs: i32,
+        group: i32,
+        block: i32,
+        with_signs: bool,
+    ) -> Result<Lut4Switch> {
+        let codes = Array::from_slice(
+            &vec![1_u32; usize::try_from(experts * out * (inputs / 8)).unwrap_or(0)],
+            &[experts, out, inputs / 8],
+        );
+        let scales = Array::from_slice(
+            &vec![0.01_f32; usize::try_from(experts * out * (inputs / group)).unwrap_or(0)],
+            &[experts, out, inputs / group],
+        )
+        .as_dtype(Dtype::Float16)?;
+        let signs = with_signs
+            .then(|| Array::from_slice(&vec![1_i8; usize::try_from(inputs).unwrap_or(0)], &[inputs]));
+        Lut4Switch::new("switch_mlp", codes, scales, signs, Some(group), block)
+    }
+
+    /// `_down_proj_h32_spec`: a compatible `down_proj` moves its own block-32
+    /// input rotation into the paired epilogue, and the launch takes
+    /// `OUT_H32`/`HAS_OUT_SIGNS` from it. The down module's signs ARE the
+    /// epilogue's `out_signs`, which is why no separate tensor is needed.
+    #[test]
+    fn a_compatible_down_module_moves_its_rotation_into_the_epilogue() -> Result<()> {
+        // 64 epilogue columns is the smallest geometry the spec admits: the
+        // shader static_asserts `BN / 2 % 32 == 0` and `_validate_out_h32`
+        // requires `out_cols % 32`, while `_applies` wants `out_cols % BK`.
+        let gate = module(1, 64, 128, 64, 32, true)?;
+        let up = module(1, 64, 128, 64, 32, true)?;
+        let fused = Lut4Switch::paired_from(
+            "switch_mlp",
+            Lut4Half {
+                weight: gate.weight.clone(),
+                scales: gate.scales.clone(),
+                signs: gate.signs.clone(),
+            },
+            Lut4Half {
+                weight: up.weight.clone(),
+                scales: up.scales.clone(),
+                signs: up.signs.clone(),
+            },
+            Some(64),
+            32,
+        )?;
+        assert_eq!(fused.output_cols(), 64, "one column is one gate/up pair");
+
+        let down = module(1, 64, 64, 64, 32, true)?;
+        let folded = fused
+            .clone()
+            .with_down_rotation(&down)
+            .expect("a lut4_lm down module at block 32 qualifies");
+        assert!(folded.out_h32, "the fold is taken");
+        assert_eq!(
+            folded.out_signs.as_ref().map(|s| s.shape().to_vec()),
+            Some(vec![64]),
+            "out_signs are down_proj's own input signs"
+        );
+
+        let args = tile_template_args(Dtype::Bfloat16, &folded, true, p(2, 2, 3, 0));
+        let flag = |name: &str| {
+            args.iter().find_map(|(key, value)| match (key.as_str(), value) {
+                (want, TemplateArg::Bool(v)) if want == name => Some(*v),
+                _ => None,
+            })
+        };
+        assert_eq!(flag("OUT_H32"), Some(true));
+        assert_eq!(flag("HAS_OUT_SIGNS"), Some(true), "the down module has signs");
+        assert_eq!(flag("PAIR"), Some(true), "the fold needs the paired branch");
+
+        // A down module with no signs still qualifies — Python binds
+        // `_no_signs()` and rotates unsigned.
+        let unsigned_down = module(1, 64, 64, 64, 32, false)?;
+        let bare = fused
+            .with_down_rotation(&unsigned_down)
+            .expect("signs are optional in the spec");
+        assert!(bare.out_h32);
+        assert!(bare.out_signs.is_none());
+        let bare_args = tile_template_args(Dtype::Bfloat16, &bare, true, p(2, 2, 3, 0));
+        let bare_flag = |name: &str| {
+            bare_args.iter().find_map(|(key, value)| match (key.as_str(), value) {
+                (want, TemplateArg::Bool(v)) if want == name => Some(*v),
+                _ => None,
+            })
+        };
+        assert_eq!(bare_flag("OUT_H32"), Some(true));
+        assert_eq!(
+            bare_flag("HAS_OUT_SIGNS"),
+            Some(false),
+            "no signs means the placeholder is bound, as Python does"
+        );
+        Ok(())
+    }
+
+    /// The spec declines what it does not recognize, and declining is always
+    /// correct: the two launches each do their own work.
+    #[test]
+    fn an_incompatible_down_module_keeps_its_own_rotation() -> Result<()> {
+        let gate = module(1, 64, 128, 64, 32, true)?;
+        let fused = Lut4Switch::paired_from(
+            "switch_mlp",
+            Lut4Half {
+                weight: gate.weight.clone(),
+                scales: gate.scales.clone(),
+                signs: gate.signs.clone(),
+            },
+            Lut4Half {
+                weight: gate.weight.clone(),
+                scales: gate.scales.clone(),
+                signs: gate.signs.clone(),
+            },
+            Some(64),
+            32,
+        )?;
+        // `dp.hadamard_block != 32`.
+        let unrotated = module(1, 64, 64, 64, 0, false)?;
+        assert!(
+            fused.clone().with_down_rotation(&unrotated).is_none(),
+            "a down module that does not rotate cannot be folded"
+        );
+        // `dp_w.shape[2] * 8 != out_cols`: the epilogue's output must be exactly
+        // down_proj's input.
+        let narrower = module(1, 64, 128, 64, 32, true)?;
+        assert!(
+            fused.clone().with_down_rotation(&narrower).is_none(),
+            "down_proj taking 128 columns is not fed by a 64-column epilogue"
+        );
+        // `out_cols % BN != 0` on the down side.
+        let odd_out = module(1, 96, 64, 64, 32, true)?;
+        assert!(
+            fused.clone().with_down_rotation(&odd_out).is_none(),
+            "a down width the tile cannot cover is declined"
+        );
+        // An unpaired module cannot carry the fold at all.
+        assert!(
+            gate.with_down_rotation(&module(1, 64, 128, 64, 32, true)?)
+                .is_none(),
+            "the shader branch is PAIR && OUT_H32"
+        );
         Ok(())
     }
 
