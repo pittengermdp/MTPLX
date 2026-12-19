@@ -6438,3 +6438,62 @@ not a sequence-level claim. Atoms are rendered text, not ids, so two ids that
 render alike read as agreement — that biases the arms *together*, which makes the
 observed divergence conservative. n=600, so cells below ~1% are noise. And ambient
 load was 4.2–7.2 across the phases rather than a quiet window.
+
+### Trace-level KL: the logits differ, not the sampler — and it is not the fused lanes (MP-M5, 2026-12-19)
+
+The test the h2h run named. `reference.py --trace` and `mtplx-rs parity --trace` on the
+same prompt ids, compared by `rust/tools/parity/compare_kl.py`: each step's top-5 ids,
+their float32 logits and the row's `logsumexp`, so the comparison contains no sampler at
+all. Four h2h prompts, 24 greedy steps. Binary `af3975bee1a6274f`.
+
+**The 2×2 first, because it decided most of this.**
+
+| python | port | mean KL | identical |
+|---|---|---:|---|
+| stock.env | stock.env | 2.581e-07 | 4/4 |
+| stock.env | bare | **2.581e-07** | 4/4 |
+| bare | stock.env | 3.438e-02 | 1/4 |
+| bare | bare | 3.438e-02 | 1/4 |
+
+The KL tracks **Python's environment only**. The port's traces are identical with and
+without `stock.env` sourced — it does not read those 49 variables. So §5d's protocol,
+described as "stock.env sourced on both sides", is in fact one-sided: it pins Python and
+leaves the port at its defaults. Worth stating plainly, because every parity figure in
+this repo rests on that asymmetry, and it is a definition rather than a defect — the
+port's defaults happen to be the stock program.
+
+**Then the probe that refuted my own hypothesis.**
+
+| python configuration | mean KL vs port | identical |
+|---|---:|---|
+| bare (production's own config) | 3.438e-02 | 1/4 |
+| bare + only the two fused lanes off | **1.089e-01** | 0/4 |
+| stock.env minus the fused pins | 4.558e-03 | 4/4 |
+| stock.env (all 49) | 2.581e-07 | 4/4 |
+
+- Turning the fused lanes off **from a bare baseline makes the divergence worse**,
+  3.4e-02 → 1.1e-01. §5d's fused-lane numerics do **not** explain this gap.
+- Within the stock configuration the fused pins do matter — removing them lifts
+  2.581e-07 → 4.558e-03 — so they account for roughly **13%** of the total gap.
+- The other **~87% comes from the remaining ~46 variables** in stock.env, i.e. from
+  Python's ordinary numerics choices (compute mode, kernel routing, quantisation
+  defaults), none of which is production's 7-variable list — that list was bisected
+  first and moved the KL by exactly nothing (every probe returned 2.581e-07).
+
+**Answer to the open question.** The logit surface differs, so the sampled divergence in
+PR #22 is a downstream symptom, **not** a defect in the port's sampling path: with
+Python pinned to stock, mean KL is 2.58e-07 and 4/4 greedy streams are identical, which
+is float32 agreement. #18's golden and the server's sampling path are both exonerated.
+
+**What the port actually is, numerically.** A faithful reproduction of MTPLX's *stock*
+numerical program. Production does not run that program: it runs one whose logits differ
+by 3.4e-02 nats, and that difference — not a Rust bug — is what makes the port's sampled
+output differ from what :8003 answers. The cutover decision therefore is not "fix the
+port's sampler"; it is deciding **which Python the port must match** — the stock reference
+(already matched to 1e-7) or production's tuned lane (not reproduced, by ~90% ordinary
+numerics knobs plus ~10% fused lanes).
+
+Two dead ends worth recording so they are not retried: bisecting production's 7 variables
+against a stock.env-sourced baseline is vacuous (the baseline already dominates), and the
+first version of that bisect reported exactly the baseline value for all seven probes,
+which is the tell that the wrong axis was being measured.
