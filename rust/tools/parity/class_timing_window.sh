@@ -34,7 +34,11 @@ QUEUED="$HOME/.mtplx/locks/m5-window-queued"
 PRIORITY="$HOME/.mtplx/locks/m5-window-priority"
 SERVE_LABEL="com.pittengermdp.mtplx-qwen4-serve"
 SERVE_PLIST="$HOME/Library/LaunchAgents/$SERVE_LABEL.plist"
-ROWS="${1:-1,2,4,8,16}"
+# Rows starts at 2 on purpose. `verify_class_timing` errors on a 1-row forward because
+# a single row is a decode step and never enters the row-stable dispatch, and that Err
+# aborts the whole run before it prices any real width -- which cost the first attempt
+# on 2026-12-19, where rows "1,2,4,8,16" reported kernel_calls 0 -> 0 and stopped.
+ROWS="${1:-2,4,8,16}"
 HISTORIES="${2:-128,2048}"
 ROUNDS="${3:-25}"
 STAMP="$(date +%Y%m%d-%H%M%S)"
@@ -85,7 +89,13 @@ while :; do
     fi
     sleep 30
 done
-mkdir -p "$LOCK" && printf 'class-timing %s pid %s\n' "$(date +%Y%m%d-%H%M%S)" "$$" >"$LOCK/owner"
+mkdir -p "$(dirname "$LOCK")"
+# An atomic grab; `mkdir -p` on an existing directory exits 0 and cannot express holding it.
+while ! mkdir "$LOCK" 2>/dev/null; do
+    say "waiting: lock taken under us by $(cat "$LOCK/owner" 2>/dev/null || echo unknown)"
+    sleep 5
+done
+printf 'class-timing %s pid %s\n' "$(date +%Y%m%d-%H%M%S)" "$$" >"$LOCK/owner"
 say "lock taken as $(cat "$LOCK/owner")"
 
 restore() {

@@ -137,7 +137,13 @@ while :; do
     fi
     sleep 30
 done
-mkdir -p "$LOCK" && printf '%s\n' "$OWNER" >"$LOCK/owner"
+mkdir -p "$(dirname "$LOCK")"
+# An atomic grab; `mkdir -p` on an existing directory exits 0 and cannot express holding it.
+while ! mkdir "$LOCK" 2>/dev/null; do
+    say "waiting: lock taken under us by $(cat "$LOCK/owner" 2>/dev/null || echo unknown)"
+    sleep 5
+done
+printf '%s\n' "$OWNER" >"$LOCK/owner"
 say "lock taken as $OWNER"
 
 release() {

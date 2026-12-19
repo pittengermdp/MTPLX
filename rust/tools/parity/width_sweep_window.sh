@@ -45,20 +45,13 @@ say "=== width sweep $STAMP, port $PORT, $ROUNDS rounds x $TOKENS tokens ==="
 say "binary $RS sha256 $(shasum -a 256 "$RS" 2>/dev/null | cut -c1-16)"
 [[ -x "$RS" ]] || { say "abort: no release binary at $RS"; exit 1; }
 
+# Mark the queue and let the driver own the lock. A check-then-act here -- wait for the lock
+# to be free, then tell the driver to go take it -- raced on 2026-12-19: block_census_window.sh
+# entered the gap, both sides held a resident 35B at once, load hit 20.8, and the driver's own
+# gate correctly voided nineteen of twenty-one rounds. The driver takes and releases
+# m5-model-load itself and refuses below its memory floor, so there is nothing to pre-check.
 : > "$QUEUED/width-sweep-$$"
 trap 'rm -f "$QUEUED/width-sweep-$$"' EXIT
-start="$(date +%s)"
-while [[ -d "$LOCK" ]]; do
-    say "waiting: lock held by $(cat "$LOCK/owner" 2>/dev/null || echo unknown)"
-    # `(( expr ))` exits 0 when expr is nonzero, so an inline `||` on a comparison fires
-    # on the *false* branch. This inverted once on 2026-12-19 and gave up after one pass.
-    if (( $(date +%s) - start > 21600 )); then
-        say "give up: six hours waiting"
-        exit 1
-    fi
-    sleep 30
-done
-say "lock clear; the driver will take it itself"
 
 cd "$WORKTREE" || exit 1
 ARMS=()
@@ -95,8 +88,15 @@ for label, health in sorted((doc.get("health") or {}).items()):
               f"draft_temperature={health.get('draft_temperature')} "
               f"loaded_s={health.get('loaded_s')}")
 if doc.get("errors"):
-    print(f"errors: {len(doc['errors'])}")
-    for err in doc["errors"][:5]:
+    # The driver records two different shapes here: {"void": "load"} when its own load gate
+    # discarded a round and {"error": ...} when an arm actually failed. Reading only
+    # "error" raised KeyError on the first run, where nineteen entries were voids.
+    voids = [e for e in doc["errors"] if "void" in e]
+    hard = [e for e in doc["errors"] if "error" in e]
+    print(f"voided rounds: {len(voids)}  failed arms: {len(hard)}")
+    for err in hard[:5]:
         print(f"  round {err['round']} {err['arm']}: {err['error'][:160]}")
+    if voids and not doc.get("summary"):
+        print("  every round was voided: the machine was too busy, re-run alone")
 EOF
 say "=== done, $OUT_DIR ==="
