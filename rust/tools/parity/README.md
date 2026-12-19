@@ -480,7 +480,41 @@ tensor units the forward refuses: Python's simdgroup kernel is not ported.
 This is Python's arm under `stock.env` (`MTPLX_FUSED_GATE_UP=0`,
 `MTPLX_PREFILL_MOE_FUSED_OUT_H32=0`). For a `lut4_lm` pack, production instead
 fuses gate and up into one paired launch and the down rotation into the launch
-before it. Those lanes are not ported.
+before it. Both lanes are ported and both stay **off by default**; the fused-arm
+verdict, measured 2026-12-19, is that only one of them matches Python:
+
+| configuration (`stock.env` base, both sides) | result |
+| --- | --- |
+| both lanes off — the stock arm | **3 of 3 identical**, prompts identical |
+| `MTPLX_PREFILL_MOE_FUSED_OUT_H32=1` alone | **3 of 3 identical** — the fold is bit-inert, as its docstring claims |
+| `MTPLX_FUSED_GATE_UP=1` | **0 of 3** — diverges at tokens 52, 8, 39 |
+| both lanes on | 0 of 3, at those same tokens |
+
+The server-vs-server gate above (`lut4_token_gate.py --arm paired --arm paired_h32`,
+`generation_mode=ar` read back from both servers' `/health`) reached the same verdict
+independently: 0 of 3 in `paired` and 0 of 3 in `paired_h32`. Two harnesses agreeing —
+one that imports Python's generation functions in-process, one that talks to two running
+servers over HTTP — rules out a harness artifact as the explanation for the pairing
+divergence, and their agreement that the fold changes nothing is the stronger form of
+that claim.
+
+The four-way breakdown locates the disagreement but not its cause. Port stock equals
+port paired, so the port's pairing changes no numbers; Python stock does *not* equal
+Python paired, so Python's fused lane genuinely changes them; prompts match in every
+arm, so this is not encoding. The port pairs by concatenating `[gate | up]` and taking
+the product in the tile kernel's epilogue, which reproduces the two-kernel arithmetic.
+Python's fused lane does not, and the mechanism is **not yet identified** — these cases
+run at decode widths through `switch_gate_up`, since `_FusedGateUpSwitchGLU._gu` refuses
+the affine `gather_qmm` route for `lut4_lm`, so the wider-`N` `gather_qmm` explanation
+that applies to affine packs does not explain this one. Candidates worth checking first:
+tile scheduling for a 1,024-row buffer versus two 512-row launches, and rounding order in
+the vendored `PAIR` epilogue.
+
+Consequence for anyone reading this before flipping the switch: `MTPLX_FUSED_GATE_UP=1`
+must stay off until a run reproduces Python's *fused* bits, and a test asserting
+`paired == apart` proves nothing about parity with Python — that assertion is now
+known to hold precisely when the port is wrong. Compare against Python's fused arm,
+never against the port's own unpaired path.
 `lut4-kernel-ref.json` records the outputs of Python's kernels on 20 seeded
 cases. Fourteen use 64 experts at narrowed widths: gate and up width and down's,
 one token, MTP3, block-8, 3,064 and 3,072 pairs (either side of where `plan`
