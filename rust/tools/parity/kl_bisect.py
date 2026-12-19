@@ -452,7 +452,13 @@ def main() -> int:
             handle.flush()
             verdict = "MOVES" if row["moved"] else "inert"
             kl = "-" if row["mean_kl"] is None else f"{row['mean_kl']:.3e}"
-            extra_note = "" if not args.against else f" vs-ref={row['ref_mean_kl']:.3e}"
+            # A speculative trace carries no logsumexp, so the ranking KL is None there
+            # exactly as the base KL is. Formatting it aborted the first full block-arm
+            # census on its first probe on 2026-12-19; the row had already been written,
+            # so only the log line survived.
+            ref = row.get("ref_mean_kl")
+            ref_text = "-" if ref is None else f"{ref:.3e}"
+            extra_note = "" if not args.against else f" vs-ref={ref_text}"
             print(
                 f"    {verdict:6s} mean_kl={kl} identical={row['identical']}"
                 f"/{row['cases']} earliest={row['earliest_divergence']}{extra_note}",

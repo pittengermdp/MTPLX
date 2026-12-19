@@ -81,7 +81,14 @@ while :; do
     fi
     sleep 30
 done
-mkdir -p "$LOCK" && printf 'block-census %s pid %s\n' "$STAMP" "$$" >"$LOCK/owner"
+mkdir -p "$(dirname "$LOCK")"
+# An atomic grab: `mkdir -p` on a directory that already exists exits 0, so it cannot
+# express "I am the holder" and two windows can both believe they own the box.
+while ! mkdir "$LOCK" 2>/dev/null; do
+    say "waiting: lock taken under us by $(cat "$LOCK/owner" 2>/dev/null || echo unknown)"
+    sleep 5
+done
+printf 'block-census %s pid %s\n' "$STAMP" "$$" >"$LOCK/owner"
 say "lock taken; free $(free_gib) GiB"
 
 release() {
