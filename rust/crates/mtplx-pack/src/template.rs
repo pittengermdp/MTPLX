@@ -21,6 +21,7 @@ use minijinja::value::{Serde, Value as MJValue};
 use minijinja::{Environment, Error as JinjaError, ErrorKind};
 use serde_json::{Map, Value};
 
+use crate::markers::ControlMarkers;
 use crate::pyjson::PythonFormatter;
 use crate::{Error, Result};
 
@@ -138,6 +139,30 @@ impl ChatTemplate {
         template
             .render(Serde(context))
             .map_err(|e| Error::Template(render_error(&e)))
+    }
+
+    /// `render`, after refusing any request whose text spells a reserved control
+    /// marker.
+    ///
+    /// A Jinja template flattens the conversation into one string and tokenizes that
+    /// once, so unlike [`ChatEncoder`](crate::ChatEncoder)'s clean-room path it
+    /// cannot stop caller text from becoming a real chat marker after the fact.
+    /// Refusing beforehand is what makes the path safe to serve: a request that
+    /// carries no marker renders byte-identical to Python, and one that does fails
+    /// with the marker and its location instead of reaching the model as a forged
+    /// turn. See `docs/chat-template-encoder-selection.md`.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Request`] when the context carries a marker, otherwise as
+    /// [`ChatTemplate::render`].
+    pub fn render_guarded(
+        &self,
+        context: &Map<String, Value>,
+        markers: &ControlMarkers,
+    ) -> Result<String> {
+        markers.ensure_absent(context)?;
+        self.render(context)
     }
 }
 
