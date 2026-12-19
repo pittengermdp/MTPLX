@@ -1809,6 +1809,45 @@ mod tests {
         Ok(())
     }
 
+    /// The Optimized-Speed pack quantizes its LUT4 bodies in groups of 32, not 64,
+    /// so the acceptance path that production geometry actually takes is the group-32
+    /// one. Grouping is also the term `_down_proj_h32_spec` checks against the epilogue
+    /// width, so a 32-group module whose columns are not a multiple of 32 must decline.
+    #[test]
+    fn a_group_32_down_module_is_accepted_and_a_misaligned_one_declines() -> Result<()> {
+        let gate = module(2, 64, 128, 32, 32, true)?;
+        let fused = Lut4Switch::paired_from(
+            "switch_mlp",
+            Lut4Half {
+                weight: gate.weight.clone(),
+                scales: gate.scales.clone(),
+                signs: gate.signs.clone(),
+            },
+            Lut4Half {
+                weight: gate.weight.clone(),
+                scales: gate.scales.clone(),
+                signs: gate.signs.clone(),
+            },
+            Some(32),
+            32,
+        )?;
+        // 64 epilogue columns, a group-32 down module at block 32: the Speed pack's shape.
+        let down = module(2, 64, 64, 32, 32, true)?;
+        assert!(
+            fused.clone().with_down_rotation(&down).is_some(),
+            "the pack's own group size must be admitted"
+        );
+        // A down module whose group does not divide the epilogue columns is declined.
+        let awkward = module(2, 64, 64, 64, 32, true)?;
+        let mut narrow = awkward;
+        narrow.group_size = 96;
+        assert!(
+            fused.with_down_rotation(&narrow).is_none(),
+            "a group that does not divide out_cols is not spec-valid"
+        );
+        Ok(())
+    }
+
     /// The core count is the first positive `"gpu-core-count"` in `ioreg`'s
     /// listing, as Python reads it.
     #[test]
