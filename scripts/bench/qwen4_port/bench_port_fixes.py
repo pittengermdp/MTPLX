@@ -253,10 +253,26 @@ def request(port: int, messages: list[dict], max_tokens: int, sampling: str = "g
             # A sampled send must show it drafted, or a lane that silently fell
             # back to AR reads as a slow lane instead of an unmeasured one.
             extra["speculation"] = {key: stats[key] for key in SPEC_STATS if key in stats}
-            drafted = stats.get("drafted_tokens") or 0
-            kept = stats.get("accepted_drafts") or 0
-            if drafted:
+            drafted = stats.get("drafted_tokens")
+            kept = stats.get("accepted_drafts")
+            if timings:
+                # The Rust server puts the same counters on `server_timings` as
+                # `draft_n`/`draft_n_accepted`, not on `mtplx_stats`. Reading one
+                # name only loses the other runtime's evidence, and an arm with no
+                # counters reads as a lane that never drafted.
+                drafted = stats.get("drafted_tokens", timings.get("draft_n"))
+                kept = stats.get("accepted_drafts", timings.get("draft_n_accepted"))
+            if drafted and kept is not None:
                 extra["spec_acceptance"] = round(kept / drafted, 3)
+                predicted = (timings or {}).get("predicted_n") or tokens
+                # Every round emits its accepted drafts plus exactly one more
+                # token (a correction, or a bonus when nothing was rejected), so
+                # the non-accepted tokens count rounds. Approximate by one: the
+                # generation's first token comes from prefill, and a round that
+                # ran past `max_tokens` is truncated rather than emitted.
+                rounds = predicted - kept
+                if rounds > 0:
+                    extra["tokens_per_round"] = round(predicted / rounds, 2)
     cached = (usage.get("prompt_tokens_details") or {}).get("cached_tokens")
     if cached is not None:
         extra["cached_tokens"] = cached

@@ -128,11 +128,21 @@ def run_arm(binary: str, extra: str, pack: Path, port: int, tokens: int,
         loaded_s = round(time.time() - started, 1)
         want = "--sampled-speculation" in args
         reported = arm_health(port, want)
-        request(port, prompts[0]["messages"], 16)  # warm the compiled helpers
+        try:
+            request(port, prompts[0]["messages"], 16, prompts[0]["sampling"])  # warm the helpers
+        except (RuntimeError, TimeoutError, OSError) as error:
+            raise RuntimeError(f"warm-up failed: {error}") from error
         for prompt in prompts:
-            run = request(port, prompt["messages"], prompt["max_tokens"], prompt["sampling"])
-            run.update(arm=prompt["arm"], prompt=prompt["name"], sampling=prompt["sampling"],
-                       decode_ms_per_token=run["decode_ms_per_token"])
+            try:
+                run = request(port, prompt["messages"], prompt["max_tokens"], prompt["sampling"])
+            except (RuntimeError, TimeoutError, OSError) as error:
+                # One failing send must not cost the arm its other rows: an arm
+                # that works greedy and dies sampled is a different finding from
+                # an arm that never started.
+                rows.append({"arm": prompt["arm"], "prompt": prompt["name"],
+                             "sampling": prompt["sampling"], "error": str(error)[:300]})
+                continue
+            run.update(arm=prompt["arm"], prompt=prompt["name"], sampling=prompt["sampling"])
             rows.append(run)
     finally:
         server.stop()
