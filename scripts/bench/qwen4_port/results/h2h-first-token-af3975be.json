@@ -1,0 +1,509 @@
+{
+ "binary_sha256": "af3975bee1a6274f",
+ "pack": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Speed",
+ "draws_per_arm": 600,
+ "settings": {
+  "temperature": 1.0,
+  "top_p": 0.95,
+  "top_k": 20,
+  "enable_thinking": false
+ },
+ "position": "first answer token (prefill step; the chain begins after it)",
+ "prompt_ids_identical": true,
+ "matrix": {
+  "guess": {
+   "python->py_stable": {
+    "chi2": 0.0,
+    "df": 19,
+    "p": "1.000e+00",
+    "kl": 0.0
+   },
+   "python->py_nofused": {
+    "chi2": 242.9,
+    "df": 19,
+    "p": "8.310e-41",
+    "kl": 0.3008
+   },
+   "python->rust_ar": {
+    "chi2": 311.8,
+    "df": 19,
+    "p": "7.413e-55",
+    "kl": 0.1919
+   },
+   "python->rust_chain": {
+    "chi2": 311.8,
+    "df": 19,
+    "p": "7.413e-55",
+    "kl": 0.1919
+   },
+   "py_stable->python": {
+    "chi2": 0.0,
+    "df": 19,
+    "p": "1.000e+00",
+    "kl": 0.0
+   },
+   "py_stable->py_nofused": {
+    "chi2": 242.9,
+    "df": 19,
+    "p": "8.310e-41",
+    "kl": 0.3008
+   },
+   "py_stable->rust_ar": {
+    "chi2": 311.8,
+    "df": 19,
+    "p": "7.413e-55",
+    "kl": 0.1919
+   },
+   "py_stable->rust_chain": {
+    "chi2": 311.8,
+    "df": 19,
+    "p": "7.413e-55",
+    "kl": 0.1919
+   },
+   "py_nofused->python": {
+    "chi2": 220.9,
+    "df": 19,
+    "p": "2.274e-36",
+    "kl": 0.2706
+   },
+   "py_nofused->py_stable": {
+    "chi2": 220.9,
+    "df": 19,
+    "p": "2.274e-36",
+    "kl": 0.2706
+   },
+   "py_nofused->rust_ar": {
+    "chi2": 293.2,
+    "df": 19,
+    "p": "4.886e-51",
+    "kl": 0.4083
+   },
+   "py_nofused->rust_chain": {
+    "chi2": 293.2,
+    "df": 19,
+    "p": "4.886e-51",
+    "kl": 0.4083
+   },
+   "rust_ar->python": {
+    "chi2": 107.5,
+    "df": 19,
+    "p": "2.291e-14",
+    "kl": 0.2817
+   },
+   "rust_ar->py_stable": {
+    "chi2": 107.5,
+    "df": 19,
+    "p": "2.291e-14",
+    "kl": 0.2817
+   },
+   "rust_ar->py_nofused": {
+    "chi2": 239.7,
+    "df": 19,
+    "p": "3.807e-40",
+    "kl": 0.4469
+   },
+   "rust_ar->rust_chain": {
+    "chi2": 0.0,
+    "df": 19,
+    "p": "1.000e+00",
+    "kl": 0.0
+   },
+   "rust_chain->python": {
+    "chi2": 107.5,
+    "df": 19,
+    "p": "2.291e-14",
+    "kl": 0.2817
+   },
+   "rust_chain->py_stable": {
+    "chi2": 107.5,
+    "df": 19,
+    "p": "2.291e-14",
+    "kl": 0.2817
+   },
+   "rust_chain->py_nofused": {
+    "chi2": 239.7,
+    "df": 19,
+    "p": "3.807e-40",
+    "kl": 0.4469
+   },
+   "rust_chain->rust_ar": {
+    "chi2": 0.0,
+    "df": 19,
+    "p": "1.000e+00",
+    "kl": 0.0
+   }
+  },
+  "colour": {
+   "python->py_stable": {
+    "chi2": 0.0,
+    "df": 16,
+    "p": "1.000e+00",
+    "kl": 0.0
+   },
+   "python->py_nofused": {
+    "chi2": 0.0,
+    "df": 16,
+    "p": "1.000e+00",
+    "kl": 0.0
+   },
+   "python->rust_ar": {
+    "chi2": 580.5,
+    "df": 16,
+    "p": "3.130e-113",
+    "kl": 0.9269
+   },
+   "python->rust_chain": {
+    "chi2": 580.5,
+    "df": 16,
+    "p": "3.130e-113",
+    "kl": 0.9269
+   },
+   "py_stable->python": {
+    "chi2": 0.0,
+    "df": 16,
+    "p": "1.000e+00",
+    "kl": 0.0
+   },
+   "py_stable->py_nofused": {
+    "chi2": 0.0,
+    "df": 16,
+    "p": "1.000e+00",
+    "kl": 0.0
+   },
+   "py_stable->rust_ar": {
+    "chi2": 580.5,
+    "df": 16,
+    "p": "3.130e-113",
+    "kl": 0.9269
+   },
+   "py_stable->rust_chain": {
+    "chi2": 580.5,
+    "df": 16,
+    "p": "3.130e-113",
+    "kl": 0.9269
+   },
+   "py_nofused->python": {
+    "chi2": 0.0,
+    "df": 16,
+    "p": "1.000e+00",
+    "kl": 0.0
+   },
+   "py_nofused->py_stable": {
+    "chi2": 0.0,
+    "df": 16,
+    "p": "1.000e+00",
+    "kl": 0.0
+   },
+   "py_nofused->rust_ar": {
+    "chi2": 580.5,
+    "df": 16,
+    "p": "3.130e-113",
+    "kl": 0.9269
+   },
+   "py_nofused->rust_chain": {
+    "chi2": 580.5,
+    "df": 16,
+    "p": "3.130e-113",
+    "kl": 0.9269
+   },
+   "rust_ar->python": {
+    "chi2": 2702.0,
+    "df": 8,
+    "p": "0.000e+00",
+    "kl": 0.5517
+   },
+   "rust_ar->py_stable": {
+    "chi2": 2702.0,
+    "df": 8,
+    "p": "0.000e+00",
+    "kl": 0.5517
+   },
+   "rust_ar->py_nofused": {
+    "chi2": 2702.0,
+    "df": 8,
+    "p": "0.000e+00",
+    "kl": 0.5517
+   },
+   "rust_ar->rust_chain": {
+    "chi2": 0.0,
+    "df": 8,
+    "p": "1.000e+00",
+    "kl": 0.0
+   },
+   "rust_chain->python": {
+    "chi2": 2702.0,
+    "df": 8,
+    "p": "0.000e+00",
+    "kl": 0.5517
+   },
+   "rust_chain->py_stable": {
+    "chi2": 2702.0,
+    "df": 8,
+    "p": "0.000e+00",
+    "kl": 0.5517
+   },
+   "rust_chain->py_nofused": {
+    "chi2": 2702.0,
+    "df": 8,
+    "p": "0.000e+00",
+    "kl": 0.5517
+   },
+   "rust_chain->rust_ar": {
+    "chi2": 0.0,
+    "df": 8,
+    "p": "1.000e+00",
+    "kl": 0.0
+   }
+  },
+  "recommend": {
+   "python->py_stable": {
+    "chi2": 0.0,
+    "df": 19,
+    "p": "1.000e+00",
+    "kl": 0.0
+   },
+   "python->py_nofused": {
+    "chi2": 0.0,
+    "df": 19,
+    "p": "1.000e+00",
+    "kl": 0.0
+   },
+   "python->rust_ar": {
+    "chi2": 290.8,
+    "df": 19,
+    "p": "1.540e-50",
+    "kl": 0.3398
+   },
+   "python->rust_chain": {
+    "chi2": 290.8,
+    "df": 19,
+    "p": "1.540e-50",
+    "kl": 0.3398
+   },
+   "py_stable->python": {
+    "chi2": 0.0,
+    "df": 19,
+    "p": "1.000e+00",
+    "kl": 0.0
+   },
+   "py_stable->py_nofused": {
+    "chi2": 0.0,
+    "df": 19,
+    "p": "1.000e+00",
+    "kl": 0.0
+   },
+   "py_stable->rust_ar": {
+    "chi2": 290.8,
+    "df": 19,
+    "p": "1.540e-50",
+    "kl": 0.3398
+   },
+   "py_stable->rust_chain": {
+    "chi2": 290.8,
+    "df": 19,
+    "p": "1.540e-50",
+    "kl": 0.3398
+   },
+   "py_nofused->python": {
+    "chi2": 0.0,
+    "df": 19,
+    "p": "1.000e+00",
+    "kl": 0.0
+   },
+   "py_nofused->py_stable": {
+    "chi2": 0.0,
+    "df": 19,
+    "p": "1.000e+00",
+    "kl": 0.0
+   },
+   "py_nofused->rust_ar": {
+    "chi2": 290.8,
+    "df": 19,
+    "p": "1.540e-50",
+    "kl": 0.3398
+   },
+   "py_nofused->rust_chain": {
+    "chi2": 290.8,
+    "df": 19,
+    "p": "1.540e-50",
+    "kl": 0.3398
+   },
+   "rust_ar->python": {
+    "chi2": 483.1,
+    "df": 19,
+    "p": "1.944e-90",
+    "kl": 0.261
+   },
+   "rust_ar->py_stable": {
+    "chi2": 483.1,
+    "df": 19,
+    "p": "1.944e-90",
+    "kl": 0.261
+   },
+   "rust_ar->py_nofused": {
+    "chi2": 483.1,
+    "df": 19,
+    "p": "1.944e-90",
+    "kl": 0.261
+   },
+   "rust_ar->rust_chain": {
+    "chi2": 0.0,
+    "df": 19,
+    "p": "1.000e+00",
+    "kl": 0.0
+   },
+   "rust_chain->python": {
+    "chi2": 483.1,
+    "df": 19,
+    "p": "1.944e-90",
+    "kl": 0.261
+   },
+   "rust_chain->py_stable": {
+    "chi2": 483.1,
+    "df": 19,
+    "p": "1.944e-90",
+    "kl": 0.261
+   },
+   "rust_chain->py_nofused": {
+    "chi2": 483.1,
+    "df": 19,
+    "p": "1.944e-90",
+    "kl": 0.261
+   },
+   "rust_chain->rust_ar": {
+    "chi2": 0.0,
+    "df": 19,
+    "p": "1.000e+00",
+    "kl": 0.0
+   }
+  },
+  "opposite": {
+   "python->py_stable": {
+    "chi2": 0.0,
+    "df": 5,
+    "p": "1.000e+00",
+    "kl": 0.0
+   },
+   "python->py_nofused": {
+    "chi2": 0.0,
+    "df": 5,
+    "p": "1.000e+00",
+    "kl": 0.0
+   },
+   "python->rust_ar": {
+    "chi2": 130.9,
+    "df": 5,
+    "p": "1.554e-26",
+    "kl": 0.2969
+   },
+   "python->rust_chain": {
+    "chi2": 130.9,
+    "df": 5,
+    "p": "1.554e-26",
+    "kl": 0.2969
+   },
+   "py_stable->python": {
+    "chi2": 0.0,
+    "df": 5,
+    "p": "1.000e+00",
+    "kl": 0.0
+   },
+   "py_stable->py_nofused": {
+    "chi2": 0.0,
+    "df": 5,
+    "p": "1.000e+00",
+    "kl": 0.0
+   },
+   "py_stable->rust_ar": {
+    "chi2": 130.9,
+    "df": 5,
+    "p": "1.554e-26",
+    "kl": 0.2969
+   },
+   "py_stable->rust_chain": {
+    "chi2": 130.9,
+    "df": 5,
+    "p": "1.554e-26",
+    "kl": 0.2969
+   },
+   "py_nofused->python": {
+    "chi2": 0.0,
+    "df": 5,
+    "p": "1.000e+00",
+    "kl": 0.0
+   },
+   "py_nofused->py_stable": {
+    "chi2": 0.0,
+    "df": 5,
+    "p": "1.000e+00",
+    "kl": 0.0
+   },
+   "py_nofused->rust_ar": {
+    "chi2": 130.9,
+    "df": 5,
+    "p": "1.554e-26",
+    "kl": 0.2969
+   },
+   "py_nofused->rust_chain": {
+    "chi2": 130.9,
+    "df": 5,
+    "p": "1.554e-26",
+    "kl": 0.2969
+   },
+   "rust_ar->python": {
+    "chi2": 383.1,
+    "df": 9,
+    "p": "5.386e-77",
+    "kl": 0.5338
+   },
+   "rust_ar->py_stable": {
+    "chi2": 383.1,
+    "df": 9,
+    "p": "5.386e-77",
+    "kl": 0.5338
+   },
+   "rust_ar->py_nofused": {
+    "chi2": 383.1,
+    "df": 9,
+    "p": "5.386e-77",
+    "kl": 0.5338
+   },
+   "rust_ar->rust_chain": {
+    "chi2": 0.0,
+    "df": 9,
+    "p": "1.000e+00",
+    "kl": 0.0
+   },
+   "rust_chain->python": {
+    "chi2": 383.1,
+    "df": 9,
+    "p": "5.386e-77",
+    "kl": 0.5338
+   },
+   "rust_chain->py_stable": {
+    "chi2": 383.1,
+    "df": 9,
+    "p": "5.386e-77",
+    "kl": 0.5338
+   },
+   "rust_chain->py_nofused": {
+    "chi2": 383.1,
+    "df": 9,
+    "p": "5.386e-77",
+    "kl": 0.5338
+   },
+   "rust_chain->rust_ar": {
+    "chi2": 0.0,
+    "df": 9,
+    "p": "1.000e+00",
+    "kl": 0.0
+   }
+  }
+ },
+ "noise_floor_kl": {
+  "guess": 0.03024,
+  "colour": 0.02553,
+  "recommend": 0.02989,
+  "opposite": 0.00739
+ }
+}

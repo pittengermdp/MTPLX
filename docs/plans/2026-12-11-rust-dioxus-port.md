@@ -6364,3 +6364,77 @@ gate cannot see a wrong sampling *law* — that is PR #18's golden against
 `mtplx.sampling`'s job, and it is green. A head-to-head natural-text KL against
 Python's served sampled lane has not been run. That, plus the 1.79× throughput gap
 above, is what still stands between this lane and a default-on flip.
+
+### The head-to-head KL against Python's sampled lane fails, and it is not the chain (MP-M5, 2026-12-19)
+
+PR #21's gate scored the drafted lane against the port's own one-token arm, so by
+construction it could not see a wrong sampling law or a logits difference. This is
+the other half: the port's served distribution against **Python's served
+distribution**, measured as draws.
+
+`scripts/bench/qwen4_port/h2h_sample_kl.py` + `h2h_table.py`. Binary
+`af3975bee1a6274f`, pack `…Optimized-Speed`. Four prompts × 600 draws × five arms,
+`temperature 1.0 / top_p 0.95 / top_k 20`, and — after the pilot below —
+`enable_thinking: false`. Position 0 of the answer.
+
+Why position 0: both runtimes are handed the same prompt, so the first answer token
+is teacher-forced without any invented shared history. It also means this test
+**cannot** implicate the speculation, which begins after it — see the control.
+
+**Pilot finding that shaped the run.** With the reasoning channel on, production's
+first token is `"The"` at every seed and every temperature, and the following ten
+tokens are boilerplate that repeats inside a shared prefix. A gate run there would
+have compared two one-hot rows and passed for nothing — the same power problem
+#21 hit from the other direction. Turning thinking off puts real mass on 6–20
+distinct atoms, so that is what the run used.
+
+Pairwise chi-square p-values, n=600 each (1.000 = the two histograms are identical):
+
+| prompt | python ↔ py_stable | python ↔ py_nofused | python ↔ rust_ar | rust_ar ↔ rust_chain |
+|---|---:|---:|---:|---:|
+| guess | 1.000 | 8.3e-41 | 7.4e-55 | 1.000 |
+| colour | 1.000 | 1.000 | **3.1e-113** | 1.000 |
+| recommend | 1.000 | 1.000 | **1.5e-50** | 1.000 |
+| opposite | 1.000 | 1.000 | **1.6e-26** | 1.000 |
+
+**The port does not match Python's served first-token distribution**, on all four
+prompts, at KL 0.19–0.93 nats (6–36× the resampling noise floor).
+
+What the run eliminates, each by measurement rather than argument:
+
+- **Not the speculative lane.** `rust_ar` and `rust_chain` are *exactly* identical on
+  every prompt (chi² = 0.0). Position 0 is the prefill step's, so it never enters a
+  draft round — the port is the same program there with the switch on or off.
+- **Not the prompt.** All four prompts encode to elementwise-identical ids on both
+  runtimes (27/30/32/39 ids, checked through `reference.py::_encode` against
+  `mtplx-rs encode`).
+- **Not Python's profile or the two fused lanes.** `python` ↔ `py_stable` is 1.000
+  on every prompt, and `py_nofused` (with `MTPLX_FUSED_GATE_UP=0`,
+  `MTPLX_PREFILL_MOE_FUSED_OUT_H32=0`) is 1.000 on three of four. Python's three
+  arms agree with each other; the port agrees with none of them.
+- **Not the sampler law in isolation.** #18's golden still passes 143/143 against
+  `apply_top_p_top_k`, ids exact.
+
+The shape of the difference is the informative part: **every arm shares the same
+argmax on every prompt** (`##`, `That`, `It`, `The` — the port puts 0.80/0.52/0.24/0.59
+where Python puts 0.38/0.29/0.25/0.74), and the port is systematically **sharper**.
+Same winner, less spread. That is what a small difference in the logit surface looks
+like after a softmax at temperature 1.0, and it is exactly what an argmax-based parity
+gate cannot see: §5d's "3 of 3 identical" compared token streams, and an argmax is
+insensitive to the probabilities around it.
+
+**Cause not identified — do not repeat a guess.** "Sharper with the same argmax" fits
+a logits difference, but it also fits a shaping difference in how each runtime maps
+its top-k onto the nucleus, and the two have different fixes. What separates them is
+already in the repo: `mtplx-rs parity --trace` and `reference.py --trace` on the same
+cases through `rust/tools/parity/compare_kl.py`, which compares the per-step
+distributions rather than the emitted tokens. If that KL is nonzero, the logits
+differ and the sampled gap is a downstream symptom of §5d's fused-lane numerics; if
+it is zero, the divergence is in the port's sampling path and #18's golden is not
+covering the code the server runs.
+
+Limits of this run, stated: position 0 only, so it is a marginal over one row and
+not a sequence-level claim. Atoms are rendered text, not ids, so two ids that
+render alike read as agreement — that biases the arms *together*, which makes the
+observed divergence conservative. n=600, so cells below ~1% are noise. And ambient
+load was 4.2–7.2 across the phases rather than a quiet window.
