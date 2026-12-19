@@ -223,7 +223,7 @@ impl Lut4Switch {
         };
         // Python returns before it reads the map when there are no pairs.
         if eids.is_empty() {
-            return Ok(zeros_dtype(&[0, self.output_dims()], x.dtype())?);
+            return Ok(zeros_dtype(&[0, self.output_cols()], x.dtype())?);
         }
         if rmap.len() != eids.len() {
             return bad(format!(
@@ -285,7 +285,19 @@ impl Lut4Switch {
             position[p] = length("pairs", i)?;
         }
         let position = Array::from_slice(&position, &[length("pairs", order.len())?]);
-        Ok(concatenate(&parts, 0)?.take_axis(&position, 0)?)
+        let product = concatenate(&parts, 0)?.take_axis(&position, 0)?;
+        if !self.paired {
+            return Ok(product);
+        }
+        // A paired buffer holds gate rows then up rows, and the tile kernel writes
+        // their product from its epilogue. This path has no epilogue, so it must take
+        // that product itself: returning the raw concatenation would be both twice as
+        // wide and arithmetically wrong. Python does the same split and product in
+        // `_FusedGateUpSwitchGLU.__call__`'s reference branch (`mx.split(gu_2d, 2,
+        // axis=-1)`, then `nn.silu(g_t) * u_t`).
+        let half = self.up_offset();
+        crate::swiglu(&product.index((.., 0..half)), &product.index((.., half..)))
+            .map_err(|e| Error::Format(format!("lut4_lm paired reference: {e:?}")))
     }
 
     /// The projection of `x` by the experts `indices`, as Python's
@@ -395,7 +407,7 @@ impl Lut4Switch {
             let y =
                 self.project(&x.reshape(&[rows, 1, inputs])?, &as_u32(indices)?, None, pre_rotated)?;
             return Ok((
-                y.reshape(&with_last(x.shape(), self.output_dims()))?,
+                y.reshape(&with_last(x.shape(), self.output_cols()))?,
                 self.out_h32,
             ));
         }
@@ -427,7 +439,7 @@ impl Lut4Switch {
         };
         let y = self.project(&tokens, &sorted_idx, Some(&row_map), pre_rotated)?;
         let mut shape = indices.shape().to_vec();
-        shape.extend([1, self.output_dims()]);
+        shape.extend([1, self.output_cols()]);
         Ok((take_axis(&y, &inv_order, 0)?.reshape(&shape)?, self.out_h32))
     }
 
@@ -505,7 +517,7 @@ impl Lut4Switch {
         let flat = indices.flatten(None, None)?;
         if sorted {
             let y = self.reference_as(&x_flat, &flat, None, pre_rotated)?;
-            return Ok(y.reshape(&with_last(x.shape(), self.output_dims()))?);
+            return Ok(y.reshape(&with_last(x.shape(), self.output_cols()))?);
         }
         let rows = x_flat.shape()[0];
         let pairs = flat.shape()[0];
@@ -525,7 +537,7 @@ impl Lut4Switch {
         };
         let y = self.reference_as(&x_flat, &flat, row_map.as_ref(), pre_rotated)?;
         let mut shape = indices.shape().to_vec();
-        shape.extend([1, self.output_dims()]);
+        shape.extend([1, self.output_cols()]);
         Ok(y.reshape(&shape)?)
     }
 }
