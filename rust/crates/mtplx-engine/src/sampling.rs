@@ -1,8 +1,12 @@
 //! Token choice: greedy (`mx.argmax`, the parity path) or temperature
-//! sampling with top-k and top-p on the host.
+//! sampling on the host under Python's served law: softmax over the whole row,
+//! the top-p nucleus measured on that mass, then top-k, renormalised over the
+//! survivors (`mtplx.sampling.apply_top_p_top_k`).
 //!
 //! The sampled path is not bit-compatible with the Python sampler (its random
-//! stream differs); greedy decoding is.
+//! stream differs); greedy decoding is. The distribution it draws from is
+//! matched exactly, and `rust/tools/parity/sampler-golden.json` is the
+//! authority for it.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -45,11 +49,67 @@ impl Default for SamplingParams {
     }
 }
 
+/// One logits row's processed sampling distribution: the ids that survive
+/// temperature, top-p and top-k, in descending probability, with mass summing
+/// to one. A chain-rejection round needs the probabilities themselves, not
+/// only a draw, so the law lives here and the sampler draws from it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Distribution {
+    ids: Vec<u32>,
+    probs: Vec<f64>,
+}
+
+impl Distribution {
+    /// The surviving ids, most likely first.
+    #[must_use]
+    pub fn ids(&self) -> &[u32] {
+        &self.ids
+    }
+
+    /// Each surviving id's probability, `ids` in the same order.
+    #[must_use]
+    pub fn probs(&self) -> &[f64] {
+        &self.probs
+    }
+
+    /// `p(token)`, zero for an id the support does not hold — Python's
+    /// `SparseDistribution.probability`.
+    #[must_use]
+    pub fn probability(&self, id: i64) -> f64 {
+        let Ok(want) = u32::try_from(id) else {
+            return 0.0;
+        };
+        self.ids
+            .iter()
+            .position(|&held| held == want)
+            .map_or(0.0, |at| self.probs[at])
+    }
+
+    /// Draw one id with `uniform` as the unit interval.
+    ///
+    /// `uniform` is the stream's next value in [0, 1). An inverse-CDF walk,
+    /// the same atom assignment as `numpy.random.Generator.choice` with `p`.
+    fn draw(&self, uniform: f64) -> i64 {
+        let mut cut = 0.0;
+        for (&id, &p) in self.ids.iter().zip(&self.probs) {
+            cut += p;
+            if uniform < cut {
+                return i64::from(id);
+            }
+        }
+        i64::from(*self.ids.last().unwrap_or(&0))
+    }
+}
+
 /// Chooses each token of one generation.
 pub struct Sampler {
     params: SamplingParams,
     state: u64,
-    probs: Vec<(u32, f32)>,
+    /// Softmax mass of the row, kept between calls so a decode loop does not
+    /// allocate two megabytes a token.
+    mass: Vec<f64>,
+    /// The id index `mass` is ranked through, kept for the same reason.
+    rank: Vec<u32>,
 }
 
 impl Sampler {
@@ -66,7 +126,8 @@ impl Sampler {
         Self {
             params,
             state: seed,
-            probs: Vec::new(),
+            mass: Vec::new(),
+            rank: Vec::new(),
         }
     }
 
@@ -133,50 +194,129 @@ impl Sampler {
                 &overlaid
             }
         };
-        let max = values.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-        if !max.is_finite() {
-            return Err(Error::Request("non-finite logits".into()));
-        }
-        let inv_temp = 1.0 / self.params.temperature;
-        self.probs.clear();
-        self.probs.extend(
-            values
-                .iter()
-                .zip(0u32..)
-                .map(|(&l, i)| (i, ((l - max) * inv_temp).exp())),
-        );
-        let by_prob_desc = |a: &(u32, f32), b: &(u32, f32)| b.1.total_cmp(&a.1);
-        if self.params.top_k > 0 && self.params.top_k < self.probs.len() {
-            self.probs
-                .select_nth_unstable_by(self.params.top_k - 1, by_prob_desc);
-            self.probs.truncate(self.params.top_k);
-        }
-        if self.params.top_p < 1.0 {
-            self.probs.sort_unstable_by(by_prob_desc);
-            let total: f64 = self.probs.iter().map(|p| f64::from(p.1)).sum();
-            let top_p = f64::from(self.params.top_p);
-            let mut mass = 0.0;
-            let mut keep = self.probs.len();
-            for (n, p) in self.probs.iter().enumerate() {
-                mass += f64::from(p.1) / total;
-                if mass >= top_p {
-                    keep = n + 1;
-                    break;
-                }
-            }
-            self.probs.truncate(keep);
-        }
-        let total: f64 = self.probs.iter().map(|p| f64::from(p.1)).sum();
-        let mut target = self.uniform() * total;
-        for &(id, p) in &self.probs {
-            let p = f64::from(p);
-            if target < p {
-                return Ok(i64::from(id));
-            }
-            target -= p;
-        }
-        Ok(self.probs.last().map_or(0, |p| i64::from(p.0)))
+        let dist = self.distribution(values)?;
+        Ok(dist.draw(self.uniform()))
     }
+
+    /// The processed distribution of a raw logits row: `mtplx.sampling`'s
+    /// `softmax` followed by `apply_top_p_top_k`, which is the law the served
+    /// sampler draws under and the one a speculative round's target `p` is.
+    ///
+    /// Order matters and is not interchangeable: the nucleus is measured on the
+    /// whole row's mass, so a top-k cut changes which token crosses `top_p`.
+    /// Python removed the alternative (nucleus on the `k` survivors' own
+    /// renormalised mass) on 2026-09-08 after auditing 4-5% total variation a
+    /// token at this family's 1.0/0.95/20 settings; the port had that one.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the row has no finite maximum.
+    pub fn distribution(&mut self, values: &[f32]) -> Result<Distribution> {
+        processed(
+            &mut self.mass,
+            &mut self.rank,
+            values,
+            f64::from(self.params.temperature),
+            f64::from(self.params.top_p),
+            self.params.top_k,
+        )
+    }
+}
+
+/// Python's `softmax` followed by `apply_top_p_top_k` on a host row: the
+/// served sampling law. `mass` and `rank` are scratch a decode loop reuses.
+fn processed(
+    mass: &mut Vec<f64>,
+    rank: &mut Vec<u32>,
+    values: &[f32],
+    temperature: f64,
+    top_p: f64,
+    top_k: usize,
+) -> Result<Distribution> {
+    let width = values.len();
+    if width == 0 {
+        return Err(Error::Request("an empty logits row".into()));
+    }
+    // `softmax` divides by the temperature before it shifts by the maximum;
+    // the other grouping rounds differently.
+    mass.clear();
+    mass.extend(values.iter().map(|&l| f64::from(l) / temperature));
+    let max = mass.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    if !max.is_finite() {
+        return Err(Error::Request("non-finite logits".into()));
+    }
+    for m in mass.iter_mut() {
+        *m = (*m - max).exp();
+    }
+    let total: f64 = mass.iter().sum();
+    let usable = total.is_finite() && total > 0.0;
+    if !usable {
+        return Err(Error::Request("non-finite logits".into()));
+    }
+    // Descending mass, exact ties by ascending id. That total order is what
+    // `deterministic_top_k_order` produces, so the first `k` under it are the
+    // `k` survivors Python picks, including which id wins at the cutoff.
+    let mass_at = |id: &u32| mass[usize::try_from(*id).unwrap_or(0)];
+    let by_mass_desc = |a: &u32, b: &u32| mass_at(b).total_cmp(&mass_at(a)).then_with(|| a.cmp(b));
+    // A top-k at or past the row's width bounds nothing, as
+    // `bounded_top_k = top_k if top_k and 0 < top_k < width else 0` reads it.
+    let bounded = top_k > 0 && top_k < width;
+    rank.clear();
+    rank.extend((0..width).map(|i| u32::try_from(i).unwrap_or(u32::MAX)));
+    let held = if bounded {
+        rank.select_nth_unstable_by(top_k - 1, by_mass_desc);
+        rank[..top_k].sort_unstable_by(by_mass_desc);
+        top_k
+    } else {
+        rank.sort_unstable_by(by_mass_desc);
+        width
+    };
+    // The nucleus keep-rule, on the whole row's mass rather than the
+    // survivors' renormalised mass: a token is kept while the mass ahead of it
+    // is under `top_p`, which keeps the first token of any row.
+    let mut keep = held;
+    if top_p > 0.0 && top_p < 1.0 {
+        keep = 0;
+        let mut before = 0.0;
+        for &id in rank.iter().take(held) {
+            if before >= top_p {
+                break;
+            }
+            keep += 1;
+            before += mass_at(&id) / total;
+        }
+    }
+    let ranked_ids: Vec<u32> = rank[..keep].to_vec();
+    let raw: Vec<f64> = ranked_ids.iter().map(mass_at).map(|m| m / total).collect();
+    // A survivor of a masked row has no mass at all. Python's dense row keeps
+    // it as a zero and every reader takes its support from `probs > 0`, so a
+    // zero here is not a token the law offers — and a chain round would price
+    // a residual against a `q` that can never be drawn from.
+    let mut ids: Vec<u32> = Vec::with_capacity(keep);
+    let mut mass_kept: Vec<f64> = Vec::with_capacity(keep);
+    for (&id, &p) in ranked_ids.iter().zip(&raw) {
+        if p > 0.0 {
+            ids.push(id);
+            mass_kept.push(p);
+        }
+    }
+    if ids.is_empty() {
+        return Err(Error::Request("no ranked token has mass".into()));
+    }
+    let kept: f64 = mass_kept.iter().sum();
+    let renormalisable = kept.is_finite() && kept > 0.0;
+    if !renormalisable {
+        // The reference's fallback for a row with no mass: the argmax alone,
+        // `np.argmax`'s lowest such id — which the rank's own order puts first.
+        return Ok(Distribution {
+            ids: vec![ranked_ids[0]],
+            probs: vec![1.0],
+        });
+    }
+    Ok(Distribution {
+        ids,
+        probs: mass_kept.iter().map(|&p| p / kept).collect(),
+    })
 }
 
 /// A host copy of `row` with `overlay` subtracted.
