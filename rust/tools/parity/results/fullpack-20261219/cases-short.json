@@ -1,0 +1,48 @@
+{
+ "cases": [
+  {
+   "name": "h2h-guess",
+   "model": true,
+   "enable_thinking": false,
+   "messages": [
+    {
+     "role": "user",
+     "content": "I'm thinking of a number between 1 and 10. It is"
+    }
+   ]
+  },
+  {
+   "name": "h2h-colour",
+   "model": true,
+   "enable_thinking": false,
+   "messages": [
+    {
+     "role": "user",
+     "content": "Name a colour:"
+    }
+   ]
+  },
+  {
+   "name": "h2h-recommend",
+   "model": true,
+   "enable_thinking": false,
+   "messages": [
+    {
+     "role": "user",
+     "content": "The best book I read recently was"
+    }
+   ]
+  },
+  {
+   "name": "h2h-opposite",
+   "model": true,
+   "enable_thinking": false,
+   "messages": [
+    {
+     "role": "user",
+     "content": "The opposite of 'abundant' is"
+    }
+   ]
+  }
+ ]
+}

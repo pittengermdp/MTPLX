@@ -1,0 +1,41 @@
+17:26:21 === window opened 20261219-172621 ===
+17:26:21 out /Users/pittengermdp/development/MTPLX/.qwen/worktrees/perf/rust/tools/parity/results/fullpack-20261219
+17:26:22 binary /Users/pittengermdp/.cargo-target/release/mtplx-rs sha256 af3975bee1a6274f
+17:26:22 census /tmp/sl/census-merged.jsonl reports 5 movers: MTPLX_QWEN4_MOE_COALESCED MTPLX_FUSED_QSA_QKV MTPLX_FUSED_GATE_UP MTPLX_GDN_WIDE_RECURRENCE MTPLX_GDN_CHUNKED_WY_NAX
+17:26:22 probes: singles over the movers, group known:MTPLX_QWEN4_MOE_COALESCED,MTPLX_FUSED_QSA_QKV,MTPLX_FUSED_GATE_UP,MTPLX_GDN_WIDE_RECURRENCE,MTPLX_GDN_CHUNKED_WY_NAX and group rest:*,!MTPLX_QWEN4_MOE_COALESCED,!MTPLX_FUSED_QSA_QKV,!MTPLX_FUSED_GATE_UP,!MTPLX_GDN_WIDE_RECURRENCE,!MTPLX_GDN_CHUNKED_WY_NAX
+17:26:22 lock taken as fullpack-attribution 20261219-172621 pid 88605
+17:26:22 production set        7 MTPLX_ variables
+17:26:29 production evicted; free 85.1 GiB
+17:26:29 --- 1/5 verify_class_timing: the greedy verify round, by class ---
+17:26:29     (it refuses to report a number unless row-stable kernels ran: kernel_calls up,
+17:26:29      row_fallbacks and proofs_failed flat)
+17:26:29 class timing rc=101 -> /Users/pittengermdp/development/MTPLX/.qwen/worktrees/perf/rust/tools/parity/results/fullpack-20261219/class-timing.json
+17:26:29 --- ar-short (AR, h2h prompts): pass 1, traces ---
+17:28:15 ar-short pass 1 rc=0; traces        8
+17:28:15 --- ar-short: port trace ---
+17:28:18 ar-short port trace rc=0
+17:28:18 --- ar-short: pass 2, ranked against the port ---
+17:28:18 ar-short pass 2 rc=0
+17:28:18 --- ar-short: python stock arm ---
+17:28:24 ar-short stock vs port: all: 4 of 4 identical, 76 steps, mean KL 2.581e-07, max 1.911e-05, top-1 1.0000
+17:28:24 --- ar-long (AR, 8K and 2.7K prompts): pass 1, traces ---
+17:30:18 ar-long pass 1 rc=0; traces        8
+17:30:18 --- ar-long: port trace ---
+17:30:24 ar-long port trace rc=0
+17:30:24 --- ar-long: pass 2, ranked against the port ---
+17:30:24 ar-long pass 2 rc=0
+17:30:24 --- ar-long: python stock arm ---
+17:30:33 ar-long stock vs port: all: 2 of 2 identical, 16 steps, mean KL 1.709e-02, max 1.592e-01, top-1 1.0000
+17:30:33 --- block4 (block-drafter width 4): pass 1, traces ---
+17:32:10 block4 pass 1 rc=0; traces        8
+17:32:10 --- block4: port trace ---
+17:32:12 block4 port trace rc=0
+17:32:12 --- block4: pass 2, ranked against the port ---
+17:32:12 block4 pass 2 rc=1
+17:32:12 --- block4: python stock arm ---
+17:32:17 block4 stock vs port: TypeError: unsupported format string passed to NoneType.__format__
+17:32:17 === window work done ===
+17:32:17 produced: ar-long/results.jsonl ar-short/results.jsonl block4/results.jsonl 
+17:32:17 lock released
+17:32:17 restoring production serve
+17:33:08 production: {"ok":true,"model":"qwen4-35b-a3b-optimized-speed","model_path":"/Users/pittengermdp/.mtplx/models/Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-

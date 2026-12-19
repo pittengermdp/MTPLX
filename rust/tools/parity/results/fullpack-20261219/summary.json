@@ -1,0 +1,192 @@
+{
+ "measured": "2026-12-19",
+ "tree": "9a8f942cbbdb025c2fa605006be1c856a1073216",
+ "pack": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Speed (40 layers, block_size 8)",
+ "binary_sha256_prefix": "af3975bee1a6274f",
+ "arms": {
+  "ar-short": {
+   "movers": [
+    "MTPLX_FUSED_GATE_UP",
+    "MTPLX_FUSED_QSA_QKV",
+    "MTPLX_QWEN4_MOE_COALESCED"
+   ],
+   "per_variable": {
+    "MTPLX_GDN_WIDE_RECURRENCE": {
+     "moved": false,
+     "mean_kl": 0.0,
+     "ref_mean_kl": 0.03487978192837419,
+     "identical": "4/4",
+     "ref_identical": "1/4"
+    },
+    "MTPLX_GDN_CHUNKED_WY_NAX": {
+     "moved": false,
+     "mean_kl": 0.0,
+     "ref_mean_kl": 0.03487978192837419,
+     "identical": "4/4",
+     "ref_identical": "1/4"
+    },
+    "MTPLX_QWEN4_MOE_COALESCED": {
+     "moved": true,
+     "mean_kl": 0.019601771710559022,
+     "ref_mean_kl": 0.10232664616601157,
+     "identical": "2/4",
+     "ref_identical": "0/4"
+    },
+    "MTPLX_FUSED_QSA_QKV": {
+     "moved": true,
+     "mean_kl": 0.05655104251626005,
+     "ref_mean_kl": 0.020846786735320044,
+     "identical": "1/4",
+     "ref_identical": "2/4"
+    },
+    "MTPLX_FUSED_GATE_UP": {
+     "moved": true,
+     "mean_kl": 0.018053675379482294,
+     "ref_mean_kl": 0.10180697483618568,
+     "identical": "2/4",
+     "ref_identical": "0/4"
+    }
+   },
+   "digests": {
+    "bare": "c8a8ac8fc4e7c56a",
+    "stock": "f5ad87f2e272c357",
+    "port": "a8e25180905a7b34",
+    "group_known": "f5ad87f2e272c357",
+    "group_rest": "c8a8ac8fc4e7c56a"
+   },
+   "stock_vs_port": null,
+   "known_equals_stock": true,
+   "rest_equals_bare": true
+  },
+  "ar-long": {
+   "movers": [
+    "MTPLX_FUSED_GATE_UP",
+    "MTPLX_GDN_CHUNKED_WY_NAX",
+    "MTPLX_GDN_WIDE_RECURRENCE",
+    "MTPLX_QWEN4_MOE_COALESCED"
+   ],
+   "per_variable": {
+    "MTPLX_GDN_WIDE_RECURRENCE": {
+     "moved": true,
+     "mean_kl": 0.007313044823623101,
+     "ref_mean_kl": 0.06148913675274697,
+     "identical": "1/2",
+     "ref_identical": "2/2"
+    },
+    "MTPLX_GDN_CHUNKED_WY_NAX": {
+     "moved": true,
+     "mean_kl": 0.03885326077909688,
+     "ref_mean_kl": 0.05934657582761338,
+     "identical": "1/2",
+     "ref_identical": "1/2"
+    },
+    "MTPLX_QWEN4_MOE_COALESCED": {
+     "moved": true,
+     "mean_kl": 0.000644821122923453,
+     "ref_mean_kl": 0.10470087544833845,
+     "identical": "2/2",
+     "ref_identical": "1/2"
+    },
+    "MTPLX_FUSED_QSA_QKV": {
+     "moved": false,
+     "mean_kl": 0.0,
+     "ref_mean_kl": 0.10960137881934871,
+     "identical": "2/2",
+     "ref_identical": "1/2"
+    },
+    "MTPLX_FUSED_GATE_UP": {
+     "moved": true,
+     "mean_kl": 0.000644821122923453,
+     "ref_mean_kl": 0.10470087544833845,
+     "identical": "2/2",
+     "ref_identical": "1/2"
+    }
+   },
+   "digests": {
+    "bare": "ffa5a82f20ef1f8c",
+    "stock": "f91524550e1f8247",
+    "port": "66551cf17c3d3ab5",
+    "group_known": "474ee693d41782d6",
+    "group_rest": "ffa5a82f20ef1f8c"
+   },
+   "stock_vs_port": null,
+   "known_equals_stock": false,
+   "rest_equals_bare": true
+  },
+  "block4": {
+   "movers": [
+    "MTPLX_FUSED_GATE_UP",
+    "MTPLX_FUSED_QSA_QKV",
+    "MTPLX_QWEN4_MOE_COALESCED"
+   ],
+   "per_variable": {
+    "MTPLX_GDN_WIDE_RECURRENCE": {
+     "moved": false,
+     "mean_kl": null,
+     "ref_mean_kl": null,
+     "identical": "4/4",
+     "ref_identical": "2/4"
+    },
+    "MTPLX_GDN_CHUNKED_WY_NAX": {
+     "moved": false,
+     "mean_kl": null,
+     "ref_mean_kl": null,
+     "identical": "4/4",
+     "ref_identical": "2/4"
+    },
+    "MTPLX_QWEN4_MOE_COALESCED": {
+     "moved": true,
+     "mean_kl": null,
+     "ref_mean_kl": null,
+     "identical": "3/4",
+     "ref_identical": "None/None"
+    },
+    "MTPLX_FUSED_QSA_QKV": {
+     "moved": true,
+     "mean_kl": null,
+     "ref_mean_kl": null,
+     "identical": "2/4",
+     "ref_identical": "None/None"
+    },
+    "MTPLX_FUSED_GATE_UP": {
+     "moved": true,
+     "mean_kl": null,
+     "ref_mean_kl": null,
+     "identical": "2/4",
+     "ref_identical": "None/None"
+    }
+   },
+   "digests": {
+    "bare": "85570e86e828b689",
+    "stock": "2e0dc098eb7abb4a",
+    "port": "8f9241c65096d171",
+    "group_known": "a8b9b984c7fc7120",
+    "group_rest": "dbb2500fd0cc750d"
+   },
+   "stock_vs_port": null,
+   "known_equals_stock": false,
+   "rest_equals_bare": false
+  }
+ },
+ "stock_cell_log": [
+  "all: 4 of 4 identical, 76 steps, mean KL 2.581e-07, max 1.911e-05, top-1 1.0000",
+  "all: 2 of 2 identical, 16 steps, mean KL 1.709e-02, max 1.592e-01, top-1 1.0000",
+  "TypeError: unsupported format string passed to NoneType.__format__"
+ ],
+ "production_env": [
+  "MTPLX_COMPUTE_MODE=lossless",
+  "MTPLX_VLLM_METAL_PAGED_KV_QUANT=off",
+  "MTPLX_PAGED_KV_QUANT=off",
+  "MTPLX_SPECULATION_MODE=auto",
+  "MTPLX_ATTENTION_QUANT=auto",
+  "MTPLX_PLE_GPU=0",
+  "MTPLX_FAN_MODE=smart"
+ ],
+ "notes": [
+  "ar-short: attribution complete -- the five known lanes alone reproduce all 49 pins, and the other 44 alone reproduce bare, both by digest equality.",
+  "ar-long: the 44 remain inert as a group but the five are not sufficient -- an interaction.",
+  "block4: neither holds. The served arm is unresolved; block_census_window.sh probes all 49 pins there.",
+  "MTPLX_PLE_GPU is set by production AND pinned by stock.env, which contradicts the earlier note that none of production's seven names appear in it. The variable probes inert.",
+  "mean_kl is None on the block arm by construction: a speculative trace carries per-forward rows with no logsumexp, so detection rides the digest."
+ ]
+}

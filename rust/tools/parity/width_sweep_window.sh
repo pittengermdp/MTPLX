@@ -1,0 +1,102 @@
+#!/bin/bash
+# Is the port's 1.79x deficit real, or is it width 4 measured against width 8?
+
+# The 2026-12-19 sampled table benched the port at `--block-width 4` against the live
+# production serve. Production sets no MTPLX_BLOCK_DRAFT_WIDTH, and on M5+ NAX a lossless
+# greedy drafter stays at M = block_size, which this pack's block_drafter/config.json says
+# is 8. So the two sides were not drafting the same width, and the port's marginal verify
+# row is several times Python's -- which is exactly the condition under which a narrower
+# block is the port's best answer and a wider one is Python's. Sweeping the port's own
+# width finds its optimum instead of assuming one, and says what its marginal row costs
+# from the server side rather than from an inference.
+#
+# PAIR (MTPLX_FUSED_GATE_UP=1) is on in every arm: it changes no token and bought 9.1%
+# greedy, so leaving it out would measure an arm nobody intends to serve.
+#
+# `sampled_spec_arm.py` takes and releases the m5-model-load lock itself and refuses to
+# start below its free-memory floor, so this script only has to wait for the lock to be
+# clear enough to try. It reads every arm back from /health and aborts on a mismatch, which
+# is what makes the table an arm effect rather than a configuration accident.
+#
+#   bash rust/tools/parity/width_sweep_window.sh
+#
+# Refuses ports 8000/8003 and writes no thermal setting.
+
+set -uo pipefail
+
+REPO="${REPO:-$HOME/development/MTPLX}"
+WORKTREE="${WORKTREE:-$REPO/.qwen/worktrees/perf}"
+PACK="${PACK:-$HOME/.mtplx/models/Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Speed}"
+PY="${PY:-$HOME/Library/Application Support/MTPLX/runtime-venv/bin/python}"
+RS="${RS:-$HOME/.cargo-target/release/mtplx-rs}"
+LOCK="$HOME/.mtplx/locks/m5-model-load"
+QUEUED="$HOME/.mtplx/locks/m5-window-queued"
+STAMP="$(date +%Y%m%d-%H%M%S)"
+OUT_DIR="${OUT_DIR:-$WORKTREE/rust/tools/parity/results/width-sweep-$STAMP}"
+LOG="$OUT_DIR/window.log"
+PORT="${PORT:-8096}"
+ROUNDS="${ROUNDS:-3}"
+TOKENS="${TOKENS:-256}"
+
+mkdir -p "$OUT_DIR"
+exec >>"$LOG" 2>&1
+say() { printf '%s %s\n' "$(date '+%H:%M:%S')" "$*"; }
+say "=== width sweep $STAMP, port $PORT, $ROUNDS rounds x $TOKENS tokens ==="
+say "binary $RS sha256 $(shasum -a 256 "$RS" 2>/dev/null | cut -c1-16)"
+[[ -x "$RS" ]] || { say "abort: no release binary at $RS"; exit 1; }
+
+: > "$QUEUED/width-sweep-$$"
+trap 'rm -f "$QUEUED/width-sweep-$$"' EXIT
+start="$(date +%s)"
+while [[ -d "$LOCK" ]]; do
+    say "waiting: lock held by $(cat "$LOCK/owner" 2>/dev/null || echo unknown)"
+    # `(( expr ))` exits 0 when expr is nonzero, so an inline `||` on a comparison fires
+    # on the *false* branch. This inverted once on 2026-12-19 and gave up after one pass.
+    if (( $(date +%s) - start > 21600 )); then
+        say "give up: six hours waiting"
+        exit 1
+    fi
+    sleep 30
+done
+say "lock clear; the driver will take it itself"
+
+cd "$WORKTREE" || exit 1
+ARMS=()
+for w in 2 3 4 6 8; do
+    ARMS+=(--arm "w${w}=${RS}::--block-width ${w} --sampled-speculation MTPLX_FUSED_GATE_UP=1")
+done
+# Greedy at the widest width separates a trunk that is slow per row from a chain path
+# that is slow: same drafting, no rejection sampling.
+ARMS+=(--arm "w8-greedy=${RS}::--block-width 8 MTPLX_FUSED_GATE_UP=1")
+# And no drafting at all, the marginal-cost denominator.
+ARMS+=(--arm "ar-only=${RS}::MTPLX_FUSED_GATE_UP=1")
+
+PYTHONPATH="$WORKTREE" "$PY" -u scripts/bench/qwen4_port/sampled_spec_arm.py \
+    --pack "$PACK" --bin "$RS" --port "$PORT" --rounds "$ROUNDS" --tokens "$TOKENS" \
+    --out "$OUT_DIR/width-sweep.json" "${ARMS[@]}"
+say "driver rc=$? -> $OUT_DIR/width-sweep.json"
+
+# The driver writes its own summary and its per-arm /health read-back; print both, because
+# the health row is what proves each arm really served the width its label claims.
+python3 - "$OUT_DIR/width-sweep.json" <<'EOF'
+import json, sys
+doc = json.load(open(sys.argv[1]))
+print(f"{'arm':12s} {'sampling':9s} {'ms/token':>9s} {'tok/s':>7s} {'accept':>7s}  "
+      f"{'mode/width as served':>24s}")
+for key, row in sorted((doc.get("summary") or {}).items()):
+    arm, _, sampling = key.partition("/")
+    health = (doc.get("health") or {}).get(arm) or {}
+    served = f"{health.get('generation_mode')}/{health.get('block_width')}"
+    print(f"{arm:12s} {sampling:9s} {row['decode_ms_median']:9.3f} {row['tok_s_median']:7.1f} "
+          f"{str(row['acceptance_median']):>7s}  {served:>24s}  n={row['n']}")
+for label, health in sorted((doc.get("health") or {}).items()):
+    if health.get("sampled_speculation") is not None:
+        print(f"  health {label}: sampled={health.get('sampled_speculation')} "
+              f"draft_temperature={health.get('draft_temperature')} "
+              f"loaded_s={health.get('loaded_s')}")
+if doc.get("errors"):
+    print(f"errors: {len(doc['errors'])}")
+    for err in doc["errors"][:5]:
+        print(f"  round {err['round']} {err['arm']}: {err['error'][:160]}")
+EOF
+say "=== done, $OUT_DIR ==="
