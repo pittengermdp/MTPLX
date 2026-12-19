@@ -316,6 +316,13 @@ impl Sampler {
         let ids = argpartition_axis(scaled.negative()?, k - 1, -1)?.index((.., ..k));
         let log_w = take_along_axis(&scaled, &ids, -1)?;
         let ids = ids.as_dtype(Dtype::Uint32)?;
+        // `as_slice` reads the buffer in order, so a sliced or gathered array
+        // has to be laid out first; `index((.., ..k))` over an argpartition is
+        // not contiguous, and mlx-rs panics the calling thread rather than
+        // returning from it.
+        let ids = ids.contiguous()?;
+        let log_w = log_w.contiguous()?;
+        let log_total = log_total.contiguous()?;
         eval([&ids, &log_w, &log_total])?;
         let id_slice = ids.as_slice::<u32>();
         let value_slice = log_w.as_slice::<f32>();
@@ -749,5 +756,72 @@ mod tests {
         for _ in 0..8 {
             assert_eq!(sampler.sample(&logits).ok(), Some(0));
         }
+    }
+
+    /// The device-to-host read of a chain round's target rows, exercised for
+    /// real rather than asserted from configuration.
+    ///
+    /// `row_distributions` slices an `argpartition` result, and that slice is
+    /// not contiguous: reading it without laying it out first panics inside
+    /// mlx-rs and takes the engine thread with it, which on a server looks
+    /// exactly like a slow arm. The pure law above cannot see that at all, so
+    /// this goes through MLX and checks what a round needs — one distribution
+    /// per row, each holding its mass on ids the row actually offers.
+    #[test]
+    fn a_verify_read_gives_every_row_a_distribution_it_can_draw() {
+        // Four rows over a small vocabulary, each peaked on a different id.
+        let rows = 4usize;
+        let vocab = 7usize;
+        let mut values = vec![0.0f32; rows * vocab];
+        for row in 0..rows {
+            values[row * vocab + row] = 6.0;
+            values[row * vocab + (row + 1) % vocab] = 2.0;
+        }
+        let logits = Array::from_slice(&values, &[1, rows_i32(rows), vocab_i32(vocab)]);
+        let mut sampler = Sampler::new(SamplingParams {
+            temperature: 1.0,
+            top_p: 0.95,
+            top_k: 3,
+            seed: Some(5),
+        });
+        let got = sampler
+            .row_distributions(&logits, rows)
+            .expect("a verify's target rows");
+        assert_eq!(got.len(), rows);
+        for (row, dist) in got.iter().enumerate() {
+            let mass: f64 = dist.probs().iter().sum();
+            assert!((mass - 1.0).abs() < 1e-9, "row {row} mass {mass}");
+            let offered: Vec<i64> = dist.ids().iter().map(|&id| i64::from(id)).collect();
+            let peaked = i64::try_from(row).unwrap_or(-1);
+            assert!(
+                offered.contains(&peaked),
+                "row {row} should hold its peaked id {peaked}, offers {offered:?}"
+            );
+            for id in dist.ids() {
+                assert!(dist.probability(i64::from(*id)) > 0.0, "a zero in the support");
+            }
+            // A draw from each row lands inside that row's support.
+            for &coin in &[0.0, 0.5, 0.9] {
+                assert!(
+                    offered.contains(&dist.draw(coin)),
+                    "row {row} drew outside its support at coin {coin}"
+                );
+            }
+        }
+        // And the top-k the sparse form needs is the one thing it cannot do
+        // without, so a request that omits it is refused rather than guessed at.
+        let mut unbounded = Sampler::new(SamplingParams {
+            top_k: 0,
+            ..sampler.params
+        });
+        assert!(unbounded.row_distributions(&logits, rows).is_err());
+    }
+
+    fn rows_i32(n: usize) -> i32 {
+        i32::try_from(n).unwrap_or(1)
+    }
+
+    fn vocab_i32(n: usize) -> i32 {
+        i32::try_from(n).unwrap_or(1)
     }
 }

@@ -522,6 +522,9 @@ pub(crate) async fn health(State(state): State<Arc<AppState>>) -> Json<Value> {
     body.insert("load_mtp".into(), json!(engine.mtp_depth.is_some()));
     body.insert("mtp_enabled".into(), json!(engine.mtp_depth.is_some()));
     body.insert("depth".into(), json!(engine.mtp_depth.unwrap_or(0)));
+    // `depth` is the MTP head's, which is 0 on a block-drafter server, so an arm
+    // that drafted at all could not be told from one that did not.
+    body.insert("block_width".into(), json!(engine.block_width.unwrap_or(0)));
     // A gate that measures sampled speculation has to know the server is on it;
     // without this a forgotten flag reads as a slow lane rather than an
     // unmeasured one.

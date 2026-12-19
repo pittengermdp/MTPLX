@@ -6243,3 +6243,73 @@ drafting quality — acceptance is the port's own. The unported fused LUT4 lanes
 "Production's chain, later") are the leading candidate for the MoE share and are inventory-graded at
 ~500–700 lines for PAIR and ~150–250 for OUT_H32, both claimed bit-identical to the stock chain and
 therefore gateable on fixtures alone.
+
+### Sampled traffic drafts, and the paired lane's price (MP-M5, 2026-12-19)
+
+Driver `scripts/bench/qwen4_port/sampled_spec_arm.py`, binary sha256
+`8ee68d72c2eeca2e` built at `30dfa84e`+`a15fc545`, pack
+`Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Speed` (the pack production serves),
+port `--block-width 4`, 256 output tokens, 3 rounds, order rotated per round,
+`MTPLX_MEMORY_LIMIT_BYTES` 41 GiB. One `m5-model-load` window, production evicted
+under the standing grant and restored after (`ok: true`, block-drafter). Load
+5.8–7.1 across the requests; the user accepted this as the machine's ambient
+baseline rather than a quiet window.
+
+**Every arm was read back from `/health` before it was timed**, and all twelve
+agreed with their labels: `generation_mode: block-drafter`, `block_width: 4`,
+`sampled_speculation` true only for `spec_on`/`spec_pair`. `draft_temperature`
+reported 1.0. That is why the table can be read as an arm effect and not a
+configuration accident.
+
+Decode, ms a token (median of 3 rounds):
+
+| arm | greedy | sampled | drafted | accepted | tokens a round |
+|---|---:|---:|---:|---:|---:|
+| `ar_only` (speculation off) | 11.459 | **19.308** | — | — | — |
+| `ar_pair` (`MTPLX_FUSED_GATE_UP=1`) | 10.508 | 18.202 | — | — | — |
+| `spec_on` (`--sampled-speculation`) | 11.164 | **12.946** | 336 | 142 (42.3%) | 2.25 |
+| `spec_pair` (both) | 10.516 | **12.287** | 336 | 142 (42.3%) | 2.25 |
+
+- **Hot spot 4 was the largest served gap and it is now closed by half.** Sampled
+  traffic — what production actually receives, at `--temperature 1.0 --top-p 0.95
+  --top-k 20` — goes 19.308 → 12.287 ms a token, **+57.1%**, because
+  `Handle::mode` had been sending every non-greedy request to one-token decoding.
+- **The paired LUT4 lane is numerically inert and materially faster.** 11.459 →
+  10.508 ms a token greedy, **+9.1%**, from one fewer launch per routed expert
+  pair. That reconciles with §5d's verdict rather than contradicting it: PAIR
+  changes no token (0 of 3 against the arm it replaced) and changes the clock by
+  9%. `ar_pair`'s sampled row is 18.202 against `ar_only`'s 19.308, the same gain
+  on the un-drafted lane.
+- Both gains compose: speculation and pairing are orthogonal switches, and the
+  combined arm is the fastest in every column.
+
+**The yardstick, measured the same day against the live production serve** with
+the same client and the same prompt: Python's sampled send is **6.863 ms a token**
+(145.8 tok/s decoding) at 47.2% acceptance and 2.51 tokens a round, its greedy send
+6.973. So the port's best arm, at 12.287 ms a token, is still **1.79× behind
+Python on served traffic**.
+
+What that rules out and what it leaves. The gap is no longer the missing lane, and
+it is no longer drafting quality — the port's acceptance (42.3%) and tokens a
+round (2.25) are close to Python's (47.2%, 2.51). It is now concentrated in the
+per-token cost of the trunk itself: the port's one-token decode is 19.3 ms where
+Python's AR is 13.5–15.8 ms (item 13). PAIR bought the MoE's gate/up launch back;
+the remaining candidates from §5's list that have not been ported are the row-stable
+verify in one launch per op (row 20, worth 3.5–4.5 ms a token on the drafted path)
+and the decode buffer rule inside the round (item 14, worth 1–2%).
+
+**Correction, recorded against myself.** The first version of this driver reported
+`accept=None` for every arm and I nearly wrote the number off as unavailable. The
+port does report the counters — under `server_timings.draft_n` and
+`draft_n_accepted`, not in `mtplx_stats` where the Python arm puts them. That
+asymmetry is the same one the memory on the Python server arm warns about; a driver
+that reads one name silently loses the other side's evidence.
+
+**Two bugs the window caught that no unit test could.** `Sampler::row_distributions`
+called `as_slice` on the non-contiguous result of slicing an `argpartition`, which
+panics inside mlx-rs and kills the engine thread — the server kept its socket and
+answered every later request with "the engine dropped the request", with no exit
+code and no client-visible cause. Seven chain-law tests, all green, could not see
+it: the failure is in the device-to-host bridge, not the arithmetic. And the
+driver's own readiness loop treated connection-refused during the pack load as
+fatal, so the first window produced twelve errors and no numbers.
