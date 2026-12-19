@@ -195,8 +195,21 @@ def long_prompt(pack: Path, tokens: int) -> str:
     return tokenizer.decode(ids) + LONG_QUESTION
 
 
-def request(port: int, messages: list[dict], max_tokens: int) -> dict:
-    body = json.dumps({"messages": messages, "stream": True, "max_tokens": max_tokens, "temperature": 0})
+# Production's sampled defaults, from the resident serve's own command line:
+# --temperature 1.0 --top-p 0.95 --top-k 20. `drafted_tokens` and friends are the
+# speculative counters Python reports per request; `ar` is the port's own.
+SAMPLED = {"temperature": 1.0, "top_p": 0.95, "top_k": 20}
+SPEC_STATS = ("drafted_tokens", "accepted_drafts", "block_draft_width",
+              "bonus_tokens", "correction_tokens", "generation_mode")
+
+
+def request(port: int, messages: list[dict], max_tokens: int, sampling: str = "greedy") -> dict:
+    if sampling == "greedy":
+        body = json.dumps({"messages": messages, "stream": True,
+                           "max_tokens": max_tokens, "temperature": 0})
+    else:
+        body = json.dumps({"messages": messages, "stream": True,
+                           "max_tokens": max_tokens, "seed": 1234, **SAMPLED})
     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=600)
     sent = time.perf_counter()
     conn.request("POST", "/v1/chat/completions", body, {"Content-Type": "application/json"})
@@ -236,6 +249,14 @@ def request(port: int, messages: list[dict], max_tokens: int) -> dict:
     extra = {"server_timings": timings} if timings else {}
     if stats:
         extra["mtplx_stats"] = {key: stats[key] for key in CACHE_STATS if key in stats}
+        if sampling != "greedy":
+            # A sampled send must show it drafted, or a lane that silently fell
+            # back to AR reads as a slow lane instead of an unmeasured one.
+            extra["speculation"] = {key: stats[key] for key in SPEC_STATS if key in stats}
+            drafted = stats.get("drafted_tokens") or 0
+            kept = stats.get("accepted_drafts") or 0
+            if drafted:
+                extra["spec_acceptance"] = round(kept / drafted, 3)
     cached = (usage.get("prompt_tokens_details") or {}).get("cached_tokens")
     if cached is not None:
         extra["cached_tokens"] = cached
@@ -340,10 +361,12 @@ def run_rust(spec: str, pack: Path, port: int, prompts: list[dict], log: Path) -
                 pass
             time.sleep(0.5)
         load_s = time.time() - started
-        request(port, unshared(prompts[0]["messages"], 0), 32)  # warm-up: compiles and first-touch pages
+        mode = prompts[0].get("sampling", "greedy")
+        request(port, unshared(prompts[0]["messages"], 0), 32, mode)  # warm-up
         for prompt, k in zip(prompts, prompt_keys(prompts)):
             try:
-                run = request(port, unshared(prompt["messages"], k), prompt["max_tokens"])
+                run = request(port, unshared(prompt["messages"], k), prompt["max_tokens"],
+                              prompt.get("sampling", "greedy"))
             except RuntimeError as error:  # a prompt this build refuses, such as one past its context
                 results.append({"prompt": prompt["name"], "error": str(error)[:300]})
                 continue
@@ -413,10 +436,12 @@ def run_python_server(spec: str, pack: Path, port: int, prompts: list[dict],
             time.sleep(1)
         load_s = time.time() - started
         mode = health(port).get("generation_mode")
-        request(port, unshared(prompts[0]["messages"], 0), 32)  # warm-up
+        request(port, unshared(prompts[0]["messages"], 0), 32,
+                prompts[0].get("sampling", "greedy"))  # warm-up
         for prompt, k in zip(prompts, prompt_keys(prompts)):
             try:
-                run = request(port, unshared(prompt["messages"], k), prompt["max_tokens"])
+                run = request(port, unshared(prompt["messages"], k), prompt["max_tokens"],
+                              prompt.get("sampling", "greedy"))
             except RuntimeError as error:
                 results.append({"prompt": prompt["name"], "error": str(error)[:300]})
                 continue
@@ -464,6 +489,11 @@ def main() -> int:
                         help="send each long prompt once more, as <name>-warm-hit, opened by its "
                              "cold twin's line so a session cache can restore it")
     parser.add_argument("--long-tokens", type=int, default=384)
+    parser.add_argument("--sampling", choices=("greedy", "sampled", "both"), default="greedy",
+                        help="greedy keeps today's table; sampled sends production's "
+                             "1.0/0.95/20, which is the traffic the server actually sees and "
+                             "the class the Rust lane did not draft for; both sends each "
+                             "prompt twice, the second as a separate <name>-sampled column")
     parser.add_argument("--quiet-load", type=float, default=4.0)
     parser.add_argument("--quiet-gpu", type=int, default=10)
     parser.add_argument("--quiet-hold-s", type=float, default=120)
@@ -490,6 +520,18 @@ def main() -> int:
         if args.warm_hit:
             prompts.append({"name": name + "-warm-hit", "messages": messages,
                             "max_tokens": args.long_tokens, "share": name})
+    if args.sampling in ("sampled", "both"):
+        greedy = list(prompts)
+        prompts = [] if args.sampling == "sampled" else greedy
+        for prompt in greedy:
+            # A sampled twin gets its own `unshared` line (no `share`), so no
+            # session-cache restore can serve it off the greedy send's prefix.
+            twin = dict(prompt)
+            twin["name"] = (prompt["name"] if args.sampling == "sampled"
+                            else prompt["name"] + "-sampled")
+            twin["sampling"] = "sampled"
+            twin.pop("share", None)
+            prompts.append(twin)
     logs = args.out.with_suffix(".logs")
     logs.mkdir(parents=True, exist_ok=True)
     prompts_file = logs / "prompts.json"
