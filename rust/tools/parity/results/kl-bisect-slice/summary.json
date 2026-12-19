@@ -1,0 +1,608 @@
+{
+ "measured": "2026-12-19",
+ "tree": "1ceae9149a3b29476b4a89069e727c81561dae70",
+ "instrument": "kl_bisect.py: reference.py --trace per configuration, numbers-digest equality (name/output_ids/trace/forwards) plus compare_kl.py",
+ "pack": "~/.mtplx/slices/qwen4-speed-4L (4-layer slice of Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Speed)",
+ "why_a_slice": "detects a lane, cannot rank one: the whole 44-lane difference measures 2.09e-07 here against 3.438e-02 on the 48-layer pack",
+ "cases_short": "4 h2h prompts, ~10 tokens, 24 greedy steps",
+ "cases_long": "2 prompts of 8,101 and 2,721 tokens, 8 greedy steps",
+ "stock_env_variables_pinned": 49,
+ "read_by_python": 44,
+ "port_only_names": [
+  "MTPLX_QMM_PAD16",
+  "MTPLX_QWEN4_GDN_WIDE",
+  "MTPLX_QWEN4_GDN_WY_NAX",
+  "MTPLX_QWEN4_QSA_PREFILL_ATTENTION",
+  "MTPLX_QWEN4_QSA_PREFILL_SELECTOR"
+ ],
+ "union_of_movers_across_both_arms": [
+  "MTPLX_FUSED_GATE_UP",
+  "MTPLX_FUSED_QSA_QKV",
+  "MTPLX_GDN_CHUNKED_WY_NAX",
+  "MTPLX_GDN_WIDE_RECURRENCE",
+  "MTPLX_QWEN4_MOE_COALESCED"
+ ],
+ "short_arm": {
+  "probes": 53,
+  "variables_moving_the_numbers": [
+   "MTPLX_FUSED_GATE_UP",
+   "MTPLX_FUSED_QSA_QKV",
+   "MTPLX_QWEN4_MOE_COALESCED"
+  ],
+  "variables_bit_identical_to_bare": 46,
+  "per_variable": {
+   "MTPLX_GDN_WIDE_RECURRENCE": {
+    "moved": false,
+    "mean_kl": 0.0,
+    "identical": "4/4"
+   },
+   "MTPLX_GDN_CHUNKED_WY_NAX": {
+    "moved": false,
+    "mean_kl": 0.0,
+    "identical": "4/4"
+   },
+   "MTPLX_V3_QSA_INDEX": {
+    "moved": false,
+    "mean_kl": 0.0,
+    "identical": "4/4"
+   },
+   "MTPLX_V3_MOE_PANEL": {
+    "moved": false,
+    "mean_kl": 0.0,
+    "identical": "4/4"
+   },
+   "MTPLX_QWEN4_LAUNCH_CUTS": {
+    "moved": false,
+    "mean_kl": 0.0,
+    "identical": "4/4"
+   },
+   "MTPLX_QWEN4_MOE_COALESCED": {
+    "moved": true,
+    "mean_kl": 7.264243678855593e-07,
+    "identical": "1/4"
+   },
+   "MTPLX_V3_HC_DECODE": {
+    "moved": false,
+    "mean_kl": 0.0,
+    "identical": "4/4"
+   },
+   "MTPLX_QWEN4_HC_VERIFY_READ": {
+    "moved": false,
+    "mean_kl": 0.0,
+    "identical": "4/4"
+   },
+   "MTPLX_QWEN4_DEFERRED_COMBINE": {
+    "moved": false,
+    "mean_kl": 0.0,
+    "identical": "4/4"
+   },
+   "MTPLX_PLE_GPU": {
+    "moved": false,
+    "mean_kl": 0.0,
+    "identical": "4/4"
+   },
+   "MTPLX_PLE_TWO_CLOSURE_PREFILL": {
+    "moved": false,
+    "mean_kl": 0.0,
+    "identical": "4/4"
+   },
+   "MTPLX_QWEN4_PREFILL_DQ_GEMM": {
+    "moved": false,
+    "mean_kl": 0.0,
+    "identical": "4/4"
+   },
+   "MTPLX_QWEN4_GDN_GATED_NORM": {
+    "moved": false,
+    "mean_kl": 0.0,
+    "identical": "4/4"
+   },
+   "MTPLX_QWEN4_GDN_PREFILL_PREWORK": {
+    "moved": false,
+    "mean_kl": 0.0,
+    "identical": "4/4"
+   },
+   "MTPLX_QWEN4_HC_PREFILL_READ": {
+    "moved": false,
+    "mean_kl": 0.0,
+    "identical": "4/4"
+   },
+   "MTPLX_QWEN4_HC_PREFILL_COMPILE": {
+    "moved": false,
+    "mean_kl": 0.0,
+    "identical": "4/4"
+   },
+   "MTPLX_NATIVE_ENGINE": {
+    "moved": false,
+    "mean_kl": 0.0,
+    "identical": "4/4"
+   },
+   "MTPLX_FUSED_QSA_QKV": {
+    "moved": true,
+    "mean_kl": 1.2858196121868995e-07,
+    "identical": "3/4"
+   },
+   "MTPLX_V3_GDN_TREE": {
+    "moved": false,
+    "mean_kl": 0.0,
+    "identical": "4/4"
+   },
+   "MTPLX_V3_DENSE_MLP": {
+    "moved": false,
+    "mean_kl": 0.0,
+    "identical": "4/4"
+   },
+   "MTPLX_V3_PLE_SEGMENTED": {
+    "moved": false,
+    "mean_kl": 0.0,
+    "identical": "4/4"
+   },
+   "MTPLX_PLE_NATIVE_SSD": {
+    "moved": false,
+    "mean_kl": 0.0,
+    "identical": "4/4"
+   },
+   "MTPLX_FUSED_GATE_UP": {
+    "moved": true,
+    "mean_kl": 6.553787135948358e-07,
+    "identical": "1/4"
+   },
+   "MTPLX_FUSED_GDN_INPROJ": {
+    "moved": false,
+    "mean_kl": 0.0,
+    "identical": "4/4"
+   },
+   "MTPLX_PREFILL_MOE_FUSED_OUT_H32": {
+    "moved": false,
+    "mean_kl": 0.0,
+    "identical": "4/4"
+   },
+   "MTPLX_QWEN4_QPRODUCT": {
+    "moved": false,
+    "mean_kl": 0.0,
+    "identical": "4/4"
+   },
+   "MTPLX_QWEN4_VERIFY_SDPA_HEAD_CHUNK": {
+    "moved": false,
+    "mean_kl": 0.0,
+    "identical": "4/4"
+   },
+   "MTPLX_QWEN4_SDPA_PAD16": {
+    "moved": false,
+    "mean_kl": 0.0,
+    "identical": "4/4"
+   },
+   "MTPLX_QWEN4_OPDIET": {
+    "moved": false,
+    "mean_kl": 0.0,
+    "identical": "4/4"
+   },
+   "MTPLX_FUSED_HC": {
+    "moved": false,
+    "mean_kl": 0.0,
+    "identical": "4/4"
+   },
+   "MTPLX_FUSED_HC_V3": {
+    "moved": false,
+    "mean_kl": 0.0,
+    "identical": "4/4"
+   },
+   "MTPLX_FUSED_MOE_DECODE": {
+    "moved": false,
+    "mean_kl": 0.0,
+    "identical": "4/4"
+   },
+   "MTPLX_QSA_DENSE_VERIFY_FUSED": {
+    "moved": false,
+    "mean_kl": 0.0,
+    "identical": "4/4"
+   },
+   "MTPLX_PLE_FAST_DECODE": {
+    "moved": false,
+    "mean_kl": 0.0,
+    "identical": "4/4"
+   },
+   "MTPLX_QSA_DENSE_BAND_SDPA": {
+    "moved": false,
+    "mean_kl": 0.0,
+    "identical": "4/4"
+   },
+   "MTPLX_HC_PREFILL_NAX": {
+    "moved": false,
+    "mean_kl": 0.0,
+    "identical": "4/4"
+   },
+   "MTPLX_QWEN4_FIXED_M4_VERIFY": {
+    "moved": false,
+    "mean_kl": 0.0,
+    "identical": "4/4"
+   },
+   "MTPLX_COMPILED_GDN": {
+    "moved": false,
+    "mean_kl": 0.0,
+    "identical": "4/4"
+   },
+   "MTPLX_QWEN4EXP_COMPILE": {
+    "moved": false,
+    "mean_kl": 0.0,
+    "identical": "4/4"
+   },
+   "MTPLX_QWEN4_QSA_POOLED_DIRECT": {
+    "moved": false,
+    "mean_kl": 0.0,
+    "identical": "4/4"
+   },
+   "MTPLX_QSA_PREFILL": {
+    "moved": false,
+    "mean_kl": 0.0,
+    "identical": "4/4"
+   },
+   "MTPLX_QWEN4_QSA_PREFILL_ATTENTION": {
+    "moved": false,
+    "mean_kl": 0.0,
+    "identical": "4/4"
+   },
+   "MTPLX_QWEN4_QSA_PREFILL_SELECTOR": {
+    "moved": false,
+    "mean_kl": 0.0,
+    "identical": "4/4"
+   },
+   "MTPLX_SUSTAINED_PREFILL": {
+    "moved": false,
+    "mean_kl": 0.0,
+    "identical": "4/4"
+   },
+   "MTPLX_PREFILL_CHUNK_SIZE": {
+    "moved": false,
+    "mean_kl": 0.0,
+    "identical": "4/4"
+   },
+   "MTPLX_QWEN4_PREFILL_DENSE_ROW_SLICE": {
+    "moved": false,
+    "mean_kl": 0.0,
+    "identical": "4/4"
+   },
+   "MTPLX_QWEN4_GDN_WY_NAX": {
+    "moved": false,
+    "mean_kl": 0.0,
+    "identical": "4/4"
+   },
+   "MTPLX_QWEN4_GDN_WIDE": {
+    "moved": false,
+    "mean_kl": 0.0,
+    "identical": "4/4"
+   },
+   "MTPLX_QMM_PAD16": {
+    "moved": false,
+    "mean_kl": 0.0,
+    "identical": "4/4"
+   }
+  },
+  "groups": {
+   "group-3movers": {
+    "moved": true,
+    "mean_kl": 2.0904903038987525e-07,
+    "pins": 3
+   },
+   "group-stock-minus-3": {
+    "moved": false,
+    "mean_kl": 0.0,
+    "pins": 46
+   },
+   "group-union5": {
+    "moved": true,
+    "mean_kl": 2.0904903038987525e-07,
+    "pins": 5
+   },
+   "group-rest44": {
+    "moved": false,
+    "mean_kl": 0.0,
+    "pins": 44
+   }
+  },
+  "digests": {
+   "py-bare.json": "f6b72d1485e9a2a9",
+   "py-stock.json": "1f95a1c14b4f585c",
+   "py-bare:group-3movers.json": "1f95a1c14b4f585c",
+   "py-bare:group-stock-minus-3.json": "f6b72d1485e9a2a9",
+   "py-bare:group-union5.json": "1f95a1c14b4f585c",
+   "py-bare:group-rest44.json": "f6b72d1485e9a2a9"
+  }
+ },
+ "long_arm": {
+  "probes": 53,
+  "variables_moving_the_numbers": [
+   "MTPLX_FUSED_GATE_UP",
+   "MTPLX_GDN_CHUNKED_WY_NAX",
+   "MTPLX_GDN_WIDE_RECURRENCE",
+   "MTPLX_QWEN4_MOE_COALESCED"
+  ],
+  "variables_bit_identical_to_bare": 45,
+  "per_variable": {
+   "MTPLX_GDN_WIDE_RECURRENCE": {
+    "moved": true,
+    "mean_kl": 1.7886579768237476e-07,
+    "identical": "2/2"
+   },
+   "MTPLX_GDN_CHUNKED_WY_NAX": {
+    "moved": true,
+    "mean_kl": 3.7167500318368464e-07,
+    "identical": "2/2"
+   },
+   "MTPLX_V3_QSA_INDEX": {
+    "moved": false,
+    "mean_kl": 0.0,
+    "identical": "2/2"
+   },
+   "MTPLX_V3_MOE_PANEL": {
+    "moved": false,
+    "mean_kl": 0.0,
+    "identical": "2/2"
+   },
+   "MTPLX_QWEN4_LAUNCH_CUTS": {
+    "moved": false,
+    "mean_kl": 0.0,
+    "identical": "2/2"
+   },
+   "MTPLX_QWEN4_MOE_COALESCED": {
+    "moved": true,
+    "mean_kl": 3.8334170195518743e-07,
+    "identical": "1/2"
+   },
+   "MTPLX_V3_HC_DECODE": {
+    "moved": false,
+    "mean_kl": 0.0,
+    "identical": "2/2"
+   },
+   "MTPLX_QWEN4_HC_VERIFY_READ": {
+    "moved": false,
+    "mean_kl": 0.0,
+    "identical": "2/2"
+   },
+   "MTPLX_QWEN4_DEFERRED_COMBINE": {
+    "moved": false,
+    "mean_kl": 0.0,
+    "identical": "2/2"
+   },
+   "MTPLX_PLE_GPU": {
+    "moved": false,
+    "mean_kl": 0.0,
+    "identical": "2/2"
+   },
+   "MTPLX_PLE_TWO_CLOSURE_PREFILL": {
+    "moved": false,
+    "mean_kl": 0.0,
+    "identical": "2/2"
+   },
+   "MTPLX_QWEN4_PREFILL_DQ_GEMM": {
+    "moved": false,
+    "mean_kl": 0.0,
+    "identical": "2/2"
+   },
+   "MTPLX_QWEN4_GDN_GATED_NORM": {
+    "moved": false,
+    "mean_kl": 0.0,
+    "identical": "2/2"
+   },
+   "MTPLX_QWEN4_GDN_PREFILL_PREWORK": {
+    "moved": false,
+    "mean_kl": 0.0,
+    "identical": "2/2"
+   },
+   "MTPLX_QWEN4_HC_PREFILL_READ": {
+    "moved": false,
+    "mean_kl": 0.0,
+    "identical": "2/2"
+   },
+   "MTPLX_QWEN4_HC_PREFILL_COMPILE": {
+    "moved": false,
+    "mean_kl": 0.0,
+    "identical": "2/2"
+   },
+   "MTPLX_NATIVE_ENGINE": {
+    "moved": false,
+    "mean_kl": 0.0,
+    "identical": "2/2"
+   },
+   "MTPLX_FUSED_QSA_QKV": {
+    "moved": false,
+    "mean_kl": 0.0,
+    "identical": "2/2"
+   },
+   "MTPLX_V3_GDN_TREE": {
+    "moved": false,
+    "mean_kl": 0.0,
+    "identical": "2/2"
+   },
+   "MTPLX_V3_DENSE_MLP": {
+    "moved": false,
+    "mean_kl": 0.0,
+    "identical": "2/2"
+   },
+   "MTPLX_V3_PLE_SEGMENTED": {
+    "moved": false,
+    "mean_kl": 0.0,
+    "identical": "2/2"
+   },
+   "MTPLX_PLE_NATIVE_SSD": {
+    "moved": false,
+    "mean_kl": 0.0,
+    "identical": "2/2"
+   },
+   "MTPLX_FUSED_GATE_UP": {
+    "moved": true,
+    "mean_kl": 3.8334170195518743e-07,
+    "identical": "1/2"
+   },
+   "MTPLX_FUSED_GDN_INPROJ": {
+    "moved": false,
+    "mean_kl": 0.0,
+    "identical": "2/2"
+   },
+   "MTPLX_PREFILL_MOE_FUSED_OUT_H32": {
+    "moved": false,
+    "mean_kl": 0.0,
+    "identical": "2/2"
+   },
+   "MTPLX_QWEN4_QPRODUCT": {
+    "moved": false,
+    "mean_kl": 0.0,
+    "identical": "2/2"
+   },
+   "MTPLX_QWEN4_VERIFY_SDPA_HEAD_CHUNK": {
+    "moved": false,
+    "mean_kl": 0.0,
+    "identical": "2/2"
+   },
+   "MTPLX_QWEN4_SDPA_PAD16": {
+    "moved": false,
+    "mean_kl": 0.0,
+    "identical": "2/2"
+   },
+   "MTPLX_QWEN4_OPDIET": {
+    "moved": false,
+    "mean_kl": 0.0,
+    "identical": "2/2"
+   },
+   "MTPLX_FUSED_HC": {
+    "moved": false,
+    "mean_kl": 0.0,
+    "identical": "2/2"
+   },
+   "MTPLX_FUSED_HC_V3": {
+    "moved": false,
+    "mean_kl": 0.0,
+    "identical": "2/2"
+   },
+   "MTPLX_FUSED_MOE_DECODE": {
+    "moved": false,
+    "mean_kl": 0.0,
+    "identical": "2/2"
+   },
+   "MTPLX_QSA_DENSE_VERIFY_FUSED": {
+    "moved": false,
+    "mean_kl": 0.0,
+    "identical": "2/2"
+   },
+   "MTPLX_PLE_FAST_DECODE": {
+    "moved": false,
+    "mean_kl": 0.0,
+    "identical": "2/2"
+   },
+   "MTPLX_QSA_DENSE_BAND_SDPA": {
+    "moved": false,
+    "mean_kl": 0.0,
+    "identical": "2/2"
+   },
+   "MTPLX_HC_PREFILL_NAX": {
+    "moved": false,
+    "mean_kl": 0.0,
+    "identical": "2/2"
+   },
+   "MTPLX_QWEN4_FIXED_M4_VERIFY": {
+    "moved": false,
+    "mean_kl": 0.0,
+    "identical": "2/2"
+   },
+   "MTPLX_COMPILED_GDN": {
+    "moved": false,
+    "mean_kl": 0.0,
+    "identical": "2/2"
+   },
+   "MTPLX_QWEN4EXP_COMPILE": {
+    "moved": false,
+    "mean_kl": 0.0,
+    "identical": "2/2"
+   },
+   "MTPLX_QWEN4_QSA_POOLED_DIRECT": {
+    "moved": false,
+    "mean_kl": 0.0,
+    "identical": "2/2"
+   },
+   "MTPLX_QSA_PREFILL": {
+    "moved": false,
+    "mean_kl": 0.0,
+    "identical": "2/2"
+   },
+   "MTPLX_QWEN4_QSA_PREFILL_ATTENTION": {
+    "moved": false,
+    "mean_kl": 0.0,
+    "identical": "2/2"
+   },
+   "MTPLX_QWEN4_QSA_PREFILL_SELECTOR": {
+    "moved": false,
+    "mean_kl": 0.0,
+    "identical": "2/2"
+   },
+   "MTPLX_SUSTAINED_PREFILL": {
+    "moved": false,
+    "mean_kl": 0.0,
+    "identical": "2/2"
+   },
+   "MTPLX_PREFILL_CHUNK_SIZE": {
+    "moved": false,
+    "mean_kl": 0.0,
+    "identical": "2/2"
+   },
+   "MTPLX_QWEN4_PREFILL_DENSE_ROW_SLICE": {
+    "moved": false,
+    "mean_kl": 0.0,
+    "identical": "2/2"
+   },
+   "MTPLX_QWEN4_GDN_WY_NAX": {
+    "moved": false,
+    "mean_kl": 0.0,
+    "identical": "2/2"
+   },
+   "MTPLX_QWEN4_GDN_WIDE": {
+    "moved": false,
+    "mean_kl": 0.0,
+    "identical": "2/2"
+   },
+   "MTPLX_QMM_PAD16": {
+    "moved": false,
+    "mean_kl": 0.0,
+    "identical": "2/2"
+   }
+  },
+  "groups": {
+   "group-3movers": {
+    "moved": true,
+    "mean_kl": 3.8334170195518743e-07,
+    "pins": 3
+   },
+   "group-stock-minus-3": {
+    "moved": true,
+    "mean_kl": 1.7886579768237476e-07,
+    "pins": 46
+   },
+   "group-union5": {
+    "moved": true,
+    "mean_kl": 6.914677943954616e-07,
+    "pins": 5
+   },
+   "group-rest44": {
+    "moved": false,
+    "mean_kl": 0.0,
+    "pins": 44
+   }
+  },
+  "digests": {
+   "py-bare.json": "0ef0877844aff4b7",
+   "py-stock.json": "62e08d15a3f5e4a3",
+   "py-bare:group-3movers.json": "4f882dfafcd7cab8",
+   "py-bare:group-stock-minus-3.json": "562c97a2d84160c3",
+   "py-bare:group-union5.json": "d238623c18a5eaba",
+   "py-bare:group-rest44.json": "0ef0877844aff4b7"
+  }
+ },
+ "conclusions": [
+  "Short arm: pinning only the 5 union lanes is digest-IDENTICAL to pinning all 49, and pinning the other 44 is digest-identical to bare. Attribution is complete at 4 layers.",
+  "Long arm: the other 44 remain inert as a group, but the 5-lane union does NOT reach the stock arm -- some pin among the 44 fires only in combination with a mover. Untested at full depth; the full-pack window carries the same rest group probe for that.",
+  "MTPLX_FUSED_QSA_QKV moves on short prompts and not on long ones.",
+  "MTPLX_SUSTAINED_PREFILL changes prefill_logit_forwards (a recorded counter) without changing any traced number, which is why fingerprints() splits numbers from bookkeeping."
+ ],
+ "not_measured": [
+  "the 48-layer model: depth amplifies these lanes by ~5 orders of magnitude",
+  "the block-drafter verify path: its taps sit at layers 19-35 so check_target refuses a 4-layer slice, leaving every *_VERIFY_* pin unexercised"
+ ]
+}

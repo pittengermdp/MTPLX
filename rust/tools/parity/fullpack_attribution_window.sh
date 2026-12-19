@@ -1,0 +1,250 @@
+#!/bin/bash
+# The full-pack attribution window.
+#
+# Confirms on the 48-layer model what the 4-layer slice detected, and takes a greedy
+# verify round apart by class. All of it needs the 35B pack resident, so production is
+# evicted once rather than per experiment.
+#
+# It is driven by the slice census rather than re-probing every pin. On the slice, 46 of
+# the 49 stock.env variables left the model's numbers bit-identical; the ones that did not
+# are re-tested here at full depth, plus two group probes that make the shallow result
+# either conclusive or expensively wrong:
+#
+#   group-rest  -- every pin except the known movers. Bit-identical to bare here and the
+#                  46 are irrelevant at any depth, and no further bisection is owed. Not
+#                  identical, and the interaction is real and gets bisected.
+#   group-known -- the movers together. Should land on the stock arm; the slice says it
+#                  does, with mean KL exactly 0.0 over 96 steps.
+#
+# Why depth is the thing being checked: the same lane difference measures 2.09e-07 on a
+# 4-layer slice against 3.438e-02 on the full pack, so a shallow pack detects a lane and
+# does not rank one.
+#
+# Three arms, because the census showed lanes that only fire in one of them. The two GDN
+# recurrence lanes are inert on a 10-token prompt and move numbers on an 8K one, so a
+# short-prompt-only census under-reports. The block drafter cannot run on a slice at all
+# (its taps sit at layers 19-35 and check_target refuses), so the verify-path lanes are
+# only reachable here.
+#
+# Resumable: kl_bisect skips any configuration whose trace is already on disk, so a
+# laptop that sleeps mid-window resumes where it stopped instead of restarting.
+# Production is restored in an EXIT trap, including on a failure part way through.
+#
+#   bash rust/tools/parity/fullpack_attribution_window.sh [census-results.jsonl]
+#
+# Refuses ports 8000/8003 and writes no thermal setting.
+
+set -uo pipefail
+
+REPO="${REPO:-$HOME/development/MTPLX}"
+WORKTREE="${WORKTREE:-$REPO/.qwen/worktrees/perf}"
+PACK="${PACK:-$HOME/.mtplx/models/Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Speed}"
+PY="${PY:-$HOME/Library/Application Support/MTPLX/runtime-venv/bin/python}"
+RS="${RS:-$HOME/.cargo-target/release/mtplx-rs}"
+CENSUS="${1:-/tmp/sl/bisect/results.jsonl}"
+LONG_CASES="${2:-/tmp/sl/cases-long.json}"
+LOCK="$HOME/.mtplx/locks/m5-model-load"
+QUEUED="$HOME/.mtplx/locks/m5-window-queued"
+PRIORITY="$HOME/.mtplx/locks/m5-window-priority"
+SERVE_LABEL="com.pittengermdp.mtplx-qwen4-serve"
+SERVE_PLIST="$HOME/Library/LaunchAgents/$SERVE_LABEL.plist"
+STAMP="$(date +%Y%m%d-%H%M%S)"
+OUT_DIR="${OUT_DIR:-$WORKTREE/rust/tools/parity/results/fullpack-$STAMP}"
+LOG="$OUT_DIR/window.log"
+OWNER="fullpack-attribution $STAMP pid $$"
+MIN_FREE_GIB="${MIN_FREE_GIB:-30}"
+
+mkdir -p "$OUT_DIR"
+exec >>"$LOG" 2>&1
+say() { printf '%s %s\n' "$(date '+%H:%M:%S')" "$*"; }
+
+say "=== window opened $STAMP ==="
+say "out $OUT_DIR"
+say "binary $RS sha256 $(shasum -a 256 "$RS" 2>/dev/null | cut -c1-16)"
+for required in "$RS" "$CENSUS" "$LONG_CASES"; do
+    if [[ ! -e "$required" ]]; then
+        say "abort: $required missing"
+        exit 1
+    fi
+done
+
+free_gib() {
+    # vm_stat's counters are page multiples and this Mac's page size is 16384, so read it
+    # from the header; a hardcoded 4096 reads free memory four times too low.
+    vm_stat | python3 -c '
+import re, sys
+page, pages = 4096, {}
+for line in sys.stdin:
+    head, _, tail = line.partition(":")
+    if not tail.strip():
+        continue
+    hit = re.search(r"(\d+)", line if "page size of" in line else tail)
+    if hit:
+        if "page size of" in line:
+            page = int(hit.group())
+        else:
+            pages[head.strip()] = int(hit.group())
+usable = sum(pages.get(k, 0) for k in ("Pages free", "Pages speculative", "Pages inactive"))
+print(round(usable * page / 2**30, 1))'
+}
+
+# The mover list is data, not a guess: read it out of the census that found them.
+read -r -a MOVERS < <(python3 - "$CENSUS" <<'EOF'
+import json, sys
+for line in open(sys.argv[1]):
+    row = json.loads(line)
+    if row.get("moved") and not row["label"].split(":", 1)[1].startswith("group-"):
+        print(row["variable"], end=" ")
+EOF
+)
+say "census $CENSUS reports ${#MOVERS[@]} movers: ${MOVERS[*]}"
+if (( ${#MOVERS[@]} == 0 )); then
+    say "abort: the census recorded no movers, so there is nothing to confirm"
+    exit 1
+fi
+MOVER_CSV="$(printf '%s,' "${MOVERS[@]}")"
+MOVER_CSV="${MOVER_CSV%,}"
+MOVER_NOT=""
+for m in "${MOVERS[@]}"; do MOVER_NOT+="!$m,"; done
+MOVER_NOT="${MOVER_NOT%,}"
+say "probes: singles over the movers, group known:$MOVER_CSV and group rest:*,${MOVER_NOT}"
+
+start="$(date +%s)"
+while :; do
+    if [[ -d "$LOCK" ]]; then
+        say "waiting: lock held by $(cat "$LOCK/owner" 2>/dev/null || echo unknown)"
+    elif [[ -d "$PRIORITY" ]] && [[ -n "$(ls -A "$PRIORITY" 2>/dev/null)" ]]; then
+        say "waiting: priority flag present ($(ls "$PRIORITY" | tr '\n' ' '))"
+    elif [[ -d "$QUEUED" ]] && [[ -n "$(ls -A "$QUEUED" 2>/dev/null)" ]]; then
+        say "waiting: queued lanes ahead ($(ls "$QUEUED" | tr '\n' ' '))"
+    elif (( $(date +%s) - start > 21600 )); then
+        say "give up: six hours without entering"
+        exit 1
+    else
+        have="$(free_gib)"
+        if python3 -c 'import sys; sys.exit(0 if float(sys.argv[1]) >= float(sys.argv[2]) else 1)' \
+            "$have" "$MIN_FREE_GIB"; then
+            break
+        fi
+        say "waiting: free ${have} GiB < ${MIN_FREE_GIB} GiB (production still resident)"
+    fi
+    sleep 30
+done
+mkdir -p "$LOCK" && printf '%s\n' "$OWNER" >"$LOCK/owner"
+say "lock taken as $OWNER"
+
+release() {
+    if [[ -d "$LOCK" ]] && grep -q "pid $$" "$LOCK/owner" 2>/dev/null; then
+        rm -f "$LOCK/owner"
+        rmdir "$LOCK" 2>/dev/null
+        say "lock released"
+    fi
+    if ! curl -s -m 5 http://127.0.0.1:8003/health >/dev/null 2>&1; then
+        say "restoring production serve"
+        launchctl bootstrap "gui/$(id -u)" "$SERVE_PLIST" >/dev/null 2>&1
+        for _ in $(seq 1 90); do
+            curl -s -m 5 http://127.0.0.1:8003/health 2>/dev/null | grep -q '"ok":true' && break
+            sleep 10
+        done
+        say "production: $(curl -s -m 5 http://127.0.0.1:8003/health 2>/dev/null | head -c 140)"
+    fi
+}
+trap release EXIT
+
+# Record production's environment BEFORE evicting it; reading it after the kill returns
+# nothing, which sent one bisect down the wrong axis on 2026-12-19.
+pid="$(pgrep -f "mtplx.server.openai" | head -1 || true)"
+if [[ -n "$pid" ]]; then
+    ps eww -p "$pid" | tr ' ' '\n' | grep '^MTPLX_' >"$OUT_DIR/production.env" || true
+    say "production set $(wc -l <"$OUT_DIR/production.env") MTPLX_ variables"
+else
+    : >"$OUT_DIR/production.env"
+    say "production serve pid not found before eviction"
+fi
+unset MTPLX_MAX_POWER MTPLX_MAX_FANS MTPLX_FAN_MODE MTPLX_MAX_GPU_FREQ 2>/dev/null || true
+
+launchctl bootout "gui/$(id -u)/$SERVE_LABEL" >/dev/null 2>&1
+for _ in $(seq 1 30); do pgrep -f "mtplx.server.openai" >/dev/null || break; sleep 2; done
+sleep 5
+say "production evicted; free $(free_gib) GiB"
+
+cd "$WORKTREE" || exit 1
+cp /tmp/sl/cases4.json "$OUT_DIR/cases-short.json" 2>/dev/null || {
+    say "abort: /tmp/sl/cases4.json missing, cannot match the recorded h2h prompts"
+    exit 1
+}
+cp "$LONG_CASES" "$OUT_DIR/cases-long.json"
+
+# ---------------------------------------------------------------- class timing
+say "--- 1/5 verify_class_timing: the greedy verify round, by class ---"
+say "    (it refuses to report a number unless row-stable kernels ran: kernel_calls up,"
+say "     row_fallbacks and proofs_failed flat)"
+MTPLX_CLASS_TIMING_PACK="$PACK" \
+    MTPLX_CLASS_TIMING_HISTORY="128,2048" \
+    MTPLX_CLASS_TIMING_ROWS="4,8" \
+    MTPLX_CLASS_TIMING_ROUNDS="20" \
+    MTPLX_CLASS_TIMING_JSON="$OUT_DIR/class-timing.json" \
+    PATH="$HOME/.cargo/bin:$PATH" ~/.cargo/bin/cargo test --release -p mtplx-engine \
+    verify_class_timing -- --ignored --nocapture >"$OUT_DIR/class-timing.log" 2>&1
+say "class timing rc=$? -> $OUT_DIR/class-timing.json"
+
+# ---------------------------------------------------------------- short AR arm
+run_arm() { # tag pack cases steps label [extra reference.py flags...]
+    local tag="$1" pack="$2" cases="$3" steps="$4" label="$5"
+    shift 5
+    local dir="$OUT_DIR/$tag"
+    local -a extra=("$@")
+    # Each reference.py flag reaches kl_bisect as its own --extra, in the `--extra=VALUE`
+    # form so a value that itself starts with `--` is not read as another option. An empty
+    # optional would forward "" as Python's argv, so nothing is emitted when there are none.
+    local -a extra_args=()
+    local item
+    for item in ${extra[@]+"${extra[@]}"}; do extra_args+=(--extra="$item"); done
+    mkdir -p "$dir"
+    say "--- $tag ($label): pass 1, traces ---"
+    PYTHONPATH="$WORKTREE" "$PY" -u rust/tools/parity/kl_bisect.py \
+        --pack "$pack" --cases "$cases" --out-dir "$dir" --steps "$steps" \
+        --min-free-gib 22 --only "${MOVER_CSV}" \
+        --group "known:${MOVER_CSV}" --group "rest:*,${MOVER_NOT}" \
+        ${extra_args[@]+"${extra_args[@]}"} >"$dir/pass1.log" 2>&1
+    say "$tag pass 1 rc=$?; traces $(ls "$dir"/py-*.json 2>/dev/null | wc -l)"
+    say "--- $tag: port trace ---"
+    "$RS" parity --pack "$pack" --reference "$dir/py-bare.json" --trace \
+        --max-tokens "$steps" --out "$dir/rs.json" >"$dir/port-trace.log" 2>&1
+    say "$tag port trace rc=$?"
+    say "--- $tag: pass 2, ranked against the port ---"
+    PYTHONPATH="$WORKTREE" "$PY" -u rust/tools/parity/kl_bisect.py \
+        --pack "$pack" --cases "$cases" --out-dir "$dir" --steps "$steps" \
+        --min-free-gib 22 --against "$dir/rs.json" --only "${MOVER_CSV}" \
+        --group "known:${MOVER_CSV}" --group "rest:*,${MOVER_NOT}" \
+        ${extra_args[@]+"${extra_args[@]}"} >"$dir/pass2.log" 2>&1
+    say "$tag pass 2 rc=$?"
+    # The stock cell, so the window records the agreement it ranks against instead of
+    # carrying a note forward.
+    say "--- $tag: python stock arm ---"
+    (
+        set -a
+        . rust/tools/parity/stock.env
+        set +a
+        PYTHONPATH="$WORKTREE" "$PY" rust/tools/parity/reference.py --pack "$pack" \
+            --cases "$cases" --max-tokens "$steps" --trace --out "$dir/py-stock.json" \
+            ${extra[@]+"${extra[@]}"}
+    ) >"$dir/stock-arm.log" 2>&1
+    PYTHONPATH="$WORKTREE" "$PY" rust/tools/parity/compare_kl.py \
+        --stock "$dir/py-stock.json" --candidate "$dir/rs.json" \
+        >"$dir/stock-vs-port.log" 2>&1
+    say "$tag stock vs port: $(tail -1 "$dir/stock-vs-port.log")"
+}
+
+run_arm ar-short "$PACK" "$OUT_DIR/cases-short.json" 24 "AR, h2h prompts"
+run_arm ar-long "$PACK" "$OUT_DIR/cases-long.json" 8 "AR, 8K and 2.7K prompts"
+
+# ------------------------------------------------------- block drafter arm
+# The verify path. reference.py records per-forward rows here rather than traced steps,
+# so the KL is unavailable and detection rides the numbers digest -- which is why
+# fingerprints() covers the `forwards` layout at all.
+run_arm block4 "$PACK" "$OUT_DIR/cases-short.json" 16 "block-drafter width 4" \
+    --block-width 4
+
+say "=== window work done ==="
+say "produced: $(cd "$OUT_DIR" && ls -1 */*.jsonl class-timing.json 2>/dev/null | tr '\n' ' ')"
