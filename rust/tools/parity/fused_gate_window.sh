@@ -179,12 +179,24 @@ say "lock taken as $OWNER"
 : > "$QUEUED/fused-gate-$$"
 say "running the token gate on port $PORT (8000/8003 untouched)"
 
-# Python's default arm pairs gate+up; the stock arm is the reference the port was
-# gated against. This run records the FUSED arm, so the stock overrides are
-# dropped rather than sourced from stock.env.
+# Both fused arms, not the stock one. Worth knowing why the flag matters: the gate
+# always sources stock.env (all three lanes 0) as its base, so before --arm existed
+# this window could only ever measure the stock arm no matter what this comment
+# claimed. --arm writes the lane values over that base for BOTH sides, which is what
+# makes the fused comparison real.
+#
+# Python's gates are on unless explicitly falsy and the port's are off unless
+# explicitly truthy, so every lane is named in every arm; an unset lane would mean
+# Python running fused against the port running stock, and the disagreement would
+# read as a numerics failure rather than a configuration mismatch.
+#
+# Two arms is four pack loads (Python then Rust, one resident at a time). The
+# control arm, --arm stock, is the one the port was already gated on and is left out
+# here to keep the window inside its ceiling; run it separately if a lane regresses.
 MTPLX_LUT4_PACK="$PACK" "$HOME/Library/Application Support/MTPLX/runtime-venv/bin/python3" \
     "$WORKTREE/rust/tools/parity/lut4_token_gate.py" \
-    --port "$PORT" --rust-bin "$BIN" --out "$OUT"
+    --port "$PORT" --rust-bin "$BIN" --out "$OUT" \
+    --arm paired --arm paired_h32
 
 say "recorded $OUT"
 release
