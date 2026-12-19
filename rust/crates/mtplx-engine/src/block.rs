@@ -59,7 +59,11 @@ impl Engine {
             options.max_tokens,
             options.stop_ids.clone(),
             options.trace,
-            LaneMode::Block(width),
+            LaneMode::Block {
+                width,
+                sampler: None,
+                draft_temperature: 1.0,
+            },
         )?;
         self.run_lane(&mut lane, on_token, &mut |_, _| {})?;
         Ok(lane.into_generation())
@@ -119,6 +123,27 @@ impl Engine {
         cache: &mut Cache,
         ring: &mut DraftRing,
     ) -> Result<(Vec<i64>, usize, Array)> {
+        let (logits, taps, rows, position) = self.block_forward(anchor, drafts, cache)?;
+        let targets = argmax_axis(&logits, -1, None)?;
+        cache.async_eval_with([&targets, &taps])?;
+        targets.eval()?;
+        let targets = host_ids(&targets);
+        let accepted = accept(drafts, &targets, stop_ids);
+        self.block_commit(accepted, rows, &taps, position, cache, ring)?;
+        Ok((targets, accepted, logits))
+    }
+
+    /// Run the trunk once over `anchor` and `drafts` and hand back what a
+    /// commit needs, keeping nothing. A greedy round decides its accepted
+    /// count from the rows' argmaxes; a chain round decides it from the target
+    /// and draft distributions, so the forward has to come apart from the
+    /// decision.
+    pub(crate) fn block_forward(
+        &self,
+        anchor: i64,
+        drafts: &[i64],
+        cache: &mut Cache,
+    ) -> Result<(Array, Array, i32, i32)> {
         let position = cache.offset();
         let mut ids = Vec::with_capacity(drafts.len() + 1);
         ids.push(anchor);
@@ -130,15 +155,24 @@ impl Engine {
             self.model.forward_tapped(&[ids], cache, Some(rows))?
         };
         let logits = logits.ok_or_else(|| Error::Request("the model returned no logits".into()))?;
-        let targets = argmax_axis(&logits, -1, None)?;
-        cache.async_eval_with([&targets, &taps])?;
-        targets.eval()?;
-        let targets = host_ids(&targets);
-        let accepted = accept(drafts, &targets, stop_ids);
+        Ok((logits, taps, rows, position))
+    }
+
+    /// Keep the anchor's row and `accepted` drafts, and give the drafter their
+    /// taps. As [`Engine::block_verify`] has always done it.
+    pub(crate) fn block_commit(
+        &self,
+        accepted: usize,
+        rows: i32,
+        taps: &Array,
+        position: i32,
+        cache: &mut Cache,
+        ring: &mut DraftRing,
+    ) -> Result<()> {
         let keep = rows_i32(accepted + 1)?;
         self.model.commit(cache, keep, rows)?;
         self.model
             .block_observe(ring, &taps.index((.., ..keep)), position)?;
-        Ok((targets, accepted, logits))
+        Ok(())
     }
 }

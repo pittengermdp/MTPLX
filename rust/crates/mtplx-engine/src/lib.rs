@@ -56,7 +56,10 @@ pub use pacing::{
     pace_decode_round,
 };
 pub use policy::{Overlay, Steer, TokenPolicy};
-pub use sampling::{Distribution, Sampler, SamplingParams};
+pub use sampling::{
+    ChainOutcome, Distribution, Sampler, SamplingParams, Support, accept_chain,
+    acceptance_probability, residual_distribution,
+};
 pub use scheduler::Priority;
 pub use score::{PROMPT_SCORING_CHUNK_ROWS, PromptScores, ScoredRow};
 pub use ssd::{SsdAdmin, SsdArchived, SsdDescription, SsdOptions, SsdStats};

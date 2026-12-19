@@ -742,6 +742,47 @@ impl BlockDrafter {
     /// `[n, K, K]`, and the greedy walk over it from `anchor`; return the `n`
     /// drafts.
     pub(crate) fn select(&self, rows: &Array, logits: &Array, anchor: i64) -> Result<Vec<i64>> {
+        let (candidates, table, width) = self.transitions(rows, logits, anchor)?;
+        Ok(walk(
+            candidates.as_slice::<u32>(),
+            table.as_slice::<f32>(),
+            width,
+        ))
+    }
+
+    /// The same proposal walked by sampling instead of by argmax, as
+    /// `mtplx/block_draft/chain.py`'s `draft_chain`: each row's `K` transition
+    /// scores become a distribution `q` under the draft temperature, the drawn
+    /// candidate is the draft, and its position is the next row's sender.
+    /// Return the drafts and one `q` row per draft, which is what a chain
+    /// round prices its acceptance ratio and its residual against.
+    ///
+    /// `uniform` is the caller's random stream, one value in [0, 1) per draw.
+    pub(crate) fn select_sampled(
+        &self,
+        rows: &Array,
+        logits: &Array,
+        anchor: i64,
+        temperature: f64,
+        uniform: &mut dyn FnMut() -> f64,
+    ) -> Result<(Vec<i64>, Vec<DraftRow>)> {
+        let (candidates, table, width) = self.transitions(rows, logits, anchor)?;
+        Ok(walk_sampled(
+            candidates.as_slice::<u32>(),
+            table.as_slice::<f32>(),
+            width,
+            temperature,
+            uniform,
+        ))
+    }
+
+    /// The candidate ids and the `[n, K, K]` transition table, both evaluated.
+    fn transitions(
+        &self,
+        rows: &Array,
+        logits: &Array,
+        anchor: i64,
+    ) -> Result<(Array, Array, usize)> {
         let k = self.spec.top_k;
         let candidates =
             argpartition_axis(logits.as_dtype(Dtype::Float32)?.negative()?, k - 1, -1)?
@@ -764,12 +805,121 @@ impl BlockDrafter {
             .contiguous()?;
         let candidates = candidates.contiguous()?;
         eval([&candidates, &table])?;
-        Ok(walk(
-            candidates.as_slice::<u32>(),
-            table.as_slice::<f32>(),
-            width,
-        ))
+        Ok((candidates, table, width))
     }
+}
+
+/// One drafted row's proposal distribution: the candidate ids and their mass
+/// under the drafter's transition scores. A chain round needs both — the ratio
+/// `min(1, p/q)` for the token actually drafted, and `q` itself to build the
+/// residual `max(p - q, 0)` when it rejects.
+pub struct DraftRow {
+    ids: Vec<u32>,
+    probs: Vec<f64>,
+}
+
+impl DraftRow {
+    /// A row whose `probs` already sum to one. The drafter builds its own
+    /// through [`DraftRow::from_scores`]; this is for a caller that has a `q`
+    /// from elsewhere — a gate replaying a recorded round, say.
+    #[must_use]
+    pub fn from_probs(ids: Vec<u32>, probs: Vec<f64>) -> Self {
+        Self { ids, probs }
+    }
+
+    /// One drafted row's `q`: the candidates' transition scores under the draft
+    /// temperature, which is `mtplx/block_draft/chain.py`'s
+    /// `softmax(table[row, sender], temperature)` and nothing more for a
+    /// pairwise drafter.
+    #[must_use]
+    pub fn from_scores(ids: &[u32], scores: &[f32], temperature: f64) -> Self {
+        let temperature = temperature.max(f64::MIN_POSITIVE);
+        let scaled: Vec<f64> = scores.iter().map(|&s| f64::from(s) / temperature).collect();
+        let max = scaled.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        let exp: Vec<f64> = scaled.iter().map(|&s| (s - max).exp()).collect();
+        let total: f64 = exp.iter().sum();
+        let ids = ids.to_vec();
+        let held = ids.len();
+        if !(total.is_finite() && total > 0.0) {
+            // A row with no usable mass cannot be sampled from. The reference's
+            // `softmax` raises on it; this row offers nothing, so every ratio
+            // against it is the `q <= 0` arm and the round rejects.
+            return Self {
+                ids,
+                probs: vec![0.0; held],
+            };
+        }
+        Self {
+            ids,
+            probs: exp.iter().map(|&e| e / total).collect(),
+        }
+    }
+
+    /// The row's candidate ids, in proposal order.
+    #[must_use]
+    pub fn ids(&self) -> &[u32] {
+        &self.ids
+    }
+
+    /// Each candidate's probability, `ids` in the same order.
+    #[must_use]
+    pub fn probs(&self) -> &[f64] {
+        &self.probs
+    }
+
+    /// `q(token)`, zero for an id the row does not offer.
+    #[must_use]
+    pub fn probability(&self, id: i64) -> f64 {
+        let Ok(want) = u32::try_from(id) else {
+            return 0.0;
+        };
+        self.ids
+            .iter()
+            .position(|&held| held == want)
+            .map_or(0.0, |at| self.probs[at])
+    }
+}
+
+/// The sampled chain: row 0 reads the transitions after the anchor, each later
+/// row those after the candidate the row before drew, and each row's scores
+/// become a `float64` softmax that one draw walks.
+///
+/// The softmax is over the row's own `K` scores, with no nucleus: Python sets
+/// `proposal.nucleus = spec.head is not ProposalHead.PAIRWISE`
+/// (`block_draft/model.py:579`) and this drafter is pairwise, so the draft
+/// temperature is the only knob the `q` rows see.
+fn walk_sampled(
+    candidates: &[u32],
+    table: &[f32],
+    k: usize,
+    temperature: f64,
+    uniform: &mut dyn FnMut() -> f64,
+) -> (Vec<i64>, Vec<DraftRow>) {
+    let rows = candidates.len() / k.max(1);
+    let mut drafts = Vec::with_capacity(rows);
+    let mut q_rows = Vec::with_capacity(rows);
+    let mut sender = 0;
+    for row in 0..rows {
+        let start = (row * k + sender) * k;
+        let Some(scores) = table.get(start..start + k) else {
+            break;
+        };
+        let ids: Vec<u32> = candidates[row * k..].iter().copied().take(k).collect();
+        let q = DraftRow::from_scores(&ids, scores, temperature);
+        let mut draw = uniform();
+        let mut pick = q.probs().len().saturating_sub(1);
+        for (index, &p) in q.probs().iter().enumerate() {
+            if draw < p {
+                pick = index;
+                break;
+            }
+            draw -= p;
+        }
+        drafts.push(i64::from(candidates[row * k + pick]));
+        q_rows.push(q);
+        sender = pick;
+    }
+    (drafts, q_rows)
 }
 
 /// `greedy_chain`: row 0 follows the anchor; each later row reads the
@@ -798,7 +948,63 @@ fn walk(candidates: &[u32], table: &[f32], k: usize) -> Vec<i64> {
 
 #[cfg(test)]
 mod tests {
-    use super::{DraftRing, KvCache, Result, walk};
+    use super::{DraftRing, DraftRow, KvCache, Result, walk, walk_sampled};
+
+    #[test]
+    fn a_sampled_walk_prices_each_row_and_follows_its_own_pick() {
+        // Two rows of three candidates. Row 0 reads the anchor's sender slot,
+        // row 1 the slot row 0 drew, so a walk that forgot to move the sender
+        // would read the same row of the table twice.
+        let candidates = [10u32, 11, 12, 20, 21, 22];
+        let table = [
+            0.0f32, 0.0, 0.0, // row 0, sender 0: uniform
+            1.0, 0.0, 0.0, // row 0, sender 1
+            0.0, 0.0, 1.0, // row 0, sender 2
+            0.0, 0.0, 0.0, // row 1, sender 0
+            0.0, 30.0, 0.0, // row 1, sender 1: a spike on the middle candidate
+            0.0, 0.0, 0.0, // row 1, sender 2
+            0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+        ];
+        let mut coins = vec![0.5, 0.9];
+        let (drafts, q_rows) = walk_sampled(&candidates, &table, 3, 1.0, &mut || coins.remove(0));
+        assert_eq!(drafts.len(), 2);
+        // Row 0 is uniform, so 0.5 of the way in lands on the second candidate.
+        assert_eq!(drafts[0], 11);
+        // Row 1 now reads the sender-1 slot, whose middle score is 30: the mass
+        // is essentially all on candidate 21, and 0.9 of it is still that.
+        assert_eq!(drafts[1], 21);
+        assert_eq!(q_rows[0].ids(), [10, 11, 12]);
+        assert_eq!(q_rows[1].ids(), [20, 21, 22]);
+        // Each row is a distribution: three probabilities summing to one.
+        for row in &q_rows {
+            let total: f64 = row.probs().iter().sum();
+            assert!((total - 1.0).abs() < 1e-12, "row mass {total}");
+        }
+        assert!((q_rows[0].probs()[0] - 1.0 / 3.0).abs() < 1e-12);
+        assert!(q_rows[1].probability(21) > 0.999, "the spike row");
+        assert!(
+            !q_rows[1].ids().contains(&10),
+            "a row offers only its candidates"
+        );
+    }
+
+    #[test]
+    fn a_colder_draft_row_is_sharper_than_a_hotter_one() {
+        let candidates = [1u32, 2];
+        let table = [2.0f32, 0.0];
+        let hot = DraftRow::from_scores(&candidates, &table, 10.0);
+        let cold = DraftRow::from_scores(&candidates, &table, 0.1);
+        assert!(
+            hot.probs()[0] < 0.75,
+            "T 10 should flatten: {}",
+            hot.probs()[0]
+        );
+        assert!(
+            cold.probs()[0] > 0.999,
+            "T 0.1 should sharpen: {}",
+            cold.probs()[0]
+        );
+    }
 
     #[test]
     fn a_shared_ring_trims_and_round_trips() -> Result<()> {

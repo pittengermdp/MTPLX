@@ -11,7 +11,7 @@ use mtplx_mlx::mlx_rs::transforms::{async_eval, eval};
 use mtplx_mlx::mlx_rs::{Array, Dtype};
 
 use crate::attention::{Attention, KvCache, Rope};
-use crate::block::{BlockDrafter, DraftRing};
+use crate::block::{BlockDrafter, DraftRing, DraftRow};
 use crate::config::{Config, LayerType};
 use crate::gdn::{GatedDeltaNet, GdnCache};
 use crate::glue::{Fusion, Glue};
@@ -613,6 +613,31 @@ impl Model {
     ///
     /// Fails without a loaded drafter, or when MLX fails.
     pub fn block_propose(&self, ring: &DraftRing, anchor: i64) -> Result<Vec<i64>> {
+        let (rows, logits) = self.block_score(ring, anchor)?;
+        self.drafter()?.select(&rows, &logits, anchor)
+    }
+
+    /// The same proposal drawn by sampling, for a chain round: return the
+    /// drafts and one `q` row per draft, under the draft sampler's temperature.
+    ///
+    /// # Errors
+    ///
+    /// As [`Model::block_propose`].
+    pub fn block_propose_sampled(
+        &self,
+        ring: &DraftRing,
+        anchor: i64,
+        temperature: f64,
+        uniform: &mut dyn FnMut() -> f64,
+    ) -> Result<(Vec<i64>, Vec<DraftRow>)> {
+        let (rows, logits) = self.block_score(ring, anchor)?;
+        self.drafter()?
+            .select_sampled(&rows, &logits, anchor, temperature, uniform)
+    }
+
+    /// The drafter's head rows and their logits for a block anchored on
+    /// `anchor`: the shared part of proposing, greedy or sampled.
+    fn block_score(&self, ring: &DraftRing, anchor: i64) -> Result<(Array, Array)> {
         let drafter = self.drafter()?;
         let size = drafter.spec.block_size;
         let mut ids = vec![drafter.spec.mask_token; size];
@@ -632,7 +657,7 @@ impl Model {
             rows.as_dtype(head_dtype)?
         };
         let logits = self.lm_head.forward(&head_rows)?;
-        drafter.select(&rows, &logits, anchor)
+        Ok((rows, logits))
     }
 
     /// `TextModel.mtp_forward`: run the head over `widened` (`[1, S, hc *

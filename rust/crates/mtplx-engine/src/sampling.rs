@@ -10,12 +10,15 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use mtplx_mlx::mlx_rs::ops::indexing::argmax_axis;
+use mtplx_mlx::mlx_rs::ops::argpartition_axis;
+use mtplx_mlx::mlx_rs::ops::indexing::{IndexOp, argmax_axis, take_along_axis};
+use mtplx_mlx::mlx_rs::transforms::eval;
 use mtplx_mlx::mlx_rs::{Array, Dtype};
 use serde::{Deserialize, Serialize};
 
 use crate::policy::Overlay;
 use crate::{Error, Result};
+use mtplx_qwen4::DraftRow;
 
 /// The sampling settings of a request.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -85,11 +88,34 @@ impl Distribution {
             .map_or(0.0, |at| self.probs[at])
     }
 
+    /// A distribution over `ids` with unnormalised `weights`, mass summing to
+    /// one. An empty pair list is the caller's fault, not a silent uniform.
+    #[must_use]
+    pub fn from_rows(ids: &[u32], weights: &[f64]) -> Self {
+        let total: f64 = weights.iter().sum();
+        if total > 0.0 && total.is_finite() {
+            return Self {
+                ids: ids.to_vec(),
+                probs: weights.iter().map(|&w| w / total).collect(),
+            };
+        }
+        Self {
+            ids: ids.first().copied().into_iter().collect(),
+            probs: vec![1.0],
+        }
+    }
+
+    /// A distribution whose mass already sums to one.
+    #[must_use]
+    fn from_normalized(ids: Vec<u32>, probs: Vec<f64>) -> Self {
+        Self { ids, probs }
+    }
+
     /// Draw one id with `uniform` as the unit interval.
     ///
     /// `uniform` is the stream's next value in [0, 1). An inverse-CDF walk,
     /// the same atom assignment as `numpy.random.Generator.choice` with `p`.
-    fn draw(&self, uniform: f64) -> i64 {
+    pub(crate) fn draw(&self, uniform: f64) -> i64 {
         let mut cut = 0.0;
         for (&id, &p) in self.ids.iter().zip(&self.probs) {
             cut += p;
@@ -146,8 +172,9 @@ impl Sampler {
         z ^ (z >> 31)
     }
 
-    /// A uniform draw in [0, 1).
-    fn uniform(&mut self) -> f64 {
+    /// A uniform draw in [0, 1). A speculative round draws its acceptance coins
+    /// and its residual tokens from the same stream as its tokens.
+    pub(crate) fn uniform(&mut self) -> f64 {
         let high = u32::try_from(self.next_u64() >> 32).unwrap_or(0);
         f64::from(high) / 4_294_967_296.0
     }
@@ -221,6 +248,104 @@ impl Sampler {
             self.params.top_k,
         )
     }
+
+    /// The processed distribution of the last row of `logits`, read to the host
+    /// with `overlay` subtracted first. The overlaid position of a sampled lane
+    /// is one row, so it does not need the device cut [`Sampler::row_distributions`]
+    /// exists for, and it must see the same steering the one-token path applies.
+    ///
+    /// # Errors
+    ///
+    /// As [`Sampler::sample_with`].
+    pub fn distribution_of_row(
+        &mut self,
+        logits: &Array,
+        overlay: Option<&Overlay>,
+    ) -> Result<Distribution> {
+        let vocab = logits.shape()[logits.ndim() - 1];
+        let rows = logits.reshape(&[-1, vocab])?;
+        let last = rows
+            .take_axis(Array::from_int(rows.shape()[0] - 1), 0)?
+            .as_dtype(Dtype::Float32)?;
+        last.eval()?;
+        let raw: &[f32] = last.as_slice();
+        match overlay {
+            None => self.distribution(raw),
+            Some(overlay) => {
+                let overlaid = overlaid_row(raw, overlay)?;
+                self.distribution(&overlaid)
+            }
+        }
+    }
+
+    /// The processed distribution of every row of a `[1, rows, vocab]` verify,
+    /// for a chain round's target `p`.
+    ///
+    /// The top-k cut and the full-row log-normaliser are taken on the device, as
+    /// `block_draft/chain.py::target_rows` takes them: a vocabulary row is
+    /// 248,320 float32, and reading one per verified position costs more than
+    /// the round saves. Only `rows * (k + 1)` values cross, and the mass is
+    /// `exp(logit - logsumexp)` of the whole row — the same law
+    /// [`Sampler::distribution`] computes from a host row.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the request sets no top-k, which the sparse form needs as the
+    /// reference does, or when MLX fails.
+    pub fn row_distributions(&mut self, logits: &Array, rows: usize) -> Result<Vec<Distribution>> {
+        let top_k = self.params.top_k;
+        if top_k == 0 {
+            return Err(Error::Request(
+                "a speculative round needs the request's top-k".into(),
+            ));
+        }
+        // The field is already `f32`, so the device scalar is that value and the
+        // host walk widens it, rather than rounding a widened value back down.
+        let temperature = self.params.temperature.max(f32::MIN_POSITIVE);
+        let vocab = logits.shape()[logits.ndim() - 1];
+        let rows = i32::try_from(rows).map_err(|_| Error::Request("verify rows".into()))?;
+        let k = i32::try_from(top_k).map_err(|_| Error::Request("top-k".into()))?;
+        let held = usize::try_from(k.min(vocab)).unwrap_or(usize::MAX);
+        let flat = logits.reshape(&[rows, vocab])?;
+        let scaled = flat
+            .as_dtype(Dtype::Float32)?
+            .divide(Array::from_f32(temperature))?;
+        // The whole row's mass, so the nucleus is measured against it rather
+        // than against the survivors' own.
+        let log_total = scaled.logsumexp_axis(-1, false)?;
+        let ids = argpartition_axis(scaled.negative()?, k - 1, -1)?.index((.., ..k));
+        let log_w = take_along_axis(&scaled, &ids, -1)?;
+        let ids = ids.as_dtype(Dtype::Uint32)?;
+        eval([&ids, &log_w, &log_total])?;
+        let id_slice = ids.as_slice::<u32>();
+        let value_slice = log_w.as_slice::<f32>();
+        let total_slice = log_total.as_slice::<f32>();
+        let top_p = f64::from(self.params.top_p);
+        let mut out = Vec::with_capacity(usize::try_from(rows).unwrap_or(0));
+        for row in 0..usize::try_from(rows).unwrap_or(0) {
+            let at = row * held;
+            let (Some(row_ids), Some(row_log_w), Some(&log_total)) = (
+                id_slice.get(at..at + held),
+                value_slice.get(at..at + held),
+                total_slice.get(row),
+            ) else {
+                return Err(Error::Request("a short candidate read".into()));
+            };
+            let log_total = f64::from(log_total);
+            let mut pairs: Vec<(u32, f64)> = row_ids
+                .iter()
+                .copied()
+                .zip(row_log_w.iter().map(|&w| (f64::from(w) - log_total).exp()))
+                .collect();
+            // The host law's total order: descending mass, exact ties to the
+            // lower vocabulary id.
+            pairs.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+            let row_ids: Vec<u32> = pairs.iter().map(|(id, _)| *id).collect();
+            let row_mass: Vec<f64> = pairs.iter().map(|(_, m)| *m).collect();
+            out.push(nucleus(&row_ids, &row_mass, top_p));
+        }
+        Ok(out)
+    }
 }
 
 /// Python's `softmax` followed by `apply_top_p_top_k` on a host row: the
@@ -271,52 +396,198 @@ fn processed(
         rank.sort_unstable_by(by_mass_desc);
         width
     };
-    // The nucleus keep-rule, on the whole row's mass rather than the
-    // survivors' renormalised mass: a token is kept while the mass ahead of it
-    // is under `top_p`, which keeps the first token of any row.
+    let ranked_ids: Vec<u32> = rank[..held].to_vec();
+    let raw: Vec<f64> = ranked_ids.iter().map(mass_at).map(|m| m / total).collect();
+    Ok(nucleus(&ranked_ids, &raw, top_p))
+}
+
+/// The nucleus keep-rule and the renormalisation, shared by the host row's law
+/// and a verify's device-cut rows.
+///
+/// `ids` and `mass` are the candidate's already-ranked `(id, probability)` pairs
+/// in descending probability with ties to the lower id, and `mass` is measured
+/// on the whole row rather than the candidate set's own — which is the whole
+/// content of the law, since a renormalised candidate set moves the cut earlier.
+/// A token is kept while the mass ahead of it is under `top_p`, so the first
+/// token of any row is always kept.
+fn nucleus(ids: &[u32], mass: &[f64], top_p: f64) -> Distribution {
+    let held = ids.len();
     let mut keep = held;
     if top_p > 0.0 && top_p < 1.0 {
         keep = 0;
         let mut before = 0.0;
-        for &id in rank.iter().take(held) {
+        for &p in mass.iter().take(held) {
             if before >= top_p {
                 break;
             }
             keep += 1;
-            before += mass_at(&id) / total;
+            before += p;
         }
     }
-    let ranked_ids: Vec<u32> = rank[..keep].to_vec();
-    let raw: Vec<f64> = ranked_ids.iter().map(mass_at).map(|m| m / total).collect();
     // A survivor of a masked row has no mass at all. Python's dense row keeps
     // it as a zero and every reader takes its support from `probs > 0`, so a
     // zero here is not a token the law offers — and a chain round would price
     // a residual against a `q` that can never be drawn from.
-    let mut ids: Vec<u32> = Vec::with_capacity(keep);
+    let mut ids_kept: Vec<u32> = Vec::with_capacity(keep);
     let mut mass_kept: Vec<f64> = Vec::with_capacity(keep);
-    for (&id, &p) in ranked_ids.iter().zip(&raw) {
+    for (&id, &p) in ids.iter().take(keep).zip(mass.iter().take(keep)) {
         if p > 0.0 {
-            ids.push(id);
+            ids_kept.push(id);
             mass_kept.push(p);
         }
     }
-    if ids.is_empty() {
-        return Err(Error::Request("no ranked token has mass".into()));
-    }
-    let kept: f64 = mass_kept.iter().sum();
-    let renormalisable = kept.is_finite() && kept > 0.0;
+    let total: f64 = mass_kept.iter().sum();
+    let renormalisable = total.is_finite() && total > 0.0;
     if !renormalisable {
         // The reference's fallback for a row with no mass: the argmax alone,
         // `np.argmax`'s lowest such id — which the rank's own order puts first.
-        return Ok(Distribution {
-            ids: vec![ranked_ids[0]],
+        return Distribution {
+            ids: ids.first().copied().into_iter().collect(),
             probs: vec![1.0],
-        });
+        };
     }
-    Ok(Distribution {
-        ids,
-        probs: mass_kept.iter().map(|&p| p / kept).collect(),
-    })
+    Distribution::from_normalized(ids_kept, mass_kept.iter().map(|&p| p / total).collect())
+}
+
+/// A sparse distribution over token ids — enough to price an acceptance ratio
+/// and build a residual. Both sides of a speculative round are one: the
+/// target's processed `p` ([`Distribution`]) and the drafter's `q` row
+/// ([`mtplx_qwen4::DraftRow`]).
+pub trait Support {
+    /// The ids the support holds.
+    fn support_ids(&self) -> &[u32];
+    /// Each id's probability, `support_ids` in the same order.
+    fn support_probs(&self) -> &[f64];
+    /// `probability(token)`, zero for an id the support does not hold.
+    fn probability(&self, id: i64) -> f64;
+}
+
+impl Support for Distribution {
+    fn support_ids(&self) -> &[u32] {
+        self.ids()
+    }
+
+    fn support_probs(&self) -> &[f64] {
+        self.probs()
+    }
+
+    fn probability(&self, id: i64) -> f64 {
+        Distribution::probability(self, id)
+    }
+}
+
+impl Support for DraftRow {
+    fn support_ids(&self) -> &[u32] {
+        self.ids()
+    }
+
+    fn support_probs(&self) -> &[f64] {
+        self.probs()
+    }
+
+    fn probability(&self, id: i64) -> f64 {
+        DraftRow::probability(self, id)
+    }
+}
+
+/// `mtplx.sampling.acceptance_probability`: the chance a drafted token is
+/// kept, `min(1, p/q)`.
+///
+/// The `q <= 0` arm is not zero: the reference returns 1.0 when the target
+/// offers the token anyway, because a draft the proposal never priced cannot be
+/// held against the target for having been drawn.
+#[must_use]
+pub fn acceptance_probability(p: &dyn Support, q: &dyn Support, token: i64) -> f64 {
+    let p = p.probability(token);
+    let q = q.probability(token);
+    if q <= 0.0 {
+        return if p > 0.0 { 1.0 } else { 0.0 };
+    }
+    (p / q).min(1.0)
+}
+
+/// `mtplx.sampling.residual_distribution` for two sparse rows: the target's
+/// mass the draft did not already claim, `max(p - q, 0)` renormalised.
+///
+/// A row whose residual has no mass falls back to `p` itself, as the reference
+/// does — the rejection token then comes from the target alone, which is still
+/// a legal draw.
+#[must_use]
+pub fn residual_distribution(p: &dyn Support, q: &dyn Support) -> Distribution {
+    let mut ids = Vec::with_capacity(p.support_ids().len());
+    let mut mass = Vec::with_capacity(p.support_ids().len());
+    for (&id, &pv) in p.support_ids().iter().zip(p.support_probs()) {
+        let leftover = pv - q.probability(i64::from(id));
+        if leftover > 0.0 && leftover.is_finite() {
+            ids.push(id);
+            mass.push(leftover);
+        }
+    }
+    let total: f64 = mass.iter().sum();
+    if !(total.is_finite() && total > 0.0) {
+        return Distribution::from_rows(p.support_ids(), p.support_probs());
+    }
+    Distribution::from_normalized(ids, mass.iter().map(|&m| m / total).collect())
+}
+
+/// What one chain round committed, mirroring `ChainOutcome`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChainOutcome {
+    /// Drafts the target accepted, from the left.
+    pub accepted: usize,
+    /// The replacement for the first rejected draft, or the token after the
+    /// last accepted one: the next anchor.
+    pub next_token: i64,
+    /// `min(1, p/q)` of every drafted token along the drafted chain.
+    pub accept_probabilities: Vec<f64>,
+}
+
+/// `mtplx/block_draft/chain.py::accept_chain`: check a drafted chain against
+/// the target's rows, one more row than there are drafts.
+///
+/// Accepting with probability `min(1, p/q)` and replacing the first rejection
+/// with a draw from `max(p - q, 0)` leaves the committed token with exactly the
+/// target's distribution, which is why the round can be gated distributionally
+/// instead of token for token.
+///
+/// # Panics
+///
+/// Panics when `p_rows` does not hold one more row than `tokens`, the same
+/// caller error Python raises.
+pub fn accept_chain(
+    tokens: &[i64],
+    q_rows: &[DraftRow],
+    p_rows: &[Distribution],
+    uniform: &mut dyn FnMut() -> f64,
+) -> ChainOutcome {
+    assert_eq!(
+        p_rows.len(),
+        tokens.len() + 1,
+        "{} drafts need {} target rows",
+        tokens.len(),
+        p_rows.len()
+    );
+    let accepts: Vec<f64> = tokens
+        .iter()
+        .zip(q_rows)
+        .zip(p_rows)
+        .map(|((&token, q), p)| acceptance_probability(p, q, token))
+        .collect();
+    for row in 0..tokens.len() {
+        if uniform() >= accepts[row] {
+            let replacement = residual_distribution(&p_rows[row], &q_rows[row]);
+            return ChainOutcome {
+                accepted: row,
+                next_token: replacement.draw(uniform()),
+                accept_probabilities: accepts,
+            };
+        }
+    }
+    ChainOutcome {
+        accepted: tokens.len(),
+        next_token: p_rows[tokens.len()].draw(uniform()),
+        accept_probabilities: accepts,
+    }
 }
 
 /// A host copy of `row` with `overlay` subtracted.

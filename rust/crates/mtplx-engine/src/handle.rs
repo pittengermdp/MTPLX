@@ -178,6 +178,14 @@ pub struct EngineStatus {
     /// is loaded.
     #[serde(default)]
     pub block_width: Option<usize>,
+    /// Whether sampled requests draft too, by chain rejection, rather than
+    /// decoding one token at a time. A gate reads this to prove the arm it
+    /// meant to measure is the arm the server is on.
+    #[serde(default)]
+    pub sampled_speculation: bool,
+    /// The draft sampler's temperature a chain round shapes each `q` row with.
+    #[serde(default)]
+    pub draft_temperature: Option<f64>,
     /// Drafts accepted over drafts made in the last speculative request.
     #[serde(default)]
     pub last_acceptance_rate: Option<f64>,
@@ -288,6 +296,13 @@ pub struct EngineConfig {
     pub warmup_tokens: usize,
     /// How a decode round runs its one-token lanes' forwards.
     pub batching: DecodeBatching,
+    /// Speculate sampled requests with chain rejection sampling, at the loaded
+    /// drafter's width. Off by default: it is distribution-preserving rather
+    /// than token-identical, so its gate is a KL one, not the token table.
+    pub sampled_speculation: bool,
+    /// The draft sampler's temperature, which is all a pairwise drafter's `q`
+    /// rows see. Python reads `--draft-temperature`; production runs 1.0.
+    pub draft_temperature: f64,
     /// The scheduling policy's numbers.
     pub scheduler: SchedulerConfig,
 }
@@ -413,6 +428,8 @@ impl EngineHandle {
             vision_resident_bytes: None,
             mtp_depth: None,
             block_width: None,
+            sampled_speculation: false,
+            draft_temperature: None,
             last_acceptance_rate: None,
             session_bank: None,
             bank_report: None,
@@ -587,6 +604,8 @@ fn run(
         s.prefill_width = Some(engine.prefill_width());
         s.mtp_depth = (config.mtp_depth > 0).then_some(config.mtp_depth);
         s.block_width = (config.block_width > 0).then_some(config.block_width);
+        s.sampled_speculation = config.sampled_speculation;
+        s.draft_temperature = (config.draft_temperature > 0.0).then_some(config.draft_temperature);
     });
     let mut serving = Serving::new(&engine, config, status);
     if bank.enabled {
@@ -1111,7 +1130,7 @@ impl<'a> Serving<'a> {
         let needs = match mode {
             LaneMode::OneToken(_) => Needs::Trunk,
             LaneMode::Mtp(_) => Needs::Head,
-            LaneMode::Block(_) => Needs::Ring,
+            LaneMode::Block { .. } => Needs::Ring,
             // Scoring starts cold and banks nothing.
             LaneMode::Score(_) => return (Banking::default(), None),
         };
@@ -1147,9 +1166,21 @@ impl<'a> Serving<'a> {
         }
         let sampler = Sampler::new(request.sampling);
         let logprobs = request.logprobs_top_k.is_some();
-        if sampler.is_greedy() && !logprobs {
+        let drafted = sampler.is_greedy() || self.config.sampled_speculation;
+        if drafted && !logprobs {
             if self.config.block_width > 0 && self.engine.block_size().is_some() {
-                return LaneMode::Block(self.config.block_width);
+                return LaneMode::Block {
+                    width: self.config.block_width,
+                    // A greedy request keeps the argmax chain it always ran; a
+                    // sampled one drafts and verifies by chain rejection, which
+                    // needs the request's own sampler to price `p`.
+                    sampler: (!sampler.is_greedy()).then_some(sampler),
+                    draft_temperature: if self.config.draft_temperature > 0.0 {
+                        self.config.draft_temperature
+                    } else {
+                        1.0
+                    },
+                };
             }
             if self.config.mtp_depth > 0 && self.engine.mtp_enabled() {
                 return LaneMode::Mtp(self.config.mtp_depth);
