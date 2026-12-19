@@ -6313,3 +6313,54 @@ code and no client-visible cause. Seven chain-law tests, all green, could not se
 it: the failure is in the device-to-host bridge, not the arithmetic. And the
 driver's own readiness loop treated connection-refused during the pack load as
 fatal, so the first window produced twelve errors and no numbers.
+
+### The sampled lane's KL gate passes (MP-M5, 2026-12-19)
+
+`mtplx-rs kl --gate chain`, binary sha256 `6bec2113a760ff23`, pack
+`Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Speed`, prompts
+`rust/tools/parity/encode-ref.json` (10 real conversation cases, 25–102 prompt
+tokens), 48 decode steps a case, 100,000 replays a step. One `m5-model-load`
+window; production evicted under the standing grant and restored after
+(`ok: true`, block-drafter, turbo MTP).
+
+The statistic is per step: the target's own processed distribution `p`
+(`Sampler::row_distributions`, the served law) against the **empirical marginal of
+the chain round replayed 100,000 times** — draw the draft token from the real
+drafter row `q`, keep it with the port's `acceptance_probability`, otherwise draw
+the port's `residual_distribution`. Pearson over the union of the two supports,
+plus KL.
+
+| pass | atoms (median) | informative steps | observed KL mean | noise expectation | ratio | smallest p |
+|---|---:|---:|---:|---:|---:|---:|
+| production 1.0 / 0.95 / 20 | 1 | 116 / 480 (24%) | 2.91e-5 | 3.11e-5 | 0.94 | **0.582** |
+| probe 2.0 / 0.99 / 100 | 100 | 473 / 480 (99%) | 4.96e-4 | 4.93e-4 | **1.006** | **0.725** |
+
+**The probe is the load-bearing one, and it was added because the first pass
+deserved the objection.** At production's settings the target collapses to a
+single token at 292 of 480 steps — median one atom, median top-1 mass 1.000. A
+one-hot row passes under *any* rule, so 61% of that run carried no power. Raising
+temperature and top-k puts the target's mass across ~100 tokens on 473 of 480
+steps, and there the observed KL is **1.006× the pure-sampling-noise expectation**
+for that atom count and trial size. There is no residual deviation left to
+explain: the disagreement between the arms is exactly the noise 100,000 correct
+draws must have. The reject path was genuinely exercised — 429 of 480 probe steps
+had an accept ratio below 0.999.
+
+Why this is not circular. The chain's first-token marginal is algebraically
+`min(p,q) + max(p-q,0) = p`, so computing it closed-form would compare the port
+against itself — the `paired == apart` mistake. The reference here is `p` itself,
+which reaches the comparison without passing through the accept ratio or the
+residual, and the alternative comes from actually drawing.
+
+Why the instrument can fail at all. `kl::tests::the_statistic_fires_on_a_round_that_is_wrong`
+replays two wrong lanes against the same pair — one that always keeps the draft,
+one that resamples the target instead of the residual — and both are rejected at
+p < 1e-12, while the correct round passes. The gate's tail is checked against
+published critical values (`df 5` at 11.070 gives 0.0500) and `lgamma` against
+known values.
+
+**What it does not cover.** The reference is the port's own one-token arm, so this
+gate cannot see a wrong sampling *law* — that is PR #18's golden against
+`mtplx.sampling`'s job, and it is green. A head-to-head natural-text KL against
+Python's served sampled lane has not been run. That, plus the 1.79× throughput gap
+above, is what still stands between this lane and a default-on flip.
