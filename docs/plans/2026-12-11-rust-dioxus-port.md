@@ -7587,3 +7587,20 @@ falsifiable if someone later adds a split-K.
 Suite: `cargo test --release -p mtplx-mlx --lib` = **72 passed, 0 failed, 1 ignored** (69 before). Clippy on
 the lines I added: two `redundant_clone` findings, both fixed by moving the halves instead of cloning them;
 the crate's pre-existing findings elsewhere are untouched.
+
+**Served gate, taken after #45 merged.** The pre-#45 binary and the trunk build each served a 2,400-word
+prompt (~19,376 routes, past the 12,288 boundary where the two plans diverge) on the Speed pack, greedy, and
+every response was byte-identical: `cda2170fc7ce…`, 210 characters, in all four runs. **The plumbing change
+moves no served tokens at the shape that exercises it.**
+
+The served *timing* half of that run does not support a claim and is recorded as unusable rather than quoted:
+TTFT measured 0.5815 / 0.624 (before) against 0.6512 / 1.1644 (after), so the within-arm spread of 0.51 s is
+larger than the 0.30 s between-arm difference, at load 9.0-11.2. The interleaved kernel measurement above
+stands; a served TTFT number needs a quiet window.
+
+Two defects in that instrument are worth keeping in the record, because the second nearly produced a false
+pass: `"model"` was hardcoded to `qwen4` rather than the pack directory name `/health` reports, and the parser
+read only `delta.content` when this model streams `delta.reasoning_content`. Together they made both arms
+return zero characters, and the digest comparison then showed the SHA-256 of the empty string on both sides --
+`e3b0c44298fc` -- which reads exactly like "outputs identical, gate passed". The tell was `chars: 0` beside it,
+not the digest: an identity check needs a size column, and an empty side is a failed measurement, not a tie.
