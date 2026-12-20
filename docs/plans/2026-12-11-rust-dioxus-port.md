@@ -6989,3 +6989,41 @@ computing the head against a reduced candidate space rather than the whole row.
 while the served paired measurement was 1.70x. The slice numbers are therefore valid **as a comparison
 between engines under identical conditions** and for the draft-phase ratio specifically -- both engines
 ran the same pack -- and not as the served absolute rate.
+
+### Retraction: the "proposal phase is 2x Python's" claim above is not established (2026-12-20)
+
+I published that the port drafts at 3.66 ms a round against Python's 1.84 ms and called it 2x, worth
+36% of the gap. **The ratio is invalid and I withdraw it.** The two timers do not span the same work:
+
+| engine | draft | verify | sum of phases | measured round | coverage |
+|---|---|---|---|---|---|
+| port, sampled | 3.667 | 26.834 | 31.19 | 30.58 | **102.0%** |
+| port, greedy | 3.657 | 25.830 | 29.49 | 29.50 | **100.0%** |
+| python, sampled | 1.845 | 0.000 | 1.85 | 21.92 | **8.4%** |
+| python, greedy | 1.795 | 0.000 | 1.79 | 23.57 | **7.6%** |
+
+The port's decomposition accounts for essentially all of its measured round, which is what makes it
+trustworthy. Python's accounts for ~8% -- `accept_time_s` is **0.0**, because Python never times its
+trunk forward -- so its `draft_time_s` is a span over a different amount of work. Dividing one by the
+other produced a number with no referent. The right cross-runtime comparison is whole-round ms/token,
+which both engines measure.
+
+**What survives, and it is the part worth acting on.** Two facts independent of any comparison:
+
+1. **Code, verified not inferred:** `block_score` (`model.rs:640-659`) sizes its block from
+   `drafter.spec.block_size` -- the pack's `block_drafter/config.json`, which is **8** for
+   Optimized-Speed -- *not* from `serve --block-width`. It embeds 8 ids, applies the 248,320-vocabulary
+   head to `block_size - 1` rows, and `lane.rs` truncates the drafts afterwards. A server at width 2
+   therefore pays the full proposal and keeps one draft.
+2. **Measured on the port alone:** draft is 3.667 ms/round sampled against 3.657 greedy -- the same to
+   within 0.3%. So the cost is in the path both arms share, not in the chain's `q_rows`.
+
+`rust/tools/parity/proposal_rows_probe.sh` tests the one question that decides whether (1) is a real
+inefficiency: **is draft ms/round flat in the served width?** Flat confirms wasted proposal work at
+narrow widths (score `k + 1` rows to recover it). Rising means the spec is clamped somewhere I have not
+read and the idea is wrong. It runs on the 36-layer slice beside production -- no window, no eviction --
+and records load and competing jobs before every arm, because a contended round cost is void.
+
+Also closed without needing a run: `MTPLX_QMM_PAD16` cannot help the drafter's head. `qmm_pad.rs`
+already measured it -- the pad pays only at 9-12 rows, while "the block drafter's MLP and `fc` get
+18-46% slower padded" and block-8 decoding got slower end to end. That is why the lane is off by default.
