@@ -62,7 +62,20 @@ ARMS=(
     "w6-all|--block-width 6 $PAIR $H32 $BUF"
     "w4|--block-width 4"
     "w4-all|--block-width 4 $PAIR $H32 $BUF"
-    "w4-adaptive|--block-width 4 --adaptive-block-width"
+    # `w4-adaptive|--block-width 4 --adaptive-block-width` was here and is a dead arm:
+    # EngineConfig::drafted_width returns min(4, 4) at long prompts and 4 at short
+    # ones, so it runs the identical code path and measured nothing about the feature
+    # it named. The cap must sit below the requested width to bind, which is what the
+    # preflight below now refuses to let an arm get past by accident. The dead arm did
+    # produce one useful thing: as an accidental null control it differed from w4 by
+    # +8.7% greedy and -8.8% sampled at the short prompt against <=1.3% at 2,048 and
+    # 8,249, which is this sweep's real noise floor and why short-prompt cells under
+    # about 9% are not quotable.
+    "w8-adaptive|--block-width 8 --adaptive-block-width"
+    # A deliberate duplicate of the baseline arm. Its spread measures the instrument
+    # rather than a code path, so no other cell here should be trusted further than
+    # this one says the machine can be trusted.
+    "ar-again|--block-width 0"
 )
 
 mkdir -p "$OUT_DIR"
@@ -88,6 +101,23 @@ for arm in "${ARMS[@]}"; do
             MTPLX_*=*) say "arm $label sets ${token%%=*}";;
         esac
     done
+    # An adaptive arm is only informative if the cap can bind, so refuse one whose
+    # requested width is already at or below the cap. This check exists because
+    # `--block-width 4 --adaptive-block-width` sat in the table for a whole sweep
+    # pretending to test the feature while running the same code path as plain 4.
+    case "$flags" in
+        *--adaptive-block-width*)
+            # `[0-9][0-9]*`, not `[0-9]\+`: this is BSD sed on macOS, where `\+` is a
+            # literal plus and the pattern silently matches nothing -- which made this
+            # guard fail open, passing every arm including the one it exists to refuse.
+            want=$(printf '%s' "$flags" | sed -n 's/.*--block-width \([0-9][0-9]*\).*/\1/p')
+            cap=${ADAPTIVE_CAP:-4}
+            if [[ -n "$want" ]] && (( want <= cap )); then
+                say "abort: arm $label asks for adaptive width at block-width $want, at or below the cap $cap"
+                exit 1
+            fi
+            say "arm $label: adaptive cap $cap can bind on block-width ${want:-unset}";;
+    esac
 done
 
 free_gib() {
