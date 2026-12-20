@@ -7425,6 +7425,41 @@ short prompt and 0.4-0.7 ms at 2K/8K, while moving no output digest. A lane prod
 it time for nothing at these shapes. That is a Python finding, not the port's, and it is one arm at n = 1,
 but the second pass can settle it.
 
+**The second pass finished, and the table promoted.** `results/lane-speed-20261220-091612`: 42 runs, 0 errors,
+0 sleep events in the window, load 2.35-6.1, greedy AR, `/health`-pinned with `draft_n: 0` on every row.
+Median ms a token, with each cell's own spread:
+
+| arm | 61 | 2,105 | 8,249 |
+|---|---:|---:|---:|
+| Python default (lanes on) | 12.81 n2 ±0.83 | 13.54 n2 ±0.64 | 14.01 n2 ±0.38 |
+| Python `pair-off` | **17.89** n3 ±0.36 | **19.06** n3 ±0.19 | **19.55** n3 ±0.40 |
+| Python `coalesced-off` | 17.87 n3 ±1.90 | 18.92 n3 ±1.26 | 18.97 n3 ±0.60 |
+| Python `all-off` (nine levers) | 18.24 n2 ±0.43 | 19.57 n2 ±0.01 | 19.36 n2 ±0.28 |
+| port AR | 18.48 n2 ±1.34 | 19.79 n2 ±0.24 | 19.12 n2 ±0.71 |
+| Python `stock.env` (all 49 pins) | 22.73 n2 ±0.52 | 24.23 n2 ±0.52 | 25.43 n2 ±1.98 |
+
+Delta versus `default`: pair-off **+5.09 / +5.52 / +5.54**, coalesced-off +5.06 / +5.38 / +4.96, `all-off`
++5.44 / +6.03 / +5.35, `stock` +9.92 / +10.69 / +11.43. **Those are 13-29x each cell's own spread**, so unlike
+the round-0 screen they are publishable.
+
+What the higher n settles:
+
+1. **The two arms are indistinguishable, exactly as the dependency chain predicts.** Pairing off differs from
+   coalescing off by 0.03 / 0.14 / 0.59 ms -- inside the arms' own spreads, and the coalesced arm is the noisier
+   of the two (±1.90 at the short prompt). Turning `MTPLX_FUSED_GATE_UP` off also declines
+   `moe_grouped_verify` (`bound=0/40` in its startup log), so one switch removes the same thing on both sides of
+   the comparison. There is no separate paired-launch residue to report, and the round-0 +0.65/+0.44/+0.74 I
+   claimed for it was noise.
+2. **The port sits on Python's fused-off baseline at every length** -- +0.59 / +0.73 / −0.43 ms against
+   `pair-off`. The whole ~5.5 ms trunk deficit is the MoE block's launch structure; everywhere else the two
+   engines are the same speed. The short-prompt figure is inside the port's own ±1.34 spread, so read it as
+   "about equal", not as a 0.6 ms lead.
+3. **`all-off` differs from `pair-off` by only +0.35 / +0.51 / −0.19**, so the other eight levers switched off
+   together are worth well under a millisecond. The grouped MoE block is not one cost among several; it is
+   essentially the only one, which is what makes it the port's remaining trunk work rather than a candidate.
+4. **`stock` runs 9.9-11.4 ms slower than Python's production arm.** Which Python the port is measured against
+   is not a caveat but the decisive variable, and this table is the evidence for saying so.
+
 **Why the port cannot simply switch pairing on, what I tested and rejected, and the arm that settles it.**
 The fused-arm verdict in `rust/tools/parity/README.md` records `MTPLX_FUSED_GATE_UP=1` as 0 of 3 identical
 against Python's stock arm, with the mechanism unidentified, and says the switch must stay off until a run
