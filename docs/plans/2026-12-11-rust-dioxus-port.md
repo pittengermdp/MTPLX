@@ -7530,3 +7530,60 @@ findings are `src/lut4/kernels.rs` plus siblings (18 `too_long_first_doc_paragra
 format gate disagrees with committed files. Both are pre-existing conditions of the repo, recorded rather
 than quietly skipped, and not fixed here because reformatting or re-inking unrelated `src/` files is a
 different change than this one.
+
+### The port asked every LUT4 tile launch for the down product's plan, and the served chunk is the case where that cost 13% (MP-M5, 2026-12-20)
+
+The last section deferred one thing: `Lut4Switch::project` computed its tiling with
+`kernels::plan(rows, experts, false, 4, None)` -- `paired` hardcoded -- while Python's `switch_gate_up`
+calls `plan(rows, experts, paired=True, bits=4)` and only `down_proj` passes `False`
+(`prefill_moe_tiles.py:2566, 2668`). Two consequences, and the second is the one that mattered:
+
+1. **A paired call at 48 or more rows per expert got the down plan.** On this machine (40 cores, one die)
+   that is `Plan(2, 4, 4, db, 32)` instead of Python's `Plan(2, 2, 3, db, 0)`.
+2. **`MTPLX_QWEN4_PREFILL_MOE_TILE_PLAN_GATEUP` had no reader at all.** `_forced_plan` consults the gate+up
+   name only when the call reports pairing, so with a constant `false` in the caller that branch was dead
+   code and the wide-plan switch silently steered gate/up through the *down* variable instead.
+
+It stayed invisible for as long as pairing was default-off, because then every call really was unpaired and
+the constant was accidentally right. Turning pairing on by default made the constant wrong, and this is the
+change that section said should follow.
+
+**The fix is `Lut4Switch::plan_for(rows, gpu_cores)`, which passes `self.paired`, and `project` calls it.**
+`plan_env_name(paired)` came out of `forced_plan` as a function so the name mapping is assertable without
+touching the process environment.
+
+**Measured, and the first measurement was wrong.** My first A/B ran while a `cargo clippy` was on the CPU.
+It printed the paired plan as *slower* at 12,288 routes (2.477 ms) than at 16,384 (1.874 ms) -- more work in
+less time, which is impossible and is the tell to trust. Re-run interleaved (A B B A x 3, 15 rounds each,
+6 samples per point, load ~5, production up):
+
+| routes | paired plan (fixed) | down plan (old behavior) | delta | within-arm spread |
+|---|---:|---:|---:|---:|
+| 12,288 | **1.618** | 1.917 | **−0.299 (−15.6%)** | 0.103 / 0.088 |
+| 16,384 | **1.810** | 2.078 | **−0.268 (−12.9%)** | 0.079 / 0.060 |
+| 32,768 | 3.244 | **2.958** | **+0.286 (+9.7%)** | 0.074 / 0.075 |
+
+Every delta is 3-4x the run-to-run spread of the arm it came from, so the signs are real. **The forced
+column is exactly the old code path**: `plan(rows, experts, false, 4, None)` at these widths returns
+`tm=2 tn=4 rg=4 tx=32`, which is what the switch was given.
+
+**Why this is worth shipping and where it hurts.** `stock.env:60` pins `MTPLX_PREFILL_CHUNK_SIZE=2048`, and
+2,048 tokens x top-8 is 16,384 routes -- the single point where the fix helps most. So at the shape the
+served box actually prefills at, matching Python is also faster. At 32,768 routes (a 4,096-token chunk)
+Python's one-die paired plan is ~10% *slower* than the down plan. Python's comment on those wide plans says
+they were measured as "80c dual-die gate/up winners", so the one-die paired arm may simply never have been
+tuned at that size; this is a finding about Python's table on a 40-core part, not a reason to keep the
+mismatched constant.
+
+**What the tests assert.** `a_module_asks_for_its_own_pairing_at_the_boundary` builds a paired and an
+unpaired module and checks they agree below 48 rows per expert and diverge above it into Python's two plans
+-- the agreement half is what makes the pairing default inert at decode widths, now asserted rather than
+argued. `a_paired_call_reads_the_gate_up_plan_switch` pins the name mapping.
+`the_tile_plan_moves_work_and_not_arithmetic` asserts the vendored tile source contains no `atomic` and no
+`interlock`, and still accumulates over a compile-time `K_IT`, so changing a plan moves work between
+threadgroups and cannot reorder an addition -- that is the guard which makes the bit-inertness claim
+falsifiable if someone later adds a split-K.
+
+Suite: `cargo test --release -p mtplx-mlx --lib` = **72 passed, 0 failed, 1 ignored** (69 before). Clippy on
+the lines I added: two `redundant_clone` findings, both fixed by moving the halves instead of cloning them;
+the crate's pre-existing findings elsewhere are untouched.
