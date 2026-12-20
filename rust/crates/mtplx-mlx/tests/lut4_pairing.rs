@@ -74,20 +74,26 @@ impl Pair {
             .map_err(|e| e.to_string())?
             .as_dtype(Dtype::Float16)
             .map_err(|e| e.to_string())?;
-            let signs = random::randint::<_, i32>(0, 2, &[HIDDEN], &key(tag + 2)?)
-                .map_err(|e| e.to_string())?
-                .multiply(Array::from_int(2))?
-                .subtract(Array::from_int(1))?
-                .as_dtype(Dtype::Int8)
-                .map_err(|e| e.to_string())?;
             Ok(Lut4Half {
                 weight,
                 scales,
-                signs: Some(signs),
+                signs: None,
             })
         };
-        let gate = half(seed + 10)?;
-        let up = half(seed + 40)?;
+        // One signs vector shared by both halves. The pack itself declares
+        // `"shared_gate_up_signs": true`, and `Lut4Switch::paired_from` refuses a pair whose
+        // `hadamard_in_signs` differ exactly as Python's `_assert_lut4_signs_equal` does, so drawing
+        // them per half would fail the fusion for a reason that has nothing to do with what this times.
+        let signs = random::randint::<_, i32>(0, 2, &[HIDDEN], &key(70)?)
+            .map_err(|e| e.to_string())?
+            .multiply(Array::from_int(2))?
+            .subtract(Array::from_int(1))?
+            .as_dtype(Dtype::Int8)
+            .map_err(|e| e.to_string())?;
+        let mut gate = half(seed + 10)?;
+        let mut up = half(seed + 40)?;
+        gate.signs = Some(signs.clone());
+        up.signs = Some(signs);
         let switch = |half: &Lut4Half| -> Result<Lut4Switch, String> {
             Lut4Switch::new(
                 "switch_mlp",
@@ -203,8 +209,10 @@ fn pairing_prices_the_fused_launch() {
         let routes = tokens * TOP_K;
         let ids = (0..routes)
             .map(|route| {
-                let mixed = u64::from(route) * 2654435761;
-                u32::try_from(mixed % u64::from(EXPERTS)).unwrap_or(0)
+                // i64 throughout: std's `From` widens `i32` to `i64` but not to `u64`, and the
+                // multiplier is only a mixing constant, so no unsigned hop is needed here.
+                let mixed = i64::from(route) * 2654435761;
+                u32::try_from(mixed % i64::from(EXPERTS)).unwrap_or(0)
             })
             .collect::<Vec<_>>();
         let indices = Array::from_slice(&ids, &[tokens, TOP_K]);

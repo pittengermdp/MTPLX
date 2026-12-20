@@ -1,0 +1,12 @@
+--bin
+port-ar=/Users/pittengermdp/.cargo-target/release/mtplx-rs::--block-width 0 --no-session-bank
+--python-server
+default=/Users/pittengermdp/development/MTPLX/.qwen/worktrees/trunk/rust/tools/parity/results/lane-speed-20261220-091612/env/default.env::--generation-mode ar --profile turbo
+--python-server
+pair-off=/Users/pittengermdp/development/MTPLX/.qwen/worktrees/trunk/rust/tools/parity/results/lane-speed-20261220-091612/env/pair-off.env::--generation-mode ar --profile turbo
+--python-server
+coalesced-off=/Users/pittengermdp/development/MTPLX/.qwen/worktrees/trunk/rust/tools/parity/results/lane-speed-20261220-091612/env/coalesced-off.env::--generation-mode ar --profile turbo
+--python-server
+all-off=/Users/pittengermdp/development/MTPLX/.qwen/worktrees/trunk/rust/tools/parity/results/lane-speed-20261220-091612/env/all-off.env::--generation-mode ar --profile turbo
+--python-server
+stock=/Users/pittengermdp/development/MTPLX/.qwen/worktrees/trunk/rust/tools/parity/results/lane-speed-20261220-091612/env/stock.env::--generation-mode ar --profile turbo

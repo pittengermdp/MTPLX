@@ -7477,3 +7477,56 @@ passes `paired=True` from `gate_up` (`prefill_moe_tiles.py:2562`). Below 12,288 
 Python takes its paired plan and the port takes the unpaired one. That is a prefill-tiling difference in
 the port's own code, not a numerics one, and it should be measured against `bench_prefill.py` before it
 is changed.
+
+### The MoE tile kernel runs at 27 GiB a second at 8 routes and 256 at 512, and pairing recovers 11-16% of it (MP-M5, 2026-12-20)
+
+`cargo test --release -p mtplx-mlx --test lut4_pairing -- --ignored --exact
+pairing_prices_the_fused_launch --nocapture` builds a synthetic gate/up pair at the pack's geometry
+(256 experts, `out` 512, `in` 2048, group 32, Hadamard block 32) and times the apart spelling against the
+fused one, loading no pack. Signs are drawn once and shared, because `Lut4Switch::paired_from` refuses a
+pair whose `hadamard_in_signs` differ -- the same requirement Python's `_assert_lut4_signs_equal` enforces,
+and the pack's own `"shared_gate_up_signs": true`. That refusal is the first thing the test hit, which is
+worth saying: the check is live, not decorative.
+
+| tokens | routes | distinct experts | apart ms | paired ms | saved | weight GiB/s (apart) |
+|---|---|---|---:|---:|---:|---:|
+| 1 | 8 | 8 | 0.330 | 0.283 | 14.2% | 26.7 |
+| 2 | 16 | 16 | 0.345 | 0.289 | 16.3% | 50.9 |
+| 4 | 32 | 32 | 0.399 | 0.347 | 13.1% | 88.0 |
+| 8 | 64 | 64 | 0.514 | 0.459 | 10.8% | 136.7 |
+| 16 | 128 | 128 | 0.727 | 0.717 | 1.3% | 193.6 |
+| 64 | 512 | 256 | 1.099 | 1.047 | 4.8% | 255.9 |
+| 256 | 2,048 | 256 | 1.154 | 1.099 | 4.8% | 243.7 |
+
+**The occupancy claim, now measured on the kernel itself rather than inferred from a model run.** One code
+path, one plan (`tm=2 tn=2 rg=2 tx=32` at every count, because `per_expert = routes / 256` stays under 48
+all the way to 2,048 routes), and effective weight bandwidth that climbs **9.6x** from 8 routes to 512. A
+kernel that is nine times off its own throughput at decode row counts is not bandwidth-limited there; it is
+waiting. The grid column says why pairing helps and little more: apart launches `4096x72x1` and paired
+`4096x288x1` -- one kernel over both halves at four times the column groups -- but neither adds a
+threadgroup along the reduction, so neither can raise the concurrency that the 8-route case is short of.
+
+**What pairing is worth.** 10-16% of the gate/up projection at the row counts a decode step and a narrow
+draft run at (tokens 1-8), falling to 1-5% from 16 tokens up. At ~0.05 ms saved per layer that is on the
+order of 2 ms per forward over 40 layers. That is **larger** than the ~0.5-0.7 ms the server window
+attributed to pairing, and the two are not in conflict: the server number is what pairing changes in
+*Python* relative to a Python arm that also lost the grouped lane, this one is what it would change in *the
+port*, where the grouped lane does not exist to be lost. Neither is the other's ceiling.
+
+**Caveats on the absolutes.** `apart_ms` at 8 routes (0.330) exceeds what the model's `moe_routed` class
+implies per projection, because each timed call here carries its own permutation and schedule work with
+nothing to share it with -- which is the duplication this section is about, not a reason to trust the
+millisecond against a served forward. Use the ratios and the bandwidth climb. One process per
+configuration; `MTPLX_QWEN4_PREFILL_MOE_TILE_PLAN*` forces a tiling if a future run wants to test whether a
+different plan buys the decode rows.
+
+**The measured cost of the gates I had to accept.** `cargo fmt --all -- --check` and
+`cargo clippy -p mtplx-mlx --all-targets -D warnings` both fail on this branch -- but on files it does not
+touch. `git diff --name-only origin/main...HEAD` is five paths, none of them `src/`, and the 38 clippy
+findings are `src/lut4/kernels.rs` plus siblings (18 `too_long_first_doc_paragraph`, 9 `redundant_clone`,
+3 each of `redundant_pub_crate`, `option_if_let_else`, `missing_const_for_fn`) with **zero** attributed to
+`tests/lut4_pairing.rs`, which compiles, passes, and is rustfmt-clean under the same
+`rustfmt 1.9.0-nightly (cb40c25f6a 2026-05-04)`. That toolchain being a nightly is also why the workspace
+format gate disagrees with committed files. Both are pre-existing conditions of the repo, recorded rather
+than quietly skipped, and not fixed here because reformatting or re-inking unrelated `src/` files is a
+different change than this one.

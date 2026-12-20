@@ -1,0 +1,11 @@
+{
+ "written_by": "the agent, after the run",
+ "reason": "the window's own validity step never ran: this process was stopped with SIGTERM, and bash does not run an EXIT trap for that signal",
+ "window_local_minutes": "09:16-09:28",
+ "sleep_events_in_window": 0,
+ "runs": 42,
+ "min_cells": 2,
+ "median_cells": 2,
+ "max_cells": 3,
+ "note": "perf_counter stops across macOS sleep, so a nonzero sleep count here voids every rate"
+}
