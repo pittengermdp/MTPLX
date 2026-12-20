@@ -1,0 +1,226 @@
+#!/bin/bash
+# Price the port's own decode levers on the Speed pack, one process per configuration.
+
+# Why this exists next to lane_speed_window.sh. That window prices Python's levers by turning them
+# off; this one prices the port's by turning them on. The trunk term has the shape of a fixed
+# per-forward cost rather than a bandwidth cost -- same-pack server to server it is ~6 ms at a
+# 61-token prompt and under 1 ms at 8,249 tokens -- and a fixed cost per forward is launches, which
+# is the one thing several of the port's switches already reduce. The port's MoE block calls three
+# projections with the *same* router indices, and each `Lut4Switch::forward_as` re-derives the
+# expert permutation (`lut4.rs:414-419`) and the tile schedule (`lut4/kernels.rs:393-407`) from
+# scratch, so pairing gate and up (`MTPLX_FUSED_GATE_UP=1`, reachable since PR #15) deletes one of
+# three copies and lifting the command-buffer rule deletes about two thirds of the commits.
+#
+# Nothing here is asserted to be faster. Each arm is the same binary on the same pack with one
+# environment difference, interleaved by `bench_port_fixes.py` -- it rotates the variant order every
+# round and gates every variant on load, so drift cannot be read as a gain. The port's server loads
+# in about two seconds once the pack is page-cache resident, which is what makes a dozen arms cheap;
+# `/health` is read by the driver and `draft_n` in `server_timings` is what proves an AR arm drafted
+# nothing, so a mislabelled arm shows up in the data rather than hiding behind its name.
+#
+#   bash rust/tools/parity/port_flag_window.sh
+#
+# Refuses ports 8000/8003. Writes no thermal setting. Grabs the model-load lock atomically and
+# releases it before exiting; it never evicts production, because nothing here needs its memory.
+
+set -uo pipefail
+
+REPO="${REPO:-$HOME/development/MTPLX}"
+WORKTREE="${WORKTREE:-$REPO/.qwen/worktrees/trunk}"
+PACK="${PACK:-$HOME/.mtplx/models/Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Speed}"
+RS="${RS:-$HOME/.cargo-target/release/mtplx-rs}"
+LOCK="$HOME/.mtplx/locks/m5-model-load"
+QUEUED="$HOME/.mtplx/locks/m5-window-queued"
+PRIORITY="$HOME/.mtplx/locks/m5-window-priority"
+STAMP="$(date +%Y%m%d-%H%M%S)"
+OUT_DIR="${OUT_DIR:-$WORKTREE/rust/tools/parity/results/port-flags-$STAMP}"
+LOG="$OUT_DIR/window.log"
+ROUNDS="${ROUNDS:-3}"
+PORT="${PORT:-8096}"
+MIN_FREE_GIB="${MIN_FREE_GIB:-35}"
+PAIR="${PAIR:-MTPLX_FUSED_GATE_UP=1}"
+H32="${H32:-MTPLX_PREFILL_MOE_FUSED_OUT_H32=1}"
+BUF="${BUF:-MTPLX_DECODE_BUFFER_RULE=lifted}"
+
+# label and the serve arguments plus environment that distinguish it. `--block-width 0` is the AR
+# arm on its own: clap refuses it beside --mtp-depth, and mtp_depth defaults to 0.
+ARMS=(
+    "ar|--block-width 0"
+    "ar-pair|--block-width 0 $PAIR"
+    "ar-h32|--block-width 0 $PAIR $H32"
+    "ar-buf|--block-width 0 $BUF"
+    "ar-all|--block-width 0 $PAIR $H32 $BUF"
+    "w6|--block-width 6"
+    "w6-all|--block-width 6 $PAIR $H32 $BUF"
+    "w4|--block-width 4"
+    "w4-all|--block-width 4 $PAIR $H32 $BUF"
+    "w4-adaptive|--block-width 4 --adaptive-block-width"
+)
+
+mkdir -p "$OUT_DIR"
+exec >>"$LOG" 2>&1
+say() { printf '%s %s\n' "$(date '+%H:%M:%S')" "$*"; }
+say "=== port flag window $STAMP ==="
+say "worktree $WORKTREE ($(git -C "$WORKTREE" rev-parse --short HEAD 2>/dev/null))"
+say "binary $RS sha256 $(shasum -a 256 "$RS" 2>/dev/null | cut -c1-16)"
+[[ -x "$RS" ]] || { say "abort: no release binary at $RS"; exit 1; }
+[[ "$PORT" != 8000 && "$PORT" != 8003 ]] || { say "abort: $PORT is a production port"; exit 1; }
+"$RS" serve --help >"$OUT_DIR/serve-help.txt" 2>&1 || { say "abort: serve --help failed"; exit 1; }
+for arm in "${ARMS[@]}"; do
+    label="${arm%%|*}"; flags="${arm#*|}"
+    for token in $flags; do
+        case "$token" in
+            --*) grep -q -- "$token" "$OUT_DIR/serve-help.txt" \
+                    || say "WARNING: $token (arm $label) is not a serve flag this binary knows";;
+        esac
+    done
+    for token in $flags; do
+        case "$token" in
+            MTPLX_*=*) say "arm $label sets ${token%%=*}";;
+        esac
+    done
+done
+
+free_gib() {
+    vm_stat | python3 -c '
+import re, sys
+page, pages = 4096, {}
+for line in sys.stdin:
+    head, _, tail = line.partition(":")
+    if not tail.strip():
+        continue
+    hit = re.search(r"(\d+)", line if "page size of" in line else tail)
+    if hit:
+        if "page size of" in line:
+            page = int(hit.group())
+        else:
+            pages[head.strip()] = int(hit.group())
+usable = sum(pages.get(k, 0) for k in ("Pages free", "Pages speculative", "Pages inactive"))
+print(round(usable * page / 2**30, 1))'
+}
+
+: > "$QUEUED/port-flags-$$"
+start="$(date +%s)"
+while :; do
+    if [[ -d "$PRIORITY" ]] && [[ -n "$(ls -A "$PRIORITY" 2>/dev/null)" ]]; then
+        say "waiting: priority flag present ($(ls "$PRIORITY" | tr '\n' ' '))"
+    elif (( $(date +%s) - start > 21600 )); then
+        say "give up: six hours waiting"
+        rm -f "$QUEUED/port-flags-$$"
+        exit 1
+    elif ! [[ -d "$LOCK" ]] && python3 -c 'import sys;sys.exit(0 if float(sys.argv[1])>=float(sys.argv[2]) else 1)' \
+            "$(free_gib)" "$MIN_FREE_GIB"; then
+        if mkdir "$LOCK" 2>/dev/null; then break; fi
+        say "waiting: lock taken under us by $(cat "$LOCK/owner" 2>/dev/null || echo unknown)"
+    else
+        [[ -d "$LOCK" ]] && say "waiting: lock held by $(cat "$LOCK/owner" 2>/dev/null || echo unknown)"
+        # Only claim a memory shortage when there is one. The first draft of this printed "free
+        # 65.7 GiB under the 35 GiB floor" every 30 s while the queue was healthy, because the
+        # `else` branch covers both reasons to keep waiting.
+        free="$(free_gib)"
+        python3 -c 'import sys;sys.exit(0 if float(sys.argv[1])<float(sys.argv[2]) else 1)' \
+            "$free" "$MIN_FREE_GIB" && say "waiting: free $free GiB under the ${MIN_FREE_GIB} GiB floor"
+    fi
+    sleep 30
+done
+printf 'port-flags %s pid %s\n' "$STAMP" "$$" >"$LOCK/owner"
+say "lock taken; free $(free_gib) GiB; load $(uptime | sed 's/.*averages\?: //')"
+
+release() {
+    if [[ -d "$LOCK" ]] && grep -q "pid $$" "$LOCK/owner" 2>/dev/null; then
+        rm -f "$LOCK/owner"; rmdir "$LOCK" 2>/dev/null; say "lock released"
+    fi
+    rm -f "$QUEUED/port-flags-$$"
+}
+trap release EXIT
+
+sleep_markers() { pmset -g log 2>/dev/null | grep -c "Entering Sleep" || echo 0; }
+SLEEPS_BEFORE="$(sleep_markers)"
+
+cd "$WORKTREE" || exit 1
+
+SPEC=()
+for arm in "${ARMS[@]}"; do
+    label="${arm%%|*}"; flags="${arm#*|}"
+    SPEC+=(--bin "$label=$RS::$flags --no-session-bank")
+done
+SPEC+=(--sampling both)
+
+say "--- run: ${#ARMS[@]} arms x $ROUNDS rounds, greedy and sampled ---"
+printf '%s\n' "${SPEC[@]}" >"$OUT_DIR/argv.txt"
+"$RS" --version >"$OUT_DIR/binary-version.txt" 2>&1
+
+~/Library/Application\ Support/MTPLX/runtime-venv/bin/python scripts/bench/qwen4_port/bench_port_fixes.py \
+    --pack "$PACK" "${SPEC[@]}" \
+    --rounds "$ROUNDS" --port "$PORT" \
+    --short-tokens 192 --long-tokens 96 --long-prompt-tokens 2048,8192,22528 \
+    --quiet-load 5.0 --quiet-gpu 12 --quiet-hold-s 90 \
+    --run-load 7.0 --mem-min "$MIN_FREE_GIB" \
+    --out "$OUT_DIR/port-flags.json"
+rc=$?
+say "driver rc=$rc"
+SLEEPS_AFTER="$(sleep_markers)"
+say "pmset sleep entries before/after: $SLEEPS_BEFORE / $SLEEPS_AFTER"
+python3 - "$OUT_DIR" "$rc" "$SLEEPS_BEFORE" "$SLEEPS_AFTER" <<'EOF'
+import json, sys
+from pathlib import Path
+out, rc, before, after = Path(sys.argv[1]), int(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4])
+(out / "validity.json").write_text(json.dumps({
+    "driver_rc": rc, "sleeps_before": before, "sleeps_after": after,
+    "void_timings": after != before,
+    "note": "perf_counter stops across macOS sleep, so any sleep inside the window fabricates rates",
+}, indent=1))
+EOF
+
+say "--- ledger ---"
+python3 - "$OUT_DIR" <<'EOF'
+import json, statistics, sys
+from pathlib import Path
+
+out = Path(sys.argv[1])
+src = out / "port-flags.json"
+if not src.exists():
+    print("no results file")
+    raise SystemExit(1)
+d = json.loads(src.read_text())
+runs = d.get("runs", [])
+arms: dict[str, dict[str, list[float]]] = {}
+drafted: dict[str, int] = {}
+for r in runs:
+    if "decode_ms_per_token" not in r:
+        continue
+    name = r["prompt"]
+    keyed = name if name.endswith("-sampled") else name + "-greedy"
+    arms.setdefault(r["variant"], {}).setdefault(keyed, []).append(r["decode_ms_per_token"])
+    stats = r.get("server_timings") or {}
+    drafted[r["variant"]] = drafted.get(r["variant"], 0) + int(stats.get("draft_n") or 0)
+
+cols = sorted({c for v in arms.values() for c in v})
+print(f"{'arm':14s} " + " ".join(f"{c[:13]:>14s}" for c in cols) + "   draft_n")
+base = {c: statistics.median(v[c]) for c, v in arms.get("ar", {}).items() if v.get(c)}
+for label in sorted(arms):
+    cells, deltas = [], []
+    for c in cols:
+        vals = arms[label].get(c, [])
+        if not vals:
+            cells.append(f"{'-':>14s}")
+            continue
+        med = statistics.median(vals)
+        cells.append(f"{med:8.2f}/{len(vals):<5d}")
+        if label != "ar" and c in base and c.endswith("greedy"):
+            deltas.append(med - base[c])
+    verdict = f"{statistics.median(deltas):+.2f} ms vs ar" if deltas else "reference"
+    print(f"{label:14s} " + " ".join(cells) + f"   {drafted.get(label, 0):6d}  {verdict}")
+loads = [r.get("load1_after") for r in runs if r.get("load1_after") is not None]
+if loads:
+    print(f"\nload after variants: min {min(loads)} median {statistics.median(loads)} max {max(loads)}")
+shas = {}
+for r in runs:
+    if r.get("prompt") == "short":
+        shas.setdefault(r["variant"], set()).add(r.get("text_sha"))
+print("short-prompt output digests per arm (an arm that changes bits shows here):")
+for label, values in sorted(shas.items()):
+    print(f"  {label:14s} {sorted(values)}")
+EOF
+
+say "=== done, $OUT_DIR ==="
