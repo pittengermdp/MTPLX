@@ -125,9 +125,11 @@ out = Path(sys.argv[1])
 rows = {}
 for probe in sorted(out.glob("probe-w*.txt")):
     width = int(re.search(r"w(\d+)", probe.name).group(1))
-    tail = probe.read_text().rsplit("\n", 2)
+    # The probe's output ends in a newline, so rsplit's last part is empty and every arm
+    # reported "no JSON tail" on its first run. Take the last non-empty line instead.
+    lines = [line for line in probe.read_text().splitlines() if line.strip()]
     try:
-        doc = json.loads(tail[-1])
+        doc = json.loads(lines[-1])
     except json.JSONDecodeError:
         print(f"  w{width}: no JSON tail")
         continue
