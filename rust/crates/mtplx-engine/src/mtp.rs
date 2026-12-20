@@ -96,6 +96,23 @@ pub(crate) fn id_array(ids: &[i64]) -> Result<Array> {
 }
 
 /// Evaluated argmax ids of an int array.
+///
+/// # Preconditions
+///
+/// `ids` must be **contiguous** and already evaluated. `as_slice` reads the buffer in
+/// order and `mlx-rs` `unwrap`s internally, so a non-contiguous array panics the calling
+/// thread rather than returning an error -- and the panic kills the engine thread, leaving
+/// the server answering `{"message": "the engine dropped the request"}` with no client-side
+/// cause. No unit test can see it, because the fault is in the device-to-host bridge, not
+/// the math (measured 2026-12-19 on the speculative verify read).
+///
+/// Every caller satisfies this by passing an `argmax_axis(x, -1, None)` reduction taken
+/// over the last axis after an explicit `eval`/`async_eval`: an innermost-axis reduction
+/// writes a fresh stride-1 buffer. It is stated rather than enforced because a
+/// `.contiguous()` here would allocate on a hot path to guard a case no caller produces;
+/// a caller that instead passes a slice of a sort result -- e.g.
+/// `argpartition(...).index((.., ..k))`, which is exactly what panicked -- must
+/// `.contiguous()?` at its own read site, as `sampling.rs::row_distributions` does.
 pub(crate) fn host_ids(ids: &Array) -> Vec<i64> {
     ids.as_slice::<u32>()
         .iter()
