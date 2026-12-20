@@ -606,14 +606,14 @@ impl Model {
         self.drafter()?.observe(ring, taps, position)
     }
 
-    /// Propose the `block_size - 1` tokens after `anchor`, which sits at
-    /// `ring.end()`, and wait for them.
+    /// Propose up to `drafts` tokens after `anchor`, which sits at `ring.end()`,
+    /// and wait for them.
     ///
     /// # Errors
     ///
     /// Fails without a loaded drafter, or when MLX fails.
-    pub fn block_propose(&self, ring: &DraftRing, anchor: i64) -> Result<Vec<i64>> {
-        let (rows, logits) = self.block_score(ring, anchor)?;
+    pub fn block_propose(&self, ring: &DraftRing, anchor: i64, drafts: usize) -> Result<Vec<i64>> {
+        let (rows, logits) = self.block_score(ring, anchor, drafts)?;
         self.drafter()?.select(&rows, &logits, anchor)
     }
 
@@ -627,26 +627,41 @@ impl Model {
         &self,
         ring: &DraftRing,
         anchor: i64,
+        drafts: usize,
         temperature: f64,
         uniform: &mut dyn FnMut() -> f64,
     ) -> Result<(Vec<i64>, Vec<DraftRow>)> {
-        let (rows, logits) = self.block_score(ring, anchor)?;
+        let (rows, logits) = self.block_score(ring, anchor, drafts)?;
         self.drafter()?
             .select_sampled(&rows, &logits, anchor, temperature, uniform)
     }
 
     /// The drafter's head rows and their logits for a block anchored on
     /// `anchor`: the shared part of proposing, greedy or sampled.
-    fn block_score(&self, ring: &DraftRing, anchor: i64) -> Result<(Array, Array)> {
+    ///
+    /// Scores `drafts` rows, not always the drafter's whole block. The proposal
+    /// cost was measured flat in the served width -- 3.640 / 3.645 / 3.639 ms a
+    /// round at widths 2 / 4 / 6 -- because this call sized itself from
+    /// `spec.block_size` and `lane.rs` truncated the drafts afterwards, so a
+    /// narrow round paid for rows it threw away.
+    ///
+    /// Shortening the block is bit-identical rather than a rounding trade:
+    /// `Drafter::context` (`block.rs:680-707`) masks the block causally
+    /// (`sees_block = le(block_i, block_j)`), so row *r* attends only to rows at
+    /// or before it and dropping trailing rows cannot alter a surviving row.
+    /// Clamped to `block_size - 1`, so a request wider than the drafter still
+    /// gets exactly the rows it used to and the draft count is unchanged.
+    fn block_score(&self, ring: &DraftRing, anchor: i64, drafts: usize) -> Result<(Array, Array)> {
         let drafter = self.drafter()?;
         let size = drafter.spec.block_size;
-        let mut ids = vec![drafter.spec.mask_token; size];
+        let rows = drafts.min(size - 1).max(1);
+        let mut ids = vec![drafter.spec.mask_token; rows + 1];
         ids[0] = anchor;
         let flat: Vec<i32> = ids
             .iter()
             .map(|&id| i32::try_from(id).map_err(|_| Error::Config(format!("token id {id}"))))
             .collect::<Result<_>>()?;
-        let len = i32::try_from(size).map_err(|_| Error::Config(format!("block {size}")))?;
+        let len = i32::try_from(rows + 1).map_err(|_| Error::Config(format!("block {rows}")))?;
         let embedded = self.embed.forward(&Array::from_slice(&flat, &[1, len]))?;
         let rows = drafter.rows(ring, &embedded)?;
         // `TargetHead.logits`: the rows in the head's dtype.
