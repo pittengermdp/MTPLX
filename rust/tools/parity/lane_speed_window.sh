@@ -187,7 +187,9 @@ release() {
     fi
     rm -f "$QUEUED/lane-speed-$$"
 }
-trap release EXIT
+trap release EXIT TERM INT
+# EXIT alone is not enough: bash does not run an EXIT trap on SIGTERM, so a stopped window kept its
+# queue marker and its lock behind. Seen 2026-12-20 when this window was stopped twice by hand.
 
 EVICTED=0
 if [[ "$EVICT" == "1" ]] && curl -s -m 5 http://127.0.0.1:8003/health >/dev/null 2>&1; then
