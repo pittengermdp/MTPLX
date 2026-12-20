@@ -35,7 +35,11 @@ STAMP="$(date +%Y%m%d-%H%M%S)"
 OUT_DIR="${OUT_DIR:-$WORKTREE/rust/tools/parity/results/width-sweep-$STAMP}"
 LOG="$OUT_DIR/window.log"
 PORT="${PORT:-8096}"
-ROUNDS="${ROUNDS:-3}"
+# Six rounds, not three. The driver's load gate `continue`s past a voided round rather than
+# retrying it, so with seven arms and three rounds one load spike can leave a median over two
+# samples -- and on 2026-12-19 a collision voided 19 of 21 rounds outright. The extra rounds
+# buy survivors, and the arm order already rotates so a slow arm is not always measured first.
+ROUNDS="${ROUNDS:-6}"
 TOKENS="${TOKENS:-256}"
 
 mkdir -p "$OUT_DIR"
@@ -53,6 +57,15 @@ say "binary $RS sha256 $(shasum -a 256 "$RS" 2>/dev/null | cut -c1-16)"
 : > "$QUEUED/width-sweep-$$"
 trap 'rm -f "$QUEUED/width-sweep-$$"' EXIT
 
+# Timing validity evidence, recorded rather than assumed. Load, swap and the top CPU
+# consumers are logged because a saturated machine voids ms/token even with memory free,
+# and a reader months later cannot otherwise tell a quiet run from a contended one.
+say "preflight: uptime $(uptime | sed 's/^ *//')"
+say "preflight: swap $(sysctl -n vm.swapusage)"
+say "preflight: pressure $(memory_pressure 2>/dev/null | grep -i 'free percent' | head -1)"
+say "preflight: top cpu $(ps -Ao pcpu,comm | sort -rn | head -3 | tr '\n' ' ')"
+say "preflight: my other jobs $(pgrep -lf 'kl_bisect|verify_class_timing|mtplx-rs parity' | tr '\n' ' ' || echo none)"
+
 cd "$WORKTREE" || exit 1
 ARMS=()
 for w in 2 3 4 6 8; do
@@ -67,7 +80,8 @@ ARMS+=(--arm "ar-only=${RS}::MTPLX_FUSED_GATE_UP=1")
 PYTHONPATH="$WORKTREE" "$PY" -u scripts/bench/qwen4_port/sampled_spec_arm.py \
     --pack "$PACK" --bin "$RS" --port "$PORT" --rounds "$ROUNDS" --tokens "$TOKENS" \
     --out "$OUT_DIR/width-sweep.json" "${ARMS[@]}"
-say "driver rc=$? -> $OUT_DIR/width-sweep.json"
+rc=$?
+say "driver rc=$rc -> $OUT_DIR/width-sweep.json"
 
 # The driver writes its own summary and its per-arm /health read-back; print both, because
 # the health row is what proves each arm really served the width its label claims.
@@ -100,3 +114,7 @@ if doc.get("errors"):
         print("  every round was voided: the machine was too busy, re-run alone")
 EOF
 say "=== done, $OUT_DIR ==="
+if (( rc != 0 )); then
+    say "failing: the sweep driver exited $rc"
+    exit "$rc"
+fi
