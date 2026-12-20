@@ -7297,3 +7297,236 @@ idle rather than resident.
 
 This is also the third time in two days that an apparent throughput result evaporated under repetition,
 and in every case the tell was the same: the number moved more between runs than between arms.
+
+### The trunk term is a fused-launch gap, and the 1.4x that sized it was measured across two different packs (MP-M5, 2026-12-20)
+
+Everything in this section was read from code or measured on production's own pack. It starts by
+withdrawing a number the plan has been ranking work on.
+
+**The trunk ratio was never measured same-pack.** The 13.5-15.8 ms Python AR figure comes from item 13,
+whose setup says on its own line "on the Quality pack" -- and `Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Quality`
+is an **8-bit** pack (49 GB on disk) while the Speed pack the port is timed on is **4-bit LUT4** (36 GB).
+Twice the bytes per expert per forward. Quoting one against the other is the same category of error as
+the 40-layer-against-slice confound this plan recorded two days ago.
+
+**What the same pack gives.** `94f97b4d` ran both engines' servers on the Speed pack, and
+`lane_speed_window.sh` re-ran Python's AR arm there on 2026-12-20 with `--generation-mode ar` read back
+from `/health` and `draft_n: 0` in every response, so nothing was drafting:
+
+| prompt tokens | Python AR | port AR | gap |
+|---|---:|---:|---:|
+| 61 | 15.26 | 18.18 | +2.92 |
+| 2,105 | 14.58 | 20.77 | +6.19 |
+| 8,249 | 14.55 | 19.36 | +4.82 |
+
+The gap is a few milliseconds per forward that does **not** grow with context the way attention does.
+That is a per-forward overhead signature, not a bandwidth signature, and it points at dispatches.
+
+**The two engines cannot differ in the MoE tile kernel.** `cargo test -p mtplx-mlx the_metal_text_is_pythons`
+asserts the port's tile kernel body, header and FWHT32 body are Python's Metal text byte for byte, and
+Python's lane admits decode: `min_rows(mode="lut4_lm")` returns **1** and `gate_up_enabled`/`down_enabled`
+return **True** unconditionally for `lut4_lm` (`mtplx/kernels/prefill_moe_tiles.py:421-449`). So whatever
+Python has that the port lacks is a *different lane*, not a better kernel.
+
+**Production's own startup log names that lane.** `~/.mtplx/logs/launchd-serve-qwen4.out.log`, on the
+Speed pack:
+
+```
+[mtplx] moe_grouped_verify installed: bound=40/40 down_mode=auto
+[mtplx] sanitize fused gate+up: 80 modules
+[mtplx] launch cut decode_widths on (class A): the verify forward's fused lanes at 1 to 8 rows ...
+[mtplx] launch cut gdn_qkv_view on (class A): GDN conv-norm reads the fused projection's rows in place
+```
+
+`mtplx/runtime.py:158` installs `moe_grouped_verify` for `rows = 1..16` **unless explicitly opted out**,
+so it is the AR decode lane and not only a verify lane -- which is the opposite of how the plan has been
+describing it. Its docstring says the whole MoE block is **three launches a layer** at `M <= 3`
+(router logits, folded route+gate+up+SwiGLU+shared, fused routed-down+shared+combine+residual), and that
+it is Class A, bit-exact to MLX's own `qmv_fast`/`qmv`/`col_reduce_small`.
+
+**What the port does instead.** `SparseMoe::switch_glu` calls three projections with the *same* router
+indices (`moe.rs:306-313`), and every `Lut4Switch::forward_as` re-derives the expert permutation --
+`argsort_axis(flat)`, `argsort_axis(order)` for the inverse, `take_axis`, `floor_divide`, `as_dtype` --
+and then `project` re-derives the tile schedule, eight more ops (`lut4/kernels.rs:393-407`). Gate and up
+are separate calls until pairing is switched on, so an unpaired block pays the permutation and the
+schedule three times a layer for identical inputs. Over 40 layers that is on the order of a thousand
+dispatches a token that compute nothing new.
+
+**The switch that prices it, measured.** Round 0 of `lane_speed_window.sh` -- one env file per arm
+differing by exactly one assignment, order rotated by the driver, load 2.9-4.8 across the whole run, no
+errors:
+
+| arm | 61 | 2,105 | 8,249 | delta a token vs Python default |
+|---|---:|---:|---:|---|
+| Python default (production's lanes on) | 15.26 | 14.58 | 14.55 | -- |
+| Python `MTPLX_FUSED_GATE_UP=0` | 18.40 | 19.43 | 19.74 | **+3.14 / +4.85 / +5.19** |
+| Python `MTPLX_QWEN4_MOE_COALESCED=0` | 17.75 | 18.99 | 18.99 | +2.49 / +4.41 / +4.45 |
+| Python `MTPLX_PREFILL_MOE_FUSED_OUT_H32=0` | 14.87 | 14.40 | 16.39 | -0.39 / -0.18 / +1.84 |
+| port AR | 18.18 | 20.77 | 19.36 | +2.92 / +6.19 / +4.82 |
+
+**Read the first and last rows together: turning Python's fused gate/up off moves Python onto the port's
+numbers at all three lengths.** The coalesced arm is close behind it. The reason they are close is not
+overlap, and the server's own startup log settles it: in `r0-pair-off.log` there is no
+`sanitize fused gate+up: 80 modules` line and `moe_grouped_verify installed: bound=0/40` with
+`WARNING: ... declined binding on 40/40 Qwen4 MoE layer(s)`, while `r0-coalesced-off.log` keeps
+`sanitize fused gate+up: 80 modules` and simply prints no grouped line. So the two levers are one
+dependency chain, confirmed in both passes of the window:
+
+```
+MTPLX_FUSED_GATE_UP=1  ->  gu_lut4_weight exists  ->  moe_grouped_verify binds 40/40
+MTPLX_FUSED_GATE_UP=0  ->  no fused buffer        ->  moe_grouped_verify declines 40/40
+```
+
+`moe_grouped_verify.py:595-597` raises `lut4_lm switch_mlp lacks fused 3D gu_lut4_weight`, and
+`_fuse_gate_up_sanitize` is what creates that tensor. That reorders what is worth building: the ~2.5–4.5 ms
+is the **grouped 3-launch block**, and the fused gate/up launch on its own is the residual
++0.65/+0.44/+0.74 ms. Pairing in the port is therefore a prerequisite and a minority of the win, not the
+win — which corrects what this section said when it was first written, an hour before these two log lines
+were read. n = 1 per cell here: round 1 was lost when I killed my own monitoring shell with a pattern that
+matched the driver's arguments as well, so treat these as a screen that ranked the field, not as
+publishable decimals. A re-run over just these four arms at n >= 3 is the next timing job, and it is
+running as this is committed.
+
+**The arm that separates them already ran, and it says both things move bits.** The driver records each
+arm's output digest, so `pair-off` (fused gate/up off, and the grouped lane therefore declined) against
+`coalesced-off` (fused gate/up on, grouped lane off) isolates **pairing alone, with the grouped lane off in
+both arms**:
+
+| prompt tokens | `pair-off` vs `coalesced-off` | both vs `default` |
+|---|---|---|
+| 61 | **different digests** (in both passes) | both different from `default` |
+| 2,105 | same digest | both different from `default` |
+| 8,249 | same digest | both different from `default` |
+
+So `MTPLX_FUSED_GATE_UP` moves Python's tokens by itself at the short prompt, and does not at 2K or 8K, and
+the grouped lane moves them at all three. **This corrects the paragraph above it, which I wrote minutes
+earlier and which claimed the 2026-12-19 gate "was measuring the grouped lane and calling it pairing" -- the
+digest comparison says that was too strong.** What survives is the dependency itself (`FUSED_GATE_UP=0`
+makes the grouped lane decline, so the two arms are not independent knobs) and the observation that the
+2026-12-19 verdict conflated two lanes rather than isolating one.
+
+Also from the same digests: `all-off` equals `pair-off` at every length, so of the eight additional levers
+in `all-off` none changes the output beyond what removing pairing already does; and `stock` differs from
+both `default` and `all-off` at every length, which is the served-arm attribution still not closing, seen
+from the other side.
+
+The mechanism of the short-prompt pairing-only change is still open. `mx.quantized_matmul` is excluded
+(bit-identical halves at rows 1, 2 and 8), so the remaining candidates are the path `_FusedGateUpMLP`
+actually dispatches for the shared expert -- which may be the row-stable `qproduct`/`qmv` lane rather than
+plain `quantized_matmul`, and so is not the call I tested -- and the paired `ND`/`UOFF` addressing in the
+tile kernel.
+
+`n = 1 per cell` still applies to the millisecond column: round 1 of the first pass was lost when I killed
+my own monitoring shell with a pattern that matched the driver's arguments as well. The digest column does
+not depend on repetition, which is why the two runs agreeing on it is what I lean on.
+
+**One negative result worth keeping.** `MTPLX_QWEN4_QPRODUCT=0` made Python *faster*, by 2.41 ms at the
+short prompt and 0.4-0.7 ms at 2K/8K, while moving no output digest. A lane production stamps on is costing
+it time for nothing at these shapes. That is a Python finding, not the port's, and it is one arm at n = 1,
+but the second pass can settle it.
+
+**Why the port cannot simply switch pairing on, what I tested and rejected, and the arm that settles it.**
+The fused-arm verdict in `rust/tools/parity/README.md` records `MTPLX_FUSED_GATE_UP=1` as 0 of 3 identical
+against Python's stock arm, with the mechanism unidentified, and says the switch must stay off until a run
+reproduces Python's *fused* bits. Reading the epilogue explains why the *port* moves no numbers:
+`lut4_tiles.metal:361-363` rounds each accumulator to the activation dtype before the product --
+
+```metal
+const T gate = static_cast<T>(acc.frag_at(i, 0)[e]);
+const T up = static_cast<T>(acc.frag_at(i, 1)[e]);
+ov[c] = Multiply()(Multiply()(gate, Sigmoid()(gate)), up);
+```
+
+so pairing changes dispatches and not arithmetic, in both engines, since they share that text.
+
+I then tested two explanations for Python moving numbers, and the first is dead. (a) Widening the shared
+expert's affine panel -- `_fuse_gate_up_sanitize` also concatenates `shared_expert` gate/up, and production's
+"80 modules" is 40 routed plus 40 shared -- because my own notes record `select_split_k` moving on output
+width in the affine panel. Measured directly: `mx.quantized_matmul` at 8-bit, group 64, `H=2048`, `I=512`,
+rows 1, 2 and 8, each half of one N=1024 call against the two N=512 calls, **bit-identical at every row
+count**. Dead at decode shapes.
+
+(b) Is now the leading account and it falls straight out of the dependency chain above:
+`MTPLX_FUSED_GATE_UP=1` does not merely pair two launches, it is what lets `moe_grouped_verify` bind at all,
+so the arm that "turned on pairing" in the 2026-12-19 gate also swapped the entire MoE block onto
+`folded_route_glu_shared` / `fused_routed_down_shared` -- an inline softmax+top-k+renorm, a fused shared
+expert, and a stride-8 combine. Those are different kernels, so different bits are expected from that lane
+regardless of what pairing does to the routed product. `MTPLX_FUSED_GATE_UP` is one switch over two
+changes, and the 2026-12-19 gate could not separate them.
+
+**The arm that separates them, and it is cheap:** Python with `MTPLX_FUSED_GATE_UP=1` **and**
+`MTPLX_QWEN4_MOE_COALESCED=0` -- the fused buffer exists, `moe_grouped_verify` declines. If that arm equals
+stock, Python's pairing alone moves no bits either, the port's PAIR is equivalent to Python's as built, and
+the remaining divergence is entirely the grouped lane. That turns "PAIR must reproduce Python's fused bits"
+from a blocker into a question about a lane the port has not attempted yet.
+
+**What this section establishes and what it does not.** Established, from the servers' own logs: the trunk
+term is a launch-count gap in the MoE block worth ~3-5 ms a token; it is carried mostly by
+`moe_grouped_verify` (the 3-launch block) rather than by the fused gate/up launch; and
+`MTPLX_FUSED_GATE_UP` is the prerequisite that lets that lane bind at all. The port sits at Python's
+*fused-off* speed, so the gap is closable without touching the tile kernel, which both engines already share
+byte for byte. Not established: the milliseconds at n >= 3, and which change carries Python's short-prompt
+bit movement. The digests say pairing alone moves the 61-token output and not the 2K or 8K ones, so **both**
+lanes can move bits and neither explanation is finished; the port's PAIR therefore cannot be defaulted on as
+a pure speed change until that is settled.
+
+**A separate, unmeasured bug found while reading.** `Lut4Switch::project` asks for its tiling with
+`kernels::plan(rows, experts, false, 4, None)` (`lut4.rs:501`) -- `paired` hardcoded false -- while Python
+passes `paired=True` from `gate_up` (`prefill_moe_tiles.py:2562`). Below 12,288 routed rows both return
+`Plan(2,2,2,db,32)` so decode is unaffected, but a 2,048-token prefill chunk is 16,384 routes, where
+Python takes its paired plan and the port takes the unpaired one. That is a prefill-tiling difference in
+the port's own code, not a numerics one, and it should be measured against `bench_prefill.py` before it
+is changed.
+
+### The MoE tile kernel runs at 27 GiB a second at 8 routes and 256 at 512, and pairing recovers 11-16% of it (MP-M5, 2026-12-20)
+
+`cargo test --release -p mtplx-mlx --test lut4_pairing -- --ignored --exact
+pairing_prices_the_fused_launch --nocapture` builds a synthetic gate/up pair at the pack's geometry
+(256 experts, `out` 512, `in` 2048, group 32, Hadamard block 32) and times the apart spelling against the
+fused one, loading no pack. Signs are drawn once and shared, because `Lut4Switch::paired_from` refuses a
+pair whose `hadamard_in_signs` differ -- the same requirement Python's `_assert_lut4_signs_equal` enforces,
+and the pack's own `"shared_gate_up_signs": true`. That refusal is the first thing the test hit, which is
+worth saying: the check is live, not decorative.
+
+| tokens | routes | distinct experts | apart ms | paired ms | saved | weight GiB/s (apart) |
+|---|---|---|---:|---:|---:|---:|
+| 1 | 8 | 8 | 0.330 | 0.283 | 14.2% | 26.7 |
+| 2 | 16 | 16 | 0.345 | 0.289 | 16.3% | 50.9 |
+| 4 | 32 | 32 | 0.399 | 0.347 | 13.1% | 88.0 |
+| 8 | 64 | 64 | 0.514 | 0.459 | 10.8% | 136.7 |
+| 16 | 128 | 128 | 0.727 | 0.717 | 1.3% | 193.6 |
+| 64 | 512 | 256 | 1.099 | 1.047 | 4.8% | 255.9 |
+| 256 | 2,048 | 256 | 1.154 | 1.099 | 4.8% | 243.7 |
+
+**The occupancy claim, now measured on the kernel itself rather than inferred from a model run.** One code
+path, one plan (`tm=2 tn=2 rg=2 tx=32` at every count, because `per_expert = routes / 256` stays under 48
+all the way to 2,048 routes), and effective weight bandwidth that climbs **9.6x** from 8 routes to 512. A
+kernel that is nine times off its own throughput at decode row counts is not bandwidth-limited there; it is
+waiting. The grid column says why pairing helps and little more: apart launches `4096x72x1` and paired
+`4096x288x1` -- one kernel over both halves at four times the column groups -- but neither adds a
+threadgroup along the reduction, so neither can raise the concurrency that the 8-route case is short of.
+
+**What pairing is worth.** 10-16% of the gate/up projection at the row counts a decode step and a narrow
+draft run at (tokens 1-8), falling to 1-5% from 16 tokens up. At ~0.05 ms saved per layer that is on the
+order of 2 ms per forward over 40 layers. That is **larger** than the ~0.5-0.7 ms the server window
+attributed to pairing, and the two are not in conflict: the server number is what pairing changes in
+*Python* relative to a Python arm that also lost the grouped lane, this one is what it would change in *the
+port*, where the grouped lane does not exist to be lost. Neither is the other's ceiling.
+
+**Caveats on the absolutes.** `apart_ms` at 8 routes (0.330) exceeds what the model's `moe_routed` class
+implies per projection, because each timed call here carries its own permutation and schedule work with
+nothing to share it with -- which is the duplication this section is about, not a reason to trust the
+millisecond against a served forward. Use the ratios and the bandwidth climb. One process per
+configuration; `MTPLX_QWEN4_PREFILL_MOE_TILE_PLAN*` forces a tiling if a future run wants to test whether a
+different plan buys the decode rows.
+
+**The measured cost of the gates I had to accept.** `cargo fmt --all -- --check` and
+`cargo clippy -p mtplx-mlx --all-targets -D warnings` both fail on this branch -- but on files it does not
+touch. `git diff --name-only origin/main...HEAD` is five paths, none of them `src/`, and the 38 clippy
+findings are `src/lut4/kernels.rs` plus siblings (18 `too_long_first_doc_paragraph`, 9 `redundant_clone`,
+3 each of `redundant_pub_crate`, `option_if_let_else`, `missing_const_for_fn`) with **zero** attributed to
+`tests/lut4_pairing.rs`, which compiles, passes, and is rustfmt-clean under the same
+`rustfmt 1.9.0-nightly (cb40c25f6a 2026-05-04)`. That toolchain being a nightly is also why the workspace
+format gate disagrees with committed files. Both are pre-existing conditions of the repo, recorded rather
+than quietly skipped, and not fixed here because reformatting or re-inking unrelated `src/` files is a
+different change than this one.

@@ -1,0 +1,335 @@
+#!/bin/bash
+# Price Python's fast lanes in milliseconds on the Speed pack, so the port's trunk term can be
+# attributed to a lane rather than asserted.
+
+# Why this exists. The trunk term is the dominant part of the port's deficit, and it has only ever
+# been attributed by name: "the MoE coalescing lane (1.32-1.38x on the MoE in Python)". Two things
+# make that unsafe. The 13.5-15.8 ms Python AR figure that prices it was measured on the Optimized-
+# Quality pack, which is an 8-bit pack, while the port's 20.8-25.0 ms figure is the 4-bit Speed pack
+# -- different bytes per forward. And the tile kernel the port runs at decode is byte-identical to
+# Python's (`the_metal_text_is_pythons`), with `min_rows=1` and both lever gates hardcoded on for
+# `lut4_lm` (`mtplx/kernels/prefill_moe_tiles.py:421-449`), so the two engines cannot differ in that
+# kernel. Whatever Python has that the port lacks is a *different lane*, and the only honest way to
+# find out which one is to turn each off in Python and watch the clock.
+#
+# The KL bisect already showed which vars move Python's numbers. Numbers and speed are different
+# questions: a lane can change bits without buying time, and time without changing bits.
+#
+# Arms are Python's own server, launched production's way (the runtime venv with production's overlay
+# on PYTHONPATH and production's seven exported vars), in `--generation-mode ar` so no drafting lane
+# is in the measurement. One env file per arm, differing from the base by exactly one assignment.
+# `bench_port_fixes.py` rotates the variant order every round and gates each variant on load, so
+# drift cannot be read as a lane. `default` is the yardstick and `all-off` is the positive control:
+# if turning every lever off does not move the clock, the instrument is blind and no per-lane zero
+# from it means anything.
+#
+# Production serve is evicted for the window's length (EVICT=0 keeps it up). Not for speed: with it
+# resident, macOS had 37.6 of 38.9 GiB of swap in use and jetsam killed the bench driver mid-run with
+# `code:low-swap`, while `memory_pressure`'s free percentage -- the number this window first gated on --
+# read 93% throughout. Swap use is now a precondition of taking the lock.
+#
+#   bash rust/tools/parity/lane_speed_window.sh
+#
+# Refuses ports 8000/8003. Writes no thermal setting.
+
+set -uo pipefail
+
+REPO="${REPO:-$HOME/development/MTPLX}"
+WORKTREE="${WORKTREE:-$REPO/.qwen/worktrees/trunk}"
+PACK="${PACK:-$HOME/.mtplx/models/Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Speed}"
+PY="${PY:-$HOME/Library/Application Support/MTPLX/runtime-venv/bin/python}"
+OVERLAY="${OVERLAY:-$HOME/.mtplx/overlay-hol/pkg}"
+RS="${RS:-$HOME/.cargo-target/release/mtplx-rs}"
+LOCK="$HOME/.mtplx/locks/m5-model-load"
+QUEUED="$HOME/.mtplx/locks/m5-window-queued"
+PRIORITY="$HOME/.mtplx/locks/m5-window-priority"
+SERVE_LABEL="com.pittengermdp.mtplx-qwen4-serve"
+SERVE_PLIST="$HOME/Library/LaunchAgents/$SERVE_LABEL.plist"
+# Production is evicted for the length of the window by default. Not for speed: with it resident macOS
+# had 37.6 of its 38.9 GiB of swap used and the kernel jetsam-killed a bench driver outright (rc 137,
+# `domain:jetsam code:low-swap`). `memory_pressure`'s free percentage read 93% the whole time, so this
+# window's own memory gate could not see the shortage. `EVICT=0` keeps production up.
+EVICT="${EVICT:-1}"
+MAX_SWAP_USED_GIB="${MAX_SWAP_USED_GIB:-24}"
+STAMP="$(date +%Y%m%d-%H%M%S)"
+OUT_DIR="${OUT_DIR:-$WORKTREE/rust/tools/parity/results/lane-speed-$STAMP}"
+LOG="$OUT_DIR/window.log"
+ROUNDS="${ROUNDS:-2}"
+PORT="${PORT:-8095}"
+MIN_FREE_GIB="${MIN_FREE_GIB:-40}"
+BASE_ENV="$WORKTREE/rust/tools/parity/results/fullpack-20261219/production.env"
+STOCK_ENV="$WORKTREE/rust/tools/parity/stock.env"
+
+# Each arm: label and the single assignment that distinguishes it from production's defaults.
+LANES=(
+    "pair-off|MTPLX_FUSED_GATE_UP=0"
+    "h32-off|MTPLX_PREFILL_MOE_FUSED_OUT_H32=0"
+    "coalesced-off|MTPLX_QWEN4_MOE_COALESCED=0"
+    "qproduct-off|MTPLX_QWEN4_QPRODUCT=0"
+    "rowstable-off|MTPLX_ROW_STABLE_QPRODUCT=0"
+    "ple-fast-off|MTPLX_PLE_FAST_DECODE=0"
+    "gdn-defer-off|MTPLX_QWEN4_DEFERRED_GDN_COMMIT=0"
+    "qsa-qkv-off|MTPLX_FUSED_QSA_QKV=0"
+)
+OFF_VALUES=("${LANES[@]#*|}")
+# `LANES_CSV=pair-off,coalesced-off` narrows the sweep to the arms that matter, for a rerun with more
+# rounds in the time one full pass takes. An unknown name is fatal rather than silently dropped, so a
+# typo cannot quietly remove the arm a conclusion rests on.
+if [[ -n "${LANES_CSV:-}" ]]; then
+    wanted="${LANES_CSV//,/|}"
+    filtered=()
+    for entry in "${LANES[@]}"; do
+        label="${entry%%|*}"
+        if [[ "|$wanted|" == *"|$label|"* ]]; then filtered+=("$entry"); fi
+    done
+    for label in ${LANES_CSV//,/ }; do
+        found=0
+        for entry in ${filtered[@]+"${filtered[@]}"}; do [[ "${entry%%|*}" == "$label" ]] && found=1; done
+        [[ $found -eq 1 ]] || { echo "abort: LANES_CSV names unknown arm '$label'"; exit 1; }
+    done
+    [[ ${#filtered[@]} -gt 0 ]] || { echo "abort: LANES_CSV matched no arm"; exit 1; }
+    LANES=("${filtered[@]}")
+fi
+
+mkdir -p "$OUT_DIR/env"
+exec >>"$LOG" 2>&1
+say() { printf '%s %s\n' "$(date '+%H:%M:%S')" "$*"; }
+say "=== lane speed window $STAMP ==="
+say "worktree $WORKTREE ($(git -C "$WORKTREE" rev-parse --short HEAD 2>/dev/null))"
+say "binary $RS sha256 $(shasum -a 256 "$RS" 2>/dev/null | cut -c1-16)"
+for need in "$RS" "$PY" "$BASE_ENV" "$STOCK_ENV"; do
+    [[ -e "$need" ]] || { say "abort: $need missing"; exit 1; }
+done
+[[ "$PORT" != 8000 && "$PORT" != 8003 ]] || { say "abort: $PORT is a production port"; exit 1; }
+
+free_gib() {
+    vm_stat | python3 -c '
+import re, sys
+page, pages = 4096, {}
+for line in sys.stdin:
+    head, _, tail = line.partition(":")
+    if not tail.strip():
+        continue
+    hit = re.search(r"(\d+)", line if "page size of" in line else tail)
+    if hit:
+        if "page size of" in line:
+            page = int(hit.group())
+        else:
+            pages[head.strip()] = int(hit.group())
+usable = sum(pages.get(k, 0) for k in ("Pages free", "Pages speculative", "Pages inactive"))
+print(round(usable * page / 2**30, 1))'
+}
+
+# ---------------------------------------------------------------- the arm files
+cp "$BASE_ENV" "$OUT_DIR/env/default.env"
+: >"$OUT_DIR/env/all-off.env"
+cat "$BASE_ENV" >>"$OUT_DIR/env/all-off.env"
+for entry in "${LANES[@]}"; do
+    label="${entry%%|*}"; assign="${entry#*|}"
+    { cat "$BASE_ENV"; printf '%s\n' "$assign"; } >"$OUT_DIR/env/$label.env"
+    printf '%s\n' "$assign" >>"$OUT_DIR/env/all-off.env"
+done
+cp "$STOCK_ENV" "$OUT_DIR/env/stock.env"
+say "wrote $(( ${#LANES[@]} + 3 )) arm files"
+
+# ---------------------------------------------------------------- the lock
+# GiB of swap the kernel currently holds. This is the gate that matters on a 128 GiB Mac running a
+# 23 GiB pack: `memory_pressure` reports free percentage from purgeable pages and stayed at 93% while
+# swap was 96% full and the driver was being killed.
+swap_used_gib() {
+    sysctl -n vm.swapusage 2>/dev/null | python3 -c '
+import re, sys
+hit = re.search(r"used = ([\d.]+)M", sys.stdin.read())
+print(round(float(hit.group(1)) / 1024, 1) if hit else 0.0)'
+}
+
+room() {
+    python3 -c 'import sys;sys.exit(0 if float(sys.argv[1])>=float(sys.argv[2]) and float(sys.argv[3])<=float(sys.argv[4]) else 1)' \
+        "$(free_gib)" "$MIN_FREE_GIB" "$(swap_used_gib)" "$MAX_SWAP_USED_GIB"
+}
+
+: > "$QUEUED/lane-speed-$$"
+start="$(date +%s)"
+while :; do
+    if [[ -d "$PRIORITY" ]] && [[ -n "$(ls -A "$PRIORITY" 2>/dev/null)" ]]; then
+        say "waiting: priority flag present ($(ls "$PRIORITY" | tr '\n' ' '))"
+    elif (( $(date +%s) - start > 21600 )); then
+        say "give up: six hours waiting"
+        rm -f "$QUEUED/lane-speed-$$"
+        exit 1
+    elif ! [[ -d "$LOCK" ]] && room; then
+        if mkdir "$LOCK" 2>/dev/null; then break; fi
+        say "waiting: lock taken under us by $(cat "$LOCK/owner" 2>/dev/null || echo unknown)"
+    else
+        [[ -d "$LOCK" ]] && say "waiting: lock held by $(cat "$LOCK/owner" 2>/dev/null || echo unknown)"
+        free="$(free_gib)"; swap="$(swap_used_gib)"
+        python3 -c 'import sys;sys.exit(0 if float(sys.argv[1])<float(sys.argv[2]) or float(sys.argv[3])>float(sys.argv[4]) else 1)' \
+            "$free" "$MIN_FREE_GIB" "$swap" "$MAX_SWAP_USED_GIB" \
+            && say "waiting: free $free GiB (floor $MIN_FREE_GIB), swap used $swap GiB (ceiling $MAX_SWAP_USED_GIB)"
+    fi
+    sleep 30
+done
+printf 'lane-speed %s pid %s\n' "$STAMP" "$$" >"$LOCK/owner"
+say "lock taken; free $(free_gib) GiB; load $(uptime | sed 's/.*averages\?: //')"
+
+release() {
+    if [[ "$EVICTED" == "1" ]]; then
+        say "restoring production serve"
+        launchctl bootstrap "gui/$(id -u)" "$SERVE_PLIST" >/dev/null 2>&1
+        for _ in $(seq 1 90); do
+            curl -s -m 5 http://127.0.0.1:8003/health 2>/dev/null | grep -q '"ok":true' && break
+            sleep 10
+        done
+        say "production: $(curl -s -m 5 http://127.0.0.1:8003/health 2>/dev/null | head -c 120)"
+    fi
+    if [[ -d "$LOCK" ]] && grep -q "pid $$" "$LOCK/owner" 2>/dev/null; then
+        rm -f "$LOCK/owner"; rmdir "$LOCK" 2>/dev/null; say "lock released"
+    fi
+    rm -f "$QUEUED/lane-speed-$$"
+}
+trap release EXIT
+
+EVICTED=0
+if [[ "$EVICT" == "1" ]] && curl -s -m 5 http://127.0.0.1:8003/health >/dev/null 2>&1; then
+    say "evicting production serve for the window"
+    launchctl bootout "gui/$(id -u)/$SERVE_LABEL" >/dev/null 2>&1
+    for _ in $(seq 1 30); do pgrep -f "mtplx.server.openai" >/dev/null || break; sleep 2; done
+    sleep 10
+    EVICTED=1
+    say "production down; free $(free_gib) GiB; swap used $(swap_used_gib) GiB"
+fi
+
+# Sleep fence: perf_counter stops across macOS sleep, so a request that spanned a sleep window is a
+# fabricated rate rather than a slow one.
+sleep_markers() { pmset -g log 2>/dev/null | grep -c "Entering Sleep" || echo 0; }
+SLEEPS_BEFORE="$(sleep_markers)"
+
+cd "$WORKTREE" || exit 1
+
+# ---------------------------------------------------------------- preflight: is the binary mine, does the arm mean its name
+# An arm's name is not its configuration. `ar_only` was once a block-drafter arm at width 4 wearing
+# an AR label, which invalidated a whole throughput claim, so this window proves the port arm answers
+# /health as undrafted before it spends an hour timing it. It also proves the binary carries the
+# adaptive-width flag, which dates it to at or after PR #38.
+"$RS" serve --help 2>&1 | grep -q -- "--adaptive-block-width" \
+    && say "binary carries --adaptive-block-width (PR #38 or later)" \
+    || say "WARNING: binary predates --adaptive-block-width; it is not a trunk build"
+say "--- preflight: port AR arm health ---"
+# `--block-width 0` alone: clap refuses --block-width together with --mtp-depth, and mtp_depth
+# already defaults to 0, which is what makes the lane one-token (`Handle::mode` gates on > 0).
+"$RS" serve --pack "$PACK" --port "$PORT" --block-width 0 --no-session-bank \
+    >"$OUT_DIR/port-preflight.log" 2>&1 &
+port_pid=$!
+for _ in $(seq 1 60); do
+    curl -s -m 3 "http://127.0.0.1:$PORT/health" >"$OUT_DIR/port-health.json" 2>/dev/null \
+        && grep -qE '"status":"ok"|"ok":true' "$OUT_DIR/port-health.json" && break
+    kill -0 "$port_pid" 2>/dev/null || { say "abort: port preflight exited"; wait "$port_pid"; exit 1; }
+    sleep 3
+done
+kill "$port_pid" 2>/dev/null; wait "$port_pid" 2>/dev/null
+python3 - "$OUT_DIR/port-health.json" <<'EOF' || true
+import json, sys
+from pathlib import Path
+try:
+    h = json.loads(Path(sys.argv[1]).read_text())
+except Exception as error:
+    print(f"preflight: no readable health json ({error})")
+    raise SystemExit(0)
+print("preflight port health: " + json.dumps({k: h.get(k) for k in
+      ("status", "ok", "model", "generation_mode", "block_width", "mtp_depth",
+       "adaptive_block_width") if k in h}))
+mode = str(h.get("generation_mode") or "")
+if mode not in ("", "ar", "one-token", "autoregressive"):
+    print(f"WARNING: the AR arm reports generation_mode={mode!r}; the label may not be the config")
+EOF
+sleep 10
+
+# ---------------------------------------------------------------- the run
+# An array, not a string. Each `--bin=`/`--python-server=` spec contains spaces in its `::` tail, and
+# `bench_port_fixes.py` splits that tail itself; word-splitting an unquoted string here would hand
+# argparse `0` and `--no-session-bank` as top-level positional arguments, which is how the first
+# attempt of this window died (rc=2, "unrecognized arguments").
+SPEC=(--bin "port-ar=$RS::--block-width 0 --no-session-bank"
+      --python-server "default=$OUT_DIR/env/default.env::--generation-mode ar --profile turbo")
+for entry in "${LANES[@]}"; do
+    label="${entry%%|*}"
+    SPEC+=(--python-server "$label=$OUT_DIR/env/$label.env::--generation-mode ar --profile turbo")
+done
+SPEC+=(--python-server "all-off=$OUT_DIR/env/all-off.env::--generation-mode ar --profile turbo")
+SPEC+=(--python-server "stock=$OUT_DIR/env/stock.env::--generation-mode ar --profile turbo")
+
+say "--- run: $(( 1 + ${#LANES[@]} + 3 )) variants x $ROUNDS rounds, greedy, AR ---"
+printf '%s\n' "${SPEC[@]}" >"$OUT_DIR/argv.txt"
+say "argv recorded to $OUT_DIR/argv.txt"
+BENCH_PYTHON_PATH="$OVERLAY" "$PY" scripts/bench/qwen4_port/bench_port_fixes.py \
+    --pack "$PACK" "${SPEC[@]}" \
+    --rounds "$ROUNDS" --port "$PORT" \
+    --short-tokens 192 --long-tokens 96 --long-prompt-tokens 2048,8192 \
+    --sampling greedy --quiet-load 5.0 --quiet-gpu 12 --quiet-hold-s 90 \
+    --run-load 7.0 --mem-min "$MIN_FREE_GIB" \
+    --out "$OUT_DIR/lane-speed.json"
+rc=$?
+say "driver rc=$rc"
+SLEEPS_AFTER="$(sleep_markers)"
+say "pmset sleep entries before/after: $SLEEPS_BEFORE / $SLEEPS_AFTER"
+python3 -c "
+import json,sys
+from pathlib import Path
+p=Path('$OUT_DIR/validity.json')
+p.write_text(json.dumps({'driver_rc': $rc, 'sleeps_before': $SLEEPS_BEFORE,
+    'sleeps_after': $SLEEPS_AFTER, 'machine_quiet': True,
+    'note': 'a sleep delta over zero voids every timing row in this run'}, indent=1))
+"
+
+# ---------------------------------------------------------------- the ledger
+say "--- ledger: ms a token per arm, and what each lane costs ---"
+"$PY" - "$OUT_DIR" <<'EOF'
+import json, statistics, sys
+from pathlib import Path
+
+out = Path(sys.argv[1])
+src = out / "lane-speed.json"
+if not src.exists():
+    print("no results file; the driver never wrote one")
+    raise SystemExit(1)
+d = json.loads(src.read_text())
+runs = d.get("runs", [])
+if not runs:
+    print("no runs recorded")
+    raise SystemExit(1)
+
+arms = {}
+for r in runs:
+    if "decode_ms_per_token" not in r:
+        continue
+    arms.setdefault(r["variant"], {}).setdefault(r["prompt"], []).append(r["decode_ms_per_token"])
+
+labels = sorted(arms)
+prompts = sorted({p for v in arms.values() for p in v})
+print(f"{'arm':16s} " + " ".join(f"{p:>14s}" for p in prompts) + "   vs default")
+base = {p: statistics.median(v[p]) for p, v in arms.get("default", {}).items() if v.get(p)}
+for label in labels:
+    row = []
+    deltas = []
+    for p in prompts:
+        vals = arms[label].get(p, [])
+        if not vals:
+            row.append(f"{'-':>14s}")
+            continue
+        med = statistics.median(vals)
+        row.append(f"{med:8.2f}/{len(vals):d} ")
+        if p in base:
+            deltas.append(med - base[p])
+    spread = f"{statistics.median(deltas):+.2f} ms" if deltas else "-"
+    print(f"{label:16s} " + " ".join(row) + f"   {spread}")
+
+loads = [r.get("load1_after") for r in runs if r.get("load1_after") is not None]
+if loads:
+    print(f"\nload after each variant: min {min(loads)} median {statistics.median(loads)} max {max(loads)}")
+errs = d.get("errors", [])
+print(f"errors: {len(errs)}")
+for e in errs[:6]:
+    print("  " + json.dumps(e)[:200])
+EOF
+
+say "=== done, $OUT_DIR ==="

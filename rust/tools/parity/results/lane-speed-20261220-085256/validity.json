@@ -1,0 +1,11 @@
+{
+ "written_by": "the agent, after the run",
+ "reason": "round 1 of this pass was lost to a pattern kill that matched the driver's own argv",
+ "window_local_minutes": "08:52-09:08",
+ "sleep_events_in_window": 0,
+ "runs": 18,
+ "min_cells": 1,
+ "median_cells": 1,
+ "max_cells": 1,
+ "note": "perf_counter stops across macOS sleep, so a nonzero sleep count here voids every rate"
+}

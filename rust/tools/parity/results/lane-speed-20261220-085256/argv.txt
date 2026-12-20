@@ -1,0 +1,24 @@
+--bin
+port-ar=/Users/pittengermdp/.cargo-target/release/mtplx-rs::--block-width 0 --no-session-bank
+--python-server
+default=/Users/pittengermdp/development/MTPLX/.qwen/worktrees/trunk/rust/tools/parity/results/lane-speed-20261220-085256/env/default.env::--generation-mode ar --profile turbo
+--python-server
+pair-off=/Users/pittengermdp/development/MTPLX/.qwen/worktrees/trunk/rust/tools/parity/results/lane-speed-20261220-085256/env/pair-off.env::--generation-mode ar --profile turbo
+--python-server
+h32-off=/Users/pittengermdp/development/MTPLX/.qwen/worktrees/trunk/rust/tools/parity/results/lane-speed-20261220-085256/env/h32-off.env::--generation-mode ar --profile turbo
+--python-server
+coalesced-off=/Users/pittengermdp/development/MTPLX/.qwen/worktrees/trunk/rust/tools/parity/results/lane-speed-20261220-085256/env/coalesced-off.env::--generation-mode ar --profile turbo
+--python-server
+qproduct-off=/Users/pittengermdp/development/MTPLX/.qwen/worktrees/trunk/rust/tools/parity/results/lane-speed-20261220-085256/env/qproduct-off.env::--generation-mode ar --profile turbo
+--python-server
+rowstable-off=/Users/pittengermdp/development/MTPLX/.qwen/worktrees/trunk/rust/tools/parity/results/lane-speed-20261220-085256/env/rowstable-off.env::--generation-mode ar --profile turbo
+--python-server
+ple-fast-off=/Users/pittengermdp/development/MTPLX/.qwen/worktrees/trunk/rust/tools/parity/results/lane-speed-20261220-085256/env/ple-fast-off.env::--generation-mode ar --profile turbo
+--python-server
+gdn-defer-off=/Users/pittengermdp/development/MTPLX/.qwen/worktrees/trunk/rust/tools/parity/results/lane-speed-20261220-085256/env/gdn-defer-off.env::--generation-mode ar --profile turbo
+--python-server
+qsa-qkv-off=/Users/pittengermdp/development/MTPLX/.qwen/worktrees/trunk/rust/tools/parity/results/lane-speed-20261220-085256/env/qsa-qkv-off.env::--generation-mode ar --profile turbo
+--python-server
+all-off=/Users/pittengermdp/development/MTPLX/.qwen/worktrees/trunk/rust/tools/parity/results/lane-speed-20261220-085256/env/all-off.env::--generation-mode ar --profile turbo
+--python-server
+stock=/Users/pittengermdp/development/MTPLX/.qwen/worktrees/trunk/rust/tools/parity/results/lane-speed-20261220-085256/env/stock.env::--generation-mode ar --profile turbo

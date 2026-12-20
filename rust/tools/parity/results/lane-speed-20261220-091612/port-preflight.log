@@ -1,0 +1,4 @@
+mtplx-rs: serving /Users/pittengermdp/.mtplx/models/Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Speed on http://127.0.0.1:8095 (the model loads in the background)
+Chat UI: http://127.0.0.1:8095/
+API key: leave blank for localhost
+Health check: http://127.0.0.1:8095/health

@@ -1,0 +1,34 @@
+### r0-coalesced-off.log
+[mtplx] expert lane off for this pack (stage 3, and the launch cuts moe_shared, moe_one_row, moe_draft_row and the wider rows with it): layer 0 mlp.switch_mlp.gate_proj is Q4/g32 lut4_lm, not Q4/g32; the expert lane serves routed experts at Q4/g32 or Q4/g64 with the router at Q8/g64 and the shared expert and its gate at Q8/g64 or Q4/g64, one packing in every layer
+[qwen4_exp] sanitize fused gate+up: 80 modules
+[qwen4_exp] draft head: fused gate+up in 2 modules
+[mtplx] launch cut decode_widths on (class A): the verify forward's fused lanes at 1 to 8 rows (plain decode and every draft depth), not only at 4
+[mtplx] launch cut gdn_qkv_view on (class A): GDN conv-norm reads the fused projection's rows in place (one copy per GDN layer per forward)
+[mtplx] qsa_rows_attend declined split-K NAX verify for Class A mlx.core.bfloat16 (attention output differs (4 rows at position 4089, seed 0, compiled, mlx.core.bfloat16)); keeping exact 4-launch stock-rounding path
+### r0-default.log
+[mtplx] expert lane off for this pack (stage 3, and the launch cuts moe_shared, moe_one_row, moe_draft_row and the wider rows with it): layer 0 mlp.switch_mlp.gate_proj is Q4/g32 lut4_lm, not Q4/g32; the expert lane serves routed experts at Q4/g32 or Q4/g64 with the router at Q8/g64 and the shared expert and its gate at Q8/g64 or Q4/g64, one packing in every layer
+[qwen4_exp] sanitize fused gate+up: 80 modules
+[qwen4_exp] draft head: fused gate+up in 2 modules
+[mtplx] launch cut decode_widths on (class A): the verify forward's fused lanes at 1 to 8 rows (plain decode and every draft depth), not only at 4
+[mtplx] launch cut gdn_qkv_view on (class A): GDN conv-norm reads the fused projection's rows in place (one copy per GDN layer per forward)
+[mtplx] qsa_rows_attend declined split-K NAX verify for Class A mlx.core.bfloat16 (attention output differs (4 rows at position 4089, seed 0, compiled, mlx.core.bfloat16)); keeping exact 4-launch stock-rounding path
+### r0-h32-off.log
+[mtplx] expert lane off for this pack (stage 3, and the launch cuts moe_shared, moe_one_row, moe_draft_row and the wider rows with it): layer 0 mlp.switch_mlp.gate_proj is Q4/g32 lut4_lm, not Q4/g32; the expert lane serves routed experts at Q4/g32 or Q4/g64 with the router at Q8/g64 and the shared expert and its gate at Q8/g64 or Q4/g64, one packing in every layer
+[qwen4_exp] sanitize fused gate+up: 80 modules
+[qwen4_exp] draft head: fused gate+up in 2 modules
+[mtplx] launch cut decode_widths on (class A): the verify forward's fused lanes at 1 to 8 rows (plain decode and every draft depth), not only at 4
+[mtplx] launch cut gdn_qkv_view on (class A): GDN conv-norm reads the fused projection's rows in place (one copy per GDN layer per forward)
+[mtplx] qsa_rows_attend declined split-K NAX verify for Class A mlx.core.bfloat16 (attention output differs (4 rows at position 4089, seed 0, compiled, mlx.core.bfloat16)); keeping exact 4-launch stock-rounding path
+### r0-pair-off.log
+[mtplx] launch cut decode_widths on (class A): the verify forward's fused lanes at 1 to 8 rows (plain decode and every draft depth), not only at 4
+[mtplx] launch cut gdn_qkv_view on (class A): GDN conv-norm reads the fused projection's rows in place (one copy per GDN layer per forward)
+[mtplx] qsa_rows_attend declined split-K NAX verify for Class A mlx.core.bfloat16 (attention output differs (4 rows at position 4089, seed 0, compiled, mlx.core.bfloat16)); keeping exact 4-launch stock-rounding path
+[mtplx] moe_grouped_verify installed: bound=0/40 down_mode=auto
+[mtplx] WARNING: moe_grouped_verify declined binding on 40/40 Qwen4 MoE layer(s) (bound=0/40, down_mode=auto, declined={'moe_grouped_verify: unsupported routed/down/router packing (gate_up affine 0b/g0, down affine 8b/g64, router 8b/g64)': 19, 'moe_grouped_verify: unsupported routed/down/router packing (gate_up affine 0b/g0, down lut4_lm 4b/g32, router 8b/g64)': 21})
+### r0-qproduct-off.log
+[mtplx] expert lane off for this pack (stage 3, and the launch cuts moe_shared, moe_one_row, moe_draft_row and the wider rows with it): layer 0 mlp.switch_mlp.gate_proj is Q4/g32 lut4_lm, not Q4/g32; the expert lane serves routed experts at Q4/g32 or Q4/g64 with the router at Q8/g64 and the shared expert and its gate at Q8/g64 or Q4/g64, one packing in every layer
+[qwen4_exp] sanitize fused gate+up: 80 modules
+[qwen4_exp] draft head: fused gate+up in 2 modules
+[mtplx] launch cut decode_widths on (class A): the verify forward's fused lanes at 1 to 8 rows (plain decode and every draft depth), not only at 4
+[mtplx] launch cut gdn_qkv_view on (class A): GDN conv-norm reads the fused projection's rows in place (one copy per GDN layer per forward)
+[mtplx] qsa_rows_attend declined split-K NAX verify for Class A mlx.core.bfloat16 (attention output differs (4 rows at position 4089, seed 0, compiled, mlx.core.bfloat16)); keeping exact 4-launch stock-rounding path
