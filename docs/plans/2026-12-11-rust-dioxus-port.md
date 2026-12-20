@@ -7211,3 +7211,51 @@ same data:
 
 Also note what this does **not** change: the port-vs-Python ratio. Both engines' per-forward costs are
 unchanged by width choice, and the ~1.5x trunk term still dominates.
+
+### `serve --adaptive-block-width`: 17% off the port's greedy rate at 10K-token prompts (MP-M5, 2026-12-20)
+
+The finding above said one constant cannot be right at both ends. It is now a policy.
+
+`EngineConfig::adaptive_block_width` (default off) narrows the drafted width to **4 rows** once a
+prompt reaches **2,048 tokens**, decided in `EngineConfig::drafted_width(prompt_tokens)` and used where
+`Handle::mode` builds `LaneMode::Block`. It only ever narrows -- `LONG_CONTEXT_ROWS` is a ceiling, not a
+target, so a server set to width 2 or 3 is untouched by the flag. `Request.prompt` is already in scope at
+`mode()`, so the decision needs no plumbing through the scheduler.
+
+**Measured, 36-layer slice, four requests per arm:**
+
+| context | fixed width 6 | adaptive (6, capped at 4) | change |
+|---|---|---|---|
+| ~10K tokens, greedy | 15.224 ms/token | **12.633** | **-17.0%** |
+| ~10K tokens, sampled | 26.159 | **12.935** | -50.6% |
+| ~40 tokens, greedy | 12.445 | 13.391 | see below |
+
+The adaptive long-context greedy figure lands within **0.4%** of the dedicated width-4 measurement
+(12.686), which is the check that the policy picks the width it claims to pick rather than merely
+moving. The sampled long figure is an improvement of the same order but the earlier 26.159 was itself
+a noisy n=4 reading, so the honest claim is the greedy one.
+
+**Short context cannot regress, and that is structural rather than measured.** Below the threshold
+`drafted_width` returns `block_width` unchanged, so the code path is literally the one that ran before
+the flag existed -- asserted by `adaptive_capping_is_off_unless_asked` and by the boundary test. The run
+above read 7.6% slower, but it did so at **load 6.56 against 1.83** for the baseline, and the same
++10% shows up in verify ms/round (28.49 vs 25.83) where no code differs; drafted depth (5) and greedy
+accepted/drafted (0.277) came back **identical**, which is what you expect when the width really is the
+same. Not a regression, but not a clean measurement either -- re-run quiet before quoting a short-context
+number from it.
+
+**Verified in the composed path, not the config.** `/health` now reports `adaptive_block_width`, and one
+server on one port gave `depths: [[5],[5]]` for a short prompt and `depths: [[3],[3]]` for an 8,000-word
+one -- depth is `width - 1`, so 5 means width 6 and 3 means width 4. That is the served lane narrowing
+itself, which is the failure mode a config-only test would have passed straight through.
+
+Five unit tests cover: inert by default; narrowing only at or above the threshold; never widening a
+narrower setting; the cap staying inside `2..=block_size` for every drafter block size from 2 to 16; and
+the default config leaving drafting alone. `cargo test -p mtplx-engine` **86 passed**, clippy clean
+across engine/server/cli.
+
+**What this does not do.** It is not the trunk term. The port is still ~1.5x slower per forward than
+Python, which no width choice fixes -- adaptive width recovers a choice error, not a kernel gap. It
+also does not match Python's mechanism: production picks between [4, 8] per bucket on an acceptance EMA
+and can afford 8 because its rows are cheaper, whereas this caps on prompt length alone. A measured
+per-bucket controller is the next step if the fixed threshold proves too blunt at intermediate lengths.
