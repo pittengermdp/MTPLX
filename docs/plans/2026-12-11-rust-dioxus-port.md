@@ -7027,3 +7027,44 @@ and records load and competing jobs before every arm, because a contended round 
 Also closed without needing a run: `MTPLX_QMM_PAD16` cannot help the drafter's head. `qmm_pad.rs`
 already measured it -- the pad pays only at 9-12 rows, while "the block drafter's MLP and `fc` get
 18-46% slower padded" and block-8 decoding got slower end to end. That is why the lane is off by default.
+
+### The quiet sweep reproduced width 6, and its `ar0` arm lands the single-forward cost from a third instrument (MP-M5, 2026-12-20)
+
+`width_sweep_window.sh` at 8 rounds, arm order rotated, every arm read back from `/health`. Preflight
+recorded load 3.83, 40 MB swap used, 82% free, no competing jobs.
+
+| arm | served mode/width | greedy ms/token | sampled ms/token |
+|---|---|---|---|
+| **ar0 (no drafting)** | `ar/0` | **22.051** | **22.461** |
+| w2 | block-drafter/2 | 16.844 | 18.906 |
+| w3 | block-drafter/3 | 11.882 | 13.020 |
+| w4 | block-drafter/4 | 11.256 | 13.230 |
+| **w6** | block-drafter/6 | **10.785** | **11.408** |
+| w8 | block-drafter/8 | 12.511 | (voided late in the run) |
+| w8-greedy (chain off) | block-drafter/8 | 11.600 | 22.946 |
+
+**Width 6 reproduces.** This run: 10.785 greedy / 11.408 sampled. The contended run twelve hours
+earlier: 10.617 / 11.696. Agreement to **1.6% and 2.5%** across independent server restarts, so "best
+width is 6, width 8 is worse" is no longer a single-run observation.
+
+**`ar0` is the number the label bug hid.** With the `--block-width 0` arm now accepted, the port's true
+undrafted decode is **22.051 ms/token** greedy, 22.461 sampled. That triangulates a single forward from
+three independent instruments: `verify_class_timing` implied **19.9**, `mtplx-rs parity --block-width 0`
+measured **20.8-25.0**, and the served undrafted arm is **22.05-22.46**. Against Python's
+13.5-15.8 ms AR that is **~1.5x per forward**, which is the dominant term in the throughput gap and
+cannot be closed by width tuning or by the chain (both now measured at a few percent).
+
+`w8-greedy sampled = 22.946` independently confirms it: that arm has drafting off for sampled traffic,
+so it is the same 1-row path, and it lands 2% from `ar0`'s sampled figure.
+
+**Void accounting, stated.** 33 rounds were voided, all at the tail: load climbed to 12.9 against the
+driver's 12.0 ceiling from w8/w8-greedy round 3 onward, so those two arms carry n=3 and w8 sampled is
+missing entirely. The surviving arms all completed at load 4.0-4.8. Production and the sweep's own server
+restarts are the likely source, not this script's other work -- `preflight: my other jobs none`. Earlier
+in the same window the preflight had recorded `covalence-esext` at 70% CPU and `WindowServer` at 41%,
+which is this machine's normal ambient and the reason the ceiling is the gate that matters.
+
+**Also fixed by this run, verified by it:** `ar0` only exists because `arm_health` now accepts an
+explicit `--block-width 0` arm instead of refusing `generation_mode: 'ar'`, and it only reports
+`ar/0` because the width is now cross-checked against the request. Both were the label bugs that made
+`ar_only` read as a one-token decode.

@@ -1,0 +1,149 @@
+07:30:11 === width sweep 20261220-073011, port 8096, 8 rounds x 256 tokens ===
+07:30:11 binary /Users/pittengermdp/.cargo-target/release/mtplx-rs sha256 bd0e261509aeb16e
+07:30:11 preflight: uptime 7:30  up 1 day, 11:37, 1 user, load averages: 3.83 3.67 3.52
+07:30:11 preflight: swap total = 1024.00M  used = 40.31M  free = 983.69M  (encrypted)
+07:30:11 preflight: pressure System-wide memory free percentage: 82%
+07:30:12 preflight: top cpu 131.1 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/corespotlightd  70.1 /Library/SystemExtensions/C26E0232-15F2-4FFE-9647-08575610F4D6/com.fieldeffect.covalence.esext.systemextension/Contents/MacOS/covalence-esext  41.5 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer 
+07:30:12 preflight: my other jobs none
+round 0 w2: load 4.0 free 82%
+  w2-greedy               14.626 ms/token accept=None
+  w2-sampled              14.707 ms/token accept=0.783
+round 0 w3: load 4.0 free 76%
+  w3-greedy               11.882 ms/token accept=None
+  w3-sampled              13.020 ms/token accept=0.581
+round 0 w4: load 3.8 free 74%
+  w4-greedy               11.256 ms/token accept=None
+  w4-sampled              13.230 ms/token accept=0.423
+round 0 w6: load 4.0 free 72%
+  w6-greedy               10.336 ms/token accept=None
+  w6-sampled              11.060 ms/token accept=0.372
+round 0 w8: load 4.4 free 70%
+  w8-greedy               12.847 ms/token accept=None
+  w8-sampled              13.785 ms/token accept=0.235
+round 0 w8-greedy: load 4.6 free 68%
+  w8-greedy-greedy        11.028 ms/token accept=None
+  w8-greedy-sampled       19.284 ms/token accept=None
+round 0 ar0: load 4.4 free 67%
+  ar0-greedy              17.061 ms/token accept=None
+  ar0-sampled             17.937 ms/token accept=None
+round 1 w3: load 4.5 free 67%
+  w3-greedy               11.261 ms/token accept=None
+  w3-sampled              12.388 ms/token accept=0.581
+round 1 w4: load 4.5 free 65%
+  w4-greedy               10.854 ms/token accept=None
+  w4-sampled              12.793 ms/token accept=0.423
+round 1 w6: load 4.8 free 65%
+  w6-greedy               10.444 ms/token accept=None
+  w6-sampled              11.143 ms/token accept=0.372
+round 1 w8: load 4.3 free 65%
+  w8-greedy               11.241 ms/token accept=None
+  w8-sampled              13.413 ms/token accept=0.235
+round 1 w8-greedy: load 4.1 free 65%
+  w8-greedy-greedy        11.600 ms/token accept=None
+  w8-greedy-sampled       23.500 ms/token accept=None
+round 1 ar0: load 4.4 free 65%
+  ar0-greedy              24.438 ms/token accept=None
+  ar0-sampled             22.461 ms/token accept=None
+round 1 w2: load 4.9 free 65%
+  w2-greedy               16.844 ms/token accept=None
+  w2-sampled              18.906 ms/token accept=0.783
+round 2 w4: load 4.9 free 63%
+  w4-greedy               13.348 ms/token accept=None
+  w4-sampled              16.309 ms/token accept=0.423
+round 2 w6: load 5.0 free 65%
+  w6-greedy               11.126 ms/token accept=None
+  w6-sampled              11.672 ms/token accept=0.372
+round 2 w8: load 4.8 free 65%
+  w8-greedy               12.176 ms/token accept=None
+  w8-sampled              14.629 ms/token accept=0.235
+round 2 w8-greedy: load 4.5 free 64%
+  w8-greedy-greedy        13.130 ms/token accept=None
+  w8-greedy-sampled       22.946 ms/token accept=None
+round 2 ar0: load 4.6 free 64%
+  ar0-greedy              22.051 ms/token accept=None
+  ar0-sampled             23.167 ms/token accept=None
+round 2 w2: load 5.2 free 64%
+  w2-greedy               18.261 ms/token accept=None
+  w2-sampled              19.107 ms/token accept=0.783
+round 2 w3: load 4.9 free 64%
+  w3-greedy               13.692 ms/token accept=None
+  w3-sampled              14.419 ms/token accept=0.581
+round 3 w6: load 5.1 free 64%
+  w6-greedy               21.128 ms/token accept=None
+  w6-sampled              26.524 ms/token accept=0.372
+round 3 w8: load 10.1 free 64%
+  w8-greedy               25.252 ms/token accept=None
+  w8-sampled              29.202 ms/token accept=0.235
+void w8-greedy round 3: load 12.9
+void ar0 round 3: load 12.9
+void w2 round 3: load 12.9
+void w3 round 3: load 12.9
+void w4 round 3: load 12.9
+void w8 round 4: load 12.9
+void w8-greedy round 4: load 12.9
+void ar0 round 4: load 12.9
+void w2 round 4: load 12.9
+void w3 round 4: load 12.9
+void w4 round 4: load 12.9
+void w6 round 4: load 12.9
+void w8-greedy round 5: load 12.9
+void ar0 round 5: load 12.9
+void w2 round 5: load 12.9
+void w3 round 5: load 12.9
+void w4 round 5: load 12.9
+void w6 round 5: load 12.9
+void w8 round 5: load 12.9
+void ar0 round 6: load 12.9
+void w2 round 6: load 12.9
+void w3 round 6: load 12.9
+void w4 round 6: load 12.9
+void w6 round 6: load 12.9
+void w8 round 6: load 12.9
+void w8-greedy round 6: load 12.9
+void w2 round 7: load 12.9
+void w3 round 7: load 12.9
+void w4 round 7: load 12.9
+void w6 round 7: load 12.9
+void w8 round 7: load 12.9
+void w8-greedy round 7: load 12.9
+void ar0 round 7: load 12.9
+  ar0/greedy: n=3 22.051 ms/token = 45.3 tok/s
+  ar0/sampled: n=3 22.461 ms/token = 44.5 tok/s
+  w2/greedy: n=3 16.844 ms/token = 59.4 tok/s
+  w2/sampled: n=3 18.906 ms/token = 52.9 tok/s
+  w3/greedy: n=3 11.882 ms/token = 84.2 tok/s
+  w3/sampled: n=3 13.020 ms/token = 76.8 tok/s
+  w4/greedy: n=3 11.256 ms/token = 88.8 tok/s
+  w4/sampled: n=3 13.230 ms/token = 75.6 tok/s
+  w6/greedy: n=4 10.785 ms/token = 92.7 tok/s
+  w6/sampled: n=4 11.408 ms/token = 87.7 tok/s
+  w8/greedy: n=4 12.511 ms/token = 79.9 tok/s
+  w8/sampled: n=4 14.207 ms/token = 70.4 tok/s
+  w8-greedy/greedy: n=3 11.600 ms/token = 86.2 tok/s
+  w8-greedy/sampled: n=3 22.946 ms/token = 43.6 tok/s
+recorded /Users/pittengermdp/development/MTPLX/.qwen/worktrees/perf/rust/tools/parity/results/sweep-quiet/width-sweep.json
+07:34:43 driver rc=0 -> /Users/pittengermdp/development/MTPLX/.qwen/worktrees/perf/rust/tools/parity/results/sweep-quiet/width-sweep.json
+arm          sampling   ms/token   tok/s  accept      mode/width as served
+ar0          greedy       22.051    45.3    None                      ar/0  n=3
+ar0          sampled      22.461    44.5    None                      ar/0  n=3
+w2           greedy       16.844    59.4   0.783           block-drafter/2  n=3
+w2           sampled      18.906    52.9   0.783           block-drafter/2  n=3
+w3           greedy       11.882    84.2   0.581           block-drafter/3  n=3
+w3           sampled      13.020    76.8   0.581           block-drafter/3  n=3
+w4           greedy       11.256    88.8   0.423           block-drafter/4  n=3
+w4           sampled      13.230    75.6   0.423           block-drafter/4  n=3
+w6           greedy       10.785    92.7   0.372           block-drafter/6  n=4
+w6           sampled      11.408    87.7   0.372           block-drafter/6  n=4
+w8-greedy    greedy       11.600    86.2    None           block-drafter/8  n=3
+w8-greedy    sampled      22.946    43.6    None           block-drafter/8  n=3
+w8           greedy       12.511    79.9   0.235           block-drafter/8  n=4
+w8           sampled      14.207    70.4   0.235           block-drafter/8  n=4
+  health ar0: sampled=False draft_temperature=1.0 loaded_s=3.4
+  health w2: sampled=True draft_temperature=1.0 loaded_s=3.3
+  health w3: sampled=True draft_temperature=1.0 loaded_s=3.3
+  health w4: sampled=True draft_temperature=1.0 loaded_s=3.4
+  health w6: sampled=True draft_temperature=1.0 loaded_s=3.4
+  health w8: sampled=True draft_temperature=1.0 loaded_s=4.8
+  health w8-greedy: sampled=False draft_temperature=1.0 loaded_s=2.6
+voided rounds: 33  failed arms: 0
+07:34:43 === done, /Users/pittengermdp/development/MTPLX/.qwen/worktrees/perf/rust/tools/parity/results/sweep-quiet ===

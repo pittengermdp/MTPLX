@@ -1,0 +1,1796 @@
+{
+ "machine": "MP-M5",
+ "pack": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Speed",
+ "started_utc": "2026-12-20T13:30:12Z",
+ "arms": {
+  "w2": {
+   "path": "/Users/pittengermdp/.cargo-target/release/mtplx-rs",
+   "extra": "--block-width 2 --sampled-speculation MTPLX_FUSED_GATE_UP=1"
+  },
+  "w3": {
+   "path": "/Users/pittengermdp/.cargo-target/release/mtplx-rs",
+   "extra": "--block-width 3 --sampled-speculation MTPLX_FUSED_GATE_UP=1"
+  },
+  "w4": {
+   "path": "/Users/pittengermdp/.cargo-target/release/mtplx-rs",
+   "extra": "--block-width 4 --sampled-speculation MTPLX_FUSED_GATE_UP=1"
+  },
+  "w6": {
+   "path": "/Users/pittengermdp/.cargo-target/release/mtplx-rs",
+   "extra": "--block-width 6 --sampled-speculation MTPLX_FUSED_GATE_UP=1"
+  },
+  "w8": {
+   "path": "/Users/pittengermdp/.cargo-target/release/mtplx-rs",
+   "extra": "--block-width 8 --sampled-speculation MTPLX_FUSED_GATE_UP=1"
+  },
+  "w8-greedy": {
+   "path": "/Users/pittengermdp/.cargo-target/release/mtplx-rs",
+   "extra": "--block-width 8 MTPLX_FUSED_GATE_UP=1"
+  },
+  "ar0": {
+   "path": "/Users/pittengermdp/.cargo-target/release/mtplx-rs",
+   "extra": "--block-width 0 MTPLX_FUSED_GATE_UP=1"
+  }
+ },
+ "settings": {
+  "rounds": 8,
+  "tokens": 256
+ },
+ "runs": [
+  {
+   "prompt_tokens": 56,
+   "completion_tokens": 256,
+   "finish_reason": "length",
+   "ttft_s": 0.0188,
+   "decode_ms_per_token": 14.626,
+   "text_sha": "790cb42d08b9c145",
+   "text_head": "The user wants a detailed, step-by-step explanation of how a hash map works: hashing, buckets, collisions, resizing, ite",
+   "server_timings": {
+    "prompt_n": 56,
+    "predicted_n": 256,
+    "prompt_ms": 17.96,
+    "predicted_ms": 3729.628,
+    "prompt_per_second": 3118.069,
+    "predicted_per_second": 68.64,
+    "draft_n": 147,
+    "draft_n_accepted": 108
+   },
+   "mtplx_stats": {
+    "session_cache_hit": true,
+    "cached_tokens": 55,
+    "cache_source": "ram",
+    "session_restore_seconds": 0.000362292
+   },
+   "cached_tokens": 55,
+   "arm": "w2",
+   "prompt": "w2-greedy",
+   "sampling": "greedy",
+   "round": 0
+  },
+  {
+   "prompt_tokens": 56,
+   "completion_tokens": 256,
+   "finish_reason": "length",
+   "ttft_s": 0.0201,
+   "decode_ms_per_token": 14.707,
+   "text_sha": "b86721c731ec101a",
+   "text_head": "The user wants a detailed, step-by-step explanation of how a hash map works: hashing, buckets, collisions, resizing, ite",
+   "server_timings": {
+    "prompt_n": 56,
+    "predicted_n": 256,
+    "prompt_ms": 19.264,
+    "predicted_ms": 3748.947,
+    "prompt_per_second": 2906.964,
+    "predicted_per_second": 68.286,
+    "draft_n": 143,
+    "draft_n_accepted": 112
+   },
+   "mtplx_stats": {
+    "session_cache_hit": true,
+    "cached_tokens": 55,
+    "cache_source": "ram",
+    "session_restore_seconds": 0.000360334
+   },
+   "speculation": {},
+   "spec_acceptance": 0.783,
+   "tokens_per_round": 1.78,
+   "cached_tokens": 55,
+   "arm": "w2",
+   "prompt": "w2-sampled",
+   "sampling": "sampled",
+   "round": 0
+  },
+  {
+   "prompt_tokens": 56,
+   "completion_tokens": 256,
+   "finish_reason": "length",
+   "ttft_s": 0.0189,
+   "decode_ms_per_token": 11.882,
+   "text_sha": "790cb42d08b9c145",
+   "text_head": "The user wants a detailed, step-by-step explanation of how a hash map works: hashing, buckets, collisions, resizing, ite",
+   "server_timings": {
+    "prompt_n": 56,
+    "predicted_n": 256,
+    "prompt_ms": 18.087,
+    "predicted_ms": 3029.839,
+    "prompt_per_second": 3096.082,
+    "predicted_per_second": 84.493,
+    "draft_n": 224,
+    "draft_n_accepted": 143
+   },
+   "mtplx_stats": {
+    "session_cache_hit": true,
+    "cached_tokens": 55,
+    "cache_source": "ram",
+    "session_restore_seconds": 0.000365625
+   },
+   "cached_tokens": 55,
+   "arm": "w3",
+   "prompt": "w3-greedy",
+   "sampling": "greedy",
+   "round": 0
+  },
+  {
+   "prompt_tokens": 56,
+   "completion_tokens": 256,
+   "finish_reason": "length",
+   "ttft_s": 0.0204,
+   "decode_ms_per_token": 13.02,
+   "text_sha": "5e856571cc97929f",
+   "text_head": "The user wants a detailed, step-by-step explanation of how a hash map works: hashing, buckets, collisions, resizing, ite",
+   "server_timings": {
+    "prompt_n": 56,
+    "predicted_n": 256,
+    "prompt_ms": 19.441,
+    "predicted_ms": 3318.795,
+    "prompt_per_second": 2880.516,
+    "predicted_per_second": 77.136,
+    "draft_n": 236,
+    "draft_n_accepted": 137
+   },
+   "mtplx_stats": {
+    "session_cache_hit": true,
+    "cached_tokens": 55,
+    "cache_source": "ram",
+    "session_restore_seconds": 0.000444917
+   },
+   "speculation": {},
+   "spec_acceptance": 0.581,
+   "tokens_per_round": 2.15,
+   "cached_tokens": 55,
+   "arm": "w3",
+   "prompt": "w3-sampled",
+   "sampling": "sampled",
+   "round": 0
+  },
+  {
+   "prompt_tokens": 56,
+   "completion_tokens": 256,
+   "finish_reason": "length",
+   "ttft_s": 0.0195,
+   "decode_ms_per_token": 11.256,
+   "text_sha": "790cb42d08b9c145",
+   "text_head": "The user wants a detailed, step-by-step explanation of how a hash map works: hashing, buckets, collisions, resizing, ite",
+   "server_timings": {
+    "prompt_n": 56,
+    "predicted_n": 256,
+    "prompt_ms": 18.569,
+    "predicted_ms": 2870.166,
+    "prompt_per_second": 3015.853,
+    "predicted_per_second": 89.193,
+    "draft_n": 296,
+    "draft_n_accepted": 156
+   },
+   "mtplx_stats": {
+    "session_cache_hit": true,
+    "cached_tokens": 55,
+    "cache_source": "ram",
+    "session_restore_seconds": 0.000403209
+   },
+   "cached_tokens": 55,
+   "arm": "w4",
+   "prompt": "w4-greedy",
+   "sampling": "greedy",
+   "round": 0
+  },
+  {
+   "prompt_tokens": 56,
+   "completion_tokens": 256,
+   "finish_reason": "length",
+   "ttft_s": 0.0207,
+   "decode_ms_per_token": 13.23,
+   "text_sha": "e0739c671583aeea",
+   "text_head": "The user wants a detailed, step-by-step explanation of how a hash map works: hashing, buckets, collisions, resizing, ite",
+   "server_timings": {
+    "prompt_n": 56,
+    "predicted_n": 256,
+    "prompt_ms": 19.773,
+    "predicted_ms": 3371.18,
+    "prompt_per_second": 2832.205,
+    "predicted_per_second": 75.938,
+    "draft_n": 336,
+    "draft_n_accepted": 142
+   },
+   "mtplx_stats": {
+    "session_cache_hit": true,
+    "cached_tokens": 55,
+    "cache_source": "ram",
+    "session_restore_seconds": 0.00040275
+   },
+   "speculation": {},
+   "spec_acceptance": 0.423,
+   "tokens_per_round": 2.25,
+   "cached_tokens": 55,
+   "arm": "w4",
+   "prompt": "w4-sampled",
+   "sampling": "sampled",
+   "round": 0
+  },
+  {
+   "prompt_tokens": 56,
+   "completion_tokens": 256,
+   "finish_reason": "length",
+   "ttft_s": 0.0205,
+   "decode_ms_per_token": 10.336,
+   "text_sha": "790cb42d08b9c145",
+   "text_head": "The user wants a detailed, step-by-step explanation of how a hash map works: hashing, buckets, collisions, resizing, ite",
+   "server_timings": {
+    "prompt_n": 56,
+    "predicted_n": 256,
+    "prompt_ms": 19.521,
+    "predicted_ms": 2635.716,
+    "prompt_per_second": 2868.736,
+    "predicted_per_second": 97.127,
+    "draft_n": 422,
+    "draft_n_accepted": 170
+   },
+   "mtplx_stats": {
+    "session_cache_hit": true,
+    "cached_tokens": 55,
+    "cache_source": "ram",
+    "session_restore_seconds": 0.000403042
+   },
+   "cached_tokens": 55,
+   "arm": "w6",
+   "prompt": "w6-greedy",
+   "sampling": "greedy",
+   "round": 0
+  },
+  {
+   "prompt_tokens": 56,
+   "completion_tokens": 256,
+   "finish_reason": "length",
+   "ttft_s": 0.0191,
+   "decode_ms_per_token": 11.06,
+   "text_sha": "14f676816edfb7b2",
+   "text_head": "The user wants a detailed, step-by-step explanation of how a hash map works: hashing, buckets, collisions, resizing, ite",
+   "server_timings": {
+    "prompt_n": 56,
+    "predicted_n": 256,
+    "prompt_ms": 18.182,
+    "predicted_ms": 2817.892,
+    "prompt_per_second": 3079.955,
+    "predicted_per_second": 90.848,
+    "draft_n": 443,
+    "draft_n_accepted": 165
+   },
+   "mtplx_stats": {
+    "session_cache_hit": true,
+    "cached_tokens": 55,
+    "cache_source": "ram",
+    "session_restore_seconds": 0.000361625
+   },
+   "speculation": {},
+   "spec_acceptance": 0.372,
+   "tokens_per_round": 2.81,
+   "cached_tokens": 55,
+   "arm": "w6",
+   "prompt": "w6-sampled",
+   "sampling": "sampled",
+   "round": 0
+  },
+  {
+   "prompt_tokens": 56,
+   "completion_tokens": 256,
+   "finish_reason": "length",
+   "ttft_s": 0.0481,
+   "decode_ms_per_token": 12.847,
+   "text_sha": "790cb42d08b9c145",
+   "text_head": "The user wants a detailed, step-by-step explanation of how a hash map works: hashing, buckets, collisions, resizing, ite",
+   "server_timings": {
+    "prompt_n": 56,
+    "predicted_n": 256,
+    "prompt_ms": 45.595,
+    "predicted_ms": 3276.123,
+    "prompt_per_second": 1228.198,
+    "predicted_per_second": 78.141,
+    "draft_n": 566,
+    "draft_n_accepted": 173
+   },
+   "mtplx_stats": {
+    "session_cache_hit": true,
+    "cached_tokens": 55,
+    "cache_source": "ram",
+    "session_restore_seconds": 0.001474292
+   },
+   "cached_tokens": 55,
+   "arm": "w8",
+   "prompt": "w8-greedy",
+   "sampling": "greedy",
+   "round": 0
+  },
+  {
+   "prompt_tokens": 56,
+   "completion_tokens": 256,
+   "finish_reason": "length",
+   "ttft_s": 0.0202,
+   "decode_ms_per_token": 13.785,
+   "text_sha": "764a7500b4ffbdaa",
+   "text_head": "The user wants a detailed, step-by-step explanation of how a hash map works: hashing, buckets, collisions, resizing, ite",
+   "server_timings": {
+    "prompt_n": 56,
+    "predicted_n": 256,
+    "prompt_ms": 19.221,
+    "predicted_ms": 3512.258,
+    "prompt_per_second": 2913.474,
+    "predicted_per_second": 72.888,
+    "draft_n": 676,
+    "draft_n_accepted": 159
+   },
+   "mtplx_stats": {
+    "session_cache_hit": true,
+    "cached_tokens": 55,
+    "cache_source": "ram",
+    "session_restore_seconds": 0.000379542
+   },
+   "speculation": {},
+   "spec_acceptance": 0.235,
+   "tokens_per_round": 2.64,
+   "cached_tokens": 55,
+   "arm": "w8",
+   "prompt": "w8-sampled",
+   "sampling": "sampled",
+   "round": 0
+  },
+  {
+   "prompt_tokens": 56,
+   "completion_tokens": 256,
+   "finish_reason": "length",
+   "ttft_s": 0.0185,
+   "decode_ms_per_token": 11.028,
+   "text_sha": "790cb42d08b9c145",
+   "text_head": "The user wants a detailed, step-by-step explanation of how a hash map works: hashing, buckets, collisions, resizing, ite",
+   "server_timings": {
+    "prompt_n": 56,
+    "predicted_n": 256,
+    "prompt_ms": 17.607,
+    "predicted_ms": 2812.036,
+    "prompt_per_second": 3180.621,
+    "predicted_per_second": 91.037,
+    "draft_n": 566,
+    "draft_n_accepted": 173
+   },
+   "mtplx_stats": {
+    "session_cache_hit": true,
+    "cached_tokens": 55,
+    "cache_source": "ram",
+    "session_restore_seconds": 0.000330167
+   },
+   "cached_tokens": 55,
+   "arm": "w8-greedy",
+   "prompt": "w8-greedy-greedy",
+   "sampling": "greedy",
+   "round": 0
+  },
+  {
+   "prompt_tokens": 56,
+   "completion_tokens": 256,
+   "finish_reason": "length",
+   "ttft_s": 0.0372,
+   "decode_ms_per_token": 19.284,
+   "text_sha": "d000169876a8b5ae",
+   "text_head": "The user wants a detailed, step-by-step explanation of how a hash map works: hashing, buckets, collisions, resizing, ite",
+   "server_timings": {
+    "prompt_n": 56,
+    "predicted_n": 256,
+    "prompt_ms": 18.583,
+    "predicted_ms": 4935.1,
+    "prompt_per_second": 3013.527,
+    "predicted_per_second": 51.873,
+    "draft_n": 0,
+    "draft_n_accepted": 0
+   },
+   "mtplx_stats": {
+    "session_cache_hit": true,
+    "cached_tokens": 55,
+    "cache_source": "ram",
+    "session_restore_seconds": 0.000392625
+   },
+   "speculation": {},
+   "cached_tokens": 55,
+   "arm": "w8-greedy",
+   "prompt": "w8-greedy-sampled",
+   "sampling": "sampled",
+   "round": 0
+  },
+  {
+   "prompt_tokens": 56,
+   "completion_tokens": 256,
+   "finish_reason": "length",
+   "ttft_s": 0.0349,
+   "decode_ms_per_token": 17.061,
+   "text_sha": "790cb42d08b9c145",
+   "text_head": "The user wants a detailed, step-by-step explanation of how a hash map works: hashing, buckets, collisions, resizing, ite",
+   "server_timings": {
+    "prompt_n": 56,
+    "predicted_n": 256,
+    "prompt_ms": 18.151,
+    "predicted_ms": 4366.416,
+    "prompt_per_second": 3085.229,
+    "predicted_per_second": 58.629,
+    "draft_n": 0,
+    "draft_n_accepted": 0
+   },
+   "mtplx_stats": {
+    "session_cache_hit": true,
+    "cached_tokens": 55,
+    "cache_source": "ram",
+    "session_restore_seconds": 0.000416125
+   },
+   "cached_tokens": 55,
+   "arm": "ar0",
+   "prompt": "ar0-greedy",
+   "sampling": "greedy",
+   "round": 0
+  },
+  {
+   "prompt_tokens": 56,
+   "completion_tokens": 256,
+   "finish_reason": "length",
+   "ttft_s": 0.0358,
+   "decode_ms_per_token": 17.937,
+   "text_sha": "d000169876a8b5ae",
+   "text_head": "The user wants a detailed, step-by-step explanation of how a hash map works: hashing, buckets, collisions, resizing, ite",
+   "server_timings": {
+    "prompt_n": 56,
+    "predicted_n": 256,
+    "prompt_ms": 18.905,
+    "predicted_ms": 4589.985,
+    "prompt_per_second": 2962.218,
+    "predicted_per_second": 55.774,
+    "draft_n": 0,
+    "draft_n_accepted": 0
+   },
+   "mtplx_stats": {
+    "session_cache_hit": true,
+    "cached_tokens": 55,
+    "cache_source": "ram",
+    "session_restore_seconds": 0.000374833
+   },
+   "speculation": {},
+   "cached_tokens": 55,
+   "arm": "ar0",
+   "prompt": "ar0-sampled",
+   "sampling": "sampled",
+   "round": 0
+  },
+  {
+   "prompt_tokens": 56,
+   "completion_tokens": 256,
+   "finish_reason": "length",
+   "ttft_s": 0.0183,
+   "decode_ms_per_token": 11.261,
+   "text_sha": "790cb42d08b9c145",
+   "text_head": "The user wants a detailed, step-by-step explanation of how a hash map works: hashing, buckets, collisions, resizing, ite",
+   "server_timings": {
+    "prompt_n": 56,
+    "predicted_n": 256,
+    "prompt_ms": 17.501,
+    "predicted_ms": 2871.626,
+    "prompt_per_second": 3199.764,
+    "predicted_per_second": 89.148,
+    "draft_n": 224,
+    "draft_n_accepted": 143
+   },
+   "mtplx_stats": {
+    "session_cache_hit": true,
+    "cached_tokens": 55,
+    "cache_source": "ram",
+    "session_restore_seconds": 0.000346458
+   },
+   "cached_tokens": 55,
+   "arm": "w3",
+   "prompt": "w3-greedy",
+   "sampling": "greedy",
+   "round": 1
+  },
+  {
+   "prompt_tokens": 56,
+   "completion_tokens": 256,
+   "finish_reason": "length",
+   "ttft_s": 0.0195,
+   "decode_ms_per_token": 12.388,
+   "text_sha": "5e856571cc97929f",
+   "text_head": "The user wants a detailed, step-by-step explanation of how a hash map works: hashing, buckets, collisions, resizing, ite",
+   "server_timings": {
+    "prompt_n": 56,
+    "predicted_n": 256,
+    "prompt_ms": 18.643,
+    "predicted_ms": 3157.118,
+    "prompt_per_second": 3003.882,
+    "predicted_per_second": 81.087,
+    "draft_n": 236,
+    "draft_n_accepted": 137
+   },
+   "mtplx_stats": {
+    "session_cache_hit": true,
+    "cached_tokens": 55,
+    "cache_source": "ram",
+    "session_restore_seconds": 0.000350792
+   },
+   "speculation": {},
+   "spec_acceptance": 0.581,
+   "tokens_per_round": 2.15,
+   "cached_tokens": 55,
+   "arm": "w3",
+   "prompt": "w3-sampled",
+   "sampling": "sampled",
+   "round": 1
+  },
+  {
+   "prompt_tokens": 56,
+   "completion_tokens": 256,
+   "finish_reason": "length",
+   "ttft_s": 0.0187,
+   "decode_ms_per_token": 10.854,
+   "text_sha": "790cb42d08b9c145",
+   "text_head": "The user wants a detailed, step-by-step explanation of how a hash map works: hashing, buckets, collisions, resizing, ite",
+   "server_timings": {
+    "prompt_n": 56,
+    "predicted_n": 256,
+    "prompt_ms": 17.797,
+    "predicted_ms": 2767.604,
+    "prompt_per_second": 3146.664,
+    "predicted_per_second": 92.499,
+    "draft_n": 296,
+    "draft_n_accepted": 156
+   },
+   "mtplx_stats": {
+    "session_cache_hit": true,
+    "cached_tokens": 55,
+    "cache_source": "ram",
+    "session_restore_seconds": 0.000380833
+   },
+   "cached_tokens": 55,
+   "arm": "w4",
+   "prompt": "w4-greedy",
+   "sampling": "greedy",
+   "round": 1
+  },
+  {
+   "prompt_tokens": 56,
+   "completion_tokens": 256,
+   "finish_reason": "length",
+   "ttft_s": 0.0197,
+   "decode_ms_per_token": 12.793,
+   "text_sha": "e0739c671583aeea",
+   "text_head": "The user wants a detailed, step-by-step explanation of how a hash map works: hashing, buckets, collisions, resizing, ite",
+   "server_timings": {
+    "prompt_n": 56,
+    "predicted_n": 256,
+    "prompt_ms": 18.829,
+    "predicted_ms": 3260.067,
+    "prompt_per_second": 2974.142,
+    "predicted_per_second": 78.526,
+    "draft_n": 336,
+    "draft_n_accepted": 142
+   },
+   "mtplx_stats": {
+    "session_cache_hit": true,
+    "cached_tokens": 55,
+    "cache_source": "ram",
+    "session_restore_seconds": 0.0003745
+   },
+   "speculation": {},
+   "spec_acceptance": 0.423,
+   "tokens_per_round": 2.25,
+   "cached_tokens": 55,
+   "arm": "w4",
+   "prompt": "w4-sampled",
+   "sampling": "sampled",
+   "round": 1
+  },
+  {
+   "prompt_tokens": 56,
+   "completion_tokens": 256,
+   "finish_reason": "length",
+   "ttft_s": 0.019,
+   "decode_ms_per_token": 10.444,
+   "text_sha": "790cb42d08b9c145",
+   "text_head": "The user wants a detailed, step-by-step explanation of how a hash map works: hashing, buckets, collisions, resizing, ite",
+   "server_timings": {
+    "prompt_n": 56,
+    "predicted_n": 256,
+    "prompt_ms": 18.035,
+    "predicted_ms": 2663.17,
+    "prompt_per_second": 3105.138,
+    "predicted_per_second": 96.126,
+    "draft_n": 422,
+    "draft_n_accepted": 170
+   },
+   "mtplx_stats": {
+    "session_cache_hit": true,
+    "cached_tokens": 55,
+    "cache_source": "ram",
+    "session_restore_seconds": 0.000387666
+   },
+   "cached_tokens": 55,
+   "arm": "w6",
+   "prompt": "w6-greedy",
+   "sampling": "greedy",
+   "round": 1
+  },
+  {
+   "prompt_tokens": 56,
+   "completion_tokens": 256,
+   "finish_reason": "length",
+   "ttft_s": 0.0202,
+   "decode_ms_per_token": 11.143,
+   "text_sha": "14f676816edfb7b2",
+   "text_head": "The user wants a detailed, step-by-step explanation of how a hash map works: hashing, buckets, collisions, resizing, ite",
+   "server_timings": {
+    "prompt_n": 56,
+    "predicted_n": 256,
+    "prompt_ms": 19.19,
+    "predicted_ms": 2839.23,
+    "prompt_per_second": 2918.263,
+    "predicted_per_second": 90.165,
+    "draft_n": 443,
+    "draft_n_accepted": 165
+   },
+   "mtplx_stats": {
+    "session_cache_hit": true,
+    "cached_tokens": 55,
+    "cache_source": "ram",
+    "session_restore_seconds": 0.00050225
+   },
+   "speculation": {},
+   "spec_acceptance": 0.372,
+   "tokens_per_round": 2.81,
+   "cached_tokens": 55,
+   "arm": "w6",
+   "prompt": "w6-sampled",
+   "sampling": "sampled",
+   "round": 1
+  },
+  {
+   "prompt_tokens": 56,
+   "completion_tokens": 256,
+   "finish_reason": "length",
+   "ttft_s": 0.0189,
+   "decode_ms_per_token": 11.241,
+   "text_sha": "790cb42d08b9c145",
+   "text_head": "The user wants a detailed, step-by-step explanation of how a hash map works: hashing, buckets, collisions, resizing, ite",
+   "server_timings": {
+    "prompt_n": 56,
+    "predicted_n": 256,
+    "prompt_ms": 17.921,
+    "predicted_ms": 2866.463,
+    "prompt_per_second": 3124.905,
+    "predicted_per_second": 89.309,
+    "draft_n": 566,
+    "draft_n_accepted": 173
+   },
+   "mtplx_stats": {
+    "session_cache_hit": true,
+    "cached_tokens": 55,
+    "cache_source": "ram",
+    "session_restore_seconds": 0.000387625
+   },
+   "cached_tokens": 55,
+   "arm": "w8",
+   "prompt": "w8-greedy",
+   "sampling": "greedy",
+   "round": 1
+  },
+  {
+   "prompt_tokens": 56,
+   "completion_tokens": 256,
+   "finish_reason": "length",
+   "ttft_s": 0.0204,
+   "decode_ms_per_token": 13.413,
+   "text_sha": "764a7500b4ffbdaa",
+   "text_head": "The user wants a detailed, step-by-step explanation of how a hash map works: hashing, buckets, collisions, resizing, ite",
+   "server_timings": {
+    "prompt_n": 56,
+    "predicted_n": 256,
+    "prompt_ms": 19.437,
+    "predicted_ms": 3417.562,
+    "prompt_per_second": 2881.159,
+    "predicted_per_second": 74.907,
+    "draft_n": 676,
+    "draft_n_accepted": 159
+   },
+   "mtplx_stats": {
+    "session_cache_hit": true,
+    "cached_tokens": 55,
+    "cache_source": "ram",
+    "session_restore_seconds": 0.000411
+   },
+   "speculation": {},
+   "spec_acceptance": 0.235,
+   "tokens_per_round": 2.64,
+   "cached_tokens": 55,
+   "arm": "w8",
+   "prompt": "w8-sampled",
+   "sampling": "sampled",
+   "round": 1
+  },
+  {
+   "prompt_tokens": 56,
+   "completion_tokens": 256,
+   "finish_reason": "length",
+   "ttft_s": 0.0201,
+   "decode_ms_per_token": 11.6,
+   "text_sha": "790cb42d08b9c145",
+   "text_head": "The user wants a detailed, step-by-step explanation of how a hash map works: hashing, buckets, collisions, resizing, ite",
+   "server_timings": {
+    "prompt_n": 56,
+    "predicted_n": 256,
+    "prompt_ms": 18.961,
+    "predicted_ms": 2958.074,
+    "prompt_per_second": 2953.411,
+    "predicted_per_second": 86.543,
+    "draft_n": 566,
+    "draft_n_accepted": 173
+   },
+   "mtplx_stats": {
+    "session_cache_hit": true,
+    "cached_tokens": 55,
+    "cache_source": "ram",
+    "session_restore_seconds": 0.000455958
+   },
+   "cached_tokens": 55,
+   "arm": "w8-greedy",
+   "prompt": "w8-greedy-greedy",
+   "sampling": "greedy",
+   "round": 1
+  },
+  {
+   "prompt_tokens": 56,
+   "completion_tokens": 256,
+   "finish_reason": "length",
+   "ttft_s": 0.0372,
+   "decode_ms_per_token": 23.5,
+   "text_sha": "d000169876a8b5ae",
+   "text_head": "The user wants a detailed, step-by-step explanation of how a hash map works: hashing, buckets, collisions, resizing, ite",
+   "server_timings": {
+    "prompt_n": 56,
+    "predicted_n": 256,
+    "prompt_ms": 19.778,
+    "predicted_ms": 6008.701,
+    "prompt_per_second": 2831.447,
+    "predicted_per_second": 42.605,
+    "draft_n": 0,
+    "draft_n_accepted": 0
+   },
+   "mtplx_stats": {
+    "session_cache_hit": true,
+    "cached_tokens": 55,
+    "cache_source": "ram",
+    "session_restore_seconds": 0.000441917
+   },
+   "speculation": {},
+   "cached_tokens": 55,
+   "arm": "w8-greedy",
+   "prompt": "w8-greedy-sampled",
+   "sampling": "sampled",
+   "round": 1
+  },
+  {
+   "prompt_tokens": 56,
+   "completion_tokens": 256,
+   "finish_reason": "length",
+   "ttft_s": 0.0918,
+   "decode_ms_per_token": 24.438,
+   "text_sha": "790cb42d08b9c145",
+   "text_head": "The user wants a detailed, step-by-step explanation of how a hash map works: hashing, buckets, collisions, resizing, ite",
+   "server_timings": {
+    "prompt_n": 56,
+    "predicted_n": 256,
+    "prompt_ms": 41.487,
+    "predicted_ms": 6270.154,
+    "prompt_per_second": 1349.829,
+    "predicted_per_second": 40.828,
+    "draft_n": 0,
+    "draft_n_accepted": 0
+   },
+   "mtplx_stats": {
+    "session_cache_hit": true,
+    "cached_tokens": 55,
+    "cache_source": "ram",
+    "session_restore_seconds": 0.011083625
+   },
+   "cached_tokens": 55,
+   "arm": "ar0",
+   "prompt": "ar0-greedy",
+   "sampling": "greedy",
+   "round": 1
+  },
+  {
+   "prompt_tokens": 56,
+   "completion_tokens": 256,
+   "finish_reason": "length",
+   "ttft_s": 0.0356,
+   "decode_ms_per_token": 22.461,
+   "text_sha": "d000169876a8b5ae",
+   "text_head": "The user wants a detailed, step-by-step explanation of how a hash map works: hashing, buckets, collisions, resizing, ite",
+   "server_timings": {
+    "prompt_n": 56,
+    "predicted_n": 256,
+    "prompt_ms": 19.049,
+    "predicted_ms": 5743.158,
+    "prompt_per_second": 2939.723,
+    "predicted_per_second": 44.575,
+    "draft_n": 0,
+    "draft_n_accepted": 0
+   },
+   "mtplx_stats": {
+    "session_cache_hit": true,
+    "cached_tokens": 55,
+    "cache_source": "ram",
+    "session_restore_seconds": 0.000403875
+   },
+   "speculation": {},
+   "cached_tokens": 55,
+   "arm": "ar0",
+   "prompt": "ar0-sampled",
+   "sampling": "sampled",
+   "round": 1
+  },
+  {
+   "prompt_tokens": 56,
+   "completion_tokens": 256,
+   "finish_reason": "length",
+   "ttft_s": 0.0221,
+   "decode_ms_per_token": 16.844,
+   "text_sha": "790cb42d08b9c145",
+   "text_head": "The user wants a detailed, step-by-step explanation of how a hash map works: hashing, buckets, collisions, resizing, ite",
+   "server_timings": {
+    "prompt_n": 56,
+    "predicted_n": 256,
+    "prompt_ms": 20.895,
+    "predicted_ms": 4295.059,
+    "prompt_per_second": 2680.014,
+    "predicted_per_second": 59.603,
+    "draft_n": 147,
+    "draft_n_accepted": 108
+   },
+   "mtplx_stats": {
+    "session_cache_hit": true,
+    "cached_tokens": 55,
+    "cache_source": "ram",
+    "session_restore_seconds": 0.0005265
+   },
+   "cached_tokens": 55,
+   "arm": "w2",
+   "prompt": "w2-greedy",
+   "sampling": "greedy",
+   "round": 1
+  },
+  {
+   "prompt_tokens": 56,
+   "completion_tokens": 256,
+   "finish_reason": "length",
+   "ttft_s": 0.0217,
+   "decode_ms_per_token": 18.906,
+   "text_sha": "b86721c731ec101a",
+   "text_head": "The user wants a detailed, step-by-step explanation of how a hash map works: hashing, buckets, collisions, resizing, ite",
+   "server_timings": {
+    "prompt_n": 56,
+    "predicted_n": 256,
+    "prompt_ms": 20.012,
+    "predicted_ms": 4817.837,
+    "prompt_per_second": 2798.309,
+    "predicted_per_second": 53.136,
+    "draft_n": 143,
+    "draft_n_accepted": 112
+   },
+   "mtplx_stats": {
+    "session_cache_hit": true,
+    "cached_tokens": 55,
+    "cache_source": "ram",
+    "session_restore_seconds": 0.000875083
+   },
+   "speculation": {},
+   "spec_acceptance": 0.783,
+   "tokens_per_round": 1.78,
+   "cached_tokens": 55,
+   "arm": "w2",
+   "prompt": "w2-sampled",
+   "sampling": "sampled",
+   "round": 1
+  },
+  {
+   "prompt_tokens": 56,
+   "completion_tokens": 256,
+   "finish_reason": "length",
+   "ttft_s": 0.0256,
+   "decode_ms_per_token": 13.348,
+   "text_sha": "790cb42d08b9c145",
+   "text_head": "The user wants a detailed, step-by-step explanation of how a hash map works: hashing, buckets, collisions, resizing, ite",
+   "server_timings": {
+    "prompt_n": 56,
+    "predicted_n": 256,
+    "prompt_ms": 24.503,
+    "predicted_ms": 3403.709,
+    "prompt_per_second": 2285.431,
+    "predicted_per_second": 75.212,
+    "draft_n": 296,
+    "draft_n_accepted": 156
+   },
+   "mtplx_stats": {
+    "session_cache_hit": true,
+    "cached_tokens": 55,
+    "cache_source": "ram",
+    "session_restore_seconds": 0.000507042
+   },
+   "cached_tokens": 55,
+   "arm": "w4",
+   "prompt": "w4-greedy",
+   "sampling": "greedy",
+   "round": 2
+  },
+  {
+   "prompt_tokens": 56,
+   "completion_tokens": 256,
+   "finish_reason": "length",
+   "ttft_s": 0.0255,
+   "decode_ms_per_token": 16.309,
+   "text_sha": "e0739c671583aeea",
+   "text_head": "The user wants a detailed, step-by-step explanation of how a hash map works: hashing, buckets, collisions, resizing, ite",
+   "server_timings": {
+    "prompt_n": 56,
+    "predicted_n": 256,
+    "prompt_ms": 23.796,
+    "predicted_ms": 4154.436,
+    "prompt_per_second": 2353.361,
+    "predicted_per_second": 61.621,
+    "draft_n": 336,
+    "draft_n_accepted": 142
+   },
+   "mtplx_stats": {
+    "session_cache_hit": true,
+    "cached_tokens": 55,
+    "cache_source": "ram",
+    "session_restore_seconds": 0.000919875
+   },
+   "speculation": {},
+   "spec_acceptance": 0.423,
+   "tokens_per_round": 2.25,
+   "cached_tokens": 55,
+   "arm": "w4",
+   "prompt": "w4-sampled",
+   "sampling": "sampled",
+   "round": 2
+  },
+  {
+   "prompt_tokens": 56,
+   "completion_tokens": 256,
+   "finish_reason": "length",
+   "ttft_s": 0.0228,
+   "decode_ms_per_token": 11.126,
+   "text_sha": "790cb42d08b9c145",
+   "text_head": "The user wants a detailed, step-by-step explanation of how a hash map works: hashing, buckets, collisions, resizing, ite",
+   "server_timings": {
+    "prompt_n": 56,
+    "predicted_n": 256,
+    "prompt_ms": 21.554,
+    "predicted_ms": 2837.035,
+    "prompt_per_second": 2598.161,
+    "predicted_per_second": 90.235,
+    "draft_n": 422,
+    "draft_n_accepted": 170
+   },
+   "mtplx_stats": {
+    "session_cache_hit": true,
+    "cached_tokens": 55,
+    "cache_source": "ram",
+    "session_restore_seconds": 0.000518041
+   },
+   "cached_tokens": 55,
+   "arm": "w6",
+   "prompt": "w6-greedy",
+   "sampling": "greedy",
+   "round": 2
+  },
+  {
+   "prompt_tokens": 56,
+   "completion_tokens": 256,
+   "finish_reason": "length",
+   "ttft_s": 0.0226,
+   "decode_ms_per_token": 11.672,
+   "text_sha": "14f676816edfb7b2",
+   "text_head": "The user wants a detailed, step-by-step explanation of how a hash map works: hashing, buckets, collisions, resizing, ite",
+   "server_timings": {
+    "prompt_n": 56,
+    "predicted_n": 256,
+    "prompt_ms": 21.473,
+    "predicted_ms": 2974.335,
+    "prompt_per_second": 2607.891,
+    "predicted_per_second": 86.07,
+    "draft_n": 443,
+    "draft_n_accepted": 165
+   },
+   "mtplx_stats": {
+    "session_cache_hit": true,
+    "cached_tokens": 55,
+    "cache_source": "ram",
+    "session_restore_seconds": 0.000483375
+   },
+   "speculation": {},
+   "spec_acceptance": 0.372,
+   "tokens_per_round": 2.81,
+   "cached_tokens": 55,
+   "arm": "w6",
+   "prompt": "w6-sampled",
+   "sampling": "sampled",
+   "round": 2
+  },
+  {
+   "prompt_tokens": 56,
+   "completion_tokens": 256,
+   "finish_reason": "length",
+   "ttft_s": 0.0209,
+   "decode_ms_per_token": 12.176,
+   "text_sha": "790cb42d08b9c145",
+   "text_head": "The user wants a detailed, step-by-step explanation of how a hash map works: hashing, buckets, collisions, resizing, ite",
+   "server_timings": {
+    "prompt_n": 56,
+    "predicted_n": 256,
+    "prompt_ms": 19.848,
+    "predicted_ms": 3093.423,
+    "prompt_per_second": 2821.467,
+    "predicted_per_second": 82.756,
+    "draft_n": 566,
+    "draft_n_accepted": 173
+   },
+   "mtplx_stats": {
+    "session_cache_hit": true,
+    "cached_tokens": 55,
+    "cache_source": "ram",
+    "session_restore_seconds": 0.00044775
+   },
+   "cached_tokens": 55,
+   "arm": "w8",
+   "prompt": "w8-greedy",
+   "sampling": "greedy",
+   "round": 2
+  },
+  {
+   "prompt_tokens": 56,
+   "completion_tokens": 256,
+   "finish_reason": "length",
+   "ttft_s": 0.0237,
+   "decode_ms_per_token": 14.629,
+   "text_sha": "764a7500b4ffbdaa",
+   "text_head": "The user wants a detailed, step-by-step explanation of how a hash map works: hashing, buckets, collisions, resizing, ite",
+   "server_timings": {
+    "prompt_n": 56,
+    "predicted_n": 256,
+    "prompt_ms": 22.077,
+    "predicted_ms": 3726.459,
+    "prompt_per_second": 2536.577,
+    "predicted_per_second": 68.698,
+    "draft_n": 676,
+    "draft_n_accepted": 159
+   },
+   "mtplx_stats": {
+    "session_cache_hit": true,
+    "cached_tokens": 55,
+    "cache_source": "ram",
+    "session_restore_seconds": 0.001000708
+   },
+   "speculation": {},
+   "spec_acceptance": 0.235,
+   "tokens_per_round": 2.64,
+   "cached_tokens": 55,
+   "arm": "w8",
+   "prompt": "w8-sampled",
+   "sampling": "sampled",
+   "round": 2
+  },
+  {
+   "prompt_tokens": 56,
+   "completion_tokens": 256,
+   "finish_reason": "length",
+   "ttft_s": 0.0311,
+   "decode_ms_per_token": 13.13,
+   "text_sha": "790cb42d08b9c145",
+   "text_head": "The user wants a detailed, step-by-step explanation of how a hash map works: hashing, buckets, collisions, resizing, ite",
+   "server_timings": {
+    "prompt_n": 56,
+    "predicted_n": 256,
+    "prompt_ms": 28.811,
+    "predicted_ms": 3348.118,
+    "prompt_per_second": 1943.727,
+    "predicted_per_second": 76.461,
+    "draft_n": 566,
+    "draft_n_accepted": 173
+   },
+   "mtplx_stats": {
+    "session_cache_hit": true,
+    "cached_tokens": 55,
+    "cache_source": "ram",
+    "session_restore_seconds": 0.001323167
+   },
+   "cached_tokens": 55,
+   "arm": "w8-greedy",
+   "prompt": "w8-greedy-greedy",
+   "sampling": "greedy",
+   "round": 2
+  },
+  {
+   "prompt_tokens": 56,
+   "completion_tokens": 256,
+   "finish_reason": "length",
+   "ttft_s": 0.0436,
+   "decode_ms_per_token": 22.946,
+   "text_sha": "d000169876a8b5ae",
+   "text_head": "The user wants a detailed, step-by-step explanation of how a hash map works: hashing, buckets, collisions, resizing, ite",
+   "server_timings": {
+    "prompt_n": 56,
+    "predicted_n": 256,
+    "prompt_ms": 22.216,
+    "predicted_ms": 5870.654,
+    "prompt_per_second": 2520.753,
+    "predicted_per_second": 43.607,
+    "draft_n": 0,
+    "draft_n_accepted": 0
+   },
+   "mtplx_stats": {
+    "session_cache_hit": true,
+    "cached_tokens": 55,
+    "cache_source": "ram",
+    "session_restore_seconds": 0.001079167
+   },
+   "speculation": {},
+   "cached_tokens": 55,
+   "arm": "w8-greedy",
+   "prompt": "w8-greedy-sampled",
+   "sampling": "sampled",
+   "round": 2
+  },
+  {
+   "prompt_tokens": 56,
+   "completion_tokens": 256,
+   "finish_reason": "length",
+   "ttft_s": 0.0461,
+   "decode_ms_per_token": 22.051,
+   "text_sha": "790cb42d08b9c145",
+   "text_head": "The user wants a detailed, step-by-step explanation of how a hash map works: hashing, buckets, collisions, resizing, ite",
+   "server_timings": {
+    "prompt_n": 56,
+    "predicted_n": 256,
+    "prompt_ms": 23.649,
+    "predicted_ms": 5644.047,
+    "prompt_per_second": 2368.006,
+    "predicted_per_second": 45.358,
+    "draft_n": 0,
+    "draft_n_accepted": 0
+   },
+   "mtplx_stats": {
+    "session_cache_hit": true,
+    "cached_tokens": 55,
+    "cache_source": "ram",
+    "session_restore_seconds": 0.000580625
+   },
+   "cached_tokens": 55,
+   "arm": "ar0",
+   "prompt": "ar0-greedy",
+   "sampling": "greedy",
+   "round": 2
+  },
+  {
+   "prompt_tokens": 56,
+   "completion_tokens": 256,
+   "finish_reason": "length",
+   "ttft_s": 0.0492,
+   "decode_ms_per_token": 23.167,
+   "text_sha": "d000169876a8b5ae",
+   "text_head": "The user wants a detailed, step-by-step explanation of how a hash map works: hashing, buckets, collisions, resizing, ite",
+   "server_timings": {
+    "prompt_n": 56,
+    "predicted_n": 256,
+    "prompt_ms": 26.286,
+    "predicted_ms": 5929.343,
+    "prompt_per_second": 2130.401,
+    "predicted_per_second": 43.175,
+    "draft_n": 0,
+    "draft_n_accepted": 0
+   },
+   "mtplx_stats": {
+    "session_cache_hit": true,
+    "cached_tokens": 55,
+    "cache_source": "ram",
+    "session_restore_seconds": 0.00043825
+   },
+   "speculation": {},
+   "cached_tokens": 55,
+   "arm": "ar0",
+   "prompt": "ar0-sampled",
+   "sampling": "sampled",
+   "round": 2
+  },
+  {
+   "prompt_tokens": 56,
+   "completion_tokens": 256,
+   "finish_reason": "length",
+   "ttft_s": 0.0283,
+   "decode_ms_per_token": 18.261,
+   "text_sha": "790cb42d08b9c145",
+   "text_head": "The user wants a detailed, step-by-step explanation of how a hash map works: hashing, buckets, collisions, resizing, ite",
+   "server_timings": {
+    "prompt_n": 56,
+    "predicted_n": 256,
+    "prompt_ms": 26.098,
+    "predicted_ms": 4656.85,
+    "prompt_per_second": 2145.786,
+    "predicted_per_second": 54.973,
+    "draft_n": 147,
+    "draft_n_accepted": 108
+   },
+   "mtplx_stats": {
+    "session_cache_hit": true,
+    "cached_tokens": 55,
+    "cache_source": "ram",
+    "session_restore_seconds": 0.001220958
+   },
+   "cached_tokens": 55,
+   "arm": "w2",
+   "prompt": "w2-greedy",
+   "sampling": "greedy",
+   "round": 2
+  },
+  {
+   "prompt_tokens": 56,
+   "completion_tokens": 256,
+   "finish_reason": "length",
+   "ttft_s": 0.0213,
+   "decode_ms_per_token": 19.107,
+   "text_sha": "b86721c731ec101a",
+   "text_head": "The user wants a detailed, step-by-step explanation of how a hash map works: hashing, buckets, collisions, resizing, ite",
+   "server_timings": {
+    "prompt_n": 56,
+    "predicted_n": 256,
+    "prompt_ms": 20.421,
+    "predicted_ms": 4870.868,
+    "prompt_per_second": 2742.242,
+    "predicted_per_second": 52.557,
+    "draft_n": 143,
+    "draft_n_accepted": 112
+   },
+   "mtplx_stats": {
+    "session_cache_hit": true,
+    "cached_tokens": 55,
+    "cache_source": "ram",
+    "session_restore_seconds": 0.000406375
+   },
+   "speculation": {},
+   "spec_acceptance": 0.783,
+   "tokens_per_round": 1.78,
+   "cached_tokens": 55,
+   "arm": "w2",
+   "prompt": "w2-sampled",
+   "sampling": "sampled",
+   "round": 2
+  },
+  {
+   "prompt_tokens": 56,
+   "completion_tokens": 256,
+   "finish_reason": "length",
+   "ttft_s": 0.02,
+   "decode_ms_per_token": 13.692,
+   "text_sha": "790cb42d08b9c145",
+   "text_head": "The user wants a detailed, step-by-step explanation of how a hash map works: hashing, buckets, collisions, resizing, ite",
+   "server_timings": {
+    "prompt_n": 56,
+    "predicted_n": 256,
+    "prompt_ms": 18.971,
+    "predicted_ms": 3491.459,
+    "prompt_per_second": 2951.809,
+    "predicted_per_second": 73.322,
+    "draft_n": 224,
+    "draft_n_accepted": 143
+   },
+   "mtplx_stats": {
+    "session_cache_hit": true,
+    "cached_tokens": 55,
+    "cache_source": "ram",
+    "session_restore_seconds": 0.000434792
+   },
+   "cached_tokens": 55,
+   "arm": "w3",
+   "prompt": "w3-greedy",
+   "sampling": "greedy",
+   "round": 2
+  },
+  {
+   "prompt_tokens": 56,
+   "completion_tokens": 256,
+   "finish_reason": "length",
+   "ttft_s": 0.0198,
+   "decode_ms_per_token": 14.419,
+   "text_sha": "5e856571cc97929f",
+   "text_head": "The user wants a detailed, step-by-step explanation of how a hash map works: hashing, buckets, collisions, resizing, ite",
+   "server_timings": {
+    "prompt_n": 56,
+    "predicted_n": 256,
+    "prompt_ms": 18.959,
+    "predicted_ms": 3675.425,
+    "prompt_per_second": 2953.749,
+    "predicted_per_second": 69.652,
+    "draft_n": 236,
+    "draft_n_accepted": 137
+   },
+   "mtplx_stats": {
+    "session_cache_hit": true,
+    "cached_tokens": 55,
+    "cache_source": "ram",
+    "session_restore_seconds": 0.00038925
+   },
+   "speculation": {},
+   "spec_acceptance": 0.581,
+   "tokens_per_round": 2.15,
+   "cached_tokens": 55,
+   "arm": "w3",
+   "prompt": "w3-sampled",
+   "sampling": "sampled",
+   "round": 2
+  },
+  {
+   "prompt_tokens": 56,
+   "completion_tokens": 256,
+   "finish_reason": "length",
+   "ttft_s": 0.0555,
+   "decode_ms_per_token": 21.128,
+   "text_sha": "790cb42d08b9c145",
+   "text_head": "The user wants a detailed, step-by-step explanation of how a hash map works: hashing, buckets, collisions, resizing, ite",
+   "server_timings": {
+    "prompt_n": 56,
+    "predicted_n": 256,
+    "prompt_ms": 49.639,
+    "predicted_ms": 5387.707,
+    "prompt_per_second": 1128.15,
+    "predicted_per_second": 47.516,
+    "draft_n": 422,
+    "draft_n_accepted": 170
+   },
+   "mtplx_stats": {
+    "session_cache_hit": true,
+    "cached_tokens": 55,
+    "cache_source": "ram",
+    "session_restore_seconds": 0.001506833
+   },
+   "cached_tokens": 55,
+   "arm": "w6",
+   "prompt": "w6-greedy",
+   "sampling": "greedy",
+   "round": 3
+  },
+  {
+   "prompt_tokens": 56,
+   "completion_tokens": 256,
+   "finish_reason": "length",
+   "ttft_s": 0.0433,
+   "decode_ms_per_token": 26.524,
+   "text_sha": "14f676816edfb7b2",
+   "text_head": "The user wants a detailed, step-by-step explanation of how a hash map works: hashing, buckets, collisions, resizing, ite",
+   "server_timings": {
+    "prompt_n": 56,
+    "predicted_n": 256,
+    "prompt_ms": 41.349,
+    "predicted_ms": 6760.446,
+    "prompt_per_second": 1354.338,
+    "predicted_per_second": 37.867,
+    "draft_n": 443,
+    "draft_n_accepted": 165
+   },
+   "mtplx_stats": {
+    "session_cache_hit": true,
+    "cached_tokens": 55,
+    "cache_source": "ram",
+    "session_restore_seconds": 0.001185625
+   },
+   "speculation": {},
+   "spec_acceptance": 0.372,
+   "tokens_per_round": 2.81,
+   "cached_tokens": 55,
+   "arm": "w6",
+   "prompt": "w6-sampled",
+   "sampling": "sampled",
+   "round": 3
+  },
+  {
+   "prompt_tokens": 56,
+   "completion_tokens": 256,
+   "finish_reason": "length",
+   "ttft_s": 0.0411,
+   "decode_ms_per_token": 25.252,
+   "text_sha": "790cb42d08b9c145",
+   "text_head": "The user wants a detailed, step-by-step explanation of how a hash map works: hashing, buckets, collisions, resizing, ite",
+   "server_timings": {
+    "prompt_n": 56,
+    "predicted_n": 256,
+    "prompt_ms": 38.096,
+    "predicted_ms": 6438.901,
+    "prompt_per_second": 1469.959,
+    "predicted_per_second": 39.758,
+    "draft_n": 566,
+    "draft_n_accepted": 173
+   },
+   "mtplx_stats": {
+    "session_cache_hit": true,
+    "cached_tokens": 55,
+    "cache_source": "ram",
+    "session_restore_seconds": 0.001730625
+   },
+   "cached_tokens": 55,
+   "arm": "w8",
+   "prompt": "w8-greedy",
+   "sampling": "greedy",
+   "round": 3
+  },
+  {
+   "prompt_tokens": 56,
+   "completion_tokens": 256,
+   "finish_reason": "length",
+   "ttft_s": 0.0737,
+   "decode_ms_per_token": 29.202,
+   "text_sha": "764a7500b4ffbdaa",
+   "text_head": "The user wants a detailed, step-by-step explanation of how a hash map works: hashing, buckets, collisions, resizing, ite",
+   "server_timings": {
+    "prompt_n": 56,
+    "predicted_n": 256,
+    "prompt_ms": 68.554,
+    "predicted_ms": 7433.428,
+    "prompt_per_second": 816.87,
+    "predicted_per_second": 34.439,
+    "draft_n": 676,
+    "draft_n_accepted": 159
+   },
+   "mtplx_stats": {
+    "session_cache_hit": true,
+    "cached_tokens": 55,
+    "cache_source": "ram",
+    "session_restore_seconds": 0.002330917
+   },
+   "speculation": {},
+   "spec_acceptance": 0.235,
+   "tokens_per_round": 2.64,
+   "cached_tokens": 55,
+   "arm": "w8",
+   "prompt": "w8-sampled",
+   "sampling": "sampled",
+   "round": 3
+  }
+ ],
+ "errors": [
+  {
+   "round": 3,
+   "arm": "w8-greedy",
+   "void": "load"
+  },
+  {
+   "round": 3,
+   "arm": "ar0",
+   "void": "load"
+  },
+  {
+   "round": 3,
+   "arm": "w2",
+   "void": "load"
+  },
+  {
+   "round": 3,
+   "arm": "w3",
+   "void": "load"
+  },
+  {
+   "round": 3,
+   "arm": "w4",
+   "void": "load"
+  },
+  {
+   "round": 4,
+   "arm": "w8",
+   "void": "load"
+  },
+  {
+   "round": 4,
+   "arm": "w8-greedy",
+   "void": "load"
+  },
+  {
+   "round": 4,
+   "arm": "ar0",
+   "void": "load"
+  },
+  {
+   "round": 4,
+   "arm": "w2",
+   "void": "load"
+  },
+  {
+   "round": 4,
+   "arm": "w3",
+   "void": "load"
+  },
+  {
+   "round": 4,
+   "arm": "w4",
+   "void": "load"
+  },
+  {
+   "round": 4,
+   "arm": "w6",
+   "void": "load"
+  },
+  {
+   "round": 5,
+   "arm": "w8-greedy",
+   "void": "load"
+  },
+  {
+   "round": 5,
+   "arm": "ar0",
+   "void": "load"
+  },
+  {
+   "round": 5,
+   "arm": "w2",
+   "void": "load"
+  },
+  {
+   "round": 5,
+   "arm": "w3",
+   "void": "load"
+  },
+  {
+   "round": 5,
+   "arm": "w4",
+   "void": "load"
+  },
+  {
+   "round": 5,
+   "arm": "w6",
+   "void": "load"
+  },
+  {
+   "round": 5,
+   "arm": "w8",
+   "void": "load"
+  },
+  {
+   "round": 6,
+   "arm": "ar0",
+   "void": "load"
+  },
+  {
+   "round": 6,
+   "arm": "w2",
+   "void": "load"
+  },
+  {
+   "round": 6,
+   "arm": "w3",
+   "void": "load"
+  },
+  {
+   "round": 6,
+   "arm": "w4",
+   "void": "load"
+  },
+  {
+   "round": 6,
+   "arm": "w6",
+   "void": "load"
+  },
+  {
+   "round": 6,
+   "arm": "w8",
+   "void": "load"
+  },
+  {
+   "round": 6,
+   "arm": "w8-greedy",
+   "void": "load"
+  },
+  {
+   "round": 7,
+   "arm": "w2",
+   "void": "load"
+  },
+  {
+   "round": 7,
+   "arm": "w3",
+   "void": "load"
+  },
+  {
+   "round": 7,
+   "arm": "w4",
+   "void": "load"
+  },
+  {
+   "round": 7,
+   "arm": "w6",
+   "void": "load"
+  },
+  {
+   "round": 7,
+   "arm": "w8",
+   "void": "load"
+  },
+  {
+   "round": 7,
+   "arm": "w8-greedy",
+   "void": "load"
+  },
+  {
+   "round": 7,
+   "arm": "ar0",
+   "void": "load"
+  }
+ ],
+ "health": {
+  "w2": {
+   "loaded_s": 3.3,
+   "generation_mode": "block-drafter",
+   "sampled_speculation": true,
+   "draft_temperature": 1.0,
+   "block_width": 2,
+   "depth": 0,
+   "low_memory": false
+  },
+  "w3": {
+   "loaded_s": 3.3,
+   "generation_mode": "block-drafter",
+   "sampled_speculation": true,
+   "draft_temperature": 1.0,
+   "block_width": 3,
+   "depth": 0,
+   "low_memory": false
+  },
+  "w4": {
+   "loaded_s": 3.4,
+   "generation_mode": "block-drafter",
+   "sampled_speculation": true,
+   "draft_temperature": 1.0,
+   "block_width": 4,
+   "depth": 0,
+   "low_memory": false
+  },
+  "w6": {
+   "loaded_s": 3.4,
+   "generation_mode": "block-drafter",
+   "sampled_speculation": true,
+   "draft_temperature": 1.0,
+   "block_width": 6,
+   "depth": 0,
+   "low_memory": false
+  },
+  "w8": {
+   "loaded_s": 4.8,
+   "generation_mode": "block-drafter",
+   "sampled_speculation": true,
+   "draft_temperature": 1.0,
+   "block_width": 8,
+   "depth": 0,
+   "low_memory": false
+  },
+  "w8-greedy": {
+   "loaded_s": 2.6,
+   "generation_mode": "block-drafter",
+   "sampled_speculation": false,
+   "draft_temperature": 1.0,
+   "block_width": 8,
+   "depth": 0,
+   "low_memory": false
+  },
+  "ar0": {
+   "loaded_s": 3.4,
+   "generation_mode": "ar",
+   "sampled_speculation": false,
+   "draft_temperature": 1.0,
+   "block_width": 0,
+   "depth": 0,
+   "low_memory": false
+  }
+ },
+ "summary": {
+  "ar0/greedy": {
+   "n": 3,
+   "decode_ms_median": 22.051,
+   "tok_s_median": 45.3,
+   "acceptance_median": null
+  },
+  "ar0/sampled": {
+   "n": 3,
+   "decode_ms_median": 22.461,
+   "tok_s_median": 44.5,
+   "acceptance_median": null
+  },
+  "w2/greedy": {
+   "n": 3,
+   "decode_ms_median": 16.844,
+   "tok_s_median": 59.4,
+   "acceptance_median": 0.783
+  },
+  "w2/sampled": {
+   "n": 3,
+   "decode_ms_median": 18.906,
+   "tok_s_median": 52.9,
+   "acceptance_median": 0.783
+  },
+  "w3/greedy": {
+   "n": 3,
+   "decode_ms_median": 11.882,
+   "tok_s_median": 84.2,
+   "acceptance_median": 0.581
+  },
+  "w3/sampled": {
+   "n": 3,
+   "decode_ms_median": 13.02,
+   "tok_s_median": 76.8,
+   "acceptance_median": 0.581
+  },
+  "w4/greedy": {
+   "n": 3,
+   "decode_ms_median": 11.256,
+   "tok_s_median": 88.8,
+   "acceptance_median": 0.423
+  },
+  "w4/sampled": {
+   "n": 3,
+   "decode_ms_median": 13.23,
+   "tok_s_median": 75.6,
+   "acceptance_median": 0.423
+  },
+  "w6/greedy": {
+   "n": 4,
+   "decode_ms_median": 10.785,
+   "tok_s_median": 92.7,
+   "acceptance_median": 0.372
+  },
+  "w6/sampled": {
+   "n": 4,
+   "decode_ms_median": 11.408,
+   "tok_s_median": 87.7,
+   "acceptance_median": 0.372
+  },
+  "w8/greedy": {
+   "n": 4,
+   "decode_ms_median": 12.511,
+   "tok_s_median": 79.9,
+   "acceptance_median": 0.235
+  },
+  "w8/sampled": {
+   "n": 4,
+   "decode_ms_median": 14.207,
+   "tok_s_median": 70.4,
+   "acceptance_median": 0.235
+  },
+  "w8-greedy/greedy": {
+   "n": 3,
+   "decode_ms_median": 11.6,
+   "tok_s_median": 86.2,
+   "acceptance_median": null
+  },
+  "w8-greedy/sampled": {
+   "n": 3,
+   "decode_ms_median": 22.946,
+   "tok_s_median": 43.6,
+   "acceptance_median": null
+  }
+ }
+}
