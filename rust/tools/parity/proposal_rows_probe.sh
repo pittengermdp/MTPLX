@@ -1,0 +1,144 @@
+#!/bin/bash
+# Is the port's proposal work fixed at the pack's block_size, whatever width it serves?
+
+# Verified in code, not inferred: `block_score` (`mtplx-qwen4/src/model.rs:640-659`) sizes its block
+# from `drafter.spec.block_size`, which comes from the pack's `block_drafter/config.json` (= 8 for
+# Optimized-Speed) and NOT from `serve --block-width`. It embeds `block_size` ids, runs the drafter
+# layers, applies the 248,320-vocabulary `lm_head` to `block_size - 1` rows, and only afterwards
+# `lane.rs` does `drafts.truncate(k)`. So a server set to width 2 is proposed exactly as much work as
+# one set to width 8, and keeps 1 of 7 drafts.
+#
+# If that is true the draft phase is FLAT in width, and the fix is to score `k + 1` rows instead of
+# `block_size` -- which would make narrow widths cheap for the first time. If draft rises with width,
+# the spec is being clamped somewhere I have not read, and the whole idea is wrong. This script is
+# written to be able to say so.
+#
+# What this does NOT do is compare the port's draft seconds against Python's. Python reports
+# `accept_time_s = 0.0` and its phase buckets cover 7.6-8.4% of a measured round, while the port's
+# cover 100-102%; the two timers do not span the same work, so a cross-runtime draft ratio is
+# meaningless. That error was published in the plan on 2026-12-19 and retracted the same evening.
+#
+# Runs on the 36-layer slice beside production: it is the smallest cut that satisfies the drafter's
+# taps at layers 19-35, so no model-load window and no eviction are needed. Requires the GPU to be
+# otherwise quiet -- a contended round cost is void, so load is recorded before every arm.
+#
+#   bash rust/tools/parity/proposal_rows_probe.sh [pack] [widths]
+
+set -uo pipefail
+
+RS="${RS:-$HOME/.cargo-target/release/mtplx-rs}"
+PACK="${1:-$HOME/.mtplx/slices/qwen4-speed-36L}"
+WIDTHS="${2:-2 4 6 8}"
+PORT="${PORT:-8097}"
+PY="${PY:-$HOME/Library/Application Support/MTPLX/runtime-venv/bin/python}"
+REPO="${REPO:-$HOME/development/MTPLX}"
+WORKTREE="${WORKTREE:-$REPO/.qwen/worktrees/perf}"
+STAMP="$(date +%Y%m%d-%H%M%S)"
+OUT_DIR="${OUT_DIR:-$WORKTREE/rust/tools/parity/results/proposal-rows-$STAMP}"
+LOG="$OUT_DIR/window.log"
+
+mkdir -p "$OUT_DIR"
+exec >>"$LOG" 2>&1
+say() { printf '%s %s\n' "$(date '+%H:%M:%S')" "$*"; }
+
+say "=== proposal-rows probe $STAMP ==="
+say "pack $PACK  widths: $WIDTHS  port $PORT"
+say "binary $RS sha256 $(shasum -a 256 "$RS" 2>/dev/null | cut -c1-16)"
+[[ -x "$RS" ]] || { say "abort: no release binary at $RS"; exit 1; }
+[[ -d "$PACK" ]] || { say "abort: no pack at $PACK"; exit 1; }
+
+cleanup() {
+    if [[ -n "${SERVER_PID:-}" ]] && kill -0 "$SERVER_PID" 2>/dev/null; then
+        kill "$SERVER_PID" 2>/dev/null
+        say "server $SERVER_PID stopped"
+    fi
+}
+trap cleanup EXIT
+
+wait_ready() {
+    for _ in $(seq 1 30); do
+        curl -s -m 4 "http://127.0.0.1:$PORT/health" 2>/dev/null | grep -q '"status":"ok"' && return 0
+        sleep 4
+    done
+    return 1
+}
+
+say "preflight: uptime $(uptime | sed 's/^ *//')"
+say "preflight: swap $(sysctl -n vm.swapusage)"
+say "preflight: competing $(pgrep -lf 'sampled_spec_arm|verify_class_timing|kl_bisect|mtplx-rs serve' | grep -v "port $PORT" | tr '\n' ' ' || echo none)"
+
+for width in $WIDTHS; do
+    say "--- block width $width ---"
+    say "  load before start: $(uptime | sed 's/.*averages\?: //')"
+    "$RS" serve --pack "$PACK" --port "$PORT" --block-width "$width" \
+        --sampled-speculation >"$OUT_DIR/serve-w$width.log" 2>&1 &
+    SERVER_PID=$!
+    if ! wait_ready; then
+        say "  FAILED to become ready; see $OUT_DIR/serve-w$width.log"
+        kill "$SERVER_PID" 2>/dev/null; SERVER_PID=""
+        continue
+    fi
+    # One warm-up request absorbs first-touch helper builds, then the measured four.
+    "$PY" "$WORKTREE/scripts/bench/qwen4_port/probe_served_width.py" \
+        --port "$PORT" --label "w$width" --requests 1 --max-tokens 32 >/dev/null 2>&1
+    "$PY" "$WORKTREE/scripts/bench/qwen4_port/probe_served_width.py" \
+        --port "$PORT" --label "w$width" --requests 4 --max-tokens 128 \
+        >"$OUT_DIR/probe-w$width.txt" 2>&1
+    say "  $(sed -n '3p' "$OUT_DIR/probe-w$width.txt")"
+    say "  $(sed -n '4p' "$OUT_DIR/probe-w$width.txt")"
+    say "  load after: $(uptime | sed 's/.*averages\?: //')"
+    kill "$SERVER_PID" 2>/dev/null
+    SERVER_PID=""
+    sleep 6
+done
+
+say "--- verdict ---"
+"$PY" - "$OUT_DIR" <<'EOF'
+import json, re, statistics, sys
+from pathlib import Path
+out = Path(sys.argv[1])
+rows = {}
+for probe in sorted(out.glob("probe-w*.txt")):
+    width = int(re.search(r"w(\d+)", probe.name).group(1))
+    tail = probe.read_text().rsplit("\n", 2)
+    try:
+        doc = json.loads(tail[-1])
+    except json.JSONDecodeError:
+        print(f"  w{width}: no JSON tail")
+        continue
+    for row in doc["rows"]:
+        phases = [p for p in row["phase_rows"] if p["rounds"]]
+        if not phases:
+            continue
+        drafted = sum(row["drafted"]) or 1
+        accepted = sum(row["accepted"])
+        draft = statistics.median(p["draft"] for p in phases if p["draft"] is not None)
+        rounds = sum(p["rounds"] for p in phases)
+        rows.setdefault(width, []).append({
+            "mode": row["sampling"], "draft": draft,
+            "per_round": round(draft, 3),
+            "acc": round(accepted / drafted, 3),
+            "rounds": rounds,
+        })
+print(f"{'width':>6s} {'arm':8s} {'draft ms/round':>15s} {'acc/drf':>8s}  rounds")
+flat = []
+for width in sorted(rows):
+    for r in rows[width]:
+        print(f"{width:6d} {r['mode']:8s} {r['draft']:15.3f} {r['acc']:8.3f}  {r['rounds']}")
+        if r["mode"] == "sampled":
+            flat.append((width, r["draft"]))
+if len(flat) >= 3:
+    xs = [f[0] for f in flat]
+    ys = [f[1] for f in flat]
+    slope = (ys[-1] - ys[0]) / (xs[-1] - xs[0]) if xs[-1] != xs[0] else 0.0
+    spread = (max(ys) - min(ys)) / statistics.mean(ys)
+    print(f"\n  sampled draft: slope {slope:+.3f} ms per unit width, spread {spread:.1%}")
+    if abs(slope) < 0.15 and spread < 0.15:
+        print("  FLAT: the proposal is scored at the pack's block_size whatever the served "
+              "width, so narrow widths pay for drafts they truncate away.")
+    elif slope > 0.3:
+        print("  SCALES with width: something clamps the spec; the fixed-cost theory is wrong.")
+    else:
+        print("  Inconclusive between the two readings; re-run with more widths or requests.")
+EOF
+say "=== done, $OUT_DIR ==="
