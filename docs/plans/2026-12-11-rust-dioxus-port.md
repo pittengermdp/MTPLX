@@ -6785,3 +6785,56 @@ AR on the same binary and pack beside the rows 2/4/8/16 blocks.
 one-token **greedy** decode is 10.508 -- *faster* than Python's AR. The honest statement is that the
 port's undrafted sampled draw costs about 8.8 ms more than its undrafted greedy draw (10.508 to
 19.308), and that drafting recovers most of it (18.396 to 11.696 at width 6).
+
+### The gap decomposes, and the ledger closes at 1.70x (MP-M5, 2026-12-19)
+
+The ~2x instrument disagreement is resolved, and resolving it required correcting an arm label.
+
+**`ar_only` was never autoregressive.** Its own `/health` read-back in the committed
+`sampled-spec-8ee68d72.json` says `generation_mode: "block-drafter"`, `block_width: 4`,
+`sampled_speculation: false`. `sampled_speculation` gates only the *sampled* class; greedy drafts
+whenever a drafter is loaded (the `Handle::mode` gate). So 11.459 and 10.508 ms/token were **drafted
+greedy rates at width 4**, not one-token decodes. Ironically `sampled_spec_arm.py` refuses an arm whose
+health reports `generation_mode: 'ar'` as "not a drafting mode" while accepting one *named* `ar_only`
+that is not AR -- the driver verifies the width but not the label.
+
+**Three independent measurements of a genuine single forward now agree:**
+
+| source | one-row cost |
+|---|---|
+| `mtplx-rs parity --block-width 0`, greedy, 4 cases | 20.8-25.0 ms/token (0.1 s quantization) |
+| `verify_class_timing`, implied by the per-row slope | 19.9 ms |
+| served `ar_only` **sampled** (chain off, so truly 1 row) | 19.308 ms/token |
+
+Class timing reproduced to within 1% on the second run (21.098 vs 21.242; 45.533 vs 45.719 ms), so the
+harness is stable. And `10.508 x 2.25 tokens/round = 23.64 ms/round` against class timing's 4-row round
+of **24.013 ms** -- the served drafted rate and the isolated forward agree once the label is fixed.
+
+**Python's 13.5-15.8 ms AR is a true one-row rate**, so the port's trunk forward is ~1.4x slower, not
+faster as the previous section implied.
+
+**The ledger.** Port best 11.696 ms/token sampled against Python's 6.863 is **1.70x**, and it now
+factors into three measured components whose product matches the measurement:
+
+| component | ratio | evidence |
+|---|---|---|
+| trunk cost per forward | **~1.4x** | 20-21 ms vs 13.5-15.8 ms for one row |
+| drafting yield | **~1.11x** | 2.25 vs 2.51 tokens a round |
+| sampled chain overhead | **~1.09x** | 10.617 greedy vs 11.696 sampled at width 6 |
+| **product** | **1.69x** | measured 1.70x |
+
+So the dominant term is the per-forward trunk, which is where the class table points: `moe` is 11.139 ms
+of a 21.242 ms two-row forward, `moe_routed` 8.579 of it, and its per-row slope (0.861 ms) is the
+largest of any class. The percentages are now defensible because an independent served measurement
+agrees with the absolute, which it did not an hour ago.
+
+**What each term implies.** The trunk term is the MoE coalescing lane (1.32-1.38x on the MoE in
+Python) -- expensive but it alone is worth more than the other two combined. The drafting-yield term is
+the drafter's quality, not the trunk. The chain term is bounded, ~10%, and is entirely the port's own
+new code. Fixing only the chain term caps the gain at 9%; fixing the trunk term is the only route to
+parity, and width tuning is already shown to be worth ~5-11%.
+
+**Caveat that survives all of this.** Every number here is at ~10-token prompts and history <= 2,048.
+Production serves 116,508-122,895-token prompts, where the measured `attention` slope is 1.224 ms a row
+at only 2,048 -- 4.6x its short-context slope. The decomposition above may not hold at the served shape,
+and the port has no width policy for it.
