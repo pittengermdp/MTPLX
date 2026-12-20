@@ -7259,3 +7259,41 @@ Python, which no width choice fixes -- adaptive width recovers a choice error, n
 also does not match Python's mechanism: production picks between [4, 8] per bucket on an acceptance EMA
 and can afford 8 because its rows are cheaper, whereas this caps on prompt length alone. A measured
 per-bucket controller is the next step if the fixed threshold proves too blunt at intermediate lengths.
+
+### Python's own adaptive controller also picks width 4 at ~10K tokens; the port-vs-Python head-to-head there is not yet decided (MP-M5, 2026-12-20)
+
+To test whether the adaptive cap recovers real ground rather than just the port's own baseline, both
+engines ran the same 8,000-word prompt on the same 36-layer slice.
+
+**One result is solid and it independently validates the threshold.** Launched with no width override --
+its own adaptive policy -- **Python chose `block_draft_width = 4` for sampled traffic at ~10K tokens**
+(`sampled 4.0` in the probe), while choosing 8 for greedy. So the direction of the cap this port now
+implements is the direction production's own controller takes at that length, derived from its acceptance
+EMA rather than from my two measurements. Two unrelated methods agreeing on "narrow at long context" is
+the reason to trust `LONG_CONTEXT_ROWS` beyond the two points that produced it.
+
+**The head-to-head is not decided, and I am not publishing a reversal.**
+
+| engine | arm | greedy ms/token | sampled ms/token | load at run |
+|---|---|---|---|---|
+| python, adaptive | 6 requests | 13.430 | 13.772 | 5.68 |
+| port, adaptive | 6 requests | 13.025 | **20.770** | 7.05 |
+| port, adaptive | 4 requests, earlier | 12.633 | **12.935** | 6.56 |
+
+The port's **sampled** figure moved 12.935 -> 20.770 between two runs of the *same binary, same config,
+same prompt*, while accepted/drafted moved 0.128 -> 0.216. That spread is larger than the entire
+port-versus-Python difference being discussed, so the sampled column supports no conclusion at all. The
+greedy column is steadier (12.633 / 13.025) but was measured at **monotonically rising load across the
+sequence -- 3.35, 5.68, 6.56, 7.05** -- and the port's better-looking greedy number came from the most
+loaded run. Claiming parity or a win from that ordering would be exactly the mistake this plan has now
+recorded twice.
+
+**What can be said:** at ~10K tokens the two engines are *comparable* on greedy (both ~13 ms/token),
+which is materially different from the short-prompt picture where Python was clearly ahead -- so the
+1.70x served deficit, measured on ~40-token prompts, is not a safe description of the served shape.
+**What cannot be said:** that the port beats Python at long context. That needs a quiet back-to-back run
+-- alternating arms within each round so load drift cannot order them, at n >= 8, ideally with production
+idle rather than resident.
+
+This is also the third time in two days that an apparent throughput result evaporated under repetition,
+and in every case the tell was the same: the number moved more between runs than between arms.
