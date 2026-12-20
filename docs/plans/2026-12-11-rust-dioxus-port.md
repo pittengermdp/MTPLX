@@ -6940,3 +6940,52 @@ drafts). The fallback is gone and both are reported separately. `sampled_spec_ar
 checked `generation_mode` but never compared the served `block_width` to the arm's request, which is
 how `ar_only` recorded a width-4 drafted rate as a one-token decode; it now refuses the mismatch and
 accepts an explicit `--block-width 0` arm, so the undrafted baseline is measurable at all.
+
+### There is no yield gap; the port's proposal phase is 2x Python's and is a third of the gap (MP-M5, 2026-12-20)
+
+Item one was tested properly and dissolved, taking a new and bigger item with it. The test: run
+**both engines on the same 36-layer slice, the same width 6, the same prompt, four requests each** --
+so pack depth, prompt and width are held and only the runtime differs. The 36-layer slice is what makes
+this cheap: it is the smallest cut that satisfies the drafter's taps at layers 19-35, it loads beside
+production, and neither run needed a window or an eviction.
+
+My stated suspect -- that `q` gets draft temperature but no nucleus while `p` gets top-p 0.95 and
+top-k 20, so `min(1, p/q)` is systematically small -- **is not a port defect, because Python does the
+same thing.** Verified on both sides: `mtplx/block_draft/model.py:579` sets
+`nucleus=spec.head is not ProposalHead.PAIRWISE`, which is false for this pack's PAIRWISE head, and
+`walk_sampled` (`block.rs:891-923`) builds `q` with `DraftRow::from_scores(&ids, scores, temperature)`
+-- temperature, no nucleus. Same law, so it cannot explain a difference between the engines.
+
+| arm | engine | accepted/drafted | tokens/round | ms/token | **ms/round** | draft ms/rd |
+|---|---|---|---|---|---|---|
+| sampled | python | 0.085 | 1.427 | 15.359 | 21.92 | 1.845 |
+| sampled | port | **0.134** | 1.661 | 18.410 | **30.58** | **3.667** |
+| greedy | python | 0.234 | 2.169 | 10.862 | 23.57 | 1.795 |
+| greedy | port | **0.277** | 2.370 | 12.445 | 29.50 | **3.657** |
+
+**The port's acceptance is higher than Python's in both arms** -- 0.134 against 0.085 sampled, 0.277
+against 0.234 greedy. The sampled arm's apparent "3x collapse" against its own greedy arm is present at
+the same magnitude in Python (0.234 -> 0.085), so it is the intrinsic price of chain rejection versus
+argmax matching, not a defect. **The yield item is closed: there is nothing to fix.** Two earlier
+comparisons that suggested otherwise were confounded -- Python's own overall acceptance ranges 0.195 to
+0.472 across prompts, and one side had been measured on the 40-layer pack against the other on a slice.
+
+**What the same table promotes instead: the proposal phase.** The port spends **3.66 ms a round**
+drafting where Python spends **1.84 ms** -- a 2x difference, stable across eight requests (3.61-3.87 and
+1.79-1.89), in both arms. And because greedy and sampled are the same number (3.657 vs 3.667), the cost
+is **not** the chain's `q_rows`; it is the code both arms share: `block_score`
+(`model.rs:640-659`) -- `embed.forward` -> `drafter.rows(ring, embedded)` -> `self.lm_head.forward`, which
+applies the **248,320-vocabulary** head to all eight block rows every round.
+
+Expressed per token it is **1.10 ms of the 3.05 ms/token sampled gap (36%)** and 0.79 of the 1.58 greedy
+gap (50%). So a single shared call in the drafter is worth more than the entire chain term I just closed
+at 0.69 ms/round, and unlike `moe_grouped_verify`'s 7,854 lines it is one function with an obvious
+question to ask of it: whether the block proposal needs full-vocabulary logits at all, or only the
+top-`k` candidates per row -- Python takes `argpartition` of the same logits, so the win would be
+computing the head against a reduced candidate space rather than the whole row.
+
+**Caveat on the absolute numbers.** This is a 36-layer slice with a 32K context, not production's
+40-layer pack with a 262K window and turbo profile: the matched end-to-end ratio here is 1.25-1.40x,
+while the served paired measurement was 1.70x. The slice numbers are therefore valid **as a comparison
+between engines under identical conditions** and for the draft-phase ratio specifically -- both engines
+ran the same pack -- and not as the served absolute rate.
