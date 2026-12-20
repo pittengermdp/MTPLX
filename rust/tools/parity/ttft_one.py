@@ -49,6 +49,38 @@ def wait_ready(port: int, limit_s: int) -> dict:
     raise RuntimeError(f"server on {port} never reported ok within {limit_s} s")
 
 
+def stream_request(port: int, body: dict):
+    """Issue one streaming completion; return (started, first_text_time, pieces).
+
+    TTFT is the first chunk that carries text. The port emits a role-only chunk roughly 3 ms in, so timing
+    to the first line measures the header rather than the model -- that mistake reported 0.0034 s here.
+    `reasoning_content` counts as text: this model streams it, and reading only `content` yields zero
+    characters, which then hashes identically in both arms.
+    """
+    req = urllib.request.Request(
+        f"http://127.0.0.1:{port}/v1/chat/completions",
+        data=json.dumps(body).encode(),
+        headers={"Content-Type": "application/json"},
+    )
+    pieces: list[str] = []
+    first = None
+    started = time.perf_counter()
+    with urllib.request.urlopen(req, timeout=600) as resp:
+        for line in resp:
+            line = line.decode(errors="replace").strip()
+            if not line.startswith("data:"):
+                continue
+            payload = line[5:].strip()
+            if payload == "[DONE]":
+                break
+            delta = ((json.loads(payload).get("choices") or [{}])[0]).get("delta") or {}
+            piece = delta.get("content") or delta.get("reasoning_content") or ""
+            if piece and first is None:
+                first = time.perf_counter()
+            pieces.append(piece)
+    return started, first, pieces
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--binary", required=True)
@@ -78,28 +110,16 @@ def main() -> int:
             "temperature": 0.0,
             "stream": True,
         }
-        req = urllib.request.Request(
-            f"http://127.0.0.1:{args.port}/v1/chat/completions",
-            data=json.dumps(body).encode(),
-            headers={"Content-Type": "application/json"},
-        )
-        text = []
-        first = None
-        started = time.perf_counter()
-        with urllib.request.urlopen(req, timeout=600) as resp:
-            for line in resp:
-                line = line.decode(errors="replace").strip()
-                if not line.startswith("data:"):
-                    continue
-                payload = line[5:].strip()
-                if payload == "[DONE]":
-                    break
-                chunk = json.loads(payload)
-                delta = ((chunk.get("choices") or [{}])[0]).get("delta") or {}
-                piece = delta.get("content") or delta.get("reasoning_content") or ""
-                if piece and first is None:
-                    first = time.perf_counter()
-                text.append(piece)
+        # One untimed request per server before anything is measured. Every cell starts its own `serve`
+        # process, and the first request through a fresh one carries per-process work -- Metal pipeline JIT,
+        # weight page-in -- that has nothing to do with the tiling under test. The first run of this window
+        # showed the size of it: the same arm measured 4.36 s and then 0.64 s, and the resulting 3.72 s
+        # within-arm spread swamped the 0.09 s difference being looked for.
+        try:
+            stream_request(args.port, {**body, "max_tokens": 1})
+        except Exception as error:  # noqa: BLE001 - a failed warm-up must not lose the cell
+            result["warmup_error"] = f"{type(error).__name__}: {error}"
+        started, first, text = stream_request(args.port, body)
         result["ttft_s"] = round(first - started, 4) if first else None
         result["total_s"] = round(time.perf_counter() - started, 4)
         joined = "".join(text)

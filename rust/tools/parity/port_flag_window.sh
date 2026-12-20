@@ -50,10 +50,16 @@ PAIR="${PAIR:-MTPLX_FUSED_GATE_UP=1}"
 H32="${H32:-MTPLX_PREFILL_MOE_FUSED_OUT_H32=1}"
 BUF="${BUF:-MTPLX_DECODE_BUFFER_RULE=lifted}"
 
-# label and the serve arguments plus environment that distinguish it. `--block-width 0` is the AR
-# arm on its own: clap refuses it beside --mtp-depth, and mtp_depth defaults to 0.
+# Label and the serve arguments plus environment that distinguish it. `--block-width 0` is the AR arm
+# on its own: clap refuses it beside --mtp-depth, and mtp_depth defaults to 0.
+#
+# What changed when #44 made pairing the default: `ar` is no longer the un-fused baseline and `ar-pair` is no
+# longer a switch being tested -- both now run pairing, so `ar-pair` is a second duplicate arm and its spread
+# is a second noise measurement rather than an effect. The arm that shows the old behavior is `ar-unpaired`.
+# Any table read after #44 has to be labeled that way, or it will report the pairing win as a loss.
 ARMS=(
     "ar|--block-width 0"
+    "ar-unpaired|--block-width 0 MTPLX_FUSED_GATE_UP=0"
     "ar-pair|--block-width 0 $PAIR"
     "ar-h32|--block-width 0 $PAIR $H32"
     "ar-buf|--block-width 0 $BUF"
