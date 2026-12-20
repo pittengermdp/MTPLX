@@ -6745,3 +6745,43 @@ failed (`ar-only` reports `generation_mode 'ar'`, which the driver rejects as "n
 an unusable arm, not a measured result), so each figure is a median of **n=4** taken right after the
 timing window and a production restart. Direction is trustworthy; the decimals are not. Re-run on a
 quiet machine before quoting it as a gate.
+
+### A live probe of production corrects three things, and the two timing instruments disagree (MP-M5, 2026-12-19)
+
+One sampled request against the running serve (`max_tokens 96`, ~20-token prompt), read from
+`mtplx_stats` -- evidence in `results/live-probe/production-sampled-stats.json`.
+
+1. **Production does serve M=8 here, measured rather than inferred.** `block_draft_width = 8` with
+   `verify_width_counts = {"8": 35, "4": 9}` -- 35 of 44 rounds drafted 8. The resolver's
+   `default_linear_width: 4` describes the linear fallback, not what the adaptive probe chose, so the
+   earlier reading of it as "M=4" was the wrong inference and the port's `serve --help` was right.
+2. **`sampled_draft_chain_status = off`, `sampled_draft_chain_rounds = 0`.** This is not a
+   not-requested case: `sampled_draft_chain` is in `launch_cuts.DEFAULT_ON` *and* in
+   `ADMITTED_BEYOND_A` as class B, so `requested()` returns True by default. A routing blocker would
+   have written `"declined:<blockers>"` instead, so the claim never ran. The documented fallback at
+   `generation.py:19962-19964` is "the stock serial reader runs". **Unverified consequence:** if
+   production is not chain-rejecting sampled drafts, its sampled stream is not drawn from the target
+   distribution while the port's (PR #19) is, which would make the head-to-head divergence a
+   difference of laws rather than a port defect. Naming the blocker is the next step; I am not
+   claiming the conclusion.
+3. **The recorded acceptance figures need a definition.** This request: 53 accepted of 272 drafted =
+   **19.5%** overall, but depth-0 is 22/44 = **50.0%**. The plan's "Python 47.2%" matches the depth-0
+   definition, not accepted/drafted, and the committed `sampled-spec-8ee68d72.json` carries
+   `acceptance_median: null` with empty stats -- that run predates the counter fix, so 47.2% has no
+   committed JSON behind it. Any future acceptance comparison has to say which ratio it means.
+
+**And the two timing instruments do not agree, so the class shares above are ordinal only.**
+`verify_class_timing` is internally consistent -- `whole` 21.242 ms at 2 rows against a class sum of
+19.651 -- and it restores the cache before each item, so it is not a growing-KV artifact. But its
+per-row slope (1.367 ms) implies a 1-row forward near **19.9 ms**, while the served greedy one-token
+arm measures **10.508 ms** on the same pack. A ~1.9x gap. `moe` alone reads 11.139 ms there, which is
+*more than the whole served forward*, so at least one of the two is wrong. Until that is settled I am
+not entitled to say "MoE is 52% of the round"; the row **slopes** and the ordering stand, the
+percentages do not. The quiet re-run therefore measures both in one window: a `--block-width 0` served
+AR on the same binary and pack beside the rows 2/4/8/16 blocks.
+
+**One sentence in this plan is misleading and I wrote it today.** "The port's one-token decode is
+19.3 ms where Python's AR is 13.5-15.8 ms" uses `ar_only`'s **sampled** row (19.308). The port's
+one-token **greedy** decode is 10.508 -- *faster* than Python's AR. The honest statement is that the
+port's undrafted sampled draw costs about 8.8 ms more than its undrafted greedy draw (10.508 to
+19.308), and that drafting recovers most of it (18.396 to 11.696 at width 6).
