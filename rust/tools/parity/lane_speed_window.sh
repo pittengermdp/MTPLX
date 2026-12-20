@@ -23,9 +23,10 @@
 # if turning every lever off does not move the clock, the instrument is blind and no per-lane zero
 # from it means anything.
 #
-# Production serve stays up. Nothing here needs its memory -- the window runs one copy at a time and
-# free memory is checked before the lock is taken -- and the standing grant is conditioned on making
-# room, not on taking the service down.
+# Production serve is evicted for the window's length (EVICT=0 keeps it up). Not for speed: with it
+# resident, macOS had 37.6 of 38.9 GiB of swap in use and jetsam killed the bench driver mid-run with
+# `code:low-swap`, while `memory_pressure`'s free percentage -- the number this window first gated on --
+# read 93% throughout. Swap use is now a precondition of taking the lock.
 #
 #   bash rust/tools/parity/lane_speed_window.sh
 #
@@ -42,6 +43,14 @@ RS="${RS:-$HOME/.cargo-target/release/mtplx-rs}"
 LOCK="$HOME/.mtplx/locks/m5-model-load"
 QUEUED="$HOME/.mtplx/locks/m5-window-queued"
 PRIORITY="$HOME/.mtplx/locks/m5-window-priority"
+SERVE_LABEL="com.pittengermdp.mtplx-qwen4-serve"
+SERVE_PLIST="$HOME/Library/LaunchAgents/$SERVE_LABEL.plist"
+# Production is evicted for the length of the window by default. Not for speed: with it resident macOS
+# had 37.6 of its 38.9 GiB of swap used and the kernel jetsam-killed a bench driver outright (rc 137,
+# `domain:jetsam code:low-swap`). `memory_pressure`'s free percentage read 93% the whole time, so this
+# window's own memory gate could not see the shortage. `EVICT=0` keeps production up.
+EVICT="${EVICT:-1}"
+MAX_SWAP_USED_GIB="${MAX_SWAP_USED_GIB:-24}"
 STAMP="$(date +%Y%m%d-%H%M%S)"
 OUT_DIR="${OUT_DIR:-$WORKTREE/rust/tools/parity/results/lane-speed-$STAMP}"
 LOG="$OUT_DIR/window.log"
@@ -124,6 +133,21 @@ cp "$STOCK_ENV" "$OUT_DIR/env/stock.env"
 say "wrote $(( ${#LANES[@]} + 3 )) arm files"
 
 # ---------------------------------------------------------------- the lock
+# GiB of swap the kernel currently holds. This is the gate that matters on a 128 GiB Mac running a
+# 23 GiB pack: `memory_pressure` reports free percentage from purgeable pages and stayed at 93% while
+# swap was 96% full and the driver was being killed.
+swap_used_gib() {
+    sysctl -n vm.swapusage 2>/dev/null | python3 -c '
+import re, sys
+hit = re.search(r"used = ([\d.]+)M", sys.stdin.read())
+print(round(float(hit.group(1)) / 1024, 1) if hit else 0.0)'
+}
+
+room() {
+    python3 -c 'import sys;sys.exit(0 if float(sys.argv[1])>=float(sys.argv[2]) and float(sys.argv[3])<=float(sys.argv[4]) else 1)' \
+        "$(free_gib)" "$MIN_FREE_GIB" "$(swap_used_gib)" "$MAX_SWAP_USED_GIB"
+}
+
 : > "$QUEUED/lane-speed-$$"
 start="$(date +%s)"
 while :; do
@@ -133,15 +157,15 @@ while :; do
         say "give up: six hours waiting"
         rm -f "$QUEUED/lane-speed-$$"
         exit 1
-    elif ! [[ -d "$LOCK" ]] && python3 -c 'import sys;sys.exit(0 if float(sys.argv[1])>=float(sys.argv[2]) else 1)' \
-            "$(free_gib)" "$MIN_FREE_GIB"; then
+    elif ! [[ -d "$LOCK" ]] && room; then
         if mkdir "$LOCK" 2>/dev/null; then break; fi
         say "waiting: lock taken under us by $(cat "$LOCK/owner" 2>/dev/null || echo unknown)"
     else
         [[ -d "$LOCK" ]] && say "waiting: lock held by $(cat "$LOCK/owner" 2>/dev/null || echo unknown)"
-        free="$(free_gib)"
-        python3 -c 'import sys;sys.exit(0 if float(sys.argv[1])<float(sys.argv[2]) else 1)' \
-            "$free" "$MIN_FREE_GIB" && say "waiting: free $free GiB under the ${MIN_FREE_GIB} GiB floor"
+        free="$(free_gib)"; swap="$(swap_used_gib)"
+        python3 -c 'import sys;sys.exit(0 if float(sys.argv[1])<float(sys.argv[2]) or float(sys.argv[3])>float(sys.argv[4]) else 1)' \
+            "$free" "$MIN_FREE_GIB" "$swap" "$MAX_SWAP_USED_GIB" \
+            && say "waiting: free $free GiB (floor $MIN_FREE_GIB), swap used $swap GiB (ceiling $MAX_SWAP_USED_GIB)"
     fi
     sleep 30
 done
@@ -149,12 +173,31 @@ printf 'lane-speed %s pid %s\n' "$STAMP" "$$" >"$LOCK/owner"
 say "lock taken; free $(free_gib) GiB; load $(uptime | sed 's/.*averages\?: //')"
 
 release() {
+    if [[ "$EVICTED" == "1" ]]; then
+        say "restoring production serve"
+        launchctl bootstrap "gui/$(id -u)" "$SERVE_PLIST" >/dev/null 2>&1
+        for _ in $(seq 1 90); do
+            curl -s -m 5 http://127.0.0.1:8003/health 2>/dev/null | grep -q '"ok":true' && break
+            sleep 10
+        done
+        say "production: $(curl -s -m 5 http://127.0.0.1:8003/health 2>/dev/null | head -c 120)"
+    fi
     if [[ -d "$LOCK" ]] && grep -q "pid $$" "$LOCK/owner" 2>/dev/null; then
         rm -f "$LOCK/owner"; rmdir "$LOCK" 2>/dev/null; say "lock released"
     fi
     rm -f "$QUEUED/lane-speed-$$"
 }
 trap release EXIT
+
+EVICTED=0
+if [[ "$EVICT" == "1" ]] && curl -s -m 5 http://127.0.0.1:8003/health >/dev/null 2>&1; then
+    say "evicting production serve for the window"
+    launchctl bootout "gui/$(id -u)/$SERVE_LABEL" >/dev/null 2>&1
+    for _ in $(seq 1 30); do pgrep -f "mtplx.server.openai" >/dev/null || break; sleep 2; done
+    sleep 10
+    EVICTED=1
+    say "production down; free $(free_gib) GiB; swap used $(swap_used_gib) GiB"
+fi
 
 # Sleep fence: perf_counter stops across macOS sleep, so a request that spanned a sleep window is a
 # fabricated rate rather than a slow one.

@@ -28,7 +28,7 @@ use std::time::Instant;
 use mlx_rs::random;
 use mlx_rs::{Array, Dtype};
 use mtplx_mlx::lut4::kernels::{Plan, plan, tile_launch_for};
-use mtplx_mlx::{Lut4Half, Lut4Switch, tensor_units, swiglu};
+use mtplx_mlx::{Lut4Half, Lut4Switch, swiglu, tensor_units};
 
 /// The Speed pack's routed geometry: 256 experts, top-k 8, hidden 2048, moe_intermediate 512.
 const EXPERTS: i32 = 256;
@@ -219,8 +219,14 @@ fn pairing_prices_the_fused_launch() {
         };
         let mut apart = || -> Result<(), String> {
             // `GateUp::Apart`: two projections and the product, as `moe.rs:165-168` runs them.
-            let gate = pair.gate.forward(&x, &indices, false).map_err(|e| e.to_string())?;
-            let up = pair.up.forward(&x, &indices, false).map_err(|e| e.to_string())?;
+            let gate = pair
+                .gate
+                .forward(&x, &indices, false)
+                .map_err(|e| e.to_string())?;
+            let up = pair
+                .up
+                .forward(&x, &indices, false)
+                .map_err(|e| e.to_string())?;
             let product = swiglu(&gate, &up);
             product?.eval().map_err(|e| e.to_string())
         };
@@ -231,11 +237,11 @@ fn pairing_prices_the_fused_launch() {
                 .map_err(|e| e.to_string())?;
             product.eval().map_err(|e| e.to_string())
         };
-        let (Ok(one) = timed(rounds, &mut apart)) else {
+        let Ok(one) = timed(rounds, &mut apart) else {
             println!("{{\"error\": \"apart arm failed\"}}");
             continue;
         };
-        let (Ok(two) = timed(rounds, &mut paired)) else {
+        let Ok(two) = timed(rounds, &mut paired) else {
             println!("{{\"error\": \"paired arm failed\"}}");
             continue;
         };
