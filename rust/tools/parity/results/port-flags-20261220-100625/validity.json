@@ -1,0 +1,9 @@
+{
+ "written_by": "the agent, after the run",
+ "reason": "the sweep was stopped at round 2 to rebuild the release binary for the PR the table justifies",
+ "rounds": "round 1 complete (20 cells), round 2 partial (6 cells)",
+ "sleep_events_in_window": 0,
+ "window_local": "10:06-10:28",
+ "binary_sha_prefix": "ae92746e789124a9",
+ "note": "all 26 cells with rows were produced by that one binary; the two killed attempts wrote nothing, verified by comparing each cell mtime against the rebuilt binary's mtime"
+}

@@ -342,28 +342,58 @@ impl SparseMoe {
 /// `MTPLX_PREFILL_MOE_FUSED_OUT_H32`, the fold of `down_proj`'s block-32 input
 /// rotation into the paired gate/up epilogue.
 ///
-/// Read with the same truthiness as [`fused_gate_up_enabled`], and deliberately
-/// **off by default here** even though Python's `fused_out_h32_enabled` is on
-/// unless the value is explicitly falsy: production takes that lane today, and
-/// the port does not claim it until a token gate shows the fused arm producing
-/// Python's tokens. Setting the variable to `1` selects it.
+/// **Off by default here** even though Python's `fused_out_h32_enabled` is on
+/// unless the value is explicitly falsy, for two reasons that are now measured
+/// rather than assumed. First, the port's fused arm does not yet reproduce
+/// Python's fused tokens (`rust/tools/parity/README.md`). Second, and on its own
+/// sufficient: served AR on the Speed pack shows the fold **costs** 0.4-0.8 ms a
+/// token on top of pairing (2026-12-20, `rust/tools/parity/results/port-flags-*`),
+/// so mirroring Python's default here would trade speed for a numerics claim the
+/// port has not earned. Setting the variable to `1` selects it.
 fn fused_out_h32_enabled() -> bool {
     gate_up_switch(std::env::var("MTPLX_PREFILL_MOE_FUSED_OUT_H32").ok().as_deref())
 }
 
-/// `MTPLX_FUSED_GATE_UP`, read as Python's `_fused_gate_up_enabled` reads it
-/// (`qwen4_exp.py:4278`): stripped, lowercased, and one of `1`, `true`, `yes`,
-/// `on`, with `0` the default.
+/// `MTPLX_FUSED_GATE_UP`, read the way Python actually decides to fuse.
 ///
-/// Python does more than this: `_fuse_gate_up_sanitize` pairs any pack that
-/// carries `lut4_lm` keys unless the variable explicitly says off, so production's
-/// default arm is paired. The port's default stays the stock arm until the paired
-/// arm's token gate is recorded against Python's fused arm
-/// (`rust/tools/parity/README.md`), because the fused kernel takes the product in
-/// its epilogue and that numerics claim is what the gate exists to settle. Flip the
-/// default here once it passes.
+/// Python's `_fused_gate_up_enabled` (`qwen4_exp.py:4278`) defaults to off, but
+/// that is only half of what Python consults: `_fuse_gate_up_sanitize`
+/// (`qwen4_exp.py:5494-5501`) proceeds when that returns true **or** when the pack
+/// carries `lut4_lm` keys and the variable does not explicitly say off. Every
+/// `lut4_lm` pack is therefore paired by default, and the Optimized-Speed pack's own
+/// startup line says so: `sanitize fused gate+up: 80 modules`.
+///
+/// The port now matches that reading: paired unless explicitly falsy. It is safe
+/// rather than merely consistent, because pairing here is bit-inert --
+/// `lut4_tiles.metal:361-363` rounds each accumulator to the activation dtype
+/// before the product, and `a_paired_module_writes_and_shapes_the_product` asserts
+/// the fused arm equals the two-projection arm -- so this cannot move the port off
+/// whatever it currently matches. `ExpertSwitch::pair` still declines for an affine
+/// pack, exactly as Python's affine branch is a separate path.
+///
+/// What it buys, measured on served greedy AR over the Speed pack: 18.67/19.48/20.76
+/// to 16.66/17.50/17.83 ms a token at 61/2,105/8,249 prompt tokens, and the same
+/// sign in sampled mode.
+///
+/// This is *not* the gate the README describes as pending. That gate asks whether
+/// the port's pairing reproduces **Python's fused tokens**, and the digests in
+/// `results/lane-speed-*` say Python's single switch moves bits at the short prompt
+/// even with the grouped lane off. If matching Python's fused arm bit for bit is a
+/// requirement, the correct response is to set `MTPLX_FUSED_GATE_UP=0`, not to leave
+/// the default stock -- but note that the port then matches Python's *stock* arm,
+/// which is what the port's whole parity record is written against.
 fn fused_gate_up_enabled() -> bool {
-    gate_up_switch(std::env::var("MTPLX_FUSED_GATE_UP").ok().as_deref())
+    pairs_unless_explicitly_off(std::env::var("MTPLX_FUSED_GATE_UP").ok().as_deref())
+}
+
+/// Python's `lut4_lm` reading of one value: on unless the string is explicitly
+/// falsy. Unset, empty and unrecognised values all select pairing, because
+/// `_fuse_gate_up_sanitize` only stops for `0`, `false`, `no` or `off`.
+fn pairs_unless_explicitly_off(raw: Option<&str>) -> bool {
+    !matches!(
+        raw.map(str::trim).map(str::to_lowercase).as_deref(),
+        Some("0") | Some("false") | Some("no") | Some("off")
+    )
 }
 
 /// The switch's reading of one value, split out so the spellings are testable
@@ -658,6 +688,46 @@ mod tests {
             Some(""),
         ] {
             assert!(!super::gate_up_switch(off), "{off:?} must not pair");
+        }
+    }
+
+    /// The `lut4_lm` reading pairs on everything except the four explicit off
+    /// spellings, and the place it differs from [`super::gate_up_switch`] is
+    /// exactly where Python's two clauses differ: an unset or empty variable, and
+    /// anything that is not a recognised spelling at all.
+    #[test]
+    fn a_lut4_pack_pairs_unless_the_value_says_off() {
+        for on in [None, Some(""), Some("1"), Some("TRUE"), Some(" on ")] {
+            assert!(super::pairs_unless_explicitly_off(on), "{on:?} must pair");
+        }
+        for off in [Some("0"), Some("FALSE"), Some(" no "), Some("Off")] {
+            assert!(
+                !super::pairs_unless_explicitly_off(off),
+                "{off:?} must not pair"
+            );
+        }
+        // An unrecognised value is not a refusal, so it pairs -- and that is the
+        // only case where a typo in the environment silently keeps the fast lane.
+        assert!(
+            super::pairs_unless_explicitly_off(Some("maybe")),
+            "an unread value must not read as an explicit off"
+        );
+        // The two readings must disagree on exactly the values Python's second
+        // clause rescues, and agree everywhere else.
+        let differs = [None, Some(""), Some("maybe")]
+            .into_iter()
+            .filter(|&v| super::pairs_unless_explicitly_off(v) != super::gate_up_switch(v))
+            .count();
+        assert_eq!(
+            differs, 3,
+            "the readings differ only where lut4 pairs by default"
+        );
+        for same in [Some("1"), Some("true"), Some("0"), Some("off"), Some("no")] {
+            assert_eq!(
+                super::pairs_unless_explicitly_off(same),
+                super::gate_up_switch(same),
+                "{same:?} must read the same either way"
+            );
         }
     }
 }
