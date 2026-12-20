@@ -7068,3 +7068,50 @@ which is this machine's normal ambient and the reason the ceiling is the gate th
 explicit `--block-width 0` arm instead of refusing `generation_mode: 'ar'`, and it only reports
 `ar/0` because the width is now cross-checked against the request. Both were the label bugs that made
 `ar_only` read as a one-token decode.
+
+### The proposal phase is confirmed flat in width: real waste, but only ~2% at the best width (MP-M5, 2026-12-20)
+
+`proposal_rows_probe.sh` on the 36-layer slice, four widths x {greedy, sampled}, four requests each,
+beside production -- no window, no eviction. The quiet gate held it off until load fell from 17.98 to
+under 8.0, and every arm was then measured while load fell from 6.2 to 3.5.
+
+| width | draft ms/round (sampled) | draft ms/round (greedy) | chain ms/round | accepted/drafted |
+|---|---|---|---|---|
+| 2 | **3.640** | 3.637 | 0.435 | 0.364 |
+| 4 | **3.645** | 3.665 | 0.524 | 0.120 |
+| 6 | **3.639** | 3.663 | 0.669 | 0.202 |
+| 8 | 4.040 | 3.699 | 0.901 | 0.097 |
+
+**Flat, as the code predicted: slope +0.067 ms per unit width, 10.7% spread** -- and that spread is one
+outlier (w8 sampled at 4.040 against greedy's 3.699), not a trend. `block_score` scores
+`drafter.spec.block_size - 1` = 7 rows whatever the served width, so a width-2 server pays the full
+proposal and keeps one draft, and only at width 8 is the work all used. The chain column rises with
+rows exactly as it should (0.435 -> 0.901), which is the control that the flatness of the draft column
+is a real property and not a timer that failed to notice anything.
+
+**What the fix is worth, computed rather than hoped.** Scoring `k + 1` rows instead of 7:
+
+| width | saved ms/round | round cost | saving |
+|---|---|---|---|
+| 2 | ~3.1 | ~21.5 | ~15% |
+| 4 | ~1.6 | ~24.2 | ~6% |
+| **6 (optimum)** | **~0.52** | ~26.8 | **~2%** |
+| 8 | 0 | ~32.3 | 0% |
+
+At the width anyone would actually serve, this is **~2%** -- real, and cheap, but it does not close a
+1.5x trunk gap. The dominant term remains per-forward trunk cost, now measured three independent ways
+at 22 ms against Python's 13.5-15.8 ms.
+
+**Why the fix should be bit-identical, not merely close.** `Drafter::context`
+(`mtplx-qwen4/src/block.rs:680-707`) builds the intra-block mask as `sees_block = le(block_i, block_j)`
+-- row *r* attends only to rows at or before it -- and `rows()` takes its row count from the array it is
+given (`h.shape()[1]`), not from the spec. So dropping the trailing rows cannot change any surviving
+row's output. That makes it a class-A change verifiable by digest equality on the existing parity
+harness, not a class-C rounding trade.
+
+**Two parser bugs in my own tooling, both caught by reading the output rather than the exit code.** The
+verdict block ran `probe.read_text().rsplit("\n", 2)` and then parsed the last part -- which is the empty
+string after the trailing newline -- so it printed `no JSON tail` for all four arms and an empty table on
+a run whose data was complete and good. Fixed to take the last non-empty line; the table above was
+recomputed from the artifacts already on disk, no re-measurement. Separately, the probe had no quiet
+gate at all when first written; it now waits per arm with a ceiling and logs what made it wait.
