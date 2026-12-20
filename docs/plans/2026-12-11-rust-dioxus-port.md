@@ -7365,23 +7365,71 @@ errors:
 | port AR | 18.18 | 20.77 | 19.36 | +2.92 / +6.19 / +4.82 |
 
 **Read the first and last rows together: turning Python's fused gate/up off moves Python onto the port's
-numbers at all three lengths.** The same is nearly true of the coalesced lane, and the two deltas are
-almost the same size, which is what you expect if they disable overlapping work rather than two separate
-gains. The fold (`OUT_H32`) is inside run-to-run noise. n = 1 per cell here: round 1 was lost when I
-killed my own monitoring shell with a pattern that matched the driver's arguments as well, so treat these
-as a screen that ranked the field, not as publishable decimals. A re-run over just these four arms at
-n >= 3 is the next timing job.
+numbers at all three lengths.** The coalesced arm is close behind it. The reason they are close is not
+overlap, and the server's own startup log settles it: in `r0-pair-off.log` there is no
+`sanitize fused gate+up: 80 modules` line and `moe_grouped_verify installed: bound=0/40` with
+`WARNING: ... declined binding on 40/40 Qwen4 MoE layer(s)`, while `r0-coalesced-off.log` keeps
+`sanitize fused gate+up: 80 modules` and simply prints no grouped line. So the two levers are one
+dependency chain, confirmed in both passes of the window:
+
+```
+MTPLX_FUSED_GATE_UP=1  ->  gu_lut4_weight exists  ->  moe_grouped_verify binds 40/40
+MTPLX_FUSED_GATE_UP=0  ->  no fused buffer        ->  moe_grouped_verify declines 40/40
+```
+
+`moe_grouped_verify.py:595-597` raises `lut4_lm switch_mlp lacks fused 3D gu_lut4_weight`, and
+`_fuse_gate_up_sanitize` is what creates that tensor. That reorders what is worth building: the ~2.5–4.5 ms
+is the **grouped 3-launch block**, and the fused gate/up launch on its own is the residual
++0.65/+0.44/+0.74 ms. Pairing in the port is therefore a prerequisite and a minority of the win, not the
+win — which corrects what this section said when it was first written, an hour before these two log lines
+were read. n = 1 per cell here: round 1 was lost when I killed my own monitoring shell with a pattern that
+matched the driver's arguments as well, so treat these as a screen that ranked the field, not as
+publishable decimals. A re-run over just these four arms at n >= 3 is the next timing job, and it is
+running as this is committed.
+
+**The arm that separates them already ran, and it says both things move bits.** The driver records each
+arm's output digest, so `pair-off` (fused gate/up off, and the grouped lane therefore declined) against
+`coalesced-off` (fused gate/up on, grouped lane off) isolates **pairing alone, with the grouped lane off in
+both arms**:
+
+| prompt tokens | `pair-off` vs `coalesced-off` | both vs `default` |
+|---|---|---|
+| 61 | **different digests** (in both passes) | both different from `default` |
+| 2,105 | same digest | both different from `default` |
+| 8,249 | same digest | both different from `default` |
+
+So `MTPLX_FUSED_GATE_UP` moves Python's tokens by itself at the short prompt, and does not at 2K or 8K, and
+the grouped lane moves them at all three. **This corrects the paragraph above it, which I wrote minutes
+earlier and which claimed the 2026-12-19 gate "was measuring the grouped lane and calling it pairing" -- the
+digest comparison says that was too strong.** What survives is the dependency itself (`FUSED_GATE_UP=0`
+makes the grouped lane decline, so the two arms are not independent knobs) and the observation that the
+2026-12-19 verdict conflated two lanes rather than isolating one.
+
+Also from the same digests: `all-off` equals `pair-off` at every length, so of the eight additional levers
+in `all-off` none changes the output beyond what removing pairing already does; and `stock` differs from
+both `default` and `all-off` at every length, which is the served-arm attribution still not closing, seen
+from the other side.
+
+The mechanism of the short-prompt pairing-only change is still open. `mx.quantized_matmul` is excluded
+(bit-identical halves at rows 1, 2 and 8), so the remaining candidates are the path `_FusedGateUpMLP`
+actually dispatches for the shared expert -- which may be the row-stable `qproduct`/`qmv` lane rather than
+plain `quantized_matmul`, and so is not the call I tested -- and the paired `ND`/`UOFF` addressing in the
+tile kernel.
+
+`n = 1 per cell` still applies to the millisecond column: round 1 of the first pass was lost when I killed
+my own monitoring shell with a pattern that matched the driver's arguments as well. The digest column does
+not depend on repetition, which is why the two runs agreeing on it is what I lean on.
 
 **One negative result worth keeping.** `MTPLX_QWEN4_QPRODUCT=0` made Python *faster*, by 2.41 ms at the
-short prompt and 0.4-0.7 ms at 2K/8K. A lane that production stamps on is costing it time. That is a
-Python finding, not the port's, and it is one arm at n = 1 -- but it is the kind of number the same
-harness will settle.
+short prompt and 0.4-0.7 ms at 2K/8K, while moving no output digest. A lane production stamps on is costing
+it time for nothing at these shapes. That is a Python finding, not the port's, and it is one arm at n = 1,
+but the second pass can settle it.
 
-**Why the port cannot simply switch pairing on, and a candidate cause I tested and rejected.** The
-fused-arm verdict in `rust/tools/parity/README.md` records `MTPLX_FUSED_GATE_UP=1` as 0 of 3 identical
+**Why the port cannot simply switch pairing on, what I tested and rejected, and the arm that settles it.**
+The fused-arm verdict in `rust/tools/parity/README.md` records `MTPLX_FUSED_GATE_UP=1` as 0 of 3 identical
 against Python's stock arm, with the mechanism unidentified, and says the switch must stay off until a run
-reproduces Python's *fused* bits. Reading the epilogue explains part of it: `lut4_tiles.metal:361-363`
-rounds each accumulator to the activation dtype before the product --
+reproduces Python's *fused* bits. Reading the epilogue explains why the *port* moves no numbers:
+`lut4_tiles.metal:361-363` rounds each accumulator to the activation dtype before the product --
 
 ```metal
 const T gate = static_cast<T>(acc.frag_at(i, 0)[e]);
@@ -7389,23 +7437,38 @@ const T up = static_cast<T>(acc.frag_at(i, 1)[e]);
 ov[c] = Multiply()(Multiply()(gate, Sigmoid()(gate)), up);
 ```
 
-so pairing changes dispatches and not arithmetic, in both engines, since they share that text. That is
-why the port's paired arm equals its unpaired one. The only *other* thing Python's single switch changes
-is that `_fuse_gate_up_sanitize` also concatenates the **shared expert's** gate and up -- production's "80
-modules" is 40 routed blocks plus 40 shared ones, and the shared expert is 8-bit affine. So I tested
-whether widening that panel flips MLX's kernel choice, which is the mechanism my own notes record for the
-affine panel: `mx.quantized_matmul` at 8-bit, group 64, `H=2048`, `I=512`, rows 1, 2 and 8, comparing each
-half of one N=1024 call against the two N=512 calls. **Every half came back bit-identical at all three
-row counts.** The affine-widening explanation is dead at decode shapes, and the divergence's cause is
-still unidentified.
+so pairing changes dispatches and not arithmetic, in both engines, since they share that text.
 
-**The two things this section establishes and the one it does not.** Established: the trunk term is a
-fused-launch gap worth ~3-5 ms a token, and the port is currently at Python's *unfused* speed, so the
-gap is closable without touching the tile kernel. Not established: what makes Python's fused arm change
-bits, which is the gate that keeps the port's pairing off. The cheapest probe that would settle it is
-Python's own traced reference on one short case at `stock` against `MTPLX_FUSED_GATE_UP=1`, diffed at the
-first divergent token (52 / 8 / 39) to see whether the divergence originates in the routed block or the
-shared one -- which the code reading above says is the only remaining difference between the two arms.
+I then tested two explanations for Python moving numbers, and the first is dead. (a) Widening the shared
+expert's affine panel -- `_fuse_gate_up_sanitize` also concatenates `shared_expert` gate/up, and production's
+"80 modules" is 40 routed plus 40 shared -- because my own notes record `select_split_k` moving on output
+width in the affine panel. Measured directly: `mx.quantized_matmul` at 8-bit, group 64, `H=2048`, `I=512`,
+rows 1, 2 and 8, each half of one N=1024 call against the two N=512 calls, **bit-identical at every row
+count**. Dead at decode shapes.
+
+(b) Is now the leading account and it falls straight out of the dependency chain above:
+`MTPLX_FUSED_GATE_UP=1` does not merely pair two launches, it is what lets `moe_grouped_verify` bind at all,
+so the arm that "turned on pairing" in the 2026-12-19 gate also swapped the entire MoE block onto
+`folded_route_glu_shared` / `fused_routed_down_shared` -- an inline softmax+top-k+renorm, a fused shared
+expert, and a stride-8 combine. Those are different kernels, so different bits are expected from that lane
+regardless of what pairing does to the routed product. `MTPLX_FUSED_GATE_UP` is one switch over two
+changes, and the 2026-12-19 gate could not separate them.
+
+**The arm that separates them, and it is cheap:** Python with `MTPLX_FUSED_GATE_UP=1` **and**
+`MTPLX_QWEN4_MOE_COALESCED=0` -- the fused buffer exists, `moe_grouped_verify` declines. If that arm equals
+stock, Python's pairing alone moves no bits either, the port's PAIR is equivalent to Python's as built, and
+the remaining divergence is entirely the grouped lane. That turns "PAIR must reproduce Python's fused bits"
+from a blocker into a question about a lane the port has not attempted yet.
+
+**What this section establishes and what it does not.** Established, from the servers' own logs: the trunk
+term is a launch-count gap in the MoE block worth ~3-5 ms a token; it is carried mostly by
+`moe_grouped_verify` (the 3-launch block) rather than by the fused gate/up launch; and
+`MTPLX_FUSED_GATE_UP` is the prerequisite that lets that lane bind at all. The port sits at Python's
+*fused-off* speed, so the gap is closable without touching the tile kernel, which both engines already share
+byte for byte. Not established: the milliseconds at n >= 3, and which change carries Python's short-prompt
+bit movement. The digests say pairing alone moves the 61-token output and not the 2K or 8K ones, so **both**
+lanes can move bits and neither explanation is finished; the port's PAIR therefore cannot be defaulted on as
+a pure speed change until that is settled.
 
 **A separate, unmeasured bug found while reading.** `Lut4Switch::project` asks for its tiling with
 `kernels::plan(rows, experts, false, 4, None)` (`lut4.rs:501`) -- `paired` hardcoded false -- while Python
