@@ -146,13 +146,20 @@ grep -E "^[0-9]+ rows at|row-stable:" "$OUT_DIR/class-timing.log" | head -20
 
 # ---------------------------------------------------------------- 3. the sweep, quiet
 say "--- 3/3 width sweep, 8 rounds ---"
+# Release the model-load lock FIRST. sampled_spec_arm.py takes it itself, and holding it here
+# made the child wait on its own parent: "another holder kept the lock past the ceiling", an
+# hour wasted. Steps 1-2 needed the lock; step 3 must own its own.
+if [[ -d "$LOCK" ]] && grep -q "pid $$" "$LOCK/owner" 2>/dev/null; then
+    rm -f "$LOCK/owner"; rmdir "$LOCK" 2>/dev/null
+    say "lock released for the sweep (re-taken by the driver itself)"
+fi
 OUT_DIR="$OUT_DIR/sweep" ROUNDS=8 bash "$WORKTREE/rust/tools/parity/width_sweep_window.sh"
 sw=$?
 say "width sweep rc=$sw -> $OUT_DIR/sweep"
 
 # ---------------------------------------------------------------- the ledger
 say "--- ledger ---"
-python3 - "$OUT_DIR" "$BASE" <<'EOF'
+"$PY" - "$OUT_DIR" "$BASE" <<'EOF'
 import json, re, sys
 from pathlib import Path
 out = Path(sys.argv[1])
@@ -170,7 +177,7 @@ print(f"{'parity arm':14s} {'mode':8s} {'ms/token':>9s}  acceptance")
 for label in ("ar", "w4", "w6", "w8"):
     got = served(label)
     if got:
-        print(f"{label:14s} {"greedy":8s} {got['ms_per_token']:9.3f}  {got['acceptance']}")
+        print(f"{label:14s} {'greedy':8s} {got['ms_per_token']:9.3f}  {got['acceptance']}")
 ct = out / "class-timing.json"
 if ct.exists():
     d = json.load(open(ct))

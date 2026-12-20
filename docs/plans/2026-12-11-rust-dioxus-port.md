@@ -6838,3 +6838,105 @@ parity, and width tuning is already shown to be worth ~5-11%.
 Production serves 116,508-122,895-token prompts, where the measured `attention` slope is 1.224 ms a row
 at only 2,048 -- 4.6x its short-context slope. The decomposition above may not hold at the served shape,
 and the port has no width policy for it.
+
+### The chain's own cost is measured: under 1 ms of the ~3 ms a round, and the counter now says so (MP-M5, 2026-12-20)
+
+`rust/crates/mtplx-engine/tests/chain_cost.rs` times `Sampler::row_distributions` at the served
+shape -- a `[1, rows, 248,320]` float32 logits tensor, the same op graph the round runs
+(`divide` → `logsumexp` → `argpartition` → `take_along_axis` → three `contiguous` → one `eval`) --
+with no model loaded, so it needs no window and no eviction:
+
+| rows | min ms | mean ms | meaning |
+|---|---|---|---|
+| 1 | 0.311 | 0.861 | an MTP-style round |
+| 4 | 0.455 | 0.517 | `--block-width 3` |
+| 7 | **0.674** | 0.792 | `--block-width 6`, the port's best |
+| 9 | **0.839** | 0.919 | `--block-width 8`, what production serves |
+
+`Sampler::distribution_of_row` -- the whole-row host read -- costs **0.953 ms for a single row**, so
+the device-side form PR #19 chose is already ~3x cheaper at three rows and the design keeps its
+justification in a measurement rather than a comment. The 1-row mean (0.861) sits far above its min
+(0.311); the small-row end is where this harness is least repeatable, and the served rows are the ones
+that matter.
+
+**So the chain's target read is under 1 ms of the ~3 ms a round implied by 1.079 ms/token at
+2.9 tokens a round.** Most of the chain overhead is *not* the vocabulary read, which is what the
+"trim the `row_distributions` host reads" plan assumed. To stop guessing at the remainder,
+`SpecStats` gained **`chain_seconds`**, timed in `lane.rs` across `p_rows` + `accept_chain` and
+deliberately excluding `block_commit` (the greedy arm pays that too, so folding it in would blame the
+chain for shared work). It reaches the wire unchanged, because `mtplx_stats` already nests the whole
+`SpecStats` under `speculation` -- verified by finding `chain_seconds` in the built binary the same
+two times its siblings appear, and by `cargo test -p mtplx-engine` at 81 passed, clippy clean.
+
+**Two things the live probe settled about the comparison itself.** Production's own draft phase is
+**2.23-2.29 ms a round** (`mtplx_stats.draft_time_s` / `drafted_by_depth[0]`), and its
+`accept_time_s` is **0.0** -- Python does not time its verify at all. So no served cross-runtime
+phase comparison is possible on that side; the port's `chain_seconds` is a port-only instrument and
+must not be read as Python's. The probe now normalizes both layouts, since Python reports flat
+`draft_time_s` while the port nests `speculation.draft_seconds`, and reading one shape alone is what
+made the port's counters first look unavailable.
+
+**And a bench defect, now fixed.** `sampled_spec_arm.py`'s `arm_health` checked `generation_mode` and
+`sampled_speculation` but never compared the served `block_width` to the arm's request, so an arm
+named `ar_only` was recorded as `block-drafter, block_width 4` and its drafted rate was read as a
+one-token decode -- the error that produced last night's wrong conclusion that the port's trunk was
+already faster. `arm_health` now takes the requested width and refuses a mismatch, and accepts an
+explicit `--block-width 0` arm as the undrafted baseline it previously rejected as "not a drafting
+mode". The width sweep gains an `ar0` arm for that reason.
+
+### The chain is not the cost: 0.67 ms a round of compute, and the sampled penalty is yield (MP-M5, 2026-12-20)
+
+`chain_seconds` was wrong when it first ran, and being wrong is what made the finding.
+
+**First served reading, 36-layer slice on port 8096:** `chain=21.188 ms/round` on sampled traffic,
+`0.000` on greedy. The isolated benchmark says the same operations cost **0.674 ms**. A 25x
+disagreement between two instruments I wrote within an hour of each other meant one of them was not
+measuring its name.
+
+**Cause:** `block_forward` (`block.rs:141-159`) returns `forward_tapped`'s logits **unevaluated**, so
+the first sync after it waits for the whole trunk -- and that sync was inside the chain span. Forcing
+`logits.eval()` before the timer moves the trunk wait back into `verify_seconds`, where it belongs.
+
+**Second reading, same harness, rebuilt binary:** `chain=0.666` and `0.676` ms/round across three
+requests, greedy `0.000` in every one. That agrees with the isolated `row_distributions` measurement
+(0.674 ms at 7 rows) to within **0.4 %**, from a completely different path -- an offline synthetic
+tensor versus a live served round. Two independent confirmations, so the number is real.
+
+**So the item I ranked third is nearly finished and is not where the money is.** At ~2.7 tokens a
+round, 0.67 ms is ~0.25 ms a token -- about **2 %**, not the ~9 % I credited it with yesterday. The
+chain's arithmetic should not be optimized further; `row_distributions` already beat the whole-row
+host read by ~3x, and `accept_chain` is a handful of small host walks.
+
+**Where the sampled penalty actually is.** Same two arms, same server, same moment:
+
+| arm | draft ms/round | verify ms/round | chain ms/round | accepted/drafted |
+|---|---|---|---|---|
+| greedy | 3.72 | 26.64 | 0.000 | **0.262** |
+| sampled | 3.66 | 28.04 | 0.67 | **0.086** |
+
+The compute differs by 1.4 ms a round. The **acceptance differs by 3x**, and acceptance is what
+divides the round cost: 1 + 0.262·6 ≈ 2.6 tokens a round against 1 + 0.086·6 ≈ 1.5. So the sampled arm
+pays for itself by drafting less successfully, not by thinking harder.
+
+**A lead I chased and dropped, recorded because it was wrong.** Yesterday's live probe showed
+`sampled_draft_chain_status = "off"`, and I raised the possibility that production was not
+chain-rejecting sampled drafts at all. Reading the source kills it: that lane is an **on-device
+prediction accelerator** whose contract is to reproduce the serial reader exactly -- "the host
+re-derives every distribution and pick with the serial reader's own arithmetic"
+(`generation.py:22812-22819`), and its blockers are described as routing answers where "the stock
+serial reader runs". The real chain lives in `block_draft/serve_loop.py:7376, 8825`, which calls
+`chain.py::accept_chain` -- the same `min(1, p/q)` plus residual rule the port implements, down to the
+identical `len(p_rows) != len(tokens) + 1` error. **Both runtimes chain-reject**, so the acceptance
+gap is not a difference of laws and needs a different explanation: candidates are the drafter's own
+distribution (`q` rows get draft temperature but no nucleus, since `proposal.nucleus` is false for a
+PAIRWISE head) and the shortlist width. Unmeasured; the 36-layer slice beside production is the cheap
+way to pursue it, since it needs no window.
+
+**Two instrument bugs fixed on the way, both mine from yesterday.** `probe_served_width.py` merged
+only top-level stats, so the port's nested `speculation` counters read as absent -- the same failure
+as the 2026-12-19 "counters unavailable" scare -- and then a `block_draft_width -> depth` fallback
+printed depth 5 under a column headed "width" (width 6 verifies 7 rows; `SpecStats.depth` counts 6-1
+drafts). The fallback is gone and both are reported separately. `sampled_spec_arm.py`'s `arm_health`
+checked `generation_mode` but never compared the served `block_width` to the arm's request, which is
+how `ar_only` recorded a width-4 drafted rate as a one-token decode; it now refuses the mismatch and
+accepts an explicit `--block-width 0` arm, so the undrafted baseline is measurable at all.

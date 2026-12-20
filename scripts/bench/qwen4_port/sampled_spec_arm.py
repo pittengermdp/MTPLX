@@ -83,20 +83,58 @@ def release_lock() -> None:
         pass
 
 
-def arm_health(port: int, want_sampled: bool) -> dict:
-    """Read the arm back, and refuse to time one that is not on what it claims."""
+def requested_width(args: list[str]) -> int | None:
+    """The `--block-width` an arm asked to serve, or None when it set none.
+
+    Parsed rather than trusted from the arm's label: on 2026-12-19 an arm named `ar_only` was
+    recorded with `generation_mode: "block-drafter", block_width: 4`, because `sampled_speculation`
+    gates only sampled traffic and greedy drafts whenever a drafter is loaded. The label said
+    autoregressive and nothing checked, so a drafted rate was reported as a one-token decode.
+    """
+    for index, item in enumerate(args):
+        if item == "--block-width" and index + 1 < len(args):
+            try:
+                return int(args[index + 1])
+            except ValueError:
+                return None
+        if item.startswith("--block-width="):
+            try:
+                return int(item.split("=", 1)[1])
+            except ValueError:
+                return None
+    return None
+
+
+def arm_health(port: int, want_sampled: bool, want_width: int | None = None) -> dict:
+    """Read the arm back, and refuse to time one that is not on what it claims.
+
+    The width check is the point: an arm's name is not its configuration. A `want_width` of 0 asks
+    for the undrafted baseline, which the earlier version rejected outright as "not a drafting
+    mode" -- so a one-row reference could not be measured here at all, even though it is the
+    denominator of every per-row cost anyone reads out of this table.
+    """
     status = health(port)
     mode = status.get("generation_mode")
     sampled = bool(status.get("sampled_speculation"))
-    if mode not in ("block-drafter", "mtp"):
+    width = status.get("block_width")
+    if want_width == 0:
+        if mode in ("block-drafter", "mtp") and (width or 0) > 0:
+            raise RuntimeError(
+                f"arm asked for no drafting but reports {mode} at block_width {width}"
+            )
+    elif mode not in ("block-drafter", "mtp"):
         raise RuntimeError(f"arm reports generation_mode {mode!r}, not a drafting mode")
+    if want_width not in (None, 0) and width is not None and int(width) != int(want_width):
+        raise RuntimeError(
+            f"arm asked for --block-width {want_width} but /health reports {width}"
+        )
     if sampled != want_sampled:
         raise RuntimeError(
             f"arm reports sampled_speculation={sampled}, the measurement wanted {want_sampled}"
         )
     return {"generation_mode": mode, "sampled_speculation": sampled,
             "draft_temperature": status.get("draft_temperature"),
-            "block_width": status.get("block_width"), "depth": status.get("depth")}
+            "block_width": width, "depth": status.get("depth")}
 
 
 def run_arm(binary: str, extra: str, pack: Path, port: int, tokens: int,
@@ -127,7 +165,7 @@ def run_arm(binary: str, extra: str, pack: Path, port: int, tokens: int,
             time.sleep(0.5)
         loaded_s = round(time.time() - started, 1)
         want = "--sampled-speculation" in args
-        reported = arm_health(port, want)
+        reported = arm_health(port, want, requested_width(args))
         try:
             request(port, prompts[0]["messages"], 16, prompts[0]["sampling"])  # warm the helpers
         except (RuntimeError, TimeoutError, OSError) as error:
