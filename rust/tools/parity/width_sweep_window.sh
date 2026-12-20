@@ -74,8 +74,10 @@ done
 # Greedy at the widest width separates a trunk that is slow per row from a chain path
 # that is slow: same drafting, no rejection sampling.
 ARMS+=(--arm "w8-greedy=${RS}::--block-width 8 MTPLX_FUSED_GATE_UP=1")
-# And no drafting at all, the marginal-cost denominator.
-ARMS+=(--arm "ar-only=${RS}::MTPLX_FUSED_GATE_UP=1")
+# No undrafted arm: sampled_spec_arm.py rejects any arm whose /health reports
+# generation_mode 'ar' ("not a drafting mode"), so it cannot be scored here. It burned four
+# rounds before this was learned on 2026-12-19. The single-row baseline comes from
+# verify_class_timing instead, which times rows 2 and extrapolates.
 
 PYTHONPATH="$WORKTREE" "$PY" -u scripts/bench/qwen4_port/sampled_spec_arm.py \
     --pack "$PACK" --bin "$RS" --port "$PORT" --rounds "$ROUNDS" --tokens "$TOKENS" \

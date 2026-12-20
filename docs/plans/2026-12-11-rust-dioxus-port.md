@@ -6682,3 +6682,66 @@ short arm's largest single contributor at 5.655e-02 -- is inert. It is also the 
 the stock arm sit **1.709e-02** apart with identical greedy tokens. So the cutover risk concentrates on
 exactly the traffic shape production serves, and the short-prompt attribution that closed cleanly is not
 the arm that decides it.
+
+### Width 6 is the port's best drafting width, and the row cost is MoE at short context and attention at long (MP-M5, 2026-12-19)
+
+Two measurements, both on the full Optimized-Speed pack, production evicted once and restored.
+
+**`verify_class_timing`, rows 2/4/8/16, histories 128 and 2048, 25 rounds, `test result: ok`.**
+Row-stable engaged at full depth: `kernel_calls +14550, row_fallbacks +0, proofs_failed +0` in
+every block, with `RowStableKernels { quantized: Qproduct, dense: true, attention: true }`. Marginal
+milliseconds **per extra verify row**, taken from the per-class medians:
+
+| class | ms/row @ h=128 | ms/row @ h=2048 | share of a 16-row round @ h=128 |
+|---|---|---|---|
+| `moe` | **0.861** | 0.940 | 23.194 ms (`moe_routed` alone 18.448) |
+| `attention` | 0.265 | **1.224** | 5.020 ms |
+| `gdn` | 0.250 | 0.268 | 6.883 ms |
+| `ple_hyper` | 0.157 | 0.176 | 4.901 ms |
+| `head` | 0.106 | 0.111 | 2.622 ms |
+| **whole** | **1.748** | **2.536** | 45.719 ms |
+
+Two different bottlenecks, split by context length:
+
+- **Short context is MoE-bound.** `moe` is 11.139 ms of a 21.242 ms round at **two rows** — 52% of
+  the round before any drafting happens — and 8.579 of that is `moe_routed`. It scales with rows
+  because each extra row routes to experts the round has not already loaded. That is precisely what
+  `MTPLX_QWEN4_MOE_COALESCED` buys in Python ("reads each unique active expert weight ONCE across M
+  in [2,16] rows", 1.32-1.38x on the MoE), and it is the block-arm census's top mover.
+- **Long context is attention-bound, and steeply.** `attention` goes 1.598 → 18.736 ms from 2 to 16
+  rows at only 2,048 tokens of history: **1.224 ms per extra row, 4.6x its short-context slope.**
+  Every verify row re-reads the whole KV. Production's served requests in the log are 116,508-122,895
+  prompt tokens, so at that shape attention per row is orders above these numbers and wide drafting
+  is plausibly *negative*. The port has no width policy — `--block-width` is a constant — while
+  production probes [4, 8] per context bucket. **Matching production's served behaviour needs an
+  adaptive width, not a faster kernel.**
+
+**`width_sweep_window.sh`, seven arms x six rounds, sampled and greedy.** Medians, arm order rotated,
+each arm's width read back from `/health`:
+
+| width | greedy ms/token | sampled ms/token | acceptance |
+|---|---|---|---|
+| 2 | 14.451 | 14.621 | 0.783 |
+| 3 | 11.774 | 12.452 | 0.581 |
+| 4 | 10.992 | 13.095 | 0.423 |
+| **6** | **10.617** | **11.696** | 0.372 |
+| 8 | 12.625 | 13.396 | 0.235 |
+| 8, chain off | 11.252 | **18.396** | – |
+
+**My arm-mismatch hypothesis is refuted.** I argued the 1.79x might be port-at-4 against
+production-at-8. It isn't: the port's own best width is **6**, and that buys 12.287 → 11.696 ms/token,
+**4.8%**, leaving **1.70x** against Python's 6.863. The deficit is real and lives in the trunk.
+
+Two things the table does establish:
+
+- **Drafting sampled traffic works.** With the chain off, sampled traffic decodes at 18.396 ms/token;
+  at width 6 the chain path gives 11.696 — a **36% gain** on the served class. PR #19/#20's chain
+  speculation is carrying its cost.
+- **The chain itself costs ~1.08 ms/token** (10.617 greedy → 11.696 sampled at width 6, 10.2%), which
+  is a bounded and addressable item: the per-round `row_distributions` device-to-host reads.
+
+**Power of the sweep, stated.** 14 of 42 rounds were voided by the driver's own load gate and 4 arms
+failed (`ar-only` reports `generation_mode 'ar'`, which the driver rejects as "not a drafting mode" --
+an unusable arm, not a measured result), so each figure is a median of **n=4** taken right after the
+timing window and a production restart. Direction is trustworthy; the decimals are not. Re-run on a
+quiet machine before quoting it as a gate.

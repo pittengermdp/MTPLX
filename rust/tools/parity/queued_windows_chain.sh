@@ -52,20 +52,20 @@ sleep 45
 say "free now: $(vm_stat | awk '/Pages free/ {print $3}' | tr -d '.') pages"
 
 say "--- 1/2 class timing, full pack, rows 2,4,8,16 ---"
-OUT_DIR="$WORKTREE/rust/tools/parity/results/class-timing-rows24816" \
-    bash "$WORKTREE/rust/tools/parity/class_timing_window.sh" 2,4,8,16 128,2048 25
+CT_DIR="$WORKTREE/rust/tools/parity/results/class-timing-rows24816"
+OUT_DIR="$CT_DIR" bash "$WORKTREE/rust/tools/parity/class_timing_window.sh" 2,4,8,16 128,2048 25
 rc1=$?
-say "class timing rc=$rc1 -> $OUT_DIR"
+say "class timing rc=$rc1 -> $CT_DIR"
 if (( rc1 != 0 )); then
     say "noting: class timing failed; continuing to the width sweep because it answers a "
     say "        separate question and does not depend on the timing"
 fi
 
 say "--- 2/2 width sweep ---"
-OUT_DIR="$WORKTREE/rust/tools/parity/results/width-sweep" \
-    bash "$WORKTREE/rust/tools/parity/width_sweep_window.sh"
+SW_DIR="$WORKTREE/rust/tools/parity/results/width-sweep"
+OUT_DIR="$SW_DIR" bash "$WORKTREE/rust/tools/parity/width_sweep_window.sh"
 rc2=$?
-say "width sweep rc=$rc2 -> $OUT_DIR"
+say "width sweep rc=$rc2 -> $SW_DIR"
 
 say "=== chain done: class=$rc1 sweep=$rc2 ==="
 [[ $rc1 -eq 0 && $rc2 -eq 0 ]]
