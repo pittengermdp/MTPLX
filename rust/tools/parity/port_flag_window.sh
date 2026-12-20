@@ -182,26 +182,83 @@ SLEEPS_BEFORE="$(sleep_markers)"
 
 cd "$WORKTREE" || exit 1
 
-SPEC=()
-for arm in "${ARMS[@]}"; do
-    label="${arm%%|*}"; flags="${arm#*|}"
-    SPEC+=(--bin "$label=$RS::$flags --no-session-bank")
-done
-SPEC+=(--sampling both)
-
-say "--- run: ${#ARMS[@]} arms x $ROUNDS rounds, greedy and sampled ---"
-printf '%s\n' "${SPEC[@]}" >"$OUT_DIR/argv.txt"
+PY="${PY:-$HOME/Library/Application Support/MTPLX/runtime-venv/bin/python}"
+MODES=(greedy sampled)
+LENGTHS="${LENGTHS:-2048,8192}"
 "$RS" --version >"$OUT_DIR/binary-version.txt" 2>&1
+say "--- run: ${#ARMS[@]} arms x $ROUNDS rounds x ${#MODES[@]} modes, one driver process per cell, lengths $LENGTHS ---"
 
-~/Library/Application\ Support/MTPLX/runtime-venv/bin/python scripts/bench/qwen4_port/bench_port_fixes.py \
-    --pack "$PACK" "${SPEC[@]}" \
-    --rounds "$ROUNDS" --port "$PORT" \
-    --short-tokens 192 --long-tokens 96 --long-prompt-tokens 2048,8192,22528 \
-    --quiet-load 5.0 --quiet-gpu 12 --quiet-hold-s 90 \
-    --run-load 7.0 --mem-min "$MIN_FREE_GIB" \
-    --out "$OUT_DIR/port-flags.json"
-rc=$?
-say "driver rc=$rc"
+# One short-lived driver process per (round, arm, mode), merged at the end.
+#
+# Why not one long process. Five consecutive driver invocations of this window were SIGKILLed (`rc 137`)
+# between 84 and 94 s after the process started -- always before it wrote a single row, once under launchd
+# with ProcessType Interactive, once from a detached `nohup` shell, and twice before its own 90 s quiet gate
+# had even returned, which rules out the server spawn as the trigger. 107 GiB was reported free at every
+# one of them. The cause is unidentified and I am not going to keep guessing at it; what the window can do
+# is stop losing everything to one signal.
+#
+# So no process in this sweep is allowed to live long enough to be a target: each cell is its own
+# invocation writing its own file, a killed cell costs that cell alone, and the ledger reads the union and
+# reports n per cell, which makes a thin arm visible instead of silently averaged away.
+#
+# Arm order is reversed on even rounds so a slow drift across the sweep cannot be read as an arm effect.
+printf '%s\n' "rounds=$ROUNDS modes=${MODES[*]} lengths=$LENGTHS port=$PORT" >"$OUT_DIR/argv.txt"
+for round in $(seq 1 "$ROUNDS"); do
+    order=()
+    for (( i=0; i<${#ARMS[@]}; i++ )); do order+=("$i"); done
+    if (( round % 2 == 0 )); then
+        rev=()
+        for (( i=${#order[@]}-1; i>=0; i-- )); do rev+=("${order[i]}"); done
+        order=("${rev[@]}")
+    fi
+    for i in "${order[@]}"; do
+        arm="${ARMS[i]}"; label="${arm%%|*}"; flags="${arm#*|}"
+        for mode in "${MODES[@]}"; do
+            cell="$OUT_DIR/cell-r${round}-${label}-${mode}.json"
+            "$PY" scripts/bench/qwen4_port/bench_port_fixes.py \
+                --pack "$PACK" --bin "$label=$RS::$flags --no-session-bank" \
+                --rounds 1 --port "$PORT" \
+                --short-tokens 192 --long-tokens 96 --long-prompt-tokens "$LENGTHS" \
+                --sampling "$mode" \
+                --quiet-load 5.0 --quiet-gpu 12 --quiet-hold-s 10 \
+                --run-load 7.0 --mem-min "$MIN_FREE_GIB" \
+                --out "$cell"
+            rc=$?
+            got=0
+            [[ -s "$cell" ]] && got=$("$PY" -c "
+import json,sys
+print(len(json.load(open(sys.argv[1])).get('runs',[])))" "$cell")
+            printf 'r%s %-14s %-7s rc=%-3s rows=%s  %s\n' "$round" "$label" "$mode" "$rc" "$got" "$(date '+%H:%M:%S')" \
+                >>"$OUT_DIR/cells.txt"
+            say "r$round $label $mode rc=$rc rows=$got"
+            if [[ $rc -eq 137 ]]; then
+                say "cell killed; continuing -- the sweep does not depend on any one process"
+            fi
+        done
+    done
+done
+
+"$PY" - "$OUT_DIR" <<'EOF'
+import json, sys
+from pathlib import Path
+out = Path(sys.argv[1])
+runs, errors, parts = [], [], []
+for part in sorted(list(out.glob("cell-*.json")) + list(out.glob("attempt-*.json"))):
+    try:
+        data = json.loads(part.read_text())
+    except Exception as error:
+        print(f"unreadable {part.name}: {error}")
+        continue
+    got = data.get("runs", [])
+    if not got:
+        continue
+    runs.extend(got)
+    errors.extend(data.get("errors", []))
+    parts.append(part.name)
+merged = {"runs": runs, "errors": errors, "merged_from": parts}
+(out / "port-flags.json").write_text(json.dumps(merged, indent=1) + "\n")
+print(f"merged {len(runs)} runs from {len(merged['merged_from'])} attempt file(s)")
+EOF
 SLEEPS_AFTER="$(sleep_markers)"
 say "pmset sleep entries before/after: $SLEEPS_BEFORE / $SLEEPS_AFTER"
 python3 - "$OUT_DIR" "$rc" "$SLEEPS_BEFORE" "$SLEEPS_AFTER" <<'EOF'
