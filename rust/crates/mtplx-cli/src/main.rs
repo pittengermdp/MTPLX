@@ -94,10 +94,19 @@ enum Command {
         #[arg(long, default_value_t = 0)]
         mtp_depth: usize,
         /// Load the pack's block drafter and verify this many rows a round
-        /// (the last token and `N - 1` drafts) for greedy requests: 8 is the
-        /// Python server's width on M5-class Macs, 4 on others; 0 leaves it off.
+        /// (the last token and `N - 1` drafts) for greedy requests; 0 leaves it off.
+        ///
+        /// Measured on the Optimized-Speed pack, greedy ms/token: on a ~40-token prompt width 6
+        /// (12.445) and width 4 (12.457) tie, but at ~10K tokens width 4 gives 12.686 against
+        /// width 6's 15.224 -- so 4 is the better single constant, and 20% better than 6 where
+        /// production actually serves. Python's own width is 8, reached adaptively, and it can
+        /// afford it because its per-row verify is cheaper than this port's.
         #[arg(long, default_value_t = 0, conflicts_with = "mtp_depth")]
         block_width: usize,
+        /// Narrow the drafted width to 4 rows once a prompt reaches 2,048 tokens, instead of
+        /// serving one width at every context length. Off by default.
+        #[arg(long, requires = "block_width")]
+        adaptive_block_width: bool,
         /// Also draft for sampled requests instead of decoding them one token
         /// at a time, chain-rejecting each draft against the target's processed
         /// row. The output is then the target's distribution rather than the
@@ -301,6 +310,7 @@ fn main() -> Result<ExitCode> {
             model_id,
             mtp_depth,
             block_width,
+            adaptive_block_width,
             sampled_speculation,
             draft_temperature,
             warmup_tokens,
@@ -333,6 +343,7 @@ fn main() -> Result<ExitCode> {
             config: mtplx_engine::EngineConfig {
                 mtp_depth,
                 block_width,
+                adaptive_block_width,
                 sampled_speculation,
                 draft_temperature,
                 warmup_tokens,

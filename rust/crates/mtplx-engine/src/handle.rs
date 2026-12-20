@@ -178,6 +178,10 @@ pub struct EngineStatus {
     /// is loaded.
     #[serde(default)]
     pub block_width: Option<usize>,
+    /// Whether the drafted width is capped by context length. Reported so an arm's configuration can
+    /// be read back from the served response rather than trusted from its command line.
+    #[serde(default)]
+    pub adaptive_block_width: bool,
     /// Whether sampled requests draft too, by chain rejection, rather than
     /// decoding one token at a time. A gate reads this to prove the arm it
     /// meant to measure is the arm the server is on.
@@ -303,9 +307,48 @@ pub struct EngineConfig {
     /// The draft sampler's temperature, which is all a pairwise drafter's `q`
     /// rows see. Python reads `--draft-temperature`; production runs 1.0.
     pub draft_temperature: f64,
+    /// Cap the drafted width once the prompt is long. Off by default.
+    ///
+    /// Measured on the Optimized-Speed pack (`proposal_rows_probe.sh`): greedy ms/token is 12.445 at
+    /// width 6 and 12.457 at width 4 on a ~40-token prompt -- a tie -- but at ~10K tokens width 4
+    /// gives 12.686 against width 6's 15.224, so the wide setting is 20% worse where production
+    /// actually serves (its own log shows 116,508-122,895-token prompts). The added verify cost
+    /// tracks rows-per-round (+1.66 ms at width 2, +3.17 at 4, +6.70 at 6), which is what per-row
+    /// key-value re-reads predict. No single constant is right at both ends, so the width follows
+    /// the context instead.
+    ///
+    /// Only narrows, never widens: a request already at or below
+    /// [`LONG_CONTEXT_ROWS`] keeps it.
+    pub adaptive_block_width: bool,
     /// The scheduling policy's numbers.
     pub scheduler: SchedulerConfig,
 }
+
+/// Prompt length at or above which a drafted round is capped to [`LONG_CONTEXT_ROWS`]. Measured
+/// between the ~40-token arm, where wide and narrow tie, and the ~10K-token arm, where narrow wins
+/// by 20%; the verify cost grows smoothly with context per row, so the switch is placed well below
+/// the length where it pays.
+pub const LONG_CONTEXT_TOKENS: usize = 2048;
+
+impl EngineConfig {
+    /// The rows a round verifies for a prompt of `prompt_tokens`.
+    ///
+    /// `self.block_width` unless adaptive capping is on and the prompt is long, in which case it
+    /// narrows to [`LONG_CONTEXT_ROWS`]. It never widens, and the result stays inside the drafter's
+    /// own maximum because `Lane::new` rejects a width outside `2..=block_size`.
+    #[must_use]
+    pub fn drafted_width(&self, prompt_tokens: usize) -> usize {
+        if self.adaptive_block_width && prompt_tokens >= LONG_CONTEXT_TOKENS {
+            self.block_width.min(LONG_CONTEXT_ROWS)
+        } else {
+            self.block_width
+        }
+    }
+}
+
+/// The drafted width used once a prompt is long. Chosen from the measurement, not from the pack's
+/// `block_size`: at ~10K tokens width 4 beat width 6 and width 2 (14.139) both.
+pub const LONG_CONTEXT_ROWS: usize = 4;
 
 enum Job {
     /// Boxed: a request is several times the size of a bank command.
@@ -428,6 +471,7 @@ impl EngineHandle {
             vision_resident_bytes: None,
             mtp_depth: None,
             block_width: None,
+            adaptive_block_width: false,
             sampled_speculation: false,
             draft_temperature: None,
             last_acceptance_rate: None,
@@ -604,6 +648,7 @@ fn run(
         s.prefill_width = Some(engine.prefill_width());
         s.mtp_depth = (config.mtp_depth > 0).then_some(config.mtp_depth);
         s.block_width = (config.block_width > 0).then_some(config.block_width);
+        s.adaptive_block_width = config.adaptive_block_width;
         s.sampled_speculation = config.sampled_speculation;
         s.draft_temperature = (config.draft_temperature > 0.0).then_some(config.draft_temperature);
     });
@@ -1169,8 +1214,11 @@ impl<'a> Serving<'a> {
         let drafted = sampler.is_greedy() || self.config.sampled_speculation;
         if drafted && !logprobs {
             if self.config.block_width > 0 && self.engine.block_size().is_some() {
+                // The width is chosen per request, so a long prompt drafts fewer rows than a short
+                // one; see `LONG_CONTEXT_ROWS`.
+                let width = self.config.drafted_width(request.prompt.len());
                 return LaneMode::Block {
-                    width: self.config.block_width,
+                    width,
                     // A greedy request keeps the argmax chain it always ran; a
                     // sampled one drafts and verifies by chain rejection, which
                     // needs the request's own sampler to price `p`.
@@ -1430,7 +1478,10 @@ mod tests {
     use std::thread;
     use std::time::{Duration, Instant};
 
-    use super::{Job, RecvTimeoutError, next_job, trace_switch};
+    use super::{
+        EngineConfig, Job, LONG_CONTEXT_ROWS, LONG_CONTEXT_TOKENS, RecvTimeoutError, next_job,
+        trace_switch,
+    };
     use crate::memory::Keepalive;
 
     /// Once no request has finished within the attentive window the beats
@@ -1477,5 +1528,67 @@ mod tests {
         assert!(trace_switch(Some(" TRUE ")));
         assert!(trace_switch(Some("yes")));
         assert!(trace_switch(Some("on")));
+    }
+
+    fn config(width: usize, adaptive: bool) -> EngineConfig {
+        EngineConfig {
+            block_width: width,
+            adaptive_block_width: adaptive,
+            ..EngineConfig::default()
+        }
+    }
+
+    #[test]
+    fn adaptive_capping_is_off_unless_asked() {
+        // Without the flag a server must behave exactly as before it existed; the short-context
+        // numbers stay valid only if the default path is inert.
+        let c = config(6, false);
+        assert_eq!(c.drafted_width(0), 6);
+        assert_eq!(c.drafted_width(LONG_CONTEXT_TOKENS), 6);
+        assert_eq!(c.drafted_width(1_000_000), 6);
+    }
+
+    #[test]
+    fn adaptive_narrows_only_at_long_context() {
+        let c = config(6, true);
+        assert_eq!(c.drafted_width(LONG_CONTEXT_TOKENS - 1), 6, "short keeps the width");
+        assert_eq!(
+            c.drafted_width(LONG_CONTEXT_TOKENS),
+            LONG_CONTEXT_ROWS,
+            "the threshold itself caps"
+        );
+        assert_eq!(c.drafted_width(120_000), LONG_CONTEXT_ROWS, "served context caps");
+    }
+
+    #[test]
+    fn adaptive_never_widens_a_narrow_setting() {
+        // The cap is a ceiling, not a target: a server tuned to width 2 must not be pushed to 4 by
+        // turning the feature on, or "adaptive" would silently make it draft more.
+        let c = config(2, true);
+        assert_eq!(c.drafted_width(0), 2);
+        assert_eq!(c.drafted_width(99_999), 2);
+        assert_eq!(config(3, true).drafted_width(99_999), 3);
+    }
+
+    #[test]
+    fn a_capped_width_still_passes_the_drafter_validation() {
+        // Lane::new rejects a width outside 2..=block_size, so the cap must land inside it for the
+        // smallest pack block as well as this one's 8.
+        for block_size in 2..=16 {
+            for requested in 2..=block_size {
+                let capped = config(requested, true).drafted_width(LONG_CONTEXT_TOKENS);
+                assert!(
+                    (2..=block_size).contains(&capped),
+                    "block_size {block_size}: {requested} capped to {capped}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_default_config_leaves_drafting_alone() {
+        let c = EngineConfig::default();
+        assert!(!c.adaptive_block_width, "adaptive must not be on by default");
+        assert_eq!(c.drafted_width(500_000), 0, "no drafter, so no width");
     }
 }
