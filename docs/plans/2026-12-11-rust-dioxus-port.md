@@ -7115,3 +7115,58 @@ string after the trailing newline -- so it printed `no JSON tail` for all four a
 a run whose data was complete and good. Fixed to take the last non-empty line; the table above was
 recomputed from the artifacts already on disk, no re-measurement. Separately, the probe had no quiet
 gate at all when first written; it now waits per arm with a ceiling and logs what made it wait.
+
+### The proposal now scores only the rows a round can use: 15% off draft at the optimum width, and my class-A claim was wrong until the gate said so (MP-M5, 2026-12-20)
+
+`Model::block_score` took no width argument and always built `spec.block_size` ids -- anchor plus 7
+masks -- after which `lane.rs` ran `drafts.truncate(k)`. It now takes `drafts` and scores
+`min(drafts, block_size - 1) + 1` ids, threaded through `block_propose`, `block_propose_sampled`, the
+two `lane.rs` call sites (which pass the round's `k`) and `kl.rs` (which reads one draft and now asks
+for one row).
+
+**Measured draft cost before -> after, ms/round** (`proposal_rows_probe.sh`, 36-layer slice, four
+requests per arm, load falling 6.2 -> 3.5):
+
+| width | sampled | greedy | saving |
+|---|---|---|---|
+| 2 | 3.640 -> **2.513** | 3.637 -> **2.408** | **31-34%** |
+| 4 | 3.645 -> **2.662** | 3.665 -> **2.710** | ~27% / ~26% |
+| **6 (optimum)** | 3.639 -> **3.120** | 3.663 -> **3.099** | **~15%** |
+| 8 | 4.040 -> 3.596 | 3.699 -> 3.642 | ~11% / ~1.5% |
+
+The draft column now **scales** with width (+0.181 ms per unit, 36.4% spread) instead of sitting flat,
+and the saving goes to ~1.5% at width 8 -- exactly where the new code scores the same 7 rows as before.
+That agreement between the shape of the result and the mechanism is the reason to believe the numbers.
+
+**My class-A argument was wrong, and the gate is what found it.** I reasoned that because
+`Drafter::context` masks the block causally, dropping trailing rows cannot move a surviving row. The
+first version of `proposal_rows_gate.sh` compared the output digest and reported PASS at all four
+widths. **That comparison cannot decide this change**: in speculative decoding the emitted tokens are
+determined by the *target*, so a round may propose different tokens, have them rejected, and still
+produce an identical stream. A per-case acceptance discrepancy (w4 opposite 14.0% vs 11.3%) prompted the
+look, and the gate was extended to compare `speculation.verify_inputs` -- each round's actual drafts --
+and the counters. It then reported the truth:
+
+| width | outputs | drafts | verdict |
+|---|---|---|---|
+| 2 | same | 1 of 4 cases same | **CLASS-C** |
+| 4 | same | 0 of 4 same, 1 with different counters | **CLASS-C** |
+| **6** | same | **4 of 4 same** | **CLASS-A** |
+| **8** | same | **4 of 4 same** | **CLASS-A** |
+
+**Why drafts can move at all.** `quantized_matmul` chooses its kernel by row count -- the same
+row-count-dependent split-K behaviour recorded for the affine panel -- so a 7-row head and a 3-row head
+round differently, and a near-tie in the top-`k` cut flips. At 5 rows (width 6) the rounding happens to
+agree; at 3 it does not.
+
+**Why that is still safe.** For greedy traffic the output is unchanged by construction and was verified
+unchanged at every width. For sampled traffic a different draft changes *which* draw you get, not the
+distribution you get it from: acceptance `min(1, p/q)` with replacement from the normalised
+`max(p - q, 0)` is distribution-preserving for **any** `q`, which is the property PR #19's chain-law tests
+assert and the 200,000-round chi-square gate holds. So width 2 and 4 are class-C in the sense the plan
+already uses -- different sample, same law -- while width 6 and 8, the ones anyone would serve, are
+bit-identical.
+
+**Gate lesson kept.** An output-equality gate on a speculative-decoding change is not a change-detection
+gate. `proposal_rows_gate.sh` now compares drafts and counters alongside the digest and says which class
+it observed, and it exits non-zero only on a real output difference.

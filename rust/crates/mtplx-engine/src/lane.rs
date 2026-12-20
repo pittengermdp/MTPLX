@@ -960,12 +960,14 @@ impl Engine {
         let (mut drafts, mut q_rows) = if k == 0 {
             (Vec::new(), Vec::new())
         } else if let Some(sampler) = sampler.as_mut() {
+            // `k`, not the drafter's whole block: the proposal is scored for the
+            // drafts this round can actually use.
             self.model
-                .block_propose_sampled(ring, *anchor, *draft_temperature, &mut || {
+                .block_propose_sampled(ring, *anchor, k, *draft_temperature, &mut || {
                     sampler.uniform()
                 })?
         } else {
-            (self.model.block_propose(ring, *anchor)?, Vec::new())
+            (self.model.block_propose(ring, *anchor, k)?, Vec::new())
         };
         drafts.truncate(k);
         q_rows.truncate(k);

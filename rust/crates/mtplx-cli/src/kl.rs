@@ -558,10 +558,11 @@ fn chain_case(
     for index in 0..max_tokens {
         let mut rows = sampler.row_distributions(&logits, 1)?;
         let p = rows.pop().ok_or_else(|| anyhow!("no target row"))?;
-        let (drafts, q_rows) =
-            model.block_propose_sampled(&ring, token, draft_temperature, &mut || {
-                stream.next_unit()
-            })?;
+        // One draft is all this gate reads below, so ask the proposal for one
+        // row instead of the drafter's whole block.
+        let (drafts, q_rows) = model.block_propose_sampled(&ring, token, 1, draft_temperature, &mut || {
+            stream.next_unit()
+        })?;
         let q = q_rows
             .into_iter()
             .next()
