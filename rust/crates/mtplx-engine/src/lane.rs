@@ -983,6 +983,16 @@ impl Engine {
             }
             Some(sampler) => {
                 let (logits, taps, rows, position) = self.block_forward(*anchor, &drafts, cache)?;
+                // `block_forward` hands back `forward_tapped`'s logits unevaluated, so the first
+                // sync after it waits for the whole trunk. Forcing it HERE keeps that wait in
+                // `verify_seconds`, where it belongs: without this line the chain span measured
+                // 21.2 ms a round on a served probe while `tests/chain_cost.rs` puts the same
+                // ops at 0.674 ms, and the difference was the trunk, not the chain.
+                logits.eval()?;
+                // The chain's own span, from material logits to the walk's verdict.
+                // `block_commit` stays outside it: the greedy arm pays that too, so folding it
+                // in would blame the chain for shared work.
+                let chain_at = Instant::now();
                 let p_rows = match &overlay {
                     // A steered position runs alone, so its one row is the
                     // overlaid one; the device cut cannot subtract a sparse
@@ -991,6 +1001,7 @@ impl Engine {
                     None => sampler.row_distributions(&logits, drafts.len() + 1)?,
                 };
                 let outcome = accept_chain(&drafts, &q_rows, &p_rows, &mut || sampler.uniform());
+                stats.chain_seconds += chain_at.elapsed().as_secs_f64();
                 self.block_commit(outcome.accepted, rows, &taps, position, cache, ring)?;
                 (outcome.accepted, outcome.next_token, logits)
             }

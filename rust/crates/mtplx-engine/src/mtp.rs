@@ -50,6 +50,22 @@ pub struct SpecStats {
     /// the shared verify's whole time, as for the drafts.
     #[serde(default)]
     pub verify_seconds: f64,
+    /// Seconds a sampled block round spent turning the verify's logits into the
+    /// chain's target rows and walking the chain, a subset of `verify_seconds`.
+    /// Zero on the greedy arm, which has no chain to price.
+    ///
+    /// It exists because the served sampled arm costs ~1.08 ms a token more than
+    /// the greedy arm at the same width and the remainder had no owner, so it could
+    /// only be argued about rather than read.
+    ///
+    /// The span starts *after* the verify's logits are forced, because `block_forward`
+    /// returns them unevaluated: measuring from the call alone charged the whole trunk
+    /// wait to the chain (21.2 ms a round on a served probe, against 0.674 ms for the
+    /// same ops isolated by `tests/chain_cost.rs`). That was found on 2026-12-20 by
+    /// comparing this counter to the isolated benchmark -- the two disagreed by ~25x, so
+    /// one of them was not measuring what its name said.
+    #[serde(default)]
+    pub chain_seconds: f64,
     /// With a trace: each round's verify input (the round's first token, then
     /// its drafts), to line rounds up with another decoder's.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
