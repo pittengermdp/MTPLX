@@ -7639,3 +7639,119 @@ read only `delta.content` when this model streams `delta.reasoning_content`. Tog
 return zero characters, and the digest comparison then showed the SHA-256 of the empty string on both sides --
 `e3b0c44298fc` -- which reads exactly like "outputs identical, gate passed". The tell was `chars: 0` beside it,
 not the digest: an identity check needs a size column, and an empty side is a failed measurement, not a tie.
+
+## Port plan: Python's grouped MoE verify lane, and the reference-arm decision it forces first (planned 2026-12-20, no kernel code written)
+
+**Scope.** Everything below is read from source or measured on this machine. The `mgv` citations are
+`mtplx/kernels/moe_grouped_verify.py`, spot-checked in the tree at `2322e5e9` rather than taken from a summary.
+No Rust code for this lane exists, and none was written to produce this plan.
+
+### The prize, measured rather than estimated
+
+Turning Python's lane off costs **+5.09 / +5.52 / +5.54 ms a token** at 61 / 2,105 / 8,249 prompt tokens, n=3
+with per-cell spreads of 0.36 / 0.19 / 0.40 (`results/lane-speed-20261220-091612`). The port sits **+0.59 /
++0.73 / −0.43 ms from that switched-off Python** — on Python's un-fused baseline. So the trunk deficit is this
+block, worth ~5.5 ms at AR, of which #44's pairing default and #46's buffer-rule lift already recovered about 2.0
+and 0.9. **~3.9 ms remains and it is all in this lane.**
+
+The mechanism is dispatch structure. Python's lane is **3 Metal launches per MoE layer at M ≤ 3, 4 at M = 4..10,
+5 at M = 11..16**, machine-proved on the Python side by `tests/test_moe_grouped_verify.py:1000`, which asserts
+`len(tr.exported()["steps"]) == want_launches` over `((1,3),(2,3),(3,3),(4,4),(8,4),(12,5),(16,5))`. The port's
+`SparseMoe::forward_observed` (`moe.rs:268-296`) has **no host syncs** — routing is all device ops — but each
+`Lut4Switch` call re-derives its own permutation and schedule: `flatten`, two `argsort_axis`, `take_axis`, a
+`uint32` cast, the row-map `floor_divide` pair, then `fwht32`, then `kernels::schedule` (scatter-add, zeros,
+`cumsum`, concatenate, add, floor-divide, `cumsum`, concatenate), then the tile launch, then `take_axis`. On the
+order of **15-17 device ops per projection**, so ~55-75 per MoE layer with the router, shared expert and
+hyper-connection, and ~2,000-3,000 per token over 40 layers. Being explicit about the evidence class: that count
+is **read from code, not counted on the GPU**. It is not the number to quote as the prize — the +5.5 ms A/B is.
+The count only explains why a win is there.
+
+### The decision that has to be made before any kernel is written
+
+**This lane changes which Python the port matches, and the port's parity record is pinned to the other one.**
+The 10-of-10 token parity score and every `stock.env` attribution in this plan were taken against Python's
+**stock** arm, because on a `lut4_lm` pack production runs the fused/coalesced arm — the very switch that makes
+`moe_grouped_verify` bind. And `results/lane-speed-*` shows Python's fused arm produces *different tokens* from
+its stock arm at the short prompt even with the grouped lane off, for a mechanism still unnamed.
+
+| reference the port is graded against | expected consequence of this port |
+|---|---|
+| Python's **stock** arm (today's record) | served digests **move**; existing gates redden and the change reads as a regression |
+| Python's **fused** arm (what production computes) | digests should **match**, since both sides then run the same three kernels over the same Metal source |
+
+**Recommendation:** re-pin to Python's fused arm and keep stock as a secondary record — the live service computes
+the fused arm, and the port exists to replace that service. This is a scope decision about what "parity" means,
+not a technical detail, so it is raised here instead of being taken inside a kernel PR. One cheap measurement
+settles most of it first: run Python's **fused** arm through the same traced reference the token gate uses and
+record how far its tokens diverge from its stock arm at served shapes. The digests already localize the
+divergence to the 61-token case (2,105 and 8,249 agree), so if fused-vs-stock differ only at short prompts the
+re-pin is nearly free.
+
+### Gates, defined before the kernels
+
+Each states its negative control, because a gate that cannot fail is not a gate.
+
+- **G1 — the lookup tables are byte contracts.** `silu_table` and `gate_table` cover all 65,536 finite bf16
+  patterns (`mgv:322, 346`) and encode MLX's exact rounding including signed zero. Build them in the port and
+  compare to a Python dump *before* trusting anything that indexes them. Negative control: perturb one entry and
+  confirm the gate fails.
+- **G2 — segment byte-exactness on the affine arm.** Router (`qmv_fast` at M=1, always non-fast for
+  `shared_expert_gate`; `qmv_wide` at M≥2), the stride-8 `col_reduce_small` combine (`mgv:5693-5702`, whose
+  `+0.0` initialization is what makes `-0.0` survive), and the shared down. These have stock MLX templates, so
+  the test is bytes-equal, exactly as Python's install self-check at `mgv:7666-7669`. Negative control: replace
+  the two-level stride-8 combine with a plain sum and watch it redden.
+- **G3 — the `lut4_lm` dot is tolerance-gated, and saying so is the point.** For `has_lut4`, Python itself
+  degrades the whole-block self-check from bytes to cosine ≥ 0.9995 / relative L2 ≤ 0.03 against an independent
+  float32 reference (`mgv:7513-7514`), because the Lloyd-Max nibble dot has no stock template. The port must not
+  claim byte-exactness for this lane on the Speed pack, and a test asserting it would be testing the wrong thing.
+  The sharp edge: on a mixed pack the *affine* segments inside the block are individually Class A, yet the
+  installed check tolerates the whole block — so copying Python's structure means copying that weakening, on
+  purpose rather than by inheritance.
+- **G4 — a launch-count proof on the Rust side.** Dispatch count is the entire reason to do this, so the port
+  needs its own equivalent of `test_moe_grouped_verify.py:1000`. `mlx-rs` exposes `eval` and streams but not a
+  step counter, so this requires a device-context interposer or a counted-launch harness. **It is the first
+  technical unknown in the plan and belongs before the kernels: without it the headline claim is untestable.**
+- **G5 — served digests against both arms, recorded per arm.** `proposal_rows_gate.sh` already proved that
+  comparing outputs alone cannot see a drafter change; the same discipline applies. Report matched/mismatched
+  against `fused` and against `stock` separately — never one blended score.
+- **G6 — timing measured against its own floor.** `port_flag_window.sh` now carries a duplicate baseline arm
+  (`ar-again`) and reports per-cell n; reuse both. The null control already measured this machine's floor: the
+  short-prompt cell reads ±9%, the long cells ±1%.
+
+### Stages
+
+- **Stage 0 (no kernels): settle the reference arm, and build G1 + G4.** Both are prerequisites with real
+  unknowns — the tables are trivially checkable, the launch counter is the thing that could make the whole
+  program unverifiable.
+- **Stage A — the M = 1..3 folded path** (route logits; folded route+gate/up+SwiGLU+shared; fused
+  down+shared+combine+residual). Covers AR decode (M=1) and drafted width ≤ 2.
+- **Stage B — M = 4..10, four launches. This is where the served win lives:** width 4 verifies 5 rows and width 6
+  verifies 7, so nothing the box actually serves is in Stage A. If only one stage can be funded, fund B, and do
+  not carry Stage A's timing numbers over to it.
+- **Stage C — M = 11..16, five launches,** including the `fused_down_max_m` crossover at 10 and the E-bound
+  `e % 128 == 0 and 128 <= e <= 512` that disables folding at any M (`mgv:382-386`).
+
+### Hazards to carry into the code
+
+1. **The `id()`-keyed `[:1]` view priming** (`mgv:276-316`) exists only to game MLX's command-buffer byte
+   accounting. Rust has no equivalent, so it drops away — but the pinned full-weight replay behavior it protects
+   must be preserved deliberately, not inherited.
+2. **Three code shapes per kernel, not one.** M=1 vs M≥2 forks the router body (`mgv:1861` vs `1982`), the shared
+   TG count (`si//4` vs `si//8`), and the shared-down emulation (`qmv` vs `qmv_wide`). A single-templated port is
+   wrong at one of them.
+3. **Environment knobs are part of the arithmetic contract.** `MTPLX_MOE_GROUPED_FUSED_MAX_M`,
+   `MTPLX_MOE_FUSED_DOWN_ROUTED_SGS` and the single-pass-GU switch change launch counts or slot assignment. Pin
+   Python's defaults (10 / `min(top_k,4)` / non-single-pass) rather than inventing variants.
+4. **FP16 is a textual derivation.** Python's `specialize()` regex-replaces `bfloat`→`half`
+   (`qwen4_stream_dtype.py:44-50`), so either transcribe one template and derive the other the same way, or
+   declare bf16-only support and decline at install — which is what the tile kernel already does.
+5. **Do not copy `MIN_ROWS = 2` from `mtplx/backends/fences.py:183-190`.** That is a copy-window planning
+   constant; the kernel, `install`, `serves` and `qwen4_exp` all admit M=1. It is exactly the kind of discrepancy
+   an AR-only port would get wrong.
+
+### Explicit non-goals
+
+No prefill-width work — `prefill_moe_tiles` owns M > 16 and the port already shares that Metal source byte for
+byte with Python (`the_metal_text_is_pythons`). No persistent-M27 or staged-NAX paths (env-gated, default off,
+affine-only). And no attempt to explain the fused-arm divergence inside this program: it is a smaller, separate
+investigation that gates the reference decision, not the kernels.
