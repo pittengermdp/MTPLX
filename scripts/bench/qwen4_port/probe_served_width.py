@@ -155,8 +155,10 @@ def main() -> int:
     modes = ("sampled", "greedy") if args.sampling == "both" else (args.sampling,)
 
     print(f"--- {label} on port {args.port} ---")
-    print(f"{'sampling':9s} {'width':>6s} {'drafted':>8s} {'accepted':>9s} {'accept':>7s} "
-          f"{'tokens':>7s} {'ms/token':>9s}")
+    # The column is named for its formula, not "accept": mtplx_stats supports two ratios and a
+    # bare percentage has already been read as the wrong one in this repo's plans.
+    print(f"{'sampling':9s} {'width':>6s} {'drafted':>8s} {'accepted':>9s} "
+          f"{'acc/drf':>8s} {'tokens':>7s} {'ms/token':>9s}")
     rows = []
     for mode in modes:
         widths: list = []
@@ -207,7 +209,7 @@ def main() -> int:
         mst = med(ms_per_token)
         def show(value):
             return "-" if value is None else f"{value:.3f}"
-        print(f"{mode:9s} {str(width):>6s} {str(dsum):>8s} {str(asum):>9s} {accept:>7s} "
+        print(f"{mode:9s} {str(width):>6s} {str(dsum):>8s} {str(asum):>9s} {accept:>8s} "
               f"{len(ms_per_token):>7d} {f'{mst:.3f}' if mst else '-':>9s}  "
               f"ms/round draft={show(split['draft'])} verify={show(split['verify'])} "
               f"chain={show(split['chain'])} rounds={rounds}")
