@@ -67,9 +67,34 @@ say "preflight: uptime $(uptime | sed 's/^ *//')"
 say "preflight: swap $(sysctl -n vm.swapusage)"
 say "preflight: competing $(pgrep -lf 'sampled_spec_arm|verify_class_timing|kl_bisect|mtplx-rs serve' | grep -v "port $PORT" | tr '\n' ' ' || echo none)"
 
+# A round cost measured on a loaded machine is void even when memory is ample, and this probe's
+# whole answer is a shape (flat or rising) -- which contention can produce either way. So wait for
+# quiet before each arm rather than only once, and record what made us wait.
+wait_quiet() {
+    local ceiling="$1" waited=0
+    while :; do
+        local load
+        load="$(sysctl -n vm.loadavg | tr -dc '0-9. ' | awk '{print $1}')"
+        if python3 -c 'import sys; sys.exit(0 if float(sys.argv[1]) <= float(sys.argv[2]) else 1)' \
+                "$load" "$ceiling"; then
+            [[ $waited -gt 0 ]] && say "  quiet reached after ${waited}s"
+            return 0
+        fi
+        if (( waited > 1800 )); then
+            say "  giving up: load still $load above $ceiling after 30 min"
+            return 1
+        fi
+        (( waited % 120 == 0 )) && say "  waiting for quiet: load $load > $ceiling"
+        sleep 20
+        waited=$((waited + 20))
+    done
+}
+
+LOAD_CEILING="${LOAD_CEILING:-8.0}"
 for width in $WIDTHS; do
     say "--- block width $width ---"
-    say "  load before start: $(uptime | sed 's/.*averages\?: //')"
+    say "  load before start: $(uptime | sed 's/.*averages\?: //') (ceiling $LOAD_CEILING)"
+    wait_quiet "$LOAD_CEILING" || { say "  SKIPPED arm w$width: machine never went quiet"; continue; }
     "$RS" serve --pack "$PACK" --port "$PORT" --block-width "$width" \
         --sampled-speculation >"$OUT_DIR/serve-w$width.log" 2>&1 &
     SERVER_PID=$!
