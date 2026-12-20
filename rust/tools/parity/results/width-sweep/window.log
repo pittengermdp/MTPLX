@@ -1,0 +1,140 @@
+21:31:45 === width sweep 20261219-213145, port 8096, 6 rounds x 256 tokens ===
+21:31:45 binary /Users/pittengermdp/.cargo-target/release/mtplx-rs sha256 af3975bee1a6274f
+21:31:45 preflight: uptime 21:31  up 1 day,  1:39, 1 user, load averages: 4.86 6.26 6.72
+21:31:45 preflight: swap total = 1024.00M  used = 56.31M  free = 967.69M  (encrypted)
+21:31:45 preflight: pressure System-wide memory free percentage: 66%
+21:31:45 preflight: top cpu  98.3 /usr/libexec/syspolicyd  85.8 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/mds_stores  74.3 /Library/Apple/System/Library/CoreServices/XProtect.app/Contents/MacOS/XProtectRemediatorMRTv3 
+21:31:45 preflight: my other jobs none
+round 0 w2: load 4.9 free 66%
+  w2-greedy               14.243 ms/token accept=None
+  w2-sampled              14.702 ms/token accept=0.783
+round 0 w3: load 5.0 free 64%
+  w3-greedy               11.654 ms/token accept=None
+  w3-sampled              12.343 ms/token accept=0.581
+round 0 w4: load 4.8 free 63%
+  w4-greedy               11.152 ms/token accept=None
+  w4-sampled              13.421 ms/token accept=0.423
+round 0 w6: load 5.1 free 63%
+  w6-greedy               10.670 ms/token accept=None
+  w6-sampled              11.148 ms/token accept=0.372
+round 0 w8: load 4.8 free 63%
+  w8-greedy               13.694 ms/token accept=None
+  w8-sampled              13.533 ms/token accept=0.235
+round 0 w8-greedy: load 4.8 free 63%
+  w8-greedy-greedy        11.444 ms/token accept=None
+  w8-greedy-sampled       18.662 ms/token accept=None
+round 0 ar-only: load 4.7 free 63%
+  ERROR ar-only: RuntimeError("arm reports generation_mode 'ar', not a drafting mode")
+round 1 w3: load 4.6 free 63%
+  w3-greedy               11.449 ms/token accept=None
+  w3-sampled              12.281 ms/token accept=0.581
+round 1 w4: load 4.6 free 62%
+  w4-greedy               10.453 ms/token accept=None
+  w4-sampled              12.768 ms/token accept=0.423
+round 1 w6: load 5.2 free 62%
+  w6-greedy               10.350 ms/token accept=None
+  w6-sampled              11.020 ms/token accept=0.372
+round 1 w8: load 5.5 free 63%
+  w8-greedy               11.440 ms/token accept=None
+  w8-sampled              13.192 ms/token accept=0.235
+round 1 w8-greedy: load 5.3 free 63%
+  w8-greedy-greedy        11.059 ms/token accept=None
+  w8-greedy-sampled       18.131 ms/token accept=None
+round 1 ar-only: load 5.3 free 62%
+  ERROR ar-only: RuntimeError("arm reports generation_mode 'ar', not a drafting mode")
+round 1 w2: load 5.2 free 62%
+  w2-greedy               14.041 ms/token accept=None
+  w2-sampled              14.540 ms/token accept=0.783
+round 2 w4: load 5.0 free 62%
+  w4-greedy               10.833 ms/token accept=None
+  w4-sampled              12.424 ms/token accept=0.423
+round 2 w6: load 4.9 free 63%
+  w6-greedy               10.565 ms/token accept=None
+  w6-sampled              12.244 ms/token accept=0.372
+round 2 w8: load 4.8 free 63%
+  w8-greedy               11.556 ms/token accept=None
+  w8-sampled              13.260 ms/token accept=0.235
+round 2 w8-greedy: load 6.0 free 63%
+  w8-greedy-greedy        10.983 ms/token accept=None
+  w8-greedy-sampled       18.064 ms/token accept=None
+round 2 ar-only: load 6.0 free 63%
+  ERROR ar-only: RuntimeError("arm reports generation_mode 'ar', not a drafting mode")
+round 2 w2: load 6.1 free 63%
+  w2-greedy               14.660 ms/token accept=None
+  w2-sampled              14.390 ms/token accept=0.783
+round 2 w3: load 5.9 free 63%
+  w3-greedy               11.894 ms/token accept=None
+  w3-sampled              12.561 ms/token accept=0.581
+round 3 w6: load 5.6 free 63%
+  w6-greedy               18.487 ms/token accept=None
+  w6-sampled              15.176 ms/token accept=0.372
+round 3 w8: load 7.8 free 63%
+  w8-greedy               20.467 ms/token accept=None
+  w8-sampled              27.157 ms/token accept=0.235
+round 3 w8-greedy: load 6.7 free 62%
+  w8-greedy-greedy        22.716 ms/token accept=None
+  w8-greedy-sampled       39.879 ms/token accept=None
+round 3 ar-only: load 7.5 free 62%
+  ERROR ar-only: RuntimeError("arm reports generation_mode 'ar', not a drafting mode")
+round 3 w2: load 7.1 free 62%
+  w2-greedy               35.198 ms/token accept=None
+  w2-sampled              38.069 ms/token accept=0.783
+round 3 w3: load 7.8 free 63%
+  w3-greedy               33.624 ms/token accept=None
+  w3-sampled              27.714 ms/token accept=0.581
+round 3 w4: load 9.8 free 62%
+  w4-greedy               30.557 ms/token accept=None
+  w4-sampled              18.356 ms/token accept=0.423
+void w8 round 4: load 12.0
+void w8-greedy round 4: load 12.0
+void ar-only round 4: load 12.0
+void w2 round 4: load 12.0
+void w3 round 4: load 12.0
+void w4 round 4: load 12.0
+void w6 round 4: load 12.0
+void w8-greedy round 5: load 12.0
+void ar-only round 5: load 12.0
+void w2 round 5: load 12.0
+void w3 round 5: load 12.0
+void w4 round 5: load 12.0
+void w6 round 5: load 12.0
+void w8 round 5: load 12.0
+  w2/greedy: n=4 14.451 ms/token = 69.2 tok/s
+  w2/sampled: n=4 14.621 ms/token = 68.4 tok/s
+  w3/greedy: n=4 11.774 ms/token = 84.9 tok/s
+  w3/sampled: n=4 12.452 ms/token = 80.3 tok/s
+  w4/greedy: n=4 10.992 ms/token = 91.0 tok/s
+  w4/sampled: n=4 13.095 ms/token = 76.4 tok/s
+  w6/greedy: n=4 10.617 ms/token = 94.2 tok/s
+  w6/sampled: n=4 11.696 ms/token = 85.5 tok/s
+  w8/greedy: n=4 12.625 ms/token = 79.2 tok/s
+  w8/sampled: n=4 13.396 ms/token = 74.6 tok/s
+  w8-greedy/greedy: n=4 11.252 ms/token = 88.9 tok/s
+  w8-greedy/sampled: n=4 18.396 ms/token = 54.4 tok/s
+recorded /Users/pittengermdp/development/MTPLX/.qwen/worktrees/perf/rust/tools/parity/results/width-sweep/width-sweep.json
+21:36:57 driver rc=0 -> /Users/pittengermdp/development/MTPLX/.qwen/worktrees/perf/rust/tools/parity/results/width-sweep/width-sweep.json
+arm          sampling   ms/token   tok/s  accept      mode/width as served
+w2           greedy       14.451    69.2   0.783           block-drafter/2  n=4
+w2           sampled      14.621    68.4   0.783           block-drafter/2  n=4
+w3           greedy       11.774    84.9   0.581           block-drafter/3  n=4
+w3           sampled      12.452    80.3   0.581           block-drafter/3  n=4
+w4           greedy       10.992    91.0   0.423           block-drafter/4  n=4
+w4           sampled      13.095    76.4   0.423           block-drafter/4  n=4
+w6           greedy       10.617    94.2   0.372           block-drafter/6  n=4
+w6           sampled      11.696    85.5   0.372           block-drafter/6  n=4
+w8-greedy    greedy       11.252    88.9    None           block-drafter/8  n=4
+w8-greedy    sampled      18.396    54.4    None           block-drafter/8  n=4
+w8           greedy       12.625    79.2   0.235           block-drafter/8  n=4
+w8           sampled      13.396    74.6   0.235           block-drafter/8  n=4
+  health w2: sampled=True draft_temperature=1.0 loaded_s=6.1
+  health w3: sampled=True draft_temperature=1.0 loaded_s=5.7
+  health w4: sampled=True draft_temperature=1.0 loaded_s=5.5
+  health w6: sampled=True draft_temperature=1.0 loaded_s=2.5
+  health w8: sampled=True draft_temperature=1.0 loaded_s=3.5
+  health w8-greedy: sampled=False draft_temperature=1.0 loaded_s=5.1
+voided rounds: 14  failed arms: 4
+  round 0 ar-only: RuntimeError("arm reports generation_mode 'ar', not a drafting mode")
+  round 1 ar-only: RuntimeError("arm reports generation_mode 'ar', not a drafting mode")
+  round 2 ar-only: RuntimeError("arm reports generation_mode 'ar', not a drafting mode")
+  round 3 ar-only: RuntimeError("arm reports generation_mode 'ar', not a drafting mode")
+21:36:58 === done, /Users/pittengermdp/development/MTPLX/.qwen/worktrees/perf/rust/tools/parity/results/width-sweep ===
