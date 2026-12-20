@@ -161,7 +161,11 @@ release() {
     fi
     rm -f "$QUEUED/port-flags-$$"
 }
-trap release EXIT
+trap release EXIT TERM INT
+# EXIT alone is not enough: bash does not run an EXIT trap for SIGTERM, and a stopped window then leaves
+# its queue marker behind. Observed 2026-12-20 -- two `port-flags-<pid>` markers sat in
+# ~/.mtplx/locks/m5-window-queued after the instances were killed, which is exactly the stale-marker state
+# that makes a later window look like it is waiting on a holder that does not exist.
 
 EVICTED=0
 if [[ "$EVICT" == "1" ]] && curl -s -m 5 http://127.0.0.1:8003/health >/dev/null 2>&1; then
