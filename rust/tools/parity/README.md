@@ -494,8 +494,16 @@ tensor units the forward refuses: Python's simdgroup kernel is not ported.
 This is Python's arm under `stock.env` (`MTPLX_FUSED_GATE_UP=0`,
 `MTPLX_PREFILL_MOE_FUSED_OUT_H32=0`). For a `lut4_lm` pack, production instead
 fuses gate and up into one paired launch and the down rotation into the launch
-before it. Both lanes are ported and both stay **off by default**; the fused-arm
-verdict, measured 2026-12-19, is that only one of them matches Python:
+before it. **As of 2026-12-20 the port pairs by default too** (`MTPLX_FUSED_GATE_UP`
+read as Python's `_fuse_gate_up_sanitize` reads a `lut4_lm` pack: on unless the value
+explicitly says off), because pairing is bit-inert in this kernel -- the epilogue
+rounds each accumulator to the activation dtype before the product, and
+`a_paired_module_writes_and_shapes_the_product` asserts the fused arm equals the
+two-projection arm -- and served AR measured it worth 1.6-2.0 ms a token
+(`results/port-flags-*`). The fold stays **off by default**: it is inert on bits but
+cost 0.4-0.8 ms a token on top of pairing, and it is the lane that does not match
+Python. The fused-arm verdict below is therefore now a statement about the port's
+*non-default* fold plus Python's fused arm, not about pairing being unreachable:
 
 | configuration (`stock.env` base, both sides) | result |
 | --- | --- |
@@ -524,11 +532,24 @@ that applies to affine packs does not explain this one. Candidates worth checkin
 tile scheduling for a 1,024-row buffer versus two 512-row launches, and rounding order in
 the vendored `PAIR` epilogue.
 
-Consequence for anyone reading this before flipping the switch: `MTPLX_FUSED_GATE_UP=1`
-must stay off until a run reproduces Python's *fused* bits, and a test asserting
-`paired == apart` proves nothing about parity with Python — that assertion is now
-known to hold precisely when the port is wrong. Compare against Python's fused arm,
-never against the port's own unpaired path.
+Consequence as written on 2026-12-19: `MTPLX_FUSED_GATE_UP=1` must stay off until a
+run reproduces Python's *fused* bits, and a test asserting `paired == apart` proves
+nothing about parity with Python. **That instruction is superseded as of 2026-12-20
+and the port now pairs by default.** The second sentence stands and was always
+correct: `paired == apart` says nothing about Python. The error was the first
+sentence's inference. If the port's pairing moves no bits of its own, then the port
+with pairing on matches exactly the Python arm it matched with pairing off -- its
+stock arm. Python's fused arm differs from Python's stock arm, so port-paired is no
+further from Python-fused than port-stock already was; keeping the switch off bought
+no parity, it only declined 1.6-2.0 ms a token. What the flip does *not* do is close
+the fused-arm gap, and it does not touch `OUT_H32`, which stays off because it is
+measured to cost time as well as being unmatched.
+Two follow-ups the digests do settle: with `MTPLX_QWEN4_MOE_COALESCED=0` on both
+sides, `pair-off` and `coalesced-off` give the same tokens at 2,105 and 8,249 prompt
+tokens and different ones at 61, so Python's single switch moves bits at short
+prompts through something other than the grouped lane, and that mechanism is still
+unnamed. Compare against Python's fused arm when the goal is fused parity; compare
+against Python's stock arm when the goal is the port's existing parity record.
 `lut4-kernel-ref.json` records the outputs of Python's kernels on 20 seeded
 cases. Fourteen use 64 experts at narrowed widths: gate and up width and down's,
 one token, MTP3, block-8, 3,064 and 3,072 pairs (either side of where `plan`

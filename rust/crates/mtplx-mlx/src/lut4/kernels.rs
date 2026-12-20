@@ -26,10 +26,14 @@
 //! (`OUT_H32` off), which is what `stock.env` selects
 //! (`MTPLX_FUSED_GATE_UP=0`, `MTPLX_PREFILL_MOE_FUSED_OUT_H32=0`). Python's
 //! default for a `lut4_lm` pack fuses both, so the same source also carries the
-//! `PAIR` and `OUT_H32` branches; those are reachable here through
-//! [`Lut4Switch::paired_from`] and [`Lut4Switch::with_down_rotation`], each
-//! behind its own switch and off by default until a token gate shows the fused
-//! arm matches Python's tokens. The simdgroup source that M1 to M4 run
+//! `PAIR` and `OUT_H32` branches. `MTPLX_FUSED_GATE_UP` pairs by default here too,
+//! matching Python, because pairing is bit-inert in this kernel -- the epilogue
+//! rounds each accumulator to the activation dtype before the product -- and served
+//! AR measured it worth 1.6-2.0 ms a token (2026-12-20). `OUT_H32` stays
+//! off-by-default: it is inert on bits but measured to *cost* 0.4-0.8 ms on top of
+//! pairing, and the port has no token gate against Python's fused arm. Both are
+//! reachable through [`Lut4Switch::paired_from`] and
+//! [`Lut4Switch::with_down_rotation`]. The simdgroup source that M1 to M4 run
 //! (`_SIMD_SOURCE`, :1058) is not ported.
 
 use std::cell::RefCell;
