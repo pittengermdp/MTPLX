@@ -1,0 +1,187 @@
+#!/bin/bash
+# One quiet window that settles which timer is right, then re-measures the widths.
+
+# Why these three together. `verify_class_timing` says a 2-row forward costs 21.242 ms and its
+# per-row slope implies a 1-row forward near 19.9 ms, while the served greedy one-token arm
+# measures 10.508 ms on the same pack -- and the harness's own `moe` class is 11.139 ms, more than
+# the entire served forward. At least one of those is wrong, and every "class X is Y% of the
+# round" statement depends on which. So this window takes the same binary, the same pack and the
+# same machine state and measures the served path directly with `mtplx-rs parity`, which times a
+# real multi-token generation rather than an isolated forward. If parity's `--block-width 0` cost
+# lands near 10.5 ms a token, the class harness is inflating and its absolutes become ordinal
+# only; if it lands near 19.9 ms, the served bench was measuring something else.
+
+# Then, quietly, the two things the loaded run could not give: width medians with enough rounds
+# to survive the load gate, and the drafted-versus-undrafted split at production's own M = 8.
+
+# Everything runs in a single eviction of production and restores it in an EXIT trap. The lock is
+# grabbed with a plain `mkdir` -- `mkdir -p` on an existing directory exits 0 and cannot express
+# holding it, which is how two 35B copies loaded at once on 2026-12-19.
+#
+#   bash rust/tools/parity/quiet_gap_window.sh
+#
+# Refuses ports 8000/8003 and writes no thermal setting.
+
+set -uo pipefail
+
+REPO="${REPO:-$HOME/development/MTPLX}"
+WORKTREE="${WORKTREE:-$REPO/.qwen/worktrees/perf}"
+PACK="${PACK:-$HOME/.mtplx/models/Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Speed}"
+PY="${PY:-$HOME/Library/Application Support/MTPLX/runtime-venv/bin/python}"
+RS="${RS:-$HOME/.cargo-target/release/mtplx-rs}"
+LOCK="$HOME/.mtplx/locks/m5-model-load"
+QUEUED="$HOME/.mtplx/locks/m5-window-queued"
+PRIORITY="$HOME/.mtplx/locks/m5-window-priority"
+SERVE_LABEL="com.pittengermdp.mtplx-qwen4-serve"
+SERVE_PLIST="$HOME/Library/LaunchAgents/$SERVE_LABEL.plist"
+STAMP="$(date +%Y%m%d-%H%M%S)"
+OUT_DIR="${OUT_DIR:-$WORKTREE/rust/tools/parity/results/quiet-gap-$STAMP}"
+LOG="$OUT_DIR/window.log"
+BASE="$WORKTREE/rust/tools/parity/results/fullpack-20261219"
+MIN_FREE_GIB="${MIN_FREE_GIB:-30}"
+
+mkdir -p "$OUT_DIR"
+exec >>"$LOG" 2>&1
+say() { printf '%s %s\n' "$(date '+%H:%M:%S')" "$*"; }
+say "=== quiet gap window $STAMP ==="
+say "binary $RS sha256 $(shasum -a 256 "$RS" 2>/dev/null | cut -c1-16)"
+[[ -x "$RS" ]] || { say "abort: no release binary"; exit 1; }
+for need in "$BASE/ar-short/py-bare.json" "$BASE/cases-short.json"; do
+    [[ -e "$need" ]] || { say "abort: $need missing (run fullpack_attribution_window.sh first)"; exit 1; }
+done
+
+free_gib() {
+    vm_stat | python3 -c '
+import re, sys
+page, pages = 4096, {}
+for line in sys.stdin:
+    head, _, tail = line.partition(":")
+    if not tail.strip():
+        continue
+    hit = re.search(r"(\d+)", line if "page size of" in line else tail)
+    if hit:
+        if "page size of" in line:
+            page = int(hit.group())
+        else:
+            pages[head.strip()] = int(hit.group())
+usable = sum(pages.get(k, 0) for k in ("Pages free", "Pages speculative", "Pages inactive"))
+print(round(usable * page / 2**30, 1))'
+}
+
+: > "$QUEUED/quiet-gap-$$"
+start="$(date +%s)"
+while :; do
+    if [[ -d "$PRIORITY" ]] && [[ -n "$(ls -A "$PRIORITY" 2>/dev/null)" ]]; then
+        say "waiting: priority flag present ($(ls "$PRIORITY" | tr '\n' ' '))"
+    elif (( $(date +%s) - start > 21600 )); then
+        say "give up: six hours waiting"
+        exit 1
+    elif ! [[ -d "$LOCK" ]] && python3 -c 'import sys;sys.exit(0 if float(sys.argv[1])>=float(sys.argv[2]) else 1)' \
+            "$(free_gib)" "$MIN_FREE_GIB"; then
+        # Atomic grab: plain mkdir fails when the directory exists, so only one holder wins.
+        if mkdir "$LOCK" 2>/dev/null; then break; fi
+        say "waiting: lock taken under us by $(cat "$LOCK/owner" 2>/dev/null || echo unknown)"
+    else
+        [[ -d "$LOCK" ]] && say "waiting: lock held by $(cat "$LOCK/owner" 2>/dev/null || echo unknown)"
+    fi
+    sleep 30
+done
+printf 'quiet-gap %s pid %s\n' "$STAMP" "$$" >"$LOCK/owner"
+say "lock taken; free $(free_gib) GiB"
+
+release() {
+    if [[ -d "$LOCK" ]] && grep -q "pid $$" "$LOCK/owner" 2>/dev/null; then
+        rm -f "$LOCK/owner"; rmdir "$LOCK" 2>/dev/null; say "lock released"
+    fi
+    if ! curl -s -m 5 http://127.0.0.1:8003/health >/dev/null 2>&1; then
+        say "restoring production serve"
+        launchctl bootstrap "gui/$(id -u)" "$SERVE_PLIST" >/dev/null 2>&1
+        for _ in $(seq 1 90); do
+            curl -s -m 5 http://127.0.0.1:8003/health 2>/dev/null | grep -q '"ok":true' && break
+            sleep 10
+        done
+        say "production: $(curl -s -m 5 http://127.0.0.1:8003/health 2>/dev/null | head -c 120)"
+    fi
+    rm -f "$QUEUED/quiet-gap-$$"
+}
+trap release EXIT
+
+unset MTPLX_MAX_POWER MTPLX_MAX_FANS MTPLX_FAN_MODE MTPLX_MAX_GPU_FREQ 2>/dev/null || true
+launchctl bootout "gui/$(id -u)/$SERVE_LABEL" >/dev/null 2>&1
+for _ in $(seq 1 30); do pgrep -f "mtplx.server.openai" >/dev/null || break; sleep 2; done
+sleep 5
+say "production evicted; free $(free_gib) GiB; load $(uptime | sed 's/.*averages\?: //')"
+
+cd "$WORKTREE" || exit 1
+
+# ---------------------------------------------------------------- 1. served parity timing
+# The cross-check. Same binary, same pack, a real generation rather than an isolated forward.
+# 24 tokens per case over the four committed h2h prompts.
+# Greedy only: `parity` exposes no sampling flags, so the served sampled class is measured in
+# step 3 through the real server. Greedy is also what verify_class_timing times, which is the
+# comparison this step exists to make.
+for arm in "ar:--block-width 0" "w4:--block-width 4" "w6:--block-width 6" "w8:--block-width 8"; do
+    label="${arm%%:*}"; flags="${arm#*:}"
+    say "--- 1/3 parity $label ($flags), greedy ---"
+    "$RS" parity --pack "$PACK" --reference "$BASE/ar-short/py-bare.json" \
+        --out "$OUT_DIR/parity-$label.json" --max-tokens 24 $flags \
+        >"$OUT_DIR/parity-$label.log" 2>&1
+    say "  parity $label rc=$?: $(grep -E 'tokens in|of [0-9]+ cases identical' "$OUT_DIR/parity-$label.log" | tr '\n' ' ')"
+done
+
+# ---------------------------------------------------------------- 2. class timing, co-stamped
+say "--- 2/3 verify_class_timing rows 2,4,8,16 (same machine state as step 1) ---"
+(
+    cd "$WORKTREE/rust" || exit 1
+    export PATH="$HOME/.cargo/bin:$PATH"
+    MTPLX_CLASS_TIMING_PACK="$PACK" MTPLX_CLASS_TIMING_HISTORY="128,2048" \
+        MTPLX_CLASS_TIMING_ROWS="2,4,8,16" MTPLX_CLASS_TIMING_ROUNDS="25" \
+        MTPLX_CLASS_TIMING_JSON="$OUT_DIR/class-timing.json" \
+        ~/.cargo/bin/cargo test --release -p mtplx-engine verify_class_timing \
+        -- --ignored --nocapture
+) >"$OUT_DIR/class-timing.log" 2>&1
+ct=$?
+say "class timing rc=$ct"
+grep -E "^[0-9]+ rows at|row-stable:" "$OUT_DIR/class-timing.log" | head -20
+
+# ---------------------------------------------------------------- 3. the sweep, quiet
+say "--- 3/3 width sweep, 8 rounds ---"
+OUT_DIR="$OUT_DIR/sweep" ROUNDS=8 bash "$WORKTREE/rust/tools/parity/width_sweep_window.sh"
+sw=$?
+say "width sweep rc=$sw -> $OUT_DIR/sweep"
+
+# ---------------------------------------------------------------- the ledger
+say "--- ledger ---"
+python3 - "$OUT_DIR" "$BASE" <<'EOF'
+import json, re, sys
+from pathlib import Path
+out = Path(sys.argv[1])
+def served(label, mode="greedy"):
+    p = out / f"parity-{label}.log"
+    if not p.exists():
+        return None
+    hit = re.search(r"(\d+) tokens in ([\d.]+)s(?: \((.*)\))?", p.read_text())
+    if not hit:
+        return None
+    tokens, seconds, acc = int(hit.group(1)), float(hit.group(2)), hit.group(3)
+    ms = 1000.0 * seconds / tokens if tokens else 0.0
+    return {"tokens": tokens, "ms_per_token": round(ms, 3), "acceptance": acc}
+print(f"{'parity arm':14s} {'mode':8s} {'ms/token':>9s}  acceptance")
+for label in ("ar", "w4", "w6", "w8"):
+    got = served(label)
+    if got:
+        print(f"{label:14s} {"greedy":8s} {got['ms_per_token']:9.3f}  {got['acceptance']}")
+ct = out / "class-timing.json"
+if ct.exists():
+    d = json.load(open(ct))
+    print("\nclass timing, whole ms by rows (the two must be reconcilable):")
+    for hist in sorted({h["history"] for h in d["histories"]}):
+        line = {h["rows"]: h["items"]["whole"]["median_ms"]
+                for h in d["histories"] if h["history"] == hist}
+        rows = sorted(line)
+        slope = (line[rows[-1]] - line[rows[0]]) / (rows[-1] - rows[0]) if len(rows) > 1 else 0
+        implied1 = line[rows[0]] - slope * (rows[0] - 1)
+        print(f"  history {hist}: " + " ".join(f"{r}rows={line[r]:.3f}" for r in rows) +
+              f"  slope {slope:.3f} ms/row  implied 1-row {implied1:.3f}")
+EOF
+say "=== done, $OUT_DIR ==="

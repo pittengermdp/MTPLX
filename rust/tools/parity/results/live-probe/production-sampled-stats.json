@@ -1,0 +1,33 @@
+{
+ "measured": "2026-12-19T21:5x local, one sampled request against the live serve on :8003",
+ "request": {"temperature": 1.0, "top_p": 0.95, "top_k": 20, "max_tokens": 96, "prompt": "five facts about GPU memory bandwidth (~20 tokens)"},
+ "mtplx_stats": {
+  "block_draft_width": 8,
+  "verify_width_counts": {"8": 35, "4": 9},
+  "drafted_tokens": 272,
+  "accepted_drafts": 53,
+  "drafted_by_depth": [44, 44, 44, 35, 35, 35, 35],
+  "accepted_by_depth": [22, 13, 9, 3, 2, 2, 2],
+  "draft_time_s": 0.111099,
+  "accept_time_s": 0.0,
+  "sampled_draft_chain_status": "off",
+  "sampled_draft_chain_rounds": 0,
+  "sampled_draft_chain_cuts": 0,
+  "draft_sampler_policy": "static",
+  "draft_sampler_policy_source": "family_default",
+  "draft_sampler_resolved_temperature": 1.0,
+  "requested_speculative_depth": 2,
+  "speculative_depth": 0,
+  "rejected_drafts": 219
+ },
+ "reading": {
+  "overall_acceptance_accepted_over_drafted": 0.195,
+  "depth0_acceptance": "22/44 = 0.500",
+  "tokens_per_round_approx": "44 rounds, 53 accepted -> ~2.2",
+  "width_choice": "8 for 35 of 44 rounds, so production really does serve M=8 on this shape"
+ },
+ "open": [
+  "sampled_draft_chain_status is 'off' although sampled_draft_chain is in launch_cuts.DEFAULT_ON and admitted as class B (ADMITTED_BEYOND_A), so requested() defaults True. Either a routing blocker fired (status would read 'declined:<blockers>') or the enclosing claim never ran (status stays 'off'). The documented fallback is 'the stock serial reader runs' (generation.py:19962-19964).",
+  "No committed JSON carries the paired Python arm's 47.2% acceptance: sampled-spec-8ee68d72.json has null acceptance and empty stats. This probe's overall rate is 19.5%, its depth-0 rate 50.0%. So '47.2%' matches the depth-0 definition, not accepted/drafted, and any acceptance comparison has to name which one it means."
+ ]
+}
