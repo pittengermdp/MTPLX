@@ -63,6 +63,24 @@ LANES=(
     "qsa-qkv-off|MTPLX_FUSED_QSA_QKV=0"
 )
 OFF_VALUES=("${LANES[@]#*|}")
+# `LANES_CSV=pair-off,coalesced-off` narrows the sweep to the arms that matter, for a rerun with more
+# rounds in the time one full pass takes. An unknown name is fatal rather than silently dropped, so a
+# typo cannot quietly remove the arm a conclusion rests on.
+if [[ -n "${LANES_CSV:-}" ]]; then
+    wanted="${LANES_CSV//,/|}"
+    filtered=()
+    for entry in "${LANES[@]}"; do
+        label="${entry%%|*}"
+        if [[ "|$wanted|" == *"|$label|"* ]]; then filtered+=("$entry"); fi
+    done
+    for label in ${LANES_CSV//,/ }; do
+        found=0
+        for entry in ${filtered[@]+"${filtered[@]}"}; do [[ "${entry%%|*}" == "$label" ]] && found=1; done
+        [[ $found -eq 1 ]] || { echo "abort: LANES_CSV names unknown arm '$label'"; exit 1; }
+    done
+    [[ ${#filtered[@]} -gt 0 ]] || { echo "abort: LANES_CSV matched no arm"; exit 1; }
+    LANES=("${filtered[@]}")
+fi
 
 mkdir -p "$OUT_DIR/env"
 exec >>"$LOG" 2>&1
