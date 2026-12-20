@@ -6650,3 +6650,35 @@ back: `verify_class_timing` on the Speed pack's shapes reports `kernel_calls +30
 proofs_failed +0` at rows 4 and 8, and it errors rather than reporting a timing when the kernels do
 not run. `MTPLX_QMM_PAD16` is not the missed win either -- its own source says row-stable forwards
 never reach it, so it cannot affect the drafted path, and it pads only at 6 or more rows.
+
+### Production drafts adaptively over 4 and 8, not a static M=8 (MP-M5, 2026-12-19)
+
+The section above says production "stays at `M = block_size`, which is 8". That is wrong in its
+specifics, and the correction makes the arm mismatch larger rather than smaller. Computed by
+calling `mtplx.block_draft.depth.depth_policy_summary(8)` under production's own environment
+(no `MTPLX_BLOCK_DRAFT_WIDTH`, no `MTPLX_BLOCK_DRAFT_ADAPTIVE_WIDTH`):
+
+```
+block_size: 8,  default_linear_width: 4,  max_width: 16,
+candidates: [4, 8],  mode: "adaptive",  engaged: true,
+candidate_source: "default",  adaptive_width_env: false
+```
+
+`adaptive_width_env` is **false** -- `adaptive_width_enabled()` returns False when the variable is
+unset (`depth.py:149-163`) -- yet the policy is still adaptive, because `_resolve_depth_candidates_with_source`
+ends in the built-in branch `if cap == 8 and lo == 4: return (4, 8), "default"` (`depth.py:284-286`)
+with `DEFAULT_MIN_WIDTH = 4` and `DEFAULT_MAX_WIDTH = 16`. So production **probes widths 4 and 8 and
+selects per context bucket on an acceptance EMA**, and `serve_loop.py:7622` logs this summary at
+startup. The consequence stands and is stronger than claimed: a port pinned at `--block-width 4` is
+measured against a server that leaves 4 whenever 8 wins, so the 1.79x is partly an arm choice -- but
+the right matched comparison is "port at its best width" against "production adaptive", not "port at 4"
+against "production at 8". `width_sweep_window.sh` sweeps 2, 3, 4, 6 and 8 to find the port's optimum.
+
+**The traffic production actually serves is long-context, which moves the numerics question.** The
+same log window shows requests of 116,508 / 122,895 / 118,023 prompt tokens at 146.8, 120.0 and
+146.0 decode tok/s (`end_to_end_tok_s` 88.1 / 59.2 / 140.1). On the census that is the *long* arm, and
+the long arm is where `MTPLX_GDN_CHUNKED_WY_NAX` carries 3.885e-02 while `MTPLX_FUSED_QSA_QKV` -- the
+short arm's largest single contributor at 5.655e-02 -- is inert. It is also the arm where the port and
+the stock arm sit **1.709e-02** apart with identical greedy tokens. So the cutover risk concentrates on
+exactly the traffic shape production serves, and the short-prompt attribution that closed cleanly is not
+the arm that decides it.

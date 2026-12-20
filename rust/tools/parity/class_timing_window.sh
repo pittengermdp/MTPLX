@@ -134,8 +134,14 @@ MTPLX_CLASS_TIMING_PACK="$PACK" \
     MTPLX_CLASS_TIMING_JSON="$OUT_DIR/class-timing.json" \
     ~/.cargo/bin/cargo test --release -p mtplx-engine verify_class_timing \
     -- --ignored --nocapture >"$OUT_DIR/class-timing.log" 2>&1
-say "class timing rc=$?"
+rc=$?
+say "class timing rc=$rc"
 say "report: $(grep -cE '^[0-9]+ rows at' "$OUT_DIR/class-timing.log" 2>/dev/null) row/history blocks"
 grep -E "row-stable:|^[0-9]+ rows at|sum of the five|test result|panicked|error:" \
     "$OUT_DIR/class-timing.log" 2>/dev/null | head -60
 say "=== done, $OUT_DIR ==="
+# Propagate the real code: an ignored step must not be reported as a clean window.
+if (( rc != 0 )); then
+    say "failing: the timing step exited $rc, so no class numbers were published"
+    exit "$rc"
+fi
