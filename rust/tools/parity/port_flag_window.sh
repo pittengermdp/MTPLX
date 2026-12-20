@@ -70,7 +70,8 @@ exec >>"$LOG" 2>&1
 say() { printf '%s %s\n' "$(date '+%H:%M:%S')" "$*"; }
 say "=== port flag window $STAMP ==="
 say "worktree $WORKTREE ($(git -C "$WORKTREE" rev-parse --short HEAD 2>/dev/null))"
-say "binary $RS sha256 $(shasum -a 256 "$RS" 2>/dev/null | cut -c1-16)"
+BIN_SHA="$(shasum -a 256 "$RS" 2>/dev/null | cut -c1-16)"
+say "binary $RS sha256 $BIN_SHA"
 [[ -x "$RS" ]] || { say "abort: no release binary at $RS"; exit 1; }
 [[ "$PORT" != 8000 && "$PORT" != 8003 ]] || { say "abort: $PORT is a production port"; exit 1; }
 "$RS" serve --help >"$OUT_DIR/serve-help.txt" 2>&1 || { say "abort: serve --help failed"; exit 1; }
@@ -202,8 +203,19 @@ say "--- run: ${#ARMS[@]} arms x $ROUNDS rounds x ${#MODES[@]} modes, one driver
 # reports n per cell, which makes a thin arm visible instead of silently averaged away.
 #
 # Arm order is reversed on even rounds so a slow drift across the sweep cannot be read as an arm effect.
+#
+# A stop file, because a cell loop cannot be stopped by signal alone. Killing this script while a cell
+# runs does not end the sweep: bash defers the EXIT trap until the foreground child returns and then
+# continues with the next cell, which is how a run I had stopped produced four more cells on a rebuilt
+# binary and made a table header name a build not all of its rows came from. The check is between cells,
+# which bounds the lag at one cell (about 45 s), and it exits through the normal path so the cells that
+# did land are still merged and reported.
+STOP="${STOP:-$HOME/.mtplx/locks/m5-window-stop-port-flags}"
+say "to stop cleanly after the current cell: touch $STOP"
 printf '%s\n' "rounds=$ROUNDS modes=${MODES[*]} lengths=$LENGTHS port=$PORT" >"$OUT_DIR/argv.txt"
+HALTED=0
 for round in $(seq 1 "$ROUNDS"); do
+    if [[ -e "$STOP" ]]; then HALTED=1; say "stop file present before round $round: not starting it"; break; fi
     order=()
     for (( i=0; i<${#ARMS[@]}; i++ )); do order+=("$i"); done
     if (( round % 2 == 0 )); then
@@ -214,6 +226,7 @@ for round in $(seq 1 "$ROUNDS"); do
     for i in "${order[@]}"; do
         arm="${ARMS[i]}"; label="${arm%%|*}"; flags="${arm#*|}"
         for mode in "${MODES[@]}"; do
+            if [[ -e "$STOP" ]]; then HALTED=1; say "stop file present: halting after r$round $label"; break; fi
             cell="$OUT_DIR/cell-r${round}-${label}-${mode}.json"
             "$PY" scripts/bench/qwen4_port/bench_port_fixes.py \
                 --pack "$PACK" --bin "$label=$RS::$flags --no-session-bank" \
@@ -261,14 +274,31 @@ print(f"merged {len(runs)} runs from {len(merged['merged_from'])} attempt file(s
 EOF
 SLEEPS_AFTER="$(sleep_markers)"
 say "pmset sleep entries before/after: $SLEEPS_BEFORE / $SLEEPS_AFTER"
-python3 - "$OUT_DIR" "$rc" "$SLEEPS_BEFORE" "$SLEEPS_AFTER" <<'EOF'
+python3 - "$OUT_DIR" "$HALTED" "$SLEEPS_BEFORE" "$SLEEPS_AFTER" "$BIN_SHA" <<'EOF'
 import json, sys
 from pathlib import Path
-out, rc, before, after = Path(sys.argv[1]), int(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4])
+out, halted, before, after, sha = (Path(sys.argv[1]), int(sys.argv[2]),
+                                   int(sys.argv[3]), int(sys.argv[4]), sys.argv[5])
+data = {}
+try:
+    data = json.loads((out / "port-flags.json").read_text())
+except Exception:
+    pass
+runs = data.get("runs", [])
 (out / "validity.json").write_text(json.dumps({
-    "driver_rc": rc, "sleeps_before": before, "sleeps_after": after,
+    # Cells, not a driver exit code: every cell is its own process, so there is no
+    # single rc to report and an arm missing from the table is the failure to show.
+    "cells_with_rows": len(data.get("merged_from", [])),
+    "runs": len(runs),
+    "arms": len({r.get("variant") for r in runs}),
+    "arm_prompt_groups": len({(r.get("variant"), r.get("prompt")) for r in runs}),
+    "halted_by_stop_file": bool(halted),
+    "binary_sha256_prefix": sha,
+    "sleeps_before": before, "sleeps_after": after,
     "void_timings": after != before,
-    "note": "perf_counter stops across macOS sleep, so any sleep inside the window fabricates rates",
+    "note": "perf_counter stops across macOS sleep, so any sleep inside the window fabricates rates; "
+            "read n per cell from the ledger, since a cell that died leaves its group thin rather than "
+            "failing the run",
 }, indent=1))
 EOF
 
