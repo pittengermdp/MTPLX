@@ -1,0 +1,41 @@
+07:55:50 === proposal-rows probe 20261220-075550 ===
+07:55:50 pack /Users/pittengermdp/.mtplx/slices/qwen4-speed-36L  widths: 2 4 6 8  port 8097
+07:55:50 binary /Users/pittengermdp/.cargo-target/release/mtplx-rs sha256 ef7595901ca592c8
+07:55:50 preflight: uptime 7:55  up 1 day, 12:03, 1 user, load averages: 1.83 3.11 4.06
+07:55:50 preflight: swap total = 1024.00M  used = 40.31M  free = 983.69M  (encrypted)
+07:55:50 preflight: competing none
+07:55:50 prompt words: 8000
+07:55:50 --- block width 2 ---
+07:55:50   load before start:  7:55  up 1 day, 12:03, 1 user, load averages: 1.83 3.11 4.06 (ceiling 8.0)
+07:56:15   sampled     None      362       148    0.409       4    17.337  ms/round draft=2.591 verify=21.993 chain=0.428 rounds=362
+07:56:15   greedy      None      300       212    0.707       4    14.139  ms/round draft=2.618 verify=21.502 chain=0.000 rounds=300
+07:56:15   load after:  7:56  up 1 day, 12:03, 1 user, load averages: 2.20 3.08 4.02
+07:56:21 --- block width 4 ---
+07:56:21   load before start:  7:56  up 1 day, 12:03, 1 user, load averages: 2.26 3.08 4.01 (ceiling 8.0)
+07:56:45   sampled     None      951       189    0.199       4    18.997  ms/round draft=2.879 verify=26.512 chain=0.514 rounds=319
+07:56:45   greedy      None      664       288    0.434       4    12.686  ms/round draft=2.928 verify=26.072 chain=0.000 rounds=224
+07:56:45   load after:  7:56  up 1 day, 12:04, 1 user, load averages: 3.47 3.28 4.06
+07:56:51 --- block width 6 ---
+07:56:51   load before start:  7:56  up 1 day, 12:04, 1 user, load averages: 3.83 3.36 4.08 (ceiling 8.0)
+07:57:20   sampled     None     1893       127    0.067       4    26.159  ms/round draft=3.431 verify=32.153 chain=0.696 rounds=382
+07:57:20   greedy      None     1052       296    0.281       4    15.224  ms/round draft=3.547 verify=32.525 chain=0.000 rounds=216
+07:57:20   load after:  7:57  up 1 day, 12:04, 1 user, load averages: 6.83 4.07 4.31
+07:57:26 --- block width 8 ---
+07:57:26   load before start:  7:57  up 1 day, 12:05, 1 user, load averages: 6.44 4.04 4.29 (ceiling 8.0)
+07:57:52   sampled     None     1643       274    0.167       4    16.585  ms/round draft=3.971 verify=35.041 chain=0.838 rounds=238
+07:57:52   greedy      None     1376       312    0.227       4    15.576  ms/round draft=4.082 verify=35.781 chain=0.000 rounds=200
+07:57:52   load after:  7:57  up 1 day, 12:05, 1 user, load averages: 5.34 3.97 4.26
+07:57:58 --- verdict ---
+ width arm       draft ms/round  acc/drf  rounds
+     2 sampled            2.591    0.409  362
+     2 greedy             2.618    0.707  300
+     4 sampled            2.879    0.199  319
+     4 greedy             2.928    0.434  224
+     6 sampled            3.431    0.067  382
+     6 greedy             3.547    0.281  216
+     8 sampled            3.971    0.167  238
+     8 greedy             4.082    0.227  200
+
+  sampled draft: slope +0.230 ms per unit width, spread 42.9%
+  Inconclusive between the two readings; re-run with more widths or requests.
+07:57:58 === done, /Users/pittengermdp/development/MTPLX/.qwen/worktrees/perf/rust/tools/parity/results/proposal-rows-8k ===

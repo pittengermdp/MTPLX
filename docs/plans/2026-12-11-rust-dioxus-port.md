@@ -7170,3 +7170,44 @@ bit-identical.
 **Gate lesson kept.** An output-equality gate on a speculative-decoding change is not a change-detection
 gate. `proposal_rows_gate.sh` now compares drafts and counters alongside the digest and says which class
 it observed, and it exits non-zero only on a real output difference.
+
+### The width optimum moves with context: 6 short, 4 at ~10K tokens -- so the recommended default is wrong for served traffic (MP-M5, 2026-12-20)
+
+`proposal_rows_probe.sh` re-run with `PROMPT_WORDS=8000` (about 10K tokens) on the 36-layer slice,
+four widths x {greedy, sampled}, four requests per arm, load 1.83 at preflight and no competing jobs.
+
+| width | greedy ms/token **short** | greedy ms/token **~10K** | verify ms/rd short | verify ms/rd ~10K |
+|---|---|---|---|---|
+| 2 | 14.316 | 14.139 | 19.85 | 21.50 |
+| **4** | 12.457 | **12.686** | 22.90 | 26.07 |
+| **6** | **12.445** | 15.224 | 25.83 | 32.52 |
+| 8 | 14.042 | 15.576 | 29.57 | 35.78 |
+
+**Greedy is the reliable ordering** -- deterministic, and the arm whose output the digest gate holds
+bit-identical. Sampled ms/token at n=4 swings hard with the seeded stream (w6 sampled reads 15.572
+short and 26.159 long, which is not a plausible pure context effect), so no conclusion is drawn from
+the sampled column here; it needs more requests before it can carry a claim.
+
+**The optimum moves.** Short context: w4 and w6 are tied to 0.1% (12.457 vs 12.445). At ~10K tokens,
+**w4 is 1.20x better than w6** (12.686 vs 15.224). So width 4 is near-optimal at *both* lengths while
+width 6 -- the value the sweep recommended twelve hours ago -- is 20% off at the shape production
+actually serves (116,508-122,895 tokens in its own log).
+
+**The mechanism is visible in the same table.** Verify cost added by going from a ~40-token to a
+~10K-token prompt, per width: **+1.66 ms at w2, +3.17 at w4, +6.70 at w6, +6.21 at w8** -- growth
+tracking rows-per-round almost exactly, which is what per-row KV re-reads predict and what the
+independent class measurement of `attention` at 1.224 ms/row @2,048 (4.6x its short-context slope)
+already said.
+
+**This is the empirical case for adaptive width, not a hypothesis.** Production probes [4, 8] per
+context bucket and can afford the wide end because its per-row verify is cheaper; the port's rows cost
+more, so a fixed width is wrong at one end of the range whichever value is chosen. Two readings of the
+same data:
+
+- **Cheap fix, do now:** default the port to width **4**, not 6. It ties at short context and is 20%
+  better at long, so it is the better single constant.
+- **Real fix:** pick the width from context length, as production does. Threshold from these points:
+  wide while context is small, narrow by ~2K tokens.
+
+Also note what this does **not** change: the port-vs-Python ratio. Both engines' per-forward costs are
+unchanged by width choice, and the ~1.5x trunk term still dominates.

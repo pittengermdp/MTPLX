@@ -91,6 +91,12 @@ wait_quiet() {
 }
 
 LOAD_CEILING="${LOAD_CEILING:-8.0}"
+# Context length matters more than anything else measured here: per-row attention costs
+# 1.224 ms at 2,048 tokens against 0.265 ms at 128, and production serves 116K+. Setting
+# PROMPT_WORDS runs the same arms on a long prompt so the width optimum can be checked at the
+# shape that is actually served rather than assumed from a 40-token request.
+PROMPT_WORDS="${PROMPT_WORDS:-0}"
+say "prompt words: $PROMPT_WORDS"
 for width in $WIDTHS; do
     say "--- block width $width ---"
     say "  load before start: $(uptime | sed 's/.*averages\?: //') (ceiling $LOAD_CEILING)"
@@ -105,9 +111,9 @@ for width in $WIDTHS; do
     fi
     # One warm-up request absorbs first-touch helper builds, then the measured four.
     "$PY" "$WORKTREE/scripts/bench/qwen4_port/probe_served_width.py" \
-        --port "$PORT" --label "w$width" --requests 1 --max-tokens 32 >/dev/null 2>&1
+        --port "$PORT" --label "w$width" --requests 1 --max-tokens 32 --prompt-words "$PROMPT_WORDS" >/dev/null 2>&1
     "$PY" "$WORKTREE/scripts/bench/qwen4_port/probe_served_width.py" \
-        --port "$PORT" --label "w$width" --requests 4 --max-tokens 128 \
+        --port "$PORT" --label "w$width" --requests 4 --max-tokens 128 --prompt-words "$PROMPT_WORDS" \
         >"$OUT_DIR/probe-w$width.txt" 2>&1
     say "  $(sed -n '3p' "$OUT_DIR/probe-w$width.txt")"
     say "  $(sed -n '4p' "$OUT_DIR/probe-w$width.txt")"

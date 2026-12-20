@@ -35,6 +35,31 @@ PROMPT = (
     "Do not explain them further."
 )
 
+# Roughly one token per word for this filler, and deterministic: the probe compares engines on the
+# same bytes, so a prompt that drifted between runs would move acceptance as well as timing.
+_FILLER = (
+    "The measured decode rate depended on the resident weight budget, the drafter width, the "
+    "acceptance depth and the size of the retained key-value context, which together explain most "
+    "of the variation seen between otherwise identical requests. "
+)
+
+
+def long_prompt(words: int) -> str:
+    """A prompt of roughly `words` words, ending on the short instruction.
+
+    Exists because every throughput number in the plan was measured on ~40-token prompts while the
+    served log shows requests of 116,508 to 122,895 tokens, and the measured per-row attention cost
+    is 1.224 ms at 2,048 tokens against 0.265 ms at 128. A block width chosen on short prompts may
+    be the wrong choice at the shape that is actually served.
+    """
+    # Slice by word, not by character: cutting the assembled text at N characters yields roughly
+    # N/6.7 words, so a "--prompt-words 8000" request would have run ~1,200 words under a label
+    # claiming 8,000.
+    units = _FILLER.split()
+    repeated = units * (max(1, words) // len(units) + 1)
+    body = " ".join(repeated[:words])
+    return body + "\n\n" + PROMPT
+
 SPEC_KEYS = ("block_draft_width", "drafted_tokens", "accepted_drafts", "draft_n",
              "draft_n_accepted")
 
@@ -86,8 +111,9 @@ def round_count(stats: dict) -> int:
     return 0
 
 
-def request_once(port: int, *, sampling: str, max_tokens: int) -> dict:
-    messages = [{"role": "user", "content": PROMPT}]
+def request_once(port: int, *, sampling: str, max_tokens: int, words: int = 0) -> dict:
+    content = long_prompt(words) if words else PROMPT
+    messages = [{"role": "user", "content": content}]
     body: dict = {"messages": messages, "stream": True, "max_tokens": max_tokens}
     if sampling == "sampled":
         body.update({"temperature": 1.0, "top_p": 0.95, "top_k": 20})
@@ -145,6 +171,13 @@ def main() -> int:
     parser.add_argument("--requests", type=int, default=3)
     parser.add_argument("--max-tokens", type=int, default=64)
     parser.add_argument(
+        "--prompt-words",
+        type=int,
+        default=0,
+        help="pad the prompt to roughly this many words (0 keeps the short one). The block "
+        "width chosen on a 40-token prompt may not be the best one at served context lengths.",
+    )
+    parser.add_argument(
         "--sampling",
         choices=("sampled", "greedy", "both"),
         default="both",
@@ -168,7 +201,9 @@ def main() -> int:
         ms_per_token: list = []
         phase_rows = []
         for _ in range(args.requests):
-            got = request_once(args.port, sampling=mode, max_tokens=args.max_tokens)
+            got = request_once(
+                args.port, sampling=mode, max_tokens=args.max_tokens, words=args.prompt_words
+            )
             # The port nests its whole SpecStats under mtplx_stats.speculation, so a flat
             # merge loses block_draft_width / drafted_tokens and the row prints empty
             # columns while the phase columns still fill -- which reads as "no counters"
