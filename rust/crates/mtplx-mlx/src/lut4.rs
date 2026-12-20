@@ -477,6 +477,24 @@ impl Lut4Switch {
     /// Python's `down` for a `lut4_lm` projection: `rows` (`[n, 1, in]`)
     /// rotated by the FWHT32 kernel when the block is 32, then the tile
     /// kernel over the sorted pairs.
+    /// The tiling this module's next launch takes: Python's `plan` called with
+    /// **the module's own pairing**, at the pack's 4 bits.
+    ///
+    /// This used to be a constant `false` inside [`Self::project`], which had two
+    /// consequences. Any call at 48 or more rows per expert asked for the down
+    /// product's plan instead of the paired gate+up plan Python records
+    /// (`Plan(2, 2, 3, db, 0)` on one die against `(2, 4, 4, db, 32)`), and
+    /// [`kernels::plan_env_name`] never returned the gate+up name, so
+    /// `MTPLX_QWEN4_PREFILL_MOE_TILE_PLAN_GATEUP` could not be read at all.
+    ///
+    /// Below 48 rows per expert the two pairings answer identically, so decode and
+    /// a narrow draft keep the tiling they had before — which is why reading this
+    /// as a numerics change is wrong and reading it as a prefill one is right.
+    #[must_use]
+    pub fn plan_for(&self, rows: i32, gpu_cores: Option<u32>) -> kernels::Plan {
+        kernels::plan(rows, self.experts(), self.paired, 4, gpu_cores)
+    }
+
     fn project(
         &self,
         rows: &Array,
@@ -498,7 +516,7 @@ impl Lut4Switch {
                 }
             }
         };
-        let plan = kernels::plan(indices.shape()[0], self.experts(), false, 4, None);
+        let plan = self.plan_for(indices.shape()[0], None);
         kernels::tiles(&rotated, row_map, self, indices, plan)
     }
 

@@ -272,16 +272,26 @@ pub fn parse_plan(raw: &str) -> Option<Plan> {
     plan.valid().then_some(plan)
 }
 
+/// The environment switch a call of this pairing consults, ahead of [`PLAN_ENV`].
+///
+/// Split out so a test can pin which name a paired call reads: Python's
+/// `_forced_plan` takes `paired: bool | None` and consults `ENV_PLAN_GATEUP` only
+/// when it is exactly `True`, so a caller that hardcodes an unpaired call makes
+/// `MTPLX_QWEN4_PREFILL_MOE_TILE_PLAN_GATEUP` unreachable rather than merely unused.
+#[must_use]
+pub const fn plan_env_name(paired: bool) -> &'static str {
+    if paired {
+        PLAN_GATE_UP_ENV
+    } else {
+        PLAN_DOWN_ENV
+    }
+}
+
 /// The plan a switch forces (`_forced_plan`): the product's own switch when
 /// it parses, else [`PLAN_ENV`].
 fn forced_plan(paired: bool) -> Option<Plan> {
     let read = |name: &str| std::env::var(name).ok().as_deref().and_then(parse_plan);
-    read(if paired {
-        PLAN_GATE_UP_ENV
-    } else {
-        PLAN_DOWN_ENV
-    })
-    .or_else(|| read(PLAN_ENV))
+    read(plan_env_name(paired)).or_else(|| read(PLAN_ENV))
 }
 
 /// The tiling for a call of `rows` routed rows over `experts` experts,
@@ -305,8 +315,10 @@ pub fn plan(rows: i32, experts: i32, paired: bool, bits: i32, gpu_cores: Option<
         return p(2, 2, 2, 32);
     }
     // Read only where it can change the plan, as the core count is read
-    // from `ioreg` the first time: an unpaired call under 8 bits, which
-    // every `lut4_lm` call is, takes the same plan on one die or two.
+    // from `ioreg` the first time: an unpaired call under 8 bits takes the same
+    // plan on one die or two. That shortcut covers the `down_proj` product only —
+    // a paired `lut4_lm` gate+up call reaches the `paired` arms below once it has
+    // 48 or more rows per expert, exactly as Python's non-dual-die branch does.
     if !paired && bits < 8 {
         return p(2, 4, 4, 32);
     }
@@ -1432,6 +1444,121 @@ mod tests {
         assert_eq!(plan(32_768, 256, false, 8, Some(80)), p(2, 4, 8, 32));
         assert_eq!(plan(12_288, 256, false, 8, Some(80)), p(2, 2, 4, 32));
         assert_eq!(plan(5, 0, false, 4, Some(40)), p(2, 2, 2, 32));
+    }
+
+    /// A module asks for the tiling of **its own** pairing, and the two answers
+    /// provably coincide below 48 rows per expert.
+    ///
+    /// `project` passed a literal `false` here, so a paired gate+up call got the down
+    /// product's plan once a chunk was wide enough for the table to branch, and
+    /// Python's gate+up plan switch had no reader at all. The agreement below the
+    /// boundary is the half that made shipping pairing inert at decode widths, so it
+    /// is asserted rather than assumed; the divergence above it is what this fixes.
+    #[test]
+    fn a_module_asks_for_its_own_pairing_at_the_boundary() {
+        // One expert keeps `per_expert` equal to `rows`, so the 48-row boundary is
+        // reachable without allocating a 256-expert buffer.
+        let plain = module(1, 64, 128, 64, 32, true).expect("an unpaired module");
+        let gate = module(1, 64, 128, 64, 32, true).expect("a gate half");
+        let up = module(1, 64, 128, 64, 32, true).expect("an up half");
+        // Both halves are moved: `paired_from` takes owned halves, and re-reading
+        // `gate`/`up` afterwards would need clones this test has no use for.
+        let paired = Lut4Switch::paired_from(
+            "switch_mlp",
+            Lut4Half {
+                weight: gate.weight,
+                scales: gate.scales,
+                signs: gate.signs,
+            },
+            Lut4Half {
+                weight: up.weight,
+                scales: up.scales,
+                signs: up.signs,
+            },
+            Some(64),
+            32,
+        )
+        .expect("a paired gate+up module");
+        assert!(!plain.paired, "the unpaired module is the control");
+        assert!(paired.paired, "the fused module is the case under test");
+
+        for rows in [1, 8, 47] {
+            assert_eq!(
+                plain.plan_for(rows, Some(40)),
+                paired.plan_for(rows, Some(40)),
+                "{rows} rows per expert is below the boundary, so pairing must not move the plan"
+            );
+        }
+        for (rows, one_die_plain, one_die_paired, two_die_paired) in [
+            (48, p(2, 4, 4, 32), p(2, 2, 3, 0), p(2, 2, 4, 32)),
+            (4_096, p(2, 4, 4, 32), p(2, 2, 3, 0), p(2, 2, 4, 32)),
+        ] {
+            assert_eq!(
+                plain.plan_for(rows, Some(40)),
+                one_die_plain,
+                "{rows} unpaired on one die"
+            );
+            assert_eq!(
+                paired.plan_for(rows, Some(40)),
+                one_die_paired,
+                "{rows} paired on one die: Python's gate+up plan, not the down plan"
+            );
+            assert_eq!(
+                paired.plan_for(rows, Some(80)),
+                two_die_paired,
+                "{rows} paired on two dies"
+            );
+            assert_eq!(
+                paired.plan_for(rows, Some(40)),
+                plan(rows, 1, true, 4, Some(40)),
+                "the module's answer is plan() called with its own pairing"
+            );
+        }
+    }
+
+    /// Python's `_forced_plan` consults `ENV_PLAN_GATEUP` only for a call that is
+    /// exactly paired, so the name is reachable only if some caller reports pairing.
+    #[test]
+    fn a_paired_call_reads_the_gate_up_plan_switch() {
+        assert_eq!(
+            super::plan_env_name(true),
+            "MTPLX_QWEN4_PREFILL_MOE_TILE_PLAN_GATEUP"
+        );
+        assert_eq!(
+            super::plan_env_name(false),
+            "MTPLX_QWEN4_PREFILL_MOE_TILE_PLAN_DOWN"
+        );
+        assert_ne!(
+            super::plan_env_name(true),
+            super::plan_env_name(false),
+            "one switch cannot serve both products"
+        );
+    }
+
+    /// Why a plan change cannot move a bit here: the tile kernel has no split-K
+    /// accumulation and no atomic write, so each output element is produced by one
+    /// threadgroup over a fixed compile-time K loop however `tn`, `rg` and `tx` divide
+    /// the work. If a future kernel adds atomics or a K split, this test fails and the
+    /// inertness claim above has to be re-argued, not quietly kept.
+    #[test]
+    fn the_tile_plan_moves_work_and_not_arithmetic() {
+        for (name, text) in [
+            ("tile source", TILES_SOURCE),
+            ("tile header", &tile_header().expect("the header composes")),
+        ] {
+            assert!(
+                !text.contains("atomic"),
+                "{name} gained an atomic write: a plan change can now reorder accumulation"
+            );
+            assert!(
+                !text.to_lowercase().contains("interlock"),
+                "{name} gained a device-wide reduction"
+            );
+        }
+        assert!(
+            TILES_SOURCE.contains("K_IT"),
+            "the K loop is no longer a compile-time count, so tile shape may bound it"
+        );
     }
 
     #[test]
