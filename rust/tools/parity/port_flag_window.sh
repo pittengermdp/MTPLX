@@ -46,6 +46,18 @@ LOG="$OUT_DIR/window.log"
 ROUNDS="${ROUNDS:-3}"
 PORT="${PORT:-8096}"
 MIN_FREE_GIB="${MIN_FREE_GIB:-35}"
+# The CPU ceiling, measured rather than chosen. Load 8 is the bar this machine has already been gated at:
+# `phase8_workloads.py --max-load` defaults to 8.0, `skew_plan_ab.sh` ships `MAX_LOAD=8`, and the 2026-12-15
+# record says plainly that *"numbers taken at load 10 are void"*. Both directions have evidence here: the
+# 2026-12-21 02:00 sweep that produced publishable numbers peaked at load1 **7.14**, and the 08:42 window run
+# whose timings were void sat at **35-40** because of an unrelated `ln2_logger perf` job. A gate that refused
+# below 7 would starve the nightly; one that accepted 35 is not a gate.
+#
+# What this script did NOT have before 2026-12-21 was any load term at all: `room()` read free GiB and swap
+# only, and the sole CPU figure was `load1_after` recorded per cell after the fact and printed at the end. So
+# a sweep could run its 55 minutes at load 40, print "load ... max 40", and still hand back a table of ms/token
+# deltas as findings. That is the fail-open shape this file was audited for the day before.
+MAX_LOAD="${MAX_LOAD:-8}"
 PAIR="${PAIR:-MTPLX_FUSED_GATE_UP=1}"
 H32="${H32:-MTPLX_PREFILL_MOE_FUSED_OUT_H32=1}"
 BUF="${BUF:-MTPLX_DECODE_BUFFER_RULE=lifted}"
@@ -85,6 +97,7 @@ ARMS=(
 )
 
 mkdir -p "$OUT_DIR"
+exec 9>&1  # the caller's stdout, so GUARD_SELFTEST can be read without chasing the log
 exec >>"$LOG" 2>&1
 say() { printf '%s %s\n' "$(date '+%H:%M:%S')" "$*"; }
 say "=== port flag window $STAMP ==="
@@ -162,10 +175,54 @@ hit = re.search(r"used = ([\d.]+)M", sys.stdin.read())
 print(round(float(hit.group(1)) / 1024, 1) if hit else -1.0)'
 }
 
-room() {
-    python3 -c 'import sys;sys.exit(0 if float(sys.argv[1])>=float(sys.argv[2]) and 0<=float(sys.argv[3])<=float(sys.argv[4]) else 1)' \
-        "$(free_gib)" "$MIN_FREE_GIB" "$(swap_used_gib)" "$MAX_SWAP_USED_GIB"
+load1() {
+    # 1-minute load average. Unreadable must never read as idle: a gate whose predicate cannot match is the
+    # fail-open this file keeps producing, and here it would fail in the permissive direction.
+    local raw
+    raw="$(sysctl -n vm.loadavg 2>/dev/null | tr -dc '0-9. ' | awk '{print $1}')"
+    printf '%s' "${raw:-999}"
 }
+
+room() {
+    python3 -c 'import sys;sys.exit(0 if float(sys.argv[1])>=float(sys.argv[2]) and 0<=float(sys.argv[3])<=float(sys.argv[4]) and float(sys.argv[5])<=float(sys.argv[6]) else 1)' \
+        "$(free_gib)" "$MIN_FREE_GIB" "$(swap_used_gib)" "$MAX_SWAP_USED_GIB" "$(load1)" "$MAX_LOAD"
+}
+
+# Guard self-test: `GUARD_SELFTEST=1 bash port_flag_window.sh` exercises the shipped `load1` and `room()`
+# against the live machine and against forced values, then exits -- before the queue marker is written, before
+# the lock is taken, and without touching production or the GPU.
+#
+# It runs here rather than after `: > "$QUEUED/..."` because the EXIT trap is not installed until after the
+# waiting loop, so an exit inside the self-test at that point would leave a stale queue marker behind -- the
+# "empty lock is not an empty queue" condition this whole directory treats as a hazard.
+#
+# The reason this exists at all: every gate added to this file so far was verified against an extracted copy
+# of its own text, and on 2026-12-21 that habit was shown to test the extraction rather than the file. A load
+# term that cannot match also fails in the permissive direction, which is how this script could run a 55-minute
+# timing sweep at load 35-40 and still print a table of findings.
+if [[ "${GUARD_SELFTEST:-0}" == "1" ]]; then
+    exec 1>&9 2>&9
+    echo "--- load1() live: $(load1)"
+    if room; then echo "--- room() live: QUIET"; else echo "--- room() live: refuses"; fi
+    # Force load to be the only failing term. If room() accepts these, the new gate is inert and the sweep
+    # would run on a saturated machine exactly as it did this morning.
+    free_gib() { printf '99'; }
+    swap_used_gib() { printf '2'; }
+    load1() { printf '35'; }
+    if room; then echo "FAIL: room() accepted load 35 with ample memory -- gate is inert"; exit 1; fi
+    echo "--- refused load 35 (memory ample) as required"
+    load1() { printf '999'; }
+    if room; then echo "FAIL: unreadable load passed the gate"; exit 1; fi
+    echo "--- refused unreadable load"
+    load1() { printf '3'; }
+    if ! room; then echo "FAIL: room() rejects an idle machine -- the gate would starve the nightly"; exit 1; fi
+    echo "--- accepted load 3"
+    echo "    ceiling in force: MAX_LOAD=$MAX_LOAD (phase8_workloads.py --max-load default 8.0;"
+    echo "    2026-12-15 record voids load 10; the 2026-12-21 02:00 sweep that produced publishable numbers"
+    echo "    peaked at 7.14, the 08:42 void one at 35-40)"
+    echo "SELF-TEST OK"
+    exit 0
+fi
 
 : > "$QUEUED/port-flags-$$"
 start="$(date +%s)"
@@ -181,20 +238,44 @@ while :; do
         say "waiting: lock taken under us by $(cat "$LOCK/owner" 2>/dev/null || echo unknown)"
     else
         [[ -d "$LOCK" ]] && say "waiting: lock held by $(cat "$LOCK/owner" 2>/dev/null || echo unknown)"
-        # Only claim a memory shortage when there is one. The first draft of this printed "free
-        # 65.7 GiB under the 35 GiB floor" every 30 s while the queue was healthy, because the
-        # `else` branch covers both reasons to keep waiting.
-        free="$(free_gib)"; swap="$(swap_used_gib)"
-        python3 -c 'import sys;sys.exit(0 if float(sys.argv[1])<float(sys.argv[2]) or not 0<=float(sys.argv[3])<=float(sys.argv[4]) else 1)' \
-            "$free" "$MIN_FREE_GIB" "$swap" "$MAX_SWAP_USED_GIB" \
-            && say "waiting: free $free GiB (floor $MIN_FREE_GIB), swap $swap GiB (ceiling $MAX_SWAP_USED_GIB; negative means unreadable)"
+        # Print every term, not only the ones the previous version knew about. The condition is now a
+        # three-way one (free, swap, load) and a `python` predicate that reports only two of them would make a
+        # load-only stall silent — which is precisely how the 2026-12-15 window burned 49 minutes looking like a
+        # hang while the blocker was load 9.2-10.8 against a <= 8 ceiling. Each line states value and limit.
+        free="$(free_gib)"; swap="$(swap_used_gib)"; load="$(load1)"
+        say "waiting: free $free GiB (floor $MIN_FREE_GIB), swap $swap GiB (ceiling $MAX_SWAP_USED_GIB; negative means unreadable), load1 $load (ceiling $MAX_LOAD)"
     fi
     sleep 30
 done
 printf 'port-flags %s pid %s\n' "$STAMP" "$$" >"$LOCK/owner"
 say "lock taken; free $(free_gib) GiB; swap used $(swap_used_gib) GiB; load $(uptime | sed 's/.*averages\?: //')"
 
+# Sample load across the whole sweep, because the entry gate is not sufficient and today proved it.
+#
+# The sweep runs ~55 minutes (72 cells), and the contamination I actually hit on 2026-12-21 was a job that
+# started *after* entry: an unrelated `ln2_logger perf` pushed load1 to 35-40 mid-window, and the only CPU
+# figure this script kept was `load1_after` per cell, printed at the end as prose. The table of ms/token
+# deltas above it still read as findings. A ceiling checked once at admission cannot see that, so the peak is
+# measured and then used to void the timings in `validity.json`.
+LOAD_SAMPLES="$OUT_DIR/load-samples.txt"
+: > "$LOAD_SAMPLES"
+(
+    while :; do
+        printf '%s %s\n' "$(date +%s)" "$(load1)" >> "$LOAD_SAMPLES"
+        sleep 60
+    done
+) &
+SAMPLER_PID=$!
+say "load sampler started (pid $SAMPLER_PID, every 60 s)"
+
 release() {
+    # Stop the sampler first and by pid, never by pattern: a broad kill would match other sessions' work on a
+    # shared box, and an orphaned `while :` loop would keep appending to this run's file after the lock is gone.
+    if [[ -n "${SAMPLER_PID:-}" ]]; then
+        kill "$SAMPLER_PID" 2>/dev/null
+        wait "$SAMPLER_PID" 2>/dev/null
+        SAMPLER_PID=""
+    fi
     if [[ "${EVICTED:-0}" == "1" ]]; then
         say "restoring production serve"
         launchctl bootstrap "gui/$(id -u)" "$SERVE_PLIST" >/dev/null 2>&1
@@ -364,17 +445,38 @@ if unknown:
 EOF
 SLEEPS_AFTER="$(sleep_markers)"
 say "pmset sleep entries before/after: $SLEEPS_BEFORE / $SLEEPS_AFTER"
-python3 - "$OUT_DIR" "$HALTED" "$SLEEPS_BEFORE" "$SLEEPS_AFTER" "$BIN_SHA" <<'EOF'
+# Stop sampling before reading it, so the peak covers the sweep and not the report.
+if [[ -n "${SAMPLER_PID:-}" ]]; then kill "$SAMPLER_PID" 2>/dev/null; wait "$SAMPLER_PID" 2>/dev/null; SAMPLER_PID=""; fi
+if [[ -s "$LOAD_SAMPLES" ]]; then
+    say "load during run: $(awk '{print $2}' "$LOAD_SAMPLES" | sort -g | tail -1) peak, $(wc -l < "$LOAD_SAMPLES" | tr -d ' ') samples, ceiling $MAX_LOAD"
+else
+    say "WARNING: no load samples were recorded, so the timings below are unqualified rather than verified quiet"
+fi
+python3 - "$OUT_DIR" "$HALTED" "$SLEEPS_BEFORE" "$SLEEPS_AFTER" "$BIN_SHA" "$MAX_LOAD" <<'EOF'
 import json, sys
 from pathlib import Path
 out, halted, before, after, sha = (Path(sys.argv[1]), int(sys.argv[2]),
                                    int(sys.argv[3]), int(sys.argv[4]), sys.argv[5])
+ceiling = float(sys.argv[6])
 data = {}
 try:
     data = json.loads((out / "port-flags.json").read_text())
 except Exception:
     pass
 runs = data.get("runs", [])
+
+# The run's own load peak, from the sampler. Absent samples are a gate that did not run, which must not be
+# reported as a gate that passed: `loads_ok = peak is not None and peak <= ceiling` treats a missing file as a
+# refusal, and the note says so rather than leaving the table to look verified.
+peak, samples = None, 0
+try:
+    vals = [float(line.split()[1]) for line in
+            (out / "load-samples.txt").read_text().splitlines() if len(line.split()) >= 2]
+    if vals:
+        peak, samples = max(vals), len(vals)
+except FileNotFoundError:
+    pass
+loads_ok = peak is not None and peak <= ceiling
 (out / "validity.json").write_text(json.dumps({
     # Cells, not a driver exit code: every cell is its own process, so there is no
     # single rc to report and an arm missing from the table is the failure to show.
@@ -385,10 +487,20 @@ runs = data.get("runs", [])
     "halted_by_stop_file": bool(halted),
     "binary_sha256_prefix": sha,
     "sleeps_before": before, "sleeps_after": after,
-    "void_timings": after != before,
-    "note": "perf_counter stops across macOS sleep, so any sleep inside the window fabricates rates; "
-            "read n per cell from the ledger, since a cell that died leaves its group thin rather than "
-            "failing the run",
+    "load1_peak": peak, "load1_samples": samples, "load1_ceiling": ceiling,
+    # Timing validity: a sleep inside the window fabricates rates (perf_counter stops across sleep), and a
+    # busy CPU invalidates them even with memory ample. Both void the ms columns while leaving the cell
+    # coverage and the output digests usable, so the record says which is which instead of discarding the run.
+    "void_timings": after != before or not loads_ok,
+    "timings_void_reason": (
+        None if (after == before and loads_ok) else
+        ("machine slept during the window" if after != before else
+         (f"load1 peaked at {peak} against a ceiling of {ceiling}" if peak is not None
+          else "no load samples were recorded, so the run cannot be shown to have been quiet"))),
+    "note": "perf_counter stops across macOS sleep, so any sleep inside the window fabricates rates; load is "
+            "sampled every 60 s across the sweep because a saturated CPU voids timings even when memory is "
+            "ample, and the entry gate alone cannot see a job that starts mid-run; read n per cell from the "
+            "ledger, since a cell that died leaves its group thin rather than failing the run",
 }, indent=1))
 EOF
 
@@ -404,6 +516,21 @@ if not src.exists():
     raise SystemExit(1)
 d = json.loads(src.read_text())
 runs = d.get("runs", [])
+
+# Say it before the table, not after it. A banner at the end of a long ledger is what a reader pastes past on
+# the way to the numbers, and the ms/token column is the only thing anyone quotes from this output.
+try:
+    val = json.loads((out / "validity.json").read_text())
+except Exception:
+    val = {}
+if val.get("void_timings"):
+    print(f"TIMINGS VOID: {val.get('timings_void_reason', 'reason not recorded')}")
+    print("  the ms/token table below is printed for completeness. Digests and cell coverage remain valid.\n")
+elif val:
+    print(f"timings qualified: no sleep, load1 peak {val.get('load1_peak')} over "
+          f"{val.get('load1_samples')} samples (ceiling {val.get('load1_ceiling')})\n")
+else:
+    print("NOTE: no validity.json, so nothing here is qualified as quiet or void\n")
 arms: dict[str, dict[str, list[float]]] = {}
 drafted: dict[str, int] = {}
 for r in runs:
