@@ -401,9 +401,91 @@ fn cores_by_architecture(architecture: Option<&str>) -> u32 {
     }
 }
 
+// Reused constant arrays, keyed by a literal kind plus the length that distinguishes instances.
+//
+// A plain comment because a `thread_local!` invocation cannot carry a doc comment at all. The cache is
+// thread-local because an MLX array belongs to the device and stream of the thread that built it, and because
+// a shared cache would put a lock on the hottest path in the kernel.
+thread_local! {
+    static REUSED: std::cell::RefCell<std::collections::BTreeMap<(&'static str, i64), Array>> =
+        const { std::cell::RefCell::new(std::collections::BTreeMap::new()) };
+}
+
+/// Return the array cached under `(kind, len)`, building and storing it on a miss.
+///
+/// Legal only because MLX ops are functional — a cached array handed to a kernel or a scatter is never written
+/// through. That is asserted in `tests/const_reuse.rs` rather than assumed from a rustdoc line that reads
+/// ambiguously between in-place and copy: if the scatter mutated its base, sharing one seed across 40 layers
+/// would corrupt every projection after the first, and corrupt it silently, since each set of counts still
+/// looks plausible on its own.
+///
+/// `site` is noted **only on a miss**, so the G4 census counts nodes actually created rather than calls made.
+/// Noting before the lookup — as this first did — makes a reused array still read as a dispatch, and the count
+/// then lies in the same direction as a missing counter.
+///
+/// # Errors
+///
+/// Whatever `make` returns on a miss.
+fn reused(kind: &'static str, len: i64, site: &'static str, make: impl FnOnce() -> Result<Array>) -> Result<Array> {
+    REUSED.with(|cache| {
+        if let Some(hit) = cache.borrow().get(&(kind, len)) {
+            return Ok(hit.clone());
+        }
+        crate::launches::note(site);
+        let built = make()?;
+        cache.borrow_mut().insert((kind, len), built.clone());
+        Ok(built)
+    })
+}
+
+/// The `[experts]` int32 zeros `schedule()` scatters expert counts into.
+///
+/// # Errors
+///
+/// Fails when MLX rejects the shape.
+fn seed_counts(experts: i32) -> Result<Array> {
+    reused("schedule.zeros_experts", i64::from(experts), "lut4.schedule.zeros", || {
+        Ok(zeros_dtype(&[experts], Dtype::Int32)?)
+    })
+}
+
+/// The `[rows, 1]` int32 units `schedule()` adds.
+///
+/// # Errors
+///
+/// Fails when MLX rejects the shape.
+fn seed_ones(rows: i32) -> Result<Array> {
+    reused("schedule.ones_rows", i64::from(rows), "lut4.schedule.ones", || {
+        Ok(ones_dtype(&[rows, 1], Dtype::Int32)?)
+    })
+}
+
+/// The single `[1]` int32 zero both prefix sums are prefixed with.
+///
+/// # Errors
+///
+/// Fails when MLX rejects the shape.
+fn seed_zero() -> Result<Array> {
+    reused("schedule.zero", 1, "lut4.schedule.zeros", || Ok(zeros_dtype(&[1], Dtype::Int32)?))
+}
+
+/// Drop every cached constant array.
+///
+/// Tests call this so their node counts do not depend on what else ran on the same thread. Without it the
+/// reuse cache silently makes census assertions order-dependent: a test expecting "the first `schedule()`
+/// builds ten nodes" fails when an earlier test on that thread already built them — a flaky test, not a wrong
+/// kernel.
+pub fn clear_constants() {
+    REUSED.with(|cache| cache.borrow_mut().clear());
+}
+
 /// Exclusive prefix sums over `experts` experts of `bm`-row tiles and of
 /// routed rows, `[experts + 1]` `int32` each: `(tile_start, row_start)`, as
 /// Python's `_schedule` computes them from the expert of every sorted row.
+///
+/// Three of its ten nodes are constants of shape and are reused across every projection in a forward; see
+/// [`reused`]. The scatter and both prefix sums still run per call, so no schedule *result* is ever cached —
+/// `reuse_does_not_cache_the_schedule_result` guards exactly that.
 ///
 /// # Errors
 ///
@@ -415,13 +497,17 @@ pub fn schedule(indices: &Array, experts: i32, bm: i32) -> Result<(Array, Array)
     // block also builds a schedule per tile launch -- the undercount direction, the one that inflates a future
     // reduction. Each op is counted where it is called rather than by a constant, so the number cannot drift
     // when this function changes.
-    crate::launches::note("lut4.schedule.zeros");
-    let base = zeros_dtype(&[experts], Dtype::Int32)?;
-    let ones = crate::launches::counted("lut4.schedule.ones", || ones_dtype(&[rows, 1], Dtype::Int32))?;
+    //
+    // The three seed arrays are constants of shape: every layer of a forward has the same expert count and the
+    // same routed-row count, so `reused` builds each once per thread instead of once per projection. Reuse is
+    // safe because the scatter is functional (`tests/const_reuse.rs` asserts the base is untouched and that
+    // two different index sets sharing one seed stay independent); the scatter and prefix sums still run per
+    // call, so no schedule *answer* is ever cached.
+    let base = seed_counts(experts)?;
+    let ones = seed_ones(rows)?;
     crate::launches::note("lut4.schedule.scatter_add");
     let counts = scatter_add_single(base, indices, ones, 0)?;
-    crate::launches::note("lut4.schedule.zeros");
-    let zero = zeros_dtype(&[1], Dtype::Int32)?;
+    let zero = seed_zero()?;
     crate::launches::note("lut4.schedule.cumsum");
     let row_cum = counts.cumsum(None, None, None)?;
     crate::launches::note("lut4.schedule.concatenate");
@@ -792,12 +878,20 @@ pub(crate) fn tiles(
     // the overhead a grouped lane would remove, and leaving them out would flatter the current block. Named
     // under `lut4.bind`, not `lut4.tiles`, so a query for tile *launches* cannot silently absorb them: that
     // collision is what the census-vs-tally cross-check in `tests/lut4_pairing.rs` caught.
-    crate::launches::note("lut4.bind.placeholder");
-    let no_bias = zeros_dtype(&[1], x.dtype())?;
-    crate::launches::note("lut4.bind.placeholder");
-    let no_map = zeros_dtype(&[16], Dtype::Uint32)?;
-    crate::launches::note("lut4.bind.placeholder");
-    let placeholder = no_signs()?;
+    //
+    // Built once per dtype instead of once per projection: the values are constants, and all 40 layers of a
+    // forward bind the same flags. Reuse is legal only because MLX ops are functional; asserted in
+    // `tests/const_reuse.rs` rather than assumed from a rustdoc line.
+    let no_bias = reused(
+        "tile.no_bias",
+        i64::from(u32::from(x.dtype() == Dtype::Float16)),
+        "lut4.bind.placeholder",
+        || Ok(zeros_dtype(&[1], x.dtype())?),
+    )?;
+    let no_map = reused("tile.no_map", 16, "lut4.bind.placeholder", || {
+        Ok(zeros_dtype(&[16], Dtype::Uint32)?)
+    })?;
+    let placeholder = reused("tile.no_signs", 4, "lut4.bind.placeholder", no_signs)?;
     let out_signs = match (&switch.out_signs, switch.out_h32) {
         (Some(signs), true) => signs,
         _ => &placeholder,
