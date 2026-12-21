@@ -7797,3 +7797,47 @@ whose command line matches `rust/tools/parity/` or `qwen4_port/bench_` as a comp
 their arguments. **I watched the sweep, and it waited for me to stop watching it.** The gate's deadline is 12
 hours (`--quiet-deadline-s`, `:516`), so the block is silent rather than fatal and reads as a hang; it needs a
 shorter default or a distinct "blocked by my own observer" message.
+
+### The paired plan is now declined by default: 9.6% of served TTFT, and the kernel bench says the opposite (MP-M5, 2026-12-20)
+
+**The knob test, which is the tightest control available.** One binary (post-#45), one environment difference
+(`MTPLX_QWEN4_PREFILL_MOE_TILE_PLAN_GATEUP` forced to the down product's `tm=2,tn=4,rg=4,tx=32`), interleaved,
+served greedy AR, 2,422-token prompt:
+
+| arm | median TTFT | spread | n |
+|---|---:|---:|---:|
+| down-style tiling | **0.5750** | 0.0020 | 2 |
+| Python's paired tiling | 0.6340 | 0.0033 | 2 |
+
+−9.3%, against a largest spread of 0.0033 — resolved, and it rules out any "the two builds differ in some other
+way" explanation, because there was only one build. Output text identical in every cell (`3812c1b1a97c`), so
+this is speed alone.
+
+**The isolated kernel disagrees at the same nominal width.** Same binary family, `lut4_pairing`, uniform
+synthetic routing, 19,376 routed rows: the down-style tiling measured 2.272 ms and Python's paired tiling
+**2.078 ms** — 8.5% in the *opposite* direction. At 64,176 rows they agree on the sign (5.504 down vs 5.932
+paired). The bench differs from the served path in the way that matters for a tiling decision: it distributes
+routes uniformly over all 256 experts (~76 rows each), while real routing is skewed, and `tn`/`rg`/`tx` divide
+skewed work completely differently from even work. **So the mechanism behind the sign flip is an open question,
+and the fix below is justified by the served number, not by an explanation.**
+
+**What shipped:** `Lut4Switch::tiling()` passes `self.paired && paired_plan_enabled()`, where
+`MTPLX_QWEN4_PREFILL_PAIRED_PLAN` is **off unless explicitly truthy**. Deliberate divergence from Python, for a
+measured 9.3-9.6%. `plan_for()` keeps the pure pairing semantics, so the pairing fix (#44) and the tiling
+choice (#45) are now separate, individually reversible things — which is exactly what this episode showed was
+missing. After the build, served TTFT re-measured at **0.5729 s median, n=3, spread 0.0071**: −9.6% against the
+post-#45 default and marginally better than the pre-#45 build's 0.5838.
+
+**Three tests carry the wiring, because the bug here was a constant and the risk is a constant again:**
+`a_launch_declines_the_paired_plan_unless_the_switch_arms_it` asserts the default equals an unpaired module's
+tiling, that arming equals Python's plan, that the two *differ* (a test that cannot fail is the failure mode
+this session keeps hitting), and that the switch cannot arm a down-product launch;
+`the_paired_plan_switch_needs_an_explicit_yes` pins the spellings, including that a typo does **not** arm it;
+and the kernels doc now says a paired launch does not imply a paired plan. `cargo test -p mtplx-mlx --lib` =
+**74 passed, 0 failed**; clippy back to the crate's 38 pre-existing findings, with the two I introduced (one
+`unnested_or_patterns`, one `redundant_clone`) fixed at cause.
+
+**And a measurement bug this exposed in my own tooling.** The nightly chain's step 1 compared `apart_ms` against
+`paired_ms` and was labelled as measuring #45. It was not: with the gate off both arms take the down plan, so
+that column measures **pairing** (#44). Fixed to three arms — unpaired launch, paired launch at the default
+tiling, paired launch with Python's tiling armed — so the served question finally has a kernel-level axis.

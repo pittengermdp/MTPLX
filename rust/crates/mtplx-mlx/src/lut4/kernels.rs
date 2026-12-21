@@ -34,7 +34,10 @@
 //! pairing, and the port has no token gate against Python's fused arm. Both are
 //! reachable through [`Lut4Switch::paired_from`] and
 //! [`Lut4Switch::with_down_rotation`]. The simdgroup source that M1 to M4 run
-//! (`_SIMD_SOURCE`, :1058) is not ported.
+//! (`_SIMD_SOURCE`, :1058) is not ported. Note that a paired *launch* does not by
+//! itself take the paired *plan*: [`Lut4Switch::tiling`] declines Python's paired
+//! tiling unless `MTPLX_QWEN4_PREFILL_PAIRED_PLAN` asks for it, because that tiling
+//! measured 9.3% slower served TTFT at a 2,422-token prefill.
 
 use std::cell::RefCell;
 use std::process::Command;
@@ -1514,6 +1517,62 @@ mod tests {
                 "the module's answer is plan() called with its own pairing"
             );
         }
+    }
+
+    /// What a launch actually asks for is `tiling_with`, and its default declines
+    /// Python's paired plan.
+    ///
+    /// `plan_for` reports the module's pairing and is used by no launch; the gate
+    /// here is what #45's follow-up put in front of it, because the paired tiling
+    /// measured 9.3% slower served time to first token at a 2,422-token prefill on
+    /// one binary with one environment difference. Asserting both states keeps the
+    /// wiring honest: off must reproduce the old down-style plan exactly, and armed
+    /// must reproduce Python's.
+    #[test]
+    fn a_launch_declines_the_paired_plan_unless_the_switch_arms_it() {
+        let plain = module(1, 64, 128, 64, 32, true).expect("an unpaired module");
+        let gate = module(1, 64, 128, 64, 32, true).expect("a gate half");
+        let up = module(1, 64, 128, 64, 32, true).expect("an up half");
+        let paired = Lut4Switch::paired_from(
+            "switch_mlp",
+            Lut4Half {
+                weight: gate.weight,
+                scales: gate.scales,
+                signs: gate.signs,
+            },
+            Lut4Half {
+                weight: up.weight,
+                scales: up.scales,
+                signs: up.signs,
+            },
+            Some(64),
+            32,
+        )
+        .expect("a paired gate+up module");
+        for rows in [48, 4096] {
+            assert_eq!(
+                paired.tiling_with(rows, Some(40), false),
+                plain.tiling_with(rows, Some(40), true),
+                "{rows} rows with the switch off must take the down product's tiling"
+            );
+            assert_eq!(
+                paired.tiling_with(rows, Some(40), true),
+                plan(rows, 1, true, 4, Some(40)),
+                "{rows} rows with the switch armed must take Python's paired tiling"
+            );
+            assert_ne!(
+                paired.tiling_with(rows, Some(40), false),
+                paired.tiling_with(rows, Some(40), true),
+                "{rows} rows: arming the switch has to change something, or this test is vacuous"
+            );
+        }
+        // An unpaired module cannot be armed into a paired plan, so this is not a
+        // global override that would also move the down product's launches.
+        assert_eq!(
+            plain.tiling_with(48, Some(40), true),
+            plain.tiling_with(48, Some(40), false),
+            "the switch may not change a down-product launch"
+        );
     }
 
     /// Python's `_forced_plan` consults `ENV_PLAN_GATEUP` only for a call that is

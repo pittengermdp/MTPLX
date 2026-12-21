@@ -27,7 +27,7 @@ use std::time::Instant;
 
 use mlx_rs::random;
 use mlx_rs::{Array, Dtype};
-use mtplx_mlx::lut4::kernels::{Plan, plan, tile_launch_for};
+use mtplx_mlx::lut4::kernels::{Plan, tile_launch_for};
 use mtplx_mlx::{Lut4Half, Lut4Switch, swiglu, tensor_units};
 
 /// The Speed pack's routed geometry: 256 experts, top-k 8, hidden 2048, moe_intermediate 512.
@@ -138,14 +138,15 @@ impl Pair {
     }
 }
 
-/// The tiling a call takes, with the grid its launch gets. `paired` selects the fused grid width.
-fn tiling(rows: i32, out_cols: i32, paired: bool) -> (Plan, String) {
-    let chosen = plan(rows, EXPERTS, paired, 4, None);
-    let grid = tile_launch_for(rows, EXPERTS, out_cols, chosen, paired).map_or_else(
+/// The grid a launch of `chosen` gets. Taken from the module's own tiling rather
+/// than from a plan built here, so the JSON's `plan` and `grid` fields describe the
+/// call that actually ran -- reporting Python's paired plan while the launch used
+/// the down one is how an artifact starts lying about its own configuration.
+fn grid(rows: i32, out_cols: i32, chosen: Plan, paired: bool) -> String {
+    tile_launch_for(rows, EXPERTS, out_cols, chosen, paired).map_or_else(
         || "none".to_string(),
         |((gx, gy, gz), (tx, ty, tz))| format!("{gx}x{gy}x{gz}/{tx}x{ty}x{tz}"),
-    );
-    (chosen, grid)
+    )
 }
 
 /// Median milliseconds over `rounds` timed calls of `once`, after three untimed ones.
@@ -257,8 +258,10 @@ fn pairing_prices_the_fused_launch() {
         paired_ms.push(two);
         let bytes = i64::try_from(unique).unwrap_or(0) * Pair::expert_bytes();
         let gibs = |ms: f64| (bytes as f64 / 2f64.powi(30)) / (ms / 1000.0);
-        let (one_plan, one_grid) = tiling(routes, INTERMEDIATE, false);
-        let (two_plan, two_grid) = tiling(routes, INTERMEDIATE * 2, true);
+        let one_plan = pair.gate.tiling(routes);
+        let two_plan = pair.fused.tiling(routes);
+        let one_grid = grid(routes, INTERMEDIATE, one_plan, false);
+        let two_grid = grid(routes, INTERMEDIATE * 2, two_plan, true);
         println!(
             "{{\"tokens\":{tokens},\"routes\":{routes},\"experts\":{unique},\
              \"apart_ms\":{:.3},\"paired_ms\":{:.3},\"saved_pct\":{:.1},\

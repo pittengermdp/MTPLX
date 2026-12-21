@@ -46,46 +46,88 @@ say "--- building ---"
 say "post-build sha $(shasum -a 256 "$RS" 2>/dev/null | cut -c1-16)"
 cp "$RS" "$OUT_DIR/mtplx-rs" 2>/dev/null && say "binary copied into the run dir so the table names its own build"
 
-# ---------------------------------------------------------------- step 1: the missing widths
-# Paired against apart at each width, twice, alternating, so a drift across the run cannot be read as a win for
-# either side. The test prints one JSON row per width; `paired_plan` in the row is what makes it verifiable that
-# the paired arm really took the paired tiling rather than the down one.
-say "--- step 1: kernel A/B at the served widths ($WIDTHS) ---"
+# ---------------------------------------------------------------- step 1: the two tilings, on one binary
+# Three arms, one binary, environment only: the unpaired launch (`apart_ms`, the pre-#44 shape), the paired
+# launch taking the down product's tiling (what ships after the follow-up), and the paired launch taking
+# Python's paired tiling (what #45 first shipped). Comparing the last two is the question the served TTFT
+# window answered at -9.3%; the first is kept because it is what `saved_pct` has always meant.
+#
+# The earlier version of this step compared apart against paired and called that #45. It was not: with the
+# gate off, both arms run the down-style plan, so that column measures pairing (#44), not the tiling (#45).
+#
+# Each configuration runs twice in alternating order, so a drift across the window cannot be read as an arm.
+say "--- step 1: kernel A/B across the three launch shapes at served widths ($WIDTHS) ---"
 for pass in 1 2; do
-    MTPLX_LUT4_TOKENS="$WIDTHS" MTPLX_LUT4_ROUNDS=25 \
-        "$CARGO" test --release -p mtplx-mlx --test lut4_pairing -- \
-        --ignored --exact pairing_prices_the_fused_launch --nocapture \
-        >"$OUT_DIR/kernels-pass$pass.out" 2>&1
-    say "pass $pass rc=$? rows=$(grep -c '"tokens"' "$OUT_DIR/kernels-pass$pass.out")"
+    for gate in off armed; do
+        if [ "$gate" = "armed" ]; then
+            MTPLX_QWEN4_PREFILL_PAIRED_PLAN=1 MTPLX_LUT4_TOKENS="$WIDTHS" MTPLX_LUT4_ROUNDS=25 \
+                "$CARGO" test --release -p mtplx-mlx --test lut4_pairing -- \
+                --ignored --exact pairing_prices_the_fused_launch --nocapture \
+                >"$OUT_DIR/kernels-pass$pass-$gate.out" 2>&1
+        else
+            MTPLX_LUT4_TOKENS="$WIDTHS" MTPLX_LUT4_ROUNDS=25 \
+                "$CARGO" test --release -p mtplx-mlx --test lut4_pairing -- \
+                --ignored --exact pairing_prices_the_fused_launch --nocapture \
+                >"$OUT_DIR/kernels-pass$pass-$gate.out" 2>&1
+        fi
+        say "pass $pass gate=$gate rc=$? rows=$(grep -c '"tokens"' "$OUT_DIR/kernels-pass$pass-$gate.out")"
+    done
 done
 
 "$PY" - "$OUT_DIR" <<'EOF'
-import json, re, statistics as st, sys
+import json, statistics as st, sys
 from collections import defaultdict
 from pathlib import Path
 out = Path(sys.argv[1])
-seen = defaultdict(lambda: defaultdict(list))
+# Each column from exactly one set of files. Taking `paired` from every pass would mix the
+# armed runs into the shipped median -- which is what the first version of this did, and it
+# showed up as a "spread" of 0.21 ms over a fixture with 0.01 ms of jitter: a classifier that
+# reads its own contamination as noise will always answer "inside noise".
+rows = defaultdict(lambda: defaultdict(list))
+plan_of = {}
 for f in sorted(out.glob("kernels-pass*.out")):
+    armed = f.stem.endswith("armed")
     for line in f.read_text().splitlines():
         if not line.startswith('{"tokens"'):
             continue
         r = json.loads(line)
-        seen[r["routes"]]["apart"].append(r["apart_ms"])
-        seen[r["routes"]]["paired"].append(r["paired_ms"])
-        seen[r["routes"]]["plan"] = r["paired_plan"]
-print(f"{'routes':>8s} {'apart ms':>10s} {'paired ms':>10s} {'delta':>9s} {'spread':>8s}  paired plan")
-rows = []
-for routes in sorted(seen):
-    d = seen[routes]
-    a, p = st.median(d["apart"]), st.median(d["paired"])
-    spread = max(max(d["apart"]) - min(d["apart"]), max(d["paired"]) - min(d["paired"]))
-    delta = p - a
-    call = "paired wins" if (a - p) > spread else ("paired loses" if (p - a) > spread else "inside noise")
-    print(f"{routes:8d} {a:10.3f} {p:10.3f} {delta:+9.3f} {spread:8.3f}  {d['plan']}  -> {call}")
-    rows.append({"routes": routes, "apart_ms": round(a, 3), "paired_ms": round(p, 3),
-                 "delta_ms": round(delta, 3), "spread_ms": round(spread, 3),
-                 "paired_plan": d["plan"], "call": call})
-(out / "kernels.json").write_text(json.dumps({"rows": rows}, indent=1) + "\n")
+        key = r["routes"]
+        if armed:
+            rows[key]["armed"].append(r["paired_ms"])
+            plan_of.setdefault((key, "armed"), r["paired_plan"])
+        else:
+            rows[key]["apart"].append(r["apart_ms"])
+            rows[key]["paired"].append(r["paired_ms"])
+            plan_of.setdefault((key, "shipped"), r["paired_plan"])
+print(f"{'routes':>8s} {'apart':>8s} {'paired':>8s} {'armed':>8s} "
+      f"{'vs paired':>10s} {'spread':>8s}  shipped plan / armed plan  verdict")
+table = []
+for routes in sorted(rows):
+    d = rows[routes]
+    ap, pr = st.median(d["apart"]), st.median(d["paired"])
+    if not d.get("armed"):
+        continue
+    ar = st.median(d["armed"])
+    delta = ar - pr
+    spread = max(max(d["armed"]) - min(d["armed"]), max(d["paired"]) - min(d["paired"]))
+    if abs(delta) < spread:
+        verdict = "inside noise: keep the shipped default"
+    elif delta < 0:
+        verdict = "Python's plan wins: arm it by default"
+    else:
+        verdict = "down-style plan wins: keep it declined"
+    # Bound names instead of nested subscripts inside the f-string: this heredoc is
+    # also parsed by the system python3 (3.9), where PEP 701 does not exist, and
+    # `{plan_of[(routes, 'armed')]}` there is a SyntaxError rather than a feature.
+    shipped = plan_of[(routes, "shipped")]
+    armed = plan_of[(routes, "armed")]
+    print(f"{routes:8d} {ap:8.3f} {pr:8.3f} {ar:8.3f} {delta:+10.3f} {spread:8.3f}  "
+          f"{shipped} / {armed}  {verdict}")
+    table.append({"routes": routes, "apart_ms": round(ap, 3), "paired_shipped_ms": round(pr, 3),
+                  "paired_armed_ms": round(ar, 3), "delta_ms": round(delta, 3),
+                  "spread_ms": round(spread, 3), "shipped_plan": shipped,
+                  "armed_plan": armed, "verdict": verdict})
+(out / "kernels.json").write_text(json.dumps({"rows": table}, indent=1) + "\n")
 EOF
 say "step 1 done"
 
