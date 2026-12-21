@@ -140,11 +140,13 @@ swap_used_gib() {
     sysctl -n vm.swapusage 2>/dev/null | python3 -c '
 import re, sys
 hit = re.search(r"used = ([\d.]+)M", sys.stdin.read())
-print(round(float(hit.group(1)) / 1024, 1) if hit else 0.0)'
+# -1, not 0, when the reading is missing: `memory_pressure` is blind to swap, so this is the only
+# gate that sees a swap storm. A missing reading that looks clean makes the gate unable to fail.
+print(round(float(hit.group(1)) / 1024, 1) if hit else -1.0)'
 }
 
 room() {
-    python3 -c 'import sys;sys.exit(0 if float(sys.argv[1])>=float(sys.argv[2]) and float(sys.argv[3])<=float(sys.argv[4]) else 1)' \
+    python3 -c 'import sys;sys.exit(0 if float(sys.argv[1])>=float(sys.argv[2]) and 0<=float(sys.argv[3])<=float(sys.argv[4]) else 1)' \
         "$(free_gib)" "$MIN_FREE_GIB" "$(swap_used_gib)" "$MAX_SWAP_USED_GIB"
 }
 
@@ -163,9 +165,9 @@ while :; do
     else
         [[ -d "$LOCK" ]] && say "waiting: lock held by $(cat "$LOCK/owner" 2>/dev/null || echo unknown)"
         free="$(free_gib)"; swap="$(swap_used_gib)"
-        python3 -c 'import sys;sys.exit(0 if float(sys.argv[1])<float(sys.argv[2]) or float(sys.argv[3])>float(sys.argv[4]) else 1)' \
+        python3 -c 'import sys;sys.exit(0 if float(sys.argv[1])<float(sys.argv[2]) or not 0<=float(sys.argv[3])<=float(sys.argv[4]) else 1)' \
             "$free" "$MIN_FREE_GIB" "$swap" "$MAX_SWAP_USED_GIB" \
-            && say "waiting: free $free GiB (floor $MIN_FREE_GIB), swap used $swap GiB (ceiling $MAX_SWAP_USED_GIB)"
+            && say "waiting: free $free GiB (floor $MIN_FREE_GIB), swap $swap GiB (ceiling $MAX_SWAP_USED_GIB; negative means unreadable)"
     fi
     sleep 30
 done
@@ -203,7 +205,10 @@ fi
 
 # Sleep fence: perf_counter stops across macOS sleep, so a request that spanned a sleep window is a
 # fabricated rate rather than a slow one.
-sleep_markers() { pmset -g log 2>/dev/null | grep -c "Entering Sleep" || echo 0; }
+# `${n:-0}` rather than `|| echo 0`. `grep -c` prints "0" *and* exits 1 when nothing matched, so the
+# fallback appended a second line, and the validity block consumes it with int() -- on a machine that
+# never slept (the ordinary case) that raised and validity.json was never written.
+sleep_markers() { local n; n=$(pmset -g log 2>/dev/null | grep -c "Entering Sleep"); printf '%s' "${n:-0}"; }
 SLEEPS_BEFORE="$(sleep_markers)"
 
 cd "$WORKTREE" || exit 1
@@ -274,14 +279,32 @@ rc=$?
 say "driver rc=$rc"
 SLEEPS_AFTER="$(sleep_markers)"
 say "pmset sleep entries before/after: $SLEEPS_BEFORE / $SLEEPS_AFTER"
-python3 -c "
-import json,sys
+python3 - "$OUT_DIR" "$rc" "$SLEEPS_BEFORE" "$SLEEPS_AFTER" <<'EOF'
+import json, sys
 from pathlib import Path
-p=Path('$OUT_DIR/validity.json')
-p.write_text(json.dumps({'driver_rc': $rc, 'sleeps_before': $SLEEPS_BEFORE,
-    'sleeps_after': $SLEEPS_AFTER, 'machine_quiet': True,
-    'note': 'a sleep delta over zero voids every timing row in this run'}, indent=1))
-"
+out, rc, before, after = Path(sys.argv[1]), int(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4])
+runs = []
+try:
+    runs = json.loads((out / "lane-speed.json").read_text()).get("runs", [])
+except Exception:
+    pass
+# `machine_quiet` was a literal True, so the validity file asserted the condition it exists to check.
+# Report what the gate actually recorded per row and let the reader see it; only the sleep counter is a
+# real void, because perf_counter stops across sleep and every rate in the run is then fabricated.
+loads = [r["before"]["load1"] for r in runs if isinstance(r.get("before"), dict) and "load1" in r["before"]]
+gpus = [r["before"]["gpu"] for r in runs if isinstance(r.get("before"), dict) and isinstance(r["before"].get("gpu"), int)]
+Path(out / "validity.json").write_text(json.dumps({
+    "driver_rc": rc, "sleeps_before": before, "sleeps_after": after,
+    "void_timings": after != before,
+    "rows": len(runs),
+    "load1_at_entry_max": max(loads) if loads else None,
+    "gpu_at_entry_max": max(gpus) if gpus else None,
+    "note": "a sleep delta over zero voids every timing row in this run; the entry gates above are "
+            "reported rather than asserted, since a boolean nobody measured is not evidence",
+}, indent=1) + "\n")
+print(json.dumps({"driver_rc": rc, "rows": len(runs), "load1_at_entry_max": max(loads) if loads else None,
+                  "void_timings": after != before}))
+EOF
 
 # ---------------------------------------------------------------- the ledger
 say "--- ledger: ms a token per arm, and what each lane costs ---"
@@ -309,7 +332,14 @@ for r in runs:
 labels = sorted(arms)
 prompts = sorted({p for v in arms.values() for p in v})
 print(f"{'arm':16s} " + " ".join(f"{p:>14s}" for p in prompts) + "   vs default")
-base = {p: statistics.median(v[p]) for p, v in arms.get("default", {}).items() if v.get(p)}
+base = {p: statistics.median(v) for p, v in arms.get("default", {}).items() if v}
+# `arms["default"]` maps a prompt name to a *list* of measurements, so the median takes the list and the
+# filter asks whether it is non-empty. This read `statistics.median(v[p])` and `if v.get(p)`, which raises
+# AttributeError: the ledger died between its header and its first arm on the 08:52 attribution pass, and
+# has never printed a delta row. With no `default` rows it would print "-" for every arm and look like a
+# null result rather than a missing reference, so say which of the two happened.
+if not base:
+    print("NOTE: no 'default' rows landed, so every 'vs default' column below is empty")
 for label in labels:
     row = []
     deltas = []
@@ -320,7 +350,7 @@ for label in labels:
             continue
         med = statistics.median(vals)
         row.append(f"{med:8.2f}/{len(vals):d} ")
-        if p in base:
+        if p in base and label != "default":
             deltas.append(med - base[p])
     spread = f"{statistics.median(deltas):+.2f} ms" if deltas else "-"
     print(f"{label:16s} " + " ".join(row) + f"   {spread}")

@@ -104,13 +104,24 @@ print(f"{'routes':>8s} {'apart':>8s} {'paired':>8s} {'armed':>8s} "
 table = []
 for routes in sorted(rows):
     d = rows[routes]
+    if not d["apart"] or not d["paired"]:
+        print(f"{routes:8d}  un-armed passes produced no rows (apart n={len(d['apart'])}, paired n={len(d['paired'])})")
+        continue
     ap, pr = st.median(d["apart"]), st.median(d["paired"])
     if not d.get("armed"):
+        # Naming it beats skipping it: a width that only ran un-armed passes otherwise vanishes from
+        # the table, and an empty table with no explanation is what made the first version of this step
+        # unreadable when a pass died.
+        print(f"{routes:8d}  no armed rows: the armed pass produced nothing at this width")
         continue
     ar = st.median(d["armed"])
     delta = ar - pr
     spread = max(max(d["armed"]) - min(d["armed"]), max(d["paired"]) - min(d["paired"]))
-    if abs(delta) < spread:
+    if len(d["armed"]) < 2 or len(d["paired"]) < 2:
+        # With one cell in a column the spread is zero by construction, so any delta beats it. The
+        # verdict would be a threshold nobody measured, which is the error this whole step exists to avoid.
+        verdict = f"n below 2 per column (armed={len(d['armed'])}, shipped={len(d['paired'])}), no noise floor"
+    elif abs(delta) < spread:
         verdict = "inside noise: keep the shipped default"
     elif delta < 0:
         verdict = "Python's plan wins: arm it by default"
@@ -127,9 +138,20 @@ for routes in sorted(rows):
                   "paired_armed_ms": round(ar, 3), "delta_ms": round(delta, 3),
                   "spread_ms": round(spread, 3), "shipped_plan": shipped,
                   "armed_plan": armed, "verdict": verdict})
-(out / "kernels.json").write_text(json.dumps({"rows": table}, indent=1) + "\n")
+report = {"rows": table, "rows_written": len(table),
+          "pass_files": sorted(f.name for f in out.glob("kernels-pass*.out"))}
+if not table:
+    # An empty table has to be distinguishable from a run that decided "no change": the chain used to
+    # print "step 1 done" over zero rows, which reads as a result.
+    report["step1_missing"] = ("no comparable rows: the kernel passes produced nothing parseable, so "
+                               "step 1 decided nothing about the tile plan")
+    print("STEP 1: nothing decided -- no comparable rows")
+else:
+    print(f"STEP 1: {len(table)} width(s) compared")
+(out / "kernels.json").write_text(json.dumps(report, indent=1) + "\n")
+sys.exit(0 if table else 1)
 EOF
-say "step 1 done"
+say "step 1 aggregator rc=$?"
 
 # ---------------------------------------------------------------- step 2: the sweep
 # A longer quiet deadline than the daytime default: the point of running overnight is to wait for real quiet
@@ -148,7 +170,15 @@ from pathlib import Path
 gate, sweep = Path(sys.argv[1]), Path(sys.argv[2])
 report = {"plan_gate": gate.name, "sweep_dir": sweep.name}
 if (gate / "kernels.json").exists():
-    report["kernels"] = json.loads((gate / "kernels.json").read_text())["rows"]
+    kernels = json.loads((gate / "kernels.json").read_text())
+    report["kernels"] = kernels["rows"]
+    report["kernels_rows"] = len(kernels["rows"])
+    if "step1_missing" in kernels:
+        report["step1_missing"] = kernels["step1_missing"]
+else:
+    # The summary must say so rather than omitting the key, which is how a missing step reads as a step
+    # that found nothing interesting.
+    report["step1_missing"] = f"{gate.name} has no kernels.json: step 1 did not reach its aggregator"
 for name in ("validity.json", "port-flags.json"):
     if not (sweep / name).exists():
         continue

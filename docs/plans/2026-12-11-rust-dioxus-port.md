@@ -7841,3 +7841,51 @@ and the kernels doc now says a paired launch does not imply a paired plan. `carg
 `paired_ms` and was labelled as measuring #45. It was not: with the gate off both arms take the down plan, so
 that column measures **pairing** (#44). Fixed to three arms — unpaired launch, paired launch at the default
 tiling, paired launch with Python's tiling armed — so the served question finally has a kernel-level axis.
+
+## Every guard I added today was audited for being unable to fail (done 2026-12-20)
+
+`rust/tools/parity/guard_audit.sh` feeds each window guard an input that must trip it and prints what the guard
+says. Nine of its cases were inert when written; the audit itself had two inert cases of its own, which is the
+point of the exercise. Blocks are **extracted from the shipped scripts** rather than paraphrased, so a fix
+cannot pass the audit by drifting away from the code that runs overnight.
+
+What could not fail, and what it would have cost:
+
+- **Both sweep ledgers raised on real data.** `arms["ar"]` maps a column to a *list*, and the reference line
+  read `statistics.median(v[c])` / `if v.get(c)` — `AttributeError: 'list' object has no attribute 'get'`. It
+  fired for real at 09:08 in the lane attribution run, between the header and the first arm. Consequence: the
+  two windows that produced today's promotion-to-n=3 claim **never printed a delta table**; every number I
+  quoted came from the per-row JSON via an ad-hoc command. Fixed and verified against the committed
+  `port-flags-20261220-100625` and `lane-speed-20261220-085256` artifacts, which now print
+  `ar-pair … -1.85 ms vs ar` and `pair-off … +4.85 ms`.
+- **The adaptive-arm refusal was skippable by spelling.** `if [[ -n "$want" ]] && (( want <= cap ))` meant an
+  empty extraction — `--block-width=8`, or no width at all — walked past the guard that exists to refuse
+  degenerate arms. The extraction now accepts `[= ]`, and an unreadable width aborts.
+- **`swap_used_gib` answered 0.0 when it could not read.** That is the only gate that sees a swap storm
+  (`memory_pressure` stayed at 93% free while swap was 96% full), so a clean-looking failure made it unable to
+  fire. Unreadable now reads `-1.0` and `room()` refuses a negative.
+- **`sleep_markers` produced `0\n0` on a machine that never slept** — `grep -c` prints `0` *and* exits 1, so
+  the `|| echo 0` fallback appended a second line, and the validity block consumes it with `int()`. Proved with
+  a stubbed `pmset`; on this machine the real log has 607 entries so the path never fired in anger.
+- **The TTFT verdict priced noise from a fabricated zero.** One cell per arm gives `max-min = 0`, so a
+  **0.0001 s** delta was printed as `RESOLVED` — in the window that exists because a 0.30 s delta lost to a
+  0.51 s spread. Both windows now require n≥2 per arm and say so otherwise.
+- **`digest_ok` used `all()` over an empty sequence**, which is `True`: a run with no comparable prompt size
+  reported "served text identical across the two builds at every prompt size". Now `None` plus a named reason.
+- **The nightly chain reported `step 1 done` over an empty table.** Now `kernels.json` carries `step1_missing`
+  and `rows_written`, the aggregator exits 1, and a width whose armed pass produced nothing is printed rather
+  than skipped. Fixture-proven: the classifier answers **both** directions on opposite-sign data, which is the
+  only form of test that shows it is not a constant.
+- **`machine_quiet: True` was a literal** in the lane validity file — a boolean nobody measured. It now records
+  the gate's actual per-row `load1`/`gpu` maxima and a real `void_timings`.
+- **The bench driver raised `StopIteration`** from `next(iter(rows))` when every arm errored, hiding the cause
+  (on 2026-12-20 100625: `port 8096 is already in use`, a server a SIGKILLed cell left bound). Reproduced by
+  holding a port, and the cell now prints `NO ROWS short: … first error: RuntimeError('port 8099 is already in
+  use')`, plus `CELL INCOMPLETE: 0 runs landed`, and returns 1 instead of 0. Also `rust_outputs_identical` was
+  `len(empty) == 1` → **false** for a cell with no Rust arm, which reads as "the port changed bits"; it is
+  `None` when unmeasured.
+
+The rule this generalizes: **a guard is only proven by the input that must trip it.** Today I wrote four such
+gates and each one passed the thing it existed to refuse; the only reason I found any of them is that I executed
+the shipped line against a hostile input instead of reading it. `guard_audit.sh` is now the standing form of
+that execution — run it after touching any window script.

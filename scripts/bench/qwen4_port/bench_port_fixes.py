@@ -666,17 +666,35 @@ def main() -> int:
             accepted = [r["acceptance"] for r in runs if r.get("acceptance") is not None]
             if accepted:
                 rows[label]["acceptance_median"] = round(statistics.median(accepted), 3)
+        if not rows:
+            # Every arm for this prompt errored, so there is no reference row. This used to raise
+            # StopIteration out of `next(iter(rows))`, and the traceback -- rc 1, "rows=0" in the ledger --
+            # buried the actual cause, which on 2026-12-20 was a server left bound to the port by a
+            # SIGKILLed cell. Name the first error instead of the empty dict.
+            why = [e for e in result.get("errors", []) if e.get("prompt") in (name, None)]
+            message = f"{name}: no arm produced a usable row" + (f"; first error: {why[0]}" if why else "")
+            result.setdefault("summary_errors", []).append(message)
+            print(f"NO ROWS {message}", flush=True)
+            continue
         base = rows[next(iter(rows))]["decode_ms_median"]
         for row in rows.values():
             row["speed_vs_" + next(iter(rows))] = f"{(base / row['decode_ms_median'] - 1) * 100:+.1f}%"
         rust_shas = {r["text_sha"] for r in result["runs"]
                      if r["prompt"] == name and result["variants"][r["variant"]]["kind"] == "rust"}
-        rows["rust_outputs_identical"] = len(rust_shas) == 1
+        # `len(empty set) == 1` is False, so a cell with no Rust arm at all used to record
+        # rust_outputs_identical = false, which reads as "the port changed bits" rather than "unmeasured".
+        rows["rust_outputs_identical"] = (len(rust_shas) == 1) if rust_shas else None
         summary[name] = rows
     result["summary"] = summary
     result["finished_utc"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     args.out.write_text(json.dumps(result, indent=1))
     print(json.dumps(summary, indent=1), flush=True)
+    # A cell that measured nothing must not exit 0: the window's ledger counts rows, but the driver's own
+    # rc is what a caller outside this repo reads, and this returned success for a fully errored run.
+    if not result["runs"] or len(summary) < len(prompts):
+        print(f"CELL INCOMPLETE: {len(result['runs'])} runs landed, "
+              f"{len(summary)}/{len(prompts)} prompts summarised", flush=True)
+        return 1
     return 0
 
 

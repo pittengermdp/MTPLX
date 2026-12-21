@@ -1,0 +1,321 @@
+#!/bin/bash
+# Audit the windows' own guards: does each one actually refuse, or does it pass because it cannot fail?
+#
+# Why this exists. On 2026-12-20 four of the gates I wrote that day were silently inert:
+#   - a BSD-sed `[0-9]\+` that matched nothing, so the adaptive-arm refusal passed every arm;
+#   - a cell-file name parsed as `r1-ar` when the files are `1-ar`, so zero comparisons ran and the
+#     digest gate printed "all identical";
+#   - a hardcoded `"model": "qwen4"` plus a `content`-only reader, so both arms returned zero characters
+#     and their digests matched on the empty string;
+#   - an aggregator that collected the armed runs into the shipped median, then read its own
+#     contamination (0.21 ms) as noise and answered "inside noise" for every row.
+# Each one *reported success*. Reading a guard is not enough, because the failure mode is that the
+# guard's own predicate never fires -- so every case below feeds the guard an input that must trip it
+# and prints what the guard says. Every Python block is **extracted from the shipped script**, so a fix
+# cannot pass the audit by drifting away from the code that runs overnight.
+#
+#   bash rust/tools/parity/guard_audit.sh
+#
+# Exit code is the number of inert guards, so a caller can see how many. Nothing here touches the GPU or
+# a model: it runs on fixtures and on the committed results directories.
+
+set -uo pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO="${REPO:-$HOME/development/MTPLX}"
+PY="${PY:-$HOME/Library/Application Support/MTPLX/runtime-venv/bin/python}"
+WORK="$(mktemp -d /tmp/guard-audit.XXXXXX)"
+trap 'rm -rf "$WORK"' EXIT
+
+FAILS=0
+PASSN=0
+say() { printf '%s\n' "$*"; }
+verdict() { # verdict <ok:0|1> <label> <detail>
+    if [ "$1" = "0" ]; then PASSN=$((PASSN + 1)); printf '  ok    %s — %s\n' "$2" "$3";
+    else FAILS=$((FAILS + 1)); printf '  INERT %s — %s\n' "$2" "$3"; fi
+}
+
+# Extract a quoted-heredoc python block from a script: the lines strictly between the line matching $2
+# (which must also carry the heredoc opener) and the next line that is exactly EOF.
+extract_block() { # file <marker-substring>
+    awk -v m="$2" '
+        index($0, m) && /<<'"'"'EOF'"'"'/ {inb = 1; next}
+        inb && $0 == "EOF" {exit}
+        inb {print}
+    ' "$1"
+}
+
+say "=== guard audit $(date '+%F %T') ==="
+say "targets: $HERE"
+
+# ---------------------------------------------------------------- G1 adaptive-arm refusal
+# The predicate that exists to refuse `--block-width 4 --adaptive-block-width` (a degenerate arm that
+# runs the same code path as plain 4). It must fire on that arm, and it must not wave an arm past
+# because it failed to read the width.
+say ""
+say "G1  port_flag_window.sh adaptive-arm refusal"
+sed_line="$(grep -n 'want=\$(printf' "$HERE/port_flag_window.sh" | cut -d: -f1 | head -1)"
+body="$(awk '/\*--adaptive-block-width\*\)/{f=1;next} f { if ($0 ~ /;;[[:space:]]*$/) { sub(/;;[[:space:]]*$/, ""); print; exit } print }' "$HERE/port_flag_window.sh")"
+if [ -z "$sed_line" ] || [ -z "$body" ]; then
+    verdict 1 "adaptive guard" "cannot extract the guard body from the shipped script"
+else
+    # `probe` runs the shipped statements verbatim -- the same `want=` line, the same two `if`s -- in a
+    # subshell, so an `exit 1` in the guard ends the subshell and never reaches the sentinel echo.
+    probe() {
+        ( label=probe; flags="$1"
+          say() { printf '       refuse: %s\n' "$*"; }
+          eval "$body"
+          printf 'GUARD_PASSED' )
+    }
+    shapes=(
+        "--block-width 4 --adaptive-block-width|refuse"
+        "--block-width=4 --adaptive-block-width|refuse"
+        "--adaptive-block-width --block-width 3|refuse"
+        "--adaptive-block-width|refuse"
+        "--block-width=8 --adaptive-block-width|pass"
+        "--block-width 8 --adaptive-block-width|pass"
+    )
+    inert=0
+    for entry in "${shapes[@]}"; do
+        flags="${entry%%|*}"; expect="${entry##*|}"
+        got="$(probe "$flags")"
+        if printf '%s' "$got" | grep -q GUARD_PASSED; then fired=pass; else fired=refuse; fi
+        printf '     %-46s guard: %-7s (expected %s)\n' "$flags" "$fired" "$expect"
+        [ "$fired" = "$expect" ] || inert=$((inert + 1))
+    done
+    if [ "$inert" = "0" ]; then
+        verdict 0 "adaptive guard" "refuses a degenerate width AND an unreadable one; passes only a bindable width"
+    else
+        verdict 1 "adaptive guard" "$inert of ${#shapes[@]} shapes answered wrong"
+    fi
+fi
+
+# ---------------------------------------------------------------- G2 swap gate
+# MAX_SWAP_USED_GIB is the gate that survives `memory_pressure` being blind to swap, so a swap read
+# that answers "clean" when it cannot read is a gate that cannot fail.
+say ""
+say "G2  port_flag_window.sh swap_used_gib + room()"
+sp="$WORK/swap.py"
+awk '/^swap_used_gib\(\)/{f=1;next} f{ if(!g){ if(index($0,"python3 -c \047")) g=1; next }
+    if ($0 ~ /\047$/) { sub(/\047$/,""); print; exit } print }' "$HERE/port_flag_window.sh" >"$sp"
+if [ ! -s "$sp" ]; then
+    verdict 1 "swap read" "cannot extract the swap parser from the shipped script"
+else
+    for input in "total = 2048M  used = 1900M  free = 148M" "total = 0M  used = 0M  free = 0M" "" "garbage"; do
+        out="$(printf '%s' "$input" | python3 "$sp" 2>&1 | tail -1)"
+        printf '     %-40s -> %s\n' "'${input:0:38}'" "$out"
+    done
+    missing="$(printf '' | python3 "$sp" 2>&1 | tail -1)"
+    # And does the gate treat that sentinel as unroom?
+    gate="$(python3 -c 'import sys;sys.exit(0 if float(sys.argv[1])>=float(sys.argv[2]) and 0<=float(sys.argv[3])<=float(sys.argv[4]) else 1)' \
+        100 35 "$missing" 24 && echo admit || echo refuse)"
+    printf '     room() with swap=%s -> %s\n' "$missing" "$gate"
+    if [ "$missing" = "-1.0" ] && [ "$gate" = "refuse" ]; then
+        verdict 0 "swap read" "unreadable reads -1.0 and room() refuses it, so the gate can fail"
+    else
+        verdict 1 "swap read" "unreadable swap reads $missing and room() says $gate"
+    fi
+fi
+
+# ---------------------------------------------------------------- G3 sleep markers
+# `void_timings` protects every rate in the sweep, because perf_counter stops across macOS sleep. The
+# counter is consumed with int(), and `grep -c` prints "0" *and* exits 1, so `|| echo 0` appended a
+# second line on the ordinary no-sleep machine.
+say ""
+say "G3  sleep_markers on a machine with no sleep events (forced)"
+fn="$(grep '^sleep_markers() {' "$HERE/port_flag_window.sh" | head -1)"
+if [ -z "$fn" ]; then
+    verdict 1 "sleep markers" "cannot find the function in the shipped script"
+else
+    live="$(bash -c "$fn; sleep_markers")"
+    # A stub `pmset` that logs nothing makes grep -c take its zero path, which is the case in question.
+    forced="$(bash -c "pmset() { printf 'Mach Virtual Memory Statistics: (page size of 16384 bytes)\nWindowEvent: ServerBecameActive\n'; }; $fn; sleep_markers")"
+    printf '     live pmset log: %s\n     stubbed (no matches): %q\n' "$live" "$forced"
+    ok=0
+    case "$forced" in *$'\n'*) ok=1;; esac
+    if [ "$ok" = "1" ]; then
+        verdict 1 "sleep markers" "the zero-match path still yields a multi-line value: $(printf '%s' "$forced" | tr '\n' '/')"
+    elif ! python3 -c "import sys;int(sys.argv[1])" "$forced" 2>/dev/null; then
+        verdict 1 "sleep markers" "int('$forced') raises, so validity.json is never written"
+    else
+        verdict 0 "sleep markers" "zero-match path gives a single int-able value: $forced"
+    fi
+fi
+
+# ---------------------------------------------------------------- G4 the two ledgers on real data
+say ""
+say "G4  sweep + lane ledgers, run against committed results"
+# Both windows aggregate their cell files into a table of deltas. One of them has raised AttributeError on
+# real results since the day it was written, which is only visible if the block is executed.
+ledger_case() { # file <heredoc marker> <results prefix> <expected substring>
+    local file="$1" marker="$2" prefix="$3" expect="$4"
+    local block="$WORK/ledger-$file.py"
+    extract_block "$HERE/$file" "$marker" >"$block"
+    local d jsonf out
+    d="$(ls -d "$HERE/results/${prefix}-"*/ 2>/dev/null | head -1)"
+    jsonf="$d$prefix.json"
+    if [ ! -s "$block" ]; then verdict 1 "$file ledger" "could not extract the block"; return; fi
+    if [ ! -f "$jsonf" ]; then verdict 1 "$file ledger" "no $jsonf to exercise it"; return; fi
+    printf '     %s <- %s\n' "$file" "${d##*results/}"
+    out="$("$PY" "$block" "$d" 2>&1)"
+    printf '%s\n' "$out" | grep -E "vs ar|vs default|\+\-?[0-9]|Traceback|Error|NOTE" | head -4 | sed 's/^/       /'
+    if printf '%s' "$out" | grep -q "Traceback\|AttributeError"; then
+        verdict 1 "$file ledger" "raises on real results"
+    elif ! printf '%s' "$out" | grep -q "$expect"; then
+        verdict 1 "$file ledger" "no '$expect' in its output on real results"
+    else
+        verdict 0 "$file ledger" "printed deltas on real results"
+    fi
+}
+ledger_case port_flag_window.sh 'python3 - "$OUT_DIR" <<' port-flags "ms vs ar"
+ledger_case lane_speed_window.sh '"$PY" - "$OUT_DIR" <<' lane-speed "vs default"
+
+# ---------------------------------------------------------------- G5 TTFT noise floor
+# The ledger's own note claims a delta below the within-arm spread is unresolved. With one cell per arm
+# the spread is 0 by construction, so any delta reads RESOLVED -- a fabricated floor. These fixtures are
+# deliberately n=1 and n=0 so the answer comes from the shipped code.
+say ""
+say "G5  ttft_plan_window.sh noise-floor verdict and digest gate"
+block="$WORK/ttft_ledger.py"
+extract_block "$HERE/ttft_plan_window.sh" '"$PY" - "$OUT_DIR" "$SLEEPS_BEFORE"' >"$block"
+if [ ! -s "$block" ]; then
+    verdict 1 "ttft verdict" "could not extract the ledger block"
+else
+    mk_cell() { # dir name binary words ttft sha
+        printf '{"binary":"%s","words":%s,"ttft_s":%s,"total_s":9,"chars":40,"sha":"%s","usable":true,"prompt_tokens":%s}\n' \
+            "$3" "$4" "$5" "$6" "$4" >"$1/cell-$2.json"
+    }
+    d="$WORK/n1"; mkdir -p "$d"
+    mk_cell "$d" r1-b1 before 2422 0.5000 aaaa
+    mk_cell "$d" r1-a1 after 2422 0.5001 bbbb
+    out="$("$PY" "$block" "$d" 0 0 sha1 sha2 2>&1)"
+    printf '%s\n' "$out" | grep -E "noise floor|RESOLVED|n below|identical" | sed 's/^/     n=1: /'
+    if printf '%s' "$out" | grep -q "RESOLVED"; then
+        verdict 1 "ttft verdict" "n=1 per arm still declares a 0.0001 s delta RESOLVED"
+    else
+        verdict 0 "ttft verdict" "n=1 refuses to price the noise floor"
+    fi
+    d="$WORK/n3"; mkdir -p "$d"
+    mk_cell "$d" b1 before 2422 0.5000 aaaa; mk_cell "$d" b2 before 2422 0.5100 aaaa
+    mk_cell "$d" b3 before 2422 0.5050 aaaa
+    mk_cell "$d" a1 after 2422 0.5050 aaaa; mk_cell "$d" a2 after 2422 0.5150 aaaa
+    mk_cell "$d" a3 after 2422 0.5100 aaaa
+    out="$("$PY" "$block" "$d" 0 0 sha1 sha2 2>&1)"
+    printf '%s\n' "$out" | grep -E "noise floor|RESOLVED" | sed 's/^/     n=3 noise: /'
+    printf '%s\n' "$out" | grep -q "inside the noise floor" \
+        || verdict 1 "ttft verdict" "a 0.005 s delta against a 0.010 s spread was not called noise"
+    d="$WORK/n0"; mkdir -p "$d"
+    mk_cell "$d" b1 before 2422 0.5000 aaaa
+    out="$("$PY" "$block" "$d" 0 0 sha1 sha2 2>&1)"
+    printf '%s\n' "$out" | grep -E "identical|no comparison" | sed 's/^/     n=0 digest: /'
+    if printf '%s' "$out" | grep -q "size: True"; then
+        verdict 1 "ttft digest gate" "reports digests identical with no after-arm cell to compare"
+    else
+        verdict 0 "ttft digest gate" "an empty comparison is not reported as identical"
+    fi
+fi
+
+# ---------------------------------------------------------------- G6 nightly step-1 aggregator
+say ""
+say "G6  plan_gate_nightly.sh step-1 aggregator"
+block="$WORK/nightly.py"
+extract_block "$HERE/plan_gate_nightly.sh" '"$PY" - "$OUT_DIR" <<' >"$block"
+[ -s "$block" ] || awk '/^import json, statistics as st, sys$/{f=1} f && $0=="EOF"{exit} f' \
+    "$HERE/plan_gate_nightly.sh" >"$block"
+if [ ! -s "$block" ]; then
+    verdict 1 "nightly aggregator" "could not extract the step-1 block"
+else
+    d="$WORK/nogruby"; mkdir -p "$d"
+    printf 'fail: 0 test run\n' >"$d/kernels-pass1-off.out"
+    printf 'fail: 0 test run\n' >"$d/kernels-pass2-off.out"
+    "$PY" "$block" "$d" >"$d/agg.out" 2>&1; rc=$?
+    printf '     dead passes: rc=%s  %s\n' "$rc" "$(tail -1 "$d/agg.out")"
+    rows="$("$PY" -c "import json;d=json.load(open('$d/kernels.json'));print(len(d['rows']),d.get('step1_missing','NO MARKER'))" 2>/dev/null)"
+    printf '     kernels.json: %s\n' "$rows"
+    case "$rows" in
+        "0 NO MARKER"*) verdict 1 "nightly aggregator" "writes 0 rows with no marker and rc=$rc";;
+        0*) [ "$rc" != "0" ] || verdict 1 "nightly aggregator" "0 rows but rc=0: the chain cannot see the failure"
+            verdict 0 "nightly aggregator" "empty table is marked and exits $rc";;
+        *) verdict 1 "nightly aggregator" "unexpected: $rows";;
+    esac
+    # Single-sample columns must not buy a verdict: spread of one value is zero by construction.
+    d="$WORK/n1"; mkdir -p "$d"
+    row() { printf '{"tokens":%s,"routes":%s,"apart_ms":%s,"paired_ms":%s,"paired_plan":"%s"}\n' "$1" "$2" "$3" "$4" "$5"; }
+    row 2422 19376 2.272 2.078 paired >"$d/kernels-pass1-off.out"
+    row 2422 19376 9.900 9.950 paired >"$d/kernels-pass1-armed.out"
+    "$PY" "$block" "$d" >"$d/agg.out" 2>&1
+    printf '     n=1 per column: %s\n' "$(grep 19376 "$d/agg.out" | tail -1)"
+    grep 19376 "$d/agg.out" | grep -q "n below 2\|no noise floor" \
+        || verdict 1 "nightly aggregator" "a single armed sample bought a verdict"
+    # The contamination fix: the armed column must come only from the armed files.
+    d="$WORK/contam"; mkdir -p "$d"
+    for pass in 1 2; do
+        { row 2422 19376 2.272 2.078 paired; } >"$d/kernels-pass$pass-off.out"
+        { row 2422 19376 9.900 9.950 paired; } >"$d/kernels-pass$pass-armed.out"
+    done
+    "$PY" "$block" "$d" >/dev/null 2>&1
+    armed="$("$PY" -c "import json;print(json.load(open('$d/kernels.json'))['rows'][0]['paired_armed_ms'])" 2>/dev/null)"
+    printf '     armed median when armed=9.95 only: %s\n' "${armed:-none}"
+    [ "$armed" = "9.95" ] || verdict 1 "nightly aggregator" "armed column is not isolated to the armed passes (got $armed)"
+    # And the classifier must be able to answer both ways, or it is a constant.
+    d="$WORK/flip"; mkdir -p "$d"
+    for pass in 1 2; do
+        { row 2422 19376 2.272 2.078 paired; row 8022 64176 5.504 5.932 paired; } >"$d/kernels-pass$pass-off.out"
+        { row 2422 19376 1.900 1.850 paired; row 8022 64176 6.100 6.400 paired; } >"$d/kernels-pass$pass-armed.out"
+    done
+    "$PY" "$block" "$d" >"$d/agg.out" 2>&1
+    printf '     opposite-sign fixtures: %s\n' "$(grep -E '^ *(19376|64176)' "$d/agg.out" | sed 's/.*  //' | tr '\n' '|')"
+    [ "$(grep -c "wins" "$d/agg.out")" = "2" ] \
+        && [ "$(grep -c "Python's plan wins" "$d/agg.out")" = "1" ] \
+        && [ "$(grep -c "down-style plan wins" "$d/agg.out")" = "1" ] \
+        || verdict 1 "nightly aggregator" "the classifier cannot answer both directions"
+fi
+
+# ---------------------------------------------------------------- G7 driver on a fully failed cell
+# Reproduces the 2026-12-20 100625 failure: a cell whose port is already bound by a server a SIGKILLed
+# neighbour left behind. The driver used to die with StopIteration from `next(iter(rows))`, which hid the
+# cause, and the ledger could not tell a failed cell from a thin one.
+say ""
+say "G7  bench_port_fixes.py on a cell where every arm errors (port held)"
+DRIVER="$HERE/../../../scripts/bench/qwen4_port/bench_port_fixes.py"
+PACK="${PACK:-$HOME/.mtplx/models/Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Speed}"
+PORT="${AUDIT_PORT:-8099}"
+if [ ! -f "$PACK/tokenizer-compat/tokenizer.json" ]; then
+    # The prompt builder reads a real tokenizer, so a fake pack would abort before reaching the summary
+    # path this case is about. Say so instead of reporting the guard inert.
+    verdict 1 "driver rc" "skipped: $PACK has no tokenizer-compat/tokenizer.json"
+else
+"$PY" -c "
+import socket, sys, time
+s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+s.bind(('127.0.0.1', $PORT)); s.listen(1)
+sys.stderr.write('holder up\n'); sys.stderr.flush()
+time.sleep(120)" >"$WORK/holder.log" 2>&1 &
+holder=$!
+sleep 1
+if ! kill -0 "$holder" 2>/dev/null; then
+    verdict 1 "driver rc" "could not bind the fixture port $PORT"
+else
+    out="$("$PY" "$DRIVER" --pack "$PACK" --bin "x=$DRIVER::--no-session-bank" \
+        --rounds 1 --port "$PORT" --short-tokens 8 --long-tokens 8 --long-prompt-tokens 8 \
+        --sampling greedy --quiet-load 9999 --quiet-gpu 100 --quiet-hold-s 0 \
+        --quiet-deadline-s 20 --run-load 9999 --mem-min 0 --out "$WORK/g7.json" 2>&1)"
+    rc=$?
+    kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null
+    printf '     rc=%s\n' "$rc"
+    printf '%s\n' "$out" | grep -E "NO ROWS|CELL INCOMPLETE|StopIteration|Traceback" | head -3 | sed 's/^/       /'
+    if printf '%s' "$out" | grep -q "StopIteration"; then
+        verdict 1 "driver rc" "still raises StopIteration instead of naming the empty summary"
+    elif [ "$rc" = "0" ]; then
+        verdict 1 "driver rc" "exited 0 having landed zero runs"
+    elif ! printf '%s' "$out" | grep -q "NO ROWS\|CELL INCOMPLETE"; then
+        verdict 1 "driver rc" "failed with rc=$rc but printed no reason"
+    else
+        verdict 0 "driver rc" "names the empty summary and exits $rc"
+    fi
+fi
+fi
+
+say ""
+say "=== $PASSN guards proven, $FAILS inert ==="
+exit "$FAILS"
