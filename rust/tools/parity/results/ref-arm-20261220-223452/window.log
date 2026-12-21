@@ -1,0 +1,33 @@
+22:34:52 === reference-arm window 20261220-223452 ===
+22:34:52 worktree /Users/pittengermdp/development/MTPLX/.qwen/worktrees/trunk (fe04a680)
+22:34:52 pack /Users/pittengermdp/.mtplx/models/Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Speed
+22:34:52 cases /tmp/served-cases.json steps 16 lanes MTPLX_FUSED_GATE_UP,MTPLX_QWEN4_MOE_COALESCED
+22:34:52 --- waiting for quiet ---
+22:34:58 lock taken
+22:35:04 production evicted
+22:35:04 --- kl_bisect --mode bare over MTPLX_FUSED_GATE_UP,MTPLX_QWEN4_MOE_COALESCED ---
+pack /Users/pittengermdp/.mtplx/models/Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Speed
+2 variables in stock.env; Python reads 2 of them; mode bare; 2 probes
+[base] bare
+    traced in 20.4s
+[base] bare numbers 7712e788b2d47a3f record dc276da3cbade82e
+0 already recorded, 2 to run
+[1/2] bare:MTPLX_QWEN4_MOE_COALESCED
+    traced in 7.0s
+    MOVES  mean_kl=5.690e-03 identical=2/3 earliest=6
+[2/2] bare:MTPLX_FUSED_GATE_UP
+    traced in 7.6s
+    MOVES  mean_kl=4.622e-03 identical=2/3 earliest=6
+
+recorded /Users/pittengermdp/development/MTPLX/.qwen/worktrees/trunk/rust/tools/parity/results/ref-arm-20261220-223452/bisect/results.jsonl
+22:35:40 kl_bisect rc=0
+22:35:40 --- reference-arm verdict ---
+probe                                          moves  ident   cases  mean_kl    earliest 
+bare:MTPLX_QWEN4_MOE_COALESCED                 YES    2/3          3 5.690e-03  6        
+bare:MTPLX_FUSED_GATE_UP                       YES    2/3          3 4.622e-03  6        
+
+VERDICT: fused vs stock diverge ONLY on the short case (0 probe(s)): re-pinning to fused is nearly free where served volume lives, and the short case needs its own tolerance note
+22:35:40 verdict rc=0
+22:35:45 WARNING: production not answering after bootstrap
+22:35:45 lock released
+22:35:45 === done rc=0, /Users/pittengermdp/development/MTPLX/.qwen/worktrees/trunk/rust/tools/parity/results/ref-arm-20261220-223452 ===

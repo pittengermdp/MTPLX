@@ -1,0 +1,79 @@
+{
+ "rows": [
+  {
+   "label": "bare:MTPLX_QWEN4_MOE_COALESCED",
+   "moved": true,
+   "bookkeeping": true,
+   "identical": 2,
+   "cases": 3,
+   "mean_kl": 0.005689610583767512,
+   "max_kl": 0.10470742870254315,
+   "earliest_divergence": 6,
+   "steps": 39
+  },
+  {
+   "label": "bare:MTPLX_FUSED_GATE_UP",
+   "moved": true,
+   "bookkeeping": true,
+   "identical": 2,
+   "cases": 3,
+   "mean_kl": 0.004622091349959176,
+   "max_kl": 0.07988394389681461,
+   "earliest_divergence": 6,
+   "steps": 39
+  }
+ ],
+ "probes": 2,
+ "per_case": {
+  "ledger-61": {
+   "MTPLX_FUSED_GATE_UP": {
+    "identical": true,
+    "first_divergent_step": null,
+    "tokens_differing": 0,
+    "tokens": 16
+   },
+   "MTPLX_QWEN4_MOE_COALESCED": {
+    "identical": true,
+    "first_divergent_step": null,
+    "tokens_differing": 0,
+    "tokens": 16
+   },
+   "_diverges": false
+  },
+  "ledger-2105": {
+   "MTPLX_FUSED_GATE_UP": {
+    "identical": true,
+    "first_divergent_step": null,
+    "tokens_differing": 0,
+    "tokens": 16
+   },
+   "MTPLX_QWEN4_MOE_COALESCED": {
+    "identical": true,
+    "first_divergent_step": null,
+    "tokens_differing": 0,
+    "tokens": 16
+   },
+   "_diverges": false
+  },
+  "ledger-8249": {
+   "MTPLX_FUSED_GATE_UP": {
+    "identical": false,
+    "first_divergent_step": 6,
+    "tokens_differing": 10,
+    "tokens": 16
+   },
+   "MTPLX_QWEN4_MOE_COALESCED": {
+    "identical": false,
+    "first_divergent_step": 6,
+    "tokens_differing": 10,
+    "tokens": 16
+   },
+   "_diverges": true
+  }
+ },
+ "cases_observed": 3,
+ "diverging_cases": [
+  "ledger-8249"
+ ],
+ "verdict": "divergence reaches the LONG served shapes (ledger-8249): re-pinning to the fused arm is a real change to what parity means, not bookkeeping, and existing long-prompt gates will move when the grouped lane lands"
+}
