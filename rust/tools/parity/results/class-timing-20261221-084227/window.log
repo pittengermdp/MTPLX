@@ -1,0 +1,40 @@
+08:42:27 === class-timing window 20261221-084227: rows 2,4,8,16, histories 128,2048, rounds 25 ===
+08:42:27 lock taken as class-timing 20261221-084227 pid 35249
+08:42:39 production evicted; free 75.4 GiB
+08:42:39 cargo: /Users/pittengermdp/.cargo/bin/cargo cargo 1.97.0-nightly (4f9b52075 2026-05-01)
+08:43:21 class timing rc=0
+08:43:22 report: 8 row/history blocks
+memory caps: MemoryCaps { applied: true, total_ram_bytes: 137438953472, memory_limit_bytes: 96636764160, memory_limit_source: "default", wired_limit_bytes: 82463372083, wired_limit_requested_bytes: None, system_wired_limit_bytes: None, error: None, command_buffer: Some(CommandBufferRule { value_mb: None, source: "unset" }) }
+2 rows at 128 (25 rounds): whole 21.892 / 31.001 ms (min / median), build 5.886
+  sum of the five 29.019 ms (medians), whole 31.001: excess -1.982 ms (-6.4%)
+  row-stable: kernel_calls +14550, row_fallbacks +0, proofs_failed +0 over the timed rounds
+4 rows at 128 (25 rounds): whole 27.790 / 40.499 ms (min / median), build 6.984
+  sum of the five 34.508 ms (medians), whole 40.499: excess -5.991 ms (-14.8%)
+  row-stable: kernel_calls +14550, row_fallbacks +0, proofs_failed +0 over the timed rounds
+8 rows at 128 (25 rounds): whole 34.343 / 39.351 ms (min / median), build 6.910
+  sum of the five 38.434 ms (medians), whole 39.351: excess -0.917 ms (-2.3%)
+  row-stable: kernel_calls +14550, row_fallbacks +0, proofs_failed +0 over the timed rounds
+16 rows at 128 (25 rounds): whole 53.328 / 55.682 ms (min / median), build 7.108
+  sum of the five 54.188 ms (medians), whole 55.682: excess -1.494 ms (-2.7%)
+  row-stable: kernel_calls +14550, row_fallbacks +0, proofs_failed +0 over the timed rounds
+2 rows at 2048 (25 rounds): whole 23.970 / 30.960 ms (min / median), build 5.234
+  sum of the five 27.107 ms (medians), whole 30.960: excess -3.854 ms (-12.4%)
+  row-stable: kernel_calls +14550, row_fallbacks +0, proofs_failed +0 over the timed rounds
+4 rows at 2048 (25 rounds): whole 36.404 / 42.161 ms (min / median), build 6.571
+  sum of the five 38.547 ms (medians), whole 42.161: excess -3.615 ms (-8.6%)
+  row-stable: kernel_calls +14550, row_fallbacks +0, proofs_failed +0 over the timed rounds
+8 rows at 2048 (25 rounds): whole 45.649 / 52.537 ms (min / median), build 7.366
+  sum of the five 51.068 ms (medians), whole 52.537: excess -1.469 ms (-2.8%)
+  row-stable: kernel_calls +14550, row_fallbacks +0, proofs_failed +0 over the timed rounds
+16 rows at 2048 (25 rounds): whole 65.149 / 75.838 ms (min / median), build 10.661
+  sum of the five 76.802 ms (medians), whole 75.838: excess 0.964 ms (1.3%)
+  row-stable: kernel_calls +14550, row_fallbacks +0, proofs_failed +0 over the timed rounds
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 78 filtered out; finished in 30.37s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 7 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.00s
+08:43:22 === done, /Users/pittengermdp/development/MTPLX/.qwen/worktrees/keen-oak-a9781e/rust/tools/parity/results/class-timing-20261221-084227 ===
+08:43:22 lock released
+08:43:22 restoring production serve
+08:43:52 production: {"ok":true,"model":"qwen4-35b-a3b-optimized-speed","model_path":"/Users/pittengermdp/.mtplx/models/Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-

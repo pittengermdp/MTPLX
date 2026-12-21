@@ -410,18 +410,30 @@ fn cores_by_architecture(architecture: Option<&str>) -> u32 {
 /// Fails when MLX rejects the shapes.
 pub fn schedule(indices: &Array, experts: i32, bm: i32) -> Result<(Array, Array)> {
     let rows = indices.shape().first().copied().unwrap_or(0);
-    let counts = scatter_add_single(
-        zeros_dtype(&[experts], Dtype::Int32)?,
-        indices,
-        ones_dtype(&[rows, 1], Dtype::Int32)?,
-        0,
-    )?;
+    // G4: every node this builder creates is a step the tile launch is paid for, and it runs once per
+    // projection. Leaving it uncounted made the census report the MoE block at 18.5 steps a layer while the
+    // block also builds a schedule per tile launch -- the undercount direction, the one that inflates a future
+    // reduction. Each op is counted where it is called rather than by a constant, so the number cannot drift
+    // when this function changes.
+    crate::launches::note("lut4.schedule.zeros");
+    let base = zeros_dtype(&[experts], Dtype::Int32)?;
+    let ones = crate::launches::counted("lut4.schedule.ones", || ones_dtype(&[rows, 1], Dtype::Int32))?;
+    crate::launches::note("lut4.schedule.scatter_add");
+    let counts = scatter_add_single(base, indices, ones, 0)?;
+    crate::launches::note("lut4.schedule.zeros");
     let zero = zeros_dtype(&[1], Dtype::Int32)?;
-    let row_start = concatenate(&[zero.clone(), counts.cumsum(None, None, None)?], 0)?;
-    let tiles = counts
-        .add(Array::from_int(bm - 1))?
-        .floor_divide(Array::from_int(bm))?;
-    let tile_start = concatenate(&[zero, tiles.cumsum(None, None, None)?], 0)?;
+    crate::launches::note("lut4.schedule.cumsum");
+    let row_cum = counts.cumsum(None, None, None)?;
+    crate::launches::note("lut4.schedule.concatenate");
+    let row_start = concatenate(&[zero.clone(), row_cum], 0)?;
+    crate::launches::note("lut4.schedule.add");
+    let shifted = counts.add(Array::from_int(bm - 1))?;
+    crate::launches::note("lut4.schedule.floor_divide");
+    let tiles = shifted.floor_divide(Array::from_int(bm))?;
+    crate::launches::note("lut4.schedule.cumsum");
+    let tile_cum = tiles.cumsum(None, None, None)?;
+    crate::launches::note("lut4.schedule.concatenate");
+    let tile_start = concatenate(&[zero, tile_cum], 0)?;
     Ok((tile_start, row_start))
 }
 
@@ -775,13 +787,24 @@ pub(crate) fn tiles(
     // Bound where `LUT4` is true and never read (`_no_bias`), as are the
     // absent row map (`_no_map`) and output signs (`_no_signs`). The signs are
     // real only when this module folds `down_proj`'s rotation into its epilogue.
+    // Counted as the nodes they are. These three exist only to bind a template flag that never reads its
+    // argument (`_no_bias`, `_no_map`, `_no_signs`), so they are dispatch the kernel does not need -- exactly
+    // the overhead a grouped lane would remove, and leaving them out would flatter the current block. Named
+    // under `lut4.bind`, not `lut4.tiles`, so a query for tile *launches* cannot silently absorb them: that
+    // collision is what the census-vs-tally cross-check in `tests/lut4_pairing.rs` caught.
+    crate::launches::note("lut4.bind.placeholder");
     let no_bias = zeros_dtype(&[1], x.dtype())?;
+    crate::launches::note("lut4.bind.placeholder");
     let no_map = zeros_dtype(&[16], Dtype::Uint32)?;
+    crate::launches::note("lut4.bind.placeholder");
     let placeholder = no_signs()?;
     let out_signs = match (&switch.out_signs, switch.out_h32) {
         (Some(signs), true) => signs,
         _ => &placeholder,
     };
+    // A view, not a kernel: MLX builds `reshape` without launching. Counted under its own name so the record
+    // can separate nodes that dispatch from nodes that only relabel, rather than mixing them into one total.
+    crate::launches::note("lut4.bind.view");
     let flat = x.reshape(&[-1, k])?;
     let template_args = tile_template_args(x.dtype(), switch, row_map.is_some(), plan);
     // G4's census names the *specialization*, not just the kernel. One source file compiles to many different

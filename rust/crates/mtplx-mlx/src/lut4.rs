@@ -66,6 +66,12 @@ const EXPERT_CHUNK: usize = 8;
 /// Fails when the last axis is not a whole number of 32-blocks, when `signs`
 /// is not one value per column, or when MLX rejects an operation.
 pub fn fwht32(x: &Array, signs: Option<&Array>) -> Result<Array> {
+    // G4 detector, not a step count. This host spelling builds roughly thirty nodes per call (a reshape, a
+    // split, an add, a subtract, a concatenate and a reshape at each of five butterfly strides), and it is the
+    // dequant/reference path -- the served block rotates through `kernels::fwht32` on device instead. One note
+    // per call is enough to prove from a census whether that reference path is ever reached on a measured
+    // shape; if it reads nonzero, the block's step count is far larger than the device census alone reports.
+    crate::launches::note("lut4.fwht32.host_reference_path");
     let Some(&width) = x.shape().last() else {
         return Err(Error::Format("fwht32: a scalar input".into()));
     };
