@@ -422,6 +422,30 @@ fn hold_outputs() -> bool {
     )
 }
 
+/// `MTPLX_LUT4_SERVED_SHAPE=1`: call the projection the way a served prefill does.
+///
+/// This exists because the two instruments turned out to be timing **different specializations of the same
+/// kernel source**. `tile_template_args` binds `flag("MAPPED", row_map.is_some())`, and the default call
+/// here — `forward(&x, &indices, false)` over `tokens` rows — makes the engine build a row map, so it
+/// compiles `MAPPED=true`. A served prefill sorts and *gathers* its input first (`moe.rs:326-329`:
+/// `sorted_x = take_axis(...)`, then `forward(&sorted_x, &sorted_idx, true)`), so `rows == pairs`, no map
+/// is passed, and the launch is `MAPPED=false` over contiguous per-route rows rather than 2,421 token rows
+/// indexed through a map. Row count, plan, weights and the bias placeholder already matched; this is the
+/// remaining structural difference, and the last one that could plausibly move a launch by the ~1.4 ms the
+/// served path pays.
+///
+/// The engine's gather and un-sort are per-layer work identical for both arms, so they stay outside the
+/// timed region: this isolates the launch, not the block.
+fn served_shape() -> bool {
+    matches!(
+        env::var("MTPLX_LUT4_SERVED_SHAPE")
+            .ok()
+            .map(|v| v.trim().to_lowercase())
+            .as_deref(),
+        Some("1" | "true" | "yes" | "on")
+    )
+}
+
 /// The token counts to sweep: `MTPLX_LUT4_TOKENS`, plus the decode-to-draft span so a missing
 /// environment still produces a usable table.
 fn wanted_tokens() -> Vec<i32> {
@@ -443,25 +467,39 @@ fn wanted_tokens() -> Vec<i32> {
 fn price_one(pair: &Pair, profile: &str, tokens: i32, rounds: usize) -> Option<(f64, f64)> {
     let routes = tokens * TOP_K;
     let (ids, stats) = route_ids(profile, tokens);
-    let indices = Array::from_slice(&ids, &[tokens, TOP_K]);
-    let x = random::normal::<f32>(&[tokens, HIDDEN], None, None, &random::key(7).unwrap())
-        .and_then(|a| a.as_dtype(Dtype::Bfloat16))
-        .expect("bf16 rows");
+    let shaped = served_shape();
+    let (x, indices, sorted) = if shaped {
+        (
+            random::normal::<f32>(&[routes, HIDDEN], None, None, &random::key(7).unwrap())
+                .and_then(|a| a.as_dtype(Dtype::Bfloat16))
+                .expect("bf16 per-route rows"),
+            Array::from_slice(&ids, &[routes]),
+            true,
+        )
+    } else {
+        (
+            random::normal::<f32>(&[tokens, HIDDEN], None, None, &random::key(7).unwrap())
+                .and_then(|a| a.as_dtype(Dtype::Bfloat16))
+                .expect("bf16 rows"),
+            Array::from_slice(&ids, &[tokens, TOP_K]),
+            false,
+        )
+    };
     let mut apart = || -> Result<Array, String> {
         // `GateUp::Apart`: two projections and the product, as `moe.rs:165-168` runs them.
         let gate = pair
             .gate
-            .forward(&x, &indices, false)
+            .forward(&x, &indices, sorted)
             .map_err(|e| e.to_string())?;
         let up = pair
             .up
-            .forward(&x, &indices, false)
+            .forward(&x, &indices, sorted)
             .map_err(|e| e.to_string())?;
         swiglu(&gate, &up).map_err(|e| e.to_string())
     };
     let mut paired = || -> Result<Array, String> {
         pair.fused
-            .forward(&x, &indices, false)
+            .forward(&x, &indices, sorted)
             .map_err(|e| e.to_string())
     };
     let hold = hold_outputs();
@@ -483,12 +521,14 @@ fn price_one(pair: &Pair, profile: &str, tokens: i32, rounds: usize) -> Option<(
     let one_grid = grid(routes, INTERMEDIATE, one_plan, false);
     let two_grid = grid(routes, INTERMEDIATE * 2, two_plan, true);
     println!(
-        "{{\"tokens\":{tokens},\"routes\":{routes},\"skew\":\"{profile}\",\"hold\":{hold},\"experts\":{},\
+        "{{\"tokens\":{tokens},\"routes\":{routes},\"skew\":\"{profile}\",\"hold\":{hold},\"mapped\":{},\"experts\":{},\
          \"max_rows\":{},\"min_rows\":{},\"max_share_pct\":{},\"top16_share_pct\":{},\
          \"apart_ms\":{:.3},\"paired_ms\":{:.3},\"saved_pct\":{:.1},\
          \"apart_gibs\":{:.1},\"paired_gibs\":{:.1},\
          \"apart_plan\":\"tm={} tn={} rg={} tx={}\",\"apart_grid\":\"{one_grid}\",\
          \"paired_plan\":\"tm={} tn={} rg={} tx={}\",\"paired_grid\":\"{two_grid}\"}}",
+        // Recorded, not assumed: which specialization this row timed.
+        !shaped,
         stats.unique,
         stats.max_rows,
         stats.min_rows,
