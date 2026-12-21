@@ -145,11 +145,17 @@ fn token_experts(profile: &str, state: &mut u64, picked: &mut Vec<u32>) {
         }
         let mut draw = mix(state) % total;
         let mut at = 0usize;
+        // A weighted scan subtracts only after it has established the draw did not land in the current
+        // weight. The first version subtracted first and compared afterwards, which underflows whenever the
+        // draw falls inside the *first* expert's share: in a debug build that panics, and in the release
+        // build every timing gate ran in it wraps to a huge value, fails the following comparison, and walks
+        // past the hottest experts entirely. Both are wrong, but the release behaviour is the dangerous one,
+        // because it kept producing rows and profiles that were far less concentrated than their names said.
         while at + 1 < alive.len() {
-            draw -= weights[at];
-            if draw < weights[at + 1] {
+            if draw < weights[at] {
                 break;
             }
+            draw -= weights[at];
             at += 1;
         }
         picked.push(alive[at]);
@@ -551,6 +557,95 @@ fn price_one(pair: &Pair, profile: &str, tokens: i32, rounds: usize) -> Option<(
     Some((one, two))
 }
 
+/// G4's coverage proof: the real kernel lanes must actually reach the census, and two independent
+/// instruments must agree about what they saw.
+///
+/// Why this exists separately from the injection tests in `moe_launches.rs`: those prove the census is
+/// *sensitive* — call `note` and it counts. They cannot prove the production code paths call `note`. A lane
+/// wired to a counter that no dispatch site ever reaches injects fine and reports zero for real work, which is
+/// the failure that would make a grouped-MoE launch reduction unmeasurable while every instrument test stayed
+/// green.
+///
+/// The census is also cross-checked against `take_tile_calls()`, the independent tally #59 added at the
+/// projection site. Two counters incremented from different places agreeing on the tile count is stronger
+/// evidence than either one alone; if they ever disagree, one of them is lying about the launches.
+#[test]
+fn the_real_kernel_lanes_reach_the_census() {
+    if !tensor_units() {
+        eprintln!("the_real_kernel_lanes_reach_the_census: SKIPPED, no tensor units so no kernel runs");
+        return;
+    }
+    let pair = Pair::draw(20_261_220).expect("a synthetic gate/up pair");
+    let tokens = 600_i32;
+    let (ids, _) = route_ids("even", tokens);
+    let indices = Array::from_slice(&ids, &[tokens, TOP_K]);
+    let x = random::normal::<f32>(&[tokens, HIDDEN], None, None, &random::key(11).unwrap())
+        .and_then(|a| a.as_dtype(Dtype::Bfloat16))
+        .expect("bf16 rows");
+
+    // Nothing has run since the drain, so the census must be empty: an always-nonzero census is the other way
+    // this instrument could lie.
+    let _ = mtplx_mlx::launches::take();
+    let _ = take_tile_calls();
+    assert_eq!(
+        mtplx_mlx::launches::take().total(),
+        0,
+        "the census reported launches before any projection ran"
+    );
+
+    pair.fused
+        .forward(&x, &indices, false)
+        .expect("fused forward")
+        .eval()
+        .expect("eval");
+    let census = mtplx_mlx::launches::take();
+    let tiles = take_tile_calls();
+
+    assert!(
+        census.matching("lut4.tiles") >= 1,
+        "a fused projection enqueued no tile launch in the census: {:?}",
+        census.rows()
+    );
+    assert!(
+        census.matching("lut4.fwht32") >= 1,
+        "the fwht32 rotation lane is invisible to the census: {:?}",
+        census.rows()
+    );
+    // The two instruments, from two different call sites, must agree on the number of tile launches.
+    assert_eq!(
+        census.matching("lut4.tiles"),
+        u32::try_from(tiles.total).unwrap_or(u32::MAX),
+        "the census and the #59 tile tally disagree about tile launches: {:?} vs {tiles:?}",
+        census.rows()
+    );
+
+    // And the census must distinguish the specializations, which is the #60 lesson: `apart` and `pair` are
+    // different compiled kernels of one source file.
+    let _ = take_tile_calls();
+    pair.gate
+        .forward(&x, &indices, false)
+        .expect("gate forward")
+        .eval()
+        .expect("eval");
+    let apart = mtplx_mlx::launches::take();
+    assert!(
+        apart.at("lut4.tiles.apart.contig") + apart.at("lut4.tiles.apart.mapped")
+            + apart.at("lut4.tiles.apart.contig.h32")
+            + apart.at("lut4.tiles.apart.contig.h32.signed")
+            + apart.at("lut4.tiles.apart.mapped.h32")
+            + apart.at("lut4.tiles.apart.mapped.h32.signed")
+            >= 1,
+        "an unpaired module was recorded outside the `apart` family: {:?}",
+        apart.rows()
+    );
+    assert_eq!(
+        apart.matching("lut4.tiles.pair"),
+        0,
+        "an unpaired projection was counted on a paired site: {:?}",
+        apart.rows()
+    );
+}
+
 /// G4's building block: the port can state, for one call, how many tile launches it enqueued and which
 /// plan each took.
 ///
@@ -674,6 +769,38 @@ fn pairing_prices_the_fused_launch() {
     );
 }
 
+/// Print the realised census of every profile at the served token count.
+///
+/// The self-test asserts inequalities between profiles, but an assertion that passes says nothing about
+/// magnitude, and this file's own history is the reason to print it anyway: the weighted sampler had a
+/// subtract-with-underflow that made the hot experts *less* likely than their names claimed, every ordering
+/// assertion still held, and a falsification was read off the labels. With `--nocapture` this shows the
+/// concentration each profile actually delivered, including the compression a without-replacement top-k
+/// imposes — `hot8` carries 90% of its weight on 8 experts, but a token must draw 8 distinct ones, so it
+/// cannot realise that share and the printed `top16%` is the honest number.
+fn print_profile_census() {
+    let tokens = 2_422;
+    println!("profile      touched  rows min-max  max%  top16%");
+    for name in [
+        "even",
+        "uniform",
+        "zipf0.5",
+        "zipf1.0",
+        "zipf1.5",
+        "hot8",
+        "hot16",
+        "hot64",
+        "pinned8",
+        "pinned16",
+    ] {
+        let s = route_ids(name, tokens).1;
+        println!(
+            "{name:11} {:6} {:5}-{:<8} {:4} {:6}",
+            s.unique, s.min_rows, s.max_rows, s.max_share_pct, s.top16_share_pct
+        );
+    }
+}
+
 /// The generators must deliver the distributions their names claim, and must be distinguishable from
 /// each other: a `zipf1.0` arm that drew like `uniform` would invert this whole measurement while every
 /// line still printed its own label. Runs without a GPU so it is part of the ordinary suite.
@@ -718,6 +845,7 @@ fn the_routing_profiles_describe_themselves() {
     // prices load imbalance, not weight traffic, and the test says exactly that rather than the claim
     // it shipped with ("hot8 must leave most experts untouched"), which the generator cannot satisfy.
     assert_eq!(even.unique, EXPERTS as u32);
+    print_profile_census();
     for name in [
         "uniform", "zipf0.5", "zipf1.0", "zipf1.5", "hot8", "hot16", "hot64",
     ] {

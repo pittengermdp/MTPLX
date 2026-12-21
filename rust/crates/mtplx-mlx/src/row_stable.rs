@@ -621,6 +621,10 @@ pub(crate) fn quantized_rows(x: &Array, linear: &QuantizedLinear) -> Result<Opti
         }
     }
     KERNEL_CALLS.fetch_add(1, Ordering::Relaxed);
+    // The census mirrors this counter rather than replacing it, so `row_stable_stats()` keeps its existing
+    // meaning while a census taken across a block sees this lane too. Omitting it would understate the baseline
+    // the grouped lane is measured against, which is the one error a launch counter must not make.
+    crate::launches::note("row_stable.kernel");
     let mut out_shape = lead.to_vec();
     out_shape.push(n);
     Ok(Some(out.reshape(&out_shape)?))

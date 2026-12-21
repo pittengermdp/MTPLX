@@ -14,9 +14,11 @@
 pub use mlx_rs;
 
 mod dense_rows;
+pub mod launches;
 mod linear;
 pub mod lut4;
 pub mod metal;
+pub mod moe_tables;
 mod nax;
 pub mod qmm_pad;
 mod row_stable;
