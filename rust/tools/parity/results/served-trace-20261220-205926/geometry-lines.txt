@@ -1,0 +1,6 @@
+ 680 lut4 tile: rows=8 paired_module=true out=1024 in=2048 plan=tm=2 tn=2 rg=2 tx=32 db=true
+ 357 lut4 tile: rows=8 paired_module=false out=2048 in=512 plan=tm=2 tn=2 rg=2 tx=32 db=true
+  40 lut4 tile: rows=40 paired_module=true out=1024 in=2048 plan=tm=2 tn=2 rg=2 tx=32 db=true
+  40 lut4 tile: rows=19368 paired_module=true out=1024 in=2048 plan=tm=2 tn=4 rg=4 tx=32 db=true
+  21 lut4 tile: rows=40 paired_module=false out=2048 in=512 plan=tm=2 tn=2 rg=2 tx=32 db=true
+  21 lut4 tile: rows=19368 paired_module=false out=2048 in=512 plan=tm=2 tn=4 rg=4 tx=32 db=true

@@ -237,8 +237,8 @@ fn tile_trace_enabled() -> bool {
 /// a global counter can be polluted by any other request in flight.
 ///
 /// It counts tile launches enqueued by this thread — the port's own call-site arithmetic, not the GPU's
-/// dispatch queue. mlx-rs exposes no step counter, so this is what makes a claim like "the port issues N
-/// launches per MoE layer" checkable rather than rhetorical.
+/// dispatch queue. `mlx-rs` exposes no step counter, so this is what makes a claim like "the port issues N
+/// launches per `MoE` layer" checkable rather than rhetorical.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct TileCalls {
     /// Tile launches enqueued since the last take.
@@ -270,12 +270,24 @@ thread_local! {
 }
 
 /// Record one tile launch on this thread, and print it when the trace is armed.
-fn note_tile_call(rows: i32, plan: &kernels::Plan, paired_module: bool, took_paired_plan: bool) {
+///
+/// The printed geometry identifies the module: a gate/up pair is 1024 output dims over the hidden width,
+/// `down_proj` is 2048 over 512. A line that only says "a tile launched" cannot distinguish a down
+/// projection that was never asked for from one that went somewhere else, and that is the question this
+/// trace exists to answer on a served request.
+fn note_tile_call(rows: i32, plan: &kernels::Plan, module: &Lut4Switch, took_paired_plan: bool) {
     if tile_trace_enabled() {
         eprintln!(
-            "lut4 tile: rows={rows} paired_module={paired_module} took_paired_plan={took_paired_plan} \
+            "lut4 tile: rows={rows} paired_module={} out={} in={} took_paired_plan={took_paired_plan} \
              plan=tm={} tn={} rg={} tx={} db={}",
-            plan.tm, plan.tn, plan.rg, plan.tx, plan.db
+            module.paired,
+            module.output_dims(),
+            module.input_dims(),
+            plan.tm,
+            plan.tn,
+            plan.rg,
+            plan.tx,
+            plan.db
         );
     }
     TILE_CALLS.with(|calls| {
@@ -696,12 +708,12 @@ impl Lut4Switch {
                 }
             }
         };
-        let rows = i32::try_from(indices.shape()[0]).unwrap_or(0);
+        let rows = indices.shape()[0];
         // One read of the switch, shared by the plan choice and the tally, so the record cannot disagree
         // with the launch it describes if the environment were ever to change between them.
         let requested = self.takes_paired_plan();
         let plan = self.tiling_with(rows, None, requested);
-        note_tile_call(rows, &plan, self.paired, requested);
+        note_tile_call(rows, &plan, self, requested);
         kernels::tiles(&rotated, row_map, self, indices, plan)
     }
 

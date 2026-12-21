@@ -377,18 +377,49 @@ fn grid(rows: i32, out_cols: i32, chosen: Plan, paired: bool) -> String {
 }
 
 /// Median milliseconds over `rounds` timed calls of `once`, after three untimed ones.
-fn timed(rounds: usize, once: &mut dyn FnMut() -> Result<(), String>) -> Result<f64, String> {
+///
+/// `hold` keeps every round's output array alive until the timing finishes, so MLX's allocator cannot hand
+/// the same buffer back each round. That distinction is the last surviving candidate for the served penalty:
+/// a served prefill runs 40 distinct layers and allocates a fresh output per layer, while a 25-round loop on
+/// one module reuses one warm buffer, and the served cost (~1.4 ms per launch) is six times anything this
+/// bench has measured in isolation in either direction.
+fn timed(
+    rounds: usize,
+    hold: bool,
+    once: &mut dyn FnMut() -> Result<Array, String>,
+) -> Result<f64, String> {
+    let mut keep: Vec<Array> = Vec::new();
     for _ in 0..3 {
-        once()?;
+        let out = once()?;
+        if hold {
+            keep.push(out);
+        }
     }
     let mut samples = Vec::with_capacity(rounds);
     for _ in 0..rounds {
         let started = Instant::now();
-        once()?;
+        let out = once()?;
+        // `Array` is a lazy graph handle, so the sync has to happen inside the timed window.
+        out.eval().map_err(|e| e.to_string())?;
         samples.push(started.elapsed().as_secs_f64() * 1000.0);
+        if hold {
+            keep.push(out);
+        }
     }
     samples.sort_by(f64::total_cmp);
+    drop(keep);
     Ok(samples[samples.len() / 2])
+}
+
+/// `MTPLX_LUT4_HOLD_OUTPUTS`: price the launch under a fresh allocation each round.
+fn hold_outputs() -> bool {
+    matches!(
+        env::var("MTPLX_LUT4_HOLD_OUTPUTS")
+            .ok()
+            .map(|v| v.trim().to_lowercase())
+            .as_deref(),
+        Some("1" | "true" | "yes" | "on")
+    )
 }
 
 /// The token counts to sweep: `MTPLX_LUT4_TOKENS`, plus the decode-to-draft span so a missing
@@ -416,7 +447,7 @@ fn price_one(pair: &Pair, profile: &str, tokens: i32, rounds: usize) -> Option<(
     let x = random::normal::<f32>(&[tokens, HIDDEN], None, None, &random::key(7).unwrap())
         .and_then(|a| a.as_dtype(Dtype::Bfloat16))
         .expect("bf16 rows");
-    let mut apart = || -> Result<(), String> {
+    let mut apart = || -> Result<Array, String> {
         // `GateUp::Apart`: two projections and the product, as `moe.rs:165-168` runs them.
         let gate = pair
             .gate
@@ -426,21 +457,19 @@ fn price_one(pair: &Pair, profile: &str, tokens: i32, rounds: usize) -> Option<(
             .up
             .forward(&x, &indices, false)
             .map_err(|e| e.to_string())?;
-        let product = swiglu(&gate, &up);
-        product?.eval().map_err(|e| e.to_string())
+        swiglu(&gate, &up).map_err(|e| e.to_string())
     };
-    let mut paired = || -> Result<(), String> {
-        let product = pair
-            .fused
+    let mut paired = || -> Result<Array, String> {
+        pair.fused
             .forward(&x, &indices, false)
-            .map_err(|e| e.to_string())?;
-        product.eval().map_err(|e| e.to_string())
+            .map_err(|e| e.to_string())
     };
-    let Ok(one) = timed(rounds, &mut apart) else {
+    let hold = hold_outputs();
+    let Ok(one) = timed(rounds, hold, &mut apart) else {
         println!("{{\"tokens\":{tokens},\"skew\":\"{profile}\",\"error\":\"apart arm failed\"}}");
         return None;
     };
-    let Ok(two) = timed(rounds, &mut paired) else {
+    let Ok(two) = timed(rounds, hold, &mut paired) else {
         println!("{{\"tokens\":{tokens},\"skew\":\"{profile}\",\"error\":\"paired arm failed\"}}");
         return None;
     };
@@ -454,7 +483,7 @@ fn price_one(pair: &Pair, profile: &str, tokens: i32, rounds: usize) -> Option<(
     let one_grid = grid(routes, INTERMEDIATE, one_plan, false);
     let two_grid = grid(routes, INTERMEDIATE * 2, two_plan, true);
     println!(
-        "{{\"tokens\":{tokens},\"routes\":{routes},\"skew\":\"{profile}\",\"experts\":{},\
+        "{{\"tokens\":{tokens},\"routes\":{routes},\"skew\":\"{profile}\",\"hold\":{hold},\"experts\":{},\
          \"max_rows\":{},\"min_rows\":{},\"max_share_pct\":{},\"top16_share_pct\":{},\
          \"apart_ms\":{:.3},\"paired_ms\":{:.3},\"saved_pct\":{:.1},\
          \"apart_gibs\":{:.1},\"paired_gibs\":{:.1},\

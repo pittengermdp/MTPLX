@@ -8020,12 +8020,17 @@ Four things this settled:
    effect reproduced at +64.5 and +50.2 ms with 1.5–2.2 ms spreads (`results/served-plan-iab2-20261220-210146`,
    binary `b80e2687e32b5bcc`), against +57.2/+60.6/+63.9/+45.8 on the uninstrumented `33b8073dfa42fb1a`.
 4. **Open, and I am not going to explain it away:** only **21** down-projection launches appear at rows=19,368
-   where 40 are expected, and the same 40/21 split shows at rows=40. `switch_glu` (`moe.rs:306-334`) calls
-   `down_proj.forward` once per layer on both branches, so 19 layers' down products are going somewhere this
-   tally does not see — most likely the row-stable lane, which keeps its own counter
-   (`row_stable.rs:29 KERNEL_CALLS`). **Consequence for the port plan: the tile tally alone is not a complete
-   launch count for the MoE block**, so G4 has to read both tallies before it can state "N launches per layer",
-   which was always the point of the exercise.
+   where 40 are expected, and the same 40/21 split shows at rows=40. **Resolved on re-read: 21 is correct, not
+   a leak.** The trace's second pass carries module geometry (`out=1024 in=2048` is the fused gate/up,
+   `out=2048 in=512` is `down_proj`), and `moe.rs:17-19` already said why — the Optimized-Speed pack *"mixes
+   them in one block: `lut4_lm` gate and up, and a `down_proj` that is `lut4_lm` in **21 of the 40 layers** and
+   affine in the rest."* The other 19 run through `gather_qmm`, which this tally neither sees nor should. The
+   ratio holds at every width (rows=8 gives 680 gate/up against 357 down = 17 × 40 and 17 × 21), which is what
+   a structural fact looks like rather than a dropped launch. **G4's requirement stands but is bigger than I
+   wrote:** a per-layer launch count has to add the lut4 tile tally, the affine lane and
+   `row_stable::KERNEL_CALLS`; none of the three is the whole number on its own. My first instinct was
+   "missing launches," and the answer was in a doc comment I had written earlier in this same port — worth
+   remembering as a check-order lesson: count what the model is, before suspecting what the instrument lost.
 
 **And the reason the two instruments disagreed is now mundane: precision, not mechanism.** With production
 evicted the served harness resolves to 0.3% within a process, while the isolated tile loop at the same width
@@ -8038,5 +8043,16 @@ What remains genuinely unexplained is the magnitude: 57 ms across 40 launches is
 nothing measured in isolation has reproduced a difference that large in either direction. The live candidate
 is allocation rather than arithmetic — a 25-round loop reuses one warm output buffer while 40 distinct layers
 each allocate their own, and the two plans differ in `tx` (32 against 0), which is a grid/split dimension. That
-is testable: allocate the fused output fresh per round in the bench, or read `TileCalls` against MLX peak
-memory per layer. Not done yet.
+is testable, and it was tested within the hour and **came back negative**: `MTPLX_LUT4_HOLD_OUTPUTS=1` keeps
+every round's output array alive so MLX cannot reuse one buffer, and instead of making the paired plan slower
+it made it look *better* — at rows=19,368, `even` went from −4.5% to −10.8% and `zipf1.0` from −7.6% to −13.3%,
+with spreads tightening to 0.057–0.063 ms. **Allocation reuse is not the mechanism.**
+
+Which leaves the honest state: the served penalty is reproducible to 0.3% (+64.5 and +50.2 ms, six interleaved
+pairs across two binaries, identical digests), and the isolated launch has now refused to reproduce it under
+every variation I could think to try — ten routing profiles, six widths around the served one, and two
+allocation regimes. The remaining difference I have not controlled is the **weights themselves**: the bench
+draws random nibbles with no biases, while the pack's `switch_mlp` carries `gu_biases`, so the served launch
+may not be the same kernel invocation the bench times. That is the next thing to check, and if it is not that
+either, then the microbench is measuring a launch the engine does not run, and the served number is the only
+one that means anything.
