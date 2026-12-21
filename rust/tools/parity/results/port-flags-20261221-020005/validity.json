@@ -1,0 +1,12 @@
+{
+ "cells_with_rows": 72,
+ "runs": 216,
+ "arms": 12,
+ "arm_prompt_groups": 36,
+ "halted_by_stop_file": false,
+ "binary_sha256_prefix": "06c338d649ded407",
+ "sleeps_before": 606,
+ "sleeps_after": 606,
+ "void_timings": false,
+ "note": "perf_counter stops across macOS sleep, so any sleep inside the window fabricates rates; read n per cell from the ledger, since a cell that died leaves its group thin rather than failing the run"
+}
