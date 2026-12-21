@@ -80,11 +80,13 @@ swap_used_gib() {
     sysctl -n vm.swapusage 2>/dev/null | "$PY" -c '
 import re, sys
 hit = re.search(r"used = ([\d.]+)M", sys.stdin.read())
-print(round(float(hit.group(1)) / 1024, 1) if hit else 0.0)'
+# -1, not 0, when the reading is missing: `memory_pressure` is blind to swap, so this is the only
+# gate that sees a swap storm. A missing reading that looks clean makes the gate unable to fail.
+print(round(float(hit.group(1)) / 1024, 1) if hit else -1.0)'
 }
 
 room() {
-    "$PY" -c 'import sys;sys.exit(0 if float(sys.argv[1])>=float(sys.argv[2]) and float(sys.argv[3])<=float(sys.argv[4]) else 1)' \
+    "$PY" -c 'import sys;sys.exit(0 if float(sys.argv[1])>=float(sys.argv[2]) and 0<=float(sys.argv[3])<=float(sys.argv[4]) else 1)' \
         "$(free_gib)" "$MIN_FREE_GIB" "$(swap_used_gib)" "$MAX_SWAP_USED_GIB"
 }
 
@@ -121,9 +123,9 @@ while :; do
     else
         [[ -d "$LOCK" ]] && say "waiting: lock held by $(cat "$LOCK/owner" 2>/dev/null || echo unknown)"
         free="$(free_gib)"; swap="$(swap_used_gib)"
-        "$PY" -c 'import sys;sys.exit(0 if float(sys.argv[1])<float(sys.argv[2]) or float(sys.argv[3])>float(sys.argv[4]) else 1)' \
+        "$PY" -c 'import sys;sys.exit(0 if float(sys.argv[1])<float(sys.argv[2]) or not 0<=float(sys.argv[3])<=float(sys.argv[4]) else 1)' \
             "$free" "$MIN_FREE_GIB" "$swap" "$MAX_SWAP_USED_GIB" \
-            && say "waiting: free $free GiB (floor $MIN_FREE_GIB), swap used $swap GiB (ceiling $MAX_SWAP_USED_GIB)"
+            && say "waiting: free $free GiB (floor $MIN_FREE_GIB), swap $swap GiB (ceiling $MAX_SWAP_USED_GIB; negative means unreadable)"
     fi
     sleep 30
 done
@@ -156,7 +158,10 @@ SHA_AFTER="$(shasum -a 256 "$OUT_DIR/rs-after" | cut -c1-16)"
 say "rs-before sha $SHA_BEFORE   rs-after sha $SHA_AFTER"
 [[ "$SHA_BEFORE" != "$SHA_AFTER" ]] || { say "abort: the two builds are the same bytes"; exit 1; }
 
-sleep_markers() { pmset -g log 2>/dev/null | grep -c "Entering Sleep" || echo 0; }
+# `${n:-0}` rather than `|| echo 0`. `grep -c` prints "0" *and* exits 1 when nothing matched, so the
+# fallback appended a second line, and the validity block consumes it with int() -- on a machine that
+# never slept (the ordinary case) that raised and validity.json was never written.
+sleep_markers() { local n; n=$(pmset -g log 2>/dev/null | grep -c "Entering Sleep"); printf '%s' "${n:-0}"; }
 SLEEPS_BEFORE="$(sleep_markers)"
 
 # ---------------------------------------------------------------- the cells
@@ -219,6 +224,10 @@ for w in words:
 
 print("\ndelta and the noise it has to beat:")
 verdicts = []
+# A spread from one cell per arm is zero by construction, so "RESOLVED" there is a threshold nobody
+# measured. This window exists because the first pass reported a 0.30 s difference against a 0.51 s
+# within-arm spread; the same arithmetic with n=1 declares a 0.0001 s difference resolved.
+MIN_PER_ARM = 2
 for w in words:
     b = [r["ttft_s"] for r in groups.get((w, "before"), []) if r["ttft_s"]]
     a = [r["ttft_s"] for r in groups.get((w, "after"), []) if r["ttft_s"]]
@@ -226,17 +235,28 @@ for w in words:
         print(f"  {w:6d}  no comparison (an arm is empty)")
         continue
     mb, ma = st.median(b), st.median(a)
-    spread = max(max(b) - min(b), max(a) - min(a))
     delta = ma - mb
+    if len(b) < MIN_PER_ARM or len(a) < MIN_PER_ARM:
+        print(f"  {w:6d}  before {mb:.4f} (n={len(b)})  after {ma:.4f} (n={len(a)})  delta {delta:+.4f} s "
+              f"-> n below {MIN_PER_ARM} per arm, no noise floor to beat")
+        continue
+    spread = max(max(b) - min(b), max(a) - min(a))
     verdict = "RESOLVED" if abs(delta) > spread else "inside the noise floor"
     verdicts.append((w, abs(delta), spread, verdict))
     print(f"  {w:6d}  before {mb:.4f}  after {ma:.4f}  delta {delta:+.4f} s ({100*delta/mb:+.1f}%)  "
           f"largest within-arm spread {spread:.4f} -> {verdict}")
 
-digest_ok = all(len({r["sha"] for r in groups.get((w, "before"), [])} |
-                    {r["sha"] for r in groups.get((w, "after"), [])}) == 1 for w in words
-               if groups.get((w, "before")) and groups.get((w, "after")))
-print(f"\nserved text identical across the two builds at every prompt size: {digest_ok}")
+comparable = [w for w in words if groups.get((w, "before")) and groups.get((w, "after"))]
+digest_ok = all(len({r["sha"] for r in groups[(w, "before")]} | {r["sha"] for r in groups[(w, "after")]}) == 1
+               for w in comparable)
+if not comparable:
+    # `all()` over an empty sequence is True, which is how a digest gate reads "identical" when nothing
+    # was compared -- the same shape as the hash of an empty response matching in both arms.
+    digest_ok = None
+    print("\nserved text identical across the two builds at every prompt size: no comparable prompt size")
+else:
+    print(f"\nserved text identical across the two builds at every prompt size: {digest_ok} "
+          f"({len(comparable)} size(s) compared)")
 (out / "validity.json").write_text(json.dumps({
     "cells": len(cells), "usable": len(usable),
     "sleeps_before": before, "sleeps_after": after, "void_timings": after != before,

@@ -116,13 +116,21 @@ for arm in "${ARMS[@]}"; do
             # `[0-9][0-9]*`, not `[0-9]\+`: this is BSD sed on macOS, where `\+` is a
             # literal plus and the pattern silently matches nothing -- which made this
             # guard fail open, passing every arm including the one it exists to refuse.
-            want=$(printf '%s' "$flags" | sed -n 's/.*--block-width \([0-9][0-9]*\).*/\1/p')
+            want=$(printf '%s' "$flags" | sed -n 's/.*--block-width[= ]\([0-9][0-9]*\).*/\1/p')
             cap=${ADAPTIVE_CAP:-4}
-            if [[ -n "$want" ]] && (( want <= cap )); then
+            # A width that cannot be read refuses too. The test was `if [[ -n "$want" ]] && (( want <=
+            # cap ))`, so an arm written `--block-width=8`, or carrying no width, produced an empty
+            # `want` and walked straight past the guard -- the refusal was skippable by using a spelling
+            # the extraction did not know, which is the same shape of inert as the `\+` above.
+            if [[ -z "$want" ]]; then
+                say "abort: arm $label is adaptive but no '--block-width N' was readable, so the cap cannot be checked"
+                exit 1
+            fi
+            if (( want <= cap )); then
                 say "abort: arm $label asks for adaptive width at block-width $want, at or below the cap $cap"
                 exit 1
             fi
-            say "arm $label: adaptive cap $cap can bind on block-width ${want:-unset}";;
+            say "arm $label: adaptive cap $cap can bind on block-width $want";;
     esac
 done
 
@@ -148,11 +156,14 @@ swap_used_gib() {
     sysctl -n vm.swapusage 2>/dev/null | python3 -c '
 import re, sys
 hit = re.search(r"used = ([\d.]+)M", sys.stdin.read())
-print(round(float(hit.group(1)) / 1024, 1) if hit else 0.0)'
+# -1, not 0, when the reading is missing: this value gates the window against a swap storm, and
+# `memory_pressure` (the other gate) is blind to swap. Reporting a clean 0.0 for an unreadable
+# sysctl made the gate unable to fail, which is how it passed the run it exists to stop.
+print(round(float(hit.group(1)) / 1024, 1) if hit else -1.0)'
 }
 
 room() {
-    python3 -c 'import sys;sys.exit(0 if float(sys.argv[1])>=float(sys.argv[2]) and float(sys.argv[3])<=float(sys.argv[4]) else 1)' \
+    python3 -c 'import sys;sys.exit(0 if float(sys.argv[1])>=float(sys.argv[2]) and 0<=float(sys.argv[3])<=float(sys.argv[4]) else 1)' \
         "$(free_gib)" "$MIN_FREE_GIB" "$(swap_used_gib)" "$MAX_SWAP_USED_GIB"
 }
 
@@ -174,9 +185,9 @@ while :; do
         # 65.7 GiB under the 35 GiB floor" every 30 s while the queue was healthy, because the
         # `else` branch covers both reasons to keep waiting.
         free="$(free_gib)"; swap="$(swap_used_gib)"
-        python3 -c 'import sys;sys.exit(0 if float(sys.argv[1])<float(sys.argv[2]) or float(sys.argv[3])>float(sys.argv[4]) else 1)' \
+        python3 -c 'import sys;sys.exit(0 if float(sys.argv[1])<float(sys.argv[2]) or not 0<=float(sys.argv[3])<=float(sys.argv[4]) else 1)' \
             "$free" "$MIN_FREE_GIB" "$swap" "$MAX_SWAP_USED_GIB" \
-            && say "waiting: free $free GiB (floor $MIN_FREE_GIB), swap used $swap GiB (ceiling $MAX_SWAP_USED_GIB)"
+            && say "waiting: free $free GiB (floor $MIN_FREE_GIB), swap $swap GiB (ceiling $MAX_SWAP_USED_GIB; negative means unreadable)"
     fi
     sleep 30
 done
@@ -211,10 +222,19 @@ if [[ "$EVICT" == "1" ]] && curl -s -m 5 http://127.0.0.1:8003/health >/dev/null
     for _ in $(seq 1 30); do pgrep -f "mtplx.server.openai" >/dev/null || break; sleep 2; done
     sleep 10
     EVICTED=1
-    say "production down; free $(free_gib) GiB; swap used $(swap_used_gib) GiB"
+    # The message used to assert "production down" without asking. If bootout did not take, the sweep runs
+    # beside the server it just claimed to evict and every rate in the table is a two-tenant rate.
+    if curl -s -m 5 http://127.0.0.1:8003/health >/dev/null 2>&1 || pgrep -f "mtplx.server.openai" >/dev/null; then
+        say "WARNING: production still answering after bootout; timings below are contended"
+    else
+        say "production down; free $(free_gib) GiB; swap $(swap_used_gib) GiB"
+    fi
 fi
 
-sleep_markers() { pmset -g log 2>/dev/null | grep -c "Entering Sleep" || echo 0; }
+# `${n:-0}` rather than `|| echo 0`. `grep -c` prints "0" *and* exits 1 when nothing matched, so the
+# fallback appended a second line, and the validity block consumes it with int() -- on a machine that
+# never slept (the ordinary case) that raised and validity.json was never written.
+sleep_markers() { local n; n=$(pmset -g log 2>/dev/null | grep -c "Entering Sleep"); printf '%s' "${n:-0}"; }
 SLEEPS_BEFORE="$(sleep_markers)"
 
 cd "$WORKTREE" || exit 1
@@ -380,7 +400,15 @@ for r in runs:
 
 cols = sorted({c for v in arms.values() for c in v})
 print(f"{'arm':14s} " + " ".join(f"{c[:13]:>14s}" for c in cols) + "   draft_n")
-base = {c: statistics.median(v[c]) for c, v in arms.get("ar", {}).items() if v.get(c)}
+# `arms["ar"]` maps a column name to a *list* of measurements, so this median takes the list and the
+# filter asks whether it is non-empty. It read `statistics.median(v[c])` and `if v.get(c)`, which raised
+# AttributeError on the first sweep that actually landed the reference arm -- the one case where the
+# deltas matter -- so the ledger never printed a table and every number I quoted from it came from the
+# per-row JSON instead. `v.get(c)` on a list has no meaning, and there is no such thing as a KeyError
+# here to catch: the line was wrong in both halves.
+base = {c: statistics.median(v) for c, v in arms.get("ar", {}).items() if v}
+if not base:
+    print("NOTE: no 'ar' rows landed, so no arm has a reference and every 'vs ar' column below is empty")
 for label in sorted(arms):
     cells, deltas = [], []
     for c in cols:
@@ -392,7 +420,8 @@ for label in sorted(arms):
         cells.append(f"{med:8.2f}/{len(vals):<5d}")
         if label != "ar" and c in base and c.endswith("greedy"):
             deltas.append(med - base[c])
-    verdict = f"{statistics.median(deltas):+.2f} ms vs ar" if deltas else "reference"
+    verdict = (f"{statistics.median(deltas):+.2f} ms vs ar" if deltas
+               else "reference" if label == "ar" else "no reference rows")
     print(f"{label:14s} " + " ".join(cells) + f"   {drafted.get(label, 0):6d}  {verdict}")
 loads = [r.get("load1_after") for r in runs if r.get("load1_after") is not None]
 if loads:
