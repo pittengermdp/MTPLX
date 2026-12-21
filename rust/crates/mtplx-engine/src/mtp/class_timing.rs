@@ -177,6 +177,12 @@ struct ItemTiming {
     /// The contributing sites, largest first, so a future reduction can be attributed to a lane instead of
     /// only to a total.
     sites: Vec<(String, u64)>,
+    /// Whether this class's steps are a measurement or an absence. A class can report zero because its path
+    /// enqueues nothing and because no counter sits on it, and those print identically; only the second is
+    /// common here (`ple_hyper` runs its PLE and hyper-connection kernels, which reach Metal through
+    /// `hc_q8`'s own dispatch rather than any counted site). Without this flag a reader would take the sum
+    /// over classes as the port's whole-forward launch count, and it is a lower bound.
+    counted: bool,
 }
 
 /// The row-stable dispatch counters around the timed rounds.
@@ -436,6 +442,7 @@ fn time_rounds(ctx: &Round<'_>, rounds: usize, cache: &mut Cache) -> Result<Time
                 }),
                 steps_samples: accumulated.rounds.clone(),
                 sites,
+                counted: !accumulated.sites.is_empty(),
             },
         );
     }
@@ -630,30 +637,36 @@ fn print_history(timing: &HistoryTiming) {
     // where the port's dispatch count goes, and a single total for the forward cannot show that the MoE
     // block is the bulk of it.
     println!("  graph steps per round (G4 census):");
-    for name in ["moe", "moe_routed", "whole"] {
+    for name in [
+        "moe",
+        "moe_routed",
+        "gdn",
+        "attention",
+        "ple_hyper",
+        "head",
+        "whole",
+    ] {
         let Some(item) = timing.items.get(name) else {
             continue;
         };
-        let uniform = item
-            .steps_samples
-            .first()
-            .is_some_and(|first| item.steps_samples.iter().all(|s| s == first));
+        if !item.counted {
+            // Say what the zero is. Printing "0 steps" for a class that runs kernels through an uncounted path
+            // invites the reader to conclude that class dispatches nothing, and to sum the classes into a
+            // whole-forward count that is really a lower bound.
+            println!("    {name:<12} no counters on this path: unmeasured, NOT zero");
+            continue;
+        }
         println!(
-            "    {:<12} {:>6} steps/round   per layer {:>7.2}   {} sites{}",
+            "    {:<12} {:>6} steps/round   per layer {:>7.2}   {} sites",
             name,
             item.steps,
             item.steps_per_layer.unwrap_or(0.0),
-            item.sites.len(),
-            if uniform {
-                String::new()
-            } else {
-                // A varying count means the rounds did not run the same code path, so the single number
-                // above is a mean over different work and must not be quoted as the baseline.
-                format!("  UNIFORM ACROSS ROUNDS: NO, samples {:?}", item.steps_samples)
-            }
+            item.sites.len()
         );
-        for (site, count) in item.sites.iter().take(8) {
-            println!("      {count:>6}  {site}");
+        if name == "moe" {
+            for (site, count) in item.sites.iter().take(14) {
+                println!("      {count:>6}  {site}");
+            }
         }
     }
 }
