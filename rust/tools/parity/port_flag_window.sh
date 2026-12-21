@@ -338,12 +338,29 @@ for part in sorted(list(out.glob("cell-*.json")) + list(out.glob("attempt-*.json
     got = data.get("runs", [])
     if not got:
         continue
+    # Carry the generation mode onto every run, from the cell filename.
+    #
+    # The run records themselves have no mode field, and the ledger below tried to recover it by testing
+    # whether `prompt` ends in "-sampled" -- but `prompt` is "short" / "long-2048" / "long-8192", so that test
+    # was never true and greedy and sampled rows were pooled into one column labelled "-greedy" with n=6. On
+    # tonight's sweep that turned a real result into a fiction: w4 at the short prompt is 9.63 ms greedy and
+    # 17.70 ms sampled (the port does not speculate under sampling at all), and the pooled median reported
+    # "-3.76 ms vs ar" for a table whose printed column header claimed it was greedy-only.
+    mode = "sampled" if part.name.endswith("-sampled.json") else (
+        "greedy" if part.name.endswith("-greedy.json") else "unknown")
+    for row in got:
+        if isinstance(row, dict):
+            row.setdefault("mode", mode)
     runs.extend(got)
     errors.extend(data.get("errors", []))
     parts.append(part.name)
-merged = {"runs": runs, "errors": errors, "merged_from": parts}
+unknown = sum(1 for r in runs if r.get("mode") == "unknown")
+merged = {"runs": runs, "errors": errors, "merged_from": parts, "runs_mode_unknown": unknown}
 (out / "port-flags.json").write_text(json.dumps(merged, indent=1) + "\n")
 print(f"merged {len(runs)} runs from {len(merged['merged_from'])} attempt file(s)")
+if unknown:
+    # Naming it: an unlabelled run would otherwise be folded into whichever bucket the ledger defaults to.
+    print(f"NOTE: {unknown} run(s) came from files whose name carries no mode, so they are excluded below")
 EOF
 SLEEPS_AFTER="$(sleep_markers)"
 say "pmset sleep entries before/after: $SLEEPS_BEFORE / $SLEEPS_AFTER"
@@ -393,13 +410,19 @@ for r in runs:
     if "decode_ms_per_token" not in r:
         continue
     name = r["prompt"]
-    keyed = name if name.endswith("-sampled") else name + "-greedy"
+    # Split on the recorded mode, not on a suffix `prompt` never carries. A run with no mode is refused rather
+    # than defaulted into greedy, which is how the pooling happened in the first place.
+    mode = r.get("mode")
+    if mode not in ("greedy", "sampled"):
+        continue
+    keyed = f"{name}-{mode}"
     arms.setdefault(r["variant"], {}).setdefault(keyed, []).append(r["decode_ms_per_token"])
     stats = r.get("server_timings") or {}
     drafted[r["variant"]] = drafted.get(r["variant"], 0) + int(stats.get("draft_n") or 0)
 
 cols = sorted({c for v in arms.values() for c in v})
-print(f"{'arm':14s} " + " ".join(f"{c[:13]:>14s}" for c in cols) + "   draft_n")
+print(f"{'arm':14s} " + " ".join(f"{c:>17s}" for c in cols))
+print(f"{'':14s} " + " ".join(f"{'median/n/spread':>17s}" for _ in cols))
 # `arms["ar"]` maps a column name to a *list* of measurements, so this median takes the list and the
 # filter asks whether it is non-empty. It read `statistics.median(v[c])` and `if v.get(c)`, which raised
 # AttributeError on the first sweep that actually landed the reference arm -- the one case where the
@@ -409,30 +432,64 @@ print(f"{'arm':14s} " + " ".join(f"{c[:13]:>14s}" for c in cols) + "   draft_n")
 base = {c: statistics.median(v) for c, v in arms.get("ar", {}).items() if v}
 if not base:
     print("NOTE: no 'ar' rows landed, so no arm has a reference and every 'vs ar' column below is empty")
+
+# The noise floor is measured, not assumed. `ar-again` is the same configuration run twice for exactly this
+# purpose, and tonight it drifted +0.06 / +0.21 / -0.07 ms greedy and -0.35 / -0.50 / +0.40 ms sampled against
+# its own within-cell spreads of 0.10-0.52. So "clears the cell's own spread" is NOT a sufficient bar: the null
+# control cleared it on three of six columns while being, by construction, a delta of zero. Within-run spread
+# measures jitter; run-to-run reproducibility is the thing a 0.3 ms claim actually needs to beat.
+#
+# Each column's bar is therefore max(within-cell spread, |null drift|, pooled spread of both null arms), and a
+# delta inside it is reported as undetermined rather than as a direction.
+null_drift = {}
+if "ar-again" in arms:
+    for c, vals in arms["ar-again"].items():
+        if vals and c in base:
+            null_drift[c] = abs(statistics.median(vals) - base[c])
+if null_drift:
+    worst = max(null_drift.values())
+    print("null control (ar-again, identical configuration) drift per column: "
+          + " ".join(f"{c}={d:+.2f}" for c, d in sorted(null_drift.items())))
+    print(f"  -> a delta must clear both its cell spread and this drift; largest observed drift {worst:.2f} ms")
+
 for label in sorted(arms):
-    cells, deltas = [], []
+    cells, notes = [], []
     for c in cols:
         vals = arms[label].get(c, [])
         if not vals:
-            cells.append(f"{'-':>14s}")
+            cells.append(f"{'-':>17s}")
             continue
         med = statistics.median(vals)
-        cells.append(f"{med:8.2f}/{len(vals):<5d}")
-        if label != "ar" and c in base and c.endswith("greedy"):
-            deltas.append(med - base[c])
-    verdict = (f"{statistics.median(deltas):+.2f} ms vs ar" if deltas
-               else "reference" if label == "ar" else "no reference rows")
-    print(f"{label:14s} " + " ".join(cells) + f"   {drafted.get(label, 0):6d}  {verdict}")
+        # Spread is printed with every cell because it is what makes a delta legible.
+        spread = max(vals) - min(vals) if len(vals) > 1 else 0.0
+        cells.append(f"{med:6.2f}/{len(vals)}/{spread:5.2f}")
+        if label != "ar" and c in base:
+            d = med - base[c]
+            bar = max(spread, null_drift.get(c, 0.0))
+            if len(vals) < 2:
+                tag = "undetermined: n=1, no spread"
+            elif abs(d) <= bar:
+                tag = f"inside the {bar:.2f} ms floor"
+            else:
+                tag = f"resolved (floor {bar:.2f})"
+            notes.append(f"{c}: {d:+.2f} {tag}")
+    print(f"{label:14s} " + " ".join(cells) + f"   draft_n {drafted.get(label, 0):6d}"
+          + ("   reference" if label == "ar" else ""))
+    for n in notes:
+        print(f"{'':14s}   {n}")
 loads = [r.get("load1_after") for r in runs if r.get("load1_after") is not None]
 if loads:
     print(f"\nload after variants: min {min(loads)} median {statistics.median(loads)} max {max(loads)}")
 shas = {}
 for r in runs:
     if r.get("prompt") == "short":
-        shas.setdefault(r["variant"], set()).add(r.get("text_sha"))
-print("short-prompt output digests per arm (an arm that changes bits shows here):")
-for label, values in sorted(shas.items()):
-    print(f"  {label:14s} {sorted(values)}")
+        # Digests are keyed by mode as well as arm. Greedy and sampled generate different text, so pooling
+        # them showed one identical pair across every arm tonight and would have hidden an arm that changed
+        # bits in only one of the two modes.
+        shas.setdefault((r["variant"], r.get("mode", "unknown")), set()).add(r.get("text_sha"))
+print("short-prompt output digests per arm and mode (an arm that changes bits shows here):")
+for (label, mode), values in sorted(shas.items()):
+    print(f"  {label:14s} {mode:8s} {sorted(values)}")
 EOF
 
 say "=== done, $OUT_DIR ==="
