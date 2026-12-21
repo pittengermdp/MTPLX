@@ -7755,3 +7755,45 @@ No prefill-width work — `prefill_moe_tiles` owns M > 16 and the port already s
 byte with Python (`the_metal_text_is_pythons`). No persistent-M27 or staged-NAX paths (env-gated, default off,
 affine-only). And no attempt to explain the fused-arm divergence inside this program: it is a smaller, separate
 investigation that gates the reference decision, not the kernels.
+
+### The plan fix (#45) costs ~5% of served TTFT, and my prediction of a gain was wrong for one specific reason (MP-M5, 2026-12-20)
+
+`ttft_plan_window.sh` measured the pre- and post-#45 builds, A B B A, three reps, two prompt sizes, production
+evicted, 0 sleep events, 24 cells all usable (`results/ttft-plan-20261220-162713`):
+
+| prompt tokens | routed rows in the merged forward | before | after | delta | within-arm spread | call |
+|---:|---:|---:|---:|---:|---:|---|
+| 2,422 | **19,376** | 0.5838 | 0.6119 | **+4.8%** | 0.0091 s | **RESOLVED** |
+| 8,022 | ≥64,176 | 1.9736 | 2.0631 | +4.5% | 1.1722 s | inside the noise floor |
+
+Served text was identical in every cell (`3812c1b1a97c`), so this is purely speed: **the paired tiling #45
+adopted is slower on the shape the engine actually serves.** The tight 0.0091 s spread at 2,422 is the warm-up
+fix from #52 doing its job — before it the same arm measured 4.36 s and then 0.64 s, because every cell starts
+its own server and the first request pays per-process work.
+
+**Why the prediction failed, precisely.** I argued: `MTPLX_PREFILL_CHUNK_SIZE=2048` × top-k 8 = 16,384 routed
+rows, the width where the kernel A/B showed paired winning 12.9%, so every served chunk lands on the winning
+side. The arithmetic was right and my model of the pipeline was wrong. The port **merges the tail into the last
+chunk** unless the knob is explicitly falsified (`PrefillWidth::from_vars`,
+`crates/mtplx-bank/src/spans.rs:111-114`, Python's `_prefill_tail_coalesce_enabled`), so a 2,422-token prompt is
+not `2048 + 374` but **one forward of 2,422 rows = 19,376 routes** — a width the kernel A/B never measured. It
+sits between 16,384 (paired better by 12.9%) and 32,768 (paired worse by 9.7%), and I treated that interval as
+interpolable. It is not: all 256 experts are already in use from ~1,024 rows, and the paired times ran
+1.06 / 1.10 / 1.15 ms at 1,024 / 2,048 / 4,096 tokens against 1.62 / 1.81 ms at 12,288 / 16,384 rows.
+
+**What follows, and what does not.** Do not revert #45 on this evidence alone. #45 was justified as matching
+Python's `plan(..., paired=True)`; the served regression is a statement about an unmeasured width, not about the
+match. The decisive measurement is the same instrument at the widths the engine generates — 2,422 and the
+tail-merged 8K composition. If paired loses at 19,376 then the choice is explicit: keep Python's plan and accept
+a served cost, or pick the faster tiling per width and depart from Python deliberately. The latter is now cheap
+to test, because #45 is what made `MTPLX_QWEN4_PREFILL_MOE_TILE_PLAN_GATEUP` reachable at all — the flag this
+fix added is the knob for measuring the alternative.
+
+**The same run retires a claim I recorded today.** This window's driver stayed alive **2 h 14 m** without being
+killed, so the "SIGKILL 84-94 s after start" pattern I wrote up as the only reproducible fact about these deaths
+is not a property of long-lived drivers. This stall was mine: the quiet gate treats any non-production process
+whose command line matches `rust/tools/parity/` or `qwen4_port/bench_` as a competing job (`FOREIGN`,
+`bench_port_fixes.py:94`, used at `:132-156`), and my own monitoring commands embedded exactly those paths in
+their arguments. **I watched the sweep, and it waited for me to stop watching it.** The gate's deadline is 12
+hours (`--quiet-deadline-s`, `:516`), so the block is silent rather than fatal and reads as a hang; it needs a
+shorter default or a distinct "blocked by my own observer" message.
