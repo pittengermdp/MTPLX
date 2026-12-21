@@ -167,7 +167,16 @@ for key in sorted(rows):
     ar = st.median(d["armed"])
     delta = ar - pr
     spread = max(max(d["armed"]) - min(d["armed"]), max(d["paired"]) - min(d["paired"]))
-    if len(d["armed"]) < 2 or len(d["paired"]) < 2:
+    shipped = plan_of[(key, "shipped")]
+    armed = plan_of[(key, "armed")]
+    if shipped == armed:
+        # Nothing to decide. The bench sweeps the decode-to-draft widths by default, and below ~1,024 routes the
+        # shipped and armed tilings are literally the same plan (#60), so most rows in the table compare an arm
+        # against itself. Labelling those "inside noise" or -- worse, as the first version did -- "Python's plan
+        # wins: arm it by default" invents a recommendation out of arm-to-arm jitter. The 19,368-row cells are
+        # the ones where the choice exists.
+        verdict = "plans identical at this width: nothing to decide"
+    elif len(d["armed"]) < 2 or len(d["paired"]) < 2:
         # With one cell in a column the spread is zero by construction, so any delta beats it. The
         # verdict would be a threshold nobody measured, which is the error this whole step exists to avoid.
         verdict = f"n below 2 per column (armed={len(d['armed'])}, shipped={len(d['paired'])}), no noise floor"
@@ -180,18 +189,18 @@ for key in sorted(rows):
     # Bound names instead of nested subscripts inside the f-string: this heredoc is
     # also parsed by the system python3 (3.9), where PEP 701 does not exist, and
     # `{plan_of[(key, 'armed')]}` there is a SyntaxError rather than a feature.
-    shipped = plan_of[(key, "shipped")]
-    armed = plan_of[(key, "armed")]
     print(f"{routes:8d} {skew:>10s} {ap:8.3f} {pr:8.3f} {ar:8.3f} {delta:+10.3f} {spread:8.3f}  "
           f"{shipped} / {armed}  {verdict}")
     table.append({"routes": routes, "skew": skew, "apart_ms": round(ap, 3),
                   "paired_shipped_ms": round(pr, 3),
                   "paired_armed_ms": round(ar, 3), "delta_ms": round(delta, 3),
                   "spread_ms": round(spread, 3), "shipped_plan": shipped,
+                  "armed_plan": armed, "plans_differ": shipped != armed,
                   "n_armed": len(d["armed"]), "n_shipped": len(d["paired"]),
                   "mapped": False, "verdict": verdict})
 report = {"rows": table, "rows_written": len(table),
           "rows_refused_wrong_call_shape": refused, "rows_seen": seen,
+          "decidable_cells": sum(1 for r in table if r["plans_differ"]),
           "pass_files": sorted(f.name for f in out.glob("kernels-pass*.out"))}
 if not table:
     # An empty table has to be distinguishable from a run that decided "no change": the chain used to
@@ -201,7 +210,9 @@ if not table:
     report["step1_missing"] = (f"no comparable rows: {reason}, so step 1 decided nothing about the tile plan")
     print("STEP 1: nothing decided -- no comparable rows")
 else:
-    print(f"STEP 1: {len(table)} (width, profile) cells compared")
+    decidable = report["decidable_cells"]
+    print(f"STEP 1: {len(table)} (width, profile) cells, {decidable} of them comparing two different plans"
+          + ("" if decidable else " -- NO cell had a plan choice to make, so the switch is undecided"))
 (out / "kernels.json").write_text(json.dumps(report, indent=1) + "\n")
 sys.exit(0 if table else 1)
 EOF
