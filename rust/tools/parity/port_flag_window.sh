@@ -248,6 +248,22 @@ say "--- run: ${#ARMS[@]} arms x $ROUNDS rounds x ${#MODES[@]} modes, one driver
 # did land are still merged and reported.
 STOP="${STOP:-$HOME/.mtplx/locks/m5-window-stop-port-flags}"
 say "to stop cleanly after the current cell: touch $STOP"
+
+# The driver's quiet gate, exposed.
+#
+# `--quiet-deadline-s` was not passed at all, so it kept its 12 h default and a window blocked on the gate sat
+# for 2 h 14 m producing nothing while production stayed evicted -- indistinguishable from a healthy queue. With
+# a bounded deadline the cell errors, the loop moves on, and the ledger shows the hole.
+#
+# `--mem-min` is a **percentage** in the driver (`free_pct()`), not gibibytes. The value inherited here from the
+# single-driver version was `MIN_FREE_GIB=35`, which happened to be harmless because free memory sits far above
+# 35%, but it is a units error waiting to bite at the wrong end. The entry gate above keeps its GiB floor; the
+# per-cell one now takes an explicit percent.
+QUIET_LOAD="${QUIET_LOAD:-5.0}"
+QUIET_DEADLINE="${QUIET_DEADLINE:-900}"
+RUN_LOAD="${RUN_LOAD:-7.0}"
+MEM_MIN_PCT="${MEM_MIN_PCT:-35}"
+say "quiet gate: load<=$QUIET_LOAD gpu<=12 held 10s deadline ${QUIET_DEADLINE}s, run-load<=$RUN_LOAD, mem>=$MEM_MIN_PCT%"
 printf '%s\n' "rounds=$ROUNDS modes=${MODES[*]} lengths=$LENGTHS port=$PORT" >"$OUT_DIR/argv.txt"
 HALTED=0
 for round in $(seq 1 "$ROUNDS"); do
@@ -269,8 +285,9 @@ for round in $(seq 1 "$ROUNDS"); do
                 --rounds 1 --port "$PORT" \
                 --short-tokens 192 --long-tokens 96 --long-prompt-tokens "$LENGTHS" \
                 --sampling "$mode" \
-                --quiet-load 5.0 --quiet-gpu 12 --quiet-hold-s 10 \
-                --run-load 7.0 --mem-min "$MIN_FREE_GIB" \
+                --quiet-load "$QUIET_LOAD" --quiet-gpu 12 --quiet-hold-s 10 \
+                --quiet-deadline-s "$QUIET_DEADLINE" \
+                --run-load "$RUN_LOAD" --mem-min "$MEM_MIN_PCT" \
                 --out "$cell"
             rc=$?
             got=0

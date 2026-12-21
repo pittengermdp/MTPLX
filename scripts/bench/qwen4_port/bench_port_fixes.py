@@ -127,6 +127,8 @@ def _ancestors() -> set[int]:
 
 
 MINE = _ancestors()
+# `foreign_busy` writes `(pid, command)` here so the wait loop can report what it is waiting on.
+FOREIGN_HIT: list = [None]
 
 
 def foreign_busy() -> bool:
@@ -135,6 +137,12 @@ def foreign_busy() -> bool:
     Production runs under launchd (parent PID 1) and is not counted, nor are its own
     children, such as its `mtplx.thermal_sidecar`: its requests show up in the GPU gate
     instead.
+
+    The first match is recorded in `FOREIGN_HIT` so `wait_quiet` can name it. A window that
+    waits for hours is usually waiting on something specific -- on 2026-12-20 a run sat for
+    2 h 14 m because a monitoring shell whose arguments contained the tools' own directory
+    counted as a competing benchmark -- and the gate's only output was one line saying
+    "waiting for quiet", which is indistinguishable from a healthy queue.
     """
     out = subprocess.run(["ps", "-Ao", "pid=,ppid=,command="], capture_output=True, text=True,
                          check=False).stdout
@@ -150,6 +158,7 @@ def foreign_busy() -> bool:
     for pid, (ppid, command) in procs.items():
         if FOREIGN.search(command) and not production(pid) and not production(ppid) \
                 and pid not in MINE:
+            FOREIGN_HIT[0] = (pid, command[:140])
             return True
     return False
 
@@ -158,10 +167,12 @@ def wait_quiet(load_max: float, gpu_max: int, mem_min: int, hold_s: float, deadl
     """Block until the machine has been quiet for hold_s seconds; return what was seen."""
     started = time.time()
     quiet_since = None
+    last_report = 0.0
     while True:
         gpu, load, mem = gpu_util(), load1(), free_pct()
+        busy = foreign_busy()
         quiet = (gpu is not None and gpu <= gpu_max and load <= load_max and mem >= mem_min
-                 and not foreign_busy())
+                 and not busy)
         now = time.time()
         if quiet:
             quiet_since = quiet_since or now
@@ -170,8 +181,33 @@ def wait_quiet(load_max: float, gpu_max: int, mem_min: int, hold_s: float, deadl
                         "waited_s": round(now - started, 1)}
         else:
             quiet_since = None
+            # Say why, once a minute. A silent wait reads as a working queue: a run on
+            # 2026-12-20 produced no cells for 2 h 14 m and the whole log was the single
+            # "waiting for quiet" line, because the failing term -- and the process that
+            # caused it -- were never printed. `flush=True` because stdout is block-buffered
+            # when a window redirects it to a file, so an unflushed diagnostic would arrive
+            # only after the deadline abort.
+            if now - last_report >= 60:
+                last_report = now
+                why = []
+                if gpu is None:
+                    why.append("gpu unknown")
+                elif gpu > gpu_max:
+                    why.append(f"gpu {gpu}>{gpu_max}")
+                if load > load_max:
+                    why.append(f"load {load:.1f}>{load_max}")
+                if mem < mem_min:
+                    why.append(f"free {mem}%<{mem_min}%")
+                if busy:
+                    pid, command = FOREIGN_HIT[0] or (0, "")
+                    why.append(f"foreign pid {pid}: {command}")
+                print(f"  still waiting ({', '.join(why)})", flush=True)
         if now - started > deadline_s:
-            raise TimeoutError(f"not quiet after {deadline_s:.0f} s (gpu {gpu}, load {load:.1f}, free {mem}%)")
+            pid, command = FOREIGN_HIT[0] or (0, "")
+            raise TimeoutError(
+                f"not quiet after {deadline_s:.0f} s (gpu {gpu}, load {load:.1f}, free {mem}%"
+                + (f", blocked by pid {pid}: {command}" if pid else "") + ")"
+            )
         time.sleep(5)
 
 
