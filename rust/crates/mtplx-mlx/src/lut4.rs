@@ -184,6 +184,27 @@ fn length(what: &str, n: usize) -> Result<i32> {
     i32::try_from(n).map_err(|_| Error::Format(format!("lut4_lm reference: {n} {what}")))
 }
 
+/// `MTPLX_QWEN4_PREFILL_PAIRED_PLAN`: ask a paired gate+up launch for Python's
+/// paired tile plan instead of the down product's. Off unless the value is
+/// truthy, because the served measurement says the down-style plan is 9.3%
+/// faster at a 2,422-token prefill -- see [`Lut4Switch::tiling`].
+const PAIRED_PLAN_ENV: &str = "MTPLX_QWEN4_PREFILL_PAIRED_PLAN";
+
+/// Read with the same truthiness the other engine switches use, so `1`, `true`,
+/// `yes` and `on` arm it and anything else -- including a typo -- leaves it off.
+fn paired_plan_enabled() -> bool {
+    paired_plan_from(std::env::var(PAIRED_PLAN_ENV).ok().as_deref())
+}
+
+/// [`paired_plan_enabled`]'s reading of one value, split out so the spellings are
+/// testable without mutating this process's environment.
+fn paired_plan_from(raw: Option<&str>) -> bool {
+    matches!(
+        raw.map(str::trim).map(str::to_lowercase).as_deref(),
+        Some("1" | "true" | "yes" | "on")
+    )
+}
+
 impl Lut4Switch {
     /// The float32 reference of this projection over routed pairs
     /// (`_lut4_indexed_mm_ref`): row `p` of the result is input row
@@ -490,9 +511,49 @@ impl Lut4Switch {
     /// Below 48 rows per expert the two pairings answer identically, so decode and
     /// a narrow draft keep the tiling they had before — which is why reading this
     /// as a numerics change is wrong and reading it as a prefill one is right.
+    ///
+    /// Nothing here consults the environment: [`Self::tiling`] is what a launch
+    /// actually asks for, and it can decline the pairing on measurement.
     #[must_use]
     pub fn plan_for(&self, rows: i32, gpu_cores: Option<u32>) -> kernels::Plan {
         kernels::plan(rows, self.experts(), self.paired, 4, gpu_cores)
+    }
+
+    /// The tiling a launch of this module takes: Python's paired plan only when
+    /// `MTPLX_QWEN4_PREFILL_PAIRED_PLAN` asks for it.
+    ///
+    /// **Default off, which is a deliberate divergence from Python.** Taking
+    /// Python's paired tiling unconditionally (#45 as first merged) measured
+    /// **9.3% slower served time to first token** at a 2,422-token prompt on one
+    /// binary with one environment difference: median 0.575 s with the down-style
+    /// plan against 0.634 s with Python's, within-arm spreads 0.002 and 0.003 s,
+    /// and identical output text. An isolated kernel A/B at the same nominal row
+    /// count (19,376) measured the opposite sign, 6.9% in Python's favour, so the
+    /// two instruments disagree about *why* -- the microbench routes uniformly
+    /// across all 256 experts and the served path does not -- but not about which
+    /// one the product should run. The gate is measured, not guessed; the study
+    /// that would let a shape-conditional choice replace it is still open.
+    #[must_use]
+    pub fn tiling(&self, rows: i32) -> kernels::Plan {
+        self.tiling_with(rows, None, paired_plan_enabled())
+    }
+
+    /// [`Self::tiling`] with the switch passed in, so the wiring is testable
+    /// without mutating this process's environment.
+    #[must_use]
+    pub fn tiling_with(
+        &self,
+        rows: i32,
+        gpu_cores: Option<u32>,
+        paired_plan: bool,
+    ) -> kernels::Plan {
+        kernels::plan(
+            rows,
+            self.experts(),
+            self.paired && paired_plan,
+            4,
+            gpu_cores,
+        )
     }
 
     fn project(
@@ -516,7 +577,7 @@ impl Lut4Switch {
                 }
             }
         };
-        let plan = self.plan_for(indices.shape()[0], None);
+        let plan = self.tiling(indices.shape()[0]);
         kernels::tiles(&rotated, row_map, self, indices, plan)
     }
 
@@ -794,6 +855,26 @@ mod tests {
 
     /// The table holds Python's float16 magnitudes, and the norm is
     /// `1 / sqrt(32)` rounded to float32.
+    #[test]
+    fn the_paired_plan_switch_needs_an_explicit_yes() {
+        for on in [Some("1"), Some("true"), Some("YES"), Some(" on ")] {
+            assert!(super::paired_plan_from(on), "{on:?} must arm it");
+        }
+        // Unset, empty, an unread value and every falsy spelling all leave the
+        // faster measured default in place. A typo must not silently adopt the
+        // tiling that measured 9.3% slower served.
+        for off in [
+            None,
+            Some(""),
+            Some("maybe"),
+            Some("0"),
+            Some("false"),
+            Some("off"),
+        ] {
+            assert!(!super::paired_plan_from(off), "{off:?} must not arm it");
+        }
+    }
+
     #[test]
     fn the_constants_are_pythons() {
         for (m, p) in MAGNITUDES.iter().zip(PYTHON_MAGNITUDES) {
