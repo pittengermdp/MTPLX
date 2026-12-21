@@ -8216,3 +8216,57 @@ swap *movement* (>0.5 GiB growth between two samples), which is what actually in
 six forced-hostile inputs. It exists because the earlier verification of that gate extracted the awk text and
 ran it separately — which tested my extraction, not the script. A guard tested only against an idle machine has
 never been tested.
+
+## The reference arm: the cheap measurement came back the opposite way round (measured 2026-12-20, `results/ref-arm-20261220-223452`)
+
+The Stage 0 section above quoted the plan's own settling measurement: *"run Python's fused arm through the same
+traced reference the token gate uses and record how far its tokens diverge from its stock arm at served shapes,"*
+with the prediction that *"the digests already localize the divergence to the 61-token case (2,105 and 8,249
+agree), so if fused-vs-stock differ only at short prompts the re-pin is nearly free."*
+
+Done via `ref_arm_window.sh` → `kl_bisect.py --mode bare`, full Optimized-Speed pack, 16 steps, three served
+shapes, bit-identity decided (no threshold chosen). The base arm is production's default — fused on — and each
+probe pins one lane off.
+
+| case | `MTPLX_FUSED_GATE_UP` off | `MTPLX_QWEN4_MOE_COALESCED` off |
+|---|---|---|
+| `ledger-61` | **identical** | **identical** |
+| `ledger-2105` | **identical** | **identical** |
+| `ledger-8249` | diverges at step 6 (10 of 16 tokens) | diverges at step 6 (10 of 16 tokens) |
+
+`mean_kl` 4.622e-03 / 5.690e-03, `max_kl` 0.080 / 0.105.
+
+**The prediction was backwards.** The divergence is not confined to the short prompt — the short prompt and the
+2,105-token prompt are *bit-identical*, and the only case that moves is the 8,249-token one. Both lanes move the
+same case at the same step, which is the bit-identity signature of what `results/lane-speed-*` saw as timing
+indistinguishability: turning pairing off also declines `moe_grouped_verify`, so the two levers are coupled
+rather than separately expensive.
+
+**What that does to the decision.** It does not reverse the recommendation — grading the grouped-lane port against
+Python's **fused** arm is still the arm the live service computes, and matching it should *remove* the
+long-prompt mismatch rather than create one. What it kills is the "nearly free" qualifier, and it moves the cost
+to the worst possible place:
+
+- The re-pin must **re-baseline the long-prompt gates**, not the short one. The 2,105 and 8,249 shapes are where
+  served volume and the existing parity record live, so this is a real change to what parity means, not
+  bookkeeping.
+- The earlier "2,105 and 8,249 agree" localization was a **port-vs-Python** observation. It does not transfer to
+  **fused-vs-stock**, and it was quoted here as if it would. That is the same error class this session kept
+  hitting: reusing a number from one comparison as evidence in another.
+- These are two single-lane pins, not the full stock arm. `stock.env` turns off more than these lanes (it runs
+  9.9–11.4 ms slower than production), so full fused-vs-stock divergence is **at least** what is measured here.
+  A three-token-generation probe on 16 steps is a floor, not a bound.
+
+**Decision, stated so a kernel PR does not have to relitigate it:** re-pin the grouped-lane port to Python's
+fused arm and keep the stock arm as a secondary record — but land the re-baselining of the long-prompt gates
+*in the same PR as the reference switch*, not after it, because an unexplained long-prompt digest change is
+exactly what reads as a regression in the record. Stage A/B/C can now start without carrying this question.
+
+### One more inert guard, in code written the same hour
+
+The first version of this window's verdict printed *"diverge ONLY on the short case (0 probe(s))"* — a confident
+conclusion from an empty evidence set. It classified by searching the probe **label** for case names; labels are
+configuration names and `kl_bisect` aggregates cases away, so both sets were empty and `not long_` was
+trivially true. Fixed to read per-case `output_ids` from the traces, and to refuse classification below two
+observed cases. The "(0 probe(s))" in its own output is what made it visible. Same for `restore()`, which slept
+5 s and then warned that production had not come back when it was merely still loading the pack.
