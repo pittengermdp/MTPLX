@@ -176,15 +176,24 @@ done
 printf 'ref-arm %s pid %s\n' "$STAMP" "$$" >"$LOCK/owner"
 say "lock taken"
 
+RESTORE_WAIT="${RESTORE_WAIT:-300}"
 restore() {
     local rc=$?
     if [[ -f "$SERVE_PLIST" ]]; then
         launchctl bootstrap "gui/$(id -u)" "$SERVE_PLIST" >/dev/null 2>&1
-        sleep 5
-        if curl -s -m 5 http://127.0.0.1:8003/health >/dev/null 2>&1; then
-            say "production restored and answering"
+        # Poll, do not sleep once. The first version slept 5 s and logged "WARNING: production not answering",
+        # which was false -- the service was up and simply still loading a 35B pack, and health answered moments
+        # later. A restore check that is faster than the thing it waits for manufactures alarms, and an alarm
+        # that is usually wrong is one that gets ignored.
+        local waited=0 answered=0
+        while (( waited < RESTORE_WAIT )); do
+            if curl -s -m 5 http://127.0.0.1:8003/health >/dev/null 2>&1; then answered=1; break; fi
+            sleep 10; waited=$((waited + 10))
+        done
+        if (( answered )); then
+            say "production restored and answering after ${waited}s"
         else
-            say "WARNING: production not answering after bootstrap"
+            say "WARNING: production not answering after ${RESTORE_WAIT}s (check launchctl list | grep qwen4-serve)"
         fi
     fi
     if [[ -d "$LOCK" ]] && grep -q "pid $$" "$LOCK/owner" 2>/dev/null; then
@@ -244,26 +253,76 @@ for r in rows:
                     ("label", "moved", "bookkeeping", "identical", "cases",
                      "mean_kl", "max_kl", "earliest_divergence", "steps")})
 
-# The decision the Stage 0 plan actually asks for. If the two arms produce the same tokens everywhere, the
-# re-pin is free. If they differ only on the short case, the re-pin costs almost nothing and the long cases --
-# which is where served volume lives -- are unaffected. If they differ everywhere, the re-pin is a real scope
-# change and has to be argued as one.
-moved = [s for s in summary if s.get("moved")]
-short = [s for s in moved if "61" in s["label"]]
-long_ = [s for s in moved if "2105" in s["label"] or "8249" in s["label"]]
-if not moved:
-    verdict = ("fused and stock are bit-identical at every served shape: the re-pin costs nothing in digits "
-               "and can be taken on the operational argument alone")
-elif not long_:
-    verdict = (f"fused vs stock diverge ONLY on the short case ({len(short)} probe(s)): re-pinning to fused "
-               "is nearly free where served volume lives, and the short case needs its own tolerance note")
+# Per-case divergence, read from the traces themselves.
+#
+# The first version of this classified short-vs-long by searching the probe LABEL for a case name, and printed
+# "diverge ONLY on the short case (0 probe(s))" while both sets were empty. Labels are configuration names
+# (`bare:MTPLX_FUSED_GATE_UP`); cases are aggregated away by kl_bisect. So the classification ran on no
+# evidence at all and still produced a confident verdict -- the same fail-open shape as nine guards earlier
+# today, written by me an hour later. The traces carry per-case `output_ids`, so read them directly.
+per_case = {}
+base_path = out / "bisect" / "py-bare.json"
+if base_path.exists():
+    base = {c["name"]: c for c in json.loads(base_path.read_text())["results"]}
+    for probe in sorted((out / "bisect").glob("py-bare:*.json")):
+        lane = probe.name.replace("py-bare:", "").replace(".json", "")
+        got = {c["name"]: c for c in json.loads(probe.read_text())["results"]}
+        for name in base:
+            if name not in got:
+                continue
+            b, g = base[name].get("output_ids"), got[name].get("output_ids")
+            first = next((i for i in range(min(len(b), len(g))) if b[i] != g[i]), None)
+            per_case.setdefault(name, {})[lane] = {
+                "identical": b == g,
+                "first_divergent_step": first,
+                "tokens_differing": sum(1 for x, y in zip(b, g) if x != y),
+                "tokens": len(b),
+            }
+print("\nper-case token identity, fused (bare) against each lane pinned off:")
+lanes = sorted({ln for d in per_case.values() for ln in d})
+print(f"{'case':14s} " + " ".join(f"{ln.replace('MTPLX_',''):>26s}" for ln in lanes))
+for name in sorted(per_case):
+    cells = []
+    for ln in lanes:
+        c = per_case[name].get(ln)
+        cells.append("-" if c is None else
+                     ("identical" if c["identical"] else f"diverges@{c['first_divergent_step']}"))
+    print(f"{name:14s} " + " ".join(f"{v:>26s}" for v in cells))
+
+# The decision the Stage 0 plan asks for, classified on the case names actually observed. Short is the
+# smallest case, long is everything else; a run with fewer than two distinct cases cannot make that claim.
+def size_of(case):
+    digits = "".join(ch for ch in case if ch.isdigit())
+    return int(digits) if digits else -1
+
+
+sizes = sorted(per_case, key=size_of)
+if len(sizes) < 2:
+    verdict = (f"cannot classify short-vs-long: only {len(sizes)} case(s) traced ({sizes}), so the re-pin cost "
+               "is undetermined -- this is not a pass, it is a window that did not measure enough")
 else:
-    verdict = (f"fused vs stock diverge on long prompts too ({len(long_)} of {len(moved)} probes): the re-pin "
-               "is a real change to what parity means, not a bookkeeping fix, and must be argued as one")
+    diverging = {n for n, d in per_case.items() if any(not c["identical"] for c in d.values())}
+    shortest = sizes[0]
+    long_cases = [n for n in sizes if size_of(n) > size_of(shortest)]
+    long_diverge = [n for n in long_cases if n in diverging]
+    for n in sizes:
+        per_case[n]["_diverges"] = n in diverging
+    if not diverging:
+        verdict = ("fused and the pinned-off arm produce identical tokens at every served shape traced: the "
+                   "re-pin costs nothing in digits and can be taken on the operational argument alone")
+    elif not long_diverge:
+        verdict = (f"divergence confined to the shortest case ({shortest}); every longer served shape is "
+                   "bit-identical, so the re-pin is nearly free where served volume lives")
+    else:
+        verdict = (f"divergence reaches the LONG served shapes ({', '.join(long_diverge)}): re-pinning to the "
+                   "fused arm is a real change to what parity means, not bookkeeping, and existing long-prompt "
+                   "gates will move when the grouped lane lands")
 print(f"\nVERDICT: {verdict}")
 (out / "summary.json").write_text(json.dumps(
-    {"rows": summary, "probes": len(summary), "moved": len(moved),
-     "moved_short_only": bool(moved) and not long_, "verdict": verdict}, indent=1) + "\n")
+    {"rows": summary, "probes": len(summary), "per_case": per_case,
+     "cases_observed": len(sizes),
+     "diverging_cases": sorted(n for n, d in per_case.items() if d.get("_diverges")),
+     "verdict": verdict}, indent=1) + "\n")
 sys.exit(0)
 EOF
 say "verdict rc=$?"
