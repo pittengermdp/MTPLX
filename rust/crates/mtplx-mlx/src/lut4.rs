@@ -186,16 +186,16 @@ fn length(what: &str, n: usize) -> Result<i32> {
 
 /// `MTPLX_QWEN4_PREFILL_PAIRED_PLAN`: ask a paired gate+up launch for Python's
 /// paired tile plan instead of the down product's. Off unless the value is
-/// truthy, because the served measurement says the down-style plan is 9.3%
-/// faster at a 2,422-token prefill -- see [`Lut4Switch::tiling`].
+/// truthy, because Python's plan is slower on the served launch at every width
+/// where the two plans differ at all — see [`Lut4Switch::tiling`].
 const PAIRED_PLAN_ENV: &str = "MTPLX_QWEN4_PREFILL_PAIRED_PLAN";
 
 /// `MTPLX_QWEN4_TILE_PLAN_TRACE`: print every tile launch's row count and chosen plan.
 ///
-/// Added because the two measurements of the switch above disagree by an order of magnitude. A served
-/// 2,422-token prefill costs ~57 ms more with Python's paired plan across four interleaved restart pairs,
-/// while the launch difference priced at the kernel is 0.23 ms x 41 layers = 9.5 ms. That gap cannot be
-/// argued about without knowing what the engine asked the kernel for, per layer, in the served request.
+/// Added because the two measurements of the switch above disagreed by an order of magnitude and nothing short
+/// of the engine's own per-layer record could say which one was asking the wrong question. It turned out both
+/// were: the served prefill issues 40 paired launches at rows=19,368, and the bench was compiling a different
+/// template specialization than those launches use. See [`Lut4Switch::tiling`] for the resolution.
 const TILE_TRACE_ENV: &str = "MTPLX_QWEN4_TILE_PLAN_TRACE";
 
 /// Read once, because the trace is consulted on every tile launch and must not add a second
@@ -640,20 +640,31 @@ impl Lut4Switch {
     ///   launches at **rows=19,368** — 2,421 routed tokens. The width never changes sign
     ///   either way, so this corrected a claim rather than the conclusion.
     /// - *routing skew does not explain the microbench's opposite sign.* Ten concentration
-    ///   profiles from exactly-even to 2,283 rows on one expert, including one where only 8
+    ///   profiles from exactly-even to 2,401 rows on one expert, including one where only 8
     ///   experts are ever touched, all leave the paired plan faster or inside noise
-    ///   (`rust/tools/parity/skew_plan_ab.sh`). The hypothesis was wrong.
+    ///   (`rust/tools/parity/skew_plan_ab.sh`). The hypothesis was wrong. (The peak row count
+    ///   here is the corrected one: PR #58's table quoted 2,283, measured through a weighted
+    ///   sampler that underflowed and drew hot experts last. The conclusion survives the fix.)
     ///
-    /// The reconciliation is that the isolated loop cannot see this effect at all: at
-    /// ~2.5 ms per launch its across-pass spread is 0.42–0.60 ms, i.e. 17–20%, so its
-    /// earlier "+8.5% for Python's plan" sat well inside its own run-to-run variation
-    /// while the served harness resolves to 0.3%. **Treat the tile microbench as a
-    /// plan-shape probe, not a timing authority.** What remains genuinely open is the
-    /// magnitude: 57 ms over 40 launches is ~1.4 ms per launch, which nothing measured in
-    /// isolation has reproduced in either direction. The live hypothesis is that the served
-    /// cost is not the kernel's arithmetic but what the plan makes the engine allocate per
-    /// layer, since a 25-round loop reuses one warm buffer while 40 distinct layers each
-    /// allocate fresh. That is testable and untested.
+    /// The reconciliation, and the withdrawal of an earlier conclusion here. The isolated loop could not see
+    /// the effect because it was not timing the same launch: `tile_template_args` binds
+    /// `flag("MAPPED", row_map.is_some())`, the bench's default call passes a row map (`MAPPED=true`) while the
+    /// engine gathers sorted rows and passes none (`MAPPED=false`). Same source, plan, rows, weights and bias
+    /// placeholder — **different compiled specialization.** Matched one binary, five alternating passes,
+    /// 40 rounds at rows=19,368: the mapped pair reads −9.5% for Python's plan, the unmapped pair reads
+    /// +66.8%, and 4.006 − 2.402 = **+1.604 ms per launch × 40 layers = +64.2 ms** against served measurements
+    /// of +45.8…+64.5 ms. So the earlier statement here that *"nothing measured in isolation reproduces the
+    /// served penalty"* was false, and so was the advice to *"treat the tile microbench as a plan-shape probe,
+    /// not a timing authority"* — it becomes a timing authority once it asks the kernel the question the engine
+    /// asks. The allocation hypothesis that replaced it was also falsified: `MTPLX_LUT4_HOLD_OUTPUTS=1` moved
+    /// the armed arm *better*, not worse.
+    ///
+    /// `MTPLX_LUT4_SERVED_SHAPE=1` exists for that reason and is what the nightly chain now sets, and the 02:00
+    /// run of 2026-12-21 reproduces the sign independently at all three decidable widths and all three routing
+    /// profiles — +1.46…+1.51 ms at 19,368 rows, +5.46…+5.82 at 64,168, +7.26…+8.36 at 96,000, every delta
+    /// clearing its own spread. The default stays declined on a mechanism that is now explained rather than
+    /// correlated. The open question is no longer *whether* but *which dimension* of Python's `tx=0` paired plan
+    /// costs the extra time on a contiguous per-route layout.
     #[must_use]
     pub fn tiling(&self, rows: i32) -> kernels::Plan {
         self.tiling_with(rows, None, paired_plan_enabled())

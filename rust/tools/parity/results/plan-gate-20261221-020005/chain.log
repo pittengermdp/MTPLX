@@ -1,0 +1,138 @@
+02:00:05 === plan gate chain 20261221-020005 ===
+02:00:05 worktree /Users/pittengermdp/development/MTPLX/.qwen/worktrees/trunk (418ccf6e)
+02:00:05 binary /Users/pittengermdp/.cargo-target/release/mtplx-rs sha256 3affda44e077d23f
+02:00:05 --- building ---
+   Compiling mtplx-mlx v0.1.0 (/Users/pittengermdp/development/MTPLX/.qwen/worktrees/trunk/rust/crates/mtplx-mlx)
+   Compiling mtplx-qwen4 v0.1.0 (/Users/pittengermdp/development/MTPLX/.qwen/worktrees/trunk/rust/crates/mtplx-qwen4)
+   Compiling mtplx-vision v0.1.0 (/Users/pittengermdp/development/MTPLX/.qwen/worktrees/trunk/rust/crates/mtplx-vision)
+   Compiling mtplx-engine v0.1.0 (/Users/pittengermdp/development/MTPLX/.qwen/worktrees/trunk/rust/crates/mtplx-engine)
+   Compiling mtplx-server v0.1.0 (/Users/pittengermdp/development/MTPLX/.qwen/worktrees/trunk/rust/crates/mtplx-server)
+   Compiling mtplx-cli v0.1.0 (/Users/pittengermdp/development/MTPLX/.qwen/worktrees/trunk/rust/crates/mtplx-cli)
+    Finished `release` profile [optimized] target(s) in 12.83s
+02:00:18 post-build sha 06c338d649ded407
+02:00:18 binary copied into the run dir so the table names its own build
+02:00:18 --- step 1: kernel A/B across the three launch shapes at served widths (2421,8021,12000, served call shape) ---
+02:00:22 pass 1 gate=off rc=0 rows=33
+02:00:28 pass 1 gate=armed rc=0 rows=33
+02:00:32 pass 2 gate=off rc=0 rows=33
+02:00:38 pass 2 gate=armed rc=0 rows=33
+  routes       skew    apart   paired    armed  vs paired   spread  shipped plan / armed plan  verdict
+       8       even    0.322    0.263    0.255     -0.008    0.011  tm=2 tn=2 rg=2 tx=32 / tm=2 tn=2 rg=2 tx=32  plans identical at this width: nothing to decide
+       8    uniform    0.287    0.237    0.254     +0.017    0.006  tm=2 tn=2 rg=2 tx=32 / tm=2 tn=2 rg=2 tx=32  plans identical at this width: nothing to decide
+       8    zipf1.0    0.321    0.265    0.252     -0.013    0.024  tm=2 tn=2 rg=2 tx=32 / tm=2 tn=2 rg=2 tx=32  plans identical at this width: nothing to decide
+      16       even    0.344    0.280    0.273     -0.007    0.024  tm=2 tn=2 rg=2 tx=32 / tm=2 tn=2 rg=2 tx=32  plans identical at this width: nothing to decide
+      16    uniform    0.316    0.261    0.276     +0.015    0.010  tm=2 tn=2 rg=2 tx=32 / tm=2 tn=2 rg=2 tx=32  plans identical at this width: nothing to decide
+      16    zipf1.0    0.326    0.287    0.274     -0.013    0.035  tm=2 tn=2 rg=2 tx=32 / tm=2 tn=2 rg=2 tx=32  plans identical at this width: nothing to decide
+      32       even    0.386    0.346    0.332     -0.015    0.007  tm=2 tn=2 rg=2 tx=32 / tm=2 tn=2 rg=2 tx=32  plans identical at this width: nothing to decide
+      32    uniform    0.362    0.316    0.321     +0.005    0.009  tm=2 tn=2 rg=2 tx=32 / tm=2 tn=2 rg=2 tx=32  plans identical at this width: nothing to decide
+      32    zipf1.0    0.368    0.311    0.314     +0.003    0.026  tm=2 tn=2 rg=2 tx=32 / tm=2 tn=2 rg=2 tx=32  plans identical at this width: nothing to decide
+      64       even    0.495    0.442    0.447     +0.005    0.015  tm=2 tn=2 rg=2 tx=32 / tm=2 tn=2 rg=2 tx=32  plans identical at this width: nothing to decide
+      64    uniform    0.477    0.424    0.450     +0.025    0.056  tm=2 tn=2 rg=2 tx=32 / tm=2 tn=2 rg=2 tx=32  plans identical at this width: nothing to decide
+      64    zipf1.0    0.426    0.373    0.373     +0.001    0.008  tm=2 tn=2 rg=2 tx=32 / tm=2 tn=2 rg=2 tx=32  plans identical at this width: nothing to decide
+     128       even    0.707    0.643    0.693     +0.050    0.012  tm=2 tn=2 rg=2 tx=32 / tm=2 tn=2 rg=2 tx=32  plans identical at this width: nothing to decide
+     128    uniform    0.598    0.542    0.549     +0.007    0.005  tm=2 tn=2 rg=2 tx=32 / tm=2 tn=2 rg=2 tx=32  plans identical at this width: nothing to decide
+     128    zipf1.0    0.508    0.506    0.454     -0.052    0.016  tm=2 tn=2 rg=2 tx=32 / tm=2 tn=2 rg=2 tx=32  plans identical at this width: nothing to decide
+     256       even    1.077    1.022    1.045     +0.023    0.065  tm=2 tn=2 rg=2 tx=32 / tm=2 tn=2 rg=2 tx=32  plans identical at this width: nothing to decide
+     256    uniform    0.856    0.800    0.822     +0.022    0.023  tm=2 tn=2 rg=2 tx=32 / tm=2 tn=2 rg=2 tx=32  plans identical at this width: nothing to decide
+     256    zipf1.0    0.655    0.599    0.591     -0.008    0.008  tm=2 tn=2 rg=2 tx=32 / tm=2 tn=2 rg=2 tx=32  plans identical at this width: nothing to decide
+     512       even    1.106    1.036    1.062     +0.026    0.049  tm=2 tn=2 rg=2 tx=32 / tm=2 tn=2 rg=2 tx=32  plans identical at this width: nothing to decide
+     512    uniform    1.042    0.966    0.974     +0.008    0.012  tm=2 tn=2 rg=2 tx=32 / tm=2 tn=2 rg=2 tx=32  plans identical at this width: nothing to decide
+     512    zipf1.0    0.858    0.788    0.802     +0.014    0.013  tm=2 tn=2 rg=2 tx=32 / tm=2 tn=2 rg=2 tx=32  plans identical at this width: nothing to decide
+    1024       even    1.141    1.059    1.082     +0.022    0.043  tm=2 tn=2 rg=2 tx=32 / tm=2 tn=2 rg=2 tx=32  plans identical at this width: nothing to decide
+    1024    uniform    1.160    1.085    1.069     -0.016    0.044  tm=2 tn=2 rg=2 tx=32 / tm=2 tn=2 rg=2 tx=32  plans identical at this width: nothing to decide
+    1024    zipf1.0    1.001    0.943    0.940     -0.003    0.039  tm=2 tn=2 rg=2 tx=32 / tm=2 tn=2 rg=2 tx=32  plans identical at this width: nothing to decide
+   19368       even    2.958    2.380    3.886     +1.507    0.053  tm=2 tn=4 rg=4 tx=32 / tm=2 tn=2 rg=3 tx=0  down-style plan wins: keep it declined
+   19368    uniform    2.982    2.409    3.872     +1.462    0.059  tm=2 tn=4 rg=4 tx=32 / tm=2 tn=2 rg=3 tx=0  down-style plan wins: keep it declined
+   19368    zipf1.0    3.136    2.640    4.147     +1.507    0.013  tm=2 tn=4 rg=4 tx=32 / tm=2 tn=2 rg=3 tx=0  down-style plan wins: keep it declined
+   64168       even    7.401    5.900   11.720     +5.819    0.023  tm=2 tn=4 rg=4 tx=32 / tm=2 tn=2 rg=3 tx=0  down-style plan wins: keep it declined
+   64168    uniform    7.610    6.249   11.770     +5.521    0.212  tm=2 tn=4 rg=4 tx=32 / tm=2 tn=2 rg=3 tx=0  down-style plan wins: keep it declined
+   64168    zipf1.0    7.673    6.253   11.714     +5.461    0.045  tm=2 tn=4 rg=4 tx=32 / tm=2 tn=2 rg=3 tx=0  down-style plan wins: keep it declined
+   96000       even   10.820    8.664   17.026     +8.362    0.121  tm=2 tn=4 rg=4 tx=32 / tm=2 tn=2 rg=3 tx=0  down-style plan wins: keep it declined
+   96000    uniform   11.132    9.828   17.090     +7.263    2.009  tm=2 tn=4 rg=4 tx=32 / tm=2 tn=2 rg=3 tx=0  down-style plan wins: keep it declined
+   96000    zipf1.0   11.156    9.120   17.073     +7.953    0.460  tm=2 tn=4 rg=4 tx=32 / tm=2 tn=2 rg=3 tx=0  down-style plan wins: keep it declined
+STEP 1: 33 (width, profile) cells, 9 of them comparing two different plans
+02:00:38 step 1 aggregator rc=0
+02:00:38 --- step 2: port flag sweep ---
+02:56:20 step 2 rc=0 dir=/Users/pittengermdp/development/MTPLX/.qwen/worktrees/trunk/rust/tools/parity/results/port-flags-20261221-020005
+02:56:20 --- combined report ---
+{
+ "plan_gate": "plan-gate-20261221-020005",
+ "sweep_dir": "port-flags-20261221-020005",
+ "kernels": [
+  {
+   "routes": 8,
+   "skew": "even",
+   "apart_ms": 0.322,
+   "paired_shipped_ms": 0.263,
+   "paired_armed_ms": 0.255,
+   "delta_ms": -0.008,
+   "spread_ms": 0.011,
+   "shipped_plan": "tm=2 tn=2 rg=2 tx=32",
+   "armed_plan": "tm=2 tn=2 rg=2 tx=32",
+   "plans_differ": false,
+   "n_armed": 2,
+   "n_shipped": 2,
+   "mapped": false,
+   "verdict": "plans identical at this width: nothing to decide"
+  },
+  {
+   "routes": 8,
+   "skew": "uniform",
+   "apart_ms": 0.287,
+   "paired_shipped_ms": 0.237,
+   "paired_armed_ms": 0.254,
+   "delta_ms": 0.017,
+   "spread_ms": 0.006,
+   "shipped_plan": "tm=2 tn=2 rg=2 tx=32",
+   "armed_plan": "tm=2 tn=2 rg=2 tx=32",
+   "plans_differ": false,
+   "n_armed": 2,
+   "n_shipped": 2,
+   "mapped": false,
+   "verdict": "plans identical at this width: nothing to decide"
+  },
+  {
+   "routes": 8,
+   "skew": "zipf1.0",
+   "apart_ms": 0.321,
+   "paired_shipped_ms": 0.265,
+   "paired_armed_ms": 0.252,
+   "delta_ms": -0.013,
+   "spread_ms": 0.024,
+   "shipped_plan": "tm=2 tn=2 rg=2 tx=32",
+   "armed_plan": "tm=2 tn=2 rg=2 tx=32",
+   "plans_differ": false,
+   "n_armed": 2,
+   "n_shipped": 2,
+   "mapped": false,
+   "verdict": "plans identical at this width: nothing to decide"
+  },
+  {
+   "routes": 16,
+   "skew": "even",
+   "apart_ms": 0.344,
+   "paired_shipped_ms": 0.28,
+   "paired_armed_ms": 0.273,
+   "delta_ms": -0.007,
+   "spread_ms": 0.024,
+   "shipped_plan": "tm=2 tn=2 rg=2 tx=32",
+   "armed_plan": "tm=2 tn=2 rg=2 tx=32",
+   "plans_differ": false,
+   "n_armed": 2,
+   "n_shipped": 2,
+   "mapped": false,
+   "verdict": "plans identical at this width: nothing to decide"
+  },
+  {
+   "routes": 16,
+   "skew": "uniform",
+   "apart_ms": 0.316,
+   "paired_shipped_ms": 0.261,
+   "paired_armed_ms": 0.276,
+   "delta_ms": 0.015,
+   "spread_ms": 0.01,
+   "shipped_plan": "tm=2 tn=2 rg=2 tx=32",
+   "armed_plan": "tm=2 tn=2 rg=2 tx=32",
+   "plans_differ": false,
+ 
+02:56:20 === done, /Users/pittengermdp/development/MTPLX/.qwen/worktrees/trunk/rust/tools/parity/results/plan-gate-20261221-020005 ===
