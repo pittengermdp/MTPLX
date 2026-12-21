@@ -129,10 +129,21 @@ def main() -> int:
         result["usable"] = bool(first) and len(joined) > 0
         body["stream"] = False
         raw = json.loads(request_json("/v1/chat/completions", args.port, body))
+        # The served counters live under `timings`, not `mtplx_stats`: on this server `mtplx_stats` carries
+        # request knobs (`temperature`, `top_p`, `speculation`). The first version asked for
+        # `prefill_logit_forwards`, `logit_forwards` and `draft_n`, which do not exist, so every cell
+        # recorded an empty stats_subset and no served artifact ever captured the structure it was
+        # attributing a regression to.
+        timings = raw.get("timings") or {}
         stats = raw.get("mtplx_stats") or {}
         result["prompt_tokens"] = (raw.get("usage") or {}).get("prompt_tokens")
-        result["stats_subset"] = {k: stats.get(k) for k in
-                                  ("prefill_logit_forwards", "logit_forwards", "draft_n") if k in stats}
+        result["timings_subset"] = {
+            key: timings.get(key)
+            for key in ("prompt_n", "predicted_n", "prompt_ms", "predicted_ms", "draft_n",
+                        "draft_n_accepted")
+            if key in timings
+        }
+        result["speculation"] = stats.get("speculation")
     except Exception as error:  # noqa: BLE001 - the reason belongs in the artifact, not a traceback
         result["error"] = f"{type(error).__name__}: {error}"
         result["usable"] = False

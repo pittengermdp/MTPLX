@@ -1,0 +1,24 @@
+{
+ "binary_sha256_prefix": "b80e2687e32b5bcc",
+ "note": "the instrumented binary (tile tally + trace) reproduces the served effect, so the instrumentation did not move the number",
+ "machine": "production evicted, idle GPU",
+ "pairs": [
+  {
+   "pair": 1,
+   "off_ms": 545.1,
+   "armed_ms": 609.6,
+   "delta_ms": 64.5,
+   "off_spread_ms": 1.5,
+   "armed_spread_ms": 8.9
+  },
+  {
+   "pair": 2,
+   "off_ms": 549.5,
+   "armed_ms": 599.7,
+   "delta_ms": 50.2,
+   "off_spread_ms": 1.9,
+   "armed_spread_ms": 2.2
+  }
+ ],
+ "digest_identical": true
+}

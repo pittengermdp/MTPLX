@@ -1,0 +1,58 @@
+{
+ "question": "does MTPLX_QWEN4_PREFILL_PAIRED_PLAN cost served prefill time, measured across server restarts",
+ "binary_sha256_prefix": "33b8073dfa42fb1a",
+ "prompt_tokens": 2422,
+ "field": "timings.prompt_ms (the served counters do not live in mtplx_stats)",
+ "reps_per_arm": 6,
+ "pairs": [
+  {
+   "pair": 1,
+   "off_ms": 550.0,
+   "armed_ms": 607.2,
+   "delta_ms": 57.2,
+   "delta_pct": 10.4,
+   "off_spread_ms": 6.3,
+   "armed_spread_ms": 2.1,
+   "off_gpu_at_start": "0",
+   "armed_gpu_at_start": "0"
+  },
+  {
+   "pair": 2,
+   "off_ms": 549.5,
+   "armed_ms": 610.1,
+   "delta_ms": 60.6,
+   "delta_pct": 11.03,
+   "off_spread_ms": 5.8,
+   "armed_spread_ms": 10.4,
+   "off_gpu_at_start": "0",
+   "armed_gpu_at_start": "0"
+  },
+  {
+   "pair": 3,
+   "off_ms": 560.8,
+   "armed_ms": 624.7,
+   "delta_ms": 63.9,
+   "delta_pct": 11.39,
+   "off_spread_ms": 21.9,
+   "armed_spread_ms": 30.6,
+   "off_gpu_at_start": "0",
+   "armed_gpu_at_start": "0"
+  },
+  {
+   "pair": 4,
+   "off_ms": 584.7,
+   "armed_ms": 630.5,
+   "delta_ms": 45.8,
+   "delta_pct": 7.83,
+   "off_spread_ms": 17.3,
+   "armed_spread_ms": 19.6,
+   "off_gpu_at_start": "92",
+   "armed_gpu_at_start": "43"
+  }
+ ],
+ "every_pair_same_sign": true,
+ "median_delta_pct": 11.03,
+ "digest_identical_across_arms": true,
+ "why_interleaved": "an earlier O-A-O run on this same binary produced off medians of 611.0 and 559.7 ms, a 51 ms same-arm gap; absolute prefill time on this machine moves with process and thermal state, so only paired-by-order comparisons are evidence about the arm",
+ "open": "the served delta is ~60 ms while the isolated gate/up launch difference at 19,376 routes is 0.23 ms x 41 layers = 9.5 ms, so 50 ms of the served effect is unattributed"
+}

@@ -190,8 +190,28 @@ fn length(what: &str, n: usize) -> Result<i32> {
 /// faster at a 2,422-token prefill -- see [`Lut4Switch::tiling`].
 const PAIRED_PLAN_ENV: &str = "MTPLX_QWEN4_PREFILL_PAIRED_PLAN";
 
-/// Read with the same truthiness the other engine switches use, so `1`, `true`,
-/// `yes` and `on` arm it and anything else -- including a typo -- leaves it off.
+/// `MTPLX_QWEN4_TILE_PLAN_TRACE`: print every tile launch's row count and chosen plan.
+///
+/// Added because the two measurements of the switch above disagree by an order of magnitude. A served
+/// 2,422-token prefill costs ~57 ms more with Python's paired plan across four interleaved restart pairs,
+/// while the launch difference priced at the kernel is 0.23 ms x 41 layers = 9.5 ms. That gap cannot be
+/// argued about without knowing what the engine asked the kernel for, per layer, in the served request.
+const TILE_TRACE_ENV: &str = "MTPLX_QWEN4_TILE_PLAN_TRACE";
+
+/// Read once, because the trace is consulted on every tile launch and must not add a second
+/// environment lookup per launch on top of the plan switch's.
+static TILE_TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+
+/// Whether a value arms a switch: `1`, `true`, `yes`, `on`, in any case, and nothing else — so a typo
+/// leaves the feature off rather than guessing. Shared so two switches cannot drift apart on a spelling.
+fn env_yes(raw: Option<&str>) -> bool {
+    matches!(
+        raw.map(str::trim).map(str::to_lowercase).as_deref(),
+        Some("1" | "true" | "yes" | "on")
+    )
+}
+
+/// Read with the same truthiness the other engine switches use.
 fn paired_plan_enabled() -> bool {
     paired_plan_from(std::env::var(PAIRED_PLAN_ENV).ok().as_deref())
 }
@@ -199,10 +219,81 @@ fn paired_plan_enabled() -> bool {
 /// [`paired_plan_enabled`]'s reading of one value, split out so the spellings are
 /// testable without mutating this process's environment.
 fn paired_plan_from(raw: Option<&str>) -> bool {
-    matches!(
-        raw.map(str::trim).map(str::to_lowercase).as_deref(),
-        Some("1" | "true" | "yes" | "on")
-    )
+    env_yes(raw)
+}
+
+fn tile_trace_enabled() -> bool {
+    *TILE_TRACE.get_or_init(|| {
+        std::env::var(TILE_TRACE_ENV)
+            .ok()
+            .is_some_and(|value| env_yes(Some(value.as_str())))
+    })
+}
+
+/// Tile launches one thread has enqueued, and which plan each took.
+///
+/// Thread-local and take-on-read rather than a global atomic: the question this answers is "how many
+/// launches does *one forward* issue", the process serves many threads at once, and a snapshot-delta on
+/// a global counter can be polluted by any other request in flight.
+///
+/// It counts tile launches enqueued by this thread — the port's own call-site arithmetic, not the GPU's
+/// dispatch queue. mlx-rs exposes no step counter, so this is what makes a claim like "the port issues N
+/// launches per MoE layer" checkable rather than rhetorical.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct TileCalls {
+    /// Tile launches enqueued since the last take.
+    pub total: u64,
+    /// Of those, the ones that took Python's paired plan.
+    pub paired_plan: u64,
+    /// Of those, the ones that took the down product's plan (the shipped default).
+    pub down_plan: u64,
+    /// Widest row count seen, which is how a served prefill's real width gets caught: the prediction
+    /// was one forward of prompt-token rows, and only the engine knows whether that held.
+    pub widest_rows: i32,
+}
+
+impl TileCalls {
+    /// A tally with nothing in it. Needed because a `thread_local!` initializer runs in a const context,
+    /// where the derived `Default` is not callable.
+    const fn zero() -> Self {
+        Self {
+            total: 0,
+            paired_plan: 0,
+            down_plan: 0,
+            widest_rows: 0,
+        }
+    }
+}
+
+thread_local! {
+    static TILE_CALLS: std::cell::RefCell<TileCalls> = const { std::cell::RefCell::new(TileCalls::zero()) };
+}
+
+/// Record one tile launch on this thread, and print it when the trace is armed.
+fn note_tile_call(rows: i32, plan: &kernels::Plan, paired_module: bool, took_paired_plan: bool) {
+    if tile_trace_enabled() {
+        eprintln!(
+            "lut4 tile: rows={rows} paired_module={paired_module} took_paired_plan={took_paired_plan} \
+             plan=tm={} tn={} rg={} tx={} db={}",
+            plan.tm, plan.tn, plan.rg, plan.tx, plan.db
+        );
+    }
+    TILE_CALLS.with(|calls| {
+        let mut calls = calls.borrow_mut();
+        calls.total += 1;
+        if took_paired_plan {
+            calls.paired_plan += 1;
+        } else {
+            calls.down_plan += 1;
+        }
+        calls.widest_rows = calls.widest_rows.max(rows);
+    });
+}
+
+/// This thread's tile-launch tally, reset by the read.
+#[must_use]
+pub fn take_tile_calls() -> TileCalls {
+    TILE_CALLS.with(|calls| std::mem::take(&mut *calls.borrow_mut()))
 }
 
 impl Lut4Switch {
@@ -522,20 +613,48 @@ impl Lut4Switch {
     /// The tiling a launch of this module takes: Python's paired plan only when
     /// `MTPLX_QWEN4_PREFILL_PAIRED_PLAN` asks for it.
     ///
-    /// **Default off, which is a deliberate divergence from Python.** Taking
-    /// Python's paired tiling unconditionally (#45 as first merged) measured
-    /// **9.3% slower served time to first token** at a 2,422-token prompt on one
-    /// binary with one environment difference: median 0.575 s with the down-style
-    /// plan against 0.634 s with Python's, within-arm spreads 0.002 and 0.003 s,
-    /// and identical output text. An isolated kernel A/B at the same nominal row
-    /// count (19,376) measured the opposite sign, 6.9% in Python's favour, so the
-    /// two instruments disagree about *why* -- the microbench routes uniformly
-    /// across all 256 experts and the served path does not -- but not about which
-    /// one the product should run. The gate is measured, not guessed; the study
-    /// that would let a shape-conditional choice replace it is still open.
+    /// **Default off, which is a deliberate divergence from Python.** The served
+    /// evidence is strong and reproduces: one binary, interleaved server restarts in
+    /// off/armed/off/armed order, six requests each, reading `timings.prompt_ms` for a
+    /// 2,422-token prefill — +64.5 and +50.2 ms in the first session and +9.1% to +11.8%
+    /// in a second on an idle machine, with within-process spreads of 1.5–2.2 ms and the
+    /// same output digest every time. `rust/tools/parity/results/served-plan-iab-*`.
+    ///
+    /// What an earlier revision of this comment asserted is now known to be wrong in two
+    /// ways, and both corrections came from instruments built to test them:
+    ///
+    /// - *the served prefill is not 19,376 routed rows.* Traced on the engine itself
+    ///   (`MTPLX_QWEN4_TILE_PLAN_TRACE`), a 2,422-token request issues 40 paired tile
+    ///   launches at **rows=19,368** — 2,421 routed tokens. The width never changes sign
+    ///   either way, so this corrected a claim rather than the conclusion.
+    /// - *routing skew does not explain the microbench's opposite sign.* Ten concentration
+    ///   profiles from exactly-even to 2,283 rows on one expert, including one where only 8
+    ///   experts are ever touched, all leave the paired plan faster or inside noise
+    ///   (`rust/tools/parity/skew_plan_ab.sh`). The hypothesis was wrong.
+    ///
+    /// The reconciliation is that the isolated loop cannot see this effect at all: at
+    /// ~2.5 ms per launch its across-pass spread is 0.42–0.60 ms, i.e. 17–20%, so its
+    /// earlier "+8.5% for Python's plan" sat well inside its own run-to-run variation
+    /// while the served harness resolves to 0.3%. **Treat the tile microbench as a
+    /// plan-shape probe, not a timing authority.** What remains genuinely open is the
+    /// magnitude: 57 ms over 40 launches is ~1.4 ms per launch, which nothing measured in
+    /// isolation has reproduced in either direction. The live hypothesis is that the served
+    /// cost is not the kernel's arithmetic but what the plan makes the engine allocate per
+    /// layer, since a 25-round loop reuses one warm buffer while 40 distinct layers each
+    /// allocate fresh. That is testable and untested.
     #[must_use]
     pub fn tiling(&self, rows: i32) -> kernels::Plan {
         self.tiling_with(rows, None, paired_plan_enabled())
+    }
+
+    /// Whether a launch of this module asks the tile kernel for Python's paired plan.
+    ///
+    /// Public because the tally in [`note_tile_call`] records the *request*, and a test
+    /// has to compare against the same notion: judging it by whether the resulting plans
+    /// differ is wrong at widths where the two plans coincide, which is most of them.
+    #[must_use]
+    pub fn takes_paired_plan(&self) -> bool {
+        self.paired && paired_plan_enabled()
     }
 
     /// [`Self::tiling`] with the switch passed in, so the wiring is testable
@@ -577,7 +696,12 @@ impl Lut4Switch {
                 }
             }
         };
-        let plan = self.tiling(indices.shape()[0]);
+        let rows = i32::try_from(indices.shape()[0]).unwrap_or(0);
+        // One read of the switch, shared by the plan choice and the tally, so the record cannot disagree
+        // with the launch it describes if the environment were ever to change between them.
+        let requested = self.takes_paired_plan();
+        let plan = self.tiling_with(rows, None, requested);
+        note_tile_call(rows, &plan, self.paired, requested);
         kernels::tiles(&rotated, row_map, self, indices, plan)
     }
 

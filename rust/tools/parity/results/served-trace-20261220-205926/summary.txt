@@ -1,0 +1,22 @@
+20:59:26 binary sha b80e2687e32b5bcc
+off: prompt_ms=575.339 prompt_tokens=2422 wall_ms=1087.0
+20:59:33 --- off tile launches (rows x count), from the engine's own stderr ---
+ 680 lut4 tile: rows=8 paired_module=true plan=tm=2 tn=2 rg=2 tx=32 db=true
+ 357 lut4 tile: rows=8 paired_module=false plan=tm=2 tn=2 rg=2 tx=32 db=true
+  40 lut4 tile: rows=40 paired_module=true plan=tm=2 tn=2 rg=2 tx=32 db=true
+  40 lut4 tile: rows=19368 paired_module=true plan=tm=2 tn=4 rg=4 tx=32 db=true
+  21 lut4 tile: rows=40 paired_module=false plan=tm=2 tn=2 rg=2 tx=32 db=true
+  21 lut4 tile: rows=19368 paired_module=false plan=tm=2 tn=4 rg=4 tx=32 db=true
+20:59:33 off total tile launches: 1159  (warm-up request included if any)
+20:59:33 off distinct row counts: rows=19368 rows=40 rows=8 
+armed: prompt_ms=640.887 prompt_tokens=2422 wall_ms=643.2
+20:59:40 --- armed tile launches (rows x count), from the engine's own stderr ---
+ 680 lut4 tile: rows=8 paired_module=true plan=tm=2 tn=2 rg=2 tx=32 db=true
+ 357 lut4 tile: rows=8 paired_module=false plan=tm=2 tn=2 rg=2 tx=32 db=true
+  40 lut4 tile: rows=40 paired_module=true plan=tm=2 tn=2 rg=2 tx=32 db=true
+  40 lut4 tile: rows=19368 paired_module=true plan=tm=2 tn=2 rg=3 tx=0 db=true
+  21 lut4 tile: rows=40 paired_module=false plan=tm=2 tn=2 rg=2 tx=32 db=true
+  21 lut4 tile: rows=19368 paired_module=false plan=tm=2 tn=4 rg=4 tx=32 db=true
+20:59:40 armed total tile launches: 1159  (warm-up request included if any)
+20:59:40 armed distinct row counts: rows=19368 rows=40 rows=8 
+20:59:40 === done ===
