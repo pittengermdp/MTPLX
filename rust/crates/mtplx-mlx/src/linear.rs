@@ -166,6 +166,10 @@ impl QuantizedLinear {
     }
 
     fn call(&self, x: &Array) -> Result<Array> {
+        // G4's census: the affine quantized projection, one step per call. Counted at the dispatch rather than at
+        // `matmul` because `qmm_pad` can take the padded route, which is a different kernel on the same
+        // projection, and the census has to say which one ran.
+        crate::launches::note("affine.quantized_matmul");
         Ok(quantized_matmul(
             x,
             &self.weight,
@@ -208,6 +212,7 @@ impl DenseLinear {
             return Ok(out);
         }
         project_rows(x, self.weight.shape()[0], |rows| {
+            crate::launches::note("dense.matmul");
             Ok(matmul(rows, self.weight.t())?)
         })
     }
@@ -263,6 +268,7 @@ impl QuantizedSwitch {
     ///
     /// Fails when MLX rejects the shapes or the quantization options.
     pub fn forward(&self, x: &Array, indices: &Array, sorted: bool) -> Result<Array> {
+        crate::launches::note("affine.gather_qmm");
         Ok(gather_qmm(
             x,
             &self.weight,

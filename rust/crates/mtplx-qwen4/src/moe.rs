@@ -272,27 +272,39 @@ impl SparseMoe {
             <[Array; 3]>::try_from(self.inputs.forward(x)?)
                 .map_err(|parts| Error::Config(format!("{} expert projections", parts.len())))?;
         observe("router", &router_logits);
-        let gates = softmax_axis(router_logits, -1, true)?;
+        // G4's census. The stock ops below are counted because no kernel-side counter can see them: the tile and
+        // FWHT32 tallies only know about the port's own Metal kernels, so a census built from those alone would
+        // report the custom kernels, drop a dozen elementwise steps, and make the grouped lane's reduction look
+        // far bigger than it is. Each `stock_step!` wraps one op call and changes no arithmetic.
+        let gates = mtplx_mlx::stock_step!("softmax", softmax_axis(router_logits, -1, true)?)?;
         let k = self.top_k;
-        let inds = argpartition_axis(&gates, -k, -1)?.index((.., .., -k..));
+        let inds = mtplx_mlx::stock_step!(
+            "argpartition",
+            argpartition_axis(&gates, -k, -1)?.index((.., .., -k..))
+        )?;
         observe("inds", &inds);
         let scores = if self.renorm && glue::traced(&gates) {
             glue::router_scores(&gates, &inds)?
         } else {
-            let scores = take_along_axis(&gates, &inds, -1)?;
-            scores.divide(sum_axis(&scores, -1, true)?)?
+            let scores =
+                mtplx_mlx::stock_step!("take_along_axis", take_along_axis(&gates, &inds, -1)?)?;
+            let total = mtplx_mlx::stock_step!("sum", sum_axis(&scores, -1, true)?)?;
+            mtplx_mlx::stock_step!("divide", scores.divide(total)?)?
         };
         let routed = self.switch_glu(x, &inds)?;
         observe("routed", &routed);
-        let routed = sum_axis(routed.multiply(scores.expand_dims(-1)?)?, -2, false)?;
-        let shared = self
-            .shared_down_proj
-            .forward(&swiglu(&shared_gate_proj, &shared_up_proj)?)?;
+        let weighted =
+            mtplx_mlx::stock_step!("multiply", routed.multiply(scores.expand_dims(-1)?)?)?;
+        let routed = mtplx_mlx::stock_step!("sum", sum_axis(weighted, -2, false)?)?;
+        let product =
+            mtplx_mlx::stock_step!("swiglu", swiglu(&shared_gate_proj, &shared_up_proj)?)?;
+        let shared = self.shared_down_proj.forward(&product)?;
         observe("shared_mlp", &shared);
         let shared_gate = self.shared_expert_gate.forward(x)?;
         observe("shared_gate", &shared_gate);
-        let shared = sigmoid(&shared_gate)?.multiply(&shared)?;
-        Ok(routed.add(&shared)?)
+        let gating = mtplx_mlx::stock_step!("sigmoid", sigmoid(&shared_gate)?)?;
+        let shared = mtplx_mlx::stock_step!("multiply", gating.multiply(&shared)?)?;
+        Ok(mtplx_mlx::stock_step!("add", routed.add(&shared)?)?)
     }
 
     /// `SwitchGLU.__call__(x, indices)`: `[B, S, D]` and `[B, S, k]` to `[B, S, k, D]`.
@@ -302,7 +314,7 @@ impl SparseMoe {
     /// where the expert-sorted call (from 64 routes, the block drafter's 8-row
     /// verify) multiplies the rows of an expert together.
     pub(crate) fn switch_glu(&self, x: &Array, indices: &Array) -> Result<Array> {
-        let x = x.expand_dims(-2)?.expand_dims(-3)?;
+        let x = mtplx_mlx::stock_step!("expand_dims", x.expand_dims(-2)?.expand_dims(-3)?)?;
         let routes = indices.size();
         if routes < SORT_MIN_ROUTES || RowStable::active() {
             let (gated, folded) = self.gate_up.forward(&x, indices, false)?;
@@ -311,31 +323,36 @@ impl SparseMoe {
             } else {
                 self.down_proj.forward(&gated, indices, false)?
             };
-            return Ok(out.squeeze_axes(&[-2])?);
+            return Ok(mtplx_mlx::stock_step!("squeeze", out.squeeze_axes(&[-2])?)?);
         }
         // `_gather_sort`: rows ordered by expert, then `_scatter_unsort`.
         let shape = indices.shape().to_vec();
         let per_row = *shape
             .last()
             .ok_or_else(|| Error::Config("router indices without axes".into()))?;
-        let flat = indices.flatten(None, None)?;
-        let order = argsort_axis(&flat, 0)?;
-        let inv_order = argsort_axis(&order, 0)?;
+        let flat = mtplx_mlx::stock_step!("flatten", indices.flatten(None, None)?)?;
+        let order = mtplx_mlx::stock_step!("argsort", argsort_axis(&flat, 0)?)?;
+        let inv_order = mtplx_mlx::stock_step!("argsort", argsort_axis(&order, 0)?)?;
         let width = x.shape()[x.ndim() - 1];
-        let rows = x.reshape(&[-1, 1, width])?;
+        let rows = mtplx_mlx::stock_step!("reshape", x.reshape(&[-1, 1, width])?)?;
         let per_row = Array::from_int(per_row).as_dtype(order.dtype())?;
-        let sorted_x = take_axis(&rows, order.floor_divide(&per_row)?, 0)?;
-        let sorted_idx = take_axis(&flat, &order, 0)?;
+        let sorted_x = mtplx_mlx::stock_step!(
+            "take_axis",
+            take_axis(&rows, order.floor_divide(&per_row)?, 0)?
+        )?;
+        let sorted_idx = mtplx_mlx::stock_step!("take_axis", take_axis(&flat, &order, 0)?)?;
         let (gated, folded) = self.gate_up.forward(&sorted_x, &sorted_idx, true)?;
         let out = if folded {
             self.down_proj.forward_pre_rotated(&gated, &sorted_idx, true)?
         } else {
             self.down_proj.forward(&gated, &sorted_idx, true)?
         };
-        let out = take_axis(&out, &inv_order, 0)?;
+        let out = mtplx_mlx::stock_step!("take_axis", take_axis(&out, &inv_order, 0)?)?;
         let mut unflat = shape;
         unflat.extend_from_slice(&out.shape()[1..]);
-        Ok(out.reshape(&unflat)?.squeeze_axes(&[-2])?)
+        Ok(
+            mtplx_mlx::stock_step!("reshape", out.reshape(&unflat)?.squeeze_axes(&[-2])?)?,
+        )
     }
 }
 
@@ -392,7 +409,7 @@ fn fused_gate_up_enabled() -> bool {
 fn pairs_unless_explicitly_off(raw: Option<&str>) -> bool {
     !matches!(
         raw.map(str::trim).map(str::to_lowercase).as_deref(),
-        Some("0") | Some("false") | Some("no") | Some("off")
+        Some("0" | "false" | "no" | "off")
     )
 }
 

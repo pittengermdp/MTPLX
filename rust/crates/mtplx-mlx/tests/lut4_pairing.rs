@@ -557,6 +557,95 @@ fn price_one(pair: &Pair, profile: &str, tokens: i32, rounds: usize) -> Option<(
     Some((one, two))
 }
 
+/// G4's coverage proof: the real kernel lanes must actually reach the census, and two independent
+/// instruments must agree about what they saw.
+///
+/// Why this exists separately from the injection tests in `moe_launches.rs`: those prove the census is
+/// *sensitive* — call `note` and it counts. They cannot prove the production code paths call `note`. A lane
+/// wired to a counter that no dispatch site ever reaches injects fine and reports zero for real work, which is
+/// the failure that would make a grouped-MoE launch reduction unmeasurable while every instrument test stayed
+/// green.
+///
+/// The census is also cross-checked against `take_tile_calls()`, the independent tally #59 added at the
+/// projection site. Two counters incremented from different places agreeing on the tile count is stronger
+/// evidence than either one alone; if they ever disagree, one of them is lying about the launches.
+#[test]
+fn the_real_kernel_lanes_reach_the_census() {
+    if !tensor_units() {
+        eprintln!("the_real_kernel_lanes_reach_the_census: SKIPPED, no tensor units so no kernel runs");
+        return;
+    }
+    let pair = Pair::draw(20_261_220).expect("a synthetic gate/up pair");
+    let tokens = 600_i32;
+    let (ids, _) = route_ids("even", tokens);
+    let indices = Array::from_slice(&ids, &[tokens, TOP_K]);
+    let x = random::normal::<f32>(&[tokens, HIDDEN], None, None, &random::key(11).unwrap())
+        .and_then(|a| a.as_dtype(Dtype::Bfloat16))
+        .expect("bf16 rows");
+
+    // Nothing has run since the drain, so the census must be empty: an always-nonzero census is the other way
+    // this instrument could lie.
+    let _ = mtplx_mlx::launches::take();
+    let _ = take_tile_calls();
+    assert_eq!(
+        mtplx_mlx::launches::take().total(),
+        0,
+        "the census reported launches before any projection ran"
+    );
+
+    pair.fused
+        .forward(&x, &indices, false)
+        .expect("fused forward")
+        .eval()
+        .expect("eval");
+    let census = mtplx_mlx::launches::take();
+    let tiles = take_tile_calls();
+
+    assert!(
+        census.matching("lut4.tiles") >= 1,
+        "a fused projection enqueued no tile launch in the census: {:?}",
+        census.rows()
+    );
+    assert!(
+        census.matching("lut4.fwht32") >= 1,
+        "the fwht32 rotation lane is invisible to the census: {:?}",
+        census.rows()
+    );
+    // The two instruments, from two different call sites, must agree on the number of tile launches.
+    assert_eq!(
+        census.matching("lut4.tiles"),
+        u32::try_from(tiles.total).unwrap_or(u32::MAX),
+        "the census and the #59 tile tally disagree about tile launches: {:?} vs {tiles:?}",
+        census.rows()
+    );
+
+    // And the census must distinguish the specializations, which is the #60 lesson: `apart` and `pair` are
+    // different compiled kernels of one source file.
+    let _ = take_tile_calls();
+    pair.gate
+        .forward(&x, &indices, false)
+        .expect("gate forward")
+        .eval()
+        .expect("eval");
+    let apart = mtplx_mlx::launches::take();
+    assert!(
+        apart.at("lut4.tiles.apart.contig") + apart.at("lut4.tiles.apart.mapped")
+            + apart.at("lut4.tiles.apart.contig.h32")
+            + apart.at("lut4.tiles.apart.contig.h32.signed")
+            + apart.at("lut4.tiles.apart.mapped.h32")
+            + apart.at("lut4.tiles.apart.mapped.h32.signed")
+            >= 1,
+        "an unpaired module was recorded outside the `apart` family: {:?}",
+        apart.rows()
+    );
+    assert_eq!(
+        apart.matching("lut4.tiles.pair"),
+        0,
+        "an unpaired projection was counted on a paired site: {:?}",
+        apart.rows()
+    );
+}
+
 /// G4's building block: the port can state, for one call, how many tile launches it enqueued and which
 /// plan each took.
 ///

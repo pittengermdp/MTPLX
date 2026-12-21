@@ -609,6 +609,7 @@ pub fn fwht32(x: &Array, signs: Option<&Array>) -> Result<Array> {
         dtype: x.dtype(),
     };
     let (grid, group) = (as_i32(grid)?, as_i32(group)?);
+    crate::launches::note("lut4.fwht32");
     with_kernel(&FWHT32_KERNEL, build_fwht32, |kernel| {
         // SAFETY: Each thread reads eight values (two four-wide loads) of
         // one 32-wide block of the row-contiguous `[rows, width]` input, and
@@ -682,6 +683,37 @@ fn tile_template_args(
     ]
 }
 
+/// The census site for one tile launch, naming the template flags that change what the launch *is*.
+///
+/// `PAIR`, `MAPPED`, `OUT_H32` and `HAS_OUT_SIGNS` are the flags that alter the work a threadgroup does, as
+/// opposed to the dtype and dimension arguments that only size it (`LUT4` is constant `true` on this path). A
+/// count that cannot tell the specializations apart is the ambiguity that cost a day in #60: `MAPPED` alone
+/// moved the same plan pair from -9.5% to +66.8% at the same row count.
+///
+/// The name is assembled by nested `str` concatenation so it stays `&'static` without a leak or an allocation,
+/// and the whole matrix is spelled out rather than formatted at runtime.
+fn tile_site(switch: &Lut4Switch, mapped: bool) -> &'static str {
+    // Eight named variants: PAIR x MAPPED x OUT_H32. HAS_OUT_SIGNS is only ever true when OUT_H32 is, and the
+    // kernel reads it as "there is a sign array to apply", so it is folded into the h32 name below.
+    // HAS_OUT_SIGNS is `out_h32.then_some(out_signs.as_ref()).flatten().is_some()`, so a present array is what
+    // the kernel template binds; `Option::is_some` is the same predicate.
+    let signs = switch.out_h32 && switch.out_signs.is_some();
+    match (switch.paired, mapped, switch.out_h32, signs) {
+        (true, true, true, true) => "lut4.tiles.pair.mapped.h32.signed",
+        (true, true, true, false) => "lut4.tiles.pair.mapped.h32",
+        (true, true, false, _) => "lut4.tiles.pair.mapped",
+        (true, false, true, true) => "lut4.tiles.pair.contig.h32.signed",
+        (true, false, true, false) => "lut4.tiles.pair.contig.h32",
+        (true, false, false, _) => "lut4.tiles.pair.contig",
+        (false, true, true, true) => "lut4.tiles.apart.mapped.h32.signed",
+        (false, true, true, false) => "lut4.tiles.apart.mapped.h32",
+        (false, true, false, _) => "lut4.tiles.apart.mapped",
+        (false, false, true, true) => "lut4.tiles.apart.contig.h32.signed",
+        (false, false, true, false) => "lut4.tiles.apart.contig.h32",
+        (false, false, false, _) => "lut4.tiles.apart.contig",
+    }
+}
+
 /// The projection of routed rows by `switch`'s experts on the tile kernel,
 /// as `[rows, 1, out]` in `x`'s dtype: row `i` is expert `indices[i]` times
 /// row `row_map[i]` of `x` (`[n, 1, in]` or `[n, in]`, already rotated), or
@@ -752,6 +784,11 @@ pub(crate) fn tiles(
     };
     let flat = x.reshape(&[-1, k])?;
     let template_args = tile_template_args(x.dtype(), switch, row_map.is_some(), plan);
+    // G4's census names the *specialization*, not just the kernel. One source file compiles to many different
+    // launches depending on these flags, and #60 lost a day to exactly that: `MAPPED` alone moved the same plan
+    // pair from -9.5% to +66.8% at the same row count. A count that cannot tell the two apart is the ambiguity
+    // that produced the wrong conclusion, so it is resolved here at the launch site.
+    crate::launches::note(tile_site(switch, row_map.is_some()));
     let output = MetalKernelOutput {
         shape: vec![rows, out_cols],
         dtype: x.dtype(),
