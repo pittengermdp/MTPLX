@@ -1,0 +1,14 @@
+20:45:42 binary sha 33b8073dfa42fb1a pairs=4 reps=6
+20:45:42 --- pair 1 ---
+{"arm": "p1off", "prompt_ms": [548.8, 549.5, 544.6, 551.0, 550.5, 550.8], "median_ms": 550.0, "spread_ms": 6.3, "wall_median_ms": 607.8, "prompt_tokens": [2422], "text_digests": ["f111ceb757"], "load1_at_start": "3.99", "gpu_at_start": "0"}
+{"arm": "p1armed", "prompt_ms": [608.3, 607.2, 607.2, 606.7, 606.2, 608.3], "median_ms": 607.2, "spread_ms": 2.1, "wall_median_ms": 664.1, "prompt_tokens": [2422], "text_digests": ["f111ceb757"], "load1_at_start": "3.90", "gpu_at_start": "0"}
+20:46:03 --- pair 2 ---
+{"arm": "p2off", "prompt_ms": [548.8, 551.3, 548.9, 545.5, 550.1, 550.3], "median_ms": 549.5, "spread_ms": 5.8, "wall_median_ms": 607.4, "prompt_tokens": [2422], "text_digests": ["f111ceb757"], "load1_at_start": "3.60", "gpu_at_start": "0"}
+{"arm": "p2armed", "prompt_ms": [609.6, 610.5, 608.7, 609.7, 613.6, 619.1], "median_ms": 610.1, "spread_ms": 10.4, "wall_median_ms": 670.7, "prompt_tokens": [2422], "text_digests": ["f111ceb757"], "load1_at_start": "3.67", "gpu_at_start": "0"}
+20:46:24 --- pair 3 ---
+{"arm": "p3off", "prompt_ms": [551.8, 553.9, 560.1, 561.6, 568.3, 573.6], "median_ms": 560.8, "spread_ms": 21.9, "wall_median_ms": 618.3, "prompt_tokens": [2422], "text_digests": ["f111ceb757"], "load1_at_start": "3.72", "gpu_at_start": "0"}
+{"arm": "p3armed", "prompt_ms": [611.3, 615.8, 620.5, 629.0, 638.4, 642.0], "median_ms": 624.7, "spread_ms": 30.6, "wall_median_ms": 684.9, "prompt_tokens": [2422], "text_digests": ["f111ceb757"], "load1_at_start": "3.99", "gpu_at_start": "0"}
+20:46:46 --- pair 4 ---
+{"arm": "p4off", "prompt_ms": [572.8, 585.1, 584.4, 580.5, 585.6, 590.1], "median_ms": 584.7, "spread_ms": 17.3, "wall_median_ms": 650.0, "prompt_tokens": [2422], "text_digests": ["f111ceb757"], "load1_at_start": "3.96", "gpu_at_start": "92"}
+{"arm": "p4armed", "prompt_ms": [615.3, 623.0, 627.7, 634.1, 634.9, 633.3], "median_ms": 630.5, "spread_ms": 19.6, "wall_median_ms": 694.0, "prompt_tokens": [2422], "text_digests": ["f111ceb757"], "load1_at_start": "4.03", "gpu_at_start": "43"}
+20:47:08 === pairs complete ===

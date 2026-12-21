@@ -7889,3 +7889,154 @@ The rule this generalizes: **a guard is only proven by the input that must trip 
 gates and each one passed the thing it existed to refuse; the only reason I found any of them is that I executed
 the shipped line against a hostile input instead of reading it. `guard_audit.sh` is now the standing form of
 that execution — run it after touching any window script.
+
+## The routing-skew hypothesis is wrong (measured 2026-12-20, `rust/tools/parity/skew_plan_ab.sh`)
+
+PR #56 ended with an open question — *why uniform routing inverts the comparison, and that it has to be
+answered before anyone re-defaults this switch*. I tested it, and **routing skew does not invert it.** The
+hypothesis was that the bench spread rows evenly over 256 experts while served routing is skewed, and that
+`tn`/`rg`/`tx` partition skewed work differently. So I added a concentration axis to the bench
+(`MTPLX_LUT4_SKEW`) and re-ran the same two tilings of the same paired launch.
+
+Ten profiles, from perfectly even to 2,283 rows on one expert, three alternating passes each, at the served
+width:
+
+At 19,376 routed rows, 5 alternating passes, 40 rounds (`results/skew-plan-20261220-205412`):
+
+| profile | experts touched | rows min–max | default ms | armed ms | delta | within-pass spread |
+|---|---|---|---|---|---|---|
+| `even` (round-robin) | 256 | 75–76 | 2.381 | 2.169 | −8.9% | 0.126 → **ARMED faster** |
+| `uniform` (i.i.d.) | 256 | 51–101 | 2.460 | 2.229 | −9.4% | 0.742 → inside spread |
+| `zipf0.5` | 256 | 27–564 | 2.632 | 2.365 | −10.1% | 0.531 → inside spread |
+| `zipf1.0` | 256 | 3–1,762 | 2.695 | 2.583 | −4.2% | 0.392 → inside spread |
+| `zipf1.5` | 256 | 4–2,283 | 2.694 | 2.592 | −3.8% | 0.399 → inside spread |
+| `hot8` | 256 | 1–1,998 | 2.735 | 2.606 | −4.7% | 0.336 → inside spread |
+| `hot16` | 256 | 2–1,082 | 2.759 | 2.581 | −6.5% | 0.298 → inside spread |
+| `hot64` | 256 | 3–301 | 2.763 | 2.600 | −5.9% | 0.346 → inside spread |
+| `pinned8` | 8 | 2,422 | 2.061 | 2.019 | −2.0% | 0.341 → inside spread |
+| `pinned16` | 16 | 1,211 | 2.051 | 1.980 | −3.5% | 0.225 → inside spread |
+
+**All ten deltas are negative and one clears its own spread: nothing flips the sign.** Then a second run at the
+*true* served width and its neighbors (`results/skew-plan-20261220-210013`, production evicted) put 19,368 rows
+at −0.4% / −2.8% / −7.2% for `even` / `uniform` / `zipf1.0`, with 19,328 through 19,392 all negative too. The
+row count is the axis that moves the sign — at 64,176 the same tool reports deltas of −0.8% to +8.6% against
+spreads of 1.5–3.5 ms, which is to say **unresolvable, not confirmatory**: today's earlier claim that the two
+plans agree on the sign at 64,176 was read from a single pass and does not survive its own noise floor.
+
+Two measurements came out of building this that matter on their own:
+
+**Every weighted profile still touches all 256 experts.** I had assumed skew would reduce the number of
+experts a layer streams, and that this was the mechanism. It is not reachable: a token must pick `TOP_K`
+*distinct* experts out of 256, so even a profile with 90% of its mass on 8 experts leaves the cold tail
+selected often enough that `unique` stays 256 and weight traffic is flat. Only a `pinned` profile — which no
+weighted draw can produce — gets it down to 8. **The consequence for the grouped-MoE port is direct: nothing
+at this width gets to assume a small active expert set.** My first version of the generator claimed `hot8`
+would "leave most experts untouched" and the self-test caught it failing at 256, which is the only reason I
+noticed.
+
+**Below ~1,024 rows the two plans are identical**, and the tool now says `plans identical: comparison
+vacuous` instead of printing a delta. The switch only exists above that, so the served widths are the only
+place the question lives.
+
+**What is left standing.** The served regression is still real — two independent measurements of it agreed on
+direction (+4.8% in the warm-up-corrected window, +9.3% in the single-binary knob test), and the default
+stays declined. But skew is eliminated as the reconciliation, and the arithmetic now contradicts the
+attribution outright: `timings.prompt_ms` for a served 2,422-token prefill is **602.5 ms**, while 40 layers of
+the gate/up difference is **9.3 ms — 1.5% of the prefill**. A 28–59 ms served move cannot come from this
+launch alone. So one of two things is true and I have not yet separated them: either the plan changes
+something much larger than the isolated gate/up launch, or the served attribution is confounded. `stats_subset`
+was empty in every served cell because the keys I asked for (`prefill_logit_forwards`, `logit_forwards`,
+`draft_n`) do not exist on this server's response — the real field is `timings.prompt_ms` — so no served
+artifact ever recorded the structure it was claiming. That is the instrument being fixed next.
+
+## The served cost is real under an interleaved design, and 6x larger than the kernel can explain (measured 2026-12-20)
+
+`rust/tools/parity/results/served-plan-iab-20261220-204542/`. One binary (sha `33b8073dfa42fb1a`), four
+server restarts per arm in strict O-A-O order, six non-stream requests each, reading `timings.prompt_ms` —
+the field the earlier cells never captured, because they asked `mtplx_stats` for `prefill_logit_forwards`,
+`logit_forwards` and `draft_n`, none of which exist on this server's response. `stats_subset` was `{}` in all
+24 cells: no served artifact had ever recorded the structure being blamed.
+
+| pair | off ms | armed ms | delta | off spread |
+|---|---|---|---|---|
+| 1 | 550.0 | 607.2 | **+57.2 (+10.4%)** | 6.3 |
+| 2 | 549.5 | 610.1 | **+60.6 (+11.0%)** | 5.8 |
+| 3 | 560.8 | 624.7 | **+63.9 (+11.4%)** | 21.9 |
+| 4 | 584.7 | 630.5 | **+45.8 (+7.8%)** | 17.3 |
+
+All four pairs agree in sign and the served text digest is identical across every arm
+(`f111ceb757`), so the switch changes speed and not numbers. **Why interleaving was necessary:** the first
+attempt at this, in O-A-O order without repetition, gave off medians of **611.0 and 559.7 ms** — a 51 ms gap
+*between two runs of the same arm*, which is as large as the effect. Absolute prefill time on this machine
+moves with process and thermal state (pair 4's off arm started at 92% GPU utilization from something else), so
+only same-position pairings are evidence. Reporting a single-process spread of 2.1 ms as the noise floor, as the
+knob test did with n=2, described the request stream and not the machine.
+
+**What is now unresolved, and it is the interesting part.** The served penalty is ~60 ms at 2,422 prompt tokens.
+The tile-plan difference priced at the kernel, at exactly that width and under every routing profile, is
+0.23 ms per layer — **9.5 ms across the 41 MoE layers, about one sixth of what served pays**. The skew test
+above closed the gap between the two *signs* only by refuting the explanation: the kernel says the armed plan
+is faster at 19,376 routes regardless of how the rows are distributed, and served says the switch costs 10%.
+So one of these is still missing:
+
+- the switch changes something beyond the isolated fused gate/up launch (another consumer of `tiling()`, a
+  different chunk width than the 2,422-row single forward I derived from `PrefillWidth::from_vars`, or a
+  downstream effect of the grid shape on the launches that follow it); or
+- the isolated bench does not model the served allocation state, and the 2.1 ms/6.3 ms kernel numbers are from
+  a residency the server never has.
+
+**The instrument that would separate them is the one the grouped-MoE port plan already needs: a Rust-side count
+of Metal launches and their grids for one served forward, under both settings** (gate plan item G4 — there is
+no mlx-rs step counter to read, so it has to be added). It is now doing double duty: it is both the port's
+correctness gate and the only way to see where the 50 ms goes. Building it is the next step, and until it
+exists the honest statement about #56 is: *the default is declined because the served measurement is
+consistent across four independent restart pairs, and the mechanism is not understood.*
+
+## The tile trace: what a served prefill actually asks the kernel for (measured 2026-12-20, `MTPLX_QWEN4_TILE_PLAN_TRACE`)
+
+`rust/tools/parity/results/served-trace-20261220-205926/`. One binary (`b80e2687e32b5bcc`), one
+2,422-token request per arm, the engine's own stderr:
+
+| rows | paired module | off plan | armed plan | launches |
+|---|---|---|---|---|
+| 19,368 | yes (gate+up) | `tm=2 tn=4 rg=4 tx=32` | `tm=2 tn=2 rg=3 tx=0` | 40 |
+| 19,368 | no (down) | `tm=2 tn=2 rg=2 tx=32` | identical | 21 |
+| 40 | yes / no | `tm=2 tn=2 rg=2 tx=32` | identical | 40 / 21 |
+| 8 | yes / no | `tm=2 tn=2 rg=2 tx=32` | identical | 680 / 357 |
+
+Four things this settled:
+
+1. **The served prefill is 19,368 routed rows, not 19,376.** 2,421 tokens get routed, not 2,422. #53 and #56
+   both quoted 19,376, derived from `prompt_tokens` rather than from the engine; the derivation was off by one
+   token and I had used it to argue the bench and the served path were comparing the same width. They nearly
+   were, so the conclusion survives — but the number was mine and it was wrong, and the two widths factor
+   differently (19,368 = 2³·3²·269 against 19,376 = 2⁴·7·173), which is exactly the kind of thing a row-group
+   plan could care about. It does not: at 19,368 the ladder still does not flip (−0.4% `even`, −2.8%
+   `uniform`, −7.2% `zipf1.0`), and neither does any neighbor from 19,328 to 19,392.
+2. **The switch changes exactly the 40 paired launches and nothing else** — every other line in the two arms
+   is byte-identical, including the down projections. That is the served-side confirmation of the unit test's
+   negative control, on the real pack.
+3. **The instrument is not free of cost but is not the cause**: after adding the tally and trace, the served
+   effect reproduced at +64.5 and +50.2 ms with 1.5–2.2 ms spreads (`results/served-plan-iab2-20261220-210146`,
+   binary `b80e2687e32b5bcc`), against +57.2/+60.6/+63.9/+45.8 on the uninstrumented `33b8073dfa42fb1a`.
+4. **Open, and I am not going to explain it away:** only **21** down-projection launches appear at rows=19,368
+   where 40 are expected, and the same 40/21 split shows at rows=40. `switch_glu` (`moe.rs:306-334`) calls
+   `down_proj.forward` once per layer on both branches, so 19 layers' down products are going somewhere this
+   tally does not see — most likely the row-stable lane, which keeps its own counter
+   (`row_stable.rs:29 KERNEL_CALLS`). **Consequence for the port plan: the tile tally alone is not a complete
+   launch count for the MoE block**, so G4 has to read both tallies before it can state "N launches per layer",
+   which was always the point of the exercise.
+
+**And the reason the two instruments disagreed is now mundane: precision, not mechanism.** With production
+evicted the served harness resolves to 0.3% within a process, while the isolated tile loop at the same width
+carries a 0.42–0.60 ms spread on a ~2.5 ms launch — 17–20%. Its earlier "+8.5% for Python's plan" was never
+outside its own run-to-run variation; re-running the same configuration an hour later gave −0.4% for the same
+width. The served number is the one that reproduces. **The microbench is a plan-shape probe, not a timing
+authority** — which is worth writing down because I built a whole hypothesis on top of the weaker instrument.
+
+What remains genuinely unexplained is the magnitude: 57 ms across 40 launches is ~1.4 ms per launch, and
+nothing measured in isolation has reproduced a difference that large in either direction. The live candidate
+is allocation rather than arithmetic — a 25-round loop reuses one warm output buffer while 40 distinct layers
+each allocate their own, and the two plans differ in `tx` (32 against 0), which is a grid/split dimension. That
+is testable: allocate the fused output fresh per round in the bench, or read `TileCalls` against MLX peak
+memory per layer. Not done yet.
