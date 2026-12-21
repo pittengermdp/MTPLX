@@ -145,11 +145,17 @@ fn token_experts(profile: &str, state: &mut u64, picked: &mut Vec<u32>) {
         }
         let mut draw = mix(state) % total;
         let mut at = 0usize;
+        // A weighted scan subtracts only after it has established the draw did not land in the current
+        // weight. The first version subtracted first and compared afterwards, which underflows whenever the
+        // draw falls inside the *first* expert's share: in a debug build that panics, and in the release
+        // build every timing gate ran in it wraps to a huge value, fails the following comparison, and walks
+        // past the hottest experts entirely. Both are wrong, but the release behaviour is the dangerous one,
+        // because it kept producing rows and profiles that were far less concentrated than their names said.
         while at + 1 < alive.len() {
-            draw -= weights[at];
-            if draw < weights[at + 1] {
+            if draw < weights[at] {
                 break;
             }
+            draw -= weights[at];
             at += 1;
         }
         picked.push(alive[at]);
@@ -674,6 +680,38 @@ fn pairing_prices_the_fused_launch() {
     );
 }
 
+/// Print the realised census of every profile at the served token count.
+///
+/// The self-test asserts inequalities between profiles, but an assertion that passes says nothing about
+/// magnitude, and this file's own history is the reason to print it anyway: the weighted sampler had a
+/// subtract-with-underflow that made the hot experts *less* likely than their names claimed, every ordering
+/// assertion still held, and a falsification was read off the labels. With `--nocapture` this shows the
+/// concentration each profile actually delivered, including the compression a without-replacement top-k
+/// imposes — `hot8` carries 90% of its weight on 8 experts, but a token must draw 8 distinct ones, so it
+/// cannot realise that share and the printed `top16%` is the honest number.
+fn print_profile_census() {
+    let tokens = 2_422;
+    println!("profile      touched  rows min-max  max%  top16%");
+    for name in [
+        "even",
+        "uniform",
+        "zipf0.5",
+        "zipf1.0",
+        "zipf1.5",
+        "hot8",
+        "hot16",
+        "hot64",
+        "pinned8",
+        "pinned16",
+    ] {
+        let s = route_ids(name, tokens).1;
+        println!(
+            "{name:11} {:6} {:5}-{:<8} {:4} {:6}",
+            s.unique, s.min_rows, s.max_rows, s.max_share_pct, s.top16_share_pct
+        );
+    }
+}
+
 /// The generators must deliver the distributions their names claim, and must be distinguishable from
 /// each other: a `zipf1.0` arm that drew like `uniform` would invert this whole measurement while every
 /// line still printed its own label. Runs without a GPU so it is part of the ordinary suite.
@@ -718,6 +756,7 @@ fn the_routing_profiles_describe_themselves() {
     // prices load imbalance, not weight traffic, and the test says exactly that rather than the claim
     // it shipped with ("hot8 must leave most experts untouched"), which the generator cannot satisfy.
     assert_eq!(even.unique, EXPERTS as u32);
+    print_profile_census();
     for name in [
         "uniform", "zipf0.5", "zipf1.0", "zipf1.5", "hot8", "hot16", "hot64",
     ] {
