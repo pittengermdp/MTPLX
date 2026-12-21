@@ -8043,7 +8043,7 @@ What remains genuinely unexplained is the magnitude: 57 ms across 40 launches is
 nothing measured in isolation has reproduced a difference that large in either direction. The live candidate
 is allocation rather than arithmetic — a 25-round loop reuses one warm output buffer while 40 distinct layers
 each allocate their own, and the two plans differ in `tx` (32 against 0), which is a grid/split dimension. That
-is testable, and it was tested within the hour and **came back negative**: `MTPLX_LUT4_HOLD_OUTPUTS=1` keeps
+is testable, and it was tested and **came back negative**: `MTPLX_LUT4_HOLD_OUTPUTS=1` keeps
 every round's output array alive so MLX cannot reuse one buffer, and instead of making the paired plan slower
 it made it look *better* — at rows=19,368, `even` went from −4.5% to −10.8% and `zipf1.0` from −7.6% to −13.3%,
 with spreads tightening to 0.057–0.063 ms. **Allocation reuse is not the mechanism.**
@@ -8056,3 +8056,56 @@ draws random nibbles with no biases, while the pack's `switch_mlp` carries `gu_b
 may not be the same kernel invocation the bench times. That is the next thing to check, and if it is not that
 either, then the microbench is measuring a launch the engine does not run, and the served number is the only
 one that means anything.
+
+## The mechanism: the microbench was timing a different kernel specialization than the engine runs (found 2026-12-20, `MTPLX_LUT4_SERVED_SHAPE`)
+
+This closes the gap the last three sections kept calling unexplained, and it means I was wrong a third time
+today — in the useful direction.
+
+**The bias candidate died on inspection.** `Lut4Switch` has no `biases` field at all, because
+`Lut4SwitchLinear` rejects biases for `lut4_lm` (`qwen4_exp.py:3291-3297`: *"NO `biases` (`biases = None`)"*),
+and `prefill_moe_tiles.py:1402,1409,1802,1809` bind `b_buf = _no_bias(x.dtype) if lut4 else biases` — Python
+itself passes a placeholder that the shader never reads, which `kernels.rs:746-750` mirrors. The pack confirms
+it from the manifest: across all 40 layers `switch_mlp` has **no `gate_proj.biases` and no `up_proj.biases`**;
+the only 19 bias tensors are `down_proj.biases`, and the census is exactly `gate_proj.lut4_weight` 40,
+`up_proj.lut4_weight` 40, `down_proj.lut4_weight` **21**, `down_proj.weight` (affine) **19** — which is also the
+independent confirmation of the 21-vs-40 down-launch question from the pack rather than from my crate comment.
+
+**What actually differed was the call.** `tile_template_args` binds `flag("MAPPED", row_map.is_some())`:
+
+- The bench called `forward(&x, &indices, false)` over `tokens` rows, so `lut4.rs:545-566` builds a row map and
+  the launch compiles **`MAPPED=true`**, reading 2,421 activation rows (10 MB) through an index.
+- A served prefill gathers first — `moe.rs:326-329`: `sorted_x = take_axis(rows, order/per_row, 0)`, then
+  `forward(&sorted_x, &sorted_idx, true)` — so `rows == pairs`, `lut4.rs:523-535` passes `row_map = None`, and
+  the launch compiles **`MAPPED=false`** over 19,368 contiguous per-route rows (79 MB).
+
+Same source file (test `the_metal_text_is_pythons`), same plan, same row count, same weights, same bias
+placeholder — **different compiled specialization.** Matched pair, one binary, one quiet session, 5 alternating
+passes, 40 rounds, `rows=19,368`:
+
+| call shape | `even` | `uniform` | `zipf1.0` | spread | control |
+|---|---|---|---|---|---|
+| `MAPPED=true` — what the bench had been timing | −9.5% | −9.9% | −10.1% | 0.061–0.215 ms | ±0.5% |
+| `MAPPED=false` — **the served call** | **+66.8%** | +64.7% | +61.8% | 0.069–0.129 ms | ±0.6% |
+
+All six rows clear their own spread. Negative means Python's paired plan is faster.
+
+**And the arithmetic now closes.** At the served shape the paired launch costs 4.006 ms against 2.402 ms, so
+**+1.604 ms per layer × 40 layers = +64.2 ms** — against the served measurements of +64.5, +50.2, +57.2, +60.6,
++63.9 and +45.8 ms. The prediction lands inside the observed range and matches one pair exactly. The
+`#56`/`#59` statement that *"nothing measured in isolation reproduces the served penalty"* was false: isolation
+reproduces it with room to spare once it asks the kernel the question the engine asks.
+
+**What this changes for the switch.** The default stays declined, now on an explained mechanism rather than a
+correlation. The suspect dimension is visible in the recorded plans — Python's paired plan at this width is
+`tm=2 tn=2 rg=3 tx=0` against the shipped `tm=2 tn=4 rg=4 tx=32`, and `tx=0` on a contiguous per-route layout
+is the kind of choice that under-splits the grid when there is no row map distributing experts. Note also that
+this cannot be turned into a width-conditional adoption of Python's plan: below ~1,024 routes the two plans are
+identical, so the only widths where the choice exists are exactly the ones where the down-style plan wins.
+
+**The general lesson, which is the one to carry into the grouped-MoE port:** *a microbench has to call the
+projection the way the engine does, not merely with the same shapes.* Same plan, same rows and same tensors is
+not the same launch if a template flag differs. Any future "the harness says X and the server says Y" is a call
+shape to check before it is a mechanism to explain — and `MAPPED` is not the only such flag in
+`tile_template_args` (`PAIR`, `LUT4`, `OUT_H32`, `HAS_OUT_SIGNS`, `DB`), so the port's launch-count gate should
+record the full argument list alongside the count.
