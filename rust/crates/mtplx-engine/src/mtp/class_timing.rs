@@ -138,11 +138,17 @@ fn readme_ids(engine: &Engine) -> Result<Vec<i64>> {
     Ok(ids)
 }
 
-/// One item's times over the recorded rounds, in milliseconds.
+/// One item's times over the recorded rounds, in milliseconds, plus its launch
+/// census.
 #[derive(Default)]
 struct Accumulator {
     totals: Vec<f64>,
     builds: Vec<f64>,
+    /// Steps per site, summed over the recorded rounds.
+    sites: BTreeMap<&'static str, u64>,
+    /// Total steps for each individual round, kept separate so a round that
+    /// took a different path is visible rather than averaged away.
+    rounds: Vec<u64>,
 }
 
 /// One timed item's report entry, in milliseconds; the JSON keeps the `_ms`
@@ -157,6 +163,26 @@ struct ItemTiming {
     build_median: f64,
     #[serde(rename = "total_ms")]
     total: Vec<f64>,
+    /// Graph steps this item enqueued in one round, from G4's census. `Class::Moe`'s value divided by the
+    /// pack's layer count is the port's per-layer `MoE` launch count — the number the grouped lane's
+    /// "3 launches per layer" claim has to be measured against.
+    #[serde(rename = "steps_per_round")]
+    steps: u64,
+    /// `steps` divided by `num_hidden_layers`, so the figure is per layer and not per forward.
+    steps_per_layer: Option<f64>,
+    /// Every round's `steps`. These must be identical: the census counts call sites, not elapsed time, so a
+    /// round that enqueued a different number of steps took a different code path, and a mean over mixed
+    /// paths would describe two different things at once.
+    steps_samples: Vec<u64>,
+    /// The contributing sites, largest first, so a future reduction can be attributed to a lane instead of
+    /// only to a total.
+    sites: Vec<(String, u64)>,
+    /// Whether this class's steps are a measurement or an absence. A class can report zero because its path
+    /// enqueues nothing and because no counter sits on it, and those print identically; only the second is
+    /// common here (`ple_hyper` runs its PLE and hyper-connection kernels, which reach Metal through
+    /// `hc_q8`'s own dispatch rather than any counted site). Without this flag a reader would take the sum
+    /// over classes as the port's whole-forward launch count, and it is a lower bound.
+    counted: bool,
 }
 
 /// The row-stable dispatch counters around the timed rounds.
@@ -390,9 +416,18 @@ fn time_rounds(ctx: &Round<'_>, rounds: usize, cache: &mut Cache) -> Result<Time
     }
     let stats_after = mtplx_mlx::row_stable_stats();
     ctx.model.restore(cache, ctx.snap)?;
+    let layers = ctx.model.config().text.num_hidden_layers;
     let mut entries = BTreeMap::new();
     for (position, item) in ctx.items.iter().enumerate() {
         let accumulated = &accumulators[position];
+        let rounds = u64::try_from(accumulated.rounds.len().max(1)).unwrap_or(1);
+        let steps = accumulated.sites.values().sum::<u64>() / rounds;
+        let mut sites: Vec<(String, u64)> = accumulated
+            .sites
+            .iter()
+            .map(|(site, total)| ((*site).to_owned(), total / rounds))
+            .collect();
+        sites.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
         entries.insert(
             item.name().to_owned(),
             ItemTiming {
@@ -400,8 +435,46 @@ fn time_rounds(ctx: &Round<'_>, rounds: usize, cache: &mut Cache) -> Result<Time
                 median: median(&accumulated.totals),
                 build_median: median(&accumulated.builds),
                 total: accumulated.totals.clone(),
+                steps,
+                steps_per_layer: (layers > 0).then(|| {
+                    f64::from(u32::try_from(steps).unwrap_or(u32::MAX))
+                        / f64::from(u32::try_from(layers).unwrap_or(1))
+                }),
+                steps_samples: accumulated.rounds.clone(),
+                sites,
+                counted: !accumulated.sites.is_empty(),
             },
         );
+    }
+    // The census must be able to fail, in the two ways that would make a published baseline worthless.
+    //
+    // A zero for `moe` means the counters are not reached at all -- an instrument that reports nothing looks
+    // identical to a block that launches nothing, and only one of those is a measurement. This mirrors the
+    // existing rule above that errors when the row-stable kernels did not run.
+    if entries
+        .get("moe")
+        .is_some_and(|moe| moe.steps == 0 || moe.sites.is_empty())
+    {
+        return Err(Error::Request(
+            "the launch census recorded no steps for the moe class: the counters are not reached on this \
+             path, so no per-layer baseline can come out of it"
+                .into(),
+        ));
+    }
+    // A count that varies across rounds means the rounds took different code paths (a RowStable proof
+    // falling back, a route count crossing a plan boundary), and a mean over different work is not a baseline.
+    for (name, item) in &entries {
+        let stable = item
+            .steps_samples
+            .first()
+            .is_some_and(|first| item.steps_samples.iter().all(|sample| sample == first));
+        if !stable {
+            return Err(Error::Request(format!(
+                "{name}: graph steps vary across rounds ({:?}); the per-round count is not stable, so it \
+                 cannot be published as one number",
+                item.steps_samples
+            )));
+        }
     }
     Ok(Timed {
         entries,
@@ -425,6 +498,11 @@ fn run_round(
         let slot = (round + position) % ctx.items.len();
         let item = ctx.items[slot];
         ctx.model.restore(cache, ctx.snap)?;
+        // Drain *after* the restore. `restore` rolls caches back with its own graph steps (KV trim, the
+        // QSA indexer offset), and those belong to no item — counting them would attach the reset's work to
+        // whichever class happens to run first. The census is a thread-local tally, so this also keeps the
+        // untimed warm-up rounds from leaking into the first recorded one.
+        let _ = mtplx_mlx::launches::take();
         let t0 = Instant::now();
         let (outputs, wrote) = match item {
             Item::Whole => {
@@ -442,9 +520,14 @@ fn run_round(
         let built_ms = t0.elapsed().as_secs_f64() * 1e3;
         eval(outputs.iter().chain(&wrote))?;
         let total_ms = t0.elapsed().as_secs_f64() * 1e3;
+        let census = mtplx_mlx::launches::take();
         if record {
             recorded[slot].totals.push(total_ms);
             recorded[slot].builds.push(built_ms);
+            recorded[slot].rounds.push(u64::from(census.total()));
+            for (site, count) in census.rows() {
+                *recorded[slot].sites.entry(site).or_insert(0) += u64::from(count);
+            }
         }
     }
     Ok(())
@@ -550,6 +633,42 @@ fn print_history(timing: &HistoryTiming) {
             .proofs_failed
             .saturating_sub(timing.row_stable_before.proofs_failed)
     );
+    // G4's per-layer launch baseline. Printed per class because the whole point of the census is to say
+    // where the port's dispatch count goes, and a single total for the forward cannot show that the MoE
+    // block is the bulk of it.
+    println!("  graph steps per round (G4 census):");
+    for name in [
+        "moe",
+        "moe_routed",
+        "gdn",
+        "attention",
+        "ple_hyper",
+        "head",
+        "whole",
+    ] {
+        let Some(item) = timing.items.get(name) else {
+            continue;
+        };
+        if !item.counted {
+            // Say what the zero is. Printing "0 steps" for a class that runs kernels through an uncounted path
+            // invites the reader to conclude that class dispatches nothing, and to sum the classes into a
+            // whole-forward count that is really a lower bound.
+            println!("    {name:<12} no counters on this path: unmeasured, NOT zero");
+            continue;
+        }
+        println!(
+            "    {:<12} {:>6} steps/round   per layer {:>7.2}   {} sites",
+            name,
+            item.steps,
+            item.steps_per_layer.unwrap_or(0.0),
+            item.sites.len()
+        );
+        if name == "moe" {
+            for (site, count) in item.sites.iter().take(14) {
+                println!("      {count:>6}  {site}");
+            }
+        }
+    }
 }
 
 /// The instrument's run: one report block per `(history, rows)`, then the JSON

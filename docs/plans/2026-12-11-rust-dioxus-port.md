@@ -8270,3 +8270,93 @@ configuration names and `kl_bisect` aggregates cases away, so both sets were emp
 trivially true. Fixed to read per-case `output_ids` from the traces, and to refuse classification below two
 observed cases. The "(0 probe(s))" in its own output is what made it visible. Same for `restore()`, which slept
 5 s and then warned that production had not come back when it was merely still loading the pack.
+
+
+## The per-layer launch baseline: 39.9 counted steps a layer against Python's 3 (measured 2026-12-21, `results/class-timing-20261221-084227`)
+
+G4's census exists to produce this number, so it is now measured on a full pack rather than read from code. The
+section above this one estimated *"on the order of 15-17 device ops per projection, so ~55-75 per MoE layer"*,
+and was explicit that *"that count is read from code, not counted on the GPU. It is not the number to quote as
+the prize — the +5.5 ms A/B is."* Both halves of that caution turned out to matter.
+
+**`Class::Moe` = 1595 graph steps per round over 40 layers = 39.88 per layer.** Python's `moe_grouped_verify`
+collapses the same block to **3** at M≤3, **4** at M=4..10, **5** at M=11..16
+(`tests/test_moe_grouped_verify.py:1000`, asserted on `len(tr.exported()["steps"])`).
+
+| verify rows | port per layer | Python per layer | ratio |
+|---|---|---|---|
+| 2 | **39.88** | 3 | 13.3× |
+| 4 | **39.88** | 4 | 10.0× |
+| 8 | **39.88** | 4 | 10.0× |
+| 16 | **39.88** | 5 | 8.0× |
+
+Identical in **all eight blocks** (rows 2/4/8/16 × histories 128/2048) and across all 25 rounds of each — the
+run errors if a class's per-round count varies, so the stability is asserted, not eyeballed.
+
+### My first reading of this number was wrong by half, and the direction was the dangerous one
+
+The initial run reported **18.53 per layer**, and I nearly shipped it. It was an undercount: the census counted
+the tile *launch* but not `kernels::schedule()` (a `scatter_add`, two `cumsum`s, two `concatenate`s and the
+zeros around them — **610 steps, 15.25 per layer**) nor the arrays bound to template flags the kernel never
+reads (**244 more, 6.10 per layer**). Both run once per projection, 61 times per round.
+
+That is the undercount direction, which is the one that matters: a baseline too small makes the grouped lane's
+future reduction look larger than it is. The census's own coverage test caught it — I strengthened it to assert
+`lut4.schedule >= 10` per tile launch precisely so this cannot regress silently, and the same test is what
+forced the site renaming (`lut4.bind.*` separate from `lut4.tiles.*`) after adding the new sites broke the
+cross-check against `take_tile_calls()`. An instrument that only ever agreed with itself would have passed both
+times.
+
+### Where the 39.88 actually goes
+
+| family | per layer | what it is |
+|---|---|---|
+| `lut4.schedule.*` | **15.25** | row/tile index built from scratch per projection — pure dispatch, no kernel |
+| `stock.*` (9 kinds) | **10.00** | router softmax, argpartition, renorm, `expand_dims`, `squeeze`, `swiglu`, `multiply`×2, `add`, `sigmoid`, `sum` |
+| `lut4.bind.*` | **6.10** | 4.58 zeros binding flags the kernel never reads (`_no_bias`, `_no_map`, `_no_signs`) + 1.53 reshape **views** |
+| `row_stable.kernel` | **5.00** | the five quantized projections: router, shared gate/up, shared down, shared-expert gate |
+| `lut4.fwht32` | **1.53** | rotation kernel: 40 gate/up + 21 down |
+| `lut4.tiles.*` | **1.53** | the actual tile launches: 40 paired gate+up, 21 unpaired down |
+| `affine.gather_qmm` | **0.48** | the 19 affine down projections |
+
+**Only 3.05 of the 39.88 are tile and rotation kernel launches.** The remaining 36.8 are index construction,
+placeholder arrays and elementwise glue. Subtract the 1.53 that are views rather than dispatches and the honest
+"steps that reach Metal" figure is ~38.3. This is the quantitative form of the plan's mechanism claim: Python's
+lane wins not by having a faster kernel but by not building any of that per projection.
+
+The 23 sites sum to exactly 1595, and the five disjoint classes sum to exactly `whole` (1686), so the census is
+internally closed. **`moe` is 94.6% of the port's counted verify forward.**
+
+### What this does and does not settle
+
+- **The prize stands, and is larger in dispatch terms than the plan's estimate implied** — but the plan was
+  right that the dispatch count is not the value. The value figure remains the **+5.09/+5.52/+5.54 ms a token**
+  A/B; 39.88 vs 3 explains *why* a win exists, per that section's own warning.
+- **The count is row-invariant, and that is a finding.** 1595 at 2 rows and at 16 rows means the marginal drafted
+  row costs **no additional dispatches** — its 1.4-2.8 ms is the same steps doing more work, not more steps.
+  The invariance is *not* the plan ladder being flat: `RowStable::active()` forces the unsorted path at every
+  width here, so `argsort`/`take_axis` never enter. The served prefill remains width-dependent (#58/#60).
+- **The 21 lut4 / 19 affine down split now has a machine count**, matching the manifest and `moe.rs` reading from
+  #59 — 21 `tiles.apart.mapped` + 19 `gather_qmm` = 40.
+- **The verify path launches `MAPPED=true` tiles** where #60 established the served prefill gate/up is
+  `MAPPED=false`. Same kernel source, different specialization per path — which is why the site names encode it.
+- `moe_routed` alone is 1075 (26.9/layer), so the shared expert + router + combine is 520 of the 1595 (33%). The
+  grouped lane must fold all of it to reach 3.
+
+### Two limits on the figure, stated rather than buried
+
+1. **Unit.** This counts **graph nodes created at counted call sites**, not verified Metal kernels. Nodes that are
+   views (`reshape`) are named separately so they can be excluded; conversely MLX may fuse or batch some
+   dispatches, so the count is a step count in the same sense as Python's `exported()["steps"]`, not a queue
+   depth. A strict apples-to-apples ratio against Python would also count Python's *stock* block under the same
+   definition — not yet done; 39.88 vs 3 is port-steps vs Python-fused-launches.
+2. **Coverage.** `ple_hyper` reports **no counters on this path — unmeasured, not zero**: its PLE and
+   hyper-connection work reaches Metal through `hc_q8` dispatch, which is not wired. `gdn`, `attention` and
+   `head` show one site each (their linear/row-stable lane). So 1686 is a lower bound for the whole forward,
+   while 1595 for `Class::Moe` is complete for the block — every site inside `SparseMoe::forward_observed`,
+   `Lut4Switch` and `kernels::tiles` is counted.
+
+**Timings from this run are void.** Load reached 35-40 from an unrelated `ln2_logger perf --events 10000000`
+process at 53-69% CPU; the ms columns in the artifact must not be quoted. Step counts are deterministic code
+paths and are unaffected. The authoritative timing figures remain the 2026-12-19 class-timing run and last
+night's sweep.

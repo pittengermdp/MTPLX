@@ -611,6 +611,25 @@ fn the_real_kernel_lanes_reach_the_census() {
         "the fwht32 rotation lane is invisible to the census: {:?}",
         census.rows()
     );
+    // The schedule builder, counted because it is ~10 nodes per tile launch and it was missing at first: the
+    // census reported a MoE block of 18.5 steps a layer while that block also builds a row/tile schedule for
+    // every projection. That is the undercount direction -- the one that makes a future reduction look larger
+    // than it is -- so it is pinned here instead of left for someone to notice from a small baseline.
+    assert!(
+        census.matching("lut4.schedule") >= 10,
+        "the schedule builder is missing from the census ({}): {:?}",
+        census.matching("lut4.schedule"),
+        census.rows()
+    );
+    // A tile *launch* count must not absorb the bind nodes made at the same call site. This is the regression
+    // test for that collision: adding the placeholders under `lut4.tiles` broke the cross-check below, which
+    // is how the ambiguity surfaced at all.
+    assert_eq!(
+        census.matching("lut4.bind"),
+        4,
+        "the three placeholder zeros and the input reshape should be counted, under lut4.bind: {:?}",
+        census.rows()
+    );
     // The two instruments, from two different call sites, must agree on the number of tile launches.
     assert_eq!(
         census.matching("lut4.tiles"),
