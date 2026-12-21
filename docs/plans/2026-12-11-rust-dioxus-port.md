@@ -8109,3 +8109,110 @@ not the same launch if a template flag differs. Any future "the harness says X a
 shape to check before it is a mechanism to explain — and `MAPPED` is not the only such flag in
 `tile_template_args` (`PAIR`, `LUT4`, `OUT_H32`, `HAS_OUT_SIGNS`, `DB`), so the port's launch-count gate should
 record the full argument list alongside the count.
+
+## Grouped-MoE Stage 0: G1 and G4 are built, and both are proved able to fail (done 2026-12-20, PR #62)
+
+The section above named Stage 0 as *"no kernels: settle the reference arm, and build G1 + G4."* G1 and G4 are
+done. No grouped-lane kernel code was written, and none is claimed. The reference arm is measured in a separate
+window (`ref_arm_window.sh`, recorded below this section when it lands).
+
+### G1 — the tables are byte contracts, and the port matches them
+
+`rust/tools/parity/moe_table_ref.py` dumps `mgv.silu_table` / `mgv.gate_table` **from the module itself** — not a
+reimplementation, because matching a local rewrite would certify nothing about the code production runs.
+`crates/mtplx-mlx/src/moe_tables.rs` builds the same tables through the port's shapeless-compiled spellings and
+`tests/moe_tables.rs` compares **all 65,536 entries** of each. All three match byte for byte.
+
+Three facts came out of building the dump. None were assumed, and the first two change what the gate has to
+record:
+
+1. **The table is per-backend.** The identical expression on CPU differs from Metal on **1,215 of 65,536**
+   patterns, starting at `0x0002`. Metal is the contract — it is the only device the lane runs on — but a dump
+   taken off-backend would otherwise look like a perfectly valid reference. So the file records the CPU digest
+   too, and the first test asserts the recorded table is *not* the CPU one. The mistake becomes self-announcing
+   instead of a silent wrong reference.
+2. **`silu` compiled and eager are the same table** (0 differing patterns), which is *why* Python's
+   `_tables_for_context` can take the compiled table regardless of context. The branch that follows the call
+   context is unreachable here. That is a fact about this MLX build, not a general property, so it is recorded
+   per-dump rather than hardcoded.
+3. **The two gate spellings are different tables.** `mx.sigmoid(x) * 1` and `mx.sigmoid(x)` differ at pattern
+   `0xc0db` (-6.84375): fused `0x3a8c`, plain `0x3a8b`. **It is not a tie.** The exact sigmoid is
+   `0.00106496267` against a midpoint of `0.00106430054`, so round-to-nearest gives `0x3a8c` and the plain arm
+   is a ulp low. Multiplying by exactly `1.0` is not a no-op through MLX's compiled path. The port reproduces
+   both arms, and `the_two_gate_spellings_stay_distinct` fails if anyone collapses them into one table — the
+   natural cleanup, since they differ on one pattern in 65,536.
+
+G1's controls: flipping **one bit in one of 65,536 entries** must change the digest *and* make the bucket locator
+name the right bucket — and the locator must say `none` for the clean table. It did not. The first version
+compared a full 64-char digest against the dump's 16-char truncation, so **every** bucket "mismatched" and it
+blamed bucket 0 whatever was actually wrong. Only the two-sided control caught it. Corrupting the recorded
+reference reddens 3 of 6 tests; the fixture is restored byte-identical. A missing reference is a panic, not a
+skip, and a test that re-ran the dump and overwrote the tracked file was removed during development — a unit
+test must not mutate the repo.
+
+### G4 — the launch census, and the answer to the plan's technical unknown
+
+The unknown resolved as written: nothing in the stack can count launches. `mlx-rs` has no step counter, and
+`mlx-c`'s entire Metal surface is `is_available`, the metallib path and GPU capture — capture writes a
+`.gputrace` bundle, not a number. Python has the real thing (`Trace.exported()["steps"]`, which is what
+`tests/test_moe_grouped_verify.py:1000` asserts with), so the port would have been landing its dispatch-count
+claim against an instrument that exists only on the side being replaced.
+
+`crates/mtplx-mlx/src/launches.rs` is the port's own. MLX is lazy — one graph node per op call, one kernel per
+node at eval — so counting steps at the call site measures the same quantity Python's counter does. It does not
+count Metal encoders or command buffers, which MLX batches. Saying which of the two you are counting is the
+difference between a launch claim and a queue claim.
+
+Wired at every dispatch site in the block: tile kernel, FWHT32, `gather_qmm`, `quantized_matmul`, dense
+`matmul`, row-stable, and the stock elementwise/reduction ops in `SparseMoe::forward_observed` and `switch_glu`.
+**The stock ops are the load-bearing part.** A census of custom kernels alone would report a dozen steps where
+the block runs several times that, understating the baseline and inflating any future reduction — the one error
+a launch counter must not make, because it fails in the direction that flatters the project.
+
+Per #60, the tile site encodes the compiled specialization (`PAIR × MAPPED × OUT_H32 × HAS_OUT_SIGNS`, twelve
+named variants) instead of counting "a tile launch".
+
+Coverage is proved, not asserted. Injection tests show the census is *sensitive*, but injection cannot show that
+production reaches `note` — a lane wired to a counter no dispatch site calls injects perfectly and reports zero
+for real work. So `the_real_kernel_lanes_reach_the_census` runs a real fused projection and additionally
+**cross-checks against `take_tile_calls()`**, #59's tally incremented at a different site. Two counters from two
+places agreeing is stronger evidence than either alone, and if they ever disagree one is lying.
+
+Evidence that the instrumentation changed no arithmetic: `cargo test -p mtplx-qwen4` → **185 passed, 0 failed**.
+The existing MoE and parity tests are the oracle for that claim, not my say-so.
+
+### The bug Stage 0's own gate found in #58
+
+`token_experts` subtracted a weight *before* testing whether the draw had fallen inside it. When the draw lands
+in the first expert's share — which is exactly what a concentrated profile does often — it underflows:
+
+- **debug** (overflow checks on): panics. `cargo test -p mtplx-mlx --test lut4_pairing` has been **red on trunk
+  since #58 landed**, because every gate this session ran used `--release`.
+- **release**: wraps to ~2⁶⁴, fails the next comparison, walks straight past the hottest experts. The profiles
+  drew *less* concentrated than their labels claimed, while the ordering assertions still passed — ordering is
+  insensitive to magnitude.
+
+Proven load-bearing by re-installing the old scan with overflow checks off (#58's exact conditions): the printed
+census reproduces #58's recorded table **exactly** — `zipf1.0` 3–1,762, `zipf1.5` 4–2,283, `hot8` 1–1,998,
+`hot16` 2–1,082, `hot64` 3–301. Fixed: 6–1,897, 5–2,401, 6–2,025, 2–1,104, 3–309.
+
+**What this does not undo.** #58's claim was that no profile flips the *sign*; the corrected distributions are
+the same order of magnitude, `even`/`uniform`/`pinned` never touched that code path, and #60 identified the
+actual mechanism (`MAPPED`), which a sampling bias cannot have caused. So the falsification stands. What it does
+mean is that #58's table was generated by profiles whose labels overstated themselves — which is why the census
+is now **printed** under `--nocapture` rather than being implicit in the names, and why the ladder assertion was
+never sufficient on its own.
+
+### Two process lessons, both from code written the same day
+
+`ref_arm_window.sh` failed `bash -n` and looked correct while its quiet gate was **completely inert**: BSD awk
+has no "read the program from stdin" mode, so a heredoc-fed gate prints "no program given" and evaluates
+nothing. Separately, its swap ceiling (8 GiB absolute) was invented; this machine sits at **7.43 GiB used, flat
+across four samples** with production's model resident, so the gate would have starved forever on ordinary
+drift while claiming to guard against storms. Both fixed — program passed as an argument, and the gate moved to
+swap *movement* (>0.5 GiB growth between two samples), which is what actually invalidates a window.
+
+`GUARD_SELFTEST=1` now executes the shipped file's own `room()` and `swap_used_gib` against the live machine and
+six forced-hostile inputs. It exists because the earlier verification of that gate extracted the awk text and
+ran it separately — which tested my extraction, not the script. A guard tested only against an idle machine has
+never been tested.
