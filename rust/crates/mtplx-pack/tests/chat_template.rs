@@ -23,7 +23,10 @@ fn load(name: &str) -> Value {
 /// template's own `is undefined` branches run.
 fn context(case: &Value) -> Map<String, Value> {
     let mut ctx = Map::new();
-    ctx.insert("messages".to_owned(), case.get("messages").cloned().unwrap_or(Value::Null));
+    ctx.insert(
+        "messages".to_owned(),
+        case.get("messages").cloned().unwrap_or(Value::Null),
+    );
     if let Some(tools) = case.get("tools") {
         ctx.insert("tools".to_owned(), tools.clone());
     }
@@ -68,8 +71,11 @@ fn shipped_template_matches_python_bytes() {
                 if want_text == got_text {
                     text_ok += 1;
                 } else {
-                    problems.push(format!("{name}: bytes differ\n  want {:?}\n  got  {:?}",
-                        head(want_text), head(&got_text)));
+                    problems.push(format!(
+                        "{name}: bytes differ\n  want {:?}\n  got  {:?}",
+                        head(want_text),
+                        head(&got_text)
+                    ));
                 }
             }
             (Some(want_text), Err(e)) => problems.push(format!(
@@ -111,9 +117,15 @@ fn a_template_that_cannot_be_matched_is_refused() {
         ("tojson args", "{{ tools | tojson(indent=2) }}"),
     ] {
         let result = ChatTemplate::from_source(source.to_owned());
-        assert!(result.is_err(), "{label}: expected a refusal, got a compilable template");
+        assert!(
+            result.is_err(),
+            "{label}: expected a refusal, got a compilable template"
+        );
         let message = result.err().map(|e| e.to_string()).unwrap_or_default();
-        assert!(message.contains("chat template"), "{label}: odd error: {message}");
+        assert!(
+            message.contains("chat template"),
+            "{label}: odd error: {message}"
+        );
     }
 }
 
@@ -123,7 +135,10 @@ fn a_missing_pack_template_selects_nothing() {
     // root file `_state_has_own_jinja_chat_template` looks for.
     let empty = Path::new(FIXTURES).join("no-such-pack-dir");
     let found = ChatTemplate::for_pack(&empty).expect("no io error for an absent file");
-    assert!(found.is_none(), "an absent pack template must not select the jinja path");
+    assert!(
+        found.is_none(),
+        "an absent pack template must not select the jinja path"
+    );
 }
 
 #[test]
@@ -133,7 +148,10 @@ fn a_pack_root_template_is_found() {
     let file = dir.join("chat_template.jinja");
     std::fs::write(&file, "{{ messages }}").expect("write");
     let found = ChatTemplate::for_pack(&dir).expect("read");
-    assert!(found.is_some(), "a root chat_template.jinja must select the jinja path");
+    assert!(
+        found.is_some(),
+        "a root chat_template.jinja must select the jinja path"
+    );
     let rendered = found
         .expect("template")
         .render(&Map::from_iter([("messages".to_owned(), json!("m"))]))

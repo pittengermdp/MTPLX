@@ -165,7 +165,10 @@ fn markers_come_from_the_pack_and_are_not_assumed() {
         "messages",
         json!([{"role": "user", "content": format!("a {delimited} b")}]),
     )]);
-    assert!(guard.ensure_absent(&ctx2).is_err(), "delimited marker missed");
+    assert!(
+        guard.ensure_absent(&ctx2).is_err(),
+        "delimited marker missed"
+    );
 }
 
 #[test]
@@ -204,5 +207,9 @@ fn the_first_marker_wins_so_the_error_is_reproducible() {
     let guard = guard();
     let found = Value::Object(ctx);
     let hit = guard.find(&found).expect("found");
-    assert_eq!(hit.marker, marker("think"), "earliest offset should be reported");
+    assert_eq!(
+        hit.marker,
+        marker("think"),
+        "earliest offset should be reported"
+    );
 }

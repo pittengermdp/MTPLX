@@ -1595,13 +1595,21 @@ mod tests {
     #[test]
     fn adaptive_narrows_only_at_long_context() {
         let c = config(6, true);
-        assert_eq!(c.drafted_width(LONG_CONTEXT_TOKENS - 1), 6, "short keeps the width");
+        assert_eq!(
+            c.drafted_width(LONG_CONTEXT_TOKENS - 1),
+            6,
+            "short keeps the width"
+        );
         assert_eq!(
             c.drafted_width(LONG_CONTEXT_TOKENS),
             LONG_CONTEXT_ROWS,
             "the threshold itself caps"
         );
-        assert_eq!(c.drafted_width(120_000), LONG_CONTEXT_ROWS, "served context caps");
+        assert_eq!(
+            c.drafted_width(120_000),
+            LONG_CONTEXT_ROWS,
+            "served context caps"
+        );
     }
 
     #[test]
@@ -1632,7 +1640,10 @@ mod tests {
     #[test]
     fn the_default_config_leaves_drafting_alone() {
         let c = EngineConfig::default();
-        assert!(!c.adaptive_block_width, "adaptive must not be on by default");
+        assert!(
+            !c.adaptive_block_width,
+            "adaptive must not be on by default"
+        );
         assert_eq!(c.drafted_width(500_000), 0, "no drafter, so no width");
     }
 

@@ -36,10 +36,10 @@ const UNSUPPORTED: [(&str, &str); 5] = [
         "{% generation",
         "the {% generation %} tag (assistant-token masking)",
     ),
-    ("{% include", "the {% include %} tag",),
-    ("{% extends", "the {% extends %} tag",),
-    ("{% import", "the {% import %} tag",),
-    ("{% from", "the {% from %} tag",),
+    ("{% include", "the {% include %} tag"),
+    ("{% extends", "the {% extends %} tag"),
+    ("{% import", "the {% import %} tag"),
+    ("{% from", "the {% from %} tag"),
 ];
 
 /// A compiled chat template.
@@ -56,7 +56,10 @@ impl ChatTemplate {
     /// `tojson` with keyword arguments, uses the `strftime_now` global, or does
     /// not parse.
     pub fn from_source(source: String) -> Result<Self> {
-        if let Some((needle, what)) = UNSUPPORTED.iter().find(|(needle, _)| source.contains(needle)) {
+        if let Some((needle, what)) = UNSUPPORTED
+            .iter()
+            .find(|(needle, _)| source.contains(needle))
+        {
             return Err(Error::Template(format!(
                 "uses {what}, which this engine cannot reproduce byte for byte: {needle}"
             )));
@@ -174,9 +177,8 @@ fn tojson(value: &MJValue) -> std::result::Result<String, JinjaError> {
     let mut out = Vec::new();
     {
         let mut serializer = serde_json::Serializer::with_formatter(&mut out, PythonFormatter);
-        serde::Serialize::serialize(value, &mut serializer).map_err(|e| {
-            JinjaError::new(ErrorKind::InvalidOperation, e.to_string())
-        })?;
+        serde::Serialize::serialize(value, &mut serializer)
+            .map_err(|e| JinjaError::new(ErrorKind::InvalidOperation, e.to_string()))?;
     }
     String::from_utf8(out).map_err(|e| JinjaError::new(ErrorKind::InvalidOperation, e.to_string()))
 }

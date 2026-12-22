@@ -33,9 +33,9 @@ use std::time::Instant;
 
 use mlx_rs::random;
 use mlx_rs::{Array, Dtype};
-use mtplx_mlx::lut4::kernels::{tile_launch_for, Plan};
+use mtplx_mlx::lut4::kernels::{Plan, tile_launch_for};
 use mtplx_mlx::lut4::take_tile_calls;
-use mtplx_mlx::{swiglu, tensor_units, Lut4Half, Lut4Switch};
+use mtplx_mlx::{Lut4Half, Lut4Switch, swiglu, tensor_units};
 
 /// The Speed pack's routed geometry: 256 experts, top-k 8, hidden 2048, `moe_intermediate` 512.
 const EXPERTS: i32 = 256;
@@ -572,7 +572,9 @@ fn price_one(pair: &Pair, profile: &str, tokens: i32, rounds: usize) -> Option<(
 #[test]
 fn the_real_kernel_lanes_reach_the_census() {
     if !tensor_units() {
-        eprintln!("the_real_kernel_lanes_reach_the_census: SKIPPED, no tensor units so no kernel runs");
+        eprintln!(
+            "the_real_kernel_lanes_reach_the_census: SKIPPED, no tensor units so no kernel runs"
+        );
         return;
     }
     let pair = Pair::draw(20_261_220).expect("a synthetic gate/up pair");
@@ -656,7 +658,8 @@ fn the_real_kernel_lanes_reach_the_census() {
         .expect("eval");
     let apart = mtplx_mlx::launches::take();
     assert!(
-        apart.at("lut4.tiles.apart.contig") + apart.at("lut4.tiles.apart.mapped")
+        apart.at("lut4.tiles.apart.contig")
+            + apart.at("lut4.tiles.apart.mapped")
             + apart.at("lut4.tiles.apart.contig.h32")
             + apart.at("lut4.tiles.apart.contig.h32.signed")
             + apart.at("lut4.tiles.apart.mapped.h32")
@@ -720,7 +723,12 @@ fn the_tile_tally_counts_launches_and_plans() {
     );
     assert_eq!(one.widest_rows, routes, "the tally must see the row count");
     assert_eq!(
-        usize::try_from(if requested { one.paired_plan } else { one.down_plan }).unwrap_or(0),
+        usize::try_from(if requested {
+            one.paired_plan
+        } else {
+            one.down_plan
+        })
+        .unwrap_or(0),
         1,
         "the tally named the wrong plan for the module's state (requests Python's plan: {requested})"
     );
@@ -809,15 +817,7 @@ fn print_profile_census() {
     let tokens = 2_422;
     println!("profile      touched  rows min-max  max%  top16%");
     for name in [
-        "even",
-        "uniform",
-        "zipf0.5",
-        "zipf1.0",
-        "zipf1.5",
-        "hot8",
-        "hot16",
-        "hot64",
-        "pinned8",
+        "even", "uniform", "zipf0.5", "zipf1.0", "zipf1.5", "hot8", "hot16", "hot64", "pinned8",
         "pinned16",
     ] {
         let s = route_ids(name, tokens).1;

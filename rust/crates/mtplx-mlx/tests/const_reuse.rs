@@ -16,8 +16,8 @@
 
 use mtplx_mlx::launches::take;
 use mtplx_mlx::lut4::kernels::schedule;
-use mtplx_mlx::mlx_rs::ops::indexing::scatter_add_single;
 use mtplx_mlx::mlx_rs::Array;
+use mtplx_mlx::mlx_rs::ops::indexing::scatter_add_single;
 
 /// Scatter-add must not mutate the array it scatters into.
 #[test]
@@ -35,9 +35,21 @@ fn scatter_add_leaves_its_base_untouched() {
     let upd = Array::from_slice(&[1_i32, 1, 1], &[3, 1]);
     let once = scatter_add_single(base.clone(), &idx, &upd, 0).expect("first scatter");
     once.eval().expect("eval");
-    assert_eq!(base.as_slice::<i32>(), &[0, 0, 0, 0, 0, 0], "scatter_add mutated its base");
-    assert_eq!(once.as_slice::<i32>(), &[1, 0, 2, 0, 0, 0], "wrong scatter result");
-    assert_eq!(base.as_slice::<i32>(), before, "reading the base back changed it");
+    assert_eq!(
+        base.as_slice::<i32>(),
+        &[0, 0, 0, 0, 0, 0],
+        "scatter_add mutated its base"
+    );
+    assert_eq!(
+        once.as_slice::<i32>(),
+        &[1, 0, 2, 0, 0, 0],
+        "wrong scatter result"
+    );
+    assert_eq!(
+        base.as_slice::<i32>(),
+        before,
+        "reading the base back changed it"
+    );
 
     // The property the cache actually depends on: one base reused with different indices gives independent
     // results, so 40 layers sharing a seed array cannot see each other's counts.
@@ -45,10 +57,22 @@ fn scatter_add_leaves_its_base_untouched() {
     let upd2 = Array::from_slice(&[7_i32, 7], &[2, 1]);
     let twice = scatter_add_single(base.clone(), &idx2, &upd2, 0).expect("second scatter");
     twice.eval().expect("eval");
-    assert_eq!(twice.as_slice::<i32>(), &[0, 0, 0, 0, 0, 14], "second scatter saw the first");
-    assert_eq!(base.as_slice::<i32>(), &[0, 0, 0, 0, 0, 0], "base still dirty after reuse");
+    assert_eq!(
+        twice.as_slice::<i32>(),
+        &[0, 0, 0, 0, 0, 14],
+        "second scatter saw the first"
+    );
+    assert_eq!(
+        base.as_slice::<i32>(),
+        &[0, 0, 0, 0, 0, 0],
+        "base still dirty after reuse"
+    );
     once.eval().expect("reeval");
-    assert_eq!(once.as_slice::<i32>(), &[1, 0, 2, 0, 0, 0], "first result changed after the second call");
+    assert_eq!(
+        once.as_slice::<i32>(),
+        &[1, 0, 2, 0, 0, 0],
+        "first result changed after the second call"
+    );
 }
 
 /// A repeated `schedule()` must build fewer nodes than the first, and the same answer.
@@ -63,7 +87,12 @@ fn a_repeated_schedule_builds_fewer_nodes() {
     }
     mtplx_mlx::lut4::kernels::clear_constants();
     let experts = 16_i32;
-    let indices = Array::from_slice(&(0..64).map(|i| u32::try_from(i % experts).unwrap_or(0)).collect::<Vec<u32>>(), &[64]);
+    let indices = Array::from_slice(
+        &(0..64)
+            .map(|i| u32::try_from(i % experts).unwrap_or(0))
+            .collect::<Vec<u32>>(),
+        &[64],
+    );
 
     let _ = take();
     let (tiles_a, rows_a) = schedule(&indices, experts, 4).expect("first schedule");
@@ -77,8 +106,14 @@ fn a_repeated_schedule_builds_fewer_nodes() {
     tiles_b.eval().expect("eval");
     rows_b.eval().expect("eval");
 
-    assert!(first > 0, "the first schedule built no counted nodes at all");
-    assert_eq!(first, 10, "a cold schedule should build all ten nodes, got {first}");
+    assert!(
+        first > 0,
+        "the first schedule built no counted nodes at all"
+    );
+    assert_eq!(
+        first, 10,
+        "a cold schedule should build all ten nodes, got {first}"
+    );
     assert!(
         second < first,
         "a repeated schedule built as many nodes as the first ({second} vs {first}): the seed arrays are not being reused"
@@ -107,7 +142,12 @@ fn reuse_does_not_cache_the_schedule_result() {
     }
     mtplx_mlx::lut4::kernels::clear_constants();
     let experts = 16_i32;
-    let even = Array::from_slice(&(0..64).map(|i| u32::try_from(i % experts).unwrap_or(0)).collect::<Vec<u32>>(), &[64]);
+    let even = Array::from_slice(
+        &(0..64)
+            .map(|i| u32::try_from(i % experts).unwrap_or(0))
+            .collect::<Vec<u32>>(),
+        &[64],
+    );
     let lopsided = Array::from_slice(&[3_u32; 64], &[64]);
 
     let (tiles_even, _) = schedule(&even, experts, 4).expect("even schedule");
@@ -117,7 +157,14 @@ fn reuse_does_not_cache_the_schedule_result() {
 
     let ev = tiles_even.as_slice::<i32>().to_vec();
     let lo = tiles_lo.as_slice::<i32>().to_vec();
-    assert_ne!(ev, lo, "two different index sets gave the same tile starts: the result was cached");
+    assert_ne!(
+        ev, lo,
+        "two different index sets gave the same tile starts: the result was cached"
+    );
     // 64 rows all on expert 3, tiles of 4 rows: 16 tiles total.
-    assert_eq!(lo.last().copied().unwrap_or(0), 16, "lopsided schedule tiles: {lo:?}");
+    assert_eq!(
+        lo.last().copied().unwrap_or(0),
+        16,
+        "lopsided schedule tiles: {lo:?}"
+    );
 }

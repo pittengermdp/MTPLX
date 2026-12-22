@@ -798,7 +798,10 @@ mod tests {
                 "row {row} should hold its peaked id {peaked}, offers {offered:?}"
             );
             for id in dist.ids() {
-                assert!(dist.probability(i64::from(*id)) > 0.0, "a zero in the support");
+                assert!(
+                    dist.probability(i64::from(*id)) > 0.0,
+                    "a zero in the support"
+                );
             }
             // A draw from each row lands inside that row's support.
             for &coin in &[0.0, 0.5, 0.9] {

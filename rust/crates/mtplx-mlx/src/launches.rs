@@ -48,7 +48,10 @@ pub fn note(site: &'static str) {
 /// # Errors
 ///
 /// Whatever `run` returns.
-pub fn counted<T>(site: &'static str, run: impl FnOnce() -> Result<T, mlx_rs::error::Exception>) -> Result<T, mlx_rs::error::Exception> {
+pub fn counted<T>(
+    site: &'static str,
+    run: impl FnOnce() -> Result<T, mlx_rs::error::Exception>,
+) -> Result<T, mlx_rs::error::Exception> {
     note(site);
     run()
 }
@@ -119,9 +122,9 @@ impl Census {
 /// clears, runs one `MoE` block, and reads exactly that block's steps.
 #[must_use]
 pub fn take() -> Census {
-    SITES.with(|sites| {
-        Census {
-            sites: std::mem::take(&mut *sites.borrow_mut()).into_iter().collect(),
-        }
+    SITES.with(|sites| Census {
+        sites: std::mem::take(&mut *sites.borrow_mut())
+            .into_iter()
+            .collect(),
     })
 }

@@ -35,8 +35,8 @@ struct Case {
 }
 
 fn golden() -> Vec<Case> {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../tools/parity/sampler-golden.json");
+    let path =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tools/parity/sampler-golden.json");
     let raw = fs::read_to_string(&path).unwrap_or_else(|e| {
         panic!(
             "{}: {e} — run rust/tools/parity/sampler_golden.py",

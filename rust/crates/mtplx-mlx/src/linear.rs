@@ -578,7 +578,7 @@ impl Lut4Switch {
     /// that it folded nothing, so the dtype condition is enforced by the launch.
     #[must_use]
     pub fn with_down_rotation(&self, down: &Self) -> Option<Self> {
-        use crate::lut4::kernels::{BN, BK};
+        use crate::lut4::kernels::{BK, BN};
         // The shader's branch is `PAIR && OUT_H32`, so an unpaired module cannot
         // carry the fold at all.
         if !self.paired {
