@@ -316,6 +316,112 @@ else
 fi
 fi
 
+# ---------------------------------------------------------------- G8 lane window: quiet is asked before the lock
+# On 2026-12-22 lane_speed_window.sh took the model-load lock on memory alone and then waited inside it
+# for the driver's quiet gate: ten hours at a load over 100, nothing measured, everything else locked out. The
+# gate is now asked first. Three things would make that inert: a gate that admits a busy machine, a loop
+# that takes the lock without asking, and a stopped window that leaves its queue marker behind. The
+# first runs the shipped block against the real driver on forced readings. The other two run the shipped
+# script whole against a stand-in HOME, driver and binary, so no real lock, server or model is involved.
+say ""
+say "G8  lane_speed_window.sh quiet gate, asked before the lock"
+block="$WORK/quiet_outside.py"
+extract_block "$HERE/lane_speed_window.sh" '"$PY" - "$WORKTREE/scripts/bench/qwen4_port"' >"$block"
+if [ ! -s "$block" ]; then
+    verdict 1 "quiet gate" "could not extract the block"
+else
+    inert=0
+    # load, gpu, free percent, against the window's own limits: load <= 5.0, gpu <= 12%, free >= 40%.
+    # The admitted case matters as much as the refused ones: a block that cannot run refuses everything.
+    for shape in "35 0 90|refuse" "3 0 90|admit" "3 none 90|refuse" "3 60 90|refuse" "3 0 10|refuse"; do
+        read -r -a readings <<<"${shape%%|*}"
+        if "$PY" "$block" "$HERE/../../../scripts/bench/qwen4_port" 5.0 12 40 0 "${readings[@]}" \
+            >"$WORK/g8-gate.out" 2>&1; then got=admit; else got=refuse; fi
+        printf '     load/gpu/free %-10s -> %s\n' "${readings[*]}" "$got"
+        [ "$got" = "${shape#*|}" ] || inert=$((inert + 1))
+    done
+    if [ "$inert" = "0" ]; then
+        verdict 0 "quiet gate" "refuses high load, a busy or unreadable GPU and low memory; admits a quiet machine"
+    else
+        verdict 1 "quiet gate" "$inert of 5 readings answered wrong: $(tail -1 "$WORK/g8-gate.out")"
+    fi
+fi
+
+home="$WORK/g8-home"; tree="$WORK/g8-tree"
+locks="$home/.mtplx/locks"
+mkdir -p "$locks/m5-window-queued" "$tree/scripts/bench/qwen4_port" \
+    "$tree/rust/tools/parity/results/fullpack-20261219"
+: >"$tree/rust/tools/parity/results/fullpack-20261219/production.env"
+: >"$tree/rust/tools/parity/stock.env"
+# The stand-in driver writes down whether the lock was held each time it was asked, and is busy while
+# `$HOME/busy` exists.
+cat >"$tree/scripts/bench/qwen4_port/bench_port_fixes.py" <<'EOF'
+import os
+from pathlib import Path
+
+
+def wait_quiet(load_max, gpu_max, mem_min, hold_s, deadline_s):
+    home = Path(os.environ["HOME"])
+    with open(home / "asked", "a") as asked:
+        asked.write("held\n" if (home / ".mtplx/locks/m5-model-load").is_dir() else "free\n")
+    if (home / "busy").exists():
+        raise TimeoutError("stand-in driver is busy")
+    return {"stand_in": True}
+EOF
+# `/usr/bin/true` as the binary: the window's preflight then aborts before any server or driver starts.
+# `exec`, so that in the background `$!` is the window itself and not a shell around it: the window names
+# its queue marker after its own pid, and a stop sent to a wrapper would leave the window running.
+lane_window() { # <out dir>
+    HOME="$home" WORKTREE="$tree" PY="$PY" RS=/usr/bin/true EVICT=0 PORT="${AUDIT_LANE_PORT:-18797}" \
+        POLL_S=1 MIN_FREE_GIB=0 MAX_SWAP_USED_GIB=100000 OUT_DIR="$1" exec bash "$HERE/lane_speed_window.sh"
+}
+ended() { # <pid> <seconds>: 0 once the process is gone
+    local i
+    for ((i = 0; i < $2; i++)); do kill -0 "$1" 2>/dev/null || return 0; sleep 1; done
+    return 1
+}
+
+# Busy first: the window must keep asking, hold no lock, and take its marker with it when stopped.
+: >"$home/busy"
+lane_window "$WORK/g8-busy" &
+pid=$!
+for _ in $(seq 1 30); do
+    grep -q "stand-in driver is busy" "$WORK/g8-busy/window.log" 2>/dev/null && break
+    sleep 1
+done
+waited="$(grep -c "stand-in driver is busy" "$WORK/g8-busy/window.log" 2>/dev/null)"
+lock_while_busy=free; [ -d "$locks/m5-model-load" ] && lock_while_busy=held
+marker_while_busy=absent; [ -e "$locks/m5-window-queued/lane-speed-$pid" ] && marker_while_busy=present
+kill "$pid" 2>/dev/null
+if ended "$pid" 30; then wait "$pid"; rc=$?; else kill -9 "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; rc=hung; fi
+left="$(find "$locks/m5-window-queued" -type f | wc -l | tr -d ' ')"
+printf '     busy: asked %s time(s), lock %s, marker %s; stopped rc=%s, markers left %s\n' \
+    "${waited:-0}" "$lock_while_busy" "$marker_while_busy" "$rc" "$left"
+if [ "${waited:-0}" -ge 1 ] && [ "$lock_while_busy" = free ] && [ "$marker_while_busy" = present ] \
+    && [ "$rc" = 143 ] && [ "$left" = 0 ] && ! grep -q held "$home/asked"; then
+    verdict 0 "lane wait" "a busy machine is waited out with no lock held, and a stop removes the queue marker"
+else
+    verdict 1 "lane wait" "busy run: asked=${waited:-0} lock=$lock_while_busy marker=$marker_while_busy rc=$rc left=$left"
+fi
+
+# Then quiet: the lock is taken, and only after the gate was asked with the lock still free.
+rm -f "$home/busy" "$home/asked"
+lane_window "$WORK/g8-quiet" &
+pid=$!
+if ended "$pid" 120; then wait "$pid"; rc=$?; else kill -9 "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; rc=hung; fi
+asked="$(tr '\n' ' ' <"$home/asked" 2>/dev/null)"
+order="$(grep -n "quiet outside the lock\|lock taken\|lock released" "$WORK/g8-quiet/window.log" 2>/dev/null \
+    | sed 's/^[0-9]*:[0-9:]* //; s/[;:].*//' | tr '\n' '>' )"
+left="$(find "$locks" -mindepth 1 \( -type f -o -name m5-model-load \) | wc -l | tr -d ' ')"
+printf '     quiet: gate asked with the lock [%s]; log order %s rc=%s, lock or markers left %s\n' \
+    "${asked% }" "$order" "$rc" "$left"
+if [ "${asked% }" = free ] && [ "$order" = "quiet outside the lock>lock taken>lock released>" ] \
+    && [ "$rc" = 1 ] && [ "$left" = 0 ]; then
+    verdict 0 "lane lock" "the lock is taken only after the gate admits, and is given back"
+else
+    verdict 1 "lane lock" "quiet run: asked=[${asked% }] order=$order rc=$rc left=$left"
+fi
+
 say ""
 say "=== $PASSN guards proven, $FAILS inert ==="
 exit "$FAILS"
