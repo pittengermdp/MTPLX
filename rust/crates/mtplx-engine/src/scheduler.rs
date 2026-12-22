@@ -366,6 +366,21 @@ impl Policy {
         self.last_phase = Some(Phase::Prefill);
     }
 
+    /// Record that lane `id` starts with `tokens` of its prompt already in
+    /// its cache, restored from the session bank, so that many fewer remain
+    /// to prefill. Python counts the same way: `remaining_prefill_tokens` is
+    /// the prompt less `prompt_tokens_done`, which a restore sets to the
+    /// matched prefix. Nothing ran, so no time goes to the prefill phase.
+    ///
+    /// Without it a restored lane's count stops at the restored length and
+    /// never reaches zero: the lane generates as a prefill for its whole
+    /// request and never joins a decode round.
+    pub fn prefill_restored(&mut self, id: LaneId, tokens: usize) {
+        if let Some(slot) = self.active.iter_mut().find(|slot| slot.id == id) {
+            slot.remaining_prefill = slot.remaining_prefill.saturating_sub(tokens);
+        }
+    }
+
     /// Record a decode round over `ids` that took `elapsed` and ended at `now`.
     pub fn decode_ran(&mut self, ids: &[LaneId], elapsed: Duration, now: Duration) {
         for slot in self.active.iter_mut().filter(|slot| ids.contains(&slot.id)) {
@@ -725,6 +740,60 @@ mod tests {
             Action::Decode(vec![LaneId(3), LaneId(1), LaneId(4), LaneId(2)])
         );
         assert_eq!(policy.stats().decode_rounds, 1);
+    }
+
+    #[test]
+    fn a_restored_lane_decodes_once_its_suffix_has_run() {
+        let mut policy = policy();
+        admitted(&mut policy, 1, Priority::Normal, 5000, ms(0));
+        policy.prefill_restored(LaneId(1), 4000);
+        assert_eq!(policy.next_action(ms(0)), Action::Prefill(LaneId(1)));
+        // The engine reports the tokens it ran: the suffix, not the prompt.
+        policy.prefill_ran(LaneId(1), 1000, ms(10), ms(10));
+        assert_eq!(policy.next_action(ms(10)), Action::Decode(vec![LaneId(1)]));
+    }
+
+    #[test]
+    fn restored_lanes_share_a_decode_round() {
+        let mut policy = policy();
+        for id in [1, 2] {
+            admitted(&mut policy, id, Priority::Normal, 5000, ms(id));
+            policy.prefill_restored(LaneId(id), 4000);
+            policy.prefill_ran(LaneId(id), 1000, ms(10), ms(10 * id));
+        }
+        assert_eq!(
+            policy.next_action(ms(30)),
+            Action::Decode(vec![LaneId(1), LaneId(2)]),
+            "both count as decoding, so the engine can batch them"
+        );
+    }
+
+    #[test]
+    fn a_restore_puts_a_long_prompt_on_the_fast_track() {
+        let mut policy = policy();
+        decoding(&mut policy, 1, ms(0));
+        admitted(&mut policy, 2, Priority::Normal, 50_000, ms(0));
+        policy.prefill_restored(LaneId(2), 49_000);
+        policy.prefill_ran(LaneId(2), 0, ms(50), ms(50));
+        // Right after a prefill a long prompt waits for a decode round; the
+        // 1,000 tokens the restore left do not.
+        assert_eq!(policy.next_action(ms(60)), Action::Prefill(LaneId(2)));
+    }
+
+    #[test]
+    fn a_restore_credit_past_the_prompt_stops_at_zero() {
+        let mut policy = policy();
+        admitted(&mut policy, 1, Priority::Normal, 10, ms(0));
+        policy.prefill_restored(LaneId(1), 11);
+        assert_eq!(policy.next_action(ms(0)), Action::Decode(vec![LaneId(1)]));
+    }
+
+    #[test]
+    fn a_restore_credit_for_an_unknown_lane_changes_nothing() {
+        let mut policy = policy();
+        admitted(&mut policy, 1, Priority::Normal, 10, ms(0));
+        policy.prefill_restored(LaneId(2), 10);
+        assert_eq!(policy.next_action(ms(0)), Action::Prefill(LaneId(1)));
     }
 
     #[test]

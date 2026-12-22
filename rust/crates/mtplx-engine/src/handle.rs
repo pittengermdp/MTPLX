@@ -1122,6 +1122,10 @@ impl<'a> Serving<'a> {
                 });
             match started {
                 Ok(lane) => {
+                    // The policy counted the whole prompt at submit; a lane
+                    // restored from the bank has its prefix in the cache
+                    // already (none for a cold lane).
+                    self.policy.prefill_restored(id, lane.prompt_tokens_done());
                     self.running.insert(
                         id,
                         Running {
