@@ -225,7 +225,7 @@ for r in d["runs"]:
         "greedy" if cell.endswith("-greedy.json") else "unknown"))
 (to / "port-flags.json").write_text(json.dumps(d))' "$1" "$to" && printf '%s\n' "$to"
 }
-delta_note=': [+-][0-9]+\.[0-9]+ (inside the [0-9.]+ ms floor|resolved \(floor [0-9.]+\)|undetermined: n=1)'
+delta_note=': [+-][0-9]+\.[0-9]+ (inside the [0-9.]+ ms floor|resolved \(floor [0-9.]+\)|undetermined: [a-z])'
 d="$(first_results port-flags)"
 ledger_case port_flag_window.sh 'python3 - "$OUT_DIR" <<' port-flags "$delta_note" "$(with_modes "$d")"
 # "vs default" is in the lane ledger's header and in its note that no reference rows landed, so searching
@@ -563,6 +563,8 @@ mkdir -p "$locks/m5-window-queued" "$tree/scripts/bench/qwen4_port" \
 # same for one cell only, the first to find it; with `busy-after` there the machine is busy from that
 # cell on, and with `priority-after` the priority flag is up from then. With `sleep-in-cell` the machine
 # sleeps during every cell. With `slow-first-ask` the gate takes five seconds over its first answer.
+# With `cell-rows` a cell writes one timed row and leaves with 0: see G17, which names the cells that
+# sleep, are refused once, fail with no row, or leave the machine busy behind them.
 cat >"$tree/scripts/bench/qwen4_port/bench_port_fixes.py" <<'EOF'
 import os
 import time
@@ -609,6 +611,38 @@ if __name__ == "__main__":  # run as the driver: stay up until stopped, and say 
     if (home / "sleep-in-cell").exists():
         with open(home / "sleeps", "a") as sleeps:
             sleeps.write("Entering Sleep\n")
+    if (home / "cell-rows").exists():
+        import json
+
+        out = Path(sys.argv[sys.argv.index("--out") + 1])
+
+        def named(hook):  # this cell is the one the case named in that file
+            return (home / hook).exists() and (home / hook).read_text().split() == [out.stem]
+
+        quiet = (home / "cell-rows").read_text().strip()  # what the stand-in `sysctl` says on a quiet machine
+        load = home / "load-now"
+        if load.read_text().strip() != quiet:
+            # The cell before this one left the machine busy, and the window has read that as this
+            # cell started. Quiet again from here, a whole second on: the readings are in whole seconds.
+            load.write_text(quiet)
+            time.sleep(1.1)
+        if named("sleep-cell"):
+            with open(home / "sleeps", "a") as sleeps:
+                sleeps.write("Entering Sleep\n")
+        if named("refuse-cell"):
+            (home / "refuse-cell").unlink()
+            sys.exit(75)
+        if named("fail-cell"):
+            sys.exit(1)
+        busy = named("busy-cell")
+        label = sys.argv[sys.argv.index("--bin") + 1].split("=", 1)[0]
+        out.write_text(json.dumps({"errors": [], "runs": [{
+            "variant": label, "prompt": "short", "decode_ms_per_token": 99.0 if busy else 10.0,
+            "text_sha": "same", "load1_after": float(quiet), "server_timings": {"draft_n": 5}}]}))
+        if busy:
+            time.sleep(1.1)
+            load.write_text("9.5")
+        sys.exit(0)
     first = home / "cell-rc-first"
     if first.exists():
         code = int(first.read_text())
@@ -738,7 +772,9 @@ fresh() { # each case starts from an empty stand-in home, whatever the one befor
         "$home"/busy-after "$home"/sleep-in-cell "$home"/sleeps "$home"/no-restore \
         "$home"/rival-at-memory "$home"/chain-deadline "$home"/stop-at-mkdir "$home"/stop-at-rm \
         "$home"/stopped-at "$home"/lock-step-done "$home"/owner-unwritable "$home"/slow-first-ask \
-        "$home"/priority-after "$home"/slow-restore "$home"/curl-fails-once "$locks/m5-window-stop-port-flags"
+        "$home"/priority-after "$home"/slow-restore "$home"/curl-fails-once "$home"/cell-rows \
+        "$home"/load-now "$home"/sleep-cell "$home"/refuse-cell "$home"/fail-cell "$home"/busy-cell \
+        "$locks/m5-window-stop-port-flags"
     # The priority flag is a directory with something in it. Down, it is there and empty, as it is on
     # the machine: a window that took the directory itself for a raised flag would never start.
     rm -rf "$locks/m5-window-priority"
@@ -1402,7 +1438,8 @@ fi
 # unless a case plans more with SWEEP_ROUNDS.
 flag_sweep() { # <out dir> [a worktree other than the stand-in one] [a binary other than the stand-in one]
     HOME="$home" PATH="$bin:$PATH" WORKTREE="${2:-$tree}" PY="$PY" RS="${3:-$WORK/g9-server}" EVICT=1 PORT="$LANE_PORT" \
-        POLL_S=1 MIN_FREE_GIB=0 MAX_SWAP_USED_GIB=100000 MAX_LOAD=100000 ROUNDS="${SWEEP_ROUNDS:-1}" OUT_DIR="$1" \
+        POLL_S=1 MIN_FREE_GIB=0 MAX_SWAP_USED_GIB=100000 MAX_LOAD="${SWEEP_MAX_LOAD:-100000}" \
+        ROUNDS="${SWEEP_ROUNDS:-1}" OUT_DIR="$1" \
         exec bash "$HERE/port_flag_window.sh"
 }
 production_asked() { cat "$home/launchctl" "$home/curl" 2>/dev/null | wc -l | tr -d ' '; }
@@ -2039,6 +2076,525 @@ else
     priority_reread_case class-timing class_timing_window.sh
     priority_reread_case fullpack fullpack_attribution_window.sh \
         "$WORK/g11-census.jsonl" "$WORK/g11-cases.json" "$WORK/g11-cases.json"
+fi
+
+# ---------------------------------------------------------------- G17 the sweep's timings, cell by cell
+# One load reading over the ceiling, or one sleep, voided every timing of a sweep: 72 cells for one busy
+# minute, and a sweep that resumes after a busy spell has one by construction. The report now judges
+# each cell by the readings taken while it ran, and the ledger builds its ms columns from the cells that
+# are left. What has to hold: a busy moment or a sleep voids the cells it touched and no others; a cell
+# that cannot be shown to have been quiet is void; a record with a void cell in it never reads as clean;
+# and the table leaves a void cell's timings out without losing its digests.
+say ""
+say "G17 port_flag_window.sh: a busy moment or a sleep voids the cells it touched, and only those"
+# The sweep's own three report blocks, run on the files of a sweep that a case has prepared.
+extract_block "$HERE/port_flag_window.sh" "\"\$PY\" - \"\$OUT_DIR\" <<" >"$WORK/g17-merge.py"
+extract_block "$HERE/port_flag_window.sh" 'NOT_QUIET_RC" <<' >"$WORK/g17-validity.py"
+extract_block "$HERE/port_flag_window.sh" 'python3 - "' >"$WORK/g17-ledger.py"
+# The ceiling, the lag and the driver's exit code for a refusal are the sweep's own, read by running the
+# lines that set them with nothing set: a default that moved would move the cases below with it.
+shipped() { # <name>: what the sweep gives that setting when nothing has set it
+    env -u "$1" bash -c "$(grep -m1 "^$1=" "$HERE/port_flag_window.sh"); printf '%s' \"\$$1\"" 2>/dev/null
+}
+ceiling_shipped="$(shipped MAX_LOAD)"; lag_shipped="$(shipped LOAD_LAG_S)"; refused_shipped="$(shipped NOT_QUIET_RC)"
+printf '     the sweep, with nothing set: a ceiling of %s, a lag of %s s, and %s for a refused cell\n' \
+    "${ceiling_shipped:-?}" "${lag_shipped:-?}" "${refused_shipped:-?}"
+# A quiet sweep, as its files: three rounds of the arms ar, ar-again and w6, greedy, nine cells of 40 s
+# that start 200 s apart, all in hold 1, the load 2.0 at every reading and no sleep. Each change puts
+# one thing wrong. A cell may be named with a pattern. `modes=2` adds the nine sampled cells after them.
+cat >"$WORK/g17-cases.py" <<'EOF'
+import contextlib
+import fnmatch
+import io
+import json
+import runpy
+import sys
+from pathlib import Path
+
+work, merge, validity, ledger = Path(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4]
+CEILING, LAG, REFUSED = sys.argv[5], sys.argv[6], sys.argv[7]
+ARMS = {"ar": 10.0, "ar-again": 10.2, "w6": 8.0}
+OLD = {  # the record as it was written before it had cells in it
+    "void": {"void_timings": True, "timings_void_reason": "load1 peaked at 35.0 against a ceiling of 8.0",
+             "load1_peak": 35.0, "load1_samples": 55, "load1_ceiling": 8.0},
+    "quiet": {"void_timings": False, "timings_void_reason": None,
+              "load1_peak": 3.0, "load1_samples": 55, "load1_ceiling": 8.0},
+}
+
+
+def block(path, *args):  # one of the sweep's report blocks, with the arguments the sweep gives it
+    said = io.StringIO()
+    sys.argv = [path, *args]
+    try:
+        with contextlib.redirect_stdout(said):
+            runpy.run_path(path, run_name="__main__")
+    except SystemExit:
+        pass
+    return said.getvalue()
+
+
+def case(name, changes):
+    out = work / name
+    out.mkdir(parents=True)
+    cells, at = {}, 10000
+    for mode, slower in (("greedy", 0.0), ("sampled", 5.0))[:2 if "modes=2" in changes else 1]:
+        for rnd in (1, 2, 3):
+            for arm, ms in ARMS.items():
+                cells[f"r{rnd}-{arm}-{mode}"] = {
+                    "hold": "1", "rc": "0", "start": str(at), "end": str(at + 40), "l0": "2.0", "l1": "2.0",
+                    "earlier": [], "recorded": True,
+                    "row": {"variant": arm, "prompt": "short", "text_sha": "sha-" + arm, "load1_after": 2.0,
+                            "decode_ms_per_token": round(ms + slower + rnd / 100, 2),
+                            "server_timings": {"draft_n": 5}}}
+                at += 200
+    samples = [f"{t} 2.0" for t in range(10000, at, 60)]
+    sleeps = {"1": "0"}
+    given = {"slept": "0", "lag": LAG, "old-record": "", "modes": "1"}
+    rows = sampled = True
+    attempt = False
+    for change in changes:
+        what, _, rest = change.partition("=")
+        target, _, value = rest.partition(":")
+        hit = [c for cell, c in cells.items() if fnmatch.fnmatchcase(cell, target)]
+        if what == "row":
+            for c in hit:
+                c["row"]["load1_after"] = None if value == "null" else float(value)
+        elif what == "ms":
+            for c in hit:
+                c["row"]["decode_ms_per_token"] = float(value)
+        elif what == "sha":
+            for c in hit:
+                c["row"]["text_sha"] = value
+        elif what in ("l0", "l1", "start", "end", "hold", "rc"):
+            for c in hit:
+                c[what] = value
+        elif what == "unrecorded":
+            for c in hit:
+                c["recorded"] = False
+        elif what == "cut":  # the line for the cell's last try, short of its last field
+            for c in hit:
+                c["cut"] = True
+        elif what == "raw-sample":  # a line of the sampler's file: <time>:<load>
+            samples.append(f"{target} {value}")
+        elif what == "sample":  # <cell>:<seconds after the cell starts>:<load>
+            after, _, load = value.partition(":")
+            samples += [f"{int(c['start']) + int(after)} {load}" for c in hit]
+        elif what == "refused":  # an earlier try of the cell, refused: <cell>:<seconds after its start>:<load>
+            after, _, load = value.partition(":")
+            for cell, c in cells.items():
+                if fnmatch.fnmatchcase(cell, target):
+                    began = int(c["start"]) + int(after)
+                    c["earlier"].append(f"{cell} 1 {REFUSED} {began} {began + 5} {load} {load}")
+        elif what == "sleeps":  # <hold>:<sleeps counted in it>
+            sleeps[target] = value
+        elif what == "uncounted":  # <hold>
+            del sleeps[target]
+        elif what == "no-samples":
+            sampled = False
+        elif what == "no-rows":
+            rows = False
+        elif what == "attempt":
+            attempt = True
+        elif what in given:
+            given[what] = rest
+        else:
+            raise SystemExit(f"{name}: no such change as {change}")
+    times = []
+    for cell, c in cells.items():
+        if rows:
+            (out / f"cell-{cell}.json").write_text(json.dumps({"runs": [c["row"]], "errors": []}))
+        times += c["earlier"]
+        if c["recorded"]:
+            line = f"{cell} {c['hold']} {c['rc']} {c['start']} {c['end']} {c['l0']} {c['l1']}"
+            times.append(line.rsplit(" ", 1)[0] if c.get("cut") else line)
+    if attempt:
+        row = dict(cells["r1-w6-greedy"]["row"])
+        (out / "attempt-1.json").write_text(json.dumps({"runs": [row], "errors": []}))
+    (out / "cell-times.txt").write_text("".join(line + "\n" for line in times))
+    (out / "hold-sleeps.txt").write_text(
+        "".join(f"{hold} {count}\n" for hold, counts in sleeps.items() for count in counts.split(",")))
+    if sampled:
+        (out / "load-samples.txt").write_text("".join(line + "\n" for line in samples))
+    block(merge, str(out))
+    block(validity, str(out), "0", "0", "0", "sha", CEILING, "0", "0", given["slept"], "", given["lag"], REFUSED)
+    record = json.loads((out / "validity.json").read_text())
+    if given["old-record"]:
+        record = OLD[given["old-record"]]
+        (out / "validity.json").write_text(json.dumps(record))
+    (out / "ledger.txt").write_text(block(ledger, str(out)))
+    voids = record.get("void_cells")
+    if voids is None:
+        shown = "no cells in the record"
+    elif voids and len(voids) == record["cells_timed"]:
+        shown = "all"
+    else:
+        shown = ",".join(voids) or "none"
+    first = next((c["reason"] for c in record.get("cells", []) if c["void"]), "-")
+    return (f"{shown}|{json.dumps(record['void_timings'])}|{record.get('cells_timed', '-')}"
+            f"|{first}|{record['timings_void_reason']}")
+
+
+for line in sys.stdin:
+    name, _, changes = line.rstrip("\n").partition("|")
+    if not name:
+        continue
+    try:
+        print(f"{name}|{case(name, changes.split())}")
+    except Exception as error:
+        print(f"{name}|raised {type(error).__name__}: {error}")
+EOF
+cat >"$WORK/g17-cases.txt" <<'EOF'
+quiet|
+row|row=r2-w6-greedy:9.5
+sample-inside|sample=r2-w6-greedy:20:9.5
+sample-lag-edge|sample=r2-w6-greedy:100:9.5
+sample-past-lag|sample=r2-w6-greedy:101:9.5
+sample-before|sample=r2-w6-greedy:-1:9.5
+no-lag-edge|lag=0 sample=r2-w6-greedy:40:9.5
+no-lag-past|lag=0 sample=r2-w6-greedy:41:9.5
+end|l1=r2-w6-greedy:9.5
+start|l0=r2-w6-greedy:9.5
+at-ceiling|l1=r2-w6-greedy:8.0 row=r1-ar-greedy:8.0
+refused-try|refused=r3-ar-greedy:-130:9.5
+two|row=r1-ar-greedy:9.5 l1=r3-w6-greedy:12
+neighbour|start=r3-ar-greedy:11040 end=r3-ar-greedy:11080 l1=r3-ar-greedy:9.5
+rows-and-rc-1|rc=r2-w6-greedy:1
+unrecorded|unrecorded=r2-w6-greedy
+cut-line|refused=r2-w6-greedy:-130:2.0 cut=r2-w6-greedy
+last-line-lost|refused=r2-w6-greedy:-130:2.0 unrecorded=r2-w6-greedy
+end-before-start|end=r2-w6-greedy:10900
+sample-no-time|raw-sample=?:2.0
+sample-no-load|raw-sample=10020:?
+unreadable|l1=r2-w6-greedy:999
+garbled|l0=r2-w6-greedy:?
+no-start|start=r2-w6-greedy:?
+row-null|row=r2-w6-greedy:null
+row-nan|row=r2-w6-greedy:nan
+uncounted|uncounted=1
+count-garbled|sleeps=1:?
+no-samples|no-samples
+attempt|attempt
+slept-hold-1|hold=r3-*:2 sleeps=1:1 sleeps=2:0 slept=1
+slept-hold-2|hold=r3-*:2 sleeps=1:0 sleeps=2:2 slept=2
+slept-negative|sleeps=1:-3 slept=-3
+slept-then-not|sleeps=1:1,0 slept=1
+partly|row=r2-w6-greedy:9.5 ms=r2-w6-greedy:99 sha=r2-w6-greedy:changed
+thin-reference|row=r1-ar-greedy:9.5 row=r2-ar-greedy:9.5
+no-null-control|row=r?-ar-again-greedy:9.5
+no-reference|row=r?-ar-greedy:9.5
+thin-arm|row=r1-w6-greedy:9.5 row=r2-w6-greedy:9.5
+thin-null-control|row=r1-ar-again-greedy:9.5 row=r2-ar-again-greedy:9.5
+one-column-loses-its-null|modes=2 row=r?-ar-again-sampled:9.5
+all-busy|row=*:9.5 ms=r2-w6-greedy:99
+none-timed|no-rows
+none-timed-busy|no-rows sample=r1-ar-greedy:0:9.5
+none-timed-slept|no-rows slept=1
+none-timed-unsampled|no-rows no-samples
+none-timed-garbled|no-rows raw-sample=10020:?
+old-void|old-record=void ms=r2-w6-greedy:99
+old-quiet|old-record=quiet
+EOF
+observed="$("$PY" "$WORK/g17-cases.py" "$WORK/g17" "$WORK/g17-merge.py" "$WORK/g17-validity.py" \
+    "$WORK/g17-ledger.py" "$ceiling_shipped" "$lag_shipped" "$refused_shipped" <"$WORK/g17-cases.txt" 2>&1)"
+fact() { printf '%s\n' "$observed" | awk -F'|' -v name="$1" -v n="$2" '$1 == name {print $n; exit}'; }
+voided() { # <case> <its void cells> <void_timings> <timed cells>: adds to `bad` whatever else it found
+    local got
+    got="$(fact "$1" 2)|$(fact "$1" 3)|$(fact "$1" 4)"
+    printf '       %-22s void: %s; void_timings %s; %s timed\n' "$1" "$(fact "$1" 2)" "$(fact "$1" 3)" "$(fact "$1" 4)"
+    [ "$got" = "$2|$3|$4" ] || bad="${bad:+$bad; }$1: [$got], not [$2|$3|$4]"
+}
+because() { # <case> <ERE for the reason its first void cell is given>
+    fact "$1" 5 | grep -qE "$2" || bad="${bad:+$bad; }$1: its reason is [$(fact "$1" 5)]"
+}
+run_reason() { # <case> <ERE for the reason the record gives for the run>
+    fact "$1" 6 | grep -qE "$2" || bad="${bad:+$bad; }$1: the run's reason is [$(fact "$1" 6)]"
+}
+table() { # <case> <ERE that a line of its ledger must match>
+    grep -qE -- "$2" "$WORK/g17/$1/ledger.txt" 2>/dev/null || bad="${bad:+$bad; }$1: no ledger line matches [$2]"
+}
+no_table() { # <case> <ERE that no line of its ledger may match>
+    if grep -qE -- "$2" "$WORK/g17/$1/ledger.txt" 2>/dev/null || [ ! -s "$WORK/g17/$1/ledger.txt" ]; then
+        bad="${bad:+$bad; }$1: a ledger line matches [$2], or there is no ledger"
+    fi
+}
+rounds_1_2="r1-ar-again-greedy,r1-ar-greedy,r1-w6-greedy,r2-ar-again-greedy,r2-ar-greedy,r2-w6-greedy"
+over_run=" 9\.5 against a ceiling of 8\.0$"
+over=" 9\.5 against a ceiling of 8\.0 between its start and 60 s after its end$"
+
+# Each place a load reading comes from, and how far a reading reaches. The 1-minute average lags, so a
+# reading counts against a cell that ended up to 60 s before it: to the second, and no further.
+printf '     the load, by where it was read:\n'
+bad=""
+voided quiet none false 9
+voided row r2-w6-greedy true 9;             because row "^load1 reached$over"
+voided sample-inside r2-w6-greedy true 9;   because sample-inside "^load1 reached$over"
+voided sample-lag-edge r2-w6-greedy true 9
+voided sample-past-lag none false 9
+voided sample-before none false 9
+# With a lag of 0, as the sweep can be given: a reading counts up to the second the cell ended in.
+voided no-lag-edge r2-w6-greedy true 9
+voided no-lag-past none false 9
+voided end r2-w6-greedy true 9
+voided start r2-w6-greedy true 9
+voided at-ceiling none false 9
+# A try of the next cell that was refused 30 s after this one ended, at a load of 9.5: it counts against
+# this cell, and not against the next, whose rows are from its last try.
+voided refused-try r2-w6-greedy true 9
+voided two r1-ar-greedy,r3-w6-greedy true 9
+# Cells run back to back, as they do: the next cell's own last reading is high 40 s after this one ended.
+voided neighbour r2-w6-greedy,r3-ar-greedy true 9
+# A cell whose driver left with 1 and rows in its file is judged like any other.
+voided rows-and-rc-1 none false 9
+run_reason two "^2 of 9 timed cells are void; the ms columns are built from the other 7$"
+if [ -z "$bad" ]; then
+    verdict 0 "flag cell load" "a load reading over the ceiling voids the cells it was taken in or within 60 s after, and no others"
+else
+    verdict 1 "flag cell load" "$bad"
+fi
+
+# A cell that cannot be shown to have been quiet is void: unknown is not quiet.
+printf '     what is not known about a cell:\n'
+bad=""
+voided unrecorded r2-w6-greedy true 9;  because unrecorded "^no start and end are on record"
+# Its last try's line is short of a field, and an earlier try of it, refused on a quiet machine, is whole:
+# the earlier one must not answer for it.
+voided cut-line r2-w6-greedy true 9;    because cut-line "^the line for its last try is not whole$"
+voided unreadable r2-w6-greedy true 9;  because unreadable "^load1 reached 999\.0 "
+voided garbled r2-w6-greedy true 9;     because garbled "^a load reading taken while it ran does not parse$"
+# A time that does not parse leaves a reading with nowhere to go, so it counts against every cell.
+voided no-start all true 9;             because no-start "^a load reading has no time to place it by"
+voided sample-no-time all true 9;       because sample-no-time "^a load reading has no time to place it by"
+voided sample-no-load r1-ar-greedy true 9
+because sample-no-load "^a load reading taken while it ran does not parse$"
+# The last line on record for it says the try was refused, and a refused try writes no row: its rows are
+# from a try whose line is missing.
+voided last-line-lost r2-w6-greedy true 9;  because last-line-lost "^the last try on record for it was refused"
+voided end-before-start r2-w6-greedy true 9;  because end-before-start "^its end is before its start$"
+voided row-null r2-w6-greedy true 9;    because row-null "^a load reading taken while it ran does not parse$"
+voided row-nan r2-w6-greedy true 9;     because row-nan "^a load reading taken while it ran does not parse$"
+voided uncounted all true 9;            because uncounted "^the sleeps of hold 1 were not counted$"
+voided count-garbled all true 9;        because count-garbled "^the sleeps of hold 1 were not counted$"
+voided no-samples all true 9;           because no-samples "^no load samples were recorded"
+voided attempt attempt-1 true 10;       because attempt "^no start and end are on record"
+if [ -z "$bad" ]; then
+    verdict 0 "flag cell unknown" "a cell with no whole record of its last try, a reading that cannot be read or placed, uncounted sleeps or no load samples is void"
+else
+    verdict 1 "flag cell unknown" "$bad"
+fi
+
+# A sleep voids the cells of the hold it fell in. By hold, because the sleep log takes half a minute
+# to read: it is read as a hold starts and as it ends.
+printf '     a sleep, by the hold it fell in:\n'
+bad=""
+voided slept-hold-1 "$rounds_1_2" true 9;  because slept-hold-1 "^the machine slept during hold 1$"
+voided slept-hold-2 r3-ar-again-greedy,r3-ar-greedy,r3-w6-greedy true 9
+because slept-hold-2 "^the machine slept during hold 2$"
+voided slept-negative all true 9;          run_reason slept-negative "^machine slept during the window$"
+# Two counts for one hold, the second of them zero: the first still stands.
+voided slept-then-not all true 9;          because slept-then-not "^the machine slept during hold 1$"
+if [ -z "$bad" ]; then
+    verdict 0 "flag cell sleep" "a sleep voids the cells of the hold it fell in, and leaves the other hold's"
+else
+    verdict 1 "flag cell sleep" "$bad"
+fi
+
+# The ledger. One of w6's three cells is void and its row says 99 ms: the median is of the other two,
+# the row's draft count and digest are still there, and the cell is named above the table. Then what
+# leaving cells out can do to a comparison: thin the reference to one cell, or take the null control.
+printf '     the table, with void cells left out:\n'
+bad=""
+table quiet "^timings qualified: 9 timed cells, none void; .* is 2\.0 \(ceiling 8\.0\)$"
+table at-ceiling "^timings qualified: 9 timed cells, none void; .* is 8\.0 \(ceiling 8\.0\)$"
+table quiet "^w6 +8\.02/3/ 0\.02 +draft_n +15$"
+table quiet "^ +short-greedy: -2\.00 resolved \(floor 0\.20\)$"
+voided partly r2-w6-greedy true 9
+table partly "^TIMINGS PARTLY VOID: 1 of 9 timed cells are left out of the ms columns$"
+table partly "^  r2-w6-greedy: load1 reached$over"
+table partly "^w6 +8\.02/2/ 0\.02 +draft_n +15$"
+table partly "^ +short-greedy: -2\.00 resolved \(floor 0\.20\)$"
+table partly "^  w6 +greedy +\['changed', 'sha-w6'\]$"
+no_table partly "^TIMINGS VOID|99\.00|/3/90"
+voided thin-reference r1-ar-greedy,r2-ar-greedy true 9
+table thin-reference "^ar +10\.03/1/ 0\.00 +draft_n +15 +reference$"
+table thin-reference "^ +short-greedy: -2\.01 undetermined: the reference has n=1$"
+no_table thin-reference "resolved|inside the"
+voided no-null-control r1-ar-again-greedy,r2-ar-again-greedy,r3-ar-again-greedy true 9
+table no-null-control "^ar-again +- +draft_n +15$"
+table no-null-control "^ +short-greedy: -2\.00 undetermined: no null control in this column$"
+no_table no-null-control "resolved|inside the|^null control"
+voided no-reference r1-ar-greedy,r2-ar-greedy,r3-ar-greedy true 9
+table no-reference "^NOTE: no 'ar' rows are left once the void cells are out, so no arm has a reference"
+table no-reference "^ar +- +draft_n +15 +reference$"
+no_table no-reference "rows landed|short-greedy: "
+# The arm itself down to one cell, then the null control down to one: neither is a comparison.
+voided thin-arm r1-w6-greedy,r2-w6-greedy true 9
+table thin-arm "^w6 +8\.03/1/ 0\.00 +draft_n +15$"
+table thin-arm "^ +short-greedy: -1\.99 undetermined: n=1, no spread$"
+voided thin-null-control r1-ar-again-greedy,r2-ar-again-greedy true 9
+table thin-null-control "^ +short-greedy: -2\.00 undetermined: the null control has n=1$"
+no_table thin-null-control "resolved|inside the"
+# Two columns, and the null control void in the sampled one only: the greedy column keeps its cells and
+# its verdict, and the sampled one has none to give.
+voided one-column-loses-its-null r1-ar-again-sampled,r2-ar-again-sampled,r3-ar-again-sampled true 18
+table one-column-loses-its-null "^ar-again +10\.22/3/ 0\.02 +- +draft_n +30$"
+table one-column-loses-its-null "^w6 +8\.02/3/ 0\.02 +13\.02/3/ 0\.02 +draft_n +30$"
+table one-column-loses-its-null "^ +short-greedy: -2\.00 resolved \(floor 0\.20\)$"
+table one-column-loses-its-null "^ +short-sampled: -2\.00 undetermined: no null control in this column$"
+if [ -z "$bad" ]; then
+    verdict 0 "flag cell table" "the ledger leaves a void cell's timings out, keeps its digest and draft count, and calls no thinned comparison resolved"
+else
+    verdict 1 "flag cell table" "$bad"
+fi
+
+# The whole run. With every timed cell void the table is printed whole under the banner, as it was. With
+# no cell timed there is no cell to judge and the run's own answer stands. And a record written before
+# this, with no cells in it, reads as it did.
+printf '     the run as a whole:\n'
+bad=""
+voided all-busy all true 9
+run_reason all-busy "^each of the 9 timed cells is void; the first, r1-ar-again-greedy: load1 reached$over"
+table all-busy "^TIMINGS VOID: each of the 9 timed cells is void"
+table all-busy "^w6 +8\.03/3/90\.99 +draft_n +15$"
+no_table all-busy "PARTLY|^timings qualified"
+voided none-timed none false 0
+table none-timed "^timings qualified: no sleep, load1 peak 2\.0 over [0-9]+ samples \(ceiling 8\.0\)$"
+voided none-timed-busy none true 0;       run_reason none-timed-busy "^load1 peaked at$over_run"
+voided none-timed-garbled none true 0;    run_reason none-timed-garbled "^1 load sample\(s\) do not parse$"
+voided none-timed-slept none true 0;      run_reason none-timed-slept "^machine slept during the window$"
+voided none-timed-unsampled none true 0;  run_reason none-timed-unsampled "^no load samples were recorded"
+table none-timed-busy "^TIMINGS VOID: load1 peaked at$over_run"
+voided old-void "no cells in the record" true -
+table old-void "^TIMINGS VOID: load1 peaked at 35\.0 against a ceiling of 8\.0$"
+table old-void "^w6 +8\.03/3/90\.99 +draft_n +15$"
+voided old-quiet "no cells in the record" false -
+table old-quiet "^timings qualified: no sleep, load1 peak 3\.0 over 55 samples \(ceiling 8\.0\)$"
+table old-quiet "^w6 +8\.02/3/ 0\.02 +draft_n +15$"
+if [ -z "$bad" ]; then
+    verdict 0 "flag cell whole run" "with every timed cell void, none timed, or a record from before, the run reads as it did"
+else
+    verdict 1 "flag cell whole run" "$bad"
+fi
+
+# The shipped sweep, on the stand-ins, writing what those cases were given: two rounds, the second with
+# the arms in reverse. The load is a stand-in too: `$HOME/load-now`, which a cell can leave high behind
+# it. One cell sleeps, in the first hold. The fifth is refused once, so a second hold begins and the cell
+# is tried again in it. One cell, a sampled one, leaves the machine busy as it ends: its own last reading
+# is high, and so is the first reading of the cell after it, which is the next arm's greedy one, so that
+# each of those arms has one mode void and the other not. One fails with no row, where an earlier run in
+# the same directory left rows, a line that vouches for them, a sleep count and a load sample. Readings
+# here reach no further than the second they were taken in, since a cell of the stand-in driver lasts a
+# moment and not 45 s.
+cat >"$bin/sysctl" <<'EOF'
+#!/bin/bash
+if [ "$*" = "-n vm.loadavg" ] && [ -s "$HOME/load-now" ]; then
+    printf '{ %s 0.00 0.00 }\n' "$(cat "$HOME/load-now")"
+    exit 0
+fi
+exec /usr/sbin/sysctl "$@"
+EOF
+chmod +x "$bin/sysctl"
+if [ "$(PATH="$bin:$PATH" command -v sysctl)" != "$bin/sysctl" ] \
+    || [ "$(PATH="$bin:$PATH" command -v pmset)" != "$bin/pmset" ] \
+    || [ "$(PATH="$bin:$PATH" command -v launchctl)" != "$bin/launchctl" ]; then
+    verdict 1 "flag cell record" "the stand-in sysctl, pmset and launchctl are not first on PATH, so no window was run"
+else
+    fresh
+    echo 2.0 >"$home/cell-rows"; echo 2.0 >"$home/load-now"
+    echo cell-r1-ar-sampled >"$home/sleep-cell"
+    echo cell-r1-ar-pair-greedy >"$home/refuse-cell"
+    echo cell-r1-w6-sampled >"$home/busy-cell"
+    echo cell-r1-w4-greedy >"$home/fail-cell"
+    out="$WORK/g17-sweep"
+    mkdir -p "$out"
+    echo "r1-w4-greedy 1 0 1 2 0.1 0.1" >"$out/cell-times.txt"
+    echo "2 5" >"$out/hold-sleeps.txt"
+    echo "1 50.0" >"$out/load-samples.txt"
+    echo '{"runs": [{"variant": "w4", "prompt": "short", "decode_ms_per_token": 1.0, "text_sha": "stale", "load1_after": 0.1}], "errors": []}' \
+        >"$out/cell-r1-w4-greedy.json"
+    SWEEP_ROUNDS=2 SWEEP_MAX_LOAD=8 LOAD_LAG_S=0 flag_sweep "$out" &
+    pid=$!
+    sweep_ended "$pid" 900 "$out"
+    left="$(held_or_left)"
+    # What the window wrote, beside what its own log of tries says it did. Expected, in order: a line
+    # for each try; the holds they ran in; the refused cell's two tries; each hold's sleeps; the busy
+    # cell's two readings and the next cell's, and that it ended after it started; load samples that are
+    # a time and a load, the last of them no earlier than the last cell's end, which only the reading
+    # taken for the report can be; nothing left of the earlier run; every row under its cell's name;
+    # the cells judged void and why; and the lag and ceiling the record says it used.
+    cat >"$WORK/g17-wrote.py" <<'EOF'
+import json
+import sys
+from pathlib import Path
+
+out, refused, busy, failed = Path(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4]
+try:
+    tried = ["-".join(line.split()[:3]) for line in (out / "cells.txt").read_text().splitlines()]
+    times = [line.split() for line in (out / "cell-times.txt").read_text().splitlines()]
+    record = json.loads((out / "validity.json").read_text())
+    runs = json.loads((out / "port-flags.json").read_text())["runs"]
+    after = tried[tried.index(busy) + 1]
+    first_hold = sorted(set(tried[:tried.index(refused)]))
+    by_name = {line[0]: line for line in times}
+    samples = [line.split() for line in (out / "load-samples.txt").read_text().splitlines()]
+    began = int(times[0][3])
+    judged = {c["cell"]: c for c in record["cells"]}
+    void = sorted(name for name, c in judged.items() if c["void"])
+    holds = [line[1] for line in times]
+    print("a line for each try:", [line[0] for line in times] == tried and all(len(line) == 7 for line in times))
+    print("holds:", " ".join(f"{hold}x{holds.count(hold)}" for hold in sorted(set(holds))),
+          "in order:", holds == sorted(holds))
+    print("the refused cell:", " ".join(f"hold {line[1]} rc={line[2]}" for line in times if line[0] == refused))
+    print("sleeps by hold:", (out / "hold-sleeps.txt").read_text().replace("\n", ";"))
+    print("the busy cell", busy, "read", by_name[busy][5], "then", by_name[busy][6] + ", and", after,
+          by_name[after][5], "then", by_name[after][6])
+    print("the busy cell ended after it started:", int(by_name[busy][4]) > int(by_name[busy][3]))
+    print("load samples a time and a load:",
+          all(len(s) == 2 and began - 60 <= int(s[0]) <= began + 3600 and float(s[1]) in (2.0, 9.5) for s in samples),
+          "one or more for each hold and the report:", len(samples) >= 3,
+          "the last no earlier than the last cell's end:", int(samples[-1][0]) >= int(times[-1][4]))
+    print("of the earlier run:", sum(line[3] == "1" for line in times), "line(s),",
+          sum(s[0] == "1" for s in samples), "sample(s),",
+          sum(r.get("text_sha") == "stale" for r in runs), "row(s),", "judged" if failed in judged else "not judged")
+    print("rows under their cell:", sorted(r.get("cell") for r in runs) == sorted(set(tried) - {failed})
+          and all(r["cell"].endswith(f"-{r['variant']}-{r['mode']}") for r in runs), len(runs))
+    print("void as expected:", void == sorted(set(first_hold) | {busy, after}), len(void), "of", record["cells_timed"],
+          "of", len(set(tried)), "tried")
+    print("the first hold's:", sorted({judged[name]["reason"] for name in first_hold}))
+    print("the busy cell's and the next:", sorted({judged[name]["reason"] for name in (busy, after)}))
+    print("the refused cell void:", judged[refused]["void"], "in hold", judged[refused]["hold"])
+    print("lag", record["load1_lag_s"], "ceiling", record["load1_ceiling"], "void_timings", record["void_timings"],
+          "sleeps under lock", record["sleeps_under_lock"], "resumes", record["resumes"])
+except Exception as error:
+    print(f"raised {type(error).__name__}: {error}")
+EOF
+    wrote="$("$PY" "$WORK/g17-wrote.py" "$out" r1-ar-pair-greedy r1-w6-sampled r1-w4-greedy 2>&1)"
+    printf '%s\n' "$wrote" | sed 's/^/       /'
+    # The ledger. w6 keeps both greedy cells and one sampled, the one that did not say 99 ms; w6-all
+    # keeps one greedy and both sampled. Every row's draft count is still there.
+    banner="$(grep -c "TIMINGS PARTLY VOID: 6 of 47 timed cells are left out of the ms columns" "$out/window.log" 2>/dev/null)"
+    busy_arm="$(grep -cE "^w6 +10\.00/2/ 0\.00 +10\.00/1/ 0\.00 +draft_n +20$" "$out/window.log" 2>/dev/null)"
+    next_arm="$(grep -cE "^w6-all +10\.00/1/ 0\.00 +10\.00/2/ 0\.00 +draft_n +20$" "$out/window.log" 2>/dev/null)"
+    printf '       rc=%s, lock or markers left %s; the ledger: banner %s, w6 as expected %s, w6-all as expected %s\n' \
+        "$rc" "$left" "$banner" "$busy_arm" "$next_arm"
+    want="a line for each try: True
+holds: 1x5 2x44 in order: True
+the refused cell: hold 1 rc=75 hold 2 rc=0
+sleeps by hold: 1 1;2 0;
+the busy cell r1-w6-sampled read 2.0 then 9.5, and r1-w6-all-greedy 9.5 then 2.0
+the busy cell ended after it started: True
+load samples a time and a load: True one or more for each hold and the report: True the last no earlier than the last cell's end: True
+of the earlier run: 0 line(s), 0 sample(s), 0 row(s), not judged
+rows under their cell: True 47
+void as expected: True 6 of 47 of 48 tried
+the first hold's: ['the machine slept during hold 1']
+the busy cell's and the next: ['load1 reached 9.5 against a ceiling of 8.0 between its start and 0 s after its end']
+the refused cell void: False in hold 2
+lag 0.0 ceiling 8.0 void_timings True sleeps under lock 1 resumes 1"
+    if [ "$wrote" = "$want" ] && [ "$rc" = 0 ] && [ "$left" = 0 ] && [ "$banner" = 1 ] && [ "$busy_arm" = 1 ] && [ "$next_arm" = 1 ]; then
+        verdict 0 "flag cell record" "the sweep writes each try's start, end, hold and load, and each hold's sleeps, and its report voids the cells they touch"
+    else
+        verdict 1 "flag cell record" "rc=$rc left=$left banner=$banner w6=$busy_arm w6-all=$next_arm; wrote [$(printf '%s' "$wrote" | tr '\n' ';')]"
+    fi
 fi
 
 say ""

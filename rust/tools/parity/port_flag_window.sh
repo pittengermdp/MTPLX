@@ -311,6 +311,15 @@ QUEUE_BUDGET_S="${QUEUE_BUDGET_S:-21600}"
 # How many times production is asked whether it is back, ten seconds apart. Fifteen minutes, as it was.
 RESTORE_TRIES="${RESTORE_TRIES:-90}"
 LOAD_SAMPLES="$OUT_DIR/load-samples.txt"
+# What the report judges each cell's timings by: see the validity block. One line for each try of a cell
+# (its name, the hold it ran in, how it left, when it started and ended, the load read at each end), and
+# one for each hold that ended (its number, the sleeps counted in it).
+CELL_TIMES="$OUT_DIR/cell-times.txt"
+HOLD_SLEEPS_LOG="$OUT_DIR/hold-sleeps.txt"
+HOLD=0
+# How long after a cell ends a load reading still counts against it. The 1-minute average lags: a job that
+# starts in a cell's last seconds has barely moved it when the cell's own last reading is taken.
+LOAD_LAG_S="${LOAD_LAG_S:-60}"
 EVICTED=0
 SAMPLER_PID=""
 WAITED_S=0
@@ -448,11 +457,16 @@ identity() {
 # never slept (the ordinary case) that raised and validity.json was never written.
 sleep_markers() { local n; n=$(pmset -g log 2>/dev/null | grep -c "Entering Sleep"); printf '%s' "${n:-0}"; }
 # Sleeps are counted hold by hold, not from the first lock to the report: a sleep while this window waits
-# to resume stops no clock a cell was reading.
+# to resume stops no clock a cell was reading. Each hold's count is written down as the hold ends, and the
+# report voids the cells of a hold that has one. By hold and not by cell: reading the sleep log took 30 s
+# on 2026-12-23, which is most of a cell, with the lock held.
 SLEPT_HELD=0
 HOLD_SLEEPS=""
 end_hold_sleeps() { # <the count now>
-    [[ -n "$HOLD_SLEEPS" ]] && SLEPT_HELD=$(( SLEPT_HELD + $1 - HOLD_SLEEPS ))
+    if [[ -n "$HOLD_SLEEPS" ]]; then
+        SLEPT_HELD=$(( SLEPT_HELD + $1 - HOLD_SLEEPS ))
+        printf '%s %s\n' "$HOLD" "$(( $1 - HOLD_SLEEPS ))" >>"$HOLD_SLEEPS_LOG"
+    fi
     HOLD_SLEEPS=""
 }
 
@@ -463,11 +477,12 @@ end_hold_sleeps() { # <the count now>
 # The sweep runs ~55 minutes (72 cells), and the contamination I actually hit on 2026-12-21 was a job that
 # started *after* entry: an unrelated `ln2_logger perf` pushed load1 to 35-40 mid-window, and the only CPU
 # figure this script kept was `load1_after` per cell, printed at the end as prose. The table of ms/token
-# deltas above it still read as findings. A ceiling checked once at admission cannot see that, so the peak is
-# measured and then used to void the timings in `validity.json`. It samples while the lock is held, and
-# not while the window waits to resume: every hold appends to the one file.
+# deltas above it still read as findings. A ceiling checked once at admission cannot see that, so the load is
+# sampled and then used in `validity.json` to void the cells it was high for. It samples while the lock
+# is held, and not while the window waits to resume: every hold appends to the one file.
 start_hold() {
     say "lock taken; free $(free_gib) GiB; swap used $(swap_used_gib) GiB; load $(uptime | sed 's/.*averages\?: //')"
+    HOLD=$((HOLD + 1))
     HOLD_SLEEPS="$(sleep_markers)"
     (
         while :; do
@@ -509,7 +524,10 @@ if [[ "${IDENTITY%% *}" != "$BIN_SHA" ]]; then
     say "the binary changed while this window queued: sha256 $BIN_SHA then, ${IDENTITY%% *} now, which the cells run"
     BIN_SHA="${IDENTITY%% *}"
 fi
+# Emptied with the samples: a line left by an earlier run in this directory would vouch for this one's rows.
 : > "$LOAD_SAMPLES"
+: > "$CELL_TIMES"
+: > "$HOLD_SLEEPS_LOG"
 start_hold
 SLEEPS_BEFORE="$HOLD_SLEEPS"
 
@@ -630,6 +648,9 @@ for round in $(seq 1 "$ROUNDS"); do
             # Until the cell is not refused: a refused one started no server and wrote no row, and is run
             # again once the window has resumed. `cells.txt` has a line for each try.
             while :; do
+                # Gone before each try, so the rows the report finds are this try's and no earlier one's.
+                rm -f "$cell"
+                cell_t0="$(date +%s)"; cell_l0="$(load1)"
                 "$PY" scripts/bench/qwen4_port/bench_port_fixes.py \
                     --pack "$PACK" --bin "$label=$RS::$flags --no-session-bank" \
                     --rounds 1 --port "$PORT" \
@@ -644,6 +665,8 @@ for round in $(seq 1 "$ROUNDS"); do
                 wait "$child"
                 rc=$?
                 child=""
+                printf '%s %s %s %s %s %s %s\n' "r${round}-${label}-${mode}" "$HOLD" "$rc" \
+                    "$cell_t0" "$(date +%s)" "$cell_l0" "$(load1)" >>"$CELL_TIMES"
                 got=0
                 [[ -s "$cell" ]] && got=$("$PY" -c "
 import json,sys
@@ -686,9 +709,14 @@ for part in sorted(list(out.glob("cell-*.json")) + list(out.glob("attempt-*.json
     # "-3.76 ms vs ar" for a table whose printed column header claimed it was greedy-only.
     mode = "sampled" if part.name.endswith("-sampled.json") else (
         "greedy" if part.name.endswith("-greedy.json") else "unknown")
+    # And the cell, by the name the window writes its start and end under: the validity block judges the
+    # timings cell by cell, and the ledger leaves a void cell's rows out of the ms columns.
+    cell = part.name[:-len(".json")]
+    cell = cell[len("cell-"):] if cell.startswith("cell-") else cell
     for row in got:
         if isinstance(row, dict):
             row.setdefault("mode", mode)
+            row["cell"] = cell
     runs.extend(got)
     errors.extend(data.get("errors", []))
     parts.append(part.name)
@@ -703,6 +731,11 @@ EOF
 SLEEPS_AFTER="$(sleep_markers)"
 end_hold_sleeps "$SLEEPS_AFTER"
 say "pmset sleep entries before/after: $SLEEPS_BEFORE / $SLEEPS_AFTER, $SLEPT_HELD of them while the lock was held"
+# One more reading while the sampler is up. A cell is judged by the load up to a minute after it ended,
+# and the last cell has no cell after it to read the load as it starts, while the sampler's next reading
+# may be most of that minute away. This one comes after the sleep log has been read, so it is as late as
+# the report allows without holding the lock longer for it.
+[[ -n "${SAMPLER_PID:-}" ]] && printf '%s %s\n' "$(date +%s)" "$(load1)" >>"$LOAD_SAMPLES"
 # Stop sampling before reading it, so the peak covers the sweep and not the report.
 stop_sampler
 if [[ -s "$LOAD_SAMPLES" ]]; then
@@ -711,13 +744,14 @@ else
     say "WARNING: no load samples were recorded, so the timings below are unqualified rather than verified quiet"
 fi
 python3 - "$OUT_DIR" "$HALTED" "$SLEEPS_BEFORE" "$SLEEPS_AFTER" "$BIN_SHA" "$MAX_LOAD" "$NOT_QUIET" \
-    "$RESUMES" "$SLEPT_HELD" "$END_REASON" <<'EOF'
-import json, sys
+    "$RESUMES" "$SLEPT_HELD" "$END_REASON" "$LOAD_LAG_S" "$NOT_QUIET_RC" <<'EOF'
+import json, math, sys
 from pathlib import Path
 out, halted, before, after, sha = (Path(sys.argv[1]), int(sys.argv[2]),
                                    int(sys.argv[3]), int(sys.argv[4]), sys.argv[5])
 ceiling, not_quiet = float(sys.argv[6]), int(sys.argv[7])
 resumes, slept, end_reason = int(sys.argv[8]), int(sys.argv[9]) != 0, sys.argv[10]
+lag, refused_rc = max(0.0, float(sys.argv[11])), sys.argv[12]
 data = {}
 try:
     data = json.loads((out / "port-flags.json").read_text())
@@ -725,18 +759,122 @@ except Exception:
     pass
 runs = data.get("runs", [])
 
+
+def number(text):  # a time or a load, or None for anything that is not a finite number
+    try:
+        value = float(text)
+    except (TypeError, ValueError):
+        return None
+    return value if math.isfinite(value) else None
+
+
+def fields(name):  # the lines of one of the window's record files, split on spaces
+    try:
+        return [line.split() for line in (out / name).read_text().splitlines()]
+    except FileNotFoundError:
+        return []
+
+
 # The run's own load peak, from the sampler. Absent samples are a gate that did not run, which must not be
-# reported as a gate that passed: `loads_ok = peak is not None and peak <= ceiling` treats a missing file as a
-# refusal, and the note says so rather than leaving the table to look verified.
-peak, samples = None, 0
-try:
-    vals = [float(line.split()[1]) for line in
-            (out / "load-samples.txt").read_text().splitlines() if len(line.split()) >= 2]
-    if vals:
-        peak, samples = max(vals), len(vals)
-except FileNotFoundError:
-    pass
-loads_ok = peak is not None and peak <= ceiling
+# reported as a gate that passed: `loads_ok` needs a peak, so a missing file is a refusal, and the note
+# says so rather than leaving the table to look verified. A sample is a time and a load. One that does not
+# parse is a reading that was taken and cannot be used: it is counted against the run, where it used to
+# raise and leave no record at all.
+sampler = [(number(f[0]), number(f[1]) if len(f) >= 2 else None) for f in fields("load-samples.txt") if f]
+vals = [value for _, value in sampler if value is not None]
+peak, samples = (max(vals), len(vals)) if vals else (None, 0)
+unread = sum(1 for at, value in sampler if at is None or value is None)
+loads_ok = peak is not None and peak <= ceiling and not unread
+run_reason = (
+    None if (not slept and loads_ok) else
+    ("machine slept during the window" if slept else
+     (f"{unread} load sample(s) do not parse" if unread else
+      (f"load1 peaked at {peak} against a ceiling of {ceiling}" if peak is not None
+       else "no load samples were recorded, so the run cannot be shown to have been quiet"))))
+
+
+# Cell by cell. The run's own answer above voided every timing for one busy minute, and a sweep that
+# resumes after a busy spell has one by construction. A cell's timings are void if the load was over the
+# ceiling at any reading taken while its driver was up, or within `lag` seconds after: the 1-minute average
+# lags, so a job that starts in a cell's last seconds shows in the next reading and not in that cell's own.
+# The readings are the sampler's, the window's own at each end of every try of every cell, and the
+# driver's `load1_after` on each of the cell's rows. A cell is void too if the machine slept during the
+# hold it ran in, and wherever the answer is not known: no start and end on record, or a line for them
+# that is not whole, or one that says the try was refused; a reading that does not parse; a reading with
+# no time to place it by, which then counts against every cell; a hold whose sleeps were not counted; no
+# sampler reading at all. Unknown is not quiet.
+readings = list(sampler)
+tries = {}  # the last try of each cell, which is the one whose rows are in the cell's file
+for f in fields("cell-times.txt"):
+    if f:
+        # The last line that names the cell, whole or not: an earlier try must not answer for a later
+        # one whose line was cut short.
+        tries[f[0]] = f
+    if len(f) == 7:
+        readings += [(number(f[3]), number(f[5])), (number(f[4]), number(f[6]))]
+adrift = sum(1 for at, _ in readings if at is None)
+hold_sleeps = {}  # every count written for a hold: there is one, and a second must not hide the first
+for f in fields("hold-sleeps.txt"):
+    if f:
+        hold_sleeps.setdefault(f[0], []).append(number(f[1]) if len(f) == 2 else None)
+rows_of = {}
+for r in runs:
+    rows_of.setdefault(str(r.get("cell")), []).append(r)
+cells = []
+for name in sorted(rows_of):
+    entry = {"cell": name, "hold": None, "start": None, "end": None, "load1_peak": None, "load1_readings": 0}
+    record = tries.get(name)
+    whole = record is not None and len(record) == 7
+    start, end = (number(record[3]), number(record[4])) if whole else (None, None)
+    if record is None:
+        reason = "no start and end are on record for it, so it cannot be shown to have been quiet"
+    elif not whole:
+        reason = "the line for its last try is not whole"
+    elif record[2] == refused_rc:
+        # A refused try writes no row, so these rows are from a try whose line is missing.
+        reason = "the last try on record for it was refused, and a refused try writes no row"
+    elif start is None or end is None:
+        reason = "its start or its end does not parse"
+    elif end < start:
+        reason = "its end is before its start"
+    else:
+        seen = [value for at, value in readings if at is not None and start <= at <= end + lag]
+        seen += [number(r.get("load1_after")) for r in rows_of[name] if "load1_after" in r]
+        known = [value for value in seen if value is not None]
+        slept_in_hold = hold_sleeps.get(record[1])
+        entry.update(hold=record[1], start=start, end=end, load1_readings=len(known),
+                     load1_peak=max(known) if known else None)
+        if peak is None:
+            reason = "no load samples were recorded, so no cell can be shown to have been quiet"
+        elif adrift:
+            reason = "a load reading has no time to place it by, so it counts against every cell"
+        elif len(known) != len(seen):
+            reason = "a load reading taken while it ran does not parse"
+        elif max(known) > ceiling:
+            reason = (f"load1 reached {max(known)} against a ceiling of {ceiling} between its start and "
+                      f"{lag:g} s after its end")
+        elif not slept_in_hold or None in slept_in_hold:
+            reason = f"the sleeps of hold {record[1]} were not counted"
+        elif any(count != 0 for count in slept_in_hold):
+            reason = f"the machine slept during hold {record[1]}"
+        else:
+            reason = None
+    entry.update(void=reason is not None, reason=reason)
+    cells.append(entry)
+void_cells = [c["cell"] for c in cells if c["void"]]
+if not cells:
+    # Nothing was timed, so there is no cell to judge: the run's own answer, as it always was.
+    void_timings, void_reason = slept or not loads_ok, run_reason
+elif not void_cells:
+    void_timings, void_reason = False, None
+elif len(void_cells) < len(cells):
+    void_timings = True
+    void_reason = (f"{len(void_cells)} of {len(cells)} timed cells are void; the ms columns are built "
+                   f"from the other {len(cells) - len(void_cells)}")
+else:
+    void_timings = True
+    void_reason = run_reason or (f"each of the {len(cells)} timed cells is void; the first, "
+                                 f"{cells[0]['cell']}: {cells[0]['reason']}")
 (out / "validity.json").write_text(json.dumps({
     # Cells, not a driver exit code: every cell is its own process, so there is no
     # single rc to report and an arm missing from the table is the failure to show.
@@ -756,20 +894,23 @@ loads_ok = peak is not None and peak <= ceiling
     # The first hold's reading and the report's, and how many sleeps fell inside a hold. Only those void:
     # between holds no cell is running, and the wait there can be hours.
     "sleeps_before": before, "sleeps_after": after, "sleeps_under_lock": int(sys.argv[9]),
-    "load1_peak": peak, "load1_samples": samples, "load1_ceiling": ceiling,
-    # Timing validity: a sleep inside the window fabricates rates (perf_counter stops across sleep), and a
-    # busy CPU invalidates them even with memory ample. Both void the ms columns while leaving the cell
-    # coverage and the output digests usable, so the record says which is which instead of discarding the run.
-    "void_timings": slept or not loads_ok,
-    "timings_void_reason": (
-        None if (not slept and loads_ok) else
-        ("machine slept during the window" if slept else
-         (f"load1 peaked at {peak} against a ceiling of {ceiling}" if peak is not None
-          else "no load samples were recorded, so the run cannot be shown to have been quiet"))),
-    "note": "perf_counter stops across macOS sleep, so any sleep inside the window fabricates rates; load is "
-            "sampled every 60 s across the sweep because a saturated CPU voids timings even when memory is "
-            "ample, and the entry gate alone cannot see a job that starts mid-run; read n per cell from the "
-            "ledger, since a cell that died leaves its group thin rather than failing the run",
+    "load1_peak": peak, "load1_samples": samples, "load1_ceiling": ceiling, "load1_lag_s": lag,
+    # Timing validity, cell by cell: a sleep inside a hold fabricates rates (perf_counter stops across
+    # sleep), and a busy CPU invalidates them even with memory ample. Both void the ms columns of the cells
+    # they touched while leaving the cell coverage and the output digests usable, so the record says which
+    # is which instead of discarding the run.
+    "cells": cells,
+    "cells_timed": len(cells), "cells_void": len(void_cells), "void_cells": void_cells,
+    # True if any timed cell is void, so a reader that asks only this is never told that a run with void
+    # cells in it is clean. With no timed cell it is the run's own answer, as it was.
+    "void_timings": void_timings,
+    "timings_void_reason": void_reason,
+    "note": "perf_counter stops across macOS sleep, so a sleep inside a hold fabricates rates; load is read "
+            "at each end of every cell, every 60 s by a sampler and by the driver after each row, because a "
+            "saturated CPU voids timings even when memory is ample and the entry gate alone cannot see a "
+            "job that starts mid-run; `cells` says which cells that voids, and the ledger builds its ms "
+            "columns from the others; read n per cell from the ledger, since a void cell or one that died "
+            "leaves its group thin rather than failing the run",
 }, indent=1))
 EOF
 
@@ -792,9 +933,26 @@ try:
     val = json.loads((out / "validity.json").read_text())
 except Exception:
     val = {}
-if val.get("void_timings"):
+# The record judges the timings cell by cell. With some cells void, their rows are left out of the ms
+# columns and the table is built from the rest; with every cell void, or a record from before there were
+# cells in it, the whole table is printed for completeness under the banner, as it always was.
+judged = {str(c.get("cell")): c for c in val.get("cells") or [] if isinstance(c, dict)}
+void_cells = sorted(name for name, c in judged.items() if c.get("void"))
+left_out: set[str] = set()
+if val.get("void_timings") and len(void_cells) == len(judged):
     print(f"TIMINGS VOID: {val.get('timings_void_reason', 'reason not recorded')}")
     print("  the ms/token table below is printed for completeness. Digests and cell coverage remain valid.\n")
+elif void_cells:
+    left_out = set(void_cells)
+    print(f"TIMINGS PARTLY VOID: {len(void_cells)} of {len(judged)} timed cells are left out of the ms columns")
+    for name in void_cells:
+        print(f"  {name}: {judged[name].get('reason')}")
+    print("  n in the table counts the cells that are left. Digests and cell coverage cover every cell.\n")
+elif judged:
+    peaks = [c["load1_peak"] for c in judged.values() if c.get("load1_peak") is not None]
+    print(f"timings qualified: {len(judged)} timed cells, none void; no sleep in their holds, and the highest "
+          f"load1 reading against any of them is {max(peaks) if peaks else None} "
+          f"(ceiling {val.get('load1_ceiling')})\n")
 elif val:
     print(f"timings qualified: no sleep, load1 peak {val.get('load1_peak')} over "
           f"{val.get('load1_samples')} samples (ceiling {val.get('load1_ceiling')})\n")
@@ -815,7 +973,11 @@ for r in runs:
         unmoded += 1
         continue
     keyed = f"{name}-{mode}"
-    arms.setdefault(r["variant"], {}).setdefault(keyed, []).append(r["decode_ms_per_token"])
+    # The arm and its column are there whether or not the row is counted: an arm whose only rows are from
+    # void cells still has a line in the table, with its draft count and nothing in the ms column.
+    column = arms.setdefault(r["variant"], {}).setdefault(keyed, [])
+    if str(r.get("cell")) not in left_out:
+        column.append(r["decode_ms_per_token"])
     stats = r.get("server_timings") or {}
     drafted[r["variant"]] = drafted.get(r["variant"], 0) + int(stats.get("draft_n") or 0)
 # Refused, and said so. Refusing in silence left the table to explain itself wrongly: on the committed
@@ -835,7 +997,9 @@ print(f"{'':14s} " + " ".join(f"{'median/n/spread':>17s}" for _ in cols))
 # here to catch: the line was wrong in both halves.
 base = {c: statistics.median(v) for c, v in arms.get("ar", {}).items() if v}
 if not base:
-    print("NOTE: no 'ar' rows " + ("were admitted" if unmoded else "landed")
+    ar_void = any(r.get("variant") == "ar" and str(r.get("cell")) in left_out for r in runs)
+    print("NOTE: no 'ar' rows " + ("were admitted" if unmoded else
+                                   "are left once the void cells are out" if ar_void else "landed")
           + ", so no arm has a reference and every 'vs ar' column below is empty")
 
 # The noise floor is measured, not assumed. `ar-again` is the same configuration run twice for exactly this
@@ -873,6 +1037,13 @@ for label in sorted(arms):
             bar = max(spread, null_drift.get(c, 0.0))
             if len(vals) < 2:
                 tag = "undetermined: n=1, no spread"
+            # Leaving void cells out can thin the reference or take the null control from a column, and
+            # a delta against either is not a finding: with no drift to clear, any difference "resolves".
+            elif len(arms["ar"][c]) < 2:
+                tag = "undetermined: the reference has n=1"
+            elif "ar-again" in arms and len(arms["ar-again"].get(c, [])) < 2:
+                tag = ("undetermined: the null control has n=1" if arms["ar-again"].get(c)
+                       else "undetermined: no null control in this column")
             elif abs(d) <= bar:
                 tag = f"inside the {bar:.2f} ms floor"
             else:
