@@ -19,7 +19,8 @@
 #
 #   bash rust/tools/parity/ttft_plan_window.sh
 #
-# Refuses ports 8000/8003. Writes no thermal setting. `STOP=1`-file checked between cells.
+# Refuses ports 8000/8003. Writes no thermal setting. `STOP=1`-file checked between cells. A TERM or INT
+# ends the window: at once in the queue or in a cell, and when the build in hand ends during a build.
 
 set -uo pipefail
 
@@ -91,9 +92,34 @@ room() {
 }
 
 restore_worktree() { git switch -q --detach refs/remotes/origin/main 2>/dev/null; }
+
+# ---------------------------------------------------------------- leaving, at the end or by a stop
+# One way out, whatever the window is doing. A stop (TERM or INT) exits, and the EXIT trap undoes what is
+# held: the cell in hand, the checkout, production's eviction, the lock, the queue marker.
+#
+# It was `trap release EXIT TERM INT`. A trap that only cleans up returns to the script: a TERM gave the
+# lock back, restored production, and the window went on to its next build or cell with no lock, beside
+# production. In the queue the same TERM removed the marker and left the window waiting, to take the lock
+# later with nothing in the queue to say so.
+POLL_S="${POLL_S:-30}"
+EVICTED=0
+MOVED=0  # 1 once this window has switched the checkout away from origin/main
+child="" # the queue's poll, then the cell in hand, while each is up
 release() {
-    restore_worktree
-    if [[ "${EVICTED:-0}" == "1" ]]; then
+    trap '' TERM INT # a second stop must not cut this short with the lock still held
+    if [[ -n "$child" ]]; then
+        # First, and before production comes back: the eviction exists so two packs are never resident at
+        # once. TERM, on which the cell stops the server it started; then 45 s; then KILL: the lock is not
+        # kept for a process that will not go.
+        kill "$child" 2>/dev/null
+        for _ in $(seq 1 45); do kill -0 "$child" 2>/dev/null || break; sleep 1; done
+        kill -9 "$child" 2>/dev/null
+        wait "$child" 2>/dev/null
+    fi
+    # Only a checkout this window moved. This ran on every exit, the queue included, where the checkout
+    # belongs to whichever window holds the lock and may be building from it.
+    if [[ "$MOVED" == "1" ]]; then restore_worktree; fi
+    if [[ "$EVICTED" == "1" ]]; then
         say "restoring production serve"
         launchctl bootstrap "gui/$(id -u)" "$SERVE_PLIST" >/dev/null 2>&1
         for _ in $(seq 1 90); do
@@ -102,12 +128,15 @@ release() {
         done
         say "production: $(curl -s -m 5 http://127.0.0.1:8003/health 2>/dev/null | head -c 120)"
     fi
-    if [[ -d "$LOCK" ]] && grep -q "pid $$" "$LOCK/owner" 2>/dev/null; then
+    # `pid N` to the end of the line: `pid 249` is the start of `pid 2493`.
+    if [[ -d "$LOCK" ]] && grep -q "pid $$\$" "$LOCK/owner" 2>/dev/null; then
         rm -f "$LOCK/owner"; rmdir "$LOCK" 2>/dev/null; say "lock released"
     fi
     rm -f "$QUEUED/ttft-plan-$$"
 }
-trap release EXIT TERM INT
+trap release EXIT
+trap 'say "stopped by TERM"; exit 143' TERM
+trap 'say "stopped by INT"; exit 130' INT
 
 : > "$QUEUED/ttft-plan-$$"
 start="$(date +%s)"
@@ -127,25 +156,34 @@ while :; do
             "$free" "$MIN_FREE_GIB" "$swap" "$MAX_SWAP_USED_GIB" \
             && say "waiting: free $free GiB (floor $MIN_FREE_GIB), swap $swap GiB (ceiling $MAX_SWAP_USED_GIB; negative means unreadable)"
     fi
-    sleep 30
+    # In the background and waited for, so a stop does not wait the poll out.
+    sleep "$POLL_S" &
+    child=$!
+    wait "$child"
+    child=""
 done
 printf 'ttft-plan %s pid %s\n' "$STAMP" "$$" >"$LOCK/owner"
 say "lock taken; free $(free_gib) GiB; swap $(swap_used_gib) GiB; load $(uptime | sed 's/.*averages: //')"
 
-EVICTED=0
 if [[ "$EVICT" == "1" ]] && curl -s -m 5 http://127.0.0.1:8003/health >/dev/null 2>&1; then
     say "evicting production serve: TTFT at the 50 ms scale is not measurable beside a resident 23 GiB model"
+    # Before the bootout, not after the waits that follow it: a stop in between has to bring it back.
+    EVICTED=1
     launchctl bootout "gui/$(id -u)/$SERVE_LABEL" >/dev/null 2>&1
     for _ in $(seq 1 30); do pgrep -f "mtplx.server.openai" >/dev/null || break; sleep 2; done
     sleep 15
-    EVICTED=1
     say "production down; free $(free_gib) GiB; swap $(swap_used_gib) GiB"
 fi
 
 # ---------------------------------------------------------------- build both binaries
 # Same shared target directory, one after the other: only two files differ between the commits, so each
 # build is incremental. The binary is copied out immediately because the next build overwrites it in place.
+#
+# The builds stay in the foreground, so a stop shows when the build in hand ends, and nothing follows it. A
+# build is not killed: cargo does not pass a TERM on to the compilers it started, and they would go on
+# writing to the shared target directory after the lock had gone back.
 say "--- building before ($BEFORE) ---"
+MOVED=1
 git switch -q --detach "$BEFORE" || { say "abort: cannot detach at $BEFORE"; exit 1; }
 ( cd "$WORKTREE/rust" && "$CARGO" build --release -p mtplx-cli ) || { say "abort: before build failed"; exit 1; }
 cp "$HOME/.cargo-target/release/mtplx-rs" "$OUT_DIR/rs-before"
@@ -178,8 +216,12 @@ for words in $WORDS; do
             esac
             "$PY" "$WORKTREE/rust/tools/parity/ttft_one.py" --binary "$bin" --pack "$PACK" \
                 --port "$PORT" --words "$words" --out "$OUT_DIR/cell-$(printf '%02d' $i)-$words-$label.json" \
-                >/dev/null
+                >/dev/null &
+            child=$!
+            # In the background and waited for, so a stop reaches the cell: see `release`.
+            wait "$child"
             rc=$?
+            child=""
             printf 'cell %02d words=%s arm=%s rc=%s %s\n' "$i" "$words" "$label" "$rc" "$(date '+%H:%M:%S')" \
                 >>"$OUT_DIR/cells.txt"
             say "cell $i words=$words $label rc=$rc"

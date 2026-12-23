@@ -316,6 +316,715 @@ else
 fi
 fi
 
+# ---------------------------------------------------------------- G8 lane window: quiet is asked before the lock
+# On 2026-12-22 lane_speed_window.sh took the model-load lock on memory alone and then waited inside it
+# for the driver's quiet gate: ten hours at a load over 100, nothing measured, everything else locked out. The
+# gate is now asked first. Three things would make that inert: a gate that admits a busy machine, a loop
+# that takes the lock without asking, and a stopped window that leaves its queue marker behind. The
+# first runs the shipped block against the real driver on forced readings. The other two run the shipped
+# script whole against a stand-in HOME, driver and binary, so no real lock, server or model is involved.
+say ""
+say "G8  lane_speed_window.sh quiet gate, asked before the lock"
+block="$WORK/quiet_outside.py"
+extract_block "$HERE/lane_speed_window.sh" '"$PY" - "$WORKTREE/scripts/bench/qwen4_port"' >"$block"
+if [ ! -s "$block" ]; then
+    verdict 1 "quiet gate" "could not extract the block"
+else
+    inert=0
+    # load, gpu, free percent, against the window's own limits: load <= 5.0, gpu <= 12%, free >= 40%.
+    # The admitted case matters as much as the refused ones: a block that cannot run refuses everything.
+    for shape in "35 0 90|refuse" "3 0 90|admit" "3 none 90|refuse" "3 60 90|refuse" "3 0 10|refuse"; do
+        read -r -a readings <<<"${shape%%|*}"
+        if "$PY" "$block" "$HERE/../../../scripts/bench/qwen4_port" 5.0 12 40 0 "${readings[@]}" \
+            >"$WORK/g8-gate.out" 2>&1; then got=admit; else got=refuse; fi
+        printf '     load/gpu/free %-10s -> %s\n' "${readings[*]}" "$got"
+        [ "$got" = "${shape#*|}" ] || inert=$((inert + 1))
+    done
+    if [ "$inert" = "0" ]; then
+        verdict 0 "quiet gate" "refuses high load, a busy or unreadable GPU and low memory; admits a quiet machine"
+    else
+        verdict 1 "quiet gate" "$inert of 5 readings answered wrong: $(tail -1 "$WORK/g8-gate.out")"
+    fi
+fi
+
+home="$WORK/g8-home"; tree="$WORK/g8-tree"
+locks="$home/.mtplx/locks"
+mkdir -p "$locks/m5-window-queued" "$tree/scripts/bench/qwen4_port" \
+    "$tree/rust/tools/parity/results/fullpack-20261219"
+: >"$tree/rust/tools/parity/results/fullpack-20261219/production.env"
+: >"$tree/rust/tools/parity/stock.env"
+# The stand-in driver writes down whether the lock was held each time it was asked, and is busy while
+# `$HOME/busy` exists.
+cat >"$tree/scripts/bench/qwen4_port/bench_port_fixes.py" <<'EOF'
+import os
+from pathlib import Path
+
+
+def wait_quiet(load_max, gpu_max, mem_min, hold_s, deadline_s):
+    home = Path(os.environ["HOME"])
+    with open(home / "asked", "a") as asked:
+        asked.write("held\n" if (home / ".mtplx/locks/m5-model-load").is_dir() else "free\n")
+    if (home / "busy").exists():
+        raise TimeoutError("stand-in driver is busy")
+    return {"stand_in": True}
+
+
+if __name__ == "__main__":  # run as the driver: stay up until stopped, and say what a stop found
+    import signal
+    import sys
+    import time
+
+    home = Path(os.environ["HOME"])
+
+    def stopped(signum, frame):
+        time.sleep(1)  # still shutting down: the lock must not go back before this returns
+        held = (home / ".mtplx/locks/m5-model-load").is_dir()
+        (home / "driver-stopped").write_text("held" if held else "free")
+        sys.exit(128 + signum)
+
+    signal.signal(signal.SIGTERM, stopped)
+    (home / "driver.pid").write_text(str(os.getpid()))
+    while True:
+        time.sleep(1)
+EOF
+# `/usr/bin/true` as the binary unless one is given: the window's preflight then aborts before any server
+# or driver starts. `exec`, so that in the background `$!` is the window itself and not a shell around it:
+# the window names its queue marker after its own pid, and a stop sent to a wrapper would leave the window
+# running.
+LANE_PORT="${AUDIT_LANE_PORT:-18797}"
+export AUDIT_PY="$PY" # the stand-in server below is a script, and it needs a Python to answer with
+lane_window() { # <out dir> [binary]
+    HOME="$home" WORKTREE="$tree" PY="$PY" RS="${2:-/usr/bin/true}" EVICT=0 PORT="$LANE_PORT" \
+        POLL_S=1 MIN_FREE_GIB=0 MAX_SWAP_USED_GIB=100000 OUT_DIR="$1" exec bash "$HERE/lane_speed_window.sh"
+}
+ended() { # <pid> <seconds>: 0 once the process is gone
+    local i
+    for ((i = 0; i < $2; i++)); do kill -0 "$1" 2>/dev/null || return 0; sleep 1; done
+    return 1
+}
+
+# Busy first: the window must keep asking, hold no lock, and take its marker with it when stopped.
+: >"$home/busy"
+lane_window "$WORK/g8-busy" &
+pid=$!
+for _ in $(seq 1 30); do
+    grep -q "stand-in driver is busy" "$WORK/g8-busy/window.log" 2>/dev/null && break
+    sleep 1
+done
+waited="$(grep -c "stand-in driver is busy" "$WORK/g8-busy/window.log" 2>/dev/null)"
+lock_while_busy=free; [ -d "$locks/m5-model-load" ] && lock_while_busy=held
+marker_while_busy=absent; [ -e "$locks/m5-window-queued/lane-speed-$pid" ] && marker_while_busy=present
+kill "$pid" 2>/dev/null
+if ended "$pid" 30; then wait "$pid"; rc=$?; else kill -9 "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; rc=hung; fi
+left="$(find "$locks/m5-window-queued" -type f | wc -l | tr -d ' ')"
+printf '     busy: asked %s time(s), lock %s, marker %s; stopped rc=%s, markers left %s\n' \
+    "${waited:-0}" "$lock_while_busy" "$marker_while_busy" "$rc" "$left"
+if [ "${waited:-0}" -ge 1 ] && [ "$lock_while_busy" = free ] && [ "$marker_while_busy" = present ] \
+    && [ "$rc" = 143 ] && [ "$left" = 0 ] && ! grep -q held "$home/asked"; then
+    verdict 0 "lane wait" "a busy machine is waited out with no lock held, and a stop removes the queue marker"
+else
+    verdict 1 "lane wait" "busy run: asked=${waited:-0} lock=$lock_while_busy marker=$marker_while_busy rc=$rc left=$left"
+fi
+
+# Then quiet: the lock is taken, and only after the gate was asked with the lock still free.
+rm -f "$home/busy" "$home/asked"
+lane_window "$WORK/g8-quiet" &
+pid=$!
+if ended "$pid" 120; then wait "$pid"; rc=$?; else kill -9 "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; rc=hung; fi
+asked="$(tr '\n' ' ' <"$home/asked" 2>/dev/null)"
+order="$(grep -n "quiet outside the lock\|lock taken\|lock released" "$WORK/g8-quiet/window.log" 2>/dev/null \
+    | sed 's/^[0-9]*:[0-9:]* //; s/[;:].*//' | tr '\n' '>' )"
+left="$(find "$locks" -mindepth 1 \( -type f -o -name m5-model-load \) | wc -l | tr -d ' ')"
+printf '     quiet: gate asked with the lock [%s]; log order %s rc=%s, lock or markers left %s\n' \
+    "${asked% }" "$order" "$rc" "$left"
+if [ "${asked% }" = free ] && [ "$order" = "quiet outside the lock>lock taken>lock released>" ] \
+    && [ "$rc" = 1 ] && [ "$left" = 0 ]; then
+    verdict 0 "lane lock" "the lock is taken only after the gate admits, and is given back"
+else
+    verdict 1 "lane lock" "quiet run: asked=[${asked% }] order=$order rc=$rc left=$left"
+fi
+
+# ---------------------------------------------------------------- G9 a stop once the lock is held
+# `trap release EXIT TERM INT` gave the lock back on a stop and then let the script carry on: a TERM
+# during the preflight restored production and went on to start the driver with no lock held. A stop
+# during the run did nothing until the run was over, because bash acts on a signal only when the command
+# in hand returns. And a TERM sent to the driver itself left the server it had started running, because
+# Python's default for TERM skips every `finally`. Three cases, each of which hangs or leaves a process
+# behind on that code: the real driver stopped while its server holds a request, and the shipped window
+# stopped during its preflight and during its run, against the stand-ins above.
+say ""
+say "G9  a stop once the lock is held: bench_port_fixes.py and lane_speed_window.sh"
+# Stand-in for `mtplx-rs serve`: answers /health unless `$HOME/no-health` exists, and never answers a POST.
+cat >"$WORK/g9-server" <<'EOF'
+#!/bin/bash
+case " $* " in
+    *" --help "*) echo "      --adaptive-block-width"; exit 0 ;;
+    *" --version "*) echo "stand-in 0"; exit 0 ;;
+esac
+port=""
+while [ $# -gt 0 ]; do [ "$1" = "--port" ] && port="$2"; shift; done
+echo $$ >"$HOME/server.pid"
+[ -e "$HOME/no-health" ] && exec sleep 600
+exec "$AUDIT_PY" - "$port" "$HOME/server.asked" <<'PY'
+import http.server, sys, time
+from pathlib import Path
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        body = b'{"status":"ok","ok":true,"model":"stand-in"}'  # the driver reads `status`, ttft_one.py `ok`
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_POST(self):
+        Path(sys.argv[2]).write_text("asked")
+        time.sleep(600)
+
+    def log_message(self, *args):
+        pass
+
+
+http.server.ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), Handler).serve_forever()
+PY
+EOF
+chmod +x "$WORK/g9-server"
+fresh() { # each case starts from an empty stand-in home, whatever the one before it left
+    rm -f "$home"/asked "$home"/busy "$home"/no-health "$home"/server.pid "$home"/server.asked \
+        "$home"/driver.pid "$home"/driver-stopped "$home"/builds "$home"/slow-build \
+        "$home"/hold "$home"/steps "$home"/step.pid "$home"/grand.pid "$home"/step-stopped \
+        "$home"/launchctl "$home"/curl "$home"/rival
+    : >"$home/production-up" # G11's stand-in production serve is resident until a window evicts it
+    rm -rf "$locks/m5-model-load"
+    rm -f "$locks/m5-window-queued/"*
+}
+alive() { [ -s "$1" ] && kill -0 "$(cat "$1")" 2>/dev/null; } # <pid file>
+reap() { local f; for f in "$@"; do [ -s "$f" ] && kill -9 "$(cat "$f")" 2>/dev/null; done; return 0; }
+held_or_left() { find "$locks" -mindepth 1 \( -type f -o -name m5-model-load \) | wc -l | tr -d ' '; }
+
+# The real driver, stopped while the server it started is holding its first request.
+if [ ! -f "$PACK/tokenizer-compat/tokenizer.json" ]; then
+    verdict 1 "driver stop" "skipped: $PACK has no tokenizer-compat/tokenizer.json"
+else
+    fresh
+    HOME="$home" "$PY" "$DRIVER" --pack "$PACK" --bin "x=$WORK/g9-server::--no-session-bank" \
+        --rounds 1 --port "$LANE_PORT" --short-tokens 8 --long-tokens 8 --long-prompt-tokens 8 \
+        --sampling greedy --quiet-load 9999 --quiet-gpu 100 --quiet-hold-s 0 \
+        --quiet-deadline-s 20 --run-load 9999 --mem-min 0 --out "$WORK/g9-driver.json" >"$WORK/g9-driver.out" 2>&1 &
+    pid=$!
+    for _ in $(seq 1 90); do
+        [ -e "$home/server.asked" ] && break
+        kill -0 "$pid" 2>/dev/null || break
+        sleep 1
+    done
+    if [ ! -e "$home/server.asked" ]; then
+        kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
+        verdict 1 "driver stop" "the driver never reached a request: $(tail -1 "$WORK/g9-driver.out")"
+    else
+        kill "$pid"
+        if ended "$pid" 40; then wait "$pid"; rc=$?; else kill -9 "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; rc=hung; fi
+        server=gone; alive "$home/server.pid" && server=running
+        printf '     driver stopped while its server held a request: rc=%s, server %s\n' "$rc" "$server"
+        if [ "$rc" = 143 ] && [ "$server" = gone ]; then
+            verdict 0 "driver stop" "a TERM leaves through the driver's finally blocks, which stop its server"
+        else
+            verdict 1 "driver stop" "rc=$rc and the server it started is $server"
+        fi
+    fi
+    reap "$home/server.pid"
+fi
+
+# The window, stopped during its preflight: the server has not answered /health yet.
+fresh; : >"$home/no-health"
+lane_window "$WORK/g9-preflight" "$WORK/g9-server" &
+pid=$!
+for _ in $(seq 1 60); do
+    [ -s "$home/server.pid" ] && break
+    kill -0 "$pid" 2>/dev/null || break
+    sleep 1
+done
+sleep 1
+kill "$pid" 2>/dev/null
+if ended "$pid" 20; then wait "$pid"; rc=$?; else kill -9 "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; rc=hung; fi
+server=gone; alive "$home/server.pid" && server=running
+driver=never; [ -e "$home/driver.pid" ] && driver=started
+left="$(held_or_left)"
+printf '     stopped in the preflight: rc=%s, preflight server %s, driver %s, lock or markers left %s\n' \
+    "$rc" "$server" "$driver" "$left"
+if [ "$rc" = 143 ] && [ "$server" = gone ] && [ "$driver" = never ] && [ "$left" = 0 ]; then
+    verdict 0 "lane stop, preflight" "the window ends: its server is stopped, the lock goes back, no driver starts"
+else
+    verdict 1 "lane stop, preflight" "rc=$rc server=$server driver=$driver left=$left"
+fi
+reap "$home/server.pid" "$home/driver.pid"
+
+# The window, stopped during its run: the driver is up and has not finished.
+fresh
+lane_window "$WORK/g9-run" "$WORK/g9-server" &
+pid=$!
+for _ in $(seq 1 90); do
+    [ -s "$home/driver.pid" ] && break
+    kill -0 "$pid" 2>/dev/null || break
+    sleep 1
+done
+kill "$pid" 2>/dev/null
+if ended "$pid" 20; then wait "$pid"; rc=$?; else kill -9 "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; rc=hung; fi
+found="$(cat "$home/driver-stopped" 2>/dev/null)"
+driver=gone; alive "$home/driver.pid" && driver=running
+[ -s "$home/driver.pid" ] || driver=never
+left="$(held_or_left)"
+printf '     stopped in the run: rc=%s, driver %s, lock when the driver finished stopping [%s], lock or markers left %s\n' \
+    "$rc" "$driver" "$found" "$left"
+if [ "$rc" = 143 ] && [ "$driver" = gone ] && [ "$found" = held ] && [ "$left" = 0 ]; then
+    verdict 0 "lane stop, run" "the driver is stopped at once and the lock goes back only after it has gone"
+else
+    verdict 1 "lane stop, run" "rc=$rc driver=$driver lock-at-driver-stop=[$found] left=$left"
+fi
+reap "$home/server.pid" "$home/driver.pid"
+
+# ---------------------------------------------------------------- G10 the same stop, in the other windows
+# `port_flag_window.sh` and `ttft_plan_window.sh` carried the lane window's `trap release EXIT TERM INT`
+# and ran their cells in the foreground, and `ttft_one.py` had the driver's default for TERM. Each added
+# something of its own. The port-flag window set no trap until the lock was held, so one stopped in the
+# queue left its marker behind. The TTFT window's release returns the shared checkout to `origin/main`,
+# and it ran from the queue too, under whichever window held the lock and was building there. Its builds
+# are the one thing a stop waits for: cargo does not pass a TERM on to its compilers, which would go on
+# writing to the shared target directory after the lock had gone back.
+say ""
+say "G10 a stop: port_flag_window.sh, ttft_plan_window.sh and ttft_one.py"
+stop_and_wait() { # <pid> <seconds>: sets rc to the exit code, or to `hung` if the stop did not end it
+    kill "$1" 2>/dev/null
+    if ended "$1" "$2"; then wait "$1"; rc=$?; else kill -9 "$1" 2>/dev/null; wait "$1" 2>/dev/null; rc=hung; fi
+}
+until_seen() { # <pid> <seconds> <test...>: wait until the test passes or the process is gone
+    local pid="$1" i
+    for ((i = 0; i < $2; i++)); do
+        "${@:3}" 2>/dev/null && return 0
+        kill -0 "$pid" 2>/dev/null || return 1
+        sleep 1
+    done
+    return 1
+}
+# An unreachable memory floor keeps a window in the queue; a floor of 0 lets it take the lock.
+flag_window() { # <out dir> <free GiB floor>
+    HOME="$home" WORKTREE="$tree" PY="$PY" RS="$WORK/g9-server" EVICT=0 PORT="$LANE_PORT" POLL_S=1 \
+        MIN_FREE_GIB="$2" MAX_SWAP_USED_GIB=100000 MAX_LOAD=100000 OUT_DIR="$1" \
+        exec bash "$HERE/port_flag_window.sh"
+}
+
+# The port-flag window, stopped in the queue.
+fresh
+flag_window "$WORK/g10-flag-queued" 100000 &
+pid=$!
+until_seen "$pid" 60 grep -q "waiting: free" "$WORK/g10-flag-queued/window.log"
+stop_and_wait "$pid" 20
+left="$(held_or_left)"
+printf '     port-flag, stopped in the queue: rc=%s, lock or markers left %s\n' "$rc" "$left"
+if [ "$rc" = 143 ] && [ "$left" = 0 ]; then
+    verdict 0 "flag stop, queued" "a window stopped in the queue takes its marker with it"
+else
+    verdict 1 "flag stop, queued" "rc=$rc left=$left"
+fi
+
+# The port-flag window, stopped during a cell: the stand-in driver is up and has not finished.
+fresh
+flag_window "$WORK/g10-flag-cell" 0 &
+pid=$!
+until_seen "$pid" 90 test -s "$home/driver.pid"
+sampler="$(sed -n 's/.*load sampler started (pid \([0-9][0-9]*\),.*/\1/p' "$WORK/g10-flag-cell/window.log" 2>/dev/null | head -1)"
+stop_and_wait "$pid" 20
+found="$(cat "$home/driver-stopped" 2>/dev/null)"
+driver=gone; alive "$home/driver.pid" && driver=running
+[ -s "$home/driver.pid" ] || driver=never
+sampling=stopped; [ -n "$sampler" ] && kill -0 "$sampler" 2>/dev/null && sampling=running
+left="$(held_or_left)"
+printf '     port-flag, stopped in a cell: rc=%s, driver %s, lock when the driver finished stopping [%s], sampler %s, lock or markers left %s\n' \
+    "$rc" "$driver" "$found" "$sampling" "$left"
+if [ "$rc" = 143 ] && [ "$driver" = gone ] && [ "$found" = held ] && [ "$sampling" = stopped ] && [ "$left" = 0 ]; then
+    verdict 0 "flag stop, cell" "the cell is stopped at once, no further cell starts, the lock goes back after it"
+else
+    verdict 1 "flag stop, cell" "rc=$rc driver=$driver lock-at-driver-stop=[$found] sampler=$sampling left=$left"
+fi
+reap "$home/driver.pid"
+[ -n "$sampler" ] && kill -9 "$sampler" 2>/dev/null
+
+# Stand-ins for the TTFT window: a checkout with a `before` commit and an `origin/main`, whose
+# `ttft_one.py` is the stand-in driver above, and a `cargo` that takes four seconds when asked to.
+repo="$WORK/g10-repo"
+mkdir -p "$repo/rust/tools/parity"
+cp "$tree/scripts/bench/qwen4_port/bench_port_fixes.py" "$repo/rust/tools/parity/ttft_one.py"
+in_repo() { HOME="$home" git -C "$repo" -c user.name=audit -c user.email=audit@example.invalid "$@"; }
+HOME="$home" git init -q "$repo"
+in_repo add -A && in_repo commit -q -m before
+before="$(in_repo rev-parse HEAD)"
+: >"$repo/rust/after"
+in_repo add -A && in_repo commit -q -m after
+after="$(in_repo rev-parse HEAD)"
+in_repo update-ref refs/remotes/origin/main "$after"
+cat >"$WORK/g10-cargo" <<'EOF'
+#!/bin/bash
+echo build >>"$HOME/builds"
+[ -e "$HOME/slow-build" ] && sleep 4
+mkdir -p "$HOME/.cargo-target/release"
+printf 'build %s\n' "$(wc -l <"$HOME/builds")" >"$HOME/.cargo-target/release/mtplx-rs"
+EOF
+chmod +x "$WORK/g10-cargo"
+ttft_window() { # <out dir> <free GiB floor>
+    HOME="$home" WORKTREE="$repo" PY="$PY" CARGO="$WORK/g10-cargo" BEFORE="$before" EVICT=0 PORT="$LANE_PORT" \
+        POLL_S=1 MIN_FREE_GIB="$2" MAX_SWAP_USED_GIB=100000 WORDS=10 REPS=1 OUT_DIR="$1" \
+        exec bash "$HERE/ttft_plan_window.sh"
+}
+checkout_at() { # where the stand-in checkout is: on its branch, at origin/main, or elsewhere
+    if in_repo symbolic-ref -q HEAD >/dev/null; then echo "its branch"
+    elif [ "$(in_repo rev-parse HEAD)" = "$after" ]; then echo "origin/main"
+    else echo "elsewhere"; fi
+}
+
+if [ -z "$before" ] || [ -z "$after" ] || [ "$before" = "$after" ]; then
+    verdict 1 "ttft stop" "could not build the stand-in checkout"
+else
+    # Stopped in the queue. It holds no lock, so the checkout is not its to move.
+    fresh
+    ttft_window "$WORK/g10-ttft-queued" 100000 &
+    pid=$!
+    until_seen "$pid" 60 grep -q "waiting: free" "$WORK/g10-ttft-queued/window.log"
+    stop_and_wait "$pid" 20
+    at="$(checkout_at)"; left="$(held_or_left)"
+    printf '     ttft, stopped in the queue: rc=%s, checkout on %s, lock or markers left %s\n' "$rc" "$at" "$left"
+    if [ "$rc" = 143 ] && [ "$at" = "its branch" ] && [ "$left" = 0 ]; then
+        verdict 0 "ttft stop, queued" "the window ends and leaves the checkout it never held alone"
+    else
+        verdict 1 "ttft stop, queued" "rc=$rc checkout=$at left=$left"
+    fi
+
+    # Stopped during the first build. The build is let finish; nothing may follow it.
+    fresh; : >"$home/slow-build"
+    ttft_window "$WORK/g10-ttft-build" 0 &
+    pid=$!
+    until_seen "$pid" 90 test -s "$home/builds"
+    stop_and_wait "$pid" 30
+    builds="$(wc -l <"$home/builds" 2>/dev/null | tr -d ' ')"
+    at="$(checkout_at)"; left="$(held_or_left)"
+    printf '     ttft, stopped in a build: rc=%s, builds started %s, checkout on %s, lock or markers left %s\n' \
+        "$rc" "$builds" "$at" "$left"
+    if [ "$rc" = 143 ] && [ "$builds" = 1 ] && [ "$at" = "origin/main" ] && [ "$left" = 0 ]; then
+        verdict 0 "ttft stop, build" "the build in hand finishes, no second one starts, the checkout goes back"
+    else
+        verdict 1 "ttft stop, build" "rc=$rc builds=$builds checkout=$at left=$left"
+    fi
+    reap "$home/driver.pid"
+
+    # Stopped during a cell.
+    fresh
+    ttft_window "$WORK/g10-ttft-cell" 0 &
+    pid=$!
+    until_seen "$pid" 90 test -s "$home/driver.pid"
+    stop_and_wait "$pid" 20
+    found="$(cat "$home/driver-stopped" 2>/dev/null)"
+    cell=gone; alive "$home/driver.pid" && cell=running
+    [ -s "$home/driver.pid" ] || cell=never
+    at="$(checkout_at)"; left="$(held_or_left)"
+    printf '     ttft, stopped in a cell: rc=%s, cell %s, lock when the cell finished stopping [%s], checkout on %s, lock or markers left %s\n' \
+        "$rc" "$cell" "$found" "$at" "$left"
+    if [ "$rc" = 143 ] && [ "$cell" = gone ] && [ "$found" = held ] && [ "$at" = "origin/main" ] && [ "$left" = 0 ]; then
+        verdict 0 "ttft stop, cell" "the cell is stopped at once and the lock goes back only after it has gone"
+    else
+        verdict 1 "ttft stop, cell" "rc=$rc cell=$cell lock-at-cell-stop=[$found] checkout=$at left=$left"
+    fi
+    reap "$home/driver.pid"
+fi
+
+# The real `ttft_one.py`, stopped while the server it started is holding its first request.
+fresh
+HOME="$home" "$PY" "$HERE/ttft_one.py" --binary "$WORK/g9-server" --pack "$WORK/no-pack" --port "$LANE_PORT" \
+    --words 10 --out "$WORK/g10-cell.json" >"$WORK/g10-cell.out" 2>&1 &
+pid=$!
+if ! until_seen "$pid" 60 test -e "$home/server.asked"; then
+    kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
+    verdict 1 "cell stop" "ttft_one.py never reached a request: $(tail -1 "$WORK/g10-cell.out")"
+else
+    stop_and_wait "$pid" 70
+    server=gone; alive "$home/server.pid" && server=running
+    printf '     ttft_one.py stopped while its server held a request: rc=%s, server %s\n' "$rc" "$server"
+    if [ "$rc" = 143 ] && [ "$server" = gone ]; then
+        verdict 0 "cell stop" "a TERM leaves through the cell's finally block, which stops its server"
+    else
+        verdict 1 "cell stop" "rc=$rc and the server it started is $server"
+    fi
+fi
+reap "$home/server.pid"
+
+# ---------------------------------------------------------------- G11 the same stop, in the last seven windows
+# block_census, class_timing, fullpack_attribution, fused_gate, quiet_gap, ref_arm and width_sweep set only
+# an EXIT trap, and ran their steps in the foreground. On a TERM bash ran that trap at once and was gone:
+# the lock went back and production was restored while the step was still up with its pack resident, and a
+# census went on to load one pack per pin under no lock. Two of them wrote their queue marker before any
+# trap, so a stop in the queue left it behind. And `sampled_spec_arm.py`, which takes the lock itself, kept
+# it for good when stopped, with its server up.
+#
+# These windows have no switch that keeps production out of it: they call `launchctl` and ask port 8003
+# directly. So the audit puts its own `launchctl`, `curl`, `pgrep` and `memory_pressure` first on their
+# PATH. Production here is the file `$HOME/production-up`, and the order that matters, the step gone before
+# production is back, is read off what the stand-ins saw.
+say ""
+say "G11 a stop: the seven windows that set only an EXIT trap, and sampled_spec_arm.py"
+bin="$WORK/g11-bin"
+mkdir -p "$bin" "$WORK/g11-pack" "$home/.cargo/bin" "$home/Library/LaunchAgents" \
+    "$home/Library/Application Support/MTPLX/runtime-venv/bin" \
+    "$tree/rust/tools/parity/results/fullpack-20261219/ar-short"
+cat >"$bin/launchctl" <<'EOF'
+#!/bin/bash
+# `bootstrap` writes down whether the step was still up when production was asked back.
+case "$1" in
+    bootout) rm -f "$HOME/production-up"; echo bootout >>"$HOME/launchctl" ;;
+    bootstrap)
+        found=gone
+        for f in "$HOME/step.pid" "$HOME/grand.pid"; do
+            [ -s "$f" ] && kill -0 "$(cat "$f")" 2>/dev/null && found=running
+        done
+        echo "bootstrap with the step $found" >>"$HOME/launchctl"
+        : >"$HOME/production-up" ;;
+    *) echo "$*" >>"$HOME/launchctl" ;;
+esac
+EOF
+cat >"$bin/curl" <<'EOF'
+#!/bin/bash
+echo "$*" >>"$HOME/curl"
+case "$*" in
+    *127.0.0.1:8003/health*) [ -e "$HOME/production-up" ] || exit 7; printf '{"ok":true,"model":"stand-in"}' ;;
+    *) exit 7 ;;
+esac
+EOF
+# Production's process is the file above, so nothing matches. The fused gate asks this after it has seen
+# the lock free and before it takes it: with `$HOME/rival` in place this does, once, what another window
+# would have done in that gap, and takes the lock.
+cat >"$bin/pgrep" <<'EOF'
+#!/bin/bash
+if [ -e "$HOME/rival" ]; then
+    rm -f "$HOME/rival"
+    mkdir "$HOME/.mtplx/locks/m5-model-load" \
+        && echo "rival-window 20261222-000000 pid 1" >"$HOME/.mtplx/locks/m5-model-load/owner"
+fi
+exit 1
+EOF
+printf '#!/bin/bash\necho "System-wide memory free percentage: 90%%"\n' >"$bin/memory_pressure"
+# Every long step a window starts: `cargo`, `mtplx-rs parity`, and the interpreter kl_bisect.py,
+# reference.py, sampled_spec_arm.py and lut4_token_gate.py are run with. It finishes at once unless
+# `$HOME/hold` names its kind. Held, it is what cargo is to its test binary: a TERM ends it and is not
+# passed on, so the process under it stays up, pack and all, unless the window stops that one too. That
+# process takes a second to go, and writes down what it found: the lock, and production.
+cat >"$WORK/g11-step" <<'EOF'
+#!/bin/bash
+case " $* " in
+    *" --version "*) echo "stand-in 0"; exit 0 ;;
+    *" metadata "*) printf '{"target_directory": "%s"}\n' "$HOME/.cargo-target"; exit 0 ;;
+esac
+kind=other
+case " $* " in
+    *kl_bisect.py*) kind=bisect ;;
+    *sampled_spec_arm.py*) kind=sweep ;;
+    *lut4_token_gate.py*) kind=gate ;;
+    *reference.py*) kind=reference ;;
+    *" parity "*) kind=parity ;;
+    *" test "*) kind=cargo ;;
+    *" build "*) kind=build ;;
+esac
+echo "$kind" >>"$HOME/steps"
+grep -qx "$kind" "$HOME/hold" 2>/dev/null || exit 0
+echo $$ >"$HOME/step.pid"
+"$AUDIT_PY" -c '
+import os, signal, sys, time
+from pathlib import Path
+
+home = Path(os.environ["HOME"])
+
+
+def stopped(signum, frame):
+    time.sleep(1)  # still shutting down: nothing may be given back before this returns
+    lock = "held" if (home / ".mtplx/locks/m5-model-load").is_dir() else "free"
+    production = "resident" if (home / "production-up").exists() else "evicted"
+    (home / "step-stopped").write_text(f"lock {lock}, production {production}")
+    sys.exit(128 + signum)
+
+
+signal.signal(signal.SIGTERM, stopped)
+(home / "grand.pid").write_text(str(os.getpid()))
+while True:
+    time.sleep(1)
+' &
+wait
+EOF
+chmod +x "$bin"/* "$WORK/g11-step"
+cp "$WORK/g11-step" "$home/.cargo/bin/cargo"
+cp "$WORK/g11-step" "$home/Library/Application Support/MTPLX/runtime-venv/bin/python3"
+: >"$home/Library/LaunchAgents/com.pittengermdp.mtplx-qwen4-serve.plist"
+: >"$tree/rust/tools/parity/results/fullpack-20261219/ar-short/py-bare.json"
+: >"$tree/rust/tools/parity/results/fullpack-20261219/cases-short.json"
+cp "$HERE/width_sweep_window.sh" "$tree/rust/tools/parity/" # quiet_gap runs the sweep from its worktree
+echo '{"cases": []}' >"$WORK/g11-cases.json"
+echo '{"label": "bare:MTPLX_STAND_IN", "variable": "MTPLX_STAND_IN", "moved": true}' >"$WORK/g11-census.jsonl"
+
+# The shipped window on the stand-ins. An unreachable memory floor keeps it waiting; a floor of 0 lets it in.
+g11_window() { # <script> <out dir> <free GiB floor> [arguments...]
+    local script="$1" out="$2" floor="$3"
+    shift 3
+    HOME="$home" PATH="$bin:$PATH" REPO="$tree" WORKTREE="$tree" PY="$WORK/g11-step" RS="$WORK/g11-step" \
+        PACK="$WORK/g11-pack" CASES="$WORK/g11-cases.json" PORT="$LANE_PORT" POLL_S=1 POLL=1 \
+        MIN_FREE_GIB="$floor" MAX_LOAD=100000 MAX_GPU=100000 MTPLX_WINDOW_SERVE_EVICTED=1 OUT_DIR="$out" \
+        exec bash "$HERE/$script" "$@"
+}
+logged() { cat "$1"/*.log 2>/dev/null | grep -q "$2"; } # <out dir> <text>: block_census stamps its log's name
+# Stop a window that is waiting for memory. Sets rc, left, and `touched`: what it asked of production.
+# quiet_gap says nothing while it waits for memory, so its queue marker is the sign that it has got there.
+stop_waiting() { # <pid> <out dir>
+    local i
+    for ((i = 0; i < 90; i++)); do
+        if logged "$2" "waiting: free" || [ -n "$(ls "$locks/m5-window-queued" 2>/dev/null)" ]; then break; fi
+        kill -0 "$1" 2>/dev/null || break
+        sleep 1
+    done
+    sleep 2
+    stop_and_wait "$1" 30
+    left="$(held_or_left)"
+    touched="$(cat "$home/launchctl" "$home/curl" 2>/dev/null | wc -l | tr -d ' ')"
+}
+# Stop a window whose step is up. Sets rc, left, `step`, what the step `found` as it went, what
+# `launchctl bootstrap` found (`restored`, empty if production was never asked back), and whether the
+# window's own log says it was stopped (`told`): a step's output often goes to a file of its own, and a
+# stop that lands inside one must not be written there.
+stop_in_step() { # <pid> <out dir>
+    local log="$2/window.log"
+    until_seen "$1" 120 test -s "$home/grand.pid"
+    stop_and_wait "$1" 60
+    if [ ! -f "$log" ]; then for log in "$2"/*-2[0-9]*.log; do break; done; fi # two windows stamp their log's name
+    told=no; grep -q "stopped by TERM" "$log" 2>/dev/null && told=yes
+    step=gone
+    if alive "$home/step.pid" || alive "$home/grand.pid"; then step=running; fi
+    [ -s "$home/grand.pid" ] || step=never
+    found="$(cat "$home/step-stopped" 2>/dev/null)"
+    restored="$(grep bootstrap "$home/launchctl" 2>/dev/null | tr '\n' ';')"
+    left="$(held_or_left)"
+    reap "$home/step.pid" "$home/grand.pid"
+}
+g11_case() { # <label> <script> <step kind> <what the step must find> <what bootstrap must find> [arguments...]
+    local label="$1" script="$2" kind="$3" want_found="$4" want_restored="$5" waiting="n/a" bad=""
+    shift 5
+    if [ "$script" != width_sweep_window.sh ]; then # which has no wait of its own: its driver does the waiting
+        fresh
+        g11_window "$script" "$WORK/g11-$label-waiting" 100000 "$@" &
+        stop_waiting $! "$WORK/g11-$label-waiting"
+        waiting="rc=$rc, left $left, production touched $touched time(s)"
+        if [ "$rc" != 143 ] || [ "$left" != 0 ] || [ "$touched" != 0 ]; then bad="waiting: $waiting"; fi
+    fi
+    fresh; echo "$kind" >"$home/hold"
+    g11_window "$script" "$WORK/g11-$label-step" 0 "$@" &
+    stop_in_step $! "$WORK/g11-$label-step"
+    printf '     %s: stopped waiting: %s\n' "$script" "$waiting"
+    printf '     %s: stopped in its %s step: rc=%s, step %s, which found [%s]; production asked back [%s]; left %s; its log says so: %s\n' \
+        "$script" "$kind" "$rc" "$step" "$found" "$restored" "$left" "$told"
+    if [ "$rc" != 143 ] || [ "$step" != gone ] || [ "$found" != "$want_found" ] \
+        || [ "$restored" != "$want_restored" ] || [ "$left" != 0 ] || [ "$told" != yes ]; then
+        bad="${bad:+$bad; }step: rc=$rc step=$step found=[$found] restored=[$restored] left=$left logged=$told"
+    fi
+    if [ -z "$bad" ]; then
+        verdict 0 "$label stop" "a stop ends it; the step and what it started go before anything is given back"
+    else
+        verdict 1 "$label stop" "$bad"
+    fi
+}
+
+if [ "$(PATH="$bin:$PATH" command -v launchctl)" != "$bin/launchctl" ] \
+    || [ "$(PATH="$bin:$PATH" command -v curl)" != "$bin/curl" ]; then
+    verdict 1 "G11" "the stand-in launchctl and curl are not first on PATH, so no window was run"
+else
+    under="lock held, production evicted"
+    back="bootstrap with the step gone;"
+    g11_case census block_census_window.sh bisect "$under" "$back"
+    g11_case class-timing class_timing_window.sh cargo "$under" "$back"
+    g11_case fullpack fullpack_attribution_window.sh cargo "$under" "$back" \
+        "$WORK/g11-census.jsonl" "$WORK/g11-cases.json" "$WORK/g11-cases.json"
+    g11_case fused-gate fused_gate_window.sh gate "lock held, production resident" "" 1
+    g11_case quiet-gap quiet_gap_window.sh parity "$under" "$back"
+    g11_case ref-arm ref_arm_window.sh bisect "$under" "$back"
+    g11_case width-sweep width_sweep_window.sh sweep "lock free, production resident" ""
+
+    # quiet_gap's last step is a window of its own: the stop has to reach the driver under that one. By
+    # then quiet_gap has given the lock to the sweep, whose stand-in driver takes none.
+    fresh; echo sweep >"$home/hold"
+    g11_window quiet_gap_window.sh "$WORK/g11-nested" 0 &
+    stop_in_step $! "$WORK/g11-nested"
+    printf '     quiet_gap_window.sh: stopped in its sweep: rc=%s, driver %s, which found [%s]; production asked back [%s]; left %s; its log says so: %s\n' \
+        "$rc" "$step" "$found" "$restored" "$left" "$told"
+    if [ "$rc" = 143 ] && [ "$step" = gone ] && [ "$found" = "lock free, production evicted" ] \
+        && [ "$restored" = "$back" ] && [ "$left" = 0 ] && [ "$told" = yes ]; then
+        verdict 0 "nested sweep stop" "a stop reaches the driver under the sweep window quiet_gap started"
+    else
+        verdict 1 "nested sweep stop" "rc=$rc driver=$step found=[$found] restored=[$restored] left=$left logged=$told"
+    fi
+fi
+
+# The real `sampled_spec_arm.py`, stopped while it holds the lock and its server holds a request.
+fresh
+HOME="$home" PATH="$bin:$PATH" "$PY" "$HERE/../../../scripts/bench/qwen4_port/sampled_spec_arm.py" \
+    --pack "$WORK/g11-pack" --bin "$WORK/g9-server" --port "$LANE_PORT" --rounds 1 --tokens 8 --max-load 9999 \
+    --arm "a=$WORK/g9-server::--block-width 0" --arm "b=$WORK/g9-server::--block-width 0" \
+    --out "$WORK/g11-sweep.json" >"$WORK/g11-sweep.out" 2>&1 &
+pid=$!
+if ! until_seen "$pid" 60 test -e "$home/server.asked"; then
+    kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
+    verdict 1 "sweep driver stop" "sampled_spec_arm.py never reached a request: $(tail -1 "$WORK/g11-sweep.out")"
+else
+    lock_before=free; [ -d "$locks/m5-model-load" ] && lock_before=held
+    stop_and_wait "$pid" 40
+    server=gone; alive "$home/server.pid" && server=running
+    lock_after=released; [ -d "$locks/m5-model-load" ] && lock_after="still held"
+    printf '     sampled_spec_arm.py stopped while its server held a request: rc=%s, server %s, lock %s then %s\n' \
+        "$rc" "$server" "$lock_before" "$lock_after"
+    if [ "$rc" = 143 ] && [ "$server" = gone ] && [ "$lock_before" = held ] && [ "$lock_after" = released ]; then
+        verdict 0 "sweep driver stop" "a TERM leaves through the driver's finally blocks: server stopped, lock released"
+    else
+        verdict 1 "sweep driver stop" "rc=$rc, the server is $server, the lock was $lock_before and is $lock_after"
+    fi
+fi
+reap "$home/server.pid"
+
+# ---------------------------------------------------------------- G12 the fused gate takes the lock in one step
+# fused_gate_window.sh looked for the lock at the top of its loop, read memory, load and production's
+# state, and then took it with `mkdir -p`, which succeeds on a directory that is already there. A window
+# that took the lock in between had its owner line overwritten, and two windows ran under one lock. Here
+# a rival takes it in exactly that gap. The gate must wait, leave the rival's owner line alone, start no
+# gate beside it, and take the lock itself once the rival has given it back.
+say ""
+say "G12 fused_gate_window.sh takes the lock in one step"
+if [ "$(PATH="$bin:$PATH" command -v pgrep)" != "$bin/pgrep" ]; then
+    verdict 1 "fused-gate lock" "the stand-in pgrep is not first on PATH, so the window was not run"
+else
+    rival="rival-window 20261222-000000 pid 1"
+    fresh; : >"$home/rival"
+    g11_window fused_gate_window.sh "$WORK/g12" 0 1 &
+    pid=$!
+    # Either it says the lock went under it, or (the defect) it runs to its end beside the rival.
+    until_seen "$pid" 90 logged "$WORK/g12" "lock taken under us"
+    sleep 3 # a few more polls, so that taking it over on a later pass would show
+    waited=no; kill -0 "$pid" 2>/dev/null && waited=yes
+    owner="$(cat "$locks/m5-model-load/owner" 2>/dev/null)"
+    beside="$(grep -c '^gate$' "$home/steps" 2>/dev/null)"
+    rm -rf "$locks/m5-model-load" # the rival gives it back
+    if ended "$pid" 90; then wait "$pid"; rc=$?; else kill -9 "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; rc=hung; fi
+    after="$(grep -c '^gate$' "$home/steps" 2>/dev/null)"
+    left="$(held_or_left)"
+    printf '     a rival takes the lock in the gap: the gate waited: %s, owner line [%s], gate runs beside the rival: %s; once the rival left: rc=%s, gate runs %s, left %s\n' \
+        "$waited" "$owner" "${beside:-0}" "$rc" "${after:-0}" "$left"
+    if [ "$waited" = yes ] && [ "$owner" = "$rival" ] && [ "${beside:-0}" = 0 ] \
+        && [ "$rc" = 0 ] && [ "${after:-0}" = 1 ] && [ "$left" = 0 ]; then
+        verdict 0 "fused-gate lock" "a lock another window takes in the gap is left alone; the gate runs once it is free"
+    else
+        verdict 1 "fused-gate lock" "waited=$waited owner=[$owner] gate runs beside the rival=${beside:-0} rc=$rc gate runs after=${after:-0} left=$left"
+    fi
+fi
+
 say ""
 say "=== $PASSN guards proven, $FAILS inert ==="
 exit "$FAILS"

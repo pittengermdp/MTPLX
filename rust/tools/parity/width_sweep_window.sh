@@ -20,7 +20,8 @@
 #
 #   bash rust/tools/parity/width_sweep_window.sh
 #
-# Refuses ports 8000/8003 and writes no thermal setting.
+# Refuses ports 8000/8003 and writes no thermal setting. A TERM or INT ends the window at once: the driver
+# is stopped, and on a TERM it stops its server and gives back the lock it took.
 
 set -uo pipefail
 
@@ -54,8 +55,45 @@ say "binary $RS sha256 $(shasum -a 256 "$RS" 2>/dev/null | cut -c1-16)"
 # entered the gap, both sides held a resident 35B at once, load hit 20.8, and the driver's own
 # gate correctly voided nineteen of twenty-one rounds. The driver takes and releases
 # m5-model-load itself and refuses below its memory floor, so there is nothing to pre-check.
+#
+# One way out, at the end or by a stop. A stop (TERM or INT) exits, and the EXIT trap stops the driver and
+# then removes the marker. It was a trap that only removed the marker: on a TERM bash ran it and was gone,
+# and the sweep went on under the lock its driver holds, with nothing in the queue to say so.
+child="" # the step in hand, while one is up: its pid, which is also its process group
+step() { # run "$@" as the step in hand, and return its exit code
+    # In the background and waited for, because bash acts on a signal only when the command in hand
+    # returns. In a process group of its own, which is what `set -m` gives a background command, because
+    # the driver starts a server for each arm.
+    # About once in 150 such forks bash writes "child setpgid ... Operation not permitted" as the new
+    # shell and this one both set the group; it is in its own group every time. This shell's stderr is
+    # parked for the moment of the fork, and handed back to the step, so that line stays out of its log.
+    set -m
+    { "$@" </dev/null 2>&3 3>&- & } 3>&2 2>/dev/null
+    child=$!
+    set +m
+    local rc=0
+    wait "$child" || rc=$?
+    child=""
+    return "$rc"
+}
+release() {
+    trap '' TERM INT # a second stop must not cut this short with the driver still up
+    if [[ -n "$child" ]]; then
+        # TERM to the whole group, on which the driver stops its server and gives back the lock; then 45 s;
+        # then KILL.
+        kill -TERM -- "-$child" 2>/dev/null
+        for _ in $(seq 1 45); do kill -0 -- "-$child" 2>/dev/null || break; sleep 1; done
+        kill -KILL -- "-$child" 2>/dev/null
+        wait "$child" 2>/dev/null
+    fi
+    rm -f "$QUEUED/width-sweep-$$"
+}
+trap release EXIT
+# A stop can land inside a step whose output goes to a file of its own. Point this shell's output back at
+# the window's log first, so that the stop and what is given back are written where the rest of the run is.
+trap 'exec >>"$LOG" 2>&1; say "stopped by TERM"; exit 143' TERM
+trap 'exec >>"$LOG" 2>&1; say "stopped by INT"; exit 130' INT
 : > "$QUEUED/width-sweep-$$"
-trap 'rm -f "$QUEUED/width-sweep-$$"' EXIT
 
 # Timing validity evidence, recorded rather than assumed. Load, swap and the top CPU
 # consumers are logged because a saturated machine voids ms/token even with memory free,
@@ -80,7 +118,7 @@ ARMS+=(--arm "w8-greedy=${RS}::--block-width 8 MTPLX_FUSED_GATE_UP=1")
 # width-4 drafted rate. arm_health now refuses that mismatch instead of recording it.
 ARMS+=(--arm "ar0=${RS}::--block-width 0 MTPLX_FUSED_GATE_UP=1")
 
-PYTHONPATH="$WORKTREE" "$PY" -u scripts/bench/qwen4_port/sampled_spec_arm.py \
+PYTHONPATH="$WORKTREE" step "$PY" -u scripts/bench/qwen4_port/sampled_spec_arm.py \
     --pack "$PACK" --bin "$RS" --port "$PORT" --rounds "$ROUNDS" --tokens "$TOKENS" \
     --out "$OUT_DIR/width-sweep.json" "${ARMS[@]}"
 rc=$?

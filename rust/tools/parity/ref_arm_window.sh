@@ -17,7 +17,9 @@
 #
 #   bash rust/tools/parity/ref_arm_window.sh
 #
-# It takes the model-load lock, evicts production, runs, and restores production in its trap. `kl_bisect`
+# It takes the model-load lock, evicts production, runs, and restores production in its trap. A TERM or INT
+# ends it at once: the bisect is stopped, with the reference it has running, before production is restored
+# and the lock goes back. `kl_bisect`
 # appends and flushes one row per probe and skips labels it has already recorded, so re-running this after an
 # interruption continues rather than starting over.
 
@@ -157,29 +159,47 @@ BEGIN {
     exit 0
 fi
 
-say "--- waiting for quiet ---"
-deadline=$(( $(date +%s) + QUIET_DEADLINE ))
-while :; do
-    if ! [[ -d "$LOCK" ]] && reason="$(room)"; then
-        if mkdir "$LOCK" 2>/dev/null; then break; fi
-        say "waiting: lock taken under us by $(cat "$LOCK/owner" 2>/dev/null || echo unknown)"
-    else
-        [[ -d "$LOCK" ]] && say "waiting: lock held by $(cat "$LOCK/owner" 2>/dev/null || echo unknown)"
-        [[ -n "${reason:-}" ]] && say "waiting: $reason"
-    fi
-    if (( $(date +%s) >= deadline )); then
-        say "abort: no quiet window within ${QUIET_DEADLINE}s"
-        exit 1
-    fi
-    sleep 30
-done
-printf 'ref-arm %s pid %s\n' "$STAMP" "$$" >"$LOCK/owner"
-say "lock taken"
-
+# ---------------------------------------------------------------- leaving, at the end or by a stop
+# One way out, whatever the window is doing. A stop (TERM or INT) exits, and the EXIT trap undoes what is
+# held: the step in hand, production's eviction, the lock.
+#
+# It was `trap restore EXIT`, set once the lock was held. Bash ran `restore` the moment a TERM arrived and
+# was gone, with the bisect still up: production was restored beside a pack that was still resident, the
+# lock went back, and the bisect went on to its next lane.
+POLL_S="${POLL_S:-30}"
+EVICTED=0
+child="" # the step in hand, while one is up: its pid, which is also its process group
+step() { # run "$@" as the step in hand, and return its exit code
+    # In the background and waited for, because bash acts on a signal only when the command in hand
+    # returns. In a process group of its own, which is what `set -m` gives a background command, because
+    # a TERM to kl_bisect.py alone leaves the reference.py it started, which is what holds the pack.
+    # About once in 150 such forks bash writes "child setpgid ... Operation not permitted" as the new
+    # shell and this one both set the group; it is in its own group every time. This shell's stderr is
+    # parked for the moment of the fork, and handed back to the step, so that line stays out of its log.
+    set -m
+    { "$@" </dev/null 2>&3 3>&- & } 3>&2 2>/dev/null
+    child=$!
+    set +m
+    local rc=0
+    wait "$child" || rc=$?
+    child=""
+    return "$rc"
+}
 RESTORE_WAIT="${RESTORE_WAIT:-300}"
 restore() {
     local rc=$?
-    if [[ -f "$SERVE_PLIST" ]]; then
+    trap '' TERM INT # a second stop must not cut this short with the lock still held
+    if [[ -n "$child" ]]; then
+        # First, and before production comes back: the eviction exists so two packs are never resident at
+        # once. TERM to the whole group, then 45 s, then KILL: the lock is not kept for a process that will
+        # not go.
+        kill -TERM -- "-$child" 2>/dev/null
+        for _ in $(seq 1 45); do kill -0 -- "-$child" 2>/dev/null || break; sleep 1; done
+        kill -KILL -- "-$child" 2>/dev/null
+        wait "$child" 2>/dev/null
+    fi
+    # Only a window that evicted production puts it back: one stopped while waiting asks nothing of it.
+    if [[ "$EVICTED" == "1" && -f "$SERVE_PLIST" ]]; then
         launchctl bootstrap "gui/$(id -u)" "$SERVE_PLIST" >/dev/null 2>&1
         # Poll, do not sleep once. The first version slept 5 s and logged "WARNING: production not answering",
         # which was false -- the service was up and simply still loading a 35B pack, and health answered moments
@@ -196,14 +216,40 @@ restore() {
             say "WARNING: production not answering after ${RESTORE_WAIT}s (check launchctl list | grep qwen4-serve)"
         fi
     fi
-    if [[ -d "$LOCK" ]] && grep -q "pid $$" "$LOCK/owner" 2>/dev/null; then
+    # `pid N` to the end of the line. This now runs while another window may hold the lock, and `pid 249`
+    # is the start of `pid 2493`.
+    if [[ -d "$LOCK" ]] && grep -q "pid $$\$" "$LOCK/owner" 2>/dev/null; then
         rm -f "$LOCK/owner"; rmdir "$LOCK" 2>/dev/null; say "lock released"
     fi
     say "=== done rc=$rc, $OUT_DIR ==="
     exit $rc
 }
 trap restore EXIT
+# A stop can land inside a step whose output goes to a file of its own. Point this shell's output back at
+# the window's log first, so that the stop and what is given back are written where the rest of the run is.
+trap 'exec >>"$LOG" 2>&1; say "stopped by TERM"; exit 143' TERM
+trap 'exec >>"$LOG" 2>&1; say "stopped by INT"; exit 130' INT
 
+say "--- waiting for quiet ---"
+deadline=$(( $(date +%s) + QUIET_DEADLINE ))
+while :; do
+    if ! [[ -d "$LOCK" ]] && reason="$(room)"; then
+        if mkdir "$LOCK" 2>/dev/null; then break; fi
+        say "waiting: lock taken under us by $(cat "$LOCK/owner" 2>/dev/null || echo unknown)"
+    else
+        [[ -d "$LOCK" ]] && say "waiting: lock held by $(cat "$LOCK/owner" 2>/dev/null || echo unknown)"
+        [[ -n "${reason:-}" ]] && say "waiting: $reason"
+    fi
+    if (( $(date +%s) >= deadline )); then
+        say "abort: no quiet window within ${QUIET_DEADLINE}s"
+        exit 1
+    fi
+    step sleep "$POLL_S" # as a step, so a stop does not wait the poll out
+done
+printf 'ref-arm %s pid %s\n' "$STAMP" "$$" >"$LOCK/owner"
+say "lock taken"
+
+EVICTED=1 # before the eviction, not after it: a stop between the two must still put production back
 launchctl bootout "gui/$(id -u)/$SERVE_LABEL" >/dev/null 2>&1
 sleep 6
 if curl -s -m 5 http://127.0.0.1:8003/health >/dev/null 2>&1; then
@@ -214,7 +260,7 @@ fi
 
 say "--- kl_bisect --mode bare over $LANES ---"
 cd "$REPO" || exit 1
-PYTHONPATH="$REPO" "$PY" "$WORKTREE/rust/tools/parity/kl_bisect.py" \
+PYTHONPATH="$REPO" step "$PY" "$WORKTREE/rust/tools/parity/kl_bisect.py" \
     --pack "$PACK" \
     --cases "$CASES" \
     --out-dir "$OUT_DIR/bisect" \

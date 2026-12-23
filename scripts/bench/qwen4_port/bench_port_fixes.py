@@ -521,6 +521,10 @@ def run_python(env_file: Path, pack: Path, prompts_file: Path, log: Path) -> tup
 
 
 def main() -> int:
+    # A window stops this driver with SIGTERM, whose default skips every `finally`: the server a variant
+    # had started stayed up with its model loaded after the window gave the lock back. Leave by raising
+    # instead, so `server.stop()` runs.
+    signal.signal(signal.SIGTERM, lambda signum, _frame: sys.exit(128 + signum))
     parser = argparse.ArgumentParser()
     parser.add_argument("--pack", type=Path, required=True)
     parser.add_argument("--bin", action="append", default=[],

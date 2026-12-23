@@ -32,6 +32,7 @@ import argparse
 import json
 import os
 import platform
+import signal
 import statistics
 import sys
 import time
@@ -188,6 +189,11 @@ def run_arm(binary: str, extra: str, pack: Path, port: int, tokens: int,
 
 
 def main() -> int:
+    # A window stops this driver with SIGTERM, whose default skips every `finally`: the arm's server stayed
+    # up with its model loaded, and the lock this driver takes itself was never given back, so every later
+    # window waited on a holder that no longer existed. Leave by raising instead, so `server.stop()` and
+    # `release_lock()` run.
+    signal.signal(signal.SIGTERM, lambda signum, _frame: sys.exit(128 + signum))
     ap = argparse.ArgumentParser()
     ap.add_argument("--pack", type=Path, required=True)
     ap.add_argument("--bin", required=True, help="mtplx-rs to start")

@@ -26,7 +26,8 @@
 # Production serve is evicted for the window's length (EVICT=0 keeps it up). Not for speed: with it
 # resident, macOS had 37.6 of 38.9 GiB of swap in use and jetsam killed the bench driver mid-run with
 # `code:low-swap`, while `memory_pressure`'s free percentage -- the number this window first gated on --
-# read 93% throughout. Swap use is now a precondition of taking the lock.
+# read 93% throughout. Swap use is now a precondition of taking the lock. So is a quiet machine, asked
+# with the driver's own gate: the wait for one happens before the lock is taken, never inside it.
 #
 #   bash rust/tools/parity/lane_speed_window.sh
 #
@@ -150,31 +151,84 @@ room() {
         "$(free_gib)" "$MIN_FREE_GIB" "$(swap_used_gib)" "$MAX_SWAP_USED_GIB"
 }
 
-: > "$QUEUED/lane-speed-$$"
-start="$(date +%s)"
-while :; do
-    if [[ -d "$PRIORITY" ]] && [[ -n "$(ls -A "$PRIORITY" 2>/dev/null)" ]]; then
-        say "waiting: priority flag present ($(ls "$PRIORITY" | tr '\n' ' '))"
-    elif (( $(date +%s) - start > 21600 )); then
-        say "give up: six hours waiting"
-        rm -f "$QUEUED/lane-speed-$$"
-        exit 1
-    elif ! [[ -d "$LOCK" ]] && room; then
-        if mkdir "$LOCK" 2>/dev/null; then break; fi
-        say "waiting: lock taken under us by $(cat "$LOCK/owner" 2>/dev/null || echo unknown)"
-    else
-        [[ -d "$LOCK" ]] && say "waiting: lock held by $(cat "$LOCK/owner" 2>/dev/null || echo unknown)"
-        free="$(free_gib)"; swap="$(swap_used_gib)"
-        python3 -c 'import sys;sys.exit(0 if float(sys.argv[1])<float(sys.argv[2]) or not 0<=float(sys.argv[3])<=float(sys.argv[4]) else 1)' \
-            "$free" "$MIN_FREE_GIB" "$swap" "$MAX_SWAP_USED_GIB" \
-            && say "waiting: free $free GiB (floor $MIN_FREE_GIB), swap $swap GiB (ceiling $MAX_SWAP_USED_GIB; negative means unreadable)"
-    fi
-    sleep 30
-done
-printf 'lane-speed %s pid %s\n' "$STAMP" "$$" >"$LOCK/owner"
-say "lock taken; free $(free_gib) GiB; load $(uptime | sed 's/.*averages\?: //')"
+# ---------------------------------------------------------------- the quiet gate, asked before the lock
+# The driver times nothing until the machine has been quiet for QUIET_HOLD_S, and it was the only thing
+# that asked. This window took the lock on memory and swap alone and then sat in the driver's gate: on
+# 2026-12-22 it held the lock from 07:06 for over ten hours at a load over 100 and measured nothing,
+# with every build and window that honours the lock standing behind it. The lock says a model load is
+# happening now, so the waiting belongs out here.
+#
+# The numbers are the driver's, named once, and the question is put by the driver's own `wait_quiet`, so
+# the check made outside the lock cannot be weaker than the one made inside it. A weaker outer gate takes
+# the lock and then waits on the inner one, which is the same fault with an extra step.
+QUIET_LOAD="${QUIET_LOAD:-5.0}"
+QUIET_GPU="${QUIET_GPU:-12}"
+QUIET_HOLD_S="${QUIET_HOLD_S:-90}"
+RUN_LOAD="${RUN_LOAD:-7.0}"
+# A percentage (the driver's `free_pct`), not gibibytes. The driver was handed MIN_FREE_GIB for this,
+# which is the same number, 40, in the wrong unit.
+MEM_MIN_PCT="${MEM_MIN_PCT:-40}"
+# How long the driver may wait for quiet once the lock is held, at its entry and before each variant; it
+# kept its 12 h default. The machine was quiet a moment before, so at entry this only has to outlast the
+# window's own preflight load. When it runs out the driver exits, the window ends, and the lock goes back.
+QUIET_DEADLINE="${QUIET_DEADLINE:-900}"
+POLL_S="${POLL_S:-30}"
 
+# Exit 0 once the machine has stayed quiet for the hold, 1 if it has not by a third as long again.
+# The block also takes forced readings (load, gpu or "none", free percent) as further arguments, for
+# guard_audit.sh, which runs it as shipped. This function passes none, so the window always judges the
+# live machine.
+quiet_outside() {
+    local limits=("$QUIET_LOAD" "$QUIET_GPU" "$MEM_MIN_PCT" "$QUIET_HOLD_S")
+    "$PY" - "$WORKTREE/scripts/bench/qwen4_port" "${limits[@]}" <<'EOF'
+import contextlib, io, sys, time
+sys.path.insert(0, sys.argv[1])
+import bench_port_fixes as driver
+
+load_max, gpu_max, mem_min = float(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4])
+hold_s = float(sys.argv[5])
+forced = sys.argv[6:]
+if forced:
+    load, mem = float(forced[0]), int(forced[2])
+    gpu = None if forced[1] == "none" else int(forced[1])
+    driver.load1, driver.gpu_util, driver.free_pct = (lambda: load), (lambda: gpu), (lambda: mem)
+    driver.foreign_busy = lambda: False
+needs = f"load <= {load_max}, gpu <= {gpu_max}%, free >= {mem_min}%, no other benchmark, held {hold_s:.0f} s"
+try:
+    # The driver prints a line a minute while it waits. Out here one line an attempt is enough.
+    with contextlib.redirect_stdout(io.StringIO()):
+        seen = driver.wait_quiet(load_max, gpu_max, mem_min, hold_s, hold_s * 4 / 3)
+except TimeoutError as error:
+    print(f"{time.strftime('%H:%M:%S')} waiting outside the lock: {error}; needs {needs}", flush=True)
+    raise SystemExit(1)
+print(f"{time.strftime('%H:%M:%S')} quiet outside the lock: {seen}", flush=True)
+EOF
+}
+
+# ---------------------------------------------------------------- leaving, at the end or by a stop
+# One way out, whatever the window is doing. A stop (TERM or INT) exits, and the EXIT trap undoes what
+# is held: the server or driver in hand, production's eviction, the lock, the queue marker. It is in
+# place before the marker is written, so nothing this window makes outlives it.
+#
+# It was `trap release EXIT TERM INT`, set once the lock was held. A trap that only cleans up returns to
+# the script: a TERM during the preflight gave the lock back, restored production, and then went on to
+# start the driver with no lock, beside production. Before the lock there was no trap at all, which cost
+# nothing while the wait lasted seconds; it now lasts as long as the machine is busy.
+#
+# bash runs a trap when the command in hand returns, so a stop while the quiet gate is being asked can
+# take two minutes to show. The driver is waited for in the background for that reason.
+EVICTED=0
+child="" # the queue's poll, the preflight server, then the driver, while each is up
 release() {
+    trap '' TERM INT # a second stop must not cut this short with the lock still held
+    if [[ -n "$child" ]]; then
+        # First, and before production comes back: the eviction exists so two packs are never resident
+        # at once. TERM, then 45 s, then KILL: the lock is not kept for a process that will not go.
+        kill "$child" 2>/dev/null
+        for _ in $(seq 1 45); do kill -0 "$child" 2>/dev/null || break; sleep 1; done
+        kill -9 "$child" 2>/dev/null
+        wait "$child" 2>/dev/null
+    fi
     if [[ "$EVICTED" == "1" ]]; then
         say "restoring production serve"
         launchctl bootstrap "gui/$(id -u)" "$SERVE_PLIST" >/dev/null 2>&1
@@ -184,22 +238,52 @@ release() {
         done
         say "production: $(curl -s -m 5 http://127.0.0.1:8003/health 2>/dev/null | head -c 120)"
     fi
-    if [[ -d "$LOCK" ]] && grep -q "pid $$" "$LOCK/owner" 2>/dev/null; then
+    # `pid N` to the end of the line. This now runs while another window may hold the lock, and `pid 249`
+    # is the start of `pid 2493`.
+    if [[ -d "$LOCK" ]] && grep -q "pid $$\$" "$LOCK/owner" 2>/dev/null; then
         rm -f "$LOCK/owner"; rmdir "$LOCK" 2>/dev/null; say "lock released"
     fi
     rm -f "$QUEUED/lane-speed-$$"
 }
-trap release EXIT TERM INT
-# EXIT alone is not enough: bash does not run an EXIT trap on SIGTERM, so a stopped window kept its
-# queue marker and its lock behind. Seen 2026-12-20 when this window was stopped twice by hand.
+trap release EXIT
+trap 'say "stopped by TERM"; exit 143' TERM
+trap 'say "stopped by INT"; exit 130' INT
+: > "$QUEUED/lane-speed-$$"
+say "queued as lane-speed-$$: the lock is taken once there is room and the machine is quiet"
+start="$(date +%s)"
+while :; do
+    if [[ -d "$PRIORITY" ]] && [[ -n "$(ls -A "$PRIORITY" 2>/dev/null)" ]]; then
+        say "waiting: priority flag present ($(ls "$PRIORITY" | tr '\n' ' '))"
+    elif (( $(date +%s) - start > 21600 )); then
+        say "give up: six hours waiting"
+        rm -f "$QUEUED/lane-speed-$$"
+        exit 1
+    elif ! [[ -d "$LOCK" ]] && room && quiet_outside; then
+        if mkdir "$LOCK" 2>/dev/null; then break; fi
+        say "waiting: lock taken under us by $(cat "$LOCK/owner" 2>/dev/null || echo unknown)"
+    else
+        [[ -d "$LOCK" ]] && say "waiting: lock held by $(cat "$LOCK/owner" 2>/dev/null || echo unknown)"
+        free="$(free_gib)"; swap="$(swap_used_gib)"
+        python3 -c 'import sys;sys.exit(0 if float(sys.argv[1])<float(sys.argv[2]) or not 0<=float(sys.argv[3])<=float(sys.argv[4]) else 1)' \
+            "$free" "$MIN_FREE_GIB" "$swap" "$MAX_SWAP_USED_GIB" \
+            && say "waiting: free $free GiB (floor $MIN_FREE_GIB), swap $swap GiB (ceiling $MAX_SWAP_USED_GIB; negative means unreadable)"
+    fi
+    # In the background and waited for, so a stop does not wait the poll out.
+    sleep "$POLL_S" &
+    child=$!
+    wait "$child"
+    child=""
+done
+printf 'lane-speed %s pid %s\n' "$STAMP" "$$" >"$LOCK/owner"
+say "lock taken; free $(free_gib) GiB; load $(uptime | sed 's/.*averages\?: //')"
 
-EVICTED=0
 if [[ "$EVICT" == "1" ]] && curl -s -m 5 http://127.0.0.1:8003/health >/dev/null 2>&1; then
     say "evicting production serve for the window"
+    # Before the bootout, not after the waits that follow it: a stop in between has to bring it back.
+    EVICTED=1
     launchctl bootout "gui/$(id -u)/$SERVE_LABEL" >/dev/null 2>&1
     for _ in $(seq 1 30); do pgrep -f "mtplx.server.openai" >/dev/null || break; sleep 2; done
     sleep 10
-    EVICTED=1
     say "production down; free $(free_gib) GiB; swap used $(swap_used_gib) GiB"
 fi
 
@@ -227,13 +311,15 @@ say "--- preflight: port AR arm health ---"
 "$RS" serve --pack "$PACK" --port "$PORT" --block-width 0 --no-session-bank \
     >"$OUT_DIR/port-preflight.log" 2>&1 &
 port_pid=$!
+child=$port_pid
 for _ in $(seq 1 60); do
     curl -s -m 3 "http://127.0.0.1:$PORT/health" >"$OUT_DIR/port-health.json" 2>/dev/null \
         && grep -qE '"status":"ok"|"ok":true' "$OUT_DIR/port-health.json" && break
-    kill -0 "$port_pid" 2>/dev/null || { say "abort: port preflight exited"; wait "$port_pid"; exit 1; }
+    kill -0 "$port_pid" 2>/dev/null || { say "abort: port preflight exited"; wait "$port_pid"; child=""; exit 1; }
     sleep 3
 done
 kill "$port_pid" 2>/dev/null; wait "$port_pid" 2>/dev/null
+child=""
 python3 - "$OUT_DIR/port-health.json" <<'EOF' || true
 import json, sys
 from pathlib import Path
@@ -272,10 +358,17 @@ BENCH_PYTHON_PATH="$OVERLAY" "$PY" scripts/bench/qwen4_port/bench_port_fixes.py 
     --pack "$PACK" "${SPEC[@]}" \
     --rounds "$ROUNDS" --port "$PORT" \
     --short-tokens 192 --long-tokens 96 --long-prompt-tokens 2048,8192 \
-    --sampling greedy --quiet-load 5.0 --quiet-gpu 12 --quiet-hold-s 90 \
-    --run-load 7.0 --mem-min "$MIN_FREE_GIB" \
-    --out "$OUT_DIR/lane-speed.json"
+    --sampling greedy --quiet-load "$QUIET_LOAD" --quiet-gpu "$QUIET_GPU" --quiet-hold-s "$QUIET_HOLD_S" \
+    --quiet-deadline-s "$QUIET_DEADLINE" \
+    --run-load "$RUN_LOAD" --mem-min "$MEM_MIN_PCT" \
+    --out "$OUT_DIR/lane-speed.json" &
+child=$!
+# In the background and waited for: in the foreground a stop did nothing until the run was over. A stop
+# ends the `wait`, and `release` sends the driver a TERM, on which it stops the server it started. Not
+# an INT, which a script's background command ignores.
+wait "$child"
 rc=$?
+child=""
 say "driver rc=$rc"
 SLEEPS_AFTER="$(sleep_markers)"
 say "pmset sleep entries before/after: $SLEEPS_BEFORE / $SLEEPS_AFTER"
