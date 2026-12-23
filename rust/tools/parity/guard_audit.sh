@@ -525,27 +525,30 @@ fi
 # script whole against a stand-in HOME, driver and binary, so no real lock, server or model is involved.
 say ""
 say "G8  lane_speed_window.sh quiet gate, asked before the lock"
-block="$WORK/quiet_outside.py"
-extract_block "$HERE/lane_speed_window.sh" '"$PY" - "$WORKTREE/scripts/bench/qwen4_port"' >"$block"
-if [ ! -s "$block" ]; then
-    verdict 1 "quiet gate" "could not extract the block"
-else
-    inert=0
-    # load, gpu, free percent, against the window's own limits: load <= 5.0, gpu <= 12%, free >= 40%.
-    # The admitted case matters as much as the refused ones: a block that cannot run refuses everything.
+# A window's shipped block against the real driver, on forced readings: load, gpu, free percent, against
+# that window's limits (load <= 5.0, gpu <= 12%, and its own floor for free memory). The admitted case
+# matters as much as the refused ones: a block that cannot run refuses everything.
+quiet_block_case() { # <verdict label> <window script> <its free percent floor>
+    local label="$1" block="$WORK/quiet_outside-$2.py" inert=0 shape got readings
+    extract_block "$HERE/$2" '"$PY" - "$WORKTREE/scripts/bench/qwen4_port"' >"$block"
+    if [ ! -s "$block" ]; then
+        verdict 1 "$label" "could not extract the block"
+        return
+    fi
     for shape in "35 0 90|refuse" "3 0 90|admit" "3 none 90|refuse" "3 60 90|refuse" "3 0 10|refuse"; do
         read -r -a readings <<<"${shape%%|*}"
-        if "$PY" "$block" "$HERE/../../../scripts/bench/qwen4_port" 5.0 12 40 0 "${readings[@]}" \
-            >"$WORK/g8-gate.out" 2>&1; then got=admit; else got=refuse; fi
+        if "$PY" "$block" "$HERE/../../../scripts/bench/qwen4_port" 5.0 12 "$3" 0 "${readings[@]}" \
+            >"$WORK/quiet-block.out" 2>&1; then got=admit; else got=refuse; fi
         printf '     load/gpu/free %-10s -> %s\n' "${readings[*]}" "$got"
         [ "$got" = "${shape#*|}" ] || inert=$((inert + 1))
     done
     if [ "$inert" = "0" ]; then
-        verdict 0 "quiet gate" "refuses high load, a busy or unreadable GPU and low memory; admits a quiet machine"
+        verdict 0 "$label" "refuses high load, a busy or unreadable GPU and low memory; admits a quiet machine"
     else
-        verdict 1 "quiet gate" "$inert of 5 readings answered wrong: $(tail -1 "$WORK/g8-gate.out")"
+        verdict 1 "$label" "$inert of 5 readings answered wrong: $(tail -1 "$WORK/quiet-block.out")"
     fi
-fi
+}
+quiet_block_case "quiet gate" lane_speed_window.sh 40
 
 home="$WORK/g8-home"; tree="$WORK/g8-tree"
 locks="$home/.mtplx/locks"
@@ -553,8 +556,10 @@ mkdir -p "$locks/m5-window-queued" "$tree/scripts/bench/qwen4_port" \
     "$tree/rust/tools/parity/results/fullpack-20261219"
 : >"$tree/rust/tools/parity/results/fullpack-20261219/production.env"
 : >"$tree/rust/tools/parity/stock.env"
-# The stand-in driver writes down whether the lock was held each time it was asked, and is busy while
-# `$HOME/busy` exists.
+# The stand-in driver writes down whether the lock was held each time it was asked, and with which
+# limits, is busy while `$HOME/busy` exists, and with `$HOME/raise-priority` there puts a priority flag
+# up while it is being asked. Run as a cell it writes down each start and the limits it was given, and
+# leaves at once with the code in `$HOME/cell-rc` if that file is there.
 cat >"$tree/scripts/bench/qwen4_port/bench_port_fixes.py" <<'EOF'
 import os
 from pathlib import Path
@@ -564,6 +569,10 @@ def wait_quiet(load_max, gpu_max, mem_min, hold_s, deadline_s):
     home = Path(os.environ["HOME"])
     with open(home / "asked", "a") as asked:
         asked.write("held\n" if (home / ".mtplx/locks/m5-model-load").is_dir() else "free\n")
+    (home / "asked-limits").write_text(f"{float(load_max)} {int(gpu_max)} {int(mem_min)} {float(hold_s)}")
+    if (home / "raise-priority").exists():
+        (home / ".mtplx/locks/m5-window-priority").mkdir(exist_ok=True)
+        (home / ".mtplx/locks/m5-window-priority/audit").touch()
     if (home / "busy").exists():
         raise TimeoutError("stand-in driver is busy")
     return {"stand_in": True}
@@ -583,6 +592,14 @@ if __name__ == "__main__":  # run as the driver: stay up until stopped, and say 
         sys.exit(128 + signum)
 
     signal.signal(signal.SIGTERM, stopped)
+    with open(home / "cells", "a") as cells:
+        cells.write("cell\n")
+    given = [str(kind(sys.argv[sys.argv.index(name) + 1]))
+             for name, kind in (("--quiet-load", float), ("--quiet-gpu", int), ("--mem-min", int),
+                                ("--quiet-hold-s", float)) if name in sys.argv]
+    (home / "cell-limits").write_text(" ".join(given))
+    if (home / "cell-rc").exists():
+        sys.exit(int((home / "cell-rc").read_text()))
     (home / "driver.pid").write_text(str(os.getpid()))
     while True:
         time.sleep(1)
@@ -695,7 +712,9 @@ fresh() { # each case starts from an empty stand-in home, whatever the one befor
     rm -f "$home"/asked "$home"/busy "$home"/no-health "$home"/server.pid "$home"/server.asked \
         "$home"/driver.pid "$home"/driver-stopped "$home"/builds "$home"/slow-build \
         "$home"/hold "$home"/steps "$home"/step.pid "$home"/grand.pid "$home"/step-stopped \
-        "$home"/launchctl "$home"/curl "$home"/rival
+        "$home"/launchctl "$home"/curl "$home"/rival "$home"/asked-limits "$home"/cells \
+        "$home"/cell-limits "$home"/cell-rc "$home"/raise-priority
+    rm -rf "$locks/m5-window-priority"
     : >"$home/production-up" # G11's stand-in production serve is resident until a window evicts it
     rm -rf "$locks/m5-model-load"
     rm -f "$locks/m5-window-queued/"*
@@ -1299,6 +1318,200 @@ case "$alone" in
     "busy "*) verdict 1 "driver gate" "not run alone: another benchmark tool is up (${alone#busy })";;
     *) verdict 1 "driver gate" "the gate gave no answer: $(printf '%s' "$out" | tail -1)";;
 esac
+
+# ---------------------------------------------------------------- G14 the sweep asks for quiet before the lock
+# port_flag_window.sh admitted itself at a load of 8, took the lock, evicted production, and then ran a
+# driver that starts no cell above 5.0. On 2026-12-23 it took the lock at 02:29 at a load of 7.9 and the
+# driver never saw 5.0 in the five hours that followed: five cells tried, no row, production down
+# throughout. Nothing ended it either: the driver's gate left as a traceback and exit 1, the same as a
+# cell whose arm errored, and the window went on to the next of its 72 cells to wait the deadline out
+# again. So: the gate is asked first, with the limits a cell is given; the driver has an exit code of its
+# own for a gate that ran out; and the window ends its sweep on that code, and on no other.
+say ""
+say "G14 port_flag_window.sh: quiet is asked before the lock, and a cell the gate refuses ends the sweep"
+quiet_block_case "flag quiet gate" port_flag_window.sh 35
+
+# The real driver, given a gate that cannot admit and no time to wait: at its entry, then before its
+# variant. It must say so in a line, exit 75, and start no server.
+if [ ! -f "$PACK/tokenizer-compat/tokenizer.json" ]; then
+    verdict 1 "driver not quiet" "skipped: $PACK has no tokenizer-compat/tokenizer.json"
+else
+    refused() { # <label> <entry ceiling> <variant ceiling>: sets `bad` if the driver did not leave as it should
+        local out rc server=none
+        fresh
+        out="$(HOME="$home" "$PY" "$DRIVER" --pack "$PACK" --bin "x=$WORK/g9-server::--no-session-bank" \
+            --rounds 1 --port "$LANE_PORT" --short-tokens 8 --long-tokens 8 --long-prompt-tokens 8 \
+            --sampling greedy --quiet-load="$2" --quiet-gpu 100 --quiet-hold-s 0 \
+            --quiet-deadline-s 0 --run-load="$3" --mem-min 0 --out "$WORK/g14-driver-$1.json" 2>&1)"
+        rc=$?
+        [ -e "$home/server.pid" ] && server=started
+        reap "$home/server.pid"
+        printf '     the driver, refused %s: rc=%s, server %s, said: %s\n' "$1" "$rc" "$server" \
+            "$(printf '%s\n' "$out" | grep -E "^NOT QUIET|Traceback|TimeoutError" | head -1 | cut -c1-90)"
+        if [ "$rc" != 75 ] || [ "$server" != none ] || printf '%s' "$out" | grep -q "Traceback" \
+            || ! printf '%s\n' "$out" | grep -q "^NOT QUIET: not quiet after 0 s"; then
+            bad="${bad:+$bad; }$1: rc=$rc server=$server"
+        elif [ "$1" = "before its variant" ] && ! printf '%s\n' "$out" | grep -q "^quiet: {"; then
+            bad="${bad:+$bad; }$1: its entry gate did not admit, so the variant's gate was never asked"
+        fi
+    }
+    bad=""
+    refused "at its entry" -1 9999
+    refused "before its variant" 9999 -1
+    if [ -z "$bad" ]; then
+        verdict 0 "driver not quiet" "a gate that runs out its deadline is one line and exit 75, with no server started"
+    else
+        verdict 1 "driver not quiet" "$bad"
+    fi
+fi
+
+# The shipped window on the stand-ins, with production there to evict. ROUNDS=1: one pass over the arms.
+flag_sweep() { # <out dir> [a worktree other than the stand-in one]
+    HOME="$home" PATH="$bin:$PATH" WORKTREE="${2:-$tree}" PY="$PY" RS="$WORK/g9-server" EVICT=1 PORT="$LANE_PORT" \
+        POLL_S=1 MIN_FREE_GIB=0 MAX_SWAP_USED_GIB=100000 MAX_LOAD=100000 ROUNDS=1 OUT_DIR="$1" \
+        exec bash "$HERE/port_flag_window.sh"
+}
+production_asked() { cat "$home/launchctl" "$home/curl" 2>/dev/null | wc -l | tr -d ' '; }
+cells_started() { local n=0; [ -f "$home/cells" ] && n="$(wc -l <"$home/cells" | tr -d ' ')"; printf '%s' "$n"; }
+# A window that had to be killed ran no trap: its load sampler and the cell in hand are still up.
+clear_hung() { # <out dir>, after a wait that set rc
+    local sampler
+    [ "$rc" = hung ] || return 0
+    sampler="$(sed -n 's/.*load sampler started (pid \([0-9][0-9]*\),.*/\1/p' "$1/window.log" 2>/dev/null | head -1)"
+    [ -n "$sampler" ] && kill -9 "$sampler" 2>/dev/null
+    reap "$home/driver.pid"
+}
+sweep_ended() { # <pid> <seconds> <out dir>: wait for a sweep to end by itself; sets rc
+    if ended "$1" "$2"; then wait "$1"; rc=$?; else kill -9 "$1" 2>/dev/null; wait "$1" 2>/dev/null; rc=hung; fi
+    clear_hung "$3"
+}
+if [ "$(PATH="$bin:$PATH" command -v launchctl)" != "$bin/launchctl" ] \
+    || [ "$(PATH="$bin:$PATH" command -v curl)" != "$bin/curl" ] \
+    || [ "$(PATH="$bin:$PATH" command -v pgrep)" != "$bin/pgrep" ]; then
+    verdict 1 "G14" "the stand-in launchctl, curl and pgrep are not first on PATH, so no window was run"
+else
+    # A window that cannot ask the gate at all: a worktree with no driver in it. A failed ask reads as a
+    # busy machine, so it has to say so and leave before it queues, not poll that for six hours.
+    fresh; mkdir -p "$WORK/g14-no-driver"
+    flag_sweep "$WORK/g14-unaskable" "$WORK/g14-no-driver" &
+    pid=$!
+    sweep_ended "$pid" 30 "$WORK/g14-unaskable"
+    said=no; grep -q "abort: .*cannot import the driver" "$WORK/g14-unaskable/window.log" 2>/dev/null && said=yes
+    left="$(held_or_left)"
+    printf '     no driver to ask: rc=%s, says so: %s, lock or markers left %s, production asked %s time(s)\n' \
+        "$rc" "$said" "$left" "$(production_asked)"
+    if [ "$rc" = 1 ] && [ "$said" = yes ] && [ "$left" = 0 ] && [ "$(production_asked)" = 0 ]; then
+        verdict 0 "flag gate askable" "a window that cannot ask the gate says so and leaves, before it queues"
+    else
+        verdict 1 "flag gate askable" "rc=$rc said=$said left=$left production asked=$(production_asked)"
+    fi
+
+    # Busy: the window keeps asking, takes no lock, asks nothing of production, starts no cell.
+    fresh; : >"$home/busy"
+    flag_sweep "$WORK/g14-busy" &
+    pid=$!
+    # Two refusals, however long the machine takes over them: one could be the only time it asked.
+    until_seen "$pid" 120 awk '/stand-in driver is busy/ {n++} END {exit !(n >= 2)}' "$WORK/g14-busy/window.log"
+    waited="$(grep -c "stand-in driver is busy" "$WORK/g14-busy/window.log" 2>/dev/null)"
+    lock_while_busy=free; [ -d "$locks/m5-model-load" ] && lock_while_busy=held
+    marker_while_busy=absent; [ -e "$locks/m5-window-queued/port-flags-$pid" ] && marker_while_busy=present
+    stop_and_wait "$pid" 30
+    clear_hung "$WORK/g14-busy"
+    left="$(held_or_left)"
+    cells="$(cells_started)"
+    printf '     busy: asked %s time(s) with the lock [%s], lock %s, marker %s; stopped rc=%s, left %s, production asked %s time(s), cells started %s\n' \
+        "${waited:-0}" "$(sort -u "$home/asked" 2>/dev/null | tr '\n' ' ' | sed 's/ $//')" "$lock_while_busy" \
+        "$marker_while_busy" "$rc" "$left" "$(production_asked)" "${cells:-0}"
+    if [ "${waited:-0}" -ge 2 ] && [ "$lock_while_busy" = free ] && [ "$marker_while_busy" = present ] \
+        && [ "$rc" = 143 ] && [ "$left" = 0 ] && ! grep -q held "$home/asked" \
+        && [ "$(production_asked)" = 0 ] && [ "${cells:-0}" = 0 ]; then
+        verdict 0 "flag wait" "a busy machine is waited out with no lock held and production left alone"
+    else
+        verdict 1 "flag wait" "busy run: asked=${waited:-0} lock=$lock_while_busy marker=$marker_while_busy rc=$rc left=$left production asked=$(production_asked) cells=${cells:-0}"
+    fi
+
+    # Quiet, but a priority flag goes up while the gate is being asked, which takes ten seconds and more on
+    # the real driver. The window read the flag before it asked; it must not take the lock over it after.
+    # (A window that does take it runs one cell, which leaves at once, and ends.)
+    fresh; : >"$home/raise-priority"; echo 75 >"$home/cell-rc"
+    flag_sweep "$WORK/g14-priority" &
+    pid=$!
+    until_seen "$pid" 60 grep -q "waiting: priority flag present" "$WORK/g14-priority/window.log"
+    seen="$(grep -c "priority flag raised while the gate was asked" "$WORK/g14-priority/window.log" 2>/dev/null)"
+    lock=free; [ -d "$locks/m5-model-load" ] && lock=held
+    waiting=no; kill -0 "$pid" 2>/dev/null && waiting=yes
+    cells="$(cells_started)"
+    stop_and_wait "$pid" 30
+    clear_hung "$WORK/g14-priority"
+    rm -rf "$locks/m5-window-priority"
+    left="$(held_or_left)"
+    printf '     a priority flag raised while the gate is asked: seen %s time(s), lock %s, still waiting: %s, cells started %s; stopped rc=%s, left %s\n' \
+        "${seen:-0}" "$lock" "$waiting" "$cells" "$rc" "$left"
+    if [ "${seen:-0}" -ge 1 ] && [ "$lock" = free ] && [ "$waiting" = yes ] && [ "$cells" = 0 ] \
+        && [ "$rc" = 143 ] && [ "$left" = 0 ]; then
+        verdict 0 "flag priority" "a priority flag raised while the gate is asked is seen before the lock is taken"
+    else
+        verdict 1 "flag priority" "seen=${seen:-0} lock=$lock waiting=$waiting cells=$cells rc=$rc left=$left"
+    fi
+
+    # Then quiet, and the first cell's driver finds the machine busy past its deadline. The window is given
+    # limits other than its own here: on its own, a side that had gone back to a constant would still agree.
+    limits="4.5 11 33 7.0"
+    fresh; echo 75 >"$home/cell-rc"
+    ( export QUIET_LOAD=4.5 QUIET_GPU=11 MEM_MIN_PCT=33 QUIET_HOLD_S=7; flag_sweep "$WORK/g14-refused" ) &
+    pid=$!
+    sweep_ended "$pid" 180 "$WORK/g14-refused"
+    log="$WORK/g14-refused/window.log"
+    asked="$(sort -u "$home/asked" 2>/dev/null | tr '\n' ' ' | sed 's/ $//')"
+    order="$(grep -o "quiet outside the lock\|lock taken\|evicting production\|ending the sweep\|restoring production\|lock released" "$log" 2>/dev/null | tr '\n' '>')"
+    outside="$(cat "$home/asked-limits" 2>/dev/null)"; inside="$(cat "$home/cell-limits" 2>/dev/null)"
+    cells="$(cells_started)"
+    production="$(tr '\n' ';' <"$home/launchctl" 2>/dev/null)"
+    record="$(tr -d ' \n' <"$WORK/g14-refused/validity.json" 2>/dev/null | grep -o '"halted_by_stop_file":[a-z]*,"ended_not_quiet":[a-z]*')"
+    left="$(held_or_left)"
+    printf '     quiet, then a cell refused: gate asked with the lock [%s]; log order %s\n' "$asked" "$order"
+    printf '       limits the window was given [%s], asked outside [%s], given to the cell [%s]\n' "$limits" "$outside" "$inside"
+    printf '       cells started %s, rc=%s, production [%s], record [%s], lock or markers left %s\n' \
+        "${cells:-0}" "$rc" "$production" "$record" "$left"
+    if [ "$asked" = free ] && [ "$left" = 0 ] \
+        && [ "${order%%>evicting*}" = "quiet outside the lock>lock taken" ] && [ "${order##*>restoring production>}" = "lock released>" ]; then
+        verdict 0 "flag lock" "the lock is taken only after the gate admits, production is evicted after that, and both go back"
+    else
+        verdict 1 "flag lock" "asked=[$asked] order=$order left=$left"
+    fi
+    if [ "$outside" = "$limits" ] && [ "$inside" = "$limits" ]; then
+        verdict 0 "flag limits" "the gate asked outside the lock has the limits each cell's driver is given"
+    else
+        verdict 1 "flag limits" "the window was given [$limits]; asked outside the lock with [$outside], the cell's driver was given [$inside]"
+    fi
+    if [ "${cells:-0}" = 1 ] && [ "$rc" = 0 ] && [ "$production" = "bootout;bootstrap with the step gone;" ] \
+        && [ "$record" = '"halted_by_stop_file":false,"ended_not_quiet":true' ] && [ "$left" = 0 ] \
+        && grep -q "ending the sweep" "$log" 2>/dev/null; then
+        verdict 0 "flag not quiet" "a cell the gate refuses ends the sweep: no further cell, production back, the record says why"
+    else
+        verdict 1 "flag not quiet" "cells=${cells:-0} rc=$rc production=[$production] record=[$record] left=$left"
+    fi
+
+    # And the other way: a cell that fails with any other code costs that cell alone.
+    fresh; echo 1 >"$home/cell-rc"
+    flag_sweep "$WORK/g14-failed" &
+    pid=$!
+    sweep_ended "$pid" 240 "$WORK/g14-failed"
+    log="$WORK/g14-failed/window.log"
+    planned="$(sed -n 's/.*--- run: \([0-9][0-9]*\) arms x \([0-9][0-9]*\) rounds x \([0-9][0-9]*\) modes.*/\1 \2 \3/p' "$log" 2>/dev/null | head -1)"
+    want=0; for n in $planned; do [ "$want" = 0 ] && want=1; want=$((want * n)); done
+    cells="$(cells_started)"
+    record="$(tr -d ' \n' <"$WORK/g14-failed/validity.json" 2>/dev/null | grep -o '"ended_not_quiet":[a-z]*')"
+    left="$(held_or_left)"
+    printf '     quiet, and every cell fails with rc 1: planned %s cells, started %s, rc=%s, record [%s], lock or markers left %s\n' \
+        "$want" "${cells:-0}" "$rc" "$record" "$left"
+    if [ "$want" -gt 1 ] && [ "${cells:-0}" = "$want" ] && [ "$rc" = 0 ] && [ "$left" = 0 ] \
+        && [ "$record" = '"ended_not_quiet":false' ] && ! grep -q "ending the sweep" "$log" 2>/dev/null; then
+        verdict 0 "flag cell failure" "a cell that fails another way costs that cell alone: every planned cell is tried"
+    else
+        verdict 1 "flag cell failure" "planned=$want started=${cells:-0} rc=$rc record=[$record] left=$left"
+    fi
+fi
 
 say ""
 say "=== $PASSN guards proven, $FAILS inert ==="
