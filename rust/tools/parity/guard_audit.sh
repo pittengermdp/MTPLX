@@ -199,7 +199,9 @@ for r in d["runs"]:
 delta_note=': [+-][0-9]+\.[0-9]+ (inside the [0-9.]+ ms floor|resolved \(floor [0-9.]+\)|undetermined: n=1)'
 d="$(first_results port-flags)"
 ledger_case port_flag_window.sh 'python3 - "$OUT_DIR" <<' port-flags "$delta_note" "$(with_modes "$d")"
-ledger_case lane_speed_window.sh '"$PY" - "$OUT_DIR" <<' lane-speed "vs default"
+# "vs default" is in the lane ledger's header and in its note that no reference rows landed, so searching
+# for it called a table with no delta in it "printed deltas". A delta is the signed figure that ends a row.
+ledger_case lane_speed_window.sh '"$PY" - "$OUT_DIR" <<' lane-speed ' [+-][0-9]+\.[0-9]+ ms$'
 # The same file as it is committed, with no mode on any row. The ledger refuses such rows, by design; it
 # used to do so without a word and then explain the empty table as "no 'ar' rows landed", which was false.
 # It must say how many rows it left out, and must not say that.
