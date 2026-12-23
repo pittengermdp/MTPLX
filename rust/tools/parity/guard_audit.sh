@@ -559,14 +559,22 @@ mkdir -p "$locks/m5-window-queued" "$tree/scripts/bench/qwen4_port" \
 # The stand-in driver writes down whether the lock was held each time it was asked, and with which
 # limits, is busy while `$HOME/busy` exists, and with `$HOME/raise-priority` there puts a priority flag
 # up while it is being asked. Run as a cell it writes down each start and the limits it was given, and
-# leaves at once with the code in `$HOME/cell-rc` if that file is there.
+# leaves at once with the code in `$HOME/cell-rc` if that file is there. `$HOME/cell-rc-first` is the
+# same for one cell only, the first to find it; with `busy-after` there the machine is busy from that
+# cell on, and with `priority-after` the priority flag is up from then. With `sleep-in-cell` the machine
+# sleeps during every cell. With `slow-first-ask` the gate takes five seconds over its first answer.
 cat >"$tree/scripts/bench/qwen4_port/bench_port_fixes.py" <<'EOF'
 import os
+import time
 from pathlib import Path
 
 
 def wait_quiet(load_max, gpu_max, mem_min, hold_s, deadline_s):
     home = Path(os.environ["HOME"])
+    slow = home / "slow-first-ask"
+    if slow.exists():
+        slow.unlink()
+        time.sleep(5)
     with open(home / "asked", "a") as asked:
         asked.write("held\n" if (home / ".mtplx/locks/m5-model-load").is_dir() else "free\n")
     (home / "asked-limits").write_text(f"{float(load_max)} {int(gpu_max)} {int(mem_min)} {float(hold_s)}")
@@ -598,6 +606,19 @@ if __name__ == "__main__":  # run as the driver: stay up until stopped, and say 
              for name, kind in (("--quiet-load", float), ("--quiet-gpu", int), ("--mem-min", int),
                                 ("--quiet-hold-s", float)) if name in sys.argv]
     (home / "cell-limits").write_text(" ".join(given))
+    if (home / "sleep-in-cell").exists():
+        with open(home / "sleeps", "a") as sleeps:
+            sleeps.write("Entering Sleep\n")
+    first = home / "cell-rc-first"
+    if first.exists():
+        code = int(first.read_text())
+        first.unlink()
+        if (home / "busy-after").exists():
+            (home / "busy").touch()
+        if (home / "priority-after").exists():
+            (home / ".mtplx/locks/m5-window-priority").mkdir(exist_ok=True)
+            (home / ".mtplx/locks/m5-window-priority/audit").touch()
+        sys.exit(code)
     if (home / "cell-rc").exists():
         sys.exit(int((home / "cell-rc").read_text()))
     (home / "driver.pid").write_text(str(os.getpid()))
@@ -713,8 +734,11 @@ fresh() { # each case starts from an empty stand-in home, whatever the one befor
         "$home"/driver.pid "$home"/driver-stopped "$home"/builds "$home"/slow-build \
         "$home"/hold "$home"/steps "$home"/step.pid "$home"/grand.pid "$home"/step-stopped \
         "$home"/launchctl "$home"/curl "$home"/rival "$home"/asked-limits "$home"/cells \
-        "$home"/cell-limits "$home"/cell-rc "$home"/raise-priority "$home"/chain-deadline \
-        "$home"/rival-at-memory
+        "$home"/cell-limits "$home"/cell-rc "$home"/raise-priority "$home"/cell-rc-first \
+        "$home"/busy-after "$home"/sleep-in-cell "$home"/sleeps "$home"/no-restore \
+        "$home"/rival-at-memory "$home"/chain-deadline "$home"/stop-at-mkdir "$home"/stop-at-rm \
+        "$home"/stopped-at "$home"/lock-step-done "$home"/owner-unwritable "$home"/slow-first-ask \
+        "$home"/priority-after "$home"/slow-restore "$home"/curl-fails-once "$locks/m5-window-stop-port-flags"
     # The priority flag is a directory with something in it. Down, it is there and empty, as it is on
     # the machine: a window that took the directory itself for a raised flag would never start.
     rm -rf "$locks/m5-window-priority"
@@ -1022,7 +1046,9 @@ case "$1" in
             [ -s "$f" ] && kill -0 "$(cat "$f")" 2>/dev/null && found=running
         done
         echo "bootstrap with the step $found" >>"$HOME/launchctl"
-        : >"$HOME/production-up" ;;
+        [ -e "$HOME/no-restore" ] || : >"$HOME/production-up" # with `no-restore` it does not come back
+        # with `slow-restore`, once, it is back but does not answer the first time it is asked
+        [ -e "$HOME/slow-restore" ] && mv "$HOME/slow-restore" "$HOME/curl-fails-once" ;;
     *) echo "$*" >>"$HOME/launchctl" ;;
 esac
 EOF
@@ -1030,7 +1056,10 @@ cat >"$bin/curl" <<'EOF'
 #!/bin/bash
 echo "$*" >>"$HOME/curl"
 case "$*" in
-    *127.0.0.1:8003/health*) [ -e "$HOME/production-up" ] || exit 7; printf '{"ok":true,"model":"stand-in"}' ;;
+    *127.0.0.1:8003/health*)
+        [ -e "$HOME/production-up" ] || exit 7
+        if [ -e "$HOME/curl-fails-once" ]; then rm -f "$HOME/curl-fails-once"; exit 7; fi
+        printf '{"ok":true,"model":"stand-in"}' ;;
     *) exit 7 ;;
 esac
 EOF
@@ -1332,7 +1361,7 @@ esac
 # again. So: the gate is asked first, with the limits a cell is given; the driver has an exit code of its
 # own for a gate that ran out; and the window ends its sweep on that code, and on no other.
 say ""
-say "G14 port_flag_window.sh: quiet is asked before the lock, and a cell the gate refuses ends the sweep"
+say "G14 port_flag_window.sh: quiet is asked before the lock, and a cell the gate refuses is waited out outside it"
 quiet_block_case "flag quiet gate" port_flag_window.sh 35
 
 # The real driver, given a gate that cannot admit and no time to wait: at its entry, then before its
@@ -1369,20 +1398,23 @@ else
     fi
 fi
 
-# The shipped window on the stand-ins, with production there to evict. ROUNDS=1: one pass over the arms.
-flag_sweep() { # <out dir> [a worktree other than the stand-in one]
-    HOME="$home" PATH="$bin:$PATH" WORKTREE="${2:-$tree}" PY="$PY" RS="$WORK/g9-server" EVICT=1 PORT="$LANE_PORT" \
-        POLL_S=1 MIN_FREE_GIB=0 MAX_SWAP_USED_GIB=100000 MAX_LOAD=100000 ROUNDS=1 OUT_DIR="$1" \
+# The shipped window on the stand-ins, with production there to evict. One round, one pass over the arms,
+# unless a case plans more with SWEEP_ROUNDS.
+flag_sweep() { # <out dir> [a worktree other than the stand-in one] [a binary other than the stand-in one]
+    HOME="$home" PATH="$bin:$PATH" WORKTREE="${2:-$tree}" PY="$PY" RS="${3:-$WORK/g9-server}" EVICT=1 PORT="$LANE_PORT" \
+        POLL_S=1 MIN_FREE_GIB=0 MAX_SWAP_USED_GIB=100000 MAX_LOAD=100000 ROUNDS="${SWEEP_ROUNDS:-1}" OUT_DIR="$1" \
         exec bash "$HERE/port_flag_window.sh"
 }
 production_asked() { cat "$home/launchctl" "$home/curl" 2>/dev/null | wc -l | tr -d ' '; }
 cells_started() { local n=0; [ -f "$home/cells" ] && n="$(wc -l <"$home/cells" | tr -d ' ')"; printf '%s' "$n"; }
-# A window that had to be killed ran no trap: its load sampler and the cell in hand are still up.
+# A window that had to be killed ran no trap: the cell in hand is still up, and so is its load sampler,
+# of which there is one for each hold.
 clear_hung() { # <out dir>, after a wait that set rc
     local sampler
     [ "$rc" = hung ] || return 0
-    sampler="$(sed -n 's/.*load sampler started (pid \([0-9][0-9]*\),.*/\1/p' "$1/window.log" 2>/dev/null | head -1)"
-    [ -n "$sampler" ] && kill -9 "$sampler" 2>/dev/null
+    while read -r sampler; do
+        kill -9 "$sampler" 2>/dev/null
+    done < <(sed -n 's/.*load sampler started (pid \([0-9][0-9]*\),.*/\1/p' "$1/window.log" 2>/dev/null)
     reap "$home/driver.pid"
 }
 sweep_ended() { # <pid> <seconds> <out dir>: wait for a sweep to end by itself; sets rc
@@ -1458,11 +1490,12 @@ else
         verdict 1 "flag priority" "seen=${seen:-0} lock=$lock waiting=$waiting cells=$cells rc=$rc left=$left"
     fi
 
-    # Then quiet, and the first cell's driver finds the machine busy past its deadline. The window is given
-    # limits other than its own here: on its own, a side that had gone back to a constant would still agree.
+    # Then quiet, and the first cell's driver finds the machine busy past its deadline, in a window that
+    # may not resume. The window is given limits other than its own here: on its own, a side that had
+    # gone back to a constant would still agree.
     limits="4.5 11 33 7.0"
     fresh; echo 75 >"$home/cell-rc"
-    ( export QUIET_LOAD=4.5 QUIET_GPU=11 MEM_MIN_PCT=33 QUIET_HOLD_S=7; flag_sweep "$WORK/g14-refused" ) &
+    ( export QUIET_LOAD=4.5 QUIET_GPU=11 MEM_MIN_PCT=33 QUIET_HOLD_S=7 MAX_RESUMES=0; flag_sweep "$WORK/g14-refused" ) &
     pid=$!
     sweep_ended "$pid" 180 "$WORK/g14-refused"
     log="$WORK/g14-refused/window.log"
@@ -1491,7 +1524,7 @@ else
     if [ "${cells:-0}" = 1 ] && [ "$rc" = 0 ] && [ "$production" = "bootout;bootstrap with the step gone;" ] \
         && [ "$record" = '"halted_by_stop_file":false,"ended_not_quiet":true' ] && [ "$left" = 0 ] \
         && grep -q "ending the sweep" "$log" 2>/dev/null; then
-        verdict 0 "flag not quiet" "a cell the gate refuses ends the sweep: no further cell, production back, the record says why"
+        verdict 0 "flag not quiet" "with no resume allowed, a cell the gate refuses ends the sweep: no further cell, production back, the record says why"
     else
         verdict 1 "flag not quiet" "cells=${cells:-0} rc=$rc production=[$production] record=[$record] left=$left"
     fi
@@ -1500,7 +1533,7 @@ else
     fresh; echo 1 >"$home/cell-rc"
     flag_sweep "$WORK/g14-failed" &
     pid=$!
-    sweep_ended "$pid" 240 "$WORK/g14-failed"
+    sweep_ended "$pid" 900 "$WORK/g14-failed"
     log="$WORK/g14-failed/window.log"
     planned="$(sed -n 's/.*--- run: \([0-9][0-9]*\) arms x \([0-9][0-9]*\) rounds x \([0-9][0-9]*\) modes.*/\1 \2 \3/p' "$log" 2>/dev/null | head -1)"
     want=0; for n in $planned; do [ "$want" = 0 ] && want=1; want=$((want * n)); done
@@ -1514,6 +1547,364 @@ else
         verdict 0 "flag cell failure" "a cell that fails another way costs that cell alone: every planned cell is tried"
     else
         verdict 1 "flag cell failure" "planned=$want started=${cells:-0} rc=$rc record=[$record] left=$left"
+    fi
+
+    # ------------------------------------------------------------ the sweep resumes after a busy spell
+    # Ending the sweep on a refused cell gave the lock and production back and cost every cell not yet
+    # run. The window now gives both back, waits in the queue as it did at the start, takes both again and
+    # runs the refused cell. Here the first cell is refused, and what the window does next is watched:
+    # while it waits, when the machine is quiet again, and in each case where it must end the sweep.
+    #
+    # The sleep log is a stand-in from here on, so that a sleep can be put where a case wants one.
+    cat >"$bin/pmset" <<'EOF'
+#!/bin/bash
+cat "$HOME/sleeps" 2>/dev/null
+exit 0
+EOF
+    chmod +x "$bin/pmset"
+    # awk: the window has given the lock back, and the gate has refused it at least once since.
+    refused_since='/giving production and the lock back/ {gave = 1} gave && /stand-in driver is busy/ {n++} END {exit !(n >= 1)}'
+    recorded() { # <out dir> <key>...: those keys of its validity.json, as key=value
+        "$PY" -c '
+import json, sys
+try:
+    data = json.load(open(sys.argv[1] + "/validity.json"))
+except Exception as error:
+    print("no record:", type(error).__name__)
+    raise SystemExit(0)
+print(" ".join("%s=%s" % (key, json.dumps(data.get(key, "absent"))) for key in sys.argv[2:]))' "$@"
+    }
+    holds() { # <window log>: what was taken and given back, in order
+        grep -o "quiet outside the lock\|lock taken;\|evicting production\|giving production and the lock back\|restoring production\|lock released\|resumed (" "$1" 2>/dev/null | tr '\n' '>'
+    }
+    evictions() { tr '\n' ';' <"$home/launchctl" 2>/dev/null; }
+    gate_asked() { tr '\n' ' ' <"$home/asked" 2>/dev/null | sed 's/ $//'; } # with the lock free or held, each time
+    once="bootout;bootstrap with the step gone;"
+    ended_how() { # <out dir>, once its sweep has ended: sets cells, record, reason and left
+        cells="$(cells_started)"
+        record="$(recorded "$1" resumes ended_not_quiet halted_by_stop_file)"
+        reason="$(recorded "$1" end_reason)"
+        left="$(held_or_left)"
+    }
+
+    # Refused once, and busy from then on. While it waits: no lock, production back, the marker still
+    # there, no sampler, no second cell. Production takes a second ask to answer, as it takes many: a
+    # window that asked once would call that a failed restore.
+    fresh; echo 75 >"$home/cell-rc-first"; : >"$home/busy-after"; echo 1 >"$home/cell-rc"; : >"$home/slow-restore"
+    flag_sweep "$WORK/g14-resume" &
+    pid=$!
+    log="$WORK/g14-resume/window.log"
+    until_seen "$pid" 600 awk "$refused_since" "$log"
+    lock=free; [ -d "$locks/m5-model-load" ] && lock=held
+    marker=absent; [ -e "$locks/m5-window-queued/port-flags-$pid" ] && marker=present
+    production=down; [ -e "$home/production-up" ] && production=up
+    sampler="$(sed -n 's/.*load sampler started (pid \([0-9][0-9]*\),.*/\1/p' "$log" 2>/dev/null | tail -1)"
+    sampling=no; [ -n "$sampler" ] && kill -0 "$sampler" 2>/dev/null && sampling=yes
+    waiting=no; kill -0 "$pid" 2>/dev/null && waiting=yes
+    cells_then="$(cells_started)"
+    asked_then="$(sort -u "$home/asked" 2>/dev/null | tr '\n' ' ' | sed 's/ $//')"
+    # The first hold's load samples, as they stand with no sampler up: the second hold must add to them.
+    cp "$WORK/g14-resume/load-samples.txt" "$WORK/g14-samples-then" 2>/dev/null
+    printf '     refused once, then busy: still waiting: %s, lock %s, marker %s, production %s, sampler running: %s, cells started %s, gate asked with the lock [%s]\n' \
+        "$waiting" "$lock" "$marker" "$production" "$sampling" "$cells_then" "$asked_then"
+    if [ "$waiting" = yes ] && [ "$lock" = free ] && [ "$marker" = present ] && [ "$production" = up ] \
+        && [ "$sampling" = no ] && [ -n "$sampler" ] && [ "$cells_then" = 1 ] && [ "$asked_then" = free ]; then
+        verdict 0 "flag resume wait" "a refused cell gives the lock and production back, and the window waits with neither"
+    else
+        verdict 1 "flag resume wait" "waiting=$waiting lock=$lock marker=$marker production=$production sampler running=$sampling (pid ${sampler:-none}) cells=$cells_then asked=[$asked_then]"
+    fi
+    # Then the machine is quiet again: the refused cell is the next one run, and every cell after it.
+    # The machine also slept while the window waited, which the next case reads.
+    echo "Entering Sleep" >>"$home/sleeps"
+    rm -f "$home/busy"
+    sweep_ended "$pid" 900 "$WORK/g14-resume"
+    planned="$(sed -n 's/.*--- run: \([0-9][0-9]*\) arms x \([0-9][0-9]*\) rounds x \([0-9][0-9]*\) modes.*/\1 \2 \3/p' "$log" 2>/dev/null | head -1)"
+    want=0; for n in $planned; do [ "$want" = 0 ] && want=1; want=$((want * n)); done
+    cells="$(cells_started)"
+    tried="$(awk '{print $1, $2, $3, $4}' "$WORK/g14-resume/cells.txt" 2>/dev/null | head -2 | tr '\n' ';')"
+    order="$(holds "$log")"
+    record="$(recorded "$WORK/g14-resume" resumes end_reason ended_not_quiet halted_by_stop_file)"
+    slept_between="$(recorded "$WORK/g14-resume" sleeps_before sleeps_after sleeps_under_lock void_timings)"
+    left="$(held_or_left)"
+    samples_then="$(wc -l <"$WORK/g14-samples-then" 2>/dev/null | tr -d ' ')"
+    samples_now="$(wc -l <"$WORK/g14-resume/load-samples.txt" 2>/dev/null | tr -d ' ')"
+    samples=lost
+    [ "${samples_then:-0}" -ge 1 ] && [ "${samples_now:-0}" -gt "${samples_then:-0}" ] \
+        && [ "$(head -n "$samples_then" "$WORK/g14-resume/load-samples.txt")" = "$(cat "$WORK/g14-samples-then")" ] && samples=kept
+    printf '     quiet again: rc=%s, planned %s cells, started %s, the first two tries [%s]\n' "$rc" "$want" "${cells:-0}" "$tried"
+    printf '       holds %s\n       production [%s], record [%s], lock or markers left %s\n' "$order" "$(evictions)" "$record" "$left"
+    printf '       load samples: %s from the first hold, %s in all, the first hold'"'"'s %s\n' "${samples_then:-0}" "${samples_now:-0}" "$samples"
+    if [ "$rc" = 0 ] && [ "$want" -gt 1 ] && [ "${cells:-0}" = $((want + 1)) ] && [ "$left" = 0 ] \
+        && [ "$tried" = "r1 ar greedy rc=75;r1 ar greedy rc=1;" ] && [ "$(evictions)" = "$once$once" ] \
+        && [ "$order" = "quiet outside the lock>lock taken;>evicting production>giving production and the lock back>restoring production>lock released>quiet outside the lock>lock taken;>evicting production>resumed (>restoring production>lock released>" ] \
+        && [ "$record" = "resumes=1 end_reason=null ended_not_quiet=false halted_by_stop_file=false" ] \
+        && [ "$samples" = kept ] && ! grep -q held "$home/asked" 2>/dev/null; then
+        verdict 0 "flag resume" "once the machine is quiet the window takes both again and goes on from the refused cell to the last"
+    else
+        verdict 1 "flag resume" "rc=$rc planned=$want started=${cells:-0} tried=[$tried] holds=$order production=[$(evictions)] record=[$record] samples=$samples (${samples_then:-0} then, ${samples_now:-0} now) left=$left"
+    fi
+
+    # A sleep counts against the timings only inside a hold. Above, one fell between the two holds. Here
+    # the machine sleeps during every cell: in the hold that ends in a refusal, and in the one that ends
+    # in the report.
+    fresh; echo 75 >"$home/cell-rc-first"; : >"$home/sleep-in-cell"; echo 1 >"$home/cell-rc"
+    flag_sweep "$WORK/g14-slept" &
+    pid=$!
+    sweep_ended "$pid" 900 "$WORK/g14-slept"
+    cells="$(cells_started)"
+    slept_inside="$(recorded "$WORK/g14-slept" sleeps_before sleeps_after sleeps_under_lock void_timings)"
+    printf '     a sleep between two holds: [%s]\n     a sleep in each of %s cells, over two holds: rc=%s [%s]\n' \
+        "$slept_between" "${cells:-0}" "$rc" "$slept_inside"
+    if [ "$slept_between" = "sleeps_before=0 sleeps_after=1 sleeps_under_lock=0 void_timings=false" ] \
+        && [ "${cells:-0}" -gt 2 ] \
+        && [ "$slept_inside" = "sleeps_before=0 sleeps_after=$cells sleeps_under_lock=$cells void_timings=true" ]; then
+        verdict 0 "flag sleeps" "a sleep while the window waits to resume voids nothing; every sleep inside a hold is counted, and voids the timings"
+    else
+        verdict 1 "flag sleeps" "between holds [$slept_between], in each of ${cells:-0} cells [$slept_inside]"
+    fi
+
+    # Every try refused, one resume allowed: the cell is tried twice, and then the sweep ends. Two rounds
+    # are planned here, so that an end which left the first round only would be seen to start the second.
+    fresh; echo 75 >"$home/cell-rc"
+    MAX_RESUMES=1 SWEEP_ROUNDS=2 flag_sweep "$WORK/g14-cap" &
+    pid=$!
+    sweep_ended "$pid" 900 "$WORK/g14-cap"
+    ended_how "$WORK/g14-cap"
+    rounds="$(sed -n 's/.*--- run: [0-9][0-9]* arms x \([0-9][0-9]*\) rounds.*/\1/p' "$WORK/g14-cap/window.log" 2>/dev/null | head -1)"
+    printf '     every try refused, one resume allowed, %s rounds planned: rc=%s, cells started %s, production [%s], record [%s], %s, left %s\n' \
+        "${rounds:-0}" "$rc" "${cells:-0}" "$(evictions)" "$record" "$reason" "$left"
+    case "$reason" in *"1 of 1 resumes used"*) named=yes;; *) named=no;; esac
+    if [ "$rc" = 0 ] && [ "${rounds:-0}" = 2 ] && [ "${cells:-0}" = 2 ] && [ "$(evictions)" = "$once$once" ] && [ "$left" = 0 ] \
+        && [ "$named" = yes ] && [ "$record" = "resumes=1 ended_not_quiet=true halted_by_stop_file=false" ]; then
+        verdict 0 "flag resume cap" "a cell refused again once the resumes are used ends the sweep, and the record says so"
+    else
+        verdict 1 "flag resume cap" "rc=$rc rounds=${rounds:-0} cells=${cells:-0} production=[$(evictions)] record=[$record] $reason left=$left"
+    fi
+
+    # A stop while it waits to resume: nothing held, and production not asked back a second time.
+    fresh; echo 75 >"$home/cell-rc-first"; : >"$home/busy-after"
+    flag_sweep "$WORK/g14-stopped" &
+    pid=$!
+    reached=no; until_seen "$pid" 600 awk "$refused_since" "$WORK/g14-stopped/window.log" && reached=yes
+    stop_and_wait "$pid" 60
+    clear_hung "$WORK/g14-stopped"
+    production=down; [ -e "$home/production-up" ] && production=up
+    left="$(held_or_left)"
+    printf '     stopped while waiting to resume: reached its wait: %s, rc=%s, production %s [%s], left %s\n' \
+        "$reached" "$rc" "$production" "$(evictions)" "$left"
+    if [ "$reached" = yes ] && [ "$rc" = 143 ] && [ "$production" = up ] && [ "$(evictions)" = "$once" ] && [ "$left" = 0 ]; then
+        verdict 0 "flag resume stop" "a stop while it waits to resume ends it with nothing held, and production is asked back once"
+    else
+        verdict 1 "flag resume stop" "reached=$reached rc=$rc production=$production [$(evictions)] left=$left"
+    fi
+
+    # The stop file ends the sweep with its report, and the record says why: between cells, where it was
+    # always read, and while the window waits to resume. `end_reason` is null only for a sweep that ran
+    # every cell, so a halt between cells has to name itself too.
+    fresh; : >"$locks/m5-window-stop-port-flags"
+    flag_sweep "$WORK/g14-stop-first" &
+    pid=$!
+    sweep_ended "$pid" 900 "$WORK/g14-stop-first"
+    rm -f "$locks/m5-window-stop-port-flags"
+    ended_how "$WORK/g14-stop-first"
+    between="rc=$rc, cells started ${cells:-0}, production [$(evictions)], record [$record], $reason, left $left"
+    between_ok=no
+    case "$reason" in *"stop file"*)
+        [ "$rc" = 0 ] && [ "${cells:-0}" = 0 ] && [ "$(evictions)" = "$once" ] && [ "$left" = 0 ] \
+            && [ "$record" = "resumes=0 ended_not_quiet=false halted_by_stop_file=true" ] && between_ok=yes ;;
+    esac
+    fresh; echo 75 >"$home/cell-rc-first"; : >"$home/busy-after"
+    flag_sweep "$WORK/g14-stop-file" &
+    pid=$!
+    reached=no; until_seen "$pid" 600 awk "$refused_since" "$WORK/g14-stop-file/window.log" && reached=yes
+    : >"$locks/m5-window-stop-port-flags"
+    sweep_ended "$pid" 900 "$WORK/g14-stop-file"
+    rm -f "$locks/m5-window-stop-port-flags"
+    ended_how "$WORK/g14-stop-file"
+    printf '     the stop file before the first cell: %s\n' "$between"
+    printf '     the stop file while waiting to resume: reached its wait: %s, rc=%s, cells started %s, production [%s], record [%s], %s, left %s\n' \
+        "$reached" "$rc" "${cells:-0}" "$(evictions)" "$record" "$reason" "$left"
+    case "$reason" in *"stop file"*) named=yes;; *) named=no;; esac
+    if [ "$between_ok" = yes ] && [ "$reached" = yes ] && [ "$rc" = 0 ] && [ "${cells:-0}" = 1 ] && [ "$(evictions)" = "$once" ] \
+        && [ "$left" = 0 ] && [ "$named" = yes ] && [ "$record" = "resumes=0 ended_not_quiet=false halted_by_stop_file=true" ]; then
+        verdict 0 "flag resume stop file" "the stop file ends the sweep with its report, between cells or while it waits to resume, and the record says why"
+    else
+        verdict 1 "flag resume stop file" "before the first cell: $between; while waiting: reached=$reached rc=$rc cells=${cells:-0} production=[$(evictions)] record=[$record] $reason left=$left"
+    fi
+
+    # The waiting a window may do is one sum, over its first wait and each later one, and it is counted
+    # before the priority flag is looked at. Three seconds of it are allowed here. First, the gate takes
+    # five seconds to answer before the first lock, and the machine is quiet from then on: a window that
+    # gave each wait its own three seconds would resume. Second, the refused cell leaves the priority flag
+    # up: a window that looked at the flag first would wait on it with no end.
+    fresh; echo 75 >"$home/cell-rc-first"; : >"$home/slow-first-ask"; echo 1 >"$home/cell-rc"
+    QUEUE_BUDGET_S=3 flag_sweep "$WORK/g14-budget" &
+    pid=$!
+    sweep_ended "$pid" 900 "$WORK/g14-budget"
+    ended_how "$WORK/g14-budget"
+    summed="rc=$rc, cells started ${cells:-0}, gate asked [$(gate_asked)], production [$(evictions)], record [$record], $reason, left $left"
+    summed_ok=no
+    case "$reason" in *"3s this window may wait were used"*)
+        [ "$rc" = 0 ] && [ "${cells:-0}" = 1 ] && [ "$(gate_asked)" = free ] && [ "$(evictions)" = "$once" ] && [ "$left" = 0 ] \
+            && [ "$record" = "resumes=0 ended_not_quiet=true halted_by_stop_file=false" ] && summed_ok=yes ;;
+    esac
+    fresh; echo 75 >"$home/cell-rc-first"; : >"$home/priority-after"; echo 1 >"$home/cell-rc"
+    QUEUE_BUDGET_S=3 flag_sweep "$WORK/g14-budget-flag" &
+    pid=$!
+    sweep_ended "$pid" 900 "$WORK/g14-budget-flag"
+    rm -rf "$locks/m5-window-priority" # the flag the cell raised is this case's, not something the window left
+    ended_how "$WORK/g14-budget-flag"
+    printf '     three seconds allowed, five used before the first lock, quiet after: %s\n' "$summed"
+    printf '     three seconds allowed, the priority flag up after the refusal: rc=%s, cells started %s, production [%s], record [%s], %s, left %s\n' \
+        "$rc" "${cells:-0}" "$(evictions)" "$record" "$reason" "$left"
+    case "$reason" in *"3s this window may wait were used"*) named=yes;; *) named=no;; esac
+    if [ "$summed_ok" = yes ] && [ "$rc" = 0 ] && [ "${cells:-0}" = 1 ] && [ "$(evictions)" = "$once" ] && [ "$left" = 0 ] \
+        && [ "$named" = yes ] && [ "$record" = "resumes=0 ended_not_quiet=true halted_by_stop_file=false" ]; then
+        verdict 0 "flag resume budget" "the waiting is one sum over every wait and is counted before the priority flag: used up, it ends the sweep with its report"
+    else
+        verdict 1 "flag resume budget" "five used before the first lock: $summed; flag up after the refusal: rc=$rc cells=${cells:-0} production=[$(evictions)] record=[$record] $reason left=$left"
+    fi
+
+    # Production does not come back when it is asked. A window that then went to the queue would have
+    # given up the lock with production down: another window could start beside its return, and this one
+    # could take the lock again with nothing to evict. It keeps the lock, ends, and asks once more as it leaves.
+    fresh; echo 75 >"$home/cell-rc-first"; : >"$home/no-restore"; echo 1 >"$home/cell-rc"
+    RESTORE_TRIES=1 flag_sweep "$WORK/g14-no-restore" &
+    pid=$!
+    sweep_ended "$pid" 900 "$WORK/g14-no-restore"
+    ended_how "$WORK/g14-no-restore"
+    order="$(holds "$WORK/g14-no-restore/window.log")"
+    printf '     production does not come back: rc=%s, cells started %s, gate asked [%s], holds %s\n' "$rc" "${cells:-0}" "$(gate_asked)" "$order"
+    printf '       production [%s], record [%s], %s, left %s\n' "$(evictions)" "$record" "$reason" "$left"
+    case "$reason" in *"production did not answer"*) named=yes;; *) named=no;; esac
+    if [ "$rc" = 0 ] && [ "${cells:-0}" = 1 ] && [ "$(gate_asked)" = free ] && [ "$left" = 0 ] && [ "$named" = yes ] \
+        && [ "$(evictions)" = "bootout;bootstrap with the step gone;bootstrap with the step gone;" ] \
+        && [ "$order" = "quiet outside the lock>lock taken;>evicting production>giving production and the lock back>restoring production>restoring production>lock released>" ] \
+        && [ "$record" = "resumes=0 ended_not_quiet=false halted_by_stop_file=false" ]; then
+        verdict 0 "flag resume restore" "a window whose production does not come back keeps the lock, ends its sweep, and asks again as it leaves"
+    else
+        verdict 1 "flag resume restore" "rc=$rc cells=${cells:-0} asked=[$(gate_asked)] holds=$order production=[$(evictions)] record=[$record] $reason left=$left"
+    fi
+
+    # What the cells run changes while the window waits to resume, which is when the lock is free for a
+    # build: the binary, and then the checkout the driver is run from. No cell may run from either: the
+    # table has one hash and one commit on it. The stand-in tree is not a repository; a copy of it is.
+    cp "$WORK/g9-server" "$WORK/g14-binary"
+    { cat "$WORK/g9-server"; echo "# rebuilt while the window waited"; } >"$WORK/g14-rebuilt-binary"
+    cp -R "$tree" "$WORK/g14-tree"
+    in_tree() { HOME="$home" git -C "$WORK/g14-tree" -c user.name=audit -c user.email=audit@example.invalid "$@"; }
+    in_tree init -q && in_tree commit -q --allow-empty -m "as the first hold ran it"
+    identity_case() { # <out dir> <worktree, or ""> <binary, or ""> <what changes while it waits...>: sets found
+        local out="$1" where="$2" binary="$3" reached=no named=no
+        shift 3
+        fresh; echo 75 >"$home/cell-rc-first"; : >"$home/busy-after"; echo 1 >"$home/cell-rc"
+        flag_sweep "$out" "$where" "$binary" &
+        pid=$!
+        until_seen "$pid" 600 awk "$refused_since" "$out/window.log" && reached=yes
+        "$@"
+        rm -f "$home/busy"
+        sweep_ended "$pid" 900 "$out"
+        ended_how "$out"
+        case "$reason" in *"changed while the window waited"*) named=yes;; esac
+        found="reached its wait: $reached, rc=$rc, cells started ${cells:-0}, production [$(evictions)], record [$record], left $left, $(printf '%s' "$reason" | cut -c1-140)"
+        [ "$reached" = yes ] && [ "$rc" = 0 ] && [ "${cells:-0}" = 1 ] && [ "$(evictions)" = "$once" ] && [ "$left" = 0 ] \
+            && [ "$named" = yes ] && [ "$record" = "resumes=0 ended_not_quiet=false halted_by_stop_file=false" ]
+    }
+    rebuilt_ok=no; identity_case "$WORK/g14-rebuilt" "" "$WORK/g14-binary" cp "$WORK/g14-rebuilt-binary" "$WORK/g14-binary" && rebuilt_ok=yes
+    rebuilt="$found"
+    committed="$(in_tree rev-parse --short HEAD 2>/dev/null)"
+    moved_ok=no; identity_case "$WORK/g14-moved" "$WORK/g14-tree" "" in_tree commit -q --allow-empty -m "made while the window waited" && moved_ok=yes
+    printf '     the binary changes while it waits to resume: %s\n' "$rebuilt"
+    printf '     the checkout moves (from %s to %s) while it waits to resume: %s\n' "${committed:-no commit}" "$(in_tree rev-parse --short HEAD 2>/dev/null)" "$found"
+    if [ "$rebuilt_ok" = yes ] && [ "$moved_ok" = yes ] && [ -n "$committed" ] && [ "$committed" != "$(in_tree rev-parse --short HEAD 2>/dev/null)" ]; then
+        verdict 0 "flag resume binary" "a binary or a checkout that changed while the window waited ends the sweep: no cell runs from it, production stays up"
+    else
+        verdict 1 "flag resume binary" "binary: $rebuilt; checkout (${committed:-no commit}): $found"
+    fi
+
+    # A stop that lands in the middle of a step on the lock. Taking it is two things, the directory and
+    # its owner line; so was giving it back. Giving it back used to happen only as the window left, with
+    # stops ignored; a window that resumes does both between cells, where a stop is acted on at once. One
+    # that landed between the two left a lock with no owner line, which no window takes for its own. And
+    # an owner line that cannot be written must not leave the directory behind either.
+    #
+    # `mkdir` and `rm` here do what they are asked, except about the lock. With `$HOME/stop-at-<name>`
+    # there, once: the window gets a TERM, and so does whatever started this, as both would from a stop
+    # sent to the whole group (Ctrl-C); `rm` is then stopped half way as it would be, the owner line gone
+    # and the directory not, unless stops are ignored where it runs. With `$HOME/owner-unwritable` there,
+    # once: `mkdir` makes the lock a directory nothing can be written in.
+    mkdir -p "$WORK/g14-bin"
+    for tool in mkdir rm; do
+        cat >"$WORK/g14-bin/$tool" <<'EOF'
+#!/bin/bash
+name="${0##*/}"
+lock="$HOME/.mtplx/locks/m5-model-load"
+for arg in "$@"; do
+    case "$arg" in
+        "$lock" | "$lock"/*)
+            if [ "$name" = mkdir ] && [ -e "$HOME/owner-unwritable" ]; then
+                /bin/rm -f "$HOME/owner-unwritable"
+                /bin/mkdir "$@" && /bin/chmod 555 "$lock"
+                exit
+            fi
+            if [ -e "$HOME/stop-at-$name" ]; then
+                /bin/rm -f "$HOME/stop-at-$name"
+                for marker in "$HOME"/.mtplx/locks/m5-window-queued/port-flags-*; do
+                    [ -e "$marker" ] && kill -TERM "${marker##*-}" && echo "$name" >>"$HOME/stopped-at"
+                done
+                kill -TERM "$PPID" 2>/dev/null
+                if [ "$name" = rm ]; then
+                    /bin/rm -f "$lock/owner"
+                    kill -TERM $$
+                fi
+                "/bin/$name" "$@"
+                status=$?
+                : >"$HOME/lock-step-done"
+                exit "$status"
+            fi ;;
+    esac
+done
+exec "/bin/$name" "$@"
+EOF
+        chmod +x "$WORK/g14-bin/$tool"
+    done
+    step_done() { local i; for ((i = 0; i < 50; i++)); do [ -e "$home/lock-step-done" ] && return 0; sleep 0.2; done; return 1; }
+    fresh; : >"$home/stop-at-mkdir"
+    PATH="$WORK/g14-bin:$PATH" flag_sweep "$WORK/g14-stop-take" &
+    pid=$!
+    sweep_ended "$pid" 900 "$WORK/g14-stop-take"
+    step_done
+    taking="stop sent: $(tr '\n' ' ' <"$home/stopped-at" 2>/dev/null | sed 's/ $//'), rc=$rc, production asked $(production_asked) time(s), left $(held_or_left)"
+    taking_ok=no
+    [ "$(cat "$home/stopped-at" 2>/dev/null)" = mkdir ] && [ "$rc" = 143 ] && [ "$(production_asked)" = 0 ] \
+        && [ "$(held_or_left)" = 0 ] && taking_ok=yes
+    rm -rf "$locks/m5-model-load" # an owner-less lock, if the case left one, must not hold up the next
+    fresh; echo 75 >"$home/cell-rc-first"; : >"$home/stop-at-rm"
+    PATH="$WORK/g14-bin:$PATH" flag_sweep "$WORK/g14-stop-give" &
+    pid=$!
+    sweep_ended "$pid" 900 "$WORK/g14-stop-give"
+    giving="stop sent: $(tr '\n' ' ' <"$home/stopped-at" 2>/dev/null | sed 's/ $//'), rc=$rc, production [$(evictions)], left $(held_or_left)"
+    giving_ok=no
+    [ "$(cat "$home/stopped-at" 2>/dev/null)" = rm ] && [ "$rc" = 143 ] && [ "$(evictions)" = "$once" ] \
+        && [ "$(held_or_left)" = 0 ] && giving_ok=yes
+    rm -rf "$locks/m5-model-load"
+    fresh; : >"$home/owner-unwritable"; echo 1 >"$home/cell-rc"
+    PATH="$WORK/g14-bin:$PATH" flag_sweep "$WORK/g14-no-owner" &
+    pid=$!
+    took=no; until_seen "$pid" 300 grep -q "lock taken; free" "$WORK/g14-no-owner/window.log" && took=yes
+    said=no; grep -q "owner line could not be written" "$WORK/g14-no-owner/window.log" 2>/dev/null && said=yes
+    stop_and_wait "$pid" 60
+    clear_hung "$WORK/g14-no-owner"
+    writing="said so: $said, went on to take the lock: $took, stopped rc=$rc, left $(held_or_left)"
+    writing_ok=no
+    [ "$said" = yes ] && [ "$took" = yes ] && [ "$rc" = 143 ] && [ "$(held_or_left)" = 0 ] && writing_ok=yes
+    rm -rf "$locks/m5-model-load"
+    printf '     a stop as the lock is taken: %s\n     a stop as the lock is given back between holds: %s\n     an owner line that cannot be written: %s\n' \
+        "$taking" "$giving" "$writing"
+    if [ "$taking_ok" = yes ] && [ "$giving_ok" = yes ] && [ "$writing_ok" = yes ]; then
+        verdict 0 "flag lock steps" "a stop that lands as the lock is taken or given back, or an owner line that cannot be written, leaves no lock behind"
+    else
+        verdict 1 "flag lock steps" "taking: $taking; giving back: $giving; owner line: $writing"
     fi
 fi
 

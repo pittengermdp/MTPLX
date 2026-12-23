@@ -21,9 +21,10 @@
 #   bash rust/tools/parity/port_flag_window.sh
 #
 # Refuses ports 8000/8003. Writes no thermal setting. Waits in the queue until there is room and the
-# driver's own quiet gate admits, then grabs the model-load lock atomically, evicts production serve for
-# the length of the window because swap starvation killed an unpaged bench driver on 2026-12-20, and
-# restores it in an EXIT trap. A cell whose driver finds the machine busy past its deadline ends the sweep.
+# driver's own quiet gate admits, then grabs the model-load lock atomically, evicts production serve
+# while it holds the lock because swap starvation killed an unpaged bench driver on 2026-12-20, and
+# restores it in an EXIT trap. A cell whose driver finds the machine busy past its deadline gives the lock
+# and production back: the window waits in the queue again and goes on from that cell.
 
 set -uo pipefail
 
@@ -251,7 +252,7 @@ MEM_MIN_PCT="${MEM_MIN_PCT:-35}"
 # How long a cell's driver may wait for quiet once the lock is held. `--quiet-deadline-s` was not passed at
 # all, so it kept its 12 h default and a window blocked on the gate sat for 2 h 14 m producing nothing while
 # production stayed evicted -- indistinguishable from a healthy queue. When it runs out the driver says so
-# and exits 75, and the sweep ends there: see the run below.
+# and exits 75, and the window gives the lock back and waits outside it: see the run below.
 QUIET_DEADLINE="${QUIET_DEADLINE:-900}"
 
 # The gate has to be askable before the window queues behind it. A missing interpreter, or a driver that
@@ -303,9 +304,58 @@ EOF
 # the script: a TERM gave the lock back, restored production, and the loop went on to the next cell with no
 # lock, beside production.
 POLL_S="${POLL_S:-30}"
+# Touch this to stop and still get the report: see the run below. Named here, as the wait to resume reads it.
+STOP="${STOP:-$HOME/.mtplx/locks/m5-window-stop-port-flags}"
+# The waiting this window may do in the queue, over every wait it makes. Six hours, as it was for the one.
+QUEUE_BUDGET_S="${QUEUE_BUDGET_S:-21600}"
+# How many times production is asked whether it is back, ten seconds apart. Fifteen minutes, as it was.
+RESTORE_TRIES="${RESTORE_TRIES:-90}"
+LOAD_SAMPLES="$OUT_DIR/load-samples.txt"
 EVICTED=0
 SAMPLER_PID=""
+WAITED_S=0
 child="" # the queue's poll, then the cell's driver, while each is up
+
+# What a hold has to give back, in the order the eviction needs: the sampler, production, the lock. Each
+# is safe to ask for twice. The EXIT trap asks for all three whatever the window was doing, and a window
+# that resumes asks for them between its holds, where a stop can land part of the way through.
+stop_sampler() {
+    # By pid, never by pattern: a broad kill would match other sessions' work on a shared box, and an
+    # orphaned `while :` loop would keep appending to this run's file after the lock is gone.
+    if [[ -n "${SAMPLER_PID:-}" ]]; then
+        kill "$SAMPLER_PID" 2>/dev/null
+        wait "$SAMPLER_PID" 2>/dev/null
+        SAMPLER_PID=""
+    fi
+}
+# 0 once production answers, or if this window never evicted it. 1 if it has not answered when the tries
+# run out: EVICTED then stays set, so the next call asks again, and a window between holds keeps the lock.
+restore_production() {
+    local back=1
+    [[ "${EVICTED:-0}" == "1" ]] || return 0
+    say "restoring production serve"
+    launchctl bootstrap "gui/$(id -u)" "$SERVE_PLIST" >/dev/null 2>&1
+    for _ in $(seq 1 "$RESTORE_TRIES"); do
+        if curl -s -m 5 http://127.0.0.1:8003/health 2>/dev/null | grep -q '"ok":true'; then back=0; break; fi
+        sleep 10
+    done
+    say "production: $(curl -s -m 5 http://127.0.0.1:8003/health 2>/dev/null | head -c 120)"
+    [[ $back -eq 0 ]] && EVICTED=0
+    return "$back"
+}
+drop_lock() {
+    # `pid N` to the end of the line. This now runs while another window may hold the lock, and `pid 249`
+    # is the start of `pid 2493`.
+    if [[ -d "$LOCK" ]] && grep -q "pid $$\$" "$LOCK/owner" 2>/dev/null; then
+        # In one command, in a subshell that ignores a stop. It was the owner line and then the directory,
+        # which was safe while this ran only from the EXIT trap, where stops are ignored. Between holds a
+        # stop is acted on as soon as the command in hand returns: one that landed between those two left
+        # a lock with no owner line, which no window gives back. The window still gets the stop, once the
+        # subshell is done.
+        ( trap '' TERM INT; rm -rf "$LOCK" )
+        say "lock released"
+    fi
+}
 release() {
     trap '' TERM INT # a second stop must not cut this short with the lock still held
     if [[ -n "$child" ]]; then
@@ -317,113 +367,151 @@ release() {
         kill -9 "$child" 2>/dev/null
         wait "$child" 2>/dev/null
     fi
-    # Stop the sampler by pid, never by pattern: a broad kill would match other sessions' work on a
-    # shared box, and an orphaned `while :` loop would keep appending to this run's file after the lock is gone.
-    if [[ -n "${SAMPLER_PID:-}" ]]; then
-        kill "$SAMPLER_PID" 2>/dev/null
-        wait "$SAMPLER_PID" 2>/dev/null
-        SAMPLER_PID=""
-    fi
-    if [[ "${EVICTED:-0}" == "1" ]]; then
-        say "restoring production serve"
-        launchctl bootstrap "gui/$(id -u)" "$SERVE_PLIST" >/dev/null 2>&1
-        for _ in $(seq 1 90); do
-            curl -s -m 5 http://127.0.0.1:8003/health 2>/dev/null | grep -q '"ok":true' && break
-            sleep 10
-        done
-        say "production: $(curl -s -m 5 http://127.0.0.1:8003/health 2>/dev/null | head -c 120)"
-    fi
-    # `pid N` to the end of the line. This now runs while another window may hold the lock, and `pid 249`
-    # is the start of `pid 2493`.
-    if [[ -d "$LOCK" ]] && grep -q "pid $$\$" "$LOCK/owner" 2>/dev/null; then
-        rm -f "$LOCK/owner"; rmdir "$LOCK" 2>/dev/null; say "lock released"
-    fi
+    stop_sampler
+    restore_production # and the lock goes back whatever that found: this is the last chance to give it
+    drop_lock
     rm -f "$QUEUED/port-flags-$$"
 }
 trap release EXIT
 trap 'say "stopped by TERM"; exit 143' TERM
 trap 'say "stopped by INT"; exit 130' INT
 
-: > "$QUEUED/port-flags-$$"
-say "queued as port-flags-$$: the lock is taken once there is room and the machine is quiet"
-start="$(date +%s)"
-while :; do
-    if [[ -d "$PRIORITY" ]] && [[ -n "$(ls -A "$PRIORITY" 2>/dev/null)" ]]; then
-        say "waiting: priority flag present ($(ls "$PRIORITY" | tr '\n' ' '))"
-    elif (( $(date +%s) - start > 21600 )); then
-        say "give up: six hours waiting"
-        rm -f "$QUEUED/port-flags-$$"
-        exit 1
-    elif [[ -d "$LOCK" ]]; then
-        say "waiting: lock held by $(cat "$LOCK/owner" 2>/dev/null || echo unknown)"
-    elif ! room; then
-        # Print every term, not only the ones the previous version knew about. The condition is now a
-        # three-way one (free, swap, load) and a `python` predicate that reports only two of them would make a
-        # load-only stall silent — which is precisely how the 2026-12-15 window burned 49 minutes looking like a
-        # hang while the blocker was load 9.2-10.8 against a <= 8 ceiling. Each line states value and limit.
-        free="$(free_gib)"; swap="$(swap_used_gib)"; load="$(load1)"
-        say "waiting: free $free GiB (floor $MIN_FREE_GIB), swap $swap GiB (ceiling $MAX_SWAP_USED_GIB; negative means unreadable), load1 $load (ceiling $MAX_LOAD)"
-    elif quiet_outside; then
-        # Each pass through here says one thing: who holds the lock, which of room()'s terms is out, or,
-        # from quiet_outside itself, what the driver's gate saw. It asks last, as it takes the longest:
-        # long enough for a priority flag to go up meanwhile, so that is looked at again before the lock.
-        raised="$(ls -A "$PRIORITY" 2>/dev/null)"
-        if [[ -n "$raised" ]]; then
-            say "waiting: priority flag raised while the gate was asked (${raised//$'\n'/ })"
-        elif mkdir "$LOCK" 2>/dev/null; then
-            break
-        else
-            say "waiting: lock taken under us by $(cat "$LOCK/owner" 2>/dev/null || echo unknown)"
+# ---------------------------------------------------------------- the queue, and what a hold starts
+# Wait in the queue and take the lock. 0 with the lock held and its owner line written; 1 when the waiting
+# this window may do is used up; 2, for a window waiting to resume, when the stop file turns up.
+#
+# Each pass says one thing: the priority flag, who holds the lock, which of room()'s terms is out, or, from
+# quiet_outside itself, what the driver's gate saw. The gate is asked last, as it takes the longest: long
+# enough for a priority flag to go up meanwhile, so that is looked at again before the lock.
+#
+# The waiting is counted before the priority flag is looked at. It was the other way round, so a flag
+# left up kept this window, and its queue marker, waiting with no end.
+take_lock() { # [resume]
+    local began free swap load raised
+    began="$(date +%s)"
+    while :; do
+        if [[ "${1:-}" == resume && -e "$STOP" ]]; then
+            return 2
+        elif (( WAITED_S + $(date +%s) - began > QUEUE_BUDGET_S )); then
+            return 1
+        elif [[ -d "$PRIORITY" ]] && [[ -n "$(ls -A "$PRIORITY" 2>/dev/null)" ]]; then
+            say "waiting: priority flag present ($(ls "$PRIORITY" | tr '\n' ' '))"
+        elif [[ -d "$LOCK" ]]; then
+            say "waiting: lock held by $(cat "$LOCK/owner" 2>/dev/null || echo unknown)"
+        elif ! room; then
+            # Print every term, not only the ones the previous version knew about. The condition is now a
+            # three-way one (free, swap, load) and a `python` predicate that reports only two of them would make a
+            # load-only stall silent — which is precisely how the 2026-12-15 window burned 49 minutes looking like a
+            # hang while the blocker was load 9.2-10.8 against a <= 8 ceiling. Each line states value and limit.
+            free="$(free_gib)"; swap="$(swap_used_gib)"; load="$(load1)"
+            say "waiting: free $free GiB (floor $MIN_FREE_GIB), swap $swap GiB (ceiling $MAX_SWAP_USED_GIB; negative means unreadable), load1 $load (ceiling $MAX_LOAD)"
+        elif quiet_outside; then
+            raised="$(ls -A "$PRIORITY" 2>/dev/null)"
+            if [[ -n "$raised" ]]; then
+                say "waiting: priority flag raised while the gate was asked (${raised//$'\n'/ })"
+            else
+                # The lock and its owner line together, in a subshell that ignores a stop: a stop that
+                # landed between the two left a lock with no owner line, which `drop_lock` does not take
+                # for this window's and so never gave back. The window still gets the stop, once the
+                # subshell is done. An owner line that cannot be written gives the directory back at
+                # once: left there, this window would wait on its own lock, and so would every other.
+                ( trap '' TERM INT
+                  mkdir "$LOCK" 2>/dev/null || exit 1
+                  printf 'port-flags %s pid %s\n' "$STAMP" "$$" >"$LOCK/owner" && exit 0
+                  rm -rf "$LOCK"
+                  exit 2 )
+                case $? in
+                    0) break ;;
+                    1) say "waiting: lock taken under us by $(cat "$LOCK/owner" 2>/dev/null || echo unknown)" ;;
+                    *) say "waiting: the lock's owner line could not be written, so the lock was given back" ;;
+                esac
+            fi
         fi
-    fi
-    # In the background and waited for, so a stop does not wait the poll out.
-    sleep "$POLL_S" &
-    child=$!
-    wait "$child"
-    child=""
-done
-printf 'port-flags %s pid %s\n' "$STAMP" "$$" >"$LOCK/owner"
-say "lock taken; free $(free_gib) GiB; swap used $(swap_used_gib) GiB; load $(uptime | sed 's/.*averages\?: //')"
+        # In the background and waited for, so a stop does not wait the poll out.
+        sleep "$POLL_S" &
+        child=$!
+        wait "$child"
+        child=""
+    done
+    WAITED_S=$(( WAITED_S + $(date +%s) - began ))
+}
 
+# What the rows are rows of: the binary's hash, and the commit the driver is run from. Read under the lock
+# at the first hold and again at each later one. The lock is free while this window waits to resume, which
+# is when another session may rebuild the binary, and a table must not mix two builds under one hash.
+identity() {
+    printf '%s %s' "$(shasum -a 256 "$RS" 2>/dev/null | cut -c1-16)" "$(git -C "$WORKTREE" rev-parse --short HEAD 2>/dev/null)"
+}
+
+# `${n:-0}` rather than `|| echo 0`. `grep -c` prints "0" *and* exits 1 when nothing matched, so the
+# fallback appended a second line, and the validity block consumes it with int() -- on a machine that
+# never slept (the ordinary case) that raised and validity.json was never written.
+sleep_markers() { local n; n=$(pmset -g log 2>/dev/null | grep -c "Entering Sleep"); printf '%s' "${n:-0}"; }
+# Sleeps are counted hold by hold, not from the first lock to the report: a sleep while this window waits
+# to resume stops no clock a cell was reading.
+SLEPT_HELD=0
+HOLD_SLEEPS=""
+end_hold_sleeps() { # <the count now>
+    [[ -n "$HOLD_SLEEPS" ]] && SLEPT_HELD=$(( SLEPT_HELD + $1 - HOLD_SLEEPS ))
+    HOLD_SLEEPS=""
+}
+
+# What each hold starts once the lock is taken: the count of sleeps so far, the sampler, the eviction.
+#
 # Sample load across the whole sweep, because the entry gate is not sufficient and today proved it.
 #
 # The sweep runs ~55 minutes (72 cells), and the contamination I actually hit on 2026-12-21 was a job that
 # started *after* entry: an unrelated `ln2_logger perf` pushed load1 to 35-40 mid-window, and the only CPU
 # figure this script kept was `load1_after` per cell, printed at the end as prose. The table of ms/token
 # deltas above it still read as findings. A ceiling checked once at admission cannot see that, so the peak is
-# measured and then used to void the timings in `validity.json`.
-LOAD_SAMPLES="$OUT_DIR/load-samples.txt"
-: > "$LOAD_SAMPLES"
-(
-    while :; do
-        printf '%s %s\n' "$(date +%s)" "$(load1)" >> "$LOAD_SAMPLES"
-        sleep 60
-    done
-) &
-SAMPLER_PID=$!
-say "load sampler started (pid $SAMPLER_PID, every 60 s)"
+# measured and then used to void the timings in `validity.json`. It samples while the lock is held, and
+# not while the window waits to resume: every hold appends to the one file.
+start_hold() {
+    say "lock taken; free $(free_gib) GiB; swap used $(swap_used_gib) GiB; load $(uptime | sed 's/.*averages\?: //')"
+    HOLD_SLEEPS="$(sleep_markers)"
+    (
+        while :; do
+            printf '%s %s\n' "$(date +%s)" "$(load1)" >> "$LOAD_SAMPLES"
+            sleep 60
+        done
+    ) &
+    SAMPLER_PID=$!
+    say "load sampler started (pid $SAMPLER_PID, every 60 s)"
 
-if [[ "$EVICT" == "1" ]] && curl -s -m 5 http://127.0.0.1:8003/health >/dev/null 2>&1; then
-    say "evicting production serve for the window"
-    # Before the bootout, not after the waits that follow it: a stop in between has to bring it back.
-    EVICTED=1
-    launchctl bootout "gui/$(id -u)/$SERVE_LABEL" >/dev/null 2>&1
-    for _ in $(seq 1 30); do pgrep -f "mtplx.server.openai" >/dev/null || break; sleep 2; done
-    sleep 10
-    # The message used to assert "production down" without asking. If bootout did not take, the sweep runs
-    # beside the server it just claimed to evict and every rate in the table is a two-tenant rate.
-    if curl -s -m 5 http://127.0.0.1:8003/health >/dev/null 2>&1 || pgrep -f "mtplx.server.openai" >/dev/null; then
-        say "WARNING: production still answering after bootout; timings below are contended"
-    else
-        say "production down; free $(free_gib) GiB; swap $(swap_used_gib) GiB"
+    if [[ "$EVICT" == "1" ]] && curl -s -m 5 http://127.0.0.1:8003/health >/dev/null 2>&1; then
+        say "evicting production serve for the window"
+        # Before the bootout, not after the waits that follow it: a stop in between has to bring it back.
+        EVICTED=1
+        launchctl bootout "gui/$(id -u)/$SERVE_LABEL" >/dev/null 2>&1
+        for _ in $(seq 1 30); do pgrep -f "mtplx.server.openai" >/dev/null || break; sleep 2; done
+        sleep 10
+        # The message used to assert "production down" without asking. If bootout did not take, the sweep runs
+        # beside the server it just claimed to evict and every rate in the table is a two-tenant rate.
+        if curl -s -m 5 http://127.0.0.1:8003/health >/dev/null 2>&1 || pgrep -f "mtplx.server.openai" >/dev/null; then
+            say "WARNING: production still answering after bootout; timings below are contended"
+        else
+            say "production down; free $(free_gib) GiB; swap $(swap_used_gib) GiB"
+        fi
     fi
-fi
+}
 
-# `${n:-0}` rather than `|| echo 0`. `grep -c` prints "0" *and* exits 1 when nothing matched, so the
-# fallback appended a second line, and the validity block consumes it with int() -- on a machine that
-# never slept (the ordinary case) that raised and validity.json was never written.
-sleep_markers() { local n; n=$(pmset -g log 2>/dev/null | grep -c "Entering Sleep"); printf '%s' "${n:-0}"; }
-SLEEPS_BEFORE="$(sleep_markers)"
+: > "$QUEUED/port-flags-$$"
+say "queued as port-flags-$$: the lock is taken once there is room and the machine is quiet"
+if ! take_lock; then
+    say "give up: the ${QUEUE_BUDGET_S}s this window may wait are used"
+    rm -f "$QUEUED/port-flags-$$"
+    exit 1
+fi
+# Hashed again, under the lock: the hash in the log's second line was read before the queue, and the wait
+# there is as long as the one to resume.
+IDENTITY="$(identity)"
+if [[ "${IDENTITY%% *}" != "$BIN_SHA" ]]; then
+    say "the binary changed while this window queued: sha256 $BIN_SHA then, ${IDENTITY%% *} now, which the cells run"
+    BIN_SHA="${IDENTITY%% *}"
+fi
+: > "$LOAD_SAMPLES"
+start_hold
+SLEEPS_BEFORE="$HOLD_SLEEPS"
 
 cd "$WORKTREE" || exit 1
 
@@ -454,23 +542,76 @@ say "--- run: ${#ARMS[@]} arms x $ROUNDS rounds x ${#MODES[@]} modes, one driver
 # of its rows came from. The stop file is the way to stop and still get the report. The check is between
 # cells, which bounds the lag at one cell (about 45 s), and it exits through the normal path so the cells
 # that did land are still merged and reported.
-STOP="${STOP:-$HOME/.mtplx/locks/m5-window-stop-port-flags}"
 say "to stop cleanly after the current cell: touch $STOP"
 
-# A cell the driver's quiet gate refuses ends the sweep.
+# A cell the driver's quiet gate refuses: the lock and production go back, and the window waits again.
 #
 # The machine was quiet when the lock was taken, so a cell that then waits its whole deadline for quiet
 # means something else started. The driver exits 75 for that and for nothing else. The loop used to
 # move on to the next cell, which waited the deadline out again: 72 cells, each up to the deadline, with
-# the lock held and production evicted. It leaves by the same path as the stop file, so the cells that
-# landed are merged and reported, and the lock and production go back when the report is done.
+# the lock held and production evicted. Then it ended the sweep there, which gave both back and cost
+# every cell not yet run. Now it gives both back, waits in the queue as it did at the start, takes both
+# again and runs the cell that was refused: the waiting is done with production up.
+#
+# It ends the sweep instead, by the same path as the stop file, so that the cells that landed are merged
+# and reported, in five cases, and END_REASON says which: MAX_RESUMES are used (each one puts production
+# down and up once more, so a machine that will not settle must not take production with it all night);
+# production does not answer when asked back (the lock is then kept to the end, since queueing with it
+# down would let another window start beside its return); the stop file turns up while it waits; the
+# waiting this window may do is used up; or the binary or the checkout is not what the first hold ran.
 NOT_QUIET_RC=75
 NOT_QUIET=0
+MAX_RESUMES="${MAX_RESUMES:-3}"
+RESUMES=0
+END_REASON=""
+resume_after_refusal() { # <the cell that was refused>: 0 to run it again, 1 to end the sweep and report
+    local what="$1" now
+    if (( RESUMES >= MAX_RESUMES )); then
+        NOT_QUIET=1
+        END_REASON="the quiet gate refused $what within ${QUIET_DEADLINE}s, with $RESUMES of $MAX_RESUMES resumes used"
+        say "the machine was not quiet within ${QUIET_DEADLINE}s ($what), and $RESUMES of $MAX_RESUMES resumes are used: ending the sweep, no further cell starts"
+        return 1
+    fi
+    say "the machine was not quiet within ${QUIET_DEADLINE}s ($what): giving production and the lock back until it is"
+    stop_sampler
+    end_hold_sleeps "$(sleep_markers)"
+    if ! restore_production; then
+        END_REASON="production did not answer when asked back after $what was refused, so the lock was kept to the end"
+        say "production has not answered: keeping the lock, ending the sweep, no further cell starts"
+        return 1
+    fi
+    drop_lock
+    take_lock resume
+    case $? in
+        0) ;;
+        2)  HALTED=1
+            END_REASON="stop file, while waiting to resume after $what was refused"
+            say "stop file present while waiting to resume: ending the sweep, no further cell starts"
+            return 1;;
+        *)  NOT_QUIET=1
+            END_REASON="the ${QUEUE_BUDGET_S}s this window may wait were used, waiting to resume after $what was refused"
+            say "give up: the ${QUEUE_BUDGET_S}s this window may wait are used: ending the sweep, no further cell starts"
+            return 1;;
+    esac
+    now="$(identity)"
+    if [[ "$now" != "$IDENTITY" ]]; then
+        # Nothing was started under this lock: production is up, and the lock goes back as the window leaves.
+        END_REASON="the binary or the checkout changed while the window waited to resume: $IDENTITY at the first hold, $now after"
+        say "binary and checkout were [$IDENTITY] and are [$now]: ending the sweep, no further cell starts"
+        return 1
+    fi
+    RESUMES=$((RESUMES + 1))
+    start_hold
+    say "resumed ($RESUMES of $MAX_RESUMES): going on with $what"
+}
 say "quiet gate: load<=$QUIET_LOAD gpu<=$QUIET_GPU held ${QUIET_HOLD_S}s deadline ${QUIET_DEADLINE}s, run-load<=$RUN_LOAD, mem>=$MEM_MIN_PCT%"
 printf '%s\n' "rounds=$ROUNDS modes=${MODES[*]} lengths=$LENGTHS port=$PORT" >"$OUT_DIR/argv.txt"
 HALTED=0
 for round in $(seq 1 "$ROUNDS"); do
-    if [[ -e "$STOP" ]]; then HALTED=1; say "stop file present before round $round: not starting it"; break; fi
+    if [[ -e "$STOP" ]]; then
+        HALTED=1; END_REASON="${END_REASON:-stop file, before round $round}"
+        say "stop file present before round $round: not starting it"; break
+    fi
     order=()
     for (( i=0; i<${#ARMS[@]}; i++ )); do order+=("$i"); done
     if (( round % 2 == 0 )); then
@@ -481,37 +622,42 @@ for round in $(seq 1 "$ROUNDS"); do
     for i in "${order[@]}"; do
         arm="${ARMS[i]}"; label="${arm%%|*}"; flags="${arm#*|}"
         for mode in "${MODES[@]}"; do
-            if [[ -e "$STOP" ]]; then HALTED=1; say "stop file present: halting after r$round $label"; break; fi
+            if [[ -e "$STOP" ]]; then
+                HALTED=1; END_REASON="${END_REASON:-stop file, in round $round before $label $mode}"
+                say "stop file present: halting after r$round $label"; break
+            fi
             cell="$OUT_DIR/cell-r${round}-${label}-${mode}.json"
-            "$PY" scripts/bench/qwen4_port/bench_port_fixes.py \
-                --pack "$PACK" --bin "$label=$RS::$flags --no-session-bank" \
-                --rounds 1 --port "$PORT" \
-                --short-tokens 192 --long-tokens 96 --long-prompt-tokens "$LENGTHS" \
-                --sampling "$mode" \
-                --quiet-load "$QUIET_LOAD" --quiet-gpu "$QUIET_GPU" --quiet-hold-s "$QUIET_HOLD_S" \
-                --quiet-deadline-s "$QUIET_DEADLINE" \
-                --run-load "$RUN_LOAD" --mem-min "$MEM_MIN_PCT" \
-                --out "$cell" &
-            child=$!
-            # In the background and waited for, so a stop reaches the cell: see `release`.
-            wait "$child"
-            rc=$?
-            child=""
-            got=0
-            [[ -s "$cell" ]] && got=$("$PY" -c "
+            # Until the cell is not refused: a refused one started no server and wrote no row, and is run
+            # again once the window has resumed. `cells.txt` has a line for each try.
+            while :; do
+                "$PY" scripts/bench/qwen4_port/bench_port_fixes.py \
+                    --pack "$PACK" --bin "$label=$RS::$flags --no-session-bank" \
+                    --rounds 1 --port "$PORT" \
+                    --short-tokens 192 --long-tokens 96 --long-prompt-tokens "$LENGTHS" \
+                    --sampling "$mode" \
+                    --quiet-load "$QUIET_LOAD" --quiet-gpu "$QUIET_GPU" --quiet-hold-s "$QUIET_HOLD_S" \
+                    --quiet-deadline-s "$QUIET_DEADLINE" \
+                    --run-load "$RUN_LOAD" --mem-min "$MEM_MIN_PCT" \
+                    --out "$cell" &
+                child=$!
+                # In the background and waited for, so a stop reaches the cell: see `release`.
+                wait "$child"
+                rc=$?
+                child=""
+                got=0
+                [[ -s "$cell" ]] && got=$("$PY" -c "
 import json,sys
 print(len(json.load(open(sys.argv[1])).get('runs',[])))" "$cell")
-            printf 'r%s %-14s %-7s rc=%-3s rows=%s  %s\n' "$round" "$label" "$mode" "$rc" "$got" "$(date '+%H:%M:%S')" \
-                >>"$OUT_DIR/cells.txt"
-            say "r$round $label $mode rc=$rc rows=$got"
-            if [[ $rc -eq 137 ]]; then
-                say "cell killed; continuing -- the sweep does not depend on any one process"
-            fi
-            if [[ $rc -eq $NOT_QUIET_RC ]]; then
-                NOT_QUIET=1
-                say "the machine was not quiet within ${QUIET_DEADLINE}s (r$round $label $mode): ending the sweep, no further cell starts"
-                break 3
-            fi
+                printf 'r%s %-14s %-7s rc=%-3s rows=%s  %s\n' "$round" "$label" "$mode" "$rc" "$got" "$(date '+%H:%M:%S')" \
+                    >>"$OUT_DIR/cells.txt"
+                say "r$round $label $mode rc=$rc rows=$got"
+                if [[ $rc -eq 137 ]]; then
+                    say "cell killed; continuing -- the sweep does not depend on any one process"
+                fi
+                [[ $rc -eq $NOT_QUIET_RC ]] || break
+                # Out of this loop and the three around it, to the report.
+                resume_after_refusal "r$round $label $mode" || break 4
+            done
         done
     done
 done
@@ -555,20 +701,23 @@ if unknown:
     print(f"NOTE: {unknown} run(s) came from files whose name carries no mode, so they are excluded below")
 EOF
 SLEEPS_AFTER="$(sleep_markers)"
-say "pmset sleep entries before/after: $SLEEPS_BEFORE / $SLEEPS_AFTER"
+end_hold_sleeps "$SLEEPS_AFTER"
+say "pmset sleep entries before/after: $SLEEPS_BEFORE / $SLEEPS_AFTER, $SLEPT_HELD of them while the lock was held"
 # Stop sampling before reading it, so the peak covers the sweep and not the report.
-if [[ -n "${SAMPLER_PID:-}" ]]; then kill "$SAMPLER_PID" 2>/dev/null; wait "$SAMPLER_PID" 2>/dev/null; SAMPLER_PID=""; fi
+stop_sampler
 if [[ -s "$LOAD_SAMPLES" ]]; then
     say "load during run: $(awk '{print $2}' "$LOAD_SAMPLES" | sort -g | tail -1) peak, $(wc -l < "$LOAD_SAMPLES" | tr -d ' ') samples, ceiling $MAX_LOAD"
 else
     say "WARNING: no load samples were recorded, so the timings below are unqualified rather than verified quiet"
 fi
-python3 - "$OUT_DIR" "$HALTED" "$SLEEPS_BEFORE" "$SLEEPS_AFTER" "$BIN_SHA" "$MAX_LOAD" "$NOT_QUIET" <<'EOF'
+python3 - "$OUT_DIR" "$HALTED" "$SLEEPS_BEFORE" "$SLEEPS_AFTER" "$BIN_SHA" "$MAX_LOAD" "$NOT_QUIET" \
+    "$RESUMES" "$SLEPT_HELD" "$END_REASON" <<'EOF'
 import json, sys
 from pathlib import Path
 out, halted, before, after, sha = (Path(sys.argv[1]), int(sys.argv[2]),
                                    int(sys.argv[3]), int(sys.argv[4]), sys.argv[5])
 ceiling, not_quiet = float(sys.argv[6]), int(sys.argv[7])
+resumes, slept, end_reason = int(sys.argv[8]), int(sys.argv[9]) != 0, sys.argv[10]
 data = {}
 try:
     data = json.loads((out / "port-flags.json").read_text())
@@ -596,18 +745,25 @@ loads_ok = peak is not None and peak <= ceiling
     "arms": len({r.get("variant") for r in runs}),
     "arm_prompt_groups": len({(r.get("variant"), r.get("prompt")) for r in runs}),
     "halted_by_stop_file": bool(halted),
-    # The driver's quiet gate ran out its deadline in a cell, and the sweep ended there.
+    # The driver's quiet gate ran out its deadline in a cell, and the sweep could not wait that out:
+    # its resumes were used, or the waiting it may do was.
     "ended_not_quiet": bool(not_quiet),
+    # How many times the lock and production were given back for a busy spell and taken again.
+    "resumes": resumes,
+    # Why the sweep ended before its last cell, in a sentence; null if it ran them all.
+    "end_reason": end_reason or None,
     "binary_sha256_prefix": sha,
-    "sleeps_before": before, "sleeps_after": after,
+    # The first hold's reading and the report's, and how many sleeps fell inside a hold. Only those void:
+    # between holds no cell is running, and the wait there can be hours.
+    "sleeps_before": before, "sleeps_after": after, "sleeps_under_lock": int(sys.argv[9]),
     "load1_peak": peak, "load1_samples": samples, "load1_ceiling": ceiling,
     # Timing validity: a sleep inside the window fabricates rates (perf_counter stops across sleep), and a
     # busy CPU invalidates them even with memory ample. Both void the ms columns while leaving the cell
     # coverage and the output digests usable, so the record says which is which instead of discarding the run.
-    "void_timings": after != before or not loads_ok,
+    "void_timings": slept or not loads_ok,
     "timings_void_reason": (
-        None if (after == before and loads_ok) else
-        ("machine slept during the window" if after != before else
+        None if (not slept and loads_ok) else
+        ("machine slept during the window" if slept else
          (f"load1 peaked at {peak} against a ceiling of {ceiling}" if peak is not None
           else "no load samples were recorded, so the run cannot be shown to have been quiet"))),
     "note": "perf_counter stops across macOS sleep, so any sleep inside the window fabricates rates; load is "
