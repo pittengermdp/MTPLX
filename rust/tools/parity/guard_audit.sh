@@ -1153,6 +1153,63 @@ else
     fi
 fi
 
+# ---------------------------------------------------------------- G13 the driver's gate, beside its own window's helper
+# bench_port_fixes.py will not start a cell while another benchmark tool is running, and it tells one by
+# its command line. port_flag_window.sh samples the load from a background loop of its own, which ps
+# lists under the window's command line. The driver counted that loop as a rival for as long as the
+# window lived, so the gate could not pass at any load. On 2026-12-23 the nightly sweep's gate named that
+# sampler in 291 of its 295 minute reports, over five hours with production shut down for the window.
+# (The load was over its ceiling all that night as well: the sampler did not cost that night, it would
+# have cost every quiet one.) Nothing here had ever run the driver's gate under a window, so nothing here
+# saw it. A window's own helper must not hold its driver, and another window still must.
+say ""
+say "G13 bench_port_fixes.py gate: a window's own helper is not a rival, another window is"
+g13="$WORK/g13/rust/tools/parity"; mkdir -p "$g13"
+cat >"$g13/helper_window.sh" <<'EOF'
+#!/bin/bash
+# Stands in for a window: a background loop of its own, as the load sampler is, then the driver's gate.
+( while :; do sleep 1; done ) >/dev/null 2>&1 &
+helper=$!
+printf 'helper %s\n' "$helper"
+"$PY" -c '
+import sys
+sys.path.insert(0, sys.argv[1])
+import bench_port_fixes as driver
+busy = driver.foreign_busy()
+pid, command = driver.FOREIGN_HIT[0] or (0, "")
+print("gate", "busy" if busy else "quiet", pid, command)' "$1"
+kill "$helper" 2>/dev/null
+wait "$helper" 2>/dev/null
+EOF
+cat >"$g13/rival_window.sh" <<'EOF'
+#!/bin/bash
+# Stands in for another window that is up at the same time. Its sleep goes when it does.
+sleep 60 &
+trap 'kill $! 2>/dev/null' EXIT
+wait $!
+EOF
+g13_gate() { PY="$PY" bash "$g13/helper_window.sh" "$HERE/../../../scripts/bench/qwen4_port" 2>&1; }
+out="$(g13_gate)"
+helper="$(printf '%s\n' "$out" | sed -n 's/^helper //p')"
+alone="$(printf '%s\n' "$out" | sed -n 's/^gate //p')"
+printf '     with only its own helper up (pid %s): %s\n' "${helper:-?}" "${alone:-no answer: $(printf '%s' "$out" | tail -1)}"
+bash "$g13/rival_window.sh" >/dev/null 2>&1 &
+rival=$!
+sleep 1
+beside="$(g13_gate | sed -n 's/^gate //p')"
+kill "$rival" 2>/dev/null; wait "$rival" 2>/dev/null
+printf '     with another window up (pid %s): %s\n' "$rival" "${beside:-no answer}"
+case "$alone" in
+    "quiet "*)
+        case "$beside" in
+            "busy $rival "*) verdict 0 "driver gate" "its own window's helper does not hold it, and another window does";;
+            *) verdict 1 "driver gate" "another window beside it was not counted as a rival (it said: ${beside:-nothing})";;
+        esac;;
+    "busy $helper "*) verdict 1 "driver gate" "the window's own helper counts as a rival, so the gate cannot pass under that window";;
+    "busy "*) verdict 1 "driver gate" "not run alone: another benchmark tool is up (${alone#busy })";;
+    *) verdict 1 "driver gate" "the gate gave no answer: $(printf '%s' "$out" | tail -1)";;
+esac
+
 say ""
 say "=== $PASSN guards proven, $FAILS inert ==="
 exit "$FAILS"

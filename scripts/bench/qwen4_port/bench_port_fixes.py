@@ -143,6 +143,13 @@ def foreign_busy() -> bool:
     2 h 14 m because a monitoring shell whose arguments contained the tools' own directory
     counted as a competing benchmark -- and the gate's only output was one line saying
     "waiting for quiet", which is indistinguishable from a healthy queue.
+
+    Nor is anything the window that runs this driver has started for itself. `port_flag_window.sh`
+    samples the load from a background loop, which `ps` lists under the window's own command line. That
+    loop is no ancestor of this process, so it counted as a competing benchmark for as long as the
+    window lived, and no load could have let a cell start. On 2026-12-23 the nightly sweep's gate named
+    the window's own sampler in 291 of its 295 minute reports, over five hours with production evicted.
+    (The load was over its ceiling all that night as well, so that night was lost either way.)
     """
     out = subprocess.run(["ps", "-Ao", "pid=,ppid=,command="], capture_output=True, text=True,
                          check=False).stdout
@@ -155,9 +162,24 @@ def foreign_busy() -> bool:
         ppid, command = procs.get(pid, (0, ""))
         return ppid == 1 and FOREIGN.search(command) is not None
 
+    def lineage(pid: int):
+        """pid, then its parent, and so on up, as this snapshot has them."""
+        seen = set()
+        while pid > 1 and pid in procs and pid not in seen:
+            seen.add(pid)
+            yield pid
+            pid = procs[pid][0]
+
+    # The window: this driver's nearest ancestor that is itself a benchmark tool, and any other ancestor
+    # under that same command line, which is how a subshell of it is listed. A driver started by hand has
+    # none, and then nothing is excused here.
+    parent = procs.get(os.getpid(), (1, ""))[0]
+    window = next((procs[p][1] for p in lineage(parent) if FOREIGN.search(procs[p][1])), None)
+    windows = {p for p in MINE if window is not None and procs.get(p, (0, ""))[1] == window}
+
     for pid, (ppid, command) in procs.items():
         if FOREIGN.search(command) and not production(pid) and not production(ppid) \
-                and pid not in MINE:
+                and pid not in MINE and not any(p in windows for p in lineage(pid)):
             FOREIGN_HIT[0] = (pid, command[:140])
             return True
     return False
