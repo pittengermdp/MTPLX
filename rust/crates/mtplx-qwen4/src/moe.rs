@@ -343,16 +343,18 @@ impl SparseMoe {
         let sorted_idx = mtplx_mlx::stock_step!("take_axis", take_axis(&flat, &order, 0)?)?;
         let (gated, folded) = self.gate_up.forward(&sorted_x, &sorted_idx, true)?;
         let out = if folded {
-            self.down_proj.forward_pre_rotated(&gated, &sorted_idx, true)?
+            self.down_proj
+                .forward_pre_rotated(&gated, &sorted_idx, true)?
         } else {
             self.down_proj.forward(&gated, &sorted_idx, true)?
         };
         let out = mtplx_mlx::stock_step!("take_axis", take_axis(&out, &inv_order, 0)?)?;
         let mut unflat = shape;
         unflat.extend_from_slice(&out.shape()[1..]);
-        Ok(
-            mtplx_mlx::stock_step!("reshape", out.reshape(&unflat)?.squeeze_axes(&[-2])?)?,
-        )
+        Ok(mtplx_mlx::stock_step!(
+            "reshape",
+            out.reshape(&unflat)?.squeeze_axes(&[-2])?
+        )?)
     }
 }
 
@@ -368,7 +370,11 @@ impl SparseMoe {
 /// so mirroring Python's default here would trade speed for a numerics claim the
 /// port has not earned. Setting the variable to `1` selects it.
 fn fused_out_h32_enabled() -> bool {
-    gate_up_switch(std::env::var("MTPLX_PREFILL_MOE_FUSED_OUT_H32").ok().as_deref())
+    gate_up_switch(
+        std::env::var("MTPLX_PREFILL_MOE_FUSED_OUT_H32")
+            .ok()
+            .as_deref(),
+    )
 }
 
 /// `MTPLX_FUSED_GATE_UP`, read the way Python actually decides to fuse.

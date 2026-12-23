@@ -102,32 +102,35 @@ impl ControlMarkers {
     /// The same walk rooted at a render context, without materialising it as a
     /// `Value` the way [`ControlMarkers::find`] would.
     fn find_in_context<'a>(&'a self, context: &'a Map<String, Value>) -> Option<MarkerHit<'a>> {
-        context.iter().find_map(|(key, value)| {
-            match self.first_in(key) {
+        context
+            .iter()
+            .find_map(|(key, value)| match self.first_in(key) {
                 Some(marker) => Some(MarkerHit {
                     marker,
                     path: format!(".{key}<key>"),
                 }),
                 None => self.find_at(value, format!(".{key}")),
-            }
-        })
+            })
     }
 
     fn find_at<'a>(&'a self, value: &'a Value, path: String) -> Option<MarkerHit<'a>> {
         match value {
             Value::String(text) => self.first_in(text).map(|marker| MarkerHit { marker, path }),
-            Value::Array(items) => items.iter().enumerate().find_map(|(index, item)| {
-                self.find_at(item, format!("{path}[{index}]"))
-            }),
-            Value::Object(object) => object
+            Value::Array(items) => items
                 .iter()
-                .find_map(|(key, item)| match self.first_in(key) {
-                    Some(marker) => Some(MarkerHit {
-                        marker,
-                        path: format!("{path}.{key}<key>"),
-                    }),
-                    None => self.find_at(item, format!("{path}.{key}")),
-                }),
+                .enumerate()
+                .find_map(|(index, item)| self.find_at(item, format!("{path}[{index}]"))),
+            Value::Object(object) => {
+                object
+                    .iter()
+                    .find_map(|(key, item)| match self.first_in(key) {
+                        Some(marker) => Some(MarkerHit {
+                            marker,
+                            path: format!("{path}.{key}<key>"),
+                        }),
+                        None => self.find_at(item, format!("{path}.{key}")),
+                    })
+            }
             _ => None,
         }
     }

@@ -7,8 +7,8 @@
 //! differs on 1,215 of the 65,536 patterns, so the tests below require a tensor-unit device and refuse to run
 //! without one rather than silently comparing against the wrong backend.
 
-use mtplx_mlx::moe_tables::{all_16bit_patterns, gate_table, silu_table, table_bits, PATTERNS};
 use mtplx_mlx::mlx_rs::Dtype;
+use mtplx_mlx::moe_tables::{PATTERNS, all_16bit_patterns, gate_table, silu_table, table_bits};
 use sha2::{Digest, Sha256};
 
 /// The dump's path, so a failure can tell the reader how to regenerate it.
@@ -50,7 +50,10 @@ fn bucket_of(index: usize) -> usize {
 macro_rules! require_gpu {
     ($name:expr) => {
         if !mtplx_mlx::tensor_units() {
-            eprintln!("{}: SKIPPED, no tensor units — G1's contract is the Metal table", $name);
+            eprintln!(
+                "{}: SKIPPED, no tensor units — G1's contract is the Metal table",
+                $name
+            );
             return;
         }
     };
@@ -76,7 +79,11 @@ fn the_reference_was_taken_on_the_backend_the_port_targets() {
         (1..last).contains(&differs),
         "cpu_pattern_differs={differs} is not a plausible count of patterns between two different tables"
     );
-    assert_eq!(doc["dtype"].as_str(), Some("bfloat16"), "the dump is not bfloat16");
+    assert_eq!(
+        doc["dtype"].as_str(),
+        Some("bfloat16"),
+        "the dump is not bfloat16"
+    );
     assert_eq!(
         doc["silu"]["entries"].as_i64(),
         Some(i64::try_from(PATTERNS).unwrap_or(0)),
@@ -91,14 +98,18 @@ fn the_reference_was_taken_on_the_backend_the_port_targets() {
         Some(silu_agree),
         "silu_variants_agree contradicts the two silu digests it describes"
     );
-    let silu_diffs = doc["silu_eager_differs"].as_array().map_or(usize::MAX, Vec::len);
+    let silu_diffs = doc["silu_eager_differs"]
+        .as_array()
+        .map_or(usize::MAX, Vec::len);
     assert_eq!(
         silu_diffs == 0,
         silu_agree,
         "silu_eager_differs has {silu_diffs} entries, which contradicts the two silu digests (agree: {silu_agree})"
     );
     let gate_agree = doc["gate_fused"]["sha256"].as_str() == doc["gate_plain"]["sha256"].as_str();
-    let gate_diffs = doc["gate_variant_differs"].as_array().map_or(usize::MAX, Vec::len);
+    let gate_diffs = doc["gate_variant_differs"]
+        .as_array()
+        .map_or(usize::MAX, Vec::len);
     assert_eq!(
         gate_diffs == 0,
         gate_agree,
@@ -113,12 +124,22 @@ fn the_tables_are_byte_exact_against_python() {
     let doc = reference();
     let cases = [
         ("silu", silu_table(Dtype::Bfloat16).expect("silu table")),
-        ("gate_fused", gate_table(Dtype::Bfloat16, true).expect("fused gate table")),
-        ("gate_plain", gate_table(Dtype::Bfloat16, false).expect("plain gate table")),
+        (
+            "gate_fused",
+            gate_table(Dtype::Bfloat16, true).expect("fused gate table"),
+        ),
+        (
+            "gate_plain",
+            gate_table(Dtype::Bfloat16, false).expect("plain gate table"),
+        ),
     ];
     for (name, built) in cases {
         let bits = table_bits(&built).expect("table bits");
-        assert_eq!(bits.len(), PATTERNS, "{name}: a table must cover every pattern");
+        assert_eq!(
+            bits.len(),
+            PATTERNS,
+            "{name}: a table must cover every pattern"
+        );
         let got = digest(&bits);
         let want = doc[name]["sha256"].as_str().unwrap_or_default();
         if got != want {
@@ -180,7 +201,9 @@ fn first_differing_bucket(bits: &[u16], buckets: &serde_json::Value) -> String {
     for (i, want) in list.iter().enumerate() {
         let Some(want) = want.as_str() else { continue };
         let lo = i * 256;
-        let Some(slice) = bits.get(lo..lo + 256) else { break };
+        let Some(slice) = bits.get(lo..lo + 256) else {
+            break;
+        };
         let mine = digest(slice);
         if &mine[..16.min(mine.len())] != want {
             return format!("bucket {i} (patterns {lo}..{})", lo + 255);
@@ -197,7 +220,11 @@ fn silu_keeps_the_sign_of_zero() {
     assert_eq!(bits[0x0000], 0x0000, "silu(+0.0) must be +0.0");
     assert_eq!(bits[0x8000], 0x8000, "silu(-0.0) must keep its sign");
     // -inf * sigmoid(-inf) is -inf * 0, which is NaN and not 0; the table records MLX's NaN.
-    assert_eq!(bits[0xFF80] & 0x7FFF, 0x7FC0 & 0x7FFF, "silu(-inf) must be NaN, not a number");
+    assert_eq!(
+        bits[0xFF80] & 0x7FFF,
+        0x7FC0 & 0x7FFF,
+        "silu(-inf) must be NaN, not a number"
+    );
 }
 
 /// The input builder must produce patterns, not values: index `i` is the bit pattern `i`.
@@ -212,7 +239,10 @@ fn the_pattern_sweep_is_index_aligned() {
     assert_eq!(bits.len(), PATTERNS, "the sweep is not 65,536 wide");
     for (i, got) in bits.iter().enumerate() {
         let want = u16::try_from(i).unwrap_or(0);
-        assert_eq!(*got, want, "index {i} holds pattern {got:#06x}, not {want:#06x}");
+        assert_eq!(
+            *got, want,
+            "index {i} holds pattern {got:#06x}, not {want:#06x}"
+        );
     }
 }
 
@@ -227,7 +257,11 @@ fn a_single_wrong_entry_fails_the_gate() {
     let doc = reference();
     let clean = table_bits(&silu_table(Dtype::Bfloat16).expect("silu table")).expect("bits");
     let want = doc["silu"]["sha256"].as_str().unwrap_or_default();
-    assert_eq!(digest(&clean), want, "the clean table must pass before the control means anything");
+    assert_eq!(
+        digest(&clean),
+        want,
+        "the clean table must pass before the control means anything"
+    );
     // Both directions, because the first version of the locator reported a mismatch for *every* bucket: it
     // compared a full digest against the dump's 16-character truncation. A locator that always fires is as
     // useless as one that never does, so the clean table has to come back "none".
@@ -240,7 +274,11 @@ fn a_single_wrong_entry_fails_the_gate() {
     let index = PATTERNS / 3;
     let mut flipped = clean.clone();
     flipped[index] ^= 1;
-    assert_eq!(flipped.len(), clean.len(), "the control changed the length, not an entry");
+    assert_eq!(
+        flipped.len(),
+        clean.len(),
+        "the control changed the length, not an entry"
+    );
     assert_ne!(
         digest(&flipped),
         want,
@@ -261,7 +299,11 @@ fn a_single_wrong_entry_fails_the_gate() {
     // missing tail is a wrong answer at large patterns rather than a smaller table.
     let mut short = clean.clone();
     short.truncate(PATTERNS - 1);
-    assert_ne!(digest(&short), want, "a 65,535-entry table must not pass as the contract");
+    assert_ne!(
+        digest(&short),
+        want,
+        "a 65,535-entry table must not pass as the contract"
+    );
 }
 
 /// The gate table's two spellings must stay apart, because Python's do.
@@ -296,5 +338,9 @@ fn the_two_gate_spellings_stay_distinct() {
         assert_eq!(plain[pat], wp, "plain gate at pattern {pat:#06x}");
     }
     // And the two tables are genuinely different tables, not the same array twice.
-    assert_ne!(digest(&fused), digest(&plain), "the port collapsed the two gate arms into one table");
+    assert_ne!(
+        digest(&fused),
+        digest(&plain),
+        "the port collapsed the two gate arms into one table"
+    );
 }

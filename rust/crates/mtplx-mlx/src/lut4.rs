@@ -481,7 +481,12 @@ impl Lut4Switch {
     /// # Errors
     ///
     /// As [`Lut4Switch::forward`].
-    pub fn forward_folded(&self, x: &Array, indices: &Array, sorted: bool) -> Result<(Array, bool)> {
+    pub fn forward_folded(
+        &self,
+        x: &Array,
+        indices: &Array,
+        sorted: bool,
+    ) -> Result<(Array, bool)> {
         self.forward_as(x, indices, sorted, false)
     }
 
@@ -534,8 +539,12 @@ impl Lut4Switch {
                 )));
             }
             let rows = indices.shape()[0];
-            let y =
-                self.project(&x.reshape(&[rows, 1, inputs])?, &as_u32(indices)?, None, pre_rotated)?;
+            let y = self.project(
+                &x.reshape(&[rows, 1, inputs])?,
+                &as_u32(indices)?,
+                None,
+                pre_rotated,
+            )?;
             return Ok((
                 y.reshape(&with_last(x.shape(), self.output_cols()))?,
                 self.out_h32,

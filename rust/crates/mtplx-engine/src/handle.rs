@@ -300,8 +300,10 @@ pub struct EngineConfig {
     pub warmup_tokens: usize,
     /// How a decode round runs its one-token lanes' forwards.
     pub batching: DecodeBatching,
-    /// Speculate sampled requests with chain rejection sampling, at the loaded
-    /// drafter's width. Off by default: it is distribution-preserving rather
+    /// Speculate sampled requests with chain rejection sampling, at the block
+    /// drafter's width. Only the block drafter does it: the MTP lane is
+    /// greedy, so with `mtp_depth` alone a sampled request still decodes one
+    /// token at a time. Off by default: it is distribution-preserving rather
     /// than token-identical, so its gate is a KL one, not the token table.
     pub sampled_speculation: bool,
     /// The draft sampler's temperature, which is all a pairwise drafter's `q`
@@ -344,6 +346,58 @@ impl EngineConfig {
             self.block_width
         }
     }
+
+    /// How a generating request of `prompt_tokens` chooses its tokens, given
+    /// the `drafters` the loaded pack carries.
+    ///
+    /// A greedy request drafts: with the block drafter when a width is set,
+    /// else with the MTP head. A sampled one drafts only under
+    /// `sampled_speculation`, and only with the block drafter, whose rounds
+    /// chain-reject against the request's own sampler. The MTP lane is
+    /// greedy, so a sampled request never takes it: that would drop its
+    /// temperature, top-p and top-k without a word. It, and any request that
+    /// asked for logprobs, decodes one token at a time.
+    fn lane_mode(
+        &self,
+        sampler: Sampler,
+        prompt_tokens: usize,
+        logprobs: bool,
+        drafters: Drafters,
+    ) -> LaneMode {
+        let greedy = sampler.is_greedy();
+        let drafted = greedy || self.sampled_speculation;
+        if drafted && !logprobs {
+            if self.block_width > 0 && drafters.block {
+                return LaneMode::Block {
+                    // The width is chosen per request, so a long prompt drafts fewer rows than a
+                    // short one; see `LONG_CONTEXT_ROWS`.
+                    width: self.drafted_width(prompt_tokens),
+                    // A greedy request keeps the argmax chain it always ran; a
+                    // sampled one drafts and verifies by chain rejection, which
+                    // needs the request's own sampler to price `p`.
+                    sampler: (!greedy).then_some(sampler),
+                    draft_temperature: if self.draft_temperature > 0.0 {
+                        self.draft_temperature
+                    } else {
+                        1.0
+                    },
+                };
+            }
+            if greedy && self.mtp_depth > 0 && drafters.mtp {
+                return LaneMode::Mtp(self.mtp_depth);
+            }
+        }
+        LaneMode::OneToken(sampler)
+    }
+}
+
+/// The drafters the loaded pack carries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Drafters {
+    /// A block drafter is loaded.
+    block: bool,
+    /// An MTP head is loaded.
+    mtp: bool,
 }
 
 /// The drafted width used once a prompt is long. Chosen from the measurement, not from the pack's
@@ -1122,6 +1176,10 @@ impl<'a> Serving<'a> {
                 });
             match started {
                 Ok(lane) => {
+                    // The policy counted the whole prompt at submit; a lane
+                    // restored from the bank has its prefix in the cache
+                    // already (none for a cold lane).
+                    self.policy.prefill_restored(id, lane.prompt_tokens_done());
                     self.running.insert(
                         id,
                         Running {
@@ -1203,38 +1261,23 @@ impl<'a> Serving<'a> {
     }
 
     /// A scoring request scores; greedy requests draft with the loaded
-    /// drafter (a sampling policy caps their drafts); sampled ones, and any
-    /// that asked for logprobs, decode one token at a time.
+    /// drafter (a sampling policy caps their drafts); sampled ones draft
+    /// only with the block drafter under sampled speculation; the rest, and
+    /// any that asked for logprobs, decode one token at a time
+    /// (`EngineConfig::lane_mode`).
     fn mode(&self, request: &Request) -> LaneMode {
         if let Some(top_k) = request.score_top_k {
             return LaneMode::Score(top_k);
         }
-        let sampler = Sampler::new(request.sampling);
-        let logprobs = request.logprobs_top_k.is_some();
-        let drafted = sampler.is_greedy() || self.config.sampled_speculation;
-        if drafted && !logprobs {
-            if self.config.block_width > 0 && self.engine.block_size().is_some() {
-                // The width is chosen per request, so a long prompt drafts fewer rows than a short
-                // one; see `LONG_CONTEXT_ROWS`.
-                let width = self.config.drafted_width(request.prompt.len());
-                return LaneMode::Block {
-                    width,
-                    // A greedy request keeps the argmax chain it always ran; a
-                    // sampled one drafts and verifies by chain rejection, which
-                    // needs the request's own sampler to price `p`.
-                    sampler: (!sampler.is_greedy()).then_some(sampler),
-                    draft_temperature: if self.config.draft_temperature > 0.0 {
-                        self.config.draft_temperature
-                    } else {
-                        1.0
-                    },
-                };
-            }
-            if self.config.mtp_depth > 0 && self.engine.mtp_enabled() {
-                return LaneMode::Mtp(self.config.mtp_depth);
-            }
-        }
-        LaneMode::OneToken(sampler)
+        self.config.lane_mode(
+            Sampler::new(request.sampling),
+            request.prompt.len(),
+            request.logprobs_top_k.is_some(),
+            Drafters {
+                block: self.engine.block_size().is_some(),
+                mtp: self.engine.mtp_enabled(),
+            },
+        )
     }
 
     /// One step of lane `id`; the prompt tokens it ran, unless it failed.
@@ -1479,10 +1522,11 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::{
-        EngineConfig, Job, LONG_CONTEXT_ROWS, LONG_CONTEXT_TOKENS, RecvTimeoutError, next_job,
-        trace_switch,
+        Drafters, EngineConfig, Job, LONG_CONTEXT_ROWS, LONG_CONTEXT_TOKENS, RecvTimeoutError,
+        next_job, trace_switch,
     };
     use crate::memory::Keepalive;
+    use crate::{LaneMode, Sampler, SamplingParams};
 
     /// Once no request has finished within the attentive window the beats
     /// stop and the wait becomes the blocking one: dropping the sender ends
@@ -1551,13 +1595,21 @@ mod tests {
     #[test]
     fn adaptive_narrows_only_at_long_context() {
         let c = config(6, true);
-        assert_eq!(c.drafted_width(LONG_CONTEXT_TOKENS - 1), 6, "short keeps the width");
+        assert_eq!(
+            c.drafted_width(LONG_CONTEXT_TOKENS - 1),
+            6,
+            "short keeps the width"
+        );
         assert_eq!(
             c.drafted_width(LONG_CONTEXT_TOKENS),
             LONG_CONTEXT_ROWS,
             "the threshold itself caps"
         );
-        assert_eq!(c.drafted_width(120_000), LONG_CONTEXT_ROWS, "served context caps");
+        assert_eq!(
+            c.drafted_width(120_000),
+            LONG_CONTEXT_ROWS,
+            "served context caps"
+        );
     }
 
     #[test]
@@ -1588,7 +1640,126 @@ mod tests {
     #[test]
     fn the_default_config_leaves_drafting_alone() {
         let c = EngineConfig::default();
-        assert!(!c.adaptive_block_width, "adaptive must not be on by default");
+        assert!(
+            !c.adaptive_block_width,
+            "adaptive must not be on by default"
+        );
         assert_eq!(c.drafted_width(500_000), 0, "no drafter, so no width");
+    }
+
+    const MTP_ONLY: Drafters = Drafters {
+        block: false,
+        mtp: true,
+    };
+    const BLOCK_ONLY: Drafters = Drafters {
+        block: true,
+        mtp: false,
+    };
+
+    fn greedy() -> Sampler {
+        Sampler::new(SamplingParams::greedy())
+    }
+
+    fn sampled() -> Sampler {
+        Sampler::new(SamplingParams {
+            temperature: 0.7,
+            seed: Some(7),
+            ..SamplingParams::greedy()
+        })
+    }
+
+    /// Whether `mode` decodes one token at a time with the request's own
+    /// sampler, its temperature kept.
+    fn keeps_its_sampler(mode: &LaneMode) -> bool {
+        matches!(mode, LaneMode::OneToken(sampler) if !sampler.is_greedy())
+    }
+
+    #[test]
+    fn a_sampled_request_never_takes_the_greedy_mtp_lane() {
+        // `--sampled-speculation --mtp-depth 3`: nothing here can speculate a sampled request, and
+        // the MTP lane would decode it greedily.
+        let c = EngineConfig {
+            mtp_depth: 3,
+            sampled_speculation: true,
+            ..EngineConfig::default()
+        };
+        let mode = c.lane_mode(sampled(), 100, false, MTP_ONLY);
+        assert!(keeps_its_sampler(&mode));
+        // A block width on a pack without a block drafter falls through to the same place.
+        let c = EngineConfig {
+            block_width: 4,
+            ..c
+        };
+        let mode = c.lane_mode(sampled(), 100, false, MTP_ONLY);
+        assert!(keeps_its_sampler(&mode));
+    }
+
+    #[test]
+    fn a_greedy_request_still_drafts_with_the_mtp_head() {
+        for sampled_speculation in [false, true] {
+            let c = EngineConfig {
+                mtp_depth: 3,
+                sampled_speculation,
+                ..EngineConfig::default()
+            };
+            assert!(matches!(
+                c.lane_mode(greedy(), 100, false, MTP_ONLY),
+                LaneMode::Mtp(3)
+            ));
+        }
+        // Without the head there is nothing to draft with.
+        let c = EngineConfig {
+            mtp_depth: 3,
+            ..EngineConfig::default()
+        };
+        assert!(matches!(
+            c.lane_mode(greedy(), 100, false, BLOCK_ONLY),
+            LaneMode::OneToken(_)
+        ));
+    }
+
+    #[test]
+    fn sampled_speculation_drafts_with_the_block_drafter_only_when_on() {
+        let off = config(4, false);
+        let mode = off.lane_mode(sampled(), 100, false, BLOCK_ONLY);
+        assert!(keeps_its_sampler(&mode));
+        let on = EngineConfig {
+            sampled_speculation: true,
+            ..off
+        };
+        // The round chain-rejects against the request's own sampler.
+        assert!(matches!(
+            on.lane_mode(sampled(), 100, false, BLOCK_ONLY),
+            LaneMode::Block {
+                width: 4,
+                sampler: Some(_),
+                ..
+            }
+        ));
+        // A greedy request keeps its argmax chain either way.
+        for c in [off, on] {
+            assert!(matches!(
+                c.lane_mode(greedy(), 100, false, BLOCK_ONLY),
+                LaneMode::Block {
+                    width: 4,
+                    sampler: None,
+                    ..
+                }
+            ));
+        }
+    }
+
+    #[test]
+    fn a_request_for_logprobs_decodes_one_token_at_a_time() {
+        let c = EngineConfig {
+            sampled_speculation: true,
+            ..config(4, false)
+        };
+        assert!(matches!(
+            c.lane_mode(greedy(), 100, true, BLOCK_ONLY),
+            LaneMode::OneToken(_)
+        ));
+        let mode = c.lane_mode(sampled(), 100, true, BLOCK_ONLY);
+        assert!(keeps_its_sampler(&mode));
     }
 }

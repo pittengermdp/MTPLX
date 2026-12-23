@@ -49,13 +49,20 @@ pub fn float(x: f64) -> String {
         let without_leading_zeros = fraction_part.trim_start_matches('0');
         let leading =
             i32::try_from(fraction_part.len() - without_leading_zeros.len()).unwrap_or(i32::MAX);
-        (without_leading_zeros.trim_end_matches('0').to_owned(), -leading)
+        (
+            without_leading_zeros.trim_end_matches('0').to_owned(),
+            -leading,
+        )
     } else {
         let all = format!("{integer_part}{fraction_part}");
         let point = i32::try_from(integer_part.len()).unwrap_or(i32::MAX);
         (all.trim_end_matches('0').to_owned(), point)
     };
-    let digits = if digits.is_empty() { "0".to_owned() } else { digits };
+    let digits = if digits.is_empty() {
+        "0".to_owned()
+    } else {
+        digits
+    };
     let decpt = decpt + exponent;
     let body = if !(-3..=16).contains(&decpt) {
         let tail = digits.get(1..).unwrap_or("");
@@ -207,6 +214,10 @@ mod tests {
             problems.len(),
             rows.len()
         );
-        assert!(rows.len() > 100, "float fixture looks truncated: {}", rows.len());
+        assert!(
+            rows.len() > 100,
+            "float fixture looks truncated: {}",
+            rows.len()
+        );
     }
 }

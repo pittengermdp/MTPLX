@@ -426,7 +426,12 @@ thread_local! {
 /// # Errors
 ///
 /// Whatever `make` returns on a miss.
-fn reused(kind: &'static str, len: i64, site: &'static str, make: impl FnOnce() -> Result<Array>) -> Result<Array> {
+fn reused(
+    kind: &'static str,
+    len: i64,
+    site: &'static str,
+    make: impl FnOnce() -> Result<Array>,
+) -> Result<Array> {
     REUSED.with(|cache| {
         if let Some(hit) = cache.borrow().get(&(kind, len)) {
             return Ok(hit.clone());
@@ -444,9 +449,12 @@ fn reused(kind: &'static str, len: i64, site: &'static str, make: impl FnOnce() 
 ///
 /// Fails when MLX rejects the shape.
 fn seed_counts(experts: i32) -> Result<Array> {
-    reused("schedule.zeros_experts", i64::from(experts), "lut4.schedule.zeros", || {
-        Ok(zeros_dtype(&[experts], Dtype::Int32)?)
-    })
+    reused(
+        "schedule.zeros_experts",
+        i64::from(experts),
+        "lut4.schedule.zeros",
+        || Ok(zeros_dtype(&[experts], Dtype::Int32)?),
+    )
 }
 
 /// The `[rows, 1]` int32 units `schedule()` adds.
@@ -455,9 +463,12 @@ fn seed_counts(experts: i32) -> Result<Array> {
 ///
 /// Fails when MLX rejects the shape.
 fn seed_ones(rows: i32) -> Result<Array> {
-    reused("schedule.ones_rows", i64::from(rows), "lut4.schedule.ones", || {
-        Ok(ones_dtype(&[rows, 1], Dtype::Int32)?)
-    })
+    reused(
+        "schedule.ones_rows",
+        i64::from(rows),
+        "lut4.schedule.ones",
+        || Ok(ones_dtype(&[rows, 1], Dtype::Int32)?),
+    )
 }
 
 /// The single `[1]` int32 zero both prefix sums are prefixed with.
@@ -466,7 +477,9 @@ fn seed_ones(rows: i32) -> Result<Array> {
 ///
 /// Fails when MLX rejects the shape.
 fn seed_zero() -> Result<Array> {
-    reused("schedule.zero", 1, "lut4.schedule.zeros", || Ok(zeros_dtype(&[1], Dtype::Int32)?))
+    reused("schedule.zero", 1, "lut4.schedule.zeros", || {
+        Ok(zeros_dtype(&[1], Dtype::Int32)?)
+    })
 }
 
 /// Drop every cached constant array.
@@ -752,13 +765,17 @@ fn tile_template_args(
     let n = switch.output_dims();
     let int = |name: &str, v: i32| (name.to_owned(), TemplateArg::Int(v));
     let flag = |name: &str, v: bool| (name.to_owned(), TemplateArg::Bool(v));
-    let out_signs = switch.out_h32.then_some(switch.out_signs.as_ref()).flatten();
+    let out_signs = switch
+        .out_h32
+        .then_some(switch.out_signs.as_ref())
+        .flatten();
     vec![
         ("T".to_owned(), TemplateArg::Dtype(x_dtype)),
         ("ST".to_owned(), TemplateArg::Dtype(switch.scales.dtype())),
-        ("OST".to_owned(), TemplateArg::Dtype(
-            out_signs.map_or(Dtype::Int8, Array::dtype),
-        )),
+        (
+            "OST".to_owned(),
+            TemplateArg::Dtype(out_signs.map_or(Dtype::Int8, Array::dtype)),
+        ),
         int("GS", switch.group_size),
         int("BITS", 4),
         int("KD", switch.input_dims()),
@@ -1968,8 +1985,9 @@ mod tests {
             &[experts, out, inputs / group],
         )
         .as_dtype(Dtype::Float16)?;
-        let signs = with_signs
-            .then(|| Array::from_slice(&vec![1_i8; usize::try_from(inputs).unwrap_or(0)], &[inputs]));
+        let signs = with_signs.then(|| {
+            Array::from_slice(&vec![1_i8; usize::try_from(inputs).unwrap_or(0)], &[inputs])
+        });
         Lut4Switch::new("switch_mlp", codes, scales, signs, Some(group), block)
     }
 
@@ -2015,13 +2033,18 @@ mod tests {
 
         let args = tile_template_args(Dtype::Bfloat16, &folded, true, p(2, 2, 3, 0));
         let flag = |name: &str| {
-            args.iter().find_map(|(key, value)| match (key.as_str(), value) {
-                (want, TemplateArg::Bool(v)) if want == name => Some(*v),
-                _ => None,
-            })
+            args.iter()
+                .find_map(|(key, value)| match (key.as_str(), value) {
+                    (want, TemplateArg::Bool(v)) if want == name => Some(*v),
+                    _ => None,
+                })
         };
         assert_eq!(flag("OUT_H32"), Some(true));
-        assert_eq!(flag("HAS_OUT_SIGNS"), Some(true), "the down module has signs");
+        assert_eq!(
+            flag("HAS_OUT_SIGNS"),
+            Some(true),
+            "the down module has signs"
+        );
         assert_eq!(flag("PAIR"), Some(true), "the fold needs the paired branch");
 
         // A down module with no signs still qualifies — Python binds
@@ -2034,10 +2057,12 @@ mod tests {
         assert!(bare.out_signs.is_none());
         let bare_args = tile_template_args(Dtype::Bfloat16, &bare, true, p(2, 2, 3, 0));
         let bare_flag = |name: &str| {
-            bare_args.iter().find_map(|(key, value)| match (key.as_str(), value) {
-                (want, TemplateArg::Bool(v)) if want == name => Some(*v),
-                _ => None,
-            })
+            bare_args
+                .iter()
+                .find_map(|(key, value)| match (key.as_str(), value) {
+                    (want, TemplateArg::Bool(v)) if want == name => Some(*v),
+                    _ => None,
+                })
         };
         assert_eq!(bare_flag("OUT_H32"), Some(true));
         assert_eq!(
@@ -2125,7 +2150,11 @@ mod tests {
             32,
         )?;
         assert_eq!(fused.output_cols(), 64);
-        assert_eq!(fused.output_dims(), 128, "the buffer holds both projections");
+        assert_eq!(
+            fused.output_dims(),
+            128,
+            "the buffer holds both projections"
+        );
 
         let rows: i32 = 4;
         let x = Array::from_slice(

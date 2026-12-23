@@ -35,7 +35,12 @@ fn the_census_counts_what_was_injected() {
     assert_eq!(got.total(), 8, "total: {:?}", got.rows());
     // Draining must actually drain: a census that accumulated across calls would inflate every later number.
     let empty = take();
-    assert_eq!(empty.total(), 0, "a second take() must start empty, got {:?}", empty.rows());
+    assert_eq!(
+        empty.total(),
+        0,
+        "a second take() must start empty, got {:?}",
+        empty.rows()
+    );
 }
 
 /// A site never called must read zero, not a default.
@@ -48,7 +53,11 @@ fn an_unobserved_site_reads_zero() {
     note("inject.present");
     let got = take();
     assert_eq!(got.at("inject.present"), 1);
-    assert_eq!(got.at("inject.absent"), 0, "an unobserved site must not report a launch");
+    assert_eq!(
+        got.at("inject.absent"),
+        0,
+        "an unobserved site must not report a launch"
+    );
     assert_eq!(got.matching("inject.absent"), 0);
 }
 
@@ -61,10 +70,29 @@ fn a_lane_groups_only_its_own_sites() {
     note("lut4.fwht32");
     note("affine.gather_qmm");
     let got = take();
-    assert_eq!(got.matching("lut4.tiles"), 2, "two tile specializations: {:?}", got.rows());
-    assert_eq!(got.matching("lut4"), 3, "tiles plus fwht32: {:?}", got.rows());
-    assert_eq!(got.matching("affine"), 1, "affine must not absorb the lut4 sites");
-    assert_eq!(got.total(), 4, "the lanes must not double-count: {:?}", got.rows());
+    assert_eq!(
+        got.matching("lut4.tiles"),
+        2,
+        "two tile specializations: {:?}",
+        got.rows()
+    );
+    assert_eq!(
+        got.matching("lut4"),
+        3,
+        "tiles plus fwht32: {:?}",
+        got.rows()
+    );
+    assert_eq!(
+        got.matching("affine"),
+        1,
+        "affine must not absorb the lut4 sites"
+    );
+    assert_eq!(
+        got.total(),
+        4,
+        "the lanes must not double-count: {:?}",
+        got.rows()
+    );
 }
 
 /// `counted` must return the wrapped value unchanged, so instrumentation cannot alter arithmetic.
@@ -74,7 +102,11 @@ fn counting_does_not_change_the_value_it_wraps() {
     let doubled = counted("inject.arith", || Ok(6_i32 * 7)).expect("counted call");
     let plain = 6_i32 * 7;
     assert_eq!(doubled, plain, "the wrapper changed a value");
-    assert_eq!(take().at("inject.arith"), 1, "and the wrapper did not count the call either");
+    assert_eq!(
+        take().at("inject.arith"),
+        1,
+        "and the wrapper did not count the call either"
+    );
 }
 
 /// The census's total must be the sum of its sites, never a separately incremented number.
@@ -85,7 +117,11 @@ fn counting_does_not_change_the_value_it_wraps() {
 fn the_total_is_the_sum_of_its_sites() {
     start();
     for i in 0..17 {
-        note(if i % 2 == 0 { "inject.even" } else { "inject.odd" });
+        note(if i % 2 == 0 {
+            "inject.even"
+        } else {
+            "inject.odd"
+        });
     }
     let got = take();
     let summed: u32 = got.rows().iter().map(|(_, n)| n).sum();
@@ -98,6 +134,14 @@ fn the_total_is_the_sum_of_its_sites() {
 fn an_empty_census_is_distinguishable_from_a_small_one() {
     start();
     let got = take();
-    assert!(got.rows().is_empty(), "expected no sites, got {:?}", got.rows());
-    assert_eq!(got, Census::default(), "an empty census must equal a default one");
+    assert!(
+        got.rows().is_empty(),
+        "expected no sites, got {:?}",
+        got.rows()
+    );
+    assert_eq!(
+        got,
+        Census::default(),
+        "an empty census must equal a default one"
+    );
 }
