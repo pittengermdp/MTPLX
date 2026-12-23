@@ -147,28 +147,75 @@ say ""
 say "G4  sweep + lane ledgers, run against committed results"
 # Both windows aggregate their cell files into a table of deltas. One of them has raised AttributeError on
 # real results since the day it was written, which is only visible if the block is executed.
-ledger_case() { # file <heredoc marker> <results prefix> <expected substring>
-    local file="$1" marker="$2" prefix="$3" expect="$4"
+first_results() { # <results prefix>: the first committed results directory of that kind, with its slash
+    local d
+    for d in "$HERE/results/$1-"*/; do
+        if [ -d "$d" ]; then printf '%s\n' "$d"; return; fi
+    done
+}
+ledger_case() { # file <heredoc marker> <results prefix> <expected ERE> [a prepared copy to run on instead]
+    local file="$1" marker="$2" prefix="$3" expect="$4" copy="${5:-}"
     local block="$WORK/ledger-$file.py"
     extract_block "$HERE/$file" "$marker" >"$block"
     local d jsonf out
-    d="$(ls -d "$HERE/results/${prefix}-"*/ 2>/dev/null | head -1)"
+    d="$(first_results "$prefix")"
     jsonf="$d$prefix.json"
     if [ ! -s "$block" ]; then verdict 1 "$file ledger" "could not extract the block"; return; fi
     if [ ! -f "$jsonf" ]; then verdict 1 "$file ledger" "no $jsonf to exercise it"; return; fi
     printf '     %s <- %s\n' "$file" "${d##*results/}"
-    out="$("$PY" "$block" "$d" 2>&1)"
-    printf '%s\n' "$out" | grep -E "vs ar|vs default|\+\-?[0-9]|Traceback|Error|NOTE" | head -4 | sed 's/^/       /'
+    out="$("$PY" "$block" "${copy:-$d}" 2>&1)"
+    printf '%s\n' "$out" | grep -E "vs default|floor|\+\-?[0-9]|Traceback|Error|NOTE|REFUSED" | head -4 | sed 's/^/       /'
     if printf '%s' "$out" | grep -q "Traceback\|AttributeError"; then
         verdict 1 "$file ledger" "raises on real results"
-    elif ! printf '%s' "$out" | grep -q "$expect"; then
-        verdict 1 "$file ledger" "no '$expect' in its output on real results"
+    elif ! printf '%s' "$out" | grep -qE "$expect"; then
+        verdict 1 "$file ledger" "no delta against the reference arm in its output on real results"
     else
         verdict 0 "$file ledger" "printed deltas on real results"
     fi
 }
-ledger_case port_flag_window.sh 'python3 - "$OUT_DIR" <<' port-flags "ms vs ar"
+# The one committed port-flag results file is from 2026-12-20, before the ledger split its columns on a
+# recorded `mode`: its rows say `"sampling": "greedy"` or `"sampled"` instead. This case looked for
+# "ms vs ar", which the ledger stopped printing in the same change, and so it reported the ledger inert
+# on any input at all. Now the deltas are computed on those real numbers, in a copy whose rows get their
+# mode the way the window's merge step sets it, from the name of the cell file each row came from, and a
+# delta is recognised by what the ledger prints for one: a signed difference and the floor it was held
+# against.
+with_modes() { # <results dir>: prints the path of a copy whose rows carry `mode`, or nothing
+    local to="$WORK/ledger-modes"
+    [ -f "$1/port-flags.json" ] || return 0
+    mkdir -p "$to"
+    cp "$1/validity.json" "$to/" 2>/dev/null
+    "$PY" -c '
+import json, sys
+from pathlib import Path
+src, to = Path(sys.argv[1]), Path(sys.argv[2])
+d = json.loads((src / "port-flags.json").read_text())
+for r in d["runs"]:
+    cell = r.get("cell_file", "")
+    r.setdefault("mode", "sampled" if cell.endswith("-sampled.json") else (
+        "greedy" if cell.endswith("-greedy.json") else "unknown"))
+(to / "port-flags.json").write_text(json.dumps(d))' "$1" "$to" && printf '%s\n' "$to"
+}
+delta_note=': [+-][0-9]+\.[0-9]+ (inside the [0-9.]+ ms floor|resolved \(floor [0-9.]+\)|undetermined: n=1)'
+d="$(first_results port-flags)"
+ledger_case port_flag_window.sh 'python3 - "$OUT_DIR" <<' port-flags "$delta_note" "$(with_modes "$d")"
 ledger_case lane_speed_window.sh '"$PY" - "$OUT_DIR" <<' lane-speed "vs default"
+# The same file as it is committed, with no mode on any row. The ledger refuses such rows, by design; it
+# used to do so without a word and then explain the empty table as "no 'ar' rows landed", which was false.
+# It must say how many rows it left out, and must not say that.
+if [ -s "$WORK/ledger-port_flag_window.sh.py" ] && [ -f "${d}port-flags.json" ]; then
+    out="$("$PY" "$WORK/ledger-port_flag_window.sh.py" "$d" 2>&1)"
+    left_out="$(printf '%s\n' "$out" | sed -n 's|^REFUSED \([0-9]*\)/\([0-9]*\) timed rows: no recorded mode.*|\1 of \2|p')"
+    has="$("$PY" -c 'import json,sys;print(sum("decode_ms_per_token" in r and "mode" not in r for r in json.load(open(sys.argv[1]))["runs"]))' "${d}port-flags.json")"
+    printf '     rows with no mode: the file has %s, the ledger says it left out [%s]\n' "$has" "$left_out"
+    if [ "$has" != 0 ] && [ "$left_out" = "$has of $has" ] && ! printf '%s' "$out" | grep -q "rows landed"; then
+        verdict 0 "port_flag_window.sh ledger, no mode" "rows it cannot place are counted and named, not passed off as missing"
+    else
+        verdict 1 "port_flag_window.sh ledger, no mode" "the file has $has such rows; the ledger said [$left_out]$(printf '%s' "$out" | grep -q "rows landed" && echo " and that no 'ar' rows landed")"
+    fi
+else
+    verdict 1 "port_flag_window.sh ledger, no mode" "no ledger block or no committed results to run it on"
+fi
 
 # ---------------------------------------------------------------- G5 TTFT noise floor
 # The ledger's own note claims a delta below the within-arm spread is unresolved. With one cell per arm
@@ -238,37 +285,116 @@ else
             verdict 0 "nightly aggregator" "empty table is marked and exits $rc";;
         *) verdict 1 "nightly aggregator" "unexpected: $rows";;
     esac
+    # The fixture rows below predated two rules the aggregator has since gained: it refuses any row that
+    # does not say `"mapped":false` (the served call shape), and it decides nothing where both arms report
+    # the same tile plan. Rows with no `mapped` key and one plan string for both arms were all refused, so
+    # the three checks that follow called the aggregator inert whatever it did. A row now says which call
+    # shape it timed and the two arms carry different plans, as the bench's own rows do.
+    row() { # tokens routes apart_ms paired_ms plan [mapped]
+        printf '{"tokens":%s,"routes":%s,"skew":"even","mapped":%s,"apart_ms":%s,"paired_ms":%s,"paired_plan":"%s"}\n' \
+            "$1" "$2" "${6:-false}" "$3" "$4" "$5"
+    }
+    shipped_plan="tm=2 tn=2 rg=2 tx=32"
+    armed_plan="tm=4 tn=4 rg=2 tx=32"
+    said() { # <fixture dir> <routes>: the aggregator's table line for that width, or what it said instead
+        local line
+        line="$(grep -E "^ *$2 " "$1/agg.out" | tail -1)"
+        printf '%s\n' "${line:-no row; it said: $(head -1 "$1/agg.out")}"
+    }
     # Single-sample columns must not buy a verdict: spread of one value is zero by construction.
     d="$WORK/n1"; mkdir -p "$d"
-    row() { printf '{"tokens":%s,"routes":%s,"apart_ms":%s,"paired_ms":%s,"paired_plan":"%s"}\n' "$1" "$2" "$3" "$4" "$5"; }
-    row 2422 19376 2.272 2.078 paired >"$d/kernels-pass1-off.out"
-    row 2422 19376 9.900 9.950 paired >"$d/kernels-pass1-armed.out"
+    row 2422 19376 2.272 2.078 "$shipped_plan" >"$d/kernels-pass1-off.out"
+    row 2422 19376 9.900 9.950 "$armed_plan" >"$d/kernels-pass1-armed.out"
     "$PY" "$block" "$d" >"$d/agg.out" 2>&1
-    printf '     n=1 per column: %s\n' "$(grep 19376 "$d/agg.out" | tail -1)"
-    grep 19376 "$d/agg.out" | grep -q "n below 2\|no noise floor" \
-        || verdict 1 "nightly aggregator" "a single armed sample bought a verdict"
-    # The contamination fix: the armed column must come only from the armed files.
+    got="$(said "$d" 19376)"
+    printf '     n=1 per column: %s\n' "$got"
+    case "$got" in
+        "no row;"*) verdict 1 "nightly aggregator" "the n=1 fixture never reached the classifier ($got)";;
+        *"n below 2"*"no noise floor"*) verdict 0 "nightly aggregator" "one sample per column is named, not judged";;
+        *) verdict 1 "nightly aggregator" "a single armed sample bought a verdict";;
+    esac
+    # The contamination fix: each column must come only from its own passes. Pooled, the shipped and
+    # armed medians here would both read 6.014 and the apart one 6.086.
     d="$WORK/contam"; mkdir -p "$d"
     for pass in 1 2; do
-        { row 2422 19376 2.272 2.078 paired; } >"$d/kernels-pass$pass-off.out"
-        { row 2422 19376 9.900 9.950 paired; } >"$d/kernels-pass$pass-armed.out"
+        row 2422 19376 2.272 2.078 "$shipped_plan" >"$d/kernels-pass$pass-off.out"
+        row 2422 19376 9.900 9.950 "$armed_plan" >"$d/kernels-pass$pass-armed.out"
     done
-    "$PY" "$block" "$d" >/dev/null 2>&1
-    armed="$("$PY" -c "import json;print(json.load(open('$d/kernels.json'))['rows'][0]['paired_armed_ms'])" 2>/dev/null)"
-    printf '     armed median when armed=9.95 only: %s\n' "${armed:-none}"
-    [ "$armed" = "9.95" ] || verdict 1 "nightly aggregator" "armed column is not isolated to the armed passes (got $armed)"
+    "$PY" "$block" "$d" >"$d/agg.out" 2>&1
+    cols="$("$PY" -c 'import json,sys;r=json.load(open(sys.argv[1]))["rows"][0];print(r["apart_ms"],r["paired_shipped_ms"],r["paired_armed_ms"])' "$d/kernels.json" 2>/dev/null)"
+    printf '     apart, shipped, armed medians from 2.272, 2.078, 9.95: %s\n' "${cols:-$(said "$d" 19376)}"
+    case "$cols" in
+        "2.272 2.078 9.95") verdict 0 "nightly aggregator" "each column comes only from its own passes";;
+        "") verdict 1 "nightly aggregator" "the isolation fixture never reached the table ($(said "$d" 19376))";;
+        *) verdict 1 "nightly aggregator" "a column is not isolated to its own passes (apart, shipped, armed: got $cols)";;
+    esac
     # And the classifier must be able to answer both ways, or it is a constant.
     d="$WORK/flip"; mkdir -p "$d"
     for pass in 1 2; do
-        { row 2422 19376 2.272 2.078 paired; row 8022 64176 5.504 5.932 paired; } >"$d/kernels-pass$pass-off.out"
-        { row 2422 19376 1.900 1.850 paired; row 8022 64176 6.100 6.400 paired; } >"$d/kernels-pass$pass-armed.out"
+        { row 2422 19376 2.272 2.078 "$shipped_plan"; row 8022 64176 5.504 5.932 "$shipped_plan"; } >"$d/kernels-pass$pass-off.out"
+        { row 2422 19376 1.900 1.850 "$armed_plan"; row 8022 64176 6.100 6.400 "$armed_plan"; } >"$d/kernels-pass$pass-armed.out"
     done
     "$PY" "$block" "$d" >"$d/agg.out" 2>&1
-    printf '     opposite-sign fixtures: %s\n' "$(grep -E '^ *(19376|64176)' "$d/agg.out" | sed 's/.*  //' | tr '\n' '|')"
-    [ "$(grep -c "wins" "$d/agg.out")" = "2" ] \
+    printf '     opposite-sign fixtures: %s\n' "$(grep -E '^ *(19376|64176) ' "$d/agg.out" | sed 's/.*  //' | tr '\n' '|')"
+    if ! grep -qE '^ *(19376|64176) ' "$d/agg.out"; then
+        verdict 1 "nightly aggregator" "the opposite-sign fixture never reached the classifier ($(said "$d" 19376))"
+    elif [ "$(grep -c "wins" "$d/agg.out")" = "2" ] \
         && [ "$(grep -c "Python's plan wins" "$d/agg.out")" = "1" ] \
-        && [ "$(grep -c "down-style plan wins" "$d/agg.out")" = "1" ] \
-        || verdict 1 "nightly aggregator" "the classifier cannot answer both directions"
+        && [ "$(grep -c "down-style plan wins" "$d/agg.out")" = "1" ]; then
+        verdict 0 "nightly aggregator" "the classifier answers in both directions"
+    else
+        verdict 1 "nightly aggregator" "the classifier cannot answer both directions"
+    fi
+    # The three rules these fixtures have to get past are guards too, and each has to be able to say no.
+    # A delta smaller than the spread between passes is noise: shipped 2.00 and 2.40, armed 2.05 and 2.25.
+    d="$WORK/noise"; mkdir -p "$d"
+    row 2422 19376 2.272 2.000 "$shipped_plan" >"$d/kernels-pass1-off.out"
+    row 2422 19376 2.272 2.400 "$shipped_plan" >"$d/kernels-pass2-off.out"
+    row 2422 19376 2.272 2.050 "$armed_plan" >"$d/kernels-pass1-armed.out"
+    row 2422 19376 2.272 2.250 "$armed_plan" >"$d/kernels-pass2-armed.out"
+    "$PY" "$block" "$d" >"$d/agg.out" 2>&1
+    got="$(said "$d" 19376)"
+    printf '     delta -0.05 inside a 0.40 spread: %s\n' "${got##*  }"
+    case "$got" in
+        "no row;"*) verdict 1 "nightly aggregator" "the noise fixture never reached the classifier ($got)";;
+        *"inside noise"*) verdict 0 "nightly aggregator" "a delta inside the spread is not given a direction";;
+        *) verdict 1 "nightly aggregator" "a delta inside the spread was given a direction ($got)";;
+    esac
+    # Both arms on one plan is an arm against itself, however far apart the two medians land.
+    d="$WORK/sameplan"; mkdir -p "$d"
+    for pass in 1 2; do
+        row 2422 19376 2.272 2.078 "$shipped_plan" >"$d/kernels-pass$pass-off.out"
+        row 2422 19376 1.900 1.850 "$shipped_plan" >"$d/kernels-pass$pass-armed.out"
+    done
+    "$PY" "$block" "$d" >"$d/agg.out" 2>&1
+    got="$(said "$d" 19376)"
+    printf '     one plan in both arms, armed 0.23 faster: %s\n' "${got##*  }"
+    case "$got" in
+        "no row;"*) verdict 1 "nightly aggregator" "the one-plan fixture never reached the classifier ($got)";;
+        *"plans identical"*"nothing to decide"*) verdict 0 "nightly aggregator" "one plan in both arms decides nothing";;
+        *) verdict 1 "nightly aggregator" "an arm compared against itself was given a verdict ($got)";;
+    esac
+    # A row timed through the mapped call, or one that does not say which call it timed, answers a
+    # different question and must stay out of the table: here that is every 19376 row, mapped in pass 1
+    # and unmarked in pass 2, beside 64176 rows that do report the served call.
+    d="$WORK/mapped"; mkdir -p "$d"
+    for pass in 1 2; do
+        { row 2422 19376 2.272 2.078 "$shipped_plan" true; row 8022 64176 5.504 5.932 "$shipped_plan"; } >"$d/kernels-pass$pass-off.out"
+        { row 2422 19376 1.900 1.850 "$armed_plan" true; row 8022 64176 6.100 6.400 "$armed_plan"; } >"$d/kernels-pass$pass-armed.out"
+    done
+    for f in "$d"/kernels-pass2-*.out; do
+        sed 's/"mapped":true,//' "$f" >"$f.tmp" && mv "$f.tmp" "$f"
+    done
+    "$PY" "$block" "$d" >"$d/agg.out" 2>&1
+    kept="$("$PY" -c 'import json,sys;d=json.load(open(sys.argv[1]));print(",".join(str(r["routes"]) for r in d["rows"]) or "none", d["rows_refused_wrong_call_shape"], d["rows_seen"])' "$d/kernels.json" 2>/dev/null)"
+    printf '     widths kept, rows refused, rows seen: %s  (%s)\n' "${kept:-no kernels.json}" "$(grep -m1 '^REFUSED' "$d/agg.out" | cut -c1-60)"
+    if [ "$kept" = "64176 4 8" ] && grep -q '^REFUSED 4/8 rows' "$d/agg.out"; then
+        verdict 0 "nightly aggregator" "mapped and unmarked rows are refused, served rows are kept"
+    elif [ "${kept%% *}" = "none" ]; then
+        verdict 1 "nightly aggregator" "the rows that did time the served call were refused as well (kept, refused, seen: $kept)"
+    else
+        verdict 1 "nightly aggregator" "rows that did not time the served call reached the table (kept, refused, seen: ${kept:-nothing written})"
+    fi
 fi
 
 # ---------------------------------------------------------------- G7 driver on a fully failed cell
