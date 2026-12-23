@@ -568,19 +568,27 @@ else:
     print("NOTE: no validity.json, so nothing here is qualified as quiet or void\n")
 arms: dict[str, dict[str, list[float]]] = {}
 drafted: dict[str, int] = {}
+timed = unmoded = 0
 for r in runs:
     if "decode_ms_per_token" not in r:
         continue
+    timed += 1
     name = r["prompt"]
     # Split on the recorded mode, not on a suffix `prompt` never carries. A run with no mode is refused rather
     # than defaulted into greedy, which is how the pooling happened in the first place.
     mode = r.get("mode")
     if mode not in ("greedy", "sampled"):
+        unmoded += 1
         continue
     keyed = f"{name}-{mode}"
     arms.setdefault(r["variant"], {}).setdefault(keyed, []).append(r["decode_ms_per_token"])
     stats = r.get("server_timings") or {}
     drafted[r["variant"]] = drafted.get(r["variant"], 0) + int(stats.get("draft_n") or 0)
+# Refused, and said so. Refusing in silence left the table to explain itself wrongly: on the committed
+# 2026-12-20 results, whose rows predate the mode field, this skipped all 78 and then reported that no 'ar'
+# rows had landed, when 6 had.
+if unmoded:
+    print(f"REFUSED {unmoded}/{timed} timed rows: no recorded mode (greedy or sampled), so they are in no column")
 
 cols = sorted({c for v in arms.values() for c in v})
 print(f"{'arm':14s} " + " ".join(f"{c:>17s}" for c in cols))
@@ -593,7 +601,8 @@ print(f"{'':14s} " + " ".join(f"{'median/n/spread':>17s}" for _ in cols))
 # here to catch: the line was wrong in both halves.
 base = {c: statistics.median(v) for c, v in arms.get("ar", {}).items() if v}
 if not base:
-    print("NOTE: no 'ar' rows landed, so no arm has a reference and every 'vs ar' column below is empty")
+    print("NOTE: no 'ar' rows " + ("were admitted" if unmoded else "landed")
+          + ", so no arm has a reference and every 'vs ar' column below is empty")
 
 # The noise floor is measured, not assumed. `ar-again` is the same configuration run twice for exactly this
 # purpose, and tonight it drifted +0.06 / +0.21 / -0.07 ms greedy and -0.35 / -0.50 / +0.40 ms sampled against
