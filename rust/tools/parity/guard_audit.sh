@@ -457,7 +457,10 @@ say "G9  a stop once the lock is held: bench_port_fixes.py and lane_speed_window
 # Stand-in for `mtplx-rs serve`: answers /health unless `$HOME/no-health` exists, and never answers a POST.
 cat >"$WORK/g9-server" <<'EOF'
 #!/bin/bash
-case " $* " in *" --help "*) echo "      --adaptive-block-width"; exit 0 ;; esac
+case " $* " in
+    *" --help "*) echo "      --adaptive-block-width"; exit 0 ;;
+    *" --version "*) echo "stand-in 0"; exit 0 ;;
+esac
 port=""
 while [ $# -gt 0 ]; do [ "$1" = "--port" ] && port="$2"; shift; done
 echo $$ >"$HOME/server.pid"
@@ -469,7 +472,7 @@ from pathlib import Path
 
 class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
-        body = b'{"status":"ok"}'
+        body = b'{"status":"ok","ok":true,"model":"stand-in"}'  # the driver reads `status`, ttft_one.py `ok`
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
@@ -488,8 +491,12 @@ http.server.ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), Handler).serve_
 PY
 EOF
 chmod +x "$WORK/g9-server"
-fresh() { rm -f "$home"/asked "$home"/busy "$home"/no-health "$home"/server.pid "$home"/server.asked \
-    "$home"/driver.pid "$home"/driver-stopped; }
+fresh() { # each case starts from an empty stand-in home, whatever the one before it left
+    rm -f "$home"/asked "$home"/busy "$home"/no-health "$home"/server.pid "$home"/server.asked \
+        "$home"/driver.pid "$home"/driver-stopped "$home"/builds "$home"/slow-build
+    rm -rf "$locks/m5-model-load"
+    rm -f "$locks/m5-window-queued/"*
+}
 alive() { [ -s "$1" ] && kill -0 "$(cat "$1")" 2>/dev/null; } # <pid file>
 reap() { local f; for f in "$@"; do [ -s "$f" ] && kill -9 "$(cat "$f")" 2>/dev/null; done; return 0; }
 held_or_left() { find "$locks" -mindepth 1 \( -type f -o -name m5-model-load \) | wc -l | tr -d ' '; }
@@ -573,6 +580,178 @@ else
     verdict 1 "lane stop, run" "rc=$rc driver=$driver lock-at-driver-stop=[$found] left=$left"
 fi
 reap "$home/server.pid" "$home/driver.pid"
+
+# ---------------------------------------------------------------- G10 the same stop, in the other windows
+# `port_flag_window.sh` and `ttft_plan_window.sh` carried the lane window's `trap release EXIT TERM INT`
+# and ran their cells in the foreground, and `ttft_one.py` had the driver's default for TERM. Each added
+# something of its own. The port-flag window set no trap until the lock was held, so one stopped in the
+# queue left its marker behind. The TTFT window's release returns the shared checkout to `origin/main`,
+# and it ran from the queue too, under whichever window held the lock and was building there. Its builds
+# are the one thing a stop waits for: cargo does not pass a TERM on to its compilers, which would go on
+# writing to the shared target directory after the lock had gone back.
+say ""
+say "G10 a stop: port_flag_window.sh, ttft_plan_window.sh and ttft_one.py"
+stop_and_wait() { # <pid> <seconds>: sets rc to the exit code, or to `hung` if the stop did not end it
+    kill "$1" 2>/dev/null
+    if ended "$1" "$2"; then wait "$1"; rc=$?; else kill -9 "$1" 2>/dev/null; wait "$1" 2>/dev/null; rc=hung; fi
+}
+until_seen() { # <pid> <seconds> <test...>: wait until the test passes or the process is gone
+    local pid="$1" i
+    for ((i = 0; i < $2; i++)); do
+        "${@:3}" 2>/dev/null && return 0
+        kill -0 "$pid" 2>/dev/null || return 1
+        sleep 1
+    done
+    return 1
+}
+# An unreachable memory floor keeps a window in the queue; a floor of 0 lets it take the lock.
+flag_window() { # <out dir> <free GiB floor>
+    HOME="$home" WORKTREE="$tree" PY="$PY" RS="$WORK/g9-server" EVICT=0 PORT="$LANE_PORT" POLL_S=1 \
+        MIN_FREE_GIB="$2" MAX_SWAP_USED_GIB=100000 MAX_LOAD=100000 OUT_DIR="$1" \
+        exec bash "$HERE/port_flag_window.sh"
+}
+
+# The port-flag window, stopped in the queue.
+fresh
+flag_window "$WORK/g10-flag-queued" 100000 &
+pid=$!
+until_seen "$pid" 60 grep -q "waiting: free" "$WORK/g10-flag-queued/window.log"
+stop_and_wait "$pid" 20
+left="$(held_or_left)"
+printf '     port-flag, stopped in the queue: rc=%s, lock or markers left %s\n' "$rc" "$left"
+if [ "$rc" = 143 ] && [ "$left" = 0 ]; then
+    verdict 0 "flag stop, queued" "a window stopped in the queue takes its marker with it"
+else
+    verdict 1 "flag stop, queued" "rc=$rc left=$left"
+fi
+
+# The port-flag window, stopped during a cell: the stand-in driver is up and has not finished.
+fresh
+flag_window "$WORK/g10-flag-cell" 0 &
+pid=$!
+until_seen "$pid" 90 test -s "$home/driver.pid"
+sampler="$(sed -n 's/.*load sampler started (pid \([0-9][0-9]*\),.*/\1/p' "$WORK/g10-flag-cell/window.log" 2>/dev/null | head -1)"
+stop_and_wait "$pid" 20
+found="$(cat "$home/driver-stopped" 2>/dev/null)"
+driver=gone; alive "$home/driver.pid" && driver=running
+[ -s "$home/driver.pid" ] || driver=never
+sampling=stopped; [ -n "$sampler" ] && kill -0 "$sampler" 2>/dev/null && sampling=running
+left="$(held_or_left)"
+printf '     port-flag, stopped in a cell: rc=%s, driver %s, lock when the driver finished stopping [%s], sampler %s, lock or markers left %s\n' \
+    "$rc" "$driver" "$found" "$sampling" "$left"
+if [ "$rc" = 143 ] && [ "$driver" = gone ] && [ "$found" = held ] && [ "$sampling" = stopped ] && [ "$left" = 0 ]; then
+    verdict 0 "flag stop, cell" "the cell is stopped at once, no further cell starts, the lock goes back after it"
+else
+    verdict 1 "flag stop, cell" "rc=$rc driver=$driver lock-at-driver-stop=[$found] sampler=$sampling left=$left"
+fi
+reap "$home/driver.pid"
+[ -n "$sampler" ] && kill -9 "$sampler" 2>/dev/null
+
+# Stand-ins for the TTFT window: a checkout with a `before` commit and an `origin/main`, whose
+# `ttft_one.py` is the stand-in driver above, and a `cargo` that takes four seconds when asked to.
+repo="$WORK/g10-repo"
+mkdir -p "$repo/rust/tools/parity"
+cp "$tree/scripts/bench/qwen4_port/bench_port_fixes.py" "$repo/rust/tools/parity/ttft_one.py"
+in_repo() { HOME="$home" git -C "$repo" -c user.name=audit -c user.email=audit@example.invalid "$@"; }
+HOME="$home" git init -q "$repo"
+in_repo add -A && in_repo commit -q -m before
+before="$(in_repo rev-parse HEAD)"
+: >"$repo/rust/after"
+in_repo add -A && in_repo commit -q -m after
+after="$(in_repo rev-parse HEAD)"
+in_repo update-ref refs/remotes/origin/main "$after"
+cat >"$WORK/g10-cargo" <<'EOF'
+#!/bin/bash
+echo build >>"$HOME/builds"
+[ -e "$HOME/slow-build" ] && sleep 4
+mkdir -p "$HOME/.cargo-target/release"
+printf 'build %s\n' "$(wc -l <"$HOME/builds")" >"$HOME/.cargo-target/release/mtplx-rs"
+EOF
+chmod +x "$WORK/g10-cargo"
+ttft_window() { # <out dir> <free GiB floor>
+    HOME="$home" WORKTREE="$repo" PY="$PY" CARGO="$WORK/g10-cargo" BEFORE="$before" EVICT=0 PORT="$LANE_PORT" \
+        POLL_S=1 MIN_FREE_GIB="$2" MAX_SWAP_USED_GIB=100000 WORDS=10 REPS=1 OUT_DIR="$1" \
+        exec bash "$HERE/ttft_plan_window.sh"
+}
+checkout_at() { # where the stand-in checkout is: on its branch, at origin/main, or elsewhere
+    if in_repo symbolic-ref -q HEAD >/dev/null; then echo "its branch"
+    elif [ "$(in_repo rev-parse HEAD)" = "$after" ]; then echo "origin/main"
+    else echo "elsewhere"; fi
+}
+
+if [ -z "$before" ] || [ -z "$after" ] || [ "$before" = "$after" ]; then
+    verdict 1 "ttft stop" "could not build the stand-in checkout"
+else
+    # Stopped in the queue. It holds no lock, so the checkout is not its to move.
+    fresh
+    ttft_window "$WORK/g10-ttft-queued" 100000 &
+    pid=$!
+    until_seen "$pid" 60 grep -q "waiting: free" "$WORK/g10-ttft-queued/window.log"
+    stop_and_wait "$pid" 20
+    at="$(checkout_at)"; left="$(held_or_left)"
+    printf '     ttft, stopped in the queue: rc=%s, checkout on %s, lock or markers left %s\n' "$rc" "$at" "$left"
+    if [ "$rc" = 143 ] && [ "$at" = "its branch" ] && [ "$left" = 0 ]; then
+        verdict 0 "ttft stop, queued" "the window ends and leaves the checkout it never held alone"
+    else
+        verdict 1 "ttft stop, queued" "rc=$rc checkout=$at left=$left"
+    fi
+
+    # Stopped during the first build. The build is let finish; nothing may follow it.
+    fresh; : >"$home/slow-build"
+    ttft_window "$WORK/g10-ttft-build" 0 &
+    pid=$!
+    until_seen "$pid" 90 test -s "$home/builds"
+    stop_and_wait "$pid" 30
+    builds="$(wc -l <"$home/builds" 2>/dev/null | tr -d ' ')"
+    at="$(checkout_at)"; left="$(held_or_left)"
+    printf '     ttft, stopped in a build: rc=%s, builds started %s, checkout on %s, lock or markers left %s\n' \
+        "$rc" "$builds" "$at" "$left"
+    if [ "$rc" = 143 ] && [ "$builds" = 1 ] && [ "$at" = "origin/main" ] && [ "$left" = 0 ]; then
+        verdict 0 "ttft stop, build" "the build in hand finishes, no second one starts, the checkout goes back"
+    else
+        verdict 1 "ttft stop, build" "rc=$rc builds=$builds checkout=$at left=$left"
+    fi
+    reap "$home/driver.pid"
+
+    # Stopped during a cell.
+    fresh
+    ttft_window "$WORK/g10-ttft-cell" 0 &
+    pid=$!
+    until_seen "$pid" 90 test -s "$home/driver.pid"
+    stop_and_wait "$pid" 20
+    found="$(cat "$home/driver-stopped" 2>/dev/null)"
+    cell=gone; alive "$home/driver.pid" && cell=running
+    [ -s "$home/driver.pid" ] || cell=never
+    at="$(checkout_at)"; left="$(held_or_left)"
+    printf '     ttft, stopped in a cell: rc=%s, cell %s, lock when the cell finished stopping [%s], checkout on %s, lock or markers left %s\n' \
+        "$rc" "$cell" "$found" "$at" "$left"
+    if [ "$rc" = 143 ] && [ "$cell" = gone ] && [ "$found" = held ] && [ "$at" = "origin/main" ] && [ "$left" = 0 ]; then
+        verdict 0 "ttft stop, cell" "the cell is stopped at once and the lock goes back only after it has gone"
+    else
+        verdict 1 "ttft stop, cell" "rc=$rc cell=$cell lock-at-cell-stop=[$found] checkout=$at left=$left"
+    fi
+    reap "$home/driver.pid"
+fi
+
+# The real `ttft_one.py`, stopped while the server it started is holding its first request.
+fresh
+HOME="$home" "$PY" "$HERE/ttft_one.py" --binary "$WORK/g9-server" --pack "$WORK/no-pack" --port "$LANE_PORT" \
+    --words 10 --out "$WORK/g10-cell.json" >"$WORK/g10-cell.out" 2>&1 &
+pid=$!
+if ! until_seen "$pid" 60 test -e "$home/server.asked"; then
+    kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
+    verdict 1 "cell stop" "ttft_one.py never reached a request: $(tail -1 "$WORK/g10-cell.out")"
+else
+    stop_and_wait "$pid" 70
+    server=gone; alive "$home/server.pid" && server=running
+    printf '     ttft_one.py stopped while its server held a request: rc=%s, server %s\n' "$rc" "$server"
+    if [ "$rc" = 143 ] && [ "$server" = gone ]; then
+        verdict 0 "cell stop" "a TERM leaves through the cell's finally block, which stops its server"
+    else
+        verdict 1 "cell stop" "rc=$rc and the server it started is $server"
+    fi
+fi
+reap "$home/server.pid"
 
 say ""
 say "=== $PASSN guards proven, $FAILS inert ==="

@@ -82,6 +82,10 @@ def stream_request(port: int, body: dict):
 
 
 def main() -> int:
+    # The window stops a cell with SIGTERM, whose default skips the `finally` below: the server this cell
+    # had started stayed up with its model loaded after the window gave the lock back. Leave by raising
+    # instead, so the server is stopped.
+    signal.signal(signal.SIGTERM, lambda signum, _frame: sys.exit(128 + signum))
     ap = argparse.ArgumentParser()
     ap.add_argument("--binary", required=True)
     ap.add_argument("--pack", required=True)

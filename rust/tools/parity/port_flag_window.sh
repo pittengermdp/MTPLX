@@ -192,9 +192,10 @@ room() {
 # against the live machine and against forced values, then exits -- before the queue marker is written, before
 # the lock is taken, and without touching production or the GPU.
 #
-# It runs here rather than after `: > "$QUEUED/..."` because the EXIT trap is not installed until after the
-# waiting loop, so an exit inside the self-test at that point would leave a stale queue marker behind -- the
-# "empty lock is not an empty queue" condition this whole directory treats as a hazard.
+# It runs here rather than after `: > "$QUEUED/..."`, so a self-test writes no queue marker at all. When this
+# was placed the EXIT trap was not installed until after the waiting loop, and an exit inside the self-test at
+# that point would have left a stale queue marker behind -- the "empty lock is not an empty queue" condition
+# this whole directory treats as a hazard.
 #
 # The reason this exists at all: every gate added to this file so far was verified against an extracted copy
 # of its own text, and on 2026-12-21 that habit was shown to test the extraction rather than the file. A load
@@ -224,6 +225,59 @@ if [[ "${GUARD_SELFTEST:-0}" == "1" ]]; then
     exit 0
 fi
 
+# ---------------------------------------------------------------- leaving, at the end or by a stop
+# One way out, whatever the window is doing. A stop (TERM or INT) exits, and the EXIT trap undoes what is
+# held: the cell in hand, the load sampler, production's eviction, the lock, the queue marker. It is in place
+# before the marker is written, so nothing this window makes outlives it.
+#
+# It was `trap release EXIT TERM INT`, set once the lock was held, and that was wrong at both ends. Out here
+# there was no trap at all, so a window stopped in the queue left its marker behind: one dated 2026-12-22
+# 03:09, its pid long gone, was in the queue when this was written. (bash 3.2 does run an EXIT trap on a
+# TERM; what lost the markers was having no trap yet.) Under the lock, a trap that only cleans up returns to
+# the script: a TERM gave the lock back, restored production, and the loop went on to the next cell with no
+# lock, beside production.
+POLL_S="${POLL_S:-30}"
+EVICTED=0
+SAMPLER_PID=""
+child="" # the cell's driver, while one is up
+release() {
+    trap '' TERM INT # a second stop must not cut this short with the lock still held
+    if [[ -n "$child" ]]; then
+        # First, and before production comes back: the eviction exists so two packs are never resident at
+        # once. TERM, on which the driver stops the server it started; then 45 s; then KILL: the lock is not
+        # kept for a process that will not go.
+        kill "$child" 2>/dev/null
+        for _ in $(seq 1 45); do kill -0 "$child" 2>/dev/null || break; sleep 1; done
+        kill -9 "$child" 2>/dev/null
+        wait "$child" 2>/dev/null
+    fi
+    # Stop the sampler by pid, never by pattern: a broad kill would match other sessions' work on a
+    # shared box, and an orphaned `while :` loop would keep appending to this run's file after the lock is gone.
+    if [[ -n "${SAMPLER_PID:-}" ]]; then
+        kill "$SAMPLER_PID" 2>/dev/null
+        wait "$SAMPLER_PID" 2>/dev/null
+        SAMPLER_PID=""
+    fi
+    if [[ "${EVICTED:-0}" == "1" ]]; then
+        say "restoring production serve"
+        launchctl bootstrap "gui/$(id -u)" "$SERVE_PLIST" >/dev/null 2>&1
+        for _ in $(seq 1 90); do
+            curl -s -m 5 http://127.0.0.1:8003/health 2>/dev/null | grep -q '"ok":true' && break
+            sleep 10
+        done
+        say "production: $(curl -s -m 5 http://127.0.0.1:8003/health 2>/dev/null | head -c 120)"
+    fi
+    # `pid N` to the end of the line. This now runs while another window may hold the lock, and `pid 249`
+    # is the start of `pid 2493`.
+    if [[ -d "$LOCK" ]] && grep -q "pid $$\$" "$LOCK/owner" 2>/dev/null; then
+        rm -f "$LOCK/owner"; rmdir "$LOCK" 2>/dev/null; say "lock released"
+    fi
+    rm -f "$QUEUED/port-flags-$$"
+}
+trap release EXIT
+trap 'say "stopped by TERM"; exit 143' TERM
+trap 'say "stopped by INT"; exit 130' INT
+
 : > "$QUEUED/port-flags-$$"
 start="$(date +%s)"
 while :; do
@@ -245,7 +299,7 @@ while :; do
         free="$(free_gib)"; swap="$(swap_used_gib)"; load="$(load1)"
         say "waiting: free $free GiB (floor $MIN_FREE_GIB), swap $swap GiB (ceiling $MAX_SWAP_USED_GIB; negative means unreadable), load1 $load (ceiling $MAX_LOAD)"
     fi
-    sleep 30
+    sleep "$POLL_S"
 done
 printf 'port-flags %s pid %s\n' "$STAMP" "$$" >"$LOCK/owner"
 say "lock taken; free $(free_gib) GiB; swap used $(swap_used_gib) GiB; load $(uptime | sed 's/.*averages\?: //')"
@@ -268,41 +322,13 @@ LOAD_SAMPLES="$OUT_DIR/load-samples.txt"
 SAMPLER_PID=$!
 say "load sampler started (pid $SAMPLER_PID, every 60 s)"
 
-release() {
-    # Stop the sampler first and by pid, never by pattern: a broad kill would match other sessions' work on a
-    # shared box, and an orphaned `while :` loop would keep appending to this run's file after the lock is gone.
-    if [[ -n "${SAMPLER_PID:-}" ]]; then
-        kill "$SAMPLER_PID" 2>/dev/null
-        wait "$SAMPLER_PID" 2>/dev/null
-        SAMPLER_PID=""
-    fi
-    if [[ "${EVICTED:-0}" == "1" ]]; then
-        say "restoring production serve"
-        launchctl bootstrap "gui/$(id -u)" "$SERVE_PLIST" >/dev/null 2>&1
-        for _ in $(seq 1 90); do
-            curl -s -m 5 http://127.0.0.1:8003/health 2>/dev/null | grep -q '"ok":true' && break
-            sleep 10
-        done
-        say "production: $(curl -s -m 5 http://127.0.0.1:8003/health 2>/dev/null | head -c 120)"
-    fi
-    if [[ -d "$LOCK" ]] && grep -q "pid $$" "$LOCK/owner" 2>/dev/null; then
-        rm -f "$LOCK/owner"; rmdir "$LOCK" 2>/dev/null; say "lock released"
-    fi
-    rm -f "$QUEUED/port-flags-$$"
-}
-trap release EXIT TERM INT
-# EXIT alone is not enough: bash does not run an EXIT trap for SIGTERM, and a stopped window then leaves
-# its queue marker behind. Observed 2026-12-20 -- two `port-flags-<pid>` markers sat in
-# ~/.mtplx/locks/m5-window-queued after the instances were killed, which is exactly the stale-marker state
-# that makes a later window look like it is waiting on a holder that does not exist.
-
-EVICTED=0
 if [[ "$EVICT" == "1" ]] && curl -s -m 5 http://127.0.0.1:8003/health >/dev/null 2>&1; then
     say "evicting production serve for the window"
+    # Before the bootout, not after the waits that follow it: a stop in between has to bring it back.
+    EVICTED=1
     launchctl bootout "gui/$(id -u)/$SERVE_LABEL" >/dev/null 2>&1
     for _ in $(seq 1 30); do pgrep -f "mtplx.server.openai" >/dev/null || break; sleep 2; done
     sleep 10
-    EVICTED=1
     # The message used to assert "production down" without asking. If bootout did not take, the sweep runs
     # beside the server it just claimed to evict and every rate in the table is a two-tenant rate.
     if curl -s -m 5 http://127.0.0.1:8003/health >/dev/null 2>&1 || pgrep -f "mtplx.server.openai" >/dev/null; then
@@ -341,12 +367,13 @@ say "--- run: ${#ARMS[@]} arms x $ROUNDS rounds x ${#MODES[@]} modes, one driver
 #
 # Arm order is reversed on even rounds so a slow drift across the sweep cannot be read as an arm effect.
 #
-# A stop file, because a cell loop cannot be stopped by signal alone. Killing this script while a cell
-# runs does not end the sweep: bash defers the EXIT trap until the foreground child returns and then
-# continues with the next cell, which is how a run I had stopped produced four more cells on a rebuilt
-# binary and made a table header name a build not all of its rows came from. The check is between cells,
-# which bounds the lag at one cell (about 45 s), and it exits through the normal path so the cells that
-# did land are still merged and reported.
+# Two ways to stop. A signal (TERM or INT) ends the sweep now: the cell in hand is stopped and nothing is
+# merged or reported, though the cell files that landed stay. It used not to end it: bash acted on the
+# signal only when the foreground cell returned, and the trap then returned to the loop, which is how a run
+# I had stopped produced four more cells on a rebuilt binary and made a table header name a build not all
+# of its rows came from. The stop file is the way to stop and still get the report. The check is between
+# cells, which bounds the lag at one cell (about 45 s), and it exits through the normal path so the cells
+# that did land are still merged and reported.
 STOP="${STOP:-$HOME/.mtplx/locks/m5-window-stop-port-flags}"
 say "to stop cleanly after the current cell: touch $STOP"
 
@@ -389,8 +416,12 @@ for round in $(seq 1 "$ROUNDS"); do
                 --quiet-load "$QUIET_LOAD" --quiet-gpu 12 --quiet-hold-s 10 \
                 --quiet-deadline-s "$QUIET_DEADLINE" \
                 --run-load "$RUN_LOAD" --mem-min "$MEM_MIN_PCT" \
-                --out "$cell"
+                --out "$cell" &
+            child=$!
+            # In the background and waited for, so a stop reaches the cell: see `release`.
+            wait "$child"
             rc=$?
+            child=""
             got=0
             [[ -s "$cell" ]] && got=$("$PY" -c "
 import json,sys
