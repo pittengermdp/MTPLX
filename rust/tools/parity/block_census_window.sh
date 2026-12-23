@@ -127,6 +127,13 @@ trap 'exec >>"$LOG" 2>&1; say "stopped by TERM"; exit 143' TERM
 trap 'exec >>"$LOG" 2>&1; say "stopped by INT"; exit 130' INT
 
 : > "$QUEUED/block-census-$$"
+# The lock is taken in the pass that found it free, the priority flag down and room for the pack. It was
+# taken after the loop, by a second loop that waited on the lock alone: a window that lost it to another
+# in the gap then sat there for that window's whole run and took the lock the moment it came free,
+# with a priority flag raised since, the memory and the six hours all unread. A lost grab now goes round
+# again like any other pass. `mkdir`, not `mkdir -p`, which exits 0 on a directory that is already
+# there and so cannot say who holds it.
+mkdir -p "$(dirname "$LOCK")"
 start="$(date +%s)"
 while :; do
     if [[ -d "$LOCK" ]]; then
@@ -138,18 +145,12 @@ while :; do
         exit 1
     elif python3 -c 'import sys; sys.exit(0 if float(sys.argv[1]) >= float(sys.argv[2]) else 1)' \
         "$(free_gib)" "$MIN_FREE_GIB"; then
-        break
+        if mkdir "$LOCK" 2>/dev/null; then break; fi
+        say "waiting: lock taken under us by $(cat "$LOCK/owner" 2>/dev/null || echo unknown)"
     else
         say "waiting: free $(free_gib) GiB < ${MIN_FREE_GIB} GiB"
     fi
     step sleep "$POLL_S" # as a step, so a stop does not wait the poll out
-done
-mkdir -p "$(dirname "$LOCK")"
-# An atomic grab: `mkdir -p` on a directory that already exists exits 0, so it cannot
-# express "I am the holder" and two windows can both believe they own the box.
-while ! mkdir "$LOCK" 2>/dev/null; do
-    say "waiting: lock taken under us by $(cat "$LOCK/owner" 2>/dev/null || echo unknown)"
-    sleep 5
 done
 printf 'block-census %s pid %s\n' "$STAMP" "$$" >"$LOCK/owner"
 say "lock taken; free $(free_gib) GiB"
