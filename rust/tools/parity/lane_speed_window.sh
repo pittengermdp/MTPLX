@@ -259,8 +259,16 @@ while :; do
         rm -f "$QUEUED/lane-speed-$$"
         exit 1
     elif ! [[ -d "$LOCK" ]] && room && quiet_outside; then
-        if mkdir "$LOCK" 2>/dev/null; then break; fi
-        say "waiting: lock taken under us by $(cat "$LOCK/owner" 2>/dev/null || echo unknown)"
+        # The gate takes ten seconds and more to answer, long enough for a priority flag to go up
+        # meanwhile. It was read at the top of this pass, so it is read again before the lock.
+        raised="$(ls -A "$PRIORITY" 2>/dev/null)"
+        if [[ -n "$raised" ]]; then
+            say "waiting: priority flag raised while the gate was asked (${raised//$'\n'/ })"
+        elif mkdir "$LOCK" 2>/dev/null; then
+            break
+        else
+            say "waiting: lock taken under us by $(cat "$LOCK/owner" 2>/dev/null || echo unknown)"
+        fi
     else
         [[ -d "$LOCK" ]] && say "waiting: lock held by $(cat "$LOCK/owner" 2>/dev/null || echo unknown)"
         free="$(free_gib)"; swap="$(swap_used_gib)"

@@ -713,8 +713,12 @@ fresh() { # each case starts from an empty stand-in home, whatever the one befor
         "$home"/driver.pid "$home"/driver-stopped "$home"/builds "$home"/slow-build \
         "$home"/hold "$home"/steps "$home"/step.pid "$home"/grand.pid "$home"/step-stopped \
         "$home"/launchctl "$home"/curl "$home"/rival "$home"/asked-limits "$home"/cells \
-        "$home"/cell-limits "$home"/cell-rc "$home"/raise-priority "$home"/chain-deadline
+        "$home"/cell-limits "$home"/cell-rc "$home"/raise-priority "$home"/chain-deadline \
+        "$home"/rival-at-memory
+    # The priority flag is a directory with something in it. Down, it is there and empty, as it is on
+    # the machine: a window that took the directory itself for a raised flag would never start.
     rm -rf "$locks/m5-window-priority"
+    mkdir -p "$locks/m5-window-priority"
     : >"$home/production-up" # G11's stand-in production serve is resident until a window evicts it
     rm -rf "$locks/m5-model-load"
     rm -f "$locks/m5-window-queued/"*
@@ -1540,6 +1544,110 @@ if [ "$own" = none ] && [ "$given" = 123 ]; then
     verdict 0 "nightly deadline" "the chain gives the sweep no quiet deadline of its own, and passes on one it is given"
 else
     verdict 1 "nightly deadline" "with none given the sweep was started with [$own]; given 123, with [$given]"
+fi
+
+# ---------------------------------------------------------------- G16 the priority flag, read again before the lock
+# Every window reads the priority flag at the top of a pass. Four of them then did something long before
+# they took the lock, and did not read it again. lane_speed_window.sh asks the driver's gate, ten seconds
+# and more. block_census, class_timing and fullpack_attribution left their loop and took the lock in a
+# second one that waited on the lock alone: a window that lost the grab to another sat there for that
+# window's whole run and took the lock the moment it came free, with the flag, the memory and the six
+# hours unread. In each case here the flag goes up in that gap, and the window must not take the lock.
+say ""
+say "G16 the priority flag is read again before the lock: lane_speed, block_census, class_timing, fullpack_attribution"
+# First the flag down, which is its directory there and empty: the window takes the lock. (It then
+# leaves: this stand-in binary fails its preflight.) One that took the directory for the flag would wait.
+fresh
+lane_window "$WORK/g16-lane-down" &
+pid=$!
+if ended "$pid" 300; then wait "$pid"; down_rc=$?; else kill -9 "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; down_rc=hung; fi
+took=no; grep -q "lock taken; free" "$WORK/g16-lane-down/window.log" 2>/dev/null && took=yes
+held_back="$(grep -c "priority flag" "$WORK/g16-lane-down/window.log" 2>/dev/null)"
+down_left="$(held_or_left)"
+rm -rf "$locks/m5-model-load"
+find "$locks/m5-window-queued" -type f -delete 2>/dev/null
+fresh; : >"$home/raise-priority"
+lane_window "$WORK/g16-lane" &
+pid=$!
+until_seen "$pid" 300 grep -q "waiting: priority flag present" "$WORK/g16-lane/window.log"
+seen="$(grep -c "priority flag raised while the gate was asked" "$WORK/g16-lane/window.log" 2>/dev/null)"
+lock=free; [ -d "$locks/m5-model-load" ] && lock=held
+waiting=no; kill -0 "$pid" 2>/dev/null && waiting=yes
+stop_and_wait "$pid" 30
+rm -rf "$locks/m5-window-priority"
+left="$(held_or_left)"
+printf '     lane_speed_window.sh, the flag down (its directory empty): took the lock: %s, held back %s time(s), rc=%s, left %s\n' \
+    "$took" "${held_back:-0}" "$down_rc" "$down_left"
+printf '     lane_speed_window.sh, a flag raised while the gate is asked: seen %s time(s), lock %s, still waiting: %s; stopped rc=%s, left %s\n' \
+    "${seen:-0}" "$lock" "$waiting" "$rc" "$left"
+if [ "$took" = yes ] && [ "${held_back:-0}" = 0 ] && [ "$down_rc" = 1 ] && [ "$down_left" = 0 ] \
+    && [ "${seen:-0}" -ge 1 ] && [ "$lock" = free ] && [ "$waiting" = yes ] && [ "$rc" = 143 ] && [ "$left" = 0 ]; then
+    verdict 0 "lane priority" "a priority flag raised while the gate is asked is seen before the lock is taken, and an empty flag directory holds nothing back"
+else
+    verdict 1 "lane priority" "flag down: took=$took held back=${held_back:-0} rc=$down_rc left=$down_left; raised: seen=${seen:-0} lock=$lock waiting=$waiting rc=$rc left=$left"
+fi
+
+# The three older windows look at the memory last. With `$HOME/rival-at-memory` in place and the lock
+# free, this does once what another window would have done just then, and takes the lock.
+cat >"$bin/vm_stat" <<'EOF'
+#!/bin/bash
+if [ -e "$HOME/rival-at-memory" ] && [ ! -d "$HOME/.mtplx/locks/m5-model-load" ]; then
+    rm -f "$HOME/rival-at-memory"
+    mkdir "$HOME/.mtplx/locks/m5-model-load" \
+        && echo "rival-window 20261223-000000 pid 1" >"$HOME/.mtplx/locks/m5-model-load/owner"
+fi
+exec /usr/bin/vm_stat "$@"
+EOF
+chmod +x "$bin/vm_stat"
+flag_lines() { cat "$1"/*.log 2>/dev/null | grep -c "waiting: priority flag present"; } # <out dir>
+priority_reread_case() { # <label> <window script> [arguments...]
+    local label="$1" script="$2" out="$WORK/g16-$1" lost=no took=no waiting=no before after i
+    shift 2
+    fresh
+    # The flag is up to begin with, which holds the window in its queue where it can be seen to be.
+    mkdir -p "$locks/m5-window-priority"; : >"$locks/m5-window-priority/audit"
+    g11_window "$script" "$out" 0 "$@" &
+    pid=$!
+    until_seen "$pid" 90 logged "$out" "waiting: priority flag present"
+    # Down, with a rival waiting at the window's look at the memory: the window loses the grab.
+    : >"$home/rival-at-memory"
+    rm -rf "$locks/m5-window-priority"
+    until_seen "$pid" 90 logged "$out" "lock taken under us" && lost=yes
+    before="$(flag_lines "$out")"
+    # Up again while the rival holds the lock, and then the rival gives the lock back. Either the window
+    # says twice more that the flag is up, or (the defect) it takes the lock.
+    mkdir -p "$locks/m5-window-priority"; : >"$locks/m5-window-priority/audit"
+    rm -rf "$locks/m5-model-load"
+    for ((i = 0; i < 90; i++)); do
+        if [ -d "$locks/m5-model-load" ]; then took=yes; break; fi
+        [ "$(flag_lines "$out")" -ge $((before + 2)) ] && break
+        kill -0 "$pid" 2>/dev/null || break
+        sleep 1
+    done
+    after="$(flag_lines "$out")"
+    kill -0 "$pid" 2>/dev/null && waiting=yes
+    stop_and_wait "$pid" 60
+    reap "$home/step.pid" "$home/grand.pid"
+    rm -rf "$locks/m5-window-priority"
+    left="$(held_or_left)"
+    printf '     %s: lost the grab to a rival: %s; flag raised before the rival left: said so %s more time(s), took the lock: %s, still waiting: %s; stopped rc=%s, left %s\n' \
+        "$script" "$lost" "$((after - before))" "$took" "$waiting" "$rc" "$left"
+    if [ "$lost" = yes ] && [ "$took" = no ] && [ "$((after - before))" -ge 2 ] && [ "$waiting" = yes ] \
+        && [ "$rc" = 143 ] && [ "$left" = 0 ]; then
+        verdict 0 "$label priority" "a window that lost the lock to another reads the priority flag again before it takes it"
+    else
+        verdict 1 "$label priority" "lost=$lost said again=$((after - before)) took=$took waiting=$waiting rc=$rc left=$left"
+    fi
+}
+if [ "$(PATH="$bin:$PATH" command -v vm_stat)" != "$bin/vm_stat" ] \
+    || [ "$(PATH="$bin:$PATH" command -v launchctl)" != "$bin/launchctl" ] \
+    || [ "$(PATH="$bin:$PATH" command -v curl)" != "$bin/curl" ]; then
+    verdict 1 "G16" "the stand-in vm_stat, launchctl and curl are not first on PATH, so no window was run"
+else
+    priority_reread_case census block_census_window.sh
+    priority_reread_case class-timing class_timing_window.sh
+    priority_reread_case fullpack fullpack_attribution_window.sh \
+        "$WORK/g11-census.jsonl" "$WORK/g11-cases.json" "$WORK/g11-cases.json"
 fi
 
 say ""
