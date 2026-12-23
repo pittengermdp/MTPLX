@@ -367,12 +367,34 @@ def wait_quiet(load_max, gpu_max, mem_min, hold_s, deadline_s):
     if (home / "busy").exists():
         raise TimeoutError("stand-in driver is busy")
     return {"stand_in": True}
+
+
+if __name__ == "__main__":  # run as the driver: stay up until stopped, and say what a stop found
+    import signal
+    import sys
+    import time
+
+    home = Path(os.environ["HOME"])
+
+    def stopped(signum, frame):
+        time.sleep(1)  # still shutting down: the lock must not go back before this returns
+        held = (home / ".mtplx/locks/m5-model-load").is_dir()
+        (home / "driver-stopped").write_text("held" if held else "free")
+        sys.exit(128 + signum)
+
+    signal.signal(signal.SIGTERM, stopped)
+    (home / "driver.pid").write_text(str(os.getpid()))
+    while True:
+        time.sleep(1)
 EOF
-# `/usr/bin/true` as the binary: the window's preflight then aborts before any server or driver starts.
-# `exec`, so that in the background `$!` is the window itself and not a shell around it: the window names
-# its queue marker after its own pid, and a stop sent to a wrapper would leave the window running.
-lane_window() { # <out dir>
-    HOME="$home" WORKTREE="$tree" PY="$PY" RS=/usr/bin/true EVICT=0 PORT="${AUDIT_LANE_PORT:-18797}" \
+# `/usr/bin/true` as the binary unless one is given: the window's preflight then aborts before any server
+# or driver starts. `exec`, so that in the background `$!` is the window itself and not a shell around it:
+# the window names its queue marker after its own pid, and a stop sent to a wrapper would leave the window
+# running.
+LANE_PORT="${AUDIT_LANE_PORT:-18797}"
+export AUDIT_PY="$PY" # the stand-in server below is a script, and it needs a Python to answer with
+lane_window() { # <out dir> [binary]
+    HOME="$home" WORKTREE="$tree" PY="$PY" RS="${2:-/usr/bin/true}" EVICT=0 PORT="$LANE_PORT" \
         POLL_S=1 MIN_FREE_GIB=0 MAX_SWAP_USED_GIB=100000 OUT_DIR="$1" exec bash "$HERE/lane_speed_window.sh"
 }
 ended() { # <pid> <seconds>: 0 once the process is gone
@@ -421,6 +443,136 @@ if [ "${asked% }" = free ] && [ "$order" = "quiet outside the lock>lock taken>lo
 else
     verdict 1 "lane lock" "quiet run: asked=[${asked% }] order=$order rc=$rc left=$left"
 fi
+
+# ---------------------------------------------------------------- G9 a stop once the lock is held
+# `trap release EXIT TERM INT` gave the lock back on a stop and then let the script carry on: a TERM
+# during the preflight restored production and went on to start the driver with no lock held. A stop
+# during the run did nothing until the run was over, because bash acts on a signal only when the command
+# in hand returns. And a TERM sent to the driver itself left the server it had started running, because
+# Python's default for TERM skips every `finally`. Three cases, each of which hangs or leaves a process
+# behind on that code: the real driver stopped while its server holds a request, and the shipped window
+# stopped during its preflight and during its run, against the stand-ins above.
+say ""
+say "G9  a stop once the lock is held: bench_port_fixes.py and lane_speed_window.sh"
+# Stand-in for `mtplx-rs serve`: answers /health unless `$HOME/no-health` exists, and never answers a POST.
+cat >"$WORK/g9-server" <<'EOF'
+#!/bin/bash
+case " $* " in *" --help "*) echo "      --adaptive-block-width"; exit 0 ;; esac
+port=""
+while [ $# -gt 0 ]; do [ "$1" = "--port" ] && port="$2"; shift; done
+echo $$ >"$HOME/server.pid"
+[ -e "$HOME/no-health" ] && exec sleep 600
+exec "$AUDIT_PY" - "$port" "$HOME/server.asked" <<'PY'
+import http.server, sys, time
+from pathlib import Path
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        body = b'{"status":"ok"}'
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_POST(self):
+        Path(sys.argv[2]).write_text("asked")
+        time.sleep(600)
+
+    def log_message(self, *args):
+        pass
+
+
+http.server.ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), Handler).serve_forever()
+PY
+EOF
+chmod +x "$WORK/g9-server"
+fresh() { rm -f "$home"/asked "$home"/busy "$home"/no-health "$home"/server.pid "$home"/server.asked \
+    "$home"/driver.pid "$home"/driver-stopped; }
+alive() { [ -s "$1" ] && kill -0 "$(cat "$1")" 2>/dev/null; } # <pid file>
+reap() { local f; for f in "$@"; do [ -s "$f" ] && kill -9 "$(cat "$f")" 2>/dev/null; done; return 0; }
+held_or_left() { find "$locks" -mindepth 1 \( -type f -o -name m5-model-load \) | wc -l | tr -d ' '; }
+
+# The real driver, stopped while the server it started is holding its first request.
+if [ ! -f "$PACK/tokenizer-compat/tokenizer.json" ]; then
+    verdict 1 "driver stop" "skipped: $PACK has no tokenizer-compat/tokenizer.json"
+else
+    fresh
+    HOME="$home" "$PY" "$DRIVER" --pack "$PACK" --bin "x=$WORK/g9-server::--no-session-bank" \
+        --rounds 1 --port "$LANE_PORT" --short-tokens 8 --long-tokens 8 --long-prompt-tokens 8 \
+        --sampling greedy --quiet-load 9999 --quiet-gpu 100 --quiet-hold-s 0 \
+        --quiet-deadline-s 20 --run-load 9999 --mem-min 0 --out "$WORK/g9-driver.json" >"$WORK/g9-driver.out" 2>&1 &
+    pid=$!
+    for _ in $(seq 1 90); do
+        [ -e "$home/server.asked" ] && break
+        kill -0 "$pid" 2>/dev/null || break
+        sleep 1
+    done
+    if [ ! -e "$home/server.asked" ]; then
+        kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
+        verdict 1 "driver stop" "the driver never reached a request: $(tail -1 "$WORK/g9-driver.out")"
+    else
+        kill "$pid"
+        if ended "$pid" 40; then wait "$pid"; rc=$?; else kill -9 "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; rc=hung; fi
+        server=gone; alive "$home/server.pid" && server=running
+        printf '     driver stopped while its server held a request: rc=%s, server %s\n' "$rc" "$server"
+        if [ "$rc" = 143 ] && [ "$server" = gone ]; then
+            verdict 0 "driver stop" "a TERM leaves through the driver's finally blocks, which stop its server"
+        else
+            verdict 1 "driver stop" "rc=$rc and the server it started is $server"
+        fi
+    fi
+    reap "$home/server.pid"
+fi
+
+# The window, stopped during its preflight: the server has not answered /health yet.
+fresh; : >"$home/no-health"
+lane_window "$WORK/g9-preflight" "$WORK/g9-server" &
+pid=$!
+for _ in $(seq 1 60); do
+    [ -s "$home/server.pid" ] && break
+    kill -0 "$pid" 2>/dev/null || break
+    sleep 1
+done
+sleep 1
+kill "$pid" 2>/dev/null
+if ended "$pid" 20; then wait "$pid"; rc=$?; else kill -9 "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; rc=hung; fi
+server=gone; alive "$home/server.pid" && server=running
+driver=never; [ -e "$home/driver.pid" ] && driver=started
+left="$(held_or_left)"
+printf '     stopped in the preflight: rc=%s, preflight server %s, driver %s, lock or markers left %s\n' \
+    "$rc" "$server" "$driver" "$left"
+if [ "$rc" = 143 ] && [ "$server" = gone ] && [ "$driver" = never ] && [ "$left" = 0 ]; then
+    verdict 0 "lane stop, preflight" "the window ends: its server is stopped, the lock goes back, no driver starts"
+else
+    verdict 1 "lane stop, preflight" "rc=$rc server=$server driver=$driver left=$left"
+fi
+reap "$home/server.pid" "$home/driver.pid"
+
+# The window, stopped during its run: the driver is up and has not finished.
+fresh
+lane_window "$WORK/g9-run" "$WORK/g9-server" &
+pid=$!
+for _ in $(seq 1 90); do
+    [ -s "$home/driver.pid" ] && break
+    kill -0 "$pid" 2>/dev/null || break
+    sleep 1
+done
+kill "$pid" 2>/dev/null
+if ended "$pid" 20; then wait "$pid"; rc=$?; else kill -9 "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; rc=hung; fi
+found="$(cat "$home/driver-stopped" 2>/dev/null)"
+driver=gone; alive "$home/driver.pid" && driver=running
+[ -s "$home/driver.pid" ] || driver=never
+left="$(held_or_left)"
+printf '     stopped in the run: rc=%s, driver %s, lock when the driver finished stopping [%s], lock or markers left %s\n' \
+    "$rc" "$driver" "$found" "$left"
+if [ "$rc" = 143 ] && [ "$driver" = gone ] && [ "$found" = held ] && [ "$left" = 0 ]; then
+    verdict 0 "lane stop, run" "the driver is stopped at once and the lock goes back only after it has gone"
+else
+    verdict 1 "lane stop, run" "rc=$rc driver=$driver lock-at-driver-stop=[$found] left=$left"
+fi
+reap "$home/server.pid" "$home/driver.pid"
 
 say ""
 say "=== $PASSN guards proven, $FAILS inert ==="

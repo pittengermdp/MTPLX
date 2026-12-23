@@ -205,14 +205,49 @@ print(f"{time.strftime('%H:%M:%S')} quiet outside the lock: {seen}", flush=True)
 EOF
 }
 
-# A stop out here has to take the queue marker with it. There was no trap until the lock was held, which
-# cost nothing while this loop lasted seconds; it now lasts as long as the machine is busy. The signal
-# traps `exit`, because one that only cleans up lets the loop carry on and take the lock later. bash runs
-# a trap when the command in hand returns, so a stop can take two minutes to show.
-unqueue() { rm -f "$QUEUED/lane-speed-$$"; }
-trap unqueue EXIT
-trap 'exit 143' TERM
-trap 'exit 130' INT
+# ---------------------------------------------------------------- leaving, at the end or by a stop
+# One way out, whatever the window is doing. A stop (TERM or INT) exits, and the EXIT trap undoes what
+# is held: the server or driver in hand, production's eviction, the lock, the queue marker. It is in
+# place before the marker is written, so nothing this window makes outlives it.
+#
+# It was `trap release EXIT TERM INT`, set once the lock was held. A trap that only cleans up returns to
+# the script: a TERM during the preflight gave the lock back, restored production, and then went on to
+# start the driver with no lock, beside production. Before the lock there was no trap at all, which cost
+# nothing while the wait lasted seconds; it now lasts as long as the machine is busy.
+#
+# bash runs a trap when the command in hand returns, so a stop while the quiet gate is being asked can
+# take two minutes to show. The driver is waited for in the background for that reason.
+EVICTED=0
+child="" # the preflight server, then the driver, while each is up
+release() {
+    trap '' TERM INT # a second stop must not cut this short with the lock still held
+    if [[ -n "$child" ]]; then
+        # First, and before production comes back: the eviction exists so two packs are never resident
+        # at once. TERM, then 45 s, then KILL: the lock is not kept for a process that will not go.
+        kill "$child" 2>/dev/null
+        for _ in $(seq 1 45); do kill -0 "$child" 2>/dev/null || break; sleep 1; done
+        kill -9 "$child" 2>/dev/null
+        wait "$child" 2>/dev/null
+    fi
+    if [[ "$EVICTED" == "1" ]]; then
+        say "restoring production serve"
+        launchctl bootstrap "gui/$(id -u)" "$SERVE_PLIST" >/dev/null 2>&1
+        for _ in $(seq 1 90); do
+            curl -s -m 5 http://127.0.0.1:8003/health 2>/dev/null | grep -q '"ok":true' && break
+            sleep 10
+        done
+        say "production: $(curl -s -m 5 http://127.0.0.1:8003/health 2>/dev/null | head -c 120)"
+    fi
+    # `pid N` to the end of the line. This now runs while another window may hold the lock, and `pid 249`
+    # is the start of `pid 2493`.
+    if [[ -d "$LOCK" ]] && grep -q "pid $$\$" "$LOCK/owner" 2>/dev/null; then
+        rm -f "$LOCK/owner"; rmdir "$LOCK" 2>/dev/null; say "lock released"
+    fi
+    rm -f "$QUEUED/lane-speed-$$"
+}
+trap release EXIT
+trap 'say "stopped by TERM"; exit 143' TERM
+trap 'say "stopped by INT"; exit 130' INT
 : > "$QUEUED/lane-speed-$$"
 say "queued as lane-speed-$$: the lock is taken once there is room and the machine is quiet"
 start="$(date +%s)"
@@ -238,32 +273,13 @@ done
 printf 'lane-speed %s pid %s\n' "$STAMP" "$$" >"$LOCK/owner"
 say "lock taken; free $(free_gib) GiB; load $(uptime | sed 's/.*averages\?: //')"
 
-release() {
-    if [[ "$EVICTED" == "1" ]]; then
-        say "restoring production serve"
-        launchctl bootstrap "gui/$(id -u)" "$SERVE_PLIST" >/dev/null 2>&1
-        for _ in $(seq 1 90); do
-            curl -s -m 5 http://127.0.0.1:8003/health 2>/dev/null | grep -q '"ok":true' && break
-            sleep 10
-        done
-        say "production: $(curl -s -m 5 http://127.0.0.1:8003/health 2>/dev/null | head -c 120)"
-    fi
-    if [[ -d "$LOCK" ]] && grep -q "pid $$" "$LOCK/owner" 2>/dev/null; then
-        rm -f "$LOCK/owner"; rmdir "$LOCK" 2>/dev/null; say "lock released"
-    fi
-    rm -f "$QUEUED/lane-speed-$$"
-}
-trap release EXIT TERM INT
-# EXIT alone is not enough: bash does not run an EXIT trap on SIGTERM, so a stopped window kept its
-# queue marker and its lock behind. Seen 2026-12-20 when this window was stopped twice by hand.
-
-EVICTED=0
 if [[ "$EVICT" == "1" ]] && curl -s -m 5 http://127.0.0.1:8003/health >/dev/null 2>&1; then
     say "evicting production serve for the window"
+    # Before the bootout, not after the waits that follow it: a stop in between has to bring it back.
+    EVICTED=1
     launchctl bootout "gui/$(id -u)/$SERVE_LABEL" >/dev/null 2>&1
     for _ in $(seq 1 30); do pgrep -f "mtplx.server.openai" >/dev/null || break; sleep 2; done
     sleep 10
-    EVICTED=1
     say "production down; free $(free_gib) GiB; swap used $(swap_used_gib) GiB"
 fi
 
@@ -291,13 +307,15 @@ say "--- preflight: port AR arm health ---"
 "$RS" serve --pack "$PACK" --port "$PORT" --block-width 0 --no-session-bank \
     >"$OUT_DIR/port-preflight.log" 2>&1 &
 port_pid=$!
+child=$port_pid
 for _ in $(seq 1 60); do
     curl -s -m 3 "http://127.0.0.1:$PORT/health" >"$OUT_DIR/port-health.json" 2>/dev/null \
         && grep -qE '"status":"ok"|"ok":true' "$OUT_DIR/port-health.json" && break
-    kill -0 "$port_pid" 2>/dev/null || { say "abort: port preflight exited"; wait "$port_pid"; exit 1; }
+    kill -0 "$port_pid" 2>/dev/null || { say "abort: port preflight exited"; wait "$port_pid"; child=""; exit 1; }
     sleep 3
 done
 kill "$port_pid" 2>/dev/null; wait "$port_pid" 2>/dev/null
+child=""
 python3 - "$OUT_DIR/port-health.json" <<'EOF' || true
 import json, sys
 from pathlib import Path
@@ -339,8 +357,14 @@ BENCH_PYTHON_PATH="$OVERLAY" "$PY" scripts/bench/qwen4_port/bench_port_fixes.py 
     --sampling greedy --quiet-load "$QUIET_LOAD" --quiet-gpu "$QUIET_GPU" --quiet-hold-s "$QUIET_HOLD_S" \
     --quiet-deadline-s "$QUIET_DEADLINE" \
     --run-load "$RUN_LOAD" --mem-min "$MEM_MIN_PCT" \
-    --out "$OUT_DIR/lane-speed.json"
+    --out "$OUT_DIR/lane-speed.json" &
+child=$!
+# In the background and waited for: in the foreground a stop did nothing until the run was over. A stop
+# ends the `wait`, and `release` sends the driver a TERM, on which it stops the server it started. Not
+# an INT, which a script's background command ignores.
+wait "$child"
 rc=$?
+child=""
 say "driver rc=$rc"
 SLEEPS_AFTER="$(sleep_markers)"
 say "pmset sleep entries before/after: $SLEEPS_BEFORE / $SLEEPS_AFTER"
