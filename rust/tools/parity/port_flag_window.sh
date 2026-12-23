@@ -20,9 +20,10 @@
 #
 #   bash rust/tools/parity/port_flag_window.sh
 #
-# Refuses ports 8000/8003. Writes no thermal setting. Grabs the model-load lock atomically, evicts
-# production serve for the length of the window because swap starvation killed an unpaged bench driver
-# on 2026-12-20, and restores it in an EXIT trap.
+# Refuses ports 8000/8003. Writes no thermal setting. Waits in the queue until there is room and the
+# driver's own quiet gate admits, then grabs the model-load lock atomically, evicts production serve for
+# the length of the window because swap starvation killed an unpaged bench driver on 2026-12-20, and
+# restores it in an EXIT trap. A cell whose driver finds the machine busy past its deadline ends the sweep.
 
 set -uo pipefail
 
@@ -225,6 +226,71 @@ if [[ "${GUARD_SELFTEST:-0}" == "1" ]]; then
     exit 0
 fi
 
+# ---------------------------------------------------------------- the quiet gate, asked before the lock
+# `room()` admits at a load of 8 and the driver starts no cell above 5.0, so this window could take the
+# lock, shut production down, and then sit in the driver's gate. On 2026-12-23 it queued at 02:00 with the
+# load at 19.4, took the lock at 02:29 when the load dipped to 7.9, and in the five hours that followed
+# the driver never saw 5.0: five cells tried, no row, production down throughout. The lock says a model
+# load is happening now, so the waiting belongs out here. lane_speed_window.sh had the same shape and
+# asks first; this is its block, with this window's numbers.
+#
+# The numbers are the ones each cell's driver is given below, named once, and the question is put by the
+# driver's own `wait_quiet`, so the check made outside the lock is the one a cell's driver makes at its
+# entry. A weaker outer gate takes the lock and then waits on the inner one, which is the fault again.
+# (Before each variant the driver asks once more, at RUN_LOAD and for 15 s. That one stays inside.)
+PY="${PY:-$HOME/Library/Application Support/MTPLX/runtime-venv/bin/python}"
+QUIET_LOAD="${QUIET_LOAD:-5.0}"
+QUIET_GPU="${QUIET_GPU:-12}"
+QUIET_HOLD_S="${QUIET_HOLD_S:-10}"
+RUN_LOAD="${RUN_LOAD:-7.0}"
+# `--mem-min` is a **percentage** in the driver (`free_pct()`), not gibibytes. The value inherited here from the
+# single-driver version was `MIN_FREE_GIB=35`, which happened to be harmless because free memory sits far above
+# 35%, but it is a units error waiting to bite at the wrong end. The entry gate above keeps its GiB floor; the
+# per-cell one takes an explicit percent.
+MEM_MIN_PCT="${MEM_MIN_PCT:-35}"
+# How long a cell's driver may wait for quiet once the lock is held. `--quiet-deadline-s` was not passed at
+# all, so it kept its 12 h default and a window blocked on the gate sat for 2 h 14 m producing nothing while
+# production stayed evicted -- indistinguishable from a healthy queue. When it runs out the driver says so
+# and exits 75, and the sweep ends there: see the run below.
+QUIET_DEADLINE="${QUIET_DEADLINE:-900}"
+
+# The gate has to be askable before the window queues behind it. A missing interpreter, or a driver that
+# does not import, fails `quiet_outside` just as a busy machine does, and the queue would poll that for
+# its six hours.
+"$PY" -c 'import sys; sys.path.insert(0, sys.argv[1]); import bench_port_fixes' "$WORKTREE/scripts/bench/qwen4_port" \
+    || { say "abort: $PY cannot import the driver from $WORKTREE/scripts/bench/qwen4_port, so the quiet gate cannot be asked"; exit 1; }
+
+# Exit 0 once the machine has stayed quiet for the hold, 1 if it has not by a third as long again.
+# The block also takes forced readings (load, gpu or "none", free percent) as further arguments, for
+# guard_audit.sh, which runs it as shipped. This function passes none, so the window always judges the
+# live machine.
+quiet_outside() {
+    local limits=("$QUIET_LOAD" "$QUIET_GPU" "$MEM_MIN_PCT" "$QUIET_HOLD_S")
+    "$PY" - "$WORKTREE/scripts/bench/qwen4_port" "${limits[@]}" <<'EOF'
+import contextlib, io, sys, time
+sys.path.insert(0, sys.argv[1])
+import bench_port_fixes as driver
+
+load_max, gpu_max, mem_min = float(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4])
+hold_s = float(sys.argv[5])
+forced = sys.argv[6:]
+if forced:
+    load, mem = float(forced[0]), int(forced[2])
+    gpu = None if forced[1] == "none" else int(forced[1])
+    driver.load1, driver.gpu_util, driver.free_pct = (lambda: load), (lambda: gpu), (lambda: mem)
+    driver.foreign_busy = lambda: False
+needs = f"load <= {load_max}, gpu <= {gpu_max}%, free >= {mem_min}%, no other benchmark, held {hold_s:.0f} s"
+try:
+    # The driver prints a line a minute while it waits. Out here one line an attempt is enough.
+    with contextlib.redirect_stdout(io.StringIO()):
+        seen = driver.wait_quiet(load_max, gpu_max, mem_min, hold_s, hold_s * 4 / 3)
+except TimeoutError as error:
+    print(f"{time.strftime('%H:%M:%S')} waiting outside the lock: {error}; needs {needs}", flush=True)
+    raise SystemExit(1)
+print(f"{time.strftime('%H:%M:%S')} quiet outside the lock: {seen}", flush=True)
+EOF
+}
+
 # ---------------------------------------------------------------- leaving, at the end or by a stop
 # One way out, whatever the window is doing. A stop (TERM or INT) exits, and the EXIT trap undoes what is
 # held: the cell in hand, the load sampler, production's eviction, the lock, the queue marker. It is in place
@@ -279,6 +345,7 @@ trap 'say "stopped by TERM"; exit 143' TERM
 trap 'say "stopped by INT"; exit 130' INT
 
 : > "$QUEUED/port-flags-$$"
+say "queued as port-flags-$$: the lock is taken once there is room and the machine is quiet"
 start="$(date +%s)"
 while :; do
     if [[ -d "$PRIORITY" ]] && [[ -n "$(ls -A "$PRIORITY" 2>/dev/null)" ]]; then
@@ -287,17 +354,27 @@ while :; do
         say "give up: six hours waiting"
         rm -f "$QUEUED/port-flags-$$"
         exit 1
-    elif ! [[ -d "$LOCK" ]] && room; then
-        if mkdir "$LOCK" 2>/dev/null; then break; fi
-        say "waiting: lock taken under us by $(cat "$LOCK/owner" 2>/dev/null || echo unknown)"
-    else
-        [[ -d "$LOCK" ]] && say "waiting: lock held by $(cat "$LOCK/owner" 2>/dev/null || echo unknown)"
+    elif [[ -d "$LOCK" ]]; then
+        say "waiting: lock held by $(cat "$LOCK/owner" 2>/dev/null || echo unknown)"
+    elif ! room; then
         # Print every term, not only the ones the previous version knew about. The condition is now a
         # three-way one (free, swap, load) and a `python` predicate that reports only two of them would make a
         # load-only stall silent — which is precisely how the 2026-12-15 window burned 49 minutes looking like a
         # hang while the blocker was load 9.2-10.8 against a <= 8 ceiling. Each line states value and limit.
         free="$(free_gib)"; swap="$(swap_used_gib)"; load="$(load1)"
         say "waiting: free $free GiB (floor $MIN_FREE_GIB), swap $swap GiB (ceiling $MAX_SWAP_USED_GIB; negative means unreadable), load1 $load (ceiling $MAX_LOAD)"
+    elif quiet_outside; then
+        # Each pass through here says one thing: who holds the lock, which of room()'s terms is out, or,
+        # from quiet_outside itself, what the driver's gate saw. It asks last, as it takes the longest:
+        # long enough for a priority flag to go up meanwhile, so that is looked at again before the lock.
+        raised="$(ls -A "$PRIORITY" 2>/dev/null)"
+        if [[ -n "$raised" ]]; then
+            say "waiting: priority flag raised while the gate was asked (${raised//$'\n'/ })"
+        elif mkdir "$LOCK" 2>/dev/null; then
+            break
+        else
+            say "waiting: lock taken under us by $(cat "$LOCK/owner" 2>/dev/null || echo unknown)"
+        fi
     fi
     # In the background and waited for, so a stop does not wait the poll out.
     sleep "$POLL_S" &
@@ -350,7 +427,6 @@ SLEEPS_BEFORE="$(sleep_markers)"
 
 cd "$WORKTREE" || exit 1
 
-PY="${PY:-$HOME/Library/Application Support/MTPLX/runtime-venv/bin/python}"
 MODES=(greedy sampled)
 LENGTHS="${LENGTHS:-2048,8192}"
 "$RS" --version >"$OUT_DIR/binary-version.txt" 2>&1
@@ -381,21 +457,16 @@ say "--- run: ${#ARMS[@]} arms x $ROUNDS rounds x ${#MODES[@]} modes, one driver
 STOP="${STOP:-$HOME/.mtplx/locks/m5-window-stop-port-flags}"
 say "to stop cleanly after the current cell: touch $STOP"
 
-# The driver's quiet gate, exposed.
+# A cell the driver's quiet gate refuses ends the sweep.
 #
-# `--quiet-deadline-s` was not passed at all, so it kept its 12 h default and a window blocked on the gate sat
-# for 2 h 14 m producing nothing while production stayed evicted -- indistinguishable from a healthy queue. With
-# a bounded deadline the cell errors, the loop moves on, and the ledger shows the hole.
-#
-# `--mem-min` is a **percentage** in the driver (`free_pct()`), not gibibytes. The value inherited here from the
-# single-driver version was `MIN_FREE_GIB=35`, which happened to be harmless because free memory sits far above
-# 35%, but it is a units error waiting to bite at the wrong end. The entry gate above keeps its GiB floor; the
-# per-cell one now takes an explicit percent.
-QUIET_LOAD="${QUIET_LOAD:-5.0}"
-QUIET_DEADLINE="${QUIET_DEADLINE:-900}"
-RUN_LOAD="${RUN_LOAD:-7.0}"
-MEM_MIN_PCT="${MEM_MIN_PCT:-35}"
-say "quiet gate: load<=$QUIET_LOAD gpu<=12 held 10s deadline ${QUIET_DEADLINE}s, run-load<=$RUN_LOAD, mem>=$MEM_MIN_PCT%"
+# The machine was quiet when the lock was taken, so a cell that then waits its whole deadline for quiet
+# means something else started. The driver exits 75 for that and for nothing else. The loop used to
+# move on to the next cell, which waited the deadline out again: 72 cells, each up to the deadline, with
+# the lock held and production evicted. It leaves by the same path as the stop file, so the cells that
+# landed are merged and reported, and the lock and production go back when the report is done.
+NOT_QUIET_RC=75
+NOT_QUIET=0
+say "quiet gate: load<=$QUIET_LOAD gpu<=$QUIET_GPU held ${QUIET_HOLD_S}s deadline ${QUIET_DEADLINE}s, run-load<=$RUN_LOAD, mem>=$MEM_MIN_PCT%"
 printf '%s\n' "rounds=$ROUNDS modes=${MODES[*]} lengths=$LENGTHS port=$PORT" >"$OUT_DIR/argv.txt"
 HALTED=0
 for round in $(seq 1 "$ROUNDS"); do
@@ -417,7 +488,7 @@ for round in $(seq 1 "$ROUNDS"); do
                 --rounds 1 --port "$PORT" \
                 --short-tokens 192 --long-tokens 96 --long-prompt-tokens "$LENGTHS" \
                 --sampling "$mode" \
-                --quiet-load "$QUIET_LOAD" --quiet-gpu 12 --quiet-hold-s 10 \
+                --quiet-load "$QUIET_LOAD" --quiet-gpu "$QUIET_GPU" --quiet-hold-s "$QUIET_HOLD_S" \
                 --quiet-deadline-s "$QUIET_DEADLINE" \
                 --run-load "$RUN_LOAD" --mem-min "$MEM_MIN_PCT" \
                 --out "$cell" &
@@ -435,6 +506,11 @@ print(len(json.load(open(sys.argv[1])).get('runs',[])))" "$cell")
             say "r$round $label $mode rc=$rc rows=$got"
             if [[ $rc -eq 137 ]]; then
                 say "cell killed; continuing -- the sweep does not depend on any one process"
+            fi
+            if [[ $rc -eq $NOT_QUIET_RC ]]; then
+                NOT_QUIET=1
+                say "the machine was not quiet within ${QUIET_DEADLINE}s (r$round $label $mode): ending the sweep, no further cell starts"
+                break 3
             fi
         done
     done
@@ -487,12 +563,12 @@ if [[ -s "$LOAD_SAMPLES" ]]; then
 else
     say "WARNING: no load samples were recorded, so the timings below are unqualified rather than verified quiet"
 fi
-python3 - "$OUT_DIR" "$HALTED" "$SLEEPS_BEFORE" "$SLEEPS_AFTER" "$BIN_SHA" "$MAX_LOAD" <<'EOF'
+python3 - "$OUT_DIR" "$HALTED" "$SLEEPS_BEFORE" "$SLEEPS_AFTER" "$BIN_SHA" "$MAX_LOAD" "$NOT_QUIET" <<'EOF'
 import json, sys
 from pathlib import Path
 out, halted, before, after, sha = (Path(sys.argv[1]), int(sys.argv[2]),
                                    int(sys.argv[3]), int(sys.argv[4]), sys.argv[5])
-ceiling = float(sys.argv[6])
+ceiling, not_quiet = float(sys.argv[6]), int(sys.argv[7])
 data = {}
 try:
     data = json.loads((out / "port-flags.json").read_text())
@@ -520,6 +596,8 @@ loads_ok = peak is not None and peak <= ceiling
     "arms": len({r.get("variant") for r in runs}),
     "arm_prompt_groups": len({(r.get("variant"), r.get("prompt")) for r in runs}),
     "halted_by_stop_file": bool(halted),
+    # The driver's quiet gate ran out its deadline in a cell, and the sweep ended there.
+    "ended_not_quiet": bool(not_quiet),
     "binary_sha256_prefix": sha,
     "sleeps_before": before, "sleeps_after": after,
     "load1_peak": peak, "load1_samples": samples, "load1_ceiling": ceiling,

@@ -23,6 +23,8 @@ prefill.
 The run waits for MP-M5 to be quiet first (load average, GPU use, free memory,
 no other parity or benchmark process), and before each variant waits again for
 the GPU to settle. Free memory under 5% while a variant runs stops the run.
+A wait that outlasts `--quiet-deadline-s` ends the run with a `NOT QUIET` line
+and exit code 75, which no other failure uses.
 
     python bench_port_fixes.py --pack <pack> \
         --bin before=<path> --bin kv_step=<path> --bin async_eval=<path> \
@@ -94,6 +96,9 @@ CACHE_STATS = ("session_cache_hit", "cached_tokens", "cache_source", "session_re
 FOREIGN = re.compile(
     r"mtplx-rs [a-z]|-m mtplx\b|rust/tools/parity/|reference\.py|slice_pack\.py|qwen4_port/bench_"
 )
+# The exit code for a quiet gate whose deadline passed (sysexits' EX_TEMPFAIL): nothing was wrong with
+# the run, the machine was busy. A window reads it to end its sweep and give the lock back.
+NOT_QUIET_RC = 75
 
 
 def gpu_util() -> int | None:
@@ -231,6 +236,18 @@ def wait_quiet(load_max: float, gpu_max: int, mem_min: int, hold_s: float, deadl
                 + (f", blocked by pid {pid}: {command}" if pid else "") + ")"
             )
         time.sleep(5)
+
+
+def not_quiet(error: TimeoutError) -> int:
+    """Say in one line that the gate's deadline passed, and return the exit code kept for that.
+
+    It used to leave `main` as an uncaught exception: a traceback and exit 1, which is also what a cell
+    whose arm errored exits with. port_flag_window.sh could not tell a busy machine from a broken cell,
+    so it started the next cell and waited the deadline out again, with the lock held and production
+    evicted. Rows that landed before this are in the output file already; no summary is added to them,
+    as none was before."""
+    print(f"NOT QUIET: {error}", flush=True)
+    return NOT_QUIET_RC
 
 
 def public_spec(spec: str) -> str:
@@ -626,13 +643,19 @@ def main() -> int:
     }
     print(f"waiting for quiet (load <= {args.quiet_load}, gpu <= {args.quiet_gpu}%, "
           f"{args.quiet_hold_s:.0f} s held)", flush=True)
-    result["quiet"] = wait_quiet(args.quiet_load, args.quiet_gpu, args.mem_min, args.quiet_hold_s,
-                                 args.quiet_deadline_s)
+    try:
+        result["quiet"] = wait_quiet(args.quiet_load, args.quiet_gpu, args.mem_min, args.quiet_hold_s,
+                                     args.quiet_deadline_s)
+    except TimeoutError as error:
+        return not_quiet(error)
     print(f"quiet: {result['quiet']}", flush=True)
     for rnd in range(args.rounds):
         order = variants[rnd % len(variants):] + variants[: rnd % len(variants)]
         for kind, label, path in order:
-            seen = wait_quiet(args.run_load, args.quiet_gpu, args.mem_min, 15, args.quiet_deadline_s)
+            try:
+                seen = wait_quiet(args.run_load, args.quiet_gpu, args.mem_min, 15, args.quiet_deadline_s)
+            except TimeoutError as error:
+                return not_quiet(error)
             log = logs / f"r{rnd}-{label}.log"
             try:
                 if kind == "rust":
