@@ -143,6 +143,23 @@ BIN="$(cargo metadata --format-version 1 --no-deps \
     | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')/release/mtplx-rs"
 say "built $BIN"
 
+# The lock is a directory, and `mkdir` is what takes it: it fails on a directory
+# that is already there, so of two windows that both saw the lock free only one
+# gets it. It was `mkdir -p` after the loop, which succeeds on a directory another
+# window made while this one was still reading memory, load and production's
+# state: that window's owner line was overwritten, both ran, and this one removed
+# the lock when it finished. Returns 1, having said who holds it, when another
+# window got there first.
+mkdir -p "$(dirname "$LOCK")" # which `mkdir -p "$LOCK"` used to make as well
+take_lock() {
+    if mkdir "$LOCK" 2>/dev/null; then
+        printf '%s\n' "$OWNER" > "$LOCK/owner"
+        return 0
+    fi
+    say "waiting: lock taken under us by $(cat "$LOCK/owner" 2>/dev/null || echo unknown)"
+    return 1
+}
+
 start="$(date +%s)"
 while :; do
     now="$(date +%s)"
@@ -205,7 +222,8 @@ print(round(free * page / 2**30, 1))')"
         # deadlocks the window on the serve term it was meant to relieve.
         if [[ "${MTPLX_WINDOW_SERVE_EVICTED:-0}" == "1" ]]; then
             say "proceeding: production serve evicted by the operator (MTPLX_WINDOW_SERVE_EVICTED=1)"
-            break
+            take_lock && break
+            step sleep "$POLL"; continue
         fi
         say "waiting: no production serve pid found (refusing to assume idle)"
         step sleep "$POLL"; continue
@@ -221,11 +239,10 @@ print(int(time.time()-os.path.getmtime(sys.argv[1])))' "$SERVE_LOG")"
             say "waiting: production log quiet ${idle}s < ${IDLE_S}s"; step sleep "$POLL"; continue; }
     fi
 
-    break
+    take_lock && break
+    step sleep "$POLL"
 done
 
-mkdir -p "$LOCK"
-printf '%s\n' "$OWNER" > "$LOCK/owner"
 say "lock taken as $OWNER"
 
 : > "$QUEUED/fused-gate-$$"

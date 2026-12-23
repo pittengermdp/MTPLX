@@ -495,7 +495,7 @@ fresh() { # each case starts from an empty stand-in home, whatever the one befor
     rm -f "$home"/asked "$home"/busy "$home"/no-health "$home"/server.pid "$home"/server.asked \
         "$home"/driver.pid "$home"/driver-stopped "$home"/builds "$home"/slow-build \
         "$home"/hold "$home"/steps "$home"/step.pid "$home"/grand.pid "$home"/step-stopped \
-        "$home"/launchctl "$home"/curl
+        "$home"/launchctl "$home"/curl "$home"/rival
     : >"$home/production-up" # G11's stand-in production serve is resident until a window evicts it
     rm -rf "$locks/m5-model-load"
     rm -f "$locks/m5-window-queued/"*
@@ -797,7 +797,18 @@ case "$*" in
     *) exit 7 ;;
 esac
 EOF
-printf '#!/bin/bash\nexit 1\n' >"$bin/pgrep" # production's process is the file above, so nothing matches
+# Production's process is the file above, so nothing matches. The fused gate asks this after it has seen
+# the lock free and before it takes it: with `$HOME/rival` in place this does, once, what another window
+# would have done in that gap, and takes the lock.
+cat >"$bin/pgrep" <<'EOF'
+#!/bin/bash
+if [ -e "$HOME/rival" ]; then
+    rm -f "$HOME/rival"
+    mkdir "$HOME/.mtplx/locks/m5-model-load" \
+        && echo "rival-window 20261222-000000 pid 1" >"$HOME/.mtplx/locks/m5-model-load/owner"
+fi
+exit 1
+EOF
 printf '#!/bin/bash\necho "System-wide memory free percentage: 90%%"\n' >"$bin/memory_pressure"
 # Every long step a window starts: `cargo`, `mtplx-rs parity`, and the interpreter kl_bisect.py,
 # reference.py, sampled_spec_arm.py and lut4_token_gate.py are run with. It finishes at once unless
@@ -978,6 +989,41 @@ else
     fi
 fi
 reap "$home/server.pid"
+
+# ---------------------------------------------------------------- G12 the fused gate takes the lock in one step
+# fused_gate_window.sh looked for the lock at the top of its loop, read memory, load and production's
+# state, and then took it with `mkdir -p`, which succeeds on a directory that is already there. A window
+# that took the lock in between had its owner line overwritten, and two windows ran under one lock. Here
+# a rival takes it in exactly that gap. The gate must wait, leave the rival's owner line alone, start no
+# gate beside it, and take the lock itself once the rival has given it back.
+say ""
+say "G12 fused_gate_window.sh takes the lock in one step"
+if [ "$(PATH="$bin:$PATH" command -v pgrep)" != "$bin/pgrep" ]; then
+    verdict 1 "fused-gate lock" "the stand-in pgrep is not first on PATH, so the window was not run"
+else
+    rival="rival-window 20261222-000000 pid 1"
+    fresh; : >"$home/rival"
+    g11_window fused_gate_window.sh "$WORK/g12" 0 1 &
+    pid=$!
+    # Either it says the lock went under it, or (the defect) it runs to its end beside the rival.
+    until_seen "$pid" 90 logged "$WORK/g12" "lock taken under us"
+    sleep 3 # a few more polls, so that taking it over on a later pass would show
+    waited=no; kill -0 "$pid" 2>/dev/null && waited=yes
+    owner="$(cat "$locks/m5-model-load/owner" 2>/dev/null)"
+    beside="$(grep -c '^gate$' "$home/steps" 2>/dev/null)"
+    rm -rf "$locks/m5-model-load" # the rival gives it back
+    if ended "$pid" 90; then wait "$pid"; rc=$?; else kill -9 "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; rc=hung; fi
+    after="$(grep -c '^gate$' "$home/steps" 2>/dev/null)"
+    left="$(held_or_left)"
+    printf '     a rival takes the lock in the gap: the gate waited: %s, owner line [%s], gate runs beside the rival: %s; once the rival left: rc=%s, gate runs %s, left %s\n' \
+        "$waited" "$owner" "${beside:-0}" "$rc" "${after:-0}" "$left"
+    if [ "$waited" = yes ] && [ "$owner" = "$rival" ] && [ "${beside:-0}" = 0 ] \
+        && [ "$rc" = 0 ] && [ "${after:-0}" = 1 ] && [ "$left" = 0 ]; then
+        verdict 0 "fused-gate lock" "a lock another window takes in the gap is left alone; the gate runs once it is free"
+    else
+        verdict 1 "fused-gate lock" "waited=$waited owner=[$owner] gate runs beside the rival=${beside:-0} rc=$rc gate runs after=${after:-0} left=$left"
+    fi
+fi
 
 say ""
 say "=== $PASSN guards proven, $FAILS inert ==="
