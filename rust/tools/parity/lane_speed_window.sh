@@ -218,7 +218,7 @@ EOF
 # bash runs a trap when the command in hand returns, so a stop while the quiet gate is being asked can
 # take two minutes to show. The driver is waited for in the background for that reason.
 EVICTED=0
-child="" # the preflight server, then the driver, while each is up
+child="" # the queue's poll, the preflight server, then the driver, while each is up
 release() {
     trap '' TERM INT # a second stop must not cut this short with the lock still held
     if [[ -n "$child" ]]; then
@@ -268,7 +268,11 @@ while :; do
             "$free" "$MIN_FREE_GIB" "$swap" "$MAX_SWAP_USED_GIB" \
             && say "waiting: free $free GiB (floor $MIN_FREE_GIB), swap $swap GiB (ceiling $MAX_SWAP_USED_GIB; negative means unreadable)"
     fi
-    sleep "$POLL_S"
+    # In the background and waited for, so a stop does not wait the poll out.
+    sleep "$POLL_S" &
+    child=$!
+    wait "$child"
+    child=""
 done
 printf 'lane-speed %s pid %s\n' "$STAMP" "$$" >"$LOCK/owner"
 say "lock taken; free $(free_gib) GiB; load $(uptime | sed 's/.*averages\?: //')"

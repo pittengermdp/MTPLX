@@ -20,7 +20,8 @@
 #
 #   bash rust/tools/parity/quiet_gap_window.sh
 #
-# Refuses ports 8000/8003 and writes no thermal setting.
+# Refuses ports 8000/8003 and writes no thermal setting. A TERM or INT ends the window at once: the step in
+# hand is stopped, with whatever it started, before the lock goes back and production is restored.
 
 set -uo pipefail
 
@@ -68,6 +69,69 @@ usable = sum(pages.get(k, 0) for k in ("Pages free", "Pages speculative", "Pages
 print(round(usable * page / 2**30, 1))'
 }
 
+# ---------------------------------------------------------------- leaving, at the end or by a stop
+# One way out, whatever the window is doing. A stop (TERM or INT) exits, and the EXIT trap undoes what is
+# held: the step in hand, the lock, production's eviction, the queue marker. It is in place before the
+# marker is written, so nothing this window makes outlives it.
+#
+# It was `trap release EXIT`, set once the lock was held, and that was wrong at both ends. Out here there
+# was no trap, so a window stopped in the queue left its marker behind. Under the lock, bash ran `release`
+# the moment a TERM arrived and was gone, with the step still up: the lock went back and production was
+# restored beside a pack that was still resident, and the width sweep was never told to stop at all.
+POLL_S="${POLL_S:-30}"
+EVICTED=0
+child="" # the step in hand, while one is up: its pid, which is also its process group
+step() { # run "$@" as the step in hand, and return its exit code
+    # In the background and waited for, because bash acts on a signal only when the command in hand
+    # returns. In a process group of its own, which is what `set -m` gives a background command, because
+    # a TERM to cargo or to a subshell alone leaves what it started, which is what holds the pack. A function
+    # given to it runs in a shell of its own.
+    # About once in 150 such forks bash writes "child setpgid ... Operation not permitted" as the new
+    # shell and this one both set the group; it is in its own group every time. This shell's stderr is
+    # parked for the moment of the fork, and handed back to the step, so that line stays out of its log.
+    set -m
+    { "$@" </dev/null 2>&3 3>&- & } 3>&2 2>/dev/null
+    child=$!
+    set +m
+    local rc=0
+    wait "$child" || rc=$?
+    child=""
+    return "$rc"
+}
+release() {
+    trap '' TERM INT # a second stop must not cut this short with the lock still held
+    if [[ -n "$child" ]]; then
+        # First, and before production comes back: the eviction exists so two packs are never resident at
+        # once. TERM to the whole group, then 100 s, then KILL. Not the 45 s the other windows give: the
+        # last step is a window of its own, which gives its driver 45 s, and must not be killed before then.
+        kill -TERM -- "-$child" 2>/dev/null
+        for _ in $(seq 1 100); do kill -0 -- "-$child" 2>/dev/null || break; sleep 1; done
+        kill -KILL -- "-$child" 2>/dev/null
+        wait "$child" 2>/dev/null
+    fi
+    # `pid N` to the end of the line. This now runs while another window may hold the lock, and `pid 249`
+    # is the start of `pid 2493`.
+    if [[ -d "$LOCK" ]] && grep -q "pid $$\$" "$LOCK/owner" 2>/dev/null; then
+        rm -f "$LOCK/owner"; rmdir "$LOCK" 2>/dev/null; say "lock released"
+    fi
+    # Only a window that evicted production puts it back: one stopped in the queue asks nothing of port 8003.
+    if [[ "$EVICTED" == "1" ]] && ! curl -s -m 5 http://127.0.0.1:8003/health >/dev/null 2>&1; then
+        say "restoring production serve"
+        launchctl bootstrap "gui/$(id -u)" "$SERVE_PLIST" >/dev/null 2>&1
+        for _ in $(seq 1 90); do
+            curl -s -m 5 http://127.0.0.1:8003/health 2>/dev/null | grep -q '"ok":true' && break
+            sleep 10
+        done
+        say "production: $(curl -s -m 5 http://127.0.0.1:8003/health 2>/dev/null | head -c 120)"
+    fi
+    rm -f "$QUEUED/quiet-gap-$$"
+}
+trap release EXIT
+# A stop can land inside a step whose output goes to a file of its own. Point this shell's output back at
+# the window's log first, so that the stop and what is given back are written where the rest of the run is.
+trap 'exec >>"$LOG" 2>&1; say "stopped by TERM"; exit 143' TERM
+trap 'exec >>"$LOG" 2>&1; say "stopped by INT"; exit 130' INT
+
 : > "$QUEUED/quiet-gap-$$"
 start="$(date +%s)"
 while :; do
@@ -84,29 +148,13 @@ while :; do
     else
         [[ -d "$LOCK" ]] && say "waiting: lock held by $(cat "$LOCK/owner" 2>/dev/null || echo unknown)"
     fi
-    sleep 30
+    step sleep "$POLL_S" # as a step, so a stop does not wait the poll out
 done
 printf 'quiet-gap %s pid %s\n' "$STAMP" "$$" >"$LOCK/owner"
 say "lock taken; free $(free_gib) GiB"
 
-release() {
-    if [[ -d "$LOCK" ]] && grep -q "pid $$" "$LOCK/owner" 2>/dev/null; then
-        rm -f "$LOCK/owner"; rmdir "$LOCK" 2>/dev/null; say "lock released"
-    fi
-    if ! curl -s -m 5 http://127.0.0.1:8003/health >/dev/null 2>&1; then
-        say "restoring production serve"
-        launchctl bootstrap "gui/$(id -u)" "$SERVE_PLIST" >/dev/null 2>&1
-        for _ in $(seq 1 90); do
-            curl -s -m 5 http://127.0.0.1:8003/health 2>/dev/null | grep -q '"ok":true' && break
-            sleep 10
-        done
-        say "production: $(curl -s -m 5 http://127.0.0.1:8003/health 2>/dev/null | head -c 120)"
-    fi
-    rm -f "$QUEUED/quiet-gap-$$"
-}
-trap release EXIT
-
 unset MTPLX_MAX_POWER MTPLX_MAX_FANS MTPLX_FAN_MODE MTPLX_MAX_GPU_FREQ 2>/dev/null || true
+EVICTED=1 # before the eviction, not after it: a stop between the two must still put production back
 launchctl bootout "gui/$(id -u)/$SERVE_LABEL" >/dev/null 2>&1
 for _ in $(seq 1 30); do pgrep -f "mtplx.server.openai" >/dev/null || break; sleep 2; done
 sleep 5
@@ -123,7 +171,7 @@ cd "$WORKTREE" || exit 1
 for arm in "ar:--block-width 0" "w4:--block-width 4" "w6:--block-width 6" "w8:--block-width 8"; do
     label="${arm%%:*}"; flags="${arm#*:}"
     say "--- 1/3 parity $label ($flags), greedy ---"
-    "$RS" parity --pack "$PACK" --reference "$BASE/ar-short/py-bare.json" \
+    step "$RS" parity --pack "$PACK" --reference "$BASE/ar-short/py-bare.json" \
         --out "$OUT_DIR/parity-$label.json" --max-tokens 24 $flags \
         >"$OUT_DIR/parity-$label.log" 2>&1
     say "  parity $label rc=$?: $(grep -E 'tokens in|of [0-9]+ cases identical' "$OUT_DIR/parity-$label.log" | tr '\n' ' ')"
@@ -131,7 +179,7 @@ done
 
 # ---------------------------------------------------------------- 2. class timing, co-stamped
 say "--- 2/3 verify_class_timing rows 2,4,8,16 (same machine state as step 1) ---"
-(
+class_timing() { # as a step it has a shell of its own, so the `cd` and the PATH stay inside it
     cd "$WORKTREE/rust" || exit 1
     export PATH="$HOME/.cargo/bin:$PATH"
     MTPLX_CLASS_TIMING_PACK="$PACK" MTPLX_CLASS_TIMING_HISTORY="128,2048" \
@@ -139,7 +187,8 @@ say "--- 2/3 verify_class_timing rows 2,4,8,16 (same machine state as step 1) --
         MTPLX_CLASS_TIMING_JSON="$OUT_DIR/class-timing.json" \
         ~/.cargo/bin/cargo test --release -p mtplx-engine verify_class_timing \
         -- --ignored --nocapture
-) >"$OUT_DIR/class-timing.log" 2>&1
+}
+step class_timing >"$OUT_DIR/class-timing.log" 2>&1
 ct=$?
 say "class timing rc=$ct"
 grep -E "^[0-9]+ rows at|row-stable:" "$OUT_DIR/class-timing.log" | head -20
@@ -149,11 +198,11 @@ say "--- 3/3 width sweep, 8 rounds ---"
 # Release the model-load lock FIRST. sampled_spec_arm.py takes it itself, and holding it here
 # made the child wait on its own parent: "another holder kept the lock past the ceiling", an
 # hour wasted. Steps 1-2 needed the lock; step 3 must own its own.
-if [[ -d "$LOCK" ]] && grep -q "pid $$" "$LOCK/owner" 2>/dev/null; then
+if [[ -d "$LOCK" ]] && grep -q "pid $$\$" "$LOCK/owner" 2>/dev/null; then
     rm -f "$LOCK/owner"; rmdir "$LOCK" 2>/dev/null
     say "lock released for the sweep (re-taken by the driver itself)"
 fi
-OUT_DIR="$OUT_DIR/sweep" ROUNDS=8 bash "$WORKTREE/rust/tools/parity/width_sweep_window.sh"
+OUT_DIR="$OUT_DIR/sweep" ROUNDS=8 step bash "$WORKTREE/rust/tools/parity/width_sweep_window.sh"
 sw=$?
 say "width sweep rc=$sw -> $OUT_DIR/sweep"
 

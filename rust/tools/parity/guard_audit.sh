@@ -493,7 +493,10 @@ EOF
 chmod +x "$WORK/g9-server"
 fresh() { # each case starts from an empty stand-in home, whatever the one before it left
     rm -f "$home"/asked "$home"/busy "$home"/no-health "$home"/server.pid "$home"/server.asked \
-        "$home"/driver.pid "$home"/driver-stopped "$home"/builds "$home"/slow-build
+        "$home"/driver.pid "$home"/driver-stopped "$home"/builds "$home"/slow-build \
+        "$home"/hold "$home"/steps "$home"/step.pid "$home"/grand.pid "$home"/step-stopped \
+        "$home"/launchctl "$home"/curl
+    : >"$home/production-up" # G11's stand-in production serve is resident until a window evicts it
     rm -rf "$locks/m5-model-load"
     rm -f "$locks/m5-window-queued/"*
 }
@@ -749,6 +752,229 @@ else
         verdict 0 "cell stop" "a TERM leaves through the cell's finally block, which stops its server"
     else
         verdict 1 "cell stop" "rc=$rc and the server it started is $server"
+    fi
+fi
+reap "$home/server.pid"
+
+# ---------------------------------------------------------------- G11 the same stop, in the last seven windows
+# block_census, class_timing, fullpack_attribution, fused_gate, quiet_gap, ref_arm and width_sweep set only
+# an EXIT trap, and ran their steps in the foreground. On a TERM bash ran that trap at once and was gone:
+# the lock went back and production was restored while the step was still up with its pack resident, and a
+# census went on to load one pack per pin under no lock. Two of them wrote their queue marker before any
+# trap, so a stop in the queue left it behind. And `sampled_spec_arm.py`, which takes the lock itself, kept
+# it for good when stopped, with its server up.
+#
+# These windows have no switch that keeps production out of it: they call `launchctl` and ask port 8003
+# directly. So the audit puts its own `launchctl`, `curl`, `pgrep` and `memory_pressure` first on their
+# PATH. Production here is the file `$HOME/production-up`, and the order that matters, the step gone before
+# production is back, is read off what the stand-ins saw.
+say ""
+say "G11 a stop: the seven windows that set only an EXIT trap, and sampled_spec_arm.py"
+bin="$WORK/g11-bin"
+mkdir -p "$bin" "$WORK/g11-pack" "$home/.cargo/bin" "$home/Library/LaunchAgents" \
+    "$home/Library/Application Support/MTPLX/runtime-venv/bin" \
+    "$tree/rust/tools/parity/results/fullpack-20261219/ar-short"
+cat >"$bin/launchctl" <<'EOF'
+#!/bin/bash
+# `bootstrap` writes down whether the step was still up when production was asked back.
+case "$1" in
+    bootout) rm -f "$HOME/production-up"; echo bootout >>"$HOME/launchctl" ;;
+    bootstrap)
+        found=gone
+        for f in "$HOME/step.pid" "$HOME/grand.pid"; do
+            [ -s "$f" ] && kill -0 "$(cat "$f")" 2>/dev/null && found=running
+        done
+        echo "bootstrap with the step $found" >>"$HOME/launchctl"
+        : >"$HOME/production-up" ;;
+    *) echo "$*" >>"$HOME/launchctl" ;;
+esac
+EOF
+cat >"$bin/curl" <<'EOF'
+#!/bin/bash
+echo "$*" >>"$HOME/curl"
+case "$*" in
+    *127.0.0.1:8003/health*) [ -e "$HOME/production-up" ] || exit 7; printf '{"ok":true,"model":"stand-in"}' ;;
+    *) exit 7 ;;
+esac
+EOF
+printf '#!/bin/bash\nexit 1\n' >"$bin/pgrep" # production's process is the file above, so nothing matches
+printf '#!/bin/bash\necho "System-wide memory free percentage: 90%%"\n' >"$bin/memory_pressure"
+# Every long step a window starts: `cargo`, `mtplx-rs parity`, and the interpreter kl_bisect.py,
+# reference.py, sampled_spec_arm.py and lut4_token_gate.py are run with. It finishes at once unless
+# `$HOME/hold` names its kind. Held, it is what cargo is to its test binary: a TERM ends it and is not
+# passed on, so the process under it stays up, pack and all, unless the window stops that one too. That
+# process takes a second to go, and writes down what it found: the lock, and production.
+cat >"$WORK/g11-step" <<'EOF'
+#!/bin/bash
+case " $* " in
+    *" --version "*) echo "stand-in 0"; exit 0 ;;
+    *" metadata "*) printf '{"target_directory": "%s"}\n' "$HOME/.cargo-target"; exit 0 ;;
+esac
+kind=other
+case " $* " in
+    *kl_bisect.py*) kind=bisect ;;
+    *sampled_spec_arm.py*) kind=sweep ;;
+    *lut4_token_gate.py*) kind=gate ;;
+    *reference.py*) kind=reference ;;
+    *" parity "*) kind=parity ;;
+    *" test "*) kind=cargo ;;
+    *" build "*) kind=build ;;
+esac
+echo "$kind" >>"$HOME/steps"
+grep -qx "$kind" "$HOME/hold" 2>/dev/null || exit 0
+echo $$ >"$HOME/step.pid"
+"$AUDIT_PY" -c '
+import os, signal, sys, time
+from pathlib import Path
+
+home = Path(os.environ["HOME"])
+
+
+def stopped(signum, frame):
+    time.sleep(1)  # still shutting down: nothing may be given back before this returns
+    lock = "held" if (home / ".mtplx/locks/m5-model-load").is_dir() else "free"
+    production = "resident" if (home / "production-up").exists() else "evicted"
+    (home / "step-stopped").write_text(f"lock {lock}, production {production}")
+    sys.exit(128 + signum)
+
+
+signal.signal(signal.SIGTERM, stopped)
+(home / "grand.pid").write_text(str(os.getpid()))
+while True:
+    time.sleep(1)
+' &
+wait
+EOF
+chmod +x "$bin"/* "$WORK/g11-step"
+cp "$WORK/g11-step" "$home/.cargo/bin/cargo"
+cp "$WORK/g11-step" "$home/Library/Application Support/MTPLX/runtime-venv/bin/python3"
+: >"$home/Library/LaunchAgents/com.pittengermdp.mtplx-qwen4-serve.plist"
+: >"$tree/rust/tools/parity/results/fullpack-20261219/ar-short/py-bare.json"
+: >"$tree/rust/tools/parity/results/fullpack-20261219/cases-short.json"
+cp "$HERE/width_sweep_window.sh" "$tree/rust/tools/parity/" # quiet_gap runs the sweep from its worktree
+echo '{"cases": []}' >"$WORK/g11-cases.json"
+echo '{"label": "bare:MTPLX_STAND_IN", "variable": "MTPLX_STAND_IN", "moved": true}' >"$WORK/g11-census.jsonl"
+
+# The shipped window on the stand-ins. An unreachable memory floor keeps it waiting; a floor of 0 lets it in.
+g11_window() { # <script> <out dir> <free GiB floor> [arguments...]
+    local script="$1" out="$2" floor="$3"
+    shift 3
+    HOME="$home" PATH="$bin:$PATH" REPO="$tree" WORKTREE="$tree" PY="$WORK/g11-step" RS="$WORK/g11-step" \
+        PACK="$WORK/g11-pack" CASES="$WORK/g11-cases.json" PORT="$LANE_PORT" POLL_S=1 POLL=1 \
+        MIN_FREE_GIB="$floor" MAX_LOAD=100000 MAX_GPU=100000 MTPLX_WINDOW_SERVE_EVICTED=1 OUT_DIR="$out" \
+        exec bash "$HERE/$script" "$@"
+}
+logged() { cat "$1"/*.log 2>/dev/null | grep -q "$2"; } # <out dir> <text>: block_census stamps its log's name
+# Stop a window that is waiting for memory. Sets rc, left, and `touched`: what it asked of production.
+# quiet_gap says nothing while it waits for memory, so its queue marker is the sign that it has got there.
+stop_waiting() { # <pid> <out dir>
+    local i
+    for ((i = 0; i < 90; i++)); do
+        if logged "$2" "waiting: free" || [ -n "$(ls "$locks/m5-window-queued" 2>/dev/null)" ]; then break; fi
+        kill -0 "$1" 2>/dev/null || break
+        sleep 1
+    done
+    sleep 2
+    stop_and_wait "$1" 30
+    left="$(held_or_left)"
+    touched="$(cat "$home/launchctl" "$home/curl" 2>/dev/null | wc -l | tr -d ' ')"
+}
+# Stop a window whose step is up. Sets rc, left, `step`, what the step `found` as it went, what
+# `launchctl bootstrap` found (`restored`, empty if production was never asked back), and whether the
+# window's own log says it was stopped (`told`): a step's output often goes to a file of its own, and a
+# stop that lands inside one must not be written there.
+stop_in_step() { # <pid> <out dir>
+    local log="$2/window.log"
+    until_seen "$1" 120 test -s "$home/grand.pid"
+    stop_and_wait "$1" 60
+    if [ ! -f "$log" ]; then for log in "$2"/*-2[0-9]*.log; do break; done; fi # two windows stamp their log's name
+    told=no; grep -q "stopped by TERM" "$log" 2>/dev/null && told=yes
+    step=gone
+    if alive "$home/step.pid" || alive "$home/grand.pid"; then step=running; fi
+    [ -s "$home/grand.pid" ] || step=never
+    found="$(cat "$home/step-stopped" 2>/dev/null)"
+    restored="$(grep bootstrap "$home/launchctl" 2>/dev/null | tr '\n' ';')"
+    left="$(held_or_left)"
+    reap "$home/step.pid" "$home/grand.pid"
+}
+g11_case() { # <label> <script> <step kind> <what the step must find> <what bootstrap must find> [arguments...]
+    local label="$1" script="$2" kind="$3" want_found="$4" want_restored="$5" waiting="n/a" bad=""
+    shift 5
+    if [ "$script" != width_sweep_window.sh ]; then # which has no wait of its own: its driver does the waiting
+        fresh
+        g11_window "$script" "$WORK/g11-$label-waiting" 100000 "$@" &
+        stop_waiting $! "$WORK/g11-$label-waiting"
+        waiting="rc=$rc, left $left, production touched $touched time(s)"
+        if [ "$rc" != 143 ] || [ "$left" != 0 ] || [ "$touched" != 0 ]; then bad="waiting: $waiting"; fi
+    fi
+    fresh; echo "$kind" >"$home/hold"
+    g11_window "$script" "$WORK/g11-$label-step" 0 "$@" &
+    stop_in_step $! "$WORK/g11-$label-step"
+    printf '     %s: stopped waiting: %s\n' "$script" "$waiting"
+    printf '     %s: stopped in its %s step: rc=%s, step %s, which found [%s]; production asked back [%s]; left %s; its log says so: %s\n' \
+        "$script" "$kind" "$rc" "$step" "$found" "$restored" "$left" "$told"
+    if [ "$rc" != 143 ] || [ "$step" != gone ] || [ "$found" != "$want_found" ] \
+        || [ "$restored" != "$want_restored" ] || [ "$left" != 0 ] || [ "$told" != yes ]; then
+        bad="${bad:+$bad; }step: rc=$rc step=$step found=[$found] restored=[$restored] left=$left logged=$told"
+    fi
+    if [ -z "$bad" ]; then
+        verdict 0 "$label stop" "a stop ends it; the step and what it started go before anything is given back"
+    else
+        verdict 1 "$label stop" "$bad"
+    fi
+}
+
+if [ "$(PATH="$bin:$PATH" command -v launchctl)" != "$bin/launchctl" ] \
+    || [ "$(PATH="$bin:$PATH" command -v curl)" != "$bin/curl" ]; then
+    verdict 1 "G11" "the stand-in launchctl and curl are not first on PATH, so no window was run"
+else
+    under="lock held, production evicted"
+    back="bootstrap with the step gone;"
+    g11_case census block_census_window.sh bisect "$under" "$back"
+    g11_case class-timing class_timing_window.sh cargo "$under" "$back"
+    g11_case fullpack fullpack_attribution_window.sh cargo "$under" "$back" \
+        "$WORK/g11-census.jsonl" "$WORK/g11-cases.json" "$WORK/g11-cases.json"
+    g11_case fused-gate fused_gate_window.sh gate "lock held, production resident" "" 1
+    g11_case quiet-gap quiet_gap_window.sh parity "$under" "$back"
+    g11_case ref-arm ref_arm_window.sh bisect "$under" "$back"
+    g11_case width-sweep width_sweep_window.sh sweep "lock free, production resident" ""
+
+    # quiet_gap's last step is a window of its own: the stop has to reach the driver under that one. By
+    # then quiet_gap has given the lock to the sweep, whose stand-in driver takes none.
+    fresh; echo sweep >"$home/hold"
+    g11_window quiet_gap_window.sh "$WORK/g11-nested" 0 &
+    stop_in_step $! "$WORK/g11-nested"
+    printf '     quiet_gap_window.sh: stopped in its sweep: rc=%s, driver %s, which found [%s]; production asked back [%s]; left %s; its log says so: %s\n' \
+        "$rc" "$step" "$found" "$restored" "$left" "$told"
+    if [ "$rc" = 143 ] && [ "$step" = gone ] && [ "$found" = "lock free, production evicted" ] \
+        && [ "$restored" = "$back" ] && [ "$left" = 0 ] && [ "$told" = yes ]; then
+        verdict 0 "nested sweep stop" "a stop reaches the driver under the sweep window quiet_gap started"
+    else
+        verdict 1 "nested sweep stop" "rc=$rc driver=$step found=[$found] restored=[$restored] left=$left logged=$told"
+    fi
+fi
+
+# The real `sampled_spec_arm.py`, stopped while it holds the lock and its server holds a request.
+fresh
+HOME="$home" PATH="$bin:$PATH" "$PY" "$HERE/../../../scripts/bench/qwen4_port/sampled_spec_arm.py" \
+    --pack "$WORK/g11-pack" --bin "$WORK/g9-server" --port "$LANE_PORT" --rounds 1 --tokens 8 --max-load 9999 \
+    --arm "a=$WORK/g9-server::--block-width 0" --arm "b=$WORK/g9-server::--block-width 0" \
+    --out "$WORK/g11-sweep.json" >"$WORK/g11-sweep.out" 2>&1 &
+pid=$!
+if ! until_seen "$pid" 60 test -e "$home/server.asked"; then
+    kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
+    verdict 1 "sweep driver stop" "sampled_spec_arm.py never reached a request: $(tail -1 "$WORK/g11-sweep.out")"
+else
+    lock_before=free; [ -d "$locks/m5-model-load" ] && lock_before=held
+    stop_and_wait "$pid" 40
+    server=gone; alive "$home/server.pid" && server=running
+    lock_after=released; [ -d "$locks/m5-model-load" ] && lock_after="still held"
+    printf '     sampled_spec_arm.py stopped while its server held a request: rc=%s, server %s, lock %s then %s\n' \
+        "$rc" "$server" "$lock_before" "$lock_after"
+    if [ "$rc" = 143 ] && [ "$server" = gone ] && [ "$lock_before" = held ] && [ "$lock_after" = released ]; then
+        verdict 0 "sweep driver stop" "a TERM leaves through the driver's finally blocks: server stopped, lock released"
+    else
+        verdict 1 "sweep driver stop" "rc=$rc, the server is $server, the lock was $lock_before and is $lock_after"
     fi
 fi
 reap "$home/server.pid"

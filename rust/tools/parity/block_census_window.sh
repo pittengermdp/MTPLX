@@ -20,7 +20,8 @@
 #
 #   bash rust/tools/parity/block_census_window.sh [block-width]
 #
-# Refuses ports 8000/8003 and writes no thermal setting.
+# Refuses ports 8000/8003 and writes no thermal setting. A TERM or INT ends the window at once: the census
+# is stopped, with the reference it has running, before the lock goes back and production is restored.
 
 set -uo pipefail
 
@@ -63,6 +64,68 @@ usable = sum(pages.get(k, 0) for k in ("Pages free", "Pages speculative", "Pages
 print(round(usable * page / 2**30, 1))'
 }
 
+# ---------------------------------------------------------------- leaving, at the end or by a stop
+# One way out, whatever the window is doing. A stop (TERM or INT) exits, and the EXIT trap undoes what is
+# held: the step in hand, the lock, production's eviction, the queue marker. It is in place before the
+# marker is written, so nothing this window makes outlives it.
+#
+# It was `trap release EXIT`, set once the lock was held, and that was wrong at both ends. Out here there
+# was no trap, so a window stopped in the queue left its marker behind. Under the lock, bash ran `release`
+# the moment a TERM arrived and was gone, with the census still up: the lock went back, production was
+# restored beside a pack that was still resident, and the census went on to load one more for every pin.
+POLL_S="${POLL_S:-30}"
+EVICTED=0
+child="" # the step in hand, while one is up: its pid, which is also its process group
+step() { # run "$@" as the step in hand, and return its exit code
+    # In the background and waited for, because bash acts on a signal only when the command in hand
+    # returns. In a process group of its own, which is what `set -m` gives a background command, because
+    # a TERM to kl_bisect.py alone leaves the reference.py it started, which is what holds the pack.
+    # About once in 150 such forks bash writes "child setpgid ... Operation not permitted" as the new
+    # shell and this one both set the group; it is in its own group every time. This shell's stderr is
+    # parked for the moment of the fork, and handed back to the step, so that line stays out of its log.
+    set -m
+    { "$@" </dev/null 2>&3 3>&- & } 3>&2 2>/dev/null
+    child=$!
+    set +m
+    local rc=0
+    wait "$child" || rc=$?
+    child=""
+    return "$rc"
+}
+release() {
+    trap '' TERM INT # a second stop must not cut this short with the lock still held
+    if [[ -n "$child" ]]; then
+        # First, and before production comes back: the eviction exists so two packs are never resident at
+        # once. TERM to the whole group, then 45 s, then KILL: the lock is not kept for a process that will
+        # not go.
+        kill -TERM -- "-$child" 2>/dev/null
+        for _ in $(seq 1 45); do kill -0 -- "-$child" 2>/dev/null || break; sleep 1; done
+        kill -KILL -- "-$child" 2>/dev/null
+        wait "$child" 2>/dev/null
+    fi
+    # `pid N` to the end of the line. This now runs while another window may hold the lock, and `pid 249`
+    # is the start of `pid 2493`.
+    if [[ -d "$LOCK" ]] && grep -q "pid $$\$" "$LOCK/owner" 2>/dev/null; then
+        rm -f "$LOCK/owner"; rmdir "$LOCK" 2>/dev/null; say "lock released"
+    fi
+    # Only a window that evicted production puts it back: one stopped in the queue asks nothing of port 8003.
+    if [[ "$EVICTED" == "1" ]] && ! curl -s -m 5 http://127.0.0.1:8003/health >/dev/null 2>&1; then
+        say "restoring production serve"
+        launchctl bootstrap "gui/$(id -u)" "$SERVE_PLIST" >/dev/null 2>&1
+        for _ in $(seq 1 90); do
+            curl -s -m 5 http://127.0.0.1:8003/health 2>/dev/null | grep -q '"ok":true' && break
+            sleep 10
+        done
+        say "production: $(curl -s -m 5 http://127.0.0.1:8003/health 2>/dev/null | head -c 140)"
+    fi
+    rm -f "$QUEUED/block-census-$$"
+}
+trap release EXIT
+# A stop can land inside a step whose output goes to a file of its own. Point this shell's output back at
+# the window's log first, so that the stop and what is given back are written where the rest of the run is.
+trap 'exec >>"$LOG" 2>&1; say "stopped by TERM"; exit 143' TERM
+trap 'exec >>"$LOG" 2>&1; say "stopped by INT"; exit 130' INT
+
 : > "$QUEUED/block-census-$$"
 start="$(date +%s)"
 while :; do
@@ -79,7 +142,7 @@ while :; do
     else
         say "waiting: free $(free_gib) GiB < ${MIN_FREE_GIB} GiB"
     fi
-    sleep 30
+    step sleep "$POLL_S" # as a step, so a stop does not wait the poll out
 done
 mkdir -p "$(dirname "$LOCK")"
 # An atomic grab: `mkdir -p` on a directory that already exists exits 0, so it cannot
@@ -91,24 +154,8 @@ done
 printf 'block-census %s pid %s\n' "$STAMP" "$$" >"$LOCK/owner"
 say "lock taken; free $(free_gib) GiB"
 
-release() {
-    if [[ -d "$LOCK" ]] && grep -q "pid $$" "$LOCK/owner" 2>/dev/null; then
-        rm -f "$LOCK/owner"; rmdir "$LOCK" 2>/dev/null; say "lock released"
-    fi
-    if ! curl -s -m 5 http://127.0.0.1:8003/health >/dev/null 2>&1; then
-        say "restoring production serve"
-        launchctl bootstrap "gui/$(id -u)" "$SERVE_PLIST" >/dev/null 2>&1
-        for _ in $(seq 1 90); do
-            curl -s -m 5 http://127.0.0.1:8003/health 2>/dev/null | grep -q '"ok":true' && break
-            sleep 10
-        done
-        say "production: $(curl -s -m 5 http://127.0.0.1:8003/health 2>/dev/null | head -c 140)"
-    fi
-    rm -f "$QUEUED/block-census-$$"
-}
-trap release EXIT
-
 unset MTPLX_MAX_POWER MTPLX_MAX_FANS MTPLX_FAN_MODE MTPLX_MAX_GPU_FREQ 2>/dev/null || true
+EVICTED=1 # before the eviction, not after it: a stop between the two must still put production back
 launchctl bootout "gui/$(id -u)/$SERVE_LABEL" >/dev/null 2>&1
 for _ in $(seq 1 30); do pgrep -f "mtplx.server.openai" >/dev/null || break; sleep 2; done
 sleep 5
@@ -116,7 +163,7 @@ say "production evicted; free $(free_gib) GiB"
 
 cd "$WORKTREE" || exit 1
 say "--- every pin, block width $WIDTH ---"
-PYTHONPATH="$WORKTREE" "$PY" -u rust/tools/parity/kl_bisect.py \
+PYTHONPATH="$WORKTREE" step "$PY" -u rust/tools/parity/kl_bisect.py \
     --pack "$PACK" --cases "$OUT_DIR/cases-short.json" --out-dir "$DIR" --steps 16 \
     --min-free-gib 22 --against "$DIR/rs.json" \
     --extra="--block-width" --extra="$WIDTH" >"$DIR/census.log" 2>&1

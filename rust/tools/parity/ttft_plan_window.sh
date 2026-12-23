@@ -104,7 +104,7 @@ restore_worktree() { git switch -q --detach refs/remotes/origin/main 2>/dev/null
 POLL_S="${POLL_S:-30}"
 EVICTED=0
 MOVED=0  # 1 once this window has switched the checkout away from origin/main
-child="" # the cell in hand, while one is up
+child="" # the queue's poll, then the cell in hand, while each is up
 release() {
     trap '' TERM INT # a second stop must not cut this short with the lock still held
     if [[ -n "$child" ]]; then
@@ -156,7 +156,11 @@ while :; do
             "$free" "$MIN_FREE_GIB" "$swap" "$MAX_SWAP_USED_GIB" \
             && say "waiting: free $free GiB (floor $MIN_FREE_GIB), swap $swap GiB (ceiling $MAX_SWAP_USED_GIB; negative means unreadable)"
     fi
-    sleep "$POLL_S"
+    # In the background and waited for, so a stop does not wait the poll out.
+    sleep "$POLL_S" &
+    child=$!
+    wait "$child"
+    child=""
 done
 printf 'ttft-plan %s pid %s\n' "$STAMP" "$$" >"$LOCK/owner"
 say "lock taken; free $(free_gib) GiB; swap $(swap_used_gib) GiB; load $(uptime | sed 's/.*averages: //')"

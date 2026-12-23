@@ -239,7 +239,7 @@ fi
 POLL_S="${POLL_S:-30}"
 EVICTED=0
 SAMPLER_PID=""
-child="" # the cell's driver, while one is up
+child="" # the queue's poll, then the cell's driver, while each is up
 release() {
     trap '' TERM INT # a second stop must not cut this short with the lock still held
     if [[ -n "$child" ]]; then
@@ -299,7 +299,11 @@ while :; do
         free="$(free_gib)"; swap="$(swap_used_gib)"; load="$(load1)"
         say "waiting: free $free GiB (floor $MIN_FREE_GIB), swap $swap GiB (ceiling $MAX_SWAP_USED_GIB; negative means unreadable), load1 $load (ceiling $MAX_LOAD)"
     fi
-    sleep "$POLL_S"
+    # In the background and waited for, so a stop does not wait the poll out.
+    sleep "$POLL_S" &
+    child=$!
+    wait "$child"
+    child=""
 done
 printf 'port-flags %s pid %s\n' "$STAMP" "$$" >"$LOCK/owner"
 say "lock taken; free $(free_gib) GiB; swap used $(swap_used_gib) GiB; load $(uptime | sed 's/.*averages\?: //')"

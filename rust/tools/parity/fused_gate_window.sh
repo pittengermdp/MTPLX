@@ -18,7 +18,9 @@
 #
 #   bash rust/tools/parity/fused_gate_window.sh [epoch-seconds floor]
 #
-# Refuses to touch ports 8000/8003 and writes no thermal setting.
+# Refuses to touch ports 8000/8003 and writes no thermal setting. A TERM or INT ends
+# the window at once: the build or the gate is stopped, with the servers the gate
+# started, before the lock goes back.
 
 set -euo pipefail
 
@@ -72,14 +74,55 @@ exec >>"$LOG" 2>&1
 
 say() { printf '%s %s\n' "$(date +%H:%M:%S)" "$*"; }
 
+# One way out, at the end or by a stop. A stop (TERM or INT) exits, and the EXIT
+# trap undoes what is held: the step in hand, the lock, the queue marker.
+#
+# `trap release EXIT` was here from the start, so a window stopped while waiting
+# always cleaned up. Under the lock it was wrong: bash ran `release` the moment a
+# TERM arrived and was gone, and the gate went on with no lock, its server up and
+# the pack resident.
+child="" # the step in hand, while one is up: its pid, which is also its process group
+step() { # run "$@" as the step in hand, and return its exit code
+    # In the background and waited for, because bash acts on a signal only when the command in hand
+    # returns. In a process group of its own, which is what `set -m` gives a background command, because
+    # a TERM to cargo or to the gate alone leaves the compilers or the server it started.
+    # About once in 150 such forks bash writes "child setpgid ... Operation not permitted" as the new
+    # shell and this one both set the group; it is in its own group every time. This shell's stderr is
+    # parked for the moment of the fork, and handed back to the step, so that line stays out of its log.
+    set -m
+    { "$@" </dev/null 2>&3 3>&- & } 3>&2 2>/dev/null
+    child=$!
+    set +m
+    local rc=0
+    wait "$child" || rc=$?
+    child=""
+    return "$rc"
+}
 release() {
-    if [[ -d "$LOCK" ]] && grep -q "pid $$" "$LOCK/owner" 2>/dev/null; then
+    trap '' TERM INT # a second stop must not cut this short with the lock still held
+    if [[ -n "$child" ]]; then
+        # TERM to the whole group, then 45 s, then KILL: the lock is not kept for a
+        # process that will not go. `|| true` on each, because under `set -e` a
+        # command that fails here ends the trap with the lock still held.
+        kill -TERM -- "-$child" 2>/dev/null || true
+        for _ in $(seq 1 45); do kill -0 -- "-$child" 2>/dev/null || break; sleep 1; done
+        kill -KILL -- "-$child" 2>/dev/null || true
+        wait "$child" 2>/dev/null || true
+    fi
+    # `pid N` to the end of the line: this runs while another window may hold the
+    # lock, and `pid 249` is the start of `pid 2493`.
+    if [[ -d "$LOCK" ]] && grep -q "pid $$\$" "$LOCK/owner" 2>/dev/null; then
         rm -rf "$LOCK"
         say "released $LOCK"
     fi
     rm -f "$QUEUED/fused-gate-$$"
 }
 trap release EXIT
+# A stop can land inside a step whose output goes somewhere of its own. Point this
+# shell's output back at the window's log first, so that the stop and the release
+# are written where the rest of the run is.
+trap 'exec >>"$LOG" 2>&1; say "stopped by TERM"; exit 143' TERM
+trap 'exec >>"$LOG" 2>&1; say "stopped by INT"; exit 130' INT
 
 say "window armed; floor $(date -r "$FLOOR" '+%H:%M') epoch=$FLOOR; out $OUT"
 say "pack $PACK (the only pack here carrying lut4_weight; Quality is affine q8/g64)"
@@ -95,7 +138,7 @@ unset MTPLX_MAX_POWER MTPLX_MAX_FANS MTPLX_FAN_MODE MTPLX_MAX_GPU_FREQ 2>/dev/nu
 say "building mtplx-rs (release)"
 cd "$WORKTREE/rust"
 export PATH="$HOME/.cargo/bin:$PATH"
-cargo build --release -p mtplx-cli >/dev/null
+step cargo build --release -p mtplx-cli >/dev/null
 BIN="$(cargo metadata --format-version 1 --no-deps \
     | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')/release/mtplx-rs"
 say "built $BIN"
@@ -107,21 +150,21 @@ while :; do
         say "give up: ceiling of ${CEILING_S}s passed without entering"
         exit 1
     fi
-    (( now >= FLOOR )) || { say "waiting: floor in $((FLOOR - now))s"; sleep "$POLL"; continue; }
+    (( now >= FLOOR )) || { say "waiting: floor in $((FLOOR - now))s"; step sleep "$POLL"; continue; }
 
     # Honour other lanes: a free lock is not an empty queue.
     if [[ -d "$LOCK" ]]; then
         say "waiting: lock held by $(cat "$LOCK/owner" 2>/dev/null || echo unknown)"
-        sleep "$POLL"; continue
+        step sleep "$POLL"; continue
     fi
     if [[ -d "$PRIORITY" ]] && [[ -n "$(ls -A "$PRIORITY" 2>/dev/null)" ]]; then
         say "waiting: priority flag present ($(ls "$PRIORITY" | tr '\n' ' '))"
-        sleep "$POLL"; continue
+        step sleep "$POLL"; continue
     fi
     queued="$(ls -A "$QUEUED" 2>/dev/null || true)"
     if [[ -n "$queued" ]]; then
         say "waiting: queued lanes ahead ($queued)"
-        sleep "$POLL"; continue
+        step sleep "$POLL"; continue
     fi
 
     mem_free="$(vm_stat | python3 -c '
@@ -145,11 +188,11 @@ for line in sys.stdin:
 free = sum(pages.get(k, 0) for k in ("Pagesfree", "Pagesspeculative", "Pagesinactive"))
 print(round(free * page / 2**30, 1))')"
     awk -v a="$mem_free" -v b="$MIN_FREE_GIB" 'BEGIN{exit !(a>=b)}' || {
-        say "waiting: free ${mem_free}GiB < ${MIN_FREE_GIB}GiB"; sleep "$POLL"; continue; }
+        say "waiting: free ${mem_free}GiB < ${MIN_FREE_GIB}GiB"; step sleep "$POLL"; continue; }
 
     load1="$(sysctl -n vm.loadavg | tr -d '{}' | awk '{print $1}')"
     awk -v a="$load1" -v b="$MAX_LOAD" 'BEGIN{exit !(a<=b)}' || {
-        say "waiting: load1 ${load1} > ${MAX_LOAD}"; sleep "$POLL"; continue; }
+        say "waiting: load1 ${load1} > ${MAX_LOAD}"; step sleep "$POLL"; continue; }
 
     # Production must be idle. A missing pid is NOT idle: failing closed here
     # once starved a window for its whole ceiling on 2026-12-15, so say so.
@@ -165,17 +208,17 @@ print(round(free * page / 2**30, 1))')"
             break
         fi
         say "waiting: no production serve pid found (refusing to assume idle)"
-        sleep "$POLL"; continue
+        step sleep "$POLL"; continue
     fi
     cpu="$(ps -o %cpu= -p "$pid" | tr -d ' ')"
     awk -v a="${cpu:-100}" -v b="$MAX_SERVE_CPU" 'BEGIN{exit !(a<=b)}' || {
-        say "waiting: serve pid $pid at ${cpu}% > ${MAX_SERVE_CPU}%"; sleep "$POLL"; continue; }
+        say "waiting: serve pid $pid at ${cpu}% > ${MAX_SERVE_CPU}%"; step sleep "$POLL"; continue; }
     if [[ -f "$SERVE_LOG" ]]; then
         idle="$(python3 -c '
 import os,sys,time
 print(int(time.time()-os.path.getmtime(sys.argv[1])))' "$SERVE_LOG")"
         awk -v a="$idle" -v b="$IDLE_S" 'BEGIN{exit !(a>=b)}' || {
-            say "waiting: production log quiet ${idle}s < ${IDLE_S}s"; sleep "$POLL"; continue; }
+            say "waiting: production log quiet ${idle}s < ${IDLE_S}s"; step sleep "$POLL"; continue; }
     fi
 
     break
@@ -202,7 +245,7 @@ say "running the token gate on port $PORT (8000/8003 untouched)"
 # Two arms is four pack loads (Python then Rust, one resident at a time). The
 # control arm, --arm stock, is the one the port was already gated on and is left out
 # here to keep the window inside its ceiling; run it separately if a lane regresses.
-MTPLX_LUT4_PACK="$PACK" "$HOME/Library/Application Support/MTPLX/runtime-venv/bin/python3" \
+MTPLX_LUT4_PACK="$PACK" step "$HOME/Library/Application Support/MTPLX/runtime-venv/bin/python3" \
     "$WORKTREE/rust/tools/parity/lut4_token_gate.py" \
     --port "$PORT" --rust-bin "$BIN" --out "$OUT" \
     --arm paired --arm paired_h32
