@@ -101,19 +101,43 @@ awk '/^swap_used_gib\(\)/{f=1;next} f{ if(!g){ if(index($0,"python3 -c \047")) g
 if [ ! -s "$sp" ]; then
     verdict 1 "swap read" "cannot extract the swap parser from the shipped script"
 else
-    for input in "total = 2048M  used = 1900M  free = 148M" "total = 0M  used = 0M  free = 0M" "" "garbage"; do
+    # Every reading has an answer it must give. Only the empty one used to be held to its answer, so a
+    # parser that could never read, or read in the wrong unit, printed its line here and passed.
+    wrong=0
+    for entry in "total = 2048M  used = 1900M  free = 148M|1.9" "total = 0M  used = 0M  free = 0M|0.0" "|-1.0" "garbage|-1.0"; do
+        input="${entry%|*}"; expect="${entry##*|}"
         out="$(printf '%s' "$input" | python3 "$sp" 2>&1 | tail -1)"
-        printf '     %-40s -> %s\n' "'${input:0:38}'" "$out"
+        printf '     %-40s -> %-5s (expected %s)\n' "'${input:0:38}'" "$out" "$expect"
+        [ "$out" = "$expect" ] || wrong=$((wrong + 1))
     done
+    read_ok="$(printf 'total = 2048M  used = 1900M  free = 148M' | python3 "$sp" 2>&1 | tail -1)"
     missing="$(printf '' | python3 "$sp" 2>&1 | tail -1)"
-    # And does the gate treat that sentinel as unroom?
-    gate="$(python3 -c 'import sys;sys.exit(0 if float(sys.argv[1])>=float(sys.argv[2]) and 0<=float(sys.argv[3])<=float(sys.argv[4]) else 1)' \
-        100 35 "$missing" 24 && echo admit || echo refuse)"
-    printf '     room() with swap=%s -> %s\n' "$missing" "$gate"
-    if [ "$missing" = "-1.0" ] && [ "$gate" = "refuse" ]; then
-        verdict 0 "swap read" "unreadable reads -1.0 and room() refuses it, so the gate can fail"
+    # And the gate itself, not a copy of it. This case put the sentinel through a line written here, which
+    # had room()'s shape on the day it was copied. room() has since gained a load term, and could have
+    # lost its floor on swap or the swap term altogether, and this case would still have said "refuse".
+    room_fn="$(awk '/^room\(\) \{/{f=1} f{print} f && /^\}/{exit}' "$HERE/port_flag_window.sh")"
+    gate() { # <free GiB> <swap GiB> <load1>: what the shipped room() answers to those readings
+        bash -c "free_gib() { printf '%s' '$1'; }; swap_used_gib() { printf '%s' '$2'; }; load1() { printf '%s' '$3'; }
+MIN_FREE_GIB=35; MAX_SWAP_USED_GIB=24; MAX_LOAD=8
+$room_fn
+if room; then printf admit; else printf refuse; fi"
+    }
+    if [ -z "$room_fn" ]; then
+        verdict 1 "swap read" "cannot extract room() from the shipped script"
     else
-        verdict 1 "swap read" "unreadable swap reads $missing and room() says $gate"
+        for entry in "100|$missing|1|refuse|swap unreadable" "100|$read_ok|1|admit|swap as read from 1900M" \
+            "100|30|1|refuse|swap over its ceiling" "10|$read_ok|1|refuse|memory under its floor" \
+            "100|$read_ok|35|refuse|load over its ceiling"; do
+            IFS='|' read -r g_f g_s g_l expect what <<<"$entry"
+            got="$(gate "$g_f" "$g_s" "$g_l")"
+            printf '     room() free=%-3s swap=%-4s load=%-2s -> %-6s (expected %s: %s)\n' "$g_f" "$g_s" "$g_l" "$got" "$expect" "$what"
+            [ "$got" = "$expect" ] || wrong=$((wrong + 1))
+        done
+        if [ "$wrong" = "0" ]; then
+            verdict 0 "swap read" "unreadable reads -1.0 and the shipped room() refuses it, and admits a reading it should"
+        else
+            verdict 1 "swap read" "$wrong answers wrong: unreadable swap reads $missing, 1900M reads $read_ok"
+        fi
     fi
 fi
 
@@ -130,15 +154,20 @@ else
     live="$(bash -c "$fn; sleep_markers")"
     # A stub `pmset` that logs nothing makes grep -c take its zero path, which is the case in question.
     forced="$(bash -c "pmset() { printf 'Mach Virtual Memory Statistics: (page size of 16384 bytes)\nWindowEvent: ServerBecameActive\n'; }; $fn; sleep_markers")"
-    printf '     live pmset log: %s\n     stubbed (no matches): %q\n' "$live" "$forced"
+    # And a log that does hold sleep entries, two of them: a counter that answers 0 to everything gives a
+    # single int-able value too, and would never void a sweep that slept.
+    counted="$(bash -c "pmset() { printf '2026-12-22 23:10:11 -0600 Sleep  Entering Sleep state due to Maintenance\nWindowEvent: ServerBecameActive\n2026-12-23 01:02:03 -0600 Sleep  Entering Sleep state due to Idle\n'; }; $fn; sleep_markers")"
+    printf '     live pmset log: %s\n     stubbed (no matches): %q\n     stubbed (two sleep entries): %q\n' "$live" "$forced" "$counted"
     ok=0
     case "$forced" in *$'\n'*) ok=1;; esac
     if [ "$ok" = "1" ]; then
         verdict 1 "sleep markers" "the zero-match path still yields a multi-line value: $(printf '%s' "$forced" | tr '\n' '/')"
     elif ! python3 -c "import sys;int(sys.argv[1])" "$forced" 2>/dev/null; then
         verdict 1 "sleep markers" "int('$forced') raises, so validity.json is never written"
+    elif [ "$forced" != "0" ] || [ "$counted" != "2" ]; then
+        verdict 1 "sleep markers" "a log with no sleep entry counts $forced and one with two counts $counted"
     else
-        verdict 0 "sleep markers" "zero-match path gives a single int-able value: $forced"
+        verdict 0 "sleep markers" "no sleep entry gives a single int-able 0, and two entries count as 2"
     fi
 fi
 
@@ -239,10 +268,22 @@ else
     mk_cell "$d" r1-a1 after 2422 0.5001 bbbb
     out="$("$PY" "$block" "$d" 0 0 sha1 sha2 2>&1)"
     printf '%s\n' "$out" | grep -E "noise floor|RESOLVED|n below|identical" | sed 's/^/     n=1: /'
+    # Each answer below is looked for, not its opposite's absence. These verdicts used to be "no RESOLVED
+    # in the output" and "no 'size: True' in the output", which a ledger that raised, or that took no cell
+    # of the fixture, satisfied without deciding anything.
+    heard="$(printf '%s\n' "$out" | grep -E "Error|Traceback|cells, " | tail -1)"
     if printf '%s' "$out" | grep -q "RESOLVED"; then
         verdict 1 "ttft verdict" "n=1 per arm still declares a 0.0001 s delta RESOLVED"
-    else
+    elif printf '%s' "$out" | grep -q "n below .* per arm, no noise floor"; then
         verdict 0 "ttft verdict" "n=1 refuses to price the noise floor"
+    else
+        verdict 1 "ttft verdict" "the n=1 fixture never reached the verdict (it said: ${heard:-nothing})"
+    fi
+    # The n=1 fixture's two arms served different text, and the gate has to say so.
+    if printf '%s' "$out" | grep -q "prompt size: False (1 size(s) compared)"; then
+        verdict 0 "ttft digest gate" "two builds that served different text are not reported as identical"
+    else
+        verdict 1 "ttft digest gate" "different text in the two arms was not reported as different (it said: $(printf '%s\n' "$out" | grep "prompt size:" | sed 's/.*prompt size: //' | tail -1))"
     fi
     d="$WORK/n3"; mkdir -p "$d"
     mk_cell "$d" b1 before 2422 0.5000 aaaa; mk_cell "$d" b2 before 2422 0.5100 aaaa
@@ -251,16 +292,41 @@ else
     mk_cell "$d" a3 after 2422 0.5100 aaaa
     out="$("$PY" "$block" "$d" 0 0 sha1 sha2 2>&1)"
     printf '%s\n' "$out" | grep -E "noise floor|RESOLVED" | sed 's/^/     n=3 noise: /'
-    printf '%s\n' "$out" | grep -q "inside the noise floor" \
-        || verdict 1 "ttft verdict" "a 0.005 s delta against a 0.010 s spread was not called noise"
+    if printf '%s\n' "$out" | grep -q "inside the noise floor"; then
+        verdict 0 "ttft verdict" "a 0.005 s delta against a 0.010 s spread is called noise"
+    else
+        verdict 1 "ttft verdict" "a 0.005 s delta against a 0.010 s spread was not called noise"
+    fi
+    # The same text in both arms of that fixture is the one case the gate may call identical.
+    if printf '%s' "$out" | grep -q "prompt size: True (1 size(s) compared)"; then
+        verdict 0 "ttft digest gate" "two builds that served the same text are reported as identical"
+    else
+        verdict 1 "ttft digest gate" "the same text in both arms was not reported as identical (it said: $(printf '%s\n' "$out" | grep "prompt size:" | sed 's/.*prompt size: //' | tail -1))"
+    fi
+    # And a delta the spread cannot explain, 0.055 s against 0.010 s: a ledger that calls everything noise
+    # passes every case above.
+    d="$WORK/n3r"; mkdir -p "$d"
+    mk_cell "$d" b1 before 2422 0.5000 aaaa; mk_cell "$d" b2 before 2422 0.5100 aaaa
+    mk_cell "$d" b3 before 2422 0.5050 aaaa
+    mk_cell "$d" a1 after 2422 0.5550 aaaa; mk_cell "$d" a2 after 2422 0.5650 aaaa
+    mk_cell "$d" a3 after 2422 0.5600 aaaa
+    out="$("$PY" "$block" "$d" 0 0 sha1 sha2 2>&1)"
+    printf '%s\n' "$out" | grep -E "noise floor|RESOLVED" | sed 's/^/     n=3 clear: /'
+    if printf '%s\n' "$out" | grep -q -- "-> RESOLVED"; then
+        verdict 0 "ttft verdict" "a 0.055 s delta against a 0.010 s spread is resolved"
+    else
+        verdict 1 "ttft verdict" "a 0.055 s delta against a 0.010 s spread was not resolved"
+    fi
     d="$WORK/n0"; mkdir -p "$d"
     mk_cell "$d" b1 before 2422 0.5000 aaaa
     out="$("$PY" "$block" "$d" 0 0 sha1 sha2 2>&1)"
     printf '%s\n' "$out" | grep -E "identical|no comparison" | sed 's/^/     n=0 digest: /'
     if printf '%s' "$out" | grep -q "size: True"; then
         verdict 1 "ttft digest gate" "reports digests identical with no after-arm cell to compare"
-    else
+    elif printf '%s' "$out" | grep -q "prompt size: no comparable prompt size"; then
         verdict 0 "ttft digest gate" "an empty comparison is not reported as identical"
+    else
+        verdict 1 "ttft digest gate" "the n=0 fixture never reached the digest gate (it said: $(printf '%s\n' "$out" | grep -E "Error|Traceback|cells, " | tail -1))"
     fi
 fi
 
@@ -438,8 +504,14 @@ else
         verdict 1 "driver rc" "exited 0 having landed zero runs"
     elif ! printf '%s' "$out" | grep -q "NO ROWS\|CELL INCOMPLETE"; then
         verdict 1 "driver rc" "failed with rc=$rc but printed no reason"
+    elif ! printf '%s' "$out" | grep -q "NO ROWS .*first error: .*port $PORT is already in use"; then
+        # Either line used to be enough here. The count alone then passed with the cause gone, and a cell
+        # that fails without saying a server holds its port is the failure this case reproduces.
+        verdict 1 "driver rc" "failed with rc=$rc without naming the cause, the port that is held"
+    elif ! printf '%s' "$out" | grep -q "CELL INCOMPLETE: 0 runs landed"; then
+        verdict 1 "driver rc" "named the cause but did not say the cell landed no runs"
     else
-        verdict 0 "driver rc" "names the empty summary and exits $rc"
+        verdict 0 "driver rc" "names the held port as the cause, says no run landed, and exits $rc"
     fi
 fi
 fi
@@ -674,14 +746,19 @@ for _ in $(seq 1 60); do
     sleep 1
 done
 sleep 1
+# The stop has to land in the preflight. A window that was still in its queue ends with nothing running
+# and nothing left as well, and this case said "its server is stopped" of a server that never started.
+preflight=never; alive "$home/server.pid" && preflight=up
 kill "$pid" 2>/dev/null
 if ended "$pid" 20; then wait "$pid"; rc=$?; else kill -9 "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; rc=hung; fi
 server=gone; alive "$home/server.pid" && server=running
 driver=never; [ -e "$home/driver.pid" ] && driver=started
 left="$(held_or_left)"
-printf '     stopped in the preflight: rc=%s, preflight server %s, driver %s, lock or markers left %s\n' \
-    "$rc" "$server" "$driver" "$left"
-if [ "$rc" = 143 ] && [ "$server" = gone ] && [ "$driver" = never ] && [ "$left" = 0 ]; then
+printf '     stopped in the preflight: preflight server %s when stopped; rc=%s, preflight server %s, driver %s, lock or markers left %s\n' \
+    "$preflight" "$rc" "$server" "$driver" "$left"
+if [ "$preflight" != up ]; then
+    verdict 1 "lane stop, preflight" "the window never started its preflight server, so the stop met no preflight (rc=$rc left=$left)"
+elif [ "$rc" = 143 ] && [ "$server" = gone ] && [ "$driver" = never ] && [ "$left" = 0 ]; then
     verdict 0 "lane stop, preflight" "the window ends: its server is stopped, the lock goes back, no driver starts"
 else
     verdict 1 "lane stop, preflight" "rc=$rc server=$server driver=$driver left=$left"
@@ -746,14 +823,18 @@ flag_window() { # <out dir> <free GiB floor>
 fresh
 flag_window "$WORK/g10-flag-queued" 100000 &
 pid=$!
-until_seen "$pid" 60 grep -q "waiting: free" "$WORK/g10-flag-queued/window.log"
+# "Nothing left" is true of a window that never wrote a marker, and of one that was not in the queue when
+# the stop came. So both are looked at first: it said it was waiting, and its marker was there.
+queued=no; until_seen "$pid" 60 grep -q "waiting: free" "$WORK/g10-flag-queued/window.log" && queued=yes
+marker=absent; [ -e "$locks/m5-window-queued/port-flags-$pid" ] && marker=present
 stop_and_wait "$pid" 20
 left="$(held_or_left)"
-printf '     port-flag, stopped in the queue: rc=%s, lock or markers left %s\n' "$rc" "$left"
-if [ "$rc" = 143 ] && [ "$left" = 0 ]; then
+printf '     port-flag, stopped in the queue: waiting %s, marker %s; rc=%s, lock or markers left %s\n' \
+    "$queued" "$marker" "$rc" "$left"
+if [ "$queued" = yes ] && [ "$marker" = present ] && [ "$rc" = 143 ] && [ "$left" = 0 ]; then
     verdict 0 "flag stop, queued" "a window stopped in the queue takes its marker with it"
 else
-    verdict 1 "flag stop, queued" "rc=$rc left=$left"
+    verdict 1 "flag stop, queued" "waiting=$queued marker=$marker rc=$rc left=$left"
 fi
 
 # The port-flag window, stopped during a cell: the stand-in driver is up and has not finished.
@@ -762,18 +843,21 @@ flag_window "$WORK/g10-flag-cell" 0 &
 pid=$!
 until_seen "$pid" 90 test -s "$home/driver.pid"
 sampler="$(sed -n 's/.*load sampler started (pid \([0-9][0-9]*\),.*/\1/p' "$WORK/g10-flag-cell/window.log" 2>/dev/null | head -1)"
+# The sampler has to be found, and up, before the stop: with no pid to look for it read as "stopped".
+sampled=unknown; [ -n "$sampler" ] && kill -0 "$sampler" 2>/dev/null && sampled=running
 stop_and_wait "$pid" 20
 found="$(cat "$home/driver-stopped" 2>/dev/null)"
 driver=gone; alive "$home/driver.pid" && driver=running
 [ -s "$home/driver.pid" ] || driver=never
 sampling=stopped; [ -n "$sampler" ] && kill -0 "$sampler" 2>/dev/null && sampling=running
 left="$(held_or_left)"
-printf '     port-flag, stopped in a cell: rc=%s, driver %s, lock when the driver finished stopping [%s], sampler %s, lock or markers left %s\n' \
-    "$rc" "$driver" "$found" "$sampling" "$left"
-if [ "$rc" = 143 ] && [ "$driver" = gone ] && [ "$found" = held ] && [ "$sampling" = stopped ] && [ "$left" = 0 ]; then
+printf '     port-flag, stopped in a cell: rc=%s, driver %s, lock when the driver finished stopping [%s], sampler %s then %s, lock or markers left %s\n' \
+    "$rc" "$driver" "$found" "$sampled" "$sampling" "$left"
+if [ "$rc" = 143 ] && [ "$driver" = gone ] && [ "$found" = held ] && [ "$sampled" = running ] \
+    && [ "$sampling" = stopped ] && [ "$left" = 0 ]; then
     verdict 0 "flag stop, cell" "the cell is stopped at once, no further cell starts, the lock goes back after it"
 else
-    verdict 1 "flag stop, cell" "rc=$rc driver=$driver lock-at-driver-stop=[$found] sampler=$sampling left=$left"
+    verdict 1 "flag stop, cell" "rc=$rc driver=$driver lock-at-driver-stop=[$found] sampler before=$sampled after=$sampling left=$left"
 fi
 reap "$home/driver.pid"
 [ -n "$sampler" ] && kill -9 "$sampler" 2>/dev/null
@@ -817,14 +901,16 @@ else
     fresh
     ttft_window "$WORK/g10-ttft-queued" 100000 &
     pid=$!
-    until_seen "$pid" 60 grep -q "waiting: free" "$WORK/g10-ttft-queued/window.log"
+    queued=no; until_seen "$pid" 60 grep -q "waiting: free" "$WORK/g10-ttft-queued/window.log" && queued=yes
+    marker=absent; [ -e "$locks/m5-window-queued/ttft-plan-$pid" ] && marker=present
     stop_and_wait "$pid" 20
     at="$(checkout_at)"; left="$(held_or_left)"
-    printf '     ttft, stopped in the queue: rc=%s, checkout on %s, lock or markers left %s\n' "$rc" "$at" "$left"
-    if [ "$rc" = 143 ] && [ "$at" = "its branch" ] && [ "$left" = 0 ]; then
+    printf '     ttft, stopped in the queue: waiting %s, marker %s; rc=%s, checkout on %s, lock or markers left %s\n' \
+        "$queued" "$marker" "$rc" "$at" "$left"
+    if [ "$queued" = yes ] && [ "$marker" = present ] && [ "$rc" = 143 ] && [ "$at" = "its branch" ] && [ "$left" = 0 ]; then
         verdict 0 "ttft stop, queued" "the window ends and leaves the checkout it never held alone"
     else
-        verdict 1 "ttft stop, queued" "rc=$rc checkout=$at left=$left"
+        verdict 1 "ttft stop, queued" "waiting=$queued marker=$marker rc=$rc checkout=$at left=$left"
     fi
 
     # Stopped during the first build. The build is let finish; nothing may follow it.
@@ -1004,12 +1090,14 @@ g11_window() { # <script> <out dir> <free GiB floor> [arguments...]
         exec bash "$HERE/$script" "$@"
 }
 logged() { cat "$1"/*.log 2>/dev/null | grep -q "$2"; } # <out dir> <text>: block_census stamps its log's name
-# Stop a window that is waiting for memory. Sets rc, left, and `touched`: what it asked of production.
+# Stop a window that is waiting for memory. Sets rc, left, `touched`: what it asked of production, and
+# `reached`: whether it had got to its wait when the stop came, without which the rest says nothing.
 # quiet_gap says nothing while it waits for memory, so its queue marker is the sign that it has got there.
 stop_waiting() { # <pid> <out dir>
     local i
+    reached=no
     for ((i = 0; i < 90; i++)); do
-        if logged "$2" "waiting: free" || [ -n "$(ls "$locks/m5-window-queued" 2>/dev/null)" ]; then break; fi
+        if logged "$2" "waiting: free" || [ -n "$(ls "$locks/m5-window-queued" 2>/dev/null)" ]; then reached=yes; break; fi
         kill -0 "$1" 2>/dev/null || break
         sleep 1
     done
@@ -1043,8 +1131,10 @@ g11_case() { # <label> <script> <step kind> <what the step must find> <what boot
         fresh
         g11_window "$script" "$WORK/g11-$label-waiting" 100000 "$@" &
         stop_waiting $! "$WORK/g11-$label-waiting"
-        waiting="rc=$rc, left $left, production touched $touched time(s)"
-        if [ "$rc" != 143 ] || [ "$left" != 0 ] || [ "$touched" != 0 ]; then bad="waiting: $waiting"; fi
+        waiting="reached its wait: $reached, rc=$rc, left $left, production touched $touched time(s)"
+        if [ "$reached" != yes ] || [ "$rc" != 143 ] || [ "$left" != 0 ] || [ "$touched" != 0 ]; then
+            bad="waiting: $waiting"
+        fi
     fi
     fresh; echo "$kind" >"$home/hold"
     g11_window "$script" "$WORK/g11-$label-step" 0 "$@" &
@@ -1152,6 +1242,63 @@ else
         verdict 1 "fused-gate lock" "waited=$waited owner=[$owner] gate runs beside the rival=${beside:-0} rc=$rc gate runs after=${after:-0} left=$left"
     fi
 fi
+
+# ---------------------------------------------------------------- G13 the driver's gate, beside its own window's helper
+# bench_port_fixes.py will not start a cell while another benchmark tool is running, and it tells one by
+# its command line. port_flag_window.sh samples the load from a background loop of its own, which ps
+# lists under the window's command line. The driver counted that loop as a rival for as long as the
+# window lived, so the gate could not pass at any load. On 2026-12-23 the nightly sweep's gate named that
+# sampler in 291 of its 295 minute reports, over five hours with production shut down for the window.
+# (The load was over its ceiling all that night as well: the sampler did not cost that night, it would
+# have cost every quiet one.) Nothing here had ever run the driver's gate under a window, so nothing here
+# saw it. A window's own helper must not hold its driver, and another window still must.
+say ""
+say "G13 bench_port_fixes.py gate: a window's own helper is not a rival, another window is"
+g13="$WORK/g13/rust/tools/parity"; mkdir -p "$g13"
+cat >"$g13/helper_window.sh" <<'EOF'
+#!/bin/bash
+# Stands in for a window: a background loop of its own, as the load sampler is, then the driver's gate.
+( while :; do sleep 1; done ) >/dev/null 2>&1 &
+helper=$!
+printf 'helper %s\n' "$helper"
+"$PY" -c '
+import sys
+sys.path.insert(0, sys.argv[1])
+import bench_port_fixes as driver
+busy = driver.foreign_busy()
+pid, command = driver.FOREIGN_HIT[0] or (0, "")
+print("gate", "busy" if busy else "quiet", pid, command)' "$1"
+kill "$helper" 2>/dev/null
+wait "$helper" 2>/dev/null
+EOF
+cat >"$g13/rival_window.sh" <<'EOF'
+#!/bin/bash
+# Stands in for another window that is up at the same time. Its sleep goes when it does.
+sleep 60 &
+trap 'kill $! 2>/dev/null' EXIT
+wait $!
+EOF
+g13_gate() { PY="$PY" bash "$g13/helper_window.sh" "$HERE/../../../scripts/bench/qwen4_port" 2>&1; }
+out="$(g13_gate)"
+helper="$(printf '%s\n' "$out" | sed -n 's/^helper //p')"
+alone="$(printf '%s\n' "$out" | sed -n 's/^gate //p')"
+printf '     with only its own helper up (pid %s): %s\n' "${helper:-?}" "${alone:-no answer: $(printf '%s' "$out" | tail -1)}"
+bash "$g13/rival_window.sh" >/dev/null 2>&1 &
+rival=$!
+sleep 1
+beside="$(g13_gate | sed -n 's/^gate //p')"
+kill "$rival" 2>/dev/null; wait "$rival" 2>/dev/null
+printf '     with another window up (pid %s): %s\n' "$rival" "${beside:-no answer}"
+case "$alone" in
+    "quiet "*)
+        case "$beside" in
+            "busy $rival "*) verdict 0 "driver gate" "its own window's helper does not hold it, and another window does";;
+            *) verdict 1 "driver gate" "another window beside it was not counted as a rival (it said: ${beside:-nothing})";;
+        esac;;
+    "busy $helper "*) verdict 1 "driver gate" "the window's own helper counts as a rival, so the gate cannot pass under that window";;
+    "busy "*) verdict 1 "driver gate" "not run alone: another benchmark tool is up (${alone#busy })";;
+    *) verdict 1 "driver gate" "the gate gave no answer: $(printf '%s' "$out" | tail -1)";;
+esac
 
 say ""
 say "=== $PASSN guards proven, $FAILS inert ==="
