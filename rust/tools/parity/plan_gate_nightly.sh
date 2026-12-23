@@ -219,11 +219,14 @@ EOF
 say "step 1 aggregator rc=$?"
 
 # ---------------------------------------------------------------- step 2: the sweep
-# A longer quiet deadline than the daytime default: the point of running overnight is to wait for real quiet
-# rather than error out at fifteen minutes.
+# No quiet deadline of its own. This gave the sweep an hour, "to wait for real quiet rather than error out
+# at fifteen minutes". The sweep now does that waiting in its queue, before it takes the lock, with
+# production up. What the deadline bounds is a cell that finds the machine busy once the lock is held and
+# production is down, and an hour of that, a cell, is the night of 2026-12-23. The sweep's own default
+# applies; a QUIET_DEADLINE in this script's environment still reaches it.
 say "--- step 2: port flag sweep ---"
 SWEEP_DIR="$WORKTREE/rust/tools/parity/results/port-flags-$STAMP"
-QUIET_DEADLINE="${QUIET_DEADLINE:-3600}" ROUNDS="${ROUNDS:-3}" EVICT=1 OUT_DIR="$SWEEP_DIR" \
+ROUNDS="${ROUNDS:-3}" EVICT=1 OUT_DIR="$SWEEP_DIR" \
     bash "$WORKTREE/rust/tools/parity/port_flag_window.sh"
 say "step 2 rc=$? dir=$SWEEP_DIR"
 

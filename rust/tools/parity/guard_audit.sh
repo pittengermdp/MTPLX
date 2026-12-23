@@ -713,7 +713,7 @@ fresh() { # each case starts from an empty stand-in home, whatever the one befor
         "$home"/driver.pid "$home"/driver-stopped "$home"/builds "$home"/slow-build \
         "$home"/hold "$home"/steps "$home"/step.pid "$home"/grand.pid "$home"/step-stopped \
         "$home"/launchctl "$home"/curl "$home"/rival "$home"/asked-limits "$home"/cells \
-        "$home"/cell-limits "$home"/cell-rc "$home"/raise-priority
+        "$home"/cell-limits "$home"/cell-rc "$home"/raise-priority "$home"/chain-deadline
     rm -rf "$locks/m5-window-priority"
     : >"$home/production-up" # G11's stand-in production serve is resident until a window evicts it
     rm -rf "$locks/m5-model-load"
@@ -1511,6 +1511,35 @@ else
     else
         verdict 1 "flag cell failure" "planned=$want started=${cells:-0} rc=$rc record=[$record] left=$left"
     fi
+fi
+
+# ---------------------------------------------------------------- G15 the nightly chain and the sweep's deadline
+# plan_gate_nightly.sh started the sweep with a quiet deadline of an hour, "to wait for real quiet rather
+# than error out at fifteen minutes". That deadline is how long a cell may wait once the lock is held and
+# production is down: on 2026-12-23 five cells waited it out, five hours, for no row. The sweep waits for
+# quiet in its queue now, so the chain gives it no deadline of its own, and one it is given still passes.
+say ""
+say "G15 plan_gate_nightly.sh gives the sweep no quiet deadline of its own"
+chain="$WORK/g15-tree"
+mkdir -p "$chain/rust/tools/parity"
+cat >"$chain/rust/tools/parity/port_flag_window.sh" <<'EOF'
+#!/bin/bash
+# Stands in for the sweep: writes down the quiet deadline it was started with, or that it was given none.
+printf '%s\n' "${QUIET_DEADLINE-none}" >"$HOME/chain-deadline"
+EOF
+chain_gives() { # [NAME=value...]: run the shipped chain on the stand-ins; prints what its sweep was started with
+    fresh
+    env -u QUIET_DEADLINE "$@" HOME="$home" WORKTREE="$chain" CARGO="$WORK/g11-step" RS="$WORK/g11-step" PY="$PY" \
+        OUT_DIR="$WORK/g15-out" bash "$HERE/plan_gate_nightly.sh" >/dev/null 2>&1
+    cat "$home/chain-deadline" 2>/dev/null || printf 'no sweep was started'
+}
+own="$(chain_gives)"
+given="$(chain_gives QUIET_DEADLINE=123)"
+printf '     the sweep is started with a deadline of: %s; and when the chain is given 123: %s\n' "$own" "$given"
+if [ "$own" = none ] && [ "$given" = 123 ]; then
+    verdict 0 "nightly deadline" "the chain gives the sweep no quiet deadline of its own, and passes on one it is given"
+else
+    verdict 1 "nightly deadline" "with none given the sweep was started with [$own]; given 123, with [$given]"
 fi
 
 say ""
