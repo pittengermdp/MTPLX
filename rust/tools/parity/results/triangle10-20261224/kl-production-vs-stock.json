@@ -1,0 +1,142 @@
+{
+ "summary": {
+  "cases": 10,
+  "identical": 0,
+  "steps": 191,
+  "mean_kl": 0.010858109320924991,
+  "max_kl": 0.5650673368488097,
+  "top1_agreement": 0.9476439790575916
+ },
+ "cases": [
+  {
+   "name": "single-user",
+   "identical": false,
+   "first_divergence": 49,
+   "tokens": [
+    128,
+    128
+   ],
+   "steps": 50,
+   "mean_kl": 0.01486773180827816,
+   "max_kl": 0.11486416163980077,
+   "top1_agreement": 0.98
+  },
+  {
+   "name": "system-and-user",
+   "identical": false,
+   "first_divergence": 19,
+   "tokens": [
+    51,
+    58
+   ],
+   "steps": 20,
+   "mean_kl": 0.0066087224621849084,
+   "max_kl": 0.047045332042578394,
+   "top1_agreement": 0.95
+  },
+  {
+   "name": "code-question",
+   "identical": false,
+   "first_divergence": 40,
+   "tokens": [
+    128,
+    128
+   ],
+   "steps": 41,
+   "mean_kl": 0.003655125896337168,
+   "max_kl": 0.03239428149087989,
+   "top1_agreement": 0.975609756097561
+  },
+  {
+   "name": "multi-turn-with-reasoning",
+   "identical": false,
+   "first_divergence": 42,
+   "tokens": [
+    85,
+    81
+   ],
+   "steps": 43,
+   "mean_kl": 0.004404455609190881,
+   "max_kl": 0.04867666827332859,
+   "top1_agreement": 0.9767441860465116
+  },
+  {
+   "name": "reasoning-content-field",
+   "identical": false,
+   "first_divergence": 2,
+   "tokens": [
+    128,
+    128
+   ],
+   "steps": 3,
+   "mean_kl": 0.047657700908745805,
+   "max_kl": 0.12337130566393317,
+   "top1_agreement": 0.6666666666666666
+  },
+  {
+   "name": "unicode-and-whitespace",
+   "identical": false,
+   "first_divergence": 12,
+   "tokens": [
+    128,
+    128
+   ],
+   "steps": 13,
+   "mean_kl": 0.005824610161212144,
+   "max_kl": 0.018135721127050333,
+   "top1_agreement": 0.9230769230769231
+  },
+  {
+   "name": "literal-control-strings",
+   "identical": false,
+   "first_divergence": 2,
+   "tokens": [
+    128,
+    128
+   ],
+   "steps": 3,
+   "mean_kl": 0.002645734427060776,
+   "max_kl": 0.007126321033552145,
+   "top1_agreement": 0.6666666666666666
+  },
+  {
+   "name": "thinking-off",
+   "identical": false,
+   "first_divergence": 0,
+   "tokens": [
+    10,
+    11
+   ],
+   "steps": 1,
+   "mean_kl": 0.5650673368488097,
+   "max_kl": 0.5650673368488097,
+   "top1_agreement": 0.0
+  },
+  {
+   "name": "effort-low",
+   "identical": false,
+   "first_divergence": 2,
+   "tokens": [
+    27,
+    25
+   ],
+   "steps": 3,
+   "mean_kl": 0.0030004792611423906,
+   "max_kl": 0.008723885250412115,
+   "top1_agreement": 0.6666666666666666
+  },
+  {
+   "name": "developer-role",
+   "identical": false,
+   "first_divergence": 13,
+   "tokens": [
+    128,
+    128
+   ],
+   "steps": 14,
+   "mean_kl": 0.004170505354187197,
+   "max_kl": 0.01274781101907892,
+   "top1_agreement": 0.9285714285714286
+  }
+ ]
+}

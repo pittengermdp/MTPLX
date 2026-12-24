@@ -41,7 +41,7 @@ does and compare the Rust port with it.
 | `guard_audit.sh` | Feeds every window guard an input that **must** trip it and prints what the guard answered, extracting each Python block from the shipped script so a fix cannot pass by drifting from the code that runs. Exit code is the count of inert guards. Added 2026-12-20 after nine guards were found unable to fail -- two sweep ledgers that raised on real results, an adaptive-arm refusal skippable by spelling, a swap read that answered 0.0 when unreadable, a TTFT verdict that priced noise from a fabricated zero at n=1, an `all()` over an empty sequence reporting digests identical, and a driver that raised `StopIteration` instead of naming a held port. On 2026-12-22 four of its own verdicts turned out to be stuck at inert, because the scripts had moved and its inputs had not: the nightly aggregator had begun refusing rows without `"mapped":false`, which every fixture row lacked, and the port-flag ledger had stopped printing the string its case searched for. Fixtures now carry what the scripts require, and a check whose fixture never reaches the code under test says that, rather than reporting the guard's own failure. On 2026-12-23 each guard was broken on purpose, one line at a time, to see whether its verdict noticed. In G2, G3, G5 and G7 it did not always: the swap case put its reading through a copy of `room()` written inside the audit, the sleep-marker case never met a log that held a sleep entry, the TTFT verdict and digest gate passed on a word being absent (so a ledger that raised passed too) and had no case that must resolve or must match, and the failed-cell case took the run count with the cause gone. Five stop cases in G9 to G11 passed when the window never reached the state they stop it in. Each now looks for the answer it expects, and says so when that state was never reached. G13 was added the same day: the driver's quiet gate counted the window's own load sampler as a competing benchmark, so under `port_flag_window.sh` it could not pass at any load. It showed in a night whose minute reports named that sampler 291 times in 295; the load was over its ceiling that night as well. G14 covers what that night's load showed: `port_flag_window.sh` asks the driver's quiet gate before it takes the lock, with the limits a cell is given, and ends its sweep on the driver's exit code for a gate that ran out, and on no other; a window that cannot ask the gate leaves, and a priority flag raised while it asks is seen before the lock. It also covers the resume: what the window holds while it waits (nothing), that it goes on from the refused cell, each case that ends the sweep instead, that a sleep between two holds voids nothing, and that neither a stop landing as the lock is taken or given back nor an owner line that cannot be written leaves a lock behind. G15 runs the nightly chain on stand-ins and reads the quiet deadline its sweep was started with. G16 raises the priority flag in the gap four windows had between reading it and taking the lock (`lane_speed`, `block_census`, `class_timing`, `fullpack_attribution`). The flag directory is there and empty in every case, as it is on the machine, so a window that took the directory itself for a raised flag never starts. G17 covers the sweep's timings cell by cell: it runs the sweep's own merge, validity and ledger blocks on the files of 49 prepared sweeps, with the ceiling and the lag the sweep itself defaults to (each place a load reading comes from and how far it reaches, each thing that is not known about a cell, a sleep in one hold of two, the table with void cells left out, and the run with every cell void, none timed, or a record from before), and then runs the shipped sweep once on the stand-ins, two rounds with a stand-in load, to see that it writes what those cases were given. The sampler's 60 s interval is not exercised. Run it after touching any window script, and on its own: a window running beside it fails the driver checks. |
 | `skew_plan_ab.sh` | Tests whether the routing distribution decides which LUT4 tile plan wins, by A/B-ing the two tilings of the same paired gate/up launch across a concentration ladder (`even`, `uniform`, `zipf0.5/1.0/1.5`, `hot8/16/64`, `pinned8/16`) at the widths the engine prefills. Prints each profile's *measured* occupancy beside its verdict, an `apart_ms` null control (that arm never sees the switch, so its gap is drift), and calls a comparison `plans identical: comparison vacuous` rather than quoting a delta when the switch changes nothing. Falsified the skew hypothesis on 2026-12-20: five resolved rows at 19,376 routes all favored the armed plan. Runs no server, so it takes no model-load lock, but it refuses to start on a contended GPU. Per-pass files are `.jsonl`, which this repo ignores; `summary.json` is the artifact. |
 | `serve --adaptive-block-width` | Not a parity tool, recorded here because its gate is this directory's probe: caps the drafted width to 4 rows once a prompt reaches 2,048 tokens, off by default, and never widens a narrower setting. `probe_served_width.py` proves it engages by reading `speculation.depth` back from a live response -- 5 for a short prompt and 3 for an 8,000-word one on the same server -- and `/health` publishes `adaptive_block_width` so an arm cannot claim a policy it did not load. |
-| `quiet_gap_window.sh` | One quiet window that reconciles the two timers: times the served greedy path with `mtplx-rs parity` at block widths 0/4/6/8, re-runs `verify_class_timing` in the same machine state, sweeps widths through the real server, and prints the ledger side by side -- because the harness implies a 1-row forward near 19.9 ms where the served arm measured 10.508 ms, so its class shares are ordinal until that is settled. Greedy only: `parity` exposes no sampling flags. A stop (TERM or INT) ends the window at once, whichever step it is in, the width sweep it starts included. |
+| `quiet_gap_window.sh` | One quiet window that reconciles the two timers: times the served greedy path with `mtplx-rs parity` at block widths 0/4/6/8, re-runs `verify_class_timing` in the same machine state, sweeps widths through the real server, and prints the ledger side by side -- because the harness implied a 1-row forward near 19.9 ms where the served arm measured 10.508 ms, so its class shares were ordinal until that is settled -- the 10.508 ms figure is from an older build; the 2026-12-24 run from trunk's own tree fits 16.5 ms + 1.80 ms/row against the served 19.8 ms + 1.88 ms/row, which agrees once per-token work outside the forward is counted, and it also exposed that the window defaulted WORKTREE to a checkout 98 commits behind. Greedy only: `parity` exposes no sampling flags. A stop (TERM or INT) ends the window at once, whichever step it is in, the width sweep it starts included. |
 | `block_census_window.sh` | Probes every `stock.env` pin on the block-drafter arm of the full pack, into the directory the attribution window used, so traces already measured are reused and only the missing variables load the pack. This is the arm production serves and the one no slice can reach. A stop (TERM or INT) ends the census at once: it goes, with the reference it has running, before the lock is given back and production restored. It takes the lock in the pass of its queue that found the lock free, the priority flag down and room for the pack: it used to take it in a second loop that waited on the lock alone, so a window that lost the lock to another took it the moment that one finished, with the flag and the memory unread. |
 | `results/fullpack-20261219/summary.json` | The same census on 40 layers: `ar-short` closes the attribution (the 5 alone equal all 49, the other 44 equal bare), `ar-long` keeps the 44 inert but not the 5 sufficient, and the `block4` arm fails both -- plus the stock cell per arm, which shows the port's ~1e-7 agreement holding on short prompts and 1.709e-02 at 8K. |
 | `lut4_mm_ref.py` | Runs Python's float32 `lut4_lm` reference (`_lut4_indexed_mm_ref`) on seeded inputs and writes `lut4-mm-ref.json`: input digests and every output's bf16 bits, for `cargo test -p mtplx-mlx lut4`. Loads no model and reads no pack. |
@@ -126,6 +126,111 @@ rounding; one at a wide margin points at a defect.
 
 Both processes must see the same `MLX_ENABLE_TF32` (unset in both is fine): it
 changes every f32 matmul, quantized matmul and SDPA result on M5.
+
+### The ten-case arm (2026-12-24)
+
+Everything above runs `reference.py --only-model-cases`, which is three cases. The file holds ten,
+and seven of them exercise things the three do not: a second reasoning turn, `reasoning_content`
+carried on an assistant message, non-ASCII and CRLF input, literal control sequences
+(`\u003c\|im_end\|\u003e` and friends) inside user text, `enable_thinking: false`,
+`reasoning_effort: low`, and a `developer` role. Dropping that flag is the whole change to the
+procedure; the summaries and the run log are in `results/triangle10-20261224/`. The three trace
+files themselves (~800 KB of per-step top-5 logits) stayed out of the tree, in keeping with how the
+other windows commit summaries rather than dumps: re-running the three commands above without
+`--only-model-cases` regenerates them.
+
+| arm against the stock reference | identical | steps | mean KL | max KL | top-1 |
+| --- | --- | --- | --- | --- | --- |
+| **the port** (`parity --trace`) | **10 of 10** | 941 | **1.451e-07** | 3.757e-05 | **1.0000** |
+| production's own default arm | 0 of 10 | 191 | 1.086e-02 | 5.651e-01 | 0.9476 |
+
+The step column is `compare_kl.py`'s compared prefix, `min(len(stock), len(candidate), agreeing + 1)`:
+for a case that diverges it stops at the first differing step, so production's 191 is how far the two
+engines agreed, not how much it generated. The port's 941 is the full length of all ten cases
+(128+51+128+85+128+128+128+10+27+128), because nothing diverged. Mean and max KL are therefore taken
+over the agreed prefix on the diverging arm -- the same rule on both rows, and the reason a `top-1` of
+0.9476 is a statement about agreement rather than about a longer stream.
+
+`compare` reports top-1 logit gap `0.0000` on every traced step of all ten port cases, so there is no
+near-tie in the set that a rounding difference could have flipped. Production's arm diverges as early
+as step 0 on `thinking-off` (top-1 0.0000 there) and at step 2 on three more. So on the axis the plan
+calls quality, measured per step against the arm the parity record is written against, the port is the
+faithful engine and the served production lanes are the ones that move bits -- now over ten cases
+rather than three.
+
+**Why the served-vs-served gate reads worse, and what that is worth.** The same day's
+`lut4_token_gate.py --all-cases --arm stock` run (`results/quality-wide-20261224.json`) prints
+`2 of 10 ... attributed: 2 agree, 3 python_served_runtime, 5 unexplained_numerics`. Those two
+harnesses are not in conflict; they measure different programs. The gate puts a chat request through
+two *servers*, and a server route is a third body of code on each side -- template application,
+reasoning split, sampler, session state -- so its exact-text verdict over 128 tokens says something
+about the served paths, not about parity. Two checks were run before writing that down rather than
+excusing it:
+
+- It is not a reasoning-placement artifact. Splitting both sides at the template's close-thinking
+  marker equalises none of the five (`after_thinking` is equal on no case), even though
+  `developer-role` looks like placement at a glance: Python answers 413 characters where the port
+  answers 45.
+- It is not sampling noise. All ten rows on both sides repeated their own answer at
+  `temperature=0`, which is what the gate's repeat control exists to establish.
+
+Treat a served-vs-served disagreement as a prompt to run the per-step comparison above, and the
+per-step comparison as the parity claim.
+
+## Where a decode forward's time goes (2026-12-24)
+
+`verify_class_timing` on trunk's own tree, rows 2/4/8/16, histories 128 and 2048, 25 rounds
+(`results/class-timing-trunk-20261224/class-timing.log`). Medians at 2 rows, the shape a one-token
+decode step takes:
+
+| item | ms | share of the 20.06 ms forward | marginal cost per added row |
+| --- | --- | --- | --- |
+| MoE block | 8.711 | 43.4% | 0.95 ms |
+| -- of which routed experts | 5.862 | (part of MoE) | 0.85 ms |
+| GDN recurrence | 3.566 | 17.8% | 0.25 ms |
+| PLE / hyper-connection | 2.802 | 14.0% | 0.16 ms |
+| Attention | 1.390 | 6.9% | 0.34 ms |
+| Head | 1.201 | 6.0% | 0.11 ms |
+| graph build (host, not GPU) | 3.261 | 16.3% of the round | +0.93 ms across 14 rows |
+| sum of the five classes | 17.670 | 88.1% | -- |
+| whole forward | 20.063 | 100% | 1.80 ms |
+
+Three things follow, and the row about the earlier tree is what makes the first one worth stating.
+
+**The two timers agree.** Fitting these: 1.80 ms/row with a 16.5 ms intercept. The served harness
+fitted 19.8 ms + 1.88 ms/row the same day (`results/pyslope4-20261224-092200/fit.txt`). The slopes match to
+4%, and the ~3.3 ms difference in intercept is per-token work outside the timed forward -- sampler,
+argmax, cache append, response assembly. The README's standing caveat that "the harness implies ~19.9
+ms where the served arm measured 10.508 ms, so class shares are ordinal" was comparing against a
+number from an older build; the served AR figure today is 18.2 ms/token, so **the class shares above
+are absolutes, not ordinals**. `quiet_gap_window.sh` remains the tool that measures both in one machine
+state; it was not run for this, because its pinned input
+(`results/fullpack-20261219/ar-short/py-bare.json`) exists only in the `perf` checkout, and generating
+it from trunk's Python would have compared trunk's reference against a 98-commit-old engine.
+
+**The tree mattered more than the difference being sought.** The same tool run from `perf`
+(`results/class-timing-20261221-084227`) reports 2 rows at 21.892 / **31.001** ms with build 5.886 --
+a median 41% above its own minimum, and nearly twice the host-side build cost. Trunk reports
+19.800 / 20.063 with build 3.261. That is why `class_timing_window.sh` and `quiet_gap_window.sh` now
+default to the tree they were run from and log it: a per-forward cost model fitted to an unnamed
+engine is not a measurement.
+
+**What the deficit is made of.** Two measured served fits, same machine, same pack, 2026-12-24
+(`results/pyslope4-20261224-092200/fit.txt`): the port is
+**19.8 ms + 1.88 ms/row** at short prompts where production is **9.5 ms + 1.70 ms/row** -- a ~10 ms
+fixed gap with comparable slopes, wider at length (20.8 vs 14.8 fixed at 2,048; 21.1 vs 13.2 at
+8,192). Inside the port's own forward the fixed part breaks down, in order of size, as:
+
+- the MoE block, 8.7 ms of the 20.1 ms round. The launch census says this is not launch count -- the
+  port dispatches ~43% *fewer* graph steps than qwen4 and pays ~2.3x per dispatch -- so it is work per
+  dispatch in the LUT4/affine dequant path;
+- graph build, 3.3 ms of host time inside the round, which grows only to 5.2 ms across fourteen added
+  rows. Production replays compiled programs and does not pay it per forward;
+- ~3.3 ms per token outside the timed forward entirely (the served intercept 19.8 less the harness's
+  16.5): sampler, argmax, cache append, response assembly.
+
+Halving the MoE block and dropping the graph build accounts for most of the 10 ms. None of it is a
+fused-lane port, and the fused lanes measured inert.
 
 ## Speculative decoding (phase 2)
 

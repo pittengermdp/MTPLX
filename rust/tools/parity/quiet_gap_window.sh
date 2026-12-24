@@ -26,10 +26,17 @@
 set -uo pipefail
 
 REPO="${REPO:-$HOME/development/MTPLX}"
-WORKTREE="${WORKTREE:-$REPO/.qwen/worktrees/perf}"
+# The tree under test is the one this script was run from. The default named
+# `.qwen/worktrees/perf`, which sits behind trunk, so a copy of this window anywhere else wrote its
+# outputs into that checkout and timed *its* Rust code in step 2 while steps 1 and 3 served whatever
+# binary `RS` resolved to -- three steps, two engines, one header claiming one binary.
+WORKTREE="${WORKTREE:-$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")/../../.." && pwd)}"
 PACK="${PACK:-$HOME/.mtplx/models/Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Speed}"
 PY="${PY:-$HOME/Library/Application Support/MTPLX/runtime-venv/bin/python}"
-RS="${RS:-$HOME/.cargo-target/release/mtplx-rs}"
+# Not defaulted to the machine-wide target directory: that path holds whichever worktree built last.
+# Empty means "build it below, from WORKTREE"; an operator may still name a binary, and then the
+# digest line under the header records which one ran.
+RS="${RS:-}"
 LOCK="$HOME/.mtplx/locks/m5-model-load"
 QUEUED="$HOME/.mtplx/locks/m5-window-queued"
 PRIORITY="$HOME/.mtplx/locks/m5-window-priority"
@@ -45,8 +52,22 @@ mkdir -p "$OUT_DIR"
 exec >>"$LOG" 2>&1
 say() { printf '%s %s\n' "$(date '+%H:%M:%S')" "$*"; }
 say "=== quiet gap window $STAMP ==="
+say "tree $WORKTREE at $(git -C "$WORKTREE" rev-parse --short HEAD 2>/dev/null || echo 'not a git checkout')"
+
+# Build the parity binary before anything is timed, from the same tree step 2's `cargo test` will
+# compile, into that tree's own target directory. Without this the window could report a served
+# ms/token from one engine beside a class breakdown from another and call it one machine state.
+if [[ -z "$RS" ]]; then
+    export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$WORKTREE/rust/target}"
+    ( cd "$WORKTREE/rust" && PATH="$HOME/.cargo/bin:$PATH" cargo build --release -p mtplx-cli ) || {
+        say "abort: the release build failed"
+        exit 1
+    }
+    RS="$CARGO_TARGET_DIR/release/mtplx-rs"
+fi
 say "binary $RS sha256 $(shasum -a 256 "$RS" 2>/dev/null | cut -c1-16)"
-[[ -x "$RS" ]] || { say "abort: no release binary"; exit 1; }
+say "class timing builds from $WORKTREE/rust, target dir ${CARGO_TARGET_DIR:-cargo default}"
+[[ -x "$RS" ]] || { say "abort: no release binary at $RS"; exit 1; }
 for need in "$BASE/ar-short/py-bare.json" "$BASE/cases-short.json"; do
     [[ -e "$need" ]] || { say "abort: $need missing (run fullpack_attribution_window.sh first)"; exit 1; }
 done
