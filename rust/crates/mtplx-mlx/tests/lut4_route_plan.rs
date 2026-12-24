@@ -89,7 +89,7 @@ fn block(
     x: &mlx_rs::Array,
     indices: &mlx_rs::Array,
     share: bool,
-) -> Result<(Vec<f32>, u32), String> {
+) -> Result<(Vec<f32>, u32, Vec<(String, u32)>), String> {
     let _ = launches::take();
     let (gated, folded, plan) = gate
         .forward_planned(x, indices, false, false)
@@ -98,13 +98,19 @@ fn block(
     let (out, _, _) = down
         .forward_with_plan(&gated, indices, false, folded, reused)
         .map_err(|e| e.to_string())?;
-    let steps = launches::take().total();
+    let census = launches::take();
+    let steps = census.total();
+    let hist: Vec<(String, u32)> = census
+        .rows()
+        .into_iter()
+        .map(|(site, count)| (site.to_string(), count))
+        .collect();
     out.eval().map_err(|e| e.to_string())?;
     // The launch writes bf16, and `as_slice::<f32>` on a bf16 buffer panics inside MLX rather than
     // returning an error, so the conversion is explicit. Bit-for-bit comparison is the point: a
     // different ordering would show up as a different element here, not within a tolerance.
     let host = out.as_dtype(Dtype::Float32).map_err(|e| e.to_string())?;
-    Ok((host.as_slice::<f32>().to_vec(), steps))
+    Ok((host.as_slice::<f32>().to_vec(), steps, hist))
 }
 
 #[test]
@@ -128,8 +134,8 @@ fn one_plan_serves_two_launches_with_identical_output() -> Result<(), String> {
     // and a tie handled differently between the arms.
     let indices = mlx_rs::Array::from_slice(&[1i32, 5, 5, 2, 0, 1, 7, 3], &[TOKENS, TOP_K]);
 
-    let (unshared_out, unshared_steps) = block(&gate, &down, &x, &indices, false)?;
-    let (shared_out, shared_steps) = block(&gate, &down, &x, &indices, true)?;
+    let (unshared_out, unshared_steps, unshared_hist) = block(&gate, &down, &x, &indices, false)?;
+    let (shared_out, shared_steps, shared_hist) = block(&gate, &down, &x, &indices, true)?;
 
     assert!(
         shared_steps > 0 && unshared_steps > 0,
@@ -145,5 +151,15 @@ fn one_plan_serves_two_launches_with_identical_output() -> Result<(), String> {
         "the shared plan should enqueue fewer steps: shared {shared_steps}, unshared {unshared_steps}"
     );
     println!("steps per block: unshared {unshared_steps}, shared {shared_steps}");
+    for (site, count) in &unshared_hist {
+        let after = shared_hist
+            .iter()
+            .find(|(name, _)| name == site)
+            .map(|(_, c)| *c)
+            .unwrap_or(0);
+        if after != *count {
+            println!("  {site}: {count} -> {after}");
+        }
+    }
     Ok(())
 }

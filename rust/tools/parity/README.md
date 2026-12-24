@@ -283,6 +283,61 @@ fixed gap with comparable slopes, wider at length (20.8 vs 14.8 fixed at 2,048; 
 Halving the MoE block and dropping the graph build accounts for most of the 10 ms. None of it is a
 fused-lane port, and the fused lanes measured inert.
 
+## The MoE block is bytes per launch, not dispatch count -- and the lane that fixes it is stamped on (2026-12-24)
+
+The class breakdown puts **8.711 ms of a ~19 ms token in the MoE block** (43.4% of the round). Priced
+against the pack's own geometry (`config.json`: hidden 2048, `moe_intermediate` 512, 256 experts,
+`top_k` 8, 40 layers, group 32, `lut4_lm` 4-bit, with `mtplx_recipe.dn8_layers` where down is 8-bit):
+
+- **641 MB of expert weights are read per token** (16.02 MB per layer across the 8 routed experts).
+- At the 478 GB/s this same log measures, that is a **1.34 ms floor**.
+- The measured 8.711 ms is **~74 GB/s achieved, 6.5x off the roofline** -- ~218 us per layer for three
+  projections over eight experts, ~9 us per ~668 KB expert-matrix.
+
+This contradicts a conclusion this file recorded and acted on. When the launch census showed the port
+issuing ~43% **fewer** graph steps than Python while still being slower, the plan to "port the coalesced
+LUT4 lane for speed" was retired. That inference was wrong: fewer launches does not imply better bytes
+per launch, and a 6.5x roofline gap is a statement about how reads are arranged, not how often they
+start.
+
+**What production runs that the port does not.** `MTPLX_QWEN4_MOE_COALESCED` is Python's
+`mtplx/kernels/moe_grouped_verify.py` -- "Class-A bit-exact expert-coalesced + shared-fused MoE verify
+kernels", fusing the routed experts, the shared expert, the weighted combine and the optional
+hyper-connection write across widths M=1..16. Two facts about it were missing until today:
+
+1. **Production arms it without anyone exporting it.** `qwen4_moe_coalesced_enabled()` defaults to
+   `False`, but the server stamps its own lanes: `mtplx/server/openai.py` calls
+   `fast_lane_env_stamp(family, capabilities=...)` and applies each key only where the operator exported
+   nothing (`if not str(os.environ.get(key) or "").strip()`). For `qwen4_exp` and `qwen4_moe` that stamp
+   sets `MTPLX_QWEN4_MOE_COALESCED=1` along with `MTPLX_QWEN4_QPRODUCT`, `MTPLX_ROW_STABLE_QPRODUCT`,
+   `MTPLX_PLE_FAST_DECODE` and `MTPLX_QWEN4_DEFERRED_GDN_COMMIT`. None of them appears in the recorded
+   `production.env`, which holds seven operator exports. Resolved view:
+   `results/lane-speed-20261224-125728/effective-env.json`.
+2. **It is worth about 40%.** `results/lane-speed-20261220-091612`: Python's default arm 13.54 ms/token
+   at 2,048 versus `coalesced-off` 18.92 (+39.8%), and `pair-off` 19.06 (+40.8%). The same table already
+   placed the port inside that picture: **`port-ar` 19.79 ms/token against `all-off` 19.57** -- the port
+   sits essentially at *Python with the lanes off*. Its gap to production is not a general trunk tax; it
+   is specifically the lanes the stamp turns on.
+
+**Tractability, with the cost named.** The port already launches Metal kernels through
+`mx.fast.metal_kernel` (`lut4/kernels.rs` caches `FWHT32_KERNEL` and `TILES_KERNEL` per thread), so this
+is kernel-source work rather than new plumbing. Python's file is 7,854 lines with siblings
+`moe_staged_nax.py` (3,979) and `moe_persistent_m27.py` (2,756); the decode-relevant subset is much
+smaller -- M=1..8, routed plus shared fused -- and because the lane is Class-A bit-exact the gate is
+pass/fail, not a tolerance: `compare` must stay 10 of 10 identical, which is where the port sits today.
+
+**Ordering that follows from the measurements:** MoE coalescing first (5.4 ms of headroom above a 1.34 ms
+floor), compiled-step replay second (~2.4 ms, and it needs the cache restructure below), the sampler
+residual last -- after PR #81's fusion that span is GPU time surfacing at the first read, so reordering
+further cannot help, and it belongs with the kernel work.
+
+`lane_env_contrast.py` is the tool that found this. It resolves the stamp from the same code the server
+runs, merges it with the operator exports under the server's own precedence, and reports per arm whether
+an assignment is a contrast at all. It returns **unknown** rather than **null** for
+`MTPLX_FUSED_GATE_UP`, `MTPLX_PREFILL_MOE_FUSED_OUT_H32` and `MTPLX_FUSED_QSA_QKV`, which are read
+"on unless explicitly falsy" by rules outside the stamp -- calling those null would have refused three
+genuine contrasts, and a checker that reddens correct work is its own defect.
+
 ## Why the graph build is not yet replayed (2026-12-24)
 
 The phase instrument prices host graph construction at **2.4-2.7 ms of a ~19 ms token** (the class
