@@ -1,0 +1,25 @@
+14:16:32 === plan sweep opened ===
+14:16:32 queue clear; building the bench once
+    Finished `release` profile [optimized] target(s) in 1.80s
+  Executable tests/lut4_pairing.rs (target/release/build/mtplx-mlx/f3a8b240757b99f0/out/lut4_pairing-f3a8b240757b99f0)
+14:16:33 --- plan tm=2 tn=2 rg=2 tx=32 (tile_rows=64 threads=128)
+14:16:35 rc=0 rows       16
+14:16:35 --- plan tm=2 tn=2 rg=1 tx=32 (tile_rows=32 threads=64)
+14:16:36 rc=0 rows       16
+14:16:36 --- plan tm=2 tn=4 rg=1 tx=32 (tile_rows=32 threads=32)
+14:16:38 rc=0 rows       16
+14:16:38 --- plan tm=2 tn=4 rg=2 tx=32 (tile_rows=64 threads=64)
+14:16:39 rc=0 rows       16
+14:16:39 --- plan tm=2 tn=4 rg=4 tx=32 (tile_rows=128 threads=128)
+14:16:41 rc=0 rows       16
+14:16:41 --- plan tm=4 tn=2 rg=1 tx=32 (tile_rows=64 threads=64)
+14:16:42 rc=0 rows       16
+14:16:42 --- plan tm=2 tn=2 rg=4 tx=32 (tile_rows=128 threads=256)
+14:16:44 rc=0 rows       16
+14:16:44 --- plan tm=2 tn=2 rg=8 tx=32 (tile_rows=256 threads=512)
+14:16:45 rc=0 rows       16
+14:16:45 --- plan tm=2 tn=2 rg=2 tx=0 (tile_rows=64 threads=128)
+14:16:47 rc=0 rows       16
+14:16:47 --- plan tm=2 tn=2 rg=2 tx=16 (tile_rows=64 threads=128)
+14:16:48 rc=0 rows       16
+14:16:48 === closed ===
