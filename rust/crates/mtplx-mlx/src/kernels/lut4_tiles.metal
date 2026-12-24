@@ -1,9 +1,9 @@
 
-    constexpr int BN = 64;
+    constexpr int BN = BNW;
     constexpr int BK = 64;
     constexpr short SK = 32;
     constexpr short TK = SK / 16;
-    constexpr int WN = 4 / TNF;    // column groups over the staged 64 weight rows
+    constexpr int WN = (BN / 16) / TNF;    // column groups over the staged 64 weight rows
     constexpr int SMR = 16 * TMF;  // rows a simdgroup holds
     constexpr int BM = SMR * RG;
     constexpr int PACK = get_pack_factor<BITS, 8>();

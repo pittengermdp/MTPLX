@@ -144,6 +144,16 @@ pub struct Plan {
     pub tm: i32,
     /// Column fragments per simdgroup (`TNF`).
     pub tn: i32,
+    /// Weight rows a threadgroup stages (`BN`): 64 as Python's shader does, or 32.
+    ///
+    /// Halving it doubles the column tiles of an unpaired launch (`OUTC / BN` for a plain store) and halves
+    /// the threadgroup memory each holds, and both raise residency -- which is what the decode launch is short
+    /// of: ~128 threadgroups against ~40 cores, with `DB` staging 18.4 KB so only one fits per core at a time.
+    /// Legal only while `OUT_STEP` stays at least 32 columns, so a **paired folded** launch (the served
+    /// gate/up, whose epilogue runs the block-32 Hadamard in registers) must keep 64; [`tiles`] refuses
+    /// anything else, because `lut4_tiles.metal` has no `static_assert` of its own to catch it -- the note at
+    /// `a_compatible_down_module_moves_its_rotation_into_the_epilogue` describes Python's shader, not this one.
+    pub bn: i32,
     /// Row groups per threadgroup (`RG`).
     pub rg: i32,
     /// Whether the weight tile is double-buffered (`DB`).
@@ -159,10 +169,13 @@ impl Plan {
         16 * self.tm * self.rg
     }
 
-    /// Threads a threadgroup has.
+    /// Threads a threadgroup has: `RG` row groups of `BN / 16 / TNF` column groups of one simdgroup each.
+    ///
+    /// The `4` here was `BN / 16` evaluated at Python's fixed width, and it is what made `threads()` and the
+    /// shader's `WN` agree; with `BN` a parameter both must read from the plan.
     #[must_use]
     pub const fn threads(self) -> i32 {
-        32 * self.rg * (4 / self.tn)
+        32 * self.rg * ((self.bn / 16) / self.tn)
     }
 
     /// The threads that dequantize (`LT`): the largest power of two the
@@ -181,11 +194,24 @@ impl Plan {
         lt
     }
 
+    /// Columns one threadgroup writes: `BN / 2` when paired (half the staged rows are the up projection) and
+    /// `BN` otherwise. The shader's folded epilogue needs this at least 32.
+    #[must_use]
+    pub const fn out_step(self, paired: bool) -> i32 {
+        if paired { self.bn / 2 } else { self.bn }
+    }
+
     /// Whether the plan is one the kernel takes (`Plan.valid`).
+    ///
+    /// `bn / 16 % tn == 0` is the shader's `WN = (BN / 16) / TNF`: a threadgroup's column fragments must
+    /// divide into whole simdgroups, and `threads()` above is computed from the same quotient, so a plan that
+    /// fails it would size the grid for one geometry and launch another.
     #[must_use]
     pub const fn valid(self) -> bool {
         (self.tm == 2 || self.tm == 4)
             && (self.tn == 2 || self.tn == 4)
+            && (self.bn == 32 || self.bn == 64)
+            && (self.bn / 16) % self.tn == 0
             && 1 <= self.rg
             && self.rg <= 16
             && 32 <= self.threads()
@@ -245,12 +271,17 @@ pub fn parse_plan(raw: &str) -> Option<Plan> {
         return None;
     }
     let (mut tm, mut tn, mut rg, mut db, mut tx) = (2, 2, None, true, 0);
+    // A port extension: Python's `_parse_plan_env` has no `bn` and returns None on an unknown key, so a body
+    // carrying one is accepted here and rejected there. That is deliberate for a measuring knob -- the whole
+    // point is to price a width Python's table does not offer -- and it is why the default stays Python's 64.
+    let mut bn = 64;
     for part in raw.split(',') {
         let (key, value) = part.split_once('=').unwrap_or((part, ""));
         let slot = match key.trim() {
             "tm" => &mut tm,
             "tn" => &mut tn,
             "tx" => &mut tx,
+            "bn" => &mut bn,
             "rg" => {
                 rg = Some(python_int(value)?);
                 continue;
@@ -268,6 +299,7 @@ pub fn parse_plan(raw: &str) -> Option<Plan> {
     let plan = Plan {
         tm: or_two(tm),
         tn: or_two(tn),
+        bn,
         rg: rg?,
         db,
         tx,
@@ -309,6 +341,7 @@ pub fn plan(rows: i32, experts: i32, paired: bool, bits: i32, gpu_cores: Option<
     let p = |tm, tn, rg, tx| Plan {
         tm,
         tn,
+        bn: 64,
         rg,
         db: true,
         tx,
@@ -578,7 +611,7 @@ pub fn tile_launch_for(
         .checked_add(bm - 1)?
         .checked_div(bm)?
         .checked_add(experts)?;
-    let cols = out_cols / if paired { BN / 2 } else { BN };
+    let cols = out_cols / plan.out_step(paired);
     let grid = if plan.tx > 0 {
         let swizzled = tiles.checked_add(plan.tx - 1)? / plan.tx;
         (
@@ -796,6 +829,12 @@ fn tile_template_args(
         flag("HAS_OUT_SIGNS", out_signs.is_some()),
         int("TMF", plan.tm),
         int("TNF", plan.tn),
+        // Bound, not assumed. The shader names this `BNW` and declares `constexpr int BN = BNW;`, because a
+        // template parameter called `BN` would be SHADOWED by that line rather than feeding it -- the one
+        // failure mode here that produces no error, only a kernel silently compiled at Python's width.
+        // Two lines of the shader differ from Python's for this; `the_metal_text_is_pythons` normalizes
+        // exactly those two and still pins the whole remaining text by digest.
+        int("BNW", plan.bn),
         int("RG", plan.rg),
         flag("DB", plan.db),
         int("TX", plan.tx),
@@ -867,6 +906,16 @@ pub(crate) fn tiles(
         return Err(Error::Format(
             "lut4_lm tiles: the projection's fields no longer agree".into(),
         ));
+    }
+    // The folded epilogue runs a block-32 Hadamard across the columns one threadgroup writes, so it needs
+    // `OUT_STEP >= 32`. Python's shader has a `static_assert` for that (`BN / 2 % 32 == 0`); this one has no
+    // such assert, so the host refuses the combination instead of compiling a kernel that would read past its
+    // own column group. Paired halves the width, which is why only a folded *paired* launch is restricted.
+    if switch.paired && switch.out_h32 && plan.out_step(true) < 32 {
+        return Err(Error::Format(format!(
+            "lut4_lm tiles: a paired folded launch needs BN / 2 >= 32, got BN {}",
+            plan.bn
+        )));
     }
     let rows = indices.shape().first().copied().unwrap_or(0);
     let experts = switch.experts();
@@ -1136,10 +1185,35 @@ mod tests {
             metal["tile_header"],
             "tile header"
         );
+        // The port's tile shader differs from Python's in exactly two lines, both mechanical: `BN` is a
+        // template parameter (`BNW`) so a narrow plan can stage fewer weight rows, and `WN` is therefore
+        // derived from it instead of the literal 4. Restoring those two lines must reproduce Python's bytes
+        // digest exactly -- that keeps the whole-file guard intact, and each `replace` is asserted so the
+        // normalization cannot go stale and quietly pass against a third divergence.
+        let mut python_tile = TILES_SOURCE.to_owned();
+        for (ours, theirs) in [
+            ("constexpr int BN = BNW;", "constexpr int BN = 64;"),
+            (
+                "constexpr int WN = (BN / 16) / TNF;",
+                "constexpr int WN = 4 / TNF;",
+            ),
+        ] {
+            assert!(
+                python_tile.contains(ours),
+                "the tile shader no longer contains {ours:?}: update the documented divergence, \
+                 do not widen the normalization"
+            );
+            python_tile = python_tile.replace(ours, theirs);
+        }
         assert_eq!(
-            text_digest(TILES_SOURCE),
+            python_tile.matches("constexpr int BN =").count(),
+            1,
+            "BN is declared more than once in the shader"
+        );
+        assert_eq!(
+            text_digest(&python_tile),
             metal["tile_source"],
-            "tile source"
+            "tile source, apart from the two documented BN lines"
         );
         assert_eq!(
             text_digest(LUT4_HEADER),
@@ -1335,7 +1409,10 @@ mod tests {
         Ok(())
     }
 
-    /// The tile launch's template arguments are Python's 22, in its order.
+    /// The tile launch's template arguments are Python's 22, in its order, plus exactly one of the port's own.
+    ///
+    /// `BNW` is the addition (Python bakes that width into the shader text instead); the list is compared
+    /// exactly rather than as a subsequence so that any *further* addition reddens here.
     #[test]
     fn the_template_arguments_are_pythons() -> Result<()> {
         let switch = Lut4Switch::new(
@@ -1374,6 +1451,7 @@ mod tests {
                 "HAS_OUT_SIGNS",
                 "TMF",
                 "TNF",
+                "BNW", // the port's one addition; Python bakes this width into the shader text instead
                 "RG",
                 "DB",
                 "TX",
@@ -1389,6 +1467,126 @@ mod tests {
         let n = out.shape()[out.ndim() - 1];
         let bits = bits16(&out.reshape(&[-1, n])?)?;
         Ok(bits[..usize::try_from(tokens * TOP_K * n).unwrap_or(0)].to_vec())
+    }
+
+    /// **Staging fewer weight rows must not change one bit.** `BN` sets how many of an expert's output rows a
+    /// threadgroup stages per K block, which decides which threadgroup computes which output element -- never
+    /// the order that element's K products are summed in. That is the whole claim the column-tiling experiment
+    /// rests on, so it is asserted on the shader rather than argued: the same call through `tiles` at BN 64 and
+    /// at BN 32 has to return identical bf16 payloads, element for element.
+    ///
+    /// Both widths are exercised at several row counts, including one that leaves a tile partly empty -- the
+    /// shape where a masked-store mistake would show up -- and the assertion is on raw bits, not a tolerance,
+    /// because a tolerance here would be indistinguishable from the numerics this is meant to rule out.
+    #[test]
+    fn a_narrower_tile_writes_the_same_bits() -> Result<()> {
+        if !crate::tensor_units() {
+            eprintln!("skipped: this GPU has no tensor units");
+            return Ok(());
+        }
+        // outputs 128 keeps `holds_its_shapes` satisfied for both widths (it divides by Python's 64); the
+        // unpaired form is the one a narrow plan is legal for -- a paired folded launch is refused below 64.
+        let case = serde_json::json!({
+            "seed": 90210, "inputs": 128, "outputs": 128, "tokens": 48, "form": "pair",
+        });
+        let [weight, scales, signs, x, indices] = draw(&case, 8)?;
+        let switch = switch_of(&case, &weight, &scales, &signs)?;
+        let flat = indices.flatten(None, None)?;
+        // Both plans are written out rather than taken from `plan`, because the table's wide branch answers a
+        // different row regime with TNF 4 -- and BN 32 with TNF 4 is not a plan at all. Only `bn` may differ
+        // here, or the comparison measures something else.
+        let base = Plan {
+            tm: 2,
+            tn: 2,
+            bn: 64,
+            rg: 2,
+            db: true,
+            tx: 32,
+        };
+        let narrow = Plan { bn: 32, ..base };
+        assert!(base.valid() && narrow.valid(), "both widths are plans");
+        for rows in [8_i32, 37, 48, 64] {
+            let idx = flat.index(..rows);
+            let input = x.index(..rows);
+            let a = super::tiles(&input, None, &switch, &idx, base, None)?;
+            let b = super::tiles(&input, None, &switch, &idx, narrow, None)?;
+            a.eval()?;
+            b.eval()?;
+            assert_eq!(
+                bits16(&a)?,
+                bits16(&b)?,
+                "BN 64 vs BN 32 differ at {rows} rows -- the staged width changed the arithmetic"
+            );
+        }
+        Ok(())
+    }
+
+    /// A folded paired launch cannot take the narrow width: its epilogue runs a block-32 Hadamard across the
+    /// `BN / 2` columns one threadgroup writes, and 16 is not 32. Python's shader asserts that in Metal; this
+    /// port's shader has no `static_assert` at all, so the host refuses it -- which is what this pins.
+    #[test]
+    fn a_folded_paired_launch_refuses_a_narrow_tile() -> Result<()> {
+        if !crate::tensor_units() {
+            eprintln!("skipped: this GPU has no tensor units");
+            return Ok(());
+        }
+        // A genuinely folded module: paired gate/up that took down_proj's rotation into its epilogue. An
+        // ordinary `switch_of` module is unpaired, and would pass this test with the guard deleted entirely.
+        let gate = module(1, 64, 128, 64, 32, true)?;
+        let up = module(1, 64, 128, 64, 32, true)?;
+        let fused = Lut4Switch::paired_from(
+            "switch_mlp",
+            Lut4Half {
+                weight: gate.weight.clone(),
+                scales: gate.scales.clone(),
+                signs: gate.signs.clone(),
+            },
+            Lut4Half {
+                weight: up.weight.clone(),
+                scales: up.scales.clone(),
+                signs: up.signs.clone(),
+            },
+            Some(64),
+            32,
+        )?;
+        let down = module(1, 64, 64, 64, 32, true)?;
+        let folded = fused
+            .with_down_rotation(&down)
+            .expect("a lut4_lm down module at block 32 qualifies");
+        assert!(folded.paired && folded.out_h32, "the fixture is the guarded case");
+        let x = Array::zeros::<f32>(&[8, 128])?.as_dtype(Dtype::Bfloat16)?;
+        let idx = Array::zeros::<u32>(&[8])?;
+        let refused = super::tiles(
+            &x,
+            None,
+            &folded,
+            &idx,
+            Plan {
+                bn: 32,
+                tn: 2,
+                tm: 2,
+                rg: 2,
+                db: true,
+                tx: 32,
+            },
+            None,
+        );
+        assert!(
+            matches!(&refused, Err(crate::Error::Format(m)) if m.contains("BN / 2 >= 32")),
+            "a narrow folded paired plan must be refused, got {:?}",
+            refused.map(|a| a.shape().to_vec())
+        );
+        // Same call at Python's width still runs, so this is a width rule and not a blanket refusal.
+        let allowed = super::tiles(
+            &x,
+            None,
+            &folded,
+            &idx,
+            Plan { bn: 64, ..plan(8, 8, true, 4, Some(40)) },
+            None,
+        );
+        assert!(allowed.is_ok(), "BN 64 folded must still launch");
+        Ok(())
     }
 
     /// A pair's output does not depend on the call it is in: the first
@@ -1604,16 +1802,70 @@ mod tests {
         Plan {
             tm,
             tn,
+            // Every plan in Python's table stages 64 weight rows; the narrow width exists only as a forced
+            // measurement, so the parity assertions below keep comparing at 64.
+            bn: 64,
             rg,
             db: true,
             tx,
         }
     }
 
+    /// What a narrow plan is for: more column tiles and less threadgroup memory, at the same row geometry.
+    #[test]
+    fn a_narrow_plan_doubles_the_column_tiles_and_halves_the_stage() {
+        let wide = p(2, 2, 2, 32);
+        let mut narrow = wide;
+        narrow.bn = 32;
+        assert!(narrow.valid(), "BN=32 with TNF=2 is a whole column group");
+        // The served down_proj: 2,048 output columns, unpaired, one row-tile per expert.
+        let ((wx, wy, _), _) = tile_launch_for(8, 8, 2048, wide, false).expect("wide launch");
+        let ((nx, ny, _), ng) = tile_launch_for(8, 8, 2048, narrow, false).expect("narrow launch");
+        assert_eq!(
+            (ny, nx),
+            (wy * 2, wx / 2),
+            "BN=32 must double the column tiles and shrink the x axis to match"
+        );
+        assert_eq!(ng, (64, 1, 1), "the threadgroup shrinks with the plan");
+        // THREADS = RG * (BN/16/TNF) * 32, so halving BN halves the threads and the staged tile.
+        assert_eq!(narrow.threads(), wide.threads() / 2);
+        assert_eq!(narrow.loading_threads(), wide.loading_threads() / 2);
+        // `out_step` is what the grid divisor and the fold guard both read.
+        assert_eq!(wide.out_step(false), 64);
+        assert_eq!(wide.out_step(true), 32);
+        assert_eq!(narrow.out_step(true), 16);
+    }
+
+    /// Plans the kernel cannot take, each for its own stated reason.
+    #[test]
+    fn invalid_plans_are_refused_not_clamped() {
+        let ok = p(2, 2, 2, 32);
+        for (name, bad) in [
+            ("bn other than 32 or 64", Plan { bn: 48, ..ok }),
+            ("bn 16 leaves no column fragment pair", Plan { bn: 16, ..ok }),
+            (
+                "bn/16 not a multiple of tn",
+                Plan {
+                    bn: 32,
+                    tn: 4,
+                    ..ok
+                },
+            ),
+        ] {
+            assert!(!bad.valid(), "{name}: {bad:?} must not be a plan");
+        }
+        // A narrow plan that parses is the only way the switch can reach BN at all.
+        assert_eq!(
+            parse_plan("tm=2,tn=2,rg=2,bn=32,db=1,tx=32").map(|q| q.bn),
+            Some(32)
+        );
+        assert_eq!(parse_plan("tm=2,tn=2,rg=2,bn=48").map(|q| q.bn), None);
+        assert_eq!(parse_plan("tm=2,tn=2,rg=2").map(|q| q.bn), Some(64));
+    }
+
     /// Python's plan table, per expert count of 256 and 4-bit codes.
     #[test]
-    fn plans_follow_rows_per_expert() {
-        for (rows, paired, cores, want) in [
+    fn plans_follow_rows_per_expert() {        for (rows, paired, cores, want) in [
             (8, false, 40, p(2, 2, 2, 32)),
             (12_280, false, 40, p(2, 2, 2, 32)),
             (12_288, false, 40, p(2, 4, 4, 32)),
