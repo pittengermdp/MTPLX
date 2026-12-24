@@ -1,0 +1,109 @@
+11:10:09 === M4 widened quality triangle, ten cases ===
+11:10:10 binary /Users/pittengermdp/development/MTPLX/.qwen/worktrees/trunk/rust/target/release/mtplx-rs sha256 fad5075bb84d4a46
+11:10:10 A: python stock arm (10 cases, --trace)
+[qwen4_exp] sanitize installed Lut4SwitchLinear: 101 modules
+[mtplx] n-gram table pre-read plan: mode=auto source=default table=11.9 GiB free=42.7 GiB reserved=0.0 GiB margin=6.0 GiB budget=11.9 GiB order=prefix
+[mtplx] n-gram table pre-read 11.9 GiB in 1.1 s (11.0 GiB/s)
+[qwen4_exp] ngram table: streamed from SSD (file-backed pages, hot cache 80M, prefetch on)
+[qsa-prefill-topk] simd selector on: first call equals the network selector element for element over 8 rows and 640 blocks
+[qsa-prefill-topk] kept-keys selector on: first call equals the network selector element for element over 2 rows and 8192 blocks
+loaded in 3.5s
+single-user: 128 tokens
+system-and-user: 51 tokens
+code-question: 128 tokens
+multi-turn-with-reasoning: 85 tokens
+reasoning-content-field: 128 tokens
+unicode-and-whitespace: 128 tokens
+literal-control-strings: 128 tokens
+thinking-off: 10 tokens
+effort-low: 27 tokens
+developer-role: 128 tokens
+11:10:38 A rc=0
+11:10:38 B: python production-default arm (fresh env, no stock.env)
+[qwen4_exp] sanitize fused gate+up: 80 modules
+[qwen4_exp] sanitize fused QSA qkv: 10 layers
+[qwen4_exp] sanitize installed Lut4SwitchLinear: 21 modules
+[qwen4_exp] ngram table: GPU-resident (11.92 GiB, bits=4 g32, mode=auto, reason=admitted_auto, pins=6)
+[moe-prefill-combine] not on for 40 MoE blocks another lane's class already owns (40 by mtplx.models.qwen4_exp.SparseMoeBlock): their prefill runs that class's tail
+[mtplx] moe_grouped_verify installed: bound=40/40 down_mode=auto
+[qsa-prefill-topk] simd selector on: first call equals the network selector element for element over 8 rows and 640 blocks
+[qsa-prefill-topk] kept-keys selector on: first call equals the network selector element for element over 2 rows and 8192 blocks
+[gdn-chunked-wy-nax] on for ('mlx.core.bfloat16', 'mlx.core.float32', 'mlx.core.bfloat16', 16, 128, 32, 128, True): first 128 rows within 1.2e-03 RMS (outputs) and 3.5e-04 (state) of the stock kernel
+loaded in 18.1s
+[prefill-hc-read] norm_on_load on: its first call equals the shipped stage bit for bit
+[mtplx] launch cut qsa_epilogue_row on (class A): attention output at one row outside a verify forward: transpose, gate reshape, sigmoid and multiply in one launch (four eager launches, every draft step)
+single-user: 128 tokens
+system-and-user: 58 tokens
+code-question: 128 tokens
+multi-turn-with-reasoning: 81 tokens
+reasoning-content-field: 128 tokens
+unicode-and-whitespace: 128 tokens
+literal-control-strings: 128 tokens
+thinking-off: 11 tokens
+effort-low: 25 tokens
+developer-role: 128 tokens
+11:11:17 B rc=0
+11:11:17 C: the port decodes the same prompts
+loaded in 2.9s
+QSA indexers: 10 of 10 full-attention layers
+exact glue: hc gdn attn moe-renorm
+unread tensors: none
+single-user: 128 tokens in 2.5s
+system-and-user: 51 tokens in 1.0s
+code-question: 128 tokens in 2.4s
+multi-turn-with-reasoning: 85 tokens in 1.7s
+reasoning-content-field: 128 tokens in 2.4s
+unicode-and-whitespace: 128 tokens in 2.5s
+literal-control-strings: 128 tokens in 2.7s
+thinking-off: 10 tokens in 0.2s
+effort-low: 27 tokens in 0.6s
+developer-role: 128 tokens in 2.5s
+GDN recurrence layer calls: stock 28530, wide 0, WY-NAX 0 (fallbacks: wide 0, WY-NAX 0)
+11:11:39 C rc=0
+11:11:39 --- port against the stock reference ---
+single-user: identical, 128 tokens (length); top-1 logit gap 0.0000 over 128 traced steps
+  tok/s (wall, prefill included): reference 30.3, candidate 51.1
+system-and-user: identical, 51 tokens (stop); top-1 logit gap 0.0000 over 51 traced steps
+  tok/s (wall, prefill included): reference 39.7, candidate 51.8
+code-question: identical, 128 tokens (length); top-1 logit gap 0.0000 over 128 traced steps
+  tok/s (wall, prefill included): reference 41.0, candidate 53.9
+multi-turn-with-reasoning: identical, 85 tokens (stop); top-1 logit gap 0.0000 over 85 traced steps
+  tok/s (wall, prefill included): reference 40.1, candidate 50.2
+reasoning-content-field: identical, 128 tokens (length); top-1 logit gap 0.0000 over 128 traced steps
+  tok/s (wall, prefill included): reference 40.6, candidate 52.5
+unicode-and-whitespace: identical, 128 tokens (length); top-1 logit gap 0.0000 over 128 traced steps
+  tok/s (wall, prefill included): reference 41.0, candidate 51.3
+literal-control-strings: identical, 128 tokens (length); top-1 logit gap 0.0000 over 128 traced steps
+  tok/s (wall, prefill included): reference 40.5, candidate 47.3
+thinking-off: identical, 10 tokens (stop); top-1 logit gap 0.0000 over 10 traced steps
+  tok/s (wall, prefill included): reference 33.2, candidate 41.2
+effort-low: identical, 27 tokens (stop); top-1 logit gap 0.0000 over 27 traced steps
+  tok/s (wall, prefill included): reference 38.2, candidate 48.4
+developer-role: identical, 128 tokens (length); top-1 logit gap 0.0000 over 128 traced steps
+  tok/s (wall, prefill included): reference 40.6, candidate 52.1
+10 of 10 cases identical
+11:11:39 --- production's own arm against the same reference ---
+single-user: diverge@49, 50 steps, mean KL 1.487e-02, max 1.149e-01, top-1 0.9800
+system-and-user: diverge@19, 20 steps, mean KL 6.609e-03, max 4.705e-02, top-1 0.9500
+code-question: diverge@40, 41 steps, mean KL 3.655e-03, max 3.239e-02, top-1 0.9756
+multi-turn-with-reasoning: diverge@42, 43 steps, mean KL 4.404e-03, max 4.868e-02, top-1 0.9767
+reasoning-content-field: diverge@2, 3 steps, mean KL 4.766e-02, max 1.234e-01, top-1 0.6667
+unicode-and-whitespace: diverge@12, 13 steps, mean KL 5.825e-03, max 1.814e-02, top-1 0.9231
+literal-control-strings: diverge@2, 3 steps, mean KL 2.646e-03, max 7.126e-03, top-1 0.6667
+thinking-off: diverge@0, 1 steps, mean KL 5.651e-01, max 5.651e-01, top-1 0.0000
+effort-low: diverge@2, 3 steps, mean KL 3.000e-03, max 8.724e-03, top-1 0.6667
+developer-role: diverge@13, 14 steps, mean KL 4.171e-03, max 1.275e-02, top-1 0.9286
+all: 0 of 10 identical, 191 steps, mean KL 1.086e-02, max 5.651e-01, top-1 0.9476
+11:11:39 --- the port against the same reference ---
+single-user: identical, 128 steps, mean KL 1.029e-08, max 3.610e-07, top-1 1.0000
+system-and-user: identical, 51 steps, mean KL 2.111e-06, max 3.757e-05, top-1 1.0000
+code-question: identical, 128 steps, mean KL 1.202e-08, max 8.722e-07, top-1 1.0000
+multi-turn-with-reasoning: identical, 85 steps, mean KL 2.609e-08, max 4.633e-07, top-1 1.0000
+reasoning-content-field: identical, 128 steps, mean KL 5.244e-08, max 7.339e-07, top-1 1.0000
+unicode-and-whitespace: identical, 128 steps, mean KL 8.388e-08, max 5.427e-06, top-1 1.0000
+literal-control-strings: identical, 128 steps, mean KL 2.382e-09, max 1.023e-07, top-1 1.0000
+thinking-off: identical, 10 steps, mean KL 6.124e-09, max 3.978e-08, top-1 1.0000
+effort-low: identical, 27 steps, mean KL 1.237e-08, max 1.415e-07, top-1 1.0000
+developer-role: identical, 128 steps, mean KL 4.391e-08, max 1.853e-06, top-1 1.0000
+all: 10 of 10 identical, 941 steps, mean KL 1.451e-07, max 3.757e-05, top-1 1.0000
+11:11:39 === M4 done ===

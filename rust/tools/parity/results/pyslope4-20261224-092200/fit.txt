@@ -1,0 +1,42 @@
+arm       prompt       rows/round  tok/round  ms/round   accept   load
+rs-w2     long-2048          1.00       1.78      23.7    0.778   1.65
+rs-w2     long-8192          1.00       1.92      24.0    0.920   1.65
+rs-w2     short              0.99       1.81      21.8    0.819   1.65
+rs-w4     long-2048          3.00       2.59      28.1    0.532   1.57
+rs-w4     long-8192          3.00       3.00      29.3    0.667   1.57
+rs-w4     short              2.94       2.74      25.3    0.592   1.57
+rs-w6     long-2048          4.94       2.82      32.2    0.369   1.68
+rs-w6     long-8192          5.00       3.43      34.4    0.486   1.68
+rs-w6     short              4.85       2.91      28.7    0.394   1.68
+rs-w8     long-2048          6.81       3.00      38.4    0.294   1.91
+rs-w8     long-8192          6.86       3.43      40.0    0.354   1.91
+rs-w8     short              6.74       3.15      32.6    0.319   1.91
+
+py-w12    long-2048          7.23       3.10      26.5    0.290   1.95
+py-w12    long-8192          7.84       3.84      30.1    0.362   1.95
+py-w12    short              6.87       3.49      21.0    0.362   1.95
+py-w4     long-2048          2.91       2.91      19.2    0.656   1.28
+py-w4     long-8192          3.17       2.74      20.2    0.550   1.28
+py-w4     short              3.04       2.59      14.2    0.524   1.28
+py-w6     long-2048          5.00       2.91      23.7    0.382   1.64
+py-w6     long-8192          5.00       3.10      23.4    0.419   1.64
+py-w6     short              4.91       3.37      18.7    0.482   1.64
+py-w8     long-2048          7.23       3.10      26.5    0.290   2.07
+py-w8     long-8192          7.84       3.84      29.8    0.362   2.07
+py-w8     short              6.87       3.49      20.9    0.362   2.07
+
+short:
+   port       fixed   19.8 ms + 1.88 ms/row   (R2 1.00, n=4)
+   production fixed    9.5 ms + 1.70 ms/row   (R2 0.96, n=4)
+   -> intercept difference +10.4 ms per forward; slope gap +0.17 ms/row
+   -> at ~3 tokens/round that is +3.46 ms/token of the measured gap
+long-2048:
+   port       fixed   20.8 ms + 2.49 ms/row   (R2 0.99, n=4)
+   production fixed   14.8 ms + 1.64 ms/row   (R2 0.98, n=4)
+   -> intercept difference +6.0 ms per forward; slope gap +0.85 ms/row
+   -> at ~3 tokens/round that is +2.00 ms/token of the measured gap
+long-8192:
+   port       fixed   21.1 ms + 2.71 ms/row   (R2 1.00, n=4)
+   production fixed   13.2 ms + 2.13 ms/row   (R2 1.00, n=4)
+   -> intercept difference +7.9 ms per forward; slope gap +0.59 ms/row
+   -> at ~3 tokens/round that is +2.64 ms/token of the measured gap

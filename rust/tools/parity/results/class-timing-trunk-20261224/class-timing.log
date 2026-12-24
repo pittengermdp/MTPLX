@@ -1,0 +1,289 @@
+   Compiling mtplx-mlx v0.1.0 (/Users/pittengermdp/development/MTPLX/.qwen/worktrees/trunk/rust/crates/mtplx-mlx)
+   Compiling mtplx-vision v0.1.0 (/Users/pittengermdp/development/MTPLX/.qwen/worktrees/trunk/rust/crates/mtplx-vision)
+   Compiling mtplx-engine v0.1.0 (/Users/pittengermdp/development/MTPLX/.qwen/worktrees/trunk/rust/crates/mtplx-engine)
+   Compiling mtplx-qwen4 v0.1.0 (/Users/pittengermdp/development/MTPLX/.qwen/worktrees/trunk/rust/crates/mtplx-qwen4)
+    Finished `release` profile [optimized] target(s) in 7.68s
+     Running unittests src/lib.rs (/Users/pittengermdp/.cargo-target/release/deps/mtplx_engine-3fedd93633507096)
+
+running 1 test
+memory caps: MemoryCaps { applied: true, total_ram_bytes: 137438953472, memory_limit_bytes: 96636764160, memory_limit_source: "default", wired_limit_bytes: 82463372083, wired_limit_requested_bytes: None, system_wired_limit_bytes: None, error: None, command_buffer: Some(CommandBufferRule { value_mb: None, source: "unset" }) }
+glue: Glue { on: [true, true, true, false, true] }
+kernels: RowStableKernels { quantized: Qproduct, dense: true, attention: true }
+tensor units: true
+2 rows at 128 (25 rounds): whole 19.800 / 20.063 ms (min / median), build 3.261
+  gdn             3.473 /    3.566 ms  build  0.607  (17.8% of whole)
+  attention       1.351 /    1.390 ms  build  0.300  ( 6.9%)
+  moe             8.215 /    8.711 ms  build  1.581  (43.4%)
+  moe_routed      5.592 /    5.862 ms  build  0.806  (part of moe)
+  ple_hyper       2.725 /    2.802 ms  build  0.696  (14.0%)
+  head            1.170 /    1.201 ms  build  0.052  ( 6.0%)
+  sum of the five 17.670 ms (medians), whole 20.063: excess -2.393 ms (-11.9%)
+  row-stable: kernel_calls +14550, row_fallbacks +0, proofs_failed +0 over the timed rounds
+  graph steps per round (G4 census):
+    moe            1229 steps/round   per layer   30.73   20 sites
+         200  row_stable.kernel
+         122  lut4.schedule.concatenate
+         122  lut4.schedule.cumsum
+          80  stock.multiply
+          61  lut4.bind.view
+          61  lut4.fwht32
+          61  lut4.schedule.add
+          61  lut4.schedule.floor_divide
+          61  lut4.schedule.scatter_add
+          40  lut4.tiles.pair.mapped
+          40  stock.add
+          40  stock.argpartition
+          40  stock.expand_dims
+          40  stock.sigmoid
+    moe_routed      709 steps/round   per layer   17.73   12 sites
+    gdn              60 steps/round   per layer    1.50   1 sites
+    attention        30 steps/round   per layer    0.75   1 sites
+    ple_hyper    no counters on this path: unmeasured, NOT zero
+    head              1 steps/round   per layer    0.03   1 sites
+    whole          1320 steps/round   per layer   33.00   20 sites
+4 rows at 128 (25 rounds): whole 22.789 / 23.336 ms (min / median), build 3.474
+  gdn             3.575 /    3.681 ms  build  0.609  (15.8% of whole)
+  attention       2.012 /    2.180 ms  build  0.432  ( 9.3%)
+  moe             9.786 /   10.387 ms  build  1.583  (44.5%)
+  moe_routed      7.066 /    7.468 ms  build  0.829  (part of moe)
+  ple_hyper       2.939 /    3.019 ms  build  0.718  (12.9%)
+  head            1.197 /    1.236 ms  build  0.054  ( 5.3%)
+  sum of the five 20.503 ms (medians), whole 23.336: excess -2.832 ms (-12.1%)
+  row-stable: kernel_calls +14550, row_fallbacks +0, proofs_failed +0 over the timed rounds
+  graph steps per round (G4 census):
+    moe            1229 steps/round   per layer   30.73   20 sites
+         200  row_stable.kernel
+         122  lut4.schedule.concatenate
+         122  lut4.schedule.cumsum
+          80  stock.multiply
+          61  lut4.bind.view
+          61  lut4.fwht32
+          61  lut4.schedule.add
+          61  lut4.schedule.floor_divide
+          61  lut4.schedule.scatter_add
+          40  lut4.tiles.pair.mapped
+          40  stock.add
+          40  stock.argpartition
+          40  stock.expand_dims
+          40  stock.sigmoid
+    moe_routed      709 steps/round   per layer   17.73   12 sites
+    gdn              60 steps/round   per layer    1.50   1 sites
+    attention        30 steps/round   per layer    0.75   1 sites
+    ple_hyper    no counters on this path: unmeasured, NOT zero
+    head              1 steps/round   per layer    0.03   1 sites
+    whole          1320 steps/round   per layer   33.00   20 sites
+8 rows at 128 (25 rounds): whole 29.193 / 29.631 ms (min / median), build 3.738
+  gdn             4.099 /    4.175 ms  build  0.610  (14.1% of whole)
+  attention       3.019 /    3.189 ms  build  0.591  (10.8%)
+  moe            12.714 /   13.169 ms  build  1.590  (44.4%)
+  moe_routed      9.696 /    9.927 ms  build  0.836  (part of moe)
+  ple_hyper       3.595 /    3.671 ms  build  0.737  (12.4%)
+  head            1.457 /    1.495 ms  build  0.061  ( 5.0%)
+  sum of the five 25.699 ms (medians), whole 29.631: excess -3.932 ms (-13.3%)
+  row-stable: kernel_calls +14550, row_fallbacks +0, proofs_failed +0 over the timed rounds
+  graph steps per round (G4 census):
+    moe            1229 steps/round   per layer   30.73   20 sites
+         200  row_stable.kernel
+         122  lut4.schedule.concatenate
+         122  lut4.schedule.cumsum
+          80  stock.multiply
+          61  lut4.bind.view
+          61  lut4.fwht32
+          61  lut4.schedule.add
+          61  lut4.schedule.floor_divide
+          61  lut4.schedule.scatter_add
+          40  lut4.tiles.pair.mapped
+          40  stock.add
+          40  stock.argpartition
+          40  stock.expand_dims
+          40  stock.sigmoid
+    moe_routed      709 steps/round   per layer   17.73   12 sites
+    gdn              60 steps/round   per layer    1.50   1 sites
+    attention        30 steps/round   per layer    0.75   1 sites
+    ple_hyper    no counters on this path: unmeasured, NOT zero
+    head              1 steps/round   per layer    0.03   1 sites
+    whole          1320 steps/round   per layer   33.00   20 sites
+16 rows at 128 (25 rounds): whole 44.668 / 45.222 ms (min / median), build 4.191
+  gdn             7.016 /    7.046 ms  build  0.630  (15.6% of whole)
+  attention       5.171 /    5.503 ms  build  0.908  (12.2%)
+  moe            19.697 /   20.071 ms  build  1.621  (44.4%)
+  moe_routed     14.628 /   14.847 ms  build  0.859  (part of moe)
+  ple_hyper       4.978 /    5.045 ms  build  0.746  (11.2%)
+  head            2.643 /    2.691 ms  build  0.062  ( 6.0%)
+  sum of the five 40.356 ms (medians), whole 45.222: excess -4.866 ms (-10.8%)
+  row-stable: kernel_calls +14550, row_fallbacks +0, proofs_failed +0 over the timed rounds
+  graph steps per round (G4 census):
+    moe            1229 steps/round   per layer   30.73   20 sites
+         200  row_stable.kernel
+         122  lut4.schedule.concatenate
+         122  lut4.schedule.cumsum
+          80  stock.multiply
+          61  lut4.bind.view
+          61  lut4.fwht32
+          61  lut4.schedule.add
+          61  lut4.schedule.floor_divide
+          61  lut4.schedule.scatter_add
+          40  lut4.tiles.pair.mapped
+          40  stock.add
+          40  stock.argpartition
+          40  stock.expand_dims
+          40  stock.sigmoid
+    moe_routed      709 steps/round   per layer   17.73   12 sites
+    gdn              60 steps/round   per layer    1.50   1 sites
+    attention        30 steps/round   per layer    0.75   1 sites
+    ple_hyper    no counters on this path: unmeasured, NOT zero
+    head              1 steps/round   per layer    0.03   1 sites
+    whole          1320 steps/round   per layer   33.00   20 sites
+2 rows at 2048 (25 rounds): whole 21.055 / 21.527 ms (min / median), build 3.497
+  gdn             3.623 /    3.724 ms  build  0.647  (17.3% of whole)
+  attention       1.707 /    1.752 ms  build  0.327  ( 8.1%)
+  moe             8.777 /    9.281 ms  build  1.652  (43.1%)
+  moe_routed      6.117 /    6.342 ms  build  0.871  (part of moe)
+  ple_hyper       2.883 /    2.957 ms  build  0.753  (13.7%)
+  head            1.226 /    1.243 ms  build  0.059  ( 5.8%)
+  sum of the five 18.957 ms (medians), whole 21.527: excess -2.570 ms (-11.9%)
+  row-stable: kernel_calls +14550, row_fallbacks +0, proofs_failed +0 over the timed rounds
+  graph steps per round (G4 census):
+    moe            1229 steps/round   per layer   30.73   20 sites
+         200  row_stable.kernel
+         122  lut4.schedule.concatenate
+         122  lut4.schedule.cumsum
+          80  stock.multiply
+          61  lut4.bind.view
+          61  lut4.fwht32
+          61  lut4.schedule.add
+          61  lut4.schedule.floor_divide
+          61  lut4.schedule.scatter_add
+          40  lut4.tiles.pair.mapped
+          40  stock.add
+          40  stock.argpartition
+          40  stock.expand_dims
+          40  stock.sigmoid
+    moe_routed      709 steps/round   per layer   17.73   12 sites
+    gdn              60 steps/round   per layer    1.50   1 sites
+    attention        30 steps/round   per layer    0.75   1 sites
+    ple_hyper    no counters on this path: unmeasured, NOT zero
+    head              1 steps/round   per layer    0.03   1 sites
+    whole          1320 steps/round   per layer   33.00   20 sites
+4 rows at 2048 (25 rounds): whole 24.972 / 25.626 ms (min / median), build 3.700
+  gdn             3.688 /    3.812 ms  build  0.634  (14.9% of whole)
+  attention       3.401 /    3.570 ms  build  0.543  (13.9%)
+  moe            10.730 /   10.952 ms  build  1.656  (42.7%)
+  moe_routed      7.651 /    7.869 ms  build  0.867  (part of moe)
+  ple_hyper       3.030 /    3.093 ms  build  0.743  (12.1%)
+  head            1.230 /    1.265 ms  build  0.057  ( 4.9%)
+  sum of the five 22.692 ms (medians), whole 25.626: excess -2.934 ms (-11.4%)
+  row-stable: kernel_calls +14550, row_fallbacks +0, proofs_failed +0 over the timed rounds
+  graph steps per round (G4 census):
+    moe            1229 steps/round   per layer   30.73   20 sites
+         200  row_stable.kernel
+         122  lut4.schedule.concatenate
+         122  lut4.schedule.cumsum
+          80  stock.multiply
+          61  lut4.bind.view
+          61  lut4.fwht32
+          61  lut4.schedule.add
+          61  lut4.schedule.floor_divide
+          61  lut4.schedule.scatter_add
+          40  lut4.tiles.pair.mapped
+          40  stock.add
+          40  stock.argpartition
+          40  stock.expand_dims
+          40  stock.sigmoid
+    moe_routed      709 steps/round   per layer   17.73   12 sites
+    gdn              60 steps/round   per layer    1.50   1 sites
+    attention        30 steps/round   per layer    0.75   1 sites
+    ple_hyper    no counters on this path: unmeasured, NOT zero
+    head              1 steps/round   per layer    0.03   1 sites
+    whole          1320 steps/round   per layer   33.00   20 sites
+8 rows at 2048 (25 rounds): whole 32.160 / 32.826 ms (min / median), build 4.322
+  gdn             4.163 /    4.245 ms  build  0.655  (12.9% of whole)
+  attention       7.225 /    7.627 ms  build  1.107  (23.2%)
+  moe            13.314 /   13.664 ms  build  1.695  (41.6%)
+  moe_routed      9.946 /   10.256 ms  build  0.877  (part of moe)
+  ple_hyper       3.665 /    3.716 ms  build  0.754  (11.3%)
+  head            1.472 /    1.497 ms  build  0.064  ( 4.6%)
+  sum of the five 30.750 ms (medians), whole 32.826: excess -2.076 ms (-6.3%)
+  row-stable: kernel_calls +14550, row_fallbacks +0, proofs_failed +0 over the timed rounds
+  graph steps per round (G4 census):
+    moe            1229 steps/round   per layer   30.73   20 sites
+         200  row_stable.kernel
+         122  lut4.schedule.concatenate
+         122  lut4.schedule.cumsum
+          80  stock.multiply
+          61  lut4.bind.view
+          61  lut4.fwht32
+          61  lut4.schedule.add
+          61  lut4.schedule.floor_divide
+          61  lut4.schedule.scatter_add
+          40  lut4.tiles.pair.mapped
+          40  stock.add
+          40  stock.argpartition
+          40  stock.expand_dims
+          40  stock.sigmoid
+    moe_routed      709 steps/round   per layer   17.73   12 sites
+    gdn              60 steps/round   per layer    1.50   1 sites
+    attention        30 steps/round   per layer    0.75   1 sites
+    ple_hyper    no counters on this path: unmeasured, NOT zero
+    head              1 steps/round   per layer    0.03   1 sites
+    whole          1320 steps/round   per layer   33.00   20 sites
+16 rows at 2048 (25 rounds): whole 51.355 / 51.784 ms (min / median), build 5.226
+  gdn             6.950 /    7.038 ms  build  0.622  (13.6% of whole)
+  attention      14.169 /   14.764 ms  build  2.054  (28.5%)
+  moe            19.725 /   20.007 ms  build  1.604  (38.6%)
+  moe_routed     14.648 /   14.926 ms  build  0.867  (part of moe)
+  ple_hyper       4.914 /    5.006 ms  build  0.746  ( 9.7%)
+  head            2.646 /    2.676 ms  build  0.061  ( 5.2%)
+  sum of the five 49.491 ms (medians), whole 51.784: excess -2.293 ms (-4.4%)
+  row-stable: kernel_calls +14550, row_fallbacks +0, proofs_failed +0 over the timed rounds
+  graph steps per round (G4 census):
+    moe            1229 steps/round   per layer   30.73   20 sites
+         200  row_stable.kernel
+         122  lut4.schedule.concatenate
+         122  lut4.schedule.cumsum
+          80  stock.multiply
+          61  lut4.bind.view
+          61  lut4.fwht32
+          61  lut4.schedule.add
+          61  lut4.schedule.floor_divide
+          61  lut4.schedule.scatter_add
+          40  lut4.tiles.pair.mapped
+          40  stock.add
+          40  stock.argpartition
+          40  stock.expand_dims
+          40  stock.sigmoid
+    moe_routed      709 steps/round   per layer   17.73   12 sites
+    gdn              60 steps/round   per layer    1.50   1 sites
+    attention        30 steps/round   per layer    0.75   1 sites
+    ple_hyper    no counters on this path: unmeasured, NOT zero
+    head              1 steps/round   per layer    0.03   1 sites
+    whole          1320 steps/round   per layer   33.00   20 sites
+wrote /tmp/mtplx-night/class-trunk/class-timing.json
+test mtp::class_timing::verify_class_timing ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 87 filtered out; finished in 29.48s
+
+     Running tests/chain_cost.rs (/Users/pittengermdp/.cargo-target/release/deps/chain_cost-98537b1b042e84c7)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.00s
+
+     Running tests/chain_law.rs (/Users/pittengermdp/.cargo-target/release/deps/chain_law-ec3e5afcd2cac51f)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 7 filtered out; finished in 0.00s
+
+     Running tests/pacing_contract.rs (/Users/pittengermdp/.cargo-target/release/deps/pacing_contract-8815cfd02d523f5b)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s
+
+     Running tests/sampler_law.rs (/Users/pittengermdp/.cargo-target/release/deps/sampler_law-4386c23d1c4cf8d8)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.00s
+
