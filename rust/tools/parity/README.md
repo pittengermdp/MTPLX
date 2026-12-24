@@ -486,6 +486,44 @@ milliseconds are latency, not the pipelined cost inside a forward, and they cann
 reader in `results/tile-plan-20261224/`: re-run `bash plan_sweep.sh` (it writes `plans/` beside itself) and
 read it with `python3 plan_report.py plans`.
 
+## What a per-launch microbench on this machine can resolve, which is not ±5% (2026-12-24)
+
+Two experiments on the same kernel, an hour apart, disagreed **in sign**.
+
+The question was whether the tile launch's double buffer (`Plan.db`, staged at 9,216 B of threadgroup memory
+per K block) helps at decode shapes. `STAGES` was parameterized to test pipeline depth; both
+`STAGES=1` and `MTPLX_QWEN4_PREFILL_MOE_TILE_PLAN=...,db=0,...` select the same single-buffer branch of the
+Metal body, so the two sessions measured the identical thing.
+
+| rows | session A: single | session A: double | session B: single | session B: double |
+| --- | --- | --- | --- | --- |
+| 8 (tok1) | **27.0** | 25.9 | 27.9 | **30.4** |
+| 64 (tok8) | **135.2** | 123.9 | 124.9 | **129.4** |
+| 128 (tok16) | **175.1** | 168.4 | 165.7 | **176.2** |
+| 1,024 (tok128) | 245.4 | 244.8 | 244.8 | 259.9 |
+
+Session A said single-buffer wins by 4–9% at decode; session B said double-buffer wins by 3–6% at the same
+row counts. A *third* instrument -- a paired in-process engine run, four balanced cells per arm, order
+rotated -- reported **+5.2% tok/s** and `cache_eval` 11.89 vs 12.61 ms with non-overlapping arms, favoring
+single buffering. Every one of these effects is under 10%, and the machine's session-to-session drift is
+about that size with a desktop session running.
+
+**What the three readings do establish.** Deeper staging is not a lever: 3 stages measured worse than 2 at
+every row count tested (23.3/113.4 against 27.0/135.2 GiB/s at rows 8/64), and 4 stages cannot be allocated
+at all -- 4 × 9,216 B exceeds the 32 KB a Metal threadgroup may hold, which the driver refused rather than
+degrading silently. That falsified the "more bytes in flight per threadgroup" model, and it is the one
+conclusion here that survives the drift, because its effect size is ~20% and its sign never moved.
+
+**The rule this section exists to record.** On MP-M5, a per-launch GiB/s figure and a short in-process
+tok/s run **cannot resolve an effect below roughly 10%**, and two runs of them agreeing is not evidence --
+they share a mechanism. Do not ship a kernel-schedule change on microbench numbers of this size, and do not
+cite the sub-10% figures elsewhere in this file (the schedule lane's +1.1%/+2.0%, this +5.2%) as speed wins.
+The instrument that can settle them is a served window: `bench_port_fixes.py` rotates arm order per round,
+voids a cell whose machine got busy, and prints the voids. That is what
+`/tmp/mtplx-night/db_ab.sh` now queues, parked behind the model-load lock; the `db` bit ships as Python's
+table has it until that returns.
+
+
 ## Why the graph build is not yet replayed (2026-12-24)
 
 The phase instrument prices host graph construction at **2.4-2.7 ms of a ~19 ms token** (the class
