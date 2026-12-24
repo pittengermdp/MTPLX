@@ -333,6 +333,20 @@ def main() -> int:
     )
     args = parser.parse_args()
 
+    # A missing reference is not a measurement result. `measure()` opened this path only after the base arm
+    # and every probe had loaded the pack, so a window could spend the best part of an hour discovering a
+    # file its own script never made -- which is what ended `block-census-20261224-132006` one probe in,
+    # with production already evicted for it. Check it at the boundary, before anything loads.
+    if args.against is not None and not (
+        args.against.is_file() and args.against.stat().st_size
+    ):
+        raise SystemExit(
+            f"--against {args.against} is not a non-empty file. Make it with "
+            f"`mtplx-rs parity --pack <pack> --reference <trace> --trace --out {args.against}`, at the "
+            "same --block-width as the --extra passed to this tool, or drop --against to run the "
+            "base-arm census alone."
+        )
+
     args.out_dir.mkdir(parents=True, exist_ok=True)
     pinned = stock_vars(args.stock_env)
     candidates = list(pinned)

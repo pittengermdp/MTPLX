@@ -140,6 +140,43 @@ done
 cp "$STOCK_ENV" "$OUT_DIR/env/stock.env"
 say "wrote $(( ${#LANES[@]} + 3 )) arm files"
 
+# ---------------------------------------------------------------- what the default arm actually is
+# The server stamps its own fast lanes (`mtplx/server/openai.py` -> `fast_lane_env_stamp`), applying each
+# key only where the operator exported nothing. So production.env -- seven lines of operator exports -- is
+# not the configuration being priced: the default arm runs MOE_COALESCED, QPRODUCT, ROW_STABLE_QPRODUCT,
+# PLE_FAST_DECODE and DEFERRED_GDN_COMMIT all set to 1 without a single one appearing in the recorded
+# env. Record the effective view, and refuse any arm that assigns the value the process already holds:
+# such an arm spends a pack load to measure the same configuration twice, and the table then reads as
+# "this lane is worth nothing" for a lane that was never turned off.
+CONTRAST_JSON="$OUT_DIR/effective-env.json"
+ARMS_ASSIGN=()
+for entry in "${LANES[@]}"; do ARMS_ASSIGN+=("${entry#*|}"); done
+PYTHONPATH="$WORKTREE" "$PY" "$WORKTREE/rust/tools/parity/lane_env_contrast.py" \
+    --pack "$PACK" --base-env "$BASE_ENV" "${ARMS_ASSIGN[@]}" >"$CONTRAST_JSON"
+contrast_rc=$?
+{
+    echo "effective lane configuration (family, stamp, merged view, per-arm contrast) -> $CONTRAST_JSON"
+    PYTHONPATH="$WORKTREE" "$PY" - "$CONTRAST_JSON" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+print(f"  family {d['family']}: {len(d['stamped'])} stamped keys, of which the default arm runs:")
+for key, value in sorted(d["stamped"].items()):
+    won = d["operator_exports"].get(key)
+    print(f"    {key}={value}" + (f"  (operator export wins: {won})" if won else ""))
+for arm in d["arms"]:
+    mark = "NULL CONTRAST" if arm["null_contrast"] else (
+        "effective value unknown to this check" if arm.get("unknown_effective") else "real contrast"
+    )
+    print(f"  arm {arm['arm']:46s} effective-before-arm={arm['effective_without_this_export']} -> {mark}")
+PY
+} | while IFS= read -r line; do say "$line"; done
+if [ "$contrast_rc" -ne 0 ]; then
+    say "abort: an arm above assigns the value the served process already holds, so it would measure"
+    say "       nothing while costing a pack load and a row in the table. Drop it or point it at a lane"
+    say "       the default arm actually runs."
+    exit 1
+fi
+
 # ---------------------------------------------------------------- the lock
 # GiB of swap the kernel currently holds. This is the gate that matters on a 128 GiB Mac running a
 # 23 GiB pack: `memory_pressure` reports free percentage from purgeable pages and stayed at 93% while
