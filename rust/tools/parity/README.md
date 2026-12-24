@@ -435,6 +435,51 @@ Also settled: the port has never read `MTPLX_QWEN4_MOE_COALESCED`. It is not in 
 surface at all. The lane is unimplemented in the port, not armed-and-inert, which is what makes it the
 right next target rather than a configuration question.
 
+## The tile plan is not what caps the MoE block at decode (2026-12-24)
+
+The suspect named in `port-served-gap-is-pythons-unimplemented-moe-coalesced-lane` was the plan itself:
+`kernels::plan` branches on `per_expert = rows / experts`, which is `8 / 256 = 0` at decode, so **every
+decode launch of every layer takes `tm=2,tn=2,rg=2,tx=32`** -- a 64-row threadgroup tile carrying 8 routed
+pairs on 128 threads, a shape chosen for prefill widths. Ten legal alternatives were forced through
+`MTPLX_QWEN4_PREFILL_MOE_TILE_PLAN` and priced by `lut4_pairing`'s `pairing_prices_the_fused_launch`, two
+routing profiles, tokens 1..128 (`/tmp/mtplx-night/plans`, summarized below; the sweep checks that each
+forced plan was actually applied rather than silently ignored).
+
+apart GiB/s, uniform routing:
+
+| plan | tok1 | tok2 | tok4 | tok8 | tok16 | tok128 |
+| --- | --- | --- | --- | --- | --- | --- |
+| tm=2 tn=2 rg=2 tx=32 (today) | **27.1** | 49.8 | 82.5 | 126.6 | 172.0 | 249.8 |
+| tm=2 tn=2 rg=2 tx=0 | 12.4 | 53.2 | 85.2 | **131.0** | **186.6** | 237.8 |
+| tm=2 tn=2 rg=1 tx=32 | 13.9 | 50.2 | 83.3 | 119.2 | 147.6 | 237.5 |
+| tm=4 tn=2 rg=1 tx=32 | 22.9 | 47.1 | 79.8 | 116.5 | 143.1 | 229.9 |
+| tm=2 tn=4 rg=4 tx=32 | 13.0 | 45.1 | 74.4 | 115.0 | 152.7 | 225.0 |
+| tm=2 tn=2 rg=8 tx=32 | 12.1 | 46.9 | 70.2 | 111.7 | 139.5 | 201.9 |
+
+Nine plans, including the smaller tiles the row-count mismatch suggested (`rg=1`, `tn=4`): at the row counts
+that matter -- 1 through 8 -- every alternative lands within about 3% of today's, and the one that wins at
+tok8/tok16 (`tx=0`) loses by half at tok1. Zipf routing agrees. **Re-tiling is not the lever.**
+
+**What the table does establish.** The same kernel on the same weights reaches **250-260 GiB/s at 128
+tokens** and **27 GiB/s at 1** -- a 9x collapse with a plan-independent shape. So the nibble-decode loop is
+not slow per byte; at one token there is simply too little concurrent work to fill the device, and no
+threadgroup geometry creates work that isn't there. Two consequences for the MoE port:
+
+1. A fused launch is worth exactly what fusion buys here: **more independent bytes in flight per launch**
+   (gate+up+shared+down together, routing inline), not fewer launches for their own sake. That is also why
+   this does not contradict the schedule-lane null -- those 427 deleted nodes were 8- and 256-element host
+   ops the GPU overlaps, whereas a weight-streaming kernel at 27 GiB/s is latency-bound on the device.
+2. The port launches **`lut4.fwht32` as its own kernel per projection -- 101 a forward.** Python's folded
+   kernel does the block-32 Hadamard in registers with `simd_shuffle_xor` butterflies, so the rotated
+   activations never round-trip memory and there is no dispatch to pay for. Cheapest well-bounded first
+   increment toward the fused shape, and testable on its own.
+
+**Honest limits of this sweep.** It prices one launch with a sync per iteration, so its absolute
+milliseconds are latency, not the pipelined cost inside a forward, and they cannot be summed into the
+8.711 ms block. The *relative* GiB/s readings are what the conclusion rests on. Archived with its sweep and
+reader in `results/tile-plan-20261224/`: re-run `bash plan_sweep.sh` (it writes `plans/` beside itself) and
+read it with `python3 plan_report.py plans`.
+
 ## Why the graph build is not yet replayed (2026-12-24)
 
 The phase instrument prices host graph construction at **2.4-2.7 ms of a ~19 ms token** (the class
