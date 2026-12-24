@@ -1168,6 +1168,11 @@ cp "$WORK/g11-step" "$home/Library/Application Support/MTPLX/runtime-venv/bin/py
 mkdir -p "$home/.cargo-target/release"
 printf '#!/bin/bash\necho "stand-in mtplx-rs 0.1.0"\n' >"$home/.cargo-target/release/mtplx-rs"
 chmod +x "$home/.cargo-target/release/mtplx-rs"
+# The same artifact at the tree-local path, which is where `quiet_gap_window.sh` now looks for the
+# binary it serves. Both exist because the fused window tests the machine-wide path and the quiet
+# gap window tests the tree-local one.
+mkdir -p "$tree/rust/target/release"
+cp "$home/.cargo-target/release/mtplx-rs" "$tree/rust/target/release/mtplx-rs"
 : >"$home/Library/LaunchAgents/com.pittengermdp.mtplx-qwen4-serve.plist"
 : >"$tree/rust/tools/parity/results/fullpack-20261219/ar-short/py-bare.json"
 : >"$tree/rust/tools/parity/results/fullpack-20261219/cases-short.json"
@@ -2685,6 +2690,31 @@ if [ "$rc" = 0 ] && [ "$g18_badn" = 0 ] && [ "$g18_okn" -ge 20 ] && [ -z "$g18_m
     verdict 0 "fused-gate attribution" "the classifier separates agree, a drifting side, Python's own served runtime, each one-sided lane, both-moved, unexplained numerics and the undetermined no-control case"
 else
     verdict 1 "fused-gate attribution" "rc=$rc ok=$g18_okn fail=$g18_badn classes never produced:${g18_missing:- none}: a disagreement that cannot be told from a numerics regression is the defect being guarded"
+fi
+
+# (d) `quiet_gap_window.sh` builds what it times. Its header promises one binary across three
+#     steps, and it used to take WORKTREE from a hardcoded other checkout and RS from the
+#     machine-wide target directory, so step 2 timed a 98-commit-old engine while steps 1 and 3
+#     served whatever had been built there last.
+fresh
+HOME="$home" PATH="$bin:$PATH" REPO="$tree" WORKTREE="$tree" PY="$WORK/g11-step" \
+    PACK="$WORK/g11-pack" CASES="$WORK/g11-cases.json" PORT="$LANE_PORT" POLL_S=1 POLL=1 \
+    MIN_FREE_GIB=0 MAX_LOAD=100000 MTPLX_WINDOW_SERVE_EVICTED=1 OUT_DIR="$WORK/g18d" \
+    bash "$HERE/quiet_gap_window.sh" >/dev/null 2>&1 &
+pid=$!
+if ended "$pid" 180; then wait "$pid"; rc=$?; else kill -9 "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; rc=hung; fi
+g18dlog="$(cat "$WORK/g18d"/*.log 2>/dev/null)"
+# The stamp is matched by shape, not by the current hour: a guard that only passes while the clock
+# reads 10:* is a guard that fails tomorrow.
+g18d_tree="$(printf '%s\n' "$g18dlog" | grep -Ec "^[0-9][0-9]:[0-9][0-9]:[0-9][0-9] tree $tree at ")"
+g18d_rs="$(printf '%s\n' "$g18dlog" | grep -c "binary $tree/rust/target/release/mtplx-rs sha256 ")"
+g18d_build="$(grep -c '^build$' "$home/steps" 2>/dev/null)"
+printf '       rc=%s, tree line %s, binary served from the tree: %s, cargo builds seen %s\n' \
+    "$rc" "$g18d_tree" "${g18d_rs:-0}" "${g18d_build:-0}"
+if [ "${g18d_tree:-0}" = 1 ] && [ "${g18d_rs:-0}" = 1 ] && [ "${g18d_build:-0}" -ge 1 ]; then
+    verdict 0 "quiet-gap binary build" "the window names its tree and serves the binary it built from that tree, not one left in the machine-wide target dir"
+else
+    verdict 1 "quiet-gap binary build" "rc=$rc tree=$g18d_tree rs=$g18d_rs builds=${g18d_build:-0}: three steps on two engines is the defect this guard exists for"
 fi
 
 say ""
