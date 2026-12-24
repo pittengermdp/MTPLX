@@ -10,6 +10,7 @@ mod doctor;
 mod encode;
 mod forge;
 mod kl;
+mod launch_census;
 mod listing;
 mod models;
 mod ops;
@@ -179,6 +180,10 @@ enum Command {
     Parity(parity::ParityArgs),
     /// Compare a Rust results file with a Python reference file.
     Compare(parity::CompareArgs),
+    /// Count the port's graph steps per decode forward, in the same unit Python's
+    /// `Trace.exported()["steps"]` reports, to tell a dispatch-structure deficit from a
+    /// kernel-throughput one.
+    LaunchCensus(launch_census::LaunchCensusArgs),
     /// Measure `causal` SDPA against the mask array on one loaded model:
     /// teacher-forced KL, argmax agreement and first-token time.
     Kl(kl::KlArgs),
@@ -397,6 +402,7 @@ fn main() -> Result<ExitCode> {
             auth: &auth,
         }),
         Command::Parity(args) => parity::run(&args),
+        Command::LaunchCensus(args) => launch_census::run(&args),
         Command::Compare(args) => parity::compare(&args),
         Command::Kl(args) => kl::run(&args),
         Command::Concurrency(args) => concurrency::run(&args),
