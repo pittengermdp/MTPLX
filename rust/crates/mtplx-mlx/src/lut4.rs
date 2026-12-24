@@ -196,6 +196,77 @@ fn length(what: &str, n: usize) -> Result<i32> {
 /// where the two plans differ at all — see [`Lut4Switch::tiling`].
 const PAIRED_PLAN_ENV: &str = "MTPLX_QWEN4_PREFILL_PAIRED_PLAN";
 
+/// `MTPLX_LUT4_SCHEDULE_SHARE`: let one block's tile launches reuse the route schedule the first of them
+/// built. On by default; a falsy value restores the per-launch build, which is the arm the A/B measures.
+///
+/// The lane exists because `schedule()` is the largest counted consumer of a decode forward: seven graph
+/// nodes per tile launch, and a block launches gate, up and down over the *same* indices, so 707 of the
+/// 1,884 counted steps of a one-row AR decode rebuild identical arrays. `kernels::schedule` says plainly
+/// that "no schedule *result* is ever cached" -- true of its seeds, which `reused()` builds once per
+/// shape, and the reason this hand-off is separate from that.
+const SCHEDULE_SHARE_ENV: &str = "MTPLX_LUT4_SCHEDULE_SHARE";
+
+/// [`SCHEDULE_SHARE_ENV`], read once: consulted on every tile launch, so it must not add an environment
+/// lookup on top of the plan switch's. Defaults on; only a truthy-spelled false value turns it off.
+static SCHEDULE_SHARE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+
+thread_local! {
+    static SCHEDULE_SHARE_FORCED: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// A thread's choice of the schedule-sharing lane, in place of the `MTPLX_LUT4_SCHEDULE_SHARE` switch.
+///
+/// Only graph building reads it, so a guard has to cover the forward calls being priced. It exists because a
+/// lane that can only be A/B'd by restarting the process cannot be A/B'd by a test at all, and the arm that
+/// is *off* is the one whose count this lane is claimed to reduce.
+#[derive(Debug)]
+#[must_use = "the choice ends when the guard drops"]
+pub struct ScheduleShare {
+    previous: Option<bool>,
+}
+
+impl ScheduleShare {
+    /// Share a block's schedule (`true`) or rebuild it per launch (`false`) until the guard drops.
+    pub fn force(on: bool) -> Self {
+        let previous = SCHEDULE_SHARE_FORCED.with(std::cell::Cell::get);
+        SCHEDULE_SHARE_FORCED.with(|cell| cell.set(Some(on)));
+        Self { previous }
+    }
+
+    /// Whether the lane is on for this thread: the guard's choice, else the switch.
+    #[must_use]
+    pub fn enabled() -> bool {
+        SCHEDULE_SHARE_FORCED
+            .with(std::cell::Cell::get)
+            .unwrap_or_else(|| {
+                *SCHEDULE_SHARE
+                    .get_or_init(|| schedule_share_from(std::env::var(SCHEDULE_SHARE_ENV).ok()))
+            })
+    }
+}
+
+/// [`SCHEDULE_SHARE_ENV`]'s value read as the lane's rule: on unless the value is a false spelled plainly.
+///
+/// Deliberately the opposite truthiness of `env_yes` in this file. A typo in a lane that is already running
+/// costs time and shows up in a bench, while a typo that silently turned a default-on lane off would be read
+/// as the lane having been inert -- which is the exact misreading this whole investigation started from.
+fn schedule_share_from(raw: Option<String>) -> bool {
+    !matches!(
+        raw.map(|v| v.trim().to_lowercase()).as_deref(),
+        Some("0" | "false" | "no" | "off")
+    )
+}
+
+impl Drop for ScheduleShare {
+    fn drop(&mut self) {
+        SCHEDULE_SHARE_FORCED.with(|cell| cell.set(self.previous));
+    }
+}
+
+fn schedule_share_enabled() -> bool {
+    ScheduleShare::enabled()
+}
+
 /// `MTPLX_QWEN4_TILE_PLAN_TRACE`: print every tile launch's row count and chosen plan.
 ///
 /// Added because the two measurements of the switch above disagreed by an order of magnitude and nothing short
@@ -334,21 +405,61 @@ pub struct RoutePlan {
     inv_order: Array,
     /// Expert ids in `order`, in the `uint32` the kernels index with.
     sorted_idx: Array,
+    /// Tile schedules built for these routes, one per distinct tile-row count, in `[(bm, tile_start,
+    /// row_start)]`. Shared by every clone of this plan: a block hands one plan to gate, up and down, and
+    /// whichever launch first needs a given `bm` pays for it.
+    schedules: std::rc::Rc<std::cell::RefCell<Vec<(i32, Array, Array)>>>,
 }
 
 impl RoutePlan {
     /// Derive the ordering of `indices`, exactly as an unsorted call would have.
+    ///
+    /// Every node is counted. The census totals only the sites it is told about, so an uncounted op here made
+    /// the sharing this type performs invisible to the instrument used to judge it: two censuses of the same
+    /// arm read 1,884 steps with and without the lane, which was not evidence the lane did nothing, only
+    /// evidence the census could not see it.
     fn build(indices: &Array) -> Result<Self> {
+        crate::launches::note("lut4.route_plan.flatten");
         let flat = indices.flatten(None, None)?;
+        crate::launches::note("lut4.route_plan.argsort");
         let order = argsort_axis(&flat, 0)?;
+        crate::launches::note("lut4.route_plan.take");
         let sorted_idx = as_u32(&take_axis(&flat, &order, 0)?)?;
+        crate::launches::note("lut4.route_plan.argsort_inv");
         // `inverse_permutation`: a permutation's inverse, which its argsort also is.
         let inv_order = argsort_axis(&order, 0)?;
         Ok(Self {
             order,
             inv_order,
             sorted_idx,
+            schedules: std::rc::Rc::new(std::cell::RefCell::new(Vec::new())),
         })
+    }
+
+    /// The schedule these routes produce for a tile-row count of `bm`, if a launch has already built one.
+    ///
+    /// Keyed by `bm` alone, because the plan is the rest of the key: the arrays are built over this plan's
+    /// `sorted_idx` and a clone shares the list, so an entry here can only have come from these routes.
+    pub(crate) fn schedule_for(&self, bm: i32) -> Option<(Array, Array)> {
+        if !schedule_share_enabled() {
+            return None;
+        }
+        self.schedules
+            .borrow()
+            .iter()
+            .find(|(rows, _, _)| *rows == bm)
+            .map(|(_, tile_start, row_start)| (tile_start.clone(), row_start.clone()))
+    }
+
+    /// Record a schedule so the block's other launches over these routes skip building it.
+    pub(crate) fn remember_schedule(&self, bm: i32, schedule: &(Array, Array)) {
+        if !schedule_share_enabled() {
+            return;
+        }
+        let mut held = self.schedules.borrow_mut();
+        if !held.iter().any(|(rows, _, _)| *rows == bm) {
+            held.push((bm, schedule.0.clone(), schedule.1.clone()));
+        }
     }
 
     /// The pairs, in expert order, that a tile launch reads.
@@ -655,11 +766,14 @@ impl Lut4Switch {
                 )));
             }
             let rows = indices.shape()[0];
+            // No route plan reaches the sorted call: its caller already sorted, so there is nothing for the
+            // launch to share with a sibling and no schedule to hand on.
             let y = self.project(
                 &x.reshape(&[rows, 1, inputs])?,
                 &as_u32(indices)?,
                 None,
                 pre_rotated,
+                None,
             )?;
             return Ok((
                 y.reshape(&with_last(x.shape(), self.output_cols()))?,
@@ -698,7 +812,7 @@ impl Lut4Switch {
                 order.floor_divide(&per_token)?.as_dtype(Dtype::Uint32)?,
             )
         };
-        let y = self.project(&tokens, &sorted_idx, Some(&row_map), pre_rotated)?;
+        let y = self.project(&tokens, &sorted_idx, Some(&row_map), pre_rotated, Some(&plan))?;
         let mut shape = indices.shape().to_vec();
         shape.extend([1, self.output_cols()]);
         Ok((
@@ -845,6 +959,7 @@ impl Lut4Switch {
         indices: &Array,
         row_map: Option<&Array>,
         pre_rotated: bool,
+        route: Option<&RoutePlan>,
     ) -> Result<Array> {
         let rotated = if pre_rotated {
             rows.clone()
@@ -866,7 +981,7 @@ impl Lut4Switch {
         let requested = self.takes_paired_plan();
         let plan = self.tiling_with(rows, None, requested);
         note_tile_call(rows, &plan, self, requested);
-        kernels::tiles(&rotated, row_map, self, indices, plan)
+        kernels::tiles(&rotated, row_map, self, indices, plan, route)
     }
 
     /// `Lut4SwitchLinear.__call__` off its kernel path: the float32
@@ -948,8 +1063,36 @@ mod tests {
     use serde_json::Value;
     use sha2::{Digest, Sha256};
 
-    use super::{MAGNITUDES, NORM, dequantize, fwht32};
+    use super::{MAGNITUDES, NORM, ScheduleShare, dequantize, fwht32, schedule_share_from};
     use crate::{Error, Lut4Switch, Result};
+
+    /// The switch's rule, tested where it is written rather than restated in a test file.
+    #[test]
+    fn the_schedule_lane_reads_a_missing_value_as_on() {
+        assert!(schedule_share_from(None), "an unset switch must leave the lane on");
+        assert!(
+            schedule_share_from(Some(String::new())),
+            "an empty export must not silently disarm the lane"
+        );
+        for off in ["0", "false", "no", "off", " OFF "] {
+            assert!(
+                !schedule_share_from(Some(off.into())),
+                "{off:?} must read as off"
+            );
+        }
+        for on in ["1", "true", "yes", "on", "0ff", ""] {
+            assert!(
+                schedule_share_from(Some(on.into())),
+                "{on:?} must read as on, so a typo cannot disarm it quietly"
+            );
+        }
+        // And the guard overrides it in both directions, restoring on drop.
+        let before = ScheduleShare::enabled();
+        let held = ScheduleShare::force(!before);
+        assert_eq!(ScheduleShare::enabled(), !before);
+        drop(held);
+        assert_eq!(ScheduleShare::enabled(), before);
+    }
 
     /// Python's `_LM4_MAG_EXACT`, as written there.
     const PYTHON_MAGNITUDES: [f64; 8] = [

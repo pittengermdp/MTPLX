@@ -29,12 +29,16 @@ REPO="${REPO:-$HOME/development/MTPLX}"
 WORKTREE="${WORKTREE:-$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")/../../.." && pwd)}"
 PACK="${PACK:-$HOME/.mtplx/models/Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Speed}"
 PY="${PY:-$HOME/Library/Application Support/MTPLX/runtime-venv/bin/python}"
+RS="${RS:-$WORKTREE/rust/target/release/mtplx-rs}"
 LOCK="$HOME/.mtplx/locks/m5-model-load"
 QUEUED="$HOME/.mtplx/locks/m5-window-queued"
 PRIORITY="$HOME/.mtplx/locks/m5-window-priority"
 SERVE_LABEL="com.pittengermdp.mtplx-qwen4-serve"
 SERVE_PLIST="$HOME/Library/LaunchAgents/$SERVE_LABEL.plist"
 WIDTH="${1:-4}"
+# Both sides of the ranking must generate this many tokens: it is `--steps` for the Python traces and
+# `--max-tokens` for the port trace. Kept in one variable so the two cannot drift apart.
+STEPS="${STEPS:-16}"
 STAMP="$(date +%Y%m%d-%H%M%S)"
 OUT_DIR="${OUT_DIR:-$WORKTREE/rust/tools/parity/results/fullpack-20261219}"
 DIR="$OUT_DIR/block$WIDTH"
@@ -45,6 +49,22 @@ mkdir -p "$DIR"
 exec >>"$LOG" 2>&1
 say() { printf '%s %s\n' "$(date '+%H:%M:%S')" "$*"; }
 say "=== block census $STAMP, width $WIDTH, into $DIR ==="
+
+# ---------------------------------------------------------------- what artifact this window will rank against
+# The `--against` pass compares each pin's Python trace with the port's, so a window that reaches the lock
+# without a port binary spends 49 pack loads and then dies on a FileNotFoundError -- which is exactly what
+# `block-census-20261224-132006` did, at 13:20:48, one probe in. Refuse here, before the lock and before
+# production is evicted, and name the artifact the verdict will belong to.
+if [[ ! -x "$RS" ]]; then
+    say "abort: $RS is not executable. Set RS= to a built mtplx-rs, or build it from this tree."
+    exit 1
+fi
+say "provenance: binary $RS sha256 $(shasum -a 256 "$RS" | cut -d' ' -f1) mtime $(stat -f '%Sm' -t '%Y-%m-%dT%H:%M:%S' "$RS")"
+dirty=""
+if [[ -n "$(git -C "$WORKTREE" status --porcelain -- rust/crates rust/Cargo.toml rust/Cargo.lock 2>/dev/null)" ]]; then
+    dirty=" (uncommitted Rust sources: the binary is not this commit's)"
+fi
+say "provenance: tree $(git -C "$WORKTREE" rev-parse HEAD 2>/dev/null || echo 'not a git checkout')$dirty"
 
 free_gib() {
     vm_stat | python3 -c '
@@ -163,23 +183,62 @@ sleep 5
 say "production evicted; free $(free_gib) GiB"
 
 cd "$WORKTREE" || exit 1
+# ---------------------------------------------------------------- pass 1: which pins move at all
 say "--- every pin, block width $WIDTH ---"
 PYTHONPATH="$WORKTREE" step "$PY" -u rust/tools/parity/kl_bisect.py \
-    --pack "$PACK" --cases "$OUT_DIR/cases-short.json" --out-dir "$DIR" --steps 16 \
-    --min-free-gib 22 --against "$DIR/rs.json" \
-    --extra="--block-width" --extra="$WIDTH" >"$DIR/census.log" 2>&1
-say "census rc=$?; rows $(wc -l <"$DIR/results.jsonl")"
+    --pack "$PACK" --cases "$OUT_DIR/cases-short.json" --out-dir "$DIR" --steps "$STEPS" \
+    --min-free-gib 22 \
+    --extra="--block-width" --extra="$WIDTH" >"$DIR/pass1.log" 2>&1
+say "census pass 1 rc=$?; rows $(wc -l <"$DIR/results.jsonl")"
+if [[ ! -s "$DIR/results.jsonl" ]]; then
+    say "abort: pass 1 wrote no rows, so there is nothing to rank and no movers to report"
+    exit 1
+fi
+
+# ---------------------------------------------------------------- the port's own trace, at the same width
+# `--against` is a path to a trace, and nothing else in this window makes one. The full-pack window runs the
+# same three steps in this order (port trace between its passes); this window had the flag without the step.
+# The width has to match `--extra=--block-width`: an AR trace would rank every pin against a different
+# arm than the one being censusd, and every `ref_identical` column would be wrong rather than missing.
+say "--- port trace, block width $WIDTH ---"
+step "$RS" parity --pack "$PACK" --reference "$DIR/py-bare.json" --trace \
+    --max-tokens "$STEPS" --block-width "$WIDTH" --out "$DIR/rs.json" >"$DIR/port-trace.log" 2>&1
+say "port trace rc=$?; rs.json $( [[ -s "$DIR/rs.json" ]] && echo present || echo MISSING )"
+
+# ---------------------------------------------------------------- pass 2: rank them against the port
+# Reuses every trace pass 1 laid down (`if not trace.exists()`), so this pass costs comparisons, not loads.
+# Without a port trace the ranking is skipped rather than faked: pass 1's movers are the window's headline
+# answer, and a row that ranks against nothing reads the same as a row that matched nothing.
+if [[ -s "$DIR/rs.json" ]]; then
+    say "--- every pin again, ranked against the port ---"
+    PYTHONPATH="$WORKTREE" step "$PY" -u rust/tools/parity/kl_bisect.py \
+        --pack "$PACK" --cases "$OUT_DIR/cases-short.json" --out-dir "$DIR" --steps "$STEPS" \
+        --min-free-gib 22 --against "$DIR/rs.json" \
+        --extra="--block-width" --extra="$WIDTH" >"$DIR/pass2.log" 2>&1
+    say "census pass 2 rc=$?; rows $(wc -l <"$DIR/results.jsonl")"
+else
+    say "skipping the ranked pass: no port trace, so rows keep their Python-base verdict only"
+fi
 
 say "--- which pins moved on this arm ---"
-python3 - "$DIR/results.jsonl" <<'EOF'
+# The last summary of this window is what a reader quotes, so it answers two separate questions: did the
+# census run at all, and did the ranking land. `0 probes, 0 movers:` is the cleanest-looking answer the
+# instrument can print while having measured nothing, which is how the 13:20 failure read as a result.
+python3 - "$DIR/results.jsonl" "$DIR/rs.json" <<'EOF'
 import json, sys
 seen = {}
 for line in open(sys.argv[1]):
     row = json.loads(line)
     seen[row["label"]] = row
+if not seen:
+    print("NO PROBES RECORDED: results.jsonl is empty, so nothing below is a verdict")
+    raise SystemExit(1)
 movers = sorted(r["variable"] for r in seen.values()
                 if r["moved"] and not r["variable"].startswith("group-"))
-print(f"{len(seen)} probes, {len(movers)} movers:")
+ranked = sum(1 for r in seen.values() if r.get("against"))
+print(f"{len(seen)} probes, {len(movers)} movers; {ranked}/{len(seen)} rows ranked against the port")
+if not ranked:
+    print("  (no row carries a reference: the movers stand, the port comparison did not run)")
 for name in movers:
     row = next(r for r in seen.values() if r["variable"] == name)
     print(f"  {name:40s} ident={row['identical']}/{row['cases']} "

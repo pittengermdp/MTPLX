@@ -497,8 +497,11 @@ pub fn clear_constants() {
 /// Python's `_schedule` computes them from the expert of every sorted row.
 ///
 /// Three of its ten nodes are constants of shape and are reused across every projection in a forward; see
-/// [`reused`]. The scatter and both prefix sums still run per call, so no schedule *result* is ever cached —
-/// `reuse_does_not_cache_the_schedule_result` guards exactly that.
+/// [`reused`]. This function keeps no result of its own -- `reuse_does_not_cache_the_schedule_result` guards
+/// exactly that -- but its *caller* may: a block hands one [`super::RoutePlan`] to gate, up and down, and
+/// `tiles` shares the answer between launches with the same tile-row count under
+/// `MTPLX_LUT4_SCHEDULE_SHARE`. The scope of that sharing is one plan, built from one set of router indices
+/// in one block in one step, so a reused result cannot belong to different routes.
 ///
 /// # Errors
 ///
@@ -509,13 +512,15 @@ pub fn schedule(indices: &Array, experts: i32, bm: i32) -> Result<(Array, Array)
     // projection. Leaving it uncounted made the census report the MoE block at 18.5 steps a layer while the
     // block also builds a schedule per tile launch -- the undercount direction, the one that inflates a future
     // reduction. Each op is counted where it is called rather than by a constant, so the number cannot drift
-    // when this function changes.
+    // when this function changes. It is the reason a *reduction* here is visible at all: an uncounted op is
+    // invisible to `Census::total()`, which sums only the sites it was told about.
     //
     // The three seed arrays are constants of shape: every layer of a forward has the same expert count and the
     // same routed-row count, so `reused` builds each once per thread instead of once per projection. Reuse is
     // safe because the scatter is functional (`tests/const_reuse.rs` asserts the base is untouched and that
-    // two different index sets sharing one seed stay independent); the scatter and prefix sums still run per
-    // call, so no schedule *answer* is ever cached.
+    // two different index sets sharing one seed stay independent). This function still runs its scatter and
+    // prefix sums on every call it is handed; what changed on 2026-12-24 is that a block no longer hands it
+    // three calls, because `tiles` shares the answer across launches of one `RoutePlan`.
     let base = seed_counts(experts)?;
     let ones = seed_ones(rows)?;
     crate::launches::note("lut4.schedule.scatter_add");
@@ -856,6 +861,7 @@ pub(crate) fn tiles(
     switch: &Lut4Switch,
     indices: &Array,
     plan: Plan,
+    route: Option<&super::RoutePlan>,
 ) -> Result<Array> {
     if !switch.holds_its_shapes() {
         return Err(Error::Format(
@@ -880,7 +886,19 @@ pub(crate) fn tiles(
             row_map.map(|m| (m.shape().to_vec(), m.dtype()))
         )));
     }
-    let (tile_start, row_start) = schedule(indices, experts, plan.tile_rows())?;
+    // A block calls this three times -- gate, up, down -- over one set of routes, and the schedule below
+    // depends on nothing but those routes, the expert count and this plan's tile rows. Building it per call
+    // was seven graph nodes apiece: 707 of a one-row decode forward's 1,884 counted steps, on arrays of 256
+    // and 8 entries. `schedule_share` lets the first launch of a `bm` pay for it and the rest read it, which
+    // changes no value the kernel sees -- it is the same array -- so the gate on this lane is the token
+    // table, not a tolerance.
+    let (tile_start, row_start) = if let Some(shared) = route.and_then(|route| route.schedule_for(plan.tile_rows())) { shared } else {
+        let built = schedule(indices, experts, plan.tile_rows())?;
+        if let Some(route) = route {
+            route.remember_schedule(plan.tile_rows(), &built);
+        }
+        built
+    };
     let (grid, group) =
         tile_launch_for(rows, experts, out_cols, plan, switch.paired).ok_or_else(|| {
         Error::Format(format!(
@@ -1307,7 +1325,7 @@ mod tests {
             (rows(8, 32)?, None, indices.clone()),
             (rows(8, 64)?, None, zeros_dtype(&[2, 4], Dtype::Uint32)?),
         ] {
-            let refused = super::tiles(&x, map.as_ref(), &switch, &idx, tiling);
+            let refused = super::tiles(&x, map.as_ref(), &switch, &idx, tiling, None);
             assert!(
                 matches!(&refused, Err(crate::Error::Format(m)) if m.contains("lut4_lm tiles")),
                 "{:?}",

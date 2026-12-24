@@ -319,12 +319,52 @@ hyper-connection write across widths M=1..16. Two facts about it were missing un
    sits essentially at *Python with the lanes off*. Its gap to production is not a general trunk tax; it
    is specifically the lanes the stamp turns on.
 
+**Re-measured from trunk the same evening, with the effective view armed.**
+`results/lane-speed-20261224-125728` (one tree, one binary `96dcb457f9a851d4`, 12 arms, two rounds, greedy,
+`rust_outputs_identical: true`). The window died at 13:19:05 in its own ledger print -- its file had been
+swapped under it mid-run, and bash reads scripts by byte offset -- but the driver had already returned
+`rc=0` with a complete JSON, so the table below is that file, tabulated after the fact.
+
+| arm | ms/token @61 | @2,048 | @8,192 | vs Python default |
+| --- | --- | --- | --- | --- |
+| Python default (stamp armed) | 12.78 | 13.91 | 14.30 | -- |
+| Python `coalesced-off` | 17.35 | 18.60 | 18.72 | **+30.9% … +35.8%** |
+| Python `pair-off` (`FUSED_GATE_UP=0`) | 18.36 | 19.51 | 19.72 | +37.9% … +43.7% |
+| Python `all-off` | 18.08 | 19.24 | 19.45 | +36.0% … +41.5% |
+| Python `stock` (nothing stamped) | 22.53 | 24.11 | 24.23 | +69.4% … +76.3% |
+| **port AR** | **16.78** | **17.61** | **18.02** | **+26.0% … +31.3%** |
+
+The port is *faster* than Python with coalescing unarmed (−0.57 to −1.00 ms/token) and slower than Python
+with it armed by +3.72 to +4.00 ms/token, while coalescing is itself worth +4.42 to +4.57 ms/token to
+Python. Read together: the port's served deficit sits inside that one lane, and the port already recovers
+about a millisecond of it elsewhere.
+
+**Four of the stamped lanes cost time at decode, which the stamp cannot know.** Turning each off made
+Python *faster*: `rowstable-off` −4.3%, `qproduct-off` −3.8%, `gdn-defer-off` −3.5%, `h32-off` −2.0% at
+2,048 (`ple-fast-off` −2.5% there and +0.2% at 8,192; `qsa-qkv-off` −2.8% / +0.7%). A
+`fast_lane_env_stamp` is a static table keyed on family and capabilities, so these decode-shaped
+regressions are armed regardless of row count. That is a production question rather than a port one, but
+it is why "match production's configuration" and "beat production" are different targets.
+
 **Tractability, with the cost named.** The port already launches Metal kernels through
 `mx.fast.metal_kernel` (`lut4/kernels.rs` caches `FWHT32_KERNEL` and `TILES_KERNEL` per thread), so this
 is kernel-source work rather than new plumbing. Python's file is 7,854 lines with siblings
 `moe_staged_nax.py` (3,979) and `moe_persistent_m27.py` (2,756); the decode-relevant subset is much
-smaller -- M=1..8, routed plus shared fused -- and because the lane is Class-A bit-exact the gate is
-pass/fail, not a tolerance: `compare` must stay 10 of 10 identical, which is where the port sits today.
+smaller -- M=1..8, routed plus shared fused.
+
+**Corrected: that subset is not gated bit-exact on *this* pack's weights.** This section previously said
+"because the lane is Class-A bit-exact the gate is pass/fail, not a tolerance". The module is registered
+Class A (`launch_cuts.register(CUT, "A", …)`, `moe_grouped_verify.py:7803`) and its *construction* is
+bit-exact for affine packs, whose install self-check compares against a compiled stock forward with
+`bits_equal` (`:7671`). But for `lut4_lm` -- the served pack -- the self-check compares against
+`_lut4_block_reference`, an independent float32 dequant, under `_lut4_outputs_close`: **`cos >= 0.9995`
+and `rel_l2 <= 0.03` in bf16** (`:7496-7517`, `:7637-7677`). So Python itself accepts a tolerance here.
+A port that reproduces the kernels exactly still has to clear the port's own harder bar -- `compare` at
+10 of 10 identical token ids -- which the fused kernels are not promised to do, because reproducing MLX's
+`argpartition` slot order and its `silu`/sigmoid rounding inside a custom kernel is where identity is won
+or lost. Two ways that could be settled rather than argued: read the packed nibbles through MLX's own
+dequant and let the fused kernel only arrange work, or accept Python's tolerance and report the port as
+*differently-rounded but closer-to-f32* than production -- a claim that must not be written as parity.
 
 **Ordering that follows from the measurements:** MoE coalescing first (5.4 ms of headroom above a 1.34 ms
 floor), compiled-step replay second (~2.4 ms, and it needs the cache restructure below), the sampler
@@ -337,6 +377,63 @@ an assignment is a contrast at all. It returns **unknown** rather than **null** 
 `MTPLX_FUSED_GATE_UP`, `MTPLX_PREFILL_MOE_FUSED_OUT_H32` and `MTPLX_FUSED_QSA_QKV`, which are read
 "on unless explicitly falsy" by rules outside the stamp -- calling those null would have refused three
 genuine contrasts, and a checker that reddens correct work is its own defect.
+
+## Cutting 427 dispatched nodes out of a forward bought nothing measurable, and the census had been blind to 480 more (2026-12-24)
+
+Three findings, in the order they were forced out of the instruments.
+
+**1. The launch census cannot see un-counted work, and the route plan was un-counted.**
+`launches::Census::total()` is the *sum of the sites it was told about* (`launches.rs` says so in its own
+doc comment: "the total is the sum of the sites rather than a separately incremented number").
+`RoutePlan::build` called `flatten`, two `argsort_axis` and a `take_axis` bare -- no `stock_step!`, no
+`launches::note` -- so PR #83's sharing was invisible to the one instrument used to judge it. Two censuses
+of the same arm therefore read 1,884 steps apiece and looked like a null result. They were not a null
+result; they were a blind instrument. The true one-row AR decode baseline, with those four nodes counted at
+the site that builds them, is **2,044**.
+
+**2. The test that "proved" #83 compared a cold arm with a warm one.** It ran the unshared block first and
+the shared block second, and the six sites that vanished -- `lut4.bind.placeholder` ×3,
+`lut4.schedule.ones` ×1, `lut4.schedule.zeros` ×2 -- are precisely the per-thread constants `reused()`
+caches for the life of the process. The second arm would have looked cheaper had it shared nothing at all.
+The rewritten test warms every arm before measuring it, splits into three arms so each lane is charged only
+for its own sites, and asserts identical output elements: **42 → 34 → 20 steps per block** (nothing /
+ordering shared / ordering + schedule shared), with `lut4.route_plan.argsort` and
+`lut4.schedule.cumsum` counted separately so a saving cannot come from somewhere unaccounted.
+
+**3. A new lane, and the honest verdict on it.** `MTPLX_LUT4_SCHEDULE_SHARE` (on unless exported falsy)
+lets a block's three tile launches share the `schedule()` result -- a scatter, two prefix sums, two
+concatenations, an add and a floor divide, seven nodes per launch over identical routes, which was 676 of
+2,044 counted steps a token. Per block: gate and up have the same tile-row count and down does not, so the
+lane builds one schedule per distinct `bm` instead of one per launch.
+
+| measure | off | on | |
+| --- | --- | --- | --- |
+| counted steps / one-row AR forward | 2,044 | **1,617** | −427 |
+| `lut4.schedule.*` sites / forward | 676 | 268 | −408 |
+| `engine.cache_eval` ms, 2 paired rounds @2,048 | 13.82, 13.61 | 13.02, 13.78 | unresolved: within-arm spread 0.77 ms |
+| `engine.forward` ms (host build) | 2.60, 2.44 | 2.52, 2.44 | none |
+| in-process tok/s, mean of 10 cases | 55.1, 54.4 | **55.7, 55.5** | **+1.1%, +2.0%** |
+| token ids, 10 cases vs the Python trace | -- | **10 of 10 identical, top-1 gap 0.0000** | -- |
+
+The two instruments disagree only in resolution, not in direction: the census's per-round timer cannot
+separate the arms at 2,048 tokens, while the paired in-process run favors the lane in **17 of 20**
+case-pairs across two rounds. Read the tok/s row with its flaw attached, though -- the sweep wrote
+`sp-<round>-<arm>` for an arm sequence of on,off,off,on, so the third cell overwrote the second and the
+fourth overwrote the first: what survived is one value per arm per round, and *within* each round the on
+arm always ran last. A +1.1%/+2.0% drift that always benefits the later cell is exactly what this
+repository's own rule refuses to call a result. **The lane ships for the demonstrated graph reduction;
+the speed claim waits for a served window that alternates and does not collide on filenames.**
+
+**Dispatch count is not this port's cost** -- and that conclusion does not depend on the contested row. It
+comes from three independent directions: the census (the port issues ~43% fewer dispatches than Python and
+is still slower), the roofline (74 GB/s achieved against 478 available), and a controlled removal of 427
+dispatches that moves nothing the decode timer can resolve. The fused-kernel work therefore stands first in
+the ordering, and the schedule lane is kept for what it demonstrably is -- less graph to build, less
+allocator churn -- rather than sold as the millisecond it has not yet been shown to earn.
+
+Also settled: the port has never read `MTPLX_QWEN4_MOE_COALESCED`. It is not in the port's environment
+surface at all. The lane is unimplemented in the port, not armed-and-inert, which is what makes it the
+right next target rather than a configuration question.
 
 ## Why the graph build is not yet replayed (2026-12-24)
 
