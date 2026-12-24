@@ -85,6 +85,13 @@ DEFAULT_PYTHON = (
     Path.home() / "Library/Application Support/MTPLX/runtime-venv/bin/python"
 )
 PRODUCTION_PORTS = (8000, 8003)  # MP-M2's and MP-M5's production servers: never ours
+# Case keys that are part of the request, not of the case's identity. `reference.py` reads a case's
+# `"model": true` as "this case reaches the model" and `stop_token_ids` as an id-level stop, and
+# neither is an OpenAI body field, so forwarding them wholesale would send a model name and an
+# unknown key. `enable_thinking` and `reasoning_effort` are real fields on both servers
+# (`mtplx/server/openai.py`, `crates/mtplx-server/src/settings_view.rs`), and a widened run that
+# dropped them would compare thinking-off against thinking-on and read that as a numerics gap.
+REQUEST_FIELDS = ("enable_thinking", "reasoning_effort")
 # The stock arm's three LUT4 lanes, as the plan names them; `stock.env` sets
 # them (and the runtime's other lanes) to 0.
 STOCK_ARM = (
@@ -561,17 +568,29 @@ def health(port: int) -> dict[str, Any]:
         conn.close()
 
 
-def chat(port: int, model: str, messages: list[dict], max_tokens: int) -> dict[str, Any]:
-    """One greedy chat completion: the exact text, the finish reason, the usage."""
-    body = json.dumps(
-        {
-            "model": model,
-            "messages": messages,
-            "temperature": 0,
-            "max_tokens": max_tokens,
-            "stream": False,
-        }
-    ).encode()
+def chat(
+    port: int,
+    model: str,
+    messages: list[dict],
+    max_tokens: int,
+    extra: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """One greedy chat completion: the exact text, the finish reason, the usage.
+
+    `extra` carries the case's own request fields, so both sides are asked the same question
+    rather than the same messages. `reasoning_content` is kept beside `content` because the two
+    servers put the thinking stream in different places, and a gate that reads only `content`
+    cannot see that it happened.
+    """
+    payload: dict[str, Any] = {
+        "model": model,
+        "messages": messages,
+        "temperature": 0,
+        "max_tokens": max_tokens,
+        "stream": False,
+    }
+    payload.update(extra or {})
+    body = json.dumps(payload).encode()
     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=3600)
     try:
         conn.request(
@@ -582,8 +601,10 @@ def chat(port: int, model: str, messages: list[dict], max_tokens: int) -> dict[s
         if response.status != 200:
             raise RuntimeError(f"HTTP {response.status}: {json.dumps(payload)[:300]}")
         choice = payload["choices"][0]
+        message = choice["message"]
         return {
-            "text": choice["message"].get("content"),
+            "text": message.get("content"),
+            "reasoning": message.get("reasoning_content"),
             "finish_reason": choice.get("finish_reason"),
             "usage": payload.get("usage"),
         }
@@ -651,6 +672,16 @@ def main(argv: list[str] | None = None) -> int:
         action="append",
         default=[],
         help='a case name to run (repeatable); default: the "model": true cases',
+    )
+    parser.add_argument(
+        "--all-cases",
+        action="store_true",
+        help=(
+            "run every case in the file, not just the three marked \"model\": true. Three cases"
+            " agree on the fused lanes, so a verdict written against them is a small sample; the"
+            " wider set also exercises the request fields (enable_thinking, reasoning_effort),"
+            " which the narrow set never sends."
+        ),
     )
     parser.add_argument(
         "--arm",
@@ -735,11 +766,18 @@ def main(argv: list[str] | None = None) -> int:
     document = json.loads(args.cases.read_text())
     cases = document.get("cases") or []
     known = {case["name"]: case for case in cases}
+    # Given twice, the two flags would silently disagree about which set is meant, and a gate whose
+    # case set is not the one its caller asked for is the fail-open shape this file already refuses
+    # for generation arm and lane values.
+    if args.all_cases and args.case:
+        refuse("--all-cases and --case both name the set; pick one")
     if args.case:
         for name in args.case:
             if name not in known:
                 refuse(f"--case {name}: {args.cases} has no such case")
         prompts = [known[name] for name in args.case]
+    elif args.all_cases:
+        prompts = list(cases)
     else:
         prompts = [case for case in cases if case.get("model")]
     if not prompts:
@@ -903,16 +941,27 @@ def main(argv: list[str] | None = None) -> int:
                         file=sys.stderr,
                     )
                     for prompt in prompts:
-                        answer = chat(args.port, pack.name, prompt["messages"], args.max_tokens)
+                        extra = {
+                            key: prompt[key] for key in REQUEST_FIELDS if key in prompt
+                        }
+                        answer = chat(
+                            args.port, pack.name, prompt["messages"], args.max_tokens, extra
+                        )
                         row = answers.setdefault(
                             prompt["name"],
-                            {"name": prompt["name"], "messages": prompt["messages"]},
+                            {
+                                "name": prompt["name"],
+                                "messages": prompt["messages"],
+                                "request_fields": extra,
+                            },
                         )
                         row[side] = answer
                         # The same server, the same prompt, a second time. Greedy serving either
                         # repeats or it does not, and a text-equality gate on a server that does
                         # not is measuring noise while reporting numerics.
-                        repeat = chat(args.port, pack.name, prompt["messages"], args.max_tokens)
+                        repeat = chat(
+                            args.port, pack.name, prompt["messages"], args.max_tokens, extra
+                        )
                         row.setdefault("repeat_ok", {})[side] = answer_equal(answer, repeat)
                         print(
                             f"[{arm}] {prompt['name']}: the {side} side answered",
@@ -936,6 +985,15 @@ def main(argv: list[str] | None = None) -> int:
             row["first_difference_chars"] = first_difference(
                 row["python"]["text"], row["rust"]["text"]
             )
+            # How much of each answer was reasoning. The two servers do not agree about where the
+            # thinking stream goes, and that is the difference `after_thinking` splits on -- a row
+            # whose reasoning lengths differ is a presentation story, not a token story.
+            row["reasoning_chars"] = {
+                side: len(row[side].get("reasoning") or "") for side in ("python", "rust")
+            }
+            row["content_has_thinking_close"] = {
+                side: CLOSE_THINKING in (row[side]["text"] or "") for side in ("python", "rust")
+            }
             rows.append(row)
 
     per_arm = {
