@@ -129,6 +129,38 @@ cases.append(check("no reference at all excuses nothing",
                    g.lane_attribution(["stock"], prompts, rows)["stock"]["headline"],
                    "unexplained_numerics"))
 
+# 9d. The answer split. The reference record carries the whole greedy stream, so a prompt that
+#     finished thinking is compared on its answer, and one that never got there is left whole.
+marker = g.CLOSE_THINKING
+cases.append(check("marker length is the template's", len(marker), 8))
+cases.append(check("split on the answer", g.after_thinking("preamble" + marker + "answer"), "answer"))
+cases.append(check("stream with no marker stays whole", g.after_thinking("no marker here"), "no marker here"))
+cases.append(check("None stays None", g.after_thinking(None), None))
+cases.append(check("split takes the last marker",
+                   g.after_thinking("a" + marker + "b" + marker + "c"), "c"))
+
+# 9e. The reference is the last check, not the first: a one-sided lane must still be reported as
+#     a lane even when the port also happens to match the reference, and a reference that matches
+#     Python's served text too excuses nothing.
+rows = [row("stock", "p", "A", "A"), row("paired", "p", "B", "A")]
+ref = {"status": "ok", "texts": {"p": "A"}}
+cases.append(check("the lane story outranks the reference",
+                   g.lane_attribution(["stock", "paired"], prompts, rows, ref)["paired"]["headline"],
+                   "python_lane_only"))
+rows = [row("stock", "p", "A", "B"), row("paired", "p", "A", "B")]
+cases.append(check("a fused arm the reference explains",
+                   g.lane_attribution(["stock", "paired"], prompts, rows,
+                                      {"status": "ok", "texts": {"p": "B"}})["paired"]["headline"],
+                   "python_served_runtime"))
+# Both sides already agree in that fixture, so nothing is left for a reference to excuse; the case
+# that matters is a reference that matches Python's side instead of the port's, which must not
+# clear a disagreement.
+rows = [row("stock", "p", "A", "B"), row("paired", "p", "A", "B")]
+ref_py = {"status": "ok", "texts": {"p": "A"}}
+cases.append(check("a reference matching python's side excuses nothing",
+                   g.lane_attribution(["stock", "paired"], prompts, rows, ref_py)["paired"]["headline"],
+                   "unexplained_numerics"))
+
 # 10. first_difference: None, the index, or the shorter length on a prefix.
 cases.append(check("equal texts", g.first_difference("abc", "abc"), None))
 cases.append(check("differing text", g.first_difference("abc", "abd"), 2))

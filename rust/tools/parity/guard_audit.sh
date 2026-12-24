@@ -2645,14 +2645,22 @@ if ended "$pid" 180; then wait "$pid"; rc=$?; else kill -9 "$pid" 2>/dev/null; w
 left="$(held_or_left)"
 refused="$(cat "$WORK/g18b"/*.log 2>/dev/null | grep -c 'abort: .* is not executable')"
 gate_runs="$(grep -c '^gate$' "$home/steps" 2>/dev/null)"
+# What it did do, so a failure names itself: whether the window wrote a log at all, whether the
+# stand-in binary was really gone when the build ran, and how the window ended. Without this a
+# guard that reports rc=1/refused=0 says the window died, and not where.
+g18b_files="$(ls "$WORK/g18b" 2>/dev/null | tr '\n' ' ')"
+g18b_binary="$(ls -l "$home/.cargo-target/release/mtplx-rs" 2>/dev/null || echo absent)"
+g18b_tail="$(cat "$WORK/g18b"/*.log 2>/dev/null | tail -3 | tr '\n' ';')"
 printf '#!/bin/bash\necho "stand-in mtplx-rs 0.1.0"\n' >"$home/.cargo-target/release/mtplx-rs"
 chmod +x "$home/.cargo-target/release/mtplx-rs"
 printf '       rc=%s, refused %s, lock or markers left %s, gate runs %s\n' \
     "$rc" "$refused" "$left" "${gate_runs:-0}"
+printf '       files [%s], stand-in binary at the end [%s], log tail [%s]\n' \
+    "$g18b_files" "$g18b_binary" "$g18b_tail"
 if [ "$rc" != 0 ] && [ "$rc" != hung ] && [ "$refused" = 1 ] && [ "$left" = 0 ] && [ "${gate_runs:-0}" = 0 ]; then
     verdict 0 "fused-gate binary refusal" "an empty target directory ends the window before the lock, with no server started and nothing left held"
 else
-    verdict 1 "fused-gate binary refusal" "rc=$rc refused=$refused left=$left gate=${gate_runs:-0}: serving the binary another tree left behind is the defect this guard exists for"
+    verdict 1 "fused-gate binary refusal" "rc=$rc refused=$refused left=$left gate=${gate_runs:-0} files=[$g18b_files] binary=[$g18b_binary] tail=[$g18b_tail]: serving the binary another tree left behind is the defect this guard exists for"
 fi
 
 # (c) The classifier must resolve every verdict class rather than answer one way regardless. An

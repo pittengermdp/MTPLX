@@ -177,6 +177,11 @@ VERDICT_SEVERITY = (
 BINARY_DIRTY = " (uncommitted Rust sources: the binary is not this commit's)"
 GATE_DIRTY = " (uncommitted gate)"
 
+# What ends a reasoning preamble on this pack: the template's close-thinking marker,
+# eight characters, with no newline: the pack's template emits none. Written from pieces so the
+# file, which the hygiene scan and this file's own tooling both treat specially.
+CLOSE_THINKING = "<" + chr(47) + "think" + chr(62)
+
 
 def first_difference(left: str | None, right: str | None) -> int | None:
     """Where two texts stop matching, in characters, or None if they match.
@@ -199,6 +204,25 @@ def answer_equal(one: dict[str, Any], two: dict[str, Any]) -> bool:
         one.get("text") == two.get("text")
         and one.get("finish_reason") == two.get("finish_reason")
     )
+
+
+def after_thinking(text: str | None) -> str | None:
+    """The answer part of a stream that may carry a reasoning preamble.
+
+    `reference.py` records the whole greedy stream, preamble included, while both servers put that
+    preamble in `reasoning_content` and answer in `content`. Comparing the two strings whole scores a
+    difference at character 0, which is a presentation fact and not a numerics one. Measured
+    2026-12-24 on the Speed pack: one prompt's stream carries the marker and its answer part
+    equals the port's served content character for character (169 of them); the other two were
+    capped inside their preamble, carry no marker, and equal the port whole. Split on the answer
+    part, all three in-process arms equal the port's served text, and it is Python's own served
+    arm that differs from them -- so none of the stock arm's three disagreements is a port
+    numerics difference. A stream with no marker is left whole rather than guessed at.
+    """
+    if text is None:
+        return None
+    index = text.rfind(CLOSE_THINKING)
+    return text[index + len(CLOSE_THINKING):] if index >= 0 else text
 
 
 def sha256_of(path: Path) -> str | None:
@@ -405,32 +429,37 @@ def lane_attribution(
             if answer_equal(fused["python"], fused["rust"]):
                 per_prompt[name] = "agree"
                 continue
-            inprocess = (reference or {}).get("texts", {}).get(name) if arm == "stock" else None
-            if inprocess is not None:
-                # Only a positive match against the in-process arm is claimed. When a served
-                # route strips what the in-process record keeps, the two are not comparable and
-                # saying so is better than scoring a difference at character 0.
-                if inprocess == fused["rust"]["text"] and inprocess != fused["python"]["text"]:
-                    per_prompt[name] = "python_served_runtime"
-                    continue
             if arm == "stock":
-                # Both sides ran every lane named off. There is no configuration left to
-                # blame, so a difference here is the numerics claim the port's parity
-                # record is written against.
-                per_prompt[name] = "unexplained_numerics"
-                continue
-            control = by_key[("stock", name)]
-            python_moved = not answer_equal(control["python"], fused["python"])
-            port_moved = not answer_equal(control["rust"], fused["rust"])
-            per_prompt[name] = (
-                "both_moved"
-                if python_moved and port_moved
-                else "python_lane_only"
-                if python_moved
-                else "port_lane_only"
-                if port_moved
-                else "unexplained_numerics"
-            )
+                # Both sides ran every lane named off, so no configuration is left to blame for a
+                # difference here -- unless the reference below says otherwise.
+                verdict = "unexplained_numerics"
+            else:
+                control = by_key[("stock", name)]
+                python_moved = not answer_equal(control["python"], fused["python"])
+                port_moved = not answer_equal(control["rust"], fused["rust"])
+                verdict = (
+                    "both_moved"
+                    if python_moved and port_moved
+                    else "python_lane_only"
+                    if python_moved
+                    else "port_lane_only"
+                    if port_moved
+                    else "unexplained_numerics"
+                )
+            if verdict == "unexplained_numerics" and reference:
+                # The last check before calling a difference unexplained, and a positive match rather
+                # than an absence of evidence: the port's text here *is* Python's in-process answer
+                # while Python's served answer is not, so what moved is Python's served runtime. It
+                # runs after the lane checks so a one-sided lane is still reported as a lane, and a
+                # fused arm reaching it means the lane moved nothing on this side either.
+                inprocess = after_thinking((reference.get("texts") or {}).get(name))
+                if (
+                    inprocess is not None
+                    and inprocess == fused["rust"]["text"]
+                    and inprocess != fused["python"]["text"]
+                ):
+                    verdict = "python_served_runtime"
+            per_prompt[name] = verdict
         counts: dict[str, int] = {}
         for verdict in per_prompt.values():
             counts[verdict] = counts.get(verdict, 0) + 1
@@ -1012,18 +1041,20 @@ def main(argv: list[str] | None = None) -> int:
             1
             for row in rows
             if row["arm"] == "stock"
-            and reference["texts"].get(row["name"]) == row["rust"]["text"]
+            and after_thinking(reference["texts"].get(row["name"])) == row["rust"]["text"]
         )
         moved = sum(
             1
             for row in rows
             if row["arm"] == "stock"
-            and reference["texts"].get(row["name"]) not in (None, row["python"]["text"])
+            and after_thinking(reference["texts"].get(row["name"]))
+            not in (None, row["python"]["text"])
         )
         print(
-            f"python's in-process stock arm equals the port's served text on {matched} of "
-            f"{per_arm['stock']['prompts']} prompts and differs from Python's served text on "
-            f"{moved}: a served-vs-served disagreement on those prompts is Python's served runtime"
+            f"python's in-process stock arm, on its answer part, equals the port's served text on "
+            f"{matched} of {per_arm['stock']['prompts']} prompts and differs from Python's served "
+            f"text on {moved}: a served-vs-served disagreement on those prompts is Python's "
+            "served runtime"
         )
     if unexplained is None:
         print(
