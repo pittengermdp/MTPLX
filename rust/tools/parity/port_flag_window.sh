@@ -11,6 +11,16 @@
 # scratch, so pairing gate and up (`MTPLX_FUSED_GATE_UP=1`, reachable since PR #15) deletes one of
 # three copies and lifting the command-buffer rule deletes about two thirds of the commits.
 #
+# Updated 2026-12-24: the premise in the paragraph above -- that a fixed per-forward cost must be
+# launches -- did not survive measurement. The launch census found the port issues ~43% FEWER graph
+# steps per decode forward than Python and is still slower, so it pays more per dispatch, not more
+# dispatches; and `class_timing` plus the new phase instrument attribute the round as ~14 ms of kernel
+# wait (MoE alone 43%), ~2.5 ms of host graph build and ~1.9 ms where the GPU tail surfaces at the
+# first array read. The fused gate/up and H32 switches measured inert on token identity and inside
+# noise on speed. This window still prices levers honestly, and its interleaved arms are the right
+# instrument for the switches that remain -- but read it as a search over levers, not as a test of the
+# launch-count theory, which is retired.
+#
 # Nothing here is asserted to be faster. Each arm is the same binary on the same pack with one
 # environment difference, interleaved by `bench_port_fixes.py` -- it rotates the variant order every
 # round and gates every variant on load, so drift cannot be read as a gain. The port's server loads
