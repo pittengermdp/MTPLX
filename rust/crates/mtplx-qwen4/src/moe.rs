@@ -4,7 +4,9 @@
 use mtplx_mlx::mlx_rs::Array;
 use mtplx_mlx::mlx_rs::ops::indexing::{IndexOp, take_along_axis, take_axis};
 use mtplx_mlx::mlx_rs::ops::{argpartition_axis, argsort_axis, sigmoid, softmax_axis, sum_axis};
-use mtplx_mlx::{Lut4Half, Lut4Switch, QuantizedLinear, QuantizedSwitch, RowStable, swiglu};
+use mtplx_mlx::{
+    Lut4Half, Lut4Switch, QuantizedLinear, QuantizedSwitch, RoutePlan, RowStable, swiglu,
+};
 
 use crate::glue::{self, Projections};
 use crate::weights::Weights;
@@ -54,9 +56,54 @@ impl ExpertSwitch {
         indices: &Array,
         sorted: bool,
     ) -> Result<(Array, bool)> {
+        let (y, folded, _) = self.forward_planned(x, indices, sorted, false)?;
+        Ok((y, folded))
+    }
+
+    /// As [`ExpertSwitch::forward_folded`] and
+    /// [`ExpertSwitch::forward_pre_rotated`], with the route ordering a `lut4_lm` call derived handed
+    /// to the next call in the same block.
+    ///
+    /// `pre_rotated` reaches a down projection only behind a `true` fold report, exactly as the
+    /// existing method does; `sorted` means the caller's indices are already in expert order, in which
+    /// case there is no ordering to derive. An affine projection returns `None` because it sorts
+    /// nothing, and the same indices given to a lut4 module that falls back to its float32 reference
+    /// also yield `None`, so a block never carries a plan it did not use.
+    ///
+    /// # Errors
+    ///
+    /// As [`ExpertSwitch::forward`].
+    pub fn forward_planned(
+        &self,
+        x: &Array,
+        indices: &Array,
+        sorted: bool,
+        pre_rotated: bool,
+    ) -> Result<(Array, bool, Option<RoutePlan>)> {
+        self.forward_with_plan(x, indices, sorted, pre_rotated, None)
+    }
+
+    /// [`ExpertSwitch::forward_planned`], reusing a plan the block's previous call derived.
+    ///
+    /// # Errors
+    ///
+    /// As [`ExpertSwitch::forward`].
+    pub fn forward_with_plan(
+        &self,
+        x: &Array,
+        indices: &Array,
+        sorted: bool,
+        pre_rotated: bool,
+        plan: Option<&RoutePlan>,
+    ) -> Result<(Array, bool, Option<RoutePlan>)> {
         match self {
-            Self::Affine(switch) => Ok((switch.forward(x, indices, sorted)?, false)),
-            Self::Lut4(switch) => Ok(switch.forward_folded(x, indices, sorted)?),
+            Self::Affine(switch) => Ok((switch.forward(x, indices, sorted)?, false, None)),
+            // `?` rather than a bare call: the two crates define distinct `Error` types, and the
+            // conversion is what every other arm here already relies on.
+            Self::Lut4(switch) if pre_rotated => {
+                Ok(switch.forward_pre_rotated_with_plan(x, indices, sorted, plan)?)
+            }
+            Self::Lut4(switch) => Ok(switch.forward_with_plan(x, indices, sorted, false, plan)?),
         }
     }
 
@@ -161,12 +208,27 @@ impl GateUp {
     /// `(product, false)` for every arm but a paired `lut4_lm` launch that
     /// folded the rotation into its epilogue.
     fn forward(&self, x: &Array, indices: &Array, sorted: bool) -> Result<(Array, bool)> {
+        let (y, folded, _) = self.forward_planned(x, indices, sorted)?;
+        Ok((y, folded))
+    }
+
+    /// `forward`, plus the route ordering its `lut4_lm` calls derived.
+    ///
+    /// Worth naming explicitly: in the unpaired arm the block sorted the same router indices **three**
+    /// times -- gate, up and down each flattened and argsorted for themselves -- and one derivation now
+    /// serves all three, because `up` takes the plan `gate` returned.
+    fn forward_planned(
+        &self,
+        x: &Array,
+        indices: &Array,
+        sorted: bool,
+    ) -> Result<(Array, bool, Option<RoutePlan>)> {
         match self {
-            Self::Paired(fused) => fused.forward_folded(x, indices, sorted),
+            Self::Paired(fused) => fused.forward_planned(x, indices, sorted, false),
             Self::Apart { gate, up } => {
-                let up = up.forward(x, indices, sorted)?;
-                let gate = gate.forward(x, indices, sorted)?;
-                Ok((swiglu(&gate, &up)?, false))
+                let (gate, _, plan) = gate.forward_planned(x, indices, sorted, false)?;
+                let (up, _, _) = up.forward_with_plan(x, indices, sorted, false, plan.as_ref())?;
+                Ok((swiglu(&gate, &up)?, false, plan))
             }
         }
     }
@@ -317,12 +379,14 @@ impl SparseMoe {
         let x = mtplx_mlx::stock_step!("expand_dims", x.expand_dims(-2)?.expand_dims(-3)?)?;
         let routes = indices.size();
         if routes < SORT_MIN_ROUTES || RowStable::active() {
-            let (gated, folded) = self.gate_up.forward(&x, indices, false)?;
-            let out = if folded {
-                self.down_proj.forward_pre_rotated(&gated, indices, false)?
-            } else {
-                self.down_proj.forward(&gated, indices, false)?
-            };
+            // Both projections sort the *same* router indices. Gate/up derives the ordering for its
+            // launch and hands it back; down reuses it rather than flattening and argsorting again --
+            // four device nodes per block per token, across all 40 layers of a decode step. The
+            // hand-off is by value, not by key: the arrays down uses are the ones gate/up built.
+            let (gated, folded, plan) = self.gate_up.forward_planned(&x, indices, false)?;
+            let (out, _, _) =
+                self.down_proj
+                    .forward_with_plan(&gated, indices, false, folded, plan.as_ref())?;
             return Ok(mtplx_mlx::stock_step!("squeeze", out.squeeze_axes(&[-2])?)?);
         }
         // `_gather_sort`: rows ordered by expert, then `_scatter_unsort`.
