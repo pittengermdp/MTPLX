@@ -283,6 +283,38 @@ fixed gap with comparable slopes, wider at length (20.8 vs 14.8 fixed at 2,048; 
 Halving the MoE block and dropping the graph build accounts for most of the 10 ms. None of it is a
 fused-lane port, and the fused lanes measured inert.
 
+## Why the graph build is not yet replayed (2026-12-24)
+
+The phase instrument prices host graph construction at **2.4-2.7 ms of a ~19 ms token** (the class
+harness's own `build` column agrees at 3.26 ms at 2 rows), and production pays close to none of it per
+forward. The obvious fix is to build the decode step once and replay it. Three things stand in the way,
+each in this tree, so this is recorded as a design note rather than attempted blind.
+
+1. **The step is not a function of arrays.** `Model::forward_observed` takes `&mut Cache` and mutates it
+   in place across the stack -- `model.rs:786-790` iterates `cache.layers.iter_mut()` and calls
+   `gdn.commit(&mut layer_cache.gdn, keep)` and `layer_cache.kv.trim(verified - keep)`. A replay needs
+   the state as input and output. `mlx-rs` (the fork at `553f4adc`) does expose
+   `transforms::compile::compile_with_state`, so the mechanism exists; the *forward* does not, and
+   expressing 48 layers' KV and GDN state as pure in/out arrays is a restructure of the model module, not
+   a flag.
+2. **A compiled step would freeze a decision that is currently shape-dependent.** `mtplx-mlx/src/lib.rs`
+   states it in the imperative: *never compile a projection*, because `RowStable` is read while the graph
+   is built. The trunk's projections are exactly that, and the row-stable dispatch is what makes a
+   verify row of 8 cost what it costs. A replayed step is a per-shape artifact -- which is fine for
+   `rows == 1` AR decode and wrong for everything else, so the win would have to be scoped to one shape
+   and keyed by it.
+3. **Compiled is not bit-identical on this build.** Same file, lines 10-12: `mlx.nn` activations are
+   `mx.compile(shapeless=True)` functions and on this MLX build a compiled `silu` is *not* bit-identical
+   to `x * sigmoid(x)` run as two kernels. Bit-identity to the Python reference is the port's central
+   quality claim (10 of 10 cases identical, mean KL 1.45e-07 today), so a replay must be gated on
+   re-proving it per op class, not assumed.
+
+**The bounded next experiment, if this is pursued:** compile *one* layer's trunk at `rows == 1` behind a
+switch, run `mtplx-rs parity --trace` over the ten cases and require identical ids before any timing is
+quoted, then measure the round wall through `launch-census --phases` -- the instrument that produced the
+2.5 ms figure is the one that should show it shrink. Expected ceiling is that 2.5 ms, about 13% of a
+token; the MoE block at 8.7 ms is larger and needs no rearchitecture, so it comes first.
+
 ## Speculative decoding (phase 2)
 
 Both drafters emit only trunk argmaxes, but of rows from a multi-row verify
