@@ -2623,16 +2623,22 @@ g11_window fused_gate_window.sh "$WORK/g18" 0 1 &
 pid=$!
 if ended "$pid" 180; then wait "$pid"; rc=$?; else kill -9 "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; rc=hung; fi
 g18log="$(cat "$WORK/g18"/*.log 2>/dev/null)"
-digest="$(printf '%s\n' "$g18log" | grep -c 'provenance: binary .*sha256 [0-9a-f]\{64\}')"
-tree="$(printf '%s\n' "$g18log" | grep -c 'provenance: tree ')"
-arms="$(tr ' ' '\n' <"$home/gate-args" 2>/dev/null | grep -cx -- '--arm')"
-stock="$(grep -c -- '--arm stock' "$home/gate-args" 2>/dev/null)"
-printf '       rc=%s, digest line %s, tree line %s, arms asked %s (stock: %s)\n' \
-    "$rc" "$digest" "$tree" "${arms:-0}" "${stock:-0}"
-if [ "$rc" = 0 ] && [ "$digest" = 1 ] && [ "$tree" = 1 ] && [ "${arms:-0}" = 3 ] && [ "${stock:-0}" = 1 ]; then
+g18_digest="$(printf '%s\n' "$g18log" | grep -c 'provenance: binary .*sha256 [0-9a-f]\{64\}')"
+g18_tree_line="$(printf '%s\n' "$g18log" | grep -c 'provenance: tree ')"
+g18_arms="$(tr ' ' '\n' <"$home/gate-args" 2>/dev/null | grep -cx -- '--arm')"
+g18_stock="$(grep -c -- '--arm stock' "$home/gate-args" 2>/dev/null)"
+# The window builds from the tree it lives in now, so a guard that mis-sets WORKTREE would measure
+# nothing and say so quietly. This line is what that mistake looked like on 2026-12-24: an
+# assignment in this very block overwrote the audit's own `tree`, and the window reported
+# `building mtplx-rs (release) from 1`. Ask that it named the stand-in tree.
+g18_from_tree="$(printf '%s\n' "$g18log" | grep -c "building mtplx-rs (release) from $tree$")"
+printf '       rc=%s, digest line %s, tree line %s, arms asked %s (stock: %s), built from the stand-in tree: %s\n' \
+    "$rc" "$g18_digest" "$g18_tree_line" "${g18_arms:-0}" "${g18_stock:-0}" "$g18_from_tree"
+if [ "$rc" = 0 ] && [ "$g18_digest" = 1 ] && [ "$g18_tree_line" = 1 ] && [ "${g18_arms:-0}" = 3 ] \
+    && [ "${g18_stock:-0}" = 1 ] && [ "$g18_from_tree" = 1 ]; then
     verdict 0 "fused-gate provenance" "the window logs which binary digest and tree it measured, and runs the stock control beside the fused arms"
 else
-    verdict 1 "fused-gate provenance" "rc=$rc digest=$digest tree=$tree arms=${arms:-0} stock=${stock:-0}: a window that never reached its build leaves nothing to read here, which is the same failure as one that skipped it"
+    verdict 1 "fused-gate provenance" "rc=$rc digest=$g18_digest tree=$g18_tree_line arms=${g18_arms:-0} stock=${g18_stock:-0} from_tree=$g18_from_tree: a window that never reached its build leaves nothing to read here, which is the same failure as one that skipped it"
 fi
 
 # (b) The same window refuses to serve a binary it did not build. The target directory is emptied,
@@ -2643,8 +2649,8 @@ g11_window fused_gate_window.sh "$WORK/g18b" 0 1 &
 pid=$!
 if ended "$pid" 180; then wait "$pid"; rc=$?; else kill -9 "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; rc=hung; fi
 left="$(held_or_left)"
-refused="$(cat "$WORK/g18b"/*.log 2>/dev/null | grep -c 'abort: .* is not executable')"
-gate_runs="$(grep -c '^gate$' "$home/steps" 2>/dev/null)"
+g18_refused="$(cat "$WORK/g18b"/*.log 2>/dev/null | grep -c 'abort: .* is not executable')"
+g18_gate_runs="$(grep -c '^gate$' "$home/steps" 2>/dev/null)"
 # What it did do, so a failure names itself: whether the window wrote a log at all, whether the
 # stand-in binary was really gone when the build ran, and how the window ended. Without this a
 # guard that reports rc=1/refused=0 says the window died, and not where.
@@ -2654,31 +2660,31 @@ g18b_tail="$(cat "$WORK/g18b"/*.log 2>/dev/null | tail -3 | tr '\n' ';')"
 printf '#!/bin/bash\necho "stand-in mtplx-rs 0.1.0"\n' >"$home/.cargo-target/release/mtplx-rs"
 chmod +x "$home/.cargo-target/release/mtplx-rs"
 printf '       rc=%s, refused %s, lock or markers left %s, gate runs %s\n' \
-    "$rc" "$refused" "$left" "${gate_runs:-0}"
+    "$rc" "$g18_refused" "$left" "${g18_gate_runs:-0}"
 printf '       files [%s], stand-in binary at the end [%s], log tail [%s]\n' \
     "$g18b_files" "$g18b_binary" "$g18b_tail"
-if [ "$rc" != 0 ] && [ "$rc" != hung ] && [ "$refused" = 1 ] && [ "$left" = 0 ] && [ "${gate_runs:-0}" = 0 ]; then
+if [ "$rc" != 0 ] && [ "$rc" != hung ] && [ "$g18_refused" = 1 ] && [ "$left" = 0 ] && [ "${g18_gate_runs:-0}" = 0 ]; then
     verdict 0 "fused-gate binary refusal" "an empty target directory ends the window before the lock, with no server started and nothing left held"
 else
-    verdict 1 "fused-gate binary refusal" "rc=$rc refused=$refused left=$left gate=${gate_runs:-0} files=[$g18b_files] binary=[$g18b_binary] tail=[$g18b_tail]: serving the binary another tree left behind is the defect this guard exists for"
+    verdict 1 "fused-gate binary refusal" "rc=$rc refused=$g18_refused left=$left gate=${g18_gate_runs:-0} files=[$g18b_files] binary=[$g18b_binary] tail=[$g18b_tail]: serving the binary another tree left behind is the defect this guard exists for"
 fi
 
 # (c) The classifier must resolve every verdict class rather than answer one way regardless. An
 #     emptied or drifted case file has to read as inert, so it must show its own counts as well as
 #     exit clean, and every class must have actually come out of the shipped function.
-cases="$("$AUDIT_PY" "$HERE/attribution_cases.py" 2>&1)"; rc=$?
-missing=""
+g18_cases="$("$AUDIT_PY" "$HERE/attribution_cases.py" 2>&1)"; rc=$?
+g18_missing=""
 for class in agree unreproducible python_served_runtime python_lane_only port_lane_only both_moved unexplained_numerics undetermined; do
-    printf '%s\n' "$cases" | grep -q "'$class'" || missing="$missing $class"
+    printf '%s\n' "$g18_cases" | grep -q "'$class'" || g18_missing="$g18_missing $class"
 done
-okn="$(printf '%s\n' "$cases" | grep -c '^  \[ok\] ')"
-badn="$(printf '%s\n' "$cases" | grep -c '^  \[FAIL\] ')"
+g18_okn="$(printf '%s\n' "$g18_cases" | grep -c '^  \[ok\] ')"
+g18_badn="$(printf '%s\n' "$g18_cases" | grep -c '^  \[FAIL\] ')"
 printf '       rc=%s, %s cases ok, %s failing, classes never produced:%s\n' \
-    "$rc" "$okn" "$badn" "${missing:-none}"
-if [ "$rc" = 0 ] && [ "$badn" = 0 ] && [ "$okn" -ge 20 ] && [ -z "$missing" ]; then
+    "$rc" "$g18_okn" "$g18_badn" "${g18_missing:-none}"
+if [ "$rc" = 0 ] && [ "$g18_badn" = 0 ] && [ "$g18_okn" -ge 20 ] && [ -z "$g18_missing" ]; then
     verdict 0 "fused-gate attribution" "the classifier separates agree, a drifting side, Python's own served runtime, each one-sided lane, both-moved, unexplained numerics and the undetermined no-control case"
 else
-    verdict 1 "fused-gate attribution" "rc=$rc ok=$okn fail=$badn classes never produced:${missing:- none}: a disagreement that cannot be told from a numerics regression is the defect being guarded"
+    verdict 1 "fused-gate attribution" "rc=$rc ok=$g18_okn fail=$g18_badn classes never produced:${g18_missing:- none}: a disagreement that cannot be told from a numerics regression is the defect being guarded"
 fi
 
 say ""
