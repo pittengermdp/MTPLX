@@ -1,0 +1,116 @@
+12:05:38 === phase split, binary cb3ce7942784e2ca ===
+12:05:38 --- prompt 64 tokens, 24 decode steps ---
+launch census · pack Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Speed · prompt 64 tokens · 24 steps · loaded in 5.3s
+note: 1 callback(s) carried no dispatch (a token emitted without a trunk forward, e.g. a stop id); excluded from the per-forward figures
+lane: ar
+first forward (prefill of 64 prompt tokens plus one decode step): 6126 steps
+steps per AR decode forward: median 1884 over 22 forwards (min 1884 max 1884)
+host phases per AR decode round (23 rounds timed):
+  engine.cache_eval    median  14.249 ms over 22 span(s)
+  engine.forward       median   2.948 ms over 22 span(s)
+  engine.sample        median   1.924 ms over 23 span(s)
+  engine.on_token      median   0.004 ms over 23 span(s)
+  engine.pacing        median   0.000 ms over 23 span(s)
+  engine.steer         median   0.000 ms over 23 span(s)
+  engine.logprobs      median   0.000 ms over 23 span(s)
+  round wall           median  18.993 ms
+  sum of phases        median  18.981 ms
+  unattributed         median   0.012 ms  (round wall minus recorded phases)
+sites across the decode forwards, steps per forward:
+  affine.quantized_matmul                         291.00
+  lut4.schedule.concatenate                       202.00
+  lut4.schedule.cumsum                            202.00
+  dense.matmul                                    164.00
+  lut4.bind.view                                  101.00
+  lut4.fwht32                                     101.00
+  lut4.schedule.add                               101.00
+  lut4.schedule.floor_divide                      101.00
+  lut4.schedule.scatter_add                       101.00
+  lut4.tiles.apart.mapped                         101.00
+  stock.multiply                                   80.00
+  stock.add                                        40.00
+  stock.argpartition                               40.00
+  stock.expand_dims                                40.00
+  stock.sigmoid                                    40.00
+  stock.softmax                                    40.00
+  stock.squeeze                                    40.00
+  stock.sum                                        40.00
+wrote /tmp/mtplx-night/phases/phases-64.json
+12:05:46 rc=0
+12:05:46 --- prompt 2048 tokens, 24 decode steps ---
+launch census · pack Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Speed · prompt 2048 tokens · 24 steps · loaded in 1.5s
+note: 1 callback(s) carried no dispatch (a token emitted without a trunk forward, e.g. a stop id); excluded from the per-forward figures
+lane: ar
+first forward (prefill of 2048 prompt tokens plus one decode step): 6246 steps
+steps per AR decode forward: median 1884 over 22 forwards (min 1884 max 1884)
+host phases per AR decode round (23 rounds timed):
+  engine.cache_eval    median  14.435 ms over 22 span(s)
+  engine.forward       median   2.672 ms over 22 span(s)
+  engine.sample        median   1.945 ms over 23 span(s)
+  engine.on_token      median   0.005 ms over 23 span(s)
+  engine.pacing        median   0.000 ms over 23 span(s)
+  engine.steer         median   0.000 ms over 23 span(s)
+  engine.logprobs      median   0.000 ms over 23 span(s)
+  round wall           median  19.056 ms
+  sum of phases        median  19.044 ms
+  unattributed         median   0.012 ms  (round wall minus recorded phases)
+sites across the decode forwards, steps per forward:
+  affine.quantized_matmul                         291.00
+  lut4.schedule.concatenate                       202.00
+  lut4.schedule.cumsum                            202.00
+  dense.matmul                                    164.00
+  lut4.bind.view                                  101.00
+  lut4.fwht32                                     101.00
+  lut4.schedule.add                               101.00
+  lut4.schedule.floor_divide                      101.00
+  lut4.schedule.scatter_add                       101.00
+  lut4.tiles.apart.mapped                         101.00
+  stock.multiply                                   80.00
+  stock.add                                        40.00
+  stock.argpartition                               40.00
+  stock.expand_dims                                40.00
+  stock.sigmoid                                    40.00
+  stock.softmax                                    40.00
+  stock.squeeze                                    40.00
+  stock.sum                                        40.00
+wrote /tmp/mtplx-night/phases/phases-2048.json
+12:05:49 rc=0
+12:05:49 --- prompt 8192 tokens, 24 decode steps ---
+launch census · pack Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Speed · prompt 8192 tokens · 24 steps · loaded in 1.1s
+note: 1 callback(s) carried no dispatch (a token emitted without a trunk forward, e.g. a stop id); excluded from the per-forward figures
+lane: ar
+first forward (prefill of 8192 prompt tokens plus one decode step): 13660 steps
+steps per AR decode forward: median 1884 over 22 forwards (min 1884 max 1884)
+host phases per AR decode round (23 rounds timed):
+  engine.cache_eval    median  14.462 ms over 22 span(s)
+  engine.forward       median   2.426 ms over 22 span(s)
+  engine.sample        median   1.854 ms over 23 span(s)
+  engine.on_token      median   0.005 ms over 23 span(s)
+  engine.pacing        median   0.000 ms over 23 span(s)
+  engine.steer         median   0.000 ms over 23 span(s)
+  engine.logprobs      median   0.000 ms over 23 span(s)
+  round wall           median  18.820 ms
+  sum of phases        median  18.812 ms
+  unattributed         median   0.009 ms  (round wall minus recorded phases)
+sites across the decode forwards, steps per forward:
+  affine.quantized_matmul                         291.00
+  lut4.schedule.concatenate                       202.00
+  lut4.schedule.cumsum                            202.00
+  dense.matmul                                    164.00
+  lut4.bind.view                                  101.00
+  lut4.fwht32                                     101.00
+  lut4.schedule.add                               101.00
+  lut4.schedule.floor_divide                      101.00
+  lut4.schedule.scatter_add                       101.00
+  lut4.tiles.apart.mapped                         101.00
+  stock.multiply                                   80.00
+  stock.add                                        40.00
+  stock.argpartition                               40.00
+  stock.expand_dims                                40.00
+  stock.sigmoid                                    40.00
+  stock.softmax                                    40.00
+  stock.squeeze                                    40.00
+  stock.sum                                        40.00
+wrote /tmp/mtplx-night/phases/phases-8192.json
+12:05:54 rc=0
+12:05:54 === done ===

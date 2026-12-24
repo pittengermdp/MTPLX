@@ -208,6 +208,35 @@ state; it was not run for this, because its pinned input
 (`results/fullpack-20261219/ar-short/py-bare.json`) exists only in the `perf` checkout, and generating
 it from trunk's Python would have compared trunk's reference against a 98-commit-old engine.
 
+**The 3.3 ms has an owner now, and it is two owners.** `launch-census --phases` times the host spans
+inside the engine's own decode loop and drains them in the same callback that measures the round, so
+the columns add up instead of merely sitting side by side
+(`results/phase-split-20261224/run.log`, lanes pinned off, 24 steps, prompt 64/2,048/8,192):
+
+| span | median ms at 64 | at 2,048 | at 8,192 | what it is |
+| --- | --- | --- | --- | --- |
+| `engine.cache_eval` | 14.249 | 14.435 | 14.462 | waiting for the kernels the forward enqueued |
+| `engine.forward` | 2.948 | 2.672 | 2.426 | building the graph (host only) |
+| `engine.sample` | 1.924 | 1.945 | 1.854 | the greedy argmax |
+| `engine.on_token` | 0.004 | 0.005 | 0.005 | the caller callback |
+| `engine.pacing` / `engine.steer` / `engine.logprobs` | 0.000 | 0.000 | 0.000 | not engaged here |
+| round wall | 18.993 | 19.056 | 18.820 | one emitted token |
+| sum of phases | 18.981 | 19.044 | 18.812 | |
+| **unattributed** | **0.012** | **0.012** | **0.009** | host work outside every span |
+
+Three conclusions, in the order they matter.
+
+- **Nothing is missing.** The recorded phases account for 99.9% of the round, so the earlier
+  subtraction is settled: the served token is ~19 ms and there is no fourth bucket of hidden work.
+- **~4.9 ms/token is host time, not GPU time** -- graph build ~2.7 ms plus the greedy argmax ~1.9 ms,
+  together 26% of the round, and both flat with prompt length. Those are the two things production's
+  served path does not pay the way the port does, and they are the first place to look for the ~10 ms
+  fixed gap. The remaining ~14.4 ms is the kernel work the class breakdown already prices (MoE 8.7 ms
+  of it).
+- **The thermal pacing hook costs nothing here**, measured rather than assumed: production publishes no
+  governor delay (`/health` shows `max_requested: false`, pressure `nominal`), and `engine.pacing`
+  reads 0.000 ms on every round.
+
 **The port is not slower than Python's generator.** The same run that produced the parity table timed
 each side's wall clock, and the port beat Python's in-process greedy decode on **10 of 10 cases** —
 41.2-53.9 tok/s against 30.3-41.0, a ratio of 1.17-1.69 (`compare-port-vs-stock.json`). Read this
