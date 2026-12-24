@@ -50,7 +50,7 @@ does and compare the Rust port with it.
 | `lut4-kernel-ref.json` | What `lut4_kernel_ref.py` recorded. |
 | `lut4_layer_ref.py` | Runs Python's `lut4_lm` kernels and float32 reference on one layer's experts from the Optimized-Speed pack (layer 1, 453 MB, read in an MP-M5 window) and writes `lut4-layer-ref.json`: the tensors' and inputs' digests, each call's tile plan and output bits, and the canary measures. For `cargo test --release -p mtplx-qwen4 --test lut4_layer -- --ignored`. |
 | `lut4-layer-ref.json` | What `lut4_layer_ref.py` recorded. |
-| `lut4_token_gate.py` | Step 5's token-gate runner: serves the parity prompts past Python's stock arm and `mtplx-rs serve` in turn (one model copy at a time) and records both sides' exact outputs in one JSON file. Needs `MTPLX_LUT4_PACK` and an explicit free port, never 8000 or 8003, takes no lock; `--dry-run` prints the plan. Loads the model, in an MP-M5 window. |
+| `lut4_token_gate.py` | Step 5's token-gate runner: serves the parity prompts past Python's stock arm and `mtplx-rs serve` in turn (one model copy at a time) and records both sides' exact outputs in one JSON file. Needs `MTPLX_LUT4_PACK` and an explicit free port, never 8000 or 8003, takes no lock; `--dry-run` prints the plan. Loads the model, in an MP-M5 window. Three arms (`stock`, `paired`, `paired_h32`) run by default because **the stock arm is the control, not a repeat**: a fused arm's `0 of N` cannot otherwise say whether the port's fused kernel disagrees with Python's or whether Python's lane moved bits while the port's bit-inert pairing did not. Each prompt is served **twice per side** (a server that will not repeat its own greedy answer makes exact-text equality unreachable, and the record then reads `unreproducible` rather than naming a cause), and Python's **in-process** arm is run beside the served ones (`reference.py`; `--no-inprocess-reference` to skip) because that is the arm the port's parity record was written against. The record carries `provenance` (tree commit, binary sha256/mtime, the `mtplx` package the interpreter actually imports -- Rust dirtiness and gate dirtiness apart) and `attribution`, with `summary.unexplained_pairs` as the number to act on and `summary.arms_that_collapsed` naming redundant arms. |
 
 The Rust side is `mtplx-rs parity` (run the cases, write results) and
 `mtplx-rs compare` (report identical tokens, the first divergence and its logit
@@ -525,6 +525,32 @@ servers over HTTP — rules out a harness artifact as the explanation for the pa
 divergence, and their agreement that the fold changes nothing is the stronger form of
 that claim.
 
+**What that 0 of 6 was, and was not (2026-12-24, re-run attributed).** The nightly's
+`0 of 6 arm-prompt pairs agree` was read for a day as a possible trunk numerics
+regression, partly excused by the window having built a second worktree. Both halves of
+that framing were wrong. The probe tree was detached at trunk, clean and two commits
+behind, so it *was* a trunk measurement; and the two arms it ran differed only in a fold
+that moves no bits, so six rows were three measurements (`summary.arms_that_collapsed`
+says so now). Re-running with the stock control, the repeat control and the in-process
+leg (`results/fused-gate-20261224-attributed.json`, binary `fad5075bb84d4a46`, tree
+`df351bf0`, Rust sources unmodified) leaves **no unexplained pair out of nine**:
+
+| arm | identical | attribution |
+| --- | --- | --- |
+| `stock` | 0 of 3 | 3 `python_served_runtime` |
+| `paired` | 0 of 3 | 2 `python_lane_only`, 1 `python_served_runtime` |
+| `paired_h32` | 0 of 3 | 2 `python_lane_only`, 1 `python_served_runtime` |
+
+`python_served_runtime` is the finding that had nowhere to be written before: the port's
+served text **is** Python's in-process greedy text (the `stock` arm's answer part, split
+where the template closes thinking), and Python's *served* text is not. That is, the two
+sides disagree because `mtplx.server.openai` does not reproduce Python's own `generate_ar`
+— the gate had been scoring that against the port. The port's served AR answers match the
+reference on 3 of 3 prompts; the fused arms add the lane difference already tabulated
+above. Both servers also repeat their own answer at `temperature=0`, in-process and across
+processes, so none of this is sampling noise — which is what the twice-served control is
+for, since a text-equality gate cannot assume it.
+
 The four-way breakdown locates the disagreement but not its cause. Port stock equals
 port paired, so the port's pairing changes no numbers; Python stock does *not* equal
 Python paired, so Python's fused lane genuinely changes them; prompts match in every
@@ -644,8 +670,13 @@ coordinator's, taken as above.
 
 Two things it pins, because both sides' defaults disagree. **The lane arm**:
 `--arm stock|paired|paired_h32` writes the three LUT4 lane values *after*
-`stock.env`, and every arm names every lane, because Python's fused gates are on
-unless explicitly falsy while the port's are off unless explicitly truthy.
+`stock.env`, and every arm names every lane. Python's fused gates are on unless
+explicitly falsy; the port now reads `MTPLX_FUSED_GATE_UP` the same way for a
+`lut4_lm` pack (since 2026-12-20, `moe.rs:fused_gate_up_enabled`), but
+`MTPLX_PREFILL_MOE_FUSED_OUT_H32` is on by default for Python and off by default
+here — so an unnamed lane would compare the two engines' defaults rather than the
+lane. `MTPLX_QWEN4_MOE_COALESCED` stays 0 in every arm: the port does not implement
+it, so turning it on would only measure a known gap.
 **The generation arm**: `--generation-mode` (default `ar`) is passed to both
 servers, because Python's server defaults to `mtp` and `mtplx-rs serve` defaults
 to one token at a time — an unpinned gate compares speculative against AR and
@@ -667,7 +698,10 @@ MTPLX_LUT4_PACK="$P" "$PY" rust/tools/parity/lut4_token_gate.py --port 8123 --ru
 ```
 
 `results[*].identical` in the record is the gate's reading: the plan wants
-it on every prompt. The whole-model forward itself is
+it on every prompt. Read `summary.unexplained_pairs` before opening an issue on it:
+`0` with a nonzero `identical` gap means the disagreement landed on a lane or on
+Python's own served runtime, and `null` means no stock control ran, so the record
+does not know. `attribution.per_prompt` names which, per prompt. The whole-model forward itself is
 `crates/mtplx-qwen4/tests/lut4_speed_all.rs` (ignored by default, same
 variable), and the 40 layers' headers with the sidecar's are checked without
 loading by `the_speed_pack_headers_agree_with_its_config` (`weights.rs`).

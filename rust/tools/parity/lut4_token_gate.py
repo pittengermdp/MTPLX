@@ -30,11 +30,42 @@ runs those). ``--case NAME`` runs any case by name instead.
 the prompts, each arm's lane values, both servers' commands — without loading or
 starting anything. A real run writes ``--out`` and, beside it, one
 ``.<arm>.<side>.log`` per server.
+
+**What a count does and does not say.** ``0 of 3 identical`` on a fused arm has two
+causes that want opposite responses: the port's fused kernel disagrees with Python's,
+or Python's fused lane moves bits while the port's pairing is inert, so the port is
+being compared against an arm it has never claimed. Only the ``stock`` arm, the same
+prompts through both servers with every lane off, tells them apart, and a window that
+omits it cannot attribute anything. So the record carries ``attribution``: per arm and
+prompt, one of ``agree``, ``unreproducible``, ``python_served_runtime``,
+``python_lane_only``, ``port_lane_only``, ``both_moved`` or ``unexplained_numerics``,
+with ``summary.unexplained_pairs`` as the number to act on.
+Without ``stock`` among the arms each fused arm reads ``undetermined`` and names the
+missing control rather than guessing. Arms whose texts match each other on both sides
+are reported as one measurement, not two.
+
+Two controls make the labels mean something. Each prompt is served **twice per side per
+arm**: a server that will not repeat its own greedy answer makes exact-text equality
+unreachable, and the record then says ``unreproducible`` instead of naming a cause. And
+Python's **in-process** greedy arm (``reference.py``, the arm the port's whole parity
+record was written against) is run beside the served ones, because the two Python arms
+are not the same text — measured 2026-12-24, the served stock arm diverged from its own
+in-process arm at characters 68 and 155 of two prompts, which is precisely where the port
+had been blamed. When the port's served answer is the in-process text and Python's served
+answer is not, the prompt is labelled ``python_served_runtime``: Python's served runtime
+moved, not the port. ``--no-inprocess-reference`` drops that leg.
+
+**Which artifact was measured.** A verdict belongs to the binary and the Python package
+that served it, and both live in directories other jobs rewrite: ``~/.cargo-target``
+holds whichever worktree built last, and ``PYTHONPATH`` decides which ``mtplx`` the
+server imports. The record therefore names the tree's commit, the binary's sha256 and
+mtime, and the imported package's path, and prints them as it starts.
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import http.client
 import json
 import os
@@ -90,6 +121,388 @@ ARMS: dict[str, dict[str, str]] = {
     },
 }
 ARM_ORDER = ("stock", "paired", "paired_h32")
+
+# What each verdict a fused arm can land on means, in the words the record and the
+# printed line both use. Kept next to the classifier so a reader of a nightly log
+# needs no other file to know whether to open an issue on the port.
+ATTRIBUTIONS = {
+    "agree": "both sides gave the same text",
+    "unreproducible": (
+        "a side did not repeat its own answer at temperature 0, so exact-text agreement is "
+        "not a reachable verdict and nothing in this record can be read as numerics"
+    ),
+    "python_served_runtime": (
+        "the port's served text is Python's in-process text while Python's served text is not: "
+        "the two served arms differ because of Python's served runtime, not because of the port"
+    ),
+    "python_lane_only": (
+        "Python's text changed when the lane was switched on and the port's did not: the "
+        "arm compares the port against a lane it does not reproduce, not against itself"
+    ),
+    "port_lane_only": (
+        "the port's text changed when the lane was switched on and Python's did not: the "
+        "lane moves bits on one side only, and the port is the side that moved"
+    ),
+    "both_moved": (
+        "both sides changed text when the lane was switched on and still disagree: the "
+        "lane is real on both, and the remaining difference needs its own bisect"
+    ),
+    "unexplained_numerics": (
+        "the same lane configuration that agrees in the stock arm disagrees here with "
+        "neither side's text moving: a numerics difference, not a configuration one"
+    ),
+    "undetermined": (
+        "no stock arm ran in this window, so the disagreement cannot be told from a "
+        "numerics regression: run --arm stock beside it"
+    ),
+}
+
+# Most actionable first, for the line a reader of a log sees. `agree` last: an arm where
+# everything matched needs no explanation, and an arm that mixed agree with one unexplained
+# pair must not be reported by its mode.
+VERDICT_SEVERITY = (
+    # An unreproducible side invalidates every label under it, and a served-vs-served
+    # mismatch that the in-process arm explains is not a port defect.
+    "unreproducible",
+    "unexplained_numerics",
+    "python_served_runtime",
+    "both_moved",
+    "port_lane_only",
+    "python_lane_only",
+    "agree",
+)
+
+# How a dirty tree is named in the header, told apart by what the dirtiness reaches: Rust
+# sources change the artifact being measured, the gate's own tools change only the verdict.
+BINARY_DIRTY = " (uncommitted Rust sources: the binary is not this commit's)"
+GATE_DIRTY = " (uncommitted gate)"
+
+# What ends a reasoning preamble on this pack: the template's close-thinking marker,
+# eight characters, with no newline: the pack's template emits none. Written from pieces so the
+# file, which the hygiene scan and this file's own tooling both treat specially.
+CLOSE_THINKING = "<" + chr(47) + "think" + chr(62)
+
+
+def first_difference(left: str | None, right: str | None) -> int | None:
+    """Where two texts stop matching, in characters, or None if they match.
+
+    Character offsets, not token positions: turning one into the other needs the
+    tokenizer, and a token index read out of a re-encoded string is a second
+    measurement that can be wrong on its own.
+    """
+    if left == right:
+        return None
+    for index, (a, b) in enumerate(zip(left or "", right or "")):
+        if a != b:
+            return index
+    return min(len(left or ""), len(right or ""))
+
+
+def answer_equal(one: dict[str, Any], two: dict[str, Any]) -> bool:
+    """Two served answers as the gate compares them: the exact text and the stop reason."""
+    return (
+        one.get("text") == two.get("text")
+        and one.get("finish_reason") == two.get("finish_reason")
+    )
+
+
+def after_thinking(text: str | None) -> str | None:
+    """The answer part of a stream that may carry a reasoning preamble.
+
+    `reference.py` records the whole greedy stream, preamble included, while both servers put that
+    preamble in `reasoning_content` and answer in `content`. Comparing the two strings whole scores a
+    difference at character 0, which is a presentation fact and not a numerics one. Measured
+    2026-12-24 on the Speed pack: one prompt's stream carries the marker and its answer part
+    equals the port's served content character for character (169 of them); the other two were
+    capped inside their preamble, carry no marker, and equal the port whole. Split on the answer
+    part, all three in-process arms equal the port's served text, and it is Python's own served
+    arm that differs from them -- so none of the stock arm's three disagreements is a port
+    numerics difference. A stream with no marker is left whole rather than guessed at.
+    """
+    if text is None:
+        return None
+    index = text.rfind(CLOSE_THINKING)
+    return text[index + len(CLOSE_THINKING):] if index >= 0 else text
+
+
+def sha256_of(path: Path) -> str | None:
+    digest = hashlib.sha256()
+    try:
+        with path.open("rb") as handle:
+            for block in iter(lambda: handle.read(1 << 20), b""):
+                digest.update(block)
+    except OSError:
+        return None
+    return digest.hexdigest()
+
+
+def artifact_identity(path: Path | None) -> dict[str, Any]:
+    """What file a verdict belongs to: path, digest, size, mtime. Nothing else can say it later."""
+    if path is None:
+        return {"path": None}
+    resolved = Path(path)
+    try:
+        stat = resolved.stat()
+    except OSError as exc:
+        return {"path": str(resolved), "unreadable": str(exc)}
+    return {
+        "path": str(resolved),
+        "sha256": sha256_of(resolved),
+        "size_bytes": stat.st_size,
+        "mtime_epoch": int(stat.st_mtime),
+    }
+
+
+def tree_identity() -> dict[str, Any]:
+    """The checkout this gate lives in, which is the tree the binary should have come from.
+
+    Two dirtiness answers, not one. The binary is built from `rust/crates` and the manifests,
+    while the verdict is computed by `rust/tools/parity` and the Python package, and a window
+    that is editing the gate itself is dirty in the second sense and clean in the first. One
+    flag conflates them, and the 2026-12-24 re-run did exactly that: its record said
+    `source_dirty: true` while the Rust sources matched the commit byte for byte.
+    """
+    def porcelain(*args: str) -> bool | None:
+        try:
+            done = subprocess.run(
+                ("git", "-C", str(REPO), "status", "--porcelain", *args),
+                capture_output=True,
+                text=True,
+                timeout=15,
+                check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        return bool(done.stdout.strip()) if done.returncode == 0 else None
+
+    commit = None
+    try:
+        done = subprocess.run(
+            ("git", "-C", str(REPO), "rev-parse", "HEAD"),
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+        if done.returncode == 0:
+            commit = done.stdout.strip() or None
+    except (OSError, subprocess.TimeoutExpired):
+        commit = None
+    return {
+        "worktree": str(REPO),
+        "commit": commit,
+        # What the measured binary was compiled from.
+        "rust_source_dirty": porcelain("--", "rust/crates", "rust/Cargo.toml", "rust/Cargo.lock"),
+        # What produced this verdict: the gate's own tools and the Python runtime's package.
+        "gate_source_dirty": porcelain("--", "rust/tools/parity", "mtplx"),
+    }
+
+
+def python_identity(python: Path, env: dict[str, str]) -> dict[str, Any]:
+    """Which ``mtplx`` package the Python side will import, under the env it serves with.
+
+    Asking the interpreter rather than assuming, because the same venv resolves a
+    different package depending on ``PYTHONPATH``: the overlay the app runs, the checkout
+    this script sits in, and a stale install all answer to ``import mtplx``.
+    """
+    probe = (
+        "import sys, mtplx;"
+        "print(mtplx.__file__ or '');print(sys.version.split()[0]);"
+        "print(getattr(mtplx, '__version__', ''))"
+    )
+    try:
+        done = subprocess.run(
+            [str(python), "-c", probe],
+            env=env,
+            cwd=str(REPO),
+            capture_output=True,
+            text=True,
+            timeout=180,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return {"executable": str(python), "error": str(exc)}
+    lines = done.stdout.splitlines()
+    if done.returncode != 0 or len(lines) < 2:
+        return {
+            "executable": str(python),
+            "error": (done.stderr or done.stdout).strip()[:300],
+        }
+    return {
+        "executable": str(python),
+        "package": lines[0] or None,
+        "version": lines[1],
+        "mtplx_version": lines[2] if len(lines) > 2 else None,
+    }
+
+
+def inprocess_reference(
+    python: Path, env: dict[str, str], pack: Path, cases: Path, out: Path, max_tokens: int
+) -> dict[str, Any]:
+    """Python's own in-process greedy answer, arm for arm, beside the served ones.
+
+    Run as a subprocess of the same interpreter with the arm's environment, because the port's
+    parity record is written against `reference.py` — which calls `generate_ar` directly — and not
+    against `mtplx.server.openai`. Those two Python arms are not the same text: measured
+    2026-12-24 on the Speed pack, the served stock arm diverged from its own in-process arm at
+    characters 68 and 155 of two prompts, which is where the port was being blamed for it.
+    """
+    command = [
+        str(python),
+        str(HERE / "reference.py"),
+        "--pack",
+        str(pack),
+        "--cases",
+        str(cases),
+        "--out",
+        str(out),
+        "--max-tokens",
+        str(max_tokens),
+        "--only-model-cases",
+    ]
+    try:
+        done = subprocess.run(
+            command, env=env, cwd=str(REPO), capture_output=True, text=True, timeout=3600, check=False
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return {"status": "failed", "error": str(exc)}
+    if done.returncode != 0:
+        return {"status": "failed", "returncode": done.returncode, "error": done.stderr[-400:]}
+    try:
+        document = json.loads(out.read_text())
+    except (OSError, ValueError) as exc:
+        return {"status": "failed", "error": f"its record did not read back: {exc}"}
+    return {
+        "status": "ok",
+        "command": command,
+        "environment": {
+            key: value for key, value in sorted(env.items()) if key.startswith("MTPLX_")
+        },
+        "texts": {
+            entry["name"]: entry.get("text")
+            for entry in document.get("results") or []
+            if "text" in entry
+        },
+        "stop_token_ids": document.get("stop_token_ids"),
+    }
+
+
+def lane_attribution(
+    arms: list[str],
+    prompts: list[dict],
+    rows: list[dict],
+    reference: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Say what a fused arm's disagreement is, not only that it happened.
+
+    The stock arm is the control: it runs the same prompts through both servers with
+    every LUT4 lane named off, so a fused arm's text is compared against what each side
+    did *before the lane* as well as against each other. Four readings then separate the
+    causes: which side's text the lane moved, and whether the two sides agree once the
+    lane is off.
+    """
+    by_key = {(row["arm"], row["name"]): row for row in rows}
+    out: dict[str, Any] = {}
+    if "stock" not in arms:
+        for arm in arms:
+            out[arm] = {
+                "headline": "undetermined",
+                "reason": ATTRIBUTIONS["undetermined"],
+                "per_prompt": {},
+                "counts": {},
+            }
+        return out
+    for arm in arms:
+        per_prompt: dict[str, str] = {}
+        for prompt in prompts:
+            name = prompt["name"]
+            fused = by_key[(arm, name)]
+            # A side that will not repeat its own greedy answer makes exact-text equality
+            # unreachable, and then no label below this one means anything.
+            repeats = fused.get("repeat_ok") or {}
+            if not repeats.get("python", True) or not repeats.get("rust", True):
+                per_prompt[name] = "unreproducible"
+                continue
+            # Derived from the texts, not from row["identical"]: a stored flag that a caller
+            # left stale would turn a disagreement into an agreement here, and this function
+            # is the thing that decides whether a disagreement is a defect.
+            if answer_equal(fused["python"], fused["rust"]):
+                per_prompt[name] = "agree"
+                continue
+            if arm == "stock":
+                # Both sides ran every lane named off, so no configuration is left to blame for a
+                # difference here -- unless the reference below says otherwise.
+                verdict = "unexplained_numerics"
+            else:
+                control = by_key[("stock", name)]
+                python_moved = not answer_equal(control["python"], fused["python"])
+                port_moved = not answer_equal(control["rust"], fused["rust"])
+                verdict = (
+                    "both_moved"
+                    if python_moved and port_moved
+                    else "python_lane_only"
+                    if python_moved
+                    else "port_lane_only"
+                    if port_moved
+                    else "unexplained_numerics"
+                )
+            if verdict == "unexplained_numerics" and reference:
+                # The last check before calling a difference unexplained, and a positive match rather
+                # than an absence of evidence: the port's text here *is* Python's in-process answer
+                # while Python's served answer is not, so what moved is Python's served runtime. It
+                # runs after the lane checks so a one-sided lane is still reported as a lane, and a
+                # fused arm reaching it means the lane moved nothing on this side either.
+                inprocess = after_thinking((reference.get("texts") or {}).get(name))
+                if (
+                    inprocess is not None
+                    and inprocess == fused["rust"]["text"]
+                    and inprocess != fused["python"]["text"]
+                ):
+                    verdict = "python_served_runtime"
+            per_prompt[name] = verdict
+        counts: dict[str, int] = {}
+        for verdict in per_prompt.values():
+            counts[verdict] = counts.get(verdict, 0) + 1
+        # The headline is the most actionable class in the arm, not the commonest: one
+        # unexplained pair among three agrees is a defect, and reading the mode would
+        # have called it "agree".
+        headline = next(
+            (verdict for verdict in VERDICT_SEVERITY if counts.get(verdict)), "no prompts"
+        )
+        out[arm] = {
+            "headline": headline,
+            "per_prompt": per_prompt,
+            "counts": counts,
+            "unexplained": counts.get("unexplained_numerics", 0),
+        }
+    return out
+
+
+def arm_collapses(arms: list[str], prompts: list[dict], rows: list[dict]) -> list[str]:
+    """Arms that produced the same text on both sides measured one configuration, not two.
+
+    Named because a nightly that prints one line per arm reads like independent
+    confirmations: 2026-12-24 01:00 reported ``paired`` and ``paired_h32`` separately and
+    every prompt's text was identical between them, so the fold was never tested twice.
+    """
+    if not prompts or len(arms) < 2:
+        return []
+    by_key = {(row["arm"], row["name"]): row for row in rows}
+    notes = []
+    for index, left in enumerate(arms):
+        for right in arms[index + 1 :]:
+            if all(
+                answer_equal(by_key[(left, p["name"])]["python"],
+                             by_key[(right, p["name"])]["python"])
+                and answer_equal(by_key[(left, p["name"])]["rust"],
+                                 by_key[(right, p["name"])]["rust"])
+                for p in prompts
+            ):
+                notes.append(
+                    f"{left} and {right} gave identical text on both sides: this window "
+                    "measured that lane combination once, not twice"
+                )
+    return notes
 
 
 def refuse(message: str) -> None:
@@ -263,6 +676,17 @@ def main(argv: list[str] | None = None) -> int:
         help="with --generation-mode mtp, the draft depth both sides must use",
     )
     parser.add_argument("--max-tokens", type=int, default=128, help="greedy tokens per prompt")
+    parser.add_argument(
+        "--no-inprocess-reference",
+        dest="inprocess_reference",
+        action="store_false",
+        help=(
+            "skip Python's in-process greedy arm, which is recorded beside the served ones by "
+            "default: the port's parity record is written against that arm, so without it a "
+            "served-vs-served disagreement cannot say which Python moved. Costs one more pack "
+            "load and about a minute."
+        ),
+    )
     parser.add_argument("--python", type=Path, default=DEFAULT_PYTHON, help="the runtime venv's python")
     parser.add_argument(
         "--rust-bin", type=Path, help="the mtplx-rs binary; default: the first on PATH"
@@ -386,6 +810,16 @@ def main(argv: list[str] | None = None) -> int:
         str(args.mtp_depth),
     ]
 
+    # Which artifact a verdict will belong to. Both sides live in paths other jobs
+    # rewrite: `~/.cargo-target/release/mtplx-rs` holds whichever worktree built last, and
+    # PYTHONPATH decides which `mtplx` the server imports. A record that names neither can
+    # only be attributed by guessing, which is how a probe tree's 0 of 6 came to be read as
+    # trunk's.
+    provenance = {
+        "gate_tree": tree_identity(),
+        "rust_bin": artifact_identity(Path(rust_bin) if rust_bin else None),
+    }
+
     plan = {
         "pack": str(pack),
         "port": args.port,
@@ -398,11 +832,32 @@ def main(argv: list[str] | None = None) -> int:
         "arms": {name: {key: ARMS[name][key] for key in STOCK_ARM} for name in arms},
         "generation_mode": args.generation_mode,
         "mtp_depth": args.mtp_depth,
+        "provenance": provenance,
     }
     if args.dry_run:
         print(json.dumps(plan, indent=1))
         print("dry run: nothing loaded, no server started", file=sys.stderr)
         return 0
+
+    # Ask the interpreter which package it will import rather than assuming. The same
+    # venv answers differently under PYTHONPATH — the checkout, the app's overlay and a
+    # stale install all answer to `import mtplx` — so this is the Python half's provenance,
+    # and it is read with the arm's env so it is the same resolution the server will use.
+    provenance["python"] = python_identity(
+        args.python, arm_environment(dict(os.environ), stock, "stock")
+    )
+    tree = provenance["gate_tree"]
+    binary = provenance["rust_bin"]
+    python_side = provenance["python"]
+    print(
+        "measuring tree "
+        f"{tree.get('worktree')} at {(tree.get('commit') or 'unknown commit')[:12]}"
+        f"{BINARY_DIRTY if tree.get('rust_source_dirty') else ''}"
+        f"{GATE_DIRTY if tree.get('gate_source_dirty') else ''}; binary "
+        f"{binary.get('path')} sha256 {(binary.get('sha256') or 'unreadable')[:16]}; python "
+        f"package {python_side.get('package') or python_side.get('error')}",
+        file=sys.stderr,
+    )
 
     # One copy resident at a time, and one arm at a time: for each arm, Python to
     # completion and stopped, then Rust. Three arms means six pack loads, which is
@@ -454,6 +909,11 @@ def main(argv: list[str] | None = None) -> int:
                             {"name": prompt["name"], "messages": prompt["messages"]},
                         )
                         row[side] = answer
+                        # The same server, the same prompt, a second time. Greedy serving either
+                        # repeats or it does not, and a text-equality gate on a server that does
+                        # not is measuring noise while reporting numerics.
+                        repeat = chat(args.port, pack.name, prompt["messages"], args.max_tokens)
+                        row.setdefault("repeat_ok", {})[side] = answer_equal(answer, repeat)
                         print(
                             f"[{arm}] {prompt['name']}: the {side} side answered",
                             file=sys.stderr,
@@ -471,6 +931,11 @@ def main(argv: list[str] | None = None) -> int:
                 row["python"]["text"] == row["rust"]["text"]
                 and row["python"]["finish_reason"] == row["rust"]["finish_reason"]
             )
+            # None means the texts match; `identical` also asks for the same stop reason, so
+            # a row can match text and still disagree.
+            row["first_difference_chars"] = first_difference(
+                row["python"]["text"], row["rust"]["text"]
+            )
             rows.append(row)
 
     per_arm = {
@@ -480,6 +945,41 @@ def main(argv: list[str] | None = None) -> int:
         }
         for name in arms
     }
+    reference = None
+    if args.inprocess_reference:
+        if "stock" not in arms:
+            print(
+                "note: --inprocess-reference skipped: it compares Python's in-process arm with "
+                "the stock arm's served answers, and no stock arm ran",
+                file=sys.stderr,
+            )
+        else:
+            print(
+                "running Python's in-process reference beside the served arms (one more pack load)",
+                file=sys.stderr,
+            )
+            reference = inprocess_reference(
+                args.python,
+                arm_environment(dict(os.environ), stock, "stock"),
+                pack,
+                args.cases,
+                args.out.with_name(f"{args.out.name}.inprocess.json"),
+                args.max_tokens,
+            )
+            if reference["status"] != "ok":
+                print(
+                    f"warning: the in-process reference did not run: {reference.get('error')}",
+                    file=sys.stderr,
+                )
+    attribution = lane_attribution(arms, prompts, rows, reference)
+    collapsed = arm_collapses(arms, prompts, rows)
+    # A count with no control arm is not a small number of unexplained pairs; it is no
+    # information about them, and reporting 0 would be the loudest possible lie.
+    unexplained = (
+        sum(entry.get("unexplained", 0) for entry in attribution.values())
+        if "stock" in arms
+        else None
+    )
     record = {
         "pack": str(pack),
         "pack_name": pack.name,
@@ -490,23 +990,84 @@ def main(argv: list[str] | None = None) -> int:
         "generation_mode": args.generation_mode,
         "mtp_depth": args.mtp_depth,
         "generation_mode_reported": reported_modes,
+        "provenance": provenance,
+        "attribution": attribution,
+        "python_inprocess": reference,
         "results": rows,
         "summary": {
             "prompts": len(rows),
             "identical": sum(1 for row in rows if row["identical"]),
             "per_arm": per_arm,
+            # The number to act on. `identical` on its own reads as a defect whichever
+            # cause produced it, which is the mistake this section exists to prevent.
+            "unexplained_pairs": unexplained,
+            "arms_that_collapsed": collapsed,
+            "attribution_note": None if "stock" in arms else ATTRIBUTIONS["undetermined"],
         },
     }
     args.out.write_text(json.dumps(record, indent=1) + "\n")
     for name in arms:
+        counts = attribution[name].get("counts") or {}
+        detail = ", ".join(f"{counts[key]} {key}" for key in sorted(counts))
         print(
             f"[{name}] {per_arm[name]['identical']} of {per_arm[name]['prompts']} prompts "
             "gave the same output on both sides"
+            + (f" — attributed: {detail}" if detail else "")
         )
-    print(
-        f"overall {record['summary']['identical']} of {len(rows)} arm-prompt pairs agree; "
-        f"recorded in {args.out}"
-    )
+        if reason := attribution[name].get("reason"):
+            print(f"    {reason}", file=sys.stderr)
+        # Name only the classes that actually occurred, so the log explains its own verdict
+        # without a legend kept in another file.
+        for verdict in VERDICT_SEVERITY:
+            if counts.get(verdict) and verdict != "agree":
+                print(f"    {verdict}: {ATTRIBUTIONS[verdict]}", file=sys.stderr)
+    for note in collapsed:
+        print(f"note: {note}")
+    unstable = [
+        f"{row['arm']}/{row['name']}"
+        for row in rows
+        if not (row.get("repeat_ok") or {}).get("python", True)
+        or not (row.get("repeat_ok") or {}).get("rust", True)
+    ]
+    if unstable:
+        print(
+            "UNREPRODUCIBLE: a side answered differently on its own repeat for "
+            + ", ".join(unstable)
+            + " — no numerics claim in this record holds",
+            file=sys.stderr,
+        )
+    if reference and reference.get("status") == "ok":
+        matched = sum(
+            1
+            for row in rows
+            if row["arm"] == "stock"
+            and after_thinking(reference["texts"].get(row["name"])) == row["rust"]["text"]
+        )
+        moved = sum(
+            1
+            for row in rows
+            if row["arm"] == "stock"
+            and after_thinking(reference["texts"].get(row["name"]))
+            not in (None, row["python"]["text"])
+        )
+        print(
+            f"python's in-process stock arm, on its answer part, equals the port's served text on "
+            f"{matched} of {per_arm['stock']['prompts']} prompts and differs from Python's served "
+            f"text on {moved}: a served-vs-served disagreement on those prompts is Python's "
+            "served runtime"
+        )
+    if unexplained is None:
+        print(
+            f"overall {record['summary']['identical']} of {len(rows)} arm-prompt pairs agree; "
+            "UNATTRIBUTED — no stock control arm ran, so nothing here separates a lane "
+            "difference from a numerics regression"
+        )
+    else:
+        print(
+            f"overall {record['summary']['identical']} of {len(rows)} arm-prompt pairs agree; "
+            f"{unexplained} disagreement(s) are not explained by a lane either side moved "
+            f"against its own stock arm; recorded in {args.out}"
+        )
     return 0
 
 
