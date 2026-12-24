@@ -26,10 +26,17 @@
 set -uo pipefail
 
 REPO="${REPO:-$HOME/development/MTPLX}"
-WORKTREE="${WORKTREE:-$REPO/.qwen/worktrees/perf}"
+WORKTREE="${WORKTREE:-$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")/../../.." && pwd)}"
 PACK="${PACK:-$HOME/.mtplx/models/Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Speed}"
 PY="${PY:-$HOME/Library/Application Support/MTPLX/runtime-venv/bin/python}"
-RS="${RS:-$HOME/.cargo-target/release/mtplx-rs}"
+# Not the machine-wide target directory: `~/.cargo-target/release/mtplx-rs` holds
+# whichever worktree built there last, and this window does not build. Use this
+# tree's own artifact, and refuse rather than serve a foreign engine.
+RS="${RS:-$WORKTREE/rust/target/release/mtplx-rs}"
+# The build and the binary must agree on a target directory: RS names this tree's own, so
+# `cargo` has to write there. Without this a window that builds logs the sha of one artifact
+# and execs whatever another tree left in the shared directory.
+export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$WORKTREE/rust/target}"
 LOCK="$HOME/.mtplx/locks/m5-model-load"
 QUEUED="$HOME/.mtplx/locks/m5-window-queued"
 STAMP="$(date +%Y%m%d-%H%M%S)"

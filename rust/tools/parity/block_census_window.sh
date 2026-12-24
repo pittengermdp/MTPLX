@@ -26,7 +26,7 @@
 set -uo pipefail
 
 REPO="${REPO:-$HOME/development/MTPLX}"
-WORKTREE="${WORKTREE:-$REPO/.qwen/worktrees/perf}"
+WORKTREE="${WORKTREE:-$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")/../../.." && pwd)}"
 PACK="${PACK:-$HOME/.mtplx/models/Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Speed}"
 PY="${PY:-$HOME/Library/Application Support/MTPLX/runtime-venv/bin/python}"
 LOCK="$HOME/.mtplx/locks/m5-model-load"
