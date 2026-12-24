@@ -1,0 +1,27 @@
+measuring tree /Users/pittengermdp/development/MTPLX/.qwen/worktrees/trunk at 372e25439a4f (uncommitted gate); binary rust/target/release/mtplx-rs sha256 225c8887ec86b946; python package /Users/pittengermdp/development/MTPLX/.qwen/worktrees/trunk/mtplx/__init__.py
+[stock] the python server is ready in 8 s, generation_mode=ar (log: /tmp/mtplx-night/gate-verify.json.stock.python.log)
+[stock] single-user: the python side answered
+[stock] system-and-user: the python side answered
+[stock] code-question: the python side answered
+[stock] the rust server is ready in 3 s, generation_mode=ar (log: /tmp/mtplx-night/gate-verify.json.stock.rust.log)
+[stock] single-user: the rust side answered
+[stock] system-and-user: the rust side answered
+[stock] code-question: the rust side answered
+[paired] the python server is ready in 7 s, generation_mode=ar (log: /tmp/mtplx-night/gate-verify.json.paired.python.log)
+[paired] single-user: the python side answered
+[paired] system-and-user: the python side answered
+[paired] code-question: the python side answered
+[paired] the rust server is ready in 2 s, generation_mode=ar (log: /tmp/mtplx-night/gate-verify.json.paired.rust.log)
+[paired] single-user: the rust side answered
+[paired] system-and-user: the rust side answered
+[paired] code-question: the rust side answered
+running Python's in-process reference beside the served arms (one more pack load)
+[stock] 0 of 3 prompts gave the same output on both sides — attributed: 3 python_served_runtime
+    python_served_runtime: the port's served text is Python's in-process text while Python's served text is not: the two served arms differ because of Python's served runtime, not because of the port
+[paired] 0 of 3 prompts gave the same output on both sides — attributed: 2 python_lane_only, 1 python_served_runtime
+    python_served_runtime: the port's served text is Python's in-process text while Python's served text is not: the two served arms differ because of Python's served runtime, not because of the port
+    python_lane_only: Python's text changed when the lane was switched on and the port's did not: the arm compares the port against a lane it does not reproduce, not against itself
+PARITY (port vs python's in-process generator, stock arm, answer part): 3 of 3 prompts identical
+  this is the measure to act on, and it is clean
+  the same port text differs from Python's SERVED text on 3 prompts: those are the served-route gap below, not a parity gap
+ROUTE (served vs served, not parity): 0 of 6 arm-prompt pairs agree; 0 disagreement(s) are not explained by a lane either side moved against its own stock arm; recorded in /tmp/mtplx-night/gate-verify.json
