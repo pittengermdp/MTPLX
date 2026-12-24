@@ -1063,6 +1063,32 @@ def main(argv: list[str] | None = None) -> int:
             "attribution_note": None if "stock" in arms else ATTRIBUTIONS["undetermined"],
         },
     }
+    # The parity count against Python's in-process generator, hoisted above the served-vs-served line because
+    # it is the number to act on. The nightly headline used to be "2 of 10 arm-prompt pairs agree", read
+    # straight off the served-vs-served comparison -- and that comparison runs a *third* program on each side
+    # (each server's own request handling), so it measures the served route, not the port's arithmetic. On
+    # 2026-12-24 it reported 2 of 10 while the same binary was 10 of 10 identical against `reference.py`. Left
+    # first in the log, it manufactures a regression alarm out of a tree that has none.
+    parity_matched = (
+        sum(
+            1
+            for row in rows
+            if row["arm"] == "stock"
+            and after_thinking(reference["texts"].get(row["name"])) == row["rust"]["text"]
+        )
+        if reference and reference.get("status") == "ok" and "stock" in per_arm
+        else None
+    )
+    parity_prompts = per_arm["stock"]["prompts"] if parity_matched is not None else None
+    record["summary"]["parity_inprocess"] = parity_matched
+    record["summary"]["parity_prompts"] = parity_prompts
+    record["summary"]["served_pairs"] = len(rows)
+    record["summary"]["served_agree"] = record["summary"]["identical"]
+    record["summary"]["actionable"] = (
+        "parity_inprocess -- served_agree compares two servers, not two engines"
+        if parity_matched is not None
+        else "served_agree only: no in-process reference ran, so nothing here is a parity statement"
+    )
     args.out.write_text(json.dumps(record, indent=1) + "\n")
     for name in arms:
         counts = attribution[name].get("counts") or {}
@@ -1094,13 +1120,19 @@ def main(argv: list[str] | None = None) -> int:
             + " — no numerics claim in this record holds",
             file=sys.stderr,
         )
-    if reference and reference.get("status") == "ok":
-        matched = sum(
-            1
-            for row in rows
-            if row["arm"] == "stock"
-            and after_thinking(reference["texts"].get(row["name"])) == row["rust"]["text"]
+    if parity_matched is not None:
+        print(
+            f"PARITY (port vs python's in-process generator, stock arm, answer part): "
+            f"{parity_matched} of {parity_prompts} prompts identical"
         )
+        if parity_matched == parity_prompts:
+            print("  this is the measure to act on, and it is clean")
+        else:
+            print(
+                "  PARITY REGRESSION: the port's arithmetic differs from the reference program it has "
+                "always been gated against",
+                file=sys.stderr,
+            )
         moved = sum(
             1
             for row in rows
@@ -1109,22 +1141,26 @@ def main(argv: list[str] | None = None) -> int:
             not in (None, row["python"]["text"])
         )
         print(
-            f"python's in-process stock arm, on its answer part, equals the port's served text on "
-            f"{matched} of {per_arm['stock']['prompts']} prompts and differs from Python's served "
-            f"text on {moved}: a served-vs-served disagreement on those prompts is Python's "
-            "served runtime"
-        )
-    if unexplained is None:
-        print(
-            f"overall {record['summary']['identical']} of {len(rows)} arm-prompt pairs agree; "
-            "UNATTRIBUTED — no stock control arm ran, so nothing here separates a lane "
-            "difference from a numerics regression"
+            f"  the same port text differs from Python's SERVED text on {moved} prompts: those are the "
+            "served-route gap below, not a parity gap"
         )
     else:
         print(
-            f"overall {record['summary']['identical']} of {len(rows)} arm-prompt pairs agree; "
-            f"{unexplained} disagreement(s) are not explained by a lane either side moved "
-            f"against its own stock arm; recorded in {args.out}"
+            "no in-process reference ran (--no-inprocess-reference, or it failed): every count below is "
+            "served-vs-served and none of them is a parity statement",
+            file=sys.stderr,
+        )
+    if unexplained is None:
+        print(
+            f"ROUTE (served vs served, not parity): {record['summary']['identical']} of {len(rows)} "
+            "arm-prompt pairs agree; UNATTRIBUTED — no stock control arm ran, so nothing here separates a "
+            "lane difference from a numerics regression"
+        )
+    else:
+        print(
+            f"ROUTE (served vs served, not parity): {record['summary']['identical']} of {len(rows)} "
+            f"arm-prompt pairs agree; {unexplained} disagreement(s) are not explained by a lane either side "
+            f"moved against its own stock arm; recorded in {args.out}"
         )
     return 0
 

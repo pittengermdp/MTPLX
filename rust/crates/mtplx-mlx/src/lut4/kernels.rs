@@ -2267,9 +2267,11 @@ mod tests {
     /// epilogue's `out_signs`, which is why no separate tensor is needed.
     #[test]
     fn a_compatible_down_module_moves_its_rotation_into_the_epilogue() -> Result<()> {
-        // 64 epilogue columns is the smallest geometry the spec admits: the
-        // shader static_asserts `BN / 2 % 32 == 0` and `_validate_out_h32`
-        // requires `out_cols % 32`, while `_applies` wants `out_cols % BK`.
+        // 64 epilogue columns is the smallest geometry the spec admits. Note the wording carefully, because
+        // it was wrong here once: `BN / 2 % 32 == 0` is asserted by **Python's** shader, and no
+        // `static_assert` exists anywhere in this port's `.metal` files -- the host guard in [`tiles`] is
+        // what enforces it here, added with the narrow-plan work rather than inherited. `_validate_out_h32`
+        // requires `out_cols % 32`, and `_applies` wants `out_cols % BK`.
         let gate = module(1, 64, 128, 64, 32, true)?;
         let up = module(1, 64, 128, 64, 32, true)?;
         let fused = Lut4Switch::paired_from(
