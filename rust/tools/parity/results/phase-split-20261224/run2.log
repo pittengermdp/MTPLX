@@ -1,0 +1,125 @@
+12:14:28 === nesting-aware phase split, binary 94338ed0365e7463 ===
+12:14:28 --- prompt 64 ---
+launch census · pack Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Speed · prompt 64 tokens · 24 steps · loaded in 1.9s
+note: 1 callback(s) carried no dispatch (a token emitted without a trunk forward, e.g. a stop id); excluded from the per-forward figures
+lane: ar
+first forward (prefill of 64 prompt tokens plus one decode step): 6126 steps
+steps per AR decode forward: median 1884 over 22 forwards (min 1884 max 1884)
+host phases per AR decode round (23 rounds timed):
+      engine.cache_eval    median  13.363 ms over 22 span(s)
+      engine.forward       median   2.305 ms over 22 span(s)
+      engine.sample        median   1.873 ms over 23 span(s)
+     >engine.argmax_eval   median   1.869 ms over 23 span(s)
+      engine.on_token      median   0.004 ms over 23 span(s)
+     >engine.argmax_build  median   0.003 ms over 23 span(s)
+     >engine.argmax_read   median   0.001 ms over 23 span(s)
+      engine.pacing        median   0.000 ms over 23 span(s)
+      engine.logprobs      median   0.000 ms over 23 span(s)
+      engine.steer         median   0.000 ms over 23 span(s)
+  round wall           median  17.443 ms
+  sum (top level)      median  17.435 ms
+  unattributed         median   0.009 ms  (round wall minus the top-level spans)
+sites across the decode forwards, steps per forward:
+  affine.quantized_matmul                         291.00
+  lut4.schedule.concatenate                       202.00
+  lut4.schedule.cumsum                            202.00
+  dense.matmul                                    164.00
+  lut4.bind.view                                  101.00
+  lut4.fwht32                                     101.00
+  lut4.schedule.add                               101.00
+  lut4.schedule.floor_divide                      101.00
+  lut4.schedule.scatter_add                       101.00
+  lut4.tiles.apart.mapped                         101.00
+  stock.multiply                                   80.00
+  stock.add                                        40.00
+  stock.argpartition                               40.00
+  stock.expand_dims                                40.00
+  stock.sigmoid                                    40.00
+  stock.softmax                                    40.00
+  stock.squeeze                                    40.00
+  stock.sum                                        40.00
+wrote /tmp/mtplx-night/phases/nested-64.json
+12:14:31 rc=0
+12:14:31 --- prompt 2048 ---
+launch census · pack Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Speed · prompt 2048 tokens · 24 steps · loaded in 1.0s
+note: 1 callback(s) carried no dispatch (a token emitted without a trunk forward, e.g. a stop id); excluded from the per-forward figures
+lane: ar
+first forward (prefill of 2048 prompt tokens plus one decode step): 6246 steps
+steps per AR decode forward: median 1884 over 22 forwards (min 1884 max 1884)
+host phases per AR decode round (23 rounds timed):
+      engine.cache_eval    median  14.685 ms over 22 span(s)
+      engine.forward       median   2.666 ms over 22 span(s)
+      engine.sample        median   1.970 ms over 23 span(s)
+     >engine.argmax_eval   median   1.966 ms over 23 span(s)
+      engine.on_token      median   0.004 ms over 23 span(s)
+     >engine.argmax_build  median   0.003 ms over 23 span(s)
+     >engine.argmax_read   median   0.001 ms over 23 span(s)
+      engine.pacing        median   0.000 ms over 23 span(s)
+      engine.logprobs      median   0.000 ms over 23 span(s)
+      engine.steer         median   0.000 ms over 23 span(s)
+  round wall           median  19.392 ms
+  sum (top level)      median  19.381 ms
+  unattributed         median   0.012 ms  (round wall minus the top-level spans)
+sites across the decode forwards, steps per forward:
+  affine.quantized_matmul                         291.00
+  lut4.schedule.concatenate                       202.00
+  lut4.schedule.cumsum                            202.00
+  dense.matmul                                    164.00
+  lut4.bind.view                                  101.00
+  lut4.fwht32                                     101.00
+  lut4.schedule.add                               101.00
+  lut4.schedule.floor_divide                      101.00
+  lut4.schedule.scatter_add                       101.00
+  lut4.tiles.apart.mapped                         101.00
+  stock.multiply                                   80.00
+  stock.add                                        40.00
+  stock.argpartition                               40.00
+  stock.expand_dims                                40.00
+  stock.sigmoid                                    40.00
+  stock.softmax                                    40.00
+  stock.squeeze                                    40.00
+  stock.sum                                        40.00
+wrote /tmp/mtplx-night/phases/nested-2048.json
+12:14:33 rc=0
+12:14:33 --- prompt 8192 ---
+launch census · pack Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Speed · prompt 8192 tokens · 24 steps · loaded in 1.0s
+note: 1 callback(s) carried no dispatch (a token emitted without a trunk forward, e.g. a stop id); excluded from the per-forward figures
+lane: ar
+first forward (prefill of 8192 prompt tokens plus one decode step): 13660 steps
+steps per AR decode forward: median 1884 over 22 forwards (min 1884 max 1884)
+host phases per AR decode round (23 rounds timed):
+      engine.cache_eval    median  14.483 ms over 22 span(s)
+      engine.forward       median   2.447 ms over 22 span(s)
+      engine.sample        median   1.858 ms over 23 span(s)
+     >engine.argmax_eval   median   1.850 ms over 23 span(s)
+      engine.on_token      median   0.004 ms over 23 span(s)
+     >engine.argmax_build  median   0.003 ms over 23 span(s)
+     >engine.argmax_read   median   0.001 ms over 23 span(s)
+      engine.pacing        median   0.000 ms over 23 span(s)
+      engine.logprobs      median   0.000 ms over 23 span(s)
+      engine.steer         median   0.000 ms over 23 span(s)
+  round wall           median  18.827 ms
+  sum (top level)      median  18.820 ms
+  unattributed         median   0.008 ms  (round wall minus the top-level spans)
+sites across the decode forwards, steps per forward:
+  affine.quantized_matmul                         291.00
+  lut4.schedule.concatenate                       202.00
+  lut4.schedule.cumsum                            202.00
+  dense.matmul                                    164.00
+  lut4.bind.view                                  101.00
+  lut4.fwht32                                     101.00
+  lut4.schedule.add                               101.00
+  lut4.schedule.floor_divide                      101.00
+  lut4.schedule.scatter_add                       101.00
+  lut4.tiles.apart.mapped                         101.00
+  stock.multiply                                   80.00
+  stock.add                                        40.00
+  stock.argpartition                               40.00
+  stock.expand_dims                                40.00
+  stock.sigmoid                                    40.00
+  stock.softmax                                    40.00
+  stock.squeeze                                    40.00
+  stock.sum                                        40.00
+wrote /tmp/mtplx-night/phases/nested-8192.json
+12:14:37 rc=0
+12:14:37 === done ===

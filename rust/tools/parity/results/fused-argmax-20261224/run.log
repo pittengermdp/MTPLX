@@ -1,0 +1,121 @@
+12:19:47 === fused-step check, binary 9a6d166b2bfc641d, reference /tmp/mtplx-night/triangle10/py-stock-10.json ===
+12:19:47 --- census, prompt 64 ---
+launch census · pack Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Speed · prompt 64 tokens · 24 steps · loaded in 2.0s
+note: 1 callback(s) carried no dispatch (a token emitted without a trunk forward, e.g. a stop id); excluded from the per-forward figures
+lane: ar
+first forward (prefill of 64 prompt tokens plus one decode step): 6126 steps
+steps per AR decode forward: median 1884 over 22 forwards (min 1884 max 1884)
+host phases per AR decode round (23 rounds timed):
+      engine.cache_eval    median  13.456 ms over 22 span(s)
+      engine.forward       median   2.449 ms over 22 span(s)
+      engine.sample        median   1.920 ms over 23 span(s)
+      engine.on_token      median   0.006 ms over 23 span(s)
+      engine.argmax_build  median   0.001 ms over 22 span(s)
+      engine.pacing        median   0.000 ms over 23 span(s)
+      engine.steer         median   0.000 ms over 23 span(s)
+      engine.logprobs      median   0.000 ms over 23 span(s)
+  round wall           median  17.705 ms
+  sum (top level)      median  17.695 ms
+  unattributed         median   0.010 ms  (round wall minus the top-level spans)
+sites across the decode forwards, steps per forward:
+  affine.quantized_matmul                         291.00
+  lut4.schedule.concatenate                       202.00
+  lut4.schedule.cumsum                            202.00
+  dense.matmul                                    164.00
+  lut4.bind.view                                  101.00
+  lut4.fwht32                                     101.00
+  lut4.schedule.add                               101.00
+  lut4.schedule.floor_divide                      101.00
+  lut4.schedule.scatter_add                       101.00
+  lut4.tiles.apart.mapped                         101.00
+  stock.multiply                                   80.00
+  stock.add                                        40.00
+  stock.argpartition                               40.00
+  stock.expand_dims                                40.00
+  stock.sigmoid                                    40.00
+  stock.softmax                                    40.00
+  stock.squeeze                                    40.00
+  stock.sum                                        40.00
+wrote /tmp/mtplx-night/fuse/nested-64.json
+12:19:50 rc=0
+12:19:50 --- census, prompt 2048 ---
+launch census · pack Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Speed · prompt 2048 tokens · 24 steps · loaded in 1.0s
+note: 1 callback(s) carried no dispatch (a token emitted without a trunk forward, e.g. a stop id); excluded from the per-forward figures
+lane: ar
+first forward (prefill of 2048 prompt tokens plus one decode step): 6246 steps
+steps per AR decode forward: median 1884 over 22 forwards (min 1884 max 1884)
+host phases per AR decode round (23 rounds timed):
+      engine.cache_eval    median  14.065 ms over 22 span(s)
+      engine.forward       median   2.318 ms over 22 span(s)
+      engine.sample        median   1.901 ms over 23 span(s)
+      engine.on_token      median   0.004 ms over 23 span(s)
+      engine.argmax_build  median   0.001 ms over 22 span(s)
+      engine.pacing        median   0.000 ms over 23 span(s)
+      engine.steer         median   0.000 ms over 23 span(s)
+      engine.logprobs      median   0.000 ms over 23 span(s)
+  round wall           median  18.272 ms
+  sum (top level)      median  18.257 ms
+  unattributed         median   0.015 ms  (round wall minus the top-level spans)
+sites across the decode forwards, steps per forward:
+  affine.quantized_matmul                         291.00
+  lut4.schedule.concatenate                       202.00
+  lut4.schedule.cumsum                            202.00
+  dense.matmul                                    164.00
+  lut4.bind.view                                  101.00
+  lut4.fwht32                                     101.00
+  lut4.schedule.add                               101.00
+  lut4.schedule.floor_divide                      101.00
+  lut4.schedule.scatter_add                       101.00
+  lut4.tiles.apart.mapped                         101.00
+  stock.multiply                                   80.00
+  stock.add                                        40.00
+  stock.argpartition                               40.00
+  stock.expand_dims                                40.00
+  stock.sigmoid                                    40.00
+  stock.softmax                                    40.00
+  stock.squeeze                                    40.00
+  stock.sum                                        40.00
+wrote /tmp/mtplx-night/fuse/nested-2048.json
+12:19:52 rc=0
+12:19:52 --- parity against this morning's stock reference, ten cases ---
+loaded in 1.0s
+QSA indexers: 10 of 10 full-attention layers
+exact glue: hc gdn attn moe-renorm
+unread tensors: none
+[gdn-chunked-wy-nax] on for ('mlx.core.bfloat16', 'mlx.core.float32', 'mlx.core.bfloat16', 16, 128, 32, 128, True): first 128 rows within 1.2e-03 RMS (outputs) and 3.5e-04 (state) of the stock kernel
+single-user: 128 tokens in 2.4s
+system-and-user: 51 tokens in 1.0s
+code-question: 128 tokens in 2.3s
+multi-turn-with-reasoning: 85 tokens in 1.6s
+reasoning-content-field: 128 tokens in 2.3s
+unicode-and-whitespace: 128 tokens in 2.3s
+literal-control-strings: 128 tokens in 2.3s
+thinking-off: 10 tokens in 0.2s
+effort-low: 27 tokens in 0.5s
+developer-role: 128 tokens in 2.4s
+GDN recurrence layer calls: stock 28530, wide 0, WY-NAX 0 (fallbacks: wide 0, WY-NAX 0)
+12:20:11 parity rc=0
+12:20:11 --- compare: ids must be identical, tok/s is the claim ---
+single-user: identical, 128 tokens (length); top-1 logit gap 0.0000 over 128 traced steps
+  tok/s (wall, prefill included): reference 30.3, candidate 52.9
+system-and-user: identical, 51 tokens (stop); top-1 logit gap 0.0000 over 51 traced steps
+  tok/s (wall, prefill included): reference 39.7, candidate 53.1
+code-question: identical, 128 tokens (length); top-1 logit gap 0.0000 over 128 traced steps
+  tok/s (wall, prefill included): reference 41.0, candidate 55.0
+multi-turn-with-reasoning: identical, 85 tokens (stop); top-1 logit gap 0.0000 over 85 traced steps
+  tok/s (wall, prefill included): reference 40.1, candidate 53.8
+reasoning-content-field: identical, 128 tokens (length); top-1 logit gap 0.0000 over 128 traced steps
+  tok/s (wall, prefill included): reference 40.6, candidate 54.9
+unicode-and-whitespace: identical, 128 tokens (length); top-1 logit gap 0.0000 over 128 traced steps
+  tok/s (wall, prefill included): reference 41.0, candidate 55.3
+literal-control-strings: identical, 128 tokens (length); top-1 logit gap 0.0000 over 128 traced steps
+  tok/s (wall, prefill included): reference 40.5, candidate 55.0
+thinking-off: identical, 10 tokens (stop); top-1 logit gap 0.0000 over 10 traced steps
+  tok/s (wall, prefill included): reference 33.2, candidate 42.0
+effort-low: identical, 27 tokens (stop); top-1 logit gap 0.0000 over 27 traced steps
+  tok/s (wall, prefill included): reference 38.2, candidate 50.0
+developer-role: identical, 128 tokens (length); top-1 logit gap 0.0000 over 128 traced steps
+  tok/s (wall, prefill included): reference 40.6, candidate 54.1
+10 of 10 cases identical
+12:20:11 compare rc=0
+12:20:11 === done ===

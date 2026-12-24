@@ -213,29 +213,37 @@ inside the engine's own decode loop and drains them in the same callback that me
 the columns add up instead of merely sitting side by side
 (`results/phase-split-20261224/run.log`, lanes pinned off, 24 steps, prompt 64/2,048/8,192):
 
-| span | median ms at 64 | at 2,048 | at 8,192 | what it is |
+Spans marked `>` nest inside the one above them and are excluded from the sum, which is why the
+sum can be trusted against the wall.
+
+| span | at 64 | at 2,048 | at 8,192 | what it is |
 | --- | --- | --- | --- | --- |
-| `engine.cache_eval` | 14.249 | 14.435 | 14.462 | waiting for the kernels the forward enqueued |
-| `engine.forward` | 2.948 | 2.672 | 2.426 | building the graph (host only) |
-| `engine.sample` | 1.924 | 1.945 | 1.854 | the greedy argmax |
+| `engine.cache_eval` | 13.363 | 14.685 | 14.483 | waiting for the kernels the forward enqueued |
+| `engine.forward` | 2.305 | 2.666 | 2.447 | building the graph, host only |
+| `engine.sample` | 1.873 | 1.970 | 1.858 | picking the token |
+| > `engine.argmax_eval` | 1.869 | 1.966 | 1.850 | **a second launch-and-wait**, nearly all of it |
+| > `engine.argmax_build` / `argmax_read` | 0.003 / 0.001 | 0.003 / 0.001 | 0.003 / 0.001 | node and scalar |
 | `engine.on_token` | 0.004 | 0.005 | 0.005 | the caller callback |
-| `engine.pacing` / `engine.steer` / `engine.logprobs` | 0.000 | 0.000 | 0.000 | not engaged here |
-| round wall | 18.993 | 19.056 | 18.820 | one emitted token |
-| sum of phases | 18.981 | 19.044 | 18.812 | |
-| **unattributed** | **0.012** | **0.012** | **0.009** | host work outside every span |
+| `engine.pacing`, `engine.steer`, `engine.logprobs` | 0.000 | 0.000 | 0.000 | not engaged here |
+| round wall | 17.443 | 19.392 | 18.827 | one emitted token |
+| sum of top-level spans | 17.435 | 19.381 | 18.820 | |
+| **unattributed** | **0.009** | **0.012** | **0.008** | host work outside every span |
 
-Three conclusions, in the order they matter.
+Four conclusions, in the order they matter.
 
-- **Nothing is missing.** The recorded phases account for 99.9% of the round, so the earlier
-  subtraction is settled: the served token is ~19 ms and there is no fourth bucket of hidden work.
-- **~4.9 ms/token is host time, not GPU time** -- graph build ~2.7 ms plus the greedy argmax ~1.9 ms,
-  together 26% of the round, and both flat with prompt length. Those are the two things production's
-  served path does not pay the way the port does, and they are the first place to look for the ~10 ms
-  fixed gap. The remaining ~14.4 ms is the kernel work the class breakdown already prices (MoE 8.7 ms
-  of it).
-- **The thermal pacing hook costs nothing here**, measured rather than assumed: production publishes no
-  governor delay (`/health` shows `max_requested: false`, pressure `nominal`), and `engine.pacing`
-  reads 0.000 ms on every round.
+- **Nothing is missing.** Top-level spans account for 99.95% of the round, so the subtraction that had
+  been carried as "3.3 ms outside the forward" is closed: there is no fourth bucket of hidden work.
+- **~4.2-4.6 ms/token is host time that does not scale with prompt length** -- graph build ~2.3-2.7 ms
+  and the sampler ~1.9 ms, together ~24% of a token. Against production's ~9.5 ms fixed, this is the
+  first place to look.
+- **The sampler is not doing host work: the round waits for the GPU twice.** Of `engine.sample`'s
+  1.97 ms, 1.966 is `chosen.eval()` and 0.004 is everything else. `Engine::step` already evaluated the
+  logits, then `greedy` builds an `argmax` node and evaluates *it*, which costs another command-buffer
+  launch and sync. Folding the argmax into the forward's own evaluation -- returning the id alongside
+  the logits -- is a small, contained change worth ~1.9 ms/token, and it is measurable with the parity
+  gate because the id must not change.
+- **The thermal pacing hook costs nothing, measured not assumed**: production publishes no governor
+  delay (`/health` shows `max_requested: false`, pressure `nominal`) and the span reads 0.000 ms.
 
 **The port is not slower than Python's generator.** The same run that produced the parity table timed
 each side's wall clock, and the port beat Python's in-process greedy decode on **10 of 10 cases** —
