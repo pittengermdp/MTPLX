@@ -773,7 +773,7 @@ fresh() { # each case starts from an empty stand-in home, whatever the one befor
         "$home"/rival-at-memory "$home"/chain-deadline "$home"/stop-at-mkdir "$home"/stop-at-rm \
         "$home"/stopped-at "$home"/lock-step-done "$home"/owner-unwritable "$home"/slow-first-ask \
         "$home"/priority-after "$home"/slow-restore "$home"/curl-fails-once "$home"/cell-rows \
-        "$home"/load-now "$home"/sleep-cell "$home"/refuse-cell "$home"/fail-cell "$home"/busy-cell \
+        "$home"/load-now "$home"/sleep-cell "$home"/refuse-cell "$home"/fail-cell "$home"/busy-cell "$home"/gate-args \
         "$locks/m5-window-stop-port-flags"
     # The priority flag is a directory with something in it. Down, it is there and empty, as it is on
     # the machine: a window that took the directory itself for a raised flag would never start.
@@ -1127,7 +1127,7 @@ kind=other
 case " $* " in
     *kl_bisect.py*) kind=bisect ;;
     *sampled_spec_arm.py*) kind=sweep ;;
-    *lut4_token_gate.py*) kind=gate ;;
+    *lut4_token_gate.py*) kind=gate; printf '%s\n' "$*" >>"$HOME/gate-args" ;;
     *reference.py*) kind=reference ;;
     *" parity "*) kind=parity ;;
     *" test "*) kind=cargo ;;
@@ -1161,6 +1161,13 @@ EOF
 chmod +x "$bin"/* "$WORK/g11-step"
 cp "$WORK/g11-step" "$home/.cargo/bin/cargo"
 cp "$WORK/g11-step" "$home/Library/Application Support/MTPLX/runtime-venv/bin/python3"
+# The artifact the fused window is about to serve. The stand-in `cargo metadata` answers with
+# `$HOME/.cargo-target`, so that is where a binary has to be for the window to reach the lock at
+# all. G18 removes it again to prove the window refuses instead of serving whatever the tree that
+# built last left there.
+mkdir -p "$home/.cargo-target/release"
+printf '#!/bin/bash\necho "stand-in mtplx-rs 0.1.0"\n' >"$home/.cargo-target/release/mtplx-rs"
+chmod +x "$home/.cargo-target/release/mtplx-rs"
 : >"$home/Library/LaunchAgents/com.pittengermdp.mtplx-qwen4-serve.plist"
 : >"$tree/rust/tools/parity/results/fullpack-20261219/ar-short/py-bare.json"
 : >"$tree/rust/tools/parity/results/fullpack-20261219/cases-short.json"
@@ -2595,6 +2602,75 @@ lag 0.0 ceiling 8.0 void_timings True sleeps under lock 1 resumes 1"
     else
         verdict 1 "flag cell record" "rc=$rc left=$left banner=$banner w6=$busy_arm w6-all=$next_arm; wrote [$(printf '%s' "$wrote" | tr '\n' ';')]"
     fi
+fi
+
+# ----------------------------------------------------------------- G18 the fused gate, attributed
+# The 2026-12-24 01:00 fused window printed `overall 0 of 6 arm-prompt pairs agree` and nothing
+# about what it had run. It had compiled a checkout holding nothing the trunk did not into a
+# machine-wide target directory whose binary belongs to whichever tree built last; it had left the
+# stock control arm out of the window; and its two arms differed only in a fold that moves no bits,
+# so both arms measured one configuration twice. A bare count is what a reader met, and a count
+# cannot tell "the port's fused kernel disagrees with Python's" from "Python's lane moved bits and
+# the port's pairing, which is bit-inert here, did not" — which is how a known lane gap got carried
+# around for a day as though it were a trunk numerics regression.
+say ""
+say "G18 the fused gate names its artifacts, and attributes a fused arm's disagreement"
+
+# (a) The window that runs logs the binary's digest and the tree it came from, and asks the gate
+#     for the stock control beside the two fused arms.
+fresh
+g11_window fused_gate_window.sh "$WORK/g18" 0 1 &
+pid=$!
+if ended "$pid" 180; then wait "$pid"; rc=$?; else kill -9 "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; rc=hung; fi
+g18log="$(cat "$WORK/g18"/*.log 2>/dev/null)"
+digest="$(printf '%s\n' "$g18log" | grep -c 'provenance: binary .*sha256 [0-9a-f]\{64\}')"
+tree="$(printf '%s\n' "$g18log" | grep -c 'provenance: tree ')"
+arms="$(tr ' ' '\n' <"$home/gate-args" 2>/dev/null | grep -cx -- '--arm')"
+stock="$(grep -c -- '--arm stock' "$home/gate-args" 2>/dev/null)"
+printf '       rc=%s, digest line %s, tree line %s, arms asked %s (stock: %s)\n' \
+    "$rc" "$digest" "$tree" "${arms:-0}" "${stock:-0}"
+if [ "$rc" = 0 ] && [ "$digest" = 1 ] && [ "$tree" = 1 ] && [ "${arms:-0}" = 3 ] && [ "${stock:-0}" = 1 ]; then
+    verdict 0 "fused-gate provenance" "the window logs which binary digest and tree it measured, and runs the stock control beside the fused arms"
+else
+    verdict 1 "fused-gate provenance" "rc=$rc digest=$digest tree=$tree arms=${arms:-0} stock=${stock:-0}: a window that never reached its build leaves nothing to read here, which is the same failure as one that skipped it"
+fi
+
+# (b) The same window refuses to serve a binary it did not build. The target directory is emptied,
+#     and it must say so before the lock rather than run whatever the previous tree left there.
+fresh
+rm -f "$home/.cargo-target/release/mtplx-rs"
+g11_window fused_gate_window.sh "$WORK/g18b" 0 1 &
+pid=$!
+if ended "$pid" 180; then wait "$pid"; rc=$?; else kill -9 "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; rc=hung; fi
+left="$(held_or_left)"
+refused="$(cat "$WORK/g18b"/*.log 2>/dev/null | grep -c 'abort: .* is not executable')"
+gate_runs="$(grep -c '^gate$' "$home/steps" 2>/dev/null)"
+printf '#!/bin/bash\necho "stand-in mtplx-rs 0.1.0"\n' >"$home/.cargo-target/release/mtplx-rs"
+chmod +x "$home/.cargo-target/release/mtplx-rs"
+printf '       rc=%s, refused %s, lock or markers left %s, gate runs %s\n' \
+    "$rc" "$refused" "$left" "${gate_runs:-0}"
+if [ "$rc" != 0 ] && [ "$rc" != hung ] && [ "$refused" = 1 ] && [ "$left" = 0 ] && [ "${gate_runs:-0}" = 0 ]; then
+    verdict 0 "fused-gate binary refusal" "an empty target directory ends the window before the lock, with no server started and nothing left held"
+else
+    verdict 1 "fused-gate binary refusal" "rc=$rc refused=$refused left=$left gate=${gate_runs:-0}: serving the binary another tree left behind is the defect this guard exists for"
+fi
+
+# (c) The classifier must resolve every verdict class rather than answer one way regardless. An
+#     emptied or drifted case file has to read as inert, so it must show its own counts as well as
+#     exit clean, and every class must have actually come out of the shipped function.
+cases="$("$AUDIT_PY" "$HERE/attribution_cases.py" 2>&1)"; rc=$?
+missing=""
+for class in agree unreproducible python_served_runtime python_lane_only port_lane_only both_moved unexplained_numerics undetermined; do
+    printf '%s\n' "$cases" | grep -q "'$class'" || missing="$missing $class"
+done
+okn="$(printf '%s\n' "$cases" | grep -c '^  \[ok\] ')"
+badn="$(printf '%s\n' "$cases" | grep -c '^  \[FAIL\] ')"
+printf '       rc=%s, %s cases ok, %s failing, classes never produced:%s\n' \
+    "$rc" "$okn" "$badn" "${missing:-none}"
+if [ "$rc" = 0 ] && [ "$badn" = 0 ] && [ "$okn" -ge 20 ] && [ -z "$missing" ]; then
+    verdict 0 "fused-gate attribution" "the classifier separates agree, a drifting side, Python's own served runtime, each one-sided lane, both-moved, unexplained numerics and the undetermined no-control case"
+else
+    verdict 1 "fused-gate attribution" "rc=$rc ok=$okn fail=$badn classes never produced:${missing:- none}: a disagreement that cannot be told from a numerics regression is the defect being guarded"
 fi
 
 say ""
