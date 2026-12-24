@@ -208,6 +208,20 @@ state; it was not run for this, because its pinned input
 (`results/fullpack-20261219/ar-short/py-bare.json`) exists only in the `perf` checkout, and generating
 it from trunk's Python would have compared trunk's reference against a 98-commit-old engine.
 
+**The port is not slower than Python's generator.** The same run that produced the parity table timed
+each side's wall clock, and the port beat Python's in-process greedy decode on **10 of 10 cases** —
+41.2-53.9 tok/s against 30.3-41.0, a ratio of 1.17-1.69 (`compare-port-vs-stock.json`). Read this
+against the server-vs-server numbers, where the port is 80-85% of production, and the two are not in
+conflict: production's *served* AR path is faster than Python's own in-process path, because it carries
+compiled-program replay and drafting that `reference.py` never touches. So the deficit is not raw
+kernel speed on the GPU -- it is per-token host work on the port's serve path, which the numbers above
+put at ~3.3 ms/token outside the forward plus 3.3 ms of graph build inside it.
+
+**This is not the phase-8 speed gate.** In-process figures have misled this port before: a tok/s taken
+against `generate_ar` is not the server-vs-server number the plan asks for, and the phase-8 claim must
+stay measured through the two servers (`bench_port_fixes.py`, `port_flag_window.sh`). What the
+in-process pair buys is a direction, not a verdict.
+
 **The tree mattered more than the difference being sought.** The same tool run from `perf`
 (`results/class-timing-20261221-084227`) reports 2 rows at 21.892 / **31.001** ms with build 5.886 --
 a median 41% above its own minimum, and nearly twice the host-side build cost. Trunk reports
