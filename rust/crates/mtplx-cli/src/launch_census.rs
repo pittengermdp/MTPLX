@@ -40,8 +40,9 @@ struct Row {
     /// Wall milliseconds since the previous token was handed back (since generation started for
     /// row 0). One round, which is what the phase column is measured against.
     wall_ms: Option<f64>,
-    /// Host milliseconds per named phase, accumulated over the same span.
-    phases: Vec<(String, f64, u64)>,
+    /// Host milliseconds per named phase, accumulated over the same span, with the shallowest nesting
+    /// the site was recorded at (0 = a top-level span of the round).
+    phases: Vec<(String, f64, u64, u32)>,
 }
 
 #[derive(Args)]
@@ -200,16 +201,28 @@ fn report_phases(rows: &[Row]) {
         (!sorted.is_empty()).then(|| sorted[sorted.len() / 2])
     };
     let walls: Vec<f64> = timed.iter().filter_map(|row| row.wall_ms).collect();
+    // Only the depth-0 spans of a round are disjoint, so only those may be summed against the wall.
+    // A parent and its children both appear in the table; adding them together is what produced a
+    // "unattributed" figure below zero.
     let totals_ms: Vec<f64> = timed
         .iter()
-        .map(|row| row.phases.iter().map(|(_, ms, _)| ms).sum())
+        .map(|row| {
+            row.phases
+                .iter()
+                .filter(|(_, _, _, depth)| *depth == 0)
+                .map(|(_, ms, _, _)| ms)
+                .sum()
+        })
         .collect();
     let mut sites: BTreeMap<&str, Vec<f64>> = BTreeMap::new();
     let mut counts: BTreeMap<&str, u64> = BTreeMap::new();
+    let mut depths: BTreeMap<&str, u32> = BTreeMap::new();
     for row in &timed {
-        for (site, ms, seen) in &row.phases {
+        for (site, ms, seen, depth) in &row.phases {
             sites.entry(site).or_default().push(*ms);
             *counts.entry(site).or_default() += seen;
+            let seen_depth = depths.get(site.as_str()).copied().unwrap_or(*depth);
+            *depths.entry(site.as_str()).or_default() = seen_depth.min(*depth);
         }
     }
     println!(
@@ -228,13 +241,18 @@ fn report_phases(rows: &[Row]) {
     for (site, values) in &ordered {
         let ms = median_ms(values).unwrap_or(0.0);
         let spans = counts.get(site).copied().unwrap_or(0);
-        println!("  {site:20} median {ms:7.3} ms over {spans} span(s)");
+        let depth = depths.get(*site).copied().unwrap_or(0);
+        // Children are indented under their parent's own row and excluded from the sum above.
+        println!(
+            "  {:>4}{site:20} median {ms:7.3} ms over {spans} span(s)",
+            if depth == 0 { "" } else { "  >" },
+        );
     }
     if let (Some(wall), Some(total)) = (median_ms(&walls), median_ms(&totals_ms)) {
         println!("  {:20} median {:7.3} ms", "round wall", wall);
-        println!("  {:20} median {:7.3} ms", "sum of phases", total);
+        println!("  {:20} median {:7.3} ms", "sum (top level)", total);
         println!(
-            "  {:20} median {:7.3} ms  (round wall minus recorded phases)",
+            "  {:20} median {:7.3} ms  (round wall minus the top-level spans)",
             "unattributed",
             wall - total
         );

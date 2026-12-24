@@ -632,17 +632,19 @@ fn first_max(row: &[f32]) -> Result<i64> {
 
 /// `mx.argmax(logits, axis=-1)` of a `[1, 1, vocab]` row.
 pub(crate) fn greedy(logits: &Array) -> Result<i64> {
-    let chosen = argmax_axis(logits, -1, None)?;
+    // Three spans, because the round already waited once for the logits and a second wait here would
+    // otherwise look like "the sampler is slow" rather than what it may be: another launch and sync.
+    let chosen = crate::phases::phase("engine.argmax_build", || argmax_axis(logits, -1, None))?;
     if chosen.size() != 1 {
         return Err(Error::Request(format!(
             "greedy over {} rows",
             chosen.size()
         )));
     }
-    chosen.eval()?;
-    let id = chosen
-        .try_item_exact::<u32>()
-        .map_err(|e| Error::Request(format!("argmax: {e}")))?;
+    crate::phases::phase("engine.argmax_eval", || chosen.eval())?;
+    let id =
+        crate::phases::phase_infallible("engine.argmax_read", || chosen.try_item_exact::<u32>())
+            .map_err(|e| Error::Request(format!("argmax: {e}")))?;
     Ok(i64::from(id))
 }
 

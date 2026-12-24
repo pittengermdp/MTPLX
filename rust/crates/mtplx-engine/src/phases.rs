@@ -29,13 +29,20 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
-/// One phase's accumulated wall time and how many spans contributed to it.
+/// One phase's accumulated wall time, how many spans contributed, and the shallowest nesting those
+/// spans were seen at.
+///
+/// Nesting matters: `engine.sample` contains `engine.argmax_*`, so summing every site double-counts
+/// the child. A report adds the spans at depth 0 -- the disjoint ones -- and shows the deeper sites
+/// beneath them.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Phase {
     /// Total wall time across all spans of this phase.
     pub total: Duration,
     /// How many spans were recorded.
     pub count: u64,
+    /// Shallowest `depth` this site was recorded at, 0 being a top-level round span.
+    pub min_depth: u32,
 }
 
 thread_local! {
@@ -43,6 +50,8 @@ thread_local! {
     static PHASES: RefCell<BTreeMap<&'static str, Phase>> = const { RefCell::new(BTreeMap::new()) };
     /// Whether this thread records. Off unless a tool turns it on.
     static RECORDING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// How many phase spans are open on this thread right now.
+    static DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
 /// Whether the current thread is recording phases.
@@ -59,18 +68,28 @@ pub fn set_recording(on: bool) {
     }
 }
 
-/// Record `elapsed` against `site`, if recording.
+/// Record `elapsed` for `site` at `depth`, if recording.
 ///
-/// `site` is a literal owned by the caller so a report line traces back to the line that produced it.
-pub fn note(site: &'static str, elapsed: Duration) {
+/// `site` is a literal owned by the caller so a report line traces back to the line that produced it,
+/// and `depth` is the nesting the span was *opened* at -- read before the span, never after it, which
+/// is the distinction that makes a child attributable to its parent.
+pub fn note(site: &'static str, elapsed: Duration, depth: u32) {
     if !recording() {
         return;
     }
     PHASES.with(|phases| {
         let mut borrowed = phases.borrow_mut();
-        let entry = borrowed.entry(site).or_default();
+        // Seeded with this span's depth, not `Default`: a fresh entry whose default 0 were taken as
+        // "already seen at the top level" would make every nested child look like a round span, and
+        // the sum of top-level spans would then double-count exactly as before.
+        let entry = borrowed.entry(site).or_insert(Phase {
+            total: Duration::ZERO,
+            count: 0,
+            min_depth: depth,
+        });
         entry.total += elapsed;
         entry.count += 1;
+        entry.min_depth = entry.min_depth.min(depth);
     });
 }
 
@@ -86,9 +105,12 @@ pub fn phase<T, E>(site: &'static str, run: impl FnOnce() -> Result<T, E>) -> Re
     if !recording() {
         return run();
     }
+    let opened = DEPTH.with(std::cell::Cell::get);
+    DEPTH.with(|depth| depth.set(opened + 1));
     let start = Instant::now();
     let outcome = run();
-    note(site, start.elapsed());
+    DEPTH.with(|depth| depth.set(depth.get() - 1));
+    note(site, start.elapsed(), opened);
     outcome
 }
 
@@ -99,15 +121,20 @@ pub fn phase_infallible<T>(site: &'static str, run: impl FnOnce() -> T) -> T {
     if !recording() {
         return run();
     }
+    let opened = DEPTH.with(std::cell::Cell::get);
+    DEPTH.with(|depth| depth.set(opened + 1));
     let start = Instant::now();
     let value = run();
-    note(site, start.elapsed());
+    DEPTH.with(|depth| depth.set(depth.get() - 1));
+    note(site, start.elapsed(), opened);
     value
 }
 
-/// Take what has been recorded so far, as `(site, total_ms, count)`, and clear it.
+/// Take what has been recorded so far, as `(site, total_ms, count, min_depth)`, and clear it.
+///
+/// The depth is what lets a report sum only the disjoint top-level spans.
 #[must_use]
-pub fn take() -> Vec<(String, f64, u64)> {
+pub fn take() -> Vec<(String, f64, u64, u32)> {
     PHASES.with(|phases| {
         let drained = std::mem::take(&mut *phases.borrow_mut());
         drained
@@ -117,6 +144,7 @@ pub fn take() -> Vec<(String, f64, u64)> {
                     (*site).to_string(),
                     phase.total.as_secs_f64() * 1000.0,
                     phase.count,
+                    phase.min_depth,
                 )
             })
             .collect()
@@ -145,9 +173,10 @@ mod tests {
         assert_eq!(outcome, Ok(7), "the wrapped value must pass through");
         let taken = take();
         assert_eq!(taken.len(), 1, "one site recorded: {taken:?}");
-        let (site, ms, count) = &taken[0];
+        let (site, ms, count, depth) = &taken[0];
         assert_eq!(site, "test.forward");
         assert_eq!(*count, 1);
+        assert_eq!(*depth, 0, "a top-level span sits at depth 0");
         assert!(
             *ms >= 10.0 && *ms < 200.0,
             "recorded {ms} ms for a 12 ms span"
@@ -167,6 +196,37 @@ mod tests {
         assert!(ran, "the span must run whether or not it is timed");
         assert_eq!(outcome, Ok(1));
         assert!(take().is_empty(), "nothing may accumulate while off");
+    }
+
+    /// Nesting has to be visible, or a report sums a parent with its children and gets a total larger
+    /// than the round it timed -- which is exactly what the first version of this instrument did.
+    #[test]
+    fn a_nested_span_is_recorded_one_level_deeper_than_its_parent() {
+        set_recording(true);
+        let outer: Result<u8, ()> = phase("test.outer", || {
+            let inner: Result<u8, ()> = phase("test.inner", || {
+                burn(4);
+                Ok(1)
+            });
+            assert_eq!(inner, Ok(1));
+            burn(2);
+            Ok(2)
+        });
+        assert_eq!(outer, Ok(2));
+        let taken = take();
+        let depth = |want: &str| -> Option<u32> {
+            taken
+                .iter()
+                .find(|(site, ..)| site == want)
+                .map(|(.., seen)| *seen)
+        };
+        assert_eq!(
+            depth("test.outer"),
+            Some(0),
+            "outer is a round span: {taken:?}"
+        );
+        assert_eq!(depth("test.inner"), Some(1), "inner nests inside it");
+        set_recording(false);
     }
 
     /// Accumulation and the clear-on-enable contract.
