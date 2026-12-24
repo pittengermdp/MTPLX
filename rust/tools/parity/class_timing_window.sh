@@ -29,7 +29,12 @@
 set -uo pipefail
 
 REPO="${REPO:-$HOME/development/MTPLX}"
-WORKTREE="${WORKTREE:-$REPO/.qwen/worktrees/perf}"
+# The tree under test is the one this script was run from. The default named
+# `.qwen/worktrees/perf`, so a copy of this window in any other checkout compiled and timed
+# that tree's Rust code -- 98 commits behind trunk at the time -- and wrote its results into
+# that checkout's results directory. The class breakdown is a claim about an engine, so it has
+# to say which one.
+WORKTREE="${WORKTREE:-$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")/../../.." && pwd)}"
 PACK="${PACK:-$HOME/.mtplx/models/Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Speed}"
 LOCK="$HOME/.mtplx/locks/m5-model-load"
 QUEUED="$HOME/.mtplx/locks/m5-window-queued"
@@ -52,6 +57,11 @@ mkdir -p "$OUT_DIR"
 exec >>"$LOG" 2>&1
 say() { printf '%s %s\n' "$(date '+%H:%M:%S')" "$*"; }
 say "=== class-timing window $STAMP: rows $ROWS, histories $HISTORIES, rounds $ROUNDS ==="
+say "tree $WORKTREE at $(git -C "$WORKTREE" rev-parse --short HEAD 2>/dev/null || echo 'not a git checkout')"
+# One target directory per tree, so a build from another worktree cannot be what gets timed
+# while this log names this one.
+export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$WORKTREE/rust/target}"
+say "cargo target dir $CARGO_TARGET_DIR"
 
 free_gib() {
     vm_stat | python3 -c '

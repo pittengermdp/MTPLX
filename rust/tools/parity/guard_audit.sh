@@ -2717,6 +2717,26 @@ else
     verdict 1 "quiet-gap binary build" "rc=$rc tree=$g18d_tree rs=$g18d_rs builds=${g18d_build:-0}: three steps on two engines is the defect this guard exists for"
 fi
 
+# (e) `class_timing_window.sh` names the tree whose engine it times. Its default WORKTREE was a
+#     hardcoded other checkout, so the class breakdown printed against trunk's numbers was compiled
+#     from a tree 98 commits behind, and the same defect that moved the fused gate's verdict moved
+#     this one's absolutes -- which matters because these are the numbers a speed claim is fitted to.
+fresh
+HOME="$home" PATH="$bin:$PATH" REPO="$tree" WORKTREE="$tree" PY="$WORK/g11-step" \
+    PACK="$WORK/g11-pack" OUT_DIR="$WORK/g18e" MIN_FREE_GIB=0 MAX_LOAD=100000 \
+    bash "$HERE/class_timing_window.sh" 2,4 128 3 >/dev/null 2>&1 &
+pid=$!
+if ended "$pid" 180; then wait "$pid"; rc=$?; else kill -9 "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; rc=hung; fi
+g18e="$(cat "$WORK/g18e"/*.log 2>/dev/null)"
+g18e_tree="$(printf '%s\n' "$g18e" | grep -Ec "^[0-9][0-9]:[0-9][0-9]:[0-9][0-9] tree $tree at ")"
+g18e_dir="$(printf '%s\n' "$g18e" | grep -c "cargo target dir $tree/rust/target")"
+printf '       rc=%s, tree line %s, target dir named: %s\n' "$rc" "$g18e_tree" "${g18e_dir:-0}"
+if [ "${g18e_tree:-0}" = 1 ] && [ "${g18e_dir:-0}" = 1 ]; then
+    verdict 0 "class-timing tree naming" "the class-timing window logs which tree and target directory its timed build came from"
+else
+    verdict 1 "class-timing tree naming" "rc=$rc tree=$g18e_tree target=$g18e_dir: a class breakdown from an unnamed engine is the defect being guarded"
+fi
+
 say ""
 say "=== $PASSN guards proven, $FAILS inert ==="
 exit "$FAILS"
