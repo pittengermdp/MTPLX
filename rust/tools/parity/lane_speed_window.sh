@@ -159,6 +159,9 @@ contrast_rc=$?
     PYTHONPATH="$WORKTREE" "$PY" - "$CONTRAST_JSON" <<'PY'
 import json, sys
 d = json.load(open(sys.argv[1]))
+if "stamped" not in d:
+    print(f"  unresolved: {d.get('error', 'no stamp view')}")
+    raise SystemExit(0)
 print(f"  family {d['family']}: {len(d['stamped'])} stamped keys, of which the default arm runs:")
 for key, value in sorted(d["stamped"].items()):
     won = d["operator_exports"].get(key)
@@ -170,11 +173,22 @@ for arm in d["arms"]:
     print(f"  arm {arm['arm']:46s} effective-before-arm={arm['effective_without_this_export']} -> {mark}")
 PY
 } | while IFS= read -r line; do say "$line"; done
-if [ "$contrast_rc" -ne 0 ]; then
+# The two non-zero exits of `lane_env_contrast.py` are different facts and must not be treated alike.
+# 1 means an arm assigns the value the served process already holds: that arm spends a pack load to measure
+# the same configuration twice, so the window is wrong to run it and stops. 2 means the family or the stamp
+# could not be resolved at all -- which loses the guarantee but not the measurement, and a window that dies
+# on it would be refusing to run anywhere the pack is not a real checkout, including every guard's stand-in
+# tree. (It did: an earlier revision of this block collapsed both to `exit 1`, and G8/G9's four lane guards
+# went INERT because the window never reached the queue they exercise.)
+if [ "$contrast_rc" -eq 1 ]; then
     say "abort: an arm above assigns the value the served process already holds, so it would measure"
     say "       nothing while costing a pack load and a row in the table. Drop it or point it at a lane"
     say "       the default arm actually runs."
     exit 1
+fi
+if [ "$contrast_rc" -eq 2 ]; then
+    say "continuing without the effective view: the family or the stamp could not be resolved, so no"
+    say "       arm here is checked for being a null contrast. Read the table with that in mind."
 fi
 
 # ---------------------------------------------------------------- the lock
