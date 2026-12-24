@@ -497,8 +497,11 @@ pub fn clear_constants() {
 /// Python's `_schedule` computes them from the expert of every sorted row.
 ///
 /// Three of its ten nodes are constants of shape and are reused across every projection in a forward; see
-/// [`reused`]. The scatter and both prefix sums still run per call, so no schedule *result* is ever cached —
-/// `reuse_does_not_cache_the_schedule_result` guards exactly that.
+/// [`reused`]. This function keeps no result of its own -- `reuse_does_not_cache_the_schedule_result` guards
+/// exactly that -- but its *caller* may: a block hands one [`super::RoutePlan`] to gate, up and down, and
+/// `tiles` shares the answer between launches with the same tile-row count under
+/// `MTPLX_LUT4_SCHEDULE_SHARE`. The scope of that sharing is one plan, built from one set of router indices
+/// in one block in one step, so a reused result cannot belong to different routes.
 ///
 /// # Errors
 ///
@@ -509,13 +512,15 @@ pub fn schedule(indices: &Array, experts: i32, bm: i32) -> Result<(Array, Array)
     // projection. Leaving it uncounted made the census report the MoE block at 18.5 steps a layer while the
     // block also builds a schedule per tile launch -- the undercount direction, the one that inflates a future
     // reduction. Each op is counted where it is called rather than by a constant, so the number cannot drift
-    // when this function changes.
+    // when this function changes. It is the reason a *reduction* here is visible at all: an uncounted op is
+    // invisible to `Census::total()`, which sums only the sites it was told about.
     //
     // The three seed arrays are constants of shape: every layer of a forward has the same expert count and the
     // same routed-row count, so `reused` builds each once per thread instead of once per projection. Reuse is
     // safe because the scatter is functional (`tests/const_reuse.rs` asserts the base is untouched and that
-    // two different index sets sharing one seed stay independent); the scatter and prefix sums still run per
-    // call, so no schedule *answer* is ever cached.
+    // two different index sets sharing one seed stay independent). This function still runs its scatter and
+    // prefix sums on every call it is handed; what changed on 2026-12-24 is that a block no longer hands it
+    // three calls, because `tiles` shares the answer across launches of one `RoutePlan`.
     let base = seed_counts(experts)?;
     let ones = seed_ones(rows)?;
     crate::launches::note("lut4.schedule.scatter_add");

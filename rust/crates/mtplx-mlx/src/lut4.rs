@@ -214,7 +214,7 @@ thread_local! {
     static SCHEDULE_SHARE_FORCED: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
 
-/// A thread's choice of the schedule-sharing lane, in place of [`SCHEDULE_SHARE_ENV`].
+/// A thread's choice of the schedule-sharing lane, in place of the `MTPLX_LUT4_SCHEDULE_SHARE` switch.
 ///
 /// Only graph building reads it, so a guard has to cover the forward calls being priced. It exists because a
 /// lane that can only be A/B'd by restarting the process cannot be A/B'd by a test at all, and the arm that
