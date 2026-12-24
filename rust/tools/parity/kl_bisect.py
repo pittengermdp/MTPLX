@@ -404,7 +404,11 @@ def main() -> int:
     handle = results_path.open("a")
     try:
         for index, (label, suffix, set_vars, lifted) in enumerate(pending, 1):
-            trace = args.out_dir / f"py-{label}.json"
+            # The label keeps its colon (`bare:MTPLX_X`) because results.jsonl and every reader
+            # key on that spelling, but a filename may not carry it: scripts/hygiene_scan.sh
+            # refuses any tracked path containing a colon, so a finished window left its own
+            # evidence uncommittable. The separator is doubled here instead.
+            trace = args.out_dir / f"py-{label.replace(':', '--')}.json"
             print(f"[{index}/{len(pending)}] {label}", flush=True)
             if not trace.exists():
                 wait_for_memory(args.min_free_gib)

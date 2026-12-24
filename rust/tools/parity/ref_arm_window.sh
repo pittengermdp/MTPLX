@@ -310,8 +310,14 @@ per_case = {}
 base_path = out / "bisect" / "py-bare.json"
 if base_path.exists():
     base = {c["name"]: c for c in json.loads(base_path.read_text())["results"]}
-    for probe in sorted((out / "bisect").glob("py-bare:*.json")):
-        lane = probe.name.replace("py-bare:", "").replace(".json", "")
+    # kl_bisect.py now writes `py-bare--VAR.json`: a colon in a path is rejected by this repo's
+    # hygiene scan, so a window could not commit its own output. Both spellings are read, because
+    # a directory measured before the change would otherwise yield zero lanes -- and an empty
+    # `per_case` is precisely the fail-open shape the note above this block records.
+    for probe in sorted((out / "bisect").glob("py-bare--*.json")) + sorted(
+        (out / "bisect").glob("py-bare:*.json")
+    ):
+        lane = probe.name.removeprefix("py-bare--").removeprefix("py-bare:").removesuffix(".json")
         got = {c["name"]: c for c in json.loads(probe.read_text())["results"]}
         for name in base:
             if name not in got:
