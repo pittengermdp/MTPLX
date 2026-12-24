@@ -1,0 +1,47 @@
+15:48:36 === BN=32 A/B opened, frozen 225c8887ec86b946 ===
+15:48:36 --- cell 1 arm bn32
+15:48:58 parity cell 1 rc=0
+15:48:58 compare cell 1 rc=0 identical=0
+15:49:10 --- cell 2 arm default
+15:49:29 parity cell 2 rc=0
+15:49:29 compare cell 2 rc=0 identical=0
+15:49:41 --- cell 3 arm default
+15:50:00 parity cell 3 rc=0
+15:50:00 compare cell 3 rc=0 identical=0
+15:50:12 --- cell 4 arm bn32
+15:50:29 parity cell 4 rc=0
+15:50:29 compare cell 4 rc=0 identical=0
+15:50:41 --- cell 5 arm bn32
+15:50:58 parity cell 5 rc=0
+15:50:58 compare cell 5 rc=0 identical=0
+15:51:10 --- cell 6 arm default
+15:51:29 parity cell 6 rc=0
+15:51:29 compare cell 6 rc=0 identical=0
+15:51:41 --- cell 7 arm default
+15:52:00 parity cell 7 rc=0
+15:52:00 compare cell 7 rc=0 identical=0
+15:52:12 --- cell 8 arm bn32
+15:52:30 parity cell 8 rc=0
+15:52:30 compare cell 8 rc=0 identical=0
+15:52:46 census cycle 1 default rc=0
+15:53:00 census cycle 1 bn32 rc=0
+15:53:14 census cycle 2 default rc=0
+15:53:29 census cycle 2 bn32 rc=0
+15:53:41 === closed ===
+cells read: 8/8
+  cell 1 bn32    :  53.74 tok/s  identical 10/10
+  cell 2 default :  53.88 tok/s  identical 10/10
+  cell 3 default :  55.45 tok/s  identical 10/10
+  cell 4 bn32    :  58.41 tok/s  identical 10/10
+  cell 5 bn32    :  58.29 tok/s  identical 10/10
+  cell 6 default :  51.88 tok/s  identical 10/10
+  cell 7 default :  51.91 tok/s  identical 10/10
+  cell 8 bn32    :  56.30 tok/s  identical 10/10
+BN=32 56.69 vs default 53.28: +6.39%
+  spread bn32 4.67  default 3.57  overlap: YES
+  census 1 bn32    : steps 1497  cache_eval 11.820  forward 1.965
+  census 1 default : steps 1497  cache_eval 12.597  forward 1.908
+  census 2 bn32    : steps 1497  cache_eval 11.965  forward 2.072
+  census 2 default : steps 1497  cache_eval 13.222  forward 2.155
+cache_eval: bn32 11.892 vs default 12.910 (-7.9%)  overlap: no
+admission bar: ship only if non-overlapping AND |effect| > 10%; otherwise record as unresolved.
