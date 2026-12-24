@@ -856,6 +856,7 @@ pub(crate) fn tiles(
     switch: &Lut4Switch,
     indices: &Array,
     plan: Plan,
+    route: Option<&super::RoutePlan>,
 ) -> Result<Array> {
     if !switch.holds_its_shapes() {
         return Err(Error::Format(
@@ -880,7 +881,19 @@ pub(crate) fn tiles(
             row_map.map(|m| (m.shape().to_vec(), m.dtype()))
         )));
     }
-    let (tile_start, row_start) = schedule(indices, experts, plan.tile_rows())?;
+    // A block calls this three times -- gate, up, down -- over one set of routes, and the schedule below
+    // depends on nothing but those routes, the expert count and this plan's tile rows. Building it per call
+    // was seven graph nodes apiece: 707 of a one-row decode forward's 1,884 counted steps, on arrays of 256
+    // and 8 entries. `schedule_share` lets the first launch of a `bm` pay for it and the rest read it, which
+    // changes no value the kernel sees -- it is the same array -- so the gate on this lane is the token
+    // table, not a tolerance.
+    let (tile_start, row_start) = if let Some(shared) = route.and_then(|route| route.schedule_for(plan.tile_rows())) { shared } else {
+        let built = schedule(indices, experts, plan.tile_rows())?;
+        if let Some(route) = route {
+            route.remember_schedule(plan.tile_rows(), &built);
+        }
+        built
+    };
     let (grid, group) =
         tile_launch_for(rows, experts, out_cols, plan, switch.paired).ok_or_else(|| {
         Error::Format(format!(
@@ -1307,7 +1320,7 @@ mod tests {
             (rows(8, 32)?, None, indices.clone()),
             (rows(8, 64)?, None, zeros_dtype(&[2, 4], Dtype::Uint32)?),
         ] {
-            let refused = super::tiles(&x, map.as_ref(), &switch, &idx, tiling);
+            let refused = super::tiles(&x, map.as_ref(), &switch, &idx, tiling, None);
             assert!(
                 matches!(&refused, Err(crate::Error::Format(m)) if m.contains("lut4_lm tiles")),
                 "{:?}",
