@@ -26,7 +26,7 @@ use mtplx_qwen4::{Cache, DraftRing, MtpCache, VisionPrompt};
 use crate::bank::{Commit, Restore, Saved, checkpoint_budget, retain};
 use crate::mtp::{RoundState, accept, host_ids, id_array, row_stable_kernels, row_stable_verify};
 use crate::policy::{Overlay, Steer, TokenPolicy};
-use crate::sampling::{accept_chain, greedy_overlaid};
+use crate::sampling::{accept_chain, greedy_overlaid, pick_id};
 use crate::score::Scorer;
 use crate::{
     Engine, Error, FinishReason, FirstLogprobs, Generation, Result, Sampler, SpecStats, TopLogits,
@@ -144,6 +144,9 @@ pub struct Lane {
     /// The policy's last answer and the position it answered for, so each
     /// position is asked once.
     steered: Option<(usize, Steer)>,
+    /// The greedy argmax of the forward in flight, evaluated together with its logits. `None` when
+    /// the step was taken without it, in which case the sampler does its own as before.
+    pick: Option<Array>,
 }
 
 /// How a lane takes part in the session bank.
@@ -537,6 +540,7 @@ impl Engine {
             turn_end: keep && inexact,
             policy: None,
             steered: None,
+            pick: None,
         })
     }
 
@@ -788,7 +792,9 @@ impl Engine {
             return Err(Error::Request("not a one-token lane".into()));
         };
         let current = if first {
-            self.step(last, cache, observe)?
+            let (logits_now, pick_now) = self.step_with_pick(last, cache, observe)?;
+            lane.pick = Some(pick_now);
+            logits_now
         } else {
             logits
                 .take()
@@ -801,9 +807,16 @@ impl Engine {
         let (_, overlay) = crate::phases::phase_infallible("engine.steer", || {
             steer_at(&mut lane.policy, &mut lane.steered, &lane.tokens)
         });
-        let token = crate::phases::phase("engine.sample", || {
-            sampler.sample_with(&current, overlay.as_ref())
-        })?;
+        // The fused pick is only usable where the sampler would otherwise have taken a plain argmax:
+        // a steering overlay changes the row first, and that path stays as it was.
+        let token = match (overlay.as_ref(), lane.pick.take()) {
+            (None, Some(picked)) => crate::phases::phase("engine.sample", || pick_id(&picked))?,
+            // A steered position answers from the overlaid row, so the pick goes unused; it cost a
+            // node build and no extra wait, because it was evaluated with the logits.
+            (overlay, _) => {
+                crate::phases::phase("engine.sample", || sampler.sample_with(&current, overlay))?
+            }
+        };
         if let Some(first) = crate::phases::phase("engine.logprobs", || {
             first_logprobs_at(lane.logprobs, &lane.tokens, &current, token)
         })? {
@@ -814,7 +827,9 @@ impl Engine {
         let stop = lane.stop_ids.contains(&token);
         let full = lane.tokens.len() >= lane.budget;
         if !stop && !full {
-            *logits = Some(self.step(token, cache, observe)?);
+            let (next_logits, next_pick) = self.step_with_pick(token, cache, observe)?;
+            *logits = Some(next_logits);
+            lane.pick = Some(next_pick);
         }
         let accepted = crate::phases::phase_infallible("engine.on_token", || on_token(token));
         if !accepted {

@@ -630,6 +630,23 @@ fn first_max(row: &[f32]) -> Result<i64> {
     i64::try_from(best.0).map_err(|e| Error::Request(format!("token id: {e}")))
 }
 
+/// The id of an argmax that has already been evaluated.
+///
+/// The same checks [`greedy`] makes, on an array whose wait already happened inside the forward's
+/// evaluation: reading a scalar costs microseconds, where evaluating a fresh node costs a round trip.
+pub(crate) fn pick_id(chosen: &Array) -> Result<i64> {
+    if chosen.size() != 1 {
+        return Err(Error::Request(format!(
+            "greedy over {} rows",
+            chosen.size()
+        )));
+    }
+    let id = chosen
+        .try_item_exact::<u32>()
+        .map_err(|e| Error::Request(format!("argmax: {e}")))?;
+    Ok(i64::from(id))
+}
+
 /// `mx.argmax(logits, axis=-1)` of a `[1, 1, vocab]` row.
 pub(crate) fn greedy(logits: &Array) -> Result<i64> {
     // Three spans, because the round already waited once for the logits and a second wait here would

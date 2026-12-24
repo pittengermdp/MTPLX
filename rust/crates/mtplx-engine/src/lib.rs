@@ -500,6 +500,38 @@ impl Engine {
         crate::phases::phase("engine.cache_eval", || cache.async_eval_with([&built]))?;
         Ok(built)
     }
+
+    /// [`Engine::step`] with the greedy argmax folded into the same evaluation.
+    ///
+    /// A decode round reads its logits for one thing: the next token. Building that node after
+    /// `async_eval_with` returns makes the round wait for the GPU twice, which the phase instrument
+    /// measured at 1.85-1.97 ms of a ~19 ms token -- nearly all of `engine.sample`, and none of it
+    /// kernel work. Here the node is built from the same array over the same axis *before* the wait,
+    /// and one `async_eval_with` covers both, so the round launches and syncs once.
+    ///
+    /// The computation is untouched -- same op, same input, same axis, same dtype path -- so the
+    /// returned id must be identical, and `mtplx-rs compare` over the parity cases is what holds this
+    /// to that. A lane that cannot use the pick (a steering overlay, or a step taken through
+    /// [`Engine::step`]) simply samples the logits as before.
+    pub(crate) fn step_with_pick(
+        &self,
+        token: i64,
+        cache: &mut Cache,
+        observe: &mut dyn FnMut(&str, &Array),
+    ) -> Result<(Array, Array)> {
+        let built = crate::phases::phase("engine.forward", || {
+            self.model
+                .forward_observed(&[vec![token]], cache, Some(1), observe)
+        })?
+        .ok_or_else(|| Error::Request("the model returned no logits".into()))?;
+        let picked = crate::phases::phase("engine.argmax_build", || {
+            mtplx_mlx::mlx_rs::ops::indexing::argmax_axis(&built, -1, None)
+        })?;
+        crate::phases::phase("engine.cache_eval", || {
+            cache.async_eval_with([&built, &picked])
+        })?;
+        Ok((built, picked))
+    }
 }
 
 /// Whether the switch `name` is on: unset, empty or anything but `0`,
