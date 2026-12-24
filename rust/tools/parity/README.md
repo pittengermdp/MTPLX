@@ -469,10 +469,16 @@ threadgroup geometry creates work that isn't there. Two consequences for the MoE
    (gate+up+shared+down together, routing inline), not fewer launches for their own sake. That is also why
    this does not contradict the schedule-lane null -- those 427 deleted nodes were 8- and 256-element host
    ops the GPU overlaps, whereas a weight-streaming kernel at 27 GiB/s is latency-bound on the device.
-2. The port launches **`lut4.fwht32` as its own kernel per projection -- 101 a forward.** Python's folded
-   kernel does the block-32 Hadamard in registers with `simd_shuffle_xor` butterflies, so the rotated
-   activations never round-trip memory and there is no dispatch to pay for. Cheapest well-bounded first
-   increment toward the fused shape, and testable on its own.
+2. ~~The port launches `lut4.fwht32` as its own kernel per projection -- 101 a forward.~~ **Priced, and it is
+   not worth a kernel change on its own.** `tests/lut4_fwht_price.rs` measures it three ways. Serialized with a
+   wait per call it reads 165-178 us/launch, which would be 17-18 ms/token of rotation *inside an 8.711 ms
+   block* -- self-refuting, and the null control proves why: a trivial `add(x, 0)` over the same traffic costs
+   158-162 us serialized, so that reading is the queue's round-trip latency, not the lane. Pipelined
+   (505 launches, one wait) the rotation is **1.8-1.9 us/launch against 0.53-0.57 us for the null op**, so
+   the marginal cost of the separate dispatch is ~1.3 us and **all 101 rotations together are worth at most
+   0.18 ms/token** -- 2% of the MoE block. Fusing the Hadamard into the tile launch is therefore not the
+   cheap win this section claimed when it was written; the fused design's value remains the tile kernel's
+   byte arrangement at one row (27 GiB/s), not the preprocessing around it.
 
 **Honest limits of this sweep.** It prices one launch with a sync per iteration, so its absolute
 milliseconds are latency, not the pipelined cost inside a forward, and they cannot be summed into the
