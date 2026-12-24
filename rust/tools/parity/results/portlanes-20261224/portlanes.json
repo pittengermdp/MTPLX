@@ -1,0 +1,2728 @@
+{
+ "machine": "Mac",
+ "macos": "27.2.1",
+ "pack": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Speed",
+ "variants": {
+  "port-default": {
+   "kind": "rust",
+   "path": "mtplx-rs::--block-width 0 --no-session-bank",
+   "sha256": "225c8887ec86b946"
+  },
+  "port-db0": {
+   "kind": "rust",
+   "path": "mtplx-rs::MTPLX_QWEN4_PREFILL_MOE_TILE_PLAN=tm=2,tn=2,rg=2,db=0,tx=32 --block-width 0 --no-session-bank",
+   "sha256": "225c8887ec86b946"
+  },
+  "port-bn32": {
+   "kind": "rust",
+   "path": "mtplx-rs::MTPLX_QWEN4_PREFILL_MOE_TILE_PLAN_DOWN=tm=2,tn=2,rg=2,bn=32,db=1,tx=32 --block-width 0 --no-session-bank",
+   "sha256": "225c8887ec86b946"
+  },
+  "production": {
+   "kind": "python_server",
+   "path": "production.env::--generation-mode ar --profile turbo",
+   "sha256": "9892d794728f4d00"
+  }
+ },
+ "settings": {
+  "rounds": 6,
+  "port": 8097,
+  "short_tokens": 192,
+  "long_prompt_tokens": "2048,8192",
+  "warm_repeat": false,
+  "warm_hit": false,
+  "long_tokens": 96,
+  "sampling": "greedy",
+  "quiet_load": 4.0,
+  "quiet_gpu": 10,
+  "quiet_hold_s": 120,
+  "quiet_deadline_s": 900.0,
+  "run_load": 6.0,
+  "mem_min": 40
+ },
+ "started_utc": "2026-12-24T22:18:05Z",
+ "runs": [
+  {
+   "prompt_tokens": 61,
+   "completion_tokens": 192,
+   "finish_reason": "length",
+   "ttft_s": 0.0992,
+   "decode_ms_per_token": 16.573,
+   "text_sha": "29ed48f557254481",
+   "text_head": "The user wants a detailed, step-by-step explanation of how a hash map works: hashing, buckets, collisions, resizing, ite",
+   "server_timings": {
+    "prompt_n": 61,
+    "predicted_n": 192,
+    "prompt_ms": 84.87,
+    "predicted_ms": 3179.392,
+    "prompt_per_second": 718.743,
+    "predicted_per_second": 60.389,
+    "draft_n": 0,
+    "draft_n_accepted": 0
+   },
+   "mtplx_stats": {},
+   "cached_tokens": 0,
+   "prompt": "short",
+   "load_s": 5.7,
+   "acceptance": null,
+   "round": 0,
+   "variant": "port-default",
+   "before": {
+    "gpu": 6,
+    "load1": 1.7,
+    "free_pct": 68,
+    "waited_s": 15.3
+   },
+   "load1_after": 1.78
+  },
+  {
+   "prompt_tokens": 2105,
+   "completion_tokens": 96,
+   "finish_reason": "length",
+   "ttft_s": 1.3406,
+   "decode_ms_per_token": 17.559,
+   "text_sha": "9a729b399d07c5a7",
+   "text_head": "The user wants a section-by-section detailed summary of the document, and a list of every number it reports. The documen",
+   "server_timings": {
+    "prompt_n": 2105,
+    "predicted_n": 96,
+    "prompt_ms": 1324.222,
+    "predicted_ms": 1682.889,
+    "prompt_per_second": 1589.613,
+    "predicted_per_second": 57.045,
+    "draft_n": 0,
+    "draft_n_accepted": 0
+   },
+   "mtplx_stats": {},
+   "cached_tokens": 0,
+   "prompt": "long-2048",
+   "load_s": 5.7,
+   "acceptance": null,
+   "round": 0,
+   "variant": "port-default",
+   "before": {
+    "gpu": 6,
+    "load1": 1.7,
+    "free_pct": 68,
+    "waited_s": 15.3
+   },
+   "load1_after": 1.78
+  },
+  {
+   "prompt_tokens": 8249,
+   "completion_tokens": 96,
+   "finish_reason": "length",
+   "ttft_s": 2.2932,
+   "decode_ms_per_token": 17.778,
+   "text_sha": "021c2d1c3d96666a",
+   "text_head": "The user wants a section-by-section detailed summary of the document, listing every number it reports. Let me go through",
+   "server_timings": {
+    "prompt_n": 8249,
+    "predicted_n": 96,
+    "prompt_ms": 2273.352,
+    "predicted_ms": 1704.626,
+    "prompt_per_second": 3628.562,
+    "predicted_per_second": 56.317,
+    "draft_n": 0,
+    "draft_n_accepted": 0
+   },
+   "mtplx_stats": {},
+   "cached_tokens": 0,
+   "prompt": "long-8192",
+   "load_s": 5.7,
+   "acceptance": null,
+   "round": 0,
+   "variant": "port-default",
+   "before": {
+    "gpu": 6,
+    "load1": 1.7,
+    "free_pct": 68,
+    "waited_s": 15.3
+   },
+   "load1_after": 1.78
+  },
+  {
+   "prompt_tokens": 61,
+   "completion_tokens": 192,
+   "finish_reason": "length",
+   "ttft_s": 0.0966,
+   "decode_ms_per_token": 15.66,
+   "text_sha": "29ed48f557254481",
+   "text_head": "The user wants a detailed, step-by-step explanation of how a hash map works: hashing, buckets, collisions, resizing, ite",
+   "server_timings": {
+    "prompt_n": 61,
+    "predicted_n": 192,
+    "prompt_ms": 82.894,
+    "predicted_ms": 3004.343,
+    "prompt_per_second": 735.883,
+    "predicted_per_second": 63.907,
+    "draft_n": 0,
+    "draft_n_accepted": 0
+   },
+   "mtplx_stats": {},
+   "cached_tokens": 0,
+   "prompt": "short",
+   "load_s": 2.6,
+   "acceptance": null,
+   "round": 0,
+   "variant": "port-db0",
+   "before": {
+    "gpu": 6,
+    "load1": 1.56,
+    "free_pct": 68,
+    "waited_s": 20.4
+   },
+   "load1_after": 1.4
+  },
+  {
+   "prompt_tokens": 2105,
+   "completion_tokens": 96,
+   "finish_reason": "length",
+   "ttft_s": 0.5455,
+   "decode_ms_per_token": 16.504,
+   "text_sha": "9a729b399d07c5a7",
+   "text_head": "The user wants a section-by-section detailed summary of the document, and a list of every number it reports. The documen",
+   "server_timings": {
+    "prompt_n": 2105,
+    "predicted_n": 96,
+    "prompt_ms": 529.631,
+    "predicted_ms": 1582.115,
+    "prompt_per_second": 3974.462,
+    "predicted_per_second": 60.678,
+    "draft_n": 0,
+    "draft_n_accepted": 0
+   },
+   "mtplx_stats": {},
+   "cached_tokens": 0,
+   "prompt": "long-2048",
+   "load_s": 2.6,
+   "acceptance": null,
+   "round": 0,
+   "variant": "port-db0",
+   "before": {
+    "gpu": 6,
+    "load1": 1.56,
+    "free_pct": 68,
+    "waited_s": 20.4
+   },
+   "load1_after": 1.4
+  },
+  {
+   "prompt_tokens": 8249,
+   "completion_tokens": 96,
+   "finish_reason": "length",
+   "ttft_s": 1.8845,
+   "decode_ms_per_token": 16.84,
+   "text_sha": "021c2d1c3d96666a",
+   "text_head": "The user wants a section-by-section detailed summary of the document, listing every number it reports. Let me go through",
+   "server_timings": {
+    "prompt_n": 8249,
+    "predicted_n": 96,
+    "prompt_ms": 1865.694,
+    "predicted_ms": 1614.606,
+    "prompt_per_second": 4421.411,
+    "predicted_per_second": 59.457,
+    "draft_n": 0,
+    "draft_n_accepted": 0
+   },
+   "mtplx_stats": {},
+   "cached_tokens": 0,
+   "prompt": "long-8192",
+   "load_s": 2.6,
+   "acceptance": null,
+   "round": 0,
+   "variant": "port-db0",
+   "before": {
+    "gpu": 6,
+    "load1": 1.56,
+    "free_pct": 68,
+    "waited_s": 20.4
+   },
+   "load1_after": 1.4
+  },
+  {
+   "prompt_tokens": 61,
+   "completion_tokens": 192,
+   "finish_reason": "length",
+   "ttft_s": 0.0955,
+   "decode_ms_per_token": 16.947,
+   "text_sha": "29ed48f557254481",
+   "text_head": "The user wants a detailed, step-by-step explanation of how a hash map works: hashing, buckets, collisions, resizing, ite",
+   "server_timings": {
+    "prompt_n": 61,
+    "predicted_n": 192,
+    "prompt_ms": 81.916,
+    "predicted_ms": 3250.06,
+    "prompt_per_second": 744.666,
+    "predicted_per_second": 59.076,
+    "draft_n": 0,
+    "draft_n_accepted": 0
+   },
+   "mtplx_stats": {},
+   "cached_tokens": 0,
+   "prompt": "short",
+   "load_s": 3.2,
+   "acceptance": null,
+   "round": 0,
+   "variant": "port-bn32",
+   "before": {
+    "gpu": 8,
+    "load1": 2.72,
+    "free_pct": 67,
+    "waited_s": 66.1
+   },
+   "load1_after": 2.69
+  },
+  {
+   "prompt_tokens": 2105,
+   "completion_tokens": 96,
+   "finish_reason": "length",
+   "ttft_s": 0.5308,
+   "decode_ms_per_token": 19.697,
+   "text_sha": "9a729b399d07c5a7",
+   "text_head": "The user wants a section-by-section detailed summary of the document, and a list of every number it reports. The documen",
+   "server_timings": {
+    "prompt_n": 2105,
+    "predicted_n": 96,
+    "prompt_ms": 514.358,
+    "predicted_ms": 1886.202,
+    "prompt_per_second": 4092.484,
+    "predicted_per_second": 50.896,
+    "draft_n": 0,
+    "draft_n_accepted": 0
+   },
+   "mtplx_stats": {},
+   "cached_tokens": 0,
+   "prompt": "long-2048",
+   "load_s": 3.2,
+   "acceptance": null,
+   "round": 0,
+   "variant": "port-bn32",
+   "before": {
+    "gpu": 8,
+    "load1": 2.72,
+    "free_pct": 67,
+    "waited_s": 66.1
+   },
+   "load1_after": 2.69
+  },
+  {
+   "prompt_tokens": 8249,
+   "completion_tokens": 96,
+   "finish_reason": "length",
+   "ttft_s": 2.0484,
+   "decode_ms_per_token": 18.376,
+   "text_sha": "021c2d1c3d96666a",
+   "text_head": "The user wants a section-by-section detailed summary of the document, listing every number it reports. Let me go through",
+   "server_timings": {
+    "prompt_n": 8249,
+    "predicted_n": 96,
+    "prompt_ms": 2024.761,
+    "predicted_ms": 1764.02,
+    "prompt_per_second": 4074.062,
+    "predicted_per_second": 54.421,
+    "draft_n": 0,
+    "draft_n_accepted": 0
+   },
+   "mtplx_stats": {},
+   "cached_tokens": 0,
+   "prompt": "long-8192",
+   "load_s": 3.2,
+   "acceptance": null,
+   "round": 0,
+   "variant": "port-bn32",
+   "before": {
+    "gpu": 8,
+    "load1": 2.72,
+    "free_pct": 67,
+    "waited_s": 66.1
+   },
+   "load1_after": 2.69
+  },
+  {
+   "prompt_tokens": 61,
+   "completion_tokens": 192,
+   "finish_reason": "length",
+   "ttft_s": 0.142,
+   "decode_ms_per_token": 13.584,
+   "text_sha": "2a50a0ff3a7f821b",
+   "text_head": "The user wants a detailed, step-by-step explanation of how a hash map works: hashing, buckets, collisions, resizing, ite",
+   "server_timings": {
+    "prompt_n": 61,
+    "predicted_n": 192,
+    "prompt_ms": 83.921,
+    "predicted_ms": 2561.052,
+    "prompt_per_second": 726.872,
+    "predicted_per_second": 74.969,
+    "draft_n": 0,
+    "draft_n_accepted": 0
+   },
+   "mtplx_stats": {
+    "session_cache_hit": false,
+    "cached_tokens": 0,
+    "cache_source": "none"
+   },
+   "cached_tokens": 0,
+   "prompt": "short",
+   "load_s": 21.2,
+   "server_mode": "ar",
+   "round": 0,
+   "variant": "production",
+   "before": {
+    "gpu": 6,
+    "load1": 3.86,
+    "free_pct": 66,
+    "waited_s": 40.7
+   },
+   "load1_after": 3.71
+  },
+  {
+   "prompt_tokens": 2105,
+   "completion_tokens": 96,
+   "finish_reason": "length",
+   "ttft_s": 0.4935,
+   "decode_ms_per_token": 14.412,
+   "text_sha": "98aa298f164f6781",
+   "text_head": "The user wants a section-by-section detailed summary of the document, and a list of every number it reports. The documen",
+   "server_timings": {
+    "prompt_n": 2105,
+    "predicted_n": 96,
+    "prompt_ms": 431.562,
+    "predicted_ms": 1342.052,
+    "prompt_per_second": 4877.628,
+    "predicted_per_second": 71.532,
+    "draft_n": 0,
+    "draft_n_accepted": 0
+   },
+   "mtplx_stats": {
+    "session_cache_hit": false,
+    "cached_tokens": 0,
+    "cache_source": "none"
+   },
+   "cached_tokens": 0,
+   "prompt": "long-2048",
+   "load_s": 21.2,
+   "server_mode": "ar",
+   "round": 0,
+   "variant": "production",
+   "before": {
+    "gpu": 6,
+    "load1": 3.86,
+    "free_pct": 66,
+    "waited_s": 40.7
+   },
+   "load1_after": 3.71
+  },
+  {
+   "prompt_tokens": 8249,
+   "completion_tokens": 96,
+   "finish_reason": "length",
+   "ttft_s": 1.5439,
+   "decode_ms_per_token": 14.677,
+   "text_sha": "53dadb9d6c24cf44",
+   "text_head": "The user wants a section-by-section detailed summary of the document, listing every number it reports. Let me go through",
+   "server_timings": {
+    "prompt_n": 8249,
+    "predicted_n": 96,
+    "prompt_ms": 1438.524,
+    "predicted_ms": 1366.509,
+    "prompt_per_second": 5734.35,
+    "predicted_per_second": 70.252,
+    "draft_n": 0,
+    "draft_n_accepted": 0
+   },
+   "mtplx_stats": {
+    "session_cache_hit": false,
+    "cached_tokens": 0,
+    "cache_source": "none"
+   },
+   "cached_tokens": 0,
+   "prompt": "long-8192",
+   "load_s": 21.2,
+   "server_mode": "ar",
+   "round": 0,
+   "variant": "production",
+   "before": {
+    "gpu": 6,
+    "load1": 3.86,
+    "free_pct": 66,
+    "waited_s": 40.7
+   },
+   "load1_after": 3.71
+  },
+  {
+   "prompt_tokens": 61,
+   "completion_tokens": 192,
+   "finish_reason": "length",
+   "ttft_s": 0.0992,
+   "decode_ms_per_token": 16.255,
+   "text_sha": "29ed48f557254481",
+   "text_head": "The user wants a detailed, step-by-step explanation of how a hash map works: hashing, buckets, collisions, resizing, ite",
+   "server_timings": {
+    "prompt_n": 61,
+    "predicted_n": 192,
+    "prompt_ms": 84.414,
+    "predicted_ms": 3118.935,
+    "prompt_per_second": 722.633,
+    "predicted_per_second": 61.559,
+    "draft_n": 0,
+    "draft_n_accepted": 0
+   },
+   "mtplx_stats": {},
+   "cached_tokens": 0,
+   "prompt": "short",
+   "load_s": 2.1,
+   "acceptance": null,
+   "round": 1,
+   "variant": "port-db0",
+   "before": {
+    "gpu": 6,
+    "load1": 3.21,
+    "free_pct": 67,
+    "waited_s": 20.3
+   },
+   "load1_after": 3.49
+  },
+  {
+   "prompt_tokens": 2105,
+   "completion_tokens": 96,
+   "finish_reason": "length",
+   "ttft_s": 0.5564,
+   "decode_ms_per_token": 17.141,
+   "text_sha": "9a729b399d07c5a7",
+   "text_head": "The user wants a section-by-section detailed summary of the document, and a list of every number it reports. The documen",
+   "server_timings": {
+    "prompt_n": 2105,
+    "predicted_n": 96,
+    "prompt_ms": 539.693,
+    "predicted_ms": 1643.43,
+    "prompt_per_second": 3900.366,
+    "predicted_per_second": 58.414,
+    "draft_n": 0,
+    "draft_n_accepted": 0
+   },
+   "mtplx_stats": {},
+   "cached_tokens": 0,
+   "prompt": "long-2048",
+   "load_s": 2.1,
+   "acceptance": null,
+   "round": 1,
+   "variant": "port-db0",
+   "before": {
+    "gpu": 6,
+    "load1": 3.21,
+    "free_pct": 67,
+    "waited_s": 20.3
+   },
+   "load1_after": 3.49
+  },
+  {
+   "prompt_tokens": 8249,
+   "completion_tokens": 96,
+   "finish_reason": "length",
+   "ttft_s": 1.8784,
+   "decode_ms_per_token": 17.38,
+   "text_sha": "021c2d1c3d96666a",
+   "text_head": "The user wants a section-by-section detailed summary of the document, listing every number it reports. Let me go through",
+   "server_timings": {
+    "prompt_n": 8249,
+    "predicted_n": 96,
+    "prompt_ms": 1858.302,
+    "predicted_ms": 1666.757,
+    "prompt_per_second": 4438.998,
+    "predicted_per_second": 57.597,
+    "draft_n": 0,
+    "draft_n_accepted": 0
+   },
+   "mtplx_stats": {},
+   "cached_tokens": 0,
+   "prompt": "long-8192",
+   "load_s": 2.1,
+   "acceptance": null,
+   "round": 1,
+   "variant": "port-db0",
+   "before": {
+    "gpu": 6,
+    "load1": 3.21,
+    "free_pct": 67,
+    "waited_s": 20.3
+   },
+   "load1_after": 3.49
+  },
+  {
+   "prompt_tokens": 61,
+   "completion_tokens": 192,
+   "finish_reason": "length",
+   "ttft_s": 0.0985,
+   "decode_ms_per_token": 16.089,
+   "text_sha": "29ed48f557254481",
+   "text_head": "The user wants a detailed, step-by-step explanation of how a hash map works: hashing, buckets, collisions, resizing, ite",
+   "server_timings": {
+    "prompt_n": 61,
+    "predicted_n": 192,
+    "prompt_ms": 84.249,
+    "predicted_ms": 3086.69,
+    "prompt_per_second": 724.044,
+    "predicted_per_second": 62.203,
+    "draft_n": 0,
+    "draft_n_accepted": 0
+   },
+   "mtplx_stats": {},
+   "cached_tokens": 0,
+   "prompt": "short",
+   "load_s": 1.6,
+   "acceptance": null,
+   "round": 1,
+   "variant": "port-bn32",
+   "before": {
+    "gpu": 7,
+    "load1": 3.21,
+    "free_pct": 65,
+    "waited_s": 20.3
+   },
+   "load1_after": 3.18
+  },
+  {
+   "prompt_tokens": 2105,
+   "completion_tokens": 96,
+   "finish_reason": "length",
+   "ttft_s": 0.5302,
+   "decode_ms_per_token": 16.91,
+   "text_sha": "9a729b399d07c5a7",
+   "text_head": "The user wants a section-by-section detailed summary of the document, and a list of every number it reports. The documen",
+   "server_timings": {
+    "prompt_n": 2105,
+    "predicted_n": 96,
+    "prompt_ms": 513.896,
+    "predicted_ms": 1621.239,
+    "prompt_per_second": 4096.163,
+    "predicted_per_second": 59.214,
+    "draft_n": 0,
+    "draft_n_accepted": 0
+   },
+   "mtplx_stats": {},
+   "cached_tokens": 0,
+   "prompt": "long-2048",
+   "load_s": 1.6,
+   "acceptance": null,
+   "round": 1,
+   "variant": "port-bn32",
+   "before": {
+    "gpu": 7,
+    "load1": 3.21,
+    "free_pct": 65,
+    "waited_s": 20.3
+   },
+   "load1_after": 3.18
+  },
+  {
+   "prompt_tokens": 8249,
+   "completion_tokens": 96,
+   "finish_reason": "length",
+   "ttft_s": 1.8807,
+   "decode_ms_per_token": 17.111,
+   "text_sha": "021c2d1c3d96666a",
+   "text_head": "The user wants a section-by-section detailed summary of the document, listing every number it reports. Let me go through",
+   "server_timings": {
+    "prompt_n": 8249,
+    "predicted_n": 96,
+    "prompt_ms": 1861.444,
+    "predicted_ms": 1640.597,
+    "prompt_per_second": 4431.506,
+    "predicted_per_second": 58.515,
+    "draft_n": 0,
+    "draft_n_accepted": 0
+   },
+   "mtplx_stats": {},
+   "cached_tokens": 0,
+   "prompt": "long-8192",
+   "load_s": 1.6,
+   "acceptance": null,
+   "round": 1,
+   "variant": "port-bn32",
+   "before": {
+    "gpu": 7,
+    "load1": 3.21,
+    "free_pct": 65,
+    "waited_s": 20.3
+   },
+   "load1_after": 3.18
+  },
+  {
+   "prompt_tokens": 61,
+   "completion_tokens": 192,
+   "finish_reason": "length",
+   "ttft_s": 0.1373,
+   "decode_ms_per_token": 12.933,
+   "text_sha": "2a50a0ff3a7f821b",
+   "text_head": "The user wants a detailed, step-by-step explanation of how a hash map works: hashing, buckets, collisions, resizing, ite",
+   "server_timings": {
+    "prompt_n": 61,
+    "predicted_n": 192,
+    "prompt_ms": 85.552,
+    "predicted_ms": 2438.795,
+    "prompt_per_second": 713.018,
+    "predicted_per_second": 78.727,
+    "draft_n": 0,
+    "draft_n_accepted": 0
+   },
+   "mtplx_stats": {
+    "session_cache_hit": false,
+    "cached_tokens": 0,
+    "cache_source": "none"
+   },
+   "cached_tokens": 0,
+   "prompt": "short",
+   "load_s": 20.2,
+   "server_mode": "ar",
+   "round": 1,
+   "variant": "production",
+   "before": {
+    "gpu": 8,
+    "load1": 2.91,
+    "free_pct": 65,
+    "waited_s": 15.3
+   },
+   "load1_after": 2.68
+  },
+  {
+   "prompt_tokens": 2105,
+   "completion_tokens": 96,
+   "finish_reason": "length",
+   "ttft_s": 0.4891,
+   "decode_ms_per_token": 13.761,
+   "text_sha": "98aa298f164f6781",
+   "text_head": "The user wants a section-by-section detailed summary of the document, and a list of every number it reports. The documen",
+   "server_timings": {
+    "prompt_n": 2105,
+    "predicted_n": 96,
+    "prompt_ms": 429.064,
+    "predicted_ms": 1281.462,
+    "prompt_per_second": 4906.029,
+    "predicted_per_second": 74.914,
+    "draft_n": 0,
+    "draft_n_accepted": 0
+   },
+   "mtplx_stats": {
+    "session_cache_hit": false,
+    "cached_tokens": 0,
+    "cache_source": "none"
+   },
+   "cached_tokens": 0,
+   "prompt": "long-2048",
+   "load_s": 20.2,
+   "server_mode": "ar",
+   "round": 1,
+   "variant": "production",
+   "before": {
+    "gpu": 8,
+    "load1": 2.91,
+    "free_pct": 65,
+    "waited_s": 15.3
+   },
+   "load1_after": 2.68
+  },
+  {
+   "prompt_tokens": 8249,
+   "completion_tokens": 96,
+   "finish_reason": "length",
+   "ttft_s": 1.4933,
+   "decode_ms_per_token": 14.143,
+   "text_sha": "53dadb9d6c24cf44",
+   "text_head": "The user wants a section-by-section detailed summary of the document, listing every number it reports. Let me go through",
+   "server_timings": {
+    "prompt_n": 8249,
+    "predicted_n": 96,
+    "prompt_ms": 1428.176,
+    "predicted_ms": 1316.522,
+    "prompt_per_second": 5775.898,
+    "predicted_per_second": 72.919,
+    "draft_n": 0,
+    "draft_n_accepted": 0
+   },
+   "mtplx_stats": {
+    "session_cache_hit": false,
+    "cached_tokens": 0,
+    "cache_source": "none"
+   },
+   "cached_tokens": 0,
+   "prompt": "long-8192",
+   "load_s": 20.2,
+   "server_mode": "ar",
+   "round": 1,
+   "variant": "production",
+   "before": {
+    "gpu": 8,
+    "load1": 2.91,
+    "free_pct": 65,
+    "waited_s": 15.3
+   },
+   "load1_after": 2.68
+  },
+  {
+   "prompt_tokens": 61,
+   "completion_tokens": 192,
+   "finish_reason": "length",
+   "ttft_s": 0.1006,
+   "decode_ms_per_token": 16.767,
+   "text_sha": "29ed48f557254481",
+   "text_head": "The user wants a detailed, step-by-step explanation of how a hash map works: hashing, buckets, collisions, resizing, ite",
+   "server_timings": {
+    "prompt_n": 61,
+    "predicted_n": 192,
+    "prompt_ms": 85.496,
+    "predicted_ms": 3217.188,
+    "prompt_per_second": 713.485,
+    "predicted_per_second": 59.679,
+    "draft_n": 0,
+    "draft_n_accepted": 0
+   },
+   "mtplx_stats": {},
+   "cached_tokens": 0,
+   "prompt": "short",
+   "load_s": 1.5,
+   "acceptance": null,
+   "round": 1,
+   "variant": "port-default",
+   "before": {
+    "gpu": 7,
+    "load1": 2.73,
+    "free_pct": 65,
+    "waited_s": 20.4
+   },
+   "load1_after": 2.62
+  },
+  {
+   "prompt_tokens": 2105,
+   "completion_tokens": 96,
+   "finish_reason": "length",
+   "ttft_s": 0.5394,
+   "decode_ms_per_token": 17.474,
+   "text_sha": "9a729b399d07c5a7",
+   "text_head": "The user wants a section-by-section detailed summary of the document, and a list of every number it reports. The documen",
+   "server_timings": {
+    "prompt_n": 2105,
+    "predicted_n": 96,
+    "prompt_ms": 522.731,
+    "predicted_ms": 1675.163,
+    "prompt_per_second": 4026.925,
+    "predicted_per_second": 57.308,
+    "draft_n": 0,
+    "draft_n_accepted": 0
+   },
+   "mtplx_stats": {},
+   "cached_tokens": 0,
+   "prompt": "long-2048",
+   "load_s": 1.5,
+   "acceptance": null,
+   "round": 1,
+   "variant": "port-default",
+   "before": {
+    "gpu": 7,
+    "load1": 2.73,
+    "free_pct": 65,
+    "waited_s": 20.4
+   },
+   "load1_after": 2.62
+  },
+  {
+   "prompt_tokens": 8249,
+   "completion_tokens": 96,
+   "finish_reason": "length",
+   "ttft_s": 1.9126,
+   "decode_ms_per_token": 17.739,
+   "text_sha": "021c2d1c3d96666a",
+   "text_head": "The user wants a section-by-section detailed summary of the document, listing every number it reports. Let me go through",
+   "server_timings": {
+    "prompt_n": 8249,
+    "predicted_n": 96,
+    "prompt_ms": 1892.636,
+    "predicted_ms": 1701.116,
+    "prompt_per_second": 4358.471,
+    "predicted_per_second": 56.434,
+    "draft_n": 0,
+    "draft_n_accepted": 0
+   },
+   "mtplx_stats": {},
+   "cached_tokens": 0,
+   "prompt": "long-8192",
+   "load_s": 1.5,
+   "acceptance": null,
+   "round": 1,
+   "variant": "port-default",
+   "before": {
+    "gpu": 7,
+    "load1": 2.73,
+    "free_pct": 65,
+    "waited_s": 20.4
+   },
+   "load1_after": 2.62
+  },
+  {
+   "prompt_tokens": 61,
+   "completion_tokens": 192,
+   "finish_reason": "length",
+   "ttft_s": 0.0959,
+   "decode_ms_per_token": 15.85,
+   "text_sha": "29ed48f557254481",
+   "text_head": "The user wants a detailed, step-by-step explanation of how a hash map works: hashing, buckets, collisions, resizing, ite",
+   "server_timings": {
+    "prompt_n": 61,
+    "predicted_n": 192,
+    "prompt_ms": 81.971,
+    "predicted_ms": 3040.897,
+    "prompt_per_second": 744.17,
+    "predicted_per_second": 63.139,
+    "draft_n": 0,
+    "draft_n_accepted": 0
+   },
+   "mtplx_stats": {},
+   "cached_tokens": 0,
+   "prompt": "short",
+   "load_s": 1.5,
+   "acceptance": null,
+   "round": 2,
+   "variant": "port-bn32",
+   "before": {
+    "gpu": 8,
+    "load1": 2.52,
+    "free_pct": 65,
+    "waited_s": 20.4
+   },
+   "load1_after": 2.47
+  },
+  {
+   "prompt_tokens": 2105,
+   "completion_tokens": 96,
+   "finish_reason": "length",
+   "ttft_s": 0.5244,
+   "decode_ms_per_token": 16.615,
+   "text_sha": "9a729b399d07c5a7",
+   "text_head": "The user wants a section-by-section detailed summary of the document, and a list of every number it reports. The documen",
+   "server_timings": {
+    "prompt_n": 2105,
+    "predicted_n": 96,
+    "prompt_ms": 508.263,
+    "predicted_ms": 1593.089,
+    "prompt_per_second": 4141.559,
+    "predicted_per_second": 60.26,
+    "draft_n": 0,
+    "draft_n_accepted": 0
+   },
+   "mtplx_stats": {},
+   "cached_tokens": 0,
+   "prompt": "long-2048",
+   "load_s": 1.5,
+   "acceptance": null,
+   "round": 2,
+   "variant": "port-bn32",
+   "before": {
+    "gpu": 8,
+    "load1": 2.52,
+    "free_pct": 65,
+    "waited_s": 20.4
+   },
+   "load1_after": 2.47
+  },
+  {
+   "prompt_tokens": 8249,
+   "completion_tokens": 96,
+   "finish_reason": "length",
+   "ttft_s": 1.8748,
+   "decode_ms_per_token": 16.806,
+   "text_sha": "021c2d1c3d96666a",
+   "text_head": "The user wants a section-by-section detailed summary of the document, listing every number it reports. Let me go through",
+   "server_timings": {
+    "prompt_n": 8249,
+    "predicted_n": 96,
+    "prompt_ms": 1855.916,
+    "predicted_ms": 1611.253,
+    "prompt_per_second": 4444.707,
+    "predicted_per_second": 59.581,
+    "draft_n": 0,
+    "draft_n_accepted": 0
+   },
+   "mtplx_stats": {},
+   "cached_tokens": 0,
+   "prompt": "long-8192",
+   "load_s": 1.5,
+   "acceptance": null,
+   "round": 2,
+   "variant": "port-bn32",
+   "before": {
+    "gpu": 8,
+    "load1": 2.52,
+    "free_pct": 65,
+    "waited_s": 20.4
+   },
+   "load1_after": 2.47
+  },
+  {
+   "prompt_tokens": 61,
+   "completion_tokens": 192,
+   "finish_reason": "length",
+   "ttft_s": 0.1568,
+   "decode_ms_per_token": 13.027,
+   "text_sha": "2a50a0ff3a7f821b",
+   "text_head": "The user wants a detailed, step-by-step explanation of how a hash map works: hashing, buckets, collisions, resizing, ite",
+   "server_timings": {
+    "prompt_n": 61,
+    "predicted_n": 192,
+    "prompt_ms": 104.263,
+    "predicted_ms": 2455.813,
+    "prompt_per_second": 585.062,
+    "predicted_per_second": 78.182,
+    "draft_n": 0,
+    "draft_n_accepted": 0
+   },
+   "mtplx_stats": {
+    "session_cache_hit": false,
+    "cached_tokens": 0,
+    "cache_source": "none"
+   },
+   "cached_tokens": 0,
+   "prompt": "short",
+   "load_s": 20.1,
+   "server_mode": "ar",
+   "round": 2,
+   "variant": "production",
+   "before": {
+    "gpu": 8,
+    "load1": 2.2,
+    "free_pct": 65,
+    "waited_s": 20.4
+   },
+   "load1_after": 2.3
+  },
+  {
+   "prompt_tokens": 2105,
+   "completion_tokens": 96,
+   "finish_reason": "length",
+   "ttft_s": 0.4928,
+   "decode_ms_per_token": 14.243,
+   "text_sha": "98aa298f164f6781",
+   "text_head": "The user wants a section-by-section detailed summary of the document, and a list of every number it reports. The documen",
+   "server_timings": {
+    "prompt_n": 2105,
+    "predicted_n": 96,
+    "prompt_ms": 430.647,
+    "predicted_ms": 1327.296,
+    "prompt_per_second": 4887.995,
+    "predicted_per_second": 72.327,
+    "draft_n": 0,
+    "draft_n_accepted": 0
+   },
+   "mtplx_stats": {
+    "session_cache_hit": false,
+    "cached_tokens": 0,
+    "cache_source": "none"
+   },
+   "cached_tokens": 0,
+   "prompt": "long-2048",
+   "load_s": 20.1,
+   "server_mode": "ar",
+   "round": 2,
+   "variant": "production",
+   "before": {
+    "gpu": 8,
+    "load1": 2.2,
+    "free_pct": 65,
+    "waited_s": 20.4
+   },
+   "load1_after": 2.3
+  },
+  {
+   "prompt_tokens": 8249,
+   "completion_tokens": 96,
+   "finish_reason": "length",
+   "ttft_s": 1.5215,
+   "decode_ms_per_token": 14.51,
+   "text_sha": "53dadb9d6c24cf44",
+   "text_head": "The user wants a section-by-section detailed summary of the document, listing every number it reports. Let me go through",
+   "server_timings": {
+    "prompt_n": 8249,
+    "predicted_n": 96,
+    "prompt_ms": 1446.803,
+    "predicted_ms": 1347.035,
+    "prompt_per_second": 5701.537,
+    "predicted_per_second": 71.268,
+    "draft_n": 0,
+    "draft_n_accepted": 0
+   },
+   "mtplx_stats": {
+    "session_cache_hit": false,
+    "cached_tokens": 0,
+    "cache_source": "none"
+   },
+   "cached_tokens": 0,
+   "prompt": "long-8192",
+   "load_s": 20.1,
+   "server_mode": "ar",
+   "round": 2,
+   "variant": "production",
+   "before": {
+    "gpu": 8,
+    "load1": 2.2,
+    "free_pct": 65,
+    "waited_s": 20.4
+   },
+   "load1_after": 2.3
+  },
+  {
+   "prompt_tokens": 61,
+   "completion_tokens": 192,
+   "finish_reason": "length",
+   "ttft_s": 0.0996,
+   "decode_ms_per_token": 16.606,
+   "text_sha": "29ed48f557254481",
+   "text_head": "The user wants a detailed, step-by-step explanation of how a hash map works: hashing, buckets, collisions, resizing, ite",
+   "server_timings": {
+    "prompt_n": 61,
+    "predicted_n": 192,
+    "prompt_ms": 85.107,
+    "predicted_ms": 3185.836,
+    "prompt_per_second": 716.746,
+    "predicted_per_second": 60.267,
+    "draft_n": 0,
+    "draft_n_accepted": 0
+   },
+   "mtplx_stats": {},
+   "cached_tokens": 0,
+   "prompt": "short",
+   "load_s": 2.8,
+   "acceptance": null,
+   "round": 2,
+   "variant": "port-default",
+   "before": {
+    "gpu": 8,
+    "load1": 2.14,
+    "free_pct": 65,
+    "waited_s": 20.4
+   },
+   "load1_after": 2.05
+  },
+  {
+   "prompt_tokens": 2105,
+   "completion_tokens": 96,
+   "finish_reason": "length",
+   "ttft_s": 0.5432,
+   "decode_ms_per_token": 17.47,
+   "text_sha": "9a729b399d07c5a7",
+   "text_head": "The user wants a section-by-section detailed summary of the document, and a list of every number it reports. The documen",
+   "server_timings": {
+    "prompt_n": 2105,
+    "predicted_n": 96,
+    "prompt_ms": 526.069,
+    "predicted_ms": 1675.292,
+    "prompt_per_second": 4001.374,
+    "predicted_per_second": 57.303,
+    "draft_n": 0,
+    "draft_n_accepted": 0
+   },
+   "mtplx_stats": {},
+   "cached_tokens": 0,
+   "prompt": "long-2048",
+   "load_s": 2.8,
+   "acceptance": null,
+   "round": 2,
+   "variant": "port-default",
+   "before": {
+    "gpu": 8,
+    "load1": 2.14,
+    "free_pct": 65,
+    "waited_s": 20.4
+   },
+   "load1_after": 2.05
+  },
+  {
+   "prompt_tokens": 8249,
+   "completion_tokens": 96,
+   "finish_reason": "length",
+   "ttft_s": 1.9299,
+   "decode_ms_per_token": 17.869,
+   "text_sha": "021c2d1c3d96666a",
+   "text_head": "The user wants a section-by-section detailed summary of the document, listing every number it reports. Let me go through",
+   "server_timings": {
+    "prompt_n": 8249,
+    "predicted_n": 96,
+    "prompt_ms": 1909.789,
+    "predicted_ms": 1713.218,
+    "prompt_per_second": 4319.326,
+    "predicted_per_second": 56.035,
+    "draft_n": 0,
+    "draft_n_accepted": 0
+   },
+   "mtplx_stats": {},
+   "cached_tokens": 0,
+   "prompt": "long-8192",
+   "load_s": 2.8,
+   "acceptance": null,
+   "round": 2,
+   "variant": "port-default",
+   "before": {
+    "gpu": 8,
+    "load1": 2.14,
+    "free_pct": 65,
+    "waited_s": 20.4
+   },
+   "load1_after": 2.05
+  },
+  {
+   "prompt_tokens": 61,
+   "completion_tokens": 192,
+   "finish_reason": "length",
+   "ttft_s": 0.0976,
+   "decode_ms_per_token": 16.036,
+   "text_sha": "29ed48f557254481",
+   "text_head": "The user wants a detailed, step-by-step explanation of how a hash map works: hashing, buckets, collisions, resizing, ite",
+   "server_timings": {
+    "prompt_n": 61,
+    "predicted_n": 192,
+    "prompt_ms": 83.529,
+    "predicted_ms": 3076.498,
+    "prompt_per_second": 730.284,
+    "predicted_per_second": 62.409,
+    "draft_n": 0,
+    "draft_n_accepted": 0
+   },
+   "mtplx_stats": {},
+   "cached_tokens": 0,
+   "prompt": "short",
+   "load_s": 1.6,
+   "acceptance": null,
+   "round": 2,
+   "variant": "port-db0",
+   "before": {
+    "gpu": 8,
+    "load1": 2.72,
+    "free_pct": 65,
+    "waited_s": 20.4
+   },
+   "load1_after": 3.59
+  },
+  {
+   "prompt_tokens": 2105,
+   "completion_tokens": 96,
+   "finish_reason": "length",
+   "ttft_s": 0.5375,
+   "decode_ms_per_token": 16.754,
+   "text_sha": "9a729b399d07c5a7",
+   "text_head": "The user wants a section-by-section detailed summary of the document, and a list of every number it reports. The documen",
+   "server_timings": {
+    "prompt_n": 2105,
+    "predicted_n": 96,
+    "prompt_ms": 520.816,
+    "predicted_ms": 1606.729,
+    "prompt_per_second": 4041.733,
+    "predicted_per_second": 59.749,
+    "draft_n": 0,
+    "draft_n_accepted": 0
+   },
+   "mtplx_stats": {},
+   "cached_tokens": 0,
+   "prompt": "long-2048",
+   "load_s": 1.6,
+   "acceptance": null,
+   "round": 2,
+   "variant": "port-db0",
+   "before": {
+    "gpu": 8,
+    "load1": 2.72,
+    "free_pct": 65,
+    "waited_s": 20.4
+   },
+   "load1_after": 3.59
+  },
+  {
+   "prompt_tokens": 8249,
+   "completion_tokens": 96,
+   "finish_reason": "length",
+   "ttft_s": 1.8839,
+   "decode_ms_per_token": 17.437,
+   "text_sha": "021c2d1c3d96666a",
+   "text_head": "The user wants a section-by-section detailed summary of the document, listing every number it reports. Let me go through",
+   "server_timings": {
+    "prompt_n": 8249,
+    "predicted_n": 96,
+    "prompt_ms": 1863.675,
+    "predicted_ms": 1672.642,
+    "prompt_per_second": 4426.201,
+    "predicted_per_second": 57.394,
+    "draft_n": 0,
+    "draft_n_accepted": 0
+   },
+   "mtplx_stats": {},
+   "cached_tokens": 0,
+   "prompt": "long-8192",
+   "load_s": 1.6,
+   "acceptance": null,
+   "round": 2,
+   "variant": "port-db0",
+   "before": {
+    "gpu": 8,
+    "load1": 2.72,
+    "free_pct": 65,
+    "waited_s": 20.4
+   },
+   "load1_after": 3.59
+  },
+  {
+   "prompt_tokens": 61,
+   "completion_tokens": 192,
+   "finish_reason": "length",
+   "ttft_s": 0.1352,
+   "decode_ms_per_token": 13.058,
+   "text_sha": "2a50a0ff3a7f821b",
+   "text_head": "The user wants a detailed, step-by-step explanation of how a hash map works: hashing, buckets, collisions, resizing, ite",
+   "server_timings": {
+    "prompt_n": 61,
+    "predicted_n": 192,
+    "prompt_ms": 81.916,
+    "predicted_ms": 2462.679,
+    "prompt_per_second": 744.662,
+    "predicted_per_second": 77.964,
+    "draft_n": 0,
+    "draft_n_accepted": 0
+   },
+   "mtplx_stats": {
+    "session_cache_hit": false,
+    "cached_tokens": 0,
+    "cache_source": "none"
+   },
+   "cached_tokens": 0,
+   "prompt": "short",
+   "load_s": 20.2,
+   "server_mode": "ar",
+   "round": 3,
+   "variant": "production",
+   "before": {
+    "gpu": 8,
+    "load1": 4.73,
+    "free_pct": 65,
+    "waited_s": 40.8
+   },
+   "load1_after": 3.64
+  },
+  {
+   "prompt_tokens": 2105,
+   "completion_tokens": 96,
+   "finish_reason": "length",
+   "ttft_s": 0.4849,
+   "decode_ms_per_token": 13.802,
+   "text_sha": "98aa298f164f6781",
+   "text_head": "The user wants a section-by-section detailed summary of the document, and a list of every number it reports. The documen",
+   "server_timings": {
+    "prompt_n": 2105,
+    "predicted_n": 96,
+    "prompt_ms": 421.5,
+    "predicted_ms": 1287.774,
+    "prompt_per_second": 4994.074,
+    "predicted_per_second": 74.547,
+    "draft_n": 0,
+    "draft_n_accepted": 0
+   },
+   "mtplx_stats": {
+    "session_cache_hit": false,
+    "cached_tokens": 0,
+    "cache_source": "none"
+   },
+   "cached_tokens": 0,
+   "prompt": "long-2048",
+   "load_s": 20.2,
+   "server_mode": "ar",
+   "round": 3,
+   "variant": "production",
+   "before": {
+    "gpu": 8,
+    "load1": 4.73,
+    "free_pct": 65,
+    "waited_s": 40.8
+   },
+   "load1_after": 3.64
+  },
+  {
+   "prompt_tokens": 8249,
+   "completion_tokens": 96,
+   "finish_reason": "length",
+   "ttft_s": 1.4963,
+   "decode_ms_per_token": 14.069,
+   "text_sha": "53dadb9d6c24cf44",
+   "text_head": "The user wants a section-by-section detailed summary of the document, listing every number it reports. Let me go through",
+   "server_timings": {
+    "prompt_n": 8249,
+    "predicted_n": 96,
+    "prompt_ms": 1425.356,
+    "predicted_ms": 1308.453,
+    "prompt_per_second": 5787.326,
+    "predicted_per_second": 73.369,
+    "draft_n": 0,
+    "draft_n_accepted": 0
+   },
+   "mtplx_stats": {
+    "session_cache_hit": false,
+    "cached_tokens": 0,
+    "cache_source": "none"
+   },
+   "cached_tokens": 0,
+   "prompt": "long-8192",
+   "load_s": 20.2,
+   "server_mode": "ar",
+   "round": 3,
+   "variant": "production",
+   "before": {
+    "gpu": 8,
+    "load1": 4.73,
+    "free_pct": 65,
+    "waited_s": 40.8
+   },
+   "load1_after": 3.64
+  },
+  {
+   "prompt_tokens": 61,
+   "completion_tokens": 192,
+   "finish_reason": "length",
+   "ttft_s": 0.0999,
+   "decode_ms_per_token": 16.58,
+   "text_sha": "29ed48f557254481",
+   "text_head": "The user wants a detailed, step-by-step explanation of how a hash map works: hashing, buckets, collisions, resizing, ite",
+   "server_timings": {
+    "prompt_n": 61,
+    "predicted_n": 192,
+    "prompt_ms": 85.109,
+    "predicted_ms": 3181.08,
+    "prompt_per_second": 716.726,
+    "predicted_per_second": 60.357,
+    "draft_n": 0,
+    "draft_n_accepted": 0
+   },
+   "mtplx_stats": {},
+   "cached_tokens": 0,
+   "prompt": "short",
+   "load_s": 1.5,
+   "acceptance": null,
+   "round": 3,
+   "variant": "port-default",
+   "before": {
+    "gpu": 8,
+    "load1": 3.1,
+    "free_pct": 65,
+    "waited_s": 20.4
+   },
+   "load1_after": 2.86
+  },
+  {
+   "prompt_tokens": 2105,
+   "completion_tokens": 96,
+   "finish_reason": "length",
+   "ttft_s": 0.5395,
+   "decode_ms_per_token": 17.499,
+   "text_sha": "9a729b399d07c5a7",
+   "text_head": "The user wants a section-by-section detailed summary of the document, and a list of every number it reports. The documen",
+   "server_timings": {
+    "prompt_n": 2105,
+    "predicted_n": 96,
+    "prompt_ms": 522.86,
+    "predicted_ms": 1677.552,
+    "prompt_per_second": 4025.933,
+    "predicted_per_second": 57.226,
+    "draft_n": 0,
+    "draft_n_accepted": 0
+   },
+   "mtplx_stats": {},
+   "cached_tokens": 0,
+   "prompt": "long-2048",
+   "load_s": 1.5,
+   "acceptance": null,
+   "round": 3,
+   "variant": "port-default",
+   "before": {
+    "gpu": 8,
+    "load1": 3.1,
+    "free_pct": 65,
+    "waited_s": 20.4
+   },
+   "load1_after": 2.86
+  },
+  {
+   "prompt_tokens": 8249,
+   "completion_tokens": 96,
+   "finish_reason": "length",
+   "ttft_s": 1.9076,
+   "decode_ms_per_token": 17.705,
+   "text_sha": "021c2d1c3d96666a",
+   "text_head": "The user wants a section-by-section detailed summary of the document, listing every number it reports. Let me go through",
+   "server_timings": {
+    "prompt_n": 8249,
+    "predicted_n": 96,
+    "prompt_ms": 1887.98,
+    "predicted_ms": 1697.421,
+    "prompt_per_second": 4369.221,
+    "predicted_per_second": 56.556,
+    "draft_n": 0,
+    "draft_n_accepted": 0
+   },
+   "mtplx_stats": {},
+   "cached_tokens": 0,
+   "prompt": "long-8192",
+   "load_s": 1.5,
+   "acceptance": null,
+   "round": 3,
+   "variant": "port-default",
+   "before": {
+    "gpu": 8,
+    "load1": 3.1,
+    "free_pct": 65,
+    "waited_s": 20.4
+   },
+   "load1_after": 2.86
+  },
+  {
+   "prompt_tokens": 61,
+   "completion_tokens": 192,
+   "finish_reason": "length",
+   "ttft_s": 0.0982,
+   "decode_ms_per_token": 15.937,
+   "text_sha": "29ed48f557254481",
+   "text_head": "The user wants a detailed, step-by-step explanation of how a hash map works: hashing, buckets, collisions, resizing, ite",
+   "server_timings": {
+    "prompt_n": 61,
+    "predicted_n": 192,
+    "prompt_ms": 83.758,
+    "predicted_ms": 3057.904,
+    "prompt_per_second": 728.288,
+    "predicted_per_second": 62.788,
+    "draft_n": 0,
+    "draft_n_accepted": 0
+   },
+   "mtplx_stats": {},
+   "cached_tokens": 0,
+   "prompt": "short",
+   "load_s": 1.5,
+   "acceptance": null,
+   "round": 3,
+   "variant": "port-db0",
+   "before": {
+    "gpu": 7,
+    "load1": 2.48,
+    "free_pct": 65,
+    "waited_s": 30.6
+   },
+   "load1_after": 2.17
+  },
+  {
+   "prompt_tokens": 2105,
+   "completion_tokens": 96,
+   "finish_reason": "length",
+   "ttft_s": 0.5258,
+   "decode_ms_per_token": 16.632,
+   "text_sha": "9a729b399d07c5a7",
+   "text_head": "The user wants a section-by-section detailed summary of the document, and a list of every number it reports. The documen",
+   "server_timings": {
+    "prompt_n": 2105,
+    "predicted_n": 96,
+    "prompt_ms": 509.417,
+    "predicted_ms": 1594.936,
+    "prompt_per_second": 4132.174,
+    "predicted_per_second": 60.191,
+    "draft_n": 0,
+    "draft_n_accepted": 0
+   },
+   "mtplx_stats": {},
+   "cached_tokens": 0,
+   "prompt": "long-2048",
+   "load_s": 1.5,
+   "acceptance": null,
+   "round": 3,
+   "variant": "port-db0",
+   "before": {
+    "gpu": 7,
+    "load1": 2.48,
+    "free_pct": 65,
+    "waited_s": 30.6
+   },
+   "load1_after": 2.17
+  },
+  {
+   "prompt_tokens": 8249,
+   "completion_tokens": 96,
+   "finish_reason": "length",
+   "ttft_s": 1.8838,
+   "decode_ms_per_token": 17.126,
+   "text_sha": "021c2d1c3d96666a",
+   "text_head": "The user wants a section-by-section detailed summary of the document, listing every number it reports. Let me go through",
+   "server_timings": {
+    "prompt_n": 8249,
+    "predicted_n": 96,
+    "prompt_ms": 1864.152,
+    "predicted_ms": 1642.409,
+    "prompt_per_second": 4425.068,
+    "predicted_per_second": 58.451,
+    "draft_n": 0,
+    "draft_n_accepted": 0
+   },
+   "mtplx_stats": {},
+   "cached_tokens": 0,
+   "prompt": "long-8192",
+   "load_s": 1.5,
+   "acceptance": null,
+   "round": 3,
+   "variant": "port-db0",
+   "before": {
+    "gpu": 7,
+    "load1": 2.48,
+    "free_pct": 65,
+    "waited_s": 30.6
+   },
+   "load1_after": 2.17
+  },
+  {
+   "prompt_tokens": 61,
+   "completion_tokens": 192,
+   "finish_reason": "length",
+   "ttft_s": 0.0971,
+   "decode_ms_per_token": 15.837,
+   "text_sha": "29ed48f557254481",
+   "text_head": "The user wants a detailed, step-by-step explanation of how a hash map works: hashing, buckets, collisions, resizing, ite",
+   "server_timings": {
+    "prompt_n": 61,
+    "predicted_n": 192,
+    "prompt_ms": 82.464,
+    "predicted_ms": 3039.161,
+    "prompt_per_second": 739.721,
+    "predicted_per_second": 63.175,
+    "draft_n": 0,
+    "draft_n_accepted": 0
+   },
+   "mtplx_stats": {},
+   "cached_tokens": 0,
+   "prompt": "short",
+   "load_s": 1.5,
+   "acceptance": null,
+   "round": 3,
+   "variant": "port-bn32",
+   "before": {
+    "gpu": 8,
+    "load1": 2.21,
+    "free_pct": 65,
+    "waited_s": 20.4
+   },
+   "load1_after": 2.22
+  },
+  {
+   "prompt_tokens": 2105,
+   "completion_tokens": 96,
+   "finish_reason": "length",
+   "ttft_s": 0.5302,
+   "decode_ms_per_token": 16.52,
+   "text_sha": "9a729b399d07c5a7",
+   "text_head": "The user wants a section-by-section detailed summary of the document, and a list of every number it reports. The documen",
+   "server_timings": {
+    "prompt_n": 2105,
+    "predicted_n": 96,
+    "prompt_ms": 514.356,
+    "predicted_ms": 1583.692,
+    "prompt_per_second": 4092.498,
+    "predicted_per_second": 60.618,
+    "draft_n": 0,
+    "draft_n_accepted": 0
+   },
+   "mtplx_stats": {},
+   "cached_tokens": 0,
+   "prompt": "long-2048",
+   "load_s": 1.5,
+   "acceptance": null,
+   "round": 3,
+   "variant": "port-bn32",
+   "before": {
+    "gpu": 8,
+    "load1": 2.21,
+    "free_pct": 65,
+    "waited_s": 20.4
+   },
+   "load1_after": 2.22
+  },
+  {
+   "prompt_tokens": 8249,
+   "completion_tokens": 96,
+   "finish_reason": "length",
+   "ttft_s": 1.8747,
+   "decode_ms_per_token": 16.755,
+   "text_sha": "021c2d1c3d96666a",
+   "text_head": "The user wants a section-by-section detailed summary of the document, listing every number it reports. Let me go through",
+   "server_timings": {
+    "prompt_n": 8249,
+    "predicted_n": 96,
+    "prompt_ms": 1855.659,
+    "predicted_ms": 1606.412,
+    "prompt_per_second": 4445.322,
+    "predicted_per_second": 59.761,
+    "draft_n": 0,
+    "draft_n_accepted": 0
+   },
+   "mtplx_stats": {},
+   "cached_tokens": 0,
+   "prompt": "long-8192",
+   "load_s": 1.5,
+   "acceptance": null,
+   "round": 3,
+   "variant": "port-bn32",
+   "before": {
+    "gpu": 8,
+    "load1": 2.21,
+    "free_pct": 65,
+    "waited_s": 20.4
+   },
+   "load1_after": 2.22
+  },
+  {
+   "prompt_tokens": 61,
+   "completion_tokens": 192,
+   "finish_reason": "length",
+   "ttft_s": 0.0999,
+   "decode_ms_per_token": 16.615,
+   "text_sha": "29ed48f557254481",
+   "text_head": "The user wants a detailed, step-by-step explanation of how a hash map works: hashing, buckets, collisions, resizing, ite",
+   "server_timings": {
+    "prompt_n": 61,
+    "predicted_n": 192,
+    "prompt_ms": 85.153,
+    "predicted_ms": 3187.79,
+    "prompt_per_second": 716.357,
+    "predicted_per_second": 60.23,
+    "draft_n": 0,
+    "draft_n_accepted": 0
+   },
+   "mtplx_stats": {},
+   "cached_tokens": 0,
+   "prompt": "short",
+   "load_s": 1.5,
+   "acceptance": null,
+   "round": 4,
+   "variant": "port-default",
+   "before": {
+    "gpu": 8,
+    "load1": 1.94,
+    "free_pct": 65,
+    "waited_s": 20.4
+   },
+   "load1_after": 2.18
+  },
+  {
+   "prompt_tokens": 2105,
+   "completion_tokens": 96,
+   "finish_reason": "length",
+   "ttft_s": 0.5407,
+   "decode_ms_per_token": 17.431,
+   "text_sha": "9a729b399d07c5a7",
+   "text_head": "The user wants a section-by-section detailed summary of the document, and a list of every number it reports. The documen",
+   "server_timings": {
+    "prompt_n": 2105,
+    "predicted_n": 96,
+    "prompt_ms": 524.075,
+    "predicted_ms": 1671.009,
+    "prompt_per_second": 4016.597,
+    "predicted_per_second": 57.45,
+    "draft_n": 0,
+    "draft_n_accepted": 0
+   },
+   "mtplx_stats": {},
+   "cached_tokens": 0,
+   "prompt": "long-2048",
+   "load_s": 1.5,
+   "acceptance": null,
+   "round": 4,
+   "variant": "port-default",
+   "before": {
+    "gpu": 8,
+    "load1": 1.94,
+    "free_pct": 65,
+    "waited_s": 20.4
+   },
+   "load1_after": 2.18
+  },
+  {
+   "prompt_tokens": 8249,
+   "completion_tokens": 96,
+   "finish_reason": "length",
+   "ttft_s": 1.9107,
+   "decode_ms_per_token": 17.676,
+   "text_sha": "021c2d1c3d96666a",
+   "text_head": "The user wants a section-by-section detailed summary of the document, listing every number it reports. Let me go through",
+   "server_timings": {
+    "prompt_n": 8249,
+    "predicted_n": 96,
+    "prompt_ms": 1891.348,
+    "predicted_ms": 1694.623,
+    "prompt_per_second": 4361.44,
+    "predicted_per_second": 56.65,
+    "draft_n": 0,
+    "draft_n_accepted": 0
+   },
+   "mtplx_stats": {},
+   "cached_tokens": 0,
+   "prompt": "long-8192",
+   "load_s": 1.5,
+   "acceptance": null,
+   "round": 4,
+   "variant": "port-default",
+   "before": {
+    "gpu": 8,
+    "load1": 1.94,
+    "free_pct": 65,
+    "waited_s": 20.4
+   },
+   "load1_after": 2.18
+  },
+  {
+   "prompt_tokens": 61,
+   "completion_tokens": 192,
+   "finish_reason": "length",
+   "ttft_s": 0.097,
+   "decode_ms_per_token": 15.841,
+   "text_sha": "29ed48f557254481",
+   "text_head": "The user wants a detailed, step-by-step explanation of how a hash map works: hashing, buckets, collisions, resizing, ite",
+   "server_timings": {
+    "prompt_n": 61,
+    "predicted_n": 192,
+    "prompt_ms": 83.038,
+    "predicted_ms": 3039.154,
+    "prompt_per_second": 734.603,
+    "predicted_per_second": 63.175,
+    "draft_n": 0,
+    "draft_n_accepted": 0
+   },
+   "mtplx_stats": {},
+   "cached_tokens": 0,
+   "prompt": "short",
+   "load_s": 1.5,
+   "acceptance": null,
+   "round": 4,
+   "variant": "port-db0",
+   "before": {
+    "gpu": 8,
+    "load1": 1.7,
+    "free_pct": 65,
+    "waited_s": 20.4
+   },
+   "load1_after": 1.76
+  },
+  {
+   "prompt_tokens": 2105,
+   "completion_tokens": 96,
+   "finish_reason": "length",
+   "ttft_s": 0.5254,
+   "decode_ms_per_token": 16.677,
+   "text_sha": "9a729b399d07c5a7",
+   "text_head": "The user wants a section-by-section detailed summary of the document, and a list of every number it reports. The documen",
+   "server_timings": {
+    "prompt_n": 2105,
+    "predicted_n": 96,
+    "prompt_ms": 509.175,
+    "predicted_ms": 1599.039,
+    "prompt_per_second": 4134.136,
+    "predicted_per_second": 60.036,
+    "draft_n": 0,
+    "draft_n_accepted": 0
+   },
+   "mtplx_stats": {},
+   "cached_tokens": 0,
+   "prompt": "long-2048",
+   "load_s": 1.5,
+   "acceptance": null,
+   "round": 4,
+   "variant": "port-db0",
+   "before": {
+    "gpu": 8,
+    "load1": 1.7,
+    "free_pct": 65,
+    "waited_s": 20.4
+   },
+   "load1_after": 1.76
+  },
+  {
+   "prompt_tokens": 8249,
+   "completion_tokens": 96,
+   "finish_reason": "length",
+   "ttft_s": 1.8734,
+   "decode_ms_per_token": 17.412,
+   "text_sha": "021c2d1c3d96666a",
+   "text_head": "The user wants a section-by-section detailed summary of the document, listing every number it reports. Let me go through",
+   "server_timings": {
+    "prompt_n": 8249,
+    "predicted_n": 96,
+    "prompt_ms": 1853.246,
+    "predicted_ms": 1669.911,
+    "prompt_per_second": 4451.109,
+    "predicted_per_second": 57.488,
+    "draft_n": 0,
+    "draft_n_accepted": 0
+   },
+   "mtplx_stats": {},
+   "cached_tokens": 0,
+   "prompt": "long-8192",
+   "load_s": 1.5,
+   "acceptance": null,
+   "round": 4,
+   "variant": "port-db0",
+   "before": {
+    "gpu": 8,
+    "load1": 1.7,
+    "free_pct": 65,
+    "waited_s": 20.4
+   },
+   "load1_after": 1.76
+  },
+  {
+   "prompt_tokens": 61,
+   "completion_tokens": 192,
+   "finish_reason": "length",
+   "ttft_s": 0.0977,
+   "decode_ms_per_token": 15.915,
+   "text_sha": "29ed48f557254481",
+   "text_head": "The user wants a detailed, step-by-step explanation of how a hash map works: hashing, buckets, collisions, resizing, ite",
+   "server_timings": {
+    "prompt_n": 61,
+    "predicted_n": 192,
+    "prompt_ms": 83.44,
+    "predicted_ms": 3053.607,
+    "prompt_per_second": 731.061,
+    "predicted_per_second": 62.876,
+    "draft_n": 0,
+    "draft_n_accepted": 0
+   },
+   "mtplx_stats": {},
+   "cached_tokens": 0,
+   "prompt": "short",
+   "load_s": 1.5,
+   "acceptance": null,
+   "round": 4,
+   "variant": "port-bn32",
+   "before": {
+    "gpu": 7,
+    "load1": 2.25,
+    "free_pct": 65,
+    "waited_s": 20.4
+   },
+   "load1_after": 2.58
+  },
+  {
+   "prompt_tokens": 2105,
+   "completion_tokens": 96,
+   "finish_reason": "length",
+   "ttft_s": 0.5301,
+   "decode_ms_per_token": 16.901,
+   "text_sha": "9a729b399d07c5a7",
+   "text_head": "The user wants a section-by-section detailed summary of the document, and a list of every number it reports. The documen",
+   "server_timings": {
+    "prompt_n": 2105,
+    "predicted_n": 96,
+    "prompt_ms": 513.872,
+    "predicted_ms": 1620.155,
+    "prompt_per_second": 4096.349,
+    "predicted_per_second": 59.254,
+    "draft_n": 0,
+    "draft_n_accepted": 0
+   },
+   "mtplx_stats": {},
+   "cached_tokens": 0,
+   "prompt": "long-2048",
+   "load_s": 1.5,
+   "acceptance": null,
+   "round": 4,
+   "variant": "port-bn32",
+   "before": {
+    "gpu": 7,
+    "load1": 2.25,
+    "free_pct": 65,
+    "waited_s": 20.4
+   },
+   "load1_after": 2.58
+  },
+  {
+   "prompt_tokens": 8249,
+   "completion_tokens": 96,
+   "finish_reason": "length",
+   "ttft_s": 1.8872,
+   "decode_ms_per_token": 17.154,
+   "text_sha": "021c2d1c3d96666a",
+   "text_head": "The user wants a section-by-section detailed summary of the document, listing every number it reports. Let me go through",
+   "server_timings": {
+    "prompt_n": 8249,
+    "predicted_n": 96,
+    "prompt_ms": 1866.76,
+    "predicted_ms": 1645.453,
+    "prompt_per_second": 4418.886,
+    "predicted_per_second": 58.343,
+    "draft_n": 0,
+    "draft_n_accepted": 0
+   },
+   "mtplx_stats": {},
+   "cached_tokens": 0,
+   "prompt": "long-8192",
+   "load_s": 1.5,
+   "acceptance": null,
+   "round": 4,
+   "variant": "port-bn32",
+   "before": {
+    "gpu": 7,
+    "load1": 2.25,
+    "free_pct": 65,
+    "waited_s": 20.4
+   },
+   "load1_after": 2.58
+  },
+  {
+   "prompt_tokens": 61,
+   "completion_tokens": 192,
+   "finish_reason": "length",
+   "ttft_s": 0.1412,
+   "decode_ms_per_token": 12.881,
+   "text_sha": "2a50a0ff3a7f821b",
+   "text_head": "The user wants a detailed, step-by-step explanation of how a hash map works: hashing, buckets, collisions, resizing, ite",
+   "server_timings": {
+    "prompt_n": 61,
+    "predicted_n": 192,
+    "prompt_ms": 88.62,
+    "predicted_ms": 2428.204,
+    "prompt_per_second": 688.336,
+    "predicted_per_second": 79.071,
+    "draft_n": 0,
+    "draft_n_accepted": 0
+   },
+   "mtplx_stats": {
+    "session_cache_hit": false,
+    "cached_tokens": 0,
+    "cache_source": "none"
+   },
+   "cached_tokens": 0,
+   "prompt": "short",
+   "load_s": 21.2,
+   "server_mode": "ar",
+   "round": 4,
+   "variant": "production",
+   "before": {
+    "gpu": 7,
+    "load1": 1.98,
+    "free_pct": 65,
+    "waited_s": 20.4
+   },
+   "load1_after": 2.32
+  },
+  {
+   "prompt_tokens": 2105,
+   "completion_tokens": 96,
+   "finish_reason": "length",
+   "ttft_s": 0.4771,
+   "decode_ms_per_token": 13.957,
+   "text_sha": "98aa298f164f6781",
+   "text_head": "The user wants a section-by-section detailed summary of the document, and a list of every number it reports. The documen",
+   "server_timings": {
+    "prompt_n": 2105,
+    "predicted_n": 96,
+    "prompt_ms": 418.427,
+    "predicted_ms": 1300.033,
+    "prompt_per_second": 5030.746,
+    "predicted_per_second": 73.844,
+    "draft_n": 0,
+    "draft_n_accepted": 0
+   },
+   "mtplx_stats": {
+    "session_cache_hit": false,
+    "cached_tokens": 0,
+    "cache_source": "none"
+   },
+   "cached_tokens": 0,
+   "prompt": "long-2048",
+   "load_s": 21.2,
+   "server_mode": "ar",
+   "round": 4,
+   "variant": "production",
+   "before": {
+    "gpu": 7,
+    "load1": 1.98,
+    "free_pct": 65,
+    "waited_s": 20.4
+   },
+   "load1_after": 2.32
+  },
+  {
+   "prompt_tokens": 8249,
+   "completion_tokens": 96,
+   "finish_reason": "length",
+   "ttft_s": 1.5205,
+   "decode_ms_per_token": 14.141,
+   "text_sha": "53dadb9d6c24cf44",
+   "text_head": "The user wants a section-by-section detailed summary of the document, listing every number it reports. Let me go through",
+   "server_timings": {
+    "prompt_n": 8249,
+    "predicted_n": 96,
+    "prompt_ms": 1449.069,
+    "predicted_ms": 1314.743,
+    "prompt_per_second": 5692.621,
+    "predicted_per_second": 73.018,
+    "draft_n": 0,
+    "draft_n_accepted": 0
+   },
+   "mtplx_stats": {
+    "session_cache_hit": false,
+    "cached_tokens": 0,
+    "cache_source": "none"
+   },
+   "cached_tokens": 0,
+   "prompt": "long-8192",
+   "load_s": 21.2,
+   "server_mode": "ar",
+   "round": 4,
+   "variant": "production",
+   "before": {
+    "gpu": 7,
+    "load1": 1.98,
+    "free_pct": 65,
+    "waited_s": 20.4
+   },
+   "load1_after": 2.32
+  },
+  {
+   "prompt_tokens": 61,
+   "completion_tokens": 192,
+   "finish_reason": "length",
+   "ttft_s": 0.0976,
+   "decode_ms_per_token": 15.855,
+   "text_sha": "29ed48f557254481",
+   "text_head": "The user wants a detailed, step-by-step explanation of how a hash map works: hashing, buckets, collisions, resizing, ite",
+   "server_timings": {
+    "prompt_n": 61,
+    "predicted_n": 192,
+    "prompt_ms": 83.717,
+    "predicted_ms": 3041.751,
+    "prompt_per_second": 728.646,
+    "predicted_per_second": 63.122,
+    "draft_n": 0,
+    "draft_n_accepted": 0
+   },
+   "mtplx_stats": {},
+   "cached_tokens": 0,
+   "prompt": "short",
+   "load_s": 2.1,
+   "acceptance": null,
+   "round": 5,
+   "variant": "port-db0",
+   "before": {
+    "gpu": 8,
+    "load1": 1.85,
+    "free_pct": 65,
+    "waited_s": 20.4
+   },
+   "load1_after": 1.96
+  },
+  {
+   "prompt_tokens": 2105,
+   "completion_tokens": 96,
+   "finish_reason": "length",
+   "ttft_s": 0.5409,
+   "decode_ms_per_token": 16.604,
+   "text_sha": "9a729b399d07c5a7",
+   "text_head": "The user wants a section-by-section detailed summary of the document, and a list of every number it reports. The documen",
+   "server_timings": {
+    "prompt_n": 2105,
+    "predicted_n": 96,
+    "prompt_ms": 524.693,
+    "predicted_ms": 1592.136,
+    "prompt_per_second": 4011.868,
+    "predicted_per_second": 60.296,
+    "draft_n": 0,
+    "draft_n_accepted": 0
+   },
+   "mtplx_stats": {},
+   "cached_tokens": 0,
+   "prompt": "long-2048",
+   "load_s": 2.1,
+   "acceptance": null,
+   "round": 5,
+   "variant": "port-db0",
+   "before": {
+    "gpu": 8,
+    "load1": 1.85,
+    "free_pct": 65,
+    "waited_s": 20.4
+   },
+   "load1_after": 1.96
+  },
+  {
+   "prompt_tokens": 8249,
+   "completion_tokens": 96,
+   "finish_reason": "length",
+   "ttft_s": 1.9377,
+   "decode_ms_per_token": 17.049,
+   "text_sha": "021c2d1c3d96666a",
+   "text_head": "The user wants a section-by-section detailed summary of the document, listing every number it reports. Let me go through",
+   "server_timings": {
+    "prompt_n": 8249,
+    "predicted_n": 96,
+    "prompt_ms": 1914.576,
+    "predicted_ms": 1638.495,
+    "prompt_per_second": 4308.526,
+    "predicted_per_second": 58.59,
+    "draft_n": 0,
+    "draft_n_accepted": 0
+   },
+   "mtplx_stats": {},
+   "cached_tokens": 0,
+   "prompt": "long-8192",
+   "load_s": 2.1,
+   "acceptance": null,
+   "round": 5,
+   "variant": "port-db0",
+   "before": {
+    "gpu": 8,
+    "load1": 1.85,
+    "free_pct": 65,
+    "waited_s": 20.4
+   },
+   "load1_after": 1.96
+  },
+  {
+   "prompt_tokens": 61,
+   "completion_tokens": 192,
+   "finish_reason": "length",
+   "ttft_s": 0.0953,
+   "decode_ms_per_token": 15.659,
+   "text_sha": "29ed48f557254481",
+   "text_head": "The user wants a detailed, step-by-step explanation of how a hash map works: hashing, buckets, collisions, resizing, ite",
+   "server_timings": {
+    "prompt_n": 61,
+    "predicted_n": 192,
+    "prompt_ms": 81.603,
+    "predicted_ms": 3004.052,
+    "prompt_per_second": 747.523,
+    "predicted_per_second": 63.914,
+    "draft_n": 0,
+    "draft_n_accepted": 0
+   },
+   "mtplx_stats": {},
+   "cached_tokens": 0,
+   "prompt": "short",
+   "load_s": 1.5,
+   "acceptance": null,
+   "round": 5,
+   "variant": "port-bn32",
+   "before": {
+    "gpu": 7,
+    "load1": 2.2,
+    "free_pct": 64,
+    "waited_s": 25.5
+   },
+   "load1_after": 2.25
+  },
+  {
+   "prompt_tokens": 2105,
+   "completion_tokens": 96,
+   "finish_reason": "length",
+   "ttft_s": 0.5261,
+   "decode_ms_per_token": 16.478,
+   "text_sha": "9a729b399d07c5a7",
+   "text_head": "The user wants a section-by-section detailed summary of the document, and a list of every number it reports. The documen",
+   "server_timings": {
+    "prompt_n": 2105,
+    "predicted_n": 96,
+    "prompt_ms": 510.019,
+    "predicted_ms": 1580.027,
+    "prompt_per_second": 4127.3,
+    "predicted_per_second": 60.758,
+    "draft_n": 0,
+    "draft_n_accepted": 0
+   },
+   "mtplx_stats": {},
+   "cached_tokens": 0,
+   "prompt": "long-2048",
+   "load_s": 1.5,
+   "acceptance": null,
+   "round": 5,
+   "variant": "port-bn32",
+   "before": {
+    "gpu": 7,
+    "load1": 2.2,
+    "free_pct": 64,
+    "waited_s": 25.5
+   },
+   "load1_after": 2.25
+  },
+  {
+   "prompt_tokens": 8249,
+   "completion_tokens": 96,
+   "finish_reason": "length",
+   "ttft_s": 1.8916,
+   "decode_ms_per_token": 16.765,
+   "text_sha": "021c2d1c3d96666a",
+   "text_head": "The user wants a section-by-section detailed summary of the document, listing every number it reports. Let me go through",
+   "server_timings": {
+    "prompt_n": 8249,
+    "predicted_n": 96,
+    "prompt_ms": 1872.939,
+    "predicted_ms": 1607.263,
+    "prompt_per_second": 4404.308,
+    "predicted_per_second": 59.729,
+    "draft_n": 0,
+    "draft_n_accepted": 0
+   },
+   "mtplx_stats": {},
+   "cached_tokens": 0,
+   "prompt": "long-8192",
+   "load_s": 1.5,
+   "acceptance": null,
+   "round": 5,
+   "variant": "port-bn32",
+   "before": {
+    "gpu": 7,
+    "load1": 2.2,
+    "free_pct": 64,
+    "waited_s": 25.5
+   },
+   "load1_after": 2.25
+  },
+  {
+   "prompt_tokens": 61,
+   "completion_tokens": 192,
+   "finish_reason": "length",
+   "ttft_s": 0.1386,
+   "decode_ms_per_token": 12.796,
+   "text_sha": "2a50a0ff3a7f821b",
+   "text_head": "The user wants a detailed, step-by-step explanation of how a hash map works: hashing, buckets, collisions, resizing, ite",
+   "server_timings": {
+    "prompt_n": 61,
+    "predicted_n": 192,
+    "prompt_ms": 85.083,
+    "predicted_ms": 2413.91,
+    "prompt_per_second": 716.944,
+    "predicted_per_second": 79.539,
+    "draft_n": 0,
+    "draft_n_accepted": 0
+   },
+   "mtplx_stats": {
+    "session_cache_hit": false,
+    "cached_tokens": 0,
+    "cache_source": "none"
+   },
+   "cached_tokens": 0,
+   "prompt": "short",
+   "load_s": 20.2,
+   "server_mode": "ar",
+   "round": 5,
+   "variant": "production",
+   "before": {
+    "gpu": 7,
+    "load1": 1.95,
+    "free_pct": 64,
+    "waited_s": 20.4
+   },
+   "load1_after": 2.04
+  },
+  {
+   "prompt_tokens": 2105,
+   "completion_tokens": 96,
+   "finish_reason": "length",
+   "ttft_s": 0.4893,
+   "decode_ms_per_token": 13.856,
+   "text_sha": "98aa298f164f6781",
+   "text_head": "The user wants a section-by-section detailed summary of the document, and a list of every number it reports. The documen",
+   "server_timings": {
+    "prompt_n": 2105,
+    "predicted_n": 96,
+    "prompt_ms": 428.002,
+    "predicted_ms": 1290.805,
+    "prompt_per_second": 4918.206,
+    "predicted_per_second": 74.372,
+    "draft_n": 0,
+    "draft_n_accepted": 0
+   },
+   "mtplx_stats": {
+    "session_cache_hit": false,
+    "cached_tokens": 0,
+    "cache_source": "none"
+   },
+   "cached_tokens": 0,
+   "prompt": "long-2048",
+   "load_s": 20.2,
+   "server_mode": "ar",
+   "round": 5,
+   "variant": "production",
+   "before": {
+    "gpu": 7,
+    "load1": 1.95,
+    "free_pct": 64,
+    "waited_s": 20.4
+   },
+   "load1_after": 2.04
+  },
+  {
+   "prompt_tokens": 8249,
+   "completion_tokens": 96,
+   "finish_reason": "length",
+   "ttft_s": 1.5131,
+   "decode_ms_per_token": 14.271,
+   "text_sha": "53dadb9d6c24cf44",
+   "text_head": "The user wants a section-by-section detailed summary of the document, listing every number it reports. Let me go through",
+   "server_timings": {
+    "prompt_n": 8249,
+    "predicted_n": 96,
+    "prompt_ms": 1442.145,
+    "predicted_ms": 1331.938,
+    "prompt_per_second": 5719.954,
+    "predicted_per_second": 72.075,
+    "draft_n": 0,
+    "draft_n_accepted": 0
+   },
+   "mtplx_stats": {
+    "session_cache_hit": false,
+    "cached_tokens": 0,
+    "cache_source": "none"
+   },
+   "cached_tokens": 0,
+   "prompt": "long-8192",
+   "load_s": 20.2,
+   "server_mode": "ar",
+   "round": 5,
+   "variant": "production",
+   "before": {
+    "gpu": 7,
+    "load1": 1.95,
+    "free_pct": 64,
+    "waited_s": 20.4
+   },
+   "load1_after": 2.04
+  },
+  {
+   "prompt_tokens": 61,
+   "completion_tokens": 192,
+   "finish_reason": "length",
+   "ttft_s": 0.1005,
+   "decode_ms_per_token": 16.572,
+   "text_sha": "29ed48f557254481",
+   "text_head": "The user wants a detailed, step-by-step explanation of how a hash map works: hashing, buckets, collisions, resizing, ite",
+   "server_timings": {
+    "prompt_n": 61,
+    "predicted_n": 192,
+    "prompt_ms": 85.729,
+    "predicted_ms": 3179.534,
+    "prompt_per_second": 711.542,
+    "predicted_per_second": 60.386,
+    "draft_n": 0,
+    "draft_n_accepted": 0
+   },
+   "mtplx_stats": {},
+   "cached_tokens": 0,
+   "prompt": "short",
+   "load_s": 1.5,
+   "acceptance": null,
+   "round": 5,
+   "variant": "port-default",
+   "before": {
+    "gpu": 8,
+    "load1": 1.73,
+    "free_pct": 64,
+    "waited_s": 20.4
+   },
+   "load1_after": 1.85
+  },
+  {
+   "prompt_tokens": 2105,
+   "completion_tokens": 96,
+   "finish_reason": "length",
+   "ttft_s": 0.5348,
+   "decode_ms_per_token": 17.448,
+   "text_sha": "9a729b399d07c5a7",
+   "text_head": "The user wants a section-by-section detailed summary of the document, and a list of every number it reports. The documen",
+   "server_timings": {
+    "prompt_n": 2105,
+    "predicted_n": 96,
+    "prompt_ms": 518.228,
+    "predicted_ms": 1672.696,
+    "prompt_per_second": 4061.92,
+    "predicted_per_second": 57.392,
+    "draft_n": 0,
+    "draft_n_accepted": 0
+   },
+   "mtplx_stats": {},
+   "cached_tokens": 0,
+   "prompt": "long-2048",
+   "load_s": 1.5,
+   "acceptance": null,
+   "round": 5,
+   "variant": "port-default",
+   "before": {
+    "gpu": 8,
+    "load1": 1.73,
+    "free_pct": 64,
+    "waited_s": 20.4
+   },
+   "load1_after": 1.85
+  },
+  {
+   "prompt_tokens": 8249,
+   "completion_tokens": 96,
+   "finish_reason": "length",
+   "ttft_s": 1.925,
+   "decode_ms_per_token": 17.81,
+   "text_sha": "021c2d1c3d96666a",
+   "text_head": "The user wants a section-by-section detailed summary of the document, listing every number it reports. Let me go through",
+   "server_timings": {
+    "prompt_n": 8249,
+    "predicted_n": 96,
+    "prompt_ms": 1905.261,
+    "predicted_ms": 1707.727,
+    "prompt_per_second": 4329.591,
+    "predicted_per_second": 56.215,
+    "draft_n": 0,
+    "draft_n_accepted": 0
+   },
+   "mtplx_stats": {},
+   "cached_tokens": 0,
+   "prompt": "long-8192",
+   "load_s": 1.5,
+   "acceptance": null,
+   "round": 5,
+   "variant": "port-default",
+   "before": {
+    "gpu": 8,
+    "load1": 1.73,
+    "free_pct": 64,
+    "waited_s": 20.4
+   },
+   "load1_after": 1.85
+  }
+ ],
+ "quiet": {
+  "gpu": 6,
+  "load1": 1.81,
+  "free_pct": 68,
+  "waited_s": 183.3
+ },
+ "summary": {
+  "short": {
+   "port-default": {
+    "decode_ms_median": 16.593,
+    "decode_ms_min": 16.572,
+    "decode_ms_max": 16.767,
+    "tok_s_median": 60.27,
+    "ttft_s_median": 0.0999,
+    "prompt_tokens": [
+     61
+    ],
+    "completion_tokens": [
+     192
+    ],
+    "same_output_as_port-default": true,
+    "cached_tokens": [
+     0
+    ],
+    "speed_vs_port-default": "+0.0%"
+   },
+   "port-db0": {
+    "decode_ms_median": 15.896,
+    "decode_ms_min": 15.66,
+    "decode_ms_max": 16.255,
+    "tok_s_median": 62.91,
+    "ttft_s_median": 0.0976,
+    "prompt_tokens": [
+     61
+    ],
+    "completion_tokens": [
+     192
+    ],
+    "same_output_as_port-default": true,
+    "cached_tokens": [
+     0
+    ],
+    "speed_vs_port-default": "+4.4%"
+   },
+   "port-bn32": {
+    "decode_ms_median": 15.883,
+    "decode_ms_min": 15.659,
+    "decode_ms_max": 16.947,
+    "tok_s_median": 62.96,
+    "ttft_s_median": 0.0965,
+    "prompt_tokens": [
+     61
+    ],
+    "completion_tokens": [
+     192
+    ],
+    "same_output_as_port-default": true,
+    "cached_tokens": [
+     0
+    ],
+    "speed_vs_port-default": "+4.5%"
+   },
+   "production": {
+    "decode_ms_median": 12.98,
+    "decode_ms_min": 12.796,
+    "decode_ms_max": 13.584,
+    "tok_s_median": 77.04,
+    "ttft_s_median": 0.1399,
+    "prompt_tokens": [
+     61
+    ],
+    "completion_tokens": [
+     192
+    ],
+    "cache_hits": "0/6",
+    "cached_tokens": [
+     0
+    ],
+    "speed_vs_port-default": "+27.8%"
+   },
+   "rust_outputs_identical": true
+  },
+  "long-2048": {
+   "port-default": {
+    "decode_ms_median": 17.472,
+    "decode_ms_min": 17.431,
+    "decode_ms_max": 17.559,
+    "tok_s_median": 57.23,
+    "ttft_s_median": 0.5401,
+    "prompt_tokens": [
+     2105
+    ],
+    "completion_tokens": [
+     96
+    ],
+    "same_output_as_port-default": true,
+    "cached_tokens": [
+     0
+    ],
+    "speed_vs_port-default": "+0.0%"
+   },
+   "port-db0": {
+    "decode_ms_median": 16.654,
+    "decode_ms_min": 16.504,
+    "decode_ms_max": 17.141,
+    "tok_s_median": 60.04,
+    "ttft_s_median": 0.5392,
+    "prompt_tokens": [
+     2105
+    ],
+    "completion_tokens": [
+     96
+    ],
+    "same_output_as_port-default": true,
+    "cached_tokens": [
+     0
+    ],
+    "speed_vs_port-default": "+4.9%"
+   },
+   "port-bn32": {
+    "decode_ms_median": 16.758,
+    "decode_ms_min": 16.478,
+    "decode_ms_max": 19.697,
+    "tok_s_median": 59.67,
+    "ttft_s_median": 0.53015,
+    "prompt_tokens": [
+     2105
+    ],
+    "completion_tokens": [
+     96
+    ],
+    "same_output_as_port-default": true,
+    "cached_tokens": [
+     0
+    ],
+    "speed_vs_port-default": "+4.3%"
+   },
+   "production": {
+    "decode_ms_median": 13.907,
+    "decode_ms_min": 13.761,
+    "decode_ms_max": 14.412,
+    "tok_s_median": 71.91,
+    "ttft_s_median": 0.48919999999999997,
+    "prompt_tokens": [
+     2105
+    ],
+    "completion_tokens": [
+     96
+    ],
+    "cache_hits": "0/6",
+    "cached_tokens": [
+     0
+    ],
+    "speed_vs_port-default": "+25.6%"
+   },
+   "rust_outputs_identical": true
+  },
+  "long-8192": {
+   "port-default": {
+    "decode_ms_median": 17.758,
+    "decode_ms_min": 17.676,
+    "decode_ms_max": 17.869,
+    "tok_s_median": 56.31,
+    "ttft_s_median": 1.9188,
+    "prompt_tokens": [
+     8249
+    ],
+    "completion_tokens": [
+     96
+    ],
+    "same_output_as_port-default": true,
+    "cached_tokens": [
+     0
+    ],
+    "speed_vs_port-default": "+0.0%"
+   },
+   "port-db0": {
+    "decode_ms_median": 17.253,
+    "decode_ms_min": 16.84,
+    "decode_ms_max": 17.437,
+    "tok_s_median": 57.96,
+    "ttft_s_median": 1.8838499999999998,
+    "prompt_tokens": [
+     8249
+    ],
+    "completion_tokens": [
+     96
+    ],
+    "same_output_as_port-default": true,
+    "cached_tokens": [
+     0
+    ],
+    "speed_vs_port-default": "+2.9%"
+   },
+   "port-bn32": {
+    "decode_ms_median": 16.959,
+    "decode_ms_min": 16.755,
+    "decode_ms_max": 18.376,
+    "tok_s_median": 58.97,
+    "ttft_s_median": 1.88395,
+    "prompt_tokens": [
+     8249
+    ],
+    "completion_tokens": [
+     96
+    ],
+    "same_output_as_port-default": true,
+    "cached_tokens": [
+     0
+    ],
+    "speed_vs_port-default": "+4.7%"
+   },
+   "production": {
+    "decode_ms_median": 14.207,
+    "decode_ms_min": 14.069,
+    "decode_ms_max": 14.677,
+    "tok_s_median": 70.39,
+    "ttft_s_median": 1.5168,
+    "prompt_tokens": [
+     8249
+    ],
+    "completion_tokens": [
+     96
+    ],
+    "cache_hits": "0/6",
+    "cached_tokens": [
+     0
+    ],
+    "speed_vs_port-default": "+25.0%"
+   },
+   "rust_outputs_identical": true
+  }
+ },
+ "finished_utc": "2026-12-24T22:37:22Z"
+}
