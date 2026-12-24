@@ -84,6 +84,15 @@ record_model_artifact() {
         return 0
       fi
       ;;
+    # The vision decode suite's negative case is 64 bytes of non-image bytes, and
+    # tests/fixtures/decode/cases.json records what must happen to it:
+    # {ok: false, error: "decode"}. tests/pillow.rs walks that record and asserts
+    # each case, so the file's job is to be undecodable -- its content is arbitrary
+    # and it is not a checkpoint in any sense the rule is guarding against.
+    # Exempted by exact path, as the golden below is; every other .bin stays forbidden.
+    rust/crates/mtplx-vision/tests/fixtures/decode/garbage.bin|./rust/crates/mtplx-vision/tests/fixtures/decode/garbage.bin)
+      return 0
+      ;;
     # The deepseek_v4 parity suite gates the whole forward against a 2.3 MB
     # deterministic golden (toy dims, float32 arrays, no pickled objects) —
     # a test fixture, not a checkpoint. Exempted by exact path; everything
