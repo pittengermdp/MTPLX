@@ -1,0 +1,21 @@
+single-user: identical, 128 tokens (length); top-1 logit gap n/a over 0 traced steps
+  tok/s (wall, prefill included): reference 30.3, candidate 53.1
+system-and-user: identical, 51 tokens (stop); top-1 logit gap n/a over 0 traced steps
+  tok/s (wall, prefill included): reference 39.7, candidate 59.1
+code-question: identical, 128 tokens (length); top-1 logit gap n/a over 0 traced steps
+  tok/s (wall, prefill included): reference 41.0, candidate 61.6
+multi-turn-with-reasoning: identical, 85 tokens (stop); top-1 logit gap n/a over 0 traced steps
+  tok/s (wall, prefill included): reference 40.1, candidate 59.9
+reasoning-content-field: identical, 128 tokens (length); top-1 logit gap n/a over 0 traced steps
+  tok/s (wall, prefill included): reference 40.6, candidate 61.3
+unicode-and-whitespace: identical, 128 tokens (length); top-1 logit gap n/a over 0 traced steps
+  tok/s (wall, prefill included): reference 41.0, candidate 61.6
+literal-control-strings: identical, 128 tokens (length); top-1 logit gap n/a over 0 traced steps
+  tok/s (wall, prefill included): reference 40.5, candidate 61.1
+thinking-off: identical, 10 tokens (stop); top-1 logit gap n/a over 0 traced steps
+  tok/s (wall, prefill included): reference 33.2, candidate 48.1
+effort-low: identical, 27 tokens (stop); top-1 logit gap n/a over 0 traced steps
+  tok/s (wall, prefill included): reference 38.2, candidate 57.0
+developer-role: identical, 128 tokens (length); top-1 logit gap n/a over 0 traced steps
+  tok/s (wall, prefill included): reference 40.6, candidate 61.3
+10 of 10 cases identical
