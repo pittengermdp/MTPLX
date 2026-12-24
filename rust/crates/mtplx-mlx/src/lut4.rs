@@ -314,6 +314,62 @@ pub fn take_tile_calls() -> TileCalls {
     TILE_CALLS.with(|calls| std::mem::take(&mut *calls.borrow_mut()))
 }
 
+/// The route ordering an unsorted `lut4_lm` call derives from its router indices.
+///
+/// A block's projections are called with the *same* indices, and each unsorted call was flattening and
+/// argsorting them for itself -- two argsorts, a flatten and a gather, twice per block per token. At
+/// the ~7.7 us per step this pack measures under decode, that duplication is on the order of a
+/// millisecond a token. The ordering depends on `indices` alone, so the first call returns one of these
+/// and the next takes it as input. It is a hand-off, not a cache: no key to collide with and no window
+/// in which the second call could disagree with the first, because they read the same arrays.
+///
+/// `row_map` is deliberately absent. The block's two calls take different branches of the unsorted
+/// path -- gate/up's rows are tokens, down's rows are already one per pair -- so that array is derived
+/// per call from the shared `order`, which is what keeps the sharing exact.
+#[derive(Clone)]
+pub struct RoutePlan {
+    /// Pairs in expert order.
+    order: Array,
+    /// The inverse permutation, used for the unsort after the launch.
+    inv_order: Array,
+    /// Expert ids in `order`, in the `uint32` the kernels index with.
+    sorted_idx: Array,
+}
+
+impl RoutePlan {
+    /// Derive the ordering of `indices`, exactly as an unsorted call would have.
+    fn build(indices: &Array) -> Result<Self> {
+        let flat = indices.flatten(None, None)?;
+        let order = argsort_axis(&flat, 0)?;
+        let sorted_idx = as_u32(&take_axis(&flat, &order, 0)?)?;
+        // `inverse_permutation`: a permutation's inverse, which its argsort also is.
+        let inv_order = argsort_axis(&order, 0)?;
+        Ok(Self {
+            order,
+            inv_order,
+            sorted_idx,
+        })
+    }
+
+    /// The pairs, in expert order, that a tile launch reads.
+    #[must_use]
+    pub fn sorted_idx(&self) -> &Array {
+        &self.sorted_idx
+    }
+
+    /// The permutation itself, from which a caller derives its row map.
+    #[must_use]
+    pub fn order(&self) -> &Array {
+        &self.order
+    }
+
+    /// How many pairs the plan orders.
+    #[must_use]
+    pub fn pairs(&self) -> usize {
+        usize::try_from(self.sorted_idx.shape()[0]).unwrap_or(0)
+    }
+}
+
 impl Lut4Switch {
     /// The float32 reference of this projection over routed pairs
     /// (`_lut4_indexed_mm_ref`): row `p` of the result is input row
@@ -466,7 +522,47 @@ impl Lut4Switch {
     /// when the shapes do not fit the projection; or when MLX rejects an
     /// operation or a launch.
     pub fn forward(&self, x: &Array, indices: &Array, sorted: bool) -> Result<Array> {
-        self.forward_as(x, indices, sorted, false).map(|(y, _)| y)
+        self.forward_as(x, indices, sorted, false, None)
+            .map(|(y, _, _)| y)
+    }
+
+    /// [`Lut4Switch::forward_as`], also returning the route ordering this call derived -- `None` when
+    /// the call took a path that derives none (sorted indices, the float32 reference, a CPU step).
+    ///
+    /// A `SparseMoe` block calls gate/up and then down with the same router indices; this is how the
+    /// first call passes what it computed to the second.
+    ///
+    /// # Errors
+    ///
+    /// As [`Lut4Switch::forward_as`].
+    pub fn forward_planned(
+        &self,
+        x: &Array,
+        indices: &Array,
+        sorted: bool,
+        pre_rotated: bool,
+    ) -> Result<(Array, bool, Option<RoutePlan>)> {
+        self.forward_as(x, indices, sorted, pre_rotated, None)
+    }
+
+    /// As [`Lut4Switch::forward_planned`], reusing the plan a previous call handed back.
+    ///
+    /// Handing a plan in is only correct when `indices` is the array it was built from, which is the
+    /// caller's guarantee; the row-count check inside still reads `indices`, so a mismatched pair fails
+    /// there rather than launching over the wrong rows.
+    ///
+    /// # Errors
+    ///
+    /// As [`Lut4Switch::forward_as`].
+    pub fn forward_with_plan(
+        &self,
+        x: &Array,
+        indices: &Array,
+        sorted: bool,
+        pre_rotated: bool,
+        plan: Option<&RoutePlan>,
+    ) -> Result<(Array, bool, Option<RoutePlan>)> {
+        self.forward_as(x, indices, sorted, pre_rotated, plan)
     }
 
     /// `forward`, plus whether the result carries this module's folded
@@ -487,7 +583,8 @@ impl Lut4Switch {
         indices: &Array,
         sorted: bool,
     ) -> Result<(Array, bool)> {
-        self.forward_as(x, indices, sorted, false)
+        let (y, folded, _) = self.forward_as(x, indices, sorted, false, None)?;
+        Ok((y, folded))
     }
 
     /// `forward` for rows whose block-32 rotation a paired gate+up launch already
@@ -501,7 +598,23 @@ impl Lut4Switch {
     ///
     /// As [`Lut4Switch::forward`].
     pub fn forward_pre_rotated(&self, x: &Array, indices: &Array, sorted: bool) -> Result<Array> {
-        self.forward_as(x, indices, sorted, true).map(|(y, _)| y)
+        self.forward_as(x, indices, sorted, true, None)
+            .map(|(y, _, _)| y)
+    }
+
+    /// [`Lut4Switch::forward_pre_rotated`] reusing a block's route plan.
+    ///
+    /// # Errors
+    ///
+    /// As [`Lut4Switch::forward_as`].
+    pub fn forward_pre_rotated_with_plan(
+        &self,
+        x: &Array,
+        indices: &Array,
+        sorted: bool,
+        plan: Option<&RoutePlan>,
+    ) -> Result<(Array, bool, Option<RoutePlan>)> {
+        self.forward_as(x, indices, sorted, true, plan)
     }
 
     fn forward_as(
@@ -510,7 +623,8 @@ impl Lut4Switch {
         indices: &Array,
         sorted: bool,
         pre_rotated: bool,
-    ) -> Result<(Array, bool)> {
+        plan: Option<&RoutePlan>,
+    ) -> Result<(Array, bool, Option<RoutePlan>)> {
         if !self.holds_its_shapes() {
             return Err(Error::Format(
                 "lut4_lm: the projection's fields no longer agree".into(),
@@ -522,7 +636,9 @@ impl Lut4Switch {
             && matches!(x.dtype(), Dtype::Bfloat16 | Dtype::Float16);
         if indices.size() == 0 || !aligned || !on_gpu()? {
             let y = self.forward_reference(x, indices, sorted, pre_rotated)?;
-            return Ok((y, false));
+            // No plan is handed back: this path derives none, so a block that falls back here must not
+            // pass on something the next call would ignore.
+            return Ok((y, false, None));
         }
         if !crate::tensor_units() {
             return Err(Error::Format(
@@ -548,15 +664,21 @@ impl Lut4Switch {
             return Ok((
                 y.reshape(&with_last(x.shape(), self.output_cols()))?,
                 self.out_h32,
+                None,
             ));
         }
-        let flat = indices.flatten(None, None)?;
-        let order = argsort_axis(&flat, 0)?;
-        // `inverse_permutation`: a permutation's inverse, which its argsort
-        // also is.
-        let inv_order = argsort_axis(&order, 0)?;
-        let sorted_idx = as_u32(&take_axis(&flat, &order, 0)?)?;
-        let pairs = flat.size();
+        // Reuse the block's plan or build the one this call would have made, then hand it on.
+        // Cloning a plan is refcount bumps: `Array` is a shared handle, not a buffer. The three
+        // bindings below keep the call's own wording intact -- the arrays are the same values
+        // whether this call derived them or its block handed them over.
+        let plan = match plan {
+            Some(plan) => plan.clone(),
+            None => RoutePlan::build(indices)?,
+        };
+        let order = plan.order.clone();
+        let inv_order = plan.inv_order.clone();
+        let sorted_idx = plan.sorted_idx.clone();
+        let pairs = plan.pairs();
         let x_rows = x.size().checked_div(dims(inputs)).unwrap_or(0);
         let (tokens, row_map) = if x_rows == pairs {
             (x.reshape(&[-1, 1, inputs])?, order.as_dtype(Dtype::Uint32)?)
@@ -579,7 +701,11 @@ impl Lut4Switch {
         let y = self.project(&tokens, &sorted_idx, Some(&row_map), pre_rotated)?;
         let mut shape = indices.shape().to_vec();
         shape.extend([1, self.output_cols()]);
-        Ok((take_axis(&y, &inv_order, 0)?.reshape(&shape)?, self.out_h32))
+        Ok((
+            take_axis(&y, &inv_order, 0)?.reshape(&shape)?,
+            self.out_h32,
+            Some(plan),
+        ))
     }
 
     /// Whether the fields, which are public, still agree as
