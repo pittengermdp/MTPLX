@@ -144,6 +144,13 @@ other windows commit summaries rather than dumps: re-running the three commands 
 | **the port** (`parity --trace`) | **10 of 10** | 941 | **1.451e-07** | 3.757e-05 | **1.0000** |
 | production's own default arm | 0 of 10 | 191 | 1.086e-02 | 5.651e-01 | 0.9476 |
 
+The step column is `compare_kl.py`'s compared prefix, `min(len(stock), len(candidate), agreeing + 1)`:
+for a case that diverges it stops at the first differing step, so production's 191 is how far the two
+engines agreed, not how much it generated. The port's 941 is the full length of all ten cases
+(128+51+128+85+128+128+128+10+27+128), because nothing diverged. Mean and max KL are therefore taken
+over the agreed prefix on the diverging arm -- the same rule on both rows, and the reason a `top-1` of
+0.9476 is a statement about agreement rather than about a longer stream.
+
 `compare` reports top-1 logit gap `0.0000` on every traced step of all ten port cases, so there is no
 near-tie in the set that a rounding difference could have flipped. Production's arm diverges as early
 as step 0 on `thinking-off` (top-1 0.0000 there) and at step 2 on three more. So on the axis the plan
