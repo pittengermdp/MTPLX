@@ -2737,6 +2737,51 @@ else
     verdict 1 "class-timing tree naming" "rc=$rc tree=$g18e_tree target=$g18e_dir: a class breakdown from an unnamed engine is the defect being guarded"
 fi
 
+# ------------------------------------------------------------------------- G19 literal tree defaults
+# Fifteen window scripts shipped with `WORKTREE` defaulting to a literal checkout -- six to
+# `.qwen/worktrees/perf`, which sits 98 commits behind trunk, and six more to a named trunk path --
+# and six of them defaulted `RS` to `~/.cargo-target/release/mtplx-rs`, a machine-wide file holding
+# whichever worktree built last, while never building. That is how a per-forward cost model got
+# fitted to an engine nobody was asking about, and it is the same defect three windows were already
+# fixed for, so the rule is now checked rather than remembered.
+say ""
+say "G19 no window defaults to a named checkout or the machine-wide binary"
+
+check_tree_defaults() { # <dir> -> prints violations
+    local dir="$1" file wt rs
+    for file in "$dir"/*.sh; do
+        [[ -f "$file" ]] || continue
+        # This file carries the bad spellings on purpose: the fixture below has to contain each
+        # defect for the checker to be shown able to catch it.
+        [[ "$(basename "$file")" == "guard_audit.sh" ]] && continue
+        grep -Hn 'WORKTREE="${WORKTREE:-\$REPO/\.qwen/worktrees/' "$file"
+        grep -Hn 'RS="${RS:-\$HOME/\.cargo-target/' "$file"
+        wt="$(grep -n '^WORKTREE=' "$file" | head -1 | cut -d: -f1)"
+        rs="$(grep -n '^RS=' "$file" | head -1 | cut -d: -f1)"
+        # A default that expands $WORKTREE above the line defining it yields `/rust/target/...`.
+        if [[ -n "$wt" && -n "$rs" ]] && (( rs < wt )) && grep -q '^RS=.*\$WORKTREE' "$file"; then
+            printf '%s:%s: RS defaults on $WORKTREE before WORKTREE is set\n' "$file" "$rs"
+        fi
+    done
+}
+
+shipped="$(check_tree_defaults "$HERE")"
+badn="$(printf '%s\n' "$shipped" | grep -c . )"
+
+# The checker has to be able to fail: run it over a fixture that carries each defect.
+mkdir -p "$WORK/g19-bad"
+printf '#!/bin/bash\nWORKTREE="${WORKTREE:-$REPO/.qwen/worktrees/perf}"\n' >"$WORK/g19-bad/a_window.sh"
+printf '#!/bin/bash\nRS="${RS:-$HOME/.cargo-target/release/mtplx-rs}"\n' >"$WORK/g19-bad/b_window.sh"
+printf '#!/bin/bash\nRS="${RS:-$WORKTREE/rust/target/release/mtplx-rs}"\nWORKTREE="/tmp/x"\n' >"$WORK/g19-bad/c_window.sh"
+fixture="$(check_tree_defaults "$WORK/g19-bad")"
+caught="$(printf '%s\n' "$fixture" | grep -c . )"
+printf '       shipped violations %s, fixture defects caught %s of 3\n' "$badn" "$caught"
+if [ "$badn" = 0 ] && [ "$caught" = 3 ]; then
+    verdict 0 "window tree defaults" "no shipped window names a checkout or the machine-wide binary, and the checker catches all three shapes when present"
+else
+    verdict 1 "window tree defaults" "shipped=[$(printf '%s\n' "$shipped" | tr '\n' ';')] fixture caught=$caught/3: a silent foreign tree is the defect being guarded"
+fi
+
 say ""
 say "=== $PASSN guards proven, $FAILS inert ==="
 exit "$FAILS"

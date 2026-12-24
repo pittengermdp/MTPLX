@@ -34,7 +34,7 @@
 set -uo pipefail
 
 REPO="${REPO:-$HOME/development/MTPLX}"
-WORKTREE="${WORKTREE:-$REPO/.qwen/worktrees/perf}"
+WORKTREE="${WORKTREE:-$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")/../../.." && pwd)}"
 PACK="${1:-$HOME/.mtplx/slices/qwen4-speed-36L}"
 WIDTHS="${2:-2 4 6 8}"
 NEW="${NEW:-$HOME/.cargo-target/release/mtplx-rs}"
