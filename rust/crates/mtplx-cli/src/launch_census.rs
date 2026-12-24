@@ -37,6 +37,12 @@ struct Row {
     steps: u64,
     /// Steps per named site.
     sites: Vec<(String, u64)>,
+    /// Wall milliseconds since the previous token was handed back (since generation started for
+    /// row 0). One round, which is what the phase column is measured against.
+    wall_ms: Option<f64>,
+    /// Host milliseconds per named phase, accumulated over the same span, with the shallowest nesting
+    /// the site was recorded at (0 = a top-level span of the round).
+    phases: Vec<(String, f64, u64, u32)>,
 }
 
 #[derive(Args)]
@@ -55,6 +61,10 @@ pub struct LaunchCensusArgs {
     /// Measure the block drafter at this width instead of the AR lane.
     #[arg(long, default_value_t = 0)]
     block_width: usize,
+    /// Record host phase timing per round: forward, cache evaluation, sampler, steering, logprobs,
+    /// the caller callback and the thermal pacing hook, beside the round's own wall time.
+    #[arg(long)]
+    phases: bool,
     /// Write the rows as JSON here as well as printing them.
     #[arg(long)]
     json: Option<PathBuf>,
@@ -88,32 +98,52 @@ fn median(values: &[u64]) -> Option<u64> {
 }
 
 /// The AR lane: one drained census per emitted token.
-fn ar_rows(engine: &Engine, prompt: &[i64], steps: usize) -> Result<Vec<Row>> {
+///
+/// The engine's decode step samples token *i*, then launches the forward for *i+1* and only then
+/// calls back, so the span between two drains is one complete round: sample, bookkeeping, the next
+/// forward and its evaluation, and the pacing hook that follows the step. Draining phases in the
+/// same callback as the step census is what makes `wall_ms` and the phase column add up rather than
+/// merely sit beside each other.
+fn ar_rows(engine: &Engine, prompt: &[i64], steps: usize, phases: bool) -> Result<Vec<Row>> {
+    use mtplx_engine::phases as host;
+
     let stop = BTreeSet::new();
     let mut rows: Vec<Row> = Vec::new();
     let _ = launches::take();
+    if phases {
+        host::set_recording(true);
+    }
+    let started = Instant::now();
+    let mut previous = started;
     engine.generate_greedy_observed(
         prompt,
         steps,
         &stop,
         false,
         &mut |token| {
+            let now = Instant::now();
             let census = launches::take();
             let count = rows.len();
             rows.push(Row {
                 token: count,
                 steps: u64::from(census.total()),
                 sites: sites_of(&census),
+                wall_ms: Some(now.duration_since(previous).as_secs_f64() * 1000.0),
+                phases: if phases { host::take() } else { Vec::new() },
             });
+            previous = now;
             token >= 0
         },
         &mut |_, _| {},
     )?;
+    if phases {
+        host::set_recording(false);
+    }
     Ok(rows)
 }
 
 fn report_ar(args: &LaunchCensusArgs, engine: &Engine, prompt: &[i64]) -> Result<Vec<Row>> {
-    let rows = ar_rows(engine, prompt, args.steps)?;
+    let rows = ar_rows(engine, prompt, args.steps, args.phases)?;
     if rows.len() < 2 {
         bail!(
             "the AR lane emitted {} token(s); --steps must produce at least 2 so the \
@@ -146,7 +176,87 @@ fn report_ar(args: &LaunchCensusArgs, engine: &Engine, prompt: &[i64]) -> Result
             decode.len()
         );
     }
+    report_phases(&rows);
     Ok(rows)
+}
+
+/// The host half of the picture: what a decode round's wall time was made of.
+///
+/// Medians, not means: one round that waits on a straggling kernel or a scheduler tick would drag a
+/// mean across a whole run, and the quantity being located is the ordinary cost of a token.
+/// `unattributed` is the round's wall minus the sum of its phases -- the host work that sits outside
+/// every instrumented span, which is what an argument about hidden overhead needs named.
+fn report_phases(rows: &[Row]) {
+    let timed: Vec<&Row> = rows
+        .iter()
+        .skip(1)
+        .filter(|row| !row.phases.is_empty())
+        .collect();
+    if timed.is_empty() {
+        return;
+    }
+    let median_ms = |values: &[f64]| -> Option<f64> {
+        let mut sorted = values.to_vec();
+        sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        (!sorted.is_empty()).then(|| sorted[sorted.len() / 2])
+    };
+    let walls: Vec<f64> = timed.iter().filter_map(|row| row.wall_ms).collect();
+    // Only the depth-0 spans of a round are disjoint, so only those may be summed against the wall.
+    // A parent and its children both appear in the table; adding them together is what produced a
+    // "unattributed" figure below zero.
+    let totals_ms: Vec<f64> = timed
+        .iter()
+        .map(|row| {
+            row.phases
+                .iter()
+                .filter(|(_, _, _, depth)| *depth == 0)
+                .map(|(_, ms, _, _)| ms)
+                .sum()
+        })
+        .collect();
+    let mut sites: BTreeMap<&str, Vec<f64>> = BTreeMap::new();
+    let mut counts: BTreeMap<&str, u64> = BTreeMap::new();
+    let mut depths: BTreeMap<&str, u32> = BTreeMap::new();
+    for row in &timed {
+        for (site, ms, seen, depth) in &row.phases {
+            sites.entry(site).or_default().push(*ms);
+            *counts.entry(site).or_default() += seen;
+            let seen_depth = depths.get(site.as_str()).copied().unwrap_or(*depth);
+            *depths.entry(site.as_str()).or_default() = seen_depth.min(*depth);
+        }
+    }
+    println!(
+        "host phases per AR decode round ({} rounds timed):",
+        timed.len()
+    );
+    let mut ordered: Vec<(&str, Vec<f64>)> = sites.into_iter().collect();
+    // Largest first: the item to attack sits at the top of this list.
+    ordered.sort_by(|a, b| {
+        let left = median_ms(&a.1).unwrap_or(0.0);
+        let right = median_ms(&b.1).unwrap_or(0.0);
+        right
+            .partial_cmp(&left)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    for (site, values) in &ordered {
+        let ms = median_ms(values).unwrap_or(0.0);
+        let spans = counts.get(site).copied().unwrap_or(0);
+        let depth = depths.get(*site).copied().unwrap_or(0);
+        // Children are indented under their parent's own row and excluded from the sum above.
+        println!(
+            "  {:>4}{site:20} median {ms:7.3} ms over {spans} span(s)",
+            if depth == 0 { "" } else { "  >" },
+        );
+    }
+    if let (Some(wall), Some(total)) = (median_ms(&walls), median_ms(&totals_ms)) {
+        println!("  {:20} median {:7.3} ms", "round wall", wall);
+        println!("  {:20} median {:7.3} ms", "sum (top level)", total);
+        println!(
+            "  {:20} median {:7.3} ms  (round wall minus the top-level spans)",
+            "unattributed",
+            wall - total
+        );
+    }
 }
 
 fn report_block(engine: &Engine, prompt: &[i64], width: usize, steps: usize) -> Result<()> {

@@ -208,6 +208,43 @@ state; it was not run for this, because its pinned input
 (`results/fullpack-20261219/ar-short/py-bare.json`) exists only in the `perf` checkout, and generating
 it from trunk's Python would have compared trunk's reference against a 98-commit-old engine.
 
+**The 3.3 ms has an owner now, and it is two owners.** `launch-census --phases` times the host spans
+inside the engine's own decode loop and drains them in the same callback that measures the round, so
+the columns add up instead of merely sitting side by side
+(`results/phase-split-20261224/run.log`, lanes pinned off, 24 steps, prompt 64/2,048/8,192):
+
+Spans marked `>` nest inside the one above them and are excluded from the sum, which is why the
+sum can be trusted against the wall.
+
+| span | at 64 | at 2,048 | at 8,192 | what it is |
+| --- | --- | --- | --- | --- |
+| `engine.cache_eval` | 13.363 | 14.685 | 14.483 | waiting for the kernels the forward enqueued |
+| `engine.forward` | 2.305 | 2.666 | 2.447 | building the graph, host only |
+| `engine.sample` | 1.873 | 1.970 | 1.858 | picking the token |
+| > `engine.argmax_eval` | 1.869 | 1.966 | 1.850 | **a second launch-and-wait**, nearly all of it |
+| > `engine.argmax_build` / `argmax_read` | 0.003 / 0.001 | 0.003 / 0.001 | 0.003 / 0.001 | node and scalar |
+| `engine.on_token` | 0.004 | 0.005 | 0.005 | the caller callback |
+| `engine.pacing`, `engine.steer`, `engine.logprobs` | 0.000 | 0.000 | 0.000 | not engaged here |
+| round wall | 17.443 | 19.392 | 18.827 | one emitted token |
+| sum of top-level spans | 17.435 | 19.381 | 18.820 | |
+| **unattributed** | **0.009** | **0.012** | **0.008** | host work outside every span |
+
+Four conclusions, in the order they matter.
+
+- **Nothing is missing.** Top-level spans account for 99.95% of the round, so the subtraction that had
+  been carried as "3.3 ms outside the forward" is closed: there is no fourth bucket of hidden work.
+- **~4.2-4.6 ms/token is host time that does not scale with prompt length** -- graph build ~2.3-2.7 ms
+  and the sampler ~1.9 ms, together ~24% of a token. Against production's ~9.5 ms fixed, this is the
+  first place to look.
+- **The sampler is not doing host work: the round waits for the GPU twice.** Of `engine.sample`'s
+  1.97 ms, 1.966 is `chosen.eval()` and 0.004 is everything else. `Engine::step` already evaluated the
+  logits, then `greedy` builds an `argmax` node and evaluates *it*, which costs another command-buffer
+  launch and sync. Folding the argmax into the forward's own evaluation -- returning the id alongside
+  the logits -- is a small, contained change worth ~1.9 ms/token, and it is measurable with the parity
+  gate because the id must not change.
+- **The thermal pacing hook costs nothing, measured not assumed**: production publishes no governor
+  delay (`/health` shows `max_requested: false`, pressure `nominal`) and the span reads 0.000 ms.
+
 **The port is not slower than Python's generator.** The same run that produced the parity table timed
 each side's wall clock, and the port beat Python's in-process greedy decode on **10 of 10 cases** —
 41.2-53.9 tok/s against 30.3-41.0, a ratio of 1.17-1.69 (`compare-port-vs-stock.json`). Read this
