@@ -651,7 +651,9 @@ impl Engine {
                 && lane.prompt_tokens_done() >= lane.prompt_len().saturating_sub(1);
             self.lane_step(lane, on_token, observe)?;
             if decode && lane.finished().is_none() {
-                crate::pacing::pace_decode_round(None);
+                crate::phases::phase_infallible("engine.pacing", || {
+                    crate::pacing::pace_decode_round(None)
+                });
             }
         }
         Ok(())
@@ -793,11 +795,18 @@ impl Engine {
                 .ok_or_else(|| Error::Request("no forward in flight".into()))?
         };
         if lane.trace {
-            lane.tops.push(top_logits(&current)?);
+            let tops = crate::phases::phase("engine.trace_tops", || top_logits(&current))?;
+            lane.tops.push(tops);
         }
-        let (_, overlay) = steer_at(&mut lane.policy, &mut lane.steered, &lane.tokens);
-        let token = sampler.sample_with(&current, overlay.as_ref())?;
-        if let Some(first) = first_logprobs_at(lane.logprobs, &lane.tokens, &current, token)? {
+        let (_, overlay) = crate::phases::phase_infallible("engine.steer", || {
+            steer_at(&mut lane.policy, &mut lane.steered, &lane.tokens)
+        });
+        let token = crate::phases::phase("engine.sample", || {
+            sampler.sample_with(&current, overlay.as_ref())
+        })?;
+        if let Some(first) = crate::phases::phase("engine.logprobs", || {
+            first_logprobs_at(lane.logprobs, &lane.tokens, &current, token)
+        })? {
             lane.first_logprobs = Some(first);
         }
         lane.tokens.push(token);
@@ -807,7 +816,8 @@ impl Engine {
         if !stop && !full {
             *logits = Some(self.step(token, cache, observe)?);
         }
-        if !on_token(token) {
+        let accepted = crate::phases::phase_infallible("engine.on_token", || on_token(token));
+        if !accepted {
             lane.finish = Some(FinishReason::Cancelled);
         } else if stop {
             lane.finish = Some(FinishReason::Stop);

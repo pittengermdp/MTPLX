@@ -21,6 +21,7 @@ mod lane;
 pub mod memory;
 mod mtp;
 mod pacing;
+pub mod phases;
 pub mod policy;
 mod sampling;
 pub mod scheduler;
@@ -491,12 +492,13 @@ impl Engine {
         cache: &mut Cache,
         observe: &mut dyn FnMut(&str, &Array),
     ) -> Result<Array> {
-        let logits = self
-            .model
-            .forward_observed(&[vec![token]], cache, Some(1), observe)?
-            .ok_or_else(|| Error::Request("the model returned no logits".into()))?;
-        cache.async_eval_with([&logits])?;
-        Ok(logits)
+        let built = crate::phases::phase("engine.forward", || {
+            self.model
+                .forward_observed(&[vec![token]], cache, Some(1), observe)
+        })?
+        .ok_or_else(|| Error::Request("the model returned no logits".into()))?;
+        crate::phases::phase("engine.cache_eval", || cache.async_eval_with([&built]))?;
+        Ok(built)
     }
 }
 
