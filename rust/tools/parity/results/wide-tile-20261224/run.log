@@ -1,0 +1,55 @@
+18:08:09 === wide-tile A/B opened, frozen 225c8887ec86b946 ===
+18:08:09 --- cell 1 arm base ()
+18:08:28 parity cell 1 rc=0
+18:08:28 compare cell 1 rc=0 identical=10/10 gap=
+18:08:38 --- cell 2 arm wide (MTPLX_PREFILL_MOE_FUSED_OUT_H32=0 MTPLX_QWEN4_PREFILL_MOE_TILE_PLAN_GATEUP=tm=2,tn=2,rg=2,bn=32,db=1,tx=32 MTPLX_QWEN4_PREFILL_MOE_TILE_PLAN_DOWN=tm=2,tn=2,rg=2,bn=32,db=1,tx=32)
+18:08:55 parity cell 2 rc=0
+18:08:55 compare cell 2 rc=0 identical=10/10 gap=
+18:09:05 --- cell 3 arm h32off (MTPLX_PREFILL_MOE_FUSED_OUT_H32=0)
+18:09:23 parity cell 3 rc=0
+18:09:23 compare cell 3 rc=0 identical=10/10 gap=
+18:09:33 --- cell 4 arm h32off (MTPLX_PREFILL_MOE_FUSED_OUT_H32=0)
+18:09:52 parity cell 4 rc=0
+18:09:52 compare cell 4 rc=0 identical=10/10 gap=
+18:10:02 --- cell 5 arm wide (MTPLX_PREFILL_MOE_FUSED_OUT_H32=0 MTPLX_QWEN4_PREFILL_MOE_TILE_PLAN_GATEUP=tm=2,tn=2,rg=2,bn=32,db=1,tx=32 MTPLX_QWEN4_PREFILL_MOE_TILE_PLAN_DOWN=tm=2,tn=2,rg=2,bn=32,db=1,tx=32)
+18:10:20 parity cell 5 rc=0
+18:10:20 compare cell 5 rc=0 identical=10/10 gap=
+18:10:30 --- cell 6 arm base ()
+18:10:48 parity cell 6 rc=0
+18:10:48 compare cell 6 rc=0 identical=10/10 gap=
+18:10:58 --- cell 7 arm base ()
+18:11:16 parity cell 7 rc=0
+18:11:16 compare cell 7 rc=0 identical=10/10 gap=
+18:11:26 --- cell 8 arm wide (MTPLX_PREFILL_MOE_FUSED_OUT_H32=0 MTPLX_QWEN4_PREFILL_MOE_TILE_PLAN_GATEUP=tm=2,tn=2,rg=2,bn=32,db=1,tx=32 MTPLX_QWEN4_PREFILL_MOE_TILE_PLAN_DOWN=tm=2,tn=2,rg=2,bn=32,db=1,tx=32)
+18:11:43 parity cell 8 rc=0
+18:11:43 compare cell 8 rc=0 identical=10/10 gap=
+18:11:53 --- cell 9 arm h32off (MTPLX_PREFILL_MOE_FUSED_OUT_H32=0)
+18:12:11 parity cell 9 rc=0
+18:12:11 compare cell 9 rc=0 identical=10/10 gap=
+18:12:21 --- cell 10 arm h32off (MTPLX_PREFILL_MOE_FUSED_OUT_H32=0)
+18:12:39 parity cell 10 rc=0
+18:12:39 compare cell 10 rc=0 identical=10/10 gap=
+18:12:49 --- cell 11 arm wide (MTPLX_PREFILL_MOE_FUSED_OUT_H32=0 MTPLX_QWEN4_PREFILL_MOE_TILE_PLAN_GATEUP=tm=2,tn=2,rg=2,bn=32,db=1,tx=32 MTPLX_QWEN4_PREFILL_MOE_TILE_PLAN_DOWN=tm=2,tn=2,rg=2,bn=32,db=1,tx=32)
+18:13:06 parity cell 11 rc=0
+18:13:06 compare cell 11 rc=0 identical=10/10 gap=
+18:13:16 --- cell 12 arm base ()
+18:13:34 parity cell 12 rc=0
+18:13:34 compare cell 12 rc=0 identical=10/10 gap=
+18:13:46 census 1 base rc=0
+18:13:57 census 1 wide rc=0
+18:14:07 census 1 h32off rc=0
+18:14:17 census 2 base rc=0
+18:14:27 census 2 wide rc=0
+18:14:38 census 2 h32off rc=0
+18:14:46 === closed ===
+  base    tok/s mean  55.11 (n=4)
+  h32off  tok/s mean  55.19 (n=4)
+  wide    tok/s mean  58.25 (n=4)
+  h32off  vs base: +0.15%  (min arm 54.90, max base 55.32, overlap: YES)
+  wide    vs base: +5.71%  (min arm 58.01, max base 55.32, overlap: no)
+  identity: [10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10]/10 per cell
+  census base    steps   1497  cache_eval 12.676 ms  forward 1.960 ms  (n=2)
+  census h32off  steps   1497  cache_eval 12.610 ms  forward 2.071 ms  (n=2)
+  census wide    steps   1497  cache_eval 11.741 ms  forward 1.880 ms  (n=2)
+  cache_eval wide vs base: -7.37%  overlap: no
+bar carried from the last two runs: ship only if |effect| > 10% AND arms do not overlap.
