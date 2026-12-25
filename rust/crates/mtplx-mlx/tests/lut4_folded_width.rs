@@ -40,15 +40,7 @@ fn module(experts: i32, out: i32, inputs: i32, group: i32, block: i32) -> Lut4Sw
     .as_dtype(Dtype::Float16)
     .expect("scales");
     let signs = Array::from_slice(&vec![1_i8; usize::try_from(inputs).unwrap_or(0)], &[inputs]);
-    Lut4Switch::new(
-        "switch_mlp",
-        codes,
-        scales,
-        Some(signs),
-        Some(group),
-        block,
-    )
-    .expect("module")
+    Lut4Switch::new("switch_mlp", codes, scales, Some(signs), Some(group), block).expect("module")
 }
 
 fn half(experts: i32, out: i32, inputs: i32, group: i32) -> Lut4Half {
@@ -93,7 +85,10 @@ fn a_rotated_paired_module_keeps_the_wide_tile_whatever_the_plan_switch_says() {
             plan.out_step(true) >= 32,
             "its columns per threadgroup must satisfy the guard the launch will check: {plan:?}"
         );
-        assert!(plan.valid(), "at 64 this is Python's plan, so it is valid: {plan:?}");
+        assert!(
+            plan.valid(),
+            "at 64 this is Python's plan, so it is valid: {plan:?}"
+        );
     }
     assert_eq!(
         folded.plan_for(8, Some(40)).bn,

@@ -82,8 +82,15 @@ fn switch(tag: u64, inputs: i32, output: i32) -> Result<Lut4Switch, String> {
     .map_err(|e| e.to_string())?
     .as_dtype(Dtype::Int8)
     .map_err(|e| e.to_string())?;
-    Lut4Switch::new("route_plan", weight, scales, Some(signs), Some(GROUP), BLOCK)
-        .map_err(|e| e.to_string())
+    Lut4Switch::new(
+        "route_plan",
+        weight,
+        scales,
+        Some(signs),
+        Some(GROUP),
+        BLOCK,
+    )
+    .map_err(|e| e.to_string())
 }
 
 /// The eight nibble positions inside one packed word.
@@ -139,7 +146,11 @@ fn block(
             indices,
             false,
             false,
-            if arm.shares_plan() { plan.as_ref() } else { None },
+            if arm.shares_plan() {
+                plan.as_ref()
+            } else {
+                None
+            },
         )
         .map_err(|e| e.to_string())?;
     let product = swiglu(&gated, &up_out).map_err(|e| e.to_string())?;
@@ -149,7 +160,11 @@ fn block(
             indices,
             false,
             false,
-            if arm.shares_plan() { plan.as_ref() } else { None },
+            if arm.shares_plan() {
+                plan.as_ref()
+            } else {
+                None
+            },
         )
         .map_err(|e| e.to_string())?;
     // One census for the whole block: taking it between the projections would price only the last call and
@@ -201,10 +216,15 @@ fn sharing_a_blocks_plan_and_schedule_is_identical_cheaper_and_seen_by_the_censu
     let gate = switch(10, HIDDEN, INTERMEDIATE)?;
     let up = switch(25, HIDDEN, INTERMEDIATE)?;
     let down = switch(40, INTERMEDIATE, HIDDEN)?;
-    let x = random::normal::<f32>(&[TOKENS, HIDDEN], None, None, &random::key(11).map_err(|e| e.to_string())?)
-        .map_err(|e| e.to_string())?
-        .as_dtype(Dtype::Bfloat16)
-        .map_err(|e| e.to_string())?;
+    let x = random::normal::<f32>(
+        &[TOKENS, HIDDEN],
+        None,
+        None,
+        &random::key(11).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?
+    .as_dtype(Dtype::Bfloat16)
+    .map_err(|e| e.to_string())?;
     // Repeats and a duplicate pair on purpose: the identity ordering would hide both a wrong inverse and a
     // tie handled differently between the arms.
     let indices = mlx_rs::Array::from_slice(&[1i32, 5, 5, 2, 0, 1, 7, 3], &[TOKENS, TOP_K]);
@@ -216,7 +236,10 @@ fn sharing_a_blocks_plan_and_schedule_is_identical_cheaper_and_seen_by_the_censu
     let ordered = warm(&gate, &up, &down, &x, &indices, Arm::Plan)?;
     let shared = warm(&gate, &up, &down, &x, &indices, Arm::PlanAndSchedule)?;
 
-    assert_eq!(nothing.out, ordered.out, "sharing the route ordering changed the block's output");
+    assert_eq!(
+        nothing.out, ordered.out,
+        "sharing the route ordering changed the block's output"
+    );
     assert_eq!(
         nothing.out, shared.out,
         "sharing the block's tile schedule changed the block's output"
@@ -239,9 +262,7 @@ fn sharing_a_blocks_plan_and_schedule_is_identical_cheaper_and_seen_by_the_censu
     let schedule_saves = i64::from(ordered.steps) - i64::from(shared.steps);
     println!(
         "steps per block: nothing {}, plan {}, plan+schedule {}",
-        nothing.steps,
-        ordered.steps,
-        shared.steps
+        nothing.steps, ordered.steps, shared.steps
     );
     for (label, hist) in [
         ("nothing", &nothing.hist),
@@ -290,7 +311,10 @@ fn the_schedule_choice_is_a_thread_guard_that_nests_and_restores() {
     // like a result.
     let default = ScheduleShare::enabled();
     let outer = ScheduleShare::force(false);
-    assert!(!ScheduleShare::enabled(), "force(false) did not reach this thread");
+    assert!(
+        !ScheduleShare::enabled(),
+        "force(false) did not reach this thread"
+    );
     let inner = ScheduleShare::force(true);
     assert!(ScheduleShare::enabled(), "the inner guard did not win");
     drop(inner);
