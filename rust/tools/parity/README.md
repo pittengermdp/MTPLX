@@ -487,15 +487,29 @@ milliseconds are latency, not the pipelined cost inside a forward, and they cann
 reader in `results/tile-plan-20261224/`: re-run `bash plan_sweep.sh` (it writes `plans/` beside itself) and
 read it with `python3 plan_report.py plans`.
 
-## What raises threadgroups is what moves wall time — found at Python's kernel, then confirmed by prediction (2026-12-24)
+## What raises threadgroups is what moves wall time — found at Python's kernel, then corrected the same evening (2026-12-24)
 
-Every null in this file has one common cause, and reading Python's source says what it is.
+**Correction first, because the text below was written before the check.** This section argued that threadgroup
+*count* is the lever and that the port's route to it was column tiling, since "the port cannot distribute
+pairs." Reading Python's own grid arithmetic showed that claim wrong in its detail: `col_tiles = ni // 4` =
+**128** for this pack and the grid is `(col_tiles * 128, routed_y + shared_y, 1)`, so Python runs roughly **384**
+live threadgroups per folded launch, and `row_threads = e // 4` means its threads are partitioned **across
+experts** -- one threadgroup is *expert-coalesced*, carrying `slots_per_tg = 4` pairs. The port runs 128 (BN 64)
+to 256 (BN 32) live threadgroups, and at decode each of its tiles holds exactly **one** pair
+(`tiles = ceil(rows/bm) + experts`; 8 pairs over at most 8 experts). So the port is not short of threadgroups and
+has no pair axis left to split. Its tiles are **sparse**: one live row inside a `16 * tm` = 32-row fragment, so
+most of the issued matrix work is wasted.
 
-`moe_grouped_verify.py:4677-4680` computes `splits` from **`tk = int(top_k)`**: `splits = 2 if tk >= 4 and
-tk % 2 == 0`, `slots_per_tg = tk // splits`, `routed_y = m * splits`. So at M=1 Python gives each threadgroup
-**half the routed pairs** (4 of 8) and doubles `grid.y`. It is not a split of K: each output element is still
-computed end to end inside one threadgroup, so the accumulation order -- the bits -- are untouched. That is the
-lever, and it is the same quantity these three nulls never changed:
+What survives: `BN=32` measured -5.5% served *and* did double the column tiles, so the direction held. What does
+not survive is the mechanism, and with it the plan derived from it -- a pair-split cannot help a kernel that
+already carries one pair per threadgroup. The candidate the corrected reading points at is **expert coalescing
+inside the tile** (several experts' pairs sharing a threadgroup's row axis, which is what Python's
+`row_threads = e // 4` does): a fragment-mapping rewrite, not a switch.
+
+The arithmetic that motivated the search is still worth keeping, since any count-based theory has to explain it.
+Python's `splits` comes from **`tk = int(top_k)`**, not a K-tile count, so at M=1 each threadgroup gets half the
+routed pairs (4 of 8) and `grid.y` doubles -- and it is order-preserving, because every output element is still
+computed end to end inside one threadgroup. The same quantity these three nulls never changed:
 
 | change | raised concurrent threadgroups at 8 pairs? | measured |
 | --- | --- | --- |
@@ -531,9 +545,13 @@ count. **It still misses the 10% bar, and the bar is not moving**: a served wind
 72 cells with an identical-arm pair to establish this instrument's noise floor) resolves a few percent, so that
 decides whether `plan()` grows a narrow decode branch. Until then this is a switch, not a default.
 
-The actionable output is the predictive rule: **if a proposed MoE optimization does not raise concurrent
-threadgroups for an 8-pair launch, do not spend a session on it.** Three nulls today were each worth more than
-that rule looked before the mechanism explained them.
+The predictive value of all this, stated at the strength the evidence supports: **a change that only removes
+work the device overlaps (graph nodes, dispatch slots) has now failed three times here, while the one change that
+altered per-threadgroup shape and memory moved 5.5%.** So screen candidates by whether they change what a
+threadgroup does per unit time -- fill, streams in flight, coalesced experts -- not by how many of them exist or
+how many nodes precede them. The earlier, stronger form of this rule ("must raise concurrent threadgroups") was a
+mechanism claim and is wrong in its detail; three nulls still lined up with it, which is why it looked confirmed
+for most of a day.
 
 ## What a per-launch microbench on this machine can resolve, which is not ±5% (2026-12-24)
 
