@@ -8375,6 +8375,8 @@ and what its bits were held to.
   the arm that stands for production is `--block-width N --sampled-speculation`, as the sections above have it.
 - **Prompt chunks:** the GDN's work around its recurrence, the wide stream read, the expert block's last steps,
   dense multiplies for wide projections, launches inside a chunk, and the narrow tile plan.
+- **Two bugs found on the way**, on `main` since 71e8e9e1: sampled one-token requests were decoded greedily, and
+  a lane that left a batch could repeat a stale token.
 
 Not ported:
 

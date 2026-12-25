@@ -525,6 +525,11 @@ the draw in float64 and cuts the chain where the two differ. On the slice, 4,000
 sampling gave a chi-square of 29.3 over 26 degrees (the test as committed runs 500). No draft is accepted there,
 so the slice tests rejections only.
 
+**Two bugs these tests found, on `main` since 71e8e9e1 (2026-12-24).** A sampled request on the solo one-token
+path took the step's argmax, so it was greedy whatever its temperature. And a lane that left a batch could emit
+the argmax its last solo step had left behind. Both are fixed; sampled one-token timings of the port from that
+commit on measured greedy decoding.
+
 **None of the milliseconds are measured yet.** What is above is bits and launches.
 
 ## The tile plan is not what caps the MoE block at decode (2026-12-24)

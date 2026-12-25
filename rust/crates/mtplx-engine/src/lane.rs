@@ -845,7 +845,9 @@ impl Engine {
         // a sampled request draws from the row, a steering overlay changes it first, and those paths
         // stay as they were.
         let token = match (overlay.as_ref(), lane.pick.take()) {
-            (None, Some(picked)) => crate::phases::phase("engine.sample", || pick_id(&picked))?,
+            (None, Some(picked)) if sampler.is_greedy() => {
+                crate::phases::phase("engine.sample", || pick_id(&picked))?
+            }
             // A steered position answers from the overlaid row, so the pick goes unused; it cost a
             // node build and no extra wait, because it was evaluated with the logits.
             (overlay, _) => {
@@ -1714,6 +1716,9 @@ fn round_of_mut(lane: &mut Lane) -> Result<&mut RoundState> {
 /// Take a one-token lane's logits in flight and sample its next token, as
 /// [`Engine::one_token_round`] does for each lane: `(token, stop, full)`.
 fn sample_lane(lane: &mut Lane) -> Result<(i64, bool, bool)> {
+    // A pick belongs to the logits its forward gave. The round's own forward gives none, so one kept here would
+    // choose the lane's token at the next step it takes alone.
+    lane.pick = None;
     let Path::OneToken {
         sampler, logits, ..
     } = &mut lane.path
@@ -2069,6 +2074,52 @@ mod tests {
         }
         // Five standard deviations above the statistic's mean.
         assert!(statistic < freedom + 5.0 * (2.0 * freedom).sqrt());
+    }
+
+    /// A lane that goes from steps of its own to shared rounds and back gives
+    /// the tokens it gives alone, wherever it changes over.
+    #[test]
+    #[ignore = "loads the Qwen4 model: run by hand on MP-M5 under the model-load lock"]
+    fn a_lane_that_leaves_a_batch_gives_its_own_tokens() {
+        let _one = one_model();
+        let engine = load_engine();
+        let greedy = || LaneMode::OneToken(Sampler::new(SamplingParams::greedy()));
+        let prompts: Vec<Vec<i64>> = vec![(2_000..2_032).collect(), (3_000..3_020).collect()];
+        let alone: Vec<Vec<i64>> = prompts
+            .iter()
+            .map(|prompt| run(&engine, lane(&engine, prompt, greedy(), None)))
+            .collect();
+        let mut lanes: Vec<Lane> = prompts
+            .iter()
+            .map(|prompt| lane(&engine, prompt, greedy(), None))
+            .collect();
+        for lane in &mut lanes {
+            while !lane.batchable() {
+                engine
+                    .lane_step(lane, &mut |_| true, &mut |_, _| {})
+                    .expect("a step");
+            }
+        }
+        for turn in 0..6 {
+            if turn % 2 == 0 {
+                for _ in 0..3 {
+                    let mut both: Vec<&mut Lane> = lanes.iter_mut().collect();
+                    let outcome = engine
+                        .one_token_round(&mut both, DecodeBatching::default(), &mut |_, _| true)
+                        .expect("a round");
+                    assert!(outcome.failed.is_empty());
+                }
+            } else {
+                for lane in &mut lanes {
+                    engine
+                        .lane_step(lane, &mut |_| true, &mut |_, _| {})
+                        .expect("a step");
+                }
+            }
+        }
+        for (lane, alone) in lanes.iter().zip(&alone) {
+            assert_eq!(lane.tokens, alone[..lane.tokens.len()]);
+        }
     }
 
     /// Forces and bans ids at given positions, leaving the rest free, and
