@@ -617,7 +617,7 @@ def main() -> int:
                             "max_tokens": args.long_tokens, "share": name})
     if args.sampling in ("sampled", "both"):
         greedy = list(prompts)
-        prompts = [] if args.sampling == "sampled" else greedy
+        prompts = [] if args.sampling == "sampled" else list(greedy)
         for prompt in greedy:
             # A sampled twin gets its own `unshared` line (no `share`), so no
             # session-cache restore can serve it off the greedy send's prefix.
