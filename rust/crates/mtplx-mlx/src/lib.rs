@@ -18,6 +18,7 @@ pub mod launches;
 mod linear;
 pub mod lut4;
 pub mod metal;
+pub mod moe_grouped;
 pub mod moe_tables;
 mod nax;
 pub mod qmm_pad;
@@ -29,6 +30,7 @@ pub use linear::{
     RowStableKernels,
 };
 pub use lut4::{RoutePlan, ScheduleShare};
+pub use moe_grouped::{FusedExperts, GroupedMoe};
 pub use nax::{FORCE_FALLBACK, gpu_architecture, tensor_unit_hardware, tensor_units};
 pub use qmm_pad::QmmPad16;
 pub use row_stable::{RowStableStats, lane_vpt, qmv, qproduct, row_stable_stats};
