@@ -10,8 +10,8 @@ MTPLX runtime venv's MLX, a GPU with tensor units (M5) and this checkout on ``PY
 
 **The text is Python's, not a copy of it.** ``mx.fast.metal_kernel`` is wrapped while the module's own launch
 functions run, so every header, body, name, grid and threadgroup recorded here is what production compiles for
-this pack: ``lut4_lm`` gate and up, ``lut4_lm`` or 8-bit affine down, 8-bit router and shared expert. Python
-generates one text per row count. Within a family those texts differ only in a few integers, so the port keeps
+this pack: ``lut4_lm`` gate and up, ``lut4_lm`` or 8-bit affine down, 8-bit router and shared expert; and, at
+one row, the MTP head's block, whose routed projections are 4-bit affine. Python generates one text per row count. Within a family those texts differ only in a few integers, so the port keeps
 one template per family with ``@ROWS@``-style holes. A template is accepted only when filling it gives back
 Python's bytes at **every** row count it covers; otherwise this script fails.
 
@@ -106,27 +106,32 @@ def signs(n: int, seed: int) -> mx.array:
     return (mx.random.randint(0, 2, (n,), dtype=mx.int32, key=key(seed)) * 2 - 1).astype(mx.int8)
 
 
-def affine(out: int, inputs: int, seed: int, lead: tuple[int, ...] = (), top: float = 0.0005):
-    """An 8-bit, group-64 affine pack centred on zero: bias = -128 * scale."""
+def affine(out: int, inputs: int, seed: int, lead: tuple[int, ...] = (), top: float = 0.0005, bits: int = 8):
+    """An affine pack centred on zero, 8-bit in groups of 64 or 4-bit in groups of 32."""
 
-    s = scale((*lead, out, inputs // 64), seed + 2, BF16, top)
-    b = (s.astype(mx.float32) * -128.0).astype(BF16)
-    return words((*lead, out, inputs // 4), seed), s, b
+    s = scale((*lead, out, inputs // (8 * bits)), seed + 2, BF16, top)
+    b = (s.astype(mx.float32) * -float(1 << (bits - 1))).astype(BF16)
+    return words((*lead, out, inputs * bits // 32), seed), s, b
 
 
 class Weights:
-    """One expert block at the Speed pack's shapes."""
+    """One expert block at the Speed pack's shapes: a trunk layer's by its routed down projection, or the MTP
+    head's (``affine4``)."""
 
     def __init__(self, down: str, seed: int):
         self.down = down
         self.router = affine(EXPERTS, HIDDEN, seed)
         self.gate = affine(1, HIDDEN, seed + 10)
-        self.gate_up = (
-            words((EXPERTS, 2 * INTER, HIDDEN // 8), seed + 20),
-            scale((EXPERTS, 2 * INTER, HIDDEN // 32), seed + 22, mx.float16, 0.04),
-            None,
-        )
-        self.gate_up_signs = signs(HIDDEN, seed + 23)
+        if down == "affine4":
+            self.gate_up = affine(2 * INTER, HIDDEN, seed + 20, (EXPERTS,), 0.004, bits=4)
+            self.gate_up_signs = None
+        else:
+            self.gate_up = (
+                words((EXPERTS, 2 * INTER, HIDDEN // 8), seed + 20),
+                scale((EXPERTS, 2 * INTER, HIDDEN // 32), seed + 22, mx.float16, 0.04),
+                None,
+            )
+            self.gate_up_signs = signs(HIDDEN, seed + 23)
         if down == "lut4":
             self.down_proj = (
                 words((EXPERTS, HIDDEN, INTER // 8), seed + 30),
@@ -135,7 +140,8 @@ class Weights:
             )
             self.down_signs = signs(INTER, seed + 33)
         else:
-            self.down_proj = affine(HIDDEN, INTER, seed + 30, (EXPERTS,), 0.0005)
+            bits, top = (4, 0.004) if down == "affine4" else (8, 0.0005)
+            self.down_proj = affine(HIDDEN, INTER, seed + 30, (EXPERTS,), top, bits=bits)
             self.down_signs = None
         self.shared_gate_up = affine(2 * INTER, HIDDEN, seed + 40)
         self.shared_down = affine(HIDDEN, INTER, seed + 50)
@@ -144,13 +150,14 @@ class Weights:
 def lane(w: Weights, rows: int, seed: int) -> dict[str, mx.array]:
     """`moe_grouped_verify.forward`'s launches for this packing, by the module's own functions."""
 
-    lut4_down = w.down == "lut4"
+    lut4_down, affine4 = w.down == "lut4", w.down == "affine4"
+    mode, rotated = ("affine", False) if affine4 else ("lut4_lm", True)
     packing = mgv.GroupedMoePacking(
-        routed_bits=4, routed_group=32, routed_mode="lut4_lm", routed_h32=True,
+        routed_bits=4, routed_group=32, routed_mode=mode, routed_h32=rotated,
         shared_bits=8, shared_group=64, router_bits=8, router_group=64,
         shared_gate_bits=8, shared_gate_group=64, has_shared=True,
-        routed_down_bits=4 if lut4_down else 8,
-        routed_down_group=32 if lut4_down else 64,
+        routed_down_bits=4 if lut4_down or affine4 else 8,
+        routed_down_group=32 if lut4_down or affine4 else 64,
         routed_down_mode="lut4_lm" if lut4_down else "affine",
         routed_down_h32=lut4_down,
     )
@@ -165,7 +172,7 @@ def lane(w: Weights, rows: int, seed: int) -> dict[str, mx.array]:
     assert mgv._resolve_down_mode("auto", rows, packing, geometry, BF16, True) == "fused"
     logits, shared_logits = mgv.route_logits(x, w.router, w.gate, packing=packing, geom=geometry)
     routed = dict(
-        routed_bits=4, routed_group=32, routed_mode="lut4_lm", routed_h32=True,
+        routed_bits=4, routed_group=32, routed_mode=mode, routed_h32=rotated,
         routed_signs=w.gate_up_signs, shared_bits=8, shared_group=64, use_one_expert_view=True,
     )
     named = dict(logits=logits, shared_logits=shared_logits)
@@ -198,7 +205,7 @@ def family(name: str, rows: int) -> str:
     if "_rlog_" in name:
         return f"route_logits_{width}"
     if "_folded_rglu_" in name:
-        return f"folded_{width}"
+        return f"folded_{width}" if "_lm4_" in name else f"folded_affine4_{width}"
     if "_route_tailbm_" in name:
         return "route_tail"
     if "_route_tail1sg_" in name:
@@ -206,7 +213,7 @@ def family(name: str, rows: int) -> str:
     if "_grouped_glu_" in name:
         return "grouped_glu"
     if "_fused_down_" in name:
-        return f"fused_down_{'lut4' if '_lm4_' in name else 'affine8'}_{width}"
+        return f"fused_down_{'lut4' if '_lm4_' in name else 'affine8' if '_b8g64_si' in name else 'affine4'}_{width}"
     raise SystemExit(f"no family for {name}")
 
 
@@ -258,9 +265,9 @@ def main() -> int:
     args = parser.parse_args()
 
     cases, launches, texts = [], {}, {}
-    for down, base in (("lut4", 9000), ("affine8", 9500)):
+    for down, base, widest in (("lut4", 9000, MAX_ROWS), ("affine8", 9500, MAX_ROWS), ("affine4", 9700, 1)):
         weights = Weights(down, base)
-        for rows in range(1, MAX_ROWS + 1):
+        for rows in range(1, widest + 1):
             calls.clear()
             seed = base + 100 + 10 * rows
             named = lane(weights, rows, seed)

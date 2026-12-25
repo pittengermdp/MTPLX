@@ -157,9 +157,13 @@ impl QuantizedLinear {
 
     /// The stock call, or with [`crate::QmmPad16`] on, its rows padded to
     /// 16 where MLX would run `qmv_wide` and 16 rows reach `qmm`
-    /// ([`crate::qmm_pad`]).
+    /// ([`crate::qmm_pad`]), or a prompt chunk's rows through the dense
+    /// matrix ([`crate::wide_rows`]).
     fn matmul(&self, x: &Array) -> Result<Array> {
         if let Some(out) = crate::qmm_pad::padded(x, self.out_features(), |x| self.call(x))? {
+            return Ok(out);
+        }
+        if let Some(out) = crate::wide_rows::dense(x, self)? {
             return Ok(out);
         }
         self.call(x)

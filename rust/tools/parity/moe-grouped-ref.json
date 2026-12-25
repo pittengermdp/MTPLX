@@ -319,9 +319,91 @@
    "rows": 10,
    "seed": 9700,
    "weights_seed": 9500
+  },
+  {
+   "digests": {
+    "expert_ids": "054a196487e5b2c3d37f8caf201ad9f0926df688211b187079a4e0295503f430",
+    "logits": "0b3d9c4fcd02a3d34f3bcd6518fb5521659b2dec5aa50d66f40b905df3c827eb",
+    "output": "e2a1eb9fe70a265cc74ee51fab84cece8029f65154582f97ee7f6d4ca876c5e1",
+    "route_scores": "0485ca69c00da642da522a64eeb8fb23d3113b6443623dc2affc77f093fdff58",
+    "routed_h": "2729a47e4e6f1cf73c6fbdc45e969ff60c0edba524f867781055aae3564cc500",
+    "shared_factor": "6b4174d7d65a983639bc18f0b7b37756893322c7036f37e4efbd7325232022fa",
+    "shared_h": "b8bb73ead49e236977eccbcf75389865f25f763e92855395c3408c8ba281688f",
+    "shared_logits": "bc56611997835287ee74fbc998eb84c1445350ac4576c0f70c0b79882e19a149"
+   },
+   "down": "affine4",
+   "rows": 1,
+   "seed": 9810,
+   "weights_seed": 9700
   }
  ],
  "launches": {
+  "folded_affine4_one": {
+   "1": {
+    "dtypes": [
+     "bfloat16",
+     "uint32",
+     "bfloat16",
+     "bfloat16",
+     "bfloat16"
+    ],
+    "grid": [
+     8192,
+     4,
+     1
+    ],
+    "header": "e87ba96acd9a6c20b098d794d1e325426f22d01daad896843cb76178a48cb4cd",
+    "inputs": [
+     "value",
+     "logits",
+     "weights",
+     "scales",
+     "biases",
+     "silu_table",
+     "shared_logits",
+     "shared_gu_w",
+     "shared_gu_s",
+     "shared_gu_b",
+     "gate_table"
+    ],
+    "name": "mtplx_moe_folded_rglu_fast_m1_h2048_i512_e256_k8_n1_b4g32_sh_si512_sb8g64_sp_st",
+    "outputs": [
+     "routed_h",
+     "expert_ids",
+     "route_scores",
+     "shared_h",
+     "shared_factor"
+    ],
+    "shapes": [
+     [
+      1,
+      8,
+      512
+     ],
+     [
+      1,
+      8
+     ],
+     [
+      1,
+      8
+     ],
+     [
+      1,
+      512
+     ],
+     [
+      1
+     ]
+    ],
+    "source": "635cc6d114b9691bf3be55c533979e8389a9b7ab059c7aa554b27e9ffbd86816",
+    "threadgroup": [
+     128,
+     1,
+     1
+    ]
+   }
+  },
   "folded_one": {
    "1": {
     "dtypes": [
@@ -513,6 +595,50 @@
     "source": "0281b26019a488ae800cde3c95387236b44f0e23529f6e6c8f4c535cf353af7c",
     "threadgroup": [
      128,
+     1,
+     1
+    ]
+   }
+  },
+  "fused_down_affine4_one": {
+   "1": {
+    "dtypes": [
+     "bfloat16"
+    ],
+    "grid": [
+     81920,
+     1,
+     1
+    ],
+    "header": "aa770377f66d00ee315d01bde8841a6bab8ed88a2bf14ea8a384be1edf2ddef9",
+    "inputs": [
+     "routed_h",
+     "weights",
+     "scales",
+     "biases",
+     "expert_ids",
+     "route_scores",
+     "shared_h",
+     "shared_w",
+     "shared_s",
+     "shared_b",
+     "shared_factor",
+     "hyper",
+     "inject"
+    ],
+    "name": "mtplx_moe_fused_down_res4_m1_h2048_i512_k8_b4g32_si512_sb8g64_st",
+    "outputs": [
+     "output"
+    ],
+    "shapes": [
+     [
+      1,
+      8192
+     ]
+    ],
+    "source": "1016c1b85620ae11a47f54ece7b751531d9a38b5d0b562d3b77377af66cdf8e7",
+    "threadgroup": [
+     160,
      1,
      1
     ]

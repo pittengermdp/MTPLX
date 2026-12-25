@@ -4,14 +4,16 @@
 use mtplx_mlx::mlx_rs::Array;
 use mtplx_mlx::mlx_rs::ops::indexing::{IndexOp, take_along_axis, take_axis};
 use mtplx_mlx::mlx_rs::ops::{argpartition_axis, argsort_axis, sigmoid, softmax_axis, sum_axis};
-use mtplx_mlx::moe_grouped::{Down, Parts};
+use mtplx_mlx::moe_grouped::{self, Down, Parts};
 use mtplx_mlx::{
     FusedExperts, GroupedMoe, Lut4Half, Lut4Switch, QuantizedLinear, QuantizedSwitch, RoutePlan,
     RowStable, swiglu, tensor_units,
 };
 
+use crate::fused::Fused;
 use crate::glue::{self, Projections};
 use crate::hyper::Read;
+use crate::moe_combine::Chunk;
 use crate::weights::Weights;
 use crate::{Error, Result};
 
@@ -320,14 +322,21 @@ impl SparseMoe {
     }
 
     /// This block's weights laid out for Python's fused launches, or `None` when its packing or the GPU is not
-    /// theirs: the kernels are the Optimized-Speed pack's, as Python generates them for a GPU with tensor units.
+    /// theirs: the kernels are the Optimized-Speed pack's trunk's and MTP head's, as Python generates them for a
+    /// GPU with tensor units.
     fn fuse(&self) -> Result<Option<GroupedMoe>> {
-        let (GateUp::Paired(ExpertSwitch::Lut4(gate_up)), [router, shared_gate, shared_up]) =
-            (&self.gate_up, self.inputs.parts())
-        else {
+        let gate_up = match &self.gate_up {
+            GateUp::Paired(ExpertSwitch::Lut4(stack)) => moe_grouped::GateUp::Lut4(stack),
+            GateUp::Apart {
+                gate: ExpertSwitch::Affine(gate),
+                up: ExpertSwitch::Affine(up),
+            } => moe_grouped::GateUp::Affine { gate, up },
+            _ => return Ok(None),
+        };
+        let [router, shared_gate, shared_up] = self.inputs.parts() else {
             return Ok(None);
         };
-        if !tensor_units() || self.top_k != mtplx_mlx::moe_grouped::TOP_K {
+        if !tensor_units() || self.top_k != moe_grouped::TOP_K {
             return Ok(None);
         }
         Ok(GroupedMoe::new(&Parts {
@@ -363,7 +372,7 @@ impl SparseMoe {
                 Ok(Some(fused.write(
                     &read.mixed,
                     &read.streams,
-                    &read.write_weights()?,
+                    read.write_weights(),
                 )?))
             }
             _ => Ok(None),
@@ -380,9 +389,10 @@ impl SparseMoe {
     }
 
     /// [`SparseMoe::forward`], handing `observe` the router logits
-    /// (`router`), the chosen experts (`inds`), every expert's output before
-    /// weighting (`routed`, `[B, S, k, D]`), the shared expert's output
-    /// (`shared_mlp`) and its gate logit (`shared_gate`).
+    /// (`router`), the chosen experts (`inds`), the shared expert's output
+    /// (`shared_mlp`) and its gate logit (`shared_gate`), and every expert's
+    /// output before weighting (`routed`, `[B, S, k, D]`) where one exists:
+    /// a prompt chunk's never does unless [`Fused::Combine`] is off.
     ///
     /// # Errors
     ///
@@ -415,11 +425,6 @@ impl SparseMoe {
             let total = mtplx_mlx::stock_step!("sum", sum_axis(&scores, -1, true)?)?;
             mtplx_mlx::stock_step!("divide", scores.divide(total)?)?
         };
-        let routed = self.switch_glu(x, &inds)?;
-        observe("routed", &routed);
-        let weighted =
-            mtplx_mlx::stock_step!("multiply", routed.multiply(scores.expand_dims(-1)?)?)?;
-        let routed = mtplx_mlx::stock_step!("sum", sum_axis(weighted, -2, false)?)?;
         let product =
             mtplx_mlx::stock_step!("swiglu", swiglu(&shared_gate_proj, &shared_up_proj)?)?;
         let shared = self.shared_down_proj.forward(&product)?;
@@ -428,7 +433,50 @@ impl SparseMoe {
         observe("shared_gate", &shared_gate);
         let gating = mtplx_mlx::stock_step!("sigmoid", sigmoid(&shared_gate)?)?;
         let shared = mtplx_mlx::stock_step!("multiply", gating.multiply(&shared)?)?;
+        if inds.size() >= SORT_MIN_ROUTES && !RowStable::active() && Fused::Combine.enabled() {
+            return self.chunk(x, &inds, &scores, &shared);
+        }
+        let routed = self.switch_glu(x, &inds)?;
+        observe("routed", &routed);
+        let weighted =
+            mtplx_mlx::stock_step!("multiply", routed.multiply(scores.expand_dims(-1)?)?)?;
+        let routed = mtplx_mlx::stock_step!("sum", sum_axis(weighted, -2, false)?)?;
         Ok(mtplx_mlx::stock_step!("add", routed.add(&shared)?)?)
+    }
+
+    /// The routed experts `inds` of a prompt chunk's rows `x`, weighted by `scores` and joined with the gated
+    /// `shared` expert: [`SparseMoe::switch_glu`]'s sorted arm and the sum after it, without the copies. The token
+    /// rows are rotated once and read through the sort's row map, where the sorted arm gathers and rotates a copy
+    /// for each expert, and [`Chunk::combine`] reads the outputs where they are. The same bits.
+    fn chunk(&self, x: &Array, inds: &Array, scores: &Array, shared: &Array) -> Result<Array> {
+        let width = x.shape()[x.ndim() - 1];
+        let plan = RoutePlan::of_chunk(inds)?;
+        let map = plan.token_rows(self.top_k)?;
+        let tokens = x.reshape(&[-1, 1, width])?;
+        let (gated, folded) = match &self.gate_up {
+            GateUp::Paired(ExpertSwitch::Lut4(stack)) if stack.tiles(x.dtype())? => {
+                stack.forward_sorted(&tokens, Some(&map), &plan, false)?
+            }
+            gate_up => {
+                let rows = mtplx_mlx::stock_step!("take_axis", take_axis(&tokens, &map, 0)?)?;
+                gate_up.forward(&rows, plan.sorted_idx(), true)?
+            }
+        };
+        let sorted = match &self.down_proj {
+            ExpertSwitch::Lut4(stack) if stack.tiles(gated.dtype())? => {
+                stack.forward_sorted(&gated, None, &plan, folded)?.0
+            }
+            down if folded => down.forward_pre_rotated(&gated, plan.sorted_idx(), true)?,
+            down => down.forward(&gated, plan.sorted_idx(), true)?,
+        };
+        let joined = Chunk {
+            sorted: &sorted.reshape(&[-1, width])?,
+            inv_order: plan.inv_order(),
+            scores: &scores.reshape(&[-1, self.top_k])?,
+            shared: &shared.reshape(&[-1, width])?,
+        }
+        .combine()?;
+        Ok(joined.reshape(x.shape())?)
     }
 
     /// `SwitchGLU.__call__(x, indices)`: `[B, S, D]` and `[B, S, k]` to `[B, S, k, D]`.
@@ -735,7 +783,7 @@ mod tests {
         )
     }
 
-    /// `lut4_lm` experts, 64 of them, `outputs` by `inputs` in groups of 32
+    /// `lut4_lm` experts, 256 of them, `outputs` by `inputs` in groups of 32
     /// rotated with `signs`, with random codes and scales.
     fn lut4_experts(
         outputs: i32,
@@ -746,11 +794,11 @@ mod tests {
         use mtplx_mlx::Lut4Switch;
         use mtplx_mlx::mlx_rs::{Array, Dtype, random};
         let key = |offset: u64| random::key(seed + offset);
-        let nibbles = random::randint::<_, u32>(0, 16, &[64, outputs, inputs / 8, 8], &key(0)?)?;
+        let nibbles = random::randint::<_, u32>(0, 16, &[256, outputs, inputs / 8, 8], &key(0)?)?;
         let shifts = Array::from_slice(&[0_u32, 4, 8, 12, 16, 20, 24, 28], &[8]);
         let codes = nibbles.left_shift(&shifts)?.sum_axis(-1, false)?;
         let scales =
-            random::uniform::<_, f32>(0.01_f32, 0.04_f32, &[64, outputs, inputs / 32], &key(1)?)?
+            random::uniform::<_, f32>(0.01_f32, 0.04_f32, &[256, outputs, inputs / 32], &key(1)?)?
                 .as_dtype(Dtype::Float16)?;
         Ok(super::ExpertSwitch::Lut4(Lut4Switch::new(
             "test",
@@ -792,6 +840,55 @@ mod tests {
         assert_eq!(sorted.shape(), [1, 8, 8, HIDDEN]);
         assert_eq!(sorted.dtype(), Dtype::Bfloat16);
         assert!(same_bits(&sorted, &stable)?);
+        Ok(())
+    }
+
+    /// A chunk's path (rows read through the sort's map, outputs combined in one launch) gives the block's bits
+    /// for every packing of the experts, from the narrowest sorted call to a prompt chunk and for two streams.
+    #[test]
+    fn a_chunk_without_copies_equals_the_block() -> Result<()> {
+        use crate::fused::Fused;
+        use mtplx_mlx::launches;
+        let shared = random_signs(HIDDEN, 830)?;
+        let pair = super::ExpertSwitch::pair(
+            "switch_mlp",
+            &lut4_experts(64, HIDDEN, shared.clone(), 831)?,
+            &lut4_experts(64, HIDDEN, shared, 832)?,
+        )?
+        .ok_or_else(|| crate::Error::Config("two lut4 halves were expected to pair".into()))?;
+        let down = || lut4_experts(HIDDEN, 64, random_signs(64, 833)?, 834);
+        let mut blocks = vec![("affine", quality(true, true)?)];
+        for (name, gate_up, lut4_down) in [
+            ("lut4 pair, affine down", pair.clone(), false),
+            ("lut4 pair, lut4 down", pair.clone(), true),
+            ("folded lut4 pair", pair.with_down_rotation(&down()?), true),
+        ] {
+            let mut block = quality(true, true)?;
+            block.gate_up = super::GateUp::Paired(gate_up);
+            if lut4_down {
+                block.down_proj = down()?;
+            }
+            blocks.push((name, block));
+        }
+        for (name, block) in blocks {
+            if name != "affine" && !mtplx_mlx::tensor_units() {
+                eprintln!("skipped: this GPU has no tensor units");
+                continue;
+            }
+            for (batch, rows) in [(1, 7), (1, 8), (2, 40), (1, 600), (1, 2048)] {
+                let x = bf16_normal(&[batch, rows, HIDDEN], 835)?;
+                let run = |combined: bool| -> Result<(mtplx_mlx::mlx_rs::Array, u32)> {
+                    let _arm = Fused::Combine.force(combined);
+                    let _ = launches::take();
+                    let out = block.forward(&x)?;
+                    Ok((out, launches::take().matching("moe_combine").min(1)))
+                };
+                let ((want, none), (got, count)) = (run(false)?, run(true)?);
+                let label = format!("{name}, {batch}x{rows}");
+                assert_eq!((none, count), (0, u32::from(batch * rows >= 8)), "{label}");
+                assert!(same_bits(&got, &want)?, "{label}");
+            }
+        }
         Ok(())
     }
 

@@ -264,7 +264,7 @@ mod tests {
 
     use mtplx_mlx::mlx_rs::ops::arange;
     use mtplx_mlx::mlx_rs::ops::indexing::IndexOp;
-    use mtplx_mlx::mlx_rs::{Array, Dtype};
+    use mtplx_mlx::mlx_rs::{Array, Dtype, random};
     use mtplx_mlx::{DenseLinear, RowStable, SafetensorsHeader};
 
     use super::head_inputs;
@@ -272,6 +272,39 @@ mod tests {
     use crate::config::tests::{quality_pack, speed_pack};
     use crate::weights::infer_quantization;
     use crate::{Error, Result};
+
+    /// The Optimized-Speed pack's own head drafts through the fused expert launches, and they write what the
+    /// stock block does to within the bf16 rounding of a few hundred sums.
+    #[test]
+    fn the_speed_packs_head_drafts_fused() -> Result<()> {
+        let Some(pack) = speed_pack().filter(|_| mtplx_mlx::tensor_units()) else {
+            return Ok(());
+        };
+        let config = Config::read(&pack)?;
+        let hidden = config.text.hidden_size;
+        let (head, _) = super::MtpHead::load(&pack, config, crate::glue::Glue::STOCK)?;
+        let widened = random::normal::<f32>(
+            &[1, 1, head.hc_count * hidden],
+            None,
+            None,
+            &random::key(3)?,
+        )?
+        .as_dtype(Dtype::Bfloat16)?;
+        let read = head.layer.mlp_hc.read(widened)?;
+        let _ = mtplx_mlx::launches::take();
+        let fused = head.layer.moe.fused_write(&read)?;
+        let fused = fused.expect("the head's packing is served");
+        assert_eq!(mtplx_mlx::launches::take().total(), 3);
+        let block = head.layer.moe.forward(&read.mixed)?;
+        let stock = head.layer.mlp_hc.write(&read, &block)?;
+        let float = |a: &Array| a.as_dtype(Dtype::Float32);
+        let (fused, stock) = (float(&fused)?, float(&stock)?);
+        let off = fused.subtract(&stock)?.abs()?.max(None)?;
+        let scale = stock.abs()?.max(None)?;
+        let (off, scale) = (off.item_exact::<f32>(), scale.item_exact::<f32>());
+        assert!(off <= 0.02 * scale, "{off} of {scale}");
+        Ok(())
+    }
 
     /// Every quantized module of the pack's MTP sidecar has an input width
     /// in [`head_inputs`], every width a module, and each module reads as

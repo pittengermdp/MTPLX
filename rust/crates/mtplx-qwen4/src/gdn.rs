@@ -8,13 +8,16 @@ use mtplx_mlx::mlx_rs::fast::{
     rms_norm,
 };
 use mtplx_mlx::mlx_rs::ops::{concatenate, conv1d, sigmoid, split_at_indices, sum_axis, zeros};
-use mtplx_mlx::mlx_rs::{Array, Dtype};
+use mtplx_mlx::mlx_rs::transforms::eval;
+use mtplx_mlx::mlx_rs::{Array, Dtype, random};
 use mtplx_mlx::{QuantizedLinear, gated_delta_g, scalar_like, silu};
 
+use crate::fused::Fused;
+use crate::gdn_step::{GdnStep, Inputs, Projected};
 use crate::glue::{self, Projections};
 use crate::weights::Weights;
 use crate::{Error, Result};
-use crate::{prefill_w4a8, recurrence};
+use crate::{gdn_prefill, prefill_w4a8, recurrence};
 
 /// The recurrent state a GDN layer carries between forwards.
 #[derive(Default)]
@@ -107,14 +110,18 @@ impl GdnCache {
 impl GdnCapture {
     /// The capture of batch row `row` alone.
     fn batch_row(&self, row: i32) -> Self {
-        Self {
-            conv_input: batch_row(&self.conv_input, row),
-            queries: batch_row(&self.queries, row),
-            keys: batch_row(&self.keys, row),
-            values: batch_row(&self.values, row),
-            decay: batch_row(&self.decay, row),
-            beta: batch_row(&self.beta, row),
-            state: batch_row(&self.state, row),
+        match self {
+            // A launch serves one stream: row 0 is all of it.
+            Self::Launch(inputs) => Self::Launch(inputs.clone()),
+            Self::Chain(chain) => Self::Chain(ChainCapture {
+                conv_input: batch_row(&chain.conv_input, row),
+                queries: batch_row(&chain.queries, row),
+                keys: batch_row(&chain.keys, row),
+                values: batch_row(&chain.values, row),
+                decay: batch_row(&chain.decay, row),
+                beta: batch_row(&chain.beta, row),
+                state: batch_row(&chain.state, row),
+            }),
         }
     }
 }
@@ -125,9 +132,17 @@ pub(crate) fn batch_row(x: &Array, row: i32) -> Array {
     x.index(row..row + 1)
 }
 
-/// What a verify forward fed the recurrence, so that a commit can keep any
-/// prefix of its rows: the captured rows of `commit_verified_window`.
-struct GdnCapture {
+/// What a verify forward ran on, so that a commit can keep any prefix of its
+/// rows: the captured rows of `commit_verified_window`.
+enum GdnCapture {
+    /// What the one launch started from ([`crate::gdn_step`]).
+    Launch(Inputs),
+    /// What the chain fed the recurrence.
+    Chain(ChainCapture),
+}
+
+/// The recurrence's inputs in a forward of the chain.
+struct ChainCapture {
     /// The conv input: the `kernel - 1` cached rows, then the forward's rows.
     conv_input: Array,
     queries: Array,
@@ -157,6 +172,8 @@ pub struct GatedDeltaNet {
     key_dim: i32,
     value_dim: i32,
     conv_kernel: i32,
+    /// The launch in place of everything between the projections.
+    step: Option<GdnStep>,
 }
 
 impl GatedDeltaNet {
@@ -172,7 +189,7 @@ impl GatedDeltaNet {
             .iter()
             .map(|part| weights.quantized(&format!("{module}.in_proj_{part}")))
             .collect::<Result<Vec<_>>>()?;
-        Ok(Self {
+        Self {
             in_proj: Projections::new(in_proj, glue)?,
             glue,
             out_proj: weights.quantized(&format!("{module}.out_proj"))?,
@@ -186,14 +203,31 @@ impl GatedDeltaNet {
             key_dim: text.linear_key_head_dim,
             value_dim: text.linear_value_head_dim,
             conv_kernel: text.linear_conv_kernel_dim,
-        })
+            step: None,
+        }
+        .with_step()
+    }
+
+    /// The block with its launch, where its sizes and types allow one.
+    fn with_step(mut self) -> Result<Self> {
+        self.step = GdnStep::new(
+            &self.conv_weight,
+            &self.a_log,
+            &self.dt_bias,
+            &self.norm_weight,
+            self.eps,
+            self.recurrence_geometry().0,
+        )?;
+        Ok(self)
     }
 
     fn conv_dim(&self) -> i32 {
         2 * self.key_heads * self.key_dim + self.value_heads * self.value_dim
     }
 
-    /// `GatedDeltaNet.__call__(inputs, mask=None, cache)` on the stock path.
+    /// `GatedDeltaNet.__call__(inputs, mask=None, cache)`: the stock path's
+    /// bits, everything between the projections in one launch for a decode
+    /// step or a verify of one stream ([`crate::gdn_step`]).
     ///
     /// # Errors
     ///
@@ -209,20 +243,184 @@ impl GatedDeltaNet {
                 Ok(part.forward(input)?)
             }
         })?;
-        let [qkv, z, beta_logits, decay_logits] = <[Array; 4]>::try_from(parts)
+        let [qkv, gate, beta, decay] = <[Array; 4]>::try_from(parts)
             .map_err(|parts| Error::Config(format!("{} GDN input projections", parts.len())))?;
-        let z_gate = z.reshape(&[batch, rows, self.value_heads, self.value_dim])?;
-
-        let conv_state = match cache.conv.take() {
-            Some(state) => state,
+        let conv = match cache.conv.take() {
+            Some(conv) => conv,
             None => zeros_of(
                 &[batch, self.conv_kernel - 1, self.conv_dim()],
                 input.dtype(),
             )?,
         };
-        let conv_input = concatenate(&[&conv_state, &qkv], 1)?;
-        let total = conv_input.shape()[1];
+        let state = match cache.state.take() {
+            Some(state) => state,
+            None => zeros::<f32>(&[batch, self.value_heads, self.value_dim, self.key_dim])?,
+        };
+        let inputs = Inputs {
+            projected: Projected {
+                qkv,
+                gate,
+                beta,
+                decay,
+            },
+            conv,
+            state,
+        };
+        let gated = match self.launch(&inputs) {
+            Some((step, layout)) => {
+                let stepped = step.run(&inputs, layout)?;
+                cache.conv = Some(stepped.conv);
+                cache.state = Some(stepped.state);
+                cache.captured = cache.capture.then_some(GdnCapture::Launch(inputs));
+                stepped.out
+            }
+            None => self.chain(inputs, cache)?.reshape(&[
+                batch,
+                rows,
+                self.value_heads * self.value_dim,
+            ])?,
+        };
+        prefill_w4a8::project(&self.out_proj, &gated)
+    }
+
+    /// The launch that serves `inputs` and the threadgroup it runs with, where the layer has one that gave its
+    /// chain's bits.
+    fn launch(&self, inputs: &Inputs) -> Option<(&GdnStep, i32)> {
+        let step = self.step.as_ref().filter(|_| GdnStep::takes(inputs))?;
+        let layout = step.layout(|threads| self.agrees(step, threads))?;
+        Some((step, layout))
+    }
+
+    /// Whether `step` gives this layer's chain bit for bit on this GPU, over random rows and a random state.
+    fn agrees(&self, step: &GdnStep, threads: i32) -> Result<bool> {
+        let inputs = self.probe(8)?;
+        let stepped = step.run(&inputs, threads)?;
+        let _chain = Fused::Steps.force(false);
+        let (out, conv, state) = self.chained(inputs)?;
+        same_bits(&[
+            (&stepped.out, &out),
+            (&stepped.conv, &conv),
+            (&stepped.state, &state),
+        ])
+    }
+
+    /// Whether the prompt launches ([`crate::gdn_prefill`]) serve a forward of `qkv` that captures or not.
+    fn preworks(&self, qkv: &Array, capture: bool) -> bool {
+        !capture
+            && qkv.shape()[0] == 1
+            && qkv.shape()[1] >= gdn_prefill::MIN_ROWS
+            && qkv.dtype() == Dtype::Bfloat16
+            && self.step.is_some()
+            && Fused::Prework.enabled()
+            && gdn_prefill::proven(self.recurrence_geometry().0, || {
+                let inputs = self.probe(gdn_prefill::MIN_ROWS + 1)?;
+                let stock = {
+                    let _chain = Fused::Prework.force(false);
+                    self.chained(inputs.clone())?
+                };
+                let (rows, taps) = (gdn_prefill::MIN_ROWS + 1, self.taps()?);
+                let g = self.recurrence_geometry().0;
+                let [queries, keys, values] =
+                    gdn_prefill::prework(&inputs.projected.qkv, &inputs.conv, taps, g)?;
+                let (out, state) = self.recur(&inputs, &queries, &keys, &values)?;
+                let gate = &inputs.projected.gate;
+                let out = gdn_prefill::gated_norm(&out, gate, &self.norm_weight, self.eps, g)?
+                    .reshape(&[1, rows, self.value_heads * self.value_dim])?;
+                same_bits(&[(&out, &stock.0), (&state, &stock.2)])
+            })
+    }
+
+    /// The recurrence over the normed queries and keys and the values of one stream's prompt rows.
+    fn recur(
+        &self,
+        inputs: &Inputs,
+        queries: &Array,
+        keys: &Array,
+        values: &Array,
+    ) -> Result<(Array, Array)> {
+        let beta = sigmoid(&inputs.projected.beta)?;
+        let decay = gated_delta_g(&self.a_log, &inputs.projected.decay, &self.dt_bias)?;
+        recurrence::run(
+            &recurrence::Step {
+                queries,
+                keys,
+                values,
+                beta: &beta,
+                decay: &decay,
+                a_log: &self.a_log,
+                decay_logits: &inputs.projected.decay,
+                dt_bias: &self.dt_bias,
+                state: &inputs.state,
+            },
+            true,
+        )
+    }
+
+    fn taps(&self) -> Result<&Array> {
+        self.step
+            .as_ref()
+            .map(GdnStep::taps)
+            .ok_or_else(|| Error::Config("a GDN layer without a launch".into()))
+    }
+
+    /// Random inputs of `rows` rows, in the ranges a layer's projections give.
+    fn probe(&self, rows: i32) -> Result<Inputs> {
+        let wide = |shape: &[i32], seed: u64, scale: f32| -> Result<Array> {
+            Ok(random::normal::<f32>(
+                shape,
+                None,
+                Some(scale),
+                &random::key(seed)?,
+            )?)
+        };
+        let projected = |width: i32, seed: u64, scale: f32| -> Result<Array> {
+            Ok(wide(&[1, rows, width], seed, scale)?.as_dtype(Dtype::Bfloat16)?)
+        };
+        Ok(Inputs {
+            projected: Projected {
+                qkv: projected(self.conv_dim(), 1, 1.0)?,
+                gate: projected(self.value_heads * self.value_dim, 2, 2.0)?,
+                beta: projected(self.value_heads, 3, 2.0)?,
+                decay: projected(self.value_heads, 4, 4.0)?,
+            },
+            conv: wide(&[1, self.conv_kernel - 1, self.conv_dim()], 5, 1.0)?
+                .as_dtype(Dtype::Bfloat16)?,
+            state: wide(
+                &[1, self.value_heads, self.value_dim, self.key_dim],
+                6,
+                0.05,
+            )?,
+        })
+    }
+
+    /// The chain's outputs `[batch, rows, Hv * Dv]`, conv tail and state from `inputs`.
+    fn chained(&self, inputs: Inputs) -> Result<(Array, Array, Array)> {
+        let shape = inputs.projected.gate.shape().to_vec();
+        let mut cache = GdnCache::default();
+        let out = self.chain(inputs, &mut cache)?.reshape(&shape)?;
+        match (cache.conv, cache.state) {
+            (Some(conv), Some(state)) => Ok((out, conv, state)),
+            _ => Err(Error::Config("a chain without its state".into())),
+        }
+    }
+
+    /// Everything between the projections, launch by launch: the gated norm of the recurrence's outputs
+    /// `[batch, rows, Hv, Dv]`. `cache` takes the conv tail, the state and, when it captures, the rest.
+    fn chain(&self, inputs: Inputs, cache: &mut GdnCache) -> Result<Array> {
+        let qkv = &inputs.projected.qkv;
+        let (batch, rows) = (qkv.shape()[0], qkv.shape()[1]);
         let keep = self.conv_kernel - 1;
+        let g = self.recurrence_geometry().0;
+        if self.preworks(qkv, cache.capture) {
+            let [queries, keys, values] = gdn_prefill::prework(qkv, &inputs.conv, self.taps()?, g)?;
+            cache.conv = Some(contiguous(&slice_rows(qkv, rows - keep, rows))?);
+            let (out, state) = self.recur(&inputs, &queries, &keys, &values)?;
+            cache.state = Some(state);
+            let gate = &inputs.projected.gate;
+            return gdn_prefill::gated_norm(&out, gate, &self.norm_weight, self.eps, g);
+        }
+        let conv_input = concatenate(&[&inputs.conv, qkv], 1)?;
+        let total = conv_input.shape()[1];
         cache.conv = Some(contiguous(&slice_rows(&conv_input, total - keep, total))?);
         let conv_out = silu(&conv1d(
             &conv_input,
@@ -247,13 +445,8 @@ impl GatedDeltaNet {
         } else {
             (inv_scale.multiply(l2norm(&queries)?)?, l2norm(&keys)?)
         };
-
-        let state = match cache.state.take() {
-            Some(state) => state,
-            None => zeros::<f32>(&[batch, self.value_heads, self.value_dim, self.key_dim])?,
-        };
-        let beta = sigmoid(&beta_logits)?;
-        let decay = gated_delta_g(&self.a_log, &decay_logits, &self.dt_bias)?;
+        let beta = sigmoid(&inputs.projected.beta)?;
+        let decay = gated_delta_g(&self.a_log, &inputs.projected.decay, &self.dt_bias)?;
         let (out, next_state) = recurrence::run(
             &recurrence::Step {
                 queries: &queries,
@@ -262,33 +455,40 @@ impl GatedDeltaNet {
                 beta: &beta,
                 decay: &decay,
                 a_log: &self.a_log,
-                decay_logits: &decay_logits,
+                decay_logits: &inputs.projected.decay,
                 dt_bias: &self.dt_bias,
-                state: &state,
+                state: &inputs.state,
             },
             batch == 1 && !cache.capture,
         )?;
-        cache.captured = cache.capture.then(|| GdnCapture {
-            conv_input,
-            queries,
-            keys,
-            values,
-            decay,
-            beta,
-            state,
+        let z_gate =
+            inputs
+                .projected
+                .gate
+                .reshape(&[batch, rows, self.value_heads, self.value_dim])?;
+        cache.captured = cache.capture.then(|| {
+            GdnCapture::Chain(ChainCapture {
+                conv_input,
+                queries,
+                keys,
+                values,
+                decay,
+                beta,
+                state: inputs.state,
+            })
         });
         cache.state = Some(next_state);
 
         let normed = rms_norm(&out, Some(&self.norm_weight), mtplx_mlx::narrow(self.eps))?;
         let gate = sigmoid(z_gate.as_dtype(Dtype::Float32)?)?;
         // `rms_norm` keeps `out`'s dtype, so the glue casts back to it too.
-        let gated = if self.glue {
-            glue::gated_product(&gate, &normed)?
+        if self.glue {
+            glue::gated_product(&gate, &normed)
         } else {
-            gate.multiply(normed.as_dtype(Dtype::Float32)?)?
-                .as_dtype(out.dtype())?
-        };
-        prefill_w4a8::project(&self.out_proj, &gated.reshape(&[batch, rows, -1])?)
+            Ok(gate
+                .multiply(normed.as_dtype(Dtype::Float32)?)?
+                .as_dtype(out.dtype())?)
+        }
     }
 }
 
@@ -297,15 +497,34 @@ impl GatedDeltaNet {
     /// rest: the conv tail becomes the last `kernel - 1` rows of the cached
     /// rows and the kept ones, and the delta-rule state is run again from the
     /// state before the forward over the kept rows only (`replay_gdn` of
-    /// `commit_verified_window`). The kernel steps one row at a time, so the
+    /// `commit_verified_window`). The kernels step one row at a time, so the
     /// state after `keep` rows is the one the forward passed through.
     ///
     /// # Errors
     ///
     /// Fails when MLX rejects a shape.
     pub fn commit(&self, cache: &mut GdnCache, keep: i32) -> Result<()> {
-        let Some(captured) = cache.captured.take() else {
-            return Ok(());
+        let captured = match cache.captured.take() {
+            None => return Ok(()),
+            Some(GdnCapture::Chain(captured)) => captured,
+            Some(GdnCapture::Launch(inputs)) => {
+                if keep >= inputs.rows() {
+                    return Ok(());
+                }
+                let kept = inputs.first(keep);
+                match self.launch(&kept) {
+                    Some((step, layout)) => {
+                        let stepped = step.run(&kept, layout)?;
+                        cache.conv = Some(stepped.conv);
+                        cache.state = Some(stepped.state);
+                    }
+                    // The lane went off after the forward: the chain passes through the same states.
+                    None => {
+                        self.chain(kept, cache)?;
+                    }
+                }
+                return Ok(());
+            }
         };
         let rows = captured.queries.shape()[1];
         if keep >= rows {
@@ -345,6 +564,21 @@ impl GatedDeltaNet {
             self.norm_weight.dtype(),
         )
     }
+}
+
+/// Whether every pair holds the same bits.
+fn same_bits(pairs: &[(&Array, &Array)]) -> Result<bool> {
+    let mut same = true;
+    for (got, want) in pairs {
+        let bits = match want.dtype() {
+            Dtype::Float32 => Dtype::Uint32,
+            _ => Dtype::Uint16,
+        };
+        eval([*got, *want])?;
+        same &= got.dtype() == want.dtype()
+            && got.view_dtype(bits)?.eq_values(&want.view_dtype(bits)?)?;
+    }
+    Ok(same)
 }
 
 /// `x.astype(f32) * rsqrt(sum(x.f32 ** 2, -1, keepdims) + 1e-6)`, cast back:
@@ -536,8 +770,9 @@ pub(crate) fn dims4(x: &Array) -> Result<[i32; 4]> {
 
 #[cfg(test)]
 mod tests {
-    use super::GdnCache;
+    use super::{ChainCapture, GdnCache, GdnCapture};
     use crate::Result;
+    use crate::fused::Fused;
     use mtplx_mlx::mlx_rs::Array;
     use mtplx_mlx::mlx_rs::ops::arange;
     use mtplx_mlx::mlx_rs::ops::indexing::IndexOp;
@@ -709,24 +944,20 @@ mod tests {
         let mut stacked = GdnCache::stack(&originals)?;
         assert!(stacked.capture);
         let rows = |phase: f32, shape: &[i32]| wave(shape, phase);
-        stacked.captured = Some(super::GdnCapture {
+        let whole = rows(2.0, &[2, 4, 2, 4])?;
+        stacked.captured = Some(GdnCapture::Chain(ChainCapture {
             conv_input: rows(1.0, &[2, 7, 8])?,
-            queries: rows(2.0, &[2, 4, 2, 4])?,
+            queries: whole.clone(),
             keys: rows(3.0, &[2, 4, 2, 4])?,
             values: rows(4.0, &[2, 4, 2, 4])?,
             decay: rows(5.0, &[2, 4, 2])?,
             beta: rows(6.0, &[2, 4, 2])?,
             state: rows(7.0, &[2, 2, 4, 4])?,
-        });
-        let whole = stacked
-            .captured
-            .as_ref()
-            .map(|c| c.queries.clone())
-            .ok_or_else(|| crate::Error::Config("no capture".into()))?;
+        }));
         let mut lanes = [GdnCache::default(), GdnCache::default()];
         stacked.split_into(lanes.iter_mut())?;
         for (row, lane) in (0i32..).zip(&lanes) {
-            let Some(captured) = lane.captured.as_ref() else {
+            let Some(GdnCapture::Chain(captured)) = lane.captured.as_ref() else {
                 panic!("lane {row} lost its capture");
             };
             assert_eq!(captured.queries.shape(), &[1, 4, 2, 4]);
@@ -747,7 +978,7 @@ mod tests {
             .zip(300u64..)
             .map(|(width, seed)| quantized(width, HIDDEN, seed))
             .collect::<Result<Vec<_>>>()?;
-        Ok(super::GatedDeltaNet {
+        super::GatedDeltaNet {
             in_proj: Projections::new(parts, glue)?,
             glue,
             out_proj: quantized(HIDDEN, 4096, 305)?,
@@ -761,7 +992,106 @@ mod tests {
             key_dim: 128,
             value_dim: 128,
             conv_kernel: 4,
-        })
+            step: None,
+        }
+        .with_step()
+    }
+
+    /// The launch gives the chain's outputs, conv tail and state bit for bit at every width it serves, over a
+    /// state a prefill left, and so does a commit of any first rows; one launch a forward and one a commit.
+    #[test]
+    fn one_launch_equals_the_chain() -> Result<()> {
+        use crate::gdn_step::MAX_ROWS;
+        use crate::glue::tests::{HIDDEN, same_bits};
+        use crate::qsa::tests::bf16_normal;
+        use mtplx_mlx::launches;
+        let block = quality(true)?;
+        let run = |fused: bool, rows: i32, keep: i32| -> Result<(Array, GdnCache, u32)> {
+            let mut cache = GdnCache::default();
+            {
+                let _chain = Fused::Steps.force(false);
+                block.forward(&bf16_normal(&[1, 20, HIDDEN], 500)?, &mut cache)?;
+            }
+            let _arm = Fused::Steps.force(fused);
+            cache.capture = true;
+            let x = bf16_normal(&[1, rows, HIDDEN], 501 + u64::from(rows.unsigned_abs()))?;
+            let _ = launches::take();
+            let out = block.forward(&x, &mut cache)?;
+            block.commit(&mut cache, keep)?;
+            Ok((out, cache, launches::take().matching("gdn_step")))
+        };
+        // The first served forward also launches the layer's proof.
+        run(true, 1, 1)?;
+        for rows in 1..=MAX_ROWS + 1 {
+            for keep in [1, rows / 2, rows - 1, rows] {
+                let keep = keep.clamp(1, rows);
+                let label = format!("{rows} rows, {keep} kept");
+                let (want, want_cache, none) = run(false, rows, keep)?;
+                let (got, got_cache, count) = run(true, rows, keep)?;
+                let served = rows <= MAX_ROWS;
+                assert_eq!(none, 0, "{label}");
+                assert_eq!(
+                    count,
+                    u32::from(served) + u32::from(served && keep < rows),
+                    "{label}"
+                );
+                assert!(same_bits(&got, &want)?, "outputs, {label}");
+                for (got, want) in [
+                    (&got_cache.conv, &want_cache.conv),
+                    (&got_cache.state, &want_cache.state),
+                ] {
+                    let (Some(got), Some(want)) = (got, want) else {
+                        panic!("a forward left no state");
+                    };
+                    assert!(same_bits(got, want)?, "state, {label}");
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The prompt launches give the chain's outputs, conv tail and state bit for bit, from an empty layer and from
+    /// one a chunk left, two launches a forward; fewer rows, and a forward that captures, keep the chain.
+    #[test]
+    fn the_prompt_launches_equal_the_chain() -> Result<()> {
+        use crate::gdn_prefill::MIN_ROWS;
+        use crate::glue::tests::{HIDDEN, same_bits};
+        use crate::qsa::tests::bf16_normal;
+        use mtplx_mlx::launches;
+        let block = quality(true)?;
+        let run = |fused: bool, rows: i32, capture: bool| -> Result<(Vec<Array>, u32)> {
+            let mut cache = GdnCache {
+                capture,
+                ..GdnCache::default()
+            };
+            let _arm = Fused::Prework.force(fused);
+            let mut made = Vec::new();
+            let _ = launches::take();
+            for step in 0..2_u64 {
+                let x = bf16_normal(&[1, rows, HIDDEN], 700 + step)?;
+                made.push(block.forward(&x, &mut cache)?);
+                made.extend(cache.conv.clone());
+                made.extend(cache.state.clone());
+            }
+            Ok((made, launches::take().matching("gdn_prefill")))
+        };
+        // The first served forward also launches the geometry's proof.
+        run(true, MIN_ROWS, false)?;
+        for rows in [MIN_ROWS - 1, MIN_ROWS, 33, 257, 2048] {
+            for capture in [false, true] {
+                let label = format!("{rows} rows, capture {capture}");
+                let (want, none) = run(false, rows, capture)?;
+                let (got, count) = run(true, rows, capture)?;
+                assert_eq!(none, 0, "{label}");
+                let served = rows >= MIN_ROWS && !capture;
+                assert_eq!(count, if served { 4 } else { 0 }, "{label}");
+                assert_eq!((got.len(), want.len()), (6, 6), "{label}");
+                for (place, (got, want)) in got.iter().zip(&want).enumerate() {
+                    assert!(same_bits(got, want)?, "output {place}, {label}");
+                }
+            }
+        }
+        Ok(())
     }
 
     /// The glued block (joined inputs, compiled l2 norms, the gated norm's

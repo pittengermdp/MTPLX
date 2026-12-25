@@ -1,7 +1,7 @@
-//! Starting a one-token forward on the GPU while the rest of it is still being built.
+//! Starting a decode forward on the GPU while the rest of it is still being built.
 //!
-//! A decode step needs the token before it on the host (the n-gram table is read by token id), so the GPU has
-//! nothing to do from the moment that token is read until the next forward's graph is built and launched. Handing
+//! A decode step, or a drafted verify, needs its tokens on the host (the n-gram table is read by token id), so the
+//! GPU has nothing to do from the moment they are read until the forward's graph is built and launched. Handing
 //! MLX the layers built so far, every few layers, lets the GPU work through them while the host builds the rest.
 //!
 //! No value changes. `async_eval` runs what its argument needs and nothing twice: a later evaluation takes an
@@ -11,13 +11,34 @@
 use std::cell::Cell;
 use std::sync::OnceLock;
 
-/// Layers between launches of a one-token forward. `0` builds the whole forward first.
+/// Layers between launches of a decode forward: one token, a drafted verify, or a few lanes of either. `0` builds
+/// the whole forward first.
 const SWITCH: &str = "MTPLX_QWEN4_LAUNCH_AHEAD";
 
 /// Unset, a forward is built whole and then launched.
 const DEFAULT: usize = 0;
 
+/// Layers between launches of a prompt chunk, as Python's switch of this name: each takes the stream and the
+/// layers' recurrent states, so that a layer's intermediates end with it. `0` launches the chunk whole.
+const CHUNK_SWITCH: &str = "MTPLX_QWEN4_PREFILL_MIDLOOP_EVAL";
+
+/// One attention group of the family.
+const CHUNK_DEFAULT: usize = 4;
+
+/// The fewest rows of a prompt chunk that launches as it is built.
+pub(crate) const CHUNK_MIN_ROWS: usize = 1024;
+
 static SWITCHED: OnceLock<usize> = OnceLock::new();
+static CHUNK_SWITCHED: OnceLock<usize> = OnceLock::new();
+
+/// Layers between launches of a prompt chunk of `rows` rows.
+pub(crate) fn chunk_layers(rows: usize) -> usize {
+    if rows < CHUNK_MIN_ROWS {
+        return 0;
+    }
+    *CHUNK_SWITCHED
+        .get_or_init(|| interval(std::env::var(CHUNK_SWITCH).ok().as_deref(), CHUNK_DEFAULT))
+}
 
 thread_local! {
     static FORCED: Cell<Option<usize>> = const { Cell::new(None) };
@@ -31,7 +52,7 @@ pub struct LaunchAhead {
 }
 
 impl LaunchAhead {
-    /// Launch a one-token forward every `layers` layers (0: only when it is built) until the guard drops.
+    /// Launch a decode forward every `layers` layers (0: only when it is built) until the guard drops.
     pub fn force(layers: usize) -> Self {
         Self {
             previous: FORCED.replace(Some(layers)),
@@ -42,7 +63,7 @@ impl LaunchAhead {
     #[must_use]
     pub fn layers() -> usize {
         FORCED.get().unwrap_or_else(|| {
-            *SWITCHED.get_or_init(|| interval(std::env::var(SWITCH).ok().as_deref()))
+            *SWITCHED.get_or_init(|| interval(std::env::var(SWITCH).ok().as_deref(), DEFAULT))
         })
     }
 }
@@ -53,10 +74,10 @@ impl Drop for LaunchAhead {
     }
 }
 
-/// The switch's value: a number of layers, or the default when it is not one.
-fn interval(raw: Option<&str>) -> usize {
+/// A switch's value: a number of layers, or `unset` when it is not one.
+fn interval(raw: Option<&str>, unset: usize) -> usize {
     raw.and_then(|value| value.trim().parse().ok())
-        .unwrap_or(DEFAULT)
+        .unwrap_or(unset)
 }
 
 /// Whether a forward of `layers` layers launches what it has after layer `index`. Never after the last layer:
@@ -84,11 +105,12 @@ mod tests {
 
     #[test]
     fn the_switch_is_a_number_of_layers() {
-        assert_eq!(interval(Some(" 8 ")), 8);
-        assert_eq!(interval(Some("0")), 0);
+        assert_eq!(interval(Some(" 8 "), 4), 8);
+        assert_eq!(interval(Some("0"), 4), 0);
         for not_a_number in [None, Some(""), Some("yes"), Some("-3")] {
-            assert_eq!(interval(not_a_number), DEFAULT, "{not_a_number:?}");
+            assert_eq!(interval(not_a_number, 4), 4, "{not_a_number:?}");
         }
+        assert_eq!(chunk_layers(CHUNK_MIN_ROWS - 1), 0);
     }
 
     #[test]

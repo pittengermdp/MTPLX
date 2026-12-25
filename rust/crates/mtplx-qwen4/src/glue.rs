@@ -415,6 +415,17 @@ impl<P: Joinable> Projections<P> {
         }
     }
 
+    /// The one projection that gives every output: the joined one, or a lone part.
+    pub(crate) fn whole(&self) -> Option<&P> {
+        match self {
+            Self::Joined { joined, .. } => Some(joined),
+            Self::Separate(parts) => match parts.as_slice() {
+                [part] => Some(part),
+                _ => None,
+            },
+        }
+    }
+
     /// Every part's projection of `x`, in order.
     ///
     /// # Errors

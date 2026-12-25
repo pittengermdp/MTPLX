@@ -5,7 +5,7 @@ use std::path::Path;
 use std::rc::Rc;
 
 use mtplx_mlx::QuantizedLinear;
-use mtplx_mlx::mlx_rs::ops::indexing::{IndexOp, take_axis};
+use mtplx_mlx::mlx_rs::ops::indexing::{IndexOp, argmax_axis, take_axis};
 use mtplx_mlx::mlx_rs::ops::{DequantizeOptions, concatenate, dequantize, stack, tile};
 use mtplx_mlx::mlx_rs::transforms::{async_eval, eval};
 use mtplx_mlx::mlx_rs::{Array, Dtype};
@@ -13,15 +13,17 @@ use mtplx_mlx::mlx_rs::{Array, Dtype};
 use crate::attention::{Attention, KvCache, Rope};
 use crate::block::{BlockDrafter, DraftRing, DraftRow};
 use crate::config::{Config, LayerType};
+use crate::draft_vocab::DraftVocab;
 use crate::gdn::{GatedDeltaNet, GdnCache};
 use crate::glue::{Fusion, Glue};
 use crate::hc_q8;
 use crate::hyper::GatedResidual;
 use crate::kv_int8;
-use crate::launch_ahead::{LaunchAhead, launches_after};
+use crate::launch_ahead::{LaunchAhead, chunk_layers, launches_after};
 use crate::moe::SparseMoe;
 use crate::mtp::{MtpCache, MtpHead};
 use crate::ple::{NgramTable, Ple, PleCache};
+use crate::ranked::{self, Law, Ranked};
 use crate::vision::VisionPrompt;
 use crate::weights::Weights;
 use crate::{Error, Result};
@@ -69,6 +71,13 @@ impl LayerCache {
     fn set_capture(&mut self, on: bool) {
         self.gdn.capture = on;
         self.ple.capture = on;
+    }
+
+    /// What a layer's recurrences carry on; attention reads its own keys and values in the forward that wrote them.
+    fn recurrent(&self) -> impl Iterator<Item = &Array> {
+        [&self.gdn.conv, &self.gdn.state, &self.ple.conv]
+            .into_iter()
+            .flatten()
     }
 
     pub(crate) fn arrays(&self) -> impl Iterator<Item = &Array> {
@@ -240,6 +249,8 @@ pub struct Model {
     rope: Rope,
     table: Option<NgramTable>,
     mtp: Option<MtpHead>,
+    /// The compact vocabulary the MTP head drafts from, where the pack's `lm_head` has one.
+    draft_vocab: Option<DraftVocab>,
     drafter: Option<BlockDrafter>,
     /// Whether a short forward advises its table rows first
     /// ([`Model::set_decode_prefetch`]).
@@ -265,6 +276,14 @@ impl Caches<'_, '_> {
         match self {
             Self::One(cache) => cache.capturing(),
             Self::Lanes(lanes) => !lanes.is_empty() && lanes.iter().all(|lane| lane.capturing()),
+        }
+    }
+
+    /// The layers a sequence's cache holds.
+    fn layers(&self) -> usize {
+        match self {
+            Self::One(cache) => cache.layers.len(),
+            Self::Lanes(lanes) => lanes.first().map_or(0, |cache| cache.layers.len()),
         }
     }
 }
@@ -399,6 +418,7 @@ impl Model {
                 rope,
                 table,
                 mtp: None,
+                draft_vocab: None,
                 drafter: None,
                 decode_prefetch: true,
                 glue,
@@ -419,6 +439,7 @@ impl Model {
     pub fn attach_mtp(&mut self, pack: &Path) -> Result<Vec<String>> {
         let (head, unused) = MtpHead::load(pack, self.config.clone(), self.glue)?;
         self.mtp = Some(head);
+        self.draft_vocab = DraftVocab::cut(&self.lm_head)?;
         Ok(unused)
     }
 
@@ -679,9 +700,9 @@ impl Model {
     /// `TextModel.mtp_forward`: run the head over `widened` (`[1, S, hc *
     /// hidden]`, the trunk's stream after its last layer at positions `t`)
     /// and `tokens` (`[1, S]` int32, the tokens at `t + 1`), appending `S`
-    /// rows to `cache` (a fresh one is `MtpCache::default()`). Return the head's logits `[1, S, vocab]` when
-    /// `logits` is set, and its stream before the mixer `[1, S, hc *
-    /// hidden]`, which the next depth reads.
+    /// rows to `cache` (a fresh one is `MtpCache::default()`). Return the
+    /// head's stream before the mixer `[1, S, hc * hidden]`, which
+    /// [`Model::mtp_pick`] and the next depth read.
     ///
     /// # Errors
     ///
@@ -691,12 +712,8 @@ impl Model {
         widened: &Array,
         tokens: &Array,
         cache: &mut MtpCache,
-        logits: bool,
-    ) -> Result<(Option<Array>, Array)> {
-        let head = self
-            .mtp
-            .as_ref()
-            .ok_or_else(|| Error::Config("the MTP head is not loaded".into()))?;
+    ) -> Result<Array> {
+        let head = self.mtp_head()?;
         // Row `r` pairs the trunk's row at `offset + r` with the token at
         // `offset + r + 1` (`spliced_embeddings_for_window`).
         let embedded = spliced(
@@ -712,19 +729,52 @@ impl Model {
             LayerCaches::One(&mut cache.layer),
             &mut |_, _| {},
         )?;
-        let logits = if logits {
-            Some(self.lm_head.forward(&head.mixer.mix_only(&stream)?)?)
-        } else {
-            None
-        };
-        Ok((logits, stream))
+        Ok(stream)
+    }
+
+    fn mtp_head(&self) -> Result<&MtpHead> {
+        self.mtp
+            .as_ref()
+            .ok_or_else(|| Error::Config("the MTP head is not loaded".into()))
+    }
+
+    /// The token the head drafts at each row of `stream` (what
+    /// [`Model::mtp_forward`] or [`Model::mtp_forward_lanes`] returned),
+    /// `[batch, S]`: the best of the compact draft vocabulary, or of the
+    /// whole one for a pack without it.
+    ///
+    /// # Errors
+    ///
+    /// Fails without a loaded head, or when MLX rejects a shape.
+    pub fn mtp_pick(&self, stream: &Array) -> Result<Array> {
+        let read = self.mtp_head()?.mixer.mix_only(stream)?;
+        match &self.draft_vocab {
+            Some(vocab) => vocab.tokens(&argmax_axis(vocab.logits(&read)?, -1, None)?),
+            None => Ok(argmax_axis(self.lm_head.forward(&read)?, -1, None)?),
+        }
+    }
+
+    /// What the head proposes at the one row of `stream` under `law`, over the vocabulary [`Model::mtp_pick`]
+    /// picks from, with a token drawn by `uniform`.
+    ///
+    /// # Errors
+    ///
+    /// Fails without a loaded head, for more than one row, or when MLX rejects a shape.
+    pub fn mtp_draw(&self, stream: &Array, law: Law, uniform: f32) -> Result<Ranked> {
+        let read = self.mtp_head()?.mixer.mix_only(stream)?;
+        match &self.draft_vocab {
+            Some(vocab) => {
+                ranked::rank(&vocab.logits(&read)?, Some(vocab.table()), law, &[uniform])
+            }
+            None => ranked::rank(&self.lm_head.forward(&read)?, None, law, &[uniform]),
+        }
     }
 
     /// [`Model::mtp_forward`] over one row of each lane: `widened` is
     /// `[lanes, 1, hc * hidden]` and `tokens` `[lanes, 1]`, batch row `b`
     /// lane `b`, whose head cache is `caches[b]`. Each lane's row goes to its
-    /// own head cache and attends over its own rows only. Return the logits
-    /// `[lanes, 1, vocab]` and the head's stream `[lanes, 1, hc * hidden]`.
+    /// own head cache and attends over its own rows only. Return the head's
+    /// stream `[lanes, 1, hc * hidden]`.
     ///
     /// # Errors
     ///
@@ -735,11 +785,8 @@ impl Model {
         widened: &Array,
         tokens: &Array,
         caches: &mut [&mut MtpCache],
-    ) -> Result<(Array, Array)> {
-        let head = self
-            .mtp
-            .as_ref()
-            .ok_or_else(|| Error::Config("the MTP head is not loaded".into()))?;
+    ) -> Result<Array> {
+        let head = self.mtp_head()?;
         let lanes = usize::try_from(widened.shape()[0]).ok();
         if lanes != Some(caches.len()) || widened.shape()[1] != 1 {
             return Err(Error::Config(format!(
@@ -766,8 +813,7 @@ impl Model {
             LayerCaches::Lanes(&mut layers),
             &mut |_, _| {},
         )?;
-        let logits = self.lm_head.forward(&head.mixer.mix_only(&stream)?)?;
-        Ok((logits, stream))
+        Ok(stream)
     }
 
     /// Keep the first `keep` of the `verified` rows the last forward added to
@@ -1039,11 +1085,7 @@ impl Model {
         let mut hidden = tile(&embedded, &[1, 1, self.config.text.hc_count])?;
         observe("layer_in_0", &hidden);
         let mut tapped: Vec<(usize, Array)> = Vec::new();
-        let ahead = if logits_keep.is_some() && batch * rows == 1 {
-            LaunchAhead::layers()
-        } else {
-            0
-        };
+        let early = Early::of(caches, batch * rows, logits_keep.is_some());
         for (index, layer) in self.layers.iter().enumerate() {
             let missing = || Error::Config(format!("a cache has no layer {index}"));
             let mut lane_layers: Vec<&mut LayerCache>;
@@ -1068,9 +1110,7 @@ impl Model {
             }
             hidden = next;
             observe(&format!("layer_{index:02}"), &hidden);
-            if launches_after(index, self.layers.len(), ahead) {
-                async_eval([&hidden])?;
-            }
+            early.launch(index, &hidden, caches)?;
         }
         let last = self.layers.len().saturating_sub(1);
         let tap_last = tap_layers.contains(&last);
@@ -1166,8 +1206,7 @@ impl Model {
                 .mlp_hc
                 .verify_read_after(&layer.attn_hc, &read, &block)?
         } else {
-            let streams = layer.attn_hc.write(&read, &block)?;
-            layer.mlp_hc.read(streams)?
+            layer.mlp_hc.read_after(&layer.attn_hc, &read, &block)?
         };
         observe("moe_in", &read.mixed);
         if let Some(written) = layer.moe.fused_write(&read)? {
@@ -1176,6 +1215,46 @@ impl Model {
         let block = layer.moe.forward_observed(&read.mixed, observe)?;
         observe("moe", &block);
         Ok((layer.mlp_hc.write(&read, &block)?, mixed))
+    }
+}
+
+/// Which layers of a forward start on the GPU before the rest of it is built ([`crate::launch_ahead`]).
+#[derive(Clone, Copy)]
+enum Early {
+    /// A decode forward: the stream, every so many layers.
+    Decode(usize),
+    /// A prompt chunk of one sequence: the stream and what the recurrences of those layers carry on.
+    Chunk(usize),
+}
+
+impl Early {
+    fn of(caches: &Caches<'_, '_>, positions: usize, emits: bool) -> Self {
+        match caches {
+            _ if emits && positions <= DECODE_PREFETCH_MAX_POSITIONS => {
+                Self::Decode(LaunchAhead::layers())
+            }
+            Caches::One(_) if !emits => Self::Chunk(chunk_layers(positions)),
+            _ => Self::Decode(0),
+        }
+    }
+
+    /// Launch what layer `index` completes.
+    fn launch(self, index: usize, hidden: &Array, caches: &Caches<'_, '_>) -> Result<()> {
+        match (self, caches) {
+            (Self::Decode(every), caches) if launches_after(index, caches.layers(), every) => {
+                async_eval([hidden])?;
+            }
+            (Self::Chunk(every), Caches::One(cache))
+                if launches_after(index, cache.layers.len(), every) =>
+            {
+                let group = &cache.layers[index + 1 - every..=index];
+                async_eval(
+                    std::iter::once(hidden).chain(group.iter().flat_map(LayerCache::recurrent)),
+                )?;
+            }
+            _ => {}
+        }
+        Ok(())
     }
 }
 

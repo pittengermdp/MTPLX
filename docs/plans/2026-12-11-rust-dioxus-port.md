@@ -8361,3 +8361,27 @@ internally closed. **`moe` is 94.6% of the port's counted verify forward.**
 process at 53-69% CPU; the ms columns in the artifact must not be quoted. Step counts are deterministic code
 paths and are unaffected. The authoritative timing figures remain the 2026-12-19 class-timing run and last
 night's sweep.
+
+## Python's remaining kernel lanes are in the port; their milliseconds are not measured (built 2026-12-25)
+
+The grouped three-launch expert block above is built, and so are the lanes that decide a drafted round and the
+first token. `rust/tools/parity/README.md`, "The rest of Python's lanes in the port", lists each with its switch
+and what its bits were held to.
+
+- **Decode and verify:** the expert block at any row count for the trunk and the MTP head, stream reads in three
+  launches, the GDN step in one, the cut draft vocabulary, and drafts launched depth by depth.
+- **Sampled requests can draft with the MTP head**, Python's fallback. Production's flags name that mode
+  (`--generation-mode mtp --depth 2`), but `MTPLX_SPECULATION_MODE=auto` loads the block drafter for this pack, so
+  the arm that stands for production is `--block-width N --sampled-speculation`, as the sections above have it.
+- **Prompt chunks:** the GDN's work around its recurrence, the wide stream read, the expert block's last steps,
+  dense multiplies for wide projections, launches inside a chunk, and the narrow tile plan.
+
+Not ported:
+
+1. Python's tiled affine `down` of the prompt experts, on 19 of the 40 layers.
+2. The QSA launch cuts: the epilogue, `rows_attend`, the select widths, the pooled update and the block top-k.
+3. Python's 4,096-row prompt chunks. `MTPLX_PREFILL_CHUNK_SIZE=4096` gives the port the same spans, so that one
+   is an arm to time, not code to write.
+
+**What decides it:** one quiet window with block-drafted arms, greedy and sampled, beside the one-token ones, and
+each lane switched off by itself. Until then this section claims bits and launch counts, and no speed.

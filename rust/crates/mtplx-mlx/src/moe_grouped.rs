@@ -19,6 +19,10 @@
 //! The kernels have the pack's sizes compiled in, so [`GroupedMoe::new`] declines any other shape or packing
 //! and the block keeps its stock path.
 //!
+//! The MTP head's block has another packing, 4-bit affine routed projections, and Python runs it fused one row at
+//! a time. The port takes those one-row texts, and runs a call of more rows (lanes drafting together) with each
+//! row alone.
+//!
 //! ## One-expert views
 //!
 //! The kernels index a whole expert stack (134 to 268 MB) but bind it as its first expert only. The view shares
@@ -28,8 +32,15 @@
 //! ## Row stability
 //!
 //! A row's result can depend on the row count, because MLX's own one-row and many-row products differ in their
-//! arithmetic and these kernels copy each. Under [`RowStable`] every row therefore runs on its own through the
-//! one-row launches, so a verify forward reproduces what decoding those tokens one at a time gives.
+//! arithmetic and these kernels copy each. A greedy verify has to give what decoding its tokens one at a time
+//! gives, so under [`RowStable`] Python leaves this lane for its stock block. The port stays in it: Python's
+//! one-row text, reading its row from the grid's second axis ([`Step::each_row`]), runs every row of a call of
+//! any width in the same three launches with the one-row arithmetic untouched.
+//!
+//! ## The write weights
+//!
+//! The hyper-connection read ends in `2 * sigmoid(..)`. The last launch can do that doubling itself
+//! ([`Inject::Half`]), which saves the block one launch and moves no bit: doubling is exact.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -53,8 +64,7 @@ pub const INTER: i32 = 512;
 pub const TOP_K: i32 = 8;
 /// Hyper-connection streams.
 pub const STREAMS: i32 = 4;
-/// The most rows one set of launches takes; wider calls keep the stock block, except row by row under
-/// [`RowStable`].
+/// The most rows Python's launches take together; wider calls keep the stock block, except under [`RowStable`].
 pub const MAX_ROWS: i32 = 10;
 /// The most rows whose routing folds into the gate and up launch.
 const FOLD_MAX_ROWS: i32 = 3;
@@ -129,6 +139,52 @@ pub enum Step {
     DownLut4,
     /// [`Step::DownLut4`] for an 8-bit affine routed down projection.
     DownAffine8,
+    /// [`Step::Folded`] for 4-bit affine routed projections, one row at a time.
+    FoldedAffine4,
+    /// [`Step::DownLut4`] for a 4-bit affine routed down projection, one row at a time.
+    DownAffine4,
+}
+
+/// How a call's rows are computed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Rows {
+    /// All at once, by Python's launches for this many rows.
+    Together(i32),
+    /// Each as a one-row call computes it: Python's one-row launches, run over this many rows ([`each_row`]).
+    Alone(i32),
+}
+
+impl Rows {
+    const fn count(self) -> i32 {
+        match self {
+            Self::Together(rows) | Self::Alone(rows) => rows,
+        }
+    }
+
+    /// The row count compiled into the kernels.
+    const fn compiled(self) -> i32 {
+        match self {
+            Self::Together(rows) => rows,
+            Self::Alone(_) => 1,
+        }
+    }
+}
+
+/// The per-stream write weights of a hyper-connection read, `2 * sigmoid(..)`.
+#[derive(Debug, Clone, Copy)]
+pub enum Inject<'a> {
+    /// The weights.
+    Whole(&'a Array),
+    /// The sigmoid alone. The last launch doubles it, which is exact.
+    Half(&'a Array),
+}
+
+impl Inject<'_> {
+    const fn array(&self) -> &Array {
+        match self {
+            Self::Whole(array) | Self::Half(array) => array,
+        }
+    }
 }
 
 /// A kernel's text and signature, before its row count is filled in.
@@ -169,6 +225,19 @@ const FOLDED_IN: &[&str] = &[
     "scales",
     "silu_table",
     "gu_signs",
+    "shared_logits",
+    "shared_gu_w",
+    "shared_gu_s",
+    "shared_gu_b",
+    "gate_table",
+];
+const FOLDED_AFFINE4_IN: &[&str] = &[
+    "value",
+    "logits",
+    "weights",
+    "scales",
+    "biases",
+    "silu_table",
     "shared_logits",
     "shared_gu_w",
     "shared_gu_s",
@@ -222,7 +291,7 @@ const DOWN_LUT4_IN: &[&str] = &[
     "hyper",
     "inject",
 ];
-const DOWN_AFFINE8_IN: &[&str] = &[
+const DOWN_AFFINE_IN: &[&str] = &[
     "routed_h",
     "weights",
     "scales",
@@ -263,6 +332,12 @@ static FOLDED_ROWS: Text = text!(
     FOLDED_IN,
     FOLDED_OUT
 );
+static FOLDED_AFFINE4: Text = text!(
+    "folded_affine4_one",
+    "mtplx_moe_folded_rglu_fast_m1_h2048_i512_e256_k8_n1_b4g32_sh_si512_sb8g64_sp_st",
+    FOLDED_AFFINE4_IN,
+    FOLDED_OUT
+);
 static TAIL: Text = text!(
     "route_tail",
     "mtplx_moe_grouped_route_tailbm_sh_m@ROWS@_e256_k8_n1",
@@ -296,13 +371,19 @@ static DOWN_LUT4_ROWS: Text = text!(
 static DOWN_AFFINE8_ONE: Text = text!(
     "fused_down_affine8_one",
     "mtplx_moe_fused_down_res4_m1_h2048_i512_k8_b8g64_si512_sb8g64_st",
-    DOWN_AFFINE8_IN,
+    DOWN_AFFINE_IN,
     DOWN_OUT
 );
 static DOWN_AFFINE8_ROWS: Text = text!(
     "fused_down_affine8_rows",
     "mtplx_moe_fused_down_res4_mw_h2048_i512_k8_b8g64_si512_sb8g64_st",
-    DOWN_AFFINE8_IN,
+    DOWN_AFFINE_IN,
+    DOWN_OUT
+);
+static DOWN_AFFINE4: Text = text!(
+    "fused_down_affine4_one",
+    "mtplx_moe_fused_down_res4_m1_h2048_i512_k8_b4g32_si512_sb8g64_st",
+    DOWN_AFFINE_IN,
     DOWN_OUT
 );
 
@@ -325,7 +406,76 @@ fn filled(template: &str, rows: i32) -> String {
         })
 }
 
+/// What turns Python's one-row text into one that runs over the grid's rows: the row it works on, and that row's
+/// offset wherever the text reads or writes row 0. The arithmetic stays Python's, so each row comes out as its
+/// one-row call does.
+const EACH_LOGITS: &[(&str, &str)] = &[
+    (
+        "const uint blk = threadgroup_position_in_grid.x;",
+        "const uint blk = threadgroup_position_in_grid.x;\n        const uint row = threadgroup_position_in_grid.y;",
+    ),
+    ("x_p = x + lane * 4u;", "x_p = x + row * 2048u + lane * 4u;"),
+    ("x_p = x + lane * 8u;", "x_p = x + row * 2048u + lane * 8u;"),
+    ("shared_logits[0] =", "shared_logits[row] ="),
+    ("logits[row0] =", "logits[row * 256u + row0] ="),
+    ("logits[row1] =", "logits[row * 256u + row1] ="),
+];
+/// Each row has four rows of threadgroups: two halves of its top 8, then its shared expert's two.
+const EACH_FOLDED: &[(&str, &str)] = &[
+    (
+        "const uint y_id = threadgroup_position_in_grid.y;",
+        "const uint row = threadgroup_position_in_grid.y / 4u;\n    const uint y_id = threadgroup_position_in_grid.y % 4u;",
+    ),
+    ("const uint row = y_id / SPLITS;", ""),
+    (
+        "sx_p = value + lane * 8u;",
+        "sx_p = value + row * HIDDEN + lane * 8u;",
+    ),
+    ("shared_h[scol0] ", "shared_h[row * INTER + scol0] "),
+    (
+        "shared_h[scol0 + 1u] ",
+        "shared_h[row * INTER + scol0 + 1u] ",
+    ),
+];
+const EACH_DOWN: &[(&str, &str)] = &[(
+    "sx_p = shared_h + lane * 8u;",
+    "sx_p = shared_h + row * INTER + lane * 8u;",
+)];
+/// The last launch taking [`Inject::Half`].
+const HALF: &[(&str, &str)] = &[(
+    "float(inject[row * 4u + stream])",
+    "(2.0f * float(inject[row * 4u + stream]))",
+)];
+
+/// `text` with each of `edits` made. Each must apply at one place exactly: the text is Python's, and one that
+/// moved must fail here rather than compute something else.
+fn edited(text: String, edits: &[(&str, &str)]) -> Result<String> {
+    edits
+        .iter()
+        .try_fold(text, |text, (from, to)| match text.matches(from).count() {
+            1 => Ok(text.replacen(from, to, 1)),
+            count => Err(Error::Format(format!(
+                "a fused expert kernel has {from:?} {count} times"
+            ))),
+        })
+}
+
+/// One kernel: a launch, the rows compiled into it (`None`: any, each alone) and whether it doubles the write
+/// weights.
+type Key = (Step, Option<i32>, bool);
+
 impl Step {
+    /// The edits that make this launch's one-row text run each of many rows.
+    const fn each_row(self) -> &'static [(&'static str, &'static str)] {
+        match self {
+            Self::RouteLogits => EACH_LOGITS,
+            Self::Folded | Self::FoldedAffine4 => EACH_FOLDED,
+            Self::DownLut4 | Self::DownAffine8 | Self::DownAffine4 => EACH_DOWN,
+            // One row never takes these.
+            Self::RouteTail | Self::GroupedGlu => &[],
+        }
+    }
+
     fn text(self, rows: i32) -> &'static Text {
         match (self, rows) {
             (Self::RouteLogits, 1) => &LOGITS_ONE,
@@ -339,6 +489,8 @@ impl Step {
             (Self::DownLut4, _) => &DOWN_LUT4_ROWS,
             (Self::DownAffine8, 1) => &DOWN_AFFINE8_ONE,
             (Self::DownAffine8, _) => &DOWN_AFFINE8_ROWS,
+            (Self::FoldedAffine4, _) => &FOLDED_AFFINE4,
+            (Self::DownAffine4, _) => &DOWN_AFFINE4,
         }
     }
 
@@ -356,7 +508,7 @@ impl Step {
                 ((groups * 32, 1, 1), (32, 1, 1))
             }
             // 64 column tiles by two halves of the top 8 a row, then the shared expert's tiles.
-            Self::Folded => {
+            Self::Folded | Self::FoldedAffine4 => {
                 let shared = if rows == 1 { 2 } else { 1 };
                 ((INTER / 8 * 128, rows * 2 + shared, 1), (128, 1, 1))
             }
@@ -366,7 +518,18 @@ impl Step {
             }
             Self::GroupedGlu => ((INTER / 8 * 128, rows * TOP_K + 1, 1), (128, 1, 1)),
             // Four simdgroups of routed experts and one of the shared, four columns a threadgroup.
-            Self::DownLut4 | Self::DownAffine8 => ((HIDDEN / 4 * 160, rows, 1), (160, 1, 1)),
+            Self::DownLut4 | Self::DownAffine8 | Self::DownAffine4 => {
+                ((HIDDEN / 4 * 160, rows, 1), (160, 1, 1))
+            }
+        }
+    }
+
+    /// The grid and threadgroup of a call: Python's, or its one-row launch repeated down the grid's rows.
+    fn grid(self, rows: Rows) -> ((i32, i32, i32), (i32, i32, i32)) {
+        let ((x, y, z), threadgroup) = self.threads(rows.compiled());
+        match rows {
+            Rows::Together(_) => ((x, y, z), threadgroup),
+            Rows::Alone(rows) => ((x, y * rows, z), threadgroup),
         }
     }
 
@@ -374,26 +537,36 @@ impl Step {
     const fn site(self) -> &'static str {
         match self {
             Self::RouteLogits => "moe_grouped.route_logits",
-            Self::Folded => "moe_grouped.folded",
+            Self::Folded | Self::FoldedAffine4 => "moe_grouped.folded",
             Self::RouteTail => "moe_grouped.route_tail",
             Self::GroupedGlu => "moe_grouped.glu",
-            Self::DownLut4 | Self::DownAffine8 => "moe_grouped.down",
+            Self::DownLut4 | Self::DownAffine8 | Self::DownAffine4 => "moe_grouped.down",
         }
     }
 }
 
 thread_local! {
-    /// The kernels by launch and row count. They are not `Send`; the engine runs every forward on one thread.
-    static KERNELS: RefCell<HashMap<(Step, i32), MetalKernel>> = RefCell::new(HashMap::new());
+    /// The kernels built so far. They are not `Send`; the engine runs every forward on one thread.
+    static KERNELS: RefCell<HashMap<Key, MetalKernel>> = RefCell::new(HashMap::new());
 }
 
-fn build(step: Step, rows: i32) -> Result<MetalKernel> {
+fn build((step, compiled, half): Key) -> Result<MetalKernel> {
+    let rows = compiled.unwrap_or(1);
     let text = step.text(rows);
+    let (mut name, mut body) = (filled(text.name, rows), filled(text.body, rows));
+    if compiled.is_none() {
+        name += "_each";
+        body = edited(body, step.each_row())?;
+    }
+    if half {
+        name += "_half";
+        body = edited(body, HALF)?;
+    }
     Ok(MetalKernel::new(
-        &filled(text.name, rows),
+        &name,
         text.inputs,
         text.outputs,
-        &filled(text.body, rows),
+        &body,
         MetalKernelOptions {
             header: filled(text.header, rows),
             ensure_row_contiguous: true,
@@ -409,22 +582,29 @@ fn output(shape: &[i32], dtype: Dtype) -> MetalKernelOutput {
     }
 }
 
-/// Run `step` over `rows` rows and return its `N` outputs.
+/// Run `step` over `rows` and return its `N` outputs. `half` is for the last launch: its write weights are
+/// [`Inject::Half`].
 fn launch<const N: usize>(
     step: Step,
-    rows: i32,
+    rows: Rows,
+    half: bool,
     inputs: &[&Array],
     outputs: &[MetalKernelOutput; N],
 ) -> Result<[Array; N]> {
     crate::launches::note(step.site());
-    let (grid, threadgroup) = step.threads(rows);
+    let (grid, threadgroup) = step.grid(rows);
+    let key = match rows {
+        Rows::Together(rows) => (step, Some(rows), half),
+        Rows::Alone(_) => (step, None, half),
+    };
     let got = KERNELS.with(|cells| {
         let mut cells = cells.borrow_mut();
-        let kernel = match cells.entry((step, rows)) {
+        let kernel = match cells.entry(key) {
             std::collections::hash_map::Entry::Occupied(slot) => slot.into_mut(),
-            std::collections::hash_map::Entry::Vacant(slot) => slot.insert(build(step, rows)?),
+            std::collections::hash_map::Entry::Vacant(slot) => slot.insert(build(key)?),
         };
-        // SAFETY: this is Python's launch of the same text at the same grid. Every size the kernels index by is
+        // SAFETY: this is Python's launch of the same text at the same grid, or its one-row launch with each row
+        // of the grid at that row's offsets, over outputs of as many rows. Every size the kernels index by is
         // compiled in, and `GroupedMoe::new` accepts only weights of those shapes and dtypes in row-major
         // storage, with the expert stacks bound as views of buffers that hold all `EXPERTS` experts and expert
         // indices taken from a top-k over `EXPERTS` logits. `GroupedMoe::serves` checks the activations. Each
@@ -464,8 +644,22 @@ fn row_major(array: &Array) -> bool {
 pub enum Down<'a> {
     /// `lut4_lm`, 4-bit codes in groups of 32, its input rotated in blocks of 32 with signs.
     Lut4(&'a Lut4Switch),
-    /// Affine, 8-bit in groups of 64.
+    /// Affine, 8-bit in groups of 64, or 4-bit in groups of 32 beside [`GateUp::Affine`].
     Affine(&'a QuantizedSwitch),
+}
+
+/// The routed gate and up projections a block has.
+#[derive(Debug, Clone, Copy)]
+pub enum GateUp<'a> {
+    /// `lut4_lm`, one `[gate | up]` stack ([`Lut4Switch::paired_from`]).
+    Lut4(&'a Lut4Switch),
+    /// Affine, 4-bit in groups of 32.
+    Affine {
+        /// `switch_mlp.gate_proj`.
+        gate: &'a QuantizedSwitch,
+        /// `switch_mlp.up_proj`.
+        up: &'a QuantizedSwitch,
+    },
 }
 
 /// The weights of one expert block.
@@ -481,13 +675,13 @@ pub struct Parts<'a> {
     pub shared_down: &'a QuantizedLinear,
     /// `shared_expert_gate`.
     pub shared_expert_gate: &'a QuantizedLinear,
-    /// The routed gate and up as one `[gate | up]` stack ([`Lut4Switch::paired_from`]).
-    pub gate_up: &'a Lut4Switch,
+    /// The routed gate and up.
+    pub gate_up: GateUp<'a>,
     /// The routed down projection.
     pub down: Down<'a>,
 }
 
-/// An affine 8-bit, group-64 weight as the kernels bind it.
+/// An affine weight as the kernels bind it.
 struct Pack {
     weight: Array,
     scales: Array,
@@ -503,19 +697,53 @@ impl Pack {
         }
     }
 
+    /// The first expert of an affine stack ([`one_expert_view`]).
+    fn one_expert(stack: &QuantizedSwitch) -> Result<Self> {
+        Ok(Self {
+            weight: one_expert_view(&stack.weight)?,
+            scales: one_expert_view(&stack.scales)?,
+            biases: one_expert_view(&stack.biases)?,
+        })
+    }
+
     const fn arrays(&self) -> [&Array; 3] {
         [&self.weight, &self.scales, &self.biases]
     }
 }
 
-/// The routed down projection's arrays, its stacks as one-expert views.
-enum DownPack {
+/// A routed projection's arrays, its stacks as one-expert views.
+enum Routes {
     Lut4 {
         weight: Array,
         scales: Array,
         signs: Array,
     },
     Affine8(Pack),
+    Affine4(Pack),
+}
+
+impl Routes {
+    fn lut4(stack: &Lut4Switch) -> Result<Self> {
+        Ok(Self::Lut4 {
+            weight: one_expert_view(&stack.weight)?,
+            scales: one_expert_view(&stack.scales)?,
+            signs: stack
+                .signs
+                .clone()
+                .ok_or_else(|| Error::Format("a rotated lut4_lm stack without signs".into()))?,
+        })
+    }
+
+    const fn arrays(&self) -> [&Array; 3] {
+        match self {
+            Self::Lut4 {
+                weight,
+                scales,
+                signs,
+            } => [weight, scales, signs],
+            Self::Affine8(pack) | Self::Affine4(pack) => pack.arrays(),
+        }
+    }
 }
 
 /// One expert block's weights, laid out for the fused launches.
@@ -524,9 +752,9 @@ pub struct GroupedMoe {
     shared_expert_gate: Pack,
     shared_gate_up: Pack,
     shared_down: Pack,
-    /// The routed `[gate | up]` codes, scales and input signs.
-    gate_up: [Array; 3],
-    down: DownPack,
+    /// The routed `[gate | up]`.
+    gate_up: Routes,
+    down: Routes,
     silu: Array,
     gate: Array,
 }
@@ -556,23 +784,39 @@ fn is_lut4(stack: &Lut4Switch, outputs: i32, inputs: i32) -> bool {
             .is_some_and(|s| s.dtype() == Dtype::Int8 && s.shape() == [inputs])
 }
 
+/// Whether `stack` holds `EXPERTS` affine projections of `outputs` by `inputs`: 8-bit in groups of 64 or 4-bit in
+/// groups of 32, with bf16 scales.
+fn is_affine(stack: &QuantizedSwitch, bits: i32, outputs: i32, inputs: i32) -> bool {
+    let group = 8 * bits;
+    stack.bits == bits
+        && stack.group_size == group
+        && stack.weight.dtype() == Dtype::Uint32
+        && stack.weight.shape() == [EXPERTS, outputs, inputs * bits / 32]
+        && [&stack.scales, &stack.biases].iter().all(|a| {
+            a.dtype() == Dtype::Bfloat16 && a.shape() == [EXPERTS, outputs, inputs / group]
+        })
+}
+
 impl Parts<'_> {
     /// Whether these are the Optimized-Speed pack's shapes and packings, which the kernels have compiled in.
     fn served(&self) -> bool {
-        let down = match self.down {
-            Down::Lut4(stack) => is_lut4(stack, HIDDEN, INTER) && !stack.paired,
-            Down::Affine(stack) => {
-                stack.bits == 8
-                    && stack.group_size == 64
-                    && stack.weight.dtype() == Dtype::Uint32
-                    && stack.weight.shape() == [EXPERTS, HIDDEN, INTER / 4]
-                    && [&stack.scales, &stack.biases].iter().all(|a| {
-                        a.dtype() == Dtype::Bfloat16 && a.shape() == [EXPERTS, HIDDEN, INTER / 64]
-                    })
+        let routed = match (self.gate_up, self.down) {
+            (GateUp::Lut4(gate_up), down) => {
+                gate_up.paired
+                    && is_lut4(gate_up, 2 * INTER, HIDDEN)
+                    && match down {
+                        Down::Lut4(stack) => is_lut4(stack, HIDDEN, INTER) && !stack.paired,
+                        Down::Affine(stack) => is_affine(stack, 8, HIDDEN, INTER),
+                    }
             }
+            (GateUp::Affine { gate, up }, Down::Affine(down)) => {
+                is_affine(gate, 4, INTER, HIDDEN)
+                    && is_affine(up, 4, INTER, HIDDEN)
+                    && is_affine(down, 4, HIDDEN, INTER)
+            }
+            (GateUp::Affine { .. }, Down::Lut4(_)) => false,
         };
-        down && self.gate_up.paired
-            && is_lut4(self.gate_up, 2 * INTER, HIDDEN)
+        routed
             && is_q8(self.router, EXPERTS, HIDDEN)
             && is_q8(self.shared_expert_gate, 1, HIDDEN)
             && is_q8(self.shared_gate, INTER, HIDDEN)
@@ -594,17 +838,11 @@ fn one_expert_view(stack: &Array) -> Result<Array> {
     Ok(stack.index(..1))
 }
 
-fn signs_of(stack: &Lut4Switch) -> Result<Array> {
-    stack
-        .signs
-        .clone()
-        .ok_or_else(|| Error::Format("a rotated lut4_lm stack without signs".into()))
-}
-
 impl GroupedMoe {
     /// Lay `parts` out for the fused launches, or `None` when the kernels do not serve their shapes or
-    /// packings. The routed stacks are shared, not copied; the shared expert's gate and up are joined into one
-    /// `[gate | up]` weight (2 MB a block).
+    /// packings. The routed stacks are shared, not copied, except an affine gate and up, which are joined into
+    /// one stack (0.3 GB; only the MTP head's block has them). The shared expert's gate and up are joined into
+    /// one `[gate | up]` weight (2 MB a block).
     ///
     /// # Errors
     ///
@@ -624,28 +862,26 @@ impl GroupedMoe {
             scales: joined(|p| &p.scales)?,
             biases: joined(|p| &p.biases)?,
         };
+        let gate_up = match parts.gate_up {
+            GateUp::Lut4(stack) => Routes::lut4(stack)?,
+            GateUp::Affine { gate, up } => Routes::Affine4(Pack::one_expert(&QuantizedSwitch {
+                weight: concatenate(&[&gate.weight, &up.weight], 1)?,
+                scales: concatenate(&[&gate.scales, &up.scales], 1)?,
+                biases: concatenate(&[&gate.biases, &up.biases], 1)?,
+                ..*gate
+            })?),
+        };
         let down = match parts.down {
-            Down::Lut4(stack) => DownPack::Lut4 {
-                weight: one_expert_view(&stack.weight)?,
-                scales: one_expert_view(&stack.scales)?,
-                signs: signs_of(stack)?,
-            },
-            Down::Affine(stack) => DownPack::Affine8(Pack {
-                weight: one_expert_view(&stack.weight)?,
-                scales: one_expert_view(&stack.scales)?,
-                biases: one_expert_view(&stack.biases)?,
-            }),
+            Down::Lut4(stack) => Routes::lut4(stack)?,
+            Down::Affine(stack) if stack.bits == 4 => Routes::Affine4(Pack::one_expert(stack)?),
+            Down::Affine(stack) => Routes::Affine8(Pack::one_expert(stack)?),
         };
         let lane = Self {
             router: Pack::of(parts.router),
             shared_expert_gate: Pack::of(parts.shared_expert_gate),
             shared_gate_up,
             shared_down: Pack::of(parts.shared_down),
-            gate_up: [
-                one_expert_view(&parts.gate_up.weight)?,
-                one_expert_view(&parts.gate_up.scales)?,
-                signs_of(parts.gate_up)?,
-            ],
+            gate_up,
             down,
             silu: silu_table(Dtype::Bfloat16)?,
             gate: gate_table(Dtype::Bfloat16, true)?,
@@ -655,7 +891,7 @@ impl GroupedMoe {
     }
 
     fn arrays(&self) -> Vec<&Array> {
-        let mut arrays: Vec<&Array> = [
+        [
             &self.router,
             &self.shared_expert_gate,
             &self.shared_gate_up,
@@ -663,24 +899,21 @@ impl GroupedMoe {
         ]
         .into_iter()
         .flat_map(Pack::arrays)
-        .chain(&self.gate_up)
+        .chain(self.gate_up.arrays())
+        .chain(self.down.arrays())
         .chain([&self.silu, &self.gate])
-        .collect();
-        match &self.down {
-            DownPack::Lut4 {
-                weight,
-                scales,
-                signs,
-            } => arrays.extend([weight, scales, signs]),
-            DownPack::Affine8(pack) => arrays.extend(pack.arrays()),
-        }
-        arrays
+        .collect()
+    }
+
+    /// Whether every call runs its rows alone, whatever [`RowStable`] says: Python has only one-row launches for
+    /// this packing.
+    const fn one_row(&self) -> bool {
+        matches!(self.gate_up, Routes::Affine4(_))
     }
 
     /// Whether the launches serve a block input `x` (`[.., HIDDEN]`), the streams it was read from
     /// (`[.., STREAMS * HIDDEN]`) and their write weights (`[.., STREAMS]`): bf16, one to [`MAX_ROWS`] rows.
-    /// Under [`RowStable`] any number of rows, since each runs alone: a wide greedy verify must round as the
-    /// one-row steps it stands for do.
+    /// Under [`RowStable`] any number of rows, since each runs as a call of its own would.
     #[must_use]
     pub fn serves(&self, x: &Array, streams: &Array, inject: &Array) -> bool {
         let Some((&HIDDEN, lead)) = x.shape().split_last() else {
@@ -699,59 +932,58 @@ impl GroupedMoe {
 
     /// The expert block of `x`, written into `streams` with the per-stream weights `inject`: Python's
     /// `moe_grouped_verify.forward(block, x, hyper, inject)`. The arguments must be ones
-    /// [`GroupedMoe::serves`] accepts. Under [`RowStable`] each row runs on its own.
+    /// [`GroupedMoe::serves`] accepts. Under [`RowStable`] each row comes out as its one-row call does.
     ///
     /// # Errors
     ///
     /// Fails when the arguments are not served, or when MLX fails.
-    pub fn write(&self, x: &Array, streams: &Array, inject: &Array) -> Result<Array> {
-        if !self.serves(x, streams, inject) {
+    pub fn write(&self, x: &Array, streams: &Array, inject: Inject<'_>) -> Result<Array> {
+        if !self.serves(x, streams, inject.array()) {
             return Err(Error::Format(format!(
                 "the fused expert launches do not serve {:?} {:?} into {:?} by {:?}",
                 x.shape(),
                 x.dtype(),
                 streams.shape(),
-                inject.shape()
+                inject.array().shape()
             )));
         }
         let rows: i32 = x.shape().iter().product::<i32>() / HIDDEN;
-        if rows == 1 || !RowStable::active() {
-            return self.run([x, streams, inject], rows, &mut |_, _| {});
-        }
-        let flat = [
-            x.reshape(&[rows, HIDDEN])?,
-            streams.reshape(&[rows, STREAMS * HIDDEN])?,
-            inject.reshape(&[rows, STREAMS])?,
-        ];
-        let out = (0..rows)
-            .map(|row| {
-                let one = flat.each_ref().map(|a| a.index(row..row + 1));
-                self.run(one.each_ref(), 1, &mut |_, _| {})
-            })
-            .collect::<Result<Vec<_>>>()?;
-        Ok(concatenate(&out, 0)?.reshape(streams.shape())?)
+        let rows = if rows > 1 && (self.one_row() || RowStable::active()) {
+            Rows::Alone(rows)
+        } else {
+            Rows::Together(rows)
+        };
+        self.run([x, streams], inject, rows, &mut |_, _| {})
     }
 
-    /// The launches for `rows` rows in one go, handing `observe` each output under Python's name for it.
+    /// The launches for `rows`, handing `observe` each output under Python's name for it.
     fn run(
         &self,
-        [x, streams, inject]: [&Array; 3],
-        rows: i32,
+        [x, streams]: [&Array; 2],
+        inject: Inject<'_>,
+        rows: Rows,
         observe: &mut dyn FnMut(&str, &Array),
     ) -> Result<Array> {
         let bf16 = Dtype::Bfloat16;
+        let half = matches!(inject, Inject::Half(_));
+        let inject = inject.array();
         let [router_w, router_s, router_b] = self.router.arrays();
         let [gate_w, gate_s, gate_b] = self.shared_expert_gate.arrays();
         let [logits, shared_logits] = launch(
             Step::RouteLogits,
             rows,
+            false,
             &[x, router_w, router_s, router_b, gate_w, gate_s, gate_b],
-            &[output(&[rows, EXPERTS], bf16), output(&[rows], bf16)],
+            &[
+                output(&[rows.count(), EXPERTS], bf16),
+                output(&[rows.count()], bf16),
+            ],
         )?;
-        let routed = if rows <= FOLD_MAX_ROWS {
-            self.folded(x, &logits, &shared_logits, rows)?
-        } else {
-            self.grouped(x, &logits, &shared_logits, rows)?
+        let routed = match rows {
+            Rows::Together(together) if together > FOLD_MAX_ROWS => {
+                self.grouped(x, &logits, &shared_logits, together)?
+            }
+            _ => self.folded(x, &logits, &shared_logits, rows)?,
         };
         let [shared_w, shared_s, shared_b] = self.shared_down.arrays();
         let Routed {
@@ -772,82 +1004,66 @@ impl GroupedMoe {
         ] {
             observe(name, array);
         }
-        let shape = [output(streams.shape(), bf16)];
-        let [written] = match &self.down {
-            DownPack::Lut4 {
-                weight,
-                scales,
-                signs,
-            } => launch(
-                Step::DownLut4,
-                rows,
-                &[
-                    hidden,
-                    weight,
-                    scales,
-                    expert_ids,
-                    scores,
-                    signs,
-                    shared_hidden,
-                    shared_w,
-                    shared_s,
-                    shared_b,
-                    shared_factor,
-                    streams,
-                    inject,
-                ],
-                &shape,
-            )?,
-            DownPack::Affine8(Pack {
-                weight,
-                scales,
-                biases,
-            }) => launch(
-                Step::DownAffine8,
-                rows,
-                &[
-                    hidden,
-                    weight,
-                    scales,
-                    biases,
-                    expert_ids,
-                    scores,
-                    shared_hidden,
-                    shared_w,
-                    shared_s,
-                    shared_b,
-                    shared_factor,
-                    streams,
-                    inject,
-                ],
-                &shape,
-            )?,
+        let [w, s, last] = self.down.arrays();
+        // The signs go after the routing, the biases before it.
+        let (step, routing) = match &self.down {
+            Routes::Lut4 { .. } => (Step::DownLut4, [expert_ids, scores, last]),
+            Routes::Affine8(_) => (Step::DownAffine8, [last, expert_ids, scores]),
+            Routes::Affine4(_) => (Step::DownAffine4, [last, expert_ids, scores]),
         };
+        let [first, second, third] = routing;
+        let [written] = launch(
+            step,
+            rows,
+            half,
+            &[
+                hidden,
+                w,
+                s,
+                first,
+                second,
+                third,
+                shared_hidden,
+                shared_w,
+                shared_s,
+                shared_b,
+                shared_factor,
+                streams,
+                inject,
+            ],
+            &[output(streams.shape(), bf16)],
+        )?;
         observe("output", &written);
         Ok(written)
     }
 
-    /// Up to three rows: routing folded into the gate and up launch.
+    /// Up to three rows together, or any number alone: routing folded into the gate and up launch.
     fn folded(
         &self,
         x: &Array,
         logits: &Array,
         shared_logits: &Array,
-        rows: i32,
+        rows: Rows,
     ) -> Result<Routed> {
-        let bf16 = Dtype::Bfloat16;
-        let [weight, scales, signs] = &self.gate_up;
+        let (bf16, count) = (Dtype::Bfloat16, rows.count());
+        let [weight, scales, last] = self.gate_up.arrays();
+        // The signs go after the table, the biases before it.
+        let (step, [first, second]) = match &self.gate_up {
+            Routes::Lut4 { .. } => (Step::Folded, [&self.silu, last]),
+            Routes::Affine8(_) | Routes::Affine4(_) => (Step::FoldedAffine4, [last, &self.silu]),
+        };
         let [shared_w, shared_s, shared_b] = self.shared_gate_up.arrays();
         let [hidden, expert_ids, scores, shared_hidden, shared_factor] = launch(
-            Step::Folded,
+            step,
             rows,
+            false,
             &[
                 x,
                 logits,
                 weight,
                 scales,
-                &self.silu,
-                signs,
+                first,
+                second,
                 shared_logits,
                 shared_w,
                 shared_s,
@@ -855,11 +1071,11 @@ impl GroupedMoe {
                 &self.gate,
             ],
             &[
-                output(&[rows, TOP_K, INTER], bf16),
-                output(&[rows, TOP_K], Dtype::Uint32),
-                output(&[rows, TOP_K], bf16),
-                output(&[rows, INTER], bf16),
-                output(&[rows], bf16),
+                output(&[count, TOP_K, INTER], bf16),
+                output(&[count, TOP_K], Dtype::Uint32),
+                output(&[count, TOP_K], bf16),
+                output(&[count, INTER], bf16),
+                output(&[count], bf16),
             ],
         )?;
         Ok(Routed {
@@ -891,7 +1107,8 @@ impl GroupedMoe {
             count,
         ] = launch(
             Step::RouteTail,
-            rows,
+            Rows::Together(rows),
+            false,
             &[logits, shared_logits, &self.gate],
             &[
                 output(&[rows, TOP_K], u32),
@@ -903,11 +1120,12 @@ impl GroupedMoe {
                 output(&[1], u32),
             ],
         )?;
-        let [weight, scales, signs] = &self.gate_up;
+        let [weight, scales, signs] = self.gate_up.arrays();
         let [shared_w, shared_s, shared_b] = self.shared_gate_up.arrays();
         let [hidden, shared_hidden] = launch(
             Step::GroupedGlu,
-            rows,
+            Rows::Together(rows),
+            false,
             &[
                 x, weight, scales, &unique, &offsets, &indices, &count, &self.silu, signs,
                 shared_w, shared_s, shared_b,
@@ -994,6 +1212,8 @@ mod tests {
             Step::GroupedGlu => "grouped_glu".into(),
             Step::DownLut4 => format!("fused_down_lut4_{width}"),
             Step::DownAffine8 => format!("fused_down_affine8_{width}"),
+            Step::FoldedAffine4 => format!("folded_affine4_{width}"),
+            Step::DownAffine4 => format!("fused_down_affine4_{width}"),
         }
     }
 
@@ -1003,6 +1223,9 @@ mod tests {
             steps.push(Step::Folded);
         } else {
             steps.extend([Step::RouteTail, Step::GroupedGlu]);
+        }
+        if rows == 1 {
+            steps.extend([Step::FoldedAffine4, Step::DownAffine4]);
         }
         steps
     }
@@ -1084,18 +1307,24 @@ mod tests {
             .as_dtype(Dtype::Int8)?)
     }
 
-    fn affine(lead: &[i32], out: i32, inputs: i32, seed: u64) -> Result<[Array; 3]> {
+    /// An 8-bit pack in groups of 64, or a 4-bit one in groups of 32.
+    fn affine(lead: &[i32], out: i32, inputs: i32, seed: u64, bits: i32) -> Result<[Array; 3]> {
         let shape = |last: i32| [lead, &[out, last]].concat();
-        let s = scales(&shape(inputs / 64), seed + 2, Dtype::Bfloat16, 0.0005)?;
+        let (top, half) = if bits == 4 {
+            (0.004, -8.0)
+        } else {
+            (0.0005, -128.0)
+        };
+        let s = scales(&shape(inputs / (8 * bits)), seed + 2, Dtype::Bfloat16, top)?;
         let b = s
             .as_dtype(Dtype::Float32)?
-            .multiply(Array::from_f32(-128.0))?
+            .multiply(Array::from_f32(half))?
             .as_dtype(Dtype::Bfloat16)?;
-        Ok([words(&shape(inputs / 4), seed)?, s, b])
+        Ok([words(&shape(inputs * bits / 32), seed)?, s, b])
     }
 
     fn linear(out: i32, inputs: i32, seed: u64) -> Result<QuantizedLinear> {
-        let [weight, scales, biases] = affine(&[], out, inputs, seed)?;
+        let [weight, scales, biases] = affine(&[], out, inputs, seed, 8)?;
         Ok(QuantizedLinear {
             weight,
             scales,
@@ -1114,8 +1343,51 @@ mod tests {
         }
     }
 
+    fn switch(out: i32, inputs: i32, seed: u64, bits: i32) -> Result<QuantizedSwitch> {
+        let [weight, scales, biases] = affine(&[EXPERTS], out, inputs, seed, bits)?;
+        Ok(QuantizedSwitch {
+            weight,
+            scales,
+            biases,
+            group_size: 8 * bits,
+            bits,
+        })
+    }
+
+    fn laid_out(seed: u64, gate_up: GateUp<'_>, down: Down<'_>) -> Result<GroupedMoe> {
+        let shared = linear(2 * INTER, HIDDEN, seed + 40)?;
+        let lane = GroupedMoe::new(&Parts {
+            router: &linear(EXPERTS, HIDDEN, seed)?,
+            shared_gate: &rows_of(&shared, 0..INTER),
+            shared_up: &rows_of(&shared, INTER..2 * INTER),
+            shared_down: &linear(HIDDEN, INTER, seed + 50)?,
+            shared_expert_gate: &linear(1, HIDDEN, seed + 10)?,
+            gate_up,
+            down,
+        })?;
+        Ok(lane.expect("the pack's shapes are served"))
+    }
+
     /// The recorder's `Weights(down, seed)`, as the lane takes a block's.
     fn block(down: &str, seed: u64) -> Result<GroupedMoe> {
+        if down == "affine4" {
+            let whole = switch(2 * INTER, HIDDEN, seed + 20, 4)?;
+            let half = |rows: std::ops::Range<i32>| QuantizedSwitch {
+                weight: whole.weight.index((.., rows.clone())),
+                scales: whole.scales.index((.., rows.clone())),
+                biases: whole.biases.index((.., rows)),
+                ..whole
+            };
+            let (gate, up) = (half(0..INTER), half(INTER..2 * INTER));
+            return laid_out(
+                seed,
+                GateUp::Affine {
+                    gate: &gate,
+                    up: &up,
+                },
+                Down::Affine(&switch(HIDDEN, INTER, seed + 30, 4)?),
+            );
+        }
         let codes = words(&[EXPERTS, 2 * INTER, HIDDEN / 8], seed + 20)?;
         let steps = scales(
             &[EXPERTS, 2 * INTER, HIDDEN / 32],
@@ -1132,7 +1404,6 @@ mod tests {
         };
         let gate_up =
             Lut4Switch::paired_from("test", half(0..INTER), half(INTER..2 * INTER), Some(32), 32)?;
-        let shared = linear(2 * INTER, HIDDEN, seed + 40)?;
         let (lut4, affine8);
         let down = if down == "lut4" {
             lut4 = Lut4Switch::new(
@@ -1150,26 +1421,10 @@ mod tests {
             )?;
             Down::Lut4(&lut4)
         } else {
-            let [weight, scales, biases] = affine(&[EXPERTS], HIDDEN, INTER, seed + 30)?;
-            affine8 = QuantizedSwitch {
-                weight,
-                scales,
-                biases,
-                group_size: 64,
-                bits: 8,
-            };
+            affine8 = switch(HIDDEN, INTER, seed + 30, 8)?;
             Down::Affine(&affine8)
         };
-        let lane = GroupedMoe::new(&Parts {
-            router: &linear(EXPERTS, HIDDEN, seed)?,
-            shared_gate: &rows_of(&shared, 0..INTER),
-            shared_up: &rows_of(&shared, INTER..2 * INTER),
-            shared_down: &linear(HIDDEN, INTER, seed + 50)?,
-            shared_expert_gate: &linear(1, HIDDEN, seed + 10)?,
-            gate_up: &gate_up,
-            down,
-        })?;
-        Ok(lane.expect("the pack's shapes are served"))
+        laid_out(seed, GateUp::Lut4(&gate_up), down)
     }
 
     /// A recorded case's block input, streams and write weights.
@@ -1180,6 +1435,24 @@ mod tests {
             random::uniform::<_, f32>(0.0, 2.0, &[1, rows, STREAMS], &random::key(seed + 2)?)?
                 .as_dtype(Dtype::Bfloat16)?,
         ])
+    }
+
+    /// Every launch output of a call, by Python's name for it.
+    fn observed(
+        lane: &GroupedMoe,
+        [x, streams, inject]: [&Array; 3],
+        rows: Rows,
+    ) -> Result<HashMap<String, Array>> {
+        let mut outputs = HashMap::new();
+        lane.run(
+            [x, streams],
+            Inject::Whole(inject),
+            rows,
+            &mut |name, array| {
+                outputs.insert(name.to_owned(), array.clone());
+            },
+        )?;
+        Ok(outputs)
     }
 
     fn check(down: &str) -> Result<()> {
@@ -1200,10 +1473,7 @@ mod tests {
             let lane = lane.as_ref().expect("a block");
             let [x, streams, inject] = inputs(rows, case["seed"].as_u64().expect("seed"))?;
             assert!(lane.serves(&x, &streams, &inject));
-            let mut outputs = Vec::new();
-            lane.run([&x, &streams, &inject], rows, &mut |name, array| {
-                outputs.push((name.to_owned(), array.clone()));
-            })?;
+            let outputs = observed(lane, [&x, &streams, &inject], Rows::Together(rows))?;
             assert_eq!(
                 outputs.len(),
                 case["digests"].as_object().map_or(0, serde_json::Map::len)
@@ -1231,30 +1501,74 @@ mod tests {
         check("affine8")
     }
 
-    /// Under [`RowStable`] a wide call gives each row what a call of its own gives, and three launches a row.
+    /// The MTP head's packing at one row.
+    #[test]
+    fn the_draft_heads_lane_gives_pythons_bits() -> Result<()> {
+        check("affine4")
+    }
+
+    /// Under [`RowStable`] a call of any width is three launches, and every output of each gives a row what a
+    /// call of its own gives.
     #[test]
     fn row_stable_calls_equal_one_row_calls() -> Result<()> {
-        let lane = block("affine8", 9500)?;
         // Past `MAX_ROWS` too: a wide greedy verify that fell back to the stock block would round its rows
         // unlike the one-row steps it stands for.
-        for rows in [2, 5, MAX_ROWS + 2] {
-            let [x, streams, inject] = inputs(rows, 77)?;
-            let whole = {
-                let _guard = RowStable::enter();
+        for (down, seed) in [("lut4", 9000), ("affine8", 9500), ("affine4", 9700)] {
+            let lane = block(down, seed)?;
+            for rows in [2, 5, MAX_ROWS + 6] {
+                let [x, streams, inject] = inputs(rows, 77)?;
+                assert_eq!(
+                    lane.serves(&x, &streams, &inject),
+                    rows <= MAX_ROWS,
+                    "{rows} rows at once"
+                );
+                // The draft head's rows are alone without the mode, up to the widest call.
+                let _guard = (down != "affine4" || rows > MAX_ROWS).then(RowStable::enter);
                 assert!(lane.serves(&x, &streams, &inject), "{rows} rows");
                 let _ = crate::launches::take();
-                let out = lane.write(&x, &streams, &inject)?;
-                assert_eq!(
-                    crate::launches::take().matching("moe_grouped"),
-                    u32::try_from(3 * rows).expect("a count"),
-                    "{rows} rows"
+                let written = lane.write(&x, &streams, Inject::Whole(&inject))?;
+                assert_eq!(crate::launches::take().total(), 3, "{rows} rows");
+                let alone = observed(&lane, [&x, &streams, &inject], Rows::Alone(rows))?;
+                assert_eq!(digest(&written)?, digest(&alone["output"])?);
+                for row in 0..rows {
+                    let at = |a: &Array| a.index((.., row..row + 1));
+                    let own = [at(&x), at(&streams), at(&inject)];
+                    for (name, one) in observed(&lane, own.each_ref(), Rows::Together(1))? {
+                        // The streams keep the call's `[1, rows, ..]`; everything else is `[rows, ..]`.
+                        let whole = &alone[&name];
+                        let got = if name == "output" {
+                            at(whole)
+                        } else {
+                            whole.index(row..row + 1)
+                        };
+                        assert_eq!(
+                            digest(&got)?,
+                            digest(&one)?,
+                            "{down} {name}, row {row} of {rows}"
+                        );
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Write weights handed over as the bare sigmoid come out as the doubled ones do, however the rows run.
+    #[test]
+    fn halved_write_weights_are_doubled_exactly() -> Result<()> {
+        for (down, seed) in [("lut4", 9000), ("affine8", 9500), ("affine4", 9700)] {
+            let lane = block(down, seed)?;
+            for (rows, row_stable) in [(1, false), (4, false), (3, true)] {
+                let [x, streams, half] = inputs(rows, 79)?;
+                let whole = half.add(&half)?;
+                let _guard = row_stable.then(RowStable::enter);
+                let want = lane.write(&x, &streams, Inject::Whole(&whole))?;
+                let got = lane.write(&x, &streams, Inject::Half(&half))?;
+                assert_eq!(digest(&want)?, digest(&got)?, "{down}, {rows} rows");
+                assert_ne!(
+                    digest(&want)?,
+                    digest(&lane.write(&x, &streams, Inject::Whole(&half))?)?
                 );
-                out
-            };
-            for row in 0..rows {
-                let at = |a: &Array| a.index((.., row..row + 1));
-                let one = lane.write(&at(&x), &at(&streams), &at(&inject))?;
-                assert_eq!(digest(&one)?, digest(&at(&whole))?, "row {row} of {rows}");
             }
         }
         Ok(())
@@ -1267,7 +1581,7 @@ mod tests {
         for (rows, launches) in [(1, 3), (3, 3), (4, 4), (10, 4)] {
             let [x, streams, inject] = inputs(rows, 78)?;
             let _ = crate::launches::take();
-            lane.write(&x, &streams, &inject)?;
+            lane.write(&x, &streams, Inject::Whole(&inject))?;
             assert_eq!(crate::launches::take().total(), launches, "{rows} rows");
         }
         Ok(())
@@ -1277,14 +1591,13 @@ mod tests {
     /// keeps a launch under MLX's per-command-buffer byte limit without copying the experts.
     #[test]
     fn stacks_are_bound_as_one_expert() -> Result<()> {
-        let lane = block("lut4", 9000)?;
-        for stack in &lane.gate_up[..2] {
-            assert_eq!(stack.shape()[0], 1);
+        for (down, seed) in [("lut4", 9000), ("affine4", 9700)] {
+            let lane = block(down, seed)?;
+            for routes in [&lane.gate_up, &lane.down] {
+                let [weight, scales, _] = routes.arrays();
+                assert_eq!((weight.shape()[0], scales.shape()[0]), (1, 1), "{down}");
+            }
         }
-        let DownPack::Lut4 { weight, scales, .. } = &lane.down else {
-            panic!("a lut4 down");
-        };
-        assert_eq!((weight.shape()[0], scales.shape()[0]), (1, 1));
         Ok(())
     }
 
@@ -1311,7 +1624,7 @@ mod tests {
         let lane = block("affine8", 9500)?;
         let [x, streams, inject] = inputs(MAX_ROWS + 1, 79)?;
         assert!(!lane.serves(&x, &streams, &inject));
-        assert!(lane.write(&x, &streams, &inject).is_err());
+        assert!(lane.write(&x, &streams, Inject::Whole(&inject)).is_err());
         let [x, streams, inject] = inputs(1, 80)?;
         let wide = x.as_dtype(Dtype::Float32)?;
         assert!(!lane.serves(&wide, &streams, &inject));

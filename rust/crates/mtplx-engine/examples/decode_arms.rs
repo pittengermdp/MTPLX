@@ -4,8 +4,9 @@
 //! cargo run --release -p mtplx-engine --example decode_arms -- PACK PROMPT_TOKENS ROUNDS ARM...
 //! ```
 //!
-//! An arm is `stock` or `fused` (the expert block, [`FusedExperts`]), with `+N` to launch the forward every `N`
-//! layers while it is built ([`LaunchAhead`]): `stock fused fused+10`. The first arm is the baseline.
+//! An arm names the fused lanes it runs, joined by commas: `experts` ([`FusedExperts`]), `reads` and `steps`
+//! ([`Fused`]), or `all`, or `none`. `+N` launches the forward every `N` layers while it is built
+//! ([`LaunchAhead`]): `none experts experts,reads all all+10`. The first arm is the baseline.
 //!
 //! One greedy generation switches arms every [`BLOCK`] tokens. A round runs the arms in order and then in
 //! reverse, so a drift of the machine falls on all of them alike. A step launches the next forward before it
@@ -22,7 +23,8 @@ use std::time::Instant;
 
 use mtplx_engine::Engine;
 use mtplx_mlx::FusedExperts;
-use mtplx_qwen4::LaunchAhead;
+use mtplx_qwen4::fused::Forced;
+use mtplx_qwen4::{Fused, LaunchAhead};
 
 /// Tokens an arm runs before the next takes over.
 const BLOCK: usize = 24;
@@ -31,32 +33,47 @@ const SETTLE: usize = 4;
 /// Tokens each arm decodes before the first timed block, while its kernels compile.
 const WARM: usize = 16;
 
-/// One arm: which expert block, and how many layers between launches.
+/// One arm: which fused lanes run, and how many layers between launches.
 #[derive(Clone)]
 struct Arm {
     name: String,
-    fused: bool,
+    experts: bool,
+    reads: bool,
+    steps: bool,
     ahead: usize,
 }
 
+/// The guards that hold an arm's lanes on this thread.
+type Held = (FusedExperts, Forced, Forced, LaunchAhead);
+
 impl Arm {
     fn parse(name: &str) -> Result<Self, Box<dyn Error>> {
-        let (block, ahead) = name.split_once('+').unwrap_or((name, "0"));
-        let fused = match block {
-            "stock" => false,
-            "fused" => true,
-            _ => return Err(format!("{name}: an arm starts with stock or fused").into()),
-        };
-        Ok(Self {
+        let (lanes, ahead) = name.split_once('+').unwrap_or((name, "0"));
+        let mut arm = Self {
             name: name.to_owned(),
-            fused,
+            experts: false,
+            reads: false,
+            steps: false,
             ahead: ahead.parse()?,
-        })
+        };
+        for lane in lanes.split(',') {
+            match lane {
+                "none" => {}
+                "experts" => arm.experts = true,
+                "reads" => arm.reads = true,
+                "steps" => arm.steps = true,
+                "all" => (arm.experts, arm.reads, arm.steps) = (true, true, true),
+                _ => return Err(format!("{name}: no lane {lane}").into()),
+            }
+        }
+        Ok(arm)
     }
 
-    fn enter(&self) -> (FusedExperts, LaunchAhead) {
+    fn enter(&self) -> Held {
         (
-            FusedExperts::force(self.fused),
+            FusedExperts::force(self.experts),
+            Fused::Reads.force(self.reads),
+            Fused::Steps.force(self.steps),
             LaunchAhead::force(self.ahead),
         )
     }
@@ -95,8 +112,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     if arms.is_empty() {
         return Err(USAGE.into());
     }
-    if arms.iter().any(|arm| arm.fused) && !FusedExperts::switched_on() {
-        return Err("a fused arm needs MTPLX_QWEN4_MOE_COALESCED on at load".into());
+    if arms.iter().any(|arm| arm.experts) && !FusedExperts::switched_on() {
+        return Err("an arm with experts needs MTPLX_QWEN4_MOE_COALESCED on at load".into());
     }
     let engine = Engine::load(&pack)?;
     let prompt: Vec<i64> = (0..prompt_tokens).map(|i| 100 + i % 900).collect();
@@ -151,7 +168,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     for (arm, rows) in arms.iter().zip(&per_round) {
         let gains: Vec<f64> = baseline.iter().zip(rows).map(|(a, b)| a - b).collect();
         println!(
-            "{:<10} {:7.2} ms/token   gain {:6.2} ms   faster in {:>2} of {rounds}   range {:6.2} to {:6.2}",
+            "{:<20} {:7.2} ms/token   gain {:6.2} ms   faster in {:>2} of {rounds}   range {:6.2} to {:6.2}",
             arm.name,
             median(rows),
             median(&gains),

@@ -90,8 +90,9 @@ enum Command {
         #[arg(long)]
         model_id: Option<String>,
         /// Load the pack's MTP head and draft up to this many tokens a round
-        /// for greedy requests (the pack's `mtp_depth_max` is 3); 0 decodes
-        /// one token at a time.
+        /// (the pack's `mtp_depth_max` is 3) for greedy requests, and for
+        /// sampled ones with `--sampled-speculation`; 0 decodes one token at a
+        /// time.
         #[arg(long, default_value_t = 0)]
         mtp_depth: usize,
         /// Load the pack's block drafter and verify this many rows a round
@@ -112,10 +113,10 @@ enum Command {
         /// at a time, chain-rejecting each draft against the target's processed
         /// row. The output is then the target's distribution rather than the
         /// one-token lane's own draw, so it is gated by a KL run and not by the
-        /// token table. Needs `--block-width`, and is refused without it: only
-        /// the block drafter drafts a sampled request. The MTP lane
-        /// (`--mtp-depth`) is greedy.
-        #[arg(long, default_value_t = false, requires = "block_width")]
+        /// token table. Needs `--block-width` or `--mtp-depth`, and is refused
+        /// without either: nothing else drafts. With the MTP head, a request
+        /// that sets no top-k still decodes one token at a time.
+        #[arg(long, default_value_t = false)]
         sampled_speculation: bool,
         /// The draft sampler's temperature. A pairwise block drafter's proposal
         /// rows are softmaxed at this and nothing else, so it is the one knob
@@ -278,24 +279,27 @@ fn restore_inexact(flag: Option<BankRestore>, env: Option<&str>) -> Result<bool>
     }
 }
 
-/// Refuse a flag that only the block drafter reads when no block width is set.
+/// Refuse a drafting flag on a line that loads no drafter to read it.
 ///
-/// `requires = "block_width"` refuses the bare flag, but not every line: clap
-/// drops a requirement on an argument that conflicts with one given, and
-/// `--block-width` conflicts with `--mtp-depth`; an explicit `--block-width 0`
-/// satisfies it too. Either line would start a server on which the flag does
-/// nothing. The MTP lane is greedy, so nothing drafts a sampled request there.
-fn block_flags_need_a_width(block_width: usize, adaptive: bool, sampled: bool) -> Result<()> {
-    if block_width > 0 {
-        return Ok(());
-    }
-    if adaptive {
+/// Only the block drafter has a width to adapt; sampled speculation takes
+/// either drafter. `requires = "block_width"` refuses the bare
+/// `--adaptive-block-width`, but not every line: clap drops a requirement on
+/// an argument that conflicts with one given, and `--block-width` conflicts
+/// with `--mtp-depth`; an explicit `--block-width 0` satisfies it too. Either
+/// line would start a server on which the flag does nothing.
+fn drafting_flags_need_a_drafter(
+    block_width: usize,
+    mtp_depth: usize,
+    adaptive: bool,
+    sampled: bool,
+) -> Result<()> {
+    if adaptive && block_width == 0 {
         bail!("--adaptive-block-width needs --block-width: there is no drafted width to narrow");
     }
-    if sampled {
+    if sampled && block_width == 0 && mtp_depth == 0 {
         bail!(
-            "--sampled-speculation needs --block-width: only the block drafter drafts a sampled \
-             request"
+            "--sampled-speculation needs --block-width or --mtp-depth: nothing else drafts a \
+             sampled request"
         );
     }
     Ok(())
@@ -306,6 +310,7 @@ fn block_flags_need_a_width(block_width: usize, adaptive: bool, sampled: bool) -
 fn check_serve_flags(command: &Command) -> Result<()> {
     let Command::Serve {
         s_mode,
+        mtp_depth,
         block_width,
         adaptive_block_width,
         sampled_speculation,
@@ -318,7 +323,12 @@ fn check_serve_flags(command: &Command) -> Result<()> {
         s_mode.as_deref(),
         std::env::var("MTPLX_COMPUTE_MODE").ok().as_deref(),
     )?;
-    block_flags_need_a_width(*block_width, *adaptive_block_width, *sampled_speculation)
+    drafting_flags_need_a_drafter(
+        *block_width,
+        *mtp_depth,
+        *adaptive_block_width,
+        *sampled_speculation,
+    )
 }
 
 fn main() -> Result<ExitCode> {
@@ -679,6 +689,7 @@ mod tests {
         let line = ["mtplx-rs", "serve", "--pack", "p"];
         let cli = Cli::try_parse_from(line.into_iter().chain(flags.iter().copied()))?;
         let Command::Serve {
+            mtp_depth,
             block_width,
             adaptive_block_width,
             sampled_speculation,
@@ -687,20 +698,28 @@ mod tests {
         else {
             bail!("not a serve line");
         };
-        block_flags_need_a_width(block_width, adaptive_block_width, sampled_speculation)
+        drafting_flags_need_a_drafter(
+            block_width,
+            mtp_depth,
+            adaptive_block_width,
+            sampled_speculation,
+        )
     }
 
     #[test]
-    fn block_drafter_flags_are_refused_without_a_block_width() {
+    fn drafting_flags_are_refused_without_a_drafter() {
         for flag in ["--sampled-speculation", "--adaptive-block-width"] {
             assert!(serve_line(&[flag]).is_err(), "{flag} alone");
-            // `--mtp-depth` conflicts with `--block-width`, so clap drops the
-            // requirement and the check is what refuses the line.
-            let error = serve_line(&[flag, "--mtp-depth", "3"]).expect_err("refused with MTP");
-            assert!(error.to_string().contains(flag), "{error}");
             assert!(serve_line(&[flag, "--block-width", "0"]).is_err());
+            assert!(serve_line(&[flag, "--mtp-depth", "0"]).is_err());
             assert!(serve_line(&[flag, "--block-width", "4"]).is_ok());
         }
+        // `--mtp-depth` conflicts with `--block-width`, so clap drops the
+        // requirement and the check is what refuses the line.
+        let flag = "--adaptive-block-width";
+        let error = serve_line(&[flag, "--mtp-depth", "3"]).expect_err("refused with MTP");
+        assert!(error.to_string().contains(flag), "{error}");
+        assert!(serve_line(&["--sampled-speculation", "--mtp-depth", "3"]).is_ok());
         assert!(serve_line(&["--mtp-depth", "3"]).is_ok());
         assert!(serve_line(&["--block-width", "4"]).is_ok());
         assert!(serve_line(&[]).is_ok());

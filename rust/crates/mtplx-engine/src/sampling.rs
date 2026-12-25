@@ -14,11 +14,13 @@ use mtplx_mlx::mlx_rs::ops::argpartition_axis;
 use mtplx_mlx::mlx_rs::ops::indexing::{IndexOp, argmax_axis, take_along_axis};
 use mtplx_mlx::mlx_rs::transforms::eval;
 use mtplx_mlx::mlx_rs::{Array, Dtype};
+use mtplx_mlx::narrow;
 use serde::{Deserialize, Serialize};
 
 use crate::policy::Overlay;
 use crate::{Error, Result};
 use mtplx_qwen4::DraftRow;
+use mtplx_qwen4::ranked::{self, Law, Ranked};
 
 /// The sampling settings of a request.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -278,6 +280,22 @@ impl Sampler {
         }
     }
 
+    /// Whether a verify's rows can be read sparsely: only with a top-k.
+    pub(crate) fn has_top_k(&self) -> bool {
+        self.params.top_k > 0
+    }
+
+    /// The law a draft is drawn by: the request's nucleus and top-k at `temperature`.
+    pub(crate) fn draft_law(&self, temperature: f64) -> Law {
+        Law {
+            temperature: narrow(temperature).max(f32::MIN_POSITIVE),
+            top_p: self.params.top_p,
+            top_k: i32::try_from(self.params.top_k)
+                .unwrap_or(ranked::MAX_RANKS)
+                .clamp(1, ranked::MAX_RANKS),
+        }
+    }
+
     /// The processed distribution of every row of a `[1, rows, vocab]` verify,
     /// for a chain round's target `p`.
     ///
@@ -293,6 +311,15 @@ impl Sampler {
     /// Fails when the request sets no top-k, which the sparse form needs as the
     /// reference does, or when MLX fails.
     pub fn row_distributions(&mut self, logits: &Array, rows: usize) -> Result<Vec<Distribution>> {
+        self.row_reads(logits, rows)?.distributions()
+    }
+
+    /// What [`Sampler::row_distributions`] reads of `logits`, not evaluated.
+    ///
+    /// # Errors
+    ///
+    /// As [`Sampler::row_distributions`].
+    pub(crate) fn row_reads(&self, logits: &Array, rows: usize) -> Result<RowReads> {
         let top_k = self.params.top_k;
         if top_k == 0 {
             return Err(Error::Request(
@@ -305,8 +332,19 @@ impl Sampler {
         let vocab = logits.shape()[logits.ndim() - 1];
         let rows = i32::try_from(rows).map_err(|_| Error::Request("verify rows".into()))?;
         let k = i32::try_from(top_k).map_err(|_| Error::Request("top-k".into()))?;
-        let held = usize::try_from(k.min(vocab)).unwrap_or(usize::MAX);
+        let top_p = self.params.top_p;
         let flat = logits.reshape(&[rows, vocab])?;
+        if k <= ranked::MAX_RANKS.min(vocab) {
+            let law = Law {
+                temperature,
+                top_p,
+                top_k: k,
+            };
+            // The launch's own draws are not read: a verify's rows are drawn from after the chain's coins.
+            let unread = vec![0.0; usize::try_from(rows).unwrap_or(0)];
+            let read = ranked::rank(&flat, None, law, &unread)?;
+            return Ok(RowReads::of(&read, top_p));
+        }
         let scaled = flat
             .as_dtype(Dtype::Float32)?
             .divide(Array::from_f32(temperature))?;
@@ -323,21 +361,51 @@ impl Sampler {
         let ids = ids.contiguous()?;
         let log_w = log_w.contiguous()?;
         let log_total = log_total.contiguous()?;
-        eval([&ids, &log_w, &log_total])?;
-        let id_slice = ids.as_slice::<u32>();
-        let value_slice = log_w.as_slice::<f32>();
-        let total_slice = log_total.as_slice::<f32>();
-        let top_p = f64::from(self.params.top_p);
-        let mut out = Vec::with_capacity(usize::try_from(rows).unwrap_or(0));
-        for row in 0..usize::try_from(rows).unwrap_or(0) {
-            let at = row * held;
-            let (Some(row_ids), Some(row_log_w), Some(&log_total)) = (
-                id_slice.get(at..at + held),
-                value_slice.get(at..at + held),
-                total_slice.get(row),
-            ) else {
-                return Err(Error::Request("a short candidate read".into()));
-            };
+        Ok(RowReads {
+            ids,
+            log_w,
+            log_total,
+            top_p,
+        })
+    }
+}
+
+/// The best entries of each row and the log of its whole mass: what the served law needs of it.
+pub(crate) struct RowReads {
+    /// `[rows, held]`, uint32.
+    ids: Array,
+    /// Each entry's logit over the temperature, float32.
+    log_w: Array,
+    /// `[rows]`, float32.
+    log_total: Array,
+    top_p: f32,
+}
+
+impl RowReads {
+    pub(crate) fn of(read: &Ranked, top_p: f32) -> Self {
+        Self {
+            ids: read.ids.clone(),
+            log_w: read.scaled.clone(),
+            log_total: read.totals.clone(),
+            top_p,
+        }
+    }
+
+    /// Every array, for the evaluation of the forward that gave the rows.
+    pub(crate) fn arrays(&self) -> [&Array; 3] {
+        [&self.ids, &self.log_w, &self.log_total]
+    }
+
+    /// Each row's processed distribution, waiting for the arrays.
+    pub(crate) fn distributions(&self) -> Result<Vec<Distribution>> {
+        eval(self.arrays())?;
+        let held = usize::try_from(self.ids.shape()[1]).unwrap_or(0).max(1);
+        let ids = self.ids.as_slice::<u32>().chunks_exact(held);
+        let weights = self.log_w.as_slice::<f32>().chunks_exact(held);
+        let totals = self.log_total.as_slice::<f32>();
+        let top_p = f64::from(self.top_p);
+        let mut out = Vec::with_capacity(totals.len());
+        for ((row_ids, row_log_w), &log_total) in ids.zip(weights).zip(totals) {
             let log_total = f64::from(log_total);
             let mut pairs: Vec<(u32, f64)> = row_ids
                 .iter()
