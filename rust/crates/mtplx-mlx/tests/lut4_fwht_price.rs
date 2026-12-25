@@ -36,7 +36,7 @@
 //!
 //! Run: `cargo test --release -p mtplx-mlx --test lut4_fwht_price -- --nocapture`
 
-use mlx_rs::{Array, Dtype, Device};
+use mlx_rs::{Array, Device, Dtype};
 use mtplx_mlx::lut4::kernels::fwht32;
 use mtplx_mlx::tensor_units;
 
@@ -92,9 +92,12 @@ fn pipelined(
 }
 
 #[test]
-fn the_separate_rotation_lane_is_priced_three_ways_and_only_one_is_comparable() -> Result<(), String> {
+fn the_separate_rotation_lane_is_priced_three_ways_and_only_one_is_comparable() -> Result<(), String>
+{
     if !tensor_units() {
-        println!("SKIPPED: no tensor units, so this would price a CPU path the engine does not take");
+        println!(
+            "SKIPPED: no tensor units, so this would price a CPU path the engine does not take"
+        );
         return Ok(());
     }
     let _device = Device::gpu();
@@ -105,7 +108,9 @@ fn the_separate_rotation_lane_is_priced_three_ways_and_only_one_is_comparable() 
     let signs = Array::from_slice(&vec![1_i32; WIDTH as usize], &[WIDTH])
         .as_dtype(Dtype::Int8)
         .map_err(|e| e.to_string())?;
-    let zero = Array::from_int(0).as_dtype(Dtype::Bfloat16).map_err(|e| e.to_string())?;
+    let zero = Array::from_int(0)
+        .as_dtype(Dtype::Bfloat16)
+        .map_err(|e| e.to_string())?;
 
     let rotate = || fwht32(&x, Some(&signs)).map_err(|e| e.to_string());
     let null = || x.add(&zero).map_err(|e| e.to_string());

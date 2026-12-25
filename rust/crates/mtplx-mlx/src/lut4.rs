@@ -812,7 +812,13 @@ impl Lut4Switch {
                 order.floor_divide(&per_token)?.as_dtype(Dtype::Uint32)?,
             )
         };
-        let y = self.project(&tokens, &sorted_idx, Some(&row_map), pre_rotated, Some(&plan))?;
+        let y = self.project(
+            &tokens,
+            &sorted_idx,
+            Some(&row_map),
+            pre_rotated,
+            Some(&plan),
+        )?;
         let mut shape = indices.shape().to_vec();
         shape.extend([1, self.output_cols()]);
         Ok((
@@ -1087,7 +1093,10 @@ mod tests {
     /// The switch's rule, tested where it is written rather than restated in a test file.
     #[test]
     fn the_schedule_lane_reads_a_missing_value_as_on() {
-        assert!(schedule_share_from(None), "an unset switch must leave the lane on");
+        assert!(
+            schedule_share_from(None),
+            "an unset switch must leave the lane on"
+        );
         assert!(
             schedule_share_from(Some(String::new())),
             "an empty export must not silently disarm the lane"

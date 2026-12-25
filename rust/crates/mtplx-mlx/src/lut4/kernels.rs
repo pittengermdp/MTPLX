@@ -972,13 +972,16 @@ pub(crate) fn tiles(
     // and 8 entries. `schedule_share` lets the first launch of a `bm` pay for it and the rest read it, which
     // changes no value the kernel sees -- it is the same array -- so the gate on this lane is the token
     // table, not a tolerance.
-    let (tile_start, row_start) = if let Some(shared) = route.and_then(|route| route.schedule_for(plan.tile_rows())) { shared } else {
-        let built = schedule(indices, experts, plan.tile_rows())?;
-        if let Some(route) = route {
-            route.remember_schedule(plan.tile_rows(), &built);
-        }
-        built
-    };
+    let (tile_start, row_start) =
+        if let Some(shared) = route.and_then(|route| route.schedule_for(plan.tile_rows())) {
+            shared
+        } else {
+            let built = schedule(indices, experts, plan.tile_rows())?;
+            if let Some(route) = route {
+                route.remember_schedule(plan.tile_rows(), &built);
+            }
+            built
+        };
     let (grid, group) =
         tile_launch_for(rows, experts, out_cols, plan, switch.paired).ok_or_else(|| {
         Error::Format(format!(
@@ -1584,7 +1587,10 @@ mod tests {
         let folded = fused
             .with_down_rotation(&down)
             .expect("a lut4_lm down module at block 32 qualifies");
-        assert!(folded.paired && folded.out_h32, "the fixture is the guarded case");
+        assert!(
+            folded.paired && folded.out_h32,
+            "the fixture is the guarded case"
+        );
         let x = Array::zeros::<f32>(&[8, 128])?.as_dtype(Dtype::Bfloat16)?;
         let idx = Array::zeros::<u32>(&[8])?;
         let refused = super::tiles(
@@ -1613,7 +1619,10 @@ mod tests {
             None,
             &folded,
             &idx,
-            Plan { bn: 64, ..plan(8, 8, true, 4, Some(40)) },
+            Plan {
+                bn: 64,
+                ..plan(8, 8, true, 4, Some(40))
+            },
             None,
         );
         assert!(allowed.is_ok(), "BN 64 folded must still launch");
@@ -1873,7 +1882,10 @@ mod tests {
         let ok = p(2, 2, 2, 32);
         for (name, bad) in [
             ("bn other than 32 or 64", Plan { bn: 48, ..ok }),
-            ("bn 16 leaves no column fragment pair", Plan { bn: 16, ..ok }),
+            (
+                "bn 16 leaves no column fragment pair",
+                Plan { bn: 16, ..ok },
+            ),
             (
                 "bn/16 not a multiple of tn",
                 Plan {
@@ -1901,23 +1913,42 @@ mod tests {
         let decode = |paired: bool, folded: bool| plan_at(8, 256, paired, 4, Some(40), folded);
 
         // Unpaired (down, and gate/up at MTPLX_FUSED_GATE_UP=0): narrow, no fold can be in the way.
-        assert_eq!(decode(false, false).bn, 32, "an unpaired decode launch narrows");
+        assert_eq!(
+            decode(false, false).bn,
+            32,
+            "an unpaired decode launch narrows"
+        );
         // Paired without the fold -- what the port runs by default, since `fused_out_h32_enabled` is off
         // unless the operator arms it.
-        assert_eq!(decode(true, false).bn, 32, "a paired unrotated launch narrows too");
+        assert_eq!(
+            decode(true, false).bn,
+            32,
+            "a paired unrotated launch narrows too"
+        );
         // Paired *with* the fold: 32 staged rows would leave `BN / 2` = 16 columns for a block-32 Hadamard.
         // This is the case that must not be handed to `tiles`, which refuses it -- an armed fold on a server
         // would otherwise fail every decode step rather than run slower.
-        assert_eq!(decode(true, true).bn, 64, "a folded launch keeps Python's width");
+        assert_eq!(
+            decode(true, true).bn,
+            64,
+            "a folded launch keeps Python's width"
+        );
 
         for folded in [true, false] {
             for paired in [true, false] {
                 let q = decode(paired, folded);
-                assert!(q.valid(), "every width decision must still be a plan: {q:?}");
+                assert!(
+                    q.valid(),
+                    "every width decision must still be a plan: {q:?}"
+                );
             }
         }
         // And the narrow choice is exactly what `tiles` accepts: `out_step` at the fold's own threshold.
-        assert_eq!(decode(true, false).out_step(true), 16, "narrow paired writes 16 columns");
+        assert_eq!(
+            decode(true, false).out_step(true),
+            16,
+            "narrow paired writes 16 columns"
+        );
         assert!(
             decode(true, false).out_step(true) < 32,
             "which is why the folded combination must not select it"
@@ -1925,12 +1956,16 @@ mod tests {
         // Past the branch's row threshold the table's wide answers are untouched by the width policy.
         let wide = plan_at(2048 * 8, 256, false, 4, Some(40), false);
         assert_eq!(wide.tn, 4, "per_expert 64 takes a wide branch");
-        assert_eq!(wide.bn, 64, "and this change leaves that branch's width alone");
+        assert_eq!(
+            wide.bn, 64,
+            "and this change leaves that branch's width alone"
+        );
     }
 
     /// Python's plan table, per expert count of 256 and 4-bit codes.
     #[test]
-    fn plans_follow_rows_per_expert() {        for (rows, paired, cores, want) in [
+    fn plans_follow_rows_per_expert() {
+        for (rows, paired, cores, want) in [
             (8, false, 40, p(2, 2, 2, 32)),
             (12_280, false, 40, p(2, 2, 2, 32)),
             (12_288, false, 40, p(2, 4, 4, 32)),
