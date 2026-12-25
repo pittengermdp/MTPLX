@@ -1,0 +1,46 @@
+01:00:05 window armed; floor 01:00 epoch=1798182005; out /Users/pittengermdp/.mtplx/gates/lut4-fused-token-gate-20261225-010005.json
+01:00:05 pack /Users/pittengermdp/.mtplx/models/Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Speed (the only pack here carrying lut4_weight; Quality is affine q8/g64)
+01:00:05 building mtplx-rs (release) from /Users/pittengermdp/development/MTPLX/.qwen/worktrees/trunk
+   Compiling mtplx-mlx v0.1.0 (/Users/pittengermdp/development/MTPLX/.qwen/worktrees/trunk/rust/crates/mtplx-mlx)
+   Compiling mtplx-qwen4 v0.1.0 (/Users/pittengermdp/development/MTPLX/.qwen/worktrees/trunk/rust/crates/mtplx-qwen4)
+   Compiling mtplx-vision v0.1.0 (/Users/pittengermdp/development/MTPLX/.qwen/worktrees/trunk/rust/crates/mtplx-vision)
+   Compiling mtplx-engine v0.1.0 (/Users/pittengermdp/development/MTPLX/.qwen/worktrees/trunk/rust/crates/mtplx-engine)
+   Compiling mtplx-bank v0.1.0 (/Users/pittengermdp/development/MTPLX/.qwen/worktrees/trunk/rust/crates/mtplx-bank)
+   Compiling mtplx-thermal v0.1.0 (/Users/pittengermdp/development/MTPLX/.qwen/worktrees/trunk/rust/crates/mtplx-thermal)
+   Compiling mtplx-api v0.1.0 (/Users/pittengermdp/development/MTPLX/.qwen/worktrees/trunk/rust/crates/mtplx-api)
+   Compiling mtplx-forge v0.1.0 (/Users/pittengermdp/development/MTPLX/.qwen/worktrees/trunk/rust/crates/mtplx-forge)
+   Compiling mtplx-server v0.1.0 (/Users/pittengermdp/development/MTPLX/.qwen/worktrees/trunk/rust/crates/mtplx-server)
+   Compiling mtplx-pack v0.1.0 (/Users/pittengermdp/development/MTPLX/.qwen/worktrees/trunk/rust/crates/mtplx-pack)
+   Compiling mtplx-cli v0.1.0 (/Users/pittengermdp/development/MTPLX/.qwen/worktrees/trunk/rust/crates/mtplx-cli)
+   Compiling mtplx-models v0.1.0 (/Users/pittengermdp/development/MTPLX/.qwen/worktrees/trunk/rust/crates/mtplx-models)
+   Compiling mtplx-bench v0.1.0 (/Users/pittengermdp/development/MTPLX/.qwen/worktrees/trunk/rust/crates/mtplx-bench)
+    Finished `release` profile [optimized] target(s) in 15.79s
+01:00:20 built /Users/pittengermdp/development/MTPLX/.qwen/worktrees/trunk/rust/target/release/mtplx-rs
+01:00:21 provenance: binary /Users/pittengermdp/development/MTPLX/.qwen/worktrees/trunk/rust/target/release/mtplx-rs sha256 7e07c2a1dc9f1b579d726990f4c1c85e01b4f523797225f49a7e4ca982d8448a mtime 2026-12-25T01:00:20
+01:00:21 provenance: tree aa9d9aa85d82611b108327bad75847364e2023cf (uncommitted gate)
+01:00:21 lock taken as lut4-fused-gate 20261225-010005 pid 33491
+01:00:21 running the token gate on port 8095 (8000/8003 untouched)
+measuring tree /Users/pittengermdp/development/MTPLX/.qwen/worktrees/trunk at aa9d9aa85d82 (uncommitted gate); binary /Users/pittengermdp/development/MTPLX/.qwen/worktrees/trunk/rust/target/release/mtplx-rs sha256 7e07c2a1dc9f1b57; python package /Users/pittengermdp/development/MTPLX/.qwen/worktrees/trunk/mtplx/__init__.py
+[stock] the python server is ready in 10 s, generation_mode=ar (log: /Users/pittengermdp/.mtplx/gates/lut4-fused-token-gate-20261225-010005.json.stock.python.log)
+[stock] single-user: the python side answered
+[stock] system-and-user: the python side answered
+[stock] code-question: the python side answered
+[stock] the rust server is ready in 3 s, generation_mode=ar (log: /Users/pittengermdp/.mtplx/gates/lut4-fused-token-gate-20261225-010005.json.stock.rust.log)
+[stock] single-user: the rust side answered
+[stock] system-and-user: the rust side answered
+[stock] code-question: the rust side answered
+[paired] the python server is ready in 7 s, generation_mode=ar (log: /Users/pittengermdp/.mtplx/gates/lut4-fused-token-gate-20261225-010005.json.paired.python.log)
+[paired] single-user: the python side answered
+[paired] system-and-user: the python side answered
+[paired] code-question: the python side answered
+[paired] the rust server is ready in 2 s, generation_mode=ar (log: /Users/pittengermdp/.mtplx/gates/lut4-fused-token-gate-20261225-010005.json.paired.rust.log)
+[paired] single-user: the rust side answered
+[paired] system-and-user: the rust side answered
+[paired] code-question: the rust side answered
+[paired_h32] the python server is ready in 7 s, generation_mode=ar (log: /Users/pittengermdp/.mtplx/gates/lut4-fused-token-gate-20261225-010005.json.paired_h32.python.log)
+[paired_h32] single-user: the python side answered
+[paired_h32] system-and-user: the python side answered
+[paired_h32] code-question: the python side answered
+[paired_h32] the rust server is ready in 1 s, generation_mode=ar (log: /Users/pittengermdp/.mtplx/gates/lut4-fused-token-gate-20261225-010005.json.paired_h32.rust.log)
+the gate failed: HTTP 500: {"error": {"message": "lut4_lm tiles: a paired folded launch needs BN / 2 >= 32, got BN 32", "type": "server_error", "code": "HTTPException", "param": null}}
+01:01:58 released /Users/pittengermdp/.mtplx/locks/m5-model-load

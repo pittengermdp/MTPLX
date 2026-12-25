@@ -953,17 +953,21 @@ impl Lut4Switch {
         gpu_cores: Option<u32>,
         paired_plan: bool,
     ) -> kernels::Plan {
-        // `paired && paired_plan` is the launch's real pairing, and the fold only exists inside a paired
-        // epilogue -- an unpaired call at `MTPLX_FUSED_GATE_UP=0` has no rotation to honor and takes the
-        // narrow width on its own account.
-        let paired = self.paired && paired_plan;
+        // The fold lives in the paired epilogue, and the kernel binds `PAIR` to `switch.paired` -- the
+        // MODULE's pairing, not the launch's. Deriving `folded` from `self.paired && paired_plan` was the
+        // bug: `paired_plan_enabled()` defaults OFF, so a paired module carrying `out_h32` reported
+        // "unfolded", took the narrow width, and was then compiled as `PAIR && OUT_H32` and refused by
+        // `kernels::tiles`. That is the HTTP 500 the 2026-12-25 01:00 nightly hit on its `paired_h32` arm:
+        // "a paired folded launch needs BN / 2 >= 32, got BN 32". Whatever decides the fold must read the
+        // same pairing the guard does. `paired` below stays launch-based, because that is what selects the
+        // table branch and the kernel's PAIR is a separate question from which plan shape to use.
         kernels::plan_at(
             rows,
             self.experts(),
-            paired,
+            self.paired && paired_plan,
             4,
             gpu_cores,
-            paired && self.out_h32,
+            self.paired && self.out_h32,
         )
     }
 
