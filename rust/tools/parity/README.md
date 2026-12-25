@@ -487,6 +487,54 @@ milliseconds are latency, not the pipelined cost inside a forward, and they cann
 reader in `results/tile-plan-20261224/`: re-run `bash plan_sweep.sh` (it writes `plans/` beside itself) and
 read it with `python3 plan_report.py plans`.
 
+## What raises threadgroups is what moves wall time — found at Python's kernel, then confirmed by prediction (2026-12-24)
+
+Every null in this file has one common cause, and reading Python's source says what it is.
+
+`moe_grouped_verify.py:4677-4680` computes `splits` from **`tk = int(top_k)`**: `splits = 2 if tk >= 4 and
+tk % 2 == 0`, `slots_per_tg = tk // splits`, `routed_y = m * splits`. So at M=1 Python gives each threadgroup
+**half the routed pairs** (4 of 8) and doubles `grid.y`. It is not a split of K: each output element is still
+computed end to end inside one threadgroup, so the accumulation order -- the bits -- are untouched. That is the
+lever, and it is the same quantity these three nulls never changed:
+
+| change | raised concurrent threadgroups at 8 pairs? | measured |
+| --- | --- | --- |
+| ten tile plans (`results/tile-plan-20261224`) | no -- the row tile bottoms out at `16·tm·rg` = 32 rows ≥ 8 pairs, so always one tile | all within ~3% |
+| one schedule per block, −427 nodes (`results/moe-share-20261224`) | no | unresolved at best |
+| staging depth 1 → 3 → 4 | no, and 4 cannot be allocated | worse, then refused |
+| **BN=32 on the unpaired down launch** (`results/portlanes-20261224`) | **yes** -- `OUTC / BN` doubles | **−4.3% served** |
+
+The port cannot copy Python's pair split, because its tiles are coarse along the row axis: 32 rows minimum
+against a decode forward's 8 pairs, so pairs cannot be distributed. Its route to the same lever is the
+**column** axis, and halving `BN` is barred in exactly one place -- a paired launch carrying the fold, whose
+epilogue needs `BN / 2 >= 32` for the block-32 Hadamard.
+
+**Which brings the two together, and both halves are cheap.** The fold is not load-bearing for the port:
+`MTPLX_PREFILL_MOE_FUSED_OUT_H32=0` measured **10 of 10 identical tokens** against fold-on on one binary. That
+run was un-traced -- `c2-wide.cmp` reads `top-1 logit gap n/a over 0 traced steps` -- so the logit-gap claim
+belongs to the earlier traced comparison, not here, and the archived cells are kept so nobody has to take the
+distinction on faith. Fold-off is also **time-neutral**: +0.15% with overlapping arms, inside the ≤0.18 ms/token
+bound #87 put on the FWHT launches it brings back. Two independent instruments agreeing to 0.15 ms is rarer
+here than a result, so that cross-check is part of why this arm is believed.
+
+So fold off unlocks `BN=32` for the paired gate/up too, and the combined arm was measured on one binary
+`225c8887…`, 12 cells, order base/wide/h32off/h32off/wide/base repeated (`results/wide-tile-20261224`):
+
+| arm | in-process tok/s | vs base | overlap | `cache_eval` | steps | tokens |
+| --- | --- | --- | --- | --- | --- | --- |
+| base (fold on, BN 64) | 55.11 | -- | -- | 12.676 ms | 1,497 | 10/10 ×4 |
+| h32off alone | 55.19 | +0.15% | yes | 12.610 | 1,497 | 10/10 ×4 |
+| **wide (fold off + BN 32, both products)** | **58.25** | **+5.71%** | **no** | **11.741 (−7.37%)** | 1,497 | 10/10 ×4 |
+
+Larger than either product alone, and identical step counts, so per-launch cost again rather than dispatch
+count. **It still misses the 10% bar, and the bar is not moving**: a served window (`portwide_ab.sh`, queued,
+72 cells with an identical-arm pair to establish this instrument's noise floor) resolves a few percent, so that
+decides whether `plan()` grows a narrow decode branch. Until then this is a switch, not a default.
+
+The actionable output is the predictive rule: **if a proposed MoE optimization does not raise concurrent
+threadgroups for an 8-pair launch, do not spend a session on it.** Three nulls today were each worth more than
+that rule looked before the mechanism explained them.
+
 ## What a per-launch microbench on this machine can resolve, which is not ±5% (2026-12-24)
 
 Two experiments on the same kernel, an hour apart, disagreed **in sign**.
