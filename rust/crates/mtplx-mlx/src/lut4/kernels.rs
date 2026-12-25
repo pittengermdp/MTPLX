@@ -335,6 +335,31 @@ fn forced_plan(paired: bool) -> Option<Plan> {
 /// [`gpu_core_count`] on a GPU with tensor units when `None`).
 #[must_use]
 pub fn plan(rows: i32, experts: i32, paired: bool, bits: i32, gpu_cores: Option<u32>) -> Plan {
+    plan_at(rows, experts, paired, bits, gpu_cores, true)
+}
+
+/// [`plan`], with the one fact the table cannot infer: whether this launch's epilogue carries the block-32
+/// rotation fold.
+///
+/// `folded` is `PAIR && OUT_H32` as the shader sees it. A folded epilogue spreads 32 output columns across
+/// `BN / 2` staged weight rows, so it needs `BN = 64`; every other launch may stage 32 rows, which doubles the
+/// column tiles and halves the threadgroup memory -- the residency lever, since a decode forward's 8 pairs fit
+/// inside a row tile that already bottoms out at 32 rows. Plain [`plan`] passes `true`, the conservative
+/// default: an unknown caller gets Python's width rather than an illegal plan.
+///
+/// The evidence, all 2026-12-24 on one binary: **-5.5% decode ms/token served with 0/18 text-sha mismatches**
+/// (`results/portwide-20261224`), **-7.4% `engine.cache_eval`**, and 10/10 identical token sequences on the
+/// block-verify lane with identical acceptance vectors. Narrowing applies to the branch below only, because
+/// that is what was measured: `bn = 32` needs `tn = 2`, and the table's wide branches answer 4 fragments.
+#[must_use]
+pub fn plan_at(
+    rows: i32,
+    experts: i32,
+    paired: bool,
+    bits: i32,
+    gpu_cores: Option<u32>,
+    folded: bool,
+) -> Plan {
     if let Some(forced) = forced_plan(paired) {
         return forced;
     }
@@ -348,7 +373,13 @@ pub fn plan(rows: i32, experts: i32, paired: bool, bits: i32, gpu_cores: Option<
     };
     let per_expert = rows / experts.max(1);
     if per_expert < 48 {
-        return p(2, 2, 2, 32);
+        // The narrow width, wherever the fold does not forbid it: 32 staged rows instead of 64 doubles the
+        // column tiles (`OUTC / (BN / 2)` paired, `OUTC / BN` plain) and halves the staged tile from 9,216 B,
+        // which is what lets more than one threadgroup per core stay resident.
+        return Plan {
+            bn: if folded { 64 } else { 32 },
+            ..p(2, 2, 2, 32)
+        };
     }
     // Read only where it can change the plan, as the core count is read
     // from `ioreg` the first time: an unpaired call under 8 bits takes the same
@@ -1045,7 +1076,7 @@ mod tests {
 
     use super::{
         FWHT32_SOURCE, LUT4_HEADER, Plan, TILES_SOURCE, cores_by_architecture, fwht32_launch,
-        parse_plan, plan, python_int, schedule, tile_header, tile_launch, tile_launch_for,
+        parse_plan, plan, plan_at, python_int, schedule, tile_header, tile_launch, tile_launch_for,
         tile_template_args,
     };
     use crate::lut4::tests::{digest, host_f32, int};
@@ -1861,6 +1892,40 @@ mod tests {
         );
         assert_eq!(parse_plan("tm=2,tn=2,rg=2,bn=48").map(|q| q.bn), None);
         assert_eq!(parse_plan("tm=2,tn=2,rg=2").map(|q| q.bn), Some(64));
+    }
+
+    /// The narrow width is chosen by the caller's fold, not by the row count alone.
+    #[test]
+    fn the_fold_decides_the_width_of_a_decode_plan() {
+        // 8 pairs over 256 experts is the served AR decode shape: per_expert 0, so the first branch answers.
+        let decode = |paired: bool, folded: bool| plan_at(8, 256, paired, 4, Some(40), folded);
+
+        // Unpaired (down, and gate/up at MTPLX_FUSED_GATE_UP=0): narrow, no fold can be in the way.
+        assert_eq!(decode(false, false).bn, 32, "an unpaired decode launch narrows");
+        // Paired without the fold -- what the port runs by default, since `fused_out_h32_enabled` is off
+        // unless the operator arms it.
+        assert_eq!(decode(true, false).bn, 32, "a paired unrotated launch narrows too");
+        // Paired *with* the fold: 32 staged rows would leave `BN / 2` = 16 columns for a block-32 Hadamard.
+        // This is the case that must not be handed to `tiles`, which refuses it -- an armed fold on a server
+        // would otherwise fail every decode step rather than run slower.
+        assert_eq!(decode(true, true).bn, 64, "a folded launch keeps Python's width");
+
+        for folded in [true, false] {
+            for paired in [true, false] {
+                let q = decode(paired, folded);
+                assert!(q.valid(), "every width decision must still be a plan: {q:?}");
+            }
+        }
+        // And the narrow choice is exactly what `tiles` accepts: `out_step` at the fold's own threshold.
+        assert_eq!(decode(true, false).out_step(true), 16, "narrow paired writes 16 columns");
+        assert!(
+            decode(true, false).out_step(true) < 32,
+            "which is why the folded combination must not select it"
+        );
+        // Past the branch's row threshold the table's wide answers are untouched by the width policy.
+        let wide = plan_at(2048 * 8, 256, false, 4, Some(40), false);
+        assert_eq!(wide.tn, 4, "per_expert 64 takes a wide branch");
+        assert_eq!(wide.bn, 64, "and this change leaves that branch's width alone");
     }
 
     /// Python's plan table, per expert count of 256 and 4-bit codes.
