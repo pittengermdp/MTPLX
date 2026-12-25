@@ -874,7 +874,16 @@ impl Lut4Switch {
     /// actually asks for, and it can decline the pairing on measurement.
     #[must_use]
     pub fn plan_for(&self, rows: i32, gpu_cores: Option<u32>) -> kernels::Plan {
-        kernels::plan(rows, self.experts(), self.paired, 4, gpu_cores)
+        // The fold lives in the paired epilogue, so it constrains only a launch that is both paired and
+        // rotated. Everything else may stage 32 weight rows; see `kernels::plan_at`.
+        kernels::plan_at(
+            rows,
+            self.experts(),
+            self.paired,
+            4,
+            gpu_cores,
+            self.paired && self.out_h32,
+        )
     }
 
     /// The tiling a launch of this module takes: Python's paired plan only when
@@ -944,12 +953,17 @@ impl Lut4Switch {
         gpu_cores: Option<u32>,
         paired_plan: bool,
     ) -> kernels::Plan {
-        kernels::plan(
+        // `paired && paired_plan` is the launch's real pairing, and the fold only exists inside a paired
+        // epilogue -- an unpaired call at `MTPLX_FUSED_GATE_UP=0` has no rotation to honor and takes the
+        // narrow width on its own account.
+        let paired = self.paired && paired_plan;
+        kernels::plan_at(
             rows,
             self.experts(),
-            self.paired && paired_plan,
+            paired,
             4,
             gpu_cores,
+            paired && self.out_h32,
         )
     }
 
