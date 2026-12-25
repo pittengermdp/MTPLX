@@ -334,7 +334,7 @@ impl Sampler {
         let k = i32::try_from(top_k).map_err(|_| Error::Request("top-k".into()))?;
         let top_p = self.params.top_p;
         let flat = logits.reshape(&[rows, vocab])?;
-        if k <= ranked::MAX_RANKS.min(vocab) {
+        if ranked::serves(vocab, k) {
             let law = Law {
                 temperature,
                 top_p,

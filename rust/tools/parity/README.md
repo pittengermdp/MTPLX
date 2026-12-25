@@ -15,6 +15,8 @@ does and compare the Rust port with it.
 | `stock-block.env` | Sourced after `stock.env` for `reference.py --block-width`: the block drafter's non-fused round on plain ops, one fixed width. |
 | `moe_grouped_ref.py` | Runs Python's fused expert launches (`moe_grouped_verify`) on seeded inputs at 1 to 10 rows and both down packings. Writes the Metal templates the port compiles (`crates/mtplx-mlx/src/kernels/moe_grouped/`) and `moe-grouped-ref.json`; `--check` compares without writing. Needs a tensor-unit GPU, no model. |
 | `moe-grouped-ref.json` | What `moe_grouped_ref.py` recorded on MP-M5: each launch's name, source digests, inputs, grid and threadgroup, and each output's digest, for `cargo test -p mtplx-mlx moe_grouped`. |
+| `block_draft_ref.py` | Runs Python's block drafter kernels (`mtplx/block_draft/kernels.py`) on seeded inputs at blocks of 4, 6 and 8 rows. Writes the Metal files the port compiles (`crates/mtplx-qwen4/src/block_kernels/`), Python's text but for the changes it names, and `block-draft-ref.json`; `--check` compares without writing. Needs a tensor-unit GPU, no model. |
+| `block-draft-ref.json` | What `block_draft_ref.py` recorded on MP-M5: each launch's output digest, for `cargo test -p mtplx-qwen4 block_kernels`. |
 | `slice_pack.py` | Cuts a pack to its first N decoder layers, for runs that fit beside a production engine. |
 | `compare_dumps.py` | Compares per-forward layer dumps of the two runtimes, array by array. |
 | `compare_rounds.py` | Lines up the verify rounds of two traced speculative runs and measures each against the one-token rows. |
@@ -499,6 +501,9 @@ which matches Python's stock arm; a lane that claims it proves it on this GPU at
 | prompt experts (`moe_combine.rs`) | `MTPLX_QWEN4_MOE_PREFILL_COMBINE` | token rows rotated once and read through the sort's map; unsort, weights, sum and shared expert in one launch | same |
 | prompt projections (`mtplx-mlx/src/wide_rows.rs`) | `MTPLX_QWEN4_PREFILL_DQ_GEMM` | dequantize once, then a dense multiply | same, from 512 rows and 2,048 outputs |
 | launches inside a chunk | `MTPLX_QWEN4_PREFILL_MIDLOOP_EVAL` | a chunk of 1,024 or more rows starts every 4 layers while it is built | same |
+| block drafter (`block_kernels.rs`) | `MTPLX_BLOCK_DRAFTER_FUSED_KERNELS` | a drafter layer's split, norms and rotation, its attention and its gated convolutions, one launch each; the ring is read in place | Python's kernels': drafts only |
+| block drafts' vocabulary (`draft_vocab.rs`) | `MTPLX_BLOCK_DRAFTER_COMPACT_HEAD` | block drafts read the 65,536-row 4-bit head the MTP head's drafts read, not the 248,320-row 8-bit one | drafts only |
+| sampled verifies (`FreeRows`) | `MTPLX_ROW_STABLE_SAMPLED_VERIFY=1` turns it off | a sampled round's rows are computed together, not each as its one-token step | not one-token decode's, as in Python |
 
 **On the 4-layer slice.** Long prompts of 99, 381, 1,109 and 2,715 tokens, 24 tokens each: with every same-bits
 lane on, the port equals Python's stock arm in 4 of 4; with the wide read on both sides, 4 of 4 again, where
@@ -519,18 +524,42 @@ plan until one is timed.
 **Sampled requests can draft with the MTP head.** `serve --mtp-depth N --sampled-speculation` drafts from the
 head's own distribution and accepts by chain rejection, as Python's MTP mode does. Production does not use that
 mode: with `MTPLX_SPECULATION_MODE=auto` it serves this pack with the block drafter, at widths 4 and 8, and
-falls back to the head. Its counterpart in the port is `--block-width N --sampled-speculation`. The rows' laws
-come from one launch (`ranked.rs`): the best 64 or fewer in order, their total and the draw; the host repeats
-the draw in float64 and cuts the chain where the two differ. On the slice, 4,000 seeds an arm against one-token
-sampling gave a chi-square of 29.3 over 26 degrees (the test as committed runs 500). No draft is accepted there,
-so the slice tests rejections only.
+falls back to the head. Its counterpart in the port is `--block-width N --sampled-speculation`.
+
+**The rows' laws come from two launches (`ranked.rs`)**, Python's `metal_topk_logprobs`: the first keeps the best
+entry and the mass of every 128 entries, the second ranks the best 64 or fewer from the runs that can hold them.
+The port's first version ranked a row in one threadgroup, which read the row again for every rank: 2.0 to 5.1 ms
+where Python's took 0.4 to 0.7, on the same rows. The launch also draws; the host repeats the draw in float64 and
+cuts the chain where the two differ. Both sampled rounds launch these reads with the verify itself.
+
+**A block of drafts is Python's, bit for bit, at width 4.** Given the same taps, anchors and ring (5, 300, 2,047
+and 2,600 positions), the port and Python's own drafter gave the same 16 candidates a row in the same order and
+the same proposal law to 4e-16, in 12 of 12 cases, with the 4-bit head production installs and again with the
+whole one. At widths 6 and 8 they agree on most tokens and not on bits: from 5 rows Python multiplies by its own
+4-bit kernel (`nax_q4_matmul`), which the port does not have. In production's log, 97% of
+the rounds of 234 answers ran at width 4.
+
+**What a sampled verify gives up.** On the slice, against one-token decode over 240 positions, rows computed
+together are off by a mean KL of 1.0e-4, with every lane on and with none, so it is the cost of several rows and
+not of the kernels. A row does not change with the drafts after it
+(`a_free_row_does_not_read_the_drafts_after_it`).
+
+**The law tests hold the rows to one-token decode's.** With free rows, 4,000 draws a side gave a chi-square of 182
+over 27 degrees, and one prefix was all of it: a near tie at the edge of the test's top 3, which rounding turned
+over, so one survivor stood in for another. The stock multi-row forward turns the same tie over. With the rows
+held, the same draws give 35 over 26. The committed tests run 500, for the MTP head and for the block drafter. No
+draft is accepted on the slice, so it tests rejections only.
 
 **Two bugs these tests found, on `main` since 71e8e9e1 (2026-12-24).** A sampled request on the solo one-token
 path took the step's argmax, so it was greedy whatever its temperature. And a lane that left a batch could emit
 the argmax its last solo step had left behind. Both are fixed; sampled one-token timings of the port from that
 commit on measured greedy decoding.
 
-**None of the milliseconds are measured yet.** What is above is bits and launches.
+**None of these milliseconds are measured on a quiet machine yet.** Three examples rotate arms in one process on one
+loaded pack, so their paired differences hold up better than their totals: `decode_arms` (a one-token step),
+`verify_arms` (a drafted verify, rows held or free) and `draft_arms` (a block of drafts; the 4-layer slice is enough
+for it, because a slice holds the whole drafter). Under other sessions' load, 100 rounds of `draft_arms` at width 4
+had a draft at 6.9 ms with neither drafter lane and 3.8 with both, faster in 91 of them.
 
 ## The tile plan is not what caps the MoE block at decode (2026-12-24)
 

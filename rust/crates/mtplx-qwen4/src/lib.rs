@@ -8,6 +8,7 @@
 
 pub mod attention;
 pub mod block;
+mod block_kernels;
 pub mod causal;
 pub mod config;
 mod draft_vocab;
@@ -41,7 +42,7 @@ mod wide_read;
 
 pub use block::{BlockSpec, DraftRing, DraftRow};
 pub use causal::CausalSdpa;
-pub use fused::Fused;
+pub use fused::{FreeRows, Fused};
 pub use glue::{Fusion, Glue};
 pub use gqa_verify::GqaVerifySdpa;
 pub use launch_ahead::LaunchAhead;

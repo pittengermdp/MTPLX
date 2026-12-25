@@ -41,6 +41,7 @@ use mtplx_mlx::{
     gpu_architecture, scalar_like, tensor_unit_hardware,
 };
 
+use crate::FreeRows;
 use crate::Result;
 
 /// A group of exact fusions with its own switch.
@@ -248,6 +249,12 @@ pub(crate) fn one_row_calls(x: &Array) -> bool {
     rows <= 1 || RowStable::active()
 }
 
+/// Whether the lanes that give every row its one-row bits may take a call on `x`: its rows are one-row calls, or
+/// the forward leaves the choice open ([`FreeRows`]).
+pub(crate) fn takes_one_row_lanes(x: &Array) -> bool {
+    FreeRows::active() || one_row_calls(x)
+}
+
 /// A projection whose output rows can be joined with another's.
 pub(crate) trait Joinable: Sized {
     /// `x @ W.T` as the projection computes it alone.
@@ -354,7 +361,7 @@ impl Joinable for DenseLinear {
 
 /// Projections of one input: each with its own tensors (stock), or joined
 /// along their outputs. Joined, a call where every row is a one-row call
-/// ([`one_row_calls`]) is one projection split after; any other call runs
+/// ([`takes_one_row_lanes`]) is one projection split after; any other call runs
 /// each part on its rows of the joined weight, as the stock path would.
 pub(crate) enum Projections<P> {
     /// Each part's own tensors.
@@ -448,7 +455,7 @@ impl<P: Joinable> Projections<P> {
         mut project: impl FnMut(usize, &P) -> Result<Array>,
     ) -> Result<Vec<Array>> {
         match self {
-            Self::Joined { joined, splits, .. } if one_row_calls(x) => {
+            Self::Joined { joined, splits, .. } if takes_one_row_lanes(x) => {
                 Ok(split_at_indices(&joined.project(x)?, splits, -1)?)
             }
             Self::Joined { parts, .. } | Self::Separate(parts) => parts

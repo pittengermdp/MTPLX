@@ -25,7 +25,7 @@ use mtplx_mlx::mlx_rs::transforms::{async_eval, eval};
 use mtplx_mlx::{QuantizedRows, RowStable, RowStableKernels, narrow};
 use serde::{Deserialize, Serialize};
 
-use mtplx_qwen4::{Cache, DraftRow, MtpCache};
+use mtplx_qwen4::{Cache, DraftRow, FreeRows, MtpCache};
 
 use crate::policy::Overlay;
 use crate::sampling::{Distribution, RowReads, Sampler};
@@ -59,20 +59,12 @@ pub struct SpecStats {
     /// the shared verify's whole time, as for the drafts.
     #[serde(default)]
     pub verify_seconds: f64,
-    /// Seconds a sampled block round spent turning the verify's logits into the
-    /// chain's target rows and walking the chain, a subset of `verify_seconds`.
-    /// Zero on the greedy arm, which has no chain to price.
+    /// Seconds of host work a sampled round spent turning the rows it read into distributions and, in a block round,
+    /// walking the chain: a subset of `verify_seconds`. Zero on the greedy arm, which has no chain to price.
     ///
-    /// It exists because the served sampled arm costs ~1.08 ms a token more than
-    /// the greedy arm at the same width and the remainder had no owner, so it could
-    /// only be argued about rather than read.
-    ///
-    /// The span starts *after* the verify's logits are forced, because `block_forward`
-    /// returns them unevaluated: measuring from the call alone charged the whole trunk
-    /// wait to the chain (21.2 ms a round on a served probe, against 0.674 ms for the
-    /// same ops isolated by `tests/chain_cost.rs`). That was found on 2026-12-20 by
-    /// comparing this counter to the isolated benchmark -- the two disagreed by ~25x, so
-    /// one of them was not measuring what its name said.
+    /// The rows' ranks and masses are launched with the trunk, so the span starts once they are ready. Counted from
+    /// the verify's call it held the whole trunk's wait (21.2 ms a round on a served probe, against 0.674 ms for the
+    /// same work alone in `tests/chain_cost.rs`).
     #[serde(default)]
     pub chain_seconds: f64,
     /// With a trace: each round's verify input (the round's first token, then
@@ -382,7 +374,7 @@ impl Engine {
         state: &mut RoundState,
         observe: &mut dyn FnMut(&str, &Array),
     ) -> Result<(Vec<i64>, usize, Array)> {
-        let logits = self.verify_rows(primary, drafts, state, observe)?;
+        let logits = self.verify_rows(primary, drafts, VerifyRows::OneRow, state, observe)?;
         let targets = argmax_axis(&logits, -1, None)?;
         state.cache.async_eval_with([&targets, &state.hidden])?;
         targets.eval()?;
@@ -398,6 +390,7 @@ impl Engine {
         &self,
         primary: i64,
         drafts: &[i64],
+        verify: VerifyRows,
         state: &mut RoundState,
         observe: &mut dyn FnMut(&str, &Array),
     ) -> Result<Array> {
@@ -407,7 +400,7 @@ impl Engine {
         let rows = rows_i32(ids.len())?;
         state.cache.set_capture(true);
         let (logits, hidden) = {
-            let _row_stable = row_stable_verify();
+            let _rows = verify.enter();
             self.model
                 .forward_hidden_observed(&[ids], &mut state.cache, Some(rows), observe)?
         };
@@ -462,43 +455,64 @@ pub(crate) struct Sampled {
     pub(crate) draft_temperature: f64,
 }
 
-impl Sampled {
-    /// The laws of a verify's first `rows` rows of `logits`, launched with the state the round leaves; an overlaid
-    /// position is verified alone, and has its row's.
-    pub(crate) fn row_laws(
-        &mut self,
-        logits: &Array,
-        rows: usize,
-        round: &RoundState,
-        overlay: Option<&Overlay>,
-        stats: &mut SpecStats,
-    ) -> Result<Vec<Distribution>> {
-        if overlay.is_some() {
-            round.cache.async_eval_with([logits, &round.hidden])?;
-            return Ok(vec![self.sampler.distribution_of_row(logits, overlay)?]);
-        }
-        let reads = self.sampler.row_reads(logits, rows)?;
-        round
-            .cache
-            .async_eval_with(reads.arrays().into_iter().chain([&round.hidden]))?;
-        eval(reads.arrays())?;
-        let reading = Instant::now();
-        let laws = reads.distributions()?;
-        stats.chain_seconds += reading.elapsed().as_secs_f64();
-        Ok(laws)
+/// The laws `sampler` gives a verify's first `rows` rows of `logits`, launched with `cache` and the `hidden` rows the
+/// round leaves; an overlaid position is verified alone, and has its row's. The host's share goes to
+/// `chain_seconds`: the wait before it is the trunk's.
+pub(crate) fn row_laws(
+    sampler: &mut Sampler,
+    (logits, rows): (&Array, usize),
+    (cache, hidden): (&Cache, &Array),
+    overlay: Option<&Overlay>,
+    stats: &mut SpecStats,
+) -> Result<Vec<Distribution>> {
+    if overlay.is_some() {
+        cache.async_eval_with([logits, hidden])?;
+        return Ok(vec![sampler.distribution_of_row(logits, overlay)?]);
     }
+    let reads = sampler.row_reads(logits, rows)?;
+    cache.async_eval_with(reads.arrays().into_iter().chain([hidden]))?;
+    eval(reads.arrays())?;
+    let reading = Instant::now();
+    let laws = reads.distributions()?;
+    stats.chain_seconds += reading.elapsed().as_secs_f64();
+    Ok(laws)
 }
 
 /// The row-stable mode for an MTP verify forward: on unless
 /// `MTPLX_ROW_STABLE_GREEDY_VERIFY` is `0`, `false`, `no` or `off` (Python's
 /// switch for diagnostics), with the single-launch forms of
-/// [`row_stable_kernels`]. Python enters it for greedy verifies only. Here a
-/// sampled one runs in it too: its rows are then one-token decode's, and the
-/// trunk's fused launches serve them.
+/// [`row_stable_kernels`]. Greedy verifies only, as in Python: see
+/// [`VerifyRows`] for a sampled one.
 pub(crate) fn row_stable_verify() -> Option<RowStable> {
     static ENABLED: std::sync::LazyLock<bool> =
         std::sync::LazyLock::new(|| crate::switch_on("MTPLX_ROW_STABLE_GREEDY_VERIFY"));
     ENABLED.then(|| RowStable::enter_with(row_stable_kernels()))
+}
+
+/// How a verify computes its rows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum VerifyRows {
+    /// Each as the one-token step it stands for: a greedy round, whose tokens must be one-token decode's.
+    OneRow,
+    /// Any way ([`FreeRows`]): a sampled round.
+    Free,
+}
+
+/// The guards of a verify's rows, one of them at most.
+pub(crate) type HeldRows = (Option<RowStable>, Option<FreeRows>);
+
+impl VerifyRows {
+    /// Hold the mode until the guards drop. `MTPLX_ROW_STABLE_SAMPLED_VERIFY=1` gives a sampled round its one-row
+    /// steps' rows too, which is what one costs against the other.
+    pub(crate) fn enter(self) -> HeldRows {
+        static HELD: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+            crate::switch_set("MTPLX_ROW_STABLE_SAMPLED_VERIFY").unwrap_or(false)
+        });
+        match self {
+            Self::Free if !*HELD => (None, Some(FreeRows::enter())),
+            Self::OneRow | Self::Free => (row_stable_verify(), None),
+        }
+    }
 }
 
 /// The single-launch forms row-stable forwards use, each on unless its

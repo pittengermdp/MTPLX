@@ -1,10 +1,13 @@
-//! The best entries of a logits row, the row's whole mass and one draw, in one launch.
+//! The best entries of a logits row, the row's whole mass and one draw, in two launches.
 //!
 //! A sampled round reads the same few numbers of every row it drafts or verifies: the request's top-k, best first,
 //! and the log of the row's whole mass, which the nucleus is measured against. MLX gives them in a sort of the
-//! whole row, a gather and a reduction.
+//! whole row, a gather and a reduction. These are Python's launches (`mtplx/kernels/metal_topk_logprobs.py`): the
+//! first reads the row once, in runs of 128 entries over as many threadgroups, and keeps each run's best entry and
+//! mass; the second reads again only the runs whose best is among the row's top-k, which hold all of it. One launch
+//! of one threadgroup a row reads the row once for every rank, and took four to nine times as long.
 //!
-//! The launch also makes the draw, in float32. That one is a **prediction**: it lets the next draft's forward be
+//! The second launch also makes the draw, in float32. That one is a **prediction**: it lets the next draft's forward be
 //! built, and launched, before the host has read this one. The host repeats the draw in float64 from the numbers
 //! above, and its token is the one drafted (Python's `mtplx/qwen4_draft_device_chain.py`).
 
@@ -17,13 +20,24 @@ use mtplx_mlx::mlx_rs::fast::{
 };
 use mtplx_mlx::mlx_rs::{Array, Dtype};
 
+use crate::stream_read::line_uint;
 use crate::{Error, Result};
 
-/// The most entries a launch ranks: each one is a pass of its threadgroup.
+/// The most entries the launches rank.
 pub const MAX_RANKS: i32 = 64;
+/// The widest row they read.
+const MAX_WIDTH: i32 = 262_144;
+/// Entries a threadgroup of the first launch reads.
+const RUN: i32 = 128;
+/// Its threads, and the second launch's.
+const SCAN_THREADS: i32 = 64;
+const MERGE_THREADS: i32 = 256;
 
-const THREADS: i32 = 256;
-const SOURCE: &str = include_str!("ranked/rank.metal");
+/// Whether the launches rank the best `top_k` of `width` entries.
+#[must_use]
+pub const fn serves(width: i32, top_k: i32) -> bool {
+    1 <= top_k && top_k <= MAX_RANKS && top_k <= width && width <= MAX_WIDTH
+}
 
 /// How a row is read: divided by `temperature`, its best `top_k` entries, a nucleus of `top_p` for the draw.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -54,10 +68,11 @@ impl Ranked {
     }
 }
 
+type Built = std::result::Result<MetalKernel, String>;
+
 thread_local! {
     /// The kernels by name, which spells every value their headers bake in.
-    static KERNELS: RefCell<HashMap<String, std::result::Result<MetalKernel, String>>> =
-        RefCell::new(HashMap::new());
+    static KERNELS: RefCell<HashMap<String, Built>> = RefCell::new(HashMap::new());
 }
 
 /// Read each row of `logits` (`[.., width]`) by `law`, drawing with the row's entry of `uniforms`. An entry's token
@@ -65,67 +80,77 @@ thread_local! {
 ///
 /// # Errors
 ///
-/// Fails for a `top_k` outside 1 to [`MAX_RANKS`] or the row, for other than one uniform a row, or when MLX does.
+/// Fails for a row or `top_k` the launches do not serve ([`serves`]), for other than one uniform a row, or when MLX
+/// does.
 pub fn rank(logits: &Array, tokens: Option<&Array>, law: Law, uniforms: &[f32]) -> Result<Ranked> {
     let width = logits.shape().last().copied().unwrap_or(0);
     let rows = i32::try_from(uniforms.len())
         .map_err(|_| Error::Config(format!("{} rows", uniforms.len())))?;
-    if !(1..=MAX_RANKS.min(width)).contains(&law.top_k) {
+    if !serves(width, law.top_k) {
         return Err(Error::Config(format!("top {} of {width}", law.top_k)));
     }
     if rows == 0 || tokens.is_some_and(|tokens| tokens.shape() != [width]) {
         return Err(Error::Config(format!("{rows} rows of {width} to rank")));
     }
-    let named = tokens.is_some();
     let logits = logits.reshape(&[rows, width])?;
-    let unnamed = Array::from_slice(&[0_u32], &[1]);
-    let inputs = [
-        logits.clone(),
-        tokens.unwrap_or(&unnamed).as_dtype(Dtype::Uint32)?,
-        Array::from_slice(&[law.temperature, law.top_p], &[2]),
-        Array::from_slice(uniforms, &[rows]),
-    ];
+    let runs = (width + RUN - 1) / RUN;
+    let meta = Array::from_slice(&[width, runs, law.top_k], &[3]).as_dtype(Dtype::Uint32)?;
+    let params = Array::from_slice(&[law.temperature.recip(), law.top_p], &[2]);
+    launches::note("ranked");
+    let kind = TemplateArg::Dtype(logits.dtype());
     let output = |shape: &[i32], dtype| MetalKernelOutput {
         shape: shape.to_vec(),
         dtype,
     };
-    let outputs = [
-        output(&[rows, law.top_k], Dtype::Uint32),
-        output(&[rows, law.top_k], Dtype::Float32),
-        output(&[rows], Dtype::Float32),
-        output(&[rows, 1], Dtype::Uint32),
+    // SAFETY: `logits` was just reshaped to `[rows, width]` and `runs` covers a row. A threadgroup reads its own run,
+    // cut at the row's end, and its thread 0 writes that run's key and mass.
+    let scanned = unsafe {
+        launch(
+            "mtplx_ranked_scan",
+            scan,
+            &[logits.clone(), meta.clone(), params.clone()],
+            &[
+                output(&[rows, runs], Dtype::Uint32),
+                output(&[rows, runs], Dtype::Float32),
+            ],
+            ((runs * SCAN_THREADS, rows, 1), SCAN_THREADS),
+            vec![("T".to_owned(), kind)],
+        )
+    }?;
+    let [keys, masses] = <[Array; 2]>::try_from(scanned)
+        .map_err(|made| Error::Config(format!("{} outputs of a scan", made.len())))?;
+    let unnamed = Array::from_slice(&[0_u32], &[1]);
+    let inputs = [
+        logits,
+        keys,
+        masses,
+        meta,
+        params,
+        tokens.unwrap_or(&unnamed).as_dtype(Dtype::Uint32)?,
+        Array::from_slice(uniforms, &[rows]),
     ];
-    let options = MetalKernelApplyOptions {
-        template_args: vec![
-            ("T".to_owned(), TemplateArg::Dtype(logits.dtype())),
-            ("WIDTH".to_owned(), TemplateArg::Int(width)),
-            ("RANKS".to_owned(), TemplateArg::Int(law.top_k)),
-            ("NAMED".to_owned(), TemplateArg::Bool(named)),
-        ],
-        ..Default::default()
-    };
-    launches::note("ranked");
-    let made = KERNELS.with_borrow_mut(|kernels| {
-        let kernel = kernels
-            .entry("mtplx_ranked_draw".to_owned())
-            .or_insert_with_key(|name| build(name))
-            .as_ref()
-            .map_err(|e| Error::Config(format!("the ranked draw's kernel: {e}")))?;
-        // SAFETY: `logits` was just reshaped to `[rows, WIDTH]`, `tokens` holds WIDTH entries whenever NAMED reads
-        // it, and there is one uniform a row (checked above). A thread reads its own run of a row, cut at WIDTH; a
-        // place is one of those, since RANKS is at most WIDTH. Thread 0 of a row's threadgroup alone writes its
-        // RANKS entries, its total and its draw.
-        unsafe {
-            kernel.apply(
-                &inputs,
-                &outputs,
-                (THREADS, rows, 1),
-                (THREADS, 1, 1),
-                options,
-            )
-        }
-        .map_err(Error::from)
-    })?;
+    let caps = Caps::of(runs, law.top_k);
+    // SAFETY: the scan's outputs hold one key and mass a run. The launch reads the entries of at most `top_k` of those
+    // runs, cut at the row's end, and `tokens`, which has `width` entries whenever NAMED reads it, at one of them.
+    // Thread 0 of a row's threadgroup alone writes its `top_k` entries, its total and its draw.
+    let made = unsafe {
+        launch(
+            &caps.name(),
+            || merge(caps),
+            &inputs,
+            &[
+                output(&[rows, law.top_k], Dtype::Uint32),
+                output(&[rows, law.top_k], Dtype::Float32),
+                output(&[rows], Dtype::Float32),
+                output(&[rows, 1], Dtype::Uint32),
+            ],
+            ((rows * MERGE_THREADS, 1, 1), MERGE_THREADS),
+            vec![
+                ("T".to_owned(), kind),
+                ("NAMED".to_owned(), TemplateArg::Bool(tokens.is_some())),
+            ],
+        )
+    }?;
     let [ids, scaled, totals, picks] = <[Array; 4]>::try_from(made)
         .map_err(|made| Error::Config(format!("{} outputs of a ranked draw", made.len())))?;
     Ok(Ranked {
@@ -136,22 +161,122 @@ pub fn rank(logits: &Array, tokens: Option<&Array>, law: Law, uniforms: &[f32]) 
     })
 }
 
-fn build(name: &str) -> std::result::Result<MetalKernel, String> {
+/// How many runs, and how many entries of the chosen runs, a thread of the second launch holds
+/// (`_chunk_cap_for`, `_elem_cap_for`).
+#[derive(Clone, Copy)]
+struct Caps {
+    runs: i32,
+    entries: i32,
+}
+
+impl Caps {
+    const fn of(runs: i32, top_k: i32) -> Self {
+        Self {
+            runs: match (runs + MERGE_THREADS - 1) / MERGE_THREADS {
+                ..=2 => 2,
+                3..=4 => 4,
+                _ => 8,
+            },
+            entries: match top_k {
+                ..=2 => 1,
+                3..=8 => 4,
+                9..=20 => 10,
+                21..=40 => 20,
+                _ => 32,
+            },
+        }
+    }
+
+    fn name(self) -> String {
+        format!("mtplx_ranked_merge_{}_{}", self.runs, self.entries)
+    }
+}
+
+/// Launch the kernel `name`, which `build` makes the first time, over `grid` in threadgroups of its second part.
+///
+/// # Safety
+///
+/// The launch must keep every read inside `inputs` and write every value of `outputs`.
+unsafe fn launch(
+    name: &str,
+    build: impl FnOnce() -> Built,
+    inputs: &[Array],
+    outputs: &[MetalKernelOutput],
+    (grid, threads): ((i32, i32, i32), i32),
+    template_args: Vec<(String, TemplateArg)>,
+) -> Result<Vec<Array>> {
+    KERNELS.with_borrow_mut(|kernels| {
+        let kernel = kernels
+            .entry(name.to_owned())
+            .or_insert_with(build)
+            .as_ref()
+            .map_err(|e| Error::Config(format!("the kernel {name}: {e}")))?;
+        let options = MetalKernelApplyOptions {
+            template_args,
+            ..Default::default()
+        };
+        // SAFETY: the caller's.
+        Ok(unsafe { kernel.apply(inputs, outputs, grid, (threads, 1, 1), options) }?)
+    })
+}
+
+fn build(name: &str, arrays: [&[&str]; 2], sizes: &[(&str, i32)], source: &str) -> Built {
+    let mut header = include_str!("ranked/keys.h.metal").to_owned();
+    for &(name, value) in sizes {
+        header.push_str(&line_uint(name, value));
+    }
     MetalKernel::new(
         name,
-        &["logits", "tokens", "law", "uniforms"],
-        &["ids", "scaled", "totals", "picks"],
-        SOURCE,
+        arrays[0],
+        arrays[1],
+        source,
         MetalKernelOptions {
-            header: format!(
-                "constant constexpr uint THREADS = {THREADS}u;\nconstant constexpr uint GROUPS = {}u;\n",
-                THREADS / 32
-            ),
+            header,
             ensure_row_contiguous: true,
             atomic_outputs: false,
         },
     )
     .map_err(|e| e.to_string())
+}
+
+fn scan() -> Built {
+    build(
+        "mtplx_ranked_scan",
+        [&["logits", "meta", "params"], &["chunk_key", "chunk_sum"]],
+        &[
+            ("CHUNK_SIZE", RUN),
+            ("S1_TG", SCAN_THREADS),
+            ("S1_ELEMS", RUN / SCAN_THREADS),
+            ("S1_SGS", SCAN_THREADS / 32),
+        ],
+        include_str!("ranked/scan.metal"),
+    )
+}
+
+fn merge(caps: Caps) -> Built {
+    build(
+        &caps.name(),
+        [
+            &[
+                "logits",
+                "chunk_key",
+                "chunk_sum",
+                "meta",
+                "params",
+                "tokens",
+                "uniforms",
+            ],
+            &["ids", "scaled", "totals", "picks"],
+        ],
+        &[
+            ("CHUNK_SIZE", RUN),
+            ("CHUNK_SHIFT", RUN.ilog2().cast_signed()),
+            ("CHUNK_MASK", RUN - 1),
+            ("CHUNK_CAP", caps.runs),
+            ("ELEM_CAP", caps.entries),
+        ],
+        include_str!("ranked/merge.metal"),
+    )
 }
 
 #[cfg(test)]
@@ -256,6 +381,7 @@ mod tests {
         assert!(rank(&logits, None, law(0), &[0.5]).is_err());
         assert!(rank(&logits, None, law(9), &[0.5]).is_err());
         assert!(rank(&logits, None, law(4), &[]).is_err());
+        assert!(!serves(MAX_WIDTH + 1, 4) && serves(248_320, 20));
         let short = Array::from_slice(&[1_u32, 2], &[2]);
         assert!(rank(&logits, Some(&short), law(4), &[0.5]).is_err());
     }

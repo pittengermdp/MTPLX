@@ -35,7 +35,7 @@ use mtplx_mlx::mlx_rs::{Array, Dtype};
 use mtplx_mlx::{Binary, cached_compile, launches};
 
 use crate::fused::Fused;
-use crate::glue::one_row_calls;
+use crate::glue::takes_one_row_lanes;
 use crate::hc_q8::{
     Dims, Geometry, Launch, Output, Pending, Spec, define, eps_literal, eps_tag, inv_hc_literal,
     line_float, line_int, run,
@@ -109,13 +109,13 @@ impl StreamRead {
     }
 
     /// Whether the launches may take the read of `x` (`[.., hc * hidden]`): the lane is on, and `x` is a few
-    /// bf16 rows that each want their one-row bits.
+    /// bf16 rows that each want their one-row bits, or may have them.
     pub(crate) fn takes(x: &Array) -> bool {
         let shape = x.shape();
         let rows: i32 = shape[..shape.len().saturating_sub(1)].iter().product();
         (1..=MAX_ROWS).contains(&rows)
             && x.dtype() == Dtype::Bfloat16
-            && one_row_calls(x)
+            && takes_one_row_lanes(x)
             && Fused::Reads.enabled()
     }
 
@@ -322,7 +322,7 @@ impl StreamRead {
     }
 }
 
-fn line_uint(name: &str, value: i32) -> String {
+pub(crate) fn line_uint(name: &str, value: i32) -> String {
     format!("constant constexpr uint {name} = {value};\n")
 }
 

@@ -13,6 +13,9 @@
 //! candidate after every candidate of the row before, and a greedy walk over
 //! that table. The drafter decides only how many tokens a round verifies:
 //! every emitted token is still a trunk argmax.
+//!
+//! On a GPU with tensor units the layers run by Python's kernels ([`crate::block_kernels`]), and the rows are scored
+//! on the reduced vocabulary ([`crate::draft_vocab`]), as production Python does both.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
@@ -31,10 +34,14 @@ use mtplx_mlx::{DenseLinear, QuantizedLinear, narrow, silu};
 use serde::Deserialize;
 
 use crate::attention::KvCache;
+use crate::block_kernels::{Context, HEAD_DIM, Shape};
+use crate::fused::Fused;
 use crate::gdn::inv_sqrt;
+use crate::glue::Joinable;
 use crate::kv_int8::Mirror;
 use crate::model::NamedArray;
 use crate::qsa::QsaCache;
+use crate::ranked::{self, Law};
 use crate::{Error, Result};
 
 /// Bits of the drafter's quantized projections (`MTPLX_BLOCK_DRAFTER_BITS`
@@ -229,8 +236,27 @@ impl Tensors {
     }
 }
 
+/// `parts` joined along their outputs, and each part as its rows of the joined one.
+fn joined<const N: usize>(
+    parts: [QuantizedLinear; N],
+) -> Result<(QuantizedLinear, [QuantizedLinear; N])> {
+    let whole = QuantizedLinear::join(&parts)?
+        .ok_or_else(|| Error::Config("drafter projections of several layouts".into()))?;
+    let mut start = 0;
+    let views = parts.map(|part| {
+        let stop = start + part.outputs();
+        let view = whole.rows(start, stop);
+        start = stop;
+        view
+    });
+    Ok((whole, views))
+}
+
 /// `_ContextAttention`: grouped-query attention over the ring and the block.
 struct DraftAttention {
+    /// The three input projections in one, and the last two; the three below are its rows.
+    qkv: QuantizedLinear,
+    kv: QuantizedLinear,
     q_proj: QuantizedLinear,
     k_proj: QuantizedLinear,
     v_proj: QuantizedLinear,
@@ -247,6 +273,18 @@ impl DraftAttention {
         let keys = spec.rope(&rms_norm(&keys, Some(&self.k_norm), spec.eps)?, position)?;
         let values = spec.split(&self.v_proj.forward(x)?, spec.kv_heads)?;
         Ok((keys, values))
+    }
+
+    /// [`DraftAttention::key_value`] from the joined projection, in two launches.
+    fn key_value_fused(&self, shape: &Shape, x: &Array, position: i32) -> Result<(Array, Array)> {
+        shape.context_rows(&self.kv.forward(x)?, &self.k_norm, position)
+    }
+
+    /// The block's rows over `context` and themselves, in five launches.
+    fn forward_fused(&self, shape: &Shape, x: &Array, context: Context<'_>) -> Result<Array> {
+        let norms = [&self.q_norm, &self.k_norm];
+        let own = shape.block_rows(&self.qkv.forward(x)?, norms, context.end)?;
+        Ok(self.o_proj.forward(&shape.attend(&own, context)?)?)
     }
 
     fn forward(
@@ -334,6 +372,8 @@ impl GatedConv {
 /// `_DrafterLayer`.
 struct DraftLayer {
     attn: DraftAttention,
+    /// The gate and up projections in one; the two below are its rows.
+    gate_up: QuantizedLinear,
     gate_proj: QuantizedLinear,
     up_proj: QuantizedLinear,
     down_proj: QuantizedLinear,
@@ -352,17 +392,29 @@ impl DraftLayer {
                 dynamic: tensors.dense(&format!("{base}.{name}.kernel_projection"))?,
             })
         };
+        let (qkv, [q_proj, k_proj, v_proj]) = joined([
+            tensors.quantized(&format!("{base}.self_attn.q_proj"))?,
+            tensors.quantized(&format!("{base}.self_attn.k_proj"))?,
+            tensors.quantized(&format!("{base}.self_attn.v_proj"))?,
+        ])?;
+        let (gate_up, [gate_proj, up_proj]) = joined([
+            tensors.quantized(&format!("{base}.mlp.gate_proj"))?,
+            tensors.quantized(&format!("{base}.mlp.up_proj"))?,
+        ])?;
         Ok(Self {
             attn: DraftAttention {
-                q_proj: tensors.quantized(&format!("{base}.self_attn.q_proj"))?,
-                k_proj: tensors.quantized(&format!("{base}.self_attn.k_proj"))?,
-                v_proj: tensors.quantized(&format!("{base}.self_attn.v_proj"))?,
+                kv: qkv.rows(q_proj.outputs(), qkv.outputs()),
+                qkv,
+                q_proj,
+                k_proj,
+                v_proj,
                 o_proj: tensors.quantized(&format!("{base}.self_attn.o_proj"))?,
                 q_norm: tensors.take(&format!("{base}.self_attn.q_norm.weight"))?,
                 k_norm: tensors.take(&format!("{base}.self_attn.k_norm.weight"))?,
             },
-            gate_proj: tensors.quantized(&format!("{base}.mlp.gate_proj"))?,
-            up_proj: tensors.quantized(&format!("{base}.mlp.up_proj"))?,
+            gate_up,
+            gate_proj,
+            up_proj,
             down_proj: tensors.quantized(&format!("{base}.mlp.down_proj"))?,
             input_norm: tensors.take(&format!("{base}.input_layernorm.weight"))?,
             post_norm: tensors.take(&format!("{base}.post_attention_layernorm.weight"))?,
@@ -382,6 +434,34 @@ impl DraftLayer {
         let kernels = conv.kernels(spec, x)?;
         let inner = body(&conv.convolve(spec, x, &kernels, 0)?)?;
         conv.convolve(spec, &inner, &kernels, 1)
+    }
+
+    /// [`DraftLayer::forward`] by the drafter's kernels.
+    fn forward_fused(
+        &self,
+        spec: &BlockSpec,
+        shape: &Shape,
+        x: &Array,
+        residual: &Array,
+        context: Context<'_>,
+    ) -> Result<Array> {
+        let conv = &self.attention_conv;
+        let kernels = [&conv.base, &conv.kernels(spec, x)?];
+        let attended =
+            self.attn
+                .forward_fused(shape, &shape.convolve(x, kernels, 0, None)?, context)?;
+        let h = shape.convolve(&attended, kernels, 1, Some(residual))?;
+        let normed = rms_norm(&h, Some(&self.post_norm), spec.eps)?;
+        let conv = &self.mlp_conv;
+        let kernels = [&conv.base, &conv.kernels(spec, &normed)?];
+        let halves = self
+            .gate_up
+            .forward(&shape.convolve(&normed, kernels, 0, None)?)?;
+        let cut = self.gate_proj.outputs();
+        let gate = silu(&halves.index((.., .., ..cut)))?;
+        let up = halves.index((.., .., cut..));
+        let out = self.down_proj.forward(&gate.multiply(&up)?)?;
+        shape.convolve(&out, kernels, 1, Some(&h))
     }
 
     /// `x` is the layer's normed input, `residual` the stream it adds to.
@@ -546,6 +626,8 @@ pub(crate) struct BlockDrafter {
     sender_codes: Array,
     candidate_codes: Array,
     dtype: Dtype,
+    /// The drafter's kernels' sizes, where this GPU and this drafter fit them.
+    kernels: Option<Shape>,
 }
 
 impl BlockDrafter {
@@ -572,7 +654,20 @@ impl BlockDrafter {
         let layers = (0..spec.windows.len())
             .map(|index| DraftLayer::load(&mut tensors, index))
             .collect::<Result<Vec<_>>>()?;
+        let shape = Shape {
+            heads: spec.heads,
+            kv_heads: spec.kv_heads,
+            eps: spec.eps,
+            rope_base: spec.rope_base,
+            conv_kernel: spec.conv_kernel,
+            conv_group: spec.conv_group,
+        };
+        let fits = mtplx_mlx::tensor_units()
+            && dtype == Dtype::Bfloat16
+            && shape.serves(spec.head_dim)
+            && spec.windows.iter().all(Option::is_some);
         let drafter = Self {
+            kernels: fits.then_some(shape),
             fc: tensors.quantized("fc")?,
             hidden_norm,
             layers,
@@ -607,6 +702,9 @@ impl BlockDrafter {
         ];
         for layer in &self.layers {
             for q in [
+                &layer.attn.qkv,
+                &layer.attn.kv,
+                &layer.gate_up,
                 &layer.attn.q_proj,
                 &layer.attn.k_proj,
                 &layer.attn.v_proj,
@@ -629,6 +727,20 @@ impl BlockDrafter {
             ]);
         }
         arrays
+    }
+
+    /// The kernels' sizes, while [`Fused::Drafts`] is on and they fit.
+    fn kernels(&self) -> Option<&Shape> {
+        self.kernels.as_ref().filter(|_| Fused::Drafts.enabled())
+    }
+
+    /// The rows a block of `rows` runs with. The attention's kernel is compiled for each row count, so a block gets
+    /// up to two more masks, which no row before them sees; without the kernels it runs as it is.
+    pub(crate) fn block_rows(&self, rows: usize) -> usize {
+        match self.kernels() {
+            Some(_) => rows.next_multiple_of(2).max(4).min(self.spec.block_size),
+            None => rows,
+        }
     }
 
     /// An empty ring for one generation.
@@ -661,8 +773,15 @@ impl BlockDrafter {
             Some(&self.hidden_norm),
             self.spec.eps,
         )?;
+        // Python's rule: a round's few rows take the kernel, a prompt's many the stock operations.
+        let kernels = self
+            .kernels()
+            .filter(|_| usize::try_from(rows).is_ok_and(|rows| rows <= self.spec.block_size));
         for (layer, kv) in self.layers.iter().zip(&mut ring.layers) {
-            let (keys, values) = layer.attn.key_value(&self.spec, &context, position)?;
+            let (keys, values) = match kernels {
+                Some(shape) => layer.attn.key_value_fused(shape, &context, position)?,
+                None => layer.attn.key_value(&self.spec, &context, position)?,
+            };
             kv.update_and_fetch(&keys, &values)?;
         }
         ring.end = position + rows;
@@ -723,10 +842,22 @@ impl BlockDrafter {
             .ok_or_else(|| Error::Config("a drafter without layers".into()))?;
         let mut x = rms_norm(&h, Some(&first.input_norm), self.spec.eps)?;
         let mut residual = h;
+        let none = zeros_dtype(&[1, self.spec.kv_heads, 1, HEAD_DIM], self.dtype)?;
         for (index, layer) in self.layers.iter().enumerate() {
-            let (context, mask) = self.context(index, ring, position, rows)?;
             let out =
-                layer.forward(&self.spec, &x, &residual, context.as_ref(), position, &mask)?;
+                if let (Some(shape), Some(window)) = (self.kernels(), self.spec.windows[index]) {
+                    let kv = &ring.layers[index];
+                    let context = Context {
+                        keys: kv.keys.as_ref().unwrap_or(&none),
+                        values: kv.values.as_ref().unwrap_or(&none),
+                        end: position,
+                        window,
+                    };
+                    layer.forward_fused(&self.spec, shape, &x, &residual, context)?
+                } else {
+                    let (context, mask) = self.context(index, ring, position, rows)?;
+                    layer.forward(&self.spec, &x, &residual, context.as_ref(), position, &mask)?
+                };
             let next_norm = self
                 .layers
                 .get(index + 1)
@@ -737,12 +868,11 @@ impl BlockDrafter {
         Ok(x.index((0, 1..)))
     }
 
-    /// The pairwise selection after the head scored `rows` as `logits`
-    /// (`[n, vocab]`): the top candidates of each row, the transition table
-    /// `[n, K, K]`, and the greedy walk over it from `anchor`; return the `n`
-    /// drafts.
-    pub(crate) fn select(&self, rows: &Array, logits: &Array, anchor: i64) -> Result<Vec<i64>> {
-        let (candidates, table, width) = self.transitions(rows, logits, anchor)?;
+    /// The pairwise selection after the head scored the rows: the top
+    /// candidates of each row, the transition table `[n, K, K]`, and the greedy
+    /// walk over it from `anchor`; return the `n` drafts.
+    pub(crate) fn select(&self, scored: &Scored<'_>, anchor: i64) -> Result<Vec<i64>> {
+        let (candidates, table, width) = self.transitions(scored, anchor)?;
         Ok(walk(
             candidates.as_slice::<u32>(),
             table.as_slice::<f32>(),
@@ -760,13 +890,12 @@ impl BlockDrafter {
     /// `uniform` is the caller's random stream, one value in [0, 1) per draw.
     pub(crate) fn select_sampled(
         &self,
-        rows: &Array,
-        logits: &Array,
+        scored: &Scored<'_>,
         anchor: i64,
         temperature: f64,
         uniform: &mut dyn FnMut() -> f64,
     ) -> Result<(Vec<i64>, Vec<DraftRow>)> {
-        let (candidates, table, width) = self.transitions(rows, logits, anchor)?;
+        let (candidates, table, width) = self.transitions(scored, anchor)?;
         Ok(walk_sampled(
             candidates.as_slice::<u32>(),
             table.as_slice::<f32>(),
@@ -776,25 +905,41 @@ impl BlockDrafter {
         ))
     }
 
-    /// The candidate ids and the `[n, K, K]` transition table, both evaluated.
-    fn transitions(
-        &self,
-        rows: &Array,
-        logits: &Array,
-        anchor: i64,
-    ) -> Result<(Array, Array, usize)> {
+    /// The tokens of each row's best `K` logits `[n, K]`, uint32, and those logits, float32.
+    fn candidates(&self, scored: &Scored<'_>) -> Result<(Array, Array)> {
         let k = self.spec.top_k;
-        let candidates =
-            argpartition_axis(logits.as_dtype(Dtype::Float32)?.negative()?, k - 1, -1)?
-                .index((.., ..k));
+        let logits = &scored.logits;
+        if self.kernels().is_some() && ranked::serves(logits.shape()[1], k) {
+            let law = Law {
+                temperature: 1.0,
+                top_p: 1.0,
+                top_k: k,
+            };
+            // The launch's own draw is not read.
+            let unread = vec![0.0; usize::try_from(logits.shape()[0]).unwrap_or(0)];
+            let read = ranked::rank(logits, scored.tokens, law, &unread)?;
+            return Ok((read.ids, read.scaled));
+        }
+        let places = argpartition_axis(logits.as_dtype(Dtype::Float32)?.negative()?, k - 1, -1)?
+            .index((.., ..k));
+        let unary = take_along_axis(logits, &places, -1)?.as_dtype(Dtype::Float32)?;
+        Ok(match scored.tokens {
+            Some(tokens) => (take_axis(tokens, &places, 0)?, unary),
+            None => (places, unary),
+        })
+    }
+
+    /// The candidate ids and the `[n, K, K]` transition table, both evaluated.
+    fn transitions(&self, scored: &Scored<'_>, anchor: i64) -> Result<(Array, Array, usize)> {
+        let k = self.spec.top_k;
+        let (candidates, unary) = self.candidates(scored)?;
         let n = candidates.shape()[0];
         let anchor =
             u32::try_from(anchor).map_err(|_| Error::Config(format!("anchor {anchor}")))?;
         let width = usize::try_from(k).map_err(|_| Error::Config(format!("top {k}")))?;
         let anchor_row = Array::from_slice(&vec![anchor; width], &[1, k]);
         let senders = concatenate(&[&anchor_row, &candidates.index((..n - 1, ..))], 0)?;
-        let unary = take_along_axis(logits, &candidates, -1)?.as_dtype(Dtype::Float32)?;
-        let projected = self.row_projection.forward(rows)?;
+        let projected = self.row_projection.forward(&scored.rows)?;
         let senders_side =
             take_axis(&self.sender_codes, &senders, 0)?.multiply(projected.expand_dims(1)?)?;
         let candidate_side = take_axis(&self.candidate_codes, &candidates, 0)?.swap_axes(1, 2)?;
@@ -807,6 +952,16 @@ impl BlockDrafter {
         eval([&candidates, &table])?;
         Ok((candidates, table, width))
     }
+}
+
+/// A block's rows after the anchor, scored.
+pub(crate) struct Scored<'a> {
+    /// The rows the head read, `[n, hidden]`.
+    pub(crate) rows: Array,
+    /// Their logits `[n, width]`.
+    pub(crate) logits: Array,
+    /// The token of each logit, `[width]`; its own place without one.
+    pub(crate) tokens: Option<&'a Array>,
 }
 
 /// One drafted row's proposal distribution: the candidate ids and their mass

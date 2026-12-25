@@ -11,9 +11,10 @@ use mtplx_mlx::mlx_rs::transforms::{async_eval, eval};
 use mtplx_mlx::mlx_rs::{Array, Dtype};
 
 use crate::attention::{Attention, KvCache, Rope};
-use crate::block::{BlockDrafter, DraftRing, DraftRow};
+use crate::block::{BlockDrafter, DraftRing, DraftRow, Scored};
 use crate::config::{Config, LayerType};
 use crate::draft_vocab::DraftVocab;
+use crate::fused::Fused;
 use crate::gdn::{GatedDeltaNet, GdnCache};
 use crate::glue::{Fusion, Glue};
 use crate::hc_q8;
@@ -439,8 +440,16 @@ impl Model {
     pub fn attach_mtp(&mut self, pack: &Path) -> Result<Vec<String>> {
         let (head, unused) = MtpHead::load(pack, self.config.clone(), self.glue)?;
         self.mtp = Some(head);
-        self.draft_vocab = DraftVocab::cut(&self.lm_head)?;
+        self.cut_draft_vocab()?;
         Ok(unused)
+    }
+
+    /// The reduced vocabulary both drafters score on, cut once.
+    fn cut_draft_vocab(&mut self) -> Result<()> {
+        if self.draft_vocab.is_none() {
+            self.draft_vocab = DraftVocab::cut(&self.lm_head)?;
+        }
+        Ok(())
     }
 
     /// Whether the model rotates image rows at three-axis M-RoPE positions
@@ -593,7 +602,7 @@ impl Model {
             )));
         }
         self.drafter = Some(drafter);
-        Ok(())
+        self.cut_draft_vocab()
     }
 
     /// The block drafter's block size, when it is loaded.
@@ -635,8 +644,8 @@ impl Model {
     ///
     /// Fails without a loaded drafter, or when MLX fails.
     pub fn block_propose(&self, ring: &DraftRing, anchor: i64, drafts: usize) -> Result<Vec<i64>> {
-        let (rows, logits) = self.block_score(ring, anchor, drafts)?;
-        self.drafter()?.select(&rows, &logits, anchor)
+        let scored = self.block_score(ring, anchor, drafts)?;
+        self.drafter()?.select(&scored, anchor)
     }
 
     /// The same proposal drawn by sampling, for a chain round: return the
@@ -653,9 +662,9 @@ impl Model {
         temperature: f64,
         uniform: &mut dyn FnMut() -> f64,
     ) -> Result<(Vec<i64>, Vec<DraftRow>)> {
-        let (rows, logits) = self.block_score(ring, anchor, drafts)?;
+        let scored = self.block_score(ring, anchor, drafts)?;
         self.drafter()?
-            .select_sampled(&rows, &logits, anchor, temperature, uniform)
+            .select_sampled(&scored, anchor, temperature, uniform)
     }
 
     /// The drafter's head rows and their logits for a block anchored on
@@ -673,19 +682,21 @@ impl Model {
     /// or before it and dropping trailing rows cannot alter a surviving row.
     /// Clamped to `block_size - 1`, so a request wider than the drafter still
     /// gets exactly the rows it used to and the draft count is unchanged.
-    fn block_score(&self, ring: &DraftRing, anchor: i64, drafts: usize) -> Result<(Array, Array)> {
+    fn block_score(&self, ring: &DraftRing, anchor: i64, drafts: usize) -> Result<Scored<'_>> {
         let drafter = self.drafter()?;
         let size = drafter.spec.block_size;
-        let rows = drafts.min(size - 1).max(1);
-        let mut ids = vec![drafter.spec.mask_token; rows + 1];
+        let drafts = drafts.min(size - 1).max(1);
+        let mut ids = vec![drafter.spec.mask_token; drafter.block_rows(drafts + 1)];
         ids[0] = anchor;
         let flat: Vec<i32> = ids
             .iter()
             .map(|&id| i32::try_from(id).map_err(|_| Error::Config(format!("token id {id}"))))
             .collect::<Result<_>>()?;
-        let len = i32::try_from(rows + 1).map_err(|_| Error::Config(format!("block {rows}")))?;
-        let embedded = self.embed.forward(&Array::from_slice(&flat, &[1, len]))?;
-        let rows = drafter.rows(ring, &embedded)?;
+        let count = |n: usize| i32::try_from(n).map_err(|_| Error::Config(format!("block {n}")));
+        let embedded = self
+            .embed
+            .forward(&Array::from_slice(&flat, &[1, count(ids.len())?]))?;
+        let rows = drafter.rows(ring, &embedded)?.index((..count(drafts)?, ..));
         // `TargetHead.logits`: the rows in the head's dtype.
         let head_dtype = self.lm_head.scales.dtype();
         let head_rows = if rows.dtype() == head_dtype {
@@ -693,8 +704,19 @@ impl Model {
         } else {
             rows.as_dtype(head_dtype)?
         };
-        let logits = self.lm_head.forward(&head_rows)?;
-        Ok((rows, logits))
+        let vocab = self
+            .draft_vocab
+            .as_ref()
+            .filter(|_| Fused::DraftHead.enabled());
+        let logits = match vocab {
+            Some(vocab) => vocab.logits(&head_rows)?,
+            None => self.lm_head.forward(&head_rows)?,
+        };
+        Ok(Scored {
+            rows,
+            logits,
+            tokens: vocab.map(DraftVocab::table),
+        })
     }
 
     /// `TextModel.mtp_forward`: run the head over `widened` (`[1, S, hc *

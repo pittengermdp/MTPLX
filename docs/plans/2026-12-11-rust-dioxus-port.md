@@ -8373,6 +8373,11 @@ and what its bits were held to.
 - **Sampled requests can draft with the MTP head**, Python's fallback. Production's flags name that mode
   (`--generation-mode mtp --depth 2`), but `MTPLX_SPECULATION_MODE=auto` loads the block drafter for this pack, so
   the arm that stands for production is `--block-width N --sampled-speculation`, as the sections above have it.
+- **Block-drafted rounds, production's own mode:** the drafter's layers by Python's kernels, its drafts scored on
+  the same 65,536-row 4-bit head, and sampled verifies computed with their rows together. Production's log shows that
+  head installed at every start. At width 4 a whole proposal is Python's bit for bit.
+- **The rows' ranks in two launches.** The port's first version took four to nine times Python's time on the same
+  rows, which had cancelled what the drafter's kernels won.
 - **Prompt chunks:** the GDN's work around its recurrence, the wide stream read, the expert block's last steps,
   dense multiplies for wide projections, launches inside a chunk, and the narrow tile plan.
 - **Two bugs found on the way**, on `main` since 71e8e9e1: sampled one-token requests were decoded greedily, and
@@ -8384,6 +8389,7 @@ Not ported:
 2. The QSA launch cuts: the epilogue, `rows_attend`, the select widths, the pooled update and the block top-k.
 3. Python's 4,096-row prompt chunks. `MTPLX_PREFILL_CHUNK_SIZE=4096` gives the port the same spans, so that one
    is an arm to time, not code to write.
+4. Python's own 4-bit multiply for blocks of 5 or more rows (`nax_q4_matmul`), which serves widths 6 and 8.
 
 **What decides it:** one quiet window with block-drafted arms, greedy and sampled, beside the one-token ones, and
 each lane switched off by itself. Until then this section claims bits and launch counts, and no speed.

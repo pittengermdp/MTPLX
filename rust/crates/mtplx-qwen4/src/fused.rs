@@ -22,15 +22,52 @@ pub enum Fused {
     /// A prompt chunk's expert outputs unsorted, weighted and summed in one launch, its token rows read in place
     /// ([`crate::moe_combine`]).
     Combine,
+    /// The block drafter's layers and its ring ([`crate::block_kernels`]).
+    Drafts,
+    /// Block drafts scored on the reduced vocabulary ([`crate::draft_vocab`]), not the whole one.
+    DraftHead,
 }
 
 /// The lanes, in the order [`Fused::place`] numbers them.
-const LANES: usize = 5;
+const LANES: usize = 7;
 
 static SWITCHED: [OnceLock<bool>; LANES] = [const { OnceLock::new() }; LANES];
 
 thread_local! {
     static FORCED: [Cell<Option<bool>>; LANES] = const { [const { Cell::new(None) }; LANES] };
+    static FREE: Cell<bool> = const { Cell::new(false) };
+}
+
+/// While it lives, a verify on this thread may compute its rows any way the kernels like, together or one by one.
+///
+/// A greedy verify stands for one-token steps, so [`mtplx_mlx::RowStable`] holds its rows to theirs. A sampled round
+/// is judged by the law of its own rows, whichever way they were computed, so Python runs it outside that mode
+/// (`row_stable_flag = greedy and ..`): one expert read serves every row, and attention takes its rows in one
+/// launch. Without either guard a call of several rows also leaves the lanes that give one-row bits, as Python's
+/// stock arm would compute it; under this one it keeps them.
+#[derive(Debug)]
+#[must_use = "the rows are free only while the guard lives"]
+pub struct FreeRows {
+    before: bool,
+}
+
+impl FreeRows {
+    /// Free the rows of this thread's forwards until the guard drops.
+    pub fn enter() -> Self {
+        Self {
+            before: FREE.replace(true),
+        }
+    }
+
+    pub(crate) fn active() -> bool {
+        FREE.get()
+    }
+}
+
+impl Drop for FreeRows {
+    fn drop(&mut self) {
+        FREE.set(self.before);
+    }
 }
 
 impl Fused {
@@ -41,6 +78,8 @@ impl Fused {
             Self::Prework => 2,
             Self::WideReads => 3,
             Self::Combine => 4,
+            Self::Drafts => 5,
+            Self::DraftHead => 6,
         }
     }
 
@@ -53,6 +92,8 @@ impl Fused {
             Self::Prework => "MTPLX_QWEN4_GDN_PREFILL_PREWORK",
             Self::WideReads => "MTPLX_HC_PREFILL_NAX",
             Self::Combine => "MTPLX_QWEN4_MOE_PREFILL_COMBINE",
+            Self::Drafts => "MTPLX_BLOCK_DRAFTER_FUSED_KERNELS",
+            Self::DraftHead => "MTPLX_BLOCK_DRAFTER_COMPACT_HEAD",
         }
     }
 
@@ -100,7 +141,7 @@ impl Drop for Forced {
 
 #[cfg(test)]
 mod tests {
-    use super::Fused;
+    use super::{FreeRows, Fused};
 
     #[test]
     fn a_guard_restores_the_choice_before_it() {
@@ -112,5 +153,16 @@ mod tests {
             assert!(Fused::Reads.enabled() && !Fused::Steps.enabled());
         }
         assert!(!Fused::Reads.enabled());
+    }
+
+    #[test]
+    fn rows_are_free_only_under_the_guard() {
+        assert!(!FreeRows::active());
+        {
+            let _outer = FreeRows::enter();
+            drop(FreeRows::enter());
+            assert!(FreeRows::active(), "an inner guard restores the outer one");
+        }
+        assert!(!FreeRows::active());
     }
 }

@@ -25,7 +25,8 @@ use mtplx_qwen4::{Cache, DraftRing, MtpCache, VisionPrompt};
 
 use crate::bank::{Commit, Restore, Saved, checkpoint_budget, retain};
 use crate::mtp::{
-    RoundState, Sampled, accept, host_ids, id_array, row_stable_kernels, row_stable_verify,
+    RoundState, Sampled, VerifyRows, accept, host_ids, id_array, row_laws, row_stable_kernels,
+    row_stable_verify,
 };
 use crate::policy::{Overlay, Steer, TokenPolicy};
 use crate::sampling::{accept_chain, greedy_overlaid, pick_id};
@@ -948,9 +949,10 @@ impl Engine {
         let k = drafts.len();
         let verifying = Instant::now();
         let (accepted, next, logits) = if let Some(sampled) = sampled {
-            let logits = self.verify_rows(*primary, &drafts, round, observe)?;
-            let p_rows = sampled.row_laws(&logits, k + 1, round, overlay.as_ref(), stats)?;
+            let logits = self.verify_rows(*primary, &drafts, VerifyRows::Free, round, observe)?;
             let sampler = &mut sampled.sampler;
+            let left = (&round.cache, &round.hidden);
+            let p_rows = row_laws(sampler, (&logits, k + 1), left, overlay.as_ref(), stats)?;
             let outcome = accept_chain(&drafts, &q_rows, &p_rows, &mut || sampler.uniform());
             // An accepted stop id ends the lane: the caches keep nothing after it.
             let stop = drafts[..outcome.accepted]
@@ -1069,24 +1071,13 @@ impl Engine {
                 (accepted, targets[accepted], logits)
             }
             Some(sampler) => {
-                let (logits, taps, rows, position) = self.block_forward(*anchor, &drafts, cache)?;
-                // `block_forward` hands back `forward_tapped`'s logits unevaluated, so the first
-                // sync after it waits for the whole trunk. Forcing it HERE keeps that wait in
-                // `verify_seconds`, where it belongs: without this line the chain span measured
-                // 21.2 ms a round on a served probe while `tests/chain_cost.rs` puts the same
-                // ops at 0.674 ms, and the difference was the trunk, not the chain.
-                logits.eval()?;
-                // The chain's own span, from material logits to the walk's verdict.
-                // `block_commit` stays outside it: the greedy arm pays that too, so folding it
-                // in would blame the chain for shared work.
+                let (logits, taps, rows, position) =
+                    self.block_forward(*anchor, &drafts, VerifyRows::Free, cache)?;
+                // `block_commit` stays outside the chain's span: the greedy arm pays that too.
+                let verified = (&logits, drafts.len() + 1);
+                let p_rows =
+                    row_laws(sampler, verified, (&*cache, &taps), overlay.as_ref(), stats)?;
                 let chain_at = Instant::now();
-                let p_rows = match &overlay {
-                    // A steered position runs alone, so its one row is the
-                    // overlaid one; the device cut cannot subtract a sparse
-                    // overlay from a row it never reads whole.
-                    Some(overlay) => vec![sampler.distribution_of_row(&logits, Some(overlay))?],
-                    None => sampler.row_distributions(&logits, drafts.len() + 1)?,
-                };
                 let outcome = accept_chain(&drafts, &q_rows, &p_rows, &mut || sampler.uniform());
                 stats.chain_seconds += chain_at.elapsed().as_secs_f64();
                 self.block_commit(outcome.accepted, rows, &taps, position, cache, ring)?;
@@ -1830,9 +1821,11 @@ mod tests {
     use std::path::PathBuf;
     use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-    use mtplx_mlx::mlx_rs::{Array, memory};
+    use mtplx_mlx::mlx_rs::ops::indexing::IndexOp;
+    use mtplx_mlx::mlx_rs::{Array, Dtype, memory};
 
     use super::{DecodeBatching, Lane, LaneMode, Path, steer_at, turn_end_of};
+    use crate::mtp::VerifyRows;
     use crate::policy::{Overlay, Steer, TokenPolicy};
     use crate::score::{PromptScores, ScoredRow, score_chunk};
     use crate::{Engine, Sampler, SamplingParams};
@@ -1971,15 +1964,29 @@ mod tests {
         }
     }
 
+    /// The same request in rounds of the block drafter.
+    fn block_drafted(params: SamplingParams) -> LaneMode {
+        LaneMode::Block {
+            width: 4,
+            sampler: Some(Sampler::new(params)),
+            draft_temperature: 1.0,
+        }
+    }
+
     /// With one survivor a row, no coin can change a token: a sampled
-    /// request's MTP rounds give the greedy tokens, whatever the head drafts.
+    /// request's rounds give the greedy tokens, whatever is drafted.
     /// An overlaid position runs alone and keeps its overlay.
+    ///
+    /// The rows are held to one-token decode's: a sampled round's own
+    /// ([`VerifyRows::Free`]) round differently, which turns near ties over.
     #[test]
     #[ignore = "loads the Qwen4 model: run by hand on MP-M5 under the model-load lock"]
-    fn a_sampled_mtp_lane_with_one_survivor_a_row_is_the_greedy_lane() {
+    fn a_sampled_drafted_lane_with_one_survivor_a_row_is_the_greedy_lane() {
         let _one = one_model();
+        let _rows = VerifyRows::OneRow.enter();
         let mut engine = load_engine();
         engine.enable_mtp().expect("the head loads");
+        engine.enable_block_drafter().expect("the drafter loads");
         let prompt: Vec<i64> = (2_000..2_032).collect();
         let forced = vec![
             (0, Overlay(vec![(4_242, -1e4)])),
@@ -2003,24 +2010,47 @@ mod tests {
                     top_k: 1,
                     seed: Some(seed),
                 };
-                let sampled = lane(&engine, &prompt, drafted(one), Some(&policy));
-                assert_eq!(run(&engine, sampled), greedy, "seed {seed}");
+                for mode in [drafted, block_drafted] {
+                    let sampled = lane(&engine, &prompt, mode(one), Some(&policy));
+                    assert_eq!(run(&engine, sampled), greedy, "seed {seed}");
+                }
             }
         }
     }
 
-    /// Sampled MTP rounds draw from the same distribution as one-token
-    /// decode: the counts of the three-token continuations of one prompt over
-    /// many seeds, compared with a two-sample chi-square. A proposal row that
-    /// is not the one its token was drawn from shows here and nowhere else.
     #[test]
     #[ignore = "loads the Qwen4 model: run by hand on MP-M5 under the model-load lock"]
     fn a_sampled_mtp_lane_draws_from_the_one_token_distribution() {
-        use std::collections::BTreeMap;
-        const RUNS: u64 = 500;
         let _one = one_model();
         let mut engine = load_engine();
         engine.enable_mtp().expect("the head loads");
+        draws_from_the_one_token_distribution(&engine, drafted);
+    }
+
+    #[test]
+    #[ignore = "loads the Qwen4 model: run by hand on MP-M5 under the model-load lock"]
+    fn a_sampled_block_lane_draws_from_the_one_token_distribution() {
+        let _one = one_model();
+        let mut engine = load_engine();
+        engine.enable_block_drafter().expect("the drafter loads");
+        draws_from_the_one_token_distribution(&engine, block_drafted);
+    }
+
+    /// Sampled rounds draw from the same distribution as one-token
+    /// decode: the counts of the three-token continuations of one prompt over
+    /// many seeds, compared with a two-sample chi-square. A proposal row that
+    /// is not the one its token was drawn from shows here and nowhere else.
+    ///
+    /// The rows are held to one-token decode's here too: a near tie at the
+    /// top-k's edge, turned over by rounding, trades one survivor for another,
+    /// and 4,000 draws a side saw that and nothing else.
+    fn draws_from_the_one_token_distribution(
+        engine: &Engine,
+        rounds: fn(SamplingParams) -> LaneMode,
+    ) {
+        use std::collections::BTreeMap;
+        const RUNS: u64 = 500;
+        let _rows = VerifyRows::OneRow.enter();
         let prompt: Vec<i64> = (2_000..2_008).collect();
         let mut seen: BTreeMap<Vec<i64>, [f64; 2]> = BTreeMap::new();
         let mut accepted = 0;
@@ -2035,7 +2065,7 @@ mod tests {
                 let mode = if arm == 0 {
                     LaneMode::OneToken(Sampler::new(params))
                 } else {
-                    drafted(params)
+                    rounds(params)
                 };
                 let mut lane = engine
                     .start_lane(&prompt, 3, BTreeSet::new(), false, mode)
@@ -2074,6 +2104,36 @@ mod tests {
         }
         // Five standard deviations above the statistic's mean.
         assert!(statistic < freedom + 5.0 * (2.0 * freedom).sqrt());
+    }
+
+    /// A sampled round's rows are computed together, but each reads only what
+    /// comes before it: the anchor's row is the same whatever is drafted.
+    #[test]
+    #[ignore = "loads the Qwen4 model: run by hand on MP-M5 under the model-load lock"]
+    fn a_free_row_does_not_read_the_drafts_after_it() {
+        let _one = one_model();
+        let mut engine = load_engine();
+        engine.enable_block_drafter().expect("the drafter loads");
+        let row = |drafts: &[i64]| -> Vec<f32> {
+            let mut cache = engine.model().new_cache();
+            engine
+                .model()
+                .forward(&[(2_000..2_040).collect()], &mut cache, None)
+                .expect("a prefill");
+            let (logits, ..) = engine
+                .block_forward(77, drafts, VerifyRows::Free, &mut cache)
+                .expect("a verify");
+            let first = logits
+                .index((0, 0, ..))
+                .as_dtype(Dtype::Float32)
+                .expect("a row");
+            first.eval().expect("the row");
+            first.as_slice().to_vec()
+        };
+        for drafts in [[5, 6, 7], [90_000, 5, 400]] {
+            assert_eq!(row(&[7, 9, 11]), row(&drafts), "{drafts:?}");
+        }
+        assert_eq!(row(&[5]), row(&[90_000]));
     }
 
     /// A lane that goes from steps of its own to shared rounds and back gives

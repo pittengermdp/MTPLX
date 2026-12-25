@@ -19,7 +19,7 @@ use mtplx_mlx::mlx_rs::ops::indexing::{IndexOp, argmax_axis};
 
 use mtplx_qwen4::{Cache, DraftRing};
 
-use crate::mtp::{accept, host_ids, row_stable_verify, rows_i32};
+use crate::mtp::{VerifyRows, accept, host_ids, rows_i32};
 use crate::{Engine, Error, GenerateOptions, Generation, LaneMode, Result};
 
 impl Engine {
@@ -123,7 +123,8 @@ impl Engine {
         cache: &mut Cache,
         ring: &mut DraftRing,
     ) -> Result<(Vec<i64>, usize, Array)> {
-        let (logits, taps, rows, position) = self.block_forward(anchor, drafts, cache)?;
+        let (logits, taps, rows, position) =
+            self.block_forward(anchor, drafts, VerifyRows::OneRow, cache)?;
         let targets = argmax_axis(&logits, -1, None)?;
         cache.async_eval_with([&targets, &taps])?;
         targets.eval()?;
@@ -134,7 +135,7 @@ impl Engine {
     }
 
     /// Run the trunk once over `anchor` and `drafts` and hand back what a
-    /// commit needs, keeping nothing. A greedy round decides its accepted
+    /// commit needs, keeping nothing; `verify` says how its rows are computed. A greedy round decides its accepted
     /// count from the rows' argmaxes; a chain round decides it from the target
     /// and draft distributions, so the forward has to come apart from the
     /// decision.
@@ -142,6 +143,7 @@ impl Engine {
         &self,
         anchor: i64,
         drafts: &[i64],
+        verify: VerifyRows,
         cache: &mut Cache,
     ) -> Result<(Array, Array, i32, i32)> {
         let position = cache.offset();
@@ -151,7 +153,7 @@ impl Engine {
         let rows = rows_i32(ids.len())?;
         cache.set_capture(true);
         let (logits, taps) = {
-            let _row_stable = row_stable_verify();
+            let _rows = verify.enter();
             self.model.forward_tapped(&[ids], cache, Some(rows))?
         };
         let logits = logits.ok_or_else(|| Error::Request("the model returned no logits".into()))?;
