@@ -539,6 +539,13 @@ whole one. At widths 6 and 8 they agree on most tokens and not on bits: from 5 r
 4-bit kernel (`nax_q4_matmul`), which the port does not have. In production's log, 97% of
 the rounds of 234 answers ran at width 4.
 
+The taps are Python's too. On a six-layer slice of the pack, with the drafter tapping layers 1 to 5, the port's taps
+of 10 prompts equal Python's bit for bit when both run the last prompt token as its own step, and from Python's own
+taps the port drafts Python's own tokens. Python's block-drafted run computes that last token with the rest of the
+prompt, which rounds differently, so whole answers of the two part where its own answers leave its plain decode. The
+layer before the n-gram table's (layer 0 here) is no tap to test with: Python reads its stream before the table's rows
+are added, the port after. Production taps layers 19 to 35.
+
 **What a sampled verify gives up.** On the slice, against one-token decode over 240 positions, rows computed
 together are off by a mean KL of 1.0e-4, with every lane on and with none, so it is the cost of several rows and
 not of the kernels. A row does not change with the drafts after it
