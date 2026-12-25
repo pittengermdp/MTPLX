@@ -83,6 +83,21 @@ pub struct Read {
     gate: Gate,
 }
 
+impl Read {
+    /// The write weights as the stock path has them, `2 * sigmoid(..)`, whichever way the read spelled them.
+    /// Doubling is exact.
+    ///
+    /// # Errors
+    ///
+    /// Fails when MLX does.
+    pub(crate) fn write_weights(&self) -> Result<Array> {
+        match self.gate {
+            Gate::Doubled => Ok(self.inject.clone()),
+            Gate::Sigmoid => Ok(self.inject.add(&self.inject)?),
+        }
+    }
+}
+
 impl GatedResidual {
     /// Take the weights of the `GatedResidual` at `module` (with its
     /// block-inject head when `with_inject`), laid out for the exact glue
@@ -448,7 +463,7 @@ mod tests {
     use mtplx_mlx::mlx_rs::transforms::eval;
     use mtplx_mlx::mlx_rs::{Array, Dtype, Stream, with_stream};
 
-    use super::{GatedResidual, GroupedRmsNorm, Read, residual_write};
+    use super::{Gate, GatedResidual, GroupedRmsNorm, Read, residual_write};
     use crate::glue::tests::{HIDDEN, dense, each_call, norm, same_bits};
     use crate::glue::{Fusion, Glue};
     use crate::hc_q8::{self, Route};
@@ -483,6 +498,19 @@ mod tests {
             glue,
             q8,
         )
+    }
+
+    /// Both ways a read spells its write weights come out as the stock path's `2 * sigmoid`, which is what
+    /// the fused expert launches take.
+    #[test]
+    fn write_weights_are_the_stock_ones_however_the_read_spelled_them() -> Result<()> {
+        let (stock, fused) = (residual(true, false)?, residual(true, true)?);
+        let streams = bf16_normal(&[1, 3, 4 * HIDDEN], 41)?;
+        let (want, got) = (stock.read(streams.clone())?, fused.read(streams)?);
+        assert!(want.gate == Gate::Doubled && got.gate == Gate::Sigmoid);
+        assert!(same_bits(&got.write_weights()?, &want.write_weights()?)?);
+        assert!(same_bits(&want.write_weights()?, &want.inject)?);
+        Ok(())
     }
 
     /// The fused read (joined heads, the 1/4 and the mean folded into the

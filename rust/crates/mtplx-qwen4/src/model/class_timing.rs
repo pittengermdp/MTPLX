@@ -263,6 +263,8 @@ impl Model {
         let keep =
             i32::try_from(ids.len()).map_err(|_| Error::Config(format!("{} ids", ids.len())))?;
         let mut sink = Sink::default();
+        // The classes replay the stock block's inner values, which the fused launches never write.
+        let _stock = mtplx_mlx::FusedExperts::force(false);
         self.forward_observed(&[ids.to_vec()], cache, Some(keep), &mut |name, array| {
             sink.record(name, array);
         })?;

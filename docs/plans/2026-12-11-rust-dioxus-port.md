@@ -7734,7 +7734,8 @@ Each states its negative control, because a gate that cannot fail is not a gate.
 ### Hazards to carry into the code
 
 1. **The `id()`-keyed `[:1]` view priming** (`mgv:276-316`) exists only to game MLX's command-buffer byte
-   accounting. Rust has no equivalent, so it drops away — but the pinned full-weight replay behavior it protects
+   accounting. ~~Rust has no equivalent, so it drops away~~ (wrong, 2026-12-25: the byte
+   limit is MLX's, in both languages; the port binds the same one-expert views) — but the pinned full-weight replay behavior it protects
    must be preserved deliberately, not inherited.
 2. **Three code shapes per kernel, not one.** M=1 vs M≥2 forks the router body (`mgv:1861` vs `1982`), the shared
    TG count (`si//4` vs `si//8`), and the shared-down emulation (`qmv` vs `qmv_wide`). A single-templated port is

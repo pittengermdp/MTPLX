@@ -4,11 +4,14 @@
 use mtplx_mlx::mlx_rs::Array;
 use mtplx_mlx::mlx_rs::ops::indexing::{IndexOp, take_along_axis, take_axis};
 use mtplx_mlx::mlx_rs::ops::{argpartition_axis, argsort_axis, sigmoid, softmax_axis, sum_axis};
+use mtplx_mlx::moe_grouped::{Down, Parts};
 use mtplx_mlx::{
-    Lut4Half, Lut4Switch, QuantizedLinear, QuantizedSwitch, RoutePlan, RowStable, swiglu,
+    FusedExperts, GroupedMoe, Lut4Half, Lut4Switch, QuantizedLinear, QuantizedSwitch, RoutePlan,
+    RowStable, swiglu, tensor_units,
 };
 
 use crate::glue::{self, Projections};
+use crate::hyper::Read;
 use crate::weights::Weights;
 use crate::{Error, Result};
 
@@ -251,6 +254,9 @@ pub struct SparseMoe {
     shared_down_proj: QuantizedLinear,
     shared_expert_gate: QuantizedLinear,
     top_k: i32,
+    /// Python's fused launches over the same weights, when the lane is switched on and the block's packing is
+    /// one they serve ([`SparseMoe::fused_write`]).
+    fused: Option<GroupedMoe>,
 }
 
 impl SparseMoe {
@@ -297,7 +303,7 @@ impl SparseMoe {
             },
             GateUp::Paired,
         );
-        Ok(Self {
+        let mut block = Self {
             inputs: Projections::new(inputs, join)?,
             renorm,
             gate_up,
@@ -305,7 +311,63 @@ impl SparseMoe {
             shared_down_proj: weights.quantized(&format!("{module}.shared_expert.down_proj"))?,
             shared_expert_gate: weights.quantized(&format!("{module}.shared_expert_gate"))?,
             top_k,
-        })
+            fused: None,
+        };
+        if FusedExperts::switched_on() {
+            block.fused = block.fuse()?;
+        }
+        Ok(block)
+    }
+
+    /// This block's weights laid out for Python's fused launches, or `None` when its packing or the GPU is not
+    /// theirs: the kernels are the Optimized-Speed pack's, as Python generates them for a GPU with tensor units.
+    fn fuse(&self) -> Result<Option<GroupedMoe>> {
+        let (GateUp::Paired(ExpertSwitch::Lut4(gate_up)), [router, shared_gate, shared_up]) =
+            (&self.gate_up, self.inputs.parts())
+        else {
+            return Ok(None);
+        };
+        if !tensor_units() || self.top_k != mtplx_mlx::moe_grouped::TOP_K {
+            return Ok(None);
+        }
+        Ok(GroupedMoe::new(&Parts {
+            router,
+            shared_gate,
+            shared_up,
+            shared_down: &self.shared_down_proj,
+            shared_expert_gate: &self.shared_expert_gate,
+            gate_up,
+            down: match &self.down_proj {
+                ExpertSwitch::Lut4(stack) => Down::Lut4(stack),
+                ExpertSwitch::Affine(stack) => Down::Affine(stack),
+            },
+        })?)
+    }
+
+    /// The block of `read`'s mixed input written into `read`'s streams, in Python's three or four fused
+    /// launches (`moe_grouped_verify.forward`), or `None` when this call keeps the stock block: the lane is
+    /// off, the block's packing is not served, or the call has more rows than the launches take.
+    ///
+    /// The fused launches round differently from the stock block, as Python's do, so the two arms' tokens can
+    /// part on a long generation; `rust/tools/parity/README.md` records both.
+    ///
+    /// # Errors
+    ///
+    /// Fails when MLX does.
+    pub fn fused_write(&self, read: &Read) -> Result<Option<Array>> {
+        match &self.fused {
+            Some(fused)
+                if FusedExperts::enabled()
+                    && fused.serves(&read.mixed, &read.streams, &read.inject) =>
+            {
+                Ok(Some(fused.write(
+                    &read.mixed,
+                    &read.streams,
+                    &read.write_weights()?,
+                )?))
+            }
+            _ => Ok(None),
+        }
     }
 
     /// `Qwen3NextSparseMoeBlock.__call__` with `norm_topk_prob=True`.
@@ -547,6 +609,7 @@ mod tests {
             shared_down_proj: quantized(HIDDEN, 512, 706)?,
             shared_expert_gate: quantized(1, HIDDEN, 707)?,
             top_k: 8,
+            fused: None,
         })
     }
 
@@ -578,6 +641,15 @@ mod tests {
             );
             Ok(())
         })
+    }
+
+    /// A pack whose gate and up are not one paired lut4 module has no fused launches, whatever the switch says.
+    #[test]
+    fn an_affine_pack_keeps_the_stock_block() -> Result<()> {
+        for join in [false, true] {
+            assert!(quality(join, join)?.fuse()?.is_none(), "joined {join}");
+        }
+        Ok(())
     }
 
     /// The glued block (router and shared inputs joined, the renorm

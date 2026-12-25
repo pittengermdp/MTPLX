@@ -18,6 +18,7 @@ use crate::glue::{Fusion, Glue};
 use crate::hc_q8;
 use crate::hyper::GatedResidual;
 use crate::kv_int8;
+use crate::launch_ahead::{LaunchAhead, launches_after};
 use crate::moe::SparseMoe;
 use crate::mtp::{MtpCache, MtpHead};
 use crate::ple::{NgramTable, Ple, PleCache};
@@ -1038,6 +1039,11 @@ impl Model {
         let mut hidden = tile(&embedded, &[1, 1, self.config.text.hc_count])?;
         observe("layer_in_0", &hidden);
         let mut tapped: Vec<(usize, Array)> = Vec::new();
+        let ahead = if logits_keep.is_some() && batch * rows == 1 {
+            LaunchAhead::layers()
+        } else {
+            0
+        };
         for (index, layer) in self.layers.iter().enumerate() {
             let missing = || Error::Config(format!("a cache has no layer {index}"));
             let mut lane_layers: Vec<&mut LayerCache>;
@@ -1062,6 +1068,9 @@ impl Model {
             }
             hidden = next;
             observe(&format!("layer_{index:02}"), &hidden);
+            if launches_after(index, self.layers.len(), ahead) {
+                async_eval([&hidden])?;
+            }
         }
         let last = self.layers.len().saturating_sub(1);
         let tap_last = tap_layers.contains(&last);
@@ -1098,9 +1107,12 @@ impl Model {
     /// its token mixer (the drafter's tap of the layer before). `observe` gets
     /// the token mixer's input and output (`mixer_in`, `mixer`), the expert
     /// block's (`moe_in`, `moe`) and what [`SparseMoe::forward_observed`]
-    /// hands out. With `q8` (a verify forward, [`verify_lane`]) both reads
-    /// take S-Mode's 8-bit read, the attention block's write folded into the
-    /// expert read; the layer's last write stays its own.
+    /// hands out; where [`SparseMoe::fused_write`] serves the call, the
+    /// expert block's inner values never exist and only `moe_in` is handed
+    /// out ([`mtplx_mlx::FusedExperts`] turns that off). With `q8` (a verify
+    /// forward, [`verify_lane`]) both reads take S-Mode's 8-bit read, the
+    /// attention block's write folded into the expert read; the layer's last
+    /// write stays its own.
     fn layer_forward(
         &self,
         layer: &Layer,
@@ -1158,6 +1170,9 @@ impl Model {
             layer.mlp_hc.read(streams)?
         };
         observe("moe_in", &read.mixed);
+        if let Some(written) = layer.moe.fused_write(&read)? {
+            return Ok((written, mixed));
+        }
         let block = layer.moe.forward_observed(&read.mixed, observe)?;
         observe("moe", &block);
         Ok((layer.mlp_hc.write(&read, &block)?, mixed))

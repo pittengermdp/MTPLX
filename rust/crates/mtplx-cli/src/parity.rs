@@ -329,6 +329,10 @@ pub fn run(args: &ParityArgs) -> Result<()> {
             stop_ids: &stop_ids,
             trace: args.trace,
         };
+        // A dump compares the expert block's inner values, which only the stock block has.
+        let _stock = dumper
+            .is_some()
+            .then(|| mtplx_mlx::FusedExperts::force(false));
         let mut observe = |name: &str, array: &Array| {
             if let Some(dumper) = &mut dumper {
                 dumper.observe(name, array);

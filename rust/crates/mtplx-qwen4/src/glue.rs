@@ -408,6 +408,13 @@ impl<P: Joinable> Projections<P> {
         })
     }
 
+    /// The parts, in order: their own tensors, or views of the joined ones.
+    pub(crate) fn parts(&self) -> &[P] {
+        match self {
+            Self::Separate(parts) | Self::Joined { parts, .. } => parts,
+        }
+    }
+
     /// Every part's projection of `x`, in order.
     ///
     /// # Errors

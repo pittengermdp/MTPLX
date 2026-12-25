@@ -13,6 +13,8 @@ does and compare the Rust port with it.
 | `stock.env` | Turns off the Python runtime's kernel lanes, so it runs the plain MLX graph the Rust port mirrors (the *stock arm*). |
 | `stock-mtp.env` | Sourced after `stock.env` for `reference.py --mtp-depth`: every round drafts with the MTP head, plain verify and capture-commit rollback. |
 | `stock-block.env` | Sourced after `stock.env` for `reference.py --block-width`: the block drafter's non-fused round on plain ops, one fixed width. |
+| `moe_grouped_ref.py` | Runs Python's fused expert launches (`moe_grouped_verify`) on seeded inputs at 1 to 10 rows and both down packings. Writes the Metal templates the port compiles (`crates/mtplx-mlx/src/kernels/moe_grouped/`) and `moe-grouped-ref.json`; `--check` compares without writing. Needs a tensor-unit GPU, no model. |
+| `moe-grouped-ref.json` | What `moe_grouped_ref.py` recorded on MP-M5: each launch's name, source digests, inputs, grid and threadgroup, and each output's digest, for `cargo test -p mtplx-mlx moe_grouped`. |
 | `slice_pack.py` | Cuts a pack to its first N decoder layers, for runs that fit beside a production engine. |
 | `compare_dumps.py` | Compares per-forward layer dumps of the two runtimes, array by array. |
 | `compare_rounds.py` | Lines up the verify rounds of two traced speculative runs and measures each against the one-token rows. |
@@ -112,7 +114,8 @@ From the repository root, with the runtime venv's Python. `P` is the pack and
    B="$(cd rust && cargo build --release -p mtplx-cli >&2 &&
        cargo metadata --format-version 1 --no-deps |
        python3 -c 'import json, sys; print(json.load(sys.stdin)["target_directory"])')/release/mtplx-rs"
-   "$B" parity --pack "$P" --reference "$O/py-stock.json" \
+   # The port's default runs Python's fused expert launches, which round differently.
+   MTPLX_QWEN4_MOE_COALESCED=0 "$B" parity --pack "$P" --reference "$O/py-stock.json" \
        --out "$O/rs.json" --max-tokens 128 --trace
    "$B" compare --reference "$O/py-stock.json" --candidate "$O/rs.json"
    "$B" compare --reference "$O/py-default.json" --candidate "$O/rs.json"
@@ -301,7 +304,8 @@ LUT4 lane for speed" was retired. That inference was wrong: fewer launches does 
 per launch, and a 6.5x roofline gap is a statement about how reads are arranged, not how often they
 start.
 
-**What production runs that the port does not.** `MTPLX_QWEN4_MOE_COALESCED` is Python's
+**What production ran that the port did not** (until 2026-12-25, see "Python's fused expert block in the
+port"). `MTPLX_QWEN4_MOE_COALESCED` is Python's
 `mtplx/kernels/moe_grouped_verify.py` -- "Class-A bit-exact expert-coalesced + shared-fused MoE verify
 kernels", fusing the routed experts, the shared expert, the weighted combine and the optional
 hyper-connection write across widths M=1..16. Two facts about it were missing until today:
@@ -432,9 +436,47 @@ dispatches that moves nothing the decode timer can resolve. The fused-kernel wor
 the ordering, and the schedule lane is kept for what it demonstrably is -- less graph to build, less
 allocator churn -- rather than sold as the millisecond it has not yet been shown to earn.
 
-Also settled: the port has never read `MTPLX_QWEN4_MOE_COALESCED`. It is not in the port's environment
-surface at all. The lane is unimplemented in the port, not armed-and-inert, which is what makes it the
+Also settled: the port had never read `MTPLX_QWEN4_MOE_COALESCED` (it does since 2026-12-25). It was not in
+the port's environment surface at all. The lane is unimplemented in the port, not armed-and-inert, which is what makes it the
 right next target rather than a configuration question.
+
+## Python's fused expert block in the port (2026-12-25)
+
+`crates/mtplx-mlx/src/moe_grouped.rs` launches the kernels of `mtplx/kernels/moe_grouped_verify.py`: routing,
+the routed and shared experts, their weighted sum and the hyper-connection write in three launches at 1 to 3
+rows and four at 4 to 10. It serves the Optimized-Speed pack's trunk on a tensor-unit GPU. The MTP head's
+layer, the Quality pack and a plain call of more than 10 rows keep the stock block. On unless
+`MTPLX_QWEN4_MOE_COALESCED` says off, as on Python's server; `FusedExperts::force` picks an arm per thread.
+
+**The kernels are Python's text.** `moe_grouped_ref.py` runs Python's own launch functions and records the text
+they compile. The text varies with the row count in a few integers only, so eleven templates give back Python's
+bytes at every width from 1 to 10, and the tests require that, the grids, and the bits of every output.
+
+**The gate is Python with only this lane on.** Bits move (the router's logits by about 1/256 of their size), so
+the stock arm no longer grades the default port. On the 4-layer slice, ten prompts of 26 to 33 tokens, 128
+tokens each, `stock.env` plus `MTPLX_QWEN4_MOE_COALESCED=1 MTPLX_FUSED_GATE_UP=1` on both sides:
+
+| port arm | against | identical |
+| --- | --- | --- |
+| lane on | Python, only this lane on | 10 of 10 cases, 1,280 of 1,280 steps (top 5 logits and logsumexp) |
+| lane off | the same file | 0 of 10, from step 0: the control |
+| lane off | Python's stock arm, `cases.json`, 48 tokens | 10 of 10 |
+
+**Keep the prompts at 33 tokens or fewer.** Python's `MTPLX_FUSED_GATE_UP=1` alone changes the prefill of a body
+of more than 32 rows (unchanged at 32, changed at 33) while the port's pairing is bit-inert, so on longer
+prompts the two sides differ from the first token whatever the expert lane does. That is the "mechanism still
+unnamed" of the pairing section below, narrowed to the paired prefill; it is not ported.
+
+**Row-stable forwards run row by row.** Python's wide kernels do not give a row its one-row bits: the routed
+experts do, the router's logits and the shared gate and up do not. A greedy verify has to equal the one-row
+steps it stands for, so under `RowStable` every row takes the three one-row launches, at any width.
+
+**Starting the GPU during the build.** `MTPLX_QWEN4_LAUNCH_AHEAD=N` hands MLX a one-token forward every `N`
+layers while the host builds the rest (`crates/mtplx-qwen4/src/launch_ahead.rs`). MLX descends into unscheduled
+inputs only, so nothing is computed twice, and the same 1,280 steps are identical at `N=1`. Off by default.
+
+`cargo run --release -p mtplx-engine --example decode_arms -- PACK PROMPT_TOKENS ROUNDS stock fused fused+4`
+times the arms in one process, in rotated blocks of one generation.
 
 ## The tile plan is not what caps the MoE block at decode (2026-12-24)
 
@@ -1189,8 +1231,9 @@ explicitly falsy; the port now reads `MTPLX_FUSED_GATE_UP` the same way for a
 `lut4_lm` pack (since 2026-12-20, `moe.rs:fused_gate_up_enabled`), but
 `MTPLX_PREFILL_MOE_FUSED_OUT_H32` is on by default for Python and off by default
 here — so an unnamed lane would compare the two engines' defaults rather than the
-lane. `MTPLX_QWEN4_MOE_COALESCED` stays 0 in every arm: the port does not implement
-it, so turning it on would only measure a known gap.
+lane. `MTPLX_QWEN4_MOE_COALESCED` stays 0 in every arm: both engines have the lane, but
+a prompt of more than 32 rows is prefilled differently by Python's paired gate and up, so
+an arm with it on would disagree from the first token for a reason that is not the lane.
 **The generation arm**: `--generation-mode` (default `ar`) is passed to both
 servers, because Python's server defaults to `mtp` and `mtplx-rs serve` defaults
 to one token at a time — an unpinned gate compares speculative against AR and
