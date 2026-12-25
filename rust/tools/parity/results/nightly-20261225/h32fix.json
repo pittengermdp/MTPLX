@@ -1,0 +1,257 @@
+{
+ "pack": "/Users/pittengermdp/.mtplx/models/Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Speed",
+ "pack_name": "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Speed",
+ "port": 8102,
+ "max_tokens": 128,
+ "arms_run": [
+  "paired_h32"
+ ],
+ "arm_environments": {
+  "paired_h32": {
+   "MTPLX_FUSED_GATE_UP": "1",
+   "MTPLX_QWEN4_MOE_COALESCED": "0",
+   "MTPLX_PREFILL_MOE_FUSED_OUT_H32": "1"
+  }
+ },
+ "generation_mode": "ar",
+ "mtp_depth": 0,
+ "generation_mode_reported": {
+  "paired_h32": {
+   "python": "ar",
+   "rust": "ar"
+  }
+ },
+ "provenance": {
+  "gate_tree": {
+   "worktree": "/Users/pittengermdp/development/MTPLX/.qwen/worktrees/trunk",
+   "commit": "aa9d9aa85d82611b108327bad75847364e2023cf",
+   "rust_source_dirty": true,
+   "gate_source_dirty": true
+  },
+  "rust_bin": {
+   "path": "rust/target/release/mtplx-rs",
+   "sha256": "6b170b14f2870d7a5985eae61333c4b53c81468528dd55962e9a970b8b2a5c54",
+   "size_bytes": 28787544,
+   "mtime_epoch": 1798185103
+  },
+  "python": {
+   "executable": "/Users/pittengermdp/Library/Application Support/MTPLX/runtime-venv/bin/python",
+   "package": "/Users/pittengermdp/development/MTPLX/.qwen/worktrees/trunk/mtplx/__init__.py",
+   "version": "3.14.5",
+   "mtplx_version": "3.0.0"
+  }
+ },
+ "attribution": {
+  "paired_h32": {
+   "headline": "undetermined",
+   "reason": "no stock arm ran in this window, so the disagreement cannot be told from a numerics regression: run --arm stock beside it",
+   "per_prompt": {},
+   "counts": {}
+  }
+ },
+ "python_inprocess": null,
+ "results": [
+  {
+   "name": "single-user",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Write a haiku about autumn rain on a tin roof."
+    }
+   ],
+   "request_fields": {},
+   "python": {
+    "text": "The user wants a haiku about autumn rain on a tin roof. Traditional 5-7-5 syllable structure. Let me craft something evocative and fresh, avoiding clich\u00e9s where possible.\n\nLet me think about imagery: rain on tin roof \u2014 metallic, drumming, hollow, ringing, tinny. Autumn \u2014 bare branches, cold, first chill, rust, apples, woodsmoke.\n\nIdeas:\n- \"cold coins on a drum\" \u2014 raindrops as coins scattering on tin\n- \"the roof's bright tongue\" \n- \"rain rehearses / its long letter on the tin\"",
+    "reasoning": null,
+    "finish_reason": "length",
+    "usage": {
+     "prompt_tokens": 34,
+     "completion_tokens": 128,
+     "total_tokens": 162,
+     "prompt_tokens_details": {
+      "cached_tokens": 0
+     },
+     "completion_tokens_details": {
+      "reasoning_tokens": 0
+     }
+    }
+   },
+   "repeat_ok": {
+    "python": true,
+    "rust": true
+   },
+   "rust": {
+    "text": "The user wants a haiku about autumn rain on a tin roof. Traditional 5-7-5 syllables. Let me craft something evocative and fresh, avoiding clich\u00e9s where possible.\n\nIdeas: tin roof, rain, drumming, rust, bare maples, cold, kettle, chimney smoke.\n\nLet me try:\n\n\"Rain on the tin roof\u2014\neach drop a small nail driven\ninto the cold year\"\n\nHmm, that's interesting but maybe a bit odd.\n\nTry:\n\"October rain drums\nthe tin roof\u2014some restless hand\ncounting out the year\"\n\nS",
+    "reasoning": null,
+    "finish_reason": "length",
+    "usage": {
+     "prompt_tokens": 34,
+     "completion_tokens": 128,
+     "total_tokens": 162,
+     "prompt_tokens_details": {
+      "cached_tokens": 0
+     }
+    }
+   },
+   "arm": "paired_h32",
+   "lanes": {
+    "MTPLX_FUSED_GATE_UP": "1",
+    "MTPLX_QWEN4_MOE_COALESCED": "0",
+    "MTPLX_PREFILL_MOE_FUSED_OUT_H32": "1"
+   },
+   "generation_mode": "ar",
+   "identical": false,
+   "first_difference_chars": 82,
+   "reasoning_chars": {
+    "python": 0,
+    "rust": 0
+   },
+   "content_has_thinking_close": {
+    "python": false,
+    "rust": false
+   }
+  },
+  {
+   "name": "system-and-user",
+   "messages": [
+    {
+     "role": "system",
+     "content": "You are a terse assistant. Answer in one sentence."
+    },
+    {
+     "role": "user",
+     "content": "Why is the sky blue?"
+    }
+   ],
+   "request_fields": {},
+   "python": {
+    "text": "Sunlight scattering off air molecules hits shorter blue wavelengths harder than long red ones, so blue light spreads across the sky in every direction.",
+    "reasoning": "The user asks why the sky is blue, and wants a one-sentence answer. Terse.",
+    "finish_reason": "stop",
+    "usage": {
+     "prompt_tokens": 44,
+     "completion_tokens": 49,
+     "total_tokens": 93,
+     "prompt_tokens_details": {
+      "cached_tokens": 0
+     },
+     "completion_tokens_details": {
+      "reasoning_tokens": 20
+     }
+    }
+   },
+   "repeat_ok": {
+    "python": true,
+    "rust": true
+   },
+   "rust": {
+    "text": "Sunlight scattering off air molecules in the atmosphere hits shorter blue wavelengths harder than longer red ones, spreading blue light in all directions across the sky.",
+    "reasoning": "The user asks why the sky is blue, and wants a one-sentence answer. Terse.",
+    "finish_reason": "stop",
+    "usage": {
+     "prompt_tokens": 44,
+     "completion_tokens": 51,
+     "total_tokens": 95,
+     "prompt_tokens_details": {
+      "cached_tokens": 0
+     },
+     "completion_tokens_details": {
+      "reasoning_tokens": 20
+     }
+    }
+   },
+   "arm": "paired_h32",
+   "lanes": {
+    "MTPLX_FUSED_GATE_UP": "1",
+    "MTPLX_QWEN4_MOE_COALESCED": "0",
+    "MTPLX_PREFILL_MOE_FUSED_OUT_H32": "1"
+   },
+   "generation_mode": "ar",
+   "identical": false,
+   "first_difference_chars": 38,
+   "reasoning_chars": {
+    "python": 74,
+    "rust": 74
+   },
+   "content_has_thinking_close": {
+    "python": false,
+    "rust": false
+   }
+  },
+  {
+   "name": "code-question",
+   "messages": [
+    {
+     "role": "user",
+     "content": "In Rust, what is the difference between Box<dyn Fn()> and impl Fn()? Give a short example of each."
+    }
+   ],
+   "request_fields": {},
+   "python": {
+    "text": "The user asks about the difference between `Box<dyn Fn()>` and `impl Fn()` in Rust. Let me explain carefully.\n\nKey points:\n\n1. `impl Fn()` in return position (impl Trait) \u2014 static dispatch, monomorphized concrete type, zero-cost, but the concrete type is opaque and fixed at compile time. Can only be used in return position (or argument position, but argument position `impl Fn()` is sugar for a generic parameter, which is different from `dyn`).\n\n2. `Box<dyn Fn()>` \u2014 dynamic dispatch, trait object, fat pointer (data pointer + vtable pointer",
+    "reasoning": null,
+    "finish_reason": "length",
+    "usage": {
+     "prompt_tokens": 45,
+     "completion_tokens": 128,
+     "total_tokens": 173,
+     "prompt_tokens_details": {
+      "cached_tokens": 0
+     }
+    }
+   },
+   "repeat_ok": {
+    "python": true,
+    "rust": true
+   },
+   "rust": {
+    "text": "The user asks about the difference between `Box<dyn Fn()>` and `impl Fn()` in Rust. Let me explain carefully.\n\nKey points:\n- `impl Fn()` in return position (impl Trait) is a static dispatch, opaque concrete type known at compile time. Zero-cost, monomorphized, no allocation, no vtable. But the concrete type must be a single concrete type \u2014 cannot be different types in different branches (well, actually all branches must return the same type).\n- `Box<dyn Fn()>` is dynamic dispatch: a fat pointer (data pointer + vtable pointer), heap allocated, allows",
+    "reasoning": null,
+    "finish_reason": "length",
+    "usage": {
+     "prompt_tokens": 45,
+     "completion_tokens": 128,
+     "total_tokens": 173,
+     "prompt_tokens_details": {
+      "cached_tokens": 0
+     }
+    }
+   },
+   "arm": "paired_h32",
+   "lanes": {
+    "MTPLX_FUSED_GATE_UP": "1",
+    "MTPLX_QWEN4_MOE_COALESCED": "0",
+    "MTPLX_PREFILL_MOE_FUSED_OUT_H32": "1"
+   },
+   "generation_mode": "ar",
+   "identical": false,
+   "first_difference_chars": 123,
+   "reasoning_chars": {
+    "python": 0,
+    "rust": 0
+   },
+   "content_has_thinking_close": {
+    "python": false,
+    "rust": false
+   }
+  }
+ ],
+ "summary": {
+  "prompts": 3,
+  "identical": 0,
+  "per_arm": {
+   "paired_h32": {
+    "prompts": 3,
+    "identical": 0
+   }
+  },
+  "unexplained_pairs": null,
+  "arms_that_collapsed": [],
+  "attribution_note": "no stock arm ran in this window, so the disagreement cannot be told from a numerics regression: run --arm stock beside it",
+  "parity_inprocess": null,
+  "parity_prompts": null,
+  "served_pairs": 3,
+  "served_agree": 0,
+  "actionable": "served_agree only: no in-process reference ran, so nothing here is a parity statement"
+ }
+}
