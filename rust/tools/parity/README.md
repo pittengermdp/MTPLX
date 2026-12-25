@@ -598,6 +598,24 @@ harness's own `build` column agrees at 3.26 ms at 2 rows), and production pays c
 forward. The obvious fix is to build the decode step once and replay it. Three things stand in the way,
 each in this tree, so this is recorded as a design note rather than attempted blind.
 
+**Updated 2026-12-25: the first two items below are no longer the reason.** A probe
+(`crates/mtplx-mlx/tests/compile_bit_identity.rs`, `results/replay-probe-20261225/`) measured the two things that
+mattered and found the third by accident:
+
+- **Bits are not the obstacle.** Compiled vs eager is exact -- 0 differing elements for an elementwise chain, for a
+  dense matmul, between shapeless and shaped traces, and when one cached trace is reused across four different
+  inputs. The `lib.rs` warning about a compiled `silu` compares a compiled activation against a *different* op
+  sequence, so it does not generalize to replaying the same one.
+- **MLX cannot trace a custom kernel, and that is decisive.** `mx.fast.metal_kernel` under `compile` fails with
+  `[Primitive::output_shapes] CustomKernel cannot infer output shapes`, in MLX core (the Rust binding does declare
+  shapes -- `mlx-sys`'s `fast.cpp` passes `config.output_shapes`). Every expert tile, rotation and `gather_qmm`
+  launch in the port is one, so a replayed step could not contain the operations that dominate the build cost.
+  Replay's remaining prize is the ~830 cheap nodes at 0.15-0.34 us -- a few tenths of a millisecond -- which does
+  not pay for a `Cache` restructure. That makes this item closed rather than deferred, and by a different argument
+  than the two below.
+
+What follows stays as the record of why it looked hard before the measurement.
+
 1. **The step is not a function of arrays.** `Model::forward_observed` takes `&mut Cache` and mutates it
    in place across the stack -- `model.rs:786-790` iterates `cache.layers.iter_mut()` and calls
    `gdn.commit(&mut layer_cache.gdn, keep)` and `layer_cache.kv.trim(verified - keep)`. A replay needs
