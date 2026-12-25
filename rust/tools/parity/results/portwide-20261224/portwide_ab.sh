@@ -167,42 +167,83 @@ for r in runs:
     ms = r.get("decode_ms_per_token")
     if ms:
         arms.setdefault(r["variant"], {}).setdefault(r["prompt"], []).append(ms)
+# NB: the identity fields live in d["summary"][<prompt>] -- `rust_outputs_identical`, and per arm
+# `same_output_as_port-default` -- NOT on the individual run rows. Reading them per run yields None, which
+# summed-as-false prints "0/54 cells identical" for a run where every arm produced the same text. This reader
+# made that mistake twice (2026-12-24 and 2026-12-25); the per-cell proof is the set of distinct `text_sha`
+# values, which is what it reports instead.
 print(f"{len(runs)} cells, {len(void)} void, arms: {sorted(arms)}")
-if "port-default" not in arms:
-    print("MISSING the reference arm -- no verdict")
+REF = "port-default"
+if REF not in arms:
+    print(f"MISSING the reference arm {REF!r} -- no verdict")
     raise SystemExit(1)
 def med(arm, p):
     return statistics.median(arms[arm][p]) if arm in arms and p in arms[arm] else None
-print(f"{'prompt':12s} {'production':>12s} {'default':>12s} {'db0':>12s} {'bn32':>12s}")
-for p in sorted({p for a in arms.values() for p in a}):
-    row = [f"{p:12s}"]
-    for arm in ("production", "port-default", "port-wide", "port-wide2"):
-        v = med(arm, p)
-        row.append(f"{v:12.2f}" if v else f"{'-':>12s}")
-    print(" ".join(row))
-for arm in ("port-wide", "port-wide2"):
+
+# Column names come from the data, never from a literal list. This script was derived from two earlier runs
+# and its header still named `db0`/`bn32` while its loop asked for `port-wide`/`port-wide2`: neither existed,
+# so both REAL arms printed as "-", which reads as "the arm did not run" rather than "the reader is stale".
+# Same shape as lane_speed_window.sh's `labels = sorted(arms)`. Declared names survive only to report intent.
+WANT = tuple("port-default port-wide port-wide2 production".split())   # keep in step with the --bin labels above
+present = sorted(arms)
+unexpected = [a for a in present if a not in WANT]
+absent = [a for a in WANT if a not in arms]
+if unexpected:
+    print(f"NOTE: arms in the data this script did not declare, printed anyway: {unexpected}")
+if absent:
+    print(f"NOTE: declared arms that produced no cells, so omitted rather than dashed: {absent}")
+cols = [a for a in WANT if a in arms] + unexpected
+prompts = sorted({p for a in arms.values() for p in a})
+print(f"{'prompt':12s}" + "".join(f"{a:>16s}" for a in cols))
+for p in prompts:
+    print(f"{p:12s}" + "".join((f"{med(a, p):16.2f}" if med(a, p) else f"{'-':>16s}") for a in cols))
+
+# Noise this run can speak for on its own: the spread *within* each arm across its rounds. The twin pair below
+# is a better estimate when a twin exists, but a twin has to be declared, and declaring it wrongly is exactly
+# how the header above went stale -- so report both, and let the data-derived one stand even with no twin.
+print("\nwithin-arm spread across rounds (ms/token):")
+for a in cols:
+    sp = []
+    for p in prompts:
+        v = arms[a].get(p) or []
+        if len(v) > 1:
+            sp.append((max(v) - min(v)) / statistics.median(v) * 100)
+    if sp:
+        print(f"  {a:14s} n>1 in {len(sp)}/{len(prompts)} prompts, mean {statistics.mean(sp):.2f}%, max {max(sp):.2f}%")
+    else:
+        print(f"  {a:14s} no prompt has more than one cell")
+
+CONTEXT = "production"          # the reference server, not a candidate: never graded for shipping
+for arm in [a for a in cols if a != REF and a != CONTEXT]:
     deltas = []
-    for p in sorted(set(arms["port-default"]) & set(arms.get(arm, {}))):
-        a, b = med("port-default", p), med(arm, p)
+    for p in sorted(set(arms[REF]) & set(arms.get(arm, {}))):
+        a, b = med(REF, p), med(arm, p)
         if a and b:
             deltas.append((b - a) / a * 100)
     if deltas:
         spread = max(deltas) - min(deltas)
         verdict = "SHIP-CANDIDATE" if min(abs(x) for x in deltas) > 10 else "below the 10% bar"
-        print(f"{arm:12s} mean {statistics.mean(deltas):+.2f}%  per-prompt {[round(x,2) for x in deltas]}  "
-              f"spread {spread:.2f}pp  {verdict}")
+        if min(abs(x) for x in deltas) > 10 and max(deltas) * min(deltas) < 0:
+            verdict = "MIXED SIGN -- not a candidate at any size"
+        print(f"{arm:16s} vs {REF}: mean {statistics.mean(deltas):+.2f}%  "
+              f"per-prompt {[round(x, 2) for x in deltas]}  spread {spread:.2f}pp  {verdict}")
     else:
-        print(f"{arm:12s} no comparable cells")
-if "port-wide" in arms and "port-wide2" in arms:
+        print(f"{arm:16s} no comparable cells")
+
+TWIN = tuple("port-wide port-wide2".split())
+if all(a in arms for a in TWIN):
     floor = []
-    for p in sorted(set(arms["port-wide"]) & set(arms["port-wide2"])):
-        a, b = med("port-wide", p), med("port-wide2", p)
+    for p in sorted(set(arms[TWIN[0]]) & set(arms[TWIN[1]])):
+        a, b = med(TWIN[0], p), med(TWIN[1], p)
         if a and b:
             floor.append(abs(b - a) / a * 100)
-    print(f"noise floor: two identical arms differ by {statistics.mean(floor):.2f}% on average, "
-          f"max {max(floor):.2f}% -- read every delta above against this")
+    if floor:
+        print(f"noise floor: the two identical arms ({TWIN[0]} vs {TWIN[1]}) differ by "
+              f"{statistics.mean(floor):.2f}% on average, max {max(floor):.2f}%")
+else:
+    print(f"noise floor: no twin pair in this run (wanted {list(TWIN)}), so read the within-arm spreads above")
 print("rule applied: an arm ships only if the served delta exceeds 10% AND the per-prompt deltas agree in sign;"
-      "\nif the two identical arms differ by more than the effect, the effect is not measured at all.")
+      "\nif a twin pair or the within-arm spread is as large as the effect, the effect is not measured at all.")
 PY
 say "ledger rc=$?"
 say "=== done, $OUT ==="
