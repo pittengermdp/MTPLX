@@ -168,6 +168,18 @@ impl GdnStep {
         }))
     }
 
+    /// The arrays the launch reads beside a forward's.
+    ///
+    /// # Errors
+    ///
+    /// Fails when MLX cannot build the tables.
+    pub(crate) fn arrays(&self) -> Result<[Array; 7]> {
+        let Tables { beta, gate, silu } = tables()?;
+        let own = [&self.taps, &self.a_log, &self.dt_bias, &self.norm];
+        let [taps, a_log, dt_bias, norm] = own.map(Clone::clone);
+        Ok([taps, a_log, dt_bias, norm, beta, gate, silu])
+    }
+
     /// The conv's taps, flat.
     pub(crate) fn taps(&self) -> &Array {
         &self.taps

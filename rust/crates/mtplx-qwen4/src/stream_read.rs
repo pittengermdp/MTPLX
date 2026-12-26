@@ -108,6 +108,20 @@ impl StreamRead {
         })
     }
 
+    /// The arrays the launches read beside the streams.
+    ///
+    /// # Errors
+    ///
+    /// Fails when MLX cannot build the table.
+    pub(crate) fn arrays(&self) -> Result<[Array; 4]> {
+        Ok([
+            self.gamma.clone(),
+            self.heads.clone(),
+            self.up.clone(),
+            sigmoids()?,
+        ])
+    }
+
     /// Whether the launches may take the read of `x` (`[.., hc * hidden]`): the lane is on, and `x` is a few
     /// bf16 rows that each want their one-row bits, or may have them.
     pub(crate) fn takes(x: &Array) -> bool {

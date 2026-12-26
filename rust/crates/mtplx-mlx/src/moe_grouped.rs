@@ -890,7 +890,9 @@ impl GroupedMoe {
         Ok(Some(lane))
     }
 
-    fn arrays(&self) -> Vec<&Array> {
+    /// The arrays the launches read beside a call's.
+    #[must_use]
+    pub fn arrays(&self) -> Vec<&Array> {
         [
             &self.router,
             &self.shared_expert_gate,

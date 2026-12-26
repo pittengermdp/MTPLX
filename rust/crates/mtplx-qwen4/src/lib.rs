@@ -34,6 +34,7 @@ pub mod qsa_lanes;
 pub mod qsa_sparse;
 pub mod ranked;
 pub mod recurrence;
+mod replay;
 pub mod rot8;
 mod stream_read;
 pub mod vision;
@@ -48,6 +49,8 @@ pub use gqa_verify::GqaVerifySdpa;
 pub use launch_ahead::LaunchAhead;
 pub use model::{Cache, Checkpoint, LoadReport, Model, NamedArray, Positional};
 pub use mtp::MtpCache;
+pub use mtplx_replay::Report as ReplayReport;
+pub use replay::LaunchReplay;
 pub use vision::VisionPrompt;
 
 use mtplx_mlx::mlx_rs::error::Exception;
@@ -58,6 +61,9 @@ pub enum Error {
     /// An MLX operation failed.
     #[error(transparent)]
     Mlx(#[from] Exception),
+    /// Recorded launches could not be made or run.
+    #[error(transparent)]
+    Replay(#[from] mtplx_replay::ReplayError),
     /// A helper of `mtplx-mlx` failed.
     #[error(transparent)]
     Helper(#[from] mtplx_mlx::Error),

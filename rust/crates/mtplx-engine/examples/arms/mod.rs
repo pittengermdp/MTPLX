@@ -1,16 +1,18 @@
-//! The arms the timing examples rotate: which fused lanes a forward runs, and how often it launches early.
+//! The arms the timing examples rotate: which fused lanes a forward runs, whether its layers replay, and how often
+//! it launches early.
 
 use std::error::Error;
 
 use mtplx_mlx::FusedExperts;
 use mtplx_qwen4::fused::Forced;
-use mtplx_qwen4::{Fused, LaunchAhead};
+use mtplx_qwen4::{Fused, LaunchAhead, LaunchReplay, Model};
 
-/// One arm: which fused lanes run, and how many layers between launches.
+/// One arm: which fused lanes run, whether layers replay, and how many layers between launches.
 #[derive(Clone)]
 pub struct Arm {
     pub name: String,
     pub experts: bool,
+    pub replay: bool,
     lanes: Vec<Fused>,
     ahead: usize,
 }
@@ -24,7 +26,12 @@ const LANES: [(&str, Fused); 4] = [
 ];
 
 /// The guards that hold an arm's lanes on this thread.
-pub type Held = (FusedExperts, [Forced; LANES.len()], LaunchAhead);
+pub type Held = (
+    FusedExperts,
+    [Forced; LANES.len()],
+    LaunchAhead,
+    LaunchReplay,
+);
 
 impl Arm {
     pub fn parse(name: &str) -> Result<Self, Box<dyn Error>> {
@@ -32,6 +39,7 @@ impl Arm {
         let mut arm = Self {
             name: name.to_owned(),
             experts: false,
+            replay: false,
             lanes: Vec::new(),
             ahead: ahead.parse()?,
         };
@@ -39,6 +47,7 @@ impl Arm {
             match lane {
                 "none" => {}
                 "experts" => arm.experts = true,
+                "replay" => arm.replay = true,
                 "all" => {
                     arm.experts = true;
                     arm.lanes.extend(LANES.map(|(_, lane)| lane));
@@ -58,7 +67,37 @@ impl Arm {
             FusedExperts::force(self.experts),
             LANES.map(|(_, lane)| lane.force(self.lanes.contains(&lane))),
             LaunchAhead::force(self.ahead),
+            LaunchReplay::force(self.replay),
         )
+    }
+}
+
+/// The switches `arms` need on when the pack is loaded.
+pub fn check_switches<'a>(
+    mut arms: impl Iterator<Item = &'a Arm> + Clone,
+) -> Result<(), &'static str> {
+    if arms.clone().any(|arm| arm.experts) && !FusedExperts::switched_on() {
+        return Err("an arm with experts needs MTPLX_QWEN4_MOE_COALESCED on at load");
+    }
+    if arms.any(|arm| arm.replay) && !LaunchReplay::enabled() {
+        return Err("an arm with replay needs MTPLX_RS_LAUNCH_REPLAY on at load");
+    }
+    Ok(())
+}
+
+/// Print what the model's replays came to, when it was loaded for them.
+pub fn report_replays(model: &Model) {
+    if let Some(report) = model.replay_report() {
+        println!(
+            "replays: {} kinds proven, {} recorded once, {} refused, {} runs",
+            report.proven,
+            report.recorded,
+            report.refused.len(),
+            report.runs
+        );
+        for refused in &report.refused {
+            println!("  {refused}");
+        }
     }
 }
 

@@ -5,8 +5,9 @@
 //! ```
 //!
 //! An arm names the fused lanes it runs, joined by commas: `experts` ([`FusedExperts`]), `reads` and `steps`
-//! (`Fused`), or `all`, or `none`. `+N` launches the forward every `N` layers while it is built
-//! (`LaunchAhead`): `none experts experts,reads all all+10`. The first arm is the baseline.
+//! (`Fused`), or `all`, or `none`; `replay` adds launch replay (`LaunchReplay`) to them. `+N` launches the forward
+//! every `N` layers while it is built (`LaunchAhead`): `none experts experts,reads all all+10 all,replay+1`. The
+//! first arm is the baseline.
 //!
 //! One greedy generation switches arms every [`BLOCK`] tokens. A round runs the arms in order and then in
 //! reverse, so a drift of the machine falls on all of them alike. A step launches the next forward before it
@@ -24,9 +25,8 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use mtplx_engine::Engine;
-use mtplx_mlx::FusedExperts;
 
-use arms::{Arm, arm_of, median, report};
+use arms::{Arm, arm_of, check_switches, median, report, report_replays};
 
 /// Tokens an arm runs before the next takes over.
 const BLOCK: usize = 24;
@@ -47,9 +47,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     if arms.is_empty() {
         return Err(USAGE.into());
     }
-    if arms.iter().any(|arm| arm.experts) && !FusedExperts::switched_on() {
-        return Err("an arm with experts needs MTPLX_QWEN4_MOE_COALESCED on at load".into());
-    }
+    check_switches(arms.iter())?;
     let engine = Engine::load(&pack)?;
     let prompt: Vec<i64> = (0..prompt_tokens).map(|i| 100 + i % 900).collect();
     let warm = WARM * arms.len();
@@ -93,5 +91,6 @@ fn main() -> Result<(), Box<dyn Error>> {
     println!("a token after a prompt of {prompt_tokens}, {rounds} rounds");
     let names: Vec<String> = arms.into_iter().map(|arm| arm.name).collect();
     report(&names, &medians);
+    report_replays(engine.model());
     Ok(())
 }

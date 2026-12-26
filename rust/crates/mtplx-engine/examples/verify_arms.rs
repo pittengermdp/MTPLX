@@ -12,6 +12,9 @@
 //! same kind of rows. A round runs the arms in order and then in reverse. The minimum is the figure to trust on a
 //! busy machine, and the paired difference on a quiet one.
 //!
+//! The second table is the host's part: from the call until every launch is encoded. With `+0`, where nothing is
+//! launched before the forward is built, it is the cost of building and encoding the graph.
+//!
 //! The pack is loaded beside whatever else the machine serves: take the model-load lock first
 //! (`rust/tools/parity/README.md`).
 
@@ -23,10 +26,10 @@ use std::time::Instant;
 
 use mtplx_engine::Engine;
 use mtplx_mlx::mlx_rs::ops::indexing::argmax_axis;
-use mtplx_mlx::{FusedExperts, QuantizedRows, RowStable, RowStableKernels};
+use mtplx_mlx::{QuantizedRows, RowStable, RowStableKernels};
 use mtplx_qwen4::{Cache, FreeRows, Model};
 
-use arms::{Arm, arm_of, report};
+use arms::{Arm, arm_of, check_switches, report, report_replays};
 
 /// How a verify computes its rows.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -57,14 +60,15 @@ impl Mode {
 /// Rounds that compile the kernels and are not timed.
 const WARM: usize = 2;
 
-/// One forward over `ids` under `arm`, evaluated as a round evaluates it; the first row is kept. Milliseconds.
+/// One forward over `ids` under `arm`, evaluated as a round evaluates it; the first row is kept. Milliseconds until
+/// the tokens are here, and until the host had encoded the forward.
 fn verify(
     model: &Model,
     cache: &mut Cache,
     ids: &[i64],
     mode: Mode,
     arm: &Arm,
-) -> Result<f64, Box<dyn Error>> {
+) -> Result<(f64, f64), Box<dyn Error>> {
     let width = i32::try_from(ids.len())?;
     let _lanes = arm.enter();
     let _free = (mode == Mode::Free).then(FreeRows::enter);
@@ -82,11 +86,12 @@ fn verify(
         .ok_or("no logits")?;
     let targets = argmax_axis(&logits, -1, None)?;
     cache.async_eval_with([&targets])?;
+    let host = started.elapsed().as_secs_f64() * 1e3;
     targets.eval()?;
     let elapsed = started.elapsed().as_secs_f64() * 1e3;
     model.commit(cache, 1, width)?;
     cache.eval()?;
-    Ok(elapsed)
+    Ok((elapsed, host))
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -102,9 +107,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     if arms.is_empty() || rows == 0 {
         return Err(USAGE.into());
     }
-    if arms.iter().any(|(_, _, arm)| arm.experts) && !FusedExperts::switched_on() {
-        return Err("an arm with experts needs MTPLX_QWEN4_MOE_COALESCED on at load".into());
-    }
+    check_switches(arms.iter().map(|(_, _, arm)| arm))?;
     let engine = Engine::load(&pack)?;
     let model = engine.model();
     let text = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../README.md"))?;
@@ -121,13 +124,15 @@ fn main() -> Result<(), Box<dyn Error>> {
         cache.eval()?;
     }
     let mut times = vec![vec![Vec::new(); rounds]; arms.len()];
+    let mut hosts = times.clone();
     for index in 0..forwards {
         let place = arm_of(index, arms.len());
         let (_, mode, arm) = &arms[place];
         let at = history + index;
-        let elapsed = verify(model, &mut cache, &ids[at..at + rows], *mode, arm)?;
+        let (elapsed, host) = verify(model, &mut cache, &ids[at..at + rows], *mode, arm)?;
         if let Some(round) = (index / (2 * arms.len())).checked_sub(WARM) {
             times[place][round].push(elapsed);
+            hosts[place][round].push(host);
         }
     }
     println!("{rows} rows after {history} tokens, {rounds} rounds");
@@ -136,5 +141,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         .map(|(label, _, arm)| format!("{label}:{}", arm.name))
         .collect();
     report(&names, &times);
+    println!("host only");
+    report(&names, &hosts);
+    report_replays(model);
     Ok(())
 }

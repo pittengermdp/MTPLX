@@ -107,6 +107,77 @@ impl GdnCache {
     }
 }
 
+/// A forward's cache as plain arrays, for a layer that replays ([`crate::replay`]).
+impl GdnCache {
+    /// A cache a forward left with this conv tail and state.
+    pub(crate) fn holding(conv: Array, state: Array, capture: bool) -> Self {
+        Self {
+            conv: Some(conv),
+            state: Some(state),
+            capture,
+            captured: None,
+        }
+    }
+
+    /// What the last forward left: the conv tail, the state and, when it captured, the projected rows. `None`
+    /// before a forward, and when the capture is the chain's.
+    pub(crate) fn into_parts(self) -> Option<Vec<Array>> {
+        let mut parts = vec![self.conv?, self.state?];
+        match self.captured {
+            None => {}
+            Some(GdnCapture::Chain(_)) => return None,
+            Some(GdnCapture::Launch(inputs)) => {
+                let Projected {
+                    qkv,
+                    gate,
+                    beta,
+                    decay,
+                } = inputs.projected;
+                parts.extend([qkv, gate, beta, decay]);
+            }
+        }
+        Some(parts)
+    }
+
+    /// Take the [`GdnCache::into_parts`] of a forward that started from the conv tail and state `before`.
+    ///
+    /// # Errors
+    ///
+    /// Fails for another number of parts than this cache's forwards leave.
+    pub(crate) fn restore(
+        &mut self,
+        before: (Array, Array),
+        parts: impl Iterator<Item = Array>,
+    ) -> Result<()> {
+        let parts: Vec<Array> = parts.collect();
+        let count = parts.len();
+        let wrong = || Error::Config(format!("{count} arrays for a GDN cache"));
+        let mut parts = parts.into_iter();
+        let (Some(conv), Some(state)) = (parts.next(), parts.next()) else {
+            return Err(wrong());
+        };
+        self.captured = if self.capture {
+            let [qkv, gate, beta, decay] =
+                <[Array; 4]>::try_from(parts.collect::<Vec<_>>()).map_err(|_| wrong())?;
+            Some(GdnCapture::Launch(Inputs {
+                projected: Projected {
+                    qkv,
+                    gate,
+                    beta,
+                    decay,
+                },
+                conv: before.0,
+                state: before.1,
+            }))
+        } else {
+            None
+        };
+        self.conv = Some(conv);
+        self.state = Some(state);
+        Ok(())
+    }
+}
+
 impl GdnCapture {
     /// The capture of batch row `row` alone.
     fn batch_row(&self, row: i32) -> Self {
@@ -219,6 +290,27 @@ impl GatedDeltaNet {
             self.recurrence_geometry().0,
         )?;
         Ok(self)
+    }
+
+    /// The arrays a decode forward reads beside its input and its cache.
+    ///
+    /// # Errors
+    ///
+    /// Fails when MLX cannot build the launch's tables.
+    pub(crate) fn arrays(&self) -> Result<Vec<Array>> {
+        let mut arrays: Vec<Array> = match &self.in_proj {
+            Projections::Separate(parts) => parts.iter().collect(),
+            Projections::Joined { joined, .. } => vec![joined],
+        }
+        .into_iter()
+        .chain([&self.out_proj])
+        .flat_map(QuantizedLinear::arrays)
+        .cloned()
+        .collect();
+        if let Some(step) = &self.step {
+            arrays.extend(step.arrays()?);
+        }
+        Ok(arrays)
     }
 
     fn conv_dim(&self) -> i32 {

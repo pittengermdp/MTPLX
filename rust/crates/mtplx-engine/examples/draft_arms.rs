@@ -23,7 +23,7 @@ use mtplx_mlx::mlx_rs::transforms::eval;
 use mtplx_mlx::mlx_rs::{Dtype, random};
 use mtplx_qwen4::Model;
 
-use arms::{Arm, arm_of, report};
+use arms::{Arm, arm_of, check_switches, report, report_replays};
 
 /// Rounds that compile the kernels and are not timed.
 const WARM: usize = 2;
@@ -45,6 +45,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     if arms.is_empty() || drafts == 0 || history <= 0 {
         return Err(USAGE.into());
     }
+    check_switches(arms.iter())?;
     let (mut model, _) = Model::load(&pack)?;
     model.attach_block_drafter(&pack)?;
     let taps = random::normal::<f32>(&[1, history + KEPT, TAPS], None, None, &random::key(3)?)?
@@ -72,5 +73,6 @@ fn main() -> Result<(), Box<dyn Error>> {
     println!("{drafts} drafts after {history} positions, {rounds} rounds");
     let names: Vec<String> = arms.into_iter().map(|arm| arm.name).collect();
     report(&names, &times);
+    report_replays(&model);
     Ok(())
 }

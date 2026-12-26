@@ -16,7 +16,7 @@ thread_local! {
 }
 
 /// How a [`RowStable`] scope computes the rows of a quantized projection.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum QuantizedRows {
     /// One `quantized_matmul` call per row.
     PerRow,
@@ -31,7 +31,7 @@ pub enum QuantizedRows {
 /// per row. Each computes every row bit-identical to its one-row call; a form
 /// that is off, or that a shape does not fit, leaves those rows to one call
 /// each.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct RowStableKernels {
     /// Quantized projections.
     pub quantized: QuantizedRows,
@@ -137,6 +137,12 @@ pub struct QuantizedLinear {
 }
 
 impl QuantizedLinear {
+    /// The arrays a call reads.
+    #[must_use]
+    pub const fn arrays(&self) -> [&Array; 3] {
+        [&self.weight, &self.scales, &self.biases]
+    }
+
     /// `mx.quantized_matmul(x, w, scales, biases, transpose=True, ...)`, the
     /// stock call of `QuantizedLinear.__call__` (6 to 12 rows of a wide
     /// projection padded to 16 while [`crate::QmmPad16`] is on); under

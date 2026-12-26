@@ -194,6 +194,7 @@ impl MtpHead {
                 glue.has(Fusion::MoeJoin),
                 glue.has(Fusion::MoeRenorm),
             )?,
+            replay: None,
         };
         let head = Self {
             norm_embedding: shifted(&weights.take("pre_fc_norm_embedding.weight")?)?,

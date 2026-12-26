@@ -9,6 +9,7 @@ use mtplx_mlx::mlx_rs::ops::indexing::{IndexOp, argmax_axis, take_axis};
 use mtplx_mlx::mlx_rs::ops::{DequantizeOptions, concatenate, dequantize, stack, tile};
 use mtplx_mlx::mlx_rs::transforms::{async_eval, eval};
 use mtplx_mlx::mlx_rs::{Array, Dtype};
+use mtplx_replay::Report as ReplayReport;
 
 use crate::attention::{Attention, KvCache, Rope};
 use crate::block::{BlockDrafter, DraftRing, DraftRow, Scored};
@@ -18,13 +19,14 @@ use crate::fused::Fused;
 use crate::gdn::{GatedDeltaNet, GdnCache};
 use crate::glue::{Fusion, Glue};
 use crate::hc_q8;
-use crate::hyper::GatedResidual;
+use crate::hyper::{GatedResidual, Read};
 use crate::kv_int8;
 use crate::launch_ahead::{LaunchAhead, chunk_layers, launches_after};
 use crate::moe::SparseMoe;
 use crate::mtp::{MtpCache, MtpHead};
 use crate::ple::{NgramTable, Ple, PleCache};
 use crate::ranked::{self, Law, Ranked};
+use crate::replay::{LaunchReplay, LayerReplay};
 use crate::vision::VisionPrompt;
 use crate::weights::Weights;
 use crate::{Error, Result};
@@ -48,6 +50,53 @@ pub(crate) struct Layer {
     pub(crate) mixer: Mixer,
     pub(crate) mlp_hc: GatedResidual,
     pub(crate) moe: SparseMoe,
+    /// The layer's recorded launches, when the model was loaded to replay.
+    pub(crate) replay: Option<LayerReplay>,
+}
+
+impl Layer {
+    /// The read of the token mixer's input from the streams `hidden`.
+    fn read(&self, hidden: Array, q8: bool) -> Result<Read> {
+        if q8 {
+            self.attn_hc.verify_read(hidden)
+        } else {
+            self.attn_hc.read(hidden)
+        }
+    }
+
+    /// The layer's output: the mixer's output `block` written into the streams of its `read`, and the expert
+    /// block's into those.
+    fn rest(
+        &self,
+        read: &Read,
+        block: &Array,
+        q8: bool,
+        observe: &mut dyn FnMut(&str, &Array),
+    ) -> Result<Array> {
+        let read = if q8 {
+            self.mlp_hc.verify_read_after(&self.attn_hc, read, block)?
+        } else {
+            self.mlp_hc.read_after(&self.attn_hc, read, block)?
+        };
+        observe("moe_in", &read.mixed);
+        if let Some(written) = self.moe.fused_write(&read)? {
+            return Ok(written);
+        }
+        let block = self.moe.forward_observed(&read.mixed, observe)?;
+        observe("moe", &block);
+        self.mlp_hc.write(&read, &block)
+    }
+
+    /// The arrays a decode forward reads beside its streams and its cache, those of an attention mixer left out.
+    fn arrays(&self) -> Result<Vec<Array>> {
+        let mut arrays = self.attn_hc.arrays()?;
+        if let Mixer::Linear(gdn) = &self.mixer {
+            arrays.extend(gdn.arrays()?);
+        }
+        arrays.extend(self.mlp_hc.arrays()?);
+        arrays.extend(self.moe.fused_arrays());
+        Ok(arrays)
+    }
 }
 
 /// Everything a layer carries between forwards.
@@ -339,6 +388,7 @@ impl Model {
         if config.text.tie_word_embeddings {
             return Err(Error::Unsupported("tied word embeddings".into()));
         }
+        let recorder = LaunchReplay::recorder()?;
         let text = config.text.clone();
         let mut weights = Weights::load(pack, config.clone())?;
         let embed = Embedding(weights.quantized("model.embed_tokens")?);
@@ -372,6 +422,7 @@ impl Model {
             } else {
                 None
             };
+            let replay = recorder.map(|recorder| LayerReplay::new(recorder, index));
             layers.push(Layer {
                 ple,
                 attn_hc: hyper(&mut weights, &format!("{base}.attn_hyper_connection"), true)?,
@@ -383,6 +434,7 @@ impl Model {
                     glue.has(Fusion::MoeJoin),
                     glue.has(Fusion::MoeRenorm),
                 )?,
+                replay,
             });
         }
         let final_mixer = hyper(&mut weights, "model.hyper_connection_mixer", false)?;
@@ -881,6 +933,20 @@ impl Model {
         self.hc_q8
     }
 
+    /// What launch replay has recorded and refused, or `None` for a model loaded without it ([`LaunchReplay`]).
+    #[must_use]
+    pub fn replay_report(&self) -> Option<ReplayReport> {
+        let mut layers = self
+            .layers
+            .iter()
+            .filter_map(|layer| layer.replay.as_ref())
+            .peekable();
+        layers.peek()?;
+        let mut report = ReplayReport::default();
+        layers.for_each(|layer| layer.report(&mut report));
+        Some(report)
+    }
+
     /// The pack's config.
     #[must_use]
     pub fn config(&self) -> &Config {
@@ -1174,7 +1240,8 @@ impl Model {
     /// out ([`mtplx_mlx::FusedExperts`] turns that off). With `q8` (a verify
     /// forward, [`verify_lane`]) both reads take S-Mode's 8-bit read, the
     /// attention block's write folded into the expert read; the layer's last
-    /// write stays its own.
+    /// write stays its own. A recurrent layer that replays ([`LaunchReplay`])
+    /// hands out none of them, an attention layer only `mixer_in` and `mixer`.
     fn layer_forward(
         &self,
         layer: &Layer,
@@ -1196,47 +1263,71 @@ impl Model {
             }
             _ => hidden,
         };
-        let read = if q8 {
-            layer.attn_hc.verify_read(hidden)?
-        } else {
-            layer.attn_hc.read(hidden)?
+        if let (Some(replay), Mixer::Linear(_), LayerCaches::One(cache)) =
+            (&layer.replay, &layer.mixer, &mut caches)
+        {
+            let build = |hidden, gdn| {
+                let mut cache = LayerCache {
+                    gdn,
+                    ..LayerCache::default()
+                };
+                let read = layer.read(hidden, q8)?;
+                let block = self.mix(layer, &read.mixed, LayerCaches::One(&mut cache))?;
+                let out = layer.rest(&read, &block, q8, &mut |_, _| {})?;
+                Ok(((out, read.mixed), cache.gdn))
+            };
+            let weights = || layer.arrays();
+            if let Some(out) = replay.whole(&hidden, q8, &mut cache.gdn, weights, build)? {
+                return Ok(out);
+            }
+        }
+        let replayed = match &layer.replay {
+            Some(replay) => replay.read(
+                &hidden,
+                q8,
+                || layer.arrays(),
+                |hidden| layer.read(hidden, q8),
+            )?,
+            None => None,
+        };
+        let read = match replayed {
+            Some(read) => read,
+            None => layer.read(hidden, q8)?,
         };
         observe("mixer_in", &read.mixed);
-        let block = match (&layer.mixer, &mut caches) {
-            (Mixer::Linear(gdn), LayerCaches::One(cache)) => {
-                gdn.forward(&read.mixed, &mut cache.gdn)?
-            }
+        let block = self.mix(layer, &read.mixed, caches)?;
+        observe("mixer", &block);
+        let build = |read: &Read, block: &Array| layer.rest(read, block, q8, &mut |_, _| {});
+        let replayed = match &layer.replay {
+            Some(replay) => replay.rest(&read, &block, q8, || layer.arrays(), build)?,
+            None => None,
+        };
+        let out = match replayed {
+            Some(out) => out,
+            None => layer.rest(&read, &block, q8, observe)?,
+        };
+        Ok((out, read.mixed))
+    }
+
+    /// The token mixer's output for its input `mixed`.
+    fn mix(&self, layer: &Layer, mixed: &Array, mut caches: LayerCaches<'_, '_>) -> Result<Array> {
+        Ok(match (&layer.mixer, &mut caches) {
+            (Mixer::Linear(gdn), LayerCaches::One(cache)) => gdn.forward(mixed, &mut cache.gdn)?,
             (Mixer::Linear(gdn), LayerCaches::Lanes(lanes)) => {
                 let mut stacked = GdnCache::stack(lanes.iter().map(|lane| &lane.gdn))?;
-                let out = gdn.forward(&read.mixed, &mut stacked)?;
+                let out = gdn.forward(mixed, &mut stacked)?;
                 stacked.split_into(lanes.iter_mut().map(|lane| &mut lane.gdn))?;
                 out
             }
             (Mixer::Full(attn), LayerCaches::One(cache)) => {
-                attn.forward(&read.mixed, &self.rope, &mut cache.kv)?
+                attn.forward(mixed, &self.rope, &mut cache.kv)?
             }
             (Mixer::Full(attn), LayerCaches::Lanes(lanes)) => {
                 let mut kvs: Vec<&mut KvCache> =
                     lanes.iter_mut().map(|lane| &mut lane.kv).collect();
-                attn.forward_lanes(&read.mixed, &self.rope, &mut kvs)?
+                attn.forward_lanes(mixed, &self.rope, &mut kvs)?
             }
-        };
-        observe("mixer", &block);
-        let mixed = read.mixed.clone();
-        let read = if q8 {
-            layer
-                .mlp_hc
-                .verify_read_after(&layer.attn_hc, &read, &block)?
-        } else {
-            layer.mlp_hc.read_after(&layer.attn_hc, &read, &block)?
-        };
-        observe("moe_in", &read.mixed);
-        if let Some(written) = layer.moe.fused_write(&read)? {
-            return Ok((written, mixed));
-        }
-        let block = layer.moe.forward_observed(&read.mixed, observe)?;
-        observe("moe", &block);
-        Ok((layer.mlp_hc.write(&read, &block)?, mixed))
+        })
     }
 }
 

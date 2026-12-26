@@ -92,6 +92,21 @@ pub struct Read {
 }
 
 impl Read {
+    /// A kernel's read of `streams`, from its arrays.
+    pub(crate) const fn doubled(mixed: Array, streams: Array, inject: Array) -> Self {
+        Self {
+            mixed,
+            streams,
+            inject,
+            gate: Gate::Doubled,
+        }
+    }
+
+    /// Whether the write weights came doubled, as every kernel's do.
+    pub(crate) fn is_doubled(&self) -> bool {
+        self.gate == Gate::Doubled
+    }
+
     /// The write weights as this read spelled them, for the fused expert launches.
     pub(crate) const fn write_weights(&self) -> Inject<'_> {
         match self.gate {
@@ -453,6 +468,24 @@ impl GatedResidual {
         let normed = self.norm.forward(streams)?;
         let (down, _) = self.heads(&normed)?;
         self.mix(&normed, &down)
+    }
+
+    /// The arrays a decode read of this module's kernels reads beside the streams.
+    ///
+    /// # Errors
+    ///
+    /// Fails when MLX cannot build the kernels' table.
+    pub(crate) fn arrays(&self) -> Result<Vec<Array>> {
+        let mut arrays = vec![self.norm.weight.clone()];
+        if let Some(three) = &self.three {
+            arrays.extend(three.arrays()?);
+        }
+        if let Some(q8) = &self.q8 {
+            arrays.extend(
+                [&q8.w1_q, &q8.w1_s, &q8.w1_b, &q8.w2_q, &q8.w2_s, &q8.w2_b].map(Clone::clone),
+            );
+        }
+        Ok(arrays)
     }
 
     /// Whether this module has an 8-bit verify pack: it was asked for at

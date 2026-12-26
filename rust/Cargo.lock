@@ -3424,9 +3424,20 @@ dependencies = [
  "memmap2",
  "mlx-sys",
  "mtplx-mlx",
+ "mtplx-replay",
  "serde",
  "serde_json",
  "sha2",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "mtplx-replay"
+version = "0.1.0"
+dependencies = [
+ "cc",
+ "mlx-rs",
+ "mlx-sys",
  "thiserror 2.0.21",
 ]
 

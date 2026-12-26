@@ -353,6 +353,13 @@ impl SparseMoe {
         })?)
     }
 
+    /// The arrays [`SparseMoe::fused_write`] reads beside a [`Read`]: none without the lane.
+    pub(crate) fn fused_arrays(&self) -> Vec<Array> {
+        self.fused.as_ref().map_or_else(Vec::new, |fused| {
+            fused.arrays().into_iter().cloned().collect()
+        })
+    }
+
     /// The block of `read`'s mixed input written into `read`'s streams, in Python's three or four fused
     /// launches (`moe_grouped_verify.forward`), or `None` when this call keeps the stock block: the lane is
     /// off, the block's packing is not served, or the call has more rows than the launches take.

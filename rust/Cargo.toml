@@ -60,6 +60,7 @@ mtplx-bench = { path = "crates/mtplx-bench" }
 mtplx-mlx = { path = "crates/mtplx-mlx" }
 mtplx-models = { path = "crates/mtplx-models" }
 mtplx-pack = { path = "crates/mtplx-pack" }
+mtplx-replay = { path = "crates/mtplx-replay" }
 mtplx-qwen4 = { path = "crates/mtplx-qwen4" }
 mtplx-engine = { path = "crates/mtplx-engine" }
 mtplx-forge = { path = "crates/mtplx-forge" }
