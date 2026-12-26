@@ -146,6 +146,13 @@ def setup_misnamed(tmp: Path) -> None:
     write_pack(tmp / "models" / MISNAMED, {**COMPLETE, "config.json": BODY_5BIT})
 
 
+def setup_misnamed_bare(tmp: Path) -> None:
+    """The same 5-bit build in a folder named without the owner."""
+    setup_rm(tmp)
+    bare = MISNAMED.split("--", 1)[1]
+    write_pack(tmp / "models" / bare, {**COMPLETE, "config.json": BODY_5BIT})
+
+
 def setup_nosettings(tmp: Path) -> None:
     setup_rm(tmp, None)
 
@@ -164,6 +171,7 @@ SETUPS = {
     "unrelated_settings": setup_unrelated_settings,
     "bad_settings": setup_bad_settings,
     "misnamed": setup_misnamed,
+    "misnamed_bare": setup_misnamed_bare,
 }
 
 # (name, setup, argv, stdin); `$TMP` in argv is the case's temporary directory.
@@ -232,6 +240,7 @@ CASES = [
     ("misnamed_repo_json", "misnamed", ["remove", MISNAMED.replace("--", "/"), "--yes", "--json"], None),
     ("misnamed_alias_json", "misnamed", ["remove", "qwen35-4b-optimized-speed-v2", "--yes", "--json"], None),
     ("misnamed_folder_json", "misnamed", ["remove", MISNAMED, "--yes", "--json"], None),
+    ("misnamed_bare_json", "misnamed_bare", ["remove", MISNAMED.replace("--", "/"), "--yes", "--json"], None),
     # Refs that must never reach a deletion.
     ("traversal_json", "rm", ["remove", "../outside", "--yes", "--json"], None),
     ("traversal_text", "rm", ["remove", "../outside", "--yes"], None),

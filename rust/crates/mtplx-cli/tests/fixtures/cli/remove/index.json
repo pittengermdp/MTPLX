@@ -595,6 +595,18 @@
     {
       "argv": [
         "remove",
+        "Youssofal/Qwen3.5-4B-MTPLX-Optimized-Speed-V2",
+        "--yes",
+        "--json"
+      ],
+      "file": "misnamed_bare_json.json",
+      "name": "misnamed_bare_json",
+      "setup": "misnamed_bare",
+      "stdin": null
+    },
+    {
+      "argv": [
+        "remove",
         "../outside",
         "--yes",
         "--json"
