@@ -5,7 +5,7 @@ Each Rust variant is an `mtplx-rs` binary built from one commit, with optional
 `serve` arguments and environment settings after `::` (`--mtp-depth 3`,
 `--block-width 8`, `MTPLX_ROW_STABLE_GREEDY_VERIFY=0` on the phase 2 build); for
 speculative variants the server's `last_acceptance_rate` is recorded too. A round starts
-each Rust variant's `serve` in turn, sends a warm-up request, then a
+each Rust variant's `serve` in turn, sends a warm-up request for each sampling, then a
 short-prompt and a long-prompt greedy chat request, streaming, and stops the
 server. A Python variant runs `bench_python_ar.py` with an environment file:
 `rust/tools/parity/stock.env` for the stock arm, an empty file for the default
@@ -452,8 +452,7 @@ def run_rust(spec: str, pack: Path, port: int, prompts: list[dict], log: Path) -
                 pass
             time.sleep(0.5)
         load_s = time.time() - started
-        mode = prompts[0].get("sampling", "greedy")
-        request(port, unshared(prompts[0]["messages"], 0), 32, mode)  # warm-up
+        warm_up(port, prompts)
         for prompt, k in zip(prompts, prompt_keys(prompts)):
             try:
                 run = request(port, unshared(prompt["messages"], k), prompt["max_tokens"],
@@ -482,6 +481,13 @@ def unshared(messages: list[dict], k: int) -> list[dict]:
     every round, so outputs stay comparable across rounds."""
     first, *rest = messages
     return [{**first, "content": f"Request {k}.\n\n{first['content']}"}, *rest]
+
+
+def warm_up(port: int, prompts: list[dict]) -> None:
+    """One untimed request for each sampling the run times: a sampled round compiles kernels a
+    greedy one never runs, and the first timed sampled request would pay for them."""
+    for sampling in dict.fromkeys(p.get("sampling", "greedy") for p in prompts):
+        request(port, unshared(prompts[0]["messages"], 0), 32, sampling)
 
 
 def prompt_keys(prompts: list[dict]) -> list[int]:
@@ -527,8 +533,7 @@ def run_python_server(spec: str, pack: Path, port: int, prompts: list[dict],
             time.sleep(1)
         load_s = time.time() - started
         mode = health(port).get("generation_mode")
-        request(port, unshared(prompts[0]["messages"], 0), 32,
-                prompts[0].get("sampling", "greedy"))  # warm-up
+        warm_up(port, prompts)
         for prompt, k in zip(prompts, prompt_keys(prompts)):
             try:
                 run = request(port, unshared(prompt["messages"], k), prompt["max_tokens"],
