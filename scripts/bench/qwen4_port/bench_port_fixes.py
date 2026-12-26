@@ -5,7 +5,7 @@ Each Rust variant is an `mtplx-rs` binary built from one commit, with optional
 `serve` arguments and environment settings after `::` (`--mtp-depth 3`,
 `--block-width 8`, `MTPLX_ROW_STABLE_GREEDY_VERIFY=0` on the phase 2 build); for
 speculative variants the server's `last_acceptance_rate` is recorded too. A round starts
-each Rust variant's `serve` in turn, sends a warm-up request for each sampling, then a
+each Rust variant's `serve` in turn, sends every prompt once untimed, then a
 short-prompt and a long-prompt greedy chat request, streaming, and stops the
 server. A Python variant runs `bench_python_ar.py` with an environment file:
 `rust/tools/parity/stock.env` for the stock arm, an empty file for the default
@@ -65,6 +65,7 @@ already listens on.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import http.client
 import json
@@ -484,10 +485,14 @@ def unshared(messages: list[dict], k: int) -> list[dict]:
 
 
 def warm_up(port: int, prompts: list[dict]) -> None:
-    """One untimed request for each sampling the run times: a sampled round compiles kernels a
-    greedy one never runs, and the first timed sampled request would pay for them."""
-    for sampling in dict.fromkeys(p.get("sampling", "greedy") for p in prompts):
-        request(port, unshared(prompts[0]["messages"], 0), 32, sampling)
+    """Every timed prompt once, untimed, under a first line of its own. A sampled round compiles
+    kernels a greedy one never runs, and Python's replay engine records a program for each
+    prompt length it meets: a server that has been up for a while pays for neither."""
+    for prompt in prompts:
+        if "share" not in prompt:
+            with contextlib.suppress(RuntimeError):  # refused: its timed run records why
+                request(port, unshared(prompt["messages"], 0), prompt["max_tokens"],
+                        prompt.get("sampling", "greedy"))
 
 
 def prompt_keys(prompts: list[dict]) -> list[int]:
