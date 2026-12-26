@@ -210,11 +210,34 @@ COMPLETE_V2 = with_files(
 )
 QWEN4 = with_files(COMPLETE, {"config.json": '{"model_type": "qwen4_moe"}\n'})
 QWEN4_V2 = with_files(COMPLETE_V2, {"config.json": '{"model_type": "qwen4_moe"}\n'})
+def tiny_safetensors(tensor: str) -> str:
+    """A whole safetensors file of one 4-byte tensor, as text: Python reads a
+    drafter's header before it accepts it. The header is shorter than 128
+    bytes, so its length prefix is one ASCII character and seven NULs."""
+    header = json.dumps({tensor: {"dtype": "U8", "shape": [4], "data_offsets": [0, 4]}}, separators=(",", ":"))
+    assert len(header) < 128
+    return chr(len(header)) + "\0" * 7 + header + "data"
+
+
 DRAFTER = {
     "config.json": '{"model_type": "dflash2", "block_size": 16}\n',
-    "model.safetensors": "drafter weights\n",
+    "model.safetensors": tiny_safetensors("w"),
 }
-LOCAL_DRAFTER = {f"block_drafter/{name}": text for name, text in DRAFTER.items()}
+# Drafters Python refuses: weights without a safetensors header, a
+# `config.json` that is not an object, and an index naming a tensor its shard
+# does not hold.
+BAD_WEIGHTS = with_files(DRAFTER, {"model.safetensors": "drafter weights\n"})
+BAD_CONFIG = with_files(DRAFTER, {"config.json": "[]\n"})
+BAD_INDEX = with_files(
+    DRAFTER, {"model.safetensors.index.json": '{"weight_map": {"absent": "model.safetensors"}}\n'}
+)
+
+
+def local_drafter(files: dict[str, str]) -> dict[str, str]:
+    return {f"block_drafter/{name}": text for name, text in files.items()}
+
+
+LOCAL_DRAFTER = local_drafter(DRAFTER)
 
 
 def hub_repo(main: str, revisions: dict[str, dict[str, str]]) -> dict[str, Any]:
@@ -227,7 +250,6 @@ def hub_repo(main: str, revisions: dict[str, dict[str, str]]) -> dict[str, Any]:
 
 STALE_HUB = hub_repo(SHA_B, {SHA_A: COMPLETE, SHA_B: COMPLETE_V2})
 CURRENT_HUB = hub_repo(SHA_A, {SHA_A: COMPLETE})
-DRAFTER_HUB = hub_repo(DRAFTER_SHA, {DRAFTER_SHA: DRAFTER})
 
 
 def setup(
@@ -341,22 +363,39 @@ def setup_bare() -> dict[str, Any]:
     return setup(files, {"Owner/Stale": {"revision": SHA_B}}, {"Owner/Stale": STALE_HUB})
 
 
+def setup_misnamed() -> dict[str, Any]:
+    """Another build under the bare name of a catalog pack: the update must
+    leave it alone and fetch the pack beside it."""
+    repo_id = "Youssofal/Qwen3.5-4B-MTPLX-Optimized-Speed-V2"
+    body = '{"model_type": "qwen3_5", "quantization": {"bits": %d}}\n'
+    published = with_files(COMPLETE, {"config.json": body % 6})
+    return setup(
+        pack(repo_id.split("/")[1], with_files(COMPLETE, {"config.json": body % 5})),
+        {repo_id: {"revision": SHA_A}},
+        {repo_id: hub_repo(SHA_A, {SHA_A: published})},
+    )
+
+
 def setup_unmanifested() -> dict[str, Any]:
     """The manifest does not name the pack: the Hub's default branch decides."""
     files = tracked("Owner--Stale", "Owner/Stale", SHA_A, COMPLETE)
     return setup(files, {}, {"Owner/Stale": STALE_HUB})
 
 
-def setup_drafter(broken: list[str] | None = None) -> dict[str, Any]:
+def setup_drafter(
+    broken: list[str] | None = None, published: dict[str, str] = DRAFTER
+) -> dict[str, Any]:
     files = tracked("Owner--Qwen4-35B-A3B-Test", "Owner/Qwen4-35B-A3B-Test", SHA_A, QWEN4)
     files.update(tracked("Owner--Plain", "Owner/Plain", SHA_A, COMPLETE))
     files.update(tracked("Owner--Qwen4-35B-A3B-Done", "Owner/Qwen4-35B-A3B-Done", SHA_A, QWEN4))
     files.update(pack("Owner--Qwen4-35B-A3B-Done", LOCAL_DRAFTER))
+    files.update(tracked("Owner--Qwen4-35B-A3B-Damaged", "Owner/Qwen4-35B-A3B-Damaged", SHA_A, QWEN4))
+    files.update(pack("Owner--Qwen4-35B-A3B-Damaged", local_drafter(BAD_WEIGHTS)))
     files["models/not-a-pack.txt"] = "a plain file\n"
     return setup(
         files,
         {"Owner/Qwen4-35B-A3B-Test": {"revision": SHA_A}},
-        {DRAFTER_REPO: DRAFTER_HUB},
+        {DRAFTER_REPO: hub_repo(DRAFTER_SHA, {DRAFTER_SHA: published})},
         symlinks={"models/Linked--Qwen4": "Owner--Qwen4-35B-A3B-Test"},
         broken=broken,
     )
@@ -373,9 +412,13 @@ SETUPS: dict[str, dict[str, Any]] = {
     "backup": setup_backup(),
     "sidecar": setup_sidecar(),
     "bare": setup_bare(),
+    "misnamed": setup_misnamed(),
     "unmanifested": setup_unmanifested(),
     "drafter": setup_drafter(),
     "drafter_broken": setup_drafter(broken=[f"{DRAFTER_REPO}/model.safetensors"]),
+    "drafter_bad_weights": setup_drafter(published=BAD_WEIGHTS),
+    "drafter_bad_config": setup_drafter(published=BAD_CONFIG),
+    "drafter_bad_index": setup_drafter(published=BAD_INDEX),
 }
 
 QWEN4_DIR = "$TMP/models/Owner--Qwen4-35B-A3B-Test"
@@ -453,6 +496,11 @@ CASES = [
     ("update_backup_json", "backup", ["models", "--update", "Owner/Stale", "--json"]),
     ("update_sidecar_json", "sidecar", ["models", "--update", "Owner/Qwen4-35B-A3B-Old", "--json"]),
     ("update_bare_json", "bare", ["models", "--update", "Owner/Stale", "--json"]),
+    (
+        "update_misnamed_json",
+        "misnamed",
+        ["models", "--update", "Youssofal/Qwen3.5-4B-MTPLX-Optimized-Speed-V2", "--json"],
+    ),
     ("update_unmanifested_json", "unmanifested", ["models", "--update", "Owner/Stale", "--json"]),
     # --install-drafter: the plan.
     ("drafter_dry_text", "drafter", ["models", "--install-drafter", "Owner/Qwen4-35B-A3B-Test", "--dry-run"]),
@@ -485,6 +533,18 @@ CASES = [
         "drafter",
         ["models", "--install-drafter", "Owner/Qwen4-35B-A3B-Done", "--json"],
     ),
+    # --install-drafter over a damaged drafter: it does not count as
+    # installed, and the install replaces it.
+    (
+        "drafter_dry_damaged_json",
+        "drafter",
+        ["models", "--install-drafter", "Owner/Qwen4-35B-A3B-Damaged", "--dry-run", "--json"],
+    ),
+    (
+        "drafter_repair_json",
+        "drafter",
+        ["models", "--install-drafter", "Owner/Qwen4-35B-A3B-Damaged", "--json"],
+    ),
     # --install-drafter: refusals and failures.
     ("drafter_not_cached_text", "drafter", ["models", "--install-drafter", "Owner/Nope"]),
     ("drafter_not_cached_json", "drafter", ["models", "--install-drafter", "Owner/Nope", "--json"]),
@@ -509,6 +569,29 @@ CASES = [
         "drafter_broken_json",
         "drafter_broken",
         ["models", "--install-drafter", "Owner/Qwen4-35B-A3B-Test", "--json"],
+    ),
+    # --install-drafter: the published drafter is refused once downloaded, and
+    # an installed one stays as it was.
+    ("drafter_bad_weights_text", "drafter_bad_weights", ["models", "--install-drafter", QWEN4_DIR]),
+    (
+        "drafter_bad_weights_json",
+        "drafter_bad_weights",
+        ["models", "--install-drafter", "Owner/Qwen4-35B-A3B-Test", "--json"],
+    ),
+    (
+        "drafter_bad_weights_progress",
+        "drafter_bad_weights",
+        ["models", "--install-drafter", "Owner/Qwen4-35B-A3B-Test", "--progress-json"],
+    ),
+    (
+        "drafter_bad_config_json",
+        "drafter_bad_config",
+        ["models", "--install-drafter", "Owner/Qwen4-35B-A3B-Done", "--json"],
+    ),
+    (
+        "drafter_bad_index_json",
+        "drafter_bad_index",
+        ["models", "--install-drafter", "Owner/Qwen4-35B-A3B-Done", "--json"],
     ),
 ]
 

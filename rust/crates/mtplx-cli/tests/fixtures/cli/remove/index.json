@@ -559,6 +559,42 @@
     {
       "argv": [
         "remove",
+        "Youssofal/Qwen3.5-4B-MTPLX-Optimized-Speed-V2",
+        "--yes",
+        "--json"
+      ],
+      "file": "misnamed_repo_json.json",
+      "name": "misnamed_repo_json",
+      "setup": "misnamed",
+      "stdin": null
+    },
+    {
+      "argv": [
+        "remove",
+        "qwen35-4b-optimized-speed-v2",
+        "--yes",
+        "--json"
+      ],
+      "file": "misnamed_alias_json.json",
+      "name": "misnamed_alias_json",
+      "setup": "misnamed",
+      "stdin": null
+    },
+    {
+      "argv": [
+        "remove",
+        "Youssofal--Qwen3.5-4B-MTPLX-Optimized-Speed-V2",
+        "--yes",
+        "--json"
+      ],
+      "file": "misnamed_folder_json.json",
+      "name": "misnamed_folder_json",
+      "setup": "misnamed",
+      "stdin": null
+    },
+    {
+      "argv": [
+        "remove",
         "../outside",
         "--yes",
         "--json"

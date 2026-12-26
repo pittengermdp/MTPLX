@@ -92,6 +92,8 @@ INKLING_STAMP = (
     '{"source": "thinkingmachines/Inkling-2-Mini", "recipe": "speed", '
     '"display_name": "Inkling 2 Mini Optimized Speed"}\n'
 )
+BODY_6BIT = '{"model_type": "qwen3_5", "quantization": {"bits": 6}}\n'
+BODY_5BIT = '{"model_type": "qwen3_5", "text_config": {"quantization": {"bits": 5}}}\n'
 
 
 def write(path: Path, text: str) -> None:
@@ -178,6 +180,10 @@ def setup_catalog(tmp: Path) -> None:
     for model in catalog:
         write_pack(models / model["hf_model_id"].strip("/").replace("/", "--"), COMPLETE)
     write(models / "Youssofal--Inkling-2-Mini-MTPLX-Optimized-Speed" / "mtplx-pack.json", INKLING_STAMP)
+    # The V2 pack is told from other builds of its name by its 6-bit body; the
+    # loop above left the FP16 one declaring no width.
+    write(models / "Youssofal--Qwen3.5-4B-MTPLX-Optimized-Speed-V2" / "config.json", BODY_6BIT)
+    write_pack(models / "Qwen3.5-4B-MTPLX-Optimized-Speed-V2", {**COMPLETE, "config.json": BODY_5BIT})
     write_pack(models / "Youssofal--Qwen3.6-27B-MTPLX-Optimized", COMPLETE)
     write_pack(models / "Bonsai-3.8-27B-MTPLX-Optimized-Speed", COMPLETE)
     write_pack(models / "mtplx-qwen36-27b-optimized-quality", COMPLETE)

@@ -5,11 +5,17 @@
 //! `mtplx-rs pull` fetches it after a pack; `mtplx-rs models --check`
 //! reports it on each row.
 
+mod validity;
+
 use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value};
 
 use crate::local::SOURCE_MARKER_FILE;
+use validity::InPack;
+
+pub(crate) use validity::is_healthy_to_seed;
+pub use validity::{has_valid_config, has_valid_weights};
 
 /// One registered drafter (`model_updates._OPTIONAL_DRAFTER_REGISTRY`).
 #[derive(Debug, Clone, Copy)]
@@ -82,7 +88,7 @@ pub struct DrafterStatus {
     pub default_in_lossless: bool,
     /// Installed in the pack's folder or found in a local cache.
     pub installed: bool,
-    /// The pack's folder holds its `config.json` but no weights.
+    /// The pack's folder holds a readable `config.json` and no weights.
     pub config_only: bool,
     /// `pack_subdir` or `hf_cache` when installed.
     pub location: Option<&'static str>,
@@ -300,45 +306,6 @@ fn name_hints(pack: &Path, repo_id: Option<&str>) -> Vec<String> {
         .collect()
 }
 
-/// `_dir_has_nonzero_safetensors`: the index's shards are all non-empty
-/// files, or (without an index) some `*.safetensors` is.
-#[must_use]
-pub fn has_weights(dir: &Path) -> bool {
-    if !dir.is_dir() {
-        return false;
-    }
-    let index = dir.join("model.safetensors.index.json");
-    if index.is_file() {
-        return indexed_shards(&index)
-            .is_some_and(|shards| shards.iter().all(|name| is_nonzero_file(&dir.join(name))));
-    }
-    std::fs::read_dir(dir).is_ok_and(|entries| {
-        entries.flatten().any(|entry| {
-            entry
-                .file_name()
-                .to_string_lossy()
-                .ends_with(".safetensors")
-                && is_nonzero_file(&entry.path())
-        })
-    })
-}
-
-/// The shard names a weight index maps to; `None` when it does not parse or
-/// names none.
-fn indexed_shards(index: &Path) -> Option<Vec<String>> {
-    let map = read_json_object(index)?;
-    let weights = map.get("weight_map").and_then(Value::as_object)?;
-    let mut shards: Vec<String> = weights
-        .values()
-        .filter_map(Value::as_str)
-        .filter(|name| !name.trim().is_empty())
-        .map(str::to_owned)
-        .collect();
-    shards.sort();
-    shards.dedup();
-    (!shards.is_empty()).then_some(shards)
-}
-
 /// The `optional_drafter` overrides of the pack's `config.json`, its
 /// `mtplx_runtime.json` and the manifest entry, later ones winning, null
 /// values dropped.
@@ -420,17 +387,19 @@ pub fn status(
         .map_or_else(|| base.is_some_and(|spec| spec.default_in_lossless), truthy);
 
     let target_path = pack.join(&target_subdir);
-    let has_config = target_path.join("config.json").is_file();
-    let in_dir_installed = has_config && has_weights(&target_path);
-    let cached_path = match drafter_repo.as_deref() {
-        Some(drafter) if !in_dir_installed && check_hf_cache => match kind.as_str() {
-            "dflash2" => dflash2_cache_snapshot(drafter).filter(|snap| has_weights(snap)),
+    let in_pack = validity::in_pack(&target_path);
+    // A damaged drafter in the pack is reported, not hidden by a cached copy.
+    let look_in_caches = check_hf_cache && matches!(in_pack, InPack::ConfigOnly | InPack::Absent);
+    let cached_path = drafter_repo
+        .as_deref()
+        .filter(|_| look_in_caches)
+        .and_then(|drafter| match kind.as_str() {
+            "dflash2" => dflash2_cache_snapshot(drafter),
             "block_drafter" => block_drafter_cache_snapshot(drafter),
             _ => None,
-        },
-        _ => None,
-    };
-    let location = if in_dir_installed {
+        })
+        .filter(|snapshot| validity::is_valid(snapshot));
+    let location = if in_pack == InPack::Installed {
         Some("pack_subdir")
     } else {
         cached_path.as_ref().map(|_| "hf_cache")
@@ -441,8 +410,8 @@ pub fn status(
     };
     Some(DrafterStatus {
         family,
-        installed: in_dir_installed || cached_path.is_some(),
-        config_only: has_config && !in_dir_installed,
+        installed: location.is_some(),
+        config_only: in_pack == InPack::ConfigOnly,
         location,
         install_command: format!(
             "mtplx models --install-drafter {}",

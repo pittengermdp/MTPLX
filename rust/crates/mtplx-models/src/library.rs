@@ -148,6 +148,13 @@ const PACK_IDENTITIES: [(&str, &str, &str, Option<&str>); 6] = [
     ),
 ];
 const INKLING_SOURCE: &str = "thinkingmachines/Inkling-2-Mini";
+/// `_QWEN35_4B_SPEED_V2_IDS`: packs told from local builds of the same name
+/// by the 6-bit body their config or runtime contract declares.
+const QWEN35_4B_SPEED_V2_IDS: [&str; 2] = [
+    "qwen35-4b-optimized-speed-v2",
+    "qwen35-4b-optimized-speed-v2-fp16",
+];
+const QWEN35_4B_SPEED_V2_BODY_BITS: i64 = 6;
 
 // ---------------------------------------------------------------------------
 // Small Python equivalents
@@ -498,7 +505,11 @@ fn resolve_hf_dir_snapshot(repo_root: &Path, repo_id: Option<&str>) -> Option<Pa
         ref_files.extend(
             sorted_children(&refs)
                 .into_iter()
-                .filter(|path| path.is_file() && file_name(path) != "main"),
+                // `refs/._main` beside `refs/main`: macOS's companion files
+                // on exFAT volumes are not refs.
+                .filter(|path| {
+                    path.is_file() && file_name(path) != "main" && !file_name(path).starts_with('.')
+                }),
         );
     }
     for ref_file in ref_files {
@@ -1178,12 +1189,47 @@ pub(crate) fn cached_model_ready_for_repo(path: &Path, repo_id: &str) -> bool {
     {
         return false;
     }
-    catalog_model_for_repo(repo_id).is_none_or(|model| pack_identity_ok(path, model))
+    repo_folder_identity_ok(path, repo_id)
+}
+
+/// `repo_folder_identity_problem(folder, repo_id) is None`:
+/// [`pack_identity_ok`] for the catalog pack published as `repo_id`.
+pub(crate) fn repo_folder_identity_ok(folder: &Path, repo_id: &str) -> bool {
+    catalog_model_for_repo(repo_id).is_none_or(|model| pack_identity_ok(folder, model))
+}
+
+/// `_qwen35_4b_speed_v2_identity_problem(folder) is None`: every body width
+/// the folder's config and runtime contract declare is the published one,
+/// and they declare one. A folder with neither file says nothing yet.
+fn qwen35_4b_speed_v2_identity_ok(folder: &Path) -> bool {
+    let config_path = folder.join("config.json");
+    let runtime_path = folder.join("mtplx_runtime.json");
+    if !config_path.is_file() && !runtime_path.is_file() {
+        return true;
+    }
+    let read = |path: &Path| read_json_dict(path).map_or(Value::Null, Value::Object);
+    let (config, runtime) = (read(&config_path), read(&runtime_path));
+    let widths = [
+        (&runtime, "/forge_provenance/forge_recipe/body_bits"),
+        (&config, "/mtplx_policy/recipe/body_bits"),
+        (&config, "/quantization/bits"),
+        (&config, "/quantization_config/bits"),
+        (&config, "/text_config/quantization/bits"),
+        (&config, "/text_config/quantization_config/bits"),
+    ];
+    let mut declared = widths
+        .iter()
+        .filter_map(|(document, field)| document.pointer(field).and_then(Value::as_i64))
+        .peekable();
+    declared.peek().is_some() && declared.all(|bits| bits == QWEN35_4B_SPEED_V2_BODY_BITS)
 }
 
 /// `pack_identity_problem(folder, model) is None`: the catalog pins no
-/// identity for `model`, or the folder's `mtplx-pack.json` states it.
-fn pack_identity_ok(folder: &Path, model: &CatalogModel) -> bool {
+/// identity for `model`, or the folder's own metadata states it.
+pub(crate) fn pack_identity_ok(folder: &Path, model: &CatalogModel) -> bool {
+    if QWEN35_4B_SPEED_V2_IDS.contains(&model.id.as_str()) {
+        return qwen35_4b_speed_v2_identity_ok(folder);
+    }
     let Some(&(_, source, recipe, precision)) =
         PACK_IDENTITIES.iter().find(|entry| entry.0 == model.id)
     else {
@@ -1199,7 +1245,8 @@ fn pack_identity_ok(folder: &Path, model: &CatalogModel) -> bool {
 }
 
 fn pins_identity(model: &CatalogModel) -> bool {
-    PACK_IDENTITIES.iter().any(|entry| entry.0 == model.id)
+    QWEN35_4B_SPEED_V2_IDS.contains(&model.id.as_str())
+        || PACK_IDENTITIES.iter().any(|entry| entry.0 == model.id)
 }
 
 // ---------------------------------------------------------------------------
@@ -1322,7 +1369,8 @@ const BONSAI_LEGACY_PUBLIC_MODEL_ID: &str = "mtplx-bonsai-38-27b-optimized-speed
 const BONSAI_OPTIMIZED_SPEED_PUBLIC_MODEL_ID: &str = "mtplx-bonsai-2-27b-optimized-speed";
 /// `_public_model_id_from_name`'s first rules: a public id, its repo and
 /// aliases; any of them (lower-cased) among the ref's components names it.
-const NAMED_PUBLIC_IDS: [(&str, &str, &[&str]); 3] = [
+/// A folder that is another build of the pack it is named after is not it.
+const NAMED_PUBLIC_IDS: [(&str, &str, &[&str]); 5] = [
     (
         "mtplx-flash-next-optimized-quality",
         "Youssofal/Qwen3.8-Flash-Next-MTPLX-Optimized-Quality",
@@ -1341,6 +1389,19 @@ const NAMED_PUBLIC_IDS: [(&str, &str, &[&str]); 3] = [
         "mtplx-mimo-v26-qwen-9b-optimized-speed",
         "Youssofal/MiMo-V2.6-Qwen-9B-MTPLX-Optimized-Speed",
         &["mimo-v26-qwen-9b-optimized-speed"],
+    ),
+    (
+        "mtplx-qwen35-4b-optimized-speed-v2-fp16",
+        "Youssofal/Qwen3.5-4B-MTPLX-Optimized-Speed-V2-FP16",
+        &[
+            "qwen35-4b-optimized-speed-v2-fp16",
+            "mtplx-qwen35-4b-speed-v2-fp16",
+        ],
+    ),
+    (
+        "mtplx-qwen35-4b-optimized-speed-v2",
+        "Youssofal/Qwen3.5-4B-MTPLX-Optimized-Speed-V2",
+        &["qwen35-4b-optimized-speed-v2", "mtplx-qwen35-4b-speed-v2"],
     ),
 ];
 /// `_INKLING_CATALOG_IDS`: each pack serves its first alias.
@@ -1630,6 +1691,7 @@ fn public_model_id_from_name(value: &str) -> Option<String> {
     }
     let lowered = text.replace('\\', "/").to_lowercase();
     let components = ref_name_components(text);
+    let folder = expand_user(Path::new(text));
     for (public_id, repo_id, aliases) in NAMED_PUBLIC_IDS {
         let mut names = vec![
             public_id.to_owned(),
@@ -1637,7 +1699,9 @@ fn public_model_id_from_name(value: &str) -> Option<String> {
             py_path_name(repo_id).to_lowercase(),
         ];
         names.extend(aliases.iter().map(|alias| alias.to_lowercase()));
-        if names.iter().any(|name| components.contains(name)) {
+        if names.iter().any(|name| components.contains(name))
+            && (!folder.is_dir() || repo_folder_identity_ok(&folder, repo_id))
+        {
             return Some(public_id.to_owned());
         }
     }
@@ -1661,7 +1725,6 @@ fn public_model_id_from_name(value: &str) -> Option<String> {
                 .map(|alias| alias.to_lowercase()),
         );
         if names.iter().any(|name| components.contains(name)) {
-            let folder = expand_user(Path::new(text));
             if folder.is_dir() && !pack_identity_ok(&folder, pack) {
                 continue;
             }
@@ -2110,6 +2173,12 @@ fn matching_entries(
                 || std::fs::symlink_metadata(&path)
                     .is_ok_and(|metadata| metadata.file_type().is_symlink());
             if seen.contains(&key) || !exists {
+                continue;
+            }
+            // Another build under the pack's name is removed by its folder
+            // name only.
+            let real_folder = path.is_dir() && !path.is_symlink();
+            if !literal_entry && real_folder && !repo_folder_identity_ok(&path, repo_id) {
                 continue;
             }
             seen.insert(key);

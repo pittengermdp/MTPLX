@@ -1,0 +1,16 @@
+{
+  "argv": [
+    "models",
+    "--check"
+  ],
+  "exit_code": 0,
+  "requests": [
+    {
+      "method": "GET",
+      "path": "/releases/models.json",
+      "query": ""
+    }
+  ],
+  "stderr": "",
+  "stdout": "MTPLX model updates\ncache: $TMP/models\n- Owner/Qwen4-35B-A3B-Damaged  current  aaaaaaaaaa -> aaaaaaaaaa\n  optional drafter (block_drafter): available (790.3 MB); run: mtplx models --install-drafter Owner/Qwen4-35B-A3B-Damaged\n- Owner/Qwen4-35B-A3B-Half  current  aaaaaaaaaa -> aaaaaaaaaa\n  optional drafter (block_drafter): installed\n- Owner/Qwen4-35B-A3B-Marked  current  aaaaaaaaaa -> aaaaaaaaaa\n  optional drafter (block_drafter): available (790.3 MB); run: mtplx models --install-drafter Owner/Qwen4-35B-A3B-Marked\n- Owner/Qwen4-35B-A3B-Partial  current  aaaaaaaaaa -> aaaaaaaaaa\n  optional drafter (block_drafter): available (790.3 MB); run: mtplx models --install-drafter Owner/Qwen4-35B-A3B-Partial\n- Owner/Qwen4-35B-A3B-Pulling  current  aaaaaaaaaa -> aaaaaaaaaa\n  optional drafter (block_drafter): available (790.3 MB); run: mtplx models --install-drafter Owner/Qwen4-35B-A3B-Pulling\n- Owner/Qwen4-35B-A3B-Without  current  aaaaaaaaaa -> aaaaaaaaaa\n  optional drafter (block_drafter): installed\nall tracked packs are current\n"
+}

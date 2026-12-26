@@ -2,11 +2,65 @@
   "source": "mtplx/model_catalog.py, mtplx/artifacts.py, mtplx/default_models.py",
   "models": [
     {
+      "id": "qwen35-4b-optimized-speed-v2",
+      "display_name": "Qwen 3.5 4B Optimized Speed V2",
+      "detail": "Full BF16 vision and calibrated multi-token prediction.",
+      "hf_model_id": "Youssofal/Qwen3.5-4B-MTPLX-Optimized-Speed-V2",
+      "size_bytes": 4521313534,
+      "peak_memory_gib": 5.46,
+      "recommended_tiers": [
+        "modern"
+      ],
+      "aliases": [
+        "Qwen3.5-4B-MTPLX-Optimized-Speed-V2",
+        "qwen3.5-4b-mtplx-optimized-speed-v2",
+        "mtplx-qwen35-4b-optimized-speed-v2",
+        "mtplx-qwen35-4b-speed-v2",
+        "Qwen3.5 4B Optimized Speed V2",
+        "Qwen 3.5 4B Speed V2"
+      ],
+      "ar_only": false,
+      "vision_required": true,
+      "expected_vision_tensors": 297,
+      "expected_vision_dtypes": [
+        "BF16"
+      ],
+      "ssd_resident_memory_gib": null,
+      "gpu_pinned_memory_gib": null
+    },
+    {
+      "id": "qwen35-4b-optimized-speed-v2-fp16",
+      "display_name": "Qwen 3.5 4B Optimized Speed V2 FP16",
+      "detail": "Full FP16 vision and calibrated multi-token prediction. FP16 build for M1 and M2 Macs.",
+      "hf_model_id": "Youssofal/Qwen3.5-4B-MTPLX-Optimized-Speed-V2-FP16",
+      "size_bytes": 4521321027,
+      "peak_memory_gib": 5.46,
+      "recommended_tiers": [
+        "legacy"
+      ],
+      "aliases": [
+        "Qwen3.5-4B-MTPLX-Optimized-Speed-V2-FP16",
+        "qwen3.5-4b-mtplx-optimized-speed-v2-fp16",
+        "mtplx-qwen35-4b-optimized-speed-v2-fp16",
+        "mtplx-qwen35-4b-speed-v2-fp16",
+        "Qwen3.5 4B Optimized Speed V2 FP16",
+        "Qwen 3.5 4B Speed V2 FP16"
+      ],
+      "ar_only": false,
+      "vision_required": true,
+      "expected_vision_tensors": 297,
+      "expected_vision_dtypes": [
+        "F16"
+      ],
+      "ssd_resident_memory_gib": null,
+      "gpu_pinned_memory_gib": null
+    },
+    {
       "id": "qwen35-4b-optimized-speed",
       "display_name": "Qwen 3.5 4B Optimized Speed",
       "detail": "4-bit quantization. Fastest fit for smaller Macs.",
       "hf_model_id": "Youssofal/Qwen3.5-4B-MTPLX-Optimized-Speed",
-      "size_bytes": 2567456768,
+      "size_bytes": 3234536770,
       "peak_memory_gib": 2.86,
       "recommended_tiers": [
         "modern"
@@ -33,7 +87,7 @@
       "display_name": "Qwen 3.5 4B Optimized Quality",
       "detail": "8-bit quantization. Highest-fidelity 4B; 2x MTP multiplier.",
       "hf_model_id": "Youssofal/Qwen3.5-4B-MTPLX-Optimized-Quality",
-      "size_bytes": 4576426393,
+      "size_bytes": 5243508469,
       "peak_memory_gib": 4.75,
       "recommended_tiers": [
         "modern"
@@ -108,7 +162,7 @@
       "display_name": "Qwen 3.5 9B Optimized Speed FP16",
       "detail": "FP16-friendly 9B speed artifact for M1 and M2 Macs.",
       "hf_model_id": "Youssofal/Qwen3.5-9B-MTPLX-Optimized-Speed-FP16",
-      "size_bytes": 7783301181,
+      "size_bytes": 8695467609,
       "peak_memory_gib": 10.5,
       "recommended_tiers": [
         "legacy"
@@ -205,7 +259,7 @@
       "display_name": "Qwen 3.8 27B Bare Speed FP16",
       "detail": "Quickest burst chat speeds. Lower quality and slower on long coding tasks. FP16 build for M1 and M2 Macs.",
       "hf_model_id": "Youssofal/Qwen3.8-27B-MTPLX-Bare-Speed-FP16",
-      "size_bytes": 16314184539,
+      "size_bytes": 16314267110,
       "peak_memory_gib": 20.0,
       "recommended_tiers": [
         "legacy"
@@ -230,7 +284,7 @@
       "display_name": "Qwen 3.8 27B Optimized Speed FP16",
       "detail": "4-bit dynamic quant. Great coding speeds and good quality. FP16 build for M1 and M2 Macs.",
       "hf_model_id": "Youssofal/Qwen3.8-27B-MTPLX-Optimized-Speed-FP16",
-      "size_bytes": 20703971173,
+      "size_bytes": 20704053825,
       "peak_memory_gib": 25.0,
       "recommended_tiers": [
         "legacy"
@@ -254,7 +308,7 @@
       "display_name": "Qwen 3.8 27B Optimized Quality FP16",
       "detail": "8-bit dynamic quant. Good coding speeds, closest to the original weights. FP16 build for M1 and M2 Macs.",
       "hf_model_id": "Youssofal/Qwen3.8-27B-MTPLX-Optimized-Quality-FP16",
-      "size_bytes": 29973199603,
+      "size_bytes": 29973282261,
       "peak_memory_gib": 33.0,
       "recommended_tiers": [
         "legacy"
@@ -278,7 +332,7 @@
       "display_name": "Qwen 4 35B-A3B Bare Speed",
       "detail": "Quickest burst chat speeds. Lower quality and slower on long coding tasks.",
       "hf_model_id": "Youssofal/Qwen4-35B-A3B-MTPLX-Bare-Speed",
-      "size_bytes": 35721227723,
+      "size_bytes": 35721227803,
       "peak_memory_gib": 36.0,
       "recommended_tiers": [
         "modern"
@@ -302,7 +356,7 @@
       "display_name": "Qwen 4 35B-A3B Optimized Speed",
       "detail": "4-bit dynamic quant. Great coding speeds and good quality.",
       "hf_model_id": "Youssofal/Qwen4-35B-A3B-MTPLX-Optimized-Speed",
-      "size_bytes": 38316662660,
+      "size_bytes": 38316662762,
       "peak_memory_gib": 48.0,
       "recommended_tiers": [
         "modern"
@@ -326,7 +380,7 @@
       "display_name": "Qwen 4 35B-A3B Optimized Quality",
       "detail": "8-bit dynamic quant. Good coding speeds, closest to the original weights.",
       "hf_model_id": "Youssofal/Qwen4-35B-A3B-MTPLX-Optimized-Quality",
-      "size_bytes": 52224670754,
+      "size_bytes": 52224670870,
       "peak_memory_gib": 64.0,
       "recommended_tiers": [
         "modern"
@@ -342,15 +396,15 @@
       "expected_vision_dtypes": [
         "BF16"
       ],
-      "ssd_resident_memory_gib": 40.0,
-      "gpu_pinned_memory_gib": 52.0
+      "ssd_resident_memory_gib": 43.0,
+      "gpu_pinned_memory_gib": 55.0
     },
     {
       "id": "qwen4-35b-a3b-bare-speed-fp16",
       "display_name": "Qwen 4 35B-A3B Bare Speed FP16",
       "detail": "Quickest burst chat speeds. Lower quality and slower on long coding tasks. FP16 build for M1 and M2 Macs.",
       "hf_model_id": "Youssofal/Qwen4-35B-A3B-MTPLX-Bare-Speed-FP16",
-      "size_bytes": 35721228063,
+      "size_bytes": 35721228165,
       "peak_memory_gib": 36.0,
       "recommended_tiers": [
         "legacy"
@@ -374,7 +428,7 @@
       "display_name": "Qwen 4 35B-A3B Optimized Speed FP16",
       "detail": "4-bit dynamic quant. Great coding speeds and good quality. FP16 build for M1 and M2 Macs.",
       "hf_model_id": "Youssofal/Qwen4-35B-A3B-MTPLX-Optimized-Speed-FP16",
-      "size_bytes": 38316662133,
+      "size_bytes": 38316662310,
       "peak_memory_gib": 48.0,
       "recommended_tiers": [
         "legacy"
@@ -398,7 +452,7 @@
       "display_name": "Qwen 4 35B-A3B Optimized Quality FP16",
       "detail": "8-bit dynamic quant. Good coding speeds, closest to the original weights. FP16 build for M1 and M2 Macs.",
       "hf_model_id": "Youssofal/Qwen4-35B-A3B-MTPLX-Optimized-Quality-FP16",
-      "size_bytes": 52224677072,
+      "size_bytes": 52224677192,
       "peak_memory_gib": 64.0,
       "recommended_tiers": [
         "legacy"
@@ -414,8 +468,8 @@
       "expected_vision_dtypes": [
         "F16"
       ],
-      "ssd_resident_memory_gib": 40.0,
-      "gpu_pinned_memory_gib": 52.0
+      "ssd_resident_memory_gib": 43.0,
+      "gpu_pinned_memory_gib": 55.0
     },
     {
       "id": "flash-next-bare-speed",
@@ -521,7 +575,7 @@
       "display_name": "Qwen 3.6 27B Optimized Speed V2",
       "detail": "Much higher quality for coding. Dynamic 4-bit hybrid quantization keeps hand-tuned sensitive parts at up to 16-bit. Faster on long agent tasks, slightly larger, and a little slower for short chats.",
       "hf_model_id": "Youssofal/Qwen3.6-27B-MTPLX-Optimized-Speed-V2",
-      "size_bytes": 19887455621,
+      "size_bytes": 20808943860,
       "peak_memory_gib": 21.5,
       "recommended_tiers": [
         "modern"
@@ -692,7 +746,7 @@
       "display_name": "Gemma 4 31B Optimized Speed",
       "detail": "High quality. Moderate speeds.",
       "hf_model_id": "Youssofal/Gemma4-MTPLX-Optimized-Speed",
-      "size_bytes": 17715574400,
+      "size_bytes": 18867137813,
       "peak_memory_gib": 18.0,
       "recommended_tiers": [
         "modern"
@@ -791,7 +845,7 @@
       "display_name": "Inkling 2 Mini Bare Speed",
       "detail": "Fastest Inkling 2 Mini: 4-bit attention and output, with vision and speculative decoding.",
       "hf_model_id": "Youssofal/Inkling-2-Mini-MTPLX-Bare-Speed",
-      "size_bytes": 16023201698,
+      "size_bytes": 16023218577,
       "peak_memory_gib": 18.21,
       "recommended_tiers": [
         "modern"
@@ -816,7 +870,7 @@
       "display_name": "Inkling 2 Mini Optimized Speed",
       "detail": "Closer to the original weights: 8-bit attention, with vision and speculative decoding.",
       "hf_model_id": "Youssofal/Inkling-2-Mini-MTPLX-Optimized-Speed",
-      "size_bytes": 17242616340,
+      "size_bytes": 17237102492,
       "peak_memory_gib": 19.92,
       "recommended_tiers": [
         "modern"
@@ -866,7 +920,7 @@
       "display_name": "Inkling 2 Mini Bare Speed FP16",
       "detail": "Fastest Inkling 2 Mini: 4-bit attention and output, with vision and speculative decoding. FP16 build for M1 and M2 Macs.",
       "hf_model_id": "Youssofal/Inkling-2-Mini-MTPLX-Bare-Speed-FP16",
-      "size_bytes": 16023204065,
+      "size_bytes": 16023221900,
       "peak_memory_gib": 18.21,
       "recommended_tiers": [
         "legacy"
@@ -891,7 +945,7 @@
       "display_name": "Inkling 2 Mini Optimized Speed FP16",
       "detail": "Closer to the original weights: 8-bit attention, with vision and speculative decoding. FP16 build for M1 and M2 Macs.",
       "hf_model_id": "Youssofal/Inkling-2-Mini-MTPLX-Optimized-Speed-FP16",
-      "size_bytes": 17242619072,
+      "size_bytes": 17237106207,
       "peak_memory_gib": 19.92,
       "recommended_tiers": [
         "legacy"
@@ -949,6 +1003,10 @@
     "mtplx-flash-next-optimized-quality": "Youssofal/Qwen3.8-Flash-Next-MTPLX-Optimized-Quality",
     "mtplx-flash-next-optimized-speed": "Youssofal/Qwen3.8-Flash-Next-MTPLX-Optimized-Speed",
     "mtplx-mimo-v26-qwen-9b-optimized-speed": "Youssofal/MiMo-V2.6-Qwen-9B-MTPLX-Optimized-Speed",
+    "mtplx-qwen35-4b-optimized-speed-v2": "Youssofal/Qwen3.5-4B-MTPLX-Optimized-Speed-V2",
+    "mtplx-qwen35-4b-optimized-speed-v2-fp16": "Youssofal/Qwen3.5-4B-MTPLX-Optimized-Speed-V2-FP16",
+    "mtplx-qwen35-4b-speed-v2": "Youssofal/Qwen3.5-4B-MTPLX-Optimized-Speed-V2",
+    "mtplx-qwen35-4b-speed-v2-fp16": "Youssofal/Qwen3.5-4B-MTPLX-Optimized-Speed-V2-FP16",
     "mtplx-qwen35-9b-optimized-speed": "Youssofal/Qwen3.5-9B-MTPLX-Optimized-Speed",
     "mtplx-qwen35-9b-optimized-speed-fp16": "Youssofal/Qwen3.5-9B-MTPLX-Optimized-Speed-FP16",
     "mtplx-qwen36-27b-optimized": "Youssofal/Qwen3.6-27B-MTPLX-Optimized",
@@ -967,6 +1025,8 @@
     "mtplx-qwen38-27b-optimized-quality-fp16": "Youssofal/Qwen3.8-27B-MTPLX-Optimized-Quality-FP16",
     "mtplx-qwen38-27b-optimized-speed": "Youssofal/Qwen3.8-27B-MTPLX-Optimized-Speed",
     "mtplx-qwen38-27b-optimized-speed-fp16": "Youssofal/Qwen3.8-27B-MTPLX-Optimized-Speed-FP16",
+    "qwen3.5-4b-mtplx-optimized-speed-v2": "Youssofal/Qwen3.5-4B-MTPLX-Optimized-Speed-V2",
+    "qwen3.5-4b-mtplx-optimized-speed-v2-fp16": "Youssofal/Qwen3.5-4B-MTPLX-Optimized-Speed-V2-FP16",
     "qwen3.5-9b-mtplx-optimized-speed": "Youssofal/Qwen3.5-9B-MTPLX-Optimized-Speed",
     "qwen3.5-9b-mtplx-optimized-speed-fp16": "Youssofal/Qwen3.5-9B-MTPLX-Optimized-Speed-FP16",
     "qwen3.6-27b-mtplx-optimized": "Youssofal/Qwen3.6-27B-MTPLX-Optimized",
@@ -988,6 +1048,8 @@
     "qwen3.8-flash-next-mtplx-bare-speed": "Youssofal/Qwen3.8-Flash-Next-MTPLX-Bare-Speed",
     "qwen3.8-flash-next-mtplx-optimized-quality": "Youssofal/Qwen3.8-Flash-Next-MTPLX-Optimized-Quality",
     "qwen3.8-flash-next-mtplx-optimized-speed": "Youssofal/Qwen3.8-Flash-Next-MTPLX-Optimized-Speed",
+    "qwen35-4b-optimized-speed-v2": "Youssofal/Qwen3.5-4B-MTPLX-Optimized-Speed-V2",
+    "qwen35-4b-optimized-speed-v2-fp16": "Youssofal/Qwen3.5-4B-MTPLX-Optimized-Speed-V2-FP16",
     "ternary-bonsai-2-27b-mtplx-optimized-speed": "Youssofal/Ternary-Bonsai-2-27B-MTPLX-Optimized-Speed"
   },
   "default_models": [
@@ -1029,7 +1091,7 @@
     {
       "generation": "m1",
       "memory_gib": 64,
-      "hf_model_id": "Youssofal/Qwen4-35B-A3B-MTPLX-Optimized-Quality-FP16"
+      "hf_model_id": "Youssofal/Qwen4-35B-A3B-MTPLX-Optimized-Speed-FP16"
     },
     {
       "generation": "m1",
@@ -1094,7 +1156,7 @@
     {
       "generation": "m2",
       "memory_gib": 64,
-      "hf_model_id": "Youssofal/Qwen4-35B-A3B-MTPLX-Optimized-Quality-FP16"
+      "hf_model_id": "Youssofal/Qwen4-35B-A3B-MTPLX-Optimized-Speed-FP16"
     },
     {
       "generation": "m2",
@@ -1159,7 +1221,7 @@
     {
       "generation": "m3",
       "memory_gib": 64,
-      "hf_model_id": "Youssofal/Qwen4-35B-A3B-MTPLX-Optimized-Quality"
+      "hf_model_id": "Youssofal/Qwen4-35B-A3B-MTPLX-Optimized-Speed"
     },
     {
       "generation": "m3",
@@ -1224,7 +1286,7 @@
     {
       "generation": "m4",
       "memory_gib": 64,
-      "hf_model_id": "Youssofal/Qwen4-35B-A3B-MTPLX-Optimized-Quality"
+      "hf_model_id": "Youssofal/Qwen4-35B-A3B-MTPLX-Optimized-Speed"
     },
     {
       "generation": "m4",
@@ -1289,7 +1351,7 @@
     {
       "generation": "m5",
       "memory_gib": 64,
-      "hf_model_id": "Youssofal/Qwen4-35B-A3B-MTPLX-Optimized-Quality"
+      "hf_model_id": "Youssofal/Qwen4-35B-A3B-MTPLX-Optimized-Speed"
     },
     {
       "generation": "m5",

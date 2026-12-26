@@ -63,6 +63,9 @@ const SETTINGS: &str = concat!(
     "\n"
 );
 const BAD_SETTINGS: &str = "[1, 2]\n";
+const BODY_6BIT: &str = "{\"model_type\": \"qwen3_5\", \"quantization\": {\"bits\": 6}}\n";
+const BODY_5BIT: &str =
+    "{\"model_type\": \"qwen3_5\", \"text_config\": {\"quantization\": {\"bits\": 5}}}\n";
 const INKLING_STAMP: &str = concat!(
     r#"{"source": "thinkingmachines/Inkling-2-Mini", "recipe": "speed", "#,
     r#""display_name": "Inkling 2 Mini Optimized Speed"}"#,
@@ -189,6 +192,16 @@ fn setup_catalog(tmp: &Path) {
             .join("Youssofal--Inkling-2-Mini-MTPLX-Optimized-Speed")
             .join("mtplx-pack.json"),
         INKLING_STAMP,
+    );
+    write(
+        &models
+            .join("Youssofal--Qwen3.5-4B-MTPLX-Optimized-Speed-V2")
+            .join("config.json"),
+        BODY_6BIT,
+    );
+    write_pack(
+        &models.join("Qwen3.5-4B-MTPLX-Optimized-Speed-V2"),
+        &with(&COMPLETE, &[("config.json", BODY_5BIT)]),
     );
     write_pack(
         &models.join("Youssofal--Qwen3.6-27B-MTPLX-Optimized"),

@@ -768,10 +768,20 @@ fn qwen4_repo() -> Files {
     plain_repo()
 }
 
+/// A safetensors file of one 300-byte tensor.
+fn safetensors() -> Vec<u8> {
+    let header = br#"{"w":{"dtype":"U8","shape":[300],"data_offsets":[0,300]}}"#;
+    let length = u64::try_from(header.len()).expect("a short header");
+    let mut file = length.to_le_bytes().to_vec();
+    file.extend_from_slice(header);
+    file.extend_from_slice(&[5; 300]);
+    file
+}
+
 fn drafter_repo() -> Files {
     vec![
         ("config.json", br#"{"model_type": "drafter"}"#.to_vec()),
-        ("model.safetensors", vec![5u8; 300]),
+        ("model.safetensors", safetensors()),
     ]
 }
 
@@ -875,6 +885,48 @@ async fn no_drafter_skips_the_fetch_and_the_default_makes_it() {
         assert_eq!(order.last(), Some(&"result"));
     } else {
         assert!(result.get("optional_drafter").is_none());
+    }
+}
+
+/// A drafter that does not verify is not left in the pack, and the pull of
+/// the pack still succeeds.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_drafter_with_unreadable_weights_is_refused_and_the_pack_kept() {
+    let drafter = vec![
+        ("config.json", br#"{"model_type": "drafter"}"#.to_vec()),
+        ("model.safetensors", vec![5u8; 300]),
+    ];
+    let repos = vec![
+        ("Acme/Qwen4-35B-A3B-Fake", qwen4_repo()),
+        ("RadixArk/Qwen4-35B-A3B-Dflash2", drafter),
+    ];
+    let endpoint = spawn_hub(hub(repos, &[])).await;
+    let home = tempfile::tempdir().expect("a temporary HOME");
+    let root = home.path().join("models");
+    let root_arg = root.to_str().expect("UTF-8 path");
+    let pulled = pull(
+        home.path(),
+        &endpoint,
+        &["Acme/Qwen4-35B-A3B-Fake", "--json", "--model-dir", root_arg],
+    )
+    .await;
+    assert_eq!(pulled.code, 0, "{}", pulled.stderr);
+    let result: Value = serde_json::from_str(&pulled.stdout).expect("one JSON document");
+    let pack = root.join("Acme--Qwen4-35B-A3B-Fake");
+    assert!(pack.join("config.json").is_file());
+    assert!(!pack.join("block_drafter").exists());
+    assert!(!pack.join(".block_drafter.staging").exists());
+    if host_ram() >= 36 << 30 {
+        assert_eq!(
+            result["optional_drafter"],
+            serde_json::json!({
+                "attempted": true,
+                "installed": false,
+                "fallback": "mtp",
+                "error": "downloaded optional drafter RadixArk/Qwen4-35B-A3B-Dflash2 is \
+                          incomplete or corrupt: invalid config.json or .safetensors weight file",
+            })
+        );
     }
 }
 
