@@ -6,11 +6,14 @@
 //! revision percent-encoded) with `?blobs=true`. Any failure — the network,
 //! an error status, a body `ModelInfo` would not take — is "no answer", as
 //! Python's `(None, None)`.
+//!
+//! [`commits`] and [`file_version`] ask for a repository's history, which
+//! Python does not.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 
 /// One file of a snapshot: what the Hub said about it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -78,23 +81,76 @@ fn model_info_url(endpoint: &str, repo_id: &str, revision: Option<&str>) -> Stri
 /// (`_call_hub_with_anonymous_fallback`).
 pub async fn query_repo_snapshot(hub: &Hub<'_>, repo_id: &str, revision: Option<&str>) -> Snapshot {
     let url = model_info_url(hub.endpoint, repo_id, revision);
-    let body = match fetch(hub.client, &url, hub.token).await {
-        Err(Some(401 | 403)) if hub.token.is_some() => fetch(hub.client, &url, None).await,
-        other => other,
-    };
-    body.ok()
+    ask(hub, || hub.client.get(&url))
+        .await
         .and_then(|body| parse_model_info(&body))
         .unwrap_or_default()
+}
+
+/// The commits of `repo_id` up to `revision`, newest first; `None` when the
+/// Hub does not say.
+pub(crate) async fn commits(hub: &Hub<'_>, repo_id: &str, revision: &str) -> Option<Vec<String>> {
+    let url = format!(
+        "{}/api/models/{repo_id}/commits/{}?limit=1000",
+        hub.endpoint,
+        quote(revision)
+    );
+    let body = ask(hub, || hub.client.get(&url)).await?;
+    body.as_array()?
+        .iter()
+        .map(|commit| commit.get("id")?.as_str().map(str::to_owned))
+        .collect()
+}
+
+/// A file as one commit has it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct FileVersion {
+    /// Its git blob id.
+    pub(crate) blob_id: String,
+    /// The commit that last changed it.
+    pub(crate) commit: String,
+}
+
+/// `path` as `commit` of `repo_id` has it; `None` when that commit does not
+/// have the file or the Hub does not say.
+pub(crate) async fn file_version(
+    hub: &Hub<'_>,
+    repo_id: &str,
+    commit: &str,
+    path: &str,
+) -> Option<FileVersion> {
+    let url = format!(
+        "{}/api/models/{repo_id}/paths-info/{}",
+        hub.endpoint,
+        quote(commit)
+    );
+    let wanted = json!({ "paths": [path], "expand": true });
+    let body = ask(hub, || hub.client.post(&url).json(&wanted)).await?;
+    let file = body
+        .as_array()?
+        .iter()
+        .find(|entry| entry["type"] == "file" && entry["path"] == path)?;
+    Some(FileVersion {
+        blob_id: file["oid"].as_str()?.to_owned(),
+        commit: file["lastCommit"]["id"].as_str()?.to_owned(),
+    })
+}
+
+/// The Hub's answer to `request`, sent again without the token when the Hub
+/// refuses it (401 or 403); `None` on any failure.
+async fn ask(hub: &Hub<'_>, request: impl Fn() -> reqwest::RequestBuilder) -> Option<Value> {
+    match fetch(request(), hub.token).await {
+        Err(Some(401 | 403)) if hub.token.is_some() => fetch(request(), None).await.ok(),
+        other => other.ok(),
+    }
 }
 
 /// The body of a 2xx answer as JSON; `Err(Some(status))` for an error
 /// status, `Err(None)` for anything else.
 async fn fetch(
-    client: &reqwest::Client,
-    url: &str,
+    mut request: reqwest::RequestBuilder,
     token: Option<&str>,
 ) -> Result<Value, Option<u16>> {
-    let mut request = client.get(url);
     if let Some(token) = token {
         request = request.header("Authorization", format!("Bearer {token}"));
     }

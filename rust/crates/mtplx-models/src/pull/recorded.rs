@@ -4,7 +4,11 @@
 //! Two markers in the pack's folder say it. [`SOURCE_MARKER_FILE`] lists
 //! every file of the last finished pull. [`TRANSFER_MARKER_FILE`] is there
 //! while a pull is unfinished and lists the files it has replaced since
-//! (`landed`), whose identities override the source marker's.
+//! (`landed`), whose identities override the source marker's, and the files
+//! it set out to fetch (`parts`): a `.part` is resumed only when it was cut
+//! off a download of the same published file. (Python lists the latter in
+//! `files`. The port has a key of its own, so that its marker says nothing
+//! about the `.incomplete` files of Python's downloads.)
 //!
 //! A pull carries over every file an earlier unfinished one landed, also a
 //! file its own revision publishes differently: until it is replaced, the
@@ -12,7 +16,7 @@
 //! return to the source marker's commit would otherwise keep them. (Python
 //! carries over only the files its revision publishes the same.)
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use serde_json::{Map, Value, json};
@@ -44,6 +48,10 @@ impl Identity {
         (identity.blob_id.is_some() || identity.sha256.is_some()).then_some(identity)
     }
 
+    fn of(file: &RemoteFile) -> Option<Self> {
+        Self::new(file.blob_id.as_deref(), file.sha256.as_deref())
+    }
+
     fn entry(&self) -> Value {
         let mut entry = Map::new();
         if let Some(blob_id) = &self.blob_id {
@@ -63,6 +71,8 @@ pub(super) struct Recorded {
     finished: BTreeMap<String, Identity>,
     /// Those unfinished pulls have replaced since.
     landed: BTreeMap<String, Identity>,
+    /// Those an unfinished pull set out to fetch: what its `.part` files are.
+    parts: BTreeMap<String, Identity>,
 }
 
 impl Recorded {
@@ -78,21 +88,46 @@ impl Recorded {
             })
         };
         let finished = marker(SOURCE_MARKER_FILE)
-            .map(|marker| identities(&marker))
+            .map(|marker| identities(&marker, "files"))
             .unwrap_or_default();
-        let landed = marker(TRANSFER_MARKER_FILE)
-            .map(|marker| {
-                let mut files = identities(&marker);
-                // Python's first transfer markers had no `landed`: they
-                // vouch for every file they list.
-                if let Some(landed) = marker.get("landed") {
-                    let landed = landed.as_array().map(Vec::as_slice).unwrap_or_default();
-                    files.retain(|path, _| landed.iter().any(|name| name == path.as_str()));
-                }
-                files
+        let transfer = marker(TRANSFER_MARKER_FILE).unwrap_or_default();
+        let parts = identities(&transfer, "parts");
+        let mut landed = identities(&transfer, "files");
+        // Python's first transfer markers had no `landed`: they vouch for
+        // every file they list.
+        if let Some(names) = transfer.get("landed") {
+            let names = names.as_array().map(Vec::as_slice).unwrap_or_default();
+            landed.retain(|path, _| names.iter().any(|name| name == path.as_str()));
+        }
+        Self {
+            finished,
+            landed,
+            parts,
+        }
+    }
+
+    /// Set out to fetch `wanted`. Returns the paths, of `published` and of
+    /// earlier pulls, whose `.part` this pull does not go on with: it is of
+    /// another version, of a file not wanted, or nothing says what it is.
+    pub(super) fn set_out<'a>(
+        &mut self,
+        published: &[RemoteFile],
+        wanted: impl Iterator<Item = &'a RemoteFile>,
+    ) -> BTreeSet<String> {
+        let parts: BTreeMap<String, Identity> = wanted
+            .filter_map(|file| Some((file.path.clone(), Identity::of(file)?)))
+            .collect();
+        let earlier = std::mem::replace(&mut self.parts, parts);
+        published
+            .iter()
+            .map(|file| &file.path)
+            .chain(earlier.keys())
+            .filter(|path| {
+                let part = earlier.get(*path);
+                part.is_none() || part != self.parts.get(*path)
             })
-            .unwrap_or_default();
-        Self { finished, landed }
+            .cloned()
+            .collect()
     }
 
     /// Whether the plain file at `path`, which has `file`'s size, stays. A
@@ -119,7 +154,8 @@ impl Recorded {
 
     /// `file` has just replaced what the pack held at its path.
     pub(super) fn land(&mut self, file: &RemoteFile) {
-        match Identity::new(file.blob_id.as_deref(), file.sha256.as_deref()) {
+        self.parts.remove(&file.path);
+        match Identity::of(file) {
             Some(identity) => {
                 self.landed.insert(file.path.clone(), identity);
             }
@@ -133,25 +169,28 @@ impl Recorded {
     /// in Python's shape. Its `files` are the landed ones only, so that it
     /// vouches for no partial download of Python's.
     pub(super) fn transfer_marker(&self, repo_id: &str, revision: &str) -> Value {
-        let files: Map<String, Value> = self
-            .landed
-            .iter()
-            .map(|(path, identity)| (path.clone(), identity.entry()))
-            .collect();
+        let entries = |files: &BTreeMap<String, Identity>| -> Map<String, Value> {
+            files
+                .iter()
+                .map(|(path, identity)| (path.clone(), identity.entry()))
+                .collect()
+        };
         let landed: Vec<&String> = self.landed.keys().collect();
         json!({
             "schema": 2,
             "repo_id": repo_id,
             "revision": revision,
-            "files": files,
+            "files": entries(&self.landed),
             "landed": landed,
+            "parts": entries(&self.parts),
         })
     }
 }
 
-/// A marker's `files` that have a digest (`_recorded_marker_file_identities`).
-fn identities(marker: &Map<String, Value>) -> BTreeMap<String, Identity> {
-    let Some(files) = marker.get("files").and_then(Value::as_object) else {
+/// The files a marker lists under `key` that have a digest
+/// (`_recorded_marker_file_identities`).
+fn identities(marker: &Map<String, Value>, key: &str) -> BTreeMap<String, Identity> {
+    let Some(files) = marker.get(key).and_then(Value::as_object) else {
         return BTreeMap::new();
     };
     files
@@ -255,9 +294,38 @@ mod tests {
     }
 
     #[test]
+    fn only_a_part_of_the_same_version_goes_on() {
+        let version = |blob_id: &str| json!({ "blob_id": blob_id });
+        let pack = Pack::new(
+            "parts",
+            &json!({}),
+            &json!({"repo_id": "A/B", "landed": [], "files": {}, "parts": {
+                "same": version("1"), "new": version("1"), "here": version("1"),
+                "dropped": version("1"),
+            }}),
+        );
+        let mut recorded = Recorded::read(&pack.0, "A/B");
+        let published = [
+            file("same", "1"),
+            file("new", "2"),
+            file("here", "1"),
+            file("unknown", "1"),
+        ];
+        let wanted = published.iter().filter(|file| file.path != "here");
+        let superseded: Vec<String> = recorded.set_out(&published, wanted).into_iter().collect();
+        assert_eq!(superseded, ["dropped", "here", "new", "unknown"]);
+        assert_eq!(
+            recorded.transfer_marker("A/B", "main")["parts"],
+            json!({"same": version("1"), "new": version("2"), "unknown": version("1")})
+        );
+    }
+
+    #[test]
     fn a_transfer_marker_reads_back() {
         let pack = Pack::new("round-trip", &json!({}), &json!({}));
         let mut recorded = Recorded::read(&pack.0, "A/B");
+        let next = [file("a", "a1"), file("next", "n1")];
+        recorded.set_out(&next, next.iter());
         recorded.land(&file("b", "b1"));
         recorded.land(&RemoteFile {
             sha256: Some("AB".to_owned()),
@@ -277,9 +345,12 @@ mod tests {
                 "revision": "main",
                 "files": {"a": {"blob_id": "a1", "sha256": "ab"}, "b": {"blob_id": "b1"}},
                 "landed": ["a", "b"],
+                "parts": {"next": {"blob_id": "n1"}},
             })
         );
         write(&pack.0, TRANSFER_MARKER_FILE, &marker);
-        assert_eq!(Recorded::read(&pack.0, "A/B").landed, recorded.landed);
+        let read = Recorded::read(&pack.0, "A/B");
+        assert_eq!(read.landed, recorded.landed);
+        assert_eq!(read.parts, recorded.parts);
     }
 }

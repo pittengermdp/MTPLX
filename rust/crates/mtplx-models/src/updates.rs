@@ -30,6 +30,8 @@ pub use apply::{
 };
 pub use component::{ComponentRequest, component_destination, pull_optional_component};
 pub use hub::{Hub, Snapshot, SnapshotFile, SnapshotFiles, query_repo_snapshot};
+pub(crate) use hub::{commits, file_version};
+pub(crate) use required::safe_destination;
 pub use required::{Required, inspect as inspect_required_pack_files};
 
 use crate::catalog::catalog;

@@ -15,28 +15,36 @@
 //! A plain file of the published size is judged by what the markers recorded
 //! (`recorded`): it stays while the Hub publishes the blob they name, so an
 //! edit of the user's survives, and is downloaded when the Hub published it
-//! again. One no marker names must have the published git blob id. While a
-//! pull is unfinished its [`TRANSFER_MARKER_FILE`] lists the files it has
-//! replaced, and the source marker stays the last finished pull's.
+//! again. One no marker names must have the published git blob id. One that
+//! is not what its marker records, but another version the repository
+//! published, is no edit and is downloaded (`history`). While a pull is
+//! unfinished its [`TRANSFER_MARKER_FILE`] lists the files it has replaced
+//! and those it fetches, and the source marker stays the last finished
+//! pull's. A `.part` of another version is discarded.
 //!
 //! A file named in [`PullOptions::repair_files`] is downloaded again even
 //! when it is present, from its first byte, and renamed over the old copy
 //! once it verifies.
 
 pub mod events;
+mod history;
 mod recorded;
 
 use std::fmt::Write as _;
+use std::io::ErrorKind::{NotADirectory, NotFound};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 use futures_util::StreamExt;
 use sha2::{Digest, Sha256};
+use tokio::time::{Instant, timeout_at};
 
 use self::recorded::Recorded;
 use crate::local::{SOURCE_MARKER_FILE, TRANSFER_MARKER_FILE, safe_model_name};
 use crate::updates::stage::{git_blob_sha1, is_commit_sha};
-use crate::updates::{HUB_TIMEOUT, Hub, PYTHON_ENGINE_VERSION, query_repo_snapshot};
+use crate::updates::{
+    HUB_TIMEOUT, Hub, PYTHON_ENGINE_VERSION, query_repo_snapshot, safe_destination,
+};
 use crate::{Error, Result};
 
 /// One file the Hub's tree route lists.
@@ -322,10 +330,11 @@ pub async fn pull_to(
     let mut recorded = Recorded::read(dest, repo_id);
     write_transfer_marker(dest, &recorded.transfer_marker(repo_id, named_revision))
         .map_err(phase_only("download"))?;
-    let present: Vec<bool> = files
-        .iter()
-        .map(|file| !options.repairs(file) && is_present(dest, file, &recorded))
-        .collect();
+    let present = find_present(repo_id, dest, &files, options, &recorded).await;
+    discard_partials(dest, &files, &present, options, &mut recorded)
+        .map_err(phase_only("download"))?;
+    write_transfer_marker(dest, &recorded.transfer_marker(repo_id, named_revision))
+        .map_err(phase_only("download"))?;
     let (total_bytes, present_bytes) = report_planned(&files, &present, &mut progress);
     let mut downloaded_bytes = 0u64;
     for (file, &is_here) in files.iter().zip(&present) {
@@ -341,9 +350,6 @@ pub async fn pull_to(
             error,
             file: Some(file.path.clone()),
         };
-        if options.repairs(file) {
-            discard_partial(dest, file).map_err(failed)?;
-        }
         let streamed = download_file(&client, repo_id, dest, file, options, &mut progress)
             .await
             .map_err(failed)?;
@@ -474,13 +480,79 @@ fn require_published(
     }
 }
 
-/// Remove the `.part` an earlier run left for `file`: a repair starts over.
-fn discard_partial(dest: &Path, file: &RemoteFile) -> Result<()> {
-    let part = part_path(&dest.join(&file.path));
-    match std::fs::remove_file(&part) {
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(io_error(&part, error)),
-        _ => Ok(()),
+/// Which of `files` the pack has. One to repair counts as missing. The
+/// questions about its files' history share one [`HUB_TIMEOUT`].
+async fn find_present(
+    repo_id: &str,
+    dest: &Path,
+    files: &[RemoteFile],
+    options: &PullOptions,
+    recorded: &Recorded,
+) -> Vec<bool> {
+    let mut present: Vec<bool> = files
+        .iter()
+        .map(|file| !options.repairs(file) && is_present(dest, file, recorded))
+        .collect();
+    let deadline = Instant::now() + HUB_TIMEOUT;
+    for (file, here) in files.iter().zip(&mut present) {
+        if *here && let Some(on_disk) = differing_blob(dest, file) {
+            let stale = history::was_published(repo_id, options, &file.path, &on_disk);
+            *here = !timeout_at(deadline, stale).await.unwrap_or(false);
+        }
     }
+    present
+}
+
+/// The git blob id of the plain file on disk when it is not the published
+/// one: it stayed because a marker says it was fetched.
+fn differing_blob(dest: &Path, file: &RemoteFile) -> Option<String> {
+    let published = file.blob_id.as_deref().filter(|blob| is_commit_sha(blob))?;
+    if file.sha256.is_some() {
+        return None;
+    }
+    git_blob_sha1(&dest.join(&file.path))
+        .filter(|actual| *actual != published.trim().to_lowercase())
+}
+
+/// Remove the `.part` files earlier runs left that this pull does not go on
+/// with (`_discard_superseded_transfers`), and record the files it fetches.
+/// A repair starts over.
+fn discard_partials(
+    dest: &Path,
+    files: &[RemoteFile],
+    present: &[bool],
+    options: &PullOptions,
+    recorded: &mut Recorded,
+) -> Result<()> {
+    let wanted = files
+        .iter()
+        .zip(present)
+        .filter(|(_, is_here)| !**is_here)
+        .map(|(file, _)| file);
+    let mut superseded = recorded.set_out(files, wanted);
+    superseded.extend(options.repair_files.iter().cloned());
+    for path in superseded {
+        // The listing's paths are checked; one only a marker names is not.
+        let target = if files.iter().any(|file| file.path == path) {
+            dest.join(&path)
+        } else if let Some(target) = safe_destination(dest, &path, false) {
+            target
+        } else {
+            continue;
+        };
+        let part = part_path(&target);
+        // The repository may publish a file of that name.
+        if files.iter().any(|file| dest.join(&file.path) == part) {
+            continue;
+        }
+        match std::fs::remove_file(&part) {
+            Err(error) if !matches!(error.kind(), NotFound | NotADirectory) => {
+                return Err(io_error(&part, error));
+            }
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 /// Report the plan: file count, total bytes, bytes already present. Returns
