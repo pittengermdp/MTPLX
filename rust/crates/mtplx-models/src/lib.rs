@@ -68,6 +68,9 @@ pub enum Error {
         /// What did not match.
         message: String,
     },
+    /// A file asked for by name is not published at the revision.
+    #[error("{0}")]
+    Unpublished(String),
 }
 
 /// Result alias for this crate.

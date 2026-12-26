@@ -128,6 +128,7 @@ pub async fn pull_optional_component(
         endpoint: request.endpoint.to_owned(),
         revision: revision.clone().unwrap_or_else(|| "main".to_owned()),
         token: request.token.map(str::to_owned),
+        repair_files: Vec::new(),
     };
     let mut events = Events::new(Transfer::Drafter, request.repo_id, destination);
     let mut deferred = Vec::new();
@@ -163,8 +164,7 @@ async fn snapshot(request: &ComponentRequest<'_>) -> super::Snapshot {
 }
 
 /// Remove the files an earlier attempt left in `staging` that are not the
-/// Hub's, so the pull fetches them again: it takes a file without an LFS
-/// digest at its size alone.
+/// Hub's, so the pull fetches them again.
 fn drop_unverified(staging: &Path, files: &SnapshotFiles) -> Result<(), UpdateFailure> {
     for (name, entry) in files {
         let Some(staged) = safe_destination(staging, name, false) else {

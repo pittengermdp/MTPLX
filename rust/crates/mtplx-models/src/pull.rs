@@ -4,14 +4,27 @@
 //! route, as Python's `_query_repo_snapshot`), then lists the repository's
 //! file tree at that commit, downloads every file that is not already
 //! present into `root/<safe name>` behind a [`TRANSFER_MARKER_FILE`] (every
-//! file from the one commit), verifies each download's length and, for LFS
-//! files, its `sha256`, and writes Python's [`SOURCE_MARKER_FILE`] when
-//! every file has landed. When the commit cannot be resolved the pull goes
-//! on at the named revision and the marker records no commit, as Python's.
-//! A failed request or body retries — resuming from the `.part` file — up
-//! to three attempts in all.
+//! file from the one commit), verifies each download's length and its
+//! `sha256` (LFS files) or git blob id (plain files), and writes Python's
+//! [`SOURCE_MARKER_FILE`] when every file has landed. When the commit cannot
+//! be resolved the pull goes on at the named revision and the marker records
+//! no commit, as Python's. A failed request or body retries — resuming from
+//! the `.part` file — up to three attempts in all.
+//!
+//! An LFS file on disk is present when it hashes to the published `sha256`.
+//! A plain file of the published size is judged by what the markers recorded
+//! (`recorded`): it stays while the Hub publishes the blob they name, so an
+//! edit of the user's survives, and is downloaded when the Hub published it
+//! again. One no marker names must have the published git blob id. While a
+//! pull is unfinished its [`TRANSFER_MARKER_FILE`] lists the files it has
+//! replaced, and the source marker stays the last finished pull's.
+//!
+//! A file named in [`PullOptions::repair_files`] is downloaded again even
+//! when it is present, from its first byte, and renamed over the old copy
+//! once it verifies.
 
 pub mod events;
+mod recorded;
 
 use std::fmt::Write as _;
 use std::io::{Read, Write};
@@ -20,7 +33,9 @@ use std::path::{Path, PathBuf};
 use futures_util::StreamExt;
 use sha2::{Digest, Sha256};
 
+use self::recorded::Recorded;
 use crate::local::{SOURCE_MARKER_FILE, TRANSFER_MARKER_FILE, safe_model_name};
+use crate::updates::stage::{git_blob_sha1, is_commit_sha};
 use crate::updates::{HUB_TIMEOUT, Hub, PYTHON_ENGINE_VERSION, query_repo_snapshot};
 use crate::{Error, Result};
 
@@ -46,6 +61,17 @@ pub struct PullOptions {
     pub revision: String,
     /// The token to send as `Authorization: Bearer`, when set.
     pub token: Option<String>,
+    /// Files to download again and replace even when they are present, by
+    /// their path within the repository (`--repair-file`). The pull fails
+    /// before it writes anything when one of them is not published.
+    pub repair_files: Vec<String>,
+}
+
+impl PullOptions {
+    /// Whether `file` is to be downloaded again whatever is on disk.
+    fn repairs(&self, file: &RemoteFile) -> bool {
+        self.repair_files.contains(&file.path)
+    }
 }
 
 impl Default for PullOptions {
@@ -54,6 +80,7 @@ impl Default for PullOptions {
             endpoint: "https://huggingface.co".to_string(),
             revision: "main".to_string(),
             token: env_token(),
+            repair_files: Vec::new(),
         }
     }
 }
@@ -233,8 +260,9 @@ pub fn parse_tree(tree: &serde_json::Value) -> Result<Vec<RemoteFile>> {
 ///
 /// [`Error::Http`] when the Hub answers with an error status,
 /// [`Error::Network`] when a file's request or body fails after
-/// `ATTEMPTS` attempts, [`Error::Verify`] when a download's length or
-/// `sha256` does not match, [`Error::Parse`] for a malformed tree, and
+/// `ATTEMPTS` attempts, [`Error::Verify`] when a download's length,
+/// `sha256` or git blob id does not match, [`Error::Parse`] for a malformed
+/// tree, [`Error::Unpublished`] when a file to repair is not in it, and
 /// [`Error::Io`] for a local read or write failure.
 pub async fn pull(
     repo_id: &str,
@@ -287,30 +315,42 @@ pub async fn pull_to(
     let files = list_remote(&client, repo_id, options)
         .await
         .map_err(phase_only("metadata"))?;
+    require_published(repo_id, options, &files)?;
     std::fs::create_dir_all(dest)
         .map_err(|error| io_error(dest, error))
         .map_err(phase_only("download"))?;
-    let transfer = serde_json::json!({ "repo_id": repo_id, "revision": named_revision });
-    write_json(&dest.join(TRANSFER_MARKER_FILE), &transfer, false)
+    let mut recorded = Recorded::read(dest, repo_id);
+    write_transfer_marker(dest, &recorded.transfer_marker(repo_id, named_revision))
         .map_err(phase_only("download"))?;
-    let present: Vec<bool> = files.iter().map(|file| is_present(dest, file)).collect();
+    let present: Vec<bool> = files
+        .iter()
+        .map(|file| !options.repairs(file) && is_present(dest, file, &recorded))
+        .collect();
     let (total_bytes, present_bytes) = report_planned(&files, &present, &mut progress);
     let mut downloaded_bytes = 0u64;
     for (file, &is_here) in files.iter().zip(&present) {
         if is_here {
             continue;
         }
+        let failed = |error: Error| PullFailure {
+            phase: if matches!(error, Error::Verify { .. }) {
+                "verify"
+            } else {
+                "download"
+            },
+            error,
+            file: Some(file.path.clone()),
+        };
+        if options.repairs(file) {
+            discard_partial(dest, file).map_err(failed)?;
+        }
         let streamed = download_file(&client, repo_id, dest, file, options, &mut progress)
             .await
-            .map_err(|error| PullFailure {
-                phase: if matches!(error, Error::Verify { .. }) {
-                    "verify"
-                } else {
-                    "download"
-                },
-                error,
-                file: Some(file.path.clone()),
-            })?;
+            .map_err(failed)?;
+        // No await since the rename: a cancelled pull has recorded the file.
+        recorded.land(file);
+        write_transfer_marker(dest, &recorded.transfer_marker(repo_id, named_revision))
+            .map_err(phase_only("download"))?;
         downloaded_bytes = downloaded_bytes
             .checked_add(streamed)
             .ok_or_else(|| Error::Network("downloaded byte count overflowed".to_string()))
@@ -385,6 +425,62 @@ async fn list_remote(
         message: error.to_string(),
     })?;
     parse_tree(&tree)
+}
+
+/// Which of `wanted` the Hub does not publish at `revision`: Python's
+/// `_validate_repair_files_published` message and the first such file;
+/// `None` when every one is `published`.
+pub(crate) fn unpublished_files(
+    repo_id: &str,
+    revision: Option<&str>,
+    wanted: &[String],
+    published: impl Fn(&str) -> bool,
+) -> Option<(String, String)> {
+    let missing: Vec<&str> = wanted
+        .iter()
+        .map(String::as_str)
+        .filter(|name| !published(name))
+        .collect();
+    let first = *missing.first()?;
+    let note = revision.map_or_else(String::new, |revision| format!(" (revision {revision})"));
+    let message = format!(
+        "{repo_id}{note}: requested --repair-file target(s) are not published in the remote \
+         revision: {}",
+        missing.join(", ")
+    );
+    Some((message, first.to_owned()))
+}
+
+/// Refuse a pull that is to repair a file `files` does not list.
+fn require_published(
+    repo_id: &str,
+    options: &PullOptions,
+    files: &[RemoteFile],
+) -> std::result::Result<(), PullFailure> {
+    let published = |name: &str| files.iter().any(|file| file.path == name);
+    let missing = unpublished_files(
+        repo_id,
+        Some(&options.revision),
+        &options.repair_files,
+        published,
+    );
+    match missing {
+        None => Ok(()),
+        Some((message, file)) => Err(PullFailure {
+            error: Error::Unpublished(message),
+            phase: "metadata",
+            file: Some(file),
+        }),
+    }
+}
+
+/// Remove the `.part` an earlier run left for `file`: a repair starts over.
+fn discard_partial(dest: &Path, file: &RemoteFile) -> Result<()> {
+    let part = part_path(&dest.join(&file.path));
+    match std::fs::remove_file(&part) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(io_error(&part, error)),
+        _ => Ok(()),
+    }
 }
 
 /// Report the plan: file count, total bytes, bytes already present. Returns
@@ -530,6 +626,14 @@ async fn try_download(
                 message: "sha256 mismatch".to_string(),
             });
         }
+    } else if let Some(blob) = file.blob_id.as_deref().filter(|blob| is_commit_sha(blob))
+        && git_blob_sha1(part_path).is_none_or(|actual| actual != blob.trim().to_lowercase())
+    {
+        let _ = std::fs::remove_file(part_path);
+        return Err(Error::Verify {
+            path: final_path.display().to_string(),
+            message: "git blob digest mismatch".to_string(),
+        });
     }
     std::fs::rename(part_path, final_path).map_err(|error| io_error(part_path, error))?;
     Ok(file.size.saturating_sub(start_len))
@@ -617,9 +721,9 @@ fn part_path(final_path: &Path) -> PathBuf {
     PathBuf::from(part)
 }
 
-/// Whether `file` has landed in `dest` at its declared size — and, for an
-/// LFS file, with the declared `sha256`.
-fn is_present(dest: &Path, file: &RemoteFile) -> bool {
+/// Whether `dest` holds `file` at its declared size and, for an LFS file,
+/// with the declared `sha256`; a plain file as [`Recorded::keeps`] judges it.
+fn is_present(dest: &Path, file: &RemoteFile, recorded: &Recorded) -> bool {
     let path = dest.join(&file.path);
     let Ok(metadata) = std::fs::metadata(&path) else {
         return false;
@@ -629,7 +733,7 @@ fn is_present(dest: &Path, file: &RemoteFile) -> bool {
     }
     match &file.sha256 {
         Some(expected) => sha256_of(&path).is_some_and(|actual| actual == *expected),
-        None => true,
+        None => recorded.keeps(&path, file),
     }
 }
 
@@ -765,16 +869,22 @@ fn write_source_marker(dest: &Path, marker: &SourceMarker<'_>, now: u64) -> Resu
     std::fs::write(&path, text).map_err(|error| io_error(&path, error))
 }
 
-/// `value` as compact JSON at `path`, with a trailing newline when asked.
-fn write_json(path: &Path, value: &serde_json::Value, newline: bool) -> Result<()> {
-    let mut text = serde_json::to_string(value).map_err(|error| Error::Io {
-        path: path.display().to_string(),
-        source: std::io::Error::new(std::io::ErrorKind::InvalidData, error.to_string()),
-    })?;
-    if newline {
-        text.push('\n');
-    }
-    std::fs::write(path, text).map_err(|error| io_error(path, error))
+/// Replace the transfer marker in `dest` with `marker` in one step
+/// (`_write_json_atomic`): a torn one would lose which files landed.
+fn write_transfer_marker(dest: &Path, marker: &serde_json::Value) -> Result<()> {
+    let path = dest.join(TRANSFER_MARKER_FILE);
+    let temporary = dest.join(format!(
+        ".{TRANSFER_MARKER_FILE}.{}.tmp",
+        std::process::id()
+    ));
+    let mut text = crate::pyjson::compact(marker);
+    text.push('\n');
+    std::fs::write(&temporary, text)
+        .and_then(|()| std::fs::rename(&temporary, &path))
+        .map_err(|error| {
+            let _ = std::fs::remove_file(&temporary);
+            io_error(&path, error)
+        })
 }
 
 fn io_error(path: &Path, source: std::io::Error) -> Error {
