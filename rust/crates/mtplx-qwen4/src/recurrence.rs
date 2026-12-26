@@ -214,7 +214,7 @@ impl Allowed {
 /// Whether a switch is on: `default` when unset; when set, empty or anything
 /// but `0`, `false`, `no`, `off` or `disabled` (any case), as Python reads its
 /// switches.
-fn switch_on(raw: Option<&str>, default: bool) -> bool {
+pub(crate) fn switch_on(raw: Option<&str>, default: bool) -> bool {
     raw.map_or(default, |raw| {
         !matches!(
             raw.trim().to_lowercase().as_str(),

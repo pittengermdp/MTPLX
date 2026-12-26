@@ -5,7 +5,7 @@ Each Rust variant is an `mtplx-rs` binary built from one commit, with optional
 `serve` arguments and environment settings after `::` (`--mtp-depth 3`,
 `--block-width 8`, `MTPLX_ROW_STABLE_GREEDY_VERIFY=0` on the phase 2 build); for
 speculative variants the server's `last_acceptance_rate` is recorded too. A round starts
-each Rust variant's `serve` in turn, sends a warm-up request, then a
+each Rust variant's `serve` in turn, sends every prompt once untimed, then a
 short-prompt and a long-prompt greedy chat request, streaming, and stops the
 server. A Python variant runs `bench_python_ar.py` with an environment file:
 `rust/tools/parity/stock.env` for the stock arm, an empty file for the default
@@ -65,6 +65,7 @@ already listens on.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import http.client
 import json
@@ -452,8 +453,7 @@ def run_rust(spec: str, pack: Path, port: int, prompts: list[dict], log: Path) -
                 pass
             time.sleep(0.5)
         load_s = time.time() - started
-        mode = prompts[0].get("sampling", "greedy")
-        request(port, unshared(prompts[0]["messages"], 0), 32, mode)  # warm-up
+        warm_up(port, prompts)
         for prompt, k in zip(prompts, prompt_keys(prompts)):
             try:
                 run = request(port, unshared(prompt["messages"], k), prompt["max_tokens"],
@@ -482,6 +482,17 @@ def unshared(messages: list[dict], k: int) -> list[dict]:
     every round, so outputs stay comparable across rounds."""
     first, *rest = messages
     return [{**first, "content": f"Request {k}.\n\n{first['content']}"}, *rest]
+
+
+def warm_up(port: int, prompts: list[dict]) -> None:
+    """Every timed prompt once, untimed, under a first line of its own. A sampled round compiles
+    kernels a greedy one never runs, and Python's replay engine records a program for each
+    prompt length it meets: a server that has been up for a while pays for neither."""
+    for prompt in prompts:
+        if "share" not in prompt:
+            with contextlib.suppress(RuntimeError):  # refused: its timed run records why
+                request(port, unshared(prompt["messages"], 0), prompt["max_tokens"],
+                        prompt.get("sampling", "greedy"))
 
 
 def prompt_keys(prompts: list[dict]) -> list[int]:
@@ -527,8 +538,7 @@ def run_python_server(spec: str, pack: Path, port: int, prompts: list[dict],
             time.sleep(1)
         load_s = time.time() - started
         mode = health(port).get("generation_mode")
-        request(port, unshared(prompts[0]["messages"], 0), 32,
-                prompts[0].get("sampling", "greedy"))  # warm-up
+        warm_up(port, prompts)
         for prompt, k in zip(prompts, prompt_keys(prompts)):
             try:
                 run = request(port, unshared(prompt["messages"], k), prompt["max_tokens"],
@@ -617,7 +627,7 @@ def main() -> int:
                             "max_tokens": args.long_tokens, "share": name})
     if args.sampling in ("sampled", "both"):
         greedy = list(prompts)
-        prompts = [] if args.sampling == "sampled" else greedy
+        prompts = [] if args.sampling == "sampled" else list(greedy)
         for prompt in greedy:
             # A sampled twin gets its own `unshared` line (no `share`), so no
             # session-cache restore can serve it off the greedy send's prefix.

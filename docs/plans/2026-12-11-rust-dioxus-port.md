@@ -7734,7 +7734,8 @@ Each states its negative control, because a gate that cannot fail is not a gate.
 ### Hazards to carry into the code
 
 1. **The `id()`-keyed `[:1]` view priming** (`mgv:276-316`) exists only to game MLX's command-buffer byte
-   accounting. Rust has no equivalent, so it drops away — but the pinned full-weight replay behavior it protects
+   accounting. ~~Rust has no equivalent, so it drops away~~ (wrong, 2026-12-25: the byte
+   limit is MLX's, in both languages; the port binds the same one-expert views) — but the pinned full-weight replay behavior it protects
    must be preserved deliberately, not inherited.
 2. **Three code shapes per kernel, not one.** M=1 vs M≥2 forks the router body (`mgv:1861` vs `1982`), the shared
    TG count (`si//4` vs `si//8`), and the shared-down emulation (`qmv` vs `qmv_wide`). A single-templated port is
@@ -8360,3 +8361,39 @@ internally closed. **`moe` is 94.6% of the port's counted verify forward.**
 process at 53-69% CPU; the ms columns in the artifact must not be quoted. Step counts are deterministic code
 paths and are unaffected. The authoritative timing figures remain the 2026-12-19 class-timing run and last
 night's sweep.
+
+## Python's remaining kernel lanes are in the port; their milliseconds are not measured (built 2026-12-25)
+
+The grouped three-launch expert block above is built, and so are the lanes that decide a drafted round and the
+first token. `rust/tools/parity/README.md`, "The rest of Python's lanes in the port", lists each with its switch
+and what its bits were held to.
+
+- **Decode and verify:** the expert block at any row count for the trunk and the MTP head, stream reads in three
+  launches, the GDN step in one, the cut draft vocabulary, and drafts launched depth by depth.
+- **Sampled requests can draft with the MTP head**, Python's fallback. Production's flags name that mode
+  (`--generation-mode mtp --depth 2`), but `MTPLX_SPECULATION_MODE=auto` loads the block drafter for this pack, so
+  the arm that stands for production is `--block-width N --sampled-speculation`, as the sections above have it.
+- **Block-drafted rounds, production's own mode:** the drafter's layers by Python's kernels, its drafts scored on
+  the same 65,536-row 4-bit head, and sampled verifies computed with their rows together. Production's log shows that
+  head installed at every start. At width 4 a whole proposal is Python's bit for bit.
+- **The rows' ranks in two launches.** The port's first version took four to nine times Python's time on the same
+  rows, which had cancelled what the drafter's kernels won.
+- **Prompt chunks:** the GDN's work around its recurrence, the wide stream read, the expert block's last steps,
+  dense multiplies for wide projections, launches inside a chunk, and the narrow tile plan.
+- **Forwards launch layer by layer** (`MTPLX_QWEN4_LAUNCH_AHEAD`, now 1): on 12 layers of the pack that took about
+  0.6 to 0.7 ms off a token and off a verify of 4 rows, and 0.27 ms off a block draft. On the slice the round
+  is then bound by the GPU, which argues against item 13's replay engine; the full pack decides.
+- **Two bugs found on the way**, on `main` since 71e8e9e1: sampled one-token requests were decoded greedily, and
+  a lane that left a batch could repeat a stale token.
+
+Not ported:
+
+1. Python's tiled affine `down` of the prompt experts, on 19 of the 40 layers.
+2. The QSA launch cuts: the epilogue, `rows_attend`, the select widths, the pooled update and the block top-k.
+3. Python's 4,096-row prompt chunks. `MTPLX_PREFILL_CHUNK_SIZE=4096` gives the port the same spans, so that one
+   is an arm to time, not code to write.
+4. Python's own 4-bit multiply for blocks of 5 or more rows (`nax_q4_matmul`), which serves widths 6 and 8.
+5. Python's deferred commit (`gdn_deferred_verify`): the kept rows' recurrence inside the next verify's launch.
+
+**What decides it:** one quiet window with block-drafted arms, greedy and sampled, beside the one-token ones, and
+each lane switched off by itself. Until then this section claims bits and launch counts, and no speed.

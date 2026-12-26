@@ -289,7 +289,8 @@ pub struct WarmupReport {
 #[derive(Debug, Clone, Copy, Default)]
 pub struct EngineConfig {
     /// Load the pack's MTP head and draft up to this many tokens a round for
-    /// greedy requests; 0 decodes one token at a time.
+    /// greedy requests, and for sampled ones under `sampled_speculation`; 0
+    /// decodes one token at a time.
     pub mtp_depth: usize,
     /// Load the pack's block drafter and verify this many rows a round (the
     /// anchor and `block_width - 1` drafts) for greedy requests; 0 leaves it
@@ -301,9 +302,7 @@ pub struct EngineConfig {
     /// How a decode round runs its one-token lanes' forwards.
     pub batching: DecodeBatching,
     /// Speculate sampled requests with chain rejection sampling, at the block
-    /// drafter's width. Only the block drafter does it: the MTP lane is
-    /// greedy, so with `mtp_depth` alone a sampled request still decodes one
-    /// token at a time. Off by default: it is distribution-preserving rather
+    /// drafter's width or the MTP head's depth. Off by default: it is distribution-preserving rather
     /// than token-identical, so its gate is a KL one, not the token table.
     pub sampled_speculation: bool,
     /// The draft sampler's temperature, which is all a pairwise drafter's `q`
@@ -351,12 +350,11 @@ impl EngineConfig {
     /// the `drafters` the loaded pack carries.
     ///
     /// A greedy request drafts: with the block drafter when a width is set,
-    /// else with the MTP head. A sampled one drafts only under
-    /// `sampled_speculation`, and only with the block drafter, whose rounds
-    /// chain-reject against the request's own sampler. The MTP lane is
-    /// greedy, so a sampled request never takes it: that would drop its
-    /// temperature, top-p and top-k without a word. It, and any request that
-    /// asked for logprobs, decodes one token at a time.
+    /// else with the MTP head. A sampled one drafts the same way, but only
+    /// under `sampled_speculation`, in rounds that chain-reject against the
+    /// request's own sampler; with the MTP head it needs a top-k too, which
+    /// is how a verify's rows are read. The rest, and any request that asked
+    /// for logprobs, decode one token at a time.
     fn lane_mode(
         &self,
         sampler: Sampler,
@@ -376,18 +374,32 @@ impl EngineConfig {
                     // sampled one drafts and verifies by chain rejection, which
                     // needs the request's own sampler to price `p`.
                     sampler: (!greedy).then_some(sampler),
-                    draft_temperature: if self.draft_temperature > 0.0 {
-                        self.draft_temperature
-                    } else {
-                        1.0
-                    },
+                    draft_temperature: self.proposal_temperature(),
                 };
             }
-            if greedy && self.mtp_depth > 0 && drafters.mtp {
-                return LaneMode::Mtp(self.mtp_depth);
+            if self.mtp_depth > 0 && drafters.mtp {
+                if greedy {
+                    return LaneMode::Mtp(self.mtp_depth);
+                }
+                if sampler.has_top_k() {
+                    return LaneMode::MtpSampled {
+                        depth: self.mtp_depth,
+                        sampler,
+                        draft_temperature: self.proposal_temperature(),
+                    };
+                }
             }
         }
         LaneMode::OneToken(sampler)
+    }
+
+    /// The temperature a sampled round's drafts are drawn at.
+    fn proposal_temperature(&self) -> f64 {
+        if self.draft_temperature > 0.0 {
+            self.draft_temperature
+        } else {
+            1.0
+        }
     }
 }
 
@@ -1232,7 +1244,7 @@ impl<'a> Serving<'a> {
         }
         let needs = match mode {
             LaneMode::OneToken(_) => Needs::Trunk,
-            LaneMode::Mtp(_) => Needs::Head,
+            LaneMode::Mtp(_) | LaneMode::MtpSampled { .. } => Needs::Head,
             LaneMode::Block { .. } => Needs::Ring,
             // Scoring starts cold and banks nothing.
             LaneMode::Score(_) => return (Banking::default(), None),
@@ -1262,7 +1274,7 @@ impl<'a> Serving<'a> {
 
     /// A scoring request scores; greedy requests draft with the loaded
     /// drafter (a sampling policy caps their drafts); sampled ones draft
-    /// only with the block drafter under sampled speculation; the rest, and
+    /// only under sampled speculation; the rest, and
     /// any that asked for logprobs, decode one token at a time
     /// (`EngineConfig::lane_mode`).
     fn mode(&self, request: &Request) -> LaneMode {
@@ -1675,23 +1687,60 @@ mod tests {
     }
 
     #[test]
-    fn a_sampled_request_never_takes_the_greedy_mtp_lane() {
-        // `--sampled-speculation --mtp-depth 3`: nothing here can speculate a sampled request, and
-        // the MTP lane would decode it greedily.
-        let c = EngineConfig {
+    fn a_sampled_request_drafts_with_the_mtp_head_only_when_on_and_never_greedily() {
+        let with_top_k = || {
+            Sampler::new(SamplingParams {
+                temperature: 0.7,
+                top_k: 20,
+                ..SamplingParams::greedy()
+            })
+        };
+        let on = EngineConfig {
             mtp_depth: 3,
             sampled_speculation: true,
+            draft_temperature: 0.9,
             ..EngineConfig::default()
         };
-        let mode = c.lane_mode(sampled(), 100, false, MTP_ONLY);
-        assert!(keeps_its_sampler(&mode));
         // A block width on a pack without a block drafter falls through to the same place.
-        let c = EngineConfig {
+        let wide = EngineConfig {
             block_width: 4,
-            ..c
+            ..on
         };
-        let mode = c.lane_mode(sampled(), 100, false, MTP_ONLY);
-        assert!(keeps_its_sampler(&mode));
+        for c in [&on, &wide] {
+            let LaneMode::MtpSampled {
+                depth: 3,
+                sampler,
+                draft_temperature,
+            } = c.lane_mode(with_top_k(), 100, false, MTP_ONLY)
+            else {
+                panic!("a sampled request did not draft");
+            };
+            assert!(!sampler.is_greedy());
+            assert!((draft_temperature - 0.9).abs() < f64::EPSILON);
+            // Without a top-k a verify's rows cannot be read sparsely.
+            assert!(keeps_its_sampler(&c.lane_mode(
+                sampled(),
+                100,
+                false,
+                MTP_ONLY
+            )));
+            assert!(keeps_its_sampler(&c.lane_mode(
+                with_top_k(),
+                100,
+                true,
+                MTP_ONLY
+            )));
+        }
+        let off = EngineConfig {
+            sampled_speculation: false,
+            ..on
+        };
+        assert!(keeps_its_sampler(&off.lane_mode(
+            with_top_k(),
+            100,
+            false,
+            MTP_ONLY
+        )));
     }
 
     #[test]

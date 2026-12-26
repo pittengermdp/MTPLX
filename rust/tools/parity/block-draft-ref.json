@@ -1,0 +1,183 @@
+{
+ "attention": [
+  {
+   "capacity": 2048,
+   "held": 0,
+   "out": "02f4e240cc854bf2e3854e87888cc2c78d43c9ead7626d613a72a2ce0871c786",
+   "rows": 4,
+   "seed": 7
+  },
+  {
+   "capacity": 2048,
+   "held": 19,
+   "out": "12fc2d677b3682ceb5028e449ada3186bfe7e34d26319dc6e16c0d2baf616f0c",
+   "rows": 4,
+   "seed": 107
+  },
+  {
+   "capacity": 2048,
+   "held": 1500,
+   "out": "770201f7d07e03173f77a2699f0f2bd5f7fc4960f75a5de104e4197c2f9f9a1a",
+   "rows": 4,
+   "seed": 207
+  },
+  {
+   "capacity": 2304,
+   "held": 2047,
+   "out": "2f596490bab62161a3ee80cfceb85f1c415937be7e40f85f57202a1cdce89dbd",
+   "rows": 4,
+   "seed": 307
+  },
+  {
+   "capacity": 5120,
+   "held": 5000,
+   "out": "af3a067354cb4fbe84ecc50798f3d21de370758b475046441eb31340fa678aca",
+   "rows": 4,
+   "seed": 407
+  },
+  {
+   "capacity": 2048,
+   "held": 0,
+   "out": "38a3c954e3203bbf86e9f8c829a63df3e5baae702d128fd878a263a5ce8dbcbf",
+   "rows": 6,
+   "seed": 507
+  },
+  {
+   "capacity": 2048,
+   "held": 19,
+   "out": "d03d2758ed74aa52ff6957a0e5d9ed9e309af302442998b1229417772f37c616",
+   "rows": 6,
+   "seed": 607
+  },
+  {
+   "capacity": 2048,
+   "held": 1500,
+   "out": "b29ba6615844f3308a54b8315e5d3d47537dfb86c0152a8b66643bee08d617ac",
+   "rows": 6,
+   "seed": 707
+  },
+  {
+   "capacity": 2304,
+   "held": 2047,
+   "out": "958a8b22e0c8402cad631b67c23be6dddac3467878e04b06764186be27e16c35",
+   "rows": 6,
+   "seed": 807
+  },
+  {
+   "capacity": 5120,
+   "held": 5000,
+   "out": "b5de0be2fbf0e47e90a636afe22d8093d9137ef4ccbca636232ea396cbd72c77",
+   "rows": 6,
+   "seed": 907
+  },
+  {
+   "capacity": 2048,
+   "held": 0,
+   "out": "78aa85e423a9407d439ab5e67cbd79b222e8711f67f4a364d1d06a9b6bed5ab7",
+   "rows": 8,
+   "seed": 1007
+  },
+  {
+   "capacity": 2048,
+   "held": 19,
+   "out": "3a57fa19a527634d304720af4610f8662a6a3545f734e31702058b92cd7a8ce6",
+   "rows": 8,
+   "seed": 1107
+  },
+  {
+   "capacity": 2048,
+   "held": 1500,
+   "out": "be77d0d10d3a9e72013f12e21dc17a45f7a10758682122915ddffd9df01348fb",
+   "rows": 8,
+   "seed": 1207
+  },
+  {
+   "capacity": 2304,
+   "held": 2047,
+   "out": "740483a91fd81da0e429dc2823452e4b483afc0ffff793e1ffccb6131fbada02",
+   "rows": 8,
+   "seed": 1307
+  },
+  {
+   "capacity": 5120,
+   "held": 5000,
+   "out": "9a804a310c639656addb3dc308ed220ebed1c615aebfd10347f6f520a2be3b92",
+   "rows": 8,
+   "seed": 1407
+  }
+ ],
+ "convolution": [
+  {
+   "adds": false,
+   "out": "c76f384e595a84df80f2de84942ca0495d227b8efff5bcfa81e282ec00d12e56",
+   "rows": 1,
+   "seed": 6010,
+   "side": 0
+  },
+  {
+   "adds": false,
+   "out": "885695e9cf573323acbfabfe54449007a42346b4dc0319e4d97bac02215b9857",
+   "rows": 4,
+   "seed": 6040,
+   "side": 0
+  },
+  {
+   "adds": true,
+   "out": "682be7fe84b2f868111c819089c689ee2fabc4a2d4810b1c051286f17cb16661",
+   "rows": 4,
+   "seed": 6041,
+   "side": 1
+  },
+  {
+   "adds": true,
+   "out": "1bf31748e6c9ed2a19ee3dc1177413af659b69e8a297c91f658f70b99e10f453",
+   "rows": 8,
+   "seed": 6081,
+   "side": 1
+  }
+ ],
+ "split": [
+  {
+   "kv": [
+    "0586973d85eb9a00ae07b0a864565b0880624146ba7c33321c39a1ff17656798",
+    "131ccb42571eac07ec800442d721d57c0574546477129d7c035e60731fe6fab0"
+   ],
+   "position": 0,
+   "qkv": [
+    "f436513383cbb2ea8ec1cdf1016c8f0e73c4a914c93b59e005a57dd4c4ed3433",
+    "f22a0704852c7f2776d227309d12e269af74465c4e814715be68e3fc1e06954b",
+    "b31ec96ae50763616d967ceb9d26ec27bb4254d4af9f1160885a4981392ff046"
+   ],
+   "rows": 1,
+   "seed": 5010
+  },
+  {
+   "kv": [
+    "c481db20be4201cba24a13f517c412c81dd7c758137420c9f741255db4845412",
+    "d0f634bc36d020dba65541d60fb72df2e60c555264889dad7c2269138faccc3f"
+   ],
+   "position": 77,
+   "qkv": [
+    "b9f106335c298349f5cbceab4ddff95c4c6bde4c2c0e86a9dd9d5e1951e720e9",
+    "c721a7486fb8452e49d733463bcb7208442c0a11a15941f806414f1caaaf16d8",
+    "e1b75512a535186ef0921c1961654f56526e551c9b62ebbac8993f539c7f5d4d"
+   ],
+   "rows": 4,
+   "seed": 5040
+  },
+  {
+   "kv": [
+    "c6a423c0f505624cbca9d7df2e7f8bef372cbe299e0d8d0374f8910b85a1b2e7",
+    "21ebf9a15ccdabeea5d2f47c0bb0e18f3a229ba0597644d35fb9ab1452549e93"
+   ],
+   "position": 90000,
+   "qkv": [
+    "ac774e774fc2bc2b7758102e782fe6a5b777d92c542d87d2a73f50e0149535a9",
+    "5aad817f0767907d88c87b7e7e0f42a9d13d37f53ba64445b8638e02f52845aa",
+    "94dca6e9a8ad14d227bc0910535a02f41e04c90bbae92d4b5821b4bcdfa0b822"
+   ],
+   "rows": 8,
+   "seed": 5080
+  }
+ ]
+}

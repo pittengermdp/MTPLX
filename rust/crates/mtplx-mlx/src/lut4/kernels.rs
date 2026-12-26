@@ -338,6 +338,9 @@ pub fn plan(rows: i32, experts: i32, paired: bool, bits: i32, gpu_cores: Option<
     plan_at(rows, experts, paired, bits, gpu_cores, true)
 }
 
+/// Rows per expert from which an unfolded launch takes Python's wide plan ([`plan_at`]).
+const NARROW_ROWS: i32 = 128;
+
 /// [`plan`], with the one fact the table cannot infer: whether this launch's epilogue carries the block-32
 /// rotation fold.
 ///
@@ -349,8 +352,11 @@ pub fn plan(rows: i32, experts: i32, paired: bool, bits: i32, gpu_cores: Option<
 ///
 /// The evidence, all 2026-12-24 on one binary: **-5.5% decode ms/token served with 0/18 text-sha mismatches**
 /// (`results/portwide-20261224`), **-7.4% `engine.cache_eval`**, and 10/10 identical token sequences on the
-/// block-verify lane with identical acceptance vectors. Narrowing applies to the branch below only, because
-/// that is what was measured: `bn = 32` needs `tn = 2`, and the table's wide branches answer 4 fragments.
+/// block-verify lane with identical acceptance vectors. The same run holds the plan for prompt chunks: its
+/// `port-wide` arms forced it at every width, and an 8,249-token prompt's first token came 42 and 50 ms sooner
+/// (1.903 to 1.861 and 1.853 s, six rounds each; 10 and 11 ms at 2,105 tokens) with the same text. Its 2,048-row
+/// chunks route 80 rows an expert, so the narrow plan stands for unfolded launches below [`NARROW_ROWS`] and a
+/// wider chunk keeps Python's plan until one is timed.
 #[must_use]
 pub fn plan_at(
     rows: i32,
@@ -372,7 +378,8 @@ pub fn plan_at(
         tx,
     };
     let per_expert = rows / experts.max(1);
-    if per_expert < 48 {
+    let chunk = !folded && !paired && bits < 8 && per_expert < NARROW_ROWS;
+    if per_expert < 48 || chunk {
         // The narrow width, wherever the fold does not forbid it: 32 staged rows instead of 64 doubles the
         // column tiles (`OUTC / (BN / 2)` paired, `OUTC / BN` plain) and halves the staged tile from 9,216 B,
         // which is what lets more than one threadgroup per core stay resident.
@@ -1953,13 +1960,13 @@ mod tests {
             decode(true, false).out_step(true) < 32,
             "which is why the folded combination must not select it"
         );
-        // Past the branch's row threshold the table's wide answers are untouched by the width policy.
-        let wide = plan_at(2048 * 8, 256, false, 4, Some(40), false);
-        assert_eq!(wide.tn, 4, "per_expert 64 takes a wide branch");
-        assert_eq!(
-            wide.bn, 64,
-            "and this change leaves that branch's width alone"
-        );
+        // A 2,048-row prompt chunk keeps the narrow plan where no fold is in the way; a wider chunk, a folded
+        // launch and Python's paired plan take the table's wide answers.
+        let chunk = |rows, paired, folded| plan_at(rows, 256, paired, 4, Some(40), folded);
+        assert_eq!(chunk(20_480, false, false), decode(false, false));
+        assert_eq!(chunk(40_960, false, false), p(2, 4, 4, 32));
+        assert_eq!(chunk(20_480, false, true), p(2, 4, 4, 32));
+        assert_eq!(chunk(20_480, true, false), p(2, 2, 3, 0));
     }
 
     /// Python's plan table, per expert count of 256 and 4-bit codes.
@@ -2033,8 +2040,18 @@ mod tests {
                 "{rows} rows per expert is below the boundary, so pairing must not move the plan"
             );
         }
+        let narrow = Plan {
+            bn: 32,
+            ..p(2, 2, 2, 32)
+        };
         for (rows, one_die_plain, one_die_paired, two_die_paired) in [
-            (48, p(2, 4, 4, 32), p(2, 2, 3, 0), p(2, 2, 4, 32)),
+            (48, narrow, p(2, 2, 3, 0), p(2, 2, 4, 32)),
+            (
+                super::NARROW_ROWS - 1,
+                narrow,
+                p(2, 2, 3, 0),
+                p(2, 2, 4, 32),
+            ),
             (4_096, p(2, 4, 4, 32), p(2, 2, 3, 0), p(2, 2, 4, 32)),
         ] {
             assert_eq!(

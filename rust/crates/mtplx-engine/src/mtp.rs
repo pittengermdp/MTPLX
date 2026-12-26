@@ -10,16 +10,25 @@
 //! when every draft held) is the next round's first token. Every emitted token
 //! is a trunk argmax, so the output is the greedy output, provided the
 //! trunk's multi-row verify rows match its one-row decode rows.
+//!
+//! A sampled request's round has the same shape: the head's drafts are drawn
+//! from its own processed rows, and chain rejection
+//! ([`crate::sampling::accept_chain`]) decides how many hold, which leaves
+//! every token with the trunk's distribution.
+
+use std::time::Instant;
 
 use mtplx_mlx::mlx_rs::Array;
 use mtplx_mlx::mlx_rs::ops::concatenate;
 use mtplx_mlx::mlx_rs::ops::indexing::{IndexOp, argmax_axis};
-use mtplx_mlx::mlx_rs::transforms::eval;
-use mtplx_mlx::{QuantizedRows, RowStable, RowStableKernels};
+use mtplx_mlx::mlx_rs::transforms::{async_eval, eval};
+use mtplx_mlx::{QuantizedRows, RowStable, RowStableKernels, narrow};
 use serde::{Deserialize, Serialize};
 
-use mtplx_qwen4::{Cache, MtpCache};
+use mtplx_qwen4::{Cache, DraftRow, FreeRows, MtpCache};
 
+use crate::policy::Overlay;
+use crate::sampling::{Distribution, RowReads, Sampler};
 use crate::{Engine, Error, GenerateOptions, Generation, LaneMode, Result};
 
 #[cfg(test)]
@@ -50,20 +59,12 @@ pub struct SpecStats {
     /// the shared verify's whole time, as for the drafts.
     #[serde(default)]
     pub verify_seconds: f64,
-    /// Seconds a sampled block round spent turning the verify's logits into the
-    /// chain's target rows and walking the chain, a subset of `verify_seconds`.
-    /// Zero on the greedy arm, which has no chain to price.
+    /// Seconds of host work a sampled round spent turning the rows it read into distributions and, in a block round,
+    /// walking the chain: a subset of `verify_seconds`. Zero on the greedy arm, which has no chain to price.
     ///
-    /// It exists because the served sampled arm costs ~1.08 ms a token more than
-    /// the greedy arm at the same width and the remainder had no owner, so it could
-    /// only be argued about rather than read.
-    ///
-    /// The span starts *after* the verify's logits are forced, because `block_forward`
-    /// returns them unevaluated: measuring from the call alone charged the whole trunk
-    /// wait to the chain (21.2 ms a round on a served probe, against 0.674 ms for the
-    /// same ops isolated by `tests/chain_cost.rs`). That was found on 2026-12-20 by
-    /// comparing this counter to the isolated benchmark -- the two disagreed by ~25x, so
-    /// one of them was not measuring what its name said.
+    /// The rows' ranks and masses are launched with the trunk, so the span starts once they are ready. Counted from
+    /// the verify's call it held the whole trunk's wait (21.2 ms a round on a served probe, against 0.674 ms for the
+    /// same work alone in `tests/chain_cost.rs`).
     #[serde(default)]
     pub chain_seconds: f64,
     /// With a trace: each round's verify input (the round's first token, then
@@ -249,9 +250,9 @@ impl Engine {
             // Python appends the prefill history inside an image request's
             // position scope and the decode rows outside it.
             state.mtp_cache.set_vision(state.cache.vision().cloned());
-            let appended =
-                self.model
-                    .mtp_forward(&history, &id_array(ids)?, &mut state.mtp_cache, false);
+            let appended = self
+                .model
+                .mtp_forward(&history, &id_array(ids)?, &mut state.mtp_cache);
             state.mtp_cache.set_vision(None);
             appended?;
         }
@@ -284,18 +285,68 @@ impl Engine {
         let mut chain_token = id_array(&[primary])?;
         let mut draft_arrays = Vec::with_capacity(k);
         for _ in 0..k {
-            let (logits, next_hidden) =
+            chain_hidden =
                 self.model
-                    .mtp_forward(&chain_hidden, &chain_token, &mut state.mtp_cache, true)?;
-            let logits =
-                logits.ok_or_else(|| Error::Request("the head returned no logits".into()))?;
-            let token = argmax_axis(&logits, -1, None)?;
-            draft_arrays.push(token.clone());
-            chain_token = token;
-            chain_hidden = next_hidden;
+                    .mtp_forward(&chain_hidden, &chain_token, &mut state.mtp_cache)?;
+            chain_token = self.model.mtp_pick(&chain_hidden)?;
+            hand_over([&chain_token], &state.mtp_cache)?;
+            draft_arrays.push(chain_token.clone());
         }
         eval(draft_arrays.iter().chain(state.mtp_cache.arrays()))?;
         Ok(draft_arrays.iter().flat_map(host_ids).collect())
+    }
+
+    /// Draft `k` tokens after `primary` for a sampled request: each depth's
+    /// token is drawn from the head's processed row, and comes with that row,
+    /// which the round's acceptance divides by.
+    ///
+    /// Each depth is built on the draw the device predicts, so the chain waits
+    /// for nothing until it is built. The host then repeats every draw from
+    /// the same numbers in float64. Where the two part (a draw within rounding
+    /// of an edge) the host's token stands and the drafts after it, which read
+    /// the other token, are dropped.
+    pub(crate) fn draft_sampled(
+        &self,
+        primary: i64,
+        k: usize,
+        state: &mut RoundState,
+        sampled: &mut Sampled,
+    ) -> Result<(Vec<i64>, Vec<DraftRow>)> {
+        if k == 0 {
+            return Ok((self.draft(primary, 0, state)?, Vec::new()));
+        }
+        let law = sampled.sampler.draft_law(sampled.draft_temperature);
+        let mut stream = state.hidden.clone();
+        let mut token = id_array(&[primary])?;
+        let mut depths = Vec::with_capacity(k);
+        for _ in 0..k {
+            stream = self
+                .model
+                .mtp_forward(&stream, &token, &mut state.mtp_cache)?;
+            let uniform = sampled.sampler.uniform();
+            let read = self.model.mtp_draw(&stream, law, narrow(uniform))?;
+            hand_over(read.arrays(), &state.mtp_cache)?;
+            token = read.picks.clone();
+            depths.push((read, uniform));
+        }
+        eval(state.mtp_cache.arrays())?;
+        let (mut drafts, mut rows) = (Vec::with_capacity(k), Vec::with_capacity(k));
+        for (read, uniform) in depths {
+            let row = RowReads::of(&read, law.top_p)
+                .distributions()?
+                .pop()
+                .ok_or_else(|| Error::Request("a draft without its row".into()))?;
+            let draft = row.draw(uniform);
+            drafts.push(draft);
+            rows.push(DraftRow::from_probs(
+                row.ids().to_vec(),
+                row.probs().to_vec(),
+            ));
+            if host_ids(&read.picks) != [draft] {
+                break;
+            }
+        }
+        Ok((drafts, rows))
     }
 
     /// The head's authoritative row of a round that drafts nothing: the row
@@ -305,12 +356,8 @@ impl Engine {
     /// trunk's after each such round (at the context's end, or before a
     /// position a policy overlays).
     pub(crate) fn head_row(&self, primary: i64, state: &mut RoundState) -> Result<()> {
-        self.model.mtp_forward(
-            &state.hidden,
-            &id_array(&[primary])?,
-            &mut state.mtp_cache,
-            false,
-        )?;
+        self.model
+            .mtp_forward(&state.hidden, &id_array(&[primary])?, &mut state.mtp_cache)?;
         Ok(())
     }
 
@@ -327,24 +374,38 @@ impl Engine {
         state: &mut RoundState,
         observe: &mut dyn FnMut(&str, &Array),
     ) -> Result<(Vec<i64>, usize, Array)> {
+        let logits = self.verify_rows(primary, drafts, VerifyRows::OneRow, state, observe)?;
+        let targets = argmax_axis(&logits, -1, None)?;
+        state.cache.async_eval_with([&targets, &state.hidden])?;
+        targets.eval()?;
+        let targets = host_ids(&targets);
+        let accepted = accept(drafts, &targets, stop_ids);
+        Ok((targets, accepted, logits))
+    }
+
+    /// Run the trunk once over `primary` and `drafts`, capturing what a commit
+    /// needs: the rows' logits, not evaluated, with their hidden rows in
+    /// `state.hidden`.
+    pub(crate) fn verify_rows(
+        &self,
+        primary: i64,
+        drafts: &[i64],
+        verify: VerifyRows,
+        state: &mut RoundState,
+        observe: &mut dyn FnMut(&str, &Array),
+    ) -> Result<Array> {
         let mut ids = Vec::with_capacity(drafts.len() + 1);
         ids.push(primary);
         ids.extend_from_slice(drafts);
         let rows = rows_i32(ids.len())?;
         state.cache.set_capture(true);
         let (logits, hidden) = {
-            let _row_stable = row_stable_verify();
+            let _rows = verify.enter();
             self.model
                 .forward_hidden_observed(&[ids], &mut state.cache, Some(rows), observe)?
         };
-        let logits = logits.ok_or_else(|| Error::Request("the model returned no logits".into()))?;
-        let targets = argmax_axis(&logits, -1, None)?;
-        state.cache.async_eval_with([&targets, &hidden])?;
-        targets.eval()?;
         state.hidden = hidden;
-        let targets = host_ids(&targets);
-        let accepted = accept(drafts, &targets, stop_ids);
-        Ok((targets, accepted, logits))
+        logits.ok_or_else(|| Error::Request("the model returned no logits".into()))
     }
 
     /// Keep the trunk rows of the round's first token and its `accepted`
@@ -367,22 +428,91 @@ impl Engine {
         if !accepted.is_empty() {
             let rows = state.hidden.index((.., ..keep - 1));
             self.model
-                .mtp_forward(&rows, &id_array(accepted)?, &mut state.mtp_cache, false)?;
+                .mtp_forward(&rows, &id_array(accepted)?, &mut state.mtp_cache)?;
         }
         state.hidden = state.hidden.index((.., keep - 1..keep));
         Ok(())
     }
 }
 
-/// The row-stable mode for a greedy verify forward, as Python's
-/// `row_stable_verify(temperature <= 0)` scope enters it: on unless
+/// Launch a draft depth as soon as it is built, so the GPU runs it while the
+/// host builds the next one. `MTPLX_QWEN4_DRAFT_CHAIN_PIPELINE`, as Python
+/// names it: on unless `0`, `false`, `no` or `off`.
+fn hand_over<'a>(made: impl IntoIterator<Item = &'a Array>, head: &'a MtpCache) -> Result<()> {
+    static PIPELINE: std::sync::LazyLock<bool> =
+        std::sync::LazyLock::new(|| crate::switch_on("MTPLX_QWEN4_DRAFT_CHAIN_PIPELINE"));
+    if *PIPELINE {
+        async_eval(made.into_iter().chain(head.arrays()))?;
+    }
+    Ok(())
+}
+
+/// What an MTP lane of a sampled request draws with.
+pub(crate) struct Sampled {
+    /// The request's sampler: the target rows, and the lane's one random stream.
+    pub(crate) sampler: Sampler,
+    /// The temperature of the drafts' rows.
+    pub(crate) draft_temperature: f64,
+}
+
+/// The laws `sampler` gives a verify's first `rows` rows of `logits`, launched with `cache` and the `hidden` rows the
+/// round leaves; an overlaid position is verified alone, and has its row's. The host's share goes to
+/// `chain_seconds`: the wait before it is the trunk's.
+pub(crate) fn row_laws(
+    sampler: &mut Sampler,
+    (logits, rows): (&Array, usize),
+    (cache, hidden): (&Cache, &Array),
+    overlay: Option<&Overlay>,
+    stats: &mut SpecStats,
+) -> Result<Vec<Distribution>> {
+    if overlay.is_some() {
+        cache.async_eval_with([logits, hidden])?;
+        return Ok(vec![sampler.distribution_of_row(logits, overlay)?]);
+    }
+    let reads = sampler.row_reads(logits, rows)?;
+    cache.async_eval_with(reads.arrays().into_iter().chain([hidden]))?;
+    eval(reads.arrays())?;
+    let reading = Instant::now();
+    let laws = reads.distributions()?;
+    stats.chain_seconds += reading.elapsed().as_secs_f64();
+    Ok(laws)
+}
+
+/// The row-stable mode for an MTP verify forward: on unless
 /// `MTPLX_ROW_STABLE_GREEDY_VERIFY` is `0`, `false`, `no` or `off` (Python's
 /// switch for diagnostics), with the single-launch forms of
-/// [`row_stable_kernels`].
+/// [`row_stable_kernels`]. Greedy verifies only, as in Python: see
+/// [`VerifyRows`] for a sampled one.
 pub(crate) fn row_stable_verify() -> Option<RowStable> {
     static ENABLED: std::sync::LazyLock<bool> =
         std::sync::LazyLock::new(|| crate::switch_on("MTPLX_ROW_STABLE_GREEDY_VERIFY"));
     ENABLED.then(|| RowStable::enter_with(row_stable_kernels()))
+}
+
+/// How a verify computes its rows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum VerifyRows {
+    /// Each as the one-token step it stands for: a greedy round, whose tokens must be one-token decode's.
+    OneRow,
+    /// Any way ([`FreeRows`]): a sampled round.
+    Free,
+}
+
+/// The guards of a verify's rows, one of them at most.
+pub(crate) type HeldRows = (Option<RowStable>, Option<FreeRows>);
+
+impl VerifyRows {
+    /// Hold the mode until the guards drop. `MTPLX_ROW_STABLE_SAMPLED_VERIFY=1` gives a sampled round its one-row
+    /// steps' rows too, which is what one costs against the other.
+    pub(crate) fn enter(self) -> HeldRows {
+        static HELD: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+            crate::switch_set("MTPLX_ROW_STABLE_SAMPLED_VERIFY").unwrap_or(false)
+        });
+        match self {
+            Self::Free if !*HELD => (None, Some(FreeRows::enter())),
+            Self::OneRow | Self::Free => (row_stable_verify(), None),
+        }
+    }
 }
 
 /// The single-launch forms row-stable forwards use, each on unless its

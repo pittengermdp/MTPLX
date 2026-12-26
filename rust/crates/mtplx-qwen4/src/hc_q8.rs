@@ -506,7 +506,7 @@ impl Pack {
 
 /// `_eps_literal`: the float32 epsilon as Python's `format(x, ".9e")` writes
 /// it, then `f`.
-fn eps_literal(eps: f64) -> String {
+pub(crate) fn eps_literal(eps: f64) -> String {
     let narrow = f64::from(mtplx_mlx::narrow(eps));
     let text = format!("{narrow:.9e}");
     let (mantissa, exponent) = text.split_once('e').unwrap_or((text.as_str(), "0"));
@@ -516,12 +516,12 @@ fn eps_literal(eps: f64) -> String {
 }
 
 /// `1.0 / hc` as Python's `repr` writes it, then `f` (exact for 2, 4, 8).
-fn inv_hc_literal(hc: i32) -> String {
+pub(crate) fn inv_hc_literal(hc: i32) -> String {
     format!("{}f", 1.0 / f64::from(hc))
 }
 
 /// The kernel-name tag of an epsilon literal.
-fn eps_tag(literal: &str) -> String {
+pub(crate) fn eps_tag(literal: &str) -> String {
     literal
         .replace('.', "_")
         .replace('-', "m")
@@ -599,15 +599,15 @@ pub(crate) struct Spec {
     pub source: &'static str,
 }
 
-fn line_int(name: &str, value: i32) -> String {
+pub(crate) fn line_int(name: &str, value: i32) -> String {
     format!("constant constexpr int {name} = {value};\n")
 }
 
-fn line_float(name: &str, literal: &str) -> String {
+pub(crate) fn line_float(name: &str, literal: &str) -> String {
     format!("constant constexpr float {name} = {literal};\n")
 }
 
-fn define(name: &str, value: i32) -> String {
+pub(crate) fn define(name: &str, value: i32) -> String {
     format!("#define {name} {value}\n")
 }
 
@@ -1174,7 +1174,11 @@ fn bind(
 
 /// Run one launch of a read over the arrays bound so far; return its
 /// outputs.
-fn run(step: &Launch, env: &[(&'static str, Array)], dtype: Dtype) -> Result<Vec<Array>> {
+pub(crate) fn run(
+    step: &Launch,
+    env: &[(&'static str, Array)],
+    dtype: Dtype,
+) -> Result<Vec<Array>> {
     let inputs = step
         .spec
         .inputs
@@ -1192,8 +1196,8 @@ fn run(step: &Launch, env: &[(&'static str, Array)], dtype: Dtype) -> Result<Vec
             .or_insert_with(|| build(&step.spec))
             .as_ref()
             .map_err(|e| kernel_error(e))?;
-        // SAFETY: Python's launch of this source for the same shapes,
-        // template and grid (`plan`). Every size a kernel indexes by (ROWS,
+        // SAFETY: for this module's launches, Python's launch of this source
+        // for the same shapes, template and grid (`plan`). Every size a kernel indexes by (ROWS,
         // HC, D, K, LOWRANK, N_TOTAL, SK) is compiled into its header from
         // the read's `Call`, and the inputs have those shapes (`bind`): `x`
         // and `normed` `[rows, hcd]`, `gamma` `[hcd]`, the pack's `[n_total..,
@@ -1201,7 +1205,10 @@ fn run(step: &Launch, env: &[(&'static str, Array)], dtype: Dtype) -> Result<Vec
         // inject rows whenever the read has inject), the pending write
         // `[rows, hidden]` and `[rows, hc]`. Threads past a size return or
         // skip, and each output element is written once (the tests compare
-        // every output with Python's).
+        // every output with Python's). For `crate::stream_read`'s, every size
+        // comes from the module's geometry, which `StreamRead::new` checked
+        // against the weights' shapes, and `StreamRead::read` reshapes the
+        // streams and the pending write to it.
         unsafe { kernel.apply(&inputs, &step.outputs, step.grid, step.threadgroup, options) }
             .map_err(Error::from)
     })?;
