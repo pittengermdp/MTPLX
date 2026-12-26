@@ -2,8 +2,9 @@
 //! tree and resolve routes: a fresh pull pinned to the commit the Hub
 //! names, one the Hub names no commit for, a resume, a verification failure,
 //! an unsafe tree path, the repair of named files, and what a second pull
-//! keeps and replaces, also after an unfinished one. The server binds
-//! 127.0.0.1:0; nothing leaves the machine.
+//! keeps and replaces, also after an unfinished one and in a pack that holds
+//! another version than its marker says. The server binds 127.0.0.1:0;
+//! nothing leaves the machine.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -12,10 +13,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use axum::Router;
+use axum::body::{Body, Bytes, to_bytes};
 use axum::extract::{Request, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use futures_util::{StreamExt, stream};
 use serde_json::{Value, json};
 use sha1::Sha1;
 use sha2::{Digest, Sha256};
@@ -28,7 +30,8 @@ use mtplx_models::pull::{Progress, PullOptions, pull, pull_to};
 /// by path (a file without one gets a made-up id), the commit the
 /// model-info route names (none: that route answers 404), the revisions
 /// the tree and resolve requests named, and whether a resolve request ever
-/// carried a `Range` header.
+/// carried a `Range` header; the versions of its files, newest first (none:
+/// it does not answer for its history), and a file whose body breaks off.
 struct Hub {
     files: BTreeMap<String, Vec<u8>>,
     oids: BTreeMap<String, String>,
@@ -36,7 +39,12 @@ struct Hub {
     commit: Option<String>,
     revisions: Mutex<Vec<String>>,
     saw_range: AtomicBool,
+    history: Vec<Version>,
+    torn: Option<String>,
 }
+
+/// A commit and its files' contents by path.
+type Version = (String, BTreeMap<String, String>);
 
 impl Hub {
     fn new(files: Vec<(String, Vec<u8>)>, oids: Vec<(String, String)>) -> Arc<Self> {
@@ -64,7 +72,52 @@ impl Hub {
             commit: commit.map(str::to_string),
             revisions: Mutex::new(Vec::new()),
             saw_range: AtomicBool::new(false),
+            history: Vec::new(),
+            torn: None,
         }
+    }
+
+    /// `commits/{revision}`: the commits from `revision` back.
+    fn commits(&self, revision: &str) -> Response {
+        let from = self
+            .history
+            .iter()
+            .position(|(commit, _)| revision == "main" || commit == revision);
+        let Some(from) = from else {
+            return StatusCode::NOT_FOUND.into_response();
+        };
+        let commits: Vec<Value> = self.history[from..]
+            .iter()
+            .map(|(commit, _)| json!({ "id": commit, "title": "a commit" }))
+            .collect();
+        axum::Json(commits).into_response()
+    }
+
+    /// `paths-info/{commit}` for the one path `wanted` asks for, with the
+    /// commit that last changed it.
+    fn paths_info(&self, commit: &str, wanted: &Value) -> Response {
+        assert_eq!(wanted["expand"], true, "{wanted}");
+        let path = wanted["paths"][0].as_str().expect("a path");
+        let from = self.history.iter().position(|(id, _)| id == commit);
+        let Some(from) = from else {
+            return StatusCode::NOT_FOUND.into_response();
+        };
+        let Some(text) = self.history[from].1.get(path) else {
+            return axum::Json(json!([])).into_response();
+        };
+        let (changed, _) = self.history[from..]
+            .iter()
+            .take_while(|(_, files)| files.get(path) == Some(text))
+            .last()
+            .expect("the commit itself has it");
+        axum::Json(json!([{
+            "type": "file",
+            "path": path,
+            "size": text.len(),
+            "oid": git_blob(text.as_bytes()),
+            "lastCommit": { "id": changed, "title": "a commit" },
+        }]))
+        .into_response()
     }
 
     /// The git blob id of `file` (the tree's `oid`): the real one the Hub
@@ -94,7 +147,7 @@ async fn spawn_hub(hub: Arc<Hub>) -> String {
         .await
         .expect("bind the test server");
     let addr = listener.local_addr().expect("the local address");
-    let app = Router::new().route("/{*path}", get(handle)).with_state(hub);
+    let app = Router::new().fallback(handle).with_state(hub);
     tokio::spawn(async move {
         axum::serve(listener, app)
             .await
@@ -105,6 +158,7 @@ async fn spawn_hub(hub: Arc<Hub>) -> String {
 
 /// Dispatch on the request path: `api/models/{owner}/{repo}/revision/{rev}`
 /// names the commit, `api/models/{owner}/{repo}/tree/{rev}` lists,
+/// `commits/{rev}` and `paths-info/{commit}` beside it tell the history,
 /// `{owner}/{repo}/resolve/{rev}/{file}` downloads.
 async fn handle(State(hub): State<Arc<Hub>>, request: Request) -> Response {
     let path = request.uri().path().trim_start_matches('/').to_string();
@@ -141,6 +195,14 @@ async fn handle(State(hub): State<Arc<Hub>>, request: Request) -> Response {
             .collect();
         return axum::Json(entries).into_response();
     }
+    if parts.len() == 6 && parts[4] == "commits" {
+        return hub.commits(parts[5]);
+    }
+    if parts.len() == 6 && parts[4] == "paths-info" {
+        let body = to_bytes(request.into_body(), 4096).await.expect("a body");
+        let wanted = serde_json::from_slice(&body).expect("a JSON body");
+        return hub.paths_info(parts[5], &wanted);
+    }
     if parts.len() >= 5 && parts[2] == "resolve" {
         hub.saw(parts[3]);
         let file = parts[4..].join("/");
@@ -155,6 +217,19 @@ fn resolve_response(hub: &Hub, file: &str, headers: &HeaderMap) -> Response {
     let Some(content) = hub.files.get(file) else {
         return StatusCode::NOT_FOUND.into_response();
     };
+    if hub.torn.as_deref() == Some(file) {
+        // Four bytes, a pause (so they reach the client), then a broken
+        // body; whoever asks for more gets nothing more.
+        let first = Bytes::copy_from_slice(&content[..4]);
+        if headers.contains_key("range") {
+            return StatusCode::BAD_GATEWAY.into_response();
+        }
+        let body = stream::once(async move { Ok(first) }).chain(stream::once(async {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            Err(std::io::Error::other("the fake Hub broke the body"))
+        }));
+        return (StatusCode::OK, Body::from_stream(body)).into_response();
+    }
     if let Some(range) = headers.get("range").and_then(|value| value.to_str().ok()) {
         hub.saw_range.store(true, Ordering::SeqCst);
         if let Some(start) = parse_range_start(range) {
@@ -384,6 +459,9 @@ async fn a_half_part_resumes_and_lands_byte_identical() {
     let dest = root.0.join("A--B");
     std::fs::create_dir_all(&dest).expect("create the destination");
     std::fs::write(dest.join("model.safetensors.part"), &weights[..8]).expect("write the part");
+    let identity = json!({ "blob_id": "blob-model.safetensors", "sha256": sha256_hex(&weights) });
+    let marker = json!({ "repo_id": "A/B", "parts": { "model.safetensors": identity } });
+    std::fs::write(dest.join(TRANSFER_MARKER_FILE), marker.to_string()).expect("write the marker");
 
     let result = pull("A/B", &root.0, &options(endpoint), |_| {}).await;
     assert!(result.is_ok(), "the resumed pull succeeds: {result:?}");
@@ -626,10 +704,56 @@ const COMMIT_C: &str = "cccccccccccccccccccccccccccccccccccccccc";
 /// so that a pull stops there (files land in name order).
 struct Published {
     endpoint: String,
+    hub: Arc<Hub>,
 }
 
 impl Published {
     async fn at(commit: &str, files: &[(&str, &str)], refused: &[&str]) -> Self {
+        Self::serve(Self::hub(commit, files, refused)).await
+    }
+
+    /// The repository at `commit`, with the `history` of its main branch,
+    /// newest first.
+    async fn with_history(commit: &str, history: &[(&str, &[(&str, &str)])]) -> Self {
+        let (_, files) = history
+            .iter()
+            .find(|(id, _)| *id == commit)
+            .expect("the commit is in the history");
+        let mut hub = Self::hub(commit, files, &[]);
+        hub.history = history
+            .iter()
+            .map(|(commit, files)| {
+                let files = files
+                    .iter()
+                    .map(|(path, text)| ((*path).to_string(), (*text).to_string()))
+                    .collect();
+                ((*commit).to_string(), files)
+            })
+            .collect();
+        Self::serve(hub).await
+    }
+
+    /// The repository at `commit`, where the body of `torn` breaks off.
+    async fn torn_at(commit: &str, files: &[(&str, &str)], torn: &str) -> Self {
+        let mut hub = Self::hub(commit, files, &[]);
+        hub.torn = Some(torn.to_string());
+        Self::serve(hub).await
+    }
+
+    async fn serve(hub: Hub) -> Self {
+        let hub = Arc::new(hub);
+        Self {
+            endpoint: spawn_hub(Arc::clone(&hub)).await,
+            hub,
+        }
+    }
+
+    /// Whether a request asked for the rest of a file.
+    fn resumed(&self) -> bool {
+        self.hub.saw_range.load(Ordering::SeqCst)
+    }
+
+    fn hub(commit: &str, files: &[(&str, &str)], refused: &[&str]) -> Hub {
         let contents = files
             .iter()
             .map(|(path, text)| ((*path).to_string(), text.as_bytes().to_vec()))
@@ -645,10 +769,7 @@ impl Published {
                 ((*path).to_string(), blob)
             })
             .collect();
-        let hub = Hub::with_blobs(contents, Vec::new(), blobs, Some(commit));
-        Self {
-            endpoint: spawn_hub(Arc::new(hub)).await,
-        }
+        Hub::with_blobs(contents, Vec::new(), blobs, Some(commit))
     }
 
     /// Pull into `dest`; the files fetched, in order.
@@ -813,4 +934,158 @@ async fn a_second_unfinished_pull_keeps_the_first_ones_record() {
 
     assert_eq!(old.pull(&dest).await, ["a.json"]);
     assert_eq!(read_text(&dest, "a.json"), "one");
+}
+
+// ---- A `.part` of another version -----------------------------------------
+
+/// A pack of commit A with a pull of commit B cut off in `a.json`.
+async fn cut_off(dest: &Path) {
+    Published::at(COMMIT_A, &[("a.json", "one-one"), ("b.json", "same")], &[])
+        .await
+        .pull(dest)
+        .await;
+    let torn = [("a.json", "two-two"), ("b.json", "same")];
+    let torn = Published::torn_at(COMMIT_B, &torn, "a.json").await;
+    pull_to("A/B", dest, &options(torn.endpoint.clone()), |_| {})
+        .await
+        .expect_err("the body breaks off");
+    assert_eq!(read_text(dest, "a.json.part"), "two-");
+    assert_eq!(read_text(dest, "a.json"), "one-one");
+}
+
+#[tokio::test]
+async fn a_cut_off_download_goes_on() {
+    let root = temp_root("part-same");
+    let dest = root.0.join("A--B");
+    cut_off(&dest).await;
+    let hub = [("a.json", "two-two"), ("b.json", "same")];
+    let hub = Published::at(COMMIT_B, &hub, &[]).await;
+
+    assert_eq!(hub.pull(&dest).await, ["a.json"]);
+    assert!(hub.resumed(), "only the rest is fetched");
+    assert_eq!(read_text(&dest, "a.json"), "two-two");
+}
+
+#[tokio::test]
+async fn a_part_of_an_older_revision_is_discarded() {
+    let root = temp_root("part-older");
+    let dest = root.0.join("A--B");
+    cut_off(&dest).await;
+    let hub = [("a.json", "six-six"), ("b.json", "same")];
+    let hub = Published::at(COMMIT_C, &hub, &[]).await;
+
+    assert_eq!(hub.pull(&dest).await, ["a.json"]);
+    assert!(!hub.resumed(), "the file is fetched from its first byte");
+    assert_eq!(read_text(&dest, "a.json"), "six-six");
+    assert!(!dest.join("a.json.part").exists());
+}
+
+#[tokio::test]
+async fn no_part_is_left_of_a_file_the_pull_does_not_fetch() {
+    // Commit A again, whose `a.json` is still there; and a commit without.
+    let there: &[(&str, &str)] = &[("a.json", "one-one"), ("b.json", "same")];
+    let dropped: &[(&str, &str)] = &[("b.json", "same")];
+    for (name, commit, files) in [
+        ("part-there", COMMIT_A, there),
+        ("part-dropped", COMMIT_C, dropped),
+    ] {
+        let root = temp_root(name);
+        let dest = root.0.join("A--B");
+        cut_off(&dest).await;
+        let hub = Published::at(commit, files, &[]).await;
+        assert!(hub.pull(&dest).await.is_empty(), "{name}");
+        assert!(!dest.join("a.json.part").exists(), "{name}");
+        assert_eq!(read_text(&dest, "a.json"), "one-one", "{name}");
+    }
+}
+
+#[tokio::test]
+async fn a_part_no_marker_names_is_discarded() {
+    let hub = Published::at(COMMIT_A, &[("a.json", "one-one")], &[]).await;
+    let root = temp_root("part-unknown");
+    let dest = root.0.join("A--B");
+    std::fs::create_dir_all(&dest).expect("create the destination");
+    std::fs::write(dest.join("a.json.part"), "???").expect("write a part");
+
+    assert_eq!(hub.pull(&dest).await, ["a.json"]);
+    assert!(!hub.resumed());
+    assert_eq!(read_text(&dest, "a.json"), "one-one");
+}
+
+// ---- A pack that is not what its marker says ------------------------------
+
+/// `a.json` in three versions, the oldest commit without it, and a commit
+/// that changed only `b.json`.
+const HISTORY: &[(&str, &[(&str, &str)])] = &[
+    (COMMIT_C, &[("a.json", "six"), ("b.json", "new!")]),
+    (COMMIT_B, &[("a.json", "six"), ("b.json", "same")]),
+    (
+        "dddddddddddddddddddddddddddddddddddddddd",
+        &[("a.json", "two"), ("b.json", "same")],
+    ),
+    (COMMIT_A, &[("a.json", "one"), ("b.json", "same")]),
+    (
+        "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        &[("b.json", "same")],
+    ),
+];
+
+#[tokio::test]
+async fn a_stale_file_the_marker_calls_current_is_fetched() {
+    let root = temp_root("pull-damaged");
+    // Older than the marker says, and newer.
+    for (commit, on_disk, published) in [
+        (COMMIT_C, "two", "six"),
+        (COMMIT_C, "one", "six"),
+        (COMMIT_A, "six", "one"),
+    ] {
+        let hub = Published::with_history(commit, HISTORY).await;
+        let dest = root.0.join(format!("{on_disk}-{published}"));
+        hub.pull(&dest).await;
+        std::fs::write(dest.join("a.json"), on_disk).expect("write the stale file");
+
+        assert_eq!(hub.pull(&dest).await, ["a.json"], "{on_disk}");
+        assert_eq!(read_text(&dest, "a.json"), published);
+        assert!(hub.pull(&dest).await.is_empty(), "the pack is current");
+    }
+}
+
+#[tokio::test]
+async fn an_edit_the_repository_never_published_stays() {
+    let root = temp_root("pull-edit-history");
+    let told = Published::with_history(COMMIT_C, HISTORY).await;
+    let silent = Published::at(COMMIT_C, HISTORY[0].1, &[]).await;
+    // The second Hub does not answer for its history: `one` was published,
+    // but nothing says so.
+    for (hub, on_disk) in [(told, "me!"), (silent, "one")] {
+        let dest = root.0.join(on_disk);
+        hub.pull(&dest).await;
+        std::fs::write(dest.join("a.json"), on_disk).expect("edit the file");
+        assert!(hub.pull(&dest).await.is_empty(), "{on_disk}");
+        assert_eq!(read_text(&dest, "a.json"), on_disk);
+    }
+}
+
+#[tokio::test]
+async fn a_published_file_named_like_a_part_stays() {
+    let files = [("a.json", "one-one"), ("a.json.part", "a file")];
+    let hub = Published::at(COMMIT_A, &files, &[]).await;
+    let root = temp_root("part-published");
+    let dest = root.0.join("A--B");
+    assert_eq!(hub.pull(&dest).await, ["a.json", "a.json.part"]);
+    assert!(hub.pull(&dest).await.is_empty());
+    assert_eq!(read_text(&dest, "a.json.part"), "a file");
+}
+
+#[tokio::test]
+async fn a_recorded_part_whose_folder_is_gone_is_no_error() {
+    let hub = Published::at(COMMIT_A, &[("a", "one")], &[]).await;
+    let root = temp_root("part-folder");
+    let dest = root.0.join("A--B");
+    hub.pull(&dest).await;
+    // `a` was a folder at the revision an earlier pull went for.
+    let marker = json!({ "repo_id": "A/B", "parts": { "a/b.json": { "blob_id": "b1" } } });
+    std::fs::write(dest.join(TRANSFER_MARKER_FILE), marker.to_string()).expect("write the marker");
+    assert!(hub.pull(&dest).await.is_empty());
+    assert!(!dest.join(TRANSFER_MARKER_FILE).exists());
 }
