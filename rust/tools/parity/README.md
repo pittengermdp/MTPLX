@@ -634,8 +634,10 @@ matches and copies nothing. The counts are in a response's speculation statistic
   the Speed and the Quality pack, at 4 and 8 rows.
 - **The repeating rows** hold beyond the noise: on was faster in 20 of 20 pairs, and the verify counts say why. In a
   second run, at load up to 96, it was faster in 12 of 12.
-- **The other rows are noise, not a cost.** No probe matched, so both arms ran the same rounds. What copying adds there
-  is the lookup: 22 us once for 12,890 tokens and 10 ns a round, timed alone, against verifies of 17 to 64 ms.
+- **The other rows are not settled.** No probe matched, so both arms ran the same rounds, and what the code adds there
+  is the lookup: 22 us once for 12,890 tokens and 10 ns a round, timed alone, against verifies of 17 to 64 ms. That does
+  not explain a slower round, yet on was the slower arm in most pairs at 4 rows, here and in the calm pairs of the rerun
+  below.
 - **The speeds are not a quiet machine's.** Load was 11 to 27, beside production and other sessions' builds, and the
   verify alone moved up to twofold between runs of one row. Rows of different widths ran minutes apart: with the widths
   interleaved, 8-row verifies took the same time in a 4-row lane as in an 8-row one.
@@ -685,7 +687,11 @@ Eight rows is Python's default for a greedy stream; 4 is `MTPLX_BLOCK_DRAFT_WIDT
   second (in the order of the second table), Python 3.1.0 at 8 rows at 337, 330, 97 and 89, and Python 3.0.0 at 231,
   182, 99 and 93.
 - **Copying on and off, again.** In the same rounds, at 4 rows, on was faster in 34 of 36 pairs on the repeating prompts
-  (medians 1.46 and 1.74) and in 15 of 36 on the others (0.95 and 0.98). The 0.81 above is now 0.98 over 18 pairs.
+  (medians 1.46 and 1.74). **Whether it costs anything on the others is open.** Over all 36 pairs on was faster in 15
+  (medians 0.95 and 0.98), but in the 14 pairs with both loads under 18 it was faster in 2, median 0.84. By server round
+  the verify time, on over off, ran from 0.59 to 1.51. The code runs the same verify in a round without a match, so load
+  or the order of the servers may be the cause: the two arms were separate servers, minutes apart. A quiet run of these
+  prompts alone, on and off, would settle it.
 - **Settings.** All: Speed pack, MLX 0.32.2, `MTPLX_GPU_KEEPALIVE=0 MTPLX_WIRED_LIMIT_BYTES=45900000000`, one model copy
   at a time, every prompt sent once untimed first. Port: `serve --block-width 4` or `8`. Both Pythons: production's own
   arguments and environment, less its port, with `--fan-mode default --ssd-session-cache off --no-auth`. 3.1.0 ran from
