@@ -11,7 +11,7 @@ use std::time::Instant;
 
 use anyhow::{Context as _, Result, bail};
 use clap::Args;
-use mtplx_engine::{Engine, FinishReason, GenerateOptions, SpecStats, TopLogits};
+use mtplx_engine::{Engine, FinishReason, GenerateOptions, TopLogits};
 use mtplx_mlx::mlx_rs::Array;
 use serde::{Deserialize, Serialize};
 
@@ -270,7 +270,7 @@ fn case_result(
     let acceptance = generation
         .speculation
         .as_ref()
-        .and_then(SpecStats::acceptance_rate)
+        .and_then(|stats| stats.acceptance_rate())
         .map(|rate| format!(", acceptance {:.1}%", rate * 100.0))
         .unwrap_or_default();
     eprintln!(

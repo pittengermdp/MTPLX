@@ -219,6 +219,26 @@ fn a_token_the_draft_never_priced_is_kept_when_the_target_offers_it() {
 }
 
 #[test]
+fn a_copied_draft_leaves_the_targets_distribution() {
+    // A draft copied from the prompt comes with a row that holds that one token
+    // with mass 1. It is kept with the target's own probability of it, and the
+    // residual is the target without it, scaled back to 1: together, the target.
+    let ids: &[u32] = &[3, 4, 5];
+    let mass = [0.5, 0.3, 0.2];
+    let p = Distribution::from_rows(ids, &mass);
+    let q = DraftRow::from_probs(vec![4], vec![1.0]);
+    let kept = acceptance_probability(&p, &q, 4);
+    assert!((kept - 0.3).abs() < 1e-12, "kept {kept}");
+    let residual = residual_distribution(&p, &q);
+    for (&id, &want) in ids.iter().zip(&mass) {
+        let id = i64::from(id);
+        let copied = if id == 4 { kept } else { 0.0 };
+        let emitted = copied + (1.0 - kept) * residual.probability(id);
+        assert!((emitted - want).abs() < 1e-12, "id {id}: {emitted}");
+    }
+}
+
+#[test]
 fn a_chain_overprices_no_token() {
     // The claim the whole lane rests on. Where a chain round emits the first
     // token — the draft kept, or the residual's replacement — that token is

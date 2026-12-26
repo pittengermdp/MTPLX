@@ -607,6 +607,57 @@ the port is bound by the GPU, so what is left is launches, not the host:
 `decode_ms_per_token` holds that: 0.2 ms a token over 256 tokens, 2 ms over 26. `server_timings` in each run has the
 server's own decode time, without it.
 
+## Drafting from the prompt when the answer repeats it (2026-12-26)
+
+A block-drafted lane looks for its last 10 generated tokens in the prompt before each round. On a match the prompt's
+continuation is verified in place of the drafter's block (`mtplx-engine/src/copy.rs`, Python's `_PromptCopy` and
+`PromptIndex`). A lane of 4 rows goes to 8 after a copy that held in full, on a GPU with tensor units.
+`MTPLX_CONTEXT_COPY=0` or `MTPLX_CONTEXT_COPY_BATCHED=0` turns it off; `MTPLX_CONTEXT_COPY_BATCHED=shadow` counts the
+matches and copies nothing. The counts are in a response's speculation statistics under `context_copy`.
+
+**One stream, greedy, copying on and off.** Speed pack, 512 tokens, 5 pairs a row in alternating order, one process,
+`MTPLX_GPU_KEEPALIVE=0 MTPLX_WIRED_LIMIT_BYTES=1`. "Repeats" asks for the file in the prompt again with a small edit;
+"other" asks a question about the same file.
+
+| prompt | rows | on, tok/s | off, tok/s | on / off, median (lowest to highest) | on faster | verifies, on / off |
+| --- | --- | --- | --- | --- | --- | --- |
+| repeats, 3,189 tokens | 4 | 279 | 169 | **1.69** (1.44 to 1.76) | 5 of 5 | 72 / 139 |
+| repeats, 3,189 tokens | 8 | 186 | 121 | **1.59** (1.10 to 1.70) | 5 of 5 | 67 / 97 |
+| repeats, 12,872 tokens | 4 | 223 | 129 | **1.70** (1.42 to 1.83) | 5 of 5 | 74 / 156 |
+| repeats, 12,872 tokens | 8 | 175 | 95 | **1.86** (1.72 to 2.13) | 5 of 5 | 73 / 120 |
+| other, 3,205 tokens | 4 | 80 | 74 | 0.93 (0.79 to 1.10) | 2 of 5 | 255 / 255 |
+| other, 3,205 tokens | 8 | 59 | 56 | 1.06 (0.96 to 1.09) | 4 of 5 | 241 / 241 |
+| other, 12,890 tokens | 4 | 51 | 66 | 0.81 (0.60 to 1.02) | 1 of 5 | 236 / 236 |
+| other, 12,890 tokens | 8 | 49 | 48 | 0.94 (0.78 to 1.07) | 1 of 5 | 222 / 222 |
+
+- **Tokens.** All 80 runs gave the one-token lane's tokens. `a_copying_block_lane_gives_the_one_token_tokens` passes on
+  the Speed and the Quality pack, at 4 and 8 rows.
+- **The repeating rows** hold beyond the noise: on was faster in 20 of 20 pairs, and the verify counts say why. In a
+  second run, at load up to 96, it was faster in 12 of 12.
+- **The other rows are noise, not a cost.** No probe matched, so both arms ran the same rounds. What copying adds there
+  is the lookup: 22 us once for 12,890 tokens and 10 ns a round, timed alone, against verifies of 17 to 64 ms.
+- **The speeds are not a quiet machine's.** Load was 11 to 27, beside production and other sessions' builds, and the
+  verify alone moved up to twofold between runs of one row. Rows of different widths ran minutes apart: with the widths
+  interleaved, 8-row verifies took the same time in a 4-row lane as in an 8-row one.
+- **Not measured:** Python on the same prompts, a sampled stream, more than one stream.
+
+To repeat it, with the model-load lock held (`src/copy/timing.rs` has the switches):
+
+```text
+MTPLX_COPY_TIMING_PACK=<pack> MTPLX_COPY_TIMING_PROMPTS=<file> cargo test --release -p mtplx-engine context_copy_timing -- --ignored --nocapture
+```
+
+**Upstream `1296652a` (tighter 4-bit tile schedules for wide verifies): no, do not port it.** It starts at 136 routed
+pairs, 17 rows at 8 experts a row, and nothing in the port verifies that many:
+
+- a block lane's copies stop at 8 rows, 64 pairs;
+- greedy copies on Python's MTP lane stop at 8 rows too while row-stable verify is on, its default (`generation.py`,
+  the `min(_cb_klen, 7)` cap), because wider attention leaves the kernel whose rows equal one-token decode's;
+- and the port's row-stable mode never takes the sorted experts path the commit speeds up (`SparseMoe::switch_glu`), at
+  any width.
+
+Only sampled copies on the MTP lane, which go up to 25 rows in Python, would reach it. The port does not copy there.
+
 ## The tile plan is not what caps the MoE block at decode (2026-12-24)
 
 The suspect named in `port-served-gap-is-pythons-unimplemented-moe-coalesced-lane` was the plan itself:

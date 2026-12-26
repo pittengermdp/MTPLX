@@ -71,6 +71,11 @@ pub struct SpecStats {
     /// its drafts), to line rounds up with another decoder's.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub verify_inputs: Vec<Vec<i64>>,
+    /// What the lane's context copy did, when its block path drafted from the
+    /// prompt. The other counts of drafts leave these rounds out;
+    /// `verify_calls` counts them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_copy: Option<crate::copy::CopyStats>,
 }
 
 impl SpecStats {
