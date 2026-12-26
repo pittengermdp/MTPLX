@@ -5204,6 +5204,22 @@ def _names_existing_cache_entry(name: str, root: Path) -> bool:
     return os.path.lexists(root / name)
 
 
+def is_another_build(model_ref: str, repo_id: str, path: Path) -> bool:
+    """Whether ``path`` holds another build of the pack ``model_ref`` asks for.
+
+    A folder can carry the name of ``repo_id`` and hold something else (a
+    research build saved under the published name). Removing the published
+    pack must never take it: only its own folder name does.
+    """
+
+    return (
+        str(model_ref).strip() != path.name
+        and path.is_dir()
+        and not path.is_symlink()
+        and _repo_folder_identity_problem(path, repo_id) is not None
+    )
+
+
 def resolve_cached_model_target(
     model_ref: str,
     *,
@@ -5221,6 +5237,9 @@ def resolve_cached_model_target(
     root explicitly with --cache-dir" refusal could not be satisfied when the
     additional folders came from ``MTPLX_MODEL_DIRS`` or ``model_dirs`` in
     the config file, because those are appended whatever the caller passes.
+
+    With no match the answer is the pack's default folder, which may exist
+    and hold another build: check :func:`is_another_build` before acting.
     """
 
     raw_ref = str(model_ref).strip()
@@ -5273,12 +5292,7 @@ def resolve_cached_model_target(
             key = os.path.normcase(str(path.absolute()))
             if key in seen or not (path.exists() or path.is_symlink()):
                 continue
-            if (
-                not literal_entry
-                and path.is_dir()
-                and not path.is_symlink()
-                and _repo_folder_identity_problem(path, repo_id) is not None
-            ):
+            if is_another_build(raw_ref, repo_id, path):
                 continue
             seen.add(key)
             matches.append((root_index, path))
@@ -5314,7 +5328,9 @@ def remove_cached_model(
         search_dirs=search_dirs,
         explicit_root=explicit_root,
     )
-    if not (path.exists() or path.is_symlink()):
+    if not (path.exists() or path.is_symlink()) or is_another_build(
+        model_ref, repo_id, path
+    ):
         return {
             "repo_id": repo_id,
             "path": str(path),

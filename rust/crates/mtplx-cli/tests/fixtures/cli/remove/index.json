@@ -596,11 +596,84 @@
       "argv": [
         "remove",
         "Youssofal/Qwen3.5-4B-MTPLX-Optimized-Speed-V2",
+        "--yes"
+      ],
+      "file": "misnamed_repo_text.json",
+      "name": "misnamed_repo_text",
+      "setup": "misnamed",
+      "stdin": null
+    },
+    {
+      "argv": [
+        "remove",
+        "Youssofal/Qwen3.5-4B-MTPLX-Optimized-Speed-V2",
+        "--dry-run",
+        "--json"
+      ],
+      "file": "misnamed_repo_dry_run_json.json",
+      "name": "misnamed_repo_dry_run_json",
+      "setup": "misnamed",
+      "stdin": null
+    },
+    {
+      "argv": [
+        "remove",
+        "Youssofal/Qwen3.5-4B-MTPLX-Optimized-Speed-V2",
+        "--missing-ok",
+        "--json"
+      ],
+      "file": "misnamed_repo_missing_ok_json.json",
+      "name": "misnamed_repo_missing_ok_json",
+      "setup": "misnamed",
+      "stdin": null
+    },
+    {
+      "argv": [
+        "remove",
+        "Youssofal/Qwen3.5-4B-MTPLX-Optimized-Speed-V2",
+        "--cache-dir",
+        "$TMP/models",
+        "--yes",
+        "--json"
+      ],
+      "file": "misnamed_repo_cache_dir_json.json",
+      "name": "misnamed_repo_cache_dir_json",
+      "setup": "misnamed",
+      "stdin": null
+    },
+    {
+      "argv": [
+        "remove",
+        "Youssofal/Qwen3.5-4B-MTPLX-Optimized-Speed-V2",
         "--yes",
         "--json"
       ],
       "file": "misnamed_bare_json.json",
       "name": "misnamed_bare_json",
+      "setup": "misnamed_bare",
+      "stdin": null
+    },
+    {
+      "argv": [
+        "remove",
+        "qwen35-4b-optimized-speed-v2",
+        "--yes",
+        "--json"
+      ],
+      "file": "misnamed_bare_alias_json.json",
+      "name": "misnamed_bare_alias_json",
+      "setup": "misnamed_bare",
+      "stdin": null
+    },
+    {
+      "argv": [
+        "remove",
+        "Qwen3.5-4B-MTPLX-Optimized-Speed-V2",
+        "--yes",
+        "--json"
+      ],
+      "file": "misnamed_bare_folder_json.json",
+      "name": "misnamed_bare_folder_json",
       "setup": "misnamed_bare",
       "stdin": null
     },

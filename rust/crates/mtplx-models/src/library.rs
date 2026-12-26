@@ -2060,9 +2060,23 @@ pub(crate) fn repo_id_from_model_ref(text: &str) -> Option<String> {
     crate::resolve::repo_id_from_ref(py_strip(text))
 }
 
+/// `is_another_build`: whether `path` holds another build of the pack
+/// `model_ref` asks for (`repo_id`). A folder can carry a published pack's
+/// name and hold something else; removing the pack must never take it. Only
+/// its own folder name does.
+#[must_use]
+pub fn is_another_build(model_ref: &str, repo_id: &str, path: &Path) -> bool {
+    path.file_name()
+        .is_none_or(|name| name.to_string_lossy() != py_strip(model_ref))
+        && path.is_dir()
+        && !path.is_symlink()
+        && !repo_folder_identity_ok(path, repo_id)
+}
+
 /// `resolve_cached_model_target`: the repository and the folder `model_ref`
 /// names in the download root, without touching anything. The folder need not
-/// exist (the default `<root>/<Owner--Name>` then).
+/// exist (the default `<root>/<Owner--Name>` then), and may hold another
+/// build when it does: check [`is_another_build`] before acting.
 ///
 /// `explicit_root` means the caller named `cache_dir` on purpose (and no
 /// search folders): that folder alone is searched, so copies in other roots
@@ -2175,10 +2189,7 @@ fn matching_entries(
             if seen.contains(&key) || !exists {
                 continue;
             }
-            // Another build under the pack's name is removed by its folder
-            // name only.
-            let real_folder = path.is_dir() && !path.is_symlink();
-            if !literal_entry && real_folder && !repo_folder_identity_ok(&path, repo_id) {
+            if is_another_build(raw_ref, repo_id, &path) {
                 continue;
             }
             seen.insert(key);
@@ -2193,6 +2204,7 @@ fn matching_entries(
 ///
 /// A symlink is unlinked and never followed; a folder is removed with
 /// everything in it, links inside it unlinked likewise; a file is refused.
+/// A folder that [`is_another_build`] is not the pack: nothing is removed.
 ///
 /// # Errors
 ///
@@ -2208,6 +2220,7 @@ pub fn remove_cached_model(
         resolve_cached_model_target(model_ref, cache_dir, search_dirs, explicit_root)?;
     let kind = std::fs::symlink_metadata(&path)
         .ok()
+        .filter(|_| !is_another_build(model_ref, &repo_id, &path))
         .map(|metadata| metadata.file_type());
     let (removed, size) = match kind {
         None => (false, 0),
