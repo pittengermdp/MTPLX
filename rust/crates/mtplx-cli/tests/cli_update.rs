@@ -114,7 +114,56 @@ impl Fake {
         Self::missing()
     }
 
-    /// `api/models/{repo}[/revision/{rev}]` and `api/models/{repo}/tree/{rev}`.
+    /// The commits of `repo` from `revision` back, newest first: the setups
+    /// number them in order.
+    fn commits(repo: &Value, revision: &str) -> Vec<String> {
+        let from = Self::revision(repo, revision).unwrap_or_default();
+        let mut commits: Vec<String> = repo["revisions"]
+            .as_object()
+            .expect("revisions")
+            .keys()
+            .filter(|commit| commit.as_str() <= from)
+            .cloned()
+            .collect();
+        commits.sort();
+        commits.reverse();
+        commits
+    }
+
+    /// `api/models/{repo}/paths-info/{commit}` for the one path asked for,
+    /// with the commit that last changed it. (Python does not ask.)
+    fn paths_info(&self, path: &str, wanted: &Value) -> Response {
+        let parts: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
+        let Some(repo) = self.setup["hub"].get(format!("{}/{}", parts[2], parts[3])) else {
+            return Self::missing();
+        };
+        let blob = |commit: &str| {
+            repo["revisions"][commit]
+                .as_array()
+                .expect("siblings")
+                .iter()
+                .find(|sibling| sibling["rfilename"] == wanted["paths"][0])
+                .map(|sibling| sibling["blobId"].clone())
+        };
+        let commits = Self::commits(repo, parts[5]);
+        let Some(now) = commits.first().and_then(|commit| blob(commit)) else {
+            return Self::json(200, "[]".to_owned());
+        };
+        let changed = commits
+            .iter()
+            .take_while(|commit| blob(commit).as_ref() == Some(&now))
+            .last();
+        let entry = json!([{
+            "type": "file",
+            "path": wanted["paths"][0],
+            "oid": now,
+            "lastCommit": { "id": changed },
+        }]);
+        Self::json(200, entry.to_string())
+    }
+
+    /// `api/models/{repo}[/revision/{rev}]`, `api/models/{repo}/tree/{rev}`
+    /// and `api/models/{repo}/commits/{rev}`.
     fn api(&self, parts: &[&str]) -> Response {
         let repo_id = format!("{}/{}", parts[2], parts[3]);
         let Some(repo) = self.setup["hub"].get(&repo_id) else {
@@ -126,6 +175,13 @@ impl Fake {
             };
             let info = json!({"id": repo_id, "sha": sha, "siblings": repo["revisions"][sha]});
             return Self::json(200, info.to_string());
+        }
+        if parts.len() == 6 && parts[4] == "commits" {
+            let commits: Vec<Value> = Self::commits(repo, parts[5])
+                .into_iter()
+                .map(|commit| json!({ "id": commit }))
+                .collect();
+            return Self::json(200, Value::from(commits).to_string());
         }
         if parts.len() == 6 && parts[4] == "tree" {
             let Some(sha) = Self::revision(repo, parts[5]) else {
@@ -254,6 +310,13 @@ async fn handle(State(fake): State<Arc<Fake>>, request: Request) -> Response {
         path.clone(),
         range.clone(),
     ));
+    if path.contains("/paths-info/") {
+        let body = axum::body::to_bytes(request.into_body(), 4096)
+            .await
+            .expect("a body");
+        let wanted = serde_json::from_slice(&body).expect("a JSON body");
+        return fake.paths_info(&path, &wanted);
+    }
     fake.answer(&path, range.as_deref()).await
 }
 
@@ -1036,6 +1099,46 @@ async fn a_pulled_stale_pack_is_current_and_updates() {
     let done = run(&tmp, &server, &update).await;
     assert_eq!(done.code, 0, "{}{}", done.stdout, done.stderr);
     assert_eq!(fake.fetched(), fetched, "the update fetches nothing");
+}
+
+/// A pack the port's earlier pull left: the marker names the new revision,
+/// `tokenizer.json` is still the old one. `pull` and `models --update` fetch
+/// it, for it was published before; a file nobody published is an edit.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pack_with_an_old_file_under_a_new_marker_is_mended() {
+    let setup = stale_setup();
+    let old = text(
+        &setup["files"]["models/Owner--Stale/tokenizer.json"],
+        "the old file",
+    );
+    let edited = old.replace("1.0", "9.9");
+    let commands: [&[&str]; 2] = [
+        &["pull", "Owner/Stale", "--json"],
+        &["models", "--update", "Owner/Stale", "--json"],
+    ];
+    for argv in commands {
+        let (_dir, tmp) = temp_dir();
+        build(&tmp, &setup);
+        let (server, fake) = serve(&setup, &Faults::default()).await;
+        let done = run(&tmp, &server, &["pull", "Owner/Stale"]).await;
+        assert_eq!(done.code, 0, "{}{}", done.stdout, done.stderr);
+        let file = tmp.join("models/Owner--Stale/tokenizer.json");
+        let current = std::fs::read_to_string(&file).expect("the new file");
+        let before = fake.fetched().len();
+
+        std::fs::write(&file, old).expect("put the old file back");
+        let done = run(&tmp, &server, argv).await;
+        assert_eq!(done.code, 0, "{argv:?} {}{}", done.stdout, done.stderr);
+        assert_eq!(std::fs::read_to_string(&file).expect("the file"), current);
+        assert_eq!(fake.fetched().len(), before + 1, "{:?}", fake.fetched());
+
+        std::fs::write(&file, &edited).expect("edit the file");
+        let done = run(&tmp, &server, argv).await;
+        // An update still refuses the edit, as Python's does.
+        assert_eq!(done.code, i32::from(argv[0] == "models"), "{argv:?}");
+        assert_eq!(std::fs::read_to_string(&file).expect("the file"), edited);
+        assert_eq!(fake.fetched().len(), before + 1, "{:?}", fake.fetched());
+    }
 }
 
 /// The port's `size_bytes` goes from the bytes it kept to the whole pack,
