@@ -276,7 +276,9 @@ def test_the_server_opens_its_browser_app_and_ends_it_when_it_exits(monkeypatch,
     monkeypatch.setattr(
         ac,
         "open_deepseek_harness_web",
-        lambda **kw: opened.append(kw) or {"ok": True, "pid": 4343, "url": "http://127.0.0.1:5/"},
+        lambda **kw: opened.append(kw) or {
+            "ok": True, "pid": 4343, "url": "http://127.0.0.1:5/?token=secret", "address": "http://127.0.0.1:5/",
+        },
     )
     monkeypatch.setattr(atexit, "register", lambda fn, *a: registered.append((fn, a)))
 
@@ -302,6 +304,25 @@ def test_the_server_opens_its_browser_app_and_ends_it_when_it_exits(monkeypatch,
     assert fn is ac.end_desktop_copy and call[:2] == (dh.CLIENT_ID, 4343)
     out = capsys.readouterr().out
     assert "browser app" in out and "telemetry" in out
+    assert "127.0.0.1:5" in out and "secret" not in out
+
+
+def test_web_log_is_private_before_the_server_writes(tmp_path, monkeypatch):
+    log = tmp_path / "web.log"
+    log.touch()
+    log.chmod(0o644)
+
+    def launch(argv, *, stdout, **kwargs):
+        assert os.fstat(stdout.fileno()).st_mode & 0o777 == 0o600
+        return SimpleNamespace(pid=4343)
+
+    monkeypatch.setattr(dh.sys, "platform", "darwin")
+    monkeypatch.setattr(dh, "resolve_executable", lambda: "dsh")
+    monkeypatch.setattr(dh, "_child_env", lambda plan: {})
+    monkeypatch.setattr(subprocess, "Popen", launch)
+    monkeypatch.setattr(dh, "_wait_until_serving", lambda *args: "http://127.0.0.1:4321/?token=example")
+    result = dh.start_web({"argv": ["dsh", "web"]}, workspace=str(tmp_path), log_path=log, open_browser=False)
+    assert result["address"] == "http://127.0.0.1:4321/"
 
 
 def test_ending_the_browser_app_never_touches_a_harness_it_did_not_start(tmp_path, monkeypatch):

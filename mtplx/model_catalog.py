@@ -23,9 +23,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable
 
-from mtplx.hf_loader import cached_model_is_complete, model_library_roots
+from mtplx.hf_loader import _read_json_dict, cached_model_is_complete, model_library_roots
 
 MEMORY_SAFETY_FACTOR = 1.5
+# 4K-context peak on M5 Max, rounded up to the next 0.01 GiB.
+_FOUR_B_V2_PEAK_GIB = 5.46
 # `mtplx pull` needs the bytes still to download plus this headroom. Files land
 # as `.incomplete` beside their final names and are renamed in place.
 DOWNLOAD_HEADROOM_GIB = 5.0
@@ -124,11 +126,54 @@ class CatalogModel:
 
 OFFICIAL_CATALOG: tuple[CatalogModel, ...] = (
     CatalogModel(
+        id="qwen35-4b-optimized-speed-v2",
+        display_name="Qwen 3.5 4B Optimized Speed V2",
+        detail="Full BF16 vision and calibrated multi-token prediction.",
+        hf_model_id="Youssofal/Qwen3.5-4B-MTPLX-Optimized-Speed-V2",
+        size_bytes=4_521_313_534,
+        peak_memory_gib=_FOUR_B_V2_PEAK_GIB,
+        recommended_tiers=frozenset({MODERN_TIER}),
+        aliases=(
+            "Qwen3.5-4B-MTPLX-Optimized-Speed-V2",
+            "qwen3.5-4b-mtplx-optimized-speed-v2",
+            "mtplx-qwen35-4b-optimized-speed-v2",
+            "mtplx-qwen35-4b-speed-v2",
+            "Qwen3.5 4B Optimized Speed V2",
+            "Qwen 3.5 4B Speed V2",
+        ),
+        vision_required=True,
+        expected_vision_tensors=_QWEN35_4B_VISION_TENSORS,
+        expected_vision_dtypes=_VISION_BF16,
+    ),
+    CatalogModel(
+        id="qwen35-4b-optimized-speed-v2-fp16",
+        display_name="Qwen 3.5 4B Optimized Speed V2 FP16",
+        detail=(
+            "Full FP16 vision and calibrated multi-token prediction. "
+            "FP16 build for M1 and M2 Macs."
+        ),
+        hf_model_id="Youssofal/Qwen3.5-4B-MTPLX-Optimized-Speed-V2-FP16",
+        size_bytes=4_521_321_027,
+        peak_memory_gib=_FOUR_B_V2_PEAK_GIB,
+        recommended_tiers=frozenset({LEGACY_TIER}),
+        aliases=(
+            "Qwen3.5-4B-MTPLX-Optimized-Speed-V2-FP16",
+            "qwen3.5-4b-mtplx-optimized-speed-v2-fp16",
+            "mtplx-qwen35-4b-optimized-speed-v2-fp16",
+            "mtplx-qwen35-4b-speed-v2-fp16",
+            "Qwen3.5 4B Optimized Speed V2 FP16",
+            "Qwen 3.5 4B Speed V2 FP16",
+        ),
+        vision_required=True,
+        expected_vision_tensors=_QWEN35_4B_VISION_TENSORS,
+        expected_vision_dtypes=_VISION_F16,
+    ),
+    CatalogModel(
         id="qwen35-4b-optimized-speed",
         display_name="Qwen 3.5 4B Optimized Speed",
         detail="4-bit quantization. Fastest fit for smaller Macs.",
         hf_model_id="Youssofal/Qwen3.5-4B-MTPLX-Optimized-Speed",
-        size_bytes=2_567_456_768,
+        size_bytes=3_234_536_770,
         peak_memory_gib=2.86,
         recommended_tiers=frozenset({MODERN_TIER}),
         aliases=(
@@ -148,7 +193,7 @@ OFFICIAL_CATALOG: tuple[CatalogModel, ...] = (
         display_name="Qwen 3.5 4B Optimized Quality",
         detail="8-bit quantization. Highest-fidelity 4B; 2x MTP multiplier.",
         hf_model_id="Youssofal/Qwen3.5-4B-MTPLX-Optimized-Quality",
-        size_bytes=4_576_426_393,
+        size_bytes=5_243_508_469,
         peak_memory_gib=4.75,
         recommended_tiers=frozenset({MODERN_TIER}),
         aliases=(
@@ -210,7 +255,7 @@ OFFICIAL_CATALOG: tuple[CatalogModel, ...] = (
         display_name="Qwen 3.5 9B Optimized Speed FP16",
         detail="FP16-friendly 9B speed artifact for M1 and M2 Macs.",
         hf_model_id="Youssofal/Qwen3.5-9B-MTPLX-Optimized-Speed-FP16",
-        size_bytes=7_783_301_181,
+        size_bytes=8_695_467_609,
         peak_memory_gib=10.5,
         recommended_tiers=frozenset({LEGACY_TIER}),
         aliases=(
@@ -309,7 +354,7 @@ OFFICIAL_CATALOG: tuple[CatalogModel, ...] = (
         hf_model_id="Youssofal/Qwen3.8-27B-MTPLX-Bare-Speed-FP16",
         # Exact byte sum of the published HF repo files (2026-08-15 tree API;
         # includes the restored bf16 vision tower, #263).
-        size_bytes=16_314_184_539,
+        size_bytes=16_314_267_110,
         # Same packs and tensor bytes as the parent; peak carried over.
         peak_memory_gib=20.0,
         recommended_tiers=frozenset({LEGACY_TIER}),
@@ -333,7 +378,7 @@ OFFICIAL_CATALOG: tuple[CatalogModel, ...] = (
         hf_model_id="Youssofal/Qwen3.8-27B-MTPLX-Optimized-Speed-FP16",
         # Exact byte sum of the published HF repo files (2026-08-15 tree API;
         # includes the restored bf16 vision tower, #263).
-        size_bytes=20_703_971_173,
+        size_bytes=20_704_053_825,
         # Same packs and tensor bytes as the parent; peak carried over.
         peak_memory_gib=25.0,
         recommended_tiers=frozenset({LEGACY_TIER}),
@@ -356,7 +401,7 @@ OFFICIAL_CATALOG: tuple[CatalogModel, ...] = (
         hf_model_id="Youssofal/Qwen3.8-27B-MTPLX-Optimized-Quality-FP16",
         # Exact byte sum of the published HF repo files (2026-08-15 tree API;
         # includes the restored bf16 vision tower, #263).
-        size_bytes=29_973_199_603,
+        size_bytes=29_973_282_261,
         # Same packs and tensor bytes as the parent; peak carried over.
         peak_memory_gib=33.0,
         recommended_tiers=frozenset({LEGACY_TIER}),
@@ -382,7 +427,7 @@ OFFICIAL_CATALOG: tuple[CatalogModel, ...] = (
         ),
         hf_model_id="Youssofal/Qwen4-35B-A3B-MTPLX-Bare-Speed",
         # Promoted v6 Bare-Speed (+3dn8) exact staged HF repo bytes (2026-12-10).
-        size_bytes=35_721_227_723,
+        size_bytes=35_721_227_803,
         peak_memory_gib=36.0,
         ssd_resident_memory_gib=24.0,
         gpu_pinned_memory_gib=36.0,
@@ -404,7 +449,7 @@ OFFICIAL_CATALOG: tuple[CatalogModel, ...] = (
         ),
         hf_model_id="Youssofal/Qwen4-35B-A3B-MTPLX-Optimized-Speed",
         # Promoted v6 Optimized-Speed exact staged HF repo bytes (2026-12-10).
-        size_bytes=38_316_662_660,
+        size_bytes=38_316_662_762,
         peak_memory_gib=48.0,
         ssd_resident_memory_gib=26.0,
         gpu_pinned_memory_gib=38.0,
@@ -425,10 +470,11 @@ OFFICIAL_CATALOG: tuple[CatalogModel, ...] = (
             "8-bit dynamic quant. Good coding speeds, closest to the original weights."
         ),
         hf_model_id="Youssofal/Qwen4-35B-A3B-MTPLX-Optimized-Quality",
-        size_bytes=52_224_670_754,
+        size_bytes=52_224_670_870,
         peak_memory_gib=64.0,
-        ssd_resident_memory_gib=40.0,
-        gpu_pinned_memory_gib=52.0,
+        # Measured M5 Max serving peak with SSD n-gram streaming + Lossless DFlash2: 43.0 GiB.
+        ssd_resident_memory_gib=43.0,
+        gpu_pinned_memory_gib=55.0,
         recommended_tiers=frozenset({MODERN_TIER}),
         aliases=(
             "mtplx-qwen4-35b-a3b-optimized-quality",
@@ -451,7 +497,7 @@ OFFICIAL_CATALOG: tuple[CatalogModel, ...] = (
         ),
         hf_model_id="Youssofal/Qwen4-35B-A3B-MTPLX-Bare-Speed-FP16",
         # Promoted v6 Bare-Speed (+3dn8) FP16 exact staged HF repo bytes (2026-12-10).
-        size_bytes=35_721_228_063,
+        size_bytes=35_721_228_165,
         peak_memory_gib=36.0,
         ssd_resident_memory_gib=24.0,
         gpu_pinned_memory_gib=36.0,
@@ -474,7 +520,7 @@ OFFICIAL_CATALOG: tuple[CatalogModel, ...] = (
         ),
         hf_model_id="Youssofal/Qwen4-35B-A3B-MTPLX-Optimized-Speed-FP16",
         # Promoted v6 Optimized-Speed FP16 exact staged HF repo bytes (2026-12-10).
-        size_bytes=38_316_662_133,
+        size_bytes=38_316_662_310,
         peak_memory_gib=48.0,
         ssd_resident_memory_gib=26.0,
         gpu_pinned_memory_gib=38.0,
@@ -496,10 +542,10 @@ OFFICIAL_CATALOG: tuple[CatalogModel, ...] = (
             "FP16 build for M1 and M2 Macs."
         ),
         hf_model_id="Youssofal/Qwen4-35B-A3B-MTPLX-Optimized-Quality-FP16",
-        size_bytes=52_224_677_072,
+        size_bytes=52_224_677_192,
         peak_memory_gib=64.0,
-        ssd_resident_memory_gib=40.0,
-        gpu_pinned_memory_gib=52.0,
+        ssd_resident_memory_gib=43.0,
+        gpu_pinned_memory_gib=55.0,
         recommended_tiers=frozenset({LEGACY_TIER}),
         aliases=(
             "mtplx-qwen4-35b-a3b-optimized-quality-fp16",
@@ -616,7 +662,7 @@ OFFICIAL_CATALOG: tuple[CatalogModel, ...] = (
             "agent tasks, slightly larger, and a little slower for short chats."
         ),
         hf_model_id="Youssofal/Qwen3.6-27B-MTPLX-Optimized-Speed-V2",
-        size_bytes=19_887_455_621,
+        size_bytes=20_808_943_860,
         peak_memory_gib=21.5,
         recommended_tiers=frozenset({MODERN_TIER}),
         aliases=(
@@ -740,7 +786,7 @@ OFFICIAL_CATALOG: tuple[CatalogModel, ...] = (
         display_name="Gemma 4 31B Optimized Speed",
         detail="High quality. Moderate speeds.",
         hf_model_id="Youssofal/Gemma4-MTPLX-Optimized-Speed",
-        size_bytes=17_715_574_400,
+        size_bytes=18_867_137_813,
         peak_memory_gib=18.0,
         recommended_tiers=frozenset({MODERN_TIER}),
         aliases=(
@@ -815,7 +861,7 @@ OFFICIAL_CATALOG: tuple[CatalogModel, ...] = (
         display_name="Inkling 2 Mini Bare Speed",
         detail="Fastest Inkling 2 Mini: 4-bit attention and output, with vision and speculative decoding.",
         hf_model_id="Youssofal/Inkling-2-Mini-MTPLX-Bare-Speed",
-        size_bytes=16_023_201_698,
+        size_bytes=16_023_218_577,
         peak_memory_gib=18.21,
         recommended_tiers=frozenset({MODERN_TIER}),
         aliases=("mtplx-inkling-2-mini-bare-speed", "Inkling 2 Mini Bare Speed", "MTPLX-Inkling-2-Mini-Bare-Speed", "Inkling-2-Mini-MTPLX-Bare-Speed"),
@@ -828,7 +874,7 @@ OFFICIAL_CATALOG: tuple[CatalogModel, ...] = (
         display_name="Inkling 2 Mini Optimized Speed",
         detail="Closer to the original weights: 8-bit attention, with vision and speculative decoding.",
         hf_model_id="Youssofal/Inkling-2-Mini-MTPLX-Optimized-Speed",
-        size_bytes=17_242_616_340,
+        size_bytes=17_237_102_492,
         peak_memory_gib=19.92,
         recommended_tiers=frozenset({MODERN_TIER}),
         aliases=("mtplx-inkling-2-mini-optimized-speed", "Inkling 2 Mini Optimized Speed", "MTPLX-Inkling-2-Mini-Optimized-Speed", "Inkling-2-Mini-MTPLX-Optimized-Speed"),
@@ -858,7 +904,7 @@ OFFICIAL_CATALOG: tuple[CatalogModel, ...] = (
         display_name="Inkling 2 Mini Bare Speed FP16",
         detail="Fastest Inkling 2 Mini: 4-bit attention and output, with vision and speculative decoding. FP16 build for M1 and M2 Macs.",
         hf_model_id="Youssofal/Inkling-2-Mini-MTPLX-Bare-Speed-FP16",
-        size_bytes=16_023_204_065,
+        size_bytes=16_023_221_900,
         peak_memory_gib=18.21,
         recommended_tiers=frozenset({LEGACY_TIER}),
         aliases=("mtplx-inkling-2-mini-bare-speed-fp16", "Inkling 2 Mini Bare Speed FP16", "MTPLX-Inkling-2-Mini-Bare-Speed-FP16", "Inkling-2-Mini-MTPLX-Bare-Speed-FP16"),
@@ -871,7 +917,7 @@ OFFICIAL_CATALOG: tuple[CatalogModel, ...] = (
         display_name="Inkling 2 Mini Optimized Speed FP16",
         detail="Closer to the original weights: 8-bit attention, with vision and speculative decoding. FP16 build for M1 and M2 Macs.",
         hf_model_id="Youssofal/Inkling-2-Mini-MTPLX-Optimized-Speed-FP16",
-        size_bytes=17_242_619_072,
+        size_bytes=17_237_106_207,
         peak_memory_gib=19.92,
         recommended_tiers=frozenset({LEGACY_TIER}),
         aliases=("mtplx-inkling-2-mini-optimized-speed-fp16", "Inkling 2 Mini Optimized Speed FP16", "MTPLX-Inkling-2-Mini-Optimized-Speed-FP16", "Inkling-2-Mini-MTPLX-Optimized-Speed-FP16"),
@@ -918,6 +964,7 @@ _MODERN_TOP_RECOMMENDATION_IDS = (
     "mimo-v26-qwen-9b-optimized-speed",
     "qwen35-9b-optimized-speed",
     "bonsai-2-27b-optimized-speed",
+    "qwen35-4b-optimized-speed-v2",
     "qwen35-4b-optimized-speed",
     "qwen35-4b-optimized-quality",
 )
@@ -972,10 +1019,59 @@ PACK_IDENTITIES: dict[str, PackIdentity] = {
 }
 
 
+def _qwen35_4b_speed_v2_identity_problem(path: Path, pack: CatalogModel) -> str | None:
+    """Exclude non-6-bit local builds (e.g. the 5-bit experiment at the same basename)."""
+
+    runtime_path = path / "mtplx_runtime.json"
+    config_path = path / "config.json"
+    if not runtime_path.is_file() and not config_path.is_file():
+        return None
+
+    def field(data: object, *keys: str) -> object:
+        for key in keys:
+            if not isinstance(data, dict):
+                return None
+            data = data.get(key)
+        return data
+
+    config = _read_json_dict(config_path)
+    runtime = _read_json_dict(runtime_path)
+    widths = [
+        field(runtime, "forge_provenance", "forge_recipe", "body_bits"),
+        field(config, "mtplx_policy", "recipe", "body_bits"),
+        *(field(section, key, "bits")
+          for section in (config, field(config, "text_config"))
+          for key in ("quantization", "quantization_config")),
+    ]
+    observed_bits = [value for value in widths if type(value) is int]
+    wrong_bits = [bits for bits in observed_bits if bits != 6]
+    if wrong_bits:
+        return (
+            f"its config/runtime recipe declares {wrong_bits[0]}-bit body weights, "
+            f"not {pack.display_name}"
+        )
+    if not observed_bits:
+        return (
+            f"its config/runtime metadata does not declare the published recipe "
+            f"for {pack.display_name}"
+        )
+    return None
+
+
+_QWEN35_4B_SPEED_V2_IDS = frozenset(
+    {
+        "qwen35-4b-optimized-speed-v2",
+        "qwen35-4b-optimized-speed-v2-fp16",
+    }
+)
+
+
 def pack_identity_problem(path: str | Path, pack: CatalogModel) -> str | None:
     """Why the folder at ``path`` is not ``pack`` although it carries its name;
     None when it is, or when the catalog pins no identity for ``pack``."""
 
+    if pack.id in _QWEN35_4B_SPEED_V2_IDS:
+        return _qwen35_4b_speed_v2_identity_problem(Path(path), pack)
     expected = PACK_IDENTITIES.get(pack.id)
     if expected is None:
         return None
@@ -1140,7 +1236,7 @@ def catalog_model_matching(ref: str | Path | None) -> CatalogModel | None:
             norm_cache_repo = _normalized(cache_repo_id)
             for model in OFFICIAL_CATALOG:
                 if norm_cache_repo == _normalized(model.hf_model_id):
-                    if model.id in PACK_IDENTITIES and folder.is_dir() and pack_identity_problem(folder, model):
+                    if folder.is_dir() and pack_identity_problem(folder, model):
                         continue
                     return model
             return None
@@ -1160,8 +1256,8 @@ def catalog_model_matching(ref: str | Path | None) -> CatalogModel | None:
             basename_candidates = candidates | {repo_basename}
             matched = normalized in candidates or basename in basename_candidates
         if matched:
-            # A folder under a pack's name is that pack only if it says so (PACK_IDENTITIES).
-            if model.id in PACK_IDENTITIES and folder.is_dir() and pack_identity_problem(folder, model):
+            # A folder under a pack's name is that pack only if its metadata agrees.
+            if folder.is_dir() and pack_identity_problem(folder, model):
                 continue
             return model
     return None
@@ -1219,9 +1315,15 @@ def recommended_catalog_ids(
         trio4_35b = [f"{model_id}-fp16" for model_id in trio4_35b]
     qwen4_opt_s, qwen4_bare, qwen4_opt_q = trio4_35b
 
-    # Safe 8 GB fallback on BOTH modern and M1/M2 legacy Macs (no FP16 4B build
-    # exists; allowing 4B prevents an empty/unpickable catalog on 8 GB M1/M2).
+    # Keep the smaller pack first on tight Macs (< 8.19 GiB comfortable floor).
+    tiny_v2 = (
+        "qwen35-4b-optimized-speed-v2-fp16"
+        if chip_tier == LEGACY_TIER
+        else "qwen35-4b-optimized-speed-v2"
+    )
     tiny_ids = ["qwen35-4b-optimized-speed", "qwen35-4b-optimized-quality"]
+    tight = memory_gib is not None and 0 < memory_gib < _FOUR_B_V2_PEAK_GIB * MEMORY_SAFETY_FACTOR
+    tiny_ids.insert(1 if tight else 0, tiny_v2)
 
     if memory_gib is None or memory_gib <= 0:
         if chip_tier == LEGACY_TIER:
@@ -1260,10 +1362,13 @@ def recommended_catalog_ids(
         return [*inkling_24, *small, "bonsai-2-27b-optimized-speed", *tiny_ids]
 
     if memory_gib < 48:
-        # 32 GB: Inkling 2 Mini Bare-Speed #1, then Qwen 3.8 27B Opt-Speed.
+        # 32 GB: Inkling 2 Mini Bare-Speed #1, then Qwen 3.8 27B Opt-Speed, with
+        #        Qwen4-35B Bare-Speed right below Inkling/27B as an honest tight fit
+        #        (24 GiB SSD resident <= 32 GiB < 36 GiB comfortable floor).
         # 36 GB: Qwen4-35B Bare-Speed #1 (fits 36 GB w/ 77K ctx via SSD n-gram),
         #        then Inkling 2 Mini Bare-Speed, then Qwen 3.8 27B Opt-Speed.
         lead_qwen4 = [qwen4_bare] if memory_gib >= 36 else []
+        tight_qwen4 = [qwen4_bare] if memory_gib < 36 else []
         lead_inkling = [inkling_trio[0]] if inkling_trio else []
         rest_inkling = inkling_trio[1:] if inkling_trio else []
         if speed27_v2 is None:
@@ -1273,6 +1378,7 @@ def recommended_catalog_ids(
                 trio38[0],
                 *rest_inkling,
                 *trio38[1:],
+                *tight_qwen4,
                 *small,
                 speed27,
                 "gemma4-optimized-speed",
@@ -1286,6 +1392,7 @@ def recommended_catalog_ids(
             trio38[0],
             *rest_inkling,
             *trio38[1:],
+            *tight_qwen4,
             speed27_v2,
             speed27,
             *small,
@@ -1296,9 +1403,10 @@ def recommended_catalog_ids(
             *tiny_ids,
         ]
 
-    # 48+ GiB: Qwen4-35B leads every tier (Opt-Speed at 48 GB; Opt-Quality at
-    # 64+ GB), with Flash-Next joining on modern M3-M5 Macs from 96 GiB and
-    # pairing right beside Qwen4-35B Opt-Quality from 192 GiB.
+    # 48+ GiB: Qwen4-35B leads every tier (Opt-Speed at 48-64 GB, where 64 GB
+    # keeps 48 GiB usable GPU RAM so 43 GiB Opt-Quality is a tight fit;
+    # Opt-Quality leads from 96+ GB), with Flash-Next joining on modern M3-M5
+    # Macs from 96 GiB and pairing right beside Qwen4-35B Opt-Quality from 192 GiB.
     tail_common = [
         *inkling_trio,
         *trio38,
@@ -1317,7 +1425,7 @@ def recommended_catalog_ids(
         return [qwen4_opt_s, qwen4_bare, *tail_common]
 
     if memory_gib < 96:
-        return [qwen4_opt_q, qwen4_opt_s, qwen4_bare, *tail_common]
+        return [qwen4_opt_s, qwen4_bare, qwen4_opt_q, *tail_common]
 
     if memory_gib < 192:
         if chip_tier == LEGACY_TIER:
@@ -1474,9 +1582,7 @@ def scan_installed_models(
     def _catalog_for_install(target: Path, repo_ref: str | None = None) -> CatalogModel | None:
         if repo_ref:
             match = catalog_model_matching(repo_ref)
-            if match is not None and not (
-                match.id in PACK_IDENTITIES and pack_identity_problem(target, match)
-            ):
+            if match is not None and not pack_identity_problem(target, match):
                 return match
         return catalog_model_matching(target)
 

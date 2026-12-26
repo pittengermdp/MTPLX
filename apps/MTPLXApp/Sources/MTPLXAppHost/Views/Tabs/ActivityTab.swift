@@ -29,6 +29,8 @@ struct ActivityTab: View {
         let sessionBank = backend.sessionBank ?? sessions?.sessionBank
         let inFlight = backend.inFlight
         let recent = backend.snapshot?.recent ?? []
+        let completedTurn = backend.lastCompleted
+        let completedLane = DrafterLaneReadout.fromTurn(completedTurn)
 
         Group {
             if backend.daemonState.kind == .stopped {
@@ -55,8 +57,8 @@ struct ActivityTab: View {
                         // Why the last turn was fast or slow comes before the
                         // history: the 32-row table used to push both truth
                         // cards a few screens down.
-                        speedTruthCard(latest: backend.latest)
-                        cacheTruthCard(latest: backend.latest, sessionBank: sessionBank)
+                        speedTruthCard(latest: completedTurn, lane: completedLane)
+                        cacheTruthCard(latest: completedTurn, lane: completedLane)
                         recentRequestsCard(recent: recent)
                         cacheSummaryCard(sessions: sessions, sessionBank: sessionBank)
                         bankCard(sessionBank: sessionBank)
@@ -181,9 +183,16 @@ struct ActivityTab: View {
 
     @ViewBuilder
     private func inFlightCard(requests: [InFlightRequest]) -> some View {
-        Card(tr("In Flight"), subtitle: requests.isEmpty ? tr("No active requests.") : tr("%lld active", requests.count)) {
+        Card(tr("In Flight"), subtitle: backend.inFlightSubtitle) {
             if requests.isEmpty {
                 PillBadge(text: tr("idle"), systemImage: "moon.stars", tint: .secondary)
+            } else if let lane = DrafterLaneReadout.active(
+                inFlight: requests,
+                snapshot: backend.snapshot,
+                now: Date().timeIntervalSince1970,
+                maxAge: backend.snapshotFreshnessMaxAge
+            ) {
+                PillBadge(text: lane.label, systemImage: "bolt.fill", tint: Brand.accentChrome)
             }
         } content: {
             if requests.isEmpty {
@@ -215,8 +224,9 @@ struct ActivityTab: View {
                 Text(tr("· %@ ago", Format.duration(request.ageS)))
                     .font(.caption)
                     .foregroundStyle(.tertiary)
-                if let session = request.sessionId {
-                    PillBadge(text: tr("session %@", String(session.prefix(8))),
+                if let session = request.sessionId,
+                   !session.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    PillBadge(text: tr("session %@", Format.sessionFingerprint(session)),
                               systemImage: "person.crop.circle",
                               tint: Brand.accentChrome)
                 }
@@ -262,6 +272,11 @@ struct ActivityTab: View {
                       systemImage: "text.alignleft")
                     .labelStyle(.titleAndIcon)
                     .font(.caption2)
+                if let generated = request.generatedTokens, generated > 0 {
+                    Text(tr("%@ output tok", Format.integer(generated)))
+                        .font(.caption2.monospacedDigit())
+                        .fixedSize()
+                }
                 if let model = request.model {
                     Label(model,
                           systemImage: "cube.box")
@@ -346,7 +361,7 @@ struct ActivityTab: View {
 
     private func recentFigures(_ metric: MetricsLatest) -> some View {
         HStack {
-            Text(metric.sessionId.map { String($0.prefix(12)) } ?? "--")
+            Text(Format.sessionFingerprint(metric.sessionId))
                 .font(.system(.caption, design: .monospaced))
                 .frame(minWidth: 120, maxWidth: .infinity, alignment: .leading)
                 .lineLimit(1)
@@ -396,7 +411,7 @@ struct ActivityTab: View {
     }
 
     @ViewBuilder
-    private func speedTruthCard(latest: MetricsLatest?) -> some View {
+    private func speedTruthCard(latest: MetricsLatest?, lane: DrafterLaneReadout?) -> some View {
         Card(tr("Speed"), subtitle: tr("Where the last agent turn spent time.")) {
             if let latest {
                 PillBadge(
@@ -424,7 +439,7 @@ struct ActivityTab: View {
                 }
                 truthRow(
                     tr("Agent lane"),
-                    agentLaneText(latest),
+                    agentLaneText(latest, lane: lane),
                     systemImage: "point.3.connected.trianglepath.dotted",
                     tint: agentLaneTint(latest)
                 )
@@ -474,20 +489,14 @@ struct ActivityTab: View {
         return parts.isEmpty ? tr("No speed data yet.") : parts.joined(separator: " · ")
     }
 
-    private func agentLaneText(_ latest: MetricsLatest?) -> String {
+    private func agentLaneText(_ latest: MetricsLatest?, lane: DrafterLaneReadout?) -> String {
         AgentLaneReadout.text(
             latest: latest,
             snapshotResolvedEffort: backend.snapshot?.resolvedReasoningEffort
                 ?? backend.snapshot?.profile.string("resolved_reasoning_effort"),
             snapshotSettingsEffort: backend.snapshot?.settings.reasoningEffort,
-            blockDrafter: blockDrafter(latest)
+            drafterLane: lane
         )
-    }
-
-    /// Set while the block drafter owns drafting: the lane is then
-    /// named by its block width, never by an MTP depth.
-    private func blockDrafter(_ latest: MetricsLatest?) -> BlockDrafterReadout? {
-        BlockDrafterReadout(health: backend.health, settings: backend.settings, latest: latest)
     }
 
     private func decodeSpeedText(_ latest: MetricsLatest?) -> String {
@@ -694,7 +703,7 @@ struct ActivityTab: View {
     }
 
     @ViewBuilder
-    private func cacheTruthCard(latest: MetricsLatest?, sessionBank: SessionBank?) -> some View {
+    private func cacheTruthCard(latest: MetricsLatest?, lane: DrafterLaneReadout?) -> some View {
         Card(tr("Cache"), subtitle: tr("Why the last agent turn was fast or slow.")) {
             if let label = frontierBadgeText(latest) {
                 PillBadge(
@@ -734,7 +743,7 @@ struct ActivityTab: View {
                 )
                 truthRow(
                     tr("Generation"),
-                    generationTruthText(latest),
+                    generationTruthText(latest, lane: lane),
                     systemImage: "brain.head.profile",
                     tint: latest?.requestEnableThinking == false ? .mtplxWarning : Brand.accentChrome
                 )
@@ -748,14 +757,6 @@ struct ActivityTab: View {
                         ? .mtplxWarning
                         : .secondary
                 )
-                if let diagnostic = sessionBank?.lastPrefixDiagnostic {
-                    truthRow(
-                        tr("Prefix diagnostic"),
-                        prefixDiagnosticText(diagnostic),
-                        systemImage: "scope",
-                        tint: diagnostic.string("miss_reason") == nil ? .secondary : .mtplxWarning
-                    )
-                }
             }
         }
     }
@@ -1070,20 +1071,11 @@ struct ActivityTab: View {
         return remaining > 0 ? "\(visible), +\(remaining)" : visible
     }
 
-    private func generationTruthText(_ latest: MetricsLatest?) -> String {
+    private func generationTruthText(_ latest: MetricsLatest?, lane: DrafterLaneReadout?) -> String {
         guard let latest else { return tr("No generation data yet.") }
         var parts: [String] = []
-        let mode = (latest.requestGenerationMode ?? "mtp").lowercased()
-        if let blockDrafter = blockDrafter(latest) {
-            parts.append(blockDrafter.label)
-        } else if mode == "ar" {
-            parts.append(tr("Baseline"))
-        } else {
-            let depth = latest.requestEffectiveMtpDepth
-                ?? latest.mtpDepth
-                ?? latest.requestDepth
-                ?? latest.speculativeDepth
-            parts.append(depth.map { tr("MTP D%lld", $0) } ?? tr("MTP"))
+        if let lane {
+            parts.append(lane.label)
         }
         let reasoningMode = latest.requestReasoningMode
             ?? (latest.requestEnableThinking == false ? "off" : "on")
@@ -1147,23 +1139,6 @@ struct ActivityTab: View {
         return parts.joined(separator: " · ")
     }
 
-    private func prefixDiagnosticText(_ diagnostic: DynamicObject) -> String {
-        let reason = CacheExplanation.missReason(diagnostic.string("miss_reason"))
-            ?? tr("no miss")
-        var parts = [reason]
-        if let matched = diagnostic.int("common_prefix_tokens")
-            ?? diagnostic.int("matched_prefix_len") {
-            parts.append(tr("matched %@", Format.integer(matched)))
-        }
-        if let boundary = diagnostic.int("nearest_boundary_tokens") {
-            parts.append(tr("boundary %@", Format.integer(boundary)))
-        }
-        if let newPrefill = diagnostic.int("new_prefill_tokens") {
-            parts.append(tr("new %@", Format.integer(newPrefill)))
-        }
-        return parts.joined(separator: " · ")
-    }
-
     @ViewBuilder
     private func bankCard(sessionBank: SessionBank?) -> some View {
         Card(tr("SessionBank"), subtitle: tr("Block-prefix reuse across requests and restarts.")) {
@@ -1214,8 +1189,9 @@ struct ActivityTab: View {
                                     .foregroundStyle(.tertiary)
                                     .monospacedDigit()
                             }
-                            if let session = eviction.string("session_id") {
-                                Text(String(session.prefix(8)))
+                            if let session = eviction.string("session_id"),
+                               !session.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                Text(Format.sessionFingerprint(session))
                                     .font(.caption2)
                                     .foregroundStyle(.tertiary)
                                     .monospacedDigit()
@@ -1236,7 +1212,7 @@ struct ActivityTab: View {
                 Circle()
                     .fill(isHot ? Color.mtplxSuccess : Color.gray)
                     .frame(width: 8, height: 8)
-                Text(String(prefix.sessionId.prefix(12)))
+                Text(Format.sessionFingerprint(prefix.sessionId))
                     .font(.system(.caption, design: .monospaced).weight(.medium))
                     .lineLimit(1)
                 Spacer()
@@ -1307,7 +1283,7 @@ struct ActivityTab: View {
             Image(systemName: "circle.fill")
                 .font(.caption2)
                 .foregroundStyle(session.inFlight == true ? Color.mtplxSuccess : .secondary)
-            Text(session.sessionId)
+            Text(Format.sessionFingerprint(session.sessionId))
                 .font(.system(.callout, design: .monospaced))
                 .lineLimit(1)
             Spacer()

@@ -3,6 +3,7 @@
 from contextlib import contextmanager
 from contextvars import ContextVar
 from itertools import chain
+import json
 import logging
 from pathlib import Path
 import shlex
@@ -113,6 +114,9 @@ def _feed_dflash2_observer(
     if chunk_rows <= 0:
         return
     pre = int(pre_offset)
+    if pre == 0 and obs.logical_len:
+        # A near restore may have lacked boundary logits. A cold retry owns no old rows.
+        obs.reset()
     keep_from = _dflash2_keep_from(obs, total_tokens=total_tokens)
     if keep_from is not None:
         chunk_end = pre + chunk_rows
@@ -435,6 +439,24 @@ def _maybe_attach_inkling_dflash2(
     }
 
 
+def _calibrated_v2_layout(path: Path, config: dict) -> tuple[int, int] | None:
+    """load_target already checked rotation, affine groups, expert modes and manifest agreement."""
+    from .hadamard import CALIBRATION_KEY, calibrated_layout
+
+    if not isinstance(config, dict) or CALIBRATION_KEY not in config:
+        return None
+    stamp = path / "mtplx-pack.json"
+    if not stamp.exists():
+        return None
+    # Earlier experimental fits can share the converter's moments and geometry.
+    pack = json.loads(stamp.read_text())
+    if not isinstance(pack, dict):
+        return None
+    if "calibrated_affine_sha256" in pack or "calibrated_experts_sha256" in pack or pack.get("precision_variant"):
+        return None
+    return calibrated_layout(pack, config)
+
+
 class InklingRuntime(MTPLXRuntime):
     backend_id = "inkling2_loop"
     #: The one-copy conversation store banks this runtime's prompts and answers as leases on the
@@ -452,16 +474,17 @@ class InklingRuntime(MTPLXRuntime):
         speculation_mode: str | None = None,
     ):
         model, vision, config = load_target(path)
+        self.calibrated_v2_layout = _calibrated_v2_layout(path, config)
         prompt_flash.set_model_dtype(model.embed_tokens.weight.dtype)   # the type the width rule's proof checks
         # M1 to M4: the plain form's first-use proofs, here before ready; the width rule only reads their verdicts.
         self.prompt_flash_proof = prompt_flash.prove_at_load()
         # One proof cache for this pack: the vocabulary panel, the sorted expert read and
         # expert fusion all record through the cache the model's resolver owns.
-        self.kernel_proofs = model.proof_pack(str(mx.default_device()))[0]
-        expert_fusion.bind(model, self.kernel_proofs)
+        kernel_proofs = model.proof_pack(str(mx.default_device()))[0]
+        expert_fusion.bind(model, kernel_proofs)
         tokenizer = _load_tokenizer_resilient(path, config)
         tokenizer.inkling_protocol = True
-        super().__init__(model, tokenizer, path, mtp, contract or MTPContract())
+        super().__init__(model, tokenizer, path, mtp, contract or MTPContract(), kernel_proofs=kernel_proofs)
         self.vision_tower = VisionTower(config["vision_config"], vision)
         self.drafter = Drafter(path, config["mtp_config"], model) if mtp else None
         self.dflash2 = None
@@ -500,7 +523,9 @@ class InklingRuntime(MTPLXRuntime):
             )
             if self.dflash2 is not None:
                 from .dflash2 import FastTreeVerifier
+                from .dflash2.history import producer_identity
 
+                self.dflash2.history_identity = producer_identity(self)
                 self.dflash2_bytes = int(self.dflash2.drafter.nbytes)
                 self.dflash2_verifier = FastTreeVerifier(self)
         self.trunk_entries = len(model.visit_order) * 2
@@ -540,9 +565,9 @@ class InklingRuntime(MTPLXRuntime):
                 wide = engine_site.warm(self, widths=wide_widths)
                 self.engine_warm.setdefault("widths", {}).update(wide.get("widths") or {})
                 self.engine_warm["widest_seconds"] = wide.get("seconds")
-            # The DSpark round as one program for 1 to 7 proposals (lane L7), recorded and checked
-            # before ready, so no request records; the pool below is read after it. The variant the
-            # served loop runs: the committing round unless MTPLX_INKLING_ROUND_COMMIT=0.
+            # Warm every sampled DSpark depth for the cost table. With a block
+            # drafter attached, only the endpoints of the two additional sampler
+            # modes warm here. The pool is measured after all widest programs.
             self.round_warm = (round_program.warm(self, commit=round_commit_enabled())
                                if self.drafter is not None else {"skipped": "no drafter"})
             # Pre-warm DFlash2 native tree-verify replay buckets and self-calibrate AdaptiveTreeBudget
@@ -551,7 +576,8 @@ class InklingRuntime(MTPLXRuntime):
                 try:
                     from .dflash2 import fast_verify
 
-                    self.dflash2_warm = fast_verify.warm(self, widths=(4, 8, 12, 16))
+                    warm_widths = (4, 8, 12, 16) if self.dflash2.budget.nax else (4, 8)
+                    self.dflash2_warm = fast_verify.warm(self, widths=warm_widths)
                     verify_ms = self.dflash2_warm.get("verify_ms") or {}
                     if verify_ms:
                         self.dflash2.budget.calibrate_from_buckets(verify_ms)
@@ -1234,7 +1260,7 @@ class InklingRuntime(MTPLXRuntime):
         h, features = self.model.forward(
             ids,
             cache[: self.trunk_entries],
-            capture_ids=self.model.capture_ids if self.drafter is not None else (),
+            capture_ids=self.model.capture_ids if self.drafter is not None or getattr(self, "dflash2", None) else (),
             tapes=tapes,
         )
         return self.model.head(h), features, tapes

@@ -4019,6 +4019,7 @@ _BENIGN_COLD_START_LIFECYCLE_DECLINES = frozenset(
     {
         "key_new",
         "recording",
+        "request_start",
         "verifying",
         "warming",
     }
@@ -4039,6 +4040,8 @@ _BENIGN_FAMILY_VERIFY_DECLINES = frozenset(
         *(f"native_site:{name}" for name in _BENIGN_COLD_START_LIFECYCLE_DECLINES),
         *(f"dflash2_draft_{name}" for name in _BENIGN_COLD_START_LIFECYCLE_DECLINES),
         *(f"dflash2_verify_{name}" for name in _BENIGN_COLD_START_LIFECYCLE_DECLINES),
+        *(f"block_draft_propose_{name}" for name in _BENIGN_COLD_START_LIFECYCLE_DECLINES),
+        *(f"block_draft_verify_{name}" for name in _BENIGN_COLD_START_LIFECYCLE_DECLINES),
         "block_draft_propose_compiled",
         "block_draft_verify_compiled",
     }
@@ -4052,7 +4055,12 @@ def _is_benign_family_verify_decline(key: str) -> bool:
     normalized = str(key).strip()
     if normalized.startswith("native_site:"):
         normalized = normalized[len("native_site:") :]
-    for prefix in ("dflash2_draft_", "dflash2_verify_"):
+    for prefix in (
+        "dflash2_draft_",
+        "dflash2_verify_",
+        "block_draft_propose_",
+        "block_draft_verify_",
+    ):
         if normalized.startswith(prefix):
             normalized = normalized[len(prefix) :]
             break
@@ -4296,7 +4304,7 @@ def _run_verify_family_serve(
                     )
                 time.sleep(2.0)
 
-            def _measure(mode: str, salt: str) -> dict[str, Any]:
+            def _measure(mode: str, salt: str, *, max_tokens: int | None = None) -> dict[str, Any]:
                 body: dict[str, Any] = {
                     "model": model_path.name,
                     "messages": [
@@ -4309,7 +4317,7 @@ def _run_verify_family_serve(
                             ),
                         }
                     ],
-                    "max_tokens": tokens_per_row,
+                    "max_tokens": tokens_per_row if max_tokens is None else int(max_tokens),
                     "stream": False,
                 }
                 headers = {"Content-Type": "application/json"}
@@ -4331,7 +4339,11 @@ def _run_verify_family_serve(
                     )
                 return stats
 
-            _measure("mtp", "warmup")  # first-load warm; discarded
+            # Warm through at least 256 tokens with a single-digit salt matching
+            # "mtp-0"/"mtp-1" length so every block_draft ReplaySite context
+            # bucket touched by measured samples finishes capture+verify+live
+            # during the discarded warmup rather than burning sample 0.
+            _measure("mtp", "mtp-9", max_tokens=max(tokens_per_row, 256))  # first-load warm; discarded
             for depth, mode in ((0, "ar"), (None, "mtp")):
                 samples = [_measure(mode, f"{mode}-{index}") for index in range(reps)]
                 if mode != "ar":

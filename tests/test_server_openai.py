@@ -596,6 +596,85 @@ def test_native_preflight_failure_keeps_startup_on_the_serial_path(monkeypatch):
     assert state.native_cohort_install_fallback.endswith("native cache check failed")
 
 
+@pytest.mark.parametrize("mode", ["serial", "ar_batch"])
+def test_qwen4_health_follows_live_decode_slots(mode):
+    state = _fake_state()
+    state.args.scheduler_mode = mode
+    state.foreground_count = lambda: 4
+    snapshot = {"active": 4, "decode_ready": 4, "stats": {"peak_active_lanes": 4}}
+    hooks = SimpleNamespace(qwen4_coordinator=object())
+    state.v3_scheduler = SimpleNamespace(
+        scheduler=SimpleNamespace(hooks=hooks), health_snapshot=lambda: snapshot
+    )
+    live = openai._mtplx_scheduler_state(state)
+    assert live["mode"] == mode
+    assert live["active_lane"] == live["scheduler_policy"] == "v3_continuous_batch"
+    assert live["mtp_disabled_reason"] is None
+
+    # Leave the foreground count and historical peak at four.
+    for ready in (1, 0):
+        snapshot.update(active=ready, decode_ready=ready, waiting=4 - ready)
+        assert openai._mtplx_scheduler_state(state)["active_lane"] != "v3_continuous_batch"
+    snapshot.update(active=4, decode_ready=4, waiting=0)
+    hooks.qwen4_coordinator = None
+    assert openai._mtplx_scheduler_state(state)["active_lane"] != "v3_continuous_batch"
+
+
+def test_hyper_singleton_precedes_qwen4_peer_detection():
+    from mtplx.batching.v3_scheduler import V3SchedulerConfig, V3ServerSchedulerAdapter
+    from mtplx.server.hyper import HyperAdmissionGate
+
+    state = _fake_state()
+    state.args.scheduler_mode = "hyper"
+    state.hyper_gate = HyperAdmissionGate()
+    hooks = openai._ServerV3SchedulerHooks(state)
+    gate = hooks.qwen4_concurrency_gate = openai._Qwen4ConcurrencyGate()
+    state.v3_scheduler = V3ServerSchedulerAdapter(
+        config=V3SchedulerConfig(max_lanes=4), hooks=hooks
+    )
+    gate.enter_solo()
+    try:
+        assert openai._enter_v3_scheduler_adapter(state, {}) == (False, None)
+        assert gate.active_v3 == 0
+    finally:
+        gate.leave_solo()
+        state.v3_scheduler.shutdown()
+
+
+@pytest.mark.parametrize("drafted,accepted,executed", [(0, 0, "off"), (5, 3, "mtp")])
+def test_qwen4_slot_receipt_does_not_reuse_prior_solo_drafter(
+    monkeypatch, drafted, accepted, executed
+):
+    from mtplx.engine.contracts import EnergySource
+
+    state = _fake_state()
+    state.args.speculation = "block-drafter"
+    state._last_block_draft_width_counts = {"8": 129, "4": 321}
+    done = Future()
+    done.set_result(SimpleNamespace(
+        emitted_tokens=[65, 66, 67, 68, 69], decode_rounds_run=2, accepted_draft_tokens=accepted,
+        metadata={"qwen4_drafted_tokens": drafted},
+    ))
+    state.v3_scheduler = SimpleNamespace(
+        model_scheduler=SimpleNamespace(submit_foreground=lambda: None),
+        submit_request=lambda spec: done,
+    )
+    monkeypatch.setattr(openai, "detect_energy_telemetry", lambda: (EnergySource.UNAVAILABLE, None))
+    monkeypatch.setattr(openai, "_capture_request_telemetry_baseline", lambda *a, **kw: None)
+    monkeypatch.setattr(openai, "_record_request_metrics", lambda *_: False)
+    allocator = {"active_memory_bytes": 123, "cache_memory_bytes": 45, "peak_memory_bytes": 200}
+    monkeypatch.setattr(openai, "_mlx_allocator_public_stats", lambda: allocator)
+    stats = openai._run_v3_scheduler_generation_dispatched(
+        state, [1, 2], response_id="v3", kwargs={"generation_mode": "mtp"}
+    )["stats"]
+    assert allocator.items() <= stats.items()
+    assert stats["drafted_tokens"] == drafted
+    assert stats["accepted_drafts"] == accepted
+    assert stats["rejected_drafts"] == drafted - accepted
+    assert stats["smode_runtime"]["speculation_active"] == executed
+    assert "last_verify_width_counts" not in stats["runtime_receipt"]["smode_runtime"]
+
+
 def test_mtp_batch_scheduler_health_reports_real_width_and_acceptance():
     state = _mtp_batch_dispatch_state()
     state.mtp_batch_lane.numerics_profile = "balanced"
@@ -1950,6 +2029,7 @@ def test_vision_splice_kwargs_always_match_callee_signatures():
     import mtplx.runtime
     import mtplx.vision.splice
     from mtplx.engine import cohort_qwen35
+    from mtplx.models.inkling.batch_generation import InklingBatchRequest
 
     # Inkling's and block-draft's loops are imported where called (generate_mtpk /
     # _maybe_generate_block_draft), so both modules are scanned for signatures.
@@ -1962,7 +2042,10 @@ def test_vision_splice_kwargs_always_match_callee_signatures():
         Path(mtplx.block_draft.serve_loop.__file__),
     ]
 
-    defs: dict[str, tuple[bool, bool]] = {}
+    # The dataclass constructor is generated and has no __init__ node in the source.
+    defs: dict[str, tuple[bool, bool]] = {
+        InklingBatchRequest.__name__: ("vision_splice" in inspect.signature(InklingBatchRequest).parameters, False)
+    }
     calls: list[tuple[str, int, ast.expr]] = []
     for source in sources:
         tree = ast.parse(source.read_text())
@@ -3047,6 +3130,27 @@ def test_startup_browser_urls_use_auth_bootstrap_when_api_key_is_required():
     assert "mtplx_api_key=key+with+space" in chat_url
     assert "next=%2F" in chat_url
     assert "next=%2Fdashboard%2F" in dashboard_url
+
+
+def test_loaded_model_discovery_tracks_chat_vision_and_auth():
+    state = _fake_state(api_key="test-key")
+    client = TestClient(create_app(state))
+    url = "/api/v1/models"
+    assert client.get(url).status_code == 401
+    client.headers["Authorization"] = "Bearer test-key"
+    assert client.get(url, headers={"Origin": "https://foreign.invalid"}).status_code == 403
+    for vision in (False, True):
+        state._vision_spec_cache = object() if vision else None
+        [model] = client.get(url).json()["models"]
+        [chat] = client.get("/v1/models").json()["data"]
+        assert model["type"] == "llm"
+        assert model["key"] == chat["id"]
+        assert model["capabilities"]["vision"] is chat["supports_vision"] is vision
+        [instance] = model["loaded_instances"]
+        assert instance["id"] == chat["id"]
+        assert instance["config"]["context_length"] == state.context_window
+    state.chat_enabled = False
+    assert client.get(url).json() == {"models": []}
 
 
 def test_openai_server_auth_and_rate_limit_fake_state():
@@ -6321,6 +6425,29 @@ def test_tool_template_schema_failure_retries_with_compact_contract(legacy_rewri
     assert first_messages == second_messages
     assert "MTPLX tool contract:" in second_messages[0]["content"]
     assert "emit one declared <tool_call> now" in second_messages[0]["content"]
+
+
+@pytest.mark.parametrize(
+    "controls, mode, enabled",
+    [
+        ({"chat_template_kwargs": {"enable_thinking": False}}, "off", False),
+        ({"enable_thinking": True, "chat_template_kwargs": {"enable_thinking": False}}, "on", True),
+        ({}, "auto", True),
+    ],
+)
+def test_thinking_readout_follows_request_precedence(controls, mode, enabled):
+    state = _fake_state()
+    state.args.reasoning = "auto"
+    state.args.enable_thinking = True
+    request = openai.ChatCompletionRequest(
+        messages=[{"role": "user", "content": "Hi"}], **controls
+    )
+    policy = openai.resolve_request_policy(state, request, headers={}, metadata={})
+    stats = policy.as_observability()
+    assert policy.thinking_enabled is enabled
+    assert stats["request_enable_thinking"] is enabled
+    assert stats["request_reasoning_mode"] == mode
+    assert stats["request_enable_thinking_override"] is bool(controls)
 
 
 def test_chat_tools_honor_explicit_disable_thinking_with_client_opt_in(monkeypatch):
@@ -12810,6 +12937,239 @@ def test_anthropic_count_tokens_uses_converted_tools():
     assert response.json() == {"input_tokens": 3}
     _messages, kwargs = state.runtime.tokenizer.calls[-1]
     assert kwargs["tools"][0]["function"]["name"] == "Bash"
+
+
+def _synthetic_png_b64(width: int, height: int, *, detailed: bool = False) -> str:
+    import base64
+    import io
+    import numpy as np
+    from PIL import Image
+
+    arr = np.full((height, width, 3), 240, dtype=np.uint8)
+    if detailed:
+        y0, y1 = min(10, height // 4), min(26, max(2, height - 1))
+        for x in (12, 16, 20, 24):
+            if x < width:
+                arr[y0:y1, x] = (16, 16, 16)
+    buf = io.BytesIO()
+    Image.fromarray(arr, mode="RGB").save(buf, format="PNG")
+    return base64.b64encode(buf.getvalue()).decode("ascii")
+
+
+def _anthropic_image_request(*pngs: str, text: str = "") -> dict[str, object]:
+    content: list[dict[str, object]] = [
+        {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": data}}
+        for data in pngs
+    ]
+    if text:
+        content.append({"type": "text", "text": text})
+    return {"model": "mtplx-test-model", "messages": [{"role": "user", "content": content}]}
+
+
+def _vision_placeholder_tokenizer(
+    *, placeholder: str, pad_id: int, id_to_token: dict[int, str] | None = None
+):
+    class _VisionTokenizer:
+        def convert_ids_to_tokens(self, ids):
+            mapping = id_to_token or {}
+            return [mapping.get(int(tid)) for tid in ids] if isinstance(ids, (list, tuple)) else mapping.get(int(ids))
+
+        def apply_chat_template(self, messages, **kwargs):
+            rendered = "\n".join(f"{m['role']}:{m.get('content') or ''}" for m in messages)
+            return rendered if not kwargs.get("tokenize", True) else self.encode(rendered)
+
+        def encode(self, text, **_kwargs):
+            tokens: list[int] = []
+            parts = str(text).split(placeholder)
+            for idx, piece in enumerate(parts):
+                tokens.extend(ord(ch) for ch in piece)
+                if idx + 1 < len(parts):
+                    tokens.append(pad_id)
+            return tokens
+
+        def decode(self, tokens, **_kwargs):
+            return ""
+
+    return _VisionTokenizer()
+
+
+def test_anthropic_count_tokens_expands_qwen_png_without_mlx_or_tower(
+    tmp_path, monkeypatch
+):
+    import mlx.core as mx
+    import mtplx.vision as vision_pkg
+
+    model_dir = tmp_path / "qwen_vision"
+    model_dir.mkdir()
+    (model_dir / "config.json").write_text(
+        json.dumps({
+            "model_type": "qwen3_5",
+            "image_token_id": 248056,
+            "video_token_id": 248057,
+            "vision_start_token_id": 248053,
+            "vision_end_token_id": 248054,
+            "vision_config": {"patch_size": 16, "spatial_merge_size": 2, "temporal_patch_size": 2, "out_hidden_size": 4096},
+        }),
+        encoding="utf-8",
+    )
+    (model_dir / "model.safetensors.index.json").write_text(
+        json.dumps({"weight_map": {"vision_tower.pos_embed.weight": "model.safetensors"}}),
+        encoding="utf-8",
+    )
+    pre_cfg = {
+        "size": {"shortest_edge": 65536, "longest_edge": 16777216},
+        "patch_size": 16,
+        "temporal_patch_size": 2,
+        "merge_size": 2,
+        "processor_class": "Qwen3VLProcessor",
+        "image_processor_type": "Qwen2VLImageProcessorFast",
+    }
+    (model_dir / "preprocessor_config.json").write_text(json.dumps(pre_cfg), encoding="utf-8")
+
+    state = _fake_state()
+    state.args.model = str(model_dir)
+    state.runtime.model_path = model_dir
+    state.runtime.tokenizer = _vision_placeholder_tokenizer(
+        placeholder=openai._VISION_PLACEHOLDER, pad_id=248056
+    )
+
+    monkeypatch.setattr(mx, "array", lambda *_a, **_kw: pytest.fail("count_tokens must not create MLX arrays"))
+    monkeypatch.setattr(vision_pkg, "load_vision_tower", lambda *_a, **_kw: pytest.fail("count_tokens must not load vision tower"))
+    embed_before, tower_before = len(openai._VISION_EMBED_CACHE), len(vision_pkg._TOWER_CACHE)
+
+    client = TestClient(create_app(state))
+    detailed_b64 = _synthetic_png_b64(512, 320, detailed=True)
+    uniform_b64 = _synthetic_png_b64(512, 320, detailed=False)
+    prompt_text = "Describe both."
+
+    resp = client.post("/v1/messages/count_tokens", json=_anthropic_image_request(detailed_b64, uniform_b64, text=prompt_text))
+    assert resp.status_code == 200, resp.text
+    # Detailed 512x320 -> 360 rows (1.5x upscale), uniform 512x320 -> 160 rows.
+    assert resp.json() == {"input_tokens": len("user:" + prompt_text) + 360 + 160}
+    assert len(openai._VISION_EMBED_CACHE) == embed_before
+    assert len(vision_pkg._TOWER_CACHE) == tower_before
+
+    # Custom preprocessor max_pixels disables default upscale (512x320 -> 160 rows).
+    (model_dir / "preprocessor_config.json").write_text(
+        json.dumps({**pre_cfg, "max_pixels": 200000}), encoding="utf-8"
+    )
+    resp_custom = client.post("/v1/messages/count_tokens", json=_anthropic_image_request(detailed_b64, text=prompt_text))
+    assert resp_custom.status_code == 200, resp_custom.text
+    assert resp_custom.json() == {"input_tokens": len("user:" + prompt_text) + 160}
+
+    # Existing size & decode limits reject oversized payloads with 400.
+    bad_resp = client.post("/v1/messages/count_tokens", json=_anthropic_image_request(_synthetic_png_b64(8001, 16)))
+    assert bad_resp.status_code == 400
+    assert "8000" in bad_resp.text
+
+
+def test_anthropic_count_tokens_expands_gemma4_png_without_mlx_or_tower(
+    tmp_path, monkeypatch
+):
+    import mlx.core as mx
+    import mtplx.vision as vision_pkg
+    from mtplx.vision.gemma4_vision_tower import compute_gemma4_image_grid
+
+    pair_dir = tmp_path / "gemma4_pair"
+    target_dir = pair_dir / "target"
+    target_dir.mkdir(parents=True)
+    (pair_dir / "mtplx_pair.json").write_text(
+        json.dumps({"schema_version": 1, "backend": "gemma4_assistant", "layout": {"target": "target", "assistant": "draft"}}),
+        encoding="utf-8",
+    )
+    (target_dir / "config.json").write_text(
+        json.dumps({
+            "model_type": "gemma4",
+            "boi_token_id": 255999,
+            "image_token_id": 258880,
+            "eoi_token_id": 258882,
+            "video_token_id": 258884,
+            "vision_soft_tokens_per_image": 70,
+            "text_config": {"hidden_size": 5376},
+            "vision_config": {"model_type": "gemma4_vision", "patch_size": 16, "pooling_kernel_size": 3},
+        }),
+        encoding="utf-8",
+    )
+    (target_dir / "processor_config.json").write_text(
+        json.dumps({
+            "processor_class": "Gemma4Processor",
+            "image_processor": {"patch_size": 16, "pooling_kernel_size": 3, "max_soft_tokens": 280, "do_resize": True},
+        }),
+        encoding="utf-8",
+    )
+    (target_dir / "model.safetensors.index.json").write_text(
+        json.dumps({"weight_map": {"vision_tower.patch_embedder.weight": "model.safetensors", "embed_vision.proj.weight": "model.safetensors"}}),
+        encoding="utf-8",
+    )
+
+    state = _fake_state()
+    state.args.model = str(pair_dir)
+    state.runtime.model_path = pair_dir
+    state.runtime.backend_id = "gemma4_assistant"
+    state.runtime.tokenizer = _vision_placeholder_tokenizer(
+        placeholder="<|image><|image|><image|>",
+        pad_id=258880,
+        id_to_token={255999: "<|image>", 258880: "<|image|>", 258882: "<image|>"},
+    )
+
+    monkeypatch.setattr(mx, "array", lambda *_a, **_kw: pytest.fail("count_tokens must not create MLX arrays"))
+    monkeypatch.setattr(vision_pkg, "load_vision_tower", lambda *_a, **_kw: pytest.fail("count_tokens must not load vision tower"))
+    embed_before, tower_before = len(openai._VISION_EMBED_CACHE), len(vision_pkg._TOWER_CACHE)
+
+    client = TestClient(create_app(state))
+    png_b64 = _synthetic_png_b64(512, 320, detailed=True)
+    prompt_text = "Read card."
+    _, _, gh, gw = compute_gemma4_image_grid(320, 512, patch_size=16, pooling_kernel_size=3, max_soft_tokens=280)
+    expected_rows = (gh // 3) * (gw // 3)
+    assert expected_rows == 273
+
+    resp = client.post("/v1/messages/count_tokens", json=_anthropic_image_request(png_b64, text=prompt_text))
+    assert resp.status_code == 200, resp.text
+    assert resp.json() == {"input_tokens": len("user:" + prompt_text) + expected_rows}
+    assert len(openai._VISION_EMBED_CACHE) == embed_before
+    assert len(vision_pkg._TOWER_CACHE) == tower_before
+
+    # When processor_config omits max_soft_tokens, config.json's vision_soft_tokens_per_image (70) wins.
+    (target_dir / "processor_config.json").unlink()
+    _, _, gh70, gw70 = compute_gemma4_image_grid(320, 512, patch_size=16, pooling_kernel_size=3, max_soft_tokens=70)
+    resp_cfg = client.post("/v1/messages/count_tokens", json=_anthropic_image_request(png_b64, text=prompt_text))
+    assert resp_cfg.status_code == 200, resp_cfg.text
+    assert resp_cfg.json() == {"input_tokens": len("user:" + prompt_text) + (gh70 // 3) * (gw70 // 3)}
+
+
+def test_anthropic_count_tokens_rejects_images_without_silent_fallback(tmp_path):
+    image_payload = _anthropic_image_request(_synthetic_png_b64(64, 64), text="hi")
+
+    # Text-only model must fail closed with 400 rather than returning text-only count.
+    text_only_state = _fake_state()
+    text_only_state._vision_spec_cache = None
+    text_only_state.runtime.tokenizer = CaptureTokenizer()
+    resp_text_only = TestClient(create_app(text_only_state)).post("/v1/messages/count_tokens", json=image_payload)
+    assert resp_text_only.status_code == 400
+    assert "no vision tower" in resp_text_only.text
+
+    # Vision model whose chat template drops the image placeholder must also fail with 400.
+    model_dir = tmp_path / "qwen_dropped_pad"
+    model_dir.mkdir()
+    (model_dir / "config.json").write_text(
+        json.dumps({"model_type": "qwen3_5", "image_token_id": 248056, "vision_config": {"patch_size": 16, "spatial_merge_size": 2}}),
+        encoding="utf-8",
+    )
+    (model_dir / "model.safetensors.index.json").write_text(
+        json.dumps({"weight_map": {"vision_tower.pos_embed.weight": "model.safetensors"}}),
+        encoding="utf-8",
+    )
+    (model_dir / "preprocessor_config.json").write_text(
+        json.dumps({"size": {"shortest_edge": 65536, "longest_edge": 16777216}, "patch_size": 16, "merge_size": 2, "image_processor_type": "Qwen2VLImageProcessorFast"}),
+        encoding="utf-8",
+    )
+    dropped_state = _fake_state()
+    dropped_state.args.model = str(model_dir)
+    dropped_state.runtime.model_path = model_dir
+    dropped_state.runtime.tokenizer = CaptureTokenizer()  # returns [1, 2, 3] without pad 248056
+    resp_dropped = TestClient(create_app(dropped_state)).post("/v1/messages/count_tokens", json=image_payload)
+    assert resp_dropped.status_code == 400
+    assert "dropped image placeholders" in resp_dropped.text
 
 
 def test_chat_stream_tool_calls_emit_delta_tool_calls(monkeypatch):

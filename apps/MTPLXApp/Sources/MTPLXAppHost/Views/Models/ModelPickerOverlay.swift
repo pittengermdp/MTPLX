@@ -26,6 +26,7 @@ struct ModelPickerOverlay: View, Equatable {
     /// The delta transfer last started into a pack (an update, a repair or
     /// a drafter install): running, or stopped with the reason.
     let modelPackTransfer: ModelPackTransfer?
+    let packIntegrityReports: [String: ModelPackIntegrityReport]
 
     @EnvironmentObject private var themeStore: ThemeStore
 
@@ -41,7 +42,8 @@ struct ModelPickerOverlay: View, Equatable {
         modelPackUpdatingRepoID: String? = nil,
         modelPackUpdateStatus: String? = nil,
         modelPackUpdateNeedsRestart: ModelUpdateInfo? = nil,
-        modelPackTransfer: ModelPackTransfer? = nil
+        modelPackTransfer: ModelPackTransfer? = nil,
+        packIntegrityReports: [String: ModelPackIntegrityReport] = [:]
     ) {
         self.backend = backend
         self.configuration = configuration
@@ -51,6 +53,7 @@ struct ModelPickerOverlay: View, Equatable {
         self.modelPackUpdateStatus = modelPackUpdateStatus
         self.modelPackUpdateNeedsRestart = modelPackUpdateNeedsRestart
         self.modelPackTransfer = modelPackTransfer
+        self.packIntegrityReports = packIntegrityReports
         _presented = presented
         presentedValue = presented.wrappedValue
     }
@@ -64,6 +67,7 @@ struct ModelPickerOverlay: View, Equatable {
             && lhs.modelPackUpdateStatus == rhs.modelPackUpdateStatus
             && lhs.modelPackUpdateNeedsRestart == rhs.modelPackUpdateNeedsRestart
             && lhs.modelPackTransfer == rhs.modelPackTransfer
+            && lhs.packIntegrityReports == rhs.packIntegrityReports
     }
 
     @State private var borderProgress: CGFloat = 0
@@ -145,6 +149,10 @@ struct ModelPickerOverlay: View, Equatable {
             // A closed menu rescans when it next opens.
             guard presented else { return }
             preparePickerRows()
+        }
+        .onChange(of: modelPackUpdatingRepoID) { previous, current in
+            guard presented, previous != nil, current == nil else { return }
+            preparePickerRows(force: true)
         }
         .onChange(of: presented) { _, isOn in
             if isOn {
@@ -540,11 +548,28 @@ struct ModelPickerOverlay: View, Equatable {
         }
     }
 
-    /// Packs in the writable folder with something to fetch: a repair (a
-    /// required file is missing) ahead of an update (a newer revision).
+    private func localPackReport(for check: ModelUpdateInfo) -> ModelPackIntegrityReport? {
+        guard let path = check.path else { return nil }
+        let canonical = ModelLibrary.canonicalURL(for: path).path
+        guard let report = packIntegrityReports[canonical], !report.isValid else { return nil }
+        if report.isOptionalDrafterOnlyFailure, check.optionalDrafter?.available == false {
+            return nil
+        }
+        return report
+    }
+
+    private func isRepairNeeded(_ check: ModelUpdateInfo) -> Bool {
+        check.isRepairNeeded || localPackReport(for: check) != nil
+    }
+
+    /// Packs in the writable folder with something to fetch: a repair (missing
+    /// or structurally corrupt files) ahead of an update (a newer revision).
     private var actionablePackChecks: [ModelUpdateInfo] {
-        let actionable = modelUpdates.filter { ($0.isUpdateAvailable || $0.isRepairNeeded) && $0.canUpdateInPlace }
-        return actionable.filter(\.isRepairNeeded) + actionable.filter(\.isUpdateAvailable)
+        let actionable = modelUpdates.filter {
+            ($0.isUpdateAvailable || isRepairNeeded($0)) && $0.canUpdateInPlace
+        }
+        return actionable.filter { isRepairNeeded($0) }
+            + actionable.filter { !isRepairNeeded($0) && $0.isUpdateAvailable }
     }
 
     private func updateSizeText(_ update: ModelUpdateInfo) -> String? {
@@ -561,6 +586,9 @@ struct ModelPickerOverlay: View, Equatable {
             return size.map { tr("Files missing: %@ (%@)", check.shortName, $0) }
                 ?? tr("Files missing: %@", check.shortName)
         }
+        if localPackReport(for: check) != nil {
+            return "\(tr("Needs repair")): \(check.shortName)"
+        }
         return size.map { tr("Update available: %@ (%@)", check.shortName, $0) }
             ?? tr("Update available: %@", check.shortName)
     }
@@ -570,6 +598,9 @@ struct ModelPickerOverlay: View, Equatable {
     private func packCheckDetail(_ check: ModelUpdateInfo) -> String? {
         if check.isRepairNeeded {
             return tr("Fetches only the missing files. The rest of the model stays as it is.")
+        }
+        if let report = localPackReport(for: check) {
+            return report.summary
         }
         guard let note = check.note, !note.isEmpty else { return nil }
         return note
@@ -615,12 +646,20 @@ struct ModelPickerOverlay: View, Equatable {
     @ViewBuilder
     private func packCheckRow(_ check: ModelUpdateInfo) -> some View {
         // This pack's own transfer, when the last one started was for it.
-        let transfer = modelPackTransfer.flatMap { $0.packID == check.id && $0.kind != .drafter ? $0 : nil }
+        let isDrafterOnlyRepair = !check.isRepairNeeded
+            && (localPackReport(for: check)?.isOptionalDrafterOnlyFailure == true)
+        let transfer = modelPackTransfer.flatMap {
+            $0.packID == check.id
+                && (isDrafterOnlyRepair ? $0.kind == .drafter : $0.kind != .drafter)
+                ? $0
+                : nil
+        }
         let running = transfer?.isRunning == true
         // Stop was pressed; the transfer is the running one until it ends.
         let stopping = transfer?.isStopping == true
+        let repairNeeded = isRepairNeeded(check)
         HStack(spacing: 8) {
-            Image(systemName: check.isRepairNeeded ? "wrench.and.screwdriver" : "arrow.down.circle")
+            Image(systemName: repairNeeded ? "wrench.and.screwdriver" : "arrow.down.circle")
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(Brand.typeBody)
             VStack(alignment: .leading, spacing: 1) {
@@ -666,7 +705,7 @@ struct ModelPickerOverlay: View, Equatable {
                 .controlSize(.small)
                 .disabled(modelPackUpdatingRepoID != nil)
                 .accessibilityIdentifier(
-                    check.isRepairNeeded
+                    repairNeeded
                         ? "model-picker.repair.\(check.shortName)"
                         : "model-picker.update.\(check.shortName)"
                 )
@@ -676,7 +715,7 @@ struct ModelPickerOverlay: View, Equatable {
 
     private func packCheckActionTitle(_ check: ModelUpdateInfo, failed: Bool) -> String {
         if failed { return tr("Try again") }
-        return check.isRepairNeeded ? tr("Repair files") : tr("Update")
+        return isRepairNeeded(check) ? tr("Repair files") : tr("Update")
     }
 
     // MARK: - Faster drafter
@@ -690,10 +729,16 @@ struct ModelPickerOverlay: View, Equatable {
     /// many packs that have none. Only an installed pack can take one.
     private func drafterState(for row: ModelPickerPreparedOption) -> FasterDrafterState? {
         guard row.isInstalled, let check = checkRow(for: row) else { return nil }
+        let storeHasCorruptDrafter = check.path.map { path in
+            let canonical = ModelLibrary.canonicalURL(for: path).path
+            return packIntegrityReports[canonical]?.hasCorruptOptionalDrafter == true
+        } ?? false
         return FasterDrafterState.resolve(
             check: check,
             transfer: modelPackTransfer,
-            status: modelPackUpdateStatus
+            status: modelPackUpdateStatus,
+            drafterCorrupt: row.localIntegrityReport?.hasCorruptOptionalDrafter == true
+                || storeHasCorruptDrafter
         )
     }
 
@@ -709,7 +754,8 @@ struct ModelPickerOverlay: View, Equatable {
             detail: row.option.localizedDetail,
             isInstalled: row.isInstalled,
             isOnDisconnectedDrive: row.option.isOnDisconnectedDrive,
-            needsRepair: check?.isRepairNeeded == true,
+            needsRepair: check?.isRepairNeeded == true || row.needsLocalRepair,
+            repairDetail: row.localIntegrityReport?.summary,
             servedByNativeEngine: liveEngineActive && (detectedHardware?.nativeEngineServes(row.option) ?? false),
             selected: row.selected,
             applying: applyingModelID == row.id,
@@ -992,9 +1038,17 @@ struct ModelPickerOverlay: View, Equatable {
         Text(message)
             .font(.caption2)
             .foregroundStyle(Brand.danger)
-            .lineLimit(2)
+            .lineLimit(4)
+            .fixedSize(horizontal: false, vertical: true)
+            .help(message)
             .padding(.horizontal, 14)
             .padding(.vertical, 9)
+    }
+
+    static func userFacingSwitchError(_ error: Error, port: Int) -> String {
+        let message = MTPLXBackendStore.humanizedStartFailure(error, port: port)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return message.isEmpty ? tr("Couldn't switch models. Try again.") : message
     }
 
     @ViewBuilder
@@ -1038,9 +1092,10 @@ struct ModelPickerOverlay: View, Equatable {
                 }
             } catch {
                 print("MTPLX: model switch failed: \(error)")
+                let message = Self.userFacingSwitchError(error, port: backend.configuration.port)
                 await MainActor.run {
                     applyingModelID = nil
-                    errorMessage = tr("Couldn't switch models. Try again.")
+                    errorMessage = message
                 }
             }
         }
@@ -1146,9 +1201,10 @@ struct ModelPickerOverlay: View, Equatable {
                 }
             } catch {
                 print("MTPLX: add custom model failed: \(error)")
+                let message = Self.userFacingSwitchError(error, port: backend.configuration.port)
                 await MainActor.run {
                     applyingModelID = nil
-                    errorMessage = tr("Couldn't add that model. Check the repo and try again.")
+                    errorMessage = message
                 }
             }
         }
@@ -1195,9 +1251,10 @@ struct ModelPickerOverlay: View, Equatable {
                 }
             } catch {
                 print("MTPLX: add local model folder failed: \(error)")
+                let message = Self.userFacingSwitchError(error, port: backend.configuration.port)
                 await MainActor.run {
                     applyingModelID = nil
-                    errorMessage = tr("Couldn't switch models. Try again.")
+                    errorMessage = message
                 }
             }
         }
@@ -1329,7 +1386,7 @@ struct ModelPickerOverlay: View, Equatable {
 
     private var restartRequired: Bool {
         switch daemonState.kind {
-        case .running: return true
+        case .running, .degraded, .crashed: return true
         default: return false
         }
     }
@@ -1420,7 +1477,8 @@ struct ModelPickerOverlay: View, Equatable {
                     ModelPickerPreparedOption(
                         option: option,
                         currentModel: signature.currentModel,
-                        customModels: signature.customModels
+                        customModels: signature.customModels,
+                        modelLibrary: signature.modelLibrary
                     )
                 }
             }.value
@@ -1428,6 +1486,13 @@ struct ModelPickerOverlay: View, Equatable {
             guard !Task.isCancelled else { return }
             preparedRows = rows
             preparedRowsSignature = signature
+            for row in rows {
+                if let report = row.localIntegrityReport {
+                    backend.setPackIntegrityReport(report, forPath: report.directory)
+                } else if let path = row.installedPath {
+                    backend.setPackIntegrityReport(nil, forPath: path)
+                }
+            }
             guard presented else { return }
             if headerVisible {
                 rowsVisibleCount = rows.count + 1
@@ -1505,16 +1570,26 @@ struct ModelPickerPreparedOption: Equatable, Identifiable, Sendable {
     let resolvedReference: String
     let canRemoveFromPicker: Bool
     let installedPath: String?
+    /// Non-nil when a local folder for this model failed integrity verification
+    /// (missing/truncated/corrupt shards, bad JSON, dangling partials, or broken
+    /// optional drafter). Surfaces `Needs repair` even offline.
+    let localIntegrityReport: ModelPackIntegrityReport?
+    var needsLocalRepair: Bool { localIntegrityReport != nil }
     /// The section the row is listed under.
     let familyGroup: ModelPickerFamilyGroup
 
-    init(option: MTPLXModelOption, currentModel: String, customModels: [MTPLXModelOption]) {
+    init(
+        option: MTPLXModelOption,
+        currentModel: String,
+        customModels: [MTPLXModelOption],
+        modelLibrary: ModelLibrary = .default
+    ) {
         let trimmedCurrent = currentModel.trimmingCharacters(in: .whitespacesAndNewlines)
         let currentIsLocalPath =
             trimmedCurrent.hasPrefix("/")
             || trimmedCurrent.hasPrefix("~")
             || trimmedCurrent.hasPrefix("file://")
-        let installedLocalPath = option.installedLocalPath
+        let installedLocalPath = option.installedLocalPath(in: modelLibrary)
         let rawSelected = Self.matches(
             option: option,
             model: currentModel,
@@ -1532,12 +1607,28 @@ struct ModelPickerPreparedOption: Equatable, Identifiable, Sendable {
         let selected = rawSelected
         let isOfficial = MTPLXModelOption.officialCatalog.contains { $0.id == option.id }
         let isPersistedCustom = !isOfficial && customModels.contains { $0.id == option.id }
+        let expectedRepoID = MTPLXModelOption.normalizedHuggingFaceRepoID(option.hfModelID)
+        let brokenReport: ModelPackIntegrityReport?
+        if let effectiveInstalledPath {
+            let report = MTPLXModelOption.verifyPackIntegrity(
+                at: effectiveInstalledPath,
+                expectedRepoID: expectedRepoID,
+                verifySafetensorsHeaders: true
+            )
+            brokenReport = report.isValid ? nil : report
+        } else {
+            brokenReport = option.localBrokenInstallReport(
+                in: modelLibrary,
+                verifySafetensorsHeaders: true
+            )
+        }
 
         self.option = option
         self.id = option.id
         self.displayName = option.displayName
         self.isInstalled = effectiveInstalledPath != nil
         self.installedPath = effectiveInstalledPath
+        self.localIntegrityReport = brokenReport
         self.resolvedReference = effectiveInstalledPath ?? option.hfModelID
         self.selected = selected
         self.canRemoveFromPicker = isPersistedCustom && installedLocalPath == nil && !selected
@@ -1774,6 +1865,8 @@ struct ModelRowView: View {
     /// The engine found a required file missing or the wrong size. The
     /// chip says so; the strip at the top of the menu repairs it.
     var needsRepair = false
+    /// Optional human-readable reason shown on hover over the repair chip.
+    var repairDetail: String? = nil
     /// The V3 badge: the Metal engine serves this model on this Mac.
     var servedByNativeEngine = false
     let selected: Bool
@@ -1950,6 +2043,7 @@ struct ModelRowView: View {
                 Capsule(style: .continuous)
                     .strokeBorder(tint.opacity(0.35), lineWidth: 0.5)
             )
+            .help(needsRepair ? (repairDetail ?? tr("Model files need repair")) : "")
     }
 }
 

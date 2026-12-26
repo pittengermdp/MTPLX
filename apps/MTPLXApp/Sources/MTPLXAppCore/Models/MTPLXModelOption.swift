@@ -12,21 +12,61 @@ public struct MTPLXModelOption: Codable, Equatable, Identifiable, Sendable {
     /// anything read from disk.
     public static func supportsVision(model: String, liveVision: Bool? = nil) -> Bool {
         if let liveVision { return liveVision }
-        let explicitPath = NSString(string: model).expandingTildeInPath
+        let trimmed = model.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        let explicitPath = NSString(string: trimmed).expandingTildeInPath
         let path = FileManager.default.fileExists(atPath: explicitPath)
-            ? explicitPath : (MTPLXModelOption.option(matching: model)?.installedLocalPath ?? model)
+            ? explicitPath : (MTPLXModelOption.option(matching: trimmed)?.installedLocalPath ?? trimmed)
         let directory = URL(fileURLWithPath: NSString(string: path).expandingTildeInPath)
-        func object(_ name: String) -> [String: Any]? {
-            guard let data = try? Data(contentsOf: directory.appendingPathComponent(name)) else { return nil }
-            return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
-        }
-        guard object("config.json")?["vision_config"] is [String: Any] else { return false }
-        if let weights = object("model.safetensors.index.json")?["weight_map"] as? [String: String] {
-            return weights.keys.contains(where: Self.isVisionTensorName)
+        let isPair = Self.pathEntryExists(at: directory.appendingPathComponent("mtplx_pair.json"))
+        let resolved: (URL, [String: Any])? = isPair
+            ? Self.resolvedPairLayout(at: directory).map { ($0.target, $0.targetConfig) }
+            : Self.validJSONObject(at: directory.appendingPathComponent("config.json")).map { (directory, $0) }
+        guard let (weightDir, config) = resolved,
+              let visionConfig = config["vision_config"] as? [String: Any] else { return false }
+        let requireTowerAndProjector = isPair
+            || (config["model_type"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "gemma4"
+            || (visionConfig["model_type"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "gemma4_vision"
+        let indexURL = weightDir.appendingPathComponent("model.safetensors.index.json")
+        if Self.pathEntryExists(at: indexURL) {
+            guard let weights = Self.validJSONObject(at: indexURL)?["weight_map"] as? [String: String] else { return false }
+            var hasTower = false, hasProjector = false
+            return requireTowerAndProjector
+                ? Self.hasTowerAndProjector(weights.keys, hasTower: &hasTower, hasProjector: &hasProjector)
+                : weights.keys.contains(where: Self.isVisionTensorName)
         }
         // No index: a single-file pack. The engine finds the tower in the
         // safetensors header (artifacts._VISION_TENSOR_PREFIXES); so does this.
-        return Self.singleFileWeightsDeclareVision(in: directory)
+        return Self.singleFileWeightsDeclareVision(in: weightDir, requireTowerAndProjector: requireTowerAndProjector)
+    }
+
+    private static func pathEntryExists(at url: URL) -> Bool { (try? FileManager.default.attributesOfItem(atPath: url.path)) != nil }
+    private static func validJSONObject(at url: URL) -> [String: Any]? { Self.isNonEmptyRegularFile(at: url) ? Self.readJSONObject(at: url.path) : nil }
+
+    /// Resolve a pair bundle (`mtplx_pair.json`) to contained `target`/`assistant` dirs with parsed configs.
+    private static func resolvedPairLayout(at root: URL) -> (target: URL, assistant: URL, targetConfig: [String: Any])? {
+        guard let metadata = Self.validJSONObject(at: root.appendingPathComponent("mtplx_pair.json")),
+              metadata["layout"] == nil || metadata["layout"] is [String: Any] else { return nil }
+        let layout = metadata["layout"] as? [String: Any] ?? [:]
+        let canonicalRoot = root.resolvingSymlinksInPath().standardizedFileURL.path
+        let prefix = canonicalRoot.hasSuffix("/") ? canonicalRoot : canonicalRoot + "/"
+        func subdir(_ key: String) -> (url: URL, canonical: String)? {
+            guard layout[key] == nil || layout[key] is String else { return nil }
+            let rel = ((layout[key] as? String) ?? key).trimmingCharacters(in: .whitespacesAndNewlines)
+            let parts = rel.split(separator: "/")
+            guard !rel.isEmpty, !rel.hasPrefix("/"), !rel.hasPrefix("~"), !rel.contains("\0"),
+                  !parts.isEmpty, !parts.contains("."), !parts.contains("..") else { return nil }
+            let candidate = root.appendingPathComponent(rel, isDirectory: true)
+            var isDir: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: candidate.path, isDirectory: &isDir), isDir.boolValue else { return nil }
+            let canonical = candidate.resolvingSymlinksInPath().standardizedFileURL.path
+            guard canonical.hasPrefix(prefix), canonical.count > prefix.count else { return nil }
+            return (candidate, canonical)
+        }
+        guard let target = subdir("target"), let assistant = subdir("assistant"), target.canonical != assistant.canonical,
+              let targetConfig = Self.validJSONObject(at: target.url.appendingPathComponent("config.json")),
+              Self.validJSONObject(at: assistant.url.appendingPathComponent("config.json")) != nil else { return nil }
+        return (target.url, assistant.url, targetConfig)
     }
 
     /// Engine twin: artifacts._VISION_TENSOR_PREFIXES.
@@ -37,6 +77,15 @@ public struct MTPLXModelOption: Codable, Equatable, Identifiable, Sendable {
             || name.hasPrefix("model.embed_vision.")
             || name.hasPrefix("model.visual.")
             || name.hasPrefix("visual.")
+    }
+
+    private static func hasTowerAndProjector<S: Sequence>(_ keys: S, hasTower: inout Bool, hasProjector: inout Bool) -> Bool where S.Element == String {
+        for key in keys {
+            hasTower = hasTower || key.hasPrefix("vision_tower.") || key.hasPrefix("model.vision_tower.")
+            hasProjector = hasProjector || key.hasPrefix("embed_vision.") || key.hasPrefix("model.embed_vision.")
+            if hasTower && hasProjector { return true }
+        }
+        return false
     }
 
     /// Largest safetensors header this probe will read. A 27B pack's header
@@ -64,15 +113,19 @@ public struct MTPLXModelOption: Codable, Equatable, Identifiable, Sendable {
 
     /// `model.safetensors` when present, else the folder's other
     /// `.safetensors` files, header only.
-    private static func singleFileWeightsDeclareVision(in directory: URL) -> Bool {
+    private static func singleFileWeightsDeclareVision(in directory: URL, requireTowerAndProjector: Bool) -> Bool {
         let fm = FileManager.default
         var candidates = [directory.appendingPathComponent("model.safetensors")]
         let others = ((try? fm.contentsOfDirectory(atPath: directory.path)) ?? [])
             .filter { $0.lowercased().hasSuffix(".safetensors") && $0 != "model.safetensors" }
             .sorted()
         candidates.append(contentsOf: others.map { directory.appendingPathComponent($0) })
+        var hasTower = false, hasProjector = false
         return candidates.contains { url in
-            safetensorsTensorNames(at: url)?.contains(where: isVisionTensorName) ?? false
+            guard let names = safetensorsTensorNames(at: url) else { return false }
+            return requireTowerAndProjector
+                ? hasTowerAndProjector(names, hasTower: &hasTower, hasProjector: &hasProjector)
+                : names.contains(where: isVisionTensorName)
         }
     }
 
@@ -364,9 +417,79 @@ public struct MTPLXModelOption: Codable, Equatable, Identifiable, Sendable {
         ]
     }()
 
+    static let qwen35FourBSpeedV2CatalogID = "qwen35-4b-optimized-speed-v2"
+    static let qwen35FourBSpeedV2FP16CatalogID = "qwen35-4b-optimized-speed-v2-fp16"
+    static let qwen35FourBSpeedV2CatalogIDs: Set<String> = [
+        qwen35FourBSpeedV2CatalogID,
+        qwen35FourBSpeedV2FP16CatalogID,
+    ]
+    private static let qwen35FourBSpeedV2ExpectedBodyBits = 6
+
+    var hasPinnedPackIdentity: Bool {
+        Self.packIdentities[id] != nil || Self.qwen35FourBSpeedV2CatalogIDs.contains(id)
+    }
+
+    var packIdentityFileName: String {
+        Self.qwen35FourBSpeedV2CatalogIDs.contains(id) ? "config.json" : "mtplx-pack.json"
+    }
+
+    private static func jsonInteger(_ value: Any?) -> Int? {
+        guard let number = value as? NSNumber,
+              CFGetTypeID(number) != CFBooleanGetTypeID() else { return nil }
+        let doubleValue = number.doubleValue
+        guard doubleValue.rounded() == doubleValue else { return nil }
+        return number.intValue
+    }
+
+    /// Quantization bit widths declared by a local folder's `config.json` and
+    /// `mtplx_runtime.json` (`forge_provenance.forge_recipe.body_bits`). Used to
+    /// distinguish the official 6-bit 4B V2 packs (BF16 and FP16) from local
+    /// experimental folders (such as the 5-bit experiment) sharing the same basename.
+    private static func declaredQuantizationBits(at directory: String) -> [Int] {
+        let dirURL = URL(fileURLWithPath: directory, isDirectory: true)
+        var bits: [Int] = []
+        if let config = Self.readJSONObject(at: dirURL.appendingPathComponent("config.json").path) {
+            if let policy = config["mtplx_policy"] as? [String: Any],
+               let recipe = policy["recipe"] as? [String: Any],
+               let bodyBits = Self.jsonInteger(recipe["body_bits"]) {
+                bits.append(bodyBits)
+            }
+            for container in [config, config["text_config"] as? [String: Any]].compactMap({ $0 }) {
+                for key in ["quantization", "quantization_config"] {
+                    if let quant = container[key] as? [String: Any],
+                       let value = Self.jsonInteger(quant["bits"]) {
+                        bits.append(value)
+                    }
+                }
+            }
+        }
+        if let runtime = Self.readJSONObject(at: dirURL.appendingPathComponent("mtplx_runtime.json").path),
+           let provenance = runtime["forge_provenance"] as? [String: Any],
+           let recipe = provenance["forge_recipe"] as? [String: Any],
+           let bodyBits = Self.jsonInteger(recipe["body_bits"]) {
+            bits.append(bodyBits)
+        }
+        return bits
+    }
+
+    private static func declaresConflictingQwen35FourBV2Bits(at directory: String) -> Bool {
+        declaredQuantizationBits(at: directory).contains { $0 != qwen35FourBSpeedV2ExpectedBodyBits }
+    }
+
     /// Why the folder at `path` is not this pack although it carries its name; nil when it is,
     /// or when the catalog pins no identity for this pack. Mirrors `pack_identity_problem`.
     public func packIdentityProblem(at path: String) -> String? {
+        if Self.qwen35FourBSpeedV2CatalogIDs.contains(id) {
+            let expanded = Self.expand(path)
+            let declaredBits = Self.declaredQuantizationBits(at: expanded)
+            if let mismatch = declaredBits.first(where: { $0 != Self.qwen35FourBSpeedV2ExpectedBodyBits }) {
+                return "its quantization recipe is \(mismatch)-bit, not \(displayName)"
+            }
+            guard declaredBits.contains(Self.qwen35FourBSpeedV2ExpectedBodyBits) else {
+                return "it has no 6-bit config or runtime recipe, so it cannot be shown to be \(displayName)"
+            }
+            return nil
+        }
         guard let expected = Self.packIdentities[id] else { return nil }
         let stampURL = URL(fileURLWithPath: Self.expand(path), isDirectory: true)
             .appendingPathComponent("mtplx-pack.json")
@@ -506,7 +629,7 @@ public struct MTPLXModelOption: Codable, Equatable, Identifiable, Sendable {
         return nil
     }
 
-    private static var localModelScanEnabled: Bool {
+    static var localModelScanEnabled: Bool {
         !environmentFlag("MTPLX_APP_DISABLE_LOCAL_MODEL_SCAN")
     }
 
@@ -584,11 +707,11 @@ public struct MTPLXModelOption: Codable, Equatable, Identifiable, Sendable {
         "tokenizer-compat/tokenizer.json",
     ]
 
-    private static func hasTokenizerJSON(at url: URL) -> Bool {
+    static func hasTokenizerJSON(at url: URL) -> Bool {
         tokenizerJSONRelativePaths.contains { isNonEmptyRegularFile(at: url.appendingPathComponent($0)) }
     }
 
-    private static let tokenizerFileNames = [
+    static let tokenizerFileNames = [
         "tokenizer.json",
         "tokenizer-compat/tokenizer.json",
         "tokenizer_config.json",
@@ -605,7 +728,7 @@ public struct MTPLXModelOption: Codable, Equatable, Identifiable, Sendable {
         "REFERENCES:TOOLS",
     ]
 
-    private static func repoRequiresQwenMTPLXPayload(_ repoID: String) -> Bool {
+    static func repoRequiresQwenMTPLXPayload(_ repoID: String) -> Bool {
         let lower = repoID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         return (lower.hasPrefix("youssofal/qwen3.") || lower.hasPrefix("youssofal/qwen4"))
             && lower.contains("mtplx")
@@ -727,7 +850,7 @@ public struct MTPLXModelOption: Codable, Equatable, Identifiable, Sendable {
         return Self.inferredRepoID(at: url, directory: expanded, sourceMarker: sourceMarker)
     }
 
-    private static func inferredRepoID(
+    static func inferredRepoID(
         at url: URL,
         directory: String,
         sourceMarker: [String: Any]?
@@ -750,7 +873,10 @@ public struct MTPLXModelOption: Codable, Equatable, Identifiable, Sendable {
                 if let normalized = Self.normalizedHuggingFaceRepoID(candidate) {
                     return normalized
                 }
-                if let official = Self.officialCatalog.first(where: { $0.nameMatches(candidate) }) {
+                if let official = Self.officialCatalog.first(where: {
+                    $0.nameMatches(candidate)
+                        && (!Self.qwen35FourBSpeedV2CatalogIDs.contains($0.id) || $0.packIdentityProblem(at: directory) == nil)
+                }) {
                     return official.hfModelID
                 }
             }
@@ -800,7 +926,10 @@ public struct MTPLXModelOption: Codable, Equatable, Identifiable, Sendable {
                 if let normalized = Self.normalizedHuggingFaceRepoID(candidate) {
                     return normalized
                 }
-                if let official = Self.officialCatalog.first(where: { $0.nameMatches(candidate) }) {
+                if let official = Self.officialCatalog.first(where: {
+                    $0.nameMatches(candidate)
+                        && (!Self.qwen35FourBSpeedV2CatalogIDs.contains($0.id) || $0.packIdentityProblem(at: directory) == nil)
+                }) {
                     return official.hfModelID
                 }
             }
@@ -857,22 +986,43 @@ public struct MTPLXModelOption: Codable, Equatable, Identifiable, Sendable {
             return false
         }
 
-        if fm.fileExists(atPath: url.appendingPathComponent("mtplx_pair.json").path) {
-            let target = url.appendingPathComponent("target", isDirectory: true)
-            let assistant = url.appendingPathComponent("assistant", isDirectory: true)
-            return Self.hasCompleteModelDirectory(at: target)
-                && Self.hasCompleteModelDirectory(at: assistant)
+        // Active incomplete transfer markers in the pack root (`*.incomplete`
+        // whose final file is expected and has not landed as a non-empty regular
+        // file, or `.mtplx-transfer.json`) mean a download or update did not
+        // finish cleanly. Checked before pair-bundle early return so an
+        // interrupted pair bundle with a root `.mtplx-transfer.json` is never
+        // reported complete. Legacy `.cache/huggingface/download/*.incomplete`
+        // lives in a hidden directory and is intentionally ignored here.
+        if !Self.incompleteTopLevelFiles(at: url).isEmpty
+            || fm.fileExists(atPath: url.appendingPathComponent(".mtplx-transfer.json").path)
+        {
+            return false
+        }
+
+        if Self.pathEntryExists(at: url.appendingPathComponent("mtplx_pair.json")) {
+            guard let pair = Self.resolvedPairLayout(at: url) else { return false }
+            return Self.hasCompleteModelDirectory(at: pair.target)
+                && Self.hasCompleteModelDirectory(at: pair.assistant)
         }
         if expectedOfficial?.id == "gemma4-optimized-speed" {
             return false
         }
 
-        // Core completeness: a runnable checkpoint needs its config, a
+        // Core completeness: a runnable checkpoint needs valid JSON config, a
         // tokenizer in any standard form, and every trunk shard.
         // mtplx_runtime.json and the MTP sidecar are MTPLX branding, not
         // load requirements for unbranded third-party checkpoints (issue #359),
         // unless the pack itself or official catalog contract declares MTP.
-        if !Self.isNonEmptyRegularFile(at: url.appendingPathComponent("config.json")) {
+        let configURL = url.appendingPathComponent("config.json")
+        if !Self.isNonEmptyRegularFile(at: configURL)
+            || Self.readJSONObject(at: configURL.path) == nil
+        {
+            return false
+        }
+        let runtimeURL = url.appendingPathComponent("mtplx_runtime.json")
+        if fm.fileExists(atPath: runtimeURL.path),
+           (!Self.isNonEmptyRegularFile(at: runtimeURL) || Self.readJSONObject(at: runtimeURL.path) == nil)
+        {
             return false
         }
         let hasTokenizer = Self.tokenizerFileNames.contains { name in
@@ -884,11 +1034,17 @@ public struct MTPLXModelOption: Codable, Equatable, Identifiable, Sendable {
 
         // True download completeness: every file the source repo is known
         // to ship (recorded in .mtplx-source.json at pull time) must
-        // exist. Weight files must be non-empty regular files.
+        // exist and match its recorded byte size when present. Weight files
+        // must be non-empty regular files.
+        let expectedSizes = Self.sourceMarkerExpectedSizes(from: sourceMarker)
         for name in Self.sourceMarkerFileList(from: sourceMarker) {
             let fileURL = url.appendingPathComponent(name)
             let lower = name.lowercased()
-            if lower.hasSuffix(".safetensors") || lower.hasSuffix(".bin") || lower.hasSuffix(".gguf") {
+            if let expectedSize = expectedSizes[name] {
+                guard Self.regularFileSize(at: fileURL) == expectedSize else {
+                    return false
+                }
+            } else if lower.hasSuffix(".safetensors") || lower.hasSuffix(".bin") || lower.hasSuffix(".gguf") {
                 if !Self.isNonEmptyRegularFile(at: fileURL) {
                     return false
                 }
@@ -1032,7 +1188,7 @@ public struct MTPLXModelOption: Codable, Equatable, Identifiable, Sendable {
         fileSHA256Cache.withLock { $0.computeCount }
     }
 
-    private static func regularFileSize(at url: URL) -> Int64? {
+    static func regularFileSize(at url: URL) -> Int64? {
         let resolved = url.resolvingSymlinksInPath()
         guard let attrs = try? FileManager.default.attributesOfItem(atPath: resolved.path),
               let fileType = attrs[.type] as? FileAttributeType,
@@ -1044,12 +1200,12 @@ public struct MTPLXModelOption: Codable, Equatable, Identifiable, Sendable {
         return size.int64Value
     }
 
-    private static func isNonEmptyRegularFile(at url: URL) -> Bool {
+    static func isNonEmptyRegularFile(at url: URL) -> Bool {
         guard let size = Self.regularFileSize(at: url) else { return false }
         return size > 0
     }
 
-    private static func sha256Hex(of url: URL) -> String? {
+    static func sha256Hex(of url: URL) -> String? {
         let resolved = url.resolvingSymlinksInPath().standardizedFileURL
         var st = stat()
         guard Darwin.lstat(resolved.path, &st) == 0,
@@ -1090,14 +1246,149 @@ public struct MTPLXModelOption: Codable, Equatable, Identifiable, Sendable {
         return hex
     }
 
-    private static func sourceMarkerFileList(from marker: [String: Any]?) -> [String] {
+    static func sourceMarkerFileList(from marker: [String: Any]?) -> [String] {
         guard let files = marker?["files"] as? [String: Any] else {
             return []
         }
-        return Array(files.keys)
+        return Array(files.keys).sorted()
     }
 
-    private static func indexContainsEmbeddedMTP(at url: URL) -> Bool {
+    static func sourceMarkerExpectedSizes(from marker: [String: Any]?) -> [String: Int64] {
+        guard let files = marker?["files"] as? [String: Any] else {
+            return [:]
+        }
+        var sizes: [String: Int64] = [:]
+        for (name, rawEntry) in files {
+            if let dict = rawEntry as? [String: Any] {
+                if let num = (dict["size"] ?? dict["size_bytes"]) as? NSNumber, num.int64Value >= 0 {
+                    sizes[name] = num.int64Value
+                }
+            } else if let num = rawEntry as? NSNumber, num.int64Value >= 0 {
+                sizes[name] = num.int64Value
+            }
+        }
+        return sizes
+    }
+
+    /// Returns the expected file set from `model.safetensors.index.json` /
+    /// `pytorch_model.bin.index.json` and/or `.mtplx-source.json` when at least
+    /// one manifest defines expected files, neither manifest is corrupt on disk,
+    /// and every expected file is present as a valid regular file on disk.
+    /// Used to distinguish obsolete `*.incomplete` partials from a superseded
+    /// shard layout from active incomplete transfers (`mtplx/hf_loader.py`).
+    private static func completeExpectedFileSet(at url: URL) -> Set<String>? {
+        let fm = FileManager.default
+        var expected = Set<String>()
+
+        for indexName in ["model.safetensors.index.json", "pytorch_model.bin.index.json"] {
+            let indexURL = url.appendingPathComponent(indexName)
+            guard fm.fileExists(atPath: indexURL.path) else { continue }
+            guard Self.isNonEmptyRegularFile(at: indexURL),
+                  let parsed = Self.readJSONObject(at: indexURL.path),
+                  let weightMap = parsed["weight_map"] as? [String: Any]
+            else {
+                return nil
+            }
+            var shardCount = 0
+            for value in weightMap.values {
+                guard let shard = (value as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      !shard.isEmpty
+                else { continue }
+                expected.insert(shard)
+                shardCount += 1
+            }
+            guard shardCount > 0 else { return nil }
+            expected.insert(indexName)
+        }
+
+        let sourceURL = url.appendingPathComponent(".mtplx-source.json")
+        var hasSourceManifest = false
+        var sourceExpectedSizes: [String: Int64] = [:]
+        if fm.fileExists(atPath: sourceURL.path) {
+            guard let sourceMarker = Self.readJSONObject(at: sourceURL.path) else {
+                return nil
+            }
+            let manifestFiles = Self.sourceMarkerFileList(from: sourceMarker)
+            if !manifestFiles.isEmpty {
+                hasSourceManifest = true
+                sourceExpectedSizes = Self.sourceMarkerExpectedSizes(from: sourceMarker)
+                for name in manifestFiles {
+                    expected.insert(name)
+                }
+            }
+        }
+
+        guard !expected.isEmpty else { return nil }
+
+        // When no full `.mtplx-source.json` manifest is present, require
+        // `config.json` to be landed so an incomplete `config.json.incomplete`
+        // is never ignored solely because weight shards exist.
+        if !hasSourceManifest {
+            expected.insert("config.json")
+        }
+
+        for relPath in expected {
+            let fileURL = url.appendingPathComponent(relPath)
+            if let expectedSize = sourceExpectedSizes[relPath] {
+                guard Self.regularFileSize(at: fileURL) == expectedSize else {
+                    return nil
+                }
+            } else {
+                guard Self.isNonEmptyRegularFile(at: fileURL) else {
+                    return nil
+                }
+            }
+        }
+
+        return expected
+    }
+
+    static func incompleteTopLevelFiles(at url: URL) -> [String] {
+        guard let entries = try? FileManager.default.contentsOfDirectory(
+            at: url,
+            includingPropertiesForKeys: nil,
+            options: [.skipsHiddenFiles]
+        ) else {
+            return []
+        }
+        let suffixCount = ".incomplete".count
+        var resolvedExpectedFiles = false
+        var completeExpected: Set<String>?
+        return entries
+            .map(\.lastPathComponent)
+            .filter { name in
+                guard !name.hasPrefix("._"), name.lowercased().hasSuffix(".incomplete") else {
+                    return false
+                }
+                // Match mtplx/hf_loader.py: a leftover `*.incomplete` next to a
+                // landed non-empty final file is stale from an earlier attempt,
+                // not an active incomplete transfer. Truncated/corrupt final
+                // files are still caught by size and safetensors header checks.
+                let finalName = String(name.dropLast(suffixCount))
+                if !finalName.isEmpty,
+                   Self.isNonEmptyRegularFile(at: url.appendingPathComponent(finalName))
+                {
+                    return false
+                }
+                // Also match hf_loader.py: if the current weight index and/or
+                // `.mtplx-source.json` defines expected files and every expected
+                // file has landed on disk, ignore obsolete `*.incomplete` files
+                // from a previous shard layout that are not in the expected set.
+                if !finalName.isEmpty {
+                    if !resolvedExpectedFiles {
+                        resolvedExpectedFiles = true
+                        completeExpected = Self.completeExpectedFileSet(at: url)
+                    }
+                    if let completeExpected, !completeExpected.contains(finalName) {
+                        return false
+                    }
+                }
+                return true
+            }
+            .sorted()
+    }
+
+    static func indexContainsEmbeddedMTP(at url: URL) -> Bool {
         guard let parsed = Self.readJSONObject(at: url.appendingPathComponent("model.safetensors.index.json").path),
               let weightMap = parsed["weight_map"] as? [String: Any]
         else {
@@ -1110,7 +1401,7 @@ public struct MTPLXModelOption: Codable, Equatable, Identifiable, Sendable {
         }
     }
 
-    private static func hasRequiredMTPSidecar(
+    static func hasRequiredMTPSidecar(
         at url: URL,
         expectedOfficial: MTPLXModelOption?
     ) -> Bool {
@@ -1196,7 +1487,7 @@ public struct MTPLXModelOption: Codable, Equatable, Identifiable, Sendable {
     /// `mlx_lm_extra_tensors.ngram_file` names (`ngram-table.safetensors`
     /// when `text_config.ngram_sidecar` is set without a name) or the
     /// `ngram-table-*` shard and per-layer forms.
-    private static func hasDeclaredNgramSidecar(at url: URL) -> Bool {
+    static func hasDeclaredNgramSidecar(at url: URL) -> Bool {
         var declared: String?
         var required = false
         for fileName in ["config.json", "mtplx_runtime.json"] {
@@ -1301,7 +1592,7 @@ public struct MTPLXModelOption: Codable, Equatable, Identifiable, Sendable {
         return Set(ids.map { $0.intValue - 1 })
     }
 
-    private static func hasMTPSidecar(at url: URL) -> Bool {
+    static func hasMTPSidecar(at url: URL) -> Bool {
         for rel in Self.mtpSidecarCandidates(at: url) {
             if Self.isNonEmptyRegularFile(at: url.appendingPathComponent(rel)) {
                 return true
@@ -1310,7 +1601,7 @@ public struct MTPLXModelOption: Codable, Equatable, Identifiable, Sendable {
         return false
     }
 
-    private static func mtpSidecarCandidates(at url: URL) -> [String] {
+    static func mtpSidecarCandidates(at url: URL) -> [String] {
         var result: [String] = []
         if let configured = Self.configuredMTPSidecar(at: url) {
             result.append(configured)
@@ -1320,7 +1611,7 @@ public struct MTPLXModelOption: Codable, Equatable, Identifiable, Sendable {
         return result.filter { seen.insert($0).inserted }
     }
 
-    private static func configuredMTPSidecar(at url: URL) -> String? {
+    static func configuredMTPSidecar(at url: URL) -> String? {
         for fileName in ["config.json", "mtplx_runtime.json"] {
             guard let json = Self.readJSONObject(at: url.appendingPathComponent(fileName).path) else {
                 continue
@@ -1353,7 +1644,12 @@ public struct MTPLXModelOption: Codable, Equatable, Identifiable, Sendable {
         return nil
     }
 
-    private static func hasCompleteModelDirectory(at url: URL) -> Bool {
+    static func hasCompleteModelDirectory(at url: URL) -> Bool {
+        if !Self.incompleteTopLevelFiles(at: url).isEmpty
+            || FileManager.default.fileExists(atPath: url.appendingPathComponent(".mtplx-transfer.json").path)
+        {
+            return false
+        }
         if !Self.isNonEmptyRegularFile(at: url.appendingPathComponent("config.json")) {
             return false
         }
@@ -1363,7 +1659,7 @@ public struct MTPLXModelOption: Codable, Equatable, Identifiable, Sendable {
         return Self.hasCompleteWeightSet(at: url)
     }
 
-    private static func hasCompleteIndexedWeights(at url: URL, indexName: String) -> Bool {
+    static func hasCompleteIndexedWeights(at url: URL, indexName: String) -> Bool {
         let indexURL = url.appendingPathComponent(indexName)
         guard Self.isNonEmptyRegularFile(at: indexURL),
               let parsed = Self.readJSONObject(at: indexURL.path),
@@ -1388,7 +1684,7 @@ public struct MTPLXModelOption: Codable, Equatable, Identifiable, Sendable {
         return true
     }
 
-    private static func hasCompleteWeightSet(at url: URL) -> Bool {
+    static func hasCompleteWeightSet(at url: URL) -> Bool {
         let fm = FileManager.default
         // When a weight index exists, every shard listed in its `weight_map`
         // must be present and non-empty (matching `mtplx/hf_loader.py:727-731`).
@@ -1407,7 +1703,7 @@ public struct MTPLXModelOption: Codable, Equatable, Identifiable, Sendable {
         return Self.isNonEmptyRegularFile(at: singleWeights)
     }
 
-    private static func containsShardNamedWeightFile(at url: URL) -> Bool {
+    static func containsShardNamedWeightFile(at url: URL) -> Bool {
         guard let entries = try? FileManager.default.contentsOfDirectory(
             at: url,
             includingPropertiesForKeys: nil,
@@ -1453,10 +1749,19 @@ public struct MTPLXModelOption: Codable, Equatable, Identifiable, Sendable {
         }
 
         let pathString = Self.canonicalFolderPath(trimmed) ?? expanded
+        let pathExists = FileManager.default.fileExists(atPath: pathString)
+        let matchesOfficialForLocalDirectory: (MTPLXModelOption, Bool) -> Bool = { option, requireRecipe in
+            guard Self.qwen35FourBSpeedV2CatalogIDs.contains(option.id) else { return true }
+            guard pathExists else { return true }
+            if requireRecipe {
+                return option.packIdentityProblem(at: pathString) == nil
+            }
+            return !Self.declaresConflictingQwen35FourBV2Bits(at: pathString)
+        }
         let normalizedPath = Self.normalized(pathString)
         let canonicalPath = Self.normalized(ModelLibrary.canonicalURL(for: pathString).path)
         for option in officialCatalog {
-            if option.localCandidates.contains(where: { candidate in
+            if let matchedCandidate = option.localCandidates.first(where: { candidate in
                 let expandedCandidate = Self.expand(candidate)
                 if Self.normalized(expandedCandidate) == normalizedPath {
                     return true
@@ -1464,14 +1769,22 @@ public struct MTPLXModelOption: Codable, Equatable, Identifiable, Sendable {
                 let canonicalCandidate = Self.normalized(ModelLibrary.canonicalURL(for: expandedCandidate).path)
                 return canonicalCandidate == canonicalPath
             }) {
-                return true
+                let isOwnerQualified = URL(fileURLWithPath: Self.expand(matchedCandidate))
+                    .lastPathComponent
+                    .contains("--")
+                if matchesOfficialForLocalDirectory(option, !isOwnerQualified) {
+                    return true
+                }
             }
         }
 
         let folderName = URL(fileURLWithPath: pathString).lastPathComponent
         if folderName.contains("--") {
             let normalizedFolderName = Self.normalized(folderName)
-            if officialCatalog.contains(where: { Self.normalized($0.hfModelID) == normalizedFolderName }) {
+            if officialCatalog.contains(where: {
+                Self.normalized($0.hfModelID) == normalizedFolderName
+                    && matchesOfficialForLocalDirectory($0, false)
+            }) {
                 return true
             }
         }
@@ -1486,7 +1799,9 @@ public struct MTPLXModelOption: Codable, Equatable, Identifiable, Sendable {
         if let source = Self.readJSONObject(at: url.appendingPathComponent(".mtplx-source.json").path),
            let repoID = Self.stringValue(source["repo_id"]),
            !repoID.isEmpty,
-           officialCatalog.contains(where: { $0.matchesOfficialIdentifier(repoID) })
+           officialCatalog.contains(where: {
+               $0.matchesOfficialIdentifier(repoID) && matchesOfficialForLocalDirectory($0, false)
+           })
         {
             return true
         }
@@ -1494,7 +1809,9 @@ public struct MTPLXModelOption: Codable, Equatable, Identifiable, Sendable {
             for key in ["repo_id", "public_model_id", "id", "pack_id", "display_name", "name"] {
                 if let candidate = Self.stringValue(stamp[key]),
                    !candidate.isEmpty,
-                   officialCatalog.contains(where: { $0.matchesOfficialIdentifier(candidate) })
+                   officialCatalog.contains(where: {
+                       $0.matchesOfficialIdentifier(candidate) && matchesOfficialForLocalDirectory($0, true)
+                   })
                 {
                     return true
                 }
@@ -1522,7 +1839,9 @@ public struct MTPLXModelOption: Codable, Equatable, Identifiable, Sendable {
                 Self.stringValue(runtime.rawJSON["served_model_id"]),
                 Self.stringValue(runtime.rawJSON["model_id"]),
             ].compactMap({ $0 }) where !candidate.isEmpty {
-                if officialCatalog.contains(where: { $0.matchesOfficialIdentifier(candidate) }) {
+                if officialCatalog.contains(where: {
+                    $0.matchesOfficialIdentifier(candidate) && matchesOfficialForLocalDirectory($0, true)
+                }) {
                     return true
                 }
             }
@@ -1552,10 +1871,11 @@ public struct MTPLXModelOption: Codable, Equatable, Identifiable, Sendable {
 
     public func matches(_ model: String) -> Bool {
         guard nameMatches(model) else { return false }
-        // A folder under this pack's name is this pack only if it says so (packIdentities).
-        guard Self.packIdentities[id] != nil else { return true }
+        // A folder under a pinned pack's name is this pack only if its on-disk
+        // metadata matches the official recipe (packIdentities / 4B V2 recipe).
+        guard hasPinnedPackIdentity else { return true }
         var isDirectory: ObjCBool = false
-        let path = Self.expand(model)
+        let path = Self.canonicalFolderPath(model) ?? Self.expand(model)
         guard FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory),
               isDirectory.boolValue else { return true }
         return packIdentityProblem(at: path) == nil
@@ -1604,7 +1924,7 @@ public struct MTPLXModelOption: Codable, Equatable, Identifiable, Sendable {
         return false
     }
 
-    private func nameMatches(_ model: String) -> Bool {
+    func nameMatches(_ model: String) -> Bool {
         let trimmed = model.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return false }
 
@@ -1682,8 +2002,13 @@ public struct MTPLXModelOption: Codable, Equatable, Identifiable, Sendable {
         let normalizedLHS = normalized(lhs)
         let normalizedRHS = normalized(rhs)
         if normalizedLHS == normalizedRHS { return true }
-        if let option = option(matching: lhs), option.matches(rhs) { return true }
-        if let option = option(matching: rhs), option.matches(lhs) { return true }
+        let lhsOption = option(matching: lhs)
+        let rhsOption = option(matching: rhs)
+        if lhsOption != nil || rhsOption != nil {
+            if let lhsOption, lhsOption.matches(rhs) { return true }
+            if let rhsOption, rhsOption.matches(lhs) { return true }
+            return false
+        }
         return URL(fileURLWithPath: lhs).lastPathComponent
             .lowercased()
             .contains(URL(fileURLWithPath: rhs).lastPathComponent.lowercased())
@@ -1696,6 +2021,56 @@ public struct MTPLXModelOption: Codable, Equatable, Identifiable, Sendable {
     // sizes, peak memory, RAM tiers in recommendationIDs below) so the CLI
     // offers the same models as the app. Update both sides together.
     public static let officialCatalog: [MTPLXModelOption] = [
+        MTPLXModelOption(
+            id: "qwen35-4b-optimized-speed-v2",
+            displayName: "Qwen 3.5 4B Optimized Speed V2",
+            shortName: "Qwen 3.5 4B Optimized Speed V2",
+            localizedDetailKey: "Full BF16 vision and calibrated multi-token prediction.",
+            hfModelID: "Youssofal/Qwen3.5-4B-MTPLX-Optimized-Speed-V2",
+            localCandidates: [
+                "~/Documents/MTPLX/models/Qwen3.5-4B-MTPLX-Optimized-Speed-V2",
+                "~/.mtplx/models/Youssofal--Qwen3.5-4B-MTPLX-Optimized-Speed-V2",
+            ],
+            aliases: [
+                "qwen3.5-4b-mtplx-optimized-speed-v2",
+                "mtplx-qwen35-4b-optimized-speed-v2",
+                "Qwen3.5 4B Optimized Speed V2",
+                "Qwen 3.5 4B Speed V2",
+            ],
+            // Exact byte sum of the published HF repo files at 37104026 (2026-12-14),
+            // including .gitattributes, 297-tensor BF16 vision tower, and MTP sidecar.
+            sizeBytes: 4_521_313_534,
+            // Measured 4K-context peak on M5 Max (2026-12-11): 5,858,485,133 B = 5.4561 GiB
+            // (rounded up to 5.46 GiB; comfortable floor at 1.5x is 8.19 GiB, so 8 GB Macs
+            // report an honest tight fit while 12 GB+ Macs score recommended).
+            peakMemoryGiB: 5.46,
+            recommendedFor: [.modernApple],
+            catalogDenseShape: [2560, 9216]
+        ),
+        MTPLXModelOption(
+            id: "qwen35-4b-optimized-speed-v2-fp16",
+            displayName: "Qwen 3.5 4B Optimized Speed V2 FP16",
+            shortName: "Qwen 3.5 4B Optimized Speed V2 FP16",
+            localizedDetailKey: "Full FP16 vision and calibrated multi-token prediction. FP16 build for M1 and M2 Macs.",
+            hfModelID: "Youssofal/Qwen3.5-4B-MTPLX-Optimized-Speed-V2-FP16",
+            localCandidates: [
+                "~/Documents/MTPLX/models/Qwen3.5-4B-MTPLX-Optimized-Speed-V2-FP16",
+                "~/.mtplx/models/Youssofal--Qwen3.5-4B-MTPLX-Optimized-Speed-V2-FP16",
+            ],
+            aliases: [
+                "qwen3.5-4b-mtplx-optimized-speed-v2-fp16",
+                "mtplx-qwen35-4b-optimized-speed-v2-fp16",
+                "mtplx-qwen35-4b-speed-v2-fp16",
+                "Qwen3.5 4B Optimized Speed V2 FP16",
+                "Qwen 3.5 4B Speed V2 FP16",
+            ],
+            sizeBytes: 4_521_321_027,
+            // Same quantized packs and tensor bytes as BF16 V2; measured 4K-context peak
+            // carried over (5.46 GiB; comfortable floor at 1.5x is 8.19 GiB).
+            peakMemoryGiB: 5.46,
+            recommendedFor: [.legacyApple],
+            catalogDenseShape: [2560, 9216]
+        ),
         MTPLXModelOption(
             id: "qwen35-4b-optimized-speed",
             displayName: "Qwen 3.5 4B Optimized Speed",
@@ -1714,7 +2089,7 @@ public struct MTPLXModelOption: Codable, Equatable, Identifiable, Sendable {
                 "Small Qwen",
                 "mtplx-qwen35-4b-speed",
             ],
-            sizeBytes: 2_567_456_768,
+            sizeBytes: 3_234_536_770,
             peakMemoryGiB: 2.86,
             recommendedFor: [.modernApple],
             catalogDenseShape: [2560, 9216]
@@ -1735,7 +2110,7 @@ public struct MTPLXModelOption: Codable, Equatable, Identifiable, Sendable {
                 "Qwen3.5 4B Optimized Quality",
                 "Qwen 3.5 4B Quality",
             ],
-            sizeBytes: 4_576_426_393,
+            sizeBytes: 5_243_508_469,
             peakMemoryGiB: 4.75,
             recommendedFor: [.modernApple],
             catalogDenseShape: [2560, 9216]
@@ -1808,7 +2183,7 @@ public struct MTPLXModelOption: Codable, Equatable, Identifiable, Sendable {
                 "Qwen3.5 9B Optimized Speed FP16",
                 "Qwen 3.5 9B Speed FP16",
             ],
-            sizeBytes: 7_783_301_181,
+            sizeBytes: 8_695_467_609,
             peakMemoryGiB: 10.5,
             recommendedFor: [.legacyApple],
             catalogDenseShape: [4096, 12288]
@@ -1906,7 +2281,7 @@ public struct MTPLXModelOption: Codable, Equatable, Identifiable, Sendable {
                 "Bare Speed FP16",
             ],
             // Exact byte sum of the local sibling at build time (2026-08-15).
-            sizeBytes: 16_314_184_539,
+            sizeBytes: 16_314_267_110,
             // Same packs and tensor bytes as the parent; peak carried over.
             peakMemoryGiB: 20.0,
             recommendedFor: [.legacyApple],
@@ -1928,7 +2303,7 @@ public struct MTPLXModelOption: Codable, Equatable, Identifiable, Sendable {
                 "Qwen 3.8 Optimized Speed FP16",
             ],
             // Exact byte sum of the local sibling at build time (2026-08-15).
-            sizeBytes: 20_703_971_173,
+            sizeBytes: 20_704_053_825,
             // Same packs and tensor bytes as the parent; peak carried over.
             peakMemoryGiB: 25.0,
             recommendedFor: [.legacyApple],
@@ -1950,7 +2325,7 @@ public struct MTPLXModelOption: Codable, Equatable, Identifiable, Sendable {
                 "Qwen 3.8 Optimized Quality FP16",
             ],
             // Exact byte sum of the local sibling at build time (2026-08-15).
-            sizeBytes: 29_973_199_603,
+            sizeBytes: 29_973_282_261,
             // Same packs and tensor bytes as the parent; peak carried over.
             peakMemoryGiB: 33.0,
             recommendedFor: [.legacyApple],
@@ -1986,7 +2361,7 @@ public struct MTPLXModelOption: Codable, Equatable, Identifiable, Sendable {
                 "Qwen4 35B-A3B Bare Speed",
                 "Qwen 4 Bare Speed",
             ],
-            sizeBytes: 35_721_227_723,
+            sizeBytes: 35_721_227_803,
             peakMemoryGiB: 36.0,
             ssdResidentMemoryGiB: 24.0,
             recommendedFor: [.modernApple]
@@ -2006,7 +2381,7 @@ public struct MTPLXModelOption: Codable, Equatable, Identifiable, Sendable {
                 "Qwen4 35B-A3B Optimized Speed",
                 "Qwen 4 Optimized Speed",
             ],
-            sizeBytes: 38_316_662_660,
+            sizeBytes: 38_316_662_762,
             peakMemoryGiB: 48.0,
             ssdResidentMemoryGiB: 26.0,
             recommendedFor: [.modernApple]
@@ -2026,9 +2401,9 @@ public struct MTPLXModelOption: Codable, Equatable, Identifiable, Sendable {
                 "Qwen4 35B-A3B Optimized Quality",
                 "Qwen 4 Optimized Quality",
             ],
-            sizeBytes: 52_224_670_754,
+            sizeBytes: 52_224_670_870,
             peakMemoryGiB: 64.0,
-            ssdResidentMemoryGiB: 40.0,
+            ssdResidentMemoryGiB: 43.0,
             recommendedFor: [.modernApple]
         ),
         // Qwen 4 35B-A3B FP16 precision siblings: the same quantized packs,
@@ -2051,7 +2426,7 @@ public struct MTPLXModelOption: Codable, Equatable, Identifiable, Sendable {
                 "Qwen4 35B-A3B Bare Speed FP16",
                 "Qwen 4 Bare Speed FP16",
             ],
-            sizeBytes: 35_721_228_063,
+            sizeBytes: 35_721_228_165,
             peakMemoryGiB: 36.0,
             ssdResidentMemoryGiB: 24.0,
             recommendedFor: [.legacyApple]
@@ -2071,7 +2446,7 @@ public struct MTPLXModelOption: Codable, Equatable, Identifiable, Sendable {
                 "Qwen4 35B-A3B Optimized Speed FP16",
                 "Qwen 4 Optimized Speed FP16",
             ],
-            sizeBytes: 38_316_662_133,
+            sizeBytes: 38_316_662_310,
             peakMemoryGiB: 48.0,
             ssdResidentMemoryGiB: 26.0,
             recommendedFor: [.legacyApple]
@@ -2091,9 +2466,9 @@ public struct MTPLXModelOption: Codable, Equatable, Identifiable, Sendable {
                 "Qwen4 35B-A3B Optimized Quality FP16",
                 "Qwen 4 Optimized Quality FP16",
             ],
-            sizeBytes: 52_224_677_072,
+            sizeBytes: 52_224_677_192,
             peakMemoryGiB: 64.0,
-            ssdResidentMemoryGiB: 40.0,
+            ssdResidentMemoryGiB: 43.0,
             recommendedFor: [.legacyApple]
         ),
         // Qwen 3.8 Flash-Next (day-0 native, 2026-08-26): the 125B-A6B
@@ -2208,7 +2583,7 @@ public struct MTPLXModelOption: Codable, Equatable, Identifiable, Sendable {
                 "Qwen3.6 27B Optimized Speed V2",
                 "Optimized Speed V2",
             ],
-            sizeBytes: 19_887_455_621,
+            sizeBytes: 20_808_943_860,
             peakMemoryGiB: 21.5,
             recommendedFor: [.modernApple]
         ),
@@ -2353,7 +2728,7 @@ public struct MTPLXModelOption: Codable, Equatable, Identifiable, Sendable {
                 "mtplx-gemma4-optimized-speed",
                 "mtplx-gemma4-31b-assistant-mtp",
             ],
-            sizeBytes: 17_715_574_400,
+            sizeBytes: 18_867_137_813,
             peakMemoryGiB: 18.0,
             recommendedFor: [.modernApple]
         ),
@@ -2429,7 +2804,7 @@ public struct MTPLXModelOption: Codable, Equatable, Identifiable, Sendable {
                 "~/.mtplx/models/Inkling-2-Mini-MTPLX-Bare-Speed",
             ],
             aliases: ["mtplx-inkling-2-mini-bare-speed", "Inkling 2 Mini Bare Speed", "MTPLX-Inkling-2-Mini-Bare-Speed", "Inkling-2-Mini-MTPLX-Bare-Speed"],
-            sizeBytes: 16_023_201_698,
+            sizeBytes: 16_023_218_577,
             peakMemoryGiB: 18.21,
             recommendedFor: [.modernApple]
         ),
@@ -2446,7 +2821,7 @@ public struct MTPLXModelOption: Codable, Equatable, Identifiable, Sendable {
                 "~/.mtplx/models/Inkling-2-Mini-MTPLX-Optimized-Speed",
             ],
             aliases: ["mtplx-inkling-2-mini-optimized-speed", "Inkling 2 Mini Optimized Speed", "MTPLX-Inkling-2-Mini-Optimized-Speed", "Inkling-2-Mini-MTPLX-Optimized-Speed"],
-            sizeBytes: 17_242_616_340,
+            sizeBytes: 17_237_102_492,
             peakMemoryGiB: 19.92,
             recommendedFor: [.modernApple]
         ),
@@ -2482,7 +2857,7 @@ public struct MTPLXModelOption: Codable, Equatable, Identifiable, Sendable {
                 "~/.mtplx/models/Inkling-2-Mini-MTPLX-Bare-Speed-FP16",
             ],
             aliases: ["mtplx-inkling-2-mini-bare-speed-fp16", "Inkling 2 Mini Bare Speed FP16", "MTPLX-Inkling-2-Mini-Bare-Speed-FP16", "Inkling-2-Mini-MTPLX-Bare-Speed-FP16"],
-            sizeBytes: 16_023_204_065,
+            sizeBytes: 16_023_221_900,
             peakMemoryGiB: 18.21,
             recommendedFor: [.legacyApple]
         ),
@@ -2499,7 +2874,7 @@ public struct MTPLXModelOption: Codable, Equatable, Identifiable, Sendable {
                 "~/.mtplx/models/Inkling-2-Mini-MTPLX-Optimized-Speed-FP16",
             ],
             aliases: ["mtplx-inkling-2-mini-optimized-speed-fp16", "Inkling 2 Mini Optimized Speed FP16", "MTPLX-Inkling-2-Mini-Optimized-Speed-FP16", "Inkling-2-Mini-MTPLX-Optimized-Speed-FP16"],
-            sizeBytes: 17_242_619_072,
+            sizeBytes: 17_237_106_207,
             peakMemoryGiB: 19.92,
             recommendedFor: [.legacyApple]
         ),
@@ -2591,8 +2966,13 @@ public struct MTPLXModelOption: Codable, Equatable, Identifiable, Sendable {
         // (as not connected) while its drive is unplugged.
         ModelFolderIndex.record(library: modelLibrary, discovered: discovered)
         for local in discovered {
-            if let index = listedInstalls[local.path] ?? rows.indices.first(where: {
-                !rows[$0].id.hasPrefix("local:") && rows[$0].matches(local.reference)
+            let listedIndex = listedInstalls[local.path].flatMap { index in
+                rows[index].packIdentityProblem(at: local.path) == nil ? index : nil
+            }
+            if let index = listedIndex ?? rows.indices.first(where: {
+                !rows[$0].id.hasPrefix("local:")
+                    && rows[$0].matches(local.reference)
+                    && rows[$0].packIdentityProblem(at: local.path) == nil
             }) {
                 rows[index].localCandidates = insertLibraryPath(
                     local.path,
@@ -2601,7 +2981,9 @@ public struct MTPLXModelOption: Codable, Equatable, Identifiable, Sendable {
                 )
                 continue
             }
-            if var official = officialCatalog.first(where: { $0.matches(local.reference) }) {
+            if var official = officialCatalog.first(where: {
+                $0.matches(local.reference) && $0.packIdentityProblem(at: local.path) == nil
+            }) {
                 official.localCandidates = insertLibraryPath(
                     local.path,
                     to: official.localCandidates,
@@ -2696,13 +3078,15 @@ public struct MTPLXModelOption: Codable, Equatable, Identifiable, Sendable {
     /// Ordered fresh-user model matrix shared by the top-left picker and
     /// first-run onboarding: one list per memory tier (13) and chip tier (2).
     /// The V3 flagships lead wherever they fit. Qwen 4 35B-A3B leads from
-    /// 36 GiB (Bare Speed), 48 GiB (Optimized Speed) and 64 GiB (Optimized
-    /// Quality); Inkling 2 Mini Bare Speed leads from 24 to 35 GiB; the 9B
-    /// class leads from 16 to 23 GiB; below that the 4B pair is the whole
-    /// list. M1 and M2 Macs get the FP16 sibling of every pack that has one,
-    /// and the 4B pair as built (no FP16 4B exists), so an 8 GB M1 or M2 has
-    /// a model it can pick. Mirrors model_catalog.recommended_catalog_ids row
-    /// for row; tests/fixtures/release_2114_recommendations.json pins both.
+    /// 36 GiB (Bare Speed), 48 to 64 GiB (Optimized Speed) and 96 GiB
+    /// (Optimized Quality); on 32 GiB Macs Inkling 2 Mini Bare Speed leads
+    /// and Qwen 4 35B-A3B Bare Speed sits below Inkling/27B as a tight fit;
+    /// Inkling 2 Mini Bare Speed leads from 24 to 35 GiB; the 9B class leads
+    /// from 16 to 23 GiB; below that the 4B group is the whole list. M1 and
+    /// M2 Macs get the FP16 sibling of every pack that has one (including 4B
+    /// V2 FP16 where memory allows), keeping the smaller 4B Speed pack first
+    /// on tight 8 GB Macs. Mirrors model_catalog.recommended_catalog_ids row for row;
+    /// tests/fixtures/release_2114_recommendations.json pins both.
     ///
     /// Bonsai 2 joins at this bound, with the 9B class.
     public static let bonsaiRecommendationMinGiB: Double = 16.0
@@ -2738,6 +3122,17 @@ public struct MTPLXModelOption: Codable, Equatable, Identifiable, Sendable {
         let qwen4Speed = sibling("qwen4-35b-a3b-optimized-speed")
         let qwen4Bare = sibling("qwen4-35b-a3b-bare-speed")
         let qwen4Quality = sibling("qwen4-35b-a3b-optimized-quality")
+        // V2 6-bit (BF16 on M3+, FP16 sibling on M1/M2) needs 5.46 GiB measured at
+        // 4K context (8.19 GiB comfortable at 1.5x). Where it fits comfortably
+        // (>= 8.19 GiB, or unknown memory) it leads the 4B group; on an 8 GiB Mac
+        // it is an honest tight fit so the smaller 4-bit pack stays #1 default with
+        // V2 offered right below.
+        let v2TinyID = sibling("qwen35-4b-optimized-speed-v2")
+        let tightFourB = hardware.unifiedMemoryGiB > 0
+            && hardware.unifiedMemoryGiB < Self.qwen35FourBSpeedV2ComfortableMinGiB
+        let tinyIDs = tightFourB
+            ? ["qwen35-4b-optimized-speed", v2TinyID, "qwen35-4b-optimized-quality"]
+            : [v2TinyID, "qwen35-4b-optimized-speed", "qwen35-4b-optimized-quality"]
 
         // From 48 GiB every tier shares one tail behind its Qwen 4 lead.
         let tail = inkling + trio38 + speed27V2
@@ -2756,10 +3151,12 @@ public struct MTPLXModelOption: Codable, Equatable, Identifiable, Sendable {
             return lead + small + bonsai + tinyIDs
         }
         if hardware.unifiedMemoryGiB < 48 {
-            // 32 GiB: Inkling 2 Mini Bare Speed leads, then Qwen 3.8 27B Optimized Speed.
+            // 32 GiB: Inkling 2 Mini Bare Speed leads, then Qwen 3.8 27B Optimized Speed,
+            //         with Qwen 4 35B-A3B Bare Speed right below Inkling/27B as a tight fit.
             // 36 GiB: Qwen 4 35B-A3B Bare Speed leads; its n-gram table streams from SSD.
             let lead = (hardware.unifiedMemoryGiB >= 36 ? [qwen4Bare] : [])
                 + inkling.prefix(1) + trio38.prefix(1) + inkling.dropFirst() + trio38.dropFirst()
+                + (hardware.unifiedMemoryGiB < 36 ? [qwen4Bare] : [])
             if legacy {
                 return lead + small + [speed27, gemma, speed35, quality27] + tinyIDs
             }
@@ -2768,8 +3165,11 @@ public struct MTPLXModelOption: Codable, Equatable, Identifiable, Sendable {
         if hardware.unifiedMemoryGiB < 64 {
             return [qwen4Speed, qwen4Bare] + tail
         }
+        if hardware.unifiedMemoryGiB < 96 {
+            return [qwen4Speed, qwen4Bare, qwen4Quality] + tail
+        }
         // Flash-Next joins on M3 and later from 96 GiB; no FP16 build exists.
-        guard !legacy, hardware.unifiedMemoryGiB >= 96 else {
+        guard !legacy else {
             return qwen4Lead + tail
         }
         if hardware.unifiedMemoryGiB < 192 {
@@ -2824,17 +3224,17 @@ public struct MTPLXModelOption: Codable, Equatable, Identifiable, Sendable {
         "mimo-v26-qwen-9b-optimized-speed",
         "qwen35-9b-optimized-speed",
         "bonsai-2-27b-optimized-speed",
+        "qwen35-4b-optimized-speed-v2",
         "qwen35-4b-optimized-speed",
         "qwen35-4b-optimized-quality",
     ]
 
-    /// The rebuilt 4B pair (2026-07-19): the whole list below 16 GiB and the
-    /// last two rows of every larger tier, so the fast-small pick stays
-    /// discoverable everywhere. Both chip tiers share it: no FP16 4B exists.
-    private static let tinyIDs = [
-        "qwen35-4b-optimized-speed",
-        "qwen35-4b-optimized-quality",
-    ]
+    /// Comfortable unified-memory floor for 4B V2 6-bit (5.46 * 1.5 = 8.19 GiB).
+    /// Mirrors ModelFeasibility's 1.5x safety factor so 8 GiB Macs keep the
+    /// smaller 4-bit pack as default while offering V2 (or V2 FP16 on M1/M2)
+    /// right below as a tight fit.
+    private static let qwen35FourBSpeedV2ComfortableMinGiB: Double =
+        5.46 * ModelFeasibility.memorySafetyFactor
 
     /// The 9B-class speed picks on modern chips. MiMo V2.6 Qwen 9B rides
     /// immediately ahead of the Qwen 3.5 9B wherever the 9B is offered
@@ -3432,7 +3832,7 @@ public struct MTPLXModelOption: Codable, Equatable, Identifiable, Sendable {
         return "unknown"
     }
 
-    private static func readJSONObject(at path: String) -> [String: Any]? {
+    static func readJSONObject(at path: String) -> [String: Any]? {
         guard let data = FileManager.default.contents(atPath: path),
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
         else {
@@ -3441,7 +3841,7 @@ public struct MTPLXModelOption: Codable, Equatable, Identifiable, Sendable {
         return json
     }
 
-    private static func stringValue(_ value: Any?) -> String? {
+    static func stringValue(_ value: Any?) -> String? {
         value as? String
     }
 
@@ -3483,21 +3883,79 @@ public struct MTPLXModelOption: Codable, Equatable, Identifiable, Sendable {
     }
 
     public static func maxContextWindow(for model: String) -> Int {
-        maxContextWindow(forFamily: modelFamily(for: model))
+        maxContextWindow(for: model, family: modelFamily(for: model))
+    }
+
+    public static func maxContextWindow(for model: String, family: String) -> Int {
+        declaredContextWindow(for: model) ?? maxContextWindow(forFamily: family)
+    }
+
+    /// The context window the checkpoint itself declares (tokens), or nil
+    /// when no readable checkpoint config states one. Mirrors the server's
+    /// `_resolve_context_window` (mtplx/server/openai.py): scans both
+    /// `config.json` (top level and `text_config`) and `tokenizer_config.json`
+    /// (`model_max_length`) with the same sanity bound (`0 < v <= 1_048_576`).
+    /// Declared values replace the family table; they never raise a checkpoint
+    /// past what its own files state.
+    public static func declaredContextWindow(for model: String) -> Int? {
+        let url = URL(fileURLWithPath: expand(model), isDirectory: true)
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory),
+              isDirectory.boolValue
+        else {
+            return nil
+        }
+        var candidates: [Int] = []
+        if let tokenizerConfig = readJSONObject(
+            at: url.appendingPathComponent("tokenizer_config.json").path
+        ), let value = declaredContextInt(tokenizerConfig["model_max_length"]) {
+            candidates.append(value)
+        }
+        if let config = readJSONObject(
+            at: url.appendingPathComponent("config.json").path
+        ) {
+            for section in [config, config["text_config"] as? [String: Any] ?? [:]] {
+                for key in [
+                    "max_position_embeddings",
+                    "model_max_length",
+                    "max_sequence_length",
+                    "seq_length",
+                    "context_length",
+                ] {
+                    if let value = declaredContextInt(section[key]) {
+                        candidates.append(value)
+                    }
+                }
+            }
+        }
+        return candidates.max()
+    }
+
+    private static func declaredContextInt(_ raw: Any?) -> Int? {
+        guard let number = raw as? NSNumber,
+              CFGetTypeID(number) != CFBooleanGetTypeID(),
+              let value = raw as? Int,
+              value > 0,
+              value <= 1_048_576
+        else {
+            return nil
+        }
+        return value
     }
 
     public static func maxContextWindow(forFamily family: String) -> Int {
         switch family {
-        case "inkling2", "laguna":
+        case "inkling2", "laguna", Qwen4Family.moe:
             return 1_048_576
-        case "qwen3_5", "qwen3_6", "qwen3_8", "gemma4", "step", "glm", "deepseek":
+        case Qwen4Family.dense, Qwen4Family.flashNext,
+             "qwen3_5", "qwen3_6", "qwen3_8", "gemma4", "step", "glm", "deepseek":
             return 262_144
         default:
             return 262_144
         }
     }
 
-    private static func expand(_ path: String) -> String {
+    static func expand(_ path: String) -> String {
         if path == "~" || path.hasPrefix("~/") {
             let fallback = NSHomeDirectory()
             let home = getenv("HOME").map { String(cString: $0) } ?? fallback

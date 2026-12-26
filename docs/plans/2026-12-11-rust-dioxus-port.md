@@ -261,7 +261,7 @@ Continuous batching up to 16 lanes, chunked prefill with SRPT + DRR fairness, sh
 prefill fast track, decode micro-batches, cancel, priorities, at contexts up to the
 2,048-token dense limit. Includes both head-of-line fixes from
 `fix/qwen4-concurrent-head-of-line` (already in this branch): a long prefill yields to
-the scheduler after every chunk (`MTPLX_PREFILL_V3_YIELD_STEPS`, default 8), and a
+the scheduler after every chunk (for a time priced from the chunk's, since 3.1.0), and a
 stream whose session the client did not name closes without waiting behind another
 request's generation for its end-of-turn save (`MTPLX_STREAM_COMMIT_WAIT_BUSY_S`,
 0.5 s). Parity: each request's greedy tokens under concurrency equal its solo run;

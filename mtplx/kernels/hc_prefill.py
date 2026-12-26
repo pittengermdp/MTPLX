@@ -199,6 +199,20 @@ def device_threadgroup_cap() -> int:
 device_threadgroup_cap.cache_clear = _clear_device_threadgroup_cap_cache  # type: ignore[attr-defined]
 
 
+def device_high_register_threadgroup_cap() -> int:
+    """Conservative threadgroup ceiling for high-register or high-TG-SRAM kernels.
+
+    Apple7/Apple8 GPUs (M1/M2, ``gpu_gen < 15``) partition registers statically and
+    can compile radix, sort, or fused Metal kernels with
+    ``maxTotalThreadsPerThreadgroup == 448`` (or lower), rejecting 512-thread launches
+    at ``eval_gpu`` (issue #758). Capping high-register kernels to 256 threads
+    (8 simdgroups) on M1/M2 keeps every launch safely under the PSO ceiling while
+    leaving M3+ (``gpu_gen >= 15``, Dynamic Caching) untouched at 1024.
+    """
+
+    return 1024 if device_threadgroup_cap() >= 1024 else 256
+
+
 def _default_stream_dtype():
     import mlx.core as mx
 
@@ -206,14 +220,18 @@ def _default_stream_dtype():
 
 
 def _max_norm_tg_threads() -> int:
-    """Device threadgroup cap: 512 on non-NAX / fallback (M1-M4 safety), 1024 on NAX."""
+    """Device threadgroup cap: 256 on M1/M2/unknown/fallback, 512 on M3/M4, 1024 on NAX."""
 
     try:
         from mtplx import nax_detect
 
-        return 1024 if nax_detect.nax_available() else 512
-    except Exception:
+        if nax_detect.nax_available():
+            return 1024
+        if device_high_register_threadgroup_cap() < 1024:
+            return 256
         return 512
+    except Exception:
+        return 256
 
 
 def _norm_tg_threads(hidden_size: int, *, max_tg_threads: int | None = None) -> int:

@@ -12,7 +12,6 @@ import pytest
 
 from mtplx import generation as gen, nax_detect
 from mtplx.sampling import SamplerConfig
-from mtplx.server import openai as openai_mod
 
 from test_v3_ship_parity_and_dflash2 import _make_fake_bd_result  # noqa: E402 - shared fixture
 
@@ -74,11 +73,11 @@ def test_block_draft_prefill_chunks_reach_the_request_prefill_callback(
     rt = _qwen4_runtime(tmp_path, monkeypatch)
     seen: list[object] = []
 
-    def fake_generate(*_args, prefill_chunk_callback=None, **_kwargs):
-        seen.append(prefill_chunk_callback)
-        if prefill_chunk_callback is not None:
-            prefill_chunk_callback(512, 2048)
-            prefill_chunk_callback(1024, 2048)
+    def fake_generate(*_args, prefill_callback=None, **_kwargs):
+        seen.append(prefill_callback)
+        if prefill_callback is not None:
+            for done in (512, 1024):
+                prefill_callback({"phase": "chunk", "tokens_done": done, "tokens_total": 2048})
         return _make_fake_bd_result()
 
     monkeypatch.setattr(bd_pkg, "generate_block_draft", fake_generate)
@@ -90,9 +89,6 @@ def test_block_draft_prefill_chunks_reach_the_request_prefill_callback(
         (512, 2048),
         (1024, 2048),
     ]
-    assert all(p["cached_tokens"] == 0 for p in chunks)
-    assert chunks[1]["new_prefill_tokens"] == 1024
-    assert chunks[1]["prefill_tok_s"] > 0
 
     # Peer steps run inside the callback may replace the module-global chunk
     # records and MTPLX_CURRENT_PREFILL_CONTEXT_TOKENS; the paused prefill
@@ -113,17 +109,3 @@ def test_block_draft_prefill_chunks_reach_the_request_prefill_callback(
     seen.clear()
     assert _generate(rt, None) is not None
     assert seen == [None]
-
-
-@pytest.mark.parametrize(
-    ("raw", "expected"),
-    [(None, 8), ("0", 0), ("3", 3), ("32", 32), ("99", 32), ("-4", 0), ("x", 8)],
-)
-def test_prefill_v3_yield_steps_reads_and_clamps_its_setting(
-    monkeypatch: pytest.MonkeyPatch, raw: str | None, expected: int
-) -> None:
-    if raw is None:
-        monkeypatch.delenv("MTPLX_PREFILL_V3_YIELD_STEPS", raising=False)
-    else:
-        monkeypatch.setenv("MTPLX_PREFILL_V3_YIELD_STEPS", raw)
-    assert openai_mod._prefill_v3_yield_steps() == expected

@@ -545,6 +545,49 @@ def test_device_scaled_cb_work_caps_monotonic_across_m1_m4_m5_ultra():
     assert m5_max.effective_decode_row_cap(max_context_tokens=65_536) == 64
 
 
+@pytest.mark.parametrize(
+    "chip, cores, bandwidth, prior",
+    [
+        ("Apple M1 Ultra", 64, 800, "m1"),
+        ("Apple M2 Pro", 19, 200, "m2"),
+        ("Apple M2 Ultra", 76, 800, "m2"),
+        ("Apple M3", 10, 100, "m1"),
+        ("Apple M3 Pro", 18, 150, "m1"),
+        ("Apple M3 Ultra", 80, 819, "m1"),
+    ],
+)
+def test_unqualified_device_identity_keeps_prior_work_limits(chip, cores, bandwidth, prior):
+    for ms in (8, 16):
+        p = device_work_profile_for_chip(chip, target_cb_ms=ms)
+        old = device_work_profile_for_chip(prior, target_cb_ms=ms)
+        assert p.chip_name == chip
+        assert p.chip_tier == (ChipTier.M3_M4 if "M3" in chip else ChipTier.M1_M2)
+        assert (p.gpu_cores, p.memory_bandwidth_gbps) == (cores, bandwidth)
+        assert p.die_count == (2 if "Ultra" in chip else 1)
+        assert p.to_dict()["budget_profile"] == prior
+        assert p.max_work_units_per_cb == old.max_work_units_per_cb
+        assert p.max_prefill_chunk_tokens == old.max_prefill_chunk_tokens
+        for ctx in (0, 32_768, 65_536):
+            assert p.effective_decode_row_cap(max_context_tokens=ctx) == old.effective_decode_row_cap(
+                max_context_tokens=ctx
+            )
+
+
+def test_detect_m2_ultra_reports_physical_variant(monkeypatch):
+    from mtplx.batching import v3_scheduler
+
+    expected = device_work_profile_for_chip("Apple M2 Ultra")
+    for variant in ("m2_ultra", "M2-Ultra", "Apple  M2  Ultra", "Apple M2 Ultra (76-core)"):
+        assert device_work_profile_for_chip(variant) == expected
+    assert device_work_profile_for_chip("Apple M2 Ultra (60-core)").gpu_cores == 60
+    assert device_work_profile_for_chip("Apple M30 Ultra") == device_work_profile_for_chip("m1")
+    monkeypatch.setattr(v3_scheduler, "_sysctl_string", lambda _: "Apple M2 Ultra")
+    monkeypatch.setattr(v3_scheduler.sys, "platform", "darwin")
+    monkeypatch.setattr(v3_scheduler, "_host_gpu_cores", lambda: 60)
+    actual = v3_scheduler.detect_device_work_profile().to_dict()
+    assert (actual["chip_name"], actual["gpu_cores"]) == ("Apple M2 Ultra", 60)
+
+
 # ------------------------------------------- 5. Non-HOL Preemption & Sub-Second TTFT
 
 
@@ -1022,6 +1065,56 @@ def test_scheduler_mid_flight_leader_cancel_hands_off_to_follower():
     assert sched.cow_store.stats()["active_leases"] == 0
 
 
+@pytest.mark.parametrize("stop", ["before_wake", "before_admit", "refused"])
+def test_promoted_leader_never_strands_followers(stop, monkeypatch):
+    sched = V3ContinuousScheduler(
+        config=V3SchedulerConfig(max_lanes=3, prefill_chunk_tokens=128, total_kv_budget_bytes=2000,
+                                 kv_bytes_per_token=1),
+        hooks=DeterministicV3Hooks(),
+    )
+    leader, next_up, survivor = [
+        sched.submit(V3RequestSpec(request_id=str(i), prompt_ids=[1] * 512, max_tokens=2))
+        for i in range(3)
+    ]
+    cancel = sched.prefix_waiter.cancel_leader
+    handoffs = []
+
+    def handoff(ticket, **kwargs):
+        handoffs.append((ticket.request_id, sched._lock._is_owned()))
+        return cancel(ticket, **kwargs)
+
+    monkeypatch.setattr(sched.prefix_waiter, "cancel_leader", handoff)
+    sched.step()
+    assert sched.cancel(leader.request_id)
+    if stop == "before_wake":
+        assert sched.cancel(next_up.request_id)
+    else:
+        assert sched._wake_prefix_followers() and next_up.is_prefix_leader
+        if stop == "before_admit":
+            next_up.cancel_event.set()
+        else:
+            next_up.remaining_budget_override = 100
+        sched._admit_waiting()
+    sched.run_until_idle(max_steps=25)
+    assert handoffs == [("0", False), ("1", False)]
+    assert survivor.phase == RequestPhase.FINISHED
+    assert sched.prefix_waiter.stats()["active_flights"] == 0
+
+
+def test_hard_refusals_use_the_ceiling_even_when_the_live_budget_is_empty():
+    cfg = V3SchedulerConfig(max_lanes=3, total_kv_budget_bytes=1000, enable_prefix_coalescing=False)
+    sched = V3ContinuousScheduler(config=cfg, hooks=DeterministicV3Hooks())
+    sched.submit(V3RequestSpec(request_id="full", prompt_ids=[1], max_tokens=2, explicit_memory_bytes=1000))
+    zero = sched.submit(V3RequestSpec(
+        request_id="zero", prompt_ids=[1], explicit_memory_bytes=0, remaining_budget_override=0,
+    ))
+    huge = sched.submit(V3RequestSpec(request_id="huge", prompt_ids=[2], explicit_memory_bytes=1001))
+    sched.step()
+    assert zero.refusal.reason == "zero_admission_budget"
+    assert huge.refusal.reason == "exceeds_total_budget"
+    assert sched.stats.zero_budget_refusals == 1
+
+
 def test_zero_budget_follower_clean_refusal_never_hangs():
     store = CowPrefixStore()
     waiter = MtplxPrefixWaiter(cow_store=store)
@@ -1068,7 +1161,7 @@ def test_zero_budget_follower_clean_refusal_never_hangs():
     assert ok_outcome.status == PrefixWaitStatus.PROMOTED_TO_LEADER
     waiter.complete_leader(promoted, page_payloads=[bytes(256), bytes(256)], page_size_tokens=256)
 
-    # 3. End-to-end scheduler test: leader consumes 100% budget -> follower sees 0 remaining budget -> clean refusal!
+    # 3. A hard zero budget must fail even after other reservations drain.
     hooks = DeterministicV3Hooks()
     cfg = V3SchedulerConfig(
         max_lanes=4,
@@ -1083,7 +1176,11 @@ def test_zero_budget_follower_clean_refusal_never_hangs():
         V3RequestSpec(request_id="leader-full", prompt_ids=shared, max_tokens=2, explicit_memory_bytes=1000)
     )
     s_z = sched.submit(
-        V3RequestSpec(request_id="follower-zero", prompt_ids=shared, max_tokens=2, explicit_memory_bytes=100)
+        V3RequestSpec(request_id="follower-zero", prompt_ids=shared, max_tokens=2,
+                      explicit_memory_bytes=100, remaining_budget_override=0)
+    )
+    blocked = sched.submit(
+        V3RequestSpec(request_id="follower-blocked", prompt_ids=shared, max_tokens=2, explicit_memory_bytes=100)
     )
     sched.run_until_idle()
 
@@ -1092,6 +1189,43 @@ def test_zero_budget_follower_clean_refusal_never_hangs():
     assert isinstance(s_z.error, ZeroBudgetRefusalError)
     assert s_z.refusal is not None and s_z.refusal.reason == "zero_admission_budget"
     assert sched.stats.zero_budget_refusals >= 1
+    assert blocked.phase == RequestPhase.FINISHED
+    assert blocked.admitted_s >= s_l.finished_s
+    assert sched.remaining_budget_bytes() == 1000
+
+
+@pytest.mark.parametrize("cached", [False, True])
+def test_shared_prefix_waits_for_temporary_capacity_and_rechecks_on_admission(cached):
+    clock = VirtualClock()
+    cfg = V3SchedulerConfig(
+        max_lanes=4, total_kv_budget_bytes=1000, kv_bytes_per_token=1,
+        prefill_chunk_tokens=256, enable_cow_prefix=False,
+    )
+    sched = V3ContinuousScheduler(config=cfg, hooks=DeterministicV3Hooks(clock=clock), clock=clock)
+    shared = list(range(512))
+    leader = sched.submit(V3RequestSpec(
+        request_id="leader", prompt_ids=shared, max_tokens=8, explicit_memory_bytes=900,
+    ))
+    if cached:
+        sched.step()
+        sched.step()
+        assert leader.prefix_published
+    peer = sched.submit(V3RequestSpec(
+        request_id="peer", prompt_ids=shared + [9] * 200, shared_prefix_tokens=512, max_tokens=4,
+    ))
+    cancel = sched.submit(V3RequestSpec(
+        request_id="cancel", prompt_ids=shared + [8] * 200, shared_prefix_tokens=512, max_tokens=4,
+    ))
+    sched.step()
+    assert not peer.is_terminal and peer.reserved_bytes == 0
+    assert sched.cancel("cancel")
+    sched.run_until_idle()
+    assert cancel.phase == RequestPhase.CANCELLED
+    assert peer.phase == RequestPhase.FINISHED and peer.admitted_s >= leader.finished_s
+    assert peer.admission_waits == 1 and sched.stats.refused == 0
+    assert sched.remaining_budget_bytes() == 1000
+    assert sched.cow_store.stats()["active_leases"] == 0
+    assert sched.prefix_waiter.stats()["active_flights"] == 0
 
 
 # ------------------------------------------- 8. COW Prefix Isolation & Refcount Pinning
@@ -1533,6 +1667,34 @@ def test_prefix_leader_exception_and_follower_mid_wait_cancel_recovery():
     assert s_f2.is_prefix_leader is True
     assert s_f3.prefix_restored_tokens == 1024
     assert sched.cow_store.stats()["active_leases"] == 0
+
+
+@pytest.mark.parametrize("share,expected", [(0.25, 6), (0.5, 2), (0.75, 1)])
+def test_long_prefill_repays_elapsed_decode_time_without_a_second_read(share, expected):
+    clock = VirtualClock()
+    hooks = DeterministicV3Hooks(
+        clock=clock, prefill_s_per_1k=0.08, decode_s_base=0.02, decode_s_per_slot=0,
+    )
+    cfg = V3SchedulerConfig(
+        max_lanes=2, enable_prefix_coalescing=False, prefill_time_share=share,
+        active_decode_prefill_chunk_tokens=512, max_decode_pause_s=0.12,
+    )
+    sched = V3ContinuousScheduler(config=cfg, hooks=hooks, clock=clock)
+    decoder = sched.submit(V3RequestSpec(request_id="decoder", prompt_ids=[0] * 8, max_tokens=100))
+    sched.step()
+    sched.step()
+    assert sched.decode_steps_for_prefill(0.04) == expected
+    assert sched.decode_steps_for_prefill(1.5) == 6
+    reader = sched.submit(V3RequestSpec(request_id="tool", prompt_ids=[1] * 8192, max_tokens=4))
+    sched.step()
+    assert reader.prompt_tokens_done == 512
+    before = decoder.tokens_generated
+    for _ in range(expected):
+        assert sched.step()
+    assert decoder.tokens_generated - before == expected
+    assert not sched.step(decode_only=True)
+    assert reader.prompt_tokens_done == 512
+    assert sched.step() and reader.prompt_tokens_done == 1024
 
 
 def test_burst_of_short_prefills_never_starves_active_decoders_past_pause_bound():

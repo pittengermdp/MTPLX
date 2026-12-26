@@ -95,6 +95,8 @@ DEFAULT_ON = frozenset(
         "ranked_draft_read",
         "dense_residual_norm",
         "dense_tape_commit",
+        "exact_draft_step",
+        "exact_proposal_chain",
         "expert_block",
         "gdn_commit",
         "gdn_qkv_view",
@@ -360,6 +362,11 @@ def capture_forward():
         yield routes
     finally:
         _FORWARD_CUTS.reset(token)
+
+
+def engagement_count(name: str) -> int:
+    """Published engagements without building the full diagnostic report."""
+    return _ENGAGED.get(name, 0)
 
 
 def engaged(name: str, count: int = 1) -> None:

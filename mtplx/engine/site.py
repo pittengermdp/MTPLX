@@ -53,23 +53,64 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import random
 import re
 import sys
 import time
 from collections import OrderedDict, deque
-from typing import Any, Callable
+from typing import Any, Callable, NamedTuple
 
 import mlx.core as mx
 
 from . import runtime as _runtime
 from .ir import ProgramIR, inline_data
 
+
+class RowOffsets(NamedTuple):
+    """Int32[B] offsets or one column of an int32[B, C] input.
+
+    The write covers `rows` token positions starting at offset + shift.
+    For pooled banks the addressed row is token position // divisor.
+    """
+
+    index: int
+    column: int | None = None
+    shift: int = 0
+    divisor: int = 1
+
+    def chunks(self, offsets, shape, itemsize, axis, rows):
+        from .digest import CHUNK_BYTES
+
+        if (offsets.dtype != mx.int32 or offsets.shape[0] != shape[0]
+                or offsets.ndim != (1 if self.column is None else 2)
+                or not 0 < axis < len(shape) or rows <= 0 or self.divisor <= 0):
+            raise ValueError("invalid batched write window")
+        # Only the first-use check reads this already evaluated input. Compute
+        # global byte ranges even if adjacent slots share a digest chunk.
+        view = memoryview(offsets)
+        length = shape[axis]
+        lanes = math.prod(shape[1:axis])
+        row_bytes = itemsize * math.prod(shape[axis + 1:])
+        found = set()
+        for b in range(shape[0]):
+            pos = (view[b] if self.column is None else view[b, self.column]) + self.shift
+            first = pos // self.divisor
+            stop = (pos + rows - 1) // self.divisor + 1
+            if first < 0 or stop > length:
+                raise ValueError("batched write outside bank")
+            for lane in range(b * lanes, (b + 1) * lanes):
+                lo = (lane * length + first) * row_bytes
+                hi = (lane * length + stop) * row_bytes
+                found.update(range(lo // CHUNK_BYTES, (hi - 1) // CHUNK_BYTES + 1))
+        return sorted(found)
+
+
 # Input, axis (or a pair of adjacent axes: rows of a physical page bank),
 # offset input, rows, and optionally the corresponding state output.
-StateWindow = (tuple[int, int | tuple[int, int], int, int]
-               | tuple[int, int | tuple[int, int], int, int, int])
+StateWindow = (tuple[int, int | tuple[int, int], int | RowOffsets, int]
+               | tuple[int, int | tuple[int, int], int | RowOffsets, int, int])
 
 REPLAY_ENV = "MTPLX_NATIVE_ENGINE_REPLAY"  # "0": record, build and dump; never replay
 # "1": per-step GPU times, once per key, into the dump folder; "forms": that,
@@ -1659,7 +1700,7 @@ class _Entry:
         "calls", "state", "program", "ir", "signature", "refused", "detail",
         "native_runs", "clobbered", "profiled", "digest", "check_blocked", "rechecks",
         "owned_bytes", "rests", "rest_until", "kin", "family", "cut_dispatches",
-        "custom_launches", "forward_routes", "checks_left",
+        "custom_launches", "forward_routes", "checks_left", "raw_launches",
     )
 
     def __init__(self, digest: str) -> None:
@@ -1670,6 +1711,7 @@ class _Entry:
         self.program: Any = None
         self.ir: ProgramIR | None = None
         self.signature = ""
+        self.raw_launches: tuple[bytes, bytes] | None = None
         self.refused = ""
         self.detail = ""
         self.native_runs = 0
@@ -1755,7 +1797,7 @@ class Ticket:
 
     __slots__ = ("site", "entry", "kind", "native", "outputs", "reason",
                  "_replayed", "_described", "_started", "_key", "_sample", "_returned",
-                 "_pristine", "_in_place")
+                 "_pristine", "_in_place", "_record_roots")
 
     def __init__(self, site: "ReplaySite", entry: _Entry | None, kind: str, reason: str) -> None:
         self.site = site
@@ -1766,6 +1808,7 @@ class Ticket:
         self.reason = reason
         self._replayed: list | None = None
         self._described: list | None = None
+        self._record_roots: tuple = ()
         self._started = 0.0
         self._key: Any = None
         self._sample: tuple | None = None
@@ -1786,7 +1829,10 @@ class Ticket:
             return
         if self.kind == "fallback":
             return
-        self.site._finish(self, list(outputs))
+        try:
+            self.site._finish(self, list(outputs))
+        finally:
+            self._record_roots = ()
 
     def abandon(self, reason: str, detail: str) -> None:
         """End a failed library call before its caller executes and counts a fallback."""
@@ -1810,6 +1856,40 @@ class Ticket:
         site._say(f"abandon:{reason}", f"the verify bank took back this call: {reason} ({detail})")
 
 
+class LiveStep(NamedTuple):
+    """A checked program borrowed for one synchronous multi-program call."""
+
+    site: ReplaySite
+    key: Any
+    entry: _Entry
+    engine: Any
+
+    def finish(self, stats: dict, reason: str = "") -> bool:
+        site, key, entry, _ = self
+        if reason:
+            _, lost = _runtime._failure(reason, entry.program)
+            if lost is None:
+                return False  # unsubmitted, let begin() handle the actual layout
+            site._refuse(entry, f"replay_lost_{lost.code}", repr(lost))
+            site.counters["calls"] += 1
+            site._count("replay_lost")
+            raise lost
+        site._entries.move_to_end(key)
+        site._geometries.move_to_end(key[0])
+        site._geometries[key[0]].calls += 1
+        site._note_live_family(entry.family)
+        entry.calls += 1
+        site.counters["calls"] += 1
+        # Shared setup and installation belong to the outer call. Each
+        # program contributes just its own measured executor interval.
+        site._count_native(entry, 1, stats)
+        wall, gpu, encode = stats["wall_ns"], stats["gpu_ns"], stats["encode_ns"]
+        site._samples.append((wall, gpu, encode, max(0, wall - gpu - encode), 0, 0, 0, 0, wall))
+        site.counters["native_wall_s"] += wall / 1e9
+        site.counters["timed"] += 1
+        return True
+
+
 class ReplaySite:
     """Record policy, first-use bit check, legality, fallback and counters."""
 
@@ -1824,13 +1904,23 @@ class ReplaySite:
         dispatch: tuple[str, str] | None = None,
         split: int | None = None,
         settle_copies: bool = False,
+        transform_recording: Callable[[ProgramIR], None] | None = None,
+        program_limit: int | None = None,
+        program_bytes: int | None = None,
     ) -> None:
         self.name = str(name)
+        self._program_limit_override = (
+            max(1, int(program_limit)) if program_limit is not None else None
+        )
+        self._program_bytes_override = (
+            max(1, int(program_bytes)) if program_bytes is not None else None
+        )
         # ``copies_only`` settling (two recordings that differ only by MLX
         # copies are one program, the shorter): for a site that opts in (the
         # round program's). Every other site keeps the stricter rule, two
         # recordings that agree in full structure.
         self._settle_copies = bool(settle_copies)
+        self._transform_recording = transform_recording
         # How this site's programs order their launches on the GPU, as
         # (dispatch, barriers) of ``runtime.DISPATCH`` and ``runtime.BARRIERS``;
         # None is the executor's own setting. Every form computes the same bits.
@@ -2314,6 +2404,25 @@ class ReplaySite:
         self.last_decline = reason
         self._decline(reason)
 
+    def live_step(self, geometry: Any) -> LiveStep | None:
+        """Lend only a unique live layout. The executor must check every
+        actual input and return an unsubmitted mismatch to plan()/begin().
+        Recording, checks, shadowing and fault injection stay on that path.
+        """
+        known = self._geometries.get(geometry)
+        if known is None or self._open is not None:
+            return None
+        # Match plan(): a fenced handoff and an evicted layout are not
+        # competing programs. A second active layout still requires begin().
+        active = [(k, e) for k, e in known.entries.items() if e.state not in ("fenced", "evicted")]
+        if len(active) != 1:
+            return None
+        key, entry = active[0]
+        if (entry.state != "live" or entry.program is None or _runtime.mode() != "auto"
+                or not replay_allowed() or os.environ.get(MIXED_ENV, "").strip()):
+            return None
+        return LiveStep(self, key, entry, self._engine)
+
     def begin(
         self,
         key: Any,
@@ -2329,6 +2438,8 @@ class ReplaySite:
         windows: list[StateWindow] | None = None,
         protect_banks: bool = False,
         kin: Any = None,
+        live_run: Callable | None = None,
+        root_nonbanks: bool = False,
     ) -> Ticket:
         """Decide which path serves this call.
 
@@ -2353,7 +2464,7 @@ class ReplaySite:
         live replay is waited for. ``windows`` names the state banks the call
         writes only a few rows of, as ``(input, axis, offset input, rows)``:
         input ``input`` is written at rows ``[o, o + rows)`` of ``axis``,
-        where ``o`` is the value of the scalar input ``offset input``, and
+        where ``o`` is the scalar input or per-slot ``RowOffsets``, and
         read only after those rows are written. A pair of adjacent axes
         addresses rows in a physical page bank. A fifth element names the
         logical output for that bank. A bank whose buffer now holds another
@@ -2367,6 +2478,14 @@ class ReplaySite:
         with the layout of the inputs. A first recording that launches what a
         live program of the same kin launches needs no second one
         (``_steady_elsewhere``).
+
+        ``live_run`` may advance the same sealed program repeatedly, returning
+        (outputs, refusal, completed replays, summed run stats). It never runs
+        during recording, shadowing or first-use checks.
+
+        ``root_nonbanks`` keeps input views other than the named append-only
+        banks alive until a recording finishes. MLX cannot recycle the parent
+        allocation of a previous capture as scratch for the new capture.
 
         Raises ``runtime.ReplayLost`` when a live replay was committed, writes
         into its inputs and gave no outputs: those inputs are of unknown
@@ -2472,7 +2591,11 @@ class ReplaySite:
             if entry.calls <= entry.rest_until:
                 self._count(RESTING)
                 return Ticket(self, entry, "fallback", RESTING)
-            return self._begin_record(engine, key, entry, inputs)
+            ticket = self._begin_record(engine, key, entry, inputs)
+            if root_nonbanks and ticket.kind == "record":
+                banks = {window[0] for window in windows or ()}
+                ticket._record_roots = tuple(a for i, a in enumerate(inputs) if i not in banks)
+            return ticket
         if state == "recorded":
             if quiet:
                 self._count(REQUEST_START)
@@ -2496,7 +2619,7 @@ class ReplaySite:
             self._count(MIXED)
             return Ticket(self, entry, "fallback", MIXED)
         return self._begin_native(
-            engine, entry, inputs, extra_refs, started, entered, inputs_s, should_stop
+            engine, entry, inputs, extra_refs, started, entered, inputs_s, should_stop, live_run
         )
 
     @staticmethod
@@ -2761,10 +2884,12 @@ class ReplaySite:
             aliased.setdefault(int(source), []).append(int(out))
         clobbered = set(entry.clobbered)
         plan = _InPlace()
+        batched = {}
         for window in windows:
-            index, axis, start_index, rows = window[:4]
+            index, axis, offset, rows = window[:4]
             state_output = window[4] if len(window) == 5 else None
-            index, start_index = int(index), int(start_index)
+            index = int(index)
+            start_index = offset.index if isinstance(offset, RowOffsets) else int(offset)
             if index not in clobbered or not 0 <= start_index < len(inputs):
                 continue
             # The allocator may recycle this buffer for another layer's
@@ -2794,7 +2919,6 @@ class ReplaySite:
                     usable = False
             if not usable or leaf is None:
                 continue
-            start = int(inputs[start_index].item())
             shape = tuple(array.shape)
             if isinstance(axis, tuple):
                 first, second = axis
@@ -2802,7 +2926,15 @@ class ReplaySite:
                     raise ValueError("a paged write window requires adjacent axes")
                 shape = (*shape[:first], shape[first] * shape[second], *shape[second + 1:])
                 axis = first
-            chunks = _digest.window_chunks(shape, int(array.dtype.size), axis, start, int(rows))
+            size = int(array.dtype.size)
+            if isinstance(offset, RowOffsets):
+                key = offset, shape, size, axis, rows
+                if key not in batched:
+                    batched[key] = offset.chunks(inputs[start_index], shape, size, axis, rows)
+                chunks = batched[key]
+            else:
+                start = int(inputs[start_index].item())
+                chunks = _digest.window_chunks(shape, size, axis, start, int(rows))
             if not chunks:
                 continue
             plan.banks[index] = _Bank(index, leaf, small, chunks)
@@ -3007,14 +3139,18 @@ class ReplaySite:
     def _begin_native(
         self, engine: Any, entry: _Entry, inputs: list, extra_refs: int, started: float,
         entered: float, inputs_s: float, should_stop: Callable[[], bool] | None = None,
+        live_run: Callable | None = None,
     ) -> Ticket:
         # The watched wait (agent A's executor, module 0.6.0; an older module
         # or a stand-in runs ``try_run``): a slow replay is waited for in
         # slices and served when it finishes late; only at the hard limit or
         # on a stopped request is it given up.
         run = getattr(engine, "run_patient", None)
+        runs, last = 1, None
         try:
-            if run is not None:
+            if live_run is not None:
+                outputs, illegal, runs, last = live_run(engine, entry.program, inputs, extra_refs)
+            elif run is not None:
                 outputs, illegal = run(
                     entry.program, inputs, extra_refs=extra_refs,
                     slice_ms=2000, limit_ms=30_000, should_stop=should_stop,
@@ -3054,27 +3190,14 @@ class ReplaySite:
             return Ticket(self, entry, "fallback", illegal)
         ticket = Ticket(self, entry, "native", "")
         ticket.outputs = list(outputs)
-        counters = self.counters
-        counters["native"] += 1
-        counters["native_calls"] += 1
-        entry.native_runs += 1
-        dispatched = counters["cut_dispatches"]
-        for cut, count in entry.cut_dispatches.items():
-            dispatched[cut] = dispatched.get(cut, 0) + count
         try:
-            last = engine.last_run()
+            if last is None:
+                last = engine.last_run()
         except Exception:  # noqa: BLE001 - times are a report, never a reason to fail a call
             last = None
+        self._count_native(entry, runs, last)
         now = time.perf_counter()
-        run_launches = 0
-        run_cbs = 0
         if last:
-            run_launches = int(last.get("launches", 0) or 0)
-            run_cbs = int(last.get("command_buffers", 0) or 0)
-            for name in ("encode_ns", "gpu_ns", "cpu_ns"):
-                counters[name] += int(last.get(name, 0) or 0)
-            counters["inputs_grown"] += int(last.get("grown", 0) or 0)
-            counters["inputs_grown_bytes"] += int(last.get("grown_bytes", 0) or 0)
             wall = int(last.get("wall_ns", 0) or 0)
             gpu = int(last.get("gpu_ns", 0) or 0)
             encode = int(last.get("encode_ns", 0) or 0)
@@ -3084,6 +3207,30 @@ class ReplaySite:
                 max(0, int((started - entered) * 1e9)), inputs_ns,
                 max(0, int((now - started) * 1e9) - wall - inputs_ns),
             )
+        self.counters["native_wall_s"] += now - started
+        ticket._started = entered
+        ticket._returned = now
+        return ticket
+
+    def _count_native(self, entry: _Entry, runs: int, last: dict | None) -> None:
+        counters = self.counters
+        counters["calls"] += runs - 1
+        entry.calls += runs - 1
+        counters["native"] += runs
+        counters["native_calls"] += runs
+        entry.native_runs += runs
+        dispatched = counters["cut_dispatches"]
+        for cut, count in entry.cut_dispatches.items():
+            dispatched[cut] = dispatched.get(cut, 0) + count * runs
+        run_launches = 0
+        run_cbs = 0
+        if last:
+            run_launches = int(last.get("launches", 0) or 0)
+            run_cbs = int(last.get("command_buffers", 0) or 0)
+            for name in ("encode_ns", "gpu_ns", "cpu_ns"):
+                counters[name] += int(last.get(name, 0) or 0)
+            counters["inputs_grown"] += int(last.get("grown", 0) or 0)
+            counters["inputs_grown_bytes"] += int(last.get("grown_bytes", 0) or 0)
         if run_launches <= 0 and (last is None or "launches" not in last) and entry.ir is not None:
             run_launches = max(0, int(entry.ir.launches()))
         if run_cbs <= 0 and run_launches > 0 and (last is None or "command_buffers" not in last):
@@ -3092,11 +3239,7 @@ class ReplaySite:
         counters["launches"] += run_launches
         counters["command_buffers"] += run_cbs
         if run_launches > 0 and entry.custom_launches > 0:
-            counters["custom_launches"] += min(run_launches, int(entry.custom_launches))
-        counters["native_wall_s"] += now - started
-        ticket._started = entered
-        ticket._returned = now
-        return ticket
+            counters["custom_launches"] += min(run_launches, int(entry.custom_launches) * runs)
 
     def _close_native(self, ticket: Ticket) -> None:
         """The caller has installed a native round's outputs: close its times."""
@@ -3154,6 +3297,7 @@ class ReplaySite:
             except Exception as exc:
                 self._say("abandoned_record", f"closing an abandoned recording raised {exc!r}")
         if ticket.kind == "record" and ticket.entry is not None:
+            ticket._record_roots = ()
             ticket.entry.state = "warming"
 
     # ------------------------------------------------------------------ finish
@@ -3560,10 +3704,11 @@ class ReplaySite:
             self._live_families.popitem(last=False)
 
     def _note_steady(self, entry: _Entry) -> None:
-        """A program went live: remember what it launches, for its step."""
+        """Remember the original MLX launches only after the program goes live."""
 
-        if entry.ir is None:
+        if entry.raw_launches is None:
             return
+        exact, canonical_names = entry.raw_launches
         known = self._steady.get(entry.kin)
         if known is None:
             known = self._steady[entry.kin] = set()
@@ -3571,7 +3716,7 @@ class ReplaySite:
                 self._steady.popitem(last=False)
         else:
             self._steady.move_to_end(entry.kin)
-        known.add(self._launched(entry.ir))
+        known.add(exact)
         canonical = self._steady_canonical.get(entry.kin)
         if canonical is None:
             canonical = self._steady_canonical[entry.kin] = set()
@@ -3579,7 +3724,7 @@ class ReplaySite:
                 self._steady_canonical.popitem(last=False)
         else:
             self._steady_canonical.move_to_end(entry.kin)
-        canonical.add(self._launched_canonical(entry.ir))
+        canonical.add(canonical_names)
 
     def _hold_recording(self, entry: _Entry, ir: ProgramIR | None) -> bool:
         if ir is None:
@@ -3634,6 +3779,21 @@ class ReplaySite:
         """
 
         started = time.perf_counter()
+        # Physical reuse varies with the allocator. Compare the MLX recordings
+        # first, then optimize just the winner. A later capacity must match
+        # the raw sequence even if the transform removes whole-bank copies.
+        ir = entry.ir
+        entry.raw_launches = self._launched(ir), self._launched_canonical(ir)
+        if self._transform_recording is not None:
+            try:
+                self._transform_recording(ir)
+            except Exception as exc:
+                self._refuse(entry, "record_transform", repr(exc))
+                return
+            # Recheck structure, input ownership and memory for the program
+            # that will be dumped, sealed and bit-checked on first use.
+            if not self._hold_recording(entry, ir):
+                return
         try:
             self._dump(entry, key)
             entry.program = engine.seal(entry.ir)
@@ -3698,17 +3858,27 @@ class ReplaySite:
 
     def _program_limit(self) -> int:
         raw = os.environ.get(PROGRAMS_ENV, "").strip()
+        default = (
+            self._program_limit_override
+            if self._program_limit_override is not None
+            else _DEFAULT_PROGRAMS
+        )
         try:
-            return max(1, int(raw)) if raw else _DEFAULT_PROGRAMS
+            return max(1, int(raw)) if raw else default
         except ValueError:
-            return _DEFAULT_PROGRAMS
+            return default
 
     def _program_budget(self) -> int:
         raw = os.environ.get(PROGRAM_BYTES_ENV, "").strip()
+        default = (
+            self._program_bytes_override
+            if self._program_bytes_override is not None
+            else _DEFAULT_PROGRAM_BYTES
+        )
         try:
-            return max(1, int(raw)) << 20 if raw else _DEFAULT_PROGRAM_BYTES
+            return max(1, int(raw)) << 20 if raw else default
         except ValueError:
-            return _DEFAULT_PROGRAM_BYTES
+            return default
 
     def _evict_programs(self) -> None:
         """Keep the most recently used programs inside the byte budget (and

@@ -140,11 +140,32 @@ public struct ModelDownloader: Sendable {
     /// `models --update`, which pins to the published revision and handles
     /// legacy cache layouts; a plain `pull` reuses "fresh-looking" caches
     /// and silently no-ops on exactly the packs an update targets.
+    static func normalizedRepairFiles(_ repairFiles: [String]) -> [String] {
+        var unique = Set<String>()
+        for raw in repairFiles {
+            var trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            while trimmed.hasPrefix("./") {
+                trimmed.removeFirst(2)
+            }
+            guard !trimmed.isEmpty, !trimmed.hasPrefix("/") else { continue }
+            let parts = trimmed.split(separator: "/", omittingEmptySubsequences: false)
+            guard !parts.contains(".."), !parts.contains("") else { continue }
+            if let last = parts.last?.lowercased(),
+               last.hasPrefix(".mtplx-") || last.hasSuffix(".incomplete")
+            {
+                continue
+            }
+            unique.insert(trimmed)
+        }
+        return unique.sorted()
+    }
+
     static func streamArguments(
         repo: String,
         update: Bool,
         destinationPath: String? = nil,
-        cacheRoot: URL? = nil
+        cacheRoot: URL? = nil,
+        repairFiles: [String] = []
     ) -> [String] {
         var arguments: [String]
         if update {
@@ -157,6 +178,9 @@ public struct ModelDownloader: Sendable {
         }
         if let cacheRoot {
             arguments += ["--cache-dir", cacheRoot.path]
+        }
+        for file in normalizedRepairFiles(repairFiles) {
+            arguments += ["--repair-file", file]
         }
         return arguments
     }
@@ -179,6 +203,7 @@ public struct ModelDownloader: Sendable {
         update: Bool = false,
         sizeProbePath: String? = nil,
         cacheRoot: URL? = nil,
+        repairFiles: [String] = [],
         exit: ProcessExitSignal? = nil
     ) -> AsyncStream<DownloadEvent> {
         let operationCacheRoot = modelCacheRoot
@@ -189,7 +214,8 @@ public struct ModelDownloader: Sendable {
                 repo: repo,
                 update: update,
                 destinationPath: sizeProbePath,
-                cacheRoot: operationCacheRoot
+                cacheRoot: operationCacheRoot,
+                repairFiles: repairFiles
             ),
             destination: sizeProbePath.map { URL(fileURLWithPath: $0) }
                 ?? cachedModelPath(for: repo, cacheRoot: operationCacheRoot),
@@ -758,6 +784,21 @@ public struct ModelDownloader: Sendable {
             }
         }
         return total
+    }
+
+    /// Runs fast post-download integrity verification (required files, recorded
+    /// manifest sizes, dangling partials, JSON syntax, optional drafter health,
+    /// and O(1) safetensors header + tensor-offset validation).
+    public nonisolated func verifyDownloadedPack(
+        at directory: String,
+        expectedRepoID: String? = nil,
+        verifySafetensorsHeaders: Bool = true
+    ) -> ModelPackIntegrityReport {
+        MTPLXModelOption.verifyPackIntegrity(
+            at: directory,
+            expectedRepoID: expectedRepoID,
+            verifySafetensorsHeaders: verifySafetensorsHeaders
+        )
     }
 
     // MARK: - Executable resolution

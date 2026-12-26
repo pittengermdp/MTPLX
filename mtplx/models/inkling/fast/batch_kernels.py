@@ -1825,12 +1825,15 @@ def _batch_tree_rel_attend_kernel(single_pass: bool):
     )
 
 
-def _attend_nax_multi_slot_ready(batch_size: int, *, gpu: bool) -> bool:
-    """Whether W8-2's ``attend_nax.attend_nax_multi_slot`` is present and available."""
+def _attend_nax_multi_slot_ready(batch_size: int, rows: int, *, gpu: bool) -> bool:
+    """Check the same slot/row envelope before packing, profiling and dispatch."""
     return bool(
         gpu
-        and 1 <= int(batch_size) <= 4
         and _attend_nax is not None
+        and (1 <= batch_size <= 4 or (
+            batch_size > 4 and hasattr(_attend_nax, "tree_slot_limit")
+            and batch_size <= _attend_nax.tree_slot_limit(rows)
+        ))
         and hasattr(_attend_nax, "attend_nax_multi_slot")
         and callable(getattr(_attend_nax, "available", None))
         and _attend_nax.available()
@@ -1857,10 +1860,11 @@ def _try_attend_nax_multi_slot(
     max_hist: int | None = None,
     nsplits: int | None = None,
     gpu: bool,
+    nax_params: mx.array | None = None,
 ) -> mx.array | None:
-    """Try W8-2 multi-slot NAX tree attention when available for ``B <= 4``."""
+    """Try multi-slot NAX tree attention when available for this shape."""
     B = int(q.shape[0])
-    if not _attend_nax_multi_slot_ready(B, gpu=gpu):
+    if not _attend_nax_multi_slot_ready(B, q.shape[1], gpu=gpu):
         return None
     elig = getattr(_attend_nax, "eligible", None)
     if callable(elig) and not elig(
@@ -1874,21 +1878,23 @@ def _try_attend_nax_multi_slot(
         profiles=prof,
         min_rows=2,
         max_rows=16,
-        max_slots=4,
+        max_slots=8,
     ):
         return None
     win = int(window)
-    hc_i = mx.maximum(hist_count.astype(mx.int32).reshape(B), 0)
-    hc_u = hc_i.astype(mx.uint32)
-    if win > 0:
-        cap = max(1, int(kc.shape[2]))
-        hs_i = hist_start.astype(mx.int32).reshape(B)
-        newest_i = mx.where(hc_i > 0, (hs_i + hc_i - 1) % cap, 0)
-        win_u = mx.full((B,), win, dtype=mx.uint32)
-        params_mx = mx.stack([hc_u, hc_u, newest_i.astype(mx.uint32), win_u], axis=-1)
-    else:
-        zeros_u = mx.zeros((B,), dtype=mx.uint32)
-        params_mx = mx.stack([hc_u, hc_u, zeros_u, zeros_u], axis=-1)
+    params_mx = nax_params
+    if params_mx is None:
+        hc_i = mx.maximum(hist_count.astype(mx.int32).reshape(B), 0)
+        hc_u = hc_i.astype(mx.uint32)
+        if win > 0:
+            cap = max(1, int(kc.shape[2]))
+            hs_i = hist_start.astype(mx.int32).reshape(B)
+            newest_i = mx.where(hc_i > 0, (hs_i + hc_i - 1) % cap, 0)
+            win_u = mx.full((B,), win, dtype=mx.uint32)
+            params_mx = mx.stack([hc_u, hc_u, newest_i.astype(mx.uint32), win_u], axis=-1)
+        else:
+            zeros_u = mx.zeros((B,), dtype=mx.uint32)
+            params_mx = mx.stack([hc_u, hc_u, zeros_u, zeros_u], axis=-1)
     try:
         out = _attend_nax.attend_nax_multi_slot(
             q,
@@ -1902,6 +1908,7 @@ def _try_attend_nax_multi_slot(
             rel_basis=rel_basis,
             profiles=prof,
             gate_logits=gate,
+            bank_start_mx=hist_start if not win else None,
             tree=True,
             global_visit=(win == 0),
             apply_tau=False,
@@ -1937,11 +1944,12 @@ def batch_tree_rel_attend(
     max_hist: int | None = None,
     nsplits: int | None = None,
     use_metal: bool | None = None,
+    nax_params: mx.array | None = None,
 ) -> mx.array:
     """Zero-copy batched tree relative attention + sink + inline ``sigmoid(gate)``.
 
     Dispatches ``attend_nax.attend_nax_multi_slot(..., tree=True)`` when available
-    for ``B <= 4`` (computing relative bias on-the-fly from ``rel + rel_basis`` when supplied),
+    for supported tree shapes (computing relative bias from ``rel + rel_basis`` when supplied),
     otherwise runs the compiled-Metal single-pass / split-K batched tree kernel on GPU
     or exact per-slot ``tree_relative_bias`` attention on CPU.
     """
@@ -2016,6 +2024,7 @@ def batch_tree_rel_attend(
         max_hist=max_hist,
         nsplits=nsplits,
         gpu=gpu,
+        nax_params=nax_params,
     )
     if nax_out is not None:
         return nax_out
@@ -5881,6 +5890,28 @@ def pregrow_fast_batch_kv(
     return grown_count
 
 
+def _write_prefix(kv, k_rows, v_rows, start, n, offsets, pair, *, ring):
+    """Write only accepted rows, after all stop and cancellation cuts."""
+    if (
+        pair is None
+        or k_rows.shape[2] > kv.keys.shape[2]
+        or k_rows.shape[-1] % 4
+        or k_rows.dtype not in _STREAM_DTYPES
+        or not (kv.keys.dtype == kv.values.dtype == k_rows.dtype == v_rows.dtype)
+    ):
+        kv.keys[:, :, start : start + n, :] = k_rows[:, :, :n, :]
+        kv.values[:, :, start : start + n, :] = v_rows[:, :, :n, :]
+        return
+
+    write, count = pair
+    # The native writer takes the newest ring row, or the next free bank row.
+    base = (start - 1) % kv.keys.shape[2] if ring else start
+    at = offsets.get(base)
+    if at is None:
+        at = offsets[base] = mx.array([base], mx.uint32)
+    kv.keys, kv.values = write(kv.keys, kv.values, k_rows, v_rows, at, count, count, ring)
+
+
 def _commit_fast_batch_kv_step(
     kv,
     k_rows: mx.array,
@@ -5890,9 +5921,9 @@ def _commit_fast_batch_kv_step(
     scatter_cache: dict,
     offset_cache: dict,
     bank_step: int = 512,
+    pair=None,
 ) -> None:
-    """Zero-sync per-visit KV commit with a 2-launch contiguous slice fast path when all
-    batch rows share the same cursor and keep count without ring wrap."""
+    """Commit aligned prefixes by slice or paired write, scattering independent cursors."""
     B = len(kept)
     uniform_kept = len(set(kept)) == 1
     if uniform_kept:
@@ -5904,8 +5935,7 @@ def _commit_fast_batch_kv_step(
             offs = kv._mtplx_offset_list
             if len(set(rw)) == 1 and k0 <= max_size and rw[0] + k0 <= max_size:
                 w0 = rw[0]
-                kv.keys[:, :, w0 : w0 + k0, :] = k_rows[:, :, :k0, :]
-                kv.values[:, :, w0 : w0 + k0, :] = v_rows[:, :, :k0, :]
+                _write_prefix(kv, k_rows, v_rows, w0, k0, offset_cache, pair, ring=True)
                 new_w = (w0 + k0) % max_size
                 for b in range(B):
                     rw[b] = new_w
@@ -5929,8 +5959,7 @@ def _commit_fast_batch_kv_step(
                     pad_shape = (B, int(k_rows.shape[1]), new_cap - cap, int(kv.keys.shape[3]))
                     kv.keys = mx.concatenate([kv.keys, mx.zeros(pad_shape, kv.keys.dtype)], axis=2)
                     kv.values = mx.concatenate([kv.values, mx.zeros(pad_shape, kv.values.dtype)], axis=2)
-                kv.keys[:, :, e0 : e0 + k0, :] = k_rows[:, :, :k0, :]
-                kv.values[:, :, e0 : e0 + k0, :] = v_rows[:, :, :k0, :]
+                _write_prefix(kv, k_rows, v_rows, e0, k0, offset_cache, pair, ring=False)
                 for b in range(B):
                     be[b] = need
                     offs[b] += k0
@@ -6176,6 +6205,7 @@ def batch_tree_verify_site(model: Any):
             names=_batch_verify_named_weights,
             output_names=_make_batch_output_namer(n_captures),
             fence_strided=False,
+            settle_copies=True,
             split=0,
         )
         replay.pin_before_each_recording(_batch_verify_extra_tables)
@@ -6208,6 +6238,7 @@ def prepare_batch_tree_verify_inputs(
     batch_cache: list[Any],
     *,
     capture_ids=(),
+    pack_nax: bool = False,
 ) -> BatchTreeVerifyPrepared:
     """Prepare pure-array flat inputs and static ``ReplaySite`` keys for batched tree verify.
 
@@ -6233,8 +6264,11 @@ def prepare_batch_tree_verify_inputs(
 
     ids, anc_masks, depths, hist_idx, W, tree_widths = _pack_batch_trees(trees, conv_size)
     B = len(trees)
+    # Keep contiguous counts for the ordinary attention kernel on root-only and wide trees.
+    pack_nax = pack_nax and 2 <= W <= 16
 
     hs_rows: list[list[int]] = []
+    nax_rows = []
     hc_rows: list[list[int]] = []
     off_rows: list[list[int]] = []
     kv_caps: list[int] = []
@@ -6256,6 +6290,14 @@ def prepare_batch_tree_verify_inputs(
         max_hist = max(hc_list) if hc_list else 0
         win = window_size if layer.sliding else 0
         nsplits_list.append(_choose_attention_splits(max_hist, win, batch_size=B))
+        if pack_nax:
+            # History already lives on the host. Bind the final cursor as data instead of
+            # recording scalar maximum/subtract/remainder operations at every visit.
+            cap = max(1, kv_caps[-1])
+            nax_rows.append([
+                (count, count, (start + count - 1) % cap if win and count else 0, win)
+                for start, count in zip(hs_list, hc_list)
+            ])
 
         visit_arrays.append(kv.keys)
         visit_arrays.append(kv.values)
@@ -6268,7 +6310,7 @@ def prepare_batch_tree_verify_inputs(
 
     off_all = mx.array(off_rows, dtype=mx.int32)
     hs_all = mx.array(hs_rows, dtype=mx.int32)
-    hc_all = mx.array(hc_rows, dtype=mx.int32)
+    hc_all = mx.array(nax_rows, dtype=mx.uint32) if pack_nax else mx.array(hc_rows, dtype=mx.int32)
     flat_inputs = [ids, anc_masks, depths, hist_idx, off_all, hs_all, hc_all, *visit_arrays]
 
     kv_caps_tuple = tuple(kv_caps)
@@ -6456,7 +6498,8 @@ def _batch_tree_verify_flat_forward(
 
         off_arr = off_all[visit : visit + 1].reshape(B)
         hs_arr = hs_all[visit : visit + 1].reshape(B)
-        hc_arr = hc_all[visit : visit + 1].reshape(B)
+        nax_params = hc_all[visit] if hc_all.ndim == 3 else None
+        hc_arr = nax_params[:, 1].view(mx.int32) if nax_params is not None else hc_all[visit]
 
         # Stage A: Pre-attention depth read + controllers + input norms (flattened [1, M, D]).
         q_in, k_in, v_in = _batch_attn_inputs(layer, x_flat, closed_flat, msg_flat, gpu=gpu)
@@ -6522,7 +6565,7 @@ def _batch_tree_verify_flat_forward(
             sink_bxw = sink_lin.reshape(B, W, -1)
             gate_bxw = gate_lin.reshape(B, W, -1)
 
-        # Stage B1+B2: When Metal 4.0 NAX multi-slot is active (B <= 4), pass rel_bxw +
+        # Stage B1+B2: When Metal 4.0 NAX multi-slot is active, pass rel_bxw +
         # cached transposed rel_basis_t directly to skip all 48 profile matmuls per round!
         rb_nax = getattr(layer, "_rel_basis_t", None)
         if (
@@ -6533,7 +6576,7 @@ def _batch_tree_verify_flat_forward(
             rb_nax = mx.contiguous(layer.rel_basis.astype(rel_bxw.dtype).T)
             object.__setattr__(layer, "_rel_basis_t", rb_nax)
         use_nax_onfly = (
-            _attend_nax_multi_slot_ready(B, gpu=gpu)
+            _attend_nax_multi_slot_ready(B, W, gpu=gpu)
             and callable(getattr(_attend_nax, "eligible", None))
             and _attend_nax.eligible(
                 q_heads_bxw,
@@ -6545,7 +6588,7 @@ def _batch_tree_verify_flat_forward(
                 rel_basis=rb_nax,
                 min_rows=2,
                 max_rows=16,
-                max_slots=4,
+                max_slots=8,
             )
         )
         if use_nax_onfly:
@@ -6580,6 +6623,7 @@ def _batch_tree_verify_flat_forward(
             rel_basis=rb_nax if use_nax_onfly else None,
             nsplits=nsplits_per_visit[visit],
             use_metal=gpu,
+            nax_params=nax_params,
         )
 
         # Stage C: Single-dispatch fused output projection + tree attn_sconv + residual.
@@ -6687,7 +6731,10 @@ def batch_tree_verify_step(
     """
     gpu = _metal_gpu_active() if use_metal is None else bool(use_metal)
     prepared = prepare_batch_tree_verify_inputs(
-        model, trees, batch_cache, capture_ids=capture_ids
+        model, trees, batch_cache, capture_ids=capture_ids,
+        pack_nax=_attend_nax_multi_slot_ready(
+            len(trees), max((t.width for t in trees), default=0), gpu=gpu,
+        ),
     )
     B = prepared.batch_size
     W = prepared.total_width
@@ -6696,7 +6743,9 @@ def batch_tree_verify_step(
     conv_keep = prepared.conv_keep
 
     replay = _replay_site
-    if replay is None and gpu and B >= 2 and batch_native_replay_enabled():
+    # The last stream keeps its merged cache. Its B=1 tree is a distinct checked
+    # program, and can continue replaying after peers retire without a cache conversion.
+    if replay is None and gpu and batch_native_replay_enabled():
         from mtplx.engine import runtime as engine_runtime
 
         if engine_runtime.enabled():
@@ -6784,19 +6833,6 @@ def _commit_fast_batch_tree_kv_step(
 ) -> None:
     """Zero-sync O(sum(kept_b)) KV commit along arbitrary per-slot tree ``path_rows``."""
     B = len(path_rows_by_row)
-    all_prefix = all(rows == list(range(len(rows))) for rows in path_rows_by_row)
-    if all_prefix:
-        _commit_fast_batch_kv_step(
-            kv,
-            k_rows,
-            v_rows,
-            [len(rows) for rows in path_rows_by_row],
-            scatter_cache=scatter_cache,
-            offset_cache=offset_cache,
-            bank_step=bank_step,
-        )
-        return
-
     kv_heads = int(k_rows.shape[1])
     path_key = tuple(tuple(rows) for rows in path_rows_by_row)
 
@@ -6965,6 +7001,7 @@ def batch_tree_commit_step(
     dflash2=None,
     dflash_ctxs: Sequence[Any] | None = None,
     use_metal: bool | None = None,
+    extra_async_arrays: Sequence[mx.array] = (),
 ) -> None:
     """Commit per-slot arbitrary accepted tree ``path_rows`` from ``batch_tree_verify_step``.
 
@@ -6987,22 +7024,27 @@ def batch_tree_commit_step(
             f"batch_tree_commit_step requires {pending.batch_size} valid paths in 0..{total - 1}; got {paths}"
         )
     gpu = _metal_gpu_active() if use_metal is None else bool(use_metal)
-    scatter_cache: dict = {}
-    offset_cache: dict = {}
     n_visits = len(pending.k_rows)
     async_arrays: list[mx.array] = []
     want_async = gpu and _batch_commit_async_enabled()
 
+    # All visits share the same accepted paths. Classify them once per round.
+    commit, rows = _commit_fast_batch_tree_kv_step, paths
+    options = dict(scatter_cache={}, offset_cache={})
+    if all(path == list(range(len(path))) for path in paths):
+        commit, rows = _commit_fast_batch_kv_step, [len(path) for path in paths]
+        if (
+            gpu
+            and len(set(rows)) == 1
+            and os.environ.get("MTPLX_INKLING_ROW_WRITER", "").strip().lower() == "force"
+        ):
+            from mtplx.engine import runtime
+
+            if runtime.enabled() and runtime.mode() != "shadow":
+                options["pair"] = (runtime.native_module().commit_kv_pair, mx.array([rows[0]], mx.uint32))
     for visit in range(n_visits):
         kv = batch_cache[2 * visit]
-        _commit_fast_batch_tree_kv_step(
-            kv,
-            pending.k_rows[visit],
-            pending.v_rows[visit],
-            paths,
-            scatter_cache=scatter_cache,
-            offset_cache=offset_cache,
-        )
+        commit(kv, pending.k_rows[visit], pending.v_rows[visit], rows, **options)
         if want_async and kv.keys is not None and kv.values is not None:
             async_arrays.append(kv.keys)
             async_arrays.append(kv.values)
@@ -7078,7 +7120,10 @@ def batch_tree_commit_step(
         if want_async and ctx_bufs:
             async_arrays.extend(ctx_bufs)
 
-    if want_async and async_arrays:
+    if extra_async_arrays:
+        # Bundled history is submitted even when the target uses a synchronous commit.
+        async_arrays.extend(extra_async_arrays)
+    if async_arrays:
         mx.async_eval(*async_arrays)
 
 

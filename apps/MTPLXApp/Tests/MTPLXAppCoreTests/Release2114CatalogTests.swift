@@ -53,13 +53,16 @@ final class Release2114CatalogTests: XCTestCase {
             XCTAssertEqual(row.default, firstID, label)
             XCTAssertEqual(MTPLXModelOption.option(matching: MTPLXAppConfiguration.defaultLocalModelPath(for: hardware))?.id, firstID, label)
         }
-        // 32 through 2.13, plus the Qwen 4 35B-A3B trio and its FP16 siblings (MTPLX 3).
-        XCTAssertEqual(MTPLXModelOption.officialCatalog.count, 38)
+        // 32 through 2.13, plus the Qwen 4 35B-A3B trio + FP16 siblings (MTPLX 3),
+        // plus Qwen 3.5 4B Optimized Speed V2 6-bit + FP16 sibling (3.1).
+        XCTAssertEqual(MTPLXModelOption.officialCatalog.count, 40)
     }
 
-    /// The Models menu and onboarding read one list. Qwen 4 35B-A3B is on it
-    /// from 36 GiB (Bare Speed), 48 GiB (Optimized Speed) and 64 GiB
-    /// (Optimized Quality), as the FP16 sibling on M1 and M2.
+    /// The Models menu and onboarding read one list. Qwen 4 35B-A3B appears as
+    /// a tight-fit option at 32 GiB (Bare Speed), then leads from 36 GiB (Bare
+    /// Speed), 48 and 64 GiB (Optimized Speed, with Optimized Quality below as
+    /// a tight fit at 64 GiB), and 96 GiB+ (Optimized Quality), as the FP16
+    /// sibling on M1 and M2.
     func testQwen4LeadsFromItsTierOnBothChipTiers() throws {
         for (generation, suffix) in [("m5", ""), ("m2", "-fp16")] {
             let bare = "qwen4-35b-a3b-bare-speed\(suffix)"
@@ -70,12 +73,17 @@ final class Release2114CatalogTests: XCTestCase {
                     hardware: mac(generation, gib: gib), includeInstalledOverrides: false
                 ).map(\.id)
             }
-            XCTAssertFalse(menu(32).contains { $0.hasPrefix("qwen4-35b") }, generation)
+            XCTAssertFalse(menu(24).contains { $0.hasPrefix("qwen4-35b") }, generation)
+            let menu32 = menu(32)
+            XCTAssertEqual(menu32.first, "inkling2-mini-bare-speed\(suffix)", generation)
+            XCTAssertTrue(menu32.contains(bare), generation)
+            XCTAssertFalse(menu32.contains(speed) || menu32.contains(quality), generation)
             XCTAssertEqual(menu(36).first, bare, generation)
             XCTAssertFalse(menu(36).contains(speed) || menu(36).contains(quality), generation)
             XCTAssertEqual(Array(menu(48).prefix(2)), [speed, bare], generation)
             XCTAssertFalse(menu(48).contains(quality), generation)
-            for gib in [64.0, 96, 128, 192, 256, 512] {
+            XCTAssertEqual(Array(menu(64).prefix(3)), [speed, bare, quality], generation)
+            for gib in [96.0, 128, 192, 256, 512] {
                 XCTAssertEqual(menu(gib).first, quality, "\(generation) \(gib)")
                 XCTAssertTrue(menu(gib).contains(speed) && menu(gib).contains(bare), "\(generation) \(gib)")
             }
@@ -87,22 +95,24 @@ final class Release2114CatalogTests: XCTestCase {
         )
     }
 
-    /// An 8 GB M1 or M2 used to get one greyed-out 9B card. It now gets the
-    /// 4B pair, which fits with room to spare, and the Speed pack by default.
+    /// An 8 GB M1 or M2 used to get one greyed-out 9B card. It now keeps the
+    /// smaller 4B Speed pack as the safe #1 default, shows 4B V2 FP16 right
+    /// below as an honest tight fit, and includes 4B Quality.
     func testEightGigabyteM1AndM2HaveAModelToPick() throws {
         let evaluator = ModelFeasibility()
         for generation in ["m1", "m2"] {
             let hardware = mac(generation, gib: 8)
             XCTAssertEqual(hardware.tier, .legacyApple)
             let offered = MTPLXModelOption.hardwareAwareOfficialCatalog(hardware: hardware, includeInstalledOverrides: false)
-            XCTAssertEqual(offered.map(\.id), ["qwen35-4b-optimized-speed", "qwen35-4b-optimized-quality"])
-            for model in offered {
-                XCTAssertEqual(
-                    evaluator.evaluate(model: model, chipTier: hardware.tier, ramGiB: 8, diskFreeGiB: 1000),
-                    .recommended,
-                    model.id
-                )
-            }
+            XCTAssertEqual(
+                offered.map(\.id),
+                ["qwen35-4b-optimized-speed", "qwen35-4b-optimized-speed-v2-fp16", "qwen35-4b-optimized-quality"]
+            )
+            XCTAssertEqual(
+                offered.map { evaluator.evaluate(model: $0, chipTier: hardware.tier, ramGiB: 8, diskFreeGiB: 1000) },
+                [.recommended, .tightFit, .recommended],
+                generation
+            )
             XCTAssertEqual(
                 MTPLXModelOption.option(matching: MTPLXAppConfiguration.defaultLocalModelPath(for: hardware))?.id,
                 "qwen35-4b-optimized-speed"
@@ -128,7 +138,9 @@ final class Release2114CatalogTests: XCTestCase {
                 XCTAssertFalse(row.visible.contains { $0.hasPrefix("qwen4-35b-a3b-optimized") }, "\(row.tier) \(row.ram_gib)")
             }
             if row.ram_gib == 32 {
-                XCTAssertFalse(row.visible.contains { $0.hasPrefix("qwen4-35b") || $0.hasPrefix("qwen38-27b-optimized-quality") })
+                XCTAssertFalse(row.visible.contains { $0.hasPrefix("qwen4-35b-a3b-optimized") || $0.hasPrefix("qwen38-27b-optimized-quality") })
+                let expectedBare = row.tier == "legacy" ? "qwen4-35b-a3b-bare-speed-fp16" : "qwen4-35b-a3b-bare-speed"
+                XCTAssertTrue(row.visible.contains(expectedBare), "\(row.tier) 32")
             }
         }
     }
@@ -141,10 +153,10 @@ final class Release2114CatalogTests: XCTestCase {
         let expected: [(String, Double, Double)] = [
             ("qwen4-35b-a3b-bare-speed", 36, 24.0),
             ("qwen4-35b-a3b-optimized-speed", 48, 26.0),
-            ("qwen4-35b-a3b-optimized-quality", 64, 40.0),
+            ("qwen4-35b-a3b-optimized-quality", 64, 43.0),
             ("qwen4-35b-a3b-bare-speed-fp16", 36, 24.0),
             ("qwen4-35b-a3b-optimized-speed-fp16", 48, 26.0),
-            ("qwen4-35b-a3b-optimized-quality-fp16", 64, 40.0),
+            ("qwen4-35b-a3b-optimized-quality-fp16", 64, 43.0),
         ]
         for (id, peak, streamed) in expected {
             let model = try XCTUnwrap(MTPLXModelOption.officialCatalog.first { $0.id == id })
@@ -165,9 +177,22 @@ final class Release2114CatalogTests: XCTestCase {
         // so both BF16 (M3-M5) and FP16 (M1-M2) score green `.recommended`.
         let bare = try XCTUnwrap(MTPLXModelOption.officialCatalog.first { $0.id == "qwen4-35b-a3b-bare-speed" })
         let bareFP16 = try XCTUnwrap(MTPLXModelOption.officialCatalog.first { $0.id == "qwen4-35b-a3b-bare-speed-fp16" })
-        XCTAssertEqual(ModelFeasibility().evaluate(model: bare, chipTier: .modernApple, ramGiB: 36, diskFreeGiB: 1000), .recommended)
-        XCTAssertEqual(ModelFeasibility().evaluate(model: bareFP16, chipTier: .legacyApple, ramGiB: 36, diskFreeGiB: 1000), .recommended)
-        XCTAssertEqual(ModelFeasibility().evaluate(model: bare, chipTier: .modernApple, ramGiB: 48, diskFreeGiB: 1000), .recommended)
+        let optQuality = try XCTUnwrap(MTPLXModelOption.officialCatalog.first { $0.id == "qwen4-35b-a3b-optimized-quality" })
+        let optQualityFP16 = try XCTUnwrap(MTPLXModelOption.officialCatalog.first { $0.id == "qwen4-35b-a3b-optimized-quality-fp16" })
+        let evaluator = ModelFeasibility()
+        XCTAssertEqual(evaluator.evaluate(model: bare, chipTier: .modernApple, ramGiB: 32, diskFreeGiB: 1000), .tightFit)
+        XCTAssertEqual(evaluator.evaluate(model: bareFP16, chipTier: .legacyApple, ramGiB: 32, diskFreeGiB: 1000), .tightFit)
+        XCTAssertEqual(evaluator.evaluate(model: bare, chipTier: .modernApple, ramGiB: 36, diskFreeGiB: 1000), .recommended)
+        XCTAssertEqual(evaluator.evaluate(model: bareFP16, chipTier: .legacyApple, ramGiB: 36, diskFreeGiB: 1000), .recommended)
+        XCTAssertEqual(evaluator.evaluate(model: bare, chipTier: .modernApple, ramGiB: 48, diskFreeGiB: 1000), .recommended)
+        // Optimized Quality needs 43.0 GiB resident (64.5 GiB comfortable), so 64 GB Macs show
+        // an honest amber tight-fit warning naming 65 GB, and 96 GB+ Macs score green recommended.
+        XCTAssertEqual(evaluator.evaluate(model: optQuality, chipTier: .modernApple, ramGiB: 64, diskFreeGiB: 1000), .tightFit)
+        XCTAssertEqual(evaluator.evaluate(model: optQualityFP16, chipTier: .legacyApple, ramGiB: 64, diskFreeGiB: 1000), .tightFit)
+        XCTAssertEqual(evaluator.evaluate(model: optQuality, chipTier: .modernApple, ramGiB: 96, diskFreeGiB: 1000), .recommended)
+        XCTAssertEqual(evaluator.evaluate(model: optQualityFP16, chipTier: .legacyApple, ramGiB: 96, diskFreeGiB: 1000), .recommended)
+        let tightNote = try XCTUnwrap(ModelFeasibility.note(for: .tightFit, model: optQuality))
+        XCTAssertTrue(tightNote.contains("65 GB or more is comfortable."), tightNote)
     }
 
     func testBonsaiJoinsAtItsBoundBehindTheTierLead() {

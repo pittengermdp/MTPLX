@@ -30,7 +30,7 @@ from typing import Any
 
 from mtplx.constants import DEFAULT_TEMPERATURE, DEFAULT_TOP_K, DEFAULT_TOP_P
 from mtplx.reasoning_effort import REASONING_EFFORT_LEVELS
-from mtplx.sampling import SamplerConfig
+from mtplx.sampling import SamplerConfig, client_controls, parse_client_controls
 
 
 class BackgroundBusyBypass(Exception):
@@ -230,8 +230,6 @@ def _resolve_client_controls(
     """
     from fastapi import HTTPException
 
-    from mtplx.sampling import parse_client_controls
-
     sent = {
         name: getattr(request, name, None)
         for name in ("logit_bias", "min_p", "repetition_penalty")
@@ -250,7 +248,8 @@ def _resolve_client_controls(
     observability["request_client_controls"] = {
         name: (len(value) if name == "logit_bias" else value) for name, value in controls.items()
     }
-    return controls
+    # Only active controls require a solo sampler. Keep explicit defaults in telemetry.
+    return {name: controls[name] for name in client_controls(SamplerConfig(**controls))}
 
 
 def _resolve_sampler(
@@ -857,14 +856,13 @@ def resolve_request_policy(
         server_reasoning_mode = (
             "on" if bool(getattr(state.args, "enable_thinking", True)) else "off"
         )
-    if not thinking_controls_allowed:
-        request_reasoning_mode = (
-            "off" if not thinking_enabled else server_reasoning_mode
-        )
-    elif request.enable_thinking is False:
+    explicit_thinking = srv._request_explicit_enable_thinking(
+        request, allow_client_controls=thinking_controls_allowed
+    )
+    if explicit_thinking is not None:
+        request_reasoning_mode = "on" if explicit_thinking else "off"
+    elif not thinking_controls_allowed and not thinking_enabled:
         request_reasoning_mode = "off"
-    elif request.enable_thinking is True:
-        request_reasoning_mode = "on"
     else:
         request_reasoning_mode = server_reasoning_mode
     observability["request_reasoning_mode"] = request_reasoning_mode
@@ -876,9 +874,7 @@ def resolve_request_policy(
     observability.update(
         _responses_reasoning_observability(metadata, reasoning_effort)
     )
-    observability["request_enable_thinking_override"] = (
-        request.enable_thinking is not None and thinking_controls_allowed
-    )
+    observability["request_enable_thinking_override"] = explicit_thinking is not None
     _control_ownership_observability(
         request,
         client_controls_allowed=client_controls_allowed,

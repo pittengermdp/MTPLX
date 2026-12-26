@@ -2,6 +2,7 @@
 
 from collections import OrderedDict
 from functools import lru_cache
+import os
 import sys
 
 import mlx.core as mx
@@ -13,11 +14,92 @@ from .first_use import Incomplete, gpu_minima
 from .hc_prefill import device_threadgroup_cap
 
 CUT = "exact_draft_step"
+_MIN_HISTORY_BUCKET = 1024
+_MAX_POW2_HISTORY_BUCKET = 16384
+_LONG_HISTORY_STEP = 8192
+_DENSE_CLASS_ENDS: tuple[int, ...] | None = None
+_KV_CACHE_TYPE = None
+
+
+def _kv_cache_type():
+    global _KV_CACHE_TYPE
+    if _KV_CACHE_TYPE is None:
+        from mlx_lm.models.cache import KVCache
+
+        _KV_CACHE_TYPE = KVCache
+    return _KV_CACHE_TYPE
 
 
 def _room_for(nbytes):
     from mtplx.system_memory import admission_shortfall_bytes, read_system_memory
     return admission_shortfall_bytes(read_system_memory(), growth_bytes=nbytes, floor="shed") == 0
+
+
+def _draft_extent(live: int, cap: int) -> int:
+    """Round ``live`` up inside its dense attention class so ReplaySite keys
+    stay constant across long spans instead of re-keying every 256 tokens."""
+    global _DENSE_CLASS_ENDS
+    live = int(live)
+    if live <= 0:
+        return min(cap, 0)
+    if _DENSE_CLASS_ENDS is None:
+        from mtplx.graphbank import _dense_class_ends
+
+        _DENSE_CLASS_ENDS = _dense_class_ends(1)
+    bucket = _MIN_HISTORY_BUCKET if live <= _MIN_HISTORY_BUCKET else 1 << (live - 1).bit_length()
+    for upper in _DENSE_CLASS_ENDS:
+        if live <= upper:
+            return min(cap, bucket if bucket < upper else upper)
+    return min(cap, bucket)
+
+
+def _draft_history_bucket_capacity(live: int) -> int:
+    """Attention-class-aligned MTP KV capacity (1 layer: 4 KiB/row on 4-head dense)."""
+    need = max(1, int(live))
+    if need <= _MIN_HISTORY_BUCKET:
+        return _MIN_HISTORY_BUCKET
+    if need <= _MAX_POW2_HISTORY_BUCKET:
+        return 1 << (need - 1).bit_length()
+    return ((need + _LONG_HISTORY_STEP - 1) // _LONG_HISTORY_STEP) * _LONG_HISTORY_STEP
+
+
+def reserve_draft_history(cache, live: int) -> bool:
+    """Pre-allocate a sole-owned single-layer KVCache to an attention-class bucket.
+
+    Avoids 256-row KVCache boundary declines mid-round (``start + depth > cap``)
+    and reduces per-capacity ReplaySite re-recording from 32x per 8K tokens to ~4x.
+    Never shrinks or alters an already-sufficient ``>= 1024`` buffer (preserving
+    ``round_program`` / ``DenseDecode`` allocations) and fails closed under low RAM.
+    """
+    if not cache or len(cache) != 1 or type(cache[0]) is not _kv_cache_type():
+        return False
+    entry = cache[0]
+    if (
+        entry.keys is None
+        or entry.values is None
+        or entry.keys.ndim != 4
+        or entry.values.shape != entry.keys.shape
+        or entry.keys.dtype != entry.values.dtype
+        or not isinstance(entry.offset, int)
+    ):
+        return False
+    batch, heads, current, width = entry.keys.shape
+    if batch != 1:
+        return False
+    target = _draft_history_bucket_capacity(max(entry.offset, int(live)))
+    if target <= current:
+        return False
+    if sys.getrefcount(entry.keys) > 2 or sys.getrefcount(entry.values) > 2:
+        return False
+    dtype = entry.keys.dtype
+    if not _room_for(3 * target * heads * width * dtype.size):
+        return False
+    zeros = mx.zeros((1, heads, target - current, width), dtype=dtype)
+    entry.keys = mx.concatenate([entry.keys, zeros], axis=2)
+    entry.values = mx.concatenate([entry.values, zeros], axis=2)
+    del zeros
+    mx.eval(entry.keys, entry.values)
+    return True
 
 
 def check_once(checks, key, check):
@@ -45,8 +127,15 @@ def _gate():
     )
 
 
-def gate(attended, query_and_gate, table):
+def gate(attended, query_and_gate, table, *, on_gpu: bool):
     d, heads = attended.shape[-1], attended.shape[1]
+    if not on_gpu:
+        gate_part = query_and_gate.reshape(1, 1, heads, 2, d)[..., 1, :].reshape(1, 1, heads * d)
+        factor = table[gate_part.view(mx.uint16).astype(mx.uint32)]
+        return (
+            attended.transpose(0, 2, 1, 3).reshape(1, 1, heads * d).astype(mx.float32)
+            * factor.astype(mx.float32)
+        ).astype(attended.dtype)
     (out,) = _gate()(
         inputs=[attended, query_and_gate, table], template=[("T", attended.dtype), ("D", d)],
         grid=(heads * d, 1, 1), threadgroup=(min(heads * d, 256), 1, 1),
@@ -61,9 +150,10 @@ def program(text, hidden, token, keys, values, offset, rotary, *, extent, order,
     mtp = text.mtp
     layer = mtp.layers[0]
     attn = layer.self_attn
+    on_gpu = launch_cuts.on_gpu()
     if prepared_inputs is None:
         embedding = token_embedding.lookup(text.model.embed_tokens, token)
-        join = draft_input_norms.joined if launch_cuts.requested(draft_input_norms.CUT) else draft_input_norms.stock
+        join = draft_input_norms.joined if (on_gpu and launch_cuts.requested(draft_input_norms.CUT)) else draft_input_norms.stock
         joined = join(mtp, embedding, hidden, order)
     else:
         embedding, joined = prepared_inputs
@@ -71,10 +161,10 @@ def program(text, hidden, token, keys, values, offset, rotary, *, extent, order,
     normalized = layer.input_layernorm(x)
     q_gate, key, value = attn.q_proj(normalized), attn.k_proj(normalized), attn.v_proj(normalized)
     rotated = (attention_verify._fused_rotation(attn, q_gate, key, rotary)
-               if launch_cuts.requested(attention_verify.ROTARY) else None)
+               if (on_gpu and launch_cuts.requested(attention_verify.ROTARY)) else None)
     query, key = rotated if rotated is not None else attention_verify.rotate(attn, q_gate, key, rotary)
     value = value.reshape(1, 1, attn.num_key_value_heads, -1).transpose(0, 2, 1, 3)
-    write = history_rows.writer(attn, keys, values, key, value, offset)
+    write = history_rows.writer(attn, keys, values, key, value, offset) if on_gpu else None
     if write is None:
         keys = mx.slice_update(keys, key, offset, axes=(2,))
         values = mx.slice_update(values, value, offset, axes=(2,))
@@ -83,13 +173,13 @@ def program(text, hidden, token, keys, values, offset, rotary, *, extent, order,
     attended = mx.fast.scaled_dot_product_attention(
         query, keys[..., :extent, :], values[..., :extent, :], scale=attn.scale, mask=mx.arange(extent) <= offset
     )
-    projected = attn.o_proj(gate(attended, q_gate, table))
+    projected = attn.o_proj(gate(attended, q_gate, table, on_gpu=on_gpu))
     dense = getattr(layer, "_mtplx_dense_mlp", None)
     if dense is not None:
         residual, normed = dense.post_norm(layer.post_attention_layernorm, x, projected, draft=True)
         pre = dense.output(layer.mlp, residual, normed, draft=True)
     else:
-        if launch_cuts.requested(residual_norm.CUT) and min(1024, int(x.shape[-1]) // 4) <= int(device_threadgroup_cap()):
+        if on_gpu and launch_cuts.requested(residual_norm.CUT) and min(1024, int(x.shape[-1]) // 4) <= int(device_threadgroup_cap()):
             residual, normed = residual_norm.add_rows(layer.post_attention_layernorm, x, projected, draft=True)
         else:
             residual, normed = residual_norm.stock(layer.post_attention_layernorm, x, projected)
@@ -381,8 +471,7 @@ class Step:
                 return None, "padding changes the stock vector attention reduction"
         return True, None
 
-    def binding(self, rt, hidden, token, cache, position_offset, cut):
-        from mlx_lm.models.cache import KVCache
+    def binding(self, rt, hidden, token, cache, position_offset, cut, *, dense_full=False):
         from mtplx import draft_program
         from mtplx.dense_mrope import DenseMRopeAdapter, dense_mrope_state
 
@@ -390,9 +479,11 @@ class Step:
             launch_cuts.declined(cut, why)
             return None
 
-        if not launch_cuts.requested(CUT):
+        # The qualified dense loop already owns this step. Honour an explicit
+        # cut selection even when the loop asks for its full projection.
+        if not launch_cuts.requested(CUT) and (not dense_full or launch_cuts.ENV in os.environ):
             return None
-        if not cache or len(cache) != 1 or type(cache[0]) is not KVCache or rt.mtp_adapter_path is not None:
+        if not cache or len(cache) != 1 or type(cache[0]) is not _kv_cache_type() or rt.mtp_adapter_path is not None:
             return decline("draft cache or depth adapter needs its original forward")
         if draft_program.capacity_views(cache)[0] is not cache[0] or launch_cuts.call_context() == launch_cuts.COMPILED:
             return decline("another draft program owns this call")
@@ -402,10 +493,12 @@ class Step:
         dtype, width, heads, d = self.geometry
         if (hidden.shape != (1, 1, width) or hidden.dtype != dtype or token.shape != (1, 1)
                 or token.dtype != mx.int32 or entry.keys is None or entry.values is None or entry.keys.ndim != 4
-                or not isinstance(entry.offset, int) or not 0 <= entry.offset < entry.keys.shape[2]
+                or not isinstance(entry.offset, int) or not 0 <= entry.offset <= entry.keys.shape[2]
                 or entry.keys.shape != (1, heads, entry.keys.shape[2], d) or entry.values.shape != entry.keys.shape
                 or entry.keys.dtype != dtype or entry.values.dtype != dtype):
-            return decline("draft inputs, history growth or element type")
+            return decline("draft inputs or element type")
+        if not dense_full and entry.offset == entry.keys.shape[2]:
+            return decline("draft history growth")
         if position_offset is not None and not isinstance(position_offset, int):
             return decline("draft position needs the caller's tensor origin")
         # KVCache normally updates the array object its caller holds. Rebind a
@@ -421,6 +514,25 @@ class Step:
             if kind != "shift":
                 return decline("image row uses separate rotary axes")
         head = getattr(self.text, "_mtplx_draft_lm_head", None)
+        if dense_full:
+            from mtplx import draft_replay, round_program
+            from mtplx.compact_vocab_guard import full_head
+
+            if draft_replay.recording():
+                return decline("draft diagnostics need the original forward")
+            saved = getattr(self.text, "_mtplx_frspec_saved_head", None)
+            rows = getattr(saved, "_mtplx_proposal_rows", None)
+            tied = rows() if callable(rows) else None
+            if (not getattr(rt, "dense_round_default", False) or not full_head()
+                    or head is None or head is not getattr(self.text, "_mtplx_frspec_draft_head", None)
+                    or type(tied) is not nn.QuantizedEmbedding or tied is not self.text.model.embed_tokens):
+                return decline("full draft projection is not the guarded tied embedding")
+            # A seeded full head can precede the first compact round. Match
+            # its bank after checking ownership, keeping the serial read width.
+            if not round_program._reserve_draft_history(entry, entry.offset + 1, dense=True):
+                return decline("draft reserve memory")
+            # Qualify and key the actual table, including its weight leaves.
+            return entry, tied, tied, False, False, origin
         compact = callable(getattr(head, "expand_logits", None))
         project = head.head if compact else head
         if _project_descriptor(project) is None:
@@ -428,28 +540,32 @@ class Step:
         capture = bool(compact and head._prescatter_capture)
         return entry, head, project, compact, capture, origin
 
-    def run(self, rt, hidden, token, cache, order, variant, position_offset):
+    def run(self, rt, hidden, token, cache, order, variant, position_offset, *, dense_full=False):
         from mtplx import draft_program
-        from mtplx.graphbank import _dense_lane_rows, dense_attention_class
 
         def decline(why):
             launch_cuts.declined(CUT, why)
             return None
 
-        bound = self.binding(rt, hidden, token, cache, position_offset, CUT)
+        bound = self.binding(rt, hidden, token, cache, position_offset, CUT, dense_full=dense_full)
         if bound is None:
             return None
         entry, head, project, compact, capture, origin = bound
         cap = entry.keys.shape[2]
-        extent = min(cap, _dense_lane_rows(entry.offset + 1, 1, entry.step))
+        extent = _draft_extent(entry.offset + 1, cap)
         spec = (variant, order, extent)
         binding, checks = self.qualification(CUT, head, project, (order, variant, capture, position_offset is not None))
         key = (binding, cap, extent)
         inputs = [hidden, token, entry.keys, entry.values, mx.array(entry.offset, mx.int32), mx.array(origin, mx.int32)]
         if key not in self.plans:
+            from mtplx.graphbank import dense_attention_class
+
+            projection = project.as_linear if dense_full else project
+
             def fn(*arrays):
                 return program(self.text, *arrays, extent=extent, order=order, variant=variant,
-                               table=self.table, project=project)
+                               table=self.table, project=projection)
+
             category = dense_attention_class(extent)
             def qualify_class():
                 desc = _project_descriptor(project)
@@ -471,7 +587,7 @@ class Step:
         ticket = None
         if site.plan(geometry, family=(CUT, id(head), variant, order)):
             ticket = site.begin(geometry, inputs, planned=True, extra_refs=1, windows=draft_program._WINDOWS,
-                                admit=_room_for)
+                                admit=_room_for, kin=(CUT, binding))
         result = ticket.outputs if ticket is not None and ticket.native else fn(*inputs)
         if ticket is not None:
             ticket.finish(result)

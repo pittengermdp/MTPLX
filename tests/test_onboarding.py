@@ -21,6 +21,11 @@ from mtplx.profiles import (
 )
 from mtplx.ui import onboarding
 
+QWEN4_35B_OPTIMIZED_SPEED_HF_MODEL_ID = "Youssofal/Qwen4-35B-A3B-MTPLX-Optimized-Speed"
+QWEN4_35B_OPTIMIZED_SPEED_FP16_HF_MODEL_ID = (
+    "Youssofal/Qwen4-35B-A3B-MTPLX-Optimized-Speed-FP16"
+)
+
 
 @pytest.fixture(autouse=True)
 def _no_installed_qwen38(monkeypatch):
@@ -112,7 +117,7 @@ def test_normalize_state_states_a_moved_default_once(monkeypatch):
 
     refreshed = onboarding._normalize_quickstart_state(last)
 
-    assert refreshed["model"] == "Youssofal/Qwen3.8-27B-MTPLX-Optimized-Speed"
+    assert refreshed["model"] == QWEN4_35B_OPTIMIZED_SPEED_HF_MODEL_ID
     assert refreshed["previous_default_model"] == (
         "Youssofal/Qwen3.6-27B-MTPLX-Optimized-Speed-V2"
     )
@@ -123,7 +128,7 @@ def test_normalize_state_states_a_moved_default_once(monkeypatch):
 
     # Next run: the saved model already is the default -> no note, key dropped.
     again = onboarding._normalize_quickstart_state(refreshed)
-    assert again["model"] == "Youssofal/Qwen3.8-27B-MTPLX-Optimized-Speed"
+    assert again["model"] == QWEN4_35B_OPTIMIZED_SPEED_HF_MODEL_ID
     assert "previous_default_model" not in again
     assert onboarding._default_moved_note(again) is None
 
@@ -133,6 +138,115 @@ def test_normalize_state_leaves_custom_models_alone(monkeypatch):
     last = {"model": "someone/custom-model", "target": "cli"}
     assert onboarding._normalize_quickstart_state(last) is last
     assert onboarding._default_moved_note(last) is None
+
+
+@pytest.mark.parametrize("with_runtime_contract", [False, True])
+def test_normalize_state_does_not_warn_when_qwen4_default_downloads_locally(
+    tmp_path, monkeypatch, capsys, with_runtime_contract
+):
+    """Downloading the saved 3.1 Qwen 4 35B-A3B default repo into the model
+    library resolves the same default to a local path without a false
+    'moved here' notice, while real default moves still warn and deliberate
+    local choices remain untouched."""
+
+    home = (tmp_path / "home").resolve()
+    library = home / ".mtplx" / "models"
+    library.mkdir(parents=True)
+    state_file = home / ".mtplx" / "quickstart.json"
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("MTPLX_MODEL_DIR", str(library))
+    monkeypatch.setenv("MTPLX_QUICKSTART_STATE", str(state_file))
+    monkeypatch.setenv("MTPLX_CONFIG", str(home / ".mtplx" / "config.toml"))
+    monkeypatch.setenv("MTPLX_APP_SETTINGS_PATH", str(tmp_path / "no-app.json"))
+    monkeypatch.setenv("MTPLX_START_ATTACH_PROBE", "off")
+    monkeypatch.delenv("MTPLX_MODEL_DIRS", raising=False)
+    monkeypatch.delenv(default_models_module.DEFAULT_MODEL_VARIANT_ENV, raising=False)
+    monkeypatch.setattr(onboarding, "_console", lambda: None)
+    _pin_modern_64gib(monkeypatch)
+
+    # First run before download: choosing verified default saves the HF repo id
+    # together with its selection record.
+    first_answers = iter(["1", "1", "2"])
+    monkeypatch.setattr(builtins, "input", lambda _prompt="": next(first_answers))
+    first = onboarding.run_quickstart_flow(fresh=True)
+    assert first is not None
+    assert first["model"] == QWEN4_35B_OPTIMIZED_SPEED_HF_MODEL_ID
+    assert first["model_selection"]["model"] == QWEN4_35B_OPTIMIZED_SPEED_HF_MODEL_ID
+    assert first["model_selection"]["hf_model"] == QWEN4_35B_OPTIMIZED_SPEED_HF_MODEL_ID
+
+    # Simulate the downloaded local pack in ~/.mtplx/models.
+    local_dir = library / "Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Speed"
+    local_dir.mkdir(parents=True)
+    minimal_safetensors = b"\x08\x00\x00\x00\x00\x00\x00\x00{}"
+    (local_dir / "config.json").write_text(
+        json.dumps(
+            {
+                "architectures": ["Qwen4MoeForConditionalGeneration"],
+                "model_type": "qwen4_moe",
+                "text_config": {
+                    "model_type": "qwen4_moe_text",
+                    "ngram_sidecar": True,
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    (local_dir / "model.safetensors").write_bytes(minimal_safetensors)
+    (local_dir / "mtp.safetensors").write_bytes(minimal_safetensors)
+    (local_dir / "ngram-table.safetensors").write_bytes(minimal_safetensors)
+    if with_runtime_contract:
+        (local_dir / "mtplx_runtime.json").write_text(
+            json.dumps({"public_model_id": "mtplx-qwen4-35b-a3b-optimized-speed"}),
+            encoding="utf-8",
+        )
+
+    resolved = default_models_module.select_default_model()
+    assert resolved.model == str(local_dir)
+    assert resolved.hf_model == QWEN4_35B_OPTIMIZED_SPEED_HF_MODEL_ID
+
+    # Returning run: refreshes to the local path with no false "moved here" note.
+    capsys.readouterr()
+    monkeypatch.setattr(builtins, "input", lambda _prompt="": "")
+    reused = onboarding.run_quickstart_flow(fresh=False)
+    out = capsys.readouterr().out
+    assert reused is not None
+    assert reused["model"] == str(local_dir)
+    assert reused["model_selection"]["model"] == str(local_dir)
+    assert reused["model_selection"]["hf_model"] == QWEN4_35B_OPTIMIZED_SPEED_HF_MODEL_ID
+    assert "previous_default_model" not in reused
+    assert onboarding._default_moved_note(reused) is None
+    assert "moved here" not in out
+    persisted = onboarding.load_state()
+    assert persisted is not None
+    assert persisted["model"] == str(local_dir)
+    assert "previous_default_model" not in persisted
+
+    # Deliberate local choice (model_selection=None) is still left untouched
+    # even when this Mac's default moves to another pack.
+    monkeypatch.setattr(
+        default_models_module,
+        "detect_apple_silicon",
+        lambda: {
+            "apple_silicon_generation": "m5",
+            "chip": "Apple M5 Max",
+            "memory_gib": 256.0,
+        },
+    )
+    deliberate_local = {
+        "model": str(local_dir),
+        "model_selection": None,
+        "profile": onboarding.PROFILE_AUTO,
+        "max": False,
+        "target": "terminal",
+    }
+    assert onboarding._normalize_quickstart_state(deliberate_local) is deliberate_local
+
+    # A genuine default move for a verified-default follower still sets the note.
+    moved = onboarding._normalize_quickstart_state(reused)
+    assert moved["model"] == "Youssofal/Qwen4-35B-A3B-MTPLX-Optimized-Quality"
+    assert moved["previous_default_model"] == str(local_dir)
+    note = onboarding._default_moved_note(moved)
+    assert note is not None and "moved here" in note
 
 
 def test_confirm_same_as_last_prints_the_moved_default_note(monkeypatch, capsys):
@@ -273,12 +387,13 @@ def test_run_onboarding_screens_uses_fp16_default_when_policy_selects_it(monkeyp
 
     state = onboarding.run_onboarding_screens()
 
-    # The fp16 lane resolves the Qwen 3.8 Optimized Speed FP16 sibling
-    # (2026-08-15); the 3.6 FP16 build stays reachable through its own repo.
-    assert state["model"] == QWEN38_OPTIMIZED_SPEED_FP16_HF_MODEL_ID
+    # On 64 GiB Macs, the fp16 lane resolves the Qwen 4 35B-A3B Optimized Speed
+    # FP16 sibling; older FP16 builds stay reachable through their own repos.
+    assert state["model"] == QWEN4_35B_OPTIMIZED_SPEED_FP16_HF_MODEL_ID
     assert state["model"] != DEFAULT_FP16_HF_MODEL_ID
+    assert state["model"] != QWEN38_OPTIMIZED_SPEED_FP16_HF_MODEL_ID
     assert state["model_selection"]["variant"] == "fp16"
-    assert state["model_selection"]["precision"].startswith(QWEN38_FP16_SUFFIX)
+    assert QWEN38_FP16_SUFFIX in state["model_selection"]["precision"]
 
 
 def test_run_onboarding_sustained_max_sets_max_flag_when_thermal_available(monkeypatch):
@@ -598,7 +713,7 @@ def test_run_quickstart_flow_refreshes_saved_verified_default(tmp_path, monkeypa
     state = onboarding.run_quickstart_flow(fresh=False)
 
     assert state is not None
-    assert state["model"] == QWEN38_OPTIMIZED_SPEED_FP16_HF_MODEL_ID
+    assert state["model"] == QWEN4_35B_OPTIMIZED_SPEED_FP16_HF_MODEL_ID
     assert state["model_selection"]["variant"] == "fp16"
 
 
@@ -707,7 +822,7 @@ def test_screen_model_picks_hardware_default_when_configured_offered(monkeypatch
 
     chosen = onboarding.screen_model(configured=configured)
 
-    assert chosen == QWEN38_OPTIMIZED_SPEED_FP16_HF_MODEL_ID
+    assert chosen == QWEN4_35B_OPTIMIZED_SPEED_FP16_HF_MODEL_ID
 
 
 def test_screen_model_no_configured_uses_default_first(monkeypatch):
@@ -1393,7 +1508,9 @@ def test_screen_model_offers_qwen38_line_up_without_installed(monkeypatch):
 
 
 def test_screen_model_offers_fp16_line_up_on_legacy_silicon(monkeypatch, capsys):
-    # M1/M2 with enough memory: the same three picks as FP16 siblings.
+    # M1/M2 with 64 GiB: Qwen 4 35B-A3B FP16 leads as verified default,
+    # followed by the stable Inkling 2 Mini FP16 trio, the Qwen 3.8 FP16 trio,
+    # and the single Qwen 3.5 4B V2 FP16 legacy counterpart.
     from mtplx import default_models
 
     monkeypatch.setattr(
@@ -1409,8 +1526,17 @@ def test_screen_model_offers_fp16_line_up_on_legacy_silicon(monkeypatch, capsys)
 
     captured = capsys.readouterr().out
     assert chosen == "Youssofal/Qwen3.8-27B-MTPLX-Optimized-Quality-FP16"
-    assert "Qwen 3.8 27B Optimized Speed FP16  ·  verified default" in captured
+    assert "Qwen 4 35B-A3B Optimized Speed FP16  ·  verified default" in captured
+    assert "Qwen 4 35B-A3B Bare Speed FP16" in captured
+    assert "Qwen 4 35B-A3B Optimized Quality FP16" in captured
+    assert "Inkling 2 Mini Bare Speed FP16" in captured
+    assert "Inkling 2 Mini Optimized Speed FP16" in captured
+    assert "Inkling 2 Mini Optimized Quality FP16" in captured
+    assert "Inkling 2 Mini V2" not in captured
+    assert "Qwen 3.8 27B Optimized Speed FP16" in captured
     assert "Qwen 3.8 27B Bare Speed FP16" in captured
+    assert "Qwen 3.5 4B Optimized Speed V2 FP16" in captured
+    assert "Qwen 3.5 4B Optimized Quality FP16" not in captured
     assert QWEN38_FP16_SUFFIX in captured
 
 

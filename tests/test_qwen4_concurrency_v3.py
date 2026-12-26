@@ -57,6 +57,27 @@ gpu = pytest.mark.skipif(
 )
 
 
+def test_cancelled_batch_lookup_never_credits_a_copy_or_native_round():
+    from mtplx.batching.qwen4_mtp import request_stats
+
+    receipt = {"copy_probes": 1, "copy_shadow": 1}
+    stats = request_stats(SimpleNamespace(metadata={"qwen4_mtp_receipt": receipt}, decode_rounds_run=0))
+    assert stats["context_copy_probes"] == 1
+    assert not stats["context_copy_active"]
+    assert stats["draft_total_rounds"] == stats["verify_total_rounds"] == 0
+    assert stats["draft_native_rounds"] == stats["verify_native_rounds"] == 0
+
+
+def test_mixed_copy_still_counts_the_shared_draft():
+    from mtplx.batching.qwen4_mtp import request_stats
+
+    receipt = {"rounds": 3, "copy_rounds": 1, "copy_substitutions": 1, "draft_replay": 2}
+    stats = request_stats(SimpleNamespace(metadata={"qwen4_mtp_receipt": receipt}, decode_rounds_run=3))
+    assert stats["context_copy_rounds"] == 2
+    assert stats["draft_total_rounds"] == stats["draft_native_rounds"] == 2
+    assert stats["verify_total_rounds"] == 3
+
+
 def _tiny_qwen4_model(
     *,
     vocab_size: int = 256,
@@ -718,7 +739,7 @@ def test_gpu_session_bank_restore_commit_and_clear_cache_suppression(monkeypatch
     clear_calls = {"n": 0}
     monkeypatch.setattr(mx, "clear_cache", lambda: clear_calls.__setitem__("n", clear_calls["n"] + 1))
 
-    driver._live_slot_ids.add(999)
+    driver._live_slots[999] = object()
     try:
         suppressed = openai_mod._clear_mlx_cache_after_request(state, reason="after_request")
         assert suppressed["cleared"] is False
@@ -726,7 +747,7 @@ def test_gpu_session_bank_restore_commit_and_clear_cache_suppression(monkeypatch
         assert suppressed["live_decoding_count"] >= 1
         assert clear_calls["n"] == 0
     finally:
-        driver._live_slot_ids.discard(999)
+        driver._live_slots.pop(999)
 
     # Once all peer decoders finish (live_decoding_count == 0), clear_cache proceeds normally.
     assert driver.live_decoding_count == 0
@@ -1432,8 +1453,9 @@ def test_gpu_gdn_batched_commit_matches_production_gated_delta_update(
 
 @gpu
 def test_gpu_mixed_ar_tick_keeps_mtp_ready_slot_aligned_with_trunk() -> None:
-    """Item 6: When an MTP-ready slot shares a cohort with a trunk-only slot on
-    an AR tick, its MTP cache stays aligned with trunk (never stale 5/3), and
+    """Item 6: When an MTP-ready slot shares a mixed AR cohort (minority MTP
+    alongside majority trunk-only slots so cohort partitioning does not peel it
+    off), its private MTP cache stays aligned with trunk (never stale 5/3), and
     _commit_slot_cache_to_bank drops any misaligned MTP cache."""
     from mtplx.batching.v3_scheduler import Qwen4SlotExecutionState
 
@@ -1465,7 +1487,7 @@ def test_gpu_mixed_ar_tick_keeps_mtp_ready_slot_aligned_with_trunk() -> None:
     slot_trunk_only = _make_test_v3_slot(
         state,
         slot_id=11,
-        request_id="trunk-only-restore",
+        request_id="trunk-only-restore-1",
         prompt_ids=(5, 6, 7, 8),
         max_tokens=16,
         verify_width=3,
@@ -1473,45 +1495,60 @@ def test_gpu_mixed_ar_tick_keeps_mtp_ready_slot_aligned_with_trunk() -> None:
     )
     st_trunk_only = Qwen4SlotExecutionState(
         slot_id=11,
-        request_id="trunk-only-restore",
+        request_id="trunk-only-restore-1",
         prompt_len=4,
         pos_start=0,
         kv_len=0,
         prompt_tokens_done=0,
     )
 
-    # Prefill both slots: trunk offset=4, MTP offset=3.
+    slot_trunk_only_2 = _make_test_v3_slot(
+        state,
+        slot_id=12,
+        request_id="trunk-only-restore-2",
+        prompt_ids=(9, 10, 11, 12),
+        max_tokens=16,
+        verify_width=3,
+        seed=12,
+    )
+    st_trunk_only_2 = Qwen4SlotExecutionState(
+        slot_id=12,
+        request_id="trunk-only-restore-2",
+        prompt_len=4,
+        pos_start=0,
+        kv_len=0,
+        prompt_tokens_done=0,
+    )
+
+    # Prefill all three slots: trunk offset=4, MTP offset=3.
     driver.prefill_fn(st_mtp, slot_mtp, token_budget=4, context=None)
     driver.prefill_fn(st_trunk_only, slot_trunk_only, token_budget=4, context=None)
-    # Simulate slot_trunk_only having restored trunk-only (no MTP cache).
+    driver.prefill_fn(st_trunk_only_2, slot_trunk_only_2, token_budget=4, context=None)
+    # Simulate both trunk-only slots having restored trunk-only (no MTP cache),
+    # so len(mtp_idx)=1 < len(ar_idx)=2 and batched_decode_fn runs the mixed AR tick.
     driver._slot_single_mtp_caches.pop(11, None)
+    driver._slot_single_mtp_caches.pop(12, None)
 
     assert driver._cache_offset(driver._slot_single_caches[10]) == 4
     assert driver._cache_offset(driver._slot_single_mtp_caches[10]) == 3
 
-    # Run a mixed AR decode tick with both slots together.
+    # Run a mixed AR decode tick with all three slots together.
     driver.batched_decode_fn(
-        (st_mtp, st_trunk_only),
-        SimpleNamespace(slots=(slot_mtp, slot_trunk_only)),
+        (st_mtp, st_trunk_only, st_trunk_only_2),
+        SimpleNamespace(slots=(slot_mtp, slot_trunk_only, slot_trunk_only_2)),
         contexts=(),
     )
 
-    # batched_decode_fn partitions a mixed cohort before merging: the trunk-only
-    # slot steps alone and the MTP-ready slot becomes the active cohort, so slot
-    # 10's MTP cache now lives in the cohort's merged MTP cache rather than in its
-    # private one. It must still have advanced with the trunk: trunk at offset 5,
-    # MTP at offset 4.
-    assert driver._active_slot_ids == (10,)
+    # Trunk advanced to offset 5 across the merged cohort; slot 10's private
+    # MTP cache MUST advance to offset 4!
+    assert driver._active_slot_ids == (10, 11, 12)
     assert driver._cache_offset(driver._active_cache) == 5
-    mtp_after = driver._active_mtp_cache
+    mtp_after = driver._slot_single_mtp_caches.get(10)
     assert mtp_after is not None
     assert driver._cache_offset(mtp_after) == 4
     assert driver._mtp_cache_aligned_with_trunk(
         driver._active_cache, mtp_after, committed_len=5
     )
-    # Slot 11 stepped on its own and never had an MTP cache to keep.
-    assert driver._cache_offset(driver._slot_single_caches[11]) == 5
-    assert 11 not in driver._slot_single_mtp_caches
 
     # Also verify _commit_slot_cache_to_bank refuses to stamp a bogus epoch on a misaligned MTP cache.
     stale_mtp = model.make_mtp_cache()
@@ -1534,6 +1571,82 @@ def test_gpu_mixed_ar_tick_keeps_mtp_ready_slot_aligned_with_trunk() -> None:
 
     driver.release_slot(10)
     driver.release_slot(11)
+    driver.release_slot(12)
+    assert driver.live_decoding_count == 0
+
+
+@gpu
+def test_gpu_partitioned_mixed_cohort_keeps_active_mtp_aligned_with_trunk() -> None:
+    """When len(mtp_idx) >= len(ar_idx) (e.g. 1 MTP-ready + 1 trunk-only),
+    batched_decode_fn partitions the MTP slot into its own MTP cohort rather
+    than demoting it to AR, and keeps its active MTP cache aligned with trunk."""
+    from mtplx.batching.v3_scheduler import Qwen4SlotExecutionState
+
+    model = _tiny_qwen4_model(with_mtp=True, with_ple=False, seed=613)
+    bank = SessionBank(max_bytes=64 * 1024 * 1024, max_entries=8)
+    state = _make_fake_qwen4_state(
+        model, max_lanes=4, session_bank=bank, v3_dispatch_enabled=True
+    )
+    driver = state.v3_scheduler.scheduler.hooks.qwen4_driver
+
+    slot_mtp = _make_test_v3_slot(
+        state,
+        slot_id=20,
+        request_id="mtp-partition",
+        prompt_ids=(1, 2, 3, 4),
+        max_tokens=16,
+        verify_width=3,
+        seed=20,
+    )
+    st_mtp = Qwen4SlotExecutionState(
+        slot_id=20,
+        request_id="mtp-partition",
+        prompt_len=4,
+        pos_start=0,
+        kv_len=0,
+        prompt_tokens_done=0,
+    )
+    slot_trunk_only = _make_test_v3_slot(
+        state,
+        slot_id=21,
+        request_id="trunk-only-partition",
+        prompt_ids=(5, 6, 7, 8),
+        max_tokens=16,
+        verify_width=3,
+        seed=21,
+    )
+    st_trunk_only = Qwen4SlotExecutionState(
+        slot_id=21,
+        request_id="trunk-only-partition",
+        prompt_len=4,
+        pos_start=0,
+        kv_len=0,
+        prompt_tokens_done=0,
+    )
+
+    driver.prefill_fn(st_mtp, slot_mtp, token_budget=4, context=None)
+    driver.prefill_fn(st_trunk_only, slot_trunk_only, token_budget=4, context=None)
+    driver._slot_single_mtp_caches.pop(21, None)
+
+    driver.batched_decode_fn(
+        (st_mtp, st_trunk_only),
+        SimpleNamespace(slots=(slot_mtp, slot_trunk_only)),
+        contexts=(),
+    )
+
+    assert driver._active_slot_ids == (20,)
+    committed_len = driver._cache_offset(driver._active_cache)
+    assert committed_len >= 5
+    assert driver._active_mtp_cache is not None
+    assert driver._cache_offset(driver._active_mtp_cache) == committed_len - 1
+    assert driver._mtp_cache_aligned_with_trunk(
+        driver._active_cache, driver._active_mtp_cache, committed_len=committed_len
+    )
+    assert driver._cache_offset(driver._slot_single_caches[21]) == 5
+    assert 21 not in driver._slot_single_mtp_caches
+
+    driver.release_slot(20)
+    driver.release_slot(21)
     assert driver.live_decoding_count == 0
 
 
@@ -1834,6 +1947,7 @@ def test_v3_prefill_windows_128k_qsa_mtp_history_and_alignment_gate(monkeypatch)
         slot.prompt_tokens_done += res.tokens_consumed
         slot_state.prompt_tokens_done = slot.prompt_tokens_done
 
+    assert slot.metadata["qwen4_prefill"] == {"prefill_total_steps": 32, "prefill_native_steps": 0}
     assert sum(mtp_rows_seen) == 8_192
     flat_toks = [t for chunk_t in mtp_toks_seen for t in chunk_t]
     assert len(flat_toks) == 8_192
@@ -2102,6 +2216,7 @@ def test_gpu_v3_128k_warm_restore_windows_mtp_history_and_preserves_exact_restor
     slot_a, _ = _run_prefill_slot(101, prompt_131072, "sess-cross-128k")
     assert slot_a.metadata.get("session_cache_hit") is True
     assert slot_a.prefix_restored_tokens == 131_071
+    assert slot_a.metadata["qwen4_prefill"]["prefill_total_steps"] == 1
     mtp_a = driver._slot_single_mtp_caches[101]
     mtp_a_rows = driver._cache_offset(mtp_a)
     assert mtp_a_rows is not None
@@ -2165,6 +2280,7 @@ def test_gpu_v3_128k_warm_restore_windows_mtp_history_and_preserves_exact_restor
     slot_c, _ = _run_prefill_slot(301, prompt_exact, "sess-exact-serial")
     assert slot_c.metadata.get("session_cache_hit") is True
     assert slot_c.prefix_restored_tokens == 131_072
+    assert slot_c.metadata["qwen4_prefill"]["prefill_total_steps"] == 0
     assert driver._slot_mtp_position_bases[301] == 122_880
     assert 301 in driver._slot_single_mtp_caches
     assert driver._cache_offset(driver._slot_single_mtp_caches[301]) == 8_191

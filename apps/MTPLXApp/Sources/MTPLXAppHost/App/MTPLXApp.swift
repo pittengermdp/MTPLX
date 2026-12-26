@@ -129,6 +129,7 @@ struct MTPLXApp: App {
         // writing nothing.
         let backend = MTPLXBackendStore(
             supervisor: DaemonSupervisor(
+                logStore: BoundedLogStore(persistenceURL: BoundedLogStore.defaultPersistenceURL()),
                 startFailureReportURL: StartFailureReport.defaultURL()
             )
         )
@@ -180,7 +181,10 @@ struct MTPLXApp: App {
             performanceLockPublisher: backend.$configuration
                 .map(\.performanceLock)
                 .removeDuplicates()
-                .eraseToAnyPublisher()
+                .eraseToAnyPublisher(),
+            systemPromptProvider: { [backend] in
+                backend.configuration.chatSystemPrompt
+            }
         )
         _backend = State(initialValue: backend)
         _languageStore = StateObject(wrappedValue: languageStore)
@@ -312,6 +316,7 @@ struct MTPLXApp: App {
                     // and never ahead of the onboarding decision or a
                     // daemon launch.
                     backend.scheduleRuntimeUpdateStatusRefresh()
+                    Task(priority: .utility) { await backend.refreshLogs() }
                     // Daemon-ready handoff: launch targets with their own
                     // user surface should open only after the server is
                     // actually responding. Chat flips into the native

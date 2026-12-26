@@ -401,17 +401,29 @@ def _selector_kernel(
     output_names, epilogue = _epilogue(mode)
     output_names = [*output_names, "score_scratch"]
     sqrt_dim = math.sqrt(head_dim)
+    static_blocks = int(blocks) > 0
+    runtime_output_tokens = mode == "dense_mask" and int(output_tokens) <= 0
+    blocks_decl = (
+        f"constant constexpr uint BACKING_BLOCKS = {int(blocks)};"
+        if static_blocks
+        else "// BACKING_BLOCKS read from pooled_shape[1] at run time."
+    )
+    output_tokens_decl = (
+        "// OUTPUT_TOKENS read from output_tokens_in[0] at run time."
+        if runtime_output_tokens
+        else f"constant constexpr uint OUTPUT_TOKENS = {int(output_tokens)};"
+    )
     header = (
         _HEADER
         + f"""
 constant constexpr uint HEADS = {heads};
 constant constexpr uint HEAD_DIM = {head_dim};
-constant constexpr uint BACKING_BLOCKS = {blocks};
+{blocks_decl}
 constant constexpr uint TOP_K = {topk};
 constant constexpr uint RATIO = {ratio};
 constant constexpr uint WIDTH = {width};
 constant constexpr uint RADIX_BINS = 256;
-constant constexpr uint OUTPUT_TOKENS = {output_tokens};
+{output_tokens_decl}
 constant constexpr bool ENABLE_TF32 = {str(enable_tf32).lower()};
 constant constexpr bool ROW_TOKEN_MODE = {str(mode == "row_tokens").lower()};
 constant constexpr bool Q_INPUT_IS_FLOAT32 = {str(q_dtype == mx.float32).lower()};
@@ -420,8 +432,14 @@ constant constexpr float SQRT_HEAD_DIM = {sqrt_dim!r}f;
 """
     )
 
+    runtime_preamble = ""
+    if not static_blocks:
+        runtime_preamble += "\n        const uint BACKING_BLOCKS = uint(pooled_shape[1]);"
+    if runtime_output_tokens:
+        runtime_preamble += "\n        const uint OUTPUT_TOKENS = uint(output_tokens_in[0]);"
     source = (
-        r"""
+        runtime_preamble
+        + r"""
         const uint row = threadgroup_position_in_grid.x;
         const uint lane = thread_position_in_threadgroup.x;
         const int qpos = pos_start[0] + int(row);
@@ -659,21 +677,26 @@ constant constexpr float SQRT_HEAD_DIM = {sqrt_dim!r}f;
         + epilogue
     )
 
+    blocks_tag = f"n{blocks}" if static_blocks else "nrt"
+    tokens_tag = "trt" if runtime_output_tokens else f"t{output_tokens}"
     name = (
-        f"mtplx_qsa_select_{mode}_h{heads}_d{head_dim}_n{blocks}_"
-        f"k{topk}_r{ratio}_w{width}_t{output_tokens}_tf{int(enable_tf32)}_"
+        f"mtplx_qsa_select_{mode}_h{heads}_d{head_dim}_{blocks_tag}_"
+        f"k{topk}_r{ratio}_w{width}_{tokens_tag}_tf{int(enable_tf32)}_"
         f"{_dtype_tag(q_dtype)}_"
         f"{_dtype_tag(pooled_dtype)}"
     )
+    input_names = [
+        "q",
+        "pooled",
+        "pos_start",
+        "total_tokens",
+        "logical_blocks",
+    ]
+    if runtime_output_tokens:
+        input_names.append("output_tokens_in")
     return mx.fast.metal_kernel(
         name=name,
-        input_names=[
-            "q",
-            "pooled",
-            "pos_start",
-            "total_tokens",
-            "logical_blocks",
-        ],
+        input_names=input_names,
         output_names=output_names,
         header=header,
         source=source,
@@ -688,12 +711,23 @@ def _single_pass_reg_enabled() -> bool:
     return raw not in {"0", "false", "no", "off"}
 
 
+def _reg_max_tg_for_device() -> int:
+    """Return max register-selector TG: 256 on M1/M2, 512 on M3/M4, 1024 on M5 NAX."""
+    from mtplx.kernels.hc_prefill import device_high_register_threadgroup_cap
+
+    if int(device_high_register_threadgroup_cap()) < 1024:
+        return 256
+    return 1024 if _nax_route_available() else 512
+
+
 def _reg_tg_and_per(blocks: int) -> tuple[int, int]:
-    """Select ``(tg, per)`` with non-NAX / Apple7 strictly clamped to ``<= 512``."""
+    """Select ``(tg, per)`` respecting M1/M2 ``<= 256``, M3/M4 ``<= 512``, M5 ``<= 1024``."""
     n = max(1, int(blocks))
-    tg = 1024 if (n > 16384 and _nax_route_available()) else 512
-    if not _nax_route_available():
-        tg = min(tg, 512)
+    max_tg = _reg_max_tg_for_device()
+    if max_tg <= 256:
+        tg = 256
+    else:
+        tg = 1024 if (n > 16384 and max_tg >= 1024) else 512
     return tg, max(1, (n + tg - 1) // tg)
 
 
@@ -716,18 +750,30 @@ def _reg_selector_kernel(
     sqrt_dim = math.sqrt(head_dim)
     stage_iq = 1 if (heads * head_dim * 4) <= _IQ_STAGE_MAX_BYTES else 0
     out_names = ["block_ids", "block_valid", "adjusted_scores"] if mode == "blocks" else ["dense_mask"]
+    static_blocks = int(blocks) > 0
+    runtime_output_tokens = mode == "dense_mask" and int(output_tokens) <= 0
+    blocks_decl = (
+        f"constant constexpr uint BACKING_BLOCKS = {int(blocks)}u;"
+        if static_blocks
+        else "// BACKING_BLOCKS read from pooled_shape[1] at run time."
+    )
+    output_tokens_decl = (
+        "// OUTPUT_TOKENS read from output_tokens_in[0] at run time."
+        if runtime_output_tokens
+        else f"constant constexpr uint OUTPUT_TOKENS = {int(output_tokens)}u;"
+    )
     header = (
         _HEADER
         + f"""
 constant constexpr uint HEADS = {heads}u;
 constant constexpr uint HEAD_DIM = {head_dim}u;
-constant constexpr uint BACKING_BLOCKS = {blocks}u;
+{blocks_decl}
 constant constexpr uint TOP_K = {topk}u;
 constant constexpr uint RATIO = {ratio}u;
 constant constexpr uint TG_SIZE = {tg_size}u;
 constant constexpr uint NUM_SG = {tg_size // 32}u;
 constant constexpr uint PER = {per}u;
-constant constexpr uint OUTPUT_TOKENS = {output_tokens}u;
+{output_tokens_decl}
 constant constexpr bool ENABLE_TF32 = {str(enable_tf32).lower()};
 constant constexpr bool Q_INPUT_IS_FLOAT32 = {str(q_dtype == mx.float32).lower()};
 constant constexpr bool POOLED_INPUT_IS_FLOAT32 = {str(pooled_dtype == mx.float32).lower()};
@@ -736,7 +782,12 @@ constant constexpr float SQRT_HEAD_DIM = {sqrt_dim!r}f;
 #define QSA_REG_BLOCKS_MODE {1 if mode == "blocks" else 0}
 """
     )
-    source = r"""
+    runtime_preamble = ""
+    if not static_blocks:
+        runtime_preamble += "\n        const uint BACKING_BLOCKS = uint(pooled_shape[1]);"
+    if runtime_output_tokens:
+        runtime_preamble += "\n        const uint OUTPUT_TOKENS = uint(output_tokens_in[0]);"
+    source = runtime_preamble + r"""
         const uint row = threadgroup_position_in_grid.x;
         const uint tid = thread_position_in_threadgroup.x;
         const uint sg = simdgroup_index_in_threadgroup;
@@ -1002,14 +1053,19 @@ constant constexpr float SQRT_HEAD_DIM = {sqrt_dim!r}f;
         }
 #endif
     """
+    blocks_tag = f"n{blocks}" if static_blocks else "nrt"
+    tokens_tag = "trt" if runtime_output_tokens else f"t{output_tokens}"
     name = (
-        f"mtplx_qsa_reg_select_{mode}_h{heads}_d{head_dim}_n{blocks}_"
-        f"k{topk}_r{ratio}_tg{tg_size}_p{per}_t{output_tokens}_tf{int(enable_tf32)}_"
+        f"mtplx_qsa_reg_select_{mode}_h{heads}_d{head_dim}_{blocks_tag}_"
+        f"k{topk}_r{ratio}_tg{tg_size}_p{per}_{tokens_tag}_tf{int(enable_tf32)}_"
         f"{_dtype_tag(q_dtype)}_{_dtype_tag(pooled_dtype)}"
     )
+    input_names = ["q", "pooled", "pos_start", "total_tokens", "logical_blocks"]
+    if runtime_output_tokens:
+        input_names.append("output_tokens_in")
     return mx.fast.metal_kernel(
         name=name,
-        input_names=["q", "pooled", "pos_start", "total_tokens", "logical_blocks"],
+        input_names=input_names,
         output_names=out_names,
         header=header,
         source=source,
@@ -1107,30 +1163,35 @@ def qsa_indexer_select_metal(
         "logical_blocks",
     )
 
+    kernel_inputs = [q, pooled, pos_scalar, total_scalar, logical_scalar]
+    if mode == "dense_mask":
+        kernel_inputs.append(_as_i32_scalar(kernel_output_tokens, "output_tokens"))
+
+    reg_max_blocks = min(_REG_MAX_BLOCKS, _reg_max_tg_for_device() * 64)
     if (
         _single_pass_reg_enabled()
         and mode in ("blocks", "dense_mask")
         and 1 <= rows <= _REG_MAX_ROWS
         and 1 <= heads <= 32
-        and 1 <= blocks <= _REG_MAX_BLOCKS
+        and 1 <= blocks <= reg_max_blocks
     ):
         tg, per = _reg_tg_and_per(blocks)
         reg_kernel = _reg_selector_kernel(
             mode,
             heads,
             head_dim,
-            blocks,
+            0,
             topk,
             ratio,
             tg,
             per,
-            kernel_output_tokens,
+            0,
             _mlx_tf32_enabled(),
             q.dtype,
             pooled.dtype,
         )
         reg_outputs = reg_kernel(
-            inputs=[q, pooled, pos_scalar, total_scalar, logical_scalar],
+            inputs=kernel_inputs,
             grid=(rows * tg, 1, 1),
             threadgroup=(min(tg, 512) if tg <= 512 else tg, 1, 1),
             output_shapes=output_shapes,
@@ -1138,15 +1199,134 @@ def qsa_indexer_select_metal(
         )
         return reg_outputs[0] if mode == "dense_mask" else tuple(reg_outputs)
 
+    from mtplx.kernels.hc_prefill import device_high_register_threadgroup_cap
+
+    if width > int(device_high_register_threadgroup_cap()):
+        from mtplx.kernels.v3_qsa_index import qsa_index_select
+
+        effective_logical = blocks if logical_blocks is None else logical_blocks
+        if mode == "dense_mask":
+            v3_out = qsa_index_select(
+                q,
+                pooled,
+                pos_start=pos_start,
+                total_tokens=total_tokens,
+                block_topk=topk,
+                compress_ratio=ratio,
+                logical_blocks=effective_logical,
+                mode="dense_mask",
+                output_total_tokens=(
+                    kernel_output_tokens if kernel_output_tokens > 0 else None
+                ),
+            )
+            if kernel_output_tokens > 0:
+                cur_w = int(v3_out.shape[-1])
+                if cur_w < kernel_output_tokens:
+                    pad = mx.zeros(
+                        (1, 1, rows, kernel_output_tokens - cur_w), dtype=mx.bool_
+                    )
+                    v3_out = mx.concatenate([v3_out, pad], axis=-1)
+                elif cur_w > kernel_output_tokens:
+                    v3_out = v3_out[..., :kernel_output_tokens]
+                token_positions = mx.arange(kernel_output_tokens, dtype=mx.int32)[
+                    None, None, None, :
+                ]
+                v3_out = mx.logical_and(v3_out, token_positions < total_scalar)
+            return v3_out
+
+        if mode == "row_tokens":
+            block_ids, block_valid, block_scores = qsa_index_select(
+                q,
+                pooled,
+                pos_start=pos_start,
+                total_tokens=total_tokens,
+                block_topk=topk,
+                compress_ratio=ratio,
+                logical_blocks=effective_logical,
+                mode="blocks",
+            )
+            # Preserve the legacy row_tokens slot contract: masked fillers before
+            # winners within min(K, logical), winners sorted by ascending adjusted
+            # score (tie-broken by ascending block_id), trailing padding after
+            # min(K, logical), and causal incomplete tail in the final `ratio` slots.
+            sort_key = mx.where(
+                block_valid,
+                block_scores.astype(mx.float32),
+                mx.array(-mx.inf, dtype=mx.float32),
+            )
+            order = mx.argsort(sort_key, axis=-1)
+            sorted_ids = mx.take_along_axis(block_ids.astype(mx.int32), order, axis=-1)
+            sorted_valid = mx.take_along_axis(block_valid, order, axis=-1)
+
+            logical_clamped = mx.maximum(mx.array(0, dtype=mx.int32), logical_scalar)
+            selected_slots = mx.minimum(mx.array(topk, dtype=mx.int32), logical_clamped)
+            shift = mx.array(topk, dtype=mx.int32) - selected_slots
+            slot_idx = mx.arange(topk, dtype=mx.int32)
+            src_idx = mx.minimum(slot_idx + shift, mx.array(topk - 1, dtype=mx.int32))
+            in_selected = slot_idx < selected_slots
+
+            ordered_ids = mx.take(sorted_ids, src_idx, axis=-1)
+            ordered_valid = mx.logical_and(
+                mx.take(sorted_valid, src_idx, axis=-1), in_selected[None, :]
+            )
+            ordered_ids = mx.where(ordered_valid, ordered_ids, mx.array(0, dtype=mx.int32))
+
+            qpos = pos_scalar + mx.arange(rows, dtype=mx.int32)
+            in_block = mx.arange(ratio, dtype=mx.int32)
+            block_tok_ids = (
+                ordered_ids[:, :, None] * ratio + in_block[None, None, :]
+            ).reshape(rows, topk * ratio)
+            block_tok_valid = mx.broadcast_to(
+                ordered_valid[:, :, None], (rows, topk, ratio)
+            ).reshape(rows, topk * ratio)
+            block_tok_valid = mx.logical_and(
+                block_tok_valid,
+                mx.logical_and(
+                    block_tok_ids <= qpos[:, None],
+                    block_tok_ids < total_scalar,
+                ),
+            )
+            block_tok_ids = mx.where(
+                block_tok_valid, block_tok_ids, mx.array(0, dtype=mx.int32)
+            )
+
+            complete = mx.minimum(
+                logical_clamped,
+                mx.maximum(mx.array(0, dtype=mx.int32), (qpos + 1) // ratio),
+            )
+            tail_tok_ids = complete[:, None] * ratio + in_block[None, :]
+            tail_tok_valid = mx.logical_and(
+                tail_tok_ids <= qpos[:, None],
+                tail_tok_ids < total_scalar,
+            )
+            tail_tok_ids = mx.where(
+                tail_tok_valid, tail_tok_ids, mx.array(0, dtype=mx.int32)
+            )
+            return (
+                mx.concatenate([block_tok_ids, tail_tok_ids], axis=-1),
+                mx.concatenate([block_tok_valid, tail_tok_valid], axis=-1),
+            )
+
+        return qsa_index_select(
+            q,
+            pooled,
+            pos_start=pos_start,
+            total_tokens=total_tokens,
+            block_topk=topk,
+            compress_ratio=ratio,
+            logical_blocks=effective_logical,
+            mode=mode,
+        )
+
     kernel = _selector_kernel(
         mode,
         heads,
         head_dim,
-        blocks,
+        0,
         topk,
         ratio,
         width,
-        kernel_output_tokens,
+        0,
         _mlx_tf32_enabled(),
         q.dtype,
         pooled.dtype,
@@ -1154,7 +1334,7 @@ def qsa_indexer_select_metal(
     output_shapes.append((rows, blocks))
     output_dtypes.append(mx.float32)
     outputs = kernel(
-        inputs=[q, pooled, pos_scalar, total_scalar, logical_scalar],
+        inputs=kernel_inputs,
         grid=(rows * width, 1, 1),
         threadgroup=(width, 1, 1),
         output_shapes=output_shapes,

@@ -617,3 +617,258 @@ def test_streaming_early_disconnect_after_final_chunk_still_flushes_receipt(
     assert end_events[0]["reason"] == "stop", end_events[0]
     assert end_events[0]["cancelled"] is False, end_events[0]
     assert end_events[1]["reason"] != "orphaned", end_events[1]
+
+
+def _wait_for_mem(path, min_count=1, *, predicate=None, timeout_s=3.0):
+    deadline = time.time() + timeout_s
+    while time.time() < deadline:
+        if os.path.exists(path):
+            mems = [e for e in _read_events(path) if e.get("ev") == "mem"]
+            if len(mems) >= min_count and (predicate is None or any(predicate(e) for e in mems)):
+                return mems
+        time.sleep(0.02)
+    have = [e for e in _read_events(path) if e.get("ev") == "mem"] if os.path.exists(path) else []
+    raise AssertionError(f"writer never produced matching mem events (min={min_count}); have {have}")
+
+
+def test_memory_hard_kill_before_finish_and_ts_alignment(tmp_path):
+    """Memory attribution persists during prefill and decode BEFORE end() so a
+    hard stop leaves durable RAM evidence aligned with progress ts."""
+    path, tick = str(tmp_path / "flight-mem-unfin.jsonl"), {"n": 0}
+
+    def fake_sampler():
+        tick["n"] += 1
+        n = tick["n"]
+        return {
+            "phys_footprint_bytes": 50_000_000_000 + n * 1_000_000,
+            "mlx_active_bytes": 40_000_000_000 + n * 500_000, "mlx_cache_bytes": 8_000_000_000,
+            "mlx_peak_bytes": 48_000_000_000 + n * 500_000, "sys_available_bytes": 20_000_000_000,
+            "sys_free_bytes": 2_000_000_000, "sys_compressor_bytes": 35_000_000_000 + n * 1_000_000,
+            "sys_swap_used_bytes": 1_000_000_000, "sys_wired_bytes": 70_000_000_000,
+            "bank_bytes": 7_000_000_000, "bank_lease_bytes": 2_000_000_000,
+            "bank_entries": 18, "bank_lease_entries": 2, "engine_path": "v3_shared_batch",
+            "compute_mode": "smode", "gen_mode": "mtp", "scheduler_mode": "auto", "kv_layout": "paged",
+            "v3_active": 2, "v3_prefill": 1, "v3_decode": 1, "v3_waiting": 0, "v3_postcommit": 0,
+            "v3_reserved_bytes": 12_000_000_000,
+        }
+
+    recorder = FlightRecorder(path, text_mode="off", memory_sampler=fake_sampler, memory_interval_s=0.05)
+    try:
+        recorder.begin("chatcmpl-unfin", session_id="ses_unfin", model="/Users/example/m", prompt_tokens=32_000, stream=True)
+        prefill_mems = _wait_for_mem(path, min_count=2)
+        first = prefill_mems[0]
+        assert (first["active_count"], first["prefill_count"], first["decode_count"]) == (1, 1, 0)
+        assert first["active"] == [{"rid": "chatcmpl-unfin", "phase": "prefill", "prompt": 32_000, "gen": 0, "ctx": 32_000}]
+        assert first["mlx_cache_bytes"] == 8_000_000_000 and first["bank_lease_entries"] == 2
+        assert first["engine_path"] == "v3_shared_batch" and first["kv_layout"] == "paged"
+        assert prefill_mems[-1]["phys_footprint_bytes"] > first["phys_footprint_bytes"]
+
+        # Transition into decode without calling end() (simulated hard kill).
+        recorder.note_decode_started("chatcmpl-unfin", {"tokens_done": 32_000})
+        recorder.live_depth_sink("chatcmpl-unfin")({"generated_tokens": 12, "verify_route": "compiled_v3"})
+        recorder.on_tokens("chatcmpl-unfin", 12, time.perf_counter())
+        all_mems = _wait_for_mem(
+            path, min_count=len(prefill_mems) + 1,
+            predicate=lambda e: e.get("decode_count") == 1 and e["active"][0]["gen"] == 12,
+        )
+        events = _read_events(path)
+        begin_ev = next(e for e in events if e["ev"] == "begin")
+        progress_ev = next(e for e in events if e["ev"] == "s")
+        decode_mem = next(e for e in reversed(all_mems) if e.get("decode_count") == 1)
+        assert decode_mem["active"][0] == {"rid": "chatcmpl-unfin", "phase": "decode", "prompt": 32_000, "gen": 12, "ctx": 32_012, "route": "compiled_v3"}
+        assert begin_ev["ts"] <= first["ts"] <= decode_mem["ts"]
+        assert abs(decode_mem["ts"] - progress_ev["ts"]) < 1.0
+        assert not [e for e in events if e.get("ev") == "end"]
+    finally:
+        recorder.close()
+
+
+def test_memory_overlap_global_cadence_idle_stop_and_privacy(tmp_path):
+    """Overlapping requests share one global cadence, stop at idle, align ts
+    within [begin, end], and never leak prompts, paths, tokens, or session IDs."""
+    path, calls, interval_s = str(tmp_path / "flight-mem-overlap.jsonl"), {"n": 0}, 0.12
+
+    def noisy_sampler():
+        calls["n"] += 1
+        return {
+            "phys_footprint_bytes": 60_000_000_000, "engine_path": "v3_shared_batch", "v3_active": 3,
+            "compute_mode": "/Users/secret_user/path", "session_id": "SENSITIVE_SES_999",
+            "prompt": "SECRET_PROMPT", "completion": "SECRET_COMP", "reasoning": "SECRET_REASON",
+            "username": "secret_user", "api_key": "sk-secret-123", "tail": "SECRET_TAIL",
+        }
+
+    recorder = FlightRecorder(path, text_mode="off", memory_sampler=noisy_sampler, memory_interval_s=interval_s)
+    try:
+        t0 = time.perf_counter()
+        recorder.begin("r1", session_id="SENSITIVE_SES_999", model="/Users/secret_user/m", prompt_tokens=10_000, stream=True)
+        recorder.begin("r2", session_id="s2", model="m", prompt_tokens=20_000, stream=True)
+        recorder.begin("r3", session_id="s3", model="m", prompt_tokens=30_000, stream=True)
+        recorder.on_delta("r1", "reasoning_content", "SECRET_REASON")
+        recorder.on_delta("r1", "content", "SECRET_COMP")
+        recorder.note_decode_started("r1", {"tokens_done": 10_000})
+        recorder.note_decode_started("r2", {"tokens_done": 20_000})
+        for step in range(12):
+            now = t0 + step * 0.02
+            recorder.on_tokens("r1", 2, now)
+            recorder.on_tokens("r2", 3, now)
+            time.sleep(0.02)
+
+        mems = _wait_for_mem(
+            path, min_count=2,
+            predicate=lambda e: e.get("active_count") == 3 and {i["rid"] for i in e["active"]} == {"r1", "r2", "r3"},
+        )
+        overlap = next(e for e in reversed(mems) if e.get("active_count") == 3 and {i["rid"] for i in e["active"]} == {"r1", "r2", "r3"})
+        assert (overlap["decode_count"], overlap["prefill_count"]) == (2, 1)
+        by_rid = {i["rid"]: i for i in overlap["active"]}
+        assert by_rid["r3"]["phase"] == "prefill" and by_rid["r3"]["ctx"] == 30_000
+        assert by_rid["r1"]["phase"] == "decode" and by_rid["r1"]["ctx"] > 10_000
+        assert 2 <= calls["n"] <= 5  # global cap, never 3x users
+
+        raw = json.dumps(overlap)
+        for forbidden in ("SENSITIVE_SES_999", "secret_user", "SECRET_PROMPT", "SECRET_COMP", "SECRET_REASON", "sk-secret-123", "SECRET_TAIL"):
+            assert forbidden not in raw
+        assert "compute_mode" not in overlap and "session_id" not in overlap
+
+        for rid in ("r1", "r2", "r3"):
+            recorder.end(rid, {"request_id": rid, "finish_reason": "stop"})
+        deadline = time.time() + 2.0
+        while time.time() < deadline and len([e for e in _read_events(path) if e.get("ev") == "end"]) < 3:
+            time.sleep(0.02)
+        events = _read_events(path)
+        begins = [e["ts"] for e in events if e["ev"] == "begin"]
+        ends = [e["ts"] for e in events if e["ev"] == "end"]
+        all_mems = [e["ts"] for e in events if e["ev"] == "mem"]
+        assert len(ends) == 3 and min(begins) <= min(all_mems) and max(all_mems) <= max(ends)
+        idle_calls = calls["n"]
+        time.sleep(interval_s * 2.2)
+        assert calls["n"] == idle_calls
+    finally:
+        recorder.close()
+
+
+def test_memory_weakref_does_not_pin_server_state_model_or_session_bank(tmp_path, monkeypatch):
+    """FlightRecorder and its live daemon writer hold ServerState only via
+    weakref so model weights and SessionBank are never pinned."""
+    import gc
+    import weakref
+    from types import SimpleNamespace
+
+    from mtplx import os_memory, system_memory
+    from mtplx.server.openai import ServerState
+    from mtplx.session_bank import SessionBank, SessionBankEntry
+
+    monkeypatch.setattr(os_memory, "phys_footprint_bytes", lambda pid=None: 64_000_000_000)
+    monkeypatch.setattr(system_memory, "read_system_memory", lambda: None)
+
+    class _DummyModel:
+        pass
+
+    model = _DummyModel()
+    bank = SessionBank(max_entries=4, max_bytes=1 << 34, per_session_max_bytes=1 << 34)
+    common = dict(model_path="models/example", mtp_enabled=True, hidden_variant=None, cache_snapshot=None, logits=None, hidden=None)
+    bank._entries[(1,)] = SessionBankEntry(token_ids=(1,), token_hash="h1", nbytes=3_000_000_000, **common)
+    bank._entries[(2,)] = SessionBankEntry(token_ids=(2,), token_hash="h2", live_ref_only=True, cache_ref=object(), lease_pinned_nbytes=1_550_000_000, **common)
+    flight_path = str(tmp_path / "flight-weakref.jsonl")
+    state = ServerState.__new__(ServerState)
+    state.args = SimpleNamespace(flight_recorder=flight_path, port=8126, generation_mode="mtp", scheduler_mode="auto")
+    state.runtime, state.sessions, state.v3_scheduler = SimpleNamespace(model=model), SimpleNamespace(bank=bank), None
+    state.compute_mode = SimpleNamespace(wire_name="smode")
+
+    recorder = resolve_flight_recorder(state.args, state=state)
+    recorder._memory_interval_s = 0.05
+    refs = (weakref.ref(state), weakref.ref(model), weakref.ref(bank))
+    try:
+        recorder.begin("r-weak", session_id="s", model="m", prompt_tokens=100, stream=True)
+        first = _wait_for_mem(flight_path, min_count=1)[0]
+        assert first["bank_bytes"] == 4_550_000_000 and first["bank_lease_bytes"] == 1_550_000_000
+        assert first["bank_entries"] == 2 and first["bank_lease_entries"] == 1
+        assert recorder._writer is not None and recorder._writer.is_alive()
+
+        # Drop all references WHILE the daemon writer thread is still alive.
+        del state, model, bank
+        gc.collect()
+        assert all(ref() is None for ref in refs)
+
+        after_gc = _wait_for_mem(flight_path, min_count=2, predicate=lambda e: "bank_bytes" not in e)
+        assert after_gc[-1]["phys_footprint_bytes"] == 64_000_000_000
+    finally:
+        recorder.close()
+
+
+def test_memory_disabled_contention_and_missing_fields(tmp_path, monkeypatch):
+    """Disabled recorder stays inert; contended V3 lock never blocks; missing
+    or failing probes and non-weakrefable _fake_state() degrade cleanly."""
+    import threading
+    from types import SimpleNamespace
+
+    from mtplx import os_memory, system_memory
+    from mtplx.server import flight_recorder as fr_mod
+
+    # 1. Disabled recorder: zero calls, zero writer thread.
+    calls = {"n": 0}
+    inert = FlightRecorder(None, memory_sampler=lambda: (calls.__setitem__("n", calls["n"] + 1) or {}), memory_interval_s=0.02)
+    inert.begin("r-off", session_id="s", model="m", prompt_tokens=10, stream=True)
+    inert.on_tokens("r-off", 5, time.perf_counter())
+    time.sleep(0.05)
+    inert.end("r-off", {"request_id": "r-off"})
+    assert calls["n"] == 0 and inert._writer is None
+    monkeypatch.delenv("MTPLX_FLIGHT_RECORDER", raising=False)
+    off_rec = resolve_flight_recorder(SimpleNamespace(flight_recorder="off", port=8124), state=_fake_state())
+    assert off_rec.enabled is False and off_rec._memory_sampler is None
+
+    # 2. Non-blocking V3 contention + full scalar attribution read.
+    monkeypatch.setattr(os_memory, "phys_footprint_bytes", lambda pid=None: 68_000_000_000)
+    monkeypatch.setattr(
+        system_memory, "read_system_memory",
+        lambda: system_memory.SystemMemory(
+            available_bytes=19_200_000_000, total_bytes=128 * 1024**3, level_percent=22,
+            free_bytes=1_500_000_000, wired_bytes=72_000_000_000,
+            compressor_bytes=40_430_000_000, swap_used_bytes=2_000_000_000,
+        ),
+    )
+    v3_lock = threading.Lock()
+    v3_sched = SimpleNamespace(
+        _lock=v3_lock, config=SimpleNamespace(kv_layout=SimpleNamespace(wire_name="paged")),
+        _active={"r1": 1, "r2": 2, "r3": 3}, _prefill=[1], _decode_ready=[2, 3],
+        _waiting=[], _prefix_waiting={}, _postcommit=[], _reserved_bytes=14_000_000_000,
+    )
+    bank = SimpleNamespace(_entries={(1,): SimpleNamespace(held_nbytes=5_500_000_000, live_ref_only=False), (2,): SimpleNamespace(held_nbytes=1_550_000_000, live_ref_only=True)})
+    stub = SimpleNamespace(
+        compute_mode=SimpleNamespace(wire_name="smode"),
+        args=SimpleNamespace(generation_mode="mtp", scheduler_mode="auto"),
+        sessions=SimpleNamespace(bank=bank), v3_scheduler=SimpleNamespace(scheduler=v3_sched),
+    )
+    full = fr_mod._sample_memory(stub)
+    assert full["phys_footprint_bytes"] == 68_000_000_000 and full["sys_compressor_bytes"] == 40_430_000_000
+    assert full["bank_bytes"] == 7_050_000_000 and full["bank_lease_bytes"] == 1_550_000_000
+    assert (full["engine_path"], full["v3_active"], full["v3_prefill"], full["v3_decode"]) == ("v3_shared_batch", 3, 1, 2)
+    assert full["v3_reserved_bytes"] == 14_000_000_000 and full["kv_layout"] == "paged"
+
+    held, release = threading.Event(), threading.Event()
+    holder = threading.Thread(target=lambda: (v3_lock.acquire(), held.set(), release.wait(2.0), v3_lock.release()), daemon=True)
+    holder.start()
+    assert held.wait(1.0)
+    try:
+        t0 = time.monotonic()
+        contended = fr_mod._sample_memory(stub)
+        elapsed = time.monotonic() - t0
+    finally:
+        release.set()
+        holder.join(timeout=1.0)
+    assert elapsed < 0.2 and contended["engine_path"] == "v3_busy" and "v3_active" not in contended
+    assert contended["phys_footprint_bytes"] == 68_000_000_000 and contended["bank_bytes"] == 7_050_000_000
+
+    # 3. Missing / raising probes & non-weakrefable _fake_state() degrade cleanly.
+    monkeypatch.setattr(os_memory, "phys_footprint_bytes", lambda pid=None: None)
+    monkeypatch.setattr(system_memory, "read_system_memory", lambda: (_ for _ in ()).throw(OSError("down")))
+    fake = _fake_state()
+    fake.args.flight_recorder = str(tmp_path / "flight-degraded.jsonl")
+    recorder = resolve_flight_recorder(fake.args, state=fake)
+    try:
+        recorder.begin("r-deg", session_id=None, model=None, prompt_tokens=64, stream=False)
+        ev = _wait_for_mem(fake.args.flight_recorder, min_count=1)[0]
+        assert ev["active_count"] == 1 and ev["active"][0]["rid"] == "r-deg"
+        for absent in ("phys_footprint_bytes", "sys_available_bytes", "bank_bytes", "v3_active"):
+            assert absent not in ev
+    finally:
+        recorder.close()

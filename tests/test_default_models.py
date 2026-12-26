@@ -118,9 +118,9 @@ def test_auto_default_uses_fp16_for_m1_m2(monkeypatch, generation):
 
     assert selection.variant == "fp16"
     assert "FP16 build for M1 and M2 Macs" in selection.precision
-    assert selection.model == "Youssofal/Qwen4-35B-A3B-MTPLX-Optimized-Quality-FP16"
-    assert selection.hf_model == "Youssofal/Qwen4-35B-A3B-MTPLX-Optimized-Quality-FP16"
-    assert selection.display_name == "Qwen 4 35B-A3B Optimized Quality FP16"
+    assert selection.model == "Youssofal/Qwen4-35B-A3B-MTPLX-Optimized-Speed-FP16"
+    assert selection.hf_model == "Youssofal/Qwen4-35B-A3B-MTPLX-Optimized-Speed-FP16"
+    assert selection.display_name == "Qwen 4 35B-A3B Optimized Speed FP16"
     assert "M1/M2" in selection.reason
     assert selection.auto_selected is True
 
@@ -139,8 +139,8 @@ def test_auto_default_uses_q4_speed_for_newer_and_unknown(monkeypatch, generatio
     )
 
     assert selection.variant == "speed"
-    assert selection.model == "Youssofal/Qwen4-35B-A3B-MTPLX-Optimized-Quality"
-    assert selection.display_name == "Qwen 4 35B-A3B Optimized Quality"
+    assert selection.model == "Youssofal/Qwen4-35B-A3B-MTPLX-Optimized-Speed"
+    assert selection.display_name == "Qwen 4 35B-A3B Optimized Speed"
     assert "BF16" not in selection.label
     assert selection.auto_selected is True
 
@@ -157,7 +157,7 @@ def test_default_model_variant_env_override_forces_fp16(monkeypatch):
     )
 
     assert selection.variant == "fp16"
-    assert selection.model == "Youssofal/Qwen4-35B-A3B-MTPLX-Optimized-Quality-FP16"
+    assert selection.model == "Youssofal/Qwen4-35B-A3B-MTPLX-Optimized-Speed-FP16"
     assert selection.auto_selected is False
 
 
@@ -174,7 +174,7 @@ def test_default_model_variant_env_override_legacy_bf16_alias_forces_speed(monke
     )
 
     assert selection.variant == "speed"
-    assert selection.model == "Youssofal/Qwen4-35B-A3B-MTPLX-Optimized-Quality"
+    assert selection.model == "Youssofal/Qwen4-35B-A3B-MTPLX-Optimized-Speed"
     assert "legacy alias" in selection.reason
     assert selection.auto_selected is False
 
@@ -191,7 +191,7 @@ def test_invalid_default_model_variant_env_falls_back_to_auto(monkeypatch):
     )
 
     assert selection.variant == "fp16"
-    assert selection.model == "Youssofal/Qwen4-35B-A3B-MTPLX-Optimized-Quality-FP16"
+    assert selection.model == "Youssofal/Qwen4-35B-A3B-MTPLX-Optimized-Speed-FP16"
     assert "ignored invalid" in selection.reason
 
 
@@ -216,6 +216,8 @@ def _app_picker_first_small_pack(memory_gib: float, chip_tier: str) -> str:
         "inkling2-mini-bare-speed-fp16",
         "bonsai-2-27b-optimized-speed",
         "mimo-v26-qwen-9b-optimized-speed",
+        "qwen35-4b-optimized-speed-v2",
+        "qwen35-4b-optimized-speed-v2-fp16",
         "qwen35-4b-optimized-speed",
         "qwen35-9b-optimized-speed",
         "qwen35-9b-optimized-speed-fp16",
@@ -230,14 +232,15 @@ def _app_picker_first_small_pack(memory_gib: float, chip_tier: str) -> str:
     ("memory_gib", "expected"),
     [
         (8.0, "Youssofal/Qwen3.5-4B-MTPLX-Optimized-Speed"),
-        (12.0, "Youssofal/Qwen3.5-4B-MTPLX-Optimized-Speed"),
+        (12.0, "Youssofal/Qwen3.5-4B-MTPLX-Optimized-Speed-V2"),
         (16.0, "Youssofal/MiMo-V2.6-Qwen-9B-MTPLX-Optimized-Speed"),
         (18.0, "Youssofal/MiMo-V2.6-Qwen-9B-MTPLX-Optimized-Speed"),
         (24.0, "Youssofal/Inkling-2-Mini-MTPLX-Bare-Speed"),
         (32.0, "Youssofal/Inkling-2-Mini-MTPLX-Bare-Speed"),
         (36.0, "Youssofal/Qwen4-35B-A3B-MTPLX-Bare-Speed"),
         (48.0, "Youssofal/Qwen4-35B-A3B-MTPLX-Optimized-Speed"),
-        (64.0, "Youssofal/Qwen4-35B-A3B-MTPLX-Optimized-Quality"),
+        (64.0, "Youssofal/Qwen4-35B-A3B-MTPLX-Optimized-Speed"),
+        (96.0, "Youssofal/Qwen4-35B-A3B-MTPLX-Optimized-Quality"),
         (128.0, "Youssofal/Qwen4-35B-A3B-MTPLX-Optimized-Quality"),
     ],
 )
@@ -265,20 +268,26 @@ def test_modern_ram_ladder_picks_the_largest_pack_that_fits(monkeypatch, memory_
         assert f"for {memory_gib:.0f} GiB unified memory" in selection.reason
         assert selection.hf_model == _app_picker_first_small_pack(memory_gib, MODERN_TIER)
     if "4B" in expected:
-        assert selection.display_name == "Qwen3.5 4B Optimized Speed"
-        assert selection.precision == "Compact 4-bit model for the smallest Macs"
+        if expected.endswith("-V2"):
+            assert selection.display_name == "Qwen 3.5 4B Optimized Speed V2"
+            assert selection.precision == "Full BF16 vision and calibrated multi-token prediction."
+        else:
+            assert selection.display_name == "Qwen3.5 4B Optimized Speed"
+            assert selection.precision == "Compact 4-bit model for the smallest Macs"
 
 
 @pytest.mark.parametrize(
     ("memory_gib", "expected"),
     [
         (8.0, "Youssofal/Qwen3.5-4B-MTPLX-Optimized-Speed"),
+        (12.0, "Youssofal/Qwen3.5-4B-MTPLX-Optimized-Speed-V2-FP16"),
         (16.0, "Youssofal/Qwen3.5-9B-MTPLX-Optimized-Speed-FP16"),
         (24.0, "Youssofal/Inkling-2-Mini-MTPLX-Bare-Speed-FP16"),
         (32.0, "Youssofal/Inkling-2-Mini-MTPLX-Bare-Speed-FP16"),
         (36.0, "Youssofal/Qwen4-35B-A3B-MTPLX-Bare-Speed-FP16"),
         (48.0, "Youssofal/Qwen4-35B-A3B-MTPLX-Optimized-Speed-FP16"),
-        (64.0, "Youssofal/Qwen4-35B-A3B-MTPLX-Optimized-Quality-FP16"),
+        (64.0, "Youssofal/Qwen4-35B-A3B-MTPLX-Optimized-Speed-FP16"),
+        (96.0, "Youssofal/Qwen4-35B-A3B-MTPLX-Optimized-Quality-FP16"),
     ],
 )
 def test_legacy_ram_ladder_keeps_fp16_siblings(monkeypatch, memory_gib, expected):
@@ -328,6 +337,8 @@ def test_minimum_memory_matches_the_app_pickers_peak_rule():
     from mtplx.model_catalog import catalog_model_with_id
 
     for catalog_id, expected in (
+        ("qwen35-4b-optimized-speed-v2", 6),
+        ("qwen35-4b-optimized-speed-v2-fp16", 6),
         ("qwen35-4b-optimized-speed", 3),
         ("qwen35-9b-optimized-speed", 10),
         ("qwen35-9b-optimized-speed-fp16", 11),
@@ -515,7 +526,7 @@ def test_default_model_discovery_checks_additional_library_roots(tmp_path, monke
 def test_auto_default_prefers_complete_local_qwen4_fp16_on_legacy_silicon(
     tmp_path, monkeypatch
 ):
-    local_fp16 = _make_complete_model(tmp_path / "Qwen4-35B-A3B-MTPLX-Optimized-Quality-FP16")
+    local_fp16 = _make_complete_model(tmp_path / "Qwen4-35B-A3B-MTPLX-Optimized-Speed-FP16")
     (local_fp16 / "model.safetensors").write_bytes(b"model")
     monkeypatch.setenv("MTPLX_MODEL_DIR", str(tmp_path))
 
@@ -529,7 +540,7 @@ def test_auto_default_prefers_complete_local_qwen4_fp16_on_legacy_silicon(
 
     assert selection.variant == "fp16"
     assert selection.model == str(local_fp16)
-    assert selection.hf_model == "Youssofal/Qwen4-35B-A3B-MTPLX-Optimized-Quality-FP16"
+    assert selection.hf_model == "Youssofal/Qwen4-35B-A3B-MTPLX-Optimized-Speed-FP16"
     assert "installed locally" in selection.reason
 
 

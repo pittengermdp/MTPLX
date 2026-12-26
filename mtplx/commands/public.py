@@ -123,6 +123,10 @@ from mtplx.profiles import (
     QUALITY_FP16_PUBLIC_MODEL_ID,
     QUALITY_HF_MODEL_ID,
     QUALITY_PUBLIC_MODEL_ID,
+    QWEN35_4B_OPTIMIZED_SPEED_V2_FP16_HF_MODEL_ID,
+    QWEN35_4B_OPTIMIZED_SPEED_V2_FP16_PUBLIC_MODEL_ID,
+    QWEN35_4B_OPTIMIZED_SPEED_V2_HF_MODEL_ID,
+    QWEN35_4B_OPTIMIZED_SPEED_V2_PUBLIC_MODEL_ID,
     QWEN35_9B_OPTIMIZED_SPEED_FP16_HF_MODEL_ID,
     QWEN35_9B_OPTIMIZED_SPEED_FP16_PUBLIC_MODEL_ID,
     QWEN35_9B_OPTIMIZED_SPEED_HF_MODEL_ID,
@@ -155,6 +159,7 @@ from mtplx.profiles import (
     get_profile,
     is_auto_profile_name,
     restore_profile_env,
+    runtime_env_overrides_from_contract,
     runtime_env_with_contract_overrides,
 )
 from mtplx.reasoning_effort import (
@@ -2775,6 +2780,7 @@ def _depth_sweep_native60(
     ar_only: bool = False,
     gemma4_draft_block_size: int | None = None,
     runtime_env: dict[str, str] | None = None,
+    on_load: Callable[[Any], None] | None = None,
     draft_core: str = "stock",
 ) -> dict[str, Any]:
     from mtplx.benchmarks.runners.mtp_depth_sweep import run_mtp_depth_sweep
@@ -2813,6 +2819,7 @@ def _depth_sweep_native60(
         result = run_mtp_depth_sweep(
             model,
             prompt_suite,
+            on_load=on_load,
             depths=depths,
             temperature=float(temperature),
             top_p=float(top_p),
@@ -7351,9 +7358,15 @@ def _maybe_auto_fetch_optional_drafter(
             progress_interval_s=progress_interval_s,
             download_backend=download_backend,
         )
+        post_status = installed.get("optional_drafter")
+        post_installed = (
+            bool(post_status.get("installed"))
+            if isinstance(post_status, dict)
+            else True
+        )
         return {
             "attempted": True,
-            "installed": True,
+            "installed": post_installed,
             "drafter_repo_id": installed.get("drafter_repo_id"),
             "destination": installed.get("destination"),
             "size_bytes": installed.get("size_bytes"),
@@ -7377,10 +7390,32 @@ def _maybe_auto_fetch_optional_drafter(
 
 def cmd_pull_public(args: Any) -> int:
     from mtplx.default_models import DefaultModelUnavailable, select_default_model
-    from mtplx.hf_loader import pull_model, repo_id_from_model_ref
+    from mtplx.hf_loader import normalize_repair_files, pull_model, repo_id_from_model_ref
 
     json_mode = bool(getattr(args, "json", False))
     progress_json = bool(getattr(args, "progress_json", False))
+    try:
+        repair_files = normalize_repair_files(getattr(args, "repair_files", None) or ())
+    except ValueError as exc:
+        message = str(exc)
+        if progress_json:
+            print(
+                json.dumps(
+                    {
+                        "event": "failed",
+                        "error": "invalid_request",
+                        "message": message,
+                        "detail": message,
+                    },
+                    sort_keys=True,
+                ),
+                flush=True,
+            )
+        elif json_mode:
+            _print({"error": "invalid_request", "detail": message})
+        else:
+            print(f"error: {message}", file=sys.stderr)
+        return 2
     raw_model = getattr(args, "model", None)
     if raw_model and str(raw_model).strip():
         model = str(raw_model).strip()
@@ -7443,6 +7478,8 @@ def cmd_pull_public(args: Any) -> int:
         }
         if hasattr(args, "download_backend"):
             pull_kwargs["download_backend"] = args.download_backend
+        if repair_files:
+            pull_kwargs["repair_files"] = repair_files
         result = pull_model(model, **pull_kwargs)
     except KeyboardInterrupt as exc:
         finalize()
@@ -7747,7 +7784,11 @@ def _cmd_models_install_drafter(args: Any, target: str) -> int:
 
 
 def _cmd_models_update(args: Any, targets: list[str]) -> int:
-    from mtplx.hf_loader import pull_error_metadata, sanitize_download_text
+    from mtplx.hf_loader import (
+        normalize_repair_files,
+        pull_error_metadata,
+        sanitize_download_text,
+    )
     from mtplx.model_updates import (
         STATE_REPAIR_NEEDED,
         STATE_UPDATE_AVAILABLE,
@@ -7771,6 +7812,27 @@ def _cmd_models_update(args: Any, targets: list[str]) -> int:
                 downloaded_by_repo[event_repo] = downloaded
             payload["downloaded_bytes"] = downloaded
         print(json.dumps(payload, sort_keys=True), flush=True)
+
+    try:
+        repair_files = normalize_repair_files(getattr(args, "repair_files", None) or ())
+    except ValueError as exc:
+        message = str(exc)
+        if progress_json:
+            emit_progress_json({"event": "failed", "error": "invalid_request", "message": message})
+        elif json_mode:
+            _print({"error": "invalid_request", "detail": message})
+        else:
+            print(f"error: {message}", file=sys.stderr)
+        return 2
+    if repair_files and len(dict.fromkeys(targets)) != 1:
+        message = "--repair-file requires exactly one --update REPO"
+        if progress_json:
+            emit_progress_json({"event": "failed", "error": "invalid_request", "message": message})
+        elif json_mode:
+            _print({"error": "invalid_request", "detail": message})
+        else:
+            print(f"error: {message}", file=sys.stderr)
+        return 2
 
     manifest = fetch_models_manifest()
     if targets:
@@ -7826,14 +7888,16 @@ def _cmd_models_update(args: Any, targets: list[str]) -> int:
             print(f"updating {clean_repo}")
             callback, finalize = _rich_download_progress_callback(repo_id=clean_repo)
         try:
-            result = update_cached_model(
-                repo,
-                cache_dir=args.cache_dir,
-                destination_path=destination_path,
-                manifest=manifest,
-                progress_callback=callback,
-                progress_interval_s=0.4 if callback else 10.0,
-            )
+            update_kwargs: dict[str, Any] = {
+                "cache_dir": args.cache_dir,
+                "destination_path": destination_path,
+                "manifest": manifest,
+                "progress_callback": callback,
+                "progress_interval_s": 0.4 if callback else 10.0,
+            }
+            if repair_files:
+                update_kwargs["repair_files"] = repair_files
+            result = update_cached_model(repo, **update_kwargs)
         except KeyboardInterrupt as exc:
             finalize()
             meta = pull_error_metadata(exc, default_phase="download")
@@ -7926,7 +7990,6 @@ def _model_row_identity(row: Mapping[str, Any]) -> dict[str, Any]:
 
     from mtplx.hf_loader import safe_model_name
     from mtplx.model_catalog import (
-        PACK_IDENTITIES,
         catalog_model_matching,
         pack_identity_problem,
     )
@@ -7940,7 +8003,6 @@ def _model_row_identity(row: Mapping[str, Any]) -> dict[str, Any]:
         if (
             catalog is not None
             and raw_path
-            and catalog.id in PACK_IDENTITIES
             and path.is_dir()
             and pack_identity_problem(path, catalog)
         ):
@@ -8474,6 +8536,21 @@ def cmd_list_public(args: Any) -> int:
     update_targets = getattr(args, "update", None)
     if update_targets is not None:
         return _cmd_models_update(args, update_targets)
+    if getattr(args, "repair_files", None):
+        message = "--repair-file requires --update REPO"
+        if getattr(args, "progress_json", False):
+            print(
+                json.dumps(
+                    {"event": "failed", "error": "invalid_request", "message": message},
+                    sort_keys=True,
+                ),
+                flush=True,
+            )
+        elif getattr(args, "json", False):
+            _print({"error": "invalid_request", "detail": message})
+        else:
+            print(f"error: {message}", file=sys.stderr)
+        return 2
     if getattr(args, "check", False):
         return _cmd_models_check(args)
 
@@ -9223,6 +9300,12 @@ def _cmd_bench_run(args: Any) -> int:
 
     from mtplx.benchmarks.runners.mtp_depth_sweep import write_depth_sweep
 
+    on_load = _dense_verify_read_hook(
+        args,
+        runtime_env_overrides_from_contract(_model_runtime_contract(inspection)),
+        _generation_mode_from_args(args),
+        runtime_env,
+    )
     decode_trace.parent.mkdir(parents=True, exist_ok=True)
     with _temporary_env(
         {
@@ -9249,6 +9332,7 @@ def _cmd_bench_run(args: Any) -> int:
             draft_sampler=draft_sampler,
             compare_ar=bool(getattr(args, "compare_ar", False)),
             runtime_env=runtime_env,
+            on_load=on_load,
         )
     output.parent.mkdir(parents=True, exist_ok=True)
     write_depth_sweep(output, result)
@@ -11876,9 +11960,50 @@ def _serve_should_onboard(args: Any) -> bool:
     if not (sys.stdin.isatty() and sys.stdout.isatty()):
         return False
     cli_flags = getattr(args, "_cli_flags", set()) or set()
-    if {"model", "model-id", "profile", "max", "fan-mode", "overdrive"} & set(cli_flags):
+    if {
+        "model",
+        "model-id",
+        "profile",
+        "max",
+        "fan-mode",
+        "overdrive",
+        "embedding-model",
+        "reranker-model",
+        "no-chat-model",
+    } & set(cli_flags):
         return False
     return True
+
+
+def _serve_is_retrieval_only(args: Any) -> bool:
+    """Whether ``mtplx serve`` should start with retrieval models only (no chat model).
+
+    Issue #735: passing ``--embedding-model`` or ``--reranker-model`` to
+    ``mtplx serve`` without ``--model`` / ``--model-id`` (or passing
+    ``--no-chat-model`` explicitly) starts the server without loading a chat
+    model. Normal ``mtplx serve`` / ``mtplx serve --model ...`` and
+    ``mtplx start`` remain unchanged.
+    """
+    if bool(getattr(args, "no_chat_model", False)):
+        return True
+    if getattr(args, "command", None) != "serve":
+        return False
+    has_retrieval = bool(
+        getattr(args, "embedding_model", None) or getattr(args, "reranker_model", None)
+    )
+    if not has_retrieval:
+        return False
+    cli_flags = set(getattr(args, "_cli_flags", ()) or ())
+    has_explicit_chat = bool(
+        {"model", "model-id"} & cli_flags
+        or getattr(args, "_model_explicit", False)
+    )
+    if has_explicit_chat:
+        return False
+    has_cli_retrieval = bool({"embedding-model", "reranker-model"} & cli_flags)
+    if has_cli_retrieval:
+        return True
+    return not str(getattr(args, "model", "") or "").strip()
 
 
 def _model_ref_from_public_model_id(model_id: str | None) -> str | None:
@@ -11907,6 +12032,16 @@ def _model_ref_from_public_model_id(model_id: str | None) -> str | None:
         MIMO_V26_QWEN_9B_OPTIMIZED_SPEED_PUBLIC_MODEL_ID: MIMO_V26_QWEN_9B_OPTIMIZED_SPEED_HF_MODEL_ID,
         MIMO_V26_QWEN_9B_OPTIMIZED_SPEED_HF_MODEL_ID.lower(): MIMO_V26_QWEN_9B_OPTIMIZED_SPEED_HF_MODEL_ID,
         Path(MIMO_V26_QWEN_9B_OPTIMIZED_SPEED_HF_MODEL_ID).name.lower(): MIMO_V26_QWEN_9B_OPTIMIZED_SPEED_HF_MODEL_ID,
+        "qwen35-4b-optimized-speed-v2": QWEN35_4B_OPTIMIZED_SPEED_V2_HF_MODEL_ID,
+        "mtplx-qwen35-4b-optimized-speed-v2": QWEN35_4B_OPTIMIZED_SPEED_V2_HF_MODEL_ID,
+        "mtplx-qwen35-4b-speed-v2": QWEN35_4B_OPTIMIZED_SPEED_V2_HF_MODEL_ID,
+        QWEN35_4B_OPTIMIZED_SPEED_V2_PUBLIC_MODEL_ID.lower(): QWEN35_4B_OPTIMIZED_SPEED_V2_HF_MODEL_ID,
+        QWEN35_4B_OPTIMIZED_SPEED_V2_HF_MODEL_ID.lower(): QWEN35_4B_OPTIMIZED_SPEED_V2_HF_MODEL_ID,
+        "qwen35-4b-optimized-speed-v2-fp16": QWEN35_4B_OPTIMIZED_SPEED_V2_FP16_HF_MODEL_ID,
+        "mtplx-qwen35-4b-optimized-speed-v2-fp16": QWEN35_4B_OPTIMIZED_SPEED_V2_FP16_HF_MODEL_ID,
+        "mtplx-qwen35-4b-speed-v2-fp16": QWEN35_4B_OPTIMIZED_SPEED_V2_FP16_HF_MODEL_ID,
+        QWEN35_4B_OPTIMIZED_SPEED_V2_FP16_PUBLIC_MODEL_ID.lower(): QWEN35_4B_OPTIMIZED_SPEED_V2_FP16_HF_MODEL_ID,
+        QWEN35_4B_OPTIMIZED_SPEED_V2_FP16_HF_MODEL_ID.lower(): QWEN35_4B_OPTIMIZED_SPEED_V2_FP16_HF_MODEL_ID,
         DEFAULT_PUBLIC_MODEL_ID.lower(): DEFAULT_HF_MODEL_ID,
         DEFAULT_HF_MODEL_ID.lower(): DEFAULT_HF_MODEL_ID,
         DEFAULT_MODEL_ID.lower(): DEFAULT_HF_MODEL_ID,
@@ -12591,6 +12726,183 @@ def _cmd_serve_public_impl(args: Any) -> int:
 
         return run_jit_router(args, list(getattr(args, "_raw_argv", None) or []))
     cli_flags = getattr(args, "_cli_flags", set()) or set()
+    if _serve_is_retrieval_only(args):
+        has_explicit_chat = bool(
+            {"model", "model-id"} & cli_flags
+            or getattr(args, "_model_explicit", False)
+        )
+        if bool(getattr(args, "no_chat_model", False)) and has_explicit_chat:
+            _emit_serve_error(
+                "invalid_options",
+                "--no-chat-model cannot be combined with --model or --model-id",
+            )
+            return 2
+        embed_refs = [
+            str(ref)
+            for ref in (getattr(args, "embedding_model", None) or [])
+            if str(ref).strip()
+        ]
+        rerank_refs = [
+            str(ref)
+            for ref in (getattr(args, "reranker_model", None) or [])
+            if str(ref).strip()
+        ]
+        if not embed_refs and not rerank_refs:
+            _emit_serve_error(
+                "invalid_options",
+                "--no-chat-model requires at least one --embedding-model or --reranker-model",
+                hints=(
+                    "try: mtplx serve --embedding-model <repo-or-path>",
+                    "try: mtplx serve --reranker-model <repo-or-path>",
+                ),
+            )
+            return 2
+        if not dry_run and _port_is_busy(
+            str(getattr(args, "host", "127.0.0.1")), int(getattr(args, "port", 8000))
+        ):
+            busy_host = str(getattr(args, "host", "127.0.0.1"))
+            busy_port = int(getattr(args, "port", 8000))
+            _emit_serve_error(
+                "port_in_use",
+                f"port {busy_port} is already in use",
+                extra={"host": busy_host, "port": busy_port},
+                hints=(f"try: mtplx serve --port {busy_port + 1}",),
+            )
+            return 2
+        retrieval_exit = _validate_retrieval_models(args)
+        if retrieval_exit is not None:
+            return retrieval_exit
+        cmd = [
+            sys.executable,
+            "-P",
+            "-m",
+            "mtplx.server.openai",
+            "--no-chat-model",
+            "--host",
+            args.host,
+            "--port",
+            str(args.port),
+            "--rate-limit",
+            str(getattr(args, "rate_limit", 0)),
+            "--fan-mode",
+            fan_mode,
+        ]
+        for ref in embed_refs:
+            cmd.extend(["--embedding-model", ref])
+        for ref in rerank_refs:
+            cmd.extend(["--reranker-model", ref])
+        cfg_obj = getattr(args, "mtplx_config", None)
+        for flag, attr, cli_flag in (
+            ("--retrieval-max-resident", "retrieval_max_resident", "retrieval-max-resident"),
+            ("--retrieval-max-tokens", "retrieval_max_tokens", "retrieval-max-tokens"),
+            ("--retrieval-idle-timeout", "retrieval_idle_timeout", "retrieval-idle-timeout"),
+        ):
+            value = getattr(args, attr, None)
+            if value is None:
+                continue
+            cfg_explicit = (
+                getattr(cfg_obj, attr, None) is not None if cfg_obj is not None else False
+            )
+            if value or cli_flag in cli_flags or cfg_explicit:
+                cmd.extend([flag, str(value)])
+        if bool(getattr(args, "retrieval_trust_remote_code", False)):
+            cmd.append("--retrieval-trust-remote-code")
+        retrieval_cache_dir = getattr(args, "cache_dir", None)
+        if retrieval_cache_dir:
+            cmd.extend(["--retrieval-cache-dir", str(retrieval_cache_dir)])
+        for root in getattr(args, "model_search_dirs", None) or ():
+            if str(root).strip():
+                cmd.extend(["--retrieval-model-root", str(root)])
+        if bool(getattr(args, "no_auth", False)):
+            cmd.append("--no-auth")
+        if bool(getattr(args, "trust_network", False)):
+            cmd.append("--trust-network")
+        api_key_source = str(getattr(args, "api_key_source", "none") or "none")
+        api_key_file = getattr(args, "api_key_file", None)
+        if api_key and api_key_source == "flag":
+            cmd.extend(["--api-key", str(api_key)])
+        elif api_key and api_key_source == "file" and api_key_file:
+            cmd.extend(["--api-key-file", str(api_key_file)])
+        memory_limit = getattr(args, "memory_limit", None)
+        if memory_limit is not None and str(memory_limit).strip():
+            cmd.extend(["--memory-limit", str(memory_limit).strip()])
+        memory_budget = getattr(args, "memory_budget", None)
+        if memory_budget is not None and str(memory_budget).strip():
+            cmd.extend(["--memory-budget", str(memory_budget).strip()])
+        mlx_cache_limit = getattr(args, "mlx_cache_limit", None)
+        if mlx_cache_limit is not None and str(mlx_cache_limit).strip():
+            cmd.extend(["--mlx-cache-limit", str(mlx_cache_limit).strip()])
+        if bool(getattr(args, "open_dashboard", False)):
+            cmd.append("--open-dashboard")
+        if bool(getattr(args, "enable_thermal_poll", False)):
+            cmd.append("--enable-thermal-poll")
+        app_launch_id = str(getattr(args, "app_launch_id", "") or "").strip()
+        if app_launch_id:
+            cmd.extend(["--app-launch-id", app_launch_id])
+        if overdrive_mode != "off":
+            cmd.extend(["--overdrive", overdrive_mode])
+        child_env_base = os.environ.copy()
+        if overdrive_mode != "off":
+            child_env_base["MTPLX_OVERDRIVE_MODE"] = overdrive_mode
+        elif explicit_overdrive_off:
+            child_env_base.pop("MTPLX_OVERDRIVE_MODE", None)
+        if memory_budget is not None and str(memory_budget).strip():
+            child_env_base["MTPLX_MEMORY_BUDGET"] = str(memory_budget).strip()
+        if mlx_cache_limit is not None and str(mlx_cache_limit).strip():
+            child_env_base["MTPLX_MLX_CACHE_LIMIT"] = str(mlx_cache_limit).strip()
+        if app_launch_id:
+            child_env_base["MTPLX_APP_LAUNCH_ID"] = app_launch_id
+        if dry_run:
+            host = str(getattr(args, "host", "127.0.0.1"))
+            port = int(getattr(args, "port", 8000))
+            argv = _redact_command_tokens(cmd)
+            payload: dict[str, Any] = {
+                "dry_run": True,
+                "target": "server",
+                "command": _server_command_name(args),
+                "mode": "retrieval_only",
+                "chat_enabled": False,
+                "model": None,
+                "model_id": None,
+                "embedding_models": embed_refs,
+                "reranker_models": rerank_refs,
+                "host": host,
+                "port": port,
+                "api_base_url": f"{_server_url(host, port)}/v1",
+                "argv": argv,
+                "server_command": shlex.join(argv),
+                "env": _serve_dry_run_env_delta(child_env_base),
+            }
+            if json_output:
+                _print(payload)
+            else:
+                _print_serve_start_line("MTPLX serve dry run (retrieval-only)")
+                if embed_refs:
+                    _print_serve_start_line("Embeddings: " + ", ".join(embed_refs))
+                if rerank_refs:
+                    _print_serve_start_line("Rerankers: " + ", ".join(rerank_refs))
+                _print_serve_start_line(f"OpenAI API Base URL: {payload['api_base_url']}")
+                _print_serve_start_line("Server command:")
+                _print_serve_start_line(f"  {payload['server_command']}")
+            return 0
+        if not quiet_json:
+            _print_serve_start_line(
+                f"Starting retrieval-only server on {_server_url(args.host, int(args.port))}/v1 (no chat model)"
+            )
+            if embed_refs:
+                _print_serve_start_line("  Embeddings: " + ", ".join(embed_refs))
+            if rerank_refs:
+                _print_serve_start_line("  Rerankers: " + ", ".join(rerank_refs))
+        app_parent_pid = _app_parent_pid_from_env(child_env_base)
+        if app_parent_pid is not None:
+            return _run_server_child_with_app_parent_watchdog(
+                cmd,
+                env=child_env_base,
+                cwd=repo_root(),
+                app_parent_pid=app_parent_pid,
+            )
+        os.execvpe(sys.executable, cmd, child_env_base)
+        return 0
     _apply_model_id_as_model_default(
         args,
         has_explicit_model="model" in cli_flags,
@@ -13993,6 +14305,59 @@ def _in_process_runtime_env_overrides(
     )
 
 
+def _dense_verify_read_hook(
+    args: Any,
+    overrides: Mapping[str, str],
+    generation_mode: str,
+    runtime_env: dict[str, str] | None = None,
+) -> Callable[[Any], None] | None:
+    """Capture read settings before profile setup. Only the loaded verifier can opt in."""
+    if generation_mode != GENERATION_MODE_MTP or getattr(args, "diagnostic_env_ablation", False):
+        return None
+    reads = {}
+    for key, default in (
+        ("MTPLX_BATCH_TARGET_ARRAYS", "1"),
+        ("MTPLX_LAZY_TARGET_DISTRIBUTIONS", "0"),
+    ):
+        # ServerState distinguishes absent keys from blank exports. Bench
+        # overlays the whole profile, so preserve nonempty exports here too.
+        value = overrides.get(key, os.environ.get(key, default))
+        if value.strip():
+            reads[key] = value
+        elif runtime_env is not None:
+            reads[key] = runtime_env.get(key, value)
+    if getattr(args, "no_batch_target_arrays", False):
+        reads["MTPLX_BATCH_TARGET_ARRAYS"] = "0"
+
+    def apply(rt: Any) -> None:
+        if getattr(rt, "dense_verify_default", False):
+            os.environ.update(reads)
+            if runtime_env is not None:
+                runtime_env.update(reads)
+
+    return apply
+
+
+def _apply_in_process_profile(
+    args: Any, runtime_model: str, profile: Any, generation_mode: str
+) -> Callable[[Any], None] | None:
+    overrides = _in_process_runtime_env_overrides(args, runtime_model, generation_mode=generation_mode)
+    on_load = _dense_verify_read_hook(args, overrides, generation_mode)
+    apply_profile_env(profile.name, runtime_env_overrides=overrides)
+    return on_load
+
+
+def _load_in_process(
+    args: Any, runtime_model: str, on_load: Callable[[Any], None] | None
+) -> Any:
+    from mtplx.runtime import load
+
+    rt = load(runtime_model, mtp=getattr(args, "load_mtp", True) is not False, defer_draft_lm_head=True)
+    if on_load is not None:
+        on_load(rt)
+    return rt
+
+
 def _generate_one_shot_public(
     args: Any, *, command: str
 ) -> tuple[int, dict[str, Any], list[Any]]:
@@ -14061,12 +14426,7 @@ def _generate_one_shot_public(
     # The same runtime contract serve and tune resolve (#463): the pack's env
     # overrides plus the family lanes, with serve's precedence over the
     # profile defaults.
-    apply_profile_env(
-        profile.name,
-        runtime_env_overrides=_in_process_runtime_env_overrides(
-            args, runtime_model, generation_mode=generation_mode
-        ),
-    )
+    on_load = _apply_in_process_profile(args, runtime_model, profile, generation_mode)
     draft_lm_head = (
         _model_draft_lm_head_spec(inspection, profile)
         if generation_mode == GENERATION_MODE_MTP
@@ -14104,7 +14464,6 @@ def _generate_one_shot_public(
 
     from mtplx.benchmarks.schema import PromptCase, encode_prompt_case
     from mtplx.generation import generate_ar, generate_mtpk
-    from mtplx.runtime import load
     from mtplx.sampling import SamplerConfig
 
     # Serve-path memory discipline (#261, F7): pin the exact Metal allocator
@@ -14117,7 +14476,7 @@ def _generate_one_shot_public(
     )
 
     try:
-        rt = load(runtime_model, mtp=getattr(args, "load_mtp", True) is not False, defer_draft_lm_head=True)
+        rt = _load_in_process(args, runtime_model, on_load)
         draft_lm_head = _draft_lm_head_spec_for_runtime(draft_lm_head, rt, args)
         draft_report = None
         if (
@@ -14590,16 +14949,10 @@ class _QuickstartHeartbeat:
             "import signal,sys,time\n"
             "label=sys.argv[1]\n"
             "interval=float(sys.argv[2])\n"
-            "running=True\n"
-            "def stop(_signum,_frame):\n"
-            "    global running\n"
-            "    running=False\n"
-            "signal.signal(signal.SIGTERM, stop)\n"
+            "signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))\n"
             "elapsed=0.0\n"
-            "while running:\n"
+            "while True:\n"
             "    time.sleep(interval)\n"
-            "    if not running:\n"
-            "        break\n"
             "    elapsed += interval\n"
             "    print(f'      {label}... {elapsed:.0f}s elapsed', flush=True)\n"
         )
@@ -18307,7 +18660,7 @@ def _open_agent_client_on_running_server(
         )
         if opened.get("ok") and client == "deepseek-harness":
             _print_serve_start_line(
-                f"Opened {name}'s browser app at {opened.get('url')} (pid {opened.get('pid')}), "
+                f"Opened {name}'s browser app at {opened['address']} (pid {opened.get('pid')}), "
                 "with its telemetry, vendor session log and feedback uploads off. "
                 f"Stop it with: kill {opened.get('pid')}"
             )
@@ -19033,12 +19386,7 @@ def _quickstart_run_terminal_chat_body(
         model_ref=runtime_model, inspection=inspection
     )
     generation_mode = _generation_mode_from_args(args)
-    apply_profile_env(
-        profile.name,
-        runtime_env_overrides=_in_process_runtime_env_overrides(
-            args, runtime_model, generation_mode=generation_mode
-        ),
-    )
+    on_load = _apply_in_process_profile(args, runtime_model, profile, generation_mode)
     draft_lm_head = (
         _model_draft_lm_head_spec(inspection, profile)
         if getattr(args, "load_mtp", True) is not False
@@ -19046,7 +19394,6 @@ def _quickstart_run_terminal_chat_body(
     )
     draft_sampler = _model_draft_sampler_spec(inspection, profile)
 
-    from mtplx.runtime import load
     from mtplx.ui import ModelLoadProgress, render_banner, render_startup_panel
     from mtplx.version import DISPLAY_VERSION
 
@@ -19095,7 +19442,7 @@ def _quickstart_run_terminal_chat_body(
     quiet_progress = not sys.stdout.isatty()
     with ModelLoadProgress("Loading model", quiet=quiet_progress) as progress:
         progress.set_subtitle(f"profile {profile.name}")
-        rt = load(runtime_model, mtp=getattr(args, "load_mtp", True) is not False, defer_draft_lm_head=True)
+        rt = _load_in_process(args, runtime_model, on_load)
         progress.set_subtitle("ready")
     _quickstart_line(f"Model ready in {time.perf_counter() - started:.1f}s")
     _quickstart_line(f"Generation mode: {_generation_mode_label(generation_mode)}")
@@ -20549,7 +20896,7 @@ def _connect_deepseek_harness(
         print(f"  its MTPLX home: {payload['home']} (your own ~/.dsh is not touched)")
         print("  telemetry, the vendor session log and feedback uploads are off")
         if payload.get("opened") and surface == "web":
-            print(f"  opened its browser app at {payload.get('url')} (pid {payload.get('pid')})")
+            print(f"  opened its browser app at {result['address']} (pid {payload.get('pid')})")
         elif payload.get("opened"):
             print(f"  opened it in {payload.get('terminal') or 'Terminal'}")
         else:

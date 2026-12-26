@@ -277,7 +277,7 @@ def fused_hyper_read_v3(x_row, wn, pack, *, hc=None, hidden=None, lowrank=None):
     w1_q, w1_s, w1_b, w2_q, w2_s, w2_b = pack
     qgs = 64
     hc_i, hidden_i, lowrank_i = _resolve_v3_geometry(x_row, pack, hc, hidden, lowrank, qgs=qgs)
-    tg = 1024 if device_threadgroup_cap() >= 1024 else 512
+    tg = 1024 if device_threadgroup_cap() >= 1024 else 256
     num_sg = tg // 32
     tg_r1 = row_read_threadgroup()
     r1 = _kernel_r1()
@@ -377,7 +377,7 @@ def row_read_threadgroup() -> int:
     divides 1,024 (``NORM_PASSES = 1024 / TG`` virtual passes, 32 partials),
     and each output row is one simdgroup's dot product whatever the group
     size, so 256 threads gives the same bits as 512 or 1,024.  The second
-    kernel keeps its 512 threads, which every measured pipeline allows.
+    kernel launches 256 threads there too.
     """
 
     return 1024 if device_threadgroup_cap() >= 1024 else 256
@@ -421,7 +421,7 @@ def fused_hyper_read_v3_pending(
     dtype = x_row.dtype
     qgs = 64
     hc_i, hidden_i, lowrank_i = _resolve_v3_geometry(x_row, pack, hc, hidden, lowrank, qgs=qgs)
-    tg = 1024 if device_threadgroup_cap() >= 1024 else 512
+    tg = 1024 if device_threadgroup_cap() >= 1024 else 256
     tg_r1 = row_read_threadgroup()
     r1_sg = tg_r1 // 32
     total_width = hc_i * hidden_i

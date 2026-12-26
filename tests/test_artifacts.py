@@ -2964,6 +2964,14 @@ def test_official_catalog_ids_aliases_and_served_public_ids_resolve():
         "mtplx/gemma4-mtplx-optimized-speed": "Youssofal/Gemma4-MTPLX-Optimized-Speed",
         "mtplx-laguna-s-2-1-4bit": LAGUNA_S_2_1_REPO_ID,
         "mtplx-laguna-s21": LAGUNA_S_2_1_REPO_ID,
+        "mtplx-qwen35-4b-optimized-speed-v2": "Youssofal/Qwen3.5-4B-MTPLX-Optimized-Speed-V2",
+        "mtplx-qwen35-4b-speed-v2": "Youssofal/Qwen3.5-4B-MTPLX-Optimized-Speed-V2",
+        "Qwen3.5-4B-MTPLX-Optimized-Speed-V2": "Youssofal/Qwen3.5-4B-MTPLX-Optimized-Speed-V2",
+        "qwen3.5-4b-mtplx-optimized-speed-v2": "Youssofal/Qwen3.5-4B-MTPLX-Optimized-Speed-V2",
+        "mtplx-qwen35-4b-optimized-speed-v2-fp16": "Youssofal/Qwen3.5-4B-MTPLX-Optimized-Speed-V2-FP16",
+        "mtplx-qwen35-4b-speed-v2-fp16": "Youssofal/Qwen3.5-4B-MTPLX-Optimized-Speed-V2-FP16",
+        "Qwen3.5-4B-MTPLX-Optimized-Speed-V2-FP16": "Youssofal/Qwen3.5-4B-MTPLX-Optimized-Speed-V2-FP16",
+        "qwen3.5-4b-mtplx-optimized-speed-v2-fp16": "Youssofal/Qwen3.5-4B-MTPLX-Optimized-Speed-V2-FP16",
         "mtplx-qwen35-4b-optimized-speed": "Youssofal/Qwen3.5-4B-MTPLX-Optimized-Speed",
         "mtplx-qwen35-4b-optimized-quality": "Youssofal/Qwen3.5-4B-MTPLX-Optimized-Quality",
         "mtplx-qwen35-4b-speed": "Youssofal/Qwen3.5-4B-MTPLX-Optimized-Speed",
@@ -2987,6 +2995,10 @@ def test_official_catalog_ids_aliases_and_served_public_ids_resolve():
     assert _hf_repo_id_from_ref("alice/Laguna-S-2.1-oQ4e") == "alice/Laguna-S-2.1-oQ4e"
     assert _hf_repo_id_from_ref("alice/Inkling-2-Mini-MTPLX-Bare-Speed") == "alice/Inkling-2-Mini-MTPLX-Bare-Speed"
     assert _hf_repo_id_from_ref("alice/Qwen3.8-27B-MTPLX-Optimized-Speed") == "alice/Qwen3.8-27B-MTPLX-Optimized-Speed"
+    assert _hf_repo_id_from_ref("alice/Qwen3.5-4B-MTPLX-Optimized-Speed-V2") == "alice/Qwen3.5-4B-MTPLX-Optimized-Speed-V2"
+    assert _hf_repo_id_from_ref("Qwen3.5-4B-MTPLX-Optimized-Speed-V2-6bit") is None
+    assert _hf_repo_id_from_ref("alice/Qwen3.5-4B-MTPLX-Optimized-Speed-V2-FP16") == "alice/Qwen3.5-4B-MTPLX-Optimized-Speed-V2-FP16"
+    assert _hf_repo_id_from_ref("Qwen3.5-4B-MTPLX-Optimized-Speed-V2-FP16-6bit") is None
     assert _hf_repo_id_from_ref("Inkling-2-Mini-MTPLX-Bare-Speed-V2") is None
 
 
@@ -3668,3 +3680,235 @@ def test_local_laguna_source_marker_rejects_mismatched_resolved_sha(tmp_path: Pa
     assert artifacts._local_laguna_artifacts_complete(tmp_path) is True
 
 
+def _write_gemma4_pair_with_vision(
+    root: Path,
+    *,
+    vision_dtype: str = "BF16",
+    include_processor: bool = True,
+    target_rel: str = "target",
+) -> tuple[Path, list[str]]:
+    from mtplx import artifacts
+    from tests.test_official_catalog_preflight import (
+        ALL_CATALOG_FIXTURES,
+        _write_minimal_safetensors,
+    )
+
+    root.mkdir(parents=True, exist_ok=True)
+    _write_gemma4_pair_bundle(root)
+    target = root / "target"
+    if target_rel == ".":
+        for item in list(target.iterdir()):
+            item.rename(root / item.name)
+        target.rmdir()
+        target = root
+        pair_cfg = json.loads((root / "mtplx_pair.json").read_text(encoding="utf-8"))
+        pair_cfg["layout"]["target"] = "."
+        (root / "mtplx_pair.json").write_text(json.dumps(pair_cfg), encoding="utf-8")
+
+    gemma_spec = ALL_CATALOG_FIXTURES["gemma4-optimized-speed"]
+    cfg = {
+        **gemma_spec.json_blobs["target/config.json"],
+        **json.loads((target / "config.json").read_text(encoding="utf-8")),
+    }
+    (target / "config.json").write_text(json.dumps(cfg), encoding="utf-8")
+    if include_processor:
+        (target / "processor_config.json").write_text(
+            json.dumps({"processor_class": "Gemma4Processor", "image_processor": {"patch_size": 16}}),
+            encoding="utf-8",
+        )
+    vkeys = sorted(
+        info.key for info in gemma_spec.vision_tensors_by_file["target/model-00001-of-00002.safetensors"]
+    )
+    assert len(vkeys) == 356
+    _write_minimal_safetensors(
+        target / "model-00001-of-00001.safetensors",
+        (artifacts.TensorInfo("language_model.model.embed_tokens.weight", "BF16", (1,)),),
+    )
+    _write_minimal_safetensors(
+        target / "model-vision.safetensors",
+        tuple(artifacts.TensorInfo(key, vision_dtype, (1,)) for key in vkeys),
+    )
+    weight_map = {
+        "language_model.model.embed_tokens.weight": "model-00001-of-00001.safetensors",
+        **{key: "model-vision.safetensors" for key in vkeys},
+    }
+    (target / "model.safetensors.index.json").write_text(
+        json.dumps({"metadata": {}, "weight_map": weight_map}), encoding="utf-8"
+    )
+    return root, vkeys
+
+
+def test_local_gemma4_pair_matches_target_vision_inspection_and_preserves_assistant(tmp_path):
+    bundle, vkeys = _write_gemma4_pair_with_vision(tmp_path / "Gemma4-MTPLX-Optimized-Speed")
+    pair_result = inspect_model(bundle)
+    target_result = inspect_model(bundle / "target")
+
+    # Full physical target vision + sidecar parity with direct target inspection.
+    assert pair_result.vision == target_result.vision == {
+        "declared": True,
+        "tower_tensors": len(vkeys),
+        "index_tower_tensors": len(vkeys),
+        "expected_tower_tensors": len(vkeys),
+        "missing_expected_keys": [],
+        "missing_expected_count": 0,
+        "dtypes": ["BF16"],
+        "header_verified": True,
+        "header_error": None,
+        "preprocessor_config": True,
+        "capable": True,
+    }
+    assert pair_result.sidecars == target_result.sidecars == {
+        "preprocessor_config.json": False,
+        "processor_config.json": True,
+        "video_preprocessor_config.json": False,
+    }
+    assert pair_result.missing_index_shards == ()
+
+    # Assistant-pair identity and unverified tier remain intact (never faked as verified).
+    assert (pair_result.architecture, pair_result.model_type, pair_result.mtp_pattern) == (
+        "Gemma4AssistantPair",
+        "gemma4_pair",
+        "assistant-pair",
+    )
+    assert pair_result.runtime_model == str(bundle / "target")
+    assert pair_result.assistant_model == str(bundle / "assistant")
+    assert pair_result.gemma4_pair is not None
+    assert pair_result.gemma4_pair["assistant_model"] == str(bundle / "assistant")
+    assert pair_result.compatibility["tier"] == "family-compatible-unverified"
+    assert pair_result.compatibility["unverified_model"] is True
+    assert pair_result.compatibility["can_run"] is True
+    assert pair_result.compatibility["recommended_backend"] == "gemma4_assistant"
+    assert pair_result.compatibility["runtime_compatibility"] == "assistant-pair-native"
+
+    # No recursion trap even if target/ carries mtplx_pair.json or layout.target points at ".".
+    (bundle / "target" / "mtplx_pair.json").write_text(
+        (bundle / "mtplx_pair.json").read_text(encoding="utf-8"), encoding="utf-8"
+    )
+    assert inspect_model(bundle).vision["capable"] is True
+
+    dot_bundle, _ = _write_gemma4_pair_with_vision(tmp_path / "dot_target_pair", target_rel=".")
+    dot_result = inspect_model(dot_bundle)
+    assert dot_result.model_type == "gemma4_pair"
+    assert dot_result.vision["capable"] is True and dot_result.vision["header_verified"] is True
+    assert dot_result.vision["tower_tensors"] == 356
+
+
+def test_local_gemma4_pair_vision_negatives_fail_closed(tmp_path):
+    from mtplx import artifacts
+    from tests.test_official_catalog_preflight import _write_minimal_safetensors
+
+    # 1) Missing target/processor_config.json fails capability even with root/assistant decoys.
+    no_proc, _ = _write_gemma4_pair_with_vision(tmp_path / "no_proc", include_processor=False)
+    (no_proc / "processor_config.json").write_text("{}", encoding="utf-8")
+    (no_proc / "assistant" / "processor_config.json").write_text("{}", encoding="utf-8")
+    res_no_proc = inspect_model(no_proc)
+    assert res_no_proc.sidecars["processor_config.json"] is False
+    assert res_no_proc.vision["declared"] is True and res_no_proc.vision["header_verified"] is True
+    assert res_no_proc.vision["tower_tensors"] == 356
+    assert res_no_proc.vision["preprocessor_config"] is False and res_no_proc.vision["capable"] is False
+
+    # 2) Stripped vision_config in target/config.json fails declared & capable.
+    no_vcfg, _ = _write_gemma4_pair_with_vision(tmp_path / "no_vcfg")
+    cfg = json.loads((no_vcfg / "target" / "config.json").read_text(encoding="utf-8"))
+    cfg.pop("vision_config")
+    (no_vcfg / "target" / "config.json").write_text(json.dumps(cfg), encoding="utf-8")
+    res_no_vcfg = inspect_model(no_vcfg)
+    assert res_no_vcfg.vision["declared"] is False and res_no_vcfg.vision["capable"] is False
+
+    # 3) Index claims 356 keys, physical shard omits embed_vision.embedding_projection.weight (355/356).
+    short_hdr, vkeys = _write_gemma4_pair_with_vision(tmp_path / "short_hdr")
+    _write_minimal_safetensors(
+        short_hdr / "target" / "model-vision.safetensors",
+        tuple(
+            artifacts.TensorInfo(k, "BF16", (1,))
+            for k in vkeys
+            if k != "embed_vision.embedding_projection.weight"
+        ),
+    )
+    res_short = inspect_model(short_hdr)
+    assert res_short.vision["index_tower_tensors"] == 356 and res_short.vision["header_verified"] is True
+    assert res_short.vision["tower_tensors"] == 355 and res_short.vision["missing_expected_count"] == 1
+    assert "embed_vision.embedding_projection.weight" in res_short.vision["missing_expected_keys"]
+    assert res_short.vision["capable"] is False
+
+    # 4) Wrong vision dtype surfaces directly from physical shard headers.
+    f16_pair, _ = _write_gemma4_pair_with_vision(tmp_path / "f16_pair", vision_dtype="F16")
+    res_f16 = inspect_model(f16_pair)
+    assert res_f16.vision["header_verified"] is True and res_f16.vision["dtypes"] == ["F16"]
+
+    # 5) Missing physical target/model-vision.safetensors while trunk shard exists fails closed.
+    missing_shard, _ = _write_gemma4_pair_with_vision(tmp_path / "missing_shard")
+    (missing_shard / "target" / "model-vision.safetensors").unlink()
+    res_missing = inspect_model(missing_shard)
+    assert "model-vision.safetensors" in res_missing.missing_index_shards
+    assert res_missing.vision["header_verified"] is False
+    assert "missing vision shard model-vision.safetensors" in (res_missing.vision["header_error"] or "")
+    assert res_missing.vision["missing_expected_count"] == 356 and res_missing.vision["capable"] is False
+
+    # 6) Corrupt physical vision shard header fails closed.
+    corrupt_shard, _ = _write_gemma4_pair_with_vision(tmp_path / "corrupt_shard")
+    (corrupt_shard / "target" / "model-vision.safetensors").write_bytes(b"bad")
+    res_corrupt = inspect_model(corrupt_shard)
+    assert res_corrupt.vision["header_verified"] is False
+    assert res_corrupt.vision["header_error"] and res_corrupt.vision["capable"] is False
+
+    # 7) Path traversal in target weight_map fails closed instead of reading outside target/.
+    traversal_pair, _ = _write_gemma4_pair_with_vision(tmp_path / "traversal_pair")
+    idx_path = traversal_pair / "target" / "model.safetensors.index.json"
+    idx_data = json.loads(idx_path.read_text(encoding="utf-8"))
+    idx_data["weight_map"]["embed_vision.embedding_projection.weight"] = "../outside.safetensors"
+    idx_path.write_text(json.dumps(idx_data), encoding="utf-8")
+    res_traversal = inspect_model(traversal_pair)
+    assert res_traversal.vision["header_verified"] is False
+    assert "unsafe vision shard path" in (res_traversal.vision["header_error"] or "")
+    assert res_traversal.vision["capable"] is False
+
+
+def test_remote_gemma4_pair_processor_config_and_unindexed_target_parity(monkeypatch):
+    from mtplx import artifacts
+    from tests.test_official_catalog_preflight import (
+        ALL_CATALOG_FIXTURES,
+        _install_hf_catalog_mocks,
+    )
+
+    repo_id = "Youssofal/Gemma4-MTPLX-Optimized-Speed"
+    gemma_spec = ALL_CATALOG_FIXTURES["gemma4-optimized-speed"]
+    base_files = set(gemma_spec.remote_files)
+    vinfos = gemma_spec.vision_tensors_by_file["target/model-00001-of-00002.safetensors"]
+    _install_hf_catalog_mocks(monkeypatch)
+
+    # 1) Genuine remote pair with target/processor_config.json passes full vision check.
+    healthy = inspect_model(repo_id)
+    assert healthy.sidecars["processor_config.json"] is True
+    assert healthy.vision["preprocessor_config"] is True and healthy.vision["header_verified"] is True
+    assert healthy.vision["tower_tensors"] == 356 and healthy.vision["capable"] is True
+
+    # 2) Decoy root/assistant processor_config.json WITHOUT target/processor_config.json MUST fail.
+    decoy_files = (base_files - {"target/processor_config.json"}) | {
+        "processor_config.json",
+        "assistant/processor_config.json",
+    }
+    monkeypatch.setattr(artifacts, "_hf_list_repo_files", lambda _r, **_kw: (decoy_files, None))
+    decoy = inspect_model(repo_id)
+    assert decoy.sidecars["processor_config.json"] is False
+    assert decoy.vision["preprocessor_config"] is False and decoy.vision["capable"] is False
+
+    # 3) Single-shard unindexed remote pair scopes weight-key and header probes strictly to target/.
+    unindexed_files = {f for f in base_files if not f.startswith("target/model")} | {"target/model.safetensors"}
+    seen_weight_key_files: list[set[str]] = []
+
+    def fake_weight_keys(_repo, files_arg, **_kw):
+        seen_weight_key_files.append(set(files_arg))
+        return tuple(info.key for info in vinfos), None
+
+    monkeypatch.setattr(artifacts, "_hf_list_repo_files", lambda _r, **_kw: (unindexed_files, None))
+    monkeypatch.setattr(artifacts, "_hf_model_weight_keys", fake_weight_keys)
+    monkeypatch.setattr(
+        artifacts,
+        "_remote_safetensors_tensor_infos",
+        lambda _r, fn, **_kw: (vinfos if fn == "target/model.safetensors" else (), None),
+    )
+    unindexed = inspect_model(repo_id)
+    assert seen_weight_key_files and all(name.startswith("target/") for name in seen_weight_key_files[0])
+    assert unindexed.vision["header_verified"] is True and unindexed.vision["tower_tensors"] == 356
+    assert unindexed.vision["capable"] is True

@@ -143,6 +143,9 @@ public struct OptionalDrafterInfo: Codable, Equatable, Sendable {
     public let repoID: String?
     /// Size of the download, when the engine knows it.
     public let approxBytes: Int64?
+    /// Relative subdirectory inside the pack where the drafter lands
+    /// (`block_drafter` or `drafter`).
+    public let targetSubdir: String?
     /// The folder inside the pack the drafter is written to.
     public let targetPath: String?
     /// The drafter folder holds a config and no weights: an interrupted
@@ -159,6 +162,7 @@ public struct OptionalDrafterInfo: Codable, Equatable, Sendable {
         case kind
         case repoID = "repo_id"
         case approxBytes = "approx_bytes"
+        case targetSubdir = "target_subdir"
         case targetPath = "target_path"
         case configOnly = "config_only"
         case defaultInLossless = "default_in_lossless"
@@ -170,6 +174,7 @@ public struct OptionalDrafterInfo: Codable, Equatable, Sendable {
         kind: String? = nil,
         repoID: String? = nil,
         approxBytes: Int64? = nil,
+        targetSubdir: String? = nil,
         targetPath: String? = nil,
         configOnly: Bool = false,
         defaultInLossless: Bool = false
@@ -179,6 +184,7 @@ public struct OptionalDrafterInfo: Codable, Equatable, Sendable {
         self.kind = kind
         self.repoID = repoID
         self.approxBytes = approxBytes
+        self.targetSubdir = targetSubdir
         self.targetPath = targetPath
         self.configOnly = configOnly
         self.defaultInLossless = defaultInLossless
@@ -191,6 +197,7 @@ public struct OptionalDrafterInfo: Codable, Equatable, Sendable {
         kind = try container.decodeIfPresent(String.self, forKey: .kind)
         repoID = try container.decodeIfPresent(String.self, forKey: .repoID)
         approxBytes = try container.decodeIfPresent(Int64.self, forKey: .approxBytes)
+        targetSubdir = try container.decodeIfPresent(String.self, forKey: .targetSubdir)
         targetPath = try container.decodeIfPresent(String.self, forKey: .targetPath)
         configOnly = try container.decodeIfPresent(Bool.self, forKey: .configOnly) ?? false
         defaultInLossless = try container.decodeIfPresent(Bool.self, forKey: .defaultInLossless) ?? false
@@ -258,10 +265,13 @@ public enum FasterDrafterState: Equatable, Sendable {
     case readOnly(command: String)
 
     /// Nil for a pack whose family has no optional drafter: nothing to say.
+    /// When `drafterCorrupt` is true, a locally failing drafter is never shown
+    /// as installed even if cached update metadata still carries `installed = true`.
     public static func resolve(
         check: ModelUpdateInfo,
         transfer: ModelPackTransfer?,
-        status: String?
+        status: String?,
+        drafterCorrupt: Bool = false
     ) -> FasterDrafterState? {
         guard let drafter = check.optionalDrafter, drafter.available else { return nil }
         if let transfer, transfer.packID == check.id, transfer.kind == .drafter {
@@ -269,7 +279,7 @@ public enum FasterDrafterState: Equatable, Sendable {
             if transfer.isStopping { return .stopping }
             return .installing(status: status ?? tr("Preparing…"))
         }
-        if drafter.installed { return .installed }
+        if drafter.installed && !drafterCorrupt { return .installed }
         guard let path = check.path else { return nil }
         guard check.canUpdateInPlace else {
             return .readOnly(command: "mtplx models --install-drafter " + shellQuoted(path))

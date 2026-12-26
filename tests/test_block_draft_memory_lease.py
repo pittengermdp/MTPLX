@@ -1257,3 +1257,156 @@ def test_fix2_b2_drafter_cache_key_stable_across_late_q4_head_install(
     assert second_exp is first_exp
     assert load_calls == 1
     assert len(getattr(rt_exp, serve_loop._CACHE_ATTR)) == 1
+
+
+def _retry_drafter(window=256):
+    from mtplx.block_draft.runtime import StaticContextRing
+
+    return SimpleNamespace(
+        producer_identity="test", spec=SimpleNamespace(context_window=window, num_layers=1, num_kv_heads=1, head_dim=2),
+        new_ring=lambda **kw: StaticContextRing(
+            num_layers=1, num_kv_heads=1, head_dim=2, capacity=window, bounded=True, dtype=kw["dtype"],
+        ),
+    )
+
+
+@pytest.mark.parametrize("one_copy", [True, False])
+def test_short_block_draft_retry_uses_committed_prompt_not_reply(monkeypatch, one_copy):
+    from mtplx.server.openai import _generation_final_bank_values
+    from mtplx.vision.splice import VisionSplice, vision_bank_key_ids
+
+    monkeypatch.setenv("MTPLX_ONE_COPY", "1" if one_copy else "0")
+    drafter = _retry_drafter()
+    monkeypatch.setattr(bd_pkg, "resolve_block_drafter_path", lambda _: "test")
+    monkeypatch.setattr(bd_pkg, "load_or_cached_block_drafter", lambda *_: drafter)
+    bank = SessionBank(max_entries=8, max_bytes=128 << 20, per_session_max_bytes=64 << 20)
+    rt = _make_stub_runtime(one_copy=one_copy)
+    rt.config = {"model_type": "qwen4_moe"}
+    server = SimpleNamespace(runtime=rt)
+
+    def fake_turn(rt, ids, *, restored_cache, restored_length, restored_logits, restored_ring,
+                  on_prompt_prefilled, final_state_out, gdn_boundary_sink=None, **kwargs):
+        assert restored_length == expected
+        seed = mx.full((1, 16), marker, dtype=mx.float32)
+        if expected == len(ids):
+            assert restored_cache[0].kv.offset == len(ids)
+            assert mx.array_equal(restored_logits, seed).item()
+            ring = serve_loop.restore_block_draft_ring_snapshot(restored_ring, drafter, expected_end=len(ids))
+            assert ring.start == 0 and ring.end == len(ids)
+            assert ring.keys[0][0, 0, len(ids) - 1, 0].item() == marker
+            assert ring.keys[0][0, 0, len(ids), 0].item() == 0
+        else:
+            assert restored_logits is None
+        cache = restored_cache or _make_qsa_hybrid_cache(len(ids), capacity=128)
+        cache[0].kv.offset = len(ids)
+        cache[0].pooled_len = len(ids) // 4
+        if image and not expected:
+            for pos in (17, 81):  # Before and after the image.
+                gen._capture_gdn_boundary(gdn_boundary_sink, pos, _make_qsa_hybrid_cache(pos, capacity=128))
+        if on_prompt_prefilled:
+            on_prompt_prefilled(cache, seed)
+        if not expected:
+            assert not any(e.prefix_len == len(ids) for e in bank._entries.values())
+        end = len(ids) + 2
+        cache[0].kv.offset = end
+        cache[0].pooled_len = end // 4
+        tail = mx.full((1, 1, end, 2), marker, dtype=mx.float16)
+        ring = SimpleNamespace(keys=[tail], values=[tail], start=0, end=end, window=256, _producer_identity="test")
+        final_state_out.update(trunk_cache=cache, logits=-seed, ring=ring)
+        return _make_fake_bd_result(len(ids), tokens=[11, 12])
+
+    monkeypatch.setattr(bd_pkg, "generate_block_draft", fake_turn)
+    # Red, same pads with blue, text, extended text, edited history, then a different drafter.
+    for marker, expected in [
+        (1, 0), (1, 106), (1, 106), (2, 0), (2, 106), (3, 0), (3, 106),
+        (4, 106), (4, 107), (5, 0), (6, 0),
+    ]:
+        image = marker <= 2
+        ids = list(range(17)) + [999] * 64 + list(range(25)) if image else list(range(106))
+        if marker == 4:
+            ids.append(55)
+        if marker >= 5:
+            ids[45] = 110
+        if marker == 6:
+            drafter.producer_identity = "changed"
+        splice = VisionSplice(999, mx.zeros((64, 2)), image_digests=(marker,), pad_counts=(64,)) if image else None
+        key = vision_bank_key_ids(ids, splice) if image else ids
+        out = gen._maybe_generate_block_draft(
+            rt, ids, mode="mtp", max_tokens=4, sampler=SamplerConfig(temperature=0.0), seed=0,
+            stop_token_ids=set(), token_callback=None, prefill_callback=None, vision_splice=splice,
+            smode_session=None, constraint=None, first_token_logprobs_top_k=None,
+            session_bank=bank, session_id="colors", session_restore_mode="reference" if one_copy else "clone",
+            capture_final_state=True, speculation_mode="block-drafter",
+        )
+        assert out.stats.cached_tokens == expected
+        assert (out.stats.session_restore_mode != "cold") == bool(expected)
+        values = _generation_final_bank_values(server, out.final_state, prompt_ids=key, final_token_ids=key + [11, 12])
+        entry = bank.put(runtime=rt, **values, session_id="colors", keep_live_ref=one_copy,
+                         mtp_history_policy="cycle", hidden_variant="post_norm", snapshot_epoch=len(key) + 2)
+        assert entry is not None
+        if image:
+            assert [p for p, *_ in entry.gdn_boundaries if p <= len(ids)] == [17, 81, 106]
+
+
+def test_proposal_replay_counts_only_this_turns_misses():
+    site = SimpleNamespace(counters={"fallback": {"recording": 1}})
+    before = serve_loop._snapshot_site_fallback(site)
+    site.counters["fallback"].update(recording=2, state_shared=1)
+    declines, lifecycle = {}, {}
+    serve_loop._merge_propose_site_fallback_delta(site, before, declines, lifecycle)
+    assert lifecycle == {"recording": 1}
+    assert declines == {"block_draft_propose_compiled": 1, "block_draft_propose_state_shared": 1}
+
+
+@pytest.mark.parametrize("producer", ["test", "other"])
+def test_block_draft_retry_reads_ssd_only_when_ram_cannot_resume(tmp_path, monkeypatch, producer):
+    from mtplx.cache_bank import SessionBankColdTier
+
+    monkeypatch.setenv("MTPLX_ONE_COPY", "1")
+    rt = _make_stub_runtime(one_copy=True)
+    prompt = list(range(544))
+    stored = prompt + [77] * 9
+    end = len(stored)
+    cache = _make_qsa_hybrid_cache(end, capacity=560)
+    seed = mx.ones((1, 16))
+    drafter = _retry_drafter(window=1024)
+    taps = mx.zeros((1, 1, end, 2), dtype=mx.float16)
+    packed = serve_loop.pack_block_draft_ring_snapshot(SimpleNamespace(
+        keys=[taps], values=[taps], start=0, end=end, window=1024,
+        _producer_identity=producer,
+    ))
+    cold = SessionBankColdTier(base_dir=tmp_path / "retry", mode="on")
+    try:
+        bank = SessionBank(max_bytes=128 << 20, per_session_max_bytes=64 << 20, cold_tier=cold)
+        entry = bank.put(
+            runtime=rt, token_ids=stored, cache=cache, logits=-seed, hidden=None,
+            hidden_variant="post_norm", keep_live_ref=True, session_id="retry",
+            mtp_history_policy="cycle", snapshot_epoch=end,
+            gdn_boundaries=[
+                (p, gen.snapshot_untrimmable_cache(_make_qsa_hybrid_cache(p, capacity=560)), None)
+                for p in (256, 512, len(prompt))
+            ],
+            boundary_logits=(len(prompt), seed),
+            boundary_aux_state={end: {serve_loop.BLOCK_DRAFT_RING_AUX_KEY: packed}},
+        )
+        assert bank.run_live_ref_spill(entry.token_ids, end)
+        # Without a usable ring, SSD can resume at 512 but RAM only at 256.
+        entry.gdn_boundaries = [r for r in entry.gdn_boundaries if r[0] != 512]
+        restored = {}
+        hit = gen._restore_block_draft_near_prefix(
+            rt, prompt, prompt, session_bank=bank, session_id="retry", base_hidden_variant="post_norm",
+            template_hash=None, policies_to_try=["cycle"], draft_head_identity=None, policy_fingerprint=None,
+            min_restore_tokens=0, vision_splice=None, inside_image=None, cache_factory=None,
+            entry_out=restored, retry_drafter=drafter,
+        )
+        assert hit is not None
+        if producer == drafter.producer_identity:
+            assert hit[0] is cache and hit[1] == len(prompt)
+            assert mx.array_equal(restored["logits"], seed).item()
+            assert cold.stats()["restore_hits"] == 0
+        else:
+            assert hit[1] == 512 and hit[3]
+            assert entry.cache_ref is cache and "logits" not in restored
+            assert cold.stats()["restore_hits"] == 1
+    finally:
+        cold.close()
