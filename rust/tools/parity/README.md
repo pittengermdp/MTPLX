@@ -639,13 +639,58 @@ matches and copies nothing. The counts are in a response's speculation statistic
 - **The speeds are not a quiet machine's.** Load was 11 to 27, beside production and other sessions' builds, and the
   verify alone moved up to twofold between runs of one row. Rows of different widths ran minutes apart: with the widths
   interleaved, 8-row verifies took the same time in a 4-row lane as in an 8-row one.
-- **Not measured:** Python on the same prompts, a sampled stream, more than one stream.
+- **Not measured:** a sampled stream, more than one stream. Python is timed on the same prompts below.
 
 To repeat it, with the model-load lock held (`src/copy/timing.rs` has the switches):
 
 ```text
 MTPLX_COPY_TIMING_PACK=<pack> MTPLX_COPY_TIMING_PROMPTS=<file> cargo test --release -p mtplx-engine context_copy_timing -- --ignored --nocapture
 ```
+
+**Against Python on the same prompts: the port copies as Python 3.1.0 does, and does not match its speed.** Both servers
+behind one HTTP client, one greedy stream, 512 tokens, copying on, 9 rounds of 2 requests with the order of the servers
+rotated. Tokens a second from the first text to the last, so prefill is left out; medians, and each ratio pairs requests
+of one round. A line of its own opens every prompt, which is why they are 5 tokens longer than above.
+
+| prompt | rows | port | Python 3.1.0 | port / Python, median (lowest to highest) | port faster |
+| --- | --- | --- | --- | --- | --- |
+| repeats, 3,194 tokens | 4 | 219 | 226 | 0.96 (0.39 to 1.29) | 6 of 16 |
+| repeats, 12,877 tokens | 4 | 201 | 241 | 0.85 (0.67 to 1.26) | 2 of 16 |
+| other, 3,210 tokens | 4 | 75 | 118 | **0.63** (0.51 to 0.94) | 0 of 16 |
+| other, 12,895 tokens | 4 | 76 | 122 | **0.61** (0.46 to 1.10) | 1 of 16 |
+| repeats, 3,194 tokens | 8 | 258 | 319 | **0.82** (0.46 to 0.95) | 0 of 18 |
+| repeats, 12,877 tokens | 8 | 239 | 327 | **0.72** (0.48 to 0.92) | 0 of 18 |
+| other, 3,210 tokens | 8 | 71 | 93 | **0.77** (0.46 to 0.93) | 0 of 18 |
+| other, 12,895 tokens | 8 | 69 | 88 | **0.75** (0.45 to 0.98) | 0 of 18 |
+
+Eight rows is Python's default for a greedy stream; 4 is `MTPLX_BLOCK_DRAFT_WIDTH=4`. Production still serves Python
+3.0.0, whose block lane does not copy. Against it, the port at 4 rows:
+
+| prompt | port, 4 rows | Python 3.0.0, 8 rows | port / Python, median (lowest to highest) | port faster |
+| --- | --- | --- | --- | --- |
+| repeats, 3,194 tokens | 219 | 225 | 0.92 (0.41 to 1.28) | 8 of 18 |
+| repeats, 12,877 tokens | 201 | 179 | **1.13** (0.92 to 1.46) | 14 of 18 |
+| other, 3,210 tokens | 75 | 95 | 0.82 (0.65 to 0.99) | 0 of 18 |
+| other, 12,895 tokens | 76 | 90 | 0.84 (0.65 to 1.23) | 3 of 18 |
+
+- **The copying is the same, the verify is not.** At 8 rows the repeating answers took 67 to 71 verifies in the port and
+  68 to 72 in Python, and every answer to a repeating prompt had the same text on every server. A round of the other
+  prompts, at a load of 12 or less, took 23.7 ms in the port and 16.2 in Python at 4 rows, 28.9 and 23.0 at 8.
+- **At 4 rows the port widens and Python does not.** After a full copy the port verifies 8 rows, so a repeating answer
+  took it 72 to 74 verifies against Python's 132 or 133. That is what keeps those two rows close.
+- **The machine never stayed quiet.** Load was 8 to 55, half of the requests between 12 and 27, beside production and
+  other builds. Load slows the port more than Python: from 12 or less to over 30, a 4-row round went from 23.7 to
+  36.7 ms in the port and from 16.2 to 19.7 in Python. The table therefore probably overstates the gap. At a
+  load of 12 or less, 3 to 8 requests a cell, the port at 4 rows ran the four prompts at 276, 230, 86 and 89 tokens a
+  second (in the order of the second table), Python 3.1.0 at 8 rows at 337, 330, 97 and 89, and Python 3.0.0 at 231,
+  182, 99 and 93.
+- **Copying on and off, again.** In the same rounds, at 4 rows, on was faster in 34 of 36 pairs on the repeating prompts
+  (medians 1.46 and 1.74) and in 15 of 36 on the others (0.95 and 0.98). The 0.81 above is now 0.98 over 18 pairs.
+- **Settings.** All: Speed pack, MLX 0.32.2, `MTPLX_GPU_KEEPALIVE=0 MTPLX_WIRED_LIMIT_BYTES=45900000000`, one model copy
+  at a time, every prompt sent once untimed first. Port: `serve --block-width 4` or `8`. Both Pythons: production's own
+  arguments and environment, less its port, with `--fan-mode default --ssd-session-cache off --no-auth`. 3.1.0 ran from
+  this tree with its native engine (0.7.0) built from it; without that module it does not copy at all. One 3.1.0 run at
+  4 rows is missing: its memory guard cancelled the first request, so nothing was timed.
 
 **Upstream `1296652a` (tighter 4-bit tile schedules for wide verifies): no, do not port it.** It starts at 136 routed
 pairs, 17 rows at 8 experts a row, and nothing in the port verifies that many:
