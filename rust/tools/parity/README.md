@@ -586,8 +586,12 @@ was built whole before it was launched. Launching each layer as it is built, 12 
 | 3 layers | 4.26 | 5.61 | 1.45 |
 | 5 layers | 4.27 | 5.73 | |
 
-So one layer is the default. Launching the first layers one by one and the rest in pairs was no better. Nor was
-launching a commit as soon as it is decided: whole rounds with and without it were within noise.
+So one layer is the default. Three other ideas gained nothing, in paired arms too:
+
+- launching the first layers one by one and the rest in pairs;
+- launching a commit as soon as it is decided;
+- raising the engine thread's scheduling class, as Python does (`MTPLX_GENERATION_QOS`): at load 18 to 28 the two raised
+  classes beat the default one in 78 of 160 blocks of rounds.
 
 **What Python still has.** Production's overlay carries the compiled replay engine; a checkout without it runs its
 rounds unreplayed, so time the port against `BENCH_PYTHON_PATH=$HOME/.mtplx/overlay-hol/pkg` only. The engine's own
@@ -598,6 +602,10 @@ the port is bound by the GPU, so what is left is launches, not the host:
 - Python commits a GDN layer's kept rows inside the next verify's own launch (`gdn_deferred_verify`); the port runs
   one launch a layer for them.
 - Its sparse attention takes fewer launches (the QSA cuts named as not ported).
+
+**Reading a served comparison.** Python ends an answer 35 to 50 ms after its last token, and the driver's
+`decode_ms_per_token` holds that: 0.2 ms a token over 256 tokens, 2 ms over 26. `server_timings` in each run has the
+server's own decode time, without it.
 
 ## The tile plan is not what caps the MoE block at decode (2026-12-24)
 
