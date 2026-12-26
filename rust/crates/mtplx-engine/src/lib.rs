@@ -16,6 +16,7 @@
 
 mod bank;
 mod block;
+mod copy;
 mod handle;
 mod lane;
 pub mod memory;
@@ -33,6 +34,7 @@ pub use bank::{
     BankEntryReport, BankLimits, BankOptions, BankReport, BankStats, EntryBytes, LastLookup,
     RamCleared, SessionKey, SessionOutcome,
 };
+pub use copy::{ContextCopy, CopyStats};
 pub use handle::{
     BankAnswer, BankCommand, EngineConfig, EngineHandle, EngineState, EngineStatus, Event,
     MlxCacheCleanup, Request,
@@ -160,7 +162,7 @@ pub struct Generation {
     pub trace: Vec<TopLogits>,
     /// What the speculation did, for a speculative generation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub speculation: Option<SpecStats>,
+    pub speculation: Option<Box<SpecStats>>,
     /// The first token's log-probability and its best alternatives, for a
     /// request that asked for logprobs.
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -1443,7 +1443,7 @@ impl<'a> Serving<'a> {
         let acceptance = generation
             .speculation
             .as_ref()
-            .and_then(crate::SpecStats::acceptance_rate);
+            .and_then(|stats| stats.acceptance_rate());
         update(self.status, |s| {
             s.requests_served += 1;
             if acceptance.is_some() {

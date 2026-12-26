@@ -21,9 +21,10 @@ use mtplx_mlx::mlx_rs::Array;
 use mtplx_mlx::mlx_rs::ops::indexing::{IndexOp, argmax_axis};
 use mtplx_mlx::mlx_rs::ops::{concatenate, multiply};
 use mtplx_mlx::mlx_rs::transforms::{async_eval, eval};
-use mtplx_qwen4::{Cache, DraftRing, MtpCache, VisionPrompt};
+use mtplx_qwen4::{Cache, DraftRing, DraftRow, MtpCache, VisionPrompt};
 
 use crate::bank::{Commit, Restore, Saved, checkpoint_budget, retain};
+use crate::copy::{ContextCopy, PromptCopy, WIDE_DRAFTS};
 use crate::mtp::{
     RoundState, Sampled, VerifyRows, accept, host_ids, id_array, row_laws, row_stable_kernels,
     row_stable_verify,
@@ -201,6 +202,9 @@ enum Path {
         sampler: Option<Sampler>,
         /// The draft sampler's temperature, which shapes each `q` row.
         draft_temperature: f64,
+        /// The lane's context copy: drafts the prompt's continuation when the
+        /// generated tail occurs in it, in place of the drafter's.
+        copy: Box<PromptCopy>,
     },
     Score {
         cache: Cache,
@@ -258,6 +262,18 @@ impl Lane {
         self
     }
 
+    /// Set a block lane's context-copy mode; any other lane is left as it is.
+    /// The default comes from the two switches `MTPLX_CONTEXT_COPY` and
+    /// `MTPLX_CONTEXT_COPY_BATCHED`, which [`ContextCopy::from_env`] reads
+    /// once per process.
+    #[must_use]
+    pub fn with_context_copy(mut self, mode: ContextCopy) -> Self {
+        if let Path::Block { copy, .. } = &mut self.path {
+            copy.set_mode(mode);
+        }
+        self
+    }
+
     /// This lane as an image request's (`None` leaves it text): its trunk
     /// cache takes `vision` ([`Cache::set_vision`]), so every trunk forward
     /// of the lane embeds the tower rows for the image pads and rotates its
@@ -303,7 +319,13 @@ impl Lane {
         let finish_reason = self.finish.unwrap_or(FinishReason::Cancelled);
         let speculation = match self.path {
             Path::OneToken { .. } => None,
-            Path::Mtp { stats, .. } | Path::Block { stats, .. } => Some(stats),
+            Path::Mtp { stats, .. } => Some(Box::new(stats)),
+            Path::Block {
+                mut stats, copy, ..
+            } => {
+                stats.context_copy = copy.into_stats();
+                Some(Box::new(stats))
+            }
             Path::Score { scorer, .. } => {
                 // Only a scoring lane that ran every chunk has scores.
                 let scores = scorer.into_scores();
@@ -622,6 +644,11 @@ impl Engine {
                     anchor: 0,
                     sampler,
                     draft_temperature,
+                    copy: Box::new(PromptCopy::new(
+                        ContextCopy::from_env(),
+                        self.model.config().text.eos_id()?,
+                        block_size > WIDE_DRAFTS && mtplx_mlx::tensor_units(),
+                    )),
                 }
             }
             LaneMode::Score(top_k) => {
@@ -988,7 +1015,56 @@ impl Engine {
         Ok(())
     }
 
-    /// As [`Engine::mtp_step`], with the block drafter.
+    /// A block lane's first token: the prompt's last id finishes the prefill,
+    /// and the token its logits give becomes the first round's anchor.
+    fn block_first(
+        &self,
+        lane: &mut Lane,
+        overlay: Option<&Overlay>,
+        on_token: &mut dyn FnMut(i64) -> bool,
+    ) -> Result<()> {
+        let last = lane.prompt[lane.prompt.len() - 1];
+        let Path::Block {
+            cache,
+            ring,
+            taps,
+            anchor,
+            sampler,
+            ..
+        } = &mut lane.path
+        else {
+            return Err(Error::Request("not a block lane".into()));
+        };
+        let (mut token, first_logits) =
+            self.block_prefill_finish(last, cache, ring, std::mem::take(taps))?;
+        if let Some(sampler) = sampler.as_mut() {
+            // The round's anchor comes from the request's own distribution,
+            // not from the argmax, or the chain would be seeded with a token
+            // the sampled lane would not have drawn.
+            token = match overlay {
+                None => sampler.sample(&first_logits)?,
+                Some(overlay) => sampler
+                    .distribution_of_row(&first_logits, Some(overlay))?
+                    .draw(sampler.uniform()),
+            };
+        } else if let Some(overlay) = overlay {
+            token = greedy_overlaid(&first_logits, overlay)?;
+        }
+        *anchor = token;
+        if lane.trace {
+            lane.tops.push(top_logits(&first_logits)?);
+        }
+        lane.first_token_at = Some(Instant::now());
+        lane.tokens.push(token);
+        lane.emit(token, on_token);
+        Ok(())
+    }
+
+    /// As [`Engine::mtp_step`], with the block drafter: the round's drafts
+    /// come from [`Engine::block_drafts`], the lane's context copy first and
+    /// the drafter else, and verify, accept, commit and the round's end run
+    /// over them unchanged. A copied round leaves the draft counts out of
+    /// [`SpecStats`]; its verify counts in `verify_calls`.
     fn block_step(
         &self,
         lane: &mut Lane,
@@ -996,69 +1072,42 @@ impl Engine {
         on_token: &mut dyn FnMut(i64) -> bool,
     ) -> Result<()> {
         let limit = self.context_limit();
-        let last = lane.prompt[lane.prompt.len() - 1];
         let (tokens_len, budget) = (lane.tokens.len(), lane.budget);
         let (free, overlay) = steer_at(&mut lane.policy, &mut lane.steered, &lane.tokens);
+        if first {
+            return self.block_first(lane, overlay.as_ref(), on_token);
+        }
+        // As many drafts as the budget can still emit, the context can verify
+        // (a round writes `1 + k` rows) and the policy leaves free: `most` is
+        // what the round may hold at all, `k` the drafter's cut of it. A
+        // copied round may widen past `k` up to the context's room.
+        let (k, most) = {
+            let Path::Block { depth, cache, .. } = &lane.path else {
+                return Err(Error::Request("not a block lane".into()));
+            };
+            let cached = usize::try_from(cache.offset()).unwrap_or(limit);
+            let room = limit.saturating_sub(cached).saturating_sub(1);
+            let most = (budget - tokens_len).min(room).min(free.saturating_sub(1));
+            ((*depth).min(most), most)
+        };
+        let drafting = Instant::now();
+        let BlockDrafts {
+            drafts,
+            q_rows,
+            copied,
+        } = self.block_drafts(lane, k, most)?;
+        let verifying = Instant::now();
         let Path::Block {
-            depth,
             stats,
             cache,
             ring,
-            taps,
             anchor,
             sampler,
-            draft_temperature,
+            ..
         } = &mut lane.path
         else {
             return Err(Error::Request("not a block lane".into()));
         };
-        if first {
-            let (mut token, first_logits) =
-                self.block_prefill_finish(last, cache, ring, std::mem::take(taps))?;
-            if let Some(sampler) = sampler.as_mut() {
-                // The round's anchor comes from the request's own distribution,
-                // not from the argmax, or the chain would be seeded with a token
-                // the sampled lane would not have drawn.
-                token = match &overlay {
-                    None => sampler.sample(&first_logits)?,
-                    Some(overlay) => sampler
-                        .distribution_of_row(&first_logits, Some(overlay))?
-                        .draw(sampler.uniform()),
-                };
-            } else if let Some(overlay) = &overlay {
-                token = greedy_overlaid(&first_logits, overlay)?;
-            }
-            *anchor = token;
-            if lane.trace {
-                lane.tops.push(top_logits(&first_logits)?);
-            }
-            lane.first_token_at = Some(Instant::now());
-            lane.tokens.push(token);
-            lane.emit(token, on_token);
-            return Ok(());
-        }
-        let cached = usize::try_from(cache.offset()).unwrap_or(limit);
-        let room = limit.saturating_sub(cached).saturating_sub(1);
-        let k = (*depth)
-            .min(budget - tokens_len)
-            .min(room)
-            .min(free.saturating_sub(1));
-        let drafting = Instant::now();
-        let (mut drafts, mut q_rows) = if k == 0 {
-            (Vec::new(), Vec::new())
-        } else if let Some(sampler) = sampler.as_mut() {
-            // `k`, not the drafter's whole block: the proposal is scored for the
-            // drafts this round can actually use.
-            self.model
-                .block_propose_sampled(ring, *anchor, k, *draft_temperature, &mut || {
-                    sampler.uniform()
-                })?
-        } else {
-            (self.model.block_propose(ring, *anchor, k)?, Vec::new())
-        };
-        drafts.truncate(k);
-        q_rows.truncate(k);
-        let verifying = Instant::now();
         let (accepted, next, logits) = match sampler.as_mut() {
             None => {
                 let (mut targets, accepted, logits) =
@@ -1086,7 +1135,11 @@ impl Engine {
         };
         stats.draft_seconds += verifying.duration_since(drafting).as_secs_f64();
         stats.verify_seconds += verifying.elapsed().as_secs_f64();
-        if k > 0 {
+        if copied {
+            // A copied round's drafts leave the draft counts out; the trunk
+            // forward that verified them still counts.
+            stats.verify_calls += 1;
+        } else if k > 0 {
             stats.record(k, accepted);
         }
         if lane.trace {
@@ -1099,8 +1152,94 @@ impl Engine {
         }
         *anchor = next;
         finish_round(lane, &drafts[..accepted], next, on_token);
+        if copied && let Path::Block { copy, .. } = &mut lane.path {
+            // The drafts actually emitted: a stop id or a cancel can cut the
+            // round's accepted drafts short.
+            let kept = accepted.min(lane.tokens.len() - tokens_len);
+            copy.record(drafts.len(), kept, lane.tokens.len());
+        }
         Ok(())
     }
+
+    /// One block round's drafts: the lane's [`PromptCopy`] is asked before the
+    /// drafter, and a copied block replaces the drafter's drafts — a sampled
+    /// round gives each of them a proposal row that holds that one token with
+    /// mass 1.0, which [`accept_chain`] divides by. Without a block the
+    /// drafter proposes as it always has, cut to `k`.
+    fn block_drafts(&self, lane: &mut Lane, k: usize, most: usize) -> Result<BlockDrafts> {
+        let (prompt, tokens) = (&lane.prompt, &lane.tokens);
+        let Path::Block {
+            copy,
+            ring,
+            anchor,
+            sampler,
+            draft_temperature,
+            ..
+        } = &mut lane.path
+        else {
+            return Err(Error::Request("not a block lane".into()));
+        };
+        if let Some(block) = copy.propose(prompt, tokens, k, most) {
+            let q_rows = if sampler.is_some() {
+                block
+                    .iter()
+                    .map(|&id| {
+                        let id = u32::try_from(id)
+                            .map_err(|_| Error::Request(format!("token id {id}")))?;
+                        Ok(DraftRow::from_probs(vec![id], vec![1.0]))
+                    })
+                    .collect::<Result<Vec<_>>>()?
+            } else {
+                Vec::new()
+            };
+            return Ok(BlockDrafts {
+                drafts: block,
+                q_rows,
+                copied: true,
+            });
+        }
+        if k == 0 {
+            return Ok(BlockDrafts {
+                drafts: Vec::new(),
+                q_rows: Vec::new(),
+                copied: false,
+            });
+        }
+        if let Some(sampler) = sampler.as_mut() {
+            // `k`, not the drafter's whole block: the proposal is scored for the
+            // drafts this round can actually use.
+            let (mut drafts, mut q_rows) = self.model.block_propose_sampled(
+                ring,
+                *anchor,
+                k,
+                *draft_temperature,
+                &mut || sampler.uniform(),
+            )?;
+            drafts.truncate(k);
+            q_rows.truncate(k);
+            return Ok(BlockDrafts {
+                drafts,
+                q_rows,
+                copied: false,
+            });
+        }
+        let drafts = self.model.block_propose(ring, *anchor, k)?;
+        Ok(BlockDrafts {
+            drafts,
+            q_rows: Vec::new(),
+            copied: false,
+        })
+    }
+}
+
+/// One block round's drafts and how they were made.
+struct BlockDrafts {
+    /// The drafts the round verifies after its anchor.
+    drafts: Vec<i64>,
+    /// One proposal row per draft for a sampled round; empty for a greedy one.
+    q_rows: Vec<DraftRow>,
+    /// Whether the lane's context copy proposed the drafts, not the drafter.
+    copied: bool,
 }
 
 /// The PLE prefetch lookahead, under Python's name for it:
@@ -1824,7 +1963,7 @@ mod tests {
     use mtplx_mlx::mlx_rs::ops::indexing::IndexOp;
     use mtplx_mlx::mlx_rs::{Array, Dtype, memory};
 
-    use super::{DecodeBatching, Lane, LaneMode, Path, steer_at, turn_end_of};
+    use super::{ContextCopy, DecodeBatching, Lane, LaneMode, Path, steer_at, turn_end_of};
     use crate::mtp::VerifyRows;
     use crate::policy::{Overlay, Steer, TokenPolicy};
     use crate::score::{PromptScores, ScoredRow, score_chunk};
@@ -2338,6 +2477,50 @@ mod tests {
         assert_eq!(a.tokens, expected);
         assert_eq!(b.tokens, plain);
         asked_once(&policies[0]);
+    }
+
+    /// A copying block lane gives the one-token lane's tokens: a copied block
+    /// verifies to the tokens the greedy lane draws anyway, at widths 4 and 8,
+    /// with the copies on and off.
+    #[test]
+    #[ignore = "loads the Qwen4 model: run by hand on MP-M5 under the model-load lock"]
+    fn a_copying_block_lane_gives_the_one_token_tokens() {
+        let _one = one_model();
+        let mut engine = load_engine();
+        engine.enable_block_drafter().expect("the drafter loads");
+        let seed: Vec<i64> = (0..60).map(|i| 2_000 + (i * 37) % 911).collect();
+        let prompt: Vec<i64> = seed.iter().cycle().take(300).copied().collect();
+        let generation = |mode: LaneMode, copy: Option<ContextCopy>| {
+            let mut lane = engine
+                .start_lane(&prompt, 160, BTreeSet::new(), false, mode)
+                .expect("a lane");
+            if let Some(copy) = copy {
+                lane = lane.with_context_copy(copy);
+            }
+            engine
+                .run_lane(&mut lane, &mut |_| true, &mut |_, _| {})
+                .expect("the lane runs");
+            lane.into_generation()
+        };
+        let plain = generation(
+            LaneMode::OneToken(Sampler::new(SamplingParams::greedy())),
+            None,
+        );
+        for width in [4, 8] {
+            let copied = generation(LaneMode::block_greedy(width), Some(ContextCopy::On));
+            assert_eq!(copied.tokens, plain.tokens, "width {width}");
+            let stats = copied.speculation.expect("a block lane has stats");
+            assert!(
+                stats.context_copy.is_some_and(|copy| copy.rounds > 0),
+                "width {width} copied some rounds"
+            );
+            let off = generation(LaneMode::block_greedy(width), Some(ContextCopy::Off));
+            assert_eq!(off.tokens, plain.tokens, "width {width}");
+            assert!(
+                off.speculation.expect("stats").context_copy.is_none(),
+                "width {width} reports no copies"
+            );
+        }
     }
 
     /// A prompt of `n` ordinary ids, the same every run.
