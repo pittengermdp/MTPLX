@@ -1,0 +1,34 @@
+{
+  "argv": [
+    "pull",
+    "Owner/Vision-Pack",
+    "--progress-json"
+  ],
+  "exit_code": 0,
+  "requests": [
+    {
+      "method": "HEAD",
+      "path": "/Owner/Vision-Pack/resolve/main/model.safetensors.index.json",
+      "query": ""
+    },
+    {
+      "method": "GET",
+      "path": "/Owner/Vision-Pack/resolve/main/model.safetensors.index.json",
+      "query": ""
+    }
+  ],
+  "stderr": "",
+  "stdout": "{\"event\": \"resolving\", \"repo_id\": \"Owner/Vision-Pack\"}\n{\"delta_bytes\": 0, \"disk_bytes\": 226, \"event\": \"complete\", \"path\": \"$TMP/models/Owner--Vision-Pack\", \"repo_id\": \"Owner/Vision-Pack\", \"reused_existing\": true, \"size_bytes\": 226, \"stale_bytes\": 0, \"stale_files\": 0, \"total_bytes\": 226}\n{\"cache_dir\": \"$TMP/models\", \"disk_bytes\": 226, \"event\": \"result\", \"has_config\": true, \"has_runtime_contract\": true, \"path\": \"$TMP/models/Owner--Vision-Pack\", \"repo_id\": \"Owner/Vision-Pack\", \"resolved_sha\": null, \"resumed_existing\": false, \"reused_existing\": true, \"revision\": null, \"size_bytes\": 226, \"stale_bytes\": 0, \"stale_files\": 0, \"started_size_bytes\": 226, \"validation\": {\"contract_arch_id\": \"qwen3_5\", \"contract_error\": null, \"contract_present\": true, \"missing_files\": [], \"mtp_sidecar_candidates\": [\"mtp.safetensors\", \"mtp/weights.safetensors\", \"model-mtp.safetensors\"], \"ok\": true, \"required_files\": [\"config.json\", \"tokenizer.json\", \"model.safetensors.index.json\", \"mtplx_runtime.json\", \"mtp.safetensors\"]}}\n",
+  "tree": {
+    "models/Owner--Vision-Pack/.gitattributes": "*.safetensors filter=lfs diff=lfs merge=lfs -text\n",
+    "models/Owner--Vision-Pack/config.json": "{\"model_type\": \"qwen3_5\"}\n",
+    "models/Owner--Vision-Pack/model-vision.safetensors": "vision v1\n",
+    "models/Owner--Vision-Pack/model.safetensors": "weights\n",
+    "models/Owner--Vision-Pack/model.safetensors.index.json": "{\"weight_map\": {\"lm_head.weight\": \"model.safetensors\"}}\n",
+    "models/Owner--Vision-Pack/mtp.safetensors": "mtp\n",
+    "models/Owner--Vision-Pack/mtplx_runtime.json": "{\"arch_id\": \"qwen3_5\"}\n",
+    "models/Owner--Vision-Pack/notes.md": "first revision only\n",
+    "models/Owner--Vision-Pack/target/model-vision.safetensors": "target v2\n",
+    "models/Owner--Vision-Pack/tokenizer.json": "{\"version\": \"1.0\"}\n"
+  }
+}

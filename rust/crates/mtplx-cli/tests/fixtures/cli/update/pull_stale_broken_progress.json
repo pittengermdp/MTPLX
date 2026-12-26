@@ -1,0 +1,65 @@
+{
+  "argv": [
+    "pull",
+    "Owner/Stale",
+    "--progress-json"
+  ],
+  "exit_code": 1,
+  "requests": [
+    {
+      "method": "GET",
+      "path": "/api/models/Owner/Stale",
+      "query": "blobs=true"
+    },
+    {
+      "method": "GET",
+      "path": "/api/models/Owner/Stale/revision/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "query": "blobs=true"
+    },
+    {
+      "method": "GET",
+      "path": "/Owner/Stale/resolve/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/generation_config.json",
+      "query": ""
+    },
+    {
+      "method": "GET",
+      "path": "/Owner/Stale/resolve/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/model.safetensors",
+      "query": ""
+    },
+    {
+      "method": "GET",
+      "path": "/Owner/Stale/resolve/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/mtp.safetensors",
+      "query": ""
+    },
+    {
+      "method": "GET",
+      "path": "/Owner/Stale/resolve/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/tokenizer.json",
+      "query": ""
+    }
+  ],
+  "stderr": "",
+  "stdout": "{\"event\": \"resolving\", \"repo_id\": \"Owner/Stale\"}\n{\"disk_bytes\": 1287, \"event\": \"resume\", \"path\": \"$TMP/models/Owner--Stale\", \"repo_id\": \"Owner/Stale\", \"size_bytes\": 155, \"stale_bytes\": 0, \"stale_files\": 0, \"total_bytes\": 213}\n{\"delta_bytes\": 21, \"elapsed_s\": \"$TIME\", \"event\": \"progress\", \"file\": \"generation_config.json\", \"interval_s\": \"$TIME\", \"message\": \"Downloading model files\", \"path\": \"$TMP/models/Owner--Stale\", \"rate_bps\": \"$TIME\", \"repo_id\": \"Owner/Stale\", \"size_bytes\": 195, \"stalled_s\": 0, \"total_bytes\": 213}\n{\"delta_bytes\": 11, \"elapsed_s\": \"$TIME\", \"event\": \"progress\", \"file\": \"model.safetensors\", \"interval_s\": \"$TIME\", \"message\": \"Downloading model files\", \"path\": \"$TMP/models/Owner--Stale\", \"rate_bps\": \"$TIME\", \"repo_id\": \"Owner/Stale\", \"size_bytes\": 206, \"stalled_s\": 0, \"total_bytes\": 213}\n{\"delta_bytes\": 7, \"elapsed_s\": \"$TIME\", \"event\": \"progress\", \"file\": \"mtp.safetensors\", \"interval_s\": \"$TIME\", \"message\": \"Downloading model files\", \"path\": \"$TMP/models/Owner--Stale\", \"rate_bps\": \"$TIME\", \"repo_id\": \"Owner/Stale\", \"size_bytes\": 213, \"stalled_s\": 0, \"total_bytes\": 213}\n{\"cancel_origin\": null, \"detail\": \"Hugging Face could not find Owner/Stale. Check the model name, then retry.\", \"elapsed_since_last_bytes_s\": \"$TIME\", \"error\": \"pull_failed\", \"event\": \"failed\", \"file\": \"tokenizer.json\", \"http_status\": 404, \"message\": \"Hugging Face could not find Owner/Stale. Check the model name, then retry.\", \"model\": \"Owner/Stale\", \"phase\": \"download\"}\n",
+  "tree": {
+    "models/Linked--Stale": "-> Owner--Stale",
+    "models/Owner--Current/.gitattributes": "*.safetensors filter=lfs diff=lfs merge=lfs -text\n",
+    "models/Owner--Current/.mtplx-source.json": "{\"engine_version\": \"3.0.0\", \"files\": {\".gitattributes\": {\"blob_id\": \"580d310c2d211aca166288a207e972ced9bb0100\", \"size\": 50}, \"config.json\": {\"blob_id\": \"32c212d82b1d092f7f0490ae00dd6a574ba2d27d\", \"size\": 26}, \"model.safetensors\": {\"blob_id\": \"05424f2a4c8a54450a2dcca24ca1f089332afa91\", \"sha256\": \"1b465fa6b6bcbc06a3199e3d2d8aec35d37494a712f888b6d5536684dd89d0f0\", \"size\": 8}, \"model.safetensors.index.json\": {\"blob_id\": \"00eea8ca6c8d60c9ef49ed39a5867e327e07fb38\", \"size\": 56}, \"mtp.safetensors\": {\"blob_id\": \"815c06672c1a028c5685a47b071373236d3e6211\", \"sha256\": \"d73e63a0f248483a7a8caee341b145ee22ae83c155eee89e13cd09b358c28bb4\", \"size\": 4}, \"mtplx_runtime.json\": {\"blob_id\": \"70613f547c8c42b6da4116190766eb1e9336306e\", \"size\": 23}, \"notes.md\": {\"blob_id\": \"d3146d0c7996eacbbbe92127f6276a0bbc82d717\", \"size\": 20}, \"tokenizer.json\": {\"blob_id\": \"92bdb0aff34a95a7c00546c3d608c984294164ed\", \"size\": 19}}, \"pulled_at\": \"$TIME\", \"repo_id\": \"Owner/Current\", \"resolved_sha\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"revision\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}\n",
+    "models/Owner--Current/config.json": "{\"model_type\": \"qwen3_5\"}\n",
+    "models/Owner--Current/model.safetensors": "weights\n",
+    "models/Owner--Current/model.safetensors.index.json": "{\"weight_map\": {\"lm_head.weight\": \"model.safetensors\"}}\n",
+    "models/Owner--Current/mtp.safetensors": "mtp\n",
+    "models/Owner--Current/mtplx_runtime.json": "{\"arch_id\": \"qwen3_5\"}\n",
+    "models/Owner--Current/notes.md": "first revision only\n",
+    "models/Owner--Current/tokenizer.json": "{\"version\": \"1.0\"}\n",
+    "models/Owner--Stale/.gitattributes": "*.safetensors filter=lfs diff=lfs merge=lfs -text\n",
+    "models/Owner--Stale/.mtplx-source.json": "{\"engine_version\": \"3.0.0\", \"files\": {\".gitattributes\": {\"blob_id\": \"580d310c2d211aca166288a207e972ced9bb0100\", \"size\": 50}, \"config.json\": {\"blob_id\": \"32c212d82b1d092f7f0490ae00dd6a574ba2d27d\", \"size\": 26}, \"model.safetensors\": {\"blob_id\": \"05424f2a4c8a54450a2dcca24ca1f089332afa91\", \"sha256\": \"1b465fa6b6bcbc06a3199e3d2d8aec35d37494a712f888b6d5536684dd89d0f0\", \"size\": 8}, \"model.safetensors.index.json\": {\"blob_id\": \"00eea8ca6c8d60c9ef49ed39a5867e327e07fb38\", \"size\": 56}, \"mtp.safetensors\": {\"blob_id\": \"815c06672c1a028c5685a47b071373236d3e6211\", \"sha256\": \"d73e63a0f248483a7a8caee341b145ee22ae83c155eee89e13cd09b358c28bb4\", \"size\": 4}, \"mtplx_runtime.json\": {\"blob_id\": \"70613f547c8c42b6da4116190766eb1e9336306e\", \"size\": 23}, \"notes.md\": {\"blob_id\": \"d3146d0c7996eacbbbe92127f6276a0bbc82d717\", \"size\": 20}, \"tokenizer.json\": {\"blob_id\": \"92bdb0aff34a95a7c00546c3d608c984294164ed\", \"size\": 19}}, \"pulled_at\": \"$TIME\", \"repo_id\": \"Owner/Stale\", \"resolved_sha\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"revision\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}\n",
+    "models/Owner--Stale/.mtplx-transfer.json": "{\"files\": {\".gitattributes\": {\"blob_id\": \"580d310c2d211aca166288a207e972ced9bb0100\"}, \"config.json\": {\"blob_id\": \"32c212d82b1d092f7f0490ae00dd6a574ba2d27d\"}, \"generation_config.json\": {\"blob_id\": \"d88d90f2a6922850979056616469ff15c3aab7dc\"}, \"model.safetensors\": {\"blob_id\": \"b437ccf9db2dca921ff7863e04c34b9629e3fd99\", \"sha256\": \"1b6249c6ae300e3b78ae47b73ee855f4d6d229d70fe056774a0e96f3964d5f76\"}, \"model.safetensors.index.json\": {\"blob_id\": \"00eea8ca6c8d60c9ef49ed39a5867e327e07fb38\"}, \"mtp.safetensors\": {\"blob_id\": \"c5dae0e013ddc0727e2b374fff33176faabd9e7e\", \"sha256\": \"afbfc7111b1f3f0161867c47c1a905e8a29dd50b8d8823e99aea930153acff68\"}, \"mtplx_runtime.json\": {\"blob_id\": \"70613f547c8c42b6da4116190766eb1e9336306e\"}, \"tokenizer.json\": {\"blob_id\": \"d48a39bdd93dee797da74896907647f9b60c716c\"}}, \"landed\": [\"generation_config.json\", \"model.safetensors\", \"mtp.safetensors\"], \"repo_id\": \"Owner/Stale\", \"revision\": \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\", \"schema\": 2}\n",
+    "models/Owner--Stale/config.json": "{\"model_type\": \"qwen3_5\"}\n",
+    "models/Owner--Stale/generation_config.json": "{\"temperature\": 0.7}\n",
+    "models/Owner--Stale/model.safetensors": "weights v2\n",
+    "models/Owner--Stale/model.safetensors.index.json": "{\"weight_map\": {\"lm_head.weight\": \"model.safetensors\"}}\n",
+    "models/Owner--Stale/mtp.safetensors": "mtp v2\n",
+    "models/Owner--Stale/mtplx_runtime.json": "{\"arch_id\": \"qwen3_5\"}\n",
+    "models/Owner--Stale/notes.md": "first revision only\n",
+    "models/Owner--Stale/tokenizer.json": "{\"version\": \"1.0\"}\n"
+  }
+}

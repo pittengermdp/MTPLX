@@ -13,14 +13,14 @@ use std::process::ExitCode;
 
 use anyhow::{Context as _, Result};
 use mtplx_models::local::model_root;
-use mtplx_models::pull::{PullFailure, PullOptions, pull_to};
+use mtplx_models::pull::{PullFailure, pull_to};
 use mtplx_models::pyjson;
 use mtplx_models::resolve::repo_id_from_ref;
 use serde_json::Value;
 
 use super::events::{self, Events, Failure, Transfer};
 use super::report::{PullFacts, pull_result};
-use super::{PullArgs, drafter};
+use super::{PullArgs, drafter, pull_options};
 
 /// Python's exit code for an interrupted pull.
 const CANCELLED_EXIT: u8 = 130;
@@ -52,8 +52,9 @@ impl Output {
     }
 }
 
-/// Run the pull and report it in the structured mode `args` asks for.
-pub fn run(args: &PullArgs) -> Result<ExitCode> {
+/// Run the pull, with the normalized `repair_files`, and report it in the
+/// structured mode `args` asks for.
+pub fn run(args: &PullArgs, repair_files: &[String]) -> Result<ExitCode> {
     let out = Output {
         progress: args.progress_json,
     };
@@ -86,7 +87,7 @@ pub fn run(args: &PullArgs) -> Result<ExitCode> {
         .context("starting the async runtime")?;
     let finished = runtime.block_on(async {
         tokio::select! {
-            result = fetch(args, &repo, &root, out) => Some(result),
+            result = fetch(args, repair_files, &repo, &root, out) => Some(result),
             _ = tokio::signal::ctrl_c() => None,
         }
     });
@@ -130,16 +131,13 @@ pub fn run(args: &PullArgs) -> Result<ExitCode> {
 /// returns, with `optional_drafter` when a fetch was attempted.
 async fn fetch(
     args: &PullArgs,
+    repair_files: &[String],
     repo: &str,
     root: &Path,
     out: Output,
 ) -> std::result::Result<Value, PullFailure> {
     let dest = root.join(mtplx_models::local::safe_model_name(repo));
-    let options = PullOptions {
-        endpoint: args.endpoint.trim_end_matches('/').to_owned(),
-        revision: args.revision.clone(),
-        ..PullOptions::default()
-    };
+    let options = pull_options(args, repair_files);
     let mut stream = Events::new(Transfer::Pack, repo, &dest);
     let summary = pull_to(repo, &dest, &options, |progress| {
         for event in stream.on_progress(progress) {

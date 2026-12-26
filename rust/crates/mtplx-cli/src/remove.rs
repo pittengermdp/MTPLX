@@ -23,9 +23,9 @@ use anyhow::Result;
 use mtplx_api::request::py_repr;
 use mtplx_models::app_settings::{model_settings_hits, remove_model_from_settings};
 use mtplx_models::library::{
-    CachedModel, ModelIdentity, SelectorError, directory_size_bytes, list_cached_models,
-    model_library_roots, model_row_identity, remove_cached_model, resolve_cached_model_target,
-    resolve_lenient, resolve_model_selector,
+    CachedModel, ModelIdentity, SelectorError, directory_size_bytes, is_another_build,
+    list_cached_models, model_library_roots, model_row_identity, remove_cached_model,
+    resolve_cached_model_target, resolve_lenient, resolve_model_selector,
 };
 use serde_json::{Map, Value, json};
 
@@ -133,11 +133,15 @@ struct Target {
     /// The ref that resolved it: the one typed, or the folder name a
     /// selector matched.
     resolved_ref: String,
+    /// The name of a folder that carries the pack's name but holds another
+    /// build. It is not the pack, so the pack is not there; the folder is
+    /// offered by its name.
+    other_build: Option<String>,
 }
 
 impl Target {
     fn exists(&self) -> bool {
-        self.path.exists() || is_symlink(&self.path)
+        self.other_build.is_none() && (self.path.exists() || is_symlink(&self.path))
     }
 }
 
@@ -237,7 +241,8 @@ impl<'a> Deletion<'a> {
     /// again through the same fence.
     fn find_target(&self) -> Result<Target, String> {
         let (repo_id, path) = self.resolve(&self.raw_ref)?;
-        let direct = Target {
+        let mut direct = Target {
+            other_build: self.other_build(&repo_id, &path),
             repo_id,
             path,
             resolved_ref: self.raw_ref.clone(),
@@ -256,11 +261,26 @@ impl<'a> Deletion<'a> {
             return Ok(direct);
         }
         let (repo_id, path) = self.resolve(&matched.dir_name)?;
+        let other_build = self.other_build(&direct.repo_id, &path);
+        if other_build.is_some() {
+            direct.other_build = other_build;
+            return Ok(direct);
+        }
         Ok(Target {
             repo_id,
             path,
             resolved_ref: matched.dir_name,
+            other_build: None,
         })
+    }
+
+    /// The name of the folder at `path` when it holds another build of
+    /// `repo_id`, the pack the typed ref asks for.
+    fn other_build(&self, repo_id: &str, path: &Path) -> Option<String> {
+        is_another_build(&self.raw_ref, repo_id, path)
+            .then(|| path.file_name())
+            .flatten()
+            .map(|name| name.to_string_lossy().into_owned())
     }
 
     /// The defence-in-depth fence: the target sits strictly inside the
@@ -283,12 +303,15 @@ impl<'a> Deletion<'a> {
     }
 
     /// The pack is not there: `removed: false`, with the installed ids a
-    /// selector would have offered.
+    /// selector would have offered, or the folder that holds another build.
     fn missing(&self, target: &Target, identity: &ModelIdentity) -> io::Result<ExitCode> {
-        let rows = self.args.rows();
-        let suggestions = match resolve_model_selector(&self.raw_ref, &rows, false, &[]) {
-            Err(error) => suggestions_of(&error),
-            Ok(_) => Vec::new(),
+        let suggestions = if let Some(folder) = &target.other_build {
+            vec![folder.clone()]
+        } else {
+            match resolve_model_selector(&self.raw_ref, &self.args.rows(), false, &[]) {
+                Err(error) => suggestions_of(&error),
+                Ok(_) => Vec::new(),
+            }
         };
         let mut payload = Map::new();
         payload.insert("id".into(), Value::from(identity.id.clone()));

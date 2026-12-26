@@ -1,0 +1,225 @@
+[
+  {
+    "files": [],
+    "given": []
+  },
+  {
+    "files": [
+      "model.safetensors"
+    ],
+    "given": [
+      "model.safetensors"
+    ]
+  },
+  {
+    "files": [
+      "target/model.safetensors",
+      "config.json"
+    ],
+    "given": [
+      "target/model.safetensors",
+      "config.json"
+    ]
+  },
+  {
+    "files": [
+      "b",
+      "a"
+    ],
+    "given": [
+      "b",
+      "a",
+      "b"
+    ]
+  },
+  {
+    "files": [
+      "a/b/c"
+    ],
+    "given": [
+      "./a//b/./c",
+      "a/b/c"
+    ]
+  },
+  {
+    "files": [
+      "a.bin"
+    ],
+    "given": [
+      " a.bin\t",
+      "\u2003a.bin",
+      "a.bin\u001f"
+    ]
+  },
+  {
+    "files": [
+      "...",
+      "a..b",
+      ".hidden"
+    ],
+    "given": [
+      "...",
+      "a..b",
+      ".hidden"
+    ]
+  },
+  {
+    "files": [
+      "ab:c",
+      ":x"
+    ],
+    "given": [
+      "ab:c",
+      ":x"
+    ]
+  },
+  {
+    "files": [
+      "it's.bin"
+    ],
+    "given": [
+      "it's.bin"
+    ]
+  },
+  {
+    "error": "invalid --repair-file path: ''",
+    "given": [
+      ""
+    ]
+  },
+  {
+    "error": "invalid --repair-file path: '  '",
+    "given": [
+      "  "
+    ]
+  },
+  {
+    "error": "invalid --repair-file path: ''",
+    "given": [
+      "a",
+      ""
+    ]
+  },
+  {
+    "error": "invalid --repair-file path: 'a\\x00b'",
+    "given": [
+      "a\u0000b"
+    ]
+  },
+  {
+    "error": "invalid --repair-file path: 'a\\\\b'",
+    "given": [
+      "a\\b"
+    ]
+  },
+  {
+    "error": "invalid --repair-file path: \"it's\\\\bad\"",
+    "given": [
+      "it's\\bad"
+    ]
+  },
+  {
+    "error": "--repair-file must be a relative path inside the pack root: '/etc/passwd'",
+    "given": [
+      "/etc/passwd"
+    ]
+  },
+  {
+    "error": "--repair-file must be a relative path inside the pack root: ' /etc/passwd '",
+    "given": [
+      " /etc/passwd "
+    ]
+  },
+  {
+    "error": "--repair-file must be a relative path inside the pack root: '~/x'",
+    "given": [
+      "~/x"
+    ]
+  },
+  {
+    "error": "--repair-file must be a relative path inside the pack root: '~x'",
+    "given": [
+      "~x"
+    ]
+  },
+  {
+    "error": "--repair-file must be a relative path inside the pack root: 'a/'",
+    "given": [
+      "a/"
+    ]
+  },
+  {
+    "error": "--repair-file must be a relative path inside the pack root: './'",
+    "given": [
+      "./"
+    ]
+  },
+  {
+    "error": "--repair-file must be a relative path inside the pack root: 'C:/x'",
+    "given": [
+      "C:/x"
+    ]
+  },
+  {
+    "error": "--repair-file must be a relative path inside the pack root: 'c:x'",
+    "given": [
+      "c:x"
+    ]
+  },
+  {
+    "error": "--repair-file must be a relative path inside the pack root: '1:x'",
+    "given": [
+      "1:x"
+    ]
+  },
+  {
+    "error": "--repair-file must be a relative path inside the pack root: '\u00e9:x'",
+    "given": [
+      "\u00e9:x"
+    ]
+  },
+  {
+    "error": "--repair-file must not contain '..' path traversal: '..'",
+    "given": [
+      ".."
+    ]
+  },
+  {
+    "error": "--repair-file must not contain '..' path traversal: '../x'",
+    "given": [
+      "../x"
+    ]
+  },
+  {
+    "error": "--repair-file must not contain '..' path traversal: 'a/../b'",
+    "given": [
+      "a/../b"
+    ]
+  },
+  {
+    "error": "--repair-file must not contain '..' path traversal: 'a/..'",
+    "given": [
+      "a/.."
+    ]
+  },
+  {
+    "error": "--repair-file must name a file inside the pack root: '.'",
+    "given": [
+      "."
+    ]
+  },
+  {
+    "error": "--repair-file must name a file inside the pack root: './.'",
+    "given": [
+      "./."
+    ]
+  },
+  {
+    "error": "--repair-file must not contain '..' path traversal: '../bad.bin'",
+    "given": [
+      "good.bin",
+      "../bad.bin",
+      "/worse.bin"
+    ]
+  }
+]

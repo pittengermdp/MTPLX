@@ -7,10 +7,11 @@
 //! `--progress-json` streams the pull events (each with the repository's
 //! running `downloaded_bytes`), then a `result` or `failed` event per pack;
 //! `--json` prints `{"updated": [...]}` at the end; text prints a line per
-//! pack. Exit 0, 1 when any pack failed, 2 for `--installed-path` without
-//! exactly one pack, 130 when interrupted.
+//! pack. Exit 0, 1 when any pack failed, 2 for `--installed-path` or
+//! `--repair-file` without exactly one pack or for a bad `--repair-file`
+//! path, 130 when interrupted.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -29,6 +30,7 @@ use serde_json::{Map, Value, json};
 
 use super::{ActionFlags, Options, print_json, say};
 use crate::models::events::{cancelled_event, cancelled_fields, sanitize};
+use crate::models::repair::{self, Refusal};
 
 /// Python's exit code for an interrupted update.
 const CANCELLED_EXIT: u8 = 130;
@@ -36,6 +38,7 @@ const CANCELLED_EXIT: u8 = 130;
 const INVALID_REQUEST_EXIT: u8 = 2;
 const NOTHING_TO_UPDATE: &str = "no updates are available in the writable primary root";
 const ONE_PACK_ONLY: &str = "--installed-path requires exactly one --update REPO";
+const ONE_PACK_TO_REPAIR: &str = "--repair-file requires exactly one --update REPO";
 
 /// How the run reports, and what it has done so far.
 struct Run {
@@ -80,6 +83,17 @@ impl Run {
     }
 }
 
+/// The normalized `--repair-file` names, or why the request is refused: a
+/// path that names no file inside the pack, or not exactly one of `targets`.
+fn files_to_repair(given: &[String], targets: &[String]) -> Result<Vec<String>, String> {
+    let files = repair::normalize(given)?;
+    let packs: HashSet<&String> = targets.iter().collect();
+    if !files.is_empty() && packs.len() != 1 {
+        return Err(ONE_PACK_TO_REPAIR.to_owned());
+    }
+    Ok(files)
+}
+
 /// Run the update with the folders `options` name.
 ///
 /// # Errors
@@ -90,6 +104,20 @@ pub(super) fn run(
     targets: &[String],
     flags: &ActionFlags<'_>,
 ) -> Result<ExitCode> {
+    let repair_files = match files_to_repair(flags.repair_files, targets) {
+        Ok(files) => files,
+        Err(message) => {
+            let refusal = Refusal {
+                message: &message,
+                event_detail: false,
+            };
+            return Ok(refusal.report(options.json, flags.progress_json));
+        }
+    };
+    let flags = &ActionFlags {
+        repair_files: &repair_files,
+        ..*flags
+    };
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -305,6 +333,7 @@ async fn update_one(
         endpoint: flags.endpoint,
         token: token.as_deref(),
         revision: revision.as_deref(),
+        repair_files: flags.repair_files,
     };
     update_cached_model(&request, progress).await
 }

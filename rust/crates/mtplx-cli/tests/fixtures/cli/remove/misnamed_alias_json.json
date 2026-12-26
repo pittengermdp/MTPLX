@@ -5,7 +5,7 @@
     "--yes",
     "--json"
   ],
-  "exit_code": 0,
+  "exit_code": 1,
   "paths_after": [
     "extra/",
     "extra/Only--Extra/",
@@ -57,6 +57,13 @@
     "models/Owner--Other/mtp.safetensors",
     "models/Owner--Other/mtplx_runtime.json",
     "models/Owner--Other/tokenizer.json",
+    "models/Youssofal--Qwen3.5-4B-MTPLX-Optimized-Speed-V2/",
+    "models/Youssofal--Qwen3.5-4B-MTPLX-Optimized-Speed-V2/config.json",
+    "models/Youssofal--Qwen3.5-4B-MTPLX-Optimized-Speed-V2/model.safetensors",
+    "models/Youssofal--Qwen3.5-4B-MTPLX-Optimized-Speed-V2/model.safetensors.index.json",
+    "models/Youssofal--Qwen3.5-4B-MTPLX-Optimized-Speed-V2/mtp.safetensors",
+    "models/Youssofal--Qwen3.5-4B-MTPLX-Optimized-Speed-V2/mtplx_runtime.json",
+    "models/Youssofal--Qwen3.5-4B-MTPLX-Optimized-Speed-V2/tokenizer.json",
     "models/Youssofal--Qwen3.6-27B-MTPLX-Optimized-Speed/",
     "models/Youssofal--Qwen3.6-27B-MTPLX-Optimized-Speed/config.json",
     "models/Youssofal--Qwen3.6-27B-MTPLX-Optimized-Speed/model.safetensors",
@@ -88,5 +95,5 @@
   "settings_after": null,
   "stderr": "",
   "stdin": null,
-  "stdout": "{\n  \"id\": \"Youssofal/Qwen3.5-4B-MTPLX-Optimized-Speed-V2\",\n  \"path\": \"$TMP/models/Youssofal--Qwen3.5-4B-MTPLX-Optimized-Speed-V2\",\n  \"removed\": true,\n  \"repo_id\": \"Youssofal/Qwen3.5-4B-MTPLX-Optimized-Speed-V2\",\n  \"settings_cleanup\": {\n    \"removed_from_hidden\": [],\n    \"removed_from_order\": [],\n    \"updated\": false\n  },\n  \"size_bytes_removed\": 165\n}\n"
+  "stdout": "{\n  \"id\": \"Youssofal/Qwen3.5-4B-MTPLX-Optimized-Speed-V2\",\n  \"path\": \"$TMP/models/Youssofal--Qwen3.5-4B-MTPLX-Optimized-Speed-V2\",\n  \"removed\": false,\n  \"repo_id\": \"Youssofal/Qwen3.5-4B-MTPLX-Optimized-Speed-V2\",\n  \"size_bytes_removed\": 0,\n  \"suggestions\": [\n    \"Youssofal--Qwen3.5-4B-MTPLX-Optimized-Speed-V2\"\n  ]\n}\n"
 }

@@ -236,11 +236,23 @@ CASES = [
         None,
     ),
     ("notfound_nosettings_text", "nosettings", ["remove", "Nope/Missing", "--missing-ok"], None),
-    # A build that is not the catalog pack whose name it carries.
+    # A build that is not the catalog pack whose name it carries: only its
+    # folder name removes it.
     ("misnamed_repo_json", "misnamed", ["remove", MISNAMED.replace("--", "/"), "--yes", "--json"], None),
     ("misnamed_alias_json", "misnamed", ["remove", "qwen35-4b-optimized-speed-v2", "--yes", "--json"], None),
     ("misnamed_folder_json", "misnamed", ["remove", MISNAMED, "--yes", "--json"], None),
+    ("misnamed_repo_text", "misnamed", ["remove", MISNAMED.replace("--", "/"), "--yes"], None),
+    ("misnamed_repo_dry_run_json", "misnamed", ["remove", MISNAMED.replace("--", "/"), "--dry-run", "--json"], None),
+    ("misnamed_repo_missing_ok_json", "misnamed", ["remove", MISNAMED.replace("--", "/"), "--missing-ok", "--json"], None),
+    (
+        "misnamed_repo_cache_dir_json",
+        "misnamed",
+        ["remove", MISNAMED.replace("--", "/"), "--cache-dir", "$TMP/models", "--yes", "--json"],
+        None,
+    ),
     ("misnamed_bare_json", "misnamed_bare", ["remove", MISNAMED.replace("--", "/"), "--yes", "--json"], None),
+    ("misnamed_bare_alias_json", "misnamed_bare", ["remove", "qwen35-4b-optimized-speed-v2", "--yes", "--json"], None),
+    ("misnamed_bare_folder_json", "misnamed_bare", ["remove", MISNAMED.split("--", 1)[1], "--yes", "--json"], None),
     # Refs that must never reach a deletion.
     ("traversal_json", "rm", ["remove", "../outside", "--yes", "--json"], None),
     ("traversal_text", "rm", ["remove", "../outside", "--yes"], None),

@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import pytest
 
 import mtplx.artifacts as artifacts
+import mtplx.cli as cli
 import mtplx.hf_loader as hf_loader
 from mtplx.artifacts import _hf_repo_id_from_ref, inspect_model
 from mtplx.backends.descriptors import (
@@ -320,6 +321,38 @@ def test_fp16_identity_round_trip_and_qwen35_policies(ref):
     args = SimpleNamespace(model=ref, profile="sustained", _cli_flags=set())
     assert not _apply_model_default_profile(args, V2_FP16_PUBLIC_ID)
     assert args.profile == "sustained"
+
+
+@pytest.mark.parametrize("folder_name", [V2_REPO.replace("/", "--"), V2_REPO.split("/", 1)[1]])
+def test_removing_the_pack_keeps_another_build_under_its_name(tmp_path, monkeypatch, capsys, folder_name):
+    root = tmp_path / "models"
+    root.mkdir()
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("MTPLX_APP_SETTINGS_PATH", str(tmp_path / "settings.json"))
+    monkeypatch.setenv("MTPLX_MODEL_DIR", str(root))
+    monkeypatch.delenv("MTPLX_MODEL_DIRS", raising=False)
+    exp5 = _write_qwen35_4b_v2_pack(root / folder_name, body_bits=5)
+
+    for ref in (V2_REPO, V2_ID):
+        assert hf_loader.remove_cached_model(ref, cache_dir=root)["removed"] is False
+        assert cli.main(["remove", ref, "--yes", "--json"]) == 1
+        answer = json.loads(capsys.readouterr().out)
+        assert answer["removed"] is False
+        assert answer["suggestions"] == [folder_name]
+        assert (exp5 / "config.json").is_file()
+
+    # Its own folder name still removes it.
+    assert cli.main(["remove", folder_name, "--yes", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["removed"] is True
+    assert not exp5.exists()
+
+
+def test_removing_the_pack_still_takes_the_published_build(tmp_path, monkeypatch):
+    monkeypatch.setenv("MTPLX_MODEL_DIR", str(tmp_path))
+    monkeypatch.delenv("MTPLX_MODEL_DIRS", raising=False)
+    pack = _write_qwen35_4b_v2_pack(tmp_path / V2_REPO.replace("/", "--"), body_bits=6)
+    assert hf_loader.remove_cached_model(V2_REPO, cache_dir=tmp_path)["removed"] is True
+    assert not pack.exists()
 
 
 def test_five_bit_conflicting_basename_excluded_while_preserving_custom_preflight(tmp_path, monkeypatch):

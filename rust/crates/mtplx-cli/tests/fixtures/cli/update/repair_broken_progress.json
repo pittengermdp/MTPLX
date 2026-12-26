@@ -1,0 +1,54 @@
+{
+  "argv": [
+    "models",
+    "--update",
+    "Owner/Current",
+    "--repair-file",
+    "model.safetensors",
+    "--progress-json"
+  ],
+  "exit_code": 1,
+  "requests": [
+    {
+      "method": "GET",
+      "path": "/releases/models.json",
+      "query": ""
+    },
+    {
+      "method": "GET",
+      "path": "/api/models/Owner/Current/revision/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "query": "blobs=true"
+    },
+    {
+      "method": "GET",
+      "path": "/api/models/Owner/Current/revision/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "query": "blobs=true"
+    },
+    {
+      "method": "GET",
+      "path": "/api/models/Owner/Current/revision/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "query": "blobs=true"
+    },
+    {
+      "method": "GET",
+      "path": "/Owner/Current/resolve/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/model.safetensors",
+      "query": ""
+    }
+  ],
+  "stderr": "",
+  "stdout": "{\"downloaded_bytes\": 0, \"event\": \"resolving\", \"repo_id\": \"Owner/Current\"}\n{\"disk_bytes\": 1119, \"downloaded_bytes\": 0, \"event\": \"resume\", \"path\": \"$TMP/models/Owner--Current\", \"repo_id\": \"Owner/Current\", \"size_bytes\": 198, \"stale_bytes\": 0, \"stale_files\": 0, \"total_bytes\": 206}\n{\"cancel_origin\": null, \"detail\": \"Hugging Face could not find Owner/Current. Check the model name, then retry.\", \"elapsed_since_last_bytes_s\": \"$TIME\", \"error\": \"update_failed\", \"event\": \"failed\", \"file\": \"model.safetensors\", \"http_status\": 404, \"message\": \"Hugging Face could not find Owner/Current. Check the model name, then retry.\", \"model\": \"Owner/Current\", \"phase\": \"download\"}\n",
+  "tree": {
+    "models/.Owner--Current.update-staging.lock": "",
+    "models/.Owner--Current.update.lock": "",
+    "models/Owner--Current/.gitattributes": "*.safetensors filter=lfs diff=lfs merge=lfs -text\n",
+    "models/Owner--Current/.mtplx-source.json": "{\"engine_version\": \"3.0.0\", \"files\": {\".gitattributes\": {\"blob_id\": \"580d310c2d211aca166288a207e972ced9bb0100\", \"size\": 50}, \"config.json\": {\"blob_id\": \"32c212d82b1d092f7f0490ae00dd6a574ba2d27d\", \"size\": 26}, \"model.safetensors\": {\"blob_id\": \"05424f2a4c8a54450a2dcca24ca1f089332afa91\", \"sha256\": \"1b465fa6b6bcbc06a3199e3d2d8aec35d37494a712f888b6d5536684dd89d0f0\", \"size\": 8}, \"model.safetensors.index.json\": {\"blob_id\": \"00eea8ca6c8d60c9ef49ed39a5867e327e07fb38\", \"size\": 56}, \"mtp.safetensors\": {\"blob_id\": \"815c06672c1a028c5685a47b071373236d3e6211\", \"sha256\": \"d73e63a0f248483a7a8caee341b145ee22ae83c155eee89e13cd09b358c28bb4\", \"size\": 4}, \"mtplx_runtime.json\": {\"blob_id\": \"70613f547c8c42b6da4116190766eb1e9336306e\", \"size\": 23}, \"notes.md\": {\"blob_id\": \"d3146d0c7996eacbbbe92127f6276a0bbc82d717\", \"size\": 20}, \"tokenizer.json\": {\"blob_id\": \"92bdb0aff34a95a7c00546c3d608c984294164ed\", \"size\": 19}}, \"pulled_at\": \"$TIME\", \"repo_id\": \"Owner/Current\", \"resolved_sha\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"revision\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}\n",
+    "models/Owner--Current/config.json": "{\"model_type\": \"qwen3_5\"}\n",
+    "models/Owner--Current/local.txt": "mine\n",
+    "models/Owner--Current/model.safetensors": "WEIGHTS\n",
+    "models/Owner--Current/model.safetensors.index.json": "{\"weight_map\": {\"lm_head.weight\": \"model.safetensors\"}}\n",
+    "models/Owner--Current/mtp.safetensors": "mtp\n",
+    "models/Owner--Current/mtplx_runtime.json": "{\"arch_id\": \"qwen3_5\"}\n",
+    "models/Owner--Current/notes.md": "first revision only\n",
+    "models/Owner--Current/tokenizer.json": "{\"version\": \"1.0\"}\n"
+  }
+}

@@ -8864,6 +8864,7 @@ def _cmd_delete_cached_model(args: Any, *, command_label: str) -> int:
     from mtplx.app_settings import remove_model_from_settings
     from mtplx.hf_loader import (
         directory_size_bytes,
+        is_another_build,
         model_library_roots,
         remove_cached_model,
         resolve_cached_model_target,
@@ -8903,10 +8904,14 @@ def _cmd_delete_cached_model(args: Any, *, command_label: str) -> int:
         print(f"{command_label}: {exc}", file=sys.stderr)
         return 1
 
+    # A folder that carries the pack's name but holds another build is not the
+    # pack: it is offered by its folder name, never removed for the pack.
+    other_build = target if is_another_build(raw_ref, repo_id, target) else None
+
     # If the literal ref didn't match an installed folder directly, allow
     # resolving by catalog id or unambiguous basename within the cached library,
     # then re-validate through resolve_cached_model_target's containment fence.
-    if not (target.exists() or target.is_symlink()):
+    if other_build is not None or not (target.exists() or target.is_symlink()):
         _roots, cached_rows = _load_cached_model_rows(args, quiet_stdout=as_json)
         selector_rows = (
             [row for row in cached_rows if row.get("is_primary")]
@@ -8919,13 +8924,12 @@ def _cmd_delete_cached_model(args: Any, *, command_label: str) -> int:
         if matched is not None and matched.get("dir_name"):
             candidate_ref = str(matched["dir_name"])
             try:
-                repo_id, target = resolve_cached_model_target(
+                candidate_repo, candidate = resolve_cached_model_target(
                     candidate_ref,
                     cache_dir=cache_dir,
                     search_dirs=search_dirs,
                     explicit_root=explicit_root,
                 )
-                resolved_ref = candidate_ref
             except (OSError, ValueError) as exc:
                 if as_json:
                     _print(
@@ -8938,6 +8942,11 @@ def _cmd_delete_cached_model(args: Any, *, command_label: str) -> int:
                     return 2
                 print(f"{command_label}: {exc}", file=sys.stderr)
                 return 1
+            if is_another_build(raw_ref, repo_id, candidate):
+                other_build = candidate
+            else:
+                repo_id, target, resolved_ref = candidate_repo, candidate, candidate_ref
+                other_build = None
 
     # Defense-in-depth containment check: target must sit strictly inside the
     # primary models directory (never the root itself, never outside it).
@@ -8973,13 +8982,15 @@ def _cmd_delete_cached_model(args: Any, *, command_label: str) -> int:
     canonical_id = str(identity["id"])
     cleanup_ids = (*identity["cleanup_identifiers"], raw_ref, resolved_ref)
 
-    exists = target.exists() or target.is_symlink()
+    exists = other_build is None and (target.exists() or target.is_symlink())
     if not exists:
         _roots, cached_rows = _load_cached_model_rows(args, quiet_stdout=as_json)
         _m, not_found_err = _resolve_model_selector(
             raw_ref, cached_rows, allow_catalog_fallback=False
         )
         suggestions = list((not_found_err or {}).get("suggestions") or [])
+        if other_build is not None:
+            suggestions = [other_build.name]
         payload: dict[str, Any] = {
             "id": canonical_id,
             "repo_id": repo_id,
