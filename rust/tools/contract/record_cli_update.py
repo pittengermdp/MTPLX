@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""Record Python's `mtplx models --update` and `--install-drafter` against a fake Hub.
+"""Record Python's `mtplx models --update`, `--install-drafter`, `--repair-file`,
+the vision shard check of `mtplx pull` and its pull of a stale or edited pack
+against a fake Hub.
 
 Every case runs this checkout's `mtplx.cli.main(argv)` in a subprocess, in a
 fresh temporary directory `T` that the case's setup fills with tiny fake model
@@ -33,11 +35,17 @@ written as `$TMP` and the server's base URL as `$SERVER`:
   the run to its text (a symlink as `-> target`), a marker's `pulled_at` as
   `$TIME`;
 - in `--progress-json` output the timing fields (`rate_bps`, `elapsed_s`,
-  `interval_s`) are written as `"$TIME"` so a rerun rewrites the same bytes.
+  `interval_s`) are written as `"$TIME"` so a rerun rewrites the same bytes,
+  and in a `--json` pull that went through `snapshot_download` the sizes that
+  count its cache (`disk_bytes`, `stale_bytes`) as `"$CACHE_BYTES"`.
 
 `index.json` holds the cases and every setup, so
 `rust/crates/mtplx-cli/tests/cli_update.rs` rebuilds the same setups and
 serves the same answers to `mtplx-rs`.
+
+`repair_paths.json` is Python's `normalize_repair_files` on a table of
+`--repair-file` values: `{"given": [...]}` with the `files` it answers or the
+`error` it raises.
 
 Run it from anywhere; it finds the checkout from its own path:
 
@@ -382,6 +390,48 @@ def setup_unmanifested() -> dict[str, Any]:
     return setup(files, {}, {"Owner/Stale": STALE_HUB})
 
 
+def setup_damaged(*, broken: list[str] | None = None, offline: bool = False) -> dict[str, Any]:
+    """A current pack whose weights are damaged at their published size, with
+    a file of the user's own in it."""
+    files = tracked("Owner--Current", "Owner/Current", SHA_A, COMPLETE)
+    files["models/Owner--Current/model.safetensors"] = "WEIGHTS\n"
+    files["models/Owner--Current/local.txt"] = "mine\n"
+    return setup(
+        files,
+        {"Owner/Current": {"revision": SHA_A}},
+        {} if offline else {"Owner/Current": CURRENT_HUB},
+        broken=broken,
+    )
+
+
+def setup_damaged_stale() -> dict[str, Any]:
+    """A stale pack with a damaged file the new revision does not change."""
+    files = tracked("Owner--Stale", "Owner/Stale", SHA_A, COMPLETE)
+    files["models/Owner--Stale/config.json"] = '{"model_type": "QWEN3_5"}\n'
+    return setup(files, {"Owner/Stale": {"revision": SHA_B}}, {"Owner/Stale": STALE_HUB})
+
+
+def setup_edited() -> dict[str, Any]:
+    """A current pack with a plain file the user edited at its published size."""
+    files = tracked("Owner--Current", "Owner/Current", SHA_A, COMPLETE)
+    files["models/Owner--Current/config.json"] = '{"model_type": "QWEN3_5"}\n'
+    return setup(files, {"Owner/Current": {"revision": SHA_A}}, {"Owner/Current": CURRENT_HUB})
+
+
+def setup_vision(repo_id: str, changes: dict[str, str]) -> dict[str, Any]:
+    """A complete pack without a pull marker, `changes` its files that are not
+    the published ones (all of the published size)."""
+    published = with_files(
+        COMPLETE,
+        {"model-vision.safetensors": "vision v2\n", "target/model-vision.safetensors": "target v2\n"},
+    )
+    return setup(
+        pack(repo_id.replace("/", "--"), with_files(published, changes)),
+        {repo_id: {"revision": SHA_A}},
+        {repo_id: hub_repo(SHA_A, {SHA_A: published})},
+    )
+
+
 def setup_drafter(
     broken: list[str] | None = None, published: dict[str, str] = DRAFTER
 ) -> dict[str, Any]:
@@ -414,6 +464,17 @@ SETUPS: dict[str, dict[str, Any]] = {
     "bare": setup_bare(),
     "misnamed": setup_misnamed(),
     "unmanifested": setup_unmanifested(),
+    "absent": setup({}, {"Owner/Current": {"revision": SHA_A}}, {"Owner/Current": CURRENT_HUB}),
+    "damaged": setup_damaged(),
+    "damaged_broken": setup_damaged(broken=["Owner/Current/model.safetensors"]),
+    "damaged_offline": setup_damaged(offline=True),
+    "damaged_stale": setup_damaged_stale(),
+    "edited": setup_edited(),
+    "vision_root": setup_vision("Youssofal/Vision-Pack", {"model-vision.safetensors": "vision v1\n"}),
+    "vision_target": setup_vision("Youssofal/Vision-Pack", {"target/model-vision.safetensors": "target v1\n"}),
+    "vision_same": setup_vision("Youssofal/Vision-Pack", {}),
+    "vision_other_owner": setup_vision("Owner/Vision-Pack", {"model-vision.safetensors": "vision v1\n"}),
+    "unmarked_plain": setup_vision("Owner/Vision-Pack", {"tokenizer.json": '{"version": "0.9"}\n'}),
     "drafter": setup_drafter(),
     "drafter_broken": setup_drafter(broken=[f"{DRAFTER_REPO}/model.safetensors"]),
     "drafter_bad_weights": setup_drafter(published=BAD_WEIGHTS),
@@ -422,6 +483,206 @@ SETUPS: dict[str, dict[str, Any]] = {
 }
 
 QWEN4_DIR = "$TMP/models/Owner--Qwen4-35B-A3B-Test"
+LEGACY_REPO = "Youssofal/Vision-Pack"
+
+
+def output_modes(name: str, setup_name: str, argv: list[str]) -> list[tuple[str, str, list[str]]]:
+    """The case in text, `--json` and `--progress-json`."""
+    return [
+        (f"{name}_text", setup_name, argv),
+        (f"{name}_json", setup_name, [*argv, "--json"]),
+        (f"{name}_progress", setup_name, [*argv, "--progress-json"]),
+    ]
+
+
+# `--repair-file`, on `models --update` and on `pull`.
+REPAIR_CASES = [
+    # A damaged file of the size and revision the Hub publishes.
+    *output_modes(
+        "repair", "damaged", ["models", "--update", "Owner/Current", "--repair-file", "model.safetensors"]
+    ),
+    # Two files, one of them spelled three ways.
+    (
+        "repair_two_progress",
+        "damaged",
+        [
+            "models",
+            "--update",
+            "Owner/Current",
+            "--repair-file",
+            "./model.safetensors",
+            "--repair-file",
+            "config.json",
+            "--repair-file",
+            " model.safetensors ",
+            "--progress-json",
+        ],
+    ),
+    # Together with a published update.
+    (
+        "repair_stale_progress",
+        "damaged_stale",
+        ["models", "--update", "Owner/Stale", "--repair-file", "config.json", "--progress-json"],
+    ),
+    # The pack named twice is one pack.
+    (
+        "repair_twice_named_json",
+        "damaged",
+        ["models", "--update", "Owner/Current", "Owner/Current", "--repair-file", "model.safetensors", "--json"],
+    ),
+    # Nothing installed: a whole pull.
+    (
+        "repair_absent_progress",
+        "absent",
+        ["models", "--update", "Owner/Current", "--repair-file", "model.safetensors", "--progress-json"],
+    ),
+    (
+        "repair_absent_unpublished_json",
+        "absent",
+        ["models", "--update", "Owner/Current", "--repair-file", "nope.bin", "--json"],
+    ),
+    # Failures leave the pack as it was.
+    *output_modes(
+        "repair_unpublished",
+        "damaged",
+        [
+            "models",
+            "--update",
+            "Owner/Current",
+            "--repair-file",
+            "local.txt",
+            "--repair-file",
+            "model.safetensors",
+            "--repair-file",
+            "nope.bin",
+        ],
+    ),
+    *output_modes(
+        "repair_offline",
+        "damaged_offline",
+        ["models", "--update", "Owner/Current", "--repair-file", "model.safetensors"],
+    ),
+    *output_modes(
+        "repair_broken",
+        "damaged_broken",
+        ["models", "--update", "Owner/Current", "--repair-file", "model.safetensors"],
+    ),
+    # Refusals, before any request. A bad path comes before the pack count.
+    *output_modes(
+        "repair_bad_path", "damaged", ["models", "--update", "Owner/Current", "Owner/Other", "--repair-file", "../x"]
+    ),
+    *output_modes(
+        "repair_two_packs",
+        "damaged",
+        ["models", "--update", "Owner/Current", "Owner/Other", "--repair-file", "model.safetensors"],
+    ),
+    ("repair_every_pack_text", "damaged", ["models", "--update", "--repair-file", "model.safetensors"]),
+    *output_modes("repair_without_update", "damaged", ["models", "--repair-file", "../x"]),
+    ("repair_with_check_text", "damaged", ["models", "--check", "--repair-file", "model.safetensors"]),
+    ("repair_with_list_text", "damaged", ["models", "--repair-file", "model.safetensors", "list"]),
+    # `pull`.
+    *output_modes("pull_repair", "damaged", ["pull", "Owner/Current", "--repair-file", "model.safetensors"]),
+    (
+        "pull_repair_two_json",
+        "damaged",
+        [
+            "pull",
+            "Owner/Current",
+            "--repair-file",
+            "./model.safetensors",
+            "--repair-file",
+            "config.json",
+            "--json",
+        ],
+    ),
+    (
+        "pull_repair_absent_progress",
+        "absent",
+        ["pull", "Owner/Current", "--repair-file", "model.safetensors", "--progress-json"],
+    ),
+    *output_modes(
+        "pull_repair_unpublished",
+        "damaged",
+        ["pull", "Owner/Current", "--repair-file", "local.txt", "--repair-file", "nope.bin"],
+    ),
+    (
+        "pull_repair_unpublished_revision_json",
+        "damaged",
+        ["pull", "Owner/Current", "--revision", SHA_A, "--repair-file", "nope.bin", "--json"],
+    ),
+    (
+        "pull_repair_offline_progress",
+        "damaged_offline",
+        ["pull", "Owner/Current", "--repair-file", "model.safetensors", "--progress-json"],
+    ),
+    *output_modes(
+        "pull_repair_broken", "damaged_broken", ["pull", "Owner/Current", "--repair-file", "model.safetensors"]
+    ),
+    *output_modes("pull_repair_bad_path", "damaged", ["pull", "Owner/Current", "--repair-file", "/etc/passwd"]),
+]
+
+# A pack without a pull marker is reused as it is, except that a `Youssofal/`
+# one syncs when a vision shard is not the published one.
+VISION_CASES = [
+    ("pull_vision_root_text", "vision_root", ["pull", LEGACY_REPO]),
+    ("pull_vision_root_progress", "vision_root", ["pull", LEGACY_REPO, "--progress-json"]),
+    ("pull_vision_target_progress", "vision_target", ["pull", LEGACY_REPO, "--progress-json"]),
+    ("pull_vision_same_progress", "vision_same", ["pull", LEGACY_REPO, "--progress-json"]),
+    ("pull_vision_other_owner_progress", "vision_other_owner", ["pull", "Owner/Vision-Pack", "--progress-json"]),
+    ("update_vision_progress", "vision_root", ["models", "--update", LEGACY_REPO, "--progress-json"]),
+]
+
+# `pull` of a pack its marker says is stale: `tokenizer.json` was published
+# again at the same size. In `damaged_stale` the user edited `config.json` at
+# its size, which the new revision does not change; in `edited` the pack is
+# current.
+STALE_CASES = [
+    *output_modes("pull_stale", "stale", ["pull", "Owner/Stale"]),
+    *output_modes("pull_stale_edited", "damaged_stale", ["pull", "Owner/Stale"]),
+    *output_modes("pull_edited", "edited", ["pull", "Owner/Current"]),
+    # The new revision fails at `tokenizer.json`: what the pack holds then.
+    *output_modes("pull_stale_broken", "stale_broken", ["pull", "Owner/Stale"]),
+    # No marker: nothing says what the plain file is.
+    ("pull_unmarked_plain_progress", "unmarked_plain", ["pull", "Owner/Vision-Pack", "--progress-json"]),
+    # An update of the pack with the edited file.
+    *output_modes("update_edited", "damaged_stale", ["models", "--update", "Owner/Stale"]),
+]
+
+# `--repair-file` values for `normalize_repair_files`.
+REPAIR_PATHS = [
+    [],
+    ["model.safetensors"],
+    ["target/model.safetensors", "config.json"],
+    ["b", "a", "b"],
+    ["./a//b/./c", "a/b/c"],
+    [" a.bin\t", "\u2003a.bin", "a.bin\x1f"],
+    ["...", "a..b", ".hidden"],
+    ["ab:c", ":x"],
+    ["it's.bin"],
+    [""],
+    ["  "],
+    ["a", ""],
+    ["a\x00b"],
+    ["a\\b"],
+    ["it's\\bad"],
+    ["/etc/passwd"],
+    [" /etc/passwd "],
+    ["~/x"],
+    ["~x"],
+    ["a/"],
+    ["./"],
+    ["C:/x"],
+    ["c:x"],
+    ["1:x"],
+    ["\u00e9:x"],
+    [".."],
+    ["../x"],
+    ["a/../b"],
+    ["a/.."],
+    ["."],
+    ["./."],
+    ["good.bin", "../bad.bin", "/worse.bin"],
+]
 
 # (name, setup, argv); `$TMP` in argv is the case's temporary directory.
 CASES = [
@@ -593,6 +854,9 @@ CASES = [
         "drafter_bad_index",
         ["models", "--install-drafter", "Owner/Qwen4-35B-A3B-Done", "--json"],
     ),
+    *REPAIR_CASES,
+    *VISION_CASES,
+    *STALE_CASES,
 ]
 
 CLI = (
@@ -601,6 +865,19 @@ CLI = (
     "import mtplx, mtplx.cli\n"
     "assert mtplx.__file__.startswith(sys.argv[1]), mtplx.__file__\n"
     "sys.exit(mtplx.cli.main(sys.argv[2:]))\n"
+)
+# Reads the table from stdin, writes Python's answers to stdout.
+NORMALIZE = (
+    "import json, sys\n"
+    "sys.path.insert(0, sys.argv[1])\n"
+    "from mtplx.hf_loader import normalize_repair_files\n"
+    "rows = []\n"
+    "for given in json.load(sys.stdin):\n"
+    "    try:\n"
+    "        rows.append({'given': given, 'files': list(normalize_repair_files(given))})\n"
+    "    except ValueError as error:\n"
+    "        rows.append({'given': given, 'error': str(error)})\n"
+    "json.dump(rows, sys.stdout)\n"
 )
 
 
@@ -731,6 +1008,9 @@ PULLED_AT_RE = re.compile(r'"pulled_at": "[^"]*"')
 TQDM_RE = re.compile(r"Fetching (\d+) files:[^\n]*")
 # A failure's seconds since the last byte, in a pretty `--json` document.
 ELAPSED_RE = re.compile(r'("elapsed_since_last_bytes_s": )-?[0-9][0-9.e+-]*')
+# The sizes in a pretty `--json` pull that count `huggingface_hub`'s download
+# cache, whose timestamps vary in length.
+CACHE_BYTES_RE = re.compile(r'("(?:disk|stale)_bytes": )[0-9]+')
 # `huggingface_hub`'s download cache inside a `local_dir` (Python's `--json`
 # update path): its metadata holds timestamps.
 HF_LOCAL_CACHE = "/.cache/huggingface/"
@@ -789,10 +1069,15 @@ def scrub_stdout(stdout: str, argv: list[str]) -> str:
     return ELAPSED_RE.sub(r'\1"$TIME"', "".join(lines))
 
 
+def used_snapshot_download(requests: list[dict[str, str]]) -> bool:
+    """Whether `snapshot_download` ran: its tree listing asks `expand=false`."""
+    return any(request["query"] == "recursive=true&expand=false" for request in requests)
+
+
 def ordered(requests: list[dict[str, str]]) -> list[dict[str, str]]:
-    """The request log; sorted when `snapshot_download` fetched in parallel
-    (its tree listing asks `expand=false`), so a rerun writes the same bytes."""
-    if any(request["query"] == "recursive=true&expand=false" for request in requests):
+    """The request log; sorted when `snapshot_download` fetched in parallel,
+    so a rerun writes the same bytes."""
+    if used_snapshot_download(requests):
         return sorted(requests, key=lambda request: (request["path"], request["method"], request["query"]))
     return requests
 
@@ -828,16 +1113,31 @@ def record(name: str, setup_name: str, argv: list[str], python: str, tmp_root: P
         def scrub(text: str) -> str:
             return text.replace(str(tmp), "$TMP").replace(server.url, "$SERVER")
 
+        stdout = scrub_stdout(scrub(done.stdout.decode("utf-8")), argv)
+        if used_snapshot_download(requests):
+            stdout = CACHE_BYTES_RE.sub(r'\1"$CACHE_BYTES"', stdout)
         return {
             "argv": argv,
             "exit_code": done.returncode,
-            "stdout": scrub_stdout(scrub(done.stdout.decode("utf-8")), argv),
+            "stdout": stdout,
             "stderr": TQDM_RE.sub(r"Fetching \1 files: $TQDM", scrub(done.stderr.decode("utf-8"))),
             "requests": ordered(requests),
             "tree": {rel: scrub(text) for rel, text in snapshot(tmp).items()},
         }
     finally:
         shutil.rmtree(tmp)
+
+
+def record_repair_paths(python: str) -> list[dict[str, Any]]:
+    """Python's `normalize_repair_files` on every row of `REPAIR_PATHS`."""
+    done = subprocess.run(
+        [python, "-I", "-c", NORMALIZE, str(REPO)],
+        input=json.dumps(REPAIR_PATHS).encode(),
+        capture_output=True,
+        check=True,
+        timeout=120,
+    )
+    return json.loads(done.stdout)
 
 
 def main() -> int:
@@ -870,6 +1170,8 @@ def main() -> int:
         case = record(name, setup_name, argv, args.python, tmp_root)
         (OUT / f"{name}.json").write_text(json.dumps(case, indent=2, sort_keys=True) + "\n", encoding="utf-8")
         print(f"{name}: exit {case['exit_code']}, {len(case['requests'])} requests", file=sys.stderr)
+    paths = record_repair_paths(args.python)
+    (OUT / "repair_paths.json").write_text(json.dumps(paths, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     (OUT / "index.json").write_text(json.dumps(index, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     return 0
 

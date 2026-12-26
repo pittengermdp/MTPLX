@@ -1,0 +1,26 @@
+{
+  "argv": [
+    "models",
+    "--update",
+    "Owner/Current",
+    "--repair-file",
+    "nope.bin",
+    "--json"
+  ],
+  "exit_code": 1,
+  "requests": [
+    {
+      "method": "GET",
+      "path": "/releases/models.json",
+      "query": ""
+    },
+    {
+      "method": "GET",
+      "path": "/api/models/Owner/Current/revision/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "query": "blobs=true"
+    }
+  ],
+  "stderr": "",
+  "stdout": "{\n  \"updated\": [\n    {\n      \"cancel_origin\": null,\n      \"elapsed_since_last_bytes_s\": null,\n      \"error\": \"Owner/Current (revision aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa): requested --repair-file target(s) are not published in the remote revision: nope.bin\",\n      \"file\": \"nope.bin\",\n      \"http_status\": null,\n      \"phase\": \"metadata\",\n      \"repo_id\": \"Owner/Current\"\n    }\n  ]\n}\n",
+  "tree": {}
+}
