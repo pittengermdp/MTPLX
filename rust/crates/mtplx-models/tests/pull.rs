@@ -1,12 +1,13 @@
 //! `pull` against a local axum server that speaks the Hub's model-info,
 //! tree and resolve routes: a fresh pull pinned to the commit the Hub
 //! names, one the Hub names no commit for, a resume, a verification failure,
-//! an unsafe tree path and the repair of named files. The server binds 127.0.0.1:0; nothing leaves
-//! the machine.
+//! an unsafe tree path, the repair of named files, and what a second pull
+//! keeps and replaces, also after an unfinished one. The server binds
+//! 127.0.0.1:0; nothing leaves the machine.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -16,6 +17,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use serde_json::{Value, json};
+use sha1::Sha1;
 use sha2::{Digest, Sha256};
 
 use mtplx_models::Error;
@@ -170,14 +172,25 @@ fn parse_range_start(range: &str) -> Option<usize> {
     spec[..end].trim().parse().ok()
 }
 
-fn sha256_hex(bytes: &[u8]) -> String {
-    let digest = Sha256::digest(bytes);
+fn hex(digest: &[u8]) -> String {
     let mut out = String::with_capacity(digest.len() * 2);
-    for byte in &digest {
+    for byte in digest {
         // Writing to a String cannot fail.
         let _ = write!(out, "{byte:02x}");
     }
     out
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    hex(&Sha256::digest(bytes))
+}
+
+/// `git hash-object` of `bytes`.
+fn git_blob(bytes: &[u8]) -> String {
+    let mut digest = Sha1::new();
+    digest.update(format!("blob {}\0", bytes.len()));
+    digest.update(bytes);
+    hex(&digest.finalize())
 }
 
 /// A temporary test root, removed when the guard drops.
@@ -211,6 +224,16 @@ fn repairing(endpoint: String, files: &[&str]) -> PullOptions {
         repair_files: files.iter().map(|file| (*file).to_string()).collect(),
         ..options(endpoint)
     }
+}
+
+/// The marker of a finished pull that recorded these `(path, blob id)`s.
+fn write_marker(dest: &Path, files: &[(&str, &str)]) {
+    let files: BTreeMap<&str, Value> = files
+        .iter()
+        .map(|(path, blob_id)| (*path, json!({ "blob_id": blob_id })))
+        .collect();
+    let marker = json!({ "repo_id": "A/B", "files": files });
+    std::fs::write(dest.join(SOURCE_MARKER_FILE), marker.to_string()).expect("write the marker");
 }
 
 /// `git hash-object` of `{}`.
@@ -453,9 +476,16 @@ async fn a_repair_file_is_fetched_again_and_only_it() {
     let root = temp_root("pull-repair");
     let dest = root.0.join("A--B");
     std::fs::create_dir_all(&dest).expect("create the destination");
-    // Both have the published size, which is all a plain file is checked by.
+    // Both have the published size, and the marker names the published ids.
     std::fs::write(dest.join("config.json"), b"{\"a\": 9}").expect("write a damaged file");
     std::fs::write(dest.join("notes.md"), b"my edits!").expect("write an edited file");
+    write_marker(
+        &dest,
+        &[
+            ("config.json", "blob-config.json"),
+            ("notes.md", "blob-notes.md"),
+        ],
+    );
 
     let summary = pull_to("A/B", &dest, &repairing(endpoint, &["config.json"]), |_| {})
         .await
@@ -556,6 +586,7 @@ async fn a_repair_that_does_not_verify_keeps_the_old_file() {
         std::fs::write(dest.join("config.json"), b"()").expect("write");
         std::fs::write(dest.join("good.json"), b"()").expect("write");
         std::fs::write(dest.join("model.safetensors"), b"WEIGHTS").expect("write");
+        write_marker(&dest, &[("config.json", EMPTY_OBJECT_BLOB)]);
         let before = std::fs::read(dest.join(file)).expect("read the old file");
 
         let options = repairing(endpoint.clone(), &["good.json", file]);
@@ -582,4 +613,204 @@ async fn a_repair_that_does_not_verify_keeps_the_old_file() {
             "files land in the Hub's order"
         );
     }
+}
+
+// ---- A second pull --------------------------------------------------------
+
+const COMMIT_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const COMMIT_B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+const COMMIT_C: &str = "cccccccccccccccccccccccccccccccccccccccc";
+
+/// The repository at `commit`, whose head it is: these plain files with
+/// their git blob ids, and their pull. A file in `refused` gets another id,
+/// so that a pull stops there (files land in name order).
+struct Published {
+    endpoint: String,
+}
+
+impl Published {
+    async fn at(commit: &str, files: &[(&str, &str)], refused: &[&str]) -> Self {
+        let contents = files
+            .iter()
+            .map(|(path, text)| ((*path).to_string(), text.as_bytes().to_vec()))
+            .collect();
+        let blobs = files
+            .iter()
+            .map(|(path, text)| {
+                let blob = if refused.contains(path) {
+                    "0".repeat(40)
+                } else {
+                    git_blob(text.as_bytes())
+                };
+                ((*path).to_string(), blob)
+            })
+            .collect();
+        let hub = Hub::with_blobs(contents, Vec::new(), blobs, Some(commit));
+        Self {
+            endpoint: spawn_hub(Arc::new(hub)).await,
+        }
+    }
+
+    /// Pull into `dest`; the files fetched, in order.
+    async fn pull(&self, dest: &Path) -> Vec<String> {
+        let mut fetched = Vec::new();
+        pull_to("A/B", dest, &options(self.endpoint.clone()), |event| {
+            if let Progress::File { path, .. } = event {
+                fetched.push(path);
+            }
+        })
+        .await
+        .expect("the pull succeeds");
+        fetched
+    }
+
+    /// Pull into `dest`, which stops at the refused file.
+    async fn pull_unfinished(&self, dest: &Path, stops_at: &str) {
+        let failure = pull_to("A/B", dest, &options(self.endpoint.clone()), |_| {})
+            .await
+            .expect_err("the pull stops at the refused file");
+        assert_eq!(failure.file.as_deref(), Some(stops_at));
+        assert_eq!(failure.phase, "verify");
+    }
+}
+
+fn read_text(dest: &Path, name: &str) -> String {
+    std::fs::read_to_string(dest.join(name)).expect("read a file")
+}
+
+fn read_marker(dest: &Path, name: &str) -> Value {
+    serde_json::from_str(&read_text(dest, name)).expect("a marker is JSON")
+}
+
+#[tokio::test]
+async fn a_file_republished_at_the_same_size_is_fetched() {
+    let old = Published::at(COMMIT_A, &[("a.json", "one"), ("b.json", "same")], &[]).await;
+    let new = Published::at(COMMIT_B, &[("a.json", "two"), ("b.json", "same")], &[]).await;
+    let root = temp_root("pull-republished");
+    let dest = root.0.join("A--B");
+    old.pull(&dest).await;
+
+    assert_eq!(new.pull(&dest).await, ["a.json"]);
+
+    assert_eq!(read_text(&dest, "a.json"), "two");
+    let marker = read_marker(&dest, SOURCE_MARKER_FILE);
+    assert_eq!(marker["resolved_sha"], COMMIT_B);
+    assert_eq!(marker["files"]["a.json"]["blob_id"], git_blob(b"two"));
+    assert!(!dest.join(TRANSFER_MARKER_FILE).exists());
+    assert!(new.pull(&dest).await.is_empty(), "the pack is current");
+}
+
+#[tokio::test]
+async fn a_local_edit_stays_while_the_published_file_is_the_same() {
+    let old = Published::at(COMMIT_A, &[("a.json", "one"), ("b.json", "same")], &[]).await;
+    let new = Published::at(COMMIT_B, &[("a.json", "two"), ("b.json", "same")], &[]).await;
+    let newest = Published::at(COMMIT_C, &[("a.json", "two"), ("b.json", "else")], &[]).await;
+    let root = temp_root("pull-edited");
+    let dest = root.0.join("A--B");
+    old.pull(&dest).await;
+    std::fs::write(dest.join("b.json"), "mine").expect("edit a file");
+
+    assert_eq!(new.pull(&dest).await, ["a.json"]);
+    assert_eq!(read_text(&dest, "b.json"), "mine");
+    assert!(new.pull(&dest).await.is_empty());
+    assert_eq!(read_text(&dest, "b.json"), "mine");
+
+    // Once the Hub publishes that file again, the published one lands.
+    assert_eq!(newest.pull(&dest).await, ["b.json"]);
+    assert_eq!(read_text(&dest, "b.json"), "else");
+}
+
+#[tokio::test]
+async fn a_plain_file_no_marker_names_is_checked_by_its_blob_id() {
+    let hub = Published::at(COMMIT_A, &[("a.json", "one"), ("b.json", "same")], &[]).await;
+    let root = temp_root("pull-unmarked");
+    let dest = root.0.join("A--B");
+    std::fs::create_dir_all(&dest).expect("create the destination");
+    std::fs::write(dest.join("a.json"), "one").expect("write");
+    std::fs::write(dest.join("b.json"), "diff").expect("write");
+
+    assert_eq!(hub.pull(&dest).await, ["b.json"]);
+    assert_eq!(read_text(&dest, "b.json"), "same");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_linked_plain_file_no_marker_names_is_checked_by_its_content() {
+    let hub = Published::at(COMMIT_A, &[("a.json", "one")], &[]).await;
+    let root = temp_root("pull-linked");
+    let dest = root.0.join("A--B");
+    std::fs::create_dir_all(&dest).expect("create the destination");
+    let elsewhere = root.0.join("elsewhere.json");
+    std::fs::write(&elsewhere, "one").expect("write");
+    std::os::unix::fs::symlink(&elsewhere, dest.join("a.json")).expect("link");
+
+    assert!(hub.pull(&dest).await.is_empty());
+    assert!(dest.join("a.json").is_symlink(), "the link stays");
+}
+
+#[tokio::test]
+async fn an_unfinished_pull_claims_only_what_it_fetched() {
+    let old = Published::at(COMMIT_A, &[("a.json", "one"), ("b.json", "1st")], &[]).await;
+    let files = [("a.json", "two"), ("b.json", "2nd")];
+    let stopped = Published::at(COMMIT_B, &files, &["b.json"]).await;
+    let new = Published::at(COMMIT_B, &files, &[]).await;
+    let root = temp_root("pull-unfinished");
+    for name in ["forward", "back"] {
+        let dest = root.0.join(name);
+        old.pull(&dest).await;
+        let before = read_text(&dest, SOURCE_MARKER_FILE);
+
+        stopped.pull_unfinished(&dest, "b.json").await;
+
+        assert_eq!(read_text(&dest, SOURCE_MARKER_FILE), before);
+        let transfer = read_marker(&dest, TRANSFER_MARKER_FILE);
+        assert_eq!(transfer["landed"], json!(["a.json"]));
+        assert_eq!(
+            transfer["files"],
+            json!({ "a.json": { "blob_id": git_blob(b"two") } })
+        );
+        assert_eq!(read_text(&dest, "a.json"), "two");
+        assert_eq!(read_text(&dest, "b.json"), "1st");
+    }
+
+    let forward = root.0.join("forward");
+    assert_eq!(new.pull(&forward).await, ["b.json"], "a.json has landed");
+    assert_eq!(read_text(&forward, "b.json"), "2nd");
+    assert_eq!(
+        read_marker(&forward, SOURCE_MARKER_FILE)["resolved_sha"],
+        COMMIT_B
+    );
+
+    // The source marker names commit A's `a.json`, which is gone.
+    let back = root.0.join("back");
+    assert_eq!(old.pull(&back).await, ["a.json"]);
+    assert_eq!(read_text(&back, "a.json"), "one");
+    assert!(!back.join(TRANSFER_MARKER_FILE).exists());
+}
+
+#[tokio::test]
+async fn a_second_unfinished_pull_keeps_the_first_ones_record() {
+    let old = Published::at(COMMIT_A, &[("a.json", "one"), ("b.json", "1st")], &[]).await;
+    let second = Published::at(
+        COMMIT_B,
+        &[("a.json", "two"), ("b.json", "2nd")],
+        &["b.json"],
+    )
+    .await;
+    // Stops before it reaches `a.json`, which is new again.
+    let third = Published::at(
+        COMMIT_C,
+        &[("0.json", "new"), ("a.json", "six"), ("b.json", "3rd")],
+        &["0.json"],
+    )
+    .await;
+    let root = temp_root("pull-unfinished-twice");
+    let dest = root.0.join("A--B");
+    old.pull(&dest).await;
+    second.pull_unfinished(&dest, "b.json").await;
+    third.pull_unfinished(&dest, "0.json").await;
+    assert_eq!(read_text(&dest, "a.json"), "two");
+
+    assert_eq!(old.pull(&dest).await, ["a.json"]);
+    assert_eq!(read_text(&dest, "a.json"), "one");
 }

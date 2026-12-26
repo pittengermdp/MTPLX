@@ -164,8 +164,7 @@ async fn snapshot(request: &ComponentRequest<'_>) -> super::Snapshot {
 }
 
 /// Remove the files an earlier attempt left in `staging` that are not the
-/// Hub's, so the pull fetches them again: it takes a file without an LFS
-/// digest at its size alone.
+/// Hub's, so the pull fetches them again.
 fn drop_unverified(staging: &Path, files: &SnapshotFiles) -> Result<(), UpdateFailure> {
     for (name, entry) in files {
         let Some(staged) = safe_destination(staging, name, false) else {

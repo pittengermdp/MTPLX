@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Record Python's `mtplx models --update`, `--install-drafter`, `--repair-file` and
-the vision shard check of `mtplx pull` against a fake Hub.
+"""Record Python's `mtplx models --update`, `--install-drafter`, `--repair-file`,
+the vision shard check of `mtplx pull` and its pull of a stale or edited pack
+against a fake Hub.
 
 Every case runs this checkout's `mtplx.cli.main(argv)` in a subprocess, in a
 fresh temporary directory `T` that the case's setup fills with tiny fake model
@@ -34,7 +35,9 @@ written as `$TMP` and the server's base URL as `$SERVER`:
   the run to its text (a symlink as `-> target`), a marker's `pulled_at` as
   `$TIME`;
 - in `--progress-json` output the timing fields (`rate_bps`, `elapsed_s`,
-  `interval_s`) are written as `"$TIME"` so a rerun rewrites the same bytes.
+  `interval_s`) are written as `"$TIME"` so a rerun rewrites the same bytes,
+  and in a `--json` pull that went through `snapshot_download` the sizes that
+  count its cache (`disk_bytes`, `stale_bytes`) as `"$CACHE_BYTES"`.
 
 `index.json` holds the cases and every setup, so
 `rust/crates/mtplx-cli/tests/cli_update.rs` rebuilds the same setups and
@@ -408,6 +411,13 @@ def setup_damaged_stale() -> dict[str, Any]:
     return setup(files, {"Owner/Stale": {"revision": SHA_B}}, {"Owner/Stale": STALE_HUB})
 
 
+def setup_edited() -> dict[str, Any]:
+    """A current pack with a plain file the user edited at its published size."""
+    files = tracked("Owner--Current", "Owner/Current", SHA_A, COMPLETE)
+    files["models/Owner--Current/config.json"] = '{"model_type": "QWEN3_5"}\n'
+    return setup(files, {"Owner/Current": {"revision": SHA_A}}, {"Owner/Current": CURRENT_HUB})
+
+
 def setup_vision(repo_id: str, changes: dict[str, str]) -> dict[str, Any]:
     """A complete pack without a pull marker, `changes` its files that are not
     the published ones (all of the published size)."""
@@ -459,10 +469,12 @@ SETUPS: dict[str, dict[str, Any]] = {
     "damaged_broken": setup_damaged(broken=["Owner/Current/model.safetensors"]),
     "damaged_offline": setup_damaged(offline=True),
     "damaged_stale": setup_damaged_stale(),
+    "edited": setup_edited(),
     "vision_root": setup_vision("Youssofal/Vision-Pack", {"model-vision.safetensors": "vision v1\n"}),
     "vision_target": setup_vision("Youssofal/Vision-Pack", {"target/model-vision.safetensors": "target v1\n"}),
     "vision_same": setup_vision("Youssofal/Vision-Pack", {}),
     "vision_other_owner": setup_vision("Owner/Vision-Pack", {"model-vision.safetensors": "vision v1\n"}),
+    "unmarked_plain": setup_vision("Owner/Vision-Pack", {"tokenizer.json": '{"version": "0.9"}\n'}),
     "drafter": setup_drafter(),
     "drafter_broken": setup_drafter(broken=[f"{DRAFTER_REPO}/model.safetensors"]),
     "drafter_bad_weights": setup_drafter(published=BAD_WEIGHTS),
@@ -618,6 +630,22 @@ VISION_CASES = [
     ("pull_vision_same_progress", "vision_same", ["pull", LEGACY_REPO, "--progress-json"]),
     ("pull_vision_other_owner_progress", "vision_other_owner", ["pull", "Owner/Vision-Pack", "--progress-json"]),
     ("update_vision_progress", "vision_root", ["models", "--update", LEGACY_REPO, "--progress-json"]),
+]
+
+# `pull` of a pack its marker says is stale: `tokenizer.json` was published
+# again at the same size. In `damaged_stale` the user edited `config.json` at
+# its size, which the new revision does not change; in `edited` the pack is
+# current.
+STALE_CASES = [
+    *output_modes("pull_stale", "stale", ["pull", "Owner/Stale"]),
+    *output_modes("pull_stale_edited", "damaged_stale", ["pull", "Owner/Stale"]),
+    *output_modes("pull_edited", "edited", ["pull", "Owner/Current"]),
+    # The new revision fails at `tokenizer.json`: what the pack holds then.
+    *output_modes("pull_stale_broken", "stale_broken", ["pull", "Owner/Stale"]),
+    # No marker: nothing says what the plain file is.
+    ("pull_unmarked_plain_progress", "unmarked_plain", ["pull", "Owner/Vision-Pack", "--progress-json"]),
+    # An update of the pack with the edited file.
+    *output_modes("update_edited", "damaged_stale", ["models", "--update", "Owner/Stale"]),
 ]
 
 # `--repair-file` values for `normalize_repair_files`.
@@ -828,6 +856,7 @@ CASES = [
     ),
     *REPAIR_CASES,
     *VISION_CASES,
+    *STALE_CASES,
 ]
 
 CLI = (
@@ -979,6 +1008,9 @@ PULLED_AT_RE = re.compile(r'"pulled_at": "[^"]*"')
 TQDM_RE = re.compile(r"Fetching (\d+) files:[^\n]*")
 # A failure's seconds since the last byte, in a pretty `--json` document.
 ELAPSED_RE = re.compile(r'("elapsed_since_last_bytes_s": )-?[0-9][0-9.e+-]*')
+# The sizes in a pretty `--json` pull that count `huggingface_hub`'s download
+# cache, whose timestamps vary in length.
+CACHE_BYTES_RE = re.compile(r'("(?:disk|stale)_bytes": )[0-9]+')
 # `huggingface_hub`'s download cache inside a `local_dir` (Python's `--json`
 # update path): its metadata holds timestamps.
 HF_LOCAL_CACHE = "/.cache/huggingface/"
@@ -1037,10 +1069,15 @@ def scrub_stdout(stdout: str, argv: list[str]) -> str:
     return ELAPSED_RE.sub(r'\1"$TIME"', "".join(lines))
 
 
+def used_snapshot_download(requests: list[dict[str, str]]) -> bool:
+    """Whether `snapshot_download` ran: its tree listing asks `expand=false`."""
+    return any(request["query"] == "recursive=true&expand=false" for request in requests)
+
+
 def ordered(requests: list[dict[str, str]]) -> list[dict[str, str]]:
-    """The request log; sorted when `snapshot_download` fetched in parallel
-    (its tree listing asks `expand=false`), so a rerun writes the same bytes."""
-    if any(request["query"] == "recursive=true&expand=false" for request in requests):
+    """The request log; sorted when `snapshot_download` fetched in parallel,
+    so a rerun writes the same bytes."""
+    if used_snapshot_download(requests):
         return sorted(requests, key=lambda request: (request["path"], request["method"], request["query"]))
     return requests
 
@@ -1076,10 +1113,13 @@ def record(name: str, setup_name: str, argv: list[str], python: str, tmp_root: P
         def scrub(text: str) -> str:
             return text.replace(str(tmp), "$TMP").replace(server.url, "$SERVER")
 
+        stdout = scrub_stdout(scrub(done.stdout.decode("utf-8")), argv)
+        if used_snapshot_download(requests):
+            stdout = CACHE_BYTES_RE.sub(r'\1"$CACHE_BYTES"', stdout)
         return {
             "argv": argv,
             "exit_code": done.returncode,
-            "stdout": scrub_stdout(scrub(done.stdout.decode("utf-8")), argv),
+            "stdout": stdout,
             "stderr": TQDM_RE.sub(r"Fetching \1 files: $TQDM", scrub(done.stderr.decode("utf-8"))),
             "requests": ordered(requests),
             "tree": {rel: scrub(text) for rel, text in snapshot(tmp).items()},

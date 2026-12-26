@@ -1,6 +1,6 @@
 //! `mtplx-rs models --update`, `--install-drafter` and `--repair-file`, and
-//! `pull`'s `--repair-file` and vision shard check, against Python's
-//! answers, recorded by `rust/tools/contract/record_cli_update.py`, plus the
+//! `pull` of stale packs, its `--repair-file` and vision shard check, against
+//! Python's answers, recorded by `rust/tools/contract/record_cli_update.py`, plus the
 //! safety the port must keep: an update that fails or is interrupted leaves
 //! the installed pack byte-identical.
 //!
@@ -18,7 +18,10 @@
 //! `huggingface_hub.snapshot_download`) checks that the port fetched only
 //! files Python fetched, with the failure Python's structured path reports.
 //! A `pull` says and records the revision it asked for (`main`), where
-//! Python says `null`, and has its own text output.
+//! Python says `null`, and has its own text output. With `--json` it does
+//! what Python's `--progress-json` does: Python's `--json` pull goes through
+//! `snapshot_download`, which fetches every file again, overwrites a file the
+//! user edited, and succeeds when the Hub refuses a file.
 //! The lock files left behind are compared as they are: both keep theirs,
 //! at the same names.
 
@@ -448,15 +451,49 @@ impl Deviations {
 }
 
 /// The cases where Python takes a pack without a pull marker as it is. The
-/// port verifies every LFS file of such a pack and records its marker, so
-/// these have their own test, with the files it fetches.
-const PYTHON_REUSES: [(&str, &[&str]); 2] = [
+/// port verifies every file of such a pack and records its marker, so these
+/// have their own test, with the files it fetches.
+const PYTHON_REUSES: [(&str, &[&str]); 3] = [
     ("pull_vision_same_progress", &[]),
     (
         "pull_vision_other_owner_progress",
         &["model-vision.safetensors"],
     ),
+    ("pull_unmarked_plain_progress", &["tokenizer.json"]),
 ];
+
+/// The `--json` update where Python's `snapshot_download` overwrites the
+/// file the user edited. The port fails as Python's `--progress-json` update
+/// does, so it has its own test.
+const PYTHON_OVERWRITES: &str = "update_edited_json";
+
+/// The recording a case is compared with: its own, but for a `pull --json`
+/// that repairs nothing its `--progress-json` twin's.
+fn answer_name(name: &str, argv: &[&str]) -> String {
+    if argv[0] == "pull" && argv.contains(&"--json") && !argv.contains(&"--repair-file") {
+        name.replace("_json", "_progress")
+    } else {
+        name.to_owned()
+    }
+}
+
+/// The document a `pull --json` prints for what the `--progress-json` run
+/// `events` ended with: its `result`, or its `failed` event as
+/// `pull_repair_broken_json` words one.
+fn pull_document(events: &str) -> Value {
+    let last = events.lines().last().expect("a last event");
+    let mut document: Value = serde_json::from_str(last).expect("the last line is JSON");
+    let map = document.as_object_mut().expect("an event is an object");
+    if map.remove("event").is_some_and(|event| event == "failed") {
+        map.remove("message");
+        map.insert("error".to_owned(), json!("pull failed"));
+        map.insert("elapsed_since_last_bytes_s".to_owned(), Value::Null);
+    } else {
+        map.insert("revision".to_owned(), json!("main"));
+        map.remove("disk_bytes");
+    }
+    document
+}
 
 /// A `pull`'s stdout as compared, on top of [`comparable_stdout`]: Python's
 /// `"revision": null` as the `main` the port names, no `disk_bytes` once the
@@ -486,6 +523,42 @@ fn counts_replaced_files(stdout: &str) -> bool {
         .any(|event| event["event"] == "progress" && event["delta_bytes"] == 0)
 }
 
+/// Whether Python's events count a stale file of the published size as
+/// already there: the first `progress` is further along than the bytes kept
+/// and the new ones. The port counts such a file once it is fetched
+/// (`a_stale_pull_counts_the_bytes_it_has`).
+fn counts_stale_files(stdout: &str) -> bool {
+    let mut kept = None;
+    for line in stdout.lines() {
+        let Ok(event) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        if event["event"] == "start" || event["event"] == "resume" {
+            kept = event["size_bytes"].as_u64();
+        } else if event["event"] == "progress" {
+            let new = event["delta_bytes"].as_u64().unwrap_or(0);
+            return new > 0
+                && kept.is_some_and(|kept| event["size_bytes"].as_u64() != Some(kept + new));
+        }
+    }
+    false
+}
+
+/// Compared lines without what [`counts_stale_files`] changes: a `progress`
+/// event's `size_bytes`.
+fn without_sizes_so_far(lines: Vec<String>) -> Vec<String> {
+    lines
+        .into_iter()
+        .map(|line| match serde_json::from_str::<Value>(&line) {
+            Ok(Value::Object(mut event)) if event["event"] == "progress" => {
+                event.remove("size_bytes");
+                Value::Object(event).to_string()
+            }
+            _ => line,
+        })
+        .collect()
+}
+
 /// Compared lines without what [`counts_replaced_files`] changes: a
 /// `progress` event's `delta_bytes`, and `downloaded_bytes`, their sum.
 fn without_new_bytes(lines: Vec<String>) -> Vec<String> {
@@ -506,10 +579,18 @@ fn without_new_bytes(lines: Vec<String>) -> Vec<String> {
 
 /// A file a `pull` left, as compared: a source marker's `null` revision as
 /// `main`, and the transfer marker of a failed pull (the port's own) by its
-/// presence.
-fn pull_tree_text(rel: &str, content: &str) -> String {
+/// presence. When Python `reused` the pack its marker stayed as it was; the
+/// port writes it again, with its own engine version and revision.
+fn pull_tree_text(rel: &str, content: &str, reused: bool) -> String {
     if rel.ends_with("/.mtplx-transfer.json") {
         return "$TRANSFER".to_owned();
+    }
+    if reused && rel.ends_with("/.mtplx-source.json") {
+        let mut marker: Value = serde_json::from_str(content).expect("a marker is JSON");
+        let map = marker.as_object_mut().expect("a marker is an object");
+        map.remove("engine_version");
+        map.remove("revision");
+        return marker.to_string();
     }
     content.replace("\"revision\": null", "\"revision\": \"main\"")
 }
@@ -640,13 +721,14 @@ fn snapshot_download_document(name: &str, expected: &str, actual: &str) -> Vec<S
 async fn check_case(index: &Value, case: &Value) -> Vec<String> {
     let name = text(&case["name"], "name");
     let setup = &index["setups"][text(&case["setup"], "setup")];
-    let expected = fixture(name);
     let argv: Vec<&str> = case["argv"]
         .as_array()
         .expect("argv")
         .iter()
         .map(|arg| text(arg, "an argument"))
         .collect();
+    let answer = answer_name(name, &argv);
+    let expected = fixture(&answer);
     let deviations = Deviations::of(&argv);
     let (_dir, tmp) = temp_dir();
     build(&tmp, setup);
@@ -669,13 +751,26 @@ async fn check_case(index: &Value, case: &Value) -> Vec<String> {
         differences.extend(snapshot_download_document(name, want_out, &got_out));
     } else if deviations.own_text && !refused {
         // The port's own text.
+    } else if answer != name {
+        let mut got: Value = serde_json::from_str(&got_out).expect("the port's document");
+        if let Some(map) = got.as_object_mut() {
+            map.remove("disk_bytes");
+        }
+        // As values: an event's keys are in another order.
+        let want = pull_document(want_out);
+        if want != got {
+            differences.extend(differ("document", want.to_string(), got.to_string()));
+        }
     } else {
         let comparable = |out: &str| {
-            let lines = if deviations.pull {
+            let mut lines = if deviations.pull {
                 pull_stdout(out)
             } else {
                 comparable_stdout(out)
             };
+            if deviations.pull && counts_stale_files(want_out) {
+                lines = without_sizes_so_far(lines);
+            }
             if counts_replaced_files(want_out) {
                 without_new_bytes(lines).join("\n")
             } else {
@@ -750,9 +845,15 @@ fn compare_tree(
     scrub: &impl Fn(&str) -> String,
     deviations: &Deviations,
 ) -> Vec<String> {
+    let fetched = expected["requests"]
+        .as_array()
+        .expect("requests")
+        .iter()
+        .any(|request| text(&request["path"], "path").contains("/resolve/"));
+    let reused = expected["exit_code"] == 0 && !fetched;
     let comparable = |rel: &str, content: String| {
         if deviations.pull {
-            pull_tree_text(rel, &content)
+            pull_tree_text(rel, &content, reused)
         } else {
             content
         }
@@ -788,10 +889,12 @@ async fn recorded_cases_match_python() {
     let index = index();
     assert_eq!(index["python_package"], "mtplx (this checkout)");
     let cases = index["cases"].as_array().expect("cases");
-    assert!(cases.len() >= 107, "the recorder's cases are all there");
+    assert!(cases.len() >= 123, "the recorder's cases are all there");
     let mut differences = Vec::new();
     for case in cases {
-        if PYTHON_REUSES.iter().any(|(name, _)| case["name"] == *name) {
+        if case["name"] == PYTHON_OVERWRITES
+            || PYTHON_REUSES.iter().any(|(name, _)| case["name"] == *name)
+        {
             continue;
         }
         differences.extend(check_case(&index, case).await);
@@ -800,8 +903,8 @@ async fn recorded_cases_match_python() {
 }
 
 /// A pack without a pull marker, where Python reuses what is there: the
-/// port leaves every file as the Hub publishes it, and fetches only an LFS
-/// file that is not.
+/// port leaves every file as the Hub publishes it, and fetches only a file
+/// that is not.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_pull_verifies_a_pack_without_a_marker() {
     let index = index();
@@ -850,6 +953,155 @@ async fn a_pull_verifies_a_pack_without_a_marker() {
             .collect();
         assert_eq!(left, published, "{name}: the pack");
     }
+}
+
+/// Why `pull --json` is held to Python's `--progress-json` answers: through
+/// `snapshot_download` Python overwrites the user's edit, and records a file
+/// the Hub refused as fetched.
+#[test]
+fn pythons_json_pull_loses_edits_and_hides_a_refused_file() {
+    let config = "models/Owner--Stale/config.json";
+    let left = |case: &str, file: &str| text(&fixture(case)["tree"][file], file).to_owned();
+    assert!(left("pull_stale_edited_progress", config).contains("QWEN3_5"));
+    assert!(left("pull_stale_edited_text", config).contains("QWEN3_5"));
+    assert!(left("pull_stale_edited_json", config).contains("qwen3_5"));
+
+    let refused = fixture("pull_stale_broken_json");
+    assert_eq!(refused["exit_code"], 0);
+    let tokenizer = left(
+        "pull_stale_broken_json",
+        "models/Owner--Stale/tokenizer.json",
+    );
+    assert!(tokenizer.contains("1.0"), "the old file: {tokenizer}");
+    let marker = left(
+        "pull_stale_broken_json",
+        "models/Owner--Stale/.mtplx-source.json",
+    );
+    assert!(marker.contains(&"b".repeat(40)), "{marker}");
+}
+
+/// `models --update --json` of a pack with an edited file: Python overwrites
+/// the edit. The port fails as Python's other two outputs do, and leaves the
+/// pack as it was.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_json_update_refuses_a_pack_with_an_edited_file() {
+    let index = index();
+    let setup = &index["setups"]["damaged_stale"];
+    let python = fixture(PYTHON_OVERWRITES);
+    assert_eq!(python["exit_code"], 0);
+    let (_dir, tmp) = temp_dir();
+    build(&tmp, setup);
+    let (server, _fake) = serve(setup, &Faults::default()).await;
+    let argv: Vec<&str> = python["argv"]
+        .as_array()
+        .expect("argv")
+        .iter()
+        .map(|arg| text(arg, "an argument"))
+        .collect();
+    let done = run(&tmp, &server, &argv).await;
+    assert_eq!(done.code, 1, "{}{}", done.stdout, done.stderr);
+    let document: Value = serde_json::from_str(&done.stdout).expect("the port's document");
+    let failure = structured_failure(PYTHON_OVERWRITES).expect("Python's failure");
+    assert_eq!(document["updated"], json!([failure]));
+    assert_eq!(
+        disk_pack(&tmp.join("models/Owner--Stale")),
+        setup_pack(setup, "Owner--Stale")
+    );
+}
+
+/// A pull of a stale pack leaves one that is current: `models --check` says
+/// so, and `models --update` finds every file as its marker says.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pulled_stale_pack_is_current_and_updates() {
+    let setup = stale_setup();
+    let (_dir, tmp) = temp_dir();
+    build(&tmp, &setup);
+    let (server, fake) = serve(&setup, &Faults::default()).await;
+    let done = run(&tmp, &server, &["pull", "Owner/Stale"]).await;
+    assert_eq!(done.code, 0, "{}{}", done.stdout, done.stderr);
+    let fetched = fake.fetched();
+    assert_eq!(fetched.len(), 4, "{fetched:?}");
+
+    let done = run(&tmp, &server, &["models", "--check", "--json"]).await;
+    let checked: Value = serde_json::from_str(&done.stdout).expect("the check's document");
+    let row = checked["models"]
+        .as_array()
+        .expect("rows")
+        .iter()
+        .find(|row| row["repo_id"] == "Owner/Stale")
+        .expect("the pack's row");
+    assert_eq!(row["state"], "current", "{row}");
+
+    let update = ["models", "--update", "Owner/Stale", "--json"];
+    let done = run(&tmp, &server, &update).await;
+    assert_eq!(done.code, 0, "{}{}", done.stdout, done.stderr);
+    assert_eq!(fake.fetched(), fetched, "the update fetches nothing");
+}
+
+/// The port's `size_bytes` goes from the bytes it kept to the whole pack,
+/// the republished file counted when it lands.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stale_pull_counts_the_bytes_it_has() {
+    let setup = stale_setup();
+    let (_dir, tmp) = temp_dir();
+    build(&tmp, &setup);
+    let (server, _fake) = serve(&setup, &Faults::default()).await;
+    let done = run(&tmp, &server, &["pull", "Owner/Stale", "--progress-json"]).await;
+    assert_eq!(done.code, 0, "{}{}", done.stdout, done.stderr);
+    let sizes: Vec<(String, u64)> = done
+        .events()
+        .iter()
+        .filter_map(|event| {
+            let kind = event["event"].as_str()?.to_owned();
+            Some((kind, event["size_bytes"].as_u64()?))
+        })
+        .collect();
+    let want = [
+        ("resume", 155),
+        ("progress", 176),
+        ("progress", 187),
+        ("progress", 194),
+        ("progress", 213),
+        ("verifying", 213),
+        ("complete", 213),
+        ("result", 213),
+    ];
+    let want: Vec<(String, u64)> = want
+        .iter()
+        .map(|(kind, size)| ((*kind).to_owned(), *size))
+        .collect();
+    assert_eq!(sizes, want);
+}
+
+/// A pull the Hub stopped at `tokenizer.json` leaves the old marker. The next
+/// one fetches only that file, and only then records the new revision.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pull_that_failed_goes_on_with_the_missing_file() {
+    let index = index();
+    let broken = &index["setups"]["stale_broken"];
+    let (_dir, tmp) = temp_dir();
+    build(&tmp, broken);
+    let marker = tmp.join("models/Owner--Stale/.mtplx-source.json");
+    let before = std::fs::read(&marker).expect("the marker");
+    let (server, _fake) = serve(broken, &Faults::default()).await;
+    let done = run(&tmp, &server, &["pull", "Owner/Stale", "--json"]).await;
+    assert_eq!(done.code, 1, "{}{}", done.stdout, done.stderr);
+    assert_eq!(std::fs::read(&marker).expect("the marker"), before);
+
+    let (server, fake) = serve(&stale_setup(), &Faults::default()).await;
+    let done = run(&tmp, &server, &["pull", "Owner/Stale", "--json"]).await;
+    assert_eq!(done.code, 0, "{}{}", done.stdout, done.stderr);
+    let head = "b".repeat(40);
+    assert_eq!(
+        fake.fetched(),
+        [format!("/Owner/Stale/resolve/{head}/tokenizer.json")]
+    );
+    let pack = tmp.join("models/Owner--Stale");
+    let tokenizer = std::fs::read_to_string(pack.join("tokenizer.json")).expect("the file");
+    assert!(tokenizer.contains("2.0"), "{tokenizer}");
+    let marker = std::fs::read_to_string(&marker).expect("the marker");
+    assert!(marker.contains(&head), "{marker}");
+    assert!(!pack.join(".mtplx-transfer.json").exists());
 }
 
 /// `pull` in text mode says why a `--repair-file` cannot be fetched, in
@@ -996,6 +1248,8 @@ async fn progress_json_keys_are_pythons_and_the_swift_reader_takes_them() {
         "repair_bad_path_progress",
         "pull_repair_progress",
         "pull_repair_bad_path_progress",
+        "pull_stale_progress",
+        "pull_stale_broken_progress",
     ] {
         let case = index["cases"]
             .as_array()

@@ -353,7 +353,7 @@ pub async fn update_cached_model(
     let snapshot = snapshot(request).await;
     let remote = snapshot.files.as_ref().filter(|files| !files.is_empty());
     check_repairs(request, snapshot.sha.as_deref(), remote)?;
-    let plan = SeedPlan::new(destination, marker.as_ref(), remote, request.repair_files)?;
+    let plan = SeedPlan::new(request, marker.as_ref(), remote)?;
     let revision = request.revision.map(str::to_owned).or(snapshot.sha.clone());
     let staging = Staging::acquire(destination, "update-staging")
         .map_err(|error| UpdateFailure::io(&error))?;
@@ -584,6 +584,9 @@ fn staged_path(staging: &Path, relative: &str) -> Result<PathBuf, UpdateFailure>
 /// What the staging folder starts with: the pack's files the new revision
 /// keeps unchanged.
 struct SeedPlan<'a> {
+    repo_id: &'a str,
+    /// The pack's marker.
+    marker: Option<&'a Map<String, Value>>,
     /// The files the revision changed, and those to repair.
     changed: BTreeSet<String>,
     recorded: BTreeSet<String>,
@@ -592,10 +595,9 @@ struct SeedPlan<'a> {
 
 impl<'a> SeedPlan<'a> {
     fn new(
-        destination: &Path,
-        marker: Option<&Map<String, Value>>,
+        request: &UpdateRequest<'a>,
+        marker: Option<&'a Map<String, Value>>,
         remote: Option<&'a SnapshotFiles>,
-        repairs: &[String],
     ) -> Result<Self, UpdateFailure> {
         let recorded: BTreeSet<String> = marker
             .and_then(|marker| marker.get("files"))
@@ -604,14 +606,16 @@ impl<'a> SeedPlan<'a> {
             .unwrap_or_default();
         if let Some(remote) = remote {
             for name in remote.keys() {
-                staged_path(destination, name)?;
+                staged_path(request.destination, name)?;
             }
         }
-        let mut changed: BTreeSet<String> = repairs.iter().cloned().collect();
+        let mut changed: BTreeSet<String> = request.repair_files.iter().cloned().collect();
         if remote.is_some() && !recorded.is_empty() {
             changed.extend(diff_against_remote(marker, remote).1);
         }
         Ok(Self {
+            repo_id: request.repo_id,
+            marker,
             changed,
             recorded,
             remote,
@@ -637,7 +641,7 @@ impl<'a> SeedPlan<'a> {
             // A file the old revision had and the new one dropped.
             None => !self.recorded.contains(relative),
             // No recorded identity: a plain file must still be the Hub's
-            // (Rust's pull checks only an LFS file's digest when present).
+            // (the pull would replace it).
             Some(entry) if !self.recorded.contains(relative) && entry.sha256.is_none() => {
                 entry
                     .blob_id
@@ -651,8 +655,15 @@ impl<'a> SeedPlan<'a> {
 
     /// Link the kept files into `staging` (never the markers, partials or
     /// lock files: the pull writes those, and must not write through a
-    /// link into the live pack).
+    /// link into the live pack), with a marker of its own that records them
+    /// as the pack's does. Without it the pull would replace a file the user
+    /// edited; with it the staged pack fails its check, as in Python.
     fn seed(&self, destination: &Path, staging: &Path) -> Result<(), UpdateFailure> {
+        let entries = self
+            .marker
+            .and_then(|marker| marker.get("files"))
+            .and_then(Value::as_object);
+        let mut seeded = Map::new();
         for file in regular_files(destination) {
             let Some(relative) = relative_posix(&file, destination) else {
                 continue;
@@ -664,8 +675,21 @@ impl<'a> SeedPlan<'a> {
             if !exists_here(&target) {
                 hardlink_or_copy(&file, &target).map_err(|error| UpdateFailure::io(&error))?;
             }
+            let entry = entries.and_then(|entries| entries.get(&relative));
+            if let Some(entry) = entry.filter(|entry| entry.is_object()) {
+                seeded.insert(relative, entry.clone());
+            }
         }
-        Ok(())
+        let Some(marker) = self.marker.filter(|_| !seeded.is_empty()) else {
+            return Ok(());
+        };
+        let mut marker = marker.clone();
+        marker.insert("repo_id".into(), Value::from(self.repo_id));
+        marker.insert("files".into(), Value::Object(seeded));
+        let mut text = crate::pyjson::compact(&Value::Object(marker));
+        text.push('\n');
+        std::fs::write(staging.join(SOURCE_MARKER_FILE), text)
+            .map_err(|error| UpdateFailure::io(&error))
     }
 }
 

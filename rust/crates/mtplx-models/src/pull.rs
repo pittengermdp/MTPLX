@@ -11,11 +11,20 @@
 //! no commit, as Python's. A failed request or body retries — resuming from
 //! the `.part` file — up to three attempts in all.
 //!
+//! An LFS file on disk is present when it hashes to the published `sha256`.
+//! A plain file of the published size is judged by what the markers recorded
+//! (`recorded`): it stays while the Hub publishes the blob they name, so an
+//! edit of the user's survives, and is downloaded when the Hub published it
+//! again. One no marker names must have the published git blob id. While a
+//! pull is unfinished its [`TRANSFER_MARKER_FILE`] lists the files it has
+//! replaced, and the source marker stays the last finished pull's.
+//!
 //! A file named in [`PullOptions::repair_files`] is downloaded again even
 //! when it is present, from its first byte, and renamed over the old copy
 //! once it verifies.
 
 pub mod events;
+mod recorded;
 
 use std::fmt::Write as _;
 use std::io::{Read, Write};
@@ -24,6 +33,7 @@ use std::path::{Path, PathBuf};
 use futures_util::StreamExt;
 use sha2::{Digest, Sha256};
 
+use self::recorded::Recorded;
 use crate::local::{SOURCE_MARKER_FILE, TRANSFER_MARKER_FILE, safe_model_name};
 use crate::updates::stage::{git_blob_sha1, is_commit_sha};
 use crate::updates::{HUB_TIMEOUT, Hub, PYTHON_ENGINE_VERSION, query_repo_snapshot};
@@ -309,12 +319,12 @@ pub async fn pull_to(
     std::fs::create_dir_all(dest)
         .map_err(|error| io_error(dest, error))
         .map_err(phase_only("download"))?;
-    let transfer = serde_json::json!({ "repo_id": repo_id, "revision": named_revision });
-    write_json(&dest.join(TRANSFER_MARKER_FILE), &transfer, false)
+    let mut recorded = Recorded::read(dest, repo_id);
+    write_transfer_marker(dest, &recorded.transfer_marker(repo_id, named_revision))
         .map_err(phase_only("download"))?;
     let present: Vec<bool> = files
         .iter()
-        .map(|file| !options.repairs(file) && is_present(dest, file))
+        .map(|file| !options.repairs(file) && is_present(dest, file, &recorded))
         .collect();
     let (total_bytes, present_bytes) = report_planned(&files, &present, &mut progress);
     let mut downloaded_bytes = 0u64;
@@ -337,6 +347,10 @@ pub async fn pull_to(
         let streamed = download_file(&client, repo_id, dest, file, options, &mut progress)
             .await
             .map_err(failed)?;
+        // No await since the rename: a cancelled pull has recorded the file.
+        recorded.land(file);
+        write_transfer_marker(dest, &recorded.transfer_marker(repo_id, named_revision))
+            .map_err(phase_only("download"))?;
         downloaded_bytes = downloaded_bytes
             .checked_add(streamed)
             .ok_or_else(|| Error::Network("downloaded byte count overflowed".to_string()))
@@ -707,9 +721,9 @@ fn part_path(final_path: &Path) -> PathBuf {
     PathBuf::from(part)
 }
 
-/// Whether `file` has landed in `dest` at its declared size — and, for an
-/// LFS file, with the declared `sha256`.
-fn is_present(dest: &Path, file: &RemoteFile) -> bool {
+/// Whether `dest` holds `file` at its declared size and, for an LFS file,
+/// with the declared `sha256`; a plain file as [`Recorded::keeps`] judges it.
+fn is_present(dest: &Path, file: &RemoteFile, recorded: &Recorded) -> bool {
     let path = dest.join(&file.path);
     let Ok(metadata) = std::fs::metadata(&path) else {
         return false;
@@ -719,7 +733,7 @@ fn is_present(dest: &Path, file: &RemoteFile) -> bool {
     }
     match &file.sha256 {
         Some(expected) => sha256_of(&path).is_some_and(|actual| actual == *expected),
-        None => true,
+        None => recorded.keeps(&path, file),
     }
 }
 
@@ -855,16 +869,22 @@ fn write_source_marker(dest: &Path, marker: &SourceMarker<'_>, now: u64) -> Resu
     std::fs::write(&path, text).map_err(|error| io_error(&path, error))
 }
 
-/// `value` as compact JSON at `path`, with a trailing newline when asked.
-fn write_json(path: &Path, value: &serde_json::Value, newline: bool) -> Result<()> {
-    let mut text = serde_json::to_string(value).map_err(|error| Error::Io {
-        path: path.display().to_string(),
-        source: std::io::Error::new(std::io::ErrorKind::InvalidData, error.to_string()),
-    })?;
-    if newline {
-        text.push('\n');
-    }
-    std::fs::write(path, text).map_err(|error| io_error(path, error))
+/// Replace the transfer marker in `dest` with `marker` in one step
+/// (`_write_json_atomic`): a torn one would lose which files landed.
+fn write_transfer_marker(dest: &Path, marker: &serde_json::Value) -> Result<()> {
+    let path = dest.join(TRANSFER_MARKER_FILE);
+    let temporary = dest.join(format!(
+        ".{TRANSFER_MARKER_FILE}.{}.tmp",
+        std::process::id()
+    ));
+    let mut text = crate::pyjson::compact(marker);
+    text.push('\n');
+    std::fs::write(&temporary, text)
+        .and_then(|()| std::fs::rename(&temporary, &path))
+        .map_err(|error| {
+            let _ = std::fs::remove_file(&temporary);
+            io_error(&path, error)
+        })
 }
 
 fn io_error(path: &Path, source: std::io::Error) -> Error {

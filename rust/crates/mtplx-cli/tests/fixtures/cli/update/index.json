@@ -1262,6 +1262,164 @@
       "file": "update_vision_progress.json",
       "name": "update_vision_progress",
       "setup": "vision_root"
+    },
+    {
+      "argv": [
+        "pull",
+        "Owner/Stale"
+      ],
+      "file": "pull_stale_text.json",
+      "name": "pull_stale_text",
+      "setup": "stale"
+    },
+    {
+      "argv": [
+        "pull",
+        "Owner/Stale",
+        "--json"
+      ],
+      "file": "pull_stale_json.json",
+      "name": "pull_stale_json",
+      "setup": "stale"
+    },
+    {
+      "argv": [
+        "pull",
+        "Owner/Stale",
+        "--progress-json"
+      ],
+      "file": "pull_stale_progress.json",
+      "name": "pull_stale_progress",
+      "setup": "stale"
+    },
+    {
+      "argv": [
+        "pull",
+        "Owner/Stale"
+      ],
+      "file": "pull_stale_edited_text.json",
+      "name": "pull_stale_edited_text",
+      "setup": "damaged_stale"
+    },
+    {
+      "argv": [
+        "pull",
+        "Owner/Stale",
+        "--json"
+      ],
+      "file": "pull_stale_edited_json.json",
+      "name": "pull_stale_edited_json",
+      "setup": "damaged_stale"
+    },
+    {
+      "argv": [
+        "pull",
+        "Owner/Stale",
+        "--progress-json"
+      ],
+      "file": "pull_stale_edited_progress.json",
+      "name": "pull_stale_edited_progress",
+      "setup": "damaged_stale"
+    },
+    {
+      "argv": [
+        "pull",
+        "Owner/Current"
+      ],
+      "file": "pull_edited_text.json",
+      "name": "pull_edited_text",
+      "setup": "edited"
+    },
+    {
+      "argv": [
+        "pull",
+        "Owner/Current",
+        "--json"
+      ],
+      "file": "pull_edited_json.json",
+      "name": "pull_edited_json",
+      "setup": "edited"
+    },
+    {
+      "argv": [
+        "pull",
+        "Owner/Current",
+        "--progress-json"
+      ],
+      "file": "pull_edited_progress.json",
+      "name": "pull_edited_progress",
+      "setup": "edited"
+    },
+    {
+      "argv": [
+        "pull",
+        "Owner/Stale"
+      ],
+      "file": "pull_stale_broken_text.json",
+      "name": "pull_stale_broken_text",
+      "setup": "stale_broken"
+    },
+    {
+      "argv": [
+        "pull",
+        "Owner/Stale",
+        "--json"
+      ],
+      "file": "pull_stale_broken_json.json",
+      "name": "pull_stale_broken_json",
+      "setup": "stale_broken"
+    },
+    {
+      "argv": [
+        "pull",
+        "Owner/Stale",
+        "--progress-json"
+      ],
+      "file": "pull_stale_broken_progress.json",
+      "name": "pull_stale_broken_progress",
+      "setup": "stale_broken"
+    },
+    {
+      "argv": [
+        "pull",
+        "Owner/Vision-Pack",
+        "--progress-json"
+      ],
+      "file": "pull_unmarked_plain_progress.json",
+      "name": "pull_unmarked_plain_progress",
+      "setup": "unmarked_plain"
+    },
+    {
+      "argv": [
+        "models",
+        "--update",
+        "Owner/Stale"
+      ],
+      "file": "update_edited_text.json",
+      "name": "update_edited_text",
+      "setup": "damaged_stale"
+    },
+    {
+      "argv": [
+        "models",
+        "--update",
+        "Owner/Stale",
+        "--json"
+      ],
+      "file": "update_edited_json.json",
+      "name": "update_edited_json",
+      "setup": "damaged_stale"
+    },
+    {
+      "argv": [
+        "models",
+        "--update",
+        "Owner/Stale",
+        "--progress-json"
+      ],
+      "file": "update_edited_progress.json",
+      "name": "update_edited_progress",
+      "setup": "damaged_stale"
     }
   ],
   "manifest_path": "/releases/models.json",
@@ -2585,6 +2743,101 @@
       "symlinks": {
         "models/Linked--Qwen4": "Owner--Qwen4-35B-A3B-Test"
       }
+    },
+    "edited": {
+      "broken": [],
+      "files": {
+        "models/Owner--Current/.gitattributes": "*.safetensors filter=lfs diff=lfs merge=lfs -text\n",
+        "models/Owner--Current/.mtplx-source.json": "{\"engine_version\": \"3.0.0\", \"files\": {\".gitattributes\": {\"blob_id\": \"580d310c2d211aca166288a207e972ced9bb0100\", \"size\": 50}, \"config.json\": {\"blob_id\": \"32c212d82b1d092f7f0490ae00dd6a574ba2d27d\", \"size\": 26}, \"model.safetensors\": {\"blob_id\": \"05424f2a4c8a54450a2dcca24ca1f089332afa91\", \"sha256\": \"1b465fa6b6bcbc06a3199e3d2d8aec35d37494a712f888b6d5536684dd89d0f0\", \"size\": 8}, \"model.safetensors.index.json\": {\"blob_id\": \"00eea8ca6c8d60c9ef49ed39a5867e327e07fb38\", \"size\": 56}, \"mtp.safetensors\": {\"blob_id\": \"815c06672c1a028c5685a47b071373236d3e6211\", \"sha256\": \"d73e63a0f248483a7a8caee341b145ee22ae83c155eee89e13cd09b358c28bb4\", \"size\": 4}, \"mtplx_runtime.json\": {\"blob_id\": \"70613f547c8c42b6da4116190766eb1e9336306e\", \"size\": 23}, \"notes.md\": {\"blob_id\": \"d3146d0c7996eacbbbe92127f6276a0bbc82d717\", \"size\": 20}, \"tokenizer.json\": {\"blob_id\": \"92bdb0aff34a95a7c00546c3d608c984294164ed\", \"size\": 19}}, \"pulled_at\": \"2026-12-01T00:00:00Z\", \"repo_id\": \"Owner/Current\", \"resolved_sha\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"revision\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}\n",
+        "models/Owner--Current/config.json": "{\"model_type\": \"QWEN3_5\"}\n",
+        "models/Owner--Current/model.safetensors": "weights\n",
+        "models/Owner--Current/model.safetensors.index.json": "{\"weight_map\": {\"lm_head.weight\": \"model.safetensors\"}}\n",
+        "models/Owner--Current/mtp.safetensors": "mtp\n",
+        "models/Owner--Current/mtplx_runtime.json": "{\"arch_id\": \"qwen3_5\"}\n",
+        "models/Owner--Current/notes.md": "first revision only\n",
+        "models/Owner--Current/tokenizer.json": "{\"version\": \"1.0\"}\n"
+      },
+      "hub": {
+        "Owner/Current": {
+          "contents": {
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": {
+              ".gitattributes": "*.safetensors filter=lfs diff=lfs merge=lfs -text\n",
+              "config.json": "{\"model_type\": \"qwen3_5\"}\n",
+              "model.safetensors": "weights\n",
+              "model.safetensors.index.json": "{\"weight_map\": {\"lm_head.weight\": \"model.safetensors\"}}\n",
+              "mtp.safetensors": "mtp\n",
+              "mtplx_runtime.json": "{\"arch_id\": \"qwen3_5\"}\n",
+              "notes.md": "first revision only\n",
+              "tokenizer.json": "{\"version\": \"1.0\"}\n"
+            }
+          },
+          "main": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "revisions": {
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": [
+              {
+                "blobId": "580d310c2d211aca166288a207e972ced9bb0100",
+                "rfilename": ".gitattributes",
+                "size": 50
+              },
+              {
+                "blobId": "32c212d82b1d092f7f0490ae00dd6a574ba2d27d",
+                "rfilename": "config.json",
+                "size": 26
+              },
+              {
+                "blobId": "05424f2a4c8a54450a2dcca24ca1f089332afa91",
+                "lfs": {
+                  "pointerSize": 134,
+                  "sha256": "1b465fa6b6bcbc06a3199e3d2d8aec35d37494a712f888b6d5536684dd89d0f0",
+                  "size": 8
+                },
+                "rfilename": "model.safetensors",
+                "size": 8
+              },
+              {
+                "blobId": "00eea8ca6c8d60c9ef49ed39a5867e327e07fb38",
+                "rfilename": "model.safetensors.index.json",
+                "size": 56
+              },
+              {
+                "blobId": "815c06672c1a028c5685a47b071373236d3e6211",
+                "lfs": {
+                  "pointerSize": 134,
+                  "sha256": "d73e63a0f248483a7a8caee341b145ee22ae83c155eee89e13cd09b358c28bb4",
+                  "size": 4
+                },
+                "rfilename": "mtp.safetensors",
+                "size": 4
+              },
+              {
+                "blobId": "70613f547c8c42b6da4116190766eb1e9336306e",
+                "rfilename": "mtplx_runtime.json",
+                "size": 23
+              },
+              {
+                "blobId": "d3146d0c7996eacbbbe92127f6276a0bbc82d717",
+                "rfilename": "notes.md",
+                "size": 20
+              },
+              {
+                "blobId": "92bdb0aff34a95a7c00546c3d608c984294164ed",
+                "rfilename": "tokenizer.json",
+                "size": 19
+              }
+            ]
+          }
+        }
+      },
+      "manifest": {
+        "models": {
+          "Owner/Current": {
+            "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          }
+        },
+        "schema": 1
+      },
+      "manifest_status": 200,
+      "symlinks": {}
     },
     "engine": {
       "broken": [],
@@ -4404,6 +4657,124 @@
       },
       "manifest": {
         "models": {},
+        "schema": 1
+      },
+      "manifest_status": 200,
+      "symlinks": {}
+    },
+    "unmarked_plain": {
+      "broken": [],
+      "files": {
+        "models/Owner--Vision-Pack/.gitattributes": "*.safetensors filter=lfs diff=lfs merge=lfs -text\n",
+        "models/Owner--Vision-Pack/config.json": "{\"model_type\": \"qwen3_5\"}\n",
+        "models/Owner--Vision-Pack/model-vision.safetensors": "vision v2\n",
+        "models/Owner--Vision-Pack/model.safetensors": "weights\n",
+        "models/Owner--Vision-Pack/model.safetensors.index.json": "{\"weight_map\": {\"lm_head.weight\": \"model.safetensors\"}}\n",
+        "models/Owner--Vision-Pack/mtp.safetensors": "mtp\n",
+        "models/Owner--Vision-Pack/mtplx_runtime.json": "{\"arch_id\": \"qwen3_5\"}\n",
+        "models/Owner--Vision-Pack/notes.md": "first revision only\n",
+        "models/Owner--Vision-Pack/target/model-vision.safetensors": "target v2\n",
+        "models/Owner--Vision-Pack/tokenizer.json": "{\"version\": \"0.9\"}\n"
+      },
+      "hub": {
+        "Owner/Vision-Pack": {
+          "contents": {
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": {
+              ".gitattributes": "*.safetensors filter=lfs diff=lfs merge=lfs -text\n",
+              "config.json": "{\"model_type\": \"qwen3_5\"}\n",
+              "model-vision.safetensors": "vision v2\n",
+              "model.safetensors": "weights\n",
+              "model.safetensors.index.json": "{\"weight_map\": {\"lm_head.weight\": \"model.safetensors\"}}\n",
+              "mtp.safetensors": "mtp\n",
+              "mtplx_runtime.json": "{\"arch_id\": \"qwen3_5\"}\n",
+              "notes.md": "first revision only\n",
+              "target/model-vision.safetensors": "target v2\n",
+              "tokenizer.json": "{\"version\": \"1.0\"}\n"
+            }
+          },
+          "main": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "revisions": {
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": [
+              {
+                "blobId": "580d310c2d211aca166288a207e972ced9bb0100",
+                "rfilename": ".gitattributes",
+                "size": 50
+              },
+              {
+                "blobId": "32c212d82b1d092f7f0490ae00dd6a574ba2d27d",
+                "rfilename": "config.json",
+                "size": 26
+              },
+              {
+                "blobId": "25d50d50061381d9402839eac4b592cde6b646c1",
+                "lfs": {
+                  "pointerSize": 134,
+                  "sha256": "a12f2cf37b716619e7253ed37abad7401231a54a842fb435d62135d2e1eed5ec",
+                  "size": 10
+                },
+                "rfilename": "model-vision.safetensors",
+                "size": 10
+              },
+              {
+                "blobId": "05424f2a4c8a54450a2dcca24ca1f089332afa91",
+                "lfs": {
+                  "pointerSize": 134,
+                  "sha256": "1b465fa6b6bcbc06a3199e3d2d8aec35d37494a712f888b6d5536684dd89d0f0",
+                  "size": 8
+                },
+                "rfilename": "model.safetensors",
+                "size": 8
+              },
+              {
+                "blobId": "00eea8ca6c8d60c9ef49ed39a5867e327e07fb38",
+                "rfilename": "model.safetensors.index.json",
+                "size": 56
+              },
+              {
+                "blobId": "815c06672c1a028c5685a47b071373236d3e6211",
+                "lfs": {
+                  "pointerSize": 134,
+                  "sha256": "d73e63a0f248483a7a8caee341b145ee22ae83c155eee89e13cd09b358c28bb4",
+                  "size": 4
+                },
+                "rfilename": "mtp.safetensors",
+                "size": 4
+              },
+              {
+                "blobId": "70613f547c8c42b6da4116190766eb1e9336306e",
+                "rfilename": "mtplx_runtime.json",
+                "size": 23
+              },
+              {
+                "blobId": "d3146d0c7996eacbbbe92127f6276a0bbc82d717",
+                "rfilename": "notes.md",
+                "size": 20
+              },
+              {
+                "blobId": "9589ac0b28f64d26d6f561d6bca01116f05d1ce3",
+                "lfs": {
+                  "pointerSize": 134,
+                  "sha256": "4541b470227a15b44b092000dc7de7d67be92bca5efa2484743035bac0aca7bb",
+                  "size": 10
+                },
+                "rfilename": "target/model-vision.safetensors",
+                "size": 10
+              },
+              {
+                "blobId": "92bdb0aff34a95a7c00546c3d608c984294164ed",
+                "rfilename": "tokenizer.json",
+                "size": 19
+              }
+            ]
+          }
+        }
+      },
+      "manifest": {
+        "models": {
+          "Owner/Vision-Pack": {
+            "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          }
+        },
         "schema": 1
       },
       "manifest_status": 200,
