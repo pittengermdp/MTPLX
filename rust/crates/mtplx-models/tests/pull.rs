@@ -1,7 +1,7 @@
 //! `pull` against a local axum server that speaks the Hub's model-info,
 //! tree and resolve routes: a fresh pull pinned to the commit the Hub
-//! names, one the Hub names no commit for, a resume, a verification failure
-//! and an unsafe tree path. The server binds 127.0.0.1:0; nothing leaves
+//! names, one the Hub names no commit for, a resume, a verification failure,
+//! an unsafe tree path and the repair of named files. The server binds 127.0.0.1:0; nothing leaves
 //! the machine.
 
 use std::collections::BTreeMap;
@@ -22,13 +22,15 @@ use mtplx_models::Error;
 use mtplx_models::local::{SOURCE_MARKER_FILE, TRANSFER_MARKER_FILE};
 use mtplx_models::pull::{Progress, PullOptions, pull, pull_to};
 
-/// The fake Hub: file contents by path, LFS oids by path, the commit the
+/// The fake Hub: file contents by path, LFS oids by path, real git blob ids
+/// by path (a file without one gets a made-up id), the commit the
 /// model-info route names (none: that route answers 404), the revisions
 /// the tree and resolve requests named, and whether a resolve request ever
 /// carried a `Range` header.
 struct Hub {
     files: BTreeMap<String, Vec<u8>>,
     oids: BTreeMap<String, String>,
+    blobs: BTreeMap<String, String>,
     commit: Option<String>,
     revisions: Mutex<Vec<String>>,
     saw_range: AtomicBool,
@@ -44,18 +46,32 @@ impl Hub {
         oids: Vec<(String, String)>,
         commit: Option<&str>,
     ) -> Arc<Self> {
-        Arc::new(Self {
+        Arc::new(Self::with_blobs(files, oids, Vec::new(), commit))
+    }
+
+    fn with_blobs(
+        files: Vec<(String, Vec<u8>)>,
+        oids: Vec<(String, String)>,
+        blobs: Vec<(String, String)>,
+        commit: Option<&str>,
+    ) -> Self {
+        Self {
             files: files.into_iter().collect(),
             oids: oids.into_iter().collect(),
+            blobs: blobs.into_iter().collect(),
             commit: commit.map(str::to_string),
             revisions: Mutex::new(Vec::new()),
             saw_range: AtomicBool::new(false),
-        })
+        }
     }
 
-    /// A made-up git blob id for `file` (the tree's `oid`).
-    fn blob_id(file: &str) -> String {
-        format!("blob-{file}")
+    /// The git blob id of `file` (the tree's `oid`): the real one the Hub
+    /// was given, or a made-up one.
+    fn blob_id(&self, file: &str) -> String {
+        self.blobs
+            .get(file)
+            .cloned()
+            .unwrap_or_else(|| format!("blob-{file}"))
     }
 
     fn saw(&self, revision: &str) {
@@ -98,7 +114,7 @@ async fn handle(State(hub): State<Arc<Hub>>, request: Request) -> Response {
         let siblings: Vec<Value> = hub
             .files
             .keys()
-            .map(|file| json!({ "rfilename": file, "blobId": Hub::blob_id(file) }))
+            .map(|file| json!({ "rfilename": file, "blobId": hub.blob_id(file) }))
             .collect();
         return axum::Json(json!({ "id": "A/B", "sha": commit, "siblings": siblings }))
             .into_response();
@@ -113,7 +129,7 @@ async fn handle(State(hub): State<Arc<Hub>>, request: Request) -> Response {
                     "type": "file",
                     "path": file,
                     "size": content.len(),
-                    "oid": Hub::blob_id(file),
+                    "oid": hub.blob_id(file),
                 });
                 if let Some(oid) = hub.oids.get(file) {
                     entry["lfs"] = json!({ "oid": oid });
@@ -185,8 +201,20 @@ fn options(endpoint: String) -> PullOptions {
         endpoint,
         revision: "main".to_string(),
         token: None,
+        repair_files: Vec::new(),
     }
 }
+
+/// [`options`] that repair `files`.
+fn repairing(endpoint: String, files: &[&str]) -> PullOptions {
+    PullOptions {
+        repair_files: files.iter().map(|file| (*file).to_string()).collect(),
+        ..options(endpoint)
+    }
+}
+
+/// `git hash-object` of `{}`.
+const EMPTY_OBJECT_BLOB: &str = "9e26dfeeb6e641a33dae4961196235bdb965b21b";
 
 const COMMIT: &str = "c0ffee0000000000000000000000000000000001";
 
@@ -410,4 +438,148 @@ async fn an_unsafe_tree_path_is_a_parse_error() {
         !root.0.join("A--B").exists(),
         "nothing was created before the tree parsed"
     );
+}
+
+#[tokio::test]
+async fn a_repair_file_is_fetched_again_and_only_it() {
+    let hub = Hub::new(
+        vec![
+            ("config.json".to_string(), b"{\"a\": 1}".to_vec()),
+            ("notes.md".to_string(), b"published".to_vec()),
+        ],
+        vec![],
+    );
+    let endpoint = spawn_hub(Arc::clone(&hub)).await;
+    let root = temp_root("pull-repair");
+    let dest = root.0.join("A--B");
+    std::fs::create_dir_all(&dest).expect("create the destination");
+    // Both have the published size, which is all a plain file is checked by.
+    std::fs::write(dest.join("config.json"), b"{\"a\": 9}").expect("write a damaged file");
+    std::fs::write(dest.join("notes.md"), b"my edits!").expect("write an edited file");
+
+    let summary = pull_to("A/B", &dest, &repairing(endpoint, &["config.json"]), |_| {})
+        .await
+        .expect("the repair succeeds");
+
+    let read = |name: &str| std::fs::read(dest.join(name)).expect("read a file");
+    assert_eq!(read("config.json"), b"{\"a\": 1}");
+    assert_eq!(read("notes.md"), b"my edits!", "no other file is touched");
+    assert_eq!(summary.present_bytes, 9);
+    assert_eq!(summary.downloaded_bytes, 8);
+    assert_eq!(summary.total_bytes, 17);
+}
+
+#[tokio::test]
+async fn a_repair_starts_over_from_an_old_partial() {
+    let weights = b"0123456789abcdef".to_vec();
+    let hub = Hub::new(
+        vec![("model.safetensors".to_string(), weights.clone())],
+        vec![("model.safetensors".to_string(), sha256_hex(&weights))],
+    );
+    let endpoint = spawn_hub(Arc::clone(&hub)).await;
+    let root = temp_root("pull-repair-part");
+    let dest = root.0.join("A--B");
+    std::fs::create_dir_all(&dest).expect("create the destination");
+    std::fs::write(dest.join("model.safetensors.part"), b"damaged").expect("write the part");
+
+    let options = repairing(endpoint, &["model.safetensors"]);
+    pull_to("A/B", &dest, &options, |_| {})
+        .await
+        .expect("the repair succeeds");
+
+    assert_eq!(
+        std::fs::read(dest.join("model.safetensors")).expect("read weights"),
+        weights
+    );
+    assert!(
+        !hub.saw_range.load(Ordering::SeqCst),
+        "the old partial is not resumed"
+    );
+}
+
+#[tokio::test]
+async fn an_unpublished_repair_file_fails_before_anything_is_written() {
+    let hub = Hub::at_commit(
+        vec![("config.json".to_string(), b"{}".to_vec())],
+        vec![],
+        Some(COMMIT),
+    );
+    let endpoint = spawn_hub(hub).await;
+    let root = temp_root("pull-repair-unpublished");
+    let dest = root.0.join("A--B");
+
+    let mut events = 0;
+    let options = repairing(endpoint, &["config.json", "nope.bin", "gone.bin"]);
+    let failure = pull_to("A/B", &dest, &options, |_| events += 1)
+        .await
+        .expect_err("two files are not published");
+
+    assert_eq!(
+        failure.error.to_string(),
+        format!(
+            "A/B (revision {COMMIT}): requested --repair-file target(s) are not published in \
+             the remote revision: nope.bin, gone.bin"
+        )
+    );
+    assert_eq!(failure.phase, "metadata");
+    assert_eq!(failure.file.as_deref(), Some("nope.bin"));
+    assert_eq!(failure.http_status(), None);
+    assert_eq!(events, 0, "nothing is announced");
+    assert!(!dest.exists(), "nothing is written");
+}
+
+#[tokio::test]
+async fn a_repair_that_does_not_verify_keeps_the_old_file() {
+    let hub = Arc::new(Hub::with_blobs(
+        vec![
+            ("config.json".to_string(), b"[]".to_vec()),
+            ("good.json".to_string(), b"{}".to_vec()),
+            ("model.safetensors".to_string(), b"weights".to_vec()),
+        ],
+        vec![("model.safetensors".to_string(), "0".repeat(64))],
+        // The id of `{}`: what the Hub sends for `config.json` is not it.
+        vec![
+            ("config.json".to_string(), EMPTY_OBJECT_BLOB.to_string()),
+            ("good.json".to_string(), EMPTY_OBJECT_BLOB.to_string()),
+        ],
+        None,
+    ));
+    let endpoint = spawn_hub(hub).await;
+    let root = temp_root("pull-repair-verify");
+    for (file, message) in [
+        ("config.json", "git blob digest mismatch"),
+        ("model.safetensors", "sha256 mismatch"),
+    ] {
+        // A folder where only `file` is left to fetch.
+        let dest = root.0.join(format!("only-{file}"));
+        std::fs::create_dir_all(&dest).expect("create the destination");
+        std::fs::write(dest.join("config.json"), b"()").expect("write");
+        std::fs::write(dest.join("good.json"), b"()").expect("write");
+        std::fs::write(dest.join("model.safetensors"), b"WEIGHTS").expect("write");
+        let before = std::fs::read(dest.join(file)).expect("read the old file");
+
+        let options = repairing(endpoint.clone(), &["good.json", file]);
+        let failure = pull_to("A/B", &dest, &options, |_| {})
+            .await
+            .expect_err("the download does not verify");
+
+        assert_eq!(failure.phase, "verify");
+        assert_eq!(failure.file.as_deref(), Some(file));
+        assert!(
+            failure.error.to_string().ends_with(message),
+            "{}",
+            failure.error
+        );
+        assert_eq!(
+            std::fs::read(dest.join(file)).expect("read the file"),
+            before,
+            "the old file stays"
+        );
+        assert!(!dest.join(format!("{file}.part")).exists());
+        assert_eq!(
+            std::fs::read(dest.join("good.json")).expect("read the good file"),
+            if file == "config.json" { b"()" } else { b"{}" },
+            "files land in the Hub's order"
+        );
+    }
 }

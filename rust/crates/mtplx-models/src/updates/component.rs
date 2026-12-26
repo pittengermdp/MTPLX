@@ -128,6 +128,7 @@ pub async fn pull_optional_component(
         endpoint: request.endpoint.to_owned(),
         revision: revision.clone().unwrap_or_else(|| "main".to_owned()),
         token: request.token.map(str::to_owned),
+        repair_files: Vec::new(),
     };
     let mut events = Events::new(Transfer::Drafter, request.repo_id, destination);
     let mut deferred = Vec::new();

@@ -5,6 +5,9 @@
 //! mtplx-rs pull qwen4-35b-quality          a catalog name, a repository
 //! mtplx-rs pull Owner/Repo                 or a Hub URL; resumes a broken
 //!                                          pull and verifies every file
+//! mtplx-rs pull Owner/Repo --repair-file REL_PATH
+//!                                          downloads that file again and
+//!                                          replaces it
 //! ```
 
 use std::io::{IsTerminal as _, Write as _};
@@ -18,6 +21,7 @@ use mtplx_models::resolve::repo_id_from_ref;
 
 pub(crate) mod drafter;
 pub(crate) mod events;
+pub(crate) mod repair;
 mod report;
 mod structured;
 
@@ -39,6 +43,10 @@ pub struct PullArgs {
     /// Skip automatic best-effort download of the optional block drafter.
     #[arg(long)]
     no_drafter: bool,
+    /// Force a fresh re-download and atomic replacement of a pack-relative
+    /// file while reusing untouched valid files (repeatable).
+    #[arg(long = "repair-file", value_name = "REL_PATH")]
+    repair_files: Vec<String>,
     /// Emit machine-readable JSON.
     #[arg(long)]
     json: bool,
@@ -69,25 +77,42 @@ fn percent(done: u64, total: u64) -> u64 {
 
 /// Pull `args.model`: with `--json` or `--progress-json` Python's
 /// machine-readable output and exit codes, otherwise progress on stderr
-/// and the pack's path on stdout.
+/// and the pack's path on stdout. A `--repair-file` that names no file
+/// inside the pack is refused first, with exit 2.
 pub fn pull_run(args: &PullArgs) -> Result<ExitCode> {
+    let repair_files = match repair::normalize(&args.repair_files) {
+        Ok(files) => files,
+        Err(message) => {
+            let refusal = repair::Refusal {
+                message: &message,
+                event_detail: true,
+            };
+            return Ok(refusal.report(args.json, args.progress_json));
+        }
+    };
     if args.json || args.progress_json {
-        return structured::run(args);
+        return structured::run(args, &repair_files);
     }
-    pull_human(args)?;
+    pull_human(args, &repair_files)?;
     Ok(ExitCode::SUCCESS)
 }
 
-fn pull_human(args: &PullArgs) -> Result<()> {
+/// Where and what `args` pull, with the normalized `repair_files`.
+fn pull_options(args: &PullArgs, repair_files: &[String]) -> PullOptions {
+    PullOptions {
+        endpoint: args.endpoint.trim_end_matches('/').to_owned(),
+        revision: args.revision.clone(),
+        repair_files: repair_files.to_vec(),
+        ..PullOptions::default()
+    }
+}
+
+fn pull_human(args: &PullArgs, repair_files: &[String]) -> Result<()> {
     let model = args.model.trim();
     let repo = repo_id_from_ref(model)
         .ok_or_else(|| anyhow!("pull requires a Hugging Face repo id or URL, got: {model}"))?;
     let root = model_root(args.model_dir.as_deref());
-    let options = PullOptions {
-        endpoint: args.endpoint.trim_end_matches('/').to_owned(),
-        revision: args.revision.clone(),
-        ..PullOptions::default()
-    };
+    let options = pull_options(args, repair_files);
     let live = std::io::stderr().is_terminal();
     let report = move |progress: Progress| match progress {
         Progress::Planned {

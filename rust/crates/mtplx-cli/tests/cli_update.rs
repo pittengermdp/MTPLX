@@ -1,4 +1,5 @@
-//! `mtplx-rs models --update` and `--install-drafter` against Python's
+//! `mtplx-rs models --update`, `--install-drafter` and `--repair-file`, and
+//! `pull`'s `--repair-file` and vision shard check, against Python's
 //! answers, recorded by `rust/tools/contract/record_cli_update.py`, plus the
 //! safety the port must keep: an update that fails or is interrupted leaves
 //! the installed pack byte-identical.
@@ -16,6 +17,8 @@
 //! `--json` updates (which Python runs through
 //! `huggingface_hub.snapshot_download`) checks that the port fetched only
 //! files Python fetched, with the failure Python's structured path reports.
+//! A `pull` says and records the revision it asked for (`main`), where
+//! Python says `null`, and has its own text output.
 //! The lock files left behind are compared as they are: both keep theirs,
 //! at the same names.
 
@@ -422,16 +425,93 @@ fn is_lock(rel: &str) -> bool {
 /// Where the port differs from Python on purpose, per case.
 struct Deviations {
     /// A `--json` update: Python fetches through `snapshot_download`, the
-    /// port through the staged delta.
+    /// port through the staged delta. With `--repair-file` Python stages a
+    /// delta too.
     snapshot_download: bool,
+    /// A `pull`: see [`pull_stdout`] and [`pull_tree_text`].
+    pull: bool,
+    /// A `pull` that prints text: the port's own, except a refusal's.
+    own_text: bool,
 }
 
 impl Deviations {
     fn of(argv: &[&str]) -> Self {
+        let structured = argv.contains(&"--json") || argv.contains(&"--progress-json");
         Self {
-            snapshot_download: argv.contains(&"--update") && argv.contains(&"--json"),
+            snapshot_download: argv.contains(&"--update")
+                && argv.contains(&"--json")
+                && !argv.contains(&"--repair-file"),
+            pull: argv[0] == "pull",
+            own_text: argv[0] == "pull" && !structured,
         }
     }
+}
+
+/// The cases where Python takes a pack without a pull marker as it is. The
+/// port verifies every LFS file of such a pack and records its marker, so
+/// these have their own test, with the files it fetches.
+const PYTHON_REUSES: [(&str, &[&str]); 2] = [
+    ("pull_vision_same_progress", &[]),
+    (
+        "pull_vision_other_owner_progress",
+        &["model-vision.safetensors"],
+    ),
+];
+
+/// A `pull`'s stdout as compared, on top of [`comparable_stdout`]: Python's
+/// `"revision": null` as the `main` the port names, no `disk_bytes` once the
+/// marker (which holds that revision) is written.
+fn pull_stdout(stdout: &str) -> Vec<String> {
+    let mut lines = Vec::new();
+    for line in comparable_stdout(&stdout.replace("\"revision\": null", "\"revision\": \"main\"")) {
+        let Ok(Value::Object(mut event)) = serde_json::from_str::<Value>(&line) else {
+            if !line.trim_start().starts_with("\"disk_bytes\": ") {
+                lines.push(line);
+            }
+            continue;
+        };
+        event.remove("disk_bytes");
+        lines.push(Value::Object(event).to_string());
+    }
+    lines
+}
+
+/// Whether Python's events count a file being replaced as already there: a
+/// `progress` that ends a file with no new bytes. The port counts the bytes
+/// it fetched.
+fn counts_replaced_files(stdout: &str) -> bool {
+    stdout
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .any(|event| event["event"] == "progress" && event["delta_bytes"] == 0)
+}
+
+/// Compared lines without what [`counts_replaced_files`] changes: a
+/// `progress` event's `delta_bytes`, and `downloaded_bytes`, their sum.
+fn without_new_bytes(lines: Vec<String>) -> Vec<String> {
+    lines
+        .into_iter()
+        .map(|line| match serde_json::from_str::<Value>(&line) {
+            Ok(Value::Object(mut event)) => {
+                event.remove("downloaded_bytes");
+                if event["event"] == "progress" {
+                    event.remove("delta_bytes");
+                }
+                Value::Object(event).to_string()
+            }
+            _ => line,
+        })
+        .collect()
+}
+
+/// A file a `pull` left, as compared: a source marker's `null` revision as
+/// `main`, and the transfer marker of a failed pull (the port's own) by its
+/// presence.
+fn pull_tree_text(rel: &str, content: &str) -> String {
+    if rel.ends_with("/.mtplx-transfer.json") {
+        return "$TRANSFER".to_owned();
+    }
+    content.replace("\"revision\": null", "\"revision\": \"main\"")
 }
 
 /// One `--progress-json` line as compared: the timing fields as `$TIME`,
@@ -460,9 +540,10 @@ fn comparable_event(mut event: Value) -> Value {
 }
 
 /// Stdout as compared: events through [`comparable_event`] (Python's
-/// `start` before the Hub answered, `total_bytes` `null`, dropped: the
-/// port's pull announces nothing it has not listed), Python's progress bar
-/// line (`$PROGRESS`) dropped, a pretty document's elapsed seconds `null`.
+/// `start` or `resume` before the Hub answered, `total_bytes` `null`,
+/// dropped: the port's pull announces nothing it has not listed), Python's
+/// progress bar line (`$PROGRESS`) dropped, a pretty document's elapsed
+/// seconds `null`.
 fn comparable_stdout(stdout: &str) -> Vec<String> {
     let mut lines = Vec::new();
     for line in stdout.lines() {
@@ -473,7 +554,8 @@ fn comparable_stdout(stdout: &str) -> Vec<String> {
             && line.ends_with('}')
             && let Ok(event) = serde_json::from_str::<Value>(line)
         {
-            if event["event"] != "start" || !event["total_bytes"].is_null() {
+            let begins = event["event"] == "start" || event["event"] == "resume";
+            if !begins || !event["total_bytes"].is_null() {
                 lines.push(comparable_event(event).to_string());
             }
             continue;
@@ -582,22 +664,35 @@ async fn check_case(index: &Value, case: &Value) -> Vec<String> {
         done.code.to_string(),
     ));
     let (want_out, got_out) = (text(&expected["stdout"], "stdout"), scrub(&done.stdout));
+    let refused = expected["exit_code"] == 2;
     if deviations.snapshot_download && want_out.contains("\"error\"") {
         differences.extend(snapshot_download_document(name, want_out, &got_out));
+    } else if deviations.own_text && !refused {
+        // The port's own text.
     } else {
+        let comparable = |out: &str| {
+            let lines = if deviations.pull {
+                pull_stdout(out)
+            } else {
+                comparable_stdout(out)
+            };
+            if counts_replaced_files(want_out) {
+                without_new_bytes(lines).join("\n")
+            } else {
+                lines.join("\n")
+            }
+        };
+        differences.extend(differ("stdout", comparable(want_out), comparable(&got_out)));
+    }
+    if !deviations.own_text || refused {
         differences.extend(differ(
-            "stdout",
-            comparable_stdout(want_out).join("\n"),
-            comparable_stdout(&got_out).join("\n"),
+            "stderr",
+            comparable_stderr(text(&expected["stderr"], "stderr")),
+            scrub(&done.stderr),
         ));
     }
-    differences.extend(differ(
-        "stderr",
-        comparable_stderr(text(&expected["stderr"], "stderr")),
-        scrub(&done.stderr),
-    ));
     differences.extend(compare_requests(name, &expected, &fake, &deviations));
-    differences.extend(compare_tree(name, &expected, &tmp, &scrub));
+    differences.extend(compare_tree(name, &expected, &tmp, &scrub, &deviations));
     differences
 }
 
@@ -653,17 +748,31 @@ fn compare_tree(
     expected: &Value,
     tmp: &Path,
     scrub: &impl Fn(&str) -> String,
+    deviations: &Deviations,
 ) -> Vec<String> {
+    let comparable = |rel: &str, content: String| {
+        if deviations.pull {
+            pull_tree_text(rel, &content)
+        } else {
+            content
+        }
+    };
     let want: BTreeMap<String, String> = expected["tree"]
         .as_object()
         .expect("tree")
         .iter()
         .filter(|(_, content)| *content != "$HF_CACHE")
-        .map(|(rel, content)| (rel.clone(), text(content, rel).to_owned()))
+        .map(|(rel, content)| {
+            let content = comparable(rel, text(content, rel).to_owned());
+            (rel.clone(), content)
+        })
         .collect();
     let got: BTreeMap<String, String> = snapshot(tmp)
         .into_iter()
-        .map(|(rel, content)| (rel, scrub(&content)))
+        .map(|(rel, content)| {
+            let content = comparable(&rel, scrub(&content));
+            (rel, content)
+        })
         .collect();
     if want == got {
         Vec::new()
@@ -675,16 +784,134 @@ fn compare_tree(
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn update_and_install_drafter_match_python() {
+async fn recorded_cases_match_python() {
     let index = index();
     assert_eq!(index["python_package"], "mtplx (this checkout)");
     let cases = index["cases"].as_array().expect("cases");
-    assert!(cases.len() >= 48, "the recorder's cases are all there");
+    assert!(cases.len() >= 107, "the recorder's cases are all there");
     let mut differences = Vec::new();
     for case in cases {
+        if PYTHON_REUSES.iter().any(|(name, _)| case["name"] == *name) {
+            continue;
+        }
         differences.extend(check_case(&index, case).await);
     }
     assert!(differences.is_empty(), "{}", differences.join("\n\n"));
+}
+
+/// A pack without a pull marker, where Python reuses what is there: the
+/// port leaves every file as the Hub publishes it, and fetches only an LFS
+/// file that is not.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pull_verifies_a_pack_without_a_marker() {
+    let index = index();
+    for (name, fetched) in PYTHON_REUSES {
+        let case = index["cases"]
+            .as_array()
+            .expect("cases")
+            .iter()
+            .find(|case| case["name"] == name)
+            .expect("a recorded case");
+        assert!(
+            text(&fixture(name)["stdout"], "stdout").contains("\"reused_existing\": true"),
+            "{name}: Python reuses the pack"
+        );
+        let argv: Vec<&str> = case["argv"]
+            .as_array()
+            .expect("argv")
+            .iter()
+            .map(|arg| text(arg, "an argument"))
+            .collect();
+        let repo_id = argv[1];
+        let setup = &index["setups"][text(&case["setup"], "setup")];
+        let (_dir, tmp) = temp_dir();
+        build(&tmp, setup);
+        let (server, fake) = serve(setup, &Faults::default()).await;
+        let done = run(&tmp, &server, &argv).await;
+        assert_eq!(done.code, 0, "{name}: {}{}", done.stdout, done.stderr);
+        let hub = &setup["hub"][repo_id];
+        let sha = text(&hub["main"], "main");
+        let want: Vec<String> = fetched
+            .iter()
+            .map(|file| format!("/{repo_id}/resolve/{sha}/{file}"))
+            .collect();
+        assert_eq!(fake.fetched(), want, "{name}: the files fetched");
+        let folder = format!("models/{}/", repo_id.replace('/', "--"));
+        let mut left = snapshot(&tmp);
+        let marker = left
+            .remove(&format!("{folder}.mtplx-source.json"))
+            .expect("the port records the pull");
+        assert!(marker.contains(sha), "{name}: {marker}");
+        let published: BTreeMap<String, String> = hub["contents"][sha]
+            .as_object()
+            .expect("contents")
+            .iter()
+            .map(|(file, content)| (format!("{folder}{file}"), text(content, file).to_owned()))
+            .collect();
+        assert_eq!(left, published, "{name}: the pack");
+    }
+}
+
+/// `pull` in text mode says why a `--repair-file` cannot be fetched, in
+/// Python's words.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_text_pull_names_the_files_the_hub_does_not_publish() {
+    let index = index();
+    let expected = fixture("pull_repair_unpublished_text");
+    let detail = text(&expected["stdout"], "stdout")
+        .lines()
+        .find_map(|line| line.strip_prefix("detail: "))
+        .expect("Python's detail")
+        .to_owned();
+    let argv: Vec<&str> = expected["argv"]
+        .as_array()
+        .expect("argv")
+        .iter()
+        .map(|arg| text(arg, "an argument"))
+        .collect();
+    let (_dir, tmp) = temp_dir();
+    let setup = &index["setups"]["damaged"];
+    build(&tmp, setup);
+    let (server, _fake) = serve(setup, &Faults::default()).await;
+    let done = run(&tmp, &server, &argv).await;
+    assert_eq!(done.code, 1);
+    assert!(done.stderr.contains(&detail), "{}", done.stderr);
+}
+
+/// Every `--repair-file` value `normalize_repair_files` refuses is refused
+/// by `pull` in the same words, before any request.
+#[tokio::test(flavor = "multi_thread")]
+async fn bad_repair_paths_are_refused_in_pythons_words() {
+    let setup = &index()["setups"]["damaged"];
+    let (_dir, tmp) = temp_dir();
+    build(&tmp, setup);
+    let (server, fake) = serve(setup, &Faults::default()).await;
+    let rows = fixture("repair_paths");
+    let mut refused = 0;
+    for row in rows.as_array().expect("rows") {
+        let given: Vec<&str> = row["given"]
+            .as_array()
+            .expect("given")
+            .iter()
+            .map(|path| text(path, "a path"))
+            .collect();
+        // No argument can hold a NUL: the unit test has that row.
+        if row["error"].is_null() || given.iter().any(|path| path.contains('\0')) {
+            continue;
+        }
+        let mut argv = vec!["pull", "Owner/Current"];
+        for path in given {
+            argv.extend(["--repair-file", path]);
+        }
+        let done = run(&tmp, &server, &argv).await;
+        let error = text(&row["error"], "error");
+        assert_eq!(done.code, 2, "{argv:?}: {}", done.stderr);
+        assert_eq!(done.stderr, format!("error: {error}\n"), "{argv:?}");
+        assert_eq!(done.stdout, "", "{argv:?}");
+        refused += 1;
+    }
+    assert!(refused >= 20, "the recorder's refusals are all there");
+    assert!(fake.requests.lock().expect("the request log").is_empty());
 }
 
 // ---- The Swift reader -----------------------------------------------------
@@ -764,6 +991,11 @@ async fn progress_json_keys_are_pythons_and_the_swift_reader_takes_them() {
         "update_none_progress",
         "drafter_install_progress",
         "drafter_broken_progress",
+        "repair_progress",
+        "repair_unpublished_progress",
+        "repair_bad_path_progress",
+        "pull_repair_progress",
+        "pull_repair_bad_path_progress",
     ] {
         let case = index["cases"]
             .as_array()

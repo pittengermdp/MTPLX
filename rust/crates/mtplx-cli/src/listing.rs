@@ -13,6 +13,7 @@
 //!                                          published revisions (network)
 //! mtplx-rs models --update [REPO...]       update installed packs (staged,
 //!   [--installed-path DIR]                 verified, swapped in whole)
+//!   [--repair-file REL_PATH]...            downloading these files again
 //!   [--json | --progress-json]
 //! mtplx-rs models --install-drafter REPO_OR_DIR [--dry-run]
 //!   [--json | --progress-json]             the optional drafter only
@@ -28,6 +29,7 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use crate::models::repair::Refusal;
 use crate::remove::{self, RemoveArgs};
 use anyhow::Result;
 use mtplx_api::pyjson::{ascii_escaped, sorted};
@@ -90,6 +92,11 @@ pub struct ModelsArgs {
     /// With one --update REPO: update this exact installed pack folder.
     #[arg(long, value_name = "DIR")]
     installed_path: Option<PathBuf>,
+    /// With one --update REPO: force a fresh re-download and atomic
+    /// replacement of a pack-relative file even when revisions match
+    /// (repeatable).
+    #[arg(long = "repair-file", value_name = "REL_PATH")]
+    repair_files: Vec<String>,
     /// The Hub `--check`, `--update` and `--install-drafter` ask:
     /// `HF_ENDPOINT`, else the public Hub (as Python's Hub client).
     #[arg(long, env = "HF_ENDPOINT", default_value = "https://huggingface.co")]
@@ -97,12 +104,15 @@ pub struct ModelsArgs {
 }
 
 /// What `--update` and `--install-drafter` read beyond the folders.
+#[derive(Clone, Copy)]
 struct ActionFlags<'a> {
     /// The Hub's base URL, without a trailing `/`.
     endpoint: &'a str,
     progress_json: bool,
     dry_run: bool,
     installed_path: Option<&'a Path>,
+    /// The files `--update` downloads again.
+    repair_files: &'a [String],
 }
 
 #[derive(clap::Subcommand)]
@@ -219,8 +229,9 @@ pub fn list_run(args: &ListArgs) -> Result<ExitCode> {
 pub fn models_run(args: &ModelsArgs) -> Result<ExitCode> {
     let top = &args.list;
     // Python's `cmd_list_public` takes the subcommands that act first, then
-    // `--install-drafter`, `--update` and `--check`, in that order: only a
-    // listing (no subcommand, or `list`) becomes one of them.
+    // `--install-drafter`, `--update` (which `--repair-file` needs) and
+    // `--check`, in that order: only a listing (no subcommand, or `list`)
+    // becomes one of them.
     let listing = match &args.action {
         None => Some(Options::new(top, None, false)),
         Some(ModelsAction::List(sub)) => Some(Options::new(top, Some(&sub.shared), false)),
@@ -232,12 +243,20 @@ pub fn models_run(args: &ModelsArgs) -> Result<ExitCode> {
             progress_json: args.progress_json,
             dry_run: args.dry_run,
             installed_path: args.installed_path.as_deref(),
+            repair_files: &args.repair_files,
         };
         if let Some(target) = &args.install_drafter {
             return install_drafter::run(&options, target, &flags);
         }
         if let Some(targets) = &args.update {
             return update::run(&options, targets, &flags);
+        }
+        if !args.repair_files.is_empty() {
+            let refusal = Refusal {
+                message: "--repair-file requires --update REPO",
+                event_detail: false,
+            };
+            return Ok(refusal.report(options.json, args.progress_json));
         }
         if args.check {
             return check::run(&options, &args.endpoint);

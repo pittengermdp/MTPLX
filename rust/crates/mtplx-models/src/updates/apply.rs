@@ -37,7 +37,7 @@ use crate::local::{
 use crate::pull::events::{
     Events, Transfer, directory_size, failure_detail, sanitize, stale_transients,
 };
-use crate::pull::{PullFailure, PullOptions, PullSummary, pull_to};
+use crate::pull::{PullFailure, PullOptions, PullSummary, pull_to, unpublished_files};
 
 /// `STALE_SUFFIX`: a file an interrupted update set aside.
 const STALE_SUFFIX: &str = ".stale";
@@ -59,6 +59,9 @@ pub struct UpdateRequest<'a> {
     /// The revision the models manifest publishes; `None` for the Hub's
     /// default branch.
     pub revision: Option<&'a str>,
+    /// Files to download again even when the installed copy looks right
+    /// (`--repair-file`), by their path within the repository.
+    pub repair_files: &'a [String],
 }
 
 /// Why an update (or a drafter install) failed, with Python's
@@ -349,7 +352,8 @@ pub async fn update_cached_model(
     let marker = read_source_marker(destination);
     let snapshot = snapshot(request).await;
     let remote = snapshot.files.as_ref().filter(|files| !files.is_empty());
-    let plan = SeedPlan::new(destination, marker.as_ref(), remote)?;
+    check_repairs(request, snapshot.sha.as_deref(), remote)?;
+    let plan = SeedPlan::new(destination, marker.as_ref(), remote, request.repair_files)?;
     let revision = request.revision.map(str::to_owned).or(snapshot.sha.clone());
     let staging = Staging::acquire(destination, "update-staging")
         .map_err(|error| UpdateFailure::io(&error))?;
@@ -390,11 +394,47 @@ async fn snapshot(request: &UpdateRequest<'_>) -> Snapshot {
     query_repo_snapshot(&hub, request.repo_id, request.revision).await
 }
 
+/// Refuse to repair a file the snapshot (at `sha`) does not list, or any
+/// file when the Hub gave no listing, before anything is staged.
+fn check_repairs(
+    request: &UpdateRequest<'_>,
+    sha: Option<&str>,
+    remote: Option<&SnapshotFiles>,
+) -> Result<(), UpdateFailure> {
+    let (repo_id, repairs) = (request.repo_id, request.repair_files);
+    let Some(first) = repairs.first() else {
+        return Ok(());
+    };
+    let refusal = match remote {
+        None => Some((
+            format!(
+                "{repo_id}: cannot verify --repair-file target(s) ({}): remote revision file \
+                 listing is unavailable",
+                repairs.join(", ")
+            ),
+            first.clone(),
+        )),
+        Some(remote) => unpublished_files(repo_id, request.revision.or(sha), repairs, |name| {
+            remote.contains_key(name)
+        }),
+    };
+    match refusal {
+        None => Ok(()),
+        Some((message, file)) => Err(UpdateFailure {
+            message: sanitize(&message),
+            phase: "metadata",
+            file: Some(sanitize(&file)),
+            http_status: None,
+        }),
+    }
+}
+
 fn pull_options(request: &UpdateRequest<'_>, revision: &str) -> PullOptions {
     PullOptions {
         endpoint: request.endpoint.to_owned(),
         revision: revision.to_owned(),
         token: request.token.map(str::to_owned),
+        repair_files: request.repair_files.to_vec(),
     }
 }
 
@@ -544,6 +584,7 @@ fn staged_path(staging: &Path, relative: &str) -> Result<PathBuf, UpdateFailure>
 /// What the staging folder starts with: the pack's files the new revision
 /// keeps unchanged.
 struct SeedPlan<'a> {
+    /// The files the revision changed, and those to repair.
     changed: BTreeSet<String>,
     recorded: BTreeSet<String>,
     remote: Option<&'a SnapshotFiles>,
@@ -554,6 +595,7 @@ impl<'a> SeedPlan<'a> {
         destination: &Path,
         marker: Option<&Map<String, Value>>,
         remote: Option<&'a SnapshotFiles>,
+        repairs: &[String],
     ) -> Result<Self, UpdateFailure> {
         let recorded: BTreeSet<String> = marker
             .and_then(|marker| marker.get("files"))
@@ -565,11 +607,10 @@ impl<'a> SeedPlan<'a> {
                 staged_path(destination, name)?;
             }
         }
-        let changed = if remote.is_some() && !recorded.is_empty() {
-            diff_against_remote(marker, remote).1.into_iter().collect()
-        } else {
-            BTreeSet::new()
-        };
+        let mut changed: BTreeSet<String> = repairs.iter().cloned().collect();
+        if remote.is_some() && !recorded.is_empty() {
+            changed.extend(diff_against_remote(marker, remote).1);
+        }
         Ok(Self {
             changed,
             recorded,
