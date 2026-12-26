@@ -8380,6 +8380,9 @@ and what its bits were held to.
   rows, which had cancelled what the drafter's kernels won.
 - **Prompt chunks:** the GDN's work around its recurrence, the wide stream read, the expert block's last steps,
   dense multiplies for wide projections, launches inside a chunk, and the narrow tile plan.
+- **Forwards launch layer by layer** (`MTPLX_QWEN4_LAUNCH_AHEAD`, now 1): on 12 layers of the pack that took about
+  0.6 to 0.7 ms off a token and off a verify of 4 rows, and 0.27 ms off a block draft. On the slice the round
+  is then bound by the GPU, which argues against item 13's replay engine; the full pack decides.
 - **Two bugs found on the way**, on `main` since 71e8e9e1: sampled one-token requests were decoded greedily, and
   a lane that left a batch could repeat a stale token.
 
@@ -8390,6 +8393,7 @@ Not ported:
 3. Python's 4,096-row prompt chunks. `MTPLX_PREFILL_CHUNK_SIZE=4096` gives the port the same spans, so that one
    is an arm to time, not code to write.
 4. Python's own 4-bit multiply for blocks of 5 or more rows (`nax_q4_matmul`), which serves widths 6 and 8.
+5. Python's deferred commit (`gdn_deferred_verify`): the kept rows' recurrence inside the next verify's launch.
 
 **What decides it:** one quiet window with block-drafted arms, greedy and sampled, beside the one-token ones, and
 each lane switched off by itself. Until then this section claims bits and launch counts, and no speed.

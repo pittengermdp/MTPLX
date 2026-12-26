@@ -28,7 +28,7 @@ use mtplx_mlx::mlx_rs::ops::{
     QuantizationMode, QuantizeOptions, arange, argpartition_axis, broadcast_to, concatenate, le,
     lt, matmul, quantize, zeros_dtype,
 };
-use mtplx_mlx::mlx_rs::transforms::eval;
+use mtplx_mlx::mlx_rs::transforms::{async_eval, eval};
 use mtplx_mlx::mlx_rs::{Array, Dtype};
 use mtplx_mlx::{DenseLinear, QuantizedLinear, narrow, silu};
 use serde::Deserialize;
@@ -39,6 +39,7 @@ use crate::fused::Fused;
 use crate::gdn::inv_sqrt;
 use crate::glue::Joinable;
 use crate::kv_int8::Mirror;
+use crate::launch_ahead::{LaunchAhead, launches_after};
 use crate::model::NamedArray;
 use crate::qsa::QsaCache;
 use crate::ranked::{self, Law};
@@ -864,6 +865,9 @@ impl BlockDrafter {
                 .map_or(&self.norm, |next| &next.input_norm);
             x = rms_norm(&out, Some(next_norm), self.spec.eps)?;
             residual = out;
+            if launches_after(index, self.layers.len(), LaunchAhead::layers()) {
+                async_eval([&x, &residual])?;
+            }
         }
         Ok(x.index((0, 1..)))
     }

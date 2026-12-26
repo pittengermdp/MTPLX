@@ -477,8 +477,9 @@ launches, 17-row drafts included. The tests hold every width to the one-row laun
 
 **Starting the GPU during the build.** `MTPLX_QWEN4_LAUNCH_AHEAD=N` hands MLX a decode forward (one token, a
 drafted verify, a few lanes) every `N` layers while the host builds the rest
-(`crates/mtplx-qwen4/src/launch_ahead.rs`). MLX descends into unscheduled inputs only, so nothing is computed
-twice, and the same 1,280 steps are identical at `N=1`. Off by default until it is timed.
+(`crates/mtplx-qwen4/src/launch_ahead.rs`); the block drafter's own layers go the same way. MLX descends into
+unscheduled inputs only, so nothing is computed twice, and the same 1,280 steps are identical at `N=1`. It was off
+until 2026-12-26 and is now 1, by the table in "Where a block-drafted round's time goes" below. `0` turns it off.
 
 `cargo run --release -p mtplx-engine --example decode_arms -- PACK PROMPT_TOKENS ROUNDS none experts all all+10`
 times arms in one process, in rotated blocks of one generation: `none`, `experts`, `reads`, `steps` or `all`,
@@ -555,7 +556,8 @@ not of the kernels. A row does not change with the drafts after it
 over 27 degrees, and one prefix was all of it: a near tie at the edge of the test's top 3, which rounding turned
 over, so one survivor stood in for another. The stock multi-row forward turns the same tie over. With the rows
 held, the same draws give 35 over 26. The committed tests run 500, for the MTP head and for the block drafter. No
-draft is accepted on the slice, so it tests rejections only.
+draft is accepted on the 4-layer slice, so it tests rejections only. On 6 layers some are, and the law holds with
+them: 25.3 over 26 for the block drafter (6 accepted), 26.1 over 26 for the MTP head (97 accepted).
 
 **Two bugs these tests found, on `main` since 71e8e9e1 (2026-12-24).** A sampled request on the solo one-token
 path took the step's argmax, so it was greedy whatever its temperature. And a lane that left a batch could emit
@@ -567,6 +569,35 @@ loaded pack, so their paired differences hold up better than their totals: `deco
 `verify_arms` (a drafted verify, rows held or free) and `draft_arms` (a block of drafts; the 4-layer slice is enough
 for it, because a slice holds the whole drafter). Under other sessions' load, 100 rounds of `draft_arms` at width 4
 had a draft at 6.9 ms with neither drafter lane and 3.8 with both, faster in 91 of them.
+
+## Where a block-drafted round's time goes (2026-12-26)
+
+Slices of the served pack (its first 6 or 12 trunk layers and the whole drafter), beside production, load 5 to 9.
+Paired arms of one process are good; totals are not, and nothing here is a full-pack figure.
+
+**The GPU waited for the host.** A round reads its drafts on the host before it can build the verify, and the verify
+was built whole before it was launched. Launching each layer as it is built, 12 layers, median ms:
+
+| launch every | one token | verify, 4 rows | block draft of 3 |
+| --- | --- | --- | --- |
+| whole | 4.57 | 6.15 | 1.54 |
+| 1 layer | 3.98 | 5.43 (60 of 60 rounds faster) | 1.27 (80 of 80) |
+| 2 layers | 4.10 | 5.58 | 1.41 |
+| 3 layers | 4.26 | 5.61 | 1.45 |
+| 5 layers | 4.27 | 5.73 | |
+
+So one layer is the default. Launching the first layers one by one and the rest in pairs was no better. Nor was
+launching a commit as soon as it is decided: whole rounds with and without it were within noise.
+
+**What Python still has.** Production's overlay carries the compiled replay engine; a checkout without it runs its
+rounds unreplayed, so time the port against `BENCH_PYTHON_PATH=$HOME/.mtplx/overlay-hol/pkg` only. The engine's own
+report for 12 layers: a verify of 4 rows is 255 launches, 4.77 ms of GPU and 5.12 ms in all; a draft is 123 launches,
+1.14 and 1.28 ms. The port's verify is about 275 steps and 4.96 ms of GPU. With every layer launched as it is built
+the port is bound by the GPU, so what is left is launches, not the host:
+
+- Python commits a GDN layer's kept rows inside the next verify's own launch (`gdn_deferred_verify`); the port runs
+  one launch a layer for them.
+- Its sparse attention takes fewer launches (the QSA cuts named as not ported).
 
 ## The tile plan is not what caps the MoE block at decode (2026-12-24)
 

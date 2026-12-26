@@ -2,7 +2,7 @@
 //!
 //! A decode step, or a drafted verify, needs its tokens on the host (the n-gram table is read by token id), so the
 //! GPU has nothing to do from the moment they are read until the forward's graph is built and launched. Handing
-//! MLX the layers built so far, every few layers, lets the GPU work through them while the host builds the rest.
+//! MLX the layers built so far, each as it is built, lets the GPU work through them while the host builds the rest.
 //!
 //! No value changes. `async_eval` runs what its argument needs and nothing twice: a later evaluation takes an
 //! array that is already launched as it is (`eval_impl` descends into unscheduled inputs only), and the launches
@@ -11,12 +11,13 @@
 use std::cell::Cell;
 use std::sync::OnceLock;
 
-/// Layers between launches of a decode forward: one token, a drafted verify, or a few lanes of either. `0` builds
-/// the whole forward first.
+/// Layers between launches of a decode forward: one token, a drafted verify, or a few lanes of either; and of the
+/// block drafter's own layers. `0` builds the whole forward first.
 const SWITCH: &str = "MTPLX_QWEN4_LAUNCH_AHEAD";
 
-/// Unset, a forward is built whole and then launched.
-const DEFAULT: usize = 0;
+/// Unset, every layer is launched as it is built. On 6 and 12 layers of the served pack that beat every wider
+/// interval and none, for one token, a verify of 4 rows and a block draft (`rust/tools/parity/README.md`).
+const DEFAULT: usize = 1;
 
 /// Layers between launches of a prompt chunk, as Python's switch of this name: each takes the stream and the
 /// layers' recurrent states, so that a layer's intermediates end with it. `0` launches the chunk whole.
