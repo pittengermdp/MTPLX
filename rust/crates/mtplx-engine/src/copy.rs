@@ -12,6 +12,9 @@
 
 use serde::{Deserialize, Serialize};
 
+#[cfg(test)]
+mod timing;
+
 /// Tokens of generated tail that must occur in the prompt.
 const SPAN: usize = 10;
 /// Occurrences looked at per probe, latest first.
