@@ -1306,7 +1306,6 @@ is 3.0% rms of the stock block's output, and 1.35% through an attention layer.
 It is also about ten times slower than the stock call at every served shape,
 100 to 2,048 rows, and Python's own lane, timed the same way, is as slow. The
 model-level KL gate has not been run.
-||||||| 22d4ff52
 
 ## S-Mode's 8-bit hyper-connection verify read
 
