@@ -32,8 +32,8 @@
         const size_t s_row1_off = has_row1 ? 32u : 0u;
         const device bfloat* x_p = x + lane * 8u;
         const device uchar* w_p = (const device uchar*)router_weights + (size_t)row0 * 2048u + lane * 8u;
-        const device bfloat* s_p = router_scales + (size_t)row0 * 32u + lane / 8u;
-        const device bfloat* b_p = router_biases + (size_t)row0 * 32u + lane / 8u;
+        auto s_p = router_scales + (size_t)row0 * 32u + lane / 8u;
+        auto b_p = router_biases + (size_t)row0 * 32u + lane / 8u;
         float ra = 0.0f, rb = 0.0f;
         
             for (uint k = 0u; k < 2048u; k += 256u) {

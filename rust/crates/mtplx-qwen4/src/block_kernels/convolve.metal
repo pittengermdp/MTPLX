@@ -17,9 +17,9 @@
             acc += (b_val + d_val) * xv;
         }
     }
-    const T conv_out = T(acc);
     if (ADDS) {
-        out[r * uint(WIDTH) + w] = T(float(residual[r * uint(WIDTH) + w]) + float(conv_out));
+        const T conv_out = T(acc);
+    out[r * uint(WIDTH) + w] = T(float(residual[r * uint(WIDTH) + w]) + float(conv_out));
     } else {
-        out[r * uint(WIDTH) + w] = conv_out;
+        out[r * uint(WIDTH) + w] = T(acc);
     }

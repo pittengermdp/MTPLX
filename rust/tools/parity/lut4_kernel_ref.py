@@ -63,7 +63,7 @@ import mlx.core as mx
 import numpy as np
 
 from mtplx import nax_detect
-from mtplx.kernels import moe_sorted_gather_nax, prefill_moe_tiles
+from mtplx.kernels import library_headers, moe_sorted_gather_nax, prefill_moe_tiles
 from mtplx.models.qwen4_exp import Lut4SwitchLinear
 
 EXPERTS = 64
@@ -222,7 +222,12 @@ def main() -> None:
         "top_k": TOP_K,
         "metal": {
             "tile_header": text_digest(headers + "\n" + prefill_moe_tiles._LUT4_HEADER),
-            "tile_source": text_digest(prefill_moe_tiles._SOURCE),
+            # What Python wraps around integral_constant.h for Metal before 3.2 (macOS 14).
+            "header_shim": {
+                "before": library_headers._METAL_31_REMOVE_ADDRSPACE_PRE,
+                "after": library_headers._METAL_31_REMOVE_ADDRSPACE_POST,
+            },
+            "tile_source": text_digest(prefill_moe_tiles._SOURCE_DIRECT_STATIC),
             "lut4_header": text_digest(prefill_moe_tiles._LUT4_HEADER),
             "fwht32_source": text_digest(prefill_moe_tiles._FWHT32_VEC_SRC),
         },

@@ -865,6 +865,9 @@ fn tile_template_args(
         flag("LUT4", true),
         flag("OUT_H32", switch.out_h32),
         flag("HAS_OUT_SIGNS", out_signs.is_some()),
+        // Python's wide verify of six to eight streams lists its tiles instead of prefix-summing them. The
+        // port always prefix-sums.
+        flag("DIRECT_TILES", false),
         int("TMF", plan.tm),
         int("TNF", plan.tn),
         // Bound, not assumed. The shader names this `BNW` and declares `constexpr int BN = BNW;`, because a
@@ -1214,15 +1217,38 @@ mod tests {
         }
     }
 
+    /// The tile header with Python's shim for Metal before 3.2 (macOS 14)
+    /// around `integral_constant.h`. Metal 3.2 compiles the shim out, and the
+    /// MLX the port links needs macOS 26.2, so the port leaves it out.
+    fn with_macos_14_shim(header: &str, metal: &Value) -> String {
+        let shim = |part: &str| {
+            let text = metal["header_shim"][part].as_str().expect("a shim part");
+            format!("{text}\n")
+        };
+        let path = "mlx/backend/metal/kernels/steel/utils/integral_constant.h";
+        let vendored = crate::metal::vendored_header(path).expect("the vendored header");
+        // Its last lines, from the first after its includes.
+        let start = vendored.find("#pragma METAL internals").expect("a pragma");
+        let body = format!("\n{}", &vendored[start..]);
+        assert_eq!(header.matches(&body).count(), 1, "one integral_constant.h");
+        let trait_name = "metal::remove_addrspace_t";
+        assert!(body.contains(trait_name), "nothing left for the shim");
+        let shimmed = body.replace(trait_name, "MTPLX_METAL_REMOVE_ADDRSPACE_T");
+        header.replace(
+            &body,
+            &format!("{}{shimmed}{}", shim("before"), shim("after")),
+        )
+    }
+
     /// The Metal text the kernels are built from is Python's, byte for
     /// byte: the tile kernel's header (MLX's headers as `_mlx_headers`
-    /// assembles them, then `_LUT4_HEADER`), its body, and the FWHT32
-    /// kernel's body.
+    /// assembles them, then `_LUT4_HEADER`) but for a shim the port has no
+    /// use for, its body, and the FWHT32 kernel's body.
     #[test]
     fn the_metal_text_is_pythons() -> Result<()> {
         let metal = &python()["metal"];
         assert_eq!(
-            text_digest(&tile_header()?),
+            text_digest(&with_macos_14_shim(&tile_header()?, metal)),
             metal["tile_header"],
             "tile header"
         );
@@ -1490,6 +1516,7 @@ mod tests {
                 "LUT4",
                 "OUT_H32",
                 "HAS_OUT_SIGNS",
+                "DIRECT_TILES",
                 "TMF",
                 "TNF",
                 "BNW", // the port's one addition; Python bakes this width into the shader text instead

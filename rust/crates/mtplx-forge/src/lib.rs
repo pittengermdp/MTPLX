@@ -28,7 +28,7 @@ use std::fmt;
 
 /// The MTPLX release whose forge this crate reproduces; stamped into packs as
 /// `mtplx_version`, as the Python forge stamps its own version.
-pub const MTPLX_VERSION: &str = "3.0.0";
+pub const MTPLX_VERSION: &str = "3.1.0";
 
 /// A forge failure: the message Python prints on stderr and its exit code.
 #[derive(Debug, Clone, PartialEq, Eq)]
