@@ -368,7 +368,7 @@ pub(crate) fn sha256_hex(path: &Path) -> Option<String> {
 
 /// `_file_git_blob_sha1`: the git blob id of the file's bytes.
 pub(crate) fn git_blob_sha1(path: &Path) -> Option<String> {
-    let size = path.symlink_metadata().ok()?.len();
+    let size = path.metadata().ok()?.len();
     file_digest::<Sha1>(path, format!("blob {size}\0").as_bytes())
 }
 
