@@ -1709,7 +1709,12 @@ class DFlash2Drafter(nn.Module):
         """
         head = self.draft_unembed if self.draft_unembed is not None else target_unembed
         if isinstance(head, AffineWeight):
-            logits = head.product(draft_hidden)
+            x_head = (
+                draft_hidden
+                if draft_hidden.dtype == head.scales.dtype
+                else draft_hidden.astype(head.scales.dtype)
+            )
+            logits = head.product(x_head)
         else:
             logits = draft_hidden.astype(head.dtype) @ head.T
         valid_v = self.cfg.effective_vocab_size
@@ -2095,7 +2100,7 @@ class DFlash2Drafter(nn.Module):
             object.__setattr__(self, "_warned_batch_multi_slot_eager", True)
             _LOG.warning(
                 "Inkling DFlash2 multi-slot batch drafting (bsz=%d) running eager MLX path "
-                "(decline=%s); native replay serves singleton bsz=1 rounds only.",
+                "(decline=%s).",
                 bsz,
                 "dflash2_draft_batch_multi_slot_eager",
             )

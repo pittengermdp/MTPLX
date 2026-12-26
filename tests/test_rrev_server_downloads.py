@@ -974,7 +974,10 @@ def test_f8_inkling_reasoning_split_and_ordinary_chat_nonstream_and_stream_repai
     assert len(calls) == 2
     assert calls[0]["max_tokens"] == 8
     assert calls[1]["max_tokens"] == 4
-    assert resp_cap.json()["usage"]["completion_tokens"] == 8
+    cap_usage = resp_cap.json()["usage"]
+    assert cap_usage["prompt_tokens"] == len(calls[0]["prompt_ids"])
+    assert cap_usage["completion_tokens"] == 8
+    assert cap_usage["total_tokens"] == len(calls[0]["prompt_ids"]) + 8
 
     calls.clear()
     sresp_cap = client.post(
@@ -998,7 +1001,9 @@ def test_f8_inkling_reasoning_split_and_ordinary_chat_nonstream_and_stream_repai
     ]
     final_usage = [ev["usage"] for ev in stream_events if ev.get("usage")]
     assert final_usage
+    assert final_usage[-1]["prompt_tokens"] == len(calls[0]["prompt_ids"])
     assert final_usage[-1]["completion_tokens"] == 8
+    assert final_usage[-1]["total_tokens"] == len(calls[0]["prompt_ids"]) + 8
 
     # When pass 1 already consumes max_tokens (4 >= 4), skip repair entirely.
     calls.clear()
@@ -1172,7 +1177,17 @@ def test_f10_atomic_drafter_and_trunk_updates_never_mix_revisions(
     (drafter / "model.safetensors").write_bytes(old_wt)
 
     new_cfg = b'{"ver": 2, "resized": true}'
-    new_wt = b"new-weights-version-2-much-longer"
+    _wt_payload = b"new-weights-version-2-much-longer"
+    _wt_hdr = json.dumps(
+        {
+            "w": {
+                "dtype": "U8",
+                "shape": [len(_wt_payload)],
+                "data_offsets": [0, len(_wt_payload)],
+            }
+        }
+    ).encode("utf-8")
+    new_wt = struct.pack("<Q", len(_wt_hdr)) + _wt_hdr + _wt_payload
     d_meta = {
         "config.json": {"size": len(new_cfg), "sha256": hashlib.sha256(new_cfg).hexdigest()},
         "model.safetensors": {"size": len(new_wt), "sha256": hashlib.sha256(new_wt).hexdigest()},

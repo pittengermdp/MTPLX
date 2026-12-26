@@ -542,10 +542,14 @@ def test_with_the_production_v3_flag_one_row_keeps_the_v3_read(monkeypatch, tmp_
     model, report = _installed_model()
     assert report["installed"], report
     reader = model.layers[0].attn_hyper_connection
-    # The device probe dispatches the v3 kernels once itself; take it first.
+    x1, block1, gates1 = _stream(FAMILY, 1, seed=19)
+    # The device probe dispatches the v3 kernels once itself; take it first, for
+    # the geometry and element type the reader asks about.
     # So does the probe of launch cut hc_v3_pending, whose read is the v3 read
     # with the pending write inside its first kernel: either entry is the v3 read.
-    served_v3 = hyper_connection_v3.device_supports_hyper_v3()
+    served_v3 = hyper_connection_v3.device_supports_hyper_v3(
+        reader.hc_count, reader.hidden_size, int(reader.input_mix_weight_down.weight.shape[0]), x1.dtype
+    )
     from mtplx.kernels import launch_cuts
 
     launch_cuts.serves(hyper_connection_v3.PENDING_CUT)
@@ -558,7 +562,6 @@ def test_with_the_production_v3_flag_one_row_keeps_the_v3_read(monkeypatch, tmp_
             return _real(*args, **kwargs)
 
         monkeypatch.setattr(hyper_connection_v3, name, counted)
-    x1, block1, gates1 = _stream(FAMILY, 1, seed=19)
     with compiled_step_body():
         one = reader(x1, pending=(block1, gates1))
     mx.eval(*one)

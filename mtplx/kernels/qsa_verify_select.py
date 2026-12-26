@@ -121,7 +121,7 @@ _SCORES_SOURCE = r"""
     const size_t raw_base = row_idx * HEADS * nb;
     const size_t out_base = row_idx * nb;
     for (uint b = thread_position_in_grid.x; b < nb; b += stride) {
-        const device float* column = raw + raw_base + b;
+        auto column = raw + raw_base + b;
         // MLX's small column reduce: +0, then the heads in order.
         float total = 0.0f;
         for (uint h = 0; h < HEADS; ++h) {
@@ -495,7 +495,7 @@ _MASK_SOURCE = r"""
     threadgroup_barrier(mem_flags::mem_threadgroup);
     const int qpos = pos[0] + int(s);
     const int visible = (qpos + 1) / RATIO;
-    const device uint32_t* top = part + size_t(s) * nb + (nb - k);
+    auto top = part + size_t(s) * nb + (nb - k);
     for (uint j = tid; j < k; j += lanes) {
         uint block = top[j];
         if (int(block) < visible) {
@@ -538,7 +538,7 @@ _MASK_CHUNKED_SOURCE = r"""
     const size_t width = size_t(total_blocks) * size_t(RATIO);
     const uint n_chunks = uint((width + size_t(CHUNK) - 1u) / size_t(CHUNK));
     const uint stride_tgs = threadgroups_per_grid.x;
-    const device uint32_t* top = part + size_t(s) * cols + (cols - k);
+    auto top = part + size_t(s) * cols + (cols - k);
     device bool* row = mask + size_t(s) * width;
 
     for (uint chunk_idx = threadgroup_position_in_grid.x; chunk_idx < n_chunks; chunk_idx += stride_tgs) {
@@ -953,7 +953,7 @@ _RADIX_TOPK_SOURCE = r"""
     const uint row = threadgroup_position_in_grid.y;
     const uint nb = masked_shape[1];
     const uint k_eff = metal::min(uint(TOPK), nb);
-    const device float* row_ptr = masked + size_t(row) * size_t(nb);
+    auto row_ptr = masked + size_t(row) * size_t(nb);
 
     uint keys[PER];
     for (uint j = 0u; j < PER; ++j) {
@@ -1106,17 +1106,36 @@ _RADIX_TOPK_SOURCE = r"""
 """
 
 
-def _radix_tg_and_per(nb: int) -> tuple[int, int]:
-    """Choose ``(tg_size, per_thread)`` strictly respecting Apple M1 ``<= 512`` cap."""
+def _radix_max_tg_for_device() -> int:
+    """Return max radix TG size: 256 on M1/M2 (Apple7/Apple8), 512 on M3/M4, 1024 on M5 NAX."""
+    from mtplx.kernels.hc_prefill import device_high_register_threadgroup_cap
     from mtplx.nax_detect import nax_available
 
+    hi_cap = int(device_high_register_threadgroup_cap())
+    if hi_cap < 1024:
+        return 256
+    return 1024 if nax_available() else 512
+
+
+def _single_pass_max_blocks_for_device() -> int:
+    """Max blocks fitting ``per <= 64`` within the device's safe radix TG cap."""
+    return min(SINGLE_PASS_MAX_BLOCKS, _radix_max_tg_for_device() * 64)
+
+
+def _radix_tg_and_per(nb: int) -> tuple[int, int]:
+    """Choose ``(tg_size, per_thread)`` respecting M1/M2 ``<= 256``, M3/M4 ``<= 512``, M5 ``<= 1024``."""
     n = max(1, int(nb))
-    tg = 1024 if (n > 16384 and nax_available()) else 512
-    if not nax_available():
-        tg = min(tg, 512)
+    max_tg = _radix_max_tg_for_device()
+    if max_tg <= 256:
+        tg = 256
+    else:
+        tg = 1024 if (n > 16384 and max_tg >= 1024) else 512
     per = max(1, (n + tg - 1) // tg)
     if per > 64:
-        raise ValueError(f"nb={nb} exceeds single-pass register budget (max {SINGLE_PASS_MAX_BLOCKS})")
+        raise ValueError(
+            f"nb={nb} exceeds single-pass register budget for tg={tg} "
+            f"(max {_single_pass_max_blocks_for_device()})"
+        )
     return tg, per
 
 
@@ -1153,7 +1172,7 @@ def single_pass_supported(
         return False
     cap = int(pooled.shape[1])
     active_nb = cap if nb is None else int(nb)
-    if not (1 <= active_nb <= cap and active_nb <= SINGLE_PASS_MAX_BLOCKS):
+    if not (1 <= active_nb <= cap and active_nb <= _single_pass_max_blocks_for_device()):
         return False
     return 1 <= int(topk) <= SINGLE_PASS_MAX_TOPK
 
@@ -1785,19 +1804,29 @@ def block_topk_select(
         base = mx.arange(nb, dtype=mx.uint32)
         return mx.broadcast_to(base, lead_shape + (nb,))
 
+    eff_chunk = max(int(chunk_size), 2 * k)
+    rows = int(masked.size) // nb
     if (
         _radix_topk_enabled()
-        and masked.ndim == 2
+        # Batched rows are independent threadgroups. Include up to eight
+        # eight-row panels, keeping small score vectors on the direct path.
+        and ((masked.ndim == 2 and 1 <= rows <= SINGLE_PASS_MAX_ROWS)
+             or (masked.ndim == 3 and 1 <= rows <= 64 and nb >= 2048))
         and masked.dtype == mx.float32
-        and 1 <= int(masked.shape[0]) <= SINGLE_PASS_MAX_ROWS
         and k <= SINGLE_PASS_MAX_TOPK
-        and nb <= SINGLE_PASS_MAX_BLOCKS
+        and nb <= _single_pass_max_blocks_for_device()
         and mx.metal.is_available()
         and mx.default_device() == mx.gpu
     ):
-        return radix_block_topk(masked, k)
+        if masked.ndim == 2:
+            return radix_block_topk(masked, k)
+        # Each (slot, query) is already causally masked. Radix emits winners
+        # by block id. Restore Metal's stable score order on just the k winners
+        # so the attention kernel sums in exactly its previous order.
+        indices = radix_block_topk(masked.reshape(rows, nb), k).reshape(*lead_shape, k)
+        scores = mx.take_along_axis(masked, indices, axis=-1)
+        return mx.take_along_axis(indices, mx.argsort(scores, axis=-1), axis=-1)
 
-    eff_chunk = max(int(chunk_size), 2 * k)
     if nb <= eff_chunk:
         return mx.argpartition(masked, kth=nb - k, axis=-1)[..., nb - k :].astype(mx.uint32)
 

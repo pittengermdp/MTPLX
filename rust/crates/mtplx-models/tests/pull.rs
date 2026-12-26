@@ -245,7 +245,7 @@ async fn a_fresh_pull_writes_files_and_markers() {
     assert_eq!(marker["repo_id"], json!("A/B"));
     assert_eq!(marker["revision"], json!("main"));
     assert_eq!(marker["resolved_sha"], json!(COMMIT));
-    assert_eq!(marker["engine_version"], json!("3.0.0"));
+    assert_eq!(marker["engine_version"], json!("3.1.0"));
     assert_eq!(
         marker["files"],
         json!({

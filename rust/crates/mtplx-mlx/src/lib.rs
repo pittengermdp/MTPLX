@@ -18,21 +18,25 @@ pub mod launches;
 mod linear;
 pub mod lut4;
 pub mod metal;
+pub mod moe_grouped;
 pub mod moe_tables;
 mod nax;
 pub mod qmm_pad;
 mod row_stable;
 mod safetensors;
+pub mod wide_rows;
 
 pub use linear::{
     DenseLinear, Lut4Half, Lut4Switch, QuantizedLinear, QuantizedRows, QuantizedSwitch, RowStable,
     RowStableKernels,
 };
 pub use lut4::{RoutePlan, ScheduleShare};
+pub use moe_grouped::{FusedExperts, GroupedMoe, Inject};
 pub use nax::{FORCE_FALLBACK, gpu_architecture, tensor_unit_hardware, tensor_units};
 pub use qmm_pad::QmmPad16;
 pub use row_stable::{RowStableStats, lane_vpt, qmv, qproduct, row_stable_stats};
 pub use safetensors::{SafetensorsHeader, TensorEntry};
+pub use wide_rows::WideRows;
 
 use mlx_rs::error::Exception;
 use mlx_rs::{Array, Dtype};

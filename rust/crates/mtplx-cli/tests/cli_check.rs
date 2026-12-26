@@ -333,10 +333,11 @@ fn python_marker(repo_id: &str, revision: &str, sha: &str, siblings: &[Value]) -
         .collect();
     format!(
         concat!(
-            r#"{{"engine_version": "3.0.0", "files": {{{}}}, "pulled_at": "$TIME", "#,
+            r#"{{"engine_version": "{}", "files": {{{}}}, "pulled_at": "$TIME", "#,
             r#""repo_id": "{}", "resolved_sha": "{}", "revision": "{}"}}"#,
             "\n"
         ),
+        mtplx_models::updates::PYTHON_ENGINE_VERSION,
         files.join(", "),
         repo_id,
         sha,

@@ -15,6 +15,7 @@ import os
 import sys
 import time
 import weakref
+from collections import OrderedDict
 from dataclasses import asdict, dataclass, field
 from functools import lru_cache, partial
 from typing import Any, Callable
@@ -1078,6 +1079,7 @@ class TensorOffsetQSACache:
         indexer_budget: int = 0,
         kv_i8: Any = None,
         kv_dtype: Any = None,
+        dense_window_widths: tuple[int, ...] | None = None,
     ) -> None:
         self.kv = kv
         self.kv_i8 = kv_i8
@@ -1104,6 +1106,15 @@ class TensorOffsetQSACache:
             self.capacity if dense_capacity is None else int(dense_capacity)
         )
         self.indexer_budget = int(indexer_budget)
+        # Verify widths that may read the bucketed dense capacity instead of the
+        # unbucketed parent width (all 1..8 query rows share the same small-query
+        # attention reduction classes in _dense_lane_rows).
+        widths = (
+            tuple(sorted({int(w) for w in dense_window_widths if int(w) > 0}))
+            if dense_window_widths is not None
+            else ()
+        )
+        self.dense_window_widths = widths or (_FIXED_M4_WINDOW_ROWS,)
         # "adopted" when from_qsa_cache took the stock buffers as they were,
         # "copied" when it padded or cut them into new arrays; None for a bank
         # built directly (a shadow twin, a test).
@@ -1380,6 +1391,11 @@ class TensorOffsetQSACache:
             indexer_budget=int(indexer_budget or 0),
             kv_i8=kv_i8_bank,
             kv_dtype=kv_dtype,
+            dense_window_widths=(
+                capacity_plan.dense_window_widths
+                if capacity_plan is not None
+                else (_FIXED_M4_WINDOW_ROWS,)
+            ),
         )
         bank.promotion = (
             "quantized_int8"
@@ -1459,9 +1475,9 @@ class TensorOffsetQSACache:
         if not rows_gather or int(bucket) <= 0:
             return None
         quantum = math.lcm(max(1, int(ratio)), max(1, int(kv_step)))
-        if rows % quantum:
-            return None
         bucket_rows = quantum * ((int(bucket) + quantum - 1) // quantum)
+        if rows % bucket_rows:
+            return None
         if rows - planned > bucket_rows:
             return None
         return rows
@@ -1490,7 +1506,7 @@ class TensorOffsetQSACache:
             # through the matrix path, whose rounding follows the key length
             # row by row, and a narrow one (a block cut short, a last round)
             # simply keeps the parent's arithmetic.
-            return self.capacity if rows == _FIXED_M4_WINDOW_ROWS else self.dense_capacity
+            return self.capacity if rows in self.dense_window_widths else self.dense_capacity
         return self.capacity
 
     def selector_pooled(self, pooled: mx.array, rows: int) -> mx.array:
@@ -2203,7 +2219,40 @@ def _record_permanent_eager(
 # (mx.compile re-traces on leaf-shape changes) always use live scratch
 # containers, and the host counts the traces the program holds. See
 # CompiledVerifyBank._shared_or_new_verify_step.
-_SHARED_VERIFY_STEPS: dict[tuple, tuple[Any, dict[str, Any], Any]] = {}
+_SHARED_VERIFY_STEPS: OrderedDict[tuple, tuple[Any, dict[str, Any], Any]] = OrderedDict()
+
+# Cap total distinct shared compiled verify programs held process-wide (#546).
+# Workloads cycling through multiple widths, temperatures, json_schema read
+# plans, or rope_delta modes create distinct global keys; bounding the table as
+# an LRU prevents unbounded host-memory accumulation across long sessions.
+_SHARED_VERIFY_MAX_PROGRAMS = 16
+
+
+def _shared_verify_max_programs() -> int:
+    raw = str(os.environ.get("MTPLX_COMPILED_VERIFY_MAX_PROGRAMS", "")).strip()
+    if not raw:
+        return _SHARED_VERIFY_MAX_PROGRAMS
+    try:
+        return max(1, int(raw))
+    except ValueError:
+        return _SHARED_VERIFY_MAX_PROGRAMS
+
+
+def clear_shared_verify_steps(runtime: Any | None = None) -> int:
+    """Drop cached shared verify programs (all or for one runtime) to reclaim host RAM (#546)."""
+    if runtime is None:
+        cleared = len(_SHARED_VERIFY_STEPS)
+        _SHARED_VERIFY_STEPS.clear()
+        return cleared
+    target_id = id(runtime)
+    to_drop = [
+        key
+        for key, (_fn, _host, rt_ref) in list(_SHARED_VERIFY_STEPS.items())
+        if (key and key[0] == target_id) or (rt_ref() is None) or (rt_ref() is runtime)
+    ]
+    for key in to_drop:
+        _SHARED_VERIFY_STEPS.pop(key, None)
+    return len(to_drop)
 
 # How many traces one shared program may hold before the next lookup replaces
 # it. MLX keeps every trace of a compiled function (its inputs, outputs and
@@ -2846,6 +2895,8 @@ class FixedM4CapacityPlan:
     # (_fixed_m4_dense_bucket); it goes with ``bucket``: an admission that
     # removes the bucket gets the exact bank on both lanes.
     dense_bucket: int = 0
+    # Verify widths admitted to read the dense-lane bucketed capacity.
+    dense_window_widths: tuple[int, ...] = (_FIXED_M4_WINDOW_ROWS,)
     # Requested coarse bucket saved when short-prompt early-gather sizing
     # (offset < indexer_budget) temporarily suppresses active bucketing.
     _early_gather_bucket: int = field(default=0, init=False, repr=False, compare=False)
@@ -5052,6 +5103,11 @@ class CompiledVerifyBank:
             extra_refs=2,
             quiet=quiet,
             planned=True,
+            # Full GDN captures return a view of the selected state row.
+            # Dropping that view during recording lets MLX recycle the entire
+            # previous stack for the next one, with a different input origin
+            # after each rejection. Keep those roots, still donate K/V.
+            root_nonbanks=bool(self._dense_view_rows and "states" in self._capture_layout()),
             windows=windows(
                 self._spec or [], len(args) - state_leaves, _decode_length(args[0]),
                 first_output=2 + self._capture_leaf_count(),
@@ -6590,6 +6646,7 @@ class CompiledVerifyBank:
             and not self.parity
             and not self.parity2
             and not extended_window
+            and return_hidden
             and _prewarm_enabled()
         ):
             # First compiled dispatch of a generation while coverage is
@@ -6623,9 +6680,27 @@ class CompiledVerifyBank:
                     "elapsed_s": 0.0,
                     "complete": False,
                 }
-            if fixed_m4_copy_windows_enabled() and (
-                (os.environ.get("MTPLX_CCOPY_BANK_PREWARM") or "").strip().lower()
-                not in {"0", "false", "no", "off"}
+            ccopy_prewarm_raw = (
+                os.environ.get("MTPLX_CCOPY_BANK_PREWARM") or ""
+            ).strip().lower()
+            # Keep startup copy-window prewarm aligned with prewarm_ladder and
+            # generation.py's opt-in MTPLX_CCOPY_BANK_PREWARM gate:
+            # - Never run when prewarm_ladder skipped due to a call/cache refusal
+            #   (length_outside_bank, batch_size, context_above_router, etc.).
+            # - On paged caches where prewarm_ladder walked eligible buckets, keep
+            #   on-default warmup for small copy windows (<=16) unless opted out.
+            # - On dense caches ("no_paged_entries"), stay off by default (matching
+            #   prewarm_ladder's deliberate dense no-op and generation.py) unless
+            #   MTPLX_CCOPY_BANK_PREWARM is explicitly truthy.
+            paged_walk_ok = bool(report.get("buckets") or report.get("already"))
+            dense_explicit_opt_in = (
+                ccopy_prewarm_raw in {"1", "true", "yes", "on"}
+                and report.get("skipped") == ["no_paged_entries"]
+            )
+            if (
+                fixed_m4_copy_windows_enabled()
+                and ccopy_prewarm_raw not in {"0", "false", "no", "off"}
+                and (paged_walk_ok or dense_explicit_opt_in)
             ):
                 try:
                     from .context_copy import (
@@ -6990,11 +7065,15 @@ class CompiledVerifyBank:
         """Install a whole round's committed leaves and count it as a compiled call."""
 
         self._mirror_commit(cache, leaves)
-        self.stats["calls"] += 1
-        self.stats["compiled_calls"] += 1
+        self.count_rounds(bucket, 1)
+
+    def count_rounds(self, bucket: int, count: int) -> None:
+        """A native burst publishes one final state for all confirmed forwards."""
+        self.stats["calls"] += count
+        self.stats["compiled_calls"] += count
         bucket_key = str(int(bucket))
-        self.stats["buckets"][bucket_key] = self.stats["buckets"].get(bucket_key, 0) + 1
-        self.stats["round_program_calls"] = int(self.stats.get("round_program_calls", 0)) + 1
+        self.stats["buckets"][bucket_key] = self.stats["buckets"].get(bucket_key, 0) + count
+        self.stats["round_program_calls"] = int(self.stats.get("round_program_calls", 0)) + count
 
     def round_restore(self, cache: Any, leaves: list[Any], bucket: int | None = None) -> None:
         """Put back the leaves an undone round started from. ``bucket``: the
@@ -7076,7 +7155,7 @@ class CompiledVerifyBank:
             report["complete"] = True
             return _finish()
         reason = self._fallback_reason(
-            input_ids, cache, True, consume_post_restore=False
+            input_ids, cache, True, consume_post_restore=False, dry_run=True
         )
         if reason is not None:
             report["skipped"].append(reason)
@@ -7231,66 +7310,80 @@ class CompiledVerifyBank:
         ceiling = max(self.max_verify_len, _ccopy_bank_max_len())
         variant_key = str(hidden_variant or "")
         runtime_id = _runtime_token(self.runtime)
-        for length in sorted({int(item) for item in lengths}):
-            if length <= self.max_verify_len or length > ceiling:
-                report["skipped"].append(f"m{length}:outside_extended_window")
-                continue
-            probe = mx.zeros((1, length), dtype=mx.int32)
-            reason = self._fallback_reason(
-                probe,
-                cache,
-                True,
-                consume_post_restore=False,
-                extended_window=True,
-            )
-            if reason is not None:
-                report["skipped"].append(f"m{length}:{reason}")
-                continue
-            try:
-                bucket = self._resolve_bucket(cache, length)
-                if bucket is None:
-                    report["skipped"].append(f"m{length}:capacity_overflow")
-                    continue
-                if (
-                    runtime_id,
-                    length,
-                    variant_key,
-                    int(bucket),
-                ) in _PREWARMED_BUCKETS:
-                    report["skipped"].append(f"m{length}:already")
-                    continue
-                self._ensure_shadow(cache)
-                self._apply_bucket(cache, bucket)
-                state_in = self._read_state_leaves(cache)
-                if state_in is None:
-                    report["skipped"].append(f"m{length}:empty_state_leaf")
-                    continue
-                key = self._verify_key(length, hidden_variant, bucket)
-                fn = self._verify_program(key, length, hidden_variant)
-                length_started = time.perf_counter()
-                outputs = fn(probe, *self._rope_args(), *state_in)
-                mx.eval(*outputs)
-                report["lengths"].append(
-                    {
-                        "m": int(length),
-                        "bucket": int(bucket),
-                        "s": round(time.perf_counter() - length_started, 3),
-                    }
-                )
-                _PREWARMED_BUCKETS.add((runtime_id, length, variant_key, int(bucket)))
-            except Exception as exc:
-                report["skipped"].append(f"m{length}:{type(exc).__name__}")
+        saved_attention_rows = [
+            (entry, entry.attention_rows)
+            for entry in (cache or [])
+            if isinstance(entry, TensorOffsetKVCache)
+        ]
+        saved_view_rows = self._dense_view_rows
+        saved_causal_plan = self._dense_causal_plan
         try:
-            # Politeness restore (mirrors prewarm_ladder): an eager forward
-            # between this walk and the next dispatch should see a natural
-            # static ceiling, not the last extended length's. Any ceiling
-            # >= offset + T is topology-valid, and dispatch re-applies its
-            # own bucket before every compiled call.
-            restored = self._resolve_bucket(cache, 1)
-            if restored:
-                self._apply_bucket(cache, restored)
-        except Exception:
-            pass
+            for length in sorted({int(item) for item in lengths}):
+                if length <= self.max_verify_len or length > ceiling:
+                    report["skipped"].append(f"m{length}:outside_extended_window")
+                    continue
+                probe = mx.zeros((1, length), dtype=mx.int32)
+                reason = self._fallback_reason(
+                    probe,
+                    cache,
+                    True,
+                    consume_post_restore=False,
+                    extended_window=True,
+                    dry_run=True,
+                )
+                if reason is not None:
+                    report["skipped"].append(f"m{length}:{reason}")
+                    continue
+                try:
+                    bucket = self._resolve_bucket(cache, length)
+                    if bucket is None:
+                        report["skipped"].append(f"m{length}:capacity_overflow")
+                        continue
+                    if (
+                        runtime_id,
+                        length,
+                        variant_key,
+                        int(bucket),
+                    ) in _PREWARMED_BUCKETS:
+                        report["skipped"].append(f"m{length}:already")
+                        continue
+                    self._ensure_shadow(cache)
+                    self._apply_bucket(cache, bucket)
+                    state_in = self._read_state_leaves(cache)
+                    if state_in is None:
+                        report["skipped"].append(f"m{length}:empty_state_leaf")
+                        continue
+                    key = self._verify_key(length, hidden_variant, bucket)
+                    fn = self._verify_program(key, length, hidden_variant)
+                    length_started = time.perf_counter()
+                    outputs = fn(probe, *self._rope_args(), *state_in)
+                    mx.eval(*outputs)
+                    report["lengths"].append(
+                        {
+                            "m": int(length),
+                            "bucket": int(bucket),
+                            "s": round(time.perf_counter() - length_started, 3),
+                        }
+                    )
+                    _PREWARMED_BUCKETS.add((runtime_id, length, variant_key, int(bucket)))
+                except Exception as exc:
+                    report["skipped"].append(f"m{length}:{type(exc).__name__}")
+        finally:
+            for entry, rows in saved_attention_rows:
+                entry.attention_rows = rows
+            self._dense_view_rows = saved_view_rows
+            self._dense_causal_plan = saved_causal_plan
+            try:
+                # Politeness restore (mirrors prewarm_ladder): an eager forward
+                # between this walk and the next dispatch should see a natural
+                # static ceiling, not the last extended length's. Any ceiling
+                # >= offset + T is topology-valid, and dispatch re-applies its
+                # own bucket before every compiled call.
+                restored = self._resolve_bucket(cache, 1)
+                if restored:
+                    self._apply_bucket(cache, restored)
+            except Exception:
+                pass
         return _finish()
 
     def _take_capacity_step(self, cache: Any) -> None:
@@ -7397,7 +7490,7 @@ class CompiledVerifyBank:
                 count += 1
         if count:
             self.stats["demotions"] += count
-        if self._native_site is not None and getattr(self.runtime, "dense_verify_default", False):
+        if self._native_site is not None:
             self.stats["returned_temporary_bytes"] = self._native_site.release_idle_temporaries()
         return count
 
@@ -7522,6 +7615,7 @@ class CompiledVerifyBank:
         *,
         consume_post_restore: bool = True,
         extended_window: bool = False,
+        dry_run: bool = False,
     ) -> str | None:
         if self.permanent_eager:
             return "permanent_eager"
@@ -7542,7 +7636,12 @@ class CompiledVerifyBank:
         )
         if length > window_ceiling:
             return "length_outside_bank"
-        if extended_window and length > self.max_verify_len and not self.dense_capacity_step:
+        if (
+            not dry_run
+            and extended_window
+            and length > self.max_verify_len
+            and not self.dense_capacity_step
+        ):
             # (A stepped bank grows by a step for such a window and stays
             # compiled, ``_take_capacity_step``; this preflight is the rule
             # of every other bank.)
@@ -7598,6 +7697,85 @@ class CompiledVerifyBank:
                 self._post_restore_eager_remaining -= 1
             return "post_restore_warmup"
         dense = bool(getattr(self.runtime, "dense_verify_default", False))
+        if dry_run:
+            # Non-mutating preflight for speculative prewarm probes: never
+            # demote, grow dense buffers, or promote a cache that would trip a
+            # capacity or 64K older-FP16 handoff limit on a hypothetical width.
+            pending_offsets = [
+                entry.cache[2]
+                for entry in cache
+                if isinstance(entry, TensorOffsetKVCache)
+                and isinstance(entry.cache[2], mx.array)
+            ]
+            if len(pending_offsets) > 1:
+                mx.eval(*pending_offsets)
+            first_dense = None
+            for entry in cache:
+                if isinstance(entry, TensorOffsetKVCache):
+                    if entry.growth_after_grant:
+                        return "growth_budget_exhausted"
+                    keys = entry.keys
+                    if keys is not None and len(getattr(keys, "shape", ())) == 4:
+                        offset = entry.size()
+                        if first_dense is None:
+                            first_dense = (keys, offset)
+                        if offset + length > int(keys.shape[2]):
+                            if extended_window and length > self.max_verify_len:
+                                return "block_window_capacity"
+                            if not self.dense_capacity_step and entry._granted:
+                                return "growth_budget_exhausted"
+                            return "capacity_overflow"
+                elif (
+                    entry is not None
+                    and not isinstance(entry, TensorOffsetQSACache)
+                    and not hasattr(entry, "key_cache")
+                    and not hasattr(entry, "raw_keys")
+                    and isinstance(getattr(entry, "offset", None), int)
+                    and getattr(entry, "_idx", None) is None
+                ):
+                    keys = getattr(entry, "keys", None)
+                    values = getattr(entry, "values", None)
+                    if (
+                        len(getattr(keys, "shape", ())) == 4
+                        and len(getattr(values, "shape", ())) == 4
+                    ):
+                        offset = int(entry.offset)
+                        if first_dense is None:
+                            first_dense = (keys, offset)
+                        if (
+                            extended_window
+                            and length > self.max_verify_len
+                            and not self.dense_capacity_step
+                            and length > self.growth_reserve_tokens
+                            and offset + length > int(keys.shape[2])
+                        ):
+                            return "block_window_capacity"
+            if dense and first_dense is not None:
+                from .kernels import dense_causal_attention, launch_cuts
+
+                keys, offset = first_dense
+                older_cell = self._older_fp16_cell
+                if older_cell is None:
+                    rt_model = getattr(self.runtime, "model", None)
+                    model = getattr(rt_model, "language_model", rt_model)
+                    heads = int(
+                        getattr(getattr(model, "args", None), "num_attention_heads", 0)
+                        or 0
+                    )
+                    _, kv_heads, _, dim = keys.shape
+                    older_cell = dense_causal_attention.older_fp16_long(
+                        heads,
+                        int(kv_heads),
+                        int(dim),
+                        keys.dtype,
+                        dense_causal_attention.LONG_ROWS,
+                    )
+                if (
+                    older_cell
+                    and offset + length >= dense_causal_attention.LONG_ROWS
+                    and not launch_cuts.named(dense_causal_attention.CUT)
+                ):
+                    return dense_causal_attention.OLDER_FP16_LONG
         answer_rows = (
             self.request_max_tokens + self.speculative_headroom
             if dense and self.request_max_tokens is not None else None
@@ -7630,6 +7808,8 @@ class CompiledVerifyBank:
                         heads, int(kv_heads), int(dim), first.keys.dtype, dense_causal_attention.LONG_ROWS)
                 if (self._older_fp16_cell and first.size() + length >= dense_causal_attention.LONG_ROWS
                         and not launch_cuts.named(dense_causal_attention.CUT)):
+                    if dry_run:
+                        return dense_causal_attention.OLDER_FP16_LONG
                     # A request that started below 64K grew past it in the measured
                     # older-family FP16 cell (a long agent turn). Hand it to the shipped
                     # eager route here, once, the way growth demotion does: settle the
@@ -7647,6 +7827,8 @@ class CompiledVerifyBank:
             self._take_capacity_step(cache)
         for entry in cache:
             if isinstance(entry, TensorOffsetKVCache) and entry.growth_after_grant:
+                if dry_run:
+                    return "growth_budget_exhausted"
                 # A dense leaf outgrew its first-promotion grant: every
                 # further growth step would retrace the compiled graph, and
                 # eager-on-adapter pays capacity-wide masks + non-donatable
@@ -7922,6 +8104,9 @@ class CompiledVerifyBank:
                 _SHARED_VERIFY_STEPS.pop(global_key, None)
                 self.stats["shared_programs_retired"] += 1
             else:
+                # Re-insert to maintain LRU order on both dict and OrderedDict
+                # (tests may monkeypatch _SHARED_VERIFY_STEPS to a plain dict).
+                _SHARED_VERIFY_STEPS[global_key] = _SHARED_VERIFY_STEPS.pop(global_key)
                 host["bank_ref"] = weakref.ref(self)
                 self._program_hosts[key] = host
                 return fn
@@ -7948,9 +8133,17 @@ class CompiledVerifyBank:
             if entry is not None and entry[2] is reference:
                 _SHARED_VERIFY_STEPS.pop(key, None)
 
+        _SHARED_VERIFY_STEPS.pop(global_key, None)
         _SHARED_VERIFY_STEPS[global_key] = (
             fn, host, weakref.ref(self.runtime, release_program)
         )
+        max_programs = _shared_verify_max_programs()
+        while len(_SHARED_VERIFY_STEPS) > max_programs:
+            oldest_key = next(iter(_SHARED_VERIFY_STEPS))
+            if oldest_key == global_key:
+                break
+            _SHARED_VERIFY_STEPS.pop(oldest_key, None)
+            self.stats["shared_programs_retired"] += 1
         self._program_hosts[key] = host
         return fn
 

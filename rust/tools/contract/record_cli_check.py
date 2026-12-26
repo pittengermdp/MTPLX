@@ -187,10 +187,21 @@ COMPLETE_V2 = with_files(
 )
 QWEN4 = with_files(COMPLETE, {"config.json": '{"model_type": "qwen4_moe"}\n'})
 INKLING = with_files(COMPLETE, {"config.json": '{"model_type": "inkling2_loop"}\n'})
+def tiny_safetensors(tensor: str) -> str:
+    """A whole safetensors file of one 4-byte tensor, as text: Python reads a
+    drafter's header before it accepts it. The header is shorter than 128
+    bytes, so its length prefix is one ASCII character and seven NULs."""
+    header = json.dumps({tensor: {"dtype": "U8", "shape": [4], "data_offsets": [0, 4]}}, separators=(",", ":"))
+    assert len(header) < 128
+    return chr(len(header)) + "\0" * 7 + header + "data"
+
+
 DRAFTER = {
     "config.json": '{"model_type": "dflash2"}\n',
-    "model.safetensors": "drafter\n",
+    "model.safetensors": tiny_safetensors("w"),
 }
+# Weights without a safetensors header, which Python does not accept.
+BAD_DRAFTER = with_files(DRAFTER, {"model.safetensors": "drafter\n"})
 
 
 def hub_repo(main: str, revisions: dict[str, dict[str, str]]) -> dict[str, Any]:
@@ -333,6 +344,56 @@ def setup_drafter_cache() -> dict[str, Any]:
     }
 
 
+def setup_identity() -> dict[str, Any]:
+    """The V2 catalog pack's name on builds of other body widths."""
+    name = "Qwen3.5-4B-MTPLX-Optimized-Speed-V2"
+
+    def build_of(bits: int) -> dict[str, str]:
+        config = json.dumps({"model_type": "qwen3_5", "quantization": {"bits": bits}}) + "\n"
+        return with_files(COMPLETE, {"config.json": config})
+
+    files = pack(f"Youssofal--{name}", build_of(5))
+    files.update(pack(name, build_of(4)))
+    files.update(pack(f"{name}-FP16", build_of(6)))
+    return {
+        "files": files,
+        "symlinks": {},
+        "manifest": {"schema": 1, "models": {}},
+        "manifest_status": 200,
+        "hub": {},
+    }
+
+
+def setup_drafter_damaged(cached: dict[str, str]) -> dict[str, Any]:
+    """Packs whose own drafter is cut short, damaged, half pulled or only a
+    config, beside `cached` in `~/.mtplx/models`: a cached drafter stands in
+    for a missing one, never for a damaged one."""
+    qwen4 = {
+        "Damaged": BAD_DRAFTER,
+        "Marked": with_files(DRAFTER, {".mtplx-source.json": "[]\n"}),
+        "Pulling": with_files(DRAFTER, {".mtplx-transfer.json": "{}\n"}),
+        "Partial": with_files(DRAFTER, {"model.safetensors.incomplete": "dra"}),
+        "Half": {"config.json": DRAFTER["config.json"]},
+        "Without": {},
+    }
+    files: dict[str, str] = {}
+    models: dict[str, Any] = {}
+    for name, drafter in qwen4.items():
+        repo_id = f"Owner/Qwen4-35B-A3B-{name}"
+        folder = repo_id.replace("/", "--")
+        files.update(tracked(folder, repo_id, SHA_A, QWEN4))
+        files.update({f"models/{folder}/block_drafter/{n}": t for n, t in drafter.items()})
+        models[repo_id] = {"revision": SHA_A}
+    files.update({f".mtplx/models/RadixArk--Qwen4-35B-A3B-Dflash2/{n}": t for n, t in cached.items()})
+    return {
+        "files": files,
+        "symlinks": {},
+        "manifest": {"schema": 1, "models": models},
+        "manifest_status": 200,
+        "hub": {},
+    }
+
+
 SETUPS: dict[str, dict[str, Any]] = {
     "none": {"files": {}, "symlinks": {}, "manifest": {"schema": 1, "models": {}}, "manifest_status": 200, "hub": {}},
     "untracked_only": {
@@ -348,6 +409,9 @@ SETUPS: dict[str, dict[str, Any]] = {
     "bad_schema": setup_hub_fallback(200, {"schema": 2, "models": {"Owner/Current": {"revision": SHA_B}}}),
     "search_root": setup_search_root(),
     "drafter_cache": setup_drafter_cache(),
+    "identity": setup_identity(),
+    "drafter_damaged": setup_drafter_damaged(cached=DRAFTER),
+    "drafter_cache_damaged": setup_drafter_damaged(cached=BAD_DRAFTER),
 }
 
 # (name, setup, argv); `$TMP` in argv is the case's temporary directory.
@@ -368,6 +432,10 @@ CASES = [
     ("cache_dir_text", "search_root", ["models", "--check", "--cache-dir", "$TMP/extra"]),
     ("drafter_cache_text", "drafter_cache", ["models", "--check"]),
     ("drafter_cache_json", "drafter_cache", ["models", "--check", "--json"]),
+    ("identity_json", "identity", ["models", "--check", "--json"]),
+    ("drafter_damaged_text", "drafter_damaged", ["models", "--check"]),
+    ("drafter_damaged_json", "drafter_damaged", ["models", "--check", "--json"]),
+    ("drafter_cache_damaged_json", "drafter_cache_damaged", ["models", "--check", "--json"]),
 ]
 
 CLI = (

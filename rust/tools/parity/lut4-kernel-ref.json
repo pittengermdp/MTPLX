@@ -3,8 +3,12 @@
  "experts": 64,
  "top_k": 8,
  "metal": {
-  "tile_header": "3e1eaafd46e5534d8710ef96ba94fadb6aa65530c46b3f7bc09fd0205b826d05",
-  "tile_source": "d8d4905f1659d76c800019a706a9b0cff36e65be4ec6b684e21bc325a65fcd86",
+  "tile_header": "5213b0364c3e254e08b1512c2ca3dea9c16966e968cede96456c63b46ab568ba",
+  "header_shim": {
+   "before": "#if !defined(__METAL_VERSION__) || __METAL_VERSION__ < 320\n#ifndef MTPLX_METAL31_REMOVE_ADDRSPACE_POLYFILL\n#define MTPLX_METAL31_REMOVE_ADDRSPACE_POLYFILL\nnamespace mtplx_metal31_compat {\ntemplate <typename T> struct remove_addrspace { using type = T; };\ntemplate <typename T> struct remove_addrspace<device T> { using type = T; };\ntemplate <typename T> struct remove_addrspace<constant T> { using type = T; };\ntemplate <typename T> struct remove_addrspace<threadgroup T> { using type = T; };\ntemplate <typename T> using remove_addrspace_t = typename remove_addrspace<T>::type;\n}\n#endif\n#define MTPLX_METAL_REMOVE_ADDRSPACE_T ::mtplx_metal31_compat::remove_addrspace_t\n#else\n#define MTPLX_METAL_REMOVE_ADDRSPACE_T ::metal::remove_addrspace_t\n#endif",
+   "after": "#undef MTPLX_METAL_REMOVE_ADDRSPACE_T"
+  },
+  "tile_source": "635322a6174d4e77426e1c08dcfc5b339d350f9bb9a3c131c84602d298a85204",
   "lut4_header": "92cea06c2a8ee38666270bfe1cf6f8164c96d0a6c953540829679836bfb47327",
   "fwht32_source": "8f48ae77ed53f610e0c138e003b93853e66f59f54a0c3aad44dfa3822628c677"
  },

@@ -728,10 +728,94 @@ final class ModelPickerOverlayTests: XCTestCase {
             .appendingPathComponent("mtplx-model-picker-tests-\(UUID().uuidString)", isDirectory: true)
     }
 
+    func testPreparedOptionFlagsLocalCorruptOrPartialPackAsNeedsLocalRepair() throws {
+        let root = temporaryDirectory()
+        let library = ModelLibrary(primaryDirectory: root.path)
+        let brokenDir = root.appendingPathComponent("Example--BrokenPack", isDirectory: true)
+        try makeCompleteModelFolder(at: brokenDir)
+        // Overwrite weights with truncated non-safetensors bytes so hasCompleteInstall
+        // sees a non-empty file, while safetensors header verification catches it.
+        try Data("<!DOCTYPE html>502".utf8).write(to: brokenDir.appendingPathComponent("model.safetensors"))
+
+        let option = MTPLXModelOption(
+            id: "custom-broken",
+            displayName: "Broken Pack",
+            shortName: "Broken",
+            detail: "Custom pack",
+            hfModelID: "Example/BrokenPack",
+            localCandidates: [brokenDir.path],
+            sizeBytes: 1_000,
+            peakMemoryGiB: 1
+        )
+        let brokenRow = ModelPickerPreparedOption(
+            option: option,
+            currentModel: "Other/Model",
+            customModels: [option],
+            modelLibrary: library
+        )
+        XCTAssertTrue(brokenRow.needsLocalRepair)
+        XCTAssertNotNil(brokenRow.localIntegrityReport)
+        XCTAssertTrue(brokenRow.localIntegrityReport?.summary.contains("model.safetensors") ?? false)
+
+        // Repair the file with a valid minimal safetensors header -> needsLocalRepair clears.
+        try Data([2, 0, 0, 0, 0, 0, 0, 0, 0x7b, 0x7d]).write(to: brokenDir.appendingPathComponent("model.safetensors"))
+        let healthyRow = ModelPickerPreparedOption(
+            option: option,
+            currentModel: "Other/Model",
+            customModels: [option],
+            modelLibrary: library
+        )
+        XCTAssertFalse(healthyRow.needsLocalRepair)
+        XCTAssertNil(healthyRow.localIntegrityReport)
+        XCTAssertTrue(healthyRow.isInstalled)
+    }
+
+    func testPreparedOptionFlagsCorruptBlockDrafterInOfflinePickerScan() throws {
+        let root = temporaryDirectory()
+        let library = ModelLibrary(primaryDirectory: root.path)
+        let packDir = root.appendingPathComponent("Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Speed", isDirectory: true)
+        try makeCompleteModelFolder(at: packDir)
+
+        let blockDrafter = packDir.appendingPathComponent("block_drafter", isDirectory: true)
+        try FileManager.default.createDirectory(at: blockDrafter, withIntermediateDirectories: true)
+        try "{}".write(to: blockDrafter.appendingPathComponent("config.json"), atomically: true, encoding: .utf8)
+        try Data("<html>corrupt-block-drafter</html>".utf8).write(to: blockDrafter.appendingPathComponent("model.safetensors"))
+
+        let option = MTPLXModelOption(
+            id: "custom-qwen4-drafter",
+            displayName: "Qwen4 Block Drafter",
+            shortName: "Qwen4",
+            detail: "Custom pack",
+            hfModelID: "Example/Qwen4Drafter",
+            localCandidates: [packDir.path],
+            sizeBytes: 1_000,
+            peakMemoryGiB: 1
+        )
+        let corruptRow = ModelPickerPreparedOption(
+            option: option,
+            currentModel: "Other/Model",
+            customModels: [option],
+            modelLibrary: library
+        )
+        XCTAssertTrue(corruptRow.needsLocalRepair)
+        XCTAssertTrue(corruptRow.localIntegrityReport?.summary.contains("block_drafter/model.safetensors") ?? false)
+
+        // Replace with valid minimal safetensors header -> needsLocalRepair clears.
+        try Data([2, 0, 0, 0, 0, 0, 0, 0, 0x7b, 0x7d]).write(to: blockDrafter.appendingPathComponent("model.safetensors"))
+        let healthyRow = ModelPickerPreparedOption(
+            option: option,
+            currentModel: "Other/Model",
+            customModels: [option],
+            modelLibrary: library
+        )
+        XCTAssertFalse(healthyRow.needsLocalRepair)
+        XCTAssertNil(healthyRow.localIntegrityReport)
+    }
+
     private func makeCompleteModelFolder(at folder: URL) throws {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         try "{}".write(to: folder.appendingPathComponent("config.json"), atomically: true, encoding: .utf8)
         try "{}".write(to: folder.appendingPathComponent("tokenizer.json"), atomically: true, encoding: .utf8)
-        try Data([0]).write(to: folder.appendingPathComponent("model.safetensors"))
+        try Data([2, 0, 0, 0, 0, 0, 0, 0, 0x7b, 0x7d]).write(to: folder.appendingPathComponent("model.safetensors"))
     }
 }

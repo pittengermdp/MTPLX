@@ -213,6 +213,9 @@ public final class DaemonSupervisor: @unchecked Sendable {
     private var restartTaskID: UUID?
     private var restartGeneration = 0
     private var lifecycleEpoch = 0
+    private var hasLaunchedProcess = false
+    private var activeLaunchLogStartSequence: UInt64 = 1
+    private var exitLogTasks: [Int: Task<Void, Never>] = [:]
     private var recentCrashDates: [Date] = []
     private var automaticRestartEnabled = false
     /// Bounded wait for fan-ramp verification once /health is already ok.
@@ -632,6 +635,10 @@ public final class DaemonSupervisor: @unchecked Sendable {
                 launchID: existing.startup?.launchId
             )
         }
+        let launchLogStartSequence: UInt64 = lock.withLock { hasLaunchedProcess }
+            ? (await logStore.latestSequence()) + 1
+            : 1
+
         let next = Process()
         next.executableURL = command.executableURL
         next.arguments = command.arguments
@@ -643,11 +650,9 @@ public final class DaemonSupervisor: @unchecked Sendable {
         let stderr = Pipe()
         next.standardOutput = stdout
         next.standardError = stderr
-        attach(pipe: stdout, stream: .stdout)
-        attach(pipe: stderr, stream: .stderr)
         next.terminationHandler = { [weak self] process in
             self?.beforeTerminationHandling(process)
-            self?.handleTermination(of: process)
+            self?.handleTermination(of: process, lifecycleEpoch: launchLifecycleEpoch)
         }
 
         await beforeProcessReservation()
@@ -668,6 +673,7 @@ public final class DaemonSupervisor: @unchecked Sendable {
             ownedLaunchID = launchIdentifier(from: command)
             heldBaseURL = healthBaseURL
             heldAPIKey = apiKey
+            activeLaunchLogStartSequence = launchLogStartSequence
             launchInProgress = true
             // A Process has been reserved but does not have a usable PID until
             // run() returns. Keep the public phase at .starting through that
@@ -726,7 +732,11 @@ public final class DaemonSupervisor: @unchecked Sendable {
             throw DaemonSupervisorError.launchFailed(error.localizedDescription)
         }
 
+        attach(pipe: stdout, stream: .stdout)
+        attach(pipe: stderr, stream: .stderr)
+
         let wasCancelledBeforeRunCompleted = lock.withLock { () -> Bool in
+            hasLaunchedProcess = true
             let cancelled = restartGeneration != launchGeneration ||
                 (automaticAttempt != nil && !automaticRestartEnabled) ||
                 lifecycleEpoch != launchLifecycleEpoch ||
@@ -798,8 +808,9 @@ public final class DaemonSupervisor: @unchecked Sendable {
                 }
             }
             notifyStatusObserver()
+            await recordProcessExit(status: exitStatus, lifecycleEpoch: launchLifecycleEpoch).value
             if let startFailureReportURL, exitStatus != 0 {
-                let entries = await logStore.snapshot()
+                let entries = await logStore.currentSessionSnapshot(sinceSequence: lock.withLock { activeLaunchLogStartSequence })
                 try checkLaunchCancellation(generation: launchGeneration, lifecycleEpoch: launchLifecycleEpoch)
                 StartFailureReport.write(
                     detail: "daemon exited during launch with status \(exitStatus)",
@@ -826,12 +837,21 @@ public final class DaemonSupervisor: @unchecked Sendable {
                     onPhase: onPhase
                 )
             } catch {
+                let isCancellation: Bool
+                if error is CancellationError {
+                    isCancellation = true
+                } else if case DaemonSupervisorError.launchFailed("daemon launch was cancelled") = error {
+                    isCancellation = true
+                } else {
+                    isCancellation = false
+                }
                 await stopInternal(
                     graceSeconds: 2,
                     additionalProcessIDs: [],
                     clearSupervision: resetSupervision,
                     expectedProcess: next,
-                    expectedLifecycleEpoch: launchLifecycleEpoch
+                    expectedLifecycleEpoch: launchLifecycleEpoch,
+                    preserveCrashedState: !isCancellation
                 )
                 throw error
             }
@@ -873,7 +893,7 @@ public final class DaemonSupervisor: @unchecked Sendable {
         return readyHealth
     }
 
-    private func handleTermination(of terminatedProcess: Process) {
+    private func handleTermination(of terminatedProcess: Process, lifecycleEpoch: Int) {
         let exitStatus = terminatedProcess.terminationStatus
         let transition = lock.withLock { () -> (recovery: (attempt: Int, delay: TimeInterval, generation: Int)?, evidence: DaemonRestartStatus?)? in
             guard process === terminatedProcess else { return nil }
@@ -896,12 +916,25 @@ public final class DaemonSupervisor: @unchecked Sendable {
             return (recovery, restartStatus)
         }
         notifyStatusObserver()
-        Task { [weak self] in
-            guard let self else { return }
-            await self.logStore.append("daemon exited with status \(exitStatus)", stream: .system)
-            if let evidence = transition?.evidence {
-                await self.logRestartEvidence(evidence)
+        let exitTask = recordProcessExit(status: exitStatus, lifecycleEpoch: lifecycleEpoch)
+        if let evidence = transition?.evidence {
+            Task.detached(priority: .userInitiated) { [weak self] in
+                await exitTask.value
+                await self?.logRestartEvidence(evidence)
             }
+        }
+    }
+
+    private func recordProcessExit(status: Int32, lifecycleEpoch: Int) -> Task<Void, Never> {
+        lock.withLock {
+            if let existing = exitLogTasks[lifecycleEpoch] { return existing }
+            let logStore = self.logStore
+            let task = Task.detached(priority: .userInitiated) {
+                await logStore.append("daemon exited with status \(status)", stream: .system)
+            }
+            if exitLogTasks.count >= 8 { exitLogTasks = exitLogTasks.filter { $0.key >= lifecycleEpoch - 2 } }
+            exitLogTasks[lifecycleEpoch] = task
+            return task
         }
     }
 
@@ -1337,7 +1370,8 @@ public final class DaemonSupervisor: @unchecked Sendable {
         additionalProcessIDs: [pid_t],
         clearSupervision: Bool,
         expectedProcess: Process? = nil,
-        expectedLifecycleEpoch: Int? = nil
+        expectedLifecycleEpoch: Int? = nil,
+        preserveCrashedState: Bool = false
     ) async {
         let stopContext = lock.withLock { () -> (
             waitsForLaunch: Bool,
@@ -1345,7 +1379,9 @@ public final class DaemonSupervisor: @unchecked Sendable {
             adoptedPID: pid_t?,
             adoptedLaunchID: String?,
             lifecycleEpoch: Int,
-            launchID: String?
+            launchID: String?,
+            preservedCrashState: DaemonState?,
+            shouldNotifyStopping: Bool
         )? in
             // Start A can fail its health wait after Stop A has returned and
             // Start B has already claimed this supervisor. Its cleanup must
@@ -1359,6 +1395,7 @@ public final class DaemonSupervisor: @unchecked Sendable {
             {
                 return nil
             }
+            let supervisionHadState = clearSupervision && (restartStatus != .idle || restartCount != 0)
             if clearSupervision {
                 restartGeneration &+= 1
                 cancelRestartTaskLocked()
@@ -1378,18 +1415,50 @@ public final class DaemonSupervisor: @unchecked Sendable {
             let currentAdoptedLaunchID = adoptedLaunchID
             let currentLaunchID = ownedLaunchID
             let currentLifecycleEpoch = lifecycleEpoch
-            state = .stopping
+            let preservedCrashState: DaemonState?
+            if preserveCrashedState {
+                switch state {
+                case .crashed:
+                    preservedCrashState = state
+                case .starting, .warming, .running:
+                    if let expectedProcess,
+                       !expectedProcess.isRunning,
+                       expectedProcess.terminationStatus != 0
+                    {
+                        preservedCrashState = .crashed(expectedProcess.terminationStatus)
+                    } else {
+                        preservedCrashState = nil
+                    }
+                case .stopping, .stopped, .degraded:
+                    preservedCrashState = nil
+                }
+            } else {
+                preservedCrashState = nil
+            }
+            let shouldNotifyStopping: Bool
+            if let preservedCrashState {
+                let changed = state != preservedCrashState
+                state = preservedCrashState
+                shouldNotifyStopping = changed || supervisionHadState
+            } else {
+                state = .stopping
+                shouldNotifyStopping = true
+            }
             return (
                 launchInProgress,
                 currentProcess,
                 currentAdoptedPID,
                 currentAdoptedLaunchID,
                 currentLifecycleEpoch,
-                currentLaunchID
+                currentLaunchID,
+                preservedCrashState,
+                shouldNotifyStopping
             )
         }
         guard let stopContext else { return }
-        notifyStatusObserver()
+        if stopContext.shouldNotifyStopping {
+            notifyStatusObserver()
+        }
         // Process.run() assigns its PID synchronously. If Stop raced with the
         // published-but-not-yet-run Process, wait for that hand-off before
         // resolving the process family so Stop cannot return and leak it.
@@ -1469,7 +1538,7 @@ public final class DaemonSupervisor: @unchecked Sendable {
             }
         }
 
-        let finalized = lock.withLock { () -> Bool in
+        let shouldNotifyFinal = lock.withLock { () -> Bool in
             guard lifecycleEpoch == stopContext.lifecycleEpoch else { return false }
             if let capturedProcess = stopContext.process,
                let currentProcess = process,
@@ -1487,17 +1556,35 @@ public final class DaemonSupervisor: @unchecked Sendable {
             if ownedLaunchID == stopContext.launchID {
                 ownedLaunchID = nil
             }
+            if let preservedCrashState = stopContext.preservedCrashState, state != .stopping {
+                let changed = state != preservedCrashState
+                state = preservedCrashState
+                return changed
+            }
             state = .stopped
             return true
         }
-        if finalized {
+        if shouldNotifyFinal {
             notifyStatusObserver()
         }
+        if let capturedProcess = stopContext.process, capturedProcess.processIdentifier > 0 {
+            var waits = 0
+            while capturedProcess.isRunning && !Self.pidIsAlive(capturedProcess.processIdentifier) && waits < 10 {
+                waits += 1
+                try? await Task.sleep(nanoseconds: 20_000_000)
+            }
+            if !capturedProcess.isRunning {
+                _ = recordProcessExit(status: capturedProcess.terminationStatus, lifecycleEpoch: stopContext.lifecycleEpoch)
+            }
+        }
+        if let pending = lock.withLock({ exitLogTasks[stopContext.lifecycleEpoch] }) { await pending.value }
         let pidList = family.map(String.init).joined(separator: ",")
-        await logStore.append(
-            pidList.isEmpty ? "daemon stopped" : "daemon process family stopped: \(pidList)",
-            stream: .system
-        )
+        if stopContext.preservedCrashState == nil || !pidList.isEmpty {
+            await logStore.append(
+                pidList.isEmpty ? "daemon stopped" : "daemon process family stopped: \(pidList)",
+                stream: .system
+            )
+        }
     }
 
     /// Terminate an MTPLX daemon this supervisor does not own (e.g. a
@@ -1838,7 +1925,8 @@ public final class DaemonSupervisor: @unchecked Sendable {
             // for the entire startup timeout.
             try checkLaunchCancellation(generation: generation, lifecycleEpoch: lifecycleEpoch)
             if !isRunning() {
-                let entries = await logStore.snapshot()
+                if let pending = lock.withLock({ exitLogTasks[lifecycleEpoch] }) { await pending.value }
+                let entries = await logStore.currentSessionSnapshot(sinceSequence: lock.withLock { activeLaunchLogStartSequence })
                 try checkLaunchCancellation(generation: generation, lifecycleEpoch: lifecycleEpoch)
                 let tail = entries.suffix(8).map(\.message).joined(separator: " | ")
                 let detail = tail.isEmpty
@@ -1895,14 +1983,23 @@ public final class DaemonSupervisor: @unchecked Sendable {
     }
 
     private func attach(pipe: Pipe, stream: LogEntry.Stream) {
-        pipe.fileHandleForReading.readabilityHandler = { [logStore] handle in
-            let data = handle.availableData
-            guard !data.isEmpty else { return }
-            let text = String(decoding: data, as: UTF8.self)
-            for line in text.split(separator: "\n", omittingEmptySubsequences: false) {
-                Task {
-                    await logStore.append(String(line), stream: stream)
+        let chunks = AsyncStream<[String]>([String].self, bufferingPolicy: .bufferingNewest(64)) { continuation in
+            pipe.fileHandleForReading.readabilityHandler = { handle in
+                let data = handle.availableData
+                guard !data.isEmpty else {
+                    handle.readabilityHandler = nil
+                    continuation.finish()
+                    return
                 }
+                let lines = String(decoding: data, as: UTF8.self)
+                    .split(whereSeparator: \.isNewline)
+                    .map(String.init)
+                if !lines.isEmpty { continuation.yield(lines) }
+            }
+        }
+        Task.detached(priority: .utility) { [logStore] in
+            for await lines in chunks {
+                await logStore.append(contentsOf: lines, stream: stream)
             }
         }
     }

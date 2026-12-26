@@ -16,7 +16,7 @@ mod apply;
 mod component;
 mod hub;
 mod required;
-mod stage;
+pub(crate) mod stage;
 
 use std::cmp::Ordering;
 use std::path::{Path, PathBuf};
@@ -34,7 +34,9 @@ pub use required::{Required, inspect as inspect_required_pack_files};
 
 use crate::catalog::catalog;
 use crate::drafter::{DrafterStatus, status as optional_drafter_status};
-use crate::library::{model_library_roots, read_json_dict, sorted_children};
+use crate::library::{
+    model_library_roots, pack_identity_ok, read_json_dict, repo_folder_identity_ok, sorted_children,
+};
 use crate::local::SOURCE_MARKER_FILE;
 use crate::resolve::repo_id_from_ref;
 
@@ -42,7 +44,7 @@ use crate::resolve::repo_id_from_ref;
 /// marker's and the check's `engine_version`, and what a manifest entry's
 /// `min_engine_version` is compared with. `CARGO_PKG_VERSION` is the port's
 /// own and is not used here.
-pub const PYTHON_ENGINE_VERSION: &str = "3.0.0";
+pub const PYTHON_ENGINE_VERSION: &str = "3.1.0";
 /// Where the manifest is published.
 pub const DEFAULT_MANIFEST_URL: &str = "https://mtplx.com/releases/models.json";
 /// The variable that overrides [`DEFAULT_MANIFEST_URL`].
@@ -365,7 +367,8 @@ pub fn read_source_marker(pack: &Path) -> Option<Map<String, Value>> {
 
 /// `_cached_pack_repo_id`: the marker's `repo_id` (with a `/`), else the
 /// folder's `Owner--Repo` name, else the catalog model whose repository
-/// ends in the folder's name.
+/// ends in the folder's name. A name counts only when the folder is not
+/// another build of the pack it names.
 #[must_use]
 pub fn cached_pack_repo_id(pack: &Path) -> Option<String> {
     let marker = read_source_marker(pack);
@@ -381,7 +384,8 @@ pub fn cached_pack_repo_id(pack: &Path) -> Option<String> {
     if name.contains("--") {
         let candidate = name.replace("--", "/");
         if repo_id_from_ref(&candidate).is_some() {
-            return Some(candidate);
+            return (!pack.is_dir() || repo_folder_identity_ok(pack, &candidate))
+                .then_some(candidate);
         }
     }
     let lower = name.to_lowercase();
@@ -393,7 +397,7 @@ pub fn cached_pack_repo_id(pack: &Path) -> Option<String> {
                 .hf_model_id
                 .split_once('/')
                 .map_or(model.hf_model_id.as_str(), |(_, tail)| tail);
-            tail.to_lowercase() == lower
+            tail.to_lowercase() == lower && (!pack.is_dir() || pack_identity_ok(pack, model))
         })
         .map(|model| model.hf_model_id.clone())
 }
@@ -671,12 +675,13 @@ mod tests {
         assert!(engine_satisfies(Some("")));
         assert!(engine_satisfies(Some("3.0")));
         assert!(engine_satisfies(Some("2.99.99")));
-        assert!(engine_satisfies(Some("3.0.0")));
-        assert!(!engine_satisfies(Some("3.0.0.1")));
-        assert!(!engine_satisfies(Some("3.1")));
+        assert!(engine_satisfies(Some("3.1")));
+        assert!(engine_satisfies(Some("3.1.0")));
+        assert!(!engine_satisfies(Some("3.1.0.1")));
+        assert!(!engine_satisfies(Some("3.2")));
         assert!(!engine_satisfies(Some("10.0")));
         assert!(!engine_satisfies(Some(
-            "3.0.100000000000000000000000000000000000000000"
+            "3.1.100000000000000000000000000000000000000000"
         )));
     }
 

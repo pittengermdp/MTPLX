@@ -1224,10 +1224,13 @@ class GatedDeltaNet(_Qwen3_5GatedDeltaNet):
                         cache.advance(S)
                         return _linear(self.out_proj, res.y.reshape(B, S, -1))
             qkv, z, b, a = fused_in(inputs)
-            if B == 1 and S > 1 and getattr(self, "_mtplx_gdn_rows", None):
+            if (S > 1 and getattr(self, "_mtplx_gdn_rows", None)) or (
+                B > 1 and getattr(self, "_mtplx_gdn_rows_batched", None)
+            ):
                 # Launch cut gdn_rows (class A, proved on this layer's own
                 # weights at install): the conv, both gates, the recurrence,
-                # the norm and the output gate of these rows in one launch.
+                # the norm and the output gate of single- or multi-stream rows
+                # in one launch, reading strided fused-projection views in place.
                 from mtplx.kernels import gdn_rows_fused
 
                 served = gdn_rows_fused.forward(self, inputs, qkv, z, a, b, mask, cache)
@@ -2497,10 +2500,14 @@ class GatedResidual(nn.Module):
             mix = _verify_silu_div(down_out, self.hc_count)
         else:
             mix = nn.silu(down_out / self.hc_count)
-        mix = mx.sigmoid(self.input_mix_weight_up(mix))
-        mix = mix.reshape(*mix.shape[:-1], self.hc_count, self.hidden_size)
-        grouped = normed.reshape(*normed.shape[:-1], self.hc_count, self.hidden_size)
-        mixed_input = mx.mean(mix * grouped, axis=-2)
+        up = self.input_mix_weight_up(mix)
+        mixed_input = None
+        if in_compiled_step_body() and current_attention_phase() == "decode_verify":
+            mixed_input = hc_verify_read.wide_verify_mix(self, up, normed)
+        if mixed_input is None:
+            mix = mx.sigmoid(up).reshape(*up.shape[:-1], self.hc_count, self.hidden_size)
+            grouped = normed.reshape(*normed.shape[:-1], self.hc_count, self.hidden_size)
+            mixed_input = mx.mean(mix * grouped, axis=-2)
         if "block_inject_weight" not in self:
             return mixed_input
         logits = self.block_inject_weight(normed)
@@ -2963,7 +2970,31 @@ class SparseMoeBlock(_Qwen3NextSparseMoeBlock):
         """
 
         inds, scores = self._verify_route(x, getattr(self, "_mtplx_route_tail", None))
-        y = self.switch_mlp(x, inds)
+        if (
+            x.ndim == 3 and x.shape[0] in (6, 7, 8) and x.shape[1:] == (3, 2048)
+            and self.top_k == 8 and x.dtype in (mx.bfloat16, mx.float16)
+            and getattr(self, "_mtplx_moe_grouped_verify", None)
+            and type(self.switch_mlp) is _FusedGateUpSwitchGLU
+            and self.switch_mlp.mode == "lut4_lm"
+            and self.gate.weight.shape[0] == self.switch_mlp.gu_lut4_weight.shape[0] == 256
+            and in_compiled_step_body() and _is_gpu_metal_context() and nax_detect.nax_available()
+        ):
+            from mtplx.kernels.moe_grouped_verify import wide_schedule
+
+            # Keep both wide matrix products and the router's choice order.
+            sorted_y, inverse = self.switch_mlp._sorted(x, inds, ordered=wide_schedule(inds))
+            if _moe_prefill_combine_enabled() and scores.dtype == x.dtype:
+                from mtplx.kernels.qwen4_moe_prefill_combine import moe_prefill_combine
+
+                # Read sorted outputs directly. Weight after down, never before.
+                shared = attention_gate(self.shared_expert(x), self.shared_expert_gate(x))
+                return moe_prefill_combine(
+                    sorted_y.reshape(inds.size, -1), inverse,
+                    scores.reshape(-1, self.top_k), shared.reshape(-1, x.shape[-1]),
+                ).reshape(x.shape)
+            y = sorted_y[inverse].reshape(*inds.shape, -1)
+        else:
+            y = self.switch_mlp(x, inds)
         y = (y * scores[..., None]).sum(axis=-2)
         shared_y = attention_gate(self.shared_expert(x), self.shared_expert_gate(x))
         return y + shared_y
@@ -3584,7 +3615,7 @@ class _FusedGateUpSwitchGLU(nn.Module):
         y, inv_order = self._sorted(x, indices)
         return _scatter_unsort(y, inv_order, indices.shape).squeeze(-2)
 
-    def _sorted(self, x, indices, *, scores: Optional[mx.array] = None):
+    def _sorted(self, x, indices, *, scores: Optional[mx.array] = None, ordered=None):
         """Expert outputs ``[rows * top_k, 1, hidden]`` in expert-sorted order and
         the permutation that unsorts them.  The rows are sorted the way mlx-lm's
         gather-sort sorts them; on a tensor-unit GPU one kernel reads each token
@@ -3594,6 +3625,7 @@ class _FusedGateUpSwitchGLU(nn.Module):
 
         from mtplx.kernels import prefill_moe_tiles
 
+        schedule = None
         if scores is not None:
             tokens, row_map, idx, inv_order, sorted_scores = (
                 moe_sorted_gather.sort_rows_weighted(x, indices, scores)
@@ -3606,11 +3638,15 @@ class _FusedGateUpSwitchGLU(nn.Module):
                 else:
                     h = h * rw
         else:
-            tokens, row_map, idx, inv_order = moe_sorted_gather.sort_rows(x, indices)
+            if ordered is None:
+                tokens, row_map, idx, inv_order = moe_sorted_gather.sort_rows(x, indices)
+            else:
+                tokens = x.reshape(-1, 1, x.shape[-1])
+                row_map, idx, inv_order, schedule = ordered
             sorted_scores = None
             # Prefill chunks: either product on per-expert tiles when its switch is
             # set (mtplx.kernels.prefill_moe_tiles; None, the shipped call, otherwise).
-            h = prefill_moe_tiles.switch_gate_up(self, tokens, row_map, idx)
+            h = prefill_moe_tiles.switch_gate_up(self, tokens, row_map, idx, verify_schedule=schedule)
         if h is None:
             if self.mode == "lut4_lm":
                 k_dim = int(self.gu_lut4_weight.shape[2]) * 8
@@ -3656,7 +3692,7 @@ class _FusedGateUpSwitchGLU(nn.Module):
                     mode=self.mode,
                     row_weights=sorted_scores,
                 )
-        y = prefill_moe_tiles.switch_down(self.down_proj, h, idx)
+        y = prefill_moe_tiles.switch_down(self.down_proj, h, idx, verify_schedule=schedule)
         if y is None:
             if str(getattr(self.down_proj, "mode", "affine")) == "lut4_lm":
                 y = self.down_proj(h, idx, sorted_indices=True)
@@ -6026,21 +6062,77 @@ def _record_boundary_capture(cache: Any, offset: int, kind: str, arrays: tuple) 
 # still building the last ones.
 _PREFILL_MIDLOOP_MIN_ROWS = 1024
 _PREFILL_MIDLOOP_DEFAULT_LAYERS = 4
+_PREFILL_MIDLOOP_WATCHDOG_MIN_ROWS = 128
 
 
-def _prefill_midloop_eval_layers(rows: int) -> int:
+def _qwen4_gpu_generation() -> int:
+    """Return Apple Silicon GPU generation (13=M1, 14=M2, 15=M3, 16=M4, 17=M5), or 0."""
+    try:
+        from mtplx.attention_split import _gpu_generation
+
+        return _gpu_generation()
+    except Exception:
+        return 0
+
+
+def _cache_kv_offset_int(cache: Any) -> int:
+    for entry in cache or ():
+        if entry is None:
+            continue
+        off = getattr(entry, "offset", None)
+        if isinstance(off, int):
+            return max(0, int(off))
+    return 0
+
+
+def _prefill_midloop_sync_required(*, kv_offset: int = 0) -> bool:
+    """Whether mid-loop prefill flushes must synchronously retire Metal CBs (#422).
+
+    ``mx.async_eval`` queues work onto the same Metal command stream without
+    yielding to WindowServer, which still triggers ``Impacting Interactivity``
+    watchdog kills on M1/M2 (and M3 at >= 64K context). Synchronous ``mx.eval``
+    retires each layer group cleanly on M1-M3 while leaving M4/M5+ async.
+    """
+    raw = (os.environ.get("MTPLX_QWEN4_PREFILL_MIDLOOP_SYNC") or "").strip().lower()
+    if raw:
+        return raw not in {"0", "false", "no", "off"}
+    gen = _qwen4_gpu_generation()
+    if 0 < gen <= 14:
+        return True
+    if gen == 15 and int(kv_offset) >= 65536:
+        return True
+    return False
+
+
+def _prefill_midloop_eval_layers(rows: int, *, kv_offset: int = 0) -> int:
     """Layers between mid-loop evals of a prefill forward; 0 means none.
 
     ``MTPLX_QWEN4_PREFILL_MIDLOOP_EVAL`` is that number of layers (default 4,
     one attention group of this family); ``0`` restores the single eval at
-    the end. Decode, verify and narrow forwards never take it.
+    the end. Decode, verify and narrow forwards never take it (except long-KV
+    prefill chunks on M1/M2 and M3 >= 64K where smaller chunks can still
+    exceed the macOS interactive GPU watchdog).
     """
 
-    if int(rows) < _PREFILL_MIDLOOP_MIN_ROWS:
-        return 0
     if current_attention_phase() != "prefill":
         return 0
-    return prefill_midloop_eval_setting()
+    setting = prefill_midloop_eval_setting()
+    if setting <= 0:
+        return 0
+    gen = _qwen4_gpu_generation()
+    kv_off = max(0, int(kv_offset))
+    min_rows = _PREFILL_MIDLOOP_MIN_ROWS
+    if (0 < gen <= 14 and kv_off >= 32768) or (gen == 15 and kv_off >= 65536):
+        min_rows = min(min_rows, _PREFILL_MIDLOOP_WATCHDOG_MIN_ROWS)
+    if int(rows) < min_rows:
+        return 0
+    if (
+        0 < gen <= 14
+        and kv_off >= 65536
+        and not (os.environ.get("MTPLX_QWEN4_PREFILL_MIDLOOP_EVAL") or "").strip()
+    ):
+        return min(setting, 2)
+    return setting
 
 
 def prefill_midloop_eval_setting() -> int:
@@ -6922,6 +7014,17 @@ class BatchedQSACache:
         self.raw_keys: Optional[mx.array] = None  # [B, cap, D_idx]
         self.pooled: Optional[mx.array] = None  # [B, cap_blocks, D_idx]
         self.indexer_budget: int = 0
+        self.rope_delta: Optional[mx.array] = None
+        self._vision_rows = None
+
+    def _bind_vision_rows(self, rows) -> None:
+        # Prompt tables are immutable. Keep only references across joins,
+        # permutations and extraction. Never shift logical cache offsets.
+        if any(row is not None for row in rows):
+            self._vision_rows = rows
+            self.rope_delta = mx.array(
+                [0 if row is None else row[1] for row in rows], dtype=mx.int32
+            )
 
     @property
     def offset(self) -> int:
@@ -6939,9 +7042,11 @@ class BatchedQSACache:
         return mx.array(self.offsets, dtype=mx.int32)
 
     def _aligned_cap(self, needed: int, current: int, align: int) -> int:
+        from mtplx.batching.admission import qwen4_capacity_rows
+
         step = max(int(align), self.ratio)
         cap = ((max(1, int(needed)) + step - 1) // step) * step
-        return max(cap, 2 * int(current))
+        return max(cap, min(2 * int(current), qwen4_capacity_rows(needed)))
 
     def _ensure_kv_capacity(self, needed: int, keys: mx.array, values: mx.array) -> None:
         cur = 0 if self.keys is None else int(self.keys.shape[2])
@@ -6976,8 +7081,7 @@ class BatchedQSACache:
         if self.pooled is not None and needed_blocks <= cur:
             return
         b_step = max(64, self.step // self.ratio)
-        cap = ((max(1, int(needed_blocks)) + b_step - 1) // b_step) * b_step
-        cap = max(cap, 2 * cur)
+        cap = self._aligned_cap(needed_blocks * self.ratio, cur * self.ratio, b_step * self.ratio) // self.ratio
         b, _, d_idx = (int(d) for d in blocks.shape)
         grown = mx.zeros((b, cap, d_idx), dtype=blocks.dtype)
         if self.pooled is not None and cur > 0:
@@ -7041,90 +7145,63 @@ class BatchedQSACache:
         return True
 
     @classmethod
-    def from_single_caches(cls, caches: Sequence[QSACache]) -> "BatchedQSACache":
-        """Merge ``B`` single-sequence ``QSACache`` instances into one ragged batched cache."""
-
+    def from_single_caches(
+        cls, caches: Sequence[QSACache], *, existing: BatchedQSACache | None = None,
+        reserved: int = 0, verify_width: int = 1,
+    ) -> "BatchedQSACache":
+        """Merge live prefixes directly into one zero-padded destination per buffer."""
         if not caches:
             raise ValueError("from_single_caches requires at least one QSACache")
         ratio = int(caches[0].ratio)
-        batch = cls(len(caches), compress_ratio=ratio)
-        batch.offsets = [int(c.offset) for c in caches]
-        batch.pooled_lens = [min(int(c.pooled_len), int(c.offset) // ratio) for c in caches]
-        batch.indexer_budget = max(int(getattr(c, "indexer_budget", 0)) for c in caches)
-        max_off = max(batch.offsets)
-        max_nb = max(batch.pooled_lens)
+        previous = existing.batch_size if existing is not None else 0
+        batch = cls(previous + len(caches), compress_ratio=ratio)
+        vision = existing._vision_rows if existing is not None else None
+        if existing is not None:
+            batch.offsets[:previous] = existing.offsets
+            batch.pooled_lens[:previous] = existing.pooled_lens
+            batch.indexer_budget = existing.indexer_budget
+        batch._bind_vision_rows(
+            (vision or [None] * previous) + [getattr(c, "_mtplx_vision_rope", None) for c in caches]
+        )
+        batch.offsets[previous:] = [int(c.offset) for c in caches]
+        batch.pooled_lens[previous:] = [min(int(c.pooled_len), int(c.offset) // ratio) for c in caches]
+        batch.indexer_budget = max(
+            batch.indexer_budget, max(int(getattr(c, "indexer_budget", 0)) for c in caches)
+        )
+        cap = batch._batch_cap(reserved, verify_width)
 
-        # Merge KV tensors (0-indexed per slot, capacity aligned to step and ratio).
-        sample_kv = next((c for c in caches if c.kv.keys is not None), None)
-        if sample_kv is not None:
-            hkv = int(sample_kv.kv.keys.shape[1])
-            kd = int(sample_kv.kv.keys.shape[3])
-            vd = int(sample_kv.kv.values.shape[3])
-            k_dtype = sample_kv.kv.keys.dtype
-            v_dtype = sample_kv.kv.values.dtype
-            cap = batch._aligned_cap(max(max_off + 1, ratio), 0, batch.step)
-            if cap % ratio != 0:
-                cap = ((cap + ratio - 1) // ratio) * ratio
-            k_list, v_list = [], []
-            for c, off in zip(caches, batch.offsets):
-                if c.kv.keys is not None and off > 0:
-                    k_live = c.kv.keys[:, :, :off, :]
-                    v_live = c.kv.values[:, :, :off, :]
-                    if cap > off:
-                        k_live = mx.concatenate(
-                            [k_live, mx.zeros((1, hkv, cap - off, kd), dtype=k_dtype)], axis=2
-                        )
-                        v_live = mx.concatenate(
-                            [v_live, mx.zeros((1, hkv, cap - off, vd), dtype=v_dtype)], axis=2
-                        )
-                    k_list.append(k_live)
-                    v_list.append(v_live)
-                else:
-                    k_list.append(mx.zeros((1, hkv, cap, kd), dtype=k_dtype))
-                    v_list.append(mx.zeros((1, hkv, cap, vd), dtype=v_dtype))
-            batch.keys = mx.concatenate(k_list, axis=0)
-            batch.values = mx.concatenate(v_list, axis=0)
+        def merge(name, lengths, rows):
+            old = getattr(existing, name, None)
+            inputs = [getattr(c.kv if name in ("keys", "values") else c, name) for c in caches]
+            sample = old if old is not None else next((a for a in inputs if a is not None), None)
+            if sample is None:
+                return None
+            shape = (batch.batch_size, *sample.shape[1:-2], rows, sample.shape[-1])
+            out = mx.zeros(shape, dtype=sample.dtype)
+            if old is not None:
+                used = min(rows, old.shape[-2])
+                out[:previous, ..., :used, :] = old[..., :used, :]
+            for i, src in enumerate(inputs, previous):
+                live = lengths[i]
+                if src is not None and live:
+                    out[i:i + 1, ..., :live, :] = src[..., :live, :]
+            return out
 
-        # Merge raw indexer keys.
-        sample_raw = next((c for c in caches if c.raw_keys is not None), None)
-        if sample_raw is not None:
-            d_idx = int(sample_raw.raw_keys.shape[2])
-            r_dtype = sample_raw.raw_keys.dtype
-            r_cap = batch._aligned_cap(max(max_off + 1, ratio), 0, batch.step)
-            r_list = []
-            for c, off in zip(caches, batch.offsets):
-                if c.raw_keys is not None and off > 0:
-                    r_live = c.raw_keys[:, :off, :]
-                    if r_cap > off:
-                        r_live = mx.concatenate(
-                            [r_live, mx.zeros((1, r_cap - off, d_idx), dtype=r_dtype)], axis=1
-                        )
-                    r_list.append(r_live)
-                else:
-                    r_list.append(mx.zeros((1, r_cap, d_idx), dtype=r_dtype))
-            batch.raw_keys = mx.concatenate(r_list, axis=0)
-
-        # Merge pooled indexer blocks.
-        sample_pool = next((c for c in caches if c.pooled is not None), None)
-        if sample_pool is not None and max_nb > 0:
-            d_idx = int(sample_pool.pooled.shape[2])
-            p_dtype = sample_pool.pooled.dtype
-            b_step = max(64, batch.step // ratio)
-            p_cap = ((max_nb + b_step - 1) // b_step) * b_step
-            p_list = []
-            for c, nb in zip(caches, batch.pooled_lens):
-                if c.pooled is not None and nb > 0:
-                    p_live = c.pooled[:, :nb, :]
-                    if p_cap > nb:
-                        p_live = mx.concatenate(
-                            [p_live, mx.zeros((1, p_cap - nb, d_idx), dtype=p_dtype)], axis=1
-                        )
-                    p_list.append(p_live)
-                else:
-                    p_list.append(mx.zeros((1, p_cap, d_idx), dtype=p_dtype))
-            batch.pooled = mx.concatenate(p_list, axis=0)
-
+        batch.keys = merge("keys", batch.offsets, cap)
+        batch.values = merge("values", batch.offsets, cap)
+        batch.raw_keys = merge("raw_keys", batch.offsets, cap)
+        batch.pooled = merge("pooled", batch.pooled_lens, cap // ratio)
         return batch
+
+    def _batch_cap(self, reserved: int, verify_width: int) -> int:
+        from mtplx.batching.admission import qwen4_batch_rows
+
+        if reserved:
+            # The longest row and widest verifier can belong to different slots.
+            needed = min(reserved, self.max_offset + verify_width)
+            return max(self.max_offset, qwen4_batch_rows(needed, reserved))
+        cap = self._aligned_cap(max(self.max_offset + 1, self.ratio), 0, self.step)
+        return ((cap + self.ratio - 1) // self.ratio) * self.ratio
 
     def extract_slot(self, slot_idx: int) -> QSACache:
         """Extract slot ``slot_idx`` back into a standalone single-sequence ``QSACache``."""
@@ -7133,48 +7210,61 @@ class BatchedQSACache:
         if not (0 <= idx < self.batch_size):
             raise IndexError(f"slot_idx {idx} out of range [0, {self.batch_size})")
         out = QSACache(compress_ratio=self.ratio)
+        if self._vision_rows is not None:
+            out._mtplx_vision_rope = self._vision_rows[idx]
         off = self.offsets[idx]
         nb = min(self.pooled_lens[idx], off // self.ratio)
+        # Even contiguous slices may keep the complete cohort alive.
+        row = mx.array([idx], dtype=mx.int32)
         if self.keys is not None and off > 0:
-            out.kv.keys = mx.contiguous(self.keys[idx : idx + 1, :, :off, :])
-            out.kv.values = mx.contiguous(self.values[idx : idx + 1, :, :off, :])
+            out.kv.keys = mx.take(self.keys[:, :, :off], row, axis=0)
+            out.kv.values = mx.take(self.values[:, :, :off], row, axis=0)
             out.kv.offset = off
         if self.raw_keys is not None and off > 0:
-            out.raw_keys = mx.contiguous(self.raw_keys[idx : idx + 1, :off, :])
+            out.raw_keys = mx.take(self.raw_keys[:, :off, :], row, axis=0)
         if self.pooled is not None and nb > 0:
-            out.pooled = mx.contiguous(self.pooled[idx : idx + 1, :nb, :])
+            out.pooled = mx.take(self.pooled[:, :nb, :], row, axis=0)
             out.pooled_len = nb
             out.pooled_f32_t = None
         out.indexer_budget = self.indexer_budget
         return out
 
-    def drop_slots(self, keep_indices: Sequence[int]) -> "BatchedQSACache":
+    def drop_slots(
+        self, keep_indices: Sequence[int], *, reserved: int = 0, verify_width: int = 1,
+    ) -> "BatchedQSACache":
         """Compact this cache to retain only ``keep_indices``."""
 
         keep = [int(i) for i in keep_indices]
         if not keep:
             raise ValueError("keep_indices must be non-empty")
         out = BatchedQSACache(len(keep), compress_ratio=self.ratio)
+        if self._vision_rows is not None:
+            out._bind_vision_rows([self._vision_rows[i] for i in keep])
         out.offsets = [self.offsets[i] for i in keep]
         out.pooled_lens = [self.pooled_lens[i] for i in keep]
         out.indexer_budget = self.indexer_budget
         idx_arr = mx.array(keep, dtype=mx.int32)
+        # Release padding owned by a departing long row before the scheduler
+        # credits its reservation back to a waiting request.
+        from mtplx.batching.admission import qwen4_capacity_rows
+
+        cap = (out._batch_cap(reserved, verify_width) if reserved
+               else qwen4_capacity_rows(out.max_offset + 1))
         if self.keys is not None:
-            out.keys = mx.take(self.keys, idx_arr, axis=0)
-            out.values = mx.take(self.values, idx_arr, axis=0)
+            out.keys = mx.take(self.keys[:, :, :cap], idx_arr, axis=0)
+            out.values = mx.take(self.values[:, :, :cap], idx_arr, axis=0)
         if self.raw_keys is not None:
-            out.raw_keys = mx.take(self.raw_keys, idx_arr, axis=0)
+            out.raw_keys = mx.take(self.raw_keys[:, :cap], idx_arr, axis=0)
         if self.pooled is not None:
-            out.pooled = mx.take(self.pooled, idx_arr, axis=0)
+            out.pooled = mx.take(self.pooled[:, :cap // self.ratio], idx_arr, axis=0)
         return out
 
-    def append_single_caches(self, new_caches: Sequence[QSACache]) -> "BatchedQSACache":
+    def append_single_caches(self, new_caches: Sequence[QSACache], **limits: int) -> "BatchedQSACache":
         """Join newly prefilled single-sequence ``QSACache`` slots into this batched cache."""
 
         if not new_caches:
             return self
-        existing = [self.extract_slot(i) for i in range(self.batch_size)]
-        return BatchedQSACache.from_single_caches([*existing, *new_caches])
+        return BatchedQSACache.from_single_caches(new_caches, existing=self, **limits)
 
     @property
     def nbytes(self) -> int:
@@ -7203,12 +7293,7 @@ def _merge_arrays_caches(caches: Sequence[ArraysCache]) -> ArraysCache:
 
 
 def _extract_arrays_cache_slot(cache: ArraysCache, slot_idx: int) -> ArraysCache:
-    size = len(cache.state)
-    out = ArraysCache(size=size)
-    for s in range(size):
-        arr = cache[s]
-        out[s] = None if arr is None else mx.contiguous(arr[slot_idx : slot_idx + 1])
-    return out
+    return _drop_arrays_cache_slots(cache, [slot_idx])
 
 
 def _drop_arrays_cache_slots(cache: ArraysCache, keep_indices: Sequence[int]) -> ArraysCache:
@@ -7221,7 +7306,7 @@ def _drop_arrays_cache_slots(cache: ArraysCache, keep_indices: Sequence[int]) ->
     return out
 
 
-def merge_qwen4_caches(caches_per_slot: Sequence[list[Any]]) -> list[Any]:
+def merge_qwen4_caches(caches_per_slot: Sequence[list[Any]], **limits: int) -> list[Any]:
     """Merge ``B`` per-slot Qwen4 model/MTP cache lists into one batched cache list."""
 
     if not caches_per_slot:
@@ -7232,7 +7317,7 @@ def merge_qwen4_caches(caches_per_slot: Sequence[list[Any]]) -> list[Any]:
         layer_entries = [slot_cache[layer_idx] for slot_cache in caches_per_slot]
         first = layer_entries[0]
         if isinstance(first, QSACache):
-            merged.append(BatchedQSACache.from_single_caches(layer_entries))
+            merged.append(BatchedQSACache.from_single_caches(layer_entries, **limits))
         elif isinstance(first, ArraysCache):
             merged.append(_merge_arrays_caches(layer_entries))
         elif first is None:
@@ -7258,13 +7343,13 @@ def extract_qwen4_slot_cache(batched_cache: list[Any], slot_idx: int) -> list[An
     return out
 
 
-def drop_qwen4_batch_slots(batched_cache: list[Any], keep_indices: Sequence[int]) -> list[Any]:
+def drop_qwen4_batch_slots(batched_cache: list[Any], keep_indices: Sequence[int], **limits: int) -> list[Any]:
     """Drop finished slots from a batched Qwen4 cache, keeping ``keep_indices``."""
 
     out: list[Any] = []
     for entry in batched_cache:
         if isinstance(entry, BatchedQSACache):
-            out.append(entry.drop_slots(keep_indices))
+            out.append(entry.drop_slots(keep_indices, **limits))
         elif isinstance(entry, ArraysCache):
             out.append(_drop_arrays_cache_slots(entry, keep_indices))
         elif entry is None:
@@ -7275,7 +7360,7 @@ def drop_qwen4_batch_slots(batched_cache: list[Any], keep_indices: Sequence[int]
 
 
 def append_qwen4_slot_caches(
-    batched_cache: list[Any], new_slot_caches: Sequence[list[Any]]
+    batched_cache: list[Any], new_slot_caches: Sequence[list[Any]], **limits: int,
 ) -> list[Any]:
     """Join newly prefilled ``B=1`` slot caches into an active batched Qwen4 cache."""
 
@@ -7285,7 +7370,7 @@ def append_qwen4_slot_caches(
     for layer_idx, entry in enumerate(batched_cache):
         new_entries = [slot_cache[layer_idx] for slot_cache in new_slot_caches]
         if isinstance(entry, BatchedQSACache):
-            out.append(entry.append_single_caches(new_entries))
+            out.append(entry.append_single_caches(new_entries, **limits))
         elif isinstance(entry, ArraysCache):
             out.append(_merge_arrays_caches([entry, *new_entries]))
         elif entry is None:
@@ -9390,17 +9475,35 @@ class QSAIndexer(nn.Module):
             raw_blocks = cache.raw_keys[b_idx_3d, tok_ids, :]  # [B, max_delta, ratio, D]
             pooled_new = raw_blocks.astype(mx.float32).mean(axis=2).astype(raw_blocks.dtype)
             pooled_new = self.k_layernorm(pooled_new)
-            pooled_new = _apply_partial_rope_batched(
+            starts = blk_ids * ratio
+            shifted = cache.rope_delta is not None and self._mrope_axes is not None and vision_qsa_enabled()
+            if shifted:
+                starts = starts + cache.rope_delta[:, None]
+            rotated = _apply_partial_rope_batched(
                 pooled_new,
-                blk_ids * ratio,
+                starts,
                 self._inv_freq,
                 self._rope_attention_scaling,
             )
+            # The first block completed by decode may START inside an image.
+            # That one key uses the exact three prompt coordinates even after
+            # rollback. All subsequent blocks use the scalar per-row delta.
+            if shifted:
+                for b, row in enumerate(cache._vision_rows):
+                    start = old_nbs[b] * ratio
+                    if not deltas[b] or row is None or start >= _vision_rope_table_len(row):
+                        continue
+                    cos, sin = _mrope_cos_sin(row[0][:, start:start+1], self._inv_freq, self._mrope_axes)
+                    rotated[b, :1] = _apply_partial_rope(
+                        pooled_new[b, :1, None, :],
+                        _yarn_amplitude(cos, self._rope_attention_scaling),
+                        _yarn_amplitude(sin, self._rope_attention_scaling),
+                    )[:, 0, :]
             cache._ensure_pooled_capacity(max_new_nb, pooled_new)
             b_idx_2d = mx.arange(B, dtype=mx.int32)[:, None]
             existing = cache.pooled[b_idx_2d, blk_ids, :]
             cache.pooled[b_idx_2d, blk_ids, :] = mx.where(
-                blk_valid[:, :, None], pooled_new, existing
+                blk_valid[:, :, None], rotated, existing
             )
         cache.pooled_lens = new_nbs
         return cache.pooled[:, :max_new_nb, :]
@@ -9415,10 +9518,14 @@ class QSAIndexer(nn.Module):
 
         B, S, _ = hidden.shape
         cache.indexer_budget = self.block_topk * self.ratio
-        pos_starts = list(cache.offsets)
-        pos_arr = mx.array(pos_starts, dtype=mx.int32)  # [B]
-        end_offsets = [p + int(S) for p in pos_starts]
-        max_nb = max(end_offsets) // self.ratio
+        pos_arr = getattr(cache, "compiled_offsets", None)
+        if pos_arr is None:
+            pos_arr = mx.array(cache.offsets, dtype=mx.int32)
+            end_offsets = [p + int(S) for p in cache.offsets]
+            max_nb = max(end_offsets) // self.ratio
+        else:
+            end_offsets = None
+            max_nb = cache.compiled_blocks
 
         qk = self.index_qk_proj(hidden) if qk_rows is None else qk_rows
         q, k = mx.split(qk, [self.n_heads * self.head_dim], axis=-1)
@@ -9426,7 +9533,10 @@ class QSAIndexer(nn.Module):
         k = k.reshape(B, S, self.head_dim)
 
         cache.write_raw_batched(k)
-        pooled = self._extend_pooled_batched(cache, end_offsets)
+        pooled = (
+            cache.compiled_pool(self, int(S)) if end_offsets is None
+            else self._extend_pooled_batched(cache, end_offsets)
+        )
         if _QSA_HISTORY_ONLY.get():
             return None
         if max_nb <= self.block_topk or pooled is None:
@@ -9434,8 +9544,11 @@ class QSAIndexer(nn.Module):
 
         q = self.q_layernorm(q)
         positions = pos_arr[:, None] + mx.arange(S, dtype=mx.int32)[None, :]
+        rope_positions = positions
+        if cache.rope_delta is not None and self._mrope_axes is not None and vision_qsa_enabled():
+            rope_positions = positions + cache.rope_delta[:, None]
         q = _apply_partial_rope_batched(
-            q, positions, self._inv_freq, self._rope_attention_scaling
+            q, rope_positions, self._inv_freq, self._rope_attention_scaling
         )
 
         from mtplx.kernels import qsa_verify_select
@@ -9827,10 +9940,17 @@ class Attention(nn.Module):
         """Concurrent ragged-offset batched QSA attention (``B = 1..16``, AR and MTP verify)."""
 
         B, S, _ = x.shape
-        pos_starts = list(cache.offsets)
-        pos_arr = mx.array(pos_starts, dtype=mx.int32)
-        kv_lens = [p + int(S) for p in pos_starts]
-        kv_len_arr = mx.array(kv_lens, dtype=mx.int32)
+        pos_arr = getattr(cache, "compiled_offsets", None)
+        if pos_arr is None:
+            pos_arr = mx.array(cache.offsets, dtype=mx.int32)
+            kv_lens = [p + int(S) for p in cache.offsets]
+            kv_len_arr = mx.array(kv_lens, dtype=mx.int32)
+        else:
+            kv_lens = [int(cache.keys.shape[2])]
+            kv_len_arr = pos_arr + int(S)
+        rope_starts = pos_arr
+        if cache.rope_delta is not None and self._mrope_axes is not None:
+            rope_starts = pos_arr + cache.rope_delta
 
         fused = getattr(self, "qkv_fused", None)
         if fused is not None:
@@ -9879,7 +9999,7 @@ class Attention(nn.Module):
                 self.q_norm.weight,
                 self.k_norm.weight,
                 self._inv_freq,
-                pos_start=pos_arr,
+                pos_start=rope_starts,
                 eps=float(self.q_norm.eps),
                 attention_scaling=float(self._rope_attention_scaling),
                 head_major=True,
@@ -9888,7 +10008,7 @@ class Attention(nn.Module):
         else:
             q = self.q_norm(q)
             k = self.k_norm(k)
-            positions = pos_arr[:, None] + mx.arange(S, dtype=mx.int32)[None, :]
+            positions = rope_starts[:, None] + mx.arange(S, dtype=mx.int32)[None, :]
             q = _apply_partial_rope_batched(
                 q, positions, self._inv_freq, self._rope_attention_scaling
             )
@@ -13970,7 +14090,13 @@ class Qwen4ExpTextModel(nn.Module):
                 )
             else:
                 capture = _VERIFY_CAPTURE.get()
-                midloop = _prefill_midloop_eval_layers(int(h.shape[1]))
+                prefill_kv_offset = _cache_kv_offset_int(cache)
+                midloop = _prefill_midloop_eval_layers(
+                    int(h.shape[1]), kv_offset=prefill_kv_offset
+                )
+                midloop_sync = bool(
+                    midloop and _prefill_midloop_sync_required(kv_offset=prefill_kv_offset)
+                )
                 last = len(self.layers) - 1
                 total_rows = int(h.shape[0]) * int(h.shape[1])
                 defer_active = (
@@ -14087,7 +14213,8 @@ class Qwen4ExpTextModel(nn.Module):
                         if not next_can_reuse:
                             taps[index] = h
                     if midloop_flush:
-                        mx.async_eval(
+                        flush_fn = mx.eval if midloop_sync else mx.async_eval
+                        flush_fn(
                             h, *_midloop_state_arrays(cache[index + 1 - midloop : index + 1])
                         )
                 if pending is not None:
@@ -14387,6 +14514,39 @@ class Qwen4ExpTextModel(nn.Module):
                 if getattr(entry, attr, None) is not None:
                     setattr(entry, attr, None)
 
+    def clear_host_caches(self) -> dict[str, int]:
+        """Release host-side decode graphs, staged PLE handles, and sidecar hot rows (#546)."""
+        decode_fns = getattr(self, "_decode_run_fns", None)
+        cleared_decode_fns = len(decode_fns) if isinstance(decode_fns, dict) else 0
+        if isinstance(decode_fns, dict):
+            decode_fns.clear()
+        self._last_widened = None
+        cleared_staged = 0
+        cleared_hot_rows = 0
+        seen_sidecars: set[int] = set()
+        for layer in getattr(self, "layers", ()):
+            ple = getattr(layer, "ple", None)
+            if ple is None:
+                continue
+            ple_emb = getattr(ple, "ple_embedding", None)
+            if ple_emb is None:
+                continue
+            if getattr(ple_emb, "_staged", None) is not None:
+                ple_emb._staged = None
+                cleared_staged += 1
+            ngram_emb = getattr(ple_emb, "ngram_embedding", None)
+            sidecar = getattr(ngram_emb, "_sidecar", None) if ngram_emb is not None else None
+            if sidecar is not None and id(sidecar) not in seen_sidecars:
+                seen_sidecars.add(id(sidecar))
+                clear_hot = getattr(sidecar, "clear_hot_cache", None)
+                if callable(clear_hot):
+                    cleared_hot_rows += int(clear_hot() or 0)
+        return {
+            "decode_run_fns": cleared_decode_fns,
+            "staged_ple": cleared_staged,
+            "ple_hot_rows": cleared_hot_rows,
+        }
+
     def _refuse_commit(self, layer_index: int, reason: str) -> bool:
         """A refused capture-commit silently falls back to the rollback +
         trunk re-forward. Silence hid a whole battery of fallbacks on
@@ -14429,7 +14589,7 @@ class Qwen4ExpTextModel(nn.Module):
         layer's replay always is. ``committed_tokens`` is the length of the
         answer so far, for that site's quiet start.
         """
-        from mlx_lm.models.gated_delta import gated_delta_update
+        from mlx_lm.models.gated_delta import compute_g, gated_delta_update
 
         from mtplx.kernels import gdn_commit
 
@@ -14550,7 +14710,6 @@ class Qwen4ExpTextModel(nn.Module):
             if _v3_gdn_tree_enabled() and not gdn.training and _is_gpu_metal_context():
                 from mtplx.kernels.v3_gdn_tree import (
                     gdn_commit_path,
-                    gdn_compute_decay_beta,
                     gdn_tree_supported,
                 )
 
@@ -14562,12 +14721,8 @@ class Qwen4ExpTextModel(nn.Module):
                     num_nodes=keep_tokens,
                 ):
                     _v3_route_count("gdn_v3_commit_path")
-                    decay_k, beta_k = gdn_compute_decay_beta(
-                        a[:, :keep_tokens],
-                        b[:, :keep_tokens],
-                        gdn.A_log,
-                        gdn.dt_bias,
-                    )
+                    decay_k = compute_g(gdn.A_log, a[:, :keep_tokens], gdn.dt_bias)
+                    beta_k = mx.sigmoid(b[:, :keep_tokens])
                     acc_ids = [list(range(keep_tokens)) for _ in range(int(qkv.shape[0]))]
                     new_state = gdn_commit_path(
                         pre[1],
@@ -15134,12 +15289,20 @@ class Qwen4ExpMTP(nn.Module):
             h = layer(h, input_ids=None, ssm_mask=None, cache=cache[index] if cache is not None else None)
         layer = self.layers[-1]
         layer_cache = cache[len(self.layers) - 1] if cache is not None else None
+        in_draft_history = False
+        if current_attention_phase() != "prefill":
+            try:
+                from mtplx.prefill_rungs import _DRAFT_HISTORY
+
+                in_draft_history = bool(_DRAFT_HISTORY.get())
+            except Exception:
+                in_draft_history = False
         if (
             isinstance(layer_cache, QSACache)
             and not getattr(layer_cache, "fixed_capacity", False)
             and not layer.is_linear
             and "ple" not in layer
-            and current_attention_phase() == "prefill"
+            and (current_attention_phase() == "prefill" or in_draft_history)
             and _mtp_history_cache_only_enabled()
         ):
             mixed, _hyper, _inject = layer.attn_hyper_connection(h)
@@ -15626,6 +15789,10 @@ class Model(nn.Module):
 
     def clear_verify_capture(self, cache) -> None:
         self.language_model.model.clear_verify_capture(cache)
+
+    def clear_host_caches(self) -> dict[str, int]:
+        """Release host-side decode graphs, staged PLE handles, and sidecar hot rows (#546)."""
+        return self.language_model.model.clear_host_caches()
 
     def commit_verified_window(
         self,

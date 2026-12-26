@@ -4,10 +4,12 @@
     "tier": "modern",
     "raw": [
       "qwen35-4b-optimized-speed",
+      "qwen35-4b-optimized-speed-v2",
       "qwen35-4b-optimized-quality"
     ],
     "visible": [
       "qwen35-4b-optimized-speed",
+      "qwen35-4b-optimized-speed-v2",
       "qwen35-4b-optimized-quality"
     ],
     "default": "qwen35-4b-optimized-speed"
@@ -17,10 +19,12 @@
     "tier": "legacy",
     "raw": [
       "qwen35-4b-optimized-speed",
+      "qwen35-4b-optimized-speed-v2-fp16",
       "qwen35-4b-optimized-quality"
     ],
     "visible": [
       "qwen35-4b-optimized-speed",
+      "qwen35-4b-optimized-speed-v2-fp16",
       "qwen35-4b-optimized-quality"
     ],
     "default": "qwen35-4b-optimized-speed"
@@ -32,6 +36,7 @@
       "mimo-v26-qwen-9b-optimized-speed",
       "qwen35-9b-optimized-speed",
       "bonsai-2-27b-optimized-speed",
+      "qwen35-4b-optimized-speed-v2",
       "qwen35-4b-optimized-speed",
       "qwen35-4b-optimized-quality"
     ],
@@ -39,6 +44,7 @@
       "mimo-v26-qwen-9b-optimized-speed",
       "qwen35-9b-optimized-speed",
       "bonsai-2-27b-optimized-speed",
+      "qwen35-4b-optimized-speed-v2",
       "qwen35-4b-optimized-speed",
       "qwen35-4b-optimized-quality"
     ],
@@ -49,11 +55,13 @@
     "tier": "legacy",
     "raw": [
       "qwen35-9b-optimized-speed-fp16",
+      "qwen35-4b-optimized-speed-v2-fp16",
       "qwen35-4b-optimized-speed",
       "qwen35-4b-optimized-quality"
     ],
     "visible": [
       "qwen35-9b-optimized-speed-fp16",
+      "qwen35-4b-optimized-speed-v2-fp16",
       "qwen35-4b-optimized-speed",
       "qwen35-4b-optimized-quality"
     ],
@@ -66,6 +74,7 @@
       "mimo-v26-qwen-9b-optimized-speed",
       "qwen35-9b-optimized-speed",
       "bonsai-2-27b-optimized-speed",
+      "qwen35-4b-optimized-speed-v2",
       "qwen35-4b-optimized-speed",
       "qwen35-4b-optimized-quality"
     ],
@@ -73,6 +82,7 @@
       "mimo-v26-qwen-9b-optimized-speed",
       "qwen35-9b-optimized-speed",
       "bonsai-2-27b-optimized-speed",
+      "qwen35-4b-optimized-speed-v2",
       "qwen35-4b-optimized-speed",
       "qwen35-4b-optimized-quality"
     ],
@@ -83,11 +93,13 @@
     "tier": "legacy",
     "raw": [
       "qwen35-9b-optimized-speed-fp16",
+      "qwen35-4b-optimized-speed-v2-fp16",
       "qwen35-4b-optimized-speed",
       "qwen35-4b-optimized-quality"
     ],
     "visible": [
       "qwen35-9b-optimized-speed-fp16",
+      "qwen35-4b-optimized-speed-v2-fp16",
       "qwen35-4b-optimized-speed",
       "qwen35-4b-optimized-quality"
     ],
@@ -101,6 +113,7 @@
       "mimo-v26-qwen-9b-optimized-speed",
       "qwen35-9b-optimized-speed",
       "bonsai-2-27b-optimized-speed",
+      "qwen35-4b-optimized-speed-v2",
       "qwen35-4b-optimized-speed",
       "qwen35-4b-optimized-quality"
     ],
@@ -109,6 +122,7 @@
       "mimo-v26-qwen-9b-optimized-speed",
       "qwen35-9b-optimized-speed",
       "bonsai-2-27b-optimized-speed",
+      "qwen35-4b-optimized-speed-v2",
       "qwen35-4b-optimized-speed",
       "qwen35-4b-optimized-quality"
     ],
@@ -120,12 +134,14 @@
     "raw": [
       "inkling2-mini-bare-speed-fp16",
       "qwen35-9b-optimized-speed-fp16",
+      "qwen35-4b-optimized-speed-v2-fp16",
       "qwen35-4b-optimized-speed",
       "qwen35-4b-optimized-quality"
     ],
     "visible": [
       "inkling2-mini-bare-speed-fp16",
       "qwen35-9b-optimized-speed-fp16",
+      "qwen35-4b-optimized-speed-v2-fp16",
       "qwen35-4b-optimized-speed",
       "qwen35-4b-optimized-quality"
     ],
@@ -141,6 +157,7 @@
       "inkling2-mini-optimized-quality",
       "qwen38-27b-bare-speed",
       "qwen38-27b-optimized-quality",
+      "qwen4-35b-a3b-bare-speed",
       "optimized-speed-v2",
       "optimized-speed",
       "mimo-v26-qwen-9b-optimized-speed",
@@ -149,6 +166,7 @@
       "qwen36-35b-a3b-optimized-speed",
       "optimized-quality",
       "bonsai-2-27b-optimized-speed",
+      "qwen35-4b-optimized-speed-v2",
       "qwen35-4b-optimized-speed",
       "qwen35-4b-optimized-quality"
     ],
@@ -158,6 +176,7 @@
       "inkling2-mini-optimized-speed",
       "inkling2-mini-optimized-quality",
       "qwen38-27b-bare-speed",
+      "qwen4-35b-a3b-bare-speed",
       "optimized-speed-v2",
       "optimized-speed",
       "mimo-v26-qwen-9b-optimized-speed",
@@ -166,6 +185,7 @@
       "qwen36-35b-a3b-optimized-speed",
       "optimized-quality",
       "bonsai-2-27b-optimized-speed",
+      "qwen35-4b-optimized-speed-v2",
       "qwen35-4b-optimized-speed",
       "qwen35-4b-optimized-quality"
     ],
@@ -181,11 +201,13 @@
       "inkling2-mini-optimized-quality-fp16",
       "qwen38-27b-bare-speed-fp16",
       "qwen38-27b-optimized-quality-fp16",
+      "qwen4-35b-a3b-bare-speed-fp16",
       "qwen35-9b-optimized-speed-fp16",
       "optimized-speed-fp16",
       "gemma4-optimized-speed",
       "qwen36-35b-a3b-optimized-speed-fp16",
       "optimized-quality-fp16",
+      "qwen35-4b-optimized-speed-v2-fp16",
       "qwen35-4b-optimized-speed",
       "qwen35-4b-optimized-quality"
     ],
@@ -195,11 +217,13 @@
       "inkling2-mini-optimized-speed-fp16",
       "inkling2-mini-optimized-quality-fp16",
       "qwen38-27b-bare-speed-fp16",
+      "qwen4-35b-a3b-bare-speed-fp16",
       "qwen35-9b-optimized-speed-fp16",
       "optimized-speed-fp16",
       "gemma4-optimized-speed",
       "qwen36-35b-a3b-optimized-speed-fp16",
       "optimized-quality-fp16",
+      "qwen35-4b-optimized-speed-v2-fp16",
       "qwen35-4b-optimized-speed",
       "qwen35-4b-optimized-quality"
     ],
@@ -224,6 +248,7 @@
       "qwen36-35b-a3b-optimized-speed",
       "optimized-quality",
       "bonsai-2-27b-optimized-speed",
+      "qwen35-4b-optimized-speed-v2",
       "qwen35-4b-optimized-speed",
       "qwen35-4b-optimized-quality"
     ],
@@ -243,6 +268,7 @@
       "qwen36-35b-a3b-optimized-speed",
       "optimized-quality",
       "bonsai-2-27b-optimized-speed",
+      "qwen35-4b-optimized-speed-v2",
       "qwen35-4b-optimized-speed",
       "qwen35-4b-optimized-quality"
     ],
@@ -264,6 +290,7 @@
       "gemma4-optimized-speed",
       "qwen36-35b-a3b-optimized-speed-fp16",
       "optimized-quality-fp16",
+      "qwen35-4b-optimized-speed-v2-fp16",
       "qwen35-4b-optimized-speed",
       "qwen35-4b-optimized-quality"
     ],
@@ -280,6 +307,7 @@
       "gemma4-optimized-speed",
       "qwen36-35b-a3b-optimized-speed-fp16",
       "optimized-quality-fp16",
+      "qwen35-4b-optimized-speed-v2-fp16",
       "qwen35-4b-optimized-speed",
       "qwen35-4b-optimized-quality"
     ],
@@ -306,6 +334,7 @@
       "mimo-v26-qwen-9b-optimized-speed",
       "qwen35-9b-optimized-speed",
       "bonsai-2-27b-optimized-speed",
+      "qwen35-4b-optimized-speed-v2",
       "qwen35-4b-optimized-speed",
       "qwen35-4b-optimized-quality"
     ],
@@ -327,6 +356,7 @@
       "mimo-v26-qwen-9b-optimized-speed",
       "qwen35-9b-optimized-speed",
       "bonsai-2-27b-optimized-speed",
+      "qwen35-4b-optimized-speed-v2",
       "qwen35-4b-optimized-speed",
       "qwen35-4b-optimized-quality"
     ],
@@ -350,6 +380,7 @@
       "qwen36-35b-a3b-optimized-balance-fp16",
       "gemma4-optimized-speed",
       "qwen35-9b-optimized-speed-fp16",
+      "qwen35-4b-optimized-speed-v2-fp16",
       "qwen35-4b-optimized-speed",
       "qwen35-4b-optimized-quality"
     ],
@@ -368,6 +399,7 @@
       "qwen36-35b-a3b-optimized-balance-fp16",
       "gemma4-optimized-speed",
       "qwen35-9b-optimized-speed-fp16",
+      "qwen35-4b-optimized-speed-v2-fp16",
       "qwen35-4b-optimized-speed",
       "qwen35-4b-optimized-quality"
     ],
@@ -377,9 +409,9 @@
     "ram_gib": 64,
     "tier": "modern",
     "raw": [
-      "qwen4-35b-a3b-optimized-quality",
       "qwen4-35b-a3b-optimized-speed",
       "qwen4-35b-a3b-bare-speed",
+      "qwen4-35b-a3b-optimized-quality",
       "inkling2-mini-bare-speed",
       "inkling2-mini-optimized-speed",
       "inkling2-mini-optimized-quality",
@@ -395,13 +427,14 @@
       "mimo-v26-qwen-9b-optimized-speed",
       "qwen35-9b-optimized-speed",
       "bonsai-2-27b-optimized-speed",
+      "qwen35-4b-optimized-speed-v2",
       "qwen35-4b-optimized-speed",
       "qwen35-4b-optimized-quality"
     ],
     "visible": [
-      "qwen4-35b-a3b-optimized-quality",
       "qwen4-35b-a3b-optimized-speed",
       "qwen4-35b-a3b-bare-speed",
+      "qwen4-35b-a3b-optimized-quality",
       "inkling2-mini-bare-speed",
       "inkling2-mini-optimized-speed",
       "inkling2-mini-optimized-quality",
@@ -417,18 +450,19 @@
       "mimo-v26-qwen-9b-optimized-speed",
       "qwen35-9b-optimized-speed",
       "bonsai-2-27b-optimized-speed",
+      "qwen35-4b-optimized-speed-v2",
       "qwen35-4b-optimized-speed",
       "qwen35-4b-optimized-quality"
     ],
-    "default": "qwen4-35b-a3b-optimized-quality"
+    "default": "qwen4-35b-a3b-optimized-speed"
   },
   {
     "ram_gib": 64,
     "tier": "legacy",
     "raw": [
-      "qwen4-35b-a3b-optimized-quality-fp16",
       "qwen4-35b-a3b-optimized-speed-fp16",
       "qwen4-35b-a3b-bare-speed-fp16",
+      "qwen4-35b-a3b-optimized-quality-fp16",
       "inkling2-mini-bare-speed-fp16",
       "inkling2-mini-optimized-speed-fp16",
       "inkling2-mini-optimized-quality-fp16",
@@ -441,13 +475,14 @@
       "qwen36-35b-a3b-optimized-balance-fp16",
       "gemma4-optimized-speed",
       "qwen35-9b-optimized-speed-fp16",
+      "qwen35-4b-optimized-speed-v2-fp16",
       "qwen35-4b-optimized-speed",
       "qwen35-4b-optimized-quality"
     ],
     "visible": [
-      "qwen4-35b-a3b-optimized-quality-fp16",
       "qwen4-35b-a3b-optimized-speed-fp16",
       "qwen4-35b-a3b-bare-speed-fp16",
+      "qwen4-35b-a3b-optimized-quality-fp16",
       "inkling2-mini-bare-speed-fp16",
       "inkling2-mini-optimized-speed-fp16",
       "inkling2-mini-optimized-quality-fp16",
@@ -460,10 +495,11 @@
       "qwen36-35b-a3b-optimized-balance-fp16",
       "gemma4-optimized-speed",
       "qwen35-9b-optimized-speed-fp16",
+      "qwen35-4b-optimized-speed-v2-fp16",
       "qwen35-4b-optimized-speed",
       "qwen35-4b-optimized-quality"
     ],
-    "default": "qwen4-35b-a3b-optimized-quality-fp16"
+    "default": "qwen4-35b-a3b-optimized-speed-fp16"
   },
   {
     "ram_gib": 96,
@@ -488,6 +524,7 @@
       "mimo-v26-qwen-9b-optimized-speed",
       "qwen35-9b-optimized-speed",
       "bonsai-2-27b-optimized-speed",
+      "qwen35-4b-optimized-speed-v2",
       "qwen35-4b-optimized-speed",
       "qwen35-4b-optimized-quality"
     ],
@@ -511,6 +548,7 @@
       "mimo-v26-qwen-9b-optimized-speed",
       "qwen35-9b-optimized-speed",
       "bonsai-2-27b-optimized-speed",
+      "qwen35-4b-optimized-speed-v2",
       "qwen35-4b-optimized-speed",
       "qwen35-4b-optimized-quality"
     ],
@@ -535,6 +573,7 @@
       "qwen36-35b-a3b-optimized-balance-fp16",
       "gemma4-optimized-speed",
       "qwen35-9b-optimized-speed-fp16",
+      "qwen35-4b-optimized-speed-v2-fp16",
       "qwen35-4b-optimized-speed",
       "qwen35-4b-optimized-quality"
     ],
@@ -554,6 +593,7 @@
       "qwen36-35b-a3b-optimized-balance-fp16",
       "gemma4-optimized-speed",
       "qwen35-9b-optimized-speed-fp16",
+      "qwen35-4b-optimized-speed-v2-fp16",
       "qwen35-4b-optimized-speed",
       "qwen35-4b-optimized-quality"
     ],
@@ -583,6 +623,7 @@
       "mimo-v26-qwen-9b-optimized-speed",
       "qwen35-9b-optimized-speed",
       "bonsai-2-27b-optimized-speed",
+      "qwen35-4b-optimized-speed-v2",
       "qwen35-4b-optimized-speed",
       "qwen35-4b-optimized-quality"
     ],
@@ -607,6 +648,7 @@
       "mimo-v26-qwen-9b-optimized-speed",
       "qwen35-9b-optimized-speed",
       "bonsai-2-27b-optimized-speed",
+      "qwen35-4b-optimized-speed-v2",
       "qwen35-4b-optimized-speed",
       "qwen35-4b-optimized-quality"
     ],
@@ -631,6 +673,7 @@
       "qwen36-35b-a3b-optimized-balance-fp16",
       "gemma4-optimized-speed",
       "qwen35-9b-optimized-speed-fp16",
+      "qwen35-4b-optimized-speed-v2-fp16",
       "qwen35-4b-optimized-speed",
       "qwen35-4b-optimized-quality"
     ],
@@ -650,6 +693,7 @@
       "qwen36-35b-a3b-optimized-balance-fp16",
       "gemma4-optimized-speed",
       "qwen35-9b-optimized-speed-fp16",
+      "qwen35-4b-optimized-speed-v2-fp16",
       "qwen35-4b-optimized-speed",
       "qwen35-4b-optimized-quality"
     ],
@@ -680,6 +724,7 @@
       "mimo-v26-qwen-9b-optimized-speed",
       "qwen35-9b-optimized-speed",
       "bonsai-2-27b-optimized-speed",
+      "qwen35-4b-optimized-speed-v2",
       "qwen35-4b-optimized-speed",
       "qwen35-4b-optimized-quality"
     ],
@@ -705,6 +750,7 @@
       "mimo-v26-qwen-9b-optimized-speed",
       "qwen35-9b-optimized-speed",
       "bonsai-2-27b-optimized-speed",
+      "qwen35-4b-optimized-speed-v2",
       "qwen35-4b-optimized-speed",
       "qwen35-4b-optimized-quality"
     ],
@@ -729,6 +775,7 @@
       "qwen36-35b-a3b-optimized-balance-fp16",
       "gemma4-optimized-speed",
       "qwen35-9b-optimized-speed-fp16",
+      "qwen35-4b-optimized-speed-v2-fp16",
       "qwen35-4b-optimized-speed",
       "qwen35-4b-optimized-quality"
     ],
@@ -748,6 +795,7 @@
       "qwen36-35b-a3b-optimized-balance-fp16",
       "gemma4-optimized-speed",
       "qwen35-9b-optimized-speed-fp16",
+      "qwen35-4b-optimized-speed-v2-fp16",
       "qwen35-4b-optimized-speed",
       "qwen35-4b-optimized-quality"
     ],
@@ -778,6 +826,7 @@
       "mimo-v26-qwen-9b-optimized-speed",
       "qwen35-9b-optimized-speed",
       "bonsai-2-27b-optimized-speed",
+      "qwen35-4b-optimized-speed-v2",
       "qwen35-4b-optimized-speed",
       "qwen35-4b-optimized-quality"
     ],
@@ -803,6 +852,7 @@
       "mimo-v26-qwen-9b-optimized-speed",
       "qwen35-9b-optimized-speed",
       "bonsai-2-27b-optimized-speed",
+      "qwen35-4b-optimized-speed-v2",
       "qwen35-4b-optimized-speed",
       "qwen35-4b-optimized-quality"
     ],
@@ -827,6 +877,7 @@
       "qwen36-35b-a3b-optimized-balance-fp16",
       "gemma4-optimized-speed",
       "qwen35-9b-optimized-speed-fp16",
+      "qwen35-4b-optimized-speed-v2-fp16",
       "qwen35-4b-optimized-speed",
       "qwen35-4b-optimized-quality"
     ],
@@ -846,6 +897,7 @@
       "qwen36-35b-a3b-optimized-balance-fp16",
       "gemma4-optimized-speed",
       "qwen35-9b-optimized-speed-fp16",
+      "qwen35-4b-optimized-speed-v2-fp16",
       "qwen35-4b-optimized-speed",
       "qwen35-4b-optimized-quality"
     ],
@@ -876,6 +928,7 @@
       "mimo-v26-qwen-9b-optimized-speed",
       "qwen35-9b-optimized-speed",
       "bonsai-2-27b-optimized-speed",
+      "qwen35-4b-optimized-speed-v2",
       "qwen35-4b-optimized-speed",
       "qwen35-4b-optimized-quality"
     ],
@@ -901,6 +954,7 @@
       "mimo-v26-qwen-9b-optimized-speed",
       "qwen35-9b-optimized-speed",
       "bonsai-2-27b-optimized-speed",
+      "qwen35-4b-optimized-speed-v2",
       "qwen35-4b-optimized-speed",
       "qwen35-4b-optimized-quality"
     ],
@@ -925,6 +979,7 @@
       "qwen36-35b-a3b-optimized-balance-fp16",
       "gemma4-optimized-speed",
       "qwen35-9b-optimized-speed-fp16",
+      "qwen35-4b-optimized-speed-v2-fp16",
       "qwen35-4b-optimized-speed",
       "qwen35-4b-optimized-quality"
     ],
@@ -944,6 +999,7 @@
       "qwen36-35b-a3b-optimized-balance-fp16",
       "gemma4-optimized-speed",
       "qwen35-9b-optimized-speed-fp16",
+      "qwen35-4b-optimized-speed-v2-fp16",
       "qwen35-4b-optimized-speed",
       "qwen35-4b-optimized-quality"
     ],

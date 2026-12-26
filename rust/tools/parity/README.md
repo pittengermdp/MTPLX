@@ -13,6 +13,10 @@ does and compare the Rust port with it.
 | `stock.env` | Turns off the Python runtime's kernel lanes, so it runs the plain MLX graph the Rust port mirrors (the *stock arm*). |
 | `stock-mtp.env` | Sourced after `stock.env` for `reference.py --mtp-depth`: every round drafts with the MTP head, plain verify and capture-commit rollback. |
 | `stock-block.env` | Sourced after `stock.env` for `reference.py --block-width`: the block drafter's non-fused round on plain ops, one fixed width. |
+| `moe_grouped_ref.py` | Runs Python's fused expert launches (`moe_grouped_verify`) on seeded inputs at 1 to 10 rows and both down packings. Writes the Metal templates the port compiles (`crates/mtplx-mlx/src/kernels/moe_grouped/`) and `moe-grouped-ref.json`; `--check` compares without writing. Needs a tensor-unit GPU, no model. |
+| `moe-grouped-ref.json` | What `moe_grouped_ref.py` recorded on MP-M5: each launch's name, source digests, inputs, grid and threadgroup, and each output's digest, for `cargo test -p mtplx-mlx moe_grouped`. |
+| `block_draft_ref.py` | Runs Python's block drafter kernels (`mtplx/block_draft/kernels.py`) on seeded inputs at blocks of 4, 6 and 8 rows. Writes the Metal files the port compiles (`crates/mtplx-qwen4/src/block_kernels/`), Python's text but for the changes it names, and `block-draft-ref.json`; `--check` compares without writing. Needs a tensor-unit GPU, no model. |
+| `block-draft-ref.json` | What `block_draft_ref.py` recorded on MP-M5: each launch's output digest, for `cargo test -p mtplx-qwen4 block_kernels`. |
 | `slice_pack.py` | Cuts a pack to its first N decoder layers, for runs that fit beside a production engine. |
 | `compare_dumps.py` | Compares per-forward layer dumps of the two runtimes, array by array. |
 | `compare_rounds.py` | Lines up the verify rounds of two traced speculative runs and measures each against the one-token rows. |
@@ -112,7 +116,8 @@ From the repository root, with the runtime venv's Python. `P` is the pack and
    B="$(cd rust && cargo build --release -p mtplx-cli >&2 &&
        cargo metadata --format-version 1 --no-deps |
        python3 -c 'import json, sys; print(json.load(sys.stdin)["target_directory"])')/release/mtplx-rs"
-   "$B" parity --pack "$P" --reference "$O/py-stock.json" \
+   # The port's default runs Python's fused expert launches, which round differently.
+   MTPLX_QWEN4_MOE_COALESCED=0 "$B" parity --pack "$P" --reference "$O/py-stock.json" \
        --out "$O/rs.json" --max-tokens 128 --trace
    "$B" compare --reference "$O/py-stock.json" --candidate "$O/rs.json"
    "$B" compare --reference "$O/py-default.json" --candidate "$O/rs.json"
@@ -301,7 +306,8 @@ LUT4 lane for speed" was retired. That inference was wrong: fewer launches does 
 per launch, and a 6.5x roofline gap is a statement about how reads are arranged, not how often they
 start.
 
-**What production runs that the port does not.** `MTPLX_QWEN4_MOE_COALESCED` is Python's
+**What production ran that the port did not** (until 2026-12-25, see "Python's fused expert block in the
+port"). `MTPLX_QWEN4_MOE_COALESCED` is Python's
 `mtplx/kernels/moe_grouped_verify.py` -- "Class-A bit-exact expert-coalesced + shared-fused MoE verify
 kernels", fusing the routed experts, the shared expert, the weighted combine and the optional
 hyper-connection write across widths M=1..16. Two facts about it were missing until today:
@@ -432,9 +438,174 @@ dispatches that moves nothing the decode timer can resolve. The fused-kernel wor
 the ordering, and the schedule lane is kept for what it demonstrably is -- less graph to build, less
 allocator churn -- rather than sold as the millisecond it has not yet been shown to earn.
 
-Also settled: the port has never read `MTPLX_QWEN4_MOE_COALESCED`. It is not in the port's environment
-surface at all. The lane is unimplemented in the port, not armed-and-inert, which is what makes it the
+Also settled: the port had never read `MTPLX_QWEN4_MOE_COALESCED` (it does since 2026-12-25). It was not in
+the port's environment surface at all. The lane is unimplemented in the port, not armed-and-inert, which is what makes it the
 right next target rather than a configuration question.
+
+## Python's fused expert block in the port (2026-12-25)
+
+`crates/mtplx-mlx/src/moe_grouped.rs` launches the kernels of `mtplx/kernels/moe_grouped_verify.py`: routing,
+the routed and shared experts, their weighted sum and the hyper-connection write in three launches at 1 to 3
+rows and four at 4 to 10. It serves the Optimized-Speed pack's trunk and its MTP head (affine experts, by two
+routes of their own) on a tensor-unit GPU. The Quality pack and a plain call of more than 10 rows keep the stock
+block. On unless
+`MTPLX_QWEN4_MOE_COALESCED` says off, as on Python's server; `FusedExperts::force` picks an arm per thread.
+
+**The kernels are Python's text.** `moe_grouped_ref.py` runs Python's own launch functions and records the text
+they compile. The text varies with the row count in a few integers only, so eleven templates give back Python's
+bytes at every width from 1 to 10, and the tests require that, the grids, and the bits of every output.
+
+**The gate is Python with only this lane on.** Bits move (the router's logits by about 1/256 of their size), so
+the stock arm no longer grades the default port. On the 4-layer slice, ten prompts of 26 to 33 tokens, 128
+tokens each, `stock.env` plus `MTPLX_QWEN4_MOE_COALESCED=1 MTPLX_FUSED_GATE_UP=1` on both sides:
+
+| port arm | against | identical |
+| --- | --- | --- |
+| lane on | Python, only this lane on | 10 of 10 cases, 1,280 of 1,280 steps (top 5 logits and logsumexp) |
+| lane off | the same file | 0 of 10, from step 0: the control |
+| lane off | Python's stock arm, `cases.json`, 48 tokens | 10 of 10 |
+
+**Keep the prompts at 33 tokens or fewer.** Python's `MTPLX_FUSED_GATE_UP=1` alone changes the prefill of a body
+of more than 32 rows (unchanged at 32, changed at 33) while the port's pairing is bit-inert, so on longer
+prompts the two sides differ from the first token whatever the expert lane does. That is the "mechanism still
+unnamed" of the pairing section below, narrowed to the paired prefill; it is not ported.
+
+**A verify takes three launches at any width.** Python's wide kernels do not give a row its one-row bits: the
+routed experts do, the router's logits and the shared gate and up do not. A greedy verify has to equal the
+one-row steps it stands for, so under `RowStable` the one-row text runs once for every row inside the same three
+launches, 17-row drafts included. The tests hold every width to the one-row launches bit for bit.
+
+**Starting the GPU during the build.** `MTPLX_QWEN4_LAUNCH_AHEAD=N` hands MLX a decode forward (one token, a
+drafted verify, a few lanes) every `N` layers while the host builds the rest
+(`crates/mtplx-qwen4/src/launch_ahead.rs`); the block drafter's own layers go the same way. MLX descends into
+unscheduled inputs only, so nothing is computed twice, and the same 1,280 steps are identical at `N=1`. It was off
+until 2026-12-26 and is now 1, by the table in "Where a block-drafted round's time goes" below. `0` turns it off.
+
+`cargo run --release -p mtplx-engine --example decode_arms -- PACK PROMPT_TOKENS ROUNDS none experts all all+10`
+times arms in one process, in rotated blocks of one generation: `none`, `experts`, `reads`, `steps` or `all`,
+joined by commas, with `+N` for a launch every `N` layers.
+
+## The rest of Python's lanes in the port (2026-12-25)
+
+Each is on by default, has the switch Python's lane has, and can be forced on or off for one thread
+(`Fused::force`), so that one process runs both arms. "Same bits" means as the port's launch-by-launch chain,
+which matches Python's stock arm; a lane that claims it proves it on this GPU at first use or in its test.
+
+| lane | switch | what it replaces | bits |
+| --- | --- | --- | --- |
+| stream reads, 1 to 17 rows (`stream_read.rs`) | `MTPLX_QWEN4_HC_VERIFY_READ` | a hyper-connection read and the write before it, in three launches | same |
+| GDN step, 1 to 16 rows (`gdn_step.rs`) | `MTPLX_FUSED_GDN_STEP` | everything between a GDN layer's projections, in one launch; a commit of the first rows is one more | same |
+| draft vocabulary (`draft_vocab.rs`) | `MTPLX_FRSPEC_DRAFT` | the MTP head's drafts read a 4-bit head cut to the tokens Python keeps | drafts only: the verify decides every token |
+| draft pipeline (`mtp.rs`) | `MTPLX_QWEN4_DRAFT_CHAIN_PIPELINE` | each depth launches as soon as it is built | same |
+| prompt GDN rows (`gdn_prefill.rs`) | `MTPLX_QWEN4_GDN_PREFILL_PREWORK` | conv, silu, split and norms before the recurrence in one launch, the gated norm after it in another | same |
+| prompt stream reads (`wide_read.rs`) | `MTPLX_HC_PREFILL_NAX` | the read of 32 or more rows in three launches | Python's own wide read's, not the stock arm's |
+| prompt experts (`moe_combine.rs`) | `MTPLX_QWEN4_MOE_PREFILL_COMBINE` | token rows rotated once and read through the sort's map; unsort, weights, sum and shared expert in one launch | same |
+| prompt projections (`mtplx-mlx/src/wide_rows.rs`) | `MTPLX_QWEN4_PREFILL_DQ_GEMM` | dequantize once, then a dense multiply | same, from 512 rows and 2,048 outputs |
+| launches inside a chunk | `MTPLX_QWEN4_PREFILL_MIDLOOP_EVAL` | a chunk of 1,024 or more rows starts every 4 layers while it is built | same |
+| block drafter (`block_kernels.rs`) | `MTPLX_BLOCK_DRAFTER_FUSED_KERNELS` | a drafter layer's split, norms and rotation, its attention and its gated convolutions, one launch each; the ring is read in place | Python's kernels': drafts only |
+| block drafts' vocabulary (`draft_vocab.rs`) | `MTPLX_BLOCK_DRAFTER_COMPACT_HEAD` | block drafts read the 65,536-row 4-bit head the MTP head's drafts read, not the 248,320-row 8-bit one | drafts only |
+| sampled verifies (`FreeRows`) | `MTPLX_ROW_STABLE_SAMPLED_VERIFY=1` turns it off | a sampled round's rows are computed together, not each as its one-token step | not one-token decode's, as in Python |
+
+**On the 4-layer slice.** Long prompts of 99, 381, 1,109 and 2,715 tokens, 24 tokens each: with every same-bits
+lane on, the port equals Python's stock arm in 4 of 4; with the wide read on both sides, 4 of 4 again, where
+Python's wide read differs from its own stock arm in all four. The ten short prompts stay at 10 of 10 in both
+expert arms.
+
+**The dense multiply needs a bound Python's rule does not state.** `_prefill_dq_gemm_applies` asks for 512 rows.
+MLX splits a small product along its inner dimension and adds the parts, by one rule for a dense call and another
+for a quantized one, and where only one of them splits the two round differently: at 1,024 rows and 2,048 inputs,
+97,949 of a 256-output projection's 262,144 values. From 2,048 outputs neither splits, so the port's lane starts
+there. The first version, with the rows alone, moved the 1,109- and 2,715-token prompts.
+
+**The narrow tile plan serves prompt chunks too.** `portwide-20261224` had already measured it: 42 and 50 ms off
+the first token at 8,249 prompt tokens, 10 and 11 ms at 2,105, same text. It is now the default for unfolded
+launches below 128 routed rows an expert (a 2,048-row chunk has 80). A 4,096-row chunk has 160 and keeps Python's
+plan until one is timed.
+
+**Sampled requests can draft with the MTP head.** `serve --mtp-depth N --sampled-speculation` drafts from the
+head's own distribution and accepts by chain rejection, as Python's MTP mode does. Production does not use that
+mode: with `MTPLX_SPECULATION_MODE=auto` it serves this pack with the block drafter, at widths 4 and 8, and
+falls back to the head. Its counterpart in the port is `--block-width N --sampled-speculation`.
+
+**The rows' laws come from two launches (`ranked.rs`)**, Python's `metal_topk_logprobs`: the first keeps the best
+entry and the mass of every 128 entries, the second ranks the best 64 or fewer from the runs that can hold them.
+The port's first version ranked a row in one threadgroup, which read the row again for every rank: 2.0 to 5.1 ms
+where Python's took 0.4 to 0.7, on the same rows. The launch also draws; the host repeats the draw in float64 and
+cuts the chain where the two differ. Both sampled rounds launch these reads with the verify itself.
+
+**A block of drafts is Python's, bit for bit, at width 4.** Given the same taps, anchors and ring (5, 300, 2,047
+and 2,600 positions), the port and Python's own drafter gave the same 16 candidates a row in the same order and
+the same proposal law to 4e-16, in 12 of 12 cases, with the 4-bit head production installs and again with the
+whole one. At widths 6 and 8 they agree on most tokens and not on bits: from 5 rows Python multiplies by its own
+4-bit kernel (`nax_q4_matmul`), which the port does not have. In production's log, 97% of
+the rounds of 234 answers ran at width 4.
+
+The taps are Python's too. On a six-layer slice of the pack, with the drafter tapping layers 1 to 5, the port's taps
+of 10 prompts equal Python's bit for bit when both run the last prompt token as its own step, and from Python's own
+taps the port drafts Python's own tokens. Python's block-drafted run computes that last token with the rest of the
+prompt, which rounds differently, so whole answers of the two part where its own answers leave its plain decode. The
+layer before the n-gram table's (layer 0 here) is no tap to test with: Python reads its stream before the table's rows
+are added, the port after. Production taps layers 19 to 35.
+
+**What a sampled verify gives up.** On the slice, against one-token decode over 240 positions, rows computed
+together are off by a mean KL of 1.0e-4, with every lane on and with none, so it is the cost of several rows and
+not of the kernels. A row does not change with the drafts after it
+(`a_free_row_does_not_read_the_drafts_after_it`).
+
+**The law tests hold the rows to one-token decode's.** With free rows, 4,000 draws a side gave a chi-square of 182
+over 27 degrees, and one prefix was all of it: a near tie at the edge of the test's top 3, which rounding turned
+over, so one survivor stood in for another. The stock multi-row forward turns the same tie over. With the rows
+held, the same draws give 35 over 26. The committed tests run 500, for the MTP head and for the block drafter. No
+draft is accepted on the 4-layer slice, so it tests rejections only. On 6 layers some are, and the law holds with
+them: 25.3 over 26 for the block drafter (6 accepted), 26.1 over 26 for the MTP head (97 accepted).
+
+**Two bugs these tests found, on `main` since 71e8e9e1 (2026-12-24).** A sampled request on the solo one-token
+path took the step's argmax, so it was greedy whatever its temperature. And a lane that left a batch could emit
+the argmax its last solo step had left behind. Both are fixed; sampled one-token timings of the port from that
+commit on measured greedy decoding.
+
+**None of these milliseconds are measured on a quiet machine yet.** Three examples rotate arms in one process on one
+loaded pack, so their paired differences hold up better than their totals: `decode_arms` (a one-token step),
+`verify_arms` (a drafted verify, rows held or free) and `draft_arms` (a block of drafts; the 4-layer slice is enough
+for it, because a slice holds the whole drafter). Under other sessions' load, 100 rounds of `draft_arms` at width 4
+had a draft at 6.9 ms with neither drafter lane and 3.8 with both, faster in 91 of them.
+
+## Where a block-drafted round's time goes (2026-12-26)
+
+Slices of the served pack (its first 6 or 12 trunk layers and the whole drafter), beside production, load 5 to 9.
+Paired arms of one process are good; totals are not, and nothing here is a full-pack figure.
+
+**The GPU waited for the host.** A round reads its drafts on the host before it can build the verify, and the verify
+was built whole before it was launched. Launching each layer as it is built, 12 layers, median ms:
+
+| launch every | one token | verify, 4 rows | block draft of 3 |
+| --- | --- | --- | --- |
+| whole | 4.57 | 6.15 | 1.54 |
+| 1 layer | 3.98 | 5.43 (60 of 60 rounds faster) | 1.27 (80 of 80) |
+| 2 layers | 4.10 | 5.58 | 1.41 |
+| 3 layers | 4.26 | 5.61 | 1.45 |
+| 5 layers | 4.27 | 5.73 | |
+
+So one layer is the default. Three other ideas gained nothing, in paired arms too:
+
+- launching the first layers one by one and the rest in pairs;
+- launching a commit as soon as it is decided;
+- raising the engine thread's scheduling class, as Python does (`MTPLX_GENERATION_QOS`): at load 18 to 28 the two raised
+  classes beat the default one in 78 of 160 blocks of rounds.
+
+**What Python still has.** Production's overlay carries the compiled replay engine; a checkout without it runs its
+rounds unreplayed, so time the port against `BENCH_PYTHON_PATH=$HOME/.mtplx/overlay-hol/pkg` only. The engine's own
+report for 12 layers: a verify of 4 rows is 255 launches, 4.77 ms of GPU and 5.12 ms in all; a draft is 123 launches,
+1.14 and 1.28 ms. The port's verify is about 275 steps and 4.96 ms of GPU. With every layer launched as it is built
+the port is bound by the GPU, so what is left is launches, not the host:
+
+- Python commits a GDN layer's kept rows inside the next verify's own launch (`gdn_deferred_verify`); the port runs
+  one launch a layer for them.
+- Its sparse attention takes fewer launches (the QSA cuts named as not ported).
+
+**Reading a served comparison.** Python ends an answer 35 to 50 ms after its last token, and the driver's
+`decode_ms_per_token` holds that: 0.2 ms a token over 256 tokens, 2 ms over 26. `server_timings` in each run has the
+server's own decode time, without it.
 
 ## The tile plan is not what caps the MoE block at decode (2026-12-24)
 
@@ -1189,8 +1360,9 @@ explicitly falsy; the port now reads `MTPLX_FUSED_GATE_UP` the same way for a
 `lut4_lm` pack (since 2026-12-20, `moe.rs:fused_gate_up_enabled`), but
 `MTPLX_PREFILL_MOE_FUSED_OUT_H32` is on by default for Python and off by default
 here — so an unnamed lane would compare the two engines' defaults rather than the
-lane. `MTPLX_QWEN4_MOE_COALESCED` stays 0 in every arm: the port does not implement
-it, so turning it on would only measure a known gap.
+lane. `MTPLX_QWEN4_MOE_COALESCED` stays 0 in every arm: both engines have the lane, but
+a prompt of more than 32 rows is prefilled differently by Python's paired gate and up, so
+an arm with it on would disagree from the first token for a reason that is not the lane.
 **The generation arm**: `--generation-mode` (default `ar`) is passed to both
 servers, because Python's server defaults to `mtp` and `mtplx-rs serve` defaults
 to one token at a time — an unpinned gate compares speculative against AR and
@@ -1306,7 +1478,6 @@ is 3.0% rms of the stock block's output, and 1.35% through an attention layer.
 It is also about ten times slower than the stock call at every served shape,
 100 to 2,048 rows, and Python's own lane, timed the same way, is as slow. The
 model-level KL gate has not been run.
-||||||| 22d4ff52
 
 ## S-Mode's 8-bit hyper-connection verify read
 

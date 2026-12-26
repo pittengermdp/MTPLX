@@ -957,8 +957,8 @@ _SELECTOR_EDGE_SOURCE = r"""
     const float cap = params[0];
     const float edge_w = params[1];
     const int total_rows = 1 + metal::max(0, M - 1) * K;
-    const device int* cands_b = cands + size_t(b_lane) * size_t(M * K);
-    const device float* unary_b = unary + size_t(b_lane) * size_t(M * K);
+    auto cands_b = cands + size_t(b_lane) * size_t(M * K);
+    auto unary_b = unary + size_t(b_lane) * size_t(M * K);
     const device T* hp_b = h_proj + size_t(b_lane) * size_t(M * R);
 
     const int pos = (row == 0u) ? 0 : (1 + int(row - 1u) / K);
@@ -1128,6 +1128,31 @@ def selector_edge_scores(
     )
 
 
+def _selector_edges_packed(
+    candidates, unary, hidden_proj, pred_codebook, succ_codebook, anchor_arr, params, softcap_mode,
+):
+    """One contiguous output for the replay site, with all per-call operands explicit."""
+    bsz, m, k = candidates.shape
+    rank = int(hidden_proj.shape[-1])
+    dt = pred_codebook.dtype
+    total_rows = 1 + (m - 1) * k
+    return _selector_edges_kernel()(
+        inputs=[
+            mx.contiguous(candidates.astype(mx.int32)), mx.contiguous(unary.astype(mx.float32)),
+            mx.contiguous(hidden_proj.astype(dt)), mx.contiguous(pred_codebook),
+            mx.contiguous(succ_codebook), mx.contiguous(anchor_arr), params,
+        ],
+        template=[
+            ("T", dt), ("M", m), ("K", k), ("R", rank),
+            ("AFTER_CORRECTION", int(softcap_mode == "after_correction")),
+        ],
+        grid=(32 * k, total_rows, bsz),
+        threadgroup=(32 * k, 1, 1),
+        output_shapes=[(bsz, total_rows, k)],
+        output_dtypes=[mx.float32],
+    )[0]
+
+
 def selector_edge_scores_batch(
     candidates: mx.array,
     unary: mx.array,
@@ -1147,7 +1172,6 @@ def selector_edge_scores_batch(
     if candidates.ndim != 3:
         raise ValueError(f"Expected 3D candidates [B, M, K], got {candidates.shape}")
     bsz, m, k = int(candidates.shape[0]), int(candidates.shape[1]), int(candidates.shape[2])
-    rank = int(hidden_proj.shape[-1])
     anchor_arr = (
         anchor_ids.reshape(-1).astype(mx.int32)
         if isinstance(anchor_ids, mx.array)
@@ -1162,31 +1186,12 @@ def selector_edge_scores_batch(
         and pred_codebook.dtype in _METAL_DTYPES
         and succ_codebook.dtype == pred_codebook.dtype
     ):
-        dt = pred_codebook.dtype
-        total_rows = 1 + max(0, m - 1) * k
         try:
-            all_scores = _selector_edges_kernel()(
-                inputs=[
-                    mx.contiguous(candidates.astype(mx.int32)),
-                    mx.contiguous(unary.astype(mx.float32)),
-                    mx.contiguous(hidden_proj.astype(dt)),
-                    mx.contiguous(pred_codebook),
-                    mx.contiguous(succ_codebook),
-                    mx.contiguous(anchor_arr),
-                    mx.array([float(softcap or 0.0), float(edge_weight)], dtype=mx.float32),
-                ],
-                template=[
-                    ("T", dt),
-                    ("M", m),
-                    ("K", k),
-                    ("R", rank),
-                    ("AFTER_CORRECTION", 1 if softcap_mode == "after_correction" else 0),
-                ],
-                grid=(32 * k, total_rows, bsz),
-                threadgroup=(32 * k, 1, 1),
-                output_shapes=[(bsz, total_rows, k)],
-                output_dtypes=[mx.float32],
-            )[0]
+            all_scores = _selector_edges_packed(
+                candidates, unary, hidden_proj, pred_codebook, succ_codebook, anchor_arr,
+                mx.array([float(softcap or 0.0), float(edge_weight)], dtype=mx.float32),
+                softcap_mode,
+            )
             scores0 = all_scores[:, 0, :]
             scores_edges = (
                 all_scores[:, 1:, :].reshape(bsz, m - 1, k, k)
@@ -1271,11 +1276,12 @@ inline float df2_sigmoid(float x) {
     return z / (1.0f + z);
 }
 
+template <typename InterceptPtr>
 inline float df2_calib_predict(
     float q_prob,
     int depth,
     float slope,
-    const device float* intercepts,
+    InterceptPtr intercepts,
     int max_d
 ) {
     float p = metal::clamp(q_prob, 1e-6f, 1.0f - 1e-6f);
@@ -1303,8 +1309,8 @@ _TREE_BUILDER_SOURCE = r"""
     const uint b_lane = threadgroup_position_in_grid.y;
     if (b_lane >= uint(B)) return;
 
-    const device int* pi = params_i + size_t(b_lane) * 9u;
-    const device float* pf = params_f + size_t(b_lane) * 6u;
+    auto pi = params_i + size_t(b_lane) * 9u;
+    auto pf = params_f + size_t(b_lane) * 6u;
     const int max_w = metal::clamp(pi[0], 1, MAX_W);
     const int max_children = metal::clamp(pi[1], 1, K);
     const int anchor_id = pi[2];
@@ -1321,10 +1327,10 @@ _TREE_BUILDER_SOURCE = r"""
     const float prop_top_p = pf[4];
     const float prop_min_p = pf[5];
 
-    const device int* cands_b = cands + size_t(b_lane) * size_t(M * K);
-    const device float* s0_b = scores0 + size_t(b_lane) * size_t(K);
-    const device float* se_b = scores_edges + size_t(b_lane) * size_t(metal::max(1, M - 1) * K * K);
-    const device int* copy_b = copy_ids + size_t(b_lane) * size_t(MAX_COPY);
+    auto cands_b = cands + size_t(b_lane) * size_t(M * K);
+    auto s0_b = scores0 + size_t(b_lane) * size_t(K);
+    auto se_b = scores_edges + size_t(b_lane) * size_t(metal::max(1, M - 1) * K * K);
+    auto copy_b = copy_ids + size_t(b_lane) * size_t(MAX_COPY);
     const int copy_len = metal::clamp(copy_lens[b_lane], 0, MAX_COPY);
 
     threadgroup int raw_tok[MAX_W];
@@ -3100,6 +3106,70 @@ def verify_tree_sampled_gpu(
         return packet, ch_out, ch_q
     except launch_limits.GroupRefused:
         return None
+
+
+# Only route the expensive vocabulary draw. The FP64 walk owns the decision and
+# verifies the predicted exit before consuming its token. Each packed tree has
+# exactly one thread and at most 32 rows, even after a cohort drains.
+_BATCH_EXIT_SOURCE = r"""
+    const int b = int(thread_position_in_grid.x);
+    int row = roots[b];
+    int coin = row;
+    const int stride = weights_shape[1];
+    float p[64], q[64];
+    for (int depth = 0; depth < 32; ++depth) {
+        const int first = nodes[3 * row];
+        const int count = nodes[3 * row + 1];
+        const int n = nodes[3 * row + 2];
+        if (count == 0) break;
+        float outside = 1.0f;
+        for (int j = 0; j < n; ++j) {
+            p[j] = weights[row * stride + j] / totals[row];
+            q[j] = proposals[row * stride + j];
+            outside -= p[j];
+        }
+        outside = metal::max(0.0f, outside);
+        int next = -1;
+        for (int i = first; i < first + count; ++i) {
+            const int slot = edges[3 * i + 1];
+            const bool sampled = edges[3 * i + 2] != 0;
+            float sum = 0.0f;
+            if (sampled) {
+                for (int j = 0; j < n; ++j) sum += q[j];
+            }
+            const bool point = sum <= 1e-15f;
+            const float qt = point ? 1.0f : q[slot] / sum;
+            if (coins[coin++] * qt < p[slot]) {
+                next = edges[3 * i];
+                break;
+            }
+            float z = outside;
+            for (int j = 0; j < n; ++j) {
+                const float qj = point ? float(j == slot) : q[j] / sum;
+                p[j] = metal::max(0.0f, p[j] - qj);
+                z += p[j];
+            }
+            if (sampled) q[slot] = 0.0f;
+            if (z > 1e-15f) {
+                for (int j = 0; j < n; ++j) p[j] /= z;
+                outside /= z;
+            }
+        }
+        if (next < 0) break;
+        row = next;
+    }
+    exits[b] = row;
+"""
+
+
+@lru_cache(maxsize=1)
+def _batch_exit_kernel():
+    return launch_limits.kernel(
+        name="mtplx_inkling_dflash2_batch_exit",
+        input_names=["weights", "totals", "proposals", "nodes", "edges", "roots", "coins"],
+        output_names=["exits"],
+        source=_BATCH_EXIT_SOURCE,
+    )
 
 
 # Legacy single-pass verify_tree_gpu wrapper (kept for backwards compatibility)

@@ -338,6 +338,9 @@ pub fn plan(rows: i32, experts: i32, paired: bool, bits: i32, gpu_cores: Option<
     plan_at(rows, experts, paired, bits, gpu_cores, true)
 }
 
+/// Rows per expert from which an unfolded launch takes Python's wide plan ([`plan_at`]).
+const NARROW_ROWS: i32 = 128;
+
 /// [`plan`], with the one fact the table cannot infer: whether this launch's epilogue carries the block-32
 /// rotation fold.
 ///
@@ -349,8 +352,11 @@ pub fn plan(rows: i32, experts: i32, paired: bool, bits: i32, gpu_cores: Option<
 ///
 /// The evidence, all 2026-12-24 on one binary: **-5.5% decode ms/token served with 0/18 text-sha mismatches**
 /// (`results/portwide-20261224`), **-7.4% `engine.cache_eval`**, and 10/10 identical token sequences on the
-/// block-verify lane with identical acceptance vectors. Narrowing applies to the branch below only, because
-/// that is what was measured: `bn = 32` needs `tn = 2`, and the table's wide branches answer 4 fragments.
+/// block-verify lane with identical acceptance vectors. The same run holds the plan for prompt chunks: its
+/// `port-wide` arms forced it at every width, and an 8,249-token prompt's first token came 42 and 50 ms sooner
+/// (1.903 to 1.861 and 1.853 s, six rounds each; 10 and 11 ms at 2,105 tokens) with the same text. Its 2,048-row
+/// chunks route 80 rows an expert, so the narrow plan stands for unfolded launches below [`NARROW_ROWS`] and a
+/// wider chunk keeps Python's plan until one is timed.
 #[must_use]
 pub fn plan_at(
     rows: i32,
@@ -372,7 +378,8 @@ pub fn plan_at(
         tx,
     };
     let per_expert = rows / experts.max(1);
-    if per_expert < 48 {
+    let chunk = !folded && !paired && bits < 8 && per_expert < NARROW_ROWS;
+    if per_expert < 48 || chunk {
         // The narrow width, wherever the fold does not forbid it: 32 staged rows instead of 64 doubles the
         // column tiles (`OUTC / (BN / 2)` paired, `OUTC / BN` plain) and halves the staged tile from 9,216 B,
         // which is what lets more than one threadgroup per core stay resident.
@@ -858,6 +865,9 @@ fn tile_template_args(
         flag("LUT4", true),
         flag("OUT_H32", switch.out_h32),
         flag("HAS_OUT_SIGNS", out_signs.is_some()),
+        // Python's wide verify of six to eight streams lists its tiles instead of prefix-summing them. The
+        // port always prefix-sums.
+        flag("DIRECT_TILES", false),
         int("TMF", plan.tm),
         int("TNF", plan.tn),
         // Bound, not assumed. The shader names this `BNW` and declares `constexpr int BN = BNW;`, because a
@@ -1207,15 +1217,38 @@ mod tests {
         }
     }
 
+    /// The tile header with Python's shim for Metal before 3.2 (macOS 14)
+    /// around `integral_constant.h`. Metal 3.2 compiles the shim out, and the
+    /// MLX the port links needs macOS 26.2, so the port leaves it out.
+    fn with_macos_14_shim(header: &str, metal: &Value) -> String {
+        let shim = |part: &str| {
+            let text = metal["header_shim"][part].as_str().expect("a shim part");
+            format!("{text}\n")
+        };
+        let path = "mlx/backend/metal/kernels/steel/utils/integral_constant.h";
+        let vendored = crate::metal::vendored_header(path).expect("the vendored header");
+        // Its last lines, from the first after its includes.
+        let start = vendored.find("#pragma METAL internals").expect("a pragma");
+        let body = format!("\n{}", &vendored[start..]);
+        assert_eq!(header.matches(&body).count(), 1, "one integral_constant.h");
+        let trait_name = "metal::remove_addrspace_t";
+        assert!(body.contains(trait_name), "nothing left for the shim");
+        let shimmed = body.replace(trait_name, "MTPLX_METAL_REMOVE_ADDRSPACE_T");
+        header.replace(
+            &body,
+            &format!("{}{shimmed}{}", shim("before"), shim("after")),
+        )
+    }
+
     /// The Metal text the kernels are built from is Python's, byte for
     /// byte: the tile kernel's header (MLX's headers as `_mlx_headers`
-    /// assembles them, then `_LUT4_HEADER`), its body, and the FWHT32
-    /// kernel's body.
+    /// assembles them, then `_LUT4_HEADER`) but for a shim the port has no
+    /// use for, its body, and the FWHT32 kernel's body.
     #[test]
     fn the_metal_text_is_pythons() -> Result<()> {
         let metal = &python()["metal"];
         assert_eq!(
-            text_digest(&tile_header()?),
+            text_digest(&with_macos_14_shim(&tile_header()?, metal)),
             metal["tile_header"],
             "tile header"
         );
@@ -1483,6 +1516,7 @@ mod tests {
                 "LUT4",
                 "OUT_H32",
                 "HAS_OUT_SIGNS",
+                "DIRECT_TILES",
                 "TMF",
                 "TNF",
                 "BNW", // the port's one addition; Python bakes this width into the shader text instead
@@ -1953,13 +1987,13 @@ mod tests {
             decode(true, false).out_step(true) < 32,
             "which is why the folded combination must not select it"
         );
-        // Past the branch's row threshold the table's wide answers are untouched by the width policy.
-        let wide = plan_at(2048 * 8, 256, false, 4, Some(40), false);
-        assert_eq!(wide.tn, 4, "per_expert 64 takes a wide branch");
-        assert_eq!(
-            wide.bn, 64,
-            "and this change leaves that branch's width alone"
-        );
+        // A 2,048-row prompt chunk keeps the narrow plan where no fold is in the way; a wider chunk, a folded
+        // launch and Python's paired plan take the table's wide answers.
+        let chunk = |rows, paired, folded| plan_at(rows, 256, paired, 4, Some(40), folded);
+        assert_eq!(chunk(20_480, false, false), decode(false, false));
+        assert_eq!(chunk(40_960, false, false), p(2, 4, 4, 32));
+        assert_eq!(chunk(20_480, false, true), p(2, 4, 4, 32));
+        assert_eq!(chunk(20_480, true, false), p(2, 2, 3, 0));
     }
 
     /// Python's plan table, per expert count of 256 and 4-bit codes.
@@ -2033,8 +2067,18 @@ mod tests {
                 "{rows} rows per expert is below the boundary, so pairing must not move the plan"
             );
         }
+        let narrow = Plan {
+            bn: 32,
+            ..p(2, 2, 2, 32)
+        };
         for (rows, one_die_plain, one_die_paired, two_die_paired) in [
-            (48, p(2, 4, 4, 32), p(2, 2, 3, 0), p(2, 2, 4, 32)),
+            (48, narrow, p(2, 2, 3, 0), p(2, 2, 4, 32)),
+            (
+                super::NARROW_ROWS - 1,
+                narrow,
+                p(2, 2, 3, 0),
+                p(2, 2, 4, 32),
+            ),
             (4_096, p(2, 4, 4, 32), p(2, 2, 3, 0), p(2, 2, 4, 32)),
         ] {
             assert_eq!(

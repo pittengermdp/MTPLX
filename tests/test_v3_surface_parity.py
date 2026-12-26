@@ -61,6 +61,7 @@ from mtplx.server.dashboard_state import DashboardState
 from mtplx.tokenizers.qwen4_encoder import QWEN4_CONTROL_TOKENS
 
 QWEN35_4B_OPTIMIZED_SPEED_HF_MODEL_ID = "Youssofal/Qwen3.5-4B-MTPLX-Optimized-Speed"
+QWEN35_4B_OPTIMIZED_SPEED_V2_HF_MODEL_ID = "Youssofal/Qwen3.5-4B-MTPLX-Optimized-Speed-V2"
 
 GIB = 1024**3
 RAM_TIERS_GB: tuple[int, ...] = (8, 16, 32, 64, 128, 256, 512)
@@ -347,11 +348,12 @@ def _stub_generation(captured_prompts: list[list[int]], reply_text: str = "<thin
     ("ram_gb", "expected_hf_model", "expected_family", "expected_profile"),
     [
         (8, QWEN35_4B_OPTIMIZED_SPEED_HF_MODEL_ID, "qwen3_5", "sustained"),
+        (12, QWEN35_4B_OPTIMIZED_SPEED_V2_HF_MODEL_ID, "qwen3_5", "sustained"),
         (16, "Youssofal/MiMo-V2.6-Qwen-9B-MTPLX-Optimized-Speed", "qwen3_5", "sustained"),
         (32, "Youssofal/Inkling-2-Mini-MTPLX-Bare-Speed", "inkling2", "sustained"),
         (36, "Youssofal/Qwen4-35B-A3B-MTPLX-Bare-Speed", "qwen4_moe", "turbo"),
         (48, "Youssofal/Qwen4-35B-A3B-MTPLX-Optimized-Speed", "qwen4_moe", "turbo"),
-        (64, "Youssofal/Qwen4-35B-A3B-MTPLX-Optimized-Quality", "qwen4_moe", "turbo"),
+        (64, "Youssofal/Qwen4-35B-A3B-MTPLX-Optimized-Speed", "qwen4_moe", "turbo"),
         (128, "Youssofal/Qwen4-35B-A3B-MTPLX-Optimized-Quality", "qwen4_moe", "turbo"),
         (256, "Youssofal/Qwen4-35B-A3B-MTPLX-Optimized-Quality", "qwen4_moe", "turbo"),
         (512, "Youssofal/Qwen4-35B-A3B-MTPLX-Optimized-Quality", "qwen4_moe", "turbo"),
@@ -914,6 +916,9 @@ def test_loud_engine_off_and_shadow_gate_v3_badge_on_health_and_cli(
     health_unsupported = unsupported_client.get("/health").json()
     assert health_unsupported["active_v3_routes"] == []
     assert health_unsupported["native_engine"]["serves"] == []
+    assert srv._active_v3_routes_for_state(
+        unsupported, native_health={"sites": {"qwen4.batch.round": {"calls": 1}}}
+    ) == []
 
     resp_on = client.post(
         "/v1/chat/completions",

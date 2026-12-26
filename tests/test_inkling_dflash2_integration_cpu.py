@@ -712,7 +712,8 @@ def test_inkling_runtime_dflash2_autodetect_and_env_switches(tmp_path: Path, mon
     monkeypatch.setattr(inkling_runtime, "FastDecoder", lambda _rt: _StubFastDecoder())
     monkeypatch.setattr(inkling_runtime._buffer_limits, "enable", lambda _n: None)
     monkeypatch.setattr(inkling_runtime.InklingRuntime, "measure_load_extra_bytes", lambda _self: 0)
-    model.proof_pack = lambda _dev: ({}, None)
+    proofs = SimpleNamespace(identity={"build": "current"})
+    model.proof_pack = lambda _dev: (proofs, "target-recipe")
 
     monkeypatch.delenv(DFLASH2_PATH_ENV, raising=False)
     monkeypatch.delenv(DFLASH2_MODE_ENV, raising=False)
@@ -735,6 +736,9 @@ def test_inkling_runtime_dflash2_autodetect_and_env_switches(tmp_path: Path, mon
     assert rt_present.dflash2_bytes > 0
     assert isinstance(rt_present.dflash2_verifier, FastTreeVerifier)
     assert rt_present.ring_bytes() > ring_without
+    assert rt_present.kernel_proofs is proofs
+    producer = rt_present.dflash2.history_identity
+    assert inkling_runtime.InklingRuntime(model_dir, mtp=True).dflash2.history_identity == producer
 
     # Case C: MTPLX_INKLING_DFLASH2=off disables auto-attach even when sidecar exists.
     monkeypatch.setenv(DFLASH2_MODE_ENV, "off")
@@ -754,6 +758,11 @@ def test_inkling_runtime_dflash2_autodetect_and_env_switches(tmp_path: Path, mon
     rt_explicit = inkling_runtime.InklingRuntime(empty_model_dir, mtp=True)
     assert isinstance(rt_explicit.dflash2, DFlash2Bridge)
     assert rt_explicit.dflash2_bytes > 0
+    assert rt_explicit.dflash2.history_identity != producer
+
+    monkeypatch.delenv(DFLASH2_PATH_ENV)
+    proofs = SimpleNamespace(identity={"build": "changed"})
+    assert inkling_runtime.InklingRuntime(model_dir, mtp=True).dflash2.history_identity != producer
 
 
 # ---------------------------------------------------------------------------
@@ -2011,10 +2020,14 @@ def test_dflash2_mock_replay_site_integration_and_fallbacks(monkeypatch):
     assert warm_site.counters["native"] == 12
 
 
-def test_inkling_runtime_warms_and_calibrates_dflash2_budget(tmp_path: Path, monkeypatch):
-    """InklingRuntime.__init__ calls fast_verify.warm(self, widths=(4, 8, 12, 16)) on GPU fast path
+@pytest.mark.parametrize("nax_hw", [True, False])
+def test_inkling_runtime_warms_and_calibrates_dflash2_budget(tmp_path: Path, monkeypatch, nax_hw: bool):
+    """InklingRuntime.__init__ calls fast_verify.warm with NAX vs non-NAX reachable widths
     and calibrates self.dflash2.budget with measured verify_ms (never blocking load on failure)."""
+    import mtplx.nax_detect as nax_detect
     from mtplx.models.inkling.dflash2 import fast_verify as fv
+
+    monkeypatch.setattr(nax_detect, "nax_available", lambda: nax_hw)
 
     model, full_cfg = _make_tiny_inkling_model(seed=173)
     _, raw_dcfg, raw_dweights = _make_tiny_dflash2_drafter(full_cfg["text_config"], seed=179, quant_bits=8)
@@ -2054,21 +2067,29 @@ def test_inkling_runtime_warms_and_calibrates_dflash2_budget(tmp_path: Path, mon
     monkeypatch.delenv(DFLASH2_MODE_ENV, raising=False)
 
     warm_calls: list[tuple] = []
-    measured = {4: 24.5, 8: 33.0, 12: 46.0, 16: 60.0}
+    expected_widths = (4, 8, 12, 16) if nax_hw else (4, 8)
+    all_measured = {4: 24.5, 8: 33.0, 12: 46.0, 16: 60.0}
+    measured = {w: all_measured[w] for w in expected_widths}
 
     def _fake_warm(_rt, widths=(4, 8, 12, 16)):
         warm_calls.append(tuple(widths))
-        return {"widths": {w: {"live": True, "verify_ms": measured[w]} for w in widths}, "verify_ms": dict(measured)}
+        return {
+            "widths": {w: {"live": True, "verify_ms": all_measured[w]} for w in widths},
+            "verify_ms": {w: all_measured[w] for w in widths},
+        }
 
     monkeypatch.setattr(fv, "warm", _fake_warm)
     rt = inkling_runtime.InklingRuntime(model_dir, mtp=True)
-    assert warm_calls == [(4, 8, 12, 16)]
+    assert warm_calls == [expected_widths]
     assert rt.dflash2 is not None
+    assert rt.dflash2.budget.nax is nax_hw
     assert rt.dflash2_warm["verify_ms"] == measured
     assert rt.dflash2.budget.calibrated_buckets == measured
+    assert rt.dflash2.budget._base_ms[4] == pytest.approx(24.5)
     assert rt.dflash2.budget._base_ms[8] == pytest.approx(33.0)
-    assert rt.dflash2.budget._base_ms[12] == pytest.approx(46.0)
-    assert rt.dflash2.budget._base_ms[16] == pytest.approx(60.0)
+    if nax_hw:
+        assert rt.dflash2.budget._base_ms[12] == pytest.approx(46.0)
+        assert rt.dflash2.budget._base_ms[16] == pytest.approx(60.0)
 
     # Failure during fast_verify.warm must NEVER block model load!
     monkeypatch.setattr(fv, "warm", lambda *_a, **_k: (_ for _ in ()).throw(RuntimeError("synthetic warm fail")))

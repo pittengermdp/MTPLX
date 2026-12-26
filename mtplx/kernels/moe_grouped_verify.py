@@ -203,6 +203,180 @@ class ExpertGroups(NamedTuple):
     indirect_grid: Optional[mx.array] = None  # optional [6] uint32 MtplxMoeIndirectGrid (24 B)
 
 
+# One thread per expert. Each bit records an original (token, choice) position.
+# Enumerating set bits in order makes the sort stable even for repeated IDs.
+_WIDE_SCHEDULE_SOURCE = r"""
+    const uint e = thread_position_in_threadgroup.x;
+    const uint sg = simdgroup_index_in_threadgroup;
+    constexpr uint WORDS = (PAIRS + 31) / 32;
+    threadgroup atomic_uint slots[WORDS][256];
+    threadgroup uint2 totals[8];
+    for (uint w = 0; w < WORDS; ++w)
+        atomic_store_explicit(&slots[w][e], 0u, memory_order_relaxed);
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (e < PAIRS)
+        atomic_fetch_or_explicit(&slots[e / 32][ids[e]], 1u << (e % 32), memory_order_relaxed);
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    uint mask[WORDS], count = 0;
+    for (uint w = 0; w < WORDS; ++w) {
+        mask[w] = atomic_load_explicit(&slots[w][e], memory_order_relaxed);
+        count += popcount(mask[w]);
+    }
+    const uint2 size = uint2((count + 63) / 64, count);
+    uint2 base = simd_prefix_exclusive_sum(size);
+    const uint2 subtotal = simd_sum(size);
+    if (thread_index_in_simdgroup == 0) totals[sg] = subtotal;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (uint i = 0; i < sg; ++i) base += totals[i];
+    tile_start[e] = int(base.x);
+    row_start[e] = int(base.y);
+    if (e == 255) {
+        tile_start[256] = int(base.x + size.x);
+        row_start[256] = int(base.y + size.y);
+    }
+    uint dst = base.y;
+    for (uint w = 0; w < WORDS; ++w) {
+        for (uint bits = mask[w]; bits; bits &= bits - 1) {
+            const uint src = w * 32 + ctz(bits);
+            row_map[dst] = src / 8;
+            sorted_ids[dst] = e;
+            inverse[src] = dst++;
+        }
+    }
+"""
+
+
+_WIDE_DIRECT_SCHEDULE_SOURCE = r"""
+    const uint e = thread_position_in_threadgroup.x;
+    const uint sg = simdgroup_index_in_threadgroup;
+    constexpr uint WORDS = (PAIRS + 31) / 32;
+    threadgroup atomic_uint slots[WORDS][256];
+    threadgroup uint2 totals[8];
+    for (uint w = 0u; w < WORDS; ++w)
+        atomic_store_explicit(&slots[w][e], 0u, memory_order_relaxed);
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (e < uint(PAIRS)) {
+        const uint eid = ids[e];
+        if (eid < 256u) {
+            atomic_fetch_or_explicit(&slots[e >> 5u][eid], 1u << (e & 31u), memory_order_relaxed);
+        }
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    uint mask[WORDS];
+    uint count = 0u;
+    for (uint w = 0u; w < WORDS; ++w) {
+        mask[w] = atomic_load_explicit(&slots[w][e], memory_order_relaxed);
+        count += popcount(mask[w]);
+    }
+    const uint nt = (count + 31u) >> 5u;
+    const uint2 size = uint2(nt, count);
+    uint2 base = simd_prefix_exclusive_sum(size);
+    const uint2 subtotal = simd_sum(size);
+    if (thread_index_in_simdgroup == 0u) totals[sg] = subtotal;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    uint active = 0u;
+    for (uint i = 0u; i < 8u; ++i) {
+        if (i < sg) {
+            base += totals[i];
+        }
+        active += totals[i].x;
+    }
+    for (uint t = 0u; t < nt; ++t) {
+        const uint row0 = base.y + (t << 5u);
+        const uint trows = min(32u, count - (t << 5u));
+        reinterpret_cast<device uint4*>(tile_desc)[base.x + t] = uint4(row0, e, trows, 0u);
+    }
+    if (e == 0u) {
+        tile_count[0] = active;
+        indirect_grid[0] = 16u;
+        indirect_grid[1] = active;
+        indirect_grid[2] = 1u;
+        indirect_grid[3] = 32u;
+        indirect_grid[4] = active;
+        indirect_grid[5] = 1u;
+    }
+    if (active + e < uint(PAIRS)) {
+        reinterpret_cast<device uint4*>(tile_desc)[active + e] = uint4(0u, 0u, 0u, 0u);
+    }
+    uint dst = base.y;
+    for (uint w = 0u; w < WORDS; ++w) {
+        for (uint bits = mask[w]; bits != 0u; bits &= bits - 1u) {
+            const uint src = (w << 5u) + ctz(bits);
+            row_map[dst] = src >> 3u;
+            sorted_ids[dst] = e;
+            inverse[src] = dst++;
+        }
+    }
+"""
+
+
+@lru_cache(maxsize=1)
+def _wide_schedule_kernel():
+    return mx.fast.metal_kernel(
+        name="mtplx_moe_wide_schedule",
+        input_names=["ids"],
+        output_names=["row_map", "sorted_ids", "inverse", "tile_start", "row_start"],
+        source=_WIDE_SCHEDULE_SOURCE,
+        ensure_row_contiguous=True,
+    )
+
+
+@lru_cache(maxsize=1)
+def _wide_direct_schedule_kernel():
+    return mx.fast.metal_kernel(
+        name="mtplx_moe_wide_direct_schedule",
+        input_names=["ids"],
+        output_names=[
+            "row_map", "sorted_ids", "inverse", "tile_desc", "tile_count", "indirect_grid",
+        ],
+        source=_WIDE_DIRECT_SCHEDULE_SOURCE,
+        ensure_row_contiguous=True,
+    )
+
+
+def wide_schedule(indices: mx.array):
+    """Stable expert order and tile schedule for a wide depth-two Qwen4 verify."""
+    if indices.dtype != mx.uint32 or indices.shape not in ((6, 3, 8), (7, 3, 8), (8, 3, 8)):
+        raise ValueError("expected depth-two Qwen4 verification with 6 to 8 sessions")
+    pairs = int(indices.size)
+    from mtplx.attention_context import current_attention_phase
+    from mtplx.kernels import prefill_moe_tiles
+
+    if current_attention_phase() == "decode_verify" and prefill_moe_tiles._verify_wide_direct_ready():
+        row_map, ids, inverse, tile_desc, tile_count, indirect_grid = _wide_direct_schedule_kernel()(
+            inputs=[indices],
+            template=[("PAIRS", pairs)],
+            grid=(256, 1, 1),
+            threadgroup=(256, 1, 1),
+            output_shapes=[(pairs,), (pairs,), (pairs,), (pairs, 4), (1,), (6,)],
+            output_dtypes=[mx.uint32] * 6,
+        )
+        sched = prefill_moe_tiles.DirectTileSchedule(
+            tile_desc=tile_desc,
+            tile_count=tile_count,
+            indirect_grid=indirect_grid,
+            bm=32,
+            experts=256,
+            rows=pairs,
+            max_tiles=pairs,
+            col_gu=16,
+            col_dn=32,
+            idx=ids,
+        )
+        return row_map, ids, inverse, sched
+    row_map, ids, inverse, tiles, rows = _wide_schedule_kernel()(
+        inputs=[indices],
+        template=[("PAIRS", pairs)],
+        grid=(256, 1, 1),
+        threadgroup=(256, 1, 1),
+        output_shapes=[(pairs,)] * 3 + [(257,)] * 2,
+        output_dtypes=[mx.uint32] * 3 + [mx.int32] * 2,
+    )
+    return row_map, ids, inverse, (tiles, rows)
+
+
 _STAGED_NAX_MOD: Any = None
 
 
@@ -1951,8 +2125,8 @@ def _route_logits_kernel(
         const size_t s_row1_off = has_row1 ? {rt_gprow}u : 0u;
         const device bfloat* x_p = x + lane * {rt_vpt}u;
         const device uchar* w_p = (const device uchar*)router_weights + (size_t)row0 * {rt_wbytes}u + lane * {rt_bpt}u;
-        const device bfloat* s_p = router_scales + (size_t)row0 * {rt_gprow}u + lane / {rt_sdiv}u;
-        const device bfloat* b_p = router_biases + (size_t)row0 * {rt_gprow}u + lane / {rt_sdiv}u;
+        auto s_p = router_scales + (size_t)row0 * {rt_gprow}u + lane / {rt_sdiv}u;
+        auto b_p = router_biases + (size_t)row0 * {rt_gprow}u + lane / {rt_sdiv}u;
         float ra = 0.0f, rb = 0.0f;
         {rt_loop}
         ra = simd_sum(ra);
@@ -2665,8 +2839,14 @@ def route_logits_shared_prerotate(
 
 
 def _route_tail_max_tg_threads() -> int:
-    """Cap threadgroup size to 512 on non-NAX GPUs (M1-M4) to avoid M1/M2 TG aborts."""
-    return 1024 if nax_detect.nax_available() else 512
+    """Cap threadgroup size: 256 on M1/M2/unknown/fallback, 512 on M3/M4, 1024 on NAX."""
+    if nax_detect.nax_available():
+        return 1024
+    from mtplx.kernels.hc_prefill import device_high_register_threadgroup_cap
+
+    if device_high_register_threadgroup_cap() < 1024:
+        return 256
+    return 512
 
 
 def _route_tail_shared_down_snippet(
@@ -7512,7 +7692,8 @@ def _lut4_outputs_close(want: mx.array, got: mx.array, dtype: Any) -> Optional[s
     rel = dn / wn
     min_cos = 0.9995 if dtype == mx.bfloat16 else 0.9999
     max_rel = 0.03 if dtype == mx.bfloat16 else 0.01
-    if cos < min_cos or rel > max_rel:
+    # NaN from the reference or the reduction must never become a cached pass.
+    if not (cos >= min_cos and rel <= max_rel):
         return f"cos={cos:.6f} (min {min_cos}), rel_l2={rel:.5f} (max {max_rel})"
     return None
 
@@ -7581,11 +7762,45 @@ def _run_in_context(context: str, fn, *args):
             nn.QuantizedLinear.__call__ = prev_qlinear_call
 
 
+def _lut4_check(block, x, hyper, inject, proofs, key):
+    """Run every candidate. Reuse only a successful comparison of these exact bytes."""
+    from hashlib import sha256
+
+    reference = None
+    inputs = None
+
+    def digest(array):
+        # The probe already evaluated these tensors. Only strided views need a copy.
+        view = memoryview(array)
+        return sha256(view if view.c_contiguous else view.tobytes()).hexdigest()
+
+    def check(lane, got):
+        nonlocal inputs
+
+        def compare():
+            nonlocal reference
+            if reference is None:
+                reference = _lut4_block_reference(block, x, hyper, inject)
+                mx.eval(reference)
+            error = _lut4_outputs_close(reference, got, x.dtype)
+            return (None, error) if error else (True, None)
+
+        if proofs is None or proofs.directory is None:
+            return compare()[1]
+        if inputs is None:
+            inputs = tuple(digest(a) for a in (x, hyper, inject) if a is not None)
+        shape = (key, lane, inputs, got.shape, str(got.dtype), digest(got))
+        return proofs.decide("moe_lut4", shape, compare)[1]
+
+    return check
+
+
 def install(
     layers,
     *,
     rows: tuple[int, ...] = (4,),
     down_mode: str = "auto",
+    proofs=None,
 ) -> dict[str, Any]:
     """Validate and self-check each layer's own packs, binding passing layers.
 
@@ -7595,13 +7810,14 @@ def install(
     """
 
     layers_t = tuple(layers)
+    rows_t = tuple(int(r) for r in rows)
     report: dict[str, Any] = {
         "cut": CUT,
         "layers": len(layers_t),
         "bound": 0,
         "shared_fused": 0,
         "shared_fallback": 0,
-        "rows": tuple(int(r) for r in rows),
+        "rows": rows_t,
         "down_mode": str(down_mode),
         "declined": {},
     }
@@ -7611,34 +7827,45 @@ def install(
         report["declined"]["Metal GPU unavailable"] = len(layers_t)
         return report
 
+    common_bound_rows: set[int] | None = None
     for index, layer in enumerate(layers_t):
         block = getattr(layer, "mlp", layer)
         has_hc = getattr(layer, "mlp_hyper_connection", None) is not None
-        why: Optional[str] = None
-        for m in rows:
-            why = _block_contract_reason(block, layer=layer, rows=int(m))
-            if why is not None:
-                break
-        if why is None:
+        contract_ok_rows: list[int] = []
+        row_failures: dict[int, str] = {}
+        for m in rows_t:
+            contract_why = _block_contract_reason(block, layer=layer, rows=m)
+            if contract_why is not None:
+                row_failures[m] = contract_why
+            else:
+                contract_ok_rows.append(m)
+
+        passing_rows: list[int] = []
+        packing = None
+        geom = None
+        dtype = None
+        snax_probed = False
+        snax_ok = True
+        snax_fail_why: Optional[str] = None
+        setattr(block, "_mtplx_moe_staged_nax_ok", False)
+
+        if contract_ok_rows:
             packing = packing_of(block)
             geom = geometry_of(block, layer=layer)
             dtype = _stream_dtype_of(block)
-            snax_probed = False
-            snax_ok = True
-            snax_fail_why: Optional[str] = None
-            setattr(block, "_mtplx_moe_staged_nax_ok", False)
-            for m in rows:
-                keys = mx.random.split(mx.random.key(6100 + index * 19 + int(m)), 3)
-                x = (mx.random.normal((1, int(m), geom.hidden), key=keys[0]) * 2.0).astype(dtype)
+            for m in contract_ok_rows:
+                keys = mx.random.split(mx.random.key(6100 + index * 19 + m), 3)
+                x = (mx.random.normal((1, m, geom.hidden), key=keys[0]) * 2.0).astype(dtype)
                 if has_hc:
-                    hyper = mx.random.normal((1, int(m), geom.hc_count * geom.hidden), key=keys[1]).astype(dtype)
-                    inject = mx.random.normal((1, int(m), geom.hc_count), key=keys[2]).astype(dtype)
+                    hyper = mx.random.normal((1, m, geom.hc_count * geom.hidden), key=keys[1]).astype(dtype)
+                    inject = mx.random.normal((1, m, geom.hc_count), key=keys[2]).astype(dtype)
                 else:
                     hyper, inject = None, None
                 try:
                     if packing.has_lut4:
-                        want = _lut4_block_reference(block, x, hyper, inject)
-                        mx.eval(want)
+                        check = _lut4_check(
+                            block, x, hyper, inject, proofs, (index, m, packing, geom, down_mode)
+                        )
                     else:
                         want = _run_in_context(
                             launch_cuts.COMPILED,
@@ -7659,22 +7886,23 @@ def install(
                         x, hyper, inject,
                     )
                     if packing.has_lut4:
-                        tol_err = _lut4_outputs_close(want, got, dtype)
+                        tol_err = check("grouped", got)
                         if tol_err is not None:
-                            why = f"lut4_lm mismatch at M={m} ({down_mode}): {tol_err}"
-                            break
+                            row_failures[m] = f"lut4_lm mismatch at M={m} ({down_mode}): {tol_err}"
+                            continue
                     elif not launch_cuts.bits_equal(want, got):
-                        why = f"bit mismatch at M={m} ({down_mode})"
-                        break
+                        row_failures[m] = f"bit mismatch at M={m} ({down_mode})"
+                        continue
                 except Exception as exc:  # noqa: BLE001
-                    why = f"{type(exc).__name__}: {exc}"
-                    break
+                    row_failures[m] = f"{type(exc).__name__}: {exc}"
+                    continue
+                passing_rows.append(m)
                 if down_mode == "auto" and snax_ok:
                     try:
                         _snax = _staged_nax()
                         _snax_min = _snax.min_rows()
-                        if int(m) >= _snax_min and _snax.enabled(smode=True) and _snax.serves(
-                            int(m),
+                        if m >= _snax_min and _snax.enabled(smode=True) and _snax.serves(
+                            m,
                             geom.hidden,
                             geom.inter,
                             geom.top_k,
@@ -7701,35 +7929,53 @@ def install(
                                 ),
                                 x, hyper, inject,
                             )
-                            snax_err = _lut4_outputs_close(want, got_snax, dtype)
+                            snax_err = (
+                                check("staged_nax", got_snax)
+                                if packing.has_lut4 else _lut4_outputs_close(want, got_snax, dtype)
+                            )
                             if snax_err is not None:
                                 snax_ok = False
                                 snax_fail_why = f"staged_nax mismatch at M={m}: {snax_err}"
                     except Exception as exc:  # noqa: BLE001
                         snax_ok = False
                         snax_fail_why = f"staged_nax probe {type(exc).__name__}: {exc}"
-        if why is None:
-            setattr(block, _ATTR, tuple(int(m) for m in rows))
+
+        if passing_rows:
+            bound_rows = tuple(passing_rows)
+            setattr(block, _ATTR, bound_rows)
             setattr(block, "_mtplx_moe_staged_nax_ok", bool(snax_probed and snax_ok))
             if snax_fail_why is not None:
                 sdecl = report.setdefault("staged_nax_declined", {})
                 sdecl[snax_fail_why] = sdecl.get(snax_fail_why, 0) + 1
                 launch_cuts.declined(CUT, snax_fail_why, at_install=True)
+            if row_failures:
+                pdecl = report.setdefault("partial_rows_declined", {})
+                for fail_why in row_failures.values():
+                    pdecl[fail_why] = pdecl.get(fail_why, 0) + 1
+                    launch_cuts.declined(CUT, fail_why, at_install=True)
             setattr(block, _PACKING_ATTR, packing)
             setattr(block, _GEOM_ATTR, geom)
             setattr(block, _DTYPE_ATTR, dtype)
             setattr(block, _DOWN_MODE_ATTR, str(down_mode))
             _prime_routed_views(block)
             report["bound"] += 1
+            common_bound_rows = (
+                set(bound_rows)
+                if common_bound_rows is None
+                else (common_bound_rows & set(bound_rows))
+            )
             if packing.has_shared:
                 report["shared_fused"] += 1
             else:
                 report["shared_fallback"] += 1
         else:
             setattr(block, _ATTR, None)
+            why = next(iter(row_failures.values()), "no supported rows")
             report["declined"][why] = report["declined"].get(why, 0) + 1
             launch_cuts.declined(CUT, why, at_install=True)
 
+    if common_bound_rows is not None:
+        report["bound_rows"] = tuple(sorted(common_bound_rows))
     _REPORT.clear()
     _REPORT.update(report)
     return report

@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import os
 import ast
 import contextlib
 from pathlib import Path
@@ -1086,11 +1087,11 @@ def test_thermal_pacing_runs_at_round_tail_after_token_emission_and_aborts(monke
 
 
 # ---------------------------------------------------------------------------
-# Chunk callback: other requests' scheduler steps run between prefill chunks
+# Chunk reports: other requests' scheduler steps run between prefill chunks
 # ---------------------------------------------------------------------------
 
 
-def _chunk_callback_harness(monkeypatch, adapter) -> list[tuple[str, int, int]]:
+def _chunk_report_harness(monkeypatch, adapter) -> list[tuple[str, int, int]]:
     events: list[tuple[str, int, int]] = []
 
     def _fake_forward(text_model, chunk_ids, cache, *, input_embeddings=None, emit_logits=True, logits_keep=1, taps=None):
@@ -1112,68 +1113,72 @@ def _chunk_callback_harness(monkeypatch, adapter) -> list[tuple[str, int, int]]:
     return events
 
 
-def test_prefill_chunk_callback_runs_between_chunks_but_not_after_the_last(monkeypatch) -> None:
+def test_prefill_reports_every_chunk(monkeypatch) -> None:
     adapter = _make_bare_adapter()
-    events = _chunk_callback_harness(monkeypatch, adapter)
+    events = _chunk_report_harness(monkeypatch, adapter)
 
     adapter.prefill(
         [1, 2, 3, 4, 5, 6],
         tail=4,
         reserve_tokens=8,
-        chunk_callback=lambda done, total: events.append(("yield", done, total)),
+        prefill_callback=lambda p: events.append(("chunk", p["tokens_done"], p["tokens_total"])),
     )
 
     assert events == [
         ("forward", 2, 0),
-        ("yield", 2, 6),
+        ("chunk", 2, 6),
         ("forward", 2, 0),
-        ("yield", 4, 6),
+        ("chunk", 4, 6),
         ("forward", 2, 0),
+        ("chunk", 6, 6),
     ]
     assert adapter.prefill_tokens_completed == 6
 
 
-def test_prefill_chunk_callback_failure_never_breaks_the_prefill(monkeypatch) -> None:
+def test_prefill_report_failure_never_breaks_the_prefill(monkeypatch) -> None:
     adapter = _make_bare_adapter()
-    events = _chunk_callback_harness(monkeypatch, adapter)
+    events = _chunk_report_harness(monkeypatch, adapter)
 
-    def _failing(done, total):
+    def _failing(payload):
         raise RuntimeError("a peer step failed")
 
-    adapter.prefill([1, 2, 3, 4, 5, 6], tail=4, reserve_tokens=8, chunk_callback=_failing)
+    adapter.prefill([1, 2, 3, 4, 5, 6], tail=4, reserve_tokens=8, prefill_callback=_failing)
 
     assert [kind for kind, _seq, _ in events] == ["forward", "forward", "forward"]
     assert adapter.prefill_tokens_completed == 6
 
 
-def test_prefill_chunk_callback_runs_under_the_ple_lookahead(monkeypatch) -> None:
+def test_prefill_reports_chunks_under_the_ple_lookahead(monkeypatch) -> None:
     # The lookahead is context-scoped and the server runs peer steps in a
     # fresh context, so an armed lookahead keeps the yields (Qwen4 serving
     # arms it by default).
     adapter = _make_bare_adapter()
-    events = _chunk_callback_harness(monkeypatch, adapter)
+    events = _chunk_report_harness(monkeypatch, adapter)
     monkeypatch.setenv("MTPLX_QWEN4_PLE_PREFILL_LOOKAHEAD", "1")
 
     adapter.prefill(
         [1, 2, 3, 4, 5, 6],
         tail=4,
         reserve_tokens=8,
-        chunk_callback=lambda done, total: events.append(("yield", done, total)),
+        prefill_callback=lambda p: events.append(("chunk", p["tokens_done"], p["tokens_total"])),
     )
     assert [kind for kind, _seq, _ in events] == [
         "forward",
-        "yield",
+        "chunk",
         "forward",
-        "yield",
+        "chunk",
         "forward",
+        "chunk",
     ]
 
 
-def test_prefill_chunk_callback_is_skipped_under_smode(monkeypatch) -> None:
+def test_smode_prefill_switch_is_out_of_the_environment_while_peers_run(monkeypatch) -> None:
     # S-Mode's W4A8 prefill sets a process environment variable for the whole
-    # prefill, which a peer's forward would read: no yields there.
+    # prefill, which a peer's forward would read: it is lifted for each report
+    # and back for the next chunk, also after a report that raised.
+    name = "MTPLX_SMODE_PREFILL_W4A8_FORCE_NAX"
     monkeypatch.delenv(pmt.ENV_SMODE_MOE_A8, raising=False)
-    monkeypatch.delenv("MTPLX_SMODE_PREFILL_W4A8_FORCE_NAX", raising=False)
+    monkeypatch.delenv(name, raising=False)
     prof = build_smode_profile(
         ComputeMode.SMODE_STANDARD,
         model_type="qwen4_moe",
@@ -1181,11 +1186,19 @@ def test_prefill_chunk_callback_is_skipped_under_smode(monkeypatch) -> None:
         is_dual_die=False,
     )
     adapter = _make_bare_adapter(smode_session=SimpleNamespace(profile=prof))
-    events = _chunk_callback_harness(monkeypatch, adapter)
-    adapter.prefill(
-        [1, 2, 3, 4, 5, 6],
-        tail=4,
-        reserve_tokens=8,
-        chunk_callback=lambda done, total: events.append(("yield", done, total)),
-    )
-    assert [kind for kind, _seq, _ in events] == ["forward", "forward", "forward"]
+    _chunk_report_harness(monkeypatch, adapter)
+    forward = sl._forward_prefill_chunk
+    seen: list[tuple[str, str | None]] = []
+
+    def _forward(*args, **kwargs):
+        seen.append(("forward", os.environ.get(name)))
+        return forward(*args, **kwargs)
+
+    def _report(payload):
+        seen.append(("report", os.environ.get(name)))
+        raise RuntimeError("a peer step failed")
+
+    monkeypatch.setattr(sl, "_forward_prefill_chunk", _forward)
+    adapter.prefill([1, 2, 3, 4, 5, 6], tail=4, reserve_tokens=8, prefill_callback=_report)
+    assert seen == [("forward", "1"), ("report", None)] * 3
+    assert name not in os.environ

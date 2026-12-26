@@ -1,0 +1,17 @@
+{
+  "argv": [
+    "models",
+    "--check",
+    "--json"
+  ],
+  "exit_code": 0,
+  "requests": [
+    {
+      "method": "GET",
+      "path": "/releases/models.json",
+      "query": ""
+    }
+  ],
+  "stderr": "",
+  "stdout": "{\n  \"automatic_repairs_needed\": 0,\n  \"automatic_updates_available\": 0,\n  \"cache_dir\": \"$TMP/models\",\n  \"engine_version\": \"3.1.0\",\n  \"model_roots\": [\n    \"$TMP/models\"\n  ],\n  \"models\": [\n    {\n      \"changed_files\": [],\n      \"is_primary\": true,\n      \"local_revision\": null,\n      \"min_engine_version\": null,\n      \"missing_files\": [],\n      \"note\": null,\n      \"optional_drafter\": null,\n      \"path\": \"$TMP/models/Qwen3.5-4B-MTPLX-Optimized-Speed-V2-FP16\",\n      \"remote_revision\": null,\n      \"repo_id\": \"Youssofal/Qwen3.5-4B-MTPLX-Optimized-Speed-V2-FP16\",\n      \"root\": \"$TMP/models\",\n      \"root_index\": 0,\n      \"source\": \"none\",\n      \"state\": \"unknown\",\n      \"update_bytes\": null,\n      \"wrong_size_files\": []\n    }\n  ],\n  \"repairs_needed\": 0,\n  \"updates_available\": 0\n}\n"
+}

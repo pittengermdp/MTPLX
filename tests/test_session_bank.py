@@ -718,3 +718,148 @@ def test_session_bank_names_the_oversized_skip_on_the_next_miss():
 
     assert bank.restore(runtime, [7, 8, 9, 10], mode="clone", session_id="session-1") is None
     assert bank.last_miss_reason != "oversized_snapshot_skipped"
+
+
+# --- per-session retention decoupled from prefix supersede -------------------
+
+
+def _hybrid_bank(**kw):
+    from mlx_lm.models.cache import ArraysCache, KVCache
+
+    rt = SimpleNamespace(
+        model_path=Path("models/hybrid-example"), mtp_enabled=False,
+        make_cache=lambda: [KVCache(), ArraysCache(size=2)], make_mtp_cache=lambda: [KVCache()],
+    )
+    return SessionBank(max_entries=16, max_bytes=1 << 24, per_session_max_bytes=1 << 24, **kw), rt
+
+
+def _put_real_hybrid(
+    bank: SessionBank, rt, tokens, marker: float, *,
+    session_id: str = "agent", mode: str = "put", age: float | None = None, **kw,
+):
+    import mlx.core as mx
+    from mlx_lm.models.cache import ArraysCache, KVCache
+    from mtplx.cache_state import snapshot_cache
+
+    kv, rec = KVCache(), ArraysCache(size=2)
+    kv.one_copy_store = kw.pop("one_copy", False)
+    kv.update_and_fetch(
+        mx.full((1, 2, len(tokens), 4), marker, dtype=mx.float16),
+        mx.full((1, 2, len(tokens), 4), marker + 0.5, dtype=mx.float16),
+    )
+    rec[0], rec[1] = mx.full((1, 2, 4), marker), mx.full((1, 2, 4, 4), marker)
+    mx.eval(kv.keys, kv.values, rec[0], rec[1])
+    cache = [kv, rec]
+    common = dict(runtime=rt, token_ids=tokens, logits=mx.full((1, 4), marker), session_id=session_id, **kw)
+    if mode == "snapshot":
+        entry = bank.put_snapshot(
+            cache_snapshot=snapshot_cache(cache), snapshot_epoch=len(tokens), has_recurrent=True, **common,
+        )
+    elif mode == "pin":
+        entry = bank.pin_system_tools_boundary(cache=cache, **common)
+    else:
+        entry = bank.put(cache=cache, hidden=None, snapshot_epoch=len(tokens), **common)
+    if age is not None and entry is not None:
+        entry.last_access_s = entry.created_at_s = entry.created_at_s - age
+    return entry
+
+
+def test_recurrent_without_boundaries_caps_durable_put_and_put_snapshot():
+    turns = [list(range(1, 1 + 4 * i)) for i in range(1, 7)]
+    for mode in ("put", "snapshot"):
+        bank, rt = _hybrid_bank()
+        assert bank.per_session_max_entries == 3
+        other = _put_real_hybrid(bank, rt, list(range(500, 508)), 99.0, session_id="other")
+        for idx, toks in enumerate(turns, start=1):
+            entry = _put_real_hybrid(bank, rt, toks, float(idx), mode=mode)
+            assert entry is not None and entry.has_recurrent and entry.gdn_boundaries == []
+            assert sum(e.session_id == "agent" for e in bank._entries.values()) == min(idx, 3)
+            assert idx > 3 or tuple(turns[0]) in bank._entries
+        assert sorted(e.prefix_len for e in bank._entries.values() if e.session_id == "agent") == [16, 20, 24]
+        assert other is not None and [e for e in bank._entries.values() if e.session_id == "other"] == [other]
+        assert sum(r["reason"] == "session_entry_retention" for r in bank.eviction_log) == 3
+        assert all(r["reason"] != "superseded_by_longer_prefix" for r in bank.eviction_log)
+        hit = bank.restore(rt, turns[3], mode="clone", session_id="agent")
+        assert hit is not None and hit.entry.prefix_len == 16 and float(hit.cache[1][0][0, 0, 0].item()) == 4.0
+
+
+def test_recurrent_live_lease_coexists_with_capped_durable_entries():
+    bank, rt = _hybrid_bank()
+    for turn in range(1, 7):
+        prompt = list(range(1, 1 + 4 * turn))
+        durable = _put_real_hybrid(bank, rt, prompt, float(turn), keep_live_ref=False)
+        assert durable is not None and not durable.live_ref_only
+        assert sum(not e.live_ref_only for e in bank._entries.values()) == min(turn, 3)
+        assert not any(e.live_ref_only for e in bank._entries.values())
+        lease = _put_real_hybrid(
+            bank, rt, prompt + [900 + turn, 950 + turn], float(turn) + 0.1, keep_live_ref=True, one_copy=True,
+        )
+        assert lease is not None and lease.live_ref_only
+        assert sum(not e.live_ref_only for e in bank._entries.values()) == min(turn, 3)
+        assert [e for e in bank._entries.values() if e.live_ref_only] == [lease]
+    alt = _put_real_hybrid(bank, rt, list(range(1, 21)) + [777, 778], 7.0, keep_live_ref=True, one_copy=True)
+    assert alt is not None and alt.live_ref_only
+    assert sorted(e.prefix_len for e in bank._entries.values() if not e.live_ref_only) == [16, 20, 24]
+    assert [e for e in bank._entries.values() if e.live_ref_only] == [alt]
+
+
+def test_recurrent_retention_protects_new_entry_valid_retry_and_pins():
+    turns = [list(range(1, 1 + 4 * i)) for i in range(1, 5)]
+
+    bank_p, rt = _hybrid_bank()
+    assert all(_put_real_hybrid(bank_p, rt, t, float(i), age=-10_000.0 - 10.0 * i) is not None for i, t in enumerate(turns[:3], 1))
+    assert _put_real_hybrid(bank_p, rt, turns[3], 4.0) is not None
+    assert set(bank_p._entries) == {tuple(t) for t in turns[1:]}
+
+    bank_r, _ = _hybrid_bank()
+    seeded = [_put_real_hybrid(bank_r, rt, t, float(i), age=40.0 - 10.0 * i) for i, t in enumerate(turns[:3], 1)]
+    t2 = seeded[1].last_access_s
+    assert bank_r.restore(rt, turns[0], mode="clone", session_id="agent") is not None
+    with bank_r.maintenance_reads():
+        assert bank_r.restore(rt, turns[1], mode="clone", session_id="agent") is not None
+    assert seeded[1].last_access_s == t2 and _put_real_hybrid(bank_r, rt, turns[3], 4.0) is not None
+    assert set(bank_r._entries) == {tuple(turns[0]), tuple(turns[2]), tuple(turns[3])}
+    assert bank_r.restore(rt, turns[0], mode="clone", session_id="agent") is not None
+
+    pin_toks = [10, 11, 12, 13, 14, 15]
+    unpinned = [[200 + i, 210 + i, 220 + i, 230 + i] for i in range(1, 5)]
+    for pin_kind in ("preamble", "boundary"):
+        bank, _ = _hybrid_bank()
+        if pin_kind == "preamble":
+            e_pin = _put_real_hybrid(bank, rt, pin_toks, 10.0, mode="pin", age=100.0)
+            assert e_pin is not None and e_pin.pinned_preamble
+        else:
+            e_pin = _put_real_hybrid(bank, rt, pin_toks, 10.0, mode="snapshot", age=100.0, pinned_boundaries=(4,))
+            assert e_pin is not None and not e_pin.pinned_preamble and 4 in e_pin.pinned_boundary_positions
+        assert all(
+            (e := _put_real_hybrid(bank, rt, t, float(i), age=60.0 - 10.0 * i)) is not None and e.gdn_boundaries == []
+            for i, t in enumerate(unpinned, 1)
+        )
+        assert set(bank._entries) == {tuple(pin_toks), tuple(unpinned[-2]), tuple(unpinned[-1])}
+
+
+def test_recurrent_retention_disabled_cap_and_ssd_restore(monkeypatch, tmp_path):
+    from mtplx.cache_bank import SessionBankColdTier
+
+    turns = [list(range(1, 1 + 4 * i)) for i in range(1, 6)]
+    monkeypatch.setenv("MTPLX_SESSION_BANK_PER_SESSION_MAX_ENTRIES", "0")
+    bank_off, rt = _hybrid_bank()
+    assert bank_off.per_session_max_entries == 0
+    assert all(_put_real_hybrid(bank_off, rt, t, float(i)) is not None for i, t in enumerate(turns, 1))
+    assert len(bank_off) == 5 and all(r["reason"] != "session_entry_retention" for r in bank_off.eviction_log)
+
+    monkeypatch.delenv("MTPLX_SESSION_BANK_PER_SESSION_MAX_ENTRIES", raising=False)
+    cold = SessionBankColdTier(base_dir=tmp_path / "ssd-ret", mode="on", min_prefix_tokens=4, block_size=4)
+    try:
+        bank, _ = _hybrid_bank(cold_tier=cold)
+        assert all(_put_real_hybrid(bank, rt, t, float(i), age=60.0 - 10.0 * i) is not None for i, t in enumerate(turns[:4], 1))
+        assert cold.flush(timeout_s=5.0) is True
+        assert sorted(e.prefix_len for e in bank._entries.values()) == [8, 12, 16]
+        ret_ev = [r for r in bank.eviction_log if r["reason"] == "session_entry_retention"]
+        assert len(ret_ev) == 1 and ret_ev[0]["persistence_cancelled"] == 0
+        hit = bank.restore(rt, turns[0], mode="clone", session_id="agent")
+        assert hit is not None and hit.ssd_cache_hit and hit.entry.prefix_len == 4
+        assert float(hit.cache[1][0][0, 0, 0].item()) == 1.0
+        assert set(bank._entries) == {tuple(turns[0]), tuple(turns[2]), tuple(turns[3])}
+    finally:
+        cold.close()

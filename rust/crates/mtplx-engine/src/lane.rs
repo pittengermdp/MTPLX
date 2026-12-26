@@ -24,7 +24,10 @@ use mtplx_mlx::mlx_rs::transforms::{async_eval, eval};
 use mtplx_qwen4::{Cache, DraftRing, MtpCache, VisionPrompt};
 
 use crate::bank::{Commit, Restore, Saved, checkpoint_budget, retain};
-use crate::mtp::{RoundState, accept, host_ids, id_array, row_stable_kernels, row_stable_verify};
+use crate::mtp::{
+    RoundState, Sampled, VerifyRows, accept, host_ids, id_array, row_laws, row_stable_kernels,
+    row_stable_verify,
+};
 use crate::policy::{Overlay, Steer, TokenPolicy};
 use crate::sampling::{accept_chain, greedy_overlaid, pick_id};
 use crate::score::Scorer;
@@ -100,6 +103,13 @@ pub enum LaneMode {
     OneToken(Sampler),
     /// Greedy, with MTP drafts of up to this many tokens a round.
     Mtp(usize),
+    /// MTP rounds for a sampled request: each draft is drawn from the head's
+    /// row and chain-rejected against the target's.
+    MtpSampled {
+        depth: usize,
+        sampler: Sampler,
+        draft_temperature: f64,
+    },
     /// Block-drafter rounds that verify this many rows. Greedy when `sampler`
     /// is none; otherwise each round drafts by sampling the proposal's
     /// transition rows and chain-rejects them against the target.
@@ -177,6 +187,8 @@ enum Path {
         /// The trunk's hidden row before the first chunk after a restore,
         /// where the head's history starts.
         seed_hidden: Option<Array>,
+        /// A sampled request's sampler; none drafts greedily.
+        sampled: Option<Box<Sampled>>,
     },
     Block {
         depth: usize,
@@ -337,15 +349,15 @@ impl Lane {
             )
     }
 
-    /// Whether the lane can join [`Engine::mtp_round`]: an MTP lane past its
-    /// first token, with no policy, or one that answered `Free` for its next
+    /// Whether the lane can join [`Engine::mtp_round`]: a greedy MTP lane past
+    /// its first token, with no policy, or one that answered `Free` for its next
     /// position ([`Lane::steer_next`]). A lane whose next position is
     /// overlaid runs its round alone.
     #[must_use]
     pub fn mtp_batchable(&self) -> bool {
         self.finish.is_none()
             && self.prefill_done()
-            && matches!(&self.path, Path::Mtp { .. })
+            && matches!(&self.path, Path::Mtp { sampled: None, .. })
             && (self.policy.is_none() || matches!(self.kept_steer(), Some(Steer::Free(_))))
     }
 
@@ -566,29 +578,17 @@ impl Engine {
                 cache,
                 logits: None,
             },
-            LaneMode::Mtp(depth) => {
-                if !self.model.has_mtp() {
-                    return Err(Error::Request("the MTP head is not loaded".into()));
-                }
-                let mut round = RoundState::new(cache);
-                if restored {
-                    round.mtp_cache = head.ok_or_else(|| {
-                        Error::Request("a restore without the head's cache".into())
-                    })?;
-                    if hidden.is_none() {
-                        return Err(Error::Request(
-                            "a restore without the trunk's hidden row".into(),
-                        ));
-                    }
-                }
-                Path::Mtp {
-                    depth,
-                    stats: speculative_stats(depth),
-                    round: Box::new(round),
-                    body_hidden: Vec::new(),
-                    primary: 0,
-                    seed_hidden: hidden,
-                }
+            LaneMode::Mtp(depth) => self.mtp_path(depth, None, cache, restored, head, hidden)?,
+            LaneMode::MtpSampled {
+                depth,
+                sampler,
+                draft_temperature,
+            } => {
+                let sampled = Sampled {
+                    sampler,
+                    draft_temperature,
+                };
+                self.mtp_path(depth, Some(sampled), cache, restored, head, hidden)?
             }
             LaneMode::Block {
                 width,
@@ -635,6 +635,41 @@ impl Engine {
             }
         };
         Ok((path, inherited))
+    }
+
+    /// The start of an MTP lane of `depth` drafts a round, greedy or `sampled`, over the trunk's `cache`: when that
+    /// is `restored`, with the head's cache and the trunk's hidden row.
+    fn mtp_path(
+        &self,
+        depth: usize,
+        sampled: Option<Sampled>,
+        cache: Cache,
+        restored: bool,
+        head: Option<MtpCache>,
+        hidden: Option<Array>,
+    ) -> Result<Path> {
+        if !self.model.has_mtp() {
+            return Err(Error::Request("the MTP head is not loaded".into()));
+        }
+        let mut round = RoundState::new(cache);
+        if restored {
+            round.mtp_cache =
+                head.ok_or_else(|| Error::Request("a restore without the head's cache".into()))?;
+            if hidden.is_none() {
+                return Err(Error::Request(
+                    "a restore without the trunk's hidden row".into(),
+                ));
+            }
+        }
+        Ok(Path::Mtp {
+            depth,
+            stats: speculative_stats(depth),
+            round: Box::new(round),
+            body_hidden: Vec::new(),
+            primary: 0,
+            seed_hidden: hidden,
+            sampled: sampled.map(Box::new),
+        })
     }
 
     /// Run `lane` to its end, as the one-loop paths did. Every decode step's
@@ -808,9 +843,12 @@ impl Engine {
             steer_at(&mut lane.policy, &mut lane.steered, &lane.tokens)
         });
         // The fused pick is only usable where the sampler would otherwise have taken a plain argmax:
-        // a steering overlay changes the row first, and that path stays as it was.
+        // a sampled request draws from the row, a steering overlay changes it first, and those paths
+        // stay as they were.
         let token = match (overlay.as_ref(), lane.pick.take()) {
-            (None, Some(picked)) => crate::phases::phase("engine.sample", || pick_id(&picked))?,
+            (None, Some(picked)) if sampler.is_greedy() => {
+                crate::phases::phase("engine.sample", || pick_id(&picked))?
+            }
             // A steered position answers from the overlaid row, so the pick goes unused; it cost a
             // node build and no extra wait, because it was evaluated with the logits.
             (overlay, _) => {
@@ -862,6 +900,7 @@ impl Engine {
             body_hidden,
             primary,
             seed_hidden,
+            sampled,
         } = &mut lane.path
         else {
             return Err(Error::Request("not an MTP lane".into()));
@@ -874,7 +913,11 @@ impl Engine {
                 &std::mem::take(body_hidden),
                 observe,
             )?;
-            if let Some(overlay) = &overlay {
+            if let Some(sampled) = sampled {
+                token = sampled
+                    .sampler
+                    .sample_with(&first_logits, overlay.as_ref())?;
+            } else if let Some(overlay) = &overlay {
                 token = greedy_overlaid(&first_logits, overlay)?;
             }
             *primary = token;
@@ -898,14 +941,34 @@ impl Engine {
             .min(free.saturating_sub(1));
         let cycle_offset = round.mtp_cache.offset();
         let drafting = Instant::now();
-        let drafts = self.draft(*primary, k, round)?;
+        let (drafts, q_rows) = match sampled.as_mut() {
+            Some(sampled) => self.draft_sampled(*primary, k, round, sampled)?,
+            None => (self.draft(*primary, k, round)?, Vec::new()),
+        };
+        // A sampled chain may end before its depth.
+        let k = drafts.len();
         let verifying = Instant::now();
-        let (mut targets, accepted, logits) =
-            self.verify(*primary, &drafts, &lane.stop_ids, round, observe)?;
-        if let Some(overlay) = &overlay {
-            // No draft: the verify ran row 0 alone, the overlaid position.
-            targets[0] = greedy_overlaid(&logits, overlay)?;
-        }
+        let (accepted, next, logits) = if let Some(sampled) = sampled {
+            let logits = self.verify_rows(*primary, &drafts, VerifyRows::Free, round, observe)?;
+            let sampler = &mut sampled.sampler;
+            let left = (&round.cache, &round.hidden);
+            let p_rows = row_laws(sampler, (&logits, k + 1), left, overlay.as_ref(), stats)?;
+            let outcome = accept_chain(&drafts, &q_rows, &p_rows, &mut || sampler.uniform());
+            // An accepted stop id ends the lane: the caches keep nothing after it.
+            let stop = drafts[..outcome.accepted]
+                .iter()
+                .position(|draft| lane.stop_ids.contains(draft));
+            let accepted = stop.map_or(outcome.accepted, |at| at + 1);
+            (accepted, outcome.next_token, logits)
+        } else {
+            let (mut targets, accepted, logits) =
+                self.verify(*primary, &drafts, &lane.stop_ids, round, observe)?;
+            if let Some(overlay) = &overlay {
+                // No draft: the verify ran row 0 alone, the overlaid position.
+                targets[0] = greedy_overlaid(&logits, overlay)?;
+            }
+            (accepted, targets[accepted], logits)
+        };
         stats.draft_seconds += verifying.duration_since(drafting).as_secs_f64();
         stats.verify_seconds += verifying.elapsed().as_secs_f64();
         if k > 0 {
@@ -920,7 +983,6 @@ impl Engine {
             );
         }
         self.commit_round(&drafts[..accepted], cycle_offset, k > 0, round)?;
-        let next = targets[accepted];
         *primary = next;
         finish_round(lane, &drafts[..accepted], next, on_token);
         Ok(())
@@ -1009,24 +1071,13 @@ impl Engine {
                 (accepted, targets[accepted], logits)
             }
             Some(sampler) => {
-                let (logits, taps, rows, position) = self.block_forward(*anchor, &drafts, cache)?;
-                // `block_forward` hands back `forward_tapped`'s logits unevaluated, so the first
-                // sync after it waits for the whole trunk. Forcing it HERE keeps that wait in
-                // `verify_seconds`, where it belongs: without this line the chain span measured
-                // 21.2 ms a round on a served probe while `tests/chain_cost.rs` puts the same
-                // ops at 0.674 ms, and the difference was the trunk, not the chain.
-                logits.eval()?;
-                // The chain's own span, from material logits to the walk's verdict.
-                // `block_commit` stays outside it: the greedy arm pays that too, so folding it
-                // in would blame the chain for shared work.
+                let (logits, taps, rows, position) =
+                    self.block_forward(*anchor, &drafts, VerifyRows::Free, cache)?;
+                // `block_commit` stays outside the chain's span: the greedy arm pays that too.
+                let verified = (&logits, drafts.len() + 1);
+                let p_rows =
+                    row_laws(sampler, verified, (&*cache, &taps), overlay.as_ref(), stats)?;
                 let chain_at = Instant::now();
-                let p_rows = match &overlay {
-                    // A steered position runs alone, so its one row is the
-                    // overlaid one; the device cut cannot subtract a sparse
-                    // overlay from a row it never reads whole.
-                    Some(overlay) => vec![sampler.distribution_of_row(&logits, Some(overlay))?],
-                    None => sampler.row_distributions(&logits, drafts.len() + 1)?,
-                };
                 let outcome = accept_chain(&drafts, &q_rows, &p_rows, &mut || sampler.uniform());
                 stats.chain_seconds += chain_at.elapsed().as_secs_f64();
                 self.block_commit(outcome.accepted, rows, &taps, position, cache, ring)?;
@@ -1415,17 +1466,13 @@ impl Engine {
         let deepest = plans.iter().map(|plan| plan.k).max().unwrap_or(0);
         for depth in 0..deepest {
             let active: Vec<usize> = (0..count).filter(|&index| plans[index].k > depth).collect();
-            let (logits, stream) = if let [only] = active[..] {
+            let stream = if let [only] = active[..] {
                 let round = round_of_mut(lanes[only])?;
-                let (logits, stream) = self.model.mtp_forward(
+                self.model.mtp_forward(
                     &chain_hidden[only],
                     &chain_token[only],
                     &mut round.mtp_cache,
-                    true,
-                )?;
-                let logits =
-                    logits.ok_or_else(|| Error::Request("the head returned no logits".into()))?;
-                (logits, stream)
+                )?
             } else {
                 let pick = |arrays: &[Array]| {
                     concatenate(
@@ -1447,7 +1494,7 @@ impl Engine {
                 self.model
                     .mtp_forward_lanes(&widened, &tokens, &mut caches)?
             };
-            let drafted = argmax_axis(&logits, -1, None)?;
+            let drafted = self.model.mtp_pick(&stream)?;
             for (row, &index) in (0i32..).zip(&active) {
                 chain_token[index] = drafted.index(row..row + 1);
                 chain_hidden[index] = stream.index(row..row + 1);
@@ -1660,6 +1707,9 @@ fn round_of_mut(lane: &mut Lane) -> Result<&mut RoundState> {
 /// Take a one-token lane's logits in flight and sample its next token, as
 /// [`Engine::one_token_round`] does for each lane: `(token, stop, full)`.
 fn sample_lane(lane: &mut Lane) -> Result<(i64, bool, bool)> {
+    // A pick belongs to the logits its forward gave. The round's own forward gives none, so one kept here would
+    // choose the lane's token at the next step it takes alone.
+    lane.pick = None;
     let Path::OneToken {
         sampler, logits, ..
     } = &mut lane.path
@@ -1771,9 +1821,11 @@ mod tests {
     use std::path::PathBuf;
     use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-    use mtplx_mlx::mlx_rs::{Array, memory};
+    use mtplx_mlx::mlx_rs::ops::indexing::IndexOp;
+    use mtplx_mlx::mlx_rs::{Array, Dtype, memory};
 
     use super::{DecodeBatching, Lane, LaneMode, Path, steer_at, turn_end_of};
+    use crate::mtp::VerifyRows;
     use crate::policy::{Overlay, Steer, TokenPolicy};
     use crate::score::{PromptScores, ScoredRow, score_chunk};
     use crate::{Engine, Sampler, SamplingParams};
@@ -1901,6 +1953,233 @@ mod tests {
             [(2, None), (1, None), (0, force.clone()), (0, force)]
         );
         assert_eq!(*calls.lock().unwrap(), [0, 1, 2, 3]);
+    }
+
+    /// MTP rounds of up to three drafts for a sampled request of `params`.
+    fn drafted(params: SamplingParams) -> LaneMode {
+        LaneMode::MtpSampled {
+            depth: 3,
+            sampler: Sampler::new(params),
+            draft_temperature: 1.0,
+        }
+    }
+
+    /// The same request in rounds of the block drafter.
+    fn block_drafted(params: SamplingParams) -> LaneMode {
+        LaneMode::Block {
+            width: 4,
+            sampler: Some(Sampler::new(params)),
+            draft_temperature: 1.0,
+        }
+    }
+
+    /// With one survivor a row, no coin can change a token: a sampled
+    /// request's rounds give the greedy tokens, whatever is drafted.
+    /// An overlaid position runs alone and keeps its overlay.
+    ///
+    /// The rows are held to one-token decode's: a sampled round's own
+    /// ([`VerifyRows::Free`]) round differently, which turns near ties over.
+    #[test]
+    #[ignore = "loads the Qwen4 model: run by hand on MP-M5 under the model-load lock"]
+    fn a_sampled_drafted_lane_with_one_survivor_a_row_is_the_greedy_lane() {
+        let _one = one_model();
+        let _rows = VerifyRows::OneRow.enter();
+        let mut engine = load_engine();
+        engine.enable_mtp().expect("the head loads");
+        engine.enable_block_drafter().expect("the drafter loads");
+        let prompt: Vec<i64> = (2_000..2_032).collect();
+        let forced = vec![
+            (0, Overlay(vec![(4_242, -1e4)])),
+            (7, Overlay(vec![(1_234, -1e4)])),
+        ];
+        for overlays in [Vec::new(), forced] {
+            let policy = scripted(overlays);
+            let greedy = run(
+                &engine,
+                lane(&engine, &prompt, LaneMode::Mtp(3), Some(&policy)),
+            );
+            let plain = LaneMode::OneToken(Sampler::new(SamplingParams::greedy()));
+            assert_eq!(
+                run(&engine, lane(&engine, &prompt, plain, Some(&policy))),
+                greedy
+            );
+            for seed in 1..4 {
+                let one = SamplingParams {
+                    temperature: 0.7,
+                    top_p: 0.95,
+                    top_k: 1,
+                    seed: Some(seed),
+                };
+                for mode in [drafted, block_drafted] {
+                    let sampled = lane(&engine, &prompt, mode(one), Some(&policy));
+                    assert_eq!(run(&engine, sampled), greedy, "seed {seed}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "loads the Qwen4 model: run by hand on MP-M5 under the model-load lock"]
+    fn a_sampled_mtp_lane_draws_from_the_one_token_distribution() {
+        let _one = one_model();
+        let mut engine = load_engine();
+        engine.enable_mtp().expect("the head loads");
+        draws_from_the_one_token_distribution(&engine, drafted);
+    }
+
+    #[test]
+    #[ignore = "loads the Qwen4 model: run by hand on MP-M5 under the model-load lock"]
+    fn a_sampled_block_lane_draws_from_the_one_token_distribution() {
+        let _one = one_model();
+        let mut engine = load_engine();
+        engine.enable_block_drafter().expect("the drafter loads");
+        draws_from_the_one_token_distribution(&engine, block_drafted);
+    }
+
+    /// Sampled rounds draw from the same distribution as one-token
+    /// decode: the counts of the three-token continuations of one prompt over
+    /// many seeds, compared with a two-sample chi-square. A proposal row that
+    /// is not the one its token was drawn from shows here and nowhere else.
+    ///
+    /// The rows are held to one-token decode's here too: a near tie at the
+    /// top-k's edge, turned over by rounding, trades one survivor for another,
+    /// and 4,000 draws a side saw that and nothing else.
+    fn draws_from_the_one_token_distribution(
+        engine: &Engine,
+        rounds: fn(SamplingParams) -> LaneMode,
+    ) {
+        use std::collections::BTreeMap;
+        const RUNS: u64 = 500;
+        let _rows = VerifyRows::OneRow.enter();
+        let prompt: Vec<i64> = (2_000..2_008).collect();
+        let mut seen: BTreeMap<Vec<i64>, [f64; 2]> = BTreeMap::new();
+        let mut accepted = 0;
+        for run in 0..RUNS {
+            for (arm, seed) in [(0, run), (1, RUNS + run)] {
+                let params = SamplingParams {
+                    temperature: 1.0,
+                    top_p: 0.95,
+                    top_k: 3,
+                    seed: Some(seed),
+                };
+                let mode = if arm == 0 {
+                    LaneMode::OneToken(Sampler::new(params))
+                } else {
+                    rounds(params)
+                };
+                let mut lane = engine
+                    .start_lane(&prompt, 3, BTreeSet::new(), false, mode)
+                    .expect("a lane");
+                engine
+                    .run_lane(&mut lane, &mut |_| true, &mut |_, _| {})
+                    .expect("the lane runs");
+                let generation = lane.into_generation();
+                accepted += generation
+                    .speculation
+                    .map_or(0, |stats| stats.accepted_drafts);
+                seen.entry(generation.tokens).or_default()[arm] += 1.0;
+            }
+        }
+        // Continuations too rare for the statistic share one cell.
+        let mut cells = vec![[0.0; 2]];
+        for counts in seen.values() {
+            if counts[0] + counts[1] >= 10.0 {
+                cells.push(*counts);
+            } else {
+                cells[0][0] += counts[0];
+                cells[0][1] += counts[1];
+            }
+        }
+        cells.retain(|cell| cell[0] + cell[1] > 0.0);
+        let statistic: f64 = cells
+            .iter()
+            .map(|[plain, drafted]| (plain - drafted).powi(2) / (plain + drafted))
+            .sum();
+        let freedom = f64::from(u32::try_from(cells.len() - 1).expect("cells"));
+        println!("chi-square {statistic:.1} over {freedom} degrees, {accepted} drafts accepted");
+        assert!(freedom >= 5.0, "the continuations hardly vary");
+        if accepted == 0 {
+            // A few layers of a trunk agree with the head on nothing.
+            println!("no draft was accepted: this pack tests rejections only");
+        }
+        // Five standard deviations above the statistic's mean.
+        assert!(statistic < freedom + 5.0 * (2.0 * freedom).sqrt());
+    }
+
+    /// A sampled round's rows are computed together, but each reads only what
+    /// comes before it: the anchor's row is the same whatever is drafted.
+    #[test]
+    #[ignore = "loads the Qwen4 model: run by hand on MP-M5 under the model-load lock"]
+    fn a_free_row_does_not_read_the_drafts_after_it() {
+        let _one = one_model();
+        let mut engine = load_engine();
+        engine.enable_block_drafter().expect("the drafter loads");
+        let row = |drafts: &[i64]| -> Vec<f32> {
+            let mut cache = engine.model().new_cache();
+            engine
+                .model()
+                .forward(&[(2_000..2_040).collect()], &mut cache, None)
+                .expect("a prefill");
+            let (logits, ..) = engine
+                .block_forward(77, drafts, VerifyRows::Free, &mut cache)
+                .expect("a verify");
+            let first = logits
+                .index((0, 0, ..))
+                .as_dtype(Dtype::Float32)
+                .expect("a row");
+            first.eval().expect("the row");
+            first.as_slice().to_vec()
+        };
+        for drafts in [[5, 6, 7], [90_000, 5, 400]] {
+            assert_eq!(row(&[7, 9, 11]), row(&drafts), "{drafts:?}");
+        }
+        assert_eq!(row(&[5]), row(&[90_000]));
+    }
+
+    /// A lane that goes from steps of its own to shared rounds and back gives
+    /// the tokens it gives alone, wherever it changes over.
+    #[test]
+    #[ignore = "loads the Qwen4 model: run by hand on MP-M5 under the model-load lock"]
+    fn a_lane_that_leaves_a_batch_gives_its_own_tokens() {
+        let _one = one_model();
+        let engine = load_engine();
+        let greedy = || LaneMode::OneToken(Sampler::new(SamplingParams::greedy()));
+        let prompts: Vec<Vec<i64>> = vec![(2_000..2_032).collect(), (3_000..3_020).collect()];
+        let alone: Vec<Vec<i64>> = prompts
+            .iter()
+            .map(|prompt| run(&engine, lane(&engine, prompt, greedy(), None)))
+            .collect();
+        let mut lanes: Vec<Lane> = prompts
+            .iter()
+            .map(|prompt| lane(&engine, prompt, greedy(), None))
+            .collect();
+        for lane in &mut lanes {
+            while !lane.batchable() {
+                engine
+                    .lane_step(lane, &mut |_| true, &mut |_, _| {})
+                    .expect("a step");
+            }
+        }
+        for turn in 0..6 {
+            if turn % 2 == 0 {
+                for _ in 0..3 {
+                    let mut both: Vec<&mut Lane> = lanes.iter_mut().collect();
+                    let outcome = engine
+                        .one_token_round(&mut both, DecodeBatching::default(), &mut |_, _| true)
+                        .expect("a round");
+                    assert!(outcome.failed.is_empty());
+                }
+            } else {
+                for lane in &mut lanes {
+                    engine
+                        .lane_step(lane, &mut |_| true, &mut |_, _| {})
+                        .expect("a step");
+                }
+            }
+        }
+        for (lane, alone) in lanes.iter().zip(&alone) {
+            assert_eq!(lane.tokens, alone[..lane.tokens.len()]);
+        }
     }
 
     /// Forces and bans ids at given positions, leaving the rest free, and

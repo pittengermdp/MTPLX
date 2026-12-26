@@ -19,7 +19,7 @@
     },
     "forged_at": "<TIME>",
     "forged_locally": true,
-    "mtplx_version": "3.0.0",
+    "mtplx_version": "3.1.0",
     "source_format": "bf16_native",
     "source_repo": "tiny-src",
     "source_sha": "sha256:45b37a188a3a9d6b63bf7fdb726a55cc6e8c0b4f8e0842ab46f8c83fe02ce612"
@@ -27,7 +27,7 @@
   "min_engine_version": "2.12.0",
   "model_family": "qwen4_moe",
   "mtp_depth_max": 3,
-  "mtplx_version": "3.0.0",
+  "mtplx_version": "3.1.0",
   "quality_pack": {
     "credits": {
       "base_model": "<SOURCE>",

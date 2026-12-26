@@ -155,6 +155,8 @@
 "50 GB" = "50 GB";
 "500 GB" = "500 GB";
 "6-bit quantization. Strong small-Mac speed pick." = "Quantização de 6 bits. Ótima escolha de velocidade para Macs menores.";
+"Full BF16 vision and calibrated multi-token prediction." = "Visão BF16 completa e previsão multitoken calibrada.";
+"Full FP16 vision and calibrated multi-token prediction. FP16 build for M1 and M2 Macs." = "Visão FP16 completa e previsão multitoken calibrada. Build FP16 para Macs M1 e M2.";
 "6-bit quantization. Stronger balance of speed and quality." = "Quantização de 6 bits. Melhor equilíbrio entre velocidade e qualidade.";
 "8-bit dynamic quant. Good coding speeds, closest to the original weights." = "Quantização dinâmica de 8 bits. Boa velocidade em código, a mais próxima dos pesos originais.";
 "8-bit dynamic quant. Good coding speeds, closest to the original weights. FP16 build for M1 and M2 Macs." = "Quantização dinâmica de 8 bits. Boa velocidade em código, a mais próxima dos pesos originais. Build FP16 para Macs M1 e M2.";
@@ -198,7 +200,7 @@
 "another app" = "outro app";
 "Another MTPLX server holds port %@ (pid %@); this app is not connected to it." = "Outro servidor MTPLX ocupa a porta %@ (pid %@); este app não está conectado a ele.";
 "Another MTPLX server holds port %@; this app is not connected to it." = "Outro servidor MTPLX ocupa a porta %@; este app não está conectado a ele.";
-"Another app is using a lot of memory. Speed may dip until it settles." = "Outro app está usando muita memória. A velocidade pode cair até isso se estabilizar.";
+"macOS is reporting memory pressure. Speed may dip until it eases." = "O macOS está relatando pressão de memória. A velocidade pode cair até ela diminuir.";
 "Another server holds port %@; this app is not connected to it." = "Outro servidor ocupa a porta %@; este app não está conectado a ele.";
 "ANSWER" = "RESPOSTA";
 "API key" = "Chave de API";
@@ -1450,13 +1452,13 @@
 "texts" = "textos";
 "That folder doesn't exist on this Mac." = "Essa pasta não existe neste Mac.";
 "That folder is not a complete MTPLX model yet." = "Essa pasta ainda não é um modelo MTPLX completo.";
-"Memory peaked briefly while reading the prompt. Nothing was lost." = "A memória teve um pico breve ao ler o prompt. Nada foi perdido.";
+"Memory is tight. Speed may dip, and in-memory caches may be cleared if pressure continues." = "Pouca memória. A velocidade pode cair, e caches em memória podem ser limpos se a pressão continuar.";
 "The app is closing the model server and restoring fans." = "O app está encerrando o servidor do modelo e restaurando as ventoinhas.";
 "The build downloads the model and writes a converted copy. Free up disk space or pick a smaller model." = "O build baixa o modelo e grava uma cópia convertida. Libere espaço em disco ou escolha um modelo menor.";
 "The change could not be applied, so MTPLX is still running the previous settings: %@" = "Não foi possível aplicar a alteração, então o MTPLX continua rodando com as configurações anteriores: %@";
 "The download could not reach Hugging Face. Check the network connection and try again." = "O download não conseguiu acessar o Hugging Face. Verifique a conexão de rede e tente novamente.";
 "The download could not reach Hugging Face. Check the network connection and try again. If huggingface.co is blocked on your network, set an HF download mirror in Settings under Model > Downloads, for example https://hf-mirror.com." = "O download não conseguiu acessar o Hugging Face. Verifique a conexão de rede e tente novamente. Se huggingface.co estiver bloqueado na sua rede, defina um espelho de download do HF nos Ajustes em Modelo > Downloads, por exemplo https://hf-mirror.com.";
-"Caches were cleared to avoid swap. The next turn reloads from SSD." = "Os caches foram limpos para evitar swap. O próximo turno recarrega do SSD.";
+"In-memory caches may be cleared to relieve pressure. Later turns may take longer." = "Caches em memória podem ser limpos para aliviar a pressão. Os próximos turnos podem demorar mais.";
 "The fastest way to run local AI." = "A forma mais rápida de rodar IA local.";
 "The installed Homebrew runtime is below the compatibility floor." = "O runtime do Homebrew instalado está abaixo do piso de compatibilidade.";
 "The language MTPLX uses across the app. Changes apply immediately." = "O idioma que o MTPLX usa em todo o app. As alterações entram em vigor imediatamente.";
@@ -1470,7 +1472,6 @@
 "thinking on" = "pensamento ativado";
 "This server started before restart protection was on. Restart it to turn protection on." = "Este servidor iniciou antes de a proteção de reinício estar ativa. Reinicie para ativar a proteção.";
 "This Hugging Face repo is private or gated. Set HF_TOKEN or HUGGING_FACE_HUB_TOKEN, then try again." = "Este repositório do Hugging Face é privado ou restrito. Defina HF_TOKEN ou HUGGING_FACE_HUB_TOKEN e tente novamente.";
-"Memory is tight. Caches move to SSD before the Mac swaps." = "Pouca memória. Os caches vão para o SSD antes de o Mac usar swap.";
 "this model" = "este modelo";
 "This model" = "Este modelo";
 "This model can't see images." = "Este modelo não consegue ver imagens.";
@@ -1589,7 +1590,7 @@
 "Waiting for problem…" = "Aguardando problema…";
 "Waiting for the requested fan profile." = "Aguardando o perfil de ventoinha solicitado.";
 "Waiting on Hugging Face" = "Aguardando o Hugging Face";
-"Memory is tight. Saved chats moved to SSD and take a few seconds to resume." = "Pouca memória. Os chats salvos foram para o SSD e levam alguns segundos para retomar.";
+"Memory is tight. Some in-memory cache was cleared, so later turns may take longer." = "Pouca memória. Parte do cache em memória foi limpa, então os próximos turnos podem demorar mais.";
 "Warming" = "Aquecendo";
 "Warming model..." = "Aquecendo o modelo...";
 "Warming up %@" = "Aquecendo %@";
@@ -2090,3 +2091,16 @@
 "n/a" = "n/d";
 "Inkling 2 Mini" = "Inkling 2 Mini";
 "Inkling native sampler" = "Amostrador nativo do Inkling";
+"Model files need repair" = "Os arquivos do modelo precisam de reparo";
+"All required model files verified." = "Todos os arquivos necessários do modelo foram verificados.";
+"The faster drafter download finished, but its files failed integrity verification (%@). Retry installing the drafter." = "O download do rascunho rápido terminou, mas seus arquivos falharam na verificação de integridade (%@). Tente instalar o rascunho novamente.";
+"Download finished, but the model folder does not match the expected pack (%@). Press Retry or remove the folder to download again." = "O download terminou, mas a pasta do modelo não corresponde ao pacote esperado (%@). Pressione Tentar novamente ou remova a pasta para baixar novamente.";
+"Download finished, but the downloaded model failed integrity verification (%@). Press Retry to repair the corrupted files." = "O download terminou, mas o modelo baixado falhou na verificação de integridade (%@). Pressione Tentar novamente para reparar os arquivos corrompidos.";
+"Download finished, but files the source repo ships are still missing from the model folder (%@). Press Retry to resume the Hugging Face download." = "O download terminou, mas arquivos que o repositório de origem inclui ainda estão faltando na pasta do modelo (%@). Pressione Tentar novamente para retomar o download do Hugging Face.";
+"System prompt" = "Prompt do sistema";
+"Prepended to built-in Chat turns. Leave empty to send no system message." = "Adicionado ao início dos turnos do Chat integrado. Deixe vazio para não enviar mensagem do sistema.";
+"Optional instructions for built-in Chat…" = "Instruções opcionais para o Chat integrado…";
+"View Logs" = "Ver logs";
+"Model failed to start: %@" = "Falha ao iniciar o modelo: %@";
+"MTPLX couldn't load this model. Open Logs for details or pick another model." = "O MTPLX não conseguiu carregar este modelo. Abra os logs para ver os detalhes ou escolha outro modelo.";
+"Model integrity verification failed on a local-only file (%@). Fix or remove the local file manually, or re-download the model pack." = "A verificação de integridade do modelo falhou em um arquivo apenas local (%@). Corrija ou remova o arquivo local manualmente, ou baixe novamente o pacote do modelo.";

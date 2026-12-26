@@ -850,7 +850,7 @@ mod tests {
         assert_eq!(
             crate::pyjson::compact(&pinned.payload(0)),
             concat!(
-                r#"{"engine_version": "3.0.0", "files": {"w.safetensors": "#,
+                r#"{"engine_version": "3.1.0", "files": {"w.safetensors": "#,
                 r#"{"blob_id": "b", "sha256": "s", "size": 3}}, "pulled_at": "1970-01-01T00:00:00Z", "#,
                 r#""repo_id": "A/B", "resolved_sha": "c0ffee", "revision": "main"}"#
             )

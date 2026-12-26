@@ -289,7 +289,8 @@ run_arm() { # tag pack cases steps label [extra reference.py flags...]
         ${extra_args[@]+"${extra_args[@]}"} >"$dir/pass1.log" 2>&1
     say "$tag pass 1 rc=$?; traces $(ls "$dir"/py-*.json 2>/dev/null | wc -l)"
     say "--- $tag: port trace ---"
-    step "$RS" parity --pack "$pack" --reference "$dir/py-bare.json" --trace \
+    # `py-bare.json` is Python in process, where the fused expert lane is off; the port's is on unless told.
+    step env MTPLX_QWEN4_MOE_COALESCED=0 "$RS" parity --pack "$pack" --reference "$dir/py-bare.json" --trace \
         --max-tokens "$steps" --out "$dir/rs.json" >"$dir/port-trace.log" 2>&1
     say "$tag port trace rc=$?"
     say "--- $tag: pass 2, ranked against the port ---"

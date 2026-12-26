@@ -13,7 +13,9 @@ from __future__ import annotations
 from collections import Counter
 from concurrent.futures import Future
 from contextlib import nullcontext
+from contextvars import ContextVar
 from dataclasses import dataclass, field
+import hashlib
 import logging
 import os
 from threading import Condition, Event
@@ -23,11 +25,16 @@ from typing import Any, Callable, Sequence
 _LOG = logging.getLogger(__name__)
 
 import mlx.core as mx
-import mlx.nn as nn
 import numpy as np
+from mlx_lm.models.cache import KVCache
 
+from mtplx.attention_context import attention_phase
+from mtplx.context_copy import JoinedTokens
+from mtplx.engine.site import private_copy
+from mtplx.model_scheduler import current_owner_scheduler
 from mtplx.generation import (
     ClientControlledDraw,
+    GenerationFinalState,
     GenerationStats,
     PostcommitAbort,
     _commit_ar_prompt_state,
@@ -40,6 +47,7 @@ from mtplx.generation import (
     restore_or_prefill_prompt_state,
 )
 from mtplx.one_copy import one_copy_store
+from mtplx.token_ids import token_id_bytes
 from mtplx.sampling import (
     NonFiniteLogitsError,
     SamplerConfig,
@@ -54,9 +62,15 @@ from mtplx.thinking_guard import ThinkingGuard
 
 from . import default_draft_depth
 from .cache import (
+    _inkling_global_kv_bytes_per_token,
+    _inkling_slot_fixed_bytes,
+    cache_arrays,
+    commit_fast_batch_kv,
+    ensure_fast_batch_kv,
     estimate_batch_kv_growth_bytes,
     estimate_inkling_batch_kv_bytes,
     extend_inkling_batch_cache,
+    extract_inkling_batch_cache,
     filter_inkling_batch_cache,
     materialize_inkling_batch_cache,
     merge_inkling_caches,
@@ -73,7 +87,11 @@ _MAX_SPARSE_TOPK = 512
 from .copy_draft import PromptCopy, SessionPromptIndexes
 from .customer_controls import RepetitionOutput
 from .dflash2.config import configured_tree_width_cap, dflash2_mode
-from .dflash2.kernels import selector_edge_scores, topk_logits_sharded
+from .dflash2.history import DraftPromptBank, finish_prefill, measure_prefill, prompt_bank, record_prefill
+from .dflash2.batch_decision import verify_unfiltered_batch
+from .dflash2.bridge import GPU_VERIFY_ENV, gpu_verify_enabled
+from .dflash2.batch_replay import batch_draft_candidate, qualified_batch_default, replay_draft_batch
+from .dflash2.model import DFlash2Drafter
 from .dflash2.tree import (
     CandidateLattice,
     DraftTree,
@@ -86,21 +104,23 @@ from .dflash2.tree import (
 )
 from .fast.batch_kernels import (
     MAX_FAST_BATCH_ROWS,
+    _observe_dflash2_batch_committed,
     batch_commit_step,
     batch_fast_verify_enabled,
     batch_fast_verify_forced,
+    batch_native_replay_enabled,
     batch_tree_commit_step,
     batch_tree_verify_step,
     batch_verify_step,
     pregrow_fast_batch_kv,
 )
+from .fast.state import BANK_STEP, round_up
 from .protocol import completion_text
 from .runtime import observe_dflash2_prefill
 
 BATCH_DFLASH2_ENV = "MTPLX_INKLING_BATCH_DFLASH2"
 BATCH_DFLASH2_WIDTH_ENV = "MTPLX_INKLING_BATCH_DFLASH2_WIDTH"
 MAX_BATCH_DFLASH2_SLOTS = 8
-MIN_DFLASH2_RESTORED_CTX = 64
 _BATCH_DFLASH2_OFF_VALUES = ("0", "off", "false", "no")
 
 
@@ -136,6 +156,7 @@ class InklingBatchRequest:
     depth: int | None = None
     token_callback: Callable[[list[int]], None] | None = None
     prefill_callback: Callable[[dict[str, Any]], None] | None = None
+    speculation_callback: Callable[[str | None], None] | None = None
     cancel_event: Event | None = None
     session_bank: Any = None
     session_id: str | None = None
@@ -152,6 +173,7 @@ class InklingBatchRequest:
     generation_limits: dict[str, Any] = field(default_factory=dict)
     solo_runner: Callable[[], dict[str, Any]] | None = None
     cancel_error: Callable[["InklingBatchRequest"], BaseException] | None = None
+    defer_reply: bool = False
 
     def __post_init__(self) -> None:
         self.prompt_ids = tuple(int(t) for t in self.prompt_ids)
@@ -178,6 +200,55 @@ class InklingBatchResult:
     decode_elapsed_s: float
     prompt_eval_time_s: float
     max_batch_size_observed: int = 1
+    final_state: GenerationFinalState | _InklingReply | None = None
+
+
+@dataclass(slots=True)
+class _InklingReply:
+    """One detached row. Only the stream writer can consume a deferred reply."""
+
+    cache: list[Any] | None
+    bank: DraftPromptBank
+    prompt_ids: list[int]
+    vision_splice: Any
+    generated_token_ids: tuple[int, ...]
+    finish_reason: str
+    prompt_boundary_logits: Any
+    prompt_gdn_boundaries: tuple
+
+    @property
+    def safe_to_commit(self):
+        # The history gate checks the written ids before the owner runs the
+        # pending anchor. Only the completed GenerationFinalState can be banked.
+        return self.cache is not None
+
+    def finish_inkling_reply(self, rt, *, logits=None, hidden=None, peers=True, cancel=None):
+        cache, self.cache = self.cache, None
+        if cache is None:
+            return None, "already_consumed"
+        if logits is None:
+            with attention_phase("decode_verify"), observe_dflash2_prefill(self.bank.ctx):
+                logits, hidden = rt.forward_ar(
+                    mx.array([[self.generated_token_ids[-1]]]), cache=cache, logits_keep=1, return_hidden=True
+                )
+        if logits is None or hidden is None:
+            return None, "missing_final_row"
+        if peers:
+            mx.async_eval(logits, hidden, cache_arrays(cache))
+        else:
+            settle_owner_work(logits, hidden, cache_arrays(cache))
+        if cancel is not None and cancel.is_set():
+            return None, "cancelled"
+        end = len(self.prompt_ids) + len(self.generated_token_ids)
+        ring = self.bank.final_snapshot(self.prompt_ids, self.vision_splice, self.generated_token_ids)
+        if ring is None or any(getattr(c, "offset", end) != end for c in cache):
+            return None, "unpaired_state"
+        return GenerationFinalState(
+            cache, logits, hidden, None, self.generated_token_ids, True, self.finish_reason,
+            prompt_boundary_logits=self.prompt_boundary_logits,
+            prompt_gdn_boundaries=self.prompt_gdn_boundaries,
+            final_block_draft_ring=ring,
+        ), None
 
 
 class _BatchSlot:
@@ -190,6 +261,7 @@ class _BatchSlot:
         stop_tokens: frozenset[int],
         verify_rows: int,
         prompt_indexes: SessionPromptIndexes | None,
+        prompt_copy: PromptCopy | None = None,
     ) -> None:
         self.request = request
         self.prompt_ids = list(request.prompt_ids)
@@ -226,7 +298,7 @@ class _BatchSlot:
             if request.repetition_stop and request.constraint is None
             else None
         )
-        self.copy = PromptCopy(
+        self.copy = prompt_copy or PromptCopy(
             self.prompt_ids,
             session_id=request.session_id,
             verify_rows=verify_rows,
@@ -267,15 +339,42 @@ class _BatchSlot:
         self.isolate_errors: bool = False
         self.defer_prompt_commit: bool = False
         self.prefill_chunk_size: int | None = None
+        self.prefill_steps = []
         self._pending_prompt_commit: Any = None
+        self.reply_bank: DraftPromptBank | None = None
+        self.prompt_boundary_logits = None
+        self.prompt_boundaries = ()
+        self.reply_growth_check = None
+        self.final_state: GenerationFinalState | _InklingReply | None = None
         self.dflash_ctx: Any = None
+        self.dflash_history: dict[str, Any] = {}
         self.dflash_calib: TreeCalib | None = None
         self.dflash2_rounds_run: int = 0
+        self.dflash_decisions = Counter()
+        self.dflash_widths = Counter()
+        self.dflash_native_widths = Counter()
+        self.dflash_verify_widths = Counter()
+        self.dflash_native_verify_widths = Counter()
         self.dflash2_draft_native: int = 0
         self.dflash2_draft_total: int = 0
         self.dflash2_verify_native: int = 0
         self.dflash2_verify_total: int = 0
         self.dflash2_decline_counters: dict[str, int] = {}
+        self.live_speculation_mode: str | None = None
+
+    def adopt_prompt(self, prompt) -> None:
+        self.cache = prompt.trunk_cache
+        self.prompt_eval_time_s = float(prompt.prompt_eval_time_s)
+        self.cached_tokens = int(prompt.cached_tokens)
+        self.suffix_tokens = int(prompt.suffix_tokens)
+        self.cache_hit = bool(prompt.cache_hit)
+        self.cache_source = str(prompt.cache_source or "none")
+        self.ssd_cache_hit = bool(prompt.ssd_cache_hit)
+        self.ssd_cached_tokens = int(prompt.ssd_cached_tokens)
+        self.ssd_restore_s = float(prompt.ssd_restore_s)
+        self.cache_restore_time_s = float(prompt.cache_restore_time_s)
+        self.cache_miss_reason = prompt.cache_miss_reason
+        self.restore_mode = str(prompt.restore_mode or "cold")
 
     @property
     def remaining(self) -> int:
@@ -372,6 +471,9 @@ class _BatchSlot:
             self.controls.observe(token)
 
     def stream(self, emitted: list[int]) -> None:
+        if self.request.cancel_requested():
+            self.cancelled = True
+            return
         now = time.perf_counter()
         self.token_times.extend([now] * len(emitted))
         if self.repetition is not None:
@@ -393,6 +495,12 @@ class _BatchSlot:
                     if self.request.cancel_event is not None:
                         self.request.cancel_event.set()
 
+    def set_speculation_mode(self, mode: str | None) -> None:
+        self.live_speculation_mode = mode
+        cb = self.request.speculation_callback
+        if cb is not None and not self.request.cancel_requested():
+            cb(mode)
+
     def should_stop(self) -> bool:
         if self.slot_error is not None or self.callback_error is not None:
             return True
@@ -411,22 +519,70 @@ class _BatchSlot:
 
     def flush_prompt_commit(self, rt: Any) -> None:
         """Publish a deferred prompt-boundary bank lease once caches are merged/isolated."""
-        prompt = self._pending_prompt_commit
-        self._pending_prompt_commit = None
-        if prompt is None:
+        if self._pending_prompt_commit is None:
             return
+        prompt, bank = self._pending_prompt_commit
+        self._pending_prompt_commit = None
         req = self.request
+        # Cancellation must return a consumed lease. Its frozen prompt is safe,
+        # but an unowned cancelled request has nothing to publish.
+        if (self.cancelled or req.cancel_requested() or self.callback_error or self.slot_error) and not (
+            one_copy_store(rt) and self.restore_mode.endswith("reference_lease")
+        ):
+            return
         self.prompt_commit = _commit_ar_prompt_state(
             rt,
             self.prompt_ids,
             prompt,
-            session_bank=req.session_bank,
+            session_bank=bank,
             session_id=req.session_id,
             template_hash=req.session_template_hash,
             draft_head_identity=req.session_draft_head_identity,
             policy_fingerprint=req.session_policy_fingerprint,
             vision_splice=req.vision_splice,
         )
+        if isinstance(bank, DraftPromptBank) and bank.saved_prompt_boundaries:
+            self.prompt_boundaries = bank.saved_prompt_boundaries
+            if isinstance(self.final_state, (_InklingReply, GenerationFinalState)):
+                self.final_state.prompt_gdn_boundaries = self.prompt_boundaries
+                if isinstance(self.final_state, GenerationFinalState):
+                    bank.refresh_reply_anchor(self.final_state.final_block_draft_ring, len(self.tokens))
+
+    def capture_reply(self, rt, cache, *, logits=None, hidden=None, peers=False):
+        """Finish the pending token exactly once, as in the single-stream decoder."""
+        if self.request.cancel_requested():
+            self.cancelled = True
+            return
+        ctx = self.dflash_ctx
+        end = len(self.prompt_ids) + len(self.tokens)
+        offset = end - int(logits is None)
+        if ctx.logical_len != offset or any(getattr(c, "offset", offset) != offset for c in cache):
+            self.decline_reply("offset_mismatch")
+            return
+        reply = _InklingReply(
+            cache, self.reply_bank, self.prompt_ids, self.request.vision_splice, tuple(self.tokens),
+            _finish_reason_from_tokens(self.tokens, stop_token_ids=self.stop, max_tokens=self.request.max_tokens),
+            self.prompt_boundary_logits, self.prompt_boundaries,
+        )
+        if peers and logits is None and self.request.defer_reply:
+            # Enqueue the private copy before filtering. Native replay waits
+            # for its inputs, so leave the anchor to the existing final writer.
+            mx.async_eval(cache_arrays(cache))
+            self.final_state = reply
+            self.dflash_history["reply_pending"] = True
+            return
+        self.final_state, reason = reply.finish_inkling_reply(
+            rt, logits=logits, hidden=hidden, peers=peers, cancel=self.request.cancel_event
+        )
+        if reason == "cancelled":
+            self.cancelled = True
+        elif reason:
+            self.decline_reply(reason)
+
+    def decline_reply(self, reason):
+        self.dflash_history["reply_decline"] = reason
+        self.dflash2_decline_counters["dflash2_reply_" + reason] = 1
+        _LOG.warning("Inkling batch reply checkpoint declined: %s", reason)
 
     def finalize(self, rt: Any, *, effective_depth: int) -> InklingBatchResult:
         if (
@@ -453,7 +609,9 @@ class _BatchSlot:
             and self.tokens[-1] not in self.stop
         ):
             control_stats["finish_stop_origin"] = "grammar_terminal"
-        if self.cancelled:
+        if self.cache is not None and self.can_capture_reply():
+            self.capture_reply(rt, self.cache)
+        if self.cancelled or self.request.cancel_requested():
             finish = "cancelled"
         elif repeated or (
             self.request.constraint is not None and self.request.constraint.stopped
@@ -465,6 +623,8 @@ class _BatchSlot:
                 stop_token_ids=self.stop,
                 max_tokens=self.request.max_tokens,
             )
+        final_state = self.final_state if self.can_capture_reply() else None
+        self.reply_bank = self.final_state = None
         completed_s = time.perf_counter()
         elapsed_s = max(0.0, completed_s - self.created_s)
         decode_start = self.decode_started_s or completed_s
@@ -506,6 +666,7 @@ class _BatchSlot:
             overall_pct = round(op, 4) if op is not None else None
             dflash2_batch_stage = {
                 "executed_speculation_mode": "block-drafter",
+                "inkling_target_draw": "dflash2_tree_verify",
                 "total_rounds": vt,
                 "native_rounds": min(dn, vn) if (dt > 0 and vt > 0) else 0,
                 "native_round_pct": overall_pct,
@@ -530,8 +691,24 @@ class _BatchSlot:
                     "decline_counters": dict(declines),
                     "top_decline_reason": top_decline,
                 },
-                "inkling_draft_sampling": {"drafter": "dflash2"},
+                "inkling_draft_sampling": {
+                    "drafter": "dflash2", "history": self.dflash_history, "copy": self.copy.tree_sources,
+                    "decisions": dict(self.dflash_decisions),
+                    "widths": dict(self.dflash_widths), "native_draft_widths": dict(self.dflash_native_widths),
+                    "verify_widths": dict(self.dflash_verify_widths),
+                    "native_verify_widths": dict(self.dflash_native_verify_widths),
+                },
             }
+        elif self.dflash_history:
+            dflash2_batch_stage["inkling_draft_sampling"] = {"history": self.dflash_history}
+            declines = dict(self.dflash2_decline_counters)
+            if self.dflash_history.get("decline"):
+                declines.setdefault("dflash2_" + self.dflash_history["decline"], 1)
+            if declines:
+                dflash2_batch_stage.update(
+                    decline_counters=declines, round_decline_counters=dict(declines),
+                    top_decline_reason=max(declines, key=declines.get),
+                )
         stats = GenerationStats(
             mode="mtp" if has_spec else "ar",
             generated_tokens=len(self.tokens),
@@ -569,6 +746,10 @@ class _BatchSlot:
             cache_miss_reason=self.cache_miss_reason,
             session_restore_mode=self.restore_mode,
             session_prompt_prefix_bank_commit=dict(self.prompt_commit),
+            inkling_output_ids_sha256=(
+                hashlib.sha256(token_id_bytes(self.tokens)).hexdigest()
+                if os.environ.get("MTPLX_INKLING_RECEIPT_TOKEN_HASH") == "1" else None
+            ),
             constraint_active=self.request.constraint is not None,
             constraint_completed=getattr(self.request.constraint, "completed", None),
             constraint_masked_steps=getattr(self.request.constraint, "masked_steps", 0),
@@ -578,6 +759,7 @@ class _BatchSlot:
             **control_stats,
             **self.copy.finish(len(self.tokens)),
         )
+        record_prefill(stats, self.prefill_steps)
         tokenizer = getattr(rt, "tokenizer", None)
         visible_tokens = [t for t in self.tokens if t not in self.stop]
         if tokenizer is not None and hasattr(tokenizer, "decode"):
@@ -596,6 +778,15 @@ class _BatchSlot:
             decode_elapsed_s=decode_s,
             prompt_eval_time_s=self.prompt_eval_time_s,
             max_batch_size_observed=self.max_batch_size_observed,
+            final_state=final_state,
+        )
+
+    def can_capture_reply(self) -> bool:
+        return (
+            self.reply_bank is not None and self.dflash_ctx is not None and bool(self.tokens)
+            and not self.cancelled and not self.request.cancel_requested()
+            and self.callback_error is None and self.slot_error is None
+            and (self.repetition is None or self.repetition.result is None)
         )
 
 
@@ -680,53 +871,6 @@ def _choose_batch_dflash2_width(
     return max(2, cap) if max_rows_w >= 2 else 1
 
 
-def _seed_slot_dflash_ctx_from_hidden(
-    rt: Any,
-    dflash2: Any,
-    slot: _BatchSlot,
-    hidden: mx.array | None,
-    *,
-    restored_len: int = 0,
-    suffix_len: int = 0,
-) -> None:
-    """Populate or gracefully disable ``slot.dflash_ctx`` after prefill/restore."""
-    dflash_ctx = slot.dflash_ctx
-    if dflash_ctx is None:
-        return
-    if dflash_ctx.stored == 0:
-        seeded = False
-        if hidden is not None and hidden.ndim >= 2:
-            n_taps = len(dflash2.capture_ids)
-            h_dim = int(rt.model.config["hidden_size"])
-            if int(hidden.shape[-1]) == n_taps * h_dim:
-                h3 = hidden.reshape(1, -1, n_taps * h_dim)
-                taps = [h3[..., i * h_dim : (i + 1) * h_dim] for i in range(n_taps)]
-                t_rows = int(h3.shape[1])
-                start_pos = max(0, len(slot.prompt_ids) - t_rows)
-                if start_pos > dflash_ctx.logical_len:
-                    dflash_ctx.advance_empty(start_pos)
-                dflash2.observe_committed(
-                    taps, dflash_ctx, first_pos=dflash_ctx.logical_len, record_undo=False
-                )
-                seeded = True
-        if not seeded:
-            if rt.drafter is not None:
-                slot.dflash_ctx = None
-                return
-            dflash_ctx.advance_empty(len(slot.prompt_ids))
-
-    missing_window_rows = int(getattr(dflash_ctx, "missing_window_rows", 0) or 0)
-    if (restored_len > 0 or missing_window_rows > 0) and rt.drafter is not None:
-        total_prompt_len = max(len(slot.prompt_ids), restored_len + suffix_len)
-        min_ctx = min(total_prompt_len, dflash_ctx.window, MIN_DFLASH2_RESTORED_CTX)
-        if total_prompt_len >= MIN_DFLASH2_RESTORED_CTX:
-            starved = dflash_ctx.stored < min_ctx
-        else:
-            starved = (suffix_len > 0 or missing_window_rows > 0) and dflash_ctx.stored < min_ctx
-        if starved:
-            slot.dflash_ctx = None
-
-
 def _prefill_slot(
     rt: Any,
     slot: _BatchSlot,
@@ -762,7 +906,11 @@ def _prefill_slot(
         slot.dflash_ctx = dflash2.make_context()
         slot.dflash_calib = TreeCalib()
 
-    if getattr(rt, "tokenizer", None) is not None and hasattr(rt, "forward_ar"):
+    prompt = None
+    if req.vision_splice is not None or (getattr(rt, "tokenizer", None) is not None and hasattr(rt, "forward_ar")):
+        if req.vision_splice is not None and req.vision_splice.cursor:
+            req.vision_splice.reset()
+        bank = prompt_bank(rt, req.session_bank, slot.dflash_ctx, len(slot.prompt_ids), slot.dflash_history)
         try:
             prefill_obs = (
                 observe_dflash2_prefill(slot.dflash_ctx, total_tokens=len(slot.prompt_ids))
@@ -773,18 +921,19 @@ def _prefill_slot(
                 prompt_rows(len(slot.prompt_ids)),
                 prefill_chunk_size_override(admitted_width, explicit=explicit_width),
                 prefill_obs,
+                measure_prefill(slot.dflash_ctx, req.prefill_callback) as (progress, slot.prefill_steps),
             ):
                 prompt = restore_or_prefill_prompt_state(
                     rt,
                     slot.prompt_ids,
                     mtp_history_policy="cycle",
-                    session_bank=req.session_bank,
+                    session_bank=bank,
                     session_id=req.session_id,
                     restore_mode=req.session_restore_mode,
                     template_hash=req.session_template_hash,
                     draft_head_identity=req.session_draft_head_identity,
                     policy_fingerprint=req.session_policy_fingerprint,
-                    prefill_callback=req.prefill_callback,
+                    prefill_callback=progress,
                     capture_hidden=(req.session_bank is not None or slot.dflash_ctx is not None),
                     store_prefix_snapshot=False,
                     vision_splice=req.vision_splice,
@@ -798,48 +947,9 @@ def _prefill_slot(
                 slot.dflash_ctx = None
                 return
             raise
-        if (
-            req.commit_prompt_state_to_bank
-            and req.session_bank is not None
-            and (
-                (req.session_id and prompt.suffix_tokens)
-                or (
-                    one_copy_store(rt)
-                    and str(prompt.restore_mode).endswith("reference_lease")
-                )
-            )
-            and not prompt.prefill_store_snapshot.get("stored")
-        ):
-            # Re-bank the restored/prefilled prompt boundary. When batching
-            # multiple slots together (``defer_prompt_commit=True``), defer
-            # publishing the live cache until ``merge_inkling_caches`` has
-            # captured each slot's independent state (and past active multi-slot
-            # decode to avoid postcommit contention).
-            slot._pending_prompt_commit = prompt
-            if not slot.defer_prompt_commit:
-                slot.flush_prompt_commit(rt)
-        slot.cache = prompt.trunk_cache
+        slot.adopt_prompt(prompt)
         logits = prompt.logits
-        slot.prompt_eval_time_s = float(prompt.prompt_eval_time_s)
-        slot.cached_tokens = int(prompt.cached_tokens)
-        slot.suffix_tokens = int(prompt.suffix_tokens)
-        slot.cache_hit = bool(prompt.cache_hit)
-        slot.cache_source = str(prompt.cache_source or "none")
-        slot.ssd_cache_hit = bool(prompt.ssd_cache_hit)
-        slot.ssd_cached_tokens = int(prompt.ssd_cached_tokens)
-        slot.ssd_restore_s = float(prompt.ssd_restore_s)
-        slot.cache_restore_time_s = float(prompt.cache_restore_time_s)
-        slot.cache_miss_reason = prompt.cache_miss_reason
-        slot.restore_mode = str(prompt.restore_mode or "cold")
-        if slot.dflash_ctx is not None:
-            _seed_slot_dflash_ctx_from_hidden(
-                rt,
-                dflash2,
-                slot,
-                prompt.hidden,
-                restored_len=slot.cached_tokens,
-                suffix_len=slot.suffix_tokens,
-            )
+        hidden = prompt.hidden
     else:
         t0 = time.perf_counter()
         cache = rt.make_cache()
@@ -867,11 +977,50 @@ def _prefill_slot(
                     logits_keep=1,
                 )
                 hidden = None
-        settle_owner_work(logits)
+        settle_owner_work(logits, cache_arrays(cache))
         slot.cache = cache
         slot.prompt_eval_time_s = time.perf_counter() - t0
-        if slot.dflash_ctx is not None:
-            _seed_slot_dflash_ctx_from_hidden(rt, dflash2, slot, hidden)
+    slot.dflash_ctx = finish_prefill(
+        rt, slot.dflash_ctx, hidden, len(slot.prompt_ids), slot.cached_tokens,
+        slot.suffix_tokens, slot.dflash_history,
+    )
+    prefill_async = (
+        cache_arrays(slot.cache[rt.trunk_entries :])
+        if rt.drafter is not None and slot.cache and len(slot.cache) > rt.trunk_entries
+        else []
+    )
+    if isinstance(hidden, mx.array):
+        prefill_async.append(hidden)
+    if prefill_async:
+        mx.async_eval(*prefill_async)
+    if (prompt is not None and slot.dflash_ctx is not None and req.session_id
+            and isinstance(bank, DraftPromptBank)):
+        slot.reply_bank = bank
+        slot.prompt_boundary_logits = prompt.logits
+        slot.prompt_boundaries = bank.reply_prompt_boundaries(prompt.gdn_boundaries)
+    if (
+        prompt is not None
+        and req.commit_prompt_state_to_bank
+        and req.session_bank is not None
+        and (
+            (req.session_id and prompt.suffix_tokens)
+            or (
+                one_copy_store(rt)
+                and str(prompt.restore_mode).endswith("reference_lease")
+            )
+        )
+        and not prompt.prefill_store_snapshot.get("stored")
+    ):
+        # Re-bank the restored/prefilled prompt boundary. When batching
+        # multiple slots together (``defer_prompt_commit=True``), defer
+        # publishing the live cache until ``merge_inkling_caches`` has
+        # captured each slot's independent state (and past active multi-slot
+        # decode to avoid postcommit contention).
+        if slot.defer_prompt_commit and isinstance(bank, DraftPromptBank):
+            bank.freeze()
+        slot._pending_prompt_commit = prompt, bank
+        if not slot.defer_prompt_commit:
+            slot.flush_prompt_commit(rt)
     slot.decode_started_s = time.perf_counter()
     if req.max_tokens > 0 and not req.cancel_requested():
         row = logits.reshape(-1, logits.shape[-1])[-1]
@@ -889,6 +1038,13 @@ def _prefill_slot(
         slot.stream([tok0])
     if slot.should_stop():
         slot.finished = True
+    if (
+        slot.reply_bank is not None
+        and not slot.finished
+        and not slot.cancelled
+        and not req.cancel_requested()
+    ):
+        slot.reply_bank.capture_reply_anchor(slot.prompt_boundaries, req.max_tokens)
 
 
 def _resolve_batch_depth(rt: Any, depth: int | None) -> int:
@@ -1452,65 +1608,6 @@ def _make_root_only_tree(anchor_id: int) -> DraftTree:
     )
 
 
-def _build_batch_ring_block_mask(
-    layer_type: str,
-    eff_cap: int,
-    window: int,
-    q_len: int,
-    anchor_positions: Sequence[int],
-    ctxs: Sequence[Any],
-    dtype: mx.Dtype,
-) -> mx.array | None:
-    """Build exact ``[B, 1, q_len, eff_cap + q_len]`` per-slot ring attention mask.
-
-    Matches solo ``DFlash2Layer._build_ring_block_mask`` / ``_build_block_mask`` identically
-    for every slot whether empty, partially filled, or wrapped around ``ctx.capacity``.
-    """
-    B = len(ctxs)
-    if eff_cap == 0:
-        if layer_type != "sliding_attention" or window <= 0 or q_len <= window:
-            return None
-        blk = np.arange(q_len, dtype=np.int32)
-        allowed = np.abs(blk[:, None] - blk[None, :]) < window
-        mask_np = np.where(allowed, 0.0, -np.inf).astype(np.float32)
-        return mx.broadcast_to(mx.array(mask_np, dtype=dtype)[None, None, :, :], (B, 1, q_len, q_len))
-
-    slots = np.arange(eff_cap, dtype=np.int32)
-    q_rel = np.arange(q_len, dtype=np.int32)
-    mask_np = np.full((B, 1, q_len, eff_cap + q_len), -np.inf, dtype=np.float32)
-    sliding = layer_type == "sliding_attention" and window > 0
-
-    for b, ctx in enumerate(ctxs):
-        stored_n = int(ctx.stored)
-        cap_b = int(ctx.capacity)
-        write_p = int(ctx.write_idx)
-        base_p = int(ctx.base_pos)
-        is_full = stored_n >= cap_b and eff_cap == cap_b
-        if is_full:
-            chrono = (slots - write_p + eff_cap) % eff_cap
-            valid_slot = np.ones((eff_cap,), dtype=bool)
-        else:
-            chrono = slots
-            valid_slot = slots < stored_n
-        if window > 0:
-            min_chrono = max(stored_n - (window - 1), 0)
-            valid_slot = valid_slot & (chrono >= min_chrono)
-
-        blk_pos = int(anchor_positions[b]) + q_rel
-        q_pos = blk_pos[:, None]
-        if sliding:
-            slot_pos = base_p + chrono
-            ctx_allowed = valid_slot[None, :] & (np.abs(q_pos - slot_pos[None, :]) < window)
-            blk_allowed = np.abs(q_pos - blk_pos[None, :]) < window
-        else:
-            ctx_allowed = np.broadcast_to(valid_slot[None, :], (q_len, eff_cap))
-            blk_allowed = np.ones((q_len, q_len), dtype=bool)
-        mask_np[b, 0, :, :eff_cap] = np.where(ctx_allowed, 0.0, -np.inf)
-        mask_np[b, 0, :, eff_cap:] = np.where(blk_allowed, 0.0, -np.inf)
-
-    return mx.array(mask_np, dtype=dtype)
-
-
 def _coerce_batch_lattices(
     raw_batch: Any,
     anchor_ids: Sequence[int],
@@ -1603,254 +1700,27 @@ def _draft_lattices_batch(
     max_positions: int | None = None,
     edge_weight: float = 1.0,
     use_metal: bool = True,
+    replay_default: bool = False,
 ) -> list[CandidateLattice]:
-    """Run ONE shared 5-layer DFlash2 forward + LM head + selector across all ``B`` slots.
-
-    Automatically delegates to W8-3's ``drafter.draft_lattice_batch`` once available, and
-    otherwise shares every draft layer weight read, LM-head read, and top-K launch across
-    all ``B`` slots directly with 100% bit parity against ``B`` independent solo calls.
-    """
+    """Run a single weight-shared draft forward. Only the validated site counts as replay."""
     drafter = getattr(dflash2, "drafter", dflash2)
-    B = len(anchor_ids)
-    if B == 0:
+    if not anchor_ids:
         return []
-    if len(ctxs) != B:
-        raise ValueError(f"Expected {B} ContextKv objects, got {len(ctxs)}")
-
-    batch_hook = getattr(drafter, "draft_lattice_batch", None)
-    if callable(batch_hook):
-        try:
-            raw = batch_hook(
-                embed_fn,
-                target_unembed,
-                [int(a) for a in anchor_ids],
-                list(ctxs),
-                edge_weight=edge_weight,
-                use_metal=use_metal,
-            )
-            return _coerce_batch_lattices(raw, anchor_ids, max_positions=max_positions)
-        except (TypeError, NotImplementedError):
-            pass
-
-    if B >= 2:
-        try:
-            object.__setattr__(
-                drafter,
-                "_draft_replay_eager_rounds",
-                int(getattr(drafter, "_draft_replay_eager_rounds", 0)) + 1,
-            )
-            object.__setattr__(drafter, "_draft_replay_last_route", f"draft_batch_eager_b{B}")
-            object.__setattr__(drafter, "_draft_replay_last_decline", "batch_multi_slot_eager")
-        except (AttributeError, TypeError):
-            pass
-        record_decline = getattr(drafter, "_record_draft_decline", None)
-        if callable(record_decline):
-            record_decline("batch_multi_slot_eager")
-        if not bool(getattr(drafter, "_warned_batch_multi_slot_eager", False)):
-            try:
-                object.__setattr__(drafter, "_warned_batch_multi_slot_eager", True)
-            except (AttributeError, TypeError):
-                pass
-            _LOG.warning(
-                "Inkling DFlash2 multi-slot batch drafting (bsz=%d) running eager MLX path "
-                "(decline=%s); native replay serves singleton bsz=1 rounds only.",
-                B,
-                "dflash2_draft_batch_multi_slot_eager",
-            )
-
-    bs = int(drafter.cfg.block_size)
-    m_full = max(1, bs - 1)
-    m_used = m_full if max_positions is None else max(1, min(m_full, int(max_positions)))
-    aids = [int(a) for a in anchor_ids]
-
-    selector = getattr(drafter, "selector", None)
-    if selector is not None:
-        pred_rows = int(selector.pred_codebook.shape[0])
-        succ_rows = int(selector.succ_codebook.shape[0])
-        if drafter.cfg.effective_vocab_size > pred_rows or drafter.cfg.effective_vocab_size > succ_rows:
-            raise ValueError(
-                f"Selector codebooks ({pred_rows}, {succ_rows}) do not cover logits vocab ({drafter.cfg.effective_vocab_size})"
-            )
-        for aid in aids:
-            if aid < 0 or aid >= pred_rows:
-                raise ValueError(
-                    f"anchor_id ({aid}) out of bounds for predecessor_codebook ({pred_rows} rows)"
-                )
-
-    block_ids = mx.array(
-        [[aid] + [int(drafter.mask_token_id)] * (bs - 1) for aid in aids],
-        dtype=mx.int32,
-    )
-    x = embed_fn(block_ids).astype(drafter.hidden_norm.dtype)
-    anchor_positions = [int(ctx.logical_len) for ctx in ctxs]
-    anchor_pos_mx = mx.array(anchor_positions, dtype=mx.int32)
-
-    caps = [int(ctx.capacity) for ctx in ctxs]
-    same_cap = len(set(caps)) == 1
-    max_stored = max((int(ctx.stored) for ctx in ctxs), default=0)
-    all_unwrapped = all(
-        int(ctx.stored) < int(ctx.capacity) and int(ctx.write_idx) == int(ctx.stored)
-        for ctx in ctxs
-    )
-    if max_stored == 0:
-        eff_cap = 0
-    elif all_unwrapped:
-        eff_cap = max_stored
-    elif same_cap:
-        eff_cap = caps[0]
-    else:
-        eff_cap = max_stored
-
-    masks_by_type: dict[tuple[str, int], mx.array | None] = {}
-    for li, layer in enumerate(drafter.layers):
-        normed = mx.fast.rms_norm(x, layer.input_norm, layer.eps)
-        attn_finish_dyn = None
-        if layer.attention_conv is not None:
-            attn_in, attn_finish_dyn = layer.attention_conv.prepare(normed, use_metal=use_metal)
-        else:
-            attn_in = normed
-
-        q = layer._project_q(attn_in, anchor_pos_mx)
-        bk = layer._project_k(attn_in, anchor_pos_mx)
-        bv = layer._project_v(attn_in)
-
-        if eff_cap == 0:
-            kv_k = bk
-            kv_v = bv
-            mkey = (layer.layer_type, layer.window)
-            if mkey not in masks_by_type:
-                masks_by_type[mkey] = _build_batch_ring_block_mask(
-                    layer.layer_type, 0, layer.window, bs, anchor_positions, ctxs, x.dtype
-                )
-            mask = masks_by_type[mkey]
-        else:
-            if all_unwrapped or not same_cap:
-                k_parts = []
-                v_parts = []
-                for ctx in ctxs:
-                    if all_unwrapped and ctx._keys[li] is not None and int(ctx._keys[li].shape[2]) >= eff_cap:
-                        k_parts.append(ctx._keys[li][:, :, :eff_cap, :])
-                        v_parts.append(ctx._values[li][:, :, :eff_cap, :])
-                    else:
-                        ok, ov, _ = ctx.ordered_kv(li)
-                        s_len = int(ok.shape[2])
-                        if s_len < eff_cap:
-                            pad_shape = (1, layer.n_kv_heads, eff_cap - s_len, layer.head_dim)
-                            ok = mx.concatenate([ok, mx.zeros(pad_shape, dtype=bk.dtype)], axis=2)
-                            ov = mx.concatenate([ov, mx.zeros(pad_shape, dtype=bv.dtype)], axis=2)
-                        elif s_len > eff_cap:
-                            ok = ok[:, :, -eff_cap:, :]
-                            ov = ov[:, :, -eff_cap:, :]
-                        k_parts.append(ok.astype(bk.dtype))
-                        v_parts.append(ov.astype(bv.dtype))
-                ctx_k = mx.concatenate(k_parts, axis=0)
-                ctx_v = mx.concatenate(v_parts, axis=0)
-            else:
-                ctx_k = mx.concatenate([ctx._keys[li] for ctx in ctxs], axis=0)
-                ctx_v = mx.concatenate([ctx._values[li] for ctx in ctxs], axis=0)
-            kv_k = mx.concatenate([ctx_k, bk], axis=2)
-            kv_v = mx.concatenate([ctx_v, bv], axis=2)
-            mkey = (layer.layer_type, layer.window)
-            if mkey not in masks_by_type:
-                masks_by_type[mkey] = _build_batch_ring_block_mask(
-                    layer.layer_type, eff_cap, layer.window, bs, anchor_positions, ctxs, x.dtype
-                )
-            mask = masks_by_type[mkey]
-
-        attn = mx.fast.scaled_dot_product_attention(
-            q, kv_k, kv_v, scale=layer.head_dim**-0.5, mask=mask
+    if len(ctxs) != len(anchor_ids):
+        raise ValueError(f"Expected {len(anchor_ids)} ContextKv objects, got {len(ctxs)}")
+    raw = None
+    if (len(ctxs) > 1 and isinstance(drafter, DFlash2Drafter)
+            and batch_native_replay_enabled() and batch_draft_candidate(replay_default)):
+        raw = replay_draft_batch(
+            drafter, embed_fn, target_unembed, anchor_ids, ctxs,
+            max_positions=max_positions, edge_weight=edge_weight, use_metal=use_metal,
         )
-        attn_flat = attn.transpose(0, 2, 1, 3).reshape(B, bs, layer.n_heads * layer.head_dim)
-        o_out = layer.o_proj(attn_flat)
-        if layer.attention_conv is not None and attn_finish_dyn is not None:
-            o_out = layer.attention_conv.finish(o_out, attn_finish_dyn, use_metal=use_metal)
-        x = x + o_out
-
-        ff_normed = mx.fast.rms_norm(x, layer.post_attn_norm, layer.eps)
-        mlp_finish_dyn = None
-        if layer.mlp_conv is not None:
-            mlp_in, mlp_finish_dyn = layer.mlp_conv.prepare(ff_normed, use_metal=use_metal)
-        else:
-            mlp_in = ff_normed
-        gate = layer.gate_proj(mlp_in)
-        up = layer.up_proj(mlp_in)
-        mlp_out = layer.down_proj(nn.silu(gate) * up)
-        if layer.mlp_conv is not None and mlp_finish_dyn is not None:
-            mlp_out = layer.mlp_conv.finish(mlp_out, mlp_finish_dyn, use_metal=use_metal)
-        x = x + mlp_out
-
-    blk_hidden = mx.fast.rms_norm(x, drafter.norm, drafter.cfg.rms_norm_eps)
-    draft_hidden = blk_hidden[:, 1 : 1 + m_used, :]  # [B, m_used, H]
-    logits = drafter.draft_logits(draft_hidden, target_unembed)  # [B, m_used, V]
-    vocab = int(logits.shape[-1])
-
-    if selector is not None:
-        k_top = min(int(selector.top_k), vocab)
-        cands_2d, unary_2d = topk_logits_sharded(
-            logits.reshape(B * m_used, vocab), k_top, use_metal=use_metal
+    if raw is None:
+        raw = drafter.draft_lattice_batch(
+            embed_fn, target_unembed, anchor_ids, ctxs,
+            edge_weight=edge_weight, use_metal=use_metal,
         )
-        cands_3d = cands_2d.reshape(B, m_used, k_top).astype(mx.int32)
-        unary_3d = unary_2d.reshape(B, m_used, k_top).astype(mx.float32)
-        h_proj = selector.hidden_projection(draft_hidden)  # [B, m_used, rank]
-        s0_list: list[mx.array] = []
-        se_list: list[mx.array] = []
-        for b in range(B):
-            s0_b, se_b = selector_edge_scores(
-                cands_3d[b],
-                unary_3d[b],
-                h_proj[b],
-                selector.pred_codebook,
-                selector.succ_codebook,
-                aids[b],
-                softcap=selector.softcap,
-                softcap_mode=selector.softcap_mode,
-                edge_weight=edge_weight,
-                use_metal=use_metal,
-            )
-            s0_list.append(s0_b)
-            se_list.append(se_b)
-        # ONE single host sync for all B lattices combined!
-        settle_owner_work(cands_3d, unary_3d, *s0_list, *se_list)
-        c_np = np.asarray(cands_3d, dtype=np.int32)
-        u_np = np.asarray(unary_3d, dtype=np.float32)
-        return [
-            CandidateLattice(
-                candidates=c_np[b],
-                unary=u_np[b],
-                scores0=np.asarray(s0_list[b], dtype=np.float32),
-                scores_edges=np.asarray(se_list[b], dtype=np.float32),
-                anchor_id=aids[b],
-            )
-            for b in range(B)
-        ]
-
-    k_top = min(16, vocab)
-    cands_2d, unary_2d = topk_logits_sharded(
-        logits.reshape(B * m_used, vocab), k_top, use_metal=use_metal
-    )
-    cands_3d = cands_2d.reshape(B, m_used, k_top).astype(mx.int32)
-    unary_3d = unary_2d.reshape(B, m_used, k_top).astype(mx.float32)
-    settle_owner_work(cands_3d, unary_3d)
-    c_np = np.asarray(cands_3d, dtype=np.int32)
-    u_np = np.asarray(unary_3d, dtype=np.float32)
-    out_lattices: list[CandidateLattice] = []
-    for b in range(B):
-        s0_b = u_np[b, 0]
-        se_b = (
-            np.broadcast_to(u_np[b, 1:, None, :], (m_used - 1, k_top, k_top)).copy()
-            if m_used > 1
-            else np.zeros((0, k_top, k_top), dtype=np.float32)
-        )
-        out_lattices.append(
-            CandidateLattice(
-                candidates=c_np[b],
-                unary=u_np[b],
-                scores0=s0_b,
-                scores_edges=se_b,
-                anchor_id=aids[b],
-            )
-        )
-    return out_lattices
+    return _coerce_batch_lattices(raw, anchor_ids, max_positions=max_positions)
 
 
 def _walk_greedy_tree_from_argmax(
@@ -1911,6 +1781,103 @@ def _walk_greedy_tree_from_argmax(
     )
 
 
+def _observe_bundled_tree(rt, cache, features, paths):
+    """Keep the bundled draft layers in the same lease without shifting whole KV banks."""
+    kept = [len(p) for p in paths]
+    width = max(kept)
+    # Repeat the last kept row for the Markov state. Only real rows reach KV.
+    rows = mx.array([p + [p[-1]] * (width - len(p)) for p in paths], dtype=mx.int32)
+    taps = [mx.take_along_axis(f, rows[..., None], axis=1) for f in features]
+    drafter = rt.drafter
+    updates, scatter = [], {}
+    for i, block in enumerate(drafter.blocks):
+        kv = cache[i]
+        mixed = drafter.mix(taps, i, block.w["dflare_norm.weight"])
+        k, v = block.project_kv_ctx(mixed)
+        ensure_fast_batch_kv(kv, len(paths), k.shape[1], k.shape[-1], k.dtype)
+        k = block.rotate(block.normalize(k, "self_attn.k_norm_ctx"), kv.offset)
+        commit_fast_batch_kv(kv, k, v, kept, scatter_cache=scatter)
+        updates.extend((kv.keys, kv.values))
+    cache[-1][0] = drafter.mix([h[:, -1:] for h in taps], -1, drafter.markov["dflare_norm.weight"])
+    updates.append(cache[-1][0])
+    return updates
+
+
+def _movable_bank(entry, capacity):
+    return (getattr(entry, "_mtplx_bank_start", None) == [0]
+            and entry.keys.shape[0] == 1 and entry.keys.shape[2] == capacity)
+
+
+def _reply_cache(cache, i, capacity, *, transfer=False):
+    """Unpad the global rows directly into private solo banks with room for the last token."""
+    solo = []
+    for entry in cache:
+        if not hasattr(entry, "_mtplx_bank_start"):
+            solo.extend(extract_inkling_batch_cache([entry], i))
+            continue
+        start, end = entry._mtplx_bank_start[i], entry._mtplx_bank_end[i]
+        kv = KVCache()
+        kv.step = BANK_STEP
+        kv.offset = entry._mtplx_offset_list[i]
+        if end - start != kv.offset or kv.offset > capacity:
+            return None
+        if transfer and _movable_bank(entry, capacity):
+            kv.keys, kv.values = entry.keys, entry.values
+            entry.keys = entry.values = None
+        elif kv.offset == capacity:
+            # Zero padding can be a view retaining every peer's allocation.
+            kv.keys = private_copy(entry.keys[i : i + 1, :, start:end])
+            kv.values = private_copy(entry.values[i : i + 1, :, start:end])
+        else:
+            pad = [(0, 0), (0, 0), (0, capacity - kv.offset), (0, 0)]
+            kv.keys = mx.pad(entry.keys[i : i + 1, :, start:end], pad)
+            kv.values = mx.pad(entry.values[i : i + 1, :, start:end], pad)
+        solo.append(kv)
+    return solo
+
+
+def _retire_rows(rt, active, cache, keep, *, logits=None, features=None, kept=None):
+    """Take only finished rows, before filtering renumbers or releases their caches."""
+    if len(keep) == len(active):
+        return
+    for i, slot in enumerate(active):
+        if not slot.finished or not slot.can_capture_reply():
+            continue
+        end = len(slot.prompt_ids) + len(slot.tokens)
+        capacity = round_up(end, BANK_STEP)
+        transfer = not keep and len(active) == 1
+        if slot.reply_growth_check is not None:
+            growth = capacity * _inkling_global_kv_bytes_per_token(rt)
+            if transfer:
+                growth -= sum(e.keys.nbytes + e.values.nbytes for e in cache if _movable_bank(e, capacity))
+            size = _inkling_slot_fixed_bytes(rt) + max(0, growth) + slot.dflash_ctx.nbytes
+            verdict = slot.reply_growth_check(size)
+            if slot.request.cancel_requested():
+                slot.cancelled = True
+                continue
+            if not (verdict[0] if isinstance(verdict, tuple) else verdict):
+                slot.decline_reply("memory_limit")
+                continue
+        try:
+            solo = _reply_cache(cache, i, capacity, transfer=transfer)
+            if solo is None:
+                slot.decline_reply("offset_mismatch")
+            elif kept is not None and slot.dflash_ctx.logical_len == end:
+                # A bundled proposal accepted at the stop already committed the last token.
+                last = kept[i] - 1
+                hidden = mx.concatenate([f[i : i + 1, last : last + 1] for f in features], axis=-1)
+                row = private_copy(logits[i : i + 1, last : last + 1])
+                slot.capture_reply(rt, solo, logits=row, hidden=hidden, peers=bool(keep))
+            else:
+                slot.capture_reply(rt, solo, peers=bool(keep))
+        except Exception as exc:
+            # The answer is already complete. Isolate a failed optional checkpoint to this slot.
+            slot.decline_reply(type(exc).__name__)
+            _LOG.exception("Failed to capture Inkling batch reply")
+    if keep:
+        filter_inkling_batch_cache(cache, keep)
+
+
 def _step_batch_dflash2_round(
     rt: Any,
     active: list[_BatchSlot],
@@ -1925,6 +1892,22 @@ def _step_batch_dflash2_round(
     projection across all active slots, while preserving 100% lossless per-slot tree
     verification and zero cross-slot contamination.
     """
+    with attention_phase("decode_verify"):
+        return _step_batch_dflash2_round_body(
+            rt,
+            active,
+            batch_cache,
+            isolate_slot_errors=isolate_slot_errors,
+        )
+
+
+def _step_batch_dflash2_round_body(
+    rt: Any,
+    active: list[_BatchSlot],
+    batch_cache: list[Any],
+    *,
+    isolate_slot_errors: bool = False,
+) -> tuple[list[_BatchSlot], list[_BatchSlot]]:
     round_started = time.perf_counter()
     B = len(active)
     for slot in active:
@@ -1941,10 +1924,15 @@ def _step_batch_dflash2_round(
     any_copy = any(bool(c) for c in copied_by_row)
     w_round = _choose_batch_dflash2_width(dflash2, active, copy_active=any_copy)
     use_metal = bool(mx.default_device() == mx.gpu and mx.metal.is_available())
+    # Keep the shared decision on a draining survivor, without changing a solo launch.
+    shared_default = (
+        active[0].max_batch_size_observed > 1
+        and qualified_batch_default(rt, B, use_metal=use_metal)
+        and batch_native_replay_enabled() and batch_fast_verify_enabled()
+    )
 
     # 1. Batched 5-layer DFlash2 draft forward + per-slot tree construction.
     trees: list[DraftTree] = []
-    copy_spliced: list[bool] = [False] * B
     drafter_obj = getattr(dflash2, "drafter", None)
     draft_stats_before = (
         drafter_obj.draft_replay_stats()
@@ -1971,6 +1959,7 @@ def _step_batch_dflash2_round(
             [slot.dflash_ctx for slot in active],
             max_positions=w_round - 1,
             use_metal=use_metal,
+            replay_default=shared_default,
         )
         if drafter_obj is not None and callable(getattr(drafter_obj, "draft_replay_stats", None)):
             draft_stats_after = drafter_obj.draft_replay_stats()
@@ -2004,10 +1993,8 @@ def _step_batch_dflash2_round(
                     except (AttributeError, TypeError):
                         pass
             _LOG.warning(
-                "Inkling DFlash2 multi-slot batch drafting (bsz=%d) running eager MLX path "
-                "(decline=%s); native replay serves singleton bsz=1 rounds only.",
-                B,
-                "dflash2_draft_batch_multi_slot_eager",
+                "Inkling DFlash2 shared draft has not replayed natively (slots=%d, reasons=%s)",
+                B, round_draft_declines,
             )
         max_children = int(getattr(dflash2, "max_children", 4))
         for b, slot in enumerate(active):
@@ -2047,8 +2034,11 @@ def _step_batch_dflash2_round(
                 )
                 if copy_ids:
                     tree = splice_copy_chain(tree, copy_ids, max_width=slot_w, calib=cal)
-            copy_spliced[b] = tree.has_copy_nodes
             trees.append(tree)
+    for slot, tree in zip(active, trees):
+        slot_mode = "block-drafter" if tree.width > 1 else "off"
+        if slot.live_speculation_mode != slot_mode:
+            slot.set_speculation_mode(slot_mode)
     draft_s = max(0.0, time.perf_counter() - round_started)
 
     # 2. ONE shared target tree verify forward across all B slots (B * W_pad <= 32 rows).
@@ -2058,6 +2048,7 @@ def _step_batch_dflash2_round(
     )
     btv_site = getattr(rt.model, "_mtplx_inkling_batch_tree_verify_site", None)
     btv_counters_before = getattr(btv_site, "counters", None) or {}
+    verify_calls_before = int(btv_counters_before.get("calls", 0) or 0)
     verify_native_before = int(btv_counters_before.get("native", 0) or 0)
     raw_btv_fb_before = btv_counters_before.get("fallback")
     verify_fallback_before = (
@@ -2086,7 +2077,8 @@ def _step_batch_dflash2_round(
                         norm_k = f"dflash2_verify_{norm_k}"
                     round_verify_declines[norm_k] = round_verify_declines.get(norm_k, 0) + diff
         if not round_verify_declines:
-            raw_reason = getattr(btv_site_after, "last_decline", None)
+            used_site = int(btv_counters_after.get("calls", 0) or 0) > verify_calls_before
+            raw_reason = getattr(btv_site_after, "last_decline", None) if used_site else "site_not_called"
             if raw_reason:
                 norm_k = str(raw_reason).strip().lower().replace(" ", "_")
                 if not norm_k.startswith("dflash2_verify_"):
@@ -2120,21 +2112,51 @@ def _step_batch_dflash2_round(
             used_batch_ver_hook = False
 
     greedy_mask = [bool(slot.is_greedy and not slot.steer_active) for slot in active]
-    greedy_argmax_grid: list[list[int]] | None = None
-    greedy_finite_list: list[bool] | None = None
-    if not used_batch_ver_hook and any(greedy_mask):
-        finite_b = mx.all(mx.isfinite(logits), axis=(1, 2))
-        argmax_bxw = mx.argmax(logits, axis=-1)
-        settle_owner_work(finite_b, argmax_bxw)
-        greedy_finite_list = [bool(x) for x in finite_b.tolist()]
-        greedy_argmax_grid = [[int(t) for t in row] for row in argmax_bxw.tolist()]
+    decision_routes = ["custom"] * B if used_batch_ver_hook else [
+        "greedy_grid" if greedy else "per_slot" for greedy in greedy_mask
+    ]
+    greedy_argmax_grid = greedy_finite_list = None
+    if not used_batch_ver_hook:
+        greedy_reads = ()
+        if any(greedy_mask):
+            greedy_reads = mx.all(mx.isfinite(logits), axis=-1), mx.argmax(logits, axis=-1)
+        sampled = []
+        if (shared_default and gpu_verify_enabled()) or os.getenv(GPU_VERIFY_ENV, "").strip().lower() == "force":
+            sampled = [
+                b for b, s in enumerate(active)
+                if float(s.sampler.temperature or 0.0) == 1.0 and s.is_standard_sampled
+                and float(s.sampler.top_p) == 1.0
+                and not s.sampler.top_k and not getattr(s.sampler, "min_p", 0.0)
+                and not s.request.cancel_requested()
+            ]
+        decisions = None
+        if sampled:
+            decisions = verify_unfiltered_batch(
+                [trees[b] for b in sampled], logits, slots=sampled, also_eval=greedy_reads,
+                rngs=[active[b].rng for b in sampled], stop_token_ids=[active[b].stop for b in sampled],
+                remainings=[active[b].remaining for b in sampled],
+            )
+            if decisions is None:
+                _LOG.warning("Inkling shared sampling declined for %d slots, verifying separately", len(sampled))
+                for b in sampled:
+                    declines = active[b].dflash2_decline_counters
+                    key = "dflash2_decision_declined"
+                    declines[key] = declines.get(key, 0) + 1
+            else:
+                for b, decision in zip(sampled, decisions, strict=True):
+                    ver_by_row[b] = decision
+                    decision_routes[b] = "shared_unfiltered"
+        if greedy_reads:
+            if decisions is None:
+                settle_owner_work(*greedy_reads)
+            greedy_finite_list = greedy_reads[0].tolist()
+            greedy_argmax_grid = greedy_reads[1].tolist()
 
     verify_forward_s = max(0.0, time.perf_counter() - verify_started)
 
     emitted_by_row: list[list[int]] = [[] for _ in range(B)]
     path_rows_by_row: list[list[int]] = [[0] for _ in range(B)]
     accepted_by_row: list[int] = [0] * B
-    rejected_by_row: list[int] = [0] * B
     outcomes_by_row: list[list[tuple[int, int, float, bool, bool]]] = [[] for _ in range(B)]
 
     for b, slot in enumerate(active):
@@ -2146,7 +2168,7 @@ def _step_batch_dflash2_round(
             ver = ver_by_row[b]
             if ver is None:
                 if greedy_mask[b] and greedy_argmax_grid is not None and greedy_finite_list is not None:
-                    if not greedy_finite_list[b]:
+                    if not all(greedy_finite_list[b][:tree_b.width]):
                         raise NonFiniteLogitsError(
                             "Target logits contain non-finite values",
                             vocab_size=V,
@@ -2188,7 +2210,7 @@ def _step_batch_dflash2_round(
                 )
                 engaged_now = False
                 if slot.guard is not None:
-                    slot.guard.observe([*slot.tokens, *kept_emitted])
+                    slot.guard.observe(JoinedTokens(slot.tokens, kept_emitted))
                     engaged_now = slot.guard.steering_active
                 stopping = (
                     repeated
@@ -2201,12 +2223,10 @@ def _step_batch_dflash2_round(
             kept_n = min(len(raw_path), max(1, len(kept_emitted)))
             final_path = raw_path[:kept_n]
             acc_b = max(0, kept_n - 1)
-            rej_b = sum(1 for o in ver.node_outcomes if not o[3])
             emitted_by_row[b] = kept_emitted
             path_rows_by_row[b] = final_path
             accepted_by_row[b] = acc_b
-            rejected_by_row[b] = rej_b
-            outcomes_by_row[b] = list(ver.node_outcomes)
+            outcomes_by_row[b] = ver.node_outcomes
         except Exception as slot_exc:
             if not (isolate_slot_errors or slot.isolate_errors):
                 raise
@@ -2215,10 +2235,13 @@ def _step_batch_dflash2_round(
             emitted_by_row[b] = []
             path_rows_by_row[b] = [0]
             accepted_by_row[b] = 0
-            rejected_by_row[b] = 0
             outcomes_by_row[b] = []
 
     # 4. Batched tree commit: KV + 4 short-conv tails + shared batched ContextKv update.
+    bundled = ()
+    if (rt.drafter is not None and len(batch_cache) > rt.trunk_entries
+            and any(s.reply_bank is not None for s in active)):
+        bundled = _observe_bundled_tree(rt, batch_cache[rt.trunk_entries:], features, path_rows_by_row)
     batch_tree_commit_step(
         batch_cache,
         features,
@@ -2226,6 +2249,7 @@ def _step_batch_dflash2_round(
         path_rows_by_row,
         dflash2=dflash2,
         dflash_ctxs=[slot.dflash_ctx for slot in active],
+        extra_async_arrays=bundled,
     )
 
     round_s = max(0.0, time.perf_counter() - round_started)
@@ -2239,41 +2263,56 @@ def _step_batch_dflash2_round(
             slot.finished = True
             finished.append(slot)
             continue
-        cal = slot.dflash_calib if slot.dflash_calib is not None else dflash2.calib
-        for _node_idx, depth_n, q_prob, acc_flag, is_cp in outcomes_by_row[b]:
-            cal.observe(q_prob, depth_n, acc_flag, is_copy=is_cp)
-        emitted = emitted_by_row[b]
-        slot.tokens.extend(emitted)
         slot.rounds += 1
         slot.dflash2_rounds_run += 1
         if round_draft_ran:
             slot.dflash2_draft_total += 1
+            slot.dflash_widths[B] += 1
             if round_draft_native:
                 slot.dflash2_draft_native += 1
+                slot.dflash_native_widths[B] += 1
             for dk, dv in round_draft_declines.items():
                 slot.dflash2_decline_counters[dk] = (
                     slot.dflash2_decline_counters.get(dk, 0) + dv
                 )
         slot.dflash2_verify_total += 1
+        slot.dflash_verify_widths[B] += 1
         if round_verify_native:
             slot.dflash2_verify_native += 1
+            slot.dflash_native_verify_widths[B] += 1
         else:
             for vk, vv in round_verify_declines.items():
                 slot.dflash2_decline_counters[vk] = (
                     slot.dflash2_decline_counters.get(vk, 0) + vv
                 )
-        proposed_b = max(0, trees[b].width - 1)
-        slot.drafted += proposed_b
-        slot.accepted += accepted_by_row[b]
-        slot.rejects += rejected_by_row[b]
         slot.draft_s += draft_s
         slot.verify_forward_s += verify_forward_s
         slot.verify_s += verify_s
-        copy_nodes = int(np.sum(trees[b].node_is_copy)) if copy_spliced[b] else 0
-        copy_acc = sum(1 for o in outcomes_by_row[b] if o[3] and o[4])
-        slot.copy.observe(copy_nodes, copy_acc, len(slot.tokens), round_s)
+        # The submitted work still counts if the client left during the commit.
+        if slot.cancelled or slot.request.cancel_requested():
+            slot.cancelled = slot.finished = True
+            finished.append(slot)
+            continue
+        emitted = emitted_by_row[b]
         if emitted:
+            slot.tokens.extend(emitted)
+            slot.drafted += max(0, trees[b].width - 1)
+            slot.accepted += accepted_by_row[b]
+            decision = decision_routes[b]
+            slot.dflash_decisions[decision] += 1
+            # The last kept parent can reject siblings before accepting the pending token.
+            cal = slot.dflash_calib if slot.dflash_calib is not None else dflash2.calib
+            for node, depth_n, q_prob, acc_flag, is_cp in outcomes_by_row[b]:
+                if int(trees[b].parents[node]) in path_rows_by_row[b]:
+                    cal.observe(q_prob, depth_n, acc_flag, is_copy=is_cp)
+                    slot.rejects += int(not acc_flag)
             slot.stream(emitted)
+            if not slot.cancelled and not slot.request.cancel_requested():
+                slot.copy.observe_tree(
+                    trees[b].copy_credit(copied_by_row[b], path_rows_by_row[b]),
+                    trees[b].width, len(slot.tokens), round_s,
+                    streamed=slot.request.token_callback is not None and slot.repetition is None,
+                )
         if slot.should_stop():
             slot.finished = True
             finished.append(slot)
@@ -2281,9 +2320,27 @@ def _step_batch_dflash2_round(
             still_active.append(slot)
             keep_indices.append(b)
 
-    if still_active and len(still_active) < B:
-        filter_inkling_batch_cache(batch_cache, keep_indices)
+    _retire_rows(rt, active, batch_cache, keep_indices)
     return still_active, finished
+
+
+def _observe_mixed_round(rt, active, features, kept):
+    """A penalized peer or a thinking guard may temporarily prevent shared tree decode."""
+    ctxs = [slot.dflash_ctx for slot in active]
+    if not any(ctxs):
+        return
+    if len(features) != len(rt.dflash2.capture_ids):
+        _LOG.warning("Inkling mixed batch missing draft captures. Disabling stale histories.")
+        for slot in active:
+            if slot.dflash_ctx is not None:
+                slot.dflash_ctx = None
+                slot.dflash_history.update(actual="ar", decline="missing_batch_taps")
+                slot.dflash2_decline_counters["dflash2_missing_batch_taps"] = 1
+        return
+    paths = [list(range(count)) if ctx is not None else [] for count, ctx in zip(kept, ctxs)]
+    updated = _observe_dflash2_batch_committed(rt.dflash2, features, ctxs, paths)
+    if updated:
+        mx.async_eval(*updated)
 
 
 def _step_batch_round(
@@ -2309,15 +2366,37 @@ def _step_batch_round(
             batch_cache,
             isolate_slot_errors=isolate_slot_errors,
         )
-    if any(slot.dflash2_rounds_run > 0 for slot in active):
+    with attention_phase("decode_verify"):
+        return _step_batch_round_body(
+            rt,
+            active,
+            batch_cache,
+            effective_depth=effective_depth,
+            isolate_slot_errors=isolate_slot_errors,
+        )
+
+
+def _step_batch_round_body(
+    rt: Any,
+    active: list[_BatchSlot],
+    batch_cache: list[Any],
+    *,
+    effective_depth: int,
+    isolate_slot_errors: bool = False,
+) -> tuple[list[_BatchSlot], list[_BatchSlot]]:
+    if any(slot.dflash2_rounds_run or slot.dflash_history.get("decline") == "missing_batch_taps"
+           for slot in active):
         # Earlier rounds ran on DFlash2 without updating bundled DSpark caches;
         # fall back to exact W=1 batched AR instead of reading stale DSpark state.
         effective_depth = 0
 
     round_started = time.perf_counter()
     B = len(active)
+    round_mode = "off" if (rt.drafter is None or effective_depth <= 0) else "mtp"
     for slot in active:
         slot.max_batch_size_observed = max(slot.max_batch_size_observed, B)
+        if slot.live_speculation_mode != round_mode:
+            slot.set_speculation_mode(round_mode)
     anchors = [slot.tokens[-1] for slot in active]
 
     # AR-only fallback (e.g. runtime loaded with --no-mtp): batched 1-row step.
@@ -2326,8 +2405,12 @@ def _step_batch_round(
         use_fast = _use_fast_batch_verify(rt, B, 1)
         vf_start = time.perf_counter()
         if use_fast:
+            # Keep new peers' bundled history current as well. They may outlive the tree slots.
+            need_history = rt.drafter is not None or any(slot.dflash_ctx is not None for slot in active)
+            if rt.drafter is not None:
+                materialize_inkling_batch_cache(batch_cache[rt.trunk_entries:])
             logits, features, pending = batch_verify_step(
-                rt.model, blocks, batch_cache, capture_ids=()
+                rt.model, blocks, batch_cache, capture_ids=rt.model.capture_ids if need_history else ()
             )
         else:
             materialize_inkling_batch_cache(batch_cache)
@@ -2400,11 +2483,12 @@ def _step_batch_round(
                 features,
                 pending,
                 [1] * B,
-                drafter=None,
+                drafter=rt.drafter if need_history else None,
                 trunk_entries=rt.trunk_entries,
             )
         else:
             rt.commit_batch(batch_cache, features, tapes, [1] * B, 1)
+        _observe_mixed_round(rt, active, features, [1] * B)
         still_active: list[_BatchSlot] = []
         finished: list[_BatchSlot] = []
         keep_indices: list[int] = []
@@ -2466,8 +2550,7 @@ def _step_batch_round(
             else:
                 still_active.append(slot)
                 keep_indices.append(idx)
-        if still_active and len(still_active) < B:
-            filter_inkling_batch_cache(batch_cache, keep_indices)
+        _retire_rows(rt, active, batch_cache, keep_indices)
         return still_active, finished
 
     # Speculative round: probe each slot's copy lane (prompt + intra-turn),
@@ -2953,7 +3036,7 @@ def _step_batch_round(
                 )
                 engaged_now = False
                 if has_guard:
-                    slot.guard.observe([*slot.tokens, *emitted])
+                    slot.guard.observe(JoinedTokens(slot.tokens, emitted))
                     engaged_now = slot.guard.steering_active
                 stopping = (
                     repeated
@@ -3023,7 +3106,7 @@ def _step_batch_round(
                 if slot.repetition is not None:
                     slot.repetition.observe(slot.tokens, emitted)
                 if has_guard:
-                    slot.guard.observe([*slot.tokens, *emitted])
+                    slot.guard.observe(JoinedTokens(slot.tokens, emitted))
         except Exception as slot_exc:
             if not (isolate_slot_errors or slot.isolate_errors):
                 raise
@@ -3053,6 +3136,7 @@ def _step_batch_round(
         )
     else:
         rt.commit_batch(batch_cache, features, tapes, kept_by_row, total_width)
+    _observe_mixed_round(rt, active, features, kept_by_row)
 
     round_s = max(0.0, time.perf_counter() - round_started)
     verify_s = max(0.0, time.perf_counter() - verify_started)
@@ -3084,8 +3168,7 @@ def _step_batch_round(
             still_active.append(slot)
             keep_indices.append(b)
 
-    if still_active and len(still_active) < B:
-        filter_inkling_batch_cache(batch_cache, keep_indices)
+    _retire_rows(rt, active, batch_cache, keep_indices, logits=logits, features=features, kept=kept_by_row)
     return still_active, finished
 
 
@@ -3161,10 +3244,8 @@ def _prepare_decode_round_memory(
     Zero overhead on steady-state rounds (returns ``0`` with zero callbacks or
     allocations whenever ``estimate_batch_kv_growth_bytes(batch_cache, next_step_tokens) == 0``).
     When a global ``BatchKVCache`` MUST grow (e.g. right after ``merge_inkling_caches``
-    where ``cap == max_prompt_len``), prices headroom up to ``min(max_remaining + next_step, 512)``
-    tokens, degrades gracefully to ``next_step_tokens`` on tight-RAM hosts if larger headroom
-    is refused, and grows the global banks BEFORE the verify step so ``ReplaySite`` warms
-    and compiles a single steady-state program instead of recompiling mid-generation.
+    where ``cap == max_prompt_len``), price the usual 512-token headroom or just the next
+    step on tight hosts. A busy batch can share a larger checked layout across late joins.
     """
     if pressure_abort_check is not None and pressure_abort_check():
         raise MemoryError(
@@ -3177,6 +3258,45 @@ def _prepare_decode_round_memory(
         return 0
     rem = max(0, int(max_remaining_tokens))
     desired_toks = max(step_toks, min(rem + step_toks, 512)) if rem > 0 else step_toks
+    # A longer arriving prompt fills the fast bank exactly. Each new capacity
+    # needs a fresh verifier for every batch size seen as peers join and leave.
+    caps = getattr(state, "metal_memory_caps", None)
+    model = getattr(getattr(state, "runtime", None), "model", None)
+    if (
+        rem >= 1536 and decode_growth_check is not None
+        and isinstance(caps, dict) and int(caps.get("total_ram_bytes") or 0) >= (48 << 30)
+        and getattr(model, "_mtplx_inkling_batch_tree_verify_site", None) is not None
+        and batch_dflash2_enabled() and batch_native_replay_enabled()
+    ):
+        for bank in batch_cache:
+            ends = getattr(bank, "_mtplx_bank_end", ())
+            if not 4 <= len(ends) <= MAX_BATCH_DFLASH2_SLOTS:
+                continue
+            end = max(ends)
+            if end != bank.keys.shape[2]:
+                continue
+            # Reach the next 2K boundary only within two extra 512-row steps.
+            extra = -round_up(end + desired_toks, 512) % 2048
+            if extra == 0 or extra > 1024:
+                break
+            aligned = desired_toks + extra
+            peak = estimate_batch_kv_growth_bytes(batch_cache, aligned)
+            try:
+                verdict = decode_growth_check(peak)
+            except MemoryError as exc:
+                if "pressure_abort" in str(exc):
+                    raise
+                break
+            # The server permits ordinary growth without a live memory reading.
+            # Reserve extra rows only on a positive headroom check.
+            if isinstance(verdict, tuple):
+                ok, detail = verdict
+                reason = detail.get("reason") if isinstance(detail, dict) else detail
+                if reason == "pressure_abort":
+                    raise MemoryError("insufficient memory: batched KV bank growth refused (pressure_abort)")
+                if ok and reason == "ok":
+                    return pregrow_fast_batch_kv(batch_cache, aligned)
+            break
     desired_growth = estimate_batch_kv_growth_bytes(batch_cache, desired_toks)
     approved_toks = desired_toks
     try:
@@ -3250,19 +3370,17 @@ def generate_batch(
     try:
         for idx, slot in enumerate(slots):
             slot.defer_prompt_commit = True
+            slot.reply_growth_check = decode_growth_check
             _prefill_slot(
                 rt,
                 slot,
                 abort_check=pressure_abort_check,
             )
             if slot.finished:
-                if not slot.cancelled and slot.callback_error is None:
-                    slot.flush_prompt_commit(rt)
-                else:
-                    slot._pending_prompt_commit = None
+                slot.flush_prompt_commit(rt)
+                results[idx] = slot.finalize(rt, effective_depth=effective_depth)
                 slot.cache = None
                 slot.dflash_ctx = None
-                results[idx] = slot.finalize(rt, effective_depth=effective_depth)
             else:
                 active.append(slot)
 
@@ -3298,18 +3416,11 @@ def generate_batch(
                     rt, active, batch_cache, effective_depth=effective_depth
                 )
                 for done_slot in newly_finished:
-                    if (
-                        not done_slot.cancelled
-                        and done_slot.callback_error is None
-                        and done_slot.slot_error is None
-                    ):
-                        done_slot.flush_prompt_commit(rt)
-                    else:
-                        done_slot._pending_prompt_commit = None
-                    done_slot.dflash_ctx = None
+                    done_slot.flush_prompt_commit(rt)
                     results[slot_index[id(done_slot)]] = done_slot.finalize(
                         rt, effective_depth=effective_depth
                     )
+                    done_slot.dflash_ctx = None
     finally:
         for slot in slots:
             slot._pending_prompt_commit = None
@@ -3325,14 +3436,33 @@ class _ServiceJob:
     future: Future = field(default_factory=Future)
     created_s: float = field(default_factory=time.perf_counter)
     admitted_s: float | None = None
+    resumed: _BatchSlot | None = None
+
+
+# Set only around a service-owned solo run. A late arrival transfers the
+# live slot after a complete round, unwinding the solo lock and trace scopes.
+_SOLO_BATCH = ContextVar("inkling_solo_batch", default=None)
+
+
+class _JoinBatch(Exception):
+    def __init__(self, slot, peer):
+        self.slot, self.peer = slot, peer
+
+
+def _yield_inkling_owner(owner):
+    if owner is not None and owner.has_higher_priority_pending():
+        # The batch owns no lock or sinks. A solo runner has its own outer
+        # suspend/resume guard. Only admit one bounded job, never a decoder.
+        with owner.preemption_guard(lambda: None):
+            if not owner.yield_to_higher_priority(one_batch_prefix="postcommit.stream.final:"):
+                owner.yield_to_higher_priority(one_batch_prefix="inkling.vision")
 
 
 class InklingMTPBatchService:
     """Continuous-batching speculative decode service for Inkling 2 Mini.
 
-    - Lone requests (``B == 1``) execute on ``request.solo_runner`` (the
-      untouched single-user ``FastDecoder`` + ``round_program`` path) with zero
-      added overhead.
+    - Lone requests begin on ``request.solo_runner``. A block-drafter slot can
+      carry its existing state into a shared round when a peer arrives.
     - Concurrent requests (``B >= 2``) execute in shared-weight speculative
       batches with DSpark + intra-turn copy drafting and per-row ragged
       rollback, dynamically admitting new arrivals between rounds and retiring
@@ -3362,6 +3492,7 @@ class InklingMTPBatchService:
         self._condition = Condition()
         self._pending: list[_ServiceJob] = []
         self._active_count = 0
+        self._active_ids: tuple[str, ...] = ()
         self._pump_scheduled = False
         self._shutdown = False
         self._last_batch_size = 0
@@ -3376,9 +3507,17 @@ class InklingMTPBatchService:
 
     def snapshot(self) -> dict[str, Any]:
         with self._condition:
+            pending_ids = [
+                job.request.request_id
+                for job in self._pending
+                if not (job.request.cancel_requested() or job.future.cancelled())
+            ]
             return {
-                "pending": len(self._pending),
+                "backend": "inkling2_loop",
+                "pending": len(pending_ids),
                 "active": int(self._active_count),
+                "active_request_ids": list(self._active_ids),
+                "pending_request_ids": pending_ids,
                 "pump_scheduled": bool(self._pump_scheduled),
                 "decode_batch_max": int(self.decode_batch_max),
                 "last_batch_size": int(self._last_batch_size),
@@ -3430,19 +3569,35 @@ class InklingMTPBatchService:
             return req.cancel_error(req)
         return RuntimeError(f"request {req.request_id} cancelled")
 
+    def _can_skip_gather(self, req: InklingBatchRequest) -> bool:
+        # Keep explicit waits and the gather window for runners that cannot
+        # promote. Peers arriving during the first read can join at its end.
+        args = getattr(self.state, "args", None)
+        return (
+            req.solo_runner is not None
+            and not getattr(args, "batch_wait_ms", None)
+            and getattr(args, "verify_strategy", None) != "target_prefix"
+            and getattr(self.state.runtime, "dflash2", None) is not None
+            and batch_dflash2_enabled()
+            and req.draft_sampler is None
+            and req.constraint is None
+            and not (req.sampler.presence_penalty or req.sampler.frequency_penalty)
+            and client_controls(req.sampler) in ((), ("min_p",))
+        )
+
     def _pop_pending(self, limit: int, *, wait: bool) -> list[_ServiceJob]:
         cancelled: list[_ServiceJob] = []
         selected: list[_ServiceJob] = []
         with self._condition:
             if self._shutdown:
                 return []
-            if wait and self.batch_wait_s > 0 and len(self._pending) < limit:
-                deadline = time.perf_counter() + self.batch_wait_s
-                while len(self._pending) < limit and not self._shutdown:
-                    rem = deadline - time.perf_counter()
-                    if rem <= 0:
-                        break
-                    self._condition.wait(timeout=min(rem, 0.002))
+            if (
+                wait and self.batch_wait_s and 0 < len(self._pending) < limit
+                and not self._can_skip_gather(self._pending[0].request)
+            ):
+                self._condition.wait_for(
+                    lambda: len(self._pending) >= limit or self._shutdown, timeout=self.batch_wait_s
+                )
             keep: list[_ServiceJob] = []
             for job in self._pending:
                 if job.request.cancel_requested() or job.future.cancelled():
@@ -3503,24 +3658,58 @@ class InklingMTPBatchService:
                 "request_elapsed_s": res.elapsed_s,
                 "tok_s": float(res.stats.decode_tok_s),
                 "end_to_end_tok_s": float(res.stats.end_to_end_tok_s),
-                "_final_state": None,
+                "_final_state": res.final_state,
                 "_token_times": list(res.token_times),
                 "_generation_limits": dict(job.request.generation_limits),
                 "finish_reason": res.finish_reason,
             }
         )
 
-    def _run_solo(self, job: _ServiceJob) -> None:
+    def _late_peer(self, length):
+        if not self._pending or (self._pressure_abort_check and self._pressure_abort_check()):
+            return None
+        with self._condition:
+            pending = tuple(self._pending)
+        for peer in pending:
+            if not peer.future.done() and not peer.request.cancel_requested() and self._can_admit_concurrent(
+                [peer], existing_batch_size=1, existing_max_len=length,
+            ):
+                return peer
+        return None
+
+    def _run_solo(self, job: _ServiceJob) -> list[_ServiceJob] | None:
         with self._condition:
             self._solo_runs += 1
             self._active_count = 1
+            self._active_ids = (job.request.request_id,)
             self._last_batch_size = 1
             self._batch_histogram[1] += 1
         try:
             if job.request.cancel_requested():
                 raise self._cancel_exc(job.request)
             if job.request.solo_runner is not None:
-                result = dict(job.request.solo_runner())
+                token = _SOLO_BATCH.set((self, job.request, current_owner_scheduler()))
+                try:
+                    result = dict(job.request.solo_runner())
+                except _JoinBatch as join:
+                    # Release the solo generator's references before merging.
+                    join.__traceback__ = None
+                    promoted, peer = join.slot, join.peer
+                else:
+                    promoted = None
+                finally:
+                    _SOLO_BATCH.reset(token)
+                if promoted is not None:
+                    with self._condition:
+                        jobs = [job]
+                        if peer in self._pending:
+                            self._pending.remove(peer)
+                            peer.admitted_s = time.perf_counter()
+                            jobs.append(peer)
+                    promoted.isolate_errors = True
+                    promoted.reply_growth_check = self._decode_growth_check
+                    job.resumed = promoted
+                    return jobs
                 result["_inkling_mtp_batch_solo"] = True
                 if not job.future.done():
                     job.future.set_result(result)
@@ -3533,8 +3722,9 @@ class InklingMTPBatchService:
         finally:
             with self._condition:
                 self._active_count = 0
+                self._active_ids = ()
 
-    def _requeue_front(self, jobs: list[_ServiceJob]) -> None:
+    def _requeue_front(self, jobs: list[_ServiceJob], *, memory: bool = True) -> None:
         if not jobs:
             return
         with self._condition:
@@ -3542,7 +3732,8 @@ class InklingMTPBatchService:
                 to_cancel = list(jobs)
             else:
                 self._pending = list(jobs) + self._pending
-                self._admission_deferred += len(jobs)
+                if memory:
+                    self._admission_deferred += len(jobs)
                 self._condition.notify_all()
                 return
         for job in to_cancel:
@@ -3647,9 +3838,23 @@ class InklingMTPBatchService:
 
             def build_slots(jobs: list[_ServiceJob]) -> list[tuple[_ServiceJob, _BatchSlot]]:
                 built: list[tuple[_ServiceJob, _BatchSlot]] = []
-                for job in jobs:
+                rows = 0
+                for index, job in enumerate(jobs):
+                    # Open a pair first. Once decoding, give every ready slot
+                    # a round between substantial reads. Count actual suffix
+                    # rows so short tool continuations can still join together.
+                    if rows >= 512 and len(active_pairs) + len(built) >= 2:
+                        self._requeue_front(jobs[index:], memory=False)
+                        for waiting in jobs[index:]:
+                            _release_owned(waiting)
+                        break
                     if job.request.cancel_requested() or job.future.cancelled():
+                        job.resumed = None
                         _fail_job(job, self._cancel_exc(job.request))
+                        continue
+                    if job.resumed is not None:
+                        built.append((job, job.resumed))
+                        job.resumed = None
                         continue
                     stops = (
                         default_stops
@@ -3664,6 +3869,7 @@ class InklingMTPBatchService:
                     )
                     slot.isolate_errors = True
                     slot.defer_prompt_commit = True
+                    slot.reply_growth_check = self._decode_growth_check
                     try:
                         _prefill_slot(
                             rt,
@@ -3684,6 +3890,7 @@ class InklingMTPBatchService:
                             _fail_job(job, exc_out)
                             continue
                         raise
+                    rows += slot.suffix_tokens
                     if (
                         slot.finished
                         or slot.cancelled
@@ -3692,6 +3899,7 @@ class InklingMTPBatchService:
                         or job.request.cancel_requested()
                     ):
                         try:
+                            slot.flush_prompt_commit(rt)
                             if slot.slot_error is not None:
                                 _fail_job(job, slot.slot_error)
                             elif slot.callback_error is not None:
@@ -3699,7 +3907,6 @@ class InklingMTPBatchService:
                             elif slot.cancelled or job.request.cancel_requested():
                                 _fail_job(job, self._cancel_exc(job.request))
                             else:
-                                slot.flush_prompt_commit(rt)
                                 res = slot.finalize(rt, effective_depth=effective_depth)
                                 if slot.callback_error is not None:
                                     _fail_job(job, slot.callback_error)
@@ -3716,21 +3923,25 @@ class InklingMTPBatchService:
                 return built
 
             active_pairs = build_slots(initial_jobs)
-            initial_jobs = []
+            # This list belongs to pump_once too. A second owner of a finished
+            # future pins its entire detached reply until the last peer leaves.
+            initial_jobs.clear()
             if not active_pairs:
                 return
             with self._condition:
                 self._batched_runs += 1
+                self._active_count = len(active_pairs)
+                self._active_ids = tuple(j.request.request_id for j, _ in active_pairs)
             batch_cache = merge_inkling_caches([slot.cache for _, slot in active_pairs])
             defer_active_commit = len(active_pairs) >= 2
-            for _, merged_slot in active_pairs:
+            for merged_job, merged_slot in active_pairs:
                 merged_slot.cache = None
                 if not defer_active_commit:
                     try:
                         merged_slot.flush_prompt_commit(rt)
                     finally:
                         merged_slot._pending_prompt_commit = None
-            merged_slot = None
+            merged_job = merged_slot = None
 
             base_next_step = (
                 1 + effective_depth
@@ -3738,10 +3949,15 @@ class InklingMTPBatchService:
                 else 1
             )
 
+            owner = current_owner_scheduler()
+            first_round = True
             while active_pairs:
+                # A retired request's HTTP writer can arrive several rounds later.
+                _yield_inkling_owner(owner)
                 # Dynamically admit newly arriving requests up to decode_batch_max,
                 # pricing the padded batch merge delta before admitting each arrival.
-                room = self.decode_batch_max - len(active_pairs)
+                room = 0 if first_round else self.decode_batch_max - len(active_pairs)
+                first_round = False
                 if room > 0 and not (
                     self._pressure_abort_check is not None
                     and self._pressure_abort_check()
@@ -3781,6 +3997,11 @@ class InklingMTPBatchService:
                                 finally:
                                     new_cache = None
                                 active_pairs.extend(new_pairs)
+                                with self._condition:
+                                    self._active_count = len(active_pairs)
+                                    self._active_ids = tuple(
+                                        j.request.request_id for j, _ in active_pairs
+                                    )
                         # Drop transient arrival references from this frame so completed
                         # arrivals can be garbage-collected while long slots stay active.
                         candidates = None
@@ -3836,24 +4057,21 @@ class InklingMTPBatchService:
                 )
                 with self._condition:
                     self._verify_rounds += 1
+                    if newly_finished:
+                        self._active_count = len(still_active)
+                        self._active_ids = tuple(
+                            s.request.request_id for s in still_active
+                        )
                 for done_slot in newly_finished:
                     done_job = job_by_slot[id(done_slot)]
                     try:
+                        done_slot.flush_prompt_commit(rt)
                         if done_slot.slot_error is not None:
-                            done_slot._pending_prompt_commit = None
-                            done_slot.dflash_ctx = None
                             _fail_job(done_job, done_slot.slot_error)
                             continue
                         if done_slot.callback_error is not None:
-                            done_slot._pending_prompt_commit = None
-                            done_slot.dflash_ctx = None
                             _fail_job(done_job, done_slot.callback_error)
                             continue
-                        if not done_slot.cancelled and not done_job.request.cancel_requested():
-                            done_slot.flush_prompt_commit(rt)
-                        else:
-                            done_slot._pending_prompt_commit = None
-                        done_slot.dflash_ctx = None
                         res = done_slot.finalize(rt, effective_depth=effective_depth)
                         with self._condition:
                             self._accepted_drafts += int(done_slot.accepted)
@@ -3864,9 +4082,10 @@ class InklingMTPBatchService:
                             self._publish_result(done_job, res)
                             _release_owned(done_job)
                     except BaseException as done_exc:
-                        done_slot._pending_prompt_commit = None
-                        done_slot.dflash_ctx = None
                         _fail_job(done_job, done_exc)
+                    finally:
+                        res = None
+                        done_slot.dflash_ctx = None
                 active_pairs = [(job_by_slot[id(s)], s) for s in still_active]
                 done_slot = None
                 done_job = None
@@ -3901,62 +4120,37 @@ class InklingMTPBatchService:
             owned_jobs.clear()
             with self._condition:
                 self._active_count = 0
+                self._active_ids = ()
+
+    def _admit_initial(self, jobs: list[_ServiceJob]) -> list[_ServiceJob]:
+        admitted, deferred = jobs[:1], []
+        try:
+            for cand in jobs[1:]:
+                if self._can_admit_concurrent(admitted + [cand]):
+                    admitted.append(cand)
+                else:
+                    deferred.append(cand)
+        except BaseException as exc:
+            with self._condition:
+                self._last_error = f"{type(exc).__name__}: {exc}"
+            for job in jobs:
+                if not job.future.done():
+                    job.future.set_exception(exc)
+            raise
+        self._requeue_front(deferred)
+        return admitted
 
     def pump_once(self, *, wait: bool = False) -> bool:
         jobs = self._pop_pending(self.decode_batch_max, wait=wait)
         if not jobs:
             return False
-        owned: dict[int, _ServiceJob] = {id(job): job for job in jobs}
-        try:
-            if len(jobs) == 1:
-                self._run_solo(jobs[0])
-                owned.pop(id(jobs[0]), None)
-                return True
-            # Price the padded batch merge before admitting concurrent slots; any
-            # candidate that would exceed safe memory headroom stays queued to run
-            # serially after the current batch/solo turn finishes.
-            admitted: list[_ServiceJob] = [jobs[0]]
-            deferred: list[_ServiceJob] = []
-            for cand in jobs[1:]:
-                if self._can_admit_concurrent(
-                    admitted + [cand],
-                    existing_batch_size=0,
-                    existing_max_len=0,
-                ):
-                    admitted.append(cand)
-                else:
-                    deferred.append(cand)
-            if deferred:
-                self._requeue_front(deferred)
-                for djob in deferred:
-                    owned.pop(id(djob), None)
-            if len(admitted) == 1:
-                self._run_solo(admitted[0])
-                owned.pop(id(admitted[0]), None)
-            else:
-                self._run_continuous(admitted)
-                for ajob in admitted:
-                    owned.pop(id(ajob), None)
-            return True
-        except BaseException as exc:
-            with self._condition:
-                self._last_error = f"{type(exc).__name__}: {exc}"
-            for job in list(owned.values()):
-                if not job.future.done():
-                    job.future.set_exception(exc)
-            raise
-        finally:
-            for job in list(owned.values()):
-                if not job.future.done():
-                    if job.request.cancel_requested():
-                        job.future.set_exception(self._cancel_exc(job.request))
-                    else:
-                        job.future.set_exception(
-                            RuntimeError(
-                                f"Inkling batch job {job.request.request_id} ended without result"
-                            )
-                        )
-            owned.clear()
+        if len(jobs) > 1:
+            jobs = self._admit_initial(jobs)
+        if len(jobs) == 1:
+            jobs = self._run_solo(jobs[0])
+        if jobs:
+            self._run_continuous(jobs)
+        return True
 
     def _pump(self) -> None:
         try:

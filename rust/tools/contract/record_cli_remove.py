@@ -94,6 +94,8 @@ SETTINGS = (
     '"keep/me"], '
     '"onboarding_completed_at": 787654321.5, "label": "Caf\\u00e9 \\u2615", "port": 8091}\n'
 )
+MISNAMED = "Youssofal--Qwen3.5-4B-MTPLX-Optimized-Speed-V2"
+BODY_5BIT = '{"model_type": "qwen3_5", "quantization": {"bits": 5}}\n'
 SETTINGS_UNRELATED = '{"hidden_models": ["keep/me"], "model_order": ["other/one"], "port": 8091}\n'
 BAD_SETTINGS = "[1, 2]\n"
 
@@ -138,6 +140,19 @@ def setup_rm(tmp: Path, settings: str | None = SETTINGS) -> None:
         write(tmp / "settings.json", settings)
 
 
+def setup_misnamed(tmp: Path) -> None:
+    """A 5-bit build under the name of the 6-bit catalog pack."""
+    setup_rm(tmp)
+    write_pack(tmp / "models" / MISNAMED, {**COMPLETE, "config.json": BODY_5BIT})
+
+
+def setup_misnamed_bare(tmp: Path) -> None:
+    """The same 5-bit build in a folder named without the owner."""
+    setup_rm(tmp)
+    bare = MISNAMED.split("--", 1)[1]
+    write_pack(tmp / "models" / bare, {**COMPLETE, "config.json": BODY_5BIT})
+
+
 def setup_nosettings(tmp: Path) -> None:
     setup_rm(tmp, None)
 
@@ -155,6 +170,8 @@ SETUPS = {
     "nosettings": setup_nosettings,
     "unrelated_settings": setup_unrelated_settings,
     "bad_settings": setup_bad_settings,
+    "misnamed": setup_misnamed,
+    "misnamed_bare": setup_misnamed_bare,
 }
 
 # (name, setup, argv, stdin); `$TMP` in argv is the case's temporary directory.
@@ -219,6 +236,11 @@ CASES = [
         None,
     ),
     ("notfound_nosettings_text", "nosettings", ["remove", "Nope/Missing", "--missing-ok"], None),
+    # A build that is not the catalog pack whose name it carries.
+    ("misnamed_repo_json", "misnamed", ["remove", MISNAMED.replace("--", "/"), "--yes", "--json"], None),
+    ("misnamed_alias_json", "misnamed", ["remove", "qwen35-4b-optimized-speed-v2", "--yes", "--json"], None),
+    ("misnamed_folder_json", "misnamed", ["remove", MISNAMED, "--yes", "--json"], None),
+    ("misnamed_bare_json", "misnamed_bare", ["remove", MISNAMED.replace("--", "/"), "--yes", "--json"], None),
     # Refs that must never reach a deletion.
     ("traversal_json", "rm", ["remove", "../outside", "--yes", "--json"], None),
     ("traversal_text", "rm", ["remove", "../outside", "--yes"], None),

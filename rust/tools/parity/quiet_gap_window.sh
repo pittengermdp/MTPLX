@@ -192,7 +192,8 @@ cd "$WORKTREE" || exit 1
 for arm in "ar:--block-width 0" "w4:--block-width 4" "w6:--block-width 6" "w8:--block-width 8"; do
     label="${arm%%:*}"; flags="${arm#*:}"
     say "--- 1/3 parity $label ($flags), greedy ---"
-    step "$RS" parity --pack "$PACK" --reference "$BASE/ar-short/py-bare.json" \
+    # `py-bare.json` is Python in process, where the fused expert lane is off; the port's is on unless told.
+    step env MTPLX_QWEN4_MOE_COALESCED=0 "$RS" parity --pack "$PACK" --reference "$BASE/ar-short/py-bare.json" \
         --out "$OUT_DIR/parity-$label.json" --max-tokens 24 $flags \
         >"$OUT_DIR/parity-$label.log" 2>&1
     say "  parity $label rc=$?: $(grep -E 'tokens in|of [0-9]+ cases identical' "$OUT_DIR/parity-$label.log" | tr '\n' ' ')"

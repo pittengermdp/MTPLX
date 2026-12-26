@@ -201,7 +201,8 @@ fi
 # The width has to match `--extra=--block-width`: an AR trace would rank every pin against a different
 # arm than the one being censusd, and every `ref_identical` column would be wrong rather than missing.
 say "--- port trace, block width $WIDTH ---"
-step "$RS" parity --pack "$PACK" --reference "$DIR/py-bare.json" --trace \
+# `py-bare.json` is Python in process, where the fused expert lane is off; the port's is on unless told.
+step env MTPLX_QWEN4_MOE_COALESCED=0 "$RS" parity --pack "$PACK" --reference "$DIR/py-bare.json" --trace \
     --max-tokens "$STEPS" --block-width "$WIDTH" --out "$DIR/rs.json" >"$DIR/port-trace.log" 2>&1
 say "port trace rc=$?; rs.json $( [[ -s "$DIR/rs.json" ]] && echo present || echo MISSING )"
 

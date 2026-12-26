@@ -42,8 +42,10 @@ final class MTPLXAppCoreTests: XCTestCase {
             sessionId: "session", model: "model", promptPreview: "", promptTokens: 16000,
             lastProgress: DynamicObject(values: ["completion_tokens": .number(23000)]),
             prefillState: nil, cancelled: false)
+        XCTAssertEqual(request.generatedTokens, 23000)
         XCTAssertEqual(request.contextTokens, 39000)
         request.lastProgress = DynamicObject()
+        XCTAssertNil(request.generatedTokens)
         XCTAssertEqual(request.contextTokens, 16000)
         request.promptTokens = nil
         XCTAssertNil(request.contextTokens)
@@ -2060,6 +2062,79 @@ final class MTPLXAppCoreTests: XCTestCase {
         XCTAssertNil(gemma.compatibleContextWindowOverride())
     }
 
+    func testQwen4DeclaredCheckpointWindowBeatsFamilyCatalog() throws {
+        let root = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let moeDir = root.appendingPathComponent("qwen4-35b", isDirectory: true)
+        try FileManager.default.createDirectory(at: moeDir, withIntermediateDirectories: true)
+        try #"{"model_type": "qwen4_moe_text", "text_config": {"max_position_embeddings": 1048576}}"#
+            .write(to: moeDir.appendingPathComponent("config.json"), atomically: true, encoding: .utf8)
+
+        // The engine serves the window the Qwen4 checkpoint declares (this
+        // pack's config.json says 1M, and the server resolves its model max
+        // from it); the app must not silently clamp Qwen4-35B-A3B back to 256k.
+        XCTAssertEqual(MTPLXModelOption.modelFamily(for: moeDir.path), "qwen4_moe")
+        XCTAssertEqual(MTPLXModelOption.maxContextWindow(for: moeDir.path), 1_048_576)
+
+        let configuration = MTPLXAppConfiguration(
+            model: moeDir.path,
+            contextWindow: 1_048_576,
+            contextWindowModelFamily: "qwen4_moe"
+        )
+        XCTAssertEqual(configuration.compatibleContextWindowOverride(), 1_048_576)
+
+        // A checkpoint that declares 262k stays at 262k: the declared value
+        // REPLACES the catalog, even for a 1M family (qwen4_moe) or Flash-Next.
+        let flashDir = root.appendingPathComponent("flash-next", isDirectory: true)
+        try FileManager.default.createDirectory(at: flashDir, withIntermediateDirectories: true)
+        try #"{"model_type": "qwen4_exp_text", "text_config": {"max_position_embeddings": 262144}}"#
+            .write(to: flashDir.appendingPathComponent("config.json"), atomically: true, encoding: .utf8)
+        XCTAssertEqual(MTPLXModelOption.maxContextWindow(for: flashDir.path), 262_144)
+
+        let cappedMoeDir = root.appendingPathComponent("qwen4-35b-262k", isDirectory: true)
+        try FileManager.default.createDirectory(at: cappedMoeDir, withIntermediateDirectories: true)
+        try #"{"model_type": "qwen4_moe_text", "text_config": {"max_position_embeddings": 262144}}"#
+            .write(to: cappedMoeDir.appendingPathComponent("config.json"), atomically: true, encoding: .utf8)
+        XCTAssertEqual(MTPLXModelOption.maxContextWindow(for: cappedMoeDir.path), 262_144)
+
+        // Matches server _resolve_context_window: a larger sane
+        // tokenizer_config.json model_max_length beats a smaller config.json
+        // value, while huge sentinel values (> 1M) and booleans are ignored.
+        let tokExtendedDir = root.appendingPathComponent("qwen38-tok-131k", isDirectory: true)
+        try FileManager.default.createDirectory(at: tokExtendedDir, withIntermediateDirectories: true)
+        try #"{"model_type": "qwen3_5", "max_position_embeddings": 32768}"#
+            .write(to: tokExtendedDir.appendingPathComponent("config.json"), atomically: true, encoding: .utf8)
+        try #"{"model_max_length": 131072}"#
+            .write(to: tokExtendedDir.appendingPathComponent("tokenizer_config.json"), atomically: true, encoding: .utf8)
+        XCTAssertEqual(MTPLXModelOption.maxContextWindow(for: tokExtendedDir.path), 131_072)
+        let tokExtendedCfg = MTPLXAppConfiguration(
+            model: tokExtendedDir.path,
+            contextWindow: 131_072,
+            contextWindowModelFamily: "qwen3_8"
+        )
+        XCTAssertEqual(tokExtendedCfg.compatibleContextWindowOverride(), 131_072)
+
+        let sentinelDir = root.appendingPathComponent("sentinel-tok", isDirectory: true)
+        try FileManager.default.createDirectory(at: sentinelDir, withIntermediateDirectories: true)
+        try #"{"model_type": "qwen4_exp_text", "text_config": {"max_position_embeddings": 262144}}"#
+            .write(to: sentinelDir.appendingPathComponent("config.json"), atomically: true, encoding: .utf8)
+        try #"{"model_max_length": 1000000000000000019884624838656}"#
+            .write(to: sentinelDir.appendingPathComponent("tokenizer_config.json"), atomically: true, encoding: .utf8)
+        XCTAssertEqual(MTPLXModelOption.maxContextWindow(for: sentinelDir.path), 262_144)
+
+        // The family catalog stays the fallback for hub refs and unreadable
+        // folders: qwen4_moe is 1M, qwen4_exp and qwen4 dense stay 262k.
+        XCTAssertNil(MTPLXModelOption.declaredContextWindow(for: "Youssofal/Qwen4-35B-A3B-MTPLX-Optimized-Speed"))
+        XCTAssertEqual(MTPLXModelOption.maxContextWindow(forFamily: "qwen4_moe"), 1_048_576)
+        XCTAssertEqual(MTPLXModelOption.maxContextWindow(forFamily: "qwen4_exp"), 262_144)
+        XCTAssertEqual(MTPLXModelOption.maxContextWindow(forFamily: "qwen4"), 262_144)
+        XCTAssertEqual(
+            MTPLXModelOption.maxContextWindow(for: "Youssofal/Qwen4-35B-A3B-MTPLX-Optimized-Speed"),
+            1_048_576
+        )
+    }
+
     func testCommandBuilderOpenCodeReasoningOnStillUsesMeasuredSampler() throws {
         let fake = try makeExecutable(named: "mtplx")
         let builder = MTPLXCommandBuilder(environment: ["PATH": fake.deletingLastPathComponent().path])
@@ -4067,17 +4142,21 @@ final class MTPLXAppCoreTests: XCTestCase {
     func testFourBPairCarriesModernTierMarkerSoInstalledCopiesStayVisible() throws {
         // The picker's installed-override hides any official entry whose
         // recommendedFor is empty (the orphan-protection that hid the broken
-        // 4B). The rebuilt pair must carry the modern tier marker or an
+        // 4B). All official 4B entries must carry the modern tier marker or an
         // installed copy is invisible on big-RAM Macs (2026-07-19 bug).
+        let speedV2 = try XCTUnwrap(MTPLXModelOption.option(matching: "qwen35-4b-optimized-speed-v2"))
+        let speedV2FP16 = try XCTUnwrap(MTPLXModelOption.option(matching: "qwen35-4b-optimized-speed-v2-fp16"))
         let speed = try XCTUnwrap(MTPLXModelOption.option(matching: "qwen35-4b-optimized-speed"))
         let quality = try XCTUnwrap(MTPLXModelOption.option(matching: "qwen35-4b-optimized-quality"))
 
+        XCTAssertEqual(speedV2.recommendedFor, [.modernApple])
+        XCTAssertEqual(speedV2FP16.recommendedFor, [.legacyApple])
         XCTAssertEqual(speed.recommendedFor, [.modernApple])
         XCTAssertEqual(quality.recommendedFor, [.modernApple])
-        // Unknown hardware lists the big models first and the pair last.
+        // Unknown hardware lists the big models first and the 4B trio last.
         XCTAssertEqual(
-            Array(MTPLXModelOption.recommendedCatalogIDs(for: nil).suffix(2)),
-            [speed.id, quality.id]
+            Array(MTPLXModelOption.recommendedCatalogIDs(for: nil).suffix(3)),
+            [speedV2.id, speed.id, quality.id]
         )
     }
 
@@ -4093,10 +4172,11 @@ final class MTPLXAppCoreTests: XCTestCase {
             includeInstalledOverrides: false
         ).map(\.id)
 
-        // The 9B FP16 leads; the 4B pair follows as built (no FP16 4B exists),
-        // so the small M1 and M2 Macs share the fast-small pick (MTPLX 3).
+        // The 9B FP16 leads; 4B V2 FP16 leads the 4B tail ahead of the original
+        // 4B pair on M1 and M2 Macs.
         XCTAssertEqual(ids, [
             "qwen35-9b-optimized-speed-fp16",
+            "qwen35-4b-optimized-speed-v2-fp16",
             "qwen35-4b-optimized-speed",
             "qwen35-4b-optimized-quality",
         ])
@@ -4118,12 +4198,13 @@ final class MTPLXAppCoreTests: XCTestCase {
             includeInstalledOverrides: false
         ).map(\.id)
 
-        // Qwen 4 35B-A3B leads as its FP16 siblings (MTPLX 3), then the Inkling
-        // 2 Mini and Qwen 3.8 FP16 trios, then the 3.6 lane and the 4B pair.
+        // Qwen 4 35B-A3B leads as its FP16 siblings (Optimized Speed #1 on 64 GiB,
+        // with Bare Speed next and Optimized Quality listed below as a tight fit),
+        // then the Inkling 2 Mini and Qwen 3.8 FP16 trios, then the 3.6 lane and 4B pair.
         XCTAssertEqual(ids, [
-            "qwen4-35b-a3b-optimized-quality-fp16",
             "qwen4-35b-a3b-optimized-speed-fp16",
             "qwen4-35b-a3b-bare-speed-fp16",
+            "qwen4-35b-a3b-optimized-quality-fp16",
             "inkling2-mini-bare-speed-fp16",
             "inkling2-mini-optimized-speed-fp16",
             "inkling2-mini-optimized-quality-fp16",
@@ -4136,6 +4217,7 @@ final class MTPLXAppCoreTests: XCTestCase {
             "qwen36-35b-a3b-optimized-balance-fp16",
             "gemma4-optimized-speed",
             "qwen35-9b-optimized-speed-fp16",
+            "qwen35-4b-optimized-speed-v2-fp16",
             "qwen35-4b-optimized-speed",
             "qwen35-4b-optimized-quality",
         ])
@@ -4159,13 +4241,15 @@ final class MTPLXAppCoreTests: XCTestCase {
         ).map(\.id)
 
         // Inkling 2 Mini Bare Speed FP16 leads at 32 GiB (MTPLX 3), Qwen 3.8
-        // Optimized Speed FP16 follows, then the rest of both trios.
-        XCTAssertEqual(Array(ids.prefix(5)), [
+        // Optimized Speed FP16 follows, then the rest of both trios and Qwen 4
+        // 35B-A3B Bare Speed FP16 as a tight fit.
+        XCTAssertEqual(Array(ids.prefix(6)), [
             "inkling2-mini-bare-speed-fp16",
             "qwen38-27b-optimized-speed-fp16",
             "inkling2-mini-optimized-speed-fp16",
             "inkling2-mini-optimized-quality-fp16",
             "qwen38-27b-bare-speed-fp16",
+            "qwen4-35b-a3b-bare-speed-fp16",
         ])
         XCTAssertFalse(ids.contains("qwen38-27b-optimized-quality-fp16"))
         XCTAssertFalse(ids.contains("qwen38-27b-optimized-speed"))
@@ -4250,6 +4334,7 @@ final class MTPLXAppCoreTests: XCTestCase {
             "mimo-v26-qwen-9b-optimized-speed",
             "qwen35-9b-optimized-speed",
             "bonsai-2-27b-optimized-speed",
+            "qwen35-4b-optimized-speed-v2",
             "qwen35-4b-optimized-speed",
             "qwen35-4b-optimized-quality",
         ])
@@ -4270,14 +4355,16 @@ final class MTPLXAppCoreTests: XCTestCase {
         ).map(\.id)
 
         // 32 GiB: Inkling 2 Mini Bare Speed leads (MTPLX 3), Qwen 3.8 Optimized
-        // Speed follows; the memory filter hides Qwen 3.8 Optimized Quality
-        // (33 GiB peak) on this tier.
+        // Speed follows, and Qwen 4 35B-A3B Bare Speed sits right below Inkling/27B
+        // as a tight fit; the memory filter hides Qwen 3.8 Optimized Quality
+        // (33 GiB peak) and the heavier Qwen 4 tiers on this tier.
         XCTAssertEqual(ids, [
             "inkling2-mini-bare-speed",
             "qwen38-27b-optimized-speed",
             "inkling2-mini-optimized-speed",
             "inkling2-mini-optimized-quality",
             "qwen38-27b-bare-speed",
+            "qwen4-35b-a3b-bare-speed",
             "optimized-speed-v2",
             "optimized-speed",
             "mimo-v26-qwen-9b-optimized-speed",
@@ -4286,6 +4373,7 @@ final class MTPLXAppCoreTests: XCTestCase {
             "qwen36-35b-a3b-optimized-speed",
             "optimized-quality",
             "bonsai-2-27b-optimized-speed",
+            "qwen35-4b-optimized-speed-v2",
             "qwen35-4b-optimized-speed",
             "qwen35-4b-optimized-quality",
         ])
@@ -4355,6 +4443,7 @@ final class MTPLXAppCoreTests: XCTestCase {
             "mimo-v26-qwen-9b-optimized-speed",
             "qwen35-9b-optimized-speed",
             "bonsai-2-27b-optimized-speed",
+            "qwen35-4b-optimized-speed-v2",
             "qwen35-4b-optimized-speed",
             "qwen35-4b-optimized-quality",
         ])
@@ -7462,6 +7551,130 @@ final class MTPLXAppCoreTests: XCTestCase {
         XCTAssertEqual(kept.ts, lean.ts)
         XCTAssertEqual(full.keepingRows(of: lean), full)
         XCTAssertEqual(lean.keepingRows(of: nil), lean)
+    }
+
+    func testWaitingCountRequiresMatchingLiveQwen4Slots() throws {
+        var frame = try JSONDecoder().decode(DashboardSnapshot.self, from: Data(Self.snapshotJSON.utf8))
+        frame.modelId = "mtplx-qwen4-35b-a3b-b4-plus-dn8"
+        frame.inFlight = ["a", "b", "c", "d"].map {
+            InFlightRequest(requestId: $0, startedS: 0, ageS: 1, promptPreview: "",
+                            lastProgress: DynamicObject(), cancelled: false)
+        }
+        frame.activeRequests = 4
+        frame.scheduler = DynamicObject(values: [
+            "active_requests": .number(4), "v3_scheduler": .object([
+                "active": .number(2), "waiting": .number(1), "prefix_waiting": .number(1),
+                "active_slots": .array([.object(["request_id": .string("b")]), .object(["request_id": .string("a")])])
+            ])
+        ])
+        XCTAssertEqual(frame.waitingRequestCount(now: 1.1, maxAge: 1), 2)
+        XCTAssertNil(frame.waitingRequestCount(now: 3, maxAge: 1))
+        frame.inFlight[0].requestId = "replacement"
+        XCTAssertNil(frame.waitingRequestCount(now: 1.1, maxAge: 1))
+        frame.scheduler = nil
+        XCTAssertNil(frame.waitingRequestCount(now: 1.1, maxAge: 1))
+    }
+
+    func testInklingBatchPartitionWaitingCountAndNeutralSubtitle() throws {
+        L10n.activate(.english)
+        var frame = try JSONDecoder().decode(DashboardSnapshot.self, from: Data(Self.snapshotJSON.utf8))
+        let ids16 = (0..<16).map { "ink-\($0)" }
+        let active8 = Array(ids16.prefix(8))
+        let pending8 = Array(ids16.suffix(8))
+        frame.modelId = "mtplx-inkling-2-mini-optimized-quality"
+
+        func setInFlight(_ ids: [String]) {
+            frame.inFlight = ids.map {
+                InFlightRequest(requestId: $0, startedS: 0, ageS: 1, promptPreview: "",
+                                lastProgress: DynamicObject(), cancelled: false)
+            }
+            frame.activeRequests = ids.count
+        }
+        func makeScheduler(
+            total: Int,
+            active: Int,
+            pending: Int,
+            activeIDs: [String]?,
+            pendingIDs: [String]?,
+            backend: JSONValue? = .string("inkling2_loop")
+        ) -> DynamicObject {
+            var batch: [String: JSONValue] = [
+                "active": .number(Double(active)),
+                "pending": .number(Double(pending)),
+            ]
+            if let backend { batch["backend"] = backend }
+            if let activeIDs { batch["active_request_ids"] = .array(activeIDs.map { .string($0) }) }
+            if let pendingIDs { batch["pending_request_ids"] = .array(pendingIDs.map { .string($0) }) }
+            return DynamicObject(values: [
+                "active_requests": .number(Double(total)),
+                "mtp_batch": .object(batch),
+            ])
+        }
+        func subtitle(now: TimeInterval = 1.1) -> String {
+            MTPLXBackendStore.inFlightSubtitle(
+                inFlight: frame.inFlight, snapshot: frame,
+                daemonState: .running, connectionState: .open,
+                now: now, maxAge: 1
+            )
+        }
+
+        // Observed 8 active + 8 waiting, 8 + 3 shift, 8 + 0 waiters, 8 + 7 after waiter cancel, 0 + 16 pre-pump.
+        setInFlight(ids16)
+        frame.scheduler = makeScheduler(total: 16, active: 8, pending: 8, activeIDs: active8, pendingIDs: pending8)
+        let part16 = try XCTUnwrap(frame.liveRequestPartition(now: 1.1, maxAge: 1))
+        XCTAssertEqual(part16.activeRequestIDs, Set(active8))
+        XCTAssertEqual(part16.waitingRequestIDs, Set(pending8))
+        XCTAssertEqual(frame.waitingRequestCount(now: 1.1, maxAge: 1), 8)
+        XCTAssertEqual(subtitle(), "8 active · 8 waiting")
+        XCTAssertNil(frame.liveRequestPartition(now: 3, maxAge: 1))
+        XCTAssertEqual(subtitle(now: 3), "16 requests")
+
+        // Counts alone without IDs or mismatched cancelled waiter stay neutral ("16 requests" / "15 requests"), never "active".
+        frame.scheduler = makeScheduler(total: 16, active: 8, pending: 8, activeIDs: nil, pendingIDs: nil)
+        XCTAssertNil(frame.waitingRequestCount(now: 1.1, maxAge: 1))
+        XCTAssertEqual(subtitle(), "16 requests")
+
+        let ids15 = Array(ids16.dropLast())
+        let pending7 = Array(pending8.dropLast())
+        setInFlight(ids15)
+        frame.scheduler = makeScheduler(total: 15, active: 8, pending: 8, activeIDs: active8, pendingIDs: pending8)
+        XCTAssertNil(frame.waitingRequestCount(now: 1.1, maxAge: 1))
+        XCTAssertEqual(subtitle(), "15 requests")
+        frame.scheduler = makeScheduler(total: 15, active: 8, pending: 7, activeIDs: active8, pendingIDs: pending7)
+        XCTAssertEqual(frame.waitingRequestCount(now: 1.1, maxAge: 1), 7)
+        XCTAssertEqual(subtitle(), "8 active · 7 waiting")
+
+        let ids11 = Array(ids16.prefix(11))
+        setInFlight(ids11)
+        frame.scheduler = makeScheduler(total: 11, active: 8, pending: 3, activeIDs: active8, pendingIDs: Array(ids11.suffix(3)))
+        XCTAssertEqual(subtitle(), "8 active · 3 waiting")
+
+        setInFlight(pending8)
+        frame.scheduler = makeScheduler(total: 8, active: 8, pending: 0, activeIDs: pending8, pendingIDs: [])
+        XCTAssertNil(frame.waitingRequestCount(now: 1.1, maxAge: 1))
+        XCTAssertEqual(subtitle(), "8 active")
+
+        setInFlight(ids16)
+        frame.scheduler = makeScheduler(total: 16, active: 0, pending: 16, activeIDs: [], pendingIDs: ids16)
+        XCTAssertEqual(frame.waitingRequestCount(now: 1.1, maxAge: 1), 16)
+        XCTAssertEqual(subtitle(), "0 active · 16 waiting")
+
+        // Overlapping IDs or non-Inkling models never match mtp_batch; lone non-batch Inkling stays "1 active".
+        frame.scheduler = makeScheduler(total: 16, active: 8, pending: 8, activeIDs: active8, pendingIDs: ["ink-0"] + Array(pending8.dropFirst()))
+        XCTAssertNil(frame.liveRequestPartition(now: 1.1, maxAge: 1))
+        XCTAssertEqual(subtitle(), "16 requests")
+
+        frame.modelId = "mtplx-qwen3.6-35b-a3b-speed"
+        frame.scheduler = makeScheduler(total: 16, active: 8, pending: 8, activeIDs: active8, pendingIDs: pending8, backend: nil)
+        XCTAssertNil(frame.liveRequestPartition(now: 1.1, maxAge: 1))
+        frame.modelId = "mtplx-qwen4-35b-a3b-b4-plus-dn8"
+        frame.scheduler = makeScheduler(total: 16, active: 8, pending: 8, activeIDs: active8, pendingIDs: pending8)
+        XCTAssertNil(frame.liveRequestPartition(now: 1.1, maxAge: 1))
+
+        frame.modelId = "mtplx-inkling-2-mini-optimized-quality"
+        setInFlight(["solo-1"])
+        frame.scheduler = makeScheduler(total: 1, active: 0, pending: 0, activeIDs: [], pendingIDs: [])
+        XCTAssertEqual(subtitle(), "1 active")
     }
 
     func testSSEDecoderHandlesFlatPrefillEvents() throws {
@@ -11902,8 +12115,9 @@ final class MTPLXAppCoreTests: XCTestCase {
         try config.write(to: model.appendingPathComponent("config.json"), atomically: true, encoding: .utf8)
         try "{}".write(to: model.appendingPathComponent("tokenizer.json"), atomically: true, encoding: .utf8)
         try "{}".write(to: model.appendingPathComponent("mtplx_runtime.json"), atomically: true, encoding: .utf8)
-        try Data([0]).write(to: model.appendingPathComponent("mtp.safetensors"))
-        try Data([0]).write(to: model.appendingPathComponent("model.safetensors"))
+        let minimalSafetensors = Data([2, 0, 0, 0, 0, 0, 0, 0, 0x7b, 0x7d])
+        try minimalSafetensors.write(to: model.appendingPathComponent("mtp.safetensors"))
+        try minimalSafetensors.write(to: model.appendingPathComponent("model.safetensors"))
         return model
     }
 
@@ -12932,6 +13146,30 @@ final class Lane7AppCLIParityTests: XCTestCase {
             XCTAssertFalse(cmd.arguments.contains("--reasoning-parser"), folderName)
             XCTAssertNil(cmd.environment["MTPLX_TOOL_PROMPT_MODE"], folderName)
             XCTAssertNil(cmd.environment["MTPLX_CHAT_TEMPLATE_PROFILE"], folderName)
+        }
+    }
+
+    func testLocalV2ManifestsUsePreflightWithoutCatalogIdentity() throws {
+        let dir = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let (builder, fake) = try makeBuilder(in: dir)
+        let qwen = #"{"arch_id":"qwen3-next-mtp","artifact_role":"forge-local","base_trunk":"Qwen/Qwen3.5-4B","public_model_id":"Qwen3.5-4B-MTPLX-Optimized-Speed-V2-6bit"}"#
+        let inkling = #"{"source":"thinkingmachines/Inkling-2-Mini","recipe":"bare-speed-v2","mtplx_inkling_calibration":{"version":1},"mtplx_inkling_rotation":{"type":"signed-sylvester"}}"#
+        let cases = [
+            ("mtplx_runtime.json", qwen, true),
+            ("mtplx-pack.json", inkling, true),
+            ("mtplx-pack.json", inkling.replacingOccurrences(of: "bare-speed-v2", with: "speed-v2"), true),
+            ("mtplx-pack.json", inkling.replacingOccurrences(of: "bare-speed-v2", with: "custom"), false),
+            ("mtplx_runtime.json", qwen.replacingOccurrences(of: "V2-6bit", with: "Custom"), false),
+        ]
+        for (index, (file, manifest, strict)) in cases.enumerated() {
+            let folder = dir.appendingPathComponent("local-\(index)", isDirectory: true)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try manifest.write(to: folder.appendingPathComponent(file), atomically: true, encoding: .utf8)
+            XCTAssertFalse(MTPLXModelOption.representsOfficialCatalogPack(folder.path), "case \(index)")
+            let config = MTPLXAppConfiguration(executablePath: fake.path, model: folder.path, profile: "auto")
+            let command = try builder.buildServeCommand(configuration: config, target: .chat)
+            XCTAssertEqual(command.arguments.contains("--unsafe-force-unverified"), !strict, "case \(index)")
         }
     }
 

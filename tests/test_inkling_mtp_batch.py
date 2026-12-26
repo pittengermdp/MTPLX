@@ -653,6 +653,8 @@ def test_server_mtp_batch_validation_and_inkling_routing(monkeypatch):
         ),
         inkling_mtp_batch_service=fake_service,
     )
+    # A completed solo response can race the next group taking the owner.
+    assert srv._stream_final_commit_priority({"scheduler_lane": None}, state=state) > 1
     assert srv._use_live_mtp_batch(state, effective_mode="mtp") is False
     use_ink, checked = srv._use_live_inkling_mtp_batch(
         state, effective_mode="mtp", kwargs={"request_observability": {}}
@@ -671,10 +673,44 @@ def test_server_mtp_batch_validation_and_inkling_routing(monkeypatch):
         state, effective_mode="mtp", kwargs={"request_observability": {}}
     ) == (True, True)
 
+    for mode in ("serial", "ar_batch", "mtp_batch", "cooperative"):
+        state.args.scheduler_mode = mode
+        assert srv._use_live_inkling_mtp_batch(
+            state, effective_mode="mtp", kwargs={"vision_splice": object()}
+        ) == (True, True)
+
     # Explicit AR mode stays out of Inkling MTP batch (uses fixed ar_batch_service).
     assert srv._use_live_inkling_mtp_batch(
         state, effective_mode="ar", kwargs={"request_observability": {}}
     ) == (False, False)
+
+
+def test_inkling_budget_bypasses_only_unguarded_ar_batch(monkeypatch):
+    from mtplx.server import openai as srv
+    from tests.test_server_openai import _mtp_batch_dispatch_state
+
+    monkeypatch.delenv("MTPLX_THINKING_BUDGET", raising=False)
+    monkeypatch.delenv("MTPLX_INKLING_MTP_BATCH", raising=False)
+    state = _mtp_batch_dispatch_state()
+    state.args.scheduler_mode = "ar_batch"
+    state.runtime.backend_id = "inkling2_loop"
+    done = Future()
+    done.set_result({"scheduler_lane": "ar_batch"})
+    state.ar_batch_service = SimpleNamespace(submit=lambda _: done)
+    state.inkling_mtp_batch_service = SimpleNamespace(snapshot=lambda: {"active": 1})
+    monkeypatch.setattr(srv, "_finalize_batched_ar_generation", lambda s, p, out, **kw: out)
+    monkeypatch.setattr(srv, "_run_generation", lambda *a, **kw: kw["request_observability"])
+    monkeypatch.setattr(srv, "_run_inkling_mtp_batch_generation_dispatched", lambda *a, **kw: "mtp_batch")
+
+    def dispatch(mode, budget):
+        return srv._run_generation_dispatched(
+            state, [1], batch_key="chat.stream", generation_mode=mode,
+            request_observability={"request_enable_thinking": True, "request_thinking_budget": budget},
+        )
+
+    assert dispatch("ar", None)["scheduler_lane"] == "ar_batch"
+    assert dispatch("ar", 64)["ar_batch_bypass_reason"] == "thinking_budget"
+    assert dispatch("mtp", 64) == "mtp_batch"
 
 
 def test_ar_batch_shared_prefix_uses_trunk_only_cache_for_inkling(tmp_path, monkeypatch):
@@ -1019,6 +1055,47 @@ def test_p0_1_prefill_disconnect_and_shared_failure_never_hang_futures(tmp_path,
         fm0.result(timeout=1)
     with pytest.raises(RuntimeError, match="boom_merge"):
         fm1.result(timeout=1)
+
+
+def test_batch_admission_charges_only_new_private_draft_rings(monkeypatch):
+    from mtplx.models.inkling.batch_generation import BATCH_DFLASH2_ENV
+    from mtplx.models.inkling.cache import estimate_inkling_batch_kv_bytes
+    from mtplx.models.inkling.dflash2.model import DFlash2Drafter
+    from mtplx.models.inkling.layout import CacheFootprint
+    from mtplx.server import openai as srv
+
+    rt = object.__new__(InklingRuntime)
+    rt.target_footprint = CacheFootprint(32768, 4096, 2048, 8 << 20)
+    rt.draft_footprint = CacheFootprint(4096, 1024, 2048, 2 << 20)
+    rt.prompt_chunk_rows = lambda _: 512
+    arrivals = dict(new_prompt_lengths=[45, 1317], existing_batch_size=2, existing_max_len=4096)
+    base = estimate_inkling_batch_kv_bytes(rt, **arrivals)
+    cfg = SimpleNamespace(num_hidden_layers=5, num_key_value_heads=8, head_dim=128, sliding_window=2048)
+    drafter = SimpleNamespace(cfg=cfg, hidden_norm=mx.ones((1,), dtype=mx.bfloat16))
+    rt.dflash2 = SimpleNamespace(drafter=drafter)
+    ring = DFlash2Drafter.make_cache(drafter).nbytes
+    assert ring == 40 << 20
+    enabled = estimate_inkling_batch_kv_bytes(rt, **arrivals)
+    assert enabled["new_dflash2_ring_bytes"] == 2 * ring
+    assert enabled["merged_kv_bytes"] == base["merged_kv_bytes"]
+    for field in ("steady_delta_bytes", "total_peak_delta_bytes"):
+        assert enabled[field] == base[field] + 2 * ring
+
+    limit = 24 << 30
+    state = SimpleNamespace(runtime=rt, metal_memory_caps={"memory_limit_bytes": limit})
+    active = int(limit * srv._PREFILL_ADMISSION_PRESSURE_FRACTION) - enabled["total_peak_delta_bytes"]
+    monkeypatch.setattr(srv, "_mlx_memory_stats_live", lambda: {
+        "ok": True, "active_memory_bytes": active, "cache_memory_bytes": 0,
+    })
+    monkeypatch.setattr(srv, "phys_footprint_bytes", lambda: 0)
+    monkeypatch.setattr(srv, "_read_system_memory", lambda: None)
+    assert srv._inkling_batch_can_admit_memory(state, **arrivals)[0]
+    active += 1
+    ok, detail = srv._inkling_batch_can_admit_memory(state, **arrivals)
+    assert not ok and detail["reason"] == "engine_limit"
+    monkeypatch.setenv(BATCH_DFLASH2_ENV, "off")
+    assert estimate_inkling_batch_kv_bytes(rt, **arrivals) == base
+    assert srv._inkling_batch_can_admit_memory(state, **arrivals)[0]
 
 
 def test_p0_2_batch_memory_admission_protects_32gb_and_preserves_128gb_concurrency(
@@ -1422,15 +1499,17 @@ def test_p1_7_thinking_guard_batch_route_and_pending_anchor_invariant(monkeypatc
     monkeypatch.setattr(srv, "_begin_smart_fan_request", lambda *a, **k: None)
     monkeypatch.setattr(srv, "_end_smart_fan_request", lambda *a, **k: None)
 
+    splice = object()
     out = srv._run_inkling_mtp_batch_generation_dispatched(
         fake_state,
         [1, 10],
         response_id="tg-http-1",
-        kwargs={"request_observability": {"request_enable_thinking": True, "request_thinking_budget": 4}},
+        kwargs={"vision_splice": splice, "request_observability": {"request_enable_thinking": True, "request_thinking_budget": 4}},
     )
     assert out["text"] == "ok"
     assert len(submitted_reqs) == 1
     assert submitted_reqs[0].thinking_guard is sentinel_guard
+    assert submitted_reqs[0].vision_splice is splice
 
     # Part 2: When an accepted draft token engages ThinkingGuard steering mid-round,
     # it must remain pending (not committed in kept_by_row AND re-fed as anchor).

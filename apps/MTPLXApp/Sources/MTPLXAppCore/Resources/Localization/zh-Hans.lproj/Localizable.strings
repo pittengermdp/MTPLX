@@ -155,6 +155,8 @@
 "50 GB" = "50 GB";
 "500 GB" = "500 GB";
 "6-bit quantization. Strong small-Mac speed pick." = "6 位量化。小内存 Mac 上的强力速度之选。";
+"Full BF16 vision and calibrated multi-token prediction." = "具备完整 BF16 视觉能力与校准的多词元预测。";
+"Full FP16 vision and calibrated multi-token prediction. FP16 build for M1 and M2 Macs." = "具备完整 FP16 视觉能力与校准的多词元预测。适用于 M1 和 M2 Mac 的 FP16 版本。";
 "6-bit quantization. Stronger balance of speed and quality." = "6 位量化。速度与质量更加均衡。";
 "8-bit dynamic quant. Good coding speeds, closest to the original weights." = "8 位动态量化。编程速度良好，最接近原始权重。";
 "8-bit dynamic quant. Good coding speeds, closest to the original weights. FP16 build for M1 and M2 Macs." = "8 位动态量化。编程速度良好，最接近原始权重。适用于 M1 和 M2 Mac 的 FP16 版本。";
@@ -198,7 +200,7 @@
 "another app" = "另一个应用";
 "Another MTPLX server holds port %@ (pid %@); this app is not connected to it." = "另一个 MTPLX 服务器占用了端口 %@（pid %@）；此应用未连接到它。";
 "Another MTPLX server holds port %@; this app is not connected to it." = "另一个 MTPLX 服务器占用了端口 %@；此应用未连接到它。";
-"Another app is using a lot of memory. Speed may dip until it settles." = "另一个应用占用了大量内存。在它平稳之前速度可能下降。";
+"macOS is reporting memory pressure. Speed may dip until it eases." = "macOS 报告存在内存压力。在压力缓解前，速度可能下降。";
 "Another server holds port %@; this app is not connected to it." = "另一个服务器占用了端口 %@；此应用未连接到它。";
 "ANSWER" = "答案";
 "API key" = "API 密钥";
@@ -1450,13 +1452,13 @@
 "texts" = "文本";
 "That folder doesn't exist on this Mac." = "该文件夹在这台 Mac 上不存在。";
 "That folder is not a complete MTPLX model yet." = "该文件夹尚不是完整的 MTPLX 模型。";
-"Memory peaked briefly while reading the prompt. Nothing was lost." = "读取提示词时内存短暂达到峰值。没有丢失任何内容。";
+"Memory is tight. Speed may dip, and in-memory caches may be cleared if pressure continues." = "内存紧张。速度可能下降；如果压力持续，可能会清除内存缓存。";
 "The app is closing the model server and restoring fans." = "应用正在关闭模型服务器并恢复风扇转速。";
 "The build downloads the model and writes a converted copy. Free up disk space or pick a smaller model." = "构建过程会下载模型并写入转换后的副本。请释放磁盘空间或选择较小的模型。";
 "The change could not be applied, so MTPLX is still running the previous settings: %@" = "无法应用此更改，因此 MTPLX 仍在使用之前的设置运行：%@";
 "The download could not reach Hugging Face. Check the network connection and try again." = "下载无法连接 Hugging Face。请检查网络连接并重试。";
 "The download could not reach Hugging Face. Check the network connection and try again. If huggingface.co is blocked on your network, set an HF download mirror in Settings under Model > Downloads, for example https://hf-mirror.com." = "下载无法连接 Hugging Face。请检查网络连接并重试。如果 huggingface.co 在你的网络中受阻，可在“设置”中的“模型 > 下载”下设置 HF 下载镜像，例如 https://hf-mirror.com。";
-"Caches were cleared to avoid swap. The next turn reloads from SSD." = "为避免交换已清空缓存。下一轮将从 SSD 重新载入。";
+"In-memory caches may be cleared to relieve pressure. Later turns may take longer." = "为缓解压力，可能会清除内存缓存。后续轮次可能会变慢。";
 "The fastest way to run local AI." = "运行本地 AI 的最快方式。";
 "The installed Homebrew runtime is below the compatibility floor." = "已安装的 Homebrew 运行时低于最低兼容版本。";
 "The language MTPLX uses across the app. Changes apply immediately." = "MTPLX 在整个应用中使用的语言。更改立即生效。";
@@ -1470,7 +1472,6 @@
 "thinking on" = "思考已开启";
 "This server started before restart protection was on. Restart it to turn protection on." = "此服务器在重启保护开启之前启动。重启它即可开启保护。";
 "This Hugging Face repo is private or gated. Set HF_TOKEN or HUGGING_FACE_HUB_TOKEN, then try again." = "此 Hugging Face 仓库为私有或受控。请设置 HF_TOKEN 或 HUGGING_FACE_HUB_TOKEN，然后重试。";
-"Memory is tight. Caches move to SSD before the Mac swaps." = "内存紧张。在 Mac 开始交换之前，缓存会先移到 SSD。";
 "this model" = "此模型";
 "This model" = "此模型";
 "This model can't see images." = "此模型无法查看图片。";
@@ -1589,7 +1590,7 @@
 "Waiting for problem…" = "正在等待题目…";
 "Waiting for the requested fan profile." = "正在等待所请求的风扇模式。";
 "Waiting on Hugging Face" = "正在等待 Hugging Face";
-"Memory is tight. Saved chats moved to SSD and take a few seconds to resume." = "内存紧张。已保存的对话移到 SSD，恢复需要几秒。";
+"Memory is tight. Some in-memory cache was cleared, so later turns may take longer." = "内存紧张。已清除部分内存缓存，后续轮次可能会变慢。";
 "Warming" = "正在预热";
 "Warming model..." = "正在预热模型...";
 "Warming up %@" = "正在预热 %@";
@@ -2090,3 +2091,16 @@
 "n/a" = "不可用";
 "Inkling 2 Mini" = "Inkling 2 Mini";
 "Inkling native sampler" = "Inkling 原生采样器";
+"Model files need repair" = "模型文件需要修复";
+"All required model files verified." = "所有必需的模型文件均已通过验证。";
+"The faster drafter download finished, but its files failed integrity verification (%@). Retry installing the drafter." = "快速草稿模型下载已完成，但其文件未通过完整性校验（%@）。请重试安装草稿模型。";
+"Download finished, but the model folder does not match the expected pack (%@). Press Retry or remove the folder to download again." = "下载完成，但模型文件夹与预期模型包不匹配（%@）。按“重试”或删除该文件夹后重新下载。";
+"Download finished, but the downloaded model failed integrity verification (%@). Press Retry to repair the corrupted files." = "下载完成，但已下载的模型未通过完整性校验（%@）。按“重试”以修复损坏的文件。";
+"Download finished, but files the source repo ships are still missing from the model folder (%@). Press Retry to resume the Hugging Face download." = "下载完成，但源仓库提供的文件在模型文件夹中仍有缺失（%@）。按“重试”以恢复 Hugging Face 下载。";
+"System prompt" = "系统提示词";
+"Prepended to built-in Chat turns. Leave empty to send no system message." = "添加到内置聊天每轮对话开头。留空则不发送系统消息。";
+"Optional instructions for built-in Chat…" = "内置聊天的可选指令…";
+"View Logs" = "查看日志";
+"Model failed to start: %@" = "模型启动失败：%@";
+"MTPLX couldn't load this model. Open Logs for details or pick another model." = "MTPLX 无法加载此模型。请打开日志查看详情，或选择其他模型。";
+"Model integrity verification failed on a local-only file (%@). Fix or remove the local file manually, or re-download the model pack." = "仅本地文件（%@）的模型完整性校验失败。请手动修复或删除该本地文件，或重新下载模型包。";

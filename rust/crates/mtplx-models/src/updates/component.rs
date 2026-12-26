@@ -3,7 +3,8 @@
 //! whole so an interrupted install never leaves a config without weights.
 //!
 //! The drafter stages in `<pack>/.<subdir>.staging` (files the installed
-//! drafter already has at the Hub's size and digest are hard links), and
+//! drafter already has, readable and at the Hub's size and digest, are hard
+//! links), and
 //! under both the pack's `.<name>.update.lock` and the drafter's
 //! `<pack>/.<subdir>.lock` the staged folder is verified and swapped in
 //! through `<pack>/.<subdir>.backup`. The trunk's files are never touched.
@@ -18,8 +19,7 @@ use super::stage::{
     matches_remote, parent_and_name, recover_interrupted_swap, verify_staged,
 };
 use super::{HUB_TIMEOUT, Hub, SnapshotFiles, UpdateFailure, query_repo_snapshot};
-use crate::drafter::has_weights;
-use crate::library::is_nonzero_file;
+use crate::drafter::{has_valid_config, has_valid_weights, is_healthy_to_seed};
 use crate::pull::events::{Events, Transfer};
 use crate::pull::{PullOptions, PullSummary, pull_to};
 
@@ -101,8 +101,8 @@ impl Beside {
 ///
 /// An [`UpdateFailure`]: a symlink where the drafter, its backup or lock
 /// belong, the pull's failure, or a staged drafter that does not verify
-/// or lacks its `config.json` or weights. The installed drafter, if any,
-/// is then as it was.
+/// or whose `config.json` or weights are not readable. The installed
+/// drafter, if any, is then as it was.
 pub async fn pull_optional_component(
     request: &ComponentRequest<'_>,
     progress: &mut (impl FnMut(Value) + Send),
@@ -121,6 +121,7 @@ pub async fn pull_optional_component(
         .prepare(request.repo_id, revision.as_deref())
         .map_err(|error| UpdateFailure::io(&error))?;
     if let Some(files) = files {
+        drop_unverified(&staging.dir, files)?;
         seed(destination, &staging.dir, files)?;
     }
     let options = PullOptions {
@@ -161,8 +162,26 @@ async fn snapshot(request: &ComponentRequest<'_>) -> super::Snapshot {
     query_repo_snapshot(&hub, request.repo_id, request.revision).await
 }
 
+/// Remove the files an earlier attempt left in `staging` that are not the
+/// Hub's, so the pull fetches them again: it takes a file without an LFS
+/// digest at its size alone.
+fn drop_unverified(staging: &Path, files: &SnapshotFiles) -> Result<(), UpdateFailure> {
+    for (name, entry) in files {
+        let Some(staged) = safe_destination(staging, name, false) else {
+            return Err(UpdateFailure::new(format!(
+                "unsafe file path in Hugging Face repo: {name}"
+            )));
+        };
+        if staged.is_file() && !matches_remote(&staged, entry, true) {
+            std::fs::remove_file(&staged).map_err(|error| UpdateFailure::io(&error))?;
+        }
+    }
+    Ok(())
+}
+
 /// Link the installed drafter's files that are the Hub's (size and digest;
-/// a file the Hub gives no digest for is fetched again) into `staging`.
+/// a file the Hub gives no digest for is fetched again) and readable into
+/// `staging`.
 fn seed(destination: &Path, staging: &Path, files: &SnapshotFiles) -> Result<(), UpdateFailure> {
     if !destination.is_dir() {
         return Ok(());
@@ -175,7 +194,10 @@ fn seed(destination: &Path, staging: &Path, files: &SnapshotFiles) -> Result<(),
                 "unsafe file path in Hugging Face repo: {name}"
             )));
         };
-        if !exists_here(&target) && matches_remote(&source, entry, false) {
+        if !exists_here(&target)
+            && matches_remote(&source, entry, false)
+            && is_healthy_to_seed(destination, name)
+        {
             hardlink_or_copy(&source, &target).map_err(|error| UpdateFailure::io(&error))?;
         }
     }
@@ -198,12 +220,12 @@ fn swap_in(
     if let Some(files) = files {
         verify_staged(staging, files)?;
     }
-    if !is_nonzero_file(&staging.join("config.json")) || !has_weights(staging) {
+    if !has_valid_config(staging) || !has_valid_weights(staging) {
         return Err(UpdateFailure {
             phase: "verify",
             ..UpdateFailure::new(format!(
-                "downloaded optional drafter {repo_id} is incomplete: missing config.json or \
-                 .safetensors weight file"
+                "downloaded optional drafter {repo_id} is incomplete or corrupt: invalid \
+                 config.json or .safetensors weight file"
             ))
         });
     }

@@ -42,24 +42,41 @@
         ct = int(threadgroup_position_in_grid.x);
         tile = int(threadgroup_position_in_grid.y);
     }
-    if (tile >= tile_start[ED]) {
-        return;
-    }
-    // The one expert whose rows this tile holds: the last expert whose first
-    // tile is at or before it.
-    int lo = 0;
-    int hi = ED - 1;
-    while (lo < hi) {
-        const int mid = (lo + hi + 1) >> 1;
-        if (tile_start[mid] <= tile) {
-            lo = mid;
-        } else {
-            hi = mid - 1;
+    int expert;
+    int row0;
+    int tile_rows;
+    if constexpr (DIRECT_TILES) {
+        if (tile >= int(row_start[0])) {
+            return;
         }
+        // MLX binds short tables in constant memory. Preserve the address
+        // space even when this branch is compiled out for prefix tables.
+        row0 = int(tile_start[4 * tile]);
+        expert = int(tile_start[4 * tile + 1]);
+        tile_rows = int(tile_start[4 * tile + 2]);
+        if (tile_rows <= 0) {
+            return;
+        }
+    } else {
+        if (tile >= int(tile_start[ED])) {
+            return;
+        }
+        // The one expert whose rows this tile holds: the last expert whose first
+        // tile is at or before it.
+        int lo = 0;
+        int hi = ED - 1;
+        while (lo < hi) {
+            const int mid = (lo + hi + 1) >> 1;
+            if (int(tile_start[mid]) <= tile) {
+                lo = mid;
+            } else {
+                hi = mid - 1;
+            }
+        }
+        expert = lo;
+        row0 = int(row_start[expert]) + (tile - int(tile_start[expert])) * BM;
+        tile_rows = min(int(BM), int(row_start[expert + 1]) - row0);
     }
-    const int expert = lo;
-    const int row0 = row_start[expert] + (tile - tile_start[expert]) * BM;
-    const int tile_rows = min(BM, row_start[expert + 1] - row0);
 
     const ushort sg = ushort(simdgroup_index_in_threadgroup);
     const ushort lane = ushort(thread_index_in_simdgroup);

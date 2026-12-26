@@ -1,0 +1,147 @@
+{
+  "argv": [
+    "models",
+    "--update",
+    "Youssofal/Qwen3.5-4B-MTPLX-Optimized-Speed-V2",
+    "--json"
+  ],
+  "exit_code": 0,
+  "requests": [
+    {
+      "method": "GET",
+      "path": "/Youssofal/Qwen3.5-4B-MTPLX-Optimized-Speed-V2/resolve/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/.gitattributes",
+      "query": ""
+    },
+    {
+      "method": "HEAD",
+      "path": "/Youssofal/Qwen3.5-4B-MTPLX-Optimized-Speed-V2/resolve/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/.gitattributes",
+      "query": ""
+    },
+    {
+      "method": "GET",
+      "path": "/Youssofal/Qwen3.5-4B-MTPLX-Optimized-Speed-V2/resolve/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/config.json",
+      "query": ""
+    },
+    {
+      "method": "HEAD",
+      "path": "/Youssofal/Qwen3.5-4B-MTPLX-Optimized-Speed-V2/resolve/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/config.json",
+      "query": ""
+    },
+    {
+      "method": "GET",
+      "path": "/Youssofal/Qwen3.5-4B-MTPLX-Optimized-Speed-V2/resolve/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/model.safetensors",
+      "query": ""
+    },
+    {
+      "method": "HEAD",
+      "path": "/Youssofal/Qwen3.5-4B-MTPLX-Optimized-Speed-V2/resolve/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/model.safetensors",
+      "query": ""
+    },
+    {
+      "method": "GET",
+      "path": "/Youssofal/Qwen3.5-4B-MTPLX-Optimized-Speed-V2/resolve/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/model.safetensors.index.json",
+      "query": ""
+    },
+    {
+      "method": "HEAD",
+      "path": "/Youssofal/Qwen3.5-4B-MTPLX-Optimized-Speed-V2/resolve/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/model.safetensors.index.json",
+      "query": ""
+    },
+    {
+      "method": "GET",
+      "path": "/Youssofal/Qwen3.5-4B-MTPLX-Optimized-Speed-V2/resolve/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/mtp.safetensors",
+      "query": ""
+    },
+    {
+      "method": "HEAD",
+      "path": "/Youssofal/Qwen3.5-4B-MTPLX-Optimized-Speed-V2/resolve/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/mtp.safetensors",
+      "query": ""
+    },
+    {
+      "method": "GET",
+      "path": "/Youssofal/Qwen3.5-4B-MTPLX-Optimized-Speed-V2/resolve/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/mtplx_runtime.json",
+      "query": ""
+    },
+    {
+      "method": "HEAD",
+      "path": "/Youssofal/Qwen3.5-4B-MTPLX-Optimized-Speed-V2/resolve/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/mtplx_runtime.json",
+      "query": ""
+    },
+    {
+      "method": "GET",
+      "path": "/Youssofal/Qwen3.5-4B-MTPLX-Optimized-Speed-V2/resolve/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/notes.md",
+      "query": ""
+    },
+    {
+      "method": "HEAD",
+      "path": "/Youssofal/Qwen3.5-4B-MTPLX-Optimized-Speed-V2/resolve/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/notes.md",
+      "query": ""
+    },
+    {
+      "method": "GET",
+      "path": "/Youssofal/Qwen3.5-4B-MTPLX-Optimized-Speed-V2/resolve/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/tokenizer.json",
+      "query": ""
+    },
+    {
+      "method": "HEAD",
+      "path": "/Youssofal/Qwen3.5-4B-MTPLX-Optimized-Speed-V2/resolve/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/tokenizer.json",
+      "query": ""
+    },
+    {
+      "method": "GET",
+      "path": "/api/models/Youssofal/Qwen3.5-4B-MTPLX-Optimized-Speed-V2/revision/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "query": "blobs=true"
+    },
+    {
+      "method": "GET",
+      "path": "/api/models/Youssofal/Qwen3.5-4B-MTPLX-Optimized-Speed-V2/tree/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "query": "recursive=true&expand=false"
+    },
+    {
+      "method": "GET",
+      "path": "/releases/models.json",
+      "query": ""
+    }
+  ],
+  "stderr": "\rFetching 8 files: $TQDM\n",
+  "stdout": "{\n  \"updated\": [\n    {\n      \"delta_bytes\": 235,\n      \"path\": \"$TMP/models/Youssofal--Qwen3.5-4B-MTPLX-Optimized-Speed-V2\",\n      \"repo_id\": \"Youssofal/Qwen3.5-4B-MTPLX-Optimized-Speed-V2\",\n      \"resolved_sha\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"\n    }\n  ]\n}\n",
+  "tree": {
+    "models/.Youssofal--Qwen3.5-4B-MTPLX-Optimized-Speed-V2.update.lock": "",
+    "models/Qwen3.5-4B-MTPLX-Optimized-Speed-V2/.gitattributes": "*.safetensors filter=lfs diff=lfs merge=lfs -text\n",
+    "models/Qwen3.5-4B-MTPLX-Optimized-Speed-V2/config.json": "{\"model_type\": \"qwen3_5\", \"quantization\": {\"bits\": 5}}\n",
+    "models/Qwen3.5-4B-MTPLX-Optimized-Speed-V2/model.safetensors": "weights\n",
+    "models/Qwen3.5-4B-MTPLX-Optimized-Speed-V2/model.safetensors.index.json": "{\"weight_map\": {\"lm_head.weight\": \"model.safetensors\"}}\n",
+    "models/Qwen3.5-4B-MTPLX-Optimized-Speed-V2/mtp.safetensors": "mtp\n",
+    "models/Qwen3.5-4B-MTPLX-Optimized-Speed-V2/mtplx_runtime.json": "{\"arch_id\": \"qwen3_5\"}\n",
+    "models/Qwen3.5-4B-MTPLX-Optimized-Speed-V2/notes.md": "first revision only\n",
+    "models/Qwen3.5-4B-MTPLX-Optimized-Speed-V2/tokenizer.json": "{\"version\": \"1.0\"}\n",
+    "models/Youssofal--Qwen3.5-4B-MTPLX-Optimized-Speed-V2/.cache/huggingface/.gitignore": "$HF_CACHE",
+    "models/Youssofal--Qwen3.5-4B-MTPLX-Optimized-Speed-V2/.cache/huggingface/CACHEDIR.TAG": "$HF_CACHE",
+    "models/Youssofal--Qwen3.5-4B-MTPLX-Optimized-Speed-V2/.cache/huggingface/download/.gitattributes.lock": "$HF_CACHE",
+    "models/Youssofal--Qwen3.5-4B-MTPLX-Optimized-Speed-V2/.cache/huggingface/download/.gitattributes.metadata": "$HF_CACHE",
+    "models/Youssofal--Qwen3.5-4B-MTPLX-Optimized-Speed-V2/.cache/huggingface/download/config.json.lock": "$HF_CACHE",
+    "models/Youssofal--Qwen3.5-4B-MTPLX-Optimized-Speed-V2/.cache/huggingface/download/config.json.metadata": "$HF_CACHE",
+    "models/Youssofal--Qwen3.5-4B-MTPLX-Optimized-Speed-V2/.cache/huggingface/download/model.safetensors.index.json.lock": "$HF_CACHE",
+    "models/Youssofal--Qwen3.5-4B-MTPLX-Optimized-Speed-V2/.cache/huggingface/download/model.safetensors.index.json.metadata": "$HF_CACHE",
+    "models/Youssofal--Qwen3.5-4B-MTPLX-Optimized-Speed-V2/.cache/huggingface/download/model.safetensors.lock": "$HF_CACHE",
+    "models/Youssofal--Qwen3.5-4B-MTPLX-Optimized-Speed-V2/.cache/huggingface/download/model.safetensors.metadata": "$HF_CACHE",
+    "models/Youssofal--Qwen3.5-4B-MTPLX-Optimized-Speed-V2/.cache/huggingface/download/mtp.safetensors.lock": "$HF_CACHE",
+    "models/Youssofal--Qwen3.5-4B-MTPLX-Optimized-Speed-V2/.cache/huggingface/download/mtp.safetensors.metadata": "$HF_CACHE",
+    "models/Youssofal--Qwen3.5-4B-MTPLX-Optimized-Speed-V2/.cache/huggingface/download/mtplx_runtime.json.lock": "$HF_CACHE",
+    "models/Youssofal--Qwen3.5-4B-MTPLX-Optimized-Speed-V2/.cache/huggingface/download/mtplx_runtime.json.metadata": "$HF_CACHE",
+    "models/Youssofal--Qwen3.5-4B-MTPLX-Optimized-Speed-V2/.cache/huggingface/download/notes.md.lock": "$HF_CACHE",
+    "models/Youssofal--Qwen3.5-4B-MTPLX-Optimized-Speed-V2/.cache/huggingface/download/notes.md.metadata": "$HF_CACHE",
+    "models/Youssofal--Qwen3.5-4B-MTPLX-Optimized-Speed-V2/.cache/huggingface/download/tokenizer.json.lock": "$HF_CACHE",
+    "models/Youssofal--Qwen3.5-4B-MTPLX-Optimized-Speed-V2/.cache/huggingface/download/tokenizer.json.metadata": "$HF_CACHE",
+    "models/Youssofal--Qwen3.5-4B-MTPLX-Optimized-Speed-V2/.cache/huggingface/trees/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.json": "$HF_CACHE",
+    "models/Youssofal--Qwen3.5-4B-MTPLX-Optimized-Speed-V2/.gitattributes": "*.safetensors filter=lfs diff=lfs merge=lfs -text\n",
+    "models/Youssofal--Qwen3.5-4B-MTPLX-Optimized-Speed-V2/.mtplx-source.json": "{\"engine_version\": \"3.1.0\", \"files\": {\".gitattributes\": {\"blob_id\": \"580d310c2d211aca166288a207e972ced9bb0100\", \"size\": 50}, \"config.json\": {\"blob_id\": \"42e3e0bdaba2f994b41e258aeec9b2d0b9055d35\", \"size\": 55}, \"model.safetensors\": {\"blob_id\": \"05424f2a4c8a54450a2dcca24ca1f089332afa91\", \"sha256\": \"1b465fa6b6bcbc06a3199e3d2d8aec35d37494a712f888b6d5536684dd89d0f0\", \"size\": 8}, \"model.safetensors.index.json\": {\"blob_id\": \"00eea8ca6c8d60c9ef49ed39a5867e327e07fb38\", \"size\": 56}, \"mtp.safetensors\": {\"blob_id\": \"815c06672c1a028c5685a47b071373236d3e6211\", \"sha256\": \"d73e63a0f248483a7a8caee341b145ee22ae83c155eee89e13cd09b358c28bb4\", \"size\": 4}, \"mtplx_runtime.json\": {\"blob_id\": \"70613f547c8c42b6da4116190766eb1e9336306e\", \"size\": 23}, \"notes.md\": {\"blob_id\": \"d3146d0c7996eacbbbe92127f6276a0bbc82d717\", \"size\": 20}, \"tokenizer.json\": {\"blob_id\": \"92bdb0aff34a95a7c00546c3d608c984294164ed\", \"size\": 19}}, \"pulled_at\": \"$TIME\", \"repo_id\": \"Youssofal/Qwen3.5-4B-MTPLX-Optimized-Speed-V2\", \"resolved_sha\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"revision\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}\n",
+    "models/Youssofal--Qwen3.5-4B-MTPLX-Optimized-Speed-V2/config.json": "{\"model_type\": \"qwen3_5\", \"quantization\": {\"bits\": 6}}\n",
+    "models/Youssofal--Qwen3.5-4B-MTPLX-Optimized-Speed-V2/model.safetensors": "weights\n",
+    "models/Youssofal--Qwen3.5-4B-MTPLX-Optimized-Speed-V2/model.safetensors.index.json": "{\"weight_map\": {\"lm_head.weight\": \"model.safetensors\"}}\n",
+    "models/Youssofal--Qwen3.5-4B-MTPLX-Optimized-Speed-V2/mtp.safetensors": "mtp\n",
+    "models/Youssofal--Qwen3.5-4B-MTPLX-Optimized-Speed-V2/mtplx_runtime.json": "{\"arch_id\": \"qwen3_5\"}\n",
+    "models/Youssofal--Qwen3.5-4B-MTPLX-Optimized-Speed-V2/notes.md": "first revision only\n",
+    "models/Youssofal--Qwen3.5-4B-MTPLX-Optimized-Speed-V2/tokenizer.json": "{\"version\": \"1.0\"}\n"
+  }
+}

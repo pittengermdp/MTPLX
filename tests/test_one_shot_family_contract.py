@@ -54,14 +54,21 @@ def test_one_shot_run_resolves_the_serve_contract_for_flash_next(tmp_path, monke
         SimpleNamespace(runtime_env_overrides=pack), None))
 
     args = SimpleNamespace(verify_strategy="batched")
-    resolved = public._in_process_runtime_env_overrides(args, model, generation_mode="mtp")
-
-    expected = openai._server_runtime_env_overrides(
-        SimpleNamespace(model=model, generation_mode="mtp", verify_strategy="batched"), pack)
-    assert resolved == expected
-    assert resolved["MTPLX_FAMILY_CAPTURE_COMMIT"] == "1"
-    assert resolved["MTPLX_SKIP_VERIFY_SNAPSHOT"] == "0"
-    assert resolved["MTPLX_QSA_GATHER_MAX_ROWS"] == "24"
+    serve_args = openai.parse_args(
+        ["--model", model, "--generation-mode", "mtp", "--verify-strategy", "batched"]
+    )
+    for ram_gib, expected_ple_gpu in ((128, "0"), (256, "auto")):
+        monkeypatch.setattr(
+            "mtplx.memory_plan.detect_total_ram_bytes",
+            lambda gib=ram_gib: gib * 1024**3,
+        )
+        resolved = public._in_process_runtime_env_overrides(args, model, generation_mode="mtp")
+        expected = openai._server_runtime_env_overrides(serve_args, pack)
+        assert resolved == expected
+        assert resolved["MTPLX_FAMILY_CAPTURE_COMMIT"] == "1"
+        assert resolved["MTPLX_SKIP_VERIFY_SNAPSHOT"] == "0"
+        assert resolved["MTPLX_QSA_GATHER_MAX_ROWS"] == "24"
+        assert resolved["MTPLX_PLE_GPU"] == expected_ple_gpu
 
 
 def test_one_shot_run_keeps_a_dense_pack_on_its_profile(tmp_path, monkeypatch):
@@ -89,6 +96,39 @@ def test_missing_contract_is_not_an_error(tmp_path, monkeypatch):
     resolved = public._in_process_runtime_env_overrides(
         SimpleNamespace(), str(tmp_path), generation_mode="ar")
     assert isinstance(resolved, dict)
+
+
+def test_qualified_six_bit_cli_uses_dense_step_reads_unless_pinned(tmp_path, monkeypatch):
+    from mtplx import runtime
+    from mtplx.commands import public
+    from mtplx.profiles import get_profile
+
+    model = _write(tmp_path, {"model_type": "qwen3_5", "quantization": {"bits": 6}})
+    args = SimpleNamespace(verify_strategy="capture_commit")
+    rt = SimpleNamespace(dense_verify_default=True, dense_round_default=True)
+    monkeypatch.setattr(runtime, "load", lambda *a, **kw: rt)
+    batch, lazy = "MTPLX_BATCH_TARGET_ARRAYS", "MTPLX_LAZY_TARGET_DISTRIBUTIONS"
+
+    def reads(mode="mtp", **env):
+        monkeypatch.setattr(os, "environ", env)
+        on_load = public._apply_in_process_profile(args, model, get_profile("sustained"), mode)
+        assert public._load_in_process(args, model, on_load) is rt
+        return os.getenv(batch), os.getenv(lazy)
+
+    assert reads() == ("1", "0")
+    assert reads(**{lazy: "1"}) == ("1", "1")
+    assert reads(**{lazy: ""}) == ("1", "1")  # Empty exports keep the profile value on serve.
+    assert reads(**{batch: "0"}) == ("0", "0")
+    assert reads("ar") == ("0", "1")
+    # Replay has a narrower qualification than the verifier's batched read.
+    _write(tmp_path, {"model_type": "qwen3_5", "quantization": {"bits": 5}})
+    rt.dense_round_default = False
+    assert reads() == ("1", "0")
+    rt.dense_verify_default = False
+    assert reads() == ("0", "1")
+    rt.dense_verify_default = True
+    monkeypatch.setattr(public, "_in_process_runtime_env_overrides", lambda *a, **kw: {batch: "0"})
+    assert reads() == ("0", "0")
 
 
 def test_interactive_cli_applies_family_contract_before_loading(tmp_path, monkeypatch):

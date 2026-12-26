@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 import os
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -25,7 +25,12 @@ from mtplx.constants import (
     EXPECTED_PREQUANTIZED_MTP_KEYS,
     EXPECTED_QWEN_MOE_MTP_KEYS,
 )
-from mtplx.model_catalog import OFFICIAL_CATALOG, CatalogModel
+from mtplx.model_catalog import (
+    OFFICIAL_CATALOG,
+    PACK_IDENTITIES,
+    CatalogModel,
+    pack_identity_problem,
+)
 from mtplx.models.inkling.layout import draft_keys
 from mtplx.models.laguna_config import (
     _ATTENTION_HEADS,
@@ -36,8 +41,8 @@ from mtplx.models.laguna_config import (
     LAGUNA_S_2_1_REQUIRED_FILES,
 )
 from mtplx.ui import onboarding
+from scripts import audit_official_catalog_preflight as preflight_audit
 from scripts.audit_official_catalog_preflight import (
-    KNOWN_LIVE_HF_VISION_DEBT,
     QUALIFICATION_PENDING_OFFICIAL_IDS,
     USER_PROMOTED_LEGACY_OFFICIAL_IDS,
     audit_catalog,
@@ -382,6 +387,27 @@ def _runtime_contract(
     return contract
 
 
+def _inkling_identity_blobs(pack_id: str) -> dict[str, dict[str, Any]]:
+    entry = next(e for e in OFFICIAL_CATALOG if e.id == pack_id)
+    identity = PACK_IDENTITIES[pack_id]
+    stamp = {
+        "display_name": entry.display_name,
+        "recipe": identity.recipe,
+        "source": identity.source,
+    }
+    if identity.precision_variant:
+        stamp["precision_variant"] = identity.precision_variant
+    tensors = [
+        f"model.llm.layers.{layer}.mlp.experts.{name}"
+        for layer in range(24)
+        for name in ("w13_weight", "w2_weight")
+    ]
+    return {
+        "hf_quant_config.json": {"model": {"parameter_groups": [{"compute_dtype": "nvfp4", "tensors": tensors}]}},
+        "mtplx-pack.json": stamp,
+    }
+
+
 def _standard_spec(
     *,
     config: dict[str, Any],
@@ -391,6 +417,7 @@ def _standard_spec(
     exactness_status: str = "passed",
     public_model_id: str | None = None,
     extra_files: tuple[str, ...] = (),
+    extra_json_blobs: dict[str, dict[str, Any]] | None = None,
     vision_dtype: str = "BF16",
 ) -> _CatalogFixtureSpec:
     shard_name = "model-00001-of-00004.safetensors"
@@ -435,6 +462,7 @@ def _standard_spec(
                 public_model_id=public_model_id,
             ),
             "model.safetensors.index.json": {"weight_map": weight_map},
+            **(extra_json_blobs or {}),
         },
         mtp_keys_by_file={mtp_file: mtp_keys},
         vision_tensors_by_file=vision_tensors_by_file,
@@ -560,6 +588,25 @@ def _build_all_catalog_fixtures() -> dict[str, _CatalogFixtureSpec]:
     inkling_extras = ("hf_quant_config.json", "mtplx-pack.json")
 
     return {
+        "qwen35-4b-optimized-speed-v2": _standard_spec(
+            config={
+                **_qwen3_next_config(vision=True, vision_depth=24),
+                "quantization": {"bits": 6, "group_size": 64},
+            },
+            arch_id="qwen3-next-mtp",
+            mtp_keys=qwen_prequant,
+            public_model_id="Qwen3.5-4B-MTPLX-Optimized-Speed-V2",
+        ),
+        "qwen35-4b-optimized-speed-v2-fp16": _standard_spec(
+            config={
+                **_qwen3_next_config(vision=True, vision_depth=24),
+                "quantization": {"bits": 6, "group_size": 64},
+            },
+            arch_id="qwen3-next-mtp",
+            mtp_keys=qwen_prequant,
+            public_model_id="Qwen3.5-4B-MTPLX-Optimized-Speed-V2-FP16",
+            vision_dtype="F16",
+        ),
         "qwen35-4b-optimized-speed": _standard_spec(
             config=_qwen3_next_config(vision=True, vision_depth=24),
             arch_id="qwen3-next-mtp",
@@ -746,24 +793,28 @@ def _build_all_catalog_fixtures() -> dict[str, _CatalogFixtureSpec]:
             arch_id="inkling2-loop",
             mtp_keys=inkling_mtp,
             extra_files=inkling_extras,
+            extra_json_blobs=_inkling_identity_blobs("inkling2-mini-bare-speed"),
         ),
         "inkling2-mini-optimized-speed": _standard_spec(
             config=_inkling_config(),
             arch_id="inkling2-loop",
             mtp_keys=inkling_mtp,
             extra_files=inkling_extras,
+            extra_json_blobs=_inkling_identity_blobs("inkling2-mini-optimized-speed"),
         ),
         "inkling2-mini-optimized-quality": _standard_spec(
             config=_inkling_config(),
             arch_id="inkling2-loop",
             mtp_keys=inkling_mtp,
             extra_files=inkling_extras,
+            extra_json_blobs=_inkling_identity_blobs("inkling2-mini-optimized-quality"),
         ),
         "inkling2-mini-bare-speed-fp16": _standard_spec(
             config=_inkling_config(),
             arch_id="inkling2-loop",
             mtp_keys=inkling_mtp,
             extra_files=inkling_extras,
+            extra_json_blobs=_inkling_identity_blobs("inkling2-mini-bare-speed-fp16"),
             vision_dtype="F16",
         ),
         "inkling2-mini-optimized-speed-fp16": _standard_spec(
@@ -771,6 +822,7 @@ def _build_all_catalog_fixtures() -> dict[str, _CatalogFixtureSpec]:
             arch_id="inkling2-loop",
             mtp_keys=inkling_mtp,
             extra_files=inkling_extras,
+            extra_json_blobs=_inkling_identity_blobs("inkling2-mini-optimized-speed-fp16"),
             vision_dtype="F16",
         ),
         "inkling2-mini-optimized-quality-fp16": _standard_spec(
@@ -778,6 +830,7 @@ def _build_all_catalog_fixtures() -> dict[str, _CatalogFixtureSpec]:
             arch_id="inkling2-loop",
             mtp_keys=inkling_mtp,
             extra_files=inkling_extras,
+            extra_json_blobs=_inkling_identity_blobs("inkling2-mini-optimized-quality-fp16"),
             vision_dtype="F16",
         ),
     }
@@ -848,6 +901,13 @@ def test_official_catalog_fixture_coverage_is_complete() -> None:
     assert set(ALL_CATALOG_FIXTURES.keys()) == catalog_ids
     assert QUALIFICATION_PENDING_OFFICIAL_IDS.issubset(catalog_ids)
     assert USER_PROMOTED_LEGACY_OFFICIAL_IDS.issubset(catalog_ids)
+    for pack_id, expected_identity in PACK_IDENTITIES.items():
+        blobs = ALL_CATALOG_FIXTURES[pack_id].json_blobs
+        stamp = blobs.get("mtplx-pack.json")
+        assert isinstance(stamp, dict) and stamp.get("recipe") == expected_identity.recipe, pack_id
+        assert stamp.get("source") == expected_identity.source, pack_id
+        assert (stamp.get("precision_variant") or None) == expected_identity.precision_variant, pack_id
+        assert "hf_quant_config.json" in blobs, pack_id
 
 
 @pytest.mark.parametrize(
@@ -949,6 +1009,8 @@ def _materialize_local_pack(
         target.parent.mkdir(parents=True, exist_ok=True)
         if rel in spec.json_blobs:
             target.write_text(json.dumps(spec.json_blobs[rel]), encoding="utf-8")
+        elif rel.endswith(".json"):
+            target.write_text("{}", encoding="utf-8")
         elif rel.endswith(".safetensors"):
             if rel in spec.vision_tensors_by_file:
                 _write_minimal_safetensors(target, spec.vision_tensors_by_file[rel])
@@ -986,6 +1048,8 @@ def _materialize_local_pack(
 @pytest.mark.parametrize(
     "pack_id",
     [
+        "qwen35-4b-optimized-speed-v2",
+        "qwen35-4b-optimized-speed-v2-fp16",
         "qwen38-27b-optimized-speed",
         "qwen4-35b-a3b-optimized-speed",
         "qwen4-35b-a3b-optimized-speed-fp16",
@@ -1006,6 +1070,7 @@ def test_representative_local_official_packs_pass_serve_gate_and_picker(
     entry = next(item for item in OFFICIAL_CATALOG if item.id == pack_id)
     pack_dir = tmp_path / Path(entry.hf_model_id).name
     _materialize_local_pack(pack_dir, ALL_CATALOG_FIXTURES[pack_id], monkeypatch)
+    assert pack_identity_problem(pack_dir, entry) is None, pack_id
 
     inspection, gate_exit = public._model_gate(str(pack_dir))
     assert gate_exit is None, (pack_id, inspection)
@@ -1525,123 +1590,200 @@ def test_laguna_with_remote_auto_map_passes_via_native_loader(
     assert validate_official_pack_verdict(entry, insp) == [], insp
 
 
-def test_r2_1_law1_catalog_annotations_debt_allowlist_and_strict_mode(
+def _patch_hf_pack(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    blobs: dict[str, dict[str, Any]] | None = None,
+    files: set[str] | None = None,
+    tensor_infos: tuple[tuple[artifacts.TensorInfo, ...], str | None] | None = None,
+) -> None:
+    _install_hf_catalog_mocks(monkeypatch)
+    if blobs is not None:
+        monkeypatch.setattr(
+            artifacts,
+            "_hf_download_json",
+            lambda _r, fn, _b=blobs, **_kw: (_b[fn], f"/hf-cache/{fn}", None)
+            if fn in _b
+            else (None, None, "404 Not Found"),
+        )
+    if files is not None:
+        monkeypatch.setattr(artifacts, "_hf_list_repo_files", lambda _r, _f=files, **_kw: (set(_f), None))
+    if tensor_infos is not None:
+        monkeypatch.setattr(artifacts, "_remote_safetensors_tensor_infos", lambda _r, _f, _t=tensor_infos, **_kw: _t)
+
+
+def _assert_strict_fail(entry: CatalogModel, needle: str, *, check_compat: bool = True) -> None:
+    rows, fails = audit_catalog(entries=[entry])
+    assert fails == 1, (entry.id, rows)
+    assert any(needle.lower() in v.lower() for v in rows[0][2]), (entry.id, needle, rows[0][2])
+    assert "law1_debt_warnings" not in rows[0][1]
+    if check_compat:
+        for flag in (True, False):
+            r2, f2 = audit_catalog(entries=[entry], strict_law1=flag)
+            assert f2 == 1 and r2[0][2] == rows[0][2], (entry.id, flag)
+
+
+def test_law1_vision_enforced_strictly_by_default_with_no_debt_exceptions(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """R2.1: Law 1 annotations are strict; KNOWN_LIVE_HF_VISION_DEBT is narrow & loud; --strict-law1 fails it."""
+    """Law 1 vision invariants fail closed by default for EVERY catalog pack, including all 8 historical debt packs and Gemma."""
+    assert not hasattr(preflight_audit, "KNOWN_LIVE_HF_VISION_DEBT")
+    assert not hasattr(preflight_audit, "partition_known_live_law1_debt")
+
     by_id = {e.id: e for e in OFFICIAL_CATALOG}
-    assert by_id["qwen35-4b-optimized-speed"].vision_required is True
-    assert by_id["qwen35-4b-optimized-speed"].expected_vision_tensors == 297
-    assert by_id["qwen35-4b-optimized-speed"].expected_vision_dtypes == frozenset({"BF16"})
-    assert by_id["qwen35-4b-optimized-quality"].vision_required is True
-    assert by_id["qwen35-4b-optimized-quality"].expected_vision_tensors == 297
-    assert by_id["qwen35-4b-optimized-quality"].expected_vision_dtypes == frozenset({"BF16"})
-    assert by_id["qwen35-9b-optimized-speed-fp16"].vision_required is True
-    assert by_id["qwen35-9b-optimized-speed-fp16"].expected_vision_tensors == 333
-    assert by_id["qwen35-9b-optimized-speed-fp16"].expected_vision_dtypes == frozenset({"F16"})
-    assert by_id["optimized-speed-v2"].vision_required is True
-    assert by_id["optimized-speed-v2"].expected_vision_tensors == 333
-    assert by_id["optimized-speed-v2"].expected_vision_dtypes == frozenset({"BF16"})
-    assert by_id["gemma4-optimized-speed"].vision_required is True
-    assert by_id["gemma4-optimized-speed"].expected_vision_tensors == 356
-    assert by_id["gemma4-optimized-speed"].expected_vision_dtypes == frozenset({"BF16"})
+    for entry in OFFICIAL_CATALOG:
+        if entry.vision_required:
+            assert isinstance(entry.expected_vision_tensors, int) and entry.expected_vision_tensors > 0, entry.id
+            assert entry.expected_vision_dtypes, entry.id
+
+    pinned_vision = {
+        "qwen35-4b-optimized-speed-v2": (297, frozenset({"BF16"})),
+        "qwen35-4b-optimized-speed-v2-fp16": (297, frozenset({"F16"})),
+        "qwen35-4b-optimized-speed": (297, frozenset({"BF16"})),
+        "qwen35-4b-optimized-quality": (297, frozenset({"BF16"})),
+        "qwen35-9b-optimized-speed-fp16": (333, frozenset({"F16"})),
+        "optimized-speed-v2": (333, frozenset({"BF16"})),
+        "gemma4-optimized-speed": (356, frozenset({"BF16"})),
+        "qwen38-27b-bare-speed-fp16": (333, frozenset({"F16"})),
+        "qwen38-27b-optimized-speed-fp16": (333, frozenset({"F16"})),
+        "qwen38-27b-optimized-quality-fp16": (333, frozenset({"F16"})),
+    }
+    for pack_id, (exp_tensors, exp_dtypes) in pinned_vision.items():
+        entry = by_id[pack_id]
+        assert (entry.vision_required, entry.expected_vision_tensors, entry.expected_vision_dtypes) == (
+            True,
+            exp_tensors,
+            exp_dtypes,
+        ), pack_id
+
+    # 1) All four non-pair former missing-vision packs (+ a non-debt pack) fail closed unconditionally.
+    trunk_only = {"weight_map": {"model.layers.0.input_layernorm.weight": "model-00001-of-00004.safetensors"}}
+    for pack_id in (
+        "qwen35-4b-optimized-speed",
+        "qwen35-4b-optimized-quality",
+        "qwen35-9b-optimized-speed",
+        "qwen35-9b-optimized-speed-fp16",
+        "optimized-speed-v2",
+    ):
+        _patch_hf_pack(
+            monkeypatch,
+            blobs={
+                **ALL_CATALOG_FIXTURES[pack_id].json_blobs,
+                "config.json": _qwen3_next_config(vision=False),
+                "model.safetensors.index.json": trunk_only,
+            },
+        )
+        _assert_strict_fail(by_id[pack_id], "Law 1 vision")
+
+    # 2) Gemma 4 assistant-pair fails closed for stripped config, empty vision_config, short count, wrong dtype, and missing processor.
+    entry_gemma = by_id["gemma4-optimized-speed"]
+    base_gemma = ALL_CATALOG_FIXTURES[entry_gemma.id]
+    gemma_cfg = base_gemma.json_blobs["target/config.json"]
+    gemma_vkeys = sorted(artifacts._expected_vision_tower_keys(gemma_cfg)[0])
+    assert len(gemma_vkeys) == 356
+
+    _patch_hf_pack(
+        monkeypatch,
+        blobs={
+            **base_gemma.json_blobs,
+            "target/config.json": {k: v for k, v in gemma_cfg.items() if k != "vision_config"},
+            "target/model.safetensors.index.json": {
+                "weight_map": {
+                    "model.layers.0.input_layernorm.weight": "model-00001-of-00002.safetensors",
+                    "model.layers.1.input_layernorm.weight": "model-00002-of-00002.safetensors",
+                }
+            },
+        },
+    )
+    _assert_strict_fail(entry_gemma, "Law 1 vision")
+
+    _patch_hf_pack(
+        monkeypatch,
+        blobs={**base_gemma.json_blobs, "target/config.json": {**gemma_cfg, "vision_config": {}}},
+    )
+    _assert_strict_fail(entry_gemma, "expected_tower_tensors", check_compat=False)
+
+    _patch_hf_pack(
+        monkeypatch,
+        tensor_infos=(tuple(artifacts.TensorInfo(k, "BF16", (1,)) for k in gemma_vkeys[:-1]), None),
+    )
+    _assert_strict_fail(entry_gemma, "Law 1 vision", check_compat=False)
+
+    _patch_hf_pack(
+        monkeypatch,
+        tensor_infos=(tuple(artifacts.TensorInfo(k, "F16", (1,)) for k in gemma_vkeys), None),
+    )
+    _assert_strict_fail(entry_gemma, "dtype", check_compat=False)
+
+    _patch_hf_pack(
+        monkeypatch,
+        files={f for f in base_gemma.remote_files if f != "target/processor_config.json"},
+    )
+    _assert_strict_fail(entry_gemma, "preprocessor_config", check_compat=False)
+
+    # 3) All three Qwen 3.8 27B FP16 packs carrying BF16 (or U32) vision tensors fail closed by default.
     for fp16_id in (
         "qwen38-27b-bare-speed-fp16",
         "qwen38-27b-optimized-speed-fp16",
         "qwen38-27b-optimized-quality-fp16",
     ):
-        assert by_id[fp16_id].vision_required is True
-        assert by_id[fp16_id].expected_vision_tensors == 333
-        assert by_id[fp16_id].expected_vision_dtypes == frozenset({"F16"})
+        vkeys_38 = sorted(
+            artifacts._expected_vision_tower_keys(ALL_CATALOG_FIXTURES[fp16_id].json_blobs["config.json"])[0]
+        )
+        for bad_dtype in ("BF16", "U32"):
+            _patch_hf_pack(
+                monkeypatch,
+                tensor_infos=(tuple(artifacts.TensorInfo(k, bad_dtype, (1,)) for k in vkeys_38), None),
+            )
+            _assert_strict_fail(by_id[fp16_id], "dtype")
 
-    assert set(KNOWN_LIVE_HF_VISION_DEBT.keys()) == {
-        "qwen35-4b-optimized-speed",
-        "qwen35-4b-optimized-quality",
-        "qwen35-9b-optimized-speed-fp16",
-        "optimized-speed-v2",
-        "gemma4-optimized-speed",
-        "qwen38-27b-bare-speed-fp16",
-        "qwen38-27b-optimized-speed-fp16",
-        "qwen38-27b-optimized-quality-fp16",
-    }
 
-    # 1) Debt repo matching its exact live stripped debt emits [WARN][LAW1_DEBT] without --strict-law1,
-    #    and FAILS with --strict-law1.
+def test_strict_law1_cli_compatibility_and_fail_closed_edge_cases(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """CLI default and --strict-law1 return identical strict results; header errors and unpinned entries fail closed."""
     _install_hf_catalog_mocks(monkeypatch)
-    entry_4b = by_id["qwen35-4b-optimized-speed"]
-    base_4b = ALL_CATALOG_FIXTURES[entry_4b.id]
-    stripped_4b_blobs = {
-        **base_4b.json_blobs,
-        "config.json": _qwen3_next_config(vision=False),
-        "model.safetensors.index.json": {
-            "weight_map": {
-                "model.layers.0.input_layernorm.weight": "model-00001-of-00004.safetensors"
-            }
-        },
-    }
-    monkeypatch.setattr(
-        artifacts,
-        "_hf_download_json",
-        lambda _r, fn, **_kw: (stripped_4b_blobs[fn], f"/hf-cache/{fn}", None)
-        if fn in stripped_4b_blobs
-        else (None, None, "404 Not Found"),
-    )
-    rows_warn, failures_warn = audit_catalog(entries=[entry_4b], strict_law1=False)
-    assert failures_warn == 0
-    assert any("[WARN][LAW1_DEBT]" in w for w in rows_warn[0][1].get("law1_debt_warnings") or ())
+    rc_default, out_default = preflight_audit.main([]), capsys.readouterr()
+    rc_strict, out_strict = preflight_audit.main(["--strict-law1"]), capsys.readouterr()
+    assert rc_default == 0 and rc_strict == 0 and out_default.out == out_strict.out
+    assert "LAW1_DEBT" not in out_default.out and "PASSED:" in out_default.out
 
-    rows_strict, failures_strict = audit_catalog(entries=[entry_4b], strict_law1=True)
-    assert failures_strict == 1
-    assert any("Law 1 vision" in v for v in rows_strict[0][2])
+    # Breaking one formerly-exempt FP16 repo fails BOTH default and --strict-law1 with rc=1.
+    target_repo = next(e.hf_model_id for e in OFFICIAL_CATALOG if e.id == "qwen38-27b-optimized-speed-fp16")
+    orig_infos = artifacts._remote_safetensors_tensor_infos
 
-    # 2) Debt repo for Qwen 3.8 FP16 carrying BF16 tower emits [WARN][LAW1_DEBT] without --strict-law1,
-    #    fails with --strict-law1, AND fails even without --strict-law1 if dtype degrades to U32!
+    def bf16_for_target(repo_id: str, filename: str, **kw: Any):
+        infos, err = orig_infos(repo_id, filename, **kw)
+        if repo_id == target_repo:
+            return tuple(artifacts.TensorInfo(i.key, "BF16", i.shape) for i in infos), err
+        return infos, err
+
+    monkeypatch.setattr(artifacts, "_remote_safetensors_tensor_infos", bf16_for_target)
+    rc_fail_default, fail_default = preflight_audit.main([]), capsys.readouterr()
+    rc_fail_strict, fail_strict = preflight_audit.main(["--strict-law1"]), capsys.readouterr()
+    assert rc_fail_default == 1 and rc_fail_strict == 1
+    assert (fail_default.out, fail_default.err) == (fail_strict.out, fail_strict.err)
+    assert "[FAIL] qwen38-27b-optimized-speed-fp16" in fail_default.out and "FAILED: 1/" in fail_default.err
+
+    # Vision shard header read failure fails closed.
+    entry_qwen = next(e for e in OFFICIAL_CATALOG if e.id == "qwen35-4b-optimized-speed")
+    _patch_hf_pack(monkeypatch, tensor_infos=((), "HTTP 503 Service Unavailable"))
+    _assert_strict_fail(entry_qwen, "header", check_compat=False)
+
+    # A vision_required catalog entry without pinned tensor count / dtypes fails closed.
     _install_hf_catalog_mocks(monkeypatch)
-    entry_38_fp16 = by_id["qwen38-27b-optimized-speed-fp16"]
-    base_38 = ALL_CATALOG_FIXTURES[entry_38_fp16.id]
-    vkeys_38 = sorted(artifacts._expected_vision_tower_keys(base_38.json_blobs["config.json"])[0])
-    monkeypatch.setattr(
-        artifacts,
-        "_remote_safetensors_tensor_infos",
-        lambda _r, _f, **_kw: (tuple(artifacts.TensorInfo(k, "BF16", (1,)) for k in vkeys_38), None),
+    unpinned = replace(
+        entry_qwen,
+        vision_required=True,
+        expected_vision_tensors=None,
+        expected_vision_dtypes=frozenset(),
     )
-    rows_38_warn, fail_38_warn = audit_catalog(entries=[entry_38_fp16], strict_law1=False)
-    assert fail_38_warn == 0
-    assert any("[WARN][LAW1_DEBT]" in w for w in rows_38_warn[0][1].get("law1_debt_warnings") or ())
-    _rows_38_strict, fail_38_strict = audit_catalog(entries=[entry_38_fp16], strict_law1=True)
-    assert fail_38_strict == 1
-
-    # Regressing Qwen 3.8 FP16 to U32 MUST fail even without --strict-law1.
-    monkeypatch.setattr(
-        artifacts,
-        "_remote_safetensors_tensor_infos",
-        lambda _r, _f, **_kw: (tuple(artifacts.TensorInfo(k, "U32", (1,)) for k in vkeys_38), None),
+    unpinned_violations = validate_official_pack_verdict(
+        unpinned, artifacts.inspect_model(entry_qwen.hf_model_id).to_dict()
     )
-    _rows_u32, fail_u32 = audit_catalog(entries=[entry_38_fp16], strict_law1=False)
-    assert fail_u32 == 1
-
-    # 3) A repo OUTSIDE KNOWN_LIVE_HF_VISION_DEBT with stripped vision ALWAYS fails.
-    _install_hf_catalog_mocks(monkeypatch)
-    entry_other = by_id["qwen35-9b-optimized-speed"]
-    base_other = ALL_CATALOG_FIXTURES[entry_other.id]
-    stripped_other_blobs = {
-        **base_other.json_blobs,
-        "config.json": _qwen3_next_config(vision=False),
-        "model.safetensors.index.json": {
-            "weight_map": {
-                "model.layers.0.input_layernorm.weight": "model-00001-of-00004.safetensors"
-            }
-        },
-    }
-    monkeypatch.setattr(
-        artifacts,
-        "_hf_download_json",
-        lambda _r, fn, **_kw: (stripped_other_blobs[fn], f"/hf-cache/{fn}", None)
-        if fn in stripped_other_blobs
-        else (None, None, "404 Not Found"),
-    )
-    _rows_other, fail_other = audit_catalog(entries=[entry_other], strict_law1=False)
-    assert fail_other == 1
+    assert any("expected_vision_tensors" in v for v in unpinned_violations), unpinned_violations
+    assert any("expected_vision_dtypes" in v for v in unpinned_violations), unpinned_violations
 
 
 def test_r2_1_immutable_sha_and_index_plus_header_vision_mismatch_fail_closed(

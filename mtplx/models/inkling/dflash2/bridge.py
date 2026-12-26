@@ -34,6 +34,7 @@ from .model import ContextKv, DFlash2Drafter, _AUTO_DRAFT_HEAD
 from .tree import (
     AdaptiveTreeBudget,
     CandidateLattice,
+    CopyCredit,
     DraftTree,
     TreeCalib,
     TreeVerificationResult,
@@ -418,6 +419,7 @@ class DFlash2RoundOutput:
     verify_s: float = 0.0
     last_logits: mx.array | None = None
     kept_captures: list[mx.array] | None = None
+    copy_credit: CopyCredit | None = None
 
 
 class DFlash2Bridge:
@@ -528,12 +530,14 @@ class DFlash2Bridge:
         presence_penalty: float = 0.0,
         frequency_penalty: float = 0.0,
         copy_ids: Sequence[int] | None = None,
+        commit_limit: Callable[[list[int]], int] | None = None,
         stop_token_ids: Iterable[int] = (),
         remaining: int | None = None,
         rng: np.random.Generator | None = None,
         seed: int | None = None,
         edge_weight: float = 1.0,
         use_metal: bool = True,
+        post_commit_observe: Callable[[Sequence[mx.array]], Sequence[mx.array] | None] | None = None,
     ) -> DFlash2RoundOutput:
         """Execute one complete lossless DFlash2 tree speculative decode round.
 
@@ -643,7 +647,7 @@ class DFlash2Bridge:
             #    target-aligned shaped proposal distribution).
             if float(temperature) <= 0.0 or chosen_w <= 1:
                 active_tree = preview_tree.best_first_prune(chosen_w)
-                copy_spliced = active_tree.has_copy_nodes
+                copy_spliced = bool(copy_ids) and active_tree.has_copy_nodes
             else:
                 copy_reserve = (
                     min(len(copy_ids), max(1, chosen_w // 2))
@@ -666,7 +670,7 @@ class DFlash2Bridge:
                     active_tree = splice_copy_chain(
                         active_tree, copy_ids, max_width=chosen_w, calib=self.calib
                     )
-                copy_spliced = active_tree.has_copy_nodes
+                copy_spliced = bool(copy_ids) and active_tree.has_copy_nodes
         t_verify_start = perf_counter()
 
         # 4. Target verifies all W* tree rows in one parallel forward.
@@ -706,6 +710,18 @@ class DFlash2Bridge:
             )
         )
 
+        # Cancellation can arrive during verification, and a guard can engage partway
+        # through a branch. Keep the anchor exactly once even if no new token survives.
+        if commit_limit is not None:
+            limit = max(0, commit_limit(ver.emitted_tokens))
+            if limit < len(ver.emitted_tokens):
+                path = ver.path_rows[:max(1, limit)]
+                # Any original stop was the last token, now discarded. A positive
+                # guard cut continues from its pending token, zero means cancelled.
+                ver = TreeVerificationResult(
+                    len(path) - 1, path, ver.emitted_tokens[:limit], limit == 0, len(path), ver.node_outcomes,
+                )
+
         # 6. Commit ONLY the accepted path rows into target KV/conv AND DFlash2 ContextKv.
         # Chain commit + observe lazily without a blocking mx.eval sync so GPU work overlaps
         # with calibration, streaming, and next-round Python tree preparation.
@@ -719,19 +735,27 @@ class DFlash2Bridge:
         self.observe_committed(
             kept_captures, ctx, first_pos=ctx.logical_len, record_undo=False
         )
-        ctx_bufs = [
+        async_bufs = [
             arr
             for pair in zip(ctx._keys, ctx._values)
             for arr in pair
             if arr is not None
         ]
-        if ctx_bufs:
-            mx.async_eval(*ctx_bufs)
+        if post_commit_observe is not None and kept_captures:
+            extra_bufs = post_commit_observe(kept_captures)
+            if extra_bufs:
+                async_bufs.extend(arr for arr in extra_bufs if isinstance(arr, mx.array))
+        if async_bufs:
+            mx.async_eval(*async_bufs)
         last_logits = target_logits[ver.path_rows[-1]][None, None] if ver.path_rows else None
 
-        # 7. Update online TreeCalib from verified node outcomes.
-        for _node_idx, depth, q_prob, accepted, is_copy in ver.node_outcomes:
-            self.calib.observe(q_prob, depth, accepted, is_copy=is_copy)
+        # Each retained parent produced one token. Include its entire sibling
+        # decision even when the winning child is still pending at the cut.
+        if ver.emitted_tokens:
+            parents = set(ver.path_rows)
+            for node, depth, q_prob, accepted, is_copy in ver.node_outcomes:
+                if int(active_tree.parents[node]) in parents:
+                    self.calib.observe(q_prob, depth, accepted, is_copy=is_copy)
         t_verify_end = perf_counter()
 
         return DFlash2RoundOutput(
@@ -748,6 +772,7 @@ class DFlash2Bridge:
             verify_s=max(0.0, t_verify_end - t_verify_start),
             last_logits=last_logits,
             kept_captures=kept_captures,
+            copy_credit=active_tree.copy_credit(copy_ids, ver.path_rows) if ver.emitted_tokens else None,
         )
 
 

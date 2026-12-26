@@ -135,6 +135,8 @@ def _state():
 
 
 def _pin_live_stats(monkeypatch, *, active, cache):
+    # This simulated budget excludes scratch allocations held by earlier GPU tests.
+    monkeypatch.setattr(srv, "_engine_idle_temporaries_bytes", lambda state=None: 0)
     monkeypatch.setattr(
         srv,
         "_mlx_memory_stats_live",
@@ -213,6 +215,22 @@ def test_vision_lineage_comes_from_matching_pixels_not_shared_text():
     assert srv._vision_bank_session_id(bank, prompt, changed) is None
     bank.entries.append(_Entry(prompt[:53_000], "shared-text", GIB))
     assert srv._vision_bank_session_id(bank, prompt, changed) is None
+
+
+def test_older_checkpoint_before_changed_image_does_not_transfer_writer():
+    from mtplx.vision.splice import vision_bank_key_ids
+
+    sessions = srv.EngineSessionManager()
+    prompt = [1, 99, 2, 99, 3]
+    splice = SimpleNamespace(image_pad_token_id=99, image_digests=(123, 456), pad_counts=(1, 1))
+    keys = vision_bank_key_ids(prompt, splice)
+    owner = sessions.get_or_create("anon-owner")
+    owner.commit(prompt_ids=keys, generated_ids=[4], finish_reason="stop")
+    bank = _Bank([_Entry(keys[:3], owner.session_id, 100)])
+    assert srv._vision_bank_session_id(bank, prompt, splice, sessions=sessions) == owner.session_id
+    splice.image_digests = (123, 789)
+    assert srv._vision_bank_session_id(bank, prompt, splice, sessions=sessions) is None
+    assert bank.longest_prefix(vision_bank_key_ids(prompt, splice)).token_ids == tuple(keys[:3])
 
 
 class TestInertWhenHealthy:

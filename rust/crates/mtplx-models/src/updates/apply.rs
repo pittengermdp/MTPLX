@@ -28,7 +28,9 @@ use super::{
     diff_against_remote, engine_satisfies, inspect_required_pack_files, manifest_entry,
     query_repo_snapshot, read_source_marker,
 };
-use crate::library::{cached_model_is_complete, read_json_dict, resolve_lenient};
+use crate::library::{
+    cached_model_is_complete, read_json_dict, repo_folder_identity_ok, resolve_lenient,
+};
 use crate::local::{
     SOURCE_MARKER_FILE, TRANSFER_MARKER_FILE, expand_user, model_root, safe_model_name,
 };
@@ -124,7 +126,7 @@ impl std::error::Error for UpdateFailure {}
 ///
 /// # Errors
 ///
-/// `"{repo} requires MTPLX >= {min} (this is 3.0.0); update MTPLX first."`
+/// `"{repo} requires MTPLX >= {min} (this is {version}); update MTPLX first."`
 pub fn update_target_revision(
     repo_id: &str,
     manifest: Option<&Map<String, Value>>,
@@ -158,7 +160,7 @@ pub fn update_target_revision(
 /// a real folder directly inside the download root whose pack is
 /// `repo_id`. Without, it is `<root>/<Owner--Name>`, or — when that is
 /// missing or empty — the bare `<root>/<Name>` a forge build uses, when
-/// that exists.
+/// that exists and is not another build of the pack.
 ///
 /// # Errors
 ///
@@ -236,7 +238,13 @@ fn default_destination(
         // under its bare name is the one to update, not a second copy.
         let bare_name = name.rsplit("--").next().unwrap_or(&name);
         let bare = cache_root.join(bare_name);
-        if bare.exists() || is_real_dir(&cache_root.join(format!(".{bare_name}.update-backup"))) {
+        let backup = cache_root.join(format!(".{bare_name}.update-backup"));
+        let existing = if bare.exists() {
+            Some(&bare)
+        } else {
+            is_real_dir(&backup).then_some(&backup)
+        };
+        if existing.is_some_and(|existing| repo_folder_identity_ok(existing, repo_id)) {
             destination = bare;
         }
     }
@@ -821,7 +829,7 @@ mod tests {
             update_target_revision("Owner/Future", manifest)
                 .expect_err("a newer engine")
                 .message,
-            "Owner/Future requires MTPLX >= 9.1.0 (this is 3.0.0); update MTPLX first."
+            "Owner/Future requires MTPLX >= 9.1.0 (this is 3.1.0); update MTPLX first."
         );
     }
 }

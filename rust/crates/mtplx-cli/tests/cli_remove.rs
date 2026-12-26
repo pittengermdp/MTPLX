@@ -127,6 +127,17 @@ fn setup_rm(tmp: &Path, settings: Option<&str>) {
     }
 }
 
+/// A 5-bit build in a folder that has the name of the 6-bit catalog pack.
+fn setup_misnamed(tmp: &Path, folder: &str) {
+    setup_rm(tmp, Some(SETTINGS));
+    let folder = tmp.join("models").join(folder);
+    write_pack(&folder, &COMPLETE);
+    write(
+        &folder.join("config.json"),
+        "{\"model_type\": \"qwen3_5\", \"quantization\": {\"bits\": 5}}\n",
+    );
+}
+
 /// The recorder's setup functions, by name.
 fn setup(name: &str, tmp: &Path) {
     match name {
@@ -134,6 +145,8 @@ fn setup(name: &str, tmp: &Path) {
         "nosettings" => setup_rm(tmp, None),
         "unrelated_settings" => setup_rm(tmp, Some(SETTINGS_UNRELATED)),
         "bad_settings" => setup_rm(tmp, Some(BAD_SETTINGS)),
+        "misnamed" => setup_misnamed(tmp, "Youssofal--Qwen3.5-4B-MTPLX-Optimized-Speed-V2"),
+        "misnamed_bare" => setup_misnamed(tmp, "Qwen3.5-4B-MTPLX-Optimized-Speed-V2"),
         other => panic!("no setup named {other}"),
     }
 }

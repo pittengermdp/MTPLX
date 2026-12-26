@@ -8,7 +8,11 @@
 #include <nanobind/nanobind.h>
 #include <nanobind/ndarray.h>
 #include <nanobind/stl/string.h>
+#include <nanobind/stl/vector.h>
 
+#include "../engine/batch_mtp.h"
+#include "../engine/batch_mtp_copy.h"
+#import "../engine/dense_replay.h"
 #import "../engine/executor.h"
 #include "../engine/history_rows.h"
 #include "../engine/ple_ssd.h"
@@ -858,7 +862,7 @@ std::string os_version() {
       std::to_string(v.patchVersion);
 }
 
-nb::dict stats_dict(const RunStats& stats) {
+nb::dict stats_dict(const RunStats& stats, bool site_only = false) {
   nb::dict out;
   out["launches"] = stats.launches;
   out["command_buffers"] = stats.command_buffers;
@@ -866,6 +870,9 @@ nb::dict stats_dict(const RunStats& stats) {
   out["gpu_ns"] = stats.gpu_ns;
   out["wall_ns"] = stats.wall_ns;
   out["cpu_ns"] = stats.cpu_ns;
+  out["grown"] = stats.grown;
+  out["grown_bytes"] = stats.grown_bytes;
+  if (site_only) return out;
   out["wait_ns"] = stats.wait_ns;
   out["prepare_ns"] = stats.prepare_ns;
   out["outputs_ns"] = stats.outputs_ns;
@@ -876,11 +883,18 @@ nb::dict stats_dict(const RunStats& stats) {
   out["binds_skipped"] = stats.binds_skipped;
   out["passes"] = stats.passes;
   out["barriers"] = stats.barriers;
-  out["grown"] = stats.grown;
-  out["grown_bytes"] = stats.grown_bytes;
   out["mallocs_encode"] = stats.mallocs_encode;
   out["mallocs_total"] = stats.mallocs_total;
   return out;
+}
+
+nb::tuple dense_record(const dense::Decision& r, int depth) {
+  nb::list tokens, alphas;
+  for (int i = 0; i < depth; ++i) {
+    tokens.append(r.drafts[i]);
+    alphas.append(r.alphas[i]);
+  }
+  return nb::make_tuple(tokens, r.accepted, r.anchor, alphas, r.margin, r.top);
 }
 
 nb::dict export_trace(const Trace& trace, bool include_indirect) {
@@ -1080,6 +1094,139 @@ bool python_holders_exceed(PyProgram& program, nb::handle sequence, Py_ssize_t a
     }
   }
   return false;
+}
+
+// Split MTP uses the same sealed programs and the same executor as step_round.
+// Keep the live arrays rooted for both submissions. Only the cache and this
+// private list may hold Python references to a bank the programs can write.
+nb::object batch_mtp_step(
+    PyEngine& self, nb::tuple first, nb::tuple last, nb::tuple context,
+    nb::list draft_cache, nb::list target_cache, PyPleSsdTable& table, size_t ple_layer,
+    const std::vector<int64_t>& mult, const std::vector<int64_t>& sizes,
+    const std::vector<int64_t>& offsets, int eos, nb::tuple proposals, nb::tuple publish) {
+  auto started = std::chrono::steady_clock::now();
+  const bool copying = first.size() == 0;
+  if ((!copying && first.size() != 6) || last.size() != 6 || context.size() != 4 ||
+      publish.size() != 5 || ple_layer >= target_cache.size() ||
+      (copying ? proposals.size() != 1 : proposals.size() && proposals.size() != 4))
+    throw nb::value_error("Invalid MTP step arguments");
+  auto bind = [&](nb::tuple spec) {
+    auto& program = *nb::cast<PyProgram&>(spec[0]).program;
+    if (program.engine != self.engine.get()) throw nb::value_error("MTP replay engine mismatch");
+    RunOptions opts;
+    opts.split = nb::cast<int>(spec[1]);
+    opts.dispatch = nb::cast<int>(spec[2]);
+    opts.barriers = nb::cast<int>(spec[3]);
+    opts.min_run = nb::cast<int>(spec[4]);
+    opts.encode_early = nb::cast<bool>(spec[5]);
+    return std::pair{&program, opts};
+  };
+  auto [draft, dopt] = copying ? decltype(bind(first)){} : bind(first);
+  auto [verify, vopt] = bind(last);
+  nb::list leaves;
+  batch_mtp::feed(leaves, draft_cache);
+  if (leaves.size() != 4) throw nb::value_error("Invalid MTP draft bank count");
+  batch_mtp::feed(leaves, target_cache);
+  // Passing the history itself from Python would count as a third holder
+  // when the verifier recycles it. The private leaves list already roots it.
+  auto ple = nb::cast<nb::list>(target_cache[ple_layer].attr("cache"));
+  if (ple.size() != 4) throw nb::value_error("Invalid MTP history layout");
+  const auto* prev = as_array(ple[3]);
+  auto shared = [&](size_t j) {
+    return j >= leaves.size() || Py_REFCNT(PyList_GET_ITEM(leaves.ptr(), j)) > 2;
+  };
+  // Only cache leaves can be donated from Python. The copy verifier gets
+  // five borrowed arguments, then its fresh SSD panel and all cache leaves.
+  if (draft) {
+    for (int i : draft->clobbered_inputs) if (i < 3) return nb::none();
+  }
+  for (int i = 0; i < 4; ++i) if (shared(i)) return nb::none();
+  const size_t target_start = copying ? 10 : 4 + draft->outputs.size();
+  for (int i : verify->clobbered_inputs) {
+    if (i < (copying ? 5 : 3)) return nb::none();
+    if (size_t(i) >= target_start && shared(i - target_start + 4))
+      return nb::none();
+  }
+  batch_mtp::Inputs inputs{as_array(context[0]), as_array(context[1]), as_array(context[3])};
+  const auto* meta = as_array(context[2]);
+  batch_mtp::Inputs target;
+  target.reserve(leaves.size() - 4);
+  for (nb::handle leaf : leaves)
+    (inputs.size() < 7 ? inputs : target).push_back(as_array(leaf));
+  int mask = 0, limit = 0;
+  const mx::array* copy = nullptr;
+  std::vector<std::vector<int>> groups;
+  if (copying) {
+    copy = as_array(proposals[0]);
+  } else if (proposals.size()) {
+    mask = nb::cast<int>(proposals[0]);
+    copy = as_array(proposals[1]);
+    groups = nb::cast<std::vector<std::vector<int>>>(proposals[2]);
+    limit = nb::cast<int>(proposals[3]);
+  }
+  batch_mtp::Step step;
+  {
+    nb::gil_scoped_release release;
+    std::vector<mx::array> pending;
+    for (auto* a : inputs) if (!a->is_available()) pending.push_back(*a);
+    for (auto* a : target) if (!a->is_available()) pending.push_back(*a);
+    if (!meta->is_available()) pending.push_back(*meta);
+    if (!pending.empty()) mx::eval(std::move(pending));
+    auto gather = [&](const mx::array& ids) {
+      return batch_mtp::gather(*table.table, ids, *prev, mult, sizes, offsets, eos);
+    };
+    if (copying) {
+      step = batch_mtp::replay_copy(*self.engine, *verify, vopt, inputs, *meta, target, *copy, gather);
+    } else {
+      step = batch_mtp::replay(*self.engine, *draft, *verify, dopt, vopt, inputs, *meta, target,
+          [&](std::vector<mx::array>& proposed) {
+            if (copy) batch_mtp::overlay(proposed, mask, *copy, groups, limit);
+            return gather(proposed[0]);
+          });
+    }
+  }
+  auto& out = step.outputs;
+  if (!step.reason.empty()) {
+    return nb::make_tuple(step.reason, step.drafted ? stats_dict(step.draft, true) : nb::dict(),
+                          nb::dict(), step.bridge_ns, std::move(out));
+  }
+  auto move_leaf = [&](int i) { return nb::cast(std::move(out.at(i))); };
+  int end = batch_mtp::install_leaves(4, draft_cache, move_leaf);
+  if (batch_mtp::install_leaves(end, target_cache, move_leaf) != int(out.size()))
+    throw nb::value_error("Invalid MTP verify bank count");
+  auto slots = nb::cast<nb::tuple>(publish[1]);
+  const uint64_t n_slots = std::max<uint64_t>(1, uint64_t(slots.size()));
+  auto share = [&](uint64_t ns) -> int64_t { return int64_t((ns + n_slots / 2) / n_slots); };
+  auto stages = nb::cast<nb::dict>(publish[4]);
+  stages[copying ? "copy_rounds" : "draft_replay"] = 1;
+  stages["verify_replay"] = 1;
+  stages["commit_replay"] = 1;
+  stages[copying ? "ssd_copy_step" : "ssd_pair"] = 1;
+  stages[copying ? "ssd_copy_bridge_ns" : "ssd_bridge_ns"] = int64_t(step.bridge_ns);
+  const uint64_t step_ns = uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
+      std::chrono::steady_clock::now() - started).count());
+  stages[copying ? "ssd_copy_step_ns" : "ssd_pair_ns"] = int64_t(step_ns);
+  // Strictly host-monotonic RunStats intervals (never GPUEndTime fallback).
+  if (!copying) {
+    stages["ssd_draft_ns"] = int64_t(step.draft.wall_ns);
+    stages["ssd_verify_ns"] = int64_t(step.verify.wall_ns);
+    stages["ssd_encode_ns"] = int64_t(step.draft.encode_ns + step.verify.encode_ns);
+    stages["ssd_wait_ns"] = int64_t(step.draft.wait_ns + step.verify.wait_ns);
+    stages["draft_share_ns"] = share(step.draft.wall_ns);
+  } else {
+    stages["ssd_copy_verify_ns"] = int64_t(step.verify.wall_ns);
+    stages["ssd_encode_ns"] = int64_t(step.verify.encode_ns);
+    stages["ssd_wait_ns"] = int64_t(step.verify.wait_ns);
+  }
+  stages["verify_share_ns"] = share(step.verify.wall_ns);
+  stages["bridge_share_ns"] = share(step.bridge_ns);
+  stages["step_share_ns"] = share(step_ns);
+  auto delivered = batch_mtp::publish(nb::cast<nb::tuple>(publish[0]),
+      slots, target_cache, draft_cache, out[0], out[2], out[3],
+      publish[2], nb::cast<nb::tuple>(publish[3]), stages, mask);
+  return nb::make_tuple("", step.drafted ? stats_dict(step.draft, true) : nb::dict(),
+                        stats_dict(step.verify, true), step.bridge_ns,
+                        nb::make_tuple(move_leaf(1), move_leaf(2), delivered));
 }
 
 // ------------------------------------------------ MLX's buffer protocol
@@ -1292,6 +1439,31 @@ NB_MODULE(_engine, m) {
       "mb"_a = 0);
   // Fails with a TypeError when this module and mlx.core do not share types.
   m.def("abi_probe", [](const mx::array& a) { return (int64_t)a.size(); }, "a"_a);
+  m.def("batch_mtp_prepare", &batch_mtp::prepare, "states"_a, "slots"_a, "depth"_a,
+        "target"_a, "draft"_a, "carried"_a.none());
+  m.def("batch_mtp_feed", &batch_mtp::feed);
+  m.def("batch_mtp_install", &batch_mtp::install);
+  m.def("batch_mtp_publish", &batch_mtp::publish, "states"_a, "slots"_a, "target"_a,
+        "draft"_a, "packet"_a, "hidden"_a, "logits"_a, "result_type"_a,
+        "reasons"_a, "stages"_a, "mixed_mask"_a = 0);
+  nb::class_<batch_mtp::PromptIndex>(m, "BatchMtpPromptIndex")
+      .def(nb::init<nb::tuple>())
+      .def("block", &batch_mtp::PromptIndex::block);
+  m.def("batch_mtp_copy", &batch_mtp::copy_proposals, "states"_a, "slots"_a, "depth"_a,
+        "limit"_a, "shadow"_a, "mixed"_a = false);
+  m.def("batch_mtp_overlay", [](std::vector<mx::array> draft, int mask, const mx::array& copy,
+                                const std::vector<std::vector<int>>& groups, int limit) {
+    batch_mtp::overlay(draft, mask, copy, groups, limit);
+    draft.erase(draft.end() - 4, draft.end());
+    return draft;
+  });
+  m.def("batch_mtp_gather", [](PyPleSsdTable& table, const mx::array& ids,
+                                const mx::array& prev, const std::vector<int64_t>& mult,
+                                const std::vector<int64_t>& sizes,
+                                const std::vector<int64_t>& offsets, int eos) {
+    nb::gil_scoped_release release;
+    return batch_mtp::gather(*table.table, ids, prev, mult, sizes, offsets, eos);
+  });
   m.def("write_history_rows", &write_history_rows, "history"_a, "rows"_a, "offset"_a);
   m.def(
       "mmap_safetensors_buffer",
@@ -1661,6 +1833,18 @@ NB_MODULE(_engine, m) {
             }
             return out;
           });
+
+  nb::class_<dense::Loop>(m, "DenseMTP")
+      .def(nb::init<std::vector<int32_t>, int, std::vector<int32_t>, const std::vector<int32_t>&>())
+      .def("prepare", &dense::Loop::prepare)
+      .def("check", [](dense::Loop& loop, nb::list outputs, const std::vector<double>& draws, int depth) {
+        if (draws.size() < 7) throw std::invalid_argument("dense uniform count");
+        dense::Inputs arrays;
+        for (auto item : outputs) arrays.push_back(as_array(item));
+        dense::Decision r;
+        auto why = loop.check(arrays, draws.data(), depth, r);
+        return nb::make_tuple(why ? why : "", dense_record(r, depth));
+      });
 
   nb::class_<PyEngine>(m, "Engine")
       .def(
@@ -2050,6 +2234,35 @@ NB_MODULE(_engine, m) {
             return nb::make_tuple(reason, result);
           },
           "timeout_ms"_a)
+      .def("dense_replay", [](
+          PyEngine& self, PyProgram& program, nb::list inputs, dense::Loop& loop,
+          const std::vector<double>& draws, int depth, int first_leaf, bool rotary,
+          int max_rows, int limit, const std::vector<int>& banks, bool streaming,
+          int split, int extra_refs, int dispatch, int barriers, int min_run) {
+        nb::tuple kept(inputs);
+        dense::Inputs arrays;
+        for (auto item : kept) arrays.push_back(as_array(item));
+        dense::Burst result;
+        if (arrays.size() == program.program->inputs.size() &&
+            python_holders_exceed(program, kept, 2 + extra_refs)) {
+          result.reason = "state_shared";
+        } else {
+          RunOptions options;
+          options.split = split;
+          options.dispatch = dispatch;
+          options.barriers = barriers;
+          options.min_run = min_run;
+          nb::gil_scoped_release release;
+          result = loop.replay(*self.engine, *program.program, arrays, options, draws,
+                               depth, first_leaf, rotary, max_rows, limit, banks, streaming);
+        }
+        nb::list outputs, records;
+        for (auto& out : result.outputs) outputs.append(nb::cast(std::move(out)));
+        for (auto& r : result.records) records.append(dense_record(r, depth));
+        return nb::make_tuple(result.reason, outputs, records, result.executed, stats_dict(result.stats));
+      })
+      .def("batch_mtp_step", &batch_mtp_step)
+      .def("batch_mtp_copy_step", &batch_mtp_step)
       .def(
           "step_round",
           [](PyEngine& self,

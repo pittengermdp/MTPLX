@@ -963,6 +963,43 @@ def resolve_block_drafter_path(
     return None
 
 
+_DRAFTER_FP16_ENV = "MTPLX_BLOCK_DRAFTER_FP16"
+
+
+def _resolve_block_drafter_target_dtype(
+    target_dtype: mx.Dtype | None,
+) -> mx.Dtype | None:
+    """Resolve optional weight cast dtype for a loaded block drafter.
+
+    On M1/M2 GPUs (``Apple7``/``Apple8``, no hardware ``bfloat16`` ALU),
+    keeping a BF16 drafter forces FP32 software emulation across every linear,
+    Q4, attention, and selector op. When serving an FP16 pack on non-BF16
+    hardware, cast drafter weights/ring to native ``float16`` (safe because
+    ``FastBlockDrafterRuntime`` and ``BlockDrafter`` keep the residual stream
+    and post-sublayer ``gated_conv(side=1)`` in ``float32`` so >65,504
+    residuals never overflow). M3-M5+ GPUs with native BF16 keep BF16 unless
+    ``MTPLX_BLOCK_DRAFTER_FP16=1`` is explicitly set.
+    """
+
+    raw = (os.environ.get(_DRAFTER_FP16_ENV) or "").strip().lower()
+    if raw in _DISABLED_VALUES:
+        return None
+    if raw in {"1", "true", "on", "yes"}:
+        return mx.float16
+    if target_dtype is None or target_dtype != mx.float16:
+        return None
+    try:
+        from .. import nax_detect
+        from ..backends import fences
+
+        spec = fences.classify_apple_chip_tier(gpu_arch=nax_detect.gpu_architecture())
+        if spec is not None and not bool(spec.supports_bfloat):
+            return mx.float16
+    except Exception:
+        pass
+    return None
+
+
 def load_or_cached_block_drafter(
     rt: Any,
     path: str | Path,
@@ -1018,6 +1055,7 @@ def load_or_cached_block_drafter(
     forbid_q4_draft_head = draft_head_bits_raw in _DISABLED_VALUES
     explicit_q4_draft_head = draft_head_bits_raw in {"4", "q4", "1", "on", "true", "yes"}
     target_dtype = _detect_target_stream_dtype(text_model)
+    drafter_target_dtype = _resolve_block_drafter_target_dtype(target_dtype)
     cache_key = (
         str(resolved),
         effective_bits,
@@ -1029,6 +1067,7 @@ def load_or_cached_block_drafter(
         bool(forbid_q4_draft_head),
         bool(explicit_q4_draft_head),
         str(target_dtype),
+        str(drafter_target_dtype),
     )
     cache: dict[tuple[Any, ...], FastBlockDrafterRuntime] | None = getattr(rt, _CACHE_ATTR, None)
     if isinstance(cache, dict) and cache_key in cache:
@@ -1044,17 +1083,17 @@ def load_or_cached_block_drafter(
                     pass
         return cached_rt
 
-    # Keep BF16-trained block drafters in their native checkpoint dtype (BF16):
-    # real block-drafter SwiGLU MLP activations exceed float16's 65,504 ceiling and
-    # overflow to inf/NaN when downcast to FP16, whereas casting only the tiny
-    # taps/embed/LM-head boundary tensors keeps StaticContextRing in BF16 (never
-    # FP32), preserves 100% fused Metal / NAX Q4 speed, and keeps full acceptance.
+    # Keep BF16-trained block drafters in BF16 on native-BF16 Macs (M3-M5+),
+    # and run native FP16 weights + FP32 residual stream on non-BF16 Macs
+    # (M1/M2) serving FP16 packs so the block drafter avoids software BF16 emulation
+    # without overflowing >65,504 post-conv residuals.
     if hadamard_h32 is None:
         drafter = load_block_drafter(
             resolved,
             quant_bits=0 if effective_bits is None else effective_bits,
             quant_group_size=effective_group_size,
             quantize_selector=quantize_selector,
+            target_dtype=drafter_target_dtype,
         )
     else:
         drafter = load_block_drafter(
@@ -1062,6 +1101,7 @@ def load_or_cached_block_drafter(
             quant_bits=0,
             quant_group_size=effective_group_size,
             quantize_selector=quantize_selector,
+            target_dtype=drafter_target_dtype,
         )
         if effective_bits is not None and drafter_quantization_info(drafter) is None:
             quantize_block_drafter(
@@ -1308,11 +1348,14 @@ def _verify_site(rt: Any, *, is_widened: bool) -> ReplaySite:
             return "taps"
         return f"block_draft_verify_out[{index}]"
 
+    prog_limit, prog_bytes = _resolve_block_draft_site_budget()
     site = ReplaySite(
         VERIFY_SITE,
         output_names=output_name,
         split=_resolve_round_split(),
         settle_copies=True,
+        program_limit=prog_limit,
+        program_bytes=prog_bytes,
     )
     site.pin_from(lambda: _verify_pins(get_rt(), is_widened) if get_rt() is not None else [])
     site.pin_before_each_recording(lambda: _verify_live_pins_for(get_rt()))
@@ -1323,6 +1366,73 @@ def _verify_site(rt: Any, *, is_widened: bool) -> ReplaySite:
         setattr(rt, _VERIFY_SITE_ATTR, site)
     _engine_sites.SITES.add(site)
     return site
+
+
+def _resolve_block_draft_site_budget() -> tuple[int, int]:
+    """Scale ReplaySite program cache by host RAM to prevent multi-turn LRU thrash."""
+
+    try:
+        from ..system_memory import read_system_memory
+
+        reading = read_system_memory()
+        total_gib = (
+            int(reading.total_bytes) / float(1 << 30)
+            if reading is not None and int(reading.total_bytes) > 0
+            else 0.0
+        )
+    except Exception:
+        total_gib = 0.0
+    if total_gib >= 48.0:
+        return 192, 512 << 20
+    if total_gib >= 32.0:
+        return 144, 384 << 20
+    return 96, 256 << 20
+
+
+def _normalize_fused_prev_taps(
+    last_taps_3d: mx.array,
+    verify_width: int,
+    *,
+    last_committed_keep: int,
+    tap_unpad_on: bool,
+) -> mx.array:
+    """Normalize transitional ``prev_taps_3d`` row count to ``verify_width``.
+
+    Eliminates one-shot transition geometries like ``(w=8, obs=4)`` on 4->8
+    promotions and ``(w=4, obs=8)`` on 8->4 step-downs while keeping committed
+    rows ``[0, last_committed_keep)`` bit-identical and offset-0 contiguous.
+    """
+
+    if not tap_unpad_on:
+        return last_taps_3d
+    prev_tap_rows = int(last_taps_3d.shape[1])
+    if prev_tap_rows == int(verify_width):
+        return last_taps_3d
+    if prev_tap_rows < int(verify_width):
+        padded = mx.pad(
+            last_taps_3d,
+            [(0, 0), (0, int(verify_width) - prev_tap_rows), (0, 0)],
+        )
+        mx.eval(padded)
+        return padded
+    if int(last_committed_keep) <= int(verify_width):
+        sliced = private_copy(last_taps_3d[:, : int(verify_width), :])
+        mx.eval(sliced)
+        return sliced
+    return last_taps_3d
+
+
+def _resolve_dense_capacity_step(context_len: int) -> int:
+    """Choose a coarse dense KV capacity step aligned to MLX attention classes."""
+
+    ctx = max(0, int(context_len))
+    if ctx > 32768:
+        return 16384
+    if ctx > 16384:
+        return 8192
+    if ctx > 4096:
+        return 4096
+    return _QSA_CAPACITY_BUCKET
 
 
 def _resolve_round_split() -> int:
@@ -1429,11 +1539,14 @@ def _round_site(
                     out.append(arr)
         return out
 
+    prog_limit, prog_bytes = _resolve_block_draft_site_budget()
     site = ReplaySite(
         ROUND_SITE,
         output_names=output_name,
         split=_resolve_round_split(),
         settle_copies=True,
+        program_limit=prog_limit,
+        program_bytes=prog_bytes,
     )
     site.pin_from(pins)
     site.pin_before_each_recording(live_pins)
@@ -2220,6 +2333,7 @@ def _make_shadow_cache(cache: list[Any], plan: list[tuple[int, str, int]]) -> li
                 indexer_budget=entry.indexer_budget,
                 kv_i8=twin_kv_i8,
                 kv_dtype=getattr(entry, "_kv_dtype", None),
+                dense_window_widths=getattr(entry, "dense_window_widths", (4,)),
             )
         elif kind == "full_attn":
             twin = TensorOffsetKVCache(
@@ -2633,7 +2747,7 @@ def _classify_block_draft_decline(stage: str, reason: str) -> tuple[str, bool]:
 
 
 def _snapshot_site_fallback(site: Any) -> dict[str, int]:
-    fb = getattr(site, "fallback", None) if site is not None else None
+    fb = getattr(site, "counters", {}).get("fallback")
     if not isinstance(fb, dict):
         return {}
     return {str(k): int(v or 0) for k, v in fb.items() if int(v or 0) > 0}
@@ -2717,6 +2831,26 @@ class _BlockDraftAdapterReasonMixin:
                     self.propose_site_lifecycle = pl_map
                 pl_map[reason] = pl_map.get(reason, 0) + 1
         return reason
+
+
+def _outside_force_nax_env(
+    callback: Callable[[dict[str, Any]], None],
+) -> Callable[[dict[str, Any]], None]:
+    """``callback`` with S-Mode's W4A8 prefill switch out of the process environment.
+
+    The server may run other requests' scheduler steps from a prefill's progress
+    callback. They run in a fresh context, so the paused prefill's context-scoped
+    state stays its own, but they would read this switch, which is process-wide.
+    """
+
+    def call(payload: dict[str, Any]) -> None:
+        os.environ.pop("MTPLX_SMODE_PREFILL_W4A8_FORCE_NAX", None)
+        try:
+            callback(payload)
+        finally:
+            os.environ["MTPLX_SMODE_PREFILL_W4A8_FORCE_NAX"] = "1"
+
+    return call
 
 
 class BlockDraftTargetAdapter(_BlockDraftAdapterReasonMixin):
@@ -2940,6 +3074,7 @@ class BlockDraftTargetAdapter(_BlockDraftAdapterReasonMixin):
         self.fused_round_rounds: int = 0
         self.fused_round_native_rounds: int = 0
         self.prefill_chunks_total: int = 0
+        self.prefill_native_steps = 0
         self.prefill_chunks_tap_skipped: int = 0
         self.prefill_chunks_logits_dropped: int = 0
         self.prefill_tap_rows_captured: int = 0
@@ -3355,7 +3490,8 @@ class BlockDraftTargetAdapter(_BlockDraftAdapterReasonMixin):
         on_prompt_prefilled: Callable[[list[Any], mx.array], None] | None = None,
         gdn_boundary_sink: list[Any] | None = None,
         gdn_boundary_edges: tuple[int, ...] = (),
-        chunk_callback: Callable[[int, int], None] | None = None,
+        prefill_callback: Callable[[dict[str, Any]], None] | None = None,
+        prefill_started_s: float | None = None,
     ) -> tuple[mx.array, mx.array]:
         """Prefill ``prompt_ids`` capturing ``tail`` tap rows and promoting verify caches.
 
@@ -3363,6 +3499,7 @@ class BlockDraftTargetAdapter(_BlockDraftAdapterReasonMixin):
         session bank, prefills only the uncovered suffix ``prompt_ids[restored_length:]``
         while preserving identical target KV/GDN/PLE state.
         """
+        from ..generation import _PrefillCoverage
 
         total = len(prompt_ids)
         if total <= 0:
@@ -3385,6 +3522,8 @@ class BlockDraftTargetAdapter(_BlockDraftAdapterReasonMixin):
         eff_tail = max(0, int(tail))
         tap_from = max(start_pos, total - eff_tail) if eff_tail > 0 else total
         self.prefill_chunks_total = 0
+        self.prefill_native_steps = 0
+        self.prefill_coverage = _PrefillCoverage()
         self.prefill_chunks_tap_skipped = 0
         self.prefill_chunks_logits_dropped = 0
         self.prefill_tap_rows_captured = 0
@@ -3420,17 +3559,6 @@ class BlockDraftTargetAdapter(_BlockDraftAdapterReasonMixin):
                 except Exception:
                     lookahead_ctx = contextlib.nullcontext()
 
-            # Between two chunks the server may run other requests' scheduler
-            # steps from ``chunk_callback``, so a short request queued behind
-            # this prefill starts after one chunk instead of after the whole
-            # prompt. Those steps run in a fresh context, so this prefill's
-            # context-scoped state (the PLE lookahead, the QSA row target, the
-            # attention phase) stays its own. Not under S-Mode: its W4A8
-            # prefill sets MTPLX_SMODE_PREFILL_W4A8_FORCE_NAX in the process
-            # environment for the length of this prefill, which a forward of
-            # another request would read.
-            yield_between_chunks = chunk_callback is not None and self.smode_session is None
-
             smode_moe_ctx: Any = contextlib.nullcontext()
             smode_rot8_ctx: Any = contextlib.nullcontext()
             prev_force_nax_env: str | None = None
@@ -3457,6 +3585,8 @@ class BlockDraftTargetAdapter(_BlockDraftAdapterReasonMixin):
                     prev_force_nax_env = os.environ.get("MTPLX_SMODE_PREFILL_W4A8_FORCE_NAX")
                     os.environ["MTPLX_SMODE_PREFILL_W4A8_FORCE_NAX"] = "1"
                     set_force_nax_env = True
+                    if prefill_callback is not None:
+                        prefill_callback = _outside_force_nax_env(prefill_callback)
 
             from ..one_copy import prefill_rows_scope, prefill_rows_target
 
@@ -3469,7 +3599,7 @@ class BlockDraftTargetAdapter(_BlockDraftAdapterReasonMixin):
             try:
                 with (
                     prefill_rows_scope(_qsa_rows),
-                    lookahead_ctx,
+                    lookahead_ctx as lookahead,
                     attention_phase("prefill"),
                     self._vision_scope_factory(),
                     smode_moe_ctx,
@@ -3478,7 +3608,13 @@ class BlockDraftTargetAdapter(_BlockDraftAdapterReasonMixin):
                 ):
                     _gen_mod = None
                     _inforward_hooks = None
-                    if gdn_boundary_sink is not None and self.vision_splice is None:
+                    first_safe_end = 0
+                    if gdn_boundary_sink is not None:
+                        if self.vision_splice is not None:
+                            # Only natural chunk ends after the last complete image.
+                            plan = getattr(gdn_boundary_sink, "plan", None)
+                            image_spans = getattr(plan, "image_spans", ())
+                            first_safe_end = image_spans[-1][1] if image_spans else total
                         try:
                             from .. import generation as _gen_mod
 
@@ -3492,9 +3628,19 @@ class BlockDraftTargetAdapter(_BlockDraftAdapterReasonMixin):
                             _gen_mod = None
                             _inforward_hooks = None
                     want_reduced_flag = self.tap_capture_mode == "next_attn_hc"
-                    for chunk_idx, (start, end) in enumerate(spans, start=1):
+                    phase_start = (
+                        time.perf_counter()
+                        if prefill_started_s is None
+                        else float(prefill_started_s)
+                    )
+                    suffix_total = max(0, int(total) - int(start_pos))
+                    from ..batching.v3_scheduler import owner_prefill_spans
+
+                    reads = owner_prefill_spans(spans, prompt_ids, self.vision_splice, lookahead)
+                    for chunk_idx, (start, end) in enumerate(reads, start=1):
                         if abort_check is not None and abort_check():
                             raise _BlockDraftAborted()
+                        chunk_started_s = time.perf_counter()
                         last = end == total
                         chunk_len = end - start
                         capture_this_chunk = bool(self.tap_layers and eff_tail > 0 and end > tap_from)
@@ -3525,7 +3671,9 @@ class BlockDraftTargetAdapter(_BlockDraftAdapterReasonMixin):
                             if _inforward_hooks is not None and _capture_rows
                             else contextlib.nullcontext()
                         )
-                        with _cap_ctx:
+                        # A boundary can run a peer's entire prefill. Only the
+                        # actual trunk forward belongs to this request.
+                        with _cap_ctx, self.prefill_coverage.forward():
                             chunk_logits = _forward_prefill_chunk(
                                 self.text_model,
                                 chunk_ids,
@@ -3535,6 +3683,7 @@ class BlockDraftTargetAdapter(_BlockDraftAdapterReasonMixin):
                                 logits_keep=1,
                                 taps=taps,
                             )
+                        self.prefill_native_steps = self.prefill_coverage.native_steps
                         _captured = (
                             _inforward_hooks[1](self.cache)
                             if _inforward_hooks is not None and _capture_rows
@@ -3581,7 +3730,7 @@ class BlockDraftTargetAdapter(_BlockDraftAdapterReasonMixin):
                                     position_base=0,
                                     hidden_chunk=None,
                                 )
-                            if not last:
+                            if not last and end >= first_safe_end:
                                 _gen_mod._capture_gdn_boundary(gdn_boundary_sink, end, self.cache)
                         del _captured, _cap_leaves
                         self.prefill_chunks_total += 1
@@ -3592,12 +3741,45 @@ class BlockDraftTargetAdapter(_BlockDraftAdapterReasonMixin):
                         self.prefill_tap_rows_skipped += chunk_rows_skipped
                         self.prefill_tap_rows_captured += chunk_rows_captured
                         self.prefill_tokens_completed = int(end)
-                        if not last and yield_between_chunks and chunk_callback is not None:
-                            # Progress reporting must never break the prefill;
-                            # a cancelled client is caught by ``abort_check``
-                            # at the top of the next chunk.
+                        if prefill_callback is not None:
                             try:
-                                chunk_callback(int(end), int(total))
+                                now_s = time.perf_counter()
+                                chunk_elapsed = max(0.0, now_s - chunk_started_s)
+                                elapsed = max(0.0, now_s - phase_start)
+                                new_done = max(0, int(end) - int(start_pos))
+                                chunk_tok_s = (
+                                    float(chunk_len) / chunk_elapsed
+                                    if chunk_elapsed > 0.0 and chunk_len > 0
+                                    else None
+                                )
+                                cumulative_tok_s = (
+                                    float(new_done) / elapsed
+                                    if elapsed > 0.0 and new_done > 0
+                                    else None
+                                )
+                                prefill_callback(
+                                    {
+                                        "phase": "chunk",
+                                        "prompt_tokens": int(total),
+                                        "tokens_done": int(end),
+                                        "tokens_total": int(total),
+                                        "cached_tokens": int(start_pos),
+                                        "new_prefill_tokens": int(suffix_total),
+                                        "elapsed_s": elapsed,
+                                        "started_s": phase_start,
+                                        "prefill_tok_s": cumulative_tok_s,
+                                        "cumulative_prefill_tok_s": cumulative_tok_s,
+                                        "prefill_wall_tok_s": cumulative_tok_s,
+                                        "live_prefill_tok_s": (
+                                            chunk_tok_s
+                                            if chunk_tok_s is not None
+                                            else cumulative_tok_s
+                                        ),
+                                        "chunk_size": int(chunk_len),
+                                        "chunk_elapsed_s": chunk_elapsed,
+                                        "chunk_prefill_tok_s": chunk_tok_s,
+                                    }
+                                )
                             except Exception:
                                 pass
                         if (chunk_idx % 4) == 0:
@@ -3808,6 +3990,23 @@ class BlockDraftTargetAdapter(_BlockDraftAdapterReasonMixin):
                     runtime=rt,
                 )
                 if qsa_plan is not None:
+                    # MLX small-query attention classes in _dense_lane_rows are
+                    # bit-identical across 1..8 query rows, so block-draft
+                    # verify widths (e.g. 4, 6, 8) share the dense-lane bucket.
+                    if 1 <= block_size <= 8:
+                        widths = {4, block_size}
+                        if block_size >= 6:
+                            widths.add(6)
+                        qsa_plan.dense_window_widths = tuple(sorted(widths))
+                    # Above 32K (rows-gather lane), coarsen default 8K buckets to
+                    # 16K (matching _next_power_of_two_bucket) so multi-turn 66K+
+                    # agent traffic hits half as many bucket geometries.
+                    if (
+                        ctx >= 32768
+                        and int(qsa_plan.bucket) > 0
+                        and not os.environ.get("MTPLX_QWEN4_FIXED_M4_CAPACITY_BUCKET", "").strip()
+                    ):
+                        qsa_plan.bucket = max(int(qsa_plan.bucket), 16384)
                     min_dense = min(_QSA_CAPACITY_BUCKET, int(qsa_plan.indexer_budget))
                     if int(qsa_plan.dense_bucket) < min_dense:
                         qsa_plan.dense_bucket = min_dense
@@ -3889,7 +4088,7 @@ class BlockDraftTargetAdapter(_BlockDraftAdapterReasonMixin):
             qsa_capacity_bucket=_QSA_CAPACITY_BUCKET,
             qsa_capacity_plan=qsa_plan,
             qsa_kv_int8=use_qsa_kv_int8,
-            dense_capacity_step=_QSA_CAPACITY_BUCKET,
+            dense_capacity_step=_resolve_dense_capacity_step(self.length),
         )
         i8_layers = sum(
             1
@@ -6586,7 +6785,14 @@ class BlockDraftTargetAdapter(_BlockDraftAdapterReasonMixin):
         captures_flat = outputs[2:capture_end]
         state_out = outputs[capture_end:state_end]
 
-        # Rebind live cache & release input leaf references so MLX donates KV banks in place.
+        # Rebinding can free convolution histories for use as scratch during
+        # recording. Keep them alive until the trace closes so input writes
+        # stay stable. KV banks and the large recurrent matrices can still donate.
+        recording_histories = None
+        if use_deferred_gdn and ticket is not None and ticket.kind == "record":
+            recording_histories = [self.cache[idx].cache[0] for idx, _ in self._deferred_gdn_specs]
+            if use_deferred_ple:
+                recording_histories.extend(self.cache[spec[0]].cache[2] for spec in self._deferred_ple_specs)
         _rebind_live_cache(self.cache, self._state_plan, state_out)
         if self.is_widened:
             if fast_deferred:
@@ -6654,6 +6860,8 @@ class BlockDraftTargetAdapter(_BlockDraftAdapterReasonMixin):
 
         if ticket is not None:
             ticket.finish(outputs)
+
+        del recording_histories
 
         # Single evaluation boundary: submit the whole verify step asynchronously for
         # in-place KV donation, then sync only the tiny host-consumed outputs.
@@ -7047,7 +7255,7 @@ def pack_block_draft_ring_snapshot(
     max_bytes: int = BLOCK_DRAFT_RING_MAX_PERSIST_BYTES,
     producer_identity: str | None = None,
 ) -> dict[str, Any] | None:
-    """Pack a bounded, detached snapshot of a DFlash2 context ring for RAM/SSD persistence.
+    """Pack a bounded, detached snapshot of the draft context ring for RAM/SSD persistence.
 
     Extracts only the valid logical tail ``[keep_start, end)`` (clamped to
     ``min(window, max_rows)``) into private evaluated tensors so persisted
@@ -7151,7 +7359,7 @@ def _packed_ring_covers_length(payload: Any, target_end: int) -> bool:
 
 
 def extract_ring_snapshot_from_entry(entry: Any, target_pos: int) -> dict[str, Any] | None:
-    """Read a persisted DFlash2 ring snapshot covering ``target_pos`` from a SessionBankEntry."""
+    """Read a persisted draft ring snapshot covering ``target_pos`` from a SessionBankEntry."""
     if entry is None or int(target_pos) <= 0:
         return None
     aux_map = getattr(entry, "boundary_aux_state", None)
@@ -7183,15 +7391,8 @@ def extract_ring_snapshot_from_entry(entry: Any, target_pos: int) -> dict[str, A
     return best_cand
 
 
-def restore_block_draft_ring_snapshot(
-    payload: Any,
-    drafter_rt: Any,
-    *,
-    expected_end: int | None = None,
-    headroom: int = 0,
-    initial_capacity: int | None = None,
-) -> Any | None:
-    """Rehydrate a packed DFlash2 ring snapshot into a fresh ``drafter_rt`` ring."""
+def _checked_ring_span(payload: Any, drafter_rt: Any) -> tuple[int, int] | None:
+    """Validate the producer and saved tensors before taking a session lease."""
     if not isinstance(payload, Mapping) or int(payload.get("version") or 0) != 1:
         return None
     spec = getattr(drafter_rt, "spec", None)
@@ -7226,6 +7427,24 @@ def restore_block_draft_ring_snapshot(
             or tuple(v.shape) != (1, int(spec.num_kv_heads), orig_rows, int(spec.head_dim))
         ):
             return None
+    return orig_start, orig_end
+
+
+def restore_block_draft_ring_snapshot(
+    payload: Any,
+    drafter_rt: Any,
+    *,
+    expected_end: int | None = None,
+    headroom: int = 0,
+    initial_capacity: int | None = None,
+) -> Any | None:
+    """Rehydrate a packed draft ring snapshot into a fresh ``drafter_rt`` ring."""
+    span = _checked_ring_span(payload, drafter_rt)
+    if span is None:
+        return None
+    orig_start, orig_end = span
+    spec = drafter_rt.spec
+    keys, values = payload["keys"], payload["values"]
     eff_end = orig_end if expected_end is None else int(expected_end)
     if not (orig_start < eff_end <= orig_end):
         return None
@@ -7546,6 +7765,93 @@ def _choose_adaptive_round_width(
     return 4 if gain < ratio * (1.0 - h) else 8
 
 
+@dataclass
+class _PromptCopy:
+    """Request-private lookup over the original prompt, including a restored prefix."""
+
+    factory: Any
+    limit: int
+    support: int
+    shadow: bool
+    allow_wide: bool
+    index: Any = None
+    continue_at: int = -1
+    promotions: int = 0
+    probes: int = 0
+    hits: int = 0
+    rounds: int = 0
+    drafted: int = 0
+    accepted: int = 0
+    full: int = 0
+    native_verify: int = 0
+    compiled_observe: int = 0
+
+    def propose(self, prompt, tokens, width, remaining):
+        if len(tokens) < 10 or width not in (4, 8):
+            return None
+        if self.index is None:
+            self.index = self.factory(tuple(prompt))
+        self.probes += 1
+        # Widen only an uninterrupted, fully accepted run. A new ten-token
+        # match must cover all seven proposals. Keep the neural policy intact.
+        block = None
+        if width == 4 and self.allow_wide and remaining >= 8 and self.continue_at == len(tokens):
+            block = self.index.block(tokens, 8, self.limit, self.support)
+            self.promotions += int(block is not None)
+        if block is None:
+            block = self.index.block(tokens, width, self.limit, self.support)
+        self.hits += int(block is not None)
+        return None if self.shadow else block
+
+    def record(self, width, accepted, emitted, route, token_count):
+        # Do not credit a stop token, discarded suffix, correction or bonus.
+        retained = min(accepted, emitted)
+        self.continue_at = token_count if retained == width - 1 else -1
+        self.rounds += 1
+        self.drafted += width - 1
+        self.accepted += retained
+        self.full += int(retained == width - 1)
+        self.native_verify += int(route == "native")
+
+    def stats(self):
+        return {
+            "context_copy_active": self.rounds > 0,
+            "context_copy_probes": self.probes,
+            "context_copy_rounds": self.rounds,
+            "context_copy_drafted_tokens": self.drafted,
+            "context_copy_accepted_tokens": self.accepted,
+            "context_copy_accepted_blocks": self.full,
+            "context_copy_verify_rows": {
+                "prompt_matches": self.hits,
+                "shadow": int(self.shadow),
+                "width_8_promotions": self.promotions,
+                "native_verify_rounds": self.native_verify,
+                "compiled_ring_observations": self.compiled_observe,
+            },
+        }
+
+
+def _linear_prompt_copy(rt, adapter, support, allow_wide):
+    from ..context_copy import context_copy_batched_enabled, context_copy_enabled
+    from ..generation import _default_lossless_block_drafter_family
+
+    if not _default_lossless_block_drafter_family(rt):
+        return None, "model"
+    if not context_copy_enabled() or not context_copy_batched_enabled():
+        return None, "disabled"
+    # The Qwen4 control/media range starts at EOS. Do not cross a boundary.
+    limit = int(getattr(adapter.text_model.args, "eos_id", 0) or 0)
+    if not limit or limit < support:
+        return None, "token_range"
+    native = _engine_runtime.native_module() if _engine_runtime.enabled() else None
+    factory = getattr(native, "BatchMtpPromptIndex", None)
+    if factory is None or not hasattr(factory, "block"):
+        logging.getLogger(__name__).warning("Qwen4 copy lookup unavailable in the loaded native build")
+        return None, "native_index_unavailable"
+    shadow = os.getenv("MTPLX_CONTEXT_COPY_BATCHED", "").lower() == "shadow"
+    return _PromptCopy(factory, limit, support, shadow, allow_wide), None
+
+
 def generate_block_draft(
     rt: Any,
     prompt_ids: Sequence[int],
@@ -7567,7 +7873,6 @@ def generate_block_draft(
     restored_logits: mx.array | None = None,
     restored_ring: Any | None = None,
     abort_check: Callable[[], bool] | None = None,
-    prefill_chunk_callback: Callable[[int, int], None] | None = None,
     capture_final_state: bool = False,
     final_state_out: dict[str, Any] | None = None,
     on_prompt_prefilled: Callable[[list[Any], mx.array], None] | None = None,
@@ -7575,6 +7880,12 @@ def generate_block_draft(
     gdn_boundary_sink: list[Any] | None = None,
     gdn_boundary_edges: tuple[int, ...] = (),
     thinking_guard: ThinkingGuardConfig | None = None,
+    prefill_callback: Callable[[dict[str, Any]], None] | None = None,
+    prefill_started_s: float | None = None,
+    cache_source: str | None = None,
+    ssd_cache_hit: bool = False,
+    ssd_cached_tokens: int = 0,
+    ssd_restore_s: float = 0.0,
 ) -> BlockDraftGenerationResult:
     """Generate tokens using a compiled/native block drafter serving lane."""
 
@@ -7727,7 +8038,6 @@ def generate_block_draft(
         t_last_mask: int | None = None,
     ) -> dict[str, Any]:
         return {
-            "prefill_native_steps": None,
             "fused_round_time_s": round(float(fused_round_time_s), 6),
             "drafted_tokens": int(drafted_tokens),
             "rejected_drafts": int(rejected_drafts),
@@ -7812,6 +8122,7 @@ def generate_block_draft(
                 else None
             ),
             extra={
+                "prefill_native_steps": None,
                 **_base_draft_telemetry(
                     counts={},
                     avg_acc=0.0,
@@ -7859,7 +8170,65 @@ def generate_block_draft(
     else:
         tap_tail = min(len(prompt_ids), int(eff_window))
     prefill_started = time.perf_counter()
+    eff_prefill_started_s = (
+        prefill_started if prefill_started_s is None else float(prefill_started_s)
+    )
+    eff_restored_len = (
+        max(0, min(int(restored_length), len(prompt_ids)))
+        if restored_cache is not None and int(restored_length) > 0
+        else 0
+    )
+    eff_cache_source = cache_source or ("ram" if eff_restored_len > 0 else "none")
+    if prefill_callback is not None and prefill_started_s is None and len(prompt_ids) > 0:
+        try:
+            prefill_callback(
+                {
+                    "phase": "started",
+                    "prompt_tokens": int(len(prompt_ids)),
+                    "tokens_done": int(eff_restored_len),
+                    "tokens_total": int(len(prompt_ids)),
+                    "cached_tokens": int(eff_restored_len),
+                    "new_prefill_tokens": max(0, int(len(prompt_ids)) - int(eff_restored_len)),
+                    "elapsed_s": 0.0,
+                    "started_s": eff_prefill_started_s,
+                }
+            )
+        except Exception:
+            pass
     aborted = False
+
+    def _emit_prefill_cancelled() -> None:
+        if prefill_callback is None:
+            return
+        abort_prefill_s = max(0.0, time.perf_counter() - prefill_started)
+        abort_wall_s = max(0.0, time.perf_counter() - eff_prefill_started_s)
+        abort_done = max(
+            int(eff_restored_len),
+            min(int(len(prompt_ids)), int(adapter.prefill_tokens_completed)),
+        )
+        try:
+            prefill_callback(
+                {
+                    "phase": "cancelled",
+                    "prefill_time_s": float(abort_prefill_s),
+                    "prompt_eval_time_s": float(abort_prefill_s),
+                    "prompt_tokens": int(len(prompt_ids)),
+                    "tokens_done": int(abort_done),
+                    "tokens_total": int(len(prompt_ids)),
+                    "cached_tokens": int(eff_restored_len),
+                    "new_prefill_tokens": max(0, int(abort_done) - int(eff_restored_len)),
+                    "elapsed_s": float(abort_wall_s),
+                    "started_s": float(eff_prefill_started_s),
+                    "cache_hit": bool(eff_restored_len > 0),
+                    "cache_source": eff_cache_source,
+                    "ssd_cache_hit": bool(ssd_cache_hit),
+                    "ssd_cached_tokens": int(ssd_cached_tokens),
+                    "ssd_restore_s": float(ssd_restore_s),
+                }
+            )
+        except Exception:
+            pass
+
     try:
         last_logits, prompt_taps = adapter.prefill(
             prompt_ids,
@@ -7872,15 +8241,12 @@ def generate_block_draft(
             on_prompt_prefilled=on_prompt_prefilled,
             gdn_boundary_sink=gdn_boundary_sink,
             gdn_boundary_edges=gdn_boundary_edges,
-            # Only when asked: an adapter that predates the keyword keeps working.
-            **(
-                {"chunk_callback": prefill_chunk_callback}
-                if prefill_chunk_callback is not None
-                else {}
-            ),
+            prefill_callback=prefill_callback,
+            prefill_started_s=eff_prefill_started_s,
         )
     except _BlockDraftAborted:
         total_s = time.perf_counter() - started_all
+        _emit_prefill_cancelled()
         return BlockDraftGenerationResult(
             tokens=[],
             text="",
@@ -7924,6 +8290,8 @@ def generate_block_draft(
                 "prefill_cancelled": True,
                 "prefill_tokens_completed": int(adapter.prefill_tokens_completed),
                 "prefill_total_steps": int(adapter.prefill_chunks_total),
+                "prefill_native_steps": getattr(adapter, "prefill_native_steps", None),
+                "prefill_routes": getattr(getattr(adapter, "prefill_coverage", None), "routes", None),
                 "prefill_capture_skip": {
                     "enabled": bool(capture_skip_flag or bounded_window is not None),
                     "bounded_ring_tail": bounded_window,
@@ -7944,9 +8312,54 @@ def generate_block_draft(
                 "thinking_guard": guard.summary() if guard is not None else {},
             },
         )
+    except BaseException:
+        _emit_prefill_cancelled()
+        raise
     first_token = _sample_single_row(last_logits, draft_sampler, rng)
     prefill_s = time.perf_counter() - prefill_started
     ttft_s = time.perf_counter() - started_all
+    if prefill_callback is not None:
+        try:
+            wall_elapsed_s = max(0.0, time.perf_counter() - eff_prefill_started_s)
+            new_tokens = max(0, int(len(prompt_ids)) - int(eff_restored_len))
+            wall_tok_s = (
+                float(new_tokens) / wall_elapsed_s
+                if wall_elapsed_s > 0.0 and new_tokens > 0
+                else None
+            )
+            compute_elapsed = max(0.0, float(prefill_s))
+            compute_tok_s = (
+                float(new_tokens) / compute_elapsed
+                if compute_elapsed > 0.0 and new_tokens > 0
+                else None
+            )
+            prefill_callback(
+                {
+                    "phase": "completed",
+                    "prefill_time_s": float(compute_elapsed),
+                    "prompt_eval_time_s": float(compute_elapsed),
+                    "prompt_tokens": int(len(prompt_ids)),
+                    "tokens_done": int(len(prompt_ids)),
+                    "tokens_total": int(len(prompt_ids)),
+                    "cached_tokens": int(eff_restored_len),
+                    "new_prefill_tokens": int(new_tokens),
+                    "elapsed_s": float(wall_elapsed_s),
+                    "started_s": float(eff_prefill_started_s),
+                    "prefill_tok_s": (
+                        compute_tok_s if compute_tok_s is not None else wall_tok_s
+                    ),
+                    "prefill_compute_tok_s": compute_tok_s,
+                    "prefill_wall_tok_s": wall_tok_s,
+                    "cache_hit": bool(eff_restored_len > 0),
+                    "cache_source": eff_cache_source,
+                    "ssd_cache_hit": bool(ssd_cache_hit),
+                    "ssd_cached_tokens": int(ssd_cached_tokens),
+                    "ssd_restore_s": float(ssd_restore_s),
+                    "ssd_suffix_tokens": int(new_tokens) if ssd_cache_hit else 0,
+                }
+            )
+        except Exception:
+            pass
 
     _cb_raised_excs: list[BaseException] = []
     _raw_token_callback = token_callback
@@ -8001,6 +8414,8 @@ def generate_block_draft(
     tree_lookup_hits = 0
     tree_lookup_accepted = 0
     tree_skipped_propose_rounds = 0
+    prompt_copy = None
+    copy_disabled = "tree" if tree_active else "proposal_route"
     tree_last_retained_mask_u32: int | None = None
     history_tail: list[int] = (
         [int(t) for t in prompt_ids[-8192:]] + [int(first_token)]
@@ -8293,9 +8708,12 @@ def generate_block_draft(
     prompt_taps = None
 
     if len(tokens) < max_tokens and not stopped:
+        from ..batching.v3_scheduler import current_round_context
+
         assert ring is not None
         anchor = int(first_token)
         overlap_submit_on = _env_flag(_OVERLAP_SUBMIT_ENV, default=True)
+        owner_pending = getattr(current_round_context(), "owner_work_pending", None)
         pending_post: Callable[[], None] | None = None
         cb_error: list[BaseException] = []
 
@@ -8355,6 +8773,7 @@ def generate_block_draft(
         _demote_on_cb_exc = False
         try:
             if can_fused_round:
+                copy_disabled = "fused_round"
                 block_size = int(spec.block_size)
                 tap_dim = len(spec.tap_layers) * int(adapter.hidden_size)
                 tap_dtype = ring.dtype
@@ -8611,6 +9030,13 @@ def generate_block_draft(
                     if last_taps_3d is None:
                         last_taps_3d = mx.zeros((1, verify_width, tap_dim), dtype=tap_dtype)
                         mx.eval(last_taps_3d)
+                    else:
+                        last_taps_3d = _normalize_fused_prev_taps(
+                            last_taps_3d,
+                            verify_width,
+                            last_committed_keep=last_committed_keep,
+                            tap_unpad_on=tap_unpad_on,
+                        )
                     width_counts[verify_width] = width_counts.get(verify_width, 0) + 1
                     extra_draft_token: int | None = None
                     if not overlap_submit_on and pending_post is not None:
@@ -8896,6 +9322,7 @@ def generate_block_draft(
                         and has_next_round
                         and not guard_steering_now
                         and _delay_ms <= 0.0
+                        and not (owner_pending and owner_pending())
                     ):
                         _r_num = rounds
                         _vw = verify_width
@@ -8981,6 +9408,15 @@ def generate_block_draft(
                     )
                 )
                 nf_sampler_params_arr: mx.array | None = None
+                if (
+                    can_gpu_chain_propose
+                    and adapter.is_widened
+                    and adapter._can_compile_verify
+                    and exactness != "smode_extreme"
+                ):
+                    prompt_copy, copy_disabled = _linear_prompt_copy(
+                        rt, adapter, int(resolved_cand_width or 0), 8 in early_depth_candidates
+                    )
                 if can_gpu_chain_propose and not draft_sampler.greedy:
                     _nf_nuc = 1.0 if (spec.head is not ProposalHead.PAIRWISE) else 0.0
                     nf_sampler_params_arr = mx.array(
@@ -9159,12 +9595,42 @@ def generate_block_draft(
 
                         round_tree: DraftTree | None = None
                         tree_parent_q: dict[int, SparseDistribution] | None = None
-                        used_root_lookup = False
                         gpu_block_ids_mx: mx.array | None = None
                         gpu_cand_ids_mx: mx.array | None = None
                         gpu_q_probs_mx: mx.array | None = None
                         u_acc_round: mx.array | None = None
                         u_smp_round: mx.array | None = None
+                        copied = (
+                            prompt_copy.propose(prompt_ids, tokens, verify_width, max_tokens - len(tokens))
+                            if prompt_copy is not None and not is_depth_probe
+                            else None
+                        )
+                        used_root_lookup = copied is not None
+                        if copied is not None:
+                            # Commit before starting any SSD work. A skipped
+                            # observe+propose still owes the previous kept taps.
+                            _flush_pending_commit()
+                            if pending_obs is not None:
+                                p_taps, p_pos, p_keep = pending_obs
+                                pending_obs = None
+                                before = drafter_rt.observe_compiled
+                                drafter_rt.observe(ring, p_taps[:p_keep], position=p_pos, sync=False)
+                                prompt_copy.compiled_observe += drafter_rt.observe_compiled - before
+                            active_drafts, gpu_block_ids_mx, gpu_cand_ids_mx, gpu_q_probs_mx = copied
+                            verify_width = propose_width = len(active_drafts) + 1
+                            active_q_rows = []
+                            extra_draft_tok_nf = None
+                            if not draft_sampler.greedy:
+                                # Keep the seeded draw positions. Never inspect
+                                # a draft or acceptance draw to choose a source.
+                                if nf_prefetched_rng is not None and nf_prefetched_rng[:3] == (
+                                    propose_width, verify_width, True
+                                ):
+                                    u_acc_round, u_smp_round = nf_prefetched_rng[4:]
+                                else:
+                                    rng.random(propose_width - 1)
+                                nf_prefetched_rng = None
+                            progress_heartbeat.tick()
                         if tree_active:
                             assert tree_budget_eff is not None and tree_max_depth is not None
                             max_tree_drafts = min(tree_budget_eff - 1, tree_max_depth)
@@ -9612,17 +10078,6 @@ def generate_block_draft(
                             if (pacing_delay_fn is not None and need_next_round)
                             else 0.0
                         )
-                        if token_callback is not None and emitted_chunk:
-                            if (
-                                overlap_submit_on
-                                and need_next_round
-                                and not guard_steering_now
-                                and _nf_delay_ms <= 0.0
-                            ):
-                                _nf_chunk = emitted_chunk
-                                pending_post = lambda _c=_nf_chunk: token_callback(_c)
-                            else:
-                                token_callback(emitted_chunk)
                         if tree_active and added > 0:
                             history_tail.extend(int(t) for t in produced[:added])
                             if len(history_tail) > 16384:
@@ -9635,7 +10090,9 @@ def generate_block_draft(
                             bonus_tokens += 1
                         else:
                             correction_tokens += 1
-                        if rounds == 1 and verify_width == int(spec.block_size):
+                        if copied is not None:
+                            prompt_copy.record(verify_width, acc_int, len(emitted_chunk), step.route, len(tokens))
+                        elif rounds == 1 and verify_width == int(spec.block_size):
                             acc0 = acc_int
                             if acc0 >= 5:
                                 accept_s_ema, accept_f_ema = 6.5, 0.8
@@ -9651,20 +10108,23 @@ def generate_block_draft(
                             accept_s_ema, accept_f_ema, p_hat = _update_censored_accept_ema(
                                 accept_s_ema, accept_f_ema, acc_int, verify_width
                             )
-                        if verify_width == 4:
-                            if acc_int >= 3:
-                                consec_full_short += 1
-                            else:
-                                consec_full_short = 0
-                        else:
-                            consec_full_short = 0
+                        if copied is None:
+                            consec_full_short = (
+                                consec_full_short + 1 if verify_width == 4 and acc_int >= 3 else 0
+                            )
 
                         commit_keep = added if (0 < added < keep) else keep
-                        can_defer_commit = bool(
+                        # A callback may hand the owner to a waiting stream.
+                        # Finish rebinding and committing before that handoff.
+                        defer_post = (
                             overlap_submit_on
                             and need_next_round
                             and not guard_steering_now
                             and _nf_delay_ms <= 0.0
+                            and not (owner_pending and owner_pending())
+                        )
+                        can_defer_commit = bool(
+                            defer_post
                             and is_real_drafter
                             and is_real_adapter
                             and not tree_active
@@ -9706,6 +10166,12 @@ def generate_block_draft(
                             dt_com = time.perf_counter() - t2
                             commit_s += dt_com
                             progress_heartbeat.tick()
+                        if token_callback is not None and emitted_chunk:
+                            if defer_post:
+                                pending_post = lambda _c=emitted_chunk: token_callback(_c)
+                            else:
+                                token_callback(emitted_chunk)
+                        # Do not train the neural depth or latency priors on prompt matches.
                         if depth_ctrl is not None and not used_root_lookup:
                             depth_ctrl.observe(
                                 verify_width=verify_width,
@@ -10002,6 +10468,9 @@ def generate_block_draft(
                 t_last_mask=tree_last_retained_mask_u32,
             ),
             "deferred_gdn_rounds": int(adapter.deferred_gdn_rounds),
+            "prompt_copy": prompt_copy.stats() if prompt_copy is not None else {
+                "context_copy_disabled_reason": copy_disabled,
+            },
             "fused_round_rounds": int(adapter.fused_round_rounds),
             "fused_round_native_rounds": int(adapter.fused_round_native_rounds),
             "verify_width_counts": dict(width_counts),
@@ -10013,6 +10482,8 @@ def generate_block_draft(
                 adapter.tap_capture_mode if adapter.is_widened else "layer_hidden"
             ),
             "prefill_tokens_completed": int(adapter.prefill_tokens_completed),
+            "prefill_native_steps": getattr(adapter, "prefill_native_steps", None),
+            "prefill_routes": getattr(getattr(adapter, "prefill_coverage", None), "routes", None),
             "prefill_capture_skip": {
                 "enabled": bool(capture_skip_flag or bounded_window is not None),
                 "bounded_ring_tail": bounded_window,

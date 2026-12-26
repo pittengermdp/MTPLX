@@ -112,8 +112,9 @@ STOCK_ARM = (
 #   paired       gate+up in one launch (PR #8), down rotation left standalone
 #   paired_h32   both, which is what production serves today
 #
-# MTPLX_QWEN4_MOE_COALESCED stays 0 in every arm: the port does not implement it,
-# so an arm that turned it on would only measure a known gap.
+# MTPLX_QWEN4_MOE_COALESCED stays 0 in every arm. The port runs the same launches bit for
+# bit, but Python's paired gate and up prefills a prompt of more than 32 rows differently,
+# so an arm with the lane on would disagree from the first token for another reason.
 ARMS: dict[str, dict[str, str]] = {
     "stock": {key: "0" for key in STOCK_ARM},
     "paired": {

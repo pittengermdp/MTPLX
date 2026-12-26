@@ -5,18 +5,15 @@
 //! and whether it is installed (in the pack or a local cache), is
 //! `mtplx_models::drafter::status`.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-use mtplx_models::drafter::{has_weights, status};
-use mtplx_models::pull::{Progress, PullOptions, env_token, pull_to};
+use mtplx_models::drafter::{DrafterStatus, status};
+use mtplx_models::pull::env_token;
 use mtplx_models::updates::{
     ComponentRequest, UpdateFailure, component_destination, fetch_models_manifest, manifest_entry,
     pull_optional_component,
 };
 use serde_json::{Map, Value, json};
-
-use super::events::{Events, Transfer};
-use super::report::is_nonzero_file;
 
 const GIB: u64 = 1 << 30;
 
@@ -155,62 +152,40 @@ pub async fn auto_fetch(
     }
     // As Python's, a drafter already in the Hugging Face cache counts as
     // installed.
-    let status = status(request.pack, Some(request.repo_id), None, true)?;
-    let drafter_repo = status.repo_id.clone()?;
+    let found = status(request.pack, Some(request.repo_id), None, true)?;
+    let drafter_repo = found.repo_id.clone()?;
     // A pack's own JSON names this folder, so it must stay inside the pack:
     // Python joins it unchecked, and `..` would land the drafter elsewhere.
-    if status.installed || !status.default_in_lossless || !is_inside_pack(&status.target_subdir) {
+    if found.installed || !found.default_in_lossless || !is_inside_pack(&found.target_subdir) {
         return None;
     }
-    if !ram_eligible(status.family, effective_ram()) {
+    if !ram_eligible(found.family, effective_ram()) {
         return None;
     }
-    let dest: PathBuf = request.pack.join(&status.target_subdir);
-    let options = PullOptions {
-        endpoint: request.endpoint.to_owned(),
-        revision: status.revision.clone().unwrap_or_else(|| "main".to_owned()),
-        ..PullOptions::default()
+    let failure = match fetch(request, &found, &drafter_repo, emit).await {
+        Ok(pulled) => {
+            let after = status(request.pack, Some(request.repo_id), None, true);
+            return Some(json!({
+                "attempted": true,
+                "installed": after.is_none_or(|after| after.installed),
+                "drafter_repo_id": drafter_repo,
+                "destination": pulled.get("path"),
+                "size_bytes": pulled.get("size_bytes"),
+            }));
+        }
+        Err(failure) => failure,
     };
-    let mut events = Events::new(Transfer::Drafter, &drafter_repo, &dest);
-    let notes = request.notes;
-    let label = drafter_repo.clone();
-    let outcome = pull_to(&drafter_repo, &dest, &options, |progress| {
-        if notes && matches!(progress, Progress::Planned { .. }) {
+    // Python probes the Hub first; a listing that fails is the same
+    // "unreachable" and attempts nothing.
+    if failure.phase == "metadata" {
+        if request.notes {
             eprintln!(
-                "[mtplx] fetching block drafter ({label}, one time; skip with --no-drafter)..."
+                "[mtplx] block drafter not fetched (model hub unreachable); using native MTP"
             );
         }
-        for event in events.on_progress(progress) {
-            emit(event);
-        }
-    })
-    .await;
-    let failure = match outcome {
-        // Python probes the Hub first; a listing that fails is the same
-        // "unreachable" and attempts nothing.
-        Err(failure) if failure.phase == "metadata" => {
-            if notes {
-                eprintln!(
-                    "[mtplx] block drafter not fetched (model hub unreachable); using native MTP"
-                );
-            }
-            return None;
-        }
-        Ok(summary) => match verify(&dest) {
-            Ok(()) => {
-                return Some(json!({
-                    "attempted": true,
-                    "installed": true,
-                    "drafter_repo_id": drafter_repo,
-                    "destination": dest.display().to_string(),
-                    "size_bytes": summary.total_bytes,
-                }));
-            }
-            Err(message) => message,
-        },
-        Err(failure) => failure.error.to_string(),
-    };
-    if notes {
+        return None;
+    }
+    if request.notes {
         eprintln!(
             "[mtplx] block drafter unavailable offline ({failure}); falling back to native MTP"
         );
@@ -219,8 +194,37 @@ pub async fn auto_fetch(
         "attempted": true,
         "installed": false,
         "fallback": "mtp",
-        "error": failure,
+        "error": failure.message,
     }))
+}
+
+/// The staged pull of the drafter `found` names into the pack, its events
+/// through `emit`; with `request.notes`, Python's note once it starts.
+async fn fetch(
+    request: &Request<'_>,
+    found: &DrafterStatus,
+    drafter_repo: &str,
+    emit: &mut (impl FnMut(Value) + Send),
+) -> Result<Map<String, Value>, UpdateFailure> {
+    let destination = component_destination(request.pack, &found.target_subdir)?;
+    let token = env_token();
+    let component = ComponentRequest {
+        repo_id: drafter_repo,
+        destination: &destination,
+        endpoint: request.endpoint,
+        token: token.as_deref(),
+        revision: found.revision.as_deref(),
+    };
+    pull_optional_component(&component, &mut |event: Value| {
+        if request.notes && matches!(event["event"].as_str(), Some("start" | "resume")) {
+            eprintln!(
+                "[mtplx] fetching block drafter ({drafter_repo}, one time; skip with \
+                 --no-drafter)..."
+            );
+        }
+        emit(event);
+    })
+    .await
 }
 
 /// A refusal before any transfer: Python's default phase, `download`.
@@ -329,19 +333,6 @@ pub async fn install_optional_drafter(
         after.map_or(Value::Null, |after| after.to_value()),
     );
     Ok(result)
-}
-
-/// The check Python makes before it swaps a drafter in.
-fn verify(dest: &Path) -> Result<(), String> {
-    if is_nonzero_file(&dest.join("config.json")) && has_weights(dest) {
-        Ok(())
-    } else {
-        Err(
-            "downloaded optional drafter is incomplete: missing config.json or .safetensors \
-             weight file"
-                .to_owned(),
-        )
-    }
 }
 
 #[cfg(test)]

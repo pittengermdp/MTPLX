@@ -29,7 +29,7 @@ pub mod kernels;
 
 use std::collections::BTreeMap;
 
-use mlx_rs::ops::indexing::{IndexOp, take_axis};
+use mlx_rs::ops::indexing::{IndexOp, put_along_axis, take_axis};
 use mlx_rs::ops::{argsort_axis, concatenate, zeros_dtype};
 use mlx_rs::{Array, Device, Dtype, Stream};
 
@@ -436,6 +436,49 @@ impl RoutePlan {
         })
     }
 
+    /// The ordering of a prompt chunk's routes `indices`, its inverse from one scatter in place of a second sort:
+    /// a permutation has one inverse, so both give the same array.
+    ///
+    /// # Errors
+    ///
+    /// Fails when MLX rejects an operation.
+    pub fn of_chunk(indices: &Array) -> Result<Self> {
+        let flat = crate::stock_step!("flatten", indices.flatten(None, None)?)?;
+        let order = crate::stock_step!("argsort", argsort_axis(&flat, 0)?)?;
+        let sorted_idx = as_u32(&crate::stock_step!(
+            "take_axis",
+            take_axis(&flat, &order, 0)?
+        )?)?;
+        let places = Array::arange::<i32, u32>(None, order.shape()[0], None)?;
+        let inv_order =
+            crate::stock_step!("scatter", put_along_axis(&places, &order, &places, 0)?)?;
+        Ok(Self {
+            order,
+            inv_order,
+            sorted_idx,
+            schedules: std::rc::Rc::new(std::cell::RefCell::new(Vec::new())),
+        })
+    }
+
+    /// The token row each of the sorted pairs reads, `per_token` pairs a token.
+    ///
+    /// # Errors
+    ///
+    /// Fails when MLX rejects an operation.
+    pub fn token_rows(&self, per_token: i32) -> Result<Array> {
+        let per_token = Array::from_int(per_token).as_dtype(self.order.dtype())?;
+        Ok(self
+            .order
+            .floor_divide(&per_token)?
+            .as_dtype(Dtype::Uint32)?)
+    }
+
+    /// Where each pair of the routes stands in expert order.
+    #[must_use]
+    pub fn inv_order(&self) -> &Array {
+        &self.inv_order
+    }
+
     /// The schedule these routes produce for a tile-row count of `bm`, if a launch has already built one.
     ///
     /// Keyed by `bm` alone, because the plan is the rest of the key: the arrays are built over this plan's
@@ -726,6 +769,40 @@ impl Lut4Switch {
         plan: Option<&RoutePlan>,
     ) -> Result<(Array, bool, Option<RoutePlan>)> {
         self.forward_as(x, indices, sorted, true, plan)
+    }
+
+    /// Whether calls of `dtype` rows run the tile kernel here: aligned sizes, a 16-bit type, a GPU with tensor
+    /// units.
+    ///
+    /// # Errors
+    ///
+    /// Fails when MLX cannot name the default device.
+    pub fn tiles(&self, dtype: Dtype) -> Result<bool> {
+        Ok(self.holds_its_shapes()
+            && self.output_dims() % kernels::BN == 0
+            && self.input_dims() % kernels::BK == 0
+            && matches!(dtype, Dtype::Bfloat16 | Dtype::Float16)
+            && crate::tensor_units()
+            && on_gpu()?)
+    }
+
+    /// The projection of a prompt chunk's pairs in expert order, `[pairs, 1, out]`, and whether it carries the
+    /// folded rotation: with `row_map`, pair `i` reads row `row_map[i]` of `x` in place; without, row `i`. Only
+    /// where [`Lut4Switch::tiles`] holds.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the shapes do not fit the projection, or when MLX rejects a launch.
+    pub fn forward_sorted(
+        &self,
+        x: &Array,
+        row_map: Option<&Array>,
+        plan: &RoutePlan,
+        pre_rotated: bool,
+    ) -> Result<(Array, bool)> {
+        let rows = x.reshape(&[-1, 1, self.input_dims()])?;
+        let y = self.project(&rows, plan.sorted_idx(), row_map, pre_rotated, Some(plan))?;
+        Ok((y, self.out_h32))
     }
 
     fn forward_as(
