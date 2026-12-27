@@ -634,10 +634,9 @@ matches and copies nothing. The counts are in a response's speculation statistic
   the Speed and the Quality pack, at 4 and 8 rows.
 - **The repeating rows** hold beyond the noise: on was faster in 20 of 20 pairs, and the verify counts say why. In a
   second run, at load up to 96, it was faster in 12 of 12.
-- **The other rows are not settled.** No probe matched, so both arms ran the same rounds, and what the code adds there
-  is the lookup: 22 us once for 12,890 tokens and 10 ns a round, timed alone, against verifies of 17 to 64 ms. That does
-  not explain a slower round, yet on was the slower arm in most pairs at 4 rows, here and in the calm pairs of the rerun
-  below.
+- **The other rows are not a cost of copying.** No probe matched, so both arms ran the same rounds, and what the code
+  adds there is the lookup: 22 us once for 12,890 tokens and 10 ns a round, timed alone, against verifies of 17 to 64
+  ms. Switched on and off between the rounds of one answer, copying costs nothing that shows (below).
 - **The speeds are not a quiet machine's.** Load was 11 to 27, beside production and other sessions' builds, and the
   verify alone moved up to twofold between runs of one row. Rows of different widths ran minutes apart: with the widths
   interleaved, 8-row verifies took the same time in a 4-row lane as in an 8-row one.
@@ -687,11 +686,19 @@ Eight rows is Python's default for a greedy stream; 4 is `MTPLX_BLOCK_DRAFT_WIDT
   second (in the order of the second table), Python 3.1.0 at 8 rows at 337, 330, 97 and 89, and Python 3.0.0 at 231,
   182, 99 and 93.
 - **Copying on and off, again.** In the same rounds, at 4 rows, on was faster in 34 of 36 pairs on the repeating prompts
-  (medians 1.46 and 1.74). **Whether it costs anything on the others is open.** Over all 36 pairs on was faster in 15
-  (medians 0.95 and 0.98), but in the 14 pairs with both loads under 18 it was faster in 2, median 0.84. By server round
-  the verify time, on over off, ran from 0.59 to 1.51. The code runs the same verify in a round without a match, so load
-  or the order of the servers may be the cause: the two arms were separate servers, minutes apart. A quiet run of these
-  prompts alone, on and off, would settle it.
+  (medians 1.46 and 1.74). On the others it was faster in 15 of 36 (medians 0.95 and 0.98), and in 2 of the 14 pairs
+  with both loads under 18, median 0.84.
+- **Where nothing matches, a round costs the same with copying on.** Switched between the rounds of one answer at 4
+  rows, in blocks of four (on off off on, then the reverse), on ran at 1.008 of off's speed (95% interval 0.995 to
+  1.023, 976 blocks, 16 answers of 512 tokens): 1.012 (0.988 to 1.031) at 3,205 tokens and 1.005 (0.986 to 1.028) at
+  12,890. The same blocks with copying off throughout gave 0.993 (0.980 to 1.007). The text was the same every time.
+  Load was 55 at the start and 60 at the end, which such close pairs share. The test that switched it ran in process
+  with a wired limit of 1 and is not in the tree: it calls `with_context_copy` before every `lane_step`.
+- **Whole answers cannot show it on this machine.** 48 pairs in one process, the order swapped, gave 0.96 (0.91 to
+  1.01), and 8 rounds of separate servers in a balanced order 0.92 (0.80 to 1.11), at loads up to 71; neighbouring runs
+  of one setting differed as much. Why on was slower in the 14 calm pairs is not known. The 8-row rounds that its server
+  had also run do not seem to be the reason: with the repeating prompts mixed in, on against off was 1.02 (0.88 to
+  1.17).
 - **Settings.** All: Speed pack, MLX 0.32.2, `MTPLX_GPU_KEEPALIVE=0 MTPLX_WIRED_LIMIT_BYTES=45900000000`, one model copy
   at a time, every prompt sent once untimed first. Port: `serve --block-width 4` or `8`. Both Pythons: production's own
   arguments and environment, less its port, with `--fan-mode default --ssd-session-cache off --no-auth`. 3.1.0 ran from
