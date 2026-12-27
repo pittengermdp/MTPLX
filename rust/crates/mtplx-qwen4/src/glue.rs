@@ -422,6 +422,14 @@ impl<P: Joinable> Projections<P> {
         }
     }
 
+    /// The arrays a call reads: the joined projection's, whose storage its parts share, or each part's.
+    pub(crate) fn arrays(&self) -> Vec<&Array> {
+        match self {
+            Self::Joined { joined, .. } => joined.arrays(),
+            Self::Separate(parts) => parts.iter().flat_map(Joinable::arrays).collect(),
+        }
+    }
+
     /// The one projection that gives every output: the joined one, or a lone part.
     pub(crate) fn whole(&self) -> Option<&P> {
         match self {

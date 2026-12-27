@@ -1,18 +1,23 @@
 //! A decode forward's launches, recorded and handed back to MLX ([`mtplx_replay`]).
 //!
 //! A gated-delta layer makes the same dozen launches at every position: nothing in it reads the offset, and its
-//! caches keep one size. So do an attention layer's read before its attention, and its write and expert block after
-//! it. MLX still builds and walks a graph for all of them in every forward. With the switch on, the first forward of
-//! a kind records those launches, and later ones hand them to MLX as one operation. The attention itself, whose
-//! shapes move with the position, stays as it is.
+//! caches keep one size. So does an attention layer up to the point where it writes its cache, with the rows'
+//! rotations as arguments, and again from what its rows attended to. MLX still builds and walks a graph for all of
+//! them in every forward. With the switch on, the first forward of a kind records those launches, and later ones hand
+//! them to MLX as one operation.
 //!
-//! [`Site`] decides what serves: a recording has to give MLX's bits on two forwards first, and a layer it refuses
-//! stays on MLX.
+//! What lies between, the cache writes, the key selection and the attention, has shapes that move with the position
+//! and stays on MLX. There the switch turns a row-stable verify's selections, one small graph a row, into one for all
+//! its rows ([`crate::qsa`]), and replays the pooling of a completed key block.
+//!
+//! [`Site`] decides what replays: a recording has to give MLX's bits on two forwards first, and a layer it refuses
+//! stays on MLX. Rows select together once that has given the masks and blocks they get one by one.
 //!
 //! The values inside a replay never exist, so a forward's observer is not handed them, as with
 //! [`mtplx_mlx::FusedExperts`]. Turning that lane off turns replay off too.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::sync::OnceLock;
 
 use mtplx_mlx::mlx_rs::{Array, Dtype};
@@ -20,6 +25,7 @@ use mtplx_mlx::moe_grouped::MAX_ROWS;
 use mtplx_mlx::{FusedExperts, RowStable, RowStableKernels};
 use mtplx_replay::{Recorder, Report, Site};
 
+use crate::attention::{Attended, Entered};
 use crate::fused::{FreeRows, Fused};
 use crate::gdn::GdnCache;
 use crate::hyper::Read;
@@ -72,13 +78,28 @@ impl Drop for LaunchReplay {
     }
 }
 
+/// What a layer's token mixer does beyond its plain forward.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Mixing {
+    Plain,
+    /// A recurrence returns the projected rows as well.
+    Capture,
+    /// The INT8 KV lane attends, and opens the output gate itself.
+    Int8,
+}
+
+impl Mixing {
+    const fn int8(on: bool) -> Self {
+        if on { Self::Int8 } else { Self::Plain }
+    }
+}
+
 /// What a forward's launches depend on beside its arrays.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct Kind {
     rows: i32,
     q8: bool,
-    /// A capture returns the projected rows as well.
-    capture: bool,
+    mixing: Mixing,
     row_stable: Option<RowStableKernels>,
     free_rows: bool,
 }
@@ -86,7 +107,7 @@ struct Kind {
 impl Kind {
     /// The kind of a forward of these streams, or `None` when it has to be built: replays serve a few rows of one
     /// sequence, on the lanes that make a layer a dozen launches.
-    fn of(streams: &Array, q8: bool, capture: bool) -> Option<Self> {
+    fn of(streams: &Array, q8: bool, mixing: Mixing) -> Option<Self> {
         let &[1, rows @ 1..=MAX_ROWS, _] = streams.shape() else {
             return None;
         };
@@ -98,21 +119,74 @@ impl Kind {
         serves.then(|| Self {
             rows,
             q8,
-            capture,
+            mixing,
             row_stable: RowStable::kernels(),
             free_rows: FreeRows::active(),
         })
     }
 }
 
+/// Whether a cheaper way to the same result may serve.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Verdict {
+    /// Not compared yet: do both.
+    Open,
+    Proven,
+    Refused,
+}
+
+/// Whether a layer's row-stable selections may be made for all rows at once, by their count and the size of the
+/// context.
+#[derive(Default)]
+pub(crate) struct JoinedRows(RefCell<HashMap<(i32, u32), Verdict>>);
+
+impl JoinedRows {
+    /// Whether `rows` rows may select together over `blocks` pooled blocks.
+    pub(crate) fn verdict(&self, rows: i32, blocks: i32) -> Verdict {
+        let kind = (rows, size_class(blocks));
+        self.0.borrow().get(&kind).copied().unwrap_or(Verdict::Open)
+    }
+
+    /// Files whether that gave each row what it gets on its own.
+    pub(crate) fn judge(&self, rows: i32, blocks: i32, same: bool) {
+        let verdict = if same {
+            Verdict::Proven
+        } else {
+            Verdict::Refused
+        };
+        self.0
+            .borrow_mut()
+            .insert((rows, size_class(blocks)), verdict);
+    }
+
+    /// The kinds that stay row by row.
+    fn refused(&self) -> Vec<String> {
+        self.0
+            .borrow()
+            .iter()
+            .filter(|(_, verdict)| **verdict == Verdict::Refused)
+            .map(|((rows, size), _)| format!("{rows} rows at once over 2^{size} blocks differ"))
+            .collect()
+    }
+}
+
+/// The power of two `blocks` rounds up to: MLX chooses how to multiply and to sort by size.
+fn size_class(blocks: i32) -> u32 {
+    blocks.unsigned_abs().next_power_of_two().trailing_zeros()
+}
+
 /// One layer's recordings.
 pub(crate) struct LayerReplay {
+    layer: usize,
     /// A recurrent layer, whole.
     whole: Site<Kind>,
-    /// The read of the token mixer's input.
-    read: Site<Kind>,
-    /// From the token mixer's output to the layer's.
-    rest: Site<Kind>,
+    /// An attention layer up to its cache: the read, and what its rows give on their own.
+    enter: Site<Kind>,
+    /// An attention layer from what its rows attended to.
+    leave: Site<Kind>,
+    /// Blocks of indexer keys pooled, by their count.
+    pool: Site<i32>,
+    pub(crate) joined: JoinedRows,
 }
 
 /// A layer's output streams and the mixed input of its token mixer.
@@ -126,9 +200,12 @@ impl LayerReplay {
     pub(crate) fn new(recorder: Recorder, layer: usize) -> Self {
         let site = |part: &str| Site::new(recorder, format!("layer {layer} {part}"));
         Self {
+            layer,
             whole: site("whole"),
-            read: site("read"),
-            rest: site("rest"),
+            enter: site("enter"),
+            leave: site("leave"),
+            pool: Site::new(recorder, format!("layer {layer} pool")),
+            joined: JoinedRows::default(),
         }
     }
 
@@ -148,8 +225,13 @@ impl LayerReplay {
         weights: impl FnOnce() -> Result<Vec<Array>>,
         build: impl Fn(Array, GdnCache) -> Result<(Out, GdnCache)>,
     ) -> Result<Option<Out>> {
+        let mixing = if cache.capture {
+            Mixing::Capture
+        } else {
+            Mixing::Plain
+        };
         let (Some(kind), Some(conv), Some(state)) = (
-            Kind::of(hidden, q8, cache.capture),
+            Kind::of(hidden, q8, mixing),
             cache.conv.clone(),
             cache.state.clone(),
         ) else {
@@ -158,7 +240,7 @@ impl LayerReplay {
         let inputs = [hidden.clone(), conv, state];
         let made = self.whole.call(kind, &inputs, weights, |inputs| {
             let [hidden, conv, state] = arrays(inputs)?;
-            let cache = GdnCache::holding(conv, state, kind.capture);
+            let cache = GdnCache::holding(conv, state, kind.mixing == Mixing::Capture);
             let ((streams, mixed), left) = build(hidden, cache)?;
             let left = left.into_parts().ok_or_else(|| {
                 Error::Unsupported("the recurrence did not run in one launch".into())
@@ -177,69 +259,115 @@ impl LayerReplay {
         Ok(Some((streams, mixed)))
     }
 
-    /// The read of `hidden` before the token mixer, or `None` when it has to be built with `build`.
+    /// An attention layer's read of `hidden` and what its rows, rotated by `tables`, give on their own; `None` when
+    /// it has to be built with `build`. `int8` when the INT8 KV lane serves the forward.
     ///
     /// # Errors
     ///
     /// As [`LayerReplay::whole`].
-    pub(crate) fn read(
+    pub(crate) fn enter(
         &self,
         hidden: &Array,
+        (cos, sin): &(Array, Array),
         q8: bool,
+        int8: bool,
         weights: impl FnOnce() -> Result<Vec<Array>>,
-        build: impl Fn(Array) -> Result<Read>,
-    ) -> Result<Option<Read>> {
-        let Some(kind) = Kind::of(hidden, q8, false) else {
+        build: impl Fn(Array, &(Array, Array)) -> Result<(Read, Entered)>,
+    ) -> Result<Option<(Read, Entered)>> {
+        let Some(kind) = Kind::of(hidden, q8, Mixing::int8(int8)) else {
             return Ok(None);
         };
-        let inputs = [hidden.clone()];
-        let made = self.read.call(kind, &inputs, weights, |inputs| {
-            let [hidden] = arrays(inputs)?;
-            let read = build(hidden)?;
+        let inputs = [hidden, cos, sin].map(Clone::clone);
+        let made = self.enter.call(kind, &inputs, weights, |inputs| {
+            let [hidden, cos, sin] = arrays(inputs)?;
+            let (read, entered) = build(hidden, &(cos, sin))?;
             if !read.is_doubled() {
                 return Err(Error::Unsupported(
                     "the read did not run in a kernel".into(),
                 ));
             }
-            Ok(vec![read.mixed, read.inject])
+            Ok([read.mixed, read.inject]
+                .into_iter()
+                .chain(entered.into_arrays())
+                .collect())
         })?;
         made.map(|made| {
-            let [mixed, inject] = made.try_into().map_err(|_| wrong_outputs())?;
-            Ok(Read::doubled(mixed, hidden.clone(), inject))
+            let mut made = made.into_iter();
+            let (Some(mixed), Some(inject)) = (made.next(), made.next()) else {
+                return Err(wrong_outputs());
+            };
+            let entered = Entered::holding(made).ok_or_else(wrong_outputs)?;
+            Ok((Read::doubled(mixed, hidden.clone(), inject), entered))
         })
         .transpose()
     }
 
-    /// The layer's output from its mixer's `read` and output `block`, or `None` when it has to be built with
-    /// `build`.
+    /// An attention layer's output from its `read` and what its rows `attended` to, or `None` when it has to be
+    /// built with `build`.
     ///
     /// # Errors
     ///
     /// As [`LayerReplay::whole`].
-    pub(crate) fn rest(
+    pub(crate) fn leave(
         &self,
         read: &Read,
-        block: &Array,
+        attended: &Attended,
         q8: bool,
         weights: impl FnOnce() -> Result<Vec<Array>>,
-        build: impl Fn(&Read, &Array) -> Result<Array>,
+        build: impl Fn(&Read, &Attended) -> Result<Array>,
     ) -> Result<Option<Array>> {
-        let Some(kind) = Kind::of(&read.streams, q8, false).filter(|_| read.is_doubled()) else {
+        let mixing = Mixing::int8(attended.gate.is_none());
+        let Some(kind) = Kind::of(&read.streams, q8, mixing).filter(|_| read.is_doubled()) else {
             return Ok(None);
         };
-        let inputs = [&read.mixed, &read.streams, &read.inject, block].map(Clone::clone);
-        let made = self.rest.call(kind, &inputs, weights, |inputs| {
-            let [mixed, streams, inject, block] = arrays(inputs)?;
-            Ok(vec![build(&Read::doubled(mixed, streams, inject), &block)?])
+        let inputs: Vec<Array> = [&read.mixed, &read.streams, &read.inject, &attended.out]
+            .into_iter()
+            .chain(&attended.gate)
+            .cloned()
+            .collect();
+        let made = self.leave.call(kind, &inputs, weights, |inputs| {
+            let (first, gate) = inputs.split_at_checked(4).ok_or_else(wrong_outputs)?;
+            let [mixed, streams, inject, out] = arrays(first)?;
+            let gate = gate.first().cloned();
+            let read = Read::doubled(mixed, streams, inject);
+            Ok(vec![build(&read, &Attended { out, gate })?])
         })?;
         made.map(|made| made.into_iter().next().ok_or_else(wrong_outputs))
             .transpose()
     }
 
+    /// `count` blocks pooled from their raw keys and rotations, or `None` when they have to be built with `build`.
+    ///
+    /// # Errors
+    ///
+    /// As [`LayerReplay::whole`].
+    pub(crate) fn pool(
+        &self,
+        count: i32,
+        inputs: &[Array; 3],
+        weights: impl FnOnce() -> Result<Vec<Array>>,
+        build: impl Fn(&[Array; 3]) -> Result<[Array; 2]>,
+    ) -> Result<Option<[Array; 2]>> {
+        if count > MAX_ROWS {
+            return Ok(None);
+        }
+        let made = self.pool.call(count, inputs, weights, |inputs| {
+            build(&arrays(inputs)?).map(Vec::from)
+        })?;
+        made.map(|made| made.try_into().map_err(|_| wrong_outputs()))
+            .transpose()
+    }
+
     pub(crate) fn report(&self, report: &mut Report) {
-        for site in [&self.whole, &self.read, &self.rest] {
+        for site in [&self.whole, &self.enter, &self.leave] {
             site.report(report);
         }
+        self.pool.report(report);
+        let selection = format!("layer {} selection", self.layer);
+        let refused = self.joined.refused().into_iter();
+        report
+            .refused
+            .extend(refused.map(|why| format!("{selection}: {why}")));
     }
 }
 
@@ -248,4 +376,26 @@ fn arrays<const N: usize>(inputs: &[Array]) -> Result<[Array; N]> {
         .to_vec()
         .try_into()
         .map_err(|_| Error::Config(format!("{} arrays for a replay of {N}", inputs.len())))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{JoinedRows, Verdict};
+
+    /// A comparison settles its row count and size class, and no other.
+    #[test]
+    fn a_difference_keeps_its_kind_row_by_row() {
+        let joined = JoinedRows::default();
+        assert_eq!(joined.verdict(4, 600), Verdict::Open);
+        joined.judge(4, 600, true);
+        joined.judge(3, 600, false);
+        for blocks in [513, 600, 1024] {
+            assert_eq!(joined.verdict(4, blocks), Verdict::Proven);
+            assert_eq!(joined.verdict(3, blocks), Verdict::Refused);
+        }
+        for (rows, blocks) in [(4, 512), (4, 1025), (2, 600)] {
+            assert_eq!(joined.verdict(rows, blocks), Verdict::Open);
+        }
+        assert_eq!(joined.refused(), ["3 rows at once over 2^10 blocks differ"]);
+    }
 }

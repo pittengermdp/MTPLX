@@ -11,7 +11,7 @@ use mtplx_mlx::mlx_rs::transforms::{async_eval, eval};
 use mtplx_mlx::mlx_rs::{Array, Dtype};
 use mtplx_replay::Report as ReplayReport;
 
-use crate::attention::{Attention, KvCache, Rope};
+use crate::attention::{Attended, Attention, KvCache, Rope};
 use crate::block::{BlockDrafter, DraftRing, DraftRow, Scored};
 use crate::config::{Config, LayerType};
 use crate::draft_vocab::DraftVocab;
@@ -87,11 +87,12 @@ impl Layer {
         self.mlp_hc.write(&read, &block)
     }
 
-    /// The arrays a decode forward reads beside its streams and its cache, those of an attention mixer left out.
+    /// The arrays a decode forward reads beside its streams and its cache.
     fn arrays(&self) -> Result<Vec<Array>> {
         let mut arrays = self.attn_hc.arrays()?;
-        if let Mixer::Linear(gdn) = &self.mixer {
-            arrays.extend(gdn.arrays()?);
+        match &self.mixer {
+            Mixer::Linear(gdn) => arrays.extend(gdn.arrays()?),
+            Mixer::Full(attn) => arrays.extend(attn.arrays()),
         }
         arrays.extend(self.mlp_hc.arrays()?);
         arrays.extend(self.moe.fused_arrays());
@@ -1240,8 +1241,8 @@ impl Model {
     /// out ([`mtplx_mlx::FusedExperts`] turns that off). With `q8` (a verify
     /// forward, [`verify_lane`]) both reads take S-Mode's 8-bit read, the
     /// attention block's write folded into the expert read; the layer's last
-    /// write stays its own. A recurrent layer that replays ([`LaunchReplay`])
-    /// hands out none of them, an attention layer only `mixer_in` and `mixer`.
+    /// write stays its own. A layer that replays ([`LaunchReplay`]) hands out
+    /// none of them but an attention layer's `mixer_in`.
     fn layer_forward(
         &self,
         layer: &Layer,
@@ -1281,30 +1282,64 @@ impl Model {
                 return Ok(out);
             }
         }
-        let replayed = match &layer.replay {
-            Some(replay) => replay.read(
-                &hidden,
-                q8,
-                || layer.arrays(),
-                |hidden| layer.read(hidden, q8),
-            )?,
-            None => None,
-        };
-        let read = match replayed {
-            Some(read) => read,
-            None => layer.read(hidden, q8)?,
-        };
+        if let (Mixer::Full(attn), LayerCaches::One(cache)) = (&layer.mixer, &mut caches) {
+            return self.attention_forward(layer, attn, hidden, q8, &mut cache.kv, observe);
+        }
+        let read = layer.read(hidden, q8)?;
         observe("mixer_in", &read.mixed);
         let block = self.mix(layer, &read.mixed, caches)?;
         observe("mixer", &block);
-        let build = |read: &Read, block: &Array| layer.rest(read, block, q8, &mut |_, _| {});
-        let replayed = match &layer.replay {
-            Some(replay) => replay.rest(&read, &block, q8, || layer.arrays(), build)?,
+        let out = layer.rest(&read, &block, q8, observe)?;
+        Ok((out, read.mixed))
+    }
+
+    /// An attention layer over one cache, in the attention's three steps
+    /// ([`Attention::forward`]), of which the first and the last replay
+    /// together with the layer's read and its expert block.
+    fn attention_forward(
+        &self,
+        layer: &Layer,
+        attn: &Attention,
+        hidden: Array,
+        q8: bool,
+        cache: &mut KvCache,
+        observe: &mut dyn FnMut(&str, &Array),
+    ) -> Result<(Array, Array)> {
+        let replay = layer.replay.as_ref().filter(|_| LaunchReplay::enabled());
+        let (batch, rows) = (hidden.shape()[0], hidden.shape()[1]);
+        let int8 = attn.int8_lane(batch, rows, hidden.dtype());
+        let tables = self
+            .rope
+            .chunk_cos_sin(cache.vision.as_deref(), cache.offset, rows)?;
+        let enter = |hidden: Array, tables: &(Array, Array)| {
+            let read = layer.read(hidden, q8)?;
+            let entered = attn.enter(&read.mixed, tables, int8.is_some())?;
+            Ok((read, entered))
+        };
+        let weights = || layer.arrays();
+        let replayed = match replay {
+            Some(replay) => replay.enter(&hidden, &tables, q8, int8.is_some(), weights, enter)?,
             None => None,
         };
-        let out = match replayed {
-            Some(out) => out,
-            None => layer.rest(&read, &block, q8, observe)?,
+        let (read, entered) = match replayed {
+            Some(entered) => entered,
+            None => enter(hidden, &tables)?,
+        };
+        observe("mixer_in", &read.mixed);
+        let attended = attn.attend_cache(&entered, &self.rope, cache, int8, replay)?;
+        let leave = |read: &Read, attended: &Attended| {
+            layer.rest(read, &attn.leave(attended)?, q8, &mut |_, _| {})
+        };
+        let replayed = match replay {
+            Some(replay) => replay.leave(&read, &attended, q8, weights, leave)?,
+            None => None,
+        };
+        let out = if let Some(out) = replayed {
+            out
+        } else {
+            let block = attn.leave(&attended)?;
+            observe("mixer", &block);
+            layer.rest(&read, &block, q8, observe)?
         };
         Ok((out, read.mixed))
     }

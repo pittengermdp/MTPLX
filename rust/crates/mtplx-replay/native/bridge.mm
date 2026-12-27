@@ -349,22 +349,7 @@ class Replay final : public mx::Primitive {
     throw std::invalid_argument("[MtplxReplay] a replay runs on a Metal stream");
   }
 
-  // Whether `array` is an output of a program that writes it row by row.
-  static bool gives_rows(const mx::array& array) {
-    if (!array.has_primitive()) {
-      return false;
-    }
-    const auto* replay = dynamic_cast<const Replay*>(&array.primitive());
-    if (replay == nullptr) {
-      return false;
-    }
-    const std::vector<mx::array> all = array.outputs();
-    const auto at = std::find_if(
-        all.begin(), all.end(), [&](const mx::array& one) { return one.id() == array.id(); });
-    return at != all.end() && replay->program_->outputs[(size_t)(at - all.begin())].flags.row_contiguous;
-  }
-
-  void eval_gpu(const std::vector<mx::array>& inputs, std::vector<mx::array>& outputs) override {
+  void eval_gpu(const std::vector<mx::array>& given, std::vector<mx::array>& outputs) override {
     if (recording_on_this_thread()) {
       // These launches go past the recorder's hooks: the recording would miss them.
       throw std::runtime_error("[MtplxReplay] a replay cannot run inside a recording");
@@ -373,6 +358,7 @@ class Replay final : public mx::Primitive {
     const size_t places = program.places.size();
     std::vector<Metal> table(places, nil);
     std::vector<int64_t> base(places, 0);
+    const std::vector<mx::array> inputs = in_rows(given);
     bind_inputs(inputs, &table, &base);
     make_outputs(inputs, outputs, &table);
 
@@ -404,6 +390,11 @@ class Replay final : public mx::Primitive {
         encoder.set_input_array(in, 0);
       }
     }
+    for (size_t i = 0; i < inputs.size(); ++i) {
+      if (inputs[i].id() != given[i].id()) {
+        encoder.add_temporary(inputs[i]);
+      }
+    }
     for (mx::array& out : outputs) {
       if (out.buffer().ptr() != nullptr) {
         encoder.set_output_array(out, 0);
@@ -416,19 +407,38 @@ class Replay final : public mx::Primitive {
   }
 
  private:
+  // Whether `in` addresses its elements as the recorded input did.  MLX leaves any stride on a dimension of extent
+  // 1: it addresses nothing.
+  static bool lies_as(const mx::array& in, const Layout& recorded) {
+    for (size_t axis = 0; axis < recorded.shape.size(); ++axis) {
+      if (recorded.shape[axis] > 1 && in.strides()[axis] != recorded.strides[axis]) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  // The inputs laid out in rows, as the recorded ones were: a view of a larger buffer that lies so stays where it
+  // is, and anything else is copied.
+  std::vector<mx::array> in_rows(const std::vector<mx::array>& given) {
+    std::vector<mx::array> inputs = given;
+    for (size_t i = 0; i < given.size(); ++i) {
+      if (!lies_as(given[i], program_->inputs[i])) {
+        // MLX's own copy, run here: only now is it known that one is needed.
+        std::vector<mx::array> copy{mx::contiguous(given[i], false, stream())};
+        copy[0].primitive().eval_gpu({given[i]}, copy);
+        copy[0].detach();
+        inputs[i] = copy[0];
+      }
+    }
+    return inputs;
+  }
+
   void bind_inputs(
       const std::vector<mx::array>& inputs, std::vector<Metal>* table, std::vector<int64_t>* base) const {
     for (size_t i = 0; i < inputs.size(); ++i) {
       const Layout& recorded = program_->inputs[i];
       const mx::array& in = inputs[i];
-      // replay_apply lays every input out in rows, as the recorded one was.  MLX leaves any stride on a dimension
-      // of extent 1: it addresses nothing.
-      for (size_t axis = 0; axis < recorded.shape.size(); ++axis) {
-        if (recorded.shape[axis] > 1 && in.strides()[axis] != recorded.strides[axis]) {
-          throw std::runtime_error(
-              "[MtplxReplay] " + program_->name + ": input " + std::to_string(i) + " does not lie in rows");
-        }
-      }
       if (recorded.buffer >= 0) {
         (*table)[(size_t)recorded.buffer] = metal_buffer(in);
         (*base)[(size_t)recorded.buffer] = in.offset() - recorded.offset;
@@ -699,10 +709,7 @@ char* replay_apply(
       if (in.shape() != program->inputs[i].shape || in.dtype().val() != program->inputs[i].dtype.val()) {
         return "input " + std::to_string(i) + " has another shape or type";
       }
-      // MLX does nothing for an array that already lies in rows, and that is only known once it is computed.
-      const bool computed = in.status() != mx::array::Status::unscheduled;
-      const bool rows = computed ? in.flags().row_contiguous : Replay::gives_rows(in);
-      arrays.push_back(rows ? in : mx::contiguous(in, false, on));
+      arrays.push_back(in);
     }
     std::vector<mx::Shape> shapes;
     std::vector<mx::Dtype> dtypes;

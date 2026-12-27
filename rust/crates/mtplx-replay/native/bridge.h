@@ -138,8 +138,8 @@ void replay_program_free(void* program);
 uint64_t replay_program_runs(const void* program);
 uint64_t replay_program_work_bytes(const void* program);
 
-// The program's outputs as unevaluated MLX arrays over `inputs`: one operation in MLX's graph, and a copy before it
-// for an input that does not lie in rows.  `outputs` receives one new mlx_array context for each output, owned by
+// The program's outputs as unevaluated MLX arrays over `inputs`: one operation in MLX's graph, which copies an input
+// that does not lie in rows before its own launches.  `outputs` receives one new mlx_array context for each output, owned by
 // the caller.
 char* replay_apply(
     const void* program,

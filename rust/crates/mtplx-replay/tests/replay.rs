@@ -213,6 +213,37 @@ fn an_input_in_another_layout_is_laid_out_first() -> Outcome {
     Ok(())
 }
 
+/// A view into a larger buffer, such as rows of a table or of a cache, is bound where it lies. An output that shares
+/// its input's memory shows the address.
+#[test]
+fn a_view_that_lies_in_rows_is_not_copied() -> Outcome {
+    let (_gpu, recorder) = gpu();
+    let table = normal(&[4096, 64], 7)?;
+    let call = |inputs: &[Array]| -> Outcome<Vec<Array>> {
+        Ok(vec![inputs[0].reshape(&[2, 128])?, inputs[0].exp()?])
+    };
+    let sealed = recorder
+        .record("view", &[table.index(0..4)], &Pins::default(), call)?
+        .program
+        .expect("a view can be replayed")
+        .seal(&Pins::default())?;
+    for first in [0, 5, 4092] {
+        let rows = table.index(first..first + 4);
+        let out = apply(&sealed, std::slice::from_ref(&rows))?;
+        let expected = call(std::slice::from_ref(&rows))?;
+        for (a, b) in out.iter().zip(&expected) {
+            assert!(same_bits(a, b)?, "row {first}");
+        }
+        let at = usize::try_from(first).expect("a row") * 64;
+        assert_eq!(
+            out[0].as_slice::<f32>().as_ptr(),
+            table.as_slice::<f32>()[at..].as_ptr(),
+            "row {first} stays in the table"
+        );
+    }
+    Ok(())
+}
+
 /// A replay's launches go past the hooks, so a recording that ran one would be a program with a hole in it.
 #[test]
 fn a_recording_cannot_contain_a_replay() -> Outcome {

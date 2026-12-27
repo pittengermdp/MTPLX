@@ -298,15 +298,13 @@ impl GatedDeltaNet {
     ///
     /// Fails when MLX cannot build the launch's tables.
     pub(crate) fn arrays(&self) -> Result<Vec<Array>> {
-        let mut arrays: Vec<Array> = match &self.in_proj {
-            Projections::Separate(parts) => parts.iter().collect(),
-            Projections::Joined { joined, .. } => vec![joined],
-        }
-        .into_iter()
-        .chain([&self.out_proj])
-        .flat_map(QuantizedLinear::arrays)
-        .cloned()
-        .collect();
+        let mut arrays: Vec<Array> = self
+            .in_proj
+            .arrays()
+            .into_iter()
+            .chain(self.out_proj.arrays())
+            .cloned()
+            .collect();
         if let Some(step) = &self.step {
             arrays.extend(step.arrays()?);
         }

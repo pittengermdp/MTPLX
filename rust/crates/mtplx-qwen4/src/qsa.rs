@@ -25,7 +25,9 @@ use mtplx_mlx::mlx_rs::{Array, Dtype};
 use mtplx_mlx::{QuantizedLinear, RowStable, narrow};
 
 use crate::attention::{Rope, apply_partial_rope};
+use crate::gqa_verify::GqaVerifySdpa;
 use crate::qsa_lanes::{self, Blocks};
+use crate::replay::{LayerReplay, Verdict};
 use crate::vision::VisionPrompt;
 use crate::weights::Weights;
 use crate::{Error, Result};
@@ -71,6 +73,43 @@ impl QsaCache {
         .into_iter()
         .flatten()
         .chain(self.rot8.arrays())
+    }
+
+    /// This cache's text state over the same buffers, without the rot8
+    /// mirror: for a forward that runs twice.
+    fn copied(&self) -> Self {
+        Self {
+            raw_keys: self.raw_keys.clone(),
+            pooled: self.pooled.clone(),
+            pooled_len: self.pooled_len,
+            pooled_f32_t: self.pooled_f32_t.clone(),
+            rot8: rot8::Mirror::new(),
+            positions: self.positions.clone(),
+        }
+    }
+
+    /// Whether both caches hold the same pooled blocks, bit for bit, in
+    /// buffers of one size.
+    fn same_blocks(&self, other: &Self) -> Result<bool> {
+        if self.pooled_len != other.pooled_len {
+            return Ok(false);
+        }
+        let kept = |cache: &Self| -> Result<Option<Array>> {
+            let blocks = cache.pooled.as_ref();
+            Ok(blocks
+                .map(|blocks| {
+                    blocks
+                        .index((.., ..cache.pooled_len, ..))
+                        .view_dtype(Dtype::Uint16)
+                })
+                .transpose()?)
+        };
+        let width = |cache: &Self| cache.pooled.as_ref().map(|blocks| blocks.shape()[1]);
+        Ok(width(self) == width(other)
+            && match (kept(self)?, kept(other)?) {
+                (Some(ours), Some(theirs)) => ours.eq_values(&theirs)?,
+                (ours, theirs) => ours.is_none() && theirs.is_none(),
+            })
     }
 
     /// The raw-key buffer, the pooled-block buffer and the count of valid
@@ -232,19 +271,15 @@ impl QsaCache {
 
     /// `write_pooled(blocks, nb_start, nb_total)` with Python's float32
     /// mirror (the pooled-direct scorer off, as on the stock arm).
-    fn write_pooled(&mut self, blocks: &Array, nb_start: i32, nb_total: i32) -> Result<()> {
+    fn write_pooled(&mut self, fresh: &Pooled, nb_start: i32, nb_total: i32) -> Result<()> {
+        let Pooled { blocks, wide } = fresh;
         // `_invalidate_rot8_adapters(from_block=nb_start)`.
         self.rot8.truncate(nb_start);
         let buffer = grown(self.pooled.take(), nb_total, blocks)?;
         let pooled =
             buffer.try_index_update((.., nb_start..nb_total, ..), blocks, UpdateMode::Replace)?;
         let capacity = pooled.shape()[1];
-        let fresh_t = || -> Result<Array> {
-            Ok(blocks
-                .as_dtype(Dtype::Float32)?
-                .swap_axes(1, 2)?
-                .expand_dims(1)?)
-        };
+        let fresh_t = || -> Result<Array> { Ok(wide.swap_axes(1, 2)?.expand_dims(1)?) };
         self.pooled_f32_t =
             Some(match self.pooled_f32_t.take() {
                 None => pooled
@@ -297,6 +332,12 @@ impl QsaCache {
             .ok_or_else(|| Error::Config("no pooled QSA mirror".into()))?;
         Ok(mirror.index((.., .., .., ..nb)))
     }
+}
+
+/// Freshly pooled blocks `[1, blocks, head_dim]`, and the same in float32 for the mirror.
+struct Pooled {
+    blocks: Array,
+    wide: Array,
 }
 
 /// The float32 mirror's layout through a run of pooled writes: none yet, the
@@ -356,7 +397,9 @@ pub(crate) fn blocks_of(top: &Array, valid: &Array) -> Result<Blocks> {
 pub enum Selection {
     /// Every key the causal mask allows: the dense regime, or no indexer.
     Dense,
-    /// One boolean mask `[1, 1, rows, keys]` over the forward's rows.
+    /// One boolean mask `[1, 1, rows, keys]` over the forward's rows. Under
+    /// [`RowStable`], row by row what [`Selection::Rows`] holds, padded with
+    /// `false`.
     Mask(Array),
     /// Under [`RowStable`], each row's own mask `[1, 1, 1, start + row + 1]`
     /// as a one-token decode at its position makes it (`None` where that
@@ -375,19 +418,47 @@ pub enum Selection {
     TokenRows(Vec<Option<kv_int8::TokenLists>>),
 }
 
+impl Selection {
+    /// Whether `joined`, one selection for all the rows from position
+    /// `start` on, gives each row what this one, made row by row, gives it.
+    fn same_rows(&self, joined: &Self, start: i32) -> Result<bool> {
+        let (masks, joined) = match (self, joined) {
+            (Self::Dense, Self::Dense) => return Ok(true),
+            (Self::Rows(masks), Self::Mask(joined)) => (masks, joined),
+            _ => return Ok(false),
+        };
+        for (row, mask) in (0i32..).zip(masks) {
+            let Some(mask) = mask else {
+                return Ok(false);
+            };
+            let (seen, row_mask) = (start + row + 1, joined.index((.., .., row..row + 1, ..)));
+            if !row_mask.index((.., .., .., ..seen)).eq_values(mask)?
+                || row_mask
+                    .index((.., .., .., seen..))
+                    .any(None)?
+                    .item_exact::<bool>()
+            {
+                return Ok(false);
+            }
+        }
+        Ok(i32::try_from(masks.len()).ok() == joined.shape().get(2).copied())
+    }
+}
+
 /// What a selection call rotates by and returns: the image request's vision
 /// state (`None`: text) and the output form (masks for the stock arm, token
-/// lists for the INT8 KV lane). Grouped so the shared inner steps stay under
-/// the argument limit.
+/// lists for the INT8 KV lane), and the layer's recordings when it replays.
+/// Grouped so the shared inner steps stay under the argument limit.
 #[derive(Clone, Copy)]
-struct Sel<'a> {
-    vision: Option<&'a VisionPrompt>,
-    want: Want,
+pub(crate) struct Sel<'a> {
+    pub(crate) vision: Option<&'a VisionPrompt>,
+    pub(crate) want: Want,
+    pub(crate) replay: Option<&'a LayerReplay>,
 }
 
 /// The form a sparse selection takes.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Want {
+pub(crate) enum Want {
     /// Boolean masks over the keys (the stock attention's).
     Masks,
     /// Token lists (the INT8 KV lane's).
@@ -510,6 +581,7 @@ impl QsaIndexer {
             Sel {
                 vision: None,
                 want: Want::Masks,
+                replay: None,
             },
         )
     }
@@ -538,6 +610,7 @@ impl QsaIndexer {
             Sel {
                 vision,
                 want: Want::Masks,
+                replay: None,
             },
         )
     }
@@ -584,6 +657,7 @@ impl QsaIndexer {
             Sel {
                 vision,
                 want: Want::Tokens,
+                replay: None,
             },
         )
     }
@@ -604,26 +678,123 @@ impl QsaIndexer {
         rows: i32,
         sel: Sel<'_>,
     ) -> Result<Selection> {
-        let Sel { vision, want } = sel;
-        let (q, k) = self.queries_and_keys(qk, rope, start, rows, vision)?;
+        let (q, k) = self.queries_and_keys(qk, rope, start, rows, sel.vision)?;
+        self.select_prepared(&q, &k, rope, cache, start, sel)
+    }
+
+    /// [`QsaIndexer::select`] for rows whose queries and keys
+    /// [`QsaIndexer::prepare`] gave.
+    ///
+    /// # Errors
+    ///
+    /// Fails when MLX rejects the shapes.
+    pub(crate) fn select_prepared(
+        &self,
+        q: &Array,
+        k: &Array,
+        rope: &Rope,
+        cache: &mut QsaCache,
+        start: i32,
+        sel: Sel<'_>,
+    ) -> Result<Selection> {
         // A forward that failed after pooling left the count past its keys.
         cache.pooled_len = cache.pooled_len.min(start / self.ratio);
-        if rows > 1 && RowStable::active() {
-            return self.select_rows(&q, &k, rope, cache, start, sel);
+        let rows = q.shape()[1];
+        if rows == 1 || !RowStable::active() {
+            return self.select_together(q, k, rope, cache, start, sel);
         }
-        cache.write_raw(&k, start, vision)?;
-        let total = start + rows;
-        self.extend_pooled(rope, cache, total)?;
+        let blocks = (start + rows) / self.ratio;
+        let verdict = match sel.replay {
+            Some(replay) if self.rows_may_join(start, rows, sel.want) => {
+                replay.joined.verdict(rows, blocks)
+            }
+            _ => Verdict::Refused,
+        };
+        match verdict {
+            Verdict::Proven => self.select_together(q, k, rope, cache, start, sel),
+            Verdict::Refused => self.select_rows(q, k, rope, cache, start, sel),
+            Verdict::Open => {
+                let mut apart = cache.copied();
+                let each = self.select_rows(q, k, rope, &mut apart, start, sel)?;
+                let joined = self.select_together(q, k, rope, cache, start, sel)?;
+                let same = cache.same_blocks(&apart)? && each.same_rows(&joined, start)?;
+                if let Some(replay) = sel.replay {
+                    replay.joined.judge(rows, blocks, same);
+                }
+                if same {
+                    return Ok(joined);
+                }
+                *cache = apart;
+                Ok(each)
+            }
+        }
+    }
+
+    /// Whether the rows of a row-stable verify may select in one call: they
+    /// all select or all stay dense, for the stock scorer and MLX's grouped
+    /// attention.
+    fn rows_may_join(&self, start: i32, rows: i32, want: Want) -> bool {
+        let sparse = |keys: i32| keys / self.ratio > self.block_topk;
+        want == Want::Masks
+            && self.rot8.is_none()
+            && RowStable::kernels().is_some_and(|kernels| kernels.attention)
+            && !GqaVerifySdpa::enabled()
+            && sparse(start + 1) == sparse(start + rows)
+    }
+
+    /// The forward's rows in one step: write their keys, pool the blocks
+    /// they complete, and select for all of them.
+    fn select_together(
+        &self,
+        q: &Array,
+        k: &Array,
+        rope: &Rope,
+        cache: &mut QsaCache,
+        start: i32,
+        sel: Sel<'_>,
+    ) -> Result<Selection> {
+        cache.write_raw(k, start, sel.vision)?;
+        let total = start + q.shape()[1];
+        self.extend_pooled(rope, cache, total, sel.replay)?;
         if total / self.ratio <= self.block_topk {
             return Ok(Selection::Dense);
         }
-        if want == Want::Tokens {
-            return Ok(Selection::Tokens(self.tokens(&q, start, cache, total)?));
+        if sel.want == Want::Tokens {
+            return Ok(Selection::Tokens(self.tokens(q, start, cache, total)?));
         }
-        if let Some((blocks, tier)) = self.sparse_blocks(&q, start, cache, total)? {
+        if let Some((blocks, tier)) = self.sparse_blocks(q, start, cache, total)? {
             return Ok(Selection::Blocks(blocks, tier));
         }
-        Ok(Selection::Mask(self.mask(&q, start, cache, total)?))
+        Ok(Selection::Mask(self.mask(q, start, cache, total)?))
+    }
+
+    /// The arrays a decode forward's launches read, its cache left out.
+    pub(crate) fn arrays(&self) -> impl Iterator<Item = &Array> {
+        self.qk_proj
+            .arrays()
+            .into_iter()
+            .chain([&self.q_norm, &self.k_norm])
+    }
+
+    /// `qk`'s ([`QsaIndexer::project`]) queries `[1, rows, heads, head_dim]`
+    /// (`q_layernorm`, rotated by the rows' `cos` and `sin`, `[rows,
+    /// rotary_dim]`) and raw keys `[1, rows, head_dim]`.
+    ///
+    /// # Errors
+    ///
+    /// Fails when MLX rejects the shapes.
+    pub(crate) fn prepare(&self, qk: &Array, cos: &Array, sin: &Array) -> Result<(Array, Array)> {
+        let rows = qk.shape()[1];
+        let query_width = self.heads * self.head_dim;
+        let q = qk
+            .index((.., .., ..query_width))
+            .reshape(&[1, rows, self.heads, self.head_dim])?;
+        let k = qk
+            .index((.., .., query_width..))
+            .reshape(&[1, rows, self.head_dim])?;
+        let q = rms_norm(q, Some(&self.q_norm), self.eps)?;
+        let q = apply_partial_rope(&q, &cos.expand_dims(1)?, &sin.expand_dims(1)?)?;
+        Ok((q, k))
     }
 
     /// `qk`'s prepared queries `[1, rows, heads, head_dim]` (`q_layernorm`,
@@ -640,14 +811,6 @@ impl QsaIndexer {
         rows: i32,
         vision: Option<&VisionPrompt>,
     ) -> Result<(Array, Array)> {
-        let query_width = self.heads * self.head_dim;
-        let q = qk
-            .index((.., .., ..query_width))
-            .reshape(&[1, rows, self.heads, self.head_dim])?;
-        let k = qk
-            .index((.., .., query_width..))
-            .reshape(&[1, rows, self.head_dim])?;
-        let q = rms_norm(q, Some(&self.q_norm), self.eps)?;
         let (cos, sin) = match vision.filter(|_| rope.has_mrope()) {
             Some(vision) if start < vision.table_len() => {
                 let positions: Vec<[i32; 3]> = (start..start + rows)
@@ -659,8 +822,7 @@ impl QsaIndexer {
             Some(vision) => rope.cos_sin(start + vision.delta(), rows)?,
             None => rope.cos_sin(start, rows)?,
         };
-        let q = apply_partial_rope(&q, &cos.expand_dims(1)?, &sin.expand_dims(1)?)?;
-        Ok((q, k))
+        self.prepare(qk, &cos, &sin)
     }
 
     /// The block selection of a prefill chunk that takes the sparse lane
@@ -745,7 +907,7 @@ impl QsaIndexer {
         start: i32,
         sel: Sel<'_>,
     ) -> Result<Selection> {
-        let Sel { vision, want } = sel;
+        let Sel { vision, want, .. } = sel;
         let rows = q.shape()[1];
         let capacity = usize::try_from(rows).unwrap_or(0);
         let mut masks = Vec::with_capacity(capacity);
@@ -753,7 +915,7 @@ impl QsaIndexer {
         for row in 0..rows {
             let position = start + row;
             cache.write_raw(&k.index((.., row..row + 1)), position, vision)?;
-            self.extend_pooled(rope, cache, position + 1)?;
+            self.extend_pooled(rope, cache, position + 1, None)?;
             let sparse = (position + 1) / self.ratio > self.block_topk;
             let q_row = q.index((.., row..row + 1));
             match want {
@@ -782,7 +944,13 @@ impl QsaIndexer {
     /// completed since the last pooled one (`_pool_keys_eager`). A block
     /// rotates at the position its first row was written at, when the cache
     /// keeps positions.
-    fn extend_pooled(&self, rope: &Rope, cache: &mut QsaCache, total: i32) -> Result<()> {
+    fn extend_pooled(
+        &self,
+        rope: &Rope,
+        cache: &mut QsaCache,
+        total: i32,
+        replay: Option<&LayerReplay>,
+    ) -> Result<()> {
         let nb_total = total / self.ratio;
         let nb_old = cache.pooled_len.min(nb_total);
         if nb_total <= nb_old {
@@ -792,12 +960,7 @@ impl QsaIndexer {
             .raw_keys
             .as_ref()
             .ok_or_else(|| Error::Config("no raw QSA keys to pool".into()))?;
-        let fresh = raw
-            .index((.., nb_old * self.ratio..nb_total * self.ratio, ..))
-            .reshape(&[1, nb_total - nb_old, self.ratio, self.head_dim])?;
-        let pooled =
-            mean_axis(&fresh.as_dtype(Dtype::Float32)?, 2, false)?.as_dtype(raw.dtype())?;
-        let pooled = rms_norm(&pooled, Some(&self.k_norm), self.eps)?;
+        let fresh = raw.index((.., nb_old * self.ratio..nb_total * self.ratio, ..));
         let kept = match &cache.positions {
             Some(positions) if rope.has_mrope() => {
                 let at = (nb_old..nb_total)
@@ -817,17 +980,46 @@ impl QsaIndexer {
         };
         let (cos, sin) = match kept {
             Some(tables) => tables,
+            None if replay.is_some() => rope.cos_sin_every(nb_old, nb_total, self.ratio)?,
             None => rope.cos_sin_of(
                 &arange::<_, i32>(nb_old, nb_total, 1)?.multiply(Array::from_int(self.ratio))?,
             )?,
         };
+        let inputs = [fresh, cos, sin];
+        let build = |inputs: &[Array; 3]| {
+            self.pool(inputs)
+                .map(|Pooled { blocks, wide }| [blocks, wide])
+        };
+        let replayed = match replay {
+            Some(replay) => {
+                let weights = || Ok(vec![self.k_norm.clone()]);
+                replay.pool(nb_total - nb_old, &inputs, weights, build)?
+            }
+            None => None,
+        };
+        let [blocks, wide] = match replayed {
+            Some(made) => made,
+            None => build(&inputs)?,
+        };
+        cache.write_pooled(&Pooled { blocks, wide }, nb_old, nb_total)
+    }
+
+    /// `_pool_keys_eager`: the blocks of the raw keys `[1, blocks * ratio,
+    /// head_dim]`, each rotated by its row of the tables.
+    fn pool(&self, [raw, cos, sin]: &[Array; 3]) -> Result<Pooled> {
+        let keys = raw.reshape(&[1, -1, self.ratio, self.head_dim])?;
+        let pooled = mean_axis(&keys.as_dtype(Dtype::Float32)?, 2, false)?.as_dtype(raw.dtype())?;
+        let pooled = rms_norm(&pooled, Some(&self.k_norm), self.eps)?;
         let rotated = apply_partial_rope(
             &pooled.expand_dims(2)?,
             &cos.expand_dims(1)?,
             &sin.expand_dims(1)?,
         )?;
         let blocks = rotated.index((.., .., 0, ..));
-        cache.write_pooled(&blocks, nb_old, nb_total)
+        Ok(Pooled {
+            wide: blocks.as_dtype(Dtype::Float32)?,
+            blocks,
+        })
     }
 
     /// `_select_eager`'s dense mask for prepared queries `q` (`[1, S, heads,
@@ -1011,11 +1203,13 @@ impl QsaIndexer {
 #[cfg(test)]
 pub(crate) mod tests {
     use mtplx_mlx::mlx_rs::ops::indexing::IndexOp;
-    use mtplx_mlx::mlx_rs::ops::{QuantizationMode, QuantizeOptions, logical_and, quantize};
+    use mtplx_mlx::mlx_rs::ops::{
+        QuantizationMode, QuantizeOptions, arange, concatenate, logical_and, quantize,
+    };
     use mtplx_mlx::mlx_rs::{Array, Dtype, random};
     use mtplx_mlx::{QuantizedLinear, RowStable};
 
-    use super::{QsaCache, QsaIndexer, Selection, Tier};
+    use super::{QsaCache, QsaIndexer, Sel, Selection, Tier, Want};
     use crate::attention::Rope;
     use crate::{Error, Result, rot8};
 
@@ -1721,6 +1915,109 @@ pub(crate) mod tests {
                 "{history}+{rows}: buffer layout"
             );
         }
+        Ok(())
+    }
+
+    /// The rows of a row-stable verify that select in one call get the masks,
+    /// and leave the buffers, of rows that select one by one: at two to eight
+    /// rows, over contexts of every size class a decode meets, across the
+    /// buffers' growths, and where most scores tie at zero and only their
+    /// order decides.
+    #[test]
+    fn rows_that_select_at_once_get_their_own_selections() -> Result<()> {
+        for (block_topk, history, rows) in [
+            (5, 1, 8),
+            (5, 30, 2),
+            (5, 1018, 8),
+            (512, 2052, 4),
+            (512, 3001, 5),
+            (512, 4090, 8),
+            (512, 8190, 3),
+            (512, 12_287, 4),
+            (512, 33_000, 4),
+        ] {
+            for ties in [false, true] {
+                rows_select_at_once(block_topk, history, rows, ties)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn rows_select_at_once(block_topk: i32, history: i32, rows: i32, ties: bool) -> Result<()> {
+        let case = format!("top {block_topk}, {history}+{rows}, ties {ties}");
+        let indexer = indexer(block_topk)?;
+        let rope = rope()?;
+        let mut hidden = bf16_normal(&[1, history + rows, 256], 17)?;
+        if ties {
+            // Rows of zeros pool into blocks of zeros, whose scores are zero.
+            let kept = arange::<_, i32>(0, history + rows, 1)?
+                .floor_divide(Array::from_int(4))?
+                .remainder(Array::from_int(16))?
+                .eq(Array::from_int(15))?
+                .reshape(&[1, -1, 1])?
+                .as_dtype(Dtype::Bfloat16)?;
+            hidden = hidden.multiply(&kept)?;
+            // The verify's own rows ask real questions.
+            let asked = bf16_normal(&[1, rows, 256], 18)?;
+            hidden = concatenate(&[&hidden.index((.., ..history)), &asked], 1)?;
+        }
+        let qk = qk_of(&indexer, &hidden)?;
+        let (cos, sin) = rope.cos_sin(history, rows)?;
+        let (q, k) = indexer.prepare(&qk.index((.., history..)), &cos, &sin)?;
+        let sel = Sel {
+            vision: None,
+            want: Want::Masks,
+            replay: None,
+        };
+        let mut caches = [QsaCache::default(), QsaCache::default()];
+        for cache in &mut caches {
+            indexer.select(&qk.index((.., ..history)), &rope, cache, 0, history)?;
+            for array in cache.arrays() {
+                array.eval()?;
+            }
+        }
+        let [apart, joined] = &mut caches;
+        let _row_stable = RowStable::enter();
+        assert!(
+            indexer.rows_may_join(history, rows, Want::Masks) || (history, block_topk) == (1, 5),
+            "{case}"
+        );
+        let each = indexer.select_rows(&q, &k, &rope, apart, history, sel)?;
+        let once = indexer.select_together(&q, &k, &rope, joined, history, sel)?;
+        assert!(each.same_rows(&once, history)?, "{case}: masks");
+        assert!(joined.same_blocks(apart)?, "{case}: blocks");
+        for (ours, theirs) in joined.arrays().zip(apart.arrays()) {
+            ours.eval()?;
+            theirs.eval()?;
+            assert!(ours.eq_exact(theirs)?, "{case}: buffer values");
+            assert_eq!(ours.strides(), theirs.strides(), "{case}: buffer layout");
+        }
+        Ok(())
+    }
+
+    /// What tells a shared selection from the rows' own: a key more, a key
+    /// less, or a row that stays dense.
+    #[test]
+    fn a_changed_mask_is_not_the_same_selection() -> Result<()> {
+        let mask = |keys: &[bool]| -> Result<Array> {
+            let width = i32::try_from(keys.len()).map_err(|_| Error::Config("width".into()))?;
+            Ok(Array::from_slice(keys, &[1, 1, 1, width]))
+        };
+        let each = Selection::Rows(vec![
+            Some(mask(&[true, false, true])?),
+            Some(mask(&[true, false, false, true])?),
+        ]);
+        let joined = |keys: [bool; 8]| Selection::Mask(Array::from_slice(&keys, &[1, 1, 2, 4]));
+        let same = [true, false, true, false, true, false, false, true];
+        assert!(each.same_rows(&joined(same), 2)?);
+        for changed in 0..same.len() {
+            let mut keys = same;
+            keys[changed] = !keys[changed];
+            assert!(!each.same_rows(&joined(keys), 2)?, "key {changed}");
+        }
+        assert!(!each.same_rows(&Selection::Dense, 2)?);
+        let crossing = Selection::Rows(vec![None, Some(mask(&[true, false, false, true])?)]);
+        assert!(!crossing.same_rows(&joined(same), 2)?);
         Ok(())
     }
 

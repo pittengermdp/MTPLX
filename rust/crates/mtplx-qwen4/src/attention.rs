@@ -24,7 +24,8 @@ use mtplx_mlx::{QuantizedLinear, RowStable, narrow, scalar_of};
 use crate::causal::Causal;
 use crate::gdn::inv_sqrt;
 use crate::glue::{self, Projections};
-use crate::qsa::{QsaCache, QsaIndexer, Selection, Tier};
+use crate::qsa::{QsaCache, QsaIndexer, Sel, Selection, Tier, Want};
+use crate::replay::LayerReplay;
 use crate::vision::{VisionPrompt, mrope_axes};
 use crate::weights::Weights;
 use crate::{Error, Result, prefill_w4a8};
@@ -268,6 +269,15 @@ impl Rope {
         }
     }
 
+    /// [`Rope::cos_sin`] at `step` times each of `first..last`, one row
+    /// each.
+    pub(crate) fn cos_sin_every(&self, first: i32, last: i32, step: i32) -> Result<(Array, Array)> {
+        if last - first == 1 {
+            return self.cos_sin(first * step, 1);
+        }
+        self.cos_sin_at(&(first..last).map(|at| at * step).collect::<Vec<_>>())
+    }
+
     /// The table, grown to hold the positions below `stop`; `None` without
     /// one.
     fn table_to(&self, stop: i32) -> Result<Option<(Array, Array)>> {
@@ -400,52 +410,120 @@ impl Attention {
     /// shape.
     pub fn forward(&self, x: &Array, rope: &Rope, cache: &mut KvCache) -> Result<Array> {
         let (batch, rows) = (x.shape()[0], x.shape()[1]);
-        let start = cache.offset;
         let int8 = self.int8_lane(batch, rows, x.dtype());
-        let selection = match &self.indexer {
+        let tables = rope.chunk_cos_sin(cache.vision.as_deref(), cache.offset, rows)?;
+        let entered = self.enter(x, &tables, int8.is_some())?;
+        let attended = self.attend_cache(&entered, rope, cache, int8, None)?;
+        self.leave(&attended)
+    }
+
+    /// A forward's first step, which reads no cache: everything the rows `x`
+    /// (`[B, S, hidden]`) give on their own, rotated by their tables
+    /// ([`Rope::chunk_cos_sin`]). `int8` when the INT8 KV lane serves the
+    /// forward.
+    ///
+    /// # Errors
+    ///
+    /// Fails for more than one sequence when the layer has an indexer, or
+    /// when MLX rejects a shape.
+    pub(crate) fn enter(
+        &self,
+        x: &Array,
+        (cos, sin): &(Array, Array),
+        int8: bool,
+    ) -> Result<Entered> {
+        let batch = x.shape()[0];
+        let index = match &self.indexer {
             Some(_) if batch != 1 => {
                 return Err(Error::Unsupported(format!(
                     "{batch} sequences in one attention cache: the QSA indexer keeps one \
                      sequence per cache"
                 )));
             }
-            Some(indexer) => {
-                let qk = indexer.project(x)?;
-                if int8.is_some() {
-                    indexer.select_tokens_at(
-                        &qk,
-                        rope,
-                        &mut cache.qsa,
-                        start,
-                        rows,
-                        cache.vision.as_deref(),
-                    )?
-                } else {
-                    indexer.select_at(
-                        &qk,
-                        rope,
-                        &mut cache.qsa,
-                        start,
-                        rows,
-                        cache.vision.as_deref(),
-                    )?
-                }
-            }
-            None => Selection::Dense,
+            Some(indexer) => Some(indexer.prepare(&indexer.project(x)?, cos, sin)?),
+            None => None,
         };
         let (q, gate, k, v) = self.project(x)?;
-        let (cos, sin) = rope.chunk_cos_sin(cache.vision.as_deref(), start, rows)?;
-        let (cos, sin) = (cos.expand_dims(1)?, sin.expand_dims(1)?);
-        let (q, k) = self.rotate(&q, &k, &cos, &sin)?;
-        let v = v.transpose_axes(&[0, 2, 1, 3])?;
+        let (q, k) = self.rotate(&q, &k, &cos.expand_dims(1)?, &sin.expand_dims(1)?)?;
+        Ok(Entered {
+            q,
+            gate: if int8 { gate } else { sigmoid(gate)? },
+            k,
+            v: v.transpose_axes(&[0, 2, 1, 3])?,
+            index,
+        })
+    }
 
-        let (keys, values) = cache.update_and_fetch(&k, &v)?;
-        if let Some(settings) = int8 {
-            let out = self.int8_attend(&q, &gate, cache, start, &selection, settings)?;
-            return self.gated_output(&out, batch, rows);
+    /// A forward's second step, the one its position shapes: write the keys
+    /// and values, select, and attend. `replay` is the layer's recordings,
+    /// when it replays.
+    ///
+    /// # Errors
+    ///
+    /// Fails when MLX rejects a shape.
+    pub(crate) fn attend_cache(
+        &self,
+        entered: &Entered,
+        rope: &Rope,
+        cache: &mut KvCache,
+        int8: Option<kv_int8::Settings>,
+        replay: Option<&LayerReplay>,
+    ) -> Result<Attended> {
+        let Entered { q, gate, k, v, .. } = entered;
+        let (start, rows) = (cache.offset, q.shape()[2]);
+        let selection = match (&self.indexer, &entered.index) {
+            (Some(indexer), Some((queries, keys))) => {
+                let sel = Sel {
+                    vision: cache.vision.as_deref(),
+                    want: if int8.is_some() {
+                        Want::Tokens
+                    } else {
+                        Want::Masks
+                    },
+                    replay,
+                };
+                indexer.select_prepared(queries, keys, rope, &mut cache.qsa, start, sel)?
+            }
+            _ => Selection::Dense,
+        };
+        let (keys, values) = cache.update_and_fetch(k, v)?;
+        Ok(if let Some(settings) = int8 {
+            Attended {
+                out: self.int8_attend(q, gate, cache, start, &selection, settings)?,
+                gate: None,
+            }
+        } else {
+            Attended {
+                out: self.attend(q, &keys, &values, start, rows, &selection)?,
+                gate: Some(gate.clone()),
+            }
+        })
+    }
+
+    /// A forward's last step: gate what the rows attended to, merge the
+    /// heads and project.
+    ///
+    /// # Errors
+    ///
+    /// Fails when MLX rejects a shape.
+    pub(crate) fn leave(&self, attended: &Attended) -> Result<Array> {
+        let (out, shape) = (&attended.out, attended.out.shape());
+        match &attended.gate {
+            Some(gate) => self.output(out, gate, shape[0], shape[2]),
+            None => self.gated_output(out, shape[0], shape[1]),
         }
-        let out = self.attend(&q, &keys, &values, start, rows, &selection)?;
-        self.output(&out, &gate, batch, rows)
+    }
+
+    /// The arrays a decode forward's launches read, its cache left out.
+    pub(crate) fn arrays(&self) -> Vec<Array> {
+        self.qkv
+            .arrays()
+            .into_iter()
+            .chain(self.o_proj.arrays())
+            .chain([&self.q_norm, &self.k_norm])
+            .chain(self.indexer.iter().flat_map(QsaIndexer::arrays))
+            .cloned()
+            .collect()
     }
 
     /// Whether S-Mode's INT8 KV lane serves a forward of `batch` sequences
@@ -456,7 +534,12 @@ impl Attention {
     /// kernels that build and run here ([`kv_int8::ready`]). A servable
     /// forward it does not serve counts as a decline and keeps the stock
     /// attention.
-    fn int8_lane(&self, batch: i32, rows: i32, dtype: Dtype) -> Option<kv_int8::Settings> {
+    pub(crate) fn int8_lane(
+        &self,
+        batch: i32,
+        rows: i32,
+        dtype: Dtype,
+    ) -> Option<kv_int8::Settings> {
         let settings = self.kv8?;
         let indexer = self.indexer.as_ref()?;
         if !kv_int8::serving() {
@@ -629,7 +712,7 @@ impl Attention {
         if int8.is_some() {
             return self.gated_output(&out, batch, rows);
         }
-        self.output(&out, &gate, batch, rows)
+        self.output(&out, &sigmoid(&gate)?, batch, rows)
     }
 
     /// The attention of `q` (`[B, heads, rows, head_dim]`, the positions
@@ -666,6 +749,18 @@ impl Attention {
             crate::qsa_lanes::attend(q, keys, values, blocks, start, start + rows, scale)?
         } else if let Selection::Blocks(blocks, Tier::Direct) = selection {
             crate::qsa_sparse::attend(q, keys, values, blocks, start, scale)?
+        } else if let Selection::Mask(mask) = selection
+            && rows > 1
+            && RowStable::active()
+        {
+            joined_attention(
+                q,
+                (keys, values),
+                mask,
+                scale,
+                start,
+                self.heads / self.kv_heads,
+            )?
         } else if let Selection::Mask(mask) = selection {
             scaled_dot_product_attention(
                 q,
@@ -763,20 +858,72 @@ impl Attention {
         ))
     }
 
-    /// The attention output `[B, heads, S, head_dim]`, gated by `gate`
-    /// (`[B, S, heads, head_dim]`) and projected. The glue gates the heads
-    /// before merging them: the same products, without copying the gate
-    /// into a merged layout first or, past one row, the output.
+    /// The attention output `[B, heads, S, head_dim]`, gated by the opened
+    /// `gate` (`[B, S, heads, head_dim]`, its sigmoid taken) and projected.
+    /// The glue gates the heads before merging them: the same products,
+    /// without copying the gate into a merged layout first or, past one
+    /// row, the output.
     fn output(&self, out: &Array, gate: &Array, batch: i32, rows: i32) -> Result<Array> {
         let out = out.transpose_axes(&[0, 2, 1, 3])?;
         let out = if self.glue {
-            out.multiply(sigmoid(gate)?)?.reshape(&[batch, rows, -1])?
+            out.multiply(gate)?.reshape(&[batch, rows, -1])?
         } else {
             out.reshape(&[batch, rows, -1])?
-                .multiply(sigmoid(gate.reshape(&[batch, rows, -1])?)?)?
+                .multiply(gate.reshape(&[batch, rows, -1])?)?
         };
         prefill_w4a8::project(&self.o_proj, &out)
     }
+}
+
+/// What an attention forward computes of its rows before it reads the cache.
+pub(crate) struct Entered {
+    /// The rotated queries `[B, heads, S, head_dim]`.
+    q: Array,
+    /// The output gate `[B, S, heads, head_dim]`: its sigmoid, or for the INT8
+    /// KV lane, whose kernels take it themselves, what goes into it.
+    gate: Array,
+    /// The rotated keys `[B, kv_heads, S, head_dim]`, and the values.
+    k: Array,
+    v: Array,
+    /// The indexer's queries and raw keys ([`QsaIndexer::prepare`]).
+    index: Option<(Array, Array)>,
+}
+
+impl Entered {
+    /// The arrays, in the order [`Entered::holding`] takes them.
+    pub(crate) fn into_arrays(self) -> impl Iterator<Item = Array> {
+        let index = self.index.map(|(queries, keys)| [queries, keys]);
+        [self.q, self.gate, self.k, self.v]
+            .into_iter()
+            .chain(index.into_iter().flatten())
+    }
+
+    /// The step's outputs from its arrays, or `None` for another count.
+    pub(crate) fn holding(mut arrays: impl Iterator<Item = Array>) -> Option<Self> {
+        let mut next = || arrays.next();
+        let (q, gate, k, v) = (next()?, next()?, next()?, next()?);
+        let index = match (next(), next(), next()) {
+            (None, ..) => None,
+            (Some(queries), Some(keys), None) => Some((queries, keys)),
+            _ => return None,
+        };
+        Some(Self {
+            q,
+            gate,
+            k,
+            v,
+            index,
+        })
+    }
+}
+
+/// What the rows of a forward attended to.
+pub(crate) struct Attended {
+    /// `[B, heads, S, head_dim]`, or already gated `[B, S, heads, head_dim]`
+    /// from the INT8 KV lane.
+    pub(crate) out: Array,
+    /// The opened gate still to apply.
+    pub(crate) gate: Option<Array>,
 }
 
 /// The row-stable verify attention without grouping: one query row at a time
@@ -918,6 +1065,40 @@ fn grouped_attention(
             None,
         )?);
     }
+    Ok(concatenate(&outputs.iter().collect::<Vec<_>>(), 2)?)
+}
+
+/// [`grouped_attention`] for rows whose masks came joined, `[1, 1, rows,
+/// keys]`: the same calls, each group with its rows and keys of the mask.
+fn joined_attention(
+    q: &Array,
+    (keys, values): (&Array, &Array),
+    mask: &Array,
+    scale: f32,
+    start: i32,
+    gqa: i32,
+) -> Result<Array> {
+    let rows = q.shape()[2];
+    let call = |q: &Array, keys: &Array, values: &Array, mask: &Array| {
+        let mask = ScaledDotProductAttentionMask::Array(mask);
+        scaled_dot_product_attention(q, keys, values, scale, mask, None)
+    };
+    let groups = row_groups(start, rows, gqa);
+    if groups.len() == 1 {
+        return Ok(call(q, keys, values, mask)?);
+    }
+    let outputs = groups
+        .into_iter()
+        .map(|group| {
+            let seen = start + group.end;
+            call(
+                &q.index((.., .., group.clone())),
+                &keys.index((.., .., ..seen)),
+                &values.index((.., .., ..seen)),
+                &mask.index((.., .., group, ..seen)),
+            )
+        })
+        .collect::<std::result::Result<Vec<_>, _>>()?;
     Ok(concatenate(&outputs.iter().collect::<Vec<_>>(), 2)?)
 }
 
@@ -1577,6 +1758,43 @@ pub(crate) mod tests {
         let per_row =
             super::per_row_attention(&q, &keys, &values, scale, start, rows, Some(&row_masks))?;
         assert!(grouped.eq_exact(&per_row)?, "rows keep their masks");
+        Ok(())
+    }
+
+    /// Rows whose masks come joined get the outputs of rows whose masks come
+    /// one by one, bit for bit: in one group, in several, and across the key
+    /// counts where MLX's one-row kernel changes.
+    #[test]
+    fn joined_masks_equal_the_rows_own() -> Result<()> {
+        use crate::gdn::inv_sqrt;
+        use crate::qsa::tests::bf16_normal;
+        use mtplx_mlx::mlx_rs::ops::{le, logical_and};
+        use mtplx_mlx::mlx_rs::random;
+        use mtplx_mlx::narrow;
+        for (start, rows) in [(40, 4), (40, 7), (1018, 8), (2052, 4), (4094, 3), (8189, 8)] {
+            let seed = u64::try_from(start).map_err(|_| Error::Config(format!("start {start}")))?;
+            let total = start + rows;
+            let q = bf16_normal(&[1, rows, 16, 256], 1000 + seed)?.transpose_axes(&[0, 2, 1, 3])?;
+            let keys = bf16_normal(&[1, 2, total, 256], 2000 + seed)?;
+            let values = bf16_normal(&[1, 2, total, 256], 3000 + seed)?;
+            let kept = random::uniform::<_, f32>(
+                0.0,
+                1.0,
+                &[1, 1, rows, total],
+                Some(&random::key(seed)?),
+            )?
+            .gt(Array::from_f32(0.5))?;
+            let last = arange::<_, i32>(start, total, 1)?.reshape(&[1, 1, rows, 1])?;
+            let joined = logical_and(&kept, &le(&arange::<_, i32>(0, total, 1)?, &last)?)?;
+            let each: Vec<Option<Array>> = (0..rows)
+                .map(|row| Some(joined.index((.., .., row..row + 1, ..=start + row))))
+                .collect();
+            let scale = narrow(inv_sqrt(256));
+            let once = super::joined_attention(&q, (&keys, &values), &joined, scale, start, 8)?;
+            let per_row =
+                super::per_row_attention(&q, &keys, &values, scale, start, rows, Some(&each))?;
+            assert!(once.eq_exact(&per_row)?, "start {start}, {rows} rows");
+        }
         Ok(())
     }
 

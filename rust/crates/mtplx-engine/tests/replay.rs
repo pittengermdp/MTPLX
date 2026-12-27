@@ -9,11 +9,12 @@
 use std::collections::BTreeSet;
 use std::error::Error;
 use std::path::PathBuf;
+use std::rc::Rc;
 
 use mtplx_engine::Engine;
 use mtplx_mlx::RowStable;
-use mtplx_mlx::mlx_rs::Dtype;
-use mtplx_qwen4::{Cache, FreeRows, LaunchReplay, Model};
+use mtplx_mlx::mlx_rs::{Array, Dtype};
+use mtplx_qwen4::{Cache, FreeRows, LaunchReplay, Model, VisionPrompt};
 
 type Outcome<T = ()> = Result<T, Box<dyn Error>>;
 
@@ -40,30 +41,25 @@ fn verify(
     Ok(bits.as_slice().to_vec())
 }
 
-#[test]
-#[ignore = "loads a Qwen4 pack: run by hand under the model-load lock"]
-fn a_replayed_model_gives_mlx_bits() -> Outcome {
-    let _load = LaunchReplay::force(true);
-    let engine = Engine::load(&PathBuf::from(std::env::var("MTPLX_PARITY_PACK")?))?;
-    let prompt: Vec<i64> = (2_000..2_300).collect();
-    let tokens = |on: bool| -> Outcome<Vec<i64>> {
-        let _arm = LaunchReplay::force(on);
-        let mut tokens = Vec::new();
-        engine.generate_greedy(&prompt, 96, &BTreeSet::new(), false, &mut |token| {
-            tokens.push(token);
-            true
-        })?;
-        Ok(tokens)
-    };
-    let built = tokens(false)?;
-    assert_eq!(built.len(), 96);
-    assert_eq!(tokens(true)?, built, "one token at a time");
+/// An image request's state over a prompt of `rows` rows, its table reaching `past` rows further: rounds then rotate
+/// inside the table, across its end and past it.
+fn image(model: &Model, rows: i32, past: i32) -> Outcome<Rc<VisionPrompt>> {
+    let table = (0..rows + past).map(|at| [at / 3, at % 17, at % 23]);
+    let tower = Array::zeros::<f32>(&[1, model.config().text.hidden_size])?;
+    Ok(Rc::new(VisionPrompt::new(
+        tower,
+        vec![3],
+        table.collect(),
+        -5,
+    )?))
+}
 
-    // Rounds of every width and every kept prefix, each arm on a cache of its own.
-    let model = engine.model();
+/// Rounds of every width and every kept prefix after `prompt`, with replay off and on, each on a cache of its own.
+fn rounds_agree(model: &Model, prompt: &[i64], vision: Option<&Rc<VisionPrompt>>) -> Outcome {
     let mut arms = [(false, model.new_cache()), (true, model.new_cache())];
     for (_, cache) in &mut arms {
-        model.forward(std::slice::from_ref(&prompt), cache, None)?;
+        cache.set_vision(vision.cloned());
+        model.forward(&[prompt.to_vec()], cache, None)?;
         cache.eval()?;
     }
     let mut at = 3_000;
@@ -78,10 +74,48 @@ fn a_replayed_model_gives_mlx_bits() -> Outcome {
                     verify(model, cache, &ids, keep, free)
                 });
                 let (want, got) = (want?, got?);
-                assert!(got == want, "{width} rows, {keep} kept, free {free}");
+                assert!(
+                    got == want,
+                    "{width} rows, {keep} kept, free {free}, after {} tokens, image {}",
+                    arms[0].1.offset(),
+                    vision.is_some()
+                );
             }
         }
     }
+    Ok(())
+}
+
+#[test]
+#[ignore = "loads a Qwen4 pack: run by hand under the model-load lock"]
+fn a_replayed_model_gives_mlx_bits() -> Outcome {
+    let _load = LaunchReplay::force(true);
+    let engine = Engine::load(&PathBuf::from(std::env::var("MTPLX_PARITY_PACK")?))?;
+    let prompt = |rows: i64| -> Vec<i64> { (2_000..2_000 + rows).collect() };
+    let tokens = |prompt: &[i64], on: bool| -> Outcome<Vec<i64>> {
+        let _arm = LaunchReplay::force(on);
+        let mut tokens = Vec::new();
+        engine.generate_greedy(prompt, 96, &BTreeSet::new(), false, &mut |token| {
+            tokens.push(token);
+            true
+        })?;
+        Ok(tokens)
+    };
+    // Keys are selected from 2,052 tokens on, so the second prompt decodes across that point.
+    for rows in [300, 2_000] {
+        let prompt = prompt(rows);
+        let built = tokens(&prompt, false)?;
+        assert_eq!(built.len(), 96);
+        assert_eq!(tokens(&prompt, true)?, built, "one token at a time, {rows}");
+    }
+
+    // A dense context; one whose rounds cross into selection and then, at 2,304 tokens, a growth of the key buffers;
+    // and a selecting one, as text and as an image request.
+    let model = engine.model();
+    for rows in [300, 2_040, 5_000] {
+        rounds_agree(model, &prompt(rows), None)?;
+    }
+    rounds_agree(model, &prompt(2_500), Some(&image(model, 2_500, 100)?))?;
     let report = model.replay_report().ok_or("loaded to replay")?;
     println!(
         "{} kinds proven, {} recorded once, {} runs",
