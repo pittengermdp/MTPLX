@@ -777,6 +777,28 @@ without copying; this run's long-prompt prefill is not stable on the shared mach
 The driver used a quiet gate of load 8 / GPU 100% and a run-load ceiling of 16; port
 loads were 1.5-2.8 and production's were 19-21. These are not quiet-window numbers.
 
+**What did not close the 8K sampled gap (2026-12-27).** A sampled-only two-round
+A/B first put the draft temperature at 0.8 ahead at 8K: acceptance 0.694 against
+0.607 and 5.379 against 5.842 ms/token. A full three-round run with 0.8 as the
+server default did not reproduce it: the default arm accepted 0.583 against the
+explicit 1.0 control's 0.587 at 8K sampled, and at short sampled it was 0.428
+against 0.507 (6.313 against 5.733 ms/token). The default stays 1.0 and the
+change is reverted. The phase diagnostic
+(`crates/mtplx-engine/examples/sampled_stats.rs`; `sampled_stats` with
+`block`/`mtp`) reads the sampled lane's spans on one run: at 8K a 4-row block
+round spends about 14.6 ms in the trunk verify, 1.3 ms drafting and 0.01 ms in
+the host's chain/sampling work; a 3-row MTP round spends about 13.0 ms verifying
+and 1.6 ms drafting. Acceptance across six seeds of one synthetic prompt ranged
+from 0.286 to 0.781, so the sampled column's round count is dominated by the
+draft proposal, not the sampling code. Giving the pairwise block drafter's
+16-candidate proposal the request's top-p/top-k nucleus did not help: on the
+same six seeds mean acceptance was 0.504 without it and 0.480 with it, so that
+change is also reverted. The full run measured production's 8K sampled at
+4.959 ms/token, in line with the 6-round baseline's 4.99; the 8K sampled gap is
+the stable part of this result, while the other columns move more with machine
+state. The remaining work is the 4-row verify's per-round cost, the remaining
+Python QSA cuts, and a proposal that matches production's draft law.
+
 **Quality with the final binary.** Against the fixed Python 3.1.0-fused reference, all
 six modes still give 10 of 10 cases identical: one-token, whole-launch, MTP depth 2 and
 3, block width 4 and 8, with acceptances 59.5%, 41.5%, 52.3% and 27.8% for the drafting
