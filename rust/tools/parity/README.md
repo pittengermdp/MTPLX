@@ -967,7 +967,24 @@ was reverted. A drafter-only launch-ahead of 0 raised the draft from 1.30 to
 1.55 ms, and higher draft temperatures of 1.2 and 1.5 raised mean decode to
 8.42 and 7.60 ms/token against 6.56 at 1.0, so both are rejected. The
 `verify_class_timing` instrument at an 8192 history refused its whole-forward
-against-capture check, so it produced no 8K per-class split.
+against-capture check, so it produced no 8K per-class split. A block-scan
+bitmap mask kernel was bit-exact but measured 0.166 ms a layer against 0.164
+for the stock mask chain, also reverted.
+
+**The eight-seed served sweep (2026-12-28).** A temporary copy of the driver
+varied the request seed once per round and ran the 8K sampled arm eight times
+for the port and production, each round with a fresh server. The port's
+acceptance across seeds was median **0.613** (mean 0.598) against production's
+median **0.6095** (mean 0.587); the fixed-seed 0.587-against-0.642 deficit was
+a realization, not a systematic proposal gap. The port's decode median was
+5.644 ms/token (4.959-6.269) against production's 5.526 (4.742-7.278), so
+production's median was 2.1% faster; the paired per-seed mean difference was
+0.055 ms/token (sample standard deviation 1.04), with the port faster on three
+of eight seeds. This does not establish a stable speed lead either way. The
+seed sweep and the earlier fixed-seed window together show the product-level
+8K column is dominated by acceptance sample, while the port's expected
+acceptance now matches production's. A larger seed sample is needed to prove
+the remaining order, or a real per-round improvement must be found.
 
 **Quality with the final binary.** Against the fixed Python 3.1.0-fused reference, all
 six modes still give 10 of 10 cases identical: one-token, whole-launch, MTP depth 2 and
