@@ -2378,8 +2378,8 @@ are not the served path; they must not be used for launch-count comparisons.
 A direct `verify_arms free:all+1` measurement at 8K measured 14.173 ms per
 verify (min 13.917) with 5.657 ms host-only, against Python 3.1's native
 verify at 14.074 ms engine wall, 13.714 ms GPU p50 and 14.584 ms whole. The
-port's GPU verify is therefore close to Python's engine wall (about 0.7%
-behind; 3.3% behind its GPU p50); the larger server `verify_seconds` gap
+port's GPU verify is therefore close to Python's default adaptive-width engine
+wall (about 0.7% behind; 3.3% behind its GPU p50); the larger server `verify_seconds` gap
 (16.013 against 14.584 ms) is host/other overhead. The port's recorded-launch
 replay is off: it cuts graph-build time but not the GPU floor, and its
 short-prompt A/B was slower (167.7 against 182.1 tok/s). The v3 decomposition
@@ -2403,7 +2403,7 @@ identical instrument.
 | draft proposal, whole/verify | 1.468 ms | 1.347 ms | Python (8.2%) |
 | draft engine wall/GPU | — | 1.141 / 1.155 ms | — |
 | target verify, server clock/verify | 16.013 ms | 14.584 ms | Python (8.9%) |
-| target verify, `verify_arms` all lanes | 14.173 ms (min 13.917) | 14.074 engine wall / 13.714 GPU | Python (0.7% vs wall; 3.3% vs GPU) |
+| target verify, `verify_arms` all lanes | 14.173 ms (min 13.917) | 14.074 engine wall / 13.714 GPU (default adaptive) | Python (0.7% vs wall; 3.3% vs GPU) |
 | host graph build, measured separately | 5.657 ms | ~0.5 ms native engine host/site overhead | Python, but mostly hidden by launch-ahead |
 | verify launches/run | 551 | 765.98 | port |
 | server predicted decode | 6.125 ms/token | 5.516 ms/token | Python (9.9%) |
@@ -2481,3 +2481,67 @@ argpartition, which was faster than the padded 4,096-block last_k. The
 production gather's advantage is therefore not just the selector; it is the
 native engine's compiled/replayed verify around the same kernels. The served
 dense path and quality gates are unchanged.
+
+### Pinned-width-4 like-for-like sweep (2026-12-28)
+
+The eight-seed comparison above used Python production's default adaptive
+width against the port's fixed width 4. A second eight-seed sweep pinned
+Python 3.1 to `MTPLX_BLOCK_DRAFT_WIDTH=4` (its `speculation.block_draft_width`
+was 4 in every usable run), matching the port's fixed width 4. The Python arm
+had seven usable runs and the port eight. Medians:
+
+| workload | Rust port | Python 3.1 pinned width 4 | Python faster |
+| --- | ---: | ---: | ---: |
+| short | 5.863 | 5.570 | 5.3% |
+| 8K | 6.046 | 5.674 | 6.6% |
+
+The port was faster in three of the seven paired rounds at each length. The
+short port median includes one 10.7 ms outlier; its paired median difference
+was -0.104 ms/token. The 8K paired median was -0.565 ms/token (Python faster).
+The Python widths were 4 in all seven runs; the native engine was loaded, and
+its `block_draft.verify` site issued 753.22 launches per run on short and
+767.44 on 8K, against the port's 551. The port still issues fewer launches and
+has lower client delivery overhead, but it loses the engine stages by more
+than that transport advantage.
+
+The same-window stage clocks are:
+
+| stage | Rust port | Python 3.1 pinned width 4 |
+| --- | ---: | ---: |
+| short verify, per round | 13.801 ms | 12.565 ms whole (12.207 engine wall, 11.943 GPU) |
+| short draft, per round | 1.296 ms | 1.207 ms whole |
+| 8K verify, per round | 15.153 ms | 12.792 ms whole (12.554 engine wall, 12.300 GPU) |
+| 8K draft, per round | 1.396 ms | 1.213 ms whole |
+| server predicted, short / 8K | 5.816 / 5.999 ms/token | 5.222 / 5.308 ms/token |
+| client, short / 8K | 5.863 / 6.046 ms/token | 5.570 / 5.674 ms/token |
+
+At 8K the port's verify alone is 2.361 ms per round slower and its draft is
+0.183 ms slower; at 45.5 rounds and 128 tokens that is about 0.90 ms/token of
+engine cost, far more than the port's roughly 0.32 ms/token lower client
+delivery overhead. The draft-yield difference at pinned width 4 is small
+(reported tokens per round 2.91 for Python against 2.64 for the port; the
+Python arm accepted 84 of 132 drafts, the port 79.5 of 134), and the engine
+time, not token yield, is the dominant like-for-like gap. Python's adaptive
+default made the earlier comparison look smaller: its verify was about 14.07
+ms engine wall / 13.71 ms GPU, while pinned width 4 is 12.55 / 12.30 ms.
+The port's short win against the default was therefore the default's
+adaptive-width overhead, not a port engine win.
+
+The stage-level verdict is now stricter: the port is not better at the core
+width-4 draft or verify engine. Python 3.1 pinned width 4 beats it at both
+stages and both prompt lengths, despite more launches per verify. The port's
+fixed-width-4 process is not a better process than Python pinned width 4; it
+only looked better on short because Python production's default uses a slower
+adaptive-width process. The remaining work is width-4 engine throughput:
+attention/hyper/GDN/projection kernel work and the draft stage. The port's
+fused MoE is competitive with production's coalesced MoE; the stock-MoE
+class-timing split and production's pinned-width profile point at the
+stream-read/hyper kernels (production's `hc_verify_down_split`, `hc_verify_up`
+and `hc_verify_norm` are about 2.51 ms and 242 launches; the port's
+`ple_hyper` class is about 3.19 ms with ~405 stream-read launches), attention
+(production's QSA rows kernels are about 0.625 ms plus the selector; the
+port's dense/gather attention is 2.5-3.1 ms) and the draft stage. A served
+fused-MoE class timing is still needed: the current `FREE=1` class harness
+forces stock experts, so its MoE class is not the served path. The next round
+should measure the served width-4 verify by class and port the largest gap;
+launch-count reduction is retired as the explanation.
