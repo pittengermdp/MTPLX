@@ -2235,3 +2235,16 @@ and 27.8%), the six sampled-law tests passed and the replay bit test passed.
 A same-window 8K sampled A/B measured 5.661 against 5.712 ms/token median
 (+0.9%; ranges 5.367-6.205 against 5.333-6.309), with identical outputs and
 acceptance. Production pinned width 4 measured 5.309 ms/token in that window.
+
+**Joining the indexer's qk projection with q/k/v is neutral.** Production's
+`_QSA_QKV_PROJS` is `("q_proj", "k_proj", "v_proj",
+"indexer.index_qk_proj")`, and the profile shows 20 `affine_qmv_wide`
+launches per verify for the ten full-attention layers. The port's attention
+class reports 30 `affine.quantized_matmul` launches (the joined q/k/v, the
+indexer's qk and o). Adding the indexer's qk weight to the port's `Projections` join cut
+the round from 1,608 to 1,598 launches, but free-row class timing moved the
+attention class from 2.534 to 2.600 ms and the whole from 18.100 to 18.089:
+the join is neutral at rows 4 because the wider MLX quantized matmul does not
+recover the launch saving. The join was reverted. The port's remaining
+attention deficit is therefore in the selector/attention work, not the
+projection launch count.
