@@ -816,6 +816,19 @@ native/compiled verify and the port's eager per-round verify (about 14.6 ms for
 four rows), not MTP depth, draft temperature, the block-drafter nucleus, the
 rows-attend order, or replay.
 
+**The prefill top-k is not a drop-in for `qsa_block_topk` (2026-12-27).** The
+port's simd top-k kernel (`qsa_lanes::top_blocks`, the sparse prefill selector)
+selects the same 512-block set as the stock argpartition, including the tie
+cutoff (`the_simd_top_k_takes_the_argpartitions_blocks`). Using it in
+`eager_top` was not a win: at 8K a 4-row block verify took about 14.80 ms a
+round against 14.64 ms with the stock argpartition (the same six seeds, with
+identical draft and acceptance counts), so that integration is reverted.
+Python's `qsa_block_topk` is a different algorithm: its block sort and rank
+need a width that is a multiple of 2,048 blocks, while the port selects at the
+QSA bank's actual block count. The port's actual-width argpartition is
+therefore the faster path here; the remaining 8K gap is the native/compiled
+verify, not this selector.
+
 **Quality with the final binary.** Against the fixed Python 3.1.0-fused reference, all
 six modes still give 10 of 10 cases identical: one-token, whole-launch, MTP depth 2 and
 3, block width 4 and 8, with acceptances 59.5%, 41.5%, 52.3% and 27.8% for the drafting
