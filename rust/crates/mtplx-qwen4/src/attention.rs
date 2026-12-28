@@ -445,22 +445,14 @@ impl Attention {
         let (batch, rows) = (x.shape()[0], x.shape()[1]);
         let int8 = self.int8_lane(batch, rows, x.dtype());
         let tables = rope.chunk_cos_sin(cache.vision.as_deref(), cache.offset, rows)?;
-        let entered = self.enter(
-            x,
-            &tables,
-            int8.is_some(),
-            rope,
-            cache.offset,
-            cache.vision.is_none(),
-        )?;
+        let entered = self.enter(x, &tables, rope, cache.offset, cache.vision.is_none())?;
         let attended = self.attend_cache(&entered, rope, cache, int8, None)?;
         self.leave(&attended)
     }
 
     /// A forward's first step, which reads no cache: everything the rows `x`
     /// (`[B, S, hidden]`) give on their own, rotated by their tables
-    /// ([`Rope::chunk_cos_sin`]). `int8` when the INT8 KV lane serves the
-    /// forward.
+    /// ([`Rope::chunk_cos_sin`]).
     ///
     /// # Errors
     ///
@@ -470,7 +462,6 @@ impl Attention {
         &self,
         x: &Array,
         (cos, sin): &(Array, Array),
-        int8: bool,
         rope: &Rope,
         start: i32,
         text: bool,
@@ -536,7 +527,7 @@ impl Attention {
         };
         Ok(Entered {
             q,
-            gate: if int8 { gate } else { sigmoid(gate)? },
+            gate,
             k,
             v: v.transpose_axes(&[0, 2, 1, 3])?,
             index,
@@ -594,6 +585,21 @@ impl Attention {
             _ => Selection::Dense,
         };
         let (keys, values) = cache.update_and_fetch(k, v)?;
+        if int8.is_none()
+            && !RowStable::active()
+            && crate::qsa_dense::enabled()
+            && matches!(&selection, Selection::Dense)
+            && let Some(out) = crate::qsa_dense::dense(
+                q,
+                &keys,
+                &values,
+                gate,
+                keys.shape()[2],
+                narrow(inv_sqrt(self.head_dim)),
+            )?
+        {
+            return Ok(Attended { out, gate: None });
+        }
         Ok(if let Some(settings) = int8 {
             Attended {
                 out: self.int8_attend(q, gate, cache, start, &selection, settings)?,
@@ -602,7 +608,7 @@ impl Attention {
         } else {
             Attended {
                 out: self.attend(q, &keys, &values, start, rows, &selection)?,
-                gate: Some(gate.clone()),
+                gate: Some(sigmoid(gate)?),
             }
         })
     }
@@ -1022,8 +1028,9 @@ pub(crate) enum IndexInput {
 pub(crate) struct Entered {
     /// The rotated queries `[B, heads, S, head_dim]`.
     q: Array,
-    /// The output gate `[B, S, heads, head_dim]`: its sigmoid, or for the INT8
-    /// KV lane, whose kernels take it themselves, what goes into it.
+    /// The raw output gate `[B, S, heads, head_dim]`; the INT8 and fused dense
+    /// kernels take it themselves, and [`Attention::attend_cache`] takes its
+    /// sigmoid for the stock path.
     gate: Array,
     /// The rotated keys `[B, kv_heads, S, head_dim]`, and the values.
     k: Array,

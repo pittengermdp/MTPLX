@@ -30,6 +30,7 @@ pub mod ple;
 pub mod prefill_w4a8;
 mod qk_norm;
 pub mod qsa;
+mod qsa_dense;
 mod qsa_dump;
 pub mod qsa_lanes;
 mod qsa_prepare;

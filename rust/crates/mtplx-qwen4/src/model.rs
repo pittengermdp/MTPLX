@@ -1315,8 +1315,7 @@ impl Model {
         let text = cache.vision.is_none();
         let enter = |hidden: Array, tables: &(Array, Array)| {
             let read = layer.read(hidden, q8)?;
-            let entered =
-                attn.enter(&read.mixed, tables, int8.is_some(), &self.rope, start, text)?;
+            let entered = attn.enter(&read.mixed, tables, &self.rope, start, text)?;
             Ok((read, entered))
         };
         let weights = || layer.arrays();
