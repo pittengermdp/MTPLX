@@ -3278,13 +3278,18 @@ The port's stock native profile had 1,165 launches; with the wide HC read it
 has 640. In the paired whole-verify example at history 60 and four rows (the
 first on/off pair, load 11-14, before the load spike) the normal MLX verify
 median was 13.005 ms with the wide lane and 13.925 ms without it; the native
-whole replay was 13.515 against 14.645 ms. In the clean first round of the
-served A/B the two port arms (wide against `MTPLX_QWEN4_HC_VERIFY_READ=0`)
+whole replay was 13.515 against 14.645 ms. That paired example's wide arm was
+the fused-inject build; the clean served round below is the final class-A
+build. In the clean first round of the served A/B the two port arms (wide
+against `MTPLX_QWEN4_HC_VERIFY_READ=0`)
 read 13.00 against 13.72 ms a verify and 5.878 against 6.162 ms/token at
 short, 14.57 against 15.31 ms a verify and 5.376 against 5.629 ms/token at
 8K, with the same output hashes. The Python arm of that run was measured
 after the machine load rose and the run stopped with `NOT QUIET` after 10 of
 36 requests, so no served median or Python comparison is claimed from it.
+The stock gate's long parity, six-mode parity (10 of 10 each), six lane laws
+and replay bits pass with the wide lane enabled in the port's production-lane
+arms.
 
 **The native executor bridge.** To compare the port's whole-program replay
 with 3.1's executor, `mtplx-replay` now builds the production native engine's
