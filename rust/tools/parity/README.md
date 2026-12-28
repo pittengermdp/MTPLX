@@ -2388,3 +2388,61 @@ be traced by MLX and that a full-step compile is therefore blocked; a
 subgraph compile around the stock elementwise nodes is the untried part. The
 six-mode parity, six law tests, replay bit test and 8K ledger parity remain
 green.
+
+### Stage comparison (same eight-seed sweep)
+
+All figures below are medians over the eight 8K samples. The port's verify and
+draft clocks are its server's `speculation.verify_seconds` and
+`draft_seconds` divided by `verify_calls`; Python's are its native-engine
+site p50s from `/health`. They are the engines' own stage clocks, not an
+identical instrument.
+
+| stage | Rust port | Python 3.1 | better |
+| --- | ---: | ---: | --- |
+| prefill `prompt_ms` | 1558.64 | 1561.54 | port (0.2%) |
+| TTFT | 1.5637 s | 1.6057 s | port (2.6%) |
+| draft proposal, whole/verify | 1.468 ms | 1.347 ms | Python (8.2%) |
+| draft engine wall/GPU | — | 1.141 / 1.155 ms | — |
+| target verify, whole/verify | 16.013 ms | 14.584 ms | Python (8.9%) |
+| target verify engine wall/GPU | — | 14.074 / 13.714 ms | — |
+| verify launches/run | 1608 | 765.98 | Python |
+| server predicted decode | 6.125 ms/token | 5.516 ms/token | Python (9.9%) |
+| client decode | 6.172 ms/token | 5.950 ms/token | Python (3.7%) |
+| client overhead (client - server predicted) | 0.047 ms/token | 0.434 ms/token | port |
+
+At the short prompt the same pattern holds more sharply: the port's server
+predicted decode was 6.202 against Python's 6.134 ms/token (Python faster),
+while its client decode was 6.251 against 6.506 ms/token (port faster). The
+port's overall short win is therefore the token-delivery/transport path, not
+a faster model. Its client overhead was 0.049 against Python's 0.372
+ms/token, and its prompt/TTFT stage was ahead (78.66 against 80.86 ms;
+0.0793 against 0.1208 s).
+
+Python's health counters give the actual verify rounds: differencing the
+short-request and long-request `block_draft.verify.calls` per seed gives a
+median of 39.0 rounds, against the port's 45.5 `verify_calls`. With both
+producing 128 tokens, the port averaged about 2.81 tokens/verify (2.92
+drafts, 1.70 accepted) against Python's 3.28 (3.31 drafts, 2.29 accepted).
+Python's block drafter therefore drafts more per verify and accepts more per
+draft in this window; its `speculation` reports `bonus_tokens` and
+`correction_tokens`, which the port does not expose. The driver's Python
+`tokens_per_round` (3.24) uses `predicted - accepted` as the round count and
+is approximate when those extra tokens exist; the health delta is the exact
+round count. The acceptance difference was not present in the earlier 3.0
+eight-seed sweeps, so it should be rechecked over more seeds before being
+treated as a permanent law; the round and draft-yield difference in this
+window is measured.
+
+The benchmark also uses a different port configuration: `--no-session-bank`,
+while Python production keeps its in-memory session cache on (its SSD session
+cache is off in these sweeps). These fresh requests have no cache hits, so
+that difference is not in the numbers above; repeated prompts could favor
+Python. The stage-level verdict is therefore not that the port is ahead
+everywhere: prefill/TTFT, host processing and token delivery are port wins,
+while draft proposal, draft token yield and target verify are Python 3.1
+wins. Matching Python's verify whole (14.584 ms) at the current transport
+would save about 0.51 ms/token at 8K, moving the port from 6.172 to roughly
+5.66 and flipping the 8K result to about a 5% lead; matching its engine wall
+(14.074 ms) would save about 0.69 ms/token, about an 8% lead. That is the
+margin available from fixing the core verify, and the reason the current
+2-5% overall edge is not the ceiling.
