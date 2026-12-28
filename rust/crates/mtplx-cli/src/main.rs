@@ -399,6 +399,10 @@ fn main() -> Result<ExitCode> {
             let mode = production.draft_mode();
             let sampled_speculation =
                 sampled_speculation || production.sampled_speculation_default();
+            let mut restore_env = std::env::var("MTPLX_RS_SESSION_BANK_RESTORE").ok();
+            if restore_env.is_none() && production.session_bank_restore_default() == Some(true) {
+                restore_env = Some("inexact".to_owned());
+            }
             let mut scheduler = mtplx_engine::scheduler::SchedulerConfig {
                 decode_per_prefill,
                 ..mtplx_engine::scheduler::SchedulerConfig::default()
@@ -414,12 +418,7 @@ fn main() -> Result<ExitCode> {
                 bank: mtplx_engine::BankOptions {
                     enabled: !no_session_bank,
                     ssd: ssd_options(ssd_session_cache, session_bank_dir)?,
-                    inexact: restore_inexact(
-                        session_bank_restore,
-                        std::env::var("MTPLX_RS_SESSION_BANK_RESTORE")
-                            .ok()
-                            .as_deref(),
-                    )?,
+                    inexact: restore_inexact(session_bank_restore, restore_env.as_deref())?,
                 },
                 config: mtplx_engine::EngineConfig {
                     mtp_depth,
@@ -870,6 +869,7 @@ mod tests {
         assert_eq!(production.draft_mode(), mtplx_engine::DraftMode::Auto);
         assert_eq!(production.auto_block_width(true), Some(8));
         assert_eq!(production.auto_block_width(false), None);
+        assert_eq!(production.session_bank_restore_default(), Some(true));
         assert_eq!(
             production
                 .effective_drafters(mtp_depth, 8)

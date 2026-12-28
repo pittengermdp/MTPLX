@@ -290,6 +290,21 @@ impl IndexConfig {
         weight_bytes: u64,
         var: impl Fn(&str) -> Option<String>,
     ) -> Self {
+        Self::from_vars_with_plan(ram_bytes, weight_bytes, None, var)
+    }
+
+    /// [`IndexConfig::from_vars`], with the per-session play ceiling a
+    /// memory plan gives (`per_session_play_ceiling_bytes`). With an auto
+    /// bank budget the plan's ceiling caps the default cap, as Python's
+    /// auto-active bank does; an explicit per-session byte value is clamped
+    /// to the bank budget in that case.
+    #[must_use]
+    pub fn from_vars_with_plan(
+        ram_bytes: u64,
+        weight_bytes: u64,
+        per_session_plan_ceiling: Option<u64>,
+        var: impl Fn(&str) -> Option<String>,
+    ) -> Self {
         let large = ram_bytes >= 96 * GIB;
         let count = |name: &str| {
             var(name)
@@ -301,15 +316,22 @@ impl IndexConfig {
 
         let max_entries =
             count("MTPLX_SESSION_BANK_MAX_ENTRIES").unwrap_or(if large { 48 } else { 24 });
-        let max_bytes =
-            bytes("MTPLX_SESSION_BANK_MAX_BYTES").unwrap_or(if ram_bytes > weight_bytes {
-                ((ram_bytes - weight_bytes) / 2).clamp(GIB, 48 * GIB)
-            } else {
-                24 * GIB
-            });
+        let explicit_max_bytes = bytes("MTPLX_SESSION_BANK_MAX_BYTES");
+        let max_bytes = explicit_max_bytes.unwrap_or(if ram_bytes > weight_bytes {
+            ((ram_bytes - weight_bytes) / 2).clamp(GIB, 48 * GIB)
+        } else {
+            24 * GIB
+        });
+        let auto_active = per_session_plan_ceiling.is_some() && explicit_max_bytes.is_none();
         let per_session_cap = if large { 24 * GIB } else { 8 * GIB };
-        let per_session_max_bytes = bytes("MTPLX_SESSION_BANK_PER_SESSION_BYTES")
-            .unwrap_or_else(|| GIB.max(two_thirds(max_bytes)).min(per_session_cap));
+        let per_session_max_bytes = match bytes("MTPLX_SESSION_BANK_PER_SESSION_BYTES") {
+            Some(bytes) if auto_active => bytes.min(max_bytes),
+            Some(bytes) => bytes,
+            None => match per_session_plan_ceiling.filter(|_| auto_active) {
+                Some(ceiling) => GIB.max(two_thirds(max_bytes)).min(ceiling),
+                None => GIB.max(two_thirds(max_bytes)).min(per_session_cap),
+            },
+        };
         let per_session_max_entries =
             count("MTPLX_SESSION_BANK_PER_SESSION_MAX_ENTRIES").unwrap_or(3);
         let idle_ttl = match seconds("MTPLX_SESSION_BANK_IDLE_TTL_S") {
@@ -333,6 +355,37 @@ impl IndexConfig {
     #[must_use]
     pub fn from_env(ram_bytes: u64, weight_bytes: u64) -> Self {
         Self::from_vars(ram_bytes, weight_bytes, |name| std::env::var(name).ok())
+    }
+
+    /// [`IndexConfig::from_env`], with the memory plan's per-session ceiling.
+    #[must_use]
+    pub fn from_env_with_plan(
+        ram_bytes: u64,
+        weight_bytes: u64,
+        per_session_plan_ceiling: Option<u64>,
+    ) -> Self {
+        Self::from_vars_with_plan(ram_bytes, weight_bytes, per_session_plan_ceiling, |name| {
+            std::env::var(name).ok()
+        })
+    }
+
+    /// Python's `per_session_play_ceiling_bytes`: the largest snapshot a
+    /// restore can materialize beside its banked copy, half of what the
+    /// engine budget leaves after the model weights and the runtime
+    /// transients. `None` when the plan has no usable or weight figure.
+    #[must_use]
+    pub fn per_session_play_ceiling_bytes(
+        usable_bytes: u64,
+        weights_bytes: u64,
+        transients_bytes: u64,
+    ) -> Option<u64> {
+        if usable_bytes == 0 || weights_bytes == 0 {
+            return None;
+        }
+        let play = usable_bytes
+            .saturating_sub(weights_bytes)
+            .saturating_sub(transients_bytes);
+        Some((play / 2).max(GIB))
     }
 
     /// A size such as `123`, `8G` or `512MiB`: a decimal integer with an
@@ -1352,6 +1405,32 @@ mod tests {
             set.per_session_max_bytes,
             (8 * GIB * 2 / 3).clamp(GIB, 24 * GIB)
         );
+    }
+
+    #[test]
+    fn a_memory_plan_ceiling_caps_the_auto_per_session_budget() {
+        let none = |_: &str| None;
+        let ceiling =
+            IndexConfig::per_session_play_ceiling_bytes(90 * GIB, 25_487_067_249, 3 * GIB)
+                .expect("a plan ceiling");
+        assert_eq!(ceiling, 33_964_235_719);
+        // The live machine's bank budget is 48 GiB: 2/3 of it is 32 GiB, but
+        // the plan's play ceiling is 31.6G and wins.
+        let planned = IndexConfig::from_vars_with_plan(128 * GIB, 28 * GIB, Some(ceiling), none);
+        assert_eq!(planned.max_bytes, 48 * GIB);
+        assert_eq!(planned.per_session_max_bytes, ceiling);
+        // An explicit per-session value is clamped to the auto bank budget.
+        let explicit =
+            |name: &str| (name == "MTPLX_SESSION_BANK_PER_SESSION_BYTES").then(|| "64G".to_owned());
+        let clamped =
+            IndexConfig::from_vars_with_plan(128 * GIB, 28 * GIB, Some(ceiling), explicit);
+        assert_eq!(clamped.per_session_max_bytes, 48 * GIB);
+        // An explicit max budget turns auto mode off; the old flat cap applies.
+        let fixed_budget =
+            |name: &str| (name == "MTPLX_SESSION_BANK_MAX_BYTES").then(|| "48G".to_owned());
+        let legacy =
+            IndexConfig::from_vars_with_plan(128 * GIB, 28 * GIB, Some(ceiling), fixed_budget);
+        assert_eq!(legacy.per_session_max_bytes, 24 * GIB);
     }
 
     #[test]

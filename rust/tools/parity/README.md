@@ -3486,7 +3486,8 @@ and 4 accepted, and the session bank reported its 48-entry / 48 GiB limits.
   currently switched to `block-drafter`; the Rust CLI's production line
   starts MTP depth 2. Runtime `generation_mode`/depth/draft-width switching
   through settings is refused by the Rust engine.
-- The session bank does not yet match: `ram_session_block_prefix_restore` is
+- At batch 1 the session bank did not match (prefix restore and the
+  per-session cap closed in batch 4): `ram_session_block_prefix_restore` is
   false against production's true, the per-session cap is 24.0 GiB against
   31.6 GiB, the default SSD directory is the port's own
   `~/.mtplx/rust-session-bank`, the Python bank's entries are not reused,
@@ -3496,8 +3497,8 @@ and 4 accepted, and the session bank reported its 48-entry / 48 GiB limits.
   command-buffer receipts are not present. The Rust engine has no
   memory-priced admission; a serial 262144-context run still needs a long
   context validation.
-- The AIME server endpoints (`/v1/mtplx/benchmarks/aime/*`) and FastAPI's
-  `/docs`, `/redoc` and `/openapi.json` are not ported.
+- The AIME server endpoints (`/v1/mtplx/benchmarks/aime/*`) are not ported.
+  FastAPI's `/docs`, `/redoc` and `/openapi.json` were added in batch 4.
 - Retrieval is still a pair of unconfigured 404 routes. The live production
   command configures no embedding or reranker model either, so its current
   behavior matches, but `--embedding-model`/`--reranker-model` and a real
@@ -3600,3 +3601,42 @@ does not execute any of them; they belong to the non-Qwen4 template path.
 If a future Python release moves the Qwen4 return after the shared
 normalizer, the Rust port should follow only then, gated by a token-parity
 check against the new runtime.
+
+### Production parity, batch 4: docs routes and session-bank limits (2026-12-28)
+
+`GET /openapi.json`, `/docs`, `/redoc` and `/docs/oauth2-redirect` now serve
+the live Python service's exact responses, vendored under
+`crates/mtplx-server/assets/docs`. `/docs/` and `/redoc/` answer FastAPI's
+307 redirects to the unslashed pages. On port 8098 the bodies matched live
+byte counts and the OpenAPI SHA-256 (`7c7fb19f...`) matched the captured live
+document. The spec still lists the unimplemented AIME routes.
+
+The engine now publishes its bank report as soon as the bank exists, so a
+fresh server reports the configured limits rather than zero until the first
+request. Python's memory plan prices the automatic per-session cap as
+`min(max(1 GiB, 2/3 of the bank budget), (usable - weights - 3 GiB) / 2)`.
+The port now computes that ceiling from the loaded engine budget, the pack's
+root safetensors with the streamed n-gram table excluded, and Python's 3 GiB
+runtime transients. On this machine the ceiling is 33,964,235,719 bytes, so
+the reported cap is `31.6G` instead of the old flat `24.0G`; an explicit
+per-session value is clamped to an automatic bank budget, and an explicit
+bank budget turns the plan ceiling off, as in Python.
+
+Python's `MTPLX_SESSION_BLOCK_PREFIX_RESTORE` defaults on, and the Rust bank
+already had the matching inexact restore. A production profile now takes
+that as its default unless `MTPLX_RS_SESSION_BANK_RESTORE` or
+`--session-bank-restore` overrides it, and the engine status reports the
+effective mode so settings show `ram_session_block_prefix_restore: true`.
+Verified on port 8098 with the verbatim production line and no prior
+request: settings carried 65 keys, `ram_session_cache_max_entries: 48`,
+`ram_session_cache_max_size: 48.0G`, `ram_session_cache_per_session_max_size:
+31.6G`, block-prefix restore true, and the hybrid tool policy. The bank index
+test, the server contract suite (7 of 7), engine handle tests (12) and CLI
+tests (165) pass.
+
+Still open in this area: the SSD tier still defaults to
+`~/.mtplx/rust-session-bank` with the port's store format, so live
+`~/.mtplx/session-bank` entries are not reused; the reported 512-token
+minimum prefix is not yet enforced by the port's store; and the full memory
+plan, guard, pressure and admission arithmetic described in the batch-1
+ledger remain unported.

@@ -18,6 +18,7 @@ pub mod client_controls;
 mod completions;
 mod dashboard;
 mod decode;
+mod docs;
 mod gate;
 mod generate;
 mod guard;
@@ -395,6 +396,18 @@ fn generation_defaults(pack: &Path) -> SamplingParams {
 pub fn router(state: Arc<AppState>) -> Router {
     Router::new()
         .route("/", get(chat_ui::page).head(chat_ui::head))
+        .route("/openapi.json", get(docs::openapi))
+        .route("/docs", get(docs::docs))
+        .route("/docs/oauth2-redirect", get(docs::oauth2_redirect))
+        .route("/redoc", get(docs::redoc))
+        .route(
+            "/docs/",
+            get(|| async { axum::response::Redirect::temporary("/docs") }),
+        )
+        .route(
+            "/redoc/",
+            get(|| async { axum::response::Redirect::temporary("/redoc") }),
+        )
         .route("/dashboard", get(dashboard::root))
         .route("/dashboard/", get(dashboard::page))
         .route("/dashboard/{*path}", get(dashboard::file))

@@ -551,7 +551,11 @@ fn put_caches(out: &mut Map<String, Value>, state: &AppState) {
         "off"
     };
     put(out, "ram_session_cache_policy", json!(policy));
-    put(out, "ram_session_block_prefix_restore", json!(false));
+    put(
+        out,
+        "ram_session_block_prefix_restore",
+        json!(status.block_prefix_restore),
+    );
     let limits = report.map(|report| &report.limits);
     let entries = limits.map_or(0, |limits| limits.max_entries);
     put(out, "ram_session_cache_max_entries", json!(entries));

@@ -323,6 +323,15 @@ impl ProductionFlags {
         })
     }
 
+    /// Python's block-prefix session restore is on by default. A production
+    /// profile (the live launch uses `--profile turbo`) takes that default
+    /// unless `MTPLX_RS_SESSION_BANK_RESTORE` or `--session-bank-restore`
+    /// names another mode.
+    #[must_use]
+    pub fn session_bank_restore_default(&self) -> Option<bool> {
+        self.profile.as_ref().map(|_| true)
+    }
+
     /// The engine mode the launch selects.
     ///
     /// Python's default `--speculation auto` makes an installed block drafter

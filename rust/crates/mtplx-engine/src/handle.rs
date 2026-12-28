@@ -202,6 +202,10 @@ pub struct EngineStatus {
     /// The session bank's report as of its last change, when it is on.
     #[serde(default)]
     pub bank_report: Option<BankReport>,
+    /// Whether the RAM bank restores at stored block boundaries inside the
+    /// shared prefix (Python's `ram_session_block_prefix_restore`).
+    #[serde(default)]
+    pub block_prefix_restore: bool,
     /// The Metal memory caps the engine applied before the load.
     #[serde(default)]
     pub memory_caps: Option<crate::memory::MemoryCaps>,
@@ -612,6 +616,7 @@ impl EngineHandle {
             last_acceptance_rate: None,
             session_bank: None,
             bank_report: None,
+            block_prefix_restore: false,
             memory_caps: None,
             warmup: None,
         }));
@@ -818,10 +823,13 @@ fn run(
         s.adaptive_block_width = config.adaptive_block_width;
         s.sampled_speculation = config.sampled_speculation;
         s.draft_temperature = (config.draft_temperature > 0.0).then_some(config.draft_temperature);
+        s.block_prefix_restore = bank.enabled && bank.inexact;
     });
     let mut serving = Serving::new(&engine, config, status);
     if bank.enabled {
-        serving.bank = Some(bank.bank(pack.display().to_string()));
+        serving.bank = Some(bank.bank(pack.display().to_string(), pack, caps.memory_limit_bytes));
+        serving.bank_dirty.set(true);
+        serving.publish();
     }
     let mut open = true;
     loop {
