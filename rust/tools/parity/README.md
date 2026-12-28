@@ -3640,3 +3640,52 @@ Still open in this area: the SSD tier still defaults to
 minimum prefix is not yet enforced by the port's store; and the full memory
 plan, guard, pressure and admission arithmetic described in the batch-1
 ledger remain unported.
+
+### Production parity, batch 5: production PLE fast decode and conv fusion (2026-12-28)
+
+Production's PLE fast path is two launches: a norm/gate/norm kernel whose
+key-query dot accumulates in float32 and whose gate scales by an
+`INV_SQRT_H` reciprocal, and a dilated depthwise conv kernel that also
+computes the exact-sigmoid silu, the `value * sigmoid(gate)` residual add
+and the new conv state. The port already had the first kernel in a
+stock-bit-preserving form; the earlier PLE batch kept the stock short conv
+and residual add. It now has a production-exact lane:
+
+- `ple_fast/norm_gate_norm_production.metal` is Python's kernel source,
+  including float32 dot accumulation, `INV_SQRT_H`, the float32 gate floor
+  and plain RMS divides.
+- `ple_fast/conv_silu_add.metal` is Python's dilated conv/silu/add/state
+  kernel, with its threadgroup geometry and weight reshape.
+- `MTPLX_RS_PLE_PRODUCTION` selects the two-launch lane; `--profile turbo`
+  sets it. The existing stock-bit lane (the port's own K1 kernel and stock
+  short conv) stays in place and is used whenever the forward is capturing.
+  That mirrors Python's `capture is None` guard. The live block-drafter
+  verify captures, so this lane's served effect is on non-capturing AR and
+  short prefill forwards, not the captured verify path.
+
+The new `production_fast_decode_matches_the_float32_reference_bits` test
+builds Python's own float32-summed MLX reference and requires gate, normed,
+out and new conv state to match bit for bit at rows 1, 4, 8 and 16
+(`hidden_size == 2048`, `hc_count == 4`). The earlier stock-bit tests still
+pass, and the two-launch lane is deterministic across the served geometries.
+An AR parity run with the lane off and on, on two short prompts, produced
+identical tokens for 14 shared steps and top-1 agreement 1.0000; mean KL was
+1.028e-02 nats and the largest step 7.443e-02. That is the expected Class-B
+size of Python's own non-bit-exact lane, not a port-vs-Python loss; Python
+production enables it in its turbo profile. The gain over the port's
+existing stock-bit PLE lane is unmeasured; a served A/B for this lane alone
+is the next step. CLI 165, server contract 7 of 7, and the PLE kernel tests
+pass.
+
+**Lane audit: the bit-exact GQA verify lane stays off (2026-12-28).** The
+port's `MTPLX_QWEN4_GQA_VERIFY_SDPA` lane is bit-exact, is off by default,
+and was not enabled. A three-round served A/B at width 4 with the production
+flags compared `gqa-off` and `gqa-on`: round 0 had the on arm faster at
+both 61-token and 8,240-token prompts (6.184 against 6.351 and 5.737 against
+5.962 ms/token) with identical output hashes, while later rounds drifted to
+10–12 ms and reversed. The machine was contended and the driver reported
+foreign processes, so no reliable win was established. This port lane is
+also a different algorithm from Python's Class-B `MTPLX_GQA_PACKED_SDPA`
+packed kernel; that production lane remains a port target. Leave the
+switched bit-exact lane off until a quiet A/B or the production packed
+kernel is ported.

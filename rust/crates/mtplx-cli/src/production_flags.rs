@@ -410,6 +410,7 @@ impl ProductionFlags {
                     ("MTPLX_RS_QSA_DENSE_VERIFY", "1"),
                     ("MTPLX_QWEN4_HC_VERIFY_READ", "1"),
                     ("MTPLX_PLE_FAST_DECODE", "1"),
+                    ("MTPLX_RS_PLE_PRODUCTION", "1"),
                 ] {
                     if std::env::var_os(name).is_none() {
                         set(name, value.to_owned());

@@ -726,6 +726,11 @@ impl Ple {
             window: None,
         });
         let emb = self.embed(table, ids, cache)?.as_dtype(hidden.dtype())?;
+        if crate::ple_fast::production_enabled() && cache.captured.is_none() {
+            if let Some(out) = self.fast_production(&emb, hidden, cache)? {
+                return Ok(out);
+            }
+        }
         if Fused::PleFast.enabled() {
             if let Some(out) = self.fast(&emb, hidden, cache)? {
                 return Ok(out);
@@ -784,6 +789,58 @@ impl Ple {
         };
         let conv = self.short_conv(&got.normed, cache)?;
         Ok(Some(hidden.add(got.gated.add(&conv)?)?))
+    }
+
+    /// Production's two-launch PLE fast path: its float32 gate and its fused
+    /// dilated conv, silu and attention-gate add. Only used when the forward
+    /// is not capturing, as Python's fast path is.
+    fn fast_production(
+        &self,
+        emb: &Array,
+        hidden: &Array,
+        cache: &mut PleCache,
+    ) -> Result<Option<Array>> {
+        if hidden.ndim() != 3 || hidden.dtype() != Dtype::Bfloat16 || self.hidden != 2048 {
+            return Ok(None);
+        }
+        let shape = hidden.shape();
+        let (batch, rows) = (shape[0], shape[1]);
+        if !(1..=16).contains(&batch) || !(1..=16).contains(&rows) {
+            return Ok(None);
+        }
+        let key = self.key_proj.forward(emb)?;
+        let value = self.value_proj.forward(emb)?;
+        let Some(got) = crate::ple_fast::production_post_gather(
+            &key,
+            &value,
+            hidden,
+            &self.norm_key.weight,
+            &self.norm_query.weight,
+            &self.norm_conv.weight,
+            self.hc_count,
+            self.hidden,
+            self.norm_key.eps,
+        )?
+        else {
+            return Ok(None);
+        };
+        let kernel = self.conv_state_len / self.conv_dilation + 1;
+        let Some(conv) = crate::ple_fast::conv_silu_add(
+            &got.normed,
+            &value,
+            &got.gate_sig,
+            cache.conv.as_ref(),
+            &self.conv_weight,
+            self.hc_count,
+            self.hidden,
+            kernel,
+            self.conv_dilation,
+        )?
+        else {
+            return Ok(None);
+        };
+        cache.conv = Some(conv.new_state);
+        Ok(Some(hidden.add(&conv.out)?))
     }
 
     /// Keep the first `keep` rows of the last captured forward and forget the
