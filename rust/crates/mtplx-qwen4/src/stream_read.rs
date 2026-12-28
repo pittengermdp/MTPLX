@@ -16,9 +16,9 @@
 //! lowerings fill for all 65,536 inputs of the element type. Two things differ from Python's launches:
 //!
 //! - the down and inject weights are the joined tensor the port already holds, one product instead of two;
-//! - several rows run the one-row product in turn inside each threadgroup, where Python launches the library's
-//!   wide product, whose bits are not the one-row ones. A drafted verify therefore equals plain decoding row by
-//!   row, and the weights are still read from memory once a launch.
+//! - several rows run their one-row products together inside each threadgroup, each weight element loaded once,
+//!   where Python launches the library's wide product, whose bits are not the one-row ones. A drafted verify
+//!   therefore equals plain decoding row by row, and the weights are read from memory once for all rows.
 //!
 //! **Where it serves:** 1 to [`MAX_ROWS`] rows whose bits are asked to be their one-row ones (one row, or
 //! [`mtplx_mlx::RowStable`]), in bf16, four streams, under the glue. The first read of each geometry on a thread
@@ -52,6 +52,7 @@ const NORM_THREADS: i32 = 256;
 const SINGLE_ROW_NORM: i32 = 4096;
 
 const GEMV: &str = include_str!("stream_read/gemv.metal");
+const GEMV_ROWS: &str = include_str!("stream_read/gemv_rows.metal");
 const NORM_SOURCE: &str = include_str!("stream_read/norm.metal");
 const DOWN_SOURCE: &str = include_str!("stream_read/down.metal");
 const UP_SOURCE: &str = include_str!("stream_read/up.metal");
@@ -218,13 +219,13 @@ impl StreamRead {
                 outputs: vec![streams; if pending { 2 } else { 1 }],
             },
             Launch {
-                spec: self.down_spec(outputs, wide),
+                spec: self.down_spec(outputs, wide, rows),
                 grid: (32 * wide, outputs / 4, 1),
                 threadgroup: (32 * wide, 1, 1),
                 outputs: small,
             },
             Launch {
-                spec: self.up_spec(),
+                spec: self.up_spec(rows),
                 grid: (32, g.hidden, 1),
                 threadgroup: (32, 1, 1),
                 outputs: vec![typed(&[rows, g.hidden]), typed(&[g.hidden, rows, g.hc])],
@@ -248,6 +249,7 @@ impl StreamRead {
     fn product_header(&self) -> String {
         [
             GEMV.to_owned(),
+            GEMV_ROWS.to_owned(),
             self.sizes(),
             line_float("ONE", "1.0f"),
             line_float("ZERO", "0.0f"),
@@ -295,16 +297,17 @@ impl StreamRead {
         }
     }
 
-    fn down_spec(&self, outputs: i32, simdgroups: i32) -> Spec {
+    fn down_spec(&self, outputs: i32, simdgroups: i32, rows: i32) -> Spec {
         let mut names = vec!["mix", "raw"];
         if self.inject {
             names.push("inject");
         }
         Spec {
             name: format!(
-                "mtplx_stream_read_down_{}_i{}",
+                "mtplx_stream_read_down_{}_i{}_r{}",
                 self.tag(),
-                i32::from(self.inject)
+                i32::from(self.inject),
+                rows
             ),
             inputs: vec!["normed", "heads", "sigmoid"],
             outputs: names,
@@ -313,22 +316,24 @@ impl StreamRead {
                 line_int("OUTPUTS", outputs),
                 line_int("BN", simdgroups),
                 define("INJECT", i32::from(self.inject)),
+                define("ROWS", rows),
             ]
             .concat(),
             source: DOWN_SOURCE,
         }
     }
 
-    fn up_spec(&self) -> Spec {
+    fn up_spec(&self, rows: i32) -> Spec {
         let g = self.geometry;
         Spec {
-            name: format!("mtplx_stream_read_up_{}", self.tag()),
+            name: format!("mtplx_stream_read_up_{}_r{}", self.tag(), rows),
             inputs: vec!["mix", "up", "normed", "sigmoid"],
             outputs: vec!["mixed", "raw"],
             header: [
                 self.product_header(),
                 line_int("COLUMN", g.hidden * g.lowrank),
                 line_float("INV_HC", &inv_hc_literal(g.hc)),
+                define("ROWS", rows),
             ]
             .concat(),
             source: UP_SOURCE,
