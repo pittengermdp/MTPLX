@@ -1160,6 +1160,60 @@ is most likely in these v3 kernels, with the fused MoE the largest class and
 the context-growing attention the other part; the next port target is one of
 them, not more tuning of the host chain or the existing fused lanes.
 
+**Which production lanes move the native verify (2026-12-28).** A one-round
+8K sampled window ran the port and production with individual production lane
+switches disabled (`lane-window.json`, `qsa-window.json`; `/health` captured
+with each request). The per-verify medians, ms, and the width counts:
+
+| arm | verify | widths | drafts / accepted | client ms/token |
+| --- | ---: | --- | ---: | ---: |
+| port | 14.546 | 4 only | 135 / 83 | 5.617 |
+| production default | 13.944 | 4:38, 8:8 | 170 / 84 | 5.982 |
+| production, coalesced MoE off | 18.249 | 4:38, 8:8 | 170 / 82 | 7.608 |
+| production pinned width 4 | 12.958 | 4 only | 144 / 82 | 5.748 |
+| pinned, QSA dense verify fusion off | 13.007 | 4 only | 144 / 82 | 5.795 |
+| pinned, QSA gather off | 13.729 | 4 only | 120 / 88 | 5.136 |
+| pinned, QSA M4 fused KV gather off | 12.919 | 4 only | 144 / 82 | 5.760 |
+| pinned, QSA NAX half2 off (override not applied) | 12.885 | 4 only | 138 / 82 | 5.507 |
+
+The coalesced MoE is the one Python lane switch that clearly moves the native
+verify: turning it off costs **4.305 ms a round**, matching the port's fused
+experts lane, which saves 4.60 ms at 2K and 4.38 ms at 8K in `verify_arms`. The
+port has that lane. Turning off QSA gather costs 0.771 ms a round (12.958 to
+13.729), though that request also accepted 88 of 120 drafts against 82 of 144
+and took 40 rounds against 48, so the attention arithmetic and route content
+differed; the figure is suggestive, not a clean lane cost. Turning off QSA
+dense verify fusion costs 0.049 ms and turning off the M4 fused KV gather
+costs nothing measurable. The QSA NAX-half2 override did not reach the server
+(`profile_env` still showed expected and observed `1`), so its cost is not
+measured. The unpinned run of "QSA dense verify fusion off" stayed at width 4
+and read 12.967 ms while the default widened to width 8 and read 13.944; that
+is the adaptive width controller, not the fusion, and is why lane ablations
+must pin production's width.
+
+The other Python switches are inert on the block-drafter verify: NAX verify,
+paged attention, GDN step, deferred GDN commit and compiled verify. The
+`MTPLX_COMPILED_VERIFY=0` override did take effect (observed `0`) while the
+verify still ran 46 native and zero compiled rounds, so the block-drafter
+verify uses the native engine's internal kernels regardless. Production's
+profile env does enable the attention lanes: `MTPLX_QSA_GATHER=1`,
+`MTPLX_QSA_GATHER_MAX_ROWS=32`, `MTPLX_QSA_GATHER_MIN_CONTEXT=2048`,
+`MTPLX_QSA_M4_FUSED_KV_GATHER=1`, `MTPLX_QSA_NAX_HALF2=1` and
+`MTPLX_QSA_DENSE_VERIFY_FUSED=1`.
+
+The port's rows-gather attention (`qsa_rows.rs`) is the older GEMV form and is
+off because it measured about 1% slower than the dense mask at width 4.
+Production's gather lane is backed by the FP16 half2 NAX QSA attention
+(`qsa_nax_half2.py`), which supports M = 1, 4, 13 and 15 with static split-K
+and an M4 fused KV gather. The port's `qsa_lanes.rs` ports only the wide
+prefill dsplit4 NAX pair, not the small-M token-gather NAX half2 path. That
+is the next port target: it is the most likely way for the port's rows-gather
+attention to beat the dense mask at width 4 and for its context-flat
+attention (production's fixed width 4 verify changes 0.017 ms from 2K to 8K)
+to match production's. Because the gather lane changes the attention
+arithmetic enough to move production's acceptance, the fixed-reference token
+parity gate must be rerun when the NAX half2 path is added.
+
 **Quality with the final binary.** Against the fixed Python 3.1.0-fused reference, all
 six modes still give 10 of 10 cases identical: one-token, whole-launch, MTP depth 2 and
 3, block width 4 and 8, with acceptances 59.5%, 41.5%, 52.3% and 27.8% for the drafting
