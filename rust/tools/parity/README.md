@@ -2315,3 +2315,27 @@ lead is small and noisy: the port's median was below production's in both
 sweeps, but the second confirms only a tie. The short arm is consistently
 ahead by 5.5-5.7%. The port's remaining 8K gap is small; the gather/token
 path and the remaining selector work are the next targets.
+
+**The mask path skips visibility arrays; the final sweep (2026-12-28).** The
+dense mask path built `valid`, `nb_q` and `blk` even though the fused score
+kernel, the radix top-k and the chunked mask do not read them. The mask path
+now computes only the masked scores and `qpos`; the eager and token paths
+still build the arrays. Free-row class timing moved attention from 2.488 to
+2.445 ms and the whole from 17.959 to 17.909 ms. (A Python measurement of the
+unused arrays, 0.204 ms when explicitly evaluated, overestimated the saving
+because MLX's lazy graph did not evaluate the dead nodes; the measured
+attention drop is the 0.043 ms above.) A speed-only experiment that put the
+radix top-k in the opt-in gather token path (ignoring its different order)
+moved the gather attention class from 3.041 to 2.932 ms, still 0.444 ms slower
+than the dense 2.488 ms; the gather lane stays off, and a real gather port
+would need production's order-preserving `qsa_block_topk.last_k`. The final
+eight-seed sweep with the visibility skip measured the port at 5.471 ms/token
+at 8K against production's 5.609 (the port 2.5% faster), with the short arm
+at 5.575 against 5.883 (the port 5.2% faster). Across the three radix sweeps
+the port's 8K medians were 5.481, 5.511 and 5.471 against production's 5.615,
+5.515 and 5.609; the port's median was lower in every sweep. The per-round
+paired differences remain content-dependent (different accepted token streams
+per arm and round), so the median over eight seeds is the comparison. With
+the six-mode parity, the six law tests, the replay test and the 8K ledger
+parity green, the port now matches production's quality and beats it on the
+served speed of this pack.
