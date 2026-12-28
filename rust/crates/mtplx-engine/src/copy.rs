@@ -91,6 +91,9 @@ pub struct CopyStats {
     pub full_blocks: u64,
     /// Blocks widened to 7 (`WIDE_DRAFTS`) drafts.
     pub promotions: u64,
+    /// Times a poor copied run suspended the lane and backed off.
+    #[serde(default)]
+    pub suspensions: u64,
 }
 
 /// One lane's context copy: the mode, the prompt's id limit, the widening
@@ -102,6 +105,13 @@ pub(crate) struct PromptCopy {
     wide: bool,
     index: Option<PromptIndex>,
     continue_at: Option<usize>,
+    /// The MTP copy lane's acceptance feedback: an EMA of how much of each
+    /// copied block the trunk kept, how many rounds fed it, when a collapse
+    /// may probe again, and the current backoff in generated tokens.
+    ema: f64,
+    seen: u32,
+    suspend_until: usize,
+    backoff: usize,
     stats: CopyStats,
 }
 
@@ -113,6 +123,10 @@ impl PromptCopy {
             wide,
             index: None,
             continue_at: None,
+            ema: 0.5,
+            seen: 0,
+            suspend_until: 0,
+            backoff: 64,
             stats: CopyStats::default(),
         }
     }
@@ -125,7 +139,8 @@ impl PromptCopy {
     /// prompt: the prompt's continuation of the match. With `wide`, `drafts <
     /// WIDE_DRAFTS <= most` and the last recorded round a full copy that ended
     /// at `tokens`' length, the continuation is tried at `WIDE_DRAFTS` first
-    /// and counts a promotion when it is found. `None` in
+    /// and counts a promotion when it is found. The acceptance guard suspends
+    /// a lane whose copied blocks keep failing. `None` in
     /// [`ContextCopy::Shadow`], which still counts the hit. The match is
     /// against `tokens` alone, never the prompt's own end.
     pub(crate) fn propose(
@@ -138,20 +153,25 @@ impl PromptCopy {
         if self.mode == ContextCopy::Off || drafts == 0 || tokens.len() < SPAN {
             return None;
         }
+        // An incidental match on novel text accepts little and costs a full
+        // verify; after a collapse the neural drafter gets the budget back,
+        // for longer each time, as the MTP copy lane does.
+        if self.mode == ContextCopy::On && tokens.len() < self.suspend_until {
+            return None;
+        }
         let index = self
             .index
             .get_or_insert_with(|| PromptIndex::new(prompt, self.limit));
         self.stats.probes += 1;
         let mut block = None;
+        let mut wide = false;
         if self.wide
             && drafts < WIDE_DRAFTS
             && WIDE_DRAFTS <= most
             && self.continue_at == Some(tokens.len())
         {
             block = index.block(prompt, tokens, WIDE_DRAFTS);
-            if block.is_some() {
-                self.stats.promotions += 1;
-            }
+            wide = block.is_some();
         }
         if block.is_none() {
             block = index.block(prompt, tokens, drafts);
@@ -161,19 +181,44 @@ impl PromptCopy {
         }
         match self.mode {
             ContextCopy::Shadow => None,
-            ContextCopy::Off | ContextCopy::On => block.map(<[i64]>::to_vec),
+            ContextCopy::Off | ContextCopy::On => {
+                if wide {
+                    self.stats.promotions += 1;
+                }
+                block.map(<[i64]>::to_vec)
+            }
         }
     }
 
     /// Count a round that verified a copied block: `drafted` drafts, `accepted`
-    /// of them actually emitted, and the lane's token count after the round. A
-    /// full round is remembered for the widening rule; anything else forgets
-    /// it. A drafter round is not recorded; it moves the token count on, which
-    /// is what stops a later copy from widening.
+    /// of them actually emitted, and the lane's token count after the round.
+    /// A full round is remembered for the widening rule and counts a full
+    /// block; anything else forgets it. The acceptance guard reads the recent
+    /// rounds. A drafter round is not recorded; it moves the token count on,
+    /// which is what stops a later copy from widening.
     pub(crate) fn record(&mut self, drafted: usize, accepted: usize, tokens: usize) {
         self.stats.rounds += 1;
         self.stats.drafted_tokens += u64::try_from(drafted).unwrap_or(u64::MAX);
         self.stats.accepted_drafts += u64::try_from(accepted).unwrap_or(u64::MAX);
+        let ratio = if drafted == 0 {
+            0.0
+        } else {
+            let accepted = f64::from(u32::try_from(accepted).unwrap_or(u32::MAX));
+            let drafted = f64::from(u32::try_from(drafted).unwrap_or(u32::MAX));
+            (accepted / drafted).min(1.0)
+        };
+        self.ema = 0.7 * self.ema + 0.3 * ratio;
+        self.seen += 1;
+        if ratio >= 0.5 {
+            self.backoff = 64;
+        }
+        if self.seen >= 3 && self.ema < 0.35 {
+            self.suspend_until = tokens.saturating_add(self.backoff);
+            self.backoff = self.backoff.saturating_mul(2).min(4096);
+            self.ema = 0.5;
+            self.seen = 0;
+            self.stats.suspensions += 1;
+        }
         if accepted == drafted {
             self.stats.full_blocks += 1;
             self.continue_at = Some(tokens);
@@ -554,6 +599,68 @@ mod tests {
             }
         );
         assert_eq!(stats.rounds, 0);
+    }
+
+    /// Three copied rounds whose acceptance collapses suspend the lane for 64
+    /// tokens; after that it probes again, and the next collapse doubles the
+    /// backoff. A paying round resets the backoff.
+    #[test]
+    fn poor_copies_suspend_and_resume_with_backoff() {
+        let prompt: Vec<i64> = (0..400).collect();
+        let tail = |n: i64| -> Vec<i64> { (0..n).collect() };
+        let mut copy = PromptCopy::new(ContextCopy::On, 1_000, false);
+        for (start, end) in [(10, 14), (14, 18), (18, 22)] {
+            assert_eq!(
+                copy.propose(&prompt, &tail(start), 3, 100),
+                Some(vec![start, start + 1, start + 2])
+            );
+            copy.record(3, 0, usize::try_from(end).expect("small token count"));
+        }
+        // Suspended at 22 until 86 generated tokens.
+        assert_eq!(copy.propose(&prompt, &tail(22), 3, 100), None);
+        assert_eq!(
+            copy.propose(&prompt, &tail(86), 3, 100),
+            Some(vec![86, 87, 88])
+        );
+        assert_eq!(copy.into_stats().expect("On reports stats").suspensions, 1);
+
+        // The next collapse backs off twice as long.
+        let mut copy = PromptCopy::new(ContextCopy::On, 1_000, false);
+        for (start, end) in [(10, 14), (14, 18), (18, 22)] {
+            assert!(copy.propose(&prompt, &tail(start), 3, 100).is_some());
+            copy.record(3, 0, usize::try_from(end).expect("small token count"));
+        }
+        assert!(copy.propose(&prompt, &tail(86), 3, 100).is_some());
+        copy.record(3, 0, 90);
+        assert!(copy.propose(&prompt, &tail(90), 3, 100).is_some());
+        copy.record(3, 0, 94);
+        assert!(copy.propose(&prompt, &tail(94), 3, 100).is_some());
+        copy.record(3, 0, 98);
+        // Suspended at 98 until 226.
+        assert_eq!(copy.propose(&prompt, &tail(98), 3, 100), None);
+        assert_eq!(
+            copy.propose(&prompt, &tail(226), 3, 100),
+            Some(vec![226, 227, 228])
+        );
+
+        // A paying copy resets the backoff to the base rate.
+        let mut copy = PromptCopy::new(ContextCopy::On, 1_000, false);
+        for (start, end) in [(10, 14), (14, 18), (18, 22)] {
+            assert!(copy.propose(&prompt, &tail(start), 3, 100).is_some());
+            copy.record(3, 0, usize::try_from(end).expect("small token count"));
+        }
+        assert!(copy.propose(&prompt, &tail(86), 3, 100).is_some());
+        copy.record(3, 3, 90);
+        assert!(copy.propose(&prompt, &tail(90), 3, 100).is_some());
+        copy.record(3, 0, 94);
+        assert!(copy.propose(&prompt, &tail(94), 3, 100).is_some());
+        copy.record(3, 0, 98);
+        // Backoff was reset by the paying round, so this suspension is 64 long.
+        assert_eq!(copy.propose(&prompt, &tail(98), 3, 100), None);
+        assert_eq!(
+            copy.propose(&prompt, &tail(162), 3, 100),
+            Some(vec![162, 163, 164])
+        );
     }
 
     /// `parse` reads the two switches: an off word in either position gives
