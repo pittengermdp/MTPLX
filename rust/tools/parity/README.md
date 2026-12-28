@@ -950,6 +950,12 @@ pairwise drafter proposal law matches production at width 4, but the port
 draws drafts from the request sampler's RNG; production's block draft uses its
 own substream. Measuring expected acceptance across independent seeds, and
 reconciling the draft RNG with production, is the next acceptance experiment.
+An independent draft substream was tried and reverted: on the same six seeds
+it changed the accepted count to 422 of 1029 drafts and decode to 7.07
+ms/token against 447 of 952 and 6.56 ms/token before. The target's own draw
+sequence moved as well, because its coins no longer followed the draft draws,
+so the comparison is about a different realization rather than a better
+proposal law.
 
 **Checks around the acceptance result (2026-12-28).** A `long_cases.py`
 `ledger-8192` case, run through the same stock-style Python reference used by
