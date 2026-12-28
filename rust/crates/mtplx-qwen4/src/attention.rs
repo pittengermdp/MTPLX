@@ -16,7 +16,9 @@ use mtplx_mlx::mlx_rs::fast::{
     ScaledDotProductAttentionMask, rms_norm, scaled_dot_product_attention,
 };
 use mtplx_mlx::mlx_rs::ops::indexing::{IndexOp, TryIndexUpdateOp, UpdateMode, take_axis};
-use mtplx_mlx::mlx_rs::ops::{arange, concatenate, le, sigmoid, split_equal, zeros_dtype};
+use mtplx_mlx::mlx_rs::ops::{
+    arange, broadcast_to, concatenate, le, sigmoid, split_equal, zeros_dtype,
+};
 use mtplx_mlx::mlx_rs::transforms::eval;
 use mtplx_mlx::mlx_rs::{Array, Dtype};
 use mtplx_mlx::{QuantizedLinear, RowStable, narrow, scalar_of};
@@ -30,6 +32,17 @@ use crate::vision::{VisionPrompt, mrope_axes};
 use crate::weights::Weights;
 use crate::{Error, Result, prefill_w4a8};
 use crate::{gqa_verify, kv_int8};
+
+/// What an attention's first step reads of the position: the stock rotation
+/// tables, or a fixed verify's dynamic position array with the indexer left
+/// out.
+pub(crate) struct Entering<'a> {
+    pub(crate) tables: Option<&'a (Array, Array)>,
+    pub(crate) start: i32,
+    pub(crate) text: bool,
+    pub(crate) position: Option<&'a Array>,
+    pub(crate) skip_qsa: bool,
+}
 
 /// Rows a KV buffer grows by: mlx-lm's `KVCache.step`.
 pub const KV_STEP: i32 = 256;
@@ -59,6 +72,14 @@ pub struct KvCache {
     /// The image request's positions, when its rows rotate at them (see
     /// [`crate::Cache::set_vision`]); `None` for text.
     pub vision: Option<Rc<VisionPrompt>>,
+    /// A fixed-capacity verify's live position, as an array input. When set,
+    /// writes land at this position through a scatter and the buffers never
+    /// grow, so a recorded verify keeps one graph across rounds. The QSA
+    /// indexer is not read or written on such a cache ([`KvCache::skip_qsa`]).
+    pub(crate) fixed: Option<Array>,
+    /// Whether the QSA indexer's cache is left untouched: a dense request
+    /// that cannot pass the indexer's budget before it ends.
+    pub(crate) skip_qsa: bool,
 }
 
 impl KvCache {
@@ -74,6 +95,38 @@ impl KvCache {
         let rows = keys.shape()[2];
         let end = prev + rows;
         let capacity = self.keys.as_ref().map_or(0, |buffer| buffer.shape()[2]);
+        if let Some(position) = self.fixed.as_ref() {
+            if self.keys.is_none() || self.values.is_none() {
+                return Err(Error::Config("a fixed KV cache before its buffers".into()));
+            }
+            if end > capacity || rows <= 0 {
+                return Err(Error::Config(format!(
+                    "a fixed KV write of {rows} rows at {prev} past capacity {capacity}"
+                )));
+            }
+            let [batch, heads, _, dim] = <[i32; 4]>::try_from(keys.shape())
+                .map_err(|_| Error::Config("a fixed KV write's shape".into()))?;
+            let offsets = arange::<_, i32>(0, rows, 1)?;
+            let positions = position.add(&offsets)?;
+            let indices = broadcast_to(
+                positions.reshape(&[1, 1, rows, 1])?,
+                &[batch, heads, rows, dim],
+            )?;
+            let keys = self
+                .keys
+                .as_ref()
+                .ok_or_else(|| Error::Config("a fixed KV key buffer is missing".into()))?
+                .put_along_axis(&indices, keys, 2)?;
+            let values = self
+                .values
+                .as_ref()
+                .ok_or_else(|| Error::Config("a fixed KV value buffer is missing".into()))?
+                .put_along_axis(&indices, values, 2)?;
+            self.keys = Some(keys.clone());
+            self.values = Some(values.clone());
+            self.offset = end;
+            return Ok((keys, values));
+        }
         if self.keys.is_none() || end > capacity {
             let grown = ((KV_STEP + rows - 1) / KV_STEP) * KV_STEP;
             let grow = |buffer: Option<Array>, new: &Array| -> Result<Array> {
@@ -106,6 +159,45 @@ impl KvCache {
         Ok(fetched)
     }
 
+    /// Grow the key and value buffers to at least `capacity`, keeping the
+    /// rows already cached. A fixed verify reserves here once, before its
+    /// decode, and then writes at moving positions inside the same shapes.
+    ///
+    /// # Errors
+    ///
+    /// Fails before a prefill has left buffers, or when MLX rejects a shape.
+    pub(crate) fn reserve(&mut self, capacity: i32) -> Result<()> {
+        let keys = self
+            .keys
+            .as_ref()
+            .ok_or_else(|| Error::Config("reserving a KV cache before prefill".into()))?;
+        let values = self
+            .values
+            .as_ref()
+            .ok_or_else(|| Error::Config("reserving a KV cache before prefill".into()))?;
+        let current = keys.shape()[2];
+        if capacity <= current {
+            return Ok(());
+        }
+        let [batch, heads, _, dim] = <[i32; 4]>::try_from(keys.shape())
+            .map_err(|_| Error::Config("a KV reserve's shape".into()))?;
+        let key_tail = zeros_dtype(&[batch, heads, capacity - current, dim], keys.dtype())?;
+        let value_tail = zeros_dtype(&[batch, heads, capacity - current, dim], values.dtype())?;
+        self.keys = Some(concatenate(&[keys, &key_tail], 2)?);
+        self.values = Some(concatenate(&[values, &value_tail], 2)?);
+        Ok(())
+    }
+
+    /// `position + rows`, the live key count a fixed verify's dense kernel
+    /// reads.
+    pub(crate) fn fixed_length(&self, rows: i32) -> Result<Option<Array>> {
+        let Some(position) = &self.fixed else {
+            return Ok(None);
+        };
+        let rows = Array::from_slice(&[rows], &[1]);
+        Ok(Some(position.add(&rows)?))
+    }
+
     /// `KVCache.trim(n)`: forget the last `n` cached tokens, at most `offset`,
     /// and return how many were forgotten. The buffers keep their size; the next
     /// write replaces the forgotten rows.
@@ -134,6 +226,27 @@ pub struct Rope {
 }
 
 impl Rope {
+    /// The arrays a forward reads for its rotations: the frequencies and,
+    /// when tabled, the cached cos/sin rows.
+    pub(crate) fn arrays(&self) -> Vec<Array> {
+        let mut arrays = vec![self.inv_freq.clone()];
+        if let Some(table) = &self.table {
+            if let Some((cos, sin)) = table.borrow().as_ref() {
+                arrays.push(cos.clone());
+                arrays.push(sin.clone());
+            }
+        }
+        arrays
+    }
+
+    /// Rows the tabled cos/sin arrays hold, or `0` when the rotations are not
+    /// tabled.
+    pub(crate) fn table_capacity(&self) -> i32 {
+        self.table.as_ref().map_or(0, |table| {
+            table.borrow().as_ref().map_or(0, |(cos, _)| cos.shape()[0])
+        })
+    }
+
     /// `_rope_inv_freq_and_scaling` for `rope_type == "default"`:
     /// `1.0 / base ** (arange(0, rotary_dim, 2, f32) / rotary_dim)`.
     ///
@@ -431,6 +544,23 @@ impl Attention {
         self.indexer.is_some()
     }
 
+    /// Whether the S-Mode INT8 KV lane can serve this layer, which a fixed
+    /// dense replay leaves out.
+    #[must_use]
+    pub(crate) fn has_int8_lane(&self) -> bool {
+        self.kv8.is_some()
+    }
+
+    /// Whether the layer's geometry is the fixed dense verify kernel's.
+    #[must_use]
+    pub(crate) fn fixed_dense_geometry(&self) -> bool {
+        self.heads == 16
+            && self.kv_heads == 2
+            && self.head_dim == 256
+            && self.q_norm.dtype() == Dtype::Bfloat16
+            && self.k_norm.dtype() == Dtype::Bfloat16
+    }
+
     /// `Attention.__call__(x, cache)` on the stock path: the indexer's
     /// selection, then attention over the keys it allows (through the INT8 KV
     /// lane where it serves the forward, [`kv_int8`]).
@@ -444,9 +574,25 @@ impl Attention {
     pub fn forward(&self, x: &Array, rope: &Rope, cache: &mut KvCache) -> Result<Array> {
         let (batch, rows) = (x.shape()[0], x.shape()[1]);
         let int8 = self.int8_lane(batch, rows, x.dtype());
-        let tables = rope.chunk_cos_sin(cache.vision.as_deref(), cache.offset, rows)?;
-        let entered = self.enter(x, &tables, rope, cache.offset, cache.vision.is_none())?;
-        let attended = self.attend_cache(&entered, rope, cache, int8, None)?;
+        let text = cache.vision.is_none();
+        let attended = if let Some(position) = cache.fixed.clone() {
+            let entered = self.enter_with(
+                x,
+                rope,
+                Entering {
+                    tables: None,
+                    start: cache.offset,
+                    text,
+                    position: Some(&position),
+                    skip_qsa: cache.skip_qsa,
+                },
+            )?;
+            self.attend_cache(&entered, rope, cache, int8, None)?
+        } else {
+            let tables = rope.chunk_cos_sin(cache.vision.as_deref(), cache.offset, rows)?;
+            let entered = self.enter(x, &tables, rope, cache.offset, text)?;
+            self.attend_cache(&entered, rope, cache, int8, None)?
+        };
         self.leave(&attended)
     }
 
@@ -461,11 +607,45 @@ impl Attention {
     pub(crate) fn enter(
         &self,
         x: &Array,
-        (cos, sin): &(Array, Array),
+        tables: &(Array, Array),
         rope: &Rope,
         start: i32,
         text: bool,
     ) -> Result<Entered> {
+        self.enter_with(
+            x,
+            rope,
+            Entering {
+                tables: Some(tables),
+                start,
+                text,
+                position: None,
+                skip_qsa: false,
+            },
+        )
+    }
+
+    /// [`Attention::enter`] with the rotation's position as a dynamic array,
+    /// for a fixed-capacity verify, and with the indexer's inputs left out
+    /// when [`KvCache::skip_qsa`] holds.
+    ///
+    /// # Errors
+    ///
+    /// As [`Attention::enter`], and when a fixed verify's fused QK norm is
+    /// unavailable (its stock path needs the position's rotation tables).
+    pub(crate) fn enter_with(
+        &self,
+        x: &Array,
+        rope: &Rope,
+        entering: Entering<'_>,
+    ) -> Result<Entered> {
+        let Entering {
+            tables,
+            start,
+            text,
+            position,
+            skip_qsa,
+        } = entering;
         let batch = x.shape()[0];
         let rows = x.shape()[1];
         if self.indexer.is_some() && batch != 1 {
@@ -475,11 +655,14 @@ impl Attention {
             )));
         }
         let (q, gate, k, v, projected_index) = self.project_parts(x)?;
-        let raw_dense = self.indexer.as_ref().is_some_and(|indexer| {
-            text && !LaunchReplay::enabled() && indexer.dense_context(start + rows)
-        });
-        let index = match &self.indexer {
-            Some(indexer) => {
+        let raw_dense = !skip_qsa
+            && self.indexer.as_ref().is_some_and(|indexer| {
+                text && !LaunchReplay::enabled() && indexer.dense_context(start + rows)
+            });
+        let index = match (&self.indexer, skip_qsa) {
+            (_, true) => None,
+            (None, _) => None,
+            (Some(indexer), _) => {
                 let qk = match projected_index {
                     Some(qk) => qk,
                     None => indexer.project(x)?,
@@ -492,10 +675,22 @@ impl Attention {
                     let prepared = if text && !LaunchReplay::enabled() {
                         match indexer.prepare_fused(&qk, rope, start)? {
                             Some(prepared) => prepared,
-                            None => indexer.prepare(&qk, cos, sin)?,
+                            None => {
+                                let Some(tables) = tables else {
+                                    return Err(Error::Unsupported(
+                                        "a QSA prepare without rotation tables".into(),
+                                    ));
+                                };
+                                indexer.prepare(&qk, &tables.0, &tables.1)?
+                            }
                         }
                     } else {
-                        indexer.prepare(&qk, cos, sin)?
+                        let Some(tables) = tables else {
+                            return Err(Error::Unsupported(
+                                "a QSA prepare without rotation tables".into(),
+                            ));
+                        };
+                        indexer.prepare(&qk, &tables.0, &tables.1)?
                     };
                     Some(IndexInput::Prepared {
                         queries: prepared.0,
@@ -503,27 +698,49 @@ impl Attention {
                     })
                 }
             }
-            None => None,
         };
         let (q, k) = if text && !LaunchReplay::enabled() {
-            match crate::qk_norm::rotate(
-                &q,
-                &k,
-                &self.q_norm,
-                &self.k_norm,
-                rope.inv_freq(),
-                start,
-                self.eps,
-            )? {
+            let rotated = if let Some(position) = position {
+                crate::qk_norm::rotate_at(
+                    &q,
+                    &k,
+                    &self.q_norm,
+                    &self.k_norm,
+                    rope.inv_freq(),
+                    position,
+                    self.eps,
+                )?
+            } else {
+                crate::qk_norm::rotate(
+                    &q,
+                    &k,
+                    &self.q_norm,
+                    &self.k_norm,
+                    rope.inv_freq(),
+                    start,
+                    self.eps,
+                )?
+            };
+            match rotated {
                 Some(pair) => pair,
                 None => {
+                    let Some(tables) = tables.filter(|_| position.is_none()) else {
+                        return Err(Error::Unsupported(
+                            "a fixed verify needs the fused QK norm".into(),
+                        ));
+                    };
                     let (q, k) = self.norm_qk(q, k)?;
-                    self.rotate(&q, &k, &cos.expand_dims(1)?, &sin.expand_dims(1)?)?
+                    self.rotate(&q, &k, &tables.0.expand_dims(1)?, &tables.1.expand_dims(1)?)?
                 }
             }
         } else {
+            let Some(tables) = tables else {
+                return Err(Error::Unsupported(
+                    "a fixed verify needs the fused QK norm".into(),
+                ));
+            };
             let (q, k) = self.norm_qk(q, k)?;
-            self.rotate(&q, &k, &cos.expand_dims(1)?, &sin.expand_dims(1)?)?
+            self.rotate(&q, &k, &tables.0.expand_dims(1)?, &tables.1.expand_dims(1)?)?
         };
         Ok(Entered {
             q,
@@ -551,40 +768,69 @@ impl Attention {
     ) -> Result<Attended> {
         let Entered { q, gate, k, v, .. } = entered;
         let (start, rows) = (cache.offset, q.shape()[2]);
-        let selection = match (&self.indexer, &entered.index) {
-            (Some(indexer), Some(IndexInput::Prepared { queries, keys })) => {
-                let want = if int8.is_some() {
-                    Want::Tokens
-                } else if !RowStable::active()
-                    && start + rows >= crate::qsa_rows::MIN_CONTEXT
-                    && crate::qsa_rows::shape_serves(
-                        self.heads,
-                        self.kv_heads,
-                        rows,
-                        indexer.token_width(),
-                        self.head_dim,
-                        q.dtype(),
-                        indexer.ratio(),
-                    )
-                {
-                    Want::TokensUnsorted
-                } else {
-                    Want::Masks
-                };
-                let sel = Sel {
-                    vision: cache.vision.as_deref(),
-                    want,
-                    replay,
-                };
-                indexer.select_prepared(queries, keys, rope, &mut cache.qsa, start, sel)?
+        let fixed = cache.fixed.clone();
+        let selection = if cache.skip_qsa {
+            Selection::Dense
+        } else {
+            match (&self.indexer, &entered.index) {
+                (Some(indexer), Some(IndexInput::Prepared { queries, keys })) => {
+                    let want = if int8.is_some() {
+                        Want::Tokens
+                    } else if !RowStable::active()
+                        && start + rows >= crate::qsa_rows::MIN_CONTEXT
+                        && crate::qsa_rows::shape_serves(
+                            self.heads,
+                            self.kv_heads,
+                            rows,
+                            indexer.token_width(),
+                            self.head_dim,
+                            q.dtype(),
+                            indexer.ratio(),
+                        )
+                    {
+                        Want::TokensUnsorted
+                    } else {
+                        Want::Masks
+                    };
+                    let sel = Sel {
+                        vision: cache.vision.as_deref(),
+                        want,
+                        replay,
+                    };
+                    indexer.select_prepared(queries, keys, rope, &mut cache.qsa, start, sel)?
+                }
+                (Some(indexer), Some(IndexInput::Raw { keys })) => {
+                    let vision = cache.vision.as_deref();
+                    indexer.select_raw(keys, rope, &mut cache.qsa, start, rows, vision, replay)?
+                }
+                _ => Selection::Dense,
             }
-            (Some(indexer), Some(IndexInput::Raw { keys })) => {
-                let vision = cache.vision.as_deref();
-                indexer.select_raw(keys, rope, &mut cache.qsa, start, rows, vision, replay)?
-            }
-            _ => Selection::Dense,
         };
         let (keys, values) = cache.update_and_fetch(k, v)?;
+        if let Some(_) = fixed.as_ref() {
+            if int8.is_some()
+                || RowStable::active()
+                || !crate::qsa_dense::enabled()
+                || !matches!(&selection, Selection::Dense)
+            {
+                return Err(Error::Config(
+                    "a fixed verify needs the free-row dense attention kernel".into(),
+                ));
+            }
+            let length = cache
+                .fixed_length(rows)?
+                .ok_or_else(|| Error::Config("a fixed KV cache lost its position".into()))?;
+            let out = crate::qsa_dense::dense_len(
+                q,
+                &keys,
+                &values,
+                gate,
+                &length,
+                narrow(inv_sqrt(self.head_dim)),
+            )?
+            .ok_or_else(|| Error::Config("the fixed dense verify geometry is not served".into()))?;
+            return Ok(Attended { out, gate: None });
+        }
         if int8.is_none()
             && !RowStable::active()
             && crate::qsa_dense::enabled()
@@ -2217,6 +2463,7 @@ pub(crate) mod tests {
             qsa: QsaCache::from_buffers(raw.cloned(), pooled.cloned(), pooled_len),
             int8: crate::kv_int8::Mirror::new(),
             vision: None,
+            ..Default::default()
         };
         let x = bf16_normal(&[1, 1, HIDDEN], 152)?;
         let trimmed = attention.forward(&x, &rope, &mut cache)?;
@@ -2258,6 +2505,108 @@ pub(crate) mod tests {
                 );
                 assert!(gap.rel_l2 < 0.05, "{gap:?}");
             }
+        }
+        Ok(())
+    }
+
+    /// A fixed-capacity write scatters the new rows at the moving position
+    /// into the same buffers the positional slice update leaves.
+    #[test]
+    fn fixed_kv_scatter_matches_the_positional_slice_update() -> Result<()> {
+        use crate::qsa::tests::bf16_normal;
+        let shape = [1, 2, 16];
+        let mut seed = 610_u64;
+        for (capacity, rows, start) in [(64_i32, 4_i32, 12_i32), (256, 2, 250), (256, 4, 0)] {
+            seed += 1;
+            let base_k = bf16_normal(&[1, shape[1], capacity, shape[2]], seed)?;
+            seed += 1;
+            let base_v = bf16_normal(&[1, shape[1], capacity, shape[2]], seed)?;
+            seed += 1;
+            let new_k = bf16_normal(&[1, shape[1], rows, shape[2]], seed)?;
+            seed += 1;
+            let new_v = bf16_normal(&[1, shape[1], rows, shape[2]], seed)?;
+            let mut normal = KvCache {
+                keys: Some(base_k.clone()),
+                values: Some(base_v.clone()),
+                offset: start,
+                ..Default::default()
+            };
+            let mut fixed = KvCache {
+                keys: Some(base_k),
+                values: Some(base_v),
+                offset: start,
+                fixed: Some(Array::from_slice(&[start], &[1])),
+                ..Default::default()
+            };
+            normal.update_and_fetch(&new_k, &new_v)?;
+            let (fixed_k, fixed_v) = fixed.update_and_fetch(&new_k, &new_v)?;
+            let normal_k = normal
+                .keys
+                .as_ref()
+                .ok_or_else(|| Error::Config("the normal cache lost its keys".into()))?;
+            let normal_v = normal
+                .values
+                .as_ref()
+                .ok_or_else(|| Error::Config("the normal cache lost its values".into()))?;
+            assert!(
+                fixed_k.eq_exact(normal_k)?,
+                "capacity {capacity}, rows {rows}, start {start}: keys"
+            );
+            assert!(
+                fixed_v.eq_exact(normal_v)?,
+                "capacity {capacity}, rows {rows}, start {start}: values"
+            );
+            assert_eq!(fixed.offset, normal.offset);
+        }
+        Ok(())
+    }
+
+    /// A fixed-capacity dense verify, with the indexer cache left alone and
+    /// the position as a dynamic input, gives the stock dense path's bits
+    /// while its KV buffers keep the reservation's shape.
+    #[test]
+    fn fixed_dense_attention_matches_the_stock_dense_path() -> Result<()> {
+        use crate::glue::tests::HIDDEN;
+        use crate::qsa::tests::{bf16_normal, rope};
+        let _dense = crate::qsa_dense::Force::enter(true);
+        let attention = quality_qsa(512, false)?;
+        let rope = rope()?;
+        let prompt = bf16_normal(&[1, 60, HIDDEN], 321)?;
+        let (mut control, mut fixed) = (
+            prefilled(&attention, &rope, &prompt)?,
+            prefilled(&attention, &rope, &prompt)?,
+        );
+        fixed.reserve(256)?;
+        fixed.skip_qsa = true;
+        for start in [60_i32, 64, 68] {
+            let x = bf16_normal(&[1, 4, HIDDEN], 400 + u64::from(start as u32))?;
+            let want = attention.forward(&x, &rope, &mut control)?;
+            fixed.fixed = Some(Array::from_slice(&[start], &[1]));
+            let got = attention.forward(&x, &rope, &mut fixed)?;
+            assert!(got.eq_exact(&want)?, "fixed attention at {start}");
+            let (control_keys, fixed_keys) = (
+                control
+                    .keys
+                    .as_ref()
+                    .ok_or_else(|| Error::Config("the control lost its keys".into()))?,
+                fixed
+                    .keys
+                    .as_ref()
+                    .ok_or_else(|| Error::Config("the fixed cache lost its keys".into()))?,
+            );
+            assert!(control_keys.eq_exact(fixed_keys)?, "keys at {start}");
+            let (control_values, fixed_values) = (
+                control
+                    .values
+                    .as_ref()
+                    .ok_or_else(|| Error::Config("the control lost its values".into()))?,
+                fixed
+                    .values
+                    .as_ref()
+                    .ok_or_else(|| Error::Config("the fixed cache lost its values".into()))?,
+            );
+            assert!(control_values.eq_exact(fixed_values)?, "values at {start}");
+            assert_eq!(control.offset, fixed.offset);
         }
         Ok(())
     }

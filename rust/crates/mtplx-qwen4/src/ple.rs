@@ -40,9 +40,46 @@ pub struct PleCache {
     pub(crate) capture: bool,
     /// The last forward's ids and conv window, while `capture` is set.
     captured: Option<PleCapture>,
+    /// A verify replay's n-gram rows, gathered outside the recorded graph.
+    pub(crate) embedded: Option<Array>,
 }
 
 impl PleCache {
+    /// The window a capturing forward kept, for a whole-verify replay to
+    /// return and a later commit to trim.
+    pub(crate) fn capture_window(&self) -> Option<Array> {
+        self.captured
+            .as_ref()
+            .and_then(|captured| captured.window.clone())
+    }
+
+    /// Rebuild the capture a whole-verify replay's outputs stand for, around
+    /// the history the forward started from and its new token rows.
+    pub(crate) fn set_capture(
+        &mut self,
+        history: Option<Vec<Vec<i64>>>,
+        ids: Vec<Vec<i64>>,
+        window: Option<Array>,
+    ) {
+        self.captured = Some(PleCapture {
+            history,
+            ids,
+            window,
+        });
+    }
+
+    /// A cache a whole-verify forward starts from: its conv tail, id history
+    /// and capture choice, with no capture or embedded rows yet.
+    pub(crate) fn holding(conv: Array, history: Vec<Vec<i64>>, capture: bool) -> Self {
+        Self {
+            conv: Some(conv),
+            history: Some(history),
+            capture,
+            captured: None,
+            embedded: None,
+        }
+    }
+
     /// One cache holding the lanes' caches, batch = lanes in order: their
     /// short-conv tails stacked along batch and their id histories as the
     /// batch's rows, for one forward over new rows of each. When every lane
@@ -85,6 +122,7 @@ impl PleCache {
             history: Some(history),
             capture,
             captured: None,
+            embedded: None,
         })
     }
 
@@ -385,7 +423,7 @@ impl NgramTable {
     }
 
     /// Gather and dequantize `ids` (row ids) into `[ids.len(), dim]`.
-    fn gather(&self, ids: &[i64]) -> Result<Array> {
+    pub(crate) fn gather(&self, ids: &[i64]) -> Result<Array> {
         let count = i32::try_from(ids.len()).map_err(|_| Error::Config("too many rows".into()))?;
         let mut weight = Vec::with_capacity(ids.len() * self.weight.row_bytes / 4);
         let mut scales = Vec::with_capacity(ids.len() * self.scales.row_bytes);
@@ -556,6 +594,18 @@ fn i64_values(array: &Array) -> Result<Vec<i64>> {
 }
 
 impl Ple {
+    /// The arrays a forward reads beside its inputs and its cache.
+    pub(crate) fn arrays(&self) -> Vec<Array> {
+        vec![
+            self.key_proj.weight.clone(),
+            self.value_proj.weight.clone(),
+            self.norm_key.weight.clone(),
+            self.norm_query.weight.clone(),
+            self.norm_conv.weight.clone(),
+            self.conv_weight.clone(),
+        ]
+    }
+
     /// Take the weights of the PLE block at `module`.
     ///
     /// # Errors
@@ -608,6 +658,31 @@ impl Ple {
         self.hash.chunk_row_ids(before, chunk)
     }
 
+    /// The histories a forward over `ids` leaves from `previous`.
+    pub(crate) fn next_history(&self, previous: &[Vec<i64>], ids: &[Vec<i64>]) -> Vec<Vec<i64>> {
+        let context = self.hash.ngram_size - 1;
+        ids.iter()
+            .zip(previous)
+            .map(|(row_ids, prev)| {
+                let mut history = prev.clone();
+                history.extend_from_slice(row_ids);
+                history[history.len() - context..].to_vec()
+            })
+            .collect()
+    }
+
+    /// The n-gram table rows a forward over `ids` gathers from `previous`.
+    pub(crate) fn table_rows(&self, previous: &[Vec<i64>], ids: &[Vec<i64>]) -> Vec<i64> {
+        let rows = ids.first().map_or(0, Vec::len);
+        let mut all = Vec::new();
+        for (row_ids, prev) in ids.iter().zip(previous) {
+            let mut history = prev.clone();
+            history.extend_from_slice(row_ids);
+            all.extend(self.hash.row_ids(&history, rows));
+        }
+        all
+    }
+
     /// `NGramEmbedding._graph_path`: the embeddings `[B, S, 16 * 128]` of
     /// `ids`, updating the id history.
     fn embed(&self, table: &NgramTable, ids: &[Vec<i64>], cache: &mut PleCache) -> Result<Array> {
@@ -618,16 +693,13 @@ impl Ple {
             .history
             .take()
             .unwrap_or_else(|| vec![vec![self.hash.eos; context]; batch]);
-        let mut all = Vec::new();
-        let mut next = Vec::with_capacity(batch);
-        for (row_ids, prev) in ids.iter().zip(&previous) {
-            let mut history = prev.clone();
-            history.extend_from_slice(row_ids);
-            all.extend(self.hash.row_ids(&history, rows));
-            next.push(history[history.len() - context..].to_vec());
-        }
+        let next = self.next_history(&previous, ids);
         cache.history = Some(next);
-        let emb = table.gather(&all)?;
+        let emb = if let Some(embedded) = cache.embedded.take() {
+            embedded
+        } else {
+            table.gather(&self.table_rows(&previous, ids))?
+        };
         let (b, s) = (
             i32::try_from(batch).map_err(|_| Error::Config("batch".into()))?,
             i32::try_from(rows).map_err(|_| Error::Config("rows".into()))?,

@@ -68,6 +68,7 @@ fn verify(
     ids: &[i64],
     mode: Mode,
     arm: &Arm,
+    fixed: bool,
 ) -> Result<(f64, f64), Box<dyn Error>> {
     let width = i32::try_from(ids.len())?;
     let _lanes = arm.enter();
@@ -80,6 +81,9 @@ fn verify(
         })
     });
     cache.set_capture(true);
+    if fixed {
+        model.set_fixed_dense_position(cache, cache.offset())?;
+    }
     let started = Instant::now();
     let logits = model
         .forward(&[ids.to_vec()], cache, Some(width))?
@@ -119,9 +123,19 @@ fn main() -> Result<(), Box<dyn Error>> {
     let forwards = (WARM + rounds) * 2 * arms.len();
     let ids: Vec<i64> = text.by_ref().take(history + forwards + rows).collect();
     let mut cache = model.new_cache();
+    let fixed = matches!(
+        std::env::var("MTPLX_RS_FIXED_DENSE").ok().as_deref(),
+        Some("1" | "true" | "yes" | "on")
+    );
     for chunk in ids[..history].chunks(2048) {
         model.forward(&[chunk.to_vec()], &mut cache, None)?;
         cache.eval()?;
+    }
+    if fixed {
+        if history + forwards * rows > 256 {
+            return Err("the fixed dense verify lane serves at most 256 positions".into());
+        }
+        model.prepare_fixed_dense(&mut cache, 256)?;
     }
     let mut times = vec![vec![Vec::new(); rounds]; arms.len()];
     let mut hosts = times.clone();
@@ -129,7 +143,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         let place = arm_of(index, arms.len());
         let (_, mode, arm) = &arms[place];
         let at = history + index;
-        let (elapsed, host) = verify(model, &mut cache, &ids[at..at + rows], *mode, arm)?;
+        let (elapsed, host) = verify(model, &mut cache, &ids[at..at + rows], *mode, arm, fixed)?;
         if let Some(round) = (index / (2 * arms.len())).checked_sub(WARM) {
             times[place][round].push(elapsed);
             hosts[place][round].push(host);

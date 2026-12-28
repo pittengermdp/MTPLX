@@ -21,7 +21,7 @@ use mtplx_mlx::mlx_rs::Array;
 use mtplx_mlx::mlx_rs::ops::indexing::{IndexOp, argmax_axis};
 use mtplx_mlx::mlx_rs::ops::{concatenate, multiply};
 use mtplx_mlx::mlx_rs::transforms::{async_eval, eval};
-use mtplx_qwen4::{Cache, DraftRing, DraftRow, MtpCache, VisionPrompt};
+use mtplx_qwen4::{Cache, DraftRing, DraftRow, FIXED_DENSE_KEYS, MtpCache, VisionPrompt};
 
 use crate::bank::{Commit, Restore, Saved, checkpoint_budget, retain};
 use crate::copy::{ContextCopy, PromptCopy, WIDE_DRAFTS};
@@ -1076,6 +1076,26 @@ impl Engine {
         let (free, overlay) = steer_at(&mut lane.policy, &mut lane.steered, &lane.tokens);
         if first {
             return self.block_first(lane, overlay.as_ref(), on_token);
+        }
+        // A sampled request whose whole context fits the dense verify window
+        // reserves one fixed capacity and replays its verify program. The
+        // greedy path keeps row-stable verification and never takes it.
+        if {
+            let Path::Block { cache, sampler, .. } = &lane.path else {
+                return Err(Error::Request("not a block lane".into()));
+            };
+            sampler.is_some()
+                && !cache.fixed_dense()
+                && self.model.fixed_dense_supported()
+                && i64::from(cache.offset())
+                    .saturating_add(i64::try_from(budget).unwrap_or(i64::MAX))
+                    .saturating_add(4)
+                    <= i64::from(FIXED_DENSE_KEYS)
+        } {
+            let Path::Block { cache, .. } = &mut lane.path else {
+                return Err(Error::Request("not a block lane".into()));
+            };
+            self.model.prepare_fixed_dense(cache, FIXED_DENSE_KEYS)?;
         }
         // As many drafts as the budget can still emit, the context can verify
         // (a round writes `1 + k` rows) and the policy leaves free: `most` is

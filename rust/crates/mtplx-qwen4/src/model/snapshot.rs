@@ -284,6 +284,7 @@ impl PositionalLayer {
             ),
             int8: Mirror::new(),
             vision: None,
+            ..Default::default()
         }
     }
 
@@ -317,6 +318,7 @@ impl PositionalLayer {
             qsa,
             int8: Mirror::new(),
             vision: None,
+            ..Default::default()
         })
     }
 }
@@ -469,6 +471,7 @@ impl Model {
         Ok(Cache {
             layers: restored,
             vision: None,
+            fixed_dense: false,
         })
     }
 }

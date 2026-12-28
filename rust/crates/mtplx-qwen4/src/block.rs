@@ -536,6 +536,7 @@ impl DraftRing {
                     qsa: QsaCache::default(),
                     int8: Mirror::new(),
                     vision: None,
+                    ..Default::default()
                 })
                 .collect(),
             end: self.end,

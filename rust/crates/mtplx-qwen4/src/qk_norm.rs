@@ -107,7 +107,29 @@ pub(crate) fn rotate(
     start: i32,
     eps: f64,
 ) -> Result<Option<(Array, Array)>> {
+    let position = Array::from_slice(&[start], &[1]);
+    rotate_at(q, k, q_norm, k_norm, inv_freq, &position, eps)
+}
+
+/// [`rotate`] with the first position as a dynamic input array, so a replay's
+/// launches stay fixed while the position moves.
+///
+/// # Errors
+///
+/// As [`rotate`].
+pub(crate) fn rotate_at(
+    q: &Array,
+    k: &Array,
+    q_norm: &Array,
+    k_norm: &Array,
+    inv_freq: &Array,
+    position: &Array,
+    eps: f64,
+) -> Result<Option<(Array, Array)>> {
     if !enabled() {
+        return Ok(None);
+    }
+    if position.shape() != [1] || position.dtype() != Dtype::Int32 {
         return Ok(None);
     }
     if q.ndim() != 4 || k.ndim() != 4 {
@@ -154,7 +176,6 @@ pub(crate) fn rotate(
         rotary,
         eps: eps.to_bits(),
     };
-    let pos = Array::from_slice(&[start], &[1]);
     let outputs = [
         MetalKernelOutput {
             shape: vec![1, heads, rows, dim],
@@ -176,7 +197,7 @@ pub(crate) fn rotate(
         // and writes the head-major output once.
         let mut out = unsafe {
             kernel.apply(
-                &[q, k, q_norm, k_norm, inv_freq, &pos],
+                &[q, k, q_norm, k_norm, inv_freq, position],
                 &outputs,
                 ((heads + kv_heads) * 32, rows, 1),
                 (32, 1, 1),

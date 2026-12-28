@@ -12,7 +12,7 @@ use mtplx_mlx::mlx_rs::transforms::{async_eval, eval};
 use mtplx_mlx::mlx_rs::{Array, Dtype};
 use mtplx_replay::Report as ReplayReport;
 
-use crate::attention::{Attended, Attention, KvCache, Rope};
+use crate::attention::{Attended, Attention, Entering, KvCache, Rope};
 use crate::block::{BlockDrafter, DraftRing, DraftRow, Scored};
 use crate::config::{Config, LayerType};
 use crate::draft_vocab::DraftVocab;
@@ -35,6 +35,7 @@ use crate::{Error, Result};
 #[cfg(feature = "class-timing")]
 pub mod class_timing;
 mod snapshot;
+mod whole;
 
 pub use snapshot::{Checkpoint, NamedArray, Positional};
 
@@ -152,6 +153,8 @@ pub struct Cache {
     layers: Vec<LayerCache>,
     /// The image request's tower rows and positions ([`Cache::set_vision`]).
     vision: Option<Rc<VisionPrompt>>,
+    /// Whether this cache is a dense request's fixed-capacity verify.
+    fixed_dense: bool,
 }
 
 impl Cache {
@@ -186,6 +189,13 @@ impl Cache {
         for layer in &mut self.layers {
             layer.set_capture(on);
         }
+    }
+
+    /// Whether this cache was prepared for a fixed-capacity dense verify
+    /// ([`Model::prepare_fixed_dense`]).
+    #[must_use]
+    pub const fn fixed_dense(&self) -> bool {
+        self.fixed_dense
     }
 
     /// Whether the next forwards capture for a commit ([`Cache::set_capture`]):
@@ -312,6 +322,8 @@ pub struct Model {
     /// Whether the trunk's hyper-connections carry S-Mode's 8-bit verify
     /// packs ([`crate::hc_q8`]).
     hc_q8: bool,
+    /// The whole-verify replay site, when the switch asked for one.
+    whole: Option<whole::WholeVerify>,
 }
 
 /// The caches one forward reads and writes: one sequence's, or one new row
@@ -401,7 +413,17 @@ impl Model {
         if config.text.tie_word_embeddings {
             return Err(Error::Unsupported("tied word embeddings".into()));
         }
-        let recorder = LaunchReplay::recorder()?;
+        let whole_enabled = whole::enabled();
+        if whole_enabled && LaunchReplay::enabled() {
+            return Err(Error::Unsupported(
+                "MTPLX_RS_WHOLE_VERIFY and MTPLX_RS_LAUNCH_REPLAY cannot both be on".into(),
+            ));
+        }
+        let recorder = if whole_enabled {
+            Some(mtplx_replay::Recorder::install()?)
+        } else {
+            LaunchReplay::recorder()?
+        };
         let text = config.text.clone();
         let mut weights = Weights::load(pack, config.clone())?;
         let embed = Embedding(weights.quantized("model.embed_tokens")?);
@@ -435,7 +457,11 @@ impl Model {
             } else {
                 None
             };
-            let replay = recorder.map(|recorder| LayerReplay::new(recorder, index));
+            let replay = if LaunchReplay::enabled() {
+                recorder.map(|recorder| LayerReplay::new(recorder, index))
+            } else {
+                None
+            };
             layers.push(Layer {
                 ple,
                 attn_hc: hyper(&mut weights, &format!("{base}.attn_hyper_connection"), true)?,
@@ -474,6 +500,11 @@ impl Model {
         let report = LoadReport {
             unused: weights.leftover(),
         };
+        let whole = if whole_enabled {
+            recorder.map(whole::WholeVerify::new)
+        } else {
+            None
+        };
         Ok((
             Self {
                 config,
@@ -489,6 +520,7 @@ impl Model {
                 decode_prefetch: true,
                 glue,
                 hc_q8,
+                whole,
             },
             report,
         ))
@@ -949,15 +981,22 @@ impl Model {
     /// What launch replay has recorded and refused, or `None` for a model loaded without it ([`LaunchReplay`]).
     #[must_use]
     pub fn replay_report(&self) -> Option<ReplayReport> {
+        let mut report = ReplayReport::default();
+        let mut any = false;
+        if let Some(whole) = &self.whole {
+            whole.report(&mut report);
+            any = true;
+        }
         let mut layers = self
             .layers
             .iter()
             .filter_map(|layer| layer.replay.as_ref())
             .peekable();
-        layers.peek()?;
-        let mut report = ReplayReport::default();
-        layers.for_each(|layer| layer.report(&mut report));
-        Some(report)
+        if layers.peek().is_some() {
+            any = true;
+            layers.for_each(|layer| layer.report(&mut report));
+        }
+        any.then_some(report)
     }
 
     /// The pack's config.
@@ -972,6 +1011,71 @@ impl Model {
         Cache {
             layers: self.layers.iter().map(|_| LayerCache::default()).collect(),
             vision: None,
+            fixed_dense: false,
+        }
+    }
+
+    /// Prepare `cache` for a fixed-capacity dense verify: every attention
+    /// layer's KV buffers are grown to `capacity` once and the QSA indexer is
+    /// left alone for the rest of the request. Only a request whose prompt and
+    /// generation fit in the dense budget may take this lane; the caller
+    /// computes the capacity from the request's last position.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the dense verify kernel is off, when the cache has not
+    /// prefilled, or when MLX rejects the reserved buffers.
+    pub fn prepare_fixed_dense(&self, cache: &mut Cache, capacity: i32) -> Result<()> {
+        if !crate::qsa_dense::enabled() {
+            return Err(Error::Unsupported(
+                "a fixed dense verify needs MTPLX_RS_QSA_DENSE_VERIFY".into(),
+            ));
+        }
+        for (layer, layer_cache) in self.layers.iter().zip(cache.layers.iter_mut()) {
+            if matches!(&layer.mixer, Mixer::Full(_)) {
+                layer_cache.kv.reserve(capacity)?;
+                layer_cache.kv.skip_qsa = true;
+            }
+        }
+        cache.fixed_dense = true;
+        Ok(())
+    }
+
+    /// Whether this model and process can serve the fixed dense verify lane.
+    #[must_use]
+    pub fn fixed_dense_supported(&self) -> bool {
+        self.whole.is_some()
+            && crate::qsa_dense::enabled()
+            && self.layers.iter().all(|layer| match &layer.mixer {
+                Mixer::Full(attention) => attention.fixed_dense_geometry(),
+                Mixer::Linear(_) => true,
+            })
+    }
+
+    /// Set the live position a prepared fixed-capacity dense verify writes at
+    /// and reads its dense attention over.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the cache was not prepared with [`Model::prepare_fixed_dense`].
+    pub fn set_fixed_dense_position(&self, cache: &mut Cache, position: i32) -> Result<()> {
+        if !cache.fixed_dense {
+            return Err(Error::Config(
+                "a fixed position on a cache not prepared for one".into(),
+            ));
+        }
+        let position = Array::from_slice(&[position], &[1]);
+        self.set_fixed_dense_position_array(cache, &position);
+        Ok(())
+    }
+
+    /// [`Model::set_fixed_dense_position`] with the position already an array
+    /// input, as a whole-verify replay passes it.
+    pub(crate) fn set_fixed_dense_position_array(&self, cache: &mut Cache, position: &Array) {
+        for (layer, layer_cache) in self.layers.iter().zip(cache.layers.iter_mut()) {
+            if matches!(&layer.mixer, Mixer::Full(_)) {
+                layer_cache.kv.fixed = Some(position.clone());
+            }
         }
     }
 
@@ -1126,6 +1230,13 @@ impl Model {
         logits_keep: Option<i32>,
     ) -> Result<(Option<Array>, Array)> {
         let drafter = self.drafter()?;
+        if let Some(whole) = &self.whole {
+            if let Some(found) =
+                whole.forward(self, ids, cache, logits_keep, &drafter.spec.tap_layers)?
+            {
+                return Ok(found);
+            }
+        }
         let pass = self.run(
             ids,
             &mut Caches::One(cache),
@@ -1185,6 +1296,42 @@ impl Model {
         observe: &mut dyn FnMut(&str, &Array),
         tap_layers: &[usize],
     ) -> Result<Pass> {
+        self.run_inner(ids, None, true, caches, logits_keep, observe, tap_layers)
+    }
+
+    /// A verify forward that reads its token ids from `id_array` and builds
+    /// its whole graph without launch-ahead evaluation, for whole-verify
+    /// replay.
+    fn run_whole(
+        &self,
+        ids: &[Vec<i64>],
+        id_array: &Array,
+        caches: &mut Caches<'_, '_>,
+        logits_keep: Option<i32>,
+        observe: &mut dyn FnMut(&str, &Array),
+        tap_layers: &[usize],
+    ) -> Result<Pass> {
+        self.run_inner(
+            ids,
+            Some(id_array),
+            false,
+            caches,
+            logits_keep,
+            observe,
+            tap_layers,
+        )
+    }
+
+    fn run_inner(
+        &self,
+        ids: &[Vec<i64>],
+        id_array: Option<&Array>,
+        early_launch: bool,
+        caches: &mut Caches<'_, '_>,
+        logits_keep: Option<i32>,
+        observe: &mut dyn FnMut(&str, &Array),
+        tap_layers: &[usize],
+    ) -> Result<Pass> {
         let batch = ids.len();
         let rows = ids.first().map_or(0, Vec::len);
         if rows == 0 || ids.iter().any(|r| r.len() != rows) {
@@ -1195,17 +1342,24 @@ impl Model {
         if self.decode_prefetch && batch * rows <= DECODE_PREFETCH_MAX_POSITIONS {
             self.advise_ple(ids, caches);
         }
-        let flat: Vec<i32> = ids
-            .iter()
-            .flatten()
-            .map(|&id| i32::try_from(id).map_err(|_| Error::Config(format!("token id {id}"))))
-            .collect::<Result<_>>()?;
-        let shape = [
-            i32::try_from(batch).map_err(|_| Error::Config("batch".into()))?,
-            i32::try_from(rows).map_err(|_| Error::Config("rows".into()))?,
-        ];
         let q8 = verify_lane(self.hc_q8, caches.capturing(), batch * rows);
-        let token_array = Array::from_slice(&flat, &shape);
+        let token_array = match id_array {
+            Some(array) => array.clone(),
+            None => {
+                let flat: Vec<i32> = ids
+                    .iter()
+                    .flatten()
+                    .map(|&id| {
+                        i32::try_from(id).map_err(|_| Error::Config(format!("token id {id}")))
+                    })
+                    .collect::<Result<_>>()?;
+                let shape = [
+                    i32::try_from(batch).map_err(|_| Error::Config("batch".into()))?,
+                    i32::try_from(rows).map_err(|_| Error::Config("rows".into()))?,
+                ];
+                Array::from_slice(&flat, &shape)
+            }
+        };
         // The INT8 KV lane serves the forwards that emit logits (decode steps
         // and verifies), never a prefill chunk.
         let _serving = kv_int8::Serving::enter(logits_keep.is_some());
@@ -1224,7 +1378,11 @@ impl Model {
         let mut hidden = tile(&embedded, &[1, 1, self.config.text.hc_count])?;
         observe("layer_in_0", &hidden);
         let mut tapped: Vec<(usize, Array)> = Vec::new();
-        let early = Early::of(caches, batch * rows, logits_keep.is_some());
+        let early = if early_launch {
+            Early::of(caches, batch * rows, logits_keep.is_some())
+        } else {
+            Early::Decode(0)
+        };
         for (index, layer) in self.layers.iter().enumerate() {
             let missing = || Error::Config(format!("a cache has no layer {index}"));
             let mut lane_layers: Vec<&mut LayerCache>;
@@ -1353,14 +1511,23 @@ impl Model {
         cache: &mut KvCache,
         observe: &mut dyn FnMut(&str, &Array),
     ) -> Result<(Array, Array)> {
-        let replay = layer.replay.as_ref().filter(|_| LaunchReplay::enabled());
+        let replay = layer
+            .replay
+            .as_ref()
+            .filter(|_| LaunchReplay::enabled() && cache.fixed.is_none());
         let (batch, rows) = (hidden.shape()[0], hidden.shape()[1]);
         let int8 = attn.int8_lane(batch, rows, hidden.dtype());
-        let tables = self
-            .rope
-            .chunk_cos_sin(cache.vision.as_deref(), cache.offset, rows)?;
-        let start = cache.offset;
         let text = cache.vision.is_none();
+        let start = cache.offset;
+        let fixed = cache.fixed.clone();
+        let tables = if fixed.is_none() {
+            Some(
+                self.rope
+                    .chunk_cos_sin(cache.vision.as_deref(), cache.offset, rows)?,
+            )
+        } else {
+            None
+        };
         let enter = |hidden: Array, tables: &(Array, Array)| {
             let read = layer.read(hidden, q8)?;
             let entered = attn.enter(&read.mixed, tables, &self.rope, start, text)?;
@@ -1368,12 +1535,38 @@ impl Model {
         };
         let weights = || layer.arrays();
         let replayed = match replay {
-            Some(replay) => replay.enter(&hidden, &tables, q8, int8.is_some(), weights, enter)?,
+            Some(replay) => {
+                let tables = tables
+                    .as_ref()
+                    .ok_or_else(|| Error::Config("an attention replay without tables".into()))?;
+                replay.enter(&hidden, tables, q8, int8.is_some(), weights, enter)?
+            }
             None => None,
         };
         let (read, entered) = match replayed {
             Some(entered) => entered,
-            None => enter(hidden, &tables)?,
+            None => {
+                if let Some(position) = &fixed {
+                    let read = layer.read(hidden, q8)?;
+                    let entered = attn.enter_with(
+                        &read.mixed,
+                        &self.rope,
+                        Entering {
+                            tables: None,
+                            start,
+                            text,
+                            position: Some(position),
+                            skip_qsa: cache.skip_qsa,
+                        },
+                    )?;
+                    (read, entered)
+                } else {
+                    let tables = tables.as_ref().ok_or_else(|| {
+                        Error::Config("an attention forward without tables".into())
+                    })?;
+                    enter(hidden, tables)?
+                }
+            }
         };
         observe("mixer_in", &read.mixed);
         let attended = attn.attend_cache(&entered, &self.rope, cache, int8, replay)?;
@@ -1491,6 +1684,7 @@ mod tests {
         Cache {
             layers: (0..layers).map(|_| LayerCache::default()).collect(),
             vision: None,
+            fixed_dense: false,
         }
     }
 

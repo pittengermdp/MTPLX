@@ -58,6 +58,9 @@ pub use mtplx_replay::Report as ReplayReport;
 pub use replay::LaunchReplay;
 pub use vision::VisionPrompt;
 
+/// The live key count the fixed-capacity dense verify lane serves.
+pub const FIXED_DENSE_KEYS: i32 = 256;
+
 use mtplx_mlx::mlx_rs::error::Exception;
 
 /// Errors of the model crate.

@@ -20,7 +20,7 @@ use mtplx_mlx::mlx_rs::fast::{
 };
 use mtplx_mlx::mlx_rs::{Array, Dtype};
 
-use crate::{Error, Result};
+use crate::{Error, FIXED_DENSE_KEYS, Result};
 
 const SOURCE: &str = include_str!("qsa_dense_verify.metal");
 const HEADER: &str = r#"
@@ -48,13 +48,44 @@ const HEADS: i32 = 16;
 const KV_HEADS: i32 = 2;
 const HEAD_DIM: i32 = 256;
 const MAX_ROWS: i32 = 16;
-const MAX_KEYS: i32 = 256;
+const MAX_KEYS: i32 = FIXED_DENSE_KEYS;
 const SWITCH: &str = "MTPLX_RS_QSA_DENSE_VERIFY";
 static SWITCHED: OnceLock<bool> = OnceLock::new();
+
+/// A thread's choice of the lane, in place of the switch.
+#[cfg(test)]
+pub(crate) struct Force {
+    previous: Option<bool>,
+}
+
+#[cfg(test)]
+thread_local! {
+    static FORCED: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+impl Force {
+    pub(crate) fn enter(on: bool) -> Self {
+        Self {
+            previous: FORCED.with(|cell| cell.replace(Some(on))),
+        }
+    }
+}
+
+#[cfg(test)]
+impl Drop for Force {
+    fn drop(&mut self) {
+        FORCED.with(|cell| cell.set(self.previous));
+    }
+}
 
 /// Whether the class-C dense verify lane is enabled, for production-matching
 /// A/Bs. Off unless it is set to an on value.
 pub(crate) fn enabled() -> bool {
+    #[cfg(test)]
+    if let Some(choice) = FORCED.with(|cell| cell.get()) {
+        return choice;
+    }
     *SWITCHED
         .get_or_init(|| crate::recurrence::switch_on(std::env::var(SWITCH).ok().as_deref(), false))
 }
@@ -99,6 +130,30 @@ pub(crate) fn dense(
     kv_len: i32,
     scale: f32,
 ) -> Result<Option<Array>> {
+    if !(1..=MAX_KEYS).contains(&kv_len) {
+        return Ok(None);
+    }
+    let length = Array::from_slice(&[kv_len], &[1]);
+    dense_len(q, k, v, gate, &length, scale)
+}
+
+/// [`dense`] with the live key count as a dynamic input array, so a replay's
+/// launch shapes stay fixed while the count moves.
+///
+/// # Errors
+///
+/// As [`dense`].
+pub(crate) fn dense_len(
+    q: &Array,
+    k: &Array,
+    v: &Array,
+    gate: &Array,
+    length: &Array,
+    scale: f32,
+) -> Result<Option<Array>> {
+    if length.shape() != [1] || length.dtype() != Dtype::Int32 {
+        return Ok(None);
+    }
     if q.ndim() != 4 || k.ndim() != 4 || v.ndim() != 4 || gate.ndim() != 4 {
         return Ok(None);
     }
@@ -126,8 +181,6 @@ pub(crate) fn dense(
         || gate_dim != dim
         || !(1..=MAX_ROWS).contains(&rows)
         || capacity < rows
-        || !(1..=MAX_KEYS).contains(&kv_len)
-        || kv_len > capacity
         || q.dtype() != Dtype::Bfloat16
         || k.dtype() != q.dtype()
         || v.dtype() != q.dtype()
@@ -135,7 +188,6 @@ pub(crate) fn dense(
     {
         return Ok(None);
     }
-    let length = Array::from_slice(&[kv_len], &[1]);
     let scale = Array::from_slice(&[scale], &[1]);
     let outputs = [MetalKernelOutput {
         shape: vec![1, rows, HEADS * HEAD_DIM],
@@ -199,6 +251,15 @@ mod tests {
                 .as_dtype(Dtype::Bfloat16)?;
             let got = dense(&q, &k, &v, &gate, capacity, scale)?
                 .ok_or_else(|| Error::Config("the dense verify declined".into()))?;
+            let cut = dense_len(
+                &q,
+                &k,
+                &v,
+                &gate,
+                &Array::from_slice(&[capacity], &[1]),
+                scale,
+            )?
+            .ok_or_else(|| Error::Config("the dynamic-length dense verify declined".into()))?;
             let qpos = arange::<_, i32>(start, start + rows, 1)?.expand_dims(-1)?;
             let tpos = arange::<_, i32>(0, capacity, 1)?.expand_dims(0)?;
             let mask = le(&tpos, &qpos)?.expand_dims(0)?.expand_dims(0)?;
@@ -215,7 +276,12 @@ mod tests {
                 .multiply(&sigmoid(&gate)?)?
                 .reshape(&[1, rows, HEADS * dim])?;
             got.eval()?;
+            cut.eval()?;
             want.eval()?;
+            assert!(
+                got.eq_exact(&cut)?,
+                "rows {rows}: the dynamic length changed the dense verify"
+            );
             let gf = got.as_dtype(Dtype::Float32)?;
             let wf = want.as_dtype(Dtype::Float32)?;
             gf.eval()?;

@@ -301,12 +301,15 @@ impl LayerReplay {
         let made = self.enter.call(kind, &inputs, weights, |inputs| {
             let [hidden, cos, sin] = arrays(inputs)?;
             let (read, entered) = build(hidden, &(cos, sin))?;
-            if !read.is_doubled() {
-                return Err(Error::Unsupported(
-                    "the read did not run in a kernel".into(),
-                ));
-            }
-            Ok([read.mixed, read.inject]
+            // A read that did not run in a kernel carries the sigmoid alone;
+            // its write doubles it. Record the doubled weights the replay's
+            // read takes, which the write's own doubling gives bit for bit.
+            let inject = if read.is_doubled() {
+                read.inject
+            } else {
+                read.inject.add(&read.inject)?
+            };
+            Ok([read.mixed, inject]
                 .into_iter()
                 .chain(entered.into_arrays())
                 .collect())
