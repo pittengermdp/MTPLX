@@ -1620,7 +1620,10 @@ pub(crate) mod tests {
     }
 
     /// The radix top-k selects the same block set as the last `topk` columns of
-    /// MLX's argpartition, including exact duplicates.
+    /// MLX's argpartition, including exact duplicates. Its order is the radix
+    /// rank order, which is not argpartition's order; the mask path uses only
+    /// the set, and the token path stays on argpartition (production's gather
+    /// path uses `qsa_block_topk.last_k`, whose order matches the sort's).
     #[test]
     fn radix_topk_matches_argpartition() -> Result<()> {
         for (rows, blocks, topk, seed, ties) in [
