@@ -2173,3 +2173,65 @@ The port passes offsets as integers, as Python's eager calls do. The recorder's
 `dynamic_checks` also run Python's serving form (offsets as arrays): it gives
 the same bits for token calls, but splits a dense call by the cache's capacity.
 The port's results equal the integer form.
+
+## The v3 routes are not the block-drafter verify; hyper rows batch (2026-12-28)
+
+**Production's native v3 routes do not move the block-drafter verify.** A
+pinned-width-4 production profile (`MTPLX_NATIVE_ENGINE_PROFILE=1` with
+`MTPLX_NATIVE_ENGINE_DUMP`) and a lane ablation turning off
+`MTPLX_V3_MOE_PANEL`, `MTPLX_V3_GDN_TREE`, `MTPLX_V3_HC_DECODE`,
+`MTPLX_V3_GQA_PAGED_ATTEND`, `MTPLX_V3_QSA_INDEX`,
+`MTPLX_V3_PLE_SEGMENTED` and `MTPLX_V3_DENSE_MLP` each left the verify's
+launch count at 770.55-771 per run, its GPU time at 12.04-12.11 ms and its
+acceptances unchanged. The verify is the native engine's replay of MLX
+launches; the v3 operations are not on it. Porting `v3_gdn_tree`,
+`v3_hc_decode`, `v3_gqa_paged_attend` or `v3_affine_moe_panel` would not close
+the verify gap. Do not port them for this target.
+
+**Production's fixed-width-4 verify is 12.04 ms of GPU and 12.9 ms including
+encode and CPU**, and its profile names the kernels that matter:
+`moe_grouped_glu_fast` (40 launches, 3.476 ms of profile GPU time),
+`affine_qmv_wide` (80, 3.456), `hc_verify_down_split` (80, 1.138),
+`hc_verify_up` (81, 1.016), `qwen4_qproduct` (1, 0.920),
+`moe_fused_down_blk` (33, 1.554), `gdn_deferred_verify` (30, 0.744),
+`qsa_rows_values` (10, 0.451), `moe_grouped_route_tailbm` (40, 0.391),
+`moe_grouped_rlog` (40, 0.366), `hc_verify_norm` (81, 0.356),
+`qsa_rows_scores` (10, 0.174) and the QSA selector kernels. The profile's
+first three layers run at a lower clock and inflate these totals; the served
+health of the same program measured 12.04 ms. The port's matching kernels are
+its fused MoE, its `DenseLinear` projections, its stream read, its GDN step,
+its dense attention and its head. The QSA gather and selector lead is real in
+production but is not a port win, below.
+
+**The QSA rows-gather regresses the port at 8K.** With
+`MTPLX_RS_QSA_ROWS_ATTEND=1`, free-row class timing at history 8,192 raised
+the attention class from 2.534 to 3.060 ms (+0.526); the other classes changed
+by -0.016 to +0.121 ms and the whole from 18.100 to 18.410 ms. A three-round
+served 8K sampled A/B measured 5.914 against 5.590 ms/token median (-5.5%)
+and changed the outputs. Production's gather wins because its dense path is
+slower; the port's dense path is MLX's SDPA. The gather remains off by
+default; its earlier small win at block width 8 does not transfer to the
+served width 4.
+
+**Production's pooled selector scores are not a port win.** The port ported
+production 3.0.0's lossless `qsa_verify_select._pooled_scores_kernel`: one
+launch for the pooled-bank cast, the score product, ReLU, the ordered head
+sum, divide, visibility mask and tie-break. Its selection-level test matched
+the stock matmul-plus-`qsa_verify_scores` chain on production's probe shapes
+(256, 549, 2,112 blocks; the 549-block case with ReLU ties) and the real
+2,050-block verify geometry. The fused kernel was still slower: class timing
+at 8K raised the attention class from 2.534 to 2.808 ms (+0.274) and the
+whole from 18.100 to 18.064 (the other classes moved by +0.7-2%, within the
+window's variation). The port's compiled f32 matmul plus its score kernel is
+faster on MLX 0.32.2 at 4 rows. The kernel was reverted.
+
+**The hyper read batches its rows.** `stream_read`'s down and up launches now
+compute all rows together (`gemv_rows.metal`): each weight element is loaded
+once and multiplied against every row, while each row's accumulation keeps
+the one-row order and bits. `three_launches_equal_the_chain` passed at batch
+1 rows 1, 3, 4, 8 and 16 and batch 2 rows 4. The six-mode parity gate stayed
+10 of 10 cases identical in all six modes (acceptances 59.5%, 41.5%, 52.3%
+and 27.8%), the six sampled-law tests passed and the replay bit test passed.
+A same-window 8K sampled A/B measured 5.661 against 5.712 ms/token median
+(+0.9%; ranges 5.367-6.205 against 5.333-6.309), with identical outputs and
+acceptance. Production pinned width 4 measured 5.309 ms/token in that window.
