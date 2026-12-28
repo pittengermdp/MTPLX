@@ -1203,16 +1203,40 @@ profile env does enable the attention lanes: `MTPLX_QSA_GATHER=1`,
 
 The port's rows-gather attention (`qsa_rows.rs`) is the older GEMV form and is
 off because it measured about 1% slower than the dense mask at width 4.
-Production's gather lane is backed by the FP16 half2 NAX QSA attention
-(`qsa_nax_half2.py`), which supports M = 1, 4, 13 and 15 with static split-K
-and an M4 fused KV gather. The port's `qsa_lanes.rs` ports only the wide
-prefill dsplit4 NAX pair, not the small-M token-gather NAX half2 path. That
-is the next port target: it is the most likely way for the port's rows-gather
-attention to beat the dense mask at width 4 and for its context-flat
-attention (production's fixed width 4 verify changes 0.017 ms from 2K to 8K)
-to match production's. Because the gather lane changes the attention
-arithmetic enough to move production's acceptance, the fixed-reference token
-parity gate must be rerun when the NAX half2 path is added.
+Production's profile also lists the FP16 half2 NAX QSA attention
+(`qsa_nax_half2.py`) and the split-K verify, but its own proof declines the
+split lane for bf16 and fp16 on this GPU (the next section), so the lossless
+verify uses the exact 4-launch GEMV rows-gather. The port's `qsa_rows` is
+that lane's port. The remaining production attention lead is the native
+engine's `v3_gqa_paged_attend`, not the Python split-K lane.
+
+**The split-K NAX verify is Class C; production declines it (2026-12-28).**
+Before pitching the QSA gather target at the native engine, the port ported
+production 3.0.0's `qsa_nax_split_verify` token path: its Pass 1 and merge
+Metal sources verbatim, the NDH 2/4 capacity choice, nontemporal KV loads
+above 16K capacity and the 32/16/8 split schedule for 2-16 rows. A bit-exact
+test compared the split output with both the gathered stock chain and the
+port's GEMV rows-gather across rows 2, 4 and 8 with selected 12 and capacity
+64, and rows 4 with selected 2052 at capacities 4096, 8192 and 16384. Every
+geometry differed by one bf16 ULP on 3,536-14,024 output elements (about
+43-61% of each output); the largest absolute difference was
+0.000488-0.001953. The 3.1.0 source differs from 3.0.0 only by
+`const device float*` to `auto` in the merge, with no arithmetic change.
+
+Production's own `qsa_rows_attend._probe()` settles the question: it logs
+that it declines split-K NAX verify for Class A bf16 and fp16
+("attention output differs (4 rows at position 4089, seed 0, compiled)"),
+and `nax_split_proved(mx.bfloat16)` is false. Forced checks at both GQA 12
+(heads 24) and the pack's GQA 8 (heads 16), for rows 2, 4, 7 and 8, all
+report the same difference. The production verify therefore keeps the exact
+4-launch GEMV rows-gather; its profile's `MTPLX_QSA_NAX_HALF2=1` does not
+admit the split lane. The port's split-verify port was reverted and must not
+be enabled in lossless mode. The 0.771 ms verify difference with QSA gather
+off in the previous section is therefore not the Python split-K NAX kernel.
+The next attention target is the native engine's `v3_gqa_paged_attend` (and
+the native v3 kernels generally), which production serves and the port
+lacks; the exact GEMV rows-gather the port already has is the fallback
+production uses after its proof rejects split-K.
 
 **Quality with the final binary.** Against the fixed Python 3.1.0-fused reference, all
 six modes still give 10 of 10 cases identical: one-token, whole-launch, MTP depth 2 and
