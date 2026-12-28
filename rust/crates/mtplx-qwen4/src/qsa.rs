@@ -1110,8 +1110,7 @@ impl QsaIndexer {
         let lane = self
             .rot8
             .filter(|settings| settings.serves(nb_total, self.head_dim));
-        let (masked, valid, qpos, nb_q, nb_total) =
-            self.masked_scores(q, start, cache, total, lane)?;
+        let (masked, qpos, nb_total) = self.mask_scores(q, start, cache, total, lane)?;
         let k_eff = self.block_topk.min(nb_total);
         if k_eff == self.block_topk {
             if let Some(top) = crate::qsa_select::radix_topk(&masked, k_eff)? {
@@ -1131,6 +1130,7 @@ impl QsaIndexer {
         if let Some(mask) = crate::qsa_select::mask(&part, start, self.ratio, self.block_topk)? {
             return Self::pad_mask(mask, &qpos, total, nb_total * self.ratio);
         }
+        let (_, valid, _, nb_q, _) = self.masked_scores(q, start, cache, total, lane)?;
         let selected = zeros_dtype(&[rows, nb_total], Dtype::Bool)?.put_along_axis(
             &top.as_dtype(Dtype::Int64)?,
             Array::from_bool(true),
@@ -1204,6 +1204,58 @@ impl QsaIndexer {
         Ok(blocks)
     }
 
+    /// The pooled key bank's score product with the prepared queries and the
+    /// divisor the block scores divide by.
+    fn score_product(
+        &self,
+        q: &Array,
+        cache: &mut QsaCache,
+        nb_total: i32,
+    ) -> Result<(Array, Array)> {
+        let pooled_t = cache.pooled_f32_view(nb_total)?;
+        let divisor = Array::from_f32(narrow(f64::from(self.head_dim).sqrt()));
+        let raw = matmul(&q.as_dtype(Dtype::Float32)?, &pooled_t)?;
+        Ok((raw, divisor))
+    }
+
+    /// The eager block-score chain: relu, ordered head sum, divide, mask and
+    /// tie-break, from the score product `raw`.
+    fn eager_masked(
+        &self,
+        raw: &Array,
+        valid: &Array,
+        blk: &Array,
+        divisor: &Array,
+    ) -> Result<Array> {
+        let scores = sum_axis(&maximum(raw, Array::from_f32(0.0))?, 2, false)?
+            .divide(divisor)?
+            .index(0);
+        let scores = select(valid, &scores, Array::from_f32(f32::NEG_INFINITY))?;
+        // torch.topk's tie-break: a block whose every head-dot is negative
+        // scores exactly 0.0, and the lowest such block wins.
+        Ok(scores.subtract(
+            blk.as_dtype(Dtype::Float32)?
+                .multiply(Array::from_f32(1e-12))?,
+        )?)
+    }
+
+    /// The rows' positions, visible complete blocks, block numbers and
+    /// visibility mask for queries at `start..start + rows`.
+    fn visibility(
+        &self,
+        start: i32,
+        rows: i32,
+        nb_total: i32,
+    ) -> Result<(Array, Array, Array, Array)> {
+        let positions: Vec<i32> = (start..start + rows).collect();
+        let visible: Vec<i32> = positions.iter().map(|&p| (p + 1) / self.ratio).collect();
+        let qpos = Array::from_slice(&positions, &[rows, 1]);
+        let nb_q = Array::from_slice(&visible, &[rows, 1]);
+        let blk = arange::<_, i32>(0, nb_total, 1)?.expand_dims(0)?;
+        let valid = lt(&blk, &nb_q)?;
+        Ok((qpos, nb_q, blk, valid))
+    }
+
     /// The masked block scores of prepared queries `q` (`[1, S, heads,
     /// head_dim]`, positions `start..start + S`) over a context of `total`
     /// keys, and the visibility, positions and visible block counts the
@@ -1220,36 +1272,48 @@ impl QsaIndexer {
     ) -> Result<(Array, Array, Array, Array, i32)> {
         let rows = q.shape()[1];
         let nb_total = total / self.ratio;
-        let positions: Vec<i32> = (start..start + rows).collect();
-        let visible: Vec<i32> = positions.iter().map(|&p| (p + 1) / self.ratio).collect();
-        let qpos = Array::from_slice(&positions, &[rows, 1]);
-        let nb_q = Array::from_slice(&visible, &[rows, 1]);
-        let blk = arange::<_, i32>(0, nb_total, 1)?.expand_dims(0)?;
-        let valid = lt(&blk, &nb_q)?;
+        let (qpos, nb_q, blk, valid) = self.visibility(start, rows, nb_total)?;
         let lane = rot8.and_then(|settings| self.rot8_scores(q, start, cache, nb_total, settings));
         let masked = if let Some(scores) = lane {
-            // The kernel masks past each row's frontier and tie-breaks.
             scores
         } else {
-            let pooled_t = cache.pooled_f32_view(nb_total)?;
-            let divisor = Array::from_f32(narrow(f64::from(self.head_dim).sqrt()));
-            let raw = matmul(&q.as_dtype(Dtype::Float32)?, &pooled_t)?;
+            let (raw, divisor) = self.score_product(q, cache, nb_total)?;
             if let Some(masked) = crate::qsa_select::scores(&raw, start, &divisor, self.ratio)? {
                 masked
             } else {
-                let scores = sum_axis(&maximum(&raw, Array::from_f32(0.0))?, 2, false)?
-                    .divide(&divisor)?
-                    .index(0);
-                let scores = select(&valid, &scores, Array::from_f32(f32::NEG_INFINITY))?;
-                // torch.topk's tie-break: a block whose every head-dot is
-                // negative scores exactly 0.0, and the lowest such block wins.
-                scores.subtract(
-                    blk.as_dtype(Dtype::Float32)?
-                        .multiply(Array::from_f32(1e-12))?,
-                )?
+                self.eager_masked(&raw, &valid, &blk, &divisor)?
             }
         };
         Ok((masked, valid, qpos, nb_q, nb_total))
+    }
+
+    /// The block scores for the mask path, without the visibility arrays the
+    /// fused scores kernel and the radix/chunked mask do not read.
+    fn mask_scores(
+        &self,
+        q: &Array,
+        start: i32,
+        cache: &mut QsaCache,
+        total: i32,
+        rot8: Option<rot8::Settings>,
+    ) -> Result<(Array, Array, i32)> {
+        let rows = q.shape()[1];
+        let nb_total = total / self.ratio;
+        let positions: Vec<i32> = (start..start + rows).collect();
+        let qpos = Array::from_slice(&positions, &[rows, 1]);
+        let lane = rot8.and_then(|settings| self.rot8_scores(q, start, cache, nb_total, settings));
+        let masked = if let Some(scores) = lane {
+            scores
+        } else {
+            let (raw, divisor) = self.score_product(q, cache, nb_total)?;
+            if let Some(masked) = crate::qsa_select::scores(&raw, start, &divisor, self.ratio)? {
+                masked
+            } else {
+                let (_, _, blk, valid) = self.visibility(start, rows, nb_total)?;
+                self.eager_masked(&raw, &valid, &blk, &divisor)?
+            }
+        };
+        Ok((masked, qpos, nb_total))
     }
 
     /// `_select_eager`'s scores and top-k for prepared queries `q` (`[1, S,
