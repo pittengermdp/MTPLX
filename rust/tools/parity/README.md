@@ -796,8 +796,25 @@ same six seeds mean acceptance was 0.504 without it and 0.480 with it, so that
 change is also reverted. The full run measured production's 8K sampled at
 4.959 ms/token, in line with the 6-round baseline's 4.99; the 8K sampled gap is
 the stable part of this result, while the other columns move more with machine
-state. The remaining work is the 4-row verify's per-round cost, the remaining
-Python QSA cuts, and a proposal that matches production's draft law.
+state. The remaining work is the 4-row verify's per-round cost and the remaining
+Python QSA cuts; the production target's native/compiled verify is the next
+architectural gap.
+
+**The production target and the remaining lane (2026-12-27).** Production's
+live `/health` reports `generation_mode: block-drafter`, `block_size: 8`,
+`active_block_width: 4`, `draft_native_pct: 99.97`, the native engine active
+and compiled verify on. The like-for-like configuration is therefore the
+port's block4, not an MTP or wider draft. MTP depth 3 served slower than block4
+in every measured column (8K sampled 6.518 against 5.891 ms/token, acceptance
+0.583 against 0.587), so MTP remains off in the best port configuration. The
+rows-gather lane now keeps the selector's block order (the INT8 lane stays
+ascending); on six paired seeds at 8K its 4-row verify was still about 1.6%
+slower than the dense mask. Replay's first 8K block round recorded in 21.47 ms
+against 14.62 ms replay-off, and later rounds were 14.35-16.56 ms; it gives no
+steady-state win and remains off. The 8K sampled gap is therefore the
+native/compiled verify and the port's eager per-round verify (about 14.6 ms for
+four rows), not MTP depth, draft temperature, the block-drafter nucleus, the
+rows-attend order, or replay.
 
 **Quality with the final binary.** Against the fixed Python 3.1.0-fused reference, all
 six modes still give 10 of 10 cases identical: one-token, whole-launch, MTP depth 2 and
