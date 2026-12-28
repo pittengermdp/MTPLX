@@ -1018,7 +1018,9 @@ clean cost at 14.108 ms for width 4 and 18.756 ms for width 8, and scored
 width 8 lower, 0.1916 against 0.2006 tokens/ms. Widening is not a missing win:
 the port's width-8 arm measured acceptance 0.407 and 6.827 ms/token against
 width 4's 0.607 and 5.832 at 8K, and production's exploration scored worse in
-this request too.
+this request too. Those clean-cost values are the controller's model
+estimates, not measured width-4 verify times: a pinned-width-4 arm below
+measured 12.897 ms at 8K, well under the port's 14.452.
 
 The host chain is not the gap. A timing-only bypass of `row_laws` (reverted)
 left the 8K width-4 verify at 14.24-14.40 ms against 14.03-14.50 ms normal.
@@ -1059,6 +1061,64 @@ all 16.446 ms, no lanes 22.441, experts only 17.403, reads only 22.422, steps
 only 21.650. The shipped configuration already has the reads and steps lanes
 on; the 6/12-layer finding that interval 1 beats wider intervals also holds
 on the full 40-layer pack.
+
+**Production's fixed width-4 verify is faster; its adaptive width hides it
+(2026-12-28).** A three-arm window ran the port's fixed width 4, production's
+default, and production pinned to width 4 (`MTPLX_BLOCK_DRAFT_WIDTH=4`) for
+the same 2K and 8K sampled requests (seed 1234, 128 tokens;
+`phase-capture-w4.json`). The phase clocks, per round except for the last two
+columns:
+
+| arm | rounds | drafted / accepted | widths | draft ms | verify ms | round ms | server ms/token | client ms/token |
+| --- | ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| 8K port width 4 | 46 | 135 / 82 | 4 only | 1.270 | 14.452 | 15.728 | 5.697 | 5.696 |
+| 8K production default | 46 | 202 / 84 | 4:30, 8:16 | 1.684 | 15.007 | 16.883 | 6.115 | 6.452 |
+| 8K production width 4 | 47 | 141 / 83 | 4 only | 1.247 | **12.897** | 14.328 | 5.303 | 5.638 |
+| 2K port width 4 | 43 | 127 / 85 | 4 only | 1.251 | 13.803 | 15.060 | 5.099 | 5.099 |
+| 2K production default | 37 | 151 / 91 | 4:27, 8:10 | 1.605 | 14.547 | 16.357 | 4.767 | 5.086 |
+| 2K production width 4 | 46 | 138 / 81 | 4 only | 1.257 | **12.880** | 14.301 | 5.181 | 5.483 |
+
+Production's fixed-width-4 verify is 12.88 ms at 2K and 12.90 ms at 8K, flat
+in context. The port's is 13.80 at 2K and 14.45 at 8K, 0.92 and 1.55 ms
+slower; the port's target verify grows 0.65 ms with context while
+production's does not. The port's draft is essentially equal at 2K (1.251
+against 1.257 ms) and 0.023 ms slower at 8K (1.270 against 1.247). Fixed
+width 4 is the right width for the port's own kernels, but its core verify is
+behind production's width-4 engine by most at 8K.
+
+Production's controller used width 8 for 10 of 37 rounds at 2K and 16 of 46
+at 8K. Its default verify was therefore slower than its own fixed width 4
+(14.547 against 12.880 at 2K, 15.007 against 12.897 at 8K) and slower than the
+port's fixed-width-4 verify (13.803, 14.452) in these two requests. The
+controller can still win on tokens a round: at 2K its default emitted 128
+tokens in 37 rounds against the port's 43, and its server decode was faster
+(4.767 against 5.099 ms/token); at 8K the port's server decode was faster
+(5.697 against 6.115). Its width-8 exploration is a large
+request-to-request variance, not a fixed cost. The controller's `clean_cost_ms`
+values in the previous section (14.108 width 4, 18.756 width 8) are its model
+estimates, not measured width-4 verify times; the pinned arm measures 12.897
+at 8K.
+
+The client clock matters. In both production arms and at both lengths, the
+driver's client decode was 0.30-0.34 ms/token longer than production's own
+server `predicted_ms`; the port's client decode matched its server clock to
+0.001 ms/token (5.696 against 5.697 at 8K, 5.099 against 5.099 at 2K). At 8K,
+production pinned to width 4 had a 1.55 ms/round faster verify, yet its client
+decode was only 0.058 ms/token faster (5.638 against 5.696). The benchmark's
+speed column is the client clock, so an engine-only verify comparison
+overstates the served gap (about 7.4% on the engine clock against 1.0% on the
+client clock here). The eight-seed median (production 2.1% faster served)
+sits between the port's lower client-side cost and production's faster
+width-4 engine; it is not evidence that the port's verify matches production's
+fixed-width-4 verify.
+
+The context growth is the clearest part to attack: production's fixed-width-4
+verify is flat from 2K to 8K while the port's grows 0.65 ms, which points at
+attention/QSA rather than the context-invariant MoE/GDN/PLE/head work. The
+0.92 ms gap already present at 2K is the other part. The existing 8K class
+timing is greedy row-stable and forces the stock MoE, not the sampled free-row
+verify, so it cannot apportion this gap; a free-row class timing is the next
+measurement.
 
 **Quality with the final binary.** Against the fixed Python 3.1.0-fused reference, all
 six modes still give 10 of 10 cases identical: one-token, whole-launch, MTP depth 2 and
