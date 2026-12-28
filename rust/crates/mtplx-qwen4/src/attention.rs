@@ -476,28 +476,41 @@ impl Attention {
         text: bool,
     ) -> Result<Entered> {
         let batch = x.shape()[0];
+        let rows = x.shape()[1];
+        if self.indexer.is_some() && batch != 1 {
+            return Err(Error::Unsupported(format!(
+                "{batch} sequences in one attention cache: the QSA indexer keeps one \
+                 sequence per cache"
+            )));
+        }
         let (q, gate, k, v, projected_index) = self.project_parts(x)?;
+        let raw_dense = self.indexer.as_ref().is_some_and(|indexer| {
+            text && !LaunchReplay::enabled() && indexer.dense_context(start + rows)
+        });
         let index = match &self.indexer {
-            Some(_) if batch != 1 => {
-                return Err(Error::Unsupported(format!(
-                    "{batch} sequences in one attention cache: the QSA indexer keeps one \
-                     sequence per cache"
-                )));
-            }
             Some(indexer) => {
                 let qk = match projected_index {
                     Some(qk) => qk,
                     None => indexer.project(x)?,
                 };
-                let prepared = if text && !LaunchReplay::enabled() {
-                    match indexer.prepare_fused(&qk, rope, start)? {
-                        Some(prepared) => prepared,
-                        None => indexer.prepare(&qk, cos, sin)?,
-                    }
+                if raw_dense {
+                    Some(IndexInput::Raw {
+                        keys: indexer.raw_key(&qk)?,
+                    })
                 } else {
-                    indexer.prepare(&qk, cos, sin)?
-                };
-                Some(prepared)
+                    let prepared = if text && !LaunchReplay::enabled() {
+                        match indexer.prepare_fused(&qk, rope, start)? {
+                            Some(prepared) => prepared,
+                            None => indexer.prepare(&qk, cos, sin)?,
+                        }
+                    } else {
+                        indexer.prepare(&qk, cos, sin)?
+                    };
+                    Some(IndexInput::Prepared {
+                        queries: prepared.0,
+                        keys: prepared.1,
+                    })
+                }
             }
             None => None,
         };
@@ -548,7 +561,7 @@ impl Attention {
         let Entered { q, gate, k, v, .. } = entered;
         let (start, rows) = (cache.offset, q.shape()[2]);
         let selection = match (&self.indexer, &entered.index) {
-            (Some(indexer), Some((queries, keys))) => {
+            (Some(indexer), Some(IndexInput::Prepared { queries, keys })) => {
                 let want = if int8.is_some() {
                     Want::Tokens
                 } else if !RowStable::active()
@@ -573,6 +586,10 @@ impl Attention {
                     replay,
                 };
                 indexer.select_prepared(queries, keys, rope, &mut cache.qsa, start, sel)?
+            }
+            (Some(indexer), Some(IndexInput::Raw { keys })) => {
+                let vision = cache.vision.as_deref();
+                indexer.select_raw(keys, rope, &mut cache.qsa, start, rows, vision, replay)?
             }
             _ => Selection::Dense,
         };
@@ -993,6 +1010,14 @@ impl Attention {
     }
 }
 
+/// The indexer's inputs as [`Attention::enter`] leaves them.
+pub(crate) enum IndexInput {
+    /// The prepared queries and raw keys of an ordinary selection.
+    Prepared { queries: Array, keys: Array },
+    /// The raw keys of a dense context, whose query preparation was skipped.
+    Raw { keys: Array },
+}
+
 /// What an attention forward computes of its rows before it reads the cache.
 pub(crate) struct Entered {
     /// The rotated queries `[B, heads, S, head_dim]`.
@@ -1003,17 +1028,19 @@ pub(crate) struct Entered {
     /// The rotated keys `[B, kv_heads, S, head_dim]`, and the values.
     k: Array,
     v: Array,
-    /// The indexer's queries and raw keys ([`QsaIndexer::prepare`]).
-    index: Option<(Array, Array)>,
+    /// The indexer's inputs, prepared or raw for a dense context.
+    index: Option<IndexInput>,
 }
 
 impl Entered {
     /// The arrays, in the order [`Entered::holding`] takes them.
     pub(crate) fn into_arrays(self) -> impl Iterator<Item = Array> {
-        let index = self.index.map(|(queries, keys)| [queries, keys]);
-        [self.q, self.gate, self.k, self.v]
-            .into_iter()
-            .chain(index.into_iter().flatten())
+        let index: Vec<Array> = match self.index {
+            Some(IndexInput::Prepared { queries, keys }) => vec![queries, keys],
+            Some(IndexInput::Raw { keys }) => vec![keys],
+            None => Vec::new(),
+        };
+        [self.q, self.gate, self.k, self.v].into_iter().chain(index)
     }
 
     /// The step's outputs from its arrays, or `None` for another count.
@@ -1022,7 +1049,7 @@ impl Entered {
         let (q, gate, k, v) = (next()?, next()?, next()?, next()?);
         let index = match (next(), next(), next()) {
             (None, ..) => None,
-            (Some(queries), Some(keys), None) => Some((queries, keys)),
+            (Some(queries), Some(keys), None) => Some(IndexInput::Prepared { queries, keys }),
             _ => return None,
         };
         Some(Self {

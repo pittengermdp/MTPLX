@@ -684,6 +684,12 @@ impl QsaIndexer {
         self.block_topk * self.ratio + self.ratio
     }
 
+    /// Whether `total` keys have no more complete blocks than the indexer
+    /// selects, so every visible block is selected and the selection is dense.
+    pub(crate) fn dense_context(&self, total: i32) -> bool {
+        total / self.ratio <= self.block_topk
+    }
+
     /// Tokens per indexer block.
     #[must_use]
     pub(crate) fn ratio(&self) -> i32 {
@@ -820,6 +826,30 @@ impl QsaIndexer {
             .index((.., .., query_width..))
             .reshape(&[1, rows, self.head_dim])?;
         Ok((q, k))
+    }
+
+    /// The raw indexer keys of `qk`, without preparing the query half.
+    pub(crate) fn raw_key(&self, qk: &Array) -> Result<Array> {
+        Ok(self.split_qk(qk)?.1)
+    }
+
+    /// The selection of a dense context: write the raw keys and keep the
+    /// pooled blocks current, then attend densely without preparing the
+    /// indexer's queries.
+    pub(crate) fn select_raw(
+        &self,
+        k: &Array,
+        rope: &Rope,
+        cache: &mut QsaCache,
+        start: i32,
+        rows: i32,
+        vision: Option<&VisionPrompt>,
+        replay: Option<&LayerReplay>,
+    ) -> Result<Selection> {
+        cache.pooled_len = cache.pooled_len.min(start / self.ratio);
+        cache.write_raw(k, start, vision)?;
+        self.extend_pooled(rope, cache, start + rows, replay)?;
+        Ok(Selection::Dense)
     }
 
     pub(crate) fn prepare(&self, qk: &Array, cos: &Array, sin: &Array) -> Result<(Array, Array)> {
