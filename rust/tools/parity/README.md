@@ -1120,6 +1120,46 @@ timing is greedy row-stable and forces the stock MoE, not the sampled free-row
 verify, so it cannot apportion this gap; a free-row class timing is the next
 measurement.
 
+**The free-row verify split, and the production v3 kernels behind it
+(2026-12-28).** `verify_class_timing` now has a `MTPLX_CLASS_TIMING_FREE=1`
+mode. It holds `FreeRows` and `FusedExperts::force(false)` for the capture,
+exactness check, whole forward and class replays, so the whole and the classes
+time the same stock-MoE free-row path. The free mode's exactness check passes
+at 2K and 8K; the row-stable mode's whole-forward mismatch is pre-existing
+(the pre-change tree fails the same 2K check). Medians over 8 rounds, 4 rows,
+stock experts, in ms:
+
+| history | whole | build | moe | moe_routed | attention | gdn | ple_hyper | head | sum of classes |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 2048 | 17.152 | 13.641 | 8.309 | 6.442 | 2.108 | 2.605 | 2.738 | 1.150 | 16.911 |
+| 8192 | 18.345 | 14.643 | 8.690 | 6.837 | 2.531 | 2.610 | 2.730 | 1.155 | 17.715 |
+
+With the fused experts lane on (`verify_arms`, 4 rows, 12 rounds, launch-ahead
+1), the whole free verify is 13.649 ms at 2K and 14.396 at 8K; with experts
+off it is 18.252 and 18.772, so the fused experts lane saves 4.60 and 4.38 ms.
+The fused MoE is therefore roughly the stock MoE class less that saving
+(about 4.3 ms at 8K), still the largest single class; GDN, PLE/hyper and
+attention are each 2.5-2.7 ms and the head 1.15 ms. Free attention is much
+faster than the row-stable attention at 8K (2.531 against 4.624 ms); the
+earlier row-stable split was not the sampled lane. The stock free whole grows
+1.193 ms from 2K to 8K, attention +0.423 and MoE +0.381 with GDN/PLE/head
+flat. The actual free verify grows 0.747 ms (13.649 to 14.396; the matched
+served capture measured 13.803 and 14.452, so the harnesses differ by about
+0.1-0.2 ms), while production's fixed width 4 grows 0.017 ms (12.880 to
+12.897). The port's free verify is 0.77 ms behind production's pinned width 4
+at 2K and 1.50 ms behind at 8K in this harness.
+
+Production's native engine `serves` list includes `v3_affine_moe_panel`,
+`v3_gdn_tree`, `v3_hc_decode`, `v3_gqa_paged_attend` and `v3_qsa_index`.
+The port's MoE, GDN, stream and QSA paths have older equivalents, but no v3
+kernels. The 3.1.0 worktree contains the pure-Metal `v3_affine_panel` (fused
+affine gate/up/down and routed reduction) and `v3_gdn_tree` (single-dispatch
+GDN verify and exact path commit) wrappers, and its native engine's
+long-context lead over the port is already recorded. The remaining width-4 gap
+is most likely in these v3 kernels, with the fused MoE the largest class and
+the context-growing attention the other part; the next port target is one of
+them, not more tuning of the host chain or the existing fused lanes.
+
 **Quality with the final binary.** Against the fixed Python 3.1.0-fused reference, all
 six modes still give 10 of 10 cases identical: one-token, whole-launch, MTP depth 2 and
 3, block width 4 and 8, with acceptances 59.5%, 41.5%, 52.3% and 27.8% for the drafting

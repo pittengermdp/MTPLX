@@ -6,6 +6,13 @@
 //! evaluation in milliseconds, min and median. It measures the split, not the
 //! tokens a generation emits; nothing here serves.
 //!
+//! With `MTPLX_CLASS_TIMING_FREE` set it runs the same split under
+//! [`mtplx_qwen4::FreeRows`], the sampled lane's row mode, and holds
+//! [`mtplx_mlx::FusedExperts`] off so the captured forward, the whole and
+//! the class replays all use the stock expert block. The served sampled
+//! verify also runs the fused expert lane; its cost is measured separately
+//! with `verify_arms` and taken off the stock whole.
+//!
 //! ```text
 //! MTPLX_CLASS_TIMING_PACK=<pack> cargo test --release -p mtplx-engine verify_class_timing -- --ignored --nocapture
 //! ```
@@ -60,6 +67,7 @@ struct Settings {
     rows: Vec<i32>,
     rounds: usize,
     json: Option<PathBuf>,
+    free: bool,
 }
 
 /// The environment the tool reads; no pack means no run.
@@ -87,12 +95,19 @@ fn settings() -> Result<Option<Settings>> {
     let json = std::env::var("MTPLX_CLASS_TIMING_JSON")
         .ok()
         .map(PathBuf::from);
+    let free = std::env::var("MTPLX_CLASS_TIMING_FREE").is_ok_and(|value| {
+        matches!(
+            value.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes" | "on"
+        )
+    });
     Ok(Some(Settings {
         pack: PathBuf::from(pack),
         histories,
         rows,
         rounds,
         json,
+        free,
     }))
 }
 
@@ -210,6 +225,7 @@ impl Stats {
 struct HistoryTiming {
     history: i32,
     rows: i32,
+    free: bool,
     rounds: usize,
     items: BTreeMap<String, ItemTiming>,
     /// The sum of the disjoint classes' medians.
@@ -225,6 +241,7 @@ struct HistoryTiming {
 #[derive(Debug, Serialize)]
 struct RunReport {
     pack: String,
+    free: bool,
     glue: String,
     kernels: String,
     tensor_units: String,
@@ -260,6 +277,7 @@ fn time_history(
     history: i32,
     rows: i32,
     rounds: usize,
+    free: bool,
 ) -> Result<HistoryTiming> {
     let start =
         usize::try_from(history).map_err(|_| Error::Request(format!("history {history}")))?;
@@ -278,34 +296,45 @@ fn time_history(
     // The history is prefilled as a prompt is, outside the verify's mode.
     let mut cache = prefill(model, &ids[..start])?;
 
-    // The verify's own mode, held for the rest of this block.
-    let Some(_row_stable) = row_stable_verify() else {
-        return Err(Error::Request(
-            "MTPLX_ROW_STABLE_GREEDY_VERIFY is off; the tool times the verify's own path".into(),
-        ));
+    // The verify's own mode, held for the rest of this block. The free mode
+    // also holds the stock expert block, which the capture records.
+    let _free = free.then(mtplx_qwen4::FreeRows::enter);
+    let _stock = free.then(|| mtplx_mlx::FusedExperts::force(false));
+    let _row_stable = if free {
+        None
+    } else {
+        let guard = row_stable_verify().ok_or_else(|| {
+            Error::Request(
+                "MTPLX_ROW_STABLE_GREEDY_VERIFY is off; the tool times the verify's own path"
+                    .into(),
+            )
+        })?;
+        let kernels = row_stable_kernels();
+        if kernels.quantized != QuantizedRows::Qproduct {
+            return Err(Error::Request(format!(
+                "the row-stable quantized kernel is {:?}, not the Qproduct the verify runs; \
+                 set MTPLX_ROW_STABLE_QMV and MTPLX_ROW_STABLE_QPRODUCT",
+                kernels.quantized
+            )));
+        }
+        Some(guard)
     };
-    let kernels = row_stable_kernels();
-    if kernels.quantized != QuantizedRows::Qproduct {
-        return Err(Error::Request(format!(
-            "the row-stable quantized kernel is {:?}, not the Qproduct the verify runs; \
-             set MTPLX_ROW_STABLE_QMV and MTPLX_ROW_STABLE_QPRODUCT",
-            kernels.quantized
-        )));
-    }
 
     cache.set_capture(true);
     let snap = model.snapshot(&cache);
     let capture_before = mtplx_mlx::row_stable_stats();
     let captured = model.capture(&verify, &mut cache)?;
-    let capture_after = mtplx_mlx::row_stable_stats();
-    if capture_after.kernel_calls <= capture_before.kernel_calls
-        || capture_after.row_fallbacks != capture_before.row_fallbacks
-        || capture_after.proofs_failed != capture_before.proofs_failed
-    {
-        return Err(Error::Request(format!(
-            "the capture forward did not run row-stable: before {capture_before:?}, \
-             after {capture_after:?}"
-        )));
+    if !free {
+        let capture_after = mtplx_mlx::row_stable_stats();
+        if capture_after.kernel_calls <= capture_before.kernel_calls
+            || capture_after.row_fallbacks != capture_before.row_fallbacks
+            || capture_after.proofs_failed != capture_before.proofs_failed
+        {
+            return Err(Error::Request(format!(
+                "the capture forward did not run row-stable: before {capture_before:?}, \
+                 after {capture_after:?}"
+            )));
+        }
     }
 
     exactness(model, &captured, &snap, &mut cache, &verify, rows)?;
@@ -335,6 +364,7 @@ fn time_history(
     Ok(HistoryTiming {
         history,
         rows,
+        free,
         rounds,
         items: timed.entries,
         sum_median_ms,
@@ -617,22 +647,28 @@ fn print_history(timing: &HistoryTiming) {
         timing.excess_ms,
         100.0 * timing.excess_ms / whole.median
     );
-    println!(
-        "  row-stable: kernel_calls +{}, row_fallbacks +{}, proofs_failed +{} \
-         over the timed rounds",
-        timing
-            .row_stable_after
-            .kernel_calls
-            .saturating_sub(timing.row_stable_before.kernel_calls),
-        timing
-            .row_stable_after
-            .row_fallbacks
-            .saturating_sub(timing.row_stable_before.row_fallbacks),
-        timing
-            .row_stable_after
-            .proofs_failed
-            .saturating_sub(timing.row_stable_before.proofs_failed)
-    );
+    if timing.free {
+        println!(
+            "  free rows with the stock expert block; the fused experts lane is measured separately"
+        );
+    } else {
+        println!(
+            "  row-stable: kernel_calls +{}, row_fallbacks +{}, proofs_failed +{} \
+             over the timed rounds",
+            timing
+                .row_stable_after
+                .kernel_calls
+                .saturating_sub(timing.row_stable_before.kernel_calls),
+            timing
+                .row_stable_after
+                .row_fallbacks
+                .saturating_sub(timing.row_stable_before.row_fallbacks),
+            timing
+                .row_stable_after
+                .proofs_failed
+                .saturating_sub(timing.row_stable_before.proofs_failed)
+        );
+    }
     // G4's per-layer launch baseline. Printed per class because the whole point of the census is to say
     // where the port's dispatch count goes, and a single total for the forward cannot show that the MoE
     // block is the bulk of it.
@@ -694,7 +730,7 @@ fn verify_class_timing() -> Result<()> {
     let mut histories = Vec::new();
     for &history in &settings.histories {
         for &rows in &settings.rows {
-            let timing = time_history(model, &ids, history, rows, settings.rounds)?;
+            let timing = time_history(model, &ids, history, rows, settings.rounds, settings.free)?;
             print_history(&timing);
             histories.push(timing);
         }
@@ -702,6 +738,7 @@ fn verify_class_timing() -> Result<()> {
     if let Some(path) = &settings.json {
         let report = RunReport {
             pack: settings.pack.display().to_string(),
+            free: settings.free,
             glue,
             kernels,
             tensor_units: units,
