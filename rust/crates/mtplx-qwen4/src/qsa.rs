@@ -1111,6 +1111,16 @@ impl QsaIndexer {
             .rot8
             .filter(|settings| settings.serves(nb_total, self.head_dim));
         let top = self.eager_top(q, start, cache, total, lane)?;
+        if let Some(mask) = crate::qsa_select::mask(&top.part, start, self.ratio, self.block_topk)?
+        {
+            let width = top.part.shape()[1] * self.ratio;
+            if width < total {
+                let tpos = arange::<_, i32>(width, total, 1)?.expand_dims(0)?;
+                let causal = le(&tpos, &top.qpos)?.expand_dims(0)?.expand_dims(0)?;
+                return Ok(concatenate(&[&mask, &causal], -1)?);
+            }
+            return Ok(mask);
+        }
         let selected = zeros_dtype(&[rows, nb_total], Dtype::Bool)?.put_along_axis(
             &top.top.as_dtype(Dtype::Int64)?,
             Array::from_bool(true),
@@ -1220,9 +1230,11 @@ impl QsaIndexer {
                 )?
             }
         };
-        let top = argpartition_axis(&masked, nb_total - k_eff, -1)?.index((.., nb_total - k_eff..));
+        let part = argpartition_axis(&masked, nb_total - k_eff, -1)?;
+        let top = part.index((.., nb_total - k_eff..));
         Ok(EagerTop {
             top,
+            part,
             valid,
             qpos,
             nb_q,
@@ -1261,6 +1273,9 @@ impl QsaIndexer {
 struct EagerTop {
     /// Each row's `block_topk` best blocks `[S, k]`, in no order.
     top: Array,
+    /// The whole argpartition output `[S, blocks]` the top is its last `k`
+    /// columns of, as the fused mask kernel reads it.
+    part: Array,
     /// Which blocks each row sees `[S, blocks]`.
     valid: Array,
     /// The rows' positions `[S, 1]`.
@@ -1294,8 +1309,8 @@ impl QsaIndexer {
 pub(crate) mod tests {
     use mtplx_mlx::mlx_rs::ops::indexing::IndexOp;
     use mtplx_mlx::mlx_rs::ops::{
-        QuantizationMode, QuantizeOptions, arange, argpartition_axis, concatenate, logical_and, lt,
-        maximum, quantize, select, sum_axis,
+        QuantizationMode, QuantizeOptions, arange, argpartition_axis, concatenate, ge, le,
+        logical_and, logical_or, lt, maximum, quantize, repeat_axis, select, sum_axis, zeros_dtype,
     };
     use mtplx_mlx::mlx_rs::{Array, Dtype, random};
     use mtplx_mlx::{QuantizedLinear, RowStable};
@@ -1543,20 +1558,84 @@ pub(crate) mod tests {
             let mut ids = Vec::with_capacity(usize::try_from(rows * k).expect("top slots"));
             for row in 0..rows {
                 for slot in 0..k {
-                    ids.push((slot * 9_973 + row * 131) % blocks);
+                    ids.push(((slot * 9_973 + row * 131) % blocks) as u32);
                 }
             }
-            let top = Array::from_slice(&ids, &[rows, k]);
-            let chain = crate::kv_int8::token_lists(&top, &valid, &qpos, &nb_q, ratio, false)?;
-            let (idx, ok) = crate::qsa_select::tokens(&top, start, ratio)?
-                .ok_or_else(|| Error::Config("the token-list kernel declined".into()))?;
-            chain.idx.eval()?;
-            chain.ok.eval()?;
-            idx.eval()?;
-            ok.eval()?;
+            let unsigned = Array::from_slice(&ids, &[rows, k]);
+            let signed: Vec<i32> = ids.iter().map(|&id| id as i32).collect();
+            let signed = Array::from_slice(&signed, &[rows, k]);
+            for (label, top) in [("int32", &signed), ("uint32", &unsigned)] {
+                let chain = crate::kv_int8::token_lists(top, &valid, &qpos, &nb_q, ratio, false)?;
+                let (idx, ok) = crate::qsa_select::tokens(top, start, ratio)?
+                    .ok_or_else(|| Error::Config("the token-list kernel declined".into()))?;
+                chain.idx.eval()?;
+                chain.ok.eval()?;
+                idx.eval()?;
+                ok.eval()?;
+                assert!(
+                    chain.idx.eq_exact(&idx)? && chain.ok.eq_exact(&ok)?,
+                    "start {start}, rows {rows}, blocks {blocks}, k {k}, {label}"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// The fused QSA mask kernel matches the eager selection mask, including a
+    /// total that is not a multiple of the ratio (whose short tail is the
+    /// causal mask past the last complete block).
+    #[test]
+    fn mask_kernel_matches_the_eager_chain() -> Result<()> {
+        let ratio = 4;
+        let topk = 512;
+        for (start, rows, blocks, seed) in [
+            (2050, 4, 513, 17),
+            (8188, 4, 2048, 19),
+            (8192, 4, 2049, 23),
+            (32760, 8, 8192, 29),
+        ] {
+            let key = random::key(seed)?;
+            let masked = random::normal::<f32>(&[rows, blocks], None, None, &key)?;
+            let k_eff = topk.min(blocks);
+            let part = argpartition_axis(&masked, blocks - k_eff, -1)?;
+            let top = part.index((.., blocks - k_eff..));
+            let positions: Vec<i32> = (start..start + rows).collect();
+            let qpos = Array::from_slice(&positions, &[rows, 1]);
+            let visible: Vec<i32> = positions.iter().map(|&p| (p + 1) / ratio).collect();
+            let nb_q = Array::from_slice(&visible, &[rows, 1]);
+            let blk = arange::<_, i32>(0, blocks, 1)?.expand_dims(0)?;
+            let valid = lt(&blk, &nb_q)?;
+            let selected = zeros_dtype(&[rows, blocks], Dtype::Bool)?.put_along_axis(
+                &top.as_dtype(Dtype::Int64)?,
+                Array::from_bool(true),
+                -1,
+            )?;
+            let selected = logical_and(&selected, &valid)?;
+            let mut tokens = repeat_axis::<bool>(selected, ratio, 1)?;
+            let total = start + rows;
+            let width = blocks * ratio;
+            if width < total {
+                let pad = zeros_dtype(&[rows, total - width], Dtype::Bool)?;
+                tokens = concatenate(&[&tokens, &pad], 1)?;
+            }
+            let tpos = arange::<_, i32>(0, total, 1)?.expand_dims(0)?;
+            let tail = ge(&tpos, &nb_q.multiply(Array::from_int(ratio))?)?;
+            let causal = le(&tpos, &qpos)?;
+            let eager = logical_and(&logical_or(&tokens, &tail)?, &causal)?
+                .expand_dims(0)?
+                .expand_dims(0)?;
+            let mut fused = crate::qsa_select::mask(&part, start, ratio, topk)?
+                .ok_or_else(|| Error::Config("the QSA mask kernel declined".into()))?;
+            if width < total {
+                let tpos = arange::<_, i32>(width, total, 1)?.expand_dims(0)?;
+                let causal = le(&tpos, &qpos)?.expand_dims(0)?.expand_dims(0)?;
+                fused = concatenate(&[&fused, &causal], -1)?;
+            }
+            eager.eval()?;
+            fused.eval()?;
             assert!(
-                chain.idx.eq_exact(&idx)? && chain.ok.eq_exact(&ok)?,
-                "start {start}, rows {rows}, blocks {blocks}, k {k}"
+                eager.eq_exact(&fused)?,
+                "start {start}, rows {rows}, blocks {blocks}"
             );
         }
         Ok(())

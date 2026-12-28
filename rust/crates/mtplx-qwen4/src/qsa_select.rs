@@ -19,16 +19,28 @@ use crate::{Error, Result};
 
 const SCORES_SOURCE: &str = include_str!("qsa_select/scores.metal");
 const TOKENS_SOURCE: &str = include_str!("qsa_select/tokens.metal");
+const MASK_SOURCE: &str = include_str!("qsa_select/mask.metal");
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct Geometry {
     ratio: i32,
+    /// The top-index dtype of a token-list launch: int32 and uint32 need
+    /// separate compiled kernels even though the kernel name is the same.
+    unsigned: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct MaskGeometry {
+    ratio: i32,
+    topk: i32,
 }
 
 thread_local! {
     static SCORE_KERNELS: RefCell<HashMap<Geometry, MetalKernel>> =
         RefCell::new(HashMap::new());
     static TOKEN_KERNELS: RefCell<HashMap<Geometry, MetalKernel>> =
+        RefCell::new(HashMap::new());
+    static MASK_KERNELS: RefCell<HashMap<MaskGeometry, MetalKernel>> =
         RefCell::new(HashMap::new());
 }
 
@@ -115,9 +127,18 @@ pub(crate) fn scores(
     };
     SCORE_KERNELS.with(|cell| -> Result<Option<Array>> {
         let mut map = cell.borrow_mut();
-        let kernel = match map.entry(Geometry { ratio }) {
+        let kernel = match map.entry(Geometry {
+            ratio,
+            unsigned: false,
+        }) {
             Entry::Occupied(entry) => entry.into_mut(),
-            Entry::Vacant(entry) => entry.insert(build(Geometry { ratio }, false)?),
+            Entry::Vacant(entry) => entry.insert(build(
+                Geometry {
+                    ratio,
+                    unsigned: false,
+                },
+                false,
+            )?),
         };
         // SAFETY: the kernel reads the score product, the row start and the
         // divisor, and writes every `[row, block]` score.
@@ -137,14 +158,14 @@ pub(crate) fn scores(
 }
 
 /// Each row's rows-gather token ids and validity from the chosen block ids
-/// `top` (`[rows, k]`, int32): the `ratio` tokens of every top block, then the
-/// row's open tail.
+/// `top` (`[rows, k]`, int32 or uint32, as MLX's argpartition returns them):
+/// the `ratio` tokens of every top block, then the row's open tail.
 ///
 /// # Errors
 ///
 /// Fails when MLX rejects the kernel or its launch.
 pub(crate) fn tokens(top: &Array, start: i32, ratio: i32) -> Result<Option<(Array, Array)>> {
-    if top.ndim() != 2 || top.dtype() != Dtype::Int32 {
+    if top.ndim() != 2 || !matches!(top.dtype(), Dtype::Int32 | Dtype::Uint32) {
         return Ok(None);
     }
     let [rows, k] = <[i32; 2]>::try_from(top.shape())
@@ -171,9 +192,18 @@ pub(crate) fn tokens(top: &Array, start: i32, ratio: i32) -> Result<Option<(Arra
     };
     TOKEN_KERNELS.with(|cell| -> Result<Option<(Array, Array)>> {
         let mut map = cell.borrow_mut();
-        let kernel = match map.entry(Geometry { ratio }) {
+        let kernel = match map.entry(Geometry {
+            ratio,
+            unsigned: top.dtype() == Dtype::Uint32,
+        }) {
             Entry::Occupied(entry) => entry.into_mut(),
-            Entry::Vacant(entry) => entry.insert(build(Geometry { ratio }, true)?),
+            Entry::Vacant(entry) => entry.insert(build(
+                Geometry {
+                    ratio,
+                    unsigned: top.dtype() == Dtype::Uint32,
+                },
+                true,
+            )?),
         };
         // SAFETY: the kernel reads the row-major top ids and the start, and
         // writes every token and validity slot.
@@ -193,5 +223,80 @@ pub(crate) fn tokens(top: &Array, start: i32, ratio: i32) -> Result<Option<(Arra
             .pop()
             .ok_or_else(|| Error::Config("the QSA token-list launch returned no ids".into()))?;
         Ok(Some((idx, ok)))
+    })
+}
+
+fn mask_header(g: MaskGeometry) -> String {
+    format!(
+        "#include <metal_stdlib>\nusing namespace metal;\n\
+         #define HEADS 1u\n\
+         #define RATIO {}\n\
+         #define TOPK {}u\n\
+         #define MASK_WORDS 2048\n\
+         #define TIE 1e-12f\n\
+         #define QSA_DIVIDE 0\n\
+         #define QSA_FMA_TIE 0\n",
+        g.ratio, g.topk
+    )
+}
+
+fn build_mask(g: MaskGeometry) -> Result<MetalKernel> {
+    Ok(MetalKernel::new(
+        &format!("mtplx_qsa_verify_mask_r{}_k{}", g.ratio, g.topk),
+        &["part", "pos"],
+        &["mask"],
+        MASK_SOURCE,
+        MetalKernelOptions {
+            header: mask_header(g),
+            ensure_row_contiguous: true,
+            atomic_outputs: false,
+        },
+    )?)
+}
+
+/// The selection mask `[1, 1, rows, blocks * ratio]` from production 3.0.0's
+/// fused mask kernel: `part` is the full argpartition output `[rows, blocks]`
+/// (uint32), and `start` is the first row's position. A selected block's
+/// tokens and the open tail up to each row's position are true. `None` for a
+/// geometry the kernel does not serve.
+///
+/// # Errors
+///
+/// Fails when MLX rejects the kernel or its launch.
+pub(crate) fn mask(part: &Array, start: i32, ratio: i32, topk: i32) -> Result<Option<Array>> {
+    if part.ndim() != 2 || part.dtype() != Dtype::Uint32 || start < 0 {
+        return Ok(None);
+    }
+    let [rows, blocks] = <[i32; 2]>::try_from(part.shape())
+        .map_err(|_| Error::Config("a two-axis argpartition".into()))?;
+    if rows <= 0 || blocks <= 0 || blocks > 65_536 || ratio <= 0 || topk <= 0 {
+        return Ok(None);
+    }
+    let pos = Array::from_slice(&[start], &[1]);
+    let outputs = [MetalKernelOutput {
+        shape: vec![1, 1, rows, blocks * ratio],
+        dtype: Dtype::Bool,
+    }];
+    MASK_KERNELS.with(|cell| -> Result<Option<Array>> {
+        let mut map = cell.borrow_mut();
+        let g = MaskGeometry { ratio, topk };
+        let kernel = match map.entry(g) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => entry.insert(build_mask(g)?),
+        };
+        // SAFETY: the kernel reads the argpartition and the row start, and
+        // writes every `[row, token]` mask bit.
+        let mut out = unsafe {
+            kernel.apply(
+                &[part, &pos],
+                &outputs,
+                (256, rows, 1),
+                (256, 1, 1),
+                MetalKernelApplyOptions::default(),
+            )?
+        };
+        Ok(Some(out.pop().ok_or_else(|| {
+            Error::Config("the QSA mask launch returned nothing".into())
+        })?))
     })
 }
