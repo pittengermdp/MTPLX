@@ -2275,3 +2275,43 @@ controlled ten-layer graph is the kernel's evidence. The long-context
 `ledger-8192` parity stayed identical (32 tokens, 0.0000 top-1 logit gap), and
 the six-mode parity (10 of 10 identical in all six modes, same acceptances),
 the six sampled-law tests and the replay bit test all passed.
+
+The eight-seed sweep after the mask fusion measured the port at 5.580
+ms/token at 8K against production's 5.577 (production 0.1% ahead), improving
+from 5.644 against 5.526 (production 2.1% ahead) before the mask; the short
+arm was 5.578 against 6.079 (the port 8.2% ahead).
+
+**The dense selector now uses production's radix top-k and chunked mask
+(2026-12-28).** MLX's `argpartition` is a full stable merge sort.
+Production's dense selector takes the top-k with its single-launch four-pass
+MSB radix kernel (`qsa_verify_select.block_topk_select`) and masks the compact
+set with `dense_mask_for_context`'s chunked mask. The port now follows that
+path for the geometries the kernels serve (rows <= 16, blocks <= 32768,
+topk <= 512), keeping the full argpartition and simple mask as the fallback.
+The radix top-k selects the same block set as argpartition's last `topk`
+columns in a test with exact duplicate scores; its order is the radix rank
+order, not argpartition's, so only the order-independent dense mask path uses
+it and the token/gather path stays on argpartition (production's gather path
+uses `qsa_block_topk.last_k`, whose order matches the sort's). A second test
+matches the chunked mask to the eager mask at four geometries, including a
+non-divisible total. In a ten-layer MLX graph the port's argpartition plus
+simple-mask selector measured 0.534 ms against production's radix plus
+chunked 0.236 ms. Free-row class timing moved attention from 2.667 to
+2.488 ms and the whole from 18.036 to 17.959 ms. A five-round same-window A/B
+moved 5.492 to 5.423 ms/token (+1.3%) with identical outputs and acceptance;
+the short-prompt arm, which does not use the radix selector, also read 5.594
+to 5.551 (+0.8%), so the served delta includes order/noise. The 8K
+`ledger-8192` parity stayed identical (0.0000 top-1 logit gap), and the
+six-mode parity (10 of 10 identical in all six modes, same acceptances), the
+six sampled-law tests and the replay bit test passed.
+
+With the radix selector, an eight-seed sweep measured the port at 5.481
+ms/token at 8K against production's 5.615 (the port 2.4% faster); the short
+arm was 5.550 against 5.871. A confirmatory eight-seed sweep measured 5.511
+against 5.515 (the port 0.1% faster); the short arm was 5.524 against 5.861.
+In the first sweep the paired per-round differences were mixed (the port was
+faster in 3 of 8 rounds; mean production-minus-port 0.0125 ms), so the 8K
+lead is small and noisy: the port's median was below production's in both
+sweeps, but the second confirms only a tie. The short arm is consistently
+ahead by 5.5-5.7%. The port's remaining 8K gap is small; the gather/token
+path and the remaining selector work are the next targets.
