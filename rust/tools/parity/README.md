@@ -3393,3 +3393,123 @@ block-drafter taps across four rounds). A paired `verify_arms` run measured
 base 14.015/14.494 ms min/median against defer 13.860/14.528 ms at 4 rows, and
 19.449/19.952 against 19.608/19.990 ms at 8 rows; the host-only medians were
 not improved either. The experiment was reverted.
+
+### Production parity, batch 1: dashboard, model listing and the production launch line (2026-12-28)
+
+The live Python service was audited from its own `/health`, `/openapi.json`,
+`/v1/mtplx/settings`, `/v1/mtplx/app/capabilities`, `/v1/mtplx/snapshot`,
+`/v1/models` and its process command. The Rust server already served the
+chat, Responses, Messages, completions, retrieval (unconfigured), settings,
+admin, thermal and metrics routes. It lacked the AIME benchmark group, the
+dashboard mount and FastAPI's `/docs`, `/redoc` and `/openapi.json`; the
+current Python worktree also has `/api/v1/models`, which the live build does
+not expose.
+
+The live launch line was, with the profile environment applied by
+`--profile turbo`:
+
+```text
+mtplx serve --model <pack> --backend-id native_mtp --host 127.0.0.1 --port 8003
+  --depth 2 --generation-mode mtp --profile turbo --reasoning-mode auto
+  --preserve-thinking auto --verify-strategy batched --verify-core
+  linear-gdn-from-conv-tape --draft-lm-head-bits 4 --draft-lm-head-group-size 64
+  --draft-lm-head-mode affine --rate-limit 0 --stream-interval 1
+  --scheduler-mode serial --batching-preset latency --mtp-batch-numerics
+  throughput --warmup-tokens 16 --model-id qwen4-35b-a3b-optimized-speed
+  --paged-kv-quantization off --fan-mode smart --retrieval-max-resident 2
+  --context-window 262144 --ssd-session-cache on --ssd-session-cache-max-size auto
+  --ssd-session-cache-min-prefix-tokens 512 --draft-temperature 1.0
+  --draft-top-p 0.95 --draft-top-k 20 --draft-sampler-source default
+  --tool-prompt-mode hybrid --chat-template-profile tokenizer --temperature 1.0
+  --top-p 0.95 --top-k 20 --reasoning-parser qwen4 --reasoning-effort high
+```
+
+`mtplx-rs` now accepts that line: `--model` and `--depth` are aliases,
+`--generation-mode` selects the drafter, a generation mode also turns on
+sampled speculation as Python's server does, `--scheduler-mode serial` caps
+the Rust scheduler at one lane, `--profile turbo` sets the port's turbo lane
+environment, and the context window, fan mode, prefill chunk and startup live
+settings (sampler, draft sampler, reasoning, stream interval) are applied.
+`ProductionFlags` validates the Python-only implementation choices and prints
+a note for the ones the port serves with its own equivalent. The CLI parses
+the complete live line in a unit test. `--context-window 262144` is now
+reported by `/health`, `/v1/models` and the settings policy.
+
+The server's dashboard mount was missing. `GET /dashboard` redirects to
+`/dashboard/`, which serves the vendored SPA index and its two hashed assets;
+the capabilities route advertises `/dashboard/` and
+`dashboard_static_bundle`. The bundle is copied from the Python package's
+`mtplx/dashboard/_static` into `assets/dashboard`, so the port serves the
+same live dashboard the Python server does.
+
+`GET /v1/models` now answers with the production fields (catalog display
+name, capability, vision modalities, context length), validates the
+`capability` query, and adds the Codex `models` array for requests carrying
+`client_version` or `x-mtplx-client: codex`. `GET /api/v1/models` answers in
+the current Python worktree's probing shape. The Qwen4 catalog's display
+names and descriptions for the six Optimized/Bare Speed/Quality packs
+(including FP16) are mapped from the pack folder or `public_model_id`; the
+Optimized-Speed pack now reads "Qwen 4 35B-A3B Optimized Speed".
+
+The settings/health/snapshot shapes moved toward the live build: backend ids
+`native_mtp`/`native-contract-mtp`, support level
+`experimental_contract_gated`, absolute `model_ref`, model display "Native
+MTP", draft control max D5, "Native MTP sampler", a context-window policy
+that follows the configured 262144, prefill default 4096, SSD minimum prefix
+512, report of the live draft sampler values (or `null` if unset), the
+snapshot's `thermal_when_s`, rolling maxima/minimum fields, `prefill_rates`
+and `retrieval` object, and the dashboard's required health counts. The
+server contract suite passes 7 of 7 and the CLI test suite 165 of 165.
+
+A production-config audit server loaded from the exact line above with the
+live environment on port 8098: `/health` reported `profile: turbo`,
+`runtime_mode: turbo MTP`, `context_window: 262144`, generation mode MTP and
+depth 2; `/v1/models`, `/api/v1/models`, `/dashboard/` and its 967 KB script
+answered 200; settings matched the live backend ids, context policy, sampler
+and draft sampler. A sampled chat request reported MTP depth 2 with 7 drafts
+and 4 accepted, and the session bank reported its 48-entry / 48 GiB limits.
+
+**Still open before a full production switch.**
+
+- The Python tool contract is still not ported. The live service runs
+  `--tool-prompt-mode hybrid` with policy
+  `soft_schema_contract:native_xml:whole_file_reads:no_content_echo:edit_oldstring:post_tool_continue:agent_tail:dated:v13`;
+  the Rust server serves the pack's native template tools and reports
+  `tool_prompt_mode: native`, `tool_contract_active: false`. A production
+  line is accepted, but tool-using clients do not yet get the hybrid
+  contract. This is the largest daily-workload behavior gap.
+- The port still loads one drafter. The live server has both the MTP head
+  (depth 2) and the block drafter (width 8, candidates 4 and 8) loaded and is
+  currently switched to `block-drafter`; the Rust CLI's production line
+  starts MTP depth 2. Runtime `generation_mode`/depth/draft-width switching
+  through settings is refused by the Rust engine.
+- The session bank does not yet match: `ram_session_block_prefix_restore` is
+  false against production's true, the per-session cap is 24.0 GiB against
+  31.6 GiB, the default SSD directory is the port's own
+  `~/.mtplx/rust-session-bank`, the Python bank's entries are not reused,
+  and the reported 512-token minimum prefix is not enforced by the port's
+  store.
+- The Python memory planner, memory guard, memory-pressure telemetry and
+  command-buffer receipts are not present. The Rust engine has no
+  memory-priced admission; a serial 262144-context run still needs a long
+  context validation.
+- The AIME server endpoints (`/v1/mtplx/benchmarks/aime/*`) and FastAPI's
+  `/docs`, `/redoc` and `/openapi.json` are not ported.
+- Retrieval is still a pair of unconfigured 404 routes. The live production
+  command configures no embedding or reranker model either, so its current
+  behavior matches, but `--embedding-model`/`--reranker-model` and a real
+  retrieval model daemon are not present.
+- The capabilities payload still lacks the live build's S-Mode toggle,
+  paged-KV quantization, cooperative/AR batching cores, MTP cohorts,
+  startup-ownership, fan-ramp verification, parse-tools-at-completion and
+  runtime-receipt flags. Several name features the port does not implement;
+  the Python turbo lanes and S-Mode are the next investigation.
+- The port's health/snapshot omit many production diagnostics (native engine
+  receipts, n-gram prewarm, memory plan/guard, native prefill/verify round
+  counters, vLLM/paged-attention fields, and the full profile env). The
+  dashboard's required fields are present; the remaining schema parity is
+  still to do.
+- The production draft-head flags are accepted and validated, and the port's
+  FRSPEC compact 4-bit table is its own implementation, but the live
+  `draft_lm_head` health receipt and any production-only draft-head
+  numerical lanes still need a side-by-side check.

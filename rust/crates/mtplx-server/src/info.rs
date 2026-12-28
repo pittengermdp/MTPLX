@@ -48,6 +48,26 @@ pub(crate) fn unix_seconds() -> f64 {
         .map_or(0.0, |d| d.as_secs_f64())
 }
 
+/// The context window the server serves: the engine's loaded limit, else
+/// the requested `MTPLX_CONTEXT_LIMIT` capped by the pack's maximum during
+/// the load. Python reports the configured window before the model is ready.
+pub(crate) fn context_window(state: &AppState) -> usize {
+    if let Some(limit) = state.backend.status().context_limit {
+        return limit;
+    }
+    let asked = std::env::var("MTPLX_CONTEXT_LIMIT")
+        .ok()
+        .and_then(|value| value.trim().parse::<usize>().ok())
+        .filter(|&value| value > 0)
+        .unwrap_or(mtplx_engine::DEFAULT_CONTEXT_LIMIT);
+    let asked = state
+        .pack_facts
+        .max_position_embeddings
+        .filter(|&maximum| maximum > 0)
+        .map_or(asked, |maximum| asked.min(maximum));
+    asked.min(usize::try_from(i32::MAX).unwrap_or(usize::MAX))
+}
+
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -131,6 +151,10 @@ struct Inner {
     prefill: VecDeque<Value>,
     rolling: VecDeque<(f64, f64)>,
     sticky_max: f64,
+    sticky_max_when_s: f64,
+    all_time_min: Option<f64>,
+    last_request_started_at: Option<f64>,
+    last_request_at: Option<f64>,
     lifetime: Lifetime,
 }
 
@@ -213,18 +237,23 @@ impl Ticket {
         let cancel = Arc::new(AtomicBool::new(false));
         let generated = Arc::new(AtomicUsize::new(0));
         let started = Instant::now();
-        lock(&state.telemetry.inner).in_flight.insert(
-            id.to_owned(),
-            InFlight {
-                started_s: unix_seconds(),
-                started,
-                endpoint,
-                prompt_tokens,
-                preview: preview.chars().take(PREVIEW_CHARS).collect(),
-                cancel: Arc::clone(&cancel),
-                generated: Arc::clone(&generated),
-            },
-        );
+        let now = unix_seconds();
+        {
+            let mut inner = lock(&state.telemetry.inner);
+            inner.last_request_started_at = Some(now);
+            inner.in_flight.insert(
+                id.to_owned(),
+                InFlight {
+                    started_s: now,
+                    started,
+                    endpoint,
+                    prompt_tokens,
+                    preview: preview.chars().take(PREVIEW_CHARS).collect(),
+                    cancel: Arc::clone(&cancel),
+                    generated: Arc::clone(&generated),
+                },
+            );
+        }
         Self {
             state: Arc::clone(state),
             id: id.to_owned(),
@@ -314,6 +343,7 @@ impl Ticket {
             "model_id": self.state.model_id,
         });
         let mut inner = lock(&self.state.telemetry.inner);
+        inner.last_request_at = Some(now);
         inner.lifetime.requests += 1;
         inner.lifetime.prompt_tokens += prompt;
         inner.lifetime.completion_tokens += completion_tokens;
@@ -322,7 +352,11 @@ impl Ticket {
         push_capped(&mut inner.prefill, prefill, PREFILL_CAPACITY);
         if let Some(tok_s) = decode_tok_s {
             inner.rolling.push_back((now, tok_s));
-            inner.sticky_max = inner.sticky_max.max(tok_s);
+            if tok_s > inner.sticky_max {
+                inner.sticky_max = tok_s;
+                inner.sticky_max_when_s = now;
+            }
+            inner.all_time_min = Some(inner.all_time_min.map_or(tok_s, |min| min.min(tok_s)));
         }
         while inner
             .rolling
@@ -474,16 +508,34 @@ pub(crate) async fn settings_post(
 }
 
 fn profile(state: &AppState) -> Value {
+    let name = std::env::var("MTPLX_RS_PROFILE")
+        .ok()
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or_else(|| "rust".to_owned());
+    let (runtime_profile, summary) = if name.eq_ignore_ascii_case("turbo") {
+        (
+            "native_mtp_turbo",
+            "The Rust port's turbo lanes: the production-speed kernels with the port's exact PLE and verify lanes.",
+        )
+    } else {
+        ("mtplx-rs", "The MTPLX Rust port's engine.")
+    };
+    let live = state.live_settings();
     json!({
-        "name": "rust",
-        "runtime_profile": "mtplx-rs",
-        "summary": "The MTPLX Rust port's engine.",
+        "name": name,
+        "runtime_profile": runtime_profile,
+        "summary": summary,
         "model_id": state.model_id,
-        "resolved_reasoning_effort": mtplx_pack::DEFAULT_EFFORT,
+        "resolved_reasoning_effort": live
+            .reasoning_effort
+            .as_deref()
+            .unwrap_or(mtplx_pack::DEFAULT_EFFORT),
         "sampler": {
-            "temperature": wide(state.defaults.temperature),
-            "top_p": wide(state.defaults.top_p),
-            "top_k": state.defaults.top_k,
+            "temperature": live.temperature.unwrap_or_else(|| wide(state.defaults.temperature)),
+            "top_p": live.top_p.unwrap_or_else(|| wide(state.defaults.top_p)),
+            "top_k": live
+                .top_k
+                .unwrap_or_else(|| i64::try_from(state.defaults.top_k).unwrap_or(i64::MAX)),
         },
     })
 }
@@ -507,7 +559,16 @@ pub(crate) async fn health(State(state): State<Arc<AppState>>) -> Json<Value> {
         EngineState::Failed(_) | EngineState::Stopped => "error",
     };
     let telemetry = &state.telemetry;
-    let window = engine.context_limit.unwrap_or(0);
+    let window = context_window(&state);
+    let live = state.live_settings();
+    let (last_started, last_completed, completed) = {
+        let inner = lock(&telemetry.inner);
+        (
+            inner.last_request_started_at.unwrap_or(0.0),
+            inner.last_request_at.unwrap_or(0.0),
+            inner.lifetime.requests,
+        )
+    };
     let gate = state.gate();
     let security = gate.config();
     let key_required = security.api_key.is_some();
@@ -541,14 +602,47 @@ pub(crate) async fn health(State(state): State<Arc<AppState>>) -> Json<Value> {
     );
     body.insert("draft_temperature".into(), json!(engine.draft_temperature));
     body.insert("profile".into(), profile(&state));
+    let runtime_mode =
+        if std::env::var("MTPLX_RS_PROFILE").is_ok_and(|name| name.eq_ignore_ascii_case("turbo")) {
+            "turbo MTP"
+        } else {
+            "mtplx-rs"
+        };
+    body.insert("runtime_mode".into(), json!(runtime_mode));
     body.insert("context_window".into(), json!(window));
     body.insert("active_requests".into(), json!(telemetry.active()));
-    body.insert("reasoning_parser".into(), json!("qwen4"));
+    body.insert("foreground_active".into(), json!(telemetry.active()));
+    body.insert("requests_completed".into(), json!(completed));
+    body.insert("last_request_started_at".into(), json!(last_started));
+    body.insert("last_request_at".into(), json!(last_completed));
+    body.insert("load_time_s".into(), json!(engine.load_seconds));
+    body.insert(
+        "reasoning".into(),
+        json!(live.reasoning.as_deref().unwrap_or("auto")),
+    );
+    body.insert("preserve_thinking".into(), json!("auto"));
+    body.insert("preserve_thinking_effective".into(), json!(true));
+    body.insert("reasoning_history_mode".into(), json!("preserve"));
+    body.insert(
+        "reasoning_parser".into(),
+        json!(live.reasoning_parser.as_deref().unwrap_or("qwen4")),
+    );
+    body.insert(
+        "reasoning_effort".into(),
+        json!(
+            live.reasoning_effort
+                .as_deref()
+                .unwrap_or(mtplx_pack::DEFAULT_EFFORT)
+        ),
+    );
     body.insert(
         "execution_window".into(),
         json!({"tokens": window, "basis": "engine_context_limit"}),
     );
-    body.insert("max_response_tokens".into(), Value::Null);
+    body.insert(
+        "max_response_tokens".into(),
+        json!(live.max_response_tokens),
+    );
     body.insert("api_key_required".into(), json!(key_required));
     body.insert("api_key_source".into(), json!(security.api_key_source));
     body.insert(
@@ -561,7 +655,10 @@ pub(crate) async fn health(State(state): State<Arc<AppState>>) -> Json<Value> {
         json!({"enabled": state.vision.is_some(), "formats": ["png", "jpeg", "webp"]}),
     );
     body.insert("anthropic_tool_search".into(), json!(true));
-    body.insert("enable_thinking".into(), json!(true));
+    body.insert(
+        "enable_thinking".into(),
+        json!(live.enable_thinking.unwrap_or(true)),
+    );
     let fans = state.fans();
     body.insert("fan_mode".into(), json!(fans.mode().as_str()));
     body.insert("fan_boost_active".into(), json!(fans.boost_active()));
@@ -682,19 +779,6 @@ pub(crate) fn memory_caps_receipt(engine: &EngineStatus) -> Value {
     receipt
 }
 
-/// `GET /v1/models`.
-pub(crate) async fn models(State(state): State<Arc<AppState>>) -> Json<Value> {
-    Json(json!({
-        "object": "list",
-        "data": [{
-            "id": state.model_id,
-            "object": "model",
-            "created": mtplx_api::ids::unix_now(),
-            "owned_by": "mtplx",
-        }],
-    }))
-}
-
 /// `GET /v1`: where to point an `OpenAI` client.
 pub(crate) async fn root(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Json<Value> {
     let origin = crate::chat_ui::request_origin(&headers);
@@ -751,6 +835,7 @@ pub(crate) async fn capabilities(State(state): State<Arc<AppState>>) -> Json<Val
             "flight": "/v1/mtplx/flight",
             "settings": "/v1/mtplx/settings",
             "cancel": "/v1/mtplx/cancel/{request_id}",
+            "dashboard": "/dashboard/",
             "app_capabilities": "/v1/mtplx/app/capabilities",
         },
         "mutable_settings": MUTABLE_KEYS,
@@ -774,6 +859,7 @@ pub(crate) async fn capabilities(State(state): State<Arc<AppState>>) -> Json<Val
             "ssd_session_cache": ssd,
             "ssd_cache_archive": ssd,
             "structured_tool_parser": true,
+            "dashboard_static_bundle": true,
             // The Rust engine serves lossless only: no S-Mode to switch to.
             "s_mode_toggle": false,
             "compute_mode_immutable": true,
@@ -808,7 +894,11 @@ fn rolling(inner: &Inner) -> Value {
         "p95": pick(95),
         "history": history,
         "live_history": [],
+        "max_per_session": {},
         "sticky_all_time_max": inner.sticky_max,
+        "sticky_all_time_max_when_s": inner.sticky_max_when_s,
+        "sticky_all_time_max_session_id": null,
+        "all_time_min": inner.all_time_min,
     })
 }
 
@@ -824,7 +914,7 @@ async fn snapshot(state: &AppState) -> Value {
         object.remove("last_prefix_diagnostic");
     }
     let telemetry = &state.telemetry;
-    let window = state.backend.status().context_limit.unwrap_or(0);
+    let window = context_window(state);
     let uptime = state.started.elapsed().as_secs_f64();
     let inner = lock(&telemetry.inner);
     let in_flight: Vec<Value> = inner
@@ -833,6 +923,49 @@ async fn snapshot(state: &AppState) -> Value {
         .map(|(id, request)| request.row(id, &state.model_id))
         .collect();
     let lifetime = &inner.lifetime;
+    let prefill_samples = inner.prefill.len();
+    let mut prefill_tokens = 0_u64;
+    let mut prefill_time = 0.0_f64;
+    let mut prefill_peak: Option<f64> = None;
+    for row in &inner.prefill {
+        prefill_tokens += row
+            .get("new_prefill_tokens")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        prefill_time += row
+            .get("prompt_eval_time_s")
+            .and_then(Value::as_f64)
+            .unwrap_or(0.0);
+        if let Some(rate) = row.get("prefill_tok_s").and_then(Value::as_f64) {
+            prefill_peak = Some(prefill_peak.map_or(rate, |peak| peak.max(rate)));
+        }
+    }
+    let prefill_rates = json!({
+        "tokens": prefill_tokens,
+        "compute_time_s": prefill_time,
+        "peak_tok_s": prefill_peak,
+        "samples": prefill_samples,
+        "capacity": PREFILL_CAPACITY,
+    });
+    let retrieval_max_resident = std::env::var("MTPLX_RS_RETRIEVAL_MAX_RESIDENT")
+        .ok()
+        .and_then(|value| value.trim().parse::<usize>().ok())
+        .unwrap_or(2);
+    let retrieval = json!({
+        "enabled": false,
+        "max_resident": retrieval_max_resident,
+        "idle_timeout_s": 0.0,
+        "resident": [],
+        "resident_bytes": 0,
+        "models": [],
+    });
+    let thermal_sample = state.fans().last_sample();
+    let thermal_when_s = thermal_sample
+        .as_ref()
+        .and_then(|sample| sample.get("when_s"))
+        .and_then(Value::as_f64)
+        .unwrap_or(0.0);
+    let thermal = thermal_sample.map_or(Value::Null, |sample| sample["thermal"].clone());
     json!({
         "ts": unix_seconds(),
         "uptime_s": uptime,
@@ -854,16 +987,21 @@ async fn snapshot(state: &AppState) -> Value {
             "tokens_total": lifetime.prompt_tokens + lifetime.completion_tokens,
             "requests_total": lifetime.requests,
             "cancelled_total": lifetime.cancelled,
+            "prefill_reads_total": 0,
+            "prefill_read_tokens_total": 0,
+            "prefill_read_seconds_total": 0.0,
+            "prefill_read_peak_tok_s": 0.0,
+            "prefill_throttled_reads_total": 0,
         },
+        "prefill_rates": prefill_rates,
+        "retrieval": retrieval,
         "sessions": sessions,
         "session_bank": session_bank,
         "mem": memory(state),
         "settings": crate::settings_view::current(state),
         "machine": telemetry.machine,
-        "thermal": state
-            .fans()
-            .last_sample()
-            .map_or(Value::Null, |sample| sample["thermal"].clone()),
+        "thermal": thermal,
+        "thermal_when_s": thermal_when_s,
         "scheduler": state.backend.status().scheduler,
     })
 }

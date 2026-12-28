@@ -15,6 +15,7 @@ mod listing;
 mod models;
 mod ops;
 mod parity;
+mod production_flags;
 mod remove;
 mod serve_auth;
 mod settings;
@@ -75,7 +76,7 @@ enum Command {
     Serve {
         /// The model pack: a directory, or a catalog name, repository or Hub
         /// URL already pulled under the model root.
-        #[arg(long)]
+        #[arg(long, visible_alias = "model")]
         pack: String,
         /// The model root; defaults to `MTPLX_MODEL_DIR`, else `~/.mtplx/models`.
         #[arg(long)]
@@ -93,7 +94,7 @@ enum Command {
         /// (the pack's `mtp_depth_max` is 3) for greedy requests, and for
         /// sampled ones with `--sampled-speculation`; 0 decodes one token at a
         /// time.
-        #[arg(long, default_value_t = 0)]
+        #[arg(long, default_value_t = 0, visible_alias = "depth")]
         mtp_depth: usize,
         /// Load the pack's block drafter and verify this many rows a round
         /// (the last token and `N - 1` drafts) for greedy requests; 0 leaves it off.
@@ -175,6 +176,8 @@ enum Command {
         /// Off by default: each read runs `thermalforge status`.
         #[arg(long)]
         enable_thermal_poll: bool,
+        #[command(flatten)]
+        production: production_flags::ProductionFlags,
     },
     /// Decode the prompts of a Python reference file and write the results
     /// in the same layout.
@@ -377,40 +380,51 @@ fn main() -> Result<ExitCode> {
             auth,
             s_mode: _,
             enable_thermal_poll,
-        } => serve(ServeOptions {
-            pack: &mtplx_models::resolve::resolve_pack(
-                &pack,
-                &mtplx_models::local::model_root(model_dir.as_deref()),
-            )?,
-            host: &host,
-            port,
-            model_id,
-            bank: mtplx_engine::BankOptions {
-                enabled: !no_session_bank,
-                ssd: ssd_options(ssd_session_cache, session_bank_dir)?,
-                inexact: restore_inexact(
-                    session_bank_restore,
-                    std::env::var("MTPLX_RS_SESSION_BANK_RESTORE")
-                        .ok()
-                        .as_deref(),
+            production,
+        } => {
+            let (mtp_depth, block_width) = production.effective_drafters(mtp_depth, block_width)?;
+            let sampled_speculation =
+                sampled_speculation || production.sampled_speculation_default();
+            let mut scheduler = mtplx_engine::scheduler::SchedulerConfig {
+                decode_per_prefill,
+                ..mtplx_engine::scheduler::SchedulerConfig::default()
+            };
+            if let Some(max_lanes) = production.max_lanes() {
+                scheduler.max_lanes = max_lanes;
+            }
+            serve(ServeOptions {
+                pack: &mtplx_models::resolve::resolve_pack(
+                    &pack,
+                    &mtplx_models::local::model_root(model_dir.as_deref()),
                 )?,
-            },
-            config: mtplx_engine::EngineConfig {
-                mtp_depth,
-                block_width,
-                adaptive_block_width,
-                sampled_speculation,
-                draft_temperature,
-                warmup_tokens,
-                batching: mtplx_engine::DecodeBatching::from_env(),
-                scheduler: mtplx_engine::scheduler::SchedulerConfig {
-                    decode_per_prefill,
-                    ..mtplx_engine::scheduler::SchedulerConfig::default()
+                host: &host,
+                port,
+                model_id,
+                bank: mtplx_engine::BankOptions {
+                    enabled: !no_session_bank,
+                    ssd: ssd_options(ssd_session_cache, session_bank_dir)?,
+                    inexact: restore_inexact(
+                        session_bank_restore,
+                        std::env::var("MTPLX_RS_SESSION_BANK_RESTORE")
+                            .ok()
+                            .as_deref(),
+                    )?,
                 },
-            },
-            thermal_poll: enable_thermal_poll,
-            auth: &auth,
-        }),
+                config: mtplx_engine::EngineConfig {
+                    mtp_depth,
+                    block_width,
+                    adaptive_block_width,
+                    sampled_speculation,
+                    draft_temperature,
+                    warmup_tokens,
+                    batching: mtplx_engine::DecodeBatching::from_env(),
+                    scheduler,
+                },
+                thermal_poll: enable_thermal_poll,
+                production: &production,
+                auth: &auth,
+            })
+        }
         Command::Parity(args) => parity::run(&args),
         Command::LaunchCensus(args) => launch_census::run(&args),
         Command::Compare(args) => parity::compare(&args),
@@ -488,6 +502,7 @@ struct ServeOptions<'a> {
     bank: mtplx_engine::BankOptions,
     config: mtplx_engine::EngineConfig,
     thermal_poll: bool,
+    production: &'a production_flags::ProductionFlags,
     auth: &'a serve_auth::ServeAuthArgs,
 }
 
@@ -500,8 +515,16 @@ fn serve(options: ServeOptions<'_>) -> Result<()> {
         bank,
         config,
         thermal_poll,
+        production,
         auth,
     } = options;
+    production.validate().context("production flags")?;
+    production
+        .apply_environment()
+        .context("applying the production environment")?;
+    let startup_settings = production
+        .startup_settings(config.draft_temperature)
+        .context("the production startup settings")?;
     // A keyless network bind, or a bad key, rate or origin, stops here with
     // exit 2, before anything loads or starts, as Python's `mtplx serve` does.
     let env = |name: &str| std::env::var(name).ok();
@@ -526,6 +549,7 @@ fn serve(options: ServeOptions<'_>) -> Result<()> {
     let served = runtime.block_on(async {
         let state = mtplx_server::AppState::start_banked(pack, model_id, config, bank)
             .with_context(|| format!("starting the engine for {}", pack.display()))?;
+        state.update_settings(&startup_settings);
         state.set_security(security);
         state.set_agent_thinking_budget(&auth.agent_thinking_budget);
         if thermal_poll {
@@ -723,5 +747,134 @@ mod tests {
         assert!(serve_line(&["--mtp-depth", "3"]).is_ok());
         assert!(serve_line(&["--block-width", "4"]).is_ok());
         assert!(serve_line(&[]).is_ok());
+    }
+
+    /// The live production launch line parses, selects MTP depth 2 with
+    /// sampled speculation, serial scheduling and the production defaults.
+    #[test]
+    fn the_live_production_line_parses_and_selects_the_production_modes() {
+        let line = [
+            "mtplx-rs",
+            "serve",
+            "--model",
+            "/tmp/pack",
+            "--backend-id",
+            "native_mtp",
+            "--host",
+            "127.0.0.1",
+            "--port",
+            "8003",
+            "--depth",
+            "2",
+            "--generation-mode",
+            "mtp",
+            "--profile",
+            "turbo",
+            "--reasoning-mode",
+            "auto",
+            "--preserve-thinking",
+            "auto",
+            "--verify-strategy",
+            "batched",
+            "--verify-core",
+            "linear-gdn-from-conv-tape",
+            "--draft-lm-head-bits",
+            "4",
+            "--draft-lm-head-group-size",
+            "64",
+            "--draft-lm-head-mode",
+            "affine",
+            "--rate-limit",
+            "0",
+            "--stream-interval",
+            "1",
+            "--scheduler-mode",
+            "serial",
+            "--batching-preset",
+            "latency",
+            "--mtp-batch-numerics",
+            "throughput",
+            "--warmup-tokens",
+            "16",
+            "--model-id",
+            "qwen4-35b-a3b-optimized-speed",
+            "--paged-kv-quantization",
+            "off",
+            "--fan-mode",
+            "smart",
+            "--retrieval-max-resident",
+            "2",
+            "--context-window",
+            "262144",
+            "--ssd-session-cache",
+            "on",
+            "--ssd-session-cache-max-size",
+            "auto",
+            "--ssd-session-cache-min-prefix-tokens",
+            "512",
+            "--draft-temperature",
+            "1.0",
+            "--draft-top-p",
+            "0.95",
+            "--draft-top-k",
+            "20",
+            "--draft-sampler-source",
+            "default",
+            "--tool-prompt-mode",
+            "hybrid",
+            "--chat-template-profile",
+            "tokenizer",
+            "--temperature",
+            "1.0",
+            "--top-p",
+            "0.95",
+            "--top-k",
+            "20",
+            "--reasoning-parser",
+            "qwen4",
+            "--reasoning-effort",
+            "high",
+        ];
+        let cli = Cli::try_parse_from(line).expect("the production line parses");
+        let Command::Serve {
+            pack,
+            mtp_depth,
+            production,
+            ..
+        } = cli.command
+        else {
+            panic!("not a serve line");
+        };
+        assert_eq!(pack, "/tmp/pack");
+        assert_eq!(mtp_depth, 2);
+        assert_eq!(
+            production
+                .effective_drafters(mtp_depth, 0)
+                .expect("generation mode"),
+            (2, 0)
+        );
+        assert!(production.sampled_speculation_default());
+        assert_eq!(production.max_lanes(), Some(1));
+        production
+            .validate()
+            .expect("the production flags validate");
+        let settings = production
+            .startup_settings(1.0)
+            .expect("the startup settings validate");
+        let keys: BTreeSet<&str> = settings.iter().map(|(key, _)| key.as_str()).collect();
+        for key in [
+            "reasoning",
+            "reasoning_parser",
+            "reasoning_effort",
+            "temperature",
+            "top_p",
+            "top_k",
+            "draft_temperature",
+            "draft_top_p",
+            "draft_top_k",
+            "stream_interval",
+        ] {
+            assert!(keys.contains(key), "{key}");
+        }
     }
 }

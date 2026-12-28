@@ -16,6 +16,7 @@ mod chat;
 mod chat_ui;
 pub mod client_controls;
 mod completions;
+mod dashboard;
 mod decode;
 mod gate;
 mod generate;
@@ -24,6 +25,7 @@ mod http;
 mod info;
 mod logprobs;
 mod messages;
+mod models;
 pub mod origin;
 mod responses;
 mod retrieval;
@@ -315,7 +317,7 @@ impl AppState {
     }
 
     /// Store a validated settings update; Python's `applied` object.
-    pub(crate) fn update_settings(&self, updates: &[(String, Value)]) -> Map<String, Value> {
+    pub fn update_settings(&self, updates: &[(String, Value)]) -> Map<String, Value> {
         self.settings
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -364,8 +366,12 @@ fn generation_defaults(pack: &Path) -> SamplingParams {
 pub fn router(state: Arc<AppState>) -> Router {
     Router::new()
         .route("/", get(chat_ui::page).head(chat_ui::head))
+        .route("/dashboard", get(dashboard::root))
+        .route("/dashboard/", get(dashboard::page))
+        .route("/dashboard/{*path}", get(dashboard::file))
         .route("/health", get(info::health))
-        .route("/v1/models", get(info::models))
+        .route("/v1/models", get(models::list))
+        .route("/api/v1/models", get(models::api_list))
         .route("/v1", get(info::root))
         .route("/metrics", get(info::metrics))
         .route("/v1/mtplx/app/capabilities", get(info::capabilities))

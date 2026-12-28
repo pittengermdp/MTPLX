@@ -29,6 +29,10 @@ const DEFAULT_CONTEXT_WINDOW: usize = 262_144;
 const MIN_CONTEXT_WINDOW: usize = 4_096;
 /// The SSD tier's directory when `serve` names none.
 const DEFAULT_SSD_DIR: &str = "~/.mtplx/rust-session-bank";
+/// Python's default SSD session-cache minimum prefix.
+const DEFAULT_SSD_MIN_PREFIX_TOKENS: usize = 512;
+/// Python's `--prefill-chunk-tokens` default.
+const DEFAULT_PREFILL_CHUNK_TOKENS: usize = 4096;
 /// The tool contract this server renders: the pack's own template.
 const TOOL_POLICY_VERSION: &str = "native_template_tools:rust:v1";
 /// The settings a POST refuses until the server restarts.
@@ -43,15 +47,17 @@ const RESTART_REQUIRED: [&str; 5] = [
 /// What the server reads from the pack once, at start.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct PackFacts {
-    /// `mtplx_runtime.json`'s `mtp_depth_max`, capped at the descriptor's 5.
-    pub(crate) depth_max: usize,
     /// `config.json`'s `text_config.max_position_embeddings`.
     pub(crate) max_position_embeddings: Option<usize>,
     /// The first 16 hex digits of the SHA-256 of the pack's chat template,
     /// its line ends read as Python's text mode reads them.
     pub(crate) chat_template_hash: Option<String>,
-    /// The pack's path, with the home directory written `~`.
+    /// The pack's absolute path, as Python's `--model` argument names it.
     pub(crate) model_ref: String,
+    /// The Python catalog's display name for the pack.
+    pub(crate) display_name: String,
+    /// The Python catalog's description for the pack.
+    pub(crate) description: String,
 }
 
 impl PackFacts {
@@ -62,10 +68,11 @@ impl PackFacts {
             let text = std::fs::read_to_string(pack.join(name)).ok()?;
             serde_json::from_str(&text).ok()
         };
-        let depth_max = json("mtplx_runtime.json")
-            .and_then(|runtime| runtime.get("mtp_depth_max")?.as_u64())
-            .and_then(|depth| usize::try_from(depth).ok())
-            .map_or(DEFAULT_DEPTH, |depth| depth.clamp(1, DESCRIPTOR_MAX_DEPTH));
+        let runtime = json("mtplx_runtime.json");
+        let runtime_public_id = runtime
+            .as_ref()
+            .and_then(|runtime| runtime.get("public_model_id")?.as_str())
+            .map(str::to_owned);
         let max_position_embeddings = json("config.json")
             .and_then(|config| {
                 config
@@ -77,12 +84,14 @@ impl PackFacts {
         let chat_template_hash = std::fs::read(pack.join("tokenizer-compat/chat_template.jinja"))
             .ok()
             .map(|bytes| template_hash(&bytes));
-        let model_ref = tilde(pack);
+        let model_ref = pack.display().to_string();
+        let (display_name, description) = catalog_display(pack, runtime_public_id.as_deref());
         Self {
-            depth_max,
             max_position_embeddings,
             chat_template_hash,
             model_ref,
+            display_name,
+            description,
         }
     }
 }
@@ -115,20 +124,64 @@ fn template_hash(bytes: &[u8]) -> String {
     hex(&Sha256::digest(&text))[..16].to_owned()
 }
 
-/// `path` with the home directory written `~`, as Python's model refs are.
-fn tilde(path: &Path) -> String {
-    let text = path.display().to_string();
-    match std::env::var("HOME") {
-        Ok(home) if !home.is_empty() && text.starts_with(&home) => {
-            let rest = &text[home.len()..];
-            if rest.is_empty() || rest.starts_with('/') {
-                format!("~{rest}")
-            } else {
-                text
-            }
+/// Python's Qwen4 catalog display name and detail for this pack, or the
+/// pack's own name and the fallback detail.
+fn catalog_display(pack: &Path, public_model_id: Option<&str>) -> (String, String) {
+    let folder = pack
+        .file_name()
+        .map_or_else(String::new, |name| name.to_string_lossy().to_lowercase())
+        .replace("mtplx-", "");
+    let public = public_model_id
+        .map_or_else(String::new, |id| id.to_lowercase())
+        .replace("mtplx-", "");
+    let matches = |needle: &str| folder.contains(needle) || public.contains(needle);
+    let entries: [(&str, &str, &str); 6] = [
+        (
+            "qwen4-35b-a3b-bare-speed-fp16",
+            "Qwen 4 35B-A3B Bare Speed FP16",
+            "Quickest burst chat speeds. Lower quality and slower on long coding tasks. FP16 build for M1 and M2 Macs.",
+        ),
+        (
+            "qwen4-35b-a3b-optimized-speed-fp16",
+            "Qwen 4 35B-A3B Optimized Speed FP16",
+            "4-bit dynamic quant. Great coding speeds and good quality. FP16 build for M1 and M2 Macs.",
+        ),
+        (
+            "qwen4-35b-a3b-optimized-quality-fp16",
+            "Qwen 4 35B-A3B Optimized Quality FP16",
+            "8-bit dynamic quant. Good coding speeds, closest to the original weights. FP16 build for M1 and M2 Macs.",
+        ),
+        (
+            "qwen4-35b-a3b-bare-speed",
+            "Qwen 4 35B-A3B Bare Speed",
+            "Quickest burst chat speeds. Lower quality and slower on long coding tasks.",
+        ),
+        (
+            "qwen4-35b-a3b-optimized-speed",
+            "Qwen 4 35B-A3B Optimized Speed",
+            "4-bit dynamic quant. Great coding speeds and good quality.",
+        ),
+        (
+            "qwen4-35b-a3b-optimized-quality",
+            "Qwen 4 35B-A3B Optimized Quality",
+            "8-bit dynamic quant. Good coding speeds, closest to the original weights.",
+        ),
+    ];
+    for (needle, display_name, description) in entries {
+        if matches(needle) {
+            return (display_name.to_owned(), description.to_owned());
         }
-        _ => text,
     }
+    let name = std::fs::read_to_string(pack.join("mtplx-pack.json"))
+        .ok()
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        .and_then(|stamp| stamp.get("display_name")?.as_str().map(str::to_owned))
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or_else(|| {
+            pack.file_name()
+                .map_or_else(String::new, |name| name.to_string_lossy().into_owned())
+        });
+    (name, "Local model served by MTPLX.".to_owned())
 }
 
 /// Bytes as Python's `f"{bytes / 2**30:.1f}G"`: the quotient is exact in
@@ -154,32 +207,30 @@ fn depth(status: &EngineStatus, live: &LiveSettings) -> Value {
 }
 
 /// `DraftSemantics.to_dict` for the depth control.
-fn draft_control(status: &EngineStatus, facts: &PackFacts) -> Value {
-    let labels: Vec<String> = (1..=facts.depth_max).map(|n| format!("D{n}")).collect();
+fn draft_control(status: &EngineStatus) -> Value {
+    let labels: Vec<String> = (1..=DESCRIPTOR_MAX_DEPTH)
+        .map(|n| format!("D{n}"))
+        .collect();
     json!({
         "supported": true,
         "request_field": "depth",
         "display_label": "Draft depth",
         "default": status.mtp_depth.unwrap_or(DEFAULT_DEPTH),
         "minimum": 1,
-        "maximum": facts.depth_max,
+        "maximum": DESCRIPTOR_MAX_DEPTH,
         "unit": "depth",
         "value_labels": labels,
     })
 }
 
 /// `ContextWindowPolicy.with_resolved_max`.
-fn context_window(status: &EngineStatus, facts: &PackFacts) -> Value {
+fn context_window_policy(facts: &PackFacts, requested: usize) -> Value {
     let (maximum, source) = facts
         .max_position_embeddings
         .map_or((DEFAULT_CONTEXT_WINDOW, "descriptor"), |tokens| {
             (tokens.max(MIN_CONTEXT_WINDOW), "runtime")
         });
-    let default = status
-        .context_limit
-        .unwrap_or(DEFAULT_CONTEXT_WINDOW)
-        .max(MIN_CONTEXT_WINDOW)
-        .min(maximum);
+    let default = requested.max(MIN_CONTEXT_WINDOW).min(maximum);
     json!({
         "supported": true,
         "minimum": MIN_CONTEXT_WINDOW,
@@ -236,7 +287,7 @@ fn sampling_defaults(state: &AppState) -> Value {
         "temperature": wide(defaults.temperature),
         "top_p": wide(defaults.top_p),
         "top_k": defaults.top_k,
-        "family_default_reason": "the pack's generation_config.json",
+        "family_default_reason": "Native MTP sampler",
     })
 }
 
@@ -249,16 +300,16 @@ pub(crate) fn model_controls(state: &AppState) -> Value {
         "schema_version": 1,
         "model_ref": facts.model_ref,
         "model_family": "qwen4_moe",
-        "backend_id": "qwen3_next",
-        "architecture_id": "qwen3-next-mtp",
-        "support_level": "rust_port",
-        "display_name": "Qwen native MTP",
-        "draft_control": draft_control(&status, facts),
+        "backend_id": "native_mtp",
+        "architecture_id": "native-contract-mtp",
+        "support_level": "experimental_contract_gated",
+        "display_name": "Native MTP",
+        "draft_control": draft_control(&status),
         "sampling": sampling_defaults(state),
         "reasoning": reasoning_policy(),
         "tune": tune_policy(),
         "kv_quant": kv_quant_policy(),
-        "context_window": context_window(&status, facts),
+        "context_window": context_window_policy(facts, crate::info::context_window(state)),
     })
 }
 
@@ -320,7 +371,7 @@ fn put_model(out: &mut Map<String, Value>, state: &AppState) {
         json!(live.generation_mode.as_deref().unwrap_or(running)),
     );
     put(out, "depth", depth(&status, &live));
-    put(out, "depth_max", json!(facts.depth_max));
+    put(out, "depth_max", json!(DESCRIPTOR_MAX_DEPTH));
     put(
         out,
         "adaptive_policy",
@@ -332,15 +383,19 @@ fn put_model(out: &mut Map<String, Value>, state: &AppState) {
     if running == "block-drafter" {
         put(out, "draft_control", Value::Null);
         put(out, "block_draft_width", json!(status.block_width));
-        let candidates: Vec<usize> = status.block_width.into_iter().collect();
+        let candidates: Vec<usize> = match status.block_width {
+            Some(width) if status.adaptive_block_width && width > 4 => vec![4, width],
+            Some(width) => vec![width],
+            None => Vec::new(),
+        };
         put(out, "block_draft_candidates", json!(candidates));
     } else {
         put(out, "draft_control", controls["draft_control"].clone());
     }
-    put(out, "backend_id", json!("qwen3_next"));
-    put(out, "architecture_id", json!("qwen3-next-mtp"));
+    put(out, "backend_id", json!("native_mtp"));
+    put(out, "architecture_id", json!("native-contract-mtp"));
     put(out, "model_family", json!("qwen4_moe"));
-    put(out, "support_level", json!("rust_port"));
+    put(out, "support_level", json!("experimental_contract_gated"));
     let parts = [
         ("reasoning_policy", controls["reasoning"].clone()),
         ("kv_quant_policy", controls["kv_quant"].clone()),
@@ -425,7 +480,7 @@ fn put_sampler(out: &mut Map<String, Value>, state: &AppState) {
     put(
         out,
         "prefill_chunk_tokens_default",
-        json!(mtplx_engine::PREFILL_CHUNK_ROWS),
+        json!(DEFAULT_PREFILL_CHUNK_TOKENS),
     );
 }
 
@@ -449,7 +504,15 @@ fn put_caches(out: &mut Map<String, Value>, state: &AppState) {
     let dir = ssd.map_or(DEFAULT_SSD_DIR, |(dir, _)| dir);
     put(out, "ssd_session_cache_dir", json!(dir));
     put(out, "ssd_session_cache_max_size", json!("auto"));
-    put(out, "ssd_session_cache_min_prefix_tokens", json!(0));
+    let min_prefix = std::env::var("MTPLX_RS_SSD_MIN_PREFIX_TOKENS")
+        .ok()
+        .and_then(|value| value.trim().parse::<usize>().ok())
+        .unwrap_or(DEFAULT_SSD_MIN_PREFIX_TOKENS);
+    put(
+        out,
+        "ssd_session_cache_min_prefix_tokens",
+        json!(min_prefix),
+    );
     put(out, "paged_kv_quantization", json!("off"));
     put(out, "restart_required_settings", json!(RESTART_REQUIRED));
     let policy = if state.banked {
@@ -522,7 +585,7 @@ pub(crate) fn body(state: &AppState) -> Map<String, Value> {
 mod tests {
     use std::path::Path;
 
-    use super::{gibibytes, template_hash, tilde};
+    use super::{catalog_display, gibibytes, template_hash};
 
     #[test]
     fn template_hashes_read_line_ends_as_python_text_mode_does() {
@@ -531,20 +594,38 @@ mod tests {
     }
 
     #[test]
-    fn sizes_and_refs_use_pythons_formats() {
+    fn sizes_use_pythons_formats() {
         assert_eq!(gibibytes(48 << 30), "48.0G");
         assert_eq!(gibibytes(27_058_293_964), "25.2G");
         assert_eq!(gibibytes(0), "0.0G");
         // Values Python's format gives just under a rounding edge.
         assert_eq!(gibibytes((1 << 30) / 20), "0.0G");
         assert_eq!(gibibytes((3 << 30) / 20), "0.1G");
-        let home = std::env::var("HOME").unwrap_or_default();
-        if !home.is_empty() {
-            assert_eq!(
-                tilde(&Path::new(&home).join(".mtplx/models/x")),
-                "~/.mtplx/models/x"
-            );
-        }
-        assert_eq!(tilde(Path::new("/opt/x")), "/opt/x");
+    }
+
+    #[test]
+    fn qwen4_pack_names_match_the_production_catalog() {
+        let speed = Path::new("/models/Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Speed");
+        assert_eq!(
+            catalog_display(speed, None).0,
+            "Qwen 4 35B-A3B Optimized Speed"
+        );
+        assert!(
+            catalog_display(speed, None)
+                .1
+                .contains("4-bit dynamic quant")
+        );
+        assert_eq!(
+            catalog_display(
+                Path::new("/models/other"),
+                Some("Youssofal/Qwen4-35B-A3B-MTPLX-Optimized-Quality")
+            )
+            .0,
+            "Qwen 4 35B-A3B Optimized Quality"
+        );
+        assert_eq!(
+            catalog_display(Path::new("/models/custom"), None).0,
+            "custom"
+        );
     }
 }

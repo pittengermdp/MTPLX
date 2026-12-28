@@ -1,0 +1,442 @@
+//! Python 3.1's production launch flags.
+//!
+//! `mtplx serve` accepts the Python server's `--profile`, generation, sampler,
+//! session-cache and reasoning flags so the production service can switch to
+//! `mtplx-rs` with the same command line. Flags that select a Python-only
+//! implementation are accepted and validated; the Rust engine's equivalent
+//! lane is used and a note is printed when the choice is not the one the port
+//! implements.
+
+use anyhow::{Result, bail};
+use clap::Args;
+use serde_json::{Map, Value, json};
+
+/// The Python production flags the Rust server understands.
+#[derive(Args, Debug, Clone, Default)]
+pub struct ProductionFlags {
+    /// Python's backend id (`native_mtp` for this production pack).
+    #[arg(long = "backend-id")]
+    pub backend_id: Option<String>,
+    /// `ar`, `mtp` or `block-drafter`.
+    #[arg(long = "generation-mode")]
+    pub generation_mode: Option<String>,
+    /// Python's runtime profile: stable, performance-cold, sustained, turbo,
+    /// exact or max-diagnostic.
+    #[arg(long = "profile")]
+    pub profile: Option<String>,
+    /// `auto`, `on` or `off`.
+    #[arg(long = "reasoning-mode")]
+    pub reasoning_mode: Option<String>,
+    /// `auto`, `on` or `off`.
+    #[arg(long = "preserve-thinking")]
+    pub preserve_thinking: Option<String>,
+    /// Python's verify strategy (`batched`, ...).
+    #[arg(long = "verify-strategy")]
+    pub verify_strategy: Option<String>,
+    /// Python's verify core (`linear-gdn-from-conv-tape`, ...).
+    #[arg(long = "verify-core")]
+    pub verify_core: Option<String>,
+    /// The draft LM head's bit width.
+    #[arg(long = "draft-lm-head-bits")]
+    pub draft_lm_head_bits: Option<u32>,
+    /// The draft LM head's quantization group size.
+    #[arg(long = "draft-lm-head-group-size")]
+    pub draft_lm_head_group_size: Option<u32>,
+    /// The draft LM head's quantization mode.
+    #[arg(long = "draft-lm-head-mode")]
+    pub draft_lm_head_mode: Option<String>,
+    /// Seconds between streamed updates.
+    #[arg(long = "stream-interval")]
+    pub stream_interval: Option<i64>,
+    /// `serial`, `cooperative`, `ar_batch`, `mtp_batch`,
+    /// `mtp_cohort_experimental` or `hyper`.
+    #[arg(long = "scheduler-mode")]
+    pub scheduler_mode: Option<String>,
+    /// Scheduling/batching preset.
+    #[arg(long = "batching-preset")]
+    pub batching_preset: Option<String>,
+    /// MTP batch numerics.
+    #[arg(long = "mtp-batch-numerics")]
+    pub mtp_batch_numerics: Option<String>,
+    /// Paged KV quantization (`off`).
+    #[arg(long = "paged-kv-quantization")]
+    pub paged_kv_quantization: Option<String>,
+    /// How many retrieval models may stay resident.
+    #[arg(long = "retrieval-max-resident")]
+    pub retrieval_max_resident: Option<usize>,
+    /// The context window, in tokens.
+    #[arg(long = "context-window")]
+    pub context_window: Option<usize>,
+    /// The SSD session cache's maximum size (`auto`).
+    #[arg(long = "ssd-session-cache-max-size")]
+    pub ssd_session_cache_max_size: Option<String>,
+    /// The shortest session prefix the SSD cache stores.
+    #[arg(long = "ssd-session-cache-min-prefix-tokens")]
+    pub ssd_session_cache_min_prefix_tokens: Option<usize>,
+    /// The draft sampler's top-p.
+    #[arg(long = "draft-top-p")]
+    pub draft_top_p: Option<f64>,
+    /// The draft sampler's top-k.
+    #[arg(long = "draft-top-k")]
+    pub draft_top_k: Option<i64>,
+    /// The draft sampler's RNG source.
+    #[arg(long = "draft-sampler-source")]
+    pub draft_sampler_source: Option<String>,
+    /// `hybrid`, `native` or `compact`.
+    #[arg(long = "tool-prompt-mode")]
+    pub tool_prompt_mode: Option<String>,
+    /// `tokenizer`, `local_qwen36`, `froggeric_v19`,
+    /// `froggeric_v21_3` or `custom`.
+    #[arg(long = "chat-template-profile")]
+    pub chat_template_profile: Option<String>,
+    /// The server's default temperature.
+    #[arg(long = "temperature")]
+    pub temperature: Option<f64>,
+    /// The server's default top-p.
+    #[arg(long = "top-p")]
+    pub top_p: Option<f64>,
+    /// The server's default top-k.
+    #[arg(long = "top-k")]
+    pub top_k: Option<i64>,
+    /// `qwen4`, ... .
+    #[arg(long = "reasoning-parser")]
+    pub reasoning_parser: Option<String>,
+    /// `low`, `medium`, `high`, `xhigh`, `off`.
+    #[arg(long = "reasoning-effort")]
+    pub reasoning_effort: Option<String>,
+    /// Enable thinking for requests that do not choose.
+    #[arg(long = "enable-thinking")]
+    pub enable_thinking: bool,
+    /// Disable thinking for requests that do not choose.
+    #[arg(long = "no-enable-thinking")]
+    pub no_enable_thinking: bool,
+    /// The largest response a request may ask for.
+    #[arg(long = "max-response-tokens")]
+    pub max_response_tokens: Option<i64>,
+    /// Python's scheduler lane cap.
+    #[arg(long = "max-active-requests")]
+    pub max_active_requests: Option<usize>,
+    /// The prefill chunk size, in tokens.
+    #[arg(long = "prefill-chunk-tokens")]
+    pub prefill_chunk_tokens: Option<usize>,
+    /// `smart`, `max`, `off`, `default`, ... .
+    #[arg(long = "fan-mode")]
+    pub fan_mode: Option<String>,
+}
+
+impl ProductionFlags {
+    /// Reject values the Python server would reject, and note Python-only
+    /// choices the Rust engine serves with its own equivalent.
+    ///
+    /// # Errors
+    ///
+    /// Fails for an invalid flag value.
+    pub fn validate(&self) -> Result<()> {
+        if self.enable_thinking && self.no_enable_thinking {
+            bail!("--enable-thinking and --no-enable-thinking conflict");
+        }
+        if let Some(mode) = self.paged_kv_quantization.as_deref()
+            && !mode.eq_ignore_ascii_case("off")
+        {
+            bail!(
+                "the Rust port does not implement paged KV quantization; pass --paged-kv-quantization off"
+            );
+        }
+        if let Some(mode) = self.tool_prompt_mode.as_deref() {
+            if !matches!(mode, "hybrid" | "native" | "compact") {
+                bail!("unknown --tool-prompt-mode {mode}; expected hybrid, native or compact");
+            }
+            if mode != "native" {
+                eprintln!(
+                    "note: --tool-prompt-mode {mode} is accepted; the Rust port currently serves the pack's native template tools"
+                );
+            }
+        }
+        if let Some(mode) = self.chat_template_profile.as_deref() {
+            if !matches!(
+                mode,
+                "tokenizer" | "local_qwen36" | "froggeric_v19" | "froggeric_v21_3" | "custom"
+            ) {
+                bail!("unknown --chat-template-profile {mode}");
+            }
+            if mode != "tokenizer" {
+                eprintln!(
+                    "note: --chat-template-profile {mode} is accepted; the Rust port serves the pack's tokenizer template"
+                );
+            }
+        }
+        if let Some(mode) = self.preserve_thinking.as_deref() {
+            if !matches!(mode, "auto" | "on" | "off") {
+                bail!("unknown --preserve-thinking {mode}; expected auto, on or off");
+            }
+            if mode != "auto" {
+                eprintln!(
+                    "note: --preserve-thinking {mode} is accepted; the Rust port currently uses auto"
+                );
+            }
+        }
+        if let Some(mode) = self.reasoning_parser.as_deref()
+            && mode != "qwen4"
+        {
+            eprintln!("note: --reasoning-parser {mode} is accepted; the Rust port parses qwen4");
+        }
+        if let Some(mode) = self.backend_id.as_deref()
+            && mode != "native_mtp"
+        {
+            eprintln!(
+                "note: --backend-id {mode} is accepted; the Rust engine reports the native MTP backend"
+            );
+        }
+        if let Some(profile) = self.profile.as_deref() {
+            let profile = profile.trim().to_ascii_lowercase();
+            if !matches!(
+                profile.as_str(),
+                "stable" | "performance-cold" | "sustained" | "turbo" | "exact" | "max-diagnostic"
+            ) {
+                bail!("unknown --profile {profile}");
+            }
+            if profile != "turbo" {
+                eprintln!(
+                    "note: --profile {profile} is accepted; the Rust port uses its default kernel set"
+                );
+            }
+        }
+        if let Some(bits) = self.draft_lm_head_bits
+            && !matches!(bits, 4 | 8)
+        {
+            bail!("--draft-lm-head-bits must be 4 or 8");
+        }
+        if let Some(group) = self.draft_lm_head_group_size
+            && group != 64
+        {
+            bail!("--draft-lm-head-group-size must be 64");
+        }
+        if let Some(mode) = self.draft_lm_head_mode.as_deref()
+            && !mode.eq_ignore_ascii_case("affine")
+        {
+            bail!("--draft-lm-head-mode must be affine");
+        }
+        if let Some(source) = self.draft_sampler_source.as_deref()
+            && !source.eq_ignore_ascii_case("default")
+        {
+            eprintln!(
+                "note: --draft-sampler-source {source} is accepted; the Rust port uses the request sampler's draw"
+            );
+        }
+        if let Some(mode) = self.scheduler_mode.as_deref() {
+            if !matches!(
+                mode,
+                "serial"
+                    | "cooperative"
+                    | "ar_batch"
+                    | "mtp_batch"
+                    | "mtp_cohort_experimental"
+                    | "hyper"
+            ) {
+                bail!("unknown --scheduler-mode {mode}");
+            }
+            if mode != "serial" {
+                eprintln!(
+                    "note: --scheduler-mode {mode} is accepted; the Rust port uses its lane scheduler"
+                );
+            }
+        }
+        if let Some(preset) = self.batching_preset.as_deref()
+            && !matches!(preset, "solo" | "latency" | "agent" | "throughput")
+        {
+            bail!("unknown --batching-preset {preset}");
+        }
+        if let Some(mode) = self.mtp_batch_numerics.as_deref()
+            && !matches!(mode, "throughput" | "balanced" | "b1-exact")
+        {
+            bail!("unknown --mtp-batch-numerics {mode}");
+        }
+        if let Some(size) = self.ssd_session_cache_max_size.as_deref()
+            && !size.eq_ignore_ascii_case("auto")
+        {
+            eprintln!(
+                "note: --ssd-session-cache-max-size {size} is accepted; the Rust bank sizes itself from free memory"
+            );
+        }
+        if let Some(tokens) = self.context_window
+            && tokens < 4096
+        {
+            bail!("--context-window must be at least 4096");
+        }
+        if let Some(tokens) = self.prefill_chunk_tokens
+            && tokens == 0
+        {
+            bail!("--prefill-chunk-tokens must be positive");
+        }
+        if let Some(active) = self.max_active_requests
+            && active == 0
+        {
+            bail!("--max-active-requests must be positive");
+        }
+        Ok(())
+    }
+
+    /// The drafter depths/widths the generation mode asks for.
+    ///
+    /// # Errors
+    ///
+    /// Fails for an unknown mode or a mode that conflicts with a drafter.
+    pub fn effective_drafters(
+        &self,
+        mtp_depth: usize,
+        block_width: usize,
+    ) -> Result<(usize, usize)> {
+        let Some(mode) = self.generation_mode.as_deref() else {
+            return Ok((mtp_depth, block_width));
+        };
+        match mode.trim().to_ascii_lowercase().replace('_', "-").as_str() {
+            "ar" => {
+                if mtp_depth > 0 || block_width > 0 {
+                    bail!("--generation-mode ar conflicts with a loaded drafter");
+                }
+                Ok((0, 0))
+            }
+            "mtp" => {
+                if block_width > 0 {
+                    bail!(
+                        "the Rust port loads one drafter at a time; --generation-mode mtp conflicts with --block-width"
+                    );
+                }
+                Ok((if mtp_depth > 0 { mtp_depth } else { 2 }, 0))
+            }
+            "block-drafter" => {
+                if mtp_depth > 0 {
+                    bail!(
+                        "the Rust port loads one drafter at a time; --generation-mode block-drafter conflicts with --depth"
+                    );
+                }
+                if block_width == 0 {
+                    bail!("--generation-mode block-drafter needs --block-width");
+                }
+                Ok((0, block_width))
+            }
+            other => bail!("unknown --generation-mode {other}; expected ar, mtp or block-drafter"),
+        }
+    }
+
+    /// The scheduler's lane cap the flags ask for, if any.
+    #[must_use]
+    pub fn max_lanes(&self) -> Option<usize> {
+        if let Some(active) = self.max_active_requests {
+            return Some(active);
+        }
+        self.scheduler_mode
+            .as_deref()
+            .is_some_and(|mode| mode == "serial")
+            .then_some(1)
+    }
+
+    /// Python's generation modes draft sampled requests too; the Rust CLI's
+    /// `--sampled-speculation` is opt-in, so a production `--generation-mode`
+    /// turns it on to match.
+    #[must_use]
+    pub fn sampled_speculation_default(&self) -> bool {
+        self.generation_mode.as_deref().is_some_and(|mode| {
+            matches!(
+                mode.trim().to_ascii_lowercase().replace('_', "-").as_str(),
+                "mtp" | "block-drafter"
+            )
+        })
+    }
+
+    /// Apply the flags that select engine kernels or process settings. The
+    /// caller invokes this before the async runtime and engine thread start.
+    ///
+    /// # Errors
+    ///
+    /// Fails for a context window or prefilling size the engine cannot use.
+    pub fn apply_environment(&self) -> Result<()> {
+        let set = |name: &str, value: String| {
+            // SAFETY: `serve` calls this on the main thread before the async
+            // runtime and engine worker exist; no other thread reads the
+            // environment yet.
+            unsafe { std::env::set_var(name, value) };
+        };
+        if let Some(tokens) = self.context_window {
+            set("MTPLX_CONTEXT_LIMIT", tokens.to_string());
+        }
+        if let Some(mode) = &self.fan_mode {
+            set("MTPLX_FAN_MODE", mode.clone());
+        }
+        if let Some(tokens) = self.prefill_chunk_tokens {
+            set("MTPLX_PREFILL_CHUNK_SIZE", tokens.to_string());
+        }
+        if let Some(tokens) = self.ssd_session_cache_min_prefix_tokens {
+            set("MTPLX_RS_SSD_MIN_PREFIX_TOKENS", tokens.to_string());
+        }
+        if let Some(models) = self.retrieval_max_resident {
+            set("MTPLX_RS_RETRIEVAL_MAX_RESIDENT", models.to_string());
+        }
+        if let Some(profile) = &self.profile {
+            let profile = profile.trim().to_ascii_lowercase();
+            set("MTPLX_RS_PROFILE", profile.clone());
+            if profile == "turbo" {
+                for (name, value) in [
+                    ("MTPLX_RS_FREE_QPRODUCT", "1"),
+                    ("MTPLX_RS_QSA_ROWS_ATTEND", "1"),
+                    ("MTPLX_RS_QSA_DENSE_VERIFY", "1"),
+                    ("MTPLX_QWEN4_HC_VERIFY_READ", "1"),
+                    ("MTPLX_PLE_FAST_DECODE", "1"),
+                ] {
+                    if std::env::var_os(name).is_none() {
+                        set(name, value.to_owned());
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The startup live settings these flags select, validated through the
+    /// same path as `POST /v1/mtplx/settings`.
+    ///
+    /// # Errors
+    ///
+    /// Fails for a value the settings schema refuses.
+    pub fn startup_settings(&self, draft_temperature: f64) -> Result<Vec<(String, Value)>> {
+        let mut payload = Map::new();
+        if let Some(mode) = &self.reasoning_mode {
+            payload.insert("reasoning".into(), json!(mode));
+        }
+        if let Some(parser) = &self.reasoning_parser {
+            payload.insert("reasoning_parser".into(), json!(parser));
+        }
+        if let Some(effort) = &self.reasoning_effort {
+            payload.insert("reasoning_effort".into(), json!(effort));
+        }
+        if self.enable_thinking {
+            payload.insert("enable_thinking".into(), json!(true));
+        }
+        if self.no_enable_thinking {
+            payload.insert("enable_thinking".into(), json!(false));
+        }
+        if let Some(value) = self.temperature {
+            payload.insert("temperature".into(), json!(value));
+        }
+        if let Some(value) = self.top_p {
+            payload.insert("top_p".into(), json!(value));
+        }
+        if let Some(value) = self.top_k {
+            payload.insert("top_k".into(), json!(value));
+        }
+        if let Some(value) = self.draft_top_p {
+            payload.insert("draft_top_p".into(), json!(value));
+        }
+        if let Some(value) = self.draft_top_k {
+            payload.insert("draft_top_k".into(), json!(value));
+        }
+        payload.insert("draft_temperature".into(), json!(draft_temperature));
+        if let Some(value) = self.stream_interval {
+            payload.insert("stream_interval".into(), json!(value));
+        }
+        if let Some(value) = self.max_response_tokens {
+            payload.insert("max_response_tokens".into(), json!(value));
+        }
+        mtplx_api::settings::validate_update(&payload).map_err(Into::into)
+    }
+}
