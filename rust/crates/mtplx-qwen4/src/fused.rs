@@ -26,10 +26,12 @@ pub enum Fused {
     Drafts,
     /// Block drafts scored on the reduced vocabulary ([`crate::draft_vocab`]), not the whole one.
     DraftHead,
+    /// Production's fused PLE post-projection norm and gate ([`crate::ple_fast`]).
+    PleFast,
 }
 
 /// The lanes, in the order [`Fused::place`] numbers them.
-const LANES: usize = 7;
+const LANES: usize = 8;
 
 static SWITCHED: [OnceLock<bool>; LANES] = [const { OnceLock::new() }; LANES];
 
@@ -80,6 +82,7 @@ impl Fused {
             Self::Combine => 4,
             Self::Drafts => 5,
             Self::DraftHead => 6,
+            Self::PleFast => 7,
         }
     }
 
@@ -94,6 +97,7 @@ impl Fused {
             Self::Combine => "MTPLX_QWEN4_MOE_PREFILL_COMBINE",
             Self::Drafts => "MTPLX_BLOCK_DRAFTER_FUSED_KERNELS",
             Self::DraftHead => "MTPLX_BLOCK_DRAFTER_COMPACT_HEAD",
+            Self::PleFast => "MTPLX_PLE_FAST_DECODE",
         }
     }
 

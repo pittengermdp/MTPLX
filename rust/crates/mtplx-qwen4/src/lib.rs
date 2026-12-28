@@ -27,6 +27,7 @@ pub mod moe;
 mod moe_combine;
 pub mod mtp;
 pub mod ple;
+mod ple_fast;
 pub mod prefill_w4a8;
 mod qk_norm;
 pub mod qsa;

@@ -13,6 +13,7 @@ pub struct Arm {
     pub name: String,
     pub experts: bool,
     pub replay: bool,
+    pub ple: Option<bool>,
     lanes: Vec<Fused>,
     ahead: usize,
 }
@@ -31,6 +32,7 @@ pub type Held = (
     [Forced; LANES.len()],
     LaunchAhead,
     LaunchReplay,
+    Option<Forced>,
 );
 
 impl Arm {
@@ -40,6 +42,7 @@ impl Arm {
             name: name.to_owned(),
             experts: false,
             replay: false,
+            ple: None,
             lanes: Vec::new(),
             ahead: ahead.parse()?,
         };
@@ -48,6 +51,8 @@ impl Arm {
                 "none" => {}
                 "experts" => arm.experts = true,
                 "replay" => arm.replay = true,
+                "ple" => arm.ple = Some(true),
+                "nople" => arm.ple = Some(false),
                 "all" => {
                     arm.experts = true;
                     arm.lanes.extend(LANES.map(|(_, lane)| lane));
@@ -68,6 +73,7 @@ impl Arm {
             LANES.map(|(_, lane)| lane.force(self.lanes.contains(&lane))),
             LaunchAhead::force(self.ahead),
             LaunchReplay::force(self.replay),
+            self.ple.map(|on| Fused::PleFast.force(on)),
         )
     }
 }

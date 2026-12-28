@@ -3312,3 +3312,84 @@ do not beat MLX's own graph on this program. The best form for this recorded
 program was concurrent/recorded with a split of 64-512; production's default
 hybrid/minimal was about 1 ms slower here. The per-launch GPU profile is
 available through `MTPLX_RS_REPLAY_PROFILE`.
+
+### The exact fused PLE norm/gate and the served Python win (2026-12-28)
+
+**Production's PLE fast decode.** Production 3.1's width-4 profile runs
+`mtplx_ple_norm_gate_norm_hc4_h2048_tg512_bf16` and
+`mtplx_ple_conv_silu_add_hc4_h2048_s4_k4_d3_bf16`, two launches that replace
+the stock PLE norm, gate, norm and dilated short conv. Its gate dot accumulates
+in float32, and its gate scales by a reciprocal of `sqrt(H)`; the stock bf16
+PLE chain accumulates the dot in bf16 and divides by `sqrt(H)`. Production's
+own test allows a `3.5e-2` bf16 output error, so the production lane is close
+to, not equal to, the stock chain. The port's quality standard is the stock
+chain's bits, so this lane ports production's first launch with the stock
+arithmetic:
+
+- the key/query dot accumulates in the element type in MLX's 512-lane tree:
+  four consecutive products a logical lane in order, each simdgroup's float
+  sum rounded back to bf16, and the sum of the logical simdgroups rounded
+  once more;
+- the gate divides by bf16 `sqrt(H)` instead of multiplying by its
+  reciprocal, and the gate floor is the element type's `1e-6`;
+- the norms, gate shaping and grouped norm follow production's source, with
+  MLX's precise divide in the RMS reductions.
+
+The short conv stays the stock `Ple::short_conv`. MLX's grouped conv is
+width-dependent in its own right: a test of production's conv kernel matched
+the stock chain at 1 and 4 rows but not at 8, while its norm/gate half was
+exact throughout. Keeping the stock conv also keeps the cache tail and capture
+window exactly as [`Ple::commit`] expects. `Ple::fast` replaces the gated
+norm, gate and grouped norm for bf16, batch and rows 1 to 16, and
+`hidden_size == 2048`; other shapes and dtypes stay stock. It returns the
+`gated` residual and the `normed` conv input, the stock short conv runs on
+`normed`, and the residual add order is unchanged. `Fused::PleFast` is the
+lane, with the switch `MTPLX_PLE_FAST_DECODE` (on by default in the port;
+production's own default is off).
+
+`ple_fast::tests::fused_post_gather_gives_the_stock_chain_bits` compares the
+gated, normed and composed outputs with the stock chain at `(batch, rows)`
+`(1,1)`, `(1,4)`, `(1,8)`, `(1,16)` and `(2,4)`: the widths that route MLX's
+row sum through its looped and simple kernels all match bit for bit.
+`fused_post_gather_rows_are_one_row_bits` checks that every row at 2, 3, 4, 8
+and 16 rows equals its one-row forward, so the lane keeps the stock
+row-stability law. The `ple_fast_check` example runs real four- and eight-row
+verifies on two caches with the lane on and off and matches logits and all
+block-drafter taps for four rounds across commits.
+
+The gates run with PLE on (the stock gate's `stock.env` sets the switch off):
+long `ledger-8192` parity is 1 of 1 identical for 32 tokens with a 0.0000
+top-1 logit gap; six-mode parity is 10 of 10 in `ar`, `whole`, `mtp2`, `mtp3`,
+`block4` and `block8`; all six lane laws pass; the replay-bit test passes.
+
+**Served A/B.** Two windows compared the production-31 command (Python 3.1,
+MTP depth 2) with the port's all-lanes arm:
+`--block-width 4 --sampled-speculation --no-session-bank` with
+`MTPLX_RS_FREE_QPRODUCT=1`, `MTPLX_RS_QSA_ROWS_ATTEND=1`,
+`MTPLX_RS_QSA_DENSE_VERIFY=1`, `MTPLX_QWEN4_HC_VERIFY_READ=1` and
+`MTPLX_PLE_FAST_DECODE=1`. The same 61-token short and 8,240-token long prompts
+ran 128 sampled tokens; the persistent Python production server kept about
+40% of the GPU busy, so `--quiet-gpu 100` accepted the window and the driver
+rotated the arms each round.
+
+| window | short port / Python | 8K port / Python |
+| --- | ---: | ---: |
+| 6 rounds | 5.627 / 6.107 ms/token (port +8.5%) | 5.402 / 5.641 ms/token (port +4.4%) |
+| 10 rounds | 5.732 / 6.405 ms/token (port +10.5%) | 5.540 / 5.666 ms/token (port +2.2%) |
+
+The port wins both lengths in both windows. The short win is solid; the 8K
+win is small and within the roughly four-percent order/noise band this ledger
+has recorded. In the 6-round window the PLE-off port arm read 5.564 and 5.383
+ms/token, so the PLE lane's own served effect is inside that band; the two
+port arms produced the same outputs. The measured win belongs to the port's
+accumulated lanes, not to this round's lane alone. The quality gates compare
+with the stock reference; production's turbo reference also enables lanes
+that are not bit-exact to stock.
+
+**Not kept: deferred combine (2026-12-28).** A no-residual MoE down kernel and
+a deferred expert write folded into the next layer's first hyper-connection
+read were implemented and proved bit-exact at 4 and 8 rows (logits and
+block-drafter taps across four rounds). A paired `verify_arms` run measured
+base 14.015/14.494 ms min/median against defer 13.860/14.528 ms at 4 rows, and
+19.449/19.952 against 19.608/19.990 ms at 8 rows; the host-only medians were
+not improved either. The experiment was reverted.

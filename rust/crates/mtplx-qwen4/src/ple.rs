@@ -14,13 +14,14 @@ use std::sync::Arc;
 
 use half::{bf16, f16};
 use memmap2::{Advice, Mmap};
-use mtplx_mlx::mlx_rs::Array;
 use mtplx_mlx::mlx_rs::ops::indexing::IndexOp;
 use mtplx_mlx::mlx_rs::ops::{
     DequantizeOptions, concatenate, conv1d, dequantize, maximum, sigmoid, sign, sum_axis,
 };
+use mtplx_mlx::mlx_rs::{Array, Dtype};
 use mtplx_mlx::{DenseLinear, SafetensorsHeader, scalar_like, silu};
 
+use crate::fused::Fused;
 use crate::hyper::GroupedRmsNorm;
 use crate::weights::Weights;
 use crate::{Error, Result};
@@ -725,6 +726,11 @@ impl Ple {
             window: None,
         });
         let emb = self.embed(table, ids, cache)?.as_dtype(hidden.dtype())?;
+        if Fused::PleFast.enabled() {
+            if let Some(out) = self.fast(&emb, hidden, cache)? {
+                return Ok(out);
+            }
+        }
         let lead = hidden.shape()[..hidden.ndim() - 1].to_vec();
         let mut split = lead.clone();
         split.extend([self.hc_count, self.hidden]);
@@ -747,6 +753,37 @@ impl Ple {
             .reshape(hidden.shape())?;
         let conv = self.short_conv(&self.norm_conv.forward(&gated)?, cache)?;
         Ok(hidden.add(gated.add(&conv)?)?)
+    }
+
+    /// Production's fused PLE norm and gate, followed by the stock short conv,
+    /// or `None` for a geometry the fused launch does not serve.
+    fn fast(&self, emb: &Array, hidden: &Array, cache: &mut PleCache) -> Result<Option<Array>> {
+        if hidden.ndim() != 3 || hidden.dtype() != Dtype::Bfloat16 || self.hidden != 2048 {
+            return Ok(None);
+        }
+        let shape = hidden.shape();
+        let (batch, rows) = (shape[0], shape[1]);
+        if !(1..=16).contains(&batch) || !(1..=16).contains(&rows) {
+            return Ok(None);
+        }
+        let key = self.key_proj.forward(emb)?;
+        let value = self.value_proj.forward(emb)?;
+        let Some(got) = crate::ple_fast::post_gather(
+            &key,
+            &value,
+            hidden,
+            &self.norm_key.weight,
+            &self.norm_query.weight,
+            &self.norm_conv.weight,
+            self.hc_count,
+            self.hidden,
+            self.norm_key.eps,
+        )?
+        else {
+            return Ok(None);
+        };
+        let conv = self.short_conv(&got.normed, cache)?;
+        Ok(Some(hidden.add(got.gated.add(&conv)?)?))
     }
 
     /// Keep the first `keep` rows of the last captured forward and forget the
