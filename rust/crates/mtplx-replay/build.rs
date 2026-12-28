@@ -4,8 +4,17 @@
 use std::env;
 use std::path::PathBuf;
 
-/// Which pipeline is which kernel, and the hooks that list what MLX launches.
-const ENGINE_SOURCES: [&str; 2] = ["kernels.mm", "recorder.mm"];
+/// The native engine's recorder and its sealed-program executor.
+const ENGINE_SOURCES: [&str; 8] = [
+    "history_rows.cpp",
+    "kernels.mm",
+    "recorder.mm",
+    "executor.mm",
+    "limits.mm",
+    "ple_ssd.mm",
+    "v3_metal_registry.mm",
+    "v3_round_builder.mm",
+];
 
 fn main() {
     let manifest =
@@ -46,6 +55,7 @@ fn main() {
         build.file(path);
     }
     build.file(bridge.join("bridge.mm"));
+    build.file(bridge.join("engine_executor.mm"));
     build.compile("mtplx_replay_native");
 
     for framework in ["Metal", "Foundation", "IOKit", "CoreFoundation"] {

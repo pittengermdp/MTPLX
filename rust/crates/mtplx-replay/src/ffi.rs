@@ -118,6 +118,14 @@ pub struct ReplaySpec {
     pub outputs_len: usize,
 }
 
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ReplayProfileStep {
+    pub kernel: i32,
+    pub gpu_ns: u64,
+    pub wall_ns: u64,
+}
+
 pub const ROLE_INPUT: u8 = 0;
 pub const ROLE_OUTPUT: u8 = 1;
 pub const ROLE_PINNED: u8 = 2;
@@ -147,6 +155,25 @@ unsafe extern "C" {
     pub fn replay_program_runs(program: *const c_void) -> u64;
     pub fn replay_program_work_bytes(program: *const c_void) -> u64;
     pub fn replay_apply(
+        program: *const c_void,
+        inputs: *const *const c_void,
+        inputs_len: usize,
+        stream: *const c_void,
+        outputs: *mut *mut c_void,
+        outputs_len: usize,
+    ) -> *mut c_char;
+
+    pub fn replay_native_seal(spec: *const ReplaySpec, out: *mut *mut c_void) -> *mut c_char;
+    pub fn replay_native_program_free(program: *mut c_void);
+    pub fn replay_native_program_runs(program: *const c_void) -> u64;
+    pub fn replay_native_program_work_bytes(program: *const c_void) -> u64;
+    pub fn replay_native_last_profile_count(program: *const c_void) -> u64;
+    pub fn replay_native_last_profile(
+        program: *const c_void,
+        steps: *mut ReplayProfileStep,
+        count: usize,
+    );
+    pub fn replay_native_apply(
         program: *const c_void,
         inputs: *const *const c_void,
         inputs_len: usize,

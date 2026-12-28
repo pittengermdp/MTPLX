@@ -117,6 +117,12 @@ struct ReplaySpec {
   size_t outputs_len;
 };
 
+struct ReplayProfileStep {
+  int32_t kernel;
+  uint64_t gpu_ns;
+  uint64_t wall_ns;
+};
+
 void replay_message_free(char* message);
 
 // Hooks MLX's Metal encoder for the life of the process.  Safe to call again.
@@ -137,6 +143,23 @@ char* replay_seal(const ReplaySpec* spec, void** out);
 void replay_program_free(void* program);
 uint64_t replay_program_runs(const void* program);
 uint64_t replay_program_work_bytes(const void* program);
+
+// The same program sealed into the native executor and run there.  seal returns a handle to the native program;
+// apply runs it to completion on the engine's queue (the stream is accepted for symmetry and is not used) and
+// hands back the output arrays in the same form as replay_apply.
+char* replay_native_seal(const ReplaySpec* spec, void** out);
+void replay_native_program_free(void* program);
+uint64_t replay_native_program_runs(const void* program);
+uint64_t replay_native_program_work_bytes(const void* program);
+uint64_t replay_native_last_profile_count(const void* program);
+void replay_native_last_profile(const void* program, ReplayProfileStep* steps, size_t count);
+char* replay_native_apply(
+    const void* program,
+    const void* const* inputs,
+    size_t inputs_len,
+    const void* stream,
+    void** outputs,
+    size_t outputs_len);
 
 // The program's outputs as unevaluated MLX arrays over `inputs`: one operation in MLX's graph, which copies an input
 // that does not lie in rows before its own launches.  `outputs` receives one new mlx_array context for each output, owned by
