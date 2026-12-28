@@ -2600,6 +2600,45 @@ pub(crate) mod tests {
         Ok(())
     }
 
+    /// A dense context's raw-key path leaves the same key and pooled caches
+    /// as the prepared path and returns the same dense selection.
+    #[test]
+    fn dense_raw_selection_matches_the_prepared_path() -> Result<()> {
+        let lane = indexer(5)?;
+        let rope = rope()?;
+        let hidden = bf16_normal(&[1, 10, 256], 33)?;
+        let qk = qk_of(&lane, &hidden)?;
+        let (q, k) = lane.queries_and_keys(&qk, &rope, 0, 10, None)?;
+        let sel = Sel {
+            vision: None,
+            want: Want::Masks,
+            replay: None,
+        };
+        let mut prepared = QsaCache::default();
+        let a = lane.select_prepared(&q, &k, &rope, &mut prepared, 0, sel)?;
+        let raw_k = lane.raw_key(&qk)?;
+        let mut raw = QsaCache::default();
+        let b = lane.select_raw(&raw_k, &rope, &mut raw, 0, 10, None, None)?;
+        assert!(matches!(a, Selection::Dense) && matches!(b, Selection::Dense));
+        assert_eq!(prepared.pooled_len, raw.pooled_len);
+        let arrays = [
+            prepared.raw_keys.as_ref(),
+            raw.raw_keys.as_ref(),
+            prepared.pooled.as_ref(),
+            raw.pooled.as_ref(),
+        ];
+        if let [Some(pa), Some(ra), Some(pp), Some(rp)] = arrays {
+            pa.eval()?;
+            ra.eval()?;
+            pp.eval()?;
+            rp.eval()?;
+            assert!(pa.eq_exact(ra)? && pp.eq_exact(rp)?);
+        } else {
+            return Err(Error::Config("the dense cache lost its keys".into()));
+        }
+        Ok(())
+    }
+
     /// What tells a shared selection from the rows' own: a key more, a key
     /// less, or a row that stays dense.
     #[test]
