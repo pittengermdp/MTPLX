@@ -2962,3 +2962,73 @@ unattainable. To beat production while preserving identical quality to
 reference with the same lanes, not the stock oracle. The next round should
 build that production-matching reference/mode, enable the production lanes
 together and measure both speed and production-output identity.
+
+### Free-row qproduct head and the production-lane references (2026-12-28)
+
+Production 3.1's installed lane on the free-row target head is now behind
+`MTPLX_RS_FREE_QPRODUCT`, off by default. The target verify, the block
+drafter's draft scoring and the MTP pick/draw calls all go through one
+`head_forward` helper, because production's qproduct install wraps the LM
+head itself: every call uses the same lane. The helper takes the wide Q8 head
+at 1-12 rows and `k <= 3072`, production's speed fence on this M5; the
+row-stable greedy lane is untouched. The head tests now record that qproduct
+matches the stock one-row head and differs from the stock four-row head for
+the 248,320 x 2,048 bfloat16 group-64 head.
+
+**Production references.** The production server's effective environment was
+extracted from its own `parse_args`, `_served_family_env_stamp`,
+`_server_runtime_env_overrides` and turbo profile, then two references were
+generated with the Python 3.1 worktree and the runtime venv, block width 4:
+
+* *isolated lanes* (`py-short-lanes.json`, `py-long-lanes.json`): `stock.env`
+  plus `MTPLX_QWEN4_QPRODUCT=1`, `MTPLX_ROW_STABLE_QPRODUCT=1`,
+  `MTPLX_QSA_GATHER=1` (min context 2048, max rows 32) and
+  `MTPLX_QSA_DENSE_VERIFY_FUSED=1`, with row-stable greedy verification off
+  (`MTPLX_ROW_STABLE_GREEDY_VERIFY=0`) so the 4-row verify takes the free-row
+  lanes.
+* *production turbo* (`py-short-prod.json`, `py-long-prod.json`): the
+  production-31 env plus the turbo profile and native engine, again with
+  row-stable greedy verification off.
+
+The turbo reference also turns on compiled/native prefill and verify lanes
+the port has not ported, so it confounds the three lanes; the isolated
+reference is the one to gate them against.
+
+**Results.** The port's dense verify kernel is bit-identical to production's
+`qsa_dense_verify_fused` on the rows-4, 256-key test inputs: 0 of 16,384
+float32 values differ. With the production lanes the port matches the
+isolated production reference at 8K (`ledger-8192`, 32 of 32 tokens), where
+qproduct and rows-gather are the active lanes; the port's stock arm matches
+the stock 8K reference instead. At short contexts the isolated reference
+itself differs from stock on 6 of 10 cases (free-row verification changes the
+multi-row numerics), and the port's production-lane arm matches it on 6 of
+10. The lanes-only arm (no other port fusions) gives the same 6 of 10, and
+routing qproduct to the draft head changed the short trajectories but did not
+close the four cases. The four mismatches are not explained by the dense
+kernel, which is bit-identical, nor by the gather/qproduct target lanes,
+which match at 8K. Draft proposals differ between the two engines and a
+free-row verify is batch-dependent, so a same-input verify-logits comparison
+is needed to separate target numerics from draft composition. The three lanes
+stay behind their switches and the stock quality gates remain the default.
+
+**Served sweep.** Four sampled rounds of 128 tokens after a 61-token and an
+8,240-token prompt, the same driver as the stock sweeps, after the free-row
+head routing:
+
+| arm | short ms/tok | short verify/call | short calls | long ms/tok | long verify/call | long calls |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| port stock | 6.133 | 13.736 | 50.0 | 5.854 | 14.867 | 45.5 |
+| port production lanes | 6.213 | 14.044 | 50.5 | 5.802 | 15.628 | 44.5 |
+| Python 3.1 production | **5.837** | **12.320** | 49.5 | **5.676** | **13.919** | 44.5 |
+
+The production-lane arm was 1.3% slower than the port stock arm at short and
+0.9% faster at long; it did not beat Python 3.1 at either prompt. The lanes
+therefore do not close the verify gap. Production's 8K verify widths were
+`{4: 43, 8: 1}` against the port's fixed width 4. The port still wins short
+prefill (70.5 ms against 78.0), both TTFT columns (71.0 against 115.7 ms;
+1,414.5 against 1,439.8 ms), client overhead and, at 8K, draft/call (1.314
+against 1.374 ms); it is slightly behind 8K prefill (1,410.1 against 1,396.4
+ms) and remains behind verify and decode. The host's 6.2-6.8 ms graph build is
+still the structural difference, so the next step remains a fixed-capacity
+KV/QSA bank with a whole-verify replay site; the production-lane switches
+stay opt-in.
