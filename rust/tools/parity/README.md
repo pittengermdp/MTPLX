@@ -3165,3 +3165,74 @@ per-kernel times; the CLI trace does not enable the shader timeline. The
 remaining per-kernel comparison needs MLX GPU capture or production-style
 kernel timers. A width-8 production profile and a port width-8 class split
 are the next measurements.
+
+### The width-8 profile and the fenced trunk qproduct lane (2026-12-28)
+
+Production 3.1's width-8 profile was collected with
+`MTPLX_BLOCK_DRAFT_WIDTH=8 MTPLX_NATIVE_ENGINE_PROFILE=1` on the same pack
+(`prod31-profile-w8/`). Its GPU time is 17.493 ms over 731 launches at short
+and 19.707 ms over 811 launches at 8K, against 12.152 and 13.924 ms at width
+4. The width-8 kernel split shows where the difference is: the 80 trunk
+projections leave MLX's `affine_qmv_wide` (80 launches, 2.902 ms at width 4)
+for `qproduct` at width 8 (30 launches 2048 to 12352, 2.128 ms; 40 launches
+4096 to 2048, 1.140 ms; 10 launches 2048 to 9856, 0.566 ms). The target head
+goes from 0.920 to 1.169 ms. MoE's grouped GLU goes from `m4` 2.638 ms to
+`m8` 4.599 ms, the HC verify down/up kernels from 1.007/0.891 to
+1.373/1.077 ms, and GDN's deferred verify from 0.563 to 0.717 ms. The
+production fence is rows 6-12 for the Q8 trunk shapes; width 4 must stay on
+`affine_qmv_wide`.
+
+The port's served class split at rows 4 and 8, with the production lanes and
+`MTPLX_RS_FREE_QPRODUCT=0` (the class harness's head exactness currently
+compares the stock head and refuses qproduct's class-C head), was:
+
+| item | 128 rows 4 | 128 rows 8 | 8K rows 4 | 8K rows 8 |
+| --- | ---: | ---: | ---: | ---: |
+| whole | 15.005 | 20.572 | 16.046 | 20.838 |
+| GDN | 3.204 | 4.319 | 2.911 | 3.957 |
+| attention | 1.656 | 2.019 | 3.024 | 3.359 |
+| head | 1.437 | 1.855 | 1.294 | 1.647 |
+| remainder (fused MoE/PLE/hyper) | 8.708 | 12.379 | 8.817 | 11.875 |
+
+The remainder, mostly the m4-to-m8 MoE and hyper work, carries about two
+thirds of the width-8 growth; GDN is next. The production profile shows the
+same MoE and HC growth, so the missing width-8 item was the trunk `qproduct`
+lane. `QuantizedLinear::forward` now tries a `free_qproduct` path after the
+row-stable kernels: it applies production's native 16-bit M5 shape fence
+(rows 6-12 for Q8 trunk shapes, the wide/compact vocab branches, and the Q4
+branches), flattens the rows, launches the existing `qproduct` kernel, and
+restores the leading shape. It is under the same `MTPLX_RS_FREE_QPRODUCT`
+switch as the head, off by default. `free_qproduct_fence_matches_production_windows`
+covers the width windows, and
+`qproduct_trunk_projections_equal_one_row_calls` proves the trunk shapes
+(12,352, 9,856 and 2,048 outputs) at rows 6, 8 and 12 bit-identical to
+one-row calls.
+
+`sampled_stats` now separates the verify phase: the width-8 verify at short
+fell from 26.24-29.36 ms before the lane to 19.45-22.94 ms after it, with the
+width4 arms at 13.78-14.12 ms in the same window; the width-8/width-4 ratio
+fell from about 1.7-1.8 to about 1.4-1.6. At 8K the width-8 verify was
+26.74-27.52 ms before and 21.71-24.09 ms after. The before and after windows
+differed in machine state (the width-4 arm moved by about 1.5 ms), so the
+ratio and the served A/B are the firmer evidence.
+
+**The served comparison is still not a win.** A three-round A/B after the
+lane gave short fixed-4 5.982 ms/token and long fixed-4 5.538 against Python
+6.736 and 6.163; fixed-8 was 7.607/5.905, the adaptive arm 7.674/6.29, and
+the adaptive arm's short round verified width 8 for 36 of 45 rounds. A later
+six-round run's clean first round read short fixed-4 5.905, long 5.494,
+Python short 5.549, long 5.491, and the adaptive arm 5.975/5.473; the run
+was stopped at 16 runs when the load climbed above 23, so no median is
+claimed. Python's short row is still faster; the long rows are close. The
+adaptive controller's width-8 choices are now feasible because the
+projection lane exists, but its cost/acceptance model still needs
+calibration before it can be the default. The fixed width-4 path remains the
+best port configuration, and its remaining gap is width-4 verify/host work,
+not the width-8 trunk projections.
+
+`SpecStats` now also reports `row_read_seconds` (the time from a sampled
+block verify's logits to its row distributions, which includes waiting for
+the target's GPU work) and `commit_seconds` (the trunk cache and drafter
+ring commit). `sampled_stats` prints both. The commit is only about
+0.2-0.3 ms a round; the row-read field includes the target wait, so it is a
+phase marker rather than a pure host cost.
