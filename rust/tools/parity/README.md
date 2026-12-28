@@ -716,6 +716,73 @@ pairs, 17 rows at 8 experts a row, and nothing in the port verifies that many:
 
 Only sampled copies on the MTP lane, which go up to 25 rows in Python, would reach it. The port does not copy there.
 
+**Update (2026-12-27): the acceptance guard.** The lane now carries Python's MTP-copy
+acceptance feedback: an EMA of each copied block's accepted fraction, a suspension for 64
+generated tokens after three poor rounds (doubling to 4,096, reset on a paying round),
+and `CopyStats.suspensions`. The recorded-run widening rule (`continue_at`) is unchanged.
+A wide-first rule was tried and reverted: it widened from a first match before acceptance
+was known, and in the short-prompt isolation the copy-on arm was about 3% behind copy-off.
+
+## Rows-gather attention, copy guard and replay on the served port (2026-12-27)
+
+**Rows-gather attention, off by default.** `rust/crates/mtplx-qwen4/src/qsa_rows.rs` ports
+Python's `qsa_rows_attend` scores and values launches over the selector's token lists,
+with MLX 0.32.2's GEMV templates vendored in `qsa_rows/gemv.metal`. The module's
+`rows_attend_matches_the_gathered_chain` test proves the output bit-identical to the
+stock gathered chain at 2, 4 and 8 rows, and at the serving 2,052-token width. It serves
+only a verify whose rows are free of `RowStable`: greedy verify rows are the one-row
+steps' bits, which the gathered SDPA does not preserve. Turn it on with
+`MTPLX_RS_QSA_ROWS_ATTEND=1`; it is **off by default**. In the served A/B it was not
+faster than the port's dense mask at block width 4 (about 1% slower cold and warm), and at
+block width 8 it saved 3.3% of a long sampled verify while width 8 with rows-attend stayed 13%
+slower than width 4. The port's dense path is already at Python's rows-gather speed;
+Python's custom-attention lead does not transfer as a served win here. The Python 3.1.0
+worktree's other QSA cuts (`qsa_block_topk`, `qsa_idx_f32`, `qsa_q_heads`) are not ported;
+its long-context lead over the port remains.
+
+**Copy guard.** The lane keeps the recorded-run widening and adds the acceptance guard
+above; the wide-first experiment is not in the tree. In the final three-round served run,
+copy-on against copy-off was mixed: copy on was faster on short-sampled (6.106 against
+6.417 ms/token) and long-8192-sampled (6.305 against 6.411), slower on long-8192 greedy
+(6.547 against 6.241), and its outputs matched copy-off. The copy lane remains on by
+default.
+
+**Replay.** The two recorded-launch commits are kept and their bit test still passes
+(870 kinds proven, 27,110 runs). On the final code with the block drafter, three rounds
+of the 128-token short prompt gave replay-on 167.7 against replay-off 182.1 tok/s
+(medians over six requests each, load 2-3). The lane is **off by default**;
+`MTPLX_RS_LAUNCH_REPLAY=1` opts in.
+
+**Final served comparison.** Speed pack, port `--block-width 4 --sampled-speculation`
+with replay and rows-attend at their defaults (off) and the copy guard on, against
+Python 3.0.0 production (the overlay) with production's own arguments; 3 rounds,
+server `ms/token`, 256/128-token answers, no session cache. Lower is faster; the ratio is
+production/port, so above 1 is the port faster.
+
+| prompt | port | production | production/port |
+| --- | ---: | ---: | ---: |
+| short, greedy | 6.461 | 6.797 | 1.052 |
+| long-2048, greedy | 6.010 | 6.905 | 1.149 |
+| long-8192, greedy | 6.547 | 6.595 | 1.007 |
+| short, sampled | 6.106 | 6.132 | 1.004 |
+| long-2048, sampled | 5.824 | 5.894 | 1.012 |
+| long-8192, sampled | 6.305 | 5.859 | **0.929** |
+
+The port is ahead in five of the six decode columns; production is ahead in all three
+rounds of the 8K sampled column (median 5.859 against 6.305 ms/token). The port's 8K TTFT
+was also behind in this run (2.028 against 1.673 s; short 0.075 against 0.158, long-2048
+0.493 against 0.460), so the 8K sampled / long-prompt case is not closed. The 6-round
+waiting-window baseline had the port ahead on 8K TTFT and five of six decode columns
+without copying; this run's long-prompt prefill is not stable on the shared machine.
+The driver used a quiet gate of load 8 / GPU 100% and a run-load ceiling of 16; port
+loads were 1.5-2.8 and production's were 19-21. These are not quiet-window numbers.
+
+**Quality with the final binary.** Against the fixed Python 3.1.0-fused reference, all
+six modes still give 10 of 10 cases identical: one-token, whole-launch, MTP depth 2 and
+3, block width 4 and 8, with acceptances 59.5%, 41.5%, 52.3% and 27.8% for the drafting
+arms. The six sampled-law tests pass (chi-square 31.8 over 23 with 277 accepted drafts,
+36.9 over 23 with 217), and the replay bit test passes.
+
 ## The tile plan is not what caps the MoE block at decode (2026-12-24)
 
 The suspect named in `port-served-gap-is-pythons-unimplemented-moe-coalesced-lane` was the plan itself:
@@ -872,6 +939,14 @@ table has it until that returns.
 
 
 ## Why the graph build is not yet replayed (2026-12-24)
+
+**Status 2026-12-27:** a recorded-launch replay lane now exists in the port
+(`MTPLX_RS_LAUNCH_REPLAY=1`) and is bit-exact under its integration test (870 kinds
+proven, 27,110 runs). It is off by default: on the final code the short-prompt A/B put
+replay-on at 167.7 against 182.1 tok/s replay-off. It records MLX launches around the
+custom kernels rather than compiling the graph, so the custom-kernel obstacle this note
+records still bounds what can be replayed. See "Rows-gather attention, copy guard and
+replay on the served port" above.
 
 The phase instrument prices host graph construction at **2.4-2.7 ms of a ~19 ms token** (the class
 harness's own `build` column agrees at 3.26 ms at 2 rows), and production pays close to none of it per
