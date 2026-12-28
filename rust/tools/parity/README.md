@@ -2807,3 +2807,40 @@ batches keep the prepared path. The change compiles and is committed
 raw-key and pooled caches and the same dense selection. Its full-model gate
 run then passed too: long parity identical, six-mode parity 10 of 10 in every
 mode, six lane laws, and replay bits.
+
+### Post-fusion pinned-width-4 sweep and the gap table (2026-12-28)
+
+After the fused QK norm, the joined indexer projection and the dense-context
+indexer shortcut, an eight-seed pinned-width-4 sweep ran at a median pre-run
+load of about 6.0-6.3 (range 4.1-9.1). It still leaves the port behind on the
+engine rows:
+
+| item | short port | short Python | 8K port | 8K Python |
+| --- | ---: | ---: | ---: | ---: |
+| client decode | 6.533 ms/tok | 6.337 ms/tok | 6.602 ms/tok | 6.185 ms/tok |
+| server predicted | 6.481 | 5.978 | 6.550 | 5.741 |
+| client overhead | +0.052 | +0.358 | +0.052 | +0.444 |
+| verify per call | 15.009 ms | 13.685 ms | 16.741 ms | 14.634 ms |
+| draft per round | 1.407 ms | 1.416 ms | 1.549 ms | 1.441 ms |
+| prefill | 77.9 ms | 80.8 ms | 1587.6 ms | 1508.2 ms |
+| TTFT | 78.4 ms | 119.9 ms | 1591.8 ms | 1554.0 ms |
+| tokens per round | 2.460 | 2.560 | 2.720 | 2.875 |
+| acceptance | 0.521 | 0.520 | 0.588 | 0.622 |
+
+The paired client differences are +0.389 ms/token (+5.61%) at short and
++0.801 ms/token (+13.52%) at 8K; the port is faster in 4 of 8 short rounds
+and 1 of 8 long rounds. Every absolute figure is higher than the earlier
+pre-fusion sweep (port 5.772/5.902, Python 5.640/5.465), so the thermal/load
+states differ; the relative gaps did not close. The port loses client and
+server decode, verify, 8K draft and 8K prefill/TTFT in this sweep; it wins
+client overhead and short TTFT.
+
+The launch-count row in the older table is stale: 1,608 launches is the
+stock-MoE exactness path (`MTPLX_CLASS_TIMING_FREE=1` forces the fused
+experts off). The served verify armed with the fused experts counted 445
+steps per verify after the one-row lane fix, before the indexer join, which
+is already below Python's 765.98. The served count has not been re-run
+after the join and dense shortcut.
+
+The port therefore does not win all the rows of the older gap table. The
+goal remains active.
