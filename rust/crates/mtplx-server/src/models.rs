@@ -1,7 +1,7 @@
 //! `GET /v1/models` and `GET /api/v1/models`, Python 3.1's model listing.
 //!
-//! Standard OpenAI clients read `data`; Codex CLI and Desktop, which send
-//! `client_version` or `x-mtplx-client: codex`, read the `models` array.
+//! Standard OpenAI clients read `data`; clients that send `client_version`
+//! or `x-mtplx-client` read the alternate `models` array.
 //! The Qwen4 catalog's display names and descriptions are the Python
 //! catalog's entries; other packs fall back to the served id.
 
@@ -17,9 +17,9 @@ use crate::AppState;
 use crate::http::error_response;
 use crate::info::context_window;
 
-/// The Codex info's default description.
+/// The alternate info's default description.
 const DEFAULT_DESCRIPTION: &str = "Local model served by MTPLX.";
-/// The Codex model's instructions template.
+/// The alternate model's instructions template.
 const CODEX_INSTRUCTIONS: &str = "You are a helpful coding assistant working locally via MTPLX. \
 Use the available tools to inspect files, run commands, and make targeted, \
 verified edits accurately and concisely.";
@@ -30,7 +30,7 @@ pub(crate) struct ModelsQuery {
     client_version: Option<String>,
 }
 
-fn codex_client(headers: &HeaderMap, client_version: Option<&str>) -> bool {
+fn alternate_client(headers: &HeaderMap, client_version: Option<&str>) -> bool {
     client_version.is_some_and(|version| !version.trim().is_empty())
         || headers
             .get("x-mtplx-client")
@@ -38,7 +38,7 @@ fn codex_client(headers: &HeaderMap, client_version: Option<&str>) -> bool {
             .is_some_and(|value| value.trim().eq_ignore_ascii_case("codex"))
 }
 
-fn codex_reasoning_level(raw: &str) -> &'static str {
+fn alternate_reasoning_level(raw: &str) -> &'static str {
     match raw.trim().to_ascii_lowercase().as_str() {
         "low" | "off" | "none" | "minimal" | "disable" | "disabled" => "low",
         "medium" => "medium",
@@ -48,7 +48,7 @@ fn codex_reasoning_level(raw: &str) -> &'static str {
     }
 }
 
-fn codex_reasoning_levels() -> Value {
+fn alternate_reasoning_levels() -> Value {
     json!([
         {"effort": "low", "description": "Fast responses with lighter reasoning"},
         {"effort": "medium", "description": "Balances speed and reasoning depth for everyday tasks"},
@@ -57,7 +57,7 @@ fn codex_reasoning_levels() -> Value {
     ])
 }
 
-fn codex_model(
+fn alternate_model(
     state: &AppState,
     display_name: &str,
     description: &str,
@@ -77,8 +77,8 @@ fn codex_model(
         "slug": state.model_id,
         "display_name": display_name,
         "description": description,
-        "default_reasoning_level": codex_reasoning_level(effort),
-        "supported_reasoning_levels": codex_reasoning_levels(),
+        "default_reasoning_level": alternate_reasoning_level(effort),
+        "supported_reasoning_levels": alternate_reasoning_levels(),
         "shell_type": "unified_exec",
         "visibility": "list",
         "supported_in_api": true,
@@ -151,12 +151,12 @@ pub(crate) async fn list(
         data.push(chat_entry(&state, now));
     }
     let mut payload = json!({"object": "list", "data": data});
-    if codex_client(&headers, query.client_version.as_deref()) {
+    if alternate_client(&headers, query.client_version.as_deref()) {
         let models = if wanted
             .as_deref()
             .is_none_or(|capability| capability == "chat")
         {
-            vec![codex_model(
+            vec![alternate_model(
                 &state,
                 &state.pack_facts.display_name,
                 &state.pack_facts.description,

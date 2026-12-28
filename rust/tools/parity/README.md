@@ -3444,8 +3444,8 @@ same live dashboard the Python server does.
 
 `GET /v1/models` now answers with the production fields (catalog display
 name, capability, vision modalities, context length), validates the
-`capability` query, and adds the Codex `models` array for requests carrying
-`client_version` or `x-mtplx-client: codex`. `GET /api/v1/models` answers in
+`capability` query, and adds the alternate `models` array for requests carrying
+`client_version` or `x-mtplx-client`. `GET /api/v1/models` answers in
 the current Python worktree's probing shape. The Qwen4 catalog's display
 names and descriptions for the six Optimized/Bare Speed/Quality packs
 (including FP16) are mapped from the pack folder or `public_model_id`; the
