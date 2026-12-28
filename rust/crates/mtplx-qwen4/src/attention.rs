@@ -473,21 +473,27 @@ impl Attention {
         let (start, rows) = (cache.offset, q.shape()[2]);
         let selection = match (&self.indexer, &entered.index) {
             (Some(indexer), Some((queries, keys))) => {
-                let tokens = int8.is_some()
-                    || (!RowStable::active()
-                        && start + rows >= crate::qsa_rows::MIN_CONTEXT
-                        && crate::qsa_rows::shape_serves(
-                            self.heads,
-                            self.kv_heads,
-                            rows,
-                            indexer.token_width(),
-                            self.head_dim,
-                            q.dtype(),
-                            indexer.ratio(),
-                        ));
+                let want = if int8.is_some() {
+                    Want::Tokens
+                } else if !RowStable::active()
+                    && start + rows >= crate::qsa_rows::MIN_CONTEXT
+                    && crate::qsa_rows::shape_serves(
+                        self.heads,
+                        self.kv_heads,
+                        rows,
+                        indexer.token_width(),
+                        self.head_dim,
+                        q.dtype(),
+                        indexer.ratio(),
+                    )
+                {
+                    Want::TokensUnsorted
+                } else {
+                    Want::Masks
+                };
                 let sel = Sel {
                     vision: cache.vision.as_deref(),
-                    want: if tokens { Want::Tokens } else { Want::Masks },
+                    want,
                     replay,
                 };
                 indexer.select_prepared(queries, keys, rope, &mut cache.qsa, start, sel)?

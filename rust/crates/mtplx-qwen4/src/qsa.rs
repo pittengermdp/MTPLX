@@ -409,8 +409,10 @@ pub enum Selection {
     /// (Python's `("flash_prefill", ids, valid)`), and the tier whose kernel
     /// attends over them.
     Blocks(Blocks, Tier),
-    /// [`Selection::Mask`] as the INT8 KV lane takes it: each row's token
-    /// list (Python's rows-gather lists), its blocks ascending.
+    /// [`Selection::Mask`] as a token-list lane takes it: each row's token
+    /// list. The INT8 KV lane's blocks are ascending; the rows-gather
+    /// attention keeps the selector's block order, as Python's rows-gather
+    /// lane does.
     Tokens(kv_int8::TokenLists),
     /// [`Selection::Rows`] as the INT8 KV lane takes it: each row's token
     /// list as a one-token decode at its position makes it (`None` where that
@@ -463,6 +465,9 @@ pub(crate) enum Want {
     Masks,
     /// Token lists (the INT8 KV lane's).
     Tokens,
+    /// Token lists in the selector's order for the rows-gather attention:
+    /// Python's rows-gather lane does not sort the selected blocks.
+    TokensUnsorted,
 }
 
 /// The kernel that attends over a [`Selection::Blocks`]: the consumer
@@ -765,8 +770,14 @@ impl QsaIndexer {
         if total / self.ratio <= self.block_topk {
             return Ok(Selection::Dense);
         }
-        if sel.want == Want::Tokens {
-            return Ok(Selection::Tokens(self.tokens(q, start, cache, total)?));
+        if matches!(sel.want, Want::Tokens | Want::TokensUnsorted) {
+            return Ok(Selection::Tokens(self.tokens(
+                q,
+                start,
+                cache,
+                total,
+                sel.want == Want::Tokens,
+            )?));
         }
         if let Some((blocks, tier)) = self.sparse_blocks(q, start, cache, total)? {
             return Ok(Selection::Blocks(blocks, tier));
@@ -929,16 +940,31 @@ impl QsaIndexer {
                     masks.push(Some(self.mask(&q_row, position, cache, position + 1)?));
                 }
                 Want::Tokens if sparse => {
-                    lists.push(Some(self.tokens(&q_row, position, cache, position + 1)?));
+                    lists.push(Some(self.tokens(
+                        &q_row,
+                        position,
+                        cache,
+                        position + 1,
+                        true,
+                    )?));
+                }
+                Want::TokensUnsorted if sparse => {
+                    lists.push(Some(self.tokens(
+                        &q_row,
+                        position,
+                        cache,
+                        position + 1,
+                        false,
+                    )?));
                 }
                 Want::Masks => masks.push(None),
-                Want::Tokens => lists.push(None),
+                Want::Tokens | Want::TokensUnsorted => lists.push(None),
             }
         }
         Ok(
             if masks.iter().all(Option::is_none) && lists.iter().all(Option::is_none) {
                 Selection::Dense
-            } else if want == Want::Tokens {
+            } else if matches!(want, Want::Tokens | Want::TokensUnsorted) {
                 Selection::TokenRows(lists)
             } else {
                 Selection::Rows(masks)
@@ -1059,21 +1085,24 @@ impl QsaIndexer {
 
     /// `_select_eager`'s rows-gather token lists for prepared queries `q`
     /// over a context of `total` keys: [`QsaIndexer::mask`]'s selection, each
-    /// row's selected blocks' keys in ascending block order and its open tail
-    /// ([`kv_int8::token_lists`]).
+    /// row's selected blocks' keys, ascending when `ascending` and in the
+    /// selector's order otherwise, then its open tail ([`kv_int8::token_lists`]).
     fn tokens(
         &self,
         q: &Array,
         start: i32,
         cache: &mut QsaCache,
         total: i32,
+        ascending: bool,
     ) -> Result<kv_int8::TokenLists> {
         let nb_total = total / self.ratio;
         let lane = self
             .rot8
             .filter(|settings| settings.serves(nb_total, self.head_dim));
         let top = self.eager_top(q, start, cache, total, lane)?;
-        kv_int8::token_lists(&top.top, &top.valid, &top.qpos, &top.nb_q, self.ratio, true)
+        kv_int8::token_lists(
+            &top.top, &top.valid, &top.qpos, &top.nb_q, self.ratio, ascending,
+        )
     }
 
     /// `_select_eager`'s large-prefill return: the eager selection of

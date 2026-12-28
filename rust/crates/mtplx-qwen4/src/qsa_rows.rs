@@ -203,8 +203,9 @@ fn build(g: Geometry) -> Result<Kernels> {
 /// `q` is `[1, heads, rows, dim]`, `keys` and `values` are
 /// `[1, kv_heads, capacity, dim]` bfloat16 banks, and `lists` is the
 /// selector's `[rows, selected]` token index and validity list: whole
-/// blocks in ascending block order, then the open tail. The result is
-/// `[1, heads, rows, dim]`.
+/// blocks (each block's ratio tokens consecutive), then the open tail. The
+/// block order is the selector's; the QSA rows-gather lane does not sort it.
+/// The result is `[1, heads, rows, dim]`.
 ///
 /// # Errors
 ///
