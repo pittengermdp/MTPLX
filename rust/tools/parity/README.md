@@ -3100,3 +3100,68 @@ and 14.87 and 15.63 against 13.92 at 8K, in the four-round sweep. The next
 work is a per-kernel GPU comparison against these profiles plus a cost-based
 block-width controller; the host-build/whole-replay direction is closed by
 this measurement.
+
+### Cost-based verify width and the fixed dense path alone (2026-12-28)
+
+Production 3.1's block drafter picks a verify width from a shared cost table
+and conditioned acceptance rates. The port now carries that controller:
+`rust/crates/mtplx-engine/src/depth.rs` has the context-bucketed clean and
+after-reject cost EMAs, the rollback penalty, the shared sliding-window
+acceptance rates with per-request decay, hysteresis, and targeted probes. A
+sampled block lane with a width-8 ceiling gets candidates (4, 8), as
+production's block-size-8 default does. It is `MTPLX_RS_DEPTH_CONTROLLER`, off
+by default; a lane without it stays at its fixed width. Seven unit tests cover
+the candidate widths, the 4K/16K/64K buckets, the short-budget choice, cost-
+steered choices, shared acceptance/cost recording, expected tokens, and the
+cost-table interpolation. `SpecStats` also now reports `verify_width_counts`,
+the actual widths verified, including context-copy rounds.
+
+**The served A/B.** Two rounds of fixed width 4, fixed width 8, the controller
+at a width-8 ceiling, and Python 3.1, all with the production lanes
+(`MTPLX_RS_FREE_QPRODUCT`, `MTPLX_RS_QSA_ROWS_ATTEND`,
+`MTPLX_RS_QSA_DENSE_VERIFY`) and sampled block decoding. The driver sends an
+untimed sampled warm-up request per prompt, so the shared tables are trained
+before the measured rounds. The load gate read 4.4-5.8 throughout, but the
+second round's Python verify/call was about 22 ms and its decode read
+9.05/9.51 ms/token, so that round is thermally or order confounded and is not
+used for a speed comparison. In the first round:
+
+| arm | short ms/token | long ms/token | short verify/call |
+| --- | ---: | ---: | ---: |
+| port fixed 4 | 6.601 | 6.148 | 14.81 ms |
+| port fixed 8 | 8.333 | 6.516 | 25.39 ms |
+| port depth 8 | 6.733 | 6.165 | 14.97 ms |
+| python-production-31 | 6.469 | 6.746 | 14.75 ms |
+
+The controller's measured widths explain it. In every measured short round
+the depth arm verified width 4, as fixed 4 did (`{2: 1, 4: 51}`, then
+`{4: 48}`); its long round-0 arm did the same (`{4: 43}`). The width-8 entries
+in fixed 4's long round 1 (`{4: 32, 8: 5}`) are its context-copy rounds: the
+depth arm has the identical counts, and its own early rounds were not the
+source. Production's Python reports `{4: 38, 8: 8}` at both prompts, with
+`context_copy_verify_rows.width_8_promotions` zero and its copy inactive in
+the long round-0. Those eight width-8 rounds are its adaptive controller,
+which gives Python 46 verify calls against the port's 52 for the same 128
+tokens. The port's fixed width 8 costs 25.39 ms a verify against 14.81 for
+width 4, and 3.12 tokens a round against 2.37; the expected-token gain does
+not pay that cost, so the port controller correctly stays at width 4. The
+remaining width gap is therefore **width-8 GPU work**, not the absence of a
+policy: production can profit from width 8 in high-acceptance rounds where
+the port cannot.
+
+**The fixed dense path without replay.** `MTPLX_RS_FIXED_DENSE` now admits the
+256-key fixed-capacity dense verify without the whole-verify site, so the
+path that the previous round measured in isolation can be served alone. The
+`whole_verify` example's fixed-plain arm is bit-exact against the normal
+dense path, and its total was 12.9-13.1 ms against 13.1-13.8 ms for the normal
+path at history 60 and four rows. The served A/B for this switch could not be
+run in this window: the machine load stayed above 30 for the duration, so no
+valid served comparison is claimed.
+
+**Measurement note.** An `xctrace` Metal System Trace of the port's
+`verify_arms` run at history 128, four rows, with the production lanes
+recorded the command-buffer and encoder GPU intervals but no shader names or
+per-kernel times; the CLI trace does not enable the shader timeline. The
+remaining per-kernel comparison needs MLX GPU capture or production-style
+kernel timers. A width-8 production profile and a port width-8 class split
+are the next measurements.
