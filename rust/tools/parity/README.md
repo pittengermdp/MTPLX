@@ -2844,3 +2844,72 @@ after the join and dense shortcut.
 
 The port therefore does not win all the rows of the older gap table. The
 goal remains active.
+
+### Build versus replay: the post-fusion diagnosis (2026-12-28)
+
+The served class timing after the fusions, at a 128-token and an 8K context,
+four rows, eight rounds:
+
+| item | 128 tokens | 8K |
+| --- | ---: | ---: |
+| whole | 14.292 ms | 16.055 ms |
+| whole build | 6.242 ms | 6.840 ms |
+| GDN | 2.995 ms | 2.830 ms |
+| attention | 1.565 ms | 2.422 ms |
+| head | 1.229 ms | 1.281 ms |
+| remaining (fused MoE/PLE/hyper, minus measured classes) | 8.503 ms | 9.521 ms |
+| whole graph steps | 435 | 435 |
+
+The graph steps are down from 445: the four-part attention join removed ten
+projections. The run's whole is higher than the earlier 14.4 ms window; the
+machine was hotter (load about 5) and the build column is 6.2-6.8 ms. The
+production native engine's own verify stats put its CPU + encode near 1.1 ms;
+the port's host graph construction is the structural difference, not the
+number of launches.
+
+**Launch-ahead interval.** A served A/B with `MTPLX_QWEN4_LAUNCH_AHEAD` at 0,
+1, 6 and 12, two rounds per arm:
+
+| interval | short decode | 8K decode | short verify/call | 8K verify/call |
+| --- | ---: | ---: | ---: | ---: |
+| 0 | 10.153 ms/tok | 9.421 ms/tok | 23.207 ms | 25.768 ms |
+| 1 (default) | 6.356 ms/tok | 6.024 ms/tok | 15.086 ms | 16.324 ms |
+| 6 | 6.450 ms/tok | 6.203 ms/tok | 15.165 ms | 16.576 ms |
+| 12 | 6.479 ms/tok | 6.335 ms/tok | 15.180 ms | 16.951 ms |
+
+The default interval of one layer is the best of the four; launch-ahead 0 is
+far worse and 6/12 are worse than 1 on this binary.
+
+**Replay is working but per-layer replay loses.** With
+`MTPLX_RS_LAUNCH_REPLAY=1` the `sampled_stats` block-drafter diagnostic
+reported 60 kinds proven, 150 recorded once, 0 refused and 3,240 program runs
+after one 128-token run. The full, GDN-only, attention-only and
+all-except-pool sites (the new `MTPLX_RS_REPLAY_SKIP` bits 0/1/2) were then
+measured against no replay, two served rounds per arm:
+
+| arm | short verify/call | 8K verify/call |
+| --- | ---: | ---: |
+| no replay | 14.805 ms | 16.267 ms |
+| replay all | 16.611 ms | 16.526 ms |
+| replay GDN only | 16.215 ms | 16.465 ms |
+| replay attention only | 14.843 ms | 16.521 ms |
+| replay all except pool | 16.643 ms | 16.432 ms |
+
+No subset wins. The per-layer site applies cost more than the build they
+save. Production's native engine instead replays the whole verify as one
+program (765.78 launches, 7.15 command buffers, GPU 12.24 ms, CPU+encode
+1.13 ms in the earlier profile), while the port's replay is 30 recurrent
+whole sites plus 10 attention enter/leave pairs. A whole-verify site needs
+the QSA selection and dense mask launches to be static; the port's cache
+grows every round, so their grids and mask widths change. The production
+fixed-M4 bank's fixed capacity is what makes its whole program static. The
+next structural target is therefore a fixed-capacity KV/QSA bank with one
+whole-verify replay site, not more per-layer sites.
+
+**The production qproduct head is not stock-bit-exact.**
+`qproduct_differs_from_the_stock_four_row_vocab_head` compares the port's
+qproduct kernel with MLX's own four-row product on the 248,320 x 2,048
+bfloat16 8-bit group-64 vocab head and they differ. Production's qproduct
+head is a class-C lane relative to the stock oracle; the port's stock-parity
+verify keeps the stock head. The same applies to production's rows-gather QSA
+lane, which is why it stays behind `MTPLX_RS_QSA_ROWS_ATTEND`.
