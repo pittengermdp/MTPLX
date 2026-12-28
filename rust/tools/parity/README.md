@@ -3032,3 +3032,71 @@ ms) and remains behind verify and decode. The host's 6.2-6.8 ms graph build is
 still the structural difference, so the next step remains a fixed-capacity
 KV/QSA bank with a whole-verify replay site; the production-lane switches
 stay opt-in.
+
+### Fixed-capacity verify and whole-verify replay: the negative result (2026-12-28)
+
+The fixed-capacity dense lane and a whole-verify replay were built and
+measured. The fixed lane reserves every attention KV buffer to
+`FIXED_DENSE_KEYS` (256) rows, writes rows with a position-array scatter, and
+skips the QSA indexer cache for a request whose whole context fits the dense
+window. The qk norm and the dense QSA verify kernel take their position and
+live key count as array inputs. `fixed_kv_scatter_matches_the_positional_slice_update`,
+`fixed_dense_attention_matches_the_stock_dense_path` and the dense kernel's
+dynamic length check pass bit for bit. `MTPLX_RS_WHOLE_VERIFY` records the
+whole verify (`model/whole.rs`) with token ids, positions, live key counts
+and the gathered n-gram rows as inputs, and the cache and GDN/PLE capture
+arrays as outputs. The engine admits it only for sampled block requests whose
+current context plus its remaining token budget and four rows fits the
+256-key window. The `whole_verify` example compares it with the normal dense
+verify and reports the replay state.
+
+**What the replay measures.** On the real pack, history 60, four rows, after
+the first-use compile:
+
+| path | host build | total |
+| --- | ---: | ---: |
+| normal dense verify | 6.8-8.3 ms | 13.1-13.8 ms |
+| fixed dense verify, no replay | 5.9-6.5 ms | 12.9-13.1 ms |
+| fixed dense verify, whole replay after proof | 1.6-1.7 ms | 14.7-14.8 ms |
+
+The replay report was `proven: 1, recorded: 0, refused: [], runs: 6`, and
+every round's logits equalled the normal path bit for bit. The host build fell
+from about 7 ms to 1.6 ms, but the total rose by about 1.5 ms. The normal
+path's host build is largely hidden behind its GPU work; the replayed
+program's 1.6 ms of host apply comes before the same roughly 13.2 ms of GPU
+work. Removing an overlapped host build therefore cannot help, and the replay
+adds its own apply time. The fixed path without replay saves only about
+0.2-0.3 ms, in part by skipping the indexer cache writes.
+
+The per-layer attention replay also refused the non-kernel free-row hyper
+read, which the free-row verify leaves on the MLX chain rather than in a
+kernel. It now records that read with the inject weights doubled, the spelling
+the write's own doubling gives bit for bit. The replay-bits gate proves 870
+kinds with no refusals.
+
+**Served control.** Four rounds of the same production-lane environment, the
+only difference the whole switch: at short the lanes arm's median was 7.057
+ms/token and the whole arm's 7.303 (-3.4%); at 8K the admission is inactive
+and the medians were 7.089 and 7.107, with identical outputs. The load ranged
+from 7 to 15 during that window, so the magnitudes are noisy, but the signed
+difference agrees with the isolated example. The whole mode stays opt-in and
+is not a speed win.
+
+**The next limit is GPU work and width policy.** The production Python
+`_metrics` exposes the block-width controller: in this session its short runs
+used `{4: 38, 8: 8}` in one quiet window and `{8: 38, 4: 4}` under a thermal
+clamp (`gpu_temp_avg_c` 83.6, `gpu_cltm_clamped_pct` 81.1). The port's fixed
+width 4 is a different policy, not the same target, and the production default
+can raise the token yield with width 8 when its measured clean cost pays. The
+production native profile for a cool width-4 short verify is 12.152 ms of GPU
+in 731 launches; the 8K profile is 13.924 ms in 811 launches. Its largest
+short kernels are `affine_qmv_wide` 2.902 ms (80 launches),
+`moe_grouped_glu_fast_m4` 2.638 ms (40), `hc_verify_down_split` 1.007 ms (80),
+`qproduct` 0.920 ms (1), `hc_verify_up` 0.891 ms (81), the fused MoE downs
+1.176 ms (33) and `gdn_deferred_verify` 0.563 ms (30). The port has the
+matching grouped MoE, HC, GDN and qproduct lanes, but its verify/call was
+13.74 (stock) and 14.04 (production lanes) against Python's 12.32 at short,
+and 14.87 and 15.63 against 13.92 at 8K, in the four-round sweep. The next
+work is a per-kernel GPU comparison against these profiles plus a cost-based
+block-width controller; the host-build/whole-replay direction is closed by
+this measurement.
