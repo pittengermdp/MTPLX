@@ -2913,3 +2913,52 @@ bfloat16 8-bit group-64 vocab head and they differ. Production's qproduct
 head is a class-C lane relative to the stock oracle; the port's stock-parity
 verify keeps the stock head. The same applies to production's rows-gather QSA
 lane, which is why it stays behind `MTPLX_RS_QSA_ROWS_ATTEND`.
+
+### Dense QSA verify, width evidence and the quality oracle (2026-12-28)
+
+Production's single-pass dense QSA verify kernel
+(`qsa_dense_verify_fused._dense_sdpa_single_pass_kernel`) is now ported as
+`mtplx_qwen4::qsa_dense` for the pack's bfloat16 16-head/2-KV-head/256-dim
+geometry, 1-16 rows and at most 256 live keys. It replaces the stock
+causal-mask SDPA plus sigmoid gate plus transpose for non-RowStable,
+non-INT8 `Selection::Dense` forwards. `Entered.gate` now carries the raw
+gate projection; `attend_cache` takes its sigmoid on the stock path and
+passes the raw gate to the fused kernel. The lane is behind
+`MTPLX_RS_QSA_DENSE_VERIFY`, off by default.
+
+It is a class-C lane against the port's stock SDPA:
+`fused_dense_is_class_c_against_the_stock_chain` measures 7 differing values
+of 4,096 at rows 4 (max abs 2.44e-4) and 5 at rows 1 (1.22e-4). The stock
+path therefore keeps the stock kernel. A short `verify_arms` A/B at 128
+tokens with the lane on and off read 13.845/14.454 ms off against
+13.927/14.538 ms on in the first pair and 13.871/14.556 off against
+13.113/13.440 on in the second; the paired median is about -0.5 ms but the
+host-only column did not improve, so the lane's speed is not established
+and the stock-parity default does not take it.
+
+**Production's default width is 4, not an adaptive 8.** A three-arm served
+comparison of port fixed 4, port adaptive 8-to-4 and Python production
+default was load-contaminated (two rounds; port-fixed whole 4.911 min /
+19.683 max at short, production 5.486/21.087), but the production verify
+width counters are reliable: short `{'4': 49}` and 8K `{'4': 43, '8': 1}`.
+The production default's draft width is therefore 4 in essentially every
+round, and the port's fixed width 4 is the correct like-for-like default.
+The port's `--block-width 8 --adaptive-block-width` is a different
+configuration, not a production match; at short its two rounds read
+6.701-7.214 ms/token against the port fixed arm's quiet 4.911 ms/token, so
+adaptive 8 did not win there. The earlier tokens/round difference (2.700
+port against 3.355 production at 8K, both mostly width 4) is an acceptance
+and target-quality difference (0.644 against 0.697), not a width effect.
+
+**The quality oracle is now the gating question.** Production 3.1's served
+default uses three class-C lanes that the port's stock-oracle gates exclude:
+the qproduct head, rows-gather QSA and the dense verify kernel. The port has
+ported all three, and each is better than the stock kernel on some rows or
+at some contexts, but each changes last bits relative to the stock oracle.
+Under strict stock-bit parity the port cannot take them; matching production
+3.1's served speed while comparing against the stock oracle therefore looks
+unattainable. To beat production while preserving identical quality to
+**production 3.1**, the quality oracle has to be a production-3.1 served
+reference with the same lanes, not the stock oracle. The next round should
+build that production-matching reference/mode, enable the production lanes
+together and measure both speed and production-output identity.
