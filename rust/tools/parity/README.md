@@ -2804,6 +2804,6 @@ the queries. Vision rows, the replay lane, sparse contexts and non-unit
 batches keep the prepared path. The change compiles and is committed
 (`f0f7cb36`); the dense-only
 `dense_raw_selection_matches_the_prepared_path` test passes with identical
-raw-key and pooled caches and the same dense selection. Its full-model
-short-parity gate was queued behind unrelated machine load at the end of this
-round, so the gate results above cover only the QK norm and indexer join.
+raw-key and pooled caches and the same dense selection. Its full-model gate
+run then passed too: long parity identical, six-mode parity 10 of 10 in every
+mode, six lane laws, and replay bits.
