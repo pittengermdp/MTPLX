@@ -16,6 +16,7 @@
 //! ([`crate::sampling::accept_chain`]) decides how many hold, which leaves
 //! every token with the trunk's distribution.
 
+use std::collections::BTreeMap;
 use std::time::Instant;
 
 use mtplx_mlx::mlx_rs::Array;
@@ -49,6 +50,9 @@ pub struct SpecStats {
     pub drafted_by_depth: Vec<u64>,
     /// Drafts accepted at each depth.
     pub accepted_by_depth: Vec<u64>,
+    /// Verify rounds by their width, when a lane's width can change.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub verify_width_counts: BTreeMap<usize, u64>,
     /// Seconds spent drafting, waiting for the drafts (`propose_ms` over all
     /// rounds). In a batched round, the shared drafts' whole time, which
     /// each lane of the round waited: a sum over lanes counts it per lane.

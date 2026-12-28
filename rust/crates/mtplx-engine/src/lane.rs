@@ -25,6 +25,7 @@ use mtplx_qwen4::{Cache, DraftRing, DraftRow, FIXED_DENSE_KEYS, MtpCache, Vision
 
 use crate::bank::{Commit, Restore, Saved, checkpoint_budget, retain};
 use crate::copy::{ContextCopy, PromptCopy, WIDE_DRAFTS};
+use crate::depth::DepthController;
 use crate::mtp::{
     RoundState, Sampled, VerifyRows, accept, host_ids, id_array, row_laws, row_stable_kernels,
     row_stable_verify,
@@ -205,6 +206,9 @@ enum Path {
         /// The lane's context copy: drafts the prompt's continuation when the
         /// generated tail occurs in it, in place of the drafter's.
         copy: Box<PromptCopy>,
+        /// The shared cost and acceptance width controller, when the lane's
+        /// switch asks for one; `None` keeps the fixed width.
+        depth_control: Option<Box<DepthController>>,
     },
     Score {
         cache: Cache,
@@ -635,6 +639,11 @@ impl Engine {
                         ));
                     }
                 };
+                let depth_control = if sampler.is_some() && crate::depth::enabled() {
+                    DepthController::new(block_size, width).map(Box::new)
+                } else {
+                    None
+                };
                 Path::Block {
                     depth: width - 1,
                     stats: speculative_stats(width - 1),
@@ -649,6 +658,7 @@ impl Engine {
                         self.model.config().text.eos_id()?,
                         block_size > WIDE_DRAFTS && mtplx_mlx::tensor_units(),
                     )),
+                    depth_control,
                 }
             }
             LaneMode::Score(top_k) => {
@@ -1078,8 +1088,9 @@ impl Engine {
             return self.block_first(lane, overlay.as_ref(), on_token);
         }
         // A sampled request whose whole context fits the dense verify window
-        // reserves one fixed capacity and replays its verify program. The
-        // greedy path keeps row-stable verification and never takes it.
+        // reserves one fixed capacity; the whole-verify site replays it when
+        // loaded, else the fixed dense path runs. The greedy path keeps
+        // row-stable verification and never takes it.
         if {
             let Path::Block { cache, sampler, .. } = &lane.path else {
                 return Err(Error::Request("not a block lane".into()));
@@ -1096,6 +1107,26 @@ impl Engine {
                 return Err(Error::Request("not a block lane".into()));
             };
             self.model.prepare_fixed_dense(cache, FIXED_DENSE_KEYS)?;
+        }
+        let mut is_depth_probe = false;
+        let round_context;
+        {
+            let Path::Block {
+                depth,
+                cache,
+                depth_control,
+                ..
+            } = &mut lane.path
+            else {
+                return Err(Error::Request("not a block lane".into()));
+            };
+            round_context = usize::try_from(cache.offset()).unwrap_or(usize::MAX);
+            if let Some(controller) = depth_control.as_mut() {
+                let remaining = budget.saturating_sub(tokens_len);
+                let (width, probe) = controller.choose_width(round_context, remaining);
+                *depth = width.saturating_sub(1);
+                is_depth_probe = probe;
+            }
         }
         // As many drafts as the budget can still emit, the context can verify
         // (a round writes `1 + k` rows) and the policy leaves free: `most` is
@@ -1123,6 +1154,7 @@ impl Engine {
             ring,
             anchor,
             sampler,
+            depth_control,
             ..
         } = &mut lane.path
         else {
@@ -1153,14 +1185,28 @@ impl Engine {
                 (outcome.accepted, outcome.next_token, logits)
             }
         };
+        let verify_seconds = verifying.elapsed().as_secs_f64();
+        let verified_width = drafts.len() + 1;
         stats.draft_seconds += verifying.duration_since(drafting).as_secs_f64();
-        stats.verify_seconds += verifying.elapsed().as_secs_f64();
+        stats.verify_seconds += verify_seconds;
+        *stats.verify_width_counts.entry(verified_width).or_insert(0) += 1;
         if copied {
             // A copied round's drafts leave the draft counts out; the trunk
             // forward that verified them still counts.
             stats.verify_calls += 1;
         } else if k > 0 {
             stats.record(k, accepted);
+        }
+        if !copied && k > 0 {
+            if let Some(controller) = depth_control.as_mut() {
+                controller.observe(
+                    verified_width,
+                    accepted,
+                    verify_seconds * 1000.0,
+                    round_context,
+                    is_depth_probe,
+                );
+            }
         }
         if lane.trace {
             lane.tops.extend(row_top_logits(&logits, accepted)?);

@@ -21,6 +21,8 @@ use crate::{Error, Result};
 
 const SWITCH: &str = "MTPLX_RS_WHOLE_VERIFY";
 static SWITCHED: OnceLock<bool> = OnceLock::new();
+const FIXED_SWITCH: &str = "MTPLX_RS_FIXED_DENSE";
+static FIXED_SWITCHED: OnceLock<bool> = OnceLock::new();
 const TRACE: &str = "MTPLX_RS_WHOLE_VERIFY_TRACE";
 static TRACED: OnceLock<bool> = OnceLock::new();
 
@@ -28,6 +30,15 @@ static TRACED: OnceLock<bool> = OnceLock::new();
 pub(super) fn enabled() -> bool {
     *SWITCHED
         .get_or_init(|| crate::recurrence::switch_on(std::env::var(SWITCH).ok().as_deref(), false))
+}
+
+/// Whether a fixed-capacity dense verify may be admitted, with or without the
+/// whole-program replay.
+pub(super) fn fixed_requested() -> bool {
+    *FIXED_SWITCHED.get_or_init(|| {
+        enabled()
+            || crate::recurrence::switch_on(std::env::var(FIXED_SWITCH).ok().as_deref(), false)
+    })
 }
 
 fn traced() -> bool {

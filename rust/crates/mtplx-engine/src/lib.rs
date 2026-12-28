@@ -17,6 +17,7 @@
 mod bank;
 mod block;
 mod copy;
+mod depth;
 mod handle;
 mod lane;
 pub mod memory;

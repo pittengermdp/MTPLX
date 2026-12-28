@@ -1044,7 +1044,7 @@ impl Model {
     /// Whether this model and process can serve the fixed dense verify lane.
     #[must_use]
     pub fn fixed_dense_supported(&self) -> bool {
-        self.whole.is_some()
+        whole::fixed_requested()
             && crate::qsa_dense::enabled()
             && self.layers.iter().all(|layer| match &layer.mixer {
                 Mixer::Full(attention) => attention.fixed_dense_geometry(),
