@@ -2605,3 +2605,121 @@ six-mode parity (10 of 10 in every mode, acceptances unchanged), six law
 tests, replay bit test and 8K ledger parity all pass. A fresh pinned-width-4
 8-seed served sweep with this binary is still needed; the previous pinned
 sweep measured 5-7% behind and predates the lane fix.
+
+### Production 3.1's 8K lane profile and the ordered top-k (2026-12-28)
+
+The production profile behind the comparison above was the **short** prompt's
+`block_draft_verify` program, not the 8K one. A fresh one-round pinned-width-4
+run with `MTPLX_NATIVE_ENGINE_PROFILE=1` produced both programs:
+
+| production 3.1 pinned width 4 | launches | GPU ms | QSA program |
+| --- | ---: | ---: | --- |
+| short (128 tokens) | 731 | 12.152 | dense shortcut: `qsa_dense_verify` p1/p2 |
+| 8K (8,192 history) | 811 | 13.924 | rows-gather: `qsa_rows_scores`/`values`, pooled scores, block top-k, tokens |
+
+The server defaults `MTPLX_QSA_GATHER` on (the family default in
+`mtplx/server/openai.py`) and, on this GPU, stamps
+`MTPLX_QSA_GATHER_MIN_CONTEXT=4096`, so production's 8K pinned path is the
+rows-gather lane even though the library's fallback floor is 16,384. The
+earlier "MoE/hyper is competitive" reading compared against the short profile:
+in the real 8K program production's MoE is 5.137 ms and hyper 2.471 ms (7.608
+ms together) while the port's served remainder is 8.14 ms. Production's
+8K QSA kernels are 0.436 ms values, 0.161 scores, 0.133 block sort, 0.086
+pooled scores, 0.070 qk norm/rope, 0.065 pooled row, 0.062 prepare, 0.038
+softmax, 0.035 block top-k, 0.030 epilogue, 0.026 tokens and 0.021 block keys.
+The port's `GDN` and `attention` classes include their projections, while
+production's 80 `affine_qmv_wide` launches are counted separately, so the
+class totals are only comparable after the projection share is split out.
+
+**The port's rows-gather lane still loses.** `verify_arms` at 8K, four rows,
+order-controlled, with the selector and lane fix:
+
+| arm | whole min/median | host-only min/median |
+| --- | ---: | ---: |
+| `MTPLX_RS_QSA_ROWS_ATTEND=0` | 13.906 / 14.286 | 5.593 / 5.689 |
+| `MTPLX_RS_QSA_ROWS_ATTEND=1` | 14.348 / 14.770 | 5.769 / 5.947 |
+
+The gather lane costs 0.4-0.7 ms per verify and remains off. The selector is
+not the cause. On the served shape (4 rows, 2,052 blocks, top 512), batched
+over ten QSA layers, the port's selection reads:
+
+| selection | ten-layer ms |
+| --- | ---: |
+| MLX `argpartition` (production's dense selector at 8K) | 0.588 |
+| radix top-k + `mask_chunked` (port dense) | 0.214 |
+| `ordered_topk` + `tokens` (port gather) | 0.274 |
+
+Per single layer with its own evaluation the same launches read 0.260
+(argpartition), 0.178 (radix), 0.260 (ordered), 0.186 (radix+mask) and 0.260
+(ordered+tokens) ms; those figures are dominated by per-call synchronization.
+Batched ten-layer selection therefore adds only 0.060 ms to the gather lane,
+and the port's dense selector is 2.7x faster than production's argpartition
+at this shape. The gap is the attention math and its launch/build fusion:
+batched over ten layers, the port's `qsa_rows` scores+softmax+values read
+1.567 ms against the port's dense masked SDPA's 1.449 ms. Production's own
+`qsa_rows_attend.attention` measured in isolation reads 2.052 ms eager and
+1.142 ms for a ten-layer `mx.compile`, while its profile's GPU-only kernel
+sum for the same ten layers is 0.635 ms (scores 0.161, values 0.436, softmax
+0.038). Production's advantage in the gather lane is therefore the compiled
+whole-graph path, not a faster standalone source: the port's kernels are
+already faster than production's eager launch and behind its compiled
+ten-layer chain by about 0.4 ms.
+
+**`ordered_topk` replaces the padded `last_k` selector.** Production's
+`qsa_block_topk.last_k` returns blobs of the selector's token lists in the
+order MLX `argpartition` returns its last `topk` columns (ascending score),
+and its gather path uses that selector. The radix top-k returns the correct
+set in ascending block order, so `qsa_select::ordered_topk` gathers the
+selected scores, runs a stable `argsort` on the 512 winners, and takes the
+indices in that order. `ordered_topk_matches_argpartition` covers 513, 2,050,
+4,097, 4,096 with duplicate scores and 8,192 blocks; it matches the library
+order exactly, including ties. The old padded block-sort (`last_k`) kernels
+were removed; the token path now uses `ordered_topk` for every
+`k_eff == block_topk` and falls back to argpartition when the geometry is not
+served. The selector is still behind `MTPLX_RS_QSA_ROWS_ATTEND`, because the
+lane as a whole remains slower than dense.
+
+The selection and attention microbenchmarks are kept as ignored GPU tests:
+`qsa_select::tests::selection_launches_bench` and
+`qsa_rows::tests::rows_launches_bench`.
+
+**Pinned-width-4 sweep after the lane fix (2026-12-28).** Eight seeds per arm,
+the port arm run without the rows-gather switch:
+
+| stage | port median | Python 3.1 median | paired port-Python | port faster |
+| --- | ---: | ---: | ---: | ---: |
+| short | 5.772 ms/tok | 5.640 ms/tok | +0.216 ms/tok (+3.60%) | 3 of 8 |
+| 8K | 5.902 ms/tok | 5.465 ms/tok | +0.641 ms/tok (+12.43%) | 1 of 8 |
+
+The server's own stage timings put the remaining gap in verify, not draft:
+
+| 8K stage | port | Python 3.1 |
+| --- | ---: | ---: |
+| verify per call | 14.928 ms | 13.172 ms |
+| verify calls | 46.0 | 44.5 |
+| draft per round | 1.256 ms | 1.266 ms |
+| tokens per round | 2.72 | 2.875 |
+| acceptance | 0.588 | 0.622 |
+
+At short the verify calls are equal at 50; the port's verify is 13.614 ms per
+call against Python's 12.348, while draft per round is 1.161 ms against 1.212
+and acceptance is equal at 0.520. The draft stage is therefore at parity or
+slightly better; the verify engine and the 8K sampled-draft acceptance are the
+remaining differences. The acceptance gap is small-sample (8 x 136 drafts per
+arm) and needs a longer run before it is called a draft-quality regression.
+
+**The gather lane in the served path and the prefill parity test.** A
+two-round port-only served A/B (dense against gather, both with launch
+replay) read short 5.668 against 5.811 ms/tok and long 5.582 against 5.346
+ms/tok. The short arms run identical code (the lane is below its context
+floor), so the -2.5% is run-order noise. The long +4.4% was not an engine
+win: per verify the gather arm read 15.81 ms against the dense arm's
+15.19 ms, and it finished in fewer rounds (40 against 43 verify calls over
+the two runs) with different sampled trajectories. A parity run with
+`MTPLX_RS_QSA_ROWS_ATTEND=1` then diverged from the stock reference at token
+7 of 32. The log explains why: the lane engaged on the 31-row prefill chunk
+("QSA rows-gather attention: 31 rows, 2052 tokens per row"), not on a verify.
+The reference is the stock mask path, which the port's dense lane matches
+bit-for-bit. The gather lane therefore stays off. Any future enablement needs
+a verify-only gate as well as a measured win over dense; a general
+`start + rows >= MIN_CONTEXT` test lets it change prefill outputs.
