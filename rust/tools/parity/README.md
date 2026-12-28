@@ -2369,25 +2369,24 @@ over different stats layouts, so they are directional, not a clean
 acceptance comparison. The port's earlier 2.5% 8K lead over 3.0.0 is
 therefore superseded.
 
-The port's own class timing for the sampled width-4 verify reports 1,608
-launches a round, of which **1,242 are the MoE class** (8.7 ms), against the
-3.1 engine's recorded verify program at 765.76 launches. The port's
-recorded-launch replay is off: it cuts graph-build time but not the GPU
-floor, and its short-prompt A/B was slower (167.7 against 182.1 tok/s). The
-remaining 8K gap is the core verify's GPU time and launch count, not a host
-chain, draft RNG, width, selector or QSA-gather tuning; those were measured
-and are recorded above. The launch-count gap is *not* the v3 routes: the
-section above shows that disabling `v3_affine_moe_panel`, `v3_gdn_tree`,
-`v3_hc_decode` and `v3_gqa_paged_attend` leaves production's block-draft
-verify at 770.55-771 launches and 12.04-12.11 ms, so those kernels are not on
-this verify and should not be ported for it. The next optimization is instead
-to reduce the port's own eager verify launches (the MoE class is the largest
-source) through stock-op fusion/compilation or a new exact fusion, while
-keeping MLX's bits. The prior `mx.compile` probe found custom kernels cannot
-be traced by MLX and that a full-step compile is therefore blocked; a
-subgraph compile around the stock elementwise nodes is the untried part. The
-six-mode parity, six law tests, replay bit test and 8K ledger parity remain
-green.
+The served path's launch count is lower than production's: `launch-census
+--block-width 4` at 8K counted **551 launches per verify** with the fused
+experts lane on, against the 3.1 engine's recorded verify program at 765.98
+launches. The class-timing harness's 1,608/1,242 figures are the stock-MoE
+exactness path (`MTPLX_CLASS_TIMING_FREE=1` forces `FusedExperts` off) and
+are not the served path; they must not be used for launch-count comparisons.
+A direct `verify_arms free:all+1` measurement at 8K measured 14.173 ms per
+verify (min 13.917) with 5.657 ms host-only, against Python 3.1's native
+verify at 14.074 ms engine wall, 13.714 ms GPU p50 and 14.584 ms whole. The
+port's GPU verify is therefore close to Python's engine wall (about 0.7%
+behind; 3.3% behind its GPU p50); the larger server `verify_seconds` gap
+(16.013 against 14.584 ms) is host/other overhead. The port's recorded-launch
+replay is off: it cuts graph-build time but not the GPU floor, and its
+short-prompt A/B was slower (167.7 against 182.1 tok/s). The v3 decomposition
+above shows those routes are not on the block-drafter verify and should not be
+ported for it. The next targets are the draft token yield (round count) and
+the per-dispatch kernel/host work, not launch-count fusion. The six-mode
+parity, six law tests, replay bit test and 8K ledger parity remain green.
 
 ### Stage comparison (same eight-seed sweep)
 
@@ -2403,9 +2402,10 @@ identical instrument.
 | TTFT | 1.5637 s | 1.6057 s | port (2.6%) |
 | draft proposal, whole/verify | 1.468 ms | 1.347 ms | Python (8.2%) |
 | draft engine wall/GPU | — | 1.141 / 1.155 ms | — |
-| target verify, whole/verify | 16.013 ms | 14.584 ms | Python (8.9%) |
-| target verify engine wall/GPU | — | 14.074 / 13.714 ms | — |
-| verify launches/run | 1608 | 765.98 | Python |
+| target verify, server clock/verify | 16.013 ms | 14.584 ms | Python (8.9%) |
+| target verify, `verify_arms` all lanes | 14.173 ms (min 13.917) | 14.074 engine wall / 13.714 GPU | Python (0.7% vs wall; 3.3% vs GPU) |
+| host graph build, measured separately | 5.657 ms | ~0.5 ms native engine host/site overhead | Python, but mostly hidden by launch-ahead |
+| verify launches/run | 551 | 765.98 | port |
 | server predicted decode | 6.125 ms/token | 5.516 ms/token | Python (9.9%) |
 | client decode | 6.172 ms/token | 5.950 ms/token | Python (3.7%) |
 | client overhead (client - server predicted) | 0.047 ms/token | 0.434 ms/token | port |
@@ -2446,3 +2446,38 @@ would save about 0.51 ms/token at 8K, moving the port from 6.172 to roughly
 (14.074 ms) would save about 0.69 ms/token, about an 8% lead. That is the
 margin available from fixing the core verify, and the reason the current
 2-5% overall edge is not the ceiling.
+
+The draft-yield comparison is not like-for-like in one respect. The port pins
+block width 4 (the last token and three drafts); Python's production default
+runs its adaptive width controller. Its reported `block_draft_width` was 4 for
+all eight long runs, yet its health-derived rounds and drafted/accepted counts
+show more drafts and accepted tokens per verify than the port's fixed width 4.
+The earlier pinned-width-4 production sweep measured ~12.9 ms per verify and
+3.0 drafts a round, matching the port's nominal width; the Python default's
+extra drafts in this window are consistent with the controller using a wider
+round while the reported width stays 4. The port's own width-5/6 arms were
+slower, so matching the default's aggressive width is not a free win. The
+first clean comparison is port width 4 against Python pinned width 4; the
+engine-only gap against the earlier pinned-width-4 profile is about 1.3 ms
+per verify, while the Python default's token yield is the larger server-side
+advantage in this sweep. The next work is either to make the port's width-4
+engine fast enough to beat the pinned target, or to add a width policy that
+beats the default's token yield; the current fixed-width-4 process does not
+do both.
+
+**Compiled rows-gather and order-preserving `last_k` (2026-12-28).** The
+opt-in rows-gather path now compiles its reshape/cast/scale/mask/softmax chain
+(`cached_compile!`) and uses production's `qsa_block_topk.last_k` block sort,
+keys and rank kernels for the token order. The bit-exact tests pass
+(`last_k_matches_argpartition`, including duplicate scores and a
+non-multiple-of-2,048 bank; `rows_attend_matches_the_gathered_chain`). At 8K
+free-row class timing the compiled gather attention class read 2.719 ms in a
+window where dense read 2.470; the earlier pre-compile gather class was 2.932
+in an earlier window. The padded 8K last_k path read 3.081 against dense 2.732
+ms in another window. The lane remains off by default. The token path uses last_k only when
+the bank width is already an exact multiple of 2,048 blocks (and at least two
+such blocks, so no padding); at 8K the port keeps its actual-width
+argpartition, which was faster than the padded 4,096-block last_k. The
+production gather's advantage is therefore not just the selector; it is the
+native engine's compiled/replayed verify around the same kernels. The served
+dense path and quality gates are unchanged.
