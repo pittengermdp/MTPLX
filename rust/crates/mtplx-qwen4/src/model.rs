@@ -3,6 +3,7 @@
 
 use std::path::Path;
 use std::rc::Rc;
+use std::sync::OnceLock;
 
 use mtplx_mlx::QuantizedLinear;
 use mtplx_mlx::mlx_rs::ops::indexing::{IndexOp, argmax_axis, take_axis};
@@ -349,6 +350,17 @@ fn verify_lane(hc_q8: bool, capturing: bool, positions: usize) -> bool {
         && capturing
         && i32::try_from(positions)
             .is_ok_and(|rows| (hc_q8::MIN_VERIFY_ROWS..=hc_q8::MAX_ROWS).contains(&rows))
+}
+
+/// Production 3.1's qproduct lane on the wide target head, for the widths
+/// its speed fence keeps.
+const FREE_QPRODUCT: &str = "MTPLX_RS_FREE_QPRODUCT";
+static FREE_QPRODUCT_ON: OnceLock<bool> = OnceLock::new();
+
+fn free_qproduct() -> bool {
+    *FREE_QPRODUCT_ON.get_or_init(|| {
+        crate::recurrence::switch_on(std::env::var(FREE_QPRODUCT).ok().as_deref(), false)
+    })
 }
 
 /// [`Caches`] at one layer.
@@ -1127,6 +1139,32 @@ impl Model {
         Ok((pass.logits, taps))
     }
 
+    /// The target head over the last `keep` rows of `mixed`: production 3.1's
+    /// qproduct lane when its fence takes the wide head, MLX's product
+    /// otherwise. Production fences the head at 1-12 rows for Q8 with
+    /// `k <= 3072`; the port's row-stable lane already speaks for greedy rows.
+    fn target_logits(&self, mixed: &Array, keep: i32) -> Result<Array> {
+        let total = mixed.shape()[1];
+        let kept = mixed.index((.., (total - keep.max(1))..));
+        if free_qproduct() && !mtplx_mlx::RowStable::active() {
+            let (batch, rows, hidden) = (kept.shape()[0], kept.shape()[1], kept.shape()[2]);
+            let count = batch * rows;
+            let head = &self.lm_head;
+            if (1..=12).contains(&count)
+                && head.bits == 8
+                && head.group_size == 64
+                && hidden <= 3072
+                && head.weight.shape()[0] >= 131_072
+                && kept.dtype() == Dtype::Bfloat16
+                && head.scales.dtype() == Dtype::Bfloat16
+            {
+                let flat = kept.contiguous()?.reshape(&[count, hidden])?;
+                return Ok(mtplx_mlx::qproduct(&flat, head)?.reshape(&[batch, rows, -1])?);
+            }
+        }
+        Ok(self.lm_head.forward(&kept)?)
+    }
+
     fn run(
         &self,
         ids: &[Vec<i64>],
@@ -1221,9 +1259,7 @@ impl Model {
                 taps,
             });
         };
-        let total = mixed.shape()[1];
-        let kept = mixed.index((.., (total - keep.max(1))..));
-        let logits = self.lm_head.forward(&kept)?;
+        let logits = self.target_logits(&mixed, keep)?;
         observe("logits", &logits);
         Ok(Pass {
             logits: Some(logits),

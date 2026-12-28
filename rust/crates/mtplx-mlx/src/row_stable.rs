@@ -777,16 +777,17 @@ mod tests {
         Ok(())
     }
 
-    /// The qproduct head differs from MLX's own four-row product for the
-    /// vocab head, so the stock-parity verify keeps the stock product and
-    /// cannot take production's qproduct lane.
+    /// The qproduct head matches MLX's own one-row product for the vocab head
+    /// (so a one-row decode is unchanged) and differs from its four-row
+    /// product, so the stock-parity verify keeps the stock product and cannot
+    /// take production's qproduct lane.
     #[test]
-    fn qproduct_differs_from_the_stock_four_row_vocab_head() -> Result<()> {
+    fn qproduct_matches_one_row_and_differs_from_the_four_row_head() -> Result<()> {
         let (n, k) = (248_320, 2048);
         let dtype = Dtype::Bfloat16;
         let mut seed = 500_u64;
         let linear = projection(n, k, 8, 64, dtype, seed)?;
-        for rows in [4] {
+        for rows in [1, 4] {
             seed += 1;
             let x = normal(&[rows, k], dtype, seed)?;
             let case = Case {
@@ -799,11 +800,16 @@ mod tests {
             };
             let got = qproduct(&x, &linear)?;
             let stock = linear.forward(&x)?;
-            assert!(
-                !bit_equal(&got, &stock)?,
-                "qproduct unexpectedly matched the stock head: {}",
-                case.label()
-            );
+            let equal = bit_equal(&got, &stock)?;
+            if rows == 1 {
+                assert!(equal, "qproduct changed the one-row head: {}", case.label());
+            } else {
+                assert!(
+                    !equal,
+                    "qproduct unexpectedly matched the stock head: {}",
+                    case.label()
+                );
+            }
         }
         Ok(())
     }
