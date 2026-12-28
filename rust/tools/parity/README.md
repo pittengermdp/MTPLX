@@ -2545,3 +2545,63 @@ fused-MoE class timing is still needed: the current `FREE=1` class harness
 forces stock experts, so its MoE class is not the served path. The next round
 should measure the served width-4 verify by class and port the largest gap;
 launch-count reduction is retired as the explanation.
+
+### Served class split and the one-row hyper lane (2026-12-28)
+
+The class-timing harness now has `MTPLX_CLASS_TIMING_SERVED=1`: it keeps
+`FusedExperts` on, captures the boundary arrays the fused lane still hands
+out, and times GDN, attention and head plus the whole. MoE, routed MoE and
+the hyper-write class need the stock block's inner arrays and are skipped; the
+whole minus the three measured classes is the served fused MoE/PleHyper
+remainder. The first sequential run was unusable as a split: it followed the
+stock run, the machine load reached 7-10, and the served whole read 19.782 ms
+with a 13.0 ms build, above the preceding stock whole's 18.047 ms. That is an
+order/load effect, not a fused-launch result.
+
+An order-controlled run after the one-row lane fix (below) read:
+
+| 8K item | served (two runs) | stock (two runs) |
+| --- | ---: | ---: |
+| whole | 14.414-14.445 | 18.542-18.820 |
+| GDN | 2.596-2.634 | 2.646-2.664 |
+| attention | 2.461-2.498 | 2.496-2.516 |
+| head | 1.178-1.185 | 1.146-1.158 |
+| `ple_hyper` | — | 2.447-2.476 |
+| MoE | — | 8.914-8.920 |
+| remaining (served fused MoE + PleHyper) | 8.137-8.172 | — |
+| whole steps | 445 | 1527 |
+
+The served whole is now close to the 14.17 ms `verify_arms` all-lanes total
+measured separately. The fused MoE/PleHyper remainder is about 8.16 ms, while
+the stock MoE plus PleHyper is 11.36-11.39 ms; that is the fused lane's gain.
+Production's pinned-width profile has MoE 5.79 ms and hyper 2.51 ms, so the
+port's fused MoE/hyper group is now competitive rather than the main deficit.
+The measured attention+GDN classes are about 5.06-5.13 ms against
+production's `affine_qmv_wide` 3.456 + `qsa_rows` 0.625 +
+`gdn_deferred_verify` 0.744 = 4.825 ms, with the head about 1.18 against
+`qwen4_qproduct` 0.92. The remaining width-4 gap is therefore the
+attention/GDN/projection group and the head/draft stages, not the hyper
+read.
+
+**The production `hc_verify_*` kernels are not a port win.** I ported
+production's generated `hc_verify_norm`, `hc_verify_down_split` (parts 5) and
+`hc_verify_up` kernels for the pack's 4-row geometry, including the split
+GemvWide template and the pending-write variant. They are bit-exact against
+the stock chain (`three_launches_equal_the_chain`), but in a same-window A/B
+the production kernels read 2.599/2.616 ms in `ple_hyper` against the stock
+fused read's 2.404/2.406; the port's stock fused read already beats them. The
+port was reverted; production's split-H path is not the missing width-4
+weight.
+
+**The one-row lane was serving free rows.** The old `StreamRead` lane's
+predicate used `takes_one_row_lanes`, which includes `FreeRows`, so the free
+4-row sampled verify took the one-row-bit path at 2.82-2.88 ms `ple_hyper`
+against the stock fused wide read's 2.40-2.55. Restricting `StreamRead::takes`
+to `one_row_calls` (one row or `RowStable`) moved free rows to the stock
+fused read, which is the production wide product's bits; the row-stable
+greedy and prompt-wide paths are unchanged. The served launch count fell from
+526 to 445 steps per verify, and the class split above is after this fix. The
+six-mode parity (10 of 10 in every mode, acceptances unchanged), six law
+tests, replay bit test and 8K ledger parity all pass. A fresh pinned-width-4
+8-seed served sweep with this binary is still needed; the previous pinned
+sweep measured 5-7% behind and predates the lane fix.
