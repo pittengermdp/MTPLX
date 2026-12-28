@@ -13,6 +13,7 @@ use std::collections::hash_map::Entry;
 use mtplx_mlx::mlx_rs::fast::{
     MetalKernel, MetalKernelApplyOptions, MetalKernelOptions, MetalKernelOutput,
 };
+use mtplx_mlx::mlx_rs::ops::{argsort_axis, broadcast_to, concatenate};
 use mtplx_mlx::mlx_rs::{Array, Dtype};
 
 use crate::{Error, Result};
@@ -22,6 +23,9 @@ const TOKENS_SOURCE: &str = include_str!("qsa_select/tokens.metal");
 const MASK_SOURCE: &str = include_str!("qsa_select/mask.metal");
 const RADIX_SOURCE: &str = include_str!("qsa_select/radix_topk.metal");
 const MASK_CHUNKED_SOURCE: &str = include_str!("qsa_select/mask_chunked.metal");
+const LAST_K_COMMON: &str = include_str!("qsa_select/last_k_common.metal");
+const LAST_K_KEYS: &str = include_str!("qsa_select/last_k_keys.metal");
+const LAST_K_RANK: &str = include_str!("qsa_select/last_k_rank.metal");
 const RADIX_COMMON: &str = r#"#include <metal_stdlib>
 #include <metal_simdgroup>
 using namespace metal;
@@ -57,6 +61,14 @@ struct RadixGeometry {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct LastKGeometry {
+    /// The number of 2,048-value blocks a row has after padding. Production's
+    /// last_k sorts each of these blocks on its own.
+    blocks: i32,
+    topk: i32,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct MaskChunkGeometry {
     ratio: i32,
     topk: i32,
@@ -70,6 +82,8 @@ thread_local! {
     static MASK_KERNELS: RefCell<HashMap<MaskGeometry, MetalKernel>> =
         RefCell::new(HashMap::new());
     static RADIX_KERNELS: RefCell<HashMap<RadixGeometry, MetalKernel>> =
+        RefCell::new(HashMap::new());
+    static LAST_K_KERNELS: RefCell<HashMap<LastKGeometry, (MetalKernel, MetalKernel)>> =
         RefCell::new(HashMap::new());
     static MASK_CHUNK_KERNELS: RefCell<HashMap<MaskChunkGeometry, MetalKernel>> =
         RefCell::new(HashMap::new());
@@ -410,6 +424,134 @@ pub(crate) fn radix_topk(masked: &Array, topk: i32) -> Result<Option<Array>> {
         };
         Ok(Some(out.pop().ok_or_else(|| {
             Error::Config("the QSA radix top-k launch returned nothing".into())
+        })?))
+    })
+}
+
+fn last_k_header(g: LastKGeometry) -> String {
+    let n = (g.topk - 1).max(0);
+    let bit_length = 32 - n.leading_zeros() as i32;
+    let steps = (bit_length + 1).max(1);
+    let pivot = (g.topk + g.blocks - 1) / g.blocks;
+    let near = g.topk.min(2 * pivot).max(1);
+    format!(
+        "{LAST_K_COMMON}\n\
+         constant constexpr uint BLOCKS = {}u;\n\
+         constant constexpr uint BLOCK = 2048u;\n\
+         constant constexpr uint TOP = {}u;\n\
+         constant constexpr uint SEARCH_STEPS = {}u;\n\
+         constant constexpr uint PIVOT = {}u;\n\
+         constant constexpr uint NEAR = {}u;\n",
+        g.blocks, g.topk, steps, pivot, near
+    )
+}
+
+fn build_last_k(g: LastKGeometry) -> Result<(MetalKernel, MetalKernel)> {
+    let header = last_k_header(g);
+    let keys = MetalKernel::new(
+        &format!("mtplx_qsa_block_keys_b{}_k{}", g.blocks, g.topk),
+        &["scores", "local"],
+        &["keys"],
+        LAST_K_KEYS,
+        MetalKernelOptions {
+            header: header.clone(),
+            ensure_row_contiguous: true,
+            atomic_outputs: false,
+        },
+    )?;
+    let rank = MetalKernel::new(
+        &format!("mtplx_qsa_block_topk_b{}_k{}", g.blocks, g.topk),
+        &["keys", "local"],
+        &["part"],
+        LAST_K_RANK,
+        MetalKernelOptions {
+            header,
+            ensure_row_contiguous: true,
+            atomic_outputs: false,
+        },
+    )?;
+    Ok((keys, rank))
+}
+
+/// Production's order-preserving order of the last `topk` columns of
+/// `argpartition(masked, kth=width - topk)`: the library's block sort, then
+/// the keys and rank launches. `masked` is `[rows, blocks]` float32; the
+/// bank's actual block count need not be a multiple of 2,048, so it is
+/// padded with `-inf` to the next multiple (at least two blocks). The result
+/// is `[rows, topk]` uint32 in the library sort's order. `None` for a
+/// geometry the kernels do not serve.
+///
+/// # Errors
+///
+/// Fails when MLX rejects the kernel or its launch.
+pub(crate) fn last_k(masked: &Array, topk: i32) -> Result<Option<Array>> {
+    if masked.ndim() != 2 || masked.dtype() != Dtype::Float32 || topk <= 0 || topk > 2048 {
+        return Ok(None);
+    }
+    let [rows, blocks] = <[i32; 2]>::try_from(masked.shape())
+        .map_err(|_| Error::Config("a two-axis masked score sheet".into()))?;
+    if rows <= 0
+        || rows > 16
+        || blocks <= topk
+        || blocks > 256 * 2048
+        || (blocks + 2047) / 2048 > 256
+    {
+        return Ok(None);
+    }
+    let padded = ((blocks + 2047) / 2048).max(2) * 2048;
+    let slots = padded / 2048;
+    let pad = padded - blocks;
+    let masked = if pad > 0 {
+        let fill = broadcast_to(Array::from_f32(f32::NEG_INFINITY), &[rows, pad])?;
+        concatenate(&[masked, &fill], 1)?
+    } else {
+        masked.clone()
+    };
+    let local = argsort_axis(&masked.reshape(&[rows * slots, 2048])?, -1)?;
+    let g = LastKGeometry {
+        blocks: slots,
+        topk,
+    };
+    LAST_K_KERNELS.with(|cell| -> Result<Option<Array>> {
+        let mut map = cell.borrow_mut();
+        let (keys_kernel, rank_kernel) = match map.entry(g) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => entry.insert(build_last_k(g)?),
+        };
+        let keys_shape = [MetalKernelOutput {
+            shape: vec![rows * slots, topk],
+            dtype: Dtype::Uint32,
+        }];
+        // SAFETY: every `(slot, j)` candidate is written once.
+        let mut keys = unsafe {
+            keys_kernel.apply(
+                &[&masked, &local],
+                &keys_shape,
+                (topk, rows * slots, 1),
+                (topk.min(256), 1, 1),
+                MetalKernelApplyOptions::default(),
+            )?
+        };
+        let keys = keys
+            .pop()
+            .ok_or_else(|| Error::Config("the QSA last-k keys launch returned nothing".into()))?;
+        let part_shape = [MetalKernelOutput {
+            shape: vec![rows, topk],
+            dtype: Dtype::Uint32,
+        }];
+        // SAFETY: a candidate writes `part[row, TOP - 1 - rank]` only when its
+        // rank is below TOP, so every output slot is written once.
+        let mut part = unsafe {
+            rank_kernel.apply(
+                &[&keys, &local],
+                &part_shape,
+                (((topk + 255) / 256) * 256, rows * slots, 1),
+                (256, 1, 1),
+                MetalKernelApplyOptions::default(),
+            )?
+        };
+        Ok(Some(part.pop().ok_or_else(|| {
+            Error::Config("the QSA last-k rank launch returned nothing".into())
         })?))
     })
 }

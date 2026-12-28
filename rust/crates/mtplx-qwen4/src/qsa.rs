@@ -1177,15 +1177,31 @@ impl QsaIndexer {
         let lane = self
             .rot8
             .filter(|settings| settings.serves(nb_total, self.head_dim));
-        let top = self.eager_top(q, start, cache, total, lane)?;
-        if !ascending
-            && let Some((idx, ok)) = crate::qsa_select::tokens(&top.top, start, self.ratio)?
-        {
+        if ascending {
+            let top = self.eager_top(q, start, cache, total, lane)?;
+            return kv_int8::token_lists(
+                &top.top, &top.valid, &top.qpos, &top.nb_q, self.ratio, true,
+            );
+        }
+        let (masked, valid, qpos, nb_q, nb_total) =
+            self.masked_scores(q, start, cache, total, lane)?;
+        let k_eff = self.block_topk.min(nb_total);
+        let top = if k_eff == self.block_topk && nb_total >= 4096 && nb_total % 2048 == 0 {
+            match crate::qsa_select::last_k(&masked, k_eff)? {
+                Some(top) => top,
+                None => {
+                    let part = argpartition_axis(&masked, nb_total - k_eff, -1)?;
+                    part.index((.., nb_total - k_eff..))
+                }
+            }
+        } else {
+            let part = argpartition_axis(&masked, nb_total - k_eff, -1)?;
+            part.index((.., nb_total - k_eff..))
+        };
+        if let Some((idx, ok)) = crate::qsa_select::tokens(&top, start, self.ratio)? {
             return Ok(kv_int8::TokenLists { idx, ok });
         }
-        kv_int8::token_lists(
-            &top.top, &top.valid, &top.qpos, &top.nb_q, self.ratio, ascending,
-        )
+        kv_int8::token_lists(&top, &valid, &qpos, &nb_q, self.ratio, false)
     }
 
     /// `_select_eager`'s large-prefill return: the eager selection of
@@ -1410,9 +1426,9 @@ impl QsaIndexer {
 pub(crate) mod tests {
     use mtplx_mlx::mlx_rs::ops::indexing::IndexOp;
     use mtplx_mlx::mlx_rs::ops::{
-        QuantizationMode, QuantizeOptions, arange, argpartition_axis, concatenate, ge, le,
-        logical_and, logical_or, lt, maximum, quantize, repeat_axis, select, sort_axis, sum_axis,
-        zeros_dtype,
+        QuantizationMode, QuantizeOptions, arange, argpartition_axis, broadcast_to, concatenate,
+        ge, le, logical_and, logical_or, lt, maximum, quantize, repeat_axis, select, sort_axis,
+        sum_axis, zeros_dtype,
     };
     use mtplx_mlx::mlx_rs::{Array, Dtype, random};
     use mtplx_mlx::{QuantizedLinear, RowStable};
@@ -1712,6 +1728,45 @@ pub(crate) mod tests {
             assert!(
                 want.eq_exact(&got)?,
                 "rows {rows}, blocks {blocks}, ties {ties}"
+            );
+        }
+        Ok(())
+    }
+
+    /// The order-preserving last-k selector gives the library argpartition's
+    /// last `topk` columns in the same order, including exact duplicates and
+    /// a bank whose block count is not a multiple of 2,048.
+    #[test]
+    fn last_k_matches_argpartition() -> Result<()> {
+        for (rows, blocks, topk, seed, ties) in [
+            (4, 2050, 512, 13, false),
+            (8, 4096, 512, 17, true),
+            (4, 4097, 512, 19, false),
+            (4, 8192, 512, 23, false),
+        ] {
+            let key = random::key(seed)?;
+            let mut masked = random::normal::<f32>(&[rows, blocks], None, None, &key)?;
+            if ties {
+                let first = masked.index((.., ..blocks / 2));
+                masked = concatenate(&[&first, &first], 1)?;
+            }
+            let padded_width = ((blocks + 2047) / 2048).max(2) * 2048;
+            let pad = padded_width - blocks;
+            let padded = if pad > 0 {
+                let fill = broadcast_to(Array::from_f32(f32::NEG_INFINITY), &[rows, pad])?;
+                concatenate(&[&masked, &fill], 1)?
+            } else {
+                masked.clone()
+            };
+            let want = argpartition_axis(&padded, padded_width - topk, -1)?;
+            let want = want.index((.., padded_width - topk..));
+            let got = crate::qsa_select::last_k(&masked, topk)?
+                .ok_or_else(|| Error::Config("the last-k selector declined".into()))?;
+            want.eval()?;
+            got.eval()?;
+            assert!(
+                want.eq_exact(&got)?,
+                "rows {rows}, blocks {blocks}, topk {topk}, ties {ties}"
             );
         }
         Ok(())

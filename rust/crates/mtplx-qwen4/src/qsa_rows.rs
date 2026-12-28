@@ -18,11 +18,13 @@ use std::collections::hash_map::Entry;
 use std::fmt::Write as _;
 use std::sync::OnceLock;
 
+use mtplx_mlx::mlx_rs::error::Exception;
 use mtplx_mlx::mlx_rs::fast::{
     MetalKernel, MetalKernelApplyOptions, MetalKernelOptions, MetalKernelOutput, TemplateArg,
 };
 use mtplx_mlx::mlx_rs::ops::{select, softmax_axis};
 use mtplx_mlx::mlx_rs::{Array, Dtype};
+use mtplx_mlx::{Ternary, cached_compile};
 
 use crate::kv_int8::TokenLists;
 use crate::{Error, Result};
@@ -264,12 +266,28 @@ pub(crate) fn attention(
         let raw = raw.pop().ok_or_else(|| {
             Error::Config("the rows-gather scores launch returned nothing".into())
         })?;
-        let scores = raw
-            .reshape(&[1, heads, rows, selected])?
-            .as_dtype(Dtype::Float32)?
-            .multiply(Array::from_f32(scale))?;
-        let masked = select(&token_ok, &scores, Array::from_f32(f32::NEG_INFINITY))?;
-        let probs = softmax_axis(&masked, -1, true)?;
+        let scale = Array::from_f32(scale);
+        let probs = cached_compile!(
+            Ternary,
+            |(raw, token_ok, scale): (&Array, &Array, &Array)| -> std::result::Result<
+                Array,
+                Exception,
+            > {
+                let (heads, rows, selected) = {
+                    let shape = raw.shape();
+                    (shape[1] * shape[2], shape[3], shape[4])
+                };
+                let scores = raw
+                    .reshape(&[1, heads, rows, selected])?
+                    .as_dtype(Dtype::Float32)?
+                    .multiply(scale)?;
+                let masked = select(token_ok, &scores, Array::from_f32(f32::NEG_INFINITY))?;
+                softmax_axis(&masked, -1, true)
+            },
+            (&raw, &token_ok, &scale),
+            false
+        )
+        .map_err(|error| Error::Config(format!("the QSA rows-gather preprocess: {error}")))?;
         let out = [MetalKernelOutput {
             shape: vec![1, heads, rows, dim],
             dtype,
