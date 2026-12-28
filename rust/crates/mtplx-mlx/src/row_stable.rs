@@ -777,6 +777,37 @@ mod tests {
         Ok(())
     }
 
+    /// The qproduct head differs from MLX's own four-row product for the
+    /// vocab head, so the stock-parity verify keeps the stock product and
+    /// cannot take production's qproduct lane.
+    #[test]
+    fn qproduct_differs_from_the_stock_four_row_vocab_head() -> Result<()> {
+        let (n, k) = (248_320, 2048);
+        let dtype = Dtype::Bfloat16;
+        let mut seed = 500_u64;
+        let linear = projection(n, k, 8, 64, dtype, seed)?;
+        for rows in [4] {
+            seed += 1;
+            let x = normal(&[rows, k], dtype, seed)?;
+            let case = Case {
+                n,
+                k,
+                bits: 8,
+                group: 64,
+                dtype,
+                rows,
+            };
+            let got = qproduct(&x, &linear)?;
+            let stock = linear.forward(&x)?;
+            assert!(
+                !bit_equal(&got, &stock)?,
+                "qproduct unexpectedly matched the stock head: {}",
+                case.label()
+            );
+        }
+        Ok(())
+    }
+
     #[test]
     fn kernels_cover_four_bits_groups_and_fp16() -> Result<()> {
         let mut seed = 399_u64;
