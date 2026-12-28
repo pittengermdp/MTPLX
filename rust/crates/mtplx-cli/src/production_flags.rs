@@ -144,13 +144,9 @@ impl ProductionFlags {
             );
         }
         if let Some(mode) = self.tool_prompt_mode.as_deref() {
-            if !matches!(mode, "hybrid" | "native" | "compact") {
+            let mode = mode.trim().to_ascii_lowercase();
+            if !matches!(mode.as_str(), "hybrid" | "native" | "compact") {
                 bail!("unknown --tool-prompt-mode {mode}; expected hybrid, native or compact");
-            }
-            if mode != "native" {
-                eprintln!(
-                    "note: --tool-prompt-mode {mode} is accepted; the Rust port currently serves the pack's native template tools"
-                );
             }
         }
         if let Some(mode) = self.chat_template_profile.as_deref() {

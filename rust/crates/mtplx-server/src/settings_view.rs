@@ -33,8 +33,21 @@ const DEFAULT_SSD_DIR: &str = "~/.mtplx/rust-session-bank";
 const DEFAULT_SSD_MIN_PREFIX_TOKENS: usize = 512;
 /// Python's `--prefill-chunk-tokens` default.
 const DEFAULT_PREFILL_CHUNK_TOKENS: usize = 4096;
-/// The tool contract this server renders: the pack's own template.
-const TOOL_POLICY_VERSION: &str = "native_template_tools:rust:v1";
+/// Python's tool-policy labels for the launch modes.
+const HYBRID_TOOL_POLICY_VERSION: &str = "soft_schema_contract:native_xml:whole_file_reads:no_content_echo:edit_oldstring:post_tool_continue:agent_tail:dated:v13";
+/// The native-template label.
+const NATIVE_TOOL_POLICY_VERSION: &str = "native_template_tools:agent_tail:v7";
+/// The compact label.
+const COMPACT_TOOL_POLICY_VERSION: &str = "compact_tool_contract:schema_free:v1";
+
+/// `_tool_prompt_policy_version` with tools active.
+fn tool_policy_version(mode: &str) -> &'static str {
+    match mode {
+        "native" => NATIVE_TOOL_POLICY_VERSION,
+        "compact" => COMPACT_TOOL_POLICY_VERSION,
+        _ => HYBRID_TOOL_POLICY_VERSION,
+    }
+}
 /// The settings a POST refuses until the server restarts.
 const RESTART_REQUIRED: [&str; 5] = [
     "model",
@@ -81,9 +94,12 @@ impl PackFacts {
                     .as_u64()
             })
             .and_then(|tokens| usize::try_from(tokens).ok());
-        let chat_template_hash = std::fs::read(pack.join("tokenizer-compat/chat_template.jinja"))
-            .ok()
-            .map(|bytes| template_hash(&bytes));
+        // Python's `_template_hash` hashes `tokenizer.chat_template`; when
+        // that is unset it hashes `repr(type(tokenizer))`. Under the live
+        // `--chat-template-profile tokenizer` the Qwen4 wrapper's template
+        // is unset, so the production service reports the wrapper class
+        // repr's hash, not the tokenizer-compat file's.
+        let chat_template_hash = Some(template_hash(PYTHON_TOKENIZER_WRAPPER_REPR.as_bytes()));
         let model_ref = pack.display().to_string();
         let (display_name, description) = catalog_display(pack, runtime_public_id.as_deref());
         Self {
@@ -123,6 +139,9 @@ fn template_hash(bytes: &[u8]) -> String {
     }
     hex(&Sha256::digest(&text))[..16].to_owned()
 }
+
+/// `repr(type(tokenizer))` of the runtime's loaded tokenizer wrapper.
+const PYTHON_TOKENIZER_WRAPPER_REPR: &str = "<class 'mlx_lm.tokenizer_utils.TokenizerWrapper'>";
 
 /// Python's Qwen4 catalog display name and detail for this pack, or the
 /// pack's own name and the fallback detail.
@@ -356,12 +375,17 @@ fn put_model(out: &mut Map<String, Value>, state: &AppState) {
         "reasoning",
         json!(live.reasoning.as_deref().unwrap_or("auto")),
     );
-    put(out, "tool_prompt_mode", json!("native"));
-    put(out, "tool_contract_active", json!(false));
+    let tool_prompt_mode = state.tool_prompt_mode();
+    put(out, "tool_prompt_mode", json!(tool_prompt_mode));
+    put(
+        out,
+        "tool_contract_active",
+        json!(tool_prompt_mode != "native"),
+    );
     put(
         out,
         "tool_contract_policy_version",
-        json!(TOOL_POLICY_VERSION),
+        json!(tool_policy_version(&tool_prompt_mode)),
     );
     put(out, "chat_template_profile", json!("tokenizer"));
     put(out, "chat_template_hash", json!(facts.chat_template_hash));
@@ -591,7 +615,10 @@ pub(crate) fn body(state: &AppState) -> Map<String, Value> {
 mod tests {
     use std::path::Path;
 
-    use super::{catalog_display, gibibytes, template_hash};
+    use super::{
+        PYTHON_TOKENIZER_WRAPPER_REPR, catalog_display, gibibytes, template_hash,
+        tool_policy_version,
+    };
 
     #[test]
     fn template_hashes_read_line_ends_as_python_text_mode_does() {
@@ -632,6 +659,30 @@ mod tests {
         assert_eq!(
             catalog_display(Path::new("/models/custom"), None).0,
             "custom"
+        );
+    }
+
+    #[test]
+    fn tool_policy_labels_match_python_each_mode() {
+        assert_eq!(
+            tool_policy_version("hybrid"),
+            "soft_schema_contract:native_xml:whole_file_reads:no_content_echo:edit_oldstring:post_tool_continue:agent_tail:dated:v13"
+        );
+        assert_eq!(
+            tool_policy_version("native"),
+            "native_template_tools:agent_tail:v7"
+        );
+        assert_eq!(
+            tool_policy_version("compact"),
+            "compact_tool_contract:schema_free:v1"
+        );
+    }
+
+    #[test]
+    fn the_live_tokenizer_template_hash_is_the_wrapper_repr_hash() {
+        assert_eq!(
+            template_hash(PYTHON_TOKENIZER_WRAPPER_REPR.as_bytes()),
+            "cc5863be073b0194"
         );
     }
 }

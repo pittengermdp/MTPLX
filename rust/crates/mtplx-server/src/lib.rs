@@ -100,6 +100,8 @@ pub struct AppState {
     fans: RwLock<Arc<thermal::Fans>>,
     /// The pack's image contract; `None` for a text-only pack.
     vision: Option<vision::Vision>,
+    /// The launch's tool prompt mode: `hybrid`, `native` or `compact`.
+    tool_prompt_mode: RwLock<String>,
 }
 
 impl AppState {
@@ -206,7 +208,34 @@ impl AppState {
             guard_encodings: guard::Encodings::default(),
             fans: RwLock::new(Arc::new(fans)),
             vision: vision::Vision::for_pack(pack),
+            tool_prompt_mode: RwLock::new(
+                std::env::var("MTPLX_TOOL_PROMPT_MODE")
+                    .ok()
+                    .map(|mode| mode.trim().to_ascii_lowercase())
+                    .filter(|mode| matches!(mode.as_str(), "hybrid" | "native" | "compact"))
+                    .unwrap_or_else(|| "hybrid".to_owned()),
+            ),
         }))
+    }
+
+    /// Set the tool prompt mode the settings report, from
+    /// `--tool-prompt-mode`. Python accepts `hybrid`, `native` and `compact`;
+    /// the Qwen4 clean-room encoder renders the native XML tools in every
+    /// mode, which is what the live service's Qwen4 requests actually send.
+    pub fn set_tool_prompt_mode(&self, mode: &str) {
+        *self
+            .tool_prompt_mode
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = mode.trim().to_ascii_lowercase();
+    }
+
+    /// The tool prompt mode the launch selected.
+    #[must_use]
+    pub fn tool_prompt_mode(&self) -> String {
+        self.tool_prompt_mode
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     /// The operator's thinking budget for agent requests

@@ -3471,7 +3471,10 @@ and 4 accepted, and the session bank reported its 48-entry / 48 GiB limits.
 
 **Still open before a full production switch.**
 
-- The Python tool contract is still not ported. The live service runs
+- At batch 1 the tool contract looked like the largest gap (settled in
+  batch 3: the live Qwen4 clean-room encoder returns before the shared
+  contract injection, so its actual prompts carry the native XML tool
+  section). The live service runs
   `--tool-prompt-mode hybrid` with policy
   `soft_schema_contract:native_xml:whole_file_reads:no_content_echo:edit_oldstring:post_tool_continue:agent_tail:dated:v13`;
   the Rust server serves the pack's native template tools and reports
@@ -3548,3 +3551,52 @@ speculation stats), and posting `mtp` restored block-drafter (the next chat
 request drafted 11 tokens and accepted 4). Depth changed live from 2 to 3 and
 back. `auto` and depth 9 returned Python's 400 messages. Engine handle tests
 (12), server contract tests (7 of 7) and CLI tests (165) pass.
+
+### Production parity, batch 3: the tool prompt the live Qwen4 service really sends (2026-12-28)
+
+The live service's settings report `--tool-prompt-mode hybrid`,
+`tool_contract_active: true` and policy
+`soft_schema_contract:native_xml:whole_file_reads:no_content_echo:edit_oldstring:post_tool_continue:agent_tail:dated:v13`,
+which made the soft-schema contract look like the largest prompt gap. The
+installed runtime's own source and a live request show otherwise. In
+`_encode_messages_uncached`, the Qwen4 clean-room branch converts the raw
+messages and returns before the shared normalizer's
+`_with_mtplx_tool_contract` call. Qwen4 tool prompts therefore carry the
+native XML `<tools>` section and no contract text. A live tool request
+returned `prompt_tokens: 185`, exactly the count of the Python reference
+encoding with one `read_file` tool, while its receipt still reported
+`qwen4_encoder_active: true`, `tool_prompt_mode: hybrid` and
+`tool_contract_active: true`. The same ordering is present in the current
+Python worktree.
+
+The Rust encoder already produces that prompt. A new
+[`tool_prompts_ref.py`](tool_prompts_ref.py) helper records the served
+Python prompt ids for six tool cases (single tool, system plus tools, a tool
+result continuation, a forced tool choice, system content parts and the
+developer role) in
+[`tool-prompts-ref.json`](tool-prompts-ref.json). The new
+`tool_prompts_match_the_served_qwen4_encoder` parity test matches all six
+token for token, including the absence of a contract or forced-choice
+sentinel.
+
+The Rust server now reports the launch policy the way live does:
+`tool_prompt_mode` comes from `--tool-prompt-mode` (or
+`MTPLX_TOOL_PROMPT_MODE`, default hybrid), `tool_contract_active` is true
+for hybrid and compact, and the policy label is hybrid v13, native v7 or
+compact v1 as appropriate. The production line no longer prints a note.
+`chat_template_hash` also now matches live: Python hashes
+`tokenizer.chat_template`, which is unset under
+`--chat-template-profile tokenizer`, so it hashes `repr(type(tokenizer))`
+and reports `cc5863be073b0194`; the old Rust value hashed the
+tokenizer-compat file (`fa5c7fb06ab489f8`). On port 8098 with the verbatim
+production line, the Rust server returned the same 185 prompt tokens for the
+same tool request, and its settings reported hybrid, active, v13 and
+`cc5863be073b0194`. The encoder parity test (4), server contract suite (7 of
+7) and CLI suite (165) pass.
+
+Not ported: the contract text itself, the agent-tail and tool-continuation
+injection, and the forced-tool-choice sentinel. The live Qwen4 encoder path
+does not execute any of them; they belong to the non-Qwen4 template path.
+If a future Python release moves the Qwen4 return after the shared
+normalizer, the Rust port should follow only then, gated by a token-parity
+check against the new runtime.

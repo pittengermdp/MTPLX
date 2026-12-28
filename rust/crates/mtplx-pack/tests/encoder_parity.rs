@@ -163,3 +163,49 @@ fn video_and_url_less_images_are_refused() {
         );
     }
 }
+
+/// Tool requests: the live Qwen4 clean-room encoder returns before the shared
+/// `tool_prompt_mode` injection, so these prompts carry the native XML tool
+/// section and no soft-schema contract. The Rust encoder must produce the
+/// same ids, including with a forced tool choice.
+#[test]
+fn tool_prompts_match_the_served_qwen4_encoder() {
+    let Some(pack) = pack() else {
+        eprintln!("skipped: no Qwen4 pack (set MTPLX_PARITY_PACK)");
+        return;
+    };
+    let reference = read(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/parity/tool-prompts-ref.json"),
+    );
+    let tokenizer =
+        tokenizers::Tokenizer::from_file(tokenizer_json_path(&pack).unwrap_or_default())
+            .unwrap_or_else(|e| panic!("tokenizer: {e}"));
+    let encoder =
+        ChatEncoder::new(&pack, Arc::new(tokenizer)).unwrap_or_else(|e| panic!("encoder: {e}"));
+    let results = reference["results"].as_array().cloned().unwrap_or_default();
+    assert_eq!(results.len(), 6, "case count");
+    for case in &results {
+        let name = case["name"].as_str().unwrap_or_default();
+        let messages = case["messages"].as_array().cloned().unwrap_or_default();
+        let tools = case["tools"].as_array().cloned().unwrap_or_default();
+        let options = ChatOptions {
+            reasoning_effort: None,
+            enable_thinking: reference["enable_thinking"].as_bool(),
+            tools,
+            ..ChatOptions::default()
+        };
+        let got = encoder
+            .encode(&messages, &options)
+            .unwrap_or_else(|e| panic!("{name}: {e}"))
+            .token_ids;
+        let want: Vec<u32> = case["prompt_ids"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_u64)
+            .filter_map(|id| u32::try_from(id).ok())
+            .collect();
+        assert_eq!(got.len(), want.len(), "{name}: prompt length");
+        assert_eq!(got, want, "{name}: prompt ids");
+    }
+}

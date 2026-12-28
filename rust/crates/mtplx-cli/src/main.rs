@@ -561,6 +561,9 @@ fn serve(options: ServeOptions<'_>) -> Result<()> {
     let served = runtime.block_on(async {
         let state = mtplx_server::AppState::start_banked(pack, model_id, config, bank)
             .with_context(|| format!("starting the engine for {}", pack.display()))?;
+        if let Some(mode) = production.tool_prompt_mode.as_deref() {
+            state.set_tool_prompt_mode(mode);
+        }
         state.update_settings(&startup_settings);
         state.set_security(security);
         state.set_agent_thinking_budget(&auth.agent_thinking_budget);
