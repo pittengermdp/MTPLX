@@ -1110,33 +1110,55 @@ impl QsaIndexer {
         let lane = self
             .rot8
             .filter(|settings| settings.serves(nb_total, self.head_dim));
-        let top = self.eager_top(q, start, cache, total, lane)?;
-        if let Some(mask) = crate::qsa_select::mask(&top.part, start, self.ratio, self.block_topk)?
-        {
-            let width = top.part.shape()[1] * self.ratio;
-            if width < total {
-                let tpos = arange::<_, i32>(width, total, 1)?.expand_dims(0)?;
-                let causal = le(&tpos, &top.qpos)?.expand_dims(0)?.expand_dims(0)?;
-                return Ok(concatenate(&[&mask, &causal], -1)?);
+        let (masked, valid, qpos, nb_q, nb_total) =
+            self.masked_scores(q, start, cache, total, lane)?;
+        let k_eff = self.block_topk.min(nb_total);
+        if k_eff == self.block_topk {
+            if let Some(top) = crate::qsa_select::radix_topk(&masked, k_eff)? {
+                if let Some(mask) = crate::qsa_select::mask_chunked(
+                    &top,
+                    start,
+                    self.ratio,
+                    self.block_topk,
+                    nb_total,
+                )? {
+                    return Self::pad_mask(mask, &qpos, total, nb_total * self.ratio);
+                }
             }
-            return Ok(mask);
+        }
+        let part = argpartition_axis(&masked, nb_total - k_eff, -1)?;
+        let top = part.index((.., nb_total - k_eff..));
+        if let Some(mask) = crate::qsa_select::mask(&part, start, self.ratio, self.block_topk)? {
+            return Self::pad_mask(mask, &qpos, total, nb_total * self.ratio);
         }
         let selected = zeros_dtype(&[rows, nb_total], Dtype::Bool)?.put_along_axis(
-            &top.top.as_dtype(Dtype::Int64)?,
+            &top.as_dtype(Dtype::Int64)?,
             Array::from_bool(true),
             -1,
         )?;
-        let selected = logical_and(&selected, &top.valid)?;
+        let selected = logical_and(&selected, &valid)?;
         let mut tokens = repeat_axis::<bool>(selected, self.ratio, 1)?;
         if nb_total * self.ratio < total {
             let pad = zeros_dtype(&[rows, total - nb_total * self.ratio], Dtype::Bool)?;
             tokens = concatenate(&[&tokens, &pad], 1)?;
         }
         let tpos = arange::<_, i32>(0, total, 1)?.expand_dims(0)?;
-        let tail = ge(&tpos, &top.nb_q.multiply(Array::from_int(self.ratio))?)?;
-        let causal = le(&tpos, &top.qpos)?;
+        let tail = ge(&tpos, &nb_q.multiply(Array::from_int(self.ratio))?)?;
+        let causal = le(&tpos, &qpos)?;
         let mask = logical_and(&logical_or(&tokens, &tail)?, &causal)?;
         Ok(mask.expand_dims(0)?.expand_dims(0)?)
+    }
+
+    /// A mask over complete blocks (`width` tokens) with the small causal tail
+    /// for the tokens past the last complete block when `total > width`.
+    fn pad_mask(mask: Array, qpos: &Array, total: i32, width: i32) -> Result<Array> {
+        if width < total {
+            let tpos = arange::<_, i32>(width, total, 1)?.expand_dims(0)?;
+            let causal = le(&tpos, qpos)?.expand_dims(0)?.expand_dims(0)?;
+            Ok(concatenate(&[&mask, &causal], -1)?)
+        } else {
+            Ok(mask)
+        }
     }
 
     /// `_select_eager`'s rows-gather token lists for prepared queries `q`
@@ -1182,25 +1204,22 @@ impl QsaIndexer {
         Ok(blocks)
     }
 
-    /// `_select_eager`'s scores and top-k for prepared queries `q` (`[1, S,
-    /// heads, head_dim]`, positions `start..start + S`) over a context of
-    /// `total` keys: each row's `block_topk` best complete blocks by
-    /// relu-summed score (unordered, padding past a row's visible blocks),
-    /// which blocks each row sees, and the rows' positions and visible block
-    /// counts `[S, 1]`. With `rot8`, the scores come from S-Mode's rotated
-    /// INT8 mirror (Python's v3 selector under S-Mode) where its kernels
-    /// serve; the top-k over them is the same.
-    fn eager_top(
+    /// The masked block scores of prepared queries `q` (`[1, S, heads,
+    /// head_dim]`, positions `start..start + S`) over a context of `total`
+    /// keys, and the visibility, positions and visible block counts the
+    /// selector and the eager fallback read. With `rot8`, the scores come from
+    /// S-Mode's rotated INT8 mirror where its kernels serve; the top-k over
+    /// them is the same.
+    fn masked_scores(
         &self,
         q: &Array,
         start: i32,
         cache: &mut QsaCache,
         total: i32,
         rot8: Option<rot8::Settings>,
-    ) -> Result<EagerTop> {
+    ) -> Result<(Array, Array, Array, Array, i32)> {
         let rows = q.shape()[1];
         let nb_total = total / self.ratio;
-        let k_eff = self.block_topk.min(nb_total);
         let positions: Vec<i32> = (start..start + rows).collect();
         let visible: Vec<i32> = positions.iter().map(|&p| (p + 1) / self.ratio).collect();
         let qpos = Array::from_slice(&positions, &[rows, 1]);
@@ -1230,11 +1249,32 @@ impl QsaIndexer {
                 )?
             }
         };
+        Ok((masked, valid, qpos, nb_q, nb_total))
+    }
+
+    /// `_select_eager`'s scores and top-k for prepared queries `q` (`[1, S,
+    /// heads, head_dim]`, positions `start..start + S`) over a context of
+    /// `total` keys: each row's `block_topk` best complete blocks by
+    /// relu-summed score (unordered, padding past a row's visible blocks),
+    /// which blocks each row sees, and the rows' positions and visible block
+    /// counts `[S, 1]`. With `rot8`, the scores come from S-Mode's rotated
+    /// INT8 mirror (Python's v3 selector under S-Mode) where its kernels
+    /// serve; the top-k over them is the same.
+    fn eager_top(
+        &self,
+        q: &Array,
+        start: i32,
+        cache: &mut QsaCache,
+        total: i32,
+        rot8: Option<rot8::Settings>,
+    ) -> Result<EagerTop> {
+        let (masked, valid, qpos, nb_q, nb_total) =
+            self.masked_scores(q, start, cache, total, rot8)?;
+        let k_eff = self.block_topk.min(nb_total);
         let part = argpartition_axis(&masked, nb_total - k_eff, -1)?;
         let top = part.index((.., nb_total - k_eff..));
         Ok(EagerTop {
             top,
-            part,
             valid,
             qpos,
             nb_q,
@@ -1273,9 +1313,6 @@ impl QsaIndexer {
 struct EagerTop {
     /// Each row's `block_topk` best blocks `[S, k]`, in no order.
     top: Array,
-    /// The whole argpartition output `[S, blocks]` the top is its last `k`
-    /// columns of, as the fused mask kernel reads it.
-    part: Array,
     /// Which blocks each row sees `[S, blocks]`.
     valid: Array,
     /// The rows' positions `[S, 1]`.
@@ -1310,7 +1347,8 @@ pub(crate) mod tests {
     use mtplx_mlx::mlx_rs::ops::indexing::IndexOp;
     use mtplx_mlx::mlx_rs::ops::{
         QuantizationMode, QuantizeOptions, arange, argpartition_axis, concatenate, ge, le,
-        logical_and, logical_or, lt, maximum, quantize, repeat_axis, select, sum_axis, zeros_dtype,
+        logical_and, logical_or, lt, maximum, quantize, repeat_axis, select, sort_axis, sum_axis,
+        zeros_dtype,
     };
     use mtplx_mlx::mlx_rs::{Array, Dtype, random};
     use mtplx_mlx::{QuantizedLinear, RowStable};
@@ -1581,6 +1619,37 @@ pub(crate) mod tests {
         Ok(())
     }
 
+    /// The radix top-k selects the same block set as the last `topk` columns of
+    /// MLX's argpartition, including exact duplicates.
+    #[test]
+    fn radix_topk_matches_argpartition() -> Result<()> {
+        for (rows, blocks, topk, seed, ties) in [
+            (4, 513, 512, 11, false),
+            (4, 2050, 512, 13, false),
+            (8, 4096, 512, 17, true),
+            (4, 8192, 512, 19, false),
+        ] {
+            let key = random::key(seed)?;
+            let mut masked = random::normal::<f32>(&[rows, blocks], None, None, &key)?;
+            if ties {
+                let first = masked.index((.., ..blocks / 2));
+                masked = concatenate(&[&first, &first], 1)?;
+            }
+            let part = argpartition_axis(&masked, blocks - topk, -1)?;
+            let want = sort_axis(&part.index((.., blocks - topk..)), -1)?;
+            let got = crate::qsa_select::radix_topk(&masked, topk)?
+                .ok_or_else(|| Error::Config("the radix top-k declined".into()))?;
+            let got = sort_axis(&got, -1)?;
+            want.eval()?;
+            got.eval()?;
+            assert!(
+                want.eq_exact(&got)?,
+                "rows {rows}, blocks {blocks}, ties {ties}"
+            );
+        }
+        Ok(())
+    }
+
     /// The fused QSA mask kernel matches the eager selection mask, including a
     /// total that is not a multiple of the ratio (whose short tail is the
     /// causal mask past the last complete block).
@@ -1636,6 +1705,20 @@ pub(crate) mod tests {
             assert!(
                 eager.eq_exact(&fused)?,
                 "start {start}, rows {rows}, blocks {blocks}"
+            );
+            let radix = crate::qsa_select::radix_topk(&masked, topk)?
+                .ok_or_else(|| Error::Config("the radix top-k declined".into()))?;
+            let mut chunked = crate::qsa_select::mask_chunked(&radix, start, ratio, topk, blocks)?
+                .ok_or_else(|| Error::Config("the chunked QSA mask declined".into()))?;
+            if width < total {
+                let tpos = arange::<_, i32>(width, total, 1)?.expand_dims(0)?;
+                let causal = le(&tpos, &qpos)?.expand_dims(0)?.expand_dims(0)?;
+                chunked = concatenate(&[&chunked, &causal], -1)?;
+            }
+            chunked.eval()?;
+            assert!(
+                eager.eq_exact(&chunked)?,
+                "start {start}, rows {rows}, blocks {blocks}, radix/chunked"
             );
         }
         Ok(())

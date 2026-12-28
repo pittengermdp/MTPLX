@@ -20,6 +20,20 @@ use crate::{Error, Result};
 const SCORES_SOURCE: &str = include_str!("qsa_select/scores.metal");
 const TOKENS_SOURCE: &str = include_str!("qsa_select/tokens.metal");
 const MASK_SOURCE: &str = include_str!("qsa_select/mask.metal");
+const RADIX_SOURCE: &str = include_str!("qsa_select/radix_topk.metal");
+const MASK_CHUNKED_SOURCE: &str = include_str!("qsa_select/mask_chunked.metal");
+const RADIX_COMMON: &str = r#"#include <metal_stdlib>
+#include <metal_simdgroup>
+using namespace metal;
+
+inline uint qvs_f32_order_key(float v) {
+    if (metal::isnan(v)) {
+        return 0xFFFFFFFFu;
+    }
+    const uint bits = (v == 0.0f) ? 0u : as_type<uint>(v);
+    return (bits & 0x80000000u) != 0u ? ~bits : (bits ^ 0x80000000u);
+}
+"#;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct Geometry {
@@ -35,12 +49,29 @@ struct MaskGeometry {
     topk: i32,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct RadixGeometry {
+    topk: i32,
+    tg: i32,
+    per: i32,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct MaskChunkGeometry {
+    ratio: i32,
+    topk: i32,
+}
+
 thread_local! {
     static SCORE_KERNELS: RefCell<HashMap<Geometry, MetalKernel>> =
         RefCell::new(HashMap::new());
     static TOKEN_KERNELS: RefCell<HashMap<Geometry, MetalKernel>> =
         RefCell::new(HashMap::new());
     static MASK_KERNELS: RefCell<HashMap<MaskGeometry, MetalKernel>> =
+        RefCell::new(HashMap::new());
+    static RADIX_KERNELS: RefCell<HashMap<RadixGeometry, MetalKernel>> =
+        RefCell::new(HashMap::new());
+    static MASK_CHUNK_KERNELS: RefCell<HashMap<MaskChunkGeometry, MetalKernel>> =
         RefCell::new(HashMap::new());
 }
 
@@ -297,6 +328,190 @@ pub(crate) fn mask(part: &Array, start: i32, ratio: i32, topk: i32) -> Result<Op
         };
         Ok(Some(out.pop().ok_or_else(|| {
             Error::Config("the QSA mask launch returned nothing".into())
+        })?))
+    })
+}
+
+fn radix_header(g: RadixGeometry) -> String {
+    format!(
+        "{}#define TOPK {}u\n#define TG_SIZE {}u\n#define NUM_SG {}u\n#define PER {}u\n",
+        RADIX_COMMON,
+        g.topk,
+        g.tg,
+        g.tg / 32,
+        g.per
+    )
+}
+
+fn build_radix(g: RadixGeometry) -> Result<MetalKernel> {
+    Ok(MetalKernel::new(
+        &format!(
+            "mtplx_qsa_verify_radix_topk_k{}_tg{}_p{}",
+            g.topk, g.tg, g.per
+        ),
+        &["masked"],
+        &["out_idx"],
+        RADIX_SOURCE,
+        MetalKernelOptions {
+            header: radix_header(g),
+            ensure_row_contiguous: true,
+            atomic_outputs: false,
+        },
+    )?)
+}
+
+/// The `k` best block indices of each row of `masked` (`[rows, blocks]`, f32)
+/// by production 3.0.0's single-launch 4-pass MSB radix top-k. The result is
+/// `[rows, k]` uint32 in score order (the mask path only needs the set).
+/// `None` for a geometry the kernel does not serve.
+///
+/// # Errors
+///
+/// Fails when MLX rejects the kernel or its launch.
+pub(crate) fn radix_topk(masked: &Array, topk: i32) -> Result<Option<Array>> {
+    if masked.ndim() != 2 || masked.dtype() != Dtype::Float32 || topk <= 0 || topk > 512 {
+        return Ok(None);
+    }
+    let [rows, blocks] = <[i32; 2]>::try_from(masked.shape())
+        .map_err(|_| Error::Config("a two-axis masked score sheet".into()))?;
+    if rows <= 0 || rows > 16 || blocks <= 0 || blocks > 32_768 || blocks <= topk {
+        return Ok(None);
+    }
+    let tg = if blocks > 16_384 && mtplx_mlx::tensor_units() {
+        1024
+    } else {
+        512
+    };
+    let per = (blocks + tg - 1) / tg;
+    if per > 64 {
+        return Ok(None);
+    }
+    let outputs = [MetalKernelOutput {
+        shape: vec![rows, topk],
+        dtype: Dtype::Uint32,
+    }];
+    RADIX_KERNELS.with(|cell| -> Result<Option<Array>> {
+        let mut map = cell.borrow_mut();
+        let g = RadixGeometry { topk, tg, per };
+        let kernel = match map.entry(g) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => entry.insert(build_radix(g)?),
+        };
+        // SAFETY: the kernel reads every score and writes every `[row, slot]`
+        // winner once.
+        let mut out = unsafe {
+            kernel.apply(
+                &[masked],
+                &outputs,
+                (tg, rows, 1),
+                (tg, 1, 1),
+                MetalKernelApplyOptions::default(),
+            )?
+        };
+        Ok(Some(out.pop().ok_or_else(|| {
+            Error::Config("the QSA radix top-k launch returned nothing".into())
+        })?))
+    })
+}
+
+fn mask_chunk_header(g: MaskChunkGeometry) -> String {
+    let chunk_blocks = (1024 / g.ratio).max(32);
+    let chunk_tokens = chunk_blocks * g.ratio;
+    let chunk_words = (chunk_blocks + 31) / 32;
+    format!(
+        "#include <metal_stdlib>\nusing namespace metal;\n\
+         #define HEADS 1u\n\
+         #define RATIO {}\n\
+         #define TOPK {}u\n\
+         #define MASK_WORDS 2048\n\
+         #define TIE 1e-12f\n\
+         #define QSA_DIVIDE 0\n\
+         #define QSA_FMA_TIE 0\n\
+         #define CHUNK {}u\n\
+         #define CHUNK_BLOCKS {}u\n\
+         #define CHUNK_WORDS {}u\n",
+        g.ratio, g.topk, chunk_tokens, chunk_blocks, chunk_words
+    )
+}
+
+fn build_mask_chunk(g: MaskChunkGeometry) -> Result<MetalKernel> {
+    Ok(MetalKernel::new(
+        &format!("mtplx_qsa_verify_mask_chunked_r{}_k{}", g.ratio, g.topk),
+        &["part", "pos", "meta"],
+        &["mask"],
+        MASK_CHUNKED_SOURCE,
+        MetalKernelOptions {
+            header: mask_chunk_header(g),
+            ensure_row_contiguous: true,
+            atomic_outputs: false,
+        },
+    )?)
+}
+
+/// Production 3.0.0's chunked selection mask `[1, 1, rows, total_blocks *
+/// ratio]` from a compact `part` (`[rows, k]` uint32 of the chosen block ids;
+/// the last `min(cols, topk)` columns are read), the first row's position
+/// `start` and the bank's `total_blocks`. `None` for a geometry the kernel
+/// does not serve.
+///
+/// # Errors
+///
+/// Fails when MLX rejects the kernel or its launch.
+pub(crate) fn mask_chunked(
+    part: &Array,
+    start: i32,
+    ratio: i32,
+    topk: i32,
+    total_blocks: i32,
+) -> Result<Option<Array>> {
+    if part.ndim() != 2
+        || part.dtype() != Dtype::Uint32
+        || start < 0
+        || ratio <= 0
+        || topk <= 0
+        || total_blocks <= 0
+    {
+        return Ok(None);
+    }
+    let [rows, cols] = <[i32; 2]>::try_from(part.shape())
+        .map_err(|_| Error::Config("a two-axis compact top set".into()))?;
+    if rows <= 0 || cols <= 0 || rows > 16 {
+        return Ok(None);
+    }
+    let width = total_blocks.saturating_mul(ratio);
+    if width <= 0 {
+        return Ok(None);
+    }
+    let chunk_blocks = (1024 / ratio).max(32);
+    let chunk_tokens = chunk_blocks * ratio;
+    let n_chunks = (width + chunk_tokens - 1) / chunk_tokens;
+    let grid_tgs_x = n_chunks.min(65_535);
+    let pos = Array::from_slice(&[start], &[1]);
+    let meta = Array::from_slice(&[total_blocks], &[1]).as_dtype(Dtype::Uint32)?;
+    let outputs = [MetalKernelOutput {
+        shape: vec![1, 1, rows, width],
+        dtype: Dtype::Bool,
+    }];
+    MASK_CHUNK_KERNELS.with(|cell| -> Result<Option<Array>> {
+        let mut map = cell.borrow_mut();
+        let g = MaskChunkGeometry { ratio, topk };
+        let kernel = match map.entry(g) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => entry.insert(build_mask_chunk(g)?),
+        };
+        // SAFETY: the kernel reads the compact top set, the row start and the
+        // total block count, and writes every `[row, token]` mask bit once.
+        let mut out = unsafe {
+            kernel.apply(
+                &[part, &pos, &meta],
+                &outputs,
+                (grid_tgs_x * 256, rows, 1),
+                (256, 1, 1),
+                MetalKernelApplyOptions::default(),
+            )?
+        };
+        Ok(Some(out.pop().ok_or_else(|| {
+            Error::Config("the chunked QSA mask launch returned nothing".into())
         })?))
     })
 }
