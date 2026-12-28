@@ -2339,3 +2339,52 @@ per arm and round), so the median over eight seeds is the comparison. With
 the six-mode parity, the six law tests, the replay test and the 8K ledger
 parity green, the port now matches production's quality and beats it on the
 served speed of this pack.
+
+## Python 3.1.0 production is the current target (2026-12-28)
+
+The served production compared above is the 3.0.0 overlay on port 8003. The
+only 3.1.0 install on this machine is the Python source worktree
+`hopeful-ritchie-52cbea`; its live 8003 server was still 3.0.0. The 3.1
+worktree has no built `_engine`, and the 3.1 server requires it: without the
+native engine it logs `Native Metal engine UNAVAILABLE ... serving via slower
+MLX fallback` and its first engine-less samples were 7.9-9.3 ms/token on the
+short prompt and 6.6-8.6 at 8K. The native engine built from the same 3.1
+sources (`/private/tmp/mtplx-rust-beat/native-stage/.../_engine.cpython-314-darwin.so`)
+was loaded through `MTPLX_NATIVE_ENGINE_MODULE` for the comparison. With it
+`/health` reports `native_engine.replay: true`, verify native share 90.8%,
+draft native share 87.4%, and its `block_draft.verify` site records 765.76
+launches per run at a GPU p50 of 13.72 ms.
+
+An eight-seed sweep with the same driver, prompts and production arguments as
+the 3.0 sweeps measured the port at **6.251 ms/token on the short prompt
+against Python 3.1.0's 6.506** (port 3.9% faster), but **6.172 at 8K against
+Python 3.1.0's 5.950** (Python 3.1.0 3.7% faster). The port was faster in 7 of
+8 paired short rounds and only 2 of 8 paired 8K rounds, so the 8K result is
+the consistent part. The 3.1 server's own predicted decode was a median
+5.516 ms/token at 8K against the port's 6.125 (client 5.950 against 6.172).
+Its reported block-draft width was 4, as was the port's; the Python arm's
+reported acceptance median was 0.639 against the port's 0.613 and its
+reported tokens per round 3.24 against 2.64. These are the driver's fields
+over different stats layouts, so they are directional, not a clean
+acceptance comparison. The port's earlier 2.5% 8K lead over 3.0.0 is
+therefore superseded.
+
+The port's own class timing for the sampled width-4 verify reports 1,608
+launches a round, of which **1,242 are the MoE class** (8.7 ms), against the
+3.1 engine's recorded verify program at 765.76 launches. The port's
+recorded-launch replay is off: it cuts graph-build time but not the GPU
+floor, and its short-prompt A/B was slower (167.7 against 182.1 tok/s). The
+remaining 8K gap is the core verify's GPU time and launch count, not a host
+chain, draft RNG, width, selector or QSA-gather tuning; those were measured
+and are recorded above. The launch-count gap is *not* the v3 routes: the
+section above shows that disabling `v3_affine_moe_panel`, `v3_gdn_tree`,
+`v3_hc_decode` and `v3_gqa_paged_attend` leaves production's block-draft
+verify at 770.55-771 launches and 12.04-12.11 ms, so those kernels are not on
+this verify and should not be ported for it. The next optimization is instead
+to reduce the port's own eager verify launches (the MoE class is the largest
+source) through stock-op fusion/compilation or a new exact fusion, while
+keeping MLX's bits. The prior `mx.compile` probe found custom kernels cannot
+be traced by MLX and that a full-step compile is therefore blocked; a
+subgraph compile around the stock elementwise nodes is the untried part. The
+six-mode parity, six law tests, replay bit test and 8K ledger parity remain
+green.
