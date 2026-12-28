@@ -92,6 +92,9 @@ pub struct Captured {
     /// final mixer's input.
     last: Array,
     logits: Array,
+    /// The capture kept the serving fused experts lane, so the MoE inner
+    /// arrays are absent and only the non-MoE classes are exact.
+    served: bool,
 }
 
 impl Captured {
@@ -99,6 +102,12 @@ impl Captured {
     #[must_use]
     pub fn logits(&self) -> &Array {
         &self.logits
+    }
+
+    /// Whether the capture kept the serving fused experts lane.
+    #[must_use]
+    pub const fn served(&self) -> bool {
+        self.served
     }
 
     /// Every array the capture holds, in the forward's order, for one
@@ -257,6 +266,22 @@ impl Model {
     /// Fails for no ids, when a name [`Model::forward_observed`] hands out is
     /// missing, or when MLX fails.
     pub fn capture(&self, ids: &[i64], cache: &mut Cache) -> Result<Captured> {
+        self.capture_mode(ids, cache, false)
+    }
+
+    /// [`Model::capture`] with the serving fused experts lane kept on. Only
+    /// the classes whose boundary arrays the fused lane still hands out
+    /// ([`Class::Gdn`], [`Class::Attention`] and [`Class::Head`]) are exact;
+    /// the MoE inner arrays are not present.
+    ///
+    /// # Errors
+    ///
+    /// As [`Model::capture`], and when a serving boundary name is missing.
+    pub fn capture_served(&self, ids: &[i64], cache: &mut Cache) -> Result<Captured> {
+        self.capture_mode(ids, cache, true)
+    }
+
+    fn capture_mode(&self, ids: &[i64], cache: &mut Cache, served: bool) -> Result<Captured> {
         if ids.is_empty() {
             return Err(Error::Config("a capture needs at least one id".into()));
         }
@@ -264,22 +289,19 @@ impl Model {
             i32::try_from(ids.len()).map_err(|_| Error::Config(format!("{} ids", ids.len())))?;
         let mut sink = Sink::default();
         // The classes replay the stock block's inner values, which the fused launches never write.
-        let _stock = mtplx_mlx::FusedExperts::force(false);
+        let _stock = (!served).then(|| mtplx_mlx::FusedExperts::force(false));
         self.forward_observed(&[ids.to_vec()], cache, Some(keep), &mut |name, array| {
             sink.record(name, array);
         })?;
         let layers = self.layers.len();
-        let complete = sink.layer_in.len() == layers + 1
-            && [
-                &sink.mixer_in,
-                &sink.mixer,
-                &sink.moe_in,
-                &sink.inds,
-                &sink.routed,
-                &sink.moe,
-            ]
+        let moe_inner = [&sink.inds, &sink.routed, &sink.moe]
             .iter()
-            .all(|fields| fields.len() == layers)
+            .all(|fields| fields.len() == layers);
+        let complete = sink.layer_in.len() == layers + 1
+            && [&sink.mixer_in, &sink.mixer, &sink.moe_in]
+                .iter()
+                .all(|fields| fields.len() == layers)
+            && (served || moe_inner)
             && sink.logits.is_some();
         if !complete {
             return Err(Error::Config(
@@ -291,6 +313,11 @@ impl Model {
             .clone()
             .ok_or_else(|| Error::Config("the forward returned no logits".into()))?;
         let last = sink.layer_in[layers].clone();
+        let (inds, routed, moe) = if served {
+            (Vec::new(), Vec::new(), Vec::new())
+        } else {
+            (sink.inds, sink.routed, sink.moe)
+        };
         let captured = Captured {
             ids: vec![ids.to_vec()],
             keep,
@@ -298,11 +325,12 @@ impl Model {
             mixer_in: sink.mixer_in,
             mixer: sink.mixer,
             moe_in: sink.moe_in,
-            inds: sink.inds,
-            routed: sink.routed,
-            moe: sink.moe,
+            inds,
+            routed,
+            moe,
             last,
             logits,
+            served,
         };
         eval(captured.arrays().chain(cache.arrays()))?;
         Ok(captured)

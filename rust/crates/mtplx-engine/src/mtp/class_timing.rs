@@ -13,6 +13,12 @@
 //! verify also runs the fused expert lane; its cost is measured separately
 //! with `verify_arms` and taken off the stock whole.
 //!
+//! With `MTPLX_CLASS_TIMING_SERVED` set (and the free mode on), the capture
+//! keeps the fused experts lane on and measures GDN, attention and head plus
+//! the whole. The MoE, routed MoE and hyper-write classes need the stock
+//! block's inner arrays and are skipped; the whole minus the measured classes
+//! is the served fused MoE/PleHyper remainder.
+//!
 //! ```text
 //! MTPLX_CLASS_TIMING_PACK=<pack> cargo test --release -p mtplx-engine verify_class_timing -- --ignored --nocapture
 //! ```
@@ -20,8 +26,10 @@
 //! Optional switches: `MTPLX_CLASS_TIMING_HISTORY` (a comma list of history
 //! lengths, default `128,2048`), `MTPLX_CLASS_TIMING_ROWS` (a comma list of
 //! verify widths, default `4,8`), `MTPLX_CLASS_TIMING_ROUNDS` (the timed
-//! rounds, default 30) and `MTPLX_CLASS_TIMING_JSON` (a path the report is
-//! written to). The tool sets no environment variable itself.
+//! rounds, default 30), `MTPLX_CLASS_TIMING_JSON` (a path the report is
+//! written to) and `MTPLX_CLASS_TIMING_SERVED` (keeps the fused experts lane
+//! on and measures the non-MoE classes and the whole). The tool sets no
+//! environment variable itself.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -68,6 +76,7 @@ struct Settings {
     rounds: usize,
     json: Option<PathBuf>,
     free: bool,
+    served: bool,
 }
 
 /// The environment the tool reads; no pack means no run.
@@ -101,6 +110,12 @@ fn settings() -> Result<Option<Settings>> {
             "1" | "true" | "yes" | "on"
         )
     });
+    let served = std::env::var("MTPLX_CLASS_TIMING_SERVED").is_ok_and(|value| {
+        matches!(
+            value.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes" | "on"
+        )
+    });
     Ok(Some(Settings {
         pack: PathBuf::from(pack),
         histories,
@@ -108,6 +123,7 @@ fn settings() -> Result<Option<Settings>> {
         rounds,
         json,
         free,
+        served,
     }))
 }
 
@@ -226,6 +242,7 @@ struct HistoryTiming {
     history: i32,
     rows: i32,
     free: bool,
+    served: bool,
     rounds: usize,
     items: BTreeMap<String, ItemTiming>,
     /// The sum of the disjoint classes' medians.
@@ -242,6 +259,7 @@ struct HistoryTiming {
 struct RunReport {
     pack: String,
     free: bool,
+    served: bool,
     glue: String,
     kernels: String,
     tensor_units: String,
@@ -278,6 +296,7 @@ fn time_history(
     rows: i32,
     rounds: usize,
     free: bool,
+    served: bool,
 ) -> Result<HistoryTiming> {
     let start =
         usize::try_from(history).map_err(|_| Error::Request(format!("history {history}")))?;
@@ -297,9 +316,11 @@ fn time_history(
     let mut cache = prefill(model, &ids[..start])?;
 
     // The verify's own mode, held for the rest of this block. The free mode
-    // also holds the stock expert block, which the capture records.
+    // also holds the stock expert block, which the capture records; the
+    // served mode keeps the fused experts lane on and skips the classes whose
+    // inner MoE arrays it does not write.
     let _free = free.then(mtplx_qwen4::FreeRows::enter);
-    let _stock = free.then(|| mtplx_mlx::FusedExperts::force(false));
+    let _stock = (free && !served).then(|| mtplx_mlx::FusedExperts::force(false));
     let _row_stable = if free {
         None
     } else {
@@ -323,7 +344,11 @@ fn time_history(
     cache.set_capture(true);
     let snap = model.snapshot(&cache);
     let capture_before = mtplx_mlx::row_stable_stats();
-    let captured = model.capture(&verify, &mut cache)?;
+    let captured = if served {
+        model.capture_served(&verify, &mut cache)?
+    } else {
+        model.capture(&verify, &mut cache)?
+    };
     if !free {
         let capture_after = mtplx_mlx::row_stable_stats();
         if capture_after.kernel_calls <= capture_before.kernel_calls
@@ -337,10 +362,18 @@ fn time_history(
         }
     }
 
-    exactness(model, &captured, &snap, &mut cache, &verify, rows)?;
+    exactness(model, &captured, &snap, &mut cache, &verify, rows, served)?;
 
     let items: Vec<Item> = std::iter::once(Item::Whole)
-        .chain(Class::ALL.iter().copied().map(Item::Class))
+        .chain(
+            Class::ALL
+                .iter()
+                .copied()
+                .filter(|class| {
+                    !served || matches!(class, Class::Gdn | Class::Attention | Class::Head)
+                })
+                .map(Item::Class),
+        )
         .collect();
     let ctx = Round {
         model,
@@ -359,16 +392,23 @@ fn time_history(
     let sum_median_ms: f64 = Class::ALL
         .iter()
         .filter(|class| class.in_sum())
-        .map(|class| timed.entries[class.name()].median)
+        .filter_map(|class| timed.entries.get(class.name()))
+        .map(|entry| entry.median)
         .sum();
+    let excess_ms = if served {
+        whole_median - sum_median_ms
+    } else {
+        sum_median_ms - whole_median
+    };
     Ok(HistoryTiming {
         history,
         rows,
         free,
+        served,
         rounds,
         items: timed.entries,
         sum_median_ms,
-        excess_ms: sum_median_ms - whole_median,
+        excess_ms,
         row_stable_before: timed.stats_before,
         row_stable_after: timed.stats_after,
     })
@@ -396,8 +436,12 @@ fn exactness(
     cache: &mut Cache,
     verify: &[i64],
     rows: i32,
+    served: bool,
 ) -> Result<()> {
     for class in Class::ALL {
+        if served && matches!(class, Class::Moe | Class::MoeRouted | Class::PleHyper) {
+            continue;
+        }
         model.restore(cache, snap)?;
         let replay = model.replay(class, captured, cache)?;
         let expected = model.expected(class, captured);
@@ -640,18 +684,32 @@ fn print_history(timing: &HistoryTiming) {
             item.build_median
         );
     }
-    println!(
-        "  sum of the five {:.3} ms (medians), whole {:.3}: excess {:.3} ms ({:.1}%)",
-        timing.sum_median_ms,
-        whole.median,
-        timing.excess_ms,
-        100.0 * timing.excess_ms / whole.median
-    );
-    if timing.free {
+    if timing.served {
+        println!(
+            "  measured gdn+attention+head {:.3} ms (medians), whole {:.3}: \
+             remaining fused MoE/PLE/hyper {:.3} ms ({:.1}%)",
+            timing.sum_median_ms,
+            whole.median,
+            timing.excess_ms,
+            100.0 * timing.excess_ms / whole.median
+        );
+        println!(
+            "  served capture: fused experts on; MoE, routed MoE and the hyper-write class are not exact"
+        );
+    } else {
+        println!(
+            "  sum of the five {:.3} ms (medians), whole {:.3}: excess {:.3} ms ({:.1}%)",
+            timing.sum_median_ms,
+            whole.median,
+            timing.excess_ms,
+            100.0 * timing.excess_ms / whole.median
+        );
+    }
+    if timing.free && !timing.served {
         println!(
             "  free rows with the stock expert block; the fused experts lane is measured separately"
         );
-    } else {
+    } else if !timing.free {
         println!(
             "  row-stable: kernel_calls +{}, row_fallbacks +{}, proofs_failed +{} \
              over the timed rounds",
@@ -730,7 +788,15 @@ fn verify_class_timing() -> Result<()> {
     let mut histories = Vec::new();
     for &history in &settings.histories {
         for &rows in &settings.rows {
-            let timing = time_history(model, &ids, history, rows, settings.rounds, settings.free)?;
+            let timing = time_history(
+                model,
+                &ids,
+                history,
+                rows,
+                settings.rounds,
+                settings.free,
+                settings.served,
+            )?;
             print_history(&timing);
             histories.push(timing);
         }
@@ -739,6 +805,7 @@ fn verify_class_timing() -> Result<()> {
         let report = RunReport {
             pack: settings.pack.display().to_string(),
             free: settings.free,
+            served: settings.served,
             glue,
             kernels,
             tensor_units: units,

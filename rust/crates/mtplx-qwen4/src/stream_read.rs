@@ -35,7 +35,7 @@ use mtplx_mlx::mlx_rs::{Array, Dtype};
 use mtplx_mlx::{Binary, cached_compile, launches};
 
 use crate::fused::Fused;
-use crate::glue::takes_one_row_lanes;
+use crate::glue::one_row_calls;
 use crate::hc_q8::{
     Dims, Geometry, Launch, Output, Pending, Spec, define, eps_literal, eps_tag, inv_hc_literal,
     line_float, line_int, run,
@@ -130,7 +130,7 @@ impl StreamRead {
         let rows: i32 = shape[..shape.len().saturating_sub(1)].iter().product();
         (1..=MAX_ROWS).contains(&rows)
             && x.dtype() == Dtype::Bfloat16
-            && takes_one_row_lanes(x)
+            && one_row_calls(x)
             && Fused::Reads.enabled()
     }
 
