@@ -838,6 +838,28 @@ not an extra transpose inside the compiled MLX function. That change is
 reverted. The remaining QSA prep cuts (`qsa_q_heads`, `qsa_idx_f32`) need the
 Python kernels ported, not glue rearrangement.
 
+**Fused QSA indexer preparation (2026-12-27).** The port now runs Python's
+`qsa_idx_f32` and `qsa_pooled_inplace` cuts as their own Metal kernels
+(`qsa_prepare/queries.metal` and `qsa_prepare/pool.metal`, wrapped by
+`qsa_prepare.rs`). The query kernel does bf16 RMSNorm and partial RoPE, rounds
+to the query dtype and stores float32 for the score product. The pool kernel
+does the float32 block mean, rounds to bf16, then RMSNorm and partial RoPE.
+Both are bit-identical to their eager chains (`fused_query_prepare_matches_the_eager_one`
+and `fused_pool_prepare_matches_the_eager_one`).
+
+The query kernel serves text rows up to 16 without S-Mode's rot8 mirror or
+launch replay. Larger rows keep the eager bf16 preparation because the sparse
+prefill selector's geometry is bf16. The pool kernel serves text caches with no
+recorded vision positions and no replay; vision M-RoPE and replay use eager.
+On the 8K block4 phase diagnostic over the same six seeds, the combined prep
+took a mean **14.43 ms** a verify round (14.46, 14.17, 14.48, 14.54, 14.61,
+14.32) against **14.64 ms** before; query fusion alone took 14.585 ms. The
+draft and acceptance counts were identical (148/78, 114/89, 206/59, 166/72,
+189/65, 129/84 for drafted/accepted), and every decode column fell: 6.203,
+4.637, 8.542, 6.972, 7.873 and 5.285 ms/token against 6.427, 4.687, 8.705,
+7.015, 7.962 and 5.315, a mean of 6.585 against 6.685 ms/token. That is about
+1.5%; it does not close the 8K gap to production's native/compiled verify.
+
 **Quality with the final binary.** Against the fixed Python 3.1.0-fused reference, all
 six modes still give 10 of 10 cases identical: one-token, whole-launch, MTP depth 2 and
 3, block width 4 and 8, with acceptances 59.5%, 41.5%, 52.3% and 27.8% for the drafting
