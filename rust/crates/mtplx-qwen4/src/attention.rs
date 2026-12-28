@@ -25,7 +25,7 @@ use crate::causal::Causal;
 use crate::gdn::inv_sqrt;
 use crate::glue::{self, Projections};
 use crate::qsa::{QsaCache, QsaIndexer, Sel, Selection, Tier, Want};
-use crate::replay::LayerReplay;
+use crate::replay::{LaunchReplay, LayerReplay};
 use crate::vision::{VisionPrompt, mrope_axes};
 use crate::weights::Weights;
 use crate::{Error, Result, prefill_w4a8};
@@ -173,6 +173,12 @@ impl Rope {
     #[must_use]
     pub fn has_mrope(&self) -> bool {
         self.axes.is_some()
+    }
+
+    /// The rotary frequencies, one per conjugate pair.
+    #[must_use]
+    pub(crate) fn inv_freq(&self) -> &Array {
+        &self.inv_freq
     }
 
     /// `_mrope_cos_sin(positions3, inv_freq, axes)`: frequency `f` of row `s`
@@ -412,7 +418,14 @@ impl Attention {
         let (batch, rows) = (x.shape()[0], x.shape()[1]);
         let int8 = self.int8_lane(batch, rows, x.dtype());
         let tables = rope.chunk_cos_sin(cache.vision.as_deref(), cache.offset, rows)?;
-        let entered = self.enter(x, &tables, int8.is_some())?;
+        let entered = self.enter(
+            x,
+            &tables,
+            int8.is_some(),
+            rope,
+            cache.offset,
+            cache.vision.is_none(),
+        )?;
         let attended = self.attend_cache(&entered, rope, cache, int8, None)?;
         self.leave(&attended)
     }
@@ -431,6 +444,9 @@ impl Attention {
         x: &Array,
         (cos, sin): &(Array, Array),
         int8: bool,
+        rope: &Rope,
+        start: i32,
+        text: bool,
     ) -> Result<Entered> {
         let batch = x.shape()[0];
         let index = match &self.indexer {
@@ -440,7 +456,18 @@ impl Attention {
                      sequence per cache"
                 )));
             }
-            Some(indexer) => Some(indexer.prepare(&indexer.project(x)?, cos, sin)?),
+            Some(indexer) => {
+                let qk = indexer.project(x)?;
+                let prepared = if text && !LaunchReplay::enabled() {
+                    match indexer.prepare_fused(&qk, rope, start)? {
+                        Some(prepared) => prepared,
+                        None => indexer.prepare(&qk, cos, sin)?,
+                    }
+                } else {
+                    indexer.prepare(&qk, cos, sin)?
+                };
+                Some(prepared)
+            }
             None => None,
         };
         let (q, gate, k, v) = self.project(x)?;

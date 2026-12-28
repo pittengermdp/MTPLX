@@ -31,6 +31,7 @@ pub mod prefill_w4a8;
 pub mod qsa;
 mod qsa_dump;
 pub mod qsa_lanes;
+mod qsa_prepare;
 mod qsa_rows;
 pub mod qsa_sparse;
 pub mod ranked;

@@ -27,7 +27,7 @@ use mtplx_mlx::{QuantizedLinear, RowStable, narrow};
 use crate::attention::{Rope, apply_partial_rope};
 use crate::gqa_verify::GqaVerifySdpa;
 use crate::qsa_lanes::{self, Blocks};
-use crate::replay::{LayerReplay, Verdict};
+use crate::replay::{LaunchReplay, LayerReplay, Verdict};
 use crate::vision::VisionPrompt;
 use crate::weights::Weights;
 use crate::{Error, Result};
@@ -800,7 +800,7 @@ impl QsaIndexer {
     /// # Errors
     ///
     /// Fails when MLX rejects the shapes.
-    pub(crate) fn prepare(&self, qk: &Array, cos: &Array, sin: &Array) -> Result<(Array, Array)> {
+    fn split_qk(&self, qk: &Array) -> Result<(Array, Array)> {
         let rows = qk.shape()[1];
         let query_width = self.heads * self.head_dim;
         let q = qk
@@ -809,9 +809,35 @@ impl QsaIndexer {
         let k = qk
             .index((.., .., query_width..))
             .reshape(&[1, rows, self.head_dim])?;
+        Ok((q, k))
+    }
+
+    pub(crate) fn prepare(&self, qk: &Array, cos: &Array, sin: &Array) -> Result<(Array, Array)> {
+        let (q, k) = self.split_qk(qk)?;
         let q = rms_norm(q, Some(&self.q_norm), self.eps)?;
         let q = apply_partial_rope(&q, &cos.expand_dims(1)?, &sin.expand_dims(1)?)?;
         Ok((q, k))
+    }
+
+    /// The text query preparation as one Metal launch, with the float32 store
+    /// the score product reads; `None` for a geometry the kernel does not
+    /// serve or an S-Mode rotated mirror that needs element-type queries.
+    pub(crate) fn prepare_fused(
+        &self,
+        qk: &Array,
+        rope: &Rope,
+        start: i32,
+    ) -> Result<Option<(Array, Array)>> {
+        if self.rot8.is_some() || qk.shape()[1] > 16 {
+            return Ok(None);
+        }
+        let (q, k) = self.split_qk(qk)?;
+        let Some(q) =
+            crate::qsa_prepare::queries(&q, &self.q_norm, rope.inv_freq(), start, self.eps)?
+        else {
+            return Ok(None);
+        };
+        Ok(Some((q, k)))
     }
 
     /// `qk`'s prepared queries `[1, rows, heads, head_dim]` (`q_layernorm`,
@@ -828,6 +854,12 @@ impl QsaIndexer {
         rows: i32,
         vision: Option<&VisionPrompt>,
     ) -> Result<(Array, Array)> {
+        if vision.is_none()
+            && !LaunchReplay::enabled()
+            && let Some(prepared) = self.prepare_fused(qk, rope, start)?
+        {
+            return Ok(prepared);
+        }
         let (cos, sin) = match vision.filter(|_| rope.has_mrope()) {
             Some(vision) if start < vision.table_len() => {
                 let positions: Vec<[i32; 3]> = (start..start + rows)
@@ -993,6 +1025,20 @@ impl QsaIndexer {
             .as_ref()
             .ok_or_else(|| Error::Config("no raw QSA keys to pool".into()))?;
         let fresh = raw.index((.., nb_old * self.ratio..nb_total * self.ratio, ..));
+        if replay.is_none()
+            && cache.positions.is_none()
+            && let Some(blocks) = crate::qsa_prepare::pool(
+                &fresh,
+                &self.k_norm,
+                rope.inv_freq(),
+                nb_old,
+                self.ratio,
+                self.eps,
+            )?
+        {
+            let wide = blocks.as_dtype(Dtype::Float32)?;
+            return cache.write_pooled(&Pooled { blocks, wide }, nb_old, nb_total);
+        }
         let kept = match &cache.positions {
             Some(positions) if rope.has_mrope() => {
                 let at = (nb_old..nb_total)
@@ -1365,6 +1411,63 @@ pub(crate) mod tests {
     /// An indexer over a 256-wide hidden state.
     pub fn indexer(block_topk: i32) -> Result<QsaIndexer> {
         QsaIndexer::for_test(projection(5 * 128, 256, 3)?, block_topk)
+    }
+
+    /// The one-launch text query preparation gives the eager preparation's
+    /// element-type values, stored as float32, bit for bit.
+    #[test]
+    fn fused_query_prepare_matches_the_eager_one() -> Result<()> {
+        let indexer = indexer(512)?;
+        let rope = rope()?;
+        let rows = 5;
+        let qk = bf16_normal(&[1, rows, 5 * 128], 99)?;
+        let start = 4093;
+        let (cos, sin) = rope.cos_sin(start, rows)?;
+        let (q_eager, _) = indexer.prepare(&qk, &cos, &sin)?;
+        let q = qk.index((.., .., ..4 * 128)).reshape(&[1, rows, 4, 128])?;
+        let prepared =
+            crate::qsa_prepare::queries(&q, &indexer.q_norm, rope.inv_freq(), start, indexer.eps)?;
+        let Some(prepared) = prepared else {
+            return Err(Error::Config(
+                "the query-preparation kernel declined".into(),
+            ));
+        };
+        q_eager.eval()?;
+        prepared.eval()?;
+        assert!(prepared.eq_exact(&q_eager.as_dtype(Dtype::Float32)?)?);
+        Ok(())
+    }
+
+    /// The one-launch pooled key gives the eager block's element-type values,
+    /// element for element, bit for bit.
+    #[test]
+    fn fused_pool_prepare_matches_the_eager_one() -> Result<()> {
+        let indexer = indexer(512)?;
+        let rope = rope()?;
+        let blocks = 7;
+        let block_start = 4093;
+        let raw = bf16_normal(&[1, blocks * indexer.ratio, indexer.head_dim], 101)?;
+        let positions = arange::<_, i32>(block_start, block_start + blocks, 1)?
+            .multiply(Array::from_int(indexer.ratio))?;
+        let (cos, sin) = rope.cos_sin_of(&positions)?;
+        let eager = indexer.pool(&[raw.clone(), cos, sin])?;
+        let pooled = crate::qsa_prepare::pool(
+            &raw,
+            &indexer.k_norm,
+            rope.inv_freq(),
+            block_start,
+            indexer.ratio,
+            indexer.eps,
+        )?;
+        let Some(pooled) = pooled else {
+            return Err(Error::Config("the pool-key kernel declined".into()));
+        };
+        eager.blocks.eval()?;
+        eager.wide.eval()?;
+        pooled.eval()?;
+        assert!(pooled.eq_exact(&eager.blocks)?);
+        assert!(pooled.as_dtype(Dtype::Float32)?.eq_exact(&eager.wide)?);
+        Ok(())
     }
 
     /// The simd top-k selects the same 512-block set as the stock
