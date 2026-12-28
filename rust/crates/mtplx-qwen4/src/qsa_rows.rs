@@ -489,4 +489,89 @@ mod tests {
         case(4, 2052, 4096)?;
         Ok(())
     }
+
+    /// The gathered attention kernels against MLX's dense masked SDPA at the
+    /// 8K verify shape: the lane's cost, without the selector or projections.
+    #[test]
+    #[ignore]
+    fn rows_launches_bench() -> Result<()> {
+        use std::time::Instant;
+
+        use mtplx_mlx::mlx_rs::fast::{
+            ScaledDotProductAttentionMask, scaled_dot_product_attention,
+        };
+
+        let (heads, kv_heads, rows, dim, capacity, selected) = (16, 2, 4, 256, 8192, 2052);
+        let q = bf16(
+            noise((heads * rows * dim) as usize, 1),
+            &[1, heads, rows, dim],
+        )?;
+        let keys = bf16(
+            noise((kv_heads * capacity * dim) as usize, 2),
+            &[1, kv_heads, capacity, dim],
+        )?;
+        let values = keys.clone();
+        let mut tokens = Vec::with_capacity(rows as usize * selected as usize);
+        for _ in 0..rows {
+            tokens.extend(0..selected);
+        }
+        let idx = Array::from_slice(&tokens, &[rows, selected]);
+        let ok = Array::from_slice(&vec![true; tokens.len()], &[rows, selected]);
+        let lists = TokenLists { idx, ok };
+        let mut mask_values = vec![false; rows as usize * capacity as usize];
+        for row in 0..rows as usize {
+            let base = row * capacity as usize;
+            mask_values[base..base + selected as usize].fill(true);
+        }
+        let mask = Array::from_slice(&mask_values, &[1, 1, rows, capacity]);
+        let scale = 1.0f32 / 16.0;
+        let bench = |name: &str, mut f: Box<dyn FnMut() -> Result<Array>>| -> Result<()> {
+            for _ in 0..4 {
+                f()?.eval()?;
+            }
+            let t = Instant::now();
+            let n = 20;
+            for _ in 0..n {
+                f()?.eval()?;
+            }
+            println!(
+                "{name:20} {:8.3} ms/call",
+                t.elapsed().as_secs_f64() * 1e3 / n as f64
+            );
+            Ok(())
+        };
+        bench(
+            "qsa_rows x10",
+            Box::new(|| {
+                let mut outs = Vec::with_capacity(10);
+                for _ in 0..10 {
+                    outs.push(attention(&q, &keys, &values, &lists, RATIO, scale)?);
+                }
+                mtplx_mlx::mlx_rs::transforms::eval(outs.iter())?;
+                Ok(outs.pop().expect("ten outputs"))
+            }),
+        )?;
+        bench(
+            "dense SDPA x10",
+            Box::new(|| {
+                let mut outs = Vec::with_capacity(10);
+                for _ in 0..10 {
+                    outs.push(
+                        scaled_dot_product_attention(
+                            &q,
+                            &keys,
+                            &values,
+                            scale,
+                            ScaledDotProductAttentionMask::Array(&mask),
+                            None,
+                        )
+                        .map_err(Error::from)?,
+                    );
+                }
+                mtplx_mlx::mlx_rs::transforms::eval(outs.iter())?;
+                Ok(outs.pop().expect("ten outputs"))
+            }),
+        )?;
+        Ok(())
+    }
 }
