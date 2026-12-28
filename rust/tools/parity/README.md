@@ -829,6 +829,15 @@ QSA bank's actual block count. The port's actual-width argpartition is
 therefore the faster path here; the remaining 8K gap is the native/compiled
 verify, not this selector.
 
+**Compiled rope transposes do not fuse (2026-12-27).** Moving the main q/k
+transposes into `glue::rope_pair` kept the rotation bit-identical, but the 8K
+four-row block verify was about 14.86 ms a round against 14.64 ms before:
+MLX's compiled rope does not fuse the layout change into the elementwise
+rotation. The Python `qsa_q_heads` cut is a custom one-dispatch Metal kernel,
+not an extra transpose inside the compiled MLX function. That change is
+reverted. The remaining QSA prep cuts (`qsa_q_heads`, `qsa_idx_f32`) need the
+Python kernels ported, not glue rearrangement.
+
 **Quality with the final binary.** Against the fixed Python 3.1.0-fused reference, all
 six modes still give 10 of 10 cases identical: one-token, whole-launch, MTP depth 2 and
 3, block width 4 and 8, with acceptances 59.5%, 41.5%, 52.3% and 27.8% for the drafting
