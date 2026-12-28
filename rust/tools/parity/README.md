@@ -860,6 +860,19 @@ draft and acceptance counts were identical (148/78, 114/89, 206/59, 166/72,
 7.015, 7.962 and 5.315, a mean of 6.585 against 6.685 ms/token. That is about
 1.5%; it does not close the 8K gap to production's native/compiled verify.
 
+**The served window after the prep (2026-12-27).** A fresh three-round run
+(`/private/tmp/mtplx-rust-beat/final-window/final-r5.json`) kept the same
+arguments and still put the port ahead in five of six decode columns: short
+greedy 5.997 against 6.467 ms/token, long-2048 5.191 against 6.491, long-8192
+6.090 against 6.242, short sampled 5.697 against 6.224 and long-2048 sampled
+4.961 against 5.473. Production again won the 8K sampled column, 5.316 against
+5.825 (production/port **0.913**); the port's 8K sampled acceptance was 0.587.
+Both engines were faster than in the previous window, so the absolute times
+moved with machine state: the port's 8K sampled median fell from 6.305 to
+5.825 ms/token while production's fell from 6.230 to 5.316. The stable result
+is that the port wins the other five columns and loses 8K sampled; the gap is
+still production's native/compiled verify against the port's eager verify.
+
 **Quality with the final binary.** Against the fixed Python 3.1.0-fused reference, all
 six modes still give 10 of 10 cases identical: one-token, whole-launch, MTP depth 2 and
 3, block width 4 and 8, with acceptances 59.5%, 41.5%, 52.3% and 27.8% for the drafting
