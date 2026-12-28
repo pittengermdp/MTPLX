@@ -206,8 +206,9 @@ fn depth(status: &EngineStatus, live: &LiveSettings) -> Value {
     )
 }
 
-/// `DraftSemantics.to_dict` for the depth control.
-fn draft_control(status: &EngineStatus) -> Value {
+/// `DraftSemantics.to_dict` for the depth control: the descriptor's static
+/// default, not the live depth, as Python reports it.
+fn draft_control() -> Value {
     let labels: Vec<String> = (1..=DESCRIPTOR_MAX_DEPTH)
         .map(|n| format!("D{n}"))
         .collect();
@@ -215,7 +216,7 @@ fn draft_control(status: &EngineStatus) -> Value {
         "supported": true,
         "request_field": "depth",
         "display_label": "Draft depth",
-        "default": status.mtp_depth.unwrap_or(DEFAULT_DEPTH),
+        "default": DEFAULT_DEPTH,
         "minimum": 1,
         "maximum": DESCRIPTOR_MAX_DEPTH,
         "unit": "depth",
@@ -294,7 +295,6 @@ fn sampling_defaults(state: &AppState) -> Value {
 /// `model_controls_for_descriptor`: the model's controls in one object,
 /// whose parts the settings also carry at the top level.
 pub(crate) fn model_controls(state: &AppState) -> Value {
-    let status = state.backend.status();
     let facts = &state.pack_facts;
     json!({
         "schema_version": 1,
@@ -304,7 +304,7 @@ pub(crate) fn model_controls(state: &AppState) -> Value {
         "architecture_id": "native-contract-mtp",
         "support_level": "experimental_contract_gated",
         "display_name": "Native MTP",
-        "draft_control": draft_control(&status),
+        "draft_control": draft_control(),
         "sampling": sampling_defaults(state),
         "reasoning": reasoning_policy(),
         "tune": tune_policy(),
@@ -368,7 +368,11 @@ fn put_model(out: &mut Map<String, Value>, state: &AppState) {
     put(
         out,
         "generation_mode",
-        json!(live.generation_mode.as_deref().unwrap_or(running)),
+        json!(if running == "block-drafter" {
+            "block-drafter"
+        } else {
+            live.generation_mode.as_deref().unwrap_or(running)
+        }),
     );
     put(out, "depth", depth(&status, &live));
     put(out, "depth_max", json!(DESCRIPTOR_MAX_DEPTH));
@@ -382,15 +386,17 @@ fn put_model(out: &mut Map<String, Value>, state: &AppState) {
     put(out, "adaptive_depth_supported", json!(false));
     if running == "block-drafter" {
         put(out, "draft_control", Value::Null);
-        put(out, "block_draft_width", json!(status.block_width));
+    } else {
+        put(out, "draft_control", controls["draft_control"].clone());
+    }
+    if let Some(width) = status.block_width {
+        put(out, "block_draft_width", json!(width));
         let candidates: Vec<usize> = match status.block_width {
             Some(width) if status.adaptive_block_width && width > 4 => vec![4, width],
             Some(width) => vec![width],
             None => Vec::new(),
         };
         put(out, "block_draft_candidates", json!(candidates));
-    } else {
-        put(out, "draft_control", controls["draft_control"].clone());
     }
     put(out, "backend_id", json!("native_mtp"));
     put(out, "architecture_id", json!("native-contract-mtp"));

@@ -104,7 +104,7 @@ enum Command {
         /// width 6's 15.224 -- so 4 is the better single constant, and 20% better than 6 where
         /// production actually serves. Python's own width is 8, reached adaptively, and it can
         /// afford it because its per-row verify is cheaper than this port's.
-        #[arg(long, default_value_t = 0, conflicts_with = "mtp_depth")]
+        #[arg(long, default_value_t = 0)]
         block_width: usize,
         /// Narrow the drafted width to 4 rows once a prompt reaches 2,048 tokens, instead of
         /// serving one width at every context length. Off by default.
@@ -382,7 +382,21 @@ fn main() -> Result<ExitCode> {
             enable_thermal_poll,
             production,
         } => {
-            let (mtp_depth, block_width) = production.effective_drafters(mtp_depth, block_width)?;
+            let pack = mtplx_models::resolve::resolve_pack(
+                &pack,
+                &mtplx_models::local::model_root(model_dir.as_deref()),
+            )?;
+            let has_block = pack.join("block_drafter/config.json").is_file();
+            let (mtp_depth, mut block_width) =
+                production.effective_drafters(mtp_depth, block_width)?;
+            let mut adaptive_block_width = adaptive_block_width;
+            if block_width == 0
+                && let Some(width) = production.auto_block_width(has_block)
+            {
+                block_width = width;
+                adaptive_block_width = true;
+            }
+            let mode = production.draft_mode();
             let sampled_speculation =
                 sampled_speculation || production.sampled_speculation_default();
             let mut scheduler = mtplx_engine::scheduler::SchedulerConfig {
@@ -393,10 +407,7 @@ fn main() -> Result<ExitCode> {
                 scheduler.max_lanes = max_lanes;
             }
             serve(ServeOptions {
-                pack: &mtplx_models::resolve::resolve_pack(
-                    &pack,
-                    &mtplx_models::local::model_root(model_dir.as_deref()),
-                )?,
+                pack: &pack,
                 host: &host,
                 port,
                 model_id,
@@ -413,6 +424,7 @@ fn main() -> Result<ExitCode> {
                 config: mtplx_engine::EngineConfig {
                     mtp_depth,
                     block_width,
+                    mode,
                     adaptive_block_width,
                     sampled_speculation,
                     draft_temperature,
@@ -738,11 +750,10 @@ mod tests {
             assert!(serve_line(&[flag, "--mtp-depth", "0"]).is_err());
             assert!(serve_line(&[flag, "--block-width", "4"]).is_ok());
         }
-        // `--mtp-depth` conflicts with `--block-width`, so clap drops the
-        // requirement and the check is what refuses the line.
         let flag = "--adaptive-block-width";
-        let error = serve_line(&[flag, "--mtp-depth", "3"]).expect_err("refused with MTP");
-        assert!(error.to_string().contains(flag), "{error}");
+        assert!(serve_line(&[flag, "--mtp-depth", "3"]).is_err());
+        // Both drafters load together; adaptive width needs the block one.
+        assert!(serve_line(&[flag, "--block-width", "8", "--mtp-depth", "3"]).is_ok());
         assert!(serve_line(&["--sampled-speculation", "--mtp-depth", "3"]).is_ok());
         assert!(serve_line(&["--mtp-depth", "3"]).is_ok());
         assert!(serve_line(&["--block-width", "4"]).is_ok());
@@ -852,6 +863,27 @@ mod tests {
                 .effective_drafters(mtp_depth, 0)
                 .expect("generation mode"),
             (2, 0)
+        );
+        assert_eq!(production.draft_mode(), mtplx_engine::DraftMode::Auto);
+        assert_eq!(production.auto_block_width(true), Some(8));
+        assert_eq!(production.auto_block_width(false), None);
+        assert_eq!(
+            production
+                .effective_drafters(mtp_depth, 8)
+                .expect("both drafters"),
+            (2, 8)
+        );
+        let mut block_only = production.clone();
+        block_only.generation_mode = Some("block-drafter".into());
+        assert_eq!(
+            block_only
+                .effective_drafters(0, 0)
+                .expect("block default width"),
+            (0, 8)
+        );
+        assert_eq!(
+            block_only.draft_mode(),
+            mtplx_engine::DraftMode::BlockDrafter
         );
         assert!(production.sampled_speculation_default());
         assert_eq!(production.max_lanes(), Some(1));

@@ -9,6 +9,7 @@
 
 use anyhow::{Result, bail};
 use clap::Args;
+use mtplx_engine::DraftMode;
 use serde_json::{Map, Value, json};
 
 /// The Python production flags the Rust server understands.
@@ -278,6 +279,10 @@ impl ProductionFlags {
 
     /// The drafter depths/widths the generation mode asks for.
     ///
+    /// Python loads both drafters when the pack carries both and selects the
+    /// active one at run time, so a generation mode only supplies a missing
+    /// default and never removes the other drafter.
+    ///
     /// # Errors
     ///
     /// Fails for an unknown mode or a mode that conflicts with a drafter.
@@ -290,31 +295,9 @@ impl ProductionFlags {
             return Ok((mtp_depth, block_width));
         };
         match mode.trim().to_ascii_lowercase().replace('_', "-").as_str() {
-            "ar" => {
-                if mtp_depth > 0 || block_width > 0 {
-                    bail!("--generation-mode ar conflicts with a loaded drafter");
-                }
-                Ok((0, 0))
-            }
-            "mtp" => {
-                if block_width > 0 {
-                    bail!(
-                        "the Rust port loads one drafter at a time; --generation-mode mtp conflicts with --block-width"
-                    );
-                }
-                Ok((if mtp_depth > 0 { mtp_depth } else { 2 }, 0))
-            }
-            "block-drafter" => {
-                if mtp_depth > 0 {
-                    bail!(
-                        "the Rust port loads one drafter at a time; --generation-mode block-drafter conflicts with --depth"
-                    );
-                }
-                if block_width == 0 {
-                    bail!("--generation-mode block-drafter needs --block-width");
-                }
-                Ok((0, block_width))
-            }
+            "ar" => Ok((mtp_depth, block_width)),
+            "mtp" => Ok((if mtp_depth > 0 { mtp_depth } else { 2 }, block_width)),
+            "block-drafter" => Ok((mtp_depth, if block_width > 0 { block_width } else { 8 })),
             other => bail!("unknown --generation-mode {other}; expected ar, mtp or block-drafter"),
         }
     }
@@ -342,6 +325,46 @@ impl ProductionFlags {
                 "mtp" | "block-drafter"
             )
         })
+    }
+
+    /// The engine mode the launch selects.
+    ///
+    /// Python's default `--speculation auto` makes an installed block drafter
+    /// the active one even with `--generation-mode mtp`, which is how the live
+    /// production service reports `block-drafter` while its launch line says
+    /// `mtp`. `Auto` keeps that preference, and falls back to whichever
+    /// drafter actually loaded.
+    #[must_use]
+    pub fn draft_mode(&self) -> DraftMode {
+        match self.generation_mode.as_deref() {
+            Some(mode) if mode.trim().eq_ignore_ascii_case("ar") => DraftMode::Ar,
+            Some(mode)
+                if mode
+                    .trim()
+                    .to_ascii_lowercase()
+                    .replace('_', "-")
+                    .eq("block-drafter") =>
+            {
+                DraftMode::BlockDrafter
+            }
+            _ => DraftMode::Auto,
+        }
+    }
+
+    /// The block-drafter width Python installs by default: the turbo profile
+    /// loads the width-8 drafter whenever the pack has one and the launch is
+    /// not AR-only, with adaptive capping to 4 rows on long prompts.
+    #[must_use]
+    pub fn auto_block_width(&self, has_block: bool) -> Option<usize> {
+        let turbo = self
+            .profile
+            .as_deref()
+            .is_some_and(|profile| profile.trim().eq_ignore_ascii_case("turbo"));
+        let ar = self
+            .generation_mode
+            .as_deref()
+            .is_some_and(|mode| mode.trim().eq_ignore_ascii_case("ar"));
+        (turbo && has_block && !ar).then_some(8)
     }
 
     /// Apply the flags that select engine kernels or process settings. The

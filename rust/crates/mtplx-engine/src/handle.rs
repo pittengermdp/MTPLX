@@ -178,6 +178,9 @@ pub struct EngineStatus {
     /// is loaded.
     #[serde(default)]
     pub block_width: Option<usize>,
+    /// The active generation mode the settings select.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub generation_mode: Option<String>,
     /// Whether the drafted width is capped by context length. Reported so an arm's configuration can
     /// be read back from the served response rather than trusted from its command line.
     #[serde(default)]
@@ -294,8 +297,11 @@ pub struct EngineConfig {
     pub mtp_depth: usize,
     /// Load the pack's block drafter and verify this many rows a round (the
     /// anchor and `block_width - 1` drafts) for greedy requests; 0 leaves it
-    /// off. Only one of the two drafters can be on.
+    /// off. Both drafters can be loaded; [`DraftMode`] selects the active one.
     pub block_width: usize,
+    /// Which loaded drafter a forward uses; `Auto` keeps the old preference
+    /// for the block drafter when both are loaded.
+    pub mode: DraftMode,
     /// The startup warm-up generation's token budget, run before the engine
     /// reports ready; 0 skips the warm-up.
     pub warmup_tokens: usize,
@@ -325,6 +331,52 @@ pub struct EngineConfig {
     pub scheduler: SchedulerConfig,
 }
 
+/// Which drafter the engine uses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DraftMode {
+    /// The block drafter when both are loaded, else MTP, else no draft.
+    #[default]
+    Auto,
+    /// One token at a time, even when drafters are loaded.
+    Ar,
+    /// The MTP head, when loaded.
+    Mtp,
+    /// The block drafter, when loaded.
+    BlockDrafter,
+}
+
+impl DraftMode {
+    /// The wire name Python's settings and health carry.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Ar => "ar",
+            Self::Mtp => "mtp",
+            Self::BlockDrafter => "block-drafter",
+        }
+    }
+
+    /// The mode to run with, given whether each drafter is loaded.
+    #[must_use]
+    pub const fn resolve(self, mtp: bool, block: bool) -> Self {
+        match self {
+            Self::Auto => {
+                if block {
+                    Self::BlockDrafter
+                } else if mtp {
+                    Self::Mtp
+                } else {
+                    Self::Ar
+                }
+            }
+            Self::Mtp if mtp => Self::Mtp,
+            Self::BlockDrafter if block => Self::BlockDrafter,
+            _ => Self::Ar,
+        }
+    }
+}
+
 /// Prompt length at or above which a drafted round is capped to [`LONG_CONTEXT_ROWS`]. Measured
 /// between the ~40-token arm, where wide and narrow tie, and the ~10K-token arm, where narrow wins
 /// by 20%; the verify cost grows smoothly with context per row, so the switch is placed well below
@@ -346,6 +398,13 @@ impl EngineConfig {
         }
     }
 
+    /// The mode this config runs in, given the drafters the model carries.
+    #[must_use]
+    pub fn effective_mode(&self, mtp: bool, block: bool) -> DraftMode {
+        self.mode
+            .resolve(mtp && self.mtp_depth > 0, block && self.block_width > 0)
+    }
+
     /// How a generating request of `prompt_tokens` chooses its tokens, given
     /// the `drafters` the loaded pack carries.
     ///
@@ -365,29 +424,32 @@ impl EngineConfig {
         let greedy = sampler.is_greedy();
         let drafted = greedy || self.sampled_speculation;
         if drafted && !logprobs {
-            if self.block_width > 0 && drafters.block {
-                return LaneMode::Block {
-                    // The width is chosen per request, so a long prompt drafts fewer rows than a
-                    // short one; see `LONG_CONTEXT_ROWS`.
-                    width: self.drafted_width(prompt_tokens),
-                    // A greedy request keeps the argmax chain it always ran; a
-                    // sampled one drafts and verifies by chain rejection, which
-                    // needs the request's own sampler to price `p`.
-                    sampler: (!greedy).then_some(sampler),
-                    draft_temperature: self.proposal_temperature(),
-                };
-            }
-            if self.mtp_depth > 0 && drafters.mtp {
-                if greedy {
-                    return LaneMode::Mtp(self.mtp_depth);
-                }
-                if sampler.has_top_k() {
-                    return LaneMode::MtpSampled {
-                        depth: self.mtp_depth,
-                        sampler,
+            match self.effective_mode(drafters.mtp, drafters.block) {
+                DraftMode::BlockDrafter => {
+                    return LaneMode::Block {
+                        // The width is chosen per request, so a long prompt drafts fewer rows than a
+                        // short one; see `LONG_CONTEXT_ROWS`.
+                        width: self.drafted_width(prompt_tokens),
+                        // A greedy request keeps the argmax chain it always ran; a
+                        // sampled one drafts and verifies by chain rejection, which
+                        // needs the request's own sampler to price `p`.
+                        sampler: (!greedy).then_some(sampler),
                         draft_temperature: self.proposal_temperature(),
                     };
                 }
+                DraftMode::Mtp => {
+                    if greedy {
+                        return LaneMode::Mtp(self.mtp_depth);
+                    }
+                    if sampler.has_top_k() {
+                        return LaneMode::MtpSampled {
+                            depth: self.mtp_depth,
+                            sampler,
+                            draft_temperature: self.proposal_temperature(),
+                        };
+                    }
+                }
+                DraftMode::Auto | DraftMode::Ar => {}
             }
         }
         LaneMode::OneToken(sampler)
@@ -420,6 +482,12 @@ enum Job {
     /// Boxed: a request is several times the size of a bank command.
     Generate(Box<Request>),
     Bank(BankCommand, mpsc::SyncSender<BankWork>),
+    /// Change the active drafter or MTP depth between requests.
+    Configure {
+        mode: DraftMode,
+        mtp_depth: usize,
+        reply: mpsc::SyncSender<std::result::Result<(), String>>,
+    },
 }
 
 /// What the engine thread did with a [`BankCommand`], for the caller's thread
@@ -537,6 +605,7 @@ impl EngineHandle {
             vision_resident_bytes: None,
             mtp_depth: None,
             block_width: None,
+            generation_mode: None,
             adaptive_block_width: false,
             sampled_speculation: false,
             draft_temperature: None,
@@ -603,6 +672,32 @@ impl EngineHandle {
             Err(mpsc::RecvTimeoutError::Disconnected) => return Err(Error::Stopped),
         };
         Ok(answer(work))
+    }
+
+    /// Change the active drafter and MTP depth on the engine thread, between
+    /// scheduler steps, and wait for the answer.
+    ///
+    /// # Errors
+    ///
+    /// Fails for a mode or depth the loaded drafters cannot serve, when no
+    /// answer comes in time, or when the engine thread has stopped.
+    pub fn configure(&self, mode: DraftMode, mtp_depth: usize) -> Result<()> {
+        let (sender, receiver) = mpsc::sync_channel(1);
+        self.jobs
+            .send(Job::Configure {
+                mode,
+                mtp_depth,
+                reply: sender,
+            })
+            .map_err(|_| Error::Stopped)?;
+        match receiver.recv_timeout(Duration::from_secs(5)) {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(message)) => Err(Error::Request(message)),
+            Err(mpsc::RecvTimeoutError::Timeout) => Err(Error::Request(
+                "the engine did not answer the settings change in time".into(),
+            )),
+            Err(mpsc::RecvTimeoutError::Disconnected) => Err(Error::Stopped),
+        }
     }
 
     /// A snapshot of the engine's status.
@@ -714,6 +809,12 @@ fn run(
         s.prefill_width = Some(engine.prefill_width());
         s.mtp_depth = (config.mtp_depth > 0).then_some(config.mtp_depth);
         s.block_width = (config.block_width > 0).then_some(config.block_width);
+        s.generation_mode = Some(
+            config
+                .effective_mode(config.mtp_depth > 0, config.block_width > 0)
+                .as_str()
+                .to_owned(),
+        );
         s.adaptive_block_width = config.adaptive_block_width;
         s.sampled_speculation = config.sampled_speculation;
         s.draft_temperature = (config.draft_temperature > 0.0).then_some(config.draft_temperature);
@@ -793,11 +894,6 @@ fn load_engine(
 ) -> Result<Engine> {
     let _span = tracing::debug_span!("engine.load").entered();
     let mut engine = Engine::load_with(pack, tokenizer)?;
-    if config.mtp_depth > 0 && config.block_width > 0 {
-        return Err(crate::Error::Request(
-            "the MTP head and the block drafter cannot both be on".into(),
-        ));
-    }
     if config.mtp_depth > 0 {
         engine.enable_mtp()?;
     }
@@ -823,6 +919,9 @@ fn fail_queued(jobs: &Receiver<Job>, status: &RwLock<EngineStatus>, message: &st
             }
             Job::Bank(_, reply) => {
                 let _ = reply.send(BankWork::Done(BankAnswer::NoBank));
+            }
+            Job::Configure { reply, .. } => {
+                let _ = reply.send(Err(format!("the model failed to load: {message}")));
             }
         }
     }
@@ -999,7 +1098,54 @@ impl<'a> Serving<'a> {
                 self.publish();
                 let _ = reply.send(work);
             }
+            Job::Configure {
+                mode,
+                mtp_depth,
+                reply,
+            } => {
+                let result = self.configure(mode, mtp_depth);
+                let _ = reply.send(result);
+            }
         }
+    }
+
+    /// Change the active drafter and MTP depth between scheduler steps.
+    fn configure(&mut self, mode: DraftMode, mtp_depth: usize) -> std::result::Result<(), String> {
+        let mtp_loaded = self.engine.mtp_enabled();
+        let block_loaded = self.engine.block_size().is_some() && self.config.block_width > 0;
+        let resolved = match mode {
+            DraftMode::Auto => DraftMode::Auto.resolve(mtp_loaded, block_loaded),
+            DraftMode::Ar => DraftMode::Ar,
+            DraftMode::Mtp => {
+                if !mtp_loaded {
+                    return Err("generation_mode 'mtp' requires a runtime loaded with MTP".into());
+                }
+                if mtp_depth == 0 {
+                    return Err("depth must be at least 1".into());
+                }
+                DraftMode::Mtp
+            }
+            DraftMode::BlockDrafter => {
+                if !block_loaded {
+                    return Err(
+                        "generation_mode 'block-drafter' requires a runtime loaded with the block drafter"
+                            .into(),
+                    );
+                }
+                DraftMode::BlockDrafter
+            }
+        };
+        self.config.mode = resolved;
+        if mtp_loaded {
+            self.config.mtp_depth = mtp_depth;
+        }
+        update(self.status, |status| {
+            status.generation_mode = Some(resolved.as_str().to_owned());
+            if mtp_loaded {
+                status.mtp_depth = Some(mtp_depth);
+            }
+        });
+        Ok(())
     }
 
     /// Run `command` against the bank, between scheduler steps. The store's
@@ -1534,8 +1680,8 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::{
-        Drafters, EngineConfig, Job, LONG_CONTEXT_ROWS, LONG_CONTEXT_TOKENS, RecvTimeoutError,
-        next_job, trace_switch,
+        DraftMode, Drafters, EngineConfig, Job, LONG_CONTEXT_ROWS, LONG_CONTEXT_TOKENS,
+        RecvTimeoutError, next_job, trace_switch,
     };
     use crate::memory::Keepalive;
     use crate::{LaneMode, Sampler, SamplingParams};
@@ -1810,5 +1956,61 @@ mod tests {
         ));
         let mode = c.lane_mode(sampled(), 100, true, BLOCK_ONLY);
         assert!(keeps_its_sampler(&mode));
+    }
+
+    /// With both drafters loaded, the explicit mode chooses the lane and
+    /// `Auto` keeps the block drafter preference; a mode whose drafter is not
+    /// loaded falls back to one-token decoding.
+    #[test]
+    fn both_drafters_load_and_the_mode_selects_the_lane() {
+        let both = Drafters {
+            block: true,
+            mtp: true,
+        };
+        let base = EngineConfig {
+            mtp_depth: 2,
+            block_width: 8,
+            ..EngineConfig::default()
+        };
+        assert!(matches!(
+            base.lane_mode(greedy(), 100, false, both),
+            LaneMode::Block { width: 8, .. }
+        ));
+        let mtp = EngineConfig {
+            mode: DraftMode::Mtp,
+            ..base
+        };
+        assert!(matches!(
+            mtp.lane_mode(greedy(), 100, false, both),
+            LaneMode::Mtp(2)
+        ));
+        let block = EngineConfig {
+            mode: DraftMode::BlockDrafter,
+            ..base
+        };
+        assert!(matches!(
+            block.lane_mode(greedy(), 100, false, both),
+            LaneMode::Block { width: 8, .. }
+        ));
+        let ar = EngineConfig {
+            mode: DraftMode::Ar,
+            ..base
+        };
+        assert!(matches!(
+            ar.lane_mode(greedy(), 100, false, both),
+            LaneMode::OneToken(_)
+        ));
+        assert!(matches!(
+            mtp.lane_mode(greedy(), 100, false, BLOCK_ONLY),
+            LaneMode::OneToken(_)
+        ));
+        assert!(matches!(
+            block.lane_mode(greedy(), 100, false, MTP_ONLY),
+            LaneMode::OneToken(_)
+        ));
+        assert_eq!(base.effective_mode(true, true), DraftMode::BlockDrafter);
+        assert_eq!(base.effective_mode(true, false), DraftMode::Mtp);
+        assert_eq!(base.effective_mode(false, false), DraftMode::Ar);
+        assert_eq!(ar.effective_mode(true, true), DraftMode::Ar);
     }
 }

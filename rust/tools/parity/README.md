@@ -3478,7 +3478,7 @@ and 4 accepted, and the session bank reported its 48-entry / 48 GiB limits.
   `tool_prompt_mode: native`, `tool_contract_active: false`. A production
   line is accepted, but tool-using clients do not yet get the hybrid
   contract. This is the largest daily-workload behavior gap.
-- The port still loads one drafter. The live server has both the MTP head
+- At batch 1 the port still loaded one drafter (closed in batch 2). The live server has both the MTP head
   (depth 2) and the block drafter (width 8, candidates 4 and 8) loaded and is
   currently switched to `block-drafter`; the Rust CLI's production line
   starts MTP depth 2. Runtime `generation_mode`/depth/draft-width switching
@@ -3513,3 +3513,38 @@ and 4 accepted, and the session bank reported its 48-entry / 48 GiB limits.
   FRSPEC compact 4-bit table is its own implementation, but the live
   `draft_lm_head` health receipt and any production-only draft-head
   numerical lanes still need a side-by-side check.
+
+### Production parity, batch 2: both drafters and live mode/depth switching (2026-12-28)
+
+The authoritative Python behavior was read from the installed live service
+(`Library/Application Support/MTPLX/runtime-venv/.../mtplx/server/openai.py`),
+not only from the worktree. Its settings coercion accepts `generation_mode`
+`mtp` or `ar` only. With the block drafter loaded and speculation on auto, a
+posted `mtp` still runs block-drafter, while `ar` turns speculation off; the
+settings show block-drafter whenever that lane is active. An already-active
+`block-drafter` value is skipped as a dashboard echo-back before coercion.
+The launch's `--generation-mode mtp` and default `--speculation auto` are why
+the live server reports block-drafter.
+
+The Rust engine now loads both the MTP head and the block drafter. A
+[`DraftMode`](../crates/mtplx-engine/src/handle.rs) selects the lane per
+generation, `Auto` keeps the block-drafter preference Python's auto
+speculation has, and a configure job changes the mode and MTP depth between
+scheduler steps. The server maps settings the same way as Python: `ar`
+disables drafting, `mtp` resolves to block-drafter when that drafter is
+loaded and to MTP otherwise, block-drafter echo is skipped while active, and
+other values are refused with Python's message. The production CLI loads
+width 8 with adaptive capping to 4 on long prompts under `--profile turbo`
+when the pack has `block_drafter/config.json`, matching the live width and
+candidates.
+
+Verified with the verbatim production line and live environment on port 8098
+(fan control forbidden): `/health` reported `block-drafter`, depth 2, block
+width 8, available modes ar/mtp/block-drafter; settings carried 65 keys,
+`draft_control: null`, `block_draft_width: 8`, candidates `[4, 8]`. Posting
+`mtp` kept block-drafter, posting `block-drafter` while active was a 200
+no-op, posting `ar` stopped speculation (a chat request then had no
+speculation stats), and posting `mtp` restored block-drafter (the next chat
+request drafted 11 tokens and accepted 4). Depth changed live from 2 to 3 and
+back. `auto` and depth 9 returned Python's 400 messages. Engine handle tests
+(12), server contract tests (7 of 7) and CLI tests (165) pass.

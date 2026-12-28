@@ -24,7 +24,7 @@ use mtplx_api::compute_mode::{self, ProfileIdentity};
 use mtplx_api::settings::{MUTABLE_KEYS, RESTART_REQUIRED_KEYS, validate_update};
 use mtplx_api::sse::SseFrame;
 use mtplx_api::thinking_budget::ClientBudget;
-use mtplx_engine::{EngineState, EngineStatus};
+use mtplx_engine::{DraftMode, EngineState, EngineStatus};
 use serde_json::{Map, Value, json};
 
 use crate::AppState;
@@ -406,10 +406,17 @@ pub(crate) fn chat_preview(body: &Value) -> String {
 
 pub(crate) fn generation_mode(state: &AppState) -> &'static str {
     let status = state.backend.status();
-    if status.mtp_depth.is_some() {
-        "mtp"
-    } else if status.block_width.is_some() {
+    if let Some(mode) = status.generation_mode.as_deref() {
+        return match mode {
+            "mtp" => "mtp",
+            "block-drafter" => "block-drafter",
+            _ => "ar",
+        };
+    }
+    if status.block_width.is_some() && status.mtp_depth.is_none() {
         "block-drafter"
+    } else if status.mtp_depth.is_some() {
+        "mtp"
     } else {
         "ar"
     }
@@ -425,43 +432,96 @@ pub(crate) fn wide(value: f32) -> f64 {
 /// (`_mtplx_apply_settings_payload`). The Rust engine keeps the draft mode
 /// and depth `serve` started with, so a change to either is refused as
 /// Python refuses one to a fixed installed depth (409).
-fn engine_refusal(state: &AppState, updates: &[(String, Value)]) -> Option<ApiError> {
-    let installed = state.backend.status().mtp_depth;
-    let running = generation_mode(state);
+fn engine_update(
+    state: &AppState,
+    updates: &[(String, Value)],
+) -> Result<Option<(DraftMode, usize)>, ApiError> {
+    let status = state.backend.status();
+    let live = state.live_settings();
+    let mut mode = generation_mode(state).to_owned();
+    let mut depth = live
+        .depth
+        .unwrap_or_else(|| i64::try_from(status.mtp_depth.unwrap_or(2)).unwrap_or(2));
+    let mut change = false;
     for (key, value) in updates {
-        match (key.as_str(), value.as_str()) {
-            ("generation_mode", Some("mtp")) if installed.is_none() => {
-                return Some(ApiError::bad_request(
-                    "generation_mode 'mtp' requires a runtime loaded with MTP",
-                ));
+        match key.as_str() {
+            "generation_mode" => {
+                let Some(requested) = value.as_str() else {
+                    return Err(ApiError::validation(
+                        "generation_mode must be a string",
+                        Some("generation_mode".into()),
+                    ));
+                };
+                let normalized = requested.trim().to_ascii_lowercase().replace('_', "-");
+                match normalized.as_str() {
+                    "ar" => {}
+                    "mtp" => {
+                        if status.mtp_depth.is_none() {
+                            return Err(ApiError::bad_request(
+                                "generation_mode 'mtp' requires a runtime loaded with MTP",
+                            ));
+                        }
+                    }
+                    "block-drafter" => {
+                        if status.block_width.is_none() {
+                            return Err(ApiError::bad_request(
+                                "generation_mode 'block-drafter' requires a runtime loaded with the block drafter",
+                            ));
+                        }
+                    }
+                    other => {
+                        return Err(ApiError::bad_request(format!(
+                            "unknown generation_mode {other:?}; expected ar, mtp or block-drafter"
+                        )));
+                    }
+                }
+                // Python's generation mode only names the request policy:
+                // with the block drafter loaded and speculation on auto, a
+                // posted `mtp` still runs block-drafter, and only `ar` turns
+                // speculation off. `Auto` keeps that preference.
+                mode = if normalized == "ar" {
+                    "ar".into()
+                } else if status.block_width.is_some() {
+                    "block-drafter".into()
+                } else {
+                    "mtp".into()
+                };
+                change = true;
             }
-            ("generation_mode", Some(mode)) if mode != running => {
-                return Some(ApiError::http(
-                    409,
-                    format!(
-                        "the Rust engine keeps the generation mode serve started with ({running}); restart serve to change it"
-                    ),
-                ));
+            "depth" => {
+                let Some(asked) = value.as_i64() else {
+                    return Err(ApiError::validation(
+                        "depth must be an integer",
+                        Some("depth".into()),
+                    ));
+                };
+                if !(1..=5).contains(&asked) {
+                    return Err(ApiError::bad_request(
+                        "depth must be between 1 and 5 for the loaded model",
+                    ));
+                }
+                depth = asked;
+                change = true;
             }
-            ("adaptive_policy", Some(policy)) if policy != "none" => {
-                return Some(ApiError::bad_request(
-                    "qwen3_next owns its draft policy; adaptive_policy must be 'none' for the loaded model",
-                ));
-            }
-            ("depth", _) => {
-                if let (Some(depth), Some(asked)) = (installed, value.as_i64())
-                    && usize::try_from(asked).ok() != Some(depth)
-                {
-                    return Some(ApiError::http(
-                        409,
-                        format!("mtp has a fixed installed depth of {depth}"),
+            "adaptive_policy" => {
+                if value.as_str() != Some("none") {
+                    return Err(ApiError::bad_request(
+                        "qwen3_next owns its draft policy; adaptive_policy must be 'none' for the loaded model",
                     ));
                 }
             }
             _ => {}
         }
     }
-    None
+    if !change {
+        return Ok(None);
+    }
+    let mode = match mode.as_str() {
+        "mtp" => DraftMode::Mtp,
+        "block-drafter" => DraftMode::BlockDrafter,
+        _ => DraftMode::Ar,
+    };
+    Ok(Some((mode, usize::try_from(depth).unwrap_or(2))))
 }
 
 /// `GET /v1/mtplx/settings` (and `/mtplx/settings`).
@@ -477,7 +537,7 @@ pub(crate) async fn settings_post(
     State(state): State<Arc<AppState>>,
     body: axum::body::Bytes,
 ) -> Response {
-    let updates = match json_body(&body).and_then(|body| {
+    let (updates, engine_change) = match json_body(&body).and_then(|body| {
         let Value::Object(mut payload) = body else {
             return Err(ApiError::validation(
                 "Input should be a valid dictionary or object to extract fields from",
@@ -494,11 +554,17 @@ pub(crate) async fn settings_post(
             payload.remove("generation_mode");
         }
         let updates = validate_update(&payload)?;
-        engine_refusal(&state, &updates).map_or(Ok(updates), Err)
+        let engine_change = engine_update(&state, &updates)?;
+        Ok((updates, engine_change))
     }) {
-        Ok(updates) => updates,
+        Ok((updates, engine_change)) => (updates, engine_change),
         Err(error) => return error_response(&error),
     };
+    if let Some((mode, depth)) = engine_change
+        && let Err(error) = state.backend.configure(mode, depth)
+    {
+        return error_response(&ApiError::bad_request(error.to_string()));
+    }
     let applied = state.update_settings(&updates);
     let mut answer = crate::settings_view::body(&state);
     if !applied.is_empty() {
@@ -580,6 +646,14 @@ pub(crate) async fn health(State(state): State<Arc<AppState>>) -> Json<Value> {
     body.insert("model".into(), json!(state.model_id));
     body.insert("model_path".into(), json!(telemetry.model_path));
     body.insert("generation_mode".into(), json!(generation_mode(&state)));
+    let mut modes = vec!["ar"];
+    if engine.mtp_depth.is_some() {
+        modes.push("mtp");
+    }
+    if engine.block_width.is_some() {
+        modes.push("block-drafter");
+    }
+    body.insert("available_generation_modes".into(), json!(modes));
     body.insert("load_mtp".into(), json!(engine.mtp_depth.is_some()));
     body.insert("mtp_enabled".into(), json!(engine.mtp_depth.is_some()));
     body.insert("depth".into(), json!(engine.mtp_depth.unwrap_or(0)));

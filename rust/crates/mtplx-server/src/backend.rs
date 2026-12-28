@@ -12,9 +12,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use mtplx_engine::{
-    BankAnswer, BankCommand, BankEntryReport, BankLimits, BankReport, BankStats, EngineHandle,
-    EngineStatus, Event, FinishReason, FirstLogprobs, Generation, LastLookup, MlxCacheCleanup,
-    PromptScores, Request, SessionOutcome, Steer,
+    BankAnswer, BankCommand, BankEntryReport, BankLimits, BankReport, BankStats, DraftMode,
+    EngineHandle, EngineStatus, Event, FinishReason, FirstLogprobs, Generation, LastLookup,
+    MlxCacheCleanup, PromptScores, Request, SessionOutcome, Steer,
 };
 use serde_json::json;
 use tokenizers::Tokenizer;
@@ -45,6 +45,15 @@ pub trait Backend: Send + Sync {
     fn bank(&self, _command: BankCommand, _timeout: Duration) -> mtplx_engine::Result<BankAnswer> {
         Ok(BankAnswer::NoBank)
     }
+
+    /// Change the active drafter and MTP depth between requests.
+    ///
+    /// # Errors
+    ///
+    /// Fails for a mode or depth the loaded drafters cannot serve.
+    fn configure(&self, _mode: DraftMode, _mtp_depth: usize) -> mtplx_engine::Result<()> {
+        Ok(())
+    }
 }
 
 impl Backend for EngineHandle {
@@ -62,6 +71,10 @@ impl Backend for EngineHandle {
 
     fn bank(&self, command: BankCommand, timeout: Duration) -> mtplx_engine::Result<BankAnswer> {
         Self::bank(self, command, timeout)
+    }
+
+    fn configure(&self, mode: DraftMode, mtp_depth: usize) -> mtplx_engine::Result<()> {
+        Self::configure(self, mode, mtp_depth)
     }
 }
 

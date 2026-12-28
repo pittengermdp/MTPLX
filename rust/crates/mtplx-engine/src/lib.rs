@@ -37,8 +37,8 @@ pub use bank::{
 };
 pub use copy::{ContextCopy, CopyStats};
 pub use handle::{
-    BankAnswer, BankCommand, EngineConfig, EngineHandle, EngineState, EngineStatus, Event,
-    MlxCacheCleanup, Request,
+    BankAnswer, BankCommand, DraftMode, EngineConfig, EngineHandle, EngineState, EngineStatus,
+    Event, MlxCacheCleanup, Request,
 };
 pub use lane::{DecodeBatching, Lane, LaneMode, RoundOutcome};
 pub use mtp::SpecStats;
