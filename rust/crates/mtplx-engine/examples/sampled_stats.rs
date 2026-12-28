@@ -6,10 +6,11 @@
 //! ```
 //!
 //! Arguments: prompt tokens (default 8249), draft temperature (1.0), runs (3),
-//! mode (`block` or `mtp`), and the MTP depth (2). The prompt is the synthetic
-//! id range `1000..`, so acceptance varies with the sampler's seed; the
-//! per-round draft, verify and chain times are the phase costs this tool
-//! reports. The sampling law is production's (`1.0`, `0.95`, `20`).
+//! mode (`block` or `mtp`), the block width (4) or MTP depth (2). The prompt
+//! is the synthetic id range `1000..`, so acceptance varies with the
+//! sampler's seed; the per-round draft, verify and chain times are the phase
+//! costs this tool reports. The sampling law is production's (`1.0`, `0.95`,
+//! `20`).
 
 use std::collections::BTreeSet;
 
@@ -22,6 +23,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let temperature: f64 = args.get(2).map_or(Ok(1.0), |s| s.parse())?;
     let runs: usize = args.get(3).map_or(Ok(3), |s| s.parse())?;
     let mode = args.get(4).map_or("block", String::as_str);
+    let width: Option<usize> = if mode == "block" {
+        Some(args.get(5).map_or(Ok(4), |s| s.parse())?)
+    } else {
+        None
+    };
     let depth: Option<usize> = if mode == "mtp" {
         Some(args.get(5).map_or(Ok(2), |s| s.parse())?)
     } else {
@@ -33,7 +39,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         engine.enable_block_drafter()?;
     }
-    let kind = depth.map_or_else(|| "block4".to_owned(), |depth| format!("mtp{depth}"));
+    let kind = depth.map_or_else(
+        || format!("block{}", width.unwrap_or(4)),
+        |depth| format!("mtp{depth}"),
+    );
     let prompt: Vec<i64> = (1000..1000 + i64::try_from(len)?).collect();
     for run in 0..runs {
         let params = SamplingParams {
@@ -50,7 +59,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         } else {
             LaneMode::Block {
-                width: 4,
+                width: width.unwrap_or(4),
                 sampler: Some(Sampler::new(params)),
                 draft_temperature: temperature,
             }
@@ -76,6 +85,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 stats.verify_seconds * 1000.0 / calls,
                 stats.chain_seconds * 1000.0 / calls,
             );
+        }
+    }
+    if let Some(report) = engine.model().replay_report() {
+        println!(
+            "replays: {} kinds proven, {} recorded once, {} refused, {} runs",
+            report.proven,
+            report.recorded,
+            report.refused.len(),
+            report.runs
+        );
+        for why in &report.refused {
+            println!("  {why}");
         }
     }
     Ok(())
