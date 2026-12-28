@@ -33,6 +33,7 @@ mod qsa_dump;
 pub mod qsa_lanes;
 mod qsa_prepare;
 mod qsa_rows;
+mod qsa_select;
 pub mod qsa_sparse;
 pub mod ranked;
 pub mod recurrence;

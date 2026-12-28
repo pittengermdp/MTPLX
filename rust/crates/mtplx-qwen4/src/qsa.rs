@@ -1146,6 +1146,11 @@ impl QsaIndexer {
             .rot8
             .filter(|settings| settings.serves(nb_total, self.head_dim));
         let top = self.eager_top(q, start, cache, total, lane)?;
+        if !ascending
+            && let Some((idx, ok)) = crate::qsa_select::tokens(&top.top, start, self.ratio)?
+        {
+            return Ok(kv_int8::TokenLists { idx, ok });
+        }
         kv_int8::token_lists(
             &top.top, &top.valid, &top.qpos, &top.nb_q, self.ratio, ascending,
         )
@@ -1198,18 +1203,22 @@ impl QsaIndexer {
             scores
         } else {
             let pooled_t = cache.pooled_f32_view(nb_total)?;
-            let scores = matmul(&q.as_dtype(Dtype::Float32)?, &pooled_t)?;
             let divisor = Array::from_f32(narrow(f64::from(self.head_dim).sqrt()));
-            let scores = sum_axis(&maximum(&scores, Array::from_f32(0.0))?, 2, false)?
-                .divide(&divisor)?
-                .index(0);
-            let masked = select(&valid, &scores, Array::from_f32(f32::NEG_INFINITY))?;
-            // torch.topk's tie-break: a block whose every head-dot is
-            // negative scores exactly 0.0, and the lowest such block wins.
-            masked.subtract(
-                blk.as_dtype(Dtype::Float32)?
-                    .multiply(Array::from_f32(1e-12))?,
-            )?
+            let raw = matmul(&q.as_dtype(Dtype::Float32)?, &pooled_t)?;
+            if let Some(masked) = crate::qsa_select::scores(&raw, start, &divisor, self.ratio)? {
+                masked
+            } else {
+                let scores = sum_axis(&maximum(&raw, Array::from_f32(0.0))?, 2, false)?
+                    .divide(&divisor)?
+                    .index(0);
+                let scores = select(&valid, &scores, Array::from_f32(f32::NEG_INFINITY))?;
+                // torch.topk's tie-break: a block whose every head-dot is
+                // negative scores exactly 0.0, and the lowest such block wins.
+                scores.subtract(
+                    blk.as_dtype(Dtype::Float32)?
+                        .multiply(Array::from_f32(1e-12))?,
+                )?
+            }
         };
         let top = argpartition_axis(&masked, nb_total - k_eff, -1)?.index((.., nb_total - k_eff..));
         Ok(EagerTop {
@@ -1286,7 +1295,7 @@ pub(crate) mod tests {
     use mtplx_mlx::mlx_rs::ops::indexing::IndexOp;
     use mtplx_mlx::mlx_rs::ops::{
         QuantizationMode, QuantizeOptions, arange, argpartition_axis, concatenate, logical_and, lt,
-        quantize, select,
+        maximum, quantize, select, sum_axis,
     };
     use mtplx_mlx::mlx_rs::{Array, Dtype, random};
     use mtplx_mlx::{QuantizedLinear, RowStable};
@@ -1467,6 +1476,89 @@ pub(crate) mod tests {
         pooled.eval()?;
         assert!(pooled.eq_exact(&eager.blocks)?);
         assert!(pooled.as_dtype(Dtype::Float32)?.eq_exact(&eager.wide)?);
+        Ok(())
+    }
+
+    /// The fused block scores give the eager relu, ordered head sum, divide,
+    /// visibility mask and tie-break chain's bits, including zero-score ties.
+    #[test]
+    fn block_scores_kernel_matches_the_eager_chain() -> Result<()> {
+        let ratio = 4;
+        let heads = 4;
+        let head_dim = 128;
+        let divisor = Array::from_slice(&[mtplx_mlx::narrow(f64::from(head_dim).sqrt())], &[1]);
+        for (start, rows, blocks, seed, ties) in [
+            (2048, 4, 513, 17, false),
+            (8192, 4, 2062, 19, false),
+            (12288, 8, 3073, 23, true),
+            (32760, 8, 8192, 29, true),
+        ] {
+            let key = random::key(seed)?;
+            let mut raw = random::normal::<f32>(&[1, rows, heads, blocks], None, None, &key)?;
+            if ties {
+                raw = raw.multiply(Array::from_f32(1e-8))?;
+            }
+            let positions: Vec<i32> = (start..start + rows).collect();
+            let visible: Vec<i32> = positions.iter().map(|&p| (p + 1) / ratio).collect();
+            let nb_q = Array::from_slice(&visible, &[rows, 1]);
+            let block = arange::<_, i32>(0, blocks, 1)?.expand_dims(0)?;
+            let valid = lt(&block, &nb_q)?;
+            let scores = sum_axis(&maximum(&raw, Array::from_f32(0.0))?, 2, false)?
+                .divide(&divisor)?
+                .index(0);
+            let chain = select(&valid, &scores, Array::from_f32(f32::NEG_INFINITY))?.subtract(
+                block
+                    .as_dtype(Dtype::Float32)?
+                    .multiply(Array::from_f32(1e-12))?,
+            )?;
+            let kernel = crate::qsa_select::scores(&raw, start, &divisor, ratio)?
+                .ok_or_else(|| Error::Config("the block-score kernel declined".into()))?;
+            chain.eval()?;
+            kernel.eval()?;
+            assert!(
+                chain.eq_exact(&kernel)?,
+                "start {start}, rows {rows}, blocks {blocks}, ties {ties}"
+            );
+        }
+        Ok(())
+    }
+
+    /// The fused rows-gather token lists give the eager unsorted lists' ids
+    /// and validity bits, element for element.
+    #[test]
+    fn token_lists_kernel_matches_the_eager_chain() -> Result<()> {
+        let ratio = 4;
+        for (start, rows, blocks, k) in [
+            (4096, 2, 1024, 512),
+            (8192, 4, 2062, 512),
+            (8192, 4, 2062, 300),
+            (32760, 8, 8192, 512),
+        ] {
+            let positions: Vec<i32> = (start..start + rows).collect();
+            let visible: Vec<i32> = positions.iter().map(|&p| (p + 1) / ratio).collect();
+            let qpos = Array::from_slice(&positions, &[rows, 1]);
+            let nb_q = Array::from_slice(&visible, &[rows, 1]);
+            let block = arange::<_, i32>(0, blocks, 1)?.expand_dims(0)?;
+            let valid = lt(&block, &nb_q)?;
+            let mut ids = Vec::with_capacity(usize::try_from(rows * k).expect("top slots"));
+            for row in 0..rows {
+                for slot in 0..k {
+                    ids.push((slot * 9_973 + row * 131) % blocks);
+                }
+            }
+            let top = Array::from_slice(&ids, &[rows, k]);
+            let chain = crate::kv_int8::token_lists(&top, &valid, &qpos, &nb_q, ratio, false)?;
+            let (idx, ok) = crate::qsa_select::tokens(&top, start, ratio)?
+                .ok_or_else(|| Error::Config("the token-list kernel declined".into()))?;
+            chain.idx.eval()?;
+            chain.ok.eval()?;
+            idx.eval()?;
+            ok.eval()?;
+            assert!(
+                chain.idx.eq_exact(&idx)? && chain.ok.eq_exact(&ok)?,
+                "start {start}, rows {rows}, blocks {blocks}, k {k}"
+            );
+        }
         Ok(())
     }
 
