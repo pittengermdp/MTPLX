@@ -2248,3 +2248,30 @@ the join is neutral at rows 4 because the wider MLX quantized matmul does not
 recover the launch saving. The join was reverted. The port's remaining
 attention deficit is therefore in the selector/attention work, not the
 projection launch count.
+
+**The QSA selection mask fuses, and the token-list kernel now runs on uint32
+(2026-12-28).** MLX's argpartition returns uint32; `qsa_select::tokens`
+accepted only int32, so the opt-in rows-gather lane was rebuilding its token
+lists through `kv_int8::token_lists`'s eager chain. It now accepts both integer
+dtypes and keys its kernel cache by the index dtype; the test matches both
+int32 and uint32 lists against the eager chain. The rows-gather lane is still
+slower than the dense path: after the fix, 8K free-row class timing gave
+3.041 ms attention for rows-gather against 2.667 ms for the dense path, so
+`MTPLX_RS_QSA_ROWS_ATTEND` remains off by default.
+
+The port now uses production 3.0.0's `qsa_verify_select._MASK_SOURCE` for the
+verify selection mask above the top-k. The kernel takes the full uint32
+argpartition output, marks the selected blocks and the open tail, and the
+port appends the small causal tail when the total is not a multiple of the
+ratio. A Rust test matches it to the eager mask chain at four geometries,
+including a non-divisible total. In a ten-layer MLX graph the eager mask chain
+measured 0.365 ms, the fused mask 0.156 ms, chain plus SDPA 1.202 ms and
+fused-mask plus SDPA 0.951 ms. A five-round same-window 8K sampled A/B moved
+5.612 to 5.449 ms/token median (+3.0%) with identical outputs and acceptance;
+production pinned width 4 measured 5.638 ms/token. The short-prompt arm, which
+does not take the mask kernel, also read 5.730 to 5.515 ms/token (+3.9%), so
+the served medians carry a roughly four-percent order/noise band; the
+controlled ten-layer graph is the kernel's evidence. The long-context
+`ledger-8192` parity stayed identical (32 tokens, 0.0000 top-1 logit gap), and
+the six-mode parity (10 of 10 identical in all six modes, same acceptances),
+the six sampled-law tests and the replay bit test all passed.
