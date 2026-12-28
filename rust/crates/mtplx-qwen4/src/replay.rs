@@ -36,6 +36,20 @@ use crate::{Error, Result};
 const SWITCH: &str = "MTPLX_RS_LAUNCH_REPLAY";
 
 static SWITCHED: OnceLock<bool> = OnceLock::new();
+/// A bit mask of replay sites to leave on MLX, for A/B measurement: bit 0 a
+/// recurrent layer's whole forward, bit 1 an attention layer's enter and
+/// leave, bit 2 the pooling launch. Zero replays every site.
+const SKIP_SWITCH: &str = "MTPLX_RS_REPLAY_SKIP";
+static SKIPPED: OnceLock<u32> = OnceLock::new();
+
+fn skipped() -> u32 {
+    *SKIPPED.get_or_init(|| {
+        std::env::var(SKIP_SWITCH)
+            .ok()
+            .and_then(|value| value.trim().parse().ok())
+            .unwrap_or(0)
+    })
+}
 
 thread_local! {
     static FORCED: Cell<Option<bool>> = const { Cell::new(None) };
@@ -225,6 +239,9 @@ impl LayerReplay {
         weights: impl FnOnce() -> Result<Vec<Array>>,
         build: impl Fn(Array, GdnCache) -> Result<(Out, GdnCache)>,
     ) -> Result<Option<Out>> {
+        if skipped() & 1 != 0 {
+            return Ok(None);
+        }
         let mixing = if cache.capture {
             Mixing::Capture
         } else {
@@ -274,6 +291,9 @@ impl LayerReplay {
         weights: impl FnOnce() -> Result<Vec<Array>>,
         build: impl Fn(Array, &(Array, Array)) -> Result<(Read, Entered)>,
     ) -> Result<Option<(Read, Entered)>> {
+        if skipped() & 2 != 0 {
+            return Ok(None);
+        }
         let Some(kind) = Kind::of(hidden, q8, Mixing::int8(int8)) else {
             return Ok(None);
         };
@@ -316,6 +336,9 @@ impl LayerReplay {
         weights: impl FnOnce() -> Result<Vec<Array>>,
         build: impl Fn(&Read, &Attended) -> Result<Array>,
     ) -> Result<Option<Array>> {
+        if skipped() & 2 != 0 {
+            return Ok(None);
+        }
         let mixing = Mixing::int8(attended.gate.is_none());
         let Some(kind) = Kind::of(&read.streams, q8, mixing).filter(|_| read.is_doubled()) else {
             return Ok(None);
@@ -348,6 +371,9 @@ impl LayerReplay {
         weights: impl FnOnce() -> Result<Vec<Array>>,
         build: impl Fn(&[Array; 3]) -> Result<[Array; 2]>,
     ) -> Result<Option<[Array; 2]>> {
+        if skipped() & 4 != 0 {
+            return Ok(None);
+        }
         if count > MAX_ROWS {
             return Ok(None);
         }
