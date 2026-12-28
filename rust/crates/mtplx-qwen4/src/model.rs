@@ -775,7 +775,7 @@ impl Model {
             .filter(|_| Fused::DraftHead.enabled());
         let logits = match vocab {
             Some(vocab) => vocab.logits(&head_rows)?,
-            None => self.lm_head.forward(&head_rows)?,
+            None => self.head_forward(&head_rows)?,
         };
         Ok(Scored {
             rows,
@@ -837,7 +837,7 @@ impl Model {
         let read = self.mtp_head()?.mixer.mix_only(stream)?;
         match &self.draft_vocab {
             Some(vocab) => vocab.tokens(&argmax_axis(vocab.logits(&read)?, -1, None)?),
-            None => Ok(argmax_axis(self.lm_head.forward(&read)?, -1, None)?),
+            None => Ok(argmax_axis(self.head_forward(&read)?, -1, None)?),
         }
     }
 
@@ -853,7 +853,7 @@ impl Model {
             Some(vocab) => {
                 ranked::rank(&vocab.logits(&read)?, Some(vocab.table()), law, &[uniform])
             }
-            None => ranked::rank(&self.lm_head.forward(&read)?, None, law, &[uniform]),
+            None => ranked::rank(&self.head_forward(&read)?, None, law, &[uniform]),
         }
     }
 
@@ -1139,30 +1139,42 @@ impl Model {
         Ok((pass.logits, taps))
     }
 
-    /// The target head over the last `keep` rows of `mixed`: production 3.1's
+    /// The head's product over `x`, any leading shape: production 3.1's
     /// qproduct lane when its fence takes the wide head, MLX's product
-    /// otherwise. Production fences the head at 1-12 rows for Q8 with
-    /// `k <= 3072`; the port's row-stable lane already speaks for greedy rows.
-    fn target_logits(&self, mixed: &Array, keep: i32) -> Result<Array> {
-        let total = mixed.shape()[1];
-        let kept = mixed.index((.., (total - keep.max(1))..));
+    /// otherwise. Production wraps every call of the target head, the target
+    /// verify and the block drafter's draft scoring alike, and fences it at
+    /// 1-12 rows for Q8 with `k <= 3072`; the port's row-stable lane already
+    /// speaks for greedy rows.
+    fn head_forward(&self, x: &Array) -> Result<Array> {
+        let head = &self.lm_head;
         if free_qproduct() && !mtplx_mlx::RowStable::active() {
-            let (batch, rows, hidden) = (kept.shape()[0], kept.shape()[1], kept.shape()[2]);
-            let count = batch * rows;
-            let head = &self.lm_head;
+            let shape = x.shape();
+            let (&hidden, lead) = shape
+                .split_last()
+                .ok_or_else(|| Error::Config("a head input needs a feature axis".into()))?;
+            let count: i32 = lead.iter().product();
             if (1..=12).contains(&count)
                 && head.bits == 8
                 && head.group_size == 64
                 && hidden <= 3072
                 && head.weight.shape()[0] >= 131_072
-                && kept.dtype() == Dtype::Bfloat16
+                && x.dtype() == Dtype::Bfloat16
                 && head.scales.dtype() == Dtype::Bfloat16
             {
-                let flat = kept.contiguous()?.reshape(&[count, hidden])?;
-                return Ok(mtplx_mlx::qproduct(&flat, head)?.reshape(&[batch, rows, -1])?);
+                let flat = x.contiguous()?.reshape(&[count, hidden])?;
+                let mut out = lead.to_vec();
+                out.push(head.weight.shape()[0]);
+                return Ok(mtplx_mlx::qproduct(&flat, head)?.reshape(&out)?);
             }
         }
-        Ok(self.lm_head.forward(&kept)?)
+        Ok(head.forward(x)?)
+    }
+
+    /// The target head over the last `keep` rows of `mixed`.
+    fn target_logits(&self, mixed: &Array, keep: i32) -> Result<Array> {
+        let total = mixed.shape()[1];
+        let kept = mixed.index((.., (total - keep.max(1))..));
+        self.head_forward(&kept)
     }
 
     fn run(
