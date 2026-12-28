@@ -927,6 +927,42 @@ remains off. The fused expert lane is the large verify component: it saves
 head-major q/k rotation was bit-identical but measured 14.34 against 14.30 ms
 and was reverted.
 
+**The 8K sampled gap is acceptance, not the verify (2026-12-28).** Production's
+read-only `/health` reports its native verify site at a p50 of 15.13 ms
+(engine wall), its propose site at 1.47 ms, and 810.89 launches in 7.56
+command buffers per verify. The port's sampled diagnostic is about 14.3 ms
+verify and 1.3 ms draft. The raw served runs in
+`served-selector-prod.json` make the difference explicit. On the same 8K
+sampled prompt and seed the port drafted 138, accepted 81 (0.587) in 47
+rounds, 2.72 tokens a round; production drafted 134, accepted 86 (0.642) in
+42 rounds, 3.05 tokens a round. The port's predicted decode divided by its
+rounds is 15.84-15.88 ms a round, against production's 15.50-15.67; the
+per-round speed differs by about 2%, while the tokens a round differ by about
+11%. Most of the 6.4% per-token loss in that window is therefore fewer
+accepted tokens a round, not a 6% verify gap.
+
+The acceptance difference is not the drafter being uniformly worse. At short
+sampled the port accepts 0.507 against production's 0.379, and at long-2048
+sampled 0.719 against 0.615; the port wins both columns. At 8K production's
+acceptance varies with the same request seed across rounds and windows
+(0.458-0.642), while the port's is deterministic at 0.587. The port's
+pairwise drafter proposal law matches production at width 4, but the port
+draws drafts from the request sampler's RNG; production's block draft uses its
+own substream. Measuring expected acceptance across independent seeds, and
+reconciling the draft RNG with production, is the next acceptance experiment.
+
+**Checks around the acceptance result (2026-12-28).** A `long_cases.py`
+`ledger-8192` case, run through the same stock-style Python reference used by
+the parity window, gave **1 of 1 cases identical for 32 tokens with a 0.0000
+top-1 logit gap**; the gate is not showing a top-1 quality divergence at 8K.
+Acceptance can still differ from low bits in the target distribution. The
+`qsa_epilogue` kernel was bit-exact but measured 14.47 against 14.30 ms and
+was reverted. A drafter-only launch-ahead of 0 raised the draft from 1.30 to
+1.55 ms, and higher draft temperatures of 1.2 and 1.5 raised mean decode to
+8.42 and 7.60 ms/token against 6.56 at 1.0, so both are rejected. The
+`verify_class_timing` instrument at an 8192 history refused its whole-forward
+against-capture check, so it produced no 8K per-class split.
+
 **Quality with the final binary.** Against the fixed Python 3.1.0-fused reference, all
 six modes still give 10 of 10 cases identical: one-token, whole-launch, MTP depth 2 and
 3, block width 4 and 8, with acceptances 59.5%, 41.5%, 52.3% and 27.8% for the drafting
