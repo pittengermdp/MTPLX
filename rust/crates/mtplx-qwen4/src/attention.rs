@@ -350,10 +350,16 @@ pub struct Attention {
     head_dim: i32,
     /// The QSA indexer, for a layer whose weights carry one.
     indexer: Option<QsaIndexer>,
+    /// The indexer's projection is the last part of `qkv`, under the glue.
+    index_in_qkv: bool,
     /// S-Mode's INT8 KV lane ([`kv_int8`]), when it is on and the layer has
     /// an indexer and heads its kernels serve.
     kv8: Option<kv_int8::Settings>,
 }
+
+/// Whether the indexer's projection joins the attention qkv, for A/B
+/// measurement. On unless it says off.
+const INDEX_JOIN_SWITCH: &str = "MTPLX_RS_INDEX_JOIN";
 
 impl Attention {
     /// Take the weights of the attention block at `module`
@@ -366,15 +372,35 @@ impl Attention {
     pub fn load(weights: &mut Weights, module: &str, glue: bool) -> Result<Self> {
         let text = weights.config().text.clone();
         let indexer_module = format!("{module}.indexer");
-        let indexer = if weights.contains(&format!("{indexer_module}.index_qk_proj.weight")) {
+        let mut indexer = if weights.contains(&format!("{indexer_module}.index_qk_proj.weight")) {
             Some(QsaIndexer::load(weights, &indexer_module)?)
         } else {
             None
         };
-        let qkv = ["q", "k", "v"]
+        let qkv_parts = ["q", "k", "v"]
             .iter()
             .map(|part| weights.quantized(&format!("{module}.{part}_proj")))
             .collect::<Result<Vec<_>>>()?;
+        let mut index_in_qkv = false;
+        let index_join =
+            crate::recurrence::switch_on(std::env::var(INDEX_JOIN_SWITCH).ok().as_deref(), true);
+        let qkv = if glue
+            && index_join
+            && let Some(indexer) = indexer.as_mut()
+        {
+            let mut parts = qkv_parts.clone();
+            parts.push(indexer.qk_proj().clone());
+            let joined = Projections::new(parts, true)?;
+            if joined.is_joined() {
+                indexer.replace_qk_proj(joined.parts()[3].clone());
+                index_in_qkv = true;
+                joined
+            } else {
+                Projections::new(qkv_parts, true)?
+            }
+        } else {
+            Projections::new(qkv_parts, glue)?
+        };
         let kv8 = kv_int8::settings().filter(|_| {
             indexer.is_some()
                 && kv_int8::serves(
@@ -384,7 +410,7 @@ impl Attention {
                 )
         });
         Ok(Self {
-            qkv: Projections::new(qkv, glue)?,
+            qkv,
             glue,
             o_proj: weights.quantized(&format!("{module}.o_proj"))?,
             q_norm: weights.take(&format!("{module}.q_norm.weight"))?,
@@ -394,6 +420,7 @@ impl Attention {
             kv_heads: text.num_key_value_heads,
             head_dim: text.head_dim,
             indexer,
+            index_in_qkv,
             kv8,
         })
     }
@@ -449,6 +476,7 @@ impl Attention {
         text: bool,
     ) -> Result<Entered> {
         let batch = x.shape()[0];
+        let (q, gate, k, v, projected_index) = self.project_parts(x)?;
         let index = match &self.indexer {
             Some(_) if batch != 1 => {
                 return Err(Error::Unsupported(format!(
@@ -457,7 +485,10 @@ impl Attention {
                 )));
             }
             Some(indexer) => {
-                let qk = indexer.project(x)?;
+                let qk = match projected_index {
+                    Some(qk) => qk,
+                    None => indexer.project(x)?,
+                };
                 let prepared = if text && !LaunchReplay::enabled() {
                     match indexer.prepare_fused(&qk, rope, start)? {
                         Some(prepared) => prepared,
@@ -470,8 +501,26 @@ impl Attention {
             }
             None => None,
         };
-        let (q, gate, k, v) = self.project(x)?;
-        let (q, k) = self.rotate(&q, &k, &cos.expand_dims(1)?, &sin.expand_dims(1)?)?;
+        let (q, k) = if text && !LaunchReplay::enabled() {
+            match crate::qk_norm::rotate(
+                &q,
+                &k,
+                &self.q_norm,
+                &self.k_norm,
+                rope.inv_freq(),
+                start,
+                self.eps,
+            )? {
+                Some(pair) => pair,
+                None => {
+                    let (q, k) = self.norm_qk(q, k)?;
+                    self.rotate(&q, &k, &cos.expand_dims(1)?, &sin.expand_dims(1)?)?
+                }
+            }
+        } else {
+            let (q, k) = self.norm_qk(q, k)?;
+            self.rotate(&q, &k, &cos.expand_dims(1)?, &sin.expand_dims(1)?)?
+        };
         Ok(Entered {
             q,
             gate: if int8 { gate } else { sigmoid(gate)? },
@@ -675,11 +724,15 @@ impl Attention {
         // Each lane is one sequence: the INT8 lane serves the lanes as it
         // serves each lane's own forward.
         let int8 = self.int8_lane(1, rows, x.dtype());
+        let (q, gate, k, v, projected_index) = self.project_parts(x)?;
         let index_rows = match &self.indexer {
-            Some(indexer) => Some(indexer.project(x)?),
+            Some(indexer) => Some(match projected_index {
+                Some(qk) => qk,
+                None => indexer.project(x)?,
+            }),
             None => None,
         };
-        let (q, gate, k, v) = self.project(x)?;
+        let (q, k) = self.norm_qk(q, k)?;
         let (cos, sin) = if caches.iter().any(|cache| cache.vision.is_some()) && rope.has_mrope() {
             // A lane of an image request: each lane's rows as its own
             // forward rotates them, joined in lane order.
@@ -881,19 +934,28 @@ impl Attention {
     /// The projections and norms of `x` (`[B, S, hidden]`): the queries,
     /// the output gate `[B, S, heads, head_dim]`, the keys and the values,
     /// the heads on axis 2.
-    fn project(&self, x: &Array) -> Result<(Array, Array, Array, Array)> {
+    /// The projections and reshapes of `x`, before q and k are normalized,
+    /// plus the indexer's projection when it is the fourth part of `qkv`.
+    fn project_parts(&self, x: &Array) -> Result<(Array, Array, Array, Array, Option<Array>)> {
         let (batch, rows) = (x.shape()[0], x.shape()[1]);
-        let [q, k, v] = <[Array; 3]>::try_from(self.qkv.forward(x)?)
+        let mut parts = self.qkv.forward(x)?;
+        let qk = if self.index_in_qkv { parts.pop() } else { None };
+        let [q, k, v] = <[Array; 3]>::try_from(parts)
             .map_err(|parts| Error::Config(format!("{} attention projections", parts.len())))?;
         let q = q.reshape(&[batch, rows, self.heads, -1])?;
         let [q, gate] = <[Array; 2]>::try_from(split_equal(&q, 2, -1)?)
             .map_err(|parts| Error::Config(format!("{} query halves", parts.len())))?;
         let k = k.reshape(&[batch, rows, self.kv_heads, -1])?;
         let v = v.reshape(&[batch, rows, self.kv_heads, -1])?;
+        Ok((q, gate, k, v, qk))
+    }
+
+    /// The query and key RMSNorm of the projected rows.
+    fn norm_qk(&self, q: Array, k: Array) -> Result<(Array, Array)> {
         let eps = narrow(self.eps);
         let q = rms_norm(&q, Some(&self.q_norm), eps)?;
         let k = rms_norm(&k, Some(&self.k_norm), eps)?;
-        Ok((q, gate, k, v))
+        Ok((q, k))
     }
 
     /// `q` and `k` (`[B, S, heads, head_dim]`) rotated by `cos` and `sin`,
@@ -1424,6 +1486,7 @@ pub(crate) mod tests {
             kv_heads: 1,
             head_dim: 128,
             indexer: Some(indexer(4)?),
+            index_in_qkv: false,
             kv8: None,
         })
     }
@@ -1616,6 +1679,7 @@ pub(crate) mod tests {
             kv_heads: 2,
             head_dim: 256,
             indexer: None,
+            index_in_qkv: false,
             kv8: None,
         })
     }

@@ -557,6 +557,16 @@ impl QsaIndexer {
         Ok(self.qk_proj.forward(x)?)
     }
 
+    /// The indexer's projection, for the attention layer to join with its own.
+    pub(crate) fn qk_proj(&self) -> &QuantizedLinear {
+        &self.qk_proj
+    }
+
+    /// Replace the projection with the matching view of a joined one.
+    pub(crate) fn replace_qk_proj(&mut self, qk_proj: QuantizedLinear) {
+        self.qk_proj = qk_proj;
+    }
+
     /// One sequence's indexer step for `rows` new rows at `start..start +
     /// rows` (`start` is the KV offset before this forward's write): `qk` is
     /// its rows of [`QsaIndexer::project`] (`[1, rows, ..]`). Write the keys,

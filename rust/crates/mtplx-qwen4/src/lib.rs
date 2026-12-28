@@ -28,6 +28,7 @@ mod moe_combine;
 pub mod mtp;
 pub mod ple;
 pub mod prefill_w4a8;
+mod qk_norm;
 pub mod qsa;
 mod qsa_dump;
 pub mod qsa_lanes;

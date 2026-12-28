@@ -475,7 +475,6 @@ impl<P: Joinable> Projections<P> {
     }
 
     /// Whether the parts are joined.
-    #[cfg(test)]
     pub(crate) const fn is_joined(&self) -> bool {
         matches!(self, Self::Joined { .. })
     }
@@ -798,9 +797,10 @@ pub(crate) mod tests {
 
     #[test]
     fn joined_projections_equal_their_parts() -> Result<()> {
-        let groups: [(&str, &[i32]); 3] = [
+        let groups: [(&str, &[i32]); 4] = [
             ("gdn", &[8192, 4096, 32, 32]),
             ("attention", &[8192, 512, 512]),
+            ("qsa attention", &[8192, 512, 512, 640]),
             ("experts", &[256, 512, 512]),
         ];
         for ((name, widths), seed) in groups.into_iter().zip((10u64..).step_by(10)) {
