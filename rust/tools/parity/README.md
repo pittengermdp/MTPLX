@@ -927,7 +927,7 @@ remains off. The fused expert lane is the large verify component: it saves
 head-major q/k rotation was bit-identical but measured 14.34 against 14.30 ms
 and was reverted.
 
-**The 8K sampled gap is acceptance, not the verify (2026-12-28).** Production's
+**The first fixed-seed 8K window looked acceptance-led (2026-12-28).** Production's
 read-only `/health` reports its native verify site at a p50 of 15.13 ms
 (engine wall), its propose site at 1.47 ms, and 810.89 launches in 7.56
 command buffers per verify. The port's sampled diagnostic is about 14.3 ms
@@ -957,6 +957,10 @@ sequence moved as well, because its coins no longer followed the draft draws,
 so the comparison is about a different realization rather than a better
 proposal law.
 
+This fixed-seed reading was superseded: the eight-seed sweep and the matched
+phase capture below show equal expected acceptance and locate the remaining
+per-round gap in the target verify.
+
 **Checks around the acceptance result (2026-12-28).** A `long_cases.py`
 `ledger-8192` case, run through the same stock-style Python reference used by
 the parity window, gave **1 of 1 cases identical for 32 tokens with a 0.0000
@@ -985,6 +989,76 @@ seed sweep and the earlier fixed-seed window together show the product-level
 8K column is dominated by acceptance sample, while the port's expected
 acceptance now matches production's. A larger seed sample is needed to prove
 the remaining order, or a real per-round improvement must be found.
+
+**The remaining 8K gap is the core verify (2026-12-28).** A one-round matching
+window kept both servers' own phase clocks for the same 8K sampled request
+(seed 1234, 128 tokens; `phase-capture.json`). The port ran 45 rounds and made
+135 drafts, accepting 83 (0.615). Its clocks were 0.0582 s drafting
+(1.292 ms a round), 0.6563 s verifying (14.586 ms a round) and 0.000239 s
+(5 us) of host chain work; its request decode was 714.87 ms. Production ran
+46 verify calls and made 170 drafts, accepting 84 (0.494); its clocks were
+0.0677 s drafting (1.471 ms a round), 0.6431 s verify (13.981 ms), 0.037 ms
+commit, 0.132 ms unattributed, a 15.621 ms round and a 718.58 ms decode.
+Subtracting the drafts from each round, production's target work was 14.150 ms
+against the port's 14.591 ms, so production was about 0.44 ms a round faster
+at the target work, and its 0.18 ms slower draft time leaves it about 0.26 ms
+(1.7%) faster a round. The port won the request because it finished 128 tokens
+in 45 rounds while production took 46. The port's draft is the faster phase;
+the target verify is the remaining gap.
+
+The driver's `predicted_n - accepted` estimate of rounds is not the engine's
+count when a last round runs past the token budget: production's own
+`verify_calls` was 46 where the driver's estimate was 44. Phase comparisons
+should use the engine's own counters, the port's `verify_calls` and
+production's `/metrics`, not the derived rounds.
+
+Production's adaptive depth controller used width 8 for 8 of those 46 rounds
+(38 at width 4, 8 at width 8, hence its 170 drafts). Its own telemetry put the
+clean cost at 14.108 ms for width 4 and 18.756 ms for width 8, and scored
+width 8 lower, 0.1916 against 0.2006 tokens/ms. Widening is not a missing win:
+the port's width-8 arm measured acceptance 0.407 and 6.827 ms/token against
+width 4's 0.607 and 5.832 at 8K, and production's exploration scored worse in
+this request too.
+
+The host chain is not the gap. A timing-only bypass of `row_laws` (reverted)
+left the 8K width-4 verify at 14.24-14.40 ms against 14.03-14.50 ms normal.
+`tests/chain_cost.rs` measures the standalone rank launches at 0.316 ms
+minimum for 4 rows (0.418 ms mean, with run-to-run spread), but that figure
+includes building and syncing the row-read graph; inside the verify those
+launches hide behind the trunk's work. The served `SpecStats::chain_seconds`
+is 5 us a round on this request. The ranked row read is needed for the served
+law and is not a target for further verification tuning.
+
+**The sampled decode does not use the LUT4 schedule (2026-12-28).** A launch
+census of an 8K request showed 160 `lut4.tiles`/`lut4.schedule` launches, the
+four 2,048-row prefill chunks over 40 layers, while its 50 sampled decode
+rounds issued about 2,040 `moe_grouped.down`, 2,040
+`moe_grouped.route_logits`, 1,960 `moe_grouped.glu` and 1,960
+`moe_grouped.route_tail` launches. A fused one-launch LUT4 schedule (atomic
+expert counts and both prefix sums in a 256-thread group, with the old
+scatter/cumsum/concatenate chain kept as fallback) was built and checked
+bit-exact against that chain for experts 2, 16, 256 and 1024, route counts 1,
+7, 32 and 257, and tile widths 1, 2, 3, 4 and 8. It left the sampled verify
+unchanged, as it must when that lane is prefill-only, and moved greedy verify
+only from a 15.14 to 15.05 ms mean, within noise. It was reverted.
+
+`verify_class_timing` at 8192 with the exactness assertion bypassed for timing
+only, 4 rows, measured the greedy row-stable verify at 14.772 ms whole, with
+isolated classes MoE 10.191 ms, attention 4.624, GDN 2.921, PLE/hyper 2.907
+and head 1.182 (the isolated classes overlap and do not add up). Attention
+grew from 2.583 ms at 2K to 4.624 at 8K; MoE from 9.346 to 10.191. That is the
+row-stable path, not the sampled free-row verify with its coalesced MoE, so
+it is not a decomposition of the sampled 14.3 ms.
+
+**Launch-ahead and fused lanes on the full pack (2026-12-28).** The free-row
+verify with all lanes (`verify_arms`, 8192 history, 4 rows, 12 rounds) measured
+median 14.303 ms at launch-ahead 1, 14.524 at 2, 14.629 at 4 and 14.783 at 8;
+interval 1 was faster in 12 of 12 rounds, so the default 1 stays. In an earlier
+8-round run at launch-ahead 0, turning the fused lanes off was much slower:
+all 16.446 ms, no lanes 22.441, experts only 17.403, reads only 22.422, steps
+only 21.650. The shipped configuration already has the reads and steps lanes
+on; the 6/12-layer finding that interval 1 beats wider intervals also holds
+on the full 40-layer pack.
 
 **Quality with the final binary.** Against the fixed Python 3.1.0-fused reference, all
 six modes still give 10 of 10 cases identical: one-token, whole-launch, MTP depth 2 and
