@@ -306,6 +306,10 @@ impl GatedResidual {
         if let Some(three) = self.three_launches(&streams) {
             return Self::short_read(three, streams, None);
         }
+        if let Some(three) = self.free_launches(&streams) {
+            let out = three.read_free(&streams, None)?;
+            return Self::doubled(out, streams);
+        }
         if let Some(wide) = self.wide_launches(&streams) {
             return Self::doubled(wide.read(&streams, None)?, streams);
         }
@@ -353,6 +357,15 @@ impl GatedResidual {
             return Self::short_read(three, previous.streams.clone(), Some(pending));
         }
         if self.folds(previous, block)
+            && let Some(three) = self.free_launches(&previous.streams)
+        {
+            let pending = Pending {
+                block,
+                inject: &previous.inject,
+            };
+            return Self::free_read(three, previous.streams.clone(), Some(pending));
+        }
+        if self.folds(previous, block)
             && let Some(wide) = self.wide_launches(&previous.streams)
         {
             let pending = Pending {
@@ -375,6 +388,15 @@ impl GatedResidual {
         self.three
             .as_ref()
             .filter(|three| StreamRead::takes(x) && three.proven(|| self.agrees(three)))
+    }
+
+    /// The wide verify launches of `x`, when a free-row verify may use them and they gave the chain's bits.
+    fn free_launches(&self, x: &Array) -> Option<&StreamRead> {
+        let shape = x.shape();
+        let rows: i32 = shape[..shape.len().saturating_sub(1)].iter().product();
+        self.three.as_ref().filter(|three| {
+            three.takes_free(x) && three.proven_free(rows, || self.agrees_free(three, rows))
+        })
     }
 
     /// Whether `three` gives the chain's bits on this GPU: one read of a random row, with a write pending.
@@ -415,6 +437,44 @@ impl GatedResidual {
         Ok(same)
     }
 
+    /// Whether the wide launches give the chain's bits at `rows` rows, with a write pending.
+    fn agrees_free(&self, three: &StreamRead, rows: i32) -> Result<bool> {
+        let _chain = Fused::Reads.force(false);
+        let row = |width: i32, seed: u64| -> Result<Array> {
+            Ok(
+                random::normal::<f32>(&[1, rows, width], None, None, &random::key(seed)?)?
+                    .as_dtype(self.norm.weight.dtype())?,
+            )
+        };
+        let (streams, block) = (row(self.hc_count * self.hidden, 1)?, row(self.hidden, 2)?);
+        let inject = row(self.hc_count, 3)?;
+        let pending = Pending {
+            block: &block,
+            inject: &inject,
+        };
+        let short = three.read_free(&streams, Some(pending))?;
+        let written = hc_q8::write_doubled(&streams, &block, &inject)?;
+        let mut pairs = vec![(short.written, written.clone())];
+        if self.with_inject {
+            let chain = self.read(written)?;
+            pairs.push((short.inject, chain.inject.add(&chain.inject)?));
+            pairs.push((Some(short.mixed), chain.mixed));
+        } else {
+            pairs.push((Some(short.mixed), self.mix_only(&written)?));
+        }
+        let mut same = true;
+        for (short, chain) in pairs {
+            same = same
+                && match short {
+                    Some(short) => short
+                        .view_dtype(Dtype::Uint16)?
+                        .eq_values(&chain.view_dtype(Dtype::Uint16)?)?,
+                    None => false,
+                };
+        }
+        Ok(same)
+    }
+
     /// The three-launch read of `streams`, with `pending` folded in.
     fn short_read(
         three: &StreamRead,
@@ -422,6 +482,11 @@ impl GatedResidual {
         pending: Option<Pending<'_>>,
     ) -> Result<Read> {
         Self::doubled(three.read(&streams, pending)?, streams)
+    }
+
+    /// The wide verify read of `streams`, with `pending` folded in.
+    fn free_read(three: &StreamRead, streams: Array, pending: Option<Pending<'_>>) -> Result<Read> {
+        Self::doubled(three.read_free(&streams, pending)?, streams)
     }
 
     /// A kernel's read of `streams`, whose inject weights come doubled.
@@ -458,6 +523,9 @@ impl GatedResidual {
     pub fn mix_only(&self, streams: &Array) -> Result<Array> {
         if let Some(three) = self.three_launches(streams) {
             return Ok(three.read(streams, None)?.mixed);
+        }
+        if let Some(three) = self.free_launches(streams) {
+            return Ok(three.read_free(streams, None)?.mixed);
         }
         if let Some(wide) = self.wide_launches(streams) {
             return Ok(wide.read(streams, None)?.mixed);
@@ -641,7 +709,7 @@ mod tests {
     use mtplx_mlx::{RowStable, launches};
 
     use super::{GatedResidual, GroupedRmsNorm, Inject, Read, residual_write};
-    use crate::fused::Fused;
+    use crate::fused::{FreeRows, Fused};
     use crate::glue::tests::{HIDDEN, dense, each_call, norm, same_bits};
     use crate::glue::{Fusion, Glue};
     use crate::hc_q8::{self, Route};
@@ -755,6 +823,41 @@ mod tests {
             assert!(same_bits(&got_mixed, &mixed)?, "final mix {label}");
             Ok(())
         })
+    }
+
+    /// The wide launches of a free-row verify give the chain's read, final
+    /// mix and pending write bit for bit at 2, 4 and 8 rows.
+    #[test]
+    fn wide_free_reads_equal_the_chain() -> Result<()> {
+        let (layer, last) = (residual(true, true)?, residual(false, true)?);
+        let _free = FreeRows::enter();
+        for (rows, seed) in [(2, 71_u64), (4, 72), (8, 73)] {
+            let streams = bf16_normal(&[1, rows, 4 * HIDDEN], seed)?;
+            let block = bf16_normal(&[1, rows, HIDDEN], seed + 500)?;
+            let chain = || -> Result<(Read, Read, Array)> {
+                let _chain = Fused::Reads.force(false);
+                let first = layer.read(streams.clone())?;
+                let next = layer.read(layer.write(&first, &block)?)?;
+                Ok((first, next, last.mix_only(&streams)?))
+            };
+            let (first, next, mixed) = chain()?;
+            let got = layer.read(streams.clone())?;
+            let after = layer.read_after(&layer, &got, &block)?;
+            let got_mixed = last.mix_only(&streams)?;
+            for (got, want) in [(&got, &first), (&after, &next)] {
+                assert!(same_bits(&got.mixed, &want.mixed)?, "mixed {rows} rows");
+                assert!(
+                    same_bits(&got.streams, &want.streams)?,
+                    "streams {rows} rows"
+                );
+                assert!(
+                    same_bits(&whole(got)?, &whole(want)?)?,
+                    "inject {rows} rows"
+                );
+            }
+            assert!(same_bits(&got_mixed, &mixed)?, "mixer {rows} rows");
+        }
+        Ok(())
     }
 
     /// A read's write weights as `2 * sigmoid`, however it spelled them.
