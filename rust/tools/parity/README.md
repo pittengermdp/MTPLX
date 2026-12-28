@@ -873,6 +873,60 @@ moved with machine state: the port's 8K sampled median fell from 6.305 to
 is that the port wins the other five columns and loses 8K sampled; the gap is
 still production's native/compiled verify against the port's eager verify.
 
+**The verify selector's fused score and token lists (2026-12-28).** Production's
+own served log shows its 4-row verify taking the rows-gather lane inside a
+compiled verify trace, with two dispatches around the score GEMM and
+argpartition. The port's default 8K lane still used the eager score chain.
+`qsa_select.rs` now ports `qsa_verify_select`'s `_SCORES_SOURCE` and
+`_TOKENS_SOURCE`: the score kernel does relu, the ordered head sum, division,
+visibility and the tie-break in one launch; the token-list kernel emits the
+rows-gather ids and validity in one launch. The score kernel uses one grid
+thread per block. A first prototype with 256 threads per row and a stride loop
+was neutral; with Python's grid the selector at 8K fell from about 0.175 to
+0.164 ms a layer. On the same six block4 seeds the verify mean fell from
+14.43 to **14.30 ms** a round and decode from 6.585 to **6.546 ms/token**.
+Both kernels match the eager chains bit for bit
+(`block_scores_kernel_matches_the_eager_chain`,
+`token_lists_kernel_matches_the_eager_chain`).
+
+The token-list kernel serves only the opt-in rows-gather lane. With it, that
+lane measured 14.68 ms against the dense lane's 14.30 ms and changed the
+acceptance counts, so rows-gather remains off. The fused score kernel is in
+the default eager QSA selector in every mode; the six-mode parity gate is
+still 10 of 10 cases in all six modes with the same acceptance rates, the six
+sampled-law tests keep their chi-square results, and the replay bit test still
+passes.
+
+**Order-controlled selector A/B (2026-12-28).** The pre-selector binary was
+kept for a same-window A/B. A first window with the old arm first and the new
+arm second put the new arm ahead in all six columns, including short greedy
+where the selector is not reached; that uniform 9-12% shift is an
+arm-order/cache effect and is excluded. In the reversed window, with the new
+arm first, it was ahead in five columns by 0.5-1.8% and tied in short sampled;
+8K sampled was **6.019 against 6.130 ms/token** for the new and old binaries,
+with identical outputs. This agrees in scale with the direct diagnostic. A
+final three-round window against production
+(`served-selector-prod.json`) put the port ahead in five columns again: short
+5.941 against 6.485, long-2048 5.297 against 6.761, long-8192 6.140 against
+6.507, short sampled 5.624 against 6.337 and long-2048 sampled 5.078 against
+5.704. Production still won 8K sampled, **5.508 against 5.861** (ratio 0.94,
+6.4% faster), with every port output identical. The goal is therefore not
+achieved: the selector closes about 1%, not the native/compiled verify gap.
+
+**Other measured negatives (2026-12-28).** A six-seed 8K block-width sweep
+(`sampled_stats 8249 1.0 6 block W`) gave mean decode ms/token of 8.12 at
+width 2, 7.42 at width 3, **6.88 at width 4**, 10.50 at width 5 and 12.00 at
+width 6; width 4 remains the best setting, so fewer rounds at a narrower
+verify do not pay. In the interleaved verify arms, launch-ahead 1 measured
+14.810 ms against 17.218 for launch-ahead 0, and adding replay to launch-ahead
+1 gave 14.745 ms (0.4%, within noise). Replay proved 60 kinds and cut host
+build from 7.1 to 3.0 ms, but the GPU floor stayed at about 14.7 ms; replay
+remains off. The fused expert lane is the large verify component: it saves
+3.96 ms of a 16.55 ms verify, while the reads and steps lanes save under
+0.65 ms and the draft lanes do nothing at four rows. A custom one-dispatch
+head-major q/k rotation was bit-identical but measured 14.34 against 14.30 ms
+and was reverted.
+
 **Quality with the final binary.** Against the fixed Python 3.1.0-fused reference, all
 six modes still give 10 of 10 cases identical: one-token, whole-launch, MTP depth 2 and
 3, block width 4 and 8, with acceptances 59.5%, 41.5%, 52.3% and 27.8% for the drafting
