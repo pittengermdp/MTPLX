@@ -669,6 +669,12 @@ impl QsaIndexer {
         self.block_topk * self.ratio + self.ratio
     }
 
+    /// Tokens per indexer block.
+    #[must_use]
+    pub(crate) fn ratio(&self) -> i32 {
+        self.ratio
+    }
+
     fn select_as(
         &self,
         qk: &Array,

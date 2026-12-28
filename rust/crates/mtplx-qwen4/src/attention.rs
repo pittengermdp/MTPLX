@@ -473,13 +473,21 @@ impl Attention {
         let (start, rows) = (cache.offset, q.shape()[2]);
         let selection = match (&self.indexer, &entered.index) {
             (Some(indexer), Some((queries, keys))) => {
+                let tokens = int8.is_some()
+                    || (!RowStable::active()
+                        && start + rows >= crate::qsa_rows::MIN_CONTEXT
+                        && crate::qsa_rows::shape_serves(
+                            self.heads,
+                            self.kv_heads,
+                            rows,
+                            indexer.token_width(),
+                            self.head_dim,
+                            q.dtype(),
+                            indexer.ratio(),
+                        ));
                 let sel = Sel {
                     vision: cache.vision.as_deref(),
-                    want: if int8.is_some() {
-                        Want::Tokens
-                    } else {
-                        Want::Masks
-                    },
+                    want: if tokens { Want::Tokens } else { Want::Masks },
                     replay,
                 };
                 indexer.select_prepared(queries, keys, rope, &mut cache.qsa, start, sel)?
@@ -734,9 +742,24 @@ impl Attention {
         rows: i32,
         selection: &Selection,
     ) -> Result<Array> {
-        if matches!(selection, Selection::Tokens(_) | Selection::TokenRows(_)) {
+        if let Selection::Tokens(lists) = selection {
+            let Some(indexer) = &self.indexer else {
+                return Err(Error::Config(
+                    "token lists without a QSA indexer selection".into(),
+                ));
+            };
+            return crate::qsa_rows::attention(
+                q,
+                keys,
+                values,
+                lists,
+                indexer.ratio(),
+                narrow(inv_sqrt(self.head_dim)),
+            );
+        }
+        if matches!(selection, Selection::TokenRows(_)) {
             return Err(Error::Config(
-                "token lists go to the INT8 KV lane, not the stock attention".into(),
+                "per-row token lists go to the row-stable path, not stock attention".into(),
             ));
         }
         let total = keys.shape()[2];
