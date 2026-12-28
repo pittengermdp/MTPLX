@@ -1239,7 +1239,8 @@ impl QsaIndexer {
 pub(crate) mod tests {
     use mtplx_mlx::mlx_rs::ops::indexing::IndexOp;
     use mtplx_mlx::mlx_rs::ops::{
-        QuantizationMode, QuantizeOptions, arange, concatenate, logical_and, quantize,
+        QuantizationMode, QuantizeOptions, arange, argpartition_axis, concatenate, logical_and, lt,
+        quantize, select,
     };
     use mtplx_mlx::mlx_rs::{Array, Dtype, random};
     use mtplx_mlx::{QuantizedLinear, RowStable};
@@ -1364,6 +1365,61 @@ pub(crate) mod tests {
     /// An indexer over a 256-wide hidden state.
     pub fn indexer(block_topk: i32) -> Result<QsaIndexer> {
         QsaIndexer::for_test(projection(5 * 128, 256, 3)?, block_topk)
+    }
+
+    /// The simd top-k selects the same 512-block set as the stock
+    /// argpartition's last 512 columns, including the cutoff where every
+    /// adjusted score rounds to the same value.
+    #[test]
+    fn the_simd_top_k_takes_the_argpartitions_blocks() -> Result<()> {
+        for (start, rows, blocks) in [(2048, 4, 513), (8192, 4, 2049), (12288, 8, 3074)] {
+            let total = start + rows;
+            assert_eq!(total / 4, blocks);
+            let visible: Vec<i32> = (start..start + rows).map(|p| (p + 1) / 4).collect();
+            let mut values = Vec::new();
+            for (row, &seen) in visible.iter().enumerate() {
+                for block in 0..blocks {
+                    values.push(if block >= seen {
+                        f32::NEG_INFINITY
+                    } else {
+                        match row % 3 {
+                            0 => 1.0,
+                            1 => 0.0,
+                            _ => (block as f32 * 0.37 + row as f32 * 0.11) % 1.0,
+                        }
+                    });
+                }
+            }
+            let scores = Array::from_slice(&values, &[rows, blocks]);
+            let blk = arange::<_, i32>(0, blocks, 1)?.expand_dims(0)?;
+            let nb_q = Array::from_slice(&visible, &[rows, 1]);
+            let valid = lt(&blk, &nb_q)?;
+            let masked = select(&valid, &scores, Array::from_f32(f32::NEG_INFINITY))?;
+            let adjusted = masked.subtract(
+                &blk.as_dtype(Dtype::Float32)?
+                    .multiply(Array::from_f32(1e-12))?,
+            )?;
+            let k = 512;
+            let fallback = argpartition_axis(&adjusted, blocks - k, -1)?.index((.., blocks - k..));
+            let (ids, ok, _) = crate::qsa_lanes::top_blocks(&masked, start, total, blocks)?;
+            let ids_host = host_f32(&ids.as_dtype(Dtype::Float32)?)?;
+            let ok_host = host_bools(&ok)?;
+            let fallback_host = host_f32(&fallback.as_dtype(Dtype::Float32)?)?;
+            for row in 0..usize::try_from(rows).expect("row count") {
+                let base = row * 512usize;
+                let mut got: Vec<i32> = (0..512usize)
+                    .filter(|&slot| ok_host[base + slot])
+                    .map(|slot| ids_host[base + slot] as i32)
+                    .collect();
+                got.sort_unstable();
+                let mut want: Vec<i32> = (0..512usize)
+                    .map(|slot| fallback_host[base + slot] as i32)
+                    .collect();
+                want.sort_unstable();
+                assert_eq!(got, want, "start {start}, rows {rows}, row {row}");
+            }
+        }
+        Ok(())
     }
 
     /// `rows` rows of indexer output (`[1, rows, 640]`) for the hidden rows
