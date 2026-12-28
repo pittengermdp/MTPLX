@@ -3236,3 +3236,74 @@ the target's GPU work) and `commit_seconds` (the trunk cache and drafter
 ring commit). `sampled_stats` prints both. The commit is only about
 0.2-0.3 ms a round; the row-read field includes the target wait, so it is a
 phase marker rather than a pure host cost.
+
+### Production's HC verify read and the native executor (2026-12-28)
+
+**The missing hyper-connection verify lane.** Production 3.1's width-4
+profile (731 launches, 12.152 ms GPU) spends 2.183 ms in the production HC
+read: 80 `mtplx_hc_verify_down_split` (1.007 ms), 81 `mtplx_hc_verify_up`
+(0.891 ms) and 81 `mtplx_hc_verify_norm` (0.258 + 0.027 ms). The port's
+width-4 stock profile with the production lanes and the qproduct head had
+1,165 launches over 14.35 ms. It has no production-style HC verify read:
+164 generic `gemv_wide` launches (2.457 ms) do the two HC projections, and
+the RMS norm, its weight, the sigmoids and the gated products are separate
+launches. The port's existing `stream_read` lane only served one-row bits
+(one row or `RowStable`), so a free-row sampled verify took the stock chain.
+
+`StreamRead` now has a free-row mode for 2 to 8 rows. It ports the library's
+wide product (`gemv_wide.metal`) and its split down form (`gemv_split.metal`
+from `hc_verify_read.py`), production's split down/gate kernel and its up/
+stream-sum kernel. The norm launches and the proof machinery are shared with
+the one-row lane. `StreamRead::takes_free` admits a free-row verify under
+`MTPLX_QWEN4_HC_VERIFY_READ`; `read_free` emits the three launches and
+`free_launches` is tried after the row-stable one-row lane in `read`,
+`read_after` and `mix_only`. The first use of each geometry, inject flavor
+and width proves the wide launches against the stock chain bit for bit; a
+difference or a failed kernel leaves that width on the stock chain.
+
+The sigmoids are class A against the port's own chain. The silu reads the
+fused half of the sigmoid table and the mix gate the standalone half, but the
+inject gate also reads the standalone half. Production's compiled chain uses
+the fused lowering for inject; the two lowerings differ at one bf16 input
+(-6.84375). An initial version using the fused table therefore differed from
+the port's stock chain on rare real inputs while its random proof passed. The
+standalone inject table makes the lane bit-identical to the port's class-A
+chain, and `wide_free_reads_equal_the_chain` checks 2, 4 and 8 rows with both
+the layer read and the final mixer. The `hc_verify_check` example forces the
+lane on and off on two prefilled caches of the real pack; with the standalone
+inject table every read's mixed, written and inject arrays and every round's
+logits are identical.
+
+The port's stock native profile had 1,165 launches; with the wide HC read it
+has 640. In the paired whole-verify example at history 60 and four rows (the
+first on/off pair, load 11-14, before the load spike) the normal MLX verify
+median was 13.005 ms with the wide lane and 13.925 ms without it; the native
+whole replay was 13.515 against 14.645 ms. In the clean first round of the
+served A/B the two port arms (wide against `MTPLX_QWEN4_HC_VERIFY_READ=0`)
+read 13.00 against 13.72 ms a verify and 5.878 against 6.162 ms/token at
+short, 14.57 against 15.31 ms a verify and 5.376 against 5.629 ms/token at
+8K, with the same output hashes. The Python arm of that run was measured
+after the machine load rose and the run stopped with `NOT QUIET` after 10 of
+36 requests, so no served median or Python comparison is claimed from it.
+
+**The native executor bridge.** To compare the port's whole-program replay
+with 3.1's executor, `mtplx-replay` now builds the production native engine's
+executor sources beside its recorder and adds `engine_executor.mm`. That
+translation unit maps the Rust `ReplaySpec` to `mtplx_engine::ProgramSpec`,
+pins weights per program with model-scoped retirement, calls `Engine::seal`
+and runs through `Engine::run` with the production defaults (hybrid dispatch,
+minimal barriers, split 256), under `MTPLX_RS_NATIVE_REPLAY`, off by default.
+Inputs are evaluated before the run because the production executor refuses
+unscheduled arrays. The runtime knobs are `MTPLX_RS_REPLAY_DISPATCH`,
+`MTPLX_RS_REPLAY_BARRIERS`, `MTPLX_RS_REPLAY_SPLIT`,
+`MTPLX_RS_REPLAY_MIN_RUN`, `MTPLX_RS_REPLAY_ENCODE_EARLY`,
+`MTPLX_RS_REPLAY_COPY_INLINE` and `MTPLX_RS_REPLAY_PROFILE`.
+
+The native bridge sealed a recorded whole verify and ran it bit-identically.
+On the whole-verify example its total was 13.6-13.8 ms, against 14.7-14.8 ms
+for the existing MLX-primitive replay and 13.1-13.4 ms for the normal lanes,
+so it remains off by default: its synchronous input evaluation and execution
+do not beat MLX's own graph on this program. The best form for this recorded
+program was concurrent/recorded with a split of 64-512; production's default
+hybrid/minimal was about 1 ms slower here. The per-launch GPU profile is
+available through `MTPLX_RS_REPLAY_PROFILE`.
