@@ -158,6 +158,9 @@ impl QuantizedLinear {
         if let Some(out) = crate::row_stable::quantized_rows(x, self)? {
             return Ok(out);
         }
+        if let Some(out) = crate::row_stable::free_qproduct(x, self)? {
+            return Ok(out);
+        }
         project_rows(x, self.out_features(), |rows| self.matmul(rows))
     }
 

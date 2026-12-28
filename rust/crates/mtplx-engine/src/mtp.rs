@@ -71,6 +71,15 @@ pub struct SpecStats {
     /// same work alone in `tests/chain_cost.rs`).
     #[serde(default)]
     pub chain_seconds: f64,
+    /// Seconds a sampled block verify spent reading the rows' ranks and
+    /// masses, including the wait for the trunk's logits. A subset of
+    /// `verify_seconds`.
+    #[serde(default)]
+    pub row_read_seconds: f64,
+    /// Seconds a block round spent committing the trunk cache and the
+    /// drafter's ring. A subset of `verify_seconds`.
+    #[serde(default)]
+    pub commit_seconds: f64,
     /// With a trace: each round's verify input (the round's first token, then
     /// its drafts), to line rounds up with another decoder's.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

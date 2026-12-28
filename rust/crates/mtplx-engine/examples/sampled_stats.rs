@@ -77,12 +77,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if let Some(stats) = generation.speculation {
             let calls = f64::from(u32::try_from(stats.verify_calls)?);
             println!(
-                "  drafted {} accepted {} rounds {} | draft {:.2} ms verify {:.2} ms chain {:.2} ms per round",
+                "  drafted {} accepted {} rounds {} | draft {:.2} ms verify {:.2} ms row-read {:.2} ms commit {:.2} ms chain {:.2} ms per round",
                 stats.drafted_tokens,
                 stats.accepted_drafts,
                 stats.verify_calls,
                 stats.draft_seconds * 1000.0 / calls,
                 stats.verify_seconds * 1000.0 / calls,
+                stats.row_read_seconds * 1000.0 / calls,
+                stats.commit_seconds * 1000.0 / calls,
                 stats.chain_seconds * 1000.0 / calls,
             );
         }

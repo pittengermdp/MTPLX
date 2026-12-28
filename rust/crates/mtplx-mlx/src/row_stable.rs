@@ -520,6 +520,81 @@ fn eligible(x: &Array, linear: &QuantizedLinear, k: i32) -> bool {
         && lane_vpt(linear.bits, weight_shape[0], k) != 0
 }
 
+/// The port's switch for production's fenced `qproduct` lane on free-row
+/// projections.
+const FREE_QPRODUCT_ENV: &str = "MTPLX_RS_FREE_QPRODUCT";
+static FREE_QPRODUCT_ON: LazyLock<bool> = LazyLock::new(|| {
+    std::env::var(FREE_QPRODUCT_ENV).ok().is_some_and(|raw| {
+        !matches!(
+            raw.trim().to_lowercase().as_str(),
+            "0" | "false" | "no" | "off" | "disabled"
+        )
+    })
+});
+
+/// Production's M5 `qproduct` speed fence for native 16-bit activations and
+/// scales. The port's pack has no widened projections, so the FP32 and widen
+/// branches of `shape_wins_fence` are absent.
+fn qproduct_shape_wins(n: i32, k: i32, bits: i32, rows: i32, nax: bool) -> bool {
+    let max_rows = if nax { 12 } else { 16 };
+    if !(1..=max_rows).contains(&rows) {
+        return false;
+    }
+    if n >= 131_072 {
+        return match bits {
+            8 => k <= 3072 || rows >= 2,
+            4 => rows >= 2,
+            _ => false,
+        };
+    }
+    if n >= 65_536 {
+        return bits == 8 && rows >= 6;
+    }
+    if bits == 8 {
+        if n >= 10_240 {
+            return rows >= 6;
+        }
+        if (8192..10_240).contains(&n) && n % 8 == 0 && k == 2048 {
+            return rows >= 6;
+        }
+        return (2048..=4096).contains(&n) && k <= 4096 && (6..=8.min(max_rows)).contains(&rows);
+    }
+    bits == 4 && n >= 16_384 && rows >= 11
+}
+
+/// A free-row projection through production's fenced `qproduct` lane, or
+/// `None` when the switch, the row window or the geometry keeps the stock
+/// `quantized_matmul` call.
+///
+/// # Errors
+///
+/// Fails when MLX rejects the reshape or the kernel launch.
+pub(crate) fn free_qproduct(x: &Array, linear: &QuantizedLinear) -> Result<Option<Array>> {
+    if !*FREE_QPRODUCT_ON || RowStable::active() {
+        return Ok(None);
+    }
+    let Some((&k, lead)) = x.shape().split_last() else {
+        return Ok(None);
+    };
+    let rows: i32 = lead.iter().product();
+    if rows <= 0
+        || !eligible(x, linear, k)
+        || !matches!(linear.scales.dtype(), Dtype::Bfloat16 | Dtype::Float16)
+        || x.dtype() != linear.scales.dtype()
+    {
+        return Ok(None);
+    }
+    let n = linear.weight.shape()[0];
+    if !qproduct_shape_wins(n, k, linear.bits, rows, crate::tensor_units()) {
+        return Ok(None);
+    }
+    let flat = x.contiguous()?.reshape(&[rows, k])?;
+    let out = qproduct(&flat, linear)?;
+    let mut shape = lead.to_vec();
+    shape.push(n);
+    Ok(Some(out.reshape(&shape)?))
+}
+
 /// Every row of `x` through the row-stable kernels under [`RowStable`], or
 /// `None` when the mode is off or allows no kernel form, the input holds one
 /// row, the shape is not covered, or the shape's proof failed: the caller
@@ -632,7 +707,9 @@ pub(crate) fn quantized_rows(x: &Array, linear: &QuantizedLinear) -> Result<Opti
 
 #[cfg(test)]
 mod tests {
-    use super::{bit_equal, prove, qmv, qproduct, quantized_rows, row_stable_stats};
+    use super::{
+        bit_equal, prove, qmv, qproduct, qproduct_shape_wins, quantized_rows, row_stable_stats,
+    };
     use crate::linear::{QuantizedLinear, QuantizedRows, RowStable, RowStableKernels};
     use crate::{Error, Result, scalar_of};
     use mlx_rs::ops::indexing::IndexOp;
@@ -809,6 +886,53 @@ mod tests {
                     "qproduct unexpectedly matched the stock head: {}",
                     case.label()
                 );
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn free_qproduct_fence_matches_production_windows() {
+        assert!(qproduct_shape_wins(248_320, 2048, 8, 1, true));
+        assert!(qproduct_shape_wins(248_320, 2048, 8, 12, true));
+        assert!(!qproduct_shape_wins(248_320, 2048, 8, 13, true));
+        assert!(!qproduct_shape_wins(12_352, 2048, 8, 4, true));
+        assert!(qproduct_shape_wins(12_352, 2048, 8, 6, true));
+        assert!(qproduct_shape_wins(12_352, 2048, 8, 12, true));
+        assert!(!qproduct_shape_wins(12_352, 2048, 8, 13, true));
+        assert!(qproduct_shape_wins(9856, 2048, 8, 8, true));
+        assert!(!qproduct_shape_wins(2048, 4096, 8, 4, true));
+        assert!(qproduct_shape_wins(2048, 4096, 8, 8, true));
+        assert!(!qproduct_shape_wins(2048, 4096, 8, 9, true));
+        assert!(qproduct_shape_wins(70_000, 2048, 8, 6, true));
+        assert!(!qproduct_shape_wins(70_000, 2048, 8, 5, true));
+        assert!(!qproduct_shape_wins(16_640, 2048, 4, 10, true));
+        assert!(qproduct_shape_wins(16_640, 2048, 4, 12, true));
+    }
+
+    /// The trunk projection shapes of this pack, through the same qproduct
+    /// kernel at the widths the free-row fence selects, equal one-row calls.
+    #[test]
+    fn qproduct_trunk_projections_equal_one_row_calls() -> Result<()> {
+        let dtype = Dtype::Bfloat16;
+        let mut seed = 900_u64;
+        for (n, k) in [(12_352, 2048), (9856, 2048), (2048, 4096)] {
+            seed += 1;
+            let linear = projection(n, k, 8, 64, dtype, seed)?;
+            for rows in [6, 8, 12] {
+                seed += 1;
+                let x = normal(&[1, rows, k], dtype, seed)?;
+                let flat = x.reshape(&[rows, k])?;
+                let expected = reference(&flat, &linear)?;
+                let case = Case {
+                    n,
+                    k,
+                    bits: 8,
+                    group: 64,
+                    dtype,
+                    rows,
+                };
+                assert_bit_equal(&qproduct(&flat, &linear)?, &expected, &case)?;
             }
         }
         Ok(())

@@ -1176,12 +1176,16 @@ impl Engine {
                     self.block_forward(*anchor, &drafts, VerifyRows::Free, cache)?;
                 // `block_commit` stays outside the chain's span: the greedy arm pays that too.
                 let verified = (&logits, drafts.len() + 1);
+                let read_at = Instant::now();
                 let p_rows =
                     row_laws(sampler, verified, (&*cache, &taps), overlay.as_ref(), stats)?;
+                stats.row_read_seconds += read_at.elapsed().as_secs_f64();
                 let chain_at = Instant::now();
                 let outcome = accept_chain(&drafts, &q_rows, &p_rows, &mut || sampler.uniform());
                 stats.chain_seconds += chain_at.elapsed().as_secs_f64();
+                let commit_at = Instant::now();
                 self.block_commit(outcome.accepted, rows, &taps, position, cache, ring)?;
+                stats.commit_seconds += commit_at.elapsed().as_secs_f64();
                 (outcome.accepted, outcome.next_token, logits)
             }
         };

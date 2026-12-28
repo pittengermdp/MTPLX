@@ -365,7 +365,9 @@ fn verify_lane(hc_q8: bool, capturing: bool, positions: usize) -> bool {
 }
 
 /// Production 3.1's qproduct lane on the wide target head, for the widths
-/// its speed fence keeps.
+/// its speed fence keeps. The same switch lets `QuantizedLinear::forward`
+/// take the fenced trunk-projection qproduct lane; this is the wide-head
+/// fence.
 const FREE_QPRODUCT: &str = "MTPLX_RS_FREE_QPRODUCT";
 static FREE_QPRODUCT_ON: OnceLock<bool> = OnceLock::new();
 
