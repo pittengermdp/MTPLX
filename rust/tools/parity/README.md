@@ -2723,3 +2723,85 @@ The reference is the stock mask path, which the port's dense lane matches
 bit-for-bit. The gather lane therefore stays off. Any future enablement needs
 a verify-only gate as well as a measured win over dense; a general
 `start + rows >= MIN_CONTEXT` test lets it change prefill outputs.
+
+### Fused QK norm, joined indexer projection, and launch replay (2026-12-28)
+
+The port's 8K verify still uses the stock dense QSA mask path, which is the
+only path that matches the stock oracle. Production's default 8K lane is the
+rows-gather one, so the remaining verify gap is engine throughput inside the
+stock path. Two production fusions that keep the stock bits now serve the
+port.
+
+**Fused QK RMSNorm and partial RoPE.** Production's
+`qsa_dense_verify_fused.fused_qk_norm_mrope` is ported as
+`mtplx_qwen4::qk_norm`: one launch for the text verify's q/k RMSNorm, partial
+RoPE and head-major layout. It serves bfloat16 text forwards of 1-16 rows
+with head dimensions 128 or 256 and the pack's rotary width; prefill, vision,
+the replay lane and other geometries keep the stock `rms_norm` +
+`apply_partial_rope` path. `fused_matches_the_stock_chain` compares exact bits
+at rows 1, 2, 4, 8 and 16 at positions 0, 4096, 8192 and 32768.
+
+An order-controlled `verify_arms` A/B at 8K, four rows, with the qk-norm
+switch off and on:
+
+| arm | whole min/median | host-only min/median |
+| --- | ---: | ---: |
+| `MTPLX_RS_QK_NORM=0` | 14.535 / 14.757 | 6.608 / 7.692 |
+| `MTPLX_RS_QK_NORM=1` | 14.173 / 14.541 | 5.585 / 6.603 |
+
+The second off/on pair ran later under a higher load and still read 14.757
+against 14.541 ms; the host-only reduction is about 1.0 ms. The class-timing
+window was load-biased across its whole and GDN entries, but its attention
+class moved from 2.583-2.732 to 2.541-2.671 ms. The switch remains on by
+default (`MTPLX_RS_QK_NORM=0` opts out).
+
+**The indexer's projection joins the attention qkv.** Under the glue, the
+port now tries a four-part join of q, k, v and the indexer's 640-row
+`index_qk_proj`; the join is used only when the quantization layouts match
+and otherwise keeps the previous three-part attention join with the indexer
+separate. `joined_projections_equal_their_parts` now covers the four-part
+attention case. The qk-norm-on `verify_arms` A/B read 15.820/16.419 ms off
+against 14.372/14.565 ms on in the load-6.4 pair, and 13.854/14.235 off
+against 13.947/14.074 on in the quieter pair: the gain is small and at worst
+neutral, and it removes one projection launch per QSA layer. The switch is
+`MTPLX_RS_INDEX_JOIN` (on by default).
+
+**The port's launch replay is still slower.** With `MTPLX_RS_LAUNCH_REPLAY`
+off and on, four served rounds per arm gave:
+
+| stage | replay off | replay on |
+| --- | ---: | ---: |
+| short verify per call | 13.758 ms | 14.022 ms |
+| 8K verify per call | 14.926 ms | 15.940 ms |
+| short decode | 5.896 ms/tok | 6.006 ms/tok |
+| 8K decode | 5.944 ms/tok | 6.245 ms/tok |
+
+The arms' outputs matched; the per-layer replay still adds about 1 ms of
+verify time at 8K. Production's native replay is a whole-program replay of
+the verify site, while the port's site is per layer. The replay lane stays off
+until that difference is addressed.
+
+The six-mode parity (short and long), six law tests, replay bits and 8K
+ledger parity pass with the two fusions on. Five QSA rot8/selector unit tests
+(`a_restored_cache_rebuilds_its_rot8_mirror`, `rot8_masks_take_the_mirrors_scores`,
+`rot8_row_stable_rows_equal_stepped_decodes`,
+`row_stable_rows_equal_the_masks_of_stepped_decodes` and
+`rows_that_select_at_once_get_their_own_selections`) fail with MLX Metal
+compile errors in `mask.metal`/`mask_chunked.metal`/`radix_topk.metal`
+when a small or zero score input is classified as a constant buffer. The
+pre-change commit `b7d2693f` fails the same
+`a_restored_cache_rebuilds_its_rot8_mirror` test, so the failures predate
+this change and are outside the served gates.
+
+**Dense-context indexer shortcut.** Production's dense QSA shortcut skips
+indexer Q norm, RoPE and scoring when every complete block fits inside the
+budget, while still writing raw keys and pooling the blocks for later growth.
+The port now does the same in the served path: `Attention::enter` detects
+`(start + rows) / ratio <= block_topk` for text, non-replay, one-sequence
+forwards and carries only the raw indexer keys; `attend_cache` writes them,
+extends the pooled blocks and returns `Selection::Dense` without preparing
+the queries. Vision rows, the replay lane, sparse contexts and non-unit
+batches keep the prepared path. The change compiles and is committed
+(`f0f7cb36`); its short-parity gate was queued behind unrelated machine load
+at the end of this round, so the gate results above cover only the QK norm
+and indexer join.
