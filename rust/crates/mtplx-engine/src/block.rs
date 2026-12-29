@@ -103,6 +103,7 @@ impl Engine {
         ring: &mut DraftRing,
         mut taps: Vec<Array>,
     ) -> Result<(i64, Array)> {
+        let _v3 = mtplx_qwen4::HcV3Suspend::enter();
         let (logits, last_taps) = self.model.forward_tapped(&[vec![last]], cache, Some(1))?;
         let logits = logits.ok_or_else(|| Error::Request("the model returned no logits".into()))?;
         taps.push(last_taps);

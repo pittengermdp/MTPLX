@@ -472,7 +472,6 @@ impl ProductionFlags {
                     ("MTPLX_RS_QSA_DENSE_VERIFY", "1"),
                     ("MTPLX_RS_PRODUCTION_VERIFY", "1"),
                     ("MTPLX_FUSED_HC_V3", "1"),
-                    ("MTPLX_RS_BLOCK_PREFILL_ALL", "1"),
                     ("MTPLX_QWEN4_HC_VERIFY_READ", "1"),
                     ("MTPLX_PLE_FAST_DECODE", "1"),
                     ("MTPLX_RS_PLE_PRODUCTION", "1"),
@@ -661,12 +660,13 @@ mod tests {
                 .find(|(key, _)| *key == name)
                 .and_then(|(_, value)| value.clone())
         };
-        for name in [
-            "MTPLX_RS_PRODUCTION_VERIFY",
-            "MTPLX_FUSED_HC_V3",
-            "MTPLX_RS_BLOCK_PREFILL_ALL",
-        ] {
+        for name in ["MTPLX_RS_PRODUCTION_VERIFY", "MTPLX_FUSED_HC_V3"] {
             assert_eq!(value(name).as_deref(), Some("1"), "{name}");
         }
+        assert_eq!(
+            value("MTPLX_RS_BLOCK_PREFILL_ALL"),
+            None,
+            "the turbo profile keeps the block prompt split production's prefill matches"
+        );
     }
 }

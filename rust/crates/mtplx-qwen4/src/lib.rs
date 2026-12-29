@@ -20,6 +20,7 @@ pub mod glue;
 pub mod gqa_verify;
 pub mod hc_q8;
 mod hc_v3;
+pub use hc_v3::Suspend as HcV3Suspend;
 pub mod hyper;
 pub mod kv_int8;
 pub mod launch_ahead;

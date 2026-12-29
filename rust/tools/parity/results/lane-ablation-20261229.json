@@ -1,0 +1,1004 @@
+{
+ "title": "Qwen4 production lane ablation and production-verify scope validation",
+ "date_iso": "2026-12-29",
+ "prompt": "Write one sentence about the ocean.",
+ "max_tokens": 48,
+ "temperature": 0,
+ "block_width": 8,
+ "production_environment": {
+  "PYTHONPATH": "~/.mtplx/overlay-hol/pkg",
+  "MTPLX_ATTENTION_QUANT": "auto",
+  "MTPLX_COMPUTE_MODE": "lossless",
+  "MTPLX_FAN_MODE": "smart",
+  "MTPLX_PAGED_KV_QUANT": "off",
+  "MTPLX_PLE_GPU": "0",
+  "MTPLX_SPECULATION_MODE": "auto",
+  "MTPLX_VLLM_METAL_PAGED_KV_QUANT": "off"
+ },
+ "notes": [
+  "Python is the live 3.0 overlay; the repo Python source is 3.1.0.",
+  "Both servers ran width 8: Python verify_width_counts {\"8\": 11}; Rust --block-width 8.",
+  "Python block arm: drafted_tokens 77, accepted_drafts 11, verify_calls 11, prefill_native_steps 1/1, draft_native_rounds 11/11, verify_native_rounds 8/11.",
+  "Final Rust scoped config: MTPLX_RS_PRODUCTION_VERIFY=1 (turbo), MTPLX_FUSED_HC_V3=1 (turbo, suspended in the block one-row prefill finish), MTPLX_RS_BLOCK_PREFILL_ALL unset.",
+  "Outcome: ocean and arithmetic exact; autumn and a 3,523-token repeat still diverge; target-only AR still differs after the shared prefix."
+ ],
+ "arms": {
+  "py_turbo_block": {
+   "server": "python",
+   "profile": "turbo",
+   "generation_mode": "mtp",
+   "env_overrides": {},
+   "branch": "python_rhythms",
+   "completion_tokens": 21,
+   "finish_reason": "stop",
+   "content": "The ocean breathes in slow, salt-heavy rhythms, its vastness holding secrets older than language.",
+   "timings": {
+    "prompt_n": 30,
+    "predicted_n": 21,
+    "prompt_ms": 230.081,
+    "predicted_ms": 1190.275,
+    "prompt_per_second": 130.389,
+    "predicted_per_second": 17.643,
+    "draft_n": 77,
+    "draft_n_accepted": 11
+   },
+   "verify_width_counts": {
+    "8": 11
+   },
+   "drafted_tokens": 77,
+   "accepted_drafts": 11,
+   "verify_calls": 11,
+   "prefill_native_steps": 1,
+   "draft_native_rounds": 11,
+   "verify_native_rounds": 8
+  },
+  "py_turbo_ar": {
+   "server": "python",
+   "profile": "turbo",
+   "generation_mode": "ar",
+   "env_overrides": {},
+   "branch": "other",
+   "completion_tokens": 32,
+   "finish_reason": "stop",
+   "content": "The ocean stretches beyond the horizon in shifting shades of blue, its surface alive with light and motion while depths unexplored keep silent secrets older than memory.",
+   "timings": {
+    "prompt_n": 30,
+    "predicted_n": 32,
+    "prompt_ms": 100.512,
+    "predicted_ms": 499.33,
+    "prompt_per_second": 298.472,
+    "predicted_per_second": 64.086,
+    "draft_n": 0,
+    "draft_n_accepted": 0
+   },
+   "verify_width_counts": null,
+   "drafted_tokens": 0,
+   "accepted_drafts": 0,
+   "verify_calls": 0,
+   "prefill_native_steps": 0,
+   "draft_native_rounds": 0,
+   "verify_native_rounds": 0
+  },
+  "py_turbo_rowstable_off": {
+   "server": "python",
+   "profile": "turbo",
+   "generation_mode": "mtp",
+   "env_overrides": {
+    "MTPLX_ROW_STABLE_GREEDY_VERIFY": "0"
+   },
+   "branch": "python_rhythms",
+   "completion_tokens": 21,
+   "finish_reason": "stop",
+   "content": "The ocean breathes in slow, salt-heavy rhythms, its vastness holding secrets older than language.",
+   "timings": {
+    "prompt_n": 30,
+    "predicted_n": 21,
+    "prompt_ms": 134.477,
+    "predicted_ms": 417.782,
+    "prompt_per_second": 223.086,
+    "predicted_per_second": 50.265,
+    "draft_n": 77,
+    "draft_n_accepted": 11
+   },
+   "verify_width_counts": {
+    "8": 11
+   },
+   "drafted_tokens": 77,
+   "accepted_drafts": 11,
+   "verify_calls": 11,
+   "prefill_native_steps": 1,
+   "draft_native_rounds": 11,
+   "verify_native_rounds": 8
+  },
+  "py_turbo_ple_off": {
+   "server": "python",
+   "profile": "turbo",
+   "generation_mode": "mtp",
+   "env_overrides": {
+    "MTPLX_PLE_FAST_DECODE": "0"
+   },
+   "branch": "python_rhythms",
+   "completion_tokens": 28,
+   "finish_reason": "stop",
+   "content": "The ocean breathes in slow, salt-heavy rhythms, its vastness holding secrets older than any word we've invented to describe it.",
+   "timings": {
+    "prompt_n": 30,
+    "predicted_n": 28,
+    "prompt_ms": 100.955,
+    "predicted_ms": 659.922,
+    "prompt_per_second": 297.162,
+    "predicted_per_second": 42.429,
+    "draft_n": 112,
+    "draft_n_accepted": 13
+   },
+   "verify_width_counts": {
+    "8": 16
+   },
+   "drafted_tokens": 112,
+   "accepted_drafts": 13,
+   "verify_calls": 16,
+   "prefill_native_steps": 1,
+   "draft_native_rounds": 16,
+   "verify_native_rounds": 13
+  },
+  "py_turbo_qproduct_off": {
+   "server": "python",
+   "profile": "turbo",
+   "generation_mode": "mtp",
+   "env_overrides": {
+    "MTPLX_QWEN4_QPRODUCT": "0",
+    "MTPLX_ROW_STABLE_QPRODUCT": "0"
+   },
+   "branch": "python_rhythms",
+   "completion_tokens": 21,
+   "finish_reason": "stop",
+   "content": "The ocean breathes in slow, salt-heavy rhythms, its vastness holding secrets older than language.",
+   "timings": {
+    "prompt_n": 30,
+    "predicted_n": 21,
+    "prompt_ms": 151.428,
+    "predicted_ms": 646.738,
+    "prompt_per_second": 198.114,
+    "predicted_per_second": 32.471,
+    "draft_n": 77,
+    "draft_n_accepted": 11
+   },
+   "verify_width_counts": {
+    "8": 11
+   },
+   "drafted_tokens": 77,
+   "accepted_drafts": 11,
+   "verify_calls": 11,
+   "prefill_native_steps": 1,
+   "draft_native_rounds": 10,
+   "verify_native_rounds": 8
+  },
+  "py_turbo_hc_off": {
+   "server": "python",
+   "profile": "turbo",
+   "generation_mode": "mtp",
+   "env_overrides": {
+    "MTPLX_QWEN4_HC_VERIFY_READ": "0"
+   },
+   "branch": "python_rhythms",
+   "completion_tokens": 21,
+   "finish_reason": "stop",
+   "content": "The ocean breathes in slow, salt-heavy rhythms, its vastness holding secrets older than language.",
+   "timings": {
+    "prompt_n": 30,
+    "predicted_n": 21,
+    "prompt_ms": 74.771,
+    "predicted_ms": 381.877,
+    "prompt_per_second": 401.225,
+    "predicted_per_second": 54.992,
+    "draft_n": 77,
+    "draft_n_accepted": 11
+   },
+   "verify_width_counts": {
+    "8": 11
+   },
+   "drafted_tokens": 77,
+   "accepted_drafts": 11,
+   "verify_calls": 11,
+   "prefill_native_steps": 1,
+   "draft_native_rounds": 11,
+   "verify_native_rounds": 8
+  },
+  "py_turbo_qsa_dense_off": {
+   "server": "python",
+   "profile": "turbo",
+   "generation_mode": "mtp",
+   "env_overrides": {
+    "MTPLX_QSA_DENSE_VERIFY_FUSED": "0"
+   },
+   "branch": "other",
+   "completion_tokens": 43,
+   "finish_reason": "stop",
+   "content": "The ocean stretches beyond the reach of the eye, its surface shifting between molten gold at dusk and hammered steel before a storm, concealing depths where light surrenders and life invents its own sun.",
+   "timings": {
+    "prompt_n": 30,
+    "predicted_n": 43,
+    "prompt_ms": 71.381,
+    "predicted_ms": 645.351,
+    "prompt_per_second": 420.28,
+    "predicted_per_second": 66.63,
+    "draft_n": 161,
+    "draft_n_accepted": 21
+   },
+   "verify_width_counts": {
+    "8": 23
+   },
+   "drafted_tokens": 161,
+   "accepted_drafts": 21,
+   "verify_calls": 23,
+   "prefill_native_steps": 1,
+   "draft_native_rounds": 22,
+   "verify_native_rounds": 20
+  },
+  "py_turbo_moe_off": {
+   "server": "python",
+   "profile": "turbo",
+   "generation_mode": "mtp",
+   "env_overrides": {
+    "MTPLX_QWEN4_MOE_COALESCED": "0"
+   },
+   "branch": "other",
+   "completion_tokens": 28,
+   "finish_reason": "stop",
+   "content": "The ocean stretches beyond the reach of any map drawn from memory, its depths keeping secrets older than the continents that pretend to border it.",
+   "timings": {
+    "prompt_n": 30,
+    "predicted_n": 28,
+    "prompt_ms": 72.955,
+    "predicted_ms": 587.716,
+    "prompt_per_second": 411.212,
+    "predicted_per_second": 47.642,
+    "draft_n": 119,
+    "draft_n_accepted": 12
+   },
+   "verify_width_counts": {
+    "8": 17
+   },
+   "drafted_tokens": 119,
+   "accepted_drafts": 12,
+   "verify_calls": 17,
+   "prefill_native_steps": 1,
+   "draft_native_rounds": 17,
+   "verify_native_rounds": 14
+  },
+  "py_turbo_relaxed_off": {
+   "server": "python",
+   "profile": "turbo",
+   "generation_mode": "mtp",
+   "env_overrides": {
+    "MTPLX_QWEN4_RELAXED_DRAFT_TIES": "0"
+   },
+   "branch": "python_rhythms",
+   "completion_tokens": 21,
+   "finish_reason": "stop",
+   "content": "The ocean breathes in slow, salt-heavy rhythms, its vastness holding secrets older than language.",
+   "timings": {
+    "prompt_n": 30,
+    "predicted_n": 21,
+    "prompt_ms": 115.004,
+    "predicted_ms": 378.929,
+    "prompt_per_second": 260.86,
+    "predicted_per_second": 55.419,
+    "draft_n": 77,
+    "draft_n_accepted": 11
+   },
+   "verify_width_counts": {
+    "8": 11
+   },
+   "drafted_tokens": 77,
+   "accepted_drafts": 11,
+   "verify_calls": 11,
+   "prefill_native_steps": 1,
+   "draft_native_rounds": 11,
+   "verify_native_rounds": 8
+  },
+  "py_turbo_lanes_off": {
+   "server": "python",
+   "profile": "turbo",
+   "generation_mode": "mtp",
+   "env_overrides": {
+    "MTPLX_PLE_FAST_DECODE": "0",
+    "MTPLX_QWEN4_QPRODUCT": "0",
+    "MTPLX_ROW_STABLE_QPRODUCT": "0",
+    "MTPLX_QWEN4_HC_VERIFY_READ": "0",
+    "MTPLX_QWEN4_RELAXED_DRAFT_TIES": "0",
+    "MTPLX_QSA_DENSE_VERIFY_FUSED": "0",
+    "MTPLX_QWEN4_MOE_COALESCED": "0",
+    "MTPLX_GQA_PACKED_SDPA": "0"
+   },
+   "branch": "other",
+   "completion_tokens": 47,
+   "finish_reason": "stop",
+   "content": "The ocean stretches beyond the reach of the eye, its surface shifting between molten gold at dusk and hammered steel before a storm, while far below, currents older than language carry silence and cold through trenches no sunlight has ever touched.",
+   "timings": {
+    "prompt_n": 30,
+    "predicted_n": 47,
+    "prompt_ms": 74.342,
+    "predicted_ms": 1029.316,
+    "prompt_per_second": 403.54,
+    "predicted_per_second": 45.661,
+    "draft_n": 196,
+    "draft_n_accepted": 20
+   },
+   "verify_width_counts": {
+    "8": 28
+   },
+   "drafted_tokens": 196,
+   "accepted_drafts": 20,
+   "verify_calls": 28,
+   "prefill_native_steps": 1,
+   "draft_native_rounds": 28,
+   "verify_native_rounds": 24
+  },
+  "rs_turbo_block": {
+   "server": "rust",
+   "profile": "turbo",
+   "generation_mode": "block-drafter",
+   "env_overrides": {},
+   "branch": "rust_tides",
+   "completion_tokens": 23,
+   "finish_reason": "stop",
+   "content": "The ocean breathes in slow, salt-heavy tides, swallowing the light of a thousand drowned suns.",
+   "timings": {
+    "prompt_n": 30,
+    "predicted_n": 23,
+    "prompt_ms": 61.344,
+    "predicted_ms": 260.906,
+    "prompt_per_second": 489.042,
+    "predicted_per_second": 88.154,
+    "draft_n": 84,
+    "draft_n_accepted": 11
+   }
+  },
+  "rs_turbo_ar": {
+   "server": "rust",
+   "profile": "turbo",
+   "generation_mode": "ar",
+   "env_overrides": {},
+   "branch": "other",
+   "completion_tokens": 32,
+   "finish_reason": "stop",
+   "content": "The ocean stretches beyond the edge of sight, its surface shifting between hammered silver and fathomless blue, holding secrets older than any word spoken on shore.",
+   "timings": {
+    "prompt_n": 30,
+    "predicted_n": 32,
+    "prompt_ms": 60.921,
+    "predicted_ms": 280.176,
+    "prompt_per_second": 492.444,
+    "predicted_per_second": 114.214,
+    "draft_n": 0,
+    "draft_n_accepted": 0
+   }
+  },
+  "rs_stock_block": {
+   "server": "rust",
+   "profile": "stable",
+   "generation_mode": "block-drafter",
+   "env_overrides": {},
+   "branch": "rust_tides",
+   "completion_tokens": 32,
+   "finish_reason": "stop",
+   "content": "The ocean breathes in slow, salt-heavy tides, pulling the moon's gravity through its vast, dark body like a lung remembering how to sing.",
+   "timings": {
+    "prompt_n": 30,
+    "predicted_n": 32,
+    "prompt_ms": 76.238,
+    "predicted_ms": 413.994,
+    "prompt_per_second": 393.505,
+    "predicted_per_second": 77.296,
+    "draft_n": 119,
+    "draft_n_accepted": 15
+   }
+  },
+  "rs_stock_ar": {
+   "server": "rust",
+   "profile": "stable",
+   "generation_mode": "ar",
+   "env_overrides": {},
+   "branch": "rust_tides",
+   "completion_tokens": 32,
+   "finish_reason": "stop",
+   "content": "The ocean breathes in slow, salt-heavy tides, pulling the moon's gravity through its vast, dark body like a lung remembering how to sing.",
+   "timings": {
+    "prompt_n": 30,
+    "predicted_n": 32,
+    "prompt_ms": 80.489,
+    "predicted_ms": 428.174,
+    "prompt_per_second": 372.72,
+    "predicted_per_second": 74.736,
+    "draft_n": 0,
+    "draft_n_accepted": 0
+   }
+  },
+  "rs_rowstable_off_block": {
+   "server": "rust",
+   "profile": "turbo",
+   "generation_mode": "block-drafter",
+   "env_overrides": {
+    "MTPLX_ROW_STABLE_GREEDY_VERIFY": "0"
+   },
+   "branch": "rust_tides",
+   "completion_tokens": 24,
+   "finish_reason": "stop",
+   "content": "The ocean breathes in slow, salt-heavy tides, its vast darkness cradling creatures older than language.",
+   "timings": {
+    "prompt_n": 30,
+    "predicted_n": 24,
+    "prompt_ms": 73.157,
+    "predicted_ms": 283.569,
+    "prompt_per_second": 410.079,
+    "predicted_per_second": 84.635,
+    "draft_n": 84,
+    "draft_n_accepted": 12
+   }
+  },
+  "rs_turbo_block_pv": {
+   "server": "rust",
+   "profile": "turbo",
+   "generation_mode": "block-drafter",
+   "env_overrides": {},
+   "branch": "rust_tides",
+   "completion_tokens": 31,
+   "finish_reason": "stop",
+   "content": "The ocean breathes in slow, salt-heavy tides, swallowing the light of a thousand sunsets and holding them in its dark, patient deep.",
+   "timings": {
+    "prompt_n": 30,
+    "predicted_n": 31,
+    "prompt_ms": 60.676,
+    "predicted_ms": 395.308,
+    "prompt_per_second": 494.429,
+    "predicted_per_second": 78.42,
+    "draft_n": 119,
+    "draft_n_accepted": 14
+   }
+  },
+  "rs_turbo_ar_v3": {
+   "server": "rust",
+   "profile": "turbo",
+   "generation_mode": "ar",
+   "env_overrides": {},
+   "branch": "other",
+   "completion_tokens": 48,
+   "finish_reason": "length",
+   "content": "The ocean stretches beyond the edge of sight, its surface shifting between molten gold at dusk and hammered steel before a storm, concealing depths so vast that mountains lie buried beneath their floor and light surrenders to darkness long before the bottom",
+   "timings": {
+    "prompt_n": 30,
+    "predicted_n": 48,
+    "prompt_ms": 73.968,
+    "predicted_ms": 534.544,
+    "prompt_per_second": 405.581,
+    "predicted_per_second": 89.796,
+    "draft_n": 0,
+    "draft_n_accepted": 0
+   }
+  },
+  "py_turbo_ar_hc_v3_off": {
+   "server": "python",
+   "profile": "turbo",
+   "generation_mode": "ar",
+   "env_overrides": {
+    "MTPLX_FUSED_HC_V3": "0"
+   },
+   "branch": "rust_tides",
+   "completion_tokens": 23,
+   "finish_reason": "stop",
+   "content": "The ocean breathes in slow, salt-heavy tides, swallowing the light of a thousand drowned suns.",
+   "timings": {
+    "prompt_n": 30,
+    "predicted_n": 23,
+    "prompt_ms": 97.831,
+    "predicted_ms": 368.444,
+    "prompt_per_second": 306.652,
+    "predicted_per_second": 62.425,
+    "draft_n": 0,
+    "draft_n_accepted": 0
+   },
+   "verify_width_counts": null,
+   "drafted_tokens": 0,
+   "accepted_drafts": 0,
+   "verify_calls": 0,
+   "prefill_native_steps": 0,
+   "draft_native_rounds": 0,
+   "verify_native_rounds": 0
+  },
+  "py_turbo_ar_hc_fused_off": {
+   "server": "python",
+   "profile": "turbo",
+   "generation_mode": "ar",
+   "env_overrides": {
+    "MTPLX_FUSED_HC_V3": "0",
+    "MTPLX_FUSED_HC": "0"
+   },
+   "branch": "rust_tides",
+   "completion_tokens": 23,
+   "finish_reason": "stop",
+   "content": "The ocean breathes in slow, salt-heavy tides, swallowing the light of a thousand drowned suns.",
+   "timings": {
+    "prompt_n": 30,
+    "predicted_n": 23,
+    "prompt_ms": 87.413,
+    "predicted_ms": 335.687,
+    "prompt_per_second": 343.2,
+    "predicted_per_second": 68.516,
+    "draft_n": 0,
+    "draft_n_accepted": 0
+   },
+   "verify_width_counts": null,
+   "drafted_tokens": 0,
+   "accepted_drafts": 0,
+   "verify_calls": 0,
+   "prefill_native_steps": 0,
+   "draft_native_rounds": 0,
+   "verify_native_rounds": 0
+  },
+  "py_turbo_block_hc_v3_off": {
+   "server": "python",
+   "profile": "turbo",
+   "generation_mode": "mtp",
+   "env_overrides": {
+    "MTPLX_FUSED_HC_V3": "0"
+   },
+   "branch": "python_rhythms",
+   "completion_tokens": 21,
+   "finish_reason": "stop",
+   "content": "The ocean breathes in slow, salt-heavy rhythms, its vastness holding secrets older than language.",
+   "timings": {
+    "prompt_n": 30,
+    "predicted_n": 21,
+    "prompt_ms": 98.992,
+    "predicted_ms": 397.524,
+    "prompt_per_second": 303.055,
+    "predicted_per_second": 52.827,
+    "draft_n": 77,
+    "draft_n_accepted": 11
+   },
+   "verify_width_counts": {
+    "8": 11
+   },
+   "drafted_tokens": 77,
+   "accepted_drafts": 11,
+   "verify_calls": 11,
+   "prefill_native_steps": 1,
+   "draft_native_rounds": 11,
+   "verify_native_rounds": 8
+  },
+  "py_turbo_block_native_off": {
+   "server": "python",
+   "profile": "turbo",
+   "generation_mode": "mtp",
+   "env_overrides": {
+    "MTPLX_NATIVE_ENGINE": "0"
+   },
+   "branch": "python_rhythms",
+   "completion_tokens": 21,
+   "finish_reason": "stop",
+   "content": "The ocean breathes in slow, salt-heavy rhythms, its vastness holding secrets older than language.",
+   "timings": {
+    "prompt_n": 30,
+    "predicted_n": 21,
+    "prompt_ms": 89.157,
+    "predicted_ms": 275.155,
+    "prompt_per_second": 336.485,
+    "predicted_per_second": 76.321,
+    "draft_n": 77,
+    "draft_n_accepted": 11
+   },
+   "verify_width_counts": {
+    "8": 11
+   },
+   "drafted_tokens": 77,
+   "accepted_drafts": 11,
+   "verify_calls": 11,
+   "prefill_native_steps": 1,
+   "draft_native_rounds": 0,
+   "verify_native_rounds": 0
+  },
+  "py_turbo_block_chunk29": {
+   "server": "python",
+   "profile": "turbo",
+   "generation_mode": "mtp",
+   "env_overrides": {
+    "MTPLX_PREFILL_CHUNK_SIZE": "29"
+   },
+   "branch": "other",
+   "completion_tokens": 22,
+   "finish_reason": "stop",
+   "content": "The ocean stretches beyond the farthest line of sight, its depths holding secrets older than any human story.",
+   "timings": {
+    "prompt_n": 30,
+    "predicted_n": 22,
+    "prompt_ms": 97.387,
+    "predicted_ms": 398.125,
+    "prompt_per_second": 308.049,
+    "predicted_per_second": 55.259,
+    "draft_n": 91,
+    "draft_n_accepted": 10
+   },
+   "verify_width_counts": {
+    "8": 13
+   },
+   "drafted_tokens": 91,
+   "accepted_drafts": 10,
+   "verify_calls": 13,
+   "prefill_native_steps": 2,
+   "draft_native_rounds": 13,
+   "verify_native_rounds": 10
+  },
+  "rs_turbo_block_v3_off": {
+   "server": "rust",
+   "profile": "turbo",
+   "generation_mode": "block-drafter",
+   "env_overrides": {
+    "MTPLX_FUSED_HC_V3": "0"
+   },
+   "branch": "rust_tides",
+   "completion_tokens": 31,
+   "finish_reason": "stop",
+   "content": "The ocean breathes in slow, salt-heavy tides, swallowing the light of a thousand sunsets and holding them in its dark, patient deep.",
+   "timings": {
+    "prompt_n": 30,
+    "predicted_n": 31,
+    "prompt_ms": 72.781,
+    "predicted_ms": 524.087,
+    "prompt_per_second": 412.194,
+    "predicted_per_second": 59.15,
+    "draft_n": 119,
+    "draft_n_accepted": 14
+   }
+  },
+  "rs_turbo_block_prefill_off": {
+   "server": "rust",
+   "profile": "turbo",
+   "generation_mode": "block-drafter",
+   "env_overrides": {
+    "MTPLX_RS_BLOCK_PREFILL_ALL": "0"
+   },
+   "branch": "rust_tides",
+   "completion_tokens": 32,
+   "finish_reason": "stop",
+   "content": "The ocean breathes in slow, salt-heavy tides, swallowing the light of a thousand sunsets and returning them only as moonlight on the water.",
+   "timings": {
+    "prompt_n": 30,
+    "predicted_n": 32,
+    "prompt_ms": 74.403,
+    "predicted_ms": 348.319,
+    "prompt_per_second": 403.21,
+    "predicted_per_second": 91.87,
+    "draft_n": 98,
+    "draft_n_accepted": 18
+   }
+  },
+  "rs_turbo_block_v3_prefill_off": {
+   "server": "rust",
+   "profile": "turbo",
+   "generation_mode": "block-drafter",
+   "env_overrides": {
+    "MTPLX_FUSED_HC_V3": "0",
+    "MTPLX_RS_BLOCK_PREFILL_ALL": "0"
+   },
+   "branch": "python_rhythms",
+   "completion_tokens": 21,
+   "finish_reason": "stop",
+   "content": "The ocean breathes in slow, salt-heavy rhythms, its vastness holding secrets older than language.",
+   "timings": {
+    "prompt_n": 30,
+    "predicted_n": 21,
+    "prompt_ms": 68.312,
+    "predicted_ms": 246.994,
+    "prompt_per_second": 439.159,
+    "predicted_per_second": 85.022,
+    "draft_n": 77,
+    "draft_n_accepted": 10
+   }
+  },
+  "rs_turbo_block_old_verify": {
+   "server": "rust",
+   "profile": "turbo",
+   "generation_mode": "block-drafter",
+   "env_overrides": {
+    "MTPLX_RS_PRODUCTION_VERIFY": "0",
+    "MTPLX_FUSED_HC_V3": "0",
+    "MTPLX_RS_BLOCK_PREFILL_ALL": "0"
+   },
+   "branch": "rust_tides",
+   "completion_tokens": 23,
+   "finish_reason": "stop",
+   "content": "The ocean breathes in slow, salt-heavy tides, swallowing the light of a thousand drowned suns.",
+   "timings": {
+    "prompt_n": 30,
+    "predicted_n": 23,
+    "prompt_ms": 74.492,
+    "predicted_ms": 316.681,
+    "prompt_per_second": 402.729,
+    "predicted_per_second": 72.628,
+    "draft_n": 84,
+    "draft_n_accepted": 11
+   }
+  },
+  "rs_turbo_ar_v3_off": {
+   "server": "rust",
+   "profile": "turbo",
+   "generation_mode": "ar",
+   "env_overrides": {
+    "MTPLX_FUSED_HC_V3": "0"
+   },
+   "branch": "other",
+   "completion_tokens": 32,
+   "finish_reason": "stop",
+   "content": "The ocean stretches beyond the edge of sight, its surface shifting between hammered silver and fathomless blue, holding secrets older than any word spoken on shore.",
+   "timings": {
+    "prompt_n": 30,
+    "predicted_n": 32,
+    "prompt_ms": 85.096,
+    "predicted_ms": 381.029,
+    "prompt_per_second": 352.544,
+    "predicted_per_second": 83.983,
+    "draft_n": 0,
+    "draft_n_accepted": 0
+   }
+  },
+  "rs_turbo_block_pv2": {
+   "server": "rust",
+   "profile": "turbo",
+   "generation_mode": "block-drafter",
+   "env_overrides": {},
+   "branch": "python_rhythms",
+   "completion_tokens": 21,
+   "finish_reason": "stop",
+   "content": "The ocean breathes in slow, salt-heavy rhythms, its vastness holding secrets older than language.",
+   "timings": {
+    "prompt_n": 30,
+    "predicted_n": 21,
+    "prompt_ms": 68.455,
+    "predicted_ms": 239.019,
+    "prompt_per_second": 438.245,
+    "predicted_per_second": 87.859,
+    "draft_n": 77,
+    "draft_n_accepted": 10
+   }
+  },
+  "rs_turbo_ar_v32": {
+   "server": "rust",
+   "profile": "turbo",
+   "generation_mode": "ar",
+   "env_overrides": {},
+   "branch": "other",
+   "completion_tokens": 48,
+   "finish_reason": "length",
+   "content": "The ocean stretches beyond the edge of sight, its surface shifting between molten gold at dusk and hammered steel before a storm, concealing depths so vast that mountains lie buried beneath their floor and light surrenders to darkness long before the bottom",
+   "timings": {
+    "prompt_n": 30,
+    "predicted_n": 48,
+    "prompt_ms": 68.689,
+    "predicted_ms": 503.737,
+    "prompt_per_second": 436.754,
+    "predicted_per_second": 95.288,
+    "draft_n": 0,
+    "draft_n_accepted": 0
+   }
+  }
+ },
+ "broader_probe": {
+  "prompts": [
+   {
+    "name": "ocean",
+    "chars": 35
+   },
+   {
+    "name": "arithmetic",
+    "chars": 45
+   },
+   {
+    "name": "autumn",
+    "chars": 58
+   },
+   {
+    "name": "long",
+    "chars": 13499
+   }
+  ],
+  "arms": {
+   "python_turbo_block": [
+    {
+     "name": "ocean",
+     "status": 200,
+     "finish_reason": "stop",
+     "content": "The ocean breathes in slow, salt-heavy rhythms, its vastness holding secrets older than language.",
+     "usage": {
+      "prompt_tokens": 30,
+      "completion_tokens": 21,
+      "total_tokens": 51,
+      "prompt_tokens_details": {
+       "cached_tokens": 0
+      }
+     },
+     "timings": {
+      "prompt_n": 30,
+      "predicted_n": 21,
+      "prompt_ms": 104.192,
+      "predicted_ms": 418.815,
+      "prompt_per_second": 287.93,
+      "predicted_per_second": 50.141,
+      "draft_n": 77,
+      "draft_n_accepted": 11
+     }
+    },
+    {
+     "name": "arithmetic",
+     "status": 200,
+     "finish_reason": "stop",
+     "content": "391",
+     "usage": {
+      "prompt_tokens": 39,
+      "completion_tokens": 4,
+      "total_tokens": 43,
+      "prompt_tokens_details": {
+       "cached_tokens": 0
+      }
+     },
+     "timings": {
+      "prompt_n": 39,
+      "predicted_n": 4,
+      "prompt_ms": 80.138,
+      "predicted_ms": 27.949,
+      "prompt_per_second": 486.661,
+      "predicted_per_second": 143.116,
+      "draft_n": 7,
+      "draft_n_accepted": 4
+     }
+    },
+    {
+     "name": "autumn",
+     "status": 200,
+     "finish_reason": "stop",
+     "content": "As days shorten and temperatures drop in autumn, chlorophyll production in leaves slows and stops, revealing the underlying yellow and orange carotenoid pigments while also allowing red anthocyanins to form from trapped sugars.",
+     "usage": {
+      "prompt_tokens": 35,
+      "completion_tokens": 45,
+      "total_tokens": 80,
+      "prompt_tokens_details": {
+       "cached_tokens": 0
+      }
+     },
+     "timings": {
+      "prompt_n": 35,
+      "predicted_n": 45,
+      "prompt_ms": 74.866,
+      "predicted_ms": 560.597,
+      "prompt_per_second": 467.502,
+      "predicted_per_second": 80.272,
+      "draft_n": 154,
+      "draft_n_accepted": 24
+     }
+    },
+    {
+     "name": "long",
+     "status": 200,
+     "finish_reason": "length",
+     "content": "The ocean is deep and old.\n\nAnd I hear you saying it \u2014 over and over \u2014 like a wave that won",
+     "usage": {
+      "prompt_tokens": 3523,
+      "completion_tokens": 24,
+      "total_tokens": 3547,
+      "prompt_tokens_details": {
+       "cached_tokens": 0
+      }
+     },
+     "timings": {
+      "prompt_n": 3523,
+      "predicted_n": 24,
+      "prompt_ms": 1797.534,
+      "predicted_ms": 405.637,
+      "prompt_per_second": 1959.907,
+      "predicted_per_second": 59.166,
+      "draft_n": 77,
+      "draft_n_accepted": 12
+     }
+    }
+   ],
+   "rust_turbo_block": [
+    {
+     "name": "ocean",
+     "status": 200,
+     "finish_reason": "stop",
+     "content": "The ocean breathes in slow, salt-heavy rhythms, its vastness holding secrets older than language.",
+     "usage": {
+      "prompt_tokens": 30,
+      "completion_tokens": 21,
+      "total_tokens": 51,
+      "prompt_tokens_details": {
+       "cached_tokens": 0
+      }
+     },
+     "timings": {
+      "prompt_n": 30,
+      "predicted_n": 21,
+      "prompt_ms": 77.853,
+      "predicted_ms": 254.246,
+      "prompt_per_second": 385.342,
+      "predicted_per_second": 82.597,
+      "draft_n": 77,
+      "draft_n_accepted": 10
+     }
+    },
+    {
+     "name": "arithmetic",
+     "status": 200,
+     "finish_reason": "stop",
+     "content": "391",
+     "usage": {
+      "prompt_tokens": 39,
+      "completion_tokens": 4,
+      "total_tokens": 43,
+      "prompt_tokens_details": {
+       "cached_tokens": 0
+      }
+     },
+     "timings": {
+      "prompt_n": 39,
+      "predicted_n": 4,
+      "prompt_ms": 73.469,
+      "predicted_ms": 20.161,
+      "prompt_per_second": 530.836,
+      "predicted_per_second": 198.401,
+      "draft_n": 7,
+      "draft_n_accepted": 3
+     }
+    },
+    {
+     "name": "autumn",
+     "status": 200,
+     "finish_reason": "length",
+     "content": "As days shorten and temperatures drop in autumn, chlorophyll production in leaves slows and stops, revealing the yellow and orange carotenoid pigments that were previously masked by the green, while some trees also produce red anthocyanins as",
+     "usage": {
+      "prompt_tokens": 35,
+      "completion_tokens": 48,
+      "total_tokens": 83,
+      "prompt_tokens_details": {
+       "cached_tokens": 0
+      }
+     },
+     "timings": {
+      "prompt_n": 35,
+      "predicted_n": 48,
+      "prompt_ms": 63.127,
+      "predicted_ms": 428.173,
+      "prompt_per_second": 554.441,
+      "predicted_per_second": 112.104,
+      "draft_n": 137,
+      "draft_n_accepted": 27
+     }
+    },
+    {
+     "name": "long",
+     "status": 200,
+     "finish_reason": "length",
+     "content": "The repetition of \"The ocean is deep and old\" creates a hypnotic, rhythmic effect\u2014like waves crashing endlessly",
+     "usage": {
+      "prompt_tokens": 3523,
+      "completion_tokens": 24,
+      "total_tokens": 3547,
+      "prompt_tokens_details": {
+       "cached_tokens": 0
+      }
+     },
+     "timings": {
+      "prompt_n": 3523,
+      "predicted_n": 24,
+      "prompt_ms": 614.463,
+      "predicted_ms": 197.888,
+      "prompt_per_second": 5733.464,
+      "predicted_per_second": 121.28,
+      "draft_n": 49,
+      "draft_n_accepted": 14
+     }
+    }
+   ]
+  }
+ }
+}

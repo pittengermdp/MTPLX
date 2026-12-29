@@ -4282,3 +4282,135 @@ while arithmetic, the long prompt and streaming match. The next step is a
 controlled production lane ablation (compiled/native verify first, then the
 other turbo-profile kernels) on that prompt, and a repeat after aligning the
 port's lane math.
+
+
+### Production greedy verify scope, one-row HC v3, and the block prefill split (2026-12-29)
+
+The ocean prompt's served divergence was traced with a serialized lane ablation
+under `/tmp/mtplx-heavy.lock`. The ablation also exposed two production lanes
+the port lacked (the 8-bit one-row hyper-connection read v3) and a prompt
+prefill split whose numerics decide the greedy branch.
+
+**The ablation.** Fifteen arms ran one at a time with the live production
+Python 3.0 overlay (`PYTHONPATH=~/.mtplx/overlay-hol/pkg`) and its seven
+operator exports, the same Qwen4 pack and launch line, and the same two warm-up
+requests before `"Write one sentence about the ocean."` (`temperature 0`,
+`enable_thinking false`, `max_tokens 48`). Both engines ran block width 8:
+Python's response reported `verify_width_counts {"8": 11}`,
+`block_draft_width 8`, `drafted_tokens 77`, `accepted_drafts 11`; Rust ran
+`--block-width 8`. Python's runtime receipt reported `prefill_native_steps 1/1`,
+`draft_native_rounds 11/11` and `verify_native_rounds 8/11`; its AR arm reported
+no draft or verify rounds. The aggregate is
+[`results/lane-ablation-20261229.json`](results/lane-ablation-20261229.json).
+
+| arm | lane change | branch | tokens |
+| --- | --- | --- | ---: |
+| `py_turbo_block` | production baseline | "The ocean breathes in slow, salt-heavy rhythms, ..." | 21 |
+| `py_turbo_ar` | target-only AR, no verify | "The ocean stretches beyond the horizon ..." | 32 |
+| `py_turbo_rowstable_off` | `MTPLX_ROW_STABLE_GREEDY_VERIFY=0` | rhythms | 21 |
+| `py_turbo_ple_off` | `MTPLX_PLE_FAST_DECODE=0` | rhythms (different ending) | 28 |
+| `py_turbo_qproduct_off` | qproduct + row-stable qproduct off | rhythms | 21 |
+| `py_turbo_hc_off` | `MTPLX_QWEN4_HC_VERIFY_READ=0` | rhythms | 21 |
+| `py_turbo_qsa_dense_off` | `MTPLX_QSA_DENSE_VERIFY_FUSED=0` | "The ocean stretches beyond the reach of the eye ..." | 43 |
+| `py_turbo_moe_off` | `MTPLX_QWEN4_MOE_COALESCED=0` | "The ocean stretches beyond the reach of any map ..." | 28 |
+| `py_turbo_relaxed_off` | relaxed draft ties off | rhythms | 21 |
+| `py_turbo_lanes_off` | eight production lanes off | "The ocean stretches beyond the reach of the eye ..." | 47 |
+| `rs_turbo_block` | port baseline (old scope) | "The ocean breathes in slow, salt-heavy tides, ..." | 23 |
+| `rs_turbo_ar` | port AR | "The ocean stretches beyond the edge of sight ..." | 32 |
+| `rs_stock_block` | port stable profile, block | "The ocean breathes in slow, salt-heavy tides, ..." | 32 |
+| `rs_stock_ar` | port stable profile, AR | "The ocean breathes in slow, salt-heavy tides, ..." | 32 |
+| `rs_rowstable_off_block` | greedy row-stable off | "The ocean breathes in slow, salt-heavy tides, ..." | 24 |
+
+- Production's greedy block branch needs both the fused dense QSA verify kernel
+  and the coalesced MoE lane; turning either off moves Python to
+  "stretches". Turning off row-stable qproduct, HC verify read, relaxed draft
+  ties or PLE does not. Those are the lanes outside Python's
+  `row_stable_verify` hook: the hook covers `mx.quantized_matmul` only (plus
+  the precise attention gate and QSA epilogue tables), so the 8-row dense QSA
+  SDPA and grouped MoE kernels run wide.
+- Python's greedy verify is not its AR output: AR takes the "stretches" branch
+  while block verify takes "rhythms". The port's full `RowStable` mode made
+  greedy verify match one-token decode by suppressing those wide lanes, which
+  is the wrong target for production parity.
+
+**Isolation arms.** A second run toggled the remaining lanes around the same
+prompt:
+
+| arm | configuration | result |
+| --- | --- | --- |
+| `py_turbo_ar_hc_v3_off` | Python AR, `MTPLX_FUSED_HC_V3=0` | "breathes ... tides, swallowing the light of a thousand drowned suns." (23) |
+| `py_turbo_ar_hc_fused_off` | Python AR, v3 and fused HC reads off | same 23-token tides answer |
+| `py_turbo_block_hc_v3_off` | Python block, v3 off | rhythms (21) |
+| `py_turbo_block_native_off` | Python block, `MTPLX_NATIVE_ENGINE=0` | rhythms (21); draft and verify native rounds 0/11, prefill custom-kernel coverage still 1/1 |
+| `py_turbo_block_chunk29` | Python block, prefill chunk 29 | "The ocean stretches beyond the farthest line of sight ..." (22) |
+| `rs_turbo_block_pv` | production verify scope, v3 on, whole-prompt prefill | tides (31), 17 verify calls, 119 drafts |
+| `rs_turbo_block_v3_off` | production verify scope, v3 off, whole-prompt prefill | same tides (31) |
+| `rs_turbo_block_prefill_off` | production verify scope, v3 on, prompt-minus-last split | tides (32), 98 drafts |
+| `rs_turbo_block_v3_prefill_off` | production verify scope, v3 off, prompt-minus-last split | **rhythms (21), identical to Python**; 77 drafts, 11 verify calls |
+| `rs_turbo_block_old_verify` | full row-stable verify, v3 off, prompt-minus-last split | tides (23) |
+| `rs_turbo_ar_v3` | Rust AR, v3 on | "stretches beyond the edge of sight ..." (48, length) |
+| `rs_turbo_ar_v3_off` | Rust AR, v3 off | "stretches beyond the edge of sight ..." (32, stop) |
+
+Two things follow. First, v3 is what moves Python's AR onto the "stretches"
+branch; without it Python AR gives the same 23-token tides answer as Rust's old
+block output. Rust AR reaches "stretches" even without v3, so another AR lane
+still differs; with v3 on it reaches the branch but not Python's continuation
+("horizon" against "edge of sight"). Second, the block branch depends on the
+prompt prefill split: forcing Python to chunk the 30-token prompt as 29 + 1
+flips its default rhythms answer to "stretches". The port's whole-prompt
+prefill did not match Python's 30-row prefill; its old prompt-minus-last split
+with v3 disabled for the one-row finish does, and that is the configuration
+kept for the served block path.
+
+**The changes.**
+
+- `mtplx_mlx::QuantizedRowStable` is a narrower guard: quantized projections
+  stay row-stable (qproduct for 2 to 16 rows, else qmv, with the one-row
+  fallback), while dense projections, attention, QSA dense, HC and MoE keep
+  free rows. `MTPLX_RS_PRODUCTION_VERIFY=1` (set by `--profile turbo`) makes
+  greedy `VerifyRows::OneRow` rounds enter it together with `FreeRows`;
+  `MTPLX_ROW_STABLE_GREEDY_VERIFY=0` keeps the free rows and drops the
+  quantized guard, as Python's switch does. The full `RowStable` mode remains
+  for non-turbo profiles and for `MTPLX_RS_PRODUCTION_VERIFY=0`.
+- `mtplx_qwen4::hc_v3` ports production 3.0's `hyper_connection_v3` kernels
+  verbatim (`hc_v3/r1.metal`, `r2.metal`, `r1_pending.metal`), quantizes the
+  same `[down; inject]` and `up` packs through the existing 8-bit pack
+  quantizer, and serves one-row reads and pending writes before the stream
+  lanes. On M3 and later it launches 1024-thread groups and on earlier GPUs
+  512, matching production 3.0. `MTPLX_FUSED_HC_V3=1` (set by `--profile
+  turbo`) turns it on. `rust/tools/parity/hc_v3_ref.py` writes
+  `hc-v3-ref.json` from production 3.0; `hc_v3::tests::v3_outputs_equal_productions_bits`
+  matches both plain and pending outputs bit for bit.
+  `mtplx_qwen4::HcV3Suspend` keeps the v3 read off for the block drafter's
+  one-row prefill finish, a stand-in for a row of production's wide prefill,
+  where the one-row v3 lane never applies.
+- `MTPLX_RS_BLOCK_PREFILL_ALL=1` prefills the whole prompt for block lanes and
+  takes the first token from the final prefill row's logits. It remains an
+  opt-in experiment, off by default: the port's whole-prompt prefill did not
+  reproduce production's block branch, while the prompt-minus-last split (with
+  the one-row finish's v3 read suspended) did. Restored sessions keep the old
+  split.
+- `--profile turbo` sets production verify scope and v3 only when the operator
+  has not set them; a CLI test pins the profile's defaults and pins block
+  prefill all off.
+
+**Validation.** With the final configuration, the cold 30-token ocean request
+returned Python's exact 21-token answer and the arithmetic `"17 * 23"` request
+returned `"391"` on both servers. The block path's draft counts matched
+Python's (77) and it took 11 verify calls. Still divergent: the 35-token
+autumn prompt after the shared "...revealing" prefix (Python stopped at 45
+tokens; Rust reached 48), a 3,523-token repeated prompt from the first
+generated token, and target-only AR after the shared "The ocean stretches
+beyond" prefix (Python " the horizon" against Rust " the edge of sight").
+The autumn and long-prompt differences are expected to be further
+lane/numerics gaps, not prompt encoding: prompt token counts matched (35 and
+3,523).
+
+**Still open.** Python's block drafter at widths above four routes its 4-bit
+draft scoring through `nax_q4_matmul`, which the port does not have; it is
+draft-only (target verify keeps the original head). The native replay executor
+and compiled GDN are still not ported; the v3 routes are not on the
+block-drafter verify. AR lane-by-lane parity and long-context prefill
+selection remain open after those probes. The port's full row-stable greedy
+verify remains available with `MTPLX_RS_PRODUCTION_VERIFY=0` for the port's
+one-token-identity quality mode.

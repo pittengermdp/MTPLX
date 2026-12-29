@@ -22,7 +22,7 @@
 //! the previous block's inject weights are doubled, as production's
 //! `hc_v3_pending` launch cut does.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 use std::sync::OnceLock;
@@ -43,6 +43,40 @@ const HEADER: &str = "\n#include <metal_stdlib>\nusing namespace metal;\n";
 const R1_SOURCE: &str = include_str!("hc_v3/r1.metal");
 const R2_SOURCE: &str = include_str!("hc_v3/r2.metal");
 const R1_PENDING_SOURCE: &str = include_str!("hc_v3/r1_pending.metal");
+
+thread_local! {
+    static SUSPENDED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Keeps the one-row v3 read off for this thread until the guard drops.
+///
+/// The block drafter's one-row prefill finish stands in for a row of
+/// production's wide prefill, where the one-row v3 lane never applies. Holding
+/// this guard around that forward keeps the bf16 read, so the block prefill
+/// follows production's prefill path; AR decode leaves the guard off.
+#[must_use = "the suspension ends when the guard drops"]
+pub struct Suspend {
+    previous: bool,
+}
+
+impl Suspend {
+    /// Suspend the v3 read until the guard drops.
+    pub fn enter() -> Self {
+        Self {
+            previous: SUSPENDED.replace(true),
+        }
+    }
+}
+
+impl Drop for Suspend {
+    fn drop(&mut self) {
+        SUSPENDED.set(self.previous);
+    }
+}
+
+fn suspended() -> bool {
+    SUSPENDED.get()
+}
 
 /// Whether production's 8-bit one-row hyper-connection read is on.
 #[must_use]
@@ -264,6 +298,9 @@ fn rows_and_lead(shape: &[i32]) -> Option<(i32, &[i32])> {
 ///
 /// Fails when MLX rejects a kernel.
 pub(crate) fn read(streams: &Array, norm_weight: &Array, pack: &Pack) -> Result<Option<ReadOut>> {
+    if suspended() {
+        return Ok(None);
+    }
     let shape = streams.shape();
     let Some((rows, lead)) = rows_and_lead(shape) else {
         return Ok(None);
@@ -373,6 +410,9 @@ pub(crate) fn read_pending(
     block: &Array,
     inject_in: &Array,
 ) -> Result<Option<PendingOut>> {
+    if suspended() {
+        return Ok(None);
+    }
     let shape = streams.shape();
     let Some((rows, lead)) = rows_and_lead(shape) else {
         return Ok(None);
