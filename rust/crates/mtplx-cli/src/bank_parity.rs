@@ -297,6 +297,7 @@ fn serve_keyed(
                 logprobs_top_k: None,
                 sink: Box::new(move |event| sender.send((index, event)).is_ok()),
                 cancelled: Box::new(|| false),
+                pressure_abort: None,
                 session: session.cloned(),
                 policy: None,
                 score_top_k: None,

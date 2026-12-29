@@ -9,6 +9,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::sync::{Arc, RwLock};
 use std::thread::JoinHandle;
@@ -33,6 +34,10 @@ use crate::{
     DecodeBatching, Engine, Error, FinishReason, GenerateOptions, Generation, Lane, LaneMode,
     Priority, Result, Sampler, SamplingParams, load_tokenizer,
 };
+
+/// The failure message a lane aborted by the guard's sustained-critical
+/// pressure flag reports; the server turns it into Python's 507.
+pub const PRESSURE_ABORT_SENTINEL: &str = "mtplx_pressure_abort";
 
 /// What the engine reports while it serves a request.
 #[derive(Debug, Clone)]
@@ -68,6 +73,12 @@ pub struct Request {
     /// cancels the request, also while it waits or prefills and has sent no
     /// token that could find out.
     pub cancelled: Box<dyn Fn() -> bool + Send>,
+    /// The guard's sustained-critical abort flag: set while three
+    /// consecutive CRITICAL pressure ticks found the engine busy. A lane
+    /// that is still prefilling, or decoding under the block drafter, fails
+    /// with [`PRESSURE_ABORT_SENTINEL`] before its next step; a one-token or
+    /// MTP decode lane runs on, as Python's does.
+    pub pressure_abort: Option<Arc<AtomicBool>>,
     /// The request's session, for the session bank; `None` leaves the bank
     /// out (no lookup, no commit, no [`Generation::session`]).
     pub session: Option<SessionKey>,
@@ -1197,6 +1208,7 @@ struct Running {
     lane: Lane,
     sink: Box<dyn FnMut(Event) -> bool + Send>,
     cancelled: Box<dyn Fn() -> bool + Send>,
+    pressure_abort: Option<Arc<AtomicBool>>,
     /// The request's session and what the bank did for it.
     session: Option<(SessionKey, SessionOutcome)>,
     /// An image request's prompt in the bank's keyed view; `None` for text.
@@ -1492,6 +1504,30 @@ impl<'a> Serving<'a> {
     }
 
     fn drop_cancelled(&mut self) {
+        // The guard's sustained-critical abort arms a flag every request
+        // carries. It stops prefill chunks and block-drafter decode rounds
+        // before their next step; one-token and MTP decode lanes keep
+        // running, as Python's do. The aborted listener receives a failure
+        // sentinel, which the server answers with 507 rather than a silent
+        // client cancellation.
+        let pressure: Vec<LaneId> = self
+            .running
+            .iter()
+            .filter(|(_, running)| {
+                running.lane.abortable_by_pressure()
+                    && running
+                        .pressure_abort
+                        .as_ref()
+                        .is_some_and(|flag| flag.load(Ordering::Relaxed))
+            })
+            .map(|(&id, _)| id)
+            .collect();
+        for id in pressure {
+            if let Some(mut running) = self.running.remove(&id) {
+                self.policy.remove(id, true);
+                (running.sink)(Event::Failed(PRESSURE_ABORT_SENTINEL.to_owned()));
+            }
+        }
         let waiting: Vec<LaneId> = self
             .waiting
             .iter()
@@ -1591,6 +1627,7 @@ impl<'a> Serving<'a> {
                             lane,
                             sink: request.sink,
                             cancelled: request.cancelled,
+                            pressure_abort: request.pressure_abort,
                             session,
                             keyed,
                         },

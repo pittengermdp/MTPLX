@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use mtplx_api::ApiError;
 use mtplx_engine::memory_plan::MemoryPlan;
-use mtplx_engine::{BankAnswer, BankCommand, BankTrimReason};
+use mtplx_engine::{BankAnswer, BankCommand, BankTrimReason, PRESSURE_ABORT_SENTINEL};
 use serde_json::{Map, Value, json};
 
 use crate::AppState;
@@ -67,6 +67,9 @@ pub(crate) fn is_resource_count_failure(message: &str) -> bool {
 #[must_use]
 pub(crate) fn engine_failure(state: &AppState, message: impl Into<String>) -> ApiError {
     let message = message.into();
+    if message == PRESSURE_ABORT_SENTINEL {
+        return pressure_abort(state);
+    }
     if !is_allocation_failure(&message) {
         return ApiError::server(message).with_kind("server_error");
     }
@@ -75,6 +78,26 @@ pub(crate) fn engine_failure(state: &AppState, message: impl Into<String>) -> Ap
     } else {
         allocation_failure(state, &message)
     }
+}
+
+/// Python's `_critical_prefill_pressure_exception`: a prefill stopped by the
+/// guard's sustained-critical abort. It sheds like an allocation failure and
+/// answers 507; its detail names the Mac's supply when that signal was the
+/// last pressure source, else sustained critical pressure.
+fn pressure_abort(state: &AppState) -> ApiError {
+    let _receipt = shed_after_allocation_failure(state);
+    let detail = if state.pressure.snapshot().source == "system_available" {
+        "the Mac ran out of free memory during prefill (other apps hold the rest); aborted \
+         before the desktop started to swap"
+    } else {
+        "sustained critical memory pressure during prefill; aborted before the allocator wall"
+    };
+    let engine = state.backend.status();
+    ApiError::http(
+        507,
+        allocation_message(detail, engine.memory_plan.as_ref(), state.allow_swap()),
+    )
+    .with_code(MEMORY_REFUSAL_CODE)
 }
 
 /// Python's `_allocation_failure_http_exception`: shed the bank and allocator
@@ -629,5 +652,47 @@ mod tests {
         assert_eq!(error.kind(), "server_error");
         assert!(bank.commands().is_empty());
         assert!(state.pressure.snapshot().events.is_empty());
+    }
+
+    #[test]
+    fn a_sustained_pressure_abort_sheds_and_answers_507() {
+        let gib = 1_u64 << 30;
+        let Some((state, bank)) = shed_bank(2, 8 * gib, 8 * gib, |_| {}) else {
+            return;
+        };
+        state.pressure.set_reading(4, "allocator", 1.0, None);
+        let error = engine_failure(&state, mtplx_engine::PRESSURE_ABORT_SENTINEL);
+        assert_eq!(error.status, 507);
+        assert_eq!(error.code.as_deref(), Some("insufficient_memory"));
+        assert_eq!(error.kind(), "server_error");
+        assert_eq!(
+            error.message,
+            "insufficient memory: the request exceeded available GPU memory (sustained \
+             critical memory pressure during prefill; aborted before the allocator wall). \
+             The engine shed its caches and stays up; this request failed. Reduce \
+             --context-window, close other apps, or try q8 KV quantization."
+        );
+        let BankCommand::Trim {
+            target_bytes,
+            reason,
+            clear_mlx_cache,
+        } = &bank.commands()[1]
+        else {
+            panic!("the second command is a trim");
+        };
+        assert_eq!(*target_bytes, 4 * gib);
+        assert_eq!(*reason, BankTrimReason::AllocationFailure);
+        assert!(*clear_mlx_cache);
+        let snapshot = state.pressure.snapshot();
+        assert_eq!(snapshot.events[0]["action"], "allocation_failure_shed");
+        assert_eq!(snapshot.events[0]["bank_entries_evicted"], 1);
+        assert_eq!(snapshot.events[0]["cache_cleared"], true);
+
+        state.pressure.set_reading(4, "system_available", 1.0, None);
+        let error = engine_failure(&state, mtplx_engine::PRESSURE_ABORT_SENTINEL);
+        assert!(error.message.contains(
+            "the Mac ran out of free memory during prefill (other apps hold the rest); \
+             aborted before the desktop started to swap"
+        ));
     }
 }

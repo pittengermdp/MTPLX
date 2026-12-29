@@ -419,6 +419,16 @@ impl Lane {
         !self.tokens.is_empty()
     }
 
+    /// Whether the guard's sustained-critical abort may stop this lane at a
+    /// step boundary: while it is still prefilling, or during a
+    /// block-drafter decode round (Python's block-drafter serve loop checks
+    /// the abort between rounds). A one-token or MTP decode lane is left
+    /// alone, as Python leaves it.
+    pub(crate) fn abortable_by_pressure(&self) -> bool {
+        self.prefilled < self.prompt.len().saturating_sub(1)
+            || matches!(self.path, Path::Block { .. })
+    }
+
     /// The state the session bank stores once the lane ended with a stop or
     /// its budget: the prompt and generated ids, the checkpoints, and handles
     /// to the caches. `None` for a lane that does not bank, ended otherwise,

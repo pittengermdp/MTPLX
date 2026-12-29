@@ -102,6 +102,7 @@ pub fn submit_with(state: &AppState, job: Job, cancel: Arc<AtomicBool>) -> Resul
                     || cancel.load(Ordering::Relaxed)
                     || stopping.load(Ordering::Relaxed)
             }),
+            pressure_abort: Some(state.pressure.abort_flag()),
             vision: job.vision,
         })
         .map_err(|error| ApiError::http(503, error.to_string()).with_kind("server_error"))?;

@@ -2235,3 +2235,15 @@ advice cases, and the 507 at `prompt >= context_window_fit` for an
 overcommitted plan unless `allow_swap`. Both carry Python's structured
 `detail` (`message`, `code`). The pre-stream memory-short refusal,
 `_reject_memory_short_before_stream`, is still distinct and open.
+
+**Post-audit batch 14 (sustained-critical abort).** The guard tracker arms a
+shared flag after three consecutive CRITICAL busy ticks, clears it on any
+idle or subcritical tick, applies Python's system-only softening with the
+allocator pool, and records `pressure_abort_armed` / `pressure_abort_cleared`;
+the four tracker vectors match. Requests carry the flag to the engine, which
+fails prefilling and block-drafter decode lanes with a sentinel at a
+step boundary (one-token and MTP decode keep running). The server maps the
+sentinel through Python's `_critical_prefill_pressure_exception` to a shed and
+the 507 with the allocator or system-available detail. Python's separate
+queued/postcommit abort checks remain: the Rust port has no postcommit lane,
+and a queued request aborts only once it reaches prefill.

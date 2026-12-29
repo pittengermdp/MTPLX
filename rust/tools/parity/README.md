@@ -4009,3 +4009,39 @@ commit. Still open: the pre-stream memory-short refusal, prefill admission and
 its reclamation ladder, the per-chunk guard, the sustained-critical abort,
 put-time dynamic-ceiling enforcement, the activity-pin touch, retrieval and
 prefill-safety policies, and served A/B.
+
+### Production parity, batch 14: sustained-critical pressure abort (2026-12-28)
+
+The guard loop now ports Python's `_note_critical_pressure_tick` and
+`_pressure_abort_requested`: three consecutive CRITICAL ticks with the engine
+busy arm a shared abort flag, and any idle or subcritical tick clears it. The
+abort level includes Python's system-only softening: a whole-machine CRITICAL
+whose free pages plus the allocator pool already cover the abort floor reads
+as WARNING for the tracker (the trim still acts on free pages). Arming and
+clearing record Python's `pressure_abort_armed` / `pressure_abort_cleared`
+events; the four recorded tracker sequences match exactly.
+
+Every request now carries the abort flag into the engine. At each scheduler
+step the engine stops lanes that are still prefilling and lanes decoding
+under the block drafter, reporting a sentinel failure; one-token and MTP
+decode lanes keep running, as Python's do. The server maps the sentinel
+through Python's `_critical_prefill_pressure_exception`: it sheds the bank
+and allocator pool like an allocation failure and answers the structured 507
+with code `insufficient_memory`. Its detail says either "the Mac ran out of
+free memory during prefill..." when the last pressure source was
+`system_available`, or "sustained critical memory pressure during prefill;
+aborted before the allocator wall", and carries the plan-dependent advice.
+
+The tracker vectors, the sentinel 507 with its shed and both detail variants,
+and a chat request submitted while the flag is armed (507, then success after
+the flag clears) are pinned; the fake backend emulates the engine abort so the
+server path is exercised without a model. Regression evidence for this batch:
+123 engine tests (12 ignored) plus its suites, 186 server library tests and
+9 contract tests, and a clean `cargo check --workspace --all-targets`.
+
+Still open in this area: Python's queued/postcommit abort paths. The port has
+no postcommit lane; a request waiting for a lane aborts when it reaches
+prefill, not while still queued. The prefill admission and reclamation
+ladder, the per-chunk prefill guard, put-time dynamic-ceiling enforcement and
+the activity-pin touch, retrieval/prefill-safety policies, and served A/B
+remain open.

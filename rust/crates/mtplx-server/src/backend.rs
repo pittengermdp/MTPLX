@@ -8,13 +8,14 @@
 
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use mtplx_engine::{
     BankAnswer, BankCommand, BankEntryReport, BankLimits, BankReport, BankStats, DraftMode,
     EngineHandle, EngineStatus, Event, FinishReason, FirstLogprobs, Generation, LastLookup,
-    MlxCacheCleanup, PromptScores, Request, SessionOutcome, Steer,
+    MlxCacheCleanup, PRESSURE_ABORT_SENTINEL, PromptScores, Request, SessionOutcome, Steer,
 };
 use serde_json::json;
 use tokenizers::Tokenizer;
@@ -484,6 +485,14 @@ fn play(
         )));
         return;
     };
+    if request
+        .pressure_abort
+        .as_ref()
+        .is_some_and(|flag| flag.load(Ordering::Relaxed))
+    {
+        (request.sink)(Event::Failed(PRESSURE_ABORT_SENTINEL.to_owned()));
+        return;
+    }
     if let Some(message) = script.failure.as_ref() {
         (request.sink)(Event::Failed(message.clone()));
         return;

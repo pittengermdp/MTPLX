@@ -181,6 +181,7 @@ fn serve(
                     logprobs_top_k: None,
                     sink: Box::new(move |event| sender.send((index, event)).is_ok()),
                     cancelled: Box::new(|| false),
+                    pressure_abort: None,
                     session: session_of(plan[index].prompt, banked),
                     policy: None,
                     score_top_k: None,

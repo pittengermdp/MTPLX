@@ -39,7 +39,7 @@ pub use bank::{
 pub use copy::{ContextCopy, CopyStats};
 pub use handle::{
     BankAnswer, BankCommand, DraftMode, EngineConfig, EngineHandle, EngineState, EngineStatus,
-    Event, MlxCacheCleanup, Request,
+    Event, MlxCacheCleanup, PRESSURE_ABORT_SENTINEL, Request,
 };
 pub use lane::{DecodeBatching, Lane, LaneMode, RoundOutcome};
 pub use mtp::SpecStats;

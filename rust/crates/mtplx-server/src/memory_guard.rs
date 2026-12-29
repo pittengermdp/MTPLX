@@ -8,6 +8,7 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -24,6 +25,9 @@ use crate::AppState;
 
 /// How long the guard waits for one session-bank command.
 const BANK_COMMAND_TIMEOUT: Duration = Duration::from_secs(5);
+/// Python's `_PRESSURE_ABORT_TICKS`: consecutive CRITICAL busy ticks that arm
+/// the sustained-critical prefill abort.
+const PRESSURE_ABORT_TICKS: usize = 3;
 /// Python's guard trims for the dynamic ceiling only when the bank is above
 /// it by more than this much, so a just-over line does not churn the cache.
 const DYNAMIC_CEILING_SLACK_BYTES: u64 = 256 << 20;
@@ -420,6 +424,25 @@ fn tick(state: &Arc<AppState>, guard: &mut MemoryPressureGuard, window: &mut Rea
     let system_thrashing = memory_thrashing(reading.as_ref(), &previous);
     let system_compressor_full = compressor_full(reading.as_ref(), &previous);
     window.add(reading.as_ref());
+    let (base_level, _) = combine_pressure(macos_level, allocator_level, allocator_fraction, 1);
+    let mut system_abort_level = system_level;
+    if system_level >= 4
+        && let Some(reading) = reading.as_ref()
+        && !system_thrashing
+        && !system_compressor_full
+    {
+        // The abort reads the Mac's supply with the allocator pool counted,
+        // because MLX reuses that pool before asking the Mac for more. A
+        // system-only CRITICAL that the pool already keeps above the abort
+        // floor softens to WARNING for the tracker; trims still act on the
+        // free-page reading.
+        let pool = u64::try_from(engine.mlx_cache_bytes.unwrap_or(0)).unwrap_or(u64::MAX);
+        let (_shed_floor, abort_floor) = mtplx_thermal::system_memory::reading_floors(reading);
+        if reading.available_bytes.saturating_add(pool) >= abort_floor {
+            system_abort_level = 2;
+        }
+    }
+    let abort_level = base_level.max(system_abort_level);
     let (level, source) = combine_pressure(
         macos_level,
         allocator_level,
@@ -439,6 +462,17 @@ fn tick(state: &Arc<AppState>, guard: &mut MemoryPressureGuard, window: &mut Rea
     } else {
         false
     };
+    // CRITICAL trims never defer, so the guard's own busy signal is not
+    // computed there; the abort tracker still needs to know whether the
+    // engine is busy.
+    let critical_busy = if abort_level >= 4 {
+        engine_busy(state, &engine)
+    } else {
+        false
+    };
+    let _streak = state
+        .pressure
+        .note_critical_tick(abort_level, critical_busy);
     let now = monotonic_seconds();
     let deferred_s = guard.deferred_for_s(now);
     if guard.decide(level, now, busy) {
@@ -699,6 +733,10 @@ pub(crate) struct PressureSnapshot {
 #[derive(Debug, Default)]
 pub(crate) struct PressureState {
     inner: Mutex<PressureInner>,
+    /// The sustained-critical abort flag the guard arms and requests read.
+    abort: Arc<AtomicBool>,
+    /// Consecutive CRITICAL busy ticks, Python's `abort_streak`.
+    abort_streak: AtomicUsize,
 }
 
 impl PressureState {
@@ -706,6 +744,41 @@ impl PressureState {
     #[must_use]
     pub(crate) fn new() -> Self {
         Self::default()
+    }
+
+    /// The shared sustained-critical abort flag. Requests carry a clone of
+    /// this to the engine, as Python's requests read
+    /// `state.pressure_abort_event`.
+    #[must_use]
+    pub(crate) fn abort_flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.abort)
+    }
+
+    /// One guard tick of Python's `_note_critical_pressure_tick`: a CRITICAL
+    /// tick with the engine busy extends the streak and arms the flag on the
+    /// third; any other tick resets it and clears an armed flag. Returns the
+    /// new streak.
+    pub(crate) fn note_critical_tick(&self, level: u8, busy: bool) -> usize {
+        if level >= 4 && busy {
+            let streak = self.abort_streak.fetch_add(1, Ordering::Relaxed) + 1;
+            if streak >= PRESSURE_ABORT_TICKS && !self.abort.swap(true, Ordering::Relaxed) {
+                self.record_event(json!({
+                    "action": "pressure_abort_armed",
+                    "level": level,
+                    "streak": streak,
+                }));
+            }
+            streak
+        } else {
+            self.abort_streak.store(0, Ordering::Relaxed);
+            if self.abort.swap(false, Ordering::Relaxed) {
+                self.record_event(json!({
+                    "action": "pressure_abort_cleared",
+                    "level": level,
+                }));
+            }
+            0
+        }
     }
 
     /// Publish the readings of one guard tick.
@@ -1484,5 +1557,82 @@ mod tests {
         assert_eq!(round_tenth(0.05), 0.1);
         assert_eq!(round_tenth(0.35), 0.3);
         assert_eq!(round_tenth(15.25), 15.2);
+    }
+
+    #[test]
+    fn the_pressure_abort_tracker_matches_pythons_vectors() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tools/parity/memory-guard-vectors.json");
+        let text = std::fs::read_to_string(&path).expect("the Python guard vectors are present");
+        let document: Value = serde_json::from_str(&text).expect("the vectors parse");
+        let vectors = document["critical_pressure_tracker"]["vectors"]
+            .as_array()
+            .expect("the tracker vectors are a list");
+        assert!(!vectors.is_empty());
+        for vector in vectors {
+            let name = vector["name"].as_str().expect("a vector name");
+            let state = PressureState::new();
+            if name == "preexisting_event_is_cleared_by_normal_tick" {
+                state.abort.store(true, Ordering::Relaxed);
+            }
+            let mut streak = 0_usize;
+            for (index, step) in vector["steps"]
+                .as_array()
+                .expect("a vector's steps")
+                .iter()
+                .enumerate()
+            {
+                let before_events = {
+                    let inner = state.inner.lock().expect("the state lock");
+                    inner.events.len()
+                };
+                assert_eq!(
+                    state.abort.load(Ordering::Relaxed),
+                    step["abort_requested_before"]
+                        .as_bool()
+                        .expect("abort_requested_before"),
+                    "{name} step {index}: armed before"
+                );
+                assert_eq!(
+                    streak,
+                    usize::try_from(step["streak_before"].as_u64().expect("streak_before"))
+                        .expect("a streak"),
+                    "{name} step {index}: streak before"
+                );
+                let call = &step["call"];
+                let level =
+                    u8::try_from(call["level"].as_u64().expect("level")).expect("a pressure level");
+                let busy = call["busy"].as_bool().expect("busy");
+                streak = state.note_critical_tick(level, busy);
+                assert_eq!(
+                    streak,
+                    usize::try_from(step["streak_after"].as_u64().expect("streak_after"))
+                        .expect("a streak"),
+                    "{name} step {index}: streak after"
+                );
+                assert_eq!(
+                    state.abort.load(Ordering::Relaxed),
+                    step["abort_requested_after"]
+                        .as_bool()
+                        .expect("abort_requested_after"),
+                    "{name} step {index}: armed after"
+                );
+                let actual: Vec<Value> = {
+                    let inner = state.inner.lock().expect("the state lock");
+                    inner
+                        .events
+                        .iter()
+                        .skip(before_events)
+                        .map(|event| {
+                            let mut object = event.as_object().expect("an event object").clone();
+                            object.remove("ts");
+                            Value::Object(object)
+                        })
+                        .collect()
+                };
+                let expected = step["new_events"].as_array().expect("new_events").clone();
+                assert_eq!(actual, expected, "{name} step {index}: events");
+            }
+        }
     }
 }

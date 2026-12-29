@@ -1172,4 +1172,56 @@ mod tests {
             .collect();
         assert_eq!(pieces.concat(), "The user\n\n asks.");
     }
+
+    /// A request submitted while the guard's sustained-pressure flag is armed
+    /// comes back as Python's 507 with the allocation shed, and a later
+    /// request after the flag clears runs normally.
+    #[tokio::test]
+    async fn an_armed_pressure_abort_answers_507_and_clears_with_the_flag() {
+        let Some((state, fake)) = banked() else {
+            return;
+        };
+        fake.fallback(Script::new(Vec::new(), FinishReason::Stop));
+        state
+            .pressure
+            .abort_flag()
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        let body = json!({
+            "messages": [{"role": "user", "content": "Hello"}],
+            "max_tokens": 4,
+            "temperature": 0,
+        });
+        let headers = HeaderMap::new();
+        let started = start(&state, &headers, &body, &[], "chat").expect("starts");
+        let error = started
+            .answer
+            .collect(started.relay)
+            .await
+            .expect_err("the armed abort refuses the request");
+        assert_eq!(error.status, 507);
+        assert_eq!(error.code.as_deref(), Some("insufficient_memory"));
+        assert_eq!(error.kind(), "server_error");
+        assert!(
+            error.message.contains(
+                "sustained critical memory pressure during prefill; aborted before the \
+                 allocator wall"
+            ),
+            "{}",
+            error.message
+        );
+        let snapshot = state.pressure.snapshot();
+        assert!(
+            snapshot
+                .events
+                .iter()
+                .any(|event| event["action"] == "allocation_failure_shed")
+        );
+
+        state
+            .pressure
+            .abort_flag()
+            .store(false, std::sync::atomic::Ordering::Relaxed);
+        let started = start(&state, &headers, &body, &[], "chat").expect("starts");
+        assert!(started.answer.collect(started.relay).await.is_ok());
+    }
 }
