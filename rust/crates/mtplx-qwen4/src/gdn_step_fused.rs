@@ -39,11 +39,17 @@ const SOURCE: &str = include_str!("gdn_step_fused/step.metal");
 
 // The Qwen4-35B geometry the reference fixture uses (the kernel itself reads
 // the layer's `Geometry`; these name the fixture's shapes in the test).
+#[cfg(test)]
 const C: i32 = 8192;
+#[cfg(test)]
 const HK: i32 = 16;
+#[cfg(test)]
 const HV: i32 = 32;
+#[cfg(test)]
 const HD: i32 = 128;
+#[cfg(test)]
 const KSIZE: i32 = 4;
+#[cfg(test)]
 const VAL: i32 = HV * HD;
 
 thread_local! {

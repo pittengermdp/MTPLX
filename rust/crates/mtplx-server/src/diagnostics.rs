@@ -245,6 +245,12 @@ const PROFILE_SWITCHES: &[ProfileSwitch] = &[
         override_allowed: true,
     },
     ProfileSwitch {
+        key: "MTPLX_FUSED_GDN_INPROJ",
+        turbo: Some("1"),
+        default: Some("0"),
+        override_allowed: true,
+    },
+    ProfileSwitch {
         key: "MTPLX_QWEN4_HC_VERIFY_READ",
         turbo: Some("1"),
         default: Some("1"),
@@ -709,6 +715,13 @@ mod tests {
         assert_eq!(hc["overridden"], false);
         assert_eq!(hc["ok"], true);
 
+        let in_proj = &status["MTPLX_FUSED_GDN_INPROJ"];
+        assert_eq!(in_proj["expected"], "1");
+        assert_eq!(in_proj["observed"], "0");
+        assert_eq!(in_proj["override_allowed"], true);
+        assert_eq!(in_proj["overridden"], false);
+        assert_eq!(in_proj["ok"], false);
+
         let gate = &status["MTPLX_FUSED_GATE_UP"];
         assert_eq!(gate["expected"], "1");
         assert_eq!(gate["observed"], "0");
@@ -734,6 +747,7 @@ mod tests {
         assert_eq!(status["MTPLX_RS_FREE_QPRODUCT"]["expected"], "0");
         assert_eq!(status["MTPLX_RS_FREE_QPRODUCT"]["ok"], true);
         assert_eq!(status["MTPLX_FUSED_HC_V3"]["expected"], "0");
+        assert_eq!(status["MTPLX_FUSED_GDN_INPROJ"]["expected"], "0");
     }
 
     #[test]

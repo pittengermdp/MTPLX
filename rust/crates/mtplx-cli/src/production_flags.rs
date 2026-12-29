@@ -612,6 +612,7 @@ impl ProductionFlags {
                     ("MTPLX_RS_QSA_DENSE_VERIFY", "1"),
                     ("MTPLX_RS_PRODUCTION_VERIFY", "1"),
                     ("MTPLX_FUSED_HC_V3", "1"),
+                    ("MTPLX_FUSED_GDN_INPROJ", "1"),
                     ("MTPLX_QWEN4_HC_VERIFY_READ", "1"),
                     ("MTPLX_PLE_FAST_DECODE", "1"),
                     ("MTPLX_RS_PLE_PRODUCTION", "1"),
@@ -767,6 +768,7 @@ mod tests {
             "MTPLX_RS_QSA_DENSE_VERIFY",
             "MTPLX_RS_PRODUCTION_VERIFY",
             "MTPLX_FUSED_HC_V3",
+            "MTPLX_FUSED_GDN_INPROJ",
             "MTPLX_RS_BLOCK_PREFILL_ALL",
             "MTPLX_QWEN4_HC_VERIFY_READ",
             "MTPLX_PLE_FAST_DECODE",
@@ -810,7 +812,11 @@ mod tests {
                 .find(|(key, _)| *key == name)
                 .and_then(|(_, value)| value.clone())
         };
-        for name in ["MTPLX_RS_PRODUCTION_VERIFY", "MTPLX_FUSED_HC_V3"] {
+        for name in [
+            "MTPLX_RS_PRODUCTION_VERIFY",
+            "MTPLX_FUSED_HC_V3",
+            "MTPLX_FUSED_GDN_INPROJ",
+        ] {
             assert_eq!(value(name).as_deref(), Some("1"), "{name}");
         }
         assert_eq!(value("MTPLX_FRSPEC_DRAFT").as_deref(), Some("1"));

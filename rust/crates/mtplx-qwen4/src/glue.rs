@@ -450,6 +450,26 @@ impl<P: Joinable> Projections<P> {
         self.forward_with(x, |_, part| part.project(x))
     }
 
+    /// The parts' projection in one joined call, split in order, when the
+    /// parts are joined; `None` when they are separate.
+    ///
+    /// Unlike [`Projections::forward`], this runs the joined projection at
+    /// every row count. Python's `MTPLX_FUSED_GDN_INPROJ` does the same for
+    /// the GDN input projections: one `_projection` over the joined weight,
+    /// then `mx.split` at the cumulative output rows.
+    ///
+    /// # Errors
+    ///
+    /// Fails when MLX rejects the shapes.
+    pub(crate) fn forward_joined(&self, x: &Array) -> Result<Option<Vec<Array>>> {
+        match self {
+            Self::Joined { joined, splits, .. } => {
+                Ok(Some(split_at_indices(&joined.project(x)?, splits, -1)?))
+            }
+            Self::Separate(_) => Ok(None),
+        }
+    }
+
     /// [`Projections::forward`] with `project(index, part)` in place of a
     /// part's own call wherever the parts run apart; a call of one-row calls
     /// still runs the joined projection once.
@@ -840,6 +860,54 @@ pub(crate) mod tests {
                 rows,
             )
         })
+    }
+
+    /// [`Projections::forward_joined`] runs the joined projection at every
+    /// row count and splits its output in the parts' order and widths; a
+    /// separate layout has no joined call.
+    #[test]
+    fn joined_forward_splits_in_order_at_every_width() -> Result<()> {
+        use super::Joinable;
+        use mtplx_mlx::mlx_rs::ops::concatenate;
+
+        let widths = [8192, 4096, 32, 32];
+        let parts = widths
+            .iter()
+            .zip(120u64..)
+            .map(|(&width, seed)| quantized(width, HIDDEN, seed))
+            .collect::<Result<Vec<_>>>()?;
+        let joined = Projections::new(parts.clone(), true)?;
+        let separate = Projections::new(parts, false)?;
+        assert!(
+            separate
+                .forward_joined(&bf16_normal(&[1, 1, HIDDEN], 9)?)?
+                .is_none(),
+            "separate parts have no joined call"
+        );
+        for (rows, seed) in [(1, 10u64), (4, 11), (35, 12)] {
+            let x = bf16_normal(&[1, rows, HIDDEN], seed)?;
+            let got = joined
+                .forward_joined(&x)?
+                .ok_or_else(|| Error::Config("joined projections".into()))?;
+            let whole = joined
+                .whole()
+                .ok_or_else(|| Error::Config("a joined projection".into()))?
+                .project(&x)?;
+            assert_eq!(got.len(), widths.len());
+            let mut start = 0;
+            for (part, &width) in got.iter().zip(widths.iter()) {
+                assert_eq!(part.shape(), [1, rows, width]);
+                let want = whole.index((.., .., start..start + width));
+                assert!(
+                    same_bits(part, &want)?,
+                    "{rows} rows, part {width} of the joined output"
+                );
+                start += width;
+            }
+            let rebuilt = concatenate(&got.iter().collect::<Vec<_>>(), -1)?;
+            assert!(same_bits(&rebuilt, &whole)?, "{rows} rows, concatenated");
+        }
+        Ok(())
     }
 
     fn compare(name: &str, got: &[Array], want: &[Array], batch: i32, rows: i32) -> Result<()> {

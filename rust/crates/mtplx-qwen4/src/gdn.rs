@@ -229,8 +229,11 @@ struct ChainCapture {
 /// One gated delta-rule block.
 pub struct GatedDeltaNet {
     /// `in_proj_qkv`, `in_proj_z`, `in_proj_b` and `in_proj_a`, joined under
-    /// the GDN glue.
+    /// the GDN glue or under `MTPLX_FUSED_GDN_INPROJ`.
     in_proj: Projections<QuantizedLinear>,
+    /// Whether `MTPLX_FUSED_GDN_INPROJ` serves the input projections as one
+    /// joined projection at every row count, as Python's `_FusedGDNInProj`.
+    fused_in_proj: bool,
     /// Whether the l2 norms and the gated norm's product run compiled.
     glue: bool,
     out_proj: QuantizedLinear,
@@ -264,8 +267,10 @@ impl GatedDeltaNet {
             .iter()
             .map(|part| weights.quantized(&format!("{module}.in_proj_{part}")))
             .collect::<Result<Vec<_>>>()?;
+        let fused_in_proj = fused_in_proj_enabled();
         Self {
-            in_proj: Projections::new(in_proj, glue)?,
+            in_proj: Projections::new(in_proj, glue || fused_in_proj)?,
+            fused_in_proj,
             glue,
             out_proj: weights.quantized(&format!("{module}.out_proj"))?,
             conv_weight: weights.take(&format!("{module}.conv1d.weight"))?,
@@ -330,6 +335,37 @@ impl GatedDeltaNet {
         2 * self.key_heads * self.key_dim + self.value_heads * self.value_dim
     }
 
+    /// The four GDN input projections of `input`: qkv, z, b and a.
+    ///
+    /// With `MTPLX_FUSED_GDN_INPROJ` on, Python's `_FusedGDNInProj` runs one
+    /// affine projection over the joined 12,352-row weight for every call and
+    /// splits at the cumulative output rows; that bypasses the S-Mode W4A8
+    /// per-part path, as Python's fused module calls `_projection` directly.
+    /// Off, or when the four parts cannot join, the per-part path is
+    /// unchanged.
+    fn project_in_proj(&self, input: &Array) -> Result<[Array; 4]> {
+        let joined = if self.fused_in_proj {
+            self.in_proj.forward_joined(input)?
+        } else {
+            None
+        };
+        let parts = match joined {
+            Some(parts) => parts,
+            // `in_proj_qkv` and `in_proj_z` are S-Mode's prefill W4A8
+            // projections; `in_proj_b` and `in_proj_a` are not.
+            None => self.in_proj.forward_with(input, |index, part| {
+                if index < 2 {
+                    prefill_w4a8::project(part, input)
+                } else {
+                    Ok(part.forward(input)?)
+                }
+            })?,
+        };
+        <[Array; 4]>::try_from(parts).map_err(|parts: Vec<Array>| {
+            Error::Config(format!("{} GDN input projections", parts.len()))
+        })
+    }
+
     /// `GatedDeltaNet.__call__(inputs, mask=None, cache)`: the stock path's
     /// bits, everything between the projections in one launch for a decode
     /// step or a verify of one stream ([`crate::gdn_step`]).
@@ -339,17 +375,7 @@ impl GatedDeltaNet {
     /// Fails when MLX rejects a shape or the kernel cannot be built.
     pub fn forward(&self, input: &Array, cache: &mut GdnCache) -> Result<Array> {
         let (batch, rows) = (input.shape()[0], input.shape()[1]);
-        // `in_proj_qkv` and `in_proj_z` are S-Mode's prefill W4A8
-        // projections; `in_proj_b` and `in_proj_a` are not.
-        let parts = self.in_proj.forward_with(input, |index, part| {
-            if index < 2 {
-                prefill_w4a8::project(part, input)
-            } else {
-                Ok(part.forward(input)?)
-            }
-        })?;
-        let [qkv, gate, beta, decay] = <[Array; 4]>::try_from(parts)
-            .map_err(|parts| Error::Config(format!("{} GDN input projections", parts.len())))?;
+        let [qkv, gate, beta, decay] = self.project_in_proj(input)?;
         let conv = match cache.conv.take() {
             Some(conv) => conv,
             None => zeros_of(
@@ -726,6 +752,22 @@ fn l2norm(x: &Array) -> Result<Array> {
 /// `dim ** -0.5` as Python computes it, in double.
 pub(crate) fn inv_sqrt(dim: i32) -> f64 {
     f64::from(dim).powf(-0.5)
+}
+
+/// `MTPLX_FUSED_GDN_INPROJ`, read as Python's `_fused_gdn_in_proj_enabled`:
+/// on only for an on value, and off when unset.
+fn fused_in_proj_enabled() -> bool {
+    fused_in_proj_from(std::env::var("MTPLX_FUSED_GDN_INPROJ").ok().as_deref())
+}
+
+/// [`fused_in_proj_enabled`] for one raw value, split out for tests.
+fn fused_in_proj_from(raw: Option<&str>) -> bool {
+    raw.is_some_and(|value| {
+        matches!(
+            value.trim().to_lowercase().as_str(),
+            "1" | "true" | "yes" | "on"
+        )
+    })
 }
 
 pub(crate) fn zeros_of(shape: &[i32], dtype: Dtype) -> Result<Array> {
@@ -1126,6 +1168,7 @@ mod tests {
             conv_kernel: 4,
             step: None,
             step_fused: None,
+            fused_in_proj: false,
         }
         .with_step()
     }
@@ -1302,6 +1345,120 @@ mod tests {
             assert!(same_bits(&crate::glue::l2norm(&x, Some(&scale))?, &want)?);
             let want = super::l2norm(&x)?;
             assert!(same_bits(&crate::glue::l2norm(&x, None)?, &want)?);
+        }
+        Ok(())
+    }
+
+    /// `MTPLX_FUSED_GDN_INPROJ` reads Python's `_fused_gdn_in_proj_enabled`
+    /// spellings: truthy values only, unset off.
+    #[test]
+    fn fused_in_proj_reads_pythons_spellings() {
+        for (raw, want) in [
+            (None, false),
+            (Some(""), false),
+            (Some("0"), false),
+            (Some("false"), false),
+            (Some("no"), false),
+            (Some("off"), false),
+            (Some("disabled"), false),
+            (Some("maybe"), false),
+            (Some("1"), true),
+            (Some("true"), true),
+            (Some("YES"), true),
+            (Some(" on "), true),
+        ] {
+            assert_eq!(super::fused_in_proj_from(raw), want, "{raw:?}");
+        }
+    }
+
+    /// With the lane on, the four input projections are one joined call split
+    /// at qkv|z|b|a; with it off, each part runs on its own rows at prefill
+    /// widths (and one row still takes the joined call).
+    #[test]
+    fn fused_in_proj_projects_once_and_splits_like_python() -> Result<()> {
+        use crate::glue::Joinable;
+        use crate::glue::tests::{HIDDEN, same_bits};
+        use crate::qsa::tests::bf16_normal;
+        use mtplx_mlx::mlx_rs::ops::concatenate;
+        use mtplx_mlx::mlx_rs::ops::indexing::IndexOp;
+
+        let mut on = quality(true)?;
+        on.fused_in_proj = true;
+        let off = quality(true)?;
+        assert!(on.in_proj.is_joined() && off.in_proj.is_joined());
+        let widths = [8192, 4096, 32, 32];
+        for (rows, seed) in [(1, 700u64), (4, 701), (35, 702)] {
+            let x = bf16_normal(&[1, rows, HIDDEN], seed)?;
+            let whole = on
+                .in_proj
+                .whole()
+                .ok_or_else(|| crate::Error::Config("a joined GDN in_proj".into()))?
+                .project(&x)?;
+            let parts = on.project_in_proj(&x)?;
+            let mut start = 0;
+            for (part, &width) in parts.iter().zip(widths.iter()) {
+                assert_eq!(part.shape(), [1, rows, width], "{rows} rows");
+                let want = whole.index((.., .., start..start + width));
+                assert!(same_bits(part, &want)?, "{rows} rows, part {width}");
+                start += width;
+            }
+            let rebuilt = concatenate(&parts.iter().collect::<Vec<_>>(), -1)?;
+            assert!(same_bits(&rebuilt, &whole)?, "{rows} rows, concatenated");
+
+            let off_parts = off.project_in_proj(&x)?;
+            let want_off = off.in_proj.forward_with(&x, |index, part| {
+                if index < 2 {
+                    crate::prefill_w4a8::project(part, &x)
+                } else {
+                    Ok(part.forward(&x)?)
+                }
+            })?;
+            assert_eq!(off_parts.len(), want_off.len());
+            for (index, (got, want)) in off_parts.iter().zip(want_off.iter()).enumerate() {
+                assert!(
+                    same_bits(got, want)?,
+                    "{rows} rows: off arm part {index} is the per-part path"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// The lane reaches `GatedDeltaNet::forward` at one row and at prefill
+    /// widths; the one-row path takes the joined call with the lane off too,
+    /// and both arms run the layer's cache updates.
+    #[test]
+    fn fused_in_proj_forward_serves_one_row_and_prefill_rows() -> Result<()> {
+        use crate::glue::tests::{HIDDEN, same_bits};
+        use crate::qsa::tests::bf16_normal;
+
+        let mut on = quality(true)?;
+        on.fused_in_proj = true;
+        let off = quality(true)?;
+        for (rows, seed) in [(1, 800u64), (4, 801), (16, 802), (35, 803)] {
+            let x = bf16_normal(&[1, rows, HIDDEN], seed)?;
+            let mut cache_on = GdnCache::default();
+            let mut cache_off = GdnCache::default();
+            let out_on = on.forward(&x, &mut cache_on)?;
+            let out_off = off.forward(&x, &mut cache_off)?;
+            assert_eq!(out_on.shape(), [1, rows, HIDDEN]);
+            assert_eq!(out_off.shape(), [1, rows, HIDDEN]);
+            if rows == 1 {
+                assert!(
+                    same_bits(&out_on, &out_off)?,
+                    "one row takes the joined call either way"
+                );
+            } else if rows >= 16 {
+                // From 16 rows MLX's affine `quantized_matmul` rounds the
+                // joined 12,352-row call differently from the four part calls
+                // (the boundary the one-row projection rule guards), so the
+                // lane must move this layer's output.
+                assert!(
+                    !same_bits(&out_on, &out_off)?,
+                    "{rows} rows: the lane runs the joined projection"
+                );
+            }
+            assert!(cache_on.state.is_some() && cache_off.state.is_some());
         }
         Ok(())
     }
