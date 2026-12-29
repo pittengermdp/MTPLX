@@ -586,34 +586,115 @@ fn context_window_advice(plan: Option<&MemoryPlan>, context_window: u64) -> Stri
     "Reduce the prompt.".to_owned()
 }
 
-/// How many tokens a request may generate: what it asked for, within the
-/// room the context leaves after the prompt and the live
-/// `max_response_tokens` cap (Python caps every request with it).
+/// The resolved generation budget and Python's `_generation_params` token
+/// receipt.
+pub struct TokenBudget {
+    /// Tokens the generation may run: Python's `decode_lease_tokens`.
+    pub max_tokens: usize,
+    /// The `mtplx_stats` keys `_generation_params` reports.
+    pub stats: Map<String, Value>,
+}
+
+/// Python's `_uncapped_response_lease_tokens_from_env`: an optional cap on an
+/// uncapped request's decode lease (`MTPLX_UNCAPPED_RESPONSE_LEASE_TOKENS`).
+fn uncapped_response_lease_tokens() -> Option<i64> {
+    let raw = std::env::var("MTPLX_UNCAPPED_RESPONSE_LEASE_TOKENS").ok()?;
+    let raw = raw.trim().to_ascii_lowercase();
+    if matches!(
+        raw.as_str(),
+        "0" | "off" | "false" | "no" | "none" | "unlimited"
+    ) {
+        return None;
+    }
+    raw.parse::<i64>().ok().map(|tokens| tokens.max(1))
+}
+
+/// Resolve the generation budget from Python's inputs. Pure so the cap and
+/// lease cases are testable without changing process environment.
+fn resolve_token_budget(
+    limit: usize,
+    prompt_tokens: usize,
+    requested: Option<i64>,
+    server_cap: Option<i64>,
+    lease_env: Option<i64>,
+) -> TokenBudget {
+    let remaining_context =
+        i64::try_from(limit.saturating_sub(prompt_tokens).max(1)).unwrap_or(i64::MAX);
+    let request_max_tokens = requested;
+    let semantic_requested_max = request_max_tokens.unwrap_or(remaining_context);
+    let before_server_cap = semantic_requested_max;
+    let after_server_cap = server_cap.map_or(semantic_requested_max, |cap| {
+        semantic_requested_max.min(cap)
+    });
+    let semantic_effective_max = after_server_cap.min(remaining_context).max(1);
+    let mut decode_lease = semantic_effective_max;
+    let uncapped_requested = request_max_tokens.is_none();
+    let mut uncapped_lease = None;
+    let mut uncapped_lease_applied = false;
+    if uncapped_requested
+        && server_cap.is_none()
+        && let Some(lease) = lease_env
+    {
+        uncapped_lease = Some(lease);
+        decode_lease = semantic_effective_max.min(lease).max(1);
+        uncapped_lease_applied = decode_lease < semantic_effective_max;
+    }
+    let mut stats = Map::new();
+    stats.insert("request_max_tokens".into(), json!(request_max_tokens));
+    stats.insert("server_max_response_tokens".into(), json!(server_cap));
+    stats.insert("effective_max_tokens".into(), json!(semantic_effective_max));
+    stats.insert("decode_lease_tokens".into(), json!(decode_lease));
+    stats.insert(
+        "uncapped_response_requested".into(),
+        json!(uncapped_requested),
+    );
+    stats.insert(
+        "uncapped_response_lease_tokens".into(),
+        json!(uncapped_lease),
+    );
+    stats.insert(
+        "uncapped_response_lease_applied".into(),
+        json!(uncapped_lease_applied),
+    );
+    stats.insert("remaining_context_tokens".into(), json!(remaining_context));
+    stats.insert(
+        "server_cap_applied".into(),
+        json!(server_cap.is_some() && after_server_cap < before_server_cap),
+    );
+    stats.insert(
+        "context_cap_applied".into(),
+        json!(semantic_effective_max < after_server_cap),
+    );
+    TokenBudget {
+        max_tokens: usize::try_from(decode_lease).unwrap_or(usize::MAX),
+        stats,
+    }
+}
+
+/// How many tokens a request may generate, and the receipt that explains it.
+///
+/// Python's `_generation_params`: what the request asked for, bounded by the
+/// room after the prompt, the live `max_response_tokens` cap, and (for an
+/// uncapped request with no server cap) the optional decode-lease env.
 ///
 /// # Errors
 ///
-/// A 400 when the prompt does not fit the context or the request asks for
-/// no tokens.
+/// A 400 when the prompt does not fit the served window; a 507 when an
+/// overcommitted window puts the prompt past the memory plan's fit.
 pub fn token_budget(
     state: &AppState,
     prompt_tokens: usize,
     requested: Option<i64>,
-) -> Result<usize, ApiError> {
+) -> Result<TokenBudget, ApiError> {
     let limit = context_fits(state, prompt_tokens)?;
-    let room = limit.saturating_add(1).saturating_sub(prompt_tokens);
-    let mut budget = match requested {
-        None => room,
-        Some(n) => usize::try_from(n).unwrap_or(0).min(room),
-    };
-    if let Some(cap) = state.live_settings().max_response_tokens
-        && cap > 0
-    {
-        budget = budget.min(usize::try_from(cap).unwrap_or(usize::MAX));
-    }
-    if budget == 0 {
-        return Err(ApiError::bad_request("max_tokens must be at least 1"));
-    }
-    Ok(budget)
+    let server_cap = state.live_settings().max_response_tokens;
+    Ok(resolve_token_budget(
+        limit,
+        prompt_tokens,
+        requested,
+        server_cap,
+        uncapped_response_lease_tokens(),
+    ))
 }
 
 #[cfg(test)]
@@ -625,7 +706,9 @@ mod tests {
     use mtplx_engine::memory_plan::MemoryPlan;
     use serde_json::{Map, Value, json};
 
-    use super::{context_fits, context_window_advice, sampling, token_budget};
+    use super::{
+        context_fits, context_window_advice, resolve_token_budget, sampling, token_budget,
+    };
     use crate::{AppState, FakeBackend};
 
     /// A server state over the fake backend, or `None` without the pack.
@@ -806,10 +889,103 @@ mod tests {
     #[test]
     fn the_live_response_cap_bounds_every_request() {
         let Some(state) = state() else { return };
-        assert_eq!(token_budget(&state, 10, Some(100)).expect("budget"), 100);
+        assert_eq!(
+            token_budget(&state, 10, Some(100))
+                .expect("budget")
+                .max_tokens,
+            100
+        );
         update(&state, &json!({"max_response_tokens": 5}));
-        assert_eq!(token_budget(&state, 10, Some(100)).expect("budget"), 5);
-        assert_eq!(token_budget(&state, 10, None).expect("budget"), 5);
-        assert_eq!(token_budget(&state, 10, Some(3)).expect("budget"), 3);
+        assert_eq!(
+            token_budget(&state, 10, Some(100))
+                .expect("budget")
+                .max_tokens,
+            5
+        );
+        assert_eq!(
+            token_budget(&state, 10, None).expect("budget").max_tokens,
+            5
+        );
+        assert_eq!(
+            token_budget(&state, 10, Some(3))
+                .expect("budget")
+                .max_tokens,
+            3
+        );
+    }
+
+    #[test]
+    fn the_budget_leaves_exactly_the_remaining_context() {
+        let Some(state) = state_with(16, None, false) else {
+            return;
+        };
+        let exact = token_budget(&state, 15, Some(100)).expect("budget");
+        assert_eq!(exact.max_tokens, 1);
+        assert_eq!(exact.stats["request_max_tokens"], 100);
+        assert_eq!(exact.stats["server_max_response_tokens"], Value::Null);
+        assert_eq!(exact.stats["effective_max_tokens"], 1);
+        assert_eq!(exact.stats["decode_lease_tokens"], 1);
+        assert_eq!(exact.stats["uncapped_response_requested"], false);
+        assert_eq!(exact.stats["uncapped_response_lease_tokens"], Value::Null);
+        assert_eq!(exact.stats["uncapped_response_lease_applied"], false);
+        assert_eq!(exact.stats["remaining_context_tokens"], 1);
+        assert_eq!(exact.stats["server_cap_applied"], false);
+        assert_eq!(exact.stats["context_cap_applied"], true);
+
+        let default = token_budget(&state, 10, None).expect("budget");
+        assert_eq!(default.max_tokens, 6);
+        assert_eq!(default.stats["request_max_tokens"], Value::Null);
+        assert_eq!(default.stats["effective_max_tokens"], 6);
+        assert_eq!(default.stats["remaining_context_tokens"], 6);
+        assert_eq!(default.stats["context_cap_applied"], false);
+        assert_eq!(default.stats["uncapped_response_requested"], true);
+    }
+
+    #[test]
+    fn a_server_cap_wins_and_is_reported() {
+        let budget = resolve_token_budget(1000, 10, Some(500), Some(64), None);
+        assert_eq!(budget.max_tokens, 64);
+        assert_eq!(budget.stats["request_max_tokens"], 500);
+        assert_eq!(budget.stats["server_max_response_tokens"], 64);
+        assert_eq!(budget.stats["effective_max_tokens"], 64);
+        assert_eq!(budget.stats["remaining_context_tokens"], 990);
+        assert_eq!(budget.stats["server_cap_applied"], true);
+        assert_eq!(budget.stats["context_cap_applied"], false);
+        let below = resolve_token_budget(1000, 10, Some(10), Some(64), None);
+        assert_eq!(below.max_tokens, 10);
+        assert_eq!(below.stats["server_cap_applied"], false);
+        assert_eq!(below.stats["server_max_response_tokens"], 64);
+        let zero = resolve_token_budget(1000, 10, Some(0), None, None);
+        assert_eq!(zero.max_tokens, 1);
+        assert_eq!(zero.stats["effective_max_tokens"], 1);
+        assert_eq!(zero.stats["request_max_tokens"], 0);
+    }
+
+    #[test]
+    fn the_uncapped_decode_lease_applies_only_without_a_request_or_server_cap() {
+        let capped = resolve_token_budget(1000, 10, None, None, Some(32));
+        assert_eq!(capped.max_tokens, 32);
+        assert_eq!(capped.stats["effective_max_tokens"], 990);
+        assert_eq!(capped.stats["decode_lease_tokens"], 32);
+        assert_eq!(capped.stats["remaining_context_tokens"], 990);
+        assert_eq!(capped.stats["uncapped_response_requested"], true);
+        assert_eq!(capped.stats["uncapped_response_lease_tokens"], 32);
+        assert_eq!(capped.stats["uncapped_response_lease_applied"], true);
+        assert_eq!(capped.stats["context_cap_applied"], false);
+
+        let requested = resolve_token_budget(1000, 10, Some(200), None, Some(32));
+        assert_eq!(requested.max_tokens, 200);
+        assert_eq!(requested.stats["decode_lease_tokens"], 200);
+        assert_eq!(
+            requested.stats["uncapped_response_lease_tokens"],
+            Value::Null
+        );
+        assert_eq!(requested.stats["uncapped_response_lease_applied"], false);
+
+        let server = resolve_token_budget(1000, 10, None, Some(64), Some(32));
+        assert_eq!(server.max_tokens, 64);
+        assert_eq!(server.stats["request_max_tokens"], Value::Null);
+        assert_eq!(server.stats["uncapped_response_lease_tokens"], Value::Null);
+        assert_eq!(server.stats["server_cap_applied"], true);
     }
 }

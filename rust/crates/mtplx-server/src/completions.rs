@@ -90,12 +90,17 @@ fn prepare(state: &AppState, headers: &HeaderMap, bytes: &[u8]) -> Result<Plan, 
         CompletionKind::Generate | CompletionKind::PromptScoring(_) => None,
     };
     // Scoring generates nothing, so only the context applies to it.
-    let max_tokens = if matches!(kind, CompletionKind::PromptScoring(_)) {
+    let budget = if matches!(kind, CompletionKind::PromptScoring(_)) {
         generate::context_fits(state, prompt.len())?;
-        0
+        None
     } else {
-        generate::token_budget(state, prompt.len(), params.max_tokens)?
+        Some(generate::token_budget(
+            state,
+            prompt.len(),
+            params.max_tokens,
+        )?)
     };
+    let max_tokens = budget.as_ref().map_or(0, |budget| budget.max_tokens);
     // The sampler fields follow the client-controls gate; completions have
     // no thinking fields.
     let controls = state.request_controls(headers, params.metadata.as_ref());
@@ -136,7 +141,10 @@ fn prepare(state: &AppState, headers: &HeaderMap, bytes: &[u8]) -> Result<Plan, 
             sampling.top_k,
         ),
     };
-    let telemetry = client_controls::ownership_stats(&body, &controls, &report);
+    let mut telemetry = client_controls::ownership_stats(&body, &controls, &report);
+    if let Some(budget) = budget {
+        telemetry.extend(budget.stats);
+    }
     Ok(Plan::Generate(Prepared {
         job: Job {
             session: None,

@@ -179,7 +179,8 @@ fn prepare(
         metadata,
         window,
     );
-    let max_tokens = generate::token_budget(state, prompt.len(), max_tokens)?;
+    let budget = generate::token_budget(state, prompt.len(), max_tokens)?;
+    let max_tokens = budget.max_tokens;
     let (temperature, top_p, top_k) = if controls.sampler {
         (params.temperature, params.top_p, params.top_k)
     } else {
@@ -222,6 +223,7 @@ fn prepare(
             telemetry.insert("hermes_default_cap_stripped".into(), true.into());
         }
     }
+    telemetry.extend(budget.stats);
     Ok(Prepared {
         job: Job {
             session: None,
@@ -1223,5 +1225,67 @@ mod tests {
             .store(false, std::sync::atomic::Ordering::Relaxed);
         let started = start(&state, &headers, &body, &[], "chat").expect("starts");
         assert!(started.answer.collect(started.relay).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn the_answer_reports_pythons_token_budget_receipt() {
+        let Some((state, fake)) = plain() else {
+            return;
+        };
+        let tokenizer = state.encoder.tokenizer();
+        let tokens: Vec<i64> = [
+            tokenizer.token_to_id("Hi").expect("a token"),
+            tokenizer.token_to_id("<|im_end|>").expect("the stop token"),
+        ]
+        .into_iter()
+        .map(i64::from)
+        .collect();
+        fake.fallback(Script::new(tokens, FinishReason::Stop));
+        let headers = HeaderMap::new();
+
+        let body = json!({
+            "messages": [{"role": "user", "content": "Hello"}],
+            "max_tokens": 8,
+            "temperature": 0,
+        });
+        let started = start(&state, &headers, &body, &[], "chat").expect("starts");
+        let answer = started
+            .answer
+            .collect(started.relay)
+            .await
+            .expect("answers");
+        let prompt = answer["usage"]["prompt_tokens"]
+            .as_u64()
+            .expect("prompt tokens");
+        let stats = &answer["mtplx_stats"];
+        assert_eq!(stats["request_max_tokens"], 8);
+        assert_eq!(stats["server_max_response_tokens"], json!(null));
+        assert_eq!(stats["effective_max_tokens"], 8);
+        assert_eq!(stats["decode_lease_tokens"], 8);
+        assert_eq!(stats["remaining_context_tokens"], 262_144 - prompt);
+        assert_eq!(stats["context_cap_applied"], false);
+        assert_eq!(stats["server_cap_applied"], false);
+        assert_eq!(stats["uncapped_response_requested"], false);
+
+        let body = json!({
+            "messages": [{"role": "user", "content": "Hello"}],
+            "temperature": 0,
+        });
+        let started = start(&state, &headers, &body, &[], "chat").expect("starts");
+        let answer = started
+            .answer
+            .collect(started.relay)
+            .await
+            .expect("answers");
+        let prompt = answer["usage"]["prompt_tokens"]
+            .as_u64()
+            .expect("prompt tokens");
+        let stats = &answer["mtplx_stats"];
+        assert_eq!(stats["request_max_tokens"], json!(null));
+        assert_eq!(stats["effective_max_tokens"], 262_144 - prompt);
+        assert_eq!(stats["decode_lease_tokens"], 262_144 - prompt);
+        assert_eq!(stats["remaining_context_tokens"], 262_144 - prompt);
+        assert_eq!(stats["uncapped_response_requested"], true);
+        assert_eq!(stats["context_cap_applied"], false);
     }
 }

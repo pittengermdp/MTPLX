@@ -4080,3 +4080,27 @@ The prefill admission and reclamation ladder, the per-chunk prefill guard,
 the pre-stream memory-short refusal, queued abort paths,
 retrieval/prefill-safety policies, remaining turbo-lane/diagnostic parity and
 served A/B remain open.
+
+### Production parity, batch 16: Python's token budget and its receipt (2026-12-28)
+
+Generation budgeting now follows Python's `_generation_params`. The room is
+`context_window - prompt_tokens` (the old Rust formula allowed one extra
+token), an absent `max_tokens` asks for all remaining context, a live
+`max_response_tokens` cap applies (including a zero or negative value, which
+resolves to Python's one-token minimum), and `MTPLX_UNCAPPED_RESPONSE_LEASE_TOKENS`
+can bound an uncapped request only when no server cap is set. Both the
+effective maximum and the decode lease are reported in `mtplx_stats`:
+`request_max_tokens`, `server_max_response_tokens`, `effective_max_tokens`,
+`decode_lease_tokens`, `uncapped_response_requested`,
+`uncapped_response_lease_tokens`, `uncapped_response_lease_applied`,
+`remaining_context_tokens`, `server_cap_applied` and `context_cap_applied`.
+Chat, completions, Responses and Messages share the chat preparation and its
+receipt; completions adds the same keys to its own stats.
+
+Regression evidence for this batch: 10 generate tests (exact remaining room,
+default budget, server cap including zero, decode-lease application rules and
+every receipt key), a chat test that checks the receipt on a real collected
+answer, 190 server library tests and 9 contract tests, and a clean
+`cargo check --workspace --all-targets`. Still open: Python's warning logs for
+tiny and clamped max_tokens, the admission/pre-chunk guards, queued abort
+paths, retrieval/prefill-safety policies and served A/B.
