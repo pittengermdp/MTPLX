@@ -4414,3 +4414,175 @@ block-drafter verify. AR lane-by-lane parity and long-context prefill
 selection remain open after those probes. The port's full row-stable greedy
 verify remains available with `MTPLX_RS_PRODUCTION_VERIFY=0` for the port's
 one-token-identity quality mode.
+
+
+### NAX Q4 draft scoring, lazy HC v3, and the production-switch audit (2026-12-29)
+
+The live production service runs block width 8. At that width Python scores
+the block drafter's 4-bit projections through `nax_q4_matmul`: the compact
+65,536-row draft head (`N=65536, K=2048`, 4-bit/g64, requantized from the
+target 8-bit head by FR-Spec), the fused gate/up projection (`N=12288,
+K=2048`) and the down projection (`N=2048, K=6144`), plus the drafter's `fc`
+(`N=2048, K=10240`) and fused KV (`N=512, K=2048`) projections once their
+widths pass the M5 fence. The port had none of this lane, so its draft
+proposals came from MLX's scalar `qmm4` path and differed from production's
+bits even where the target answer agreed. This batch ports the lane and
+records the full production-switch audit that followed.
+
+**The port.** `mtplx_mlx::nax_q4` is production 3.0's `nax_verify_qmm.py`:
+the same Metal 4 MPP `matmul2d` source generated per geometry, the same
+production headers byte for byte (`nax_q4/*.h.metal`), `_select_q4_tile` for
+the M5/M6 tile families (including narrow 8x16 tiles and split-K), the
+split-K reduction, and the environment fences (`MTPLX_NAX_VERIFY_QMM`,
+`MTPLX_NAX_VERIFY_MIN_ROWS`, `MTPLX_NAX_VERIFY_MIN_N`,
+`MTPLX_NAX_NARROW_TILES`, `MTPLX_NAX_Q4_DUAL_DIE_TILE`,
+`MTPLX_NAX_Q4_NONTEMPORAL`). `drafter_wins` reproduces Python's
+`drafter_nax_q4_wins` fence, and `NaxQ4Draft` is the counterpart of
+`_quantized_linear_call`: the block drafter holds it while it proposes
+(`Model::block_score`) and while it observes the taps (`BlockDrafter::observe`),
+so the drafter's projections and draft head take the NAX route while target
+prefill, target verify and MTP decode keep their own lanes. On this
+`applegpu_g17s` (40 cores, no narrow tiles), `_select_q4_tile` returns
+`(bm=8, 4x32, split_k=1)` for every width-5..8 draft shape, with `bm=16` at
+M=9..16; the non-split-K path is what serves production here.
+
+| real width-8 draft shape (M=7) | N x K | wins at M=7 | route |
+| --- | ---: | --- | --- |
+| compact draft head | 65,536 x 2,048 | yes (M>=5) | `nax_q4_matmul`, `nt_sp` |
+| fused gate/up | 12,288 x 2,048 | yes (M>=5) | `nax_q4_matmul`, `ca_sp` |
+| down projection | 2,048 x 6,144 | yes (M>=6) | `nax_q4_matmul`, `ca_sp` |
+| `fc` (observe) | 2,048 x 10,240 | yes (M>=6) | `nax_q4_matmul`, `ca_sp` |
+| fused KV (observe) | 512 x 2,048 | yes (M>=7) | `nax_q4_matmul`, `ca_sp` |
+| fused QKV | 2,560 x 2,048 | no | MLX `qmm4` |
+| Q/K/V separate, O, gate/up separate | 256..2,048 x 2,048 | no | MLX `qmm4` |
+
+The target model has no 4-bit affine modules (421 8-bit affine, 101 4-bit
+`lut4_lm`), so `nax_q4` is draft-only on this pack, exactly as in production.
+The fixture's routing section records every projection and both the compact
+and full-vocab head paths.
+
+**Reference fixture and tests.** `nax_q4_ref.py` writes
+[`nax-q4-ref.json`](nax-q4-ref.json): 106 production cases, 23 kernel
+variants, deterministic integer-derived inputs, input/output digests,
+geometry, launch grid/template args and the route table. Two consecutive runs
+produce the same JSON (sha256 `9f88ff8c...`). Rust tests in `nax_q4.rs`
+cover:
+
+- the generated Metal source's SHA-256 against Python's generator for ten
+  geometries (base bf16/fp16, no K-spread, split-K 4, multi-M, single
+  simdgroup, narrow 4x16/8x16, narrow split-K 4/8);
+- direct numerics against production on bf16, fp16, group 32/64, N tails,
+  forced nontemporal loads, split-K reduction, single-simdgroup and M>16;
+- production fixture hashes for the real compact-head, gate/up, down, `fc`
+  and fused-KV shapes, generated from the fixture's own inputs.
+
+All seven `nax_q4` tests pass, including the narrow 8x16 tile, split-K 4/8, scalar reduction, and full-vocab `nt_ls` variants. The Python route table also confirms that the
+port's `drafter_wins` / `supported` predicates reproduce the effective route
+for the real drafter and draft-head shapes.
+
+**Lazy HC v3.** The 8-bit one-row hyper-connection pack was previously built
+at load for all 40 layers even in block mode, where the one-row prefill finish
+is suspended and the pack is unused. It is now built on the first unsuspended
+one-row read (`GatedResidual::v3_pack`), which for AR happens during the
+startup warm-up and for block mode never happens: multi-row prefill/verify
+reads and the suspended block finish do not build it. This removes the eager
+pack construction and its ~180 MB from block starts. The served block
+v3-on/off and AR warm-up measurement is still pending; the code path is pinned
+by `GatedResidual::v3_serves` (one row, unsuspended) rather than by a new
+served timing.
+
+**QSA rows-gather gate and floor.** The rows-gather lane was gated only by
+`!RowStable::active()` and a 4,096-token floor. Under the production verify
+scope (`FreeRows` + quantized-only row stability), `RowStable` is no longer
+the verify marker, so a short final prefill chunk at long context could take
+the verify-only lane, and an in-between context (2,048..4,095) stayed on the
+dense mask where production already gathers. It is now verify-only
+(`FreeRows::active()`) with production's 2,048 floor. This does not change
+short prompts; the long-context geometry arm that validates it still needs a
+quiet lock slot.
+
+**Served validation status.** A served A/B of the new binary (block NAX
+on/off, block HC v3 on/off, AR HC v3 on/off, and the 3,523-token geometry
+arms) was queued on `/tmp/mtplx-heavy.lock`, but the lock stayed with another
+session's multi-arm Nemo benchmark for the rest of this session. The one arm
+that started before a runner bookkeeping error reported `load_seconds 2.998`
+and RSS 24.3 GB; that sample predates the one-row gating fix and is not a
+controlled measurement. The kernel/source/fixture tests above and the earlier
+served runs are the performance evidence in this batch; the new served A/B
+and long-context geometry arm remain to be run before claiming production
+performance for this binary.
+
+**Production-switch audit and lane scopes.** Three read-only scopes and a
+full readiness audit are recorded in
+[`results/production-readiness-audit-20261229.md`](results/production-readiness-audit-20261229.md),
+[`results/lane-scope-compiled-gdn-20261229.md`](results/lane-scope-compiled-gdn-20261229.md),
+[`results/lane-scope-native-replay-20261229.md`](results/lane-scope-native-replay-20261229.md)
+and [`results/lane-scope-qsa-prefill-20261229.md`](results/lane-scope-qsa-prefill-20261229.md).
+Their main conclusions supersede parts of the older "Still open" checklist:
+
+- **Closed/non-blocking now:** the hybrid tool-prompt contract is
+  behaviourally closed for the live Qwen4 path (the clean-room encoder returns
+  the native XML prompt before the shared contract injection; six tool cases
+  are token-exact). Memory planner, guard, pressure telemetry, prefix
+  restore, per-session cap, 512-token minimum, mode/depth switching,
+  capability shape and health request counters are already ported. The v3
+  routes are not on the production block-drafter verify and should not be
+  ported for that target.
+- **Top blockers, in order:** (1) Python's in-generation memory admission
+  stack (growth pricing, eight-step reclamation ladder, per-chunk
+  `_PrefillSystemGuard`, answer-room pricing, queued/postcommit abort,
+  `allow_swap` admission bypass, prompt-scoring admission) is missing; this is
+  the main safety gap at the live 262,144-token window and 48 GiB bank.
+  (2) No 262,144-token long-context validation; the longest recorded cases
+  are 4K/8K/22K. Production also grants a 4,096-row wide prefill chunk per
+  request, while Rust's default is 2,048 and it has no wide grant/width
+  steps; production's V3 QSA index selector is unported also.
+  (3) Production answer parity is not established: autumn short, the
+  3,523-token repeat and target-only AR remain divergent (the NAX port
+  addresses draft scoring, not target-verify numerics). (4) Agent
+  request-policy contracts and transcript canonicalization are not ported
+  (no-tools/post-tool answer contracts, simple-chitchat history dropping,
+  aborted-turn removal, OpenCode preamble stripping). (5) `response_format`
+  constrained decoding is not ported; a JSON format is now rejected with an
+  explicit 400 (the audit found it was previously ignored and returned
+  unconstrained text with HTTP 200), but full grammar support remains open.
+  (6) Draft-width policy,
+  draft-head flags/receipts and the remaining production draft lanes are
+  still open; `nax_q4` itself is now ported. (7) Remaining turbo lanes for
+  AR/MTP/prefill (compiled GDN, compiled verify, fixed-M4, paged attention,
+  fused GDN pieces) and the native replay executor are not ported; they are
+  performance/coverage work, not current block-verify correctness. (8)
+  Session-bank SSD migration/Python-store reuse and short-prefix admission
+  are absent. (9) The operational cutover is not prepared: the live launchd
+  plist invokes the Python wrapper with short flags; swapping in `mtplx-rs`
+  without the full production line would drop drafting/turbo/SSD and listen
+  on the wrong default port. (10) AIME server endpoints and diagnostics
+  parity remain open.
+- **Compiled GDN:** Python's lane is whole-decoder-layer compiled runs
+  (`MTPLX_COMPILED_GDN` and `MTPLX_QWEN4EXP_COMPILE` are aliases), not a GDN
+  kernel; the Rust analog is bit-exact launch replay, which is currently
+  slower and off. It is not a switch blocker; run the two missing
+  production-default ablations before deciding.
+- **Native replay:** Python's executor is a Metal-launch recorder/replayer
+  around MLX, bit-checked, worth ~0.4–0.6 ms/token on block-8; the Rust bridge
+  and whole-verify paths are bit-identical but slower because launch-ahead
+  already hides graph build. It is optional for correctness and telemetry,
+  and should not be ported now without a new performance design.
+- **Long-context QSA:** Python production prefills the 3,523-token prompt in
+  one 4,096-token-granted adapter chunk (receipt `prefill_total_steps=1`),
+  uses rows-gather verify from 2,048 tokens, and defaults `MTPLX_V3_QSA_INDEX=1`
+  at 2,052..4,095-token dense prefill. Rust previously did 2,048 + 1,474 +
+  one-row finish, kept rows-gather at a 4,096 floor (now 2,048 and
+  verify-only), and runs its eager selector instead of V3. The single
+  highest-value geometry arm is Rust turbo with `--prefill-chunk-tokens 4096`
+  (with and without `MTPLX_RS_BLOCK_PREFILL_ALL=1`) against the Python
+  baseline on the 3,523-token prompt; the 35-token autumn divergence is not
+  a QSA issue.
+
+**Still open.** The full ranked list is in the audit; the immediate order for
+a safe switch is memory admission + 262K validation, then quality parity
+(autumn/long/AR and a production-matching oracle), agent contracts and
+`response_format`, draft-width/receipt work, remaining turbo lanes as
+needed, and finally the operational cutover with a fresh full workspace test
+run. The `nax_q4_matmul` item in the preceding batch is closed by this batch;
+the draft-only nature of that lane is unchanged.
