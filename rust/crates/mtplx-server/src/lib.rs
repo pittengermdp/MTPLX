@@ -33,6 +33,7 @@ mod retrieval;
 pub mod security;
 pub mod session;
 mod settings_view;
+pub mod telemetry_file;
 pub mod thermal;
 mod vision;
 
@@ -418,6 +419,8 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/metrics", get(info::metrics))
         .route("/v1/mtplx/app/capabilities", get(info::capabilities))
         .route("/v1/mtplx/snapshot", get(info::snapshot_route))
+        .route("/v1/mtplx/telemetry", get(info::telemetry))
+        .route("/v1/mtplx/telemetry.bin", get(info::telemetry))
         .route("/v1/mtplx/metrics/stream", get(info::metrics_stream))
         .route("/v1/mtplx/prefill_history", get(info::prefill_history))
         .route("/v1/mtplx/flight", get(info::flight))

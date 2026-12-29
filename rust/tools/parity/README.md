@@ -3714,3 +3714,48 @@ format under `~/.mtplx/session-bank`, so existing Python entries are not
 reused. The threshold is enforced on the tier's own writes; Python's separate
 short-prompt prefix-commit admission for plain chat (tools off, prompt below
 the minimum) is not yet mirrored.
+
+### Production parity, batch 7: native telemetry for Rust dashboards (2026-12-28)
+
+The JSON routes stay the compatibility surface, but a Rust dashboard should
+not have to rediscover model state by parsing flat JSON. `mtplx-telemetry` is
+the shared, MLX-free crate both sides compile against. A snapshot carries the
+server profile, model/drafter geometry, engine and scheduler state, batch and
+queue counters, per-request speculation (verify widths, accepted drafts by
+depth, draft/verify/chain/row-read/commit timing and context-copy counts), RAM
+and SSD session-bank tiers including the minimum prefix, recent requests, MLX
+usage and startup caps, fan readings, and the live settings. Values are typed
+throughout; there is no `serde_json::Value` in the wire contract.
+
+`GET /v1/mtplx/telemetry` (and its `.bin` alias) serves one versioned
+binary frame with `Content-Type: application/vnd.mtplx.telemetry` and
+`X-MTPLX-Telemetry-Schema: 1`. The frame is the magic `MTPLXTLM`, a
+little-endian schema version, then the bincode payload. Unknown magic or
+version is rejected before decoding. The existing origin, API-key and rate
+limit layers cover this route, so a remote M2 deployment is read with the same
+auth practice as `/health`.
+
+The CLI's `serve` also writes the same frame atomically to
+`~/.mtplx/rs-telemetry.bin` every second, so a dashboard on the same host can
+read it directly with no HTTP hop. `--telemetry-file PATH` or
+`MTPLX_RS_TELEMETRY_FILE` selects another path, `--telemetry-file-interval`
+changes the cadence, and `--no-telemetry-file` disables the local writer. The
+file is mode `0600` because it can include prompt previews and session ids;
+the HTTP route has the server's normal authentication. A remote server has no
+shared local file, so its dashboard must use the binary HTTP route.
+
+The metrics row a finished request leaves behind now retains the generation's
+full speculation block and the session bank's fields (`session_cache_hit`,
+`cache_source`, `cached_tokens`, `new_prefill_tokens`, miss reason, restore
+mode/precision and seconds), and prefill samples carry the cache fields too.
+The process lifetime also counts cached prompt tokens. Consequently `/metrics`,
+`/v1/mtplx/snapshot` and the native snapshot agree about cache and speculation
+work instead of reporting blank session fields.
+
+The shared crate's tests cover frame round-trip, version rejection, typed
+settings, and atomic private file replacement. The server tests cover model
+geometry and a live binary route round-trip; the filter/pedantic checks,
+contract suite and CLI tests remain the regression gate. The native schema
+does not yet include Python's full `memory_plan` projection (model weights,
+KV bytes per token, context fit and headroom): it reports geometry, MLX caps,
+current/peak use and the session bank, not a planning estimate.

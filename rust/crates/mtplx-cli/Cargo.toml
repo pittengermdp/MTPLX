@@ -29,6 +29,7 @@ mtplx-bench.workspace = true
 mtplx-pack.workspace = true
 mtplx-qwen4.workspace = true
 mtplx-server.workspace = true
+mtplx-telemetry.workspace = true
 mtplx-thermal.workspace = true
 regex.workspace = true
 reqwest.workspace = true

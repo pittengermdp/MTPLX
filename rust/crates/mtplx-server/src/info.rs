@@ -32,6 +32,9 @@ use crate::generate::Ended;
 use crate::guard::Resolved;
 use crate::http::{self, error_response, event_stream, json_body};
 
+mod native;
+pub(crate) use native::telemetry;
+
 /// Finished-request rows kept for `/metrics` and the snapshot.
 const RECENT_ROWS: usize = 32;
 /// Prefill samples kept for `/v1/mtplx/prefill_history`.
@@ -139,6 +142,7 @@ impl InFlight {
 #[derive(Default)]
 struct Lifetime {
     prompt_tokens: usize,
+    cached_tokens: usize,
     completion_tokens: usize,
     requests: usize,
     cancelled: usize,
@@ -162,6 +166,8 @@ struct Inner {
 pub(crate) struct Telemetry {
     started_s: f64,
     model_path: String,
+    /// Geometry from the pack's config, read once at startup.
+    model: mtplx_telemetry::ModelTelemetry,
     /// Python's `execution_profile_digest` for this load.
     pub(crate) profile_digest: String,
     /// Where the pack's n-gram table lives: `ssd` (the memory-mapped
@@ -187,6 +193,7 @@ impl Telemetry {
         Self {
             started_s: unix_seconds(),
             model_path,
+            model: native::model_telemetry(pack),
             profile_digest,
             ngram_table: if pack.join("ngram-table.safetensors").is_file() {
                 "ssd"
@@ -291,17 +298,47 @@ impl Ticket {
         let cancelled = self.cancel.load(Ordering::Relaxed);
         let prefill_tok_s = rate(prompt, ended.prefill_seconds);
         let decode_tok_s = rate(completion_tokens, ended.decode_seconds);
+        let cached_tokens = ended
+            .stats
+            .get("cached_tokens")
+            .and_then(Value::as_u64)
+            .map_or(0, |value| usize::try_from(value).unwrap_or(usize::MAX));
+        let new_prefill_tokens = ended
+            .stats
+            .get("new_prefill_tokens")
+            .and_then(Value::as_u64)
+            .map_or(prompt, |value| usize::try_from(value).unwrap_or(usize::MAX));
+        let session_cache_hit = ended
+            .stats
+            .get("session_cache_hit")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let cache_source = ended
+            .stats
+            .get("cache_source")
+            .cloned()
+            .unwrap_or(Value::Null);
+        let cache_miss_reason = ended
+            .stats
+            .get("cache_miss_reason")
+            .cloned()
+            .unwrap_or(Value::Null);
+        let session_id = ended
+            .stats
+            .get("session_id")
+            .cloned()
+            .unwrap_or(Value::Null);
         let mut row = json!({
             "request_id": self.id,
             "endpoint": self.endpoint,
-            "session_id": null,
+            "session_id": session_id,
             "model": self.state.model_id,
             "prompt_tokens": prompt,
-            "cached_tokens": 0,
-            "new_prefill_tokens": prompt,
-            "cache_source": null,
-            "session_cache_hit": false,
-            "cache_miss_reason": null,
+            "cached_tokens": cached_tokens,
+            "new_prefill_tokens": new_prefill_tokens,
+            "cache_source": cache_source,
+            "session_cache_hit": session_cache_hit,
+            "cache_miss_reason": cache_miss_reason,
             "completion_tokens": completion_tokens,
             "generated_tokens": completion_tokens,
             "prompt_eval_time_s": ended.prefill_seconds,
@@ -325,20 +362,27 @@ impl Ticket {
                 self.thinking_budget,
                 ended.thinking_guard.clone(),
             ));
+            // A finished generation carries its speculation detail and the
+            // session bank's diagnosis. Keep all of it on the metrics row so
+            // the JSON routes and native telemetry report the same internals.
+            if let Value::Object(extra) = &ended.stats {
+                fields.extend(extra.clone());
+            }
         }
         let prefill = json!({
             "t": now,
-            "session_id": null,
+            "session_id": row.get("session_id").cloned().unwrap_or(Value::Null),
             "prompt_tokens": prompt,
-            "cached_tokens": 0,
-            "new_prefill_tokens": prompt,
+            "cached_tokens": cached_tokens,
+            "new_prefill_tokens": new_prefill_tokens,
             "prompt_eval_time_s": ended.prefill_seconds,
             "prefill_tok_s": prefill_tok_s,
             "prefill_compute_tok_s": prefill_tok_s,
             "prefill_wall_tok_s": null,
             "ttft_s": ended.prefill_seconds,
-            "session_cache_hit": false,
-            "cache_miss_reason": null,
+            "session_cache_hit": session_cache_hit,
+            "cache_source": row.get("cache_source").cloned().unwrap_or(Value::Null),
+            "cache_miss_reason": cache_miss_reason,
             "context_len": prompt + completion_tokens,
             "model_id": self.state.model_id,
         });
@@ -346,6 +390,7 @@ impl Ticket {
         inner.last_request_at = Some(now);
         inner.lifetime.requests += 1;
         inner.lifetime.prompt_tokens += prompt;
+        inner.lifetime.cached_tokens += cached_tokens;
         inner.lifetime.completion_tokens += completion_tokens;
         inner.lifetime.cancelled += usize::from(cancelled);
         push_capped(&mut inner.recent, row, RECENT_ROWS);
@@ -905,6 +950,7 @@ pub(crate) async fn capabilities(State(state): State<Arc<AppState>>) -> Json<Val
             "ssd_cache_archive": "/admin/cache/ssd/archive",
             "snapshot": "/v1/mtplx/snapshot",
             "metrics_stream": "/v1/mtplx/metrics/stream",
+            "telemetry": "/v1/mtplx/telemetry",
             "prefill_history": "/v1/mtplx/prefill_history",
             "flight": "/v1/mtplx/flight",
             "settings": "/v1/mtplx/settings",
@@ -930,6 +976,7 @@ pub(crate) async fn capabilities(State(state): State<Arc<AppState>>) -> Json<Val
             "prefill_history": true,
             "settings_mutation": true,
             "thermal_polling": true,
+            "native_telemetry": true,
             "ssd_session_cache": ssd,
             "ssd_cache_archive": ssd,
             "structured_tool_parser": true,
@@ -1057,7 +1104,7 @@ async fn snapshot(state: &AppState) -> Value {
             "uptime_s": uptime,
             "prompt_tokens_total": lifetime.prompt_tokens,
             "completion_tokens_total": lifetime.completion_tokens,
-            "cached_tokens_total": 0,
+            "cached_tokens_total": lifetime.cached_tokens,
             "tokens_total": lifetime.prompt_tokens + lifetime.completion_tokens,
             "requests_total": lifetime.requests,
             "cancelled_total": lifetime.cancelled,
@@ -1078,6 +1125,11 @@ async fn snapshot(state: &AppState) -> Value {
         "thermal_when_s": thermal_when_s,
         "scheduler": state.backend.status().scheduler,
     })
+}
+
+/// The native snapshot behind [`telemetry`] and the local telemetry file.
+pub(crate) fn native_snapshot(state: &AppState) -> mtplx_telemetry::TelemetrySnapshot {
+    native::snapshot(state)
 }
 
 /// `GET /v1/mtplx/snapshot`.
@@ -1421,5 +1473,49 @@ mod tests {
         assert_eq!(event["thermal"], reading);
         assert!(event["when_s"].as_f64().is_some_and(|when| when > 0.0));
         assert_eq!(snapshot(client).await, reading);
+    }
+
+    #[tokio::test]
+    async fn the_native_telemetry_route_serves_a_decodable_frame() {
+        let Some(state) = fan_state() else { return };
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("a port");
+        let base = format!("http://{}", listener.local_addr().expect("an address"));
+        tokio::spawn(crate::serve(listener, state, std::future::pending()));
+        let response = reqwest::get(format!("{base}/v1/mtplx/telemetry"))
+            .await
+            .expect("the telemetry route");
+        assert_eq!(
+            response
+                .headers()
+                .get("content-type")
+                .and_then(|value| value.to_str().ok()),
+            Some(mtplx_telemetry::CONTENT_TYPE)
+        );
+        assert_eq!(
+            response
+                .headers()
+                .get(mtplx_telemetry::VERSION_HEADER)
+                .and_then(|value| value.to_str().ok()),
+            Some("1")
+        );
+        let bytes = response.bytes().await.expect("a binary body");
+        let snapshot = mtplx_telemetry::decode(&bytes).expect("a native snapshot");
+        assert_eq!(snapshot.schema_version, mtplx_telemetry::SCHEMA_VERSION);
+        assert_eq!(snapshot.server.implementation, "mtplx-rs");
+        assert!(!snapshot.server.model_path.is_empty());
+        assert_eq!(snapshot.engine.phase, mtplx_telemetry::EnginePhase::Ready);
+        assert!(
+            snapshot
+                .server
+                .available_generation_modes
+                .iter()
+                .any(|mode| mode == "ar")
+        );
+        assert!(snapshot.model.hidden_size.is_some());
+        assert!(snapshot.model.layers.is_some());
+        assert!(snapshot.profile.sampler.top_k >= 0);
+        assert!(!snapshot.settings.is_empty());
     }
 }

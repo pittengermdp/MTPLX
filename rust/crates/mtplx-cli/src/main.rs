@@ -176,6 +176,17 @@ enum Command {
         /// Off by default: each read runs `thermalforge status`.
         #[arg(long)]
         enable_thermal_poll: bool,
+        /// Write the direct binary telemetry snapshot to this file. Defaults
+        /// to ~/.mtplx/rs-telemetry.bin; MTPLX_RS_TELEMETRY_FILE overrides it.
+        #[arg(long, value_name = "PATH", env = "MTPLX_RS_TELEMETRY_FILE")]
+        telemetry_file: Option<PathBuf>,
+        /// Do not write the local native telemetry snapshot. The binary HTTP
+        /// route at /v1/mtplx/telemetry is still served.
+        #[arg(long)]
+        no_telemetry_file: bool,
+        /// Seconds between local native telemetry snapshots.
+        #[arg(long = "telemetry-file-interval", default_value_t = 1.0, value_parser = positive)]
+        telemetry_file_interval_s: f64,
         #[command(flatten)]
         production: production_flags::ProductionFlags,
     },
@@ -381,6 +392,9 @@ fn main() -> Result<ExitCode> {
             auth,
             s_mode: _,
             enable_thermal_poll,
+            telemetry_file,
+            no_telemetry_file,
+            telemetry_file_interval_s,
             production,
         } => {
             let pack = mtplx_models::resolve::resolve_pack(
@@ -411,6 +425,13 @@ fn main() -> Result<ExitCode> {
             if let Some(max_lanes) = production.max_lanes() {
                 scheduler.max_lanes = max_lanes;
             }
+            let telemetry_file = if no_telemetry_file {
+                None
+            } else {
+                telemetry_file
+                    .filter(|path| !path.as_os_str().is_empty())
+                    .or_else(default_telemetry_path)
+            };
             serve(ServeOptions {
                 pack: &pack,
                 host: &host,
@@ -433,6 +454,10 @@ fn main() -> Result<ExitCode> {
                     scheduler,
                 },
                 thermal_poll: enable_thermal_poll,
+                telemetry_file,
+                telemetry_file_interval: std::time::Duration::from_secs_f64(
+                    telemetry_file_interval_s,
+                ),
                 production: &production,
                 auth: &auth,
             })
@@ -486,6 +511,16 @@ fn warmup_tokens_default() -> usize {
         .unwrap_or(16)
 }
 
+/// Where `serve` writes native telemetry when neither the flag nor
+/// `MTPLX_RS_TELEMETRY_FILE` names a path.
+fn default_telemetry_path() -> Option<PathBuf> {
+    std::env::var_os("HOME").map(|home| {
+        PathBuf::from(home)
+            .join(".mtplx")
+            .join(mtplx_telemetry::DEFAULT_FILE_NAME)
+    })
+}
+
 /// A finite number of at least 0 (`--decode-per-prefill`).
 fn non_negative(text: &str) -> std::result::Result<f64, String> {
     match text.trim().parse::<f64>() {
@@ -514,6 +549,8 @@ struct ServeOptions<'a> {
     bank: mtplx_engine::BankOptions,
     config: mtplx_engine::EngineConfig,
     thermal_poll: bool,
+    telemetry_file: Option<PathBuf>,
+    telemetry_file_interval: std::time::Duration,
     production: &'a production_flags::ProductionFlags,
     auth: &'a serve_auth::ServeAuthArgs,
 }
@@ -527,6 +564,8 @@ fn serve(options: ServeOptions<'_>) -> Result<()> {
         bank,
         config,
         thermal_poll,
+        telemetry_file,
+        telemetry_file_interval,
         production,
         auth,
     } = options;
@@ -569,6 +608,13 @@ fn serve(options: ServeOptions<'_>) -> Result<()> {
         state.set_agent_thinking_budget(&auth.agent_thinking_budget);
         if thermal_poll {
             state.start_thermal_poll();
+        }
+        if let Some(path) = telemetry_file {
+            tokio::spawn(mtplx_server::telemetry_file::run(
+                std::sync::Arc::clone(&state),
+                path,
+                telemetry_file_interval,
+            ));
         }
         let listener = tokio::net::TcpListener::bind((host, port))
             .await

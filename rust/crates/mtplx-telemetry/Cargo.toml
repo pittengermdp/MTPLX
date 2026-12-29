@@ -1,0 +1,17 @@
+[package]
+name = "mtplx-telemetry"
+description = "The versioned native telemetry schema shared by MTPLX servers and dashboards."
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+# This crate is also consumed by the dashboard's 1.85 MSRV; keep the shared
+# wire types buildable there even though the engine workspace requires 1.90.
+rust-version = "1.85"
+
+[dependencies]
+bincode.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

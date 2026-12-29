@@ -17,6 +17,7 @@ mlx-sys.workspace = true
 mtplx-api.workspace = true
 mtplx-engine.workspace = true
 mtplx-pack.workspace = true
+mtplx-telemetry.workspace = true
 mtplx-thermal.workspace = true
 mtplx-vision.workspace = true
 reqwest.workspace = true
