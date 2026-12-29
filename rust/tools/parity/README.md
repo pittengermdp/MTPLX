@@ -4204,3 +4204,46 @@ in-generation prefill admission and its reclamation ladder, the per-chunk
 prefill guard, memory-priced admission refusal, queued abort paths,
 retrieval/prefill-safety policies, remaining diagnostics, remaining
 production turbo lanes, and served A/B.
+
+### First queued served A/B against production Qwen4 (2026-12-28, 23:11 CST)
+
+With the machine's shared heavy-run lock (`/tmp/mtplx-heavy.lock`) held, the
+release binary at `70bdaf0c` served on port 18090 with the production-
+equivalent launch (`block-drafter` width 8, MTP depth 2, turbo profile,
+context window 262144, SSD cache off, no telemetry file) while production
+Python 3.1 served on 8003. Production was idle before every request. Both
+models were resident; timings are therefore indicative, not a quiet
+single-model A/B. The raw summary is [`results/served-ab-20261228.json`](results/served-ab-20261228.json).
+
+Health agreed on the served configuration and plan: model
+`qwen4-35b-a3b-optimized-speed`, `block-drafter`, depth 2, context window
+262144, turbo profile, plan usable bytes 96,636,764,160, weights
+25,487,067,249, KV 20,480 B/token, bank idle/steady 51,539,607,552, and an
+empty session bank at 51,539,607,552 effective/dynamic ceiling with zero
+ceiling errors.
+
+Three greedy chat prompts (`temperature: 0`, `enable_thinking: false`) and
+one streamed prompt were sent to both servers:
+
+| prompt | prompt tokens | Rust result | Python result | match |
+| --- | ---: | --- | --- | --- |
+| arithmetic "17 * 23" | 38 | `391`, 4 tokens, stop | `391`, 4 tokens, stop | exact content/usage/finish |
+| ocean sentence | 30 | "The ocean breathes in slow, salt-heavy tides, ..." (23 tokens) | "The ocean breathes in slow, salt-heavy rhythms, ..." (21 tokens) | shared 6-token prefix, then diverged |
+| 7,041-token repeat | 7,041 | `dog`, 2 tokens, stop | `dog`, 2 tokens, stop | exact content/usage/finish |
+| streamed counting | 35 | "1, 2, 3, 4, 5", 12 SSE events | "1, 2, 3, 4, 5", 7 SSE events | content and final usage equal |
+
+This is the first served quality signal against production, and it is a
+finding rather than a pass: production's greedy ocean answer took a different
+branch after the shared prefix, while the arithmetic and long-prompt answers
+matched. The leading explanation is a Class-B production lane the port does
+not reproduce (the compiled/native verify and other profile lanes enabled by
+`--profile turbo`), not prompt encoding: prompt token counts matched on every
+case. Timing fields also differed (cold first-request prefill on Rust
+402 ms vs Python 88 ms for 38 tokens; subsequent 30-token prefill Rust 74 ms
+vs Python 126 ms; 7,041-token prefill Rust 1,198 ms vs Python 1,230 ms;
+decode figures were noisy with both models resident).
+
+Next for this validation: repeat with a warm-up request and the current HEAD
+binary, repeat the diverging prompt and bisect production lane switches
+(starting with compiled/native verify) to find what moves the greedy branch.
+The served comparison is therefore started but not yet complete.
