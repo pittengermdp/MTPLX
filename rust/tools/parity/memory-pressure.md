@@ -61,6 +61,13 @@ allocation/resource-count sheds, prefill admission and its reclamation
 ladder, the per-chunk guard and memory-priced refusal, the `allow_swap`
 admission bypass, and the retrieval/prefill-safety policies.
 
+**Post-audit status (batch 11).** The dynamic bank ceiling's plan math and
+guard-tick trim/event are now ported: `transient_reserve_bytes` and
+`bank_dynamic_ceiling` in `mtplx-engine` feed a per-tick bank trim with the
+`dynamic_ceiling` reason and Python's event shape. Still open within the
+ceiling are put-time `effective_max_bytes` enforcement and the per-session
+activity-pin touch; the Rust engine hard-protects running sessions already.
+
 ## 0. Vector file and schema
 
 [`memory-guard-vectors.json`](memory-guard-vectors.json) is generated from the

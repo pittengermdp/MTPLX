@@ -3917,3 +3917,33 @@ resource-count sheds, prefill admission and its reclamation ladder, the
 per-chunk prefill guard, memory-priced 507 refusal, the `allow_swap`
 admission bypass, retrieval/prefill-safety policies and dashboard schema-3
 consumption.
+
+### Production parity, batch 11: the dynamic bank ceiling (2026-12-28)
+
+The memory plan now carries Python's live-ceiling helpers.
+`transient_reserve_bytes` prices the observed allocator spike over active
+memory (a 3 GiB floor, a 16 GiB cap, and at most half the play above the
+weights); `bank_dynamic_ceiling` subtracts the live working set
+(active minus weights minus bank bytes), the drafter and that reserve from
+the usable envelope, clamped to the plan's bank floor and idle budget. The
+guard tick computes those readings from engine status every tick. When the
+bank is more than 256 MiB above the live ceiling it sends a trim with the
+`dynamic_ceiling` reason and no MLX cache clear; the engine still protects
+sessions that are generating. A non-empty trim records Python's event
+(`ceiling_bytes`, `bank_entries_evicted`, `bank_bytes_after`); failures and
+recoveries ride the guard health under `dynamic_ceiling`. A bank whose
+maximum the operator set explicitly stays on its static budget, as Python's
+auto-active ceiling does.
+
+The numeric cases are pinned against Python's `transient_reserve_bytes` and
+`bank_dynamic_ceiling`, and canned-bank tests pin the command target, reason,
+no-clear flag, the 256 MiB slack and the event shape. Still unmatched inside
+this feature: Python also applies the effective budget on every bank put
+(rather than only on the guard tick) and re-stamps its per-session activity
+pin from live requests each tick; the Rust engine hard-protects running
+sessions and keeps its own entry-level active pin. The admission, abort,
+failure sheds, per-chunk guard, 507 refusal and served A/B remain open.
+
+Regression evidence for this batch: 123 engine tests (12 model-load tests
+ignored) plus its suites, 171 server library tests and 7 contract tests, and
+a clean `cargo check --workspace`.

@@ -24,6 +24,9 @@ use crate::AppState;
 
 /// How long the guard waits for one session-bank command.
 const BANK_COMMAND_TIMEOUT: Duration = Duration::from_secs(5);
+/// Python's guard trims for the dynamic ceiling only when the bank is above
+/// it by more than this much, so a just-over line does not churn the cache.
+const DYNAMIC_CEILING_SLACK_BYTES: u64 = 256 << 20;
 
 /// Python's `_memory_pressure_guard_enabled`: the background guard is on
 /// unless `MTPLX_MEMORY_PRESSURE_GUARD` names a false value.
@@ -314,6 +317,64 @@ fn trim_for_pressure(state: &AppState, level: u8) -> Result<(usize, u64), String
     Ok((entries, bytes_after))
 }
 
+/// Whether the operator fixed the bank budget explicitly. Python only
+/// installs the dynamic ceiling on an auto-sized bank.
+fn explicit_bank_budget() -> bool {
+    std::env::var("MTPLX_SESSION_BANK_MAX_BYTES").is_ok_and(|value| !value.trim().is_empty())
+}
+
+/// Python's dynamic-ceiling guard step: give back bank entries when live
+/// working-set growth has lowered the plan's ceiling under the bank.
+///
+/// The engine protects sessions that are generating, so the trim cannot take
+/// the cache a running request is about to restore from. A plan, bank or
+/// allocator reading that is not available leaves the static budget alone.
+fn dynamic_ceiling_check(state: &AppState, engine: &EngineStatus) {
+    let Some(bank_bytes) = engine.session_bank.as_ref().map(|bank| bank.bytes) else {
+        return;
+    };
+    let Some(plan) = engine.memory_plan.as_ref().filter(|plan| plan.available) else {
+        return;
+    };
+    if explicit_bank_budget() {
+        return;
+    }
+    let Some(active) = engine.mlx_active_bytes else {
+        return;
+    };
+    let active = u64::try_from(active).unwrap_or(u64::MAX);
+    let peak = engine.mlx_peak_bytes.map_or(active, |peak| {
+        u64::try_from(peak).unwrap_or(u64::MAX).max(active)
+    });
+    let working = active
+        .saturating_sub(plan.model_weights_bytes)
+        .saturating_sub(bank_bytes);
+    let play = plan.usable_bytes.saturating_sub(plan.model_weights_bytes);
+    let transient = mtplx_engine::memory_plan::transient_reserve_bytes(peak, active, Some(play));
+    let ceiling = mtplx_engine::memory_plan::bank_dynamic_ceiling(plan, working, Some(transient));
+    if bank_bytes <= ceiling.saturating_add(DYNAMIC_CEILING_SLACK_BYTES) {
+        state.pressure.note_ok("dynamic_ceiling");
+        return;
+    }
+    match trim_command(state, ceiling, BankTrimReason::DynamicCeiling, false) {
+        Ok((entries, bytes_after)) => {
+            state.pressure.note_ok("dynamic_ceiling");
+            if entries > 0 {
+                state.pressure.record_event(json!({
+                    "action": "dynamic_ceiling",
+                    "ceiling_bytes": ceiling,
+                    "bank_entries_evicted": entries,
+                    "bank_bytes_after": bytes_after,
+                }));
+            }
+        }
+        Err(error) => {
+            state.pressure.note_error("dynamic_ceiling", error.clone());
+            tracing::warn!(%error, "the dynamic bank ceiling did not trim");
+        }
+    }
+}
+
 /// Run one guard tick: read the machine, publish its readings, decide, and
 /// trim when the guard asks. Returns the seconds until the next tick.
 fn tick(state: &Arc<AppState>, guard: &mut MemoryPressureGuard, window: &mut ReadingWindow) -> f64 {
@@ -339,6 +400,7 @@ fn tick(state: &Arc<AppState>, guard: &mut MemoryPressureGuard, window: &mut Rea
         allocator_fraction,
         reading.as_ref().map(|reading| reading.available_bytes),
     );
+    dynamic_ceiling_check(state, &engine);
     // Python only asks the busy signal for WARNING; CRITICAL never defers.
     let busy = if (2..4).contains(&level) {
         engine_busy(state, &engine)
@@ -839,14 +901,19 @@ mod tests {
         }
     }
 
-    fn canned(initial_bytes: u64, max_bytes: u64) -> Option<(Arc<AppState>, Arc<CannedBank>)> {
+    fn canned_with(
+        initial_bytes: u64,
+        max_bytes: u64,
+        configure: impl FnOnce(&mut EngineStatus),
+    ) -> Option<(Arc<AppState>, Arc<CannedBank>)> {
         let pack = pack()?;
         let tokenizer = Arc::new(mtplx_engine::load_tokenizer(&pack).ok()?);
-        let status: EngineStatus = serde_json::from_value(json!({
+        let mut status: EngineStatus = serde_json::from_value(json!({
             "state": "ready",
             "pack": pack.display().to_string(),
         }))
         .ok()?;
+        configure(&mut status);
         let bank = Arc::new(CannedBank {
             tokenizer,
             status,
@@ -859,6 +926,10 @@ mod tests {
         let backend: Arc<dyn Backend> = Arc::clone(&bank) as Arc<dyn Backend>;
         let state = AppState::with_banked_backend(&pack, None, backend).ok()?;
         Some((state, bank))
+    }
+
+    fn canned(initial_bytes: u64, max_bytes: u64) -> Option<(Arc<AppState>, Arc<CannedBank>)> {
+        canned_with(initial_bytes, max_bytes, |_| {})
     }
 
     fn engine_status(active_bytes: usize, cache_bytes: usize) -> EngineStatus {
@@ -1069,6 +1140,84 @@ mod tests {
         assert_eq!(receipt["bank_entries_evicted"], 0);
         assert_eq!(receipt["bank_bytes_after"], 0);
         assert!(receipt.get("trim_error").is_none());
+    }
+
+    #[test]
+    fn the_dynamic_ceiling_trims_above_its_slack_and_records_the_event() {
+        let gib = 1_u64 << 30;
+        let plan = mtplx_engine::memory_plan::MemoryPlan {
+            available: true,
+            usable_bytes: 20 * gib,
+            model_weights_bytes: 10 * gib,
+            runtime_transients_bytes: 3 * gib,
+            bank_floor_bytes: gib,
+            bank_idle_max_bytes: 8 * gib,
+            ..mtplx_engine::memory_plan::MemoryPlan::default()
+        };
+        let Some((state, bank)) = canned_with(8 * gib, 48 * gib, |status| {
+            status.memory_plan = Some(plan);
+            status.session_bank = Some(BankStats {
+                entries: 1,
+                bytes: 8 * gib,
+                ..BankStats::default()
+            });
+            status.mlx_active_bytes = Some(usize::try_from(14 * gib).expect("active fits"));
+            status.mlx_peak_bytes = Some(usize::try_from(14 * gib).expect("peak fits"));
+        }) else {
+            return;
+        };
+        dynamic_ceiling_check(&state, &bank.status());
+        let commands = bank.commands();
+        assert_eq!(commands.len(), 1, "{commands:?}");
+        let BankCommand::Trim {
+            target_bytes,
+            reason,
+            clear_mlx_cache,
+        } = &commands[0]
+        else {
+            panic!("the command is a trim");
+        };
+        assert_eq!(*target_bytes, 7 * gib);
+        assert_eq!(*reason, BankTrimReason::DynamicCeiling);
+        assert!(!*clear_mlx_cache);
+        let snapshot = state.pressure.snapshot();
+        assert_eq!(snapshot.events.len(), 1);
+        assert_eq!(snapshot.events[0]["action"], "dynamic_ceiling");
+        assert_eq!(snapshot.events[0]["ceiling_bytes"], 7 * gib);
+        assert_eq!(snapshot.events[0]["bank_entries_evicted"], 1);
+        assert_eq!(snapshot.events[0]["bank_bytes_after"], 7 * gib);
+        assert_eq!(snapshot.health["guard_degraded"], false);
+    }
+
+    #[test]
+    fn the_dynamic_ceiling_quietly_leaves_a_bank_within_its_slack() {
+        let gib = 1_u64 << 30;
+        let plan = mtplx_engine::memory_plan::MemoryPlan {
+            available: true,
+            usable_bytes: 20 * gib,
+            model_weights_bytes: 10 * gib,
+            runtime_transients_bytes: 3 * gib,
+            bank_floor_bytes: gib,
+            bank_idle_max_bytes: 8 * gib,
+            ..mtplx_engine::memory_plan::MemoryPlan::default()
+        };
+        let bank_bytes = 7 * gib + 128 * (1 << 20);
+        let Some((state, bank)) = canned_with(bank_bytes, 48 * gib, |status| {
+            status.memory_plan = Some(plan);
+            status.session_bank = Some(BankStats {
+                entries: 1,
+                bytes: bank_bytes,
+                ..BankStats::default()
+            });
+            status.mlx_active_bytes = Some(usize::try_from(14 * gib).expect("active fits"));
+            status.mlx_peak_bytes = Some(usize::try_from(14 * gib).expect("peak fits"));
+        }) else {
+            return;
+        };
+        dynamic_ceiling_check(&state, &bank.status());
+        assert!(bank.commands().is_empty());
+        assert!(state.pressure.snapshot().events.is_empty());
+        assert_eq!(state.pressure.snapshot().health["guard_degraded"], false);
     }
 
     #[test]

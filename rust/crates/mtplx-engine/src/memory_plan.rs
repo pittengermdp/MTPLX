@@ -22,7 +22,10 @@ const BANK_FLOOR_BYTES: u64 = GIB;
 /// The session bank's cap (Python `BANK_CAP_BYTES`).
 const BANK_CAP_BYTES: u64 = 48 * GIB;
 /// Decode/prefill working memory outside weights, KV and the bank.
-const RUNTIME_TRANSIENTS_BYTES: u64 = 3 * GIB;
+/// Python's `RUNTIME_TRANSIENTS_BYTES`, the static spike reserve floor.
+pub const RUNTIME_TRANSIENTS_BYTES: u64 = 3 * GIB;
+/// Python's `TRANSIENT_RESERVE_CAP_BYTES`, the observed-spike reserve cap.
+pub const TRANSIENT_RESERVE_CAP_BYTES: u64 = 16 * GIB;
 /// Margin over the runtime reserve used by the tight-machine rule.
 const TIGHT_MACHINE_MARGIN_BYTES: u64 = 256 << 20;
 /// The heaviest pack the tight-machine rule was measured on.
@@ -506,6 +509,43 @@ pub fn plan(inputs: &PlanInputs) -> MemoryPlan {
     inputs.total_ram_bytes = Some(total_ram);
     inputs.model_weights_bytes = Some(weights);
     plan_available(&inputs, total_ram, weights)
+}
+
+/// Python's `transient_reserve_bytes`: the headroom the dynamic ceiling
+/// holds back for the next allocation spike.
+#[must_use]
+pub fn transient_reserve_bytes(peak_bytes: u64, active_bytes: u64, play_bytes: Option<u64>) -> u64 {
+    let spike = peak_bytes.saturating_sub(active_bytes);
+    let mut cap = TRANSIENT_RESERVE_CAP_BYTES;
+    if let Some(play) = play_bytes.filter(|bytes| *bytes > 0) {
+        cap = cap.min(RUNTIME_TRANSIENTS_BYTES.max(play / 2));
+    }
+    RUNTIME_TRANSIENTS_BYTES.max(cap.min(spike))
+}
+
+/// Python's `bank_dynamic_ceiling`: the bank budget right now, given what
+/// live requests hold. An unavailable plan keeps the bank's full cap.
+#[must_use]
+pub fn bank_dynamic_ceiling(
+    plan: &MemoryPlan,
+    working_set_bytes: u64,
+    transient_bytes: Option<u64>,
+) -> u64 {
+    if !plan.available {
+        return BANK_CAP_BYTES;
+    }
+    let reserve = transient_bytes.map_or(plan.runtime_transients_bytes, |transient| {
+        plan.runtime_transients_bytes.max(transient)
+    });
+    let ceiling = plan
+        .usable_bytes
+        .saturating_sub(plan.model_weights_bytes)
+        .saturating_sub(plan.block_drafter_bytes)
+        .saturating_sub(reserve)
+        .saturating_sub(working_set_bytes);
+    ceiling
+        .min(plan.bank_idle_max_bytes)
+        .max(plan.bank_floor_bytes)
 }
 
 /// Build the planner's inputs from a pack and machine facts, then solve them.
@@ -1529,5 +1569,53 @@ mod tests {
         assert_eq!(swapped.bank_steady_bytes, 1_073_741_824);
         assert!(swapped.context_overcommitted);
         assert!(swapped.context_machine_bound);
+    }
+
+    #[test]
+    fn dynamic_ceiling_helpers_match_python() {
+        let gib = 1_u64 << 30;
+        assert_eq!(transient_reserve_bytes(50 * gib, 40 * gib, None), 10 * gib);
+        assert_eq!(
+            transient_reserve_bytes(50 * gib, 40 * gib, Some(100 * gib)),
+            10 * gib
+        );
+        assert_eq!(
+            transient_reserve_bytes(50 * gib, 40 * gib, Some(10 * gib)),
+            5 * gib
+        );
+        assert_eq!(
+            transient_reserve_bytes(50 * gib, 55 * gib, Some(100 * gib)),
+            3 * gib
+        );
+        assert_eq!(
+            transient_reserve_bytes(20 * gib, 10 * gib, Some(4 * gib)),
+            3 * gib
+        );
+
+        let plan = MemoryPlan {
+            available: true,
+            usable_bytes: 96_636_764_160,
+            model_weights_bytes: 25_487_067_249,
+            block_drafter_bytes: 488_131_072,
+            runtime_transients_bytes: 3 * gib,
+            bank_floor_bytes: gib,
+            bank_idle_max_bytes: 48 * gib,
+            ..MemoryPlan::default()
+        };
+        assert_eq!(bank_dynamic_ceiling(&plan, 0, None), 51_539_607_552);
+        assert_eq!(bank_dynamic_ceiling(&plan, 4 * gib, None), 51_539_607_552);
+        assert_eq!(bank_dynamic_ceiling(&plan, 20 * gib, None), 45_965_503_887);
+        assert_eq!(bank_dynamic_ceiling(&plan, 70 * gib, None), gib);
+        assert_eq!(bank_dynamic_ceiling(&plan, 100 * gib, None), gib);
+        let observed = transient_reserve_bytes(50 * gib, 40 * gib, Some(70 * gib));
+        assert_eq!(
+            bank_dynamic_ceiling(&plan, 10 * gib, Some(observed)),
+            49_186_729_359
+        );
+        let unavailable = MemoryPlan {
+            available: false,
+            ..plan
+        };
+        assert_eq!(bank_dynamic_ceiling(&unavailable, 0, None), 51_539_607_552);
     }
 }
