@@ -3759,3 +3759,43 @@ contract suite and CLI tests remain the regression gate. The native schema
 does not yet include Python's full `memory_plan` projection (model weights,
 KV bytes per token, context fit and headroom): it reports geometry, MLX caps,
 current/peak use and the session bank, not a planning estimate.
+
+### Production parity, batch 8: the machine-aware memory plan (2026-12-28)
+
+Python's `mtplx/memory_plan.py` prices the model, the full-window KV, QSA
+auxiliary state, MTP and the block drafter against the engine envelope. The
+port now carries the same solve in `mtplx-engine/src/memory_plan.rs`, for the
+lossless Qwen4 production path. For the Optimized-Speed pack at the production
+limits it reproduces the captured plan exactly: 137,438,953,472 bytes of RAM,
+96,636,764,160 usable, 25,487,067,249 root weights, 12,800,287,096 streamed
+n-gram bytes, 20,480 dense KV bytes per token, 6,976 QSA/MTP aux bytes per
+token, 488,131,072 block-drafter bytes, a 1,048,576-token fit, a 262,144-token
+resolved window, 48 GiB idle/steady bank budgets and 8,703,307,151 bytes of
+headroom with no notes.
+
+The plan reads the pack's config and root weights, takes the engine's actual
+loaded block-drafter parameter bytes plus the 64 MiB ring, and prices the QSA
+dense-prefill transient as zero only when the block-sparse prefill lane is
+enabled. The drafter exposes its parameter bytes after load: the fused qkv
+and gate-up weights own storage while the per-projection row views share it,
+so only the owners are counted. The installed Optimized-Speed drafter's Rust
+measurement is 421,022,208 bytes, matching Python's `drafter_parameter_bytes`.
+
+The result is exposed as `/health.memory_plan` and the snapshot's
+`memory_plan`, in Python's `MemoryPlan.to_dict` shape, and as the typed
+`memory_plan` field of native telemetry schema version 2. Native telemetry
+bumped from version 1 to version 2 because the snapshot layout changed; the
+dashboard consumes schema 2 and needs the branch carrying this crate. The
+session bank now uses the plan's `bank_idle_max_bytes` for its automatic
+budget and the plan's play ceiling for its auto per-session cap, so a
+machine whose legacy half-surplus is smaller than the plan's budget no
+longer shrinks it; explicit `MTPLX_SESSION_BANK_*` values still win.
+
+Five engine tests pin the arithmetic and the installed pack; the drafter
+measurement test pins the 421,022,208-byte parameter sum; bank tests cover
+the plan budget and explicit overrides; the server tests cover `/health` and
+the schema-2 binary route; and the telemetry tests cover the new snapshot
+layout. The plan is reporting and bank-budgeting, not admission: Python's
+memory guard, prefill-pressure shedding and memory-priced refusal rules
+remain a separate port, as does `MTPLX_MEMORY_BUDGET` as a server flag. The
+planner is lossless-only because an S-Mode server is not served by this port.

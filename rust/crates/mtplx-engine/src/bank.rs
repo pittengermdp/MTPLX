@@ -50,19 +50,38 @@ impl BankOptions {
     /// loaded weights, then the `MTPLX_SESSION_BANK_*` variables. The
     /// per-session cap follows Python's memory-plan ceiling when the engine
     /// budget is known.
-    pub(crate) fn index_config(pack: &Path, usable_bytes: u64) -> IndexConfig {
+    pub(crate) fn index_config(
+        pack: &Path,
+        usable_bytes: u64,
+        plan: Option<&crate::memory_plan::MemoryPlan>,
+    ) -> IndexConfig {
         let (ram, weights) = memory();
-        let ceiling = IndexConfig::per_session_play_ceiling_bytes(
-            usable_bytes,
-            model_weights_bytes(pack),
-            RUNTIME_TRANSIENTS_BYTES,
-        );
-        IndexConfig::from_env_with_plan(ram, weights, ceiling)
+        let (bank_budget, ceiling) = match plan.filter(|plan| plan.available) {
+            Some(plan) => (
+                Some(plan.bank_idle_max_bytes),
+                plan.per_session_play_ceiling_bytes(),
+            ),
+            None => (
+                None,
+                IndexConfig::per_session_play_ceiling_bytes(
+                    usable_bytes,
+                    crate::memory_plan::model_weights_bytes(pack),
+                    RUNTIME_TRANSIENTS_BYTES,
+                ),
+            ),
+        };
+        IndexConfig::from_env_with_memory_plan(ram, weights, bank_budget, ceiling)
     }
 
     /// The bank these options describe, for an engine whose model is loaded.
-    pub(crate) fn bank(&self, model: String, pack: &Path, usable_bytes: u64) -> Bank {
-        let mut bank = Bank::new(Self::index_config(pack, usable_bytes), model);
+    pub(crate) fn bank(
+        &self,
+        model: String,
+        pack: &Path,
+        usable_bytes: u64,
+        plan: Option<&crate::memory_plan::MemoryPlan>,
+    ) -> Bank {
+        let mut bank = Bank::new(Self::index_config(pack, usable_bytes, plan), model);
         bank.inexact = self.inexact;
         if let Some(ssd) = &self.ssd {
             match Cold::open(ssd, memory().0) {
@@ -77,35 +96,6 @@ impl BankOptions {
 /// The engine budget Python's memory plan prices the per-session cap from
 /// (`RUNTIME_TRANSIENTS_BYTES`).
 const RUNTIME_TRANSIENTS_BYTES: u64 = 3 << 30;
-
-/// `_is_ngram_table_filename`: the streamed n-gram sidecar is not resident
-/// model weights.
-fn is_ngram_table_filename(name: &str) -> bool {
-    name == "ngram-table.safetensors"
-        || (name.ends_with(".safetensors")
-            && (name.starts_with("ngram-table-shard-") || name.starts_with("ngram-table-layer-")))
-}
-
-/// Python's `model_weights_bytes`: the pack root's safetensors less the
-/// streamed n-gram table. Drafters live in subdirectories and are priced
-/// separately.
-pub(crate) fn model_weights_bytes(pack: &Path) -> u64 {
-    let Ok(entries) = std::fs::read_dir(pack) else {
-        return 0;
-    };
-    entries
-        .filter_map(std::result::Result::ok)
-        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
-        .filter_map(|entry| {
-            let name = entry.file_name();
-            let name = name.to_string_lossy();
-            if !name.ends_with(".safetensors") || is_ngram_table_filename(&name) {
-                return None;
-            }
-            entry.metadata().ok().map(|meta| meta.len())
-        })
-        .sum()
-}
 
 /// This Mac's memory and the bytes MLX holds now (the weights, once the
 /// model is loaded).

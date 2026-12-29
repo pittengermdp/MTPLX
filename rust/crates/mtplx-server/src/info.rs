@@ -661,6 +661,41 @@ fn memory(state: &AppState) -> Value {
     })
 }
 
+/// The machine-aware plan, exposed in Python's `MemoryPlan.to_dict` shape.
+fn memory_plan(state: &AppState) -> Value {
+    serde_json::to_value(memory_plan_typed(state)).unwrap_or(Value::Null)
+}
+
+/// The typed plan used by `/health`, the snapshot and native telemetry.
+pub(crate) fn memory_plan_typed(state: &AppState) -> mtplx_engine::memory_plan::MemoryPlan {
+    use mtplx_engine::memory_plan::{PackPlanOptions, plan_pack, sparse_prefill_enabled};
+
+    let status = state.backend.status();
+    let caps = status.memory_caps.as_ref();
+    let total_ram_bytes = caps
+        .map(|caps| caps.total_ram_bytes)
+        .filter(|bytes| *bytes > 0)
+        .or_else(|| {
+            state
+                .telemetry
+                .machine
+                .get("unified_memory_bytes")
+                .and_then(Value::as_u64)
+        });
+    let options = PackPlanOptions {
+        total_ram_bytes,
+        usable_bytes_override: caps
+            .map(|caps| caps.memory_limit_bytes)
+            .filter(|bytes| *bytes > 0),
+        usable_bytes_explicit: caps.is_some_and(|caps| caps.memory_limit_source == "env"),
+        requested_context: Some(u64::try_from(context_window(state)).unwrap_or(u64::MAX)),
+        block_drafter_weight_bytes: status.block_drafter_resident_bytes,
+        sparse_prefill: sparse_prefill_enabled(),
+        wired_limit_bytes: None,
+    };
+    plan_pack(std::path::Path::new(&status.pack), &options)
+}
+
 /// `GET /health`.
 pub(crate) async fn health(State(state): State<Arc<AppState>>) -> Json<Value> {
     let engine = state.backend.status();
@@ -809,6 +844,7 @@ pub(crate) async fn health(State(state): State<Arc<AppState>>) -> Json<Value> {
     );
     body.insert("warmup".into(), warmup_receipt(&engine));
     body.insert("metal_memory_caps".into(), memory_caps_receipt(&engine));
+    body.insert("memory_plan".into(), memory_plan(&state));
     body.insert(
         "compute_mode".into(),
         json!(compute_mode::SERVED.wire_name()),
@@ -1119,6 +1155,7 @@ async fn snapshot(state: &AppState) -> Value {
         "sessions": sessions,
         "session_bank": session_bank,
         "mem": memory(state),
+        "memory_plan": memory_plan(state),
         "settings": crate::settings_view::current(state),
         "machine": telemetry.machine,
         "thermal": thermal,
@@ -1412,6 +1449,22 @@ mod tests {
         Some(state)
     }
 
+    #[test]
+    fn the_health_memory_plan_reports_the_pack_and_window() {
+        let Some(state) = fan_state() else { return };
+        let plan = super::memory_plan_typed(&state);
+        assert!(plan.available, "{:?}", plan.unavailable_reason);
+        assert_eq!(
+            plan.context_window_resolved,
+            u64::try_from(super::context_window(&state)).unwrap_or(u64::MAX)
+        );
+        assert!(plan.total_ram_bytes > 0);
+        assert!(plan.model_weights_bytes > 0);
+        assert!(plan.kv_bytes_per_token >= 20_480);
+        assert!(plan.bank_idle_max_bytes >= 1 << 30);
+        assert!(plan.notes.iter().all(|note| !note.is_empty()));
+    }
+
     #[tokio::test]
     async fn fan_polls_reach_the_snapshot_and_the_metrics_stream() {
         let Some(state) = fan_state() else { return };
@@ -1497,8 +1550,9 @@ mod tests {
             response
                 .headers()
                 .get(mtplx_telemetry::VERSION_HEADER)
-                .and_then(|value| value.to_str().ok()),
-            Some("1")
+                .and_then(|value| value.to_str().ok())
+                .and_then(|value| value.parse::<u16>().ok()),
+            Some(mtplx_telemetry::SCHEMA_VERSION)
         );
         let bytes = response.bytes().await.expect("a binary body");
         let snapshot = mtplx_telemetry::decode(&bytes).expect("a native snapshot");
@@ -1517,5 +1571,6 @@ mod tests {
         assert!(snapshot.model.layers.is_some());
         assert!(snapshot.profile.sampler.top_k >= 0);
         assert!(!snapshot.settings.is_empty());
+        assert!(snapshot.memory_plan.is_some());
     }
 }

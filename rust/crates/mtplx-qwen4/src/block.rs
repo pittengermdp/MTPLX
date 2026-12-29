@@ -630,6 +630,8 @@ pub(crate) struct BlockDrafter {
     dtype: Dtype,
     /// The drafter's kernels' sizes, where this GPU and this drafter fit them.
     kernels: Option<Shape>,
+    /// Live bytes of every drafter parameter, the same sum Python prices.
+    resident_bytes: u64,
 }
 
 impl BlockDrafter {
@@ -668,7 +670,7 @@ impl BlockDrafter {
             && dtype == Dtype::Bfloat16
             && shape.serves(spec.head_dim)
             && spec.windows.iter().all(Option::is_some);
-        let drafter = Self {
+        let mut drafter = Self {
             kernels: fits.then_some(shape),
             fc: tensors.quantized("fc")?,
             hidden_norm,
@@ -679,6 +681,7 @@ impl BlockDrafter {
             candidate_codes: tensors.take("candidate_selector.successor_codebook")?,
             dtype,
             spec,
+            resident_bytes: 0,
         };
         let mut left: Vec<&String> = tensors.0.keys().collect();
         if !left.is_empty() {
@@ -687,8 +690,21 @@ impl BlockDrafter {
                 "block drafter tensors this port does not read: {left:?}"
             )));
         }
-        eval(drafter.arrays())?;
+        let resident_bytes = {
+            let arrays = drafter.arrays();
+            eval(arrays.iter().copied())?;
+            arrays
+                .iter()
+                .map(|array| u64::try_from(array.nbytes()).unwrap_or(u64::MAX))
+                .fold(0_u64, u64::saturating_add)
+        };
+        drafter.resident_bytes = resident_bytes;
         Ok(drafter)
+    }
+
+    /// Live parameter bytes after load-time quantization.
+    pub(crate) fn resident_bytes(&self) -> u64 {
+        self.resident_bytes
     }
 
     fn arrays(&self) -> Vec<&Array> {
@@ -703,16 +719,14 @@ impl BlockDrafter {
             &self.candidate_codes,
         ];
         for layer in &self.layers {
+            // The fused qkv/gate-up weights own the storage; kv, q_proj,
+            // k_proj, v_proj, gate_proj and up_proj are row views into them.
+            // Evaluating the owners covers the views, and counting both would
+            // double the parameter footprint.
             for q in [
                 &layer.attn.qkv,
-                &layer.attn.kv,
                 &layer.gate_up,
-                &layer.attn.q_proj,
-                &layer.attn.k_proj,
-                &layer.attn.v_proj,
                 &layer.attn.o_proj,
-                &layer.gate_proj,
-                &layer.up_proj,
                 &layer.down_proj,
             ] {
                 arrays.extend([&q.weight, &q.scales, &q.biases]);
@@ -1108,7 +1122,7 @@ fn walk(candidates: &[u32], table: &[f32], k: usize) -> Vec<i64> {
 
 #[cfg(test)]
 mod tests {
-    use super::{DraftRing, DraftRow, KvCache, Result, walk, walk_sampled};
+    use super::{BlockDrafter, DraftRing, DraftRow, KvCache, Result, walk, walk_sampled};
 
     #[test]
     fn a_sampled_walk_prices_each_row_and_follows_its_own_pick() {
@@ -1202,5 +1216,20 @@ mod tests {
         let candidates = [10, 11, 20, 21];
         let table = [1.0, 3.0, 9.0, 9.0, 0.0, 7.0, 5.0, 5.0];
         assert_eq!(walk(&candidates, &table, 2), vec![11, 20]);
+    }
+
+    #[test]
+    fn the_installed_optimized_speed_drafter_matches_pythons_parameter_bytes() -> Result<()> {
+        let Some(home) = std::env::var_os("HOME") else {
+            return Ok(());
+        };
+        let pack = std::path::PathBuf::from(home)
+            .join(".mtplx/models/Youssofal--Qwen4-35B-A3B-MTPLX-Optimized-Speed/block_drafter");
+        if !pack.join("config.json").is_file() {
+            return Ok(());
+        }
+        let drafter = BlockDrafter::load(&pack)?;
+        assert_eq!(drafter.resident_bytes(), 421_022_208);
+        Ok(())
     }
 }

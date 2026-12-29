@@ -710,6 +710,13 @@ impl Model {
         self.drafter.as_ref().map(|d| d.spec.block_size)
     }
 
+    /// The loaded block drafter's live parameter bytes, weights only (the ring
+    /// KV is separate).
+    #[must_use]
+    pub fn block_drafter_resident_bytes(&self) -> Option<u64> {
+        self.drafter.as_ref().map(BlockDrafter::resident_bytes)
+    }
+
     fn drafter(&self) -> Result<&BlockDrafter> {
         self.drafter
             .as_ref()

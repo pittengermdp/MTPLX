@@ -21,6 +21,7 @@ mod depth;
 mod handle;
 mod lane;
 pub mod memory;
+pub mod memory_plan;
 mod mtp;
 mod pacing;
 pub mod phases;

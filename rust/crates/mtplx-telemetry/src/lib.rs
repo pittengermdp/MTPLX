@@ -32,7 +32,7 @@ use thiserror::Error;
 /// Bytes at the start of every native telemetry frame.
 pub const MAGIC: [u8; 8] = *b"MTPLXTLM";
 /// The schema version this crate writes and the only one it reads.
-pub const SCHEMA_VERSION: u16 = 1;
+pub const SCHEMA_VERSION: u16 = 2;
 /// Media type of a native telemetry response.
 pub const CONTENT_TYPE: &str = "application/vnd.mtplx.telemetry";
 /// Header naming the schema version of a native telemetry response.
@@ -146,6 +146,8 @@ pub struct TelemetrySnapshot {
     pub requests: RequestTelemetry,
     /// MLX memory use and the caps applied at startup.
     pub memory: MemoryTelemetry,
+    /// The machine-aware memory plan, when the server can compute it.
+    pub memory_plan: Option<MemoryPlanTelemetry>,
     /// The session bank's RAM and SSD tiers, when one is enabled.
     pub session_bank: Option<SessionBankTelemetry>,
     /// The latest fan poll and boost state, when fan polling is enabled.
@@ -167,6 +169,7 @@ impl Default for TelemetrySnapshot {
             scheduler: SchedulerTelemetry::default(),
             requests: RequestTelemetry::default(),
             memory: MemoryTelemetry::default(),
+            memory_plan: None,
             session_bank: None,
             thermal: None,
             settings: Vec::new(),
@@ -771,6 +774,85 @@ pub struct MemoryTelemetry {
     pub caps: Option<MemoryCapsTelemetry>,
 }
 
+/// Python's `MemoryPlan.to_dict`, carried natively for dashboards.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct MemoryPlanTelemetry {
+    /// Whether the plan could be computed.
+    pub available: bool,
+    /// Why it could not be computed.
+    pub unavailable_reason: Option<String>,
+    /// Physical RAM.
+    pub total_ram_bytes: u64,
+    /// Simulated machine budget, when present.
+    pub memory_budget_bytes: Option<u64>,
+    /// Engine envelope after the OS reserve.
+    pub usable_bytes: u64,
+    /// Root weights, excluding a streamed n-gram table.
+    pub model_weights_bytes: u64,
+    /// Bytes of the n-gram table streamed from SSD.
+    pub ngram_table_streamed_bytes: u64,
+    /// Dense-attention KV bytes per token.
+    pub kv_bytes_per_token: u64,
+    /// KV storage mode.
+    pub kv_quantization: String,
+    /// Compute mode.
+    pub compute_mode: String,
+    /// Effective KV mode.
+    pub kv_mode: String,
+    /// Concurrent lanes priced.
+    pub lanes: u64,
+    /// Effective KV bytes per token.
+    pub kv_bytes_per_token_effective: u64,
+    /// QSA state and MTP-head KV beyond dense KV.
+    pub aux_bytes_per_token: u64,
+    /// Fixed cache outside the per-token streams.
+    pub fixed_cache_bytes: u64,
+    /// QSA prefill transient per token.
+    pub prefill_transient_bytes_per_token: u64,
+    /// One active forward's KV copy per token.
+    pub attention_kv_copy_bytes_per_token: u64,
+    /// MTP history KV per token.
+    pub mtp_history_bytes_per_token: u64,
+    /// Coarse draft vocabulary.
+    pub coarse_draft_vocab_bytes: u64,
+    /// Loaded block-drafter weights plus ring.
+    pub block_drafter_bytes: u64,
+    /// GDN undo snapshots.
+    pub gdn_undo_snapshot_bytes: u64,
+    /// Physical RAM outside the engine envelope.
+    pub os_headroom_bytes: u64,
+    /// Whether at least the context floor fits.
+    pub model_fits: bool,
+    /// Largest window the machine can commit to.
+    pub context_window_fit: u64,
+    /// Window the server should serve.
+    pub context_window_resolved: u64,
+    /// Whether the machine bound the window.
+    pub context_machine_bound: bool,
+    /// Whether the requested window exceeds the fit.
+    pub context_overcommitted: bool,
+    /// Tokens reserved for a full-window conversation.
+    pub kv_reserve_tokens: u64,
+    /// Bytes reserved for a full-window conversation.
+    pub kv_reserve_bytes: u64,
+    /// Configured bank budget when live KV is idle.
+    pub bank_idle_max_bytes: u64,
+    /// Bank budget safe under load.
+    pub bank_steady_bytes: u64,
+    /// Runtime transient reserve used.
+    pub runtime_transients_bytes: u64,
+    /// Bank floor used.
+    pub bank_floor_bytes: u64,
+    /// Whether the tight-machine rule was used.
+    pub tight_machine: bool,
+    /// Memory left after all commitments.
+    pub headroom_bytes: u64,
+    /// Where the engine envelope came from.
+    pub usable_source: String,
+    /// Explanatory notes for the operator.
+    pub notes: Vec<String>,
+}
+
 /// The session bank's current numbers and internals.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct SessionBankTelemetry {
@@ -1172,6 +1254,17 @@ mod tests {
         snapshot.engine.phase = EnginePhase::Busy;
         snapshot.engine.mtp_depth = Some(2);
         snapshot.engine.block_width = Some(8);
+        snapshot.memory_plan = Some(MemoryPlanTelemetry {
+            available: true,
+            total_ram_bytes: 137_438_953_472,
+            model_weights_bytes: 25_487_067_249,
+            context_window_fit: 1_048_576,
+            context_window_resolved: 262_144,
+            bank_idle_max_bytes: 51_539_607_552,
+            headroom_bytes: 8_703_307_151,
+            notes: vec!["a note".to_owned()],
+            ..MemoryPlanTelemetry::default()
+        });
         snapshot.requests.recent.push(RequestSummaryTelemetry {
             request_id: "req-1".into(),
             prompt_tokens: 4096,

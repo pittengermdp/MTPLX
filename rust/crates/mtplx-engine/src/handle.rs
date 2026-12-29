@@ -26,6 +26,7 @@ use crate::bank::{
 };
 use crate::lane::Banking;
 use crate::memory;
+use crate::memory_plan;
 use crate::scheduler::{Action, LaneId, Policy, SchedulerConfig, SchedulerStats};
 use crate::ssd::{SsdAdmin, SsdArchived, SsdDescription};
 use crate::{
@@ -178,6 +179,9 @@ pub struct EngineStatus {
     /// is loaded.
     #[serde(default)]
     pub block_width: Option<usize>,
+    /// Live parameter bytes of the loaded block drafter, weights only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub block_drafter_resident_bytes: Option<u64>,
     /// The active generation mode the settings select.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub generation_mode: Option<String>,
@@ -609,6 +613,7 @@ impl EngineHandle {
             vision_resident_bytes: None,
             mtp_depth: None,
             block_width: None,
+            block_drafter_resident_bytes: None,
             generation_mode: None,
             adaptive_block_width: false,
             sampled_speculation: false,
@@ -814,6 +819,7 @@ fn run(
         s.prefill_width = Some(engine.prefill_width());
         s.mtp_depth = (config.mtp_depth > 0).then_some(config.mtp_depth);
         s.block_width = (config.block_width > 0).then_some(config.block_width);
+        s.block_drafter_resident_bytes = engine.block_drafter_resident_bytes();
         s.generation_mode = Some(
             config
                 .effective_mode(config.mtp_depth > 0, config.block_width > 0)
@@ -825,9 +831,26 @@ fn run(
         s.draft_temperature = (config.draft_temperature > 0.0).then_some(config.draft_temperature);
         s.block_prefix_restore = bank.enabled && bank.inexact;
     });
+    let plan = memory_plan::plan_pack(
+        pack,
+        &memory_plan::PackPlanOptions {
+            total_ram_bytes: (caps.total_ram_bytes > 0).then_some(caps.total_ram_bytes),
+            usable_bytes_override: (caps.memory_limit_bytes > 0).then_some(caps.memory_limit_bytes),
+            usable_bytes_explicit: caps.memory_limit_source == "env",
+            requested_context: Some(u64::try_from(engine.context_limit()).unwrap_or(u64::MAX)),
+            block_drafter_weight_bytes: engine.block_drafter_resident_bytes(),
+            sparse_prefill: memory_plan::sparse_prefill_enabled(),
+            wired_limit_bytes: None,
+        },
+    );
     let mut serving = Serving::new(&engine, config, status);
     if bank.enabled {
-        serving.bank = Some(bank.bank(pack.display().to_string(), pack, caps.memory_limit_bytes));
+        serving.bank = Some(bank.bank(
+            pack.display().to_string(),
+            pack,
+            caps.memory_limit_bytes,
+            Some(&plan),
+        ));
         serving.bank_dirty.set(true);
         serving.publish();
     }

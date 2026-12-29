@@ -18,12 +18,12 @@ use mtplx_telemetry::{
     BankEntryBytesTelemetry, BankEntryTelemetry, BankLimitsTelemetry, BankStatsTelemetry,
     BlockDrafterTelemetry, CommandBufferTelemetry, ContextCopyTelemetry, EnginePhase,
     EngineTelemetry, FanTelemetry, InFlightTelemetry, LastLookupTelemetry, LifetimeTelemetry,
-    MemoryCapsTelemetry, MemoryTelemetry, ModelTelemetry, PrefillRatesTelemetry,
-    PrefillWidthTelemetry, ProfileTelemetry, RequestSummaryTelemetry, RequestTelemetry,
-    RollingTelemetry, RuntimeManifestTelemetry, SamplerTelemetry, SchedulerTelemetry,
-    ServerTelemetry, SessionBankTelemetry, SettingTelemetry, SettingValue, SpeculationTelemetry,
-    SsdTelemetry, TelemetrySnapshot, ThermalTelemetry, ThinkingGuardTelemetry,
-    ThroughputPointTelemetry, VerifyWidthTelemetry, WarmupTelemetry,
+    MemoryCapsTelemetry, MemoryPlanTelemetry, MemoryTelemetry, ModelTelemetry,
+    PrefillRatesTelemetry, PrefillWidthTelemetry, ProfileTelemetry, RequestSummaryTelemetry,
+    RequestTelemetry, RollingTelemetry, RuntimeManifestTelemetry, SamplerTelemetry,
+    SchedulerTelemetry, ServerTelemetry, SessionBankTelemetry, SettingTelemetry, SettingValue,
+    SpeculationTelemetry, SsdTelemetry, TelemetrySnapshot, ThermalTelemetry,
+    ThinkingGuardTelemetry, ThroughputPointTelemetry, VerifyWidthTelemetry, WarmupTelemetry,
 };
 use serde_json::{Map, Value};
 
@@ -52,7 +52,8 @@ pub(crate) async fn telemetry(State(state): State<Arc<AppState>>) -> Response {
             headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
             headers.insert(
                 header::HeaderName::from_static(mtplx_telemetry::VERSION_HEADER),
-                HeaderValue::from_static("1"),
+                HeaderValue::from_str(&mtplx_telemetry::SCHEMA_VERSION.to_string())
+                    .unwrap_or_else(|_| HeaderValue::from_static("0")),
             );
             response.into_response()
         }
@@ -312,6 +313,7 @@ pub(super) fn snapshot(state: &AppState) -> TelemetrySnapshot {
             lifetime,
         },
         memory,
+        memory_plan: Some(memory_plan_telemetry(&super::memory_plan_typed(state))),
         session_bank: session_bank(status.session_bank.as_ref(), status.bank_report.as_ref()),
         thermal: Some(thermal_telemetry(state)),
         settings: crate::settings_view::current(state)
@@ -402,6 +404,48 @@ fn memory_caps_telemetry(caps: &mtplx_engine::memory::MemoryCaps) -> MemoryCapsT
                 value_mb: rule.value_mb,
                 source: rule.source.clone(),
             }),
+    }
+}
+
+fn memory_plan_telemetry(plan: &mtplx_engine::memory_plan::MemoryPlan) -> MemoryPlanTelemetry {
+    MemoryPlanTelemetry {
+        available: plan.available,
+        unavailable_reason: plan.unavailable_reason.clone(),
+        total_ram_bytes: plan.total_ram_bytes,
+        memory_budget_bytes: plan.memory_budget_bytes,
+        usable_bytes: plan.usable_bytes,
+        model_weights_bytes: plan.model_weights_bytes,
+        ngram_table_streamed_bytes: plan.ngram_table_streamed_bytes,
+        kv_bytes_per_token: plan.kv_bytes_per_token,
+        kv_quantization: plan.kv_quantization.clone(),
+        compute_mode: plan.compute_mode.clone(),
+        kv_mode: plan.kv_mode.clone(),
+        lanes: plan.lanes,
+        kv_bytes_per_token_effective: plan.kv_bytes_per_token_effective,
+        aux_bytes_per_token: plan.aux_bytes_per_token,
+        fixed_cache_bytes: plan.fixed_cache_bytes,
+        prefill_transient_bytes_per_token: plan.prefill_transient_bytes_per_token,
+        attention_kv_copy_bytes_per_token: plan.attention_kv_copy_bytes_per_token,
+        mtp_history_bytes_per_token: plan.mtp_history_bytes_per_token,
+        coarse_draft_vocab_bytes: plan.coarse_draft_vocab_bytes,
+        block_drafter_bytes: plan.block_drafter_bytes,
+        gdn_undo_snapshot_bytes: plan.gdn_undo_snapshot_bytes,
+        os_headroom_bytes: plan.os_headroom_bytes,
+        model_fits: plan.model_fits,
+        context_window_fit: plan.context_window_fit,
+        context_window_resolved: plan.context_window_resolved,
+        context_machine_bound: plan.context_machine_bound,
+        context_overcommitted: plan.context_overcommitted,
+        kv_reserve_tokens: plan.kv_reserve_tokens,
+        kv_reserve_bytes: plan.kv_reserve_bytes,
+        bank_idle_max_bytes: plan.bank_idle_max_bytes,
+        bank_steady_bytes: plan.bank_steady_bytes,
+        runtime_transients_bytes: plan.runtime_transients_bytes,
+        bank_floor_bytes: plan.bank_floor_bytes,
+        tight_machine: plan.tight_machine,
+        headroom_bytes: plan.headroom_bytes,
+        usable_source: plan.usable_source.clone(),
+        notes: plan.notes.clone(),
     }
 }
 

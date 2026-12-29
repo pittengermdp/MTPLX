@@ -152,6 +152,16 @@ pub(crate) fn switches() -> Switches {
     })
 }
 
+/// Whether the block-sparse QSA prefill lane is enabled on this machine.
+///
+/// The memory plan's prefill transient is zero when this lane serves long
+/// prompts, matching Python's `_qsa_prefill_enabled` resolution.
+#[must_use]
+pub fn sparse_prefill_enabled() -> bool {
+    let switches = switches();
+    switches.attention && switches.selector
+}
+
 thread_local! {
     static READY: OnceCell<bool> = const { OnceCell::new() };
 }

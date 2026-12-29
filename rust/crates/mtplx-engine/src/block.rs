@@ -38,6 +38,12 @@ impl Engine {
         self.model.block_size()
     }
 
+    /// The loaded block drafter's live parameter bytes, weights only.
+    #[must_use]
+    pub fn block_drafter_resident_bytes(&self) -> Option<u64> {
+        self.model.block_drafter_resident_bytes()
+    }
+
     /// Greedy generation from `prompt` with block-drafter rounds that verify
     /// `width` rows (the anchor and `width - 1` drafts), calling `on_token`
     /// with each new id as [`Engine::generate`] does. The tokens are the

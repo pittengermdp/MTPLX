@@ -305,6 +305,27 @@ impl IndexConfig {
         per_session_plan_ceiling: Option<u64>,
         var: impl Fn(&str) -> Option<String>,
     ) -> Self {
+        Self::from_vars_with_memory_plan(
+            ram_bytes,
+            weight_bytes,
+            None,
+            per_session_plan_ceiling,
+            var,
+        )
+    }
+
+    /// [`IndexConfig::from_vars`], with the full memory plan's automatic
+    /// bank budget and per-session play ceiling. Without an explicit
+    /// `MTPLX_SESSION_BANK_MAX_BYTES`, the plan's idle bank budget wins over
+    /// the legacy half-surplus formula, as in Python's auto-active bank.
+    #[must_use]
+    pub fn from_vars_with_memory_plan(
+        ram_bytes: u64,
+        weight_bytes: u64,
+        bank_idle_max_bytes: Option<u64>,
+        per_session_plan_ceiling: Option<u64>,
+        var: impl Fn(&str) -> Option<String>,
+    ) -> Self {
         let large = ram_bytes >= 96 * GIB;
         let count = |name: &str| {
             var(name)
@@ -317,12 +338,15 @@ impl IndexConfig {
         let max_entries =
             count("MTPLX_SESSION_BANK_MAX_ENTRIES").unwrap_or(if large { 48 } else { 24 });
         let explicit_max_bytes = bytes("MTPLX_SESSION_BANK_MAX_BYTES");
-        let max_bytes = explicit_max_bytes.unwrap_or(if ram_bytes > weight_bytes {
-            ((ram_bytes - weight_bytes) / 2).clamp(GIB, 48 * GIB)
-        } else {
-            24 * GIB
+        let max_bytes = explicit_max_bytes.unwrap_or_else(|| {
+            bank_idle_max_bytes.unwrap_or(if ram_bytes > weight_bytes {
+                ((ram_bytes - weight_bytes) / 2).clamp(GIB, 48 * GIB)
+            } else {
+                24 * GIB
+            })
         });
-        let auto_active = per_session_plan_ceiling.is_some() && explicit_max_bytes.is_none();
+        let auto_active = explicit_max_bytes.is_none()
+            && (bank_idle_max_bytes.is_some() || per_session_plan_ceiling.is_some());
         let per_session_cap = if large { 24 * GIB } else { 8 * GIB };
         let per_session_max_bytes = match bytes("MTPLX_SESSION_BANK_PER_SESSION_BYTES") {
             Some(bytes) if auto_active => bytes.min(max_bytes),
@@ -367,6 +391,24 @@ impl IndexConfig {
         Self::from_vars_with_plan(ram_bytes, weight_bytes, per_session_plan_ceiling, |name| {
             std::env::var(name).ok()
         })
+    }
+
+    /// [`IndexConfig::from_env`], with the full memory plan's bank budget and
+    /// per-session play ceiling.
+    #[must_use]
+    pub fn from_env_with_memory_plan(
+        ram_bytes: u64,
+        weight_bytes: u64,
+        bank_idle_max_bytes: Option<u64>,
+        per_session_plan_ceiling: Option<u64>,
+    ) -> Self {
+        Self::from_vars_with_memory_plan(
+            ram_bytes,
+            weight_bytes,
+            bank_idle_max_bytes,
+            per_session_plan_ceiling,
+            |name| std::env::var(name).ok(),
+        )
     }
 
     /// Python's `per_session_play_ceiling_bytes`: the largest snapshot a
@@ -1431,6 +1473,34 @@ mod tests {
         let legacy =
             IndexConfig::from_vars_with_plan(128 * GIB, 28 * GIB, Some(ceiling), fixed_budget);
         assert_eq!(legacy.per_session_max_bytes, 24 * GIB);
+    }
+
+    #[test]
+    fn a_memory_plan_budget_replaces_the_half_surplus_default() {
+        let none = |_: &str| None;
+        let ceiling = 33_964_235_719_u64;
+        // A 96 GiB machine with a plan budget of 48 GiB: the legacy
+        // half-surplus of 35.5 GiB must not shrink the auto budget.
+        let planned = IndexConfig::from_vars_with_memory_plan(
+            96 * GIB,
+            25 * GIB,
+            Some(48 * GIB),
+            Some(ceiling),
+            none,
+        );
+        assert_eq!(planned.max_bytes, 48 * GIB);
+        assert_eq!(planned.per_session_max_bytes, ceiling);
+        let explicit =
+            |name: &str| (name == "MTPLX_SESSION_BANK_PER_SESSION_BYTES").then(|| "64G".to_owned());
+        let clamped = IndexConfig::from_vars_with_memory_plan(
+            96 * GIB,
+            25 * GIB,
+            Some(48 * GIB),
+            Some(ceiling),
+            explicit,
+        );
+        assert_eq!(clamped.max_bytes, 48 * GIB);
+        assert_eq!(clamped.per_session_max_bytes, 48 * GIB);
     }
 
     #[test]
